@@ -16,6 +16,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/errclass"
@@ -247,6 +248,44 @@ func TestVectorRebuildQuery_KeepsEffectsCommittedDuringTheScan(t *testing.T) {
 				t.Fatalf("hits = %+v, want only id 1 at its new embedding", hits)
 			}
 		})
+	}
+}
+
+// TestVectorRebuildQuery_DoesNotResurrectANamespaceDeletedMidRebuild: a
+// rebuild query runs outside apply, so a namespace delete can apply after
+// the rebuild read the namespace record. The rebuild must not install its
+// entry over the delete: a search then still finds no namespace.
+func TestVectorRebuildQuery_DoesNotResurrectANamespaceDeletedMidRebuild(t *testing.T) {
+	stg := memory.NewStorage()
+	t.Cleanup(func() { _ = stg.Close() })
+	eng, err := NewMVCCEngine(stg, WithMVCCVectorIndex("", nil))
+	if err != nil {
+		t.Fatalf("NewMVCCEngine: %v", err)
+	}
+	mgr := eng.VectorIndex()
+	createNamespace(t, eng, "ns", 2)
+	applyVectorCmd(t, eng, mustEncodeVector(protocol.EncodeVectorUpsert("ns", 1, protocol.VectorUpsertParams{
+		HasID: true, ID: 1, Embedding: []float32{1, 0},
+	})))
+
+	fired := false
+	mgr.recordRead = func(string) {
+		if fired {
+			return
+		}
+		fired = true
+		applyVectorCmd(t, eng, mustEncodeVector(protocol.EncodeVectorNamespaceDelete("ns")))
+	}
+	if _, err := eng.Lookup(context.Background(), service.VectorRebuildQuery{Namespace: "ns"}); err != nil {
+		t.Fatalf("Lookup(VectorRebuildQuery): %v", err)
+	}
+	if !fired {
+		t.Fatal("rebuild never reached the record-read hook")
+	}
+	_, err = eng.Lookup(context.Background(), service.VectorSearchQuery{Namespace: "ns", Query: []float32{1, 0}, K: 1})
+	var notFound *vector.NamespaceNotFoundError
+	if !errors.As(err, &notFound) {
+		t.Fatalf("search after a delete mid-rebuild: err = %v, want *vector.NamespaceNotFoundError", err)
 	}
 }
 

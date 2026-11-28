@@ -85,6 +85,9 @@ type VectorIndexManager struct {
 	// rebuildScanned, when set (tests only), runs in warmNamespace after the
 	// load or scan and before the queued effects are replayed.
 	rebuildScanned func(namespace string)
+	// recordRead, when set (tests only), runs in RebuildNamespace after the
+	// namespace record is read and before the rebuilt entry is installed.
+	recordRead func(namespace string)
 }
 
 // NewVectorIndexManager constructs an index manager. dir empty disables
@@ -119,6 +122,26 @@ func (m *VectorIndexManager) delete(namespace string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	delete(m.byNS, namespace)
+}
+
+// swap installs ns for namespace (nil removes the entry) only when the
+// entry is still prev, the one the caller saw before it read the namespace
+// record, and reports whether it did. A rebuild runs outside apply, so an
+// apply that created, deleted or reconfigured the namespace meanwhile has
+// replaced prev; that apply's entry is newer than the record the rebuild
+// read, and the rebuild must not overwrite it.
+func (m *VectorIndexManager) swap(namespace string, prev, ns *vectorNamespaceIndex) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.byNS[namespace] != prev {
+		return false
+	}
+	if ns == nil {
+		delete(m.byNS, namespace)
+	} else {
+		m.byNS[namespace] = ns
+	}
+	return true
 }
 
 // ApplyEffects applies every effect to its namespace's live index, in order.
@@ -272,12 +295,19 @@ func (m *VectorIndexManager) Warm(stg storage.Storage) error {
 	if m == nil {
 		return nil
 	}
+	// The entries are read before the records, as RebuildNamespace does.
+	m.mu.RLock()
+	prev := make(map[string]*vectorNamespaceIndex, len(m.byNS))
+	for name, ns := range m.byNS {
+		prev[name] = ns
+	}
+	m.mu.RUnlock()
 	namespaces, err := listVectorNamespaces(stg)
 	if err != nil {
 		return err
 	}
 	for name, rec := range namespaces {
-		if err := m.warmNamespace(stg, name, rec); err != nil {
+		if err := m.warmNamespace(stg, name, rec, prev[name]); err != nil {
 			return err
 		}
 	}
@@ -292,18 +322,24 @@ func (m *VectorIndexManager) Warm(stg storage.Storage) error {
 // cache of what RebuildNamespace can always reconstruct from the replicated
 // store.
 func (m *VectorIndexManager) RebuildNamespace(stg storage.Storage, namespace string) error {
+	// prev is read before the record, so an apply that changes the
+	// namespace after the read has replaced it by the time swap runs.
+	prev := m.get(namespace)
 	rec, err := readNamespaceRecord(stg, namespace)
 	if err != nil {
 		return err
 	}
+	if m.recordRead != nil {
+		m.recordRead(namespace)
+	}
 	if rec == nil {
-		m.delete(namespace)
+		m.swap(namespace, prev, nil)
 		return nil
 	}
-	return m.warmNamespace(stg, namespace, *rec)
+	return m.warmNamespace(stg, namespace, *rec, prev)
 }
 
-func (m *VectorIndexManager) warmNamespace(stg storage.Storage, name string, rec vector.NamespaceRecord) error {
+func (m *VectorIndexManager) warmNamespace(stg storage.Storage, name string, rec vector.NamespaceRecord, prev *vectorNamespaceIndex) error {
 	live, err := vector.NewLiveIndex(name, rec)
 	if err != nil {
 		return err
@@ -312,7 +348,11 @@ func (m *VectorIndexManager) warmNamespace(stg storage.Storage, name string, rec
 	// that reconfigured the namespace), so effects committed meanwhile are
 	// queued (rebuilding) and replayed once the scan is done.
 	ns := &vectorNamespaceIndex{rec: rec, live: live, state: vectorIndexWarming, rebuilding: true}
-	m.set(name, ns)
+	if !m.swap(name, prev, ns) {
+		// An apply replaced the entry after rec was read: its create,
+		// delete or reconfigure (with its own rebuild) owns the namespace.
+		return nil
+	}
 
 	if !m.loadCheckpoint(stg, name, rec, live) {
 		if err := rebuildIndexFromStore(stg, name, live); err != nil {
