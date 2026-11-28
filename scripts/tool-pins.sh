@@ -15,6 +15,8 @@ GOSEC_VERSION=v2.29.0
 # the export data (version 5) Go 1.27 writes, so every import fails to type-check.
 XTOOLS_VERSION=v0.52.0
 GOVULNCHECK_VERSION=v1.8.0
+# buf runs make check-proto-breaking; installed by go install, never a module dependency.
+BUF_VERSION=v1.75.0
 
 # trivy: the binary is copied out of upstream's official image. Its multi-arch
 # index digest is the integrity pin (it replaced the release-archive sha256s),
