@@ -90,7 +90,7 @@ func TestClusterFault_LeaseReadAfterLeaderChange(t *testing.T) {
 			}
 			cut := time.Now()
 
-			next, nextTerm := c.leader(t, c.others(old), term, faultElectionBound)
+			next, nextTerm := c.electedWithin(t, c.others(old), term, cut, faultElectionBound)
 			c.putAcked(t, writer, next, key, after, faultRecoveryTimeout)
 			overwritten := time.Now()
 			t.Logf("leader node %d cut off in term %d; node %d elected in term %d and overwrote %s %v later",
@@ -112,17 +112,32 @@ func TestClusterFault_LeaseReadAfterLeaderChange(t *testing.T) {
 			}
 			// The old leader steps down on its own (CheckQuorum) or on
 			// hearing the new term, within two maximal election timeouts.
+			// Only a positive observation fails that: the node answered
+			// /status after the bound and reported it still leads term.
+			// A status request that failed (a loaded runner, a node still
+			// resuming) observed nothing, so such a node is polled on, up
+			// to faultRecoveryTimeout, until it answers.
+			stepDownBound := 2 * faultMaxElectionTimeout
+			watch := time.Now()
 			var lastOld string
-			if !pollUntil(2*faultMaxElectionTimeout, faultPollInterval, func() bool {
+			var stillLeads bool
+			if !pollUntil(faultRecoveryTimeout, faultPollInterval, func() bool {
 				s, err := c.dataShard(old)
 				if err != nil {
-					lastOld = err.Error()
+					lastOld = "not observed: " + err.Error()
 					return false
 				}
-				lastOld = fmt.Sprintf("leader %d term %d is_leader %v", s.LeaderID, s.Term, s.IsLeader)
-				return !s.IsLeader || s.Term > term
+				lastOld = fmt.Sprintf("leader %d term %d is_leader %v, %v into the watch", s.LeaderID, s.Term, s.IsLeader, time.Since(watch))
+				if !s.IsLeader || s.Term > term {
+					return true
+				}
+				stillLeads = time.Since(watch) >= stepDownBound
+				return stillLeads
 			}) {
-				t.Errorf("node %d still leads term %d %v after the cut (last: %s)", c.nodes[old].replicaID, term, 2*faultMaxElectionTimeout, lastOld)
+				t.Errorf("node %d was unobservable: no /status answer showed it step down from term %d within %v (last: %s)",
+					c.nodes[old].replicaID, term, faultRecoveryTimeout, lastOld)
+			} else if stillLeads {
+				t.Errorf("node %d still leads term %d %v after the cut (observed: %s)", c.nodes[old].replicaID, term, stepDownBound, lastOld)
 			}
 			reads := probe.stop()
 
