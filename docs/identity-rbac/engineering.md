@@ -113,6 +113,15 @@ func WithServicePrincipal(name string) NodeOption // the ONE principal accepted
 // x509.Expired once it has lapsed) or auth.ErrCertificateRevoked.
 func (n *Node) DelegatedContext(ctx context.Context, chain []*x509.Certificate) (context.Context, error)
 
+// TenantServiceContext binds the principal inside one active tenant with no
+// delegation, under a fixed ceiling: its grants intersected with users:read,
+// users:update and users:enable (a WebAuthn ceremony's needs). An ordinary
+// tenant-scoped identity: no bypass. ErrNoServicePrincipal when none is
+// configured; *service.DataPlaneRecyclingError while the data plane is
+// rebuilt; *TenantServiceContextError{TenantID, Reason, Err} for an empty,
+// invalid, system, unknown or not-active tenant, or an empty intersection.
+func (n *Node) TenantServiceContext(ctx context.Context, tenantID string) (context.Context, error)
+
 // pkg/auth/middleware — the one check both paths run.
 func (m *AuthMiddleware) AuthenticateDelegation(ctx context.Context, chain []*x509.Certificate) (context.Context, *auth.Identity, error)
 

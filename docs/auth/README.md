@@ -220,5 +220,25 @@ _, err := n.Client().Credentials().CredentialRetrieveBuffer(svcCtx, "ca-state")
 | Network | Refused on every transport: `AuthMiddleware.finalizeIdentity` rejects an identity whose subject starts with `qrdb-service:`, or that carries the principal marker, with `*ServicePrincipalPresentedError` (unwraps to `ErrUnauthenticated`). The one network path is a delegation certificate a tenant's own CA issued to the principal: it then acts inside that tenant, never the system tenant (`Node.DelegatedContext`) |
 | Forwarding | A call forwarded to another replica carries the `WithEmbeddedCaller` identity, never the principal |
 
+### Inside one tenant: the ceremony ceiling
+
+A host that runs a tenant's WebAuthn ceremonies (read the account, update it,
+activate it) acts inside that tenant, not the system tenant:
+
+```go
+sdk.RegisterPermissionRoleGrant("xkms", sdk.PermissionUsersRead, sdk.PermissionUsersUpdate, sdk.PermissionUsersEnable)
+tctx, err := n.TenantServiceContext(ctx, "acme") // "qrdb-service:xkms", tenant acme
+u, err := n.Client().Users().GetUserByUsername(tctx, "acme", "alice")
+```
+
+| Property | How |
+|---|---|
+| Authority | The principal's grants intersected with a fixed ceiling, `users:read`, `users:update` and `users:enable`. The ceiling is not configurable: a wider grant (`users:delete`, `users:create`, anything else) never reaches a tenant service context |
+| Scope | An ordinary tenant-scoped identity: the authorizer's existing checks refuse another tenant and every permission outside the intersection. No bypass |
+| Refusals | `ErrNoServicePrincipal` with no principal; `*service.DataPlaneRecyclingError` while the data plane is rebuilt; `*node.TenantServiceContextError` for an empty, invalid, system, unknown or not-active tenant, or when the principal holds none of the ceiling |
+| Audit | Actor `qrdb-service:<name>`, in that tenant's trail |
+| Network | Refused when presented, like every service-principal identity (`*ServicePrincipalPresentedError`) |
+| Modes | Standalone and raft alike |
+
 The engineering contract is in
 [../api-server/engineering.md](../api-server/engineering.md#service-principal).
