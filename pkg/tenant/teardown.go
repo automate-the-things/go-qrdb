@@ -95,6 +95,10 @@ type teardownSeams struct {
 	databases DatabaseLister
 	reclaimer KeyspaceReclaimer
 	homes     HomeRetirer
+	// identities releases the tenant's system-side identity-index claims
+	// and auditor records the completed delete; see teardown_identity.go.
+	identities    IdentityReleaser
+	deleteAuditor TeardownAuditor
 }
 
 // TeardownWiring is the post-construction wiring surface for DeleteTenant's

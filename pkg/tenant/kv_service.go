@@ -362,11 +362,17 @@ func (s *kvTenantService) finishTeardown(ctx context.Context, tenantID string) e
 	if err := s.reclaim(ctx, tenantID); err != nil {
 		return &TeardownError{TenantID: tenantID, Err: err}
 	}
+	// See TenantService.finishTeardown step 5a.
+	removed, err := s.releaseIdentities(ctx, tenantID)
+	if err != nil {
+		return &TeardownError{TenantID: tenantID, Err: err}
+	}
 	// Last: see TenantService.finishTeardown.
 	if err := markTornDown(ctx, s.store, tenantID); err != nil {
 		return &TeardownError{TenantID: tenantID, Err: err}
 	}
 
+	s.auditDeleted(ctx, tenantID, removed)
 	s.logger.Info("tenant deleted", slog.String("tenant_id", tenantID))
 	return nil
 }

@@ -1311,6 +1311,9 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 				return nil, &UserServiceError{Err: err}
 			}
 			n.StoreResolver = resolver
+			if idx, ierr := tenant.NewResolvedIdentityIndex(resolver); ierr == nil {
+				wireIdentityTeardown(n.Tenant, idx, infra.AuditLogger)
+			}
 			// An isolated tenant's CA and certificate records follow its
 			// identity into its home store.
 			if router, ok := n.CertProv.(cert.TenantStoreRouter); ok {
@@ -1394,6 +1397,9 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 			return nil, &UserServiceError{Err: rerr}
 		}
 		n.StoreResolver = resolver
+		if idx, ierr := tenant.NewResolvedIdentityIndex(resolver); ierr == nil {
+			wireIdentityTeardown(kvTenantSvc, idx, infra.AuditLogger)
+		}
 
 		routedUsers, uerr := user.NewRoutingService(resolver, userIDGen, userOpts...)
 		if uerr != nil {

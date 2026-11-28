@@ -1821,12 +1821,22 @@ func (s *TenantService) finishTeardown(ctx context.Context, tenantID string) err
 		return &TeardownError{TenantID: tenantID, Err: err}
 	}
 
+	// 5a. Release the tenant's identity-index claims. The index lives in
+	//     the system namespace, outside the prefix step 5 reclaims, and a
+	//     claim left behind keeps routing a by-id read of the deleted
+	//     tenant's users and roles (go-qrdb#1783).
+	removed, err := s.releaseIdentities(ctx, tenantID)
+	if err != nil {
+		return &TeardownError{TenantID: tenantID, Err: err}
+	}
+
 	// 6. Last: an undone id's teardown is complete. Nothing acknowledges
 	//    the undo before this commits.
 	if err := markTornDown(ctx, s.store, tenantID); err != nil {
 		return &TeardownError{TenantID: tenantID, Err: err}
 	}
 
+	s.auditDeleted(ctx, tenantID, removed)
 	s.logger.Info("tenant deleted", slog.String("tenant_id", tenantID))
 	return nil
 }

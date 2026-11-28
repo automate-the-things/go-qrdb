@@ -293,6 +293,15 @@ drop the tenant's databases first, then delete the tenant. The error names
 them. Each database's own drop reclaims that database's data, which is what
 keeps the tenant's delete quick.
 
+**Users and roles are removed by the delete.** Do not delete a tenant's users
+or roles before deleting the tenant: `qrdb tenant delete` removes them itself,
+including the system-side index entries that route a user or role id to its
+tenant. Afterwards no user or role of the tenant is found by id, by name or by
+email, and a new tenant with the same name sees none of them. The delete's
+audit record (`tenant_deleted`) carries `tenant_id`, `users_removed`,
+`roles_removed` and `groups_removed`. If removing them fails, the delete
+reports an error and a re-run completes it.
+
 **A tenant delete failed part-way.** Run it again. The teardown is idempotent
 and resumes; by the time anything can fail, the id is already retired, so
 nothing can attach to what is left. A delete against an id that was never used
