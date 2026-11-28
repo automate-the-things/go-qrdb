@@ -1729,6 +1729,7 @@ func (s *DatabaseService) createForTenantWithCredentials(ctx context.Context, cf
 				return nil, rerr
 			} else if root != "" {
 				cfg.DataDir = filepath.Join(root, "databases", cfg.Name)
+				cfg.DataDirDefault = true
 			}
 		case tenant.IsolationRaft:
 			if s.entitlementChecker != nil {
@@ -1753,6 +1754,7 @@ func (s *DatabaseService) createForTenantWithCredentials(ctx context.Context, cf
 				return nil, rerr
 			} else if root != "" {
 				cfg.DataDir = filepath.Join(root, "databases", cfg.Name)
+				cfg.DataDirDefault = true
 			}
 			// Capture the barrier custody: a platform-custody tenant skips
 			// the Phase 4c-1c key delivery below.

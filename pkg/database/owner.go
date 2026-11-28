@@ -133,7 +133,10 @@ func (m *Manager) RecordedDataDir(ctx context.Context, tenantID, name string) (d
 	if err != nil {
 		return "", false, err
 	}
-	if meta.DataDir == "" {
+	// A default the creating node resolved under its own tenant root names
+	// that node's disk, not an operator's choice: every node resolves its
+	// own default instead.
+	if meta.DataDir == "" || meta.DataDirDefault {
 		return "", false, nil
 	}
 	return meta.DataDir, true, nil

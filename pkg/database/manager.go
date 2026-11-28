@@ -1580,20 +1580,21 @@ func (m *Manager) updateSQL(db *Database, sqlCfg *SQLConfig) error {
 // update) while Drop's fence happens to be set does not silently clear it.
 func metaFromConfig(cfg DatabaseConfig, dropping bool, incarnation string) DatabaseMeta {
 	return DatabaseMeta{
-		TenantID:     cfg.TenantID,
-		Name:         cfg.Name,
-		Backend:      cfg.Backend,
-		Protocol:     cfg.Protocol,
-		DataDir:      cfg.DataDir,
-		Mode:         cfg.Mode,
-		StorageCodec: cfg.StorageCodec,
-		Replicas:     cfg.Replicas,
-		DedicatedWAL: cfg.DedicatedWAL,
-		Raft:         cfg.Raft,
-		Barrier:      cfg.Barrier,
-		SQL:          cfg.SQL,
-		Dropping:     dropping,
-		Incarnation:  incarnation,
+		TenantID:       cfg.TenantID,
+		Name:           cfg.Name,
+		Backend:        cfg.Backend,
+		Protocol:       cfg.Protocol,
+		DataDir:        cfg.DataDir,
+		DataDirDefault: cfg.DataDirDefault,
+		Mode:           cfg.Mode,
+		StorageCodec:   cfg.StorageCodec,
+		Replicas:       cfg.Replicas,
+		DedicatedWAL:   cfg.DedicatedWAL,
+		Raft:           cfg.Raft,
+		Barrier:        cfg.Barrier,
+		SQL:            cfg.SQL,
+		Dropping:       dropping,
+		Incarnation:    incarnation,
 	}
 }
 
@@ -2249,18 +2250,19 @@ func configFromMeta(meta DatabaseMeta) DatabaseConfig {
 		mode = ModeEmbedded
 	}
 	return DatabaseConfig{
-		TenantID:     meta.TenantID,
-		Name:         meta.Name,
-		Backend:      meta.Backend,
-		Protocol:     meta.Protocol,
-		DataDir:      meta.DataDir,
-		Mode:         mode,
-		StorageCodec: meta.StorageCodec,
-		Replicas:     meta.Replicas,
-		DedicatedWAL: meta.DedicatedWAL,
-		Raft:         meta.Raft,
-		Barrier:      meta.Barrier,
-		SQL:          meta.SQL,
+		TenantID:       meta.TenantID,
+		Name:           meta.Name,
+		Backend:        meta.Backend,
+		Protocol:       meta.Protocol,
+		DataDir:        meta.DataDir,
+		DataDirDefault: meta.DataDirDefault,
+		Mode:           mode,
+		StorageCodec:   meta.StorageCodec,
+		Replicas:       meta.Replicas,
+		DedicatedWAL:   meta.DedicatedWAL,
+		Raft:           meta.Raft,
+		Barrier:        meta.Barrier,
+		SQL:            meta.SQL,
 	}
 }
 

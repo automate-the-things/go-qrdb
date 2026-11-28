@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -363,6 +364,59 @@ func TestPlacementInfoSource_RecordedExplicitDataDir(t *testing.T) {
 	_, dataDir, _, ok, err = newSrc(failing).databaseAndPlacementInfo("rt", "orders")
 	if !errors.Is(err, readErr) || ok || dataDir != "" {
 		t.Fatalf("failing catalog read: (%q, ok %v, %v); want the read error, no directory", dataDir, ok, err)
+	}
+}
+
+// TestPlacementInfoSource_PeerResolvesDefaultDataDirUnderItsOwnRoot pins
+// that a raft tenant's database whose catalog records the default data_dir
+// the creating node resolved ({creatorRoot}/databases/{db}) starts on a peer
+// whose tenant root differs, at the peer's own {peerRoot}/databases/{db},
+// while an operator-set data_dir outside the peer's root is still refused.
+func TestPlacementInfoSource_PeerResolvesDefaultDataDirUnderItsOwnRoot(t *testing.T) {
+	mgr := claimingManager(t, volTestLogger(), t.TempDir())
+	ctx := tenant.WithTenantID(context.Background(), "rt")
+	creatorRoot := t.TempDir()
+	peerRoot := t.TempDir()
+	if _, err := mgr.CreateForTenant(ctx, database.DatabaseConfig{
+		Name: "orders", Backend: database.BackendPebble,
+		DataDir: filepath.Join(creatorRoot, "databases", "orders"), DataDirDefault: true,
+	}); err != nil {
+		t.Fatalf("CreateForTenant(default data_dir): %v", err)
+	}
+	if _, err := mgr.CreateForTenant(ctx, database.DatabaseConfig{
+		Name: "custom", Backend: database.BackendPebble,
+		DataDir: filepath.Join(creatorRoot, "custom"),
+	}); err != nil {
+		t.Fatalf("CreateForTenant(explicit data_dir): %v", err)
+	}
+	store := newPlacementStore(t)
+	for i, db := range []string{"orders", "custom"} {
+		if err := store.Put(context.Background(), &placement.Placement{
+			TenantID: "rt", Database: db, ShardID: uint64(7201 + i), RF: 1, LeaderReplicaID: 1,
+			Replicas: []placement.Replica{{ReplicaID: 1, NodeID: "peer:2", RaftAddr: "peer:2"}},
+		}); err != nil {
+			t.Fatalf("Put %s: %v", db, err)
+		}
+	}
+	src := &placementRaftInfoSource{
+		store: store, localNodeID: "peer:2", fallback: &managerRaftInfoSource{manager: mgr},
+		timeout: placementResolveTimeout,
+		localRootResolver: func(context.Context, string) (string, error) {
+			return peerRoot, nil
+		},
+	}
+
+	shardID, dataDir, _, ok, err := src.databaseAndPlacementInfo("rt", "orders")
+	want := filepath.Join(peerRoot, "databases", "orders")
+	if err != nil || !ok || shardID != 7201 || dataDir != want {
+		t.Fatalf("peer databaseAndPlacementInfo(orders) = (%d, %q, ok %v, %v); want (7201, %q, true, nil)",
+			shardID, dataDir, ok, err, want)
+	}
+
+	_, dataDir, _, ok, err = src.databaseAndPlacementInfo("rt", "custom")
+	var outside *database.DataDirOutsideTenantRootError
+	if !errors.As(err, &outside) || ok {
+		t.Fatalf("peer databaseAndPlacementInfo(custom) = (%q, ok %v, %v); want *DataDirOutsideTenantRootError", dataDir, ok, err)
 	}
 }
 

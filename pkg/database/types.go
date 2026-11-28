@@ -476,13 +476,19 @@ func (c *SQLConfig) EffectiveConcurrency() Concurrency {
 
 // DatabaseConfig defines the configuration for creating or opening a database.
 type DatabaseConfig struct {
-	TenantID     string         `yaml:"tenant_id,omitempty"     json:"tenant_id,omitempty"`
-	Name         string         `yaml:"name"                    json:"name"`
-	Backend      BackendType    `yaml:"backend"                 json:"backend"`
-	Protocol     ProtocolConfig `yaml:"protocol"                json:"protocol"`
-	DataDir      string         `yaml:"data_dir,omitempty"      json:"data_dir,omitempty"`
-	Mode         DatabaseMode   `yaml:"mode"                    json:"mode,omitempty"`
-	StorageCodec string         `yaml:"storage_codec,omitempty" json:"storage_codec,omitempty"`
+	TenantID string         `yaml:"tenant_id,omitempty"     json:"tenant_id,omitempty"`
+	Name     string         `yaml:"name"                    json:"name"`
+	Backend  BackendType    `yaml:"backend"                 json:"backend"`
+	Protocol ProtocolConfig `yaml:"protocol"                json:"protocol"`
+	DataDir  string         `yaml:"data_dir,omitempty"      json:"data_dir,omitempty"`
+	// DataDirDefault marks DataDir as the default the creating node resolved
+	// under its own tenant root ({tenantRoot}/databases/{name}), not one an
+	// operator named. That path names the creating node's disk: every other
+	// node resolves the default under its own tenant root. Set only by the
+	// server; never read from configuration or a request.
+	DataDirDefault bool         `yaml:"-"                       json:"-"`
+	Mode           DatabaseMode `yaml:"mode"                    json:"mode,omitempty"`
+	StorageCodec   string       `yaml:"storage_codec,omitempty" json:"storage_codec,omitempty"`
 	// Replicas is the requested replication factor for a dedicated-raft
 	// (IsolationRaft) database: the number of voting replicas to place across
 	// the cluster. It is meaningful only for raft-backed databases; for other
@@ -658,18 +664,22 @@ func (c *DatabaseConfig) BarrierOnDataPath() bool {
 
 // DatabaseMeta is a database's record in the Catalog.
 type DatabaseMeta struct {
-	TenantID     string                 `json:"tenant_id,omitempty"`
-	Name         string                 `json:"name"`
-	Backend      BackendType            `json:"backend"`
-	Protocol     ProtocolConfig         `json:"protocol,omitempty"`
-	DataDir      string                 `json:"data_dir,omitempty"`
-	Mode         DatabaseMode           `json:"mode,omitempty"`
-	StorageCodec string                 `json:"storage_codec,omitempty"`
-	Replicas     int                    `json:"replicas,omitempty"`
-	DedicatedWAL bool                   `json:"dedicated_wal,omitempty"`
-	Raft         *DatabaseRaftConfig    `json:"raft,omitempty"`
-	Barrier      *DatabaseBarrierConfig `json:"barrier,omitempty"`
-	SQL          *SQLConfig             `json:"sql,omitempty"`
+	TenantID string         `json:"tenant_id,omitempty"`
+	Name     string         `json:"name"`
+	Backend  BackendType    `json:"backend"`
+	Protocol ProtocolConfig `json:"protocol,omitempty"`
+	DataDir  string         `json:"data_dir,omitempty"`
+	// DataDirDefault records that DataDir is the default the creating node
+	// resolved under its tenant root, not an operator-set data_dir
+	// (DatabaseConfig.DataDirDefault).
+	DataDirDefault bool                   `json:"data_dir_default,omitempty"`
+	Mode           DatabaseMode           `json:"mode,omitempty"`
+	StorageCodec   string                 `json:"storage_codec,omitempty"`
+	Replicas       int                    `json:"replicas,omitempty"`
+	DedicatedWAL   bool                   `json:"dedicated_wal,omitempty"`
+	Raft           *DatabaseRaftConfig    `json:"raft,omitempty"`
+	Barrier        *DatabaseBarrierConfig `json:"barrier,omitempty"`
+	SQL            *SQLConfig             `json:"sql,omitempty"`
 
 	// Dropping is true from the moment Manager.Drop fences this database
 	// (step 0, before it reclaims the keyspace) until the drop finishes and

@@ -101,13 +101,14 @@ func rootClaimIndexedKey(tenantID string) string {
 func rootClaim(meta DatabaseMeta, state string, claimedAt time.Time) ([]byte, error) {
 	return json.Marshal(rootClaimRecord{
 		DatabaseMeta: DatabaseMeta{
-			TenantID:    meta.TenantID,
-			Name:        meta.Name,
-			Incarnation: meta.Incarnation,
-			Backend:     meta.Backend,
-			Protocol:    meta.Protocol,
-			Mode:        meta.Mode,
-			DataDir:     meta.DataDir,
+			TenantID:       meta.TenantID,
+			Name:           meta.Name,
+			Incarnation:    meta.Incarnation,
+			Backend:        meta.Backend,
+			Protocol:       meta.Protocol,
+			Mode:           meta.Mode,
+			DataDir:        meta.DataDir,
+			DataDirDefault: meta.DataDirDefault,
 		},
 		State:     state,
 		ClaimedAt: claimedAt.UTC(),
