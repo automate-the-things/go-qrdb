@@ -449,6 +449,56 @@ func (c *faultCluster) leader(t *testing.T, among []int, afterTerm uint64, timeo
 	return leader, term
 }
 
+// electedWithin waits for a node among `among` to lead a term after
+// afterTerm and holds the election to bound, counted from since, in
+// protocol time rather than observation time. Only a positive observation
+// fails the bound: a sweep that began after since+bound in which every node
+// in among answered /status and none led a later term. A sweep in which a
+// status request failed observed nothing (a loaded runner, a stalled
+// disk), so polling goes on, up to faultRecoveryTimeout, until the nodes
+// answer; a cluster that never does fails as unobservable, not as slow to
+// elect. Each finding logs its time since `since` and the status-request
+// latency of the sweep that saw it.
+func (c *faultCluster) electedWithin(t *testing.T, among []int, afterTerm uint64, since time.Time, bound time.Duration) (int, uint64) {
+	t.Helper()
+	var last string
+	var overBound bool
+	leader, term := -1, uint64(0)
+	if !pollUntil(faultRecoveryTimeout, faultPollInterval, func() bool {
+		sweep := time.Now()
+		answered := 0
+		for _, i := range among {
+			reqStart := time.Now()
+			s, err := c.dataShard(i)
+			latency := time.Since(reqStart)
+			if err != nil {
+				last = fmt.Sprintf("node %d not observed (status %v): %v", c.nodes[i].replicaID, latency, err)
+				continue
+			}
+			answered++
+			if s.IsLeader && s.Term > afterTerm {
+				leader, term = i, s.Term
+				t.Logf("node %d leads term %d, observed %v after the cut; that status request took %v (bound %v)",
+					c.nodes[i].replicaID, s.Term, time.Since(since), latency, bound)
+				return true
+			}
+			last = fmt.Sprintf("node %d: leader %d term %d (status %v)", c.nodes[i].replicaID, s.LeaderID, s.Term, latency)
+		}
+		overBound = answered == len(among) && sweep.Sub(since) >= bound
+		if overBound {
+			last = fmt.Sprintf("%s; sweep began %v after the cut, took %v", last, sweep.Sub(since), time.Since(sweep))
+		}
+		return overBound
+	}) {
+		t.Fatalf("no node of %d answered /status showing a leader in a term after %d within %v: unobservable (last: %s)",
+			len(among), afterTerm, faultRecoveryTimeout, last)
+	}
+	if overBound {
+		t.Fatalf("no leader in a term after %d within %v of the cut: every node answered and none leads (last: %s)", afterTerm, bound, last)
+	}
+	return leader, term
+}
+
 // waitSettled waits until every node reports every shard it hosts healthy
 // enough to serve and every node agrees on each shard's leader, and returns
 // the index of the data shard's leader. A halted shard fails the test at
