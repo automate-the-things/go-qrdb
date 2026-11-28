@@ -253,6 +253,19 @@ const VerifiableLogSealed feature.Feature = "verifiable-log-sealed"
 // does not sweep until the feature is active cluster-wide.
 const PendingUserTTL feature.Feature = "pending-user-ttl"
 
+// IndexCatalog gates the index catalog: the record of a secondary index's
+// definition that the apply batch of its create writes (index.CatalogKey),
+// from which an engine opened over storage that outlived the create -- a
+// reopened standalone store, a snapshot recovery -- restores the index. The
+// record is replicated state: it is in replica hashes and travels in
+// snapshots. A member that predates it writes no record, so a group whose
+// members disagree would diverge; the index service therefore proposes a
+// create that writes the record (protocol.IndexCreateOptions.Catalog) only
+// once the feature is active on the group. An index created before then is
+// not in the catalog and is not restored on a fresh engine until it is
+// created again.
+const IndexCatalog feature.Feature = "index-catalog"
+
 // VectorManhattan is the Manhattan (L1) distance metric on a FLAT or IVF
 // vector namespace: record metric value 3 (pkg/vector DistanceManhattan),
 // which a binary from before it refuses as an unknown metric while its
@@ -260,6 +273,15 @@ const PendingUserTTL feature.Feature = "pending-user-ttl"
 // a typed failed-precondition error until every replica of the group
 // advertises it (docs/vectors/architecture.md).
 const VectorManhattan feature.Feature = "vector-manhattan"
+
+// VectorMetadataMerge is the OpVectorUpdateMetadata layout that carries a
+// merge flag and a delete-key block after the timestamp
+// (protocol.EncodeVectorUpdateMetadata). A binary from before it reads the
+// flag byte as the start of the metadata block, so it would apply a
+// different metadata set than its up-to-date peers. A metadata update is
+// refused with a typed failed-precondition error until every replica of the
+// group advertises it (docs/vectors/architecture.md).
+const VectorMetadataMerge feature.Feature = "vector-metadata-merge"
 
 // CommandCaps is the admission cap a capped command carries: the
 // timeseries.max_metrics trailer on OpTSWrite, OpTSWritePoint and
@@ -302,7 +324,7 @@ const IndexRescope feature.Feature = "index-rescope"
 
 // supported lists the features this binary implements. A new feature is
 // added here, and to nothing else in this package.
-var supported = []feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope}
+var supported = []feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VectorMetadataMerge}
 
 // Supported returns the features this binary implements.
 func Supported() []feature.Feature {
