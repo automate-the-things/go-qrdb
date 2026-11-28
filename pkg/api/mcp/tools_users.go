@@ -227,12 +227,12 @@ func userTools(svc user.UserServicer, factorSvc user.FactorLister, authMW *authm
 		{
 			Tool:    toolUserGetByUsername(),
 			Perm:    permission.UsersRead,
-			Handler: handleUserGetByUsername(svc, factorSvc),
+			Handler: handleUserGetByUsername(svc, factorSvc, authMW),
 		},
 		{
 			Tool:    toolUserGetByEmail(),
 			Perm:    permission.UsersRead,
-			Handler: handleUserGetByEmail(svc, factorSvc),
+			Handler: handleUserGetByEmail(svc, factorSvc, authMW),
 		},
 		{
 			Tool:    toolUserGetByCertThumbprint(),
@@ -269,7 +269,7 @@ func userTools(svc user.UserServicer, factorSvc user.FactorLister, authMW *authm
 		{
 			Tool:    toolUserList(),
 			Perm:    permission.UsersList,
-			Handler: handleUserList(svc, factorSvc),
+			Handler: handleUserList(svc, factorSvc, authMW),
 		},
 		{
 			Tool:    toolUserEnable(),
@@ -456,7 +456,7 @@ func toolUserGetByUsername() mcp.Tool {
 
 // handleUserGetByUsername returns a tool handler that delegates to
 // svc.GetUserByUsername.
-func handleUserGetByUsername(svc user.UserServicer, factorSvc user.FactorLister) mcpserver.ToolHandlerFunc {
+func handleUserGetByUsername(svc user.UserServicer, factorSvc user.FactorLister, authMW *authmw.AuthMiddleware) mcpserver.ToolHandlerFunc {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		tenantID := mcp.ParseString(req, "tenant_id", "")
 		username := mcp.ParseString(req, "username", "")
@@ -464,6 +464,11 @@ func handleUserGetByUsername(svc user.UserServicer, factorSvc user.FactorLister)
 			return mcp.NewToolResultError("username is required"), nil
 		}
 
+		// A user in another tenant needs users:read:cross (#1768).
+		ctx, cerr := authMW.AuthorizeCrossTenantRead(ctx, tenantID, permission.UsersRead)
+		if cerr != nil {
+			return authzToolError(cerr), nil
+		}
 		u, err := svc.GetUserByUsername(ctx, tenantID, username)
 		if err != nil {
 			return nil, &ToolError{Tool: "qrdb_user_get_by_username", Err: err}
@@ -494,7 +499,7 @@ func toolUserGetByEmail() mcp.Tool {
 
 // handleUserGetByEmail returns a tool handler that delegates to
 // svc.GetUserByEmail.
-func handleUserGetByEmail(svc user.UserServicer, factorSvc user.FactorLister) mcpserver.ToolHandlerFunc {
+func handleUserGetByEmail(svc user.UserServicer, factorSvc user.FactorLister, authMW *authmw.AuthMiddleware) mcpserver.ToolHandlerFunc {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		tenantID := mcp.ParseString(req, "tenant_id", "")
 		email := mcp.ParseString(req, "email", "")
@@ -502,6 +507,11 @@ func handleUserGetByEmail(svc user.UserServicer, factorSvc user.FactorLister) mc
 			return mcp.NewToolResultError("email is required"), nil
 		}
 
+		// A user in another tenant needs users:read:cross (#1768).
+		ctx, cerr := authMW.AuthorizeCrossTenantRead(ctx, tenantID, permission.UsersRead)
+		if cerr != nil {
+			return authzToolError(cerr), nil
+		}
 		u, err := svc.GetUserByEmail(ctx, tenantID, email)
 		if err != nil {
 			return nil, &ToolError{Tool: "qrdb_user_get_by_email", Err: err}
@@ -903,10 +913,16 @@ func toolUserList() mcp.Tool {
 }
 
 // handleUserList returns a tool handler that delegates to svc.ListUsers.
-func handleUserList(svc user.UserServicer, factorSvc user.FactorLister) mcpserver.ToolHandlerFunc {
+func handleUserList(svc user.UserServicer, factorSvc user.FactorLister, authMW *authmw.AuthMiddleware) mcpserver.ToolHandlerFunc {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		tenantID := mcp.ParseString(req, "tenant_id", "")
+		// Another tenant's users need users:list:cross (#1768).
+		ctx, cerr := authMW.AuthorizeCrossTenantRead(ctx, tenantID, permission.UsersList)
+		if cerr != nil {
+			return authzToolError(cerr), nil
+		}
 		resp, err := svc.ListUsers(ctx, &user.ListUsersRequest{
-			TenantID: mcp.ParseString(req, "tenant_id", ""),
+			TenantID: tenantID,
 			Page:     mcp.ParseInt(req, "page", 0),
 			PageSize: mcp.ParseInt(req, "page_size", 0),
 		})
