@@ -75,7 +75,17 @@ func (t *Transport) admit(ctx context.Context, method string) (context.Context, 
 	if err := t.gate(method); err != nil {
 		return ctx, err
 	}
-	return t.bind(ctx, method)
+	if err := ceremonyGate(ctx, method); err != nil {
+		return ctx, err
+	}
+	bctx, err := t.bind(ctx, method)
+	if err != nil {
+		return bctx, err
+	}
+	if err := ceremonyGate(bctx, method); err != nil {
+		return ctx, err
+	}
+	return bctx, nil
 }
 
 // bind runs the installed ContextBinder on ctx, unless this binder already

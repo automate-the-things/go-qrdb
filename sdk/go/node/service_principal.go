@@ -142,16 +142,29 @@ func (n *Node) DelegatedContext(ctx context.Context, chain []*x509.Certificate) 
 	return srv.AuthenticateDelegation(ctx, chain)
 }
 
-// tenantServiceCeiling is the fixed ceiling of a tenant service context: the
-// permissions a WebAuthn ceremony needs on the tenant's own users (read the
-// account, update it, activate it). It is not configurable: the principal's
-// grants are intersected with it, so a wider grant never widens a tenant
-// service context.
-var tenantServiceCeiling = map[permission.Permission]struct{}{
-	permission.UsersRead:   {},
-	permission.UsersUpdate: {},
-	permission.UsersEnable: {},
+// ceremonyOperationGrants maps each tenant service ceremony operation to the
+// permission it is authorized under: reading one user by id or by email
+// (users:read), activating a pending user, pending to active only
+// (users:enable, the conditional ActivatePending), and activating a pending
+// user with a certificate binding in one write (users:add-cert-binding,
+// ActivateWithCertBinding, every other lifecycle state refused). The
+// permissions only authorize those three operations: the embedded transport
+// refuses every other method a ceremony identity calls -- UpdateUser and
+// EnableUser included, so no LastAuth or display-name write -- with
+// *CeremonyOperationRefusedError, whatever the principal's grants hold.
+var ceremonyOperationGrants = []permission.Permission{
+	permission.UsersRead,
+	permission.UsersEnable,
+	permission.UsersAddCertBinding,
 }
+
+// ErrCeremonyOperationRefused is matched (errors.Is) by the refusal of any
+// operation a tenant service context calls outside its ceremony operations.
+var ErrCeremonyOperationRefused = auth.ErrCeremonyOperationRefused
+
+// CeremonyOperationRefusedError is the typed refusal of an operation outside
+// the ceremony operations; it matches ErrCeremonyOperationRefused.
+type CeremonyOperationRefusedError = auth.CeremonyOperationRefusedError
 
 // TenantServiceContextError reports why TenantServiceContext refused to act
 // inside a tenant. Match it with errors.As.
@@ -177,19 +190,23 @@ func (e *TenantServiceContextError) Error() string {
 func (e *TenantServiceContextError) Unwrap() error { return e.Err }
 
 // TenantServiceContext returns ctx carrying the node's service principal
-// acting inside one tenant, under a fixed ceiling: the principal's grants
-// intersected with users:read, users:update and users:enable. The identity
-// is an ordinary tenant-scoped principal, so the authorizer refuses calls on
-// any other tenant and any permission outside the intersection with its
-// existing checks, and records each decision under "qrdb-service:<name>" in
+// acting inside one tenant, limited to the ceremony operations: read one
+// user of the tenant by id or by email (GetUser, GetUserByEmail; ID, Email,
+// Name, TenantID, Lifecycle and AuthMethods only), ActivatePending (pending
+// to active only) and ActivateWithCertBinding (a pending user only, binding
+// and activation in one write). Every other operation is refused
+// with *CeremonyOperationRefusedError, UpdateUser and EnableUser included,
+// whatever the principal's grants hold. The identity is tenant-scoped and
+// marked auth.TenantServiceCeremonyKind, so the authorizer refuses calls on
+// any other tenant with its existing checks, and records each decision under "qrdb-service:<name>" in
 // that tenant's audit trail. Network transports refuse the identity when it
 // is presented, as they refuse every service-principal identity.
 //
 // It fails closed: ErrNoServicePrincipal when no principal is configured;
 // *service.DataPlaneRecyclingError while the data plane is being rebuilt;
 // *TenantServiceContextError when tenantID is empty, invalid, the system
-// tenant, unknown or not active, or when the principal holds none of the
-// ceiling's permissions.
+// tenant, unknown or not active, or when the principal holds no grant of a
+// ceremony operation.
 func (n *Node) TenantServiceContext(ctx context.Context, tenantID string) (context.Context, error) {
 	if n.servicePrincipal == "" {
 		return nil, ErrNoServicePrincipal
@@ -221,16 +238,20 @@ func (n *Node) TenantServiceContext(ctx context.Context, tenantID string) (conte
 		}
 		return nil, &TenantServiceContextError{TenantID: tenantID, Reason: "tenant is not active (" + status + ")"}
 	}
-	var perms []string
+	held := make(map[permission.Permission]struct{})
 	for _, p := range permission.RolePermissions(n.servicePrincipal) {
-		if _, ok := tenantServiceCeiling[p]; ok {
+		held[p] = struct{}{}
+	}
+	var perms []string
+	for _, p := range ceremonyOperationGrants {
+		if _, ok := held[p]; ok {
 			perms = append(perms, string(p))
 		}
 	}
 	if len(perms) == 0 {
-		return nil, &TenantServiceContextError{TenantID: tenantID, Reason: "the service principal holds none of users:read, users:update, users:enable"}
+		return nil, &TenantServiceContextError{TenantID: tenantID, Reason: "the service principal holds no grant of a ceremony operation (reading a user, activating a pending user, activating it with a certificate binding)"}
 	}
-	identity := auth.NewServicePrincipal(n.servicePrincipal, tenantID, perms)
+	identity := auth.NewTenantServiceCeremony(n.servicePrincipal, tenantID, perms)
 	return tenant.WithTenantID(auth.WithIdentity(ctx, identity), tenantID), nil
 }
 

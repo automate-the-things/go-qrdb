@@ -1,0 +1,72 @@
+// Copyright (c) 2026 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package embedded
+
+import (
+	"context"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/user"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+)
+
+// ceremonyOperations is the fixed set of embedded methods a tenant service
+// ceremony identity (auth.IsTenantServiceCeremony) may call, and nothing
+// else: read one user of its tenant by id or by email, activate a pending
+// user (pending to active only, conditional), and activate a pending user
+// with a certificate binding (binding and activation in one write, every
+// other lifecycle state refused with *user.AccountNotPendingError). Every
+// other method -- UpdateUser and EnableUser included, and any LastAuth or
+// display-name write -- is refused with *auth.CeremonyOperationRefusedError
+// whatever the node's grants hold.
+var ceremonyOperations = map[string]struct{}{
+	"GetUser":                 {},
+	"GetUserByEmail":          {},
+	"ActivatePending":         {},
+	"ActivateWithCertBinding": {},
+}
+
+// ceremonyGate refuses method when ctx carries a tenant service ceremony
+// identity and method is not a ceremony operation.
+func ceremonyGate(ctx context.Context, method string) error {
+	if !auth.IsTenantServiceCeremony(auth.IdentityFromContext(ctx)) {
+		return nil
+	}
+	if _, ok := ceremonyOperations[method]; ok {
+		return nil
+	}
+	return &auth.CeremonyOperationRefusedError{Method: method}
+}
+
+// ceremonyTransportUser renders u for the caller: a tenant service ceremony
+// sees ID, Email, Name, TenantID, Lifecycle and AuthMethods only (no
+// bindings, roles, attributes, factors or timestamps); any other caller gets
+// the full userToTransport view.
+func ceremonyTransportUser(ctx context.Context, lister user.FactorLister, u *user.User) (*transport.User, error) {
+	if !auth.IsTenantServiceCeremony(auth.IdentityFromContext(ctx)) {
+		return userToTransport(ctx, lister, u)
+	}
+	if u == nil {
+		return nil, nil
+	}
+	return &transport.User{
+		ID:          u.ID,
+		Email:       u.Email,
+		Name:        u.Name,
+		TenantID:    u.TenantID,
+		Lifecycle:   string(u.Lifecycle),
+		AuthMethods: append([]string(nil), u.AuthMethods...),
+	}, nil
+}

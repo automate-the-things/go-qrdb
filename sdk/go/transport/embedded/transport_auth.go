@@ -96,7 +96,7 @@ func (t *Transport) GetUser(ctx context.Context, id uint64) (*transport.User, er
 	if err != nil {
 		return nil, err
 	}
-	return userToTransport(ctx, t.userAuthFactorSvc, u)
+	return ceremonyTransportUser(ctx, t.userAuthFactorSvc, u)
 }
 
 // GetUserByUsername retrieves a user by tenant-scoped username via the
@@ -135,7 +135,7 @@ func (t *Transport) GetUserByEmail(ctx context.Context, tenantID, email string) 
 	if err != nil {
 		return nil, err
 	}
-	return userToTransport(ctx, t.userAuthFactorSvc, u)
+	return ceremonyTransportUser(ctx, t.userAuthFactorSvc, u)
 }
 
 // GetUserByCertThumbprint resolves a user by mTLS SPKI thumbprint via the
@@ -203,7 +203,7 @@ func (t *Transport) ActivateWithCertBinding(ctx context.Context, userID uint64, 
 	if err != nil {
 		return nil, err
 	}
-	return userToTransport(ctx, t.userAuthFactorSvc, u)
+	return ceremonyTransportUser(ctx, t.userAuthFactorSvc, u)
 }
 
 // RemoveCertBinding withdraws an mTLS SPKI thumbprint from a user via the
@@ -356,7 +356,7 @@ func (t *Transport) ActivatePending(ctx context.Context, userID uint64) (*transp
 	if err != nil {
 		return nil, err
 	}
-	return userToTransport(ctx, t.userAuthFactorSvc, u)
+	return ceremonyTransportUser(ctx, t.userAuthFactorSvc, u)
 }
 
 // DisableUser deactivates a user account via the embedded user service.

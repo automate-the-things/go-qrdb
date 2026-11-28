@@ -22,7 +22,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/auth/rbac"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
@@ -36,7 +35,7 @@ import (
 func TestTenantServiceContext_Raft(t *testing.T) {
 	ctx := context.Background()
 	principal := "tsc-raft-" + strings.ToLower(strings.ReplaceAll(t.Name(), "/", "-"))
-	permission.RegisterRoleGrant(principal, permission.UsersRead, permission.UsersDelete)
+	permission.RegisterRoleGrant(principal, permission.UsersRead, permission.UsersUpdate, permission.UsersEnable, permission.UsersDelete)
 
 	cfg := newRaftIsolationConfig(t)
 	n, err := NewClusteredNode(ctx, cfg, raftMembers(), nil,
@@ -62,15 +61,24 @@ func TestTenantServiceContext_Raft(t *testing.T) {
 	require.NoError(t, err)
 	users := n.Client().Users()
 
-	u, err := users.GetUserByUsername(svcCtx, "acme", "acme-member")
+	member, err := n.Services().User.GetUserByUsername(tenant.WithTenantID(ctx, "acme"), "acme", "acme-member")
+	require.NoError(t, err)
+	u, err := users.GetUser(svcCtx, member.ID)
 	require.NoError(t, err, "users:read in the context's own tenant")
+	_, err = users.GetUserByUsername(svcCtx, "acme", "acme-member")
+	require.Truef(t, errors.Is(err, ErrCeremonyOperationRefused), "GetUserByUsername = %v (%T); want ErrCeremonyOperationRefused", err, err)
 
-	var denied *rbac.PermissionDeniedError
 	err = users.DeleteUser(svcCtx, u.ID)
-	require.Truef(t, errors.As(err, &denied), "DeleteUser outside the ceiling = %v (%T); want *rbac.PermissionDeniedError", err, err)
+	require.Truef(t, errors.Is(err, ErrCeremonyOperationRefused), "DeleteUser = %v (%T); want ErrCeremonyOperationRefused", err, err)
+	err = users.EnableUser(svcCtx, u.ID)
+	require.Truef(t, errors.Is(err, ErrCeremonyOperationRefused), "EnableUser = %v (%T); want ErrCeremonyOperationRefused", err, err)
+	_, err = users.UpdateUser(svcCtx, &transport.UpdateUserRequest{ID: u.ID, Email: "taken@example.com"})
+	require.Truef(t, errors.Is(err, ErrCeremonyOperationRefused), "UpdateUser = %v (%T); want ErrCeremonyOperationRefused", err, err)
 
-	_, err = users.GetUserByUsername(svcCtx, "globex", "globex-member")
-	require.Error(t, err, "users:read in another tenant must be refused")
+	other, err := n.Services().User.GetUserByUsername(tenant.WithTenantID(ctx, "globex"), "globex", "globex-member")
+	require.NoError(t, err)
+	_, err = users.GetUser(svcCtx, other.ID)
+	require.Error(t, err, "users:read of another tenant's user by id must be refused")
 
 	_, err = users.ListUsers(svcCtx, &transport.ListUsersRequest{TenantID: "globex"})
 	require.Error(t, err, "listing another tenant's users must be refused")

@@ -47,38 +47,74 @@ func TestTenantServiceContext_ActsInOneTenantUnderTheCeiling(t *testing.T) {
 	}
 	users := n.Client().Users()
 
-	u, err := users.GetUserByUsername(ctx, delegatingTenant, delegatingTenant+"-admin")
+	member, err := n.Services().User.GetUserByUsername(tenant.WithTenantID(context.Background(), delegatingTenant), delegatingTenant, delegatingTenant+"-admin")
 	if err != nil {
-		t.Fatalf("GetUserByUsername in %s: %v", delegatingTenant, err)
+		t.Fatalf("resolve %s-admin: %v", delegatingTenant, err)
 	}
-	if _, err := users.UpdateUser(ctx, &transport.UpdateUserRequest{ID: u.ID, Name: "Ceremony Updated"}); err != nil {
-		t.Fatalf("UpdateUser in %s: %v", delegatingTenant, err)
+	u, err := users.GetUser(ctx, member.ID)
+	if err != nil {
+		t.Fatalf("GetUser in %s: %v", delegatingTenant, err)
 	}
-	if err := users.EnableUser(ctx, u.ID); err != nil {
-		t.Fatalf("EnableUser in %s: %v", delegatingTenant, err)
-	}
-
-	// Outside the ceiling: refused although the principal holds the grant.
-	var denied *sdk.PermissionDeniedError
-	if err := users.DeleteUser(ctx, u.ID); !errors.As(err, &denied) {
-		t.Fatalf("DeleteUser = %v (%T); want *PermissionDeniedError", err, err)
-	}
-	if _, err := users.CreateUser(ctx, &transport.CreateUserRequest{
-		Username: "ceremony-new", WithoutEmailLoginKey: true, TenantID: delegatingTenant,
-	}); !errors.As(err, &denied) {
-		t.Fatalf("CreateUser = %v (%T); want *PermissionDeniedError", err, err)
+	if u.Username != "" || u.RoleIDs != nil || u.CreatedAt != "" {
+		t.Errorf("GetUser under the ceremony returned more than the ceremony view: %+v", u)
 	}
 
-	// Another tenant and the system tenant: refused.
-	for _, other := range []string{otherTenant, tenantid.System} {
-		if _, err := users.GetUserByUsername(ctx, other, other+"-admin"); err == nil {
-			t.Errorf("GetUserByUsername in %s admitted the %s tenant service context", other, delegatingTenant)
+	// ActivatePending on an active user: refused by the conditional activation.
+	var notPending *transport.AccountNotPendingError
+	if _, err := users.ActivatePending(ctx, u.ID); !errors.As(err, &notPending) {
+		t.Fatalf("ActivatePending(active) = %v (%T); want *AccountNotPendingError", err, err)
+	}
+
+	// Outside the ceremony operations: refused although the principal holds the grant.
+	refusedOps := map[string]error{
+		"UpdateUser": func() error {
+			_, err := users.UpdateUser(ctx, &transport.UpdateUserRequest{ID: u.ID, Name: "Ceremony Updated"})
+			return err
+		}(),
+		"EnableUser": users.EnableUser(ctx, u.ID),
+		"DeleteUser": users.DeleteUser(ctx, u.ID),
+		"GetUserByUsername": func() error {
+			_, err := users.GetUserByUsername(ctx, delegatingTenant, delegatingTenant+"-admin")
+			return err
+		}(),
+		"CreateUser": func() error {
+			_, err := users.CreateUser(ctx, &transport.CreateUserRequest{
+				Username: "ceremony-new", WithoutEmailLoginKey: true, TenantID: delegatingTenant,
+			})
+			return err
+		}(),
+	}
+	for op, err := range refusedOps {
+		var refused *node.CeremonyOperationRefusedError
+		if !errors.As(err, &refused) || !errors.Is(err, node.ErrCeremonyOperationRefused) || refused.Method != op {
+			t.Errorf("%s = %v (%T); want *CeremonyOperationRefusedError for %s", op, err, err, op)
 		}
+	}
+	after, err := users.GetUser(ctx, u.ID)
+	if err != nil {
+		t.Fatalf("GetUser after refusals: %v", err)
+	}
+	if after.Name != u.Name {
+		t.Errorf("a refused UpdateUser changed Name to %q", after.Name)
+	}
+
+	// Another tenant's user, by id, and the system tenant by email: refused.
+	for _, other := range []string{otherTenant} {
+		ou, err := n.Services().User.GetUserByUsername(tenant.WithTenantID(context.Background(), other), other, other+"-admin")
+		if err != nil {
+			t.Fatalf("resolve %s-admin: %v", other, err)
+		}
+		if _, err := users.GetUser(ctx, ou.ID); err == nil {
+			t.Errorf("GetUser of a %s user admitted the %s tenant service context", other, delegatingTenant)
+		}
+	}
+	if _, err := users.GetUserByEmail(ctx, tenantid.System, "admin@system.test"); err == nil {
+		t.Errorf("GetUserByEmail in the system tenant admitted the %s tenant service context", delegatingTenant)
 	}
 
 	// Each allowed decision is recorded under the principal in the tenant's trail.
 	subject := sdk.ServicePrincipalSubjectPrefix + principal
-	for _, p := range []permission.Permission{permission.UsersRead, permission.UsersUpdate, permission.UsersEnable} {
+	for _, p := range []permission.Permission{permission.UsersRead, permission.UsersEnable} {
 		page, err := trail.Query(context.Background(), audit.Filter{
 			TenantID: delegatingTenant, Actor: subject, Action: "auth.authorize", Resource: string(p), Outcome: "success",
 		})
