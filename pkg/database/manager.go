@@ -86,6 +86,26 @@ type ReservedRootsReporter interface {
 	ReservedRoots() ([]string, error)
 }
 
+// TenantHomeRoot is one known tenant's home directory on this node: the
+// directory holding its home store, its barrier metadata and its databases'
+// default stores.
+type TenantHomeRoot struct {
+	TenantID string
+	Root     string
+}
+
+// TenantHomeRootsReporter is implemented by a BackendFactory that knows the
+// home directory of every tenant on this node -- the default
+// <dataDir>/tenants/<id> and a volume-pool tenant's data root -- whether or
+// not the tenant is sealed and whether or not it has databases. No
+// database's data directory may equal or contain any tenant's home, nor lie
+// inside another tenant's home: a drop removes the directory it owns, and
+// that would take the tenant's IAM and barrier store with it. An error
+// means a home cannot be located, and the data directory is refused.
+type TenantHomeRootsReporter interface {
+	TenantHomeRoots() ([]TenantHomeRoot, error)
+}
+
 // Manager manages the lifecycle of all databases. It creates isolated
 // storage directories for each database and provides CRUD operations.
 //
@@ -1139,7 +1159,7 @@ func (m *Manager) drop(ctx context.Context, key dbKey, db *Database) error {
 			if err := m.recordRootConflict(ctx, key, name, root); err != nil {
 				return &DropError{Name: name, Err: err}
 			}
-			if err := m.removableRoot(name, root); err != nil {
+			if err := m.removableRoot(key.tenant, name, root); err != nil {
 				return &DropError{Name: name, Err: err}
 			}
 			if err := os.RemoveAll(root); err != nil {
@@ -1154,6 +1174,13 @@ func (m *Manager) drop(ctx context.Context, key dbKey, db *Database) error {
 		for _, dir := range owner.ExternalDirs() {
 			if strings.TrimSpace(dir) == "" {
 				continue
+			}
+			resolvedDir, err := resolveDataDir(dir)
+			if err != nil {
+				return &DropError{Name: name, Err: &InvalidDataDirError{Name: name, DataDir: dir, Err: err}}
+			}
+			if err := m.tenantHomeConflict(key.tenant, name, dir, resolvedDir); err != nil {
+				return &DropError{Name: name, Err: err}
 			}
 			if err := os.RemoveAll(dir); err != nil {
 				return &DropError{Name: name, Err: err}
@@ -2538,6 +2565,11 @@ func (m *Manager) validateDataDir(tenantID, name, dataDir string) error {
 	if err := m.reservedPathConflict(name, dataDir, resolved, root); err != nil {
 		return err
 	}
+	// Never a tenant's home, an ancestor of one, or inside another
+	// tenant's home, whether or not that tenant has databases.
+	if err := m.tenantHomeConflict(tenantID, name, dataDir, resolved); err != nil {
+		return err
+	}
 
 	// Never inside -- or the parent of -- this database's own catalog
 	// directory (the barrier metadata store): a DataDir reaching into dbDir
@@ -2643,7 +2675,7 @@ func (m *Manager) reservedPathConflict(name, dataDir, resolved, root string) err
 // removableRoot refuses to remove a database's owned store root that
 // overlaps a node store (reservedPathConflict): a record written before a
 // reservation existed must not take the control plane with it on drop.
-func (m *Manager) removableRoot(name, dataRoot string) error {
+func (m *Manager) removableRoot(tenantID, name, dataRoot string) error {
 	resolved, err := resolveDataDir(dataRoot)
 	if err != nil {
 		return &InvalidDataDirError{Name: name, DataDir: dataRoot, Err: err}
@@ -2652,7 +2684,44 @@ func (m *Manager) removableRoot(name, dataRoot string) error {
 	if err != nil {
 		return &InvalidDataDirError{Name: name, DataDir: dataRoot, Err: err}
 	}
-	return m.reservedPathConflict(name, dataRoot, resolved, root)
+	if err := m.reservedPathConflict(name, dataRoot, resolved, root); err != nil {
+		return err
+	}
+	return m.tenantHomeConflict(tenantID, name, dataRoot, resolved)
+}
+
+// tenantHomeConflict refuses a data directory that equals or contains any
+// tenant's home on this node, or lies inside the home of a tenant other than
+// tenantID. The homes come from the backend factory (TenantHomeRootsReporter)
+// on every call, so a tenant created since -- with no databases, sealed or
+// not -- is protected at create and again at the removal of a drop. A home
+// list that cannot be read refuses the directory.
+func (m *Manager) tenantHomeConflict(tenantID, name, dataDir, resolved string) error {
+	r, ok := m.factory.(TenantHomeRootsReporter)
+	if !ok {
+		return nil
+	}
+	homes, err := r.TenantHomeRoots()
+	if err != nil {
+		return &InvalidDataDirError{Name: name, DataDir: dataDir, Err: err}
+	}
+	self := tenantid.Normalize(tenantID)
+	for _, h := range homes {
+		if strings.TrimSpace(h.Root) == "" {
+			continue
+		}
+		home, err := resolveDataDir(h.Root)
+		if err != nil {
+			return &InvalidDataDirError{Name: name, DataDir: dataDir, Err: err}
+		}
+		if pathContains(resolved, home) {
+			return &DataDirReservedPathError{Name: name, DataDir: dataDir, Reserved: home}
+		}
+		if tenantid.Normalize(h.TenantID) != self && pathContains(home, resolved) {
+			return &DataDirReservedPathError{Name: name, DataDir: dataDir, Reserved: home}
+		}
+	}
+	return nil
 }
 
 // writeFileAtomic writes data to dir/name through a temp-file, fsync, rename
