@@ -334,3 +334,49 @@ type BackupPlaintextRestoreNotAllowedError struct {
 func (e *BackupPlaintextRestoreNotAllowedError) Error() string {
 	return "service: backup " + e.BackupID + " is stored as plaintext; restoring it requires an explicit opt-in (AllowPlaintext)"
 }
+
+// BackupRunModeMismatchError is returned when a restore is asked to apply a
+// backup taken in the other run mode. There is no conversion between a raft
+// backup and a standalone one.
+type BackupRunModeMismatchError struct {
+	BackupID   string
+	BackupMode BackupRunMode
+	NodeMode   BackupRunMode
+}
+
+func (e *BackupRunModeMismatchError) Error() string {
+	return "service: backup " + e.BackupID + " was taken in mode " + string(e.BackupMode) +
+		" and cannot be restored on a node in mode " + string(e.NodeMode)
+}
+
+// RestoreTargetNotEmptyError is returned when a standalone restore target
+// unit already holds a record: a restore targets a fresh node only.
+type RestoreTargetNotEmptyError struct {
+	Unit string
+}
+
+func (e *RestoreTargetNotEmptyError) Error() string {
+	return "service: restore target " + e.Unit + " is not empty"
+}
+
+// BackupAddressingModeError is returned when a request addresses units the
+// way the other run mode does: shard IDs on a standalone node, or tenants and
+// databases on a raft node.
+type BackupAddressingModeError struct {
+	Field string
+	Mode  BackupRunMode
+}
+
+func (e *BackupAddressingModeError) Error() string {
+	return "service: " + e.Field + " is not accepted in mode " + string(e.Mode)
+}
+
+// BackupUnitNotFoundError is returned when a standalone request names a unit
+// (a tenant, or a database of a unit) the node or the backup does not hold.
+type BackupUnitNotFoundError struct {
+	Unit string
+}
+
+func (e *BackupUnitNotFoundError) Error() string {
+	return "service: backup unit " + e.Unit + " not found"
+}

@@ -1,0 +1,708 @@
+package service
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"sort"
+	"time"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/storage"
+)
+
+// BackupRunMode is the run mode a backup was taken in. It is recorded in the
+// sealed manifest, and a restore refuses a backup of the other mode with
+// *BackupRunModeMismatchError: there is no conversion between the two.
+type BackupRunMode string
+
+const (
+	// BackupRunModeRaft is a backup of a raft node's shards.
+	BackupRunModeRaft BackupRunMode = "raft"
+	// BackupRunModeStandalone is a backup of a standalone node's units.
+	BackupRunModeStandalone BackupRunMode = "standalone"
+)
+
+// BackupUnitKind names what a standalone backup unit holds.
+type BackupUnitKind string
+
+const (
+	// BackupUnitSystem is the node's local storage: every system database
+	// as a namespace over the one engine set.
+	BackupUnitSystem BackupUnitKind = "system"
+	// BackupUnitTenant is one isolated tenant's store: its home, its
+	// verifiable logs and its databases.
+	BackupUnitTenant BackupUnitKind = "tenant"
+)
+
+// BackupUnit addresses one unit of a standalone backup by name: the system
+// store, or one tenant's store. Databases lists the database names the unit
+// holds (or, in a selective request, the ones selected).
+type BackupUnit struct {
+	Kind      BackupUnitKind
+	TenantID  string
+	Databases []string
+}
+
+// Name is the unit's stable name: "system" or "tenant/<id>".
+func (u BackupUnit) Name() string {
+	if u.Kind == BackupUnitTenant {
+		return string(BackupUnitTenant) + "/" + u.TenantID
+	}
+	return string(u.Kind)
+}
+
+// BackupFence pauses every write on the node for as long as the returned
+// release is not called. Standalone capture holds it only while it opens one
+// snapshot per unit and records the audit trail offset.
+type BackupFence interface {
+	Acquire(ctx context.Context) (release func(), err error)
+}
+
+// BackupFenceFunc adapts a function to BackupFence.
+type BackupFenceFunc func(ctx context.Context) (func(), error)
+
+// Acquire calls f.
+func (f BackupFenceFunc) Acquire(ctx context.Context) (func(), error) { return f(ctx) }
+
+// StandaloneUnitSource is one unit's store as the node reads it: through the
+// unit's barrier, so the records are plaintext. Physical barrier ciphertext
+// is never captured, since a fresh node could not decrypt it.
+type StandaloneUnitSource struct {
+	Unit  BackupUnit
+	Store storage.Storage
+	// DatabasePrefix returns the key prefix of a database inside Store. It
+	// is required only for a request that names Databases.
+	DatabasePrefix func(database string) []byte
+}
+
+// StandaloneUnitCapture is one unit's logical dump.
+type StandaloneUnitCapture struct {
+	Unit BackupUnit
+	Data []byte
+}
+
+// StandaloneCapture is one consistent point across every captured unit.
+type StandaloneCapture struct {
+	Units []StandaloneUnitCapture
+	// Audit is the audit trail file up to AuditOffset, the byte offset of
+	// the fence point.
+	Audit       []byte
+	AuditOffset int64
+}
+
+// StandaloneUnitProvider is the standalone counterpart of
+// ShardSnapshotProvider: it captures and restores a node's units by name.
+type StandaloneUnitProvider interface {
+	// Units lists every unit the node holds, system first, tenants sorted.
+	Units(ctx context.Context) ([]BackupUnit, error)
+	// Capture takes one consistent point across the named units.
+	Capture(ctx context.Context, units []BackupUnit) (*StandaloneCapture, error)
+	// RestoreUnit imports a unit's logical dump into the target unit, which
+	// must hold no record; the target re-encrypts under its own barrier.
+	RestoreUnit(ctx context.Context, unit BackupUnit, data []byte) error
+	// RestoreAudit writes the captured audit trail prefix to the target's
+	// trail file, which must be empty.
+	RestoreAudit(ctx context.Context, data []byte) error
+}
+
+// LocalUnitProvider is the StandaloneUnitProvider of a LocalHomes node.
+type LocalUnitProvider struct {
+	fence BackupFence
+	// sources lists the node's units; with create set it also creates
+	// (under the target's own barrier) a tenant unit that does not exist.
+	sources   func(ctx context.Context, create []BackupUnit) ([]StandaloneUnitSource, error)
+	auditPath string
+}
+
+// NewLocalUnitProvider builds the provider over a node-wide write fence, the
+// node's unit sources and the audit trail file path (empty when the node has
+// no trail).
+func NewLocalUnitProvider(fence BackupFence, sources func(ctx context.Context, create []BackupUnit) ([]StandaloneUnitSource, error), auditPath string) *LocalUnitProvider {
+	return &LocalUnitProvider{fence: fence, sources: sources, auditPath: auditPath}
+}
+
+// Units lists the node's units.
+func (p *LocalUnitProvider) Units(ctx context.Context) ([]BackupUnit, error) {
+	srcs, err := p.sources(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	units := make([]BackupUnit, 0, len(srcs))
+	for _, src := range srcs {
+		units = append(units, src.Unit)
+	}
+	sortUnits(units)
+	return units, nil
+}
+
+// Capture opens one snapshot per unit inside one fence, records the audit
+// trail offset there, releases the fence and streams every unit outside it.
+func (p *LocalUnitProvider) Capture(ctx context.Context, units []BackupUnit) (*StandaloneCapture, error) {
+	srcs, err := p.sources(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	byName := make(map[string]StandaloneUnitSource, len(srcs))
+	for _, src := range srcs {
+		byName[src.Unit.Name()] = src
+	}
+	selected := make([]StandaloneUnitSource, 0, len(units))
+	for _, u := range units {
+		src, ok := byName[u.Name()]
+		if !ok {
+			return nil, &BackupUnitNotFoundError{Unit: u.Name()}
+		}
+		if len(u.Databases) > 0 && src.DatabasePrefix == nil {
+			return nil, &BackupCreateError{Err: fmt.Errorf("unit %s cannot select databases", u.Name())}
+		}
+		src.Unit.Databases = u.Databases
+		selected = append(selected, src)
+	}
+
+	release, err := p.fence.Acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	snaps := make([]storage.Snapshot, 0, len(selected))
+	closeAll := func() {
+		for _, sn := range snaps {
+			_ = sn.Close()
+		}
+	}
+	var offset int64
+	for _, src := range selected {
+		sn, snapErr := src.Store.Snapshot()
+		if snapErr != nil {
+			release()
+			closeAll()
+			return nil, snapErr
+		}
+		snaps = append(snaps, sn)
+	}
+	if p.auditPath != "" {
+		fi, statErr := os.Stat(p.auditPath)
+		switch {
+		case statErr == nil:
+			offset = fi.Size()
+		case !errors.Is(statErr, os.ErrNotExist):
+			release()
+			closeAll()
+			return nil, statErr
+		}
+	}
+	release()
+	defer closeAll()
+
+	out := &StandaloneCapture{AuditOffset: offset}
+	for i, src := range selected {
+		data, dumpErr := dumpUnit(ctx, snaps[i], src)
+		if dumpErr != nil {
+			return nil, dumpErr
+		}
+		out.Units = append(out.Units, StandaloneUnitCapture{Unit: src.Unit, Data: data})
+	}
+	if offset > 0 {
+		f, openErr := os.Open(p.auditPath)
+		if openErr != nil {
+			return nil, openErr
+		}
+		defer f.Close()
+		out.Audit = make([]byte, offset)
+		if _, readErr := io.ReadFull(f, out.Audit); readErr != nil {
+			return nil, readErr
+		}
+	}
+	return out, nil
+}
+
+// RestoreUnit imports data into the target unit, refusing a target that
+// holds any record in the restored scope.
+func (p *LocalUnitProvider) RestoreUnit(ctx context.Context, unit BackupUnit, data []byte) error {
+	srcs, err := p.sources(ctx, []BackupUnit{unit})
+	if err != nil {
+		return err
+	}
+	for _, src := range srcs {
+		if src.Unit.Name() != unit.Name() {
+			continue
+		}
+		src.Unit.Databases = unit.Databases
+		return loadUnit(src, data)
+	}
+	return &BackupUnitNotFoundError{Unit: unit.Name()}
+}
+
+// RestoreAudit writes the captured audit trail prefix byte-for-byte.
+func (p *LocalUnitProvider) RestoreAudit(_ context.Context, data []byte) error {
+	if len(data) == 0 {
+		return nil
+	}
+	if p.auditPath == "" {
+		return &BackupRestoreError{Err: errors.New("target node has no audit trail")}
+	}
+	if fi, err := os.Stat(p.auditPath); err == nil && fi.Size() > 0 {
+		return &RestoreTargetNotEmptyError{Unit: "audit"}
+	}
+	return os.WriteFile(p.auditPath, data, 0o600)
+}
+
+// unitPrefixes returns the key prefixes a unit's scope covers: every key when
+// no database is selected.
+func unitPrefixes(src StandaloneUnitSource) [][]byte {
+	if len(src.Unit.Databases) == 0 {
+		return [][]byte{nil}
+	}
+	out := make([][]byte, 0, len(src.Unit.Databases))
+	for _, db := range src.Unit.Databases {
+		out = append(out, src.DatabasePrefix(db))
+	}
+	return out
+}
+
+func prefixUpper(prefix []byte) []byte {
+	if len(prefix) == 0 {
+		return nil
+	}
+	up := bytes.Clone(prefix)
+	for i := len(up) - 1; i >= 0; i-- {
+		if up[i] < 0xff {
+			up[i]++
+			return up[:i+1]
+		}
+	}
+	return nil
+}
+
+// dumpUnit encodes every record of the unit's scope as length-prefixed
+// key/value pairs, in key order.
+func dumpUnit(ctx context.Context, r storage.Reader, src StandaloneUnitSource) ([]byte, error) {
+	var buf bytes.Buffer
+	for _, prefix := range unitPrefixes(src) {
+		it := r.NewIterator(&storage.IteratorOptions{LowerBound: prefix, UpperBound: prefixUpper(prefix)})
+		for ok := it.SeekToFirst(); ok && it.Valid(); ok = it.Next() {
+			if err := ctx.Err(); err != nil {
+				_ = it.Close()
+				return nil, err
+			}
+			writeUvarintBytes(&buf, it.Key())
+			writeUvarintBytes(&buf, it.Value())
+		}
+		err := it.Error()
+		_ = it.Close()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return buf.Bytes(), nil
+}
+
+func scopeEmpty(src StandaloneUnitSource) (bool, error) {
+	for _, prefix := range unitPrefixes(src) {
+		it := src.Store.NewIterator(&storage.IteratorOptions{LowerBound: prefix, UpperBound: prefixUpper(prefix), OnlyKeys: true})
+		found := it.SeekToFirst() && it.Valid()
+		err := it.Error()
+		_ = it.Close()
+		if err != nil {
+			return false, err
+		}
+		if found {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// loadUnit writes a logical dump into an empty target scope in one batch.
+// Records outside the selected databases are skipped.
+func loadUnit(src StandaloneUnitSource, data []byte) error {
+	empty, err := scopeEmpty(src)
+	if err != nil {
+		return err
+	}
+	if !empty {
+		return &RestoreTargetNotEmptyError{Unit: src.Unit.Name()}
+	}
+	prefixes := unitPrefixes(src)
+	batch := src.Store.Batch()
+	defer batch.Close()
+	r := bytes.NewReader(data)
+	for r.Len() > 0 {
+		key, kerr := readUvarintBytes(r)
+		if kerr != nil {
+			_ = batch.Rollback()
+			return &BackupRestoreError{Err: kerr}
+		}
+		val, verr := readUvarintBytes(r)
+		if verr != nil {
+			_ = batch.Rollback()
+			return &BackupRestoreError{Err: verr}
+		}
+		if !hasAnyKeyPrefix(key, prefixes) {
+			continue
+		}
+		if err := batch.Set(key, val); err != nil {
+			_ = batch.Rollback()
+			return err
+		}
+	}
+	return batch.Commit()
+}
+
+func hasAnyKeyPrefix(key []byte, prefixes [][]byte) bool {
+	for _, p := range prefixes {
+		if bytes.HasPrefix(key, p) {
+			return true
+		}
+	}
+	return false
+}
+
+func writeUvarintBytes(buf *bytes.Buffer, b []byte) {
+	var n [binary.MaxVarintLen64]byte
+	buf.Write(n[:binary.PutUvarint(n[:], uint64(len(b)))])
+	buf.Write(b)
+}
+
+func readUvarintBytes(r *bytes.Reader) ([]byte, error) {
+	n, err := binary.ReadUvarint(r)
+	if err != nil {
+		return nil, err
+	}
+	if n > uint64(r.Len()) {
+		return nil, io.ErrUnexpectedEOF
+	}
+	out := make([]byte, n)
+	_, err = io.ReadFull(r, out)
+	return out, err
+}
+
+// sortUnits orders units system first, then tenants by ID.
+func sortUnits(units []BackupUnit) {
+	sort.SliceStable(units, func(i, j int) bool {
+		if units[i].Kind != units[j].Kind {
+			return units[i].Kind == BackupUnitSystem
+		}
+		return units[i].TenantID < units[j].TenantID
+	})
+}
+
+// backupUnitAudit is the manifest kind of the audit trail prefix. It is not
+// an addressable unit: only a full restore imports it.
+const backupUnitAudit BackupUnitKind = "audit"
+
+// selectUnits applies a request's Tenants and Databases to the unit set:
+// none names every unit; Tenants names those tenant units; Databases alone
+// selects databases of the system unit, and with Tenants, of those tenants.
+func selectUnits(all []BackupUnit, tenants, databases []string) ([]BackupUnit, error) {
+	if len(tenants) == 0 && len(databases) == 0 {
+		return all, nil
+	}
+	byName := make(map[string]BackupUnit, len(all))
+	for _, u := range all {
+		byName[u.Name()] = u
+	}
+	var picked []BackupUnit
+	if len(tenants) == 0 {
+		u, ok := byName[string(BackupUnitSystem)]
+		if !ok {
+			return nil, &BackupUnitNotFoundError{Unit: string(BackupUnitSystem)}
+		}
+		picked = append(picked, u)
+	}
+	for _, t := range tenants {
+		u, ok := byName[BackupUnit{Kind: BackupUnitTenant, TenantID: t}.Name()]
+		if !ok {
+			return nil, &BackupUnitNotFoundError{Unit: BackupUnit{Kind: BackupUnitTenant, TenantID: t}.Name()}
+		}
+		picked = append(picked, u)
+	}
+	if len(databases) == 0 {
+		return picked, nil
+	}
+	for i := range picked {
+		held := make(map[string]bool, len(picked[i].Databases))
+		for _, db := range picked[i].Databases {
+			held[db] = true
+		}
+		for _, db := range databases {
+			if !held[db] {
+				return nil, &BackupUnitNotFoundError{Unit: picked[i].Name() + "/" + db}
+			}
+		}
+		picked[i].Databases = append([]string(nil), databases...)
+	}
+	return picked, nil
+}
+
+// createStandaloneBackup is CreateBackup on a standalone node: one fenced,
+// logical capture of the selected units, the system and audit units sealed
+// under the backup DEK and each tenant unit under its own DEK, all wrapped
+// by the same KEK reference.
+func (s *BackupService) createStandaloneBackup(ctx context.Context, opts BackupOptions, compression CompressionType) (*BackupInfo, error) {
+	if len(opts.ShardIDs) > 0 {
+		return nil, &BackupAddressingModeError{Field: "shard_ids", Mode: BackupRunModeStandalone}
+	}
+	switch {
+	case opts.Encryption == "" || opts.Encryption == EncryptionNone:
+		if opts.Encryption == "" && opts.KeyRef != "" {
+			opts.Encryption = EncryptionAES256
+			break
+		}
+		return nil, &BackupEncryptionRequiredError{}
+	case opts.Encryption != EncryptionAES256:
+		return nil, &BackupInvalidEncryptionError{Encryption: string(opts.Encryption)}
+	case opts.KeyRef == "":
+		return nil, &BackupEncryptionKeyRequiredError{}
+	}
+
+	all, err := s.units.Units(ctx)
+	if err != nil {
+		return nil, &BackupCreateError{Err: err}
+	}
+	units, err := selectUnits(all, opts.Tenants, opts.Databases)
+	if err != nil {
+		return nil, err
+	}
+
+	// Every key is wrapped before any unit is captured: a bad key
+	// reference refuses the backup with no data touched.
+	envSetup, err := s.prepareEnvelope(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	unitEnv := make([]*envelopeSetup, len(units))
+	for i, u := range units {
+		if u.Kind != BackupUnitTenant {
+			unitEnv[i] = envSetup
+			continue
+		}
+		if unitEnv[i], err = s.prepareEnvelope(ctx, opts); err != nil {
+			return nil, err
+		}
+	}
+
+	start := time.Now()
+	id := s.idGen()
+	info := BackupInfo{
+		ID:            id,
+		Timestamp:     start,
+		Status:        BackupStatusRunning,
+		Destination:   opts.Destination,
+		Compression:   compression,
+		Encryption:    EncryptionAES256,
+		KeyProviderID: envSetup.providerID,
+		Metadata:      opts.Metadata,
+	}
+	fail := func(failErr error) (*BackupInfo, error) {
+		info.Status = BackupStatusFailed
+		info.ErrorMessage = failErr.Error()
+		info.Duration = time.Since(start)
+		s.storeBackup(id, &backupEntry{info: info})
+		return &info, &BackupCreateError{Err: failErr}
+	}
+
+	capture, err := s.units.Capture(ctx, units)
+	if err != nil {
+		return fail(err)
+	}
+
+	artifacts := make(map[uint64][]byte, len(capture.Units)+1)
+	manifestUnits := make([]backupManifestUnit, 0, len(capture.Units)+1)
+	seal := func(env *envelopeSetup, kind BackupUnitKind, tenantID string, dbs []string, data []byte, wrapped []byte) error {
+		idx := uint64(len(manifestUnits))
+		stored, encErr := encryptShard(env.gcm, buildShardAAD(id, opts.Destination, idx, envelopeFormatVersion), data)
+		if encErr != nil {
+			return encErr
+		}
+		artifacts[idx] = stored
+		manifestUnits = append(manifestUnits, backupManifestUnit{
+			Kind: kind, TenantID: tenantID, Databases: dbs, Artifact: idx,
+			Digest: shardDigest(stored), WrappedDEK: wrapped,
+		})
+		return nil
+	}
+	for i, uc := range capture.Units {
+		var wrapped []byte
+		if uc.Unit.Kind == BackupUnitTenant {
+			wrapped = unitEnv[i].wrappedDEK
+		}
+		if err := seal(unitEnv[i], uc.Unit.Kind, uc.Unit.TenantID, uc.Unit.Databases, uc.Data, wrapped); err != nil {
+			return fail(err)
+		}
+	}
+	if len(opts.Tenants) == 0 && len(opts.Databases) == 0 && capture.AuditOffset > 0 {
+		if err := seal(envSetup, backupUnitAudit, "", nil, capture.Audit, nil); err != nil {
+			return fail(err)
+		}
+	}
+
+	ids := make([]uint64, 0, len(artifacts))
+	hasher := sha256.New()
+	var total int64
+	for i := range manifestUnits {
+		idx := uint64(i)
+		ids = append(ids, idx)
+		_, _ = hasher.Write(artifacts[idx])
+		total += int64(len(artifacts[idx]))
+	}
+	manifest := &backupManifest{
+		FormatVersion: envelopeFormatVersion,
+		Algorithm:     manifestAlgorithm,
+		ProviderID:    envSetup.providerID,
+		KeyRef:        envSetup.keyRef,
+		BackupID:      id,
+		Destination:   opts.Destination,
+		Shards:        buildManifestShards(ids, artifacts),
+		RunMode:       BackupRunModeStandalone,
+		Units:         manifestUnits,
+		AuditOffset:   capture.AuditOffset,
+	}
+	sealed, err := sealManifest(envSetup.gcm, manifest, buildManifestAAD(id, opts.Destination, envelopeFormatVersion))
+	if err != nil {
+		return fail(err)
+	}
+	envelope := &BackupEnvelope{
+		FormatVersion:  envelopeFormatVersion,
+		ProviderID:     envSetup.providerID,
+		KeyRef:         envSetup.keyRef,
+		WrappedDEK:     envSetup.wrappedDEK,
+		SealedManifest: sealed,
+	}
+
+	info.Size = total
+	info.ShardCount = len(artifacts)
+	info.Checksum = hex.EncodeToString(hasher.Sum(nil))
+	info.Status = BackupStatusComplete
+	info.Duration = time.Since(start)
+
+	if s.sink != nil {
+		if err := s.sink.Write(ctx, info, artifacts, envelope); err != nil {
+			return fail(err)
+		}
+		s.storeBackup(id, &backupEntry{info: info})
+		return &info, nil
+	}
+	s.storeBackup(id, &backupEntry{info: info, shards: artifacts, envelope: envelope})
+	return &info, nil
+}
+
+// restoreStandaloneBackup is RestoreBackup on a standalone node. Every
+// selected unit is authenticated and decrypted before any is imported; a
+// tenant unit opens only under its own unwrapped DEK.
+func (s *BackupService) restoreStandaloneBackup(ctx context.Context, opts RestoreOptions) (*RestoreResult, error) {
+	if len(opts.TargetShards) > 0 {
+		return nil, &BackupAddressingModeError{Field: "target_shards", Mode: BackupRunModeStandalone}
+	}
+	entry, err := s.loadEntry(ctx, opts.BackupID)
+	if err != nil {
+		return nil, err
+	}
+	start := time.Now()
+	if opts.ValidateFirst {
+		vr, verr := s.verifyEntry(entry)
+		if verr != nil {
+			return nil, &BackupRestoreError{BackupID: opts.BackupID, Err: verr}
+		}
+		if !vr.Valid {
+			return nil, &BackupChecksumMismatchError{Expected: vr.ExpectedChecksum, Actual: vr.ActualChecksum}
+		}
+	}
+	if err := checkEncryptionConsistency(entry); err != nil {
+		return nil, err
+	}
+	// Only a raft node ever stores a plaintext backup.
+	if entry.info.Encryption == EncryptionNone || entry.envelope == nil {
+		return nil, &BackupRunModeMismatchError{BackupID: opts.BackupID, BackupMode: BackupRunModeRaft, NodeMode: BackupRunModeStandalone}
+	}
+	gcm, manifest, err := s.resolveManifest(ctx, entry, opts.DecryptionKeyRef)
+	if err != nil {
+		return nil, err
+	}
+	if manifest.RunMode != BackupRunModeStandalone {
+		return nil, &BackupRunModeMismatchError{BackupID: opts.BackupID, BackupMode: manifest.RunMode, NodeMode: BackupRunModeStandalone}
+	}
+
+	full := len(opts.Tenants) == 0 && len(opts.Databases) == 0
+	held := make([]BackupUnit, 0, len(manifest.Units))
+	byName := make(map[string]backupManifestUnit, len(manifest.Units))
+	var audit *backupManifestUnit
+	for i, mu := range manifest.Units {
+		if mu.Kind == backupUnitAudit {
+			audit = &manifest.Units[i]
+			continue
+		}
+		u := BackupUnit{Kind: mu.Kind, TenantID: mu.TenantID, Databases: mu.Databases}
+		held = append(held, u)
+		byName[u.Name()] = mu
+	}
+	selected, err := selectUnits(held, opts.Tenants, opts.Databases)
+	if err != nil {
+		return nil, err
+	}
+
+	open := func(mu backupManifestUnit) ([]byte, error) {
+		stored, ok := entry.shards[mu.Artifact]
+		if !ok {
+			return nil, &BackupVerificationFailedError{BackupID: opts.BackupID, ShardID: mu.Artifact,
+				Err: &BackupShardNotFoundError{BackupID: opts.BackupID, ShardID: mu.Artifact}}
+		}
+		if shardDigest(stored) != mu.Digest {
+			return nil, &BackupVerificationFailedError{BackupID: opts.BackupID, ShardID: mu.Artifact,
+				Err: &BackupChecksumMismatchError{Expected: mu.Digest, Actual: shardDigest(stored)}}
+		}
+		unitGCM := gcm
+		if mu.Kind == BackupUnitTenant {
+			tenantEntry := *entry
+			env := *entry.envelope
+			env.WrappedDEK = mu.WrappedDEK
+			tenantEntry.envelope = &env
+			var uerr error
+			if unitGCM, uerr = s.resolveDEK(ctx, &tenantEntry, opts.DecryptionKeyRef); uerr != nil {
+				return nil, uerr
+			}
+		}
+		pt, derr := decryptShard(unitGCM, buildShardAAD(opts.BackupID, entry.info.Destination, mu.Artifact, envelopeFormatVersion), stored)
+		if derr != nil {
+			return nil, &BackupVerificationFailedError{BackupID: opts.BackupID, ShardID: mu.Artifact, Err: derr}
+		}
+		return pt, nil
+	}
+
+	plaintexts := make([][]byte, len(selected))
+	for i, u := range selected {
+		if plaintexts[i], err = open(byName[u.Name()]); err != nil {
+			return nil, err
+		}
+	}
+	var auditData []byte
+	if full && audit != nil {
+		if auditData, err = open(*audit); err != nil {
+			return nil, err
+		}
+		if int64(len(auditData)) != manifest.AuditOffset {
+			return nil, &BackupManifestInvalidError{BackupID: opts.BackupID}
+		}
+	}
+
+	result := &RestoreResult{BackupID: opts.BackupID}
+	if auditData != nil {
+		if err := s.units.RestoreAudit(ctx, auditData); err != nil {
+			return nil, err
+		}
+	}
+	for i, u := range selected {
+		if err := s.units.RestoreUnit(ctx, u, plaintexts[i]); err != nil {
+			result.Duration = time.Since(start)
+			return result, err
+		}
+		result.ShardsRestored++
+	}
+	result.Duration = time.Since(start)
+	return result, nil
+}

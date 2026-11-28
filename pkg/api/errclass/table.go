@@ -812,6 +812,13 @@ var embeddingRules = []rule{
 // backupRules are the backup and online-restore conditions.
 var backupRules = []rule{
 	as(&service.BackupNotFoundError{}, NotFound),
+	// Standalone backup (#1777): a backup of the other run mode, a restore
+	// onto a target that holds records, an address of the other mode, and
+	// a tenant or database the node or the backup does not hold.
+	as(&service.BackupRunModeMismatchError{}, FailedPrecondition),
+	as(&service.RestoreTargetNotEmptyError{}, FailedPrecondition),
+	as(&service.BackupAddressingModeError{}, InvalidArgument),
+	as(&service.BackupUnitNotFoundError{}, NotFound),
 	// A shard snapshot export found no exportable snapshot within its poll
 	// bound behind a concurrent request: retryable, nothing was exported.
 	as(&service.ShardSnapshotTimeoutError{}, Unavailable),

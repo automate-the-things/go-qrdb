@@ -115,6 +115,11 @@ type BackupOptions struct {
 
 	Metadata map[string]string
 	ShardIDs []uint64
+
+	// Tenants and Databases select standalone units by name. Refused on a
+	// raft node, as ShardIDs is on a standalone one.
+	Tenants   []string
+	Databases []string
 }
 
 // BackupInfo contains metadata about a backup.
@@ -209,6 +214,28 @@ type backupManifest struct {
 	BackupID      string                `json:"backup_id"`
 	Destination   string                `json:"destination"`
 	Shards        []backupManifestShard `json:"shards"` // sorted by ShardID
+
+	// RunMode is the mode the backup was taken in; a restore refuses the
+	// other mode with *BackupRunModeMismatchError.
+	RunMode BackupRunMode `json:"run_mode"`
+	// Units is a standalone backup's unit set, each naming the artifact
+	// (Shards entry) that holds it. Empty for a raft backup.
+	Units []backupManifestUnit `json:"units,omitempty"`
+	// AuditOffset is the audit trail byte offset at the fence point.
+	AuditOffset int64 `json:"audit_offset,omitempty"`
+}
+
+// backupManifestUnit is one unit of a standalone backup. Artifact is the
+// storage index of its sealed bytes, never an address a caller uses.
+// WrappedDEK is set for a tenant unit, sealed under its own DEK; the system
+// and audit units are sealed under the backup's DEK.
+type backupManifestUnit struct {
+	Kind       BackupUnitKind `json:"kind"`
+	TenantID   string         `json:"tenant_id,omitempty"`
+	Databases  []string       `json:"databases,omitempty"`
+	Artifact   uint64         `json:"artifact"`
+	Digest     string         `json:"digest"`
+	WrappedDEK []byte         `json:"wrapped_dek,omitempty"`
 }
 
 // manifestAlgorithm is the sole algorithm backupManifest.Algorithm ever
@@ -221,6 +248,12 @@ type RestoreOptions struct {
 	BackupID      string
 	TargetShards  []uint64
 	ValidateFirst bool
+
+	// Tenants and Databases select the standalone units a selective
+	// restore imports. Refused on a raft node, as TargetShards is on a
+	// standalone one.
+	Tenants   []string
+	Databases []string
 
 	// DecryptionKeyRef overrides the key reference stored in the backup's
 	// own envelope (BackupEnvelope.KeyRef) -- useful when restoring on a
@@ -372,10 +405,13 @@ type backupEntry struct {
 // for shard data access and an in-memory backup registry.
 type BackupService struct {
 	provider ShardSnapshotProvider
-	sink     BackupSink
-	mu       sync.RWMutex
-	backups  map[string]*backupEntry
-	idGen    func() string
+	// units is set on a standalone node (WithStandaloneUnits); the
+	// service then captures and restores units, never shards.
+	units   StandaloneUnitProvider
+	sink    BackupSink
+	mu      sync.RWMutex
+	backups map[string]*backupEntry
+	idGen   func() string
 
 	// keyWrap resolves the keywrap.Provider a backup's KeyProviderID names.
 	// Defaults to keywrap.NewDefaultRegistry() (pre-populated with
@@ -456,6 +492,23 @@ func WithBackupSink(sink BackupSink) BackupServiceOption {
 	return func(s *BackupService) {
 		s.sink = sink
 	}
+}
+
+// WithStandaloneUnits makes the service a standalone node's backup service:
+// it captures and restores the provider's units (system store, tenant
+// stores, audit trail) instead of shards.
+func WithStandaloneUnits(units StandaloneUnitProvider) BackupServiceOption {
+	return func(s *BackupService) {
+		s.units = units
+	}
+}
+
+// runMode is the node's run mode as the service sees it.
+func (s *BackupService) runMode() BackupRunMode {
+	if s.units != nil {
+		return BackupRunModeStandalone
+	}
+	return BackupRunModeRaft
 }
 
 // WithAuditLogger attaches a compliance-grade audit logger so a backup
@@ -1018,6 +1071,16 @@ func (s *BackupService) CreateBackup(ctx context.Context, opts BackupOptions) (r
 		return nil, &BackupInvalidCompressionError{Compression: string(compression)}
 	}
 
+	if s.units != nil {
+		return s.createStandaloneBackup(ctx, opts, compression)
+	}
+	if len(opts.Tenants) > 0 {
+		return nil, &BackupAddressingModeError{Field: "tenants", Mode: BackupRunModeRaft}
+	}
+	if len(opts.Databases) > 0 {
+		return nil, &BackupAddressingModeError{Field: "databases", Mode: BackupRunModeRaft}
+	}
+
 	// A caller that names neither an encryption choice nor a key gets
 	// refused, not a silently-minted key and not silent plaintext: the
 	// default below is EncryptionAES256, so the very next check (missing
@@ -1167,6 +1230,7 @@ func (s *BackupService) CreateBackup(ctx context.Context, opts BackupOptions) (r
 			BackupID:      id,
 			Destination:   opts.Destination,
 			Shards:        buildManifestShards(shardIDs, shardData),
+			RunMode:       BackupRunModeRaft,
 		}
 		manifestAAD := buildManifestAAD(id, opts.Destination, envelopeFormatVersion)
 		sealedManifest, sealErr := sealManifest(envSetup.gcm, manifest, manifestAAD)
@@ -1488,6 +1552,16 @@ func (s *BackupService) RestoreBackup(ctx context.Context, opts RestoreOptions) 
 		return nil, &BackupEmptyIDError{}
 	}
 
+	if s.units != nil {
+		return s.restoreStandaloneBackup(ctx, opts)
+	}
+	if len(opts.Tenants) > 0 {
+		return nil, &BackupAddressingModeError{Field: "tenants", Mode: BackupRunModeRaft}
+	}
+	if len(opts.Databases) > 0 {
+		return nil, &BackupAddressingModeError{Field: "databases", Mode: BackupRunModeRaft}
+	}
+
 	entry, err := s.loadEntry(ctx, opts.BackupID)
 	if err != nil {
 		return nil, err
@@ -1568,6 +1642,9 @@ func (s *BackupService) RestoreBackup(ctx context.Context, opts RestoreOptions) 
 		gcm, manifest, err = s.resolveManifest(ctx, entry, opts.DecryptionKeyRef)
 		if err != nil {
 			return nil, err
+		}
+		if manifest.RunMode != BackupRunModeRaft {
+			return nil, &BackupRunModeMismatchError{BackupID: opts.BackupID, BackupMode: manifest.RunMode, NodeMode: BackupRunModeRaft}
 		}
 		digests = manifestDigests(manifest)
 	}
