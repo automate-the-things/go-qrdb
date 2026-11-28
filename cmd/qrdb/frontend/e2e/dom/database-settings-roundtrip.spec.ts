@@ -6,7 +6,7 @@
  *
  * Drives the per-database settings forms of the admin database detail
  * (DatabaseSettingsForms: database.updateSQL, updateCompaction, updateRaft,
- * updateBarrier, updateConnection) against a live seal:"none" daemon. Each
+ * updateBarrier) against a live seal:"none" daemon. Each
  * test changes one value in a form, saves it, reloads the page, and checks
  * both the re-rendered form and the daemon's stored database entry
  * (GET /v1/databases/{name}).
@@ -113,25 +113,6 @@ test("updateCompaction: period policy round-trips through the daemon", async ({ 
   await expect(form.getByRole("combobox")).toHaveValue("period");
   await expect(form.getByLabel("Retention period")).toHaveValue("24h");
   expect((await storedDb()).compaction).toMatchObject({ mode: "period", retainPeriod: "24h" });
-});
-
-test("updateConnection: remote connection round-trips through the daemon", async ({ page }) => {
-  let main = await openDetail(page);
-  let form = main.getByTestId("db-settings-connection");
-  await form.getByLabel("Transport").selectOption("quic");
-  await form.getByLabel("Address").fill("db.example.com:9443");
-  await form.getByRole("button", { name: "Save Connection" }).click();
-  await expect(form.getByTestId("outcome-success")).toHaveText("Connection configuration saved.");
-
-  await page.reload();
-  main = await openDetail(page);
-  form = main.getByTestId("db-settings-connection");
-  await expect(form.getByLabel("Transport")).toHaveValue("quic");
-  await expect(form.getByLabel("Address")).toHaveValue("db.example.com:9443");
-  expect((await storedDb()).connection).toMatchObject({
-    transport: "quic",
-    address: "db.example.com:9443",
-  });
 });
 
 // The server changes no barrier after create (enable, disable and a strategy

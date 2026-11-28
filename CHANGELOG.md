@@ -1054,6 +1054,7 @@ are not reconstructed here — their history is in the git log.
 
 ### Removed
 
+- **Breaking:** Remote database mode is removed: the connection field and the UpdateConnection RPC are gone on every transport and in both SDKs; field numbers stay reserved (#923).
 - The dev container's internal module-forge path (GITEA_HOST, MODULE_FORGE_TOKEN); modules resolve from the public proxy.
 
 ## [0.58.0-alpha] - 2026-10-27

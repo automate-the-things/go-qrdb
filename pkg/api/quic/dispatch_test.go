@@ -213,7 +213,6 @@ var expectedMethods = []string{
 	"db.UpdateRaft",
 	"db.Scale",
 	"db.UpdateBarrier",
-	"db.UpdateConnection",
 	"db.UpdateSQL",
 	"db.UpdateCompaction",
 	"db.Seal",
@@ -387,7 +386,8 @@ func TestBuildHandlers_MethodCount(t *testing.T) {
 	// 160 plus user.GetByEmail, the canonical login-key lookup (go-qrdb#190).
 	// The 2 watch methods remain on the streaming path, not the unary table.
 	// 220 = 219 + user.ActivateWithCertBinding (go-qrdb#1764).
-	const wantCount = 220
+	// 219 = 220 - db.UpdateConnection, removed with remote mode (OD-9 A, #923).
+	const wantCount = 219
 	if got := len(srv.handlers); got != wantCount {
 		t.Fatalf("handler count = %d, want %d", got, wantCount)
 	}
