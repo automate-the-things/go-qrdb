@@ -549,6 +549,15 @@ var databaseRules = []rule{
 	as(&database.InvalidNameError{}, InvalidArgument),
 	as(&database.ReservedNameError{}, InvalidArgument),
 	as(&database.InvalidBackendError{}, InvalidArgument),
+	// ResolveBinding's refusals of a caller's backend choice (#923): a bad
+	// request, never an internal fault. A raft backend this node does not
+	// run is a precondition of the node, not of the request.
+	as(&database.EtcdRequiresRaftBackendError{}, InvalidArgument),
+	as(&database.RaftOptionsRequireRaftBackendError{}, InvalidArgument),
+	as(&database.BarrierRequiresPersistentBackendError{}, InvalidArgument),
+	as(&database.DataDirOutsideTenantRootError{}, InvalidArgument),
+	as(&database.BackendIsolationConflictError{}, InvalidArgument),
+	as(&database.RaftBackendUnavailableError{}, FailedPrecondition),
 	// A per-database barrier requested where it would not wrap the store the
 	// database is served from. The caller cannot change a database's backend
 	// or data_dir, so this is the configuration refusing the feature, as
@@ -934,12 +943,6 @@ var identityRules = []rule{
 	as(&user.BootstrapAdminLockoutError{}, FailedPrecondition),
 	// An enrolment whose expiry is already past: a bad field value.
 	as(&user.CertBindingExpiredError{}, InvalidArgument),
-	// An activation of an account that is not awaiting its first credential
-	// (not pending, or already bound): the request is well formed, the
-	// account's state forbids it. It travels as the ACCOUNT_NOT_PENDING
-	// structured refusal (refusal.go), so no client confuses it with a bad
-	// field, an expired binding or a store failure (go-qrdb#1764).
-	as(&user.AccountNotPendingError{}, FailedPrecondition),
 	// A lost optimistic-concurrency check: re-read and retry.
 	as(&user.ConcurrentUpdateError{}, Aborted),
 	// The commit may have landed: reconcile, do not assume failure.
@@ -1144,6 +1147,7 @@ var onboardingRules = []rule{
 	as(&service.InvitationFieldError{}, InvalidArgument),
 	as(&service.InvitationKeyInUseError{}, AlreadyExists),
 	as(&service.InvitationAccountActiveError{}, FailedPrecondition),
+	as(&user.AccountNotPendingError{}, FailedPrecondition),
 }
 
 // tenantRules are the tenant-lifecycle conditions.

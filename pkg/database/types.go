@@ -476,13 +476,19 @@ func (c *SQLConfig) EffectiveConcurrency() Concurrency {
 
 // DatabaseConfig defines the configuration for creating or opening a database.
 type DatabaseConfig struct {
-	TenantID     string         `yaml:"tenant_id,omitempty"     json:"tenant_id,omitempty"`
-	Name         string         `yaml:"name"                    json:"name"`
-	Backend      BackendType    `yaml:"backend"                 json:"backend"`
-	Protocol     ProtocolConfig `yaml:"protocol"                json:"protocol"`
-	DataDir      string         `yaml:"data_dir,omitempty"      json:"data_dir,omitempty"`
-	Mode         DatabaseMode   `yaml:"mode"                    json:"mode,omitempty"`
-	StorageCodec string         `yaml:"storage_codec,omitempty" json:"storage_codec,omitempty"`
+	TenantID string         `yaml:"tenant_id,omitempty"     json:"tenant_id,omitempty"`
+	Name     string         `yaml:"name"                    json:"name"`
+	Backend  BackendType    `yaml:"backend"                 json:"backend"`
+	Protocol ProtocolConfig `yaml:"protocol"                json:"protocol"`
+	DataDir  string         `yaml:"data_dir,omitempty"      json:"data_dir,omitempty"`
+	// DataDirDefault marks DataDir as the default the creating node resolved
+	// under its own tenant root ({tenantRoot}/databases/{name}), not one an
+	// operator named. That path names the creating node's disk: every other
+	// node resolves the default under its own tenant root. Set only by the
+	// server; never read from configuration or a request.
+	DataDirDefault bool         `yaml:"-"                       json:"-"`
+	Mode           DatabaseMode `yaml:"mode"                    json:"mode,omitempty"`
+	StorageCodec   string       `yaml:"storage_codec,omitempty" json:"storage_codec,omitempty"`
 	// Replicas is the requested replication factor for a dedicated-raft
 	// (IsolationRaft) database: the number of voting replicas to place across
 	// the cluster. It is meaningful only for raft-backed databases; for other
@@ -658,18 +664,22 @@ func (c *DatabaseConfig) BarrierOnDataPath() bool {
 
 // DatabaseMeta is a database's record in the Catalog.
 type DatabaseMeta struct {
-	TenantID     string                 `json:"tenant_id,omitempty"`
-	Name         string                 `json:"name"`
-	Backend      BackendType            `json:"backend"`
-	Protocol     ProtocolConfig         `json:"protocol,omitempty"`
-	DataDir      string                 `json:"data_dir,omitempty"`
-	Mode         DatabaseMode           `json:"mode,omitempty"`
-	StorageCodec string                 `json:"storage_codec,omitempty"`
-	Replicas     int                    `json:"replicas,omitempty"`
-	DedicatedWAL bool                   `json:"dedicated_wal,omitempty"`
-	Raft         *DatabaseRaftConfig    `json:"raft,omitempty"`
-	Barrier      *DatabaseBarrierConfig `json:"barrier,omitempty"`
-	SQL          *SQLConfig             `json:"sql,omitempty"`
+	TenantID string         `json:"tenant_id,omitempty"`
+	Name     string         `json:"name"`
+	Backend  BackendType    `json:"backend"`
+	Protocol ProtocolConfig `json:"protocol,omitempty"`
+	DataDir  string         `json:"data_dir,omitempty"`
+	// DataDirDefault records that DataDir is the default the creating node
+	// resolved under its tenant root, not an operator-set data_dir
+	// (DatabaseConfig.DataDirDefault).
+	DataDirDefault bool                   `json:"data_dir_default,omitempty"`
+	Mode           DatabaseMode           `json:"mode,omitempty"`
+	StorageCodec   string                 `json:"storage_codec,omitempty"`
+	Replicas       int                    `json:"replicas,omitempty"`
+	DedicatedWAL   bool                   `json:"dedicated_wal,omitempty"`
+	Raft           *DatabaseRaftConfig    `json:"raft,omitempty"`
+	Barrier        *DatabaseBarrierConfig `json:"barrier,omitempty"`
+	SQL            *SQLConfig             `json:"sql,omitempty"`
 
 	// Dropping is true from the moment Manager.Drop fences this database
 	// (step 0, before it reclaims the keyspace) until the drop finishes and
@@ -695,6 +705,13 @@ type DatabaseMeta struct {
 	// Database.Incarnation). Absent in metadata written before incarnations
 	// existed, which reopens the database with an empty one.
 	Incarnation string `json:"incarnation,omitempty"`
+
+	// Generation is the number the catalog gave this create of the
+	// tenant's name: one higher than any earlier create of the name, kept
+	// by a per-name counter that a drop leaves (KVCatalog.Create). Zero in
+	// a record written before generations existed. Generations are
+	// monotonic, not dense.
+	Generation uint64 `json:"generation,omitempty"`
 
 	// OwnerNode is the node that holds a database whose backend is not raft:
 	// the identity (Manager.SetLocalNode) of the node that created it. Only
@@ -734,4 +751,27 @@ type DatabaseInfo struct {
 	// OwnerNode is the node that holds the database (DatabaseMeta.OwnerNode); empty
 	// when any node opens it.
 	OwnerNode string `json:"owner_node,omitempty"`
+	// Binding is the read-only block reporting what ResolveBinding decided
+	// for the database: where its writes are applied and whose key encrypts
+	// its store. It is absent where the node has no binding factory that
+	// describes bindings (raft mode until raft bindings).
+	Binding *DatabaseBinding `json:"binding,omitempty"`
+}
+
+// DatabaseBinding is the read-only binding block of DatabaseInfo.
+type DatabaseBinding struct {
+	// Kind is the kind of host that applies the database's writes.
+	Kind BindingKind `json:"kind"`
+	// Nodes are the nodes that hold the database: the owner node when one
+	// is recorded, none when any node opens it.
+	Nodes []string `json:"nodes,omitempty"`
+	// Encryption names whose key encrypts the store at rest: "node",
+	// "tenant", or "tenant+database" when the database has its own barrier
+	// over the tenant's.
+	Encryption string `json:"encryption"`
+	// Generation numbers the create of this database's name: every create
+	// of the tenant's name records one higher than any earlier create of
+	// it, so a name dropped and created again reports a higher generation
+	// (DatabaseMeta.Generation).
+	Generation uint64 `json:"generation"`
 }
