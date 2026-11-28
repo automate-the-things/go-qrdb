@@ -1392,14 +1392,11 @@ func releaseDigest(candidates []string, members []comparedMember) string {
 }
 
 // releasesAdjacent reports whether two announced releases may run side by
-// side: a development build accepts any peer, as release.Check does, and an
-// empty release is adjacent only while this binary is itself a development
-// build.
+// side. As in release.Check, only this binary being a development build
+// exempts a pair: on a released binary a development, empty or unparsable
+// release is adjacent to nothing.
 func releasesAdjacent(a, b string) bool {
-	if a == release.Dev || b == release.Dev {
-		return true
-	}
-	if (a == "" || b == "") && release.Version() == release.Dev {
+	if release.Version() == release.Dev {
 		return true
 	}
 	return release.Adjacent(a, b)

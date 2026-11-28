@@ -22,13 +22,19 @@
 package release
 
 import (
+	"runtime/debug"
 	"strconv"
 	"strings"
 )
 
-// Dev is the release of a binary built without the version stamp: a
-// go test or go run build of this tree.
+// Dev is the release of a development build: a binary with no version stamp
+// whose module build info names no released go-qrdb (a go test or go run
+// build of this tree, or an embedder that replaces go-qrdb with a local
+// checkout).
 const Dev = "dev"
+
+// modulePath is the go-qrdb module an embedding application depends on.
+const modulePath = "github.com/jeremyhahn/go-qrdb"
 
 // version is stamped at link time with
 //
@@ -37,18 +43,59 @@ const Dev = "dev"
 // by the Makefile and the Dockerfile from the repository's VERSION file.
 var version = Dev
 
-// Version returns the release this binary was built as, or Dev when the
-// binary was not stamped.
-func Version() string { return version }
+// forced is set by SetForTesting: version is then returned as is.
+var forced bool
+
+// readBuildInfo is debug.ReadBuildInfo, replaced by tests.
+var readBuildInfo = debug.ReadBuildInfo
+
+// Version returns the release this binary was built as: the link stamp;
+// else, for an application embedding go-qrdb as a module dependency, that
+// dependency's SemVer module version (its replacement's, when replaced by
+// another module version; a local-path replacement or a (devel) version
+// names no release); else Dev.
+func Version() string {
+	if version != Dev || forced {
+		return version
+	}
+	if v, ok := moduleVersion(); ok {
+		return v
+	}
+	return Dev
+}
+
+// moduleVersion returns the go-qrdb dependency's release from the build info.
+func moduleVersion() (string, bool) {
+	bi, ok := readBuildInfo()
+	if !ok || bi == nil {
+		return "", false
+	}
+	for _, dep := range bi.Deps {
+		if dep == nil || dep.Path != modulePath {
+			continue
+		}
+		if dep.Replace != nil {
+			dep = dep.Replace
+		}
+		if dep.Version == "" || dep.Version == "(devel)" {
+			return "", false
+		}
+		if _, ok := parse(dep.Version); !ok {
+			return "", false
+		}
+		return strings.TrimPrefix(dep.Version, "v"), true
+	}
+	return "", false
+}
 
 // SetForTesting makes Version return v until the returned restore function
 // runs. It exists for tests in other packages that exercise a stamped
 // release (a go test binary is unstamped, so it is Dev); production code
 // never calls it. It is not safe for concurrent use with Version.
 func SetForTesting(v string) (restore func()) {
-	old := version
-	version = v
-	return func() { version = old }
+	old, oldForced := version, forced
+	version, forced = v, true
+	return func() { version, forced = old, oldForced }
 }
 
 // semver is the major.minor.patch core of a Semantic Versioning 2.0.0
@@ -173,7 +220,9 @@ func adjacent(a, b string, last map[uint64]uint64) bool {
 // it returns a *GapError naming the channel and both versions.
 func Check(channel, peer string) error {
 	local := Version()
-	if local == Dev || peer == Dev || Adjacent(local, peer) {
+	// Only a development build is exempt: a released node refuses a
+	// development or unparsable peer.
+	if local == Dev || Adjacent(local, peer) {
 		return nil
 	}
 	return &GapError{Channel: channel, Local: local, Peer: peer}

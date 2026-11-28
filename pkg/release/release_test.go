@@ -16,6 +16,7 @@ package release
 
 import (
 	"errors"
+	"runtime/debug"
 	"strings"
 	"testing"
 )
@@ -83,26 +84,94 @@ func TestAdjacent_MajorBoundary(t *testing.T) {
 
 func withVersion(t *testing.T, v string) {
 	t.Helper()
-	old := version
-	version = v
-	t.Cleanup(func() { version = old })
+	t.Cleanup(SetForTesting(v))
 }
 
 func TestCheck_DevAccepts(t *testing.T) {
 	withVersion(t, Dev)
-	if err := Check("enrollment", "9.9.9"); err != nil {
-		t.Fatalf("unstamped local: %v", err)
+	for _, peer := range []string{"9.9.9", "0.58.0-alpha", Dev, "", "garbage"} {
+		if err := Check("enrollment", peer); err != nil {
+			t.Fatalf("development local refused peer %q: %v", peer, err)
+		}
 	}
 	withVersion(t, "0.58.0-alpha")
-	if err := Check("enrollment", Dev); err != nil {
-		t.Fatalf("unstamped peer: %v", err)
-	}
 	if err := Check("enrollment", "0.59.0-alpha"); err != nil {
 		t.Fatalf("adjacent peer: %v", err)
 	}
 	if Version() != "0.58.0-alpha" {
 		t.Fatalf("Version() = %q", Version())
 	}
+}
+
+// TestCheck_ReleasedNodeRefusesADevPeer: the development exemption is the
+// local build's only; a released node refuses a development peer.
+func TestCheck_ReleasedNodeRefusesADevPeer(t *testing.T) {
+	withVersion(t, "0.58.0-alpha")
+	var gap *GapError
+	if err := Check("enrollment", Dev); !errors.As(err, &gap) {
+		t.Fatalf("Check(dev) on a released node = %v, want *GapError", err)
+	}
+	if gap.Local != "0.58.0-alpha" || gap.Peer != Dev {
+		t.Fatalf("GapError = %+v", gap)
+	}
+}
+
+func withBuildInfo(t *testing.T, deps ...*debug.Module) {
+	t.Helper()
+	restore := SetForTesting(Dev)
+	forced = false
+	old := readBuildInfo
+	readBuildInfo = func() (*debug.BuildInfo, bool) {
+		return &debug.BuildInfo{Main: debug.Module{Path: "example.com/embedder", Version: "(devel)"}, Deps: deps}, true
+	}
+	t.Cleanup(func() {
+		readBuildInfo = old
+		restore()
+	})
+}
+
+// TestVersion_EmbeddedNodeFromModuleBuildInfo: an unstamped binary embedding
+// go-qrdb as a dependency runs that dependency's release.
+func TestVersion_EmbeddedNodeFromModuleBuildInfo(t *testing.T) {
+	cases := []struct {
+		name string
+		dep  *debug.Module
+		want string
+	}{
+		{"released dependency", &debug.Module{Path: modulePath, Version: "v0.58.0-alpha"}, "0.58.0-alpha"},
+		{"module replacement", &debug.Module{Path: modulePath, Version: "v0.57.0", Replace: &debug.Module{Path: "example.com/fork", Version: "v0.58.1"}}, "0.58.1"},
+		{"path replacement", &debug.Module{Path: modulePath, Version: "v0.58.0", Replace: &debug.Module{Path: "../go-qrdb"}}, Dev},
+		{"devel", &debug.Module{Path: modulePath, Version: "(devel)"}, Dev},
+		{"unparsable", &debug.Module{Path: modulePath, Version: "v1.2"}, Dev},
+		{"other module", &debug.Module{Path: "example.com/other", Version: "v1.2.3"}, Dev},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			withBuildInfo(t, c.dep)
+			if got := Version(); got != c.want {
+				t.Fatalf("Version() = %q, want %q", got, c.want)
+			}
+		})
+	}
+
+	t.Run("stamp wins", func(t *testing.T) {
+		withBuildInfo(t, &debug.Module{Path: modulePath, Version: "v0.58.0-alpha"})
+		version = "0.60.0"
+		if got := Version(); got != "0.60.0" {
+			t.Fatalf("Version() = %q, want the link stamp", got)
+		}
+	})
+
+	t.Run("embedded release refuses a gap", func(t *testing.T) {
+		withBuildInfo(t, &debug.Module{Path: modulePath, Version: "v0.58.0-alpha"})
+		var gap *GapError
+		if err := Check("enrollment", "0.60.0-alpha"); !errors.As(err, &gap) {
+			t.Fatalf("Check = %v, want *GapError", err)
+		}
+		if err := Check("enrollment", Dev); !errors.As(err, &gap) {
+			t.Fatalf("Check(dev) = %v, want *GapError", err)
+		}
+	})
 }
 
 func TestGapError_NamesBothVersions(t *testing.T) {
