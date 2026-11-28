@@ -716,6 +716,7 @@ func (t *Transport) Capabilities(ctx context.Context) (*transport.CapabilitiesRe
 
 	return &transport.CapabilitiesResponse{
 		Mode:        raw.Mode,
+		WireVersion: raw.WireVersion,
 		KV:          raw.KV,
 		MVCC:        raw.MVCC,
 		Transaction: raw.Transaction,
@@ -1058,6 +1059,7 @@ type serverPeerInfo struct {
 // SDK transport's CapabilitiesResponse field names.
 type serverCapabilities struct {
 	Mode        string `json:"mode"`
+	WireVersion uint32 `json:"wireVersion"`
 	KV          bool   `json:"kv"`
 	MVCC        bool   `json:"mvcc"`
 	Transaction bool   `json:"transaction"`

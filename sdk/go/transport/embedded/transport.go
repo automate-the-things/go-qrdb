@@ -1242,6 +1242,7 @@ func (t *Transport) Capabilities(ctx context.Context) (*transport.CapabilitiesRe
 	}
 	return &transport.CapabilitiesResponse{
 		Mode:        caps.Mode,
+		WireVersion: caps.WireVersion,
 		KV:          caps.KV,
 		MVCC:        caps.MVCC,
 		Transaction: caps.Transaction,
