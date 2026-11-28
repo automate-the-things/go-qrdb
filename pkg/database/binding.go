@@ -368,6 +368,12 @@ func refuseNameVisible(name string, backend BackendType, isolation tenant.Isolat
 // isolation mode's default.
 func bindingRoot(cfg *DatabaseConfig, t BindingTenant, isolation tenant.IsolationType, placement isolationPlacement, nodeDataDir string) (string, error) {
 	explicit := strings.TrimSpace(cfg.DataDir)
+	// A default the creating node resolved under its own root names that
+	// node's disk, not an operator choice: every node resolves the default
+	// under its own root (DatabaseConfig.DataDirDefault).
+	if cfg.DataDirDefault {
+		explicit = ""
+	}
 	if explicit != "" && !placement.tenantRoot {
 		return filepath.Clean(explicit), nil
 	}
