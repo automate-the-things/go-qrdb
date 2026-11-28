@@ -15,6 +15,7 @@ are not reconstructed here — their history is in the git log.
 
 ### Changed
 
+- **The database catalog records root claims, generations and owners (#923).** Each create of a tenant's name records a higher generation than any earlier one (a corrupt counter refuses the create), Info reports the resolved binding block, a recorded default data_dir resolves under each node's own root, and no data_dir may equal, contain or lie inside another tenant's home, checked at create and again before a drop removes it.
 - **A non-raft database refuses UpdateEtcd and UpdateRaft (#923).** A database without the raft backend refuses update-etcd and update-raft, and says which backend it has.
 - **Roles come only from the bound user record (#1651).** An authenticator's or token's role list is discarded on every path; a subject with no go-qrdb record, a sealed tenant and a node with no user store carry no roles. `authtest.FixedAuthenticator` gains `Users()`, the read-only user store a test pairs with it so its fixed identity's roles resolve through a record (SPEC `authz-claim-roles`).
 
