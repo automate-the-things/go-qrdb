@@ -15,6 +15,7 @@ are not reconstructed here — their history is in the git log.
 
 ### Changed
 
+- **Vector requests carry no shard ID (#923).** Vector requests carry no shard ID: the field is gone on every transport and in both SDKs, and its proto number stays reserved.
 - **A non-raft database refuses UpdateEtcd and UpdateRaft (#923).** A database without the raft backend refuses update-etcd and update-raft, and says which backend it has.
 - **Roles come only from the bound user record (#1651).** An authenticator's or token's role list is discarded on every path; a subject with no go-qrdb record, a sealed tenant and a node with no user store carry no roles. `authtest.FixedAuthenticator` gains `Users()`, the read-only user store a test pairs with it so its fixed identity's roles resolve through a record (SPEC `authz-claim-roles`).
 
