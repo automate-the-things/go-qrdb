@@ -1513,10 +1513,13 @@ func (g *Gate) retireIntents(ctx context.Context, kv ActivationKV, self Self, re
 	}
 	recordedAddrs := map[string]bool{self.Address: true}
 	var memberAddrs map[string]bool
+	var memberIDs map[uint64]bool
 	if system, err := g.members.GroupMembership(g.systemShard); err == nil {
 		memberAddrs = make(map[string]bool)
+		memberIDs = make(map[uint64]bool)
 		for _, m := range committedMembers(system) {
 			memberAddrs[m.addr] = true
+			memberIDs[m.id] = true
 			if len(releases[m.id]) > 0 {
 				recordedAddrs[m.addr] = true
 			}
@@ -1526,7 +1529,14 @@ func (g *Gate) retireIntents(ctx context.Context, kv ActivationKV, self Self, re
 		recorded := recordedAddrs[in.addr]
 		retire := recorded
 		if !retire && memberAddrs != nil && !memberAddrs[in.addr] {
-			retire = in.claimant == self.ReplicaID && idle && !g.isKept(in.key)
+			// A claimant that is no longer a committed member was removed by
+			// a committed configuration change, the replicated fence: no
+			// proposal of the old claimant commits after it, so its add
+			// that never committed never will, and any node retires the
+			// intent. A live claimant's intent keeps the claimant-only
+			// idle rule; no intent expires on time.
+			removed := !memberIDs[in.claimant]
+			retire = removed || (in.claimant == self.ReplicaID && idle && !g.isKept(in.key))
 		}
 		if !retire {
 			continue
@@ -1535,9 +1545,7 @@ func (g *Gate) retireIntents(ctx context.Context, kv ActivationKV, self Self, re
 			g.logger.Debug("feature gate: release intent not retired", "key", in.key, "error", err)
 			continue
 		}
-		if recorded {
-			g.unkeep(in.key)
-		}
+		g.unkeep(in.key)
 	}
 }
 

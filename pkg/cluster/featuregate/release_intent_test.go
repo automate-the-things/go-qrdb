@@ -393,7 +393,7 @@ func TestRecordRelease_KeepsAnUnresolvedAddsIntentAfterItsClaimantLapses(t *test
 	for id, addr := range map[uint64]string{1: "n1:7000", 2: "n2:7000", 3: "n3:7000"} {
 		store.advertiseRelease(t, id, addr, "0.59.0-alpha")
 	}
-	pending := ReleaseIntentPrefix + "n4:7000/0.58.0-alpha/9/3"
+	pending := ReleaseIntentPrefix + "n4:7000/0.58.0-alpha/3/3"
 	_, err := kv.PutIfAbsent(context.Background(), pending, []byte("n4:7000"))
 	require.NoError(t, err)
 
@@ -416,7 +416,7 @@ func TestRecordRelease_KeepsAnotherClaimantsIntentAfterItsConfigurationMoved(t *
 	t.Cleanup(release.SetForTesting("0.59.0-alpha"))
 	kv := newMemKV()
 	allOnRelease(t, kv, "0.59.0-alpha")
-	orphan := ReleaseIntentPrefix + "n4:7000/0.58.0-alpha/9/2"
+	orphan := ReleaseIntentPrefix + "n4:7000/0.58.0-alpha/3/2"
 	_, err := kv.PutIfAbsent(context.Background(), orphan, []byte("n4:7000"))
 	require.NoError(t, err)
 	system, err := threeNodes().GroupMembership(systemShard)
@@ -438,7 +438,7 @@ func TestRecordRelease_KeepsAZeroBoundIntentOfAnotherClaimant(t *testing.T) {
 	t.Cleanup(release.SetForTesting("0.59.0-alpha"))
 	kv := newMemKV()
 	allOnRelease(t, kv, "0.59.0-alpha")
-	unbound := ReleaseIntentPrefix + "n4:7000/0.58.0-alpha/9/0"
+	unbound := ReleaseIntentPrefix + "n4:7000/0.58.0-alpha/3/0"
 	_, err := kv.PutIfAbsent(context.Background(), unbound, []byte("n4:7000"))
 	require.NoError(t, err)
 	require.NoError(t, newGate(t, threeNodes()).recordRelease(context.Background(), kv))
@@ -490,4 +490,59 @@ func TestRecordRelease_KeepsAnIntentWhileItsAddIsInFlight(t *testing.T) {
 	assert.Equal(t, intent, intentsOf(t, kv, "n4:7000"), "an outcome without a commit withdrew the intent")
 	require.NoError(t, a.recordRelease(context.Background(), kv))
 	assert.Equal(t, intent, intentsOf(t, kv, "n4:7000"), "an outcome without a commit let the claimant retire the intent")
+}
+
+// TestRetireIntents_PermanentlyRemovedClaimantsIntentIsRetired: the claimant
+// persists an intent, crashes before proposing, and is removed and replaced.
+// While it is a committed member its intent holds (only it may retire it);
+// once its removal commits, any node retires the intent, and a later
+// non-adjacent admission is decided on the surviving releases alone.
+func TestRetireIntents_PermanentlyRemovedClaimantsIntentIsRetired(t *testing.T) {
+	t.Cleanup(release.SetForTesting("0.59.0-alpha"))
+	kv, store := newMemKV(), newLeaseStore()
+	members := threeNodes()
+	for id, addr := range map[uint64]string{1: "n1:7000", 2: "n2:7000", 3: "n3:7000", 6: "n6:7000"} {
+		store.advertiseRelease(t, id, addr, "0.59.0-alpha")
+	}
+	store.advertiseRelease(t, 4, "n4:7000", "0.58.0-alpha")
+	store.advertiseRelease(t, 5, "n5:7000", "0.60.0-alpha")
+
+	claimant, err := New(Config{Self: Self{ReplicaID: 3}, SystemShardID: systemShard, Members: members, RefreshInterval: time.Hour})
+	require.NoError(t, err)
+	require.NoError(t, claimant.Start(context.Background(), kv, store))
+	bind4, err := claimant.AdmitReplicaAt(systemShard, "n4:7000")
+	require.NoError(t, err)
+	created, _, err := claimant.claimRelease(bind4)
+	require.NoError(t, err)
+	stranded := []string{ReleaseIntentPrefix + "n4:7000/0.58.0-alpha/3/3"}
+	require.Equal(t, stranded, created)
+	// The claimant crashes before proposing: nothing withdraws the intent.
+	require.NoError(t, claimant.Close())
+
+	leader := newGate(t, members)
+	require.NoError(t, leader.Start(context.Background(), kv, store))
+	require.NoError(t, leader.recordRelease(context.Background(), kv))
+	assert.Equal(t, stranded, intentsOf(t, kv, "n4:7000"), "another node retired a live claimant's intent")
+	bind5, err := leader.AdmitReplicaAt(systemShard, "n5:7000")
+	require.NoError(t, err)
+	var gap *release.GapError
+	require.ErrorAs(t, leader.ProposeBound(context.Background(), systemShard, bind5, func(<-chan struct{}) (<-chan struct{}, error) {
+		t.Fatal("a non-adjacent add proposed past a live claimant's intent")
+		return nil, nil
+	}), &gap)
+	assert.Equal(t, release.GapError{Channel: "raft-membership", Local: "0.58.0-alpha", Peer: "0.60.0-alpha"}, *gap)
+
+	// The claimant is permanently removed and replaced by replica 6.
+	members.set(systemShard, 5, map[uint64]string{1: "n1:7000", 2: "n2:7000", 6: "n6:7000"})
+	require.NoError(t, leader.recordRelease(context.Background(), kv))
+	assert.Empty(t, intentsOf(t, kv, "n4:7000"), "a removed claimant's intent stranded later admissions")
+
+	bind5, err = leader.AdmitReplicaAt(systemShard, "n5:7000")
+	require.NoError(t, err)
+	proposed := false
+	require.NoError(t, leader.ProposeBound(context.Background(), systemShard, bind5, func(<-chan struct{}) (<-chan struct{}, error) {
+		proposed = true
+		return nil, nil
+	}))
+	assert.True(t, proposed, "the admission was not decided on the surviving releases")
 }
