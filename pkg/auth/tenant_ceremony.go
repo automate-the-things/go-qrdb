@@ -27,8 +27,9 @@ const PrincipalKindMetadataKey = "principal_kind"
 
 // TenantServiceCeremonyKind is the PrincipalKindMetadataKey value of the
 // identity sdk/go/node Node.TenantServiceContext mints: the node's service
-// principal inside one tenant, limited to the ceremony operations (read a
-// user, activate a pending user, record an authentication).
+// principal inside one tenant, limited to the ceremony operations (read
+// one user by id or email, activate a pending user, activate a pending user
+// with a certificate binding).
 const TenantServiceCeremonyKind = "tenant-service-ceremony"
 
 // ErrCeremonyOperationRefused is matched (errors.Is) by every refusal of an
@@ -46,7 +47,7 @@ type CeremonyOperationRefusedError struct {
 // Error names the refused operation.
 func (e *CeremonyOperationRefusedError) Error() string {
 	return "auth: a tenant service ceremony may not call " + strconv.Quote(e.Method) +
-		": only reading a user, activating a pending user and recording an authentication are allowed"
+		": only reading a user and activating a pending user are allowed"
 }
 
 // Unwrap exposes ErrCeremonyOperationRefused.
