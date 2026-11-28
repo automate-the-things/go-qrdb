@@ -57,6 +57,9 @@ type DaemonConfig struct {
 // sqlTenant is the tenant the SQL workloads run in.
 const sqlTenant = "runmodes"
 
+// sqlUser is the SQL tenant's first admin, who runs the SQL workloads.
+const sqlUser = "runmodes"
+
 // ConfigYAML is the configuration file both modes start with: the same
 // pebble default database. The KV writes use the client's default write
 // option, Sync, in both modes.
@@ -73,6 +76,8 @@ type Daemon struct {
 	ca      *qrdbdharness.CA
 	adminKP *qrdbdharness.KeyPair
 	userKP  *qrdbdharness.KeyPair
+	// tenantCA is the SQL tenant's trust anchor; it issued userKP.
+	tenantCA *qrdbdharness.CA
 	// initialized is set once the first boot's ceremony has run; a
 	// restart on the same data dir boots straight to the unsealed server.
 	initialized bool
@@ -120,7 +125,17 @@ func StartDaemon(ctx context.Context, cfg DaemonConfig) (*Daemon, error) {
 	if d.adminKP, err = ca.Issue(cfg.Dir, qrdbdharness.WithSubject("admin", "system")); err != nil {
 		return nil, &Error{Step: "admin certificate", Err: err}
 	}
-	if d.userKP, err = ca.Issue(cfg.Dir, qrdbdharness.WithSubject("runmodes", sqlTenant)); err != nil {
+	// The SQL tenant's first admin brings its own certificate, under a CA
+	// of its own registered as the tenant's trust anchor (tenant create
+	// --admin-cert --trust-anchors), as the integration harness does.
+	tenantDir := filepath.Join(cfg.Dir, "tenant-ca")
+	if err := os.MkdirAll(tenantDir, 0o700); err != nil {
+		return nil, &Error{Step: "tenant CA dir", Err: err}
+	}
+	if d.tenantCA, err = qrdbdharness.NewCA(tenantDir); err != nil {
+		return nil, &Error{Step: "tenant CA", Err: err}
+	}
+	if d.userKP, err = d.tenantCA.Issue(tenantDir, qrdbdharness.WithSubject(sqlUser, sqlTenant)); err != nil {
 		return nil, &Error{Step: "user certificate", Err: err}
 	}
 	raftPort, err := qrdbdharness.ReserveUDPPort()
@@ -307,22 +322,9 @@ func healthOK(ctx context.Context, client *http.Client, base string) bool {
 }
 
 func (d *Daemon) provisionSQL(ctx context.Context) error {
-	if _, err := d.cli(ctx, d.adminKP, "tenant", "create", "--id", sqlTenant, "--name", sqlTenant); err != nil {
-		return err
-	}
-	out, err := d.cli(ctx, d.adminKP, "--output", "json", "roles", "create", "--name", "runmodes-provisioner",
-		"--tenant-id", sqlTenant, "--permissions", "databases:create,databases:update")
-	if err != nil {
-		return err
-	}
-	var role struct {
-		ID string `json:"id"`
-	}
-	if err := json.Unmarshal([]byte(out), &role); err != nil {
-		return &Error{Step: "decode role", Err: fmt.Errorf("%w: %s", err, out)}
-	}
-	if _, err := d.cli(ctx, d.adminKP, "users", "create", "--username", "runmodes", "--tenant-id", sqlTenant,
-		"--roles", role.ID, "--without-email-login-key"); err != nil {
+	if _, err := d.cli(ctx, d.adminKP, "tenant", "create", "--id", sqlTenant, "--name", sqlTenant,
+		"--admin-username", sqlUser, "--admin-cert", d.userKP.CertPath,
+		"--trust-anchors", d.tenantCA.CertPath); err != nil {
 		return err
 	}
 	const name = "runmodes"
@@ -342,7 +344,7 @@ func (d *Daemon) provisionSQL(ctx context.Context) error {
 	}); err != nil {
 		return &Error{Step: "mysql TLS", Err: err}
 	}
-	db, err := sql.Open("mysql", fmt.Sprintf("runmodes@tcp(127.0.0.1:%d)/%s?tls=%s", d.mysql, name, tlsName))
+	db, err := sql.Open("mysql", fmt.Sprintf("%s@tcp(127.0.0.1:%d)/%s?tls=%s", sqlUser, d.mysql, name, tlsName))
 	if err != nil {
 		return &Error{Step: "open sql", Err: err}
 	}
