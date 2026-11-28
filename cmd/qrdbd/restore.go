@@ -225,3 +225,63 @@ func restoreShardFromBackup(ctx context.Context, f *startFlags, host *quicraft.H
 	slog.Info("offline restore: complete", "backup_id", f.restoreBackupID, "shard_id", shardCfg.ShardID)
 	return nil
 }
+
+// restoreStandaloneFromBackup performs the OFFLINE full restore of a
+// standalone backup onto this fresh standalone node, before any listener
+// opens: it verifies the backup, then restores every unit and the audit
+// trail prefix through units. A raft backup is refused with
+// *service.BackupRunModeMismatchError, a unit that already holds a record
+// with *service.RestoreTargetNotEmptyError, and --allow-plaintext-restore
+// with *service.BackupAddressingModeError: standalone has no plaintext path.
+func restoreStandaloneFromBackup(ctx context.Context, f *startFlags, units service.StandaloneUnitProvider, complianceAudit audit.AuditLogger, auditPolicy audit.FailurePolicy) error {
+	if f.allowPlaintextRestore {
+		return &RestoreBackupError{Phase: "decrypt", BackupID: f.restoreBackupID,
+			Err: &service.BackupAddressingModeError{Field: "allow_plaintext_restore", Mode: service.BackupRunModeStandalone}}
+	}
+	backupStore, err := openBackupStore(f)
+	if err != nil {
+		return &RestoreBackupError{Phase: "open-backup-store", BackupID: f.restoreBackupID, Err: err}
+	}
+	if backupStore == nil {
+		return &RestoreBackupSourceRequiredError{}
+	}
+	defer func() { _ = backupStore.Close() }()
+
+	backupOpts := []service.BackupServiceOption{
+		service.WithStandaloneUnits(units),
+		service.WithBackupSink(backupsink.New(backupStore)),
+		service.WithKeyDir(f.backupKeyDir),
+		service.WithAuditLogger(complianceAudit),
+		service.WithAuditFailurePolicy(auditPolicy),
+	}
+	if keyWrapInjection.registry != nil {
+		backupOpts = append(backupOpts, service.WithKeyWrapRegistry(keyWrapInjection.registry))
+	}
+	if keyWrapInjection.provider != nil {
+		backupOpts = append(backupOpts, service.WithKeyWrapProvider(keyWrapInjection.provider))
+	}
+	backupSvc, err := service.NewBackupService(nil, backupOpts...)
+	if err != nil {
+		return &RestoreBackupError{Phase: "open-backup-store", BackupID: f.restoreBackupID, Err: err}
+	}
+	if bs, ok := backupSvc.(*service.BackupService); ok {
+		defer func() { _ = bs.Close() }()
+	}
+
+	slog.Info("offline standalone restore: verifying backup", "backup_id", f.restoreBackupID)
+	verifyResult, err := backupSvc.VerifyBackup(ctx, f.restoreBackupID)
+	if err != nil {
+		return &RestoreBackupError{Phase: "verify", BackupID: f.restoreBackupID, Err: err}
+	}
+	if !verifyResult.Valid {
+		return &RestoreBackupVerifyError{BackupID: f.restoreBackupID, Result: *verifyResult}
+	}
+	if _, err := backupSvc.RestoreBackup(ctx, service.RestoreOptions{
+		BackupID:         f.restoreBackupID,
+		DecryptionKeyRef: f.restoreDecryptionKeyRef,
+	}); err != nil {
+		return &RestoreBackupError{Phase: "import", BackupID: f.restoreBackupID, Err: err}
+	}
+	slog.Info("offline standalone restore: complete", "backup_id", f.restoreBackupID)
+	return nil
+}
