@@ -1802,7 +1802,10 @@ jobs:
       CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}   # #1593: the LAN CI registry
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
     steps:
+      # CUSTOMIZE (go-qrdb, #1778): depth 2, so make check-proto-breaking has HEAD^1 as its base.
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 2
 
       - name: Mask the forge credentials
         run: |

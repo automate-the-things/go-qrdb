@@ -1675,7 +1675,7 @@ vet-sdk:
 # lint-gates is every repository gate CI's lint job runs beside `make lint`.
 # check-public-releasable is left out: it needs an untracked pattern file, and release-alpha runs it.
 LINT_GATES := test-require-tool check-bundled-gosec test-bundled-gosec \
-	check-tool-versions test-tool-versions test-proto-breaking test-deps-check test-trivy-db \
+	check-tool-versions test-tool-versions check-proto-breaking test-proto-breaking test-deps-check test-trivy-db \
 	test-cluster-cpus test-ci-image test-in-toolchain-image \
 	check-action-pins check-integration-feature-coverage \
 	check-no-deprecated-credential-retrieve check-no-alias-language \
