@@ -683,6 +683,19 @@ bench-sqlpk:
 	$(GOBUILD) -tags "$(SQLPK_TAGS)" -o $(SQLPK_BIN)/qrdb ./cmd/qrdb
 	$(GO) run -tags benchmark ./test/performance/sqlpk -qrdbd $(SQLPK_BIN)/qrdbd -qrdb $(SQLPK_BIN)/qrdb $(SQLPK_ARGS)
 
+# Run-modes benchmark: mode standalone against mode raft with one replica, the
+# same binary, flags and disk (docs/run-modes/benchmark.md). RUNMODES_ARGS
+# passes -clients, -runs, -ops, -duration, -work, -out, -workloads or -smoke.
+RUNMODES_TAGS := codec_json raft qrdb_sql qrdb_mysql qrdb_vector
+RUNMODES_BIN  := $(CURDIR)/bin/runmodes
+RUNMODES_ARGS ?=
+
+.PHONY: bench-run-modes
+bench-run-modes:
+	$(GOBUILD) -tags "$(RUNMODES_TAGS)" -o $(RUNMODES_BIN)/qrdbd ./cmd/qrdbd
+	$(GOBUILD) -tags "$(RUNMODES_TAGS)" -o $(RUNMODES_BIN)/qrdb ./cmd/qrdb
+	$(GO) run -tags benchmark ./test/performance/runmodes/cmd/benchrunmodes -qrdbd $(RUNMODES_BIN)/qrdbd -qrdb $(RUNMODES_BIN)/qrdb $(RUNMODES_ARGS)
+
 # bench-leasekeepalive measures LeaseKeepAlive round-trip latency against a 3-node cluster.
 LEASEKEEPALIVE_ARGS ?=
 
