@@ -48,9 +48,17 @@ func nextGeneration(ctx context.Context, store kvstore.AtomicKVStore, key string
 		if err != nil {
 			return 0, err
 		}
+		// A counter that is not eight bytes cannot say which generations
+		// were issued: restarting it would hand a recreated name a
+		// generation an earlier create already had, so the create is
+		// refused instead.
 		var last uint64
-		if len(current) == 8 {
+		switch len(current) {
+		case 0:
+		case 8:
 			last = binary.BigEndian.Uint64(current)
+		default:
+			return 0, &CatalogGenerationCorruptError{Key: key, Size: len(current)}
 		}
 		next := make([]byte, 8)
 		binary.BigEndian.PutUint64(next, last+1)
