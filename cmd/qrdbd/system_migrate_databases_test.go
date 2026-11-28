@@ -53,11 +53,19 @@ func newMigrationDatabase(t *testing.T, dataDir string, raftMode bool) (*databas
 func storesHoldingCanary(t *testing.T, root string) []string {
 	t.Helper()
 	var hits []string
-	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+	// Walk and read through an os.Root so a path is never reopened by name
+	// outside the tree it was found in (gosec G122).
+	r, err := os.OpenRoot(root)
+	if err != nil {
+		t.Fatalf("open root %s: %v", root, err)
+	}
+	defer func() { _ = r.Close() }()
+	err = fs.WalkDir(r.FS(), ".", func(rel string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
 		}
-		data, rerr := os.ReadFile(path)
+		path := filepath.Join(root, rel)
+		data, rerr := r.ReadFile(rel)
 		if rerr != nil {
 			return rerr
 		}
