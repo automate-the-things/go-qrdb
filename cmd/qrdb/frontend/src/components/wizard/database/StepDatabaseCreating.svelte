@@ -109,7 +109,6 @@
     console.debug("[StepDatabaseCreating] runCreate started", {
       name: dbWizardStore.name,
       engine: dbWizardStore.engine,
-      mode: dbWizardStore.mode,
     });
     let phaseIdx = 0;
 
@@ -142,7 +141,7 @@
             ...(dbWizardStore.dedicatedWal ? { dedicatedWal: true } : {}),
           }
         : {}),
-      ...(dbWizardStore.mode === "embedded" && dbWizardStore.raftConfig !== null
+      ...(dbWizardStore.raftConfig !== null
         ? {
             raft: {
               clusterMode: dbWizardStore.raftConfig.clusterMode,
