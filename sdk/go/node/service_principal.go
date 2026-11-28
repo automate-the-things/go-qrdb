@@ -230,7 +230,8 @@ func (n *Node) TenantServiceContext(ctx context.Context, tenantID string) (conte
 	if len(perms) == 0 {
 		return nil, &TenantServiceContextError{TenantID: tenantID, Reason: "the service principal holds none of users:read, users:update, users:enable"}
 	}
-	return auth.WithIdentity(ctx, auth.NewServicePrincipal(n.servicePrincipal, tenantID, perms)), nil
+	identity := auth.NewServicePrincipal(n.servicePrincipal, tenantID, perms)
+	return tenant.WithTenantID(auth.WithIdentity(ctx, identity), tenantID), nil
 }
 
 // MintDelegation mints, as this node's service principal, a delegation
