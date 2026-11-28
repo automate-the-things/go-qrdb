@@ -459,6 +459,12 @@ func (r *restServiceRegistry) resolve(tenantID, db string) (*DatabaseServices, e
 	// shard, its keyspace is already physically isolated — no composite
 	// namespace prefix is applied (unlike the single-shard volume/system case).
 	if isolation == tenant.IsolationRaft {
+		// A raft tenant's memory or pebble database materialized under the
+		// tenant's data root (lifecycle.LocalBindingFactory) is served from
+		// its own host, never through a Raft group it does not have.
+		if ms, ok := materializedStoreOf(managed.db); ok {
+			return r.resolveMaterialized(tenantID, db, info, managed.db, ms)
+		}
 		// Fail closed: a raft-isolated tenant's databases MUST be served from
 		// their dedicated Raft shards. When the raft backend factory is not wired
 		// into this server, falling through to the shared-store path below would

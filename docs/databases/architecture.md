@@ -305,7 +305,9 @@ the Raft address of the node that created the database. It is set for a
 memory, file, pebble or objstore database and left empty for:
 
 - a raft-placed database (`backend: raft`, or any database carrying a Raft
-  configuration, such as every database of a raft-isolated tenant);
+  configuration, such as a raft-isolated tenant's database created with no
+  backend -- its memory or pebble database is an owned local binding under
+  the tenant's data root);
 - a provisioned database;
 - a database created on a standalone node.
 
