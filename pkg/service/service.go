@@ -1327,8 +1327,16 @@ func (s *AdminService) awaitAdd(rs membershipResult, a pendingAdd, stop <-chan s
 	if err == nil {
 		return nil, nil
 	}
-	if !ambiguousAdd(err) || stopped(stop) {
+	if !ambiguousAdd(err) {
 		return nil, err
+	}
+	if stopped(stop) {
+		// The add may still commit, so it is never reported as settled
+		// (a nil pending would let the gate withdraw the release intent
+		// that fences it): an already-closed pending keeps the fence.
+		closed := make(chan struct{})
+		close(closed)
+		return closed, err
 	}
 	// go-quicraft completes a RequestState once (ResultC "receives exactly
 	// one value"), and the timed-out wait may itself have been that value

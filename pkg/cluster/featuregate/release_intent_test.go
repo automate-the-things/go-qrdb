@@ -207,6 +207,41 @@ func TestProposeBound_AmbiguousAddKeepsItsIntentAfterItsResolutionEnds(t *testin
 	assert.Empty(t, intentsOf(t, kv, "n4:7000"), "the restarted claimant kept its idle intent")
 }
 
+// TestProposeBound_CloseBeforeAnAmbiguousResultKeepsTheIntent closes the gate
+// while the bound add is in flight, before its result reports an unknown
+// outcome: the add may still commit, so its intent stays in the store, and
+// the closed gate refuses a later bound add before claiming anything.
+func TestProposeBound_CloseBeforeAnAmbiguousResultKeepsTheIntent(t *testing.T) {
+	kv := newMemKV()
+	a, _, bindA, _ := twoLeaders(t, kv)
+
+	ambiguous := errors.New("add timed out, outcome unknown")
+	err := a.ProposeBound(context.Background(), systemShard, bindA, func(stop <-chan struct{}) (<-chan struct{}, error) {
+		require.NoError(t, a.Close())
+		select {
+		case <-stop:
+		default:
+			t.Fatal("Close did not stop the add's fence")
+		}
+		closed := make(chan struct{})
+		close(closed)
+		return closed, ambiguous
+	})
+	require.ErrorIs(t, err, ambiguous)
+	intent := []string{ReleaseIntentPrefix + "n4:7000/0.58.0-alpha/1/3"}
+	assert.Equal(t, intent, intentsOf(t, kv, "n4:7000"), "a shutdown withdrew the intent of an add that can still commit")
+
+	require.NoError(t, a.recordRelease(context.Background(), kv))
+	assert.Equal(t, intent, intentsOf(t, kv, "n4:7000"), "the claimant retired the intent of an add that can still commit")
+
+	var closedErr *ClosedError
+	require.ErrorAs(t, a.ProposeBound(context.Background(), systemShard, bindA, func(<-chan struct{}) (<-chan struct{}, error) {
+		t.Fatal("a closed gate proposed a bound add")
+		return nil, nil
+	}), &closedErr)
+	assert.Equal(t, uint64(systemShard), closedErr.ShardID)
+}
+
 // A kept intent goes by the Recorded rule once its candidate is a committed
 // member with a release record.
 func TestRecordRelease_RetiresAKeptIntentOnceItsCandidateRecords(t *testing.T) {

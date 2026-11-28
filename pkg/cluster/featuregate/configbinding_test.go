@@ -204,11 +204,13 @@ func TestProposeBound_AmbiguousAddStaysFenced(t *testing.T) {
 	require.True(t, g.proposeMu.TryLock(), "Close did not release the ambiguous add's fence")
 	g.proposeMu.Unlock()
 
-	// After Close an ambiguous add is not fenced at all.
-	require.ErrorIs(t, g.ProposeBound(context.Background(), systemShard, current, func(<-chan struct{}) (<-chan struct{}, error) {
+	// After Close a bound add is refused before it claims or proposes.
+	var closedErr *ClosedError
+	require.ErrorAs(t, g.ProposeBound(context.Background(), systemShard, current, func(<-chan struct{}) (<-chan struct{}, error) {
+		t.Fatal("a closed Gate proposed a bound add")
 		return never, ambiguous
-	}), ambiguous)
-	require.True(t, g.proposeMu.TryLock(), "a closed Gate fenced an ambiguous add")
+	}), &closedErr)
+	require.True(t, g.proposeMu.TryLock(), "a closed Gate kept the proposal lock")
 	g.proposeMu.Unlock()
 }
 

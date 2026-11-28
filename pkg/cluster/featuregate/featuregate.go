@@ -853,6 +853,13 @@ func (g *Gate) ProposeBound(ctx context.Context, shardID uint64, b ConfigBinding
 	if err := g.proposeMu.Lock(ctx); err != nil {
 		return err
 	}
+	g.fenceMu.Lock()
+	closed := g.fenceClosed
+	g.fenceMu.Unlock()
+	if closed {
+		g.proposeMu.Unlock()
+		return &ClosedError{ShardID: shardID}
+	}
 	if err := g.CheckConfigBinding(shardID, b); err != nil {
 		g.proposeMu.Unlock()
 		return err
@@ -875,7 +882,11 @@ func (g *Gate) ProposeBound(ctx context.Context, shardID uint64, b ConfigBinding
 	}
 	g.fenceMu.Lock()
 	if g.fenceClosed {
+		// The add may still commit and nothing resolves it now: its
+		// intents stay claimed (no withdraw), and kept, so this process
+		// never retires them by the idle rule.
 		g.fenceMu.Unlock()
+		g.keep(created)
 		g.proposeMu.Unlock()
 		return err
 	}

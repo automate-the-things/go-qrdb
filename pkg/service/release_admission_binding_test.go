@@ -962,7 +962,7 @@ func TestAwaitAdd_OnlyAMaybeAppliedOutcomeIsPending(t *testing.T) {
 		{"committed", nil, false},
 		{"refused before raft", quicraft.ErrStaleConfigChange, false},
 		{"plain timeout before raft", quicraft.ErrTimeout, false},
-		{"maybe-applied with the gate closed", &quicraft.MaybeAppliedError{Err: quicraft.ErrShardNotReady}, true},
+		{"refused with the gate closed", quicraft.ErrStaleConfigChange, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stop := make(chan struct{})
@@ -1197,12 +1197,45 @@ func TestAwaitAdd_UnfencedAmbiguousAddIsNotResolved(t *testing.T) {
 			t.Error("an unfenced ambiguous add was proposed again")
 			return nil, quicraft.ErrClosed
 		}}, featuregate.Unfenced)
-	if !errors.Is(err, quicraft.ErrTimeout) || pending != nil {
-		t.Fatalf("awaitAdd = (%v, %v), want the timeout and no pending", pending, err)
+	if !errors.Is(err, quicraft.ErrTimeout) || pending == nil {
+		t.Fatalf("awaitAdd = (%v, %v), want the timeout and an already-closed pending", pending, err)
+	}
+	select {
+	case <-pending:
+	default:
+		t.Fatal("an unresolved ambiguous add's pending is not already closed")
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.membershipReads != 0 {
 		t.Errorf("an unfenced ambiguous add read the membership %d times", h.membershipReads)
+	}
+}
+
+// TestAwaitAdd_StoppedAmbiguousAddIsNeverSettled stops the fence (the gate
+// closed) before the add's result reports an unknown outcome: the add may
+// still commit, so awaitAdd never reports it settled (a nil pending would
+// let ProposeBound withdraw the intent fencing it).
+func TestAwaitAdd_StoppedAmbiguousAddIsNeverSettled(t *testing.T) {
+	h := newBindingHostAt(t, 0)
+	svc, ok := NewAdminService(h).(*AdminService)
+	if !ok {
+		t.Fatal("NewAdminService did not return *AdminService")
+	}
+	stop := make(chan struct{})
+	close(stop)
+	ambiguous := &quicraft.MaybeAppliedError{Err: quicraft.ErrTimeout}
+	pending, err := svc.awaitAdd(resultStub{err: ambiguous, c: make(chan quicraft.RequestResult)},
+		pendingAdd{shardID: bindingSystemShard, replicaID: 9, repropose: func(context.Context) (*quicraft.RequestState, error) {
+			t.Error("a stopped ambiguous add was proposed again")
+			return nil, quicraft.ErrClosed
+		}}, stop)
+	if !errors.Is(err, quicraft.ErrTimeout) || pending == nil {
+		t.Fatalf("awaitAdd = (%v, %v), want the timeout and an already-closed pending", pending, err)
+	}
+	select {
+	case <-pending:
+	default:
+		t.Fatal("a stopped ambiguous add's pending is not already closed")
 	}
 }
