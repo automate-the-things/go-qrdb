@@ -17,9 +17,10 @@
 // Command benchrunmodes benchmarks mode standalone against mode raft with
 // one replica (docs/run-modes/benchmark.md): the same qrdbd binary, the
 // same flags but --mode and the raft-only flags, the same disk. Each run
-// starts a fresh node per mode, times startup to the first answered read,
-// runs every workload at every client count, reads peak RSS and the disk
-// footprint, then kills the node and times recovery. It writes JSON and a
+// starts a fresh node per mode and times its first boot (through the
+// first-boot init) to the first answered read, runs every workload at every
+// client count, reads peak RSS and the disk footprint, times a warm restart
+// after a clean stop, then kills the node and times crash recovery. It writes JSON and a
 // Markdown table. Run it with make bench-run-modes.
 package main
 
@@ -106,8 +107,8 @@ func run() error {
 			if err != nil {
 				return err
 			}
-			fmt.Fprintf(os.Stderr, "run %d %-10s startup=%.3fs recovery=%.3fs rss=%dMiB disk=%dMiB\n",
-				r+1, res.Mode, res.StartupS, res.RecoveryS, res.PeakRSS>>20, res.DiskBytes>>20)
+			fmt.Fprintf(os.Stderr, "run %d %-10s first-boot=%.3fs warm=%.3fs recovery=%.3fs rss=%dMiB disk=%dMiB\n",
+				r+1, res.Mode, res.FirstBootS, res.WarmStartS, res.RecoveryS, res.PeakRSS>>20, res.DiskBytes>>20)
 			all = append(all, res)
 		}
 	}
@@ -143,7 +144,7 @@ func oneRun(ctx context.Context, mode, dir string, withSQL bool, ws []runmodes.W
 		return runmodes.Run{}, fmt.Errorf("%s (log %s): %w", mode, log.Name(), err)
 	}
 	defer func() { _ = d.Stop() }()
-	res := runmodes.Run{Mode: mode, StartupS: d.Startup.Seconds()}
+	res := runmodes.Run{Mode: mode, FirstBootS: d.Startup.Seconds()}
 	if res.Cells, err = runmodes.RunWorkloads(ctx, d, ws, clients, cfg); err != nil {
 		return res, err
 	}
@@ -156,6 +157,11 @@ func oneRun(ctx context.Context, mode, dir string, withSQL bool, ws []runmodes.W
 	if res.DiskBytes, err = runmodes.DiskBytes(d.DataDir()); err != nil {
 		return res, err
 	}
+	warm, err := runmodes.MeasureWarmStart(ctx, d)
+	if err != nil {
+		return res, fmt.Errorf("%s warm restart (log %s): %w", mode, log.Name(), err)
+	}
+	res.WarmStartS = warm.Seconds()
 	rec, err := runmodes.MeasureRecovery(ctx, d, runmodes.RecoveryKeys)
 	if err != nil {
 		return res, fmt.Errorf("%s recovery (log %s): %w", mode, log.Name(), err)

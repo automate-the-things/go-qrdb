@@ -15,6 +15,7 @@
 package runmodes
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"database/sql"
@@ -22,6 +23,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -71,12 +73,16 @@ type Daemon struct {
 	ca      *qrdbdharness.CA
 	adminKP *qrdbdharness.KeyPair
 	userKP  *qrdbdharness.KeyPair
+	// initialized is set once the first boot's ceremony has run; a
+	// restart on the same data dir boots straight to the unsealed server.
+	initialized bool
 
 	mu     sync.RWMutex
 	proc   *qrdbdharness.Daemon
 	client *sdk.Client
 	db     *sql.DB
-	// Startup is the time from process start to the first answered read.
+	// Startup is the first boot: from process start on the empty data dir,
+	// through the first-boot init, to the first answered read.
 	Startup time.Duration
 }
 
@@ -176,6 +182,13 @@ func (d *Daemon) launch(ctx context.Context) error {
 		timeout = time.Until(dl)
 	}
 	base := "https://127.0.0.1:" + strconv.Itoa(d.admin)
+	if !d.initialized {
+		if err := d.initBarrier(ctx, base); err != nil {
+			_ = proc.Stop()
+			return err
+		}
+		d.initialized = true
+	}
 	if err := qrdbdharness.WaitForHTTPOK(base+"/health", d.ca.Pool, nil, timeout); err != nil {
 		_ = proc.Stop()
 		return &Error{Step: "health", Err: err}
@@ -211,6 +224,86 @@ func (d *Daemon) launch(ctx context.Context) error {
 	d.client = client
 	d.mu.Unlock()
 	return nil
+}
+
+// Fixed PINs of the benchmark's throwaway nodes: a fresh data dir per run,
+// deleted with the work dir, holding only benchmark keys.
+const (
+	benchSOPIN   = "runmodes-bench-so-pin"
+	benchUserPIN = "runmodes-bench-user-pin"
+)
+
+// initBarrier runs the first-boot ceremony (qrdb init) on the sealed-window
+// listener, as the integration harness does (initAndUnsealBarrierCeremony):
+// fixed test PINs, the admin certificate as the bootstrap admin, an empty
+// passphrase. Both modes take the same step. It is settled by a 2xx, an
+// "already" reply, or /health answering OK (a reply lost to the sealed
+// listener closing under it).
+func (d *Daemon) initBarrier(ctx context.Context, base string) error {
+	adminPEM, err := os.ReadFile(d.adminKP.CertPath)
+	if err != nil {
+		return &Error{Step: "init: admin certificate", Err: err}
+	}
+	body, err := json.Marshal(map[string]any{
+		"so_pin":         benchSOPIN,
+		"user_pin":       benchUserPIN,
+		"admin_cert_pem": string(adminPEM),
+		"secret":         []byte{},
+	})
+	if err != nil {
+		return &Error{Step: "init: request", Err: err}
+	}
+	adminTLS, err := d.adminKP.TLSCertificate()
+	if err != nil {
+		return &Error{Step: "init: admin TLS", Err: err}
+	}
+	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{
+		RootCAs: d.ca.Pool, Certificates: []tls.Certificate{adminTLS}, MinVersion: tls.VersionTLS13,
+	}}}
+	defer client.CloseIdleConnections()
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	var lastErr error
+	for {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/v1/ceremony/initialize", bytes.NewReader(body))
+		if err != nil {
+			return &Error{Step: "init: request", Err: err}
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if resp, err := client.Do(req); err == nil {
+			reply, _ := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if resp.StatusCode < 300 || bytes.Contains(reply, []byte("already")) {
+				return nil
+			}
+			lastErr = fmt.Errorf("status %d: %s", resp.StatusCode, bytes.TrimSpace(reply))
+		} else {
+			lastErr = err
+		}
+		if healthOK(ctx, client, base) {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return &Error{Step: "init", Err: fmt.Errorf("%w (last: %v)", ctx.Err(), lastErr)}
+		case <-tick.C:
+		}
+	}
+}
+
+func healthOK(ctx context.Context, client *http.Client, base string) bool {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/health", nil)
+	if err != nil {
+		return false
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+	_ = resp.Body.Close()
+	return resp.StatusCode == http.StatusOK
 }
 
 func (d *Daemon) provisionSQL(ctx context.Context) error {

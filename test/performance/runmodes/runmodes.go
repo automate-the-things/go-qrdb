@@ -428,6 +428,22 @@ const RecoveryKeys = 500
 // MeasureRecovery writes n keys, kills the target, restarts it on the same
 // data directory and returns the time from restart to the first successful
 // read of the last written key.
+// MeasureWarmStart stops t cleanly and times its second boot on the same
+// data dir to the first answered read.
+func MeasureWarmStart(ctx context.Context, t Target) (time.Duration, error) {
+	if err := t.Stop(); err != nil {
+		return 0, &Error{Step: "stop", Err: err}
+	}
+	start := time.Now()
+	if err := t.Restart(ctx); err != nil {
+		return 0, &Error{Step: "warm restart", Err: err}
+	}
+	if err := WaitFirstGet(ctx, t.KV, "bench/startup-probe", true); err != nil {
+		return 0, err
+	}
+	return time.Since(start), nil
+}
+
 func MeasureRecovery(ctx context.Context, t Target, n int) (time.Duration, error) {
 	last := ""
 	for i := 0; i < n; i++ {
@@ -502,12 +518,17 @@ func DiskBytes(dir string) (int64, error) {
 
 // Run is one complete measurement run of one mode.
 type Run struct {
-	Mode      string  `json:"mode"`
-	Cells     []Cell  `json:"cells"`
-	StartupS  float64 `json:"startup_s"`
-	RecoveryS float64 `json:"recovery_s"`
-	PeakRSS   int64   `json:"peak_rss_bytes"`
-	DiskBytes int64   `json:"disk_bytes"`
+	Mode  string `json:"mode"`
+	Cells []Cell `json:"cells"`
+	// FirstBootS runs from process start on an empty data dir, through the
+	// first-boot init, to the first answered read.
+	FirstBootS float64 `json:"first_boot_s"`
+	// WarmStartS runs from the start of a second boot after a clean stop
+	// to the first answered read.
+	WarmStartS float64 `json:"warm_start_s"`
+	RecoveryS  float64 `json:"recovery_s"`
+	PeakRSS    int64   `json:"peak_rss_bytes"`
+	DiskBytes  int64   `json:"disk_bytes"`
 }
 
 // Summary is the spread of one figure over the runs.
@@ -556,11 +577,12 @@ type CellSummary struct {
 
 // ModeSummary is the per-process figures of one mode over the runs.
 type ModeSummary struct {
-	Mode      string  `json:"mode"`
-	StartupS  Summary `json:"startup_s"`
-	RecoveryS Summary `json:"recovery_s"`
-	PeakRSSMB Summary `json:"peak_rss_mib"`
-	DiskMB    Summary `json:"disk_mib"`
+	Mode       string  `json:"mode"`
+	FirstBootS Summary `json:"first_boot_s"`
+	WarmStartS Summary `json:"warm_start_s"`
+	RecoveryS  Summary `json:"recovery_s"`
+	PeakRSSMB  Summary `json:"peak_rss_mib"`
+	DiskMB     Summary `json:"disk_mib"`
 }
 
 // Report is the benchmark result.
@@ -581,16 +603,17 @@ func BuildReport(meta map[string]string, runs []Run) *Report {
 	var order []key
 	vals := map[key][3][]float64{}
 	var modes []string
-	per := map[string][4][]float64{}
+	per := map[string][5][]float64{}
 	for _, run := range runs {
 		if _, ok := per[run.Mode]; !ok {
 			modes = append(modes, run.Mode)
 		}
 		p := per[run.Mode]
-		p[0] = append(p[0], run.StartupS)
+		p[0] = append(p[0], run.FirstBootS)
 		p[1] = append(p[1], run.RecoveryS)
 		p[2] = append(p[2], float64(run.PeakRSS)/(1<<20))
 		p[3] = append(p[3], float64(run.DiskBytes)/(1<<20))
+		p[4] = append(p[4], run.WarmStartS)
 		per[run.Mode] = p
 		for _, c := range run.Cells {
 			k := key{run.Mode, c.Workload, c.Clients}
@@ -611,7 +634,7 @@ func BuildReport(meta map[string]string, runs []Run) *Report {
 	}
 	for _, m := range modes {
 		p := per[m]
-		r.Modes = append(r.Modes, ModeSummary{Mode: m, StartupS: Summarize(p[0]), RecoveryS: Summarize(p[1]),
+		r.Modes = append(r.Modes, ModeSummary{Mode: m, FirstBootS: Summarize(p[0]), WarmStartS: Summarize(p[4]), RecoveryS: Summarize(p[1]),
 			PeakRSSMB: Summarize(p[2]), DiskMB: Summarize(p[3])})
 	}
 	return r
@@ -647,11 +670,11 @@ func (r *Report) WriteMarkdown(w io.Writer) error {
 		fmt.Fprintf(&b, "| %s | %d | %s | %s | %s | %s |\n", c.Workload, c.Clients, c.Mode,
 			fmtSummary(c.OpsPerS, 0), fmtSummary(c.P50ms, 2), fmtSummary(c.P99ms, 2))
 	}
-	b.WriteString("\n| mode | startup s | recovery s | peak RSS MiB | disk MiB |\n")
-	b.WriteString("|---|---:|---:|---:|---:|\n")
+	b.WriteString("\n| mode | first boot s | warm restart s | crash recovery s | peak RSS MiB | disk MiB |\n")
+	b.WriteString("|---|---:|---:|---:|---:|---:|\n")
 	for _, m := range r.Modes {
-		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s |\n", m.Mode, fmtSummary(m.StartupS, 3),
-			fmtSummary(m.RecoveryS, 3), fmtSummary(m.PeakRSSMB, 1), fmtSummary(m.DiskMB, 1))
+		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s |\n", m.Mode, fmtSummary(m.FirstBootS, 3),
+			fmtSummary(m.WarmStartS, 3), fmtSummary(m.RecoveryS, 3), fmtSummary(m.PeakRSSMB, 1), fmtSummary(m.DiskMB, 1))
 	}
 	_, err := io.WriteString(w, b.String())
 	return err
