@@ -248,7 +248,7 @@ func TestBuildHandlers_RegistersAllMethods_NoExtras(t *testing.T) {
 		// User management
 		"user.Create": true, "user.Get": true, "user.GetByUsername": true,
 		"user.GetByEmail":          true,
-		"user.GetByCertThumbprint": true, "user.AddCertBinding": true,
+		"user.GetByCertThumbprint": true, "user.AddCertBinding": true, "user.ActivateWithCertBinding": true,
 		"user.RemoveCertBinding": true, "user.Update": true,
 		"user.Delete": true, "user.List": true, "user.Enable": true,
 		"user.Disable": true, "user.Suspend": true, "user.Unsuspend": true,
@@ -313,6 +313,7 @@ func TestBuildHandlers_RegistersAllMethods_NoExtras(t *testing.T) {
 		// Volume pool management (docs/volume-pools/api.md)
 		"volumepool.List": true, "volumepool.Get": true, "volumepool.Create": true,
 		"volumepool.Update": true, "volumepool.Delete": true, "volumepool.ListTenants": true,
+		"volumepool.MoveTenant": true, "volumepool.GetMove": true, "volumepool.CancelMove": true,
 		"tenant.TrustAnchorAdd":    true,
 		"tenant.TrustAnchorList":   true,
 		"tenant.TrustAnchorRemove": true,

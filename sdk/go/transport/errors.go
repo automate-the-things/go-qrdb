@@ -144,6 +144,14 @@ func (e *NotLeaderError) Error() string {
 		" at " + e.LeaderAddress
 }
 
+// NotLeaderShard returns the shard the target node does not lead. It is how
+// service.LeadershipTransient recognises this refusal: the embedded transport
+// translates *service.NotLeaderError into this type, and a network client
+// decodes it from the wire, so neither keeps the service type in its chain.
+func (e *NotLeaderError) NotLeaderShard() uint64 {
+	return e.ShardID
+}
+
 // TLSError is returned when TLS configuration or handshake fails.
 type TLSError struct {
 	Err error
@@ -577,48 +585,101 @@ func UserConcurrentUpdateFromMetadata(md map[string]string) *UserConcurrentUpdat
 	return &UserConcurrentUpdateError{ID: id}
 }
 
-// CommandConflictError reports that the server refused a write because it
+// AccountNotPendingError refuses UserClient.ActivateWithCertBinding for an
+// account that is not awaiting its first credential: it is not pending, or
+// it is pending but already holds a certificate binding. Activation is the
+// single point at which an invited account gets a credential, so of
+// concurrent activations of one account exactly one commits and every other
+// is refused with this error, and nothing is written.
+//
+// It is the ONE type for this condition across the SDK surface:
+// pkg/user.AccountNotPendingError is an alias of it, the user service returns
+// it in-process, and every remote transport rebuilds it from the
+// ReasonAccountNotPending structured refusal. Match it with errors.As; it is
+// distinct from a validation error, a CertBindingExpiredError and a store
+// error.
+type AccountNotPendingError struct {
+	// ID is the account.
+	ID uint64
+
+	// Lifecycle is the state the account holds: pending, active, disabled
+	// or suspended.
+	Lifecycle string
+
+	// HasCredential reports a pending account that already holds a binding.
+	HasCredential bool
+}
+
+// Error returns a human-readable description of the refusal.
+func (e *AccountNotPendingError) Error() string {
+	if e.HasCredential {
+		return "user: account " + strconv.FormatUint(e.ID, 10) + " already holds a certificate binding"
+	}
+	return "user: account " + strconv.FormatUint(e.ID, 10) + " is " + e.Lifecycle + ", not pending"
+}
+
+// ReasonAccountNotPending is the structured-refusal reason every transport
+// carries beside the message of an *AccountNotPendingError, so a client
+// rebuilds the typed error without parsing text.
+const ReasonAccountNotPending = "ACCOUNT_NOT_PENDING"
+
+// Refusal metadata keys of AccountNotPendingError.
+const (
+	accountNotPendingKeyUserID        = "user_id"
+	accountNotPendingKeyLifecycle     = "lifecycle"
+	accountNotPendingKeyHasCredential = "has_credential" //nolint:gosec // G101: a wire detail key name, not a credential
+)
+
+// Metadata encodes e as structured-refusal metadata.
+func (e *AccountNotPendingError) Metadata() map[string]string {
+	return map[string]string{
+		accountNotPendingKeyUserID:        strconv.FormatUint(e.ID, 10),
+		accountNotPendingKeyLifecycle:     e.Lifecycle,
+		accountNotPendingKeyHasCredential: strconv.FormatBool(e.HasCredential),
+	}
+}
+
+// AccountNotPendingFromMetadata rebuilds the error Metadata encoded. The
+// reason, not the metadata, says the account is not pending, so a missing or
+// malformed field leaves its zero value rather than losing the
+// classification.
+func AccountNotPendingFromMetadata(md map[string]string) *AccountNotPendingError {
+	id, err := strconv.ParseUint(md[accountNotPendingKeyUserID], 10, 64)
+	if err != nil {
+		id = 0
+	}
+	hasCredential, err := strconv.ParseBool(md[accountNotPendingKeyHasCredential])
+	if err != nil {
+		hasCredential = false
+	}
+	return &AccountNotPendingError{ID: id, Lifecycle: md[accountNotPendingKeyLifecycle], HasCredential: hasCredential}
+}
+
+// commandConflictError reports that the server refused a write because it
 // conflicts with stored state, a unique secondary index the value would
 // violate. The server's *service.CommandConflictError reaches a client as the
-// ReasonCommandConflict structured refusal and is rebuilt as this type.
-// Through As it is a *dberrors.QRDBError with Code ErrConflict, the code the
-// embedded store returns for the same refusal.
-type CommandConflictError struct {
-	// Message is the server's refusal message.
-	Message string
+// wireconflict.Reason structured refusal and is rebuilt as this type. The
+// type stays unexported (#1735): through As it is a *dberrors.QRDBError with
+// Code ErrConflict, the code the embedded store returns for the same refusal,
+// and that is the only public face of the refusal.
+type commandConflictError struct {
+	// message is the server's refusal message.
+	message string
 }
 
 // Error implements error.
-func (e *CommandConflictError) Error() string {
-	return "transport: write conflict: " + e.Message
+func (e *commandConflictError) Error() string {
+	return "transport: write conflict: " + e.message
 }
 
 // As presents the refusal as a *dberrors.QRDBError with Code ErrConflict.
-func (e *CommandConflictError) As(target any) bool {
+func (e *commandConflictError) As(target any) bool {
 	qe, ok := target.(**dberrors.QRDBError)
 	if !ok {
 		return false
 	}
 	*qe = &dberrors.QRDBError{Code: dberrors.ErrConflict, Op: "kv.write", Err: e}
 	return true
-}
-
-// ReasonCommandConflict is the structured-refusal reason every transport
-// carries beside the message of a server-side command conflict, so a client
-// rebuilds a *CommandConflictError.
-const ReasonCommandConflict = "COMMAND_CONFLICT"
-
-// commandConflictKeyMessage is the metadata key carrying the refusal message.
-const commandConflictKeyMessage = "message"
-
-// Metadata returns the structured-refusal metadata carrying Message.
-func (e *CommandConflictError) Metadata() map[string]string {
-	return map[string]string{commandConflictKeyMessage: e.Message}
-}
-
-// CommandConflictFromMetadata rebuilds the error Metadata encoded.
-func CommandConflictFromMetadata(md map[string]string) *CommandConflictError {
-	return &CommandConflictError{Message: md[commandConflictKeyMessage]}
 }
 
 // UserExistsError is returned when a username already exists within

@@ -19,6 +19,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/internal/wireconflict"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
 	dberrors "github.com/jeremyhahn/go-qrdb/pkg/errors"
@@ -83,16 +84,20 @@ func TestRefusalError_userConcurrentUpdate(t *testing.T) {
 }
 
 func TestRefusalError_commandConflict(t *testing.T) {
-	want := &CommandConflictError{Message: "unique index taken"}
-	err := RefusalError(ReasonCommandConflict, want.Metadata())
-	got, ok := errors.AsType[*CommandConflictError](err)
-	if !ok || *got != *want {
-		t.Fatalf("RefusalError() = %+v, want %+v", got, want)
+	const msg = "unique index taken"
+	err := RefusalError(wireconflict.Reason, wireconflict.Metadata(msg))
+	got, ok := errors.AsType[*commandConflictError](err)
+	if !ok || got.message != msg {
+		t.Fatalf("RefusalError() = %+v, want message %q", got, msg)
+	}
+	var qe *dberrors.QRDBError
+	if !errors.As(err, &qe) || qe.Code != dberrors.ErrConflict {
+		t.Fatalf("RefusalError() = %v, want a *QRDBError with Code ErrConflict", err)
 	}
 	if !dberrors.Is(err, dberrors.ErrConflict) || dberrors.IsRetryable(err) {
 		t.Fatalf("RefusalError() = %v, want a non-retryable ErrConflict", err)
 	}
-	if (&CommandConflictError{}).As(new(*UserNotFoundError)) {
+	if (&commandConflictError{}).As(new(*UserNotFoundError)) {
 		t.Fatal("As matched a target that is not a QRDBError")
 	}
 }
@@ -166,6 +171,37 @@ func TestUserConcurrentUpdateFromMetadata_malformedIDKeepsClassification(t *test
 		if got := UserConcurrentUpdateFromMetadata(md); got == nil || got.ID != 0 {
 			t.Fatalf("UserConcurrentUpdateFromMetadata(%v) = %+v, want ID 0", md, got)
 		}
+	}
+}
+
+func TestRefusalError_accountNotPendingRoundTrips(t *testing.T) {
+	for _, want := range []*AccountNotPendingError{
+		{ID: 9, Lifecycle: "disabled"},
+		{ID: 9, Lifecycle: "pending", HasCredential: true},
+	} {
+		err := RefusalError(ReasonAccountNotPending, want.Metadata())
+		got, ok := errors.AsType[*AccountNotPendingError](err)
+		if !ok || *got != *want {
+			t.Fatalf("RefusalError(%s) = %#v, want %#v", ReasonAccountNotPending, err, want)
+		}
+	}
+}
+
+func TestAccountNotPendingFromMetadata_malformedFieldsAreZero(t *testing.T) {
+	for _, md := range []map[string]string{nil, {"user_id": "x", "has_credential": "maybe"}, {"user_id": "-1"}} {
+		got := AccountNotPendingFromMetadata(md)
+		if got == nil || got.ID != 0 || got.HasCredential {
+			t.Fatalf("AccountNotPendingFromMetadata(%v) = %+v, want zero ID and no credential", md, got)
+		}
+	}
+}
+
+func TestAccountNotPendingError_message(t *testing.T) {
+	if got, want := (&AccountNotPendingError{ID: 9, Lifecycle: "disabled"}).Error(), "user: account 9 is disabled, not pending"; got != want {
+		t.Fatalf("Error() = %q, want %q", got, want)
+	}
+	if got, want := (&AccountNotPendingError{ID: 9, Lifecycle: "pending", HasCredential: true}).Error(), "user: account 9 already holds a certificate binding"; got != want {
+		t.Fatalf("Error() = %q, want %q", got, want)
 	}
 }
 

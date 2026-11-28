@@ -17,6 +17,7 @@ package errclass
 import (
 	"errors"
 
+	"github.com/jeremyhahn/go-qrdb/internal/wireconflict"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
 	"github.com/jeremyhahn/go-qrdb/pkg/lock"
@@ -38,6 +39,7 @@ var refusals = []refusalEncoder{
 	factorConditionRefusal,
 	soRoleRefusal,
 	userConcurrentUpdateRefusal,
+	accountNotPendingRefusal,
 	commandConflictRefusal,
 	lockRefusal,
 	barrierRefusal,
@@ -128,17 +130,30 @@ func userConcurrentUpdateRefusal(err error) (string, map[string]string, bool) {
 	return "", nil, false
 }
 
+// accountNotPendingRefusal carries an activation refused because the account
+// is not awaiting its first credential (go-qrdb#1764), so every transport
+// rebuilds the typed *transport.AccountNotPendingError, distinct from the
+// other FailedPrecondition refusals.
+func accountNotPendingRefusal(err error) (string, map[string]string, bool) {
+	if Classify(err) != FailedPrecondition {
+		return "", nil, false
+	}
+	if e, ok := errors.AsType[*user.AccountNotPendingError](err); ok {
+		return transport.ReasonAccountNotPending, e.Metadata(), true
+	}
+	return "", nil, false
+}
+
 // commandConflictRefusal encodes a *service.CommandConflictError, a write the
 // state machine refused because it conflicts with stored state (a unique
-// secondary index), so the client rebuilds a *transport.CommandConflictError
-// and types the refusal ErrConflict as the embedded store does.
+// secondary index), through the internal wireconflict codec, so the client
+// types the refusal ErrConflict as the embedded store does.
 func commandConflictRefusal(err error) (string, map[string]string, bool) {
 	if Classify(err) != AlreadyExists {
 		return "", nil, false
 	}
 	if e, ok := errors.AsType[*service.CommandConflictError](err); ok {
-		wire := transport.CommandConflictError{Message: e.Message}
-		return transport.ReasonCommandConflict, wire.Metadata(), true
+		return wireconflict.Reason, wireconflict.Metadata(e.Message), true
 	}
 	return "", nil, false
 }

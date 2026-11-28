@@ -19,8 +19,10 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/internal/wireconflict"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
+	dberrors "github.com/jeremyhahn/go-qrdb/pkg/errors"
 	"github.com/jeremyhahn/go-qrdb/pkg/lock"
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
 	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward"
@@ -59,14 +61,52 @@ func TestRefusal_userConcurrentUpdate(t *testing.T) {
 	}
 }
 
+// TestRefusal_accountNotPending pins that a refused activation travels as its
+// own ACCOUNT_NOT_PENDING refusal under FailedPrecondition and rebuilds into
+// the same typed value on the client.
+func TestRefusal_accountNotPending(t *testing.T) {
+	for _, want := range []*user.AccountNotPendingError{
+		{ID: 9, Lifecycle: string(user.LifecycleActive)},
+		{ID: 9, Lifecycle: string(user.LifecyclePending), HasCredential: true},
+	} {
+		reason, md, ok := Refusal(&wrappedError{want})
+		if !ok || reason != transport.ReasonAccountNotPending {
+			t.Fatalf("Refusal(%+v) = %q, %v; want %q, true", want, reason, ok, transport.ReasonAccountNotPending)
+		}
+		if got := transport.RefusalError(reason, md); !reflect.DeepEqual(got, want) {
+			t.Fatalf("Refusal(%+v) rebuilds %#v, want %#v", want, got, want)
+		}
+		if got := Classify(want); got != FailedPrecondition {
+			t.Fatalf("Classify(not pending) = %v, want FailedPrecondition", got)
+		}
+	}
+}
+
+// An activation refusal wrapped by an error of another class keeps that class
+// and carries no refusal a client would rebuild as a lost race.
+func TestRefusal_accountNotPendingUnderDataLossCarriesNone(t *testing.T) {
+	err := &user.IndexCompensationError{Op: "activate", Cause: &user.AccountNotPendingError{ID: 9, Lifecycle: "active"}}
+	if got := Classify(err); got != DataLoss {
+		t.Fatalf("Classify() = %v, want DataLoss", got)
+	}
+	if reason, md, ok := Refusal(err); ok || reason != "" || md != nil {
+		t.Fatalf("Refusal() = %q, %v, %v; want none", reason, md, ok)
+	}
+}
+
 func TestRefusal_commandConflict(t *testing.T) {
 	want := &service.CommandConflictError{Message: "unique index system/system/member.Email: value already taken"}
 	reason, md, ok := Refusal(&wrappedError{want})
-	if !ok || reason != transport.ReasonCommandConflict {
-		t.Fatalf("Refusal() = %q, %v; want %q, true", reason, ok, transport.ReasonCommandConflict)
+	if !ok || reason != wireconflict.Reason {
+		t.Fatalf("Refusal() = %q, %v; want %q, true", reason, ok, wireconflict.Reason)
 	}
-	if got := transport.CommandConflictFromMetadata(md); got.Message != want.Message {
-		t.Fatalf("metadata decodes to %+v, want Message %q", got, want.Message)
+	if got := wireconflict.Message(md); got != want.Message {
+		t.Fatalf("metadata decodes to %q, want Message %q", got, want.Message)
+	}
+	// The client rebuild of the same refusal is the public conflict error.
+	var qe *dberrors.QRDBError
+	if rebuilt := transport.RefusalError(reason, md); !errors.As(rebuilt, &qe) || qe.Code != dberrors.ErrConflict {
+		t.Fatalf("client rebuild = %v, want a *QRDBError with Code ErrConflict", rebuilt)
 	}
 	if got := Classify(want); got != AlreadyExists {
 		t.Fatalf("Classify(command conflict) = %v, want AlreadyExists", got)
