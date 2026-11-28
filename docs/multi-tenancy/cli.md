@@ -145,6 +145,11 @@ $ qrdb database drop reports
 $ qrdb tenant delete acme
 ```
 
+Do not delete the tenant's users or roles first: the delete removes them
+itself. Afterwards none of them is found by id, username or email, a new tenant
+given the same name sees none of them, and the `tenant_deleted` audit record
+carries `tenant_id`, `users_removed` and `roles_removed`.
+
 If a delete fails part-way, **re-run the same command**. The teardown is
 idempotent and resumes where it stopped; the id is already retired by then, so
 nothing can attach to whatever is left.

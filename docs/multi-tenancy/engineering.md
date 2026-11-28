@@ -537,8 +537,21 @@ refuse a RESERVED id
   -> retire the home group, close the runtimes      (seal-enabled only)
   -> destroy the barrier and its durable records   (seal-enabled only)
   -> reclaim the keyspace, the tenant DEK keyring included
+  -> release the tenant's identity-index claims     (its users, roles and groups)
   -> mark the teardown complete                     (an undo acknowledgement waits on it)
+  -> audit tenant_deleted                           (tenant_id, users_removed, roles_removed, groups_removed)
 ```
+
+The tenant's users and roles are removed by the delete itself; no caller lists
+and deletes them first. Their records and their name and email indexes are
+under `<tenant>/`, which the keyspace reclaim covers. The identity index that
+routes a by-id read (`system/__sys:identity_idx/tenant/{kind}/{id}`) is in the
+system tenant's namespace, so the reclaim never reaches it:
+`IdentityReleaser.ReleaseTenantIdentities` deletes each claim the tenant holds,
+each guarded on the token it read, so a claim another tenant holds is left
+alone. A failed release is a `*TeardownError` wrapping
+`*tenant.IdentityReleaseError`, and the `tenant_deleted` audit record is written
+only once the teardown is complete (go-qrdb#1783).
 
 ### Persist the retirement before anything irreversible
 
@@ -579,6 +592,7 @@ a requirement on the seams, not an accident:
 |---|---|
 | `BarrierRegistry.DestroyTenant` | returns `ErrTenantNotFound`, which `DeleteTenant` treats as success |
 | `KeyspaceReclaimer.ReclaimTenantKeyspace` | an already-empty keyspace is success |
+| `IdentityReleaser.ReleaseTenantIdentities` | a claim already gone is success; the count is what this pass removed |
 
 So re-issuing `DeleteTenant` over a partly finished teardown completes it.
 
