@@ -579,6 +579,39 @@ func TestWhileShardIDsActivate(t *testing.T) {
 	})
 }
 
+// gateClosedProvisioner refuses the create of one database with the
+// cluster-shard-ids refusal its shard-ID claim returns until the feature
+// activates, then provisions it.
+type gateClosedProvisioner struct {
+	databaseProvisioner
+	name    string
+	refuse  int
+	refused int
+}
+
+func (p *gateClosedProvisioner) Provision(ctx context.Context, cfg database.DatabaseConfig) (*database.Database, error) {
+	if cfg.Name == p.name && p.refused < p.refuse {
+		p.refused++
+		return nil, &database.ShardIDClaimError{Err: &feature.NotActiveError{Feature: featuregate.ClusterShardIDs}}
+	}
+	return p.databaseProvisioner.Provision(ctx, cfg)
+}
+
+// The --sql-database create on a peer that boots before cluster-shard-ids
+// activates waits for it, as a configured database does, instead of failing
+// boot.
+func TestProvisionDatabases_SQLDatabaseWaitsForShardIDs(t *testing.T) {
+	mgr := databasetest.NewManager(nil, t.TempDir(),
+		database.WithDefaults(database.Defaults{RunMode: database.RunModeStandalone, Backend: database.BackendMemory}))
+	t.Cleanup(func() { _ = mgr.Close() })
+	gated := &gateClosedProvisioner{databaseProvisioner: mgr, name: "shop", refuse: 2}
+
+	require.NoError(t, provisionDatabases(context.Background(), provisionFlags("shop"), gated, nil, electedLeader{}))
+	assert.Equal(t, 2, gated.refused)
+	_, err := mgr.Get("shop")
+	require.NoError(t, err)
+}
+
 // An invalid configured database is rejected up front, with the typed
 // error its validation reports, and a valid configuration passes.
 func TestValidateConfiguredDatabases(t *testing.T) {

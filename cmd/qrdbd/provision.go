@@ -148,15 +148,20 @@ func provisionDatabases(ctx context.Context, f *startFlags, dbs databaseProvisio
 	var dde *database.DroppingError
 	switch {
 	case errors.As(err, &nfe):
+		// The SQL database is a Raft database on a Raft node: its create
+		// claims a cluster-wide shard ID, so it waits for cluster-shard-ids
+		// the same way a configured database does.
 		var db *database.Database
-		if err := server.WhileSystemShardSettling(ctx, node, "provision SQL database "+f.sqlDatabase, func(context.Context) error {
-			var err error
-			db, err = dbs.Provision(ctx, sqlDatabaseConfig(f))
-			if heldElsewhere(err) {
-				db = nil
-				return nil
-			}
-			return err
+		if err := whileShardIDsActivate(ctx, leaderWaitBudget(f), shardIDsActivationPoll, func() error {
+			return server.WhileSystemShardSettling(ctx, node, "provision SQL database "+f.sqlDatabase, func(context.Context) error {
+				var err error
+				db, err = dbs.Provision(ctx, sqlDatabaseConfig(f))
+				if heldElsewhere(err) {
+					db = nil
+					return nil
+				}
+				return err
+			})
 		}); err != nil {
 			return err
 		}
