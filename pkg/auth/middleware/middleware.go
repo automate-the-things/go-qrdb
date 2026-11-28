@@ -1293,6 +1293,15 @@ func (m *AuthMiddleware) auditDecision(ctx context.Context, identity *auth.Ident
 		result = audit.ResultDenied
 	}
 
+	// A tenant service ceremony decision is marked as one, so the trail tells
+	// it apart from a delegated or system decision by the same principal.
+	if auth.IsTenantServiceCeremony(identity) {
+		if delegationMeta == nil {
+			delegationMeta = make(map[string]string, 1)
+		}
+		delegationMeta[auth.PrincipalKindMetadataKey] = auth.TenantServiceCeremonyKind
+	}
+
 	entry := &audit.Entry{
 		Timestamp: time.Now().UTC(),
 		Subject:   subject,

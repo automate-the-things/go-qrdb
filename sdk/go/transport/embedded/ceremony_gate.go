@@ -50,6 +50,20 @@ func ceremonyGate(ctx context.Context, method string) error {
 	return &auth.CeremonyOperationRefusedError{Method: method}
 }
 
+// ceremonyAdmit is ceremonyGate plus the per-call ceremony check
+// (auth.RunCeremonyCheck): a ceremony context past its lifetime, or whose
+// tenant is no longer active, is refused before the call runs, and one with
+// no check at all fails closed with auth.ErrCeremonyCheckMissing.
+func ceremonyAdmit(ctx context.Context, method string) error {
+	if err := ceremonyGate(ctx, method); err != nil {
+		return err
+	}
+	if !auth.IsTenantServiceCeremony(auth.IdentityFromContext(ctx)) {
+		return nil
+	}
+	return auth.RunCeremonyCheck(ctx)
+}
+
 // ceremonyTransportUser renders u for the caller: a tenant service ceremony
 // sees ID, Email, Name, TenantID, Lifecycle and AuthMethods only (no
 // bindings, roles, attributes, factors or timestamps); any other caller gets

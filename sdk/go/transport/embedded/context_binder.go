@@ -75,7 +75,7 @@ func (t *Transport) admit(ctx context.Context, method string) (context.Context, 
 	if err := t.gate(method); err != nil {
 		return ctx, err
 	}
-	if err := ceremonyGate(ctx, method); err != nil {
+	if err := ceremonyAdmit(ctx, method); err != nil {
 		return ctx, err
 	}
 	bctx, err := t.bind(ctx, method)

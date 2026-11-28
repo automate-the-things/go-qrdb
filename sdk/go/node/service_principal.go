@@ -19,6 +19,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"strconv"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/delegation"
@@ -205,8 +206,12 @@ func (e *TenantServiceContextError) Unwrap() error { return e.Err }
 // It fails closed: ErrNoServicePrincipal when no principal is configured;
 // *service.DataPlaneRecyclingError while the data plane is being rebuilt;
 // *TenantServiceContextError when tenantID is empty, invalid, the system
-// tenant, unknown or not active, or when the principal holds no grant of a
-// ceremony operation.
+// tenant, reserved, unknown or not active, or when the principal holds no
+// grant of a ceremony operation. The context then re-checks on every call:
+// past its fixed lifetime (two minutes) or once the tenant is no longer
+// active, each call is refused with *TenantServiceContextError
+// (ErrTenantServiceContextExpired as the cause of an expiry), so a tenant
+// suspended mid-ceremony refuses the next call.
 func (n *Node) TenantServiceContext(ctx context.Context, tenantID string) (context.Context, error) {
 	if n.servicePrincipal == "" {
 		return nil, ErrNoServicePrincipal
@@ -217,26 +222,11 @@ func (n *Node) TenantServiceContext(ctx context.Context, tenantID string) (conte
 	if tenantid.IsSystem(tenantID) {
 		return nil, &TenantServiceContextError{TenantID: tenantID, Reason: "the system tenant is reached with ServiceContext"}
 	}
-	if err := tenant.ValidateTenantIDShape(tenantID); err != nil {
-		return nil, &TenantServiceContextError{TenantID: tenantID, Reason: "invalid tenant id", Err: err}
+	if err := tenant.ValidateTenantID(tenantID); err != nil {
+		return nil, &TenantServiceContextError{TenantID: tenantID, Reason: "invalid or reserved tenant id", Err: err}
 	}
-	if n.srv.Load() == nil {
-		return nil, &service.DataPlaneRecyclingError{Service: "tenant service context"}
-	}
-	sv := n.svcNode.Load()
-	if sv == nil || sv.Tenant == nil {
-		return nil, &service.DataPlaneRecyclingError{Service: "tenant service context"}
-	}
-	info, err := sv.Tenant.GetTenant(ctx, tenantID)
-	if err != nil {
-		return nil, &TenantServiceContextError{TenantID: tenantID, Reason: "tenant lookup failed", Err: err}
-	}
-	if info == nil || info.Status != tenant.StatusActive {
-		status := "unknown"
-		if info != nil {
-			status = string(info.Status)
-		}
-		return nil, &TenantServiceContextError{TenantID: tenantID, Reason: "tenant is not active (" + status + ")"}
+	if err := n.tenantServiceTenantActive(ctx, tenantID); err != nil {
+		return nil, err
 	}
 	held := make(map[permission.Permission]struct{})
 	for _, p := range permission.RolePermissions(n.servicePrincipal) {
@@ -252,7 +242,55 @@ func (n *Node) TenantServiceContext(ctx context.Context, tenantID string) (conte
 		return nil, &TenantServiceContextError{TenantID: tenantID, Reason: "the service principal holds no grant of a ceremony operation (reading a user, activating a pending user, activating it with a certificate binding)"}
 	}
 	identity := auth.NewTenantServiceCeremony(n.servicePrincipal, tenantID, perms)
-	return tenant.WithTenantID(auth.WithIdentity(ctx, identity), tenantID), nil
+	expires := ceremonyNow().Add(tenantServiceContextLifetime)
+	check := func(cctx context.Context) error {
+		if !ceremonyNow().Before(expires) {
+			return &TenantServiceContextError{TenantID: tenantID, Reason: "the context outlived its lifetime", Err: ErrTenantServiceContextExpired}
+		}
+		return n.tenantServiceTenantActive(cctx, tenantID)
+	}
+	ctx = auth.WithCeremonyCheck(auth.WithIdentity(ctx, identity), check)
+	return tenant.WithTenantID(ctx, tenantID), nil
+}
+
+// tenantServiceContextLifetime is how long one TenantServiceContext may act.
+// A ceremony -- read the user, activate it -- takes a few round trips, so two
+// minutes covers a slow one, while a context kept past its ceremony (leaked,
+// cached, or held by a stalled caller) stops acting soon after rather than
+// for as long as the tenant stays active. Each ceremony takes a fresh context.
+const tenantServiceContextLifetime = 2 * time.Minute
+
+// ceremonyNow is the clock the lifetime is measured on; tests replace it.
+var ceremonyNow = time.Now
+
+// ErrTenantServiceContextExpired is the cause of the *TenantServiceContextError
+// refusing a call made through a TenantServiceContext past its lifetime.
+var ErrTenantServiceContextExpired = errors.New("node: tenant service context expired")
+
+// tenantServiceTenantActive refuses unless tenantID is a known, active tenant
+// on this node's data plane. TenantServiceContext runs it when it mints the
+// context and the embedded transport before every call made with it, so a
+// tenant suspended mid-ceremony refuses the next call.
+func (n *Node) tenantServiceTenantActive(ctx context.Context, tenantID string) error {
+	if n.srv.Load() == nil {
+		return &service.DataPlaneRecyclingError{Service: "tenant service context"}
+	}
+	sv := n.svcNode.Load()
+	if sv == nil || sv.Tenant == nil {
+		return &service.DataPlaneRecyclingError{Service: "tenant service context"}
+	}
+	info, err := sv.Tenant.GetTenant(ctx, tenantID)
+	if err != nil {
+		return &TenantServiceContextError{TenantID: tenantID, Reason: "tenant lookup failed", Err: err}
+	}
+	if info == nil || info.Status != tenant.StatusActive {
+		status := "unknown"
+		if info != nil {
+			status = string(info.Status)
+		}
+		return &TenantServiceContextError{TenantID: tenantID, Reason: "tenant is not active (" + status + ")"}
+	}
+	return nil
 }
 
 // MintDelegation mints, as this node's service principal, a delegation

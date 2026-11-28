@@ -15,6 +15,7 @@
 package auth
 
 import (
+	"context"
 	"errors"
 	"strconv"
 )
@@ -64,4 +65,33 @@ func NewTenantServiceCeremony(name, tenantID string, perms []string) *Identity {
 // marker grants nothing.
 func IsTenantServiceCeremony(id *Identity) bool {
 	return id != nil && id.Metadata[PrincipalKindMetadataKey] == TenantServiceCeremonyKind
+}
+
+// ErrCeremonyCheckMissing is the refusal of a tenant service ceremony
+// identity whose context carries no ceremony check (WithCeremonyCheck): such
+// a context was not minted by the node, so nothing re-verifies its tenant
+// and lifetime, and it fails closed.
+var ErrCeremonyCheckMissing = errors.New("auth: tenant service ceremony context carries no ceremony check")
+
+// CeremonyCheck re-verifies, on every call, that a tenant service ceremony
+// context may still act: within its lifetime and its tenant still active.
+// It returns nil to admit the call and the typed refusal otherwise.
+type CeremonyCheck func(ctx context.Context) error
+
+type ceremonyCheckKey struct{}
+
+// WithCeremonyCheck returns ctx carrying check, run by the embedded transport
+// before every call a tenant service ceremony identity makes.
+func WithCeremonyCheck(ctx context.Context, check CeremonyCheck) context.Context {
+	return context.WithValue(ctx, ceremonyCheckKey{}, check)
+}
+
+// RunCeremonyCheck runs the ceremony check ctx carries, refusing with
+// ErrCeremonyCheckMissing when it carries none.
+func RunCeremonyCheck(ctx context.Context) error {
+	check, _ := ctx.Value(ceremonyCheckKey{}).(CeremonyCheck)
+	if check == nil {
+		return ErrCeremonyCheckMissing
+	}
+	return check(ctx)
 }
