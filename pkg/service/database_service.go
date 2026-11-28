@@ -1699,8 +1699,8 @@ func (s *DatabaseService) createForTenantWithCredentials(ctx context.Context, cf
 	// The system tenant has no tenant barrier: its replicas run under each
 	// node's own host-wide barrier, so it ships no key, as platform custody.
 	tenantBarrierAutoUnseal := system
-	// dedicatedRaft records that an IsolationRaft tenant forced the raft
-	// backend, so an unnamed cluster mode falls back to local after the
+	// dedicatedRaft records that an IsolationRaft tenant's database is on the
+	// raft backend, so an unnamed cluster mode falls back to local after the
 	// node's database_defaults are resolved.
 	var dedicatedRaft bool
 	if s.tenantInfo != nil && !system {
@@ -1740,21 +1740,41 @@ func (s *DatabaseService) createForTenantWithCredentials(ctx context.Context, cf
 					return nil, err
 				}
 			}
-			// Every database of an IsolationRaft tenant is a dedicated Raft group.
-			// Force the raft backend and ensure a Raft config exists so the
-			// Manager claims the database a cluster-wide shard ID. The cluster
-			// mode is left to the node's database_defaults below; only a mode
-			// neither the request nor the node names falls back to local.
-			cfg.Backend = database.BackendRaft
-			if cfg.Raft == nil {
-				cfg.Raft = &database.DatabaseRaftConfig{}
+			// An IsolationRaft tenant's isolation default is a dedicated Raft
+			// group: a request that names no backend gets the raft backend and
+			// a Raft config, so the Manager claims the database a cluster-wide
+			// shard ID. The cluster mode is left to the node's
+			// database_defaults below; only a mode neither the request nor the
+			// node names falls back to local. A request that names a backend
+			// keeps it: isolation and backend compose, neither overrides the
+			// other (docs/databases/architecture.md).
+			if cfg.Backend == "" {
+				cfg.Backend = database.BackendRaft
 			}
-			dedicatedRaft = true
-			if root, rerr := s.resolveTenantDataRoot(ctx, tenantID, info.VolumePool); rerr != nil {
+			if cfg.Backend == database.BackendRaft {
+				if cfg.Raft == nil {
+					cfg.Raft = &database.DatabaseRaftConfig{}
+				}
+				dedicatedRaft = true
+			}
+			root, rerr := s.resolveTenantDataRoot(ctx, tenantID, info.VolumePool)
+			if rerr != nil {
 				return nil, rerr
-			} else if root != "" {
+			}
+			if root != "" {
 				cfg.DataDir = filepath.Join(root, "databases", cfg.Name)
 				cfg.DataDirDefault = true
+			}
+			// A named local backend goes through the common resolver for a
+			// raft-isolated tenant before any quota reservation or store I/O,
+			// so a combination it refuses (file or objstore, raft options on a
+			// local backend, a barrier on memory) is refused with its typed
+			// error, never created as something else.
+			if cfg.Backend != database.BackendRaft {
+				bt := database.BindingTenant{ID: tenantID, Isolation: tenant.IsolationRaft, DataRoot: root}
+				if _, err := database.ResolveBinding(&cfg, bt, database.BindingNode{}); err != nil {
+					return nil, err
+				}
 			}
 			// Capture the barrier custody: a platform-custody tenant skips
 			// the Phase 4c-1c key delivery below.

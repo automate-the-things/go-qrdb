@@ -212,7 +212,7 @@ func (f *LocalBindingFactory) materializes(isolation tenant.IsolationType) bool 
 	switch isolation {
 	case "", tenant.IsolationPrefix:
 		return true
-	case tenant.IsolationBarrier, tenant.IsolationVolume:
+	case tenant.IsolationBarrier, tenant.IsolationVolume, tenant.IsolationRaft:
 		return f.tenantEnc != nil
 	default:
 		return false
@@ -421,6 +421,16 @@ func TenantServiceBindingLookup(get func() tenant.TenantServicer, roots ...func(
 				return database.BindingTenant{}, err
 			}
 			bt.DataRoot = root
+		}
+		if bt.Isolation == tenant.IsolationRaft {
+			// A raft tenant's local databases (memory, pebble) get their own
+			// stores under its data root too. Its raft databases need no
+			// root here, so a root this node does not hold is left empty:
+			// ResolveBinding then refuses a local store that needs one
+			// (BindingRootUnresolvedError), never placing it elsewhere.
+			if root, err := volumeDataRoot(tenantID, roots); err == nil {
+				bt.DataRoot = root
+			}
 		}
 		return bt, nil
 	}

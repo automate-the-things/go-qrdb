@@ -110,11 +110,11 @@ func newRaftTenantDatabaseService(t *testing.T, info *tenant.TenantInfo, dataRoo
 	return NewDatabaseService(mgr, opts...), mgr
 }
 
-// TestCreateForTenant_Raft_RoutesDataDirAndForcesBackend verifies an
-// IsolationRaft tenant's database is forced to the raft backend, gets a Raft
+// TestCreateForTenant_Raft_RoutesDataDirAndDefaultsBackend verifies an
+// IsolationRaft tenant's database that names no backend gets the raft backend, gets a Raft
 // config (so the claimer issues a shard ID), and has its DataDir routed under
 // the tenant's DataRoot. It also verifies the raft-group counter is incremented.
-func TestCreateForTenant_Raft_RoutesDataDirAndForcesBackend(t *testing.T) {
+func TestCreateForTenant_Raft_RoutesDataDirAndDefaultsBackend(t *testing.T) {
 	dataRoot := t.TempDir()
 	info := &tenant.TenantInfo{ID: "racme", IsolationType: tenant.IsolationRaft, VolumePool: "default"}
 	rec := &recordingQuotaUsage{}
@@ -122,8 +122,8 @@ func TestCreateForTenant_Raft_RoutesDataDirAndForcesBackend(t *testing.T) {
 
 	ctx := tenant.WithTenantID(context.Background(), "racme")
 	// The caller did not specify the raft backend; the IsolationRaft routing
-	// must force it (testDBConfig defaults to the memory backend).
-	got, err := svc.CreateForTenant(ctx, testDBConfig("app"))
+	// must default it to the tenant's isolation default.
+	got, err := svc.CreateForTenant(ctx, raftDefaultDBConfig("app"))
 	if err != nil {
 		t.Fatalf("CreateForTenant(raft tenant): %v", err)
 	}
@@ -152,13 +152,13 @@ func TestCreateForTenant_Raft_QuotaReservationRollback(t *testing.T) {
 
 	ctx := tenant.WithTenantID(context.Background(), "racme")
 	// Pre-create a database with the same name so the second create fails.
-	if _, err := svc.CreateForTenant(ctx, testDBConfig("dup")); err != nil {
+	if _, err := svc.CreateForTenant(ctx, raftDefaultDBConfig("dup")); err != nil {
 		t.Fatalf("first CreateForTenant: %v", err)
 	}
 	rec.inc = 0 // reset to isolate the rollback assertion
 	_ = mgr
 
-	if _, err := svc.CreateForTenant(ctx, testDBConfig("dup")); err == nil {
+	if _, err := svc.CreateForTenant(ctx, raftDefaultDBConfig("dup")); err == nil {
 		t.Fatal("duplicate CreateForTenant must fail")
 	}
 	if rec.inc != 1 || rec.dec != 1 {
@@ -175,7 +175,7 @@ func TestDropForTenant_Raft_ReleasesQuota(t *testing.T) {
 	svc, _ := newRaftTenantDatabaseService(t, info, dataRoot, rec)
 
 	ctx := tenant.WithTenantID(context.Background(), "racme")
-	if _, err := svc.CreateForTenant(ctx, testDBConfig("gone")); err != nil {
+	if _, err := svc.CreateForTenant(ctx, raftDefaultDBConfig("gone")); err != nil {
 		t.Fatalf("CreateForTenant: %v", err)
 	}
 	if err := svc.DropForTenant(ctx, "gone"); err != nil {
@@ -211,7 +211,7 @@ func TestCreateForTenant_Raft_EntitlementRejected(t *testing.T) {
 	)
 
 	ctx := tenant.WithTenantID(context.Background(), "racme")
-	_, err := svc.CreateForTenant(ctx, testDBConfig("blocked"))
+	_, err := svc.CreateForTenant(ctx, raftDefaultDBConfig("blocked"))
 	if !errors.Is(err, wantErr) {
 		t.Fatalf("CreateForTenant error = %v, want %v", err, wantErr)
 	}
