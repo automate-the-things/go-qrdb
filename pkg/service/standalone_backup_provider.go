@@ -79,6 +79,25 @@ type StandaloneUnitSource struct {
 	// DatabasePrefix returns the key prefix of a database inside Store. It
 	// is required only for a request that names Databases.
 	DatabasePrefix func(database string) []byte
+	// Shard, when set, captures and restores the unit through its tenant
+	// host's shard snapshot export instead of Store: an isolated tenant's
+	// databases live on that tenant's own in-process Raft host. A shard
+	// unit is captured whole: its Unit lists no Databases, so a request
+	// naming databases of it is refused with BackupUnitNotFoundError.
+	Shard StandaloneShardUnit
+}
+
+// StandaloneShardUnit is a unit held on a tenant host's shard. The export
+// is taken inside the provider's write fence; the import writes through the
+// target tenant's state machine, so the data lands under the target's own
+// barrier.
+type StandaloneShardUnit interface {
+	// ExportSnapshot returns the shard's snapshot stream.
+	ExportSnapshot(ctx context.Context) ([]byte, error)
+	// ImportSnapshot loads a snapshot stream into the shard.
+	ImportSnapshot(ctx context.Context, data []byte) error
+	// Empty reports whether the shard holds no record.
+	Empty(ctx context.Context) (bool, error)
 }
 
 // StandaloneUnitCapture is one unit's logical dump.
@@ -106,6 +125,10 @@ type StandaloneUnitProvider interface {
 	// RestoreUnit imports a unit's logical dump into the target unit, which
 	// must hold no record; the target re-encrypts under its own barrier.
 	RestoreUnit(ctx context.Context, unit BackupUnit, data []byte) error
+	// CheckRestoreTargets refuses, before anything is imported, a restore
+	// whose target units (and, with audit set, the audit trail) are not all
+	// empty; a unit the node does not hold yet is empty.
+	CheckRestoreTargets(ctx context.Context, units []BackupUnit, audit bool) error
 	// RestoreAudit writes the captured audit trail prefix to the target's
 	// trail file, which must be empty.
 	RestoreAudit(ctx context.Context, data []byte) error
@@ -170,13 +193,27 @@ func (p *LocalUnitProvider) Capture(ctx context.Context, units []BackupUnit) (*S
 		return nil, err
 	}
 	snaps := make([]storage.Snapshot, 0, len(selected))
+	exported := make([][]byte, len(selected))
 	closeAll := func() {
 		for _, sn := range snaps {
-			_ = sn.Close()
+			if sn != nil {
+				_ = sn.Close()
+			}
 		}
 	}
 	var offset int64
-	for _, src := range selected {
+	for i, src := range selected {
+		if src.Shard != nil {
+			data, expErr := src.Shard.ExportSnapshot(ctx)
+			if expErr != nil {
+				release()
+				closeAll()
+				return nil, &BackupCreateError{Err: fmt.Errorf("unit %s: %w", src.Unit.Name(), expErr)}
+			}
+			exported[i] = data
+			snaps = append(snaps, nil)
+			continue
+		}
 		sn, snapErr := src.Store.Snapshot()
 		if snapErr != nil {
 			release()
@@ -201,6 +238,10 @@ func (p *LocalUnitProvider) Capture(ctx context.Context, units []BackupUnit) (*S
 
 	out := &StandaloneCapture{AuditOffset: offset}
 	for i, src := range selected {
+		if src.Shard != nil {
+			out.Units = append(out.Units, StandaloneUnitCapture{Unit: src.Unit, Data: exported[i]})
+			continue
+		}
 		data, dumpErr := dumpUnit(ctx, snaps[i], src)
 		if dumpErr != nil {
 			return nil, dumpErr
@@ -233,7 +274,7 @@ func (p *LocalUnitProvider) RestoreUnit(ctx context.Context, unit BackupUnit, da
 			continue
 		}
 		src.Unit.Databases = unit.Databases
-		return loadUnit(src, data)
+		return loadUnit(ctx, src, data)
 	}
 	return &BackupUnitNotFoundError{Unit: unit.Name()}
 }
@@ -250,6 +291,39 @@ func (p *LocalUnitProvider) RestoreAudit(_ context.Context, data []byte) error {
 		return &RestoreTargetNotEmptyError{Unit: "audit"}
 	}
 	return os.WriteFile(p.auditPath, data, 0o600)
+}
+
+// CheckRestoreTargets implements StandaloneUnitProvider. It creates
+// nothing: a unit the node does not hold yet is empty.
+func (p *LocalUnitProvider) CheckRestoreTargets(ctx context.Context, units []BackupUnit, audit bool) error {
+	if audit && p.auditPath != "" {
+		if fi, err := os.Stat(p.auditPath); err == nil && fi.Size() > 0 {
+			return &RestoreTargetNotEmptyError{Unit: "audit"}
+		}
+	}
+	srcs, err := p.sources(ctx, nil)
+	if err != nil {
+		return err
+	}
+	byName := make(map[string]StandaloneUnitSource, len(srcs))
+	for _, src := range srcs {
+		byName[src.Unit.Name()] = src
+	}
+	for _, u := range units {
+		src, ok := byName[u.Name()]
+		if !ok {
+			continue
+		}
+		src.Unit.Databases = u.Databases
+		empty, err := unitEmpty(ctx, src)
+		if err != nil {
+			return err
+		}
+		if !empty {
+			return &RestoreTargetNotEmptyError{Unit: u.Name()}
+		}
+	}
+	return nil
 }
 
 // unitPrefixes returns the key prefixes a unit's scope covers: every key when
@@ -318,15 +392,29 @@ func scopeEmpty(src StandaloneUnitSource) (bool, error) {
 	return true, nil
 }
 
+// unitEmpty reports whether a unit's restore scope holds no record.
+func unitEmpty(ctx context.Context, src StandaloneUnitSource) (bool, error) {
+	if src.Shard != nil {
+		return src.Shard.Empty(ctx)
+	}
+	return scopeEmpty(src)
+}
+
 // loadUnit writes a logical dump into an empty target scope in one batch.
 // Records outside the selected databases are skipped.
-func loadUnit(src StandaloneUnitSource, data []byte) error {
-	empty, err := scopeEmpty(src)
+func loadUnit(ctx context.Context, src StandaloneUnitSource, data []byte) error {
+	empty, err := unitEmpty(ctx, src)
 	if err != nil {
 		return err
 	}
 	if !empty {
 		return &RestoreTargetNotEmptyError{Unit: src.Unit.Name()}
+	}
+	if src.Shard != nil {
+		if err := src.Shard.ImportSnapshot(ctx, data); err != nil {
+			return &BackupRestoreError{Err: fmt.Errorf("unit %s: %w", src.Unit.Name(), err)}
+		}
+		return nil
 	}
 	prefixes := unitPrefixes(src)
 	batch := src.Store.Batch()
@@ -690,6 +778,11 @@ func (s *BackupService) restoreStandaloneBackup(ctx context.Context, opts Restor
 		}
 	}
 
+	// Every target unit is checked before the first import, so a refusal
+	// leaves the node exactly as it was.
+	if err := s.units.CheckRestoreTargets(ctx, selected, auditData != nil); err != nil {
+		return nil, err
+	}
 	result := &RestoreResult{BackupID: opts.BackupID}
 	if auditData != nil {
 		if err := s.units.RestoreAudit(ctx, auditData); err != nil {

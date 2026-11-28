@@ -421,6 +421,128 @@ func TestStandaloneBackup_FullAndSelectiveRestore(t *testing.T) {
 	}
 }
 
+// TestStandaloneBackup_FullRestoreChecksEveryUnitFirst: a full restore onto
+// a node where only a later unit holds data is refused before the first
+// import, so neither the audit trail nor the earlier units are written.
+func TestStandaloneBackup_FullRestoreChecksEveryUnitFirst(t *testing.T) {
+	ctx := context.Background()
+	src := newStandaloneNode(t, "acme", "globex")
+	src.put(t, "default/s1", "sys", src.system)
+	src.put(t, "default/a1", "acme", src.tenants["acme"])
+	src.put(t, "default/g1", "globex", src.tenants["globex"])
+	if err := os.WriteFile(src.audit, []byte("record-1\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	sink := newMapSink()
+	info, err := newStandaloneService(t, src, sink).CreateBackup(ctx, standaloneOpts(t))
+	if err != nil {
+		t.Fatalf("CreateBackup: %v", err)
+	}
+
+	dst := newStandaloneNode(t, "globex")
+	dst.put(t, "default/g0", "already", dst.tenants["globex"])
+	_, err = newStandaloneService(t, dst, sink).RestoreBackup(ctx, RestoreOptions{BackupID: info.ID})
+	var notEmpty *RestoreTargetNotEmptyError
+	if !errors.As(err, &notEmpty) || notEmpty.Unit != (BackupUnit{Kind: BackupUnitTenant, TenantID: "globex"}).Name() {
+		t.Fatalf("full restore onto a node with a non-empty globex = %v, want *RestoreTargetNotEmptyError for globex", err)
+	}
+	if got := dumpStore(t, dst.system); len(got) != 0 {
+		t.Fatalf("system unit = %v after a refused restore, want empty", got)
+	}
+	if _, ok := dst.tenants["acme"]; ok {
+		t.Fatal("a refused restore created tenant acme")
+	}
+	if _, err := os.Stat(dst.audit); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("a refused restore wrote the audit trail")
+	}
+}
+
+// memShardUnit is a shard-backed unit: its snapshot stream is the shard's
+// whole content, as a tenant host's export is.
+type memShardUnit struct {
+	data []byte
+}
+
+func (m *memShardUnit) ExportSnapshot(context.Context) ([]byte, error) {
+	return append([]byte(nil), m.data...), nil
+}
+
+func (m *memShardUnit) ImportSnapshot(_ context.Context, data []byte) error {
+	m.data = append([]byte(nil), data...)
+	return nil
+}
+
+func (m *memShardUnit) Empty(context.Context) (bool, error) { return len(m.data) == 0, nil }
+
+// TestStandaloneBackup_ShardUnitRoundTrip: a tenant unit held on a tenant
+// host's shard is captured through its snapshot export inside the fence,
+// restored through its import, refused when the target shard holds data,
+// and cannot select databases.
+func TestStandaloneBackup_ShardUnitRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	newProvider := func(shards map[string]*memShardUnit, fenced *bool) *LocalUnitProvider {
+		fence := BackupFenceFunc(func(context.Context) (func(), error) {
+			*fenced = true
+			return func() { *fenced = false }, nil
+		})
+		return NewLocalUnitProvider(fence, func(_ context.Context, create []BackupUnit) ([]StandaloneUnitSource, error) {
+			for _, u := range create {
+				if u.Kind == BackupUnitTenant && shards[u.TenantID] == nil {
+					shards[u.TenantID] = &memShardUnit{}
+				}
+			}
+			out := []StandaloneUnitSource{}
+			for id, sh := range shards {
+				out = append(out, StandaloneUnitSource{Unit: BackupUnit{Kind: BackupUnitTenant, TenantID: id}, Shard: fenceChecked{sh, fenced, t}})
+			}
+			return out, nil
+		}, "")
+	}
+	var srcFenced, dstFenced bool
+	src := map[string]*memShardUnit{"acme": {data: []byte("acme-snapshot")}}
+	sink := newMapSink()
+	svc := mustNewBackupService(t, nil, WithStandaloneUnits(newProvider(src, &srcFenced)), WithBackupSink(sink)).(*BackupService)
+	info, err := svc.CreateBackup(ctx, standaloneOpts(t))
+	if err != nil {
+		t.Fatalf("CreateBackup: %v", err)
+	}
+
+	dst := map[string]*memShardUnit{}
+	dsvc := mustNewBackupService(t, nil, WithStandaloneUnits(newProvider(dst, &dstFenced)), WithBackupSink(sink)).(*BackupService)
+	if _, err := dsvc.RestoreBackup(ctx, RestoreOptions{BackupID: info.ID, Tenants: []string{"acme"}}); err != nil {
+		t.Fatalf("RestoreBackup: %v", err)
+	}
+	if got := string(dst["acme"].data); got != "acme-snapshot" {
+		t.Fatalf("restored shard = %q, want acme-snapshot", got)
+	}
+	var notEmpty *RestoreTargetNotEmptyError
+	if _, err := dsvc.RestoreBackup(ctx, RestoreOptions{BackupID: info.ID, Tenants: []string{"acme"}}); !errors.As(err, &notEmpty) {
+		t.Fatalf("restore onto a non-empty shard = %v, want *RestoreTargetNotEmptyError", err)
+	}
+	var notFound *BackupUnitNotFoundError
+	if _, err := newProvider(map[string]*memShardUnit{}, &dstFenced).Capture(ctx, []BackupUnit{{Kind: BackupUnitTenant, TenantID: "nobody"}}); !errors.As(err, &notFound) {
+		t.Fatalf("Capture of an unknown unit = %v, want *BackupUnitNotFoundError", err)
+	}
+	if _, err := dsvc.RestoreBackup(ctx, RestoreOptions{BackupID: info.ID, Tenants: []string{"acme"}, Databases: []string{"default"}}); !errors.As(err, &notFound) {
+		t.Fatalf("database selection of a shard unit = %v, want *BackupUnitNotFoundError", err)
+	}
+}
+
+// fenceChecked fails the test when a shard unit is exported outside the
+// provider's write fence.
+type fenceChecked struct {
+	*memShardUnit
+	fenced *bool
+	t      *testing.T
+}
+
+func (f fenceChecked) ExportSnapshot(ctx context.Context) ([]byte, error) {
+	if !*f.fenced {
+		f.t.Error("shard unit exported outside the write fence")
+	}
+	return f.memShardUnit.ExportSnapshot(ctx)
+}
+
 func assertSameStore(t *testing.T, name string, want, got storage.Storage) {
 	t.Helper()
 	if got == nil {
