@@ -104,6 +104,18 @@ func TestCLIStorageMatrixLifecycle(t *testing.T) {
 // work correctly for each backend x protocol combination. For each backend, a
 // database is created and then every update operation is applied and verified
 // via database info output.
+// invalidArgumentByProto is how each transport's CLI error renders the
+// InvalidArgument class (pkg/api/errclass): only gRPC and the unix socket
+// print the status code's name; REST prints the HTTP status, QUIC and MCP the
+// class in words.
+var invalidArgumentByProto = map[ProtocolType]string{
+	ProtocolREST: "status 400",
+	ProtocolGRPC: "code = InvalidArgument",
+	ProtocolQUIC: "invalid argument",
+	ProtocolMCP:  "invalid argument",
+	ProtocolUnix: "code = InvalidArgument",
+}
+
 func TestCLIStorageMatrixUpdateOperations(t *testing.T) {
 	cfg := LoadTestConfig()
 	requireCLI(t, cfg)
@@ -219,7 +231,11 @@ func TestCLIStorageMatrixUpdateOperations(t *testing.T) {
 						proto, backend, stdout)
 				}
 				refusal := stdout + stderr + err.Error()
-				assertContains(t, refusal, "InvalidArgument",
+				invalidArgument, ok := invalidArgumentByProto[proto]
+				if !ok {
+					t.Fatalf("[%s] invalidArgumentByProto names no InvalidArgument rendering for this protocol", proto)
+				}
+				assertContains(t, refusal, invalidArgument,
 					fmt.Sprintf("[%s] update-raft refusal on a %s database should be InvalidArgument", proto, backend))
 				assertContains(t, refusal, `option "raft"`,
 					fmt.Sprintf("[%s] update-raft refusal should name option \"raft\"", proto))
