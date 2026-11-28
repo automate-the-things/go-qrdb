@@ -13,6 +13,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
 // rootedBackend is a backend that owns a store root of its own, the way a
@@ -982,4 +983,109 @@ func TestManager_RootFreedAfterAFailedMaterializedCreate(t *testing.T) {
 	if _, err := m.Create(DatabaseConfig{Name: "reuse", Backend: BackendMemory, DataDir: filepath.Join(dir, "iso-root")}); err != nil {
 		t.Fatalf("Create reuse over the failed create's root: %v", err)
 	}
+}
+
+// homesFactory reports tenant homes the way the node binding factory does.
+type homesFactory struct {
+	*rootedFactory
+	homes []TenantHomeRoot
+	err   error
+}
+
+func (f *homesFactory) TenantHomeRoots() ([]TenantHomeRoot, error) { return f.homes, f.err }
+
+// TestManager_TenantHomeRootsReserved covers go-qrdb#1673: an unsealed
+// isolated tenant (acme) whose home is a volume-pool directory and which has
+// no databases. A system-tenant database may neither be created over that
+// home nor, from a record that already points there, drop it: acme's home
+// store and barrier directory survive. A tenant's own databases inside its
+// own home are untouched by the check.
+func TestManager_TenantHomeRootsReserved(t *testing.T) {
+	newHomes := func(t *testing.T) (*Manager, *homesFactory, string, string, string) {
+		t.Helper()
+		dir := t.TempDir()
+		pool := filepath.Join(t.TempDir(), "external-pool", "acme")
+		barrier := filepath.Join(pool, "barrier")
+		if err := os.MkdirAll(barrier, 0o700); err != nil {
+			t.Fatalf("MkdirAll: %v", err)
+		}
+		marker := filepath.Join(barrier, "keyring")
+		if err := os.WriteFile(marker, []byte("acme barrier"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f := &homesFactory{
+			rootedFactory: &rootedFactory{node: dir, roots: map[string]*string{}},
+			homes: []TenantHomeRoot{
+				{TenantID: "acme", Root: pool},
+				{TenantID: "acme", Root: filepath.Join(dir, "tenants", "acme")},
+				{TenantID: tenantid.System, Root: filepath.Join(dir, "tenants", tenantid.System)},
+			},
+		}
+		m := newCatalogManager(slog.Default(), dir, WithBackendFactory(f))
+		t.Cleanup(func() { _ = m.Close() })
+		return m, f, dir, pool, marker
+	}
+
+	t.Run("create over the tenant's volume home", func(t *testing.T) {
+		m, _, _, pool, marker := newHomes(t)
+		for _, dataDir := range []string{pool, filepath.Dir(pool), filepath.Join(pool, "barrier")} {
+			_, err := m.Create(DatabaseConfig{Name: "evil", Backend: BackendMemory, DataDir: dataDir})
+			var reserved *DataDirReservedPathError
+			if !errors.As(err, &reserved) {
+				t.Fatalf("Create evil at %s: err = %v, want *DataDirReservedPathError", dataDir, err)
+			}
+			if _, err := m.Get("evil"); err == nil {
+				t.Fatal("the refused database is registered")
+			}
+		}
+		if _, err := os.Stat(marker); err != nil {
+			t.Fatalf("acme's barrier after the refused create: %v", err)
+		}
+	})
+	t.Run("drop of a record over the tenant's volume home", func(t *testing.T) {
+		m, f, _, pool, marker := newHomes(t)
+		if _, err := m.Create(DatabaseConfig{Name: "b", Backend: BackendMemory}); err != nil {
+			t.Fatalf("Create b: %v", err)
+		}
+		*f.roots["b"] = pool
+		err := m.Drop(context.Background(), "b")
+		var dropErr *DropError
+		var reserved *DataDirReservedPathError
+		if !errors.As(err, &dropErr) || !errors.As(err, &reserved) {
+			t.Fatalf("Drop b: err = %v, want a *DropError wrapping *DataDirReservedPathError", err)
+		}
+		if _, err := os.Stat(marker); err != nil {
+			t.Fatalf("acme's barrier after the refused drop: %v", err)
+		}
+		if _, err := os.Stat(pool); err != nil {
+			t.Fatalf("acme's home after the refused drop: %v", err)
+		}
+	})
+	t.Run("create under another tenant's default home", func(t *testing.T) {
+		m, _, dir, _, _ := newHomes(t)
+		_, err := m.Create(DatabaseConfig{Name: "evil", Backend: BackendMemory, DataDir: filepath.Join(dir, "tenants", "acme", "x")})
+		var reserved *DataDirReservedPathError
+		var conflict *DataDirConflictError
+		if !errors.As(err, &reserved) && !errors.As(err, &conflict) {
+			t.Fatalf("Create evil: err = %v, want a refusal", err)
+		}
+	})
+	t.Run("own databases inside the own home", func(t *testing.T) {
+		m, _, _, _, _ := newHomes(t)
+		if _, err := m.Create(DatabaseConfig{Name: "app", Backend: BackendMemory}); err != nil {
+			t.Fatalf("Create app: %v", err)
+		}
+		if err := m.Drop(context.Background(), "app"); err != nil {
+			t.Fatalf("Drop app: %v", err)
+		}
+	})
+	t.Run("unreadable homes fail closed", func(t *testing.T) {
+		m, f, _, pool, _ := newHomes(t)
+		f.err = errors.New("tenant store down")
+		_, err := m.Create(DatabaseConfig{Name: "evil", Backend: BackendMemory, DataDir: filepath.Join(filepath.Dir(pool), "other")})
+		var invalid *InvalidDataDirError
+		if !errors.As(err, &invalid) {
+			t.Fatalf("Create evil: err = %v, want *InvalidDataDirError", err)
+		}
+	})
 }
