@@ -25,6 +25,7 @@ import (
 	"testing"
 
 	unixserver "github.com/jeremyhahn/go-qrdb/pkg/api/unix"
+	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -200,6 +201,9 @@ func TestUnixRT_Capabilities(t *testing.T) {
 	}
 	if !resp.KV || !resp.MVCC || !resp.Transaction || !resp.Batch || !resp.Watch || !resp.Lease || !resp.Index {
 		t.Errorf("expected all capabilities=true, got %+v", resp)
+	}
+	if resp.WireVersion != capabilities.WireVersion {
+		t.Errorf("WireVersion = %d, want %d", resp.WireVersion, capabilities.WireVersion)
 	}
 }
 
