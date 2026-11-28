@@ -450,7 +450,8 @@ check-public-proto:
 # Unit tests
 
 # ./test/buildgates holds gates over properties of the repository rather than of the program.
-TEST_PKGS := ./pkg/... ./cmd/... ./test/buildgates/...
+# ./test/performance/runmodes smokes the run-modes benchmark harness in both modes at unit speed.
+TEST_PKGS := ./pkg/... ./cmd/... ./test/buildgates/... ./test/performance/runmodes/...
 
 .PHONY: test
 test: test-clusterproof
