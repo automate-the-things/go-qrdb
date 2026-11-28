@@ -127,6 +127,7 @@ The cluster engine and database system for every project in the stack: embedded,
 
 ## Next
 
+- **standalone-backup-restore** — backup and restore on a standalone node: per-tenant and system units under their own envelope keys, a full restore at boot before listeners and the audit trail open, online selective restore, typed refusal of a non-empty target or a Raft backup (owner approval 2026-11-28) — [#1777](../../issues/1777), [docs/backup-restore/standalone.md](docs/backup-restore/standalone.md) — open
 
 ## Later
 
