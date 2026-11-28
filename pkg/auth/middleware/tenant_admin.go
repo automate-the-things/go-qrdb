@@ -16,8 +16,11 @@ package middleware
 
 import (
 	"context"
+	"errors"
+	"strconv"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/spiffe"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
@@ -138,6 +141,12 @@ var crossTenantReadPermission = map[permission.Permission]permission.Permission{
 // refusal is audited and returned; a perm with no cross sibling is refused
 // with the cross-tenant error the routing services already return.
 //
+// A granted read reaches only a tenant whose effective isolation policy is
+// operator-access (checkCrossReadIsolation): a strict tenant, or one whose
+// policy cannot be resolved, is refused with *CrossTenantIsolationError
+// (owner question 363 decides whether strict tenants are ever readable).
+// Tenant ids are compared in tenantid.Normalize form on both sides.
+//
 // A nil middleware means auth is disabled: ctx is returned unchanged, so
 // the request reaches the service exactly as it did before this check.
 func (m *AuthMiddleware) AuthorizeCrossTenantRead(ctx context.Context, targetTenantID string, perm permission.Permission) (context.Context, error) {
@@ -148,7 +157,11 @@ func (m *AuthMiddleware) AuthorizeCrossTenantRead(ctx context.Context, targetTen
 	if identity == nil {
 		return nil, auth.ErrUnauthenticated
 	}
-	if targetTenantID == "" || targetTenantID == identity.TenantID {
+	if targetTenantID == "" {
+		return ctx, nil
+	}
+	target := tenantid.Normalize(targetTenantID)
+	if target == tenantid.Normalize(identity.TenantID) {
 		return ctx, nil
 	}
 	cross, ok := crossTenantReadPermission[perm]
@@ -166,10 +179,129 @@ func (m *AuthMiddleware) AuthorizeCrossTenantRead(ctx context.Context, targetTen
 		return nil, err
 	}
 	if err := m.decide(tenant.WithTenantID(ctx, tenantid.System), identity, cross); err != nil {
-		if auditErr := m.auditDecision(tenant.WithTenantID(ctx, targetTenantID), identity, cross, err); auditErr != nil {
+		if auditErr := m.auditDecision(tenant.WithTenantID(ctx, target), identity, cross, err); auditErr != nil {
 			return nil, auditErr
 		}
 		return nil, err
 	}
-	return tenant.WithTenantID(ctx, targetTenantID), nil
+	// Only a :cross holder gets here, so nothing about the target tenant
+	// (its existence, its policy) is disclosed to anyone else.
+	if err := m.checkCrossReadIsolation(ctx, identity, target, cross); err != nil {
+		if auditErr := m.auditDecision(tenant.WithTenantID(ctx, target), identity, cross, err); auditErr != nil {
+			return nil, auditErr
+		}
+		return nil, err
+	}
+	return tenant.WithTenantID(ctx, target), nil
+}
+
+// checkCrossReadIsolation refuses a cross-tenant read of target unless its
+// effective isolation policy (tenant.EffectiveIsolationPolicy of the cluster
+// floor and the tenant's own policy) is operator-access. A strict tenant is
+// never reachable from outside (docs/multi-tenancy/architecture.md), and a
+// policy that cannot be resolved -- no reader wired, the target not a
+// well-formed tenant id, either read failing -- refuses as well. The reads
+// are uncached: the policy only ever tightens, and a cached "operator-access"
+// would admit a read for as long as it was served after the tenant went
+// strict.
+func (m *AuthMiddleware) checkCrossReadIsolation(ctx context.Context, identity *auth.Identity, target string, cross permission.Permission) error {
+	refuse := func(policy tenant.ClusterIsolationPolicy, err error) error {
+		return &CrossTenantIsolationError{
+			IdentityTenantID: identity.TenantID,
+			TenantID:         target,
+			Op:               cross.String(),
+			Policy:           policy,
+			Err:              err,
+		}
+	}
+	if m.isolation == nil {
+		return refuse("", errIsolationReaderUnwired)
+	}
+	// Tenant ids are SPIFFE trust domains: no case or whitespace variant of
+	// one is a tenant id, so a variant is refused here rather than folded
+	// onto (or read past) the tenant it resembles.
+	if tenantid.IsSystem(target) {
+		return refuse("", errCrossReadSystemTarget)
+	}
+	if err := spiffe.ValidateTrustDomain(target); err != nil {
+		return refuse("", err)
+	}
+	if err := tenant.ValidateTenantIDShape(target); err != nil {
+		return refuse("", err)
+	}
+	floor, err := m.isolation.ClusterIsolationPolicy(ctx)
+	if err != nil {
+		return refuse("", err)
+	}
+	info, err := m.isolation.GetTenant(tenant.WithTenantID(ctx, tenantid.System), target)
+	if err != nil {
+		return refuse("", err)
+	}
+	if info == nil {
+		return refuse("", tenant.ErrTenantNotFound)
+	}
+	effective := tenant.EffectiveIsolationPolicy(floor, info.IsolationPolicy)
+	if effective != tenant.ClusterIsolationPolicyOperatorAccess {
+		return refuse(effective, nil)
+	}
+	return nil
+}
+
+// IsolationPolicyReader is what AuthorizeCrossTenantRead resolves a target
+// tenant's effective isolation policy from: the tenant record (its own
+// policy) and the cluster floor. TenantService and the no-seal tenant service
+// both satisfy it.
+type IsolationPolicyReader interface {
+	TenantStatusReader
+	tenant.ClusterIsolationPolicyReader
+}
+
+// WithIsolationPolicyReader gives AuthorizeCrossTenantRead the reader it
+// decides a target tenant's isolation policy against. Pass the tenant
+// service itself, not a cache. Without one every cross-tenant read is
+// refused.
+func WithIsolationPolicyReader(r IsolationPolicyReader) Option {
+	return func(m *AuthMiddleware) { m.isolation = r }
+}
+
+var (
+	errIsolationReaderUnwired = errors.New("no isolation policy reader is wired")
+	errCrossReadSystemTarget  = errors.New("the system tenant is not a cross-read target")
+)
+
+// CrossTenantIsolationError refuses a :cross read whose target tenant is not
+// reachable from outside: its effective isolation policy is strict (Policy
+// set, Err nil), or it could not be resolved (Err says why). It unwraps to
+// *tenant.CrossTenantDeniedError, so every transport answers it 403 /
+// PermissionDenied whatever the cause, and a resolution failure is never
+// retried into an admission.
+type CrossTenantIsolationError struct {
+	// IdentityTenantID is the caller's authenticated tenant.
+	IdentityTenantID string
+	// TenantID is the tenant the read named.
+	TenantID string
+	// Op is the :cross permission the read was decided under.
+	Op string
+	// Policy is the target's effective isolation policy, when resolved.
+	Policy tenant.ClusterIsolationPolicy
+	// Err is why the policy could not be resolved; nil when it was.
+	Err error
+}
+
+func (e *CrossTenantIsolationError) Error() string {
+	if e.Err != nil {
+		return "auth: cross-tenant read of tenant " + strconv.Quote(e.TenantID) +
+			" refused: its isolation policy could not be resolved: " + e.Err.Error()
+	}
+	return "auth: cross-tenant read of tenant " + strconv.Quote(e.TenantID) +
+		" refused: its isolation policy is " + string(e.Policy)
+}
+
+// Unwrap classifies the refusal as a cross-tenant denial.
+func (e *CrossTenantIsolationError) Unwrap() error {
+	return &tenant.CrossTenantDeniedError{
+		IdentityTenantID:  e.IdentityTenantID,
+		RequestedTenantID: e.TenantID,
+		Op:                e.Op,
+	}
 }
