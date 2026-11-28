@@ -172,59 +172,70 @@ func TestCLIStorageMatrixUpdateOperations(t *testing.T) {
 				assertNotEmpty(t, stdout+stderr,
 					fmt.Sprintf("[%s] database info after update-protocol produced no output", proto))
 
-				// Update 2: update-etcd --enabled --listen-addr, on this
-				// combination's own port (see listenAddr's doc comment above).
+				// Update 2: update-etcd --enabled --listen-addr is refused on
+				// every backend of this matrix: memory, file and pebble are
+				// local bindings, and the etcd revision counter needs a
+				// replicated log (EtcdRequiresRaftBackendError). Each
+				// combination still gets its own port (see listenAddr's doc
+				// comment above) so a regression that accepts the update
+				// cannot race another subtest's listener.
 				stdout, stderr, err = execCLIWithProtocol(t, cfg, proto,
 					"database", "update-etcd", dbName,
 					"--enabled",
 					"--listen-addr", listenAddr)
-				if err != nil {
-					t.Logf("stdout: %s", stdout)
-					t.Logf("stderr: %s", stderr)
-					t.Fatalf("[%s] database update-etcd failed: %v", proto, err)
+				if err == nil {
+					t.Fatalf("[%s] update-etcd --enabled on a %s database must be refused, got success (stdout: %s)",
+						proto, backend, stdout)
 				}
-				output = stdout + stderr
-				assertNotEmpty(t, output,
-					fmt.Sprintf("[%s] database update-etcd produced no output", proto))
-				t.Logf("[%s] update-etcd --enabled passed", proto)
+				assertContains(t, stdout+stderr+err.Error(), `requires backend "raft"`,
+					fmt.Sprintf("[%s] update-etcd refusal should name the raft-backend requirement", proto))
+				assertContains(t, stdout+stderr+err.Error(), fmt.Sprintf("not %q", backend),
+					fmt.Sprintf("[%s] update-etcd refusal should name the database's backend", proto))
+				t.Logf("[%s] update-etcd --enabled correctly refused on backend=%s", proto, backend)
 
-				// Verify update-etcd via info.
+				// The refused update left the database's etcd protocol off.
 				stdout, stderr, err = execCLIWithProtocol(t, cfg, proto, "database", "info", dbName)
 				if err != nil {
 					t.Logf("stdout: %s", stdout)
 					t.Logf("stderr: %s", stderr)
-					t.Fatalf("[%s] database info after update-etcd failed: %v", proto, err)
+					t.Fatalf("[%s] database info after refused update-etcd failed: %v", proto, err)
 				}
-				assertContains(t, stdout, "Etcd:",
-					fmt.Sprintf("[%s] database info should contain 'Etcd:' after update-etcd", proto))
+				assertNotEmpty(t, stdout+stderr,
+					fmt.Sprintf("[%s] database info after refused update-etcd produced no output", proto))
 
-				// Update 3: update-raft --cluster-mode local --replica-id 1.
-				// No --shard-id: the cluster issues a database's shard ID
-				// once at create and it is never caller-settable
-				// (docs/databases/api.md "There is no shardId").
+				// Update 3: update-raft --cluster-mode local --replica-id 1
+				// is refused: a raft block belongs to a raft-backend
+				// database only (the same rule create applies), so on a
+				// memory/file/pebble database the refusal is
+				// InvalidArgument naming option "raft" and the backend, and
+				// nothing is recorded. The raft-backend happy path is the
+				// raft row below.
 				stdout, stderr, err = execCLIWithProtocol(t, cfg, proto,
 					"database", "update-raft", dbName,
 					"--cluster-mode", "local",
 					"--replica-id", "1")
-				if err != nil {
-					t.Logf("stdout: %s", stdout)
-					t.Logf("stderr: %s", stderr)
-					t.Fatalf("[%s] database update-raft failed: %v", proto, err)
+				if err == nil {
+					t.Fatalf("[%s] update-raft on a %s database must be refused, got success (stdout: %s)",
+						proto, backend, stdout)
 				}
-				output = stdout + stderr
-				assertNotEmpty(t, output,
-					fmt.Sprintf("[%s] database update-raft produced no output", proto))
-				t.Logf("[%s] update-raft --cluster-mode local passed", proto)
+				refusal := stdout + stderr + err.Error()
+				assertContains(t, refusal, "InvalidArgument",
+					fmt.Sprintf("[%s] update-raft refusal on a %s database should be InvalidArgument", proto, backend))
+				assertContains(t, refusal, `option "raft"`,
+					fmt.Sprintf("[%s] update-raft refusal should name option \"raft\"", proto))
+				assertContains(t, refusal, fmt.Sprintf(`requires backend "raft", not %q`, backend),
+					fmt.Sprintf("[%s] update-raft refusal should name backend %s", proto, backend))
+				t.Logf("[%s] update-raft correctly refused on backend=%s", proto, backend)
 
-				// Verify update-raft via info.
+				// The refused update recorded no raft settings.
 				stdout, stderr, err = execCLIWithProtocol(t, cfg, proto, "database", "info", dbName)
 				if err != nil {
 					t.Logf("stdout: %s", stdout)
 					t.Logf("stderr: %s", stderr)
-					t.Fatalf("[%s] database info after update-raft failed: %v", proto, err)
+					t.Fatalf("[%s] database info after refused update-raft failed: %v", proto, err)
 				}
-				assertContains(t, stdout, "Raft:",
-					fmt.Sprintf("[%s] database info should contain 'Raft:' after update-raft", proto))
+				assertNotContains(t, stdout, "Raft:",
+					fmt.Sprintf("[%s] database info must show no raft settings after a refused update-raft", proto))
 
 				// Update 4: update-barrier --enabled fails closed on this
 				// shared-store database (a per-database barrier is only real
@@ -279,6 +290,65 @@ func TestCLIStorageMatrixUpdateOperations(t *testing.T) {
 				t.Logf("[%s] storage matrix update operations passed for backend=%s", proto, backend)
 			})
 		}
+	}
+
+	// The raft row: update-raft on a raft-backend database is accepted and
+	// database info shows the recorded settings.
+	for _, proto := range AllProtocols() {
+		t.Run(fmt.Sprintf("raft/%s", proto), func(t *testing.T) {
+			if !cfg.IsProtocolAvailable(t, proto) {
+				t.Fatalf("server not available for protocol %s", proto)
+			}
+
+			dbName := fmt.Sprintf("upd-raft-%s-%d", proto, testTimestamp())
+			t.Cleanup(func() {
+				execCLIWithProtocol(t, cfg, proto, "database", "drop", dbName) //nolint:errcheck
+			})
+
+			stdout, stderr, err := execCLIWithProtocol(t, cfg, proto,
+				"database", "create", dbName,
+				"--backend", "raft")
+			if err != nil {
+				t.Logf("stdout: %s", stdout)
+				t.Logf("stderr: %s", stderr)
+				t.Fatalf("[%s] database create --backend raft failed: %v", proto, err)
+			}
+
+			// No --shard-id: the cluster issues a database's shard ID
+			// once at create and it is never caller-settable
+			// (docs/databases/api.md "There is no shardId").
+			stdout, stderr, err = execCLIWithProtocol(t, cfg, proto,
+				"database", "update-raft", dbName,
+				"--cluster-mode", "local",
+				"--replica-id", "1")
+			if err != nil {
+				t.Logf("stdout: %s", stdout)
+				t.Logf("stderr: %s", stderr)
+				t.Fatalf("[%s] database update-raft on a raft database failed: %v", proto, err)
+			}
+			assertNotEmpty(t, stdout+stderr,
+				fmt.Sprintf("[%s] database update-raft produced no output", proto))
+
+			stdout, stderr, err = execCLIWithProtocol(t, cfg, proto, "database", "info", dbName)
+			if err != nil {
+				t.Logf("stdout: %s", stdout)
+				t.Logf("stderr: %s", stderr)
+				t.Fatalf("[%s] database info after update-raft failed: %v", proto, err)
+			}
+			assertContains(t, stdout, "Raft:",
+				fmt.Sprintf("[%s] database info should contain 'Raft:' after update-raft", proto))
+			assertContains(t, stdout, "local",
+				fmt.Sprintf("[%s] database info should show cluster mode local after update-raft", proto))
+
+			stdout, stderr, err = execCLIWithProtocol(t, cfg, proto, "database", "drop", dbName)
+			if err != nil {
+				t.Logf("stdout: %s", stdout)
+				t.Logf("stderr: %s", stderr)
+				t.Fatalf("[%s] database drop failed: %v", proto, err)
+			}
+			assertContains(t, stdout, "OK",
+				fmt.Sprintf("[%s] database drop should output 'OK'", proto))
+		})
 	}
 }
 
