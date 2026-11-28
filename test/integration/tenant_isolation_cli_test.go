@@ -625,16 +625,29 @@ func testCrossTenantIAMOverProtocol(t *testing.T, node *multiProtoNode, proto mu
 		t.Fatalf("[%s] tenant A admin listing roles with no --tenant-id must succeed (scoped to A): %v\noutput: %s", proto.name, err, out)
 	}
 
-	// Direction 3 (system is no longer cross-tenant authoritative): the
-	// SAME command tenant A's admin was refused is now ALSO refused for the
-	// system admin -- the ScopeSelf system-tenant lift was removed
-	// unconditionally (owner ruling, 2026-10-01: "strict tenant
-	// isolation"), so the system tenant is confined to its own tenant like
-	// any other, with no built-in cross-tenant IAM reach left. Nothing
-	// replaces it yet (tenant_identity:read/write is not wired to any
-	// transport), so this is a hard refusal, not a narrower one.
-	assertCrossTenantIAMForbidden(t, node, proto, node.cliArgsFor(proto), victimRole,
-		"roles", "list", "--tenant-id", tenantB)
+	// Direction 3 (#1768): the system admin holds roles/users :read:cross
+	// and :list:cross, so the SAME list tenant A's admin was refused, and the
+	// named gets, succeed for it and return tenant B's own role and user.
+	// The reach is read-only: a cross-tenant create stays refused.
+	sysConn := node.cliArgsFor(proto)
+	for _, read := range []struct {
+		want string
+		args []string
+	}{
+		{victimRole, []string{"roles", "list", "--tenant-id", tenantB}},
+		{victimRole, []string{"roles", "get-by-name", victimRole, "--tenant-id", tenantB}},
+		{"admin@" + tenantB + ".example.com", []string{"users", "list", "--tenant-id", tenantB}},
+	} {
+		out, err := runQRDB(t, node.cli, sysConn, read.args...)
+		if err != nil {
+			t.Fatalf("%s: system admin cross-tenant read %v refused: %v\n%s", proto, read.args, err, out)
+		}
+		if !strings.Contains(out, read.want) {
+			t.Fatalf("%s: system admin cross-tenant read %v: output lacks %q:\n%s", proto, read.args, read.want, out)
+		}
+	}
+	assertCrossTenantIAMForbidden(t, node, proto, sysConn, victimRole,
+		"roles", "create", "--name", "sys-intruder-role-"+suffix, "--permissions", "kv:get", "--tenant-id", tenantB)
 }
 
 // assertCrossTenantIAMForbidden runs an IAM CLI command as a non-system tenant
