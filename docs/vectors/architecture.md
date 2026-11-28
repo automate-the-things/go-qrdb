@@ -37,6 +37,11 @@ cluster feature: until it is active in the cluster, the create is
 refused as a failed precondition rather than written in a form an older member
 cannot apply.
 
+A metadata update carries a merge flag and the keys to delete after its
+timestamp, a layout an older member would misread, so every metadata update,
+merge or replace, waits for the `vector-metadata-merge` cluster feature and is
+refused as a failed precondition until it is active.
+
 Four search modes, deliberately distinct rather than one overloaded call:
 
 - **`SearchSimilar`** — k-NN from a supplied query vector.

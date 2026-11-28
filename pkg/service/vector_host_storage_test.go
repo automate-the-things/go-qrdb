@@ -178,10 +178,18 @@ type vectorGateHost struct {
 	service.Host
 	enabled   bool
 	proposals int
+	// mergeOff reports featuregate.VectorMetadataMerge inactive.
+	mergeOff bool
 }
 
 func (h *vectorGateHost) FeatureEnabled(_ uint64, f feature.Feature) bool {
-	return f != featuregate.VectorEngine || h.enabled
+	switch f {
+	case featuregate.VectorEngine:
+		return h.enabled
+	case featuregate.VectorMetadataMerge:
+		return !h.mergeOff
+	}
+	return true
 }
 
 func (h *vectorGateHost) SyncPropose(ctx context.Context, shardID uint64, cmd []byte) (sm.Result, error) {
@@ -217,6 +225,55 @@ func TestHostVectorStorage_InactiveVectorEngineGateProposesNothing(t *testing.T)
 	}
 	if host.proposals == 0 {
 		t.Fatal("an active gate sent no proposal")
+	}
+}
+
+// TestHostVectorStorage_InactiveMetadataMergeGateProposesNoUpdate: until
+// the group activates featuregate.VectorMetadataMerge a metadata update,
+// merge or replace, is refused with *feature.NotActiveError and never
+// reaches Raft, where a replica from before the gate would misread the
+// command's merge flag; once active, the update applies.
+func TestHostVectorStorage_InactiveMetadataMergeGateProposesNoUpdate(t *testing.T) {
+	ctx := context.Background()
+	eng, err := engine.NewMVCCEngine(memory.NewStorage())
+	if err != nil {
+		t.Fatalf("NewMVCCEngine: %v", err)
+	}
+	host := &vectorGateHost{Host: backend.NewLocalBackend(eng), enabled: true, mergeOff: true}
+	stg, ok := service.NewHostVectorStorage(host, shard.ShardKV).(interface {
+		vectorstorage.Storage
+		UpdateVectorMetadata(ctx context.Context, namespace string, id uint64, metadata map[string]string, merge bool, deleteKeys []string, updatedAt int64) error
+	})
+	if !ok {
+		t.Fatal("host vector storage has no UpdateVectorMetadata")
+	}
+	if err := stg.CreateNamespace(ctx, &vectorstorage.NamespaceInfo{Name: "ns", Dimension: 2}); err != nil {
+		t.Fatalf("CreateNamespace: %v", err)
+	}
+	if err := stg.UpsertVector(ctx, "ns", &vectorstorage.VectorValue{ID: 1, Embedding: []float32{1, 2}, Metadata: map[string]string{"a": "1"}}); err != nil {
+		t.Fatalf("UpsertVector: %v", err)
+	}
+	before := host.proposals
+	for _, merge := range []bool{true, false} {
+		err := stg.UpdateVectorMetadata(ctx, "ns", 1, map[string]string{"a": "2"}, merge, nil, 2)
+		var notActive *feature.NotActiveError
+		if !errors.As(err, &notActive) || notActive.Feature != featuregate.VectorMetadataMerge {
+			t.Fatalf("UpdateVectorMetadata(merge=%v) with the gate inactive: err = %v, want *feature.NotActiveError for %s", merge, err, featuregate.VectorMetadataMerge)
+		}
+	}
+	if host.proposals != before {
+		t.Fatalf("%d metadata updates reached the host with the metadata-merge gate inactive", host.proposals-before)
+	}
+	host.mergeOff = false
+	if err := stg.UpdateVectorMetadata(ctx, "ns", 1, map[string]string{"a": "2"}, true, nil, 2); err != nil {
+		t.Fatalf("UpdateVectorMetadata with the gate active: %v", err)
+	}
+	got, err := stg.GetVector(ctx, "ns", 1)
+	if err != nil {
+		t.Fatalf("GetVector: %v", err)
+	}
+	if got.Metadata["a"] != "2" {
+		t.Fatalf("metadata = %v, want a=2", got.Metadata)
 	}
 }
 

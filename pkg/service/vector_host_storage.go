@@ -352,6 +352,12 @@ func (s *hostVectorStorage) UpsertVector(ctx context.Context, namespace string, 
 // or re-sent, so a concurrent upsert or delete of the ID is never reverted.
 // A vector missing at apply is refused as not found, never re-created.
 func (s *hostVectorStorage) UpdateVectorMetadata(ctx context.Context, namespace string, id uint64, metadata map[string]string, merge bool, deleteKeys []string, updatedAt int64) error {
+	// The command's layout carries the merge flag and the delete-key block,
+	// which a replica from before featuregate.VectorMetadataMerge misreads:
+	// refuse before proposing until every replica of the group decodes it.
+	if gated, ok := s.host.(FeatureGatedHost); ok && !gated.FeatureEnabled(s.shardID, featuregate.VectorMetadataMerge) {
+		return &feature.NotActiveError{Feature: featuregate.VectorMetadataMerge, ShardID: s.shardID}
+	}
 	cmd, encErr := protocol.EncodeVectorUpdateMetadata(protocol.VectorUpdateMetadataParams{
 		Name:              hostNamespace(namespace),
 		ID:                id,
