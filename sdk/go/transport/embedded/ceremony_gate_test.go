@@ -78,6 +78,27 @@ func TestCeremonyGate_OnlyCeremonyOperations(t *testing.T) {
 	}
 }
 
+// A nil context and a context without an identity are not a tenant service
+// context: the gate and the admission leave the call to the transport's own
+// rules, and neither panics.
+func TestCeremonyGate_NilAndIdentitylessContext(t *testing.T) {
+	for name, ctx := range map[string]context.Context{
+		"nil":          nil,
+		"identityless": context.Background(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, method := range []string{"CeremonyStatus", "UpdateUser", "GetUser"} {
+				if err := ceremonyGate(ctx, method); err != nil {
+					t.Errorf("ceremonyGate(%s) = %v; want nil", method, err)
+				}
+				if err := ceremonyAdmit(ctx, method); err != nil {
+					t.Errorf("ceremonyAdmit(%s) = %v; want nil", method, err)
+				}
+			}
+		})
+	}
+}
+
 // TestCeremonyTransportUser_ProjectsTheCeremonyView proves a ceremony
 // identity reads ID, Email, Name, TenantID, Lifecycle and AuthMethods only.
 func TestCeremonyTransportUser_ProjectsTheCeremonyView(t *testing.T) {

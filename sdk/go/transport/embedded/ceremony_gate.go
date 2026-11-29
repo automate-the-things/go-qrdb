@@ -41,7 +41,9 @@ var ceremonyOperations = map[string]struct{}{
 // ceremonyGate refuses method when ctx carries a tenant service ceremony
 // identity and method is not a ceremony operation.
 func ceremonyGate(ctx context.Context, method string) error {
-	if !auth.IsTenantServiceCeremony(auth.IdentityFromContext(ctx)) {
+	// A nil context carries no identity, so it is not a tenant service
+	// context: the transport's own rules decide the call.
+	if ctx == nil || !auth.IsTenantServiceCeremony(auth.IdentityFromContext(ctx)) {
 		return nil
 	}
 	if _, ok := ceremonyOperations[method]; ok {
@@ -58,7 +60,7 @@ func ceremonyAdmit(ctx context.Context, method string) error {
 	if err := ceremonyGate(ctx, method); err != nil {
 		return err
 	}
-	if !auth.IsTenantServiceCeremony(auth.IdentityFromContext(ctx)) {
+	if ctx == nil || !auth.IsTenantServiceCeremony(auth.IdentityFromContext(ctx)) {
 		return nil
 	}
 	return auth.RunCeremonyCheck(ctx)

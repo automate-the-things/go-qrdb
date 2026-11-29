@@ -259,30 +259,6 @@ func TestTenantServiceCeremony_RechecksEveryCall(t *testing.T) {
 		}
 	})
 
-	t.Run("lifetime", func(t *testing.T) {
-		now := time.Now()
-		node.SetCeremonyClockForTest(t, func() time.Time { return now })
-		ctx, err := n.TenantServiceContext(context.Background(), delegatingTenant)
-		if err != nil {
-			t.Fatalf("TenantServiceContext: %v", err)
-		}
-		now = now.Add(node.TenantServiceContextLifetime - time.Second)
-		if _, err := users.GetUser(ctx, u.ID); err != nil {
-			t.Fatalf("GetUser within the lifetime: %v", err)
-		}
-		now = now.Add(time.Second)
-		if _, err := users.GetUser(ctx, u.ID); !errors.Is(err, node.ErrTenantServiceContextExpired) {
-			t.Fatalf("GetUser at the lifetime = %v (%T); want ErrTenantServiceContextExpired", err, err)
-		}
-		fresh, err := n.TenantServiceContext(context.Background(), delegatingTenant)
-		if err != nil {
-			t.Fatalf("fresh TenantServiceContext: %v", err)
-		}
-		if _, err := users.GetUser(fresh, u.ID); err != nil {
-			t.Fatalf("GetUser on a fresh context: %v", err)
-		}
-	})
-
 	t.Run("forged marker without a check", func(t *testing.T) {
 		forged := auth.WithIdentity(context.Background(), auth.NewTenantServiceCeremony("forged", delegatingTenant, []string{"users:read"}))
 		forged = tenant.WithTenantID(forged, delegatingTenant)

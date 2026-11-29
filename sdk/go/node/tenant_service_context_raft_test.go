@@ -21,6 +21,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -149,7 +150,6 @@ func TestTenantServiceContext_Raft(t *testing.T) {
 		{ID: active.ID, AuthMethods: []string{}},
 		{ID: active.ID, Lifecycle: string(user.LifecycleDisabled)},
 	} {
-		req := req
 		_, err := users.UpdateUser(svcCtx, &req)
 		requireRaftCeremonyRefused(t, "UpdateUser", err)
 	}
@@ -172,6 +172,27 @@ func TestTenantServiceContext_Raft(t *testing.T) {
 	sus, err := n.Services().User.GetUser(acme, suspended.ID)
 	require.NoError(t, err)
 	require.Equal(t, user.LifecycleSuspended, sus.Lifecycle, "a refused EnableUser moved the suspended user")
+
+	// The lifetime: a context acts until tenantServiceContextLifetime has
+	// passed, then every call is refused; a fresh context acts again.
+	now := time.Now()
+	oldClock := ceremonyNow
+	ceremonyNow = func() time.Time { return now }
+	t.Cleanup(func() { ceremonyNow = oldClock })
+	timed, err := n.TenantServiceContext(ctx, "acme")
+	require.NoError(t, err)
+	now = now.Add(tenantServiceContextLifetime - time.Second)
+	_, err = users.GetUser(timed, active.ID)
+	require.NoError(t, err, "GetUser within the lifetime")
+	now = now.Add(time.Second)
+	_, err = users.GetUser(timed, active.ID)
+	require.ErrorIs(t, err, ErrTenantServiceContextExpired, "GetUser at the lifetime")
+	_, err = users.ActivatePending(timed, active.ID)
+	require.ErrorIs(t, err, ErrTenantServiceContextExpired, "ActivatePending at the lifetime")
+	fresh, err := n.TenantServiceContext(ctx, "acme")
+	require.NoError(t, err)
+	_, err = users.GetUser(fresh, active.ID)
+	require.NoError(t, err, "GetUser on a fresh context")
 
 	// A tenant suspended mid-ceremony: the next call is refused.
 	suspendedStatus := tenant.StatusSuspended
