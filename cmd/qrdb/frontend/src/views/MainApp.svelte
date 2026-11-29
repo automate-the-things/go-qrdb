@@ -75,7 +75,8 @@
   import DatabaseWizard from "../components/wizard/database/DatabaseWizard.svelte";
 
   // Admin views
-  import Dashboard from "./admin/Dashboard.svelte";
+  import HomePage from "./home/HomePage.svelte";
+  import MetricsPage from "./ops/MetricsPage.svelte";
   import Cluster from "./admin/Cluster.svelte";
   import Topology from "./admin/Topology.svelte";
   import SealManager from "./admin/SealManager.svelte";
@@ -591,7 +592,9 @@
         <!-- ── Server admin views ────────────────────────────────────── -->
         <div class="w-full p-6">
           {#if navStore.context.view === 'dashboard'}
-            <Dashboard {client} />
+            <HomePage {client} />
+          {:else if navStore.context.view === 'metrics'}
+            <MetricsPage {client} />
           {:else if navStore.context.view === 'cluster'}
             <Cluster {client} />
           {:else if navStore.context.view === 'topology'}

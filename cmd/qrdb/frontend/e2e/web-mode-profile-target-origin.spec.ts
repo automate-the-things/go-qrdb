@@ -233,7 +233,7 @@ function gate(): { wait: Promise<void>; open: () => void } {
   return { wait, open };
 }
 
-test("switching servers on the Dashboard reloads metrics and drops the previous server's", async ({
+test("switching servers on the Metrics page reloads metrics and drops the previous server's", async ({
   page,
   baseURL,
 }) => {
@@ -282,11 +282,19 @@ test("switching servers on the Dashboard reloads metrics and drops the previous 
   const family = (name: string) => page.locator(`[data-testid="metrics-family"][data-family="${name}"]`);
   const aside = page.locator("aside");
 
-  await page.goto("/");
+  await page.goto("/#/ops/metrics");
   await expect(family(A_FAMILY)).toHaveCount(1, { timeout: 10_000 });
+
+  // A server switch lands on Home; the hash link reopens Metrics there.
+  const openMetrics = async () => {
+    await expect(page.getByTestId("home-page")).toBeVisible({ timeout: 10_000 });
+    await page.evaluate(() => (location.hash = "#/ops/metrics"));
+    await expect(page.getByTestId("metrics-page")).toBeVisible({ timeout: 10_000 });
+  };
 
   // A -> B while B's metrics are in flight: A's metrics are gone at once.
   await aside.getByText("Second", { exact: true }).first().click();
+  await openMetrics();
   await expect.poll(() => bCalls, { timeout: 10_000 }).toBe(1);
   await expect.poll(() => secondHits.some((p) => p.includes("health")), { timeout: 10_000 }).toBe(true);
   await expect(family(A_FAMILY)).toHaveCount(0, { timeout: 10_000 });
@@ -295,8 +303,10 @@ test("switching servers on the Dashboard reloads metrics and drops the previous 
 
   // B -> A with A's metrics held, then A -> B: A's late answer is dropped.
   await aside.getByText("This Server", { exact: true }).first().click();
+  await openMetrics();
   await expect.poll(() => aCalls, { timeout: 10_000 }).toBe(2);
   await aside.getByText("Second", { exact: true }).first().click();
+  await openMetrics();
   await expect.poll(() => bCalls, { timeout: 10_000 }).toBe(2);
   await expect(family(B_FAMILY)).toHaveCount(1, { timeout: 10_000 });
   aLate.open();

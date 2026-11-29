@@ -157,26 +157,17 @@ test.describe("Admin Views - Dashboard", () => {
     await enterAdminMode(page);
     await seedAdminBindings(page);
 
-    const main = page.locator("main");
-
-    await expect(main.locator(".stat-title", { hasText: "Health" })).toBeVisible({
+    await expect(page.getByTestId("home-health")).toContainText("ok", {
       timeout: LOAD_TIMEOUT,
     });
-    await expect(main.locator(".badge-success").getByText("ok")).toBeVisible({
+    await expect(
+      page.getByTestId("home-capability").filter({ hasText: "Key value" }),
+    ).toHaveAttribute("data-enabled", "true");
+
+    // The databases are listed in the sidebar; Home does not repeat them.
+    await expect(page.locator("aside").getByText("default", { exact: true })).toBeVisible({
       timeout: LOAD_TIMEOUT,
     });
-
-    // Capabilities section
-    await expect(
-      main.getByRole("heading", { name: "Capabilities" }),
-    ).toBeVisible({ timeout: LOAD_TIMEOUT });
-    await expect(main.getByText("KV", { exact: true })).toBeVisible();
-
-    // Databases section shows seeded database
-    await expect(
-      main.getByRole("heading", { name: "Databases" }),
-    ).toBeVisible({ timeout: LOAD_TIMEOUT });
-    await expect(main.getByText("default")).toBeVisible();
   });
 });
 

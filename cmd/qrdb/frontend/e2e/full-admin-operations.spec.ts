@@ -184,14 +184,13 @@ test.describe("Full Admin - Dashboard", () => {
     });
   });
 
-  test("shows database list in the dashboard", async ({ page }) => {
+  test("lists the databases in the sidebar beside home", async ({ page }) => {
     await enterAdminMode(page);
     await navigateTo(page, "Dashboard");
     await seedAdminBindings(page);
 
-    const main = page.locator("main");
-    // All three seeded databases should appear somewhere on the page
-    await expect(main.getByText("admin-kv").first()).toBeVisible({
+    // Home does not repeat the database list; the sidebar carries it.
+    await expect(page.locator("aside").getByText("admin-kv").first()).toBeVisible({
       timeout: LOAD_TIMEOUT,
     });
   });

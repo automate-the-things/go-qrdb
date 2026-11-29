@@ -104,10 +104,6 @@ async function overrideAdminBindingsOnLoad(page: Page): Promise<void> {
  * Installs the realistic AdminBinding methods on the already-loaded page. A
  * mounted view sees them only on its next fetch.
  */
-async function overrideAdminBindings(page: Page): Promise<void> {
-  await page.evaluate(installAdminBindings);
-}
-
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
@@ -149,304 +145,112 @@ async function navigateToAdminSection(
 test.describe("Admin - Dashboard", () => {
   test.use({ mockState: secondLaunchEmbeddedState });
 
-  test("displays health status badge", async ({ page }) => {
+  test("shows health, run mode, node and address", async ({ page }) => {
     await navigateToDashboard(page);
 
-    // Scope to main content area to avoid collisions with footer/header
-    const main = page.locator("main");
-
-    // Wait for the dashboard data to load
-    await expect(main.locator(".stat-title", { hasText: "Health" })).toBeVisible({
+    const summary = page.getByTestId("home-summary");
+    await expect(summary.getByTestId("home-health")).toContainText("ok", {
       timeout: LOAD_TIMEOUT,
     });
-
-    // Should show "ok" status badge
-    await expect(main.locator(".badge-success").getByText("ok")).toBeVisible();
+    await expect(summary.getByTestId("home-mode")).toContainText("42");
+    await expect(summary.getByTestId("home-mode")).toContainText("(leader)");
+    await expect(summary.getByTestId("home-address")).toContainText("10.0.0.1:63001");
   });
 
-  test("displays node ID and raft address", async ({ page }) => {
+  test("shows the shard count and drain state", async ({ page }) => {
     await navigateToDashboard(page);
 
-    const main = page.locator("main");
+    const shards = page.getByTestId("home-shards");
+    await expect(shards).toContainText("3", { timeout: LOAD_TIMEOUT });
+    await expect(shards).not.toContainText("draining");
+  });
 
-    // Node ID stat
-    await expect(main.getByText("Node ID")).toBeVisible({
+  test("shows the seal state", async ({ page }) => {
+    await navigateToDashboard(page);
+
+    await expect(page.getByTestId("home-seal")).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(page.getByTestId("home-seal")).not.toContainText("Unknown");
+  });
+
+  test("lists the capabilities, with the disabled ones marked off", async ({ page }) => {
+    await navigateToDashboard(page);
+
+    const caps = page.getByTestId("home-capabilities");
+    await expect(caps).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(caps.locator('[data-enabled="true"]', { hasText: "Key value" })).toBeVisible();
+    await expect(caps.locator('[data-enabled="true"]', { hasText: "Transactions" })).toBeVisible();
+    await expect(caps.locator('[data-enabled="true"]', { hasText: "Indexes" })).toBeVisible();
+    await expect(caps.locator('[data-enabled="false"]', { hasText: "Time series (off)" })).toBeVisible();
+    await expect(caps.locator('[data-enabled="false"]', { hasText: "Vectors (off)" })).toBeVisible();
+  });
+
+  test("needs your action is empty when nothing waits", async ({ page }) => {
+    await navigateToDashboard(page);
+
+    await expect(page.getByTestId("needs-action-empty")).toHaveText("Nothing needs your action.", {
       timeout: LOAD_TIMEOUT,
     });
-    await expect(main.getByText("42", { exact: true })).toBeVisible();
-
-    // Raft address in the stat description
-    await expect(main.getByText("10.0.0.1:63001")).toBeVisible();
   });
 
-  test("displays leader status", async ({ page }) => {
-    await navigateToDashboard(page);
-
-    const main = page.locator("main");
-
-    // The stat-title "Leader"
-    await expect(main.locator(".stat-title", { hasText: "Leader" })).toBeVisible({
-      timeout: LOAD_TIMEOUT,
-    });
-
-    // isLeader is true, so should show "Yes" badge
-    await expect(
-      main.locator(".badge-primary").getByText("Yes"),
-    ).toBeVisible();
-  });
-
-  test("displays shard count", async ({ page }) => {
-    await navigateToDashboard(page);
-
-    const main = page.locator("main");
-
-    await expect(main.locator(".stat-title", { hasText: "Shards" })).toBeVisible({
-      timeout: LOAD_TIMEOUT,
-    });
-    await expect(main.getByText("Loaded on this node")).toBeVisible();
-  });
-
-  test("displays draining status", async ({ page }) => {
-    await navigateToDashboard(page);
-
-    const main = page.locator("main");
-
-    await expect(main.locator(".stat-title", { hasText: "Draining" })).toBeVisible({
-      timeout: LOAD_TIMEOUT,
-    });
-
-    // isDraining is false
-    await expect(main.getByText("Drain mode status")).toBeVisible();
-  });
-
-  test("displays capabilities list", async ({ page }) => {
-    await navigateToDashboard(page);
-
-    const main = page.locator("main");
-
-    await expect(
-      main.getByRole("heading", { name: "Capabilities" }),
-    ).toBeVisible({ timeout: LOAD_TIMEOUT });
-
-    // Enabled capabilities
-    await expect(main.getByText("KV", { exact: true })).toBeVisible();
-    await expect(main.getByText("MVCC", { exact: true })).toBeVisible();
-    await expect(main.getByText("Transactions")).toBeVisible();
-    await expect(main.getByText("Batch", { exact: true })).toBeVisible();
-    await expect(main.getByText("Watch", { exact: true })).toBeVisible();
-    await expect(main.getByText("Leases")).toBeVisible();
-
-    // Disabled capabilities should still appear (with ghost badge)
-    await expect(main.getByText("Time Series")).toBeVisible();
-    await expect(main.getByText("Vectors")).toBeVisible();
-  });
-
-  test("capabilities list includes the enabled Index entry", async ({ page }) => {
-    await navigateToDashboard(page);
-
-    const index = page.locator("main .badge-lg", { hasText: "Index" });
-    await expect(index).toBeVisible({ timeout: LOAD_TIMEOUT });
-    await expect(index).toHaveText("Index");
-    await expect(index).toHaveClass(/badge-success/);
-  });
-
-  test("shards card shows none when status has no shards", async ({ page }) => {
-    await navigateToDashboard(page);
-
-    const card = page.getByTestId("dashboard-shards");
-    await expect(card.getByRole("heading", { name: "Shards" })).toBeVisible({
-      timeout: LOAD_TIMEOUT,
-    });
-    await expect(card.getByTestId("dashboard-shards-empty")).toHaveText("none");
-    await expect(card.getByTestId("dashboard-shards-table")).toHaveCount(0);
-  });
-
-  test("shards card renders status.shards objects as table rows", async ({ page }) => {
+  test("needs your action lists pending users and failed backups", async ({ page }) => {
     await overrideAdminBindingsOnLoad(page);
     await page.addInitScript(() => {
       const w = window as unknown as {
-        go: { main: { AdminBinding: Record<string, (...args: unknown[]) => Promise<unknown>> } };
+        go: { main: Record<string, Record<string, (...args: unknown[]) => Promise<unknown>>> };
       };
-      w.go.main.AdminBinding.Status = async () => ({
-        nodeId: 42,
-        raftAddress: "10.0.0.1:63001",
-        isLeader: true,
-        leaderId: 42,
-        shardCount: 2,
-        isDraining: false,
-        shards: [
-          { shardId: 1, leader: true, term: 7 },
-          { shardId: 2, leader: false, appliedIndex: 99 },
+      w.go.main.UserBinding!.List = async () => ({
+        users: [
+          { id: "u1", username: "ada", lifecycle: "pending" },
+          { id: "u2", username: "bob", lifecycle: "active" },
         ],
+        total: 2,
+      });
+      w.go.main.BackupBinding!.List = async () => ({
+        backups: [{ id: "bk-7", status: "failed", errorMessage: "disk full" }],
       });
     });
     await page.goto("/");
 
-    const table = page.getByTestId("dashboard-shards-table");
-    await expect(table).toBeVisible({ timeout: LOAD_TIMEOUT });
-    // One column per key seen across all rows, in first-seen order.
-    await expect(table.locator("thead th")).toHaveText([
-      "shardId",
-      "leader",
-      "term",
-      "appliedIndex",
-    ]);
-    const rows = table.locator("tbody tr");
-    await expect(rows).toHaveCount(2);
-    await expect(rows.nth(0).locator("td")).toHaveText(["1", "true", "7", ""]);
-    await expect(rows.nth(1).locator("td")).toHaveText(["2", "false", "", "99"]);
-    await expect(page.getByTestId("dashboard-shards-empty")).toHaveCount(0);
+    const items = page.getByTestId("needs-action-item");
+    await expect(items).toHaveCount(2, { timeout: LOAD_TIMEOUT });
+    const users = items.and(page.locator('[data-item="pending-users"]'));
+    await expect(users).toContainText("Activate 1 pending user");
+    await expect(users).toContainText("ada");
+    await expect(items.and(page.locator('[data-item="failed-backups"]'))).toContainText(
+      "Review 1 failed backup",
+    );
+
+    await users.click();
+    await expect(page.getByTestId("home-page")).toHaveCount(0);
   });
 
-  test("shards card renders non-tabular status.shards as JSON", async ({ page }) => {
+  test("an unreachable node shows the error and a retry", async ({ page }) => {
     await overrideAdminBindingsOnLoad(page);
     await page.addInitScript(() => {
       const w = window as unknown as {
         go: { main: { AdminBinding: Record<string, (...args: unknown[]) => Promise<unknown>> } };
+        __homeFail?: boolean;
       };
-      w.go.main.AdminBinding.Status = async () => ({
-        nodeId: 42,
-        raftAddress: "10.0.0.1:63001",
-        isLeader: true,
-        leaderId: 42,
-        shardCount: 1,
-        isDraining: false,
-        shards: { "1": "leader" },
-      });
+      w.__homeFail = true;
+      const health = w.go.main.AdminBinding.Health!;
+      w.go.main.AdminBinding.Health = async (...args: unknown[]) => {
+        if (w.__homeFail) throw new Error("connection refused");
+        return health(...args);
+      };
     });
     await page.goto("/");
 
-    const json = page.getByTestId("dashboard-shards-json");
-    await expect(json).toBeVisible({ timeout: LOAD_TIMEOUT });
-    await expect(json).toContainText('"1": "leader"');
-  });
+    const alert = page.getByTestId("home-error");
+    await expect(alert).toContainText("The node did not answer", { timeout: LOAD_TIMEOUT });
+    await expect(alert).toContainText("connection refused");
 
-  test.describe("with databases", () => {
-    // Seeded through the fixture, so the dashboard's first fetch lists them.
-    test.use({
-      mockState: {
-        ...secondLaunchEmbeddedState,
-        databases: [
-          { name: "mydb", backend: "pebble", status: "open" },
-          { name: "tsdb", backend: "pebble", status: "open" },
-        ],
-      },
-    });
-
-    test("displays databases table when databases exist", async ({ page }) => {
-      await navigateToDashboard(page);
-
-      const main = page.locator("main");
-
-      // Wait for database heading to render in main content
-      await expect(
-        main.getByRole("heading", { name: "Databases" }),
-      ).toBeVisible({ timeout: LOAD_TIMEOUT });
-      await expect(main.getByText("mydb")).toBeVisible();
-      await expect(main.getByText("tsdb")).toBeVisible();
-    });
-  });
-
-  test("shows error alert when dashboard data fails to load", async ({
-    page,
-  }) => {
-    await page.goto("/");
-    await expect(
-      page.locator(".breadcrumbs").getByText("Dashboard"),
-    ).toBeVisible({ timeout: LOAD_TIMEOUT });
-
-    // Inject error on AdminBinding.Health (which is part of the 3-call fetch)
     await page.evaluate(() => {
-      const w = window as unknown as Record<string, unknown>;
-      const go = w.go as {
-        main: {
-          AdminBinding: Record<
-            string,
-            (...args: unknown[]) => Promise<unknown>
-          >;
-        };
-      };
-      go.main.AdminBinding.Health = async () => {
-        throw new Error("connection refused");
-      };
-      go.main.AdminBinding.Status = async () => {
-        throw new Error("connection refused");
-      };
-      go.main.AdminBinding.Capabilities = async () => {
-        throw new Error("connection refused");
-      };
+      (window as unknown as { __homeFail?: boolean }).__homeFail = false;
     });
+    await page.getByTestId("home-retry").click();
 
-    // Navigate to Dashboard — this triggers the data fetch that will fail.
-    await page.locator("aside").getByText("Dashboard", { exact: true }).click();
-    await expect(
-      page.locator(".breadcrumbs").getByText("Dashboard"),
-    ).toBeVisible({ timeout: LOAD_TIMEOUT });
-
-    // Error alert or toast should appear
-    const alert = page.locator('[role="alert"]');
-    await expect(alert).toBeVisible({ timeout: LOAD_TIMEOUT });
-  });
-
-  test("retry button refetches dashboard data after error", async ({
-    page,
-  }) => {
-    await page.goto("/");
-    await expect(
-      page.locator(".breadcrumbs").getByText("Dashboard"),
-    ).toBeVisible({ timeout: LOAD_TIMEOUT });
-
-    // Navigate away first so that navigating back to Dashboard triggers a remount.
-    // Use Seal Manager (always visible in standalone mode) rather than Cluster.
-    await page.locator(`aside button[title="Seal Manager"]`).click();
-    await expect(
-      page.locator(".breadcrumbs").getByText("Seal Manager"),
-    ).toBeVisible({ timeout: LOAD_TIMEOUT });
-
-    // Inject errors
-    await page.evaluate(() => {
-      const w = window as unknown as Record<string, unknown>;
-      const go = w.go as {
-        main: {
-          AdminBinding: Record<
-            string,
-            (...args: unknown[]) => Promise<unknown>
-          >;
-        };
-      };
-      go.main.AdminBinding.Health = async () => {
-        throw new Error("temporary error");
-      };
-      go.main.AdminBinding.Status = async () => {
-        throw new Error("temporary error");
-      };
-      go.main.AdminBinding.Capabilities = async () => {
-        throw new Error("temporary error");
-      };
-    });
-
-    // Navigate to Dashboard — this triggers the data fetch that will fail.
-    await page.locator(`aside button[title="Dashboard"]`).click();
-    await expect(
-      page.locator(".breadcrumbs").getByText("Dashboard"),
-    ).toBeVisible({ timeout: LOAD_TIMEOUT });
-
-    // Wait for error state - use main scope to find the retry button
-    const main = page.locator("main");
-    const errorAlert = main.locator(".alert-error");
-    await expect(errorAlert).toBeVisible({ timeout: LOAD_TIMEOUT });
-
-    // Fix the bindings
-    await overrideAdminBindings(page);
-
-    // Click Retry
-    await errorAlert.getByRole("button", { name: "Retry" }).click();
-
-    // Dashboard should load successfully
-    await expect(main.locator(".stat-title", { hasText: "Health" })).toBeVisible({
-      timeout: LOAD_TIMEOUT,
-    });
-    await expect(main.locator(".badge-success").getByText("ok")).toBeVisible();
+    await expect(page.getByTestId("home-error")).toHaveCount(0);
+    await expect(page.getByTestId("home-health")).toContainText("ok", { timeout: LOAD_TIMEOUT });
   });
 });
 
