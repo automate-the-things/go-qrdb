@@ -22,6 +22,7 @@ import (
 	"strings"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/holderwire"
+	"github.com/jeremyhahn/go-qrdb/pkg/api/internal/pinwipe"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/authfactors/mtls"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
@@ -256,6 +257,7 @@ func (s *Server) handleBarrierRekeyStart(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	var req transport.RekeyStartRequest
+	defer func() { pinwipe.Wipe(r.Context(), req.SOPin) }()
 	if !decodeHolderJSON(w, r, &req) {
 		return
 	}
@@ -275,6 +277,7 @@ func (s *Server) handleBarrierOfficerRevoke(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	var req transport.OfficerRevokeRequest
+	defer func() { pinwipe.Wipe(r.Context(), req.SOPin) }()
 	if !decodeHolderJSON(w, r, &req) {
 		return
 	}

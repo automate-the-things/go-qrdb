@@ -384,7 +384,11 @@ type fakeTenantOnboarding struct {
 var _ service.TenantOnboardingServicer = (*fakeTenantOnboarding)(nil)
 
 func (f *fakeTenantOnboarding) OnboardTenant(ctx context.Context, req *service.OnboardTenantRequest) (*service.OnboardTenantResult, error) {
-	f.gotReq = req
+	// The handler wipes the decoded SO PIN once the call returns, so keep a
+	// snapshot of what this call was given.
+	snap := *req
+	snap.SOPIN = append([]byte(nil), req.SOPIN...)
+	f.gotReq = &snap
 	info, err := f.tenants.CreateTenant(ctx, req.ID, req.Name, req.IsolationType)
 	if err != nil {
 		return nil, err

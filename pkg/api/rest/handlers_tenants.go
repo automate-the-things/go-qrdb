@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/holderwire"
+	"github.com/jeremyhahn/go-qrdb/pkg/api/internal/pinwipe"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/initproof"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
@@ -83,7 +84,7 @@ type createTenantRequest struct {
 	// SOChainPEM holds intermediates for SOCertPEM.
 	SOChainPEM string `json:"so_chain_pem,omitempty"`
 	// SOPin is the SO's second factor (auth.so_dual_factor).
-	SOPin string `json:"so_pin,omitempty"`
+	SOPin transport.Secret `json:"so_pin,omitempty"`
 }
 
 // createTenantResponse is the 201 body of POST /v1/tenants: the tenant, its
@@ -270,6 +271,7 @@ func (s *Server) handleCreateTenant(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req createTenantRequest
+	defer func() { pinwipe.Wipe(r.Context(), req.SOPin) }()
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErrorJSON(w, http.StatusBadRequest, &ReadBodyError{Err: err})
 		return
@@ -297,7 +299,7 @@ func (s *Server) handleCreateTenant(w http.ResponseWriter, r *http.Request) {
 		SOCSRPEM:          []byte(req.SOCSRPEM),
 		SOCertPEM:         []byte(req.SOCertPEM),
 		SOChainPEM:        []byte(req.SOChainPEM),
-		SOPIN:             []byte(req.SOPin),
+		SOPIN:             req.SOPin,
 	})
 	if err != nil {
 		writeErrorJSON(w, mapHTTPError(err), err)

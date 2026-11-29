@@ -19,6 +19,7 @@ import (
 	"net/http"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/holderwire"
+	"github.com/jeremyhahn/go-qrdb/pkg/api/internal/pinwipe"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
@@ -29,10 +30,10 @@ import (
 
 // signCSRRequest is the JSON payload for POST /v1/ceremony/sign-csr.
 type signCSRRequest struct {
-	Username string `json:"username"`
-	SOPin    string `json:"so_pin"`
-	CSRPEM   string `json:"csr_pem"`
-	Role     string `json:"role"`
+	Username string           `json:"username"`
+	SOPin    transport.Secret `json:"so_pin"`
+	CSRPEM   string           `json:"csr_pem"`
+	Role     string           `json:"role"`
 }
 
 // ---------------------------------------------------------------------------
@@ -90,6 +91,10 @@ func (s *Server) handleCeremonyInitialize(w http.ResponseWriter, r *http.Request
 		return
 	}
 	var req transport.CeremonyInitializeRequest
+	defer func() {
+		pinwipe.Wipe(r.Context(), req.SOPin)
+		pinwipe.Wipe(r.Context(), req.UserPin)
+	}()
 	if err := json.Unmarshal(body, &req); err != nil {
 		writeErrorJSON(w, http.StatusBadRequest, &ReadBodyError{Err: err})
 		return
@@ -154,12 +159,13 @@ func (s *Server) handleCeremonySignCSR(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req signCSRRequest
+	defer func() { pinwipe.Wipe(r.Context(), req.SOPin) }()
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErrorJSON(w, http.StatusBadRequest, &ReadBodyError{Err: err})
 		return
 	}
 
-	result, err := s.ceremonySvc.CeremonySignCSR(r.Context(), req.Username, req.SOPin, req.CSRPEM, req.Role)
+	result, err := s.ceremonySvc.CeremonySignCSR(r.Context(), req.Username, string(req.SOPin), req.CSRPEM, req.Role)
 	if err != nil {
 		writeErrorJSON(w, mapHTTPError(err), err)
 		return
