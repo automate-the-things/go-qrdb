@@ -17,6 +17,7 @@ package transport
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/url"
@@ -25,6 +26,8 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/pinhook"
@@ -211,19 +214,100 @@ type consumedPINCarrier interface {
 
 // RefuseConsumedPINs returns a *ConsumedPINError when req carries a PIN that
 // an earlier call consumed (see ConsumedPINError), and nil otherwise --
-// including for a request with no PIN fields. Every transport calls it first
+// including for a request with no PIN fields. req is any payload a generic
+// Request accepts: an SDK request type, MCP tool arguments
+// (map[string]any: so_pin, user_pin and their _b64 forms) or a protobuf
+// request message (its so_pin and user_pin fields). Every transport calls it first
 // on each PIN-carrying call, before resolving the SO PIN and before any I/O,
 // so a resent request never reaches the server. The deferred WipePINs still
 // runs on the refusal.
 func RefuseConsumedPINs(method string, req any) error {
-	c, ok := req.(consumedPINCarrier)
-	if !ok {
-		return nil
+	var field string
+	switch r := req.(type) {
+	case consumedPINCarrier:
+		field = r.consumedPIN()
+	case map[string]any:
+		field = consumedMapPIN(r)
+	case proto.Message:
+		field = consumedProtoPIN(r)
 	}
-	if field := c.consumedPIN(); field != "" {
+	if field != "" {
 		return &ConsumedPINError{Method: method, Field: field}
 	}
 	return nil
+}
+
+// pinArgs names the PIN arguments a server reads from a generic payload --
+// MCP tool arguments and protobuf request fields -- with the label a
+// ConsumedPINError reports for each.
+var pinArgs = []struct{ name, label string }{
+	{"so_pin", consumedSOPIN},
+	{"user_pin", consumedUserPIN},
+}
+
+// consumedMapPIN reports the first consumed PIN in MCP tool arguments: the
+// plain so_pin/user_pin argument (a string, []byte or Secret) and its
+// base64 form so_pin_b64/user_pin_b64, which the server decodes.
+func consumedMapPIN(args map[string]any) string {
+	for _, p := range pinArgs {
+		if consumedArg(args[p.name], false) || consumedArg(args[p.name+"_b64"], true) {
+			return p.label
+		}
+	}
+	return ""
+}
+
+func consumedArg(v any, b64 bool) bool {
+	var s Secret
+	switch x := v.(type) {
+	case string:
+		s = Secret(x)
+	case []byte:
+		s = Secret(x)
+	case Secret:
+		s = x
+	default:
+		return false
+	}
+	if !b64 {
+		return s.consumed()
+	}
+	decoded, err := base64.StdEncoding.DecodeString(string(s))
+	if err != nil {
+		return false
+	}
+	return Secret(decoded).consumed()
+}
+
+// consumedProtoPIN reports the first consumed PIN in a protobuf request,
+// read through protoreflect by field name, so every generated request
+// message with an so_pin or user_pin field is covered without a per-type
+// getter list.
+func consumedProtoPIN(m proto.Message) string {
+	msg := m.ProtoReflect()
+	if !msg.IsValid() {
+		return ""
+	}
+	fields := msg.Descriptor().Fields()
+	for _, p := range pinArgs {
+		fd := fields.ByName(protoreflect.Name(p.name))
+		if fd == nil || fd.IsList() || fd.IsMap() || !msg.Has(fd) {
+			continue
+		}
+		var s Secret
+		switch fd.Kind() {
+		case protoreflect.StringKind:
+			s = Secret(msg.Get(fd).String())
+		case protoreflect.BytesKind:
+			s = Secret(msg.Get(fd).Bytes())
+		default:
+			continue
+		}
+		if s.consumed() {
+			return p.label
+		}
+	}
+	return ""
 }
 
 // ResolveSOPIN returns the SO PIN a request carries in its so_pin field, on
