@@ -424,7 +424,7 @@ func loginThroughNode(t *testing.T, opts ...NodeOption) (*user.User, *embedded.T
 	t.Helper()
 	ctx := tenant.WithTenantID(context.Background(), "tenant-a")
 
-	n := newMemoryNodeWithUser(t, append([]NodeOption{WithSessionIssuer(newFakeSessionIssuer())}, opts...)...)
+	n := newMemoryNodeWithUser(t, append([]NodeOption{WithSessionIssuer(newFakeSessionIssuer()), WithLoginFactorVerifier(fakePIVVerifier{})}, opts...)...)
 	svcNode := n.Services()
 	u, err := svcNode.User.CreateUser(ctx, &user.CreateUserRequest{WithoutEmailLoginKey: true,
 		Username: "alice",
@@ -454,6 +454,7 @@ func loginThroughNode(t *testing.T, opts ...NodeOption) (*user.User, *embedded.T
 		SessionID: begin.SessionID,
 		Type:      transport.FactorTypePIV,
 		LookupKey: credential,
+		Signature: []byte("valid-proof"),
 	})
 	return u, tp, fin, err
 }
@@ -489,4 +490,45 @@ func TestBuildEmbeddedOpts_NoIdentityHydratorSubjectIsUserID(t *testing.T) {
 	require.NotNil(t, fin.Identity)
 	assert.Equal(t, auth.UserSubject(u.ID), fin.Identity.Subject)
 	assert.NotEqual(t, "alice", fin.Identity.Subject, "the username is never the login Subject")
+}
+
+// TestBuildEmbeddedOpts_LoginNoVerifier_FailsClosed (#1803): a node whose
+// host registered no factor verifier refuses every factor login that
+// carries no verifiable proof, and issues no session.
+func TestBuildEmbeddedOpts_LoginNoVerifier_FailsClosed(t *testing.T) {
+	ctx := tenant.WithTenantID(context.Background(), "tenant-a")
+	issuer := newFakeSessionIssuer()
+	n := newMemoryNodeWithUser(t, WithSessionIssuer(issuer))
+	svcNode := n.Services()
+	u, err := svcNode.User.CreateUser(ctx, &user.CreateUserRequest{WithoutEmailLoginKey: true,
+		Username: "alice",
+		TenantID: "tenant-a",
+		RoleIDs:  []string{"admin"},
+	})
+	require.NoError(t, err)
+	opts, err := n.buildEmbeddedOpts(svcNode, nil, false, false)
+	require.NoError(t, err)
+	tp, err := embedded.New(svcNode.KV, svcNode.Admin, opts...)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tp.Close() })
+
+	for _, ft := range []transport.FactorType{transport.FactorTypeMTLS, transport.FactorTypeFIDO2, transport.FactorTypePIV, transport.FactorTypePKCS11} {
+		t.Run(string(ft), func(t *testing.T) {
+			credential := []byte("failclosed-credential-" + string(ft))
+			require.NoError(t, tp.FactorClient().Enroll(ctx, u.ID, transport.Factor{
+				Type:       ft,
+				Label:      "token",
+				Credential: credential,
+			}))
+			begin, err := tp.LoginClient().BeginLogin(ctx, transport.BeginLoginRequest{Type: ft, TenantID: "tenant-a"})
+			require.NoError(t, err)
+			fin, err := tp.LoginClient().FinishLogin(ctx, transport.FinishLoginRequest{
+				SessionID: begin.SessionID,
+				Type:      ft,
+				LookupKey: credential,
+			})
+			require.Error(t, err, "a login with no verifiable proof must be refused")
+			require.Nil(t, fin)
+		})
+	}
 }
