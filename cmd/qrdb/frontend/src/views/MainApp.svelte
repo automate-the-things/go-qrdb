@@ -90,7 +90,7 @@
   import BackupManager from "./ops/BackupsPage.svelte";
   import RebalancePanel from "./cluster/RebalancePage.svelte";
   import CredentialManager from "./admin/CredentialManager.svelte";
-  import Settings from "./admin/Settings.svelte";
+  import Settings from "./ops/SettingsPage.svelte";
   import DaemonPanel from "../components/admin/DaemonPanel.svelte";
   import TenantManager from "./admin/TenantManager.svelte";
 
