@@ -617,6 +617,13 @@ test.describe("Admin - Seal Manager: cluster seal, passphrase and ceremony", () 
       await expect(card.getByTestId("cp-so-pin")).toHaveValue("");
     });
 
+    test("the desktop client says it cannot manage tenant keyrings", async ({ page }) => {
+      await navigateToSealManager(page);
+      const card = page.getByTestId("tenant-keys-card");
+      await expect(card).toContainText("This client cannot manage tenant keyrings", { timeout: LOAD_TIMEOUT });
+      await expect(card.getByTestId("tenant-keys-rotate")).toHaveCount(0);
+    });
+
     test("mismatched confirmation is refused before the call", async ({ page }) => {
       await navigateToSealManager(page);
       const card = page.getByTestId("change-passphrase-card");

@@ -102,7 +102,7 @@ test("connecting to a sealed profile activates it and opens its Seal Manager", a
   await expect(page.locator(".breadcrumbs").getByText("Seal Manager")).toBeVisible({ timeout: LOAD_TIMEOUT });
   // Its Seal Manager is mounted, not the switching empty state.
   await expect(page.getByTestId("workspace-not-connected")).toHaveCount(0);
-  await expect(page.locator("main").getByText("Seal Manager", { exact: true }).first()).toBeVisible({
+  await expect(page.locator("main").getByRole("heading", { name: "Keys and seal" })).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
 });

@@ -63,16 +63,18 @@ The UI reaches the backend only through the TypeScript SDK (`@qrdb/sdk`, `sdk/ty
 | ConnectionManager | `listProfiles` | stores/connection-manager.svelte.ts | web-mode-connection-manager.spec.ts (server tree) | *verified* |
 | ConnectionManager | `saveProfile` | components/ConnectionManager.svelte stores/connection-manager.svelte.ts | web-mode-connection-manager.spec.ts dom/connection-profiles-roundtrip.spec.ts | *verified* |
 | ConnectionManager | `setActive` | stores/connection-manager.svelte.ts | web-mode-connection-manager.spec.ts dom/connection-profiles-roundtrip.spec.ts | *verified* |
-| Credential | `delete` | views/admin/CredentialManager.svelte | credential-manager.spec.ts | *verified* |
-| Credential | `gcExpired` | views/admin/CredentialManager.svelte | credential-manager.spec.ts | *verified* |
-| Credential | `list` | views/admin/CredentialManager.svelte | credential-manager.spec.ts | *verified* |
-| Credential | `listVersions` | views/admin/CredentialManager.svelte | credential-manager.spec.ts (version history) | *verified* |
-| Credential | `retrieve` | views/admin/CredentialManager.svelte | credential-manager.spec.ts (reveal) | *verified* |
-| Credential | `retrieveVersion` | views/admin/CredentialManager.svelte | credential-manager.spec.ts | *verified* |
-| Credential | `rotate` | views/admin/CredentialManager.svelte  | credential-manager.spec.ts  |  |
-| Credential | `store` | views/admin/CredentialManager.svelte | credential-manager.spec.ts | *verified* |
-| Credential | `strategy` | views/admin/CredentialManager.svelte | credential-manager.spec.ts (strategy badge) | *verified* |
-| Credential | `submit` | views/admin/CredentialManager.svelte | credential-manager.spec.ts | *verified* |
+| Credential | `delete` | views/admin/keys/CredentialSheet.svelte | credential-manager.spec.ts | *verified* |
+| Credential | `gcExpired` | views/admin/keys/CredentialSheet.svelte | credential-manager.spec.ts | *verified* |
+| Credential | `list` | views/admin/keys/CredentialsPage.svelte | credential-manager.spec.ts | *verified* |
+| Credential | `listVersions` | views/admin/keys/CredentialSheet.svelte | credential-manager.spec.ts (version history) | *verified* |
+| Credential | `retrieve` | views/admin/keys/CredentialSheet.svelte | credential-manager.spec.ts (reveal) | *verified* |
+| Credential | `retrieveVersion` | views/admin/keys/CredentialSheet.svelte | credential-manager.spec.ts | *verified* |
+| Credential | `rotate` | views/admin/keys/CredentialSheet.svelte | credential-manager.spec.ts | *verified* |
+| Credential | `rotationPolicy` | views/admin/keys/CredentialPolicyForm.svelte (desktop: NotImplementedError, the form says this client cannot read it) | keys-web.spec.ts credential-manager.spec.ts (desktop notice) | *verified* |
+| Credential | `setRotationPolicy` | views/admin/keys/CredentialPolicyForm.svelte (desktop: NotImplementedError) | keys-web.spec.ts | *verified* |
+| Credential | `store` | views/admin/keys/CredentialsPage.svelte | credential-manager.spec.ts | *verified* |
+| Credential | `strategy` | views/admin/keys/CredentialsPage.svelte | credential-manager.spec.ts (strategy badge) | *verified* |
+| Credential | `submit` | views/admin/keys/CredentialsPage.svelte | credential-manager.spec.ts | *verified* |
 | Daemon | `daemonLogs` | components/admin/DaemonPanel.svelte | admin-daemon.spec.ts (log viewer) | *verified* |
 | Daemon | `daemonStatus` | components/admin/DaemonPanel.svelte | admin-daemon.spec.ts | *verified* |
 | Daemon | `restartDaemon` | components/admin/DaemonPanel.svelte | admin-daemon.spec.ts | *verified* |
@@ -157,11 +159,15 @@ The UI reaches the backend only through the TypeScript SDK (`@qrdb/sdk`, `sdk/ty
 | SQL | `query` | views/user/SQLBrowserScoped.svelte | sql-browser.spec.ts dom/sql-browser-roundtrip.spec.ts | *verified* |
 | Seal | `changePassphrase` | views/admin/keys/SealPage.svelte | admin-seal.spec.ts | *verified* |
 | Seal | `clusterUnseal` | views/admin/keys/SealPage.svelte | admin-seal.spec.ts | *verified* |
+| Seal | `deleteRecoveryKeys` | views/admin/keys/RecoverySection.svelte (desktop: NotImplementedError) | keys-web.spec.ts | *verified* |
 | Seal | `enableEncryption` | views/admin/keys/SealPage.svelte views/admin/TenantManager.svelte | web-mode-enable-encryption.spec.ts web-mode-tenant-enable-encryption.spec.ts | *verified* |
+| Seal | `generateRecoveryKeys` | views/admin/keys/RecoverySection.svelte (desktop: NotImplementedError) | keys-web.spec.ts | *verified* |
+| Seal | `hasRecoveryKeys` | views/admin/keys/RecoverySection.svelte (desktop: NotImplementedError, the section says this client cannot manage the recovery key) | keys-web.spec.ts | *verified* |
 | Seal | `initialize` | views/admin/keys/SealPage.svelte (re-initialise) | admin-seal.spec.ts | *verified* |
 | Seal | `initializeShamir` | views/admin/keys/SealPage.svelte | admin-seal.spec.ts | UI *verified* |
 | Seal | `seal` | views/admin/keys/SealPage.svelte | admin-seal.spec.ts | *verified* |
 | Seal | `status` | App.svelte views/MainApp.svelte views/admin/keys/SealPage.svelte stores/connection-manager.svelte.ts | admin-seal.spec.ts unseal.spec.ts | *verified* |
+| Seal | root tokens (no SDK method) | — | — | **no API**: the server has no REST route for root tokens, so Keys and seal has no root-token surface |
 | Seal | `unseal` | App.svelte views/admin/keys/SealPage.svelte | unseal.spec.ts admin-seal.spec.ts | *verified* |
 | ServerConfig | `initialized` | views/admin/Settings.svelte | admin-settings-connection.spec.ts | *verified* |
 | ServerConfig | `isEmbeddedAvailable` | views/admin/Settings.svelte | admin-settings-connection.spec.ts | *verified* |
@@ -171,6 +177,10 @@ The UI reaches the backend only through the TypeScript SDK (`@qrdb/sdk`, `sdk/ty
 | Tenant | `barrierUnseal` | views/admin/TenantManager.svelte | tenant-barrier-unseal.spec.ts | *verified* |
 | Tenant | `create` | views/admin/TenantManager.svelte | tenant-crud.spec.ts tenant-volume-pool.spec.ts | *verified* |
 | Tenant | `delete` | views/admin/TenantManager.svelte | tenant-crud.spec.ts | *verified* |
+| Tenant | `dekRetire` | views/admin/keys/TenantKeysSection.svelte (desktop: NotImplementedError) | keys-web.spec.ts | *verified* |
+| Tenant | `dekRewrap` | views/admin/keys/RewrapSheet.svelte (`?sheet=rewrap`; desktop: NotImplementedError) | keys-web.spec.ts (deep link) | UI *verified* |
+| Tenant | `dekRotate` | views/admin/keys/TenantKeysSection.svelte (desktop: NotImplementedError) | keys-web.spec.ts | *verified* |
+| Tenant | `dekStatus` | views/admin/keys/TenantKeysSection.svelte (desktop: NotImplementedError, the section says this client cannot manage tenant keyrings) | keys-web.spec.ts admin-seal.spec.ts (desktop notice) | *verified* |
 | Tenant | `get` | views/admin/TenantDetail.svelte | tenant-crud.spec.ts tenant-quotas.spec.ts | *verified* |
 | Tenant | `list` | views/admin/TenantManager.svelte components/admin/TenantSelect.svelte | tenant-crud.spec.ts | *verified* |
 | Tenant | `listTrustAnchors` | views/admin/TenantDetail.svelte | tenant-trust-anchors.spec.ts, dom/tenant-trust-roundtrip.spec.ts | *verified* |
@@ -290,14 +300,14 @@ One group = one implementation lane, one view or area. Ordered by user value. Ti
 | 11 | Cluster operations | `admin.mintJoinToken`, `nodeCompaction`, `setNodeCompaction`; `rebalance.getShardStats` | views/admin/Cluster.svelte, views/admin/RebalancePanel.svelte; e2e/admin-cluster.spec.ts, e2e/rebalance-panel.spec.ts | mocked; real for join token; covered |
 | 12 | Dashboard displays | `status.shards`, `capabilities.index`, metrics (needs an SDK method first) | views/admin/Dashboard.svelte; sdk/typescript/src/interfaces.ts, rest.ts, wails.ts for metrics; e2e/admin-dashboard.spec.ts, e2e/admin-metrics.spec.ts, e2e/dom/dashboard-displays-roundtrip.spec.ts, e2e/dom/metrics-roundtrip.spec.ts | mocked; real for metrics; **covered** |
 | 13 | Connections and embedded server | `connectionManager.deleteProfile`, `disconnect`, `saveProfile`, `setActive` (no e2e); `connection.disconnect`, `isConnected`; `config.initialized`, `isEmbeddedAvailable`; `embeddedServer.*` (6); `batch.availableCodecs` | components/ConnectionManager.svelte, stores/connection-manager.svelte.ts, views/user/BatchView.svelte; e2e/web-mode-connection-manager.spec.ts, e2e/batch.spec.ts, e2e/admin-settings-connection.spec.ts, e2e/dom/connection-profiles-roundtrip.spec.ts, new e2e/embedded-server.spec.ts (Wails mock) | mocked; **covered** |
-| 14 | Detail reads | `backups.get`, `credentials.retrieveVersion`, `collection.getDocument` | views/admin/BackupManager.svelte, views/admin/CredentialManager.svelte, views/user/CollectionView.svelte; e2e/backup-manager.spec.ts, e2e/credential-manager.spec.ts, e2e/collection-advanced.spec.ts, e2e/dom/backups-detail-roundtrip.spec.ts | mocked; **covered** |
+| 14 | Detail reads | `backups.get`, `credentials.retrieveVersion`, `collection.getDocument` | views/admin/BackupManager.svelte, views/admin/keys/CredentialSheet.svelte, views/user/CollectionView.svelte; e2e/backup-manager.spec.ts, e2e/credential-manager.spec.ts, e2e/collection-advanced.spec.ts, e2e/dom/backups-detail-roundtrip.spec.ts | mocked; **covered** |
 | 15 | Verifiable logs | `vlog.append`, `create`, `expireBodies`, `get`, `head`, `list`, `proveConsistency`, `proveInclusion`, `rotateKey`, `signHead` | views/user/VlogView.svelte; e2e/vlog.spec.ts, e2e/dom/vlog-roundtrip.spec.ts | mocked; real; **covered** |
 
 ## Summary
 
 | | total | in UI | with e2e |
 |---|---|---|---|
-| operations | 229 | 228 | 228 |
+| operations | 238 | 237 | 237 |
 | displays | 12 | 12 | 12 |
 
-Operations not in UI: 1 (`database.updateBarrier`: the server refuses barrier changes after creation, so the settings form shows the barrier read-only). In UI without e2e: 0. Displays not in UI: 0. Displays with a partial field gap: 0.
+Operations not in UI: 1 (`database.updateBarrier`: the server refuses barrier changes after creation, so the settings form shows the barrier read-only). In UI without e2e: 0. The tenant keyring (`tenants.dek*`), recovery-key (`seal.*RecoveryKeys`) and rotation-policy (`credentials.*RotationPolicy`) methods have no desktop binding: the Wails client throws its `NotImplementedError` for them, and the Keys and seal pages say so. No API: root tokens (one row above, not counted). Displays not in UI: 0. Displays with a partial field gap: 0.
