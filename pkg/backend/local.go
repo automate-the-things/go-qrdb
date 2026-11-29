@@ -299,3 +299,20 @@ func (b *LocalBackend) Close() error {
 	}
 	return b.sm.Close(context.Background())
 }
+
+// Fence holds the apply token until the returned release is called: every
+// write waits (it is not refused) while the fence is held, so a backup reads
+// one consistent cut of the engine. It honours ctx while waiting for the
+// token and fails on a closed backend.
+func (b *LocalBackend) Fence(ctx context.Context) (func(), error) {
+	if b.closed.Load() {
+		return nil, &BackendClosedError{}
+	}
+	select {
+	case b.applier <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	var once sync.Once
+	return func() { once.Do(func() { <-b.applier }) }, nil
+}
