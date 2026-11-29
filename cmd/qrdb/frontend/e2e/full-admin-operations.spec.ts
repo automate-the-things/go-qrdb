@@ -358,7 +358,7 @@ test.describe("Full Admin - Tenants", () => {
     await navigateTo(page, "Tenants");
 
     const main = page.locator("main");
-    // The CrudTable renders the create button with label "Create Tenant".
+    // TenantsPage's header carries the "Create Tenant" action.
     await expect(
       main.getByRole("button", { name: "Create Tenant" }),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });

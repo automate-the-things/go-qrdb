@@ -298,7 +298,7 @@ test.describe("Admin Views - Seal Manager (single-admin)", () => {
 test.describe("Admin Views - Tenants", () => {
   test.use({ mockState: stateWithDefault });
 
-  test("shows CrudTable with correct columns", async ({ page }) => {
+  test("shows the tenants table with correct columns", async ({ page }) => {
     await enterAdminMode(page);
     await navigateTo(page, "Tenants");
 
@@ -307,7 +307,7 @@ test.describe("Admin Views - Tenants", () => {
     await expect(main.locator("th", { hasText: "Name" })).toBeVisible({
       timeout: LOAD_TIMEOUT,
     });
-    // CrudTable renders the createLabel prop as the button text ("Create Tenant").
+    // TenantsPage's header carries the "Create Tenant" action.
     await expect(
       main.getByRole("button", { name: "Create Tenant" }),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
