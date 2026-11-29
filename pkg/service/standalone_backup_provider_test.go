@@ -424,6 +424,58 @@ func TestStandaloneBackup_FullAndSelectiveRestore(t *testing.T) {
 	}
 }
 
+// TestStandaloneBackup_RestoreByPart: a boot restore imports the audit
+// trail, the system unit and the tenant units at three points of the boot;
+// each part imports only itself, and together they equal a full restore.
+func TestStandaloneBackup_RestoreByPart(t *testing.T) {
+	ctx := context.Background()
+	src := newStandaloneNode(t, "acme")
+	src.put(t, "default/s1", "sys", src.system)
+	src.put(t, "default/a1", "acme", src.tenants["acme"])
+	trail := []byte("record-1\n")
+	if err := os.WriteFile(src.audit, trail, 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	sink := newMapSink()
+	info, err := newStandaloneService(t, src, sink).CreateBackup(ctx, standaloneOpts(t))
+	if err != nil {
+		t.Fatalf("CreateBackup: %v", err)
+	}
+
+	dst := newStandaloneNode(t)
+	svc := newStandaloneService(t, dst, sink)
+	if _, err := svc.RestoreBackup(ctx, RestoreOptions{BackupID: info.ID, Part: RestorePartAudit}); err != nil {
+		t.Fatalf("audit part: %v", err)
+	}
+	if got, err := os.ReadFile(dst.audit); err != nil || !bytes.Equal(got, trail) {
+		t.Fatalf("audit trail = %q, %v; want %q", got, err, trail)
+	}
+	if len(dumpStore(t, dst.system)) != 0 || len(dst.tenants) != 0 {
+		t.Fatal("the audit part imported a unit")
+	}
+	// The node writes its own boot records after the restored prefix; the
+	// unit parts no longer look at the trail.
+	if err := os.WriteFile(dst.audit, append(trail, "boot\n"...), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	if _, err := svc.RestoreBackup(ctx, RestoreOptions{BackupID: info.ID, Part: RestorePartSystem}); err != nil {
+		t.Fatalf("system part: %v", err)
+	}
+	assertSameStore(t, "system", src.system, dst.system)
+	if len(dst.tenants) != 0 {
+		t.Fatal("the system part imported a tenant unit")
+	}
+	if _, err := svc.RestoreBackup(ctx, RestoreOptions{BackupID: info.ID, Part: RestorePartTenants}); err != nil {
+		t.Fatalf("tenant part: %v", err)
+	}
+	assertSameStore(t, "acme", src.tenants["acme"], dst.tenants["acme"])
+
+	var notEmpty *RestoreTargetNotEmptyError
+	if _, err := svc.RestoreBackup(ctx, RestoreOptions{BackupID: info.ID, Part: RestorePartAudit}); !errors.As(err, &notEmpty) {
+		t.Fatalf("audit part onto a written trail = %v; want *RestoreTargetNotEmptyError", err)
+	}
+}
+
 // TestStandaloneBackup_FullRestoreChecksEveryUnitFirst: a full restore onto
 // a node where only a later unit holds data is refused before the first
 // import, so neither the audit trail nor the earlier units are written.

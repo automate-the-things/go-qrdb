@@ -244,6 +244,21 @@ type backupManifestUnit struct {
 const manifestAlgorithm = "aes-256-gcm"
 
 // RestoreOptions contains parameters for restoring a backup.
+// RestorePart names the part of a standalone backup a restore imports.
+type RestorePart int
+
+const (
+	// RestorePartAll restores the audit trail (on a full restore) and every
+	// selected unit.
+	RestorePartAll RestorePart = iota
+	// RestorePartAudit restores only the audit trail prefix.
+	RestorePartAudit
+	// RestorePartSystem restores only the system unit.
+	RestorePartSystem
+	// RestorePartTenants restores only the tenant units.
+	RestorePartTenants
+)
+
 type RestoreOptions struct {
 	BackupID      string
 	TargetShards  []uint64
@@ -254,6 +269,13 @@ type RestoreOptions struct {
 	// standalone one.
 	Tenants   []string
 	Databases []string
+
+	// Part limits a standalone restore to one part of the backup, for a
+	// boot restore that imports each part at its own point of the boot:
+	// the audit trail before the trail opens, the system unit once the
+	// node is unsealed, the tenant units once the tenant hosts exist.
+	// RestorePartAll (the zero value) restores everything selected.
+	Part RestorePart
 
 	// DecryptionKeyRef overrides the key reference stored in the backup's
 	// own envelope (BackupEnvelope.KeyRef) -- useful when restoring on a

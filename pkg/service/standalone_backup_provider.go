@@ -606,6 +606,28 @@ func selectUnits(all []BackupUnit, tenants, databases []string) ([]BackupUnit, e
 	return picked, nil
 }
 
+// unitsOfPart keeps the units a restore of part imports.
+func unitsOfPart(units []BackupUnit, part RestorePart) []BackupUnit {
+	switch part {
+	case RestorePartAudit:
+		return nil
+	case RestorePartSystem, RestorePartTenants:
+		want := BackupUnitSystem
+		if part == RestorePartTenants {
+			want = BackupUnitTenant
+		}
+		out := make([]BackupUnit, 0, len(units))
+		for _, u := range units {
+			if u.Kind == want {
+				out = append(out, u)
+			}
+		}
+		return out
+	default:
+		return units
+	}
+}
+
 // createStandaloneBackup is CreateBackup on a standalone node: one fenced,
 // logical capture of the selected units, the system and audit units sealed
 // under the backup DEK and each tenant unit under its own DEK, all wrapped
@@ -811,6 +833,7 @@ func (s *BackupService) restoreStandaloneBackup(ctx context.Context, opts Restor
 	if err != nil {
 		return nil, err
 	}
+	selected = unitsOfPart(selected, opts.Part)
 
 	open := func(mu backupManifestUnit) ([]byte, error) {
 		stored, ok := entry.shards[mu.Artifact]
@@ -847,7 +870,8 @@ func (s *BackupService) restoreStandaloneBackup(ctx context.Context, opts Restor
 		}
 	}
 	var auditData []byte
-	if full && audit != nil {
+	withAudit := full && audit != nil && (opts.Part == RestorePartAll || opts.Part == RestorePartAudit)
+	if withAudit {
 		if auditData, err = open(*audit); err != nil {
 			return nil, err
 		}
@@ -855,13 +879,24 @@ func (s *BackupService) restoreStandaloneBackup(ctx context.Context, opts Restor
 			return nil, &BackupManifestInvalidError{BackupID: opts.BackupID}
 		}
 	}
+	result := &RestoreResult{BackupID: opts.BackupID}
+	if opts.Part == RestorePartAudit {
+		// The trail alone: the node's units do not exist yet at this point
+		// of a boot, and RestoreAudit refuses a trail that is not empty.
+		if auditData != nil {
+			if err := s.units.RestoreAudit(ctx, auditData); err != nil {
+				return nil, err
+			}
+		}
+		result.Duration = time.Since(start)
+		return result, nil
+	}
 
 	// Every target unit is checked before the first import, so a refusal
 	// leaves the node exactly as it was.
 	if err := s.units.CheckRestoreTargets(ctx, selected, auditData != nil); err != nil {
 		return nil, err
 	}
-	result := &RestoreResult{BackupID: opts.BackupID}
 	if auditData != nil {
 		if err := s.units.RestoreAudit(ctx, auditData); err != nil {
 			return nil, err
