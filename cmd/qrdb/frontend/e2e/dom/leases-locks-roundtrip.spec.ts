@@ -65,7 +65,7 @@ test("lease grant, keep-alive, revoke round-trip (UI ↔ live daemon)", async ({
 
   // --- Grant ---------------------------------------------------------------------
   await openTool(page, "Leases");
-  await page.getByRole("button", { name: "Grant Lease" }).click();
+  await page.getByRole("button", { name: "Grant lease" }).first().click();
   await page.getByPlaceholder("60").fill("300");
   await page.getByRole("button", { name: "Grant", exact: true }).click();
   const granted = await expectToast(page, /Lease granted with ID \S+, TTL 300s\./);
@@ -77,12 +77,13 @@ test("lease grant, keep-alive, revoke round-trip (UI ↔ live daemon)", async ({
   const row = page.getByRole("cell", { name: leaseId, exact: true });
   await expect(row.first()).toBeVisible({ timeout: LOAD_TIMEOUT });
   await row.first().click();
-  const detail = page.locator(".card", { has: page.getByRole("heading", { name: "Lease Detail" }) });
-  await expect(detail.getByRole("cell", { name: leaseId, exact: true })).toBeVisible({ timeout: LOAD_TIMEOUT });
-  await expect(detail.getByRole("row", { name: /Granted TTL/ })).toContainText("300s");
+  const detail = page.getByTestId("lease-sheet");
+  await expect(detail.getByRole("heading", { name: `Lease ${leaseId}` })).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(detail.getByText("Granted")).toBeVisible();
+  await expect(detail.getByText("300s").first()).toBeVisible({ timeout: LOAD_TIMEOUT });
 
   // --- Keep-alive ----------------------------------------------------------------
-  await detail.getByRole("button", { name: "KeepAlive" }).click();
+  await detail.getByRole("button", { name: "Keep alive" }).click();
   await expectToast(page, `Lease ${leaseId} keep-alive sent.`);
 
   // --- Revoke --------------------------------------------------------------------
@@ -90,7 +91,7 @@ test("lease grant, keep-alive, revoke round-trip (UI ↔ live daemon)", async ({
   await expectToast(page, `Lease ${leaseId} revoked.`);
 
   await openTool(page, "Leases");
-  await expect(page.getByText("No active leases.")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.getByText("No active leases")).toBeVisible({ timeout: LOAD_TIMEOUT });
   await expect(page.getByRole("cell", { name: leaseId, exact: true })).toHaveCount(0);
 });
 
