@@ -114,12 +114,20 @@ func WithServicePrincipal(name string) NodeOption // the ONE principal accepted
 func (n *Node) DelegatedContext(ctx context.Context, chain []*x509.Certificate) (context.Context, error)
 
 // TenantServiceContext binds the principal inside one active tenant with no
-// delegation, under a fixed ceiling: its grants intersected with users:read,
-// users:update and users:enable (a WebAuthn ceremony's needs). An ordinary
-// tenant-scoped identity: no bypass. ErrNoServicePrincipal when none is
-// configured; *service.DataPlaneRecyclingError while the data plane is
-// rebuilt; *TenantServiceContextError{TenantID, Reason, Err} for an empty,
-// invalid, system, unknown or not-active tenant, or an empty intersection.
+// delegation, limited to the go-xkms ceremony set: GetUser/GetUserByEmail
+// (ID, Email, Name, TenantID, Lifecycle, AuthMethods only), ActivatePending,
+// and ActivateWithCertBinding (PENDING users only, one atomic write). Its
+// grants are intersected with users:read, users:enable and
+// permission.UsersAddCertBinding. Every other method
+// is refused with *CeremonyOperationRefusedError (no LastAuth, no display-name
+// write). The embedded transport re-checks the tenant and the two-minute
+// lifetime on every call (*TenantServiceContextError,
+// ErrTenantServiceContextExpired); decisions carry principal_kind =
+// tenant-service-ceremony; a ceremony call is never forwarded to the leader.
+// ErrNoServicePrincipal when none is configured; *service.DataPlaneRecyclingError
+// while the data plane is rebuilt; *TenantServiceContextError{TenantID, Reason,
+// Err} for an empty, invalid, system, reserved, unknown or not-active tenant,
+// or an empty intersection.
 func (n *Node) TenantServiceContext(ctx context.Context, tenantID string) (context.Context, error)
 
 // pkg/auth/middleware — the one check both paths run.

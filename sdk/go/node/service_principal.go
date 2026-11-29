@@ -197,7 +197,8 @@ func (e *TenantServiceContextError) Unwrap() error { return e.Err }
 // to active only) and ActivateWithCertBinding (a pending user only, binding
 // and activation in one write). Every other operation is refused
 // with *CeremonyOperationRefusedError, UpdateUser and EnableUser included,
-// whatever the principal's grants hold. The identity is tenant-scoped and
+// whatever the principal's grants hold: there is no LastAuth write and no
+// display-name write. A ceremony call is never forwarded to the leader. The identity is tenant-scoped and
 // marked auth.TenantServiceCeremonyKind, so the authorizer refuses calls on
 // any other tenant with its existing checks, and records each decision under "qrdb-service:<name>" in
 // that tenant's audit trail. Network transports refuse the identity when it

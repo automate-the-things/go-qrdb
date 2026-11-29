@@ -220,23 +220,33 @@ _, err := n.Client().Credentials().CredentialRetrieveBuffer(svcCtx, "ca-state")
 | Network | Refused on every transport: `AuthMiddleware.finalizeIdentity` rejects an identity whose subject starts with `qrdb-service:`, or that carries the principal marker, with `*ServicePrincipalPresentedError` (unwraps to `ErrUnauthenticated`). The one network path is a delegation certificate a tenant's own CA issued to the principal: it then acts inside that tenant, never the system tenant (`Node.DelegatedContext`) |
 | Forwarding | A call forwarded to another replica carries the `WithEmbeddedCaller` identity, never the principal |
 
-### Inside one tenant: the ceremony ceiling
+### Inside one tenant: the ceremony set
 
-A host that runs a tenant's WebAuthn ceremonies (read the account, update it,
-activate it) acts inside that tenant, not the system tenant:
+A host that runs a tenant's WebAuthn ceremonies (go-xkms) acts inside that
+tenant, not the system tenant, and may call three operations only:
 
 ```go
-sdk.RegisterPermissionRoleGrant("xkms", sdk.PermissionUsersRead, sdk.PermissionUsersUpdate, sdk.PermissionUsersEnable)
+sdk.RegisterPermissionRoleGrant("xkms", sdk.PermissionUsersRead, sdk.PermissionUsersEnable, permission.UsersAddCertBinding)
 tctx, err := n.TenantServiceContext(ctx, "acme") // "qrdb-service:xkms", tenant acme
-u, err := n.Client().Users().GetUserByUsername(tctx, "acme", "alice")
+u, err := n.Client().Users().GetUserByEmail(tctx, "acme", "alice@acme.test")
+u, err = n.Client().Users().ActivatePending(tctx, u.ID)
 ```
+
+| Operation | What it does |
+|---|---|
+| `GetUser`, `GetUserByEmail` | Read one user of the tenant by id or by email. The reply carries `ID`, `Email`, `Name`, `TenantID`, `Lifecycle` and `AuthMethods` only: no bindings, roles, attributes, factors or timestamps |
+| `ActivatePending` | Pending to active, conditionally; any other lifecycle state is refused with `*AccountNotPendingError` |
+| `ActivateWithCertBinding` | A PENDING user only: the certificate binding and the activation are one atomic write; any other state is refused with `*AccountNotPendingError` |
 
 | Property | How |
 |---|---|
-| Authority | The principal's grants intersected with a fixed ceiling, `users:read`, `users:update` and `users:enable`. The ceiling is not configurable: a wider grant (`users:delete`, `users:create`, anything else) never reaches a tenant service context |
-| Scope | An ordinary tenant-scoped identity: the authorizer's existing checks refuse another tenant and every permission outside the intersection. No bypass |
-| Refusals | `ErrNoServicePrincipal` with no principal; `*service.DataPlaneRecyclingError` while the data plane is rebuilt; `*node.TenantServiceContextError` for an empty, invalid, system, unknown or not-active tenant, or when the principal holds none of the ceiling |
-| Audit | Actor `qrdb-service:<name>`, in that tenant's trail |
+| Authority | The principal's grants intersected with a fixed ceiling, `users:read`, `users:enable` and `permission.UsersAddCertBinding`. The ceiling is not configurable, and the authorizer still checks each operation's own permission |
+| Everything else | Refused with `*node.CeremonyOperationRefusedError` (`errors.Is` `ErrCeremonyOperationRefused`) before it runs, whatever the principal holds: `UpdateUser` and `EnableUser` included, every role call, `GetUserByUsername`, list, create and delete. There is no `LastAuth` write and no display-name write |
+| Scope | An ordinary tenant-scoped identity: the authorizer's existing checks refuse another tenant. No bypass |
+| Refusals at mint | `ErrNoServicePrincipal` with no principal; `*service.DataPlaneRecyclingError` while the data plane is rebuilt; `*node.TenantServiceContextError` for an empty, invalid, system, reserved, unknown or not-active tenant, or when the principal holds no grant of a ceremony operation |
+| Per-call re-check | The embedded transport re-checks before every call: past the context's fixed lifetime (two minutes) or once the tenant is no longer active, the call is refused with `*node.TenantServiceContextError` (cause `ErrTenantServiceContextExpired` for an expiry), so a tenant suspended mid-ceremony refuses the next call. Each ceremony takes a fresh context. A hand-built ceremony identity with no check fails closed (`auth.ErrCeremonyCheckMissing`) |
+| Audit | Actor `qrdb-service:<name>`, in that tenant's trail; each decision carries `principal_kind` = `tenant-service-ceremony` (`auth.PrincipalKindMetadataKey`, `auth.TenantServiceCeremonyKind`) |
+| Forwarding | Never forwarded to the leader: on a follower the replica forwarding path refuses a ceremony identity with `*CeremonyOperationRefusedError` rather than reach the leader as the embedded caller |
 | Network | Refused when presented, like every service-principal identity (`*ServicePrincipalPresentedError`) |
 | Modes | Standalone and raft alike |
 
