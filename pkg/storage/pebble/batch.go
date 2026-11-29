@@ -96,20 +96,32 @@ func (b *pebbleBatch) Get(key []byte) ([]byte, error) {
 		return nil, &storage.BatchError{Op: "get", Err: err}
 	}
 
+	b.store.beforeReadWait()
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	// The seal may have closed while the read waited for the batch.
+	if err := b.store.readable(); err != nil {
+		return nil, &storage.BatchError{Op: "get", Err: err}
+	}
 
+	var result []byte
 	value, closer, err := b.batch.Get(key)
+	if err == nil {
+		result = make([]byte, len(value))
+		copy(result, value)
+		_ = closer.Close()
+	}
+	// A read that straddles the seal returns neither its value nor whether
+	// the key was found.
+	if sealErr := b.store.sealedAfterRead(result); sealErr != nil {
+		return nil, &storage.BatchError{Op: "get", Err: sealErr}
+	}
 	if err != nil {
 		if errors.Is(err, pebble.ErrNotFound) {
 			return nil, nil
 		}
 		return nil, &storage.BatchError{Op: "get", Err: err}
 	}
-	defer func() { _ = closer.Close() }()
-
-	result := make([]byte, len(value))
-	copy(result, value)
 	return result, nil
 }
 
@@ -129,8 +141,13 @@ func (b *pebbleBatch) NewIterator(opts *storage.IteratorOptions) storage.Iterato
 		return &pebbleIterator{sealed: err}
 	}
 
+	b.store.beforeReadWait()
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	// The seal may have closed while the iterator waited for the batch.
+	if err := b.store.readable(); err != nil {
+		return &pebbleIterator{sealed: err}
+	}
 
 	iter, err := b.batch.NewIter(buildIterOptions(opts))
 	if err != nil {
