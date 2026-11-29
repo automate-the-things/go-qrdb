@@ -34,12 +34,12 @@ The UI reaches the backend only through the TypeScript SDK (`@qrdb/sdk`, `sdk/ty
 | AuditQuery | `query` | views/admin/AuditLog.svelte | admin-audit.spec.ts | *verified* |
 | AuditQuery | `verifyChain` | none | sdk rest-contract.test.ts | no UI control yet (Audit page, #1795 part 2) |
 | AuditQuery | `verifyReplicatedChain` | none | sdk rest-contract.test.ts | no UI control yet (Audit page, #1795 part 2) |
-| Backup | `create` | views/admin/BackupManager.svelte | backup-manager.spec.ts | *verified* |
-| Backup | `delete` | views/admin/BackupManager.svelte | backup-manager.spec.ts | *verified* |
-| Backup | `get` | views/admin/BackupManager.svelte | backup-manager.spec.ts | *verified* |
-| Backup | `list` | views/admin/BackupManager.svelte | backup-manager.spec.ts | *verified* |
-| Backup | `restore` | views/admin/BackupManager.svelte | backup-manager.spec.ts | *verified* |
-| Backup | `verify` | views/admin/BackupManager.svelte | backup-manager.spec.ts | *verified* |
+| Backup | `create` | views/ops/BackupsPage.svelte | backup-manager.spec.ts | *verified* |
+| Backup | `delete` | views/ops/BackupsPage.svelte | backup-manager.spec.ts | *verified* |
+| Backup | `get` | views/ops/BackupsPage.svelte | backup-manager.spec.ts | *verified* |
+| Backup | `list` | views/ops/BackupsPage.svelte | backup-manager.spec.ts | *verified* |
+| Backup | `restore` | views/ops/BackupsPage.svelte | backup-manager.spec.ts | *verified* |
+| Backup | `verify` | views/ops/BackupsPage.svelte | backup-manager.spec.ts | *verified* |
 | Batch | `availableCodecs` | views/user/BatchView.svelte (display only; no SDK codec option yet) | batch.spec.ts | *verified* |
 | Batch | `availableImportFormats` | views/user/BatchView.svelte  | batch-import.spec.ts  |  |
 | Batch | `execute` | views/user/BatchView.svelte | batch.spec.ts batch-advanced.spec.ts | *verified* |
@@ -314,7 +314,7 @@ One group = one implementation lane, one view or area. Ordered by user value. Ti
 | 11 | Cluster operations | `admin.mintJoinToken`, `nodeCompaction`, `setNodeCompaction`; `rebalance.getShardStats` | views/cluster/JoinSection.svelte, views/cluster/NodeCompactionSection.svelte, views/cluster/RebalancePage.svelte; e2e/admin-cluster.spec.ts, e2e/rebalance-panel.spec.ts | mocked; real for join token; covered |
 | 12 | Dashboard displays | `status.shards`, `capabilities.index`, metrics (needs an SDK method first) | views/home/homeData.ts; sdk/typescript/src/interfaces.ts, rest.ts, wails.ts for metrics; e2e/admin-dashboard.spec.ts, e2e/admin-metrics.spec.ts, e2e/dom/dashboard-displays-roundtrip.spec.ts, e2e/dom/metrics-roundtrip.spec.ts | mocked; real for metrics; **covered** |
 | 13 | Connections and embedded server | `connectionManager.deleteProfile`, `disconnect`, `saveProfile`, `setActive` (no e2e); `connection.disconnect`, `isConnected`; `config.initialized`, `isEmbeddedAvailable`; `embeddedServer.*` (6); `batch.availableCodecs` | components/ConnectionManager.svelte, stores/connection-manager.svelte.ts, views/user/BatchView.svelte; e2e/web-mode-connection-manager.spec.ts, e2e/batch.spec.ts, e2e/admin-settings-connection.spec.ts, e2e/dom/connection-profiles-roundtrip.spec.ts, new e2e/embedded-server.spec.ts (Wails mock) | mocked; **covered** |
-| 14 | Detail reads | `backups.get`, `credentials.retrieveVersion`, `collection.getDocument` | views/admin/BackupManager.svelte, views/admin/CredentialManager.svelte, views/user/CollectionView.svelte; e2e/backup-manager.spec.ts, e2e/credential-manager.spec.ts, e2e/collection-advanced.spec.ts, e2e/dom/backups-detail-roundtrip.spec.ts | mocked; **covered** |
+| 14 | Detail reads | `backups.get`, `credentials.retrieveVersion`, `collection.getDocument` | views/ops/BackupsPage.svelte, views/admin/CredentialManager.svelte, views/user/CollectionView.svelte; e2e/backup-manager.spec.ts, e2e/credential-manager.spec.ts, e2e/collection-advanced.spec.ts, e2e/dom/backups-detail-roundtrip.spec.ts | mocked; **covered** |
 | 15 | Verifiable logs | `vlog.append`, `create`, `expireBodies`, `get`, `head`, `list`, `proveConsistency`, `proveInclusion`, `rotateKey`, `signHead` | views/user/VlogView.svelte; e2e/vlog.spec.ts, e2e/dom/vlog-roundtrip.spec.ts | mocked; real; **covered** |
 
 ## Summary

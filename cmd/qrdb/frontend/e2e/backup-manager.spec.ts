@@ -10,118 +10,136 @@ import {
 } from "./fixtures/wails-mock.ts";
 
 const LOAD_TIMEOUT = 10_000;
+type Page = import("@playwright/test").Page;
 
-/** Navigate to the admin Backups view. */
-async function navigateToBackups(page: import("@playwright/test").Page): Promise<void> {
+/** Navigate to the Backups page. */
+async function navigateToBackups(page: Page): Promise<void> {
   await page.goto("/");
   await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({ timeout: LOAD_TIMEOUT });
   await page.locator("aside").getByText("Backups", { exact: true }).click();
-  await expect(page.locator(".breadcrumbs").getByText("Backups")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.getByTestId("backups-page")).toBeVisible({ timeout: LOAD_TIMEOUT });
 }
 
-/** Creates a backup via the modal. */
-async function createBackup(page: import("@playwright/test").Page, destination: string): Promise<void> {
-  await page.getByRole("button", { name: "Create Backup" }).click();
-  await expect(page.locator(".modal").getByText("Create Backup").first()).toBeVisible();
-  await page.locator(".modal input[type='text']").first().fill(destination);
-  await page.locator(".modal").getByRole("button", { name: "Create" }).click();
+/** Creates a backup through the create sheet. */
+async function createBackup(page: Page, destination: string): Promise<void> {
+  await page.getByTestId("backups-create").click();
+  const sheet = page.getByTestId("backup-create-sheet");
+  await expect(sheet.getByRole("heading", { name: "Create backup" })).toBeVisible();
+  await sheet.getByLabel("Destination").fill(destination);
+  await sheet.getByRole("button", { name: "Create backup" }).click();
 }
 
-test.describe("Backup Manager", () => {
+async function createAndOpen(page: Page, destination: string): Promise<void> {
+  await createBackup(page, destination);
+  await expect(page.getByText(/Backup backup-\d+ created/)).toBeVisible({ timeout: 5_000 });
+  await page.getByTestId("backups-table").locator("tbody tr").first().click();
+  await expect(page).toHaveURL(/sheet=backup-backup-\d+/);
+}
+
+test.describe("Backups page", () => {
   test.use({ mockState: secondLaunchEmbeddedState });
 
-  test("shows empty state when no backups exist", async ({ page }) => {
+  test("shows the empty state when there are no backups", async ({ page }) => {
     await navigateToBackups(page);
 
-    await expect(page.getByText("No backups found.")).toBeVisible();
-    await expect(page.getByText("Select a backup to view details.")).toBeVisible();
+    await expect(page.getByText("No backups yet. Create a backup to protect the cluster's data.")).toBeVisible();
   });
 
   test("create a backup and see it in the table", async ({ page }) => {
     await navigateToBackups(page);
-
     await createBackup(page, "/var/backups/qrdb/b1");
 
-    await expect(page.getByText(/Backup "backup-\d+" created/)).toBeVisible({ timeout: 5_000 });
-    await expect(page.getByText("backup-001").first()).toBeVisible();
+    await expect(page.getByText(/Backup backup-\d+ created/)).toBeVisible({ timeout: 5_000 });
+    await expect(page.getByTestId("backups-table").getByText("backup-001")).toBeVisible();
+    await expect(page).not.toHaveURL(/sheet=/);
   });
 
-  test("clicking a backup row shows the detail panel", async ({ page }) => {
+  test("an empty destination is refused before any call", async ({ page }) => {
     await navigateToBackups(page);
+    await page.getByTestId("backups-create").click();
+    await page.getByTestId("backup-create-submit").click();
 
-    await createBackup(page, "/var/backups/qrdb/b2");
-    await expect(page.getByText(/Backup "backup-\d+" created/)).toBeVisible({ timeout: 5_000 });
-
-    await page.locator("table tbody tr").first().click();
-
-    await expect(page.getByRole("button", { name: "Verify" })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Restore" })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Delete" })).toBeVisible();
+    await expect(page.getByText("Enter where to write the backup")).toBeVisible();
   });
 
-  test("verify shows a success alert", async ({ page }) => {
+  test("choosing no encryption warns about plaintext", async ({ page }) => {
     await navigateToBackups(page);
+    await page.getByTestId("backups-create").click();
+    await page.getByTestId("backup-create-sheet").getByLabel("Encryption").selectOption("none");
 
-    await createBackup(page, "/var/backups/qrdb/b3");
-    await expect(page.getByText(/Backup "backup-\d+" created/)).toBeVisible({ timeout: 5_000 });
-
-    await page.locator("table tbody tr").first().click();
-    await page.getByRole("button", { name: "Verify" }).click();
-
-    await expect(page.getByText(/verified OK/)).toBeVisible({ timeout: 5_000 });
-    await expect(page.getByText("Checksum verified.")).toBeVisible();
+    await expect(page.getByTestId("backup-plaintext-warning")).toBeVisible();
+    await expect(page.getByTestId("backup-create-sheet").getByLabel("Key file name")).toHaveCount(0);
   });
 
-  test("restore completes and shows a success toast", async ({ page }) => {
+  test("clicking a backup row opens its sheet with the actions", async ({ page }) => {
     await navigateToBackups(page);
+    await createAndOpen(page, "/var/backups/qrdb/b2");
 
-    await createBackup(page, "/var/backups/qrdb/b4");
-    await expect(page.getByText(/Backup "backup-\d+" created/)).toBeVisible({ timeout: 5_000 });
-
-    await page.locator("table tbody tr").first().click();
-    await page.getByRole("button", { name: "Restore" }).click();
-    await expect(page.locator(".modal").getByText("Restore Backup")).toBeVisible();
-    await page.locator(".modal").getByRole("button", { name: "Restore" }).click();
-
-    await expect(page.getByText("Restore completed: 3 shard(s) restored in 1.2s.")).toBeVisible({ timeout: 5_000 });
+    const sheet = page.getByTestId("backup-detail-sheet");
+    await expect(sheet.getByRole("button", { name: "Verify backup" })).toBeVisible();
+    await expect(sheet.getByRole("button", { name: "Restore backup" })).toBeVisible();
+    await expect(sheet.getByRole("button", { name: "Delete backup" })).toBeVisible();
   });
 
-  test("delete removes the backup from the table", async ({ page }) => {
+  test("verify backup shows the result", async ({ page }) => {
     await navigateToBackups(page);
+    await createAndOpen(page, "/var/backups/qrdb/b3");
 
-    await createBackup(page, "/var/backups/qrdb/b5");
-    await expect(page.getByText(/Backup "backup-\d+" created/)).toBeVisible({ timeout: 5_000 });
-
-    await page.locator("table tbody tr").first().click();
-    await page.getByRole("button", { name: "Delete" }).click();
-    await expect(page.locator(".modal").getByRole("heading", { name: "Delete Backup" })).toBeVisible();
-    await page.locator(".modal").getByRole("button", { name: "Delete" }).click();
-
-    await expect(page.getByText(/deleted/)).toBeVisible({ timeout: 5_000 });
-    await expect(page.getByText("No backups found.")).toBeVisible();
+    await page.getByTestId("backup-verify").click();
+    await expect(page.getByText(/Backup backup-\d+ verified/)).toBeVisible({ timeout: 5_000 });
+    await expect(page.getByTestId("backup-verify-result")).toContainText("Checksum verified.");
   });
 
-  test("error on create shows an error toast", async ({ page }) => {
+  test("restore backup asks to confirm, then restores", async ({ page }) => {
     await navigateToBackups(page);
+    await createAndOpen(page, "/var/backups/qrdb/b4");
 
+    await page.getByTestId("backup-restore").click();
+    await expect(page).toHaveURL(/sheet=restore-backup-\d+/);
+    await page.getByTestId("backup-restore-submit").click();
+    const confirm = page.getByTestId("backup-restore-confirm");
+    await confirm.getByRole("button", { name: "Restore backup" }).click();
+
+    await expect(page.getByText(/Backup backup-\d+ restored: 3 shard\(s\) in 1\.2s/)).toBeVisible({ timeout: 5_000 });
+  });
+
+  test("restore refuses target shards that are not ids", async ({ page }) => {
+    await navigateToBackups(page);
+    await createAndOpen(page, "/var/backups/qrdb/b4b");
+
+    await page.getByTestId("backup-restore").click();
+    await page.getByLabel("Target shards").fill("1, two");
+    await page.getByTestId("backup-restore-submit").click();
+
+    await expect(page.getByText("Enter shard ids separated by commas")).toBeVisible();
+    await expect(page.getByTestId("backup-restore-confirm").getByRole("button", { name: "Restore backup" })).toBeHidden();
+  });
+
+  test("delete backup removes it from the table", async ({ page }) => {
+    await navigateToBackups(page);
+    await createAndOpen(page, "/var/backups/qrdb/b5");
+
+    await page.getByTestId("backup-delete").click();
+    const confirm = page.getByTestId("backup-delete-confirm");
+    await expect(confirm.getByRole("heading", { name: "Delete backup" })).toBeVisible();
+    await confirm.getByRole("button", { name: "Delete backup" }).click();
+
+    await expect(page.getByText(/Backup backup-\d+ deleted/)).toBeVisible({ timeout: 5_000 });
+    await expect(page.getByText("No backups yet.", { exact: false })).toBeVisible();
+  });
+
+  test("a create error shows the error toast", async ({ page }) => {
+    await navigateToBackups(page);
     await injectError(page, "BackupBinding.Create", "backup create failed: destination unreachable");
 
     await createBackup(page, "/bad/destination");
-
-    await expect(page.getByText("backup create failed: destination unreachable")).toBeVisible({
-      timeout: 5_000,
-    });
-
+    await expect(page.getByText("backup create failed: destination unreachable.")).toBeVisible({ timeout: 5_000 });
     await clearError(page, "BackupBinding.Create");
   });
 
-  test("clicking a backup row fetches its full detail via backups.get", async ({ page }) => {
+  test("the sheet shows the full detail from backups.get", async ({ page }) => {
     await navigateToBackups(page);
-
-    await createBackup(page, "/var/backups/qrdb/b-get");
-    await expect(page.getByText(/Backup "backup-\d+" created/)).toBeVisible({ timeout: 5_000 });
-
-    await page.locator("table tbody tr").first().click();
+    await createAndOpen(page, "/var/backups/qrdb/b-get");
 
     const detail = page.getByTestId("backup-detail");
     await expect(detail.getByText("/var/backups/qrdb/b-get")).toBeVisible({ timeout: 5_000 });
@@ -132,40 +150,35 @@ test.describe("Backup Manager", () => {
     await expect(page.getByTestId("backup-detail-error")).toHaveCount(0);
   });
 
-  test("error on backups.get shows the detail error state", async ({ page }) => {
+  test("a backups.get error shows in the sheet", async ({ page }) => {
     await navigateToBackups(page);
-
     await createBackup(page, "/var/backups/qrdb/b-get-err");
-    await expect(page.getByText(/Backup "backup-\d+" created/)).toBeVisible({ timeout: 5_000 });
+    await expect(page.getByText(/Backup backup-\d+ created/)).toBeVisible({ timeout: 5_000 });
 
     await injectError(page, "BackupBinding.Get", "backup get failed: manifest unreadable");
-    await page.locator("table tbody tr").first().click();
-
+    await page.getByTestId("backups-table").locator("tbody tr").first().click();
     await expect(page.getByTestId("backup-detail-error")).toContainText("backup get failed: manifest unreadable", {
       timeout: 5_000,
     });
-
     await clearError(page, "BackupBinding.Get");
   });
 
-  test("error on list shows an error toast", async ({ page }) => {
+  test("a list error shows on the page and as a toast", async ({ page }) => {
     await navigateToBackups(page);
-
     await injectError(page, "BackupBinding.List", "backup list unavailable");
-    await page.getByRole("button", { name: "Refresh" }).click();
 
-    await expect(page.getByText("backup list unavailable")).toBeVisible({ timeout: 5_000 });
-
+    await page.getByTestId("backups-refresh").click();
+    await expect(page.getByTestId("backups-error")).toContainText("backup list unavailable", { timeout: 5_000 });
+    await expect(page.getByText("backup list unavailable.", { exact: true })).toBeVisible();
     await clearError(page, "BackupBinding.List");
   });
 
-  test("cancel create modal does not create a backup", async ({ page }) => {
+  test("closing the create sheet creates nothing", async ({ page }) => {
     await navigateToBackups(page);
+    await page.getByTestId("backups-create").click();
+    await page.getByTestId("backup-create-sheet-close").click();
 
-    await page.getByRole("button", { name: "Create Backup" }).click();
-    await expect(page.locator(".modal").getByText("Create Backup").first()).toBeVisible();
-    await page.locator(".modal").getByRole("button", { name: "Cancel" }).click();
-
-    await expect(page.getByText("No backups found.")).toBeVisible();
+    await expect(page).not.toHaveURL(/sheet=/);
+    await expect(page.getByText("No backups yet.", { exact: false })).toBeVisible();
   });
 });
