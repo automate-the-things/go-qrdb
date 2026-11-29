@@ -56,6 +56,7 @@ import type {
     RebalanceClient,
     RedeemInvitationOptions,
     RoleClient,
+    PolicyClient,
     SealClient,
     ServerConfigClient,
     SQLClient,
@@ -159,6 +160,7 @@ import type {
     ListNamespacesResponse,
     ListPermissionsResponse,
     ReconcileRolesReport,
+    AuthorizeDecision,
     ListRolesRequest,
     ListRolesResponse,
     ListUsersRequest,
@@ -1286,6 +1288,22 @@ export class WailsClient implements Client {
             reconcile: async (): Promise<ReconcileRolesReport> => {
                 throw new NotImplementedError('roles.reconcile');
             },
+            authorize: async (): Promise<AuthorizeDecision> => {
+                throw new NotImplementedError('roles.authorize');
+            },
+        };
+    }
+
+    get policies(): PolicyClient {
+        const unsupported = (op: string) => async (): Promise<never> => {
+            throw new NotImplementedError(`policies.${op}`);
+        };
+        return {
+            list: unsupported('list'),
+            get: unsupported('get'),
+            create: unsupported('create'),
+            update: unsupported('update'),
+            delete: unsupported('delete'),
         };
     }
 

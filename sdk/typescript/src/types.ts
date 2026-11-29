@@ -1839,6 +1839,88 @@ export interface ReconcileRolesReport {
     readonly roles: readonly RoleReconcileResult[];
 }
 
+/** One condition of an ABAC rule (abac.Condition). */
+export interface AbacCondition {
+    /** The CEL-style expression the request must satisfy. */
+    readonly expression?: string;
+}
+
+/** One rule of an ABAC policy (abac.Rule). */
+export interface AbacRule {
+    readonly name: string;
+    readonly effect: 'allow' | 'deny';
+    readonly priority?: number;
+    readonly actions: readonly string[];
+    readonly resources: readonly string[];
+    readonly when?: readonly AbacCondition[];
+    readonly unless?: readonly AbacCondition[];
+}
+
+/** Who an ABAC policy applies to (abac.SubjectSelector). */
+export interface AbacSubjectSelector {
+    readonly users?: readonly string[];
+    readonly groups?: readonly string[];
+    readonly roles?: readonly string[];
+    readonly services?: readonly string[];
+    /** Attribute matches; the keys are the operator's, sent verbatim. */
+    readonly match?: Readonly<Record<string, unknown>>;
+    readonly authenticated?: boolean;
+    readonly any?: boolean;
+}
+
+/** An ABAC policy's metadata (abac.PolicyMetadata). */
+export interface AbacPolicyMetadata {
+    readonly name: string;
+    readonly tenant: string;
+    readonly description?: string;
+    /** Operator labels; the keys are sent verbatim. */
+    readonly labels?: Readonly<Record<string, string>>;
+    readonly priority?: number;
+    readonly created?: string;
+    readonly updated?: string;
+}
+
+/** An ABAC policy's body (abac.PolicySpec). */
+export interface AbacPolicySpec {
+    readonly enabled?: boolean;
+    readonly subjects: AbacSubjectSelector;
+    readonly variables?: Readonly<Record<string, string>>;
+    readonly rules: readonly AbacRule[];
+}
+
+/**
+ * An ABAC policy document (pkg/auth/abac.Policy), carried on /v1/abac/policies
+ * in its own JSON shape: the client never converts its keys.
+ */
+export interface AbacPolicy {
+    readonly apiVersion: string;
+    readonly kind: string;
+    readonly metadata: AbacPolicyMetadata;
+    readonly spec: AbacPolicySpec;
+}
+
+/** Another identity to evaluate an authorize request for. */
+export interface AuthorizeIdentity {
+    readonly subject: string;
+    readonly tenantId?: string;
+    readonly roles?: readonly string[];
+}
+
+/** A request to POST /permissions/authorize. */
+export interface AuthorizeRequest {
+    readonly resource: string;
+    readonly action: string;
+    /** Omit to evaluate the caller. */
+    readonly identity?: AuthorizeIdentity;
+}
+
+/** The decision of POST /permissions/authorize. */
+export interface AuthorizeDecision {
+    readonly allowed: boolean;
+    /** Why, when the server says; empty otherwise. */
+    readonly reason: string;
+}
+
 // ---------------------------------------------------------------------------
 // Certificate management types
 // ---------------------------------------------------------------------------

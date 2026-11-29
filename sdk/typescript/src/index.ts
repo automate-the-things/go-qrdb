@@ -48,6 +48,7 @@ export type {
     InvitationClient,
     RedeemInvitationOptions,
     RoleClient,
+    PolicyClient,
     GroupClient,
     CertClient,
     DatabaseClient,
@@ -310,6 +311,15 @@ export type {
     ListPermissionsResponse,
     ReconcileRolesReport,
     RoleReconcileResult,
+    AbacCondition,
+    AbacRule,
+    AbacSubjectSelector,
+    AbacPolicyMetadata,
+    AbacPolicySpec,
+    AbacPolicy,
+    AuthorizeIdentity,
+    AuthorizeRequest,
+    AuthorizeDecision,
 
     // Certificate management
     IssueCertRequest,

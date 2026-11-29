@@ -84,6 +84,7 @@ import type {
     RebalanceClient,
     RedeemInvitationOptions,
     RoleClient,
+    PolicyClient,
     GroupClient,
     SealClient,
     ServerConfigClient,
@@ -195,6 +196,9 @@ import type {
     ListPermissionsResponse,
     ReconcileRolesReport,
     RoleReconcileResult,
+    AbacPolicy,
+    AuthorizeRequest,
+    AuthorizeDecision,
     ListRolesRequest,
     ListRolesResponse,
     ListUsersRequest,
@@ -2170,6 +2174,47 @@ export class RestClient implements Client {
                         removed: r.removed ?? [],
                     })),
                 };
+            },
+            authorize: async (req: AuthorizeRequest): Promise<AuthorizeDecision> => {
+                this.ensureConnected();
+                const d = await this.fetchJSON<{ allowed?: boolean; reason?: string }>('/permissions/authorize', {
+                    method: 'POST',
+                    ...jsonBody(req),
+                });
+                return { allowed: d.allowed ?? false, reason: d.reason ?? '' };
+            },
+        };
+    }
+
+    get policies(): PolicyClient {
+        const path = (name: string): string => `/v1/abac/policies/${encodeURIComponent(name)}`;
+        return {
+            list: async (): Promise<AbacPolicy[]> => {
+                this.ensureConnected();
+                const r = await this.fetchRawJSON<{ policies?: AbacPolicy[] | null }>('/v1/abac/policies');
+                return r.policies ?? [];
+            },
+            get: async (name: string): Promise<AbacPolicy> => {
+                this.ensureConnected();
+                return this.fetchRawJSON<AbacPolicy>(path(name));
+            },
+            create: async (policy: AbacPolicy): Promise<AbacPolicy> => {
+                this.ensureConnected();
+                return this.fetchRawJSON<AbacPolicy>('/v1/abac/policies', {
+                    method: 'POST',
+                    ...wireBody(policy as unknown as Record<string, unknown>),
+                });
+            },
+            update: async (name: string, policy: AbacPolicy): Promise<AbacPolicy> => {
+                this.ensureConnected();
+                return this.fetchRawJSON<AbacPolicy>(path(name), {
+                    method: 'PUT',
+                    ...wireBody(policy as unknown as Record<string, unknown>),
+                });
+            },
+            delete: async (name: string): Promise<void> => {
+                this.ensureConnected();
+                await this.fetchVoid(path(name), { method: 'DELETE' });
             },
         };
     }

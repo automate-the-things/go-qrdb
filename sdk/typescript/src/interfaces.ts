@@ -142,6 +142,9 @@ import type {
     ListRolesResponse,
     ListPermissionsResponse,
     ReconcileRolesReport,
+    AbacPolicy,
+    AuthorizeRequest,
+    AuthorizeDecision,
 
     // Cert
     IssueCertRequest,
@@ -1352,6 +1355,31 @@ export interface RoleClient {
      * tenant. REST only; the desktop client throws NotImplementedError.
      */
     reconcile(tenantId?: string): Promise<ReconcileRolesReport>;
+
+    /**
+     * Asks whether an identity may perform an action on a resource
+     * (POST /permissions/authorize). Omit req.identity for the caller.
+     * REST only; the desktop client throws NotImplementedError.
+     */
+    authorize(req: AuthorizeRequest): Promise<AuthorizeDecision>;
+}
+
+/**
+ * ABAC policies (/v1/abac/policies). The policy document travels in its own
+ * JSON shape, keys unchanged. REST only; the desktop client throws
+ * NotImplementedError.
+ */
+export interface PolicyClient {
+    /** Lists the caller tenant's policies. */
+    list(): Promise<AbacPolicy[]>;
+    /** Reads one policy by name. */
+    get(name: string): Promise<AbacPolicy>;
+    /** Creates a policy and returns it as stored. */
+    create(policy: AbacPolicy): Promise<AbacPolicy>;
+    /** Replaces the named policy and returns it as stored. */
+    update(name: string, policy: AbacPolicy): Promise<AbacPolicy>;
+    /** Deletes the named policy. */
+    delete(name: string): Promise<void>;
 }
 
 // ---------------------------------------------------------------------------
@@ -2858,6 +2886,9 @@ export interface Client {
 
     /** Role management. */
     readonly roles: RoleClient;
+
+    /** ABAC policies. */
+    readonly policies: PolicyClient;
 
     /** IAM group management. */
     readonly groups: GroupClient;
