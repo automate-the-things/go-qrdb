@@ -16,7 +16,9 @@
 -->
 <script lang="ts">
   import type { Client, CeremonyHolderCertificate, CeremonyInitializeRequest, CeremonyOfficerRequest, OfficerStatus } from "@qrdb/sdk";
-  import { ShieldCheck, AlertCircle, AlertTriangle, RefreshCw, CheckCircle, Clock, Copy, Download } from "@lucide/svelte";
+  import { ShieldCheck, AlertCircle, AlertTriangle, RefreshCw, Copy, Download } from "@lucide/svelte";
+  import { StatusDot, Table } from "./ui/index.ts";
+  import type { Column } from "./ui/types.ts";
   import StepIndicator from "./wizard/StepIndicator.svelte";
   import StepGlobalBarrier from "./wizard/setup/StepGlobalBarrier.svelte";
   import StepAdminCredential from "./wizard/setup/StepAdminCredential.svelte";
@@ -76,6 +78,15 @@
 
   // Holder claim status (polled after shamir init).
   let officerStatuses: OfficerStatus[] = $state([]);
+
+  /** The holder claim status table's columns. */
+  const claimColumns: readonly Column<OfficerStatus>[] = [
+    { id: "username", label: "Holder", mono: true },
+    { id: "role", label: "Role" },
+    { id: "shareIndex", label: "Share", numeric: true },
+    { id: "enrolledAt", label: "Enrolled", value: (o) => new Date(o.enrolledAt).toLocaleDateString() },
+    { id: "status", label: "Status", value: (o) => (o.claimedAt ? "Claimed" : "Pending") },
+  ];
   let claimStatusLoading: boolean = $state(false);
 
   // ---------------------------------------------------------------------------
@@ -284,7 +295,7 @@
     <div class="mb-8 text-center">
       <div class="flex items-center justify-center gap-3 mb-2">
         <ShieldCheck class="text-primary h-8 w-8" strokeWidth={2} />
-        <h1 class="text-3xl font-bold">Server Initialization</h1>
+        <h1 class="text-3xl font-bold">Server initialization</h1>
       </div>
       <p class="text-base-content/60 mt-1 text-sm">
         Configure encryption for your newly connected QRDB server.
@@ -299,8 +310,7 @@
     {/if}
 
     <!-- Step content -->
-    <div class="card bg-base-100 shadow-xl">
-      <div class="card-body">
+    <section class="flex flex-col gap-4 rounded-md border border-pewter bg-basalt p-6" data-testid="server-init-step">
 
         <!-- ------------------------------------------------------------------ -->
         <!-- Step: barrier                                                       -->
@@ -320,7 +330,7 @@
         {:else if currentStep === "officers"}
           <div class="flex flex-col gap-6">
             <div class="text-center">
-              <h2 class="text-2xl font-bold">Enrol Share Holders</h2>
+              <h2 class="text-2xl font-bold">Enrol share holders</h2>
               <p class="text-base-content/70 mt-2 text-sm">
                 Each holder — a Security Officer or a key custodian — provides a
                 CSR generated offline. The server's CA issues the holder
@@ -415,7 +425,7 @@
           <div class="flex flex-col items-center gap-6 py-8">
             <span class="loading loading-spinner loading-lg text-primary"></span>
             <div class="text-center">
-              <h2 class="text-xl font-semibold">Initializing Server</h2>
+              <h2 class="text-xl font-semibold">Initializing the server</h2>
               <p class="text-base-content/60 mt-1 text-sm">
                 Applying encryption barrier configuration and issuing the
                 admin certificate...
@@ -430,13 +440,13 @@
           <div class="flex flex-col gap-5 py-2">
             <div class="flex flex-col items-center gap-2 text-center">
               <ShieldCheck class="text-success h-12 w-12" strokeWidth={1.5} />
-              <h2 class="text-2xl font-bold">Server Initialized</h2>
+              <h2 class="text-2xl font-bold">Server initialized</h2>
             </div>
 
             <!-- Bootstrap admin certificate -->
             <div class="form-control">
               <div class="flex items-center justify-between mb-1">
-                <span class="label-text font-semibold">Admin Certificate (source: {adminCredentialSource})</span>
+                <span class="label-text font-semibold">Admin certificate (source: {adminCredentialSource})</span>
                 <div class="flex gap-1">
                   <button class="btn btn-ghost btn-xs gap-1" onclick={() => copyText(issuedAdminCertPem)} aria-label="Copy admin certificate" data-testid="copy-admin-cert-btn">
                     <Copy class="h-3 w-3" />
@@ -491,7 +501,7 @@
 
               {#if issuedHolders.length > 0}
                 <div class="form-control">
-                  <span class="label-text font-semibold mb-2">Holder Certificates</span>
+                  <span class="label-text font-semibold mb-2">Holder certificates</span>
                   <div class="flex flex-col gap-2">
                     {#each issuedHolders as holder (holder.username)}
                       <div class="card border border-base-300 bg-base-200">
@@ -525,7 +535,7 @@
               <div class="form-control">
                 <div class="flex items-center justify-between mb-2">
                   <span class="label-text font-semibold">
-                    Holder Claim Status ({officerStatuses.filter((o) => o.claimedAt).length}/{shareCount} claimed)
+                    Holder claim status ({officerStatuses.filter((o) => o.claimedAt).length}/{shareCount} claimed)
                   </span>
                   <button
                     class="btn btn-ghost btn-xs gap-1"
@@ -543,44 +553,26 @@
                     {claimStatusLoading ? "Loading..." : "No holder status available. Ensure the holders are enrolled and refresh."}
                   </div>
                 {:else}
-                  <div class="overflow-x-auto">
-                    <table class="table table-sm" data-testid="officer-claim-status-table">
-                      <thead>
-                        <tr>
-                          <th>Holder</th>
-                          <th>Role</th>
-                          <th>Share #</th>
-                          <th>Enrolled</th>
-                          <th>Status</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {#each officerStatuses as officer (officer.shareIndex)}
-                          <tr>
-                            <td class="font-mono text-sm">{officer.username}</td>
-                            <td class="text-xs">{officer.role}</td>
-                            <td class="text-center">{officer.shareIndex}</td>
-                            <td class="text-xs text-base-content/60">
-                              {new Date(officer.enrolledAt).toLocaleDateString()}
-                            </td>
-                            <td>
-                              {#if officer.claimedAt}
-                                <span class="badge badge-success gap-1">
-                                  <CheckCircle class="h-3 w-3" />
-                                  Claimed
-                                </span>
-                              {:else}
-                                <span class="badge badge-warning gap-1">
-                                  <Clock class="h-3 w-3" />
-                                  Pending
-                                </span>
-                              {/if}
-                            </td>
-                          </tr>
-                        {/each}
-                      </tbody>
-                    </table>
-                  </div>
+                  <Table
+                    columns={claimColumns}
+                    rows={officerStatuses}
+                    rowkey={(o) => String(o.shareIndex)}
+                    caption="Holder claim status"
+                    data-testid="officer-claim-status-table"
+                  >
+                    {#snippet cell(officer, col)}
+                      {#if col.id === "status"}
+                        <StatusDot
+                          tone={officer.claimedAt ? "ok" : "warn"}
+                          label={officer.claimedAt ? "Claimed" : "Pending"}
+                        />
+                      {:else if col.id === "enrolledAt"}
+                        {new Date(officer.enrolledAt).toLocaleDateString()}
+                      {:else}
+                        {String((officer as unknown as Record<string, unknown>)[col.id] ?? "")}
+                      {/if}
+                    {/snippet}
+                  </Table>
                 {/if}
               </div>
 
@@ -608,12 +600,11 @@
               onclick={onComplete}
               data-testid="open-database-btn"
             >
-              Open Database
+              Open database
             </button>
           </div>
         {/if}
 
-      </div>
-    </div>
+    </section>
   </div>
 </div>
