@@ -2,10 +2,12 @@ package tenant
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
@@ -42,12 +44,12 @@ type recordingAuditor struct {
 	fail  bool
 }
 
-func (r *recordingAuditor) AuditTenantDeleted(_ context.Context, d TenantDeletion) error {
+func (r *recordingAuditor) AuditTenantDeleted(_ context.Context, d TenantDeletion, _ TrailLedger) (bool, error) {
 	if r.fail {
-		return errAuditFault
+		return false, errAuditFault
 	}
 	r.calls = append(r.calls, d)
-	return nil
+	return true, nil
 }
 
 // homeResolver gives each tenant its own IAM store, as the real resolver
@@ -574,23 +576,86 @@ func TestDeleteTenant_ConcurrentDeletesAuditOnce(t *testing.T) {
 // a crash between emit and mark re-emits the same id, which the trail
 // already holds.
 func TestTeardownAuditor_DeliversADeletionIDOnce(t *testing.T) {
+	ctx := context.Background()
+	store := kvstore.NewMemoryKVStore()
 	sink := &trailSink{}
 	d := TenantDeletion{TenantID: "acme", DeletionID: "d-1", Actor: "admin-7"}
-	if err := NewTeardownAuditor(sink).AuditTenantDeleted(context.Background(), d); err != nil {
-		t.Fatalf("AuditTenantDeleted: %v", err)
+	seedDeletion(t, store, d.TenantID, d.DeletionID)
+	deliver := func(what string) {
+		t.Helper()
+		ledger, err := newTombstoneLedger(store, d.TenantID)
+		if err != nil {
+			t.Fatalf("ledger: %v", err)
+		}
+		ok, err := NewTeardownAuditor(sink).AuditTenantDeleted(ctx, d, ledger)
+		if err != nil || !ok {
+			t.Fatalf("AuditTenantDeleted %s = %v, %v; want delivered", what, ok, err)
+		}
 	}
-	// A fresh auditor (a restarted node) reads the trail, not its memory.
-	if err := NewTeardownAuditor(sink).AuditTenantDeleted(context.Background(), d); err != nil {
-		t.Fatalf("AuditTenantDeleted again: %v", err)
-	}
+	deliver("first")
+	// A fresh auditor (a restarted node) reads the ledger, not its memory.
+	deliver("again")
 	if got := sink.deleted(); len(got) != 1 {
 		t.Fatalf("tenant_deleted events = %+v, want one", got)
 	}
-	d.DeletionID = "d-2"
-	if err := NewTeardownAuditor(sink).AuditTenantDeleted(context.Background(), d); err != nil {
-		t.Fatalf("AuditTenantDeleted d-2: %v", err)
+	// A pass that appended and lost its ledger mark: the trail is read
+	// before a second append.
+	clearTrails(t, store, d.TenantID)
+	deliver("after a lost mark")
+	if got := sink.deleted(); len(got) != 1 {
+		t.Fatalf("tenant_deleted events after a lost mark = %d, want one", len(got))
 	}
+	d.TenantID, d.DeletionID = "beta", "d-2"
+	seedDeletion(t, store, d.TenantID, d.DeletionID)
+	deliver("d-2")
 	if got := sink.deleted(); len(got) != 2 {
 		t.Fatalf("tenant_deleted events = %d, want a second deletion audited", len(got))
 	}
+}
+
+// seedDeletion writes a retired tombstone carrying deletion id to store.
+func seedDeletion(t *testing.T, store undoStore, tenantID, id string) {
+	t.Helper()
+	ts := &Tombstone{ID: tenantID, DeletedAt: time.Now().UTC(), Deletion: &DeletionRecord{ID: id, Actor: "admin-7"}}
+	if err := putTombstone(context.Background(), store, tenantID, ts); err != nil {
+		t.Fatalf("seed tombstone: %v", err)
+	}
+}
+
+// readRecord returns the deletion record on tenantID's tombstone.
+func readRecord(t *testing.T, store undoStore, tenantID string) *DeletionRecord {
+	t.Helper()
+	data, err := store.Get(context.Background(), tombstoneKey(tenantID))
+	if err != nil {
+		t.Fatalf("read tombstone: %v", err)
+	}
+	var ts Tombstone
+	if err := json.Unmarshal(data, &ts); err != nil || ts.Deletion == nil {
+		t.Fatalf("decode tombstone %s: %v", data, err)
+	}
+	return ts.Deletion
+}
+
+// rewriteRecord applies fn to the deletion record on tenantID's tombstone.
+func rewriteRecord(t *testing.T, store undoStore, tenantID string, fn func(*DeletionRecord)) {
+	t.Helper()
+	data, err := store.Get(context.Background(), tombstoneKey(tenantID))
+	if err != nil {
+		t.Fatalf("read tombstone: %v", err)
+	}
+	var ts Tombstone
+	if err := json.Unmarshal(data, &ts); err != nil {
+		t.Fatalf("decode tombstone: %v", err)
+	}
+	fn(ts.Deletion)
+	next, _ := json.Marshal(&ts)
+	if err := store.Put(context.Background(), tombstoneKey(tenantID), next); err != nil {
+		t.Fatalf("write tombstone: %v", err)
+	}
+}
+
+// clearTrails drops the per-trail ledger, as a crash before the mark would.
+func clearTrails(t *testing.T, store undoStore, tenantID string) {
+	t.Helper()
+	rewriteRecord(t, store, tenantID, func(rec *DeletionRecord) { rec.Trails = nil })
 }

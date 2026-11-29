@@ -154,9 +154,27 @@ type DeletionRecord struct {
 	// uninitialized home is never read by its delete.
 	NotCounted string `json:"not_counted,omitempty"`
 
-	// Audited is set once the event is written. A re-issued delete of a
-	// torn-down tenant finds it set and audits nothing.
+	// Audited is set once every trail holds the event. A re-issued delete
+	// of a torn-down tenant finds it set and audits nothing.
 	Audited bool `json:"audited,omitempty"`
+
+	// Trails is the per-trail delivery ledger of tenant_deleted, keyed by
+	// the trail's position among the audit sink's destinations. A pass
+	// appends to a trail only under its claim here, so each trail receives
+	// the event once however many passes or nodes deliver it.
+	Trails map[string]TrailDelivery `json:"trails,omitempty"`
+}
+
+// TrailDelivery is one trail's tenant_deleted delivery state.
+type TrailDelivery struct {
+	// Delivered is set once the trail holds the event.
+	Delivered bool `json:"delivered,omitempty"`
+
+	// Claim is the token of the pass delivering to the trail, and
+	// ClaimedAt when it claimed it. A claim older than trailClaimLease is
+	// abandoned (its pass crashed) and may be taken over.
+	Claim     string    `json:"claim,omitempty"`
+	ClaimedAt time.Time `json:"claimed_at,omitempty"`
 }
 
 // TombstoneState is the state a Tombstone records.
