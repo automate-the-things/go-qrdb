@@ -51,7 +51,7 @@ async function openTab(page: Page, tab: string, heading: string): Promise<void> 
 /** The transaction builder card whose step heading is `title`. */
 function txnCard(page: Page, title: string): Locator {
   return page
-    .locator(".card")
+    .locator("section")
     .filter({ has: page.getByRole("heading", { name: title, exact: true }) });
 }
 
@@ -63,18 +63,18 @@ async function runGuardedTxn(page: Page, puts: [string, string][]): Promise<void
   await page.getByRole("button", { name: "Reset", exact: true }).click();
 
   const cond = txnCard(page, "Conditions");
-  await cond.getByRole("button", { name: "Add Condition" }).click();
+  await cond.getByRole("button", { name: "Add condition" }).click();
   await cond.locator("input[placeholder='Key']").fill("tx/a");
   await cond.locator("input[placeholder='Expected value']").fill("0");
 
-  const success = txnCard(page, "If Conditions Pass");
+  const success = txnCard(page, "If conditions pass");
   for (const [i, [key, value]] of puts.entries()) {
     await success.getByRole("button", { name: "Add Op" }).click();
     await success.locator("input[placeholder='Key']").nth(i).fill(key);
     await success.locator("input[placeholder='Value']").nth(i).fill(value);
   }
 
-  await page.getByRole("button", { name: "Execute Transaction" }).click();
+  await page.getByRole("button", { name: "Execute transaction" }).click();
 }
 
 test("transactions commit or abort atomically and a batch writes keys", async ({ page }) => {
@@ -89,7 +89,7 @@ test("transactions commit or abort atomically and a batch writes keys", async ({
   await expect(page.getByText("Transaction succeeded.").last()).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
-  await expect(page.locator(".badge", { hasText: "Succeeded" })).toBeVisible();
+  await expect(page.getByTestId("txn-outcome").getByText("Succeeded")).toBeVisible();
 
   // --- Transaction 2: tx/a now exists, the condition fails, tx/c is never
   // written. -------------------------------------------------------------
@@ -97,7 +97,7 @@ test("transactions commit or abort atomically and a batch writes keys", async ({
   await expect(
     page.getByText("Transaction condition failed; failure ops executed.").last(),
   ).toBeVisible({ timeout: LOAD_TIMEOUT });
-  await expect(page.locator(".badge", { hasText: "Failed" })).toBeVisible();
+  await expect(page.getByTestId("txn-outcome").getByText("Failed")).toBeVisible();
 
   // --- Batch write of two keys. ------------------------------------------
   await openTab(page, "Batch", "Batch");
