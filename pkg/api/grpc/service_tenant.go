@@ -23,6 +23,7 @@ import (
 	"google.golang.org/protobuf/types/known/emptypb"
 
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
+	"github.com/jeremyhahn/go-qrdb/pkg/api/internal/pinwipe"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
@@ -40,6 +41,10 @@ func (s *qrdbServiceServer) TenantCreate(ctx context.Context, req *pb.TenantCrea
 		return nil, mapServiceError(&ServiceNotConfiguredError{Service: "tenant onboarding"})
 	}
 
+	// so_pin is a proto string the handler cannot wipe; the []byte copy it
+	// hands the service is the handler's to destroy once onboarding is done.
+	soPIN := []byte(req.GetSoPin())
+	defer pinwipe.Wipe(ctx, soPIN)
 	result, err := s.onboarding.OnboardTenant(ctx, &service.OnboardTenantRequest{
 		ID:                req.GetId(),
 		Name:              req.GetName(),
@@ -55,7 +60,7 @@ func (s *qrdbServiceServer) TenantCreate(ctx context.Context, req *pb.TenantCrea
 		SOCSRPEM:          []byte(req.GetSoCsrPem()),
 		SOCertPEM:         []byte(req.GetSoCertPem()),
 		SOChainPEM:        []byte(req.GetSoChainPem()),
-		SOPIN:             []byte(req.GetSoPin()),
+		SOPIN:             soPIN,
 	})
 	if err != nil {
 		return nil, mapServiceError(err)

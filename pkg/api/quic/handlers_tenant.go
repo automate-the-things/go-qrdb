@@ -22,6 +22,7 @@ import (
 
 	grpcapi "github.com/jeremyhahn/go-qrdb/pkg/api/grpc"
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
+	"github.com/jeremyhahn/go-qrdb/pkg/api/internal/pinwipe"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
@@ -48,6 +49,10 @@ func (s *Server) handleTenantCreate(ctx context.Context, payload []byte) ([]byte
 		return nil, &UnmarshalError{Err: err}
 	}
 
+	// so_pin is a proto string the handler cannot wipe; the []byte copy it
+	// hands the service is the handler's to destroy once onboarding is done.
+	soPIN := []byte(req.GetSoPin())
+	defer pinwipe.Wipe(ctx, soPIN)
 	result, err := s.onboarding.OnboardTenant(ctx, &service.OnboardTenantRequest{
 		ID:                req.GetId(),
 		Name:              req.GetName(),
@@ -63,7 +68,7 @@ func (s *Server) handleTenantCreate(ctx context.Context, payload []byte) ([]byte
 		SOCSRPEM:          []byte(req.GetSoCsrPem()),
 		SOCertPEM:         []byte(req.GetSoCertPem()),
 		SOChainPEM:        []byte(req.GetSoChainPem()),
-		SOPIN:             []byte(req.GetSoPin()),
+		SOPIN:             soPIN,
 	})
 	if err != nil {
 		return nil, err
