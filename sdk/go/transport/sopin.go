@@ -167,6 +167,65 @@ func (e *SOPINConflictError) Error() string {
 	return "transport: " + e.Method + ": request SOPin differs from the SO PIN bound by WithSOPIN"
 }
 
+// ConsumedPINError is returned by every transport, before anything is sent,
+// when a request's SO or user PIN is non-empty and all zero bytes. Every
+// transport consumes a request's PINs: it wipes them in place when the call
+// returns, keeping their length. A request object sent a second time
+// therefore carries zero bytes where its PIN was, and sending them would
+// spend one of the SO lockout attempts on a PIN the caller never meant. Set
+// the PIN again (or build a new request) before resending.
+type ConsumedPINError struct {
+	// Method is the transport method refused.
+	Method string
+	// Field names the consumed PIN: "SO PIN" or "user PIN".
+	Field string
+}
+
+// Error returns a description that names the method and the field, never the
+// PIN.
+func (e *ConsumedPINError) Error() string {
+	return "transport: " + e.Method + ": the request's " + e.Field +
+		" was consumed (wiped) by an earlier call; set it again before resending"
+}
+
+// consumed reports whether s is a PIN a transport has already wiped:
+// non-empty and every byte zero. An empty PIN is not consumed; it is absent.
+func (s Secret) consumed() bool {
+	if len(s) == 0 {
+		return false
+	}
+	for _, b := range s {
+		if b != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// consumedPINCarrier is implemented by every request type that carries a
+// consumable PIN. consumedPIN returns the name of the first consumed PIN
+// field ("SO PIN", "user PIN"), or "" when none is. A nil request has none.
+type consumedPINCarrier interface {
+	consumedPIN() string
+}
+
+// RefuseConsumedPINs returns a *ConsumedPINError when req carries a PIN that
+// an earlier call consumed (see ConsumedPINError), and nil otherwise --
+// including for a request with no PIN fields. Every transport calls it first
+// on each PIN-carrying call, before resolving the SO PIN and before any I/O,
+// so a resent request never reaches the server. The deferred WipePINs still
+// runs on the refusal.
+func RefuseConsumedPINs(method string, req any) error {
+	c, ok := req.(consumedPINCarrier)
+	if !ok {
+		return nil
+	}
+	if field := c.consumedPIN(); field != "" {
+		return &ConsumedPINError{Method: method, Field: field}
+	}
+	return nil
+}
+
 // ResolveSOPIN returns the SO PIN a request carries in its so_pin field, on
 // every network transport: the request's own SOPin, or the PIN bound by
 // WithSOPIN when the request has none. Both set and different is a

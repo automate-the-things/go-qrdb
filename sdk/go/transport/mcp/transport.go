@@ -370,6 +370,9 @@ func (t *Transport) Request(ctx context.Context, method string, req, resp any) e
 	if t.closed.Load() {
 		return &transport.ClosedError{}
 	}
+	if err := transport.RefuseConsumedPINs(method, req); err != nil {
+		return err
+	}
 
 	args, _ := req.(map[string]any)
 	_, err := t.callTool(ctx, method, args)

@@ -270,6 +270,9 @@ func (t *Transport) Request(ctx context.Context, method string, req, resp any) e
 	if t.closed.Load() {
 		return &transport.ClosedError{}
 	}
+	if err := transport.RefuseConsumedPINs(method, req); err != nil {
+		return err
+	}
 
 	var body io.Reader
 	if req != nil {
