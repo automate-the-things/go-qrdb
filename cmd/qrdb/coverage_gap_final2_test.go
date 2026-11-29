@@ -39,7 +39,8 @@ import (
 
 func TestRunInit_ViaRootCmd_MissingFlags(t *testing.T) {
 	root := newTestRootCmd(newMockKVService(), newMockAdminService())
-	// Missing --so-pin and --user-pin; the command fails before RunE.
+	// A bare `init` lacks a required flag; the command fails before RunE,
+	// before any PIN is read.
 	_, err := executeCommand(root, "init")
 	var ma *MissingArgError
 	if !errors.As(err, &ma) {

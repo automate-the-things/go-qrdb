@@ -176,7 +176,7 @@ func TestBarrierInitCmd_ShamirPointsAtInitShamir(t *testing.T) {
 }
 
 // TestBarrierInitCmd_UserPinRequiresSOPin verifies the dual-control
-// invariant: supplying --user-pin without --so-pin is rejected.
+// invariant: supplying --user-pin-file without --so-pin-file is rejected.
 func TestBarrierInitCmd_UserPinRequiresSOPin(t *testing.T) {
 	root := newBarrierTestRoot(t, &mockBarrierService{})
 	_, err := executeCommand(root, "barrier", "init",
@@ -188,7 +188,7 @@ func TestBarrierInitCmd_UserPinRequiresSOPin(t *testing.T) {
 }
 
 // TestBarrierInitCmd_SOPinRequiresUserPin verifies the dual-control
-// invariant is bidirectional: supplying --so-pin without --user-pin is
+// invariant is bidirectional: supplying --so-pin-file without --user-pin-file is
 // rejected (FIPS 140-3 / PCI-DSS v4; parity with xkmsctl/quicbaas).
 func TestBarrierInitCmd_SOPinRequiresUserPin(t *testing.T) {
 	root := newBarrierTestRoot(t, &mockBarrierService{})
@@ -199,11 +199,11 @@ func TestBarrierInitCmd_SOPinRequiresUserPin(t *testing.T) {
 		t.Fatalf("expected *InvalidArgError, got %T: %v", err, err)
 	}
 	if invalid.Arg != "--so-pin-file" {
-		t.Errorf("expected error on --so-pin, got %s", invalid.Arg)
+		t.Errorf("expected error on --so-pin-file, got %s", invalid.Arg)
 	}
 }
 
-// TestBarrierInitCmd_NoneRejectsPINs verifies --so-pin / --user-pin are
+// TestBarrierInitCmd_NoneRejectsPINs verifies --so-pin-file / --user-pin-file are
 // rejected with the typed PINsNotAllowedError when
 // --barrier-strategy=none (no PIN store exists for the passthrough
 // strategy; canonical Phase 9c contract shared with the sibling CLIs).
@@ -303,7 +303,7 @@ func TestBarrierInitShamirCmd_TotalLessThanThreshold(t *testing.T) {
 }
 
 // TestBarrierInitShamirCmd_UserPinRequiresSOPin verifies the
-// dual-control invariant on init-shamir: --user-pin without --so-pin
+// dual-control invariant on init-shamir: --user-pin-file without --so-pin-file
 // is rejected.
 func TestBarrierInitShamirCmd_UserPinRequiresSOPin(t *testing.T) {
 	root := newBarrierTestRoot(t, &mockBarrierService{})
@@ -315,13 +315,13 @@ func TestBarrierInitShamirCmd_UserPinRequiresSOPin(t *testing.T) {
 		t.Fatalf("expected *InvalidArgError, got %T: %v", err, err)
 	}
 	if invalid.Arg != "--user-pin-file" {
-		t.Errorf("expected error on --user-pin, got %s", invalid.Arg)
+		t.Errorf("expected error on --user-pin-file, got %s", invalid.Arg)
 	}
 }
 
 // TestBarrierInitShamirCmd_SOPinRequiresUserPin verifies the
-// dual-control invariant is bidirectional on init-shamir: --so-pin
-// without --user-pin is rejected (parity with xkmsctl/quicbaas).
+// dual-control invariant is bidirectional on init-shamir: --so-pin-file
+// without --user-pin-file is rejected (parity with xkmsctl/quicbaas).
 func TestBarrierInitShamirCmd_SOPinRequiresUserPin(t *testing.T) {
 	root := newBarrierTestRoot(t, &mockBarrierService{})
 	_, err := executeCommand(root, "barrier", "init-shamir",
@@ -332,7 +332,7 @@ func TestBarrierInitShamirCmd_SOPinRequiresUserPin(t *testing.T) {
 		t.Fatalf("expected *InvalidArgError, got %T: %v", err, err)
 	}
 	if invalid.Arg != "--so-pin-file" {
-		t.Errorf("expected error on --so-pin, got %s", invalid.Arg)
+		t.Errorf("expected error on --so-pin-file, got %s", invalid.Arg)
 	}
 }
 
@@ -501,7 +501,7 @@ func TestBarrierSealCmd_ConfirmWithY(t *testing.T) {
 	}
 }
 
-// TestBarrierSealCmd_ForwardsSOPin verifies --so-pin reaches the seal call
+// TestBarrierSealCmd_ForwardsSOPin verifies --so-pin-file reaches the seal call
 // bound to its context (transport.WithSOPIN), which is where every network
 // transport reads the SO PIN it sends: the embedded transport hands the
 // context to the service unchanged, so the service sees exactly what a
@@ -530,7 +530,7 @@ func TestBarrierSealCmd_ForwardsSOPin(t *testing.T) {
 	}
 }
 
-// TestBarrierSealCmd_NoSOPinBindsNone verifies a seal without --so-pin binds
+// TestBarrierSealCmd_NoSOPinBindsNone verifies a seal without --so-pin-file binds
 // no PIN, so a server with no SO PIN provisioned is not sent one.
 func TestBarrierSealCmd_NoSOPinBindsNone(t *testing.T) {
 	var bound bool
@@ -544,7 +544,7 @@ func TestBarrierSealCmd_NoSOPinBindsNone(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if bound {
-		t.Fatal("seal without --so-pin bound an SO PIN")
+		t.Fatal("seal without --so-pin-file bound an SO PIN")
 	}
 }
 
