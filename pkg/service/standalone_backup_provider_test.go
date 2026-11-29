@@ -472,8 +472,6 @@ func (m *memShardUnit) ImportSnapshot(_ context.Context, data []byte) error {
 	return nil
 }
 
-func (m *memShardUnit) Empty(context.Context) (bool, error) { return len(m.data) == 0, nil }
-
 // TestStandaloneBackup_ShardUnitRoundTrip: a tenant unit held on a tenant
 // host's shard is captured through its snapshot export inside the fence,
 // restored through its import, refused when the target shard holds data,
@@ -486,14 +484,17 @@ func TestStandaloneBackup_ShardUnitRoundTrip(t *testing.T) {
 			return func() { *fenced = false }, nil
 		})
 		return NewLocalUnitProvider(fence, func(_ context.Context, create []BackupUnit) ([]StandaloneUnitSource, error) {
+			created := map[string]bool{}
 			for _, u := range create {
 				if u.Kind == BackupUnitTenant && shards[u.TenantID] == nil {
-					shards[u.TenantID] = &memShardUnit{}
+					// A fresh tenant host writes its own bootstrap records.
+					shards[u.TenantID] = &memShardUnit{data: []byte("bootstrap")}
+					created[u.TenantID] = true
 				}
 			}
 			out := []StandaloneUnitSource{}
 			for id, sh := range shards {
-				out = append(out, StandaloneUnitSource{Unit: BackupUnit{Kind: BackupUnitTenant, TenantID: id}, Shard: fenceChecked{sh, fenced, t}})
+				out = append(out, StandaloneUnitSource{Unit: BackupUnit{Kind: BackupUnitTenant, TenantID: id}, Shard: fenceChecked{sh, fenced, t}, Created: created[id]})
 			}
 			return out, nil
 		}, "")
@@ -525,6 +526,53 @@ func TestStandaloneBackup_ShardUnitRoundTrip(t *testing.T) {
 	}
 	if _, err := dsvc.RestoreBackup(ctx, RestoreOptions{BackupID: info.ID, Tenants: []string{"acme"}, Databases: []string{"default"}}); !errors.As(err, &notFound) {
 		t.Fatalf("database selection of a shard unit = %v, want *BackupUnitNotFoundError", err)
+	}
+}
+
+// TestStandaloneBackup_ShardUnitEmptyIsExistence: a shard unit's emptiness
+// is whether the tenant exists on the target. A tenant that already exists
+// is refused even when its shard holds nothing; a tenant the restore creates
+// is empty even though its fresh host wrote bootstrap records.
+func TestStandaloneBackup_ShardUnitEmptyIsExistence(t *testing.T) {
+	ctx := context.Background()
+	fence := BackupFenceFunc(func(context.Context) (func(), error) { return func() {}, nil })
+	provider := func(shards map[string]*memShardUnit) *LocalUnitProvider {
+		return NewLocalUnitProvider(fence, func(_ context.Context, create []BackupUnit) ([]StandaloneUnitSource, error) {
+			created := map[string]bool{}
+			for _, u := range create {
+				if shards[u.TenantID] == nil {
+					shards[u.TenantID] = &memShardUnit{data: []byte("bootstrap")}
+					created[u.TenantID] = true
+				}
+			}
+			out := []StandaloneUnitSource{}
+			for id, sh := range shards {
+				out = append(out, StandaloneUnitSource{Unit: BackupUnit{Kind: BackupUnitTenant, TenantID: id}, Shard: sh, Created: created[id]})
+			}
+			return out, nil
+		}, "")
+	}
+	acme := []BackupUnit{{Kind: BackupUnitTenant, TenantID: "acme"}}
+
+	existing := provider(map[string]*memShardUnit{"acme": {}})
+	var notEmpty *RestoreTargetNotEmptyError
+	if err := existing.CheckRestoreTargets(ctx, acme, false); !errors.As(err, &notEmpty) {
+		t.Fatalf("CheckRestoreTargets on an existing tenant with an empty shard = %v, want *RestoreTargetNotEmptyError", err)
+	}
+	if err := existing.RestoreUnit(ctx, acme[0], []byte("snap")); !errors.As(err, &notEmpty) {
+		t.Fatalf("RestoreUnit on an existing tenant = %v, want *RestoreTargetNotEmptyError", err)
+	}
+
+	shards := map[string]*memShardUnit{}
+	fresh := provider(shards)
+	if err := fresh.CheckRestoreTargets(ctx, acme, false); err != nil {
+		t.Fatalf("CheckRestoreTargets on an absent tenant: %v", err)
+	}
+	if err := fresh.RestoreUnit(ctx, acme[0], []byte("snap")); err != nil {
+		t.Fatalf("RestoreUnit creating the tenant: %v", err)
+	}
+	if got := string(shards["acme"].data); got != "snap" {
+		t.Fatalf("restored shard = %q, want snap", got)
 	}
 }
 

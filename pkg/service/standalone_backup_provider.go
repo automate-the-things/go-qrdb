@@ -85,6 +85,12 @@ type StandaloneUnitSource struct {
 	// unit is captured whole: its Unit lists no Databases, so a request
 	// naming databases of it is refused with BackupUnitNotFoundError.
 	Shard StandaloneShardUnit
+	// Created marks a shard unit the sources call created for this
+	// restore. A shard unit's emptiness is its existence: a tenant that
+	// already exists on the target is not empty, whatever its shard holds
+	// (a fresh tenant host writes its own bootstrap records), and only a
+	// tenant this restore creates is empty.
+	Created bool
 }
 
 // StandaloneShardUnit is a unit held on a tenant host's shard. The export
@@ -96,8 +102,6 @@ type StandaloneShardUnit interface {
 	ExportSnapshot(ctx context.Context) ([]byte, error)
 	// ImportSnapshot loads a snapshot stream into the shard.
 	ImportSnapshot(ctx context.Context, data []byte) error
-	// Empty reports whether the shard holds no record.
-	Empty(ctx context.Context) (bool, error)
 }
 
 // StandaloneUnitCapture is one unit's logical dump.
@@ -392,10 +396,12 @@ func scopeEmpty(src StandaloneUnitSource) (bool, error) {
 	return true, nil
 }
 
-// unitEmpty reports whether a unit's restore scope holds no record.
-func unitEmpty(ctx context.Context, src StandaloneUnitSource) (bool, error) {
+// unitEmpty reports whether a unit's restore scope holds no record. A
+// shard unit is empty only when this restore created it (see
+// StandaloneUnitSource.Created).
+func unitEmpty(_ context.Context, src StandaloneUnitSource) (bool, error) {
 	if src.Shard != nil {
-		return src.Shard.Empty(ctx)
+		return src.Created, nil
 	}
 	return scopeEmpty(src)
 }
