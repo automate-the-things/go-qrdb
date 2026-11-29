@@ -74,23 +74,31 @@ func (f BackupFenceFunc) Acquire(ctx context.Context) (func(), error) { return f
 // unit's barrier, so the records are plaintext. Physical barrier ciphertext
 // is never captured, since a fresh node could not decrypt it.
 type StandaloneUnitSource struct {
-	Unit  BackupUnit
+	Unit BackupUnit
+	// Store is the unit's key-value part: the system store for the system
+	// unit, an isolated tenant's home store (its barrier backend) for a
+	// tenant unit.
 	Store storage.Storage
-	// DatabasePrefix returns the key prefix of a database inside Store. It
-	// is required only for a request that names Databases.
-	DatabasePrefix func(database string) []byte
-	// Shard, when set, captures and restores the unit through its tenant
-	// host's shard snapshot export instead of Store: an isolated tenant's
-	// databases live on that tenant's own in-process Raft host. A shard
-	// unit is captured whole: its Unit lists no Databases, so a request
-	// naming databases of it is refused with BackupUnitNotFoundError.
+	// DatabasePrefix returns every key prefix a database's keys sit under
+	// inside Store. It is required only for a request that names Databases.
+	DatabasePrefix func(database string) [][]byte
+	// Shard, when set, is the unit's second part: an isolated tenant's
+	// databases live on that tenant's own in-process Raft host, captured
+	// through its shard snapshot export and restored through its import. A
+	// unit with a shard part is captured whole: its Unit lists no
+	// Databases, so a request naming databases of it is refused with
+	// BackupUnitNotFoundError.
 	Shard StandaloneShardUnit
-	// Created marks a shard unit the sources call created for this
-	// restore. A shard unit's emptiness is its existence: a tenant that
-	// already exists on the target is not empty, whatever its shard holds
+	// Created marks a tenant unit the sources call created for this
+	// restore. A tenant unit's emptiness is its existence: a tenant that
+	// already exists on the target is not empty, whatever its parts hold
 	// (a fresh tenant host writes its own bootstrap records), and only a
 	// tenant this restore creates is empty.
 	Created bool
+	// Discard removes a tenant this restore created (its home store, its
+	// tenant host and its registration), so a unit whose parts do not all
+	// restore leaves nothing of that tenant behind. It is set with Created.
+	Discard func(ctx context.Context) error
 }
 
 // StandaloneShardUnit is a unit held on a tenant host's shard. The export
@@ -215,6 +223,8 @@ func (p *LocalUnitProvider) Capture(ctx context.Context, units []BackupUnit) (*S
 				return nil, &BackupCreateError{Err: fmt.Errorf("unit %s: %w", src.Unit.Name(), expErr)}
 			}
 			exported[i] = data
+		}
+		if src.Store == nil {
 			snaps = append(snaps, nil)
 			continue
 		}
@@ -242,15 +252,14 @@ func (p *LocalUnitProvider) Capture(ctx context.Context, units []BackupUnit) (*S
 
 	out := &StandaloneCapture{AuditOffset: offset}
 	for i, src := range selected {
-		if src.Shard != nil {
-			out.Units = append(out.Units, StandaloneUnitCapture{Unit: src.Unit, Data: exported[i]})
-			continue
+		var storePart []byte
+		if snaps[i] != nil {
+			var dumpErr error
+			if storePart, dumpErr = dumpUnit(ctx, snaps[i], src); dumpErr != nil {
+				return nil, dumpErr
+			}
 		}
-		data, dumpErr := dumpUnit(ctx, snaps[i], src)
-		if dumpErr != nil {
-			return nil, dumpErr
-		}
-		out.Units = append(out.Units, StandaloneUnitCapture{Unit: src.Unit, Data: data})
+		out.Units = append(out.Units, StandaloneUnitCapture{Unit: src.Unit, Data: encodeUnitParts(storePart, exported[i])})
 	}
 	if offset > 0 {
 		f, openErr := os.Open(p.auditPath)
@@ -338,7 +347,7 @@ func unitPrefixes(src StandaloneUnitSource) [][]byte {
 	}
 	out := make([][]byte, 0, len(src.Unit.Databases))
 	for _, db := range src.Unit.Databases {
-		out = append(out, src.DatabasePrefix(db))
+		out = append(out, src.DatabasePrefix(db)...)
 	}
 	return out
 }
@@ -403,12 +412,19 @@ func unitEmpty(_ context.Context, src StandaloneUnitSource) (bool, error) {
 	if src.Shard != nil {
 		return src.Created, nil
 	}
+	if src.Store == nil {
+		return true, nil
+	}
 	return scopeEmpty(src)
 }
 
 // loadUnit writes a logical dump into an empty target scope in one batch.
 // Records outside the selected databases are skipped.
-func loadUnit(ctx context.Context, src StandaloneUnitSource, data []byte) error {
+// loadUnit restores both parts of a unit or neither: the store part is
+// staged in one batch, the shard part is imported, and only then is the
+// batch committed. A failure after the target tenant was created for this
+// restore discards that tenant, so nothing of it is left behind.
+func loadUnit(ctx context.Context, src StandaloneUnitSource, data []byte) (err error) {
 	empty, err := unitEmpty(ctx, src)
 	if err != nil {
 		return err
@@ -416,36 +432,92 @@ func loadUnit(ctx context.Context, src StandaloneUnitSource, data []byte) error 
 	if !empty {
 		return &RestoreTargetNotEmptyError{Unit: src.Unit.Name()}
 	}
+	defer func() {
+		if err != nil && src.Created && src.Discard != nil {
+			if derr := src.Discard(ctx); derr != nil {
+				err = &BackupRestoreError{Err: fmt.Errorf("unit %s: %w (discarding the created tenant: %w)", src.Unit.Name(), err, derr)}
+			}
+		}
+	}()
+	storePart, shardPart, err := decodeUnitParts(data)
+	if err != nil {
+		return &BackupRestoreError{Err: fmt.Errorf("unit %s: %w", src.Unit.Name(), err)}
+	}
+	if (len(storePart) > 0 && src.Store == nil) || (len(shardPart) > 0 && src.Shard == nil) {
+		return &BackupRestoreError{Err: fmt.Errorf("unit %s: the backup holds a part the target unit does not have", src.Unit.Name())}
+	}
+	if src.Shard != nil && len(shardPart) == 0 {
+		return &BackupRestoreError{Err: fmt.Errorf("unit %s: the backup holds no shard part", src.Unit.Name())}
+	}
+	var batch storage.Batch
+	if src.Store != nil {
+		batch = src.Store.Batch()
+		defer batch.Close()
+		if err := stageStorePart(src, batch, storePart); err != nil {
+			_ = batch.Rollback()
+			return err
+		}
+	}
 	if src.Shard != nil {
-		if err := src.Shard.ImportSnapshot(ctx, data); err != nil {
+		if err := src.Shard.ImportSnapshot(ctx, shardPart); err != nil {
+			if batch != nil {
+				_ = batch.Rollback()
+			}
 			return &BackupRestoreError{Err: fmt.Errorf("unit %s: %w", src.Unit.Name(), err)}
 		}
-		return nil
 	}
+	if batch != nil {
+		return batch.Commit()
+	}
+	return nil
+}
+
+// stageStorePart writes a store part's records that fall in the unit's
+// selected scope into batch.
+func stageStorePart(src StandaloneUnitSource, batch storage.Batch, part []byte) error {
 	prefixes := unitPrefixes(src)
-	batch := src.Store.Batch()
-	defer batch.Close()
-	r := bytes.NewReader(data)
+	r := bytes.NewReader(part)
 	for r.Len() > 0 {
 		key, kerr := readUvarintBytes(r)
 		if kerr != nil {
-			_ = batch.Rollback()
 			return &BackupRestoreError{Err: kerr}
 		}
 		val, verr := readUvarintBytes(r)
 		if verr != nil {
-			_ = batch.Rollback()
 			return &BackupRestoreError{Err: verr}
 		}
 		if !hasAnyKeyPrefix(key, prefixes) {
 			continue
 		}
 		if err := batch.Set(key, val); err != nil {
-			_ = batch.Rollback()
 			return err
 		}
 	}
-	return batch.Commit()
+	return nil
+}
+
+// encodeUnitParts frames a unit's two parts: its store dump, then its shard
+// snapshot stream. Either may be empty.
+func encodeUnitParts(storePart, shardPart []byte) []byte {
+	var buf bytes.Buffer
+	writeUvarintBytes(&buf, storePart)
+	writeUvarintBytes(&buf, shardPart)
+	return buf.Bytes()
+}
+
+// decodeUnitParts splits what encodeUnitParts framed.
+func decodeUnitParts(data []byte) (storePart, shardPart []byte, err error) {
+	r := bytes.NewReader(data)
+	if storePart, err = readUvarintBytes(r); err != nil {
+		return nil, nil, err
+	}
+	if shardPart, err = readUvarintBytes(r); err != nil {
+		return nil, nil, err
+	}
+	if r.Len() != 0 {
+		return nil, nil, errors.New("trailing bytes after the unit's parts")
+	}
+	return storePart, shardPart, nil
 }
 
 func hasAnyKeyPrefix(key []byte, prefixes [][]byte) bool {

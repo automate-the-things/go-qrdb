@@ -642,7 +642,7 @@ func TestHostShardSnapshotProvider_RestoreShardOnline_Success(t *testing.T) {
 	}
 }
 
-func TestHostShardSnapshotProvider_RestoreShardOnline_IdempotentOutOfDateStillRestarts(t *testing.T) {
+func TestHostShardSnapshotProvider_RestoreShardOnline_StaleSnapshotRefusedStillRestarts(t *testing.T) {
 	host := newMockSnapshotHost()
 	host.importFn = func(_ context.Context, _ uint64, _ io.Reader, _ ...quicraft.ImportOption) error {
 		return logdb.ErrSnapshotOutOfDate
@@ -651,14 +651,18 @@ func TestHostShardSnapshotProvider_RestoreShardOnline_IdempotentOutOfDateStillRe
 	provider := NewHostShardSnapshotProvider(host, WithShardRestarter(restarter))
 
 	err := provider.(OnlineShardRestorer).RestoreShardOnline(context.Background(), 1000, []byte("data"))
-	if err != nil {
-		t.Fatalf("expected logdb.ErrSnapshotOutOfDate to be tolerated as already-applied, got error: %v", err)
+	var stale *StaleSnapshotImportError
+	if !errors.As(err, &stale) || stale.ShardID != 1000 {
+		t.Fatalf("expected *StaleSnapshotImportError for shard 1000, got %v", err)
+	}
+	if !errors.Is(err, logdb.ErrSnapshotOutOfDate) {
+		t.Fatalf("expected the refusal to wrap logdb.ErrSnapshotOutOfDate, got %v", err)
 	}
 	if restarter.stopCalls.Load() != 1 {
 		t.Fatalf("expected StopForRestore called once, got %d", restarter.stopCalls.Load())
 	}
 	if restarter.restartCalls.Load() != 1 {
-		t.Fatalf("expected RestartAfterRestore called once even for the idempotent no-op, got %d", restarter.restartCalls.Load())
+		t.Fatalf("expected RestartAfterRestore called once even for a refused stale import, got %d", restarter.restartCalls.Load())
 	}
 }
 

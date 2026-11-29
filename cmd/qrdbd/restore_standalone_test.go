@@ -34,7 +34,7 @@ func newBootUnitNode(t *testing.T, tenants ...string) *bootUnitNode {
 }
 
 func (n *bootUnitNode) provider() service.StandaloneUnitProvider {
-	prefix := func(db string) []byte { return []byte(db + "/") }
+	prefix := func(db string) [][]byte { return [][]byte{[]byte(db + "/")} }
 	fence := service.BackupFenceFunc(func(context.Context) (func(), error) { return func() {}, nil })
 	return service.NewLocalUnitProvider(fence, func(_ context.Context, create []service.BackupUnit) ([]service.StandaloneUnitSource, error) {
 		for _, u := range create {

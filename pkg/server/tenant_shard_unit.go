@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 )
 
 // ErrTenantShardRestoreUnsupported reports a tenant host whose snapshot
@@ -88,40 +89,79 @@ func (r tenantShardRestarter) RestartAfterRestore(ctx context.Context, shardID u
 	return nil
 }
 
-// TenantShardSources returns the shard unit sources of an isolated tenant
-// set: one per tenant in existing, and, for each tenant unit in create whose
-// tenant is not in existing, the tenant newTenant creates for the restore.
+// TenantShardSources returns the two-part unit sources of an isolated
+// tenant set (its home store from hooks.Home and its tenant host's shard):
+// one per tenant in existing, and, for each tenant unit in create whose
+// tenant is not in existing, the tenant hooks.Create makes for the restore.
 // A created tenant's source is marked Created, which makes it the only kind
-// of shard unit a restore may import into (service.StandaloneUnitSource).
-func TenantShardSources(ctx context.Context, reg *TenantHostRegistry, existing []string, create []service.BackupUnit, newTenant func(ctx context.Context, tenantID string) error) ([]service.StandaloneUnitSource, error) {
+// of tenant unit a restore may import into (service.StandaloneUnitSource),
+// and carries hooks.Discard so a failed import removes it again.
+func TenantShardSources(ctx context.Context, reg *TenantHostRegistry, existing []string, create []service.BackupUnit, hooks TenantUnitHooks) ([]service.StandaloneUnitSource, error) {
 	have := make(map[string]bool, len(existing))
 	out := make([]service.StandaloneUnitSource, 0, len(existing)+len(create))
+	source := func(id string, created bool) (service.StandaloneUnitSource, error) {
+		src := service.StandaloneUnitSource{
+			Unit:    service.BackupUnit{Kind: service.BackupUnitTenant, TenantID: id},
+			Shard:   NewTenantShardUnit(reg, id),
+			Created: created,
+		}
+		if hooks.Home != nil {
+			home, err := hooks.Home(ctx, id)
+			if err != nil {
+				return src, &TenantHostError{TenantID: id, Op: "home store", Err: err}
+			}
+			src.Store = home
+		}
+		if created && hooks.Discard != nil {
+			src.Discard = func(ctx context.Context) error { return hooks.Discard(ctx, id) }
+		}
+		return src, nil
+	}
 	for _, id := range existing {
 		if have[id] {
 			continue
 		}
 		have[id] = true
-		out = append(out, service.StandaloneUnitSource{
-			Unit:  service.BackupUnit{Kind: service.BackupUnitTenant, TenantID: id},
-			Shard: NewTenantShardUnit(reg, id),
-		})
+		src, err := source(id, false)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, src)
 	}
 	for _, u := range create {
 		if u.Kind != service.BackupUnitTenant || have[u.TenantID] {
 			continue
 		}
-		if newTenant == nil {
+		if hooks.Create == nil {
 			return nil, &TenantHostError{TenantID: u.TenantID, Op: "create", Err: ErrTenantHostUnavailable}
 		}
-		if err := newTenant(ctx, u.TenantID); err != nil {
+		if err := hooks.Create(ctx, u.TenantID); err != nil {
 			return nil, &TenantHostError{TenantID: u.TenantID, Op: "create", Err: err}
 		}
 		have[u.TenantID] = true
-		out = append(out, service.StandaloneUnitSource{
-			Unit:    service.BackupUnit{Kind: service.BackupUnitTenant, TenantID: u.TenantID},
-			Shard:   NewTenantShardUnit(reg, u.TenantID),
-			Created: true,
-		})
+		src, err := source(u.TenantID, true)
+		if err != nil {
+			if hooks.Discard != nil {
+				_ = hooks.Discard(ctx, u.TenantID)
+			}
+			return nil, err
+		}
+		out = append(out, src)
 	}
 	return out, nil
+}
+
+// TenantUnitHooks supply the parts of an isolated tenant's backup unit that
+// live outside its tenant host, and create and discard a tenant for a
+// restore.
+type TenantUnitHooks struct {
+	// Home returns the tenant's home store (its barrier backend), the
+	// unit's first part. Nil leaves the unit with its shard part only.
+	Home func(ctx context.Context, tenantID string) (storage.Storage, error)
+	// Create makes a tenant the target does not hold yet for a restore:
+	// its envelope key, its volume and barrier, and its tenant host.
+	Create func(ctx context.Context, tenantID string) error
+	// Discard removes a tenant Create made, so a unit whose parts do not
+	// all restore leaves nothing of that tenant behind.
+	Discard func(ctx context.Context, tenantID string) error
 }

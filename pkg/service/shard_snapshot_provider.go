@@ -320,12 +320,11 @@ var _ OnlineShardRestorer = (*hostShardSnapshotProvider)(nil)
 //     restore requires an offline whole-cluster procedure instead.
 //
 // For an eligible (non-system, RF=1) shard: StopForRestore -> ImportSnapshot
-// -> RestartAfterRestore. If ImportSnapshot fails for any reason OTHER than
-// the idempotent "already applied" case (logdb.ErrSnapshotOutOfDate — the
-// artifact does not advance the shard's already-recorded snapshot, so the
-// shard's existing state is exactly what the restore would have produced),
-// the shard is restarted before the error is returned, so a failed online
-// restore never leaves the shard down.
+// -> RestartAfterRestore. If ImportSnapshot fails, the shard is restarted
+// before the error is returned, so a failed online restore never leaves the
+// shard down. An artifact that does not advance the shard's recorded
+// snapshot (logdb.ErrSnapshotOutOfDate) changes nothing and is refused with
+// *StaleSnapshotImportError, never reported as a silent success.
 //
 // # What "restored" means for a shard's OWN prior backup
 //
@@ -337,8 +336,8 @@ var _ OnlineShardRestorer = (*hostShardSnapshotProvider)(nil)
 // durability guarantee for anything that already read them). Consequently,
 // re-importing a shard's OWN earlier backup onto ITSELF cannot roll back
 // writes committed after that backup was taken: the recorded snapshot never
-// exceeds the backup's own index, ImportSnapshot correctly reports the
-// idempotent "already applied" case, and normal recovery replays whatever
+// exceeds the backup's own index, ImportSnapshot reports it out of date (and
+// the restore is refused as stale), and normal recovery replays whatever
 // the shard's log already holds — the CURRENT state, not the backup's. This
 // is a deliberate safety property, not a limitation of this function: an
 // online restore must never silently discard committed data. RestoreShardOnline
@@ -387,7 +386,16 @@ func (p *hostShardSnapshotProvider) RestoreShardOnline(ctx context.Context, shar
 	}
 
 	importErr := exporter.ImportSnapshot(ctx, shardID, bytes.NewReader(data))
-	if importErr != nil && !errors.Is(importErr, logdb.ErrSnapshotOutOfDate) {
+	if errors.Is(importErr, logdb.ErrSnapshotOutOfDate) {
+		// The snapshot is older than what the shard already holds: the
+		// import changed nothing, and a restore that changes nothing must
+		// not report success.
+		if restartErr := restarter.RestartAfterRestore(ctx, shardID); restartErr != nil {
+			return &OnlineRestoreRollbackError{ShardID: shardID, ImportErr: importErr, RestartErr: restartErr}
+		}
+		return &StaleSnapshotImportError{ShardID: shardID}
+	}
+	if importErr != nil {
 		// Roll back: the shard must never be left stopped because a restore
 		// attempt failed.
 		if restartErr := restarter.RestartAfterRestore(ctx, shardID); restartErr != nil {
@@ -449,6 +457,22 @@ func (e *ShardSnapshotTimeoutError) Error() string {
 // server is serving requests would take down the auth data plane, including
 // the admin call that would restart it, so online restore is refused
 // unconditionally for this shard in favor of the offline boot-time flow.
+// StaleSnapshotImportError is returned by RestoreShardOnline when the
+// snapshot being imported is older than the state the target shard already
+// holds. The shard is restarted unchanged; the restore is refused rather
+// than reported as a silent no-op.
+type StaleSnapshotImportError struct {
+	ShardID uint64
+}
+
+func (e *StaleSnapshotImportError) Error() string {
+	return "service: restore of shard " + strconv.FormatUint(e.ShardID, 10) +
+		" refused: the snapshot is older than the shard's current state"
+}
+
+// Unwrap returns logdb.ErrSnapshotOutOfDate so errors.Is still matches it.
+func (e *StaleSnapshotImportError) Unwrap() error { return logdb.ErrSnapshotOutOfDate }
+
 type OnlineRestoreSystemShardError struct {
 	ShardID uint64
 }

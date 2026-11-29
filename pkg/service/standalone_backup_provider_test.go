@@ -34,7 +34,9 @@ func newStandaloneNode(t *testing.T, tenants ...string) *standaloneNode {
 	return n
 }
 
-func dbPrefix(db string) []byte { return []byte(db + "/") }
+// dbPrefix places a database's keys under two prefixes, its records and its
+// index entries, as the system store does.
+func dbPrefix(db string) [][]byte { return [][]byte{[]byte(db + "/"), []byte("idx/" + db + "/")} }
 
 func (n *standaloneNode) sources(_ context.Context, create []BackupUnit) ([]StandaloneUnitSource, error) {
 	n.mu.Lock()
@@ -365,6 +367,7 @@ func TestStandaloneBackup_FullAndSelectiveRestore(t *testing.T) {
 	src := newStandaloneNode(t, "acme", "globex")
 	src.put(t, "default/s1", "sys", src.system)
 	src.put(t, "second/s2", "sys2", src.system)
+	src.put(t, "idx/second/i2", "sys2-index", src.system)
 	src.put(t, "default/a1", "acme", src.tenants["acme"])
 	src.put(t, "default/g1", "globex", src.tenants["globex"])
 	trail := []byte("record-1\nrecord-2\n")
@@ -416,8 +419,8 @@ func TestStandaloneBackup_FullAndSelectiveRestore(t *testing.T) {
 	if _, err := newStandaloneService(t, db, sink).RestoreBackup(ctx, RestoreOptions{BackupID: info.ID, Databases: []string{"second"}}); err != nil {
 		t.Fatalf("database RestoreBackup: %v", err)
 	}
-	if got := dumpStore(t, db.system); len(got) != 1 || got["second/s2"] != "sys2" {
-		t.Fatalf("database restore = %v, want only second/s2", got)
+	if got := dumpStore(t, db.system); len(got) != 2 || got["second/s2"] != "sys2" || got["idx/second/i2"] != "sys2-index" {
+		t.Fatalf("database restore = %v, want only second/s2 and idx/second/i2", got)
 	}
 }
 
@@ -460,7 +463,8 @@ func TestStandaloneBackup_FullRestoreChecksEveryUnitFirst(t *testing.T) {
 // memShardUnit is a shard-backed unit: its snapshot stream is the shard's
 // whole content, as a tenant host's export is.
 type memShardUnit struct {
-	data []byte
+	data      []byte
+	importErr error
 }
 
 func (m *memShardUnit) ExportSnapshot(context.Context) ([]byte, error) {
@@ -468,6 +472,9 @@ func (m *memShardUnit) ExportSnapshot(context.Context) ([]byte, error) {
 }
 
 func (m *memShardUnit) ImportSnapshot(_ context.Context, data []byte) error {
+	if m.importErr != nil {
+		return m.importErr
+	}
 	m.data = append([]byte(nil), data...)
 	return nil
 }
@@ -559,7 +566,7 @@ func TestStandaloneBackup_ShardUnitEmptyIsExistence(t *testing.T) {
 	if err := existing.CheckRestoreTargets(ctx, acme, false); !errors.As(err, &notEmpty) {
 		t.Fatalf("CheckRestoreTargets on an existing tenant with an empty shard = %v, want *RestoreTargetNotEmptyError", err)
 	}
-	if err := existing.RestoreUnit(ctx, acme[0], []byte("snap")); !errors.As(err, &notEmpty) {
+	if err := existing.RestoreUnit(ctx, acme[0], encodeUnitParts(nil, []byte("snap"))); !errors.As(err, &notEmpty) {
 		t.Fatalf("RestoreUnit on an existing tenant = %v, want *RestoreTargetNotEmptyError", err)
 	}
 
@@ -568,11 +575,76 @@ func TestStandaloneBackup_ShardUnitEmptyIsExistence(t *testing.T) {
 	if err := fresh.CheckRestoreTargets(ctx, acme, false); err != nil {
 		t.Fatalf("CheckRestoreTargets on an absent tenant: %v", err)
 	}
-	if err := fresh.RestoreUnit(ctx, acme[0], []byte("snap")); err != nil {
+	if err := fresh.RestoreUnit(ctx, acme[0], encodeUnitParts(nil, []byte("snap"))); err != nil {
 		t.Fatalf("RestoreUnit creating the tenant: %v", err)
 	}
 	if got := string(shards["acme"].data); got != "snap" {
 		t.Fatalf("restored shard = %q, want snap", got)
+	}
+}
+
+// TestStandaloneBackup_TwoPartTenantUnit: an isolated tenant is one unit of
+// two parts, its home store and its tenant host's shard. Both restore
+// together, and when the shard part fails nothing of the tenant the restore
+// created is left behind: the home store part is not committed and the
+// tenant is discarded.
+func TestStandaloneBackup_TwoPartTenantUnit(t *testing.T) {
+	ctx := context.Background()
+	type tenant struct {
+		home  storage.Storage
+		shard *memShardUnit
+	}
+	newProvider := func(tenants map[string]*tenant, importErr error) *LocalUnitProvider {
+		fence := BackupFenceFunc(func(context.Context) (func(), error) { return func() {}, nil })
+		return NewLocalUnitProvider(fence, func(_ context.Context, create []BackupUnit) ([]StandaloneUnitSource, error) {
+			created := map[string]bool{}
+			for _, u := range create {
+				if u.Kind == BackupUnitTenant && tenants[u.TenantID] == nil {
+					tenants[u.TenantID] = &tenant{home: memory.NewStorage(), shard: &memShardUnit{data: []byte("bootstrap"), importErr: importErr}}
+					created[u.TenantID] = true
+				}
+			}
+			out := []StandaloneUnitSource{}
+			for id, tn := range tenants {
+				out = append(out, StandaloneUnitSource{
+					Unit: BackupUnit{Kind: BackupUnitTenant, TenantID: id}, Store: tn.home, Shard: tn.shard,
+					Created: created[id],
+					Discard: func(context.Context) error { delete(tenants, id); return nil },
+				})
+			}
+			return out, nil
+		}, "")
+	}
+	home := memory.NewStorage()
+	if err := home.Set([]byte("home/key"), []byte("home-value")); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+	src := map[string]*tenant{"acme": {home: home, shard: &memShardUnit{data: []byte("acme-snapshot")}}}
+	sink := newMapSink()
+	svc := mustNewBackupService(t, nil, WithStandaloneUnits(newProvider(src, nil)), WithBackupSink(sink)).(*BackupService)
+	info, err := svc.CreateBackup(ctx, standaloneOpts(t))
+	if err != nil {
+		t.Fatalf("CreateBackup: %v", err)
+	}
+
+	dst := map[string]*tenant{}
+	dsvc := mustNewBackupService(t, nil, WithStandaloneUnits(newProvider(dst, nil)), WithBackupSink(sink)).(*BackupService)
+	if _, err := dsvc.RestoreBackup(ctx, RestoreOptions{BackupID: info.ID, Tenants: []string{"acme"}}); err != nil {
+		t.Fatalf("RestoreBackup: %v", err)
+	}
+	if got := string(dst["acme"].shard.data); got != "acme-snapshot" {
+		t.Fatalf("restored shard part = %q, want acme-snapshot", got)
+	}
+	assertSameStore(t, "acme home", home, dst["acme"].home)
+
+	failing := map[string]*tenant{}
+	importErr := &StaleSnapshotImportError{ShardID: 1}
+	fsvc := mustNewBackupService(t, nil, WithStandaloneUnits(newProvider(failing, importErr)), WithBackupSink(sink)).(*BackupService)
+	if _, err := fsvc.RestoreBackup(ctx, RestoreOptions{BackupID: info.ID, Tenants: []string{"acme"}}); !errors.As(err, &importErr) {
+		t.Fatalf("restore with a failing shard part = %v, want the shard part's error", err)
+	}
+	if _, ok := failing["acme"]; ok {
+		t.Fatal("a unit whose shard part failed left its created tenant behind")
 	}
 }
 

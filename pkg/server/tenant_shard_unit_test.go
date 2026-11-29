@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 )
 
 // TestTenantShardUnit_ExportImportRoundTrip exports a written tenant host
@@ -77,34 +79,60 @@ func TestTenantShardUnit_UnknownTenant(t *testing.T) {
 // restore is returned as is and newTenant is not called for it.
 func TestTenantShardSources_CreatedOnlyForNewTenants(t *testing.T) {
 	ctx := context.Background()
-	var made []string
-	newTenant := func(_ context.Context, id string) error { made = append(made, id); return nil }
+	var made, discarded []string
+	homes := map[string]storage.Storage{"acme": memory.NewStorage(), "beta": memory.NewStorage()}
+	hooks := TenantUnitHooks{
+		Home:    func(_ context.Context, id string) (storage.Storage, error) { return homes[id], nil },
+		Create:  func(_ context.Context, id string) error { made = append(made, id); return nil },
+		Discard: func(_ context.Context, id string) error { discarded = append(discarded, id); return nil },
+	}
 	create := []service.BackupUnit{
 		{Kind: service.BackupUnitTenant, TenantID: "acme"},
 		{Kind: service.BackupUnitTenant, TenantID: "beta"},
 		{Kind: service.BackupUnitSystem},
 	}
-	srcs, err := TenantShardSources(ctx, nil, []string{"acme"}, create, newTenant)
+	srcs, err := TenantShardSources(ctx, nil, []string{"acme"}, create, hooks)
 	if err != nil {
 		t.Fatalf("TenantShardSources: %v", err)
 	}
 	if len(made) != 1 || made[0] != "beta" {
-		t.Fatalf("newTenant called for %v; want [beta]", made)
+		t.Fatalf("Create called for %v; want [beta]", made)
 	}
 	got := map[string]bool{}
 	for _, s := range srcs {
-		if s.Shard == nil {
-			t.Fatalf("source %s has no shard unit", s.Unit.TenantID)
+		if s.Shard == nil || s.Store != homes[s.Unit.TenantID] {
+			t.Fatalf("source %s lacks its shard part or its home store part", s.Unit.TenantID)
+		}
+		if (s.Discard != nil) != s.Created {
+			t.Fatalf("source %s: Discard set = %v, Created = %v; want Discard only on a created tenant", s.Unit.TenantID, s.Discard != nil, s.Created)
+		}
+		if s.Discard != nil {
+			if err := s.Discard(ctx); err != nil {
+				t.Fatalf("Discard: %v", err)
+			}
 		}
 		got[s.Unit.TenantID] = s.Created
 	}
 	if len(got) != 2 || got["acme"] || !got["beta"] {
 		t.Fatalf("Created by tenant = %v; want acme false, beta true", got)
 	}
+	if len(discarded) != 1 || discarded[0] != "beta" {
+		t.Fatalf("Discard removed %v; want [beta]", discarded)
+	}
 
 	boom := errors.New("boom")
-	_, err = TenantShardSources(ctx, nil, nil, create[:1], func(context.Context, string) error { return boom })
+	_, err = TenantShardSources(ctx, nil, nil, create[:1], TenantUnitHooks{Create: func(context.Context, string) error { return boom }})
 	if !errors.Is(err, boom) {
 		t.Fatalf("TenantShardSources create failure = %v; want boom", err)
+	}
+
+	discarded = nil
+	_, err = TenantShardSources(ctx, nil, nil, create[:1], TenantUnitHooks{
+		Home:    func(context.Context, string) (storage.Storage, error) { return nil, boom },
+		Create:  hooks.Create,
+		Discard: hooks.Discard,
+	})
+	if !errors.Is(err, boom) || len(discarded) != 1 || discarded[0] != "acme" {
+		t.Fatalf("home store failure after create = %v, discarded %v; want boom and the created tenant discarded", err, discarded)
 	}
 }
