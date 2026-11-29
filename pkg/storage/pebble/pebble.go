@@ -208,6 +208,58 @@ func (s *PebbleStorage) writeAdmitted(synced bool, write func(*pebble.WriteOptio
 	return err
 }
 
+// Admission is one seal lease its holder keeps across a unit of work that
+// commits a batch and then acts on the commit, such as publishing a read
+// view of it. While the lease is held a seal's drain waits, so no seal
+// completes between the commit and what follows it. A nil *Admission, the
+// admission of a store with no seal watch, holds nothing.
+type Admission struct {
+	store *PebbleStorage
+	done  func()
+	once  sync.Once
+}
+
+// Admit takes the seal lease for a unit of work and returns the admission
+// the caller ends with Done. A sealed or sealing store refuses it with a
+// *SealedError, before the work changes anything.
+func (s *PebbleStorage) Admit() (*Admission, error) {
+	done, err := s.admit()
+	if err != nil {
+		return nil, err
+	}
+	return &Admission{store: s, done: done}, nil
+}
+
+// Commit commits b, a batch of the admitting store, under the admission's
+// lease, taking no lease of its own. A nil admission commits b as
+// b.Commit does.
+func (a *Admission) Commit(b storage.Batch) error {
+	if a == nil {
+		return b.Commit()
+	}
+	pb, ok := b.(*pebbleBatch)
+	if !ok || pb.store != a.store {
+		return &storage.BatchError{Op: "commit", Err: &ForeignBatchError{}}
+	}
+	return pb.commit(true)
+}
+
+// Done releases the admission's lease. Calls after the first do nothing.
+func (a *Admission) Done() {
+	if a == nil {
+		return
+	}
+	a.once.Do(a.done)
+}
+
+// ForeignBatchError reports a batch committed under the admission of a store
+// that did not create it.
+type ForeignBatchError struct{}
+
+func (*ForeignBatchError) Error() string {
+	return "qrdb/storage/pebble: batch committed under another store's admission"
+}
+
 // New creates a new PebbleDB storage instance. The config is validated,
 // defaults applied, and the database opened at config.DataDir.
 // OpenHook binds extra behaviour around New's open of the database. It

@@ -240,6 +240,12 @@ func (b *pebbleBatch) DeleteRange(start, end []byte) error {
 // Commit atomically applies all batched operations. The batch is
 // considered closed after a successful commit.
 func (b *pebbleBatch) Commit() error {
+	return b.commit(false)
+}
+
+// commit is Commit; admitted says the caller already holds the store's seal
+// lease (see Admission), so the commit takes none of its own.
+func (b *pebbleBatch) commit(admitted bool) error {
 	if b.closed.Load() {
 		return &storage.BatchError{Op: "commit", Err: &storage.ClosedError{}}
 	}
@@ -256,7 +262,11 @@ func (b *pebbleBatch) Commit() error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	if err := b.store.durably(b.syncWrites, b.batch.Commit); err != nil {
+	write := b.store.durably
+	if admitted {
+		write = b.store.writeAdmitted
+	}
+	if err := write(b.syncWrites, b.batch.Commit); err != nil {
 		return &storage.BatchError{Op: "commit", Err: err}
 	}
 	b.closed.Store(true)

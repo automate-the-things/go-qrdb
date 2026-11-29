@@ -106,6 +106,11 @@ type MVCCStateMachine struct {
 	scanHeld     func(*readView)
 	closeWaiting func()
 
+	// committedHook, when set, is called by Update once its batch has
+	// committed, before it publishes the batch; nil does nothing. Tests set
+	// it to begin a seal between the commit and the publication.
+	committedHook func()
+
 	// scans counts the full-state scans (the state digest and GetHash)
 	// running outside s.mu, each holding a view. A scan joins under s.mu
 	// read-held while the database is open; Close, holding s.mu for writing
@@ -361,12 +366,27 @@ func (s *MVCCStateMachine) Update(_ context.Context, entries []sm.Entry, results
 		if s.db == nil {
 			return &NotOpenError{}
 		}
+		adm, err := s.admitUpdate()
+		if err != nil {
+			return &WriteError{Err: err}
+		}
+		defer adm.Done()
 		seq := s.applySeq.Add(1)
-		staged, applyErr := s.commit(entries, results)
+		staged, applyErr := s.commit(adm, entries, results)
 		return s.finishUpdate(seq, staged, applyErr)
 	}
+	// One seal lease covers the commit and its publication: a seal either
+	// refuses the Update before anything commits or drains until the batch
+	// is published. Released at the commit, a seal completing before the
+	// publication would leave the batch committed but unpublished.
+	adm, err := s.admitUpdate()
+	if err != nil {
+		s.mu.RUnlock()
+		return &WriteError{Err: err}
+	}
+	defer adm.Done()
 	seq := s.applySeq.Add(1)
-	staged, applyErr := s.commit(entries, results)
+	staged, applyErr := s.commit(adm, entries, results)
 	s.mu.RUnlock()
 
 	s.mu.Lock()
@@ -500,9 +520,21 @@ func (s *MVCCStateMachine) publish(b committedBatch) error {
 	return nil
 }
 
-// commit applies entries in one batch and commits it; Update holds s.mu for
+// admitUpdate takes the seal lease an Update holds from its commit through
+// its publication. A storage with no seal lease returns a nil admission,
+// which holds nothing.
+func (s *MVCCStateMachine) admitUpdate() (*pebbleStorage.Admission, error) {
+	ps, ok := s.storage.(*pebbleStorage.PebbleStorage)
+	if !ok {
+		return nil, nil
+	}
+	return ps.Admit()
+}
+
+// commit applies entries in one batch and commits it under adm, the seal
+// lease Update holds through the publication; Update holds s.mu for
 // reading.
-func (s *MVCCStateMachine) commit(entries []sm.Entry, results []sm.Result) (committedBatch, error) {
+func (s *MVCCStateMachine) commit(adm *pebbleStorage.Admission, entries []sm.Entry, results []sm.Result) (committedBatch, error) {
 	batch := s.storage.Batch()
 	defer func() { _ = batch.Close() }()
 
@@ -534,8 +566,11 @@ func (s *MVCCStateMachine) commit(entries []sm.Entry, results []sm.Result) (comm
 		}
 	}
 
-	if err := batch.Commit(); err != nil {
+	if err := adm.Commit(batch); err != nil {
 		return committedBatch{}, &WriteError{Err: err}
+	}
+	if s.committedHook != nil {
+		s.committedHook()
 	}
 	return committedBatch{
 		rev:           rev,
