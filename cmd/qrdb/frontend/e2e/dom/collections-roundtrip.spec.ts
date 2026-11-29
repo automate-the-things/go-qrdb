@@ -86,7 +86,7 @@ test("collection document round-trips create -> insert -> read -> delete against
 
   // A reload-from-server (Refresh via tab re-entry) must still show it —
   // proving persistence, not just optimistic local state.
-  await page.getByRole("tab", { name: /Secondary indexes/ }).click();
+  await page.getByRole("tab", { name: "Indexes", exact: true }).last().click();
   await page.getByRole("tab", { name: "Documents" }).click();
   await expect(page.getByText("Ada Lovelace").first()).toBeVisible({ timeout: LOAD_TIMEOUT });
 
@@ -102,7 +102,7 @@ test("collection document round-trips create -> insert -> read -> delete against
   });
 
   // Re-enter the tab: still gone after a fresh server read.
-  await page.getByRole("tab", { name: /Secondary indexes/ }).click();
+  await page.getByRole("tab", { name: "Indexes", exact: true }).last().click();
   await page.getByRole("tab", { name: "Documents" }).click();
   await expect(page.locator("table").getByText("Ada Lovelace")).toHaveCount(0, {
     timeout: LOAD_TIMEOUT,

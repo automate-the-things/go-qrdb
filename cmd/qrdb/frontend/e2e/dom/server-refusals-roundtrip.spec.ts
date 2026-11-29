@@ -120,8 +120,8 @@ test("the UI shows the server's refusal message (UI ↔ live daemon)", async ({ 
 
   await openDatabases(page);
   await page.getByRole("cell", { name: "system", exact: true }).first().click();
-  await expect(page.getByRole("heading", { name: "Database Info" })).toBeVisible({ timeout: LOAD_TIMEOUT });
-  await page.getByRole("button", { name: "Drop Database" }).click();
-  await page.getByRole("button", { name: "Confirm Drop" }).click();
+  await expect(page.getByRole("heading", { name: "Database info" })).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await page.getByTestId("database-drop").click();
+  await page.getByTestId("database-drop-confirm-confirm").click();
   await expectError(page, sys.message);
 });
