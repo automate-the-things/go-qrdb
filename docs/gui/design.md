@@ -122,7 +122,7 @@ Button, IconButton, Field (label, hint, error), TextInput, Select, Toggle, Segme
 
 - Every view uses these. No raw `<table>`, no hand-written daisyUI `modal`, no `card bg-base-200`, no inline `style=`. Remove daisyUI once nothing uses it.
 - Delete the components the views no longer use (no compat, ruling 1354).
-- Break up the views over ~600 lines (SealManager, TenantManager, VectorView, CollectionView, TimeSeriesView, KVExplorer) into a page plus sections.
+- Break up the views over ~600 lines (SealManager, VectorView, CollectionView, TimeSeriesView, KVExplorer) into a page plus sections.
 - Use lucide icons through the Svelte 5 package (`@lucide/svelte`) rather than the Svelte 4 class components typed as `any`. Every icon gets an accessible name. Users and Groups get different icons.
 
 ## Writing

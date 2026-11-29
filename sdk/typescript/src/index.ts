@@ -431,6 +431,7 @@ export type {
     TenantBarrierInitResponse,
     TenantBarrierUnsealRequest,
     TenantBarrierStatusResponse,
+    DeletedTenant,
     DeletedTenantsPage,
     ListDeletedTenantsOptions,
     ReconcileDeletedTenantsReport,

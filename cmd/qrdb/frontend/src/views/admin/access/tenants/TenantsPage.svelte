@@ -17,6 +17,7 @@
   import PageHead from "../PageHead.svelte";
   import TenantSheet from "./TenantSheet.svelte";
   import TenantCreateSheet from "./TenantCreateSheet.svelte";
+  import DeletedTenants from "./DeletedTenants.svelte";
 
   let { client }: { client: Client } = $props();
 
@@ -101,6 +102,7 @@
       {#snippet empty()}No tenant matches. Clear the filter to see all tenants.{/snippet}
     </Table>
   {/if}
+  <DeletedTenants {client} />
 </div>
 
 {#if sheet === "new"}

@@ -130,17 +130,17 @@ The UI reaches the backend only through the TypeScript SDK (`@qrdb/sdk`, `sdk/ty
 | Officer | `initializeDatabaseShamir` | components/DatabaseHoldersPanel.svelte components/wizard/database/StepDatabaseHolders.svelte | database-holders.spec.ts dom/database-holders-roundtrip.spec.ts | *verified* |
 | Officer | `listDatabaseOfficers` | components/DatabaseHoldersPanel.svelte | database-holders.spec.ts dom/database-holders-roundtrip.spec.ts | *verified* |
 | Officer | `listOfficers` | views/admin/SealManager.svelte components/ServerInitWizard.svelte | admin-seal-officers.spec.ts dom/barrier-shamir.spec.ts | *verified* |
-| Officer | `listTenantOfficers` | views/admin/TenantManager.svelte | tenant-holders.spec.ts | *verified* |
+| Officer | `listTenantOfficers` | views/admin/access/tenants/TenantHolders.svelte | tenant-holders.spec.ts | *verified* |
 | Officer | `registerDatabaseOfficer` | components/DatabaseHoldersPanel.svelte components/wizard/database/StepDatabaseHolders.svelte | database-holders.spec.ts dom/database-holders-roundtrip.spec.ts | *verified* |
 | Officer | `registerOfficer` | views/admin/SealManager.svelte components/wizard/HolderEnrolmentForms.svelte | admin-seal-officers.spec.ts | *verified* |
 | Officer | `registerRecoveryOfficer` | views/admin/SealManager.svelte | admin-seal-recovery-officers.spec.ts | *verified* |
-| Officer | `registerTenantOfficer` | views/admin/TenantManager.svelte | tenant-holders.spec.ts, dom/tenant-trust-roundtrip.spec.ts | *verified* |
+| Officer | `registerTenantOfficer` | views/admin/access/tenants/TenantHolders.svelte | tenant-holders.spec.ts, dom/tenant-trust-roundtrip.spec.ts | *verified* |
 | Officer | `revokeDatabaseOfficer` | components/DatabaseHoldersPanel.svelte | database-holders.spec.ts dom/database-holders-roundtrip.spec.ts | *verified* |
 | Officer | `revokeOfficer` | views/admin/SealManager.svelte | admin-seal-officers.spec.ts | *verified* |
-| Officer | `revokeTenantOfficer` | views/admin/TenantManager.svelte | tenant-holders.spec.ts | *verified* |
+| Officer | `revokeTenantOfficer` | views/admin/access/tenants/TenantHolders.svelte | tenant-holders.spec.ts | *verified* |
 | Officer | `startDatabaseRekey` | components/DatabaseHoldersPanel.svelte | database-holders.spec.ts dom/database-holders-roundtrip.spec.ts | *verified* |
 | Officer | `startRekey` | views/admin/SealManager.svelte | admin-seal-officers.spec.ts | *verified* |
-| Officer | `startTenantRekey` | views/admin/TenantManager.svelte | tenant-holders.spec.ts | *verified* |
+| Officer | `startTenantRekey` | views/admin/access/tenants/TenantHolders.svelte | tenant-holders.spec.ts | *verified* |
 | Officer | `unenrolDatabaseOfficer` | components/DatabaseHoldersPanel.svelte | database-holders.spec.ts dom/database-holders-roundtrip.spec.ts | *verified* |
 | Rebalance | `createPlan` | views/admin/RebalancePanel.svelte | rebalance-panel.spec.ts | *verified* |
 | Rebalance | `execute` | views/admin/RebalancePanel.svelte | rebalance-panel.spec.ts | *verified* |
@@ -157,7 +157,7 @@ The UI reaches the backend only through the TypeScript SDK (`@qrdb/sdk`, `sdk/ty
 | SQL | `query` | views/user/SQLBrowserScoped.svelte | sql-browser.spec.ts dom/sql-browser-roundtrip.spec.ts | *verified* |
 | Seal | `changePassphrase` | views/admin/SealManager.svelte | admin-seal.spec.ts | *verified* |
 | Seal | `clusterUnseal` | views/admin/SealManager.svelte | admin-seal.spec.ts | *verified* |
-| Seal | `enableEncryption` | views/admin/SealManager.svelte views/admin/TenantManager.svelte | web-mode-enable-encryption.spec.ts web-mode-tenant-enable-encryption.spec.ts | *verified* |
+| Seal | `enableEncryption` | views/admin/SealManager.svelte views/admin/access/tenants/TenantEnableEncryption.svelte | web-mode-enable-encryption.spec.ts web-mode-tenant-enable-encryption.spec.ts | *verified* |
 | Seal | `initialize` | views/admin/SealManager.svelte (re-initialise) | admin-seal.spec.ts | *verified* |
 | Seal | `initializeShamir` | views/admin/SealManager.svelte | admin-seal.spec.ts | UI *verified* |
 | Seal | `seal` | views/admin/SealManager.svelte | admin-seal.spec.ts | *verified* |
@@ -165,19 +165,22 @@ The UI reaches the backend only through the TypeScript SDK (`@qrdb/sdk`, `sdk/ty
 | Seal | `unseal` | App.svelte views/admin/SealManager.svelte | unseal.spec.ts admin-seal.spec.ts | *verified* |
 | ServerConfig | `initialized` | views/admin/Settings.svelte | admin-settings-connection.spec.ts | *verified* |
 | ServerConfig | `isEmbeddedAvailable` | views/admin/Settings.svelte | admin-settings-connection.spec.ts | *verified* |
-| Tenant | `addTrustAnchors` | views/admin/TenantDetail.svelte | tenant-trust-anchors.spec.ts | *verified* |
-| Tenant | `barrierInit` | views/admin/TenantManager.svelte  | real-backend/per-tenant-barrier.spec.ts  |  |
-| Tenant | `barrierStatus` | views/admin/TenantManager.svelte | tenant-barrier-unseal.spec.ts | *verified* |
-| Tenant | `barrierUnseal` | views/admin/TenantManager.svelte | tenant-barrier-unseal.spec.ts | *verified* |
-| Tenant | `create` | views/admin/TenantManager.svelte | tenant-crud.spec.ts tenant-volume-pool.spec.ts | *verified* |
-| Tenant | `delete` | views/admin/TenantManager.svelte | tenant-crud.spec.ts | *verified* |
-| Tenant | `get` | views/admin/TenantDetail.svelte | tenant-crud.spec.ts tenant-quotas.spec.ts | *verified* |
-| Tenant | `list` | views/admin/TenantManager.svelte components/admin/TenantSelect.svelte | tenant-crud.spec.ts | *verified* |
-| Tenant | `listTrustAnchors` | views/admin/TenantDetail.svelte | tenant-trust-anchors.spec.ts, dom/tenant-trust-roundtrip.spec.ts | *verified* |
-| Tenant | `removeTrustAnchor` | views/admin/TenantDetail.svelte | tenant-trust-anchors.spec.ts | *verified* |
-| Tenant | `update` | views/admin/TenantDetail.svelte | dom/tenant-management.spec.ts | *verified* |
-| Tenant | `updateEntitlements` | views/admin/TenantDetail.svelte | tenant-multitenancy-web.spec.ts dom/tenant-management.spec.ts | *verified* |
-| Tenant | `updateQuotas` | views/admin/TenantDetail.svelte | tenant-quotas.spec.ts tenant-multitenancy-web.spec.ts | *verified* |
+| Tenant | `addTrustAnchors` | views/admin/access/tenants/TenantTrustAnchors.svelte | tenant-trust-anchors.spec.ts | *verified* |
+| Tenant | `barrierInit` | views/admin/access/tenants/TenantBarrierInit.svelte | tenant-barrier-form.spec.ts real-backend/per-tenant-barrier.spec.ts | *verified* |
+| Tenant | `barrierStatus` | views/admin/access/tenants/TenantBarrier.svelte views/admin/access/tenants/TenantEnableEncryption.svelte | tenant-barrier-unseal.spec.ts | *verified* |
+| Tenant | `barrierUnseal` | views/admin/access/tenants/TenantBarrierUnseal.svelte | tenant-barrier-unseal.spec.ts | *verified* |
+| Tenant | `create` | views/admin/access/tenants/TenantCreateSheet.svelte | tenant-crud.spec.ts tenant-volume-pool.spec.ts | *verified* |
+| Tenant | `delete` | views/admin/access/tenants/TenantSheet.svelte | tenant-crud.spec.ts | *verified* |
+| Tenant | `get` | views/admin/access/tenants/TenantSheet.svelte | tenant-crud.spec.ts tenant-quotas.spec.ts | *verified* |
+| Tenant | `list` | views/admin/access/tenants/TenantsPage.svelte components/admin/TenantSelect.svelte | tenant-crud.spec.ts | *verified* |
+| Tenant | `listDeleted` | views/admin/access/tenants/DeletedTenants.svelte (REST only; desktop shows not available) | web-mode-deleted-tenants.spec.ts tenant-deleted-desktop.spec.ts | *verified* |
+| Tenant | `listTrustAnchors` | views/admin/access/tenants/TenantTrustAnchors.svelte | tenant-trust-anchors.spec.ts, dom/tenant-trust-roundtrip.spec.ts | *verified* |
+| Tenant | `reconcileDeleted` | views/admin/access/tenants/DeletedTenants.svelte (REST only) | web-mode-deleted-tenants.spec.ts | *verified* |
+| Tenant | `removeTrustAnchor` | views/admin/access/tenants/TenantTrustAnchors.svelte | tenant-trust-anchors.spec.ts | *verified* |
+| Tenant | `update` | views/admin/access/tenants/TenantDetails.svelte | dom/tenant-management.spec.ts | *verified* |
+| Tenant | `updateEntitlements` | views/admin/access/tenants/TenantEntitlements.svelte | tenant-multitenancy-web.spec.ts dom/tenant-management.spec.ts | *verified* |
+| Tenant | `updateQuotas` | views/admin/access/tenants/TenantQuotas.svelte | tenant-quotas.spec.ts tenant-multitenancy-web.spec.ts | *verified* |
+| Tenant | (delegation policies) | none | none | no API: no REST route in pkg/api/rest/server.go, so no SDK method and no UI action |
 | TimeSeries | `aggregate` | views/user/TimeSeriesView.svelte | timeseries-ops.spec.ts | *verified* |
 | TimeSeries | `deleteSeries` | views/user/TimeSeriesView.svelte | timeseries-advanced.spec.ts | *verified* |
 | TimeSeries | `getRetention` | views/user/TimeSeriesView.svelte | timeseries-ops.spec.ts | *verified* |
@@ -232,7 +235,7 @@ The UI reaches the backend only through the TypeScript SDK (`@qrdb/sdk`, `sdk/ty
 | VolumePool | `create` | views/admin/VolumePoolManager.svelte | admin-volume-pools.spec.ts | *verified* |
 | VolumePool | `delete` | views/admin/VolumePoolManager.svelte | admin-volume-pools.spec.ts | *verified* |
 | VolumePool | `get` | views/admin/VolumePoolManager.svelte | admin-volume-pools.spec.ts | *verified* |
-| VolumePool | `list` | views/admin/VolumePoolManager.svelte views/admin/TenantManager.svelte (pool picker) | admin-volume-pools.spec.ts | *verified* |
+| VolumePool | `list` | views/admin/VolumePoolManager.svelte views/admin/access/tenants/TenantCreateSheet.svelte (pool picker) | admin-volume-pools.spec.ts | *verified* |
 | VolumePool | `listTenants` | views/admin/VolumePoolManager.svelte | admin-volume-pools.spec.ts | *verified* |
 | VolumePool | `update` | views/admin/VolumePoolManager.svelte | admin-volume-pools.spec.ts | *verified* |
 | Watch | `watch` | views/user/WatchView.svelte | watch.spec.ts watch-advanced.spec.ts | *verified* |
@@ -282,8 +285,8 @@ One group = one implementation lane, one view or area. Ordered by user value. Ti
 | 3 | Users and roles | `users.delete`, `disable`, `enable`, `addCertBinding`, `removeCertBinding`, `getUserByCertThumbprint`; `roles.assign`, `unassign`, `delete` | views/admin/UserManager.svelte, UserDetail.svelte, RoleManager.svelte, RoleDetail.svelte; e2e/admin-users.spec.ts, e2e/admin-roles.spec.ts | mocked |
 | 4 | Invitations | `invitations.invite` (no e2e), `invitations.redeem` | components/admin/InviteUserModal.svelte; new redeem step in components/ConnectionManager.svelte; new e2e/admin-invitations.spec.ts | mocked; real for redeem |
 | 5 | KV and MVCC | `kv.get`, `exists`, `list`; `mvcc.compact`, `currentRevision`, `getRevision`, `getAtRevision`, `putWithLease` | views/user/KVExplorer.svelte, lib/kvRange.ts; e2e/kv-advanced.spec.ts, e2e/kv-explorer-restore.spec.ts | mocked; real for compact |
-| 6 | Volume pools | `volumePools.create`, `delete`, `get`, `list`, `listTenants`, `update` | new views/admin/VolumePoolManager.svelte and rail entry; pool picker in views/admin/TenantManager.svelte; new e2e/admin-volume-pools.spec.ts | mocked |
-| 7 | Tenant trust and holders | `tenants.addTrustAnchors`, `listTrustAnchors`, `removeTrustAnchor` (no e2e); `officers.registerTenantOfficer` | views/admin/TenantDetail.svelte, views/admin/TenantManager.svelte; new e2e/tenant-trust-anchors.spec.ts, e2e/tenant-holders.spec.ts | mocked |
+| 6 | Volume pools | `volumePools.create`, `delete`, `get`, `list`, `listTenants`, `update` | new views/admin/VolumePoolManager.svelte and rail entry; pool picker in views/admin/access/tenants/TenantCreateSheet.svelte; new e2e/admin-volume-pools.spec.ts | mocked |
+| 7 | Tenant trust and holders | `tenants.addTrustAnchors`, `listTrustAnchors`, `removeTrustAnchor` (no e2e); `officers.registerTenantOfficer` | views/admin/access/tenants/TenantTrustAnchors.svelte, views/admin/access/tenants/TenantHolders.svelte; new e2e/tenant-trust-anchors.spec.ts, e2e/tenant-holders.spec.ts | mocked |
 | 8 | Vector | `vector.batchUpsert`, `batchDeleteVectors`, `getVector`, `hybridSearch`, `updateMetadata` | views/user/VectorView.svelte; e2e/vector.spec.ts | mocked |
 | 9 | Time series | `timeSeries.aggregate`, `richQuery`, `getRetention`, `setRetention`, `write`, `writeBatch` | views/user/TimeSeriesView.svelte; e2e/timeseries-advanced.spec.ts | mocked; covered |
 | 10 | Seal and ceremony | `seal.clusterUnseal` (no e2e), `seal.changePassphrase`; `ceremony.status`, `ceremony.signCSR`; displays: cluster seal principal/node/at, `clusterMigration` progress, ceremony state | views/admin/SealManager.svelte; e2e/admin-seal.spec.ts; new real-backend/cluster-seal-real.spec.ts | mocked; real for cluster seal; covered |

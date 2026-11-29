@@ -291,6 +291,10 @@ export async function injectWebRestMock(
       body: JSON.stringify({ tenants: [] }),
     });
   });
+  // The tenants page lists the retired tenant ids under the list.
+  await page.route("**/v1/tenants/deleted/list**", (route) => {
+    void route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ tombstones: [] }) });
+  });
 
   // Intercept the role list (loaded by the user forms' role pickers).
   await page.route("**/roles/list**", (route) => {
