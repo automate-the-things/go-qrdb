@@ -1817,6 +1817,28 @@ export interface ListPermissionsResponse {
     readonly categories: readonly PermissionCategory[];
 }
 
+/** One built-in role's outcome in a reconcile (POST /v1/roles/reconcile). */
+export interface RoleReconcileResult {
+    /** The role's ID. */
+    readonly roleId: string;
+    /** The built-in role's name. */
+    readonly name: string;
+    /** True when the role did not exist and was created. */
+    readonly created: boolean;
+    /** Permissions the reconcile added to the role. */
+    readonly added: readonly string[];
+    /** Permissions the reconcile removed from the role. */
+    readonly removed: readonly string[];
+}
+
+/** The report of a built-in role reconcile for one tenant. */
+export interface ReconcileRolesReport {
+    /** The tenant whose built-in roles were reconciled. */
+    readonly tenantId: string;
+    /** One entry per built-in role. */
+    readonly roles: readonly RoleReconcileResult[];
+}
+
 // ---------------------------------------------------------------------------
 // Certificate management types
 // ---------------------------------------------------------------------------

@@ -103,6 +103,7 @@ The UI reaches the backend only through the TypeScript SDK (`@qrdb/sdk`, `sdk/ty
 | Index | `scan` | views/user/IndexManager.svelte views/user/CollectionView.svelte | index.spec.ts | *verified* |
 | Invitation | `invite` | components/admin/InviteUserModal.svelte | admin-invitations.spec.ts dom/invitation-redeem-roundtrip.spec.ts | *verified* |
 | Invitation | `redeem` | components/RedeemInvitationModal.svelte (from components/ConnectionManager.svelte) | admin-invitations.spec.ts dom/invitation-redeem-roundtrip.spec.ts | *verified* |
+| Invitation | (list, reissue, revoke) | none | none | no API: pkg/api/rest/server.go serves only POST /users/invite and POST /invitations/redeem, so no SDK method and no UI action |
 | KV | `delete` | views/user/KVExplorer.svelte | kv-crud.spec.ts kv-explorer-restore.spec.ts | *verified* |
 | KV | `exists` | views/user/KVExplorer.svelte (Go to key) | kv-mvcc.spec.ts dom/kv-mvcc-advanced-roundtrip.spec.ts | *verified* |
 | KV | `get` | views/user/KVExplorer.svelte (Go to key, keys-only open) | kv-mvcc.spec.ts dom/kv-mvcc-advanced-roundtrip.spec.ts | *verified* |
@@ -152,6 +153,7 @@ The UI reaches the backend only through the TypeScript SDK (`@qrdb/sdk`, `sdk/ty
 | Role | `get` | views/admin/RoleDetail.svelte | admin-roles.spec.ts | *verified* |
 | Role | `list` | views/admin/RoleManager.svelte views/admin/UserDetail.svelte | admin-roles.spec.ts | *verified* |
 | Role | `listPermissions` | components/admin/PermissionTreePicker.svelte | mandated-scenarios.spec.ts regression-bugs.spec.ts | *verified* |
+| Role | `reconcile` | views/admin/access/roles/RolesPage.svelte (REST only) | web-mode-roles-reconcile.spec.ts | *verified* |
 | Role | `unassign` | views/admin/UserDetail.svelte | admin-users.spec.ts | *verified* |
 | Role | `update` | views/admin/RoleDetail.svelte | admin-roles.spec.ts | *verified* |
 | SQL | `query` | views/user/SQLBrowserScoped.svelte | sql-browser.spec.ts dom/sql-browser-roundtrip.spec.ts | *verified* |
@@ -180,7 +182,7 @@ The UI reaches the backend only through the TypeScript SDK (`@qrdb/sdk`, `sdk/ty
 | Tenant | `update` | views/admin/access/tenants/TenantDetails.svelte | dom/tenant-management.spec.ts | *verified* |
 | Tenant | `updateEntitlements` | views/admin/access/tenants/TenantEntitlements.svelte | tenant-multitenancy-web.spec.ts dom/tenant-management.spec.ts | *verified* |
 | Tenant | `updateQuotas` | views/admin/access/tenants/TenantQuotas.svelte | tenant-quotas.spec.ts tenant-multitenancy-web.spec.ts | *verified* |
-| Tenant | (delegation policies) | none | none | no API: no REST route in pkg/api/rest/server.go, so no SDK method and no UI action |
+| Tenant | (delegation policies) | none | none | no SDK method: pkg/api/rest/server.go serves GET, POST /certs/delegate/policies and DELETE /certs/delegate/policies/{principal} (cert enrolment), but the SDK has no method for them yet, so no UI action |
 | TimeSeries | `aggregate` | views/user/TimeSeriesView.svelte | timeseries-ops.spec.ts | *verified* |
 | TimeSeries | `deleteSeries` | views/user/TimeSeriesView.svelte | timeseries-advanced.spec.ts | *verified* |
 | TimeSeries | `getRetention` | views/user/TimeSeriesView.svelte | timeseries-ops.spec.ts | *verified* |
@@ -300,7 +302,7 @@ One group = one implementation lane, one view or area. Ordered by user value. Ti
 
 | | total | in UI | with e2e |
 |---|---|---|---|
-| operations | 229 | 228 | 228 |
+| operations | 230 | 229 | 229 |
 | displays | 12 | 12 | 12 |
 
 Operations not in UI: 1 (`database.updateBarrier`: the server refuses barrier changes after creation, so the settings form shows the barrier read-only). In UI without e2e: 0. Displays not in UI: 0. Displays with a partial field gap: 0.

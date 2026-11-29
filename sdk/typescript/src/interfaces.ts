@@ -141,6 +141,7 @@ import type {
     ListRolesRequest,
     ListRolesResponse,
     ListPermissionsResponse,
+    ReconcileRolesReport,
 
     // Cert
     IssueCertRequest,
@@ -1343,6 +1344,14 @@ export interface RoleClient {
      * @returns Permission categories grouped by logical area.
      */
     listPermissions(): Promise<ListPermissionsResponse>;
+
+    /**
+     * Reconciles the built-in roles of a tenant with the permissions this
+     * build defines (POST /v1/roles/reconcile): missing roles are created,
+     * their permission sets corrected. Omit tenantId for the caller's own
+     * tenant. REST only; the desktop client throws NotImplementedError.
+     */
+    reconcile(tenantId?: string): Promise<ReconcileRolesReport>;
 }
 
 // ---------------------------------------------------------------------------

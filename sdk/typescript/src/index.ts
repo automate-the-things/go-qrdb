@@ -308,6 +308,8 @@ export type {
     UnassignRoleRequest,
     PermissionCategory,
     ListPermissionsResponse,
+    ReconcileRolesReport,
+    RoleReconcileResult,
 
     // Certificate management
     IssueCertRequest,

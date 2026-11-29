@@ -158,6 +158,7 @@ import type {
     ListNamespacesRequest,
     ListNamespacesResponse,
     ListPermissionsResponse,
+    ReconcileRolesReport,
     ListRolesRequest,
     ListRolesResponse,
     ListUsersRequest,
@@ -1281,6 +1282,9 @@ export class WailsClient implements Client {
             },
             listPermissions: async (): Promise<ListPermissionsResponse> => {
                 return b.ListPermissions() as Promise<ListPermissionsResponse>;
+            },
+            reconcile: async (): Promise<ReconcileRolesReport> => {
+                throw new NotImplementedError('roles.reconcile');
             },
         };
     }

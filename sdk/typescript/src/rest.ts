@@ -193,6 +193,8 @@ import type {
     ListNamespacesRequest,
     ListNamespacesResponse,
     ListPermissionsResponse,
+    ReconcileRolesReport,
+    RoleReconcileResult,
     ListRolesRequest,
     ListRolesResponse,
     ListUsersRequest,
@@ -2151,6 +2153,23 @@ export class RestClient implements Client {
                 this.ensureConnected();
                 return this.fetchJSON<ListPermissionsResponse>('/permissions',
                 );
+            },
+            reconcile: async (tenantId?: string): Promise<ReconcileRolesReport> => {
+                this.ensureConnected();
+                const report = await this.fetchJSON<{ tenantId: string; roles?: Partial<RoleReconcileResult>[] | null }>(
+                    '/roles/reconcile',
+                    { method: 'POST', ...jsonBody(tenantId ? { tenant_id: tenantId } : {}) },
+                );
+                return {
+                    tenantId: report.tenantId,
+                    roles: (report.roles ?? []).map((r) => ({
+                        roleId: r.roleId ?? '',
+                        name: r.name ?? '',
+                        created: r.created ?? false,
+                        added: r.added ?? [],
+                        removed: r.removed ?? [],
+                    })),
+                };
             },
         };
     }
