@@ -122,6 +122,9 @@ const (
 	// DefaultStageThreshold is the default dirty-page byte total above
 	// which a commit stages its pages before one publish.
 	DefaultStageThreshold = 4 << 20
+	// snapshotCacheBytes bounds the snapshot pages one transaction keeps
+	// (Txn.snap); a page read past it goes to the backend each time.
+	snapshotCacheBytes = 64 << 20
 	// TransportRequestBytes is the smallest default request limit of the
 	// transports a remote page store commits through (gRPC
 	// DefaultMaxMessageBytes, REST DefaultMaxBodyBytes, QUIC
@@ -811,7 +814,14 @@ type Txn struct {
 	// at commit, since the snapshot's copy is no longer part of the file.
 	floor uint32
 	dirty map[uint32][]byte
-	wrote bool
+	// snap holds the pages this transaction read from its snapshot at rev,
+	// which never changes, so SQLite's re-reads (a page cache smaller than
+	// the file, the journal's read before a write) and the commit's
+	// compare of a rewritten page reach the backend once per page. It holds
+	// at most snapshotCacheBytes of page bytes; snapBytes is its total.
+	snap      map[uint32][]byte
+	snapBytes int
+	wrote     bool
 	// rewrote is set once a page already in dirty is written again or the
 	// file shrinks (a cache spill, then the final write, or a journal
 	// played back over it and the file truncated to its old size); only
@@ -978,11 +988,14 @@ func (t *Txn) page(pgno uint32) ([]byte, error) {
 	if pgno > t.floor {
 		return make([]byte, t.meta.PageSize), nil
 	}
+	if page, ok := t.snap[pgno]; ok {
+		return page, nil
+	}
 	key, err := PageKey(t.store.db, pgno)
 	if err != nil {
 		return nil, err
 	}
-	value, found, err := t.store.backend.GetAt(t.ctx, key, t.rev)
+	value, found, err := t.snapshotPage(t.ctx, key, pgno)
 	if err != nil {
 		return nil, fmt.Errorf("sqlitevfs: read page %d of %q at revision %d: %w", pgno, t.store.db, t.rev, err)
 	}
@@ -999,6 +1012,25 @@ func (t *Txn) page(pgno uint32) ([]byte, error) {
 		return nil, fmt.Errorf("sqlitevfs: page %d of %q is %d bytes, want %d", pgno, t.store.db, len(value), t.meta.PageSize)
 	}
 	return value, nil
+}
+
+// snapshotPage reads page pgno (key) from the backend at the transaction's
+// revision and keeps a found page of the page size in snap while snap is
+// under snapshotCacheBytes. The kept slice is never written: WriteAt copies
+// into dirty and ReadAt copies out.
+func (t *Txn) snapshotPage(ctx context.Context, key []byte, pgno uint32) ([]byte, bool, error) {
+	value, found, err := t.store.backend.GetAt(ctx, key, t.rev)
+	if err != nil || !found || len(value) != int(t.meta.PageSize) {
+		return value, found, err
+	}
+	if t.snapBytes+len(value) <= snapshotCacheBytes {
+		if t.snap == nil {
+			t.snap = make(map[uint32][]byte)
+		}
+		t.snap[pgno] = value
+		t.snapBytes += len(value)
+	}
+	return value, found, nil
 }
 
 // WriteAt buffers a write of p at offset off. The first write to an empty
@@ -1287,9 +1319,12 @@ func (t *Txn) dropUnchanged(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		value, found, err := t.store.backend.GetAt(ctx, key, t.rev)
-		if err != nil {
-			return fmt.Errorf("sqlitevfs: commit %q: read page %d at revision %d: %w", t.store.db, pgno, t.rev, err)
+		value, found := t.snap[pgno]
+		if !found {
+			value, found, err = t.snapshotPage(ctx, key, pgno)
+			if err != nil {
+				return fmt.Errorf("sqlitevfs: commit %q: read page %d at revision %d: %w", t.store.db, pgno, t.rev, err)
+			}
 		}
 		if !found {
 			value = make([]byte, len(page))

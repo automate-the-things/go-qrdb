@@ -164,6 +164,79 @@ func newTestStore(t *testing.T, b Backend, db string) *Store {
 	return s
 }
 
+// getCounter counts the backend reads of each key.
+type getCounter struct {
+	*MVCCBackend
+	gets map[string]int
+}
+
+func (g *getCounter) GetAt(ctx context.Context, key []byte, rev int64) ([]byte, bool, error) {
+	g.gets[string(key)]++
+	return g.MVCCBackend.GetAt(ctx, key, rev)
+}
+
+// TestTxnReadsEachSnapshotPageOnce: a transaction reads a page of its
+// snapshot from the backend once, however often SQLite reads it again (a
+// page cache smaller than the file, the journal's read before a write) and
+// when the commit compares a rewritten page with the snapshot.
+func TestTxnReadsEachSnapshotPageOnce(t *testing.T) {
+	ctx := context.Background()
+	b := &getCounter{MVCCBackend: newTestBackend(t), gets: make(map[string]int)}
+	s := newTestStore(t, b, "app")
+	const pages = 8
+	txn, err := s.Begin(ctx)
+	if err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+	for i := range pages {
+		if _, err := txn.WriteAt(bytes.Repeat([]byte{byte(i + 1)}, 4096), int64(i)*4096); err != nil {
+			t.Fatalf("WriteAt: %v", err)
+		}
+	}
+	if _, err := txn.Commit(ctx); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+
+	clear(b.gets)
+	txn, err = s.Begin(ctx)
+	if err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+	buf := make([]byte, 4096)
+	for range 2 {
+		for i := range pages {
+			if _, err := txn.ReadAt(buf, int64(i)*4096); err != nil {
+				t.Fatalf("ReadAt: %v", err)
+			}
+			if buf[0] != byte(i+1) {
+				t.Fatalf("page %d reads %d, want %d", i+1, buf[0], i+1)
+			}
+		}
+	}
+	// Rewrite every page twice, the second time back to its snapshot
+	// bytes, so the commit compares each one with the snapshot.
+	for i := range pages {
+		if _, err := txn.WriteAt(bytes.Repeat([]byte{0xee}, 4096), int64(i)*4096); err != nil {
+			t.Fatalf("WriteAt: %v", err)
+		}
+		if _, err := txn.WriteAt(bytes.Repeat([]byte{byte(i + 1)}, 4096), int64(i)*4096); err != nil {
+			t.Fatalf("WriteAt: %v", err)
+		}
+	}
+	if _, err := txn.Commit(ctx); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+	for i := range pages {
+		key, err := PageKey("app", uint32(i+1)) //nolint:gosec // G115: i < pages
+		if err != nil {
+			t.Fatalf("PageKey: %v", err)
+		}
+		if n := b.gets[string(key)]; n != 1 {
+			t.Errorf("page %d read from the backend %d times, want 1", i+1, n)
+		}
+	}
+}
+
 func begin(t *testing.T, s *Store) *Txn {
 	t.Helper()
 	txn, err := s.Begin(t.Context())
