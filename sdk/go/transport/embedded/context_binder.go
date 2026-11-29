@@ -82,7 +82,12 @@ func (t *Transport) admit(ctx context.Context, method string) (context.Context, 
 	if err != nil {
 		return bctx, err
 	}
-	if err := ceremonyGate(bctx, method); err != nil {
+	// The binder can supply the identity the handler uses, so the bound
+	// context takes the whole ceremony admission again: the operation
+	// set, then the tenant and lifetime re-check (ErrCeremonyCheckMissing
+	// when it carries none). A cached tenant service context the binder
+	// hands back is therefore refused once its lifetime has passed.
+	if err := ceremonyAdmit(bctx, method); err != nil {
 		return ctx, err
 	}
 	return bctx, nil
@@ -95,8 +100,11 @@ func (t *Transport) bind(ctx context.Context, method string) (context.Context, e
 	if b == nil {
 		return ctx, nil
 	}
-	if bound, _ := ctx.Value(boundKey{}).(*contextBinder); bound == b {
-		return ctx, nil
+	// A nil context carries nothing bound yet; the binder decides it.
+	if ctx != nil {
+		if bound, _ := ctx.Value(boundKey{}).(*contextBinder); bound == b {
+			return ctx, nil
+		}
 	}
 	bctx, err := b.bind(ctx)
 	if err != nil {
