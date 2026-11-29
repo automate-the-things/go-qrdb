@@ -183,7 +183,7 @@ test.describe("Admin views - no barrier configured", () => {
       ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
       await assertNoLoadingSpinner(page);
-      await expect(page.getByText("No users found.")).toBeVisible({
+      await expect(page.getByTestId("users-empty")).toBeVisible({
         timeout: LOAD_TIMEOUT,
       });
       await assertNoErrorToast(page);
@@ -209,7 +209,7 @@ test.describe("Admin views - no barrier configured", () => {
       ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
       await assertNoLoadingSpinner(page);
-      await expect(page.getByText("No users found.")).toBeVisible({
+      await expect(page.getByTestId("users-empty")).toBeVisible({
         timeout: LOAD_TIMEOUT,
       });
       await assertNoErrorToast(page);

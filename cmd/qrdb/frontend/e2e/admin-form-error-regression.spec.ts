@@ -246,8 +246,8 @@ test.describe("Admin form error regression — Wails mode", () => {
   }) => {
     await navigateToUsers(page);
 
-    await page.getByRole("button", { name: "Create User" }).click();
-    await expect(page.getByText("Create User")).toBeVisible({
+    await page.getByTestId("users-create").click();
+    await expect(page.getByTestId("user-sheet")).toBeVisible({
       timeout: LOAD_TIMEOUT,
     });
 
@@ -257,15 +257,15 @@ test.describe("Admin form error regression — Wails mode", () => {
       "username already exists",
     );
 
-    await page.getByPlaceholder("Enter username").fill("duplicate-user");
-    await page.getByRole("button", { name: "Create" }).click();
+    await page.getByTestId("user-username").fill("duplicate-user");
+    await page.getByTestId("user-save").click();
 
     const alert = page.locator('[role="alert"]');
     await expect(alert).toBeVisible({ timeout: LOAD_TIMEOUT });
     await expect(alert).toContainText("already exists");
 
     // Form must remain open so the user can retry.
-    await expect(page.getByPlaceholder("Enter username")).toBeVisible();
+    await expect(page.getByTestId("user-username")).toBeVisible();
 
     await clearError(page, "UserBinding.Create");
   });
@@ -277,8 +277,8 @@ test.describe("Admin form error regression — Wails mode", () => {
   test("user create 400: validation error toast shown", async ({ page }) => {
     await navigateToUsers(page);
 
-    await page.getByRole("button", { name: "Create User" }).click();
-    await expect(page.getByText("Create User")).toBeVisible({
+    await page.getByTestId("users-create").click();
+    await expect(page.getByTestId("user-sheet")).toBeVisible({
       timeout: LOAD_TIMEOUT,
     });
 
@@ -288,8 +288,8 @@ test.describe("Admin form error regression — Wails mode", () => {
       "invalid username: must be alphanumeric",
     );
 
-    await page.getByPlaceholder("Enter username").fill("invalid user!");
-    await page.getByRole("button", { name: "Create" }).click();
+    await page.getByTestId("user-username").fill("invalid user!");
+    await page.getByTestId("user-save").click();
 
     const alert = page.locator('[role="alert"]');
     await expect(alert).toBeVisible({ timeout: LOAD_TIMEOUT });
@@ -307,8 +307,8 @@ test.describe("Admin form error regression — Wails mode", () => {
   }) => {
     await navigateToRoles(page);
 
-    await page.getByRole("button", { name: "Create Role" }).click();
-    await expect(page.getByText("Create Role")).toBeVisible({
+    await page.getByTestId("roles-create").click();
+    await expect(page.getByTestId("role-sheet")).toBeVisible({
       timeout: LOAD_TIMEOUT,
     });
 
@@ -318,15 +318,15 @@ test.describe("Admin form error regression — Wails mode", () => {
       "role name conflict: admin already exists",
     );
 
-    await page.getByPlaceholder("Enter role name").fill("admin");
-    await page.getByRole("button", { name: "Create" }).click();
+    await page.getByTestId("role-name").fill("admin");
+    await page.getByTestId("role-save").click();
 
     const alert = page.locator('[role="alert"]');
     await expect(alert).toBeVisible({ timeout: LOAD_TIMEOUT });
     await expect(alert).toContainText("admin already exists");
 
     // Form must remain open.
-    await expect(page.getByPlaceholder("Enter role name")).toBeVisible();
+    await expect(page.getByTestId("role-name")).toBeVisible();
 
     await clearError(page, "RoleBinding.Create");
   });
@@ -583,15 +583,15 @@ webTest.describe("Admin form error regression — web mode REST 409", () => {
         page.locator(".breadcrumbs").getByText("Users"),
       ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
-      await page.getByRole("button", { name: "Create User" }).click();
+      await page.getByTestId("users-create").click();
 
-      const usernameInput = page.getByPlaceholder("Enter username");
+      const usernameInput = page.getByTestId("user-username");
       if (!(await usernameInput.isVisible({ timeout: 3_000 }).catch(() => false))) {
         return;
       }
 
       await usernameInput.fill("duplicate");
-      await page.getByRole("button", { name: "Create" }).click();
+      await page.getByTestId("user-save").click();
 
       const alert = page.locator('[role="alert"]');
       await expect(alert).toBeVisible({ timeout: LOAD_TIMEOUT });
@@ -668,15 +668,15 @@ webTest.describe("Admin form error regression — web mode REST 409", () => {
         page.locator(".breadcrumbs").getByText("Users"),
       ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
-      await page.getByRole("button", { name: "Create User" }).click();
+      await page.getByTestId("users-create").click();
 
-      const usernameInput = page.getByPlaceholder("Enter username");
+      const usernameInput = page.getByTestId("user-username");
       if (!(await usernameInput.isVisible({ timeout: 3_000 }).catch(() => false))) {
         return;
       }
 
       await usernameInput.fill("bad username!");
-      await page.getByRole("button", { name: "Create" }).click();
+      await page.getByTestId("user-save").click();
 
       const alert = page.locator('[role="alert"]');
       await expect(alert).toBeVisible({ timeout: LOAD_TIMEOUT });
@@ -719,8 +719,8 @@ webTest.describe("Admin form error regression — web mode REST 409", () => {
         });
       });
 
-      // Mock the permissions endpoint used by PermissionTreePicker in the
-      // create-role form with the shape it reads ({ categories }). A wrong
+      // Mock the permissions endpoint used by RolePermissions in the
+      // create-role sheet with the shape it reads ({ categories }). A wrong
       // shape raises an unrelated error toast that races the 409 create toast.
       await page.route("**/permissions", (route) => {
         void route.fulfill({
@@ -753,15 +753,15 @@ webTest.describe("Admin form error regression — web mode REST 409", () => {
         page.locator(".breadcrumbs").getByText("Roles"),
       ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
-      await page.getByRole("button", { name: "Create Role" }).click();
+      await page.getByTestId("roles-create").click();
 
-      const nameInput = page.getByPlaceholder("Enter role name");
+      const nameInput = page.getByTestId("role-name");
       if (!(await nameInput.isVisible({ timeout: 3_000 }).catch(() => false))) {
         return;
       }
 
       await nameInput.fill("admin");
-      await page.getByRole("button", { name: "Create" }).click();
+      await page.getByTestId("role-save").click();
 
       // Wait for any error alert containing meaningful text from the 409 body.
       // We look across all alerts since the page may show multiple toasts.

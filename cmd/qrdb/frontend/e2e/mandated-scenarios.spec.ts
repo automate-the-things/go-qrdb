@@ -422,94 +422,48 @@ test.describe("Scenario D - Roles permission tree picker", () => {
     });
   }
 
-  test("permission tree renders group headings with checkboxes visible", async ({
-    page,
-  }) => {
+  /** Opens the create-role sheet once the permission categories have loaded. */
+  async function openCreateRole(page: Page): Promise<void> {
+    await page.getByTestId("roles-create").click();
+    await expect(page.getByTestId("role-permission-kv:read")).toBeVisible({ timeout: TIMEOUT });
+  }
+
+  test("the permission picker shows every group with its switches", async ({ page }) => {
     await navigateToRoles(page);
     await seedPermissions(page);
+    await openCreateRole(page);
 
-    await page.getByRole("button", { name: "Create Role" }).click();
-    await expect(
-      page.getByRole("heading", { name: "Permissions" }),
-    ).toBeVisible({ timeout: TIMEOUT });
-
-    // Checkboxes must be visible — not hidden by collapsed containers
-    const checkboxes = page.locator('input[type="checkbox"]');
-    await expect(checkboxes.first()).toBeVisible({ timeout: TIMEOUT });
-
-    const count = await checkboxes.count();
-    expect(count).toBeGreaterThan(0);
+    await expect(page.getByTestId("role-category-Key-Value").first()).toBeVisible();
+    await expect(page.getByTestId("role-category-Administration")).toBeVisible();
+    await expect(page.getByTestId("role-permissions").getByRole("switch")).toHaveCount(7);
   });
 
-  test("individual permission checkbox becomes checked when clicked", async ({
-    page,
-  }) => {
+  test("a permission switch turns on when clicked", async ({ page }) => {
     await navigateToRoles(page);
     await seedPermissions(page);
+    await openCreateRole(page);
 
-    await page.getByRole("button", { name: "Create Role" }).click();
-    await expect(
-      page.getByRole("heading", { name: "Permissions" }),
-    ).toBeVisible({ timeout: TIMEOUT });
-
-    // Find the first visible unchecked checkbox and click it
-    const checkboxes = page.locator('input[type="checkbox"]');
-    const firstCheckbox = checkboxes.first();
-    await expect(firstCheckbox).toBeVisible({ timeout: TIMEOUT });
-
-    // Click to check
-    await firstCheckbox.click();
-    await expect(firstCheckbox).toBeChecked();
+    const kvRead = page.getByTestId("role-permission-kv:read");
+    await expect(kvRead).not.toBeChecked();
+    await kvRead.click();
+    await expect(kvRead).toBeChecked();
   });
 
-  test("creating a role with permissions and clicking Create returns to list", async ({
-    page,
-  }) => {
+  test("creating a role with permissions returns to the list", async ({ page }) => {
     await navigateToRoles(page);
     await seedPermissions(page);
+    await openCreateRole(page);
 
-    await page.getByRole("button", { name: "Create Role" }).click();
-    await expect(page.getByPlaceholder("Enter role name")).toBeVisible({ timeout: TIMEOUT });
-    await page.getByPlaceholder("Enter role name").fill("test-perm-role");
+    await page.getByTestId("role-name").fill("test-perm-role");
+    await page.getByTestId("role-permission-kv:read").click();
+    await page.getByTestId("role-permission-admin:write").click();
+    await page.getByTestId("role-save").click();
 
-    // Wait for the permissions section to fully load
-    await expect(
-      page.getByRole("heading", { name: "Permissions" }),
-    ).toBeVisible({ timeout: TIMEOUT });
-
-    // Submit — the button in RoleDetail create mode is labeled "Create"
-    // (exact to avoid matching "Create Role" button)
-    const createBtn = page.getByRole("button", { name: "Create", exact: true });
-    await expect(createBtn).toBeEnabled({ timeout: TIMEOUT });
-    await createBtn.click();
-
-    // Success toast
-    const alert = page.locator('[role="alert"]');
-    await expect(alert).toBeVisible({ timeout: TIMEOUT });
-
-    // After success, onBack() is called which returns to role list
-    // The role list should now show the "Create Role" button again
-    await expect(
-      page.getByRole("button", { name: "Create Role" }),
-    ).toBeVisible({ timeout: TIMEOUT });
-  });
-
-  test("search filter narrows visible permissions", async ({ page }) => {
-    await navigateToRoles(page);
-    await seedPermissions(page);
-
-    await page.getByRole("button", { name: "Create Role" }).click();
-    await expect(
-      page.getByRole("heading", { name: "Permissions" }),
-    ).toBeVisible({ timeout: TIMEOUT });
-
-    // Type in the search box if it exists
-    const searchInput = page.getByPlaceholder(/search permission/i);
-    if (await searchInput.count() > 0) {
-      await searchInput.fill("kv:");
-      // After filtering, only KV permissions should be visible
-      await expect(page.getByText("kv:read")).toBeVisible({ timeout: TIMEOUT });
-    }
+    await expect(page.getByRole("alert").filter({ hasText: "Created role test-perm-role" })).toBeVisible({
+      timeout: TIMEOUT,
+    });
+    await expect(page.getByTestId("role-sheet")).toBeHidden();
+    await expect(page.getByTestId("roles-table-row").filter({ hasText: "test-perm-role" })).toContainText("2");
   });
 });
 

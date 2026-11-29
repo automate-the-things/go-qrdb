@@ -80,8 +80,8 @@
   import Topology from "./admin/Topology.svelte";
   import SealManager from "./admin/SealManager.svelte";
   import UsersPage from "./admin/access/users/UsersPage.svelte";
-  import RoleManager from "./admin/RoleManager.svelte";
-  import GroupManager from "./admin/GroupManager.svelte";
+  import RolesPage from "./admin/access/roles/RolesPage.svelte";
+  import GroupsPage from "./admin/access/groups/GroupsPage.svelte";
   import VolumePoolManager from "./admin/VolumePoolManager.svelte";
   import CertManager from "./admin/CertManager.svelte";
   import AuditLog from "./admin/AuditLog.svelte";
@@ -603,9 +603,9 @@
           {:else if navStore.context.view === 'users'}
             <UsersPage {client} />
           {:else if navStore.context.view === 'roles'}
-            <RoleManager {client} />
+            <RolesPage {client} />
           {:else if navStore.context.view === 'groups'}
-            <GroupManager {client} />
+            <GroupsPage {client} />
           {:else if navStore.context.view === 'volume-pools'}
             <VolumePoolManager {client} />
           {:else if navStore.context.view === 'certificates'}

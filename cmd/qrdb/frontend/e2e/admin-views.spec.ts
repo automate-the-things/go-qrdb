@@ -321,25 +321,15 @@ test.describe("Admin Views - Tenants", () => {
 test.describe("Admin Views - Users", () => {
   test.use({ mockState: stateWithDefault });
 
-  test("shows tenant filter and CrudTable", async ({ page }) => {
+  test("shows the tenant filter, search and create action", async ({ page }) => {
     await enterAdminMode(page);
     await navigateTo(page, "Users");
 
     const main = page.locator("main");
-
-    // Tenant filter is a TenantSelect dropdown ("All tenants" empty option).
-    await expect(
-      main.locator("select#user-filter-tenant"),
-    ).toBeVisible({ timeout: LOAD_TIMEOUT });
-
-    // CrudTable columns
-    await expect(main.locator("th", { hasText: "Username" })).toBeVisible({
-      timeout: LOAD_TIMEOUT,
-    });
-    // CrudTable renders the createLabel prop as the button text ("Create User").
-    await expect(
-      main.getByRole("button", { name: "Create User" }),
-    ).toBeVisible();
+    await expect(main.getByRole("heading", { name: "Users", level: 1 })).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(main.getByTestId("users-tenant")).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(main.getByTestId("users-search")).toBeVisible();
+    await expect(main.getByTestId("users-create")).toBeVisible();
   });
 });
 
@@ -350,25 +340,32 @@ test.describe("Admin Views - Users", () => {
 test.describe("Admin Views - Roles", () => {
   test.use({ mockState: stateWithDefault });
 
-  test("shows tenant filter and CrudTable", async ({ page }) => {
+  test("shows the tenant filter and create action", async ({ page }) => {
     await enterAdminMode(page);
     await navigateTo(page, "Roles");
 
     const main = page.locator("main");
+    await expect(main.getByRole("heading", { name: "Roles", level: 1 })).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(main.getByTestId("roles-tenant")).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(main.getByTestId("roles-create")).toBeVisible();
+  });
+});
 
-    // Tenant filter is a TenantSelect dropdown ("All tenants" empty option).
-    await expect(
-      main.locator("select#role-filter-tenant"),
-    ).toBeVisible({ timeout: LOAD_TIMEOUT });
+// ---------------------------------------------------------------------------
+// Groups
+// ---------------------------------------------------------------------------
 
-    // CrudTable columns
-    await expect(main.locator("th", { hasText: "Name" })).toBeVisible({
-      timeout: LOAD_TIMEOUT,
-    });
-    // CrudTable renders the createLabel prop as the button text ("Create Role").
-    await expect(
-      main.getByRole("button", { name: "Create Role" }),
-    ).toBeVisible();
+test.describe("Admin Views - Groups", () => {
+  test.use({ mockState: stateWithDefault });
+
+  test("shows the tenant filter and create action", async ({ page }) => {
+    await enterAdminMode(page);
+    await navigateTo(page, "Groups");
+
+    const main = page.locator("main");
+    await expect(main.getByRole("heading", { name: "Groups", level: 1 })).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(main.getByTestId("groups-tenant")).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(main.getByTestId("groups-create")).toBeVisible();
   });
 });
 

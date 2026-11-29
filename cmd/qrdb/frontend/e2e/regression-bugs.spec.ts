@@ -206,23 +206,18 @@ test.describe("Bug 3 - permission tree picker renders checkboxes", () => {
       page.locator(".breadcrumbs").getByText("Roles"),
     ).toBeVisible({ timeout: TIMEOUT });
 
-    // Create a role to open the edit form
-    await page.getByRole("button", { name: "Create Role" }).click();
-    await expect(page.getByPlaceholder("Enter role name")).toBeVisible({ timeout: TIMEOUT });
+    // Open the create-role sheet.
+    await page.getByTestId("roles-create").click();
+    await expect(page.getByTestId("role-name")).toBeVisible({ timeout: TIMEOUT });
 
-    // The Permissions section should be visible
-    await expect(
-      page.getByRole("heading", { name: "Permissions" }),
-    ).toBeVisible({ timeout: TIMEOUT });
-
-    // Individual permission checkboxes should be rendered and visible
-    // (Bug 3 was that nested daisyUI collapse made them invisible)
-    const checkboxes = page.locator('input[type="checkbox"]');
-    const count = await checkboxes.count();
-    expect(count).toBeGreaterThan(0);
+    // Each permission renders as a visible switch
+    // (Bug 3 was that nested daisyUI collapse made them invisible).
+    await expect(page.getByTestId("role-category-Key-Value").first()).toBeVisible({ timeout: TIMEOUT });
+    await expect(page.getByTestId("role-permission-kv:read")).toBeVisible();
+    await expect(page.getByTestId("role-permissions").getByRole("switch")).toHaveCount(6);
   });
 
-  test("toggling a group checkbox selects all permissions in the group", async ({
+  test("every permission switch of a group is visible and togglable", async ({
     page,
   }) => {
     await page.goto("/");
@@ -244,18 +239,16 @@ test.describe("Bug 3 - permission tree picker renders checkboxes", () => {
     });
 
     await page.locator("aside").getByText("Roles").click();
-    await page.getByRole("button", { name: "Create Role" }).click();
-    await expect(page.getByPlaceholder("Enter role name")).toBeVisible({ timeout: TIMEOUT });
+    await page.getByTestId("roles-create").click();
+    await expect(page.getByTestId("role-name")).toBeVisible({ timeout: TIMEOUT });
 
-    // The Permissions heading should be visible
-    await expect(
-      page.getByRole("heading", { name: "Permissions" }),
-    ).toBeVisible({ timeout: TIMEOUT });
-
-    // Checkboxes should be visible (not hidden by collapse)
-    const checkboxes = page.locator('input[type="checkbox"]');
-    const count = await checkboxes.count();
-    expect(count).toBeGreaterThan(0);
+    const group = page.getByTestId("role-category-Key-Value");
+    await expect(group.getByRole("switch")).toHaveCount(3, { timeout: TIMEOUT });
+    for (const perm of ["kv:read", "kv:write", "kv:delete"]) {
+      const toggle = page.getByTestId(`role-permission-${perm}`);
+      await toggle.click();
+      await expect(toggle).toBeChecked();
+    }
   });
 });
 
