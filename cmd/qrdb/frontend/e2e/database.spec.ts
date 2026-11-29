@@ -142,7 +142,7 @@ test.describe("Database Navigation", () => {
       await expect(page.locator("main nav").getByText("Batch", { exact: true })).toBeVisible();
 
       // Verify batch content is shown
-      await expect(page.getByRole("button", { name: "Add Operation" })).toBeVisible();
+      await expect(page.getByRole("button", { name: "Add operation" })).toBeVisible();
     });
 
     test("navigating to an admin section clears database selection", async ({ page }) => {

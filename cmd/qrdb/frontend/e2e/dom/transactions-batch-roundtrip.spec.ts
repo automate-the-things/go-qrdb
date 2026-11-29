@@ -105,11 +105,11 @@ test("transactions commit or abort atomically and a batch writes keys", async ({
     ["batch/one", "uno"],
     ["batch/two", "dos"],
   ].entries()) {
-    await page.getByRole("button", { name: "Add Operation" }).click();
+    await page.getByRole("button", { name: "Add operation" }).click();
     await page.locator("input[placeholder='Key']").nth(i).fill(key);
     await page.locator("input[placeholder='Value']").nth(i).fill(value);
   }
-  await page.getByRole("button", { name: "Execute Batch" }).click();
+  await page.getByRole("button", { name: "Execute batch" }).click();
   await expect(page.getByText("Batch executed successfully.").last()).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
