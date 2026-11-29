@@ -69,11 +69,11 @@ test.describe("Admin - Seal Manager", () => {
       const main = page.locator("main");
 
       await expect(
-        main.locator(".stat-title", { hasText: "Seal Status" }),
+        main.getByTestId("seal-status").getByText("Seal state"),
       ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
       await expect(
-        main.locator(".badge-success").getByText("Unsealed"),
+        main.getByTestId("seal-status").getByText("Unsealed"),
       ).toBeVisible();
     });
 
@@ -83,7 +83,7 @@ test.describe("Admin - Seal Manager", () => {
       const main = page.locator("main");
 
       await expect(
-        main.locator(".stat-title", { hasText: "Total Shares" }),
+        main.getByTestId("seal-status").getByText("Total shares"),
       ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
       // sharesTotal is 5.
@@ -210,7 +210,7 @@ test.describe("Admin - Seal Manager", () => {
         main.getByRole("button", { name: "Seal", exact: true }),
       ).toBeVisible();
       await expect(
-        main.locator(".badge-success").getByText("Unsealed"),
+        main.getByTestId("seal-status").getByText("Unsealed"),
       ).toBeVisible();
     });
 
@@ -267,12 +267,12 @@ test.describe("Admin - Seal Manager", () => {
       const main = page.locator("main");
 
       await expect(
-        main.locator(".stat-title", { hasText: "Seal Status" }),
+        main.getByTestId("seal-status").getByText("Seal state"),
       ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
       // Status badge should show Sealed.
       await expect(
-        main.locator(".badge-warning").getByText("Sealed"),
+        main.getByTestId("seal-status").getByText("Sealed", { exact: true }),
       ).toBeVisible({ timeout: LOAD_TIMEOUT });
     });
 
@@ -698,7 +698,7 @@ test.describe("Admin - Seal Manager: cluster seal, passphrase and ceremony", () 
       await expect(warning).toHaveClass(/alert-warning/);
       // The rest of the page still renders.
       await expect(page.getByTestId("csr-sign-btn")).toBeVisible();
-      await expect(page.getByText("Seal Status")).toBeVisible();
+      await expect(page.getByTestId("seal-status")).toBeVisible();
     });
 
     test("ceremony status error is shown in the card", async ({ page }) => {

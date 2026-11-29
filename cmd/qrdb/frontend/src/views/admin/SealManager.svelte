@@ -15,7 +15,7 @@
   limitations under the License.
 -->
 <script lang="ts">
-  import type { Client, UnsealProgress, SealMode, OfficerStatus, EnableEncryptionRequest, HolderRole, ClusterSeal, ClusterMigration, CeremonyStatusResponse } from "@qrdb/sdk";
+  import type { Client, SealMode, OfficerStatus, EnableEncryptionRequest, HolderRole, ClusterSeal, ClusterMigration, CeremonyStatusResponse } from "@qrdb/sdk";
   import { isClusterHeldError } from "../../lib/clusterHeld.ts";
   import { onMount } from "svelte";
   import { AlertTriangle, Info, RefreshCw, Lock, UserPlus, CheckCircle, Clock, AlertCircle, Copy, Download } from "@lucide/svelte";
@@ -24,6 +24,8 @@
   import PageHeader from "../../components/PageHeader.svelte";
   import HolderRekeyPanel from "../../components/HolderRekeyPanel.svelte";
   import HolderEnrolmentForms from "../../components/wizard/HolderEnrolmentForms.svelte";
+  import SealStatusSection from "./keys/SealStatusSection.svelte";
+  import UnsealSection from "./keys/UnsealSection.svelte";
 
   let { client, onReconfigure, onClusterReleased }: {
     client: Client;
@@ -36,8 +38,6 @@
     onClusterReleased?: () => void;
   } = $props();
 
-  let passphraseInput: string = $state("");
-  let unsealLoading: boolean = $state(false);
   let sealLoading: boolean = $state(false);
   let statusLoading: boolean = $state(true);
   let showSealConfirm: boolean = $state(false);
@@ -269,49 +269,6 @@
       showToast("error", msg);
     } finally {
       statusLoading = false;
-    }
-  }
-
-  /**
-   * Detects whether an unseal error message indicates a bad credential (wrong
-   * passphrase) rather than a genuine transport failure. The server maps a
-   * wrong passphrase to 403 and the error carries the decryption-failure
-   * signature; we match those robustly so real network errors stay visible.
-   */
-  function isCredentialFailure(message: string): boolean {
-    return (
-      /decryption failed/i.test(message) ||
-      /invalid credentials/i.test(message) ||
-      /\b403\b/.test(message) ||
-      /forbidden/i.test(message)
-    );
-  }
-
-  /** Unseals a passphrase-held barrier. */
-  async function handleSubmitPassphrase(): Promise<void> {
-    const secret = passphraseInput;
-    if (secret === "") {
-      showToast("warning", "The passphrase is required");
-      return;
-    }
-
-    try {
-      unsealLoading = true;
-      const progress: UnsealProgress = await client.seal.unseal(secret);
-      passphraseInput = "";
-      if (!progress.sealed) {
-        showToast("success", "Server unsealed successfully");
-      }
-      await fetchSealStatus();
-    } catch (err: unknown) {
-      const raw = err instanceof Error ? err.message : "Failed to unseal";
-      // A wrong passphrase surfaces as the server's 403 decryption-failure
-      // signature. Show a clean message rather than leaking the raw transport
-      // string; preserve the raw message for genuine transport failures.
-      showToast("error", isCredentialFailure(raw) ? "Incorrect passphrase. Please try again." : raw);
-      await fetchSealStatus();
-    } finally {
-      unsealLoading = false;
     }
   }
 
@@ -730,102 +687,10 @@
 <PageHeader title="Seal Manager" description="Manage the encryption barrier seal state and key shares" />
 
 <div class="flex flex-col gap-6">
-  <!-- Seal status display -->
-  <div class="stats bg-base-200 shadow">
-    <div class="stat">
-      <div class="stat-title">Seal Status</div>
-      <div class="stat-value text-xl">
-        {#if statusLoading}
-          <span class="loading loading-spinner loading-sm"></span>
-        {:else if !encryptionConfigured}
-          <span class="badge badge-lg badge-ghost" data-testid="seal-status-not-configured">
-            Not configured
-          </span>
-        {:else}
-          <span
-            class="badge badge-lg"
-            class:badge-warning={sealStore.sealed}
-            class:badge-success={!sealStore.sealed}
-          >
-            {sealStore.sealed ? "Sealed" : "Unsealed"}
-          </span>
-        {/if}
-      </div>
-      <div class="stat-desc">
-        {encryptionConfigured ? "Encryption barrier state" : "No encryption at rest"}
-      </div>
-    </div>
+  <SealStatusSection loading={statusLoading} configured={encryptionConfigured} />
 
-    <div class="stat">
-      <div class="stat-title">Initialized</div>
-      <div class="stat-value text-xl">
-        <span
-          class="badge badge-lg"
-          class:badge-success={sealStore.initialized}
-          class:badge-ghost={!sealStore.initialized}
-        >
-          {sealStore.initialized ? "Yes" : "No"}
-        </span>
-      </div>
-      <div class="stat-desc">Bootstrap completed</div>
-    </div>
-
-    <div class="stat">
-      <div class="stat-title">Threshold</div>
-      <div class="stat-value text-xl font-mono">{sealStore.sharesRequired}</div>
-      <div class="stat-desc">Holders needed to unseal (M)</div>
-    </div>
-
-    <div class="stat">
-      <div class="stat-title">Total Shares</div>
-      <div class="stat-value text-xl font-mono">{sealStore.sharesTotal}</div>
-      <div class="stat-desc">Generated key shares (N)</div>
-    </div>
-  </div>
-
-  <!-- Unseal section (only when sealed and encryption is configured) -->
   {#if sealStore.sealed && sealStore.initialized && encryptionConfigured}
-    <div class="card bg-base-200 shadow">
-      <div class="card-body">
-        <h2 class="card-title text-lg">Unseal</h2>
-        {#if isShamir}
-          <!-- A Shamir barrier opens through a quorum of its holders. Their
-               keys never enter this page. -->
-          <p class="text-base-content/70 text-sm" data-testid="unseal-quorum-note">
-            This barrier is held by its share holders: {sealStore.sharesRequired}
-            of {sealStore.sharesTotal} must submit. Each holder submits from the
-            qrdb CLI (<span class="font-mono">qrdb barrier quorum submit --op unseal</span>)
-            or the desktop app; this page updates when the quorum is met.
-          </p>
-        {:else}
-          <p class="text-base-content/70 text-sm">
-            Enter the barrier passphrase to unseal the encryption barrier.
-          </p>
-          <div class="form-control mt-3 gap-5">
-            <input
-              type="password"
-              class="input input-bordered input-sm"
-              placeholder="Enter passphrase"
-              data-testid="unseal-passphrase"
-              bind:value={passphraseInput}
-              onkeydown={(e: KeyboardEvent) => {
-                if (e.key === "Enter") void handleSubmitPassphrase();
-              }}
-            />
-            <button
-              class="btn btn-primary btn-sm"
-              onclick={() => void handleSubmitPassphrase()}
-              disabled={unsealLoading || passphraseInput === ""}
-            >
-              {#if unsealLoading}
-                <span class="loading loading-spinner loading-xs"></span>
-              {/if}
-              Unseal
-            </button>
-          </div>
-        {/if}
-      </div>
-    </div>
+    <UnsealSection {client} {isShamir} onchanged={fetchSealStatus} />
   {/if}
 
   <!-- Seal section (only when unsealed and encryption is configured) -->

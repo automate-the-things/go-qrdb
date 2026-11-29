@@ -43,7 +43,7 @@ async function openSealManager(page: Page): Promise<void> {
   await expect(page.locator(".breadcrumbs").getByText("Dashboard")).toBeVisible({ timeout: LOAD_TIMEOUT });
   await page.locator("aside").getByText("Seal Manager").click();
   await expect(page.locator(".breadcrumbs").getByText("Seal Manager")).toBeVisible({ timeout: LOAD_TIMEOUT });
-  await expect(page.locator("main").locator(".badge-warning").getByText("Sealed")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.locator("main").getByTestId("seal-status").getByText("Sealed", { exact: true })).toBeVisible({ timeout: LOAD_TIMEOUT });
 }
 
 test.describe("Unseal flow", () => {
@@ -57,7 +57,7 @@ test.describe("Unseal flow", () => {
       await main.getByPlaceholder("Enter passphrase").fill("correct horse");
       await main.getByRole("button", { name: "Unseal", exact: true }).click();
 
-      await expect(main.locator(".badge-success").getByText("Unsealed")).toBeVisible({ timeout: LOAD_TIMEOUT });
+      await expect(main.getByTestId("seal-status").getByText("Unsealed")).toBeVisible({ timeout: LOAD_TIMEOUT });
     });
 
     test("an empty passphrase keeps Unseal disabled", async ({ page }) => {
@@ -77,7 +77,7 @@ test.describe("Unseal flow", () => {
 
       await main.getByPlaceholder("Enter passphrase").fill("correct horse");
       await main.getByRole("button", { name: "Unseal", exact: true }).click();
-      await expect(main.locator(".badge-success").getByText("Unsealed")).toBeVisible({ timeout: LOAD_TIMEOUT });
+      await expect(main.getByTestId("seal-status").getByText("Unsealed")).toBeVisible({ timeout: LOAD_TIMEOUT });
     });
   });
 

@@ -130,7 +130,7 @@ test.describe("Bug 2 - no-encryption barrier shows 'Not configured' (not needs-i
       timeout: TIMEOUT,
     });
     await expect(
-      main.locator(".badge-success").getByText("Unsealed"),
+      main.getByTestId("seal-status").getByText("Unsealed"),
     ).toHaveCount(0);
 
     // Must NOT show any "needs initialization" language (the original bug).
@@ -296,13 +296,13 @@ test.describe("Bug 4 - SealManager initialized from server response not sharesTo
     // Server says initialized=true for a configured (passphrase) barrier, so
     // the UI must reflect the operational unsealed state, not a pending init.
     await expect(
-      main.locator(".stat-title", { hasText: "Seal Status" }),
+      main.getByTestId("seal-status").getByText("Seal state"),
     ).toBeVisible({ timeout: TIMEOUT });
 
     // Seal status badge must show Unsealed — not a pending init state — even
     // though there are zero Shamir shares.
     await expect(
-      main.locator(".badge-success").getByText("Unsealed"),
+      main.getByTestId("seal-status").getByText("Unsealed"),
     ).toBeVisible({ timeout: TIMEOUT });
   });
 });

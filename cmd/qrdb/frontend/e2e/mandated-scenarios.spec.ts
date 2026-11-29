@@ -546,7 +546,7 @@ test.describe("Scenario E1 - no-encryption server shows 'not configured', not a 
       timeout: TIMEOUT,
     });
     await expect(
-      main.locator(".badge-success").getByText("Unsealed"),
+      main.getByTestId("seal-status").getByText("Unsealed"),
     ).toHaveCount(0);
 
     // Must NOT show any "needs initialization" message (the original bug this
@@ -616,11 +616,11 @@ test.describe("Scenario E2 - passphrase server sealed/unsealed transition", () =
     const main = page.locator("main");
 
     await expect(
-      main.locator(".stat-title", { hasText: "Seal Status" }),
+      main.getByTestId("seal-status").getByText("Seal state"),
     ).toBeVisible({ timeout: TIMEOUT });
 
     await expect(
-      main.locator(".badge-warning").getByText("Sealed"),
+      main.getByTestId("seal-status").getByText("Sealed", { exact: true }),
     ).toBeVisible({ timeout: TIMEOUT });
   });
 
@@ -645,7 +645,7 @@ test.describe("Scenario E2 - passphrase server sealed/unsealed transition", () =
 
     // After unsealing, the status must flip to Unsealed
     await expect(
-      main.locator(".badge-success").getByText("Unsealed"),
+      main.getByTestId("seal-status").getByText("Unsealed"),
     ).toBeVisible({ timeout: TIMEOUT });
   });
 
@@ -686,7 +686,7 @@ test.describe("Scenario E2 - passphrase server sealed/unsealed transition", () =
 
     // Verify unsealed state
     await expect(
-      main.locator(".badge-success").getByText("Unsealed"),
+      main.getByTestId("seal-status").getByText("Unsealed"),
     ).toBeVisible({ timeout: TIMEOUT });
 
     // Seal the server
@@ -695,7 +695,7 @@ test.describe("Scenario E2 - passphrase server sealed/unsealed transition", () =
 
     // Status flips to Sealed
     await expect(
-      main.locator(".badge-warning").getByText("Sealed"),
+      main.getByTestId("seal-status").getByText("Sealed", { exact: true }),
     ).toBeVisible({ timeout: TIMEOUT });
 
     // Unseal by submitting the passphrase
@@ -707,7 +707,7 @@ test.describe("Scenario E2 - passphrase server sealed/unsealed transition", () =
 
     // Status flips back to Unsealed
     await expect(
-      main.locator(".badge-success").getByText("Unsealed"),
+      main.getByTestId("seal-status").getByText("Unsealed"),
     ).toBeVisible({ timeout: TIMEOUT });
   });
 });

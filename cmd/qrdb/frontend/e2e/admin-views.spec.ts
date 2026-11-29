@@ -245,16 +245,16 @@ test.describe("Admin Views - Seal Manager", () => {
     const main = page.locator("main");
 
     await expect(
-      main.locator(".stat-title", { hasText: "Seal Status" }),
+      main.getByTestId("seal-status").getByText("Seal state"),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
     await expect(
-      main.locator(".badge-success").getByText("Unsealed"),
+      main.getByTestId("seal-status").getByText("Unsealed"),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
     await expect(
-      main.locator(".stat-title", { hasText: "Initialized" }),
+      main.getByTestId("seal-status").getByText("Initialized"),
     ).toBeVisible();
     await expect(
-      main.locator(".stat-title", { hasText: "Total Shares" }),
+      main.getByTestId("seal-status").getByText("Total shares"),
     ).toBeVisible();
   });
 

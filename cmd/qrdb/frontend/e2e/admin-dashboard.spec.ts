@@ -713,20 +713,20 @@ test.describe("Admin - Seal Manager", () => {
 
       // Should show Seal Status stat title
       await expect(
-        main.locator(".stat-title", { hasText: "Seal Status" }),
+        main.getByTestId("seal-status").getByText("Seal state"),
       ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
       // Should show Unsealed badge in main content
-      await expect(main.locator(".badge-success").getByText("Unsealed")).toBeVisible();
+      await expect(main.getByTestId("seal-status").getByText("Unsealed")).toBeVisible();
 
       // Should show Initialized stat
       await expect(
-        main.locator(".stat-title", { hasText: "Initialized" }),
+        main.getByTestId("seal-status").getByText("Initialized"),
       ).toBeVisible();
 
       // Should show Total Shares stat
       await expect(
-        main.locator(".stat-title", { hasText: "Total Shares" }),
+        main.getByTestId("seal-status").getByText("Total shares"),
       ).toBeVisible();
     });
   });
@@ -901,10 +901,10 @@ test.describe("Admin - Seal Manager", () => {
 
       // Should show the seal status as Sealed.
       await expect(
-        main.locator(".stat-title", { hasText: "Seal Status" }),
+        main.getByTestId("seal-status").getByText("Seal state"),
       ).toBeVisible({ timeout: LOAD_TIMEOUT });
       await expect(
-        main.locator(".badge-warning").getByText("Sealed"),
+        main.getByTestId("seal-status").getByText("Sealed", { exact: true }),
       ).toBeVisible({ timeout: LOAD_TIMEOUT });
     });
   });

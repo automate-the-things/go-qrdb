@@ -157,7 +157,7 @@ test("passphrase: a wrong passphrase shows a friendly error and stays sealed, th
   await page.getByPlaceholder("Enter passphrase").fill("totally-wrong-passphrase");
   await page.getByRole("button", { name: "Unseal", exact: true }).click();
 
-  await expect(page.getByText("Incorrect passphrase. Please try again.")).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByText(/Incorrect passphrase\./)).toBeVisible({ timeout: 10_000 });
   // The raw transport strings must NOT leak to the user.
   await expect(page.getByText(/status 500/i)).toHaveCount(0);
   await expect(page.getByText(/decryption failed/i)).toHaveCount(0);
