@@ -16,6 +16,9 @@ package secure
 
 import (
 	"context"
+	"fmt"
+	"io"
+	"log/slog"
 	"sync/atomic"
 
 	"github.com/jeremyhahn/go-enclave"
@@ -304,3 +307,27 @@ func (s *Secret) Destroy() {
 	}
 	LogRelease("sealed secret", (*sealed).Destroy())
 }
+
+// redacted is what every rendering of a Secret produces: it never carries the
+// plaintext, the ciphertext or the enclave's address.
+const redacted = "[REDACTED]"
+
+// String returns "[REDACTED]". Safe on a nil receiver.
+func (s *Secret) String() string { return redacted }
+
+// GoString returns "[REDACTED]" for %#v. Safe on a nil receiver.
+func (s *Secret) GoString() string { return redacted }
+
+// Format writes "[REDACTED]" for every fmt verb, flag and width. Safe on a nil
+// receiver.
+func (s *Secret) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, redacted) }
+
+// LogValue makes slog log "[REDACTED]" in place of the Secret.
+func (s *Secret) LogValue() slog.Value { return slog.StringValue(redacted) }
+
+// MarshalText returns "[REDACTED]".
+func (s *Secret) MarshalText() ([]byte, error) { return []byte(redacted), nil }
+
+// MarshalJSON returns the JSON string "[REDACTED]": a Secret has no
+// serialized form, and a struct that embeds one must not leak it.
+func (s *Secret) MarshalJSON() ([]byte, error) { return []byte(`"` + redacted + `"`), nil }

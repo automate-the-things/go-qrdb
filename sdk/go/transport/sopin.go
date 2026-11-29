@@ -18,6 +18,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -44,9 +47,39 @@ const SOPINMetadataKey = "x-qrdb-so-pin"
 // replaces, so the wire format does not change. A barrier or ceremony
 // request's SOPin/UserPin is consumed: every transport zeroes it when the
 // call returns, whatever the outcome (see BarrierInitializeRequest).
+//
+// Every other rendering redacts: String, GoString, every fmt verb (Format),
+// slog (LogValue) and MarshalText all produce redacted and never the bytes,
+// so a Secret that reaches a log line, an error string or a %v of the request
+// struct that holds it leaks nothing.
+//
+// MarshalJSON and UnmarshalJSON are deliberately NOT redacted: the JSON body
+// is the only carrier a REST or MCP request has for the PIN, so the JSON form
+// is the wire encoding, and redacting it would send every server
+// "[REDACTED]" instead of the PIN. Never json.Marshal a Secret into a log.
 type Secret []byte
 
-// MarshalJSON encodes the secret as a JSON string.
+// redacted ("[REDACTED]") is what every non-wire rendering of a Secret produces.
+const redacted = "[REDACTED]"
+
+// String returns redacted, never the secret's bytes.
+func (s Secret) String() string { return redacted }
+
+// GoString returns redacted for %#v, never the secret's bytes.
+func (s Secret) GoString() string { return redacted }
+
+// Format writes redacted for every verb, flag and width, so %x, %d, %q
+// and the rest cannot print the bytes the way they would for a []byte.
+func (s Secret) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, redacted) }
+
+// LogValue makes slog log redacted in place of the secret.
+func (s Secret) LogValue() slog.Value { return slog.StringValue(redacted) }
+
+// MarshalText returns redacted: a text encoding is never the wire form.
+func (s Secret) MarshalText() ([]byte, error) { return []byte(redacted), nil }
+
+// MarshalJSON encodes the secret as a JSON string. This is the REST/MCP wire
+// encoding of the PIN and is therefore not redacted (see Secret).
 func (s Secret) MarshalJSON() ([]byte, error) {
 	return json.Marshal(string(s))
 }
