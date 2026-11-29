@@ -111,7 +111,7 @@ test("a saved external profile's reads go to its own address", async ({ page, ba
   const modal = page.locator(".modal-box");
   await expect(modal).toBeVisible({ timeout: 10_000 });
   await modal.getByRole("button", { name: "Server", exact: true }).click();
-  const form = modal.locator(".card", { has: page.getByRole("heading", { name: "Connect to Server" }) });
+  const form = modal.getByTestId("add-server-form");
   await expect(form).toBeVisible({ timeout: 10_000 });
   await modal.locator("#ext-name").fill("Second");
   await modal.locator("#ext-transport").selectOption("rest");
@@ -201,7 +201,7 @@ test("an unavailable saved server still reaches the profile picker", async ({ pa
   await aside.getByTitle("Add server").click();
   const modal = page.locator(".modal-box");
   await expect(modal).toBeVisible({ timeout: 10_000 });
-  const card = modal.locator(".card", { has: page.getByText("Second", { exact: true }) });
+  const card = modal.getByTestId("connection-profile").filter({ has: page.getByText("Second", { exact: true }), });
   await card.getByTitle("Delete profile").click();
   await page.getByRole("button", { name: "Delete", exact: true }).click();
   await expect(card).toHaveCount(0, { timeout: 10_000 });

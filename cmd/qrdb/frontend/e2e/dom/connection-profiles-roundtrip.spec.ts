@@ -51,7 +51,7 @@ async function openManager(page: Page): Promise<Locator> {
 
 /** The profile card with the given name. */
 function card(modal: Locator, name: string): Locator {
-  return modal.locator(".card", { has: modal.page().getByRole("heading", { name, exact: true }) });
+  return modal.getByTestId("connection-profile").filter({ has: modal.page().getByRole("heading", { name, exact: true }), });
 }
 
 test("connection profile save, activate, disconnect, reconnect, delete round-trip (UI ↔ live daemon)", async ({ page }) => {
