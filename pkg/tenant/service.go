@@ -1754,12 +1754,15 @@ func (s *TenantService) fenceMoves(ctx context.Context, tenantID string) error {
 // with the tenant exactly as it was -- which is what lets the errors it
 // returns say "nothing changed" truthfully.
 //
-// A retirement is written unconditionally rather than only when absent. A
-// re-issued delete that reaches here refreshes DeletedAt, which is the
-// honest reading -- the retirement that stuck is the one being completed --
-// and it keeps this a plain write rather than a read-modify-write over a
-// store several nodes share. An undone tombstone is the exception: it is a
-// conditional write that never replaces a retirement; see putTombstone.
+// A retirement that carries a deletion record is written once, with a
+// conditional write (see putDeletionTombstone): over no tombstone or an
+// undone one it is put, and over a retirement that already carries a
+// record it is not written at all. A re-issued or overlapping delete that
+// reaches here therefore keeps the first pass's record, its DeletedAt,
+// deletion id, actor and counts, so every pass completes, and audits, the
+// one deletion. A store without the conditional writes is refused. An undone
+// tombstone is also a conditional write that never replaces a retirement;
+// see putTombstone.
 // The id is taken as its own argument rather than read off info, because the
 // key the fence writes must be the one the caller asked about even when the
 // record it decoded disagrees.

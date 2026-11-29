@@ -482,16 +482,15 @@ func putTombstone(ctx context.Context, store undoStore, id string, ts *Tombstone
 // deletion id; the first written is the deletion, and a pass that finds a
 // retirement already written keeps it, so every pass delivers tenant_deleted
 // under that one id. An undone tombstone is replaced by a guarded swap. A
-// store without the guarded writes takes a plain put, as before.
+// store without the guarded writes is refused with ErrTombstoneStoreNotAtomic
+// before anything is written: a plain put would let one pass replace
+// another's record, and its deletion id, on a store several nodes share.
 func putDeletionTombstone(ctx context.Context, store undoStore, id string, data []byte) error {
 	key := tombstoneKey(id)
 	pia, okPIA := store.(putIfAbsenter)
 	cas, okCAS := store.(compareAndSwapper)
 	if !okPIA || !okCAS {
-		if err := store.Put(ctx, key, data); err != nil {
-			return &StoreError{Op: "put-tombstone", Err: err}
-		}
-		return nil
+		return ErrTombstoneStoreNotAtomic
 	}
 	for attempt := 0; attempt < maxTeardownFenceAttempts; attempt++ {
 		prev, err := store.Get(ctx, key)
