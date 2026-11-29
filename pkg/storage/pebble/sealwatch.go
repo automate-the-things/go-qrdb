@@ -315,7 +315,7 @@ func (w *SealWatch) sealed(err error) bool {
 }
 
 // observe records err and reports whether it was a sealed error, logging only
-// the first of an episode.
+// the first of an episode, before the episode begins.
 func (w *SealWatch) observe(err error) bool {
 	if !w.sealed(err) {
 		return false
@@ -326,10 +326,12 @@ func (w *SealWatch) observe(err error) bool {
 		w.suppressed++
 		return true
 	}
+	// Log before announcing the episode: a Flush the announcement wakes
+	// returns at once, and the episode's line is logged by then.
+	w.logger.Errorf("background error: %s; flushes and compactions stop until the barrier is unsealed", err)
 	w.episode.cause = err
 	w.cause.Store(&SealedError{Err: err})
 	close(w.episode.c)
-	w.logger.Errorf("background error: %s; flushes and compactions stop until the barrier is unsealed", err)
 	return true
 }
 
