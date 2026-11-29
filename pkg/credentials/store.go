@@ -185,3 +185,13 @@ func (b *boundStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.
 	}
 	return st.PutAllIfAllUnchanged(ctx, guards, writes)
 }
+
+// HasGuardedBatch reports what the bound store reports
+// (kvstore.GuardedBatchReporter); false while nothing is bound.
+func (b *boundStore) HasGuardedBatch() bool {
+	st, err := b.current()
+	if err != nil {
+		return false
+	}
+	return kvstore.HasGuardedBatch(st)
+}

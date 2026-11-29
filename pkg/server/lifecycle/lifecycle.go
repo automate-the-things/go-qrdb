@@ -1899,6 +1899,12 @@ func (s sealGatedStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvsto
 	return s.Store.PutAllIfAllUnchanged(ctx, guards, writes)
 }
 
+// HasGuardedBatch reports what the credential store under the seal gate
+// reports (kvstore.GuardedBatchReporter).
+func (s sealGatedStore) HasGuardedBatch() bool {
+	return kvstore.HasGuardedBatch(s.Store)
+}
+
 // buildSealServices constructs the security services that depend on the
 // seal barrier: BarrierService, CredentialService, CeremonyService,
 // TenantService, and CertProvider.

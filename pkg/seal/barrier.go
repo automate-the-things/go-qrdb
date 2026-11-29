@@ -1355,19 +1355,13 @@ var ErrGuardedBatchUnsupported = errors.New("seal: storage backend has no guarde
 // have none. Every layer between the caller and the engine reports what the
 // layer under it can do, so a consumer that needs the batch (credentials'
 // NewKVStore) refuses at construction rather than failing its first write.
-type GuardedBatchReporter interface {
-	HasGuardedBatch() bool
-}
+type GuardedBatchReporter = kvstore.GuardedBatchReporter
 
 // HasGuardedBatch reports whether s can apply PutAllIfAllUnchanged. A
 // GuardedBatchReporter answers for itself; any other s answers by offering
 // the method.
 func HasGuardedBatch(s any) bool {
-	if r, ok := s.(GuardedBatchReporter); ok {
-		return r.HasGuardedBatch()
-	}
-	_, ok := s.(guardedBatchBackend)
-	return ok
+	return kvstore.HasGuardedBatch(s)
 }
 
 // HasGuardedBatch reports whether the barrier's backend can apply a guarded
