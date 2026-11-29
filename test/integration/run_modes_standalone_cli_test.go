@@ -216,12 +216,14 @@ func TestStandaloneMode_StandardOpsAndRefusals_PerProtocol(t *testing.T) {
 				t.Error("core kv/batch/index must be true in standalone")
 			}
 			for name, v := range map[string]bool{
-				"cluster": caps.Cluster,
-				"backup":  caps.Backup, "rebalance": caps.Rebalance,
+				"cluster": caps.Cluster, "rebalance": caps.Rebalance,
 			} {
 				if v {
 					t.Errorf("capabilities %s = true, want false (raft-only)", name)
 				}
+			}
+			if !caps.Backup {
+				t.Error("capabilities backup = false, want true (a standalone node serves backup, go-qrdb#1777)")
 			}
 			for name, v := range map[string]bool{
 				"mvcc": caps.MVCC, "watch": caps.Watch, "lease": caps.Lease, "lock": caps.Lock,
