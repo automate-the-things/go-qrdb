@@ -15,7 +15,7 @@
  *   2. refused update: the tenant is deleted on the server while its form
  *      is open; Save shows the server's not-found refusal in a toast and
  *      writes nothing;
- *   3. delete: select the tenant row, Delete Selected, confirm the dialog;
+ *   3. delete: open the tenant's sheet, Delete tenant, type the ID to confirm;
  *      the row leaves the UI list and the server no longer has the tenant.
  */
 
@@ -187,29 +187,24 @@ async function createTenant(page: Page): Promise<void> {
     .getByTestId("create-tenant-admin-csr")
     .fill(generateCSR("acme-admin"));
   await page.getByRole("button", { name: "Create", exact: true }).click();
-  await expectToast(page, "success", `Tenant "${TENANT_NAME}" created.`);
+  await expectToast(page, "success", `Created tenant ${TENANT_NAME}`);
   await expect(page.getByTestId("create-tenant-admin-cert-result")).toHaveValue(
     /BEGIN CERTIFICATE/,
   );
   await page.getByTestId("create-tenant-admin-result-done").click();
 }
 
-/** Opens the tenant detail by clicking the list row showing `name`. */
+/** Opens the tenant's sheet by clicking the list row showing `name`. */
 async function openTenant(page: Page, name: string): Promise<void> {
-  await page.getByText(name).first().click();
-  await expect(
-    page.getByRole("heading", { name: `Tenant Quotas — ${TENANT_ID}` }),
-  ).toBeVisible({
+  await page.getByTestId("tenants-table").getByText(name).first().click();
+  await expect(page.getByTestId("tenant-details")).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
 }
 
-/** The info card's Name input. */
+/** The details tab's Name input. */
 function nameInput(page: Page) {
-  return page
-    .locator("label.form-control")
-    .filter({ has: page.getByText("Name", { exact: true }) })
-    .locator("input");
+  return page.getByTestId("tenant-name-input");
 }
 
 /** GET /v1/tenants/{id} on the live daemon. */
@@ -229,8 +224,8 @@ test("tenant rename round-trips through the server (UI ↔ live daemon)", async 
 
   await expect(nameInput(page)).toHaveValue(TENANT_NAME);
   await nameInput(page).fill(RENAMED);
-  await page.getByRole("button", { name: "Save", exact: true }).click();
-  await expectToast(page, "success", `Tenant "${TENANT_ID}" updated.`);
+  await page.getByTestId("save-tenant-info-btn").click();
+  await expectToast(page, "success", `Tenant ${TENANT_ID} saved.`);
   // The form repopulates from the server's response.
   await expect(nameInput(page)).toHaveValue(RENAMED);
 
@@ -241,8 +236,8 @@ test("tenant rename round-trips through the server (UI ↔ live daemon)", async 
   expect(body.isolation_type).toBe("prefix");
 
   // Back on the list the tenant shows its new name.
-  await page.getByRole("button", { name: "Back", exact: true }).click();
-  await expect(page.getByText(RENAMED).first()).toBeVisible({
+  await page.getByTestId("tenant-sheet-done").click();
+  await expect(page.getByTestId("tenants-table").getByText(RENAMED).first()).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
 });
@@ -262,11 +257,11 @@ test("refused tenant update shows the server's error and changes nothing", async
   expect(del.status()).toBe(204);
 
   await nameInput(page).fill(RENAMED);
-  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await page.getByTestId("save-tenant-info-btn").click();
   // The toast carries the server's own refusal, not a generic message.
   const toast = await expectToast(page, "error", /not found/i);
-  await expect(toast).toContainText(TENANT_ID);
-  await expect(page.getByText(`Tenant "${TENANT_ID}" updated.`)).toHaveCount(0);
+  await expect(toast).not.toContainText("Check the connection");
+  await expect(page.getByText(`Tenant ${TENANT_ID} saved.`)).toHaveCount(0);
 
   // Nothing was written: the tenant is still gone and not recreated.
   const { status } = await serverTenant(request, adminUrl);
@@ -283,13 +278,16 @@ test("tenant delete removes it from the server and the list (UI ↔ live daemon)
 
   const row = page.getByRole("row").filter({ hasText: TENANT_ID });
   await expect(row).toHaveCount(1, { timeout: LOAD_TIMEOUT });
-  await row.getByRole("checkbox").check();
-  await page.getByRole("button", { name: /Delete Selected/ }).click();
+  await row.click();
+  const sheet = page.getByTestId("tenant-sheet");
+  await expect(sheet).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await sheet.getByTestId("tenant-delete").click();
 
-  const dialog = page.getByRole("dialog");
+  const dialog = page.getByTestId("tenant-delete-confirm");
   await expect(dialog).toBeVisible();
-  await dialog.getByRole("button", { name: "Delete", exact: true }).click();
-  await expectToast(page, "success", "Deleted 1 tenant.");
+  await dialog.getByRole("textbox").fill(TENANT_ID);
+  await dialog.getByRole("button", { name: "Delete tenant" }).click();
+  await expectToast(page, "success", `Deleted tenant ${TENANT_ID}`);
 
   await expect(
     page.getByRole("row").filter({ hasText: TENANT_ID }),

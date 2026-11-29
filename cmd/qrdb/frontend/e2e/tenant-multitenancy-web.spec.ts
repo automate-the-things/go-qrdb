@@ -31,7 +31,7 @@
  */
 
 import { webTest as test, expect } from "./fixtures/web-mode-mock.ts";
-import type { Page, Route } from "@playwright/test";
+import type { Locator, Page, Route } from "@playwright/test";
 
 const LOAD_TIMEOUT = 10_000;
 
@@ -152,13 +152,14 @@ async function openTenants(page: Page): Promise<void> {
   ).toBeVisible({ timeout: LOAD_TIMEOUT });
 }
 
-/** Opens the tenant detail (quota/entitlements editor) for the seeded tenant. */
-async function openTenantDetail(page: Page): Promise<void> {
+/** Opens the seeded tenant's sheet on the given tab; returns the sheet. */
+async function openTenantDetail(page: Page, tab = "Details"): Promise<Locator> {
   await openTenants(page);
-  await page.locator("tr").filter({ hasText: TENANT_ID }).first().click();
-  await expect(
-    page.locator("h2").filter({ hasText: `Tenant Quotas — ${TENANT_ID}` }),
-  ).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await page.getByTestId("tenants-table").locator("tr").filter({ hasText: TENANT_ID }).first().click();
+  const sheet = page.getByTestId("tenant-sheet");
+  await expect(sheet.getByTestId("tenant-details")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  if (tab !== "Details") await sheet.getByRole("tab", { name: tab }).click();
+  return sheet;
 }
 
 test.describe("Multi-tenancy admin (web mode / REST payloads)", () => {
@@ -176,15 +177,14 @@ test.describe("Multi-tenancy admin (web mode / REST payloads)", () => {
   }) => {
     const captured = await installTenantRoutes(page);
 
-    await openTenantDetail(page);
-    const main = page.locator("main");
+    const sheet = await openTenantDetail(page, "Quotas");
 
-    await main.getByLabel("Max Storage (bytes)").fill("1048576");
-    await main.getByLabel("Max Database Size (bytes)").fill("524288");
-    await main.getByLabel("Max Replicas / Group").fill("3");
-    await main.getByLabel("Max Total Replicas").fill("9");
+    await sheet.getByTestId("quota-max-storage-bytes").fill("1048576");
+    await sheet.getByTestId("quota-max-database-size-bytes").fill("524288");
+    await sheet.getByTestId("quota-max-replicas-per-group").fill("3");
+    await sheet.getByTestId("quota-max-total-replicas").fill("9");
 
-    await main.getByRole("button", { name: "Save Quotas" }).click();
+    await sheet.getByTestId("save-quotas-btn").click();
 
     await expect
       .poll(() => captured.quota.body, { timeout: LOAD_TIMEOUT })
@@ -205,8 +205,7 @@ test.describe("Multi-tenancy admin (web mode / REST payloads)", () => {
   }) => {
     const captured = await installTenantRoutes(page);
 
-    await openTenantDetail(page);
-    const main = page.locator("main");
+    const main = await openTenantDetail(page, "Entitlements");
 
     // Toggle the dedicated-raft and volume-storage entitlements on, plus the
     // "raft" allowed-isolation mode.
@@ -231,8 +230,7 @@ test.describe("Multi-tenancy admin (web mode / REST payloads)", () => {
   test("(c) isolation selector offers all four modes", async ({ page }) => {
     await installTenantRoutes(page);
 
-    await openTenantDetail(page);
-    const select = page.locator("main").getByTestId("tenant-isolation-select");
+    const select = (await openTenantDetail(page)).getByTestId("tenant-isolation-select");
     await expect(select).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     const values = await select.locator("option").evaluateAll((opts) =>

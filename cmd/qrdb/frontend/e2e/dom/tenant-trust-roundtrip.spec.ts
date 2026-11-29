@@ -151,13 +151,15 @@ async function openTenants(page: Page): Promise<void> {
   await expect(page.getByRole("button", { name: "Create Tenant" })).toBeVisible({ timeout: LOAD_TIMEOUT });
 }
 
-/** Opens the tenant's detail view from the tenants table. */
+/** Opens the tenant's sheet from the tenants table, on its Trust anchors tab. */
 async function openTenantDetail(page: Page): Promise<void> {
   await openTenants(page);
-  const main = page.locator("main");
-  await expect(main.locator("table").getByText(TENANT, { exact: true }).first()).toBeVisible({ timeout: LOAD_TIMEOUT });
-  await main.locator("table").getByText(TENANT, { exact: true }).first().click();
-  await expect(page.getByText("Trust Anchors", { exact: true })).toBeVisible({ timeout: LOAD_TIMEOUT });
+  const table = page.getByTestId("tenants-table");
+  await expect(table.getByText(TENANT, { exact: true }).first()).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await table.getByText(TENANT, { exact: true }).first().click();
+  const sheet = page.getByTestId("tenant-sheet");
+  await sheet.getByRole("tab", { name: "Trust anchors" }).click({ timeout: LOAD_TIMEOUT });
+  await expect(sheet.getByTestId("tenant-trust-anchors")).toBeVisible({ timeout: LOAD_TIMEOUT });
 }
 
 // Strict tenant isolation (owner ruling 2026-10-01, pkg/tenant Confine): only
@@ -178,7 +180,7 @@ test("tenant trust anchors: a cross-tenant caller is refused and the UI says so 
   // --- List: the refusal is shown in place of the table ----------------------------
   await openTenantDetail(page);
   await expect(page.getByTestId("trust-anchors-error")).toContainText(refused, { timeout: LOAD_TIMEOUT });
-  await expect(page.getByText("No trust anchors registered.")).toHaveCount(0);
+  await expect(page.getByText(/^No trust anchors\./)).toHaveCount(0);
   await expect(page.getByTestId("trust-anchors-table")).toHaveCount(0);
 
   // --- Add: refused, the PEM stays in the form for a retry --------------------------
@@ -295,14 +297,15 @@ test("tenant trust anchors: the tenant admin adds, lists and removes one (UI ↔
 
   // --- List: an empty list, not a refusal --------------------------------------------
   await openTenantDetail(page);
-  await expect(page.getByText("No trust anchors registered.")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.getByText(/^No trust anchors\./)).toBeVisible({ timeout: LOAD_TIMEOUT });
   await expect(page.getByTestId("trust-anchors-error")).toHaveCount(0);
 
   // --- Add: the anchor reaches the daemon and the table ------------------------------
   await page.getByTestId("add-trust-anchors-input").fill(makeCACert("Acme Login CA"));
   await page.getByTestId("add-trust-anchors-btn").click();
   try {
-    await expect(page.getByTestId("trust-anchors-table")).toBeVisible({ timeout: LOAD_TIMEOUT });
+    // The table is there empty too: wait for the anchor's own row.
+    await expect(page.getByTestId("trust-anchors-table")).toContainText("Acme Login CA", { timeout: LOAD_TIMEOUT });
   } catch (err) {
     throw new Error(`add trust anchor: toasts ${await toasts(page)}\n${err}`, { cause: err });
   }
@@ -319,11 +322,12 @@ test("tenant trust anchors: the tenant admin adds, lists and removes one (UI ↔
   await expect(page.getByTestId("trust-anchors-table")).toContainText(fingerprint, { timeout: LOAD_TIMEOUT });
 
   // --- Remove: gone from the daemon and the table ------------------------------------
-  await page.getByTestId("trust-anchors-table").getByTitle("Withdraw this trust anchor").click();
+  await page.getByTestId(`remove-trust-anchor-${fingerprint}`).click();
+  await page.getByTestId("remove-trust-anchor-confirm").getByRole("button", { name: "Remove trust anchor" }).click();
   await expect(page.locator(".toast .alert").filter({ hasText: "Trust anchor removed." }).last()).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
-  await expect(page.getByText("No trust anchors registered.")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.getByText(/^No trust anchors\./)).toBeVisible({ timeout: LOAD_TIMEOUT });
   expect(await serverAnchorFingerprints(d)).toEqual([]);
 
   expect(errors).toEqual([]);

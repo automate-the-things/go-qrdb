@@ -160,9 +160,9 @@ test("volume pool: the configured pool is listed, read, updated and assigned to 
   await poolPicker.selectOption(POOL);
   // Over a barrier a tenant is created with its first admin's credential.
   await page.getByRole("textbox", { name: "Admin Username" }).fill("vol-admin");
-  await page.getByRole("textbox", { name: "Admin CSR PEM" }).fill(makeCSR("vol-admin"));
+  await page.getByTestId("create-tenant-admin-csr").fill(makeCSR("vol-admin"));
   await page.getByRole("button", { name: "Create", exact: true }).click();
-  await expectToast(page, `Tenant "${TENANT_ID}" created.`);
+  await expectToast(page, `Created tenant ${TENANT_ID}`);
   const poolTenants = await getJSON(`/v1/volume-pools/${POOL}/tenants`);
   expect(poolTenants.body.tenants).toEqual([expect.objectContaining({ tenantId: TENANT_ID })]);
   const tenantRecord = await getJSON(`/v1/tenants/${TENANT_ID}`);

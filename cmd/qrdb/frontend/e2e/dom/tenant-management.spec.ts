@@ -143,8 +143,9 @@ test.afterEach(async () => {
 });
 
 /** Resolves a quota <input> by the visible label text of its wrapping field. */
-function quotaInput(page: Page, label: string) {
-  return page.locator("label.form-control", { hasText: label }).locator("input");
+/** A quota field in the tenant sheet's Quotas tab, by its key (maxDatabases → quota-max-databases). */
+function quotaInput(page: Page, key: string) {
+  return page.getByTestId(`quota-${key.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`);
 }
 
 /** Navigates to the Tenants admin view from the loaded app shell. */
@@ -184,7 +185,7 @@ test("tenant create + quotas + entitlements round-trip (UI ↔ live daemon)", as
   await page.getByTestId("create-tenant-admin-csr").fill(generateCSR("acme-admin"));
 
   await page.getByRole("button", { name: "Create", exact: true }).click();
-  await expectToast(page, `Tenant "${TENANT_NAME}" created.`);
+  await expectToast(page, `Created tenant ${TENANT_NAME}`);
 
   // The admin's certificate is shown once; Done returns to the list.
   await expect(page.getByTestId("create-tenant-admin-cert-result")).toHaveValue(
@@ -192,37 +193,34 @@ test("tenant create + quotas + entitlements round-trip (UI ↔ live daemon)", as
   );
   await page.getByTestId("create-tenant-admin-result-done").click();
 
-  // Back on the list — open the tenant detail by clicking its row.
-  await page.getByText(TENANT_NAME).first().click();
-  await expect(page.getByRole("heading", { name: `Tenant Quotas — ${TENANT_ID}` })).toBeVisible({
-    timeout: LOAD_TIMEOUT,
-  });
+  // Back on the list — open the tenant's sheet by clicking its row.
+  await page.getByTestId("tenants-table").getByText(TENANT_NAME).first().click();
+  const sheet = page.getByTestId("tenant-sheet");
+  await expect(sheet.getByTestId("tenant-details")).toBeVisible({ timeout: LOAD_TIMEOUT });
 
   // --- 2. Set quotas (new fields + a couple existing) --------------------
-  await quotaInput(page, "Max Databases").fill(String(QUOTAS.maxDatabases));
-  await quotaInput(page, "Max Keys").fill(String(QUOTAS.maxKeys));
-  await quotaInput(page, "Max Storage (bytes)").fill(String(QUOTAS.maxStorageBytes));
-  await quotaInput(page, "Max Database Size (bytes)").fill(String(QUOTAS.maxDatabaseSizeBytes));
-  await quotaInput(page, "Max Replicas / Group").fill(String(QUOTAS.maxReplicasPerGroup));
-  await quotaInput(page, "Max Total Replicas").fill(String(QUOTAS.maxTotalReplicas));
+  await sheet.getByRole("tab", { name: "Quotas" }).click();
+  await quotaInput(page, "maxDatabases").fill(String(QUOTAS.maxDatabases));
+  await quotaInput(page, "maxKeys").fill(String(QUOTAS.maxKeys));
+  await quotaInput(page, "maxStorageBytes").fill(String(QUOTAS.maxStorageBytes));
+  await quotaInput(page, "maxDatabaseSizeBytes").fill(String(QUOTAS.maxDatabaseSizeBytes));
+  await quotaInput(page, "maxReplicasPerGroup").fill(String(QUOTAS.maxReplicasPerGroup));
+  await quotaInput(page, "maxTotalReplicas").fill(String(QUOTAS.maxTotalReplicas));
 
-  await page.getByRole("button", { name: "Save Quotas" }).click();
-  await expect(page.getByText(`Quotas updated for tenant "${TENANT_ID}".`).last()).toBeVisible({
+  await page.getByTestId("save-quotas-btn").click();
+  await expect(page.getByText(`Quotas saved for tenant ${TENANT_ID}.`).last()).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
 
   // The UI repopulates from the server response — assert it reflects the saved
   // values (i.e. the server accepted and echoed them back).
-  await expect(quotaInput(page, "Max Storage (bytes)")).toHaveValue(String(QUOTAS.maxStorageBytes));
-  await expect(quotaInput(page, "Max Database Size (bytes)")).toHaveValue(
-    String(QUOTAS.maxDatabaseSizeBytes),
-  );
-  await expect(quotaInput(page, "Max Replicas / Group")).toHaveValue(
-    String(QUOTAS.maxReplicasPerGroup),
-  );
-  await expect(quotaInput(page, "Max Total Replicas")).toHaveValue(String(QUOTAS.maxTotalReplicas));
+  await expect(quotaInput(page, "maxStorageBytes")).toHaveValue(String(QUOTAS.maxStorageBytes));
+  await expect(quotaInput(page, "maxDatabaseSizeBytes")).toHaveValue(String(QUOTAS.maxDatabaseSizeBytes));
+  await expect(quotaInput(page, "maxReplicasPerGroup")).toHaveValue(String(QUOTAS.maxReplicasPerGroup));
+  await expect(quotaInput(page, "maxTotalReplicas")).toHaveValue(String(QUOTAS.maxTotalReplicas));
 
   // --- 3. Set entitlements ----------------------------------------------
+  await sheet.getByRole("tab", { name: "Entitlements" }).click();
   await page.getByTestId("entitlement-allow-dedicated-raft").check();
   await page.getByTestId("entitlement-allow-volume-storage").check();
   await page.getByTestId("entitlement-allow-dedicated-wal").check();
@@ -230,9 +228,9 @@ test("tenant create + quotas + entitlements round-trip (UI ↔ live daemon)", as
   await page.getByTestId("allowed-mode-volume").check();
 
   await page.getByTestId("save-entitlements-btn").click();
-  await expect(page.getByText(`Entitlements updated for tenant "${TENANT_ID}".`).last()).toBeVisible(
-    { timeout: LOAD_TIMEOUT },
-  );
+  await expect(page.getByText(`Entitlements saved for tenant ${TENANT_ID}.`).last()).toBeVisible({
+    timeout: LOAD_TIMEOUT,
+  });
 
   // The toggles stay set after the server round trip.
   await expect(page.getByTestId("entitlement-allow-dedicated-raft")).toBeChecked();
