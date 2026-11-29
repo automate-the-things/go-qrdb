@@ -106,12 +106,21 @@ async function openCerts(page: Page): Promise<void> {
   });
 }
 
+function toast(page: Page, text: string) {
+  return page.locator('[role="alert"]').filter({ hasText: text }).last();
+}
+
+async function more(page: Page, item: string): Promise<void> {
+  await page.getByTestId("certs-more").getByRole("button").first().click();
+  await page.getByRole("menuitem", { name: item }).click();
+}
+
 test("a client certificate is issued, listed, exported as PKCS#12 and revoked against the live backend", async ({
   page,
   request,
 }) => {
   await openCerts(page);
-  await expect(page.getByText("No certificates issued.")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.getByTestId("certs-empty")).toContainText("No certificates issued", { timeout: LOAD_TIMEOUT });
 
   // --- The account must exist before a certificate can be issued. --------
   const created = await request.post(`${daemon!.adminUrl}/users`, {
@@ -120,57 +129,49 @@ test("a client certificate is issued, listed, exported as PKCS#12 and revoked ag
   });
   expect(created.ok(), `create user: ${created.status()} ${await created.text()}`).toBeTruthy();
 
-  // --- Issue from a CSR through the view. ----------------------------------
+  // --- Issue from a CSR through the issue sheet. ---------------------------
   const csr = makeCSR(USERNAME);
-  await page.getByRole("button", { name: "Issue", exact: true }).first().click();
-  await page.locator("input[placeholder='e.g. alice']").first().fill(USERNAME);
-  await page
-    .locator("textarea[placeholder='-----BEGIN CERTIFICATE REQUEST-----']")
-    .fill(csr.csr);
-  await page.locator("input[placeholder='8760h']").fill("8760h");
-  await page.getByRole("button", { name: "Issue", exact: true }).last().click();
-  await expect(page.getByText(`Certificate issued for "${USERNAME}"`).last()).toBeVisible({
-    timeout: LOAD_TIMEOUT,
-  });
-  await expect(page.getByText("Certificate PEM", { exact: true })).toBeVisible();
-  const certPEM = await page.locator("textarea[readonly]").first().inputValue();
+  await page.getByTestId("certs-issue").click();
+  await page.getByTestId("cert-issue-username").fill(USERNAME);
+  await page.getByTestId("cert-issue-csr").fill(csr.csr);
+  await page.getByTestId("cert-issue-ttl").fill("8760h");
+  await page.getByTestId("cert-issue-submit").click();
+  await expect(toast(page, `Issued a certificate for ${USERNAME}`)).toBeVisible({ timeout: LOAD_TIMEOUT });
+  const certPEM = await page.getByTestId("cert-issued-pem").inputValue();
   expect(certPEM).toContain("BEGIN CERTIFICATE");
+  await page.getByTestId("cert-issue-done").click();
 
-  // --- A reload lists it from the server, with its detail columns. -------
+  // --- A reload lists it from the server, with its columns. ---------------
   await page.reload();
   await openCerts(page);
-  const row = page.locator("table tbody tr").filter({ hasText: USERNAME });
+  const row = page.getByTestId("certs-table").locator("tbody tr").filter({ hasText: USERNAME });
   await expect(row).toHaveCount(1, { timeout: LOAD_TIMEOUT });
-  await expect(row.locator(".badge", { hasText: "Active" })).toBeVisible();
+  await expect(row).toContainText("Active");
   await expect(row.locator("td").nth(2)).toHaveText("system");
   const serial = (await row.locator("td").first().innerText()).trim();
   expect(serial).not.toBe("");
 
-  // --- The row detail shows the server's record. ----------------------------
-  await row.getByRole("button", { name: "Details", exact: true }).click();
+  // --- The row's sheet shows the server's record. -------------------------
+  await row.click();
   const detail = page.getByTestId("cert-detail");
   const field = (name: string) =>
     detail.locator("dt", { hasText: name }).locator("xpath=following-sibling::dd[1]");
   await expect(field("Serial")).toHaveText(serial);
   await expect(field("Tenant")).toHaveText("system");
   await expect(field("Validity remaining")).toHaveText(/^36[45] days$/);
+  await page.getByTestId("cert-sheet").getByRole("button", { name: "Close", exact: true }).click();
 
   // --- Export the issued certificate and its key as PKCS#12. -----------------
   // The archive is built in the browser; the server only reports the serial.
-  await page.getByRole("button", { name: "Export PKCS#12", exact: true }).first().click();
-  await page.locator("textarea[placeholder='Paste certificate PEM here']").fill(certPEM);
-  await page.locator("textarea[placeholder='Paste private key PEM here']").fill(csr.key);
-  await page.locator("input[placeholder='PKCS#12 passphrase']").fill(P12_PASS);
-  await page.getByRole("button", { name: "Export PKCS#12", exact: true }).last().click();
-  await expect(page.getByText("Certificate exported successfully").last()).toBeVisible({
-    timeout: LOAD_TIMEOUT,
-  });
-  const pkcs12 = await page
-    .locator("div", { has: page.getByText("PKCS#12 Data (Base64)", { exact: true }) })
-    .locator("textarea[readonly]")
-    .last()
-    .inputValue();
+  await more(page, "Export PKCS#12");
+  await page.getByTestId("cert-export-pem").fill(certPEM);
+  await page.getByTestId("cert-export-key").fill(csr.key);
+  await page.getByTestId("cert-export-passphrase").fill(P12_PASS);
+  await page.getByTestId("cert-export-submit").click();
+  await expect(toast(page, "Exported PKCS#12")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  const pkcs12 = await page.getByTestId("cert-exported-p12").inputValue();
   expect(pkcs12).not.toBe("");
+  await page.getByTestId("cert-export-done").click();
 
   const listed = await request.get(`${daemon!.adminUrl}/certs/list`, { ignoreHTTPSErrors: true });
   expect(listed.ok(), `list certs: ${listed.status()}`).toBeTruthy();
@@ -179,19 +180,18 @@ test("a client certificate is issued, listed, exported as PKCS#12 and revoked ag
   expect(record?.serial).toBe(serial);
   expect(BigInt(`0x${pkcs12Serial(pkcs12, P12_PASS)}`)).toBe(BigInt(`0x${record!.serial}`));
 
-  // --- Revoke by serial. ---------------------------------------------------
-  await page.getByRole("button", { name: "Revoke", exact: true }).first().click();
-  await page.locator("input[placeholder='e.g. 1a2b3c4d...']").fill(serial);
-  await page.getByRole("button", { name: "Revoke", exact: true }).last().click();
-  await expect(page.getByText(`Revoking serial "${serial}" is permanent.`)).toBeVisible();
-  await page.getByRole("button", { name: "Confirm Revoke", exact: true }).click();
-  await expect(page.getByText(`Certificate ${serial} revoked`).last()).toBeVisible({
-    timeout: LOAD_TIMEOUT,
-  });
+  // --- Revoke by serial, which asks first. ---------------------------------
+  await more(page, "Revoke by serial");
+  await page.getByTestId("cert-revoke-serial").fill(serial);
+  await page.getByTestId("cert-revoke-submit").click();
+  const confirm = page.getByTestId("cert-revoke-confirm");
+  await expect(confirm).toContainText(`Revoke certificate ${serial}.`);
+  await confirm.getByRole("button", { name: "Revoke", exact: true }).click();
+  await expect(toast(page, `Revoked certificate ${serial}`)).toBeVisible({ timeout: LOAD_TIMEOUT });
 
   await page.reload();
   await openCerts(page);
   await expect(
-    page.locator("table tbody tr").filter({ hasText: serial }).locator(".badge", { hasText: "Revoked" }),
-  ).toBeVisible({ timeout: LOAD_TIMEOUT });
+    page.getByTestId("certs-table").locator("tbody tr").filter({ hasText: serial }),
+  ).toContainText("Revoked", { timeout: LOAD_TIMEOUT });
 });

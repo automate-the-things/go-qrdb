@@ -83,7 +83,7 @@
   import RolesPage from "./admin/access/roles/RolesPage.svelte";
   import GroupsPage from "./admin/access/groups/GroupsPage.svelte";
   import VolumePoolManager from "./admin/VolumePoolManager.svelte";
-  import CertManager from "./admin/CertManager.svelte";
+  import CertificatesPage from "./admin/access/certificates/CertificatesPage.svelte";
   import AuditLog from "./admin/AuditLog.svelte";
   import DatabaseManager from "./admin/DatabaseManager.svelte";
   import BackupManager from "./admin/BackupManager.svelte";
@@ -609,7 +609,7 @@
           {:else if navStore.context.view === 'volume-pools'}
             <VolumePoolManager {client} />
           {:else if navStore.context.view === 'certificates'}
-            <CertManager {client} />
+            <CertificatesPage {client} />
           {:else if navStore.context.view === 'databases'}
             <DatabaseManager {client} />
           {:else if navStore.context.view === 'backups'}

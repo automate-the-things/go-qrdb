@@ -81,17 +81,6 @@ async function navigateToRoles(page: Page): Promise<void> {
   ).toBeVisible({ timeout: LOAD_TIMEOUT });
 }
 
-async function navigateToCerts(page: Page): Promise<void> {
-  await page.goto("/");
-  await expect(
-    page.locator(".breadcrumbs").getByText("Dashboard"),
-  ).toBeVisible({ timeout: LOAD_TIMEOUT });
-  await page.locator("aside").getByText("Certificates").click();
-  await expect(
-    page.locator(".breadcrumbs").getByText("Certificates"),
-  ).toBeVisible({ timeout: LOAD_TIMEOUT });
-}
-
 // ---------------------------------------------------------------------------
 // Form interaction helpers
 // ---------------------------------------------------------------------------
@@ -334,37 +323,6 @@ test.describe("Admin form error regression — Wails mode", () => {
   // -------------------------------------------------------------------------
   // Cert issue — failure shows error toast
   // -------------------------------------------------------------------------
-
-  test("cert issue failure: error toast shown", async ({ page }) => {
-    await navigateToCerts(page);
-
-    const main = page.locator("main");
-
-    // Open the Issue tab.
-    await main
-      .getByRole("button", { name: "Issue", exact: true })
-      .first()
-      .click();
-
-    const body = main.locator(".card-body");
-
-    await injectError(
-      page,
-      "CertBinding.Issue",
-      "user not found: alice",
-    );
-
-    await body.getByPlaceholder("e.g. alice").fill("alice");
-    await body
-      .getByRole("button", { name: "Issue", exact: true })
-      .click();
-
-    const alert = page.locator('[role="alert"]');
-    await expect(alert).toBeVisible({ timeout: LOAD_TIMEOUT });
-    await expect(alert).toContainText("user not found");
-
-    await clearError(page, "CertBinding.Issue");
-  });
 
   // -------------------------------------------------------------------------
   // Database wizard create failure: inline error alert shown in creating step
@@ -795,72 +753,6 @@ webTest.describe("Admin form error regression — web mode REST 409", () => {
   // Cert issue — failure shows error toast
   // -------------------------------------------------------------------------
 
-  webTest(
-    "POST /certs/issue failure: frontend shows error toast",
-    async ({ page }) => {
-      // The REST route carries no /v1 prefix (see pkg/api/rest/server.go
-      // s.routeIf(enrollOn, http.MethodPost, "/certs/issue", ...)).
-      await page.route("**/certs/issue", async (route) => {
-        await route.fulfill({
-          status: 404,
-          contentType: "application/json",
-          body: JSON.stringify({ error: "user not found: nobody" }),
-        });
-      });
-
-      await page.route("**/certs/list**", (route) => {
-        void route.fulfill({
-          status: 200,
-          contentType: "application/json",
-          body: JSON.stringify({ certs: [] }),
-        });
-      });
-
-      await page.goto("/");
-      await expect(
-        page.locator(".breadcrumbs").getByText("Dashboard"),
-      ).toBeVisible({ timeout: LOAD_TIMEOUT });
-
-      const certSidebar = page.locator("aside").getByText("Certificates");
-      if (!(await certSidebar.isVisible())) {
-        return;
-      }
-
-      await certSidebar.click();
-      await expect(
-        page.locator(".breadcrumbs").getByText("Certificates"),
-      ).toBeVisible({ timeout: LOAD_TIMEOUT });
-
-      const main = page.locator("main");
-
-      // Open the Issue tab.
-      await main
-        .getByRole("button", { name: "Issue", exact: true })
-        .first()
-        .click();
-
-      const body = main.locator(".card-body");
-      await body.getByPlaceholder("e.g. alice").fill("nobody");
-      await body.getByPlaceholder("-----BEGIN CERTIFICATE REQUEST-----").fill(
-        "-----BEGIN CERTIFICATE REQUEST-----\nmock-csr\n-----END CERTIFICATE REQUEST-----",
-      );
-      await body.getByRole("button", { name: "Issue", exact: true }).click();
-
-      // Use .first() — the list endpoint may also error and produce a toast.
-      const alert = page.locator('[role="alert"]').first();
-      await expect(alert).toBeVisible({ timeout: LOAD_TIMEOUT });
-      const text = await alert.textContent();
-      expect(text).not.toContain("undefined");
-      expect(text).not.toContain("[object Object]");
-      expect(
-        text?.includes("user not found") ||
-          text?.includes("404") ||
-          text?.includes("nobody") ||
-          text?.includes("Failed to issue") ||
-          text?.includes("transport"),
-      ).toBe(true);
-    },
-  );
 
   // -------------------------------------------------------------------------
   // Database wizard create — 409 Conflict surfaces inline error

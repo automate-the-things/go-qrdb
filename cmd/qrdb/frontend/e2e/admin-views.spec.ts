@@ -370,52 +370,6 @@ test.describe("Admin Views - Groups", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Certificates
-// ---------------------------------------------------------------------------
-
-test.describe("Admin Views - Certificates", () => {
-  test.use({ mockState: stateWithDefault });
-
-  test("shows tabbed action panel and cert table", async ({ page }) => {
-    await enterAdminMode(page);
-    await navigateTo(page, "Certificates");
-
-    const main = page.locator("main");
-
-    // The action panel tab buttons are always visible.
-    await expect(
-      main.getByRole("button", { name: "Issue", exact: true }),
-    ).toBeVisible({ timeout: LOAD_TIMEOUT });
-    await expect(
-      main.getByRole("button", { name: "Enroll", exact: true }),
-    ).toBeVisible({ timeout: LOAD_TIMEOUT });
-    await expect(
-      main.getByRole("button", { name: "Export PKCS#12" }),
-    ).toBeVisible({ timeout: LOAD_TIMEOUT });
-    await expect(
-      main.getByRole("button", { name: "Revoke", exact: true }),
-    ).toBeVisible({ timeout: LOAD_TIMEOUT });
-
-    // Empty state message is shown when no certs exist yet.
-    await expect(main.getByText("No certificates issued.")).toBeVisible({
-      timeout: LOAD_TIMEOUT,
-    });
-  });
-
-  test("shows Issue Certificate action", async ({ page }) => {
-    await enterAdminMode(page);
-    await navigateTo(page, "Certificates");
-
-    const main = page.locator("main");
-
-    // Issue tab button is always present in the action panel header.
-    await expect(
-      main.getByRole("button", { name: "Issue", exact: true }),
-    ).toBeVisible({ timeout: LOAD_TIMEOUT });
-  });
-});
-
-// ---------------------------------------------------------------------------
 // Databases
 // ---------------------------------------------------------------------------
 
@@ -534,7 +488,7 @@ test.describe("Admin Views - Settings", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Uncaught page error detection — Tenants and Certificates
+// Uncaught page error detection — Tenants (the certificates page: admin-certs.spec.ts)
 //
 // Registers a page.on('pageerror') listener before navigation and asserts that
 // no uncaught JavaScript exceptions are thrown when the views load and render
@@ -564,26 +518,6 @@ test.describe("Admin Views - No Uncaught Errors on Load", () => {
     ).toHaveLength(0);
   });
 
-  test("CertManager does not throw uncaught errors when loaded", async ({ page }) => {
-    const pageErrors: Error[] = [];
-    page.on("pageerror", (err) => pageErrors.push(err));
-
-    await enterAdminMode(page);
-    await navigateTo(page, "Certificates");
-
-    // The empty-store message confirms CertBinding.List resolved and the view
-    // rendered its result, so any error from the load has surfaced.
-    const main = page.locator("main");
-    await expect(
-      main.getByRole("button", { name: "Issue", exact: true }),
-    ).toBeVisible({ timeout: LOAD_TIMEOUT });
-    await expect(main.getByText("No certificates issued.")).toBeVisible({ timeout: LOAD_TIMEOUT });
-
-    expect(
-      pageErrors.map((e) => e.message),
-      "CertManager must not produce uncaught JavaScript errors",
-    ).toHaveLength(0);
-  });
 
   test.describe("with no tenants", () => {
     test.use({ mockState: { ...stateWithDefault, tenants: [] } });
@@ -607,23 +541,4 @@ test.describe("Admin Views - No Uncaught Errors on Load", () => {
     });
   });
 
-  test("CertManager renders empty state when API returns no certificates", async ({ page }) => {
-    const pageErrors: Error[] = [];
-    page.on("pageerror", (err) => pageErrors.push(err));
-
-    await enterAdminMode(page);
-    await navigateTo(page, "Certificates");
-
-    const main = page.locator("main");
-    // Empty state message shown when cert store is empty; it renders only once
-    // the load has resolved.
-    await expect(
-      main.getByText("No certificates issued."),
-    ).toBeVisible({ timeout: LOAD_TIMEOUT });
-
-    expect(
-      pageErrors.map((e) => e.message),
-      "CertManager must not produce uncaught errors with empty cert list",
-    ).toHaveLength(0);
-  });
 });
