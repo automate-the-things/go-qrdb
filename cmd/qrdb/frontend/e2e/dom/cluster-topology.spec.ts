@@ -220,25 +220,25 @@ test("multi-node cluster: Rebalance page loads a real, zero-hotspots imbalance r
   await expect(page.getByText("Seal Manager")).toBeVisible({ timeout: LOAD_TIMEOUT });
 
   await page.locator("aside").getByText("Rebalance", { exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Rebalance Plan" })).toBeVisible({
+  await expect(page.getByRole("heading", { name: "Plan", exact: true })).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
 
   const main = page.locator("main");
 
-  // The three stat cards must render: Imbalance Score, Nodes, Hotspots. If
+  // The three stats must render: Imbalance score, Nodes, Hotspots. If
   // report.hotspots were still evaluated unconditionally, the whole section
-  // (including the other two stat cards, which render first) would never
+  // (including the other two stats, which render first) would never
   // reach the DOM because the exception aborts the entire template render.
-  await expect(main.getByText("Imbalance Score")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(main.getByText("Imbalance score")).toBeVisible({ timeout: LOAD_TIMEOUT });
   await expect(main.getByText("Nodes", { exact: true })).toBeVisible();
-  const hotspotsCard = main.locator(".surface-panel", { hasText: "Hotspots" });
+  const hotspotsCard = main.locator("dl > div", { hasText: "Hotspots" });
   await expect(hotspotsCard).toBeVisible();
   await expect(hotspotsCard.getByText("0", { exact: true })).toBeVisible();
 
-  // The Node Load table must also render (proves the render did not abort
-  // partway through, before reaching the section after the stat cards).
-  await expect(main.getByText("Node Load")).toBeVisible();
+  // The node load table must also render (proves the render did not abort
+  // partway through, before reaching the section after the stats).
+  await expect(main.getByRole("heading", { name: "Node load" })).toBeVisible();
 
   // No unhandled JS exception (the "Cannot read properties of undefined
   // (reading 'length')" symptom) fired anywhere during the load.

@@ -88,7 +88,7 @@
   import AuditLog from "./admin/AuditLog.svelte";
   import DatabaseManager from "./admin/DatabaseManager.svelte";
   import BackupManager from "./admin/BackupManager.svelte";
-  import RebalancePanel from "./admin/RebalancePanel.svelte";
+  import RebalancePanel from "./cluster/RebalancePage.svelte";
   import CredentialManager from "./admin/CredentialManager.svelte";
   import Settings from "./admin/Settings.svelte";
   import DaemonPanel from "../components/admin/DaemonPanel.svelte";

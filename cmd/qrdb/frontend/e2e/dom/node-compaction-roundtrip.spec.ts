@@ -109,18 +109,18 @@ test("Rebalance page shows the server's statistics for the system shard", async 
   await openAdminView(page, "Rebalance");
   const card = page.getByTestId("shard-stats-card");
   await expect(card).toBeVisible({ timeout: LOAD_TIMEOUT });
-  await card.getByLabel("Shard ID").fill("1");
-  await card.getByRole("button", { name: "Load Stats" }).click();
+  await card.getByLabel("Shard id").fill("1");
+  await card.getByRole("button", { name: "Show shard statistics" }).click();
 
-  const panel = page.getByTestId("shard-stats-panel");
-  const table = panel.locator("table");
-  await expect(table).toBeVisible({ timeout: LOAD_TIMEOUT });
-  const cell = (label: string) => table.locator("tr", { has: page.locator("th", { hasText: label }) }).locator("td");
+  const fields = page.getByTestId("shard-stats-panel").getByTestId("shard-stats-fields");
+  await expect(fields).toBeVisible({ timeout: LOAD_TIMEOUT });
+  const cell = (label: string) =>
+    fields.locator("div", { has: page.locator("dt", { hasText: new RegExp(`^${label}$`) }) }).locator("dd");
   const field = (snake: string, camel: string) => stats[snake] ?? stats[camel];
 
-  await expect(cell("Shard ID")).toHaveText(String(field("shard_id", "shardId")));
+  await expect(cell("Shard id")).toHaveText(String(field("shard_id", "shardId")));
   await expect(cell("Keys")).toHaveText(String(field("key_count", "keyCount")));
-  await expect(cell("Bytes")).toContainText(`(${String(field("byte_count", "byteCount"))})`);
-  await expect(cell("Leader Replica")).toHaveText(String(field("leader_id", "leaderId")));
+  await expect(cell("Size")).toContainText(`(${String(field("byte_count", "byteCount"))} bytes)`);
+  await expect(cell("Leader replica")).toHaveText(String(field("leader_id", "leaderId")));
   await expect(cell("Replicas")).toHaveText(String(field("replica_count", "replicaCount")));
 });
