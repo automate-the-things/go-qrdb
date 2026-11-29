@@ -63,6 +63,12 @@ func NewKVStore(kv kvstore.KVStore) (Store, error) {
 	if !ok {
 		return nil, ErrStoreNotAtomic
 	}
+	// A barrier store always offers the batch by type and forwards it to
+	// its backend, which may have none: ask, so the store is refused here
+	// rather than at its first write.
+	if !seal.HasGuardedBatch(kv) {
+		return nil, ErrStoreNotAtomic
+	}
 	return kvStore{atomicKV}, nil
 }
 

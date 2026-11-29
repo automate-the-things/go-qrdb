@@ -19,6 +19,7 @@ import (
 	"context"
 	"sync"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 )
 
@@ -120,6 +121,30 @@ func (a *BackendStorageAdapter) CompareAndSwap(ctx context.Context, key string, 
 		return false, err
 	}
 	return true, nil
+}
+
+// HasGuardedBatch reports whether the inner backend can apply a guarded
+// batch (seal.GuardedBatchReporter), so a barrier over this adapter, and a
+// credential store over that barrier, learn it at construction.
+func (a *BackendStorageAdapter) HasGuardedBatch() bool {
+	return seal.HasGuardedBatch(a.inner)
+}
+
+// PutAllIfAllUnchanged applies every write in one atomic batch of the inner
+// backend, and only while every guard holds. It never checks the guards and
+// then writes one key at a time: an inner backend without a guarded batch
+// (GuardedBatchBackend) is refused with *kvstore.GuardedBatchUnsupportedError.
+//
+// It takes writeMu as the adapter's other guarded verbs do, so the batch
+// cannot land between one of their reads and its write.
+func (a *BackendStorageAdapter) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+	batcher, ok := a.inner.(GuardedBatchBackend)
+	if !ok {
+		return false, &kvstore.GuardedBatchUnsupportedError{Err: seal.ErrGuardedBatchUnsupported}
+	}
+	a.writeMu.Lock()
+	defer a.writeMu.Unlock()
+	return batcher.PutAllIfAllUnchanged(ctx, guards, writes)
 }
 
 // Delete removes the string key.

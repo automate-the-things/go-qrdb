@@ -164,6 +164,13 @@ func (a *StorageAdapter) CompareAndSwap(_ context.Context, key string, expected,
 	return true, nil
 }
 
+// HasGuardedBatch reports whether the engine under the adapter commits
+// batches, which PutAllIfAllUnchanged needs.
+func (a *StorageAdapter) HasGuardedBatch() bool {
+	_, ok := a.inner.(batchingStorage)
+	return ok
+}
+
 // PutAllIfAllUnchanged applies every write in one committed batch, and only
 // while every guard holds against the bytes stored now: a nil Guard.Value
 // requires the key to be absent, any other value requires it to be present
