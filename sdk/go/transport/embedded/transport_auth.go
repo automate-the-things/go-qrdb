@@ -16,7 +16,6 @@ package embedded
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
@@ -204,7 +203,7 @@ func (t *Transport) ActivateWithCertBinding(ctx context.Context, userID uint64, 
 	if err != nil {
 		return nil, err
 	}
-	return ceremonyTransportUser(ctx, t.userAuthFactorSvc, u)
+	return userToTransport(ctx, t.userAuthFactorSvc, u)
 }
 
 // RemoveCertBinding withdraws an mTLS SPKI thumbprint from a user via the
@@ -360,12 +359,18 @@ func (t *Transport) ActivatePending(ctx context.Context, userID uint64) (*transp
 	return ceremonyTransportUser(ctx, t.userAuthFactorSvc, u)
 }
 
-// RecordLogin records a successful login of user userID at at: it raises the
+// RecordLogin records a successful login of user userID: it raises the
 // user's LastAuth high-water mark and writes nothing else (the store's
 // LastAuth-only conditional merge, which never moves the mark backwards). It
-// is authorized as users:update and is the one write a tenant service
+// is authorized as users:record_login and is the one write a tenant service
 // ceremony may make outside activation; UpdateUser, which writes any field,
-// stays refused to it. A zero at is refused with *transport.RequestError.
+// stays refused to it.
+//
+// The time recorded is the server's: a zero at records now, and an at later
+// than now is clamped to now, so a caller can never pin the mark in the
+// future and make every later login look stale. Only an active account
+// records a login: a pending, suspended, locked, disabled or deleting one is
+// refused with *transport.AccountNotActiveError and nothing is written.
 func (t *Transport) RecordLogin(ctx context.Context, userID uint64, at time.Time) error {
 	ctx, err := t.admit(ctx, "RecordLogin")
 	if err != nil {
@@ -374,19 +379,32 @@ func (t *Transport) RecordLogin(ctx context.Context, userID uint64, at time.Time
 	if t.userSvc == nil {
 		return &transport.NotImplementedError{Method: "RecordLogin"}
 	}
-	if at.IsZero() {
-		return &transport.RequestError{Method: "RecordLogin", Err: errRecordLoginZeroTime}
-	}
-	if err := t.authorizeUserTarget(ctx, userID, permission.UsersUpdate); err != nil {
+	if err := t.authorizeUserTarget(ctx, userID, permission.UsersRecordLogin); err != nil {
 		return err
 	}
-	utc := at.UTC()
-	_, err = t.userSvc.UpdateUser(ctx, &user.UpdateUserRequest{ID: userID, LastAuth: &utc})
+	u, err := t.userSvc.GetUser(ctx, userID)
+	if err != nil {
+		return err
+	}
+	if u == nil {
+		return &user.UserNotFoundError{ID: userID}
+	}
+	if !u.Lifecycle.CanAuthenticate() {
+		return &transport.AccountNotActiveError{ID: userID, Lifecycle: string(u.Lifecycle)}
+	}
+	stamp := recordLoginTime(at, time.Now())
+	_, err = t.userSvc.UpdateUser(ctx, &user.UpdateUserRequest{ID: userID, LastAuth: &stamp})
 	return err
 }
 
-// errRecordLoginZeroTime is the cause of RecordLogin's refusal of a zero time.
-var errRecordLoginZeroTime = errors.New("embedded: RecordLogin needs a login time")
+// recordLoginTime is the LastAuth RecordLogin writes for a supplied at: now
+// when at is zero or later than now, at otherwise, in UTC.
+func recordLoginTime(at, now time.Time) time.Time {
+	if at.IsZero() || at.After(now) {
+		return now.UTC()
+	}
+	return at.UTC()
+}
 
 // DisableUser deactivates a user account via the embedded user service.
 func (t *Transport) DisableUser(ctx context.Context, id uint64) error {

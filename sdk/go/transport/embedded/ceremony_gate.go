@@ -19,6 +19,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
@@ -26,19 +27,18 @@ import (
 // ceremonyOperations is the fixed set of embedded methods a tenant service
 // ceremony identity (auth.IsTenantServiceCeremony) may call, each with the
 // grant it needs, and nothing else (owner ruling 362): read one user of its
-// tenant by id or by email; activate a pending user (ActivatePending, and
-// ActivateWithCertBinding, which binds and activates in one write and
-// refuses every other lifecycle state with *user.AccountNotPendingError);
-// and record a login (RecordLogin, the LastAuth write alone). Every other
-// method -- UpdateUser and EnableUser included, so every other user field,
-// LastAuth-adjacent ones included -- is refused with
-// *auth.CeremonyOperationRefusedError whatever the node's grants hold.
+// tenant by id or by email; activate a pending user (ActivatePending); and
+// record a login (RecordLogin, the LastAuth write alone, under its own
+// users:record_login grant). None of them changes a credential. Every other
+// method -- UpdateUser, EnableUser and ActivateWithCertBinding included -- is
+// refused with *auth.CeremonyOperationRefusedError whatever the node's grants
+// hold. The refusal holds for calls made through n.Client(), the embedded
+// transport; a ceremony context is never forwarded to a remote transport.
 var ceremonyOperations = map[string]permission.Permission{
-	"GetUser":                 permission.UsersRead,
-	"GetUserByEmail":          permission.UsersRead,
-	"ActivatePending":         permission.UsersEnable,
-	"ActivateWithCertBinding": permission.UsersAddCertBinding,
-	"RecordLogin":             permission.UsersUpdate,
+	"GetUser":         permission.UsersRead,
+	"GetUserByEmail":  permission.UsersRead,
+	"ActivatePending": permission.UsersEnable,
+	"RecordLogin":     permission.UsersRecordLogin,
 }
 
 // ceremonyGate refuses method when ctx carries a tenant service ceremony
@@ -58,6 +58,11 @@ func ceremonyGate(ctx context.Context, method string) error {
 	identity := auth.IdentityFromContext(ctx)
 	if !auth.IsTenantServiceCeremony(identity) {
 		return nil
+	}
+	// The tenant is fixed at mint: a context re-scoped to another tenant
+	// (or stripped of its tenant) after Node.TenantServiceContext is refused.
+	if tenant.FromContext(ctx) != identity.TenantID {
+		return auth.ErrCeremonyTenantOverridden
 	}
 	perm, ok := ceremonyOperations[method]
 	if !ok {

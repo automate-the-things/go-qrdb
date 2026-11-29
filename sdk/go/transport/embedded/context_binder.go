@@ -14,7 +14,12 @@
 
 package embedded
 
-import "context"
+import (
+	"context"
+	"errors"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+)
 
 // ContextBinder binds the caller's identity into the context of one embedded
 // call. It returns the context the auth middleware and the handler see, or an
@@ -76,7 +81,7 @@ func (t *Transport) admit(ctx context.Context, method string) (context.Context, 
 		return ctx, err
 	}
 	if err := ceremonyAdmit(ctx, method); err != nil {
-		return ctx, err
+		return ctx, t.ceremonyRefused(ctx, method, err)
 	}
 	bctx, err := t.bind(ctx, method)
 	if err != nil {
@@ -88,9 +93,28 @@ func (t *Transport) admit(ctx context.Context, method string) (context.Context, 
 	// when it carries none). A cached tenant service context the binder
 	// hands back is therefore refused once its lifetime has passed.
 	if err := ceremonyAdmit(bctx, method); err != nil {
-		return ctx, err
+		return ctx, t.ceremonyRefused(bctx, method, err)
 	}
 	return bctx, nil
+}
+
+// ceremonyRefused records refusal of method to the tenant service ceremony
+// identity ctx carries in the audit trail (principal_kind
+// tenant-service-ceremony) and returns refusal, joined with the reason the
+// record could not be written when it could not (no audit logger, a failed
+// write). A refusal of any other caller is returned as it is.
+func (t *Transport) ceremonyRefused(ctx context.Context, method string, refusal error) error {
+	if ctx == nil {
+		return refusal
+	}
+	identity := auth.IdentityFromContext(ctx)
+	if !auth.IsTenantServiceCeremony(identity) {
+		return refusal
+	}
+	if aerr := t.authMW.AuditCeremonyRefusal(ctx, identity, method, refusal); aerr != nil {
+		return errors.Join(refusal, aerr)
+	}
+	return refusal
 }
 
 // bind runs the installed ContextBinder on ctx, unless this binder already

@@ -158,8 +158,7 @@ func (n *Node) DelegatedContext(ctx context.Context, chain []*x509.Certificate) 
 var ceremonyOperationGrants = []permission.Permission{
 	permission.UsersRead,
 	permission.UsersEnable,
-	permission.UsersAddCertBinding,
-	permission.UsersUpdate,
+	permission.UsersRecordLogin,
 }
 
 // ErrCeremonyOperationRefused is matched (errors.Is) by the refusal of any
