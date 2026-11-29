@@ -37,7 +37,7 @@ async function openVlog(page: Page): Promise<void> {
   await page.locator("aside").getByText("system", { exact: true }).first().click();
   await expect(page.getByRole("heading", { name: "Keys", exact: true })).toBeVisible({ timeout: LOAD_TIMEOUT });
   await page.getByRole("tab", { name: "Verifiable logs", exact: true }).click();
-  await expect(page.getByTestId("vlog-create-submit")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.getByRole("button", { name: "Create log" }).first()).toBeVisible({ timeout: LOAD_TIMEOUT });
 }
 
 /** Runs one assertion; on failure, reports the toasts shown so a daemon error reads in the failure. */
