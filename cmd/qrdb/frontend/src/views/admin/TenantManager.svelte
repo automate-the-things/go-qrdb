@@ -48,7 +48,8 @@
   import PageHeader from "../../components/PageHeader.svelte";
   import HolderRekeyPanel from "../../components/HolderRekeyPanel.svelte";
   import HolderEnrolmentForms from "../../components/wizard/HolderEnrolmentForms.svelte";
-  import TenantDetail from "./TenantDetail.svelte";
+  import TenantSheet from "./access/tenants/TenantSheet.svelte";
+  import { closeSheet, openSheet, routerStore } from "../../lib/router/router.svelte.ts";
 
   let { client }: { client: Client } = $props();
 
@@ -65,11 +66,6 @@
   /** Controls visibility of the barrier init panel. */
   let showBarrierForm: boolean = $state(false);
 
-  /** Controls visibility of the quota detail panel. */
-  let showQuotaDetail: boolean = $state(false);
-
-  /** The tenant ID whose quotas are being edited. */
-  let quotaDetailTenantId: string = $state("");
 
   /** The tenant selected for barrier initialization. */
   let barrierTenantId: string = $state("");
@@ -632,18 +628,13 @@
     }
   }
 
-  /** Opens the quota detail panel for a tenant row that was clicked. */
+  /** Opens the tenant's sheet (deep link ?sheet=<tenant id>). */
   function handleSelectRow(event: RowClickEvent<TenantInfo>): void {
-    quotaDetailTenantId = event.row.id;
-    showQuotaDetail = true;
+    openSheet(event.row.id);
   }
 
-  /** Closes the quota detail panel and refreshes the tenant list. */
-  function handleQuotaDetailBack(): void {
-    showQuotaDetail = false;
-    quotaDetailTenantId = "";
-    void fetchTenants();
-  }
+  /** The open tenant sheet's id; "" when none is open. */
+  const sheetTenantId = $derived(routerStore.sheet);
 
   /** Submits the barrier initialization form. */
   async function handleSubmitBarrier(): Promise<void> {
@@ -834,10 +825,13 @@
   });
 </script>
 
-{#if showQuotaDetail}
-  <TenantDetail {client} tenantId={quotaDetailTenantId} onBack={handleQuotaDetailBack} />
+{#if sheetTenantId !== ""}
+  {#key sheetTenantId}
+    <TenantSheet {client} tenantId={sheetTenantId} onclose={closeSheet} onsaved={() => void fetchTenants()} />
+  {/key}
+{/if}
 
-{:else if showCreateForm}
+{#if showCreateForm}
   <!-- Create tenant form -->
   <div class="flex flex-col gap-6">
     <div class="flex items-center gap-3">
