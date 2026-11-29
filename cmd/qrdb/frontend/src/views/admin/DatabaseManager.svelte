@@ -22,13 +22,14 @@
   import type { Column, Tone } from "../../components/ui/index.ts";
   import { closeSheet, openSheet, routerStore } from "../../lib/router/index.ts";
   import { showToast } from "$stores/toast.svelte.ts";
+  import { connManagerStore } from "$stores/connection-manager.svelte.ts";
+  import { navigateToCreateDatabase } from "$stores/navigation.svelte.ts";
   import DatabaseDetail from "./DatabaseDetail.svelte";
 
   let { client }: { client: Client } = $props();
 
-  // Deep links: ?sheet=create-database opens the create form and
-  // ?sheet=database-<name> one database's detail page.
-  const CREATE_SHEET = "create-database";
+  // Deep link: ?sheet=database-<name> opens one database's page. Create
+  // opens the database wizard, the one way to create a database.
   const DATABASE_SHEET = "database-";
 
   const STATUS_TONES: Record<string, Tone> = { open: "ok", closed: "warn", error: "danger" };
@@ -36,7 +37,6 @@
   let databases: DatabaseInfo[] = $state([]);
   let loading = $state(true);
 
-  const creating = $derived(routerStore.sheet === CREATE_SHEET);
   const detailName = $derived(
     routerStore.sheet.startsWith(DATABASE_SHEET) ? routerStore.sheet.slice(DATABASE_SHEET.length) : null,
   );
@@ -68,7 +68,7 @@
   });
 </script>
 
-{#if creating || detailName !== null}
+{#if detailName !== null}
   <DatabaseDetail {client} databaseName={detailName} onBack={back} />
 {:else}
   <div class="flex flex-col gap-6">
@@ -79,7 +79,7 @@
       </div>
       <div class="flex items-center gap-3">
         <Button icon={RefreshCw} busy={loading} onclick={() => void fetchDatabases()}>Refresh</Button>
-        <Button variant="primary" icon={Plus} onclick={() => openSheet(CREATE_SHEET)}>Create database</Button>
+        <Button variant="primary" icon={Plus} onclick={() => navigateToCreateDatabase(connManagerStore.activeProfileId)}>Create database</Button>
       </div>
     </header>
 
