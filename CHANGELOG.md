@@ -15,6 +15,12 @@ are not reconstructed here — their history is in the git log.
 
 ### Changed
 
+- The SDK refuses a request whose SO or user PIN was consumed (wiped to all
+  zero bytes by an earlier call) client-side, before any I/O, with the typed
+  `sdk.ConsumedPINError` naming the method and which PIN, on every transport
+  and through `Request`; a resent request no longer burns an SO PIN attempt
+  (#1807).
+
 - **A non-raft database refuses UpdateEtcd and UpdateRaft (#923).** A database without the raft backend refuses update-etcd and update-raft, and says which backend it has.
 - Secondary-index definitions persist across restarts; an index is backfilled in the batch that records it and readers see it only once that batch commits (IndexCatalog feature gate) (#923).
 - **Roles come only from the bound user record (#1651).** An authenticator's or token's role list is discarded on every path; a subject with no go-qrdb record, a sealed tenant and a node with no user store carry no roles. `authtest.FixedAuthenticator` gains `Users()`, the read-only user store a test pairs with it so its fixed identity's roles resolve through a record (SPEC `authz-claim-roles`).
