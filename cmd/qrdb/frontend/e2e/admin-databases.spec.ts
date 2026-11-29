@@ -48,10 +48,11 @@ async function navigateToDatabases(page: Page): Promise<void> {
 async function openCreateForm(page: Page): Promise<void> {
   await navigateToDatabases(page);
   const main = page.locator("main");
-  await expect(main.getByText("No databases.").or(main.getByText("No databases found.")).first()).toBeVisible({
+  await expect(main.getByText("No databases.").or(main.getByText("No databases", { exact: true })).first()).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
-  await main.getByRole("button", { name: "Create Database" }).click();
+  await main.getByRole("button", { name: "Create database" }).first().click();
+  await expect(page).toHaveURL(/sheet=create-database/);
 }
 
 // ---------------------------------------------------------------------------
@@ -66,15 +67,15 @@ test.describe("Admin - Databases", () => {
       await navigateToDatabases(page);
 
       await expect(
-        page.locator("main").getByText("No databases found."),
+        page.locator("main").getByText("No databases", { exact: true }),
       ).toBeVisible({ timeout: LOAD_TIMEOUT });
     });
 
-    test("shows 'Create Database' button", async ({ page }) => {
+    test("shows 'Create database' button", async ({ page }) => {
       await navigateToDatabases(page);
 
       await expect(
-        page.locator("main").getByRole("button", { name: "Create Database" }),
+        page.locator("main").getByRole("button", { name: "Create database" }).first(),
       ).toBeVisible({ timeout: LOAD_TIMEOUT });
     });
   });
@@ -149,6 +150,7 @@ test.describe("Admin - Databases", () => {
         main.getByRole("button", { name: "Back" }),
       ).toBeVisible({ timeout: LOAD_TIMEOUT });
       await expect(main.getByText("mykvdb").first()).toBeVisible();
+      await expect(page).toHaveURL(/sheet=database-mykvdb/);
     });
 
     test("back button from detail returns to list", async ({ page }) => {
@@ -271,7 +273,7 @@ test.describe("Admin - Databases", () => {
 
       // Should return to the list view showing empty state.
       await expect(
-        main.getByText("No databases found."),
+        main.getByText("No databases", { exact: true }),
       ).toBeVisible({ timeout: LOAD_TIMEOUT });
     });
 

@@ -450,8 +450,8 @@ test.describe("Watch View", () => {
     await page.locator("main nav").getByText("Watch", { exact: true }).click();
 
     // Verify event stream zone
-    await expect(page.getByText("Waiting for events...")).toBeVisible();
-    await expect(page.getByRole("heading", { name: "Events" })).toBeVisible();
+    await expect(page.getByText("Waiting for events")).toBeVisible();
+    await expect(page.getByRole("table", { name: "Events" })).toBeVisible();
   });
 
   test("start watch without key shows warning", async ({ page }) => {
