@@ -94,7 +94,7 @@ async function createEmbeddedPassphraseServer(page: Page, name = "Passphrase Ser
 async function toEmbeddedShamirOfficersStep(page: Page, name = "Shamir Server"): Promise<void> {
   await toEmbeddedBarrierStep(page, name, "Shamir");
   await page.getByRole("button", { name: "Next" }).click();
-  await expect(page.getByText("Each holder — a Security Officer or a key custodian")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.getByText("Each holder, a security officer or a key custodian")).toBeVisible({ timeout: LOAD_TIMEOUT });
 }
 
 /** Fills every officer form from..to-1 on the (already-visible) officers step. */

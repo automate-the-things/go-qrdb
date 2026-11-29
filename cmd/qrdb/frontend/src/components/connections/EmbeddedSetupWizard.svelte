@@ -20,13 +20,16 @@
 -->
 <script lang="ts">
   import type { Client, CeremonyHolderCertificate, CeremonyInitializeRequest, CeremonyOfficerRequest } from "@qrdb/sdk";
-  import {
-    CheckCircle2,
-    AlertCircle,
-    ChevronRight,
-    Copy,
-    Download,
-  } from "@lucide/svelte";
+  import { ChevronRight } from "@lucide/svelte";
+  import { Button, Field, TextInput } from "../ui/index.ts";
+  import ChoiceCards from "./embedded/ChoiceCards.svelte";
+  import type { Choice } from "./embedded/ChoiceCards.svelte";
+  import DiscoveryStep from "./embedded/DiscoveryStep.svelte";
+  import BarrierStep from "./embedded/BarrierStep.svelte";
+  import SummaryStep from "./embedded/SummaryStep.svelte";
+  import ApplyResult from "./embedded/ApplyResult.svelte";
+  import ApplyProgress from "./embedded/ApplyProgress.svelte";
+  import type { ApplyPhase } from "./embedded/ApplyProgress.svelte";
   import {
     connManagerStore,
     connectProfile,
@@ -133,10 +136,6 @@
   let embeddedAdminCertPoolPem: string = $state("");
 
   // Applying phase state
-  interface ApplyPhase {
-    readonly label: string;
-    status: "pending" | "active" | "done" | "error";
-  }
 
   let applyPhases: ApplyPhase[] = $state([]);
   let applyProgress: number = $state(0);
@@ -511,763 +510,157 @@
     runApply();
   }
 
-  function copyText(text: string): void {
-    void navigator.clipboard.writeText(text);
-  }
-
-  function downloadText(text: string, filename: string): void {
-    const blob = new Blob([text], { type: "application/x-pem-file" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = filename;
-    a.click();
-    URL.revokeObjectURL(url);
-  }
-
+  const serverModes: readonly Choice<"standalone" | "raft">[] = [
+    {
+      value: "standalone",
+      label: "Standalone",
+      badge: "Simple",
+      description: "One node, no distributed consensus. Suits local development and single-user deployments.",
+    },
+    {
+      value: "raft",
+      label: "Raft cluster",
+      badge: "Production",
+      description: "Several nodes with raft consensus and fault tolerance. Peer nodes join the cluster.",
+    },
+  ];
 </script>
 
-      <div class="card bg-base-100 mx-auto mt-6 w-full max-w-2xl shadow-xl">
-        <div class="card-body gap-4">
-          <!-- Wizard header -->
-          <div>
-            <h2 class="card-title">Create Embedded Server</h2>
-            <p class="text-base-content/60 mt-1 text-sm">
-              Configure and start a local QRDB server inside this application.
-            </p>
-          </div>
+<section
+  class="mx-auto mt-6 flex w-full max-w-2xl flex-col gap-4 rounded-md border border-pewter bg-basalt p-6"
+  aria-labelledby="emb-wizard-heading"
+  data-testid="embedded-setup-wizard"
+>
+  <header>
+    <h2 id="emb-wizard-heading" class="text-lg font-semibold text-bone">Create embedded server</h2>
+    <p class="mt-1 text-sm text-lichen">Set up and start a local QRDB server inside this application.</p>
+  </header>
 
-          <!-- Step indicator -->
-          <StepIndicator steps={stepLabels} currentIndex={embeddedStepIndex} />
+  <StepIndicator steps={stepLabels} currentIndex={embeddedStepIndex} />
 
-          <!-- ---- Step: name ---- -->
-          {#if embeddedStep === "name"}
-            <div class="space-y-4">
-              <div class="form-control">
-                <label class="label" for="emb-name">
-                  <span class="label-text font-semibold">Server Name</span>
-                </label>
-                <input
-                  id="emb-name"
-                  type="text"
-                  class="input input-bordered w-full"
-                  placeholder="Local Server"
-                  bind:value={embeddedName}
-                />
-              </div>
-
-              <div class="form-control">
-                <label class="label" for="emb-datadir">
-                  <span class="label-text font-semibold">Data Directory</span>
-                  <span class="label-text-alt text-base-content/50">optional</span>
-                </label>
-                <input
-                  id="emb-datadir"
-                  type="text"
-                  class="input input-bordered w-full font-mono text-sm"
-                  placeholder="~/.config/qrdb/data"
-                  bind:value={embeddedDataDir}
-                />
-                <label class="label" for="emb-datadir">
-                  <span class="label-text-alt text-base-content/50">
-                    Root directory for all server data. Leave blank for the default location.
-                  </span>
-                </label>
-              </div>
-            </div>
-
-            <div class="card-actions justify-end mt-2">
-              <button
-                class="btn btn-ghost"
-                onclick={() => onclose()}
-              >
-                Cancel
-              </button>
-              <button
-                class="btn btn-primary"
-                onclick={wizardNext}
-                disabled={embeddedName.trim() === ""}
-              >
-                Next
-                <ChevronRight class="h-4 w-4" />
-              </button>
-            </div>
-
-          <!-- ---- Step: mode ---- -->
-          {:else if embeddedStep === "mode"}
-            <div class="space-y-4">
-              <p class="text-base-content/70 text-sm">
-                Choose the server topology. Standalone runs a single node. Raft
-                Cluster enables multi-node distributed consensus.
-              </p>
-
-              <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <!-- Standalone card -->
-                <button
-                  type="button"
-                  class="card cursor-pointer border-2 p-4 text-left transition-colors
-                    {embeddedServerMode === 'standalone'
-                      ? 'border-primary bg-primary/5'
-                      : 'border-base-300 hover:border-primary/50'}"
-                  onclick={() => (embeddedServerMode = "standalone")}
-                >
-                  <div class="flex items-start gap-3">
-                    <input
-                      type="radio"
-                      name="emb-server-mode"
-                      class="radio radio-primary mt-1"
-                      value="standalone"
-                      checked={embeddedServerMode === "standalone"}
-                      onchange={() => (embeddedServerMode = "standalone")}
-                    />
-                    <div>
-                      <div class="font-semibold">Standalone</div>
-                      <span class="badge badge-sm badge-outline mt-1">Simple</span>
-                      <p class="text-base-content/60 mt-1 text-sm">
-                        Single-node server. No distributed consensus. Best for
-                        local development and single-user deployments.
-                      </p>
-                    </div>
-                  </div>
-                </button>
-
-                <!-- Raft cluster card -->
-                <button
-                  type="button"
-                  class="card cursor-pointer border-2 p-4 text-left transition-colors
-                    {embeddedServerMode === 'raft'
-                      ? 'border-primary bg-primary/5'
-                      : 'border-base-300 hover:border-primary/50'}"
-                  onclick={() => (embeddedServerMode = "raft")}
-                >
-                  <div class="flex items-start gap-3">
-                    <input
-                      type="radio"
-                      name="emb-server-mode"
-                      class="radio radio-primary mt-1"
-                      value="raft"
-                      checked={embeddedServerMode === "raft"}
-                      onchange={() => (embeddedServerMode = "raft")}
-                    />
-                    <div>
-                      <div class="font-semibold">Raft Cluster</div>
-                      <span class="badge badge-sm badge-success mt-1">Production</span>
-                      <p class="text-base-content/60 mt-1 text-sm">
-                        Multi-node Raft consensus with fault tolerance. Requires
-                        peer nodes to join the cluster.
-                      </p>
-                    </div>
-                  </div>
-                </button>
-              </div>
-            </div>
-
-            <div class="card-actions justify-between mt-2">
-              <button class="btn btn-ghost" onclick={wizardBack}>Back</button>
-              <button class="btn btn-primary" onclick={wizardNext}>
-                Next
-                <ChevronRight class="h-4 w-4" />
-              </button>
-            </div>
-
-          <!-- ---- Step: discovery (raft only) ---- -->
-          {:else if embeddedStep === "discovery"}
-            <div class="space-y-4">
-              <p class="text-base-content/70 text-sm">
-                Choose how this server discovers other Raft cluster members.
-              </p>
-
-              <!-- Discovery method cards -->
-              <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                {#each (["multicast", "dns", "static"] as const) as method (method)}
-                  <button
-                    type="button"
-                    class="card cursor-pointer border-2 p-4 text-left transition-colors
-                      {embeddedDiscovery === method
-                        ? 'border-primary bg-primary/5'
-                        : 'border-base-300 hover:border-primary/50'}"
-                    onclick={() => (embeddedDiscovery = method)}
-                  >
-                    <div class="flex items-start gap-3">
-                      <input
-                        type="radio"
-                        name="emb-discovery"
-                        class="radio radio-primary mt-1"
-                        value={method}
-                        checked={embeddedDiscovery === method}
-                        onchange={() => (embeddedDiscovery = method)}
-                      />
-                      <div>
-                        <div class="font-semibold capitalize">
-                          {method === "dns" ? "DNS SRV" : method === "multicast" ? "Multicast" : "Static"}
-                        </div>
-                        <p class="text-base-content/60 mt-1 text-xs">
-                          {#if method === "multicast"}
-                            Automatic LAN discovery via multicast. Requires a shared secret.
-                          {:else if method === "dns"}
-                            Discover peers via DNS SRV records. Suitable for cloud deployments.
-                          {:else}
-                            Manually specify peer addresses. Most flexible option.
-                          {/if}
-                        </p>
-                      </div>
-                    </div>
-                  </button>
-                {/each}
-              </div>
-
-              <!-- Multicast secret -->
-              {#if embeddedDiscovery === "multicast"}
-                <div class="form-control">
-                  <label class="label" for="emb-multicast-secret">
-                    <span class="label-text font-semibold">Multicast Secret</span>
-                    <span class="label-text-alt text-base-content/50">optional</span>
-                  </label>
-                  <input
-                    id="emb-multicast-secret"
-                    type="password"
-                    class="input input-bordered w-full font-mono text-sm"
-                    placeholder="shared-secret"
-                    bind:value={embeddedMulticastSecret}
-                  />
-                  <label class="label" for="emb-multicast-secret">
-                    <span class="label-text-alt text-base-content/50">
-                      Only nodes with the same secret join this cluster.
-                    </span>
-                  </label>
-                </div>
-              {/if}
-
-              <!-- DNS SRV domain -->
-              {#if embeddedDiscovery === "dns"}
-                <div class="form-control">
-                  <label class="label" for="emb-dns-domain">
-                    <span class="label-text font-semibold">DNS Domain</span>
-                  </label>
-                  <input
-                    id="emb-dns-domain"
-                    type="text"
-                    class="input input-bordered w-full font-mono text-sm"
-                    placeholder="qrdb.internal"
-                    bind:value={embeddedDnsDomain}
-                  />
-                  <label class="label" for="emb-dns-domain">
-                    <span class="label-text-alt text-base-content/50">
-                      SRV records must exist at _qrdb._tcp.{embeddedDnsDomain || "domain"}.
-                    </span>
-                  </label>
-                </div>
-              {/if}
-
-              <!-- Static peers -->
-              {#if embeddedDiscovery === "static"}
-                <div class="form-control">
-                  <label class="label" for="emb-static-peers">
-                    <span class="label-text font-semibold">Peer Addresses</span>
-                  </label>
-                  <textarea
-                    id="emb-static-peers"
-                    class="textarea textarea-bordered w-full font-mono text-sm"
-                    rows="4"
-                    placeholder={"node2.local:63001\nnode3.local:63001"}
-                    bind:value={embeddedStaticPeers}
-                  ></textarea>
-                  <label class="label" for="emb-static-peers">
-                    <span class="label-text-alt text-base-content/50">
-                      One address per line. Host:port format.
-                    </span>
-                  </label>
-                </div>
-              {/if}
-            </div>
-
-            <div class="card-actions justify-between mt-2">
-              <button class="btn btn-ghost" onclick={wizardBack}>Back</button>
-              <button class="btn btn-primary" onclick={wizardNext}>
-                Next
-                <ChevronRight class="h-4 w-4" />
-              </button>
-            </div>
-
-          <!-- ---- Step: barrier ---- -->
-          {:else if embeddedStep === "barrier"}
-            <div class="space-y-4">
-              <p class="text-base-content/70 text-sm">
-                Configure the server-level encryption barrier. All databases on
-                this server are protected by this barrier at rest.
-              </p>
-
-              <!-- Barrier mode cards -->
-              <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                {#each (["none", "passphrase", "shamir"] as const) as mode (mode)}
-                  <button
-                    type="button"
-                    class="card cursor-pointer border-2 p-4 text-left transition-colors
-                      {embeddedBarrierMode === mode
-                        ? 'border-primary bg-primary/5'
-                        : 'border-base-300 hover:border-primary/50'}"
-                    onclick={() => (embeddedBarrierMode = mode)}
-                  >
-                    <div class="flex items-start gap-3">
-                      <input
-                        type="radio"
-                        name="emb-barrier-mode"
-                        class="radio radio-primary mt-1"
-                        value={mode}
-                        checked={embeddedBarrierMode === mode}
-                        onchange={() => (embeddedBarrierMode = mode)}
-                      />
-                      <div>
-                        <div class="font-semibold capitalize">
-                          {mode === "none" ? "None" : mode === "passphrase" ? "Passphrase" : "Shamir (M-of-N)"}
-                        </div>
-                        <p class="text-base-content/60 mt-1 text-xs">
-                          {#if mode === "none"}
-                            No encryption barrier. Data is stored unencrypted on disk.
-                          {:else if mode === "passphrase"}
-                            Barrier protected by a single passphrase.
-                          {:else}
-                            Split key across multiple holders. Requires M-of-N shares to unseal.
-                          {/if}
-                        </p>
-                      </div>
-                    </div>
-                  </button>
-                {/each}
-              </div>
-
-              <!-- None warning -->
-              {#if embeddedBarrierMode === "none"}
-                <div role="alert" class="alert alert-warning text-sm">
-                  <AlertCircle class="h-5 w-5 shrink-0" />
-                  <span>
-                    Without an encryption barrier, all data is stored in plaintext on
-                    disk. Only use this for non-sensitive development environments.
-                  </span>
-                </div>
-              {/if}
-
-              <!-- Passphrase inputs -->
-              {#if embeddedBarrierMode === "passphrase"}
-                <div class="space-y-3">
-                  <div class="form-control">
-                    <label class="label" for="emb-passphrase">
-                      <span class="label-text font-semibold">Passphrase</span>
-                    </label>
-                    <input
-                      id="emb-passphrase"
-                      type="password"
-                      class="input input-bordered w-full"
-                      placeholder="Enter passphrase"
-                      bind:value={embeddedPassphrase}
-                    />
-                  </div>
-                  <div class="form-control">
-                    <label class="label" for="emb-passphrase-confirm">
-                      <span class="label-text font-semibold">Confirm Passphrase</span>
-                    </label>
-                    <input
-                      id="emb-passphrase-confirm"
-                      type="password"
-                      class="input input-bordered w-full"
-                      placeholder="Re-enter passphrase"
-                      bind:value={embeddedPassphraseConfirm}
-                    />
-                  </div>
-                </div>
-              {/if}
-
-              <!-- Shamir inputs -->
-              {#if embeddedBarrierMode === "shamir"}
-                <div class="bg-base-200 rounded-lg p-4 space-y-4">
-                  <div role="alert" class="alert alert-info text-sm">
-                    <AlertCircle class="h-5 w-5 shrink-0" />
-                    <span>
-                      The encryption key is split into <strong>N</strong> shares.
-                      Any <strong>M</strong> shares can reconstruct it. Distribute
-                      shares to different operators for security.
-                    </span>
-                  </div>
-                  <div class="grid grid-cols-2 gap-4">
-                    <div class="form-control">
-                      <label class="label" for="emb-shamir-threshold">
-                        <span class="label-text font-semibold">Shares Required (M)</span>
-                      </label>
-                      <input
-                        id="emb-shamir-threshold"
-                        type="number"
-                        class="input input-bordered w-full"
-                        min="1"
-                        max="10"
-                        bind:value={embeddedShamirThreshold}
-                      />
-                    </div>
-                    <div class="form-control">
-                      <label class="label" for="emb-shamir-total">
-                        <span class="label-text font-semibold">Total Shares (N)</span>
-                      </label>
-                      <input
-                        id="emb-shamir-total"
-                        type="number"
-                        class="input input-bordered w-full"
-                        min="1"
-                        max="10"
-                        bind:value={embeddedShamirShares}
-                      />
-                    </div>
-                  </div>
-                  {#if embeddedShamirThreshold > 0 && embeddedShamirShares >= embeddedShamirThreshold}
-                    <p class="text-base-content/50 text-xs">
-                      {embeddedShamirThreshold}-of-{embeddedShamirShares} scheme.
-                      Tolerates loss of {embeddedShamirShares - embeddedShamirThreshold}
-                      share{embeddedShamirShares - embeddedShamirThreshold !== 1 ? "s" : ""}.
-                    </p>
-                  {/if}
-                </div>
-              {/if}
-
-              <!-- Validation error -->
-              {#if barrierValidationError !== null}
-                <div role="alert" class="alert alert-error py-2 text-sm">
-                  <AlertCircle class="h-4 w-4 shrink-0" />
-                  <span>{barrierValidationError}</span>
-                </div>
-              {/if}
-            </div>
-
-            <div class="card-actions justify-between mt-2">
-              <button class="btn btn-ghost" onclick={wizardBack}>Back</button>
-              <button
-                class="btn btn-primary"
-                onclick={wizardNext}
-                disabled={!barrierValid}
-              >
-                Next
-                <ChevronRight class="h-4 w-4" />
-              </button>
-            </div>
-
-          <!-- ---- Step: officers (shamir only) ---- -->
-          {:else if embeddedStep === "officers"}
-            <div class="space-y-4">
-              <p class="text-base-content/70 text-sm">
-                Each holder — a Security Officer or a key custodian — provides a
-                CSR generated offline. The server's CA issues the holder
-                certificate once the server is created (summary step next),
-                which you hand back to the holder out of band. No share exists
-                yet: initialization seals one to each holder, who claims it
-                with its own keys from the qrdb CLI or the desktop app.
-              </p>
-              <CeremonyOfficerForms count={embeddedShamirShares} bind:officers={embeddedOfficers} />
-            </div>
-
-            <div class="card-actions justify-between mt-2">
-              <button class="btn btn-ghost" onclick={wizardBack} data-testid="embedded-officers-back-btn">Back</button>
-              <button
-                class="btn btn-primary"
-                onclick={wizardNext}
-                disabled={!allOfficersFilled}
-                data-testid="embedded-officers-next-btn"
-              >
-                Next
-                {#if !allOfficersFilled}
-                  <span class="text-xs opacity-70">({embeddedOfficers.length}/{embeddedShamirShares})</span>
-                {/if}
-                <ChevronRight class="h-4 w-4" />
-              </button>
-            </div>
-
-          <!-- ---- Step: admin credential ---- -->
-          {:else if embeddedStep === "admin"}
-            <StepAdminCredential
-              bind:mode={embeddedAdminMode}
-              bind:csrPem={embeddedAdminCsrPem}
-              bind:certPem={embeddedAdminCertPem}
-              bind:certPoolPem={embeddedAdminCertPoolPem}
-              nextLabel="Next"
-              onNext={wizardNext}
-              onBack={wizardBack}
-            />
-
-          <!-- ---- Step: summary ---- -->
-          {:else if embeddedStep === "summary"}
-            <div class="space-y-4">
-              <p class="text-base-content/70 text-sm">
-                Review your server configuration before creating it.
-              </p>
-
-              <div class="bg-base-200 rounded-lg divide-y divide-base-300">
-                <!-- Name -->
-                <div class="flex items-center justify-between px-4 py-3">
-                  <span class="text-base-content/60 text-sm">Name</span>
-                  <span class="font-semibold text-sm">{embeddedName}</span>
-                </div>
-
-                <!-- Data directory -->
-                <div class="flex items-center justify-between px-4 py-3">
-                  <span class="text-base-content/60 text-sm">Data Directory</span>
-                  <span class="font-mono text-sm">
-                    {embeddedDataDir || "~/.config/qrdb/data (default)"}
-                  </span>
-                </div>
-
-                <!-- Server mode -->
-                <div class="flex items-center justify-between px-4 py-3">
-                  <span class="text-base-content/60 text-sm">Server Mode</span>
-                  <span class="font-semibold text-sm capitalize">
-                    {embeddedServerMode === "raft" ? "Raft Cluster" : "Standalone"}
-                  </span>
-                </div>
-
-                <!-- Discovery (raft only) -->
-                {#if embeddedServerMode === "raft"}
-                  <div class="flex items-center justify-between px-4 py-3">
-                    <span class="text-base-content/60 text-sm">Discovery</span>
-                    <span class="font-semibold text-sm capitalize">
-                      {embeddedDiscovery === "dns" ? "DNS SRV" : embeddedDiscovery}
-                    </span>
-                  </div>
-                  {#if embeddedDiscovery === "dns" && embeddedDnsDomain}
-                    <div class="flex items-center justify-between px-4 py-3">
-                      <span class="text-base-content/60 text-sm">DNS Domain</span>
-                      <span class="font-mono text-sm">{embeddedDnsDomain}</span>
-                    </div>
-                  {/if}
-                  {#if embeddedDiscovery === "static" && parsedStaticPeers().length > 0}
-                    <div class="flex items-start justify-between px-4 py-3">
-                      <span class="text-base-content/60 text-sm">Static Peers</span>
-                      <div class="flex flex-col items-end gap-1">
-                        {#each parsedStaticPeers() as peer (peer)}
-                          <span class="font-mono text-sm">{peer}</span>
-                        {/each}
-                      </div>
-                    </div>
-                  {/if}
-                {/if}
-
-                <!-- Barrier -->
-                <div class="flex items-center justify-between px-4 py-3">
-                  <span class="text-base-content/60 text-sm">Encryption Barrier</span>
-                  <span class="font-semibold text-sm capitalize">
-                    {embeddedBarrierMode === "none"
-                      ? "None"
-                      : embeddedBarrierMode === "passphrase"
-                        ? "Passphrase"
-                        : `Shamir (${embeddedShamirThreshold}-of-${embeddedShamirShares})`}
-                  </span>
-                </div>
-
-                <!-- Admin credential -->
-                <div class="flex items-center justify-between px-4 py-3">
-                  <span class="text-base-content/60 text-sm">Admin Credential</span>
-                  <span class="font-semibold text-sm">
-                    {embeddedAdminMode === "csr"
-                      ? "CSR"
-                      : embeddedAdminMode === "byoc"
-                        ? "Bring your own certificate"
-                        : "Generate (dev/test/evaluation ONLY)"}
-                  </span>
-                </div>
-              </div>
-
-              {#if embeddedBarrierMode === "shamir"}
-                <div role="alert" class="alert alert-info text-sm">
-                  <AlertCircle class="h-5 w-5 shrink-0" />
-                  <span>
-                    Each of the {embeddedShamirShares} holders you enrolled on the
-                    previous step claims its own sealed envelope afterward, with its
-                    own keys, from the qrdb CLI or the desktop app. No share is ever
-                    shown here.
-                  </span>
-                </div>
-              {/if}
-              {#if embeddedAdminMode === "generate"}
-                <div role="alert" class="alert alert-warning text-sm">
-                  <AlertCircle class="h-5 w-5 shrink-0" />
-                  <span>
-                    The generated admin private key will be saved to a local file on
-                    this machine, not shown on any page, and cannot be retrieved
-                    again afterward.
-                  </span>
-                </div>
-              {/if}
-            </div>
-
-            <div class="card-actions justify-between mt-2">
-              <button class="btn btn-ghost" onclick={wizardBack}>Back</button>
-              <button class="btn btn-primary" onclick={startApplying}>
-                Create Server
-              </button>
-            </div>
-
-          <!-- ---- Step: applying ---- -->
-          {:else if embeddedStep === "applying"}
-            <div class="space-y-6">
-              {#if pendingConnectState !== null && !applyError}
-                <!-- ceremony.initialize's result panel: the admin certificate
-                     and -- for Shamir -- every holder's certificate, issued
-                     together in the one call. Share-free; no admin key ever
-                     appears here (see CeremonyBinding.Initialize). -->
-                <div class="space-y-4" data-testid="embedded-ceremony-result">
-                  <div role="alert" class="alert alert-success text-sm">
-                    <CheckCircle2 class="h-5 w-5 shrink-0" />
-                    <span>
-                      Server initialized
-                      {#if shamirShareCount > 0}
-                        with a <strong>{embeddedShamirThreshold}-of-{shamirShareCount}</strong>
-                        Shamir scheme. Each holder claims its sealed envelope, once, with
-                        its own keys from the qrdb CLI
-                        (<span class="font-mono">qrdb barrier officer claim</span>) or the
-                        desktop app. No share is ever displayed here.
-                      {:else}
-                        .
-                      {/if}
-                    </span>
-                  </div>
-
-                  <div class="form-control">
-                    <div class="flex items-center justify-between mb-1">
-                      <span class="label-text font-semibold">Admin Certificate (source: {adminCredentialSource})</span>
-                      <div class="flex gap-1">
-                        <button class="btn btn-ghost btn-xs gap-1" onclick={() => copyText(issuedAdminCertPem)} aria-label="Copy admin certificate" data-testid="copy-admin-cert-btn">
-                          <Copy class="h-3 w-3" />
-                        </button>
-                        <button class="btn btn-ghost btn-xs gap-1" onclick={() => downloadText(issuedAdminCertPem, "admin-cert.pem")} aria-label="Download admin certificate" data-testid="download-admin-cert-btn">
-                          <Download class="h-3 w-3" />
-                        </button>
-                      </div>
-                    </div>
-                    <textarea
-                      class="textarea textarea-bordered textarea-xs font-mono text-xs leading-tight bg-base-300"
-                      rows={4}
-                      readonly
-                      value={issuedAdminCertPem}
-                      data-testid="admin-cert-pem-issued"
-                    ></textarea>
-                  </div>
-
-                  {#if adminKeyPath}
-                    <div role="alert" class="alert alert-warning text-sm" data-testid="admin-key-saved-notice">
-                      <AlertCircle class="h-5 w-5 shrink-0" />
-                      <span>
-                        The generated admin private key was saved to
-                        <span class="font-mono" data-testid="admin-key-path">{adminKeyPath}</span>
-                        on this machine. It is returned exactly once and is never shown on
-                        this page; this is dev/test/evaluation ONLY.
-                      </span>
-                    </div>
-                  {/if}
-
-                  {#if issuedHolders.length > 0}
-                    <div class="form-control">
-                      <span class="label-text font-semibold mb-2">Holder Certificates</span>
-                      <div class="flex flex-col gap-2">
-                        {#each issuedHolders as holder (holder.username)}
-                          <div class="card border border-base-300 bg-base-200">
-                            <div class="card-body gap-2 p-3">
-                              <div class="flex items-center justify-between">
-                                <span class="font-mono text-sm">{holder.username} ({holder.role})</span>
-                                <div class="flex gap-1">
-                                  <button class="btn btn-ghost btn-xs gap-1" onclick={() => copyText(holder.certPem)} aria-label={`Copy ${holder.username}'s certificate`} data-testid={`copy-holder-cert-${holder.username}`}>
-                                    <Copy class="h-3 w-3" />
-                                  </button>
-                                  <button class="btn btn-ghost btn-xs gap-1" onclick={() => downloadText(holder.certPem, `holder-${holder.username}-cert.pem`)} aria-label={`Download ${holder.username}'s certificate`} data-testid={`download-holder-cert-${holder.username}`}>
-                                    <Download class="h-3 w-3" />
-                                  </button>
-                                </div>
-                              </div>
-                              <textarea
-                                class="textarea textarea-bordered textarea-xs font-mono text-xs leading-tight bg-base-300"
-                                rows={3}
-                                readonly
-                                value={holder.certPem}
-                                data-testid={`holder-cert-${holder.username}`}
-                              ></textarea>
-                            </div>
-                          </div>
-                        {/each}
-                      </div>
-                    </div>
-                  {/if}
-
-                  <div class="card-actions justify-end">
-                    <button
-                      class="btn btn-primary"
-                      onclick={handleApplyAck}
-                      data-testid="embedded-apply-ack-btn"
-                    >
-                      Continue to Server
-                    </button>
-                  </div>
-                </div>
-              {:else}
-                <!-- Progress display -->
-                <div class="w-full">
-                  <progress
-                    class="progress {applyError ? 'progress-error' : 'progress-primary'} w-full"
-                    value={applyProgress}
-                    max="100"
-                  ></progress>
-                  <div class="mt-2 flex justify-between text-sm">
-                    <span class="text-base-content/60">{applyCurrentLabel}</span>
-                    <span class="text-base-content/50">{applyProgress}%</span>
-                  </div>
-                </div>
-
-                {#if !applyError}
-                  <div class="flex justify-center">
-                    <span class="loading loading-spinner loading-lg text-primary"></span>
-                  </div>
-                {/if}
-
-                <!-- Phase indicators -->
-                <div class="space-y-2">
-                  {#each applyPhases as phase (phase.label)}
-                    <div class="flex items-center gap-3">
-                      {#if phase.status === "done"}
-                        <CheckCircle2 class="h-5 w-5 text-success" />
-                      {:else if phase.status === "active"}
-                        <span class="loading loading-spinner loading-sm text-primary"></span>
-                      {:else if phase.status === "error"}
-                        <AlertCircle class="h-5 w-5 text-error" />
-                      {:else}
-                        <div class="h-5 w-5 rounded-full border-2 border-base-content/20"></div>
-                      {/if}
-                      <span
-                        class="text-sm {phase.status === 'done' || phase.status === 'active'
-                          ? 'text-base-content'
-                          : phase.status === 'error'
-                            ? 'text-error'
-                            : 'text-base-content/40'}"
-                      >
-                        {phase.label}
-                      </span>
-                    </div>
-                  {/each}
-                </div>
-
-                {#if applyError}
-                  <div role="alert" class="alert alert-error text-sm">
-                    <AlertCircle class="h-5 w-5 shrink-0" />
-                    <span>{applyError}</span>
-                  </div>
-                  <div class="flex justify-center gap-2">
-                    <button
-                      class="btn btn-ghost"
-                      onclick={() => {
-                        onclose();
-                        resetEmbeddedWizard();
-                      }}
-                    >
-                      Cancel
-                    </button>
-                    <button class="btn btn-primary" onclick={handleRetryApply}>
-                      Retry
-                    </button>
-                  </div>
-                {/if}
-              {/if}
-            </div>
-          {/if}
-        </div>
+  {#if embeddedStep === "name"}
+    <div class="flex flex-col gap-4">
+      <Field id="emb-name" label="Server name">
+        {#snippet control(a)}
+          <TextInput {...a} placeholder="Local Server" bind:value={embeddedName} />
+        {/snippet}
+      </Field>
+      <Field id="emb-datadir" label="Data directory (optional)" hint="The root directory for all server data. Leave it blank for the default location.">
+        {#snippet control(a)}
+          <TextInput {...a} mono placeholder="~/.config/qrdb/data" bind:value={embeddedDataDir} />
+        {/snippet}
+      </Field>
+    </div>
+    <div class="flex justify-end gap-2">
+      <Button variant="ghost" onclick={() => onclose()}>Cancel</Button>
+      <Button variant="primary" onclick={wizardNext} disabled={embeddedName.trim() === ""}>
+        Next
+        <ChevronRight class="h-4 w-4" aria-hidden="true" />
+      </Button>
+    </div>
+  {:else if embeddedStep === "applying"}
+    {#if pendingConnectState !== null && !applyError}
+      <ApplyResult
+        threshold={embeddedShamirThreshold}
+        shareCount={shamirShareCount}
+        adminCertPem={issuedAdminCertPem}
+        {adminKeyPath}
+        credentialSource={adminCredentialSource}
+        holders={issuedHolders}
+        onack={handleApplyAck}
+      />
+    {:else}
+      <ApplyProgress
+        phases={applyPhases}
+        progress={applyProgress}
+        currentLabel={applyCurrentLabel}
+        error={applyError}
+        oncancel={() => {
+          onclose();
+          resetEmbeddedWizard();
+        }}
+        onretry={handleRetryApply}
+      />
+    {/if}
+  {:else if embeddedStep === "admin"}
+    <StepAdminCredential
+      bind:mode={embeddedAdminMode}
+      bind:csrPem={embeddedAdminCsrPem}
+      bind:certPem={embeddedAdminCertPem}
+      bind:certPoolPem={embeddedAdminCertPoolPem}
+      nextLabel="Next"
+      onNext={wizardNext}
+      onBack={wizardBack}
+    />
+  {:else}
+    {#if embeddedStep === "mode"}
+      <div class="flex flex-col gap-4">
+        <p class="text-sm text-lichen">
+          Choose the server topology. Standalone runs one node; a raft cluster runs several with distributed consensus.
+        </p>
+        <ChoiceCards label="Server mode" options={serverModes} bind:value={embeddedServerMode} />
       </div>
+    {:else if embeddedStep === "discovery"}
+      <DiscoveryStep
+        bind:discovery={embeddedDiscovery}
+        bind:multicastSecret={embeddedMulticastSecret}
+        bind:dnsDomain={embeddedDnsDomain}
+        bind:staticPeers={embeddedStaticPeers}
+      />
+    {:else if embeddedStep === "barrier"}
+      <BarrierStep
+        bind:mode={embeddedBarrierMode}
+        bind:passphrase={embeddedPassphrase}
+        bind:passphraseConfirm={embeddedPassphraseConfirm}
+        bind:threshold={embeddedShamirThreshold}
+        bind:shares={embeddedShamirShares}
+        validationError={barrierValidationError}
+      />
+    {:else if embeddedStep === "officers"}
+      <div class="flex flex-col gap-4">
+        <p class="text-sm text-lichen">
+          Each holder, a security officer or a key custodian, gives a CSR made offline. The server's CA issues the
+          holder certificate once the server is created, and you hand it back to the holder out of band. No share
+          exists yet: initialization seals one to each holder, who claims it with their own keys from the qrdb CLI or
+          the desktop app.
+        </p>
+        <CeremonyOfficerForms count={embeddedShamirShares} bind:officers={embeddedOfficers} />
+      </div>
+    {:else if embeddedStep === "summary"}
+      <SummaryStep
+        name={embeddedName}
+        dataDir={embeddedDataDir}
+        serverMode={embeddedServerMode}
+        discovery={embeddedDiscovery}
+        dnsDomain={embeddedDnsDomain}
+        staticPeers={parsedStaticPeers()}
+        barrierMode={embeddedBarrierMode}
+        threshold={embeddedShamirThreshold}
+        shares={embeddedShamirShares}
+        adminMode={embeddedAdminMode}
+      />
+    {/if}
+
+    <div class="flex justify-between gap-2">
+      <Button variant="ghost" onclick={wizardBack} data-testid={embeddedStep === "officers" ? "embedded-officers-back-btn" : undefined}>
+        Back
+      </Button>
+      {#if embeddedStep === "summary"}
+        <Button variant="primary" onclick={startApplying}>Create server</Button>
+      {:else if embeddedStep === "officers"}
+        <Button variant="primary" onclick={wizardNext} disabled={!allOfficersFilled} data-testid="embedded-officers-next-btn">
+          Next
+          {#if !allOfficersFilled}
+            <span class="text-xs opacity-70">({embeddedOfficers.length}/{embeddedShamirShares})</span>
+          {/if}
+          <ChevronRight class="h-4 w-4" aria-hidden="true" />
+        </Button>
+      {:else}
+        <Button variant="primary" onclick={wizardNext} disabled={embeddedStep === "barrier" && !barrierValid}>
+          Next
+          <ChevronRight class="h-4 w-4" aria-hidden="true" />
+        </Button>
+      {/if}
+    </div>
+  {/if}
+</section>
