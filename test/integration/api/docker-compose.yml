@@ -105,7 +105,7 @@ services:
           echo "Bootstrapping with qrdb init..."
           openssl ecparam -name prime256v1 -genkey -noout -out $$ADMIN/admin.key || fail "admin key"
           openssl req -new -key $$ADMIN/admin.key -subj "/CN=admin" -out $$ADMIN/admin.csr || fail "admin CSR"
-          (umask 077 && printf 'integration-so-pin\n' > $$ADMIN/so.pin && printf 'integration-user-pin\n' > $$ADMIN/user.pin) || fail "PIN files"
+          (umask 077 && openssl rand -hex 16 > $$ADMIN/so.pin && openssl rand -hex 16 > $$ADMIN/user.pin) || fail "PIN files"
           $$QRDB --output json init \
             --so-pin-file $$ADMIN/so.pin --user-pin-file $$ADMIN/user.pin \
             --barrier-strategy passphrase --passphrase integration-test-secret \
@@ -207,7 +207,7 @@ services:
             HOLDERS="$$HOLDERS --officers so-$$n=$$OFFDIR/so-$$n.csr"
           done
           echo "Bootstrapping with qrdb init (2-of-3 Shamir)..."
-          (umask 077 && printf 'integration-so-pin\n' > $$ADMIN/so.pin && printf 'integration-user-pin\n' > $$ADMIN/user.pin) || fail "PIN files"
+          (umask 077 && openssl rand -hex 16 > $$ADMIN/so.pin && openssl rand -hex 16 > $$ADMIN/user.pin) || fail "PIN files"
           $$QRDB --output json init \
             --so-pin-file $$ADMIN/so.pin --user-pin-file $$ADMIN/user.pin \
             --barrier-strategy shamir --threshold 2 --shares 3 $$HOLDERS \
