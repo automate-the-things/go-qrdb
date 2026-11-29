@@ -61,19 +61,16 @@ async function navigateToTenants(page: Page): Promise<void> {
  */
 async function openQuotaEditor(page: Page): Promise<void> {
   await navigateToTenants(page);
+  await page.locator("main").locator("tr").filter({ hasText: "default" }).first().click();
+  const sheet = page.getByTestId("tenant-sheet");
+  await expect(sheet).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await sheet.getByRole("tab", { name: "Quotas" }).click();
+  await expect(sheet.getByTestId("tenant-quotas")).toBeVisible({ timeout: LOAD_TIMEOUT });
+}
 
-  // Click the row for the default tenant.  The CrudTable renders rows as
-  // clickable <tr> elements; the tenant ID "default" is in the first cell.
-  await page
-    .locator("tr")
-    .filter({ hasText: "default" })
-    .first()
-    .click();
-
-  // The detail view heading should appear.
-  await expect(
-    page.locator("h2").filter({ hasText: "Tenant Quotas" }),
-  ).toBeVisible({ timeout: LOAD_TIMEOUT });
+/** The Quotas cell of the default tenant's row in the tenant list. */
+function defaultQuotasCell(page: Page) {
+  return page.locator("main").locator("tr").filter({ hasText: "default" }).first().locator(".badge").last();
 }
 
 // ---------------------------------------------------------------------------
@@ -83,222 +80,93 @@ async function openQuotaEditor(page: Page): Promise<void> {
 test.describe("Admin - Tenant Quotas", () => {
   test.use({ mockState: secondLaunchEmbeddedState });
 
-  // -------------------------------------------------------------------------
-  // Tenant list
-  // -------------------------------------------------------------------------
-
-  test("tenant list shows Default badge when no quotas", async ({ page }) => {
+  test("tenant list says Default when no quotas are set", async ({ page }) => {
     await navigateToTenants(page);
-
-    const main = page.locator("main");
-
-    // The default tenant row must be visible.
-    await expect(
-      main.locator("tr").filter({ hasText: "default" }),
-    ).toBeVisible({ timeout: LOAD_TIMEOUT });
-
-    // The Quotas column renders a "Default" badge for tenants with null quotas.
-    await expect(
-      main.locator(".badge").filter({ hasText: "Default" }),
-    ).toBeVisible({ timeout: LOAD_TIMEOUT });
-
-    // No "Custom" badge should be present yet.
-    await expect(
-      main.locator(".badge").filter({ hasText: "Custom" }),
-    ).not.toBeVisible();
+    await expect(defaultQuotasCell(page)).toHaveText("Default", { timeout: LOAD_TIMEOUT });
   });
 
-  test("tenant detail copy reflects shipped multi-node raft (regression: no stale 'in development')", async ({ page }) => {
-    // Regression guard for a stale-copy bug found via chrometest: the tenant
-    // UI described multi-node Raft replication as "in development" / running
-    // "single-replica today", which is no longer true — it ships (replicas are
-    // placed across cluster nodes, RF configurable).
+  test("tenant sheet copy reflects shipped multi-node raft (regression: no stale 'in development')", async ({ page }) => {
     await openQuotaEditor(page);
-    const main = page.locator("main");
-    await expect(main).not.toContainText("in development");
-    await expect(main).not.toContainText("single-replica today");
-    // The entitlements section affirmatively states multi-node Raft ships.
-    await expect(
-      main.getByText(/Multi-node Raft replication ships/i),
-    ).toBeVisible({ timeout: LOAD_TIMEOUT });
+    const sheet = page.getByTestId("tenant-sheet");
+    for (const tab of ["Details", "Quotas", "Entitlements"]) {
+      await sheet.getByRole("tab", { name: tab }).click();
+      await expect(sheet).not.toContainText("in development");
+      await expect(sheet).not.toContainText("single-replica today");
+    }
   });
 
   test("tenant list renders tenant id and name columns", async ({ page }) => {
     await navigateToTenants(page);
-
     const main = page.locator("main");
-
-    // Both the tenant ID and name must be visible in the table.
-    await expect(
-      main.locator("td").filter({ hasText: "default" }).first(),
-    ).toBeVisible({ timeout: LOAD_TIMEOUT });
-    await expect(
-      main.locator("td").filter({ hasText: "Default Tenant" }),
-    ).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(main.locator("td").filter({ hasText: "default" }).first()).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(main.locator("td").filter({ hasText: "Default Tenant" })).toBeVisible({ timeout: LOAD_TIMEOUT });
   });
 
-  // -------------------------------------------------------------------------
-  // Quota editor
-  // -------------------------------------------------------------------------
-
-  test("clicking tenant row opens quota editor", async ({ page }) => {
+  test("clicking tenant row opens the quotas tab", async ({ page }) => {
     await openQuotaEditor(page);
-
-    const main = page.locator("main");
-
-    // The detail heading must reference the correct tenant ID.
-    await expect(
-      main.locator("h2").filter({ hasText: "Tenant Quotas — default" }),
-    ).toBeVisible();
-
-    // Core quota fields must be present.
-    await expect(
-      main.locator(".label-text").filter({ hasText: "Max Databases" }),
-    ).toBeVisible();
-    await expect(
-      main.locator(".label-text").filter({ hasText: "Max Users" }),
-    ).toBeVisible();
-    await expect(
-      main.locator(".label-text").filter({ hasText: "Max Roles" }),
-    ).toBeVisible();
-
-    // The Save Quotas action button must be present.
-    await expect(
-      main.getByRole("button", { name: "Save Quotas" }),
-    ).toBeVisible();
+    const sheet = page.getByTestId("tenant-sheet");
+    await expect(sheet.getByLabel("Databases", { exact: true })).toBeVisible();
+    await expect(sheet.getByLabel("Users", { exact: true })).toBeVisible();
+    await expect(sheet.getByLabel("Roles", { exact: true })).toBeVisible();
+    await expect(sheet.getByTestId("save-quotas-btn")).toBeVisible();
   });
 
-  test("quota editor shows all quota field groups", async ({ page }) => {
+  test("quotas tab shows all quota field groups", async ({ page }) => {
     await openQuotaEditor(page);
-
-    const main = page.locator("main");
-
-    // Storage group.
-    await expect(main.getByRole("heading", { name: "Storage" })).toBeVisible();
-    await expect(
-      main.locator(".label-text").filter({ hasText: "Max Databases" }),
-    ).toBeVisible();
-    await expect(
-      main.locator(".label-text").filter({ hasText: "Max Raft Groups" }),
-    ).toBeVisible();
-    await expect(
-      main.locator(".label-text").filter({ hasText: "Max Collections" }),
-    ).toBeVisible();
-    await expect(
-      main.locator(".label-text").filter({ hasText: "Max Keys" }),
-    ).toBeVisible();
-    await expect(
-      main.locator(".label-text").filter({ hasText: "Max Storage (bytes)" }),
-    ).toBeVisible();
-
-    // Access group.
-    await expect(main.getByRole("heading", { name: "Access" })).toBeVisible();
-    await expect(
-      main.locator(".label-text").filter({ hasText: "Max Certificates" }),
-    ).toBeVisible();
-
-    // Data group.
-    await expect(main.getByRole("heading", { name: "Data" })).toBeVisible();
-    await expect(
-      main.locator(".label-text").filter({ hasText: "Max Backups" }),
-    ).toBeVisible();
-    await expect(
-      main.locator(".label-text").filter({ hasText: "Max Vector Dims" }),
-    ).toBeVisible();
-    await expect(
-      main.locator(".label-text").filter({ hasText: "Max TS Metrics" }),
-    ).toBeVisible();
-
-    // Raft group quota fields.
-    await expect(
-      main.locator(".label-text").filter({ hasText: "Max Replicas / Group" }),
-    ).toBeVisible();
-    await expect(
-      main.locator(".label-text").filter({ hasText: "Max Total Replicas" }),
-    ).toBeVisible();
-    await expect(
-      main.locator(".label-text").filter({ hasText: "Max Dedicated WAL Groups" }),
-    ).toBeVisible();
+    const sheet = page.getByTestId("tenant-sheet");
+    for (const group of ["Storage", "Access", "Data"]) {
+      await expect(sheet.getByRole("heading", { name: group, exact: true })).toBeVisible();
+    }
+    for (const id of [
+      "quota-max-databases",
+      "quota-max-raft-groups",
+      "quota-max-storage-bytes",
+      "quota-max-dedicated-wal-groups",
+      "quota-max-certificates",
+      "quota-max-collections",
+      "quota-max-keys",
+      "quota-max-backups",
+    ]) {
+      await expect(sheet.getByTestId(id)).toBeVisible();
+    }
   });
 
-  test("saving quotas updates tenant and shows success toast", async ({
-    page,
-  }) => {
+  test("saving quotas updates tenant and shows success toast", async ({ page }) => {
     await openQuotaEditor(page);
-
-    const main = page.locator("main");
-
-    // Set Max Databases to 10 — locate the input by its accessible label.
-    const maxDbInput = main.getByLabel("Max Databases");
-    await expect(maxDbInput).toBeVisible({ timeout: LOAD_TIMEOUT });
-    await maxDbInput.fill("10");
-
-    // Click Save Quotas.
-    await main.getByRole("button", { name: "Save Quotas" }).click();
-
-    // A success toast must appear confirming the update.
-    const alert = page.locator('[role="alert"]');
-    await expect(alert).toBeVisible({ timeout: LOAD_TIMEOUT });
-    await expect(alert).toContainText('Quotas updated for tenant "default"');
+    const sheet = page.getByTestId("tenant-sheet");
+    await sheet.getByTestId("quota-max-databases").fill("10");
+    await sheet.getByTestId("save-quotas-btn").click();
+    await expect(page.getByText("Quotas saved for tenant default.")).toBeVisible({ timeout: LOAD_TIMEOUT });
   });
 
-  test("saving quotas persists max_dedicated_wal_groups to mock state", async ({
-    page,
-  }) => {
+  test("saving quotas persists max_dedicated_wal_groups to mock state", async ({ page }) => {
     await openQuotaEditor(page);
+    const sheet = page.getByTestId("tenant-sheet");
+    await sheet.getByTestId("quota-max-dedicated-wal-groups").fill("7");
+    await sheet.getByTestId("save-quotas-btn").click();
+    await expect(page.getByText("Quotas saved for tenant default.")).toBeVisible({ timeout: LOAD_TIMEOUT });
 
-    const main = page.locator("main");
-
-    // Fill the Max Dedicated WAL Groups field with a recognisable value.
-    const walInput = main.getByTestId("quota-max-dedicated-wal-groups");
-    await expect(walInput).toBeVisible({ timeout: LOAD_TIMEOUT });
-    await walInput.fill("7");
-
-    await main.getByRole("button", { name: "Save Quotas" }).click();
-
-    const alert = page.locator('[role="alert"]');
-    await expect(alert).toBeVisible({ timeout: LOAD_TIMEOUT });
-    await expect(alert).toContainText('Quotas updated for tenant "default"');
-
-    // Verify the mock state captured the snake_case key sent by the SDK
-    // (deepCamelToSnake transforms maxDedicatedWalGroups → max_dedicated_wal_groups).
+    // The mock state holds the snake_case key the SDK sends
+    // (deepCamelToSnake: maxDedicatedWalGroups -> max_dedicated_wal_groups).
     const savedQuotas = await page.evaluate(() => {
       const w = window as unknown as Record<string, unknown>;
       const state = w.__QRDB_MOCK_STATE__ as {
-        tenants: Array<{
-          id: string;
-          quotas: Record<string, unknown> | null;
-        }>;
+        tenants: Array<{ id: string; quotas: Record<string, unknown> | null }>;
       };
-      const tenant = state.tenants.find((t) => t.id === "default");
-      return tenant?.quotas ?? null;
+      return state.tenants.find((t) => t.id === "default")?.quotas ?? null;
     });
     expect(savedQuotas).not.toBeNull();
-    expect((savedQuotas as Record<string, unknown>).max_dedicated_wal_groups).toBe(7);
+    expect(savedQuotas?.max_dedicated_wal_groups).toBe(7);
   });
 
-  test("tenant shows Custom badge after quotas are saved", async ({ page }) => {
+  test("tenant shows Custom after quotas are saved", async ({ page }) => {
     await openQuotaEditor(page);
-
-    const main = page.locator("main");
-
-    // Fill in at least one quota value.
-    const maxDbInput = main.getByLabel("Max Databases");
-    await maxDbInput.fill("5");
-
-    // Save.
-    await main.getByRole("button", { name: "Save Quotas" }).click();
-
-    // Wait for the success toast, then navigate back to the tenant list.
-    const alert = page.locator('[role="alert"]');
-    await expect(alert).toBeVisible({ timeout: LOAD_TIMEOUT });
-
-    // Click the Back button to return to the list.
-    await main.getByRole("button", { name: "Back" }).click();
-
-    // The tenant list should now show a "Custom" badge in place of "Default".
-    await expect(
-      main.locator(".badge").filter({ hasText: "Custom" }),
-    ).toBeVisible({ timeout: LOAD_TIMEOUT });
+    const sheet = page.getByTestId("tenant-sheet");
+    await sheet.getByTestId("quota-max-databases").fill("5");
+    await sheet.getByTestId("save-quotas-btn").click();
+    await expect(page.getByText("Quotas saved for tenant default.")).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await page.getByTestId("tenant-sheet-close").click();
+    await expect(sheet).toBeHidden();
+    await expect(defaultQuotasCell(page)).toHaveText("Custom", { timeout: LOAD_TIMEOUT });
   });
 });

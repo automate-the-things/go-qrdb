@@ -126,7 +126,7 @@
       {/snippet}
     </Field>
     <div class="flex justify-end">
-      <Button variant="primary" busy={adding} onclick={() => void add()} data-testid="add-trust-anchors-btn">
+      <Button variant="primary" busy={adding} disabled={pem.trim() === ""} onclick={() => void add()} data-testid="add-trust-anchors-btn">
         Add trust anchors
       </Button>
     </div>

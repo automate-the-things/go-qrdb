@@ -197,10 +197,9 @@ test.describe("Admin - Tenant CRUD", () => {
       .first()
       .click();
 
-    // The detail heading for Tenant Quotas must appear.
-    await expect(
-      page.locator("h2").filter({ hasText: "Tenant Quotas" }),
-    ).toBeVisible({ timeout: LOAD_TIMEOUT });
+    // The tenant sheet opens on its deep link.
+    await expect(page.getByTestId("tenant-sheet")).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(page).toHaveURL(/#\/access\/tenants\?sheet=default/);
   });
 
   // TenantDetail's info form saves through client.tenants.update, which the
@@ -215,19 +214,15 @@ test.describe("Admin - Tenant CRUD", () => {
       .filter({ hasText: "default" })
       .first()
       .click();
-    await expect(
-      page.locator("h2").filter({ hasText: "Tenant Quotas" }),
-    ).toBeVisible({ timeout: LOAD_TIMEOUT });
+    const sheet = page.getByTestId("tenant-sheet");
+    await expect(sheet).toBeVisible({ timeout: LOAD_TIMEOUT });
 
-    const main = page.locator("main");
-    const nameInput = main.getByLabel("Name", { exact: true });
+    const nameInput = sheet.getByTestId("tenant-name-input");
     await expect(nameInput).toBeVisible({ timeout: LOAD_TIMEOUT });
     await nameInput.fill("Renamed Default");
-    await main.getByRole("button", { name: "Save", exact: true }).click();
+    await sheet.getByTestId("save-tenant-info-btn").click();
 
-    const alert = page.locator('[role="alert"]');
-    await expect(alert).toBeVisible({ timeout: LOAD_TIMEOUT });
-    await expect(alert).toContainText('Tenant "default" updated.');
+    await expect(page.getByText("Tenant default saved.")).toBeVisible({ timeout: LOAD_TIMEOUT });
     await expect(nameInput).toHaveValue("Renamed Default");
   });
 

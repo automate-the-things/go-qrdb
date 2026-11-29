@@ -47,7 +47,10 @@ async function openTenantDetail(page: Page): Promise<void> {
   await page.locator("aside").getByText("Tenants").click();
   await expect(page.locator(".breadcrumbs").getByText("Tenants")).toBeVisible({ timeout: LOAD_TIMEOUT });
   await page.locator("tbody tr").filter({ hasText: "default" }).first().locator("td").nth(1).click();
-  await expect(page.getByRole("heading", { name: "Trust Anchors" })).toBeVisible({ timeout: LOAD_TIMEOUT });
+  const sheet = page.getByTestId("tenant-sheet");
+  await expect(sheet).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await sheet.getByRole("tab", { name: "Trust anchors" }).click();
+  await expect(sheet.getByTestId("tenant-trust-anchors")).toBeVisible({ timeout: LOAD_TIMEOUT });
 }
 
 test.describe("Admin - Tenant trust anchors", () => {
@@ -55,7 +58,7 @@ test.describe("Admin - Tenant trust anchors", () => {
 
   test("a tenant with no anchors says so", async ({ page }) => {
     await openTenantDetail(page);
-    await expect(page.getByText("No trust anchors registered.")).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(page.getByText(/^No trust anchors\./)).toBeVisible({ timeout: LOAD_TIMEOUT });
     await expect(page.getByTestId("add-trust-anchors-btn")).toBeDisabled();
   });
 
@@ -68,8 +71,9 @@ test.describe("Admin - Tenant trust anchors", () => {
     await expect(row).toContainText("CN=Mock CA", { timeout: LOAD_TIMEOUT });
     await expect(page.getByTestId("add-trust-anchors-input")).toHaveValue("");
 
-    await row.getByTitle("Withdraw this trust anchor").click();
-    await expect(page.getByText("No trust anchors registered.")).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await row.getByRole("button", { name: /^Remove trust anchor/ }).click();
+    await page.getByTestId("remove-trust-anchor-confirm").getByRole("button", { name: "Remove trust anchor" }).click();
+    await expect(page.getByText(/^No trust anchors\./)).toBeVisible({ timeout: LOAD_TIMEOUT });
   });
 
   test("the list survives leaving and reopening the tenant", async ({ page }) => {
@@ -80,10 +84,10 @@ test.describe("Admin - Tenant trust anchors", () => {
 
     // Back to the tenant list and into the tenant again: the detail view
     // reloads the anchors through ListTrustAnchors.
-    await page.locator("main").getByRole("button", { name: "Back", exact: true }).first().click();
-    await expect(page.getByRole("heading", { name: "Trust Anchors" })).toHaveCount(0, { timeout: LOAD_TIMEOUT });
+    await page.getByTestId("tenant-sheet-close").click();
+    await expect(page.getByTestId("tenant-sheet")).toHaveCount(0, { timeout: LOAD_TIMEOUT });
     await page.locator("tbody tr").filter({ hasText: "default" }).first().locator("td").nth(1).click();
-    await expect(page.getByRole("heading", { name: "Trust Anchors" })).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await page.getByTestId("tenant-sheet").getByRole("tab", { name: "Trust anchors" }).click();
     await expect(page.getByTestId("trust-anchors-table")).toContainText("mock-fp-1", { timeout: LOAD_TIMEOUT });
   });
 
@@ -93,7 +97,7 @@ test.describe("Admin - Tenant trust anchors", () => {
     await page.getByTestId("add-trust-anchors-input").fill(CA_PEM);
     await page.getByTestId("add-trust-anchors-btn").click();
     await expect(page.locator('[role="alert"]').filter({ hasText: "not a CA certificate" })).toBeVisible({ timeout: LOAD_TIMEOUT });
-    await expect(page.getByTestId("trust-anchors-table")).toHaveCount(0);
+    await expect(page.getByTestId("trust-anchors-table")).not.toContainText("mock-fp-1");
     await expect(page.getByTestId("add-trust-anchors-input")).toHaveValue(CA_PEM);
     await clearError(page, "TenantBinding.AddTrustAnchors");
   });
@@ -106,7 +110,8 @@ test.describe("Admin - Tenant trust anchors", () => {
     await expect(row).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     await injectError(page, "TenantBinding.RemoveTrustAnchor", "trust anchor is in use");
-    await row.getByTitle("Withdraw this trust anchor").click();
+    await row.getByRole("button", { name: /^Remove trust anchor/ }).click();
+    await page.getByTestId("remove-trust-anchor-confirm").getByRole("button", { name: "Remove trust anchor" }).click();
     await expect(page.locator('[role="alert"]').filter({ hasText: "trust anchor is in use" })).toBeVisible({ timeout: LOAD_TIMEOUT });
     await expect(row).toBeVisible();
     await clearError(page, "TenantBinding.RemoveTrustAnchor");
