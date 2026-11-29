@@ -92,13 +92,13 @@
     { id: 'watch',        label: 'Watch' },
     { id: 'leases',       label: 'Leases' },
     { id: 'locks',        label: 'Locks' },
-    { id: 'timeseries',   label: 'Time Series' },
+    { id: 'timeseries',   label: 'Time series' },
     { id: 'vector',       label: 'Vectors' },
-    { id: 'vlog',         label: 'Verifiable Logs' },
+    { id: 'vlog',         label: 'Verifiable logs' },
   ];
 
   /** SQL Browser tab — injected when SQL protocols are enabled. */
-  const SQL_TAB: TabDef = { id: 'sql', label: 'SQL Browser' };
+  const SQL_TAB: TabDef = { id: 'sql', label: 'SQL browser' };
 
   /** Settings tab — always last. */
   const SETTINGS_TAB: TabDef = { id: 'db-settings', label: 'Settings' };

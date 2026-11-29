@@ -194,7 +194,7 @@ test.describe("Database Navigation", () => {
       await expect(page.locator(".breadcrumbs").getByText("metrics", { exact: false })).toBeVisible();
 
       // Every database exposes every engine as a tab.
-      const tab = page.getByRole("tab", { name: "Time Series", exact: true });
+      const tab = page.getByRole("tab", { name: "Time series", exact: true });
       await expect(tab).toBeVisible();
       await tab.click();
       await expect(tab).toHaveAttribute("aria-selected", "true");

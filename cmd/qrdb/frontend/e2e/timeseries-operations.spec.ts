@@ -55,7 +55,7 @@ async function navigateToTimeSeries(page: Page): Promise<void> {
   await expect(page.locator(".breadcrumbs").getByText("ops-ts", { exact: false })).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
-  await page.getByRole("tab", { name: "Time Series", exact: true }).click();
+  await page.getByRole("tab", { name: "Time series", exact: true }).click();
 }
 
 /**
@@ -202,8 +202,8 @@ test.describe("Time-Series Operations", () => {
     if (await refreshBtn.isVisible({ timeout: 2_000 })) {
       await refreshBtn.click();
     } else {
-      // Search button (aria-label="Search") triggers loadMetrics
-      const searchBtn = page.locator("button[aria-label='Search']").first();
+      // The prefix form's Search button triggers loadMetrics
+      const searchBtn = page.getByRole("button", { name: "Search", exact: true }).first();
       if (await searchBtn.isVisible({ timeout: 2_000 })) {
         await searchBtn.click();
       }

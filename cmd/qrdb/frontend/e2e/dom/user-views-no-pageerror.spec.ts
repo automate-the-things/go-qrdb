@@ -76,7 +76,7 @@ const KV_TABS: readonly string[] = [
   "Watch",
   "Leases",
   "Locks",
-  "Time Series",
+  "Time series",
   "Vectors",
   "Settings",
 ] as const;
@@ -122,7 +122,7 @@ test("every user view renders for a tenant admin on an empty database without a 
   const tabList = page.getByRole("tablist", { name: "Database tools" });
   await page.getByTestId("db-protocols").getByRole("switch", { name: "MySQL" }).click();
   await expect(page.getByText(/MySQL enabled/i).first()).toBeVisible({ timeout: LOAD_TIMEOUT });
-  await expect(tabList.getByText("SQL Browser")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(tabList.getByText("SQL browser")).toBeVisible({ timeout: LOAD_TIMEOUT });
   await visitTabs(page, errors, ["SQL Browser"]);
   expect(errors).toEqual([]);
 });

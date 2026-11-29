@@ -119,7 +119,7 @@ test.describe("Issue 1: Horizontal tab bar — every engine is exposed", () => {
     const tabList = page.locator("main [role='tablist']");
     await expect(tabList).toBeVisible({ timeout: LOAD_TIMEOUT });
 
-    for (const label of ["Data", "Collections", "Batch", "Time Series", "Vectors", "Settings"]) {
+    for (const label of ["Data", "Collections", "Batch", "Time series", "Vectors", "Settings"]) {
       await expect(tabList.getByText(label, { exact: true })).toBeVisible();
     }
   });
@@ -183,7 +183,7 @@ test.describe("Issue 2: Database Settings tab — KV database", () => {
 
     const tabList = page.locator("main [role='tablist']");
     // Regression guard: with no SQL protocol enabled the tab must be absent...
-    await expect(tabList.getByText("SQL Browser")).toHaveCount(0);
+    await expect(tabList.getByText("SQL browser")).toHaveCount(0);
 
     // ...enable MySQL in Settings...
     await tabList.getByText("Settings", { exact: true }).click();
@@ -196,7 +196,7 @@ test.describe("Issue 2: Database Settings tab — KV database", () => {
     // re-navigation. Before the databaseStore.updateDatabase propagation fix,
     // the workspace derived the tab from a stale database snapshot and the
     // tab only appeared after a full database-list reload.
-    await expect(tabList.getByText("SQL Browser")).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(tabList.getByText("SQL browser")).toBeVisible({ timeout: LOAD_TIMEOUT });
   });
 });
 

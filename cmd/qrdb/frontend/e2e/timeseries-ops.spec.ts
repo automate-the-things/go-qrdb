@@ -265,11 +265,11 @@ async function navigateToTimeSeries(page: Page): Promise<void> {
   await expect(page.locator(".breadcrumbs").getByText("ts-ops", { exact: false })).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
-  await page.getByRole("tab", { name: "Time Series", exact: true }).click();
+  await page.getByRole("tab", { name: "Time series", exact: true }).click();
 }
 
 function writePanel(page: Page) {
-  return page.getByRole("dialog", { name: "Write Data Point" });
+  return page.getByRole("dialog", { name: "Write data point" });
 }
 
 /** Write one data point through the slide panel's single mode. */
@@ -288,7 +288,7 @@ async function writePointViaUI(page: Page, metric: string, value: string, timest
 async function writeBatchViaUI(page: Page, metric: string, lines: string[]): Promise<void> {
   await page.getByRole("button", { name: "Write", exact: true }).first().click();
   await expect(writePanel(page)).toBeVisible();
-  await writePanel(page).getByTestId("ts-write-mode-batch").click();
+  await writePanel(page).getByRole("radio", { name: "Batch" }).click();
   await writePanel(page).locator("input[placeholder='cpu.usage']").fill(metric);
   await writePanel(page).getByTestId("ts-write-batch").fill(lines.join("\n"));
   await writePanel(page).getByRole("button", { name: "Write" }).click();
@@ -298,8 +298,8 @@ async function writeBatchViaUI(page: Page, metric: string, lines: string[]): Pro
 }
 
 async function openMetric(page: Page, metric: string): Promise<void> {
-  await page.locator("[role='button']", { hasText: metric }).first().click();
-  await expect(page.getByRole("button", { name: "Back to Metrics" })).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await page.getByTestId("ts-metrics-row").filter({ hasText: metric }).first().click();
+  await expect(page.getByRole("button", { name: "Back to metrics" })).toBeVisible({ timeout: LOAD_TIMEOUT });
 }
 
 type TsHolds = Record<string, { gate: Promise<void>; release: () => void; arrived: number }>;
@@ -396,7 +396,7 @@ test.describe("TimeSeries operations", () => {
     await navigateToTimeSeries(page);
 
     await page.getByRole("button", { name: "Write", exact: true }).first().click();
-    await writePanel(page).getByTestId("ts-write-mode-batch").click();
+    await writePanel(page).getByRole("radio", { name: "Batch" }).click();
     await writePanel(page).locator("input[placeholder='cpu.usage']").fill("ops.bad");
     await writePanel(page).getByTestId("ts-write-batch").fill(`${ns(minuteBase())},1\nnot-a-line`);
     await writePanel(page).getByRole("button", { name: "Write" }).click();
@@ -412,7 +412,7 @@ test.describe("TimeSeries operations", () => {
       await navigateToTimeSeries(page);
 
       await page.getByRole("button", { name: "Write", exact: true }).first().click();
-      await writePanel(page).getByTestId("ts-write-mode-batch").click();
+      await writePanel(page).getByRole("radio", { name: "Batch" }).click();
       await writePanel(page).locator("input[placeholder='cpu.usage']").fill("ops.bad");
       await writePanel(page).getByTestId("ts-write-batch").fill(`${ns(minuteBase())},1\n${ns(minuteBase())},${bad}`);
       await writePanel(page).getByRole("button", { name: "Write" }).click();
@@ -430,7 +430,7 @@ test.describe("TimeSeries operations", () => {
     await navigateToTimeSeries(page);
 
     await page.getByRole("button", { name: "Write", exact: true }).first().click();
-    await writePanel(page).getByTestId("ts-write-mode-batch").click();
+    await writePanel(page).getByRole("radio", { name: "Batch" }).click();
     await writePanel(page).locator("input[placeholder='cpu.usage']").fill("ops.bad");
     await writePanel(page)
       .getByTestId("ts-write-batch")
@@ -450,7 +450,7 @@ test.describe("TimeSeries operations", () => {
     await navigateToTimeSeries(page);
 
     await page.getByRole("button", { name: "Write", exact: true }).first().click();
-    await writePanel(page).getByTestId("ts-write-mode-batch").click();
+    await writePanel(page).getByRole("radio", { name: "Batch" }).click();
     await writePanel(page).locator("input[placeholder='cpu.usage']").fill("ops.wire");
     await writePanel(page).getByTestId("ts-write-batch").fill("1700000000000000256,1");
     await writePanel(page).getByRole("button", { name: "Write" }).click();
@@ -465,7 +465,7 @@ test.describe("TimeSeries operations", () => {
     await navigateToTimeSeries(page);
 
     await page.getByRole("button", { name: "Write", exact: true }).first().click();
-    await writePanel(page).getByTestId("ts-write-mode-batch").click();
+    await writePanel(page).getByRole("radio", { name: "Batch" }).click();
     await writePanel(page).locator("input[placeholder='cpu.usage']").fill("ops.wire");
     await writePanel(page).getByTestId("ts-write-batch").fill("1700000000000000000,1");
     await writePanel(page).getByRole("button", { name: "Write" }).click();
@@ -506,7 +506,7 @@ test.describe("TimeSeries operations", () => {
     const card = page.getByTestId("ts-aggregate-card");
     await card.getByTestId("ts-agg-function").selectOption({ label: "Sum" });
     await card.getByTestId("ts-agg-interval").fill("1m");
-    await expect(card.getByText("1 minute", { exact: true })).toBeVisible();
+    await expect(card.getByText("1 minute (60000000000 ns)", { exact: true })).toBeVisible();
     await card.getByTestId("ts-agg-run").click();
 
     const values = card.getByTestId("ts-agg-value");
@@ -539,7 +539,7 @@ test.describe("TimeSeries operations", () => {
     await card.getByTestId("ts-rich-aggregation").selectOption({ label: "Max" });
     await card.getByTestId("ts-rich-groupby").fill("host");
     await card.getByTestId("ts-rich-run").click();
-    const groups = card.getByTestId("ts-rich-group-row");
+    const groups = card.getByTestId("ts-rich-groups-row");
     await expect(groups).toHaveCount(2);
     await expect(groups.nth(0)).toContainText("host=a");
     await expect(groups.nth(0)).toContainText("3");
@@ -631,7 +631,7 @@ test.describe("TimeSeries operations", () => {
     await page.getByTestId("ts-agg-run").click();
     await expect.poll(() => heldCalls(page, "Aggregate"), { timeout: 5_000 }).toBe(1);
 
-    await page.getByRole("button", { name: "Back to Metrics" }).click();
+    await page.getByRole("button", { name: "Back to metrics" }).click();
     await openMetric(page, "ops.stale.b");
     await releaseTs(page, "Aggregate");
     await expect.poll(() => callCount(page, "Aggregate"), { timeout: 5_000 }).toBe(1);

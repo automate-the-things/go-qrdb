@@ -18,7 +18,7 @@
     ...rest
   }: Omit<HTMLInputAttributes, "value" | "size"> & {
     value?: string;
-    type?: "text" | "search" | "email" | "password" | "url" | "number" | "tel";
+    type?: "text" | "search" | "email" | "password" | "url" | "number" | "tel" | "datetime-local";
     mono?: boolean;
     size?: "sm" | "md";
   } = $props();

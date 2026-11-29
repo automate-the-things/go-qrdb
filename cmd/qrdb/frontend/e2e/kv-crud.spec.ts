@@ -160,7 +160,7 @@ test.describe("KV Explorer CRUD", () => {
 
     // Filter by prefix
     await page.locator("input[placeholder='Filter by key prefix...']").fill("app/");
-    await page.locator("[aria-label='Search']").click();
+    await page.getByRole("button", { name: "Search", exact: true }).click();
 
     // Verify filtered results
     await expect(page.getByText("2 entries")).toBeVisible();

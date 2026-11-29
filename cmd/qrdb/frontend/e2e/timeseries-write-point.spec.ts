@@ -61,12 +61,12 @@ async function openTimeSeries(page: Page): Promise<void> {
   await expect(page.locator(".breadcrumbs").getByText("default", { exact: false })).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
-  await page.getByRole("tab", { name: "Time Series", exact: true }).click();
+  await page.getByRole("tab", { name: "Time series", exact: true }).click();
 }
 
 async function writeOnePoint(page: Page, metric: string, value: string, tags: string, timestamp?: string): Promise<void> {
   await page.getByRole("button", { name: "Write", exact: true }).first().click();
-  const panel = page.getByRole("dialog", { name: "Write Data Point" });
+  const panel = page.getByRole("dialog", { name: "Write data point" });
   await expect(panel).toBeVisible();
   await panel.locator("input[placeholder='cpu.usage']").fill(metric);
   await panel.locator("input[placeholder='42.5']").fill(value);

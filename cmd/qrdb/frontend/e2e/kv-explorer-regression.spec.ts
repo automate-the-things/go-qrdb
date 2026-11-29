@@ -234,7 +234,7 @@ test.describe("KV Explorer regression — CRUD flow", () => {
     await expect(page.getByText("3 entries")).toBeVisible();
 
     await page.locator("input[placeholder='Filter by key prefix...']").fill("filter/");
-    await page.locator("[aria-label='Search']").click();
+    await page.getByRole("button", { name: "Search", exact: true }).click();
 
     await expect(page.getByText("2 entries")).toBeVisible({ timeout: LOAD_TIMEOUT });
     // Scope to the table: the "Created \"other/c\"" success toast also contains

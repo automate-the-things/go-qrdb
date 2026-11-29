@@ -529,10 +529,14 @@ test.describe("Vector namespace selection - stale responses", () => {
     await page.waitForFunction((k) => (window as unknown as HeldWindow).__VEC_RETURNED__.includes(k), key);
   }
 
-  function statValue(page: import("@playwright/test").Page, label: string) {
-    return page
-      .locator("div.surface-panel.rounded-lg.p-4", { hasText: label })
-      .locator("span.font-mono.text-2xl");
+  /** A figure of the namespace info list (count, dimension, metric, index). */
+  function infoValue(page: import("@playwright/test").Page, key: string) {
+    return page.getByTestId(`vector-info-${key}`);
+  }
+
+  /** A figure of the loaded index statistics (total, dimensions, ...). */
+  function statsValue(page: import("@playwright/test").Page, key: string) {
+    return page.getByTestId(`vector-stats-${key}`);
   }
 
   test("a late vector list and namespace info for the previous namespace are dropped", async ({ page }) => {
@@ -546,7 +550,7 @@ test.describe("Vector namespace selection - stale responses", () => {
 
     await select.selectOption("ns-b");
     await expect(page.locator("table").getByText("b-vec")).toBeVisible({ timeout: LOAD_TIMEOUT });
-    await expect(statValue(page, "Dimensions")).toHaveText("5");
+    await expect(infoValue(page, "dimension")).toHaveText("5");
 
     await release(page, "ListVectors:ns-a");
     await release(page, "GetNamespaceInfo:ns-a");
@@ -555,8 +559,8 @@ test.describe("Vector namespace selection - stale responses", () => {
     await expect(select).toHaveValue("ns-b");
     await expect(page.locator("table").getByText("a-vec")).toHaveCount(0);
     await expect(page.locator("table").getByText("b-vec")).toBeVisible();
-    await expect(statValue(page, "Dimensions")).toHaveText("5");
-    await expect(statValue(page, "Vectors")).toHaveText("1");
+    await expect(infoValue(page, "dimension")).toHaveText("5");
+    await expect(infoValue(page, "count")).toHaveText("1");
   });
 
   test("late index stats for the previous namespace are dropped", async ({ page }) => {
@@ -585,7 +589,7 @@ test.describe("Vector namespace selection - stale responses", () => {
     await expect(page.getByText("Total Vectors")).toHaveCount(0);
 
     await page.getByRole("button", { name: "Load Stats" }).click();
-    await expect(statValue(page, "Total Vectors")).toHaveText("1");
-    await expect(statValue(page, "Dimensions")).toHaveText("5");
+    await expect(statsValue(page, "total")).toHaveText("1");
+    await expect(infoValue(page, "dimension")).toHaveText("5");
   });
 });

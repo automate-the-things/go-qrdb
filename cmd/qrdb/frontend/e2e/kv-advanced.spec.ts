@@ -147,7 +147,7 @@ test.describe("KV Explorer Advanced", () => {
 
     // Filter by prefix ns/
     await page.locator("input[placeholder='Filter by key prefix...']").fill("ns/");
-    await page.locator("[aria-label='Search']").click();
+    await page.getByRole("button", { name: "Search", exact: true }).click();
 
     await expect(page.getByText("2 entries")).toBeVisible();
     await expect(page.getByText("ns/a").first()).toBeVisible();
