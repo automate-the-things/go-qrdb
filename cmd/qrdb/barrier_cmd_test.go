@@ -180,7 +180,7 @@ func TestBarrierInitCmd_ShamirPointsAtInitShamir(t *testing.T) {
 func TestBarrierInitCmd_UserPinRequiresSOPin(t *testing.T) {
 	root := newBarrierTestRoot(t, &mockBarrierService{})
 	_, err := executeCommand(root, "barrier", "init",
-		"--barrier-strategy", "passphrase", "--passphrase", "s", "--user-pin", "USR123")
+		"--barrier-strategy", "passphrase", "--passphrase", "s", "--user-pin-file", testPINFile(t, "USR123"))
 	var invalid *InvalidArgError
 	if !errors.As(err, &invalid) {
 		t.Fatalf("expected *InvalidArgError, got %T: %v", err, err)
@@ -193,12 +193,12 @@ func TestBarrierInitCmd_UserPinRequiresSOPin(t *testing.T) {
 func TestBarrierInitCmd_SOPinRequiresUserPin(t *testing.T) {
 	root := newBarrierTestRoot(t, &mockBarrierService{})
 	_, err := executeCommand(root, "barrier", "init",
-		"--barrier-strategy", "passphrase", "--passphrase", "s", "--so-pin", "SO123")
+		"--barrier-strategy", "passphrase", "--passphrase", "s", "--so-pin-file", testPINFile(t, "SO123"))
 	var invalid *InvalidArgError
 	if !errors.As(err, &invalid) {
 		t.Fatalf("expected *InvalidArgError, got %T: %v", err, err)
 	}
-	if invalid.Arg != "--so-pin" {
+	if invalid.Arg != "--so-pin-file" {
 		t.Errorf("expected error on --so-pin, got %s", invalid.Arg)
 	}
 }
@@ -212,9 +212,9 @@ func TestBarrierInitCmd_NoneRejectsPINs(t *testing.T) {
 		name string
 		args []string
 	}{
-		{"so_pin_only", []string{"--so-pin", "SO123"}},
-		{"user_pin_only", []string{"--user-pin", "USR123"}},
-		{"both_pins", []string{"--so-pin", "SO1234", "--user-pin", "USR123"}},
+		{"so_pin_only", []string{"--so-pin-file", testPINFile(t, "SO123")}},
+		{"user_pin_only", []string{"--user-pin-file", testPINFile(t, "USR123")}},
+		{"both_pins", []string{"--so-pin-file", testPINFile(t, "SO1234"), "--user-pin-file", testPINFile(t, "USR123")}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -238,7 +238,7 @@ func TestBarrierInitCmd_ValidPINPairSuccess(t *testing.T) {
 	root := newBarrierTestRoot(t, &mockBarrierService{})
 	out, err := executeCommand(root, "barrier", "init",
 		"--barrier-strategy", "passphrase", "--passphrase", "s",
-		"--so-pin", "SO1234", "--user-pin", "USR123")
+		"--so-pin-file", testPINFile(t, "SO1234"), "--user-pin-file", testPINFile(t, "USR123"))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -309,12 +309,12 @@ func TestBarrierInitShamirCmd_UserPinRequiresSOPin(t *testing.T) {
 	root := newBarrierTestRoot(t, &mockBarrierService{})
 	_, err := executeCommand(root, "barrier", "init-shamir",
 		"--threshold", "2", "--total", "3",
-		"--user-pin", "USR123")
+		"--user-pin-file", testPINFile(t, "USR123"))
 	var invalid *InvalidArgError
 	if !errors.As(err, &invalid) {
 		t.Fatalf("expected *InvalidArgError, got %T: %v", err, err)
 	}
-	if invalid.Arg != "--user-pin" {
+	if invalid.Arg != "--user-pin-file" {
 		t.Errorf("expected error on --user-pin, got %s", invalid.Arg)
 	}
 }
@@ -326,12 +326,12 @@ func TestBarrierInitShamirCmd_SOPinRequiresUserPin(t *testing.T) {
 	root := newBarrierTestRoot(t, &mockBarrierService{})
 	_, err := executeCommand(root, "barrier", "init-shamir",
 		"--threshold", "2", "--total", "3",
-		"--so-pin", "SO123")
+		"--so-pin-file", testPINFile(t, "SO123"))
 	var invalid *InvalidArgError
 	if !errors.As(err, &invalid) {
 		t.Fatalf("expected *InvalidArgError, got %T: %v", err, err)
 	}
-	if invalid.Arg != "--so-pin" {
+	if invalid.Arg != "--so-pin-file" {
 		t.Errorf("expected error on --so-pin, got %s", invalid.Arg)
 	}
 }
@@ -342,7 +342,7 @@ func TestBarrierInitShamirCmd_ValidPINPairSuccess(t *testing.T) {
 	root := newBarrierTestRoot(t, &mockBarrierService{})
 	_, err := executeCommand(root, "barrier", "init-shamir",
 		"--threshold", "2", "--total", "3",
-		"--so-pin", "SO1234", "--user-pin", "USR123")
+		"--so-pin-file", testPINFile(t, "SO1234"), "--user-pin-file", testPINFile(t, "USR123"))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -405,7 +405,7 @@ func TestBarrierChangePassphraseCmd_Success(t *testing.T) {
 	}}
 	root := newBarrierTestRoot(t, svc)
 	out, err := executeCommand(root, "barrier", "change-passphrase",
-		"--current", "old-passphrase", "--next", "new-passphrase", "--so-pin", "SO123")
+		"--current", "old-passphrase", "--next", "new-passphrase", "--so-pin-file", testPINFile(t, "SO123"))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -518,7 +518,7 @@ func TestBarrierSealCmd_ForwardsSOPin(t *testing.T) {
 		return nil
 	}}
 	root := newBarrierTestRoot(t, svc)
-	out, err := executeCommand(root, "barrier", "seal", "--so-pin", "SO123", "-y")
+	out, err := executeCommand(root, "barrier", "seal", "--so-pin-file", testPINFile(t, "SO123"), "-y")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -594,7 +594,7 @@ func TestBarrierRecoveryGenerateCmd_JSONOutput(t *testing.T) {
 func TestBarrierRecoveryGenerateCmd_AcceptsSOPin(t *testing.T) {
 	root := newBarrierTestRoot(t, &mockBarrierService{})
 	_, err := executeCommand(root, "barrier", "recovery", "generate",
-		"--threshold", "2", "--so-pin", "SO123")
+		"--threshold", "2", "--so-pin-file", testPINFile(t, "SO123"))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -669,11 +669,11 @@ var canonicalBarrierVerbs = []struct {
 	{path: []string{"barrier", "status"}, flags: nil},
 	{
 		path:  []string{"barrier", "init"},
-		flags: []string{"barrier-strategy", "passphrase", "so-pin", "user-pin"},
+		flags: []string{"barrier-strategy", "passphrase", "so-pin-file", "so-pin-stdin", "user-pin-file", "user-pin-stdin"},
 	},
 	{
 		path:  []string{"barrier", "init-shamir"},
-		flags: []string{"threshold", "total", "policy", "so-pin", "user-pin"},
+		flags: []string{"threshold", "total", "policy", "so-pin-file", "so-pin-stdin", "user-pin-file", "user-pin-stdin"},
 	},
 	{
 		path:  []string{"barrier", "unseal"},
@@ -681,19 +681,19 @@ var canonicalBarrierVerbs = []struct {
 	},
 	{
 		path:  []string{"barrier", "change-passphrase"},
-		flags: []string{"current", "next", "so-pin"},
+		flags: []string{"current", "next", "so-pin-file", "so-pin-stdin"},
 	},
 	{
 		path:  []string{"barrier", "seal"},
-		flags: []string{"so-pin", "assume-yes"},
+		flags: []string{"so-pin-file", "so-pin-stdin", "assume-yes"},
 	},
 	{
 		path:  []string{"barrier", "rekey"},
-		flags: []string{"domain", "threshold", "policy", "so-pin"},
+		flags: []string{"domain", "threshold", "policy", "so-pin-file", "so-pin-stdin"},
 	},
 	{
 		path:  []string{"barrier", "recovery", "generate"},
-		flags: []string{"threshold", "policy", "so-pin"},
+		flags: []string{"threshold", "policy", "so-pin-file", "so-pin-stdin"},
 	},
 	{
 		path:  []string{"barrier", "officer", "register"},
@@ -701,7 +701,7 @@ var canonicalBarrierVerbs = []struct {
 	},
 	{path: []string{"barrier", "officer", "list"}, flags: []string{"domain"}},
 	{path: []string{"barrier", "officer", "claim"}, flags: []string{"domain", "username", "key", "out"}},
-	{path: []string{"barrier", "officer", "revoke"}, flags: []string{"domain", "username", "threshold", "so-pin"}},
+	{path: []string{"barrier", "officer", "revoke"}, flags: []string{"domain", "username", "threshold", "so-pin-file", "so-pin-stdin"}},
 	{path: []string{"barrier", "quorum", "begin"}, flags: []string{"domain", "op", "username", "factor"}},
 	{
 		path:  []string{"barrier", "quorum", "submit"},
