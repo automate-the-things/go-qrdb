@@ -6,11 +6,11 @@
  *
  * With the seal subsystem disabled (no barrier), the UI must skip the
  * initialization/unseal flow entirely and load straight into the app, and the
- * Seal Manager must report "encryption not configured" rather than erroring on
+ * the keys and seal page must report "encryption not configured" rather than erroring on
  * the 404 that GET /v1/barrier/status returns when seal is off.
  *
  * Critically, when no encryption barrier exists there is nothing to seal, so
- * the Seal Manager must NOT present a Seal control (regression guard for the
+ * the keys and seal page must NOT present a Seal control (regression guard for the
  * bug where a "none"/unconfigured barrier showed a single-admin Seal button
  * that flipped the daemon into a meaningless sealed state).
  */
@@ -39,7 +39,7 @@ test("no barrier: UI loads straight into the app (no init/unseal gate)", async (
   await expect(page.getByText("Connection Error")).toHaveCount(0);
 });
 
-test("no barrier: Seal Manager shows 'not configured' and no Seal control", async ({ page }) => {
+test("no barrier: the keys and seal page shows 'not configured' and no seal control", async ({ page }) => {
   await page.goto(UI_BASE_URL);
   await expect(page.getByText("Seal Manager")).toBeVisible({ timeout: 15_000 });
   await page.getByText("Seal Manager").first().click();
