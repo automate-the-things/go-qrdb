@@ -143,11 +143,11 @@ test.describe("Issue 2: Database Settings tab — KV database", () => {
     await page.locator("main [role='tablist']").getByText("Settings", { exact: true }).click();
 
     // Database Info card must be visible
-    const infoCard = page.locator(".card", { hasText: "Database Info" });
+    const infoCard = page.getByTestId("db-info");
     await expect(infoCard).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     // Database name inside the card (font-mono paragraph)
-    await expect(infoCard.locator("p.font-mono", { hasText: "test-kv" })).toBeVisible();
+    await expect(infoCard.getByTestId("db-info-name")).toHaveText("test-kv");
 
     // Backend
     await expect(infoCard.getByText("pebble")).toBeVisible();
@@ -163,16 +163,13 @@ test.describe("Issue 2: Database Settings tab — KV database", () => {
     await page.locator("main [role='tablist']").getByText("Settings", { exact: true }).click();
 
     // Find the SQL Wire Protocols card and check toggles
-    const sqlCard = page.locator(".card", { hasText: "SQL Wire Protocols" }).first();
+    const sqlCard = page.getByTestId("db-protocols");
     await expect(sqlCard).toBeVisible({ timeout: LOAD_TIMEOUT });
 
-    // MySQL and PostgreSQL labels (exact match on the font-medium span)
-    await expect(sqlCard.locator("span.font-medium", { hasText: "MySQL" })).toBeVisible();
-    await expect(sqlCard.locator("span.font-medium", { hasText: "PostgreSQL" })).toBeVisible();
-
-    // Both toggle inputs are present
-    const toggles = sqlCard.locator("input[type='checkbox']");
-    expect(await toggles.count()).toBe(2);
+    // One switch per SQL wire protocol
+    await expect(sqlCard.getByRole("switch", { name: "MySQL" })).toBeVisible();
+    await expect(sqlCard.getByRole("switch", { name: "PostgreSQL" })).toBeVisible();
+    await expect(sqlCard.getByRole("switch")).toHaveCount(2);
   });
 
   test("SQL Browser tab appears immediately after enabling a protocol (no reload)", async ({
@@ -190,14 +187,9 @@ test.describe("Issue 2: Database Settings tab — KV database", () => {
 
     // ...enable MySQL in Settings...
     await tabList.getByText("Settings", { exact: true }).click();
-    const sqlCard = page.locator(".card", { hasText: "SQL Wire Protocols" }).first();
+    const sqlCard = page.getByTestId("db-protocols");
     await expect(sqlCard).toBeVisible({ timeout: LOAD_TIMEOUT });
-    await sqlCard
-      .locator("label")
-      .filter({ hasText: "MySQL" })
-      .locator("input[type='checkbox']")
-      .first()
-      .check();
+    await sqlCard.getByRole("switch", { name: "MySQL" }).click();
     await expect(page.getByText(/MySQL enabled/i).first()).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     // ...and the SQL Browser tab must appear WITHOUT any reload or
@@ -221,9 +213,9 @@ test.describe("Issue 2: Database Settings tab — TimeSeries database", () => {
     await page.locator("main [role='tablist']").getByText("Settings", { exact: true }).click();
 
     // Database Info card must be visible
-    const infoCard = page.locator(".card", { hasText: "Database Info" });
+    const infoCard = page.getByTestId("db-info");
     await expect(infoCard).toBeVisible({ timeout: LOAD_TIMEOUT });
-    await expect(infoCard.locator("p.font-mono", { hasText: "test-ts" })).toBeVisible();
+    await expect(infoCard.getByTestId("db-info-name")).toHaveText("test-ts");
   });
 });
 

@@ -56,8 +56,7 @@ test("SQL query executes against live KV data after enabling the protocol in Set
 
   // --- Enable MySQL in Settings; the tab must appear. ---------------------
   await tabList.getByText("Settings", { exact: true }).click();
-  const mysqlToggle = page.locator("input.toggle").first();
-  await mysqlToggle.check();
+  await page.getByTestId("db-protocols").getByRole("switch", { name: "MySQL" }).click();
   await expect(page.getByText(/MySQL enabled/i).first()).toBeVisible({ timeout: LOAD_TIMEOUT });
   await expect(tabList.getByText("SQL Browser")).toBeVisible({ timeout: LOAD_TIMEOUT });
 

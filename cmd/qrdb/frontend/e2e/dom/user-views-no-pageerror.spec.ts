@@ -120,7 +120,7 @@ test("every user view renders for a tenant admin on an empty database without a 
   // SQL Browser (SQLBrowserScoped) is offered once a SQL wire protocol is
   // enabled in Settings, the tab the sweep ends on.
   const tabList = page.getByRole("tablist", { name: "Database tools" });
-  await page.locator("main input.toggle").first().check();
+  await page.getByTestId("db-protocols").getByRole("switch", { name: "MySQL" }).click();
   await expect(page.getByText(/MySQL enabled/i).first()).toBeVisible({ timeout: LOAD_TIMEOUT });
   await expect(tabList.getByText("SQL Browser")).toBeVisible({ timeout: LOAD_TIMEOUT });
   await visitTabs(page, errors, ["SQL Browser"]);
