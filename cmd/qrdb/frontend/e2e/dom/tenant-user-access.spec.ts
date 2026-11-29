@@ -67,8 +67,8 @@ test("a plain tenant user sees no server admin views and works in its database",
   const aside = page.locator("aside");
   await expect(aside.getByText(DB, { exact: true }).first()).toBeVisible({ timeout: LOAD_TIMEOUT });
 
-  // No Server Admin section and none of its views.
-  await expect(aside.getByText("Server Admin")).toHaveCount(0);
+  // No admin group (only Data) and none of its views.
+  await expect(aside.getByRole("group", { name: "Access", exact: true })).toHaveCount(0);
   await expect(aside.getByText("Seal Manager")).toHaveCount(0);
   await expect(aside.getByText("Tenants", { exact: true })).toHaveCount(0);
   // Not even a view whose read route is open to it (its own databases).

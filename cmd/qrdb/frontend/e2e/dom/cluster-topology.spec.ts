@@ -92,7 +92,7 @@ test("multi-node cluster: UI detects raft mode and shows Cluster + Topology nav"
   const aside = page.locator("aside");
   // Detected from the live /admin/topology probe (3 distinct nodes ⇒ raft).
   await expect(aside.getByText("Topology", { exact: true })).toBeVisible({ timeout: LOAD_TIMEOUT });
-  await expect(aside.getByText("Cluster", { exact: true })).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(aside.getByRole("button", { name: "Cluster", exact: true })).toBeVisible({ timeout: LOAD_TIMEOUT });
 });
 
 test("multi-node cluster: Topology view renders all 3 member nodes for the system shard", async ({
@@ -175,7 +175,7 @@ test("multi-node cluster: Cluster page requests a real snapshot for the system s
 
   // Navigate to the Cluster admin page (membership + snapshot management),
   // distinct from the read-only Topology view exercised above.
-  await page.locator("aside").getByText("Cluster", { exact: true }).click();
+  await page.locator("aside").getByRole("button", { name: "Cluster", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Cluster Peers" })).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });

@@ -17,9 +17,10 @@ test.describe("Admin Mode", () => {
     await expect(page.locator(".breadcrumbs").getByText("Dashboard")).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     // Admin sections are always visible in the new sidebar — no toggle required.
-    await expect(page.getByText("Overview")).toBeVisible();
-    await expect(page.getByText("Security")).toBeVisible();
-    await expect(page.getByText("System")).toBeVisible();
+    const rail = page.getByTestId("rail");
+    for (const group of ["Home", "Data", "Databases", "Access", "Keys and seal", "Operations"]) {
+      await expect(rail.getByRole("group", { name: group, exact: true })).toBeVisible();
+    }
 
     // Verify admin nav items
     await expect(page.locator("aside").getByText("Dashboard", { exact: true })).toBeVisible();
@@ -112,7 +113,7 @@ test.describe("Admin Mode", () => {
 
     // Expand
     await page.locator("[aria-label='Toggle sidebar']").click();
-    await expect(page.locator("aside")).toHaveClass(/w-56/);
+    await expect(page.locator("aside")).toHaveClass(/w-\(--rail-width\)/);
   });
 
   test("theme toggle switches icon", async ({ page }) => {
@@ -130,7 +131,7 @@ test.describe("Admin Mode", () => {
     await page.goto("/");
     await expect(page.locator(".breadcrumbs").getByText("Dashboard")).toBeVisible({ timeout: LOAD_TIMEOUT });
 
-    const footer = page.locator("footer");
+    const footer = page.getByTestId("context-seal");
 
     // Check seal status badge
     await expect(footer.getByText("Unsealed")).toBeVisible();

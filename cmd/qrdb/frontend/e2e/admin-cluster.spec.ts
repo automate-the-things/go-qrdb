@@ -37,7 +37,7 @@ async function navigateToCluster(page: Page): Promise<void> {
   ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
 
-  await page.locator("aside").getByText("Cluster").click();
+  await page.locator("aside").getByRole("button", { name: "Cluster", exact: true }).click();
   await expect(
     page.locator(".breadcrumbs").getByText("Cluster"),
   ).toBeVisible();
@@ -258,7 +258,7 @@ test.describe("Admin - Cluster", () => {
 
     await injectError(page, "AdminBinding.AddMember", "add member failed");
 
-    await page.locator("aside").getByText("Cluster").click();
+    await page.locator("aside").getByRole("button", { name: "Cluster", exact: true }).click();
 
     const main = page.locator("main");
     const addCard = main.locator(".card", { hasText: "Add Member" });
@@ -391,7 +391,7 @@ test.describe("Admin - Cluster", () => {
 
     await injectError(page, "AdminBinding.RemoveMember", "remove member failed");
 
-    await page.locator("aside").getByText("Cluster").click();
+    await page.locator("aside").getByRole("button", { name: "Cluster", exact: true }).click();
 
     const main = page.locator("main");
     const removeCard = main.locator(".card", { hasText: "Remove Member" });
@@ -452,7 +452,7 @@ test.describe("Admin - Cluster", () => {
 
     // The policy persisted in the binding: a fresh visit loads it back.
     await page.locator("aside").getByText("Dashboard").first().click();
-    await page.locator("aside").getByText("Cluster").click();
+    await page.locator("aside").getByRole("button", { name: "Cluster", exact: true }).click();
     await expect(mode).toHaveValue("revision", { timeout: LOAD_TIMEOUT });
     await expect(card.getByLabel("Node retain revisions")).toHaveValue("5");
 
@@ -483,7 +483,7 @@ test.describe("Admin - Cluster", () => {
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     await injectError(page, "AdminBinding.NodeCompaction", "node compaction unavailable");
-    await page.locator("aside").getByText("Cluster").click();
+    await page.locator("aside").getByRole("button", { name: "Cluster", exact: true }).click();
 
     const errorBox = page.getByTestId("node-compaction-error");
     await expect(errorBox).toBeVisible({ timeout: LOAD_TIMEOUT });

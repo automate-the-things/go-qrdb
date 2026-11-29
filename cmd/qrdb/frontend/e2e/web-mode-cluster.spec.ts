@@ -62,7 +62,7 @@ async function navigateToCluster(page: Page): Promise<void> {
     state: "visible",
     timeout: LOAD_TIMEOUT,
   });
-  await page.locator("aside").getByText("Cluster").click();
+  await page.locator("aside").getByRole("button", { name: "Cluster", exact: true }).click();
   await expect(page.locator(".breadcrumbs").getByText("Cluster")).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });

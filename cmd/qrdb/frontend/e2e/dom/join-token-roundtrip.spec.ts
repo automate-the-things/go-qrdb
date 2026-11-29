@@ -91,7 +91,7 @@ test.afterEach(async () => {
 async function openCluster(page: Page): Promise<void> {
   await page.goto(UI_BASE_URL);
   await expect(page.getByText("Seal Manager")).toBeVisible({ timeout: LOAD_TIMEOUT });
-  await page.locator("aside").getByText("Cluster", { exact: true }).click();
+  await page.locator("aside").getByRole("button", { name: "Cluster", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Mint Join Token" })).toBeVisible({ timeout: LOAD_TIMEOUT });
 }
 

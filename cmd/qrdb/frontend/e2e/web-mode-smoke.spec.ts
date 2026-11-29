@@ -152,7 +152,7 @@ test.describe("Web Mode Smoke", () => {
       page.locator(".breadcrumbs").getByText("Dashboard"),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
-    const footer = page.locator("footer");
+    const footer = page.getByTestId("context-seal");
     await expect(footer.getByText("Unsealed")).toBeVisible({
       timeout: LOAD_TIMEOUT,
     });

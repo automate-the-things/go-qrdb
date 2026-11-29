@@ -136,7 +136,7 @@ async function navigateToAdminSection(
   ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
   // Admin sections are always in the sidebar — no toggle required.
-  await page.locator("aside").getByText(section).click();
+  await page.locator("aside").getByRole("button", { name: section, exact: true }).click();
   await expect(
     page.locator(".breadcrumbs").getByText(section),
   ).toBeVisible();
@@ -674,7 +674,7 @@ test.describe("Admin - Cluster", () => {
       };
     });
 
-    await page.locator("aside").getByText("Cluster").click();
+    await page.locator("aside").getByRole("button", { name: "Cluster", exact: true }).click();
 
     // Error toast or alert should appear
     const alert = page.locator('[role="alert"]');

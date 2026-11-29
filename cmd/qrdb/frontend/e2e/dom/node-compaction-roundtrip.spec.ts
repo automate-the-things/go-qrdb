@@ -82,7 +82,7 @@ test("Cluster page reads and saves the node compaction policy on the server", as
   // A fresh load of the page reads it back from the server.
   await page.reload();
   await expect(page.getByText("Seal Manager")).toBeVisible({ timeout: LOAD_TIMEOUT });
-  await page.locator("aside").getByText("Cluster", { exact: true }).click();
+  await page.locator("aside").getByRole("button", { name: "Cluster", exact: true }).click();
   await expect(card.getByLabel("Node compaction mode")).toHaveValue("revision", { timeout: LOAD_TIMEOUT });
   await expect(card.getByLabel("Node retain revisions")).toHaveValue("7");
 

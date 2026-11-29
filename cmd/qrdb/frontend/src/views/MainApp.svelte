@@ -30,7 +30,6 @@
   import type { Client, SealStatus, DatabaseInfo } from "@qrdb/sdk";
   import { isDesktop } from "@qrdb/sdk";
   import { showToast } from "../stores/toast.svelte.ts";
-  import { toggleTheme, themeStore } from "../stores/theme.svelte.ts";
   import { clearDatabases, databaseStore, setDatabases, setLoading } from "../stores/database.svelte.ts";
   import { dbWizardStore, resetDatabaseWizard } from "../stores/database-wizard.svelte.ts";
   import { sealStore, updateSealStatus } from "../stores/seal.svelte.ts";
@@ -42,13 +41,17 @@
     navigateToAdmin,
     navigateToDatabase,
     cancelCreateDatabase,
+    navigateToCreateDatabase,
     expandServer,
     collapseServer,
   } from "../stores/navigation.svelte.ts";
-  import {
-    ADMIN_VIEW_LABELS,
-    DB_TOOL_LABELS,
-  } from "../stores/navigation.svelte.ts";
+  import type { AdminView } from "../stores/navigation.svelte.ts";
+  import { closeSheet, initialRoute, applyRoute, openSheet, routerStore, startRouter } from "../lib/router/index.ts";
+  import Rail from "../components/shell/Rail.svelte";
+  import ContextBar from "../components/shell/ContextBar.svelte";
+  import SealSheet from "../components/shell/SealSheet.svelte";
+  import CommandPalette from "../components/shell/CommandPalette.svelte";
+  import { railGroups, type Command } from "../components/shell/nav.ts";
   import {
     connManagerStore,
     loadProfiles,
@@ -56,21 +59,14 @@
     disconnectProfile,
     setActiveProfile,
     isMultiNodeServer,
+    adminViewAllowed,
   } from "../stores/connection-manager.svelte.ts";
   import type { ConnectionState } from "../stores/connection-manager.svelte.ts";
 
-  import {
-    Database,
-    Server,
-    Sun,
-    Moon,
-    Menu,
-  } from "@lucide/svelte";
-  import logo from "../assets/logo.svg";
+  import { Database, Moon, Plus, Server, Sun } from "@lucide/svelte";
+  import { toggleTheme } from "../stores/theme.svelte.ts";
 
   // Layout components
-  import Sidebar from "../components/sidebar/Sidebar.svelte";
-  import StatusBadge from "../components/StatusBadge.svelte";
   import EmptyState from "../components/EmptyState.svelte";
   import ConnectionManager from "../components/ConnectionManager.svelte";
 
@@ -206,31 +202,104 @@
   let perServerDatabases: Map<string, readonly DatabaseInfo[]> = $state(new Map());
 
   // ---------------------------------------------------------------------------
-  // Derived: breadcrumb
+  // Shell: rail drawer, command palette and the seal sheet
   // ---------------------------------------------------------------------------
 
-  const breadcrumb = $derived.by((): { server: string; page: string } => {
-    const ctx = navStore.context;
-    const serverName = (): string => {
-      const profile = connManagerStore.profiles.find(
-        (p) => p.id === connManagerStore.activeProfileId,
-      );
-      return profile?.name ?? 'QRDB';
-    };
+  /** Below 900px the rail is a drawer over the page. */
+  const narrowQuery = typeof window !== 'undefined' ? window.matchMedia('(max-width: 899.98px)') : null;
+  let narrow = $state(narrowQuery?.matches ?? false);
+  let drawerOpen = $state(false);
+  let paletteOpen = $state(false);
 
-    switch (ctx.type) {
-      case 'none':
-        return { server: 'QRDB', page: '' };
-      case 'server-admin':
-        return { server: serverName(), page: ADMIN_VIEW_LABELS[ctx.view] };
-      case 'database': {
-        const db = databaseStore.databases.find((d) => d.name === ctx.dbName);
-        const toolLabel = DB_TOOL_LABELS[ctx.tool];
-        return { server: serverName(), page: db ? `${db.name} / ${toolLabel}` : ctx.dbName };
+  $effect(() => {
+    if (narrowQuery === null) return;
+    const onchange = (e: MediaQueryListEvent): void => {
+      narrow = e.matches;
+      if (!e.matches) drawerOpen = false;
+    };
+    narrowQuery.addEventListener('change', onchange);
+    return () => narrowQuery.removeEventListener('change', onchange);
+  });
+
+  function toggleRail(): void {
+    if (narrow) drawerOpen = !drawerOpen;
+    else toggleSidebar();
+  }
+
+  const activeProfile = $derived(
+    connManagerStore.profiles.find((p) => p.id === connManagerStore.activeProfileId),
+  );
+
+  /** The seal sheet is open while the route names it (?sheet=seal). */
+  const sealSheetOpen = $derived(routerStore.sheet === 'seal');
+
+  function goAdmin(view: AdminView): void {
+    const id = connManagerStore.activeProfileId;
+    if (id !== '') navigateToAdmin(id, view);
+  }
+
+  /** Switches the active server from the scope switcher. */
+  function switchServer(profileId: string): void {
+    const status = connManagerStore.states.get(profileId)?.status;
+    void (async () => {
+      if (status === 'connected') {
+        await handleActivate(profileId);
+        navigateToAdmin(profileId, 'dashboard');
+        expandServer(profileId);
+      } else {
+        await handleConnect(profileId);
       }
-      case 'create-database':
-        return { server: serverName(), page: 'New Database' };
+    })();
+  }
+
+  /** Every page, database and shell command the palette offers. */
+  const commands = $derived.by((): Command[] => {
+    const out: Command[] = [];
+    const p = activeProfile;
+    if (p !== undefined && connected) {
+      for (const g of railGroups(p.id, p.serverMode ?? 'standalone', p.type)) {
+        for (const item of g.items) {
+          if (item.view === 'daemon' && !daemonAvailable) continue;
+          out.push({
+            id: `page:${item.view}`,
+            label: item.label,
+            group: g.title,
+            icon: item.icon,
+            run: () => goAdmin(item.view),
+          });
+        }
+      }
+      for (const db of databaseStore.databases) {
+        out.push({
+          id: `db:${db.name}`,
+          label: db.name,
+          group: 'Data',
+          icon: Database,
+          run: () => navigateToDatabase(p.id, db.name),
+        });
+      }
+      out.push({
+        id: 'cmd:new-database',
+        label: 'New Database',
+        group: 'Databases',
+        icon: Plus,
+        run: () => navigateToCreateDatabase(p.id),
+      });
     }
+    out.push(
+      { id: 'cmd:add-server', label: 'Add server', group: 'Servers', icon: Server, run: () => (showAddServerModal = true) },
+      {
+        id: 'cmd:theme',
+        label: 'Toggle theme',
+        group: 'Appearance',
+        icon: document.documentElement.dataset['theme'] === 'light' ? Moon : Sun,
+        run: () => toggleTheme(),
+      },
+    );
+    if (sealStatus !== null && (sealStore.strategy === 'passphrase' || sealStore.strategy === 'shamir')) {
+      out.push({ id: 'cmd:seal', label: 'Seal status', group: 'Keys and seal', run: () => openSheet('seal') });
+    }
+    return out;
   });
 
   // ---------------------------------------------------------------------------
@@ -417,86 +486,51 @@
     // Profiles were loaded by App.svelte before rendering MainApp. React to
     // the already-populated store to set the initial navigation state.
     // Both desktop and web modes share the same profile-driven flow.
+    // A deep link (#/keys/seal, #/db/orders/sql) opens its page; a bare
+    // URL opens the dashboard.
     const activeId = connManagerStore.activeProfileId;
     if (activeId !== '') {
       expandServer(activeId);
-      navigateToAdmin(activeId, 'dashboard');
+      const route = initialRoute();
+      if (route !== null) applyRoute(route, activeId);
+      else navigateToAdmin(activeId, 'dashboard');
     } else if (connManagerStore.profiles.length === 0) {
       // First launch with no profiles: auto-open the Add Server modal.
       showAddServerModal = true;
     }
+
+    return startRouter({
+      profileId: () => connManagerStore.activeProfileId,
+      tenantOf: (db) => databaseStore.databases.find((d) => d.name === db)?.tenantId ?? '',
+    });
   });
 </script>
 
 <div class="flex h-screen flex-col overflow-hidden">
 
-  <!-- ======================================================================
-       HEADER
-       ====================================================================== -->
-  <header class="bg-base-200/80 border-base-300/50 z-20 border-b backdrop-blur-sm">
-    <div class="flex h-12 items-center px-4">
+  <!-- The context bar: scope switcher, mode, palette, theme and the signet. -->
+  <ContextBar
+    {connected}
+    sealKnown={sealStatus !== null}
+    {narrow}
+    {drawerOpen}
+    transport={transportInfo}
+    ontogglerail={toggleRail}
+    onswitchserver={switchServer}
+    onopenpalette={() => (paletteOpen = true)}
+    onopenseal={() => openSheet('seal')}
+  />
 
-      <!-- Left: Brand + sidebar toggle -->
-      <div class="flex items-center gap-3">
-        <button
-          class="btn btn-ghost btn-square btn-sm"
-          onclick={toggleSidebar}
-          aria-label="Toggle sidebar"
-        >
-          <Menu class="h-5 w-5" />
-        </button>
-        <img src={logo} alt="QRDB" class="h-7" />
-        <StatusBadge
-          label={connected ? 'Connected' : 'Disconnected'}
-          variant={connected ? 'success' : 'error'}
-          pulse={!connected}
-        />
-      </div>
-
-      <!-- Center: Breadcrumb -->
-      <div class="flex flex-1 items-center justify-center">
-        <div class="breadcrumbs text-sm">
-          <ul>
-            {#if breadcrumb.server}
-              <li class="text-base-content/50">{breadcrumb.server}</li>
-            {/if}
-            {#if breadcrumb.page}
-              <li class="font-medium">{breadcrumb.page}</li>
-            {/if}
-          </ul>
-        </div>
-      </div>
-
-      <!-- Right: Theme toggle -->
-      <div class="flex items-center gap-1">
-        <button
-          class="btn btn-ghost btn-square btn-sm"
-          onclick={() => toggleTheme()}
-          aria-label="Toggle theme"
-        >
-          {#if themeStore.theme === 'dark'}
-            <Sun class="h-5 w-5" />
-          {:else}
-            <Moon class="h-5 w-5" />
-          {/if}
-        </button>
-      </div>
-
-    </div>
-  </header>
-
-  <!-- ======================================================================
-       MAIN: sidebar + content
-       ====================================================================== -->
   <div class="flex flex-1 overflow-hidden">
 
-    <!-- Primary sidebar -->
-    <Sidebar
+    <Rail
       {perServerDatabases}
       onconnect={handleConnect}
       ondisconnect={handleDisconnect}
       onactivate={handleActivate}
       onaddserver={() => (showAddServerModal = true)}
+      bind:drawerOpen
+      {narrow}
     />
 
     <!-- Content area: overflow-y-auto allows long views (e.g. wizard) to scroll. -->
@@ -610,26 +644,6 @@
     </main>
   </div>
 
-  <!-- ======================================================================
-       STATUS BAR
-       ====================================================================== -->
-  <footer class="bg-base-300/80 border-base-300/50 flex items-center justify-between border-t px-4 py-2 text-xs backdrop-blur-sm">
-    <span class="text-base-content/50">
-      {transportInfo || 'loading...'}
-    </span>
-    <div class="flex items-center gap-3">
-      {#if sealStatus !== null}
-        {#if sealStore.strategy === 'passphrase' || sealStore.strategy === 'shamir'}
-          <StatusBadge
-            label={sealStore.sealed ? 'Sealed' : 'Unsealed'}
-            variant={sealStore.sealed ? 'warning' : 'success'}
-          />
-        {:else}
-          <StatusBadge label="Not encrypted" variant="warning" />
-        {/if}
-      {/if}
-    </div>
-  </footer>
 
 </div>
 
@@ -656,3 +670,15 @@
     ></button>
   </div>
 {/if}
+
+<SealSheet
+  open={sealSheetOpen}
+  canManage={activeProfile !== undefined && adminViewAllowed(activeProfile.id, 'seal-manager')}
+  onclose={closeSheet}
+  onmanage={() => {
+    closeSheet();
+    goAdmin('seal-manager');
+  }}
+/>
+
+<CommandPalette bind:open={paletteOpen} {commands} />
