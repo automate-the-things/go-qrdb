@@ -8,7 +8,7 @@
 <script lang="ts">
   import type { Client, TenantInfo } from "@qrdb/sdk";
   import { onMount } from "svelte";
-  import { Sheet, Skeleton, Tabs, type Option } from "../../../../components/ui";
+  import { Button, ConfirmDialog, Sheet, Skeleton, Tabs, type Option } from "../../../../components/ui";
   import { showToast } from "$stores/toast.svelte.ts";
   import { errorText } from "../../tenantDefault.ts";
   import TenantDetails from "./TenantDetails.svelte";
@@ -34,6 +34,8 @@
   let tab = $state("details");
   let tenant: TenantInfo | null = $state(null);
   let loading = $state(true);
+  let confirmDelete = $state(false);
+  let deleting = $state(false);
 
   async function load(): Promise<void> {
     loading = true;
@@ -49,6 +51,22 @@
   function saved(t: TenantInfo): void {
     tenant = t;
     onsaved();
+  }
+
+  async function remove(): Promise<void> {
+    deleting = true;
+    try {
+      await client.tenants.delete(tenantId);
+      showToast("success", `Deleted tenant ${tenantId}`);
+      confirmDelete = false;
+      onsaved();
+      close();
+    } catch (err: unknown) {
+      confirmDelete = false;
+      showToast("error", errorText(err, "The tenant was not deleted. Try again."));
+    } finally {
+      deleting = false;
+    }
   }
 
   function close(): void {
@@ -82,4 +100,28 @@
   {:else}
     <p class="text-sm text-lichen" data-testid="tenant-sheet-missing">This tenant was not found. It may have been deleted.</p>
   {/if}
+
+  {#snippet footer()}
+    <div class="flex w-full items-center gap-2">
+      {#if tenant}
+        <Button variant="danger" disabled={deleting} onclick={() => (confirmDelete = true)} data-testid="tenant-delete">
+          Delete tenant
+        </Button>
+      {/if}
+      <span class="flex-1"></span>
+      <Button variant="ghost" onclick={close} data-testid="tenant-sheet-done">Close</Button>
+    </div>
+  {/snippet}
 </Sheet>
+
+<ConfirmDialog
+  bind:open={confirmDelete}
+  title="Delete tenant {tenantId}"
+  message="Delete tenant {tenantId} and every database in it. This cannot be undone. Type the tenant ID to confirm."
+  confirmLabel="Delete tenant"
+  confirmText={tenantId}
+  danger
+  busy={deleting}
+  onconfirm={remove}
+  data-testid="tenant-delete-confirm"
+/>
