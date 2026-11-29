@@ -79,7 +79,7 @@
   import Cluster from "./admin/Cluster.svelte";
   import Topology from "./admin/Topology.svelte";
   import SealManager from "./admin/SealManager.svelte";
-  import UserManager from "./admin/UserManager.svelte";
+  import UsersPage from "./admin/access/users/UsersPage.svelte";
   import RoleManager from "./admin/RoleManager.svelte";
   import GroupManager from "./admin/GroupManager.svelte";
   import VolumePoolManager from "./admin/VolumePoolManager.svelte";
@@ -601,7 +601,7 @@
           {:else if navStore.context.view === 'tenants'}
             <TenantManager {client} />
           {:else if navStore.context.view === 'users'}
-            <UserManager {client} />
+            <UsersPage {client} />
           {:else if navStore.context.view === 'roles'}
             <RoleManager {client} />
           {:else if navStore.context.view === 'groups'}
