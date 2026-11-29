@@ -680,6 +680,16 @@ service QRDBService {
         option (qrdb.v1.permission) = "users:add_cert_binding";
     }
 
+    // ActivateWithCertBinding binds an mTLS certificate's SPKI thumbprint to
+    // a PENDING account that holds no binding and moves it to active, in one
+    // conditional commit. Any other account is refused with the
+    // ACCOUNT_NOT_PENDING refusal (FAILED_PRECONDITION) and nothing is
+    // written. It binds a key, so it takes AddCertBinding's permission and
+    // certificate target rule.
+    rpc ActivateWithCertBinding(ActivateWithCertBindingRequest) returns (UserResponse) {
+        option (qrdb.v1.permission) = "users:add_cert_binding";
+    }
+
     // RemoveCertBinding withdraws an mTLS certificate's SPKI thumbprint from a
     // user so it no longer resolves and no longer authenticates. Withdrawing
     // the LAST binding returns the account to CN/OU admission.
@@ -704,6 +714,15 @@ service QRDBService {
 
     // EnableUser activates a user account.
     rpc EnableUser(EnableUserRequest) returns (google.protobuf.Empty) {
+        option (qrdb.v1.permission) = "users:enable";
+    }
+
+    // ActivatePending moves a PENDING account to active in one conditional
+    // commit, for flows that establish the credential first. Any other
+    // lifecycle is refused with the ACCOUNT_NOT_PENDING refusal
+    // (FAILED_PRECONDITION) and nothing is written. It is the lifecycle
+    // transition to active, so it takes EnableUser's permission.
+    rpc ActivatePending(ActivatePendingRequest) returns (UserResponse) {
         option (qrdb.v1.permission) = "users:enable";
     }
 
@@ -3394,6 +3413,15 @@ message AddCertBindingRequest {
     int64 not_after_unix = 3;
 }
 
+// ActivateWithCertBindingRequest activates a pending account with its first
+// certificate binding. A not_after_unix > 0 sets the binding's expiry;
+// otherwise it never expires.
+message ActivateWithCertBindingRequest {
+    uint64 user_id = 1;
+    string thumbprint = 2;
+    int64 not_after_unix = 3;
+}
+
 // UpdateUserProtoRequest applies partial updates to an existing user.
 // Named with "Proto" suffix to avoid collision with the Go domain type.
 message UpdateUserProtoRequest {
@@ -3458,6 +3486,11 @@ message ListUsersResponse {
 // EnableUserRequest activates a user account.
 message EnableUserRequest {
     uint64 id = 1;
+}
+
+// ActivatePendingRequest activates a pending account.
+message ActivatePendingRequest {
+    uint64 user_id = 1;
 }
 
 // DisableUserRequest deactivates a user account.

@@ -1006,9 +1006,11 @@ func TestWebTransport_NegotiationFailureOpensNoSession(t *testing.T) {
 		// Two refusals race here, and either is correct: quic-go's
 		// http3.Server closes the connection because SETTINGS_H3_DATAGRAM
 		// without the max_datagram_frame_size transport parameter is
-		// H3_SETTINGS_ERROR (RFC 9297 section 2.1.1), and the requirement
-		// check resets the CONNECT with H3_MESSAGE_ERROR before Upgrade. The
-		// handler count below proves neither opened a session.
+		// H3_SETTINGS_ERROR (RFC 9297 section 2.1.1). It publishes the
+		// SETTINGS first, so serveWebTransport closes it with the same code
+		// itself, or the requirement check resets the CONNECT with
+		// H3_MESSAGE_ERROR before Upgrade. The handler count below proves
+		// none opened a session.
 		"no QUIC datagrams": {broken(func(hs *wtHandshake) { hs.quicDatagram = false }), func(t *testing.T, status int, body string, err error) {
 			var appErr *quic.ApplicationError
 			if errors.As(err, &appErr) && appErr.ErrorCode == quic.ApplicationErrorCode(http3.ErrCodeSettingsError) && appErr.Remote {

@@ -16,14 +16,28 @@ gRPC wire over a UDS, so its methods match the gRPC column.
 | Get by email (canonical login key) | `POST /users/lookup` | `GetUserByEmail` | `user.GetByEmail` | `qrdb_user_get_by_email` | `GetUserByEmail` | `users:read` |
 | Get by cert thumbprint | `GET /users/by-cert-thumbprint/{thumbprint}` | `GetUserByCertThumbprint` | `user.GetByCertThumbprint` | `qrdb_user_get_by_cert_thumbprint` | `GetUserByCertThumbprint` | `users:get_by_cert_thumbprint` |
 | Add cert binding | `POST /users/{id}/cert-bindings` | `AddCertBinding` | `user.AddCertBinding` | `qrdb_user_add_cert_binding` | `AddCertBinding` | `users:add_cert_binding` |
+| Activate pending with first cert binding | `POST /users/{id}/activate-with-cert-binding` | `ActivateWithCertBinding` | `user.ActivateWithCertBinding` | `qrdb_user_activate_with_cert_binding` | `ActivateWithCertBinding` | `users:add_cert_binding` |
 | Withdraw cert binding | `DELETE /users/{id}/cert-bindings/{thumbprint}` | `RemoveCertBinding` | `user.RemoveCertBinding` | `qrdb_user_remove_cert_binding` | `RemoveCertBinding` | `users:remove_cert_binding` |
 | Update | `PUT /users/{id}` | `UpdateUser` | `user.Update` | `qrdb_user_update` | `UpdateUser` | `users:update` |
 | Delete | `DELETE /users/{id}` | `DeleteUser` | `user.Delete` | `qrdb_user_delete` | `DeleteUser` | `users:delete` |
 | List | `GET /users/list` | `ListUsers` | `user.List` | `qrdb_user_list` | `ListUsers` | `users:list` |
 | Enable | `POST /users/{id}/enable` | `EnableUser` | `user.Enable` | `qrdb_user_enable` | `EnableUser` | `users:enable` |
+| Activate pending | `POST /users/{id}/activate` | `ActivatePending` | `user.ActivatePending` | `qrdb_user_activate_pending` | `ActivatePending` | `users:enable` |
 | Disable | `POST /users/{id}/disable` | `DisableUser` | `user.Disable` | `qrdb_user_disable` | `DisableUser` | `users:disable` |
 | Suspend | `POST /users/{id}/suspend` | `SuspendUser` | `user.Suspend` | `qrdb_user_suspend` | `SuspendUser` | `users:suspend` |
 | Unsuspend | `POST /users/{id}/unsuspend` | `UnsuspendUser` | `user.Unsuspend` | `qrdb_user_unsuspend` | `UnsuspendUser` | `users:unsuspend` |
+
+Activate-with-cert-binding takes the same body as add cert binding
+(`thumbprint`, optional `notAfterUnix`/`not_after_unix`). It is authorized
+exactly like add cert binding (`users:add_cert_binding` plus the
+certificate-target guard). It moves a `pending` account to `active` and
+records its first binding in one commit. An account that is no longer
+pending, or is still pending but already holds a binding, is refused with
+`transport.AccountNotPendingError{ID, Lifecycle, HasCredential}` and nothing
+is written. Of N concurrent callers, exactly one succeeds. The refusal is the
+structured reason `ACCOUNT_NOT_PENDING` (class FailedPrecondition) on every
+wire, so `errors.As` matches it on every transport. It is distinct from a
+validation error, `CertBindingExpiredError` and store errors.
 
 ## Capability matrix — invitation self-enrolment
 
@@ -835,7 +849,7 @@ allowed. Only `pending`, `active` and `disabled` may be created directly.
 **Pending TTL.** A pending create may carry a time-to-live; an account still
 `pending` when it lapses is deleted by the leader's reaper, together with its
 role assignments and enrolled factors, and each deletion is audited
-(`pending_reaped`). Activating the account (`EnableUser`) clears the expiry; an
+(`pending_reaped`). Activating the account (`EnableUser` or `ActivatePending`) clears the expiry; an
 `active` account is never reaped, and nothing moves an account back to
 `pending`. A TTL on a non-pending create, or a negative TTL, is refused; zero
 or absent means the account never expires. The expiry is read back on the
@@ -855,7 +869,16 @@ created. gRPC and unix carry whole seconds, so the Go SDK refuses a positive
 on those transports before the request is sent.
 
 `EnableUser` and `DisableUser` are the transitions to `active` and `disabled`;
-they are refused on an account already marked `deleting`. `SuspendUser` and
+they are refused on an account already marked `deleting`. `ActivatePending`
+moves only a `pending` account to `active`, in one commit conditional on the
+record it read, for credential-first flows that must not revive an account
+disabled or deleted in the meantime: any other state — `active`, `disabled`,
+`deleting`, or one committed between its read and its write — is refused with
+`AccountNotPendingError` (`ID`, `Lifecycle`; the structured refusal reason
+`ACCOUNT_NOT_PENDING` on every transport, rebuilt by the Go SDK as
+`*transport.AccountNotPendingError` for `errors.As`) and nothing is written. Of
+concurrent activations of one pending account exactly one succeeds. It is
+authorized as `users:enable`, like `EnableUser`. `SuspendUser` and
 `UnsuspendUser` move only between `active` and `suspended`: each is a no-op on
 an account already in its target state and a `LifecycleTransitionError` from
 any other state. A suspended account is refused on every request, including
