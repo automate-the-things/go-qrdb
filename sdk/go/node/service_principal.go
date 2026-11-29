@@ -146,15 +146,13 @@ func (n *Node) DelegatedContext(ctx context.Context, chain []*x509.Certificate) 
 // ceremonyOperationGrants maps each tenant service ceremony operation to the
 // permission it is authorized under: reading one user by id or by email
 // (users:read), activating a pending user, pending to active only
-// (users:enable, the conditional ActivatePending), and activating a pending
-// user with a certificate binding in one write (users:add-cert-binding,
-// ActivateWithCertBinding, every other lifecycle state refused), and
-// recording a login (users:update, RecordLogin: the LastAuth write alone).
-// The permissions only authorize those operations (owner ruling 362): the
-// embedded transport refuses every other method a ceremony identity calls --
-// UpdateUser and EnableUser included, so no other user field, LastAuth-
-// adjacent ones included -- with *CeremonyOperationRefusedError, whatever
-// the principal's grants hold.
+// (users:enable, the conditional ActivatePending), and recording a login
+// (users:record_login, RecordLogin: the LastAuth write alone, an active
+// account only). The permissions only authorize those operations (owner
+// ruling 362), and none changes a credential: the embedded transport refuses
+// every other method a ceremony identity calls through n.Client() --
+// ActivateWithCertBinding, UpdateUser and EnableUser included -- with
+// *CeremonyOperationRefusedError, whatever the principal's grants hold.
 var ceremonyOperationGrants = []permission.Permission{
 	permission.UsersRead,
 	permission.UsersEnable,
@@ -196,11 +194,13 @@ func (e *TenantServiceContextError) Unwrap() error { return e.Err }
 // acting inside one tenant, limited to the ceremony operations: read one
 // user of the tenant by id or by email (GetUser, GetUserByEmail; ID, Email,
 // Name, TenantID, Lifecycle and AuthMethods only), ActivatePending (pending
-// to active only), ActivateWithCertBinding (a pending user only, binding
-// and activation in one write) and RecordLogin (the user's LastAuth, and
-// nothing else). Every other operation is refused with
-// *CeremonyOperationRefusedError, UpdateUser and EnableUser included,
-// whatever the principal's grants hold: no other field is written. The
+// to active only) and RecordLogin (the LastAuth of an active user, at the
+// server's time or an earlier supplied one, and nothing else). Every other
+// operation called through n.Client() is refused with
+// *CeremonyOperationRefusedError, ActivateWithCertBinding, UpdateUser and
+// EnableUser included, whatever the principal's grants hold: no credential
+// and no other field is written. Each refusal is audited, and a ceremony
+// call fails closed when the audit write cannot be made. The
 // identity carries only the ceremony grants the principal holds, by name or
 // through a wildcard, and the embedded transport refuses a ceremony method
 // whose grant it lacks even when an ABAC policy would allow it. A ceremony

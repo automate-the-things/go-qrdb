@@ -31,7 +31,7 @@ var errCeremonyExpired = errors.New("tenant service context expired")
 func ceremonyBinder(calls *atomic.Int32, check auth.CeremonyCheck) ContextBinder {
 	return func(context.Context) (context.Context, error) {
 		calls.Add(1)
-		id := auth.NewTenantServiceCeremony("xkms", "acme", []string{"users:read", "users:enable", "users:add_cert_binding"})
+		id := auth.NewTenantServiceCeremony("xkms", "acme", []string{"users:read", "users:enable", "users:record_login"})
 		ctx := auth.WithIdentity(acmeCtx(), id)
 		if check != nil {
 			ctx = auth.WithCeremonyCheck(ctx, check)
@@ -40,7 +40,7 @@ func ceremonyBinder(calls *atomic.Int32, check auth.CeremonyCheck) ContextBinder
 	}
 }
 
-var ceremonyBinderMethods = []string{"GetUser", "GetUserByEmail", "ActivatePending", "ActivateWithCertBinding"}
+var ceremonyBinderMethods = []string{"GetUser", "GetUserByEmail", "ActivatePending", "RecordLogin"}
 
 // TestCeremonyBinder_ExpiredContextIsRefused: a request with no identity
 // whose binder supplies a tenant service context past its lifetime is

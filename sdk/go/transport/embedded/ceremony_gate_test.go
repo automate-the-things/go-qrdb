@@ -32,19 +32,18 @@ import (
 // whatever it holds; any other identity is not narrowed by it.
 func TestCeremonyGate_OnlyCeremonyOperations(t *testing.T) {
 	want := map[string]permission.Permission{
-		"GetUser":                 permission.UsersRead,
-		"GetUserByEmail":          permission.UsersRead,
-		"ActivatePending":         permission.UsersEnable,
-		"ActivateWithCertBinding": permission.UsersAddCertBinding,
-		"RecordLogin":             permission.UsersUpdate,
+		"GetUser":         permission.UsersRead,
+		"GetUserByEmail":  permission.UsersRead,
+		"ActivatePending": permission.UsersEnable,
+		"RecordLogin":     permission.UsersRecordLogin,
 	}
 	if !reflect.DeepEqual(ceremonyOperations, want) {
 		t.Fatalf("ceremonyOperations = %v; want exactly %v", ceremonyOperations, want)
 	}
 	perms := []string{string(permission.UsersRead), string(permission.UsersUpdate), string(permission.UsersEnable),
-		string(permission.UsersDelete), string(permission.UsersAddCertBinding)}
-	ceremony := auth.WithIdentity(context.Background(), auth.NewTenantServiceCeremony("xkms", "acme", perms))
-	delegated := auth.WithIdentity(context.Background(), auth.NewServicePrincipal("xkms", "acme", perms))
+		string(permission.UsersRecordLogin), string(permission.UsersDelete), string(permission.UsersAddCertBinding)}
+	ceremony := auth.WithIdentity(acmeCtx(), auth.NewTenantServiceCeremony("xkms", "acme", perms))
+	delegated := auth.WithIdentity(acmeCtx(), auth.NewServicePrincipal("xkms", "acme", perms))
 
 	typ := reflect.TypeOf(&Transport{})
 	refusedCount := 0
@@ -70,7 +69,7 @@ func TestCeremonyGate_OnlyCeremonyOperations(t *testing.T) {
 	// rename cannot drop one from the reflection sweep unnoticed.
 	for _, method := range []string{"UpdateUser", "EnableUser", "DisableUser", "SuspendUser", "UnsuspendUser",
 		"DeleteUser", "CreateUser", "ListUsers", "GetUserByUsername", "GetUserByCertThumbprint",
-		"AddCertBinding", "RemoveCertBinding", "AssignRole", "UnassignRole", "CreateRole", "UpdateTenant"} {
+		"AddCertBinding", "RemoveCertBinding", "ActivateWithCertBinding", "AssignRole", "UnassignRole", "CreateRole", "UpdateTenant"} {
 		if _, ok := typ.MethodByName(method); !ok {
 			t.Errorf("(*Transport).%s no longer exists; update the ceremony refusal list", method)
 		}
@@ -93,14 +92,14 @@ func TestCeremonyGate_OnlyCeremonyOperations(t *testing.T) {
 // would allow it explicitly cannot admit it. No permission at all refuses
 // every method (fail closed).
 func TestCeremonyGate_RequiresTheIntersectedGrant(t *testing.T) {
-	readOnly := auth.WithIdentity(context.Background(),
+	readOnly := auth.WithIdentity(acmeCtx(),
 		auth.NewTenantServiceCeremony("xkms", "acme", []string{string(permission.UsersRead)}))
 	for _, method := range []string{"GetUser", "GetUserByEmail"} {
 		if err := ceremonyGate(readOnly, method); err != nil {
 			t.Errorf("ceremonyGate(%s) with users:read = %v; want admitted", method, err)
 		}
 	}
-	none := auth.WithIdentity(context.Background(), auth.NewTenantServiceCeremony("xkms", "acme", nil))
+	none := auth.WithIdentity(acmeCtx(), auth.NewTenantServiceCeremony("xkms", "acme", nil))
 	for _, ctx := range []context.Context{readOnly, none} {
 		for method := range ceremonyOperations {
 			if ctx == readOnly && ceremonyOperations[method] == permission.UsersRead {

@@ -19,13 +19,17 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/audit"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
+	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -45,6 +49,7 @@ type raftCeremonyUsers interface {
 	ActivateWithCertBinding(ctx context.Context, userID uint64, thumbprint string, notAfterUnix int64) (*transport.User, error)
 	ListRoles(ctx context.Context, req *transport.ListRolesRequest) (*transport.ListRolesResponse, error)
 	AssignRole(ctx context.Context, userID uint64, roleID string) error
+	RecordLogin(ctx context.Context, userID uint64, at time.Time) error
 }
 
 // raftThumbprint derives a well-formed SHA-256 certificate thumbprint from a
@@ -76,19 +81,20 @@ func requireRaftCeremonyRefused(t *testing.T, op string, err error) {
 
 // TestTenantServiceContext_Raft proves the tenant service context behaves on
 // a clustered node with raft tenants as it does standalone: it reaches the
-// go-xkms ceremony set (read one user by id or email, ActivatePending,
-// ActivateWithCertBinding on a pending user) in its own tenant only, every
-// other operation is refused whatever the principal holds, and a tenant
-// suspended mid-ceremony refuses the next call.
+// ceremony set (read one user by id or email, ActivatePending, RecordLogin on
+// an active user) in its own tenant only, every other operation is refused
+// and audited whatever the principal holds, a tenant overridden after mint is
+// refused, and a tenant suspended mid-ceremony refuses the next call.
 func TestTenantServiceContext_Raft(t *testing.T) {
 	ctx := context.Background()
 	principal := "tsc-raft-" + strings.ToLower(strings.ReplaceAll(t.Name(), "/", "-"))
 	permission.RegisterRoleGrant(principal,
-		permission.UsersRead, permission.UsersUpdate, permission.UsersEnable, permission.UsersDisable,
+		permission.UsersRead, permission.UsersUpdate, permission.UsersRecordLogin, permission.UsersEnable, permission.UsersDisable,
 		permission.UsersDelete, permission.UsersAddCertBinding, permission.RolesRead, permission.RolesAssign)
 
 	cfg := newRaftIsolationConfig(t)
-	n, err := NewClusteredNode(ctx, cfg, raftMembers(), nil,
+	trail := audit.NewRingBuffer(256)
+	n, err := NewClusteredNode(ctx, cfg, raftMembers(), []server.ServerOption{server.WithAuditLogger(trail)},
 		WithTenantIsolation(),
 		WithDefaultTenantEntitlements(raftEntitlements()),
 		WithNoSyncWrites(),
@@ -130,19 +136,36 @@ func TestTenantServiceContext_Raft(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, string(user.LifecycleActive), got.Lifecycle)
 
-	// ActivateWithCertBinding: a pending user only.
-	got, err = users.ActivateWithCertBinding(svcCtx, pendingCert.ID, raftThumbprint(t.Name()+"/pending"), 0)
-	require.NoError(t, err)
-	require.Equal(t, string(user.LifecycleActive), got.Lifecycle)
+	// ActivateWithCertBinding is outside the set (ruling 362): refused, and
+	// the pending user stays pending with no binding.
+	_, err = users.ActivateWithCertBinding(svcCtx, pendingCert.ID, raftThumbprint(t.Name()+"/pending"), 0)
+	requireRaftCeremonyRefused(t, "ActivateWithCertBinding", err)
 	stored, err := n.Services().User.GetUser(acme, pendingCert.ID)
 	require.NoError(t, err)
-	require.Len(t, stored.CertBindings, 1)
-	require.Equal(t, user.LifecycleActive, stored.Lifecycle)
-	for name, id := range map[string]uint64{"active": active.ID, "suspended": suspended.ID} {
-		var notPending *transport.AccountNotPendingError
-		_, err := users.ActivateWithCertBinding(svcCtx, id, raftThumbprint(t.Name()+"/"+name), 0)
-		require.Truef(t, errors.As(err, &notPending), "ActivateWithCertBinding(%s) = %v (%T); want *AccountNotPendingError", name, err, err)
+	require.Empty(t, stored.CertBindings)
+	require.Equal(t, user.LifecyclePending, stored.Lifecycle)
+
+	// RecordLogin: an active account only, stamped at no later than now.
+	require.NoError(t, users.RecordLogin(svcCtx, active.ID, time.Now().Add(24*time.Hour)))
+	stamped, err := n.Services().User.GetUser(acme, active.ID)
+	require.NoError(t, err)
+	require.NotNil(t, stamped.LastAuth)
+	require.False(t, stamped.LastAuth.After(time.Now()), "a future RecordLogin time is clamped to now")
+	for name, id := range map[string]uint64{"pending": pendingCert.ID, "suspended": suspended.ID} {
+		var notActive *transport.AccountNotActiveError
+		err := users.RecordLogin(svcCtx, id, time.Time{})
+		require.Truef(t, errors.As(err, &notActive), "RecordLogin(%s) = %v (%T); want *AccountNotActiveError", name, err, err)
+		u, err := n.Services().User.GetUser(acme, id)
+		require.NoError(t, err)
+		require.Nilf(t, u.LastAuth, "a refused RecordLogin stamped the %s user", name)
 	}
+
+	// A context whose tenant is overridden after mint is refused.
+	overridden := tenant.WithTenantID(svcCtx, "globex")
+	_, err = users.GetUser(overridden, foreign.ID)
+	require.ErrorIs(t, err, auth.ErrCeremonyTenantOverridden)
+	_, err = users.ActivatePending(overridden, foreign.ID)
+	require.ErrorIs(t, err, auth.ErrCeremonyTenantOverridden)
 
 	// Everything else: refused, whatever the principal holds.
 	for _, req := range []transport.UpdateUserRequest{
@@ -172,6 +195,18 @@ func TestTenantServiceContext_Raft(t *testing.T) {
 	sus, err := n.Services().User.GetUser(acme, suspended.ID)
 	require.NoError(t, err)
 	require.Equal(t, user.LifecycleSuspended, sus.Lifecycle, "a refused EnableUser moved the suspended user")
+
+	// Every refusal so far reached the trail, marked as the ceremony's.
+	refusals, err := trail.Query(ctx, audit.Filter{TenantID: "acme", Action: "auth.ceremony"})
+	require.NoError(t, err)
+	seen := map[string]bool{}
+	for _, ev := range refusals.Events {
+		require.Equal(t, auth.TenantServiceCeremonyKind, fmt.Sprint(ev.Attributes[auth.PrincipalKindMetadataKey]))
+		seen[fmt.Sprint(ev.Attributes["method"])] = true
+	}
+	for _, method := range []string{"ActivateWithCertBinding", "UpdateUser", "EnableUser", "DeleteUser", "GetUserByUsername", "ListRoles", "AssignRole"} {
+		require.Truef(t, seen[method], "no audited refusal of %s; seen %v", method, seen)
+	}
 
 	// The lifetime: a context acts until tenantServiceContextLifetime has
 	// passed, then every call is refused; a fresh context acts again.

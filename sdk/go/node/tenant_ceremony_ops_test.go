@@ -65,7 +65,7 @@ func ceremonyNode(t *testing.T, prefix string) (*node.Node, ceremonyUsers, audit
 	principal := uniquePrincipal(prefix)
 	permission.RegisterRoleGrant(principal,
 		permission.UsersRead, permission.UsersUpdate, permission.UsersEnable, permission.UsersDisable,
-		permission.UsersDelete, permission.UsersCreate, permission.UsersAddCertBinding,
+		permission.UsersDelete, permission.UsersCreate, permission.UsersAddCertBinding, permission.UsersRecordLogin,
 		permission.RolesRead, permission.RolesAssign)
 	n, _, trail := newDelegatingNodeWithTrail(t, principal)
 	users, ok := n.Client().Users().(ceremonyUsers)
@@ -159,21 +159,44 @@ func TestTenantServiceCeremony_Operations(t *testing.T) {
 		}
 	}
 
-	// (3) ActivateWithCertBinding: a pending user only, binding and activation together.
-	tp := testThumbprint(t.Name() + "/pending")
-	got, err = users.ActivateWithCertBinding(ctx, pendingCert.ID, tp, 0)
-	if err != nil || got.Lifecycle != string(user.LifecycleActive) {
-		t.Fatalf("ActivateWithCertBinding(pending) = %+v, %v; want active", got, err)
-	}
+	// (3) No credential change: ActivateWithCertBinding is not a ceremony
+	// operation, so a pending user stays pending and unbound.
+	_, err = users.ActivateWithCertBinding(ctx, pendingCert.ID, testThumbprint(t.Name()+"/pending"), 0)
+	requireCeremonyRefused(t, "ActivateWithCertBinding", err)
 	stored, err := n.Services().User.GetUser(tenant.WithTenantID(context.Background(), delegatingTenant), pendingCert.ID)
-	if err != nil || len(stored.CertBindings) != 1 || stored.Lifecycle != user.LifecycleActive {
-		t.Fatalf("after ActivateWithCertBinding: %+v, %v; want active with one binding", stored, err)
+	if err != nil || len(stored.CertBindings) != 0 || stored.Lifecycle != user.LifecyclePending {
+		t.Fatalf("after a refused ActivateWithCertBinding: %+v, %v; want pending with no binding", stored, err)
 	}
-	for name, id := range map[string]uint64{"active": active.ID, "suspended": suspended.ID, "disabled": disabled.ID} {
-		var notPending *transport.AccountNotPendingError
-		if _, err := users.ActivateWithCertBinding(ctx, id, testThumbprint(t.Name()+"/"+name), 0); !errors.As(err, &notPending) {
-			t.Errorf("ActivateWithCertBinding(%s) = %v (%T); want *AccountNotPendingError", name, err, err)
-		}
+
+	// A privileged pending target (a pending tenant Admin): read, activate
+	// and record a login, as ruling 362 allows, and nothing further.
+	admin, err := n.Services().User.CreateUser(tenant.WithTenantID(context.Background(), delegatingTenant), &user.CreateUserRequest{
+		Username: "ceremony-admin", Email: "ceremony-admin@" + delegatingTenant + ".test", Name: "Name ceremony-admin",
+		TenantID: delegatingTenant, Lifecycle: user.LifecyclePending, AuthMethods: []string{"webauthn"}, RoleIDs: []string{"admin"},
+	})
+	if err != nil {
+		t.Fatalf("CreateUser pending admin: %v", err)
+	}
+	if got, err := users.GetUser(ctx, admin.ID); err != nil || got.RoleIDs != nil || got.Lifecycle != string(user.LifecyclePending) {
+		t.Errorf("GetUser(pending admin) = %+v, %v; want the ceremony view, pending", got, err)
+	}
+	_, err = users.ActivateWithCertBinding(ctx, admin.ID, testThumbprint(t.Name()+"/admin"), 0)
+	requireCeremonyRefused(t, "ActivateWithCertBinding", err)
+	_, err = users.AddCertBinding(ctx, admin.ID, testThumbprint(t.Name()+"/admin-add"), 0)
+	requireCeremonyRefused(t, "AddCertBinding", err)
+	_, err = users.UpdateUser(ctx, &transport.UpdateUserRequest{ID: admin.ID, Email: "taken@" + delegatingTenant + ".test"})
+	requireCeremonyRefused(t, "UpdateUser", err)
+	requireCeremonyRefused(t, "AssignRole", users.AssignRole(ctx, admin.ID, "security_officer"))
+	if got, err := users.ActivatePending(ctx, admin.ID); err != nil || got.Lifecycle != string(user.LifecycleActive) {
+		t.Fatalf("ActivatePending(pending admin) = %+v, %v; want active", got, err)
+	}
+	if err := users.RecordLogin(ctx, admin.ID, time.Now()); err != nil {
+		t.Errorf("RecordLogin(admin) = %v", err)
+	}
+	adminAfter, err := n.Services().User.GetUser(tenant.WithTenantID(context.Background(), delegatingTenant), admin.ID)
+	if err != nil || adminAfter.Email != admin.Email || len(adminAfter.CertBindings) != 0 ||
+		len(adminAfter.RoleIDs) != len(admin.RoleIDs) || len(adminAfter.AuthMethods) != 1 {
+		t.Errorf("the ceremony changed more than the admin's lifecycle and LastAuth: before %+v, after %+v, %v", admin, adminAfter, err)
 	}
 
 	// (4) RecordLogin: the LastAuth write alone, on a user of its own tenant.
@@ -196,6 +219,39 @@ func TestTenantServiceCeremony_Operations(t *testing.T) {
 	}
 	if fu, err := n.Services().User.GetUser(tenant.WithTenantID(context.Background(), otherTenant), foreign.ID); err != nil || fu.LastAuth != nil {
 		t.Errorf("a refused RecordLogin wrote the %s user: %+v, %v", otherTenant, fu, err)
+	}
+
+	// A future time never pins the mark: it is stored as the server's now.
+	future := createCeremonyUser(t, n, delegatingTenant, "ceremony-login-future", user.LifecycleActive)
+	if err := users.RecordLogin(ctx, future.ID, time.Now().Add(24*time.Hour)); err != nil {
+		t.Fatalf("RecordLogin(future): %v", err)
+	}
+	if fu, err := n.Services().User.GetUser(tenant.WithTenantID(context.Background(), delegatingTenant), future.ID); err != nil ||
+		fu.LastAuth == nil || fu.LastAuth.After(time.Now()) {
+		t.Errorf("after RecordLogin(future): %+v, %v; want LastAuth at or before now", fu, err)
+	}
+	// Only an active account records a login.
+	for name, id := range map[string]uint64{"pending": pendingCert.ID, "suspended": suspended.ID, "disabled": disabled.ID} {
+		var notActive *transport.AccountNotActiveError
+		if err := users.RecordLogin(ctx, id, time.Now()); !errors.As(err, &notActive) || notActive.ID != id {
+			t.Errorf("RecordLogin(%s) = %v (%T); want *AccountNotActiveError", name, err, err)
+		}
+		if u, err := n.Services().User.GetUser(tenant.WithTenantID(context.Background(), delegatingTenant), id); err != nil || u.LastAuth != nil {
+			t.Errorf("a refused RecordLogin(%s) wrote LastAuth: %+v, %v", name, u, err)
+		}
+	}
+
+	// The tenant is fixed at mint: a context re-scoped to another tenant is
+	// refused every call, the ceremony set included.
+	moved := tenant.WithTenantID(ctx, otherTenant)
+	if _, err := users.GetUser(moved, foreign.ID); !errors.Is(err, auth.ErrCeremonyTenantOverridden) {
+		t.Errorf("GetUser on a re-scoped context = %v; want ErrCeremonyTenantOverridden", err)
+	}
+	if _, err := users.GetUser(moved, active.ID); !errors.Is(err, auth.ErrCeremonyTenantOverridden) {
+		t.Errorf("GetUser of its own tenant's user on a re-scoped context = %v; want ErrCeremonyTenantOverridden", err)
+	}
+	if _, err := users.ActivatePending(moved, foreign.ID); !errors.Is(err, auth.ErrCeremonyTenantOverridden) {
+		t.Errorf("ActivatePending on a re-scoped context = %v; want ErrCeremonyTenantOverridden", err)
 	}
 
 	// Everything else: refused, whatever the principal holds.
@@ -237,7 +293,7 @@ func TestTenantServiceCeremony_Operations(t *testing.T) {
 
 	// The trail marks each ceremony decision as one: reading, activating
 	// and recording a login.
-	for _, perm := range []permission.Permission{permission.UsersRead, permission.UsersEnable, permission.UsersAddCertBinding, permission.UsersUpdate} {
+	for _, perm := range []permission.Permission{permission.UsersRead, permission.UsersEnable, permission.UsersRecordLogin} {
 		page, err := trail.Query(context.Background(), audit.Filter{
 			TenantID: delegatingTenant, Actor: sdk.ServicePrincipalSubjectPrefix + principal,
 			Action: "auth.authorize", Resource: string(perm), Outcome: "success",
@@ -249,6 +305,27 @@ func TestTenantServiceCeremony_Operations(t *testing.T) {
 			if fmt.Sprint(ev.Attributes[auth.PrincipalKindMetadataKey]) != auth.TenantServiceCeremonyKind {
 				t.Errorf("ceremony %s decision not marked %s: %+v", perm, auth.TenantServiceCeremonyKind, ev.Attributes)
 			}
+		}
+	}
+
+	// Every refusal reaches the trail, marked as the ceremony's: a method
+	// outside the set and a re-scoped tenant alike.
+	refusals, err := trail.Query(context.Background(), audit.Filter{
+		TenantID: delegatingTenant, Actor: sdk.ServicePrincipalSubjectPrefix + principal, Action: "auth.ceremony",
+	})
+	if err != nil {
+		t.Fatalf("Query ceremony refusals: %v", err)
+	}
+	seen := map[string]bool{}
+	for _, ev := range refusals.Events {
+		if fmt.Sprint(ev.Attributes[auth.PrincipalKindMetadataKey]) != auth.TenantServiceCeremonyKind {
+			t.Errorf("ceremony refusal not marked %s: %+v", auth.TenantServiceCeremonyKind, ev.Attributes)
+		}
+		seen[fmt.Sprint(ev.Attributes["method"])] = true
+	}
+	for _, method := range []string{"ActivateWithCertBinding", "AddCertBinding", "UpdateUser", "EnableUser", "SuspendUser", "AssignRole", "GetUser", "ActivatePending"} {
+		if !seen[method] {
+			t.Errorf("no audited refusal of %s; refusals seen %v", method, seen)
 		}
 	}
 }
@@ -272,7 +349,7 @@ func TestTenantServiceContext_WildcardGrant(t *testing.T) {
 	}
 	got := append([]string(nil), auth.IdentityFromContext(ctx).ScopePermissions...)
 	sort.Strings(got)
-	want := []string{string(permission.UsersAddCertBinding), string(permission.UsersEnable), string(permission.UsersRead), string(permission.UsersUpdate)}
+	want := []string{string(permission.UsersEnable), string(permission.UsersRead), string(permission.UsersRecordLogin)}
 	sort.Strings(want)
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("ceremony permissions = %v; want exactly %v", got, want)
