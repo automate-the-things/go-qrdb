@@ -59,8 +59,8 @@ test.describe("SQL Browser - default query", () => {
   test("shows SQL Browser heading with database name badge", async ({ page }) => {
     await navigateToSQL(page, "sql-kv");
 
-    await expect(page.locator("main").getByRole("heading", { name: "SQL Browser" })).toBeVisible();
-    await expect(page.locator(".badge.font-mono", { hasText: "sql-kv" })).toBeVisible();
+    await expect(page.locator("main").getByRole("heading", { name: "SQL browser" })).toBeVisible();
+    await expect(page.getByTestId("sql-database")).toHaveText("sql-kv");
   });
 
   test("shows the default query text", async ({ page }) => {
@@ -76,7 +76,7 @@ test.describe("SQL Browser - default query", () => {
 
     await clickExecute(page);
 
-    await expect(page.getByText("Results")).toBeVisible({ timeout: 5_000 });
+    await expect(page.getByRole("table", { name: "Results" })).toBeVisible({ timeout: 5_000 });
   });
 
   test("results table shows correct column headers for kv query", async ({ page }) => {
@@ -129,7 +129,7 @@ test.describe("SQL Browser - default query", () => {
     await page.locator("textarea[placeholder='Enter SQL query...']").fill("INVALID SQL @@");
     await clickExecute(page);
 
-    await expect(page.locator(".alert.alert-error").first()).toBeVisible({ timeout: 5_000 });
+    await expect(page.getByTestId("sql-error").first()).toBeVisible({ timeout: 5_000 });
   });
 
   test("clear button resets results", async ({ page }) => {
@@ -138,12 +138,12 @@ test.describe("SQL Browser - default query", () => {
     await page.locator("textarea[placeholder='Enter SQL query...']").fill("SELECT 1");
     await clickExecute(page);
 
-    await expect(page.getByText("Results")).toBeVisible({ timeout: 5_000 });
+    await expect(page.getByRole("table", { name: "Results" })).toBeVisible({ timeout: 5_000 });
 
     await page.getByRole("button", { name: "Clear" }).click();
 
-    await expect(page.getByText("Results")).not.toBeVisible();
-    await expect(page.locator(".alert.alert-error")).not.toBeVisible();
+    await expect(page.getByRole("table", { name: "Results" })).not.toBeVisible();
+    await expect(page.getByTestId("sql-error")).not.toBeVisible();
   });
 
   test("query history appears after executing a query", async ({ page }) => {
@@ -152,10 +152,10 @@ test.describe("SQL Browser - default query", () => {
     await page.locator("textarea[placeholder='Enter SQL query...']").fill("SELECT 1");
     await clickExecute(page);
 
-    await expect(page.getByText("Results")).toBeVisible({ timeout: 5_000 });
+    await expect(page.getByRole("table", { name: "Results" })).toBeVisible({ timeout: 5_000 });
 
     // Expand the history collapse (DaisyUI collapse uses a hidden checkbox; force click)
-    await page.locator(".collapse").getByText(/Query History/).click({ force: true });
+    await page.getByTestId("sql-history").getByText(/Query history/).click({ force: true });
 
     await expect(page.getByText("SELECT 1").first()).toBeVisible({ timeout: 5_000 });
   });
@@ -166,13 +166,13 @@ test.describe("SQL Browser - default query", () => {
     // Execute a query to add it to history
     await page.locator("textarea[placeholder='Enter SQL query...']").fill("SELECT 1");
     await clickExecute(page);
-    await expect(page.getByText("Results")).toBeVisible({ timeout: 5_000 });
+    await expect(page.getByRole("table", { name: "Results" })).toBeVisible({ timeout: 5_000 });
 
     // Change the current query
     await page.locator("textarea[placeholder='Enter SQL query...']").fill("SELECT * FROM kv");
 
     // Expand history and click the old item (DaisyUI collapse uses hidden checkbox; force click)
-    await page.locator(".collapse").getByText(/Query History/).click({ force: true });
+    await page.getByTestId("sql-history").getByText(/Query history/).click({ force: true });
     await page.getByRole("button", { name: "SELECT 1", exact: true }).click();
 
     // Verify the editor now shows the history item
@@ -193,7 +193,7 @@ test.describe("SQL Browser - default query", () => {
     await textarea.fill("SELECT 1");
     await textarea.press("Control+Enter");
 
-    await expect(page.getByText("Results")).toBeVisible({ timeout: 5_000 });
+    await expect(page.getByRole("table", { name: "Results" })).toBeVisible({ timeout: 5_000 });
   });
 
   test("error on execute shows error toast", async ({ page }) => {
@@ -215,14 +215,14 @@ test.describe("SQL Browser - default query", () => {
     // Execute two distinct queries
     await page.locator("textarea[placeholder='Enter SQL query...']").fill("SELECT 1");
     await clickExecute(page);
-    await expect(page.getByText("Results")).toBeVisible({ timeout: 5_000 });
+    await expect(page.getByRole("table", { name: "Results" })).toBeVisible({ timeout: 5_000 });
 
     await page.locator("textarea[placeholder='Enter SQL query...']").fill("SELECT * FROM kv");
     await clickExecute(page);
-    await expect(page.getByText("Results")).toBeVisible({ timeout: 5_000 });
+    await expect(page.getByRole("table", { name: "Results" })).toBeVisible({ timeout: 5_000 });
 
     // Expand history; both queries should be present (DaisyUI collapse uses hidden checkbox; force click)
-    await page.locator(".collapse").getByText(/Query History \(2\)/).click({ force: true });
+    await page.getByTestId("sql-history").getByText(/Query history \(2\)/).click({ force: true });
     await expect(page.getByRole("button", { name: "SELECT 1", exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "SELECT * FROM kv", exact: true })).toBeVisible();
   });
@@ -232,13 +232,13 @@ test.describe("SQL Browser - default query", () => {
 
     await page.locator("textarea[placeholder='Enter SQL query...']").fill("SELECT 1");
     await clickExecute(page);
-    await expect(page.getByText("Results")).toBeVisible({ timeout: 5_000 });
+    await expect(page.getByRole("table", { name: "Results" })).toBeVisible({ timeout: 5_000 });
 
     await clickExecute(page);
-    await expect(page.getByText("Results")).toBeVisible({ timeout: 5_000 });
+    await expect(page.getByRole("table", { name: "Results" })).toBeVisible({ timeout: 5_000 });
 
     // History should still show exactly 1 entry (DaisyUI collapse uses hidden checkbox; force click)
-    await page.locator(".collapse").getByText(/Query History \(1\)/).click({ force: true });
+    await page.getByTestId("sql-history").getByText(/Query history \(1\)/).click({ force: true });
     const historyItems = page.getByRole("button", { name: "SELECT 1", exact: true });
     await expect(historyItems).toHaveCount(1);
   });
