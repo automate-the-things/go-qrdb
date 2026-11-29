@@ -466,55 +466,46 @@ test.describe("Vector bulk delete", () => {
     await injectSeededVectorBinding(page);
     await navigateToSeededNamespace(page);
 
-    // Toolbar Delete is disabled with no selection (the namespace delete
-    // button has the distinct accessible name "Delete namespace").
-    const bulkDeleteIdle = page.getByRole("button", { name: "Delete", exact: true });
-    await expect(bulkDeleteIdle).toBeDisabled();
+    // The bulk Delete appears only once a row is selected.
+    await expect(page.getByRole("button", { name: /^Delete \d+ selected$/ })).toHaveCount(0);
 
-    // A single checkbox selection surfaces the count badge.
-    await page.getByLabel("Select row 1", { exact: true }).check();
-    await expect(page.getByRole("button", { name: "Delete 1" })).toBeEnabled();
+    await page.getByLabel("Select vec-a", { exact: true }).check();
+    await expect(page.getByRole("button", { name: "Delete 1 selected" })).toBeEnabled();
 
-    // Hand-pick a second row via its checkbox: checkboxes accumulate, so
-    // row 1 stays selected. Vectors are listed in insertion order, so
-    // rows 1 and 2 are vec-a and vec-b.
-    await page.getByLabel("Select row 2", { exact: true }).check();
-    await expect(page.getByLabel("Select row 1", { exact: true })).toBeChecked();
-    await expect(page.getByLabel("Select row 2", { exact: true })).toBeChecked();
-    await expect(page.getByLabel("Select row 3", { exact: true })).not.toBeChecked();
+    // Checkboxes accumulate, so vec-a stays selected.
+    await page.getByLabel("Select vec-b", { exact: true }).check();
+    await expect(page.getByLabel("Select vec-a", { exact: true })).toBeChecked();
+    await expect(page.getByLabel("Select vec-b", { exact: true })).toBeChecked();
+    await expect(page.getByLabel("Select vec-c", { exact: true })).not.toBeChecked();
 
-    const bulkDelete = page.getByRole("button", { name: "Delete 2" });
-    await expect(bulkDelete).toBeEnabled();
-    await bulkDelete.click();
+    await page.getByRole("button", { name: "Delete 2 selected" }).click();
 
-    const modal = page.locator(".modal");
-    await expect(modal.getByText("Confirm Delete")).toBeVisible();
-    await expect(
-      modal.getByText("Are you sure you want to delete 2 selected items?", { exact: false }),
-    ).toBeVisible();
-    await modal.getByRole("button", { name: "Delete" }).click();
+    const dialog = page.getByTestId("vector-bulk-delete-confirm");
+    await expect(dialog.getByRole("heading", { name: "Delete selected vectors" })).toBeVisible();
+    await expect(dialog.getByText("Delete 2 selected vectors", { exact: false })).toBeVisible();
+    await page.getByTestId("vector-bulk-delete-confirm-confirm").click();
 
     await expect(page.getByText("Deleted 2 vectors")).toBeVisible({ timeout: 5_000 });
 
-    const table = page.locator("table");
+    const table = page.getByTestId("vector-table");
     await expect(table.getByText("vec-c").first()).toBeVisible({ timeout: 5_000 });
-    await expect(table.getByText("vec-a")).not.toBeVisible();
-    await expect(table.getByText("vec-b")).not.toBeVisible();
+    await expect(table.getByText("vec-a")).toHaveCount(0);
+    await expect(table.getByText("vec-b")).toHaveCount(0);
   });
 
-  test("cancelling the confirm modal leaves all vectors intact", async ({ page }) => {
+  test("cancelling the confirm dialog leaves all vectors intact", async ({ page }) => {
     await injectSeededVectorBinding(page);
     await navigateToSeededNamespace(page);
 
     await page.getByLabel("Select all rows").check();
-    await page.getByRole("button", { name: "Delete 3" }).click();
+    await page.getByRole("button", { name: "Delete 3 selected" }).click();
 
-    const modal = page.locator(".modal");
-    await expect(modal.getByText("Confirm Delete")).toBeVisible();
-    await modal.getByRole("button", { name: "Cancel" }).click();
-    await expect(modal).not.toBeVisible();
+    const dialog = page.getByTestId("vector-bulk-delete-confirm");
+    await expect(dialog.getByRole("heading", { name: "Delete selected vectors" })).toBeVisible();
+    await page.getByTestId("vector-bulk-delete-confirm-cancel").click();
+    await expect(dialog).not.toBeVisible();
 
-    const table = page.locator("table");
+    const table = page.getByTestId("vector-table");
     await expect(table.getByText("vec-a").first()).toBeVisible();
     await expect(table.getByText("vec-b").first()).toBeVisible();
     await expect(table.getByText("vec-c").first()).toBeVisible();

@@ -494,7 +494,7 @@ test.describe("Vector View - Namespace CRUD", () => {
     await selectNamespace(page, "to-delete");
 
     // Click the delete namespace button
-    await page.getByLabel("Delete namespace").click();
+    await page.getByRole("button", { name: "Delete namespace" }).click();
     await expect(page.getByRole("heading", { name: "Delete namespace" })).toBeVisible();
     await expect(
       page.getByText('Are you sure you want to delete namespace "to-delete"'),

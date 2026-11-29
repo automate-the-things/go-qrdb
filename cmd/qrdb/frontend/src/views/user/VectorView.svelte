@@ -207,6 +207,9 @@
     untrack(() => {
       infoGen++;
       info = null;
+      // The browse section loads the info once its list arrives; the other
+      // tabs have no list, so they load it at selection.
+      if (tab !== "browse") void loadInfo();
     });
   });
 
