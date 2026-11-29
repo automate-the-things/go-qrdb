@@ -267,6 +267,10 @@ import type {
     TenantRekeyStartRequest,
     CredentialVersionInfo,
     CredentialRotateResult,
+    CredentialRotationPolicy,
+    RecoveryKeysResult,
+    TenantDEKStatus,
+    TenantDEKRewrapResult,
 } from './types.js';
 import type { AuditFilter, AuditPage } from './audit.js';
 import { NotImplementedError } from './errors.js';
@@ -1528,6 +1532,16 @@ export class WailsClient implements Client {
                 // method that delegates to the SDK seal client.
                 return b.EnableEncryption(toSnake(req)) as Promise<EnableEncryptionResponse>;
             },
+            // The desktop SealBinding has no recovery-key methods.
+            generateRecoveryKeys: async (): Promise<RecoveryKeysResult> => {
+                throw new NotImplementedError('seal.generateRecoveryKeys');
+            },
+            deleteRecoveryKeys: async (): Promise<void> => {
+                throw new NotImplementedError('seal.deleteRecoveryKeys');
+            },
+            hasRecoveryKeys: async (): Promise<boolean> => {
+                throw new NotImplementedError('seal.hasRecoveryKeys');
+            }
         };
     }
 
@@ -1650,6 +1664,19 @@ export class WailsClient implements Client {
             removeTrustAnchor: async (tenantId: string, fingerprint: string): Promise<void> => {
                 await b.RemoveTrustAnchor(tenantId, fingerprint);
             },
+            // The desktop TenantBinding has no tenant keyring (DEK) methods.
+            dekStatus: async (): Promise<TenantDEKStatus> => {
+                throw new NotImplementedError('tenants.dekStatus');
+            },
+            dekRotate: async (): Promise<TenantDEKStatus> => {
+                throw new NotImplementedError('tenants.dekRotate');
+            },
+            dekRetire: async (): Promise<TenantDEKStatus> => {
+                throw new NotImplementedError('tenants.dekRetire');
+            },
+            dekRewrap: async (): Promise<TenantDEKRewrapResult> => {
+                throw new NotImplementedError('tenants.dekRewrap');
+            }
         };
     }
 
@@ -1821,6 +1848,13 @@ export class WailsClient implements Client {
             gcExpired: async (name: string): Promise<number> => {
                 return b.GCExpired(name) as Promise<number>;
             },
+            // The desktop CredentialBinding has no rotation-policy methods.
+            rotationPolicy: async (): Promise<CredentialRotationPolicy> => {
+                throw new NotImplementedError('credentials.rotationPolicy');
+            },
+            setRotationPolicy: async (): Promise<void> => {
+                throw new NotImplementedError('credentials.setRotationPolicy');
+            }
         };
     }
 

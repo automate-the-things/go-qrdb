@@ -4023,6 +4023,101 @@ export interface CredentialRotateResult {
     readonly graceUntilUnix?: number;
 }
 
+/**
+ * A named credential's scheduled rotation policy, as read from
+ * GET /v1/credentials/{name}/rotation-policy.
+ */
+export interface CredentialRotationPolicy {
+    /** Credential name. */
+    readonly name: string;
+    /** True while scheduled rotation is on. */
+    readonly enabled: boolean;
+    /** Rotation interval as a Go duration string (for example "720h"). */
+    readonly interval: string;
+    /** Historical versions kept after a scheduled rotation. */
+    readonly retainVersions: number;
+    /** RFC 3339 time of the next scheduled rotation; absent when unset or disabled. */
+    readonly nextRotation?: string;
+}
+
+/** The policy a PUT /v1/credentials/{name}/rotation-policy sets. */
+export interface CredentialSetRotationPolicyRequest {
+    /** Credential name. */
+    readonly name: string;
+    /** Turns scheduled rotation on or off. */
+    readonly enabled: boolean;
+    /** Rotation interval as a Go duration string (for example "720h"). */
+    readonly interval: string;
+    /** Historical versions kept after a scheduled rotation. */
+    readonly retainVersions: number;
+}
+
+/** Recovery-key generation parameters (POST /v1/barrier/recovery/generate). */
+export interface GenerateRecoveryKeysRequest {
+    /** Shares needed to use the recovery key. */
+    readonly threshold: number;
+    /** Factor policy each recovery holder's share is sealed under. */
+    readonly policy?: string;
+    /** The Security Officer PIN, once one is provisioned. */
+    readonly soPin?: string;
+}
+
+/**
+ * The share-free result of recovery-key generation: the shares are sealed
+ * to the enrolled recovery holders, who claim them from the CLI or the
+ * desktop app.
+ */
+export interface RecoveryKeysResult {
+    readonly threshold: number;
+    readonly total: number;
+    readonly shareCount: number;
+}
+
+/** One version of a tenant's data-encryption keyring. Never carries a key. */
+export interface TenantDEKVersion {
+    readonly version: number;
+    /** RFC 3339 creation time. */
+    readonly createdAt: string;
+    /** RFC 3339 time the version's key was destroyed; absent while live. */
+    readonly retiredAt?: string;
+    /** The key-wrap provider that wrapped this version; empty once retired. */
+    readonly providerId?: string;
+    /** The tenant-scoped key reference it was wrapped under; empty once retired. */
+    readonly keyRef?: string;
+}
+
+/**
+ * A tenant's data-encryption keyring (GET /v1/dek/status). currentVersion 0
+ * means the tenant has no keyring yet; the first encrypt or rotate creates
+ * version 1.
+ */
+export interface TenantDEKStatus {
+    readonly tenantId: string;
+    readonly algorithm: string;
+    readonly currentVersion: number;
+    readonly versions: TenantDEKVersion[];
+}
+
+/** A ciphertext to move to the tenant's current key version (POST /v1/dek/rewrap). */
+export interface TenantDEKRewrapRequest {
+    /** Tenant to act on; omitted means the caller's own tenant. */
+    readonly tenantId?: string;
+    /** The opaque ciphertext, base64 (RFC 4648) as the server returned it. */
+    readonly ciphertext: string;
+    /** The associated data bound into the ciphertext, base64; omit when none. */
+    readonly aad?: string;
+}
+
+/**
+ * The re-sealed ciphertext, base64. fromVersion equals toVersion when the
+ * input was already current, and the ciphertext is then unchanged.
+ */
+export interface TenantDEKRewrapResult {
+    readonly ciphertext: string;
+    readonly fromVersion: number;
+    readonly toVersion: number;
+}
+
 // ---------------------------------------------------------------------------
 // Connection manager types
 // ---------------------------------------------------------------------------

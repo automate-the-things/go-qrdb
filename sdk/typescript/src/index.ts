@@ -465,6 +465,14 @@ export type {
     // Credentials
     CredentialVersionInfo,
     CredentialRotateResult,
+    CredentialRotationPolicy,
+    CredentialSetRotationPolicyRequest,
+    GenerateRecoveryKeysRequest,
+    RecoveryKeysResult,
+    TenantDEKStatus,
+    TenantDEKVersion,
+    TenantDEKRewrapRequest,
+    TenantDEKRewrapResult,
 
     // Connection manager
     ConnectionProfile,

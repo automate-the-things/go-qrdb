@@ -305,6 +305,13 @@ import type {
     TenantRekeyStartRequest,
     CredentialVersionInfo,
     CredentialRotateResult,
+    CredentialRotationPolicy,
+    CredentialSetRotationPolicyRequest,
+    GenerateRecoveryKeysRequest,
+    RecoveryKeysResult,
+    TenantDEKStatus,
+    TenantDEKRewrapRequest,
+    TenantDEKRewrapResult,
 } from './types.js';
 import {
     ConfigError,
@@ -2595,6 +2602,26 @@ export class RestClient implements Client {
                     Boolean(req.passphrase),
                 );
             },
+            generateRecoveryKeys: async (req: GenerateRecoveryKeysRequest): Promise<RecoveryKeysResult> => {
+                this.ensureConnected();
+                const payload: Record<string, unknown> = { threshold: req.threshold };
+                if (req.policy) payload.policy = req.policy;
+                if (req.soPin) payload.so_pin = req.soPin;
+                return this.fetchSecretJSON<RecoveryKeysResult>('/v1/barrier/recovery/generate',
+                    { method: 'POST', ...jsonBody(payload) },
+                    Boolean(req.soPin),
+                );
+            },
+            deleteRecoveryKeys: async (): Promise<void> => {
+                this.ensureConnected();
+                await this.fetchVoid('/v1/barrier/recovery', { method: 'DELETE' });
+            },
+            hasRecoveryKeys: async (): Promise<boolean> => {
+                this.ensureConnected();
+                interface HasKeysResponse { readonly hasKeys: boolean }
+                const resp = await this.fetchJSON<HasKeysResponse>('/v1/barrier/recovery/status');
+                return resp.hasKeys === true;
+            }
         };
     }
 
@@ -2971,6 +2998,38 @@ export class RestClient implements Client {
                     { method: 'DELETE' },
                 );
             },
+            dekStatus: async (tenantId?: string): Promise<TenantDEKStatus> => {
+                this.ensureConnected();
+                const query = tenantId ? `?tenant_id=${encodeURIComponent(tenantId)}` : '';
+                const resp = await this.fetchJSON<TenantDEKStatus>(`/v1/dek/status${query}`);
+                return { ...resp, versions: resp.versions ?? [] };
+            },
+            dekRotate: async (tenantId?: string): Promise<TenantDEKStatus> => {
+                this.ensureConnected();
+                const resp = await this.fetchJSON<TenantDEKStatus>('/v1/dek/rotate',
+                    { method: 'POST', ...jsonBody(tenantId ? { tenant_id: tenantId } : {}) },
+                );
+                return { ...resp, versions: resp.versions ?? [] };
+            },
+            dekRetire: async (version: number, tenantId?: string): Promise<TenantDEKStatus> => {
+                this.ensureConnected();
+                const payload: Record<string, unknown> = { version };
+                if (tenantId) payload.tenant_id = tenantId;
+                const resp = await this.fetchJSON<TenantDEKStatus>('/v1/dek/retire',
+                    { method: 'POST', ...jsonBody(payload) },
+                );
+                return { ...resp, versions: resp.versions ?? [] };
+            },
+            dekRewrap: async (req: TenantDEKRewrapRequest): Promise<TenantDEKRewrapResult> => {
+                this.ensureConnected();
+                // ciphertext and aad are Go []byte: base64 on the wire, passed through.
+                const payload: Record<string, unknown> = { ciphertext: req.ciphertext };
+                if (req.tenantId) payload.tenant_id = req.tenantId;
+                if (req.aad) payload.aad = req.aad;
+                return this.fetchJSON<TenantDEKRewrapResult>('/v1/dek/rewrap',
+                    { method: 'POST', ...jsonBody(payload) },
+                );
+            }
         };
     }
 
@@ -3229,6 +3288,18 @@ export class RestClient implements Client {
                 );
                 return resp.reaped;
             },
+            rotationPolicy: async (name: string): Promise<CredentialRotationPolicy> => {
+                this.ensureConnected();
+                return this.fetchJSON<CredentialRotationPolicy>(
+                    `/v1/credentials/${encodeURIComponent(name)}/rotation-policy`,
+                );
+            },
+            setRotationPolicy: async (req: CredentialSetRotationPolicyRequest): Promise<void> => {
+                this.ensureConnected();
+                await this.fetchVoid(`/v1/credentials/${encodeURIComponent(req.name)}/rotation-policy`,
+                    { method: 'PUT', ...jsonBody(req) },
+                );
+            }
         };
     }
 

@@ -261,6 +261,13 @@ import type {
     // Credentials
     CredentialVersionInfo,
     CredentialRotateResult,
+    CredentialRotationPolicy,
+    CredentialSetRotationPolicyRequest,
+    GenerateRecoveryKeysRequest,
+    RecoveryKeysResult,
+    TenantDEKStatus,
+    TenantDEKRewrapRequest,
+    TenantDEKRewrapResult,
 } from './types.js';
 import type { AuditFilter, AuditPage } from './audit.js';
 
@@ -1659,6 +1666,22 @@ export interface SealClient {
      *   501 (migration provider unavailable).
      */
     enableEncryption(req: EnableEncryptionRequest): Promise<EnableEncryptionResponse>;
+
+    /**
+     * Generates the system barrier's recovery key and seals one share to
+     * each enrolled recovery holder. No share is returned: holders claim
+     * theirs from the CLI or the desktop app.
+     *
+     * @param req - Threshold, factor policy and the optional SO PIN.
+     * @returns The share-free distribution result.
+     */
+    generateRecoveryKeys(req: GenerateRecoveryKeysRequest): Promise<RecoveryKeysResult>;
+
+    /** Destroys the system barrier's recovery key and its shares. */
+    deleteRecoveryKeys(): Promise<void>;
+
+    /** Reports whether the system barrier has a recovery key. */
+    hasRecoveryKeys(): Promise<boolean>;
 }
 
 // ---------------------------------------------------------------------------
@@ -2147,6 +2170,41 @@ export interface TenantClient {
      * @param fingerprint - Lowercase hex SHA-256 fingerprint of the anchor to remove.
      */
     removeTrustAnchor(tenantId: string, fingerprint: string): Promise<void>;
+
+    /**
+     * Reads a tenant's data-encryption keyring: the algorithm, the current
+     * version and every version's state. Never carries key material.
+     *
+     * @param tenantId - Tenant to read; omit for the caller's own tenant.
+     */
+    dekStatus(tenantId?: string): Promise<TenantDEKStatus>;
+
+    /**
+     * Adds a new current key version to a tenant's keyring. Older versions
+     * stay readable until they are retired.
+     *
+     * @param tenantId - Tenant to act on; omit for the caller's own tenant.
+     * @returns The keyring after the rotation.
+     */
+    dekRotate(tenantId?: string): Promise<TenantDEKStatus>;
+
+    /**
+     * Destroys one non-current key version. Data still sealed under it can
+     * no longer be read, so rewrap it first.
+     *
+     * @param version - The key version to retire.
+     * @param tenantId - Tenant to act on; omit for the caller's own tenant.
+     * @returns The keyring after the retirement.
+     */
+    dekRetire(version: number, tenantId?: string): Promise<TenantDEKStatus>;
+
+    /**
+     * Moves one ciphertext to the tenant's current key version.
+     *
+     * @param req - The ciphertext and its associated data, base64.
+     * @returns The re-sealed ciphertext and the versions it moved between.
+     */
+    dekRewrap(req: TenantDEKRewrapRequest): Promise<TenantDEKRewrapResult>;
 }
 
 // ---------------------------------------------------------------------------
@@ -2505,6 +2563,23 @@ export interface CredentialClient {
      * @returns The number of versions reaped.
      */
     gcExpired(name: string): Promise<number>;
+
+    /**
+     * Reads the named credential's scheduled rotation policy and the time
+     * of its next rotation. Rejects with a not-found error for an unknown
+     * credential.
+     *
+     * @param name - Credential name.
+     */
+    rotationPolicy(name: string): Promise<CredentialRotationPolicy>;
+
+    /**
+     * Sets the named credential's scheduled rotation policy.
+     *
+     * @param req - The credential name, the on/off switch, the interval (a
+     *   Go duration string) and the versions to retain.
+     */
+    setRotationPolicy(req: CredentialSetRotationPolicyRequest): Promise<void>;
 }
 
 // ---------------------------------------------------------------------------
