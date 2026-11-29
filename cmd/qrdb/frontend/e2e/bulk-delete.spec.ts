@@ -186,7 +186,7 @@ async function navigateToCollections(page: Page): Promise<void> {
   await expect(
     page.locator(".breadcrumbs").getByText("bulk-col-db", { exact: false }),
   ).toBeVisible({ timeout: LOAD_TIMEOUT });
-  await page.locator("main nav").getByText("Collections", { exact: true }).click();
+  await page.getByRole("tablist", { name: "Database tools" }).getByText("Collections", { exact: true }).click();
 }
 
 /** Create a collection with the given name. */

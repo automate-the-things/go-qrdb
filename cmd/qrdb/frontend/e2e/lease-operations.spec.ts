@@ -48,7 +48,7 @@ async function navigateToLeases(page: Page): Promise<void> {
     page.locator(".breadcrumbs").getByText("lease-ops-db", { exact: false }),
   ).toBeVisible({ timeout: LOAD_TIMEOUT });
   await page
-    .locator("main nav").getByText("Leases", { exact: true })
+    .getByRole("tablist", { name: "Database tools" }).getByText("Leases", { exact: true })
     .click();
 }
 

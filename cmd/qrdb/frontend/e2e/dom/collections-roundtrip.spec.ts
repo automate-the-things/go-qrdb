@@ -36,7 +36,7 @@ async function openCollections(page: import("@playwright/test").Page): Promise<v
   await expect(page.getByRole("heading", { name: "Keys", exact: true })).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
-  await page.locator("main nav").getByText("Collections", { exact: true }).click();
+  await page.getByRole("tablist", { name: "Database tools" }).getByText("Collections", { exact: true }).click();
   await expect(page.getByRole("heading", { name: "Collections" })).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });

@@ -48,7 +48,7 @@ async function navigateToCollections(page: Page): Promise<void> {
     page.locator(".breadcrumbs").getByText("index-ops-db", { exact: false }),
   ).toBeVisible({ timeout: LOAD_TIMEOUT });
   await page
-    .locator("main nav").getByText("Collections", { exact: true })
+    .getByRole("tablist", { name: "Database tools" }).getByText("Collections", { exact: true })
     .click();
 }
 

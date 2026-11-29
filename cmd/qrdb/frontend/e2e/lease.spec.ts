@@ -38,7 +38,7 @@ async function navigateToLeases(page: import("@playwright/test").Page): Promise<
   await expect(page.locator(".breadcrumbs").getByText("lease-db", { exact: false })).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
-  await page.locator("main nav").getByText("Leases", { exact: true }).click();
+  await page.getByRole("tablist", { name: "Database tools" }).getByText("Leases", { exact: true }).click();
 }
 
 /** Grant a lease via the modal with the given TTL string. */

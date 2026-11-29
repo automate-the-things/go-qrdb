@@ -38,7 +38,7 @@ async function navigateToBatch(page: import("@playwright/test").Page): Promise<v
   await expect(page.locator(".breadcrumbs").getByText("batch-adv", { exact: false })).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
-  await page.locator("main nav").getByText("Batch", { exact: true }).click();
+  await page.getByRole("tablist", { name: "Database tools" }).getByText("Batch", { exact: true }).click();
 }
 
 /** Add one operation row via the Add Operation button. */

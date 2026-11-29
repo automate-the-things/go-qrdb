@@ -26,7 +26,7 @@ async function navigateToLocks(page: import("@playwright/test").Page): Promise<v
   await expect(page.locator(".breadcrumbs").getByText("lock-db", { exact: false })).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
-  await page.locator("main nav").getByText("Locks", { exact: true }).click();
+  await page.getByRole("tablist", { name: "Database tools" }).getByText("Locks", { exact: true }).click();
 }
 
 /** Acquires (or tries to acquire) a lock through the sheet. */

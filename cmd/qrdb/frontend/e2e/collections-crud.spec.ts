@@ -48,10 +48,10 @@ async function navigateToCollections(page: Page): Promise<void> {
     timeout: LOAD_TIMEOUT,
   });
   await page
-    .locator("main nav").getByText("Collections", { exact: true })
+    .getByRole("tablist", { name: "Database tools" }).getByText("Collections", { exact: true })
     .click();
   await expect(
-    page.locator("main nav").getByText("Collections", { exact: true }),
+    page.getByRole("tablist", { name: "Database tools" }).getByText("Collections", { exact: true }),
   ).toBeVisible();
 }
 

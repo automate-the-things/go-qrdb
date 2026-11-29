@@ -139,7 +139,7 @@ test("document detail shows the body collection.getDocument returns", async ({ p
   await openHome(page);
   await page.locator("aside").getByText(db, { exact: true }).first().click();
   await expect(page.getByRole("heading", { name: "Keys", exact: true })).toBeVisible({ timeout: LOAD_TIMEOUT });
-  await page.locator("main nav").getByText("Collections", { exact: true }).click();
+  await page.getByRole("tablist", { name: "Database tools" }).getByText("Collections", { exact: true }).click();
   await page.getByRole("button", { name: /customers/ }).first().click();
   await page.getByRole("tab", { name: "Documents" }).click();
   await page.locator("table tbody tr", { hasText: "Ada Lovelace" }).first().click();

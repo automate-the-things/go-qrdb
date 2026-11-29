@@ -26,7 +26,7 @@ async function navigateToTransactions(page: import("@playwright/test").Page): Pr
   await expect(page.locator(".breadcrumbs").getByText("txn-db", { exact: false })).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
-  await page.locator("main nav").getByText("Transactions", { exact: true }).click();
+  await page.getByRole("tablist", { name: "Database tools" }).getByText("Transactions", { exact: true }).click();
 }
 
 test.describe("Transaction View", () => {

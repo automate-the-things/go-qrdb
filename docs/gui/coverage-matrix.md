@@ -90,6 +90,9 @@ The UI reaches the backend only through the TypeScript SDK (`@qrdb/sdk`, `sdk/ty
 | Database | `updateProtocol` | views/admin/DatabaseDetail.svelte views/user/DatabaseSettingsView.svelte | regression-bugs.spec.ts (UpdateProtocol) | *verified* |
 | Database | `updateRaft` | components/database/DatabaseSettingsForms.svelte (views/admin/DatabaseDetail.svelte) | database-settings.spec.ts; SDK wire: sdk/typescript/test/rest-contract.test.ts, wails-database-update-contract.test.ts | gap none |
 | Database | `updateSQL` | components/database/DatabaseSettingsForms.svelte (views/admin/DatabaseDetail.svelte views/user/DatabaseSettingsView.svelte) | database-settings.spec.ts | gap none |
+| Database | `updateEtcd` | components/database/DatabaseEtcdSettings.svelte (views/admin/DatabaseDetail.svelte) | database-etcd-seal.spec.ts; SDK wire: sdk/typescript/test/rest-contract.test.ts, wails-database-update-contract.test.ts | gap none |
+| Database | `seal` | components/database/DatabaseSealControls.svelte (views/admin/DatabaseDetail.svelte) | database-etcd-seal.spec.ts; SDK wire: sdk/typescript/test/rest-contract.test.ts | REST only: the desktop has no per-database seal binding |
+| Database | `unseal` | components/database/DatabaseSealControls.svelte (views/admin/DatabaseDetail.svelte), passphrase barriers | database-etcd-seal.spec.ts; SDK wire: sdk/typescript/test/rest-contract.test.ts | REST only: the desktop has no per-database seal binding |
 | EmbeddedServer | `clearSavedConfig` | components/EmbeddedServerPanel.svelte | embedded-server.spec.ts | *verified* |
 | EmbeddedServer | `hasSavedConfig` | components/EmbeddedServerPanel.svelte | embedded-server.spec.ts | *verified* |
 | EmbeddedServer | `isEmbedded` | components/EmbeddedServerPanel.svelte | embedded-server.spec.ts | *verified* |
@@ -257,6 +260,15 @@ Each row is a read-only surface: the SDK method that returns it, its fields (`sd
 | user record (`users.get`) | username, email, name, tenantId, roleIds, lifecycle, system, certBindings[].thumbprint, kind, notAfter, createdAt, updatedAt | views/admin/UserDetail.svelte (form fields, lifecycle badge, bindings list) | admin-users.spec.ts dom/user-detail-roundtrip.spec.ts | *verified* |
 | metrics (/metrics, `admin.metrics`) | families[].name, help, type, samples[].name, labels, value | views/admin/Dashboard.svelte (Metrics card) | admin-metrics.spec.ts dom/metrics-roundtrip.spec.ts | *verified* |
 
+## No API
+
+Features docs/gui/design.md marks *(new)* that no server route offers yet. The UI leaves the control out until the route exists.
+
+| area | feature | why | gap |
+|---|---|---|---|
+| SQL | privileges (GRANT and REVOKE per table) | no REST route and no SDK method for SQL privileges | no API |
+| Vector | GPU index status | no REST route and no SDK method report a vector index's GPU state | no API |
+
 ## Shell
 
 The frame every view mounts in (docs/gui/design.md, Shell). These rows reach no SDK method of their own; each is a surface of `src/components/shell/`, `src/lib/router/` or `src/App.svelte`.
@@ -297,7 +309,7 @@ One group = one implementation lane, one view or area. Ordered by user value. Ti
 
 | | total | in UI | with e2e |
 |---|---|---|---|
-| operations | 229 | 228 | 228 |
+| operations | 232 | 231 | 231 |
 | displays | 12 | 12 | 12 |
 
 Operations not in UI: 1 (`database.updateBarrier`: the server refuses barrier changes after creation, so the settings form shows the barrier read-only). In UI without e2e: 0. Displays not in UI: 0. Displays with a partial field gap: 0.

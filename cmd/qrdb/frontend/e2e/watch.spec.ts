@@ -24,7 +24,7 @@ async function navigateToWatch(page: import("@playwright/test").Page): Promise<v
   await expect(page.locator(".breadcrumbs").getByText("watch-db", { exact: false })).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
-  await page.locator("main nav").getByText("Watch", { exact: true }).click();
+  await page.getByRole("tablist", { name: "Database tools" }).getByText("Watch", { exact: true }).click();
 }
 
 test.describe("Watch View", () => {

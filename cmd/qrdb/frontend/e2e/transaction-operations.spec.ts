@@ -52,7 +52,7 @@ async function navigateToTransactions(page: Page): Promise<void> {
     page.locator(".breadcrumbs").getByText("txn-ops-db", { exact: false }),
   ).toBeVisible({ timeout: LOAD_TIMEOUT });
   await page
-    .locator("main nav").getByText("Transactions", { exact: true })
+    .getByRole("tablist", { name: "Database tools" }).getByText("Transactions", { exact: true })
     .click();
 }
 

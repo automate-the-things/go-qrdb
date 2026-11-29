@@ -24,7 +24,7 @@ async function navigateToImport(page: import("@playwright/test").Page): Promise<
   await expect(page.locator(".breadcrumbs").getByText("batch-db", { exact: false })).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
-  await page.locator("main nav").getByText("Batch", { exact: true }).click();
+  await page.getByRole("tablist", { name: "Database tools" }).getByText("Batch", { exact: true }).click();
   // Open the import wizard (?sheet=import).
   await page.getByRole("button", { name: "Import data" }).click();
   await expect(page.getByTestId("batch-import-sheet")).toBeVisible();

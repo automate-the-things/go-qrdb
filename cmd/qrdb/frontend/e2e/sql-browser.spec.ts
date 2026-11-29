@@ -41,7 +41,7 @@ async function navigateToSQL(
   await expect(page.locator(".breadcrumbs").getByText(dbName, { exact: false })).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
-  await page.locator("nav").getByText("SQL browser").click();
+  await page.getByRole("tablist", { name: "Database tools" }).getByRole("tab", { name: "SQL browser" }).click();
 }
 
 /** Execute the current query by clicking the Execute button. */

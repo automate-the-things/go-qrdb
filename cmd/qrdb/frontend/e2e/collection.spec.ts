@@ -40,10 +40,10 @@ async function navigateToCollections(
   await expect(page.locator(".breadcrumbs").getByText("test-kv", { exact: false })).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
-  // DbNavRail: use page.locator("main nav") for tool navigation
-  await page.locator("main nav").getByText("Collections", { exact: true }).click();
+  // The database tools are ui Tabs: use page.getByRole("tablist", { name: "Database tools" }) for tool navigation
+  await page.getByRole("tablist", { name: "Database tools" }).getByText("Collections", { exact: true }).click();
   await expect(
-    page.locator("main nav").getByText("Collections", { exact: true }),
+    page.getByRole("tablist", { name: "Database tools" }).getByText("Collections", { exact: true }),
   ).toBeVisible();
 }
 
@@ -285,8 +285,8 @@ test.describe("Collection CRUD", () => {
     // seconds on a transient one ("timeout", "unavailable", ...), which races
     // this assertion's timeout.
     await injectError(page, "CollectionBinding.List", "collection catalog corrupted");
-    // DbNavRail: use page.locator("main nav") for tool navigation
-    await page.locator("main nav").getByText("Collections", { exact: true }).click();
+    // The database tools are ui Tabs: use page.getByRole("tablist", { name: "Database tools" }) for tool navigation
+    await page.getByRole("tablist", { name: "Database tools" }).getByText("Collections", { exact: true }).click();
     await expect(page.getByText("collection catalog corrupted").first()).toBeVisible({
       timeout: 5_000,
     });
@@ -561,7 +561,7 @@ test.describe("Document CRUD via Form editor", () => {
     await page.getByRole("button", { name: "Add field" }).click();
 
     // No field should appear (only the Add field section remains)
-    // The SchemaForm should still show just the add-field section
+    // The form should still show just the add-field section
     await expect(page.locator("#new-field-name")).toBeVisible();
   });
 });
@@ -620,7 +620,7 @@ test.describe("Form/JSON toggle switching", () => {
     await page.getByRole("radio", { name: "Form" }).click();
 
     // The field "city" should now appear in the form
-    // (SchemaForm renders fields based on the parsed object)
+    // (the form renders fields based on the parsed object)
     // Insert the document to verify the data was preserved
     await page.getByRole("button", { name: "Insert", exact: true }).last().click();
     await expect(page.getByText("Document inserted")).toBeVisible({

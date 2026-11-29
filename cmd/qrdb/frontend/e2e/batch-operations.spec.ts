@@ -52,7 +52,7 @@ async function navigateToBatch(page: Page): Promise<void> {
     page.locator(".breadcrumbs").getByText("batch-ops-db", { exact: false }),
   ).toBeVisible({ timeout: LOAD_TIMEOUT });
   await page
-    .locator("main nav").getByText("Batch", { exact: true })
+    .getByRole("tablist", { name: "Database tools" }).getByText("Batch", { exact: true })
     .click();
 }
 

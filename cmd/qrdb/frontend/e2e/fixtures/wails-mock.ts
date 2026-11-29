@@ -10,7 +10,11 @@ export interface MockDatabaseInfo {
   backend: string;
   status: string;
   /** Wire protocol configuration — matches SDK DatabaseInfo.protocol field. */
-  protocol?: { mysql: boolean; postgresql: boolean };
+  protocol?: {
+    mysql: boolean;
+    postgresql: boolean;
+    etcd?: { enabled: boolean; listenAddr: string; advertiseClientUrls?: string[] };
+  };
   /** Replication factor of a dedicated-raft database. Absent/zero for non-raft. */
   replicas?: number;
   /** The database's dedicated store, which a barrier needs. */
@@ -2688,6 +2692,21 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
             if (!db) throw new Error(`database "${name}" not found`);
             // Store under `protocol` to match SDK DatabaseInfo.protocol field.
             db.protocol = { ...protocol };
+            return db;
+          },
+          // UpdateEtcd mirrors DatabaseBinding.UpdateEtcd: the Go
+          // UpdateDatabaseEtcdRequest {enabled, listenAddr, advertiseClientUrls}
+          // replaces the database's etcd listener; the SQL protocols stay.
+          UpdateEtcd: async (
+            name: string,
+            etcd: { enabled: boolean; listenAddr: string; advertiseClientUrls?: string[] },
+          ) => {
+            maybeReject("DatabaseBinding.UpdateEtcd");
+            const s = getState();
+            const db = s.databases.find((d: { name: string }) => d.name === name) as Record<string, unknown> | undefined;
+            if (!db) throw new Error(`database "${name}" not found`);
+            const current = (db.protocol ?? { mysql: false, postgresql: false }) as Record<string, unknown>;
+            db.protocol = { ...current, etcd: { ...etcd } };
             return db;
           },
           // UpdateSQL mirrors DatabaseBinding.UpdateSQL: the Go

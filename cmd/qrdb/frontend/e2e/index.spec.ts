@@ -28,7 +28,7 @@ async function navigateToCollections(page: import("@playwright/test").Page): Pro
   await expect(page.locator(".breadcrumbs").getByText("idx-db", { exact: false })).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
-  await page.locator("main nav").getByText("Collections", { exact: true }).click();
+  await page.getByRole("tablist", { name: "Database tools" }).getByText("Collections", { exact: true }).click();
 }
 
 /** Create a collection named "users" and navigate to the Indexes inner tab. */

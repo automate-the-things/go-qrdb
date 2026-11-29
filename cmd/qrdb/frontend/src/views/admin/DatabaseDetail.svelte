@@ -29,6 +29,8 @@
   import { updateDatabase } from "$stores/database.svelte.ts";
   import DatabaseHoldersPanel from "../../components/DatabaseHoldersPanel.svelte";
   import DatabaseSettingsForms from "../../components/database/DatabaseSettingsForms.svelte";
+  import DatabaseEtcdSettings from "../../components/database/DatabaseEtcdSettings.svelte";
+  import DatabaseSealControls from "../../components/database/DatabaseSealControls.svelte";
 
   let { client, databaseName, onBack }: { client: Client; databaseName: string; onBack: () => void } = $props();
 
@@ -162,6 +164,10 @@
       </dl>
     </section>
 
+    {#if db.barrier?.enabled}
+      <DatabaseSealControls {client} database={db.name} mode={db.barrier.mode ?? ""} />
+    {/if}
+
     {#if db.barrier?.enabled && db.barrier.mode === "shamir"}
       <DatabaseHoldersPanel {client} database={db.name} sharesTotal={db.barrier.sharesTotal ?? 0} sharesRequired={db.barrier.sharesRequired ?? 0} />
     {/if}
@@ -194,6 +200,15 @@
         data-testid="database-sql-postgresql"
       />
     </section>
+
+    <DatabaseEtcdSettings
+      {client}
+      database={db}
+      onUpdated={(next) => {
+        db = next;
+        updateDatabase(next);
+      }}
+    />
 
     {#if db.replicas}
       <section class="flex flex-col gap-3 rounded-lg border border-pewter bg-felt p-4" aria-labelledby="db-repl-h" data-testid="database-replication">

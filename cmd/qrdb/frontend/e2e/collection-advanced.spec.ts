@@ -40,9 +40,9 @@ async function navigateToCollections(
   await expect(page.locator(".breadcrumbs").getByText("coll-adv", { exact: false })).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
-  // DbNavRail: use page.locator("main nav") for tool navigation
-  await page.locator("main nav").getByText("Collections", { exact: true }).click();
-  await expect(page.locator("main nav").getByText("Collections", { exact: true })).toBeVisible();
+  // The database tools are ui Tabs: use page.getByRole("tablist", { name: "Database tools" }) for tool navigation
+  await page.getByRole("tablist", { name: "Database tools" }).getByText("Collections", { exact: true }).click();
+  await expect(page.getByRole("tablist", { name: "Database tools" }).getByText("Collections", { exact: true })).toBeVisible();
 }
 
 /** Create a collection via the UI. */
