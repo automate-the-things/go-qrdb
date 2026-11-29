@@ -95,7 +95,8 @@ test("passphrase node: the ceremony card shows the operational state and CA pin 
   await expect(page.getByTestId("ceremony-spki-pin")).toHaveText(String(status.spki_pin));
 
   // An operational ceremony issues no holder certificates: the UI reports
-  // the server's refusal and shows none.
+  // the server's refusal and shows none. CSR signing sits in its own sheet.
+  await page.getByTestId("csr-open").click();
   await page.getByTestId("csr-username").fill("dom-late-holder");
   await page.getByTestId("csr-so-pin").fill(SO_PIN);
   await page.getByTestId("csr-pem").fill(makeCSR("dom-late-holder"));
@@ -118,6 +119,7 @@ test("shamir node: an enrolling ceremony card matches GET ceremony status and si
 
   // A wrong SO PIN is refused and no certificate is shown.
   const csr = makeCSR("dom-holder-1");
+  await page.getByTestId("csr-open").click();
   await page.getByTestId("csr-username").fill("dom-holder-1");
   await page.getByTestId("csr-so-pin").fill("not-the-so-pin");
   await page.getByTestId("csr-role").selectOption("custodian");
