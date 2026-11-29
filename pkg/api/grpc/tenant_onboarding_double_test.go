@@ -38,7 +38,10 @@ type fakeTenantOnboarding struct {
 var _ service.TenantOnboardingServicer = (*fakeTenantOnboarding)(nil)
 
 func (f *fakeTenantOnboarding) OnboardTenant(_ context.Context, req *service.OnboardTenantRequest) (*service.OnboardTenantResult, error) {
-	f.gotReq = req
+	// Snapshot the request: the handler wipes the SO PIN once this returns.
+	snap := *req
+	snap.SOPIN = append([]byte(nil), req.SOPIN...)
+	f.gotReq = &snap
 	if f.err != nil {
 		return nil, f.err
 	}

@@ -138,6 +138,42 @@ func TestTenantProvisioning_NoMiddlewareAdmitsEverything(t *testing.T) {
 	}
 }
 
+// TestCreateTenant_WipesSOPINCopy: the SO PIN copy the embedded transport
+// hands onboarding is zero once CreateTenant returns, on success and on a
+// refusal, and the caller's own PIN is left as it was (go-qrdb#1809).
+func TestCreateTenant_WipesSOPINCopy(t *testing.T) {
+	for _, refuse := range []bool{false, true} {
+		var got []byte
+		onboarding := &mockOnboarding{onboardFn: func(ctx context.Context, req *service.OnboardTenantRequest) (*service.OnboardTenantResult, error) {
+			got = req.SOPIN
+			if string(got) != "1111" {
+				t.Errorf("onboarding got SO PIN %q, want the caller's", got)
+			}
+			if refuse {
+				return nil, errors.New("refused")
+			}
+			return &service.OnboardTenantResult{Tenant: &tenant.TenantInfo{ID: req.ID, Name: req.Name}}, nil
+		}}
+		tr := newExtTransport(t, WithTenantOnboarding(onboarding))
+		callerPIN := []byte("1111")
+		_, err := tr.CreateTenant(context.Background(), &transport.CreateTenantRequest{ID: "initech", Name: "Initech", SOPin: callerPIN})
+		if (err != nil) != refuse {
+			t.Fatalf("refuse=%v: CreateTenant err = %v", refuse, err)
+		}
+		if len(got) == 0 {
+			t.Fatalf("refuse=%v: onboarding never got the SO PIN", refuse)
+		}
+		for _, b := range got {
+			if b != 0 {
+				t.Fatalf("refuse=%v: the SO PIN copy is not zero after CreateTenant", refuse)
+			}
+		}
+		if string(callerPIN) != "1111" {
+			t.Fatalf("refuse=%v: the caller's SO PIN was modified: %q", refuse, callerPIN)
+		}
+	}
+}
+
 func TestTenantProvisioning_UpdateTenantQuotasIsPlatformOperatorOnly(t *testing.T) {
 	reached := false
 	svc := &mockTenantService{updateQuotasFn: func(ctx context.Context, id string, q *quota.Quotas) (*tenant.TenantInfo, error) {

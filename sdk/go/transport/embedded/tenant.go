@@ -109,6 +109,8 @@ func (t *Transport) CreateTenant(ctx context.Context, req *transport.CreateTenan
 	if t.onboarding == nil {
 		return nil, &NilServiceError{Service: "TenantOnboardingServicer"}
 	}
+	soPIN := bytes.Clone(req.SOPin)
+	defer clear(soPIN)
 	if err := t.authorizeTenantSelf(ctx, permission.TenantsCreate); err != nil {
 		return nil, err
 	}
@@ -128,9 +130,9 @@ func (t *Transport) CreateTenant(ctx context.Context, req *transport.CreateTenan
 		SOCSRPEM:          []byte(req.SOCSRPEM),
 		SOCertPEM:         []byte(req.SOCertPEM),
 		SOChainPEM:        []byte(req.SOChainPEM),
-		// OnboardTenant wipes SOPIN (secure.NewSecret), also on failure; a
-		// copy leaves the caller's PIN as is, as CreateTenantRequest says.
-		SOPIN: bytes.Clone(req.SOPin),
+		// A copy leaves the caller's PIN as is, as CreateTenantRequest says;
+		// the copy is this transport's and is wiped on return.
+		SOPIN: soPIN,
 	})
 	if err != nil {
 		// An undone id a serving node has not yet released names its retry
