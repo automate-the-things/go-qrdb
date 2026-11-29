@@ -83,7 +83,7 @@ test("none -> passphrase migration through the Seal Manager preserves data", asy
   await expect(page.getByRole("heading", { name: "Keys", exact: true })).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
-  await page.getByRole("button", { name: "Create", exact: true }).first().click();
+  await page.getByRole("button", { name: "Create entry" }).click();
   await page.locator("input[placeholder='Enter key']").fill("survives/migration");
   await page
     .locator("textarea[placeholder='Enter value (supports JSON)']")

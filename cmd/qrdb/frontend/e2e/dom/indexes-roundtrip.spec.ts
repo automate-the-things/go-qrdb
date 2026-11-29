@@ -47,7 +47,7 @@ async function openTab(page: Page, tab: string, heading: string): Promise<void> 
 
 /** Creates a KV entry via the KV Store slide panel. */
 async function createEntry(page: Page, key: string, value: string): Promise<void> {
-  await page.getByRole("button", { name: "Create", exact: true }).first().click();
+  await page.getByRole("button", { name: "Create entry" }).click();
   await page.locator("input[placeholder='Enter key']").fill(key);
   await page.locator("textarea[placeholder='Enter value (supports JSON)']").fill(value);
   await page.getByRole("button", { name: "Create", exact: true }).last().click();

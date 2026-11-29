@@ -40,7 +40,7 @@ test("SQL query executes against live KV data after enabling the protocol in Set
   });
 
   // --- Seed a KV entry the SQL query must find. ---------------------------
-  await page.getByRole("button", { name: "Create", exact: true }).first().click();
+  await page.getByRole("button", { name: "Create entry" }).click();
   await page.locator("input[placeholder='Enter key']").fill("sql/roundtrip");
   await page
     .locator("textarea[placeholder='Enter value (supports JSON)']")

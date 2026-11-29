@@ -298,11 +298,13 @@ test.describe("Collection Advanced", () => {
         });
     });
     await page.getByRole("row").filter({ hasText: "FromA" }).click();
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     await expect.poll(() => page.evaluate(() => typeof (window as any).__releaseGetDocument)).toBe("function");
 
     await page.getByText("race-b", { exact: true }).first().click();
     // Resolve A's fetch and wait for it to settle in the page.
     await page.evaluate(async () => {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
       await (window as any).__releaseGetDocument();
       await new Promise((r) => requestAnimationFrame(() => r(null)));
     });
