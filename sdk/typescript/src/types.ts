@@ -1921,6 +1921,78 @@ export interface AuthorizeDecision {
     readonly reason: string;
 }
 
+/**
+ * One of a user's sign-in factors (sdk/go/transport.AuthFactorRecord), as
+ * /v1/users/factors/* returns it. Byte fields are base64.
+ */
+export interface UserAuthFactor {
+    id: string;
+    userId: number;
+    /** The factor type: mtls, fido2, piv or pkcs11. */
+    type: string;
+    label?: string;
+    /** The factor's lookup credential, base64. */
+    credential: string;
+    /** The factor's SubjectPublicKeyInfo, base64, when it has one. */
+    spkiCredential?: string;
+    /** Factor metadata; keys are the enroller's, sent and read verbatim. */
+    metadata?: Record<string, string>;
+    registeredAt: string;
+    lastUsedAt?: string;
+    revokedAt?: string;
+    createdBy?: string;
+}
+
+/** A user's factors and the version of the set they were read at. */
+export interface UserAuthFactorList {
+    factors: UserAuthFactor[];
+    total: number;
+    factorSetVersion: number;
+}
+
+/** Enrols a sign-in factor for a user (POST /v1/users/factors). */
+export interface AddUserAuthFactorRequest {
+    userId: number;
+    type: string;
+    label?: string;
+    /** The lookup credential, base64. */
+    credential: string;
+    spkiCredential?: string;
+    metadata?: Record<string, string>;
+    createdBy?: string;
+    /** Refuse when the user already holds an active factor of this type. */
+    ifNoActiveType?: boolean;
+    /** Refuse when the user's factor set changed since this version. */
+    expectedFactorSetVersion?: number;
+}
+
+/** The factor an add stored and the new version of the user's set. */
+export interface AddUserAuthFactorResult {
+    factor: UserAuthFactor;
+    factorSetVersion: number;
+}
+
+/**
+ * A tenant's standing delegation policy for a service principal
+ * (POST /certs/delegate/policies): a scope that only narrows the
+ * principal's own grants, and a maximum lifetime.
+ */
+export interface DelegationPolicy {
+    tenantId: string;
+    principal: string;
+    scope: string[];
+    /** The maximum delegation lifetime, as a Go duration (e.g. "1h0m0s"). */
+    ttl: string;
+}
+
+/** Writes the caller tenant's delegation policy for a principal. */
+export interface PutDelegationPolicyRequest {
+    principal: string;
+    scope: string[];
+    /** A Go duration; empty means the server default. */
+    ttl?: string;
+}
+
 // ---------------------------------------------------------------------------
 // Certificate management types
 // ---------------------------------------------------------------------------

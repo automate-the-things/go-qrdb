@@ -85,6 +85,7 @@ import type {
     RedeemInvitationOptions,
     RoleClient,
     PolicyClient,
+    UserFactorClient,
     GroupClient,
     SealClient,
     ServerConfigClient,
@@ -199,6 +200,12 @@ import type {
     AbacPolicy,
     AuthorizeRequest,
     AuthorizeDecision,
+    UserAuthFactor,
+    UserAuthFactorList,
+    AddUserAuthFactorRequest,
+    AddUserAuthFactorResult,
+    DelegationPolicy,
+    PutDelegationPolicyRequest,
     ListRolesRequest,
     ListRolesResponse,
     ListUsersRequest,
@@ -635,6 +642,63 @@ function wireBody(data: Record<string, unknown>): RequestInit {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(data),
     };
+}
+
+/** sdk/go/transport.AuthFactorRecord as the server sends it. */
+interface WireUserAuthFactor {
+    id: string;
+    user_id: number;
+    type: string;
+    label?: string;
+    credential: string;
+    spki_credential?: string;
+    metadata?: Record<string, string>;
+    registered_at: string;
+    last_used_at?: string;
+    revoked_at?: string;
+    created_by?: string;
+}
+
+/** Maps a factor record to the SDK shape, metadata keys unchanged. */
+function fromWireUserFactor(w: WireUserAuthFactor): UserAuthFactor {
+    const f: UserAuthFactor = {
+        id: w.id,
+        userId: w.user_id,
+        type: w.type,
+        credential: w.credential,
+        registeredAt: w.registered_at,
+    };
+    if (w.label !== undefined) f.label = w.label;
+    if (w.spki_credential !== undefined) f.spkiCredential = w.spki_credential;
+    if (w.metadata !== undefined) f.metadata = w.metadata;
+    if (w.last_used_at !== undefined) f.lastUsedAt = w.last_used_at;
+    if (w.revoked_at !== undefined) f.revokedAt = w.revoked_at;
+    if (w.created_by !== undefined) f.createdBy = w.created_by;
+    return f;
+}
+
+/** The AuthFactorAddRequest wire body, absent fields left out. */
+function toWireAddFactor(req: AddUserAuthFactorRequest): Record<string, unknown> {
+    const w: Record<string, unknown> = { user_id: req.userId, type: req.type, credential: req.credential };
+    if (req.label !== undefined) w['label'] = req.label;
+    if (req.spkiCredential !== undefined) w['spki_credential'] = req.spkiCredential;
+    if (req.metadata !== undefined) w['metadata'] = req.metadata;
+    if (req.createdBy !== undefined) w['created_by'] = req.createdBy;
+    if (req.ifNoActiveType) w['if_no_active_type'] = true;
+    if (req.expectedFactorSetVersion !== undefined) w['expected_factor_set_version'] = req.expectedFactorSetVersion;
+    return w;
+}
+
+/** A delegation policy as /certs/delegate/policies sends it. */
+interface WireDelegationPolicy {
+    tenantID: string;
+    principal: string;
+    scope?: string[] | null;
+    ttl: string;
+}
+
+function fromWireDelegationPolicy(w: WireDelegationPolicy): DelegationPolicy {
+    return { tenantId: w.tenantID, principal: w.principal, scope: w.scope ?? [], ttl: w.ttl };
 }
 
 // ---------------------------------------------------------------------------
@@ -2272,6 +2336,85 @@ export class RestClient implements Client {
                 this.ensureConnected();
                 return this.fetchJSON<ListCertsResponse>(`/certs/list${buildQuery({ tenantID: tenantId })}`,
                 );
+            },
+            listDelegationPolicies: async (): Promise<DelegationPolicy[]> => {
+                this.ensureConnected();
+                const r = await this.fetchRawJSON<{ policies?: WireDelegationPolicy[] | null }>('/certs/delegate/policies');
+                return (r.policies ?? []).map(fromWireDelegationPolicy);
+            },
+            putDelegationPolicy: async (req: PutDelegationPolicyRequest): Promise<DelegationPolicy> => {
+                this.ensureConnected();
+                const p = await this.fetchRawJSON<WireDelegationPolicy>('/certs/delegate/policies', {
+                    method: 'POST',
+                    ...wireBody({ principal: req.principal, scope: req.scope, ...(req.ttl ? { ttl: req.ttl } : {}) }),
+                });
+                return fromWireDelegationPolicy(p);
+            },
+            deleteDelegationPolicy: async (principal: string): Promise<void> => {
+                this.ensureConnected();
+                await this.fetchVoid(`/certs/delegate/policies/${encodeURIComponent(principal)}`, { method: 'DELETE' });
+            },
+        };
+    }
+
+    // -----------------------------------------------------------------------
+    // User sign-in factors
+    // -----------------------------------------------------------------------
+
+    /** @inheritdoc */
+    get userFactors(): UserFactorClient {
+        const path = (id: string): string => `/v1/users/factors/${encodeURIComponent(id)}`;
+        return {
+            list: async (userId: number): Promise<UserAuthFactorList> => {
+                this.ensureConnected();
+                const r = await this.fetchRawJSON<{ factors?: WireUserAuthFactor[] | null; total?: number; factor_set_version?: number }>(
+                    `/v1/users/factors/list${buildQuery({ user_id: String(userId) })}`,
+                );
+                return {
+                    factors: (r.factors ?? []).map(fromWireUserFactor),
+                    total: r.total ?? 0,
+                    factorSetVersion: r.factor_set_version ?? 0,
+                };
+            },
+            get: async (factorId: string): Promise<UserAuthFactor> => {
+                this.ensureConnected();
+                const r = await this.fetchRawJSON<{ factor: WireUserAuthFactor }>(path(factorId));
+                return fromWireUserFactor(r.factor);
+            },
+            add: async (req: AddUserAuthFactorRequest): Promise<AddUserAuthFactorResult> => {
+                this.ensureConnected();
+                const r = await this.fetchRawJSON<{ factor: WireUserAuthFactor; factor_set_version?: number }>('/v1/users/factors', {
+                    method: 'POST',
+                    ...wireBody(toWireAddFactor(req)),
+                });
+                return { factor: fromWireUserFactor(r.factor), factorSetVersion: r.factor_set_version ?? 0 };
+            },
+            setLabel: async (factorId: string, label: string): Promise<UserAuthFactor> => {
+                this.ensureConnected();
+                const r = await this.fetchRawJSON<{ factor: WireUserAuthFactor }>(`${path(factorId)}/label`, {
+                    method: 'PUT',
+                    ...wireBody({ label }),
+                });
+                return fromWireUserFactor(r.factor);
+            },
+            revoke: async (factorId: string, force = false): Promise<void> => {
+                this.ensureConnected();
+                await this.fetchRawJSON<unknown>(`${path(factorId)}${force ? '?force=true' : ''}`, { method: 'DELETE' });
+            },
+            delete: async (factorId: string, force = false): Promise<void> => {
+                this.ensureConnected();
+                await this.fetchRawJSON<unknown>('/v1/users/factors/delete', {
+                    method: 'POST',
+                    ...wireBody({ factor_id: factorId, ...(force ? { force: true } : {}) }),
+                });
+            },
+            rotate: async (oldFactorId: string, newFactor: AddUserAuthFactorRequest): Promise<UserAuthFactor> => {
+                this.ensureConnected();
+                const r = await this.fetchRawJSON<{ new_factor: WireUserAuthFactor }>('/v1/users/factors/rotate', {
+                    method: 'POST',
+                    ...wireBody({ old_factor_id: oldFactorId, new_factor: toWireAddFactor(newFactor) }),
+                });
+                return fromWireUserFactor(r.new_factor);
             },
         };
     }

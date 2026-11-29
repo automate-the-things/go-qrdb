@@ -57,6 +57,7 @@ import type {
     RedeemInvitationOptions,
     RoleClient,
     PolicyClient,
+    UserFactorClient,
     SealClient,
     ServerConfigClient,
     SQLClient,
@@ -1389,6 +1390,32 @@ export class WailsClient implements Client {
             list: async (tenantId: string): Promise<ListCertsResponse> => {
                 return b.List(tenantId) as Promise<ListCertsResponse>;
             },
+            // Delegation policies have no desktop binding: REST only.
+            listDelegationPolicies: async (): Promise<never> => {
+                throw new NotImplementedError('certs.listDelegationPolicies');
+            },
+            putDelegationPolicy: async (): Promise<never> => {
+                throw new NotImplementedError('certs.putDelegationPolicy');
+            },
+            deleteDelegationPolicy: async (): Promise<never> => {
+                throw new NotImplementedError('certs.deleteDelegationPolicy');
+            },
+        };
+    }
+
+    /** @inheritdoc */
+    get userFactors(): UserFactorClient {
+        const unsupported = (op: string) => async (): Promise<never> => {
+            throw new NotImplementedError(`userFactors.${op}`);
+        };
+        return {
+            list: unsupported('list'),
+            get: unsupported('get'),
+            add: unsupported('add'),
+            setLabel: unsupported('setLabel'),
+            revoke: unsupported('revoke'),
+            delete: unsupported('delete'),
+            rotate: unsupported('rotate'),
         };
     }
 

@@ -145,6 +145,12 @@ import type {
     AbacPolicy,
     AuthorizeRequest,
     AuthorizeDecision,
+    UserAuthFactor,
+    UserAuthFactorList,
+    AddUserAuthFactorRequest,
+    AddUserAuthFactorResult,
+    DelegationPolicy,
+    PutDelegationPolicyRequest,
 
     // Cert
     IssueCertRequest,
@@ -1450,6 +1456,49 @@ export interface CertClient {
      * @returns Certificate records.
      */
     list(tenantId: string): Promise<ListCertsResponse>;
+
+    /**
+     * Lists the caller tenant's standing delegation policies
+     * (GET /certs/delegate/policies; certs:delegate). REST only.
+     */
+    listDelegationPolicies(): Promise<DelegationPolicy[]>;
+
+    /**
+     * Writes the caller tenant's delegation policy for a service principal
+     * (POST /certs/delegate/policies; certs:delegate). REST only.
+     */
+    putDelegationPolicy(req: PutDelegationPolicyRequest): Promise<DelegationPolicy>;
+
+    /**
+     * Deletes the caller tenant's delegation policy for a principal, so the
+     * next mint is refused (DELETE /certs/delegate/policies/{principal}).
+     * REST only.
+     */
+    deleteDelegationPolicy(principal: string): Promise<void>;
+}
+
+/**
+ * A user's sign-in factors (/v1/users/factors/*): the per-user factor
+ * records the login factors resolve against. REST only.
+ */
+export interface UserFactorClient {
+    /** Lists a user's factors and the version of the set. */
+    list(userId: number): Promise<UserAuthFactorList>;
+    /** Reads one factor. */
+    get(factorId: string): Promise<UserAuthFactor>;
+    /** Enrols a factor for a user. */
+    add(req: AddUserAuthFactorRequest): Promise<AddUserAuthFactorResult>;
+    /** Changes a factor's label. */
+    setLabel(factorId: string, label: string): Promise<UserAuthFactor>;
+    /**
+     * Revokes a factor (DELETE). Force allows revoking the user's last
+     * active factor.
+     */
+    revoke(factorId: string, force?: boolean): Promise<void>;
+    /** Deletes a factor record outright. */
+    delete(factorId: string, force?: boolean): Promise<void>;
+    /** Replaces a factor with a new one in one step. */
+    rotate(oldFactorId: string, newFactor: AddUserAuthFactorRequest): Promise<UserAuthFactor>;
 }
 
 // ---------------------------------------------------------------------------
@@ -2889,6 +2938,9 @@ export interface Client {
 
     /** ABAC policies. */
     readonly policies: PolicyClient;
+
+    /** Per-user sign-in factors. */
+    readonly userFactors: UserFactorClient;
 
     /** IAM group management. */
     readonly groups: GroupClient;

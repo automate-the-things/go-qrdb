@@ -49,6 +49,7 @@ export type {
     RedeemInvitationOptions,
     RoleClient,
     PolicyClient,
+    UserFactorClient,
     GroupClient,
     CertClient,
     DatabaseClient,
@@ -320,6 +321,12 @@ export type {
     AuthorizeIdentity,
     AuthorizeRequest,
     AuthorizeDecision,
+    UserAuthFactor,
+    UserAuthFactorList,
+    AddUserAuthFactorRequest,
+    AddUserAuthFactorResult,
+    DelegationPolicy,
+    PutDelegationPolicyRequest,
 
     // Certificate management
     IssueCertRequest,
