@@ -16,6 +16,7 @@ are not reconstructed here — their history is in the git log.
 ### Changed
 
 - **A non-raft database refuses UpdateEtcd and UpdateRaft (#923).** A database without the raft backend refuses update-etcd and update-raft, and says which backend it has.
+- Secondary-index definitions persist across restarts; an index is backfilled in the batch that records it and readers see it only once that batch commits (IndexCatalog feature gate) (#923).
 - **Roles come only from the bound user record (#1651).** An authenticator's or token's role list is discarded on every path; a subject with no go-qrdb record, a sealed tenant and a node with no user store carry no roles. `authtest.FixedAuthenticator` gains `Users()`, the read-only user store a test pairs with it so its fixed identity's roles resolve through a record (SPEC `authz-claim-roles`).
 - **Upgrading to v0.58.6-alpha: roles from a claim are no longer honoured (#1704, SPEC `authz-claim-roles`).** Roles an authenticator or a token supplies in a claim grant nothing. Bind each principal to a go-qrdb user record that holds its roles, or grant them with a RoleBinding. Tests pair `authtest.FixedAuthenticator` with `authmw.WithUserService(fa.Users())` so the fixed identity's roles resolve through its record.
 
