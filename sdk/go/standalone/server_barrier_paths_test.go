@@ -87,7 +87,7 @@ func TestValidateServerConfig_ShamirRefusesAutoUnseal(t *testing.T) {
 }
 
 func TestCreateServerStorage_UnsupportedBackendIsConfigError(t *testing.T) {
-	_, _, err := createServerStorage(database.BackendType("bogus"), t.TempDir(), nil, qrdbconfig.StorageConfig{})
+	_, err := createServerStorage(database.BackendType("bogus"), t.TempDir(), nil, qrdbconfig.StorageConfig{})
 	var cfgErr *ServerConfigError
 	if !errors.As(err, &cfgErr) || cfgErr.Field != "Backend" {
 		t.Fatalf("createServerStorage(bogus) = %v (%T), want ServerConfigError on Backend", err, err)
@@ -103,14 +103,14 @@ type getErrStorage struct {
 func (s *getErrStorage) Get([]byte) ([]byte, error) { return nil, s.err }
 
 func TestCreateServerEngine_StorageReadFailureIsEngineError(t *testing.T) {
-	stg, pdb, err := createServerStorage(database.BackendMemory, t.TempDir(), nil, qrdbconfig.StorageConfig{})
+	stg, err := createServerStorage(database.BackendMemory, t.TempDir(), nil, qrdbconfig.StorageConfig{})
 	if err != nil {
 		t.Fatalf("createServerStorage(memory): %v", err)
 	}
 	defer func() { _ = stg.Close() }()
 
 	boom := errors.New("read failed")
-	_, err = createServerEngine(database.BackendMemory, &getErrStorage{Storage: stg, err: boom}, pdb, nil, nil)
+	_, err = createServerEngine(database.BackendMemory, &getErrStorage{Storage: stg, err: boom}, nil, nil)
 	var engErr *EngineCreateError
 	if !errors.As(err, &engErr) || !errors.Is(err, boom) {
 		t.Fatalf("createServerEngine = %v (%T), want EngineCreateError wrapping %v", err, err, boom)
