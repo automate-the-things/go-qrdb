@@ -43,6 +43,7 @@ export type AdminView =
     | 'certificates'
     | 'policies'
     | 'permissions'
+    | 'auth-factors'
     | 'databases'
     | 'backups'
     | 'rebalance'
@@ -102,6 +103,7 @@ export const ADMIN_VIEW_LABELS: Readonly<Record<AdminView, string>> = {
     'certificates': 'Certificates',
     'policies': 'Policies',
     'permissions': 'Permissions',
+    'auth-factors': 'Auth factors',
     'databases': 'Databases',
     'backups': 'Backups',
     'rebalance': 'Rebalance',

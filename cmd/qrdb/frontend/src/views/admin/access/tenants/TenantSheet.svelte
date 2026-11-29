@@ -3,7 +3,8 @@
   SPDX-License-Identifier: Apache-2.0
 
   TenantSheet: one tenant, in tabs: details, quotas, entitlements, trust
-  anchors, its encryption barrier and the barrier's share holders.
+  anchors, its encryption barrier, the barrier's share holders and its
+  delegation policies.
   Deep link: #/access/tenants?sheet=<tenant id>.
 -->
 <script lang="ts">
@@ -18,6 +19,7 @@
   import TenantTrustAnchors from "./TenantTrustAnchors.svelte";
   import TenantBarrier from "./TenantBarrier.svelte";
   import TenantHolders from "./TenantHolders.svelte";
+  import TenantDelegation from "./TenantDelegation.svelte";
 
   let {
     client,
@@ -33,6 +35,7 @@
     { value: "trust-anchors", label: "Trust anchors" },
     { value: "barrier", label: "Barrier" },
     { value: "holders", label: "Share holders" },
+    { value: "delegation", label: "Delegation" },
   ];
 
   let open = $state(true);
@@ -100,6 +103,8 @@
             <TenantTrustAnchors {client} tenantId={t.id} />
           {:else if id === "barrier"}
             <TenantBarrier {client} tenantId={t.id} />
+          {:else if id === "delegation"}
+            <TenantDelegation {client} tenantId={t.id} />
           {:else}
             <TenantHolders {client} tenantId={t.id} />
           {/if}

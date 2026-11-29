@@ -86,6 +86,7 @@
   import CertificatesPage from "./admin/access/certificates/CertificatesPage.svelte";
   import PoliciesPage from "./admin/access/policies/PoliciesPage.svelte";
   import PermissionsPage from "./admin/access/permissions/PermissionsPage.svelte";
+  import AuthFactorsPage from "./admin/access/factors/AuthFactorsPage.svelte";
   import AuditLog from "./admin/AuditLog.svelte";
   import DatabaseManager from "./admin/DatabaseManager.svelte";
   import BackupManager from "./admin/BackupManager.svelte";
@@ -616,6 +617,8 @@
             <PoliciesPage {client} />
           {:else if navStore.context.view === 'permissions'}
             <PermissionsPage {client} />
+          {:else if navStore.context.view === 'auth-factors'}
+            <AuthFactorsPage {client} />
           {:else if navStore.context.view === 'databases'}
             <DatabaseManager {client} />
           {:else if navStore.context.view === 'backups'}

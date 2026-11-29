@@ -15,6 +15,7 @@ import {
   FileText,
   ScrollText,
   ShieldQuestion,
+  Fingerprint,
   GitBranch,
   HardDrive,
   KeyRound,
@@ -87,6 +88,7 @@ export function railGroups(
         { view: "certificates", label: "Certificates", icon: FileText },
         { view: "policies", label: "Policies", icon: ScrollText },
         { view: "permissions", label: "Permissions", icon: ShieldQuestion },
+        { view: "auth-factors", label: "Auth factors", icon: Fingerprint },
       ],
     },
     {

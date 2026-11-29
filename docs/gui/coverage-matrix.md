@@ -35,19 +35,22 @@ The UI reaches the backend only through the TypeScript SDK (`@qrdb/sdk`, `sdk/ty
 | Ceremony | `initialize` | components/ConnectionManager.svelte components/ServerInitWizard.svelte | ceremony-init-wizard.spec.ts | *verified* |
 | Ceremony | `signCSR` | views/admin/SealManager.svelte | admin-seal.spec.ts | *verified* |
 | Ceremony | `status` | views/admin/SealManager.svelte | admin-seal.spec.ts | *verified* |
-| Cert | `enrollCert` | views/admin/CertManager.svelte | admin-certs.spec.ts | *verified* |
-| Cert | `export` | views/admin/CertManager.svelte | admin-certs.spec.ts | *verified* |
-| Cert | `issueCert` | views/admin/CertManager.svelte  | admin-certs.spec.ts  |  |
-| Cert | `issueCertWithLocalKey` | views/admin/CertManager.svelte | admin-certs.spec.ts (blank-CSR issue) | *verified* |
-| Cert | `list` | views/admin/CertManager.svelte | admin-certs.spec.ts | *verified* |
-| Cert | `revoke` | views/admin/CertManager.svelte | admin-certs.spec.ts | *verified* |
+| Cert | `deleteDelegationPolicy` | views/admin/access/tenants/TenantDelegation.svelte (REST only; the caller's own tenant) | web-mode-tenant-delegation.spec.ts | *verified* |
+| Cert | `enrollCert` | views/admin/access/certificates/EnrollCertSheet.svelte | admin-certs.spec.ts | *verified* |
+| Cert | `export` | views/admin/access/certificates/ExportCertSheet.svelte | admin-certs.spec.ts | *verified* |
+| Cert | `issueCert` | views/admin/access/certificates/IssueCertSheet.svelte | admin-certs.spec.ts |  |
+| Cert | `issueCertWithLocalKey` | views/admin/access/certificates/IssueCertSheet.svelte | admin-certs.spec.ts (blank-CSR issue) | *verified* |
+| Cert | `list` | views/admin/access/certificates/CertificatesPage.svelte | admin-certs.spec.ts | *verified* |
+| Cert | `listDelegationPolicies` | views/admin/access/tenants/TenantDelegation.svelte (REST only; the caller's own tenant) | web-mode-tenant-delegation.spec.ts | *verified* |
+| Cert | `putDelegationPolicy` | views/admin/access/tenants/TenantDelegation.svelte (REST only) | web-mode-tenant-delegation.spec.ts | *verified* |
+| Cert | `revoke` | views/admin/access/certificates/CertificatesPage.svelte (RevokeCertSheet.svelte) | admin-certs.spec.ts | *verified* |
 | Collection | `create` | views/user/CollectionView.svelte (via `collectionClient`) | collections-crud.spec.ts | *verified* |
 | Collection | `deleteDocument` | views/user/CollectionView.svelte | collections-crud.spec.ts collection-advanced.spec.ts | *verified* |
 | Collection | `drop` | views/user/CollectionView.svelte | collections-crud.spec.ts | *verified* |
 | Collection | `get` | views/user/CollectionView.svelte | collections-crud.spec.ts (runs on collection select; not asserted alone) | UI *verified* |
 | Collection | `getDocument` | views/user/CollectionView.svelte | collection-advanced.spec.ts | *verified* |
 | Collection | `insertDocument` | views/user/CollectionView.svelte | collections-crud.spec.ts | *verified* |
-| Collection | `list` | views/admin/UserDetail.svelte views/admin/UserManager.svelte stores/connection-manager.svelte.ts  | tenant-barrier-unseal.spec.ts admin-nav-smoke.spec.ts  |  |
+| Collection | `list` | views/admin/access/users/UserSheet.svelte views/admin/access/users/UsersPage.svelte stores/connection-manager.svelte.ts  | tenant-barrier-unseal.spec.ts admin-nav-smoke.spec.ts  |  |
 | Collection | `listDocuments` | views/user/CollectionView.svelte | collections-crud.spec.ts (documents appear in the list) | *verified* |
 | Collection | `updateDocument` | views/user/CollectionView.svelte | collection-advanced.spec.ts | *verified* |
 | Connection | `connect` | App.svelte | web-mode-smoke.spec.ts (boot path) | UI *verified* |
@@ -82,7 +85,7 @@ The UI reaches the backend only through the TypeScript SDK (`@qrdb/sdk`, `sdk/ty
 | Database | `create` | views/admin/DatabaseDetail.svelte components/wizard/database/StepDatabaseCreating.svelte | admin-databases.spec.ts database-wizard-full-flow.spec.ts | *verified* |
 | Database | `drop` | views/admin/DatabaseDetail.svelte | admin-databases.spec.ts | *verified* |
 | Database | `get` | views/admin/DatabaseDetail.svelte | admin-databases.spec.ts | *verified* |
-| Database | `list` | views/MainApp.svelte views/admin/DatabaseManager.svelte views/admin/Dashboard.svelte views/admin/UserDetail.svelte views/admin/RoleDetail.svelte stores/connection-manager.svelte.ts | admin-databases.spec.ts database-switching.spec.ts | *verified* |
+| Database | `list` | views/MainApp.svelte views/admin/DatabaseManager.svelte views/admin/Dashboard.svelte views/admin/access/users/UserSheet.svelte views/admin/access/roles/RoleSheet.svelte stores/connection-manager.svelte.ts | admin-databases.spec.ts database-switching.spec.ts | *verified* |
 | Database | `scale` | views/admin/DatabaseDetail.svelte  | database-scale.spec.ts  |  |
 | Database | `updateBarrier` | not called: the server fixes the barrier at creation (enable, disable, strategy and M-of-N changes are refused), so components/database/DatabaseSettingsForms.svelte (views/admin/DatabaseDetail.svelte) shows it read-only and points M-of-N changes to the Share Holders rekey (DatabaseHoldersPanel) | database-settings.spec.ts (read-only view, mock refusal); SDK wire: sdk/typescript/test/rest-contract.test.ts, wails-database-update-contract.test.ts | gap none (no supported edit to offer) |
 | Database | `updateCompaction` | components/database/DatabaseSettingsForms.svelte (views/admin/DatabaseDetail.svelte views/user/DatabaseSettingsView.svelte) | database-settings.spec.ts | gap none |
@@ -188,7 +191,6 @@ The UI reaches the backend only through the TypeScript SDK (`@qrdb/sdk`, `sdk/ty
 | Tenant | `update` | views/admin/access/tenants/TenantDetails.svelte | dom/tenant-management.spec.ts | *verified* |
 | Tenant | `updateEntitlements` | views/admin/access/tenants/TenantEntitlements.svelte | tenant-multitenancy-web.spec.ts dom/tenant-management.spec.ts | *verified* |
 | Tenant | `updateQuotas` | views/admin/access/tenants/TenantQuotas.svelte | tenant-quotas.spec.ts tenant-multitenancy-web.spec.ts | *verified* |
-| Tenant | (delegation policies) | none | none | no SDK method: pkg/api/rest/server.go serves GET, POST /certs/delegate/policies and DELETE /certs/delegate/policies/{principal} (cert enrolment), but the SDK has no method for them yet, so no UI action |
 | TimeSeries | `aggregate` | views/user/TimeSeriesView.svelte | timeseries-ops.spec.ts | *verified* |
 | TimeSeries | `deleteSeries` | views/user/TimeSeriesView.svelte | timeseries-advanced.spec.ts | *verified* |
 | TimeSeries | `getRetention` | views/user/TimeSeriesView.svelte | timeseries-ops.spec.ts | *verified* |
@@ -200,16 +202,24 @@ The UI reaches the backend only through the TypeScript SDK (`@qrdb/sdk`, `sdk/ty
 | TimeSeries | `writeBatch` | views/user/TimeSeriesView.svelte | timeseries-ops.spec.ts | *verified* |
 | TimeSeries | `writePoint` | views/user/TimeSeriesView.svelte (single-point Write) | timeseries-write-point.spec.ts timeseries-ops.spec.ts | *verified* |
 | Transaction | `execute` | views/user/TransactionView.svelte | transaction.spec.ts transaction-operations.spec.ts | *verified* |
-| User | `addCertBinding` | views/admin/UserDetail.svelte | admin-users.spec.ts dom/user-detail-roundtrip.spec.ts | *verified* |
-| User | `create` | views/admin/UserDetail.svelte (username, email, display name) | admin-users.spec.ts dom/user-detail-roundtrip.spec.ts | *verified* |
-| User | `delete` | views/admin/UserDetail.svelte | admin-users.spec.ts | *verified* |
-| User | `disable` | views/admin/UserDetail.svelte | admin-users.spec.ts dom/user-detail-roundtrip.spec.ts | *verified* |
-| User | `enable` | views/admin/UserDetail.svelte | admin-users.spec.ts dom/user-detail-roundtrip.spec.ts | *verified* |
-| User | `get` | views/admin/UserDetail.svelte | admin-users.spec.ts | *verified* |
-| User | `getUserByCertThumbprint` | views/admin/UserManager.svelte (inline not-found message) | admin-users.spec.ts dom/user-detail-roundtrip.spec.ts | *verified* |
-| User | `list` | views/admin/UserManager.svelte | admin-users.spec.ts | *verified* |
-| User | `removeCertBinding` | views/admin/UserDetail.svelte | admin-users.spec.ts dom/user-detail-roundtrip.spec.ts | *verified* |
-| User | `update` | views/admin/UserDetail.svelte (username, email, display name) | dom/user-detail-roundtrip.spec.ts | *verified* |
+| User | `addCertBinding` | views/admin/access/users/UserBindings.svelte | admin-users.spec.ts dom/user-detail-roundtrip.spec.ts | *verified* |
+| User | `create` | views/admin/access/users/UserSheet.svelte (username, email, display name) | admin-users.spec.ts dom/user-detail-roundtrip.spec.ts | *verified* |
+| User | `delete` | views/admin/access/users/UserSheet.svelte | admin-users.spec.ts | *verified* |
+| User | `disable` | views/admin/access/users/UserSheet.svelte | admin-users.spec.ts dom/user-detail-roundtrip.spec.ts | *verified* |
+| User | `enable` | views/admin/access/users/UserSheet.svelte | admin-users.spec.ts dom/user-detail-roundtrip.spec.ts | *verified* |
+| User | `get` | views/admin/access/users/UserSheet.svelte | admin-users.spec.ts | *verified* |
+| User | `getUserByCertThumbprint` | views/admin/access/users/UsersPage.svelte (inline not-found message) | admin-users.spec.ts dom/user-detail-roundtrip.spec.ts | *verified* |
+| User | `list` | views/admin/access/users/UsersPage.svelte | admin-users.spec.ts | *verified* |
+| User | `removeCertBinding` | views/admin/access/users/UserBindings.svelte | admin-users.spec.ts dom/user-detail-roundtrip.spec.ts | *verified* |
+| User | `update` | views/admin/access/users/UserSheet.svelte (username, email, display name) | dom/user-detail-roundtrip.spec.ts | *verified* |
+| UserFactor | `add` | views/admin/access/factors/FactorSheet.svelte (REST only; if-no-active-type and expected-version guards) | web-mode-access-factors.spec.ts | *verified* |
+| UserFactor | `delete` | views/admin/access/factors/FactorSheet.svelte (REST only) | web-mode-access-factors.spec.ts | *verified* |
+| UserFactor | `get` | views/admin/access/factors/FactorSheet.svelte (REST only) | web-mode-access-factors.spec.ts | *verified* |
+| UserFactor | `list` | views/admin/access/factors/AuthFactorsPage.svelte (REST only; desktop shows not available) | web-mode-access-factors.spec.ts | *verified* |
+| UserFactor | `revoke` | views/admin/access/factors/FactorSheet.svelte (REST only) | web-mode-access-factors.spec.ts | *verified* |
+| UserFactor | `rotate` | none | none | no UI action: a rotation needs the new factor's credential, which only its enrolment ceremony (qrdb CLI, or the login factors) produces |
+| UserFactor | `setLabel` | views/admin/access/factors/FactorSheet.svelte (REST only) | web-mode-access-factors.spec.ts | *verified* |
+| (PIN) | set, change | none | none | no API: PINs are held by the PIN custody backend (`pin.PINBackend`) and set in pairs at `qrdb barrier init`; the auth factors page says so |
 | Vector | `batchDeleteVectors` | views/user/VectorView.svelte | vector-advanced.spec.ts, dom/vector-advanced-roundtrip.spec.ts | *verified* |
 | Vector | `batchUpsert` | views/user/VectorView.svelte | vector-advanced.spec.ts, dom/vector-advanced-roundtrip.spec.ts | *verified* |
 | Vector | `compactNamespace` | views/user/VectorView.svelte | vector.spec.ts | *verified* |
@@ -265,7 +275,7 @@ Each row is a read-only surface: the SDK method that returns it, its fields (`sd
 | cluster seal (`seal.status().clusterSeal`, `seal.clusterUnseal`) | active, sealed, epoch, principal, principalTenant, node, at, local, clusterMigration (target, generation, owners confirmed/total, per-owner step and phase) | views/admin/SealManager.svelte (all fields) | admin-seal.spec.ts | *verified* |
 | ceremony state (`ceremony.status`) | state, spkiPin | views/admin/SealManager.svelte (ceremony card: state, copyable SPKI pin, "No ceremony" before init, a warning on a load error) | admin-seal.spec.ts | *verified* |
 | daemon status (`daemon.daemonStatus`) | running, pid, logFile | components/admin/DaemonPanel.svelte (Running/Stopped, PID, log file) | admin-daemon.spec.ts | *verified* |
-| user record (`users.get`) | username, email, name, tenantId, roleIds, lifecycle, system, certBindings[].thumbprint, kind, notAfter, createdAt, updatedAt | views/admin/UserDetail.svelte (form fields, lifecycle badge, bindings list) | admin-users.spec.ts dom/user-detail-roundtrip.spec.ts | *verified* |
+| user record (`users.get`) | username, email, name, tenantId, roleIds, lifecycle, system, certBindings[].thumbprint, kind, notAfter, createdAt, updatedAt | views/admin/access/users/UserSheet.svelte (form fields, lifecycle badge, bindings list) | admin-users.spec.ts dom/user-detail-roundtrip.spec.ts | *verified* |
 | metrics (/metrics, `admin.metrics`) | families[].name, help, type, samples[].name, labels, value | views/admin/Dashboard.svelte (Metrics card) | admin-metrics.spec.ts dom/metrics-roundtrip.spec.ts | *verified* |
 
 ## Shell
@@ -290,7 +300,7 @@ One group = one implementation lane, one view or area. Ordered by user value. Ti
 |---|---|---|---|---|
 | 1 | Database settings | `updateCompaction`, `updateConnection`, `updateRaft`, `updateSQL` (barrier read-only) | views/admin/DatabaseDetail.svelte, views/user/DatabaseSettingsView.svelte; new e2e/database-settings.spec.ts | mocked; real for one raft update |
 | 2 | Database holders | `officers.initializeDatabaseShamir`, `listDatabaseOfficers`, `registerDatabaseOfficer`, `revokeDatabaseOfficer`, `startDatabaseRekey`, `unenrolDatabaseOfficer`; `database.barrierStatus` (all in UI, no e2e) | components/DatabaseHoldersPanel.svelte (no change expected); new e2e/database-holders.spec.ts | mocked |
-| 3 | Users and roles | `users.delete`, `disable`, `enable`, `addCertBinding`, `removeCertBinding`, `getUserByCertThumbprint`; `roles.assign`, `unassign`, `delete` | views/admin/UserManager.svelte, UserDetail.svelte, RoleManager.svelte, RoleDetail.svelte; e2e/admin-users.spec.ts, e2e/admin-roles.spec.ts | mocked |
+| 3 | Users and roles | `users.delete`, `disable`, `enable`, `addCertBinding`, `removeCertBinding`, `getUserByCertThumbprint`; `roles.assign`, `unassign`, `delete` | views/admin/access/users/UsersPage.svelte, UserDetail.svelte, RoleManager.svelte, RoleDetail.svelte; e2e/admin-users.spec.ts, e2e/admin-roles.spec.ts | mocked |
 | 4 | Invitations | `invitations.invite` (no e2e), `invitations.redeem` | components/admin/InviteUserModal.svelte; new redeem step in components/ConnectionManager.svelte; new e2e/admin-invitations.spec.ts | mocked; real for redeem |
 | 5 | KV and MVCC | `kv.get`, `exists`, `list`; `mvcc.compact`, `currentRevision`, `getRevision`, `getAtRevision`, `putWithLease` | views/user/KVExplorer.svelte, lib/kvRange.ts; e2e/kv-advanced.spec.ts, e2e/kv-explorer-restore.spec.ts | mocked; real for compact |
 | 6 | Volume pools | `volumePools.create`, `delete`, `get`, `list`, `listTenants`, `update` | new views/admin/VolumePoolManager.svelte and rail entry; pool picker in views/admin/access/tenants/TenantCreateSheet.svelte; new e2e/admin-volume-pools.spec.ts | mocked |
