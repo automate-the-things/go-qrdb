@@ -45,6 +45,10 @@ type heldWALFS struct {
 
 func (fs *heldWALFS) Quiesce() *quiesce.Gate { return fs.gate }
 
+// BarrierSealed reports the double's barrier unsealed: a gated filesystem
+// that cannot report its barrier's state fails closed.
+func (fs *heldWALFS) BarrierSealed() bool { return false }
+
 func (fs *heldWALFS) Create(name string, category vfs.DiskWriteCategory) (vfs.File, error) {
 	f, err := fs.FS.Create(name, category)
 	if err != nil || !strings.HasSuffix(name, ".log") {
