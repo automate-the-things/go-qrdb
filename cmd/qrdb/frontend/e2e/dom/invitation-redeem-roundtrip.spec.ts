@@ -8,8 +8,8 @@
  *
  *   0. The daemon boots and runs the first-boot ceremony: invitations are
  *      served only by an initialized server.
- *   1. The admin opens Users, clicks Invite User and reads the one-time token
- *      and the tenant the modal shows.
+ *   1. The admin opens Users, picks Invite user and reads the one-time token
+ *      and the tenant the invite sheet shows.
  *   2. The invitee opens Redeem Invitation from the Connection Manager (the
  *      sidebar's "Add server"), enters the tenant, the token and a CSR over a
  *      key they generated, and gets a certificate.
@@ -104,23 +104,24 @@ test("invite in Users, redeem in the Connection Manager (UI ↔ live daemon)", a
   await page.goto(UI_BASE_URL);
   await expect(page.getByText("Seal Manager")).toBeVisible({ timeout: LOAD_TIMEOUT });
   await page.getByRole("button", { name: "Users", exact: true }).click();
-  await page.getByRole("button", { name: "Invite User" }).click();
-  await page.locator("#invite-username").fill(INVITEE);
-  await page.getByRole("button", { name: "Invite", exact: true }).click();
-  const tokenField = page.locator(".modal input[readonly]").first();
-  // The modal switches to its "Invitation created" view; a failure is an
-  // error toast, which is caught here before it auto-dismisses.
-  const created = page.getByText("Invitation created");
-  await expect(created.or(page.locator(".toast .alert")).first()).toBeVisible({ timeout: LOAD_TIMEOUT });
-  if (!(await created.isVisible())) {
-    const shown = await page.locator(".toast .alert").allInnerTexts();
-    throw new Error(`invite failed; toasts shown: ${JSON.stringify(shown)}`);
+  await page.getByTestId("users-more").getByRole("button").first().click();
+  await page.getByRole("menuitem", { name: "Invite user" }).click();
+  await page.getByTestId("invite-username").fill(INVITEE);
+  await page.getByTestId("invite-submit").click();
+  // The sheet switches to its issued view; a failure is an alert, which is
+  // caught here before it is dismissed.
+  const issued = page.getByTestId("invite-issued");
+  const failure = page.getByTestId("invite-sheet").getByRole("alert").or(page.locator(".toast .alert"));
+  await expect(issued.or(failure).first()).toBeVisible({ timeout: LOAD_TIMEOUT });
+  if (!(await issued.isVisible())) {
+    const shown = await failure.allInnerTexts();
+    throw new Error(`invite failed; alerts shown: ${JSON.stringify(shown)}`);
   }
-  const token = await tokenField.inputValue();
+  const token = await page.getByTestId("invite-token").inputValue();
   expect(token).not.toBe("");
   const tenantID = (await page.getByTestId("invite-tenant").innerText()).trim();
   expect(tenantID).not.toBe("");
-  await page.getByRole("button", { name: "Done", exact: true }).click();
+  await page.getByTestId("invite-done").click();
 
   // --- Redeem --------------------------------------------------------------------
   const csrPEM = makeCSR(INVITEE);

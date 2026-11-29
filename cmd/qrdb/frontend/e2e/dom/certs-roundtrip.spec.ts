@@ -159,7 +159,7 @@ test("a client certificate is issued, listed, exported as PKCS#12 and revoked ag
   await expect(field("Serial")).toHaveText(serial);
   await expect(field("Tenant")).toHaveText("system");
   await expect(field("Validity remaining")).toHaveText(/^36[45] days$/);
-  await page.getByTestId("cert-sheet").getByRole("button", { name: "Close", exact: true }).click();
+  await page.getByTestId("cert-sheet-close").click();
 
   // --- Export the issued certificate and its key as PKCS#12. -----------------
   // The archive is built in the browser; the server only reports the serial.

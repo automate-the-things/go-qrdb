@@ -76,15 +76,16 @@ async function openUsersView(page: Page): Promise<void> {
   await page.goto(UI_BASE_URL);
   await expect(page.getByText("Seal Manager")).toBeVisible({ timeout: LOAD_TIMEOUT });
   await page.getByRole("button", { name: "Users", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Create User" })).toBeVisible({
-    timeout: LOAD_TIMEOUT,
-  });
+  await expect(page.getByTestId("users-create")).toBeVisible({ timeout: LOAD_TIMEOUT });
 }
 
 /** Opens UserDetail for the user whose username is shown in the table. */
 async function openUser(page: Page, username: string): Promise<void> {
-  await page.getByRole("cell", { name: username, exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Edit User" })).toBeVisible({
+  await page
+    .getByTestId("users-table-row")
+    .filter({ has: page.getByRole("cell", { name: username, exact: true }) })
+    .click({ timeout: LOAD_TIMEOUT });
+  await expect(page.getByTestId("user-sheet").getByRole("heading", { name: username })).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
   await expect(page.getByTestId("user-lifecycle-badge")).toBeVisible({ timeout: LOAD_TIMEOUT });
@@ -156,26 +157,24 @@ test("user update, disable/enable and cert bindings round-trip (UI ↔ live daem
   await openUsersView(page);
 
   // --- Create -----------------------------------------------------------
-  await page.getByRole("button", { name: "Create User" }).click();
-  await expect(page.getByRole("heading", { name: "Create User" })).toBeVisible();
-  await page.getByPlaceholder("Enter username").fill(USERNAME);
-  await page.getByPlaceholder("user@example.com").fill(EMAIL);
-  await page.locator("#user-detail-tenant").selectOption("system");
-  await page.getByRole("checkbox", { name: /^user system/ }).check();
-  await page.getByRole("button", { name: "Create", exact: true }).click();
-  await expect(page.locator(".toast .alert").last()).toContainText(`User "${USERNAME}" created`, {
-    timeout: LOAD_TIMEOUT,
-  });
+  await page.getByTestId("users-create").click();
+  await expect(page.getByTestId("user-sheet").getByRole("heading", { name: "Create user" })).toBeVisible();
+  await page.getByTestId("user-username").fill(USERNAME);
+  await page.getByTestId("user-email").fill(EMAIL);
+  await page.getByTestId("user-tenant").selectOption("system");
+  await page.getByTestId("user-role-user").check();
+  await page.getByTestId("user-save").click();
+  await expectToast(page, "success", `Created user ${USERNAME}`);
   const userId = await userIdByName(request, adminUrl, USERNAME);
 
   // --- 1. Update --------------------------------------------------------
   await openUser(page, USERNAME);
-  await expect(page.getByPlaceholder("user@example.com")).toHaveValue(EMAIL);
-  await page.getByPlaceholder("Enter username").fill(RENAMED);
-  await page.getByPlaceholder("user@example.com").fill(NEW_EMAIL);
-  await page.getByPlaceholder("Optional display name").fill(DISPLAY_NAME);
-  await page.getByRole("button", { name: "Save", exact: true }).click();
-  await expectToast(page, "success", `User "${RENAMED}" updated`);
+  await expect(page.getByTestId("user-email")).toHaveValue(EMAIL);
+  await page.getByTestId("user-username").fill(RENAMED);
+  await page.getByTestId("user-email").fill(NEW_EMAIL);
+  await page.getByTestId("user-name").fill(DISPLAY_NAME);
+  await page.getByTestId("user-save").click();
+  await expectToast(page, "success", `Saved user ${RENAMED}`);
   const updated = await getUser(request, adminUrl, userId);
   expect(updated.username).toBe(RENAMED);
   expect(updated.email).toBe(NEW_EMAIL);
@@ -186,12 +185,12 @@ test("user update, disable/enable and cert bindings round-trip (UI ↔ live daem
   const badge = page.getByTestId("user-lifecycle-badge");
 
   await page.getByTestId("user-disable").click();
-  await expectToast(page, "success", `User "${RENAMED}" disabled`);
+  await expectToast(page, "success", `Disabled user ${RENAMED}`);
   await expect(badge).toHaveText("disabled");
   expect((await getUser(request, adminUrl, userId)).lifecycle).toBe("disabled");
 
   await page.getByTestId("user-enable").click();
-  await expectToast(page, "success", `User "${RENAMED}" enabled`);
+  await expectToast(page, "success", `Enabled user ${RENAMED}`);
   await expect(badge).toHaveText("active");
   expect((await getUser(request, adminUrl, userId)).lifecycle).toBe("active");
 
@@ -212,31 +211,28 @@ test("user update, disable/enable and cert bindings round-trip (UI ↔ live daem
   const thumbprint = selfSignedSpkiThumbprint();
   await page.getByTestId("user-binding-thumbprint").fill(thumbprint);
   await page.getByTestId("user-binding-add").click();
-  await expectToast(page, "success", "Certificate binding added");
+  await expectToast(page, "success", "Certificate bound");
   await expect(page.getByTestId("user-binding-thumbprint-value")).toHaveText(thumbprint);
 
   const bound = await getUser(request, adminUrl, userId);
   expect((bound.cert_bindings ?? []).map((b) => b.thumbprint)).toContain(thumbprint);
 
-  // Lookup by thumbprint from UserManager opens this user.
-  await page.getByRole("button", { name: "Back", exact: true }).click();
+  // Lookup by thumbprint from the users page opens this user's sheet.
+  await page.getByTestId("user-cancel").click();
   await page.getByTestId("user-thumbprint-input").fill(thumbprint);
   await page.getByTestId("user-thumbprint-submit").click();
-  await expect(page.getByRole("heading", { name: "Edit User" })).toBeVisible({
-    timeout: LOAD_TIMEOUT,
-  });
-  await expect(page.getByPlaceholder("Enter username")).toHaveValue(RENAMED);
+  await expect(page.getByTestId("user-username")).toHaveValue(RENAMED, { timeout: LOAD_TIMEOUT });
   await expect(page.getByTestId("user-binding-thumbprint-value")).toHaveText(thumbprint);
 
   // Remove the binding; the server no longer lists it.
-  await page.getByRole("button", { name: `Remove binding ${thumbprint}`, exact: true }).click();
-  await expectToast(page, "success", "Certificate binding removed");
+  await page.getByRole("button", { name: `Unbind certificate ${thumbprint}`, exact: true }).click();
+  await expectToast(page, "success", "Certificate unbound");
   await expect(page.getByTestId("user-cert-bindings-empty")).toBeVisible();
   const unbound = await getUser(request, adminUrl, userId);
   expect((unbound.cert_bindings ?? []).map((b) => b.thumbprint)).not.toContain(thumbprint);
 
   // The lookup now finds nobody, in the UI and on the server.
-  await page.getByRole("button", { name: "Back", exact: true }).click();
+  await page.getByTestId("user-cancel").click();
   await page.getByTestId("user-thumbprint-input").fill(thumbprint);
   await page.getByTestId("user-thumbprint-submit").click();
   await expect(page.getByTestId("user-thumbprint-not-found")).toBeVisible({ timeout: LOAD_TIMEOUT });
