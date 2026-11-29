@@ -279,6 +279,9 @@ test.describe("Collection Advanced", () => {
       });
     });
     await page.getByText("race-a", { exact: true }).first().click();
+    // A new collection opens selected, before the binding inserted its document.
+    await page.getByRole("button", { name: "Refresh documents" }).click();
+    await expect(page.getByRole("row").filter({ hasText: "FromA" })).toBeVisible();
     // Hold A's getDocument until B is selected.
     await page.evaluate(() => {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -294,7 +297,7 @@ test.describe("Collection Advanced", () => {
             );
         });
     });
-    await page.locator("tr").filter({ hasText: "FromA" }).click();
+    await page.getByRole("row").filter({ hasText: "FromA" }).click();
     await expect.poll(() => page.evaluate(() => typeof (window as any).__releaseGetDocument)).toBe("function");
 
     await page.getByText("race-b", { exact: true }).first().click();

@@ -206,25 +206,10 @@ test.describe("Collections CRUD", () => {
     // The document row should be visible
     await expect(page.getByText("to-delete").first()).toBeVisible();
 
-    // Select the document row checkbox and click the toolbar Delete button.
-    // CrudTable uses checkbox selection for deletion (no per-row delete button).
-    const rowCheckbox = page.locator("table tbody tr input[type='checkbox']").first();
-    if (await rowCheckbox.isVisible({ timeout: 3_000 })) {
-      await rowCheckbox.click();
-      // Click the Delete button in the table toolbar
-      const deleteBtn = page
-        .locator(".btn-error")
-        .filter({ hasText: /Delete/i })
-        .first();
-      if (await deleteBtn.isVisible({ timeout: 3_000 })) {
-        await deleteBtn.click();
-        // Confirm deletion in the confirm modal
-        const confirmBtn = page.locator("button").filter({ hasText: /Delete|Confirm/i }).last();
-        if (await confirmBtn.isVisible({ timeout: 2_000 })) {
-          await confirmBtn.click();
-        }
-      }
-    }
+    // Select the row, then delete it through the bulk action and its confirm.
+    await page.getByTestId("document-table").locator("tbody").getByRole("checkbox").first().check();
+    await page.getByRole("button", { name: "Delete 1 selected" }).click();
+    await page.getByTestId("document-bulk-delete-confirm-confirm").click();
 
     await expect(page.getByText("to-delete")).not.toBeVisible({
       timeout: 5_000,
@@ -243,27 +228,11 @@ test.describe("Collections CRUD", () => {
       "delete failed",
     );
 
-    // Use the checkbox-based bulk delete approach (CrudTable pattern).
-    // The component swallows individual errors and shows a partial failure warning.
-    const rowCheckbox = page.locator("table tbody tr input[type='checkbox']").first();
-    if (await rowCheckbox.isVisible({ timeout: 3_000 })) {
-      await rowCheckbox.click();
-      const deleteBtn = page
-        .locator(".btn-error")
-        .filter({ hasText: /Delete/i })
-        .first();
-      if (await deleteBtn.isVisible({ timeout: 3_000 })) {
-        await deleteBtn.click();
-        const confirmBtn = page.locator("button").filter({ hasText: /Delete|Confirm/i }).last();
-        if (await confirmBtn.isVisible({ timeout: 2_000 })) {
-          await confirmBtn.click();
-        }
-        // The component shows a partial failure toast: "Deleted N, failed N."
-        await expect(
-          page.getByText(/failed/i).first(),
-        ).toBeVisible({ timeout: 5_000 });
-      }
-    }
+    // The bulk delete reports a partial failure: "Deleted N, failed N."
+    await page.getByTestId("document-table").locator("tbody").getByRole("checkbox").first().check();
+    await page.getByRole("button", { name: "Delete 1 selected" }).click();
+    await page.getByTestId("document-bulk-delete-confirm-confirm").click();
+    await expect(page.getByText("Deleted 0, failed 1.")).toBeVisible({ timeout: 5_000 });
 
     await clearError(page, "CollectionBinding.DeleteDocument");
   });

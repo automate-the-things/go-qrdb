@@ -229,11 +229,10 @@ test.describe("Collection CRUD", () => {
     // Confirm in modal
     await expect(page.getByRole("heading", { name: "Drop collection" })).toBeVisible();
     await expect(
-      page.getByText("Are you sure you want to drop"),
+      page.getByText("All documents will be permanently deleted"),
     ).toBeVisible();
     await page
-      .getByRole("dialog")
-      .getByRole("button", { name: "Drop" })
+      .getByTestId("collection-drop-confirm-confirm")
       .click();
 
     await expect(
@@ -250,8 +249,7 @@ test.describe("Collection CRUD", () => {
     await expect(page.getByRole("heading", { name: "Drop collection" })).toBeVisible();
     // Cancel
     await page
-      .getByRole("dialog")
-      .getByRole("button", { name: "Cancel" })
+      .getByTestId("collection-drop-confirm-cancel")
       .click();
 
     // Collection should still exist
@@ -302,8 +300,7 @@ test.describe("Collection CRUD", () => {
 
     await page.getByLabel("Drop collection drop-fail").click();
     await page
-      .getByRole("dialog")
-      .getByRole("button", { name: "Drop" })
+      .getByTestId("collection-drop-confirm-confirm")
       .click();
 
     await expect(page.getByText("storage locked")).toBeVisible({
@@ -398,11 +395,10 @@ test.describe("Document CRUD via JSON editor", () => {
     // Confirm in modal
     await expect(page.getByRole("heading", { name: "Delete document" })).toBeVisible();
     await page
-      .getByRole("dialog")
-      .getByRole("button", { name: "Delete", exact: true })
+      .getByTestId("document-delete-confirm-confirm")
       .click();
 
-    await expect(page.getByText("deleted")).toBeVisible({ timeout: 5_000 });
+    await expect(page.getByText(/^Document \d+ deleted\.$/)).toBeVisible({ timeout: 5_000 });
     await expect(page.getByText("0 documents")).toBeVisible();
   });
 
@@ -714,23 +710,13 @@ test.describe("Bulk document deletion", () => {
 
     await expect(page.getByText("3 documents")).toBeVisible();
 
-    // Select rows via checkboxes in CrudTable
-    const checkboxes = page.locator("table input[type='checkbox']");
-    // First checkbox is the select-all; individual ones follow
-    const checkboxCount = await checkboxes.count();
-    expect(checkboxCount).toBeGreaterThanOrEqual(4); // select-all + 3 rows
+    // One checkbox per row in the table; "Select all rows" sits above it.
+    const rowBoxes = page.getByTestId("document-table").locator("tbody").getByRole("checkbox");
+    await expect(rowBoxes).toHaveCount(3);
 
-    // Click select-all checkbox
-    await checkboxes.first().click();
-
-    // Click the Delete button that appears when rows are selected (includes count badge)
-    await page.getByRole("button", { name: /^Delete/ }).click();
-
-    // Confirm if there is a confirmation
-    const confirmBtn = page.getByRole("dialog").getByRole("button", { name: "Delete", exact: true });
-    if (await confirmBtn.isVisible({ timeout: 1_000 }).catch(() => false)) {
-      await confirmBtn.click();
-    }
+    await page.getByLabel("Select all rows").check();
+    await page.getByRole("button", { name: "Delete 3 selected" }).click();
+    await page.getByTestId("document-bulk-delete-confirm-confirm").click();
 
     await expect(page.getByText("Deleted 3 documents")).toBeVisible({
       timeout: 5_000,
@@ -894,8 +880,7 @@ test.describe("Document deletion", () => {
 
     await page.getByRole("button", { name: "Delete", exact: true }).click();
     await page
-      .getByRole("dialog")
-      .getByRole("button", { name: "Delete", exact: true })
+      .getByTestId("document-delete-confirm-confirm")
       .click();
 
     await expect(page.getByText("permission denied")).toBeVisible({
@@ -917,8 +902,7 @@ test.describe("Document deletion", () => {
 
     // Cancel
     await page
-      .getByRole("dialog")
-      .getByRole("button", { name: "Cancel" })
+      .getByTestId("document-delete-confirm-cancel")
       .click();
 
     // Document should still be visible
@@ -978,8 +962,7 @@ test.describe("Collection selection behavior", () => {
     // Drop the selected collection
     await page.getByLabel("Drop collection will-drop").click();
     await page
-      .getByRole("dialog")
-      .getByRole("button", { name: "Drop" })
+      .getByTestId("collection-drop-confirm-confirm")
       .click();
 
     await expect(

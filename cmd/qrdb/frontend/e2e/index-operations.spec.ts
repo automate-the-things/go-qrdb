@@ -249,16 +249,8 @@ test.describe("Index Operations", () => {
     // The index should be visible
     await expect(page.getByText(/\.city/).first()).toBeVisible();
 
-    // Click the "Drop" button in the index table (btn-error btn-xs with text "Drop").
-    const dropBtn = page.locator("button.btn-error.btn-xs", { hasText: "Drop" }).first();
-    await expect(dropBtn).toBeVisible({ timeout: 5_000 });
-    await dropBtn.click();
-
-    // Confirm in the ConfirmModal
-    const confirmBtn = page.locator("button").filter({ hasText: /Drop|Confirm/i }).last();
-    if (await confirmBtn.isVisible({ timeout: 2_000 })) {
-      await confirmBtn.click();
-    }
+    await page.getByRole("button", { name: "Drop", exact: true }).first().click();
+    await page.getByTestId("collection-index-drop-confirm-confirm").click();
 
     await expect(
       page.getByText(/dropped/i).first(),
@@ -266,7 +258,7 @@ test.describe("Index Operations", () => {
     // Verify the index no longer appears in the index table (not in toast messages).
     // The index table rows use font-mono text-sm for the index name.
     await expect(
-      page.locator("table").getByText(/\.city/),
+      page.getByRole("table").getByText(/\.city/),
     ).not.toBeVisible({ timeout: 5_000 });
   });
 
@@ -275,14 +267,8 @@ test.describe("Index Operations", () => {
     await createIndex(page, "country");
     await injectError(page, "IndexBinding.Drop", "cannot drop index");
 
-    const dropBtn = page.locator("button.btn-error.btn-xs", { hasText: "Drop" }).first();
-    await expect(dropBtn).toBeVisible({ timeout: 5_000 });
-    await dropBtn.click();
-
-    const confirmBtn = page.locator("button").filter({ hasText: /Drop|Confirm/i }).last();
-    if (await confirmBtn.isVisible({ timeout: 2_000 })) {
-      await confirmBtn.click();
-    }
+    await page.getByRole("button", { name: "Drop", exact: true }).first().click();
+    await page.getByTestId("collection-index-drop-confirm-confirm").click();
 
     await expect(page.getByText("cannot drop index")).toBeVisible({
       timeout: 5_000,

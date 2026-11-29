@@ -68,6 +68,7 @@ async function setupWithEmailIndex(page: import("@playwright/test").Page): Promi
 async function insertDocument(
   page: import("@playwright/test").Page,
   json: string,
+  expectSuccess = true,
 ): Promise<void> {
   // Ensure we are on the Documents inner tab.
   await page.getByRole("tab", { name: "Documents" }).click();
@@ -88,6 +89,7 @@ async function insertDocument(
 
   // Submit — the FormModal uses "Insert" as the submit label in create mode.
   await modal.getByRole("button", { name: "Insert", exact: true }).click();
+  if (!expectSuccess) return;
   // Use first() since multiple "Document inserted." toasts may be visible from prior calls.
   await expect(page.getByText("Document inserted.").first()).toBeVisible({ timeout: 5_000 });
 }
@@ -376,7 +378,7 @@ test.describe("Collection Indexes", () => {
     await expect(page.getByText(/Index "idx-db\.users\.email" created/)).toBeVisible({ timeout: 5_000 });
 
     // 4. Try to insert a second document with the same email — expect error toast.
-    await insertDocument(page, '{"email":"alice@test.com"}');
+    await insertDocument(page, '{"email":"alice@test.com"}', false);
     await expect(page.getByText(/unique constraint violation/i)).toBeVisible({ timeout: 5_000 });
   });
 
