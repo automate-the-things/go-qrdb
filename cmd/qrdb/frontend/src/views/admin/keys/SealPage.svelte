@@ -23,6 +23,7 @@
   import RecoverySection from "./RecoverySection.svelte";
   import SealSection from "./SealSection.svelte";
   import SealStatusSection from "./SealStatusSection.svelte";
+  import TenantKeysSection from "./TenantKeysSection.svelte";
   import UnsealSection from "./UnsealSection.svelte";
 
   let {
@@ -197,6 +198,7 @@
 
   {#if unsealed}
     <ChangePassphraseSection {client} />
+    <TenantKeysSection {client} />
   {/if}
 
   <CeremonySection {client} />
