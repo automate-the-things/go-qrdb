@@ -44,7 +44,7 @@ test("no barrier: Seal Manager shows 'not configured' and no Seal control", asyn
   await expect(page.getByText("Seal Manager")).toBeVisible({ timeout: 15_000 });
   await page.getByText("Seal Manager").first().click();
 
-  await expect(page.getByRole("heading", { name: "Seal Manager" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Keys and seal" })).toBeVisible();
 
   // 404 from /v1/barrier/status is mapped to strategy "none" by the SDK, so the
   // page shows the "encryption not configured" panel rather than a transport

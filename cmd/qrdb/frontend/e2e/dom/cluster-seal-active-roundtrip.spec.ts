@@ -85,7 +85,7 @@ test("three nodes: the active cluster seal card follows a cluster-wide seal and 
   await page.goto(UI_BASE_URL);
   await expect(page.getByText("Seal Manager")).toBeVisible({ timeout: 20_000 });
   await page.getByText("Seal Manager").first().click();
-  await expect(page.getByRole("heading", { name: "Seal Manager" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Keys and seal" })).toBeVisible();
 
   // The active card with a clear record: no cluster unseal action.
   const card = page.getByTestId("cluster-seal-status");

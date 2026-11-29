@@ -88,7 +88,7 @@ test("tls client auth request: init, seal, unseal and open a database with no cl
 
   // Seal and unseal through the Seal Manager.
   await page.getByText("Seal Manager").first().click();
-  await expect(page.getByRole("heading", { name: "Seal Manager" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Keys and seal" })).toBeVisible();
   await expect(page.getByText("Unsealed").first()).toBeVisible();
   await page.getByRole("button", { name: "Seal", exact: true }).click();
   await page.getByRole("textbox", { name: "SO PIN", exact: true }).fill(SO_PIN);

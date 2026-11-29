@@ -100,7 +100,7 @@ test("passphrase: init via wizard, then seal and unseal through Seal Manager", a
   // App shell loads.
   await expect(page.getByText("Seal Manager")).toBeVisible({ timeout: 20_000 });
   await page.getByText("Seal Manager").first().click();
-  await expect(page.getByRole("heading", { name: "Seal Manager" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Keys and seal" })).toBeVisible();
   await expect(page.getByText("Unsealed").first()).toBeVisible();
 
   // Seal the barrier.
@@ -143,7 +143,7 @@ test("passphrase: a wrong passphrase shows a friendly error and stays sealed, th
   // Step 2: Seal the barrier via Seal Manager.
   // -------------------------------------------------------------------------
   await page.getByText("Seal Manager").first().click();
-  await expect(page.getByRole("heading", { name: "Seal Manager" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Keys and seal" })).toBeVisible();
   await page.getByRole("button", { name: "Seal", exact: true }).click();
   await page.getByRole("textbox", { name: "SO PIN", exact: true }).fill(SO_PIN);
   await page.getByRole("button", { name: "Confirm Seal" }).click();
@@ -195,7 +195,7 @@ test("passphrase: full-screen sealed gate shows mode-aware Unseal button (Bug 3)
   // Step 2: Seal the barrier via Seal Manager.
   // -------------------------------------------------------------------------
   await page.getByText("Seal Manager").first().click();
-  await expect(page.getByRole("heading", { name: "Seal Manager" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Keys and seal" })).toBeVisible();
   await page.getByRole("button", { name: "Seal", exact: true }).click();
   await page.getByRole("textbox", { name: "SO PIN", exact: true }).fill(SO_PIN);
   await page.getByRole("button", { name: "Confirm Seal" }).click();

@@ -203,7 +203,7 @@ test("shamir: after init, Seal Manager shows the Share Holders panel and the hol
   // Navigate to Seal Manager.
   await expect(page.getByText("Seal Manager")).toBeVisible({ timeout: 20_000 });
   await page.getByText("Seal Manager").first().click();
-  await expect(page.getByRole("heading", { name: "Seal Manager" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Keys and seal" })).toBeVisible();
   await expect(page.getByText("Unsealed").first()).toBeVisible();
 
   // The Share Holders panel lists the five enrolled holders.

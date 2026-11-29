@@ -67,7 +67,7 @@ async function initAndOpenSealManager(
   await page.goto(UI_BASE_URL);
   await expect(page.getByText("Seal Manager")).toBeVisible({ timeout: 20_000 });
   await page.getByText("Seal Manager").first().click();
-  await expect(page.getByRole("heading", { name: "Seal Manager" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Keys and seal" })).toBeVisible();
 }
 
 /** A fresh ECDSA P-256 CSR for the holder `cn`, made with openssl. */

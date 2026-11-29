@@ -71,11 +71,11 @@ async function openVersioned(page: Page): Promise<void> {
   await expect(page.locator(".breadcrumbs").getByText("Dashboard")).toBeVisible({ timeout: LOAD_TIMEOUT });
   await page.locator("aside").getByText("Credentials", { exact: true }).click();
   await expect(page.locator(".breadcrumbs").getByText("Credentials")).toBeVisible({ timeout: LOAD_TIMEOUT });
-  await page.locator("table tbody tr").first().click();
-  await expect(page.getByText("Version History")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await page.getByTestId("credentials-table-row").first().click();
+  await expect(page.getByTestId("credential-versions")).toBeVisible({ timeout: LOAD_TIMEOUT });
 }
 
-test.describe("Web mode - Credential Manager decodes REST credential values", () => {
+test.describe("Web mode - the credentials page decodes REST credential values", () => {
   test("reveal version shows the decoded plaintext, not the base64 wire value", async ({ page }) => {
     await routeCredentials(page);
     await openVersioned(page);

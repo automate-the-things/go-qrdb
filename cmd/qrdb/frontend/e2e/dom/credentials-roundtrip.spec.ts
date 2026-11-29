@@ -13,7 +13,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Real-backend roundtrip for the Credentials admin view (CredentialManager):
+// Real-backend roundtrip for the Credentials admin page (CredentialsPage):
 // store a named credential against a live qrdbd, see it listed, retrieve
 // (reveal) its value, rotate it to a new version with a grace period, list
 // both versions and reveal each one, then delete it through the confirm
@@ -83,7 +83,7 @@ async function openCredentialsView(page: Page): Promise<void> {
   await page.goto(UI_BASE_URL);
   await expect(page.getByText("Seal Manager")).toBeVisible({ timeout: 20_000 });
   await page.getByRole("button", { name: "Credentials", exact: true }).click();
-  await expect(page.getByRole("button", { name: "New Credential" })).toBeVisible({
+  await expect(page.getByTestId("new-credential-btn")).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
 }
@@ -97,51 +97,51 @@ test("credential store + retrieve + rotate + versions + delete round-trip (UI â†
   const secondValue = "second-secret-value";
 
   await openCredentialsView(page);
-  await expect(page.getByText("No credentials found.")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.getByText("No credentials yet")).toBeVisible({ timeout: LOAD_TIMEOUT });
 
-  // Store.
-  await page.getByRole("button", { name: "New Credential" }).click();
-  const createModal = page.locator(".modal-box").filter({ hasText: "New Credential" });
-  await expect(createModal).toBeVisible();
-  await createModal.getByPlaceholder("e.g. db-password").fill(name);
-  await createModal.getByPlaceholder("credential value (base64 or plain text)").fill(firstValue);
-  await createModal.getByRole("button", { name: "Store", exact: true }).click();
-  await expect(page.getByText(`Credential "${name}" stored.`)).toBeVisible({ timeout: LOAD_TIMEOUT });
+  // Store; the page then opens the new credential's sheet.
+  await page.getByTestId("new-credential-btn").click();
+  const createSheet = page.getByTestId("new-credential-sheet");
+  await expect(createSheet).toBeVisible();
+  await createSheet.getByTestId("new-credential-name").fill(name);
+  await createSheet.getByTestId("new-credential-value").fill(firstValue);
+  await createSheet.getByTestId("new-credential-submit").click();
+  await expect(page.getByText(`Credential "${name}" stored`)).toBeVisible({ timeout: LOAD_TIMEOUT });
 
-  // List: the credential is a row; selecting it opens the detail panel.
-  const row = page.getByRole("row").filter({ hasText: name });
+  // List: the credential is a row; selecting it opens its sheet.
+  const sheet = page.getByTestId("credential-sheet");
+  await expect(sheet).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await page.getByTestId("credential-sheet-close").click();
+  const row = page.getByTestId("credentials-table-row").filter({ hasText: name });
   await expect(row).toBeVisible({ timeout: LOAD_TIMEOUT });
   await row.click();
-  await expect(page.getByRole("heading", { name: "Credential Detail" })).toBeVisible();
+  await expect(sheet.getByRole("heading", { name })).toBeVisible();
 
   // Retrieve: Reveal shows the stored value.
-  await page.getByRole("button", { name: "Reveal", exact: true }).click();
-  await expect(page.getByText(firstValue, { exact: true })).toBeVisible({ timeout: LOAD_TIMEOUT });
-  await page.getByRole("button", { name: "Hide", exact: true }).click();
+  const value = page.getByTestId("credential-value");
+  await page.getByTestId("credential-reveal").click();
+  await expect(value).toHaveText(firstValue, { timeout: LOAD_TIMEOUT });
+  await page.getByTestId("credential-reveal").click();
   await expect(page.getByText(firstValue, { exact: true })).toHaveCount(0);
 
   // Rotate with a grace period, so the previous version stays readable.
-  await page.getByRole("button", { name: "Rotate", exact: true }).click();
-  const rotateModal = page.locator(".modal-box").filter({ hasText: "Rotate Credential" });
-  await expect(rotateModal).toBeVisible();
-  await rotateModal.getByPlaceholder("new credential value").fill(secondValue);
-  await rotateModal.getByPlaceholder("0 = wipe previous value immediately").fill("3600");
-  await rotateModal.getByRole("button", { name: "Rotate", exact: true }).click();
-  const rotated = page.getByText(new RegExp(`Credential "${name}" rotated: v(\\d+) -> v(\\d+)\\.`));
+  await page.getByTestId("credential-rotate").click();
+  await page.getByTestId("credential-rotate-value").fill(secondValue);
+  await page.getByTestId("credential-rotate-grace").fill("3600");
+  await page.getByTestId("credential-rotate-submit").click();
+  const rotated = page.getByText(new RegExp(`Credential "${name}" rotated from version (\\d+) to (\\d+)`));
   await expect(rotated).toBeVisible({ timeout: LOAD_TIMEOUT });
-  const m = /rotated: v(\d+) -> v(\d+)\./.exec((await rotated.textContent()) ?? "");
+  const m = /rotated from version (\d+) to (\d+)/.exec((await rotated.textContent()) ?? "");
   expect(m).not.toBeNull();
   const prev = m![1]!;
   const next = m![2]!;
   expect(Number(next)).toBeGreaterThan(Number(prev));
 
   // Versions: both are listed, the new one is current, each reveals its value.
-  const prevRow = page.getByTestId(`credential-version-${prev}`);
-  const nextRow = page.getByTestId(`credential-version-${next}`);
-  await expect(prevRow).toBeVisible({ timeout: LOAD_TIMEOUT });
-  await expect(nextRow).toBeVisible();
-  await expect(nextRow.locator("td").nth(1)).toHaveText("yes");
-  await expect(prevRow.locator("td").nth(1)).toHaveText("no");
+  const versionRow = (v: string) => page.getByTestId("credential-versions-row").filter({ has: page.getByTestId(`credential-version-${v}`) });
+  await expect(versionRow(prev)).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(versionRow(next)).toContainText("Current");
+  await expect(versionRow(prev)).toContainText("Previous");
   await page.getByRole("button", { name: `Reveal version ${next}` }).click();
   await expect(page.getByTestId(`credential-version-value-${next}`)).toHaveText(secondValue, {
     timeout: LOAD_TIMEOUT,
@@ -152,19 +152,17 @@ test("credential store + retrieve + rotate + versions + delete round-trip (UI â†
   });
 
   // Retrieve after rotation returns the new value.
-  await page.getByRole("button", { name: "Reveal", exact: true }).click();
-  await expect(page.locator(".card-body .font-mono.text-xs.bg-base-300")).toHaveText(secondValue, {
-    timeout: LOAD_TIMEOUT,
-  });
+  await page.getByTestId("credential-reveal").click();
+  await expect(value).toHaveText(secondValue, { timeout: LOAD_TIMEOUT });
 
-  // Delete through the confirm modal; the list is empty again.
-  await page.getByRole("button", { name: "Delete", exact: true }).click();
-  const confirm = page.locator(".modal-box").filter({ hasText: "Delete Credential" });
-  await expect(confirm).toBeVisible();
-  await confirm.getByRole("button", { name: "Delete", exact: true }).click();
-  await expect(page.getByText(`Credential "${name}" deleted.`)).toBeVisible({ timeout: LOAD_TIMEOUT });
-  await expect(page.getByRole("row").filter({ hasText: name })).toHaveCount(0);
-  await expect(page.getByText("No credentials found.")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  // Delete through the confirm dialog; the list is empty again.
+  await page.getByTestId("credential-delete").click();
+  const confirm = page.getByTestId("credential-delete-dialog");
+  await expect(confirm.getByRole("heading", { name: "Delete credential" })).toBeVisible();
+  await confirm.getByTestId("credential-delete-dialog-confirm").click();
+  await expect(page.getByText(`Credential "${name}" deleted`)).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.getByTestId("credentials-table-row").filter({ hasText: name })).toHaveCount(0);
+  await expect(page.getByText("No credentials yet")).toBeVisible({ timeout: LOAD_TIMEOUT });
 
   expect(errors).toEqual([]);
 });
