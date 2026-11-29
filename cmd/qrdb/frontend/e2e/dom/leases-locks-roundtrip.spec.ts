@@ -100,10 +100,11 @@ test("lock acquire, release round-trip (UI ↔ live daemon)", async ({ page }) =
 
   // --- Acquire -------------------------------------------------------------------
   await openTool(page, "Locks");
-  await page.getByRole("button", { name: "Acquire Lock" }).click();
-  await page.getByPlaceholder("resource key").fill(LOCK_KEY);
-  await page.getByPlaceholder("60").fill("300");
-  await page.getByRole("button", { name: "Acquire", exact: true }).click();
+  await page.getByRole("button", { name: "Acquire lock" }).first().click();
+  const acquire = page.getByTestId("acquire-lock-sheet");
+  await acquire.getByLabel("Key").fill(LOCK_KEY);
+  await acquire.getByLabel("Time to live, in seconds").fill("300");
+  await acquire.getByRole("button", { name: "Acquire", exact: true }).click();
   await expectToast(page, `Lock "${LOCK_KEY}" acquired`);
 
   // Listed after a reload; the detail shows the key.
@@ -111,14 +112,14 @@ test("lock acquire, release round-trip (UI ↔ live daemon)", async ({ page }) =
   const row = page.getByRole("cell", { name: LOCK_KEY, exact: true });
   await expect(row.first()).toBeVisible({ timeout: LOAD_TIMEOUT });
   await row.first().click();
-  const detail = page.locator(".card", { has: page.getByRole("heading", { name: "Lock Detail" }) });
-  await expect(detail.getByRole("cell", { name: LOCK_KEY, exact: true })).toBeVisible({ timeout: LOAD_TIMEOUT });
+  const detail = page.getByTestId("lock-sheet");
+  await expect(detail.getByRole("heading", { name: `Lock ${LOCK_KEY}` })).toBeVisible({ timeout: LOAD_TIMEOUT });
 
   // --- Release -------------------------------------------------------------------
   await detail.getByRole("button", { name: "Release" }).click();
   await expectToast(page, `Lock "${LOCK_KEY}" released.`);
 
   await openTool(page, "Locks");
-  await expect(page.getByText("No active locks.")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.getByText("No active locks")).toBeVisible({ timeout: LOAD_TIMEOUT });
   await expect(page.getByRole("cell", { name: LOCK_KEY, exact: true })).toHaveCount(0);
 });
