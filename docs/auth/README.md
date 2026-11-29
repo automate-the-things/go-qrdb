@@ -224,10 +224,12 @@ _, err := n.Client().Credentials().CredentialRetrieveBuffer(svcCtx, "ca-state")
 
 A host that runs a tenant's WebAuthn ceremonies (go-xkms) acts inside that
 tenant, not the system tenant, and may make three operations only (owner
-ruling 362): read a user, activate a pending user, record a login.
+ruling 362): read a user, activate a pending user, record a login. None of
+them changes a credential, and every other call made through `n.Client()`
+is refused.
 
 ```go
-sdk.RegisterPermissionRoleGrant("xkms", sdk.PermissionUsersRead, sdk.PermissionUsersEnable, permission.UsersAddCertBinding, permission.UsersUpdate)
+sdk.RegisterPermissionRoleGrant("xkms", sdk.PermissionUsersRead, sdk.PermissionUsersEnable, permission.UsersRecordLogin)
 tctx, err := n.TenantServiceContext(ctx, "acme") // "qrdb-service:xkms", tenant acme
 u, err := n.Client().Users().GetUserByEmail(tctx, "acme", "alice@acme.test")
 u, err = n.Client().Users().ActivatePending(tctx, u.ID)
@@ -240,17 +242,17 @@ err = n.Client().Users().(interface {
 |---|---|---|
 | Read a user | `GetUser`, `GetUserByEmail` | Read one user of the tenant by id or by email. The reply carries `ID`, `Email`, `Name`, `TenantID`, `Lifecycle` and `AuthMethods` only: no bindings, roles, attributes, factors or timestamps |
 | Activate a pending user | `ActivatePending` | Pending to active, conditionally; any other lifecycle state is refused with `*AccountNotPendingError` |
-| | `ActivateWithCertBinding` | The activation of a PENDING user with its certificate binding, in one atomic write; any other state is refused with `*AccountNotPendingError` |
-| Record a login | `RecordLogin` (embedded) | Raises the user's `LastAuth` (never backwards) and writes nothing else |
+| Record a login | `RecordLogin` (embedded) | Authorized under `users:record_login`. Raises the user's `LastAuth` (never backwards) and writes nothing else. The time is the server's: a zero time records now, and a time later than now is clamped to now, so a caller cannot pin the mark in the future. Only an active account records a login: a pending, suspended, locked, disabled or deleting one is refused with `*transport.AccountNotActiveError` and nothing is written |
 
 | Property | How |
 |---|---|
-| Authority | The principal's grants intersected with a fixed ceiling, `users:read`, `users:enable`, `permission.UsersAddCertBinding` and `users:update` (the last for `RecordLogin` only). A wildcard grant (`users:*`, `*:*`) yields the concrete ceiling permissions it covers, no more. The ceiling is not configurable; the embedded transport refuses a ceremony method whose permission the intersection lacks before any authorizer runs, so an ABAC allow policy cannot widen it, and the authorizer still checks each operation's own permission |
-| Everything else | Refused with `*node.CeremonyOperationRefusedError` (`errors.Is` `ErrCeremonyOperationRefused`) before it runs, whatever the principal holds: `UpdateUser` and `EnableUser` included, every role call, `GetUserByUsername`, list, create and delete. No field other than `LastAuth` is written, the fields next to it (display name, email, username, lifecycle, auth methods, attributes) included |
+| Authority | The principal's grants intersected with a fixed ceiling, `users:read`, `users:enable` and `users:record_login` (`permission.UsersRecordLogin`, for `RecordLogin` only); `users:update` and `users:add_cert_binding` are not in it. A wildcard grant (`users:*`, `*:*`) yields the concrete ceiling permissions it covers, no more. The ceiling is not configurable; the embedded transport refuses a ceremony method whose permission the intersection lacks before any authorizer runs, so an ABAC allow policy cannot widen it, and the authorizer still checks each operation's own permission |
+| Everything else | Every other call made through `n.Client()` (the embedded transport) is refused with `*node.CeremonyOperationRefusedError` (`errors.Is` `ErrCeremonyOperationRefused`) before it runs, whatever the principal holds: `UpdateUser`, `EnableUser` and `ActivateWithCertBinding` included (no credential is bound or changed), every role call, `GetUserByUsername`, list, create and delete. No field other than `LastAuth` is written, the fields next to it (display name, email, username, lifecycle, auth methods, attributes) included |
 | Scope | An ordinary tenant-scoped identity: the authorizer's existing checks refuse another tenant. No bypass |
 | Refusals at mint | `ErrNoServicePrincipal` with no principal; `*service.DataPlaneRecyclingError` while the data plane is rebuilt; `*node.TenantServiceContextError` for an empty, invalid, system, reserved, unknown or not-active tenant, or when the principal holds no grant of a ceremony operation |
 | Per-call re-check | The embedded transport re-checks before every call: past the context's fixed lifetime (two minutes) or once the tenant is no longer active, the call is refused with `*node.TenantServiceContextError` (cause `ErrTenantServiceContextExpired` for an expiry), so a tenant suspended mid-ceremony refuses the next call. Each ceremony takes a fresh context. A hand-built ceremony identity with no check fails closed (`auth.ErrCeremonyCheckMissing`) |
-| Audit | Actor `qrdb-service:<name>`, in that tenant's trail; each decision carries `principal_kind` = `tenant-service-ceremony` (`auth.PrincipalKindMetadataKey`, `auth.TenantServiceCeremonyKind`) |
+| Audit | Actor `qrdb-service:<name>`, in that tenant's trail; each decision carries `principal_kind` = `tenant-service-ceremony` (`auth.PrincipalKindMetadataKey`, `auth.TenantServiceCeremonyKind`). Every refusal before authorization (a method outside the set, a grant not held, a context past its lifetime, a tenant no longer active, a tenant overridden after mint) is recorded too, as action `auth.ceremony`, result denied, with the marker, the `method` and the `reason`. The trail fails closed: with no audit logger wired, or when the write fails, the call is refused whatever the operator's audit-failure policy (`*middleware.CeremonyUnauditedError` for no logger, wrapped in `*audit.GateError`; a refusal that could not be recorded is returned joined with that cause) |
+| Tenant | Fixed at mint: a context whose tenant is re-scoped or stripped afterwards is refused with `auth.ErrCeremonyTenantOverridden` |
 | Forwarding | Never forwarded to the leader: on a follower the replica forwarding path refuses a ceremony identity with `*CeremonyOperationRefusedError` rather than reach the leader as the embedded caller |
 | Network | Refused when presented, like every service-principal identity (`*ServicePrincipalPresentedError`) |
 | Modes | Standalone and raft alike |
