@@ -28,11 +28,13 @@ The UI reaches the backend only through the TypeScript SDK (`@qrdb/sdk`, `sdk/ty
 | Admin | `setNodeCompaction` | views/cluster/NodeCompactionSection.svelte | admin-cluster.spec.ts web-mode-cluster.spec.ts | *verified* |
 | Admin | `startShard` | views/cluster/TopologyPage.svelte (?sheet=start-shard; desktop binding not implemented) | admin-topology.spec.ts sdk rest-contract.test.ts | *verified* |
 | Admin | `stateHashes` | views/cluster/TopologyPage.svelte (shard sheet; desktop binding not implemented) | admin-topology.spec.ts sdk rest-contract.test.ts | *verified*; replica states use this route, since `/admin/replica-states` sends its hash as a uint64 number that JSON loses precision on |
-| Admin | `status` | views/home/homeData.ts components/ConnectionManager.svelte | admin-dashboard.spec.ts | *verified* |
+| Admin | `status` | views/home/homeData.ts components/connections/EmbeddedSetupWizard.svelte | admin-dashboard.spec.ts setup-wizard.spec.ts | *verified* |
 | Admin | `stopShard` | views/cluster/TopologyPage.svelte (shard sheet, behind a ConfirmDialog; desktop binding not implemented) | admin-topology.spec.ts sdk rest-contract.test.ts | *verified* |
 | Admin | `transferLeadership` | views/cluster/MembersSection.svelte (member sheet, followers only; desktop binding not implemented) | admin-cluster.spec.ts sdk rest-contract.test.ts | *verified* |
 | AuditQuery | `query` | views/ops/AuditPage.svelte (#/ops/audit-log: filters, Load more, ?sheet=audit-<n>) | admin-audit.spec.ts dom/audit-log-roundtrip.spec.ts | *verified* |
 | AuditQuery | `verifyChain` | views/ops/AuditPage.svelte ("Verify audit chain"; desktop binding not implemented) | audit-verify-web.spec.ts sdk rest-contract.test.ts | *verified* |
 | AuditQuery | `verifyReplicatedChain` | views/ops/AuditPage.svelte ("Verify replicated chain", scoped to the tenant filter; desktop binding not implemented) | audit-verify-web.spec.ts sdk rest-contract.test.ts | *verified* |
+
+Rows: 26 operations, 21 *verified*, 3 by name match only (`capabilities`, `getTopology`, `health`), 2 REST only (`approveJoinRequest`, `rejectJoinRequest`: proved by the SDK contract test, since the mocked tier's desktop binding has no join-request call).
 
 Operations not in UI: 1 (`database.updateBarrier`: the server refuses barrier changes after creation, so the settings form shows the barrier read-only). In UI without e2e: 0. Displays not in UI: 0. Displays with a partial field gap: 0.
