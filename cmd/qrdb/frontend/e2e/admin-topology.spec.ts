@@ -276,6 +276,45 @@ test.describe("Admin - Topology view", () => {
     await expect(page.getByTestId("topology-sheet-members")).not.toBeEmpty();
   });
 
+  test("the shard sheet says when the connection cannot read state hashes", async ({ page }) => {
+    await loadApp(page);
+    await navigateToTopology(page);
+    await page.locator("main").getByTestId("topology-shard-row").first().click();
+    await expect(page.getByTestId("topology-sheet-hashes-note")).toContainText(
+      "cannot read state hashes",
+      { timeout: LOAD_TIMEOUT },
+    );
+  });
+
+  test("stop shard asks first and names the shard", async ({ page }) => {
+    await loadApp(page);
+    await navigateToTopology(page);
+    await page.locator("main").getByTestId("topology-shard-row").first().click();
+    await page.getByTestId("topology-stop-shard").click();
+    const confirm = page.getByTestId("topology-stop-confirm");
+    await expect(confirm).toContainText(/Stop shard \d+ on this node/);
+    await confirm.getByRole("button", { name: "Cancel" }).click();
+    await expect(confirm).toBeHidden();
+  });
+
+  test("start shard opens its sheet with a deep link and checks the members", async ({ page }) => {
+    await loadApp(page);
+    await navigateToTopology(page);
+    await page.getByTestId("topology-start-shard").click();
+    await expect(page).toHaveURL(/[?&]sheet=start-shard/);
+    const sheet = page.getByTestId("topology-start-sheet");
+    await sheet.getByLabel("Shard id").fill("7");
+    await sheet.getByLabel("Replica id").fill("1");
+    await sheet.getByLabel("Initial members").fill("1-node-1");
+    await sheet.getByTestId("topology-start-submit").click();
+    await expect(sheet).toContainText("members as replica=address");
+
+    // The desktop binding has no StartShard: the node's refusal is shown.
+    await sheet.getByLabel("Initial members").fill("1=node-1:7000");
+    await sheet.getByTestId("topology-start-submit").click();
+    await expect(page.getByText(/admin\.startShard/)).toBeVisible({ timeout: 5_000 });
+  });
+
   test("clearing the injected error restores the shards table", async ({ page }) => {
     await loadApp(page);
     await injectError(page, "AdminBinding.GetTopology", "topology unavailable");

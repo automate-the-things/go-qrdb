@@ -176,33 +176,34 @@ test("multi-node cluster: Cluster page requests a real snapshot for the system s
   // Navigate to the Cluster admin page (membership + snapshot management),
   // distinct from the read-only Topology view exercised above.
   await page.locator("aside").getByRole("button", { name: "Cluster", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Cluster Peers" })).toBeVisible({
+  await expect(page.getByRole("heading", { name: "Members" })).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
 
-  const main = page.locator("main");
+  const members = page.getByTestId("cluster-members");
 
-  // The peers table must already reflect the live 3-node membership fetched
+  // The members table must already reflect the live 3-node membership fetched
   // from GET /peers on mount, proving this page -- not just Topology -- talks
   // to the real cluster.
-  await expect(main.locator("table tbody tr").first()).toBeVisible({ timeout: LOAD_TIMEOUT });
-  const peerRowCount = await main.locator("table tbody tr").count();
+  await expect(members.locator("tbody tr").first()).toBeVisible({ timeout: LOAD_TIMEOUT });
+  const peerRowCount = await members.locator("tbody tr").count();
   expect(peerRowCount).toBeGreaterThanOrEqual(3);
 
-  // Drive the Snapshot card: shard 1 is the system Raft group every node
+  // Drive the snapshot sheet: shard 1 is the system Raft group every node
   // joined during cluster boot.
-  const snapshotCard = main.locator(".card", { has: page.getByRole("heading", { name: "Request Snapshot" }) });
-  await snapshotCard.getByPlaceholder("Shard ID").fill("1");
-  await snapshotCard.getByRole("button", { name: "Request Snapshot" }).click();
+  await page.getByTestId("cluster-snapshot").click();
+  const sheet = page.getByTestId("cluster-form-sheet");
+  await sheet.getByLabel("Shard id").fill("1");
+  await sheet.getByTestId("cluster-form-submit").click();
 
   // A real POST /snapshot round-trip to the live leader must succeed --
   // confirmed by the success toast (not a mocked binding).
-  await expect(page.getByRole("alert").getByText("Snapshot requested for shard 1")).toBeVisible({
+  await expect(page.getByText("Snapshot requested for shard 1")).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
 
-  // The form resets after a successful request.
-  await expect(snapshotCard.getByPlaceholder("Shard ID")).toHaveValue("");
+  // The sheet closes after a successful request.
+  await expect(page).not.toHaveURL(/sheet=snapshot/);
 });
 
 test("multi-node cluster: Rebalance page loads a real, zero-hotspots imbalance report without crashing", async ({

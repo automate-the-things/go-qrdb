@@ -224,10 +224,7 @@ test.describe("Full Admin - Cluster", () => {
 
     const main = page.locator("main");
     // Trigger a refresh to ensure the latest binding data is loaded.
-    const refreshBtn = main.getByRole("button", { name: /Refresh/i });
-    if (await refreshBtn.isVisible({ timeout: 3_000 })) {
-      await refreshBtn.click();
-    }
+    await page.getByTestId("cluster-members-refresh").click();
 
     await expect(main.getByText(/127\.0\.0\.1:63001/).first()).toBeVisible({
       timeout: LOAD_TIMEOUT,
@@ -243,17 +240,10 @@ test.describe("Full Admin - Cluster", () => {
     await enterAdminMode(page);
     await navigateTo(page, "Cluster");
 
-    const main = page.locator("main");
-    const refreshBtn = main.getByRole("button", { name: /Refresh/i });
-    if (await refreshBtn.isVisible({ timeout: 3_000 })) {
-      await refreshBtn.click();
-    }
-
-    // Either empty message or empty table
-    const isEmpty =
-      (await main.getByText(/no peers|no members/i).isVisible({ timeout: 5_000 })) ||
-      (await main.locator("table tbody tr").count()) === 0;
-    expect(isEmpty).toBeTruthy();
+    await page.getByTestId("cluster-members-refresh").click();
+    await expect(page.getByTestId("cluster-members")).toContainText("No members yet", {
+      timeout: LOAD_TIMEOUT,
+    });
   });
 
   test("discovery config section can be expanded if present", async ({

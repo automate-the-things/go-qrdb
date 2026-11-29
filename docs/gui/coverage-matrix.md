@@ -8,24 +8,32 @@ The UI reaches the backend only through the TypeScript SDK (`@qrdb/sdk`, `sdk/ty
 
 | area | SDK method | UI reach (files under src/) | Playwright specs | gap |
 |---|---|---|---|---|
-| Admin | `addMember` | views/admin/Cluster.svelte | admin-cluster.spec.ts | *verified* |
+| Admin | `addMember` | views/cluster/MembersSection.svelte (#/cluster, ?sheet=add-member) | admin-cluster.spec.ts | *verified* |
+| Admin | `addObserver` | views/cluster/MembersSection.svelte (?sheet=add-observer; desktop binding not implemented) | admin-cluster.spec.ts sdk rest-contract.test.ts | *verified* |
 | Admin | `capabilities` | stores/capabilities.svelte.ts views/home/homeData.ts  | admin-views.spec.ts admin-dashboard.spec.ts  |  |
-| Admin | `drain` | views/admin/Cluster.svelte  | admin-dashboard.spec.ts admin-cluster.spec.ts  |  |
-| Admin | `getTopology` | stores/connection-manager.svelte.ts views/cluster/TopologyPage.svelte  | real-backend/rebalance-real.spec.ts  |  |
+| Admin | `drain` | views/cluster/MembersSection.svelte (behind a ConfirmDialog) | admin-cluster.spec.ts admin-views.spec.ts | *verified* |
+| Admin | `getTopology` | stores/connection-manager.svelte.ts views/cluster/TopologyPage.svelte  | admin-topology.spec.ts real-backend/rebalance-real.spec.ts  |  |
 | Admin | `health` | views/home/homeData.ts  | setup-wizard.spec.ts admin-views.spec.ts  |  |
 | Admin | `metrics` | views/ops/MetricsPage.svelte (#/ops/metrics: filter, a chart per family over 5 min / 15 min / 1 h, ?sheet=<family>; desktop shows not available) | admin-metrics.spec.ts dom/metrics-roundtrip.spec.ts | *verified* |
-| Admin | `listJoinRequests` | views/home/homeData.ts (Home "Needs your action": review join requests; raft only, desktop binding not implemented) | sdk rest-contract.test.ts | unit only, no Playwright spec yet |
-| Admin | `approveJoinRequest` | none | sdk rest-contract.test.ts | no UI control yet (Cluster page) |
-| Admin | `rejectJoinRequest` | none | sdk rest-contract.test.ts | no UI control yet (Cluster page) |
-| Admin | `retireJoinIdentity` | none | sdk rest-contract.test.ts | no UI control yet (Cluster page) |
-| Admin | `mintJoinToken` | views/admin/Cluster.svelte (web mode; desktop binding is not implemented by design) | admin-cluster.spec.ts web-mode-cluster.spec.ts | *verified* |
-| Admin | `nodeCompaction` | views/admin/Cluster.svelte | admin-cluster.spec.ts web-mode-cluster.spec.ts | *verified* |
-| Admin | `peers` | views/admin/Cluster.svelte  | setup-wizard.spec.ts full-admin-operations.spec.ts  |  |
-| Admin | `removeMember` | views/admin/Cluster.svelte | admin-cluster.spec.ts | *verified* |
-| Admin | `requestSnapshot` | views/admin/Cluster.svelte | admin-cluster.spec.ts | *verified* |
-| Admin | `setNodeCompaction` | views/admin/Cluster.svelte | admin-cluster.spec.ts web-mode-cluster.spec.ts | *verified* |
+| Admin | `listJoinRequests` | views/home/homeData.ts (Home "Needs your action") views/cluster/JoinSection.svelte (raft only; desktop binding not implemented, the section says so) | admin-cluster.spec.ts sdk rest-contract.test.ts | *verified* |
+| Admin | `approveJoinRequest` | views/cluster/JoinSection.svelte (?sheet=join-<id>) | sdk rest-contract.test.ts | REST only: the mocked tier is desktop, which has no join-request binding |
+| Admin | `rejectJoinRequest` | views/cluster/JoinSection.svelte (?sheet=join-<id>, behind a ConfirmDialog) | sdk rest-contract.test.ts | REST only, as above |
+| Admin | `retireJoinIdentity` | views/cluster/JoinSection.svelte (?sheet=retire-identity, behind a ConfirmDialog) | admin-cluster.spec.ts sdk rest-contract.test.ts | *verified* (confirm step; the call is REST only) |
+| Admin | `mintJoinToken` | views/cluster/JoinSection.svelte (web mode; desktop binding is not implemented by design) | admin-cluster.spec.ts web-mode-cluster.spec.ts | *verified* |
+| Admin | `nodeCompaction` | views/cluster/NodeCompactionSection.svelte | admin-cluster.spec.ts web-mode-cluster.spec.ts | *verified* |
+| Admin | `peers` | views/cluster/MembersSection.svelte  | admin-cluster.spec.ts full-admin-operations.spec.ts  | *verified* |
+| Admin | `promoteMember` | views/cluster/MembersSection.svelte (?sheet=member-<shard>-<replica>) | admin-cluster.spec.ts sdk rest-contract.test.ts | *verified* |
+| Admin | `removeMember` | views/cluster/MembersSection.svelte (member sheet, behind a ConfirmDialog) | admin-cluster.spec.ts | *verified* |
+| Admin | `requestSnapshot` | views/cluster/MembersSection.svelte (?sheet=snapshot) | admin-cluster.spec.ts dom/cluster-topology.spec.ts | *verified* |
+| Admin | `setNodeCompaction` | views/cluster/NodeCompactionSection.svelte | admin-cluster.spec.ts web-mode-cluster.spec.ts | *verified* |
+| Admin | `startShard` | views/cluster/TopologyPage.svelte (?sheet=start-shard; desktop binding not implemented) | admin-topology.spec.ts sdk rest-contract.test.ts | *verified* |
+| Admin | `stateHashes` | views/cluster/TopologyPage.svelte (shard sheet; desktop binding not implemented) | admin-topology.spec.ts sdk rest-contract.test.ts | *verified*; replica states use this route, since `/admin/replica-states` sends its hash as a uint64 number that JSON loses precision on |
 | Admin | `status` | views/home/homeData.ts components/ConnectionManager.svelte | admin-dashboard.spec.ts | *verified* |
+| Admin | `stopShard` | views/cluster/TopologyPage.svelte (shard sheet, behind a ConfirmDialog; desktop binding not implemented) | admin-topology.spec.ts sdk rest-contract.test.ts | *verified* |
+| Admin | `transferLeadership` | views/cluster/MembersSection.svelte (member sheet, followers only; desktop binding not implemented) | admin-cluster.spec.ts sdk rest-contract.test.ts | *verified* |
 | AuditQuery | `query` | views/admin/AuditLog.svelte | admin-audit.spec.ts | *verified* |
+| AuditQuery | `verifyChain` | none | sdk rest-contract.test.ts | no UI control yet (Audit page, #1795 part 2) |
+| AuditQuery | `verifyReplicatedChain` | none | sdk rest-contract.test.ts | no UI control yet (Audit page, #1795 part 2) |
 | Backup | `create` | views/admin/BackupManager.svelte | backup-manager.spec.ts | *verified* |
 | Backup | `delete` | views/admin/BackupManager.svelte | backup-manager.spec.ts | *verified* |
 | Backup | `get` | views/admin/BackupManager.svelte | backup-manager.spec.ts | *verified* |
@@ -250,7 +258,7 @@ Each row is a read-only surface: the SDK method that returns it, its fields (`sd
 |---|---|---|---|---|
 | /health (`admin.health`) | status, isLeader | views/home/homeData.ts (status badge, Leader/Follower) | admin-dashboard.spec.ts | *verified* |
 | /status (`admin.status`) | nodeId, raftAddress, isLeader, leaderId, shardCount, isDraining, shards | views/home/homeData.ts (all fields; Shards card) | admin-dashboard.spec.ts dom/dashboard-displays-roundtrip.spec.ts | *verified* |
-| /peers (`admin.peers`) | shards[].shardId, peers[].replicaId, address, isLeader | views/admin/Cluster.svelte (shard, replica, address table) | admin-cluster.spec.ts | *verified* |
+| /peers (`admin.peers`) | shards[].shardId, peers[].replicaId, address, isLeader | views/cluster/MembersSection.svelte (shard, replica, address, role table) | admin-cluster.spec.ts | *verified* |
 | /capabilities (`admin.capabilities`) | kv, mvcc, transaction, batch, watch, lease, index, timeSeries, vector | views/home/homeData.ts (feature list); stores/capabilities.svelte.ts gates views | admin-dashboard.spec.ts admin-views.spec.ts dom/dashboard-displays-roundtrip.spec.ts | *verified* |
 | cluster/raft topology (`admin.getTopology`) | nodeId, raftAddress, shardCount, shards[].shardId, replicaId, leaderId, replicas | views/cluster/TopologyPage.svelte (per-shard table) | admin-topology.spec.ts dom/cluster-topology.spec.ts | *verified* |
 | shard balance (`rebalance.getImbalanceReport`) | imbalance score, nodes, hotspots | views/admin/RebalancePanel.svelte (stat cards) | rebalance-panel.spec.ts rebalance-panel-web.spec.ts | *verified* |
@@ -303,7 +311,7 @@ One group = one implementation lane, one view or area. Ordered by user value. Ti
 | 8 | Vector | `vector.batchUpsert`, `batchDeleteVectors`, `getVector`, `hybridSearch`, `updateMetadata` | views/user/VectorView.svelte; e2e/vector.spec.ts | mocked |
 | 9 | Time series | `timeSeries.aggregate`, `richQuery`, `getRetention`, `setRetention`, `write`, `writeBatch` | views/user/TimeSeriesView.svelte; e2e/timeseries-advanced.spec.ts | mocked; covered |
 | 10 | Seal and ceremony | `seal.clusterUnseal` (no e2e), `seal.changePassphrase`; `ceremony.status`, `ceremony.signCSR`; displays: cluster seal principal/node/at, `clusterMigration` progress, ceremony state | views/admin/SealManager.svelte; e2e/admin-seal.spec.ts; new real-backend/cluster-seal-real.spec.ts | mocked; real for cluster seal; covered |
-| 11 | Cluster operations | `admin.mintJoinToken`, `nodeCompaction`, `setNodeCompaction`; `rebalance.getShardStats` | views/admin/Cluster.svelte, views/admin/RebalancePanel.svelte; e2e/admin-cluster.spec.ts, e2e/rebalance-panel.spec.ts | mocked; real for join token; covered |
+| 11 | Cluster operations | `admin.mintJoinToken`, `nodeCompaction`, `setNodeCompaction`; `rebalance.getShardStats` | views/cluster/JoinSection.svelte, views/cluster/NodeCompactionSection.svelte, views/admin/RebalancePanel.svelte; e2e/admin-cluster.spec.ts, e2e/rebalance-panel.spec.ts | mocked; real for join token; covered |
 | 12 | Dashboard displays | `status.shards`, `capabilities.index`, metrics (needs an SDK method first) | views/home/homeData.ts; sdk/typescript/src/interfaces.ts, rest.ts, wails.ts for metrics; e2e/admin-dashboard.spec.ts, e2e/admin-metrics.spec.ts, e2e/dom/dashboard-displays-roundtrip.spec.ts, e2e/dom/metrics-roundtrip.spec.ts | mocked; real for metrics; **covered** |
 | 13 | Connections and embedded server | `connectionManager.deleteProfile`, `disconnect`, `saveProfile`, `setActive` (no e2e); `connection.disconnect`, `isConnected`; `config.initialized`, `isEmbeddedAvailable`; `embeddedServer.*` (6); `batch.availableCodecs` | components/ConnectionManager.svelte, stores/connection-manager.svelte.ts, views/user/BatchView.svelte; e2e/web-mode-connection-manager.spec.ts, e2e/batch.spec.ts, e2e/admin-settings-connection.spec.ts, e2e/dom/connection-profiles-roundtrip.spec.ts, new e2e/embedded-server.spec.ts (Wails mock) | mocked; **covered** |
 | 14 | Detail reads | `backups.get`, `credentials.retrieveVersion`, `collection.getDocument` | views/admin/BackupManager.svelte, views/admin/CredentialManager.svelte, views/user/CollectionView.svelte; e2e/backup-manager.spec.ts, e2e/credential-manager.spec.ts, e2e/collection-advanced.spec.ts, e2e/dom/backups-detail-roundtrip.spec.ts | mocked; **covered** |

@@ -178,47 +178,30 @@ test.describe("Admin Views - Dashboard", () => {
 test.describe("Admin Views - Cluster", () => {
   test.use({ mockState: raftStateWithDefault });
 
-  test("shows peers table and discovery config", async ({ page }) => {
+  test("shows the members table and the add member action", async ({ page }) => {
     await enterAdminMode(page);
     await seedAdminBindings(page);
     await navigateTo(page, "Cluster");
 
-    const main = page.locator("main");
-
-    // Peers table
-    await expect(main.getByText("Cluster Peers")).toBeVisible({
+    const members = page.getByTestId("cluster-members");
+    await expect(members.locator("th", { hasText: "Shard" })).toBeVisible({
       timeout: LOAD_TIMEOUT,
     });
-    await expect(
-      main.locator("th", { hasText: "Shard ID" }),
-    ).toBeVisible();
-    await expect(
-      main.locator("th", { hasText: "Address" }),
-    ).toBeVisible();
-    await expect(main.getByText("127.0.0.1:63001")).toBeVisible();
-
-    // Discovery / member management cards
-    await expect(
-      main.locator(".card", { hasText: "Add Member" }),
-    ).toBeVisible();
+    await expect(members.locator("th", { hasText: "Address" })).toBeVisible();
+    await expect(members.getByText("127.0.0.1:63001")).toBeVisible();
+    await expect(page.getByTestId("cluster-add-member")).toBeVisible();
   });
 
-  test("shows Drain Node and Request Snapshot sections", async ({ page }) => {
+  test("shows the drain and snapshot actions", async ({ page }) => {
     await enterAdminMode(page);
     await seedAdminBindings(page);
     await navigateTo(page, "Cluster");
 
-    const main = page.locator("main");
-
-    await expect(main.getByText("Cluster Peers")).toBeVisible({
+    await expect(page.getByTestId("cluster-members")).toBeVisible({
       timeout: LOAD_TIMEOUT,
     });
-    await expect(
-      main.locator(".card", { hasText: "Drain Node" }),
-    ).toBeVisible();
-    await expect(
-      main.locator(".card", { hasText: "Request Snapshot" }),
-    ).toBeVisible();
+    await expect(page.getByTestId("cluster-drain")).toBeVisible();
+    await expect(page.getByTestId("cluster-snapshot")).toBeVisible();
   });
 });
 

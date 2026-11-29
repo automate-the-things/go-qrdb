@@ -4,15 +4,29 @@
 
   Topology (#/cluster/topology): this node and the shards it holds, with each
   replica's role and the shard's members. A row opens the shard in the sheet
-  (?sheet=<shard id>).
+  (?sheet=<shard id>) with its state hashes and Stop shard; Start shard opens
+  ?sheet=start-shard.
 -->
 <script lang="ts">
-  import type { Client, TopologyResponse } from "@qrdb/sdk";
+  import type { Client, ReplicaStateHash, TopologyResponse } from "@qrdb/sdk";
+  import { NotImplementedError } from "@qrdb/sdk";
   import { onMount } from "svelte";
-  import { CircleAlert, RefreshCw } from "@lucide/svelte";
-  import { Button, Sheet, Skeleton, StatusDot, Table } from "../../components/ui/index.ts";
+  import { CircleAlert, Play, RefreshCw, Square } from "@lucide/svelte";
+  import { showToast } from "$stores/toast.svelte.ts";
+  import {
+    Button,
+    ConfirmDialog,
+    Field,
+    Sheet,
+    Skeleton,
+    StatusDot,
+    Table,
+    TextInput,
+    Toggle,
+  } from "../../components/ui/index.ts";
   import type { Column } from "../../components/ui/index.ts";
   import { closeSheet, openSheet, routerStore } from "../../lib/router/index.ts";
+  import { errorText, parseId } from "./cluster-form.ts";
 
   type Shard = TopologyResponse["shards"][number];
 
@@ -24,6 +38,101 @@
 
   let shards = $derived(topology?.shards ?? []);
   let selected = $derived(shards.find((s) => String(s.shardId) === routerStore.sheet) ?? null);
+
+  let hashes = $state<ReplicaStateHash[]>([]);
+  let hashesNote = $state("");
+  let acting = $state(false);
+  let confirmStop = $state(false);
+  let startShardId = $state("");
+  let startReplicaId = $state("");
+  let startJoin = $state(false);
+  let startMembers = $state("");
+  let startError = $state("");
+
+  $effect(() => {
+    const id = selected?.shardId;
+    if (id !== undefined) void loadHashes(id);
+  });
+
+  async function loadHashes(shardId: number): Promise<void> {
+    hashes = [];
+    hashesNote = "Loading state hashes.";
+    try {
+      const resp = await client.admin.stateHashes([shardId]);
+      hashes = resp.replicas.filter((h) => h.shardId === shardId);
+      hashesNote = "";
+    } catch (err: unknown) {
+      hashesNote =
+        err instanceof NotImplementedError
+          ? "This connection cannot read state hashes."
+          : `The node did not return state hashes: ${errorText(err)}.`;
+    }
+  }
+
+  function openStart(): void {
+    startShardId = "";
+    startReplicaId = "";
+    startJoin = false;
+    startMembers = "";
+    startError = "";
+    openSheet("start-shard");
+  }
+
+  function parseMembers(raw: string): Record<string, string> | null {
+    const out: Record<string, string> = {};
+    for (const part of raw.split(",").map((p) => p.trim()).filter((p) => p !== "")) {
+      const [id, addr] = part.split("=").map((s) => s.trim());
+      if (id === undefined || parseId(id) === null || addr === undefined || addr === "") return null;
+      out[id] = addr;
+    }
+    return out;
+  }
+
+  async function start(event: SubmitEvent): Promise<void> {
+    event.preventDefault();
+    const shardId = parseId(startShardId);
+    const replicaId = parseId(startReplicaId);
+    const members = startJoin ? {} : parseMembers(startMembers);
+    if (shardId === null || replicaId === null || members === null) {
+      startError = "Enter shard and replica ids of 1 or more, and members as replica=address.";
+      return;
+    }
+    startError = "";
+    acting = true;
+    try {
+      await client.admin.startShard({
+        shardId,
+        replicaId,
+        join: startJoin,
+        ...(Object.keys(members).length > 0 ? { members } : {}),
+      });
+      showToast("success", `Shard ${shardId} started`);
+      closeSheet();
+      await refresh();
+    } catch (err: unknown) {
+      showToast("error", `${errorText(err)}.`);
+    } finally {
+      acting = false;
+    }
+  }
+
+  async function stop(): Promise<void> {
+    const s = selected;
+    if (s === null) return;
+    acting = true;
+    try {
+      await client.admin.stopShard(s.shardId);
+      showToast("success", `Shard ${s.shardId} stopped`);
+      confirmStop = false;
+      closeSheet();
+      await refresh();
+    } catch (err: unknown) {
+      confirmStop = false;
+      showToast("error", `${errorText(err)}.`);
+    } finally {
+      acting = false;
+    }
+  }
 
   const columns: Column<Shard>[] = [
     { id: "shardId", label: "Shard", numeric: true, sortable: true },
@@ -74,12 +183,17 @@
       <h1 class="text-2xl font-semibold">Topology</h1>
       <p class="text-sm text-lichen">The shards this node holds and where their replicas live.</p>
     </div>
-    <Button
-      icon={RefreshCw}
-      busy={loading}
-      onclick={() => void refresh()}
-      data-testid="topology-refresh">Refresh</Button
-    >
+    <div class="flex gap-2">
+      <Button variant="primary" icon={Play} onclick={openStart} data-testid="topology-start-shard"
+        >Start shard</Button
+      >
+      <Button
+        icon={RefreshCw}
+        busy={loading}
+        onclick={() => void refresh()}
+        data-testid="topology-refresh">Refresh</Button
+      >
+    </div>
   </header>
 
   {#if error !== ""}
@@ -186,6 +300,80 @@
           </ul>
         </dd>
       </div>
+      <div>
+        <dt class="text-lichen">State hashes</dt>
+        <dd>
+          {#if hashesNote !== ""}
+            <span class="text-lichen" data-testid="topology-sheet-hashes-note">{hashesNote}</span>
+          {:else if hashes.length === 0}
+            <span class="text-lichen">No replica state reported.</span>
+          {:else}
+            <ul class="flex flex-col gap-1" data-testid="topology-sheet-hashes">
+              {#each hashes as h (`${h.tenantId}-${h.replicaId}`)}
+                <li>
+                  <span class="font-mono">{h.tenantId || "node"}</span>
+                  {#if h.error !== ""}
+                    <span class="text-wax">{h.error}</span>
+                  {:else}
+                    <span class="tabular">index {h.appliedIndex}, {h.records} records,</span>
+                    <span class="break-all font-mono">{h.hash}</span>
+                  {/if}
+                </li>
+              {/each}
+            </ul>
+          {/if}
+        </dd>
+      </div>
     </dl>
   {/if}
+  {#snippet footer()}
+    <Button variant="danger" icon={Square} onclick={() => (confirmStop = true)} data-testid="topology-stop-shard"
+      >Stop shard</Button
+    >
+  {/snippet}
 </Sheet>
+
+<Sheet
+  open={routerStore.sheet === "start-shard"}
+  title="Start shard"
+  description="Start a replica of a shard on this node."
+  onclose={closeSheet}
+  data-testid="topology-start-sheet"
+>
+  <form id="topology-start-form" class="flex flex-col gap-4" onsubmit={(e) => void start(e)} novalidate>
+    <Field label="Shard id" required error={startError}>
+      {#snippet control(c)}<TextInput {...c} type="number" bind:value={startShardId} data-testid="topology-start-shard" />{/snippet}
+    </Field>
+    <Field label="Replica id" required>
+      {#snippet control(c)}<TextInput {...c} type="number" bind:value={startReplicaId} data-testid="topology-start-replica" />{/snippet}
+    </Field>
+    <Toggle
+      bind:checked={startJoin}
+      label="Join an existing shard"
+      hint="Off starts a new shard with the members below."
+      data-testid="topology-start-join"
+    />
+    {#if !startJoin}
+      <Field label="Initial members" hint="Comma-separated replica=address, for example 1=node-1:7000, 2=node-2:7000.">
+        {#snippet control(c)}<TextInput {...c} mono bind:value={startMembers} data-testid="topology-start-members" />{/snippet}
+      </Field>
+    {/if}
+  </form>
+  {#snippet footer()}
+    <Button variant="primary" type="submit" form="topology-start-form" busy={acting} data-testid="topology-start-submit"
+      >Start shard</Button
+    >
+  {/snippet}
+</Sheet>
+
+<ConfirmDialog
+  bind:open={confirmStop}
+  title="Stop shard"
+  message={selected === null
+    ? ""
+    : `Stop shard ${selected.shardId} on this node. Its replica stops serving until the shard is started again.`}
+  confirmLabel="Stop shard"
+  busy={acting}
+  onconfirm={stop}
+  data-testid="topology-stop-confirm"
+/>

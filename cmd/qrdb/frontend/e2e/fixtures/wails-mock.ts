@@ -1313,7 +1313,14 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
           },
           Peers: async () => {
             maybeReject("AdminBinding.Peers");
-            return { shards: [] };
+            // A spec seeds peers through __QRDB_MOCK_PEERS__ (snake_case, as
+            // the Go binding returns them); without it the node has none.
+            return (
+              (window as unknown as Record<string, unknown>).__QRDB_MOCK_PEERS__ ?? { shards: [] }
+            );
+          },
+          PromoteMember: async () => {
+            maybeReject("AdminBinding.PromoteMember");
           },
           AddMember: async () => {
             maybeReject("AdminBinding.AddMember");

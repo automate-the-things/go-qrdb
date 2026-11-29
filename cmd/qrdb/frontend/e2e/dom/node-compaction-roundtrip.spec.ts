@@ -70,7 +70,7 @@ test("Cluster page reads and saves the node compaction policy on the server", as
   // Change to a revision policy and save.
   await mode.selectOption("revision");
   await card.getByLabel("Node retain revisions").fill("7");
-  await card.getByRole("button", { name: "Save Compaction" }).click();
+  await card.getByRole("button", { name: "Save node compaction" }).click();
   await expectToast(page, "Node compaction saved");
 
   // The server holds the new policy.
@@ -89,7 +89,7 @@ test("Cluster page reads and saves the node compaction policy on the server", as
   // Switch to a period policy, then clear it again.
   await card.getByLabel("Node compaction mode").selectOption("period");
   await card.getByLabel("Node retain period").fill("24h");
-  await card.getByRole("button", { name: "Save Compaction" }).click();
+  await card.getByRole("button", { name: "Save node compaction" }).click();
   await expectToast(page, "Node compaction saved");
   const afterPeriod = await getJSON("/admin/node-compaction");
   expect(afterPeriod.compaction).toMatchObject({ mode: "period" });
@@ -97,7 +97,7 @@ test("Cluster page reads and saves the node compaction policy on the server", as
   expect(periodPolicy.retain_period ?? periodPolicy.retainPeriod).toBe("24h");
 
   await card.getByLabel("Node compaction mode").selectOption("off");
-  await card.getByRole("button", { name: "Save Compaction" }).click();
+  await card.getByRole("button", { name: "Save node compaction" }).click();
   await expect
     .poll(async () => (await getJSON("/admin/node-compaction")).compaction ?? null, { timeout: LOAD_TIMEOUT })
     .toBeNull();
