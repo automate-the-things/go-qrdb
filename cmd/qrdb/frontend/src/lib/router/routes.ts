@@ -11,7 +11,7 @@
 //   #/databases/volume-pools
 //   #/db/orders/sql                      a database's tool
 //   #/t/acme/db/orders/sql               the same, scoped to its tenant
-//   #/access/{tenants,users,roles,groups,certificates}
+//   #/access/{tenants,users,roles,groups,certificates,policies,permissions}
 //   #/keys/{seal,credentials}
 //   #/cluster, #/cluster/{topology,rebalance}
 //   #/ops/{backups,audit,settings,daemon}
@@ -42,6 +42,8 @@ const ADMIN_PATHS: Readonly<Record<AdminView, string>> = {
   roles: "/access/roles",
   groups: "/access/groups",
   certificates: "/access/certificates",
+  policies: "/access/policies",
+  permissions: "/access/permissions",
   "seal-manager": "/keys/seal",
   credentials: "/keys/credentials",
   cluster: "/cluster",

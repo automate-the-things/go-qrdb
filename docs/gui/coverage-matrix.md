@@ -143,19 +143,25 @@ The UI reaches the backend only through the TypeScript SDK (`@qrdb/sdk`, `sdk/ty
 | Officer | `startRekey` | views/admin/SealManager.svelte | admin-seal-officers.spec.ts | *verified* |
 | Officer | `startTenantRekey` | views/admin/access/tenants/TenantHolders.svelte | tenant-holders.spec.ts | *verified* |
 | Officer | `unenrolDatabaseOfficer` | components/DatabaseHoldersPanel.svelte | database-holders.spec.ts dom/database-holders-roundtrip.spec.ts | *verified* |
+| Policy | `create` | views/admin/access/policies/PolicySheet.svelte (REST only) | web-mode-access-policies.spec.ts | *verified* |
+| Policy | `delete` | views/admin/access/policies/PolicySheet.svelte (REST only) | web-mode-access-policies.spec.ts | *verified* |
+| Policy | `get` | views/admin/access/policies/PolicySheet.svelte (REST only) | web-mode-access-policies.spec.ts | *verified* |
+| Policy | `list` | views/admin/access/policies/PoliciesPage.svelte (REST only; desktop shows not available) | web-mode-access-policies.spec.ts | *verified* |
+| Policy | `update` | views/admin/access/policies/PolicySheet.svelte (REST only) | web-mode-access-policies.spec.ts | *verified* |
 | Rebalance | `createPlan` | views/admin/RebalancePanel.svelte | rebalance-panel.spec.ts | *verified* |
 | Rebalance | `execute` | views/admin/RebalancePanel.svelte | rebalance-panel.spec.ts | *verified* |
 | Rebalance | `getImbalanceReport` | views/admin/RebalancePanel.svelte | rebalance-panel.spec.ts rebalance-panel-web.spec.ts | *verified* |
 | Rebalance | `getShardStats` | views/admin/RebalancePanel.svelte | rebalance-panel.spec.ts | *verified* |
-| Role | `assign` | views/admin/UserDetail.svelte | admin-users.spec.ts | *verified* |
-| Role | `create` | views/admin/RoleDetail.svelte | admin-roles.spec.ts | *verified* |
-| Role | `delete` | views/admin/RoleDetail.svelte | admin-roles.spec.ts | *verified* |
-| Role | `get` | views/admin/RoleDetail.svelte | admin-roles.spec.ts | *verified* |
-| Role | `list` | views/admin/RoleManager.svelte views/admin/UserDetail.svelte | admin-roles.spec.ts | *verified* |
-| Role | `listPermissions` | components/admin/PermissionTreePicker.svelte | mandated-scenarios.spec.ts regression-bugs.spec.ts | *verified* |
+| Role | `assign` | views/admin/access/users/UserSheet.svelte | admin-users.spec.ts | *verified* |
+| Role | `authorize` | views/admin/access/permissions/PermissionsPage.svelte (REST only) | web-mode-access-policies.spec.ts | *verified* |
+| Role | `create` | views/admin/access/roles/RoleSheet.svelte | admin-roles.spec.ts | *verified* |
+| Role | `delete` | views/admin/access/roles/RoleSheet.svelte | admin-roles.spec.ts | *verified* |
+| Role | `get` | views/admin/access/roles/RoleSheet.svelte | admin-roles.spec.ts | *verified* |
+| Role | `list` | views/admin/access/roles/RolesPage.svelte views/admin/access/users/UserSheet.svelte views/admin/access/groups/GroupSheet.svelte | admin-roles.spec.ts | *verified* |
+| Role | `listPermissions` | views/admin/access/roles/RolePermissions.svelte | mandated-scenarios.spec.ts regression-bugs.spec.ts | *verified* |
 | Role | `reconcile` | views/admin/access/roles/RolesPage.svelte (REST only) | web-mode-roles-reconcile.spec.ts | *verified* |
-| Role | `unassign` | views/admin/UserDetail.svelte | admin-users.spec.ts | *verified* |
-| Role | `update` | views/admin/RoleDetail.svelte | admin-roles.spec.ts | *verified* |
+| Role | `unassign` | views/admin/access/users/UserSheet.svelte | admin-users.spec.ts | *verified* |
+| Role | `update` | views/admin/access/roles/RoleSheet.svelte | admin-roles.spec.ts | *verified* |
 | SQL | `query` | views/user/SQLBrowserScoped.svelte | sql-browser.spec.ts dom/sql-browser-roundtrip.spec.ts | *verified* |
 | Seal | `changePassphrase` | views/admin/SealManager.svelte | admin-seal.spec.ts | *verified* |
 | Seal | `clusterUnseal` | views/admin/SealManager.svelte | admin-seal.spec.ts | *verified* |

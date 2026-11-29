@@ -13,6 +13,8 @@ import {
   Building2,
   ClipboardList,
   FileText,
+  ScrollText,
+  ShieldQuestion,
   GitBranch,
   HardDrive,
   KeyRound,
@@ -83,6 +85,8 @@ export function railGroups(
         { view: "roles", label: "Roles", icon: Shield },
         { view: "groups", label: "Groups", icon: UsersRound },
         { view: "certificates", label: "Certificates", icon: FileText },
+        { view: "policies", label: "Policies", icon: ScrollText },
+        { view: "permissions", label: "Permissions", icon: ShieldQuestion },
       ],
     },
     {
