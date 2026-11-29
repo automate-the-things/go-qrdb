@@ -16,6 +16,7 @@ package embedded
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
@@ -358,6 +359,34 @@ func (t *Transport) ActivatePending(ctx context.Context, userID uint64) (*transp
 	}
 	return ceremonyTransportUser(ctx, t.userAuthFactorSvc, u)
 }
+
+// RecordLogin records a successful login of user userID at at: it raises the
+// user's LastAuth high-water mark and writes nothing else (the store's
+// LastAuth-only conditional merge, which never moves the mark backwards). It
+// is authorized as users:update and is the one write a tenant service
+// ceremony may make outside activation; UpdateUser, which writes any field,
+// stays refused to it. A zero at is refused with *transport.RequestError.
+func (t *Transport) RecordLogin(ctx context.Context, userID uint64, at time.Time) error {
+	ctx, err := t.admit(ctx, "RecordLogin")
+	if err != nil {
+		return err
+	}
+	if t.userSvc == nil {
+		return &transport.NotImplementedError{Method: "RecordLogin"}
+	}
+	if at.IsZero() {
+		return &transport.RequestError{Method: "RecordLogin", Err: errRecordLoginZeroTime}
+	}
+	if err := t.authorizeUserTarget(ctx, userID, permission.UsersUpdate); err != nil {
+		return err
+	}
+	utc := at.UTC()
+	_, err = t.userSvc.UpdateUser(ctx, &user.UpdateUserRequest{ID: userID, LastAuth: &utc})
+	return err
+}
+
+// errRecordLoginZeroTime is the cause of RecordLogin's refusal of a zero time.
+var errRecordLoginZeroTime = errors.New("embedded: RecordLogin needs a login time")
 
 // DisableUser deactivates a user account via the embedded user service.
 func (t *Transport) DisableUser(ctx context.Context, id uint64) error {

@@ -18,38 +18,59 @@ import (
 	"context"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
 // ceremonyOperations is the fixed set of embedded methods a tenant service
-// ceremony identity (auth.IsTenantServiceCeremony) may call, and nothing
-// else: read one user of its tenant by id or by email, activate a pending
-// user (pending to active only, conditional), and activate a pending user
-// with a certificate binding (binding and activation in one write, every
-// other lifecycle state refused with *user.AccountNotPendingError). Every
-// other method -- UpdateUser and EnableUser included, and any LastAuth or
-// display-name write -- is refused with *auth.CeremonyOperationRefusedError
-// whatever the node's grants hold.
-var ceremonyOperations = map[string]struct{}{
-	"GetUser":                 {},
-	"GetUserByEmail":          {},
-	"ActivatePending":         {},
-	"ActivateWithCertBinding": {},
+// ceremony identity (auth.IsTenantServiceCeremony) may call, each with the
+// grant it needs, and nothing else (owner ruling 362): read one user of its
+// tenant by id or by email; activate a pending user (ActivatePending, and
+// ActivateWithCertBinding, which binds and activates in one write and
+// refuses every other lifecycle state with *user.AccountNotPendingError);
+// and record a login (RecordLogin, the LastAuth write alone). Every other
+// method -- UpdateUser and EnableUser included, so every other user field,
+// LastAuth-adjacent ones included -- is refused with
+// *auth.CeremonyOperationRefusedError whatever the node's grants hold.
+var ceremonyOperations = map[string]permission.Permission{
+	"GetUser":                 permission.UsersRead,
+	"GetUserByEmail":          permission.UsersRead,
+	"ActivatePending":         permission.UsersEnable,
+	"ActivateWithCertBinding": permission.UsersAddCertBinding,
+	"RecordLogin":             permission.UsersUpdate,
 }
 
 // ceremonyGate refuses method when ctx carries a tenant service ceremony
-// identity and method is not a ceremony operation.
+// identity and method is not a ceremony operation, or is one whose grant the
+// identity's own permissions -- the service principal's grants intersected
+// with the ceremony set -- do not hold. The second check is what keeps the
+// intersection binding on every authorizer: an ABAC policy that allows the
+// call explicitly answers before RBAC reads those permissions, so without it
+// a policy could admit a ceremony operation the principal was never granted.
+// It fails closed: an identity with no permissions is refused every method.
 func ceremonyGate(ctx context.Context, method string) error {
 	// A nil context carries no identity, so it is not a tenant service
 	// context: the transport's own rules decide the call.
-	if ctx == nil || !auth.IsTenantServiceCeremony(auth.IdentityFromContext(ctx)) {
+	if ctx == nil {
 		return nil
 	}
-	if _, ok := ceremonyOperations[method]; ok {
+	identity := auth.IdentityFromContext(ctx)
+	if !auth.IsTenantServiceCeremony(identity) {
 		return nil
 	}
-	return &auth.CeremonyOperationRefusedError{Method: method}
+	perm, ok := ceremonyOperations[method]
+	if !ok {
+		return &auth.CeremonyOperationRefusedError{Method: method}
+	}
+	held := make(map[permission.Permission]struct{}, len(identity.ScopePermissions))
+	for _, p := range identity.ScopePermissions {
+		held[permission.Permission(p)] = struct{}{}
+	}
+	if !permission.Granted(held, perm) {
+		return &auth.CeremonyOperationRefusedError{Method: method}
+	}
+	return nil
 }
 
 // ceremonyAdmit is ceremonyGate plus the per-call ceremony check

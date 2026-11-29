@@ -148,15 +148,18 @@ func (n *Node) DelegatedContext(ctx context.Context, chain []*x509.Certificate) 
 // (users:read), activating a pending user, pending to active only
 // (users:enable, the conditional ActivatePending), and activating a pending
 // user with a certificate binding in one write (users:add-cert-binding,
-// ActivateWithCertBinding, every other lifecycle state refused). The
-// permissions only authorize those three operations: the embedded transport
-// refuses every other method a ceremony identity calls -- UpdateUser and
-// EnableUser included, so no LastAuth or display-name write -- with
-// *CeremonyOperationRefusedError, whatever the principal's grants hold.
+// ActivateWithCertBinding, every other lifecycle state refused), and
+// recording a login (users:update, RecordLogin: the LastAuth write alone).
+// The permissions only authorize those operations (owner ruling 362): the
+// embedded transport refuses every other method a ceremony identity calls --
+// UpdateUser and EnableUser included, so no other user field, LastAuth-
+// adjacent ones included -- with *CeremonyOperationRefusedError, whatever
+// the principal's grants hold.
 var ceremonyOperationGrants = []permission.Permission{
 	permission.UsersRead,
 	permission.UsersEnable,
 	permission.UsersAddCertBinding,
+	permission.UsersUpdate,
 }
 
 // ErrCeremonyOperationRefused is matched (errors.Is) by the refusal of any
@@ -194,11 +197,15 @@ func (e *TenantServiceContextError) Unwrap() error { return e.Err }
 // acting inside one tenant, limited to the ceremony operations: read one
 // user of the tenant by id or by email (GetUser, GetUserByEmail; ID, Email,
 // Name, TenantID, Lifecycle and AuthMethods only), ActivatePending (pending
-// to active only) and ActivateWithCertBinding (a pending user only, binding
-// and activation in one write). Every other operation is refused
-// with *CeremonyOperationRefusedError, UpdateUser and EnableUser included,
-// whatever the principal's grants hold: there is no LastAuth write and no
-// display-name write. A ceremony call is never forwarded to the leader. The identity is tenant-scoped and
+// to active only), ActivateWithCertBinding (a pending user only, binding
+// and activation in one write) and RecordLogin (the user's LastAuth, and
+// nothing else). Every other operation is refused with
+// *CeremonyOperationRefusedError, UpdateUser and EnableUser included,
+// whatever the principal's grants hold: no other field is written. The
+// identity carries only the ceremony grants the principal holds, by name or
+// through a wildcard, and the embedded transport refuses a ceremony method
+// whose grant it lacks even when an ABAC policy would allow it. A ceremony
+// call is never forwarded to the leader. The identity is tenant-scoped and
 // marked auth.TenantServiceCeremonyKind, so the authorizer refuses calls on
 // any other tenant with its existing checks, and records each decision under "qrdb-service:<name>" in
 // that tenant's audit trail. Network transports refuse the identity when it
@@ -233,14 +240,19 @@ func (n *Node) TenantServiceContext(ctx context.Context, tenantID string) (conte
 	for _, p := range permission.RolePermissions(n.servicePrincipal) {
 		held[p] = struct{}{}
 	}
+	// The intersection names each ceremony grant the principal holds, by
+	// its exact name or through a whole-segment wildcard (users:*, *:read,
+	// *:*): the context carries the concrete ceremony permission, never
+	// the wildcard, so a wildcard grant neither empties the set nor widens
+	// it past the ceremony operations.
 	var perms []string
 	for _, p := range ceremonyOperationGrants {
-		if _, ok := held[p]; ok {
+		if permission.Granted(held, p) {
 			perms = append(perms, string(p))
 		}
 	}
 	if len(perms) == 0 {
-		return nil, &TenantServiceContextError{TenantID: tenantID, Reason: "the service principal holds no grant of a ceremony operation (reading a user, activating a pending user, activating it with a certificate binding)"}
+		return nil, &TenantServiceContextError{TenantID: tenantID, Reason: "the service principal holds no grant of a ceremony operation (reading a user, activating a pending user, recording a login)"}
 	}
 	identity := auth.NewTenantServiceCeremony(n.servicePrincipal, tenantID, perms)
 	expires := ceremonyNow().Add(tenantServiceContextLifetime)

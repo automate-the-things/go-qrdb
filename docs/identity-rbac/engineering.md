@@ -116,11 +116,14 @@ func (n *Node) DelegatedContext(ctx context.Context, chain []*x509.Certificate) 
 // TenantServiceContext binds the principal inside one active tenant with no
 // delegation, limited to the go-xkms ceremony set: GetUser/GetUserByEmail
 // (ID, Email, Name, TenantID, Lifecycle, AuthMethods only), ActivatePending,
-// and ActivateWithCertBinding (PENDING users only, one atomic write). Its
-// grants are intersected with users:read, users:enable and
-// permission.UsersAddCertBinding. Every other method
-// is refused with *CeremonyOperationRefusedError (no LastAuth, no display-name
-// write). The embedded transport re-checks the tenant and the two-minute
+// ActivateWithCertBinding (PENDING users only, one atomic write) and
+// RecordLogin (LastAuth alone) -- owner ruling 362: read a user, activate a
+// pending user, record a login. Its grants are intersected, wildcards
+// included, with users:read, users:enable, permission.UsersAddCertBinding
+// and users:update, and the transport refuses a ceremony method whose
+// permission the intersection lacks even when ABAC would allow it. Every
+// other method is refused with *CeremonyOperationRefusedError (no field but
+// LastAuth is written). The embedded transport re-checks the tenant and the two-minute
 // lifetime on every call (*TenantServiceContextError,
 // ErrTenantServiceContextExpired); decisions carry principal_kind =
 // tenant-service-ceremony; a ceremony call is never forwarded to the leader.

@@ -20,6 +20,8 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"reflect"
+	"sort"
 	"testing"
 	"time"
 
@@ -42,6 +44,7 @@ type ceremonyUsers interface {
 	EnableUser(ctx context.Context, id uint64) error
 	SuspendUser(ctx context.Context, id uint64) error
 	ActivatePending(ctx context.Context, userID uint64) (*transport.User, error)
+	RecordLogin(ctx context.Context, userID uint64, at time.Time) error
 	ActivateWithCertBinding(ctx context.Context, userID uint64, thumbprint string, notAfterUnix int64) (*transport.User, error)
 	AddCertBinding(ctx context.Context, userID uint64, thumbprint string, notAfterUnix int64) (*transport.User, error)
 	ListRoles(ctx context.Context, req *transport.ListRolesRequest) (*transport.ListRolesResponse, error)
@@ -173,6 +176,28 @@ func TestTenantServiceCeremony_Operations(t *testing.T) {
 		}
 	}
 
+	// (4) RecordLogin: the LastAuth write alone, on a user of its own tenant.
+	login := createCeremonyUser(t, n, delegatingTenant, "ceremony-login", user.LifecycleActive)
+	at := time.Now().UTC().Truncate(time.Second)
+	if err := users.RecordLogin(ctx, login.ID, at); err != nil {
+		t.Fatalf("RecordLogin: %v", err)
+	}
+	logged, err := n.Services().User.GetUser(tenant.WithTenantID(context.Background(), delegatingTenant), login.ID)
+	if err != nil || logged.LastAuth == nil || !logged.LastAuth.Equal(at) {
+		t.Fatalf("after RecordLogin: %+v, %v; want LastAuth %v", logged, err, at)
+	}
+	if logged.Email != login.Email || logged.Username != login.Username || logged.Name != login.Name ||
+		logged.Lifecycle != login.Lifecycle || len(logged.AuthMethods) != len(login.AuthMethods) ||
+		len(logged.RoleIDs) != len(login.RoleIDs) || len(logged.CertBindings) != 0 {
+		t.Errorf("RecordLogin wrote more than LastAuth: before %+v, after %+v", login, logged)
+	}
+	if err := users.RecordLogin(ctx, foreign.ID, at); err == nil {
+		t.Errorf("RecordLogin of a %s user admitted the %s ceremony", otherTenant, delegatingTenant)
+	}
+	if fu, err := n.Services().User.GetUser(tenant.WithTenantID(context.Background(), otherTenant), foreign.ID); err != nil || fu.LastAuth != nil {
+		t.Errorf("a refused RecordLogin wrote the %s user: %+v, %v", otherTenant, fu, err)
+	}
+
 	// Everything else: refused, whatever the principal holds.
 	for _, field := range []transport.UpdateUserRequest{
 		{ID: active.ID, Email: "moved@" + delegatingTenant + ".test"},
@@ -210,19 +235,61 @@ func TestTenantServiceCeremony_Operations(t *testing.T) {
 		t.Errorf("a refused EnableUser moved the suspended user: %+v, %v", sus, err)
 	}
 
-	// The trail marks each ceremony decision as one.
-	page, err := trail.Query(context.Background(), audit.Filter{
-		TenantID: delegatingTenant, Actor: sdk.ServicePrincipalSubjectPrefix + principal,
-		Action: "auth.authorize", Resource: string(permission.UsersRead), Outcome: "success",
-	})
-	if err != nil || len(page.Events) == 0 {
-		t.Fatalf("Query users:read decisions = %d events, %v", len(page.Events), err)
-	}
-	for _, ev := range page.Events {
-		if fmt.Sprint(ev.Attributes[auth.PrincipalKindMetadataKey]) != auth.TenantServiceCeremonyKind {
-			t.Errorf("ceremony decision not marked %s: %+v", auth.TenantServiceCeremonyKind, ev.Attributes)
+	// The trail marks each ceremony decision as one: reading, activating
+	// and recording a login.
+	for _, perm := range []permission.Permission{permission.UsersRead, permission.UsersEnable, permission.UsersAddCertBinding, permission.UsersUpdate} {
+		page, err := trail.Query(context.Background(), audit.Filter{
+			TenantID: delegatingTenant, Actor: sdk.ServicePrincipalSubjectPrefix + principal,
+			Action: "auth.authorize", Resource: string(perm), Outcome: "success",
+		})
+		if err != nil || len(page.Events) == 0 {
+			t.Fatalf("Query %s decisions = %d events, %v", perm, len(page.Events), err)
+		}
+		for _, ev := range page.Events {
+			if fmt.Sprint(ev.Attributes[auth.PrincipalKindMetadataKey]) != auth.TenantServiceCeremonyKind {
+				t.Errorf("ceremony %s decision not marked %s: %+v", perm, auth.TenantServiceCeremonyKind, ev.Attributes)
+			}
 		}
 	}
+}
+
+// TestTenantServiceContext_WildcardGrant pins the intersection on a
+// wildcard grant: a principal holding users:* gets every ceremony
+// permission, named concretely, and nothing past the ceremony set -- the
+// context is minted, the ceremony operations run, every other write is still
+// refused.
+func TestTenantServiceContext_WildcardGrant(t *testing.T) {
+	principal := uniquePrincipal("ceremony-wildcard")
+	permission.RegisterRoleGrant(principal, permission.Permission("users:*"))
+	n, _, _ := newDelegatingNodeWithTrail(t, principal)
+	users, ok := n.Client().Users().(ceremonyUsers)
+	if !ok {
+		t.Fatalf("the embedded user client %T lacks a ceremony test method", n.Client().Users())
+	}
+	ctx, err := n.TenantServiceContext(context.Background(), delegatingTenant)
+	if err != nil {
+		t.Fatalf("TenantServiceContext with users:* = %v; want minted", err)
+	}
+	got := append([]string(nil), auth.IdentityFromContext(ctx).ScopePermissions...)
+	sort.Strings(got)
+	want := []string{string(permission.UsersAddCertBinding), string(permission.UsersEnable), string(permission.UsersRead), string(permission.UsersUpdate)}
+	sort.Strings(want)
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("ceremony permissions = %v; want exactly %v", got, want)
+	}
+	pending := createCeremonyUser(t, n, delegatingTenant, "wildcard-pending", user.LifecyclePending)
+	if _, err := users.GetUser(ctx, pending.ID); err != nil {
+		t.Errorf("GetUser under users:* = %v", err)
+	}
+	if u, err := users.ActivatePending(ctx, pending.ID); err != nil || u.Lifecycle != string(user.LifecycleActive) {
+		t.Errorf("ActivatePending under users:* = %+v, %v", u, err)
+	}
+	if err := users.RecordLogin(ctx, pending.ID, time.Now()); err != nil {
+		t.Errorf("RecordLogin under users:* = %v", err)
+	}
+	_, err = users.UpdateUser(ctx, &transport.UpdateUserRequest{ID: pending.ID, Name: "Renamed"})
+	requireCeremonyRefused(t, "UpdateUser", err)
+	requireCeremonyRefused(t, "SuspendUser", users.SuspendUser(ctx, pending.ID))
 }
 
 // TestTenantServiceCeremony_RechecksEveryCall proves the context re-verifies
