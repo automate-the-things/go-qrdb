@@ -53,7 +53,7 @@ async function getJSON(path: string): Promise<Record<string, unknown>> {
 async function openAdminView(page: Page, name: string): Promise<void> {
   await page.goto(UI_BASE_URL);
   await expect(page.getByText("Seal Manager")).toBeVisible({ timeout: LOAD_TIMEOUT });
-  await page.locator("aside").getByText(name, { exact: true }).click();
+  await page.locator("aside").getByRole("button", { name, exact: true }).click();
 }
 
 test("Cluster page reads and saves the node compaction policy on the server", async ({ page }) => {

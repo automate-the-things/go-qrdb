@@ -257,6 +257,20 @@ Each row is a read-only surface: the SDK method that returns it, its fields (`sd
 | user record (`users.get`) | username, email, name, tenantId, roleIds, lifecycle, system, certBindings[].thumbprint, kind, notAfter, createdAt, updatedAt | views/admin/UserDetail.svelte (form fields, lifecycle badge, bindings list) | admin-users.spec.ts dom/user-detail-roundtrip.spec.ts | *verified* |
 | metrics (/metrics, `admin.metrics`) | families[].name, help, type, samples[].name, labels, value | views/admin/Dashboard.svelte (Metrics card) | admin-metrics.spec.ts dom/metrics-roundtrip.spec.ts | *verified* |
 
+## Shell
+
+The frame every view mounts in (docs/gui/design.md, Shell). These rows reach no SDK method of their own; each is a surface of `src/components/shell/`, `src/lib/router/` or `src/App.svelte`.
+
+| surface | behaviour | UI | Playwright spec | gap |
+|---|---|---|---|---|
+| hash router | every page has a route (`#/access/users`, `#/keys/seal`, `#/t/<tenant>/db/<name>/<tool>`, `?sheet=seal`); a deep link opens its page; back and forward follow it | lib/router/routes.ts, lib/router/router.svelte.ts, views/MainApp.svelte | shell.spec.ts | *verified* |
+| rail | groups Home, Data, Databases, Access, Keys and seal, Cluster (raft only), Operations; a page the server refuses is not offered; collapses to icons | components/shell/Rail.svelte, RailServer.svelte, nav.ts | admin.spec.ts admin-sidebar-complete-nav.spec.ts web-mode-cluster-detection.spec.ts dom/tenant-user-access.spec.ts | *verified* |
+| drawer | below 900px the rail is a drawer: the toggle opens it, a navigation, the scrim or Escape closes it | components/shell/Rail.svelte | shell.spec.ts | *verified* |
+| ScopeSwitcher | server, tenant, database and page crumbs; the server and database crumbs are menus | components/shell/ScopeSwitcher.svelte, ContextBar.svelte | admin-dashboard.spec.ts web-mode-smoke.spec.ts shell.spec.ts | *verified* |
+| signet and seal sheet | the context bar's signet shows the seal store's state (or "Not encrypted"); it opens the seal sheet, which leads to Keys and seal | components/shell/ContextBar.svelte, SealSheet.svelte | shell.spec.ts admin.spec.ts dom/barrier-none.spec.ts | *verified* |
+| command palette | Ctrl-K or Cmd-K; goes to a page, a database or a command by name; arrows, Enter, Escape; focus returns | components/shell/CommandPalette.svelte | shell.spec.ts | *verified* |
+| unauthenticated screen | which certificate, how to install it, Redeem an invitation, Retry | App.svelte | web-mode-redeem-invitation.spec.ts | *verified* |
+
 ## Gap groups
 
 One group = one implementation lane, one view or area. Ordered by user value. Tier: *mocked* = `e2e/*.spec.ts` on the Wails/web mock with the API guard; *real* = `playwright.real.config.ts` against a real server.
@@ -268,7 +282,7 @@ One group = one implementation lane, one view or area. Ordered by user value. Ti
 | 3 | Users and roles | `users.delete`, `disable`, `enable`, `addCertBinding`, `removeCertBinding`, `getUserByCertThumbprint`; `roles.assign`, `unassign`, `delete` | views/admin/UserManager.svelte, UserDetail.svelte, RoleManager.svelte, RoleDetail.svelte; e2e/admin-users.spec.ts, e2e/admin-roles.spec.ts | mocked |
 | 4 | Invitations | `invitations.invite` (no e2e), `invitations.redeem` | components/admin/InviteUserModal.svelte; new redeem step in components/ConnectionManager.svelte; new e2e/admin-invitations.spec.ts | mocked; real for redeem |
 | 5 | KV and MVCC | `kv.get`, `exists`, `list`; `mvcc.compact`, `currentRevision`, `getRevision`, `getAtRevision`, `putWithLease` | views/user/KVExplorer.svelte, lib/kvRange.ts; e2e/kv-advanced.spec.ts, e2e/kv-explorer-restore.spec.ts | mocked; real for compact |
-| 6 | Volume pools | `volumePools.create`, `delete`, `get`, `list`, `listTenants`, `update` | new views/admin/VolumePoolManager.svelte and sidebar entry; pool picker in views/admin/TenantManager.svelte; new e2e/admin-volume-pools.spec.ts | mocked |
+| 6 | Volume pools | `volumePools.create`, `delete`, `get`, `list`, `listTenants`, `update` | new views/admin/VolumePoolManager.svelte and rail entry; pool picker in views/admin/TenantManager.svelte; new e2e/admin-volume-pools.spec.ts | mocked |
 | 7 | Tenant trust and holders | `tenants.addTrustAnchors`, `listTrustAnchors`, `removeTrustAnchor` (no e2e); `officers.registerTenantOfficer` | views/admin/TenantDetail.svelte, views/admin/TenantManager.svelte; new e2e/tenant-trust-anchors.spec.ts, e2e/tenant-holders.spec.ts | mocked |
 | 8 | Vector | `vector.batchUpsert`, `batchDeleteVectors`, `getVector`, `hybridSearch`, `updateMetadata` | views/user/VectorView.svelte; e2e/vector.spec.ts | mocked |
 | 9 | Time series | `timeSeries.aggregate`, `richQuery`, `getRetention`, `setRetention`, `write`, `writeBatch` | views/user/TimeSeriesView.svelte; e2e/timeseries-advanced.spec.ts | mocked; covered |
