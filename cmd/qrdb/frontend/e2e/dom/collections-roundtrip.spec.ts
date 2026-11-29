@@ -33,7 +33,7 @@ async function openCollections(page: import("@playwright/test").Page): Promise<v
   await page.goto(UI_BASE_URL);
   await expect(page.getByText("Seal Manager")).toBeVisible({ timeout: LOAD_TIMEOUT });
   await page.locator("aside").getByText("system", { exact: true }).first().click();
-  await expect(page.getByRole("heading", { name: "KV Store" })).toBeVisible({
+  await expect(page.getByRole("heading", { name: "Keys", exact: true })).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
   await page.locator("main nav").getByText("Collections", { exact: true }).click();
@@ -48,8 +48,8 @@ test("collection document round-trips create -> insert -> read -> delete against
   await openCollections(page);
 
   // --- Create a collection through the real REST path. -------------------
-  await page.getByRole("button", { name: "Create", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Create Collection" })).toBeVisible({
+  await page.getByRole("button", { name: "Create collection" }).click();
+  await expect(page.getByRole("heading", { name: "Create collection" })).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
   await page.locator("input[placeholder='Enter collection name']").fill("customers");
@@ -60,7 +60,7 @@ test("collection document round-trips create -> insert -> read -> delete against
 
   // Select it in the left panel.
   await page.getByRole("button", { name: /customers/ }).first().click();
-  await expect(page.locator("h3").filter({ hasText: "customers" })).toBeVisible({
+  await expect(page.getByTestId("collection-detail").getByRole("heading", { name: "customers" })).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
 

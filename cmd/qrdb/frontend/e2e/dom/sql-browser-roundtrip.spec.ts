@@ -35,7 +35,7 @@ test("SQL query executes against live KV data after enabling the protocol in Set
   await page.goto(UI_BASE_URL);
   await expect(page.getByText("Seal Manager")).toBeVisible({ timeout: LOAD_TIMEOUT });
   await page.locator("aside").getByText("system", { exact: true }).first().click();
-  await expect(page.getByRole("heading", { name: "KV Store" })).toBeVisible({
+  await expect(page.getByRole("heading", { name: "Keys", exact: true })).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
 

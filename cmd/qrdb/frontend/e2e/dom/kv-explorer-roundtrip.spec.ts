@@ -54,7 +54,7 @@ async function openDefaultKvStore(page: import("@playwright/test").Page): Promis
   await page.locator("aside").getByText("system", { exact: true }).first().click();
 
   // The default tool tab is the KV Store data view.
-  await expect(page.getByRole("heading", { name: "KV Store" })).toBeVisible({
+  await expect(page.getByRole("heading", { name: "Keys", exact: true })).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
 }
@@ -65,7 +65,7 @@ async function createEntry(
   key: string,
   value: string,
 ): Promise<void> {
-  await page.getByRole("button", { name: "Create", exact: true }).first().click();
+  await page.getByRole("button", { name: "Create entry" }).click();
   await page.locator("input[placeholder='Enter key']").fill(key);
   await page.locator("textarea[placeholder='Enter value (supports JSON)']").fill(value);
   await page.getByRole("button", { name: "Create", exact: true }).last().click();
@@ -92,7 +92,7 @@ test("KV value round-trips as plaintext through list, Details, and Edit (no base
 
   // 3) Opening Edit pre-fills the plaintext value (not base64).
   await page.getByRole("button", { name: "Edit" }).click();
-  await expect(page.getByText("Edit Entry")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.getByRole("heading", { name: "Edit entry" })).toBeVisible({ timeout: LOAD_TIMEOUT });
   const valueArea = page.locator("textarea[placeholder='Enter value (supports JSON)']");
   await expect(valueArea).toHaveValue(PLAINTEXT);
 

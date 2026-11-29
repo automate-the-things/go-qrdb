@@ -61,9 +61,9 @@ async function createCollection(
   name: string,
   idStrategy: string = "unix_nano",
 ): Promise<void> {
-  await page.getByRole("button", { name: "Create", exact: true }).click();
+  await page.getByRole("button", { name: "Create collection" }).click();
   await expect(
-    page.getByRole("heading", { name: "Create Collection" }),
+    page.getByRole("heading", { name: "Create collection" }),
   ).toBeVisible({ timeout: LOAD_TIMEOUT });
   await page
     .locator("input[placeholder='Enter collection name']")
@@ -83,7 +83,7 @@ async function createCollection(
 /** Select a collection from the panel. */
 async function selectCollection(page: Page, name: string): Promise<void> {
   await page.getByRole("button", { name: new RegExp(name) }).first().click();
-  await expect(page.locator("h3").filter({ hasText: name })).toBeVisible({
+  await expect(page.getByTestId("collection-detail").getByRole("heading", { name: name })).toBeVisible({
     timeout: 5_000,
   });
 }
@@ -97,9 +97,9 @@ async function insertDocument(page: Page, json: string): Promise<void> {
   await expect(insertBtn).toBeVisible({ timeout: 5_000 });
   await insertBtn.click();
 
-  const modal = page.locator(".modal");
+  const modal = page.getByRole("dialog");
   await expect(modal).toBeVisible({ timeout: 5_000 });
-  await modal.getByRole("button", { name: "JSON", exact: true }).click();
+  await modal.getByRole("radio", { name: "JSON", exact: true }).click();
   await modal.locator("textarea").fill(json);
   await modal.getByRole("button", { name: "Insert", exact: true }).click();
   await expect(page.getByText("Document inserted.").first()).toBeVisible({
@@ -144,7 +144,7 @@ test.describe("Collections CRUD", () => {
 
     // Try to create again with the same name
     await injectError(page, "CollectionBinding.Create", "collection already exists");
-    await page.getByRole("button", { name: "Create", exact: true }).click();
+    await page.getByRole("button", { name: "Create collection" }).click();
     await page
       .locator("input[placeholder='Enter collection name']")
       .fill("items");
@@ -317,7 +317,7 @@ test.describe("Collections CRUD", () => {
       "CollectionBinding.Create",
       "storage unavailable",
     );
-    await page.getByRole("button", { name: "Create", exact: true }).click();
+    await page.getByRole("button", { name: "Create collection" }).click();
     await page
       .locator("input[placeholder='Enter collection name']")
       .fill("fail-coll");

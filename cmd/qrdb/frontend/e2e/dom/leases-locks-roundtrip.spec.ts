@@ -41,7 +41,7 @@ async function openTool(page: Page, tool: "Leases" | "Locks"): Promise<void> {
   await expect(page.getByText("Seal Manager")).toBeVisible({ timeout: LOAD_TIMEOUT });
   // The fresh daemon ships a single kv-engine database named "system".
   await page.locator("aside").getByText("system", { exact: true }).first().click();
-  await expect(page.getByRole("heading", { name: "KV Store" })).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.getByRole("heading", { name: "Keys", exact: true })).toBeVisible({ timeout: LOAD_TIMEOUT });
   await page.getByRole("tab", { name: tool, exact: true }).or(
     page.getByRole("button", { name: tool, exact: true }),
   ).first().click();

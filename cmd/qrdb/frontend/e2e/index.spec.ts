@@ -36,9 +36,9 @@ async function navigateToIndexSection(page: import("@playwright/test").Page): Pr
   await navigateToCollections(page);
 
   // Create a collection named "users"
-  await page.getByRole("button", { name: "Create", exact: true }).click();
+  await page.getByRole("button", { name: "Create collection" }).click();
   await page.locator("input[placeholder='Enter collection name']").fill("users");
-  await page.locator(".modal").getByRole("button", { name: "Create" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Create" }).click();
   await expect(page.getByText('Collection "users" created.')).toBeVisible({ timeout: 5_000 });
 
   // Select the collection (use exact match to avoid matching the toast)
@@ -46,17 +46,17 @@ async function navigateToIndexSection(page: import("@playwright/test").Page): Pr
 
   // Navigate to the Indexes inner tab (scoped to the collection detail tablist,
   // which uses the "tabs tabs-bordered" class — distinct from the workspace TabBar).
-  await page.locator(".tabs.tabs-bordered").getByRole("tab", { name: "Indexes" }).click();
-  await expect(page.getByRole("tab", { name: "Manage" })).toBeVisible({ timeout: 5_000 });
+  await page.getByRole("tablist", { name: "Collection" }).getByRole("tab", { name: "Indexes" }).click();
+  await expect(page.getByRole("radio", { name: "Manage" })).toBeVisible({ timeout: 5_000 });
 }
 
 /** Create a collection, select it, switch to Indexes, and create an index on "email". */
 async function setupWithEmailIndex(page: import("@playwright/test").Page): Promise<void> {
   await navigateToIndexSection(page);
 
-  await page.getByRole("button", { name: "Create Index" }).click();
+  await page.getByRole("button", { name: "Create index" }).click();
   await page.locator("input[placeholder='Field name']").fill("email");
-  await page.locator(".modal").getByRole("button", { name: "Create" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Create" }).click();
   await expect(page.getByText(/Index "idx-db\.users\.email" created/)).toBeVisible({ timeout: 5_000 });
 }
 
@@ -77,11 +77,11 @@ async function insertDocument(
   await insertToolbarBtn.click();
 
   // Wait for the Insert Document modal to open.
-  const modal = page.locator(".modal");
+  const modal = page.getByRole("dialog");
   await expect(modal).toBeVisible({ timeout: 5_000 });
 
   // Switch to JSON mode to insert raw JSON (the FormModal defaults to Form mode).
-  await modal.getByRole("button", { name: "JSON", exact: true }).click();
+  await modal.getByRole("radio", { name: "JSON", exact: true }).click();
 
   // Fill in the JSON textarea.
   await modal.locator("textarea").fill(json);
@@ -106,7 +106,7 @@ test.describe("Collection Indexes", () => {
   test("shows empty index list on manage tab", async ({ page }) => {
     await navigateToIndexSection(page);
 
-    await expect(page.getByRole("button", { name: "Create Index" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Create index" })).toBeVisible();
     await expect(page.getByText("No indexes defined.")).toBeVisible();
   });
 
@@ -114,17 +114,17 @@ test.describe("Collection Indexes", () => {
     await navigateToIndexSection(page);
 
     // Open the Create Index modal.
-    await page.getByRole("button", { name: "Create Index" }).click();
-    await expect(page.locator(".modal").getByText("Create Index")).toBeVisible();
+    await page.getByRole("button", { name: "Create index" }).click();
+    await expect(page.getByRole("dialog").getByText("Create index")).toBeVisible();
 
     // Verify the auto-generated name preview is visible.
-    await expect(page.locator(".modal").getByText(/idx-db\.users\./)).toBeVisible();
+    await expect(page.getByRole("dialog").getByText(/idx-db\.users\./)).toBeVisible();
 
     // Fill in the field name.
     await page.locator("input[placeholder='Field name']").fill("email");
 
     // Submit.
-    await page.locator(".modal").getByRole("button", { name: "Create" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Create" }).click();
 
     // Success toast uses the full auto-generated name.
     await expect(page.getByText(/Index "idx-db\.users\.email" created/)).toBeVisible({ timeout: 5_000 });
@@ -136,10 +136,10 @@ test.describe("Collection Indexes", () => {
   test("create index with empty field name shows warning", async ({ page }) => {
     await navigateToIndexSection(page);
 
-    await page.getByRole("button", { name: "Create Index" }).click();
+    await page.getByRole("button", { name: "Create index" }).click();
 
     // Submit without filling in the field name.
-    await page.locator(".modal").getByRole("button", { name: "Create" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Create" }).click();
 
     await expect(page.getByText("Field name is required.")).toBeVisible({ timeout: 5_000 });
   });
@@ -147,10 +147,10 @@ test.describe("Collection Indexes", () => {
   test("index name preview shown in modal", async ({ page }) => {
     await navigateToIndexSection(page);
 
-    await page.getByRole("button", { name: "Create Index" }).click();
+    await page.getByRole("button", { name: "Create index" }).click();
 
     // The preview text shows the auto-generated name format even before typing.
-    await expect(page.locator(".modal").getByText(/idx-db\.users\./)).toBeVisible();
+    await expect(page.getByRole("dialog").getByText(/idx-db\.users\./)).toBeVisible();
   });
 
   test("can drop an index", async ({ page }) => {
@@ -160,8 +160,8 @@ test.describe("Collection Indexes", () => {
     await page.getByRole("button", { name: "Drop", exact: true }).click();
 
     // Confirm in the modal.
-    await expect(page.locator(".modal").getByRole("heading", { name: "Drop Index" })).toBeVisible();
-    await page.locator(".modal").getByRole("button", { name: "Drop" }).click();
+    await expect(page.getByRole("dialog").getByRole("heading", { name: "Drop index" })).toBeVisible();
+    await page.getByRole("dialog").getByRole("button", { name: "Drop" }).click();
 
     // Empty state reappears.
     await expect(page.getByText("No indexes defined.")).toBeVisible({ timeout: 5_000 });
@@ -171,11 +171,11 @@ test.describe("Collection Indexes", () => {
     await setupWithEmailIndex(page);
 
     // Query tab — dropdown contains an "email" option.
-    await page.getByRole("tab", { name: "Query" }).click();
+    await page.getByRole("radio", { name: "Query" }).click();
     await expect(page.locator("option", { hasText: "email" }).first()).toBeAttached();
 
     // Scan tab — dropdown also contains "email".
-    await page.getByRole("tab", { name: "Scan" }).click();
+    await page.getByRole("radio", { name: "Scan" }).click();
     await expect(page.locator("option", { hasText: "email" }).first()).toBeAttached();
   });
 
@@ -185,7 +185,7 @@ test.describe("Collection Indexes", () => {
     await page.getByRole("button", { name: "Refresh indexes" }).click();
 
     // Manage tab content still visible after refresh.
-    await expect(page.getByRole("button", { name: "Create Index" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Create index" })).toBeVisible();
   });
 
   // -------------------------------------------------------------------------
@@ -195,9 +195,9 @@ test.describe("Collection Indexes", () => {
   test("switch to query tab shows dropdown and value input", async ({ page }) => {
     await navigateToIndexSection(page);
 
-    await page.getByRole("tab", { name: "Query" }).click();
+    await page.getByRole("radio", { name: "Query" }).click();
 
-    await expect(page.locator("select").filter({ hasText: "-- select index --" })).toBeVisible();
+    await expect(page.locator("select").filter({ hasText: "Select an index" })).toBeVisible();
     await expect(page.locator("input[placeholder='Value to match']")).toBeVisible();
     await expect(page.getByRole("button", { name: "Query" })).toBeVisible();
     // Before any query is submitted the "No results" placeholder is shown.
@@ -207,7 +207,7 @@ test.describe("Collection Indexes", () => {
   test("query with no index selected shows warning", async ({ page }) => {
     await navigateToIndexSection(page);
 
-    await page.getByRole("tab", { name: "Query" }).click();
+    await page.getByRole("radio", { name: "Query" }).click();
 
     // Provide a value but leave the index unselected.
     await page.locator("input[placeholder='Value to match']").fill("test@example.com");
@@ -223,9 +223,9 @@ test.describe("Collection Indexes", () => {
   test("switch to scan tab shows dropdown and range inputs", async ({ page }) => {
     await navigateToIndexSection(page);
 
-    await page.getByRole("tab", { name: "Scan" }).click();
+    await page.getByRole("radio", { name: "Scan" }).click();
 
-    await expect(page.locator("select").filter({ hasText: "-- select index --" })).toBeVisible();
+    await expect(page.locator("select").filter({ hasText: "Select an index" })).toBeVisible();
     await expect(page.locator("input[placeholder='Start value']")).toBeVisible();
     await expect(page.locator("input[placeholder='End value']")).toBeVisible();
     await expect(page.getByRole("button", { name: "Scan" })).toBeVisible();
@@ -236,7 +236,7 @@ test.describe("Collection Indexes", () => {
   test("scan with no index selected shows warning", async ({ page }) => {
     await navigateToIndexSection(page);
 
-    await page.getByRole("tab", { name: "Scan" }).click();
+    await page.getByRole("radio", { name: "Scan" }).click();
 
     // Fill range inputs but leave index unselected.
     await page.locator("input[placeholder='Start value']").fill("a");
@@ -255,20 +255,20 @@ test.describe("Collection Indexes", () => {
 
     // No collection is selected — the collection detail tablist (with "Indexes" tab)
     // should not be rendered. The workspace-level TabBar has a different structure.
-    await expect(page.locator(".tabs.tabs-bordered").getByRole("tab", { name: "Indexes" })).not.toBeVisible();
+    await expect(page.getByRole("tablist", { name: "Collection" }).getByRole("tab", { name: "Indexes" })).not.toBeVisible();
   });
 
   test("switching to Documents tab hides index content", async ({ page }) => {
     await navigateToIndexSection(page);
 
     // Indexes tab is active — inner Manage/Query/Scan tabs are visible.
-    await expect(page.getByRole("tab", { name: "Manage" })).toBeVisible();
+    await expect(page.getByRole("radio", { name: "Manage" })).toBeVisible();
 
     // Switch back to Documents tab.
     await page.getByRole("tab", { name: "Documents" }).click();
 
     // Index inner tabs no longer visible.
-    await expect(page.getByRole("tab", { name: "Manage" })).not.toBeVisible();
+    await expect(page.getByRole("radio", { name: "Manage" })).not.toBeVisible();
   });
 
   // -------------------------------------------------------------------------
@@ -279,9 +279,9 @@ test.describe("Collection Indexes", () => {
     await navigateToCollections(page);
 
     // 1. Create the "users" collection.
-    await page.getByRole("button", { name: "Create", exact: true }).click();
+    await page.getByRole("button", { name: "Create collection" }).click();
     await page.locator("input[placeholder='Enter collection name']").fill("users");
-    await page.locator(".modal").getByRole("button", { name: "Create" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Create" }).click();
     await expect(page.getByText('Collection "users" created.')).toBeVisible({ timeout: 5_000 });
 
     // 2. Select the collection so the right panel appears.
@@ -293,19 +293,19 @@ test.describe("Collection Indexes", () => {
     await insertDocument(page, '{"f1":"test3","f2":1234,"f3":true}');
 
     // 4. Switch to Indexes tab and create index on field "f2".
-    await page.locator(".tabs.tabs-bordered").getByRole("tab", { name: "Indexes" }).click();
-    await expect(page.getByRole("tab", { name: "Manage" })).toBeVisible({ timeout: 5_000 });
-    await page.getByRole("button", { name: "Create Index" }).click();
+    await page.getByRole("tablist", { name: "Collection" }).getByRole("tab", { name: "Indexes" }).click();
+    await expect(page.getByRole("radio", { name: "Manage" })).toBeVisible({ timeout: 5_000 });
+    await page.getByRole("button", { name: "Create index" }).click();
     await page.locator("input[placeholder='Field name']").fill("f2");
-    await page.locator(".modal").getByRole("button", { name: "Create" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Create" }).click();
     await expect(page.getByText(/Index "idx-db\.users\.f2" created/)).toBeVisible({ timeout: 5_000 });
 
     // 5. Verify index appears in the manage table.
     await expect(page.getByRole("cell", { name: "f2" }).first()).toBeVisible({ timeout: 5_000 });
 
     // 6. Switch to Query sub-tab, select f2 index, query for value "123".
-    await page.getByRole("tab", { name: "Query" }).click();
-    await page.locator("select").filter({ hasText: "-- select index --" }).selectOption({ label: "f2" });
+    await page.getByRole("radio", { name: "Query" }).click();
+    await page.locator("select").filter({ hasText: "Select an index" }).selectOption({ label: "f2" });
     await page.locator("input[placeholder='Value to match']").fill("123");
     await page.getByRole("button", { name: "Query" }).click();
 
@@ -318,9 +318,9 @@ test.describe("Collection Indexes", () => {
     await navigateToCollections(page);
 
     // 1. Create collection and insert 3 documents.
-    await page.getByRole("button", { name: "Create", exact: true }).click();
+    await page.getByRole("button", { name: "Create collection" }).click();
     await page.locator("input[placeholder='Enter collection name']").fill("users");
-    await page.locator(".modal").getByRole("button", { name: "Create" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Create" }).click();
     await expect(page.getByText('Collection "users" created.')).toBeVisible({ timeout: 5_000 });
     await page.getByRole("button", { name: /users.*docs/ }).click();
 
@@ -329,16 +329,16 @@ test.describe("Collection Indexes", () => {
     await insertDocument(page, '{"f1":"test3","f2":1234,"f3":true}');
 
     // 2. Create index on "f2".
-    await page.locator(".tabs.tabs-bordered").getByRole("tab", { name: "Indexes" }).click();
-    await expect(page.getByRole("tab", { name: "Manage" })).toBeVisible({ timeout: 5_000 });
-    await page.getByRole("button", { name: "Create Index" }).click();
+    await page.getByRole("tablist", { name: "Collection" }).getByRole("tab", { name: "Indexes" }).click();
+    await expect(page.getByRole("radio", { name: "Manage" })).toBeVisible({ timeout: 5_000 });
+    await page.getByRole("button", { name: "Create index" }).click();
     await page.locator("input[placeholder='Field name']").fill("f2");
-    await page.locator(".modal").getByRole("button", { name: "Create" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Create" }).click();
     await expect(page.getByText(/Index "idx-db\.users\.f2" created/)).toBeVisible({ timeout: 5_000 });
 
     // 3. Switch to Scan sub-tab, select f2 index, scan range "1" to "200".
-    await page.getByRole("tab", { name: "Scan" }).click();
-    await page.locator("select").filter({ hasText: "-- select index --" }).selectOption({ label: "f2" });
+    await page.getByRole("radio", { name: "Scan" }).click();
+    await page.locator("select").filter({ hasText: "Select an index" }).selectOption({ label: "f2" });
     await page.locator("input[placeholder='Start value']").fill("1");
     await page.locator("input[placeholder='End value']").fill("200");
     await page.getByRole("button", { name: "Scan" }).click();
@@ -356,9 +356,9 @@ test.describe("Collection Indexes", () => {
     await navigateToCollections(page);
 
     // 1. Create collection.
-    await page.getByRole("button", { name: "Create", exact: true }).click();
+    await page.getByRole("button", { name: "Create collection" }).click();
     await page.locator("input[placeholder='Enter collection name']").fill("users");
-    await page.locator(".modal").getByRole("button", { name: "Create" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Create" }).click();
     await expect(page.getByText('Collection "users" created.')).toBeVisible({ timeout: 5_000 });
     await page.getByRole("button", { name: /users.*docs/ }).click();
 
@@ -366,19 +366,13 @@ test.describe("Collection Indexes", () => {
     await insertDocument(page, '{"email":"alice@test.com"}');
 
     // 3. Create unique index on "email".
-    await page.locator(".tabs.tabs-bordered").getByRole("tab", { name: "Indexes" }).click();
-    await expect(page.getByRole("tab", { name: "Manage" })).toBeVisible({ timeout: 5_000 });
-    await page.getByRole("button", { name: "Create Index" }).click();
+    await page.getByRole("tablist", { name: "Collection" }).getByRole("tab", { name: "Indexes" }).click();
+    await expect(page.getByRole("radio", { name: "Manage" })).toBeVisible({ timeout: 5_000 });
+    await page.getByRole("button", { name: "Create index" }).click();
     await page.locator("input[placeholder='Field name']").fill("email");
-    // Tick the unique checkbox.
-    const uniqueCheckbox = page.locator("input[type='checkbox']").filter({ hasText: /unique/i }).first();
-    if (await uniqueCheckbox.isVisible({ timeout: 1_000 }).catch(() => false)) {
-      await uniqueCheckbox.check();
-    } else {
-      // Checkbox may be labelled differently; find by proximity to "Unique" label.
-      await page.locator("label").filter({ hasText: /unique/i }).locator("input[type='checkbox']").check();
-    }
-    await page.locator(".modal").getByRole("button", { name: "Create" }).click();
+    // Turn on the unique switch.
+    await page.getByRole("switch", { name: "Unique" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Create" }).click();
     await expect(page.getByText(/Index "idx-db\.users\.email" created/)).toBeVisible({ timeout: 5_000 });
 
     // 4. Try to insert a second document with the same email — expect error toast.
@@ -390,9 +384,9 @@ test.describe("Collection Indexes", () => {
     await navigateToCollections(page);
 
     // 1. Create collection.
-    await page.getByRole("button", { name: "Create", exact: true }).click();
+    await page.getByRole("button", { name: "Create collection" }).click();
     await page.locator("input[placeholder='Enter collection name']").fill("users");
-    await page.locator(".modal").getByRole("button", { name: "Create" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Create" }).click();
     await expect(page.getByText('Collection "users" created.')).toBeVisible({ timeout: 5_000 });
     await page.getByRole("button", { name: /users.*docs/ }).click();
 
@@ -401,21 +395,21 @@ test.describe("Collection Indexes", () => {
     await insertDocument(page, '{"name":"bob"}');
 
     // 3. Create sparse index on "nickname".
-    await page.locator(".tabs.tabs-bordered").getByRole("tab", { name: "Indexes" }).click();
-    await expect(page.getByRole("tab", { name: "Manage" })).toBeVisible({ timeout: 5_000 });
-    await page.getByRole("button", { name: "Create Index" }).click();
+    await page.getByRole("tablist", { name: "Collection" }).getByRole("tab", { name: "Indexes" }).click();
+    await expect(page.getByRole("radio", { name: "Manage" })).toBeVisible({ timeout: 5_000 });
+    await page.getByRole("button", { name: "Create index" }).click();
     await page.locator("input[placeholder='Field name']").fill("nickname");
     // Tick the sparse checkbox.
     const sparseCheckbox = page.locator("label").filter({ hasText: /sparse/i }).locator("input[type='checkbox']");
     if (await sparseCheckbox.isVisible({ timeout: 1_000 }).catch(() => false)) {
       await sparseCheckbox.check();
     }
-    await page.locator(".modal").getByRole("button", { name: "Create" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Create" }).click();
     await expect(page.getByText(/Index "idx-db\.users\.nickname" created/)).toBeVisible({ timeout: 5_000 });
 
     // 4. Query for "ally" — should return exactly 1 result.
-    await page.getByRole("tab", { name: "Query" }).click();
-    await page.locator("select").filter({ hasText: "-- select index --" }).selectOption({ label: "nickname" });
+    await page.getByRole("radio", { name: "Query" }).click();
+    await page.locator("select").filter({ hasText: "Select an index" }).selectOption({ label: "nickname" });
     await page.locator("input[placeholder='Value to match']").fill("ally");
     await page.getByRole("button", { name: "Query" }).click();
 
@@ -423,8 +417,8 @@ test.describe("Collection Indexes", () => {
     await expect(queryRows).toHaveCount(1, { timeout: 5_000 });
 
     // 5. Scan entire range — should only have 1 entry (bob is skipped).
-    await page.getByRole("tab", { name: "Scan" }).click();
-    await page.locator("select").filter({ hasText: "-- select index --" }).selectOption({ label: "nickname" });
+    await page.getByRole("radio", { name: "Scan" }).click();
+    await page.locator("select").filter({ hasText: "Select an index" }).selectOption({ label: "nickname" });
     await page.locator("input[placeholder='Start value']").fill("a");
     await page.locator("input[placeholder='End value']").fill("\uFFFF");
     await page.getByRole("button", { name: "Scan" }).click();
@@ -439,9 +433,9 @@ test.describe("Collection Indexes", () => {
     await navigateToCollections(page);
 
     // 1. Create collection "testkv".
-    await page.getByRole("button", { name: "Create", exact: true }).click();
+    await page.getByRole("button", { name: "Create collection" }).click();
     await page.locator("input[placeholder='Enter collection name']").fill("testkv");
-    await page.locator(".modal").getByRole("button", { name: "Create" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Create" }).click();
     await expect(page.getByText('Collection "testkv" created.')).toBeVisible({ timeout: 5_000 });
     await page.getByRole("button", { name: /testkv.*docs/ }).click();
 
@@ -451,18 +445,18 @@ test.describe("Collection Indexes", () => {
     await insertDocument(page, '{"f2":1234}');
 
     // 3. Create a NUMERIC index on "f2".
-    await page.locator(".tabs.tabs-bordered").getByRole("tab", { name: "Indexes" }).click();
-    await expect(page.getByRole("tab", { name: "Manage" })).toBeVisible({ timeout: 5_000 });
-    await page.getByRole("button", { name: "Create Index" }).click();
+    await page.getByRole("tablist", { name: "Collection" }).getByRole("tab", { name: "Indexes" }).click();
+    await expect(page.getByRole("radio", { name: "Manage" })).toBeVisible({ timeout: 5_000 });
+    await page.getByRole("button", { name: "Create index" }).click();
     await page.locator("input[placeholder='Field name']").fill("f2");
     // Select the numeric value type.
-    await page.locator(".modal select").selectOption({ label: "Numeric (integer ordering)" });
-    await page.locator(".modal").getByRole("button", { name: "Create" }).click();
+    await page.getByRole("dialog").locator("select").selectOption({ label: "Numeric (integer ordering)" });
+    await page.getByRole("dialog").getByRole("button", { name: "Create" }).click();
     await expect(page.getByText(/Index "idx-db\.testkv\.f2" created/)).toBeVisible({ timeout: 5_000 });
 
     // 4. Scan [1, 222) — numerically: 5 and 123 are in range, 1234 is NOT.
-    await page.getByRole("tab", { name: "Scan" }).click();
-    await page.locator("select").filter({ hasText: "-- select index --" }).selectOption({ label: "f2" });
+    await page.getByRole("radio", { name: "Scan" }).click();
+    await page.locator("select").filter({ hasText: "Select an index" }).selectOption({ label: "f2" });
     await page.locator("input[placeholder='Start value']").fill("1");
     await page.locator("input[placeholder='End value']").fill("222");
     await page.getByRole("button", { name: "Scan" }).click();
@@ -481,9 +475,9 @@ test.describe("Collection Indexes", () => {
     await navigateToCollections(page);
 
     // 1. Create collection "testkv".
-    await page.getByRole("button", { name: "Create", exact: true }).click();
+    await page.getByRole("button", { name: "Create collection" }).click();
     await page.locator("input[placeholder='Enter collection name']").fill("testkv");
-    await page.locator(".modal").getByRole("button", { name: "Create" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Create" }).click();
     await expect(page.getByText('Collection "testkv" created.')).toBeVisible({ timeout: 5_000 });
     await page.getByRole("button", { name: /testkv.*docs/ }).click();
 
@@ -493,18 +487,18 @@ test.describe("Collection Indexes", () => {
     await insertDocument(page, '{"f2":1234}');
 
     // 3. Create a STRING (default) index on "f2".
-    await page.locator(".tabs.tabs-bordered").getByRole("tab", { name: "Indexes" }).click();
-    await expect(page.getByRole("tab", { name: "Manage" })).toBeVisible({ timeout: 5_000 });
-    await page.getByRole("button", { name: "Create Index" }).click();
+    await page.getByRole("tablist", { name: "Collection" }).getByRole("tab", { name: "Indexes" }).click();
+    await expect(page.getByRole("radio", { name: "Manage" })).toBeVisible({ timeout: 5_000 });
+    await page.getByRole("button", { name: "Create index" }).click();
     await page.locator("input[placeholder='Field name']").fill("f2");
     // Leave the default "String (lexicographic)" selection.
-    await page.locator(".modal").getByRole("button", { name: "Create" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Create" }).click();
     await expect(page.getByText(/Index "idx-db\.testkv\.f2" created/)).toBeVisible({ timeout: 5_000 });
 
     // 4. Scan [1, 222) — lexicographically: "1234" < "222" so 123 and 1234 are both in range;
     //    "5" >= "222" lexicographically so f2=5 is NOT included.
-    await page.getByRole("tab", { name: "Scan" }).click();
-    await page.locator("select").filter({ hasText: "-- select index --" }).selectOption({ label: "f2" });
+    await page.getByRole("radio", { name: "Scan" }).click();
+    await page.locator("select").filter({ hasText: "Select an index" }).selectOption({ label: "f2" });
     await page.locator("input[placeholder='Start value']").fill("1");
     await page.locator("input[placeholder='End value']").fill("222");
     await page.getByRole("button", { name: "Scan" }).click();
@@ -523,20 +517,20 @@ test.describe("Collection Indexes", () => {
     await navigateToIndexSection(page);
 
     // 1. Try creating an index with an empty field name.
-    await page.getByRole("button", { name: "Create Index" }).click();
-    await page.locator(".modal").getByRole("button", { name: "Create" }).click();
+    await page.getByRole("button", { name: "Create index" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Create" }).click();
     await expect(page.getByText("Field name is required.")).toBeVisible({ timeout: 5_000 });
     // Close the modal by clicking Cancel.
-    await page.locator(".modal").getByRole("button", { name: "Cancel" }).click();
-    await expect(page.locator(".modal")).not.toBeVisible({ timeout: 5_000 });
+    await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click();
+    await expect(page.getByRole("dialog")).not.toBeVisible({ timeout: 5_000 });
 
     // 2. Try querying without selecting an index or entering a value.
-    await page.getByRole("tab", { name: "Query" }).click();
+    await page.getByRole("radio", { name: "Query" }).click();
     await page.getByRole("button", { name: "Query" }).click();
     await expect(page.getByText("Select an index and provide a value to query.")).toBeVisible({ timeout: 5_000 });
 
     // 3. Try scanning without selecting an index.
-    await page.getByRole("tab", { name: "Scan" }).click();
+    await page.getByRole("radio", { name: "Scan" }).click();
     await page.getByRole("button", { name: "Scan" }).click();
     await expect(page.getByText("Select an index and provide start and end values.")).toBeVisible({ timeout: 5_000 });
   });

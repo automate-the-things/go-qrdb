@@ -42,7 +42,7 @@ async function openKV(page: Page): Promise<void> {
   await page.goto(UI_BASE_URL);
   await expect(page.getByText("Seal Manager")).toBeVisible({ timeout: LOAD_TIMEOUT });
   await page.locator("aside").getByText("system", { exact: true }).first().click();
-  await expect(page.getByRole("heading", { name: "KV Store" })).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.getByRole("heading", { name: "Keys", exact: true })).toBeVisible({ timeout: LOAD_TIMEOUT });
 }
 
 /** Expects a toast; on a miss, reports the toasts on screen. */
@@ -81,8 +81,8 @@ async function createInUI(page: Page, key: string, value: string, leaseId?: numb
     await details.getByRole("button", { name: "Close", exact: true }).click();
     await expect(details).toBeHidden({ timeout: LOAD_TIMEOUT });
   }
-  await page.getByRole("button", { name: "Create", exact: true }).first().click();
-  const modal = page.locator(".modal-box", { has: page.getByText("Create Entry") });
+  await page.getByRole("button", { name: "Create entry" }).click();
+  const modal = page.getByTestId("kv-form-sheet");
   await expect(modal).toBeVisible({ timeout: LOAD_TIMEOUT });
   await modal.getByPlaceholder("Enter key").fill(key);
   await modal.getByPlaceholder("Enter value (supports JSON)").fill(value);

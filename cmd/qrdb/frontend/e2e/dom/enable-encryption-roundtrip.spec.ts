@@ -80,7 +80,7 @@ test("none -> passphrase migration through the Seal Manager preserves data", asy
 
   // --- Seed data that must survive the migration. -------------------------
   await page.locator("aside").getByText("system", { exact: true }).first().click();
-  await expect(page.getByRole("heading", { name: "KV Store" })).toBeVisible({
+  await expect(page.getByRole("heading", { name: "Keys", exact: true })).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
   await page.getByRole("button", { name: "Create", exact: true }).first().click();
@@ -150,7 +150,7 @@ test("none -> passphrase migration through the Seal Manager preserves data", asy
   // --- Zero data loss: the pre-migration entry is still readable through
   // the real crypto path (decrypted under the new passphrase-derived key).
   await page.locator("aside").getByText("system", { exact: true }).first().click();
-  await expect(page.getByRole("heading", { name: "KV Store" })).toBeVisible({
+  await expect(page.getByRole("heading", { name: "Keys", exact: true })).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
   await expect(page.locator("table").getByText("survives/migration")).toBeVisible({

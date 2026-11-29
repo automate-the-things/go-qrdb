@@ -115,7 +115,7 @@ test.describe("KV Explorer revision probe across databases", () => {
 
 /** Creates an entry through the Create form; a lease id saves through putWithLease. */
 async function createEntry(page: Page, key: string, value: string, leaseId?: string): Promise<void> {
-  await page.getByRole("button", { name: "Create", exact: true }).first().click();
+  await page.getByRole("button", { name: "Create entry" }).click();
   await page.locator("input[placeholder='Enter key']").fill(key);
   await page.locator("textarea[placeholder='Enter value (supports JSON)']").fill(value);
   if (leaseId !== undefined) {
@@ -173,9 +173,9 @@ test.describe("KV Explorer MVCC operations", () => {
     await createEntry(page, "cmp/key", "new");
     await page.getByLabel("Compact revision").fill("2");
     await page.getByRole("button", { name: "Compact to revision" }).click();
-    const modal = page.locator(".modal");
-    await expect(modal.getByText("Compact History")).toBeVisible();
-    await modal.getByRole("button", { name: "Compact", exact: true }).click();
+    const modal = page.getByTestId("kv-compact-confirm");
+    await expect(modal.getByText("Compact history")).toBeVisible();
+    await page.getByTestId("kv-compact-confirm-confirm").click();
     await expect(page.getByText("Compacted history to revision 2")).toBeVisible({ timeout: 5_000 });
     expect(
       await page.evaluate(
@@ -195,7 +195,7 @@ test.describe("KV Explorer MVCC operations", () => {
     await page.getByLabel("Compact revision").fill("9");
     await page.getByRole("button", { name: "Compact to revision" }).click();
     await expect(page.getByText("Revision 9 is beyond the current revision 1.")).toBeVisible();
-    await expect(page.locator(".modal").getByText("Compact History")).not.toBeVisible();
+    await expect(page.getByTestId("kv-compact-confirm")).not.toBeVisible();
   });
 
   test("putWithLease saves an entry with a lease id", async ({ page }) => {
@@ -298,7 +298,7 @@ test.describe("KV Explorer MVCC operations", () => {
       await injectError(page, "MVCCBinding.Compact", "compaction refused");
       await page.getByLabel("Compact revision").fill("1");
       await page.getByRole("button", { name: "Compact to revision" }).click();
-      await page.locator(".modal").getByRole("button", { name: "Compact", exact: true }).click();
+      await page.getByTestId("kv-compact-confirm-confirm").click();
       await expect(page.getByText("compaction refused")).toBeVisible({ timeout: 5_000 });
     });
   });
@@ -354,7 +354,7 @@ test.describe("KV Explorer MVCC calls are scoped to the selected database", () =
     await createEntry(page, "scoped/key", "v");
     await page.getByLabel("Compact revision").fill("1");
     await page.getByRole("button", { name: "Compact to revision" }).click();
-    await page.locator(".modal").getByRole("button", { name: "Compact", exact: true }).click();
+    await page.getByTestId("kv-compact-confirm-confirm").click();
     await expect(page.getByText("Compacted history to revision 1")).toBeVisible({ timeout: 5_000 });
 
     const calls = await mvccCalls(page);
@@ -513,11 +513,11 @@ test.describe("KV Explorer MVCC calls are scoped to the selected database", () =
     await expect(page.getByRole("alert").filter({ hasText: 'Created "same/b"' })).toHaveCount(0, { timeout: LOAD_TIMEOUT });
 
     // kv-plain's first delete is still in flight when the user switches.
-    await page.getByLabel("Select row 1", { exact: true }).check();
-    await page.getByLabel("Select row 2", { exact: true }).check();
+    await page.getByLabel("Select same/a", { exact: true }).check();
+    await page.getByLabel("Select same/b", { exact: true }).check();
     await holdCall(page, method);
-    await page.getByRole("button", { name: "Delete 2" }).click();
-    await page.locator(".modal").getByRole("button", { name: "Delete" }).click();
+    await page.getByRole("button", { name: /Delete \d+ selected/ }).click();
+    await page.getByTestId("kv-bulk-delete-confirm-confirm").click();
     await expect.poll(() => heldCallCount(page, method), { timeout: LOAD_TIMEOUT }).toBe(1);
     await page.locator("aside").getByText("kv-mvcc").click();
     await expect(page.locator(".breadcrumbs").getByText("kv-mvcc", { exact: false })).toBeVisible({
@@ -561,9 +561,9 @@ test.describe("KV Explorer MVCC calls are scoped to the selected database", () =
     await expect(page.getByRole("alert").filter({ hasText: 'Created "same/b"' })).toHaveCount(0, { timeout: LOAD_TIMEOUT });
 
     // Rows are selected in kv-plain, then the user switches to kv-mvcc.
-    await page.getByLabel("Select row 1", { exact: true }).check();
-    await page.getByLabel("Select row 2", { exact: true }).check();
-    await expect(page.getByRole("button", { name: "Delete 2" })).toBeEnabled();
+    await page.getByLabel("Select same/a", { exact: true }).check();
+    await page.getByLabel("Select same/b", { exact: true }).check();
+    await expect(page.getByRole("button", { name: /Delete \d+ selected/ })).toBeEnabled();
     await page.locator("aside").getByText("kv-mvcc").click();
     await expect(page.locator(".breadcrumbs").getByText("kv-mvcc", { exact: false })).toBeVisible({
       timeout: LOAD_TIMEOUT,
@@ -571,10 +571,9 @@ test.describe("KV Explorer MVCC calls are scoped to the selected database", () =
     await expect(page.locator("table").getByText("mvcc-b")).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     // The selection did not follow the switch: nothing is offered for deletion.
-    await expect(page.getByRole("button", { name: "Delete 2" })).toHaveCount(0);
-    await expect(page.getByRole("button", { name: "Delete", exact: true })).toBeDisabled();
-    await expect(page.getByLabel("Select row 1", { exact: true })).not.toBeChecked();
-    await expect(page.getByLabel("Select row 2", { exact: true })).not.toBeChecked();
+    await expect(page.getByRole("button", { name: /Delete \d+ selected/ })).toHaveCount(0);
+    await expect(page.getByLabel("Select same/a", { exact: true })).not.toBeChecked();
+    await expect(page.getByLabel("Select same/b", { exact: true })).not.toBeChecked();
 
     // kv-mvcc keeps both keys, and so does kv-plain.
     await page.getByRole("button", { name: "Refresh" }).click();
@@ -608,7 +607,7 @@ test.describe("KV Explorer MVCC calls are scoped to the selected database", () =
     // covers it for a pointer click).
     const panel = await openRow(page, "same/a");
     await panel.getByRole("button", { name: "Delete", exact: true }).click();
-    const dialog = page.locator(".modal").filter({ hasText: "Delete Entry" });
+    const dialog = page.getByTestId("kv-delete-confirm");
     await expect(dialog).toBeVisible();
     await page.locator("aside").getByText("kv-mvcc").dispatchEvent("click");
     await expect(page.locator(".breadcrumbs").getByText("kv-mvcc", { exact: false })).toBeVisible({
@@ -617,7 +616,7 @@ test.describe("KV Explorer MVCC calls are scoped to the selected database", () =
     await expect(page.locator("table").getByText("mvcc-a")).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     // The confirmation went with the old database: nothing is left to confirm.
-    await expect(dialog).toHaveCount(0);
+    await expect(dialog).not.toBeVisible();
     await page.getByRole("button", { name: "Refresh" }).click();
     await expect(page.locator("table").getByText("mvcc-a")).toBeVisible({ timeout: LOAD_TIMEOUT });
     await page.locator("aside").getByText("kv-plain").click();

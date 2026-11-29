@@ -56,11 +56,11 @@ async function navigateToCollections(page: Page): Promise<void> {
 async function navigateToIndexes(page: Page, collectionName: string): Promise<void> {
   await navigateToCollections(page);
 
-  await page.getByRole("button", { name: "Create", exact: true }).click();
+  await page.getByRole("button", { name: "Create collection" }).click();
   await page
     .locator("input[placeholder='Enter collection name']")
     .fill(collectionName);
-  await page.locator(".modal").getByRole("button", { name: "Create" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Create" }).click();
   await expect(
     page.getByText(`Collection "${collectionName}" created`).first(),
   ).toBeVisible({ timeout: 5_000 });
@@ -72,18 +72,18 @@ async function navigateToIndexes(page: Page, collectionName: string): Promise<vo
   // The collection detail uses a tablist with class "tabs tabs-bordered" (no aria-controls).
   // The workspace TabBar uses aria-controls="tabpanel-*". We click the one WITHOUT
   // aria-controls to stay within the CollectionView rather than jumping to IndexManager.
-  const collectionTablist = page.locator("[role='tablist'].tabs.tabs-bordered");
+  const collectionTablist = page.getByRole("tablist", { name: "Collection" });
   await collectionTablist.getByRole("tab", { name: "Indexes" }).click();
-  await expect(page.getByRole("tab", { name: "Manage" })).toBeVisible({
+  await expect(page.getByRole("radio", { name: "Manage" })).toBeVisible({
     timeout: 5_000,
   });
 }
 
 /** Create an index on the given field. */
 async function createIndex(page: Page, fieldName: string): Promise<void> {
-  await page.getByRole("button", { name: "Create Index" }).click();
+  await page.getByRole("button", { name: "Create index" }).click();
   await page.locator("input[placeholder='Field name']").fill(fieldName);
-  await page.locator(".modal").getByRole("button", { name: "Create" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Create" }).click();
   await expect(
     page.getByText(new RegExp(`Index "index-ops-db\\..+\\.${fieldName}" created`)),
   ).toBeVisible({ timeout: 5_000 });
@@ -98,9 +98,9 @@ async function insertDocument(page: Page, json: string): Promise<void> {
   await expect(insertBtn).toBeVisible({ timeout: 5_000 });
   await insertBtn.click();
 
-  const modal = page.locator(".modal");
+  const modal = page.getByRole("dialog");
   await expect(modal).toBeVisible({ timeout: 5_000 });
-  await modal.getByRole("button", { name: "JSON", exact: true }).click();
+  await modal.getByRole("radio", { name: "JSON", exact: true }).click();
   await modal.locator("textarea").fill(json);
   await modal.getByRole("button", { name: "Insert", exact: true }).click();
   await expect(
@@ -144,9 +144,9 @@ test.describe("Index Operations", () => {
     await navigateToIndexes(page, "err-idx");
     await injectError(page, "IndexBinding.Create", "index storage full");
 
-    await page.getByRole("button", { name: "Create Index" }).click();
+    await page.getByRole("button", { name: "Create index" }).click();
     await page.locator("input[placeholder='Field name']").fill("bad-field");
-    await page.locator(".modal").getByRole("button", { name: "Create" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Create" }).click();
 
     await expect(page.getByText("index storage full")).toBeVisible({
       timeout: 5_000,
@@ -171,10 +171,10 @@ test.describe("Index Operations", () => {
 
     // Return to the collection-detail Indexes inner tab (class="tabs tabs-bordered").
     await page
-      .locator("[role='tablist'].tabs.tabs-bordered")
+      .getByRole("tablist", { name: "Collection" })
       .getByRole("tab", { name: "Indexes" })
       .click();
-    await expect(page.getByRole("tab", { name: "Manage" })).toBeVisible({
+    await expect(page.getByRole("radio", { name: "Manage" })).toBeVisible({
       timeout: 5_000,
     });
 
@@ -182,7 +182,7 @@ test.describe("Index Operations", () => {
     await createIndex(page, "email");
 
     // Switch to the Query inner tab
-    const queryTab = page.getByRole("tab", { name: "Query" });
+    const queryTab = page.getByRole("radio", { name: "Query" });
     await expect(queryTab).toBeVisible({ timeout: 5_000 });
     await queryTab.click();
 
@@ -210,7 +210,7 @@ test.describe("Index Operations", () => {
     await navigateToIndexes(page, "query-err");
     await createIndex(page, "name");
 
-    const queryTab = page.getByRole("tab", { name: "Query" });
+    const queryTab = page.getByRole("radio", { name: "Query" });
     if (!(await queryTab.isVisible({ timeout: 3_000 }))) return;
     await queryTab.click();
 
