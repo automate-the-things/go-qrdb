@@ -103,7 +103,7 @@ async function expectOpens(page: Page, name: string): Promise<void> {
   await openApp(page);
   await page.getByRole("button", { name, exact: true }).first().click();
   await expectWorkspace(page, name);
-  await expect(page.getByRole("heading", { name: "Key-Value Entries" })).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.getByRole("heading", { name: "Keys", exact: true })).toBeVisible({ timeout: LOAD_TIMEOUT });
   await expect(page.getByText("No data available")).toBeVisible({ timeout: LOAD_TIMEOUT });
   const errors = await page.locator(".toast .alert-error").allInnerTexts();
   expect(errors, "error toasts after opening the database").toEqual([]);

@@ -66,7 +66,7 @@ test("lease grant, keep-alive, revoke round-trip (UI ↔ live daemon)", async ({
   // --- Grant ---------------------------------------------------------------------
   await openTool(page, "Leases");
   await page.getByRole("button", { name: "Grant lease" }).first().click();
-  await page.getByPlaceholder("60").fill("300");
+  await page.getByLabel("Time to live, in seconds").fill("300");
   await page.getByRole("button", { name: "Grant", exact: true }).click();
   const granted = await expectToast(page, /Lease granted with ID \S+, TTL 300s\./);
   const leaseId = /ID (\S+),/.exec(granted)?.[1] ?? "";

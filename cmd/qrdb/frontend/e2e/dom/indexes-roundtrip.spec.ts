@@ -86,7 +86,7 @@ test("secondary index round-trips create -> query -> drop against the live backe
   });
 
   // --- Write indexed entries through the KV Store view. ------------------
-  await openTab(page, "Data", "KV Store");
+  await openTab(page, "Data", "Keys");
   await createEntry(page, "users/ada", '{"email": "ada@example.com"}');
   await createEntry(page, "users/bob", '{"email": "bob@example.com"}');
 

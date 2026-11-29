@@ -87,7 +87,7 @@ test("mvcc compact round-trip (UI ↔ live daemon)", async ({ page, request }) =
   await openKV(page);
   await page.getByLabel("Compact revision").fill(String(second));
   await page.getByRole("button", { name: "Compact to revision" }).click();
-  const modal = page.locator(".modal-box", { has: page.getByText("Compact History") });
+  const modal = page.getByRole("dialog", { name: "Compact history" });
   await expect(modal).toBeVisible({ timeout: LOAD_TIMEOUT });
   await expect(modal).toContainText(`older than ${second}`);
   await modal.getByRole("button", { name: "Compact", exact: true }).click();
@@ -104,7 +104,7 @@ test("mvcc compact round-trip (UI ↔ live daemon)", async ({ page, request }) =
   await openKV(page);
   await page.getByLabel("Compact revision").fill(String(first));
   await page.getByRole("button", { name: "Compact to revision" }).click();
-  await page.locator(".modal-box", { has: page.getByText("Compact History") })
+  await page.getByRole("dialog", { name: "Compact history" })
     .getByRole("button", { name: "Compact", exact: true }).click();
   await expect(page.locator(".toast .alert-error").last()).toBeVisible({ timeout: LOAD_TIMEOUT });
 });

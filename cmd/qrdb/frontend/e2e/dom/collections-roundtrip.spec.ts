@@ -37,7 +37,7 @@ async function openCollections(page: import("@playwright/test").Page): Promise<v
     timeout: LOAD_TIMEOUT,
   });
   await page.getByRole("tablist", { name: "Database tools" }).getByText("Collections", { exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Collections" })).toBeVisible({
+  await expect(page.getByRole("heading", { name: "Collections", exact: true, level: 1 })).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
 }
@@ -70,9 +70,9 @@ test("collection document round-trips create -> insert -> read -> delete against
   await expect(insertBtn).toBeVisible({ timeout: LOAD_TIMEOUT });
   await insertBtn.click();
 
-  const modal = page.locator(".modal");
+  const modal = page.getByRole("dialog");
   await expect(modal).toBeVisible({ timeout: LOAD_TIMEOUT });
-  await modal.getByRole("button", { name: "JSON", exact: true }).click();
+  await modal.getByRole("radio", { name: "JSON", exact: true }).click();
   await modal.locator("textarea").fill('{"name": "Ada Lovelace", "email": "ada@example.com"}');
   await modal.getByRole("button", { name: "Insert", exact: true }).click();
   await expect(page.getByText("Document inserted.").first()).toBeVisible({
@@ -91,17 +91,12 @@ test("collection document round-trips create -> insert -> read -> delete against
   await expect(page.getByText("Ada Lovelace").first()).toBeVisible({ timeout: LOAD_TIMEOUT });
 
   // --- Delete the document and prove it is gone server-side. -------------
-  // CrudTable deletion is checkbox-selection + toolbar Delete (no per-row
-  // delete button). Hard assertions — unlike the mocked-tier sibling, this
+  // The document table deletes by checkbox selection + the bulk Delete and
+  // its confirm. Hard assertions — unlike the mocked-tier sibling, this
   // must fail loudly if the deletion surface changes.
-  await page.locator("table tbody tr input[type='checkbox']").first().check();
-  await page.locator(".btn-error").filter({ hasText: /Delete/i }).first().click();
-  await page
-    .locator(".modal, .modal-box")
-    .locator("button")
-    .filter({ hasText: /Delete|Confirm/i })
-    .last()
-    .click();
+  await page.getByTestId("document-table").locator("tbody").getByRole("checkbox").first().check();
+  await page.getByRole("button", { name: "Delete 1 selected" }).click();
+  await page.getByTestId("document-bulk-delete-confirm-confirm").click();
   await expect(page.locator("table").getByText("Ada Lovelace")).toHaveCount(0, {
     timeout: LOAD_TIMEOUT,
   });

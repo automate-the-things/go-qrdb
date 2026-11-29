@@ -118,8 +118,8 @@ test("advanced vector operations round-trip through VectorView against the live 
     .getByRole("button", { name: /Create Namespace|New Namespace/i })
     .first()
     .click();
-  const modal = page.locator(".modal");
-  await expect(modal.getByRole("heading", { name: "Create Namespace" })).toBeVisible({
+  const modal = page.getByRole("dialog", { name: "Create namespace" });
+  await expect(modal.getByRole("heading", { name: "Create namespace" })).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
   await modal.locator("input[placeholder='Namespace name']").fill("docs");
