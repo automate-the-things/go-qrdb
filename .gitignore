@@ -100,7 +100,7 @@ trivy-results.sarif
 # unanchored `qrdbd` pattern above.
 cmd/qrdbd/data/
 
-# Web UI bundle, produced by `make webui` and consumed by the qrdbd_webui
+# Web UI bundle, staged by `make build` (_stage-webui) and consumed by the qrdbd_webui
 # build tag.
 cmd/qrdbd/webui_dist/
 

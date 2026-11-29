@@ -270,22 +270,42 @@ include test/integration/features.mk
 all: build test lint
 
 .PHONY: build
-build: build-server build-client
+build: build-server-webui build-client
 
+# build-server builds a headless qrdbd: no web UI, no node needed. The CI,
+# release and deps-bump images call it.
 .PHONY: build-server
 build-server:
 	$(GOBUILD) $(TAG_FLAG) -o bin/$(SERVER_BINARY) ./cmd/qrdbd
 
-# Build server with embedded web UI. Requires frontend to be built first.
+# build-server-webui builds the frontend, stages it into cmd/qrdbd/webui_dist
+# and builds qrdbd with the qrdbd_webui tag, which embeds it. `make build` uses it.
 .PHONY: build-server-webui
 build-server-webui: build-frontend _stage-webui
 	WITH_QRDBD_WEBUI=1 $(MAKE) build-server
 
 # Copy frontend dist into cmd/qrdbd/webui_dist/ for go:embed.
+WEBUI_SRC_DIST ?= cmd/qrdb/frontend/dist
 .PHONY: _stage-webui
 _stage-webui:
+	@if [ ! -f '$(WEBUI_SRC_DIST)/index.html' ]; then \
+		echo "_stage-webui: $(WEBUI_SRC_DIST)/index.html is missing; run 'make build-frontend' first" >&2; \
+		exit 1; \
+	fi
 	@rm -rf cmd/qrdbd/webui_dist
-	@cp -r cmd/qrdb/frontend/dist cmd/qrdbd/webui_dist
+	@cp -r '$(WEBUI_SRC_DIST)' cmd/qrdbd/webui_dist
+
+# test-webui-embed tests the qrdbd_webui build of cmd/qrdbd over a fixture
+# dist (cmd/qrdbd/testdata/webui_dist), staged and removed again.
+.PHONY: test-webui-embed
+test-webui-embed:
+	$(MAKE) _stage-webui WEBUI_SRC_DIST=cmd/qrdbd/testdata/webui_dist
+	WITH_QRDBD_WEBUI=1 $(MAKE) _test-webui-embed; \
+		rc=$$?; rm -rf cmd/qrdbd/webui_dist; exit $$rc
+
+.PHONY: _test-webui-embed
+_test-webui-embed:
+	$(GOTEST) $(TAG_FLAG) -run '^TestWebUIEmbed' ./cmd/qrdbd
 
 .PHONY: build-client
 build-client:
@@ -2572,9 +2592,11 @@ help:
 	@echo "go-qrdb Build System"
 	@echo ""
 	@echo "Primary:"
-	@echo "  all                    Build, test, and lint (default)"
-	@echo "  build                  Compile server and client binaries"
-	@echo "  build-server           Compile daemon binary to bin/qrdbd"
+	@echo "  all                    Build, test, and lint"
+	@echo "  build                  Compile qrdbd with the web UI embedded, and the client (default)"
+	@echo "  build-server           Compile a headless daemon binary to bin/qrdbd (no web UI, no node)"
+	@echo "  build-server-webui     Build the frontend and compile bin/qrdbd with it embedded (qrdbd_webui)"
+	@echo "  test-webui-embed       Test the qrdbd_webui build over a fixture web UI dist"
 	@echo "  build-client           Compile client binary in devcontainer (CLI + GUI)"
 	@echo "  clean                  Remove build artifacts, coverage, and frontend"
 	@echo "  proto                  Regenerate protobuf code"

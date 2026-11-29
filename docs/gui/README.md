@@ -356,7 +356,18 @@ make install-frontend    # npm install for TypeScript SDK + frontend
 make build-frontend      # Build TypeScript SDK + Vite frontend
 make build-client        # Build client binary in devcontainer (CLI + GUI)
 make dev-gui             # Wails dev mode with hot reload
+make build               # Default: qrdbd with the web UI embedded, plus the client
+make build-server-webui  # Build the frontend and embed it in bin/qrdbd (qrdbd_webui tag)
+make build-server        # Headless bin/qrdbd: no web UI, no node needed
+make test-webui-embed    # Test the qrdbd_webui build over a fixture dist
 ```
+
+The default `make build` serves the web UI from qrdbd: it builds the
+frontend, stages `cmd/qrdb/frontend/dist` into `cmd/qrdbd/webui_dist`
+(gitignored) and builds qrdbd with the `qrdbd_webui` tag, which embeds it.
+Without that tag, as in a bare `go build ./cmd/qrdbd` or `make build-server`,
+qrdbd is headless. `_stage-webui` stops with an error when the frontend dist
+has not been built.
 
 The `build-client` target produces a single binary with all frontend assets
 embedded via `//go:embed`. No external files are needed at runtime.
