@@ -17,7 +17,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import type { Client } from "@qrdb/sdk";
-  import { Sun, Moon } from "lucide-svelte";
+  import { Sun, Moon } from "@lucide/svelte";
   import { themeStore, toggleTheme } from "$stores/theme.svelte.ts";
   import { connManagerStore, disconnectProfile } from "$stores/connection-manager.svelte.ts";
   import PageHeader from "../../components/PageHeader.svelte";

@@ -24,7 +24,7 @@
     MetricFamily,
   } from "@qrdb/sdk";
   import { onMount, untrack } from "svelte";
-  import { XCircle, RefreshCw, ChevronRight, ChevronDown } from "lucide-svelte";
+  import { XCircle, RefreshCw, ChevronRight, ChevronDown } from "@lucide/svelte";
   import { showToast } from "$stores/toast.svelte.ts";
   import { connManagerStore } from "$stores/connection-manager.svelte.ts";
   import PageHeader from "../../components/PageHeader.svelte";

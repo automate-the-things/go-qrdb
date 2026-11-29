@@ -65,7 +65,7 @@
     Sun,
     Moon,
     Menu,
-  } from "lucide-svelte";
+  } from "@lucide/svelte";
   import logo from "../assets/logo.svg";
 
   // Layout components

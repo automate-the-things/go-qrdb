@@ -27,7 +27,7 @@
 -->
 <script lang="ts">
   import type { DatabaseInfo } from "@qrdb/sdk";
-  import { Database, Shield } from "lucide-svelte";
+  import { Database, Shield } from "@lucide/svelte";
   import DatabaseList from "./DatabaseList.svelte";
   import AdminNav from "./AdminNav.svelte";
   import { connManagerStore, hasAdminViews } from "$stores/connection-manager.svelte.ts";

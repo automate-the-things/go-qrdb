@@ -15,15 +15,12 @@
   limitations under the License.
 -->
 <script lang="ts">
-  // lucide-svelte icons are legacy Svelte 4 class components incompatible with
-  // Svelte 5 Component<T> under exactOptionalPropertyTypes.
-  import type { ComponentType } from "svelte";
+  import type { IconComponent } from "../ui/types.ts";
 
   interface Tab {
     id: string;
     label: string;
-    // lucide-svelte icons are class components.
-    icon?: ComponentType;
+    icon?: IconComponent;
     badge?: string | number;
   }
 
@@ -45,8 +42,8 @@
     <button
       class="-mb-px flex items-center gap-2 border-b-2 px-3 py-2 text-sm font-medium transition-colors
              {tab.id === activeTab
-               ? 'border-current text-base-content'
-               : 'border-transparent text-base-content/50 hover:text-base-content/70'}"
+        ? 'border-current text-base-content'
+        : 'border-transparent text-base-content/50 hover:text-base-content/70'}"
       style={tab.id === activeTab && accentColor ? `color: ${accentColor}` : ""}
       role="tab"
       aria-selected={tab.id === activeTab}

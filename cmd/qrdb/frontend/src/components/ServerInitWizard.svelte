@@ -16,7 +16,7 @@
 -->
 <script lang="ts">
   import type { Client, CeremonyHolderCertificate, CeremonyInitializeRequest, CeremonyOfficerRequest, OfficerStatus } from "@qrdb/sdk";
-  import { ShieldCheck, AlertCircle, AlertTriangle, RefreshCw, CheckCircle, Clock, Copy, Download } from "lucide-svelte";
+  import { ShieldCheck, AlertCircle, AlertTriangle, RefreshCw, CheckCircle, Clock, Copy, Download } from "@lucide/svelte";
   import StepIndicator from "./wizard/StepIndicator.svelte";
   import StepGlobalBarrier from "./wizard/setup/StepGlobalBarrier.svelte";
   import StepAdminCredential from "./wizard/setup/StepAdminCredential.svelte";

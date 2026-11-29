@@ -28,7 +28,7 @@
   import type { Column } from "../../components/core/DataTable/types.ts";
   import { CrudTable } from "../../components/core/CrudTable";
   import { showToast } from "../../stores/toast.svelte.ts";
-  import { CheckCircle, XCircle, Plus, Trash2 } from "lucide-svelte";
+  import { CheckCircle, XCircle, Plus, Trash2 } from "@lucide/svelte";
   import PageHeader from "../../components/PageHeader.svelte";
 
   let { client }: { client: Client } = $props();

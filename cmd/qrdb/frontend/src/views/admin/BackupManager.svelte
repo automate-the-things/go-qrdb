@@ -18,7 +18,7 @@
   import type { Client, BackupInfo, VerifyResult } from "@qrdb/sdk";
   import type { Column, RowClickEvent } from "../../components/core/DataTable/types.ts";
   import { onMount } from "svelte";
-  import { RefreshCw, ShieldCheck } from "lucide-svelte";
+  import { RefreshCw, ShieldCheck } from "@lucide/svelte";
   import { CrudTable } from "../../components/core/CrudTable";
   import FormModal from "../../components/FormModal.svelte";
   import ConfirmModal from "../../components/ConfirmModal.svelte";

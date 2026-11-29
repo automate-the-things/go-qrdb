@@ -17,7 +17,7 @@
 <script lang="ts">
   import type { Client, Role, DatabaseInfo } from "@qrdb/sdk";
   import { onMount } from "svelte";
-  import { ChevronLeft } from "lucide-svelte";
+  import { ChevronLeft } from "@lucide/svelte";
   import { showToast } from "$stores/toast.svelte.ts";
   import PermissionTreePicker from "../../components/admin/PermissionTreePicker.svelte";
   import TenantSelect from "../../components/admin/TenantSelect.svelte";

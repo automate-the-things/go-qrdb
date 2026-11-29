@@ -43,7 +43,7 @@
     KeyRound,
     Layers,
     Settings as SettingsIcon,
-  } from "lucide-svelte";
+  } from "@lucide/svelte";
   // lucide-svelte icons are legacy Svelte 4 class components.
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   type IconComponent = any;

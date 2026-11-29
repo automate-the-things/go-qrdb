@@ -16,7 +16,7 @@
 -->
 <script lang="ts">
   import type { Component } from "svelte";
-  import { MoreHorizontal } from "lucide-svelte";
+  import { MoreHorizontal } from "@lucide/svelte";
 
   type MenuItemVariant = "default" | "danger";
 

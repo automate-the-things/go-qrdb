@@ -31,7 +31,7 @@
     Copy,
     Download,
     Ticket,
-  } from "lucide-svelte";
+  } from "@lucide/svelte";
   import RedeemInvitationModal from "./RedeemInvitationModal.svelte";
   import EmbeddedServerPanel from "./EmbeddedServerPanel.svelte";
   import {

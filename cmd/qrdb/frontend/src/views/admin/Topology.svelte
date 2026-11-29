@@ -17,7 +17,7 @@
 <script lang="ts">
   import type { Client, TopologyResponse } from "@qrdb/sdk";
   import { onMount } from "svelte";
-  import { RefreshCw } from "lucide-svelte";
+  import { RefreshCw } from "@lucide/svelte";
   import { showToast } from "$stores/toast.svelte.ts";
   import PageHeader from "../../components/PageHeader.svelte";
 

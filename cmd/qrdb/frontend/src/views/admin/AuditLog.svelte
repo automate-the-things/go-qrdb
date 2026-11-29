@@ -19,7 +19,7 @@
   import { TransportError } from "@qrdb/sdk";
   import type { Column } from "../../components/core/DataTable/types.ts";
   import { onMount } from "svelte";
-  import { RefreshCw, ChevronRight } from "lucide-svelte";
+  import { RefreshCw, ChevronRight } from "@lucide/svelte";
   import { CrudTable } from "../../components/core/CrudTable";
   import PageHeader from "../../components/PageHeader.svelte";
   import SlidePanel from "../../components/core/SlidePanel.svelte";

@@ -26,7 +26,7 @@
 -->
 <script lang="ts">
   import type { DatabaseInfo } from "@qrdb/sdk";
-  import { Database, Plus } from "lucide-svelte";
+  import { Database, Plus } from "@lucide/svelte";
   import { navStore, navigateToDatabase, navigateToCreateDatabase } from "../../stores/navigation.svelte.ts";
 
   // ---------------------------------------------------------------------------

@@ -16,7 +16,7 @@
 -->
 <script lang="ts">
   import { showToast } from "../stores/toast.svelte.ts";
-  import { Copy } from "lucide-svelte";
+  import { Copy } from "@lucide/svelte";
 
   let {
     value,

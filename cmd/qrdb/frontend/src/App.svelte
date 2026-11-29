@@ -18,7 +18,7 @@
   import { onMount } from "svelte";
   import { getClient, isDesktop, TransportError } from "@qrdb/sdk";
   import type { Client, SealStatus } from "@qrdb/sdk";
-  import { Lock, Ticket, XCircle } from "lucide-svelte";
+  import { Lock, Ticket, XCircle } from "@lucide/svelte";
   import RedeemInvitationModal from "./components/RedeemInvitationModal.svelte";
   import MainApp from "./views/MainApp.svelte";
   import SealManager from "./views/admin/SealManager.svelte";

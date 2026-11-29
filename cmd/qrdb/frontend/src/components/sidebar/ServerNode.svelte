@@ -34,7 +34,7 @@
     Database,
     Shield,
     LogOut,
-  } from "lucide-svelte";
+  } from "@lucide/svelte";
   import type { ConnectionProfile, ConnectionState } from "../../stores/connection-manager.svelte.ts";
   import { hasAdminViews } from "../../stores/connection-manager.svelte.ts";
   import {

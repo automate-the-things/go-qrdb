@@ -26,7 +26,7 @@
   } from "@qrdb/sdk";
   import type { Column, RowClickEvent } from "../../components/core/DataTable/types.ts";
   import { onMount } from "svelte";
-  import { RefreshCw, Play, Zap } from "lucide-svelte";
+  import { RefreshCw, Play, Zap } from "@lucide/svelte";
   import DataTable from "../../components/core/DataTable/DataTable.svelte";
   import StatCard from "../../components/core/StatCard.svelte";
   import ConfirmModal from "../../components/ConfirmModal.svelte";
