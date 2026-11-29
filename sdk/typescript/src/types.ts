@@ -3583,6 +3583,49 @@ export interface TenantBarrierInitResponse {
 }
 
 /** Current seal state of a tenant's encryption barrier. */
+/** One retired tenant id (tenant.Tombstone). */
+export interface DeletedTenant {
+    /** The retired tenant id. */
+    readonly id: string;
+    /** The deleted tenant's display name. */
+    readonly name?: string;
+    /** The isolation the deleted tenant used. */
+    readonly isolationType?: string;
+    /** The volume pool the deleted tenant was placed on. */
+    readonly volumePool?: string;
+    /** When the deleted tenant was created. */
+    readonly createdAt?: string;
+    /** When the tenant was deleted. */
+    readonly deletedAt: string;
+    /** Empty for a deletion (retired for good), "undone" for an undone create. */
+    readonly state?: string;
+}
+
+/** One page of GET /v1/tenants/deleted/list (tenant.DeletedTenantsPage). */
+export interface DeletedTenantsPage {
+    readonly tombstones: readonly DeletedTenant[];
+    /** Resumes the listing after this page; empty on the last page. */
+    readonly nextPageToken?: string;
+}
+
+/** Options for tenants.listDeleted. */
+export interface ListDeletedTenantsOptions {
+    readonly pageSize?: number;
+    readonly pageToken?: string;
+}
+
+/** The report of POST /v1/tenants/deleted/reconcile (tenant.ReconcileReport). */
+export interface ReconcileDeletedTenantsReport {
+    /** The number of retired ids examined. */
+    readonly inspected: number;
+    /** The directories removed from this node. */
+    readonly reclaimed?: readonly { readonly tenantId: string; readonly path: string }[];
+    /** What was left in place. */
+    readonly skipped?: readonly { readonly tenantId: string; readonly path?: string; readonly reason: string }[];
+    /** The retired ids the pass could not fully reclaim. */
+    readonly failed?: readonly { readonly tenantId: string; readonly op: string; readonly path?: string; readonly error: string }[];
+}
+
 export interface TenantBarrierStatusResponse {
     /** Target tenant identifier. */
     readonly tenantId: string;

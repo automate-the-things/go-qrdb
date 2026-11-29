@@ -223,6 +223,9 @@ import type {
     TenantBarrierInitResponse,
     TenantBarrierUnsealRequest,
     TenantBarrierStatusResponse,
+    DeletedTenantsPage,
+    ListDeletedTenantsOptions,
+    ReconcileDeletedTenantsReport,
     UpdateTenantQuotasRequest,
     UpdateTenantQuotasResponse,
     UpdateTenantEntitlementsRequest,
@@ -1634,6 +1637,14 @@ export class WailsClient implements Client {
             },
             barrierStatus: async (tenantId: string): Promise<TenantBarrierStatusResponse> => {
                 return b.BarrierStatus(tenantId) as Promise<TenantBarrierStatusResponse>;
+            },
+            // The desktop app has no TenantBinding for the deleted-tenants
+            // routes: they are REST-only.
+            listDeleted: async (_opts?: ListDeletedTenantsOptions): Promise<DeletedTenantsPage> => {
+                throw new NotImplementedError('tenants.listDeleted');
+            },
+            reconcileDeleted: async (): Promise<ReconcileDeletedTenantsReport> => {
+                throw new NotImplementedError('tenants.reconcileDeleted');
             },
             updateQuotas: async (req: UpdateTenantQuotasRequest): Promise<UpdateTenantQuotasResponse> => {
                 return b.UpdateQuotas(toSnake(req)) as Promise<UpdateTenantQuotasResponse>;

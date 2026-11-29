@@ -221,6 +221,9 @@ import type {
     TenantBarrierInitResponse,
     TenantBarrierUnsealRequest,
     TenantBarrierStatusResponse,
+    DeletedTenantsPage,
+    ListDeletedTenantsOptions,
+    ReconcileDeletedTenantsReport,
     UpdateTenantQuotasRequest,
     UpdateTenantQuotasResponse,
     UpdateTenantEntitlementsRequest,
@@ -2104,6 +2107,16 @@ export interface TenantClient {
      * @returns The tenant barrier status.
      */
     barrierStatus(tenantId: string): Promise<TenantBarrierStatusResponse>;
+    /**
+     * One page of the retired tenant ids (GET /v1/tenants/deleted/list).
+     * REST only: the desktop client throws NotImplementedError.
+     */
+    listDeleted(opts?: ListDeletedTenantsOptions): Promise<DeletedTenantsPage>;
+    /**
+     * Reclaims what deleted tenants left on this node
+     * (POST /v1/tenants/deleted/reconcile). REST only.
+     */
+    reconcileDeleted(): Promise<ReconcileDeletedTenantsReport>;
 
     /**
      * Updates the resource quotas for a tenant.

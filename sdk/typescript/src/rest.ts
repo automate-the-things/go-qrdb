@@ -260,6 +260,9 @@ import type {
     TenantBarrierInitResponse,
     TenantBarrierUnsealRequest,
     TenantBarrierStatusResponse,
+    DeletedTenantsPage,
+    ListDeletedTenantsOptions,
+    ReconcileDeletedTenantsReport,
     UpdateTenantQuotasRequest,
     UpdateTenantQuotasResponse,
     UpdateTenantEntitlementsRequest,
@@ -2928,6 +2931,20 @@ export class RestClient implements Client {
                 this.ensureConnected();
                 return this.fetchJSON<TenantBarrierStatusResponse>(`/v1/tenants/${encodeURIComponent(tenantId)}/barrier/status`,
                 );
+            },
+            listDeleted: async (opts?: ListDeletedTenantsOptions): Promise<DeletedTenantsPage> => {
+                this.ensureConnected();
+                const q = new URLSearchParams();
+                if (opts?.pageSize !== undefined) q.set('page_size', String(opts.pageSize));
+                if (opts?.pageToken) q.set('page_token', opts.pageToken);
+                const qs = q.toString();
+                const path = qs === '' ? '/v1/tenants/deleted/list' : '/v1/tenants/deleted/list?' + qs;
+                const page = await this.fetchJSON<DeletedTenantsPage>(path);
+                return { ...page, tombstones: page.tombstones ?? [] };
+            },
+            reconcileDeleted: async (): Promise<ReconcileDeletedTenantsReport> => {
+                this.ensureConnected();
+                return this.fetchJSON<ReconcileDeletedTenantsReport>('/v1/tenants/deleted/reconcile', { method: 'POST' });
             },
             updateQuotas: async (req: UpdateTenantQuotasRequest): Promise<UpdateTenantQuotasResponse> => {
                 this.ensureConnected();
