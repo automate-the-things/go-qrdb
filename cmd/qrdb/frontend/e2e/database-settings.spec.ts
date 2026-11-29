@@ -239,7 +239,7 @@ test.describe("Admin - Database settings forms", () => {
     await expect(section.getByTestId("barrier-fixed-note")).toContainText(
       "fixed when the database is created",
     );
-    await expect(section.getByTestId("barrier-fixed-note")).toContainText("Share Holders");
+    await expect(section.getByTestId("barrier-fixed-note")).toContainText("share holders panel");
     // No edit controls: the backend refuses every transition they offered.
     await expect(section.getByRole("checkbox")).toHaveCount(0);
     await expect(section.getByRole("combobox")).toHaveCount(0);
