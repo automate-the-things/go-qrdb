@@ -43,6 +43,11 @@ func TestConsumedPIN_MapRequestRefusedBeforeIO(t *testing.T) {
 		{"so_pin_b64", map[string]any{"domain": "d", "so_pin_b64": zeroB64}, "SO PIN"},
 		{"user_pin", map[string]any{"so_pin": "so-1234", "user_pin": string(zero)}, "user PIN"},
 		{"user_pin_b64", map[string]any{"so_pin": "so-1234", "user_pin_b64": zeroB64}, "user PIN"},
+		// JSON sends a []byte as base64, so a _b64 []byte reaches the
+		// server as exactly its bytes.
+		{"so_pin_b64 bytes", map[string]any{"domain": "d", "so_pin_b64": make([]byte, 6)}, "SO PIN"},
+		{"user_pin_b64 bytes", map[string]any{"so_pin": "so-1234", "user_pin_b64": make([]byte, 6)}, "user PIN"},
+		{"user_pin bytes", map[string]any{"so_pin": "so-1234", "user_pin": make([]byte, 6)}, "user PIN"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -43,6 +43,15 @@ func TestRefuseConsumedPINs_GenericPayloads(t *testing.T) {
 		{"map live", map[string]any{"so_pin": "1234", "user_pin_b64": base64.StdEncoding.EncodeToString([]byte("5678"))}, ""},
 		{"map empty", map[string]any{"so_pin": "", "user_pin_b64": ""}, ""},
 		{"map bad b64", map[string]any{"so_pin_b64": "!!"}, ""},
+		// JSON sends a []byte as the base64 of its bytes, so the server
+		// decodes a _b64 []byte to exactly those bytes.
+		{"map so_pin_b64 bytes", map[string]any{"so_pin_b64": make([]byte, 6)}, consumedSOPIN},
+		{"map user_pin_b64 bytes", map[string]any{"user_pin_b64": make([]byte, 6)}, consumedUserPIN},
+		{"map so_pin_b64 live bytes", map[string]any{"so_pin_b64": []byte("1234")}, ""},
+		{"map so_pin_b64 secret", map[string]any{"so_pin_b64": Secret(zeroB64)}, consumedSOPIN},
+		{"map user_pin bytes", map[string]any{"user_pin": make([]byte, 6)}, consumedUserPIN},
+		{"map user_pin string", map[string]any{"user_pin": string(zero)}, consumedUserPIN},
+		{"map user_pin live bytes", map[string]any{"user_pin": []byte("5678")}, ""},
 		{"map other key", map[string]any{"secret": string(zero)}, ""},
 		{"map nil", map[string]any(nil), ""},
 		{"proto so_pin", &pb.BarrierRekeyStartRequest{SoPin: string(zero)}, consumedSOPIN},

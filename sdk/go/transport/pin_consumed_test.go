@@ -121,10 +121,27 @@ func TestRefuseConsumedPINs_NoPINsOrNil(t *testing.T) {
 		"nil":                  nil,
 		"typed nil":            (*BarrierInitializeRequest)(nil),
 		"request without PINs": &BarrierUnsealRequest{Secret: make([]byte, 8)},
-		"non-pointer":          BarrierSealRequest{SOPin: make(Secret, 4)},
+		"value without PINs":   BarrierUnsealRequest{Secret: make([]byte, 8)},
+		"live value":           BarrierSealRequest{SOPin: Secret("1234")},
+		"non-struct value":     42,
 	} {
 		if err := RefuseConsumedPINs("Request", req); err != nil {
 			t.Fatalf("%s: RefuseConsumedPINs = %v, want nil", name, err)
+		}
+	}
+}
+
+// TestRefuseConsumedPINs_Value pins that a request passed by value -- REST
+// marshals any value, so *req may be resent after its PIN was wiped -- is
+// refused exactly like the pointer.
+func TestRefuseConsumedPINs_Value(t *testing.T) {
+	for name, req := range map[string]any{
+		"seal":     BarrierSealRequest{SOPin: make(Secret, 4)},
+		"ceremony": CeremonyInitializeRequest{SOPin: Secret("1234"), UserPin: make(Secret, 4)},
+	} {
+		var cErr *ConsumedPINError
+		if err := RefuseConsumedPINs("Request", req); !errors.As(err, &cErr) {
+			t.Fatalf("%s: RefuseConsumedPINs = %v, want *ConsumedPINError", name, err)
 		}
 	}
 }

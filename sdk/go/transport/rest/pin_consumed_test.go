@@ -64,8 +64,15 @@ func TestConsumedPIN_RefusedBeforeIO(t *testing.T) {
 		"BarrierSeal": func(tr *Transport, so, _ transport.Secret) error {
 			return tr.Request(ctx, "BarrierSeal", &transport.BarrierSealRequest{SOPin: so}, nil)
 		},
+		// Request marshals any value, so *req resent after a wipe is refused too.
+		"BarrierSealValue": func(tr *Transport, so, _ transport.Secret) error {
+			return tr.Request(ctx, "BarrierSealValue", transport.BarrierSealRequest{SOPin: so}, nil)
+		},
+		"CeremonyInitializeValue": func(tr *Transport, so, user transport.Secret) error {
+			return tr.Request(ctx, "CeremonyInitializeValue", transport.CeremonyInitializeRequest{SOPin: so, UserPin: user}, nil)
+		},
 	}
-	userPIN := map[string]bool{"BarrierInitialize": true, "BarrierInitializeShamir": true, "CeremonyInitialize": true}
+	userPIN := map[string]bool{"BarrierInitialize": true, "BarrierInitializeShamir": true, "CeremonyInitialize": true, "CeremonyInitializeValue": true}
 	for name, call := range calls {
 		t.Run(name, func(t *testing.T) {
 			open := &Transport{config: &transport.Config{}}

@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strconv"
 	"sync"
 
@@ -230,11 +231,29 @@ func RefuseConsumedPINs(method string, req any) error {
 		field = consumedMapPIN(r)
 	case proto.Message:
 		field = consumedProtoPIN(r)
+	default:
+		field = consumedValuePIN(req)
 	}
 	if field != "" {
 		return &ConsumedPINError{Method: method, Field: field}
 	}
 	return nil
+}
+
+// consumedValuePIN checks a request passed by value: REST marshals any value,
+// so a *req resent after its PIN was wiped must be refused like the pointer.
+// The copy shares the value's PIN slices, so it reads the very bytes sent.
+func consumedValuePIN(req any) string {
+	v := reflect.ValueOf(req)
+	if !v.IsValid() || v.Kind() != reflect.Struct {
+		return ""
+	}
+	p := reflect.New(v.Type())
+	p.Elem().Set(v)
+	if c, ok := p.Interface().(consumedPINCarrier); ok {
+		return c.consumedPIN()
+	}
+	return ""
 }
 
 // pinArgs names the PIN arguments a server reads from a generic payload --
@@ -258,21 +277,29 @@ func consumedMapPIN(args map[string]any) string {
 }
 
 func consumedArg(v any, b64 bool) bool {
-	var s Secret
 	switch x := v.(type) {
-	case string:
-		s = Secret(x)
 	case []byte:
-		s = Secret(x)
+		// encoding/json sends a []byte as the base64 of its bytes, so under
+		// a _b64 key the server decodes exactly these bytes, and under a
+		// text key an all-zero buffer is a wiped PIN either way.
+		return Secret(x).consumed()
+	case string:
+		return consumedText(x, b64)
 	case Secret:
-		s = x
+		// Secret marshals as the JSON string of its bytes, like a string.
+		return consumedText(string(x), b64)
 	default:
 		return false
 	}
+}
+
+// consumedText reports whether the JSON string s carries a consumed PIN: s
+// itself under a text key, the bytes it base64-decodes to under a _b64 key.
+func consumedText(s string, b64 bool) bool {
 	if !b64 {
-		return s.consumed()
+		return Secret(s).consumed()
 	}
-	decoded, err := base64.StdEncoding.DecodeString(string(s))
+	decoded, err := base64.StdEncoding.DecodeString(s)
 	if err != nil {
 		return false
 	}
