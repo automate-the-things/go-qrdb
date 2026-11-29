@@ -70,6 +70,11 @@ func bootGet(t *testing.T, s storage.Storage, key string) string {
 // returns the key directory and key name it was sealed under.
 func seedStandaloneBackup(t *testing.T, dir, id string, src *bootUnitNode) (string, string) {
 	t.Helper()
+	return seedStandaloneBackupFrom(t, dir, id, src.provider())
+}
+
+func seedStandaloneBackupFrom(t *testing.T, dir, id string, units service.StandaloneUnitProvider) (string, string) {
+	t.Helper()
 	keyDir := t.TempDir()
 	key := make([]byte, 32)
 	for i := range key {
@@ -84,7 +89,7 @@ func seedStandaloneBackup(t *testing.T, dir, id string, src *bootUnitNode) (stri
 	}
 	defer func() { _ = store.Close() }()
 	svc, err := service.NewBackupService(nil,
-		service.WithStandaloneUnits(src.provider()),
+		service.WithStandaloneUnits(units),
 		service.WithBackupSink(backupsink.New(store)),
 		service.WithKeyDir(keyDir),
 		service.WithIDGenerator(func() string { return id }),
@@ -114,7 +119,7 @@ func TestRestoreStandaloneFromBackup_FullRoundTrip(t *testing.T) {
 
 	dst := newBootUnitNode(t)
 	f := &startFlags{backupDir: backupDir, backupKeyDir: keyDir, restoreBackupID: "sa-backup"}
-	if err := restoreStandaloneFromBackup(context.Background(), f, dst.provider(), nil, audit.FailClosed); err != nil {
+	if err := restoreStandaloneFromBackup(context.Background(), f, dst.provider(), service.RestorePartAll, nil, audit.FailClosed); err != nil {
 		t.Fatalf("restoreStandaloneFromBackup: %v", err)
 	}
 	if got := bootGet(t, dst.system, "default/s1"); got != "sys" {
@@ -127,7 +132,7 @@ func TestRestoreStandaloneFromBackup_FullRoundTrip(t *testing.T) {
 		t.Fatalf("audit trail = %q, %v; want %q", got, err, trail)
 	}
 
-	err := restoreStandaloneFromBackup(context.Background(), f, dst.provider(), nil, audit.FailClosed)
+	err := restoreStandaloneFromBackup(context.Background(), f, dst.provider(), service.RestorePartAll, nil, audit.FailClosed)
 	var notEmpty *service.RestoreTargetNotEmptyError
 	if !errors.As(err, &notEmpty) {
 		t.Fatalf("second restore = %v, want *service.RestoreTargetNotEmptyError", err)
@@ -140,7 +145,7 @@ func TestRestoreStandaloneFromBackup_RefusesRaftBackup(t *testing.T) {
 	backupDir := t.TempDir()
 	seedPlaintextBackup(t, backupDir, "raft-backup", 1, []byte("shard"))
 	f := &startFlags{backupDir: backupDir, restoreBackupID: "raft-backup"}
-	err := restoreStandaloneFromBackup(context.Background(), f, newBootUnitNode(t).provider(), nil, audit.FailClosed)
+	err := restoreStandaloneFromBackup(context.Background(), f, newBootUnitNode(t).provider(), service.RestorePartAll, nil, audit.FailClosed)
 	var mismatch *service.BackupRunModeMismatchError
 	if !errors.As(err, &mismatch) || mismatch.BackupMode != service.BackupRunModeRaft {
 		t.Fatalf("restore of a raft backup = %v, want *service.BackupRunModeMismatchError from raft", err)
@@ -151,13 +156,13 @@ func TestRestoreStandaloneFromBackup_RefusesRaftBackup(t *testing.T) {
 // plaintext restore path, and a missing source is refused before anything.
 func TestRestoreStandaloneFromBackup_RefusesPlaintextOptIn(t *testing.T) {
 	f := &startFlags{backupDir: t.TempDir(), restoreBackupID: "x", allowPlaintextRestore: true}
-	err := restoreStandaloneFromBackup(context.Background(), f, newBootUnitNode(t).provider(), nil, audit.FailClosed)
+	err := restoreStandaloneFromBackup(context.Background(), f, newBootUnitNode(t).provider(), service.RestorePartAll, nil, audit.FailClosed)
 	var addr *service.BackupAddressingModeError
 	if !errors.As(err, &addr) {
 		t.Fatalf("plaintext opt-in = %v, want *service.BackupAddressingModeError", err)
 	}
 	var src *RestoreBackupSourceRequiredError
-	if err := restoreStandaloneFromBackup(context.Background(), &startFlags{restoreBackupID: "x"}, newBootUnitNode(t).provider(), nil, audit.FailClosed); !errors.As(err, &src) {
+	if err := restoreStandaloneFromBackup(context.Background(), &startFlags{restoreBackupID: "x"}, newBootUnitNode(t).provider(), service.RestorePartAll, nil, audit.FailClosed); !errors.As(err, &src) {
 		t.Fatalf("no source = %v, want *RestoreBackupSourceRequiredError", err)
 	}
 }

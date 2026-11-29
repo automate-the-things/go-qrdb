@@ -233,7 +233,7 @@ func restoreShardFromBackup(ctx context.Context, f *startFlags, host *quicraft.H
 // *service.BackupRunModeMismatchError, a unit that already holds a record
 // with *service.RestoreTargetNotEmptyError, and --allow-plaintext-restore
 // with *service.BackupAddressingModeError: standalone has no plaintext path.
-func restoreStandaloneFromBackup(ctx context.Context, f *startFlags, units service.StandaloneUnitProvider, complianceAudit audit.AuditLogger, auditPolicy audit.FailurePolicy) error {
+func restoreStandaloneFromBackup(ctx context.Context, f *startFlags, units service.StandaloneUnitProvider, part service.RestorePart, complianceAudit audit.AuditLogger, auditPolicy audit.FailurePolicy) error {
 	if f.allowPlaintextRestore {
 		return &RestoreBackupError{Phase: "decrypt", BackupID: f.restoreBackupID,
 			Err: &service.BackupAddressingModeError{Field: "allow_plaintext_restore", Mode: service.BackupRunModeStandalone}}
@@ -279,9 +279,10 @@ func restoreStandaloneFromBackup(ctx context.Context, f *startFlags, units servi
 	if _, err := backupSvc.RestoreBackup(ctx, service.RestoreOptions{
 		BackupID:         f.restoreBackupID,
 		DecryptionKeyRef: f.restoreDecryptionKeyRef,
+		Part:             part,
 	}); err != nil {
 		return &RestoreBackupError{Phase: "import", BackupID: f.restoreBackupID, Err: err}
 	}
-	slog.Info("offline standalone restore: complete", "backup_id", f.restoreBackupID)
+	slog.Info("offline standalone restore: part complete", "backup_id", f.restoreBackupID, "part", int(part))
 	return nil
 }

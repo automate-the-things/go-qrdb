@@ -1623,6 +1623,17 @@ func runStart(f *startFlags) (err error) {
 	if err := os.MkdirAll(f.dataDir, 0o700); err != nil {
 		return &DataDirError{Path: f.dataDir, Err: err}
 	}
+	// A standalone boot restore brings the compliance trail back first: the
+	// trail file must hold the backup's records before this process opens
+	// it and appends its own (#1777). The data units follow after unseal.
+	bootRestore := f.mode == capabilities.ModeStandalone && f.restoreBackupID != ""
+	units := newStandaloneUnits(nil)
+	if bootRestore {
+		if err := restoreStandaloneFromBackup(sigCtx, f, units.provider(complianceAuditPath(f.dataDir)),
+			service.RestorePartAudit, nil, auditPolicy); err != nil {
+			return err
+		}
+	}
 	complianceAudit, err := openComplianceAudit(sigCtx, f.dataDir, f.processHardening)
 	if err != nil {
 		return err
@@ -1865,6 +1876,22 @@ func runStart(f *startFlags) (err error) {
 				nodeCloser = localDataPlaneCloser{local: local, storage: stg}
 				slog.Info("standalone mode: raft-free data plane composed",
 					slog.String("backend", string(localBackend)))
+				units.attachSystem(stg, local)
+				if bootRestore {
+					// Unsealed, and nothing has written the system store
+					// yet: import the system unit before the catalog,
+					// users and roles are read or bootstrapped (#1777).
+					var present []string
+					if sealSub != nil && sealSub.BarrierRegistry != nil {
+						present = sealSub.BarrierRegistry.ListTenants()
+					}
+					units.beginBootRestore(present)
+					if err := restoreStandaloneFromBackup(sigCtx, f, units.provider(complianceAuditPath(f.dataDir)),
+						service.RestorePartSystem, complianceAudit, auditPolicy); err != nil {
+						_ = nodeCloser.Close()
+						return err
+					}
+				}
 			} else {
 				h, err := initializeNode(sigCtx, f, bundle, complianceAudit, auditPolicy)
 				if err != nil {
@@ -2058,7 +2085,14 @@ func runStart(f *startFlags) (err error) {
 				sealPauser = shardPauser
 			}
 
+			// A standalone node's backups are its units: the system store,
+			// each isolated tenant, the compliance trail (#1777).
+			var unitProvider service.StandaloneUnitProvider
+			if standalone {
+				unitProvider = units.provider(complianceAuditPath(f.dataDir))
+			}
 			svcNode, err := lifecycle.BuildServices(sigCtx, lifecycle.Infra{
+				StandaloneUnits:      unitProvider,
 				ClusterSealer:        clusterSeal,
 				ShardPauser:          sealPauser,
 				AuthMethodVocabulary: authMethods.IsAuthMethod,
@@ -2593,6 +2627,23 @@ func runStart(f *startFlags) (err error) {
 			if !homesAttached && barrierRegistry != nil {
 				slog.Warn("isolated tenants' home stores are not available on this node; their requests fail closed")
 			}
+			if standalone && barrierRegistry != nil {
+				units.attachTenants(barrierRegistry, tenantHostReg)
+			}
+			if standalone && bootRestore {
+				// The tenant units import once their barriers and hosts
+				// exist and before any listener opens; a failure stops
+				// the boot with its error (#1777).
+				err := restoreStandaloneFromBackup(sigCtx, f, units.provider(complianceAuditPath(f.dataDir)),
+					service.RestorePartTenants, complianceAudit, auditPolicy)
+				units.endBootRestore()
+				if err != nil {
+					return err
+				}
+				// The restore ran; an in-process recycle of this body does
+				// not repeat it.
+				bootRestore = false
+			}
 			shardPauser.SetTenants(raftBackendReg, tenantHostReg)
 			// Security review item 4(a): publish the just-built registry to
 			// sealSub.VolumeLifecycle's close-before-lock closure, which has
@@ -3124,7 +3175,7 @@ func runStart(f *startFlags) (err error) {
 				// bootstrapUserRoleStores). No additional CreateTenant call is
 				// needed here; first-boot is idempotent across daemon restarts.
 			}
-			if svcNode.Backup != nil && !standalone {
+			if svcNode.Backup != nil {
 				serverOpts = append(serverOpts, server.WithBackupService(svcNode.Backup))
 			}
 			if svcNode.Rebalance != nil && !standalone {

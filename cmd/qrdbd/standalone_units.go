@@ -1,0 +1,158 @@
+package main
+
+import (
+	"context"
+	"path/filepath"
+	"sort"
+	"sync"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/server"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
+)
+
+// backupFencer is the standalone data plane's write fence
+// (backend.LocalBackend.Fence).
+type backupFencer interface {
+	Fence(ctx context.Context) (func(), error)
+}
+
+// standaloneUnits is a standalone node's backup unit provider, composed in
+// the order the boot builds its parts: the system unit once the raft-free
+// data plane exists, the tenant units once the barrier registry and the
+// tenant host registry do. A part not attached yet has no units.
+type standaloneUnits struct {
+	mu        sync.RWMutex
+	system    storage.Storage
+	fencer    backupFencer
+	databases []string
+	barriers  *seal.BarrierRegistry
+	hosts     *server.TenantHostRegistry
+	// restoring holds the tenants a boot restore brings back: absent from
+	// the node when the restore began, so each is a tenant the restore
+	// creates (and discards on failure) even when the restored system
+	// unit's catalog has re-registered its barrier since.
+	restoring map[string]bool
+}
+
+func newStandaloneUnits(databases []string) *standaloneUnits {
+	return &standaloneUnits{databases: append([]string(nil), databases...)}
+}
+
+// attachSystem attaches the system unit: the data plane's store and fence.
+func (u *standaloneUnits) attachSystem(stg storage.Storage, fencer backupFencer) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.system, u.fencer = stg, fencer
+}
+
+// attachTenants attaches the isolated tenants' units.
+func (u *standaloneUnits) attachTenants(barriers *seal.BarrierRegistry, hosts *server.TenantHostRegistry) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.barriers, u.hosts = barriers, hosts
+}
+
+// beginBootRestore records the tenants the node holds before a boot
+// restore imports anything; every other tenant is one the restore creates.
+func (u *standaloneUnits) beginBootRestore(present []string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.restoring = map[string]bool{}
+	for _, id := range present {
+		u.restoring[id] = false
+	}
+}
+
+// endBootRestore ends the boot restore's view of created tenants.
+func (u *standaloneUnits) endBootRestore() {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.restoring = nil
+}
+
+func (u *standaloneUnits) fence(ctx context.Context) (func(), error) {
+	u.mu.RLock()
+	f := u.fencer
+	u.mu.RUnlock()
+	if f == nil {
+		return func() {}, nil
+	}
+	return f.Fence(ctx)
+}
+
+// systemDatabasePrefix returns every prefix a system database's keys sit
+// under in the system store.
+func systemDatabasePrefix(db string) [][]byte {
+	ps := service.NamespacedKeyPrefixes(tenant.ComposeNamespace(tenantid.System, db))
+	out := make([][]byte, 0, len(ps))
+	for _, p := range ps {
+		out = append(out, []byte(p))
+	}
+	return out
+}
+
+func (u *standaloneUnits) sources(ctx context.Context, create []service.BackupUnit) ([]service.StandaloneUnitSource, error) {
+	u.mu.RLock()
+	system, barriers, hosts := u.system, u.barriers, u.hosts
+	var preexisting map[string]bool
+	if u.restoring != nil {
+		preexisting = make(map[string]bool, len(u.restoring))
+		for id := range u.restoring {
+			preexisting[id] = true
+		}
+	}
+	u.mu.RUnlock()
+
+	var out []service.StandaloneUnitSource
+	if system != nil {
+		out = append(out, service.StandaloneUnitSource{
+			Unit:           service.BackupUnit{Kind: service.BackupUnitSystem, Databases: u.databases},
+			Store:          system,
+			DatabasePrefix: systemDatabasePrefix,
+		})
+	}
+	if barriers == nil {
+		return out, nil
+	}
+	var existing []string
+	for _, id := range barriers.ListTenants() {
+		if id == tenantid.System {
+			continue
+		}
+		if preexisting != nil && !preexisting[id] {
+			// Registered by the restored system unit's catalog during
+			// this boot restore: the restore creates it.
+			continue
+		}
+		existing = append(existing, id)
+	}
+	sort.Strings(existing)
+	hooks := server.StandaloneTenantHooks(barriers, hosts)
+	register := hooks.Create
+	hooks.Create = func(ctx context.Context, id string) error {
+		if _, err := barriers.GetTenant(id); err == nil {
+			return nil
+		}
+		return register(ctx, id)
+	}
+	tenants, err := server.TenantShardSources(ctx, hosts, existing, create, hooks)
+	if err != nil {
+		return nil, err
+	}
+	return append(out, tenants...), nil
+}
+
+// provider returns the unit provider over this composition; auditPath is
+// the node's compliance trail file.
+func (u *standaloneUnits) provider(auditPath string) *service.LocalUnitProvider {
+	return service.NewLocalUnitProvider(service.BackupFenceFunc(u.fence), u.sources, auditPath)
+}
+
+// complianceAuditPath is the node's compliance trail file below dataDir.
+func complianceAuditPath(dataDir string) string {
+	return filepath.Join(dataDir, complianceAuditFile)
+}
