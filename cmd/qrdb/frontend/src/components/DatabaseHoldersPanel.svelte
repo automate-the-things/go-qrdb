@@ -39,6 +39,13 @@
   import { onMount } from "svelte";
   import HolderEnrolmentForms from "./wizard/HolderEnrolmentForms.svelte";
   import HolderRekeyPanel from "./HolderRekeyPanel.svelte";
+  import { RefreshCw, Users } from "@lucide/svelte";
+  import { Button, EmptyState, Skeleton, Table } from "./ui/index.ts";
+  import type { Column } from "./ui/index.ts";
+
+  const DANGER = "rounded-lg border border-wax/40 bg-wax/10 p-3 text-sm text-bone";
+  const WARN = "rounded-lg border border-brass/40 bg-brass/10 p-3 text-sm text-bone";
+  const OK = "rounded-lg border border-verdigris/40 bg-verdigris/10 p-3 text-sm text-bone";
 
   let {
     client,
@@ -84,6 +91,14 @@
    * enrolment past N -- so Initialize, which needs exactly N, cannot run.
    */
   let overLimit = $derived(!initialized && sharesTotal > 0 && holders.length > sharesTotal);
+  /** Before initialization a holder can still be removed. */
+  let holderColumns = $derived<Column<OfficerStatus>[]>([
+    { id: "username", label: "Holder", mono: true },
+    { id: "role", label: "Role" },
+    { id: "shareIndex", label: "Share", numeric: true },
+    { id: "claim", label: "Claim" },
+    ...(initialized ? [] : [{ id: "actions", label: "Actions", width: "w-24" }]),
+  ]);
 
   async function load(): Promise<void> {
     loading = true;
@@ -140,102 +155,71 @@
   });
 </script>
 
-<div class="card bg-base-200 shadow" data-testid="db-holders-panel">
-  <div class="card-body space-y-4">
+<section class="rounded-lg border border-pewter bg-felt p-4" aria-labelledby="db-holders-h" data-testid="db-holders-panel">
+  <div class="space-y-4">
     <div class="flex items-center justify-between">
-      <h3 class="card-title text-base">Share Holders</h3>
-      <button class="btn btn-ghost btn-xs" onclick={() => void load()} data-testid="db-holders-refresh">Refresh</button>
+      <h2 id="db-holders-h" class="text-sm font-semibold text-bone">Share holders</h2>
+      <Button variant="ghost" size="sm" icon={RefreshCw} onclick={() => void load()} data-testid="db-holders-refresh">Refresh</Button>
     </div>
 
     {#if loading}
-      <span class="loading loading-spinner loading-sm"></span>
+      <Skeleton lines={3} label="Loading the share holders" />
     {:else if error}
-      <div role="alert" class="alert alert-error text-sm" data-testid="db-holders-load-error">
-        <span>{error}</span>
-      </div>
+      <div role="alert" class={DANGER} data-testid="db-holders-load-error">{error}</div>
     {:else}
       {#if split !== null}
-        <div class="alert alert-success text-sm" data-testid="db-holders-initialized">
-          <span>
-            Custody initialized: {split.threshold}-of-{split.totalShares}, {split.shareCount}
-            sealed envelopes waiting to be claimed. Each holder claims theirs with
-            <code>qrdb database barrier-officer claim --database {database}</code>.
-          </span>
+        <div class={OK} data-testid="db-holders-initialized">
+          Custody initialized: {split.threshold}-of-{split.totalShares}, {split.shareCount}
+          sealed envelopes waiting to be claimed. Each holder claims theirs with
+          <code class="font-mono">qrdb database barrier-officer claim --database {database}</code>.
         </div>
       {/if}
 
-      {#if holders.length === 0}
-        <div class="bg-base-300 rounded-lg p-4 text-center text-sm text-base-content/60">
-          No share holders enrolled.
-        </div>
-      {:else}
-        <div class="overflow-x-auto">
-          <table class="table table-sm" data-testid="db-holders-table">
-            <thead>
-              <tr>
-                <th>Holder</th>
-                <th>Role</th>
-                <th>Share #</th>
-                <th>Claim</th>
-                {#if !initialized}
-                  <th></th>
-                {/if}
-              </tr>
-            </thead>
-            <tbody>
-              {#each holders as holder (holder.username)}
-                <tr>
-                  <td class="font-mono text-sm">{holder.username}</td>
-                  <td class="text-xs">{holder.role}</td>
-                  <td class="text-center">{holder.shareIndex}</td>
-                  <td class="text-xs">
-                    {holder.claimedAt ? "Claimed" : holder.sharePending ? "Pending" : "Not claimed"}
-                  </td>
-                  {#if !initialized}
-                    <td class="text-right">
-                      <button
-                        class="btn btn-ghost btn-xs"
-                        disabled={unenrolling !== ""}
-                        onclick={() => void unenrol(holder.username)}
-                        data-testid="db-holder-unenrol-{holder.username}"
-                      >
-                        {#if unenrolling === holder.username}
-                          <span class="loading loading-spinner loading-xs"></span>
-                        {/if}
-                        Remove
-                      </button>
-                    </td>
-                  {/if}
-                </tr>
-              {/each}
-            </tbody>
-          </table>
-        </div>
-        {#if unenrolError}
-          <div role="alert" class="alert alert-error text-sm" data-testid="db-holders-unenrol-error">
-            <span>{unenrolError}</span>
-          </div>
-        {/if}
+      <Table columns={holderColumns} rows={holders} rowkey={(h) => h.username} caption="Share holders" data-testid="db-holders-table">
+        {#snippet cell(holder, col)}
+          {#if col.id === "claim"}
+            {holder.claimedAt ? "Claimed" : holder.sharePending ? "Pending" : "Not claimed"}
+          {:else if col.id === "actions"}
+            <Button
+              variant="ghost"
+              size="sm"
+              busy={unenrolling === holder.username}
+              disabled={unenrolling !== "" && unenrolling !== holder.username}
+              onclick={() => void unenrol(holder.username)}
+              data-testid="db-holder-unenrol-{holder.username}"
+            >
+              Remove
+            </Button>
+          {:else if col.id === "username"}
+            {holder.username}
+          {:else if col.id === "role"}
+            {holder.role}
+          {:else}
+            {holder.shareIndex}
+          {/if}
+        {/snippet}
+        {#snippet empty()}
+          <EmptyState icon={Users} title="No share holders enrolled." />
+        {/snippet}
+      </Table>
+      {#if unenrolError}
+        <div role="alert" class={DANGER} data-testid="db-holders-unenrol-error">{unenrolError}</div>
       {/if}
 
       {#if !initialized && sharesTotal > 0}
-        <div class="border-t border-base-300 space-y-4 pt-4" data-testid="db-holders-resume">
-          <div role="alert" class="alert alert-warning text-sm">
-            <span>
-              Custody is not initialized: <span class="font-mono">{database}</span> stays sealed
-              until all {sharesTotal} holders are enrolled and you initialize; then any
-              {sharesRequired} of them unseal it together.
-            </span>
+        <div class="space-y-4 border-t border-pewter pt-4" data-testid="db-holders-resume">
+          <div role="alert" class={WARN}>
+            Custody is not initialized: <span class="font-mono">{database}</span> stays sealed
+            until all {sharesTotal} holders are enrolled and you initialize; then any
+            {sharesRequired} of them unseal it together.
           </div>
           {#if overLimit}
-            <div role="alert" class="alert alert-error text-sm" data-testid="db-holders-over-limit">
-              <span>
-                {holders.length} holders are enrolled, but the key of
-                <span class="font-mono">{database}</span> is split to exactly {sharesTotal}.
-                Initialization needs exactly {sharesTotal}: remove
-                {holders.length - sharesTotal} holder{holders.length - sharesTotal === 1 ? "" : "s"}
-                before initializing.
-              </span>
+            <div role="alert" class={DANGER} data-testid="db-holders-over-limit">
+              {holders.length} holders are enrolled, but the key of
+              <span class="font-mono">{database}</span> is split to exactly {sharesTotal}.
+              Initialization needs exactly {sharesTotal}: remove
+              {holders.length - sharesTotal} holder{holders.length - sharesTotal === 1 ? "" : "s"}
+              before initializing.
             </div>
           {/if}
           {#if remaining > 0}
@@ -244,29 +228,26 @@
             {/key}
           {/if}
           {#if initError}
-            <div role="alert" class="alert alert-error text-sm" data-testid="db-holders-init-error">
-              <span>{initError}</span>
-            </div>
+            <div role="alert" class={DANGER} data-testid="db-holders-init-error">{initError}</div>
           {/if}
           <div class="flex justify-end">
-            <button
-              class="btn btn-primary btn-sm"
-              disabled={enrolled !== sharesTotal || initializing}
+            <Button
+              variant="primary"
+              size="sm"
+              busy={initializing}
+              disabled={enrolled !== sharesTotal}
               onclick={() => void initialize()}
               data-testid="db-holders-panel-initialize"
             >
-              {#if initializing}
-                <span class="loading loading-spinner loading-xs"></span>
-              {/if}
               Initialize
               {#if enrolled !== sharesTotal}
                 <span class="text-xs opacity-70">({enrolled}/{sharesTotal})</span>
               {/if}
-            </button>
+            </Button>
           </div>
         </div>
       {:else if initialized}
-        <div class="border-t border-base-300 pt-4">
+        <div class="border-t border-pewter pt-4">
           <HolderRekeyPanel
             submitCommand="qrdb database barrier-quorum submit --database {database} --op rekey"
             onStartRekey={(r) => client.officers.startDatabaseRekey({
@@ -284,4 +265,4 @@
       {/if}
     {/if}
   </div>
-</div>
+</section>

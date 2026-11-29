@@ -41,6 +41,7 @@
   let sqlUpdating = $state(false);
   let targetReplicas = $state("1");
   let scaling = $state(false);
+  const targetValid = $derived(Number.isInteger(Number(targetReplicas)) && Number(targetReplicas) >= 1);
 
   const errMessage = (err: unknown, fallback: string): string => (err instanceof Error ? err.message : fallback);
 
@@ -213,7 +214,7 @@
               {#snippet control(a)}<TextInput {...a} type="number" min="1" mono bind:value={targetReplicas} disabled={scaling} />{/snippet}
             </Field>
           </div>
-          <Button variant="primary" type="submit" busy={scaling}>Scale replicas</Button>
+          <Button variant="primary" type="submit" busy={scaling} disabled={!targetValid}>Scale replicas</Button>
         </form>
       </section>
     {/if}

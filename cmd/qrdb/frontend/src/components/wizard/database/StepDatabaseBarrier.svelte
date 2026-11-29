@@ -15,6 +15,7 @@
   limitations under the License.
 -->
 <script lang="ts">
+  import { Button } from "../../ui/index.ts";
   import { dbWizardStore } from "$stores/database-wizard.svelte.ts";
   import type { SealMode } from "@qrdb/sdk";
 
@@ -363,9 +364,7 @@
   </div>
 
   <div class="flex w-full max-w-2xl justify-between">
-    <button class="btn btn-ghost" onclick={onBack}>Back</button>
-    <button class="btn btn-primary" disabled={!isValid} onclick={handleNext}>
-      Next
-    </button>
+    <Button variant="ghost" onclick={onBack}>Back</Button>
+    <Button variant="primary" disabled={!isValid} onclick={handleNext}>Next</Button>
   </div>
 </div>

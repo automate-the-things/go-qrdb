@@ -30,6 +30,7 @@
   import type { Client, DatabaseShamirInitializeResponse, OfficerRegisterRequest } from "@qrdb/sdk";
   import { dbWizardStore } from "$stores/database-wizard.svelte.ts";
   import HolderEnrolmentForms from "../HolderEnrolmentForms.svelte";
+  import { Button } from "../../ui/index.ts";
 
   let {
     client,
@@ -73,8 +74,8 @@
 
 <div class="flex flex-col items-center gap-6" data-testid="db-holders-step">
   <div class="text-center">
-    <h2 class="text-2xl font-bold">Share Holders</h2>
-    <p class="text-base-content/70 mt-2">
+    <h2 class="text-2xl font-semibold text-bone">Share holders</h2>
+    <p class="mt-2 text-lichen">
       <span class="font-mono font-semibold">{database}</span> is created and sealed. Enrol its
       {total} holders and initialize; then any {required} of them unseal it together.
     </p>
@@ -84,12 +85,12 @@
     {#if split === null}
       <HolderEnrolmentForms {client} count={total} bind:registeredCount={registered} {enrol} />
       {#if error}
-        <div role="alert" class="alert alert-error" data-testid="db-holders-error">
+        <div role="alert" class="rounded-lg border border-wax/40 bg-wax/10 p-3 text-sm text-bone" data-testid="db-holders-error">
           <span>{error}</span>
         </div>
       {/if}
       {#if confirmLeave}
-        <div role="alert" class="alert alert-warning" data-testid="db-holders-leave-warning">
+        <div role="alert" class="rounded-lg border border-brass/40 bg-brass/10 p-3 text-bone" data-testid="db-holders-leave-warning">
           <span class="text-sm">
             <span class="font-mono">{database}</span> stays sealed, and nothing it holds is usable,
             until all {total} holders are enrolled and its custody is initialized. You can finish
@@ -101,37 +102,31 @@
       {/if}
       <div class="flex justify-between">
         {#if confirmLeave}
-          <button class="btn btn-ghost" onclick={onLeave} data-testid="db-holders-leave-confirm">
-            Close and finish later
-          </button>
+          <Button variant="ghost" onclick={onLeave} data-testid="db-holders-leave-confirm">Close and finish later</Button>
         {:else}
-          <button class="btn btn-ghost" onclick={() => (confirmLeave = true)} data-testid="db-holders-leave">
-            Finish later
-          </button>
+          <Button variant="ghost" onclick={() => (confirmLeave = true)} data-testid="db-holders-leave">Finish later</Button>
         {/if}
-        <button
-          class="btn btn-primary"
-          disabled={registered !== total || initializing}
+        <Button
+          variant="primary"
+          busy={initializing}
+          disabled={registered !== total}
           onclick={() => void initialize()}
           data-testid="db-holders-initialize"
         >
-          {#if initializing}
-            <span class="loading loading-spinner loading-sm"></span>
-          {/if}
           Initialize
           {#if registered !== total}
             <span class="text-xs opacity-70">({registered}/{total})</span>
           {/if}
-        </button>
+        </Button>
       </div>
     {:else}
-      <div class="alert alert-success" data-testid="db-holders-initialized">
+      <div class="rounded-lg border border-verdigris/40 bg-verdigris/10 p-3 text-sm text-bone" data-testid="db-holders-initialized">
         <span>
           Custody initialized: {split.threshold}-of-{split.totalShares}, {split.shareCount}
           sealed envelopes waiting to be claimed.
         </span>
       </div>
-      <div class="bg-base-200 rounded-lg p-4 text-sm space-y-2" data-testid="db-holders-next">
+      <div class="space-y-2 rounded-lg border border-pewter bg-felt p-4 text-sm text-bone" data-testid="db-holders-next">
         <p>
           Each holder claims their envelope once, on their own machine, with their own
           certificate key and the qrdb CLI (the desktop app's binary):
@@ -141,7 +136,7 @@
         <pre class="font-mono text-xs whitespace-pre-wrap">qrdb database barrier-quorum submit --database {database} --op unseal --username &lt;holder&gt; --envelope &lt;holder.envelope&gt; --key &lt;holder.key&gt;</pre>
       </div>
       <div class="flex justify-end">
-        <button class="btn btn-primary" onclick={onDone} data-testid="db-holders-done">Finish</button>
+        <Button variant="primary" onclick={onDone} data-testid="db-holders-done">Finish</Button>
       </div>
     {/if}
   </div>
