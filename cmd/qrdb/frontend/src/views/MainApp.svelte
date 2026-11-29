@@ -78,7 +78,7 @@
   import Dashboard from "./admin/Dashboard.svelte";
   import Cluster from "./admin/Cluster.svelte";
   import Topology from "./admin/Topology.svelte";
-  import SealManager from "./admin/SealManager.svelte";
+  import SealPage from "./admin/keys/SealPage.svelte";
   import UserManager from "./admin/UserManager.svelte";
   import RoleManager from "./admin/RoleManager.svelte";
   import GroupManager from "./admin/GroupManager.svelte";
@@ -597,7 +597,7 @@
           {:else if navStore.context.view === 'topology'}
             <Topology {client} />
           {:else if navStore.context.view === 'seal-manager'}
-            <SealManager {client} />
+            <SealPage {client} />
           {:else if navStore.context.view === 'tenants'}
             <TenantManager {client} />
           {:else if navStore.context.view === 'users'}

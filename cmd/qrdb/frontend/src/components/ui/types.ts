@@ -41,6 +41,17 @@ export interface MenuItem {
   readonly onselect: () => void;
 }
 
+/**
+ * One numbered step of a Timeline (a ceremony): done, the current step,
+ * still to come, or failed.
+ */
+export interface TimelineStep {
+  readonly id: string;
+  readonly title: string;
+  readonly description?: string;
+  readonly state: "done" | "current" | "pending" | "failed";
+}
+
 /** A Table column. */
 export interface Column<R> {
   readonly id: string;

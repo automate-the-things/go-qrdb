@@ -22,7 +22,7 @@
   import RedeemInvitationModal from "./components/RedeemInvitationModal.svelte";
   import Button from "./components/ui/Button.svelte";
   import MainApp from "./views/MainApp.svelte";
-  import SealManager from "./views/admin/SealManager.svelte";
+  import SealPage from "./views/admin/keys/SealPage.svelte";
   import { isClusterHeldError } from "./lib/clusterHeld.ts";
   import ServerInitWizard from "./components/ServerInitWizard.svelte";
   import ToastContainer from "./components/ToastContainer.svelte";
@@ -351,7 +351,7 @@
 
 {:else if appState === "held" && client !== null}
   <main class="mx-auto min-h-screen max-w-4xl p-6" data-testid="app-cluster-held">
-    <SealManager {client} onClusterReleased={initialize} />
+    <SealPage {client} onClusterReleased={initialize} />
   </main>
 
 {:else if appState === "unauthenticated" && client !== null}

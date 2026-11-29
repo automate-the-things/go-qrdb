@@ -263,7 +263,7 @@
   // tenant's own barrier (never the shared system barrier). The migration is
   // asynchronous: after "migration_started" the tenant barrier status is polled
   // until its strategy changes away from "none". Mirrors the system-scope
-  // wizard in SealManager.svelte. See docs/seal/enabling-encryption.md.
+  // form on the Keys and seal page (views/admin/keys/EnableEncryptionForm.svelte). See docs/seal/enabling-encryption.md.
   // ---------------------------------------------------------------------------
 
   /** Controls visibility of the per-tenant enable-encryption wizard. */

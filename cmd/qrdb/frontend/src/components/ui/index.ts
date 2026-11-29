@@ -19,6 +19,7 @@ export { default as StatusDot } from "./StatusDot.svelte";
 export { default as Table } from "./Table.svelte";
 export { default as Tabs } from "./Tabs.svelte";
 export { default as TextInput } from "./TextInput.svelte";
+export { default as Timeline } from "./Timeline.svelte";
 export { default as Toast } from "./Toast.svelte";
 export { default as Toggle } from "./Toggle.svelte";
 export type {
@@ -28,5 +29,6 @@ export type {
   MenuItem,
   Option,
   SealMark,
+  TimelineStep,
   Tone,
 } from "./types.ts";

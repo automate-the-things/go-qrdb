@@ -167,7 +167,7 @@ test.describe("Admin - Seal Manager", () => {
 
       // String matcher: the copy wraps across source lines.
       await expect(
-        main.getByText("Are you sure? The server will reject all operations"),
+        main.getByText("Are you sure? In-flight operations finish, then the server refuses every operation"),
       ).toBeVisible({ timeout: LOAD_TIMEOUT });
       await expect(
         main.getByRole("button", { name: "Confirm Seal" }),
@@ -583,7 +583,7 @@ test.describe("Admin - Seal Manager: cluster seal, passphrase and ceremony", () 
       await expect(page.getByTestId("cluster-migration-total")).toHaveText("3");
       await expect(page.getByTestId("cluster-migration-unconfirmed")).toBeVisible();
 
-      const rows = page.getByTestId("cluster-migration-node");
+      const rows = page.getByTestId("cluster-migration-nodes-row");
       await expect(rows).toHaveCount(3);
       await expect(rows.nth(0)).toContainText("10.0.0.1:7000");
       await expect(rows.nth(0)).toContainText("serving");
@@ -695,9 +695,9 @@ test.describe("Admin - Seal Manager: cluster seal, passphrase and ceremony", () 
 
       const warning = page.getByTestId("ceremony-error");
       await expect(warning).toBeVisible({ timeout: LOAD_TIMEOUT });
-      await expect(warning).toHaveClass(/alert-warning/);
+      await expect(warning).toContainText("Refresh to try again");
       // The rest of the page still renders.
-      await expect(page.getByTestId("csr-sign-btn")).toBeVisible();
+      await expect(page.getByTestId("csr-open")).toBeVisible();
       await expect(page.getByTestId("seal-status")).toBeVisible();
     });
 
@@ -722,36 +722,42 @@ test.describe("Admin - Seal Manager: cluster seal, passphrase and ceremony", () 
       await navigateToSealManager(page);
       const card = page.getByTestId("ceremony-card");
       await expect(card.getByTestId("ceremony-state")).toBeVisible({ timeout: LOAD_TIMEOUT });
+      await card.getByTestId("csr-open").click();
+      const sheet = page.getByTestId("csr-sheet");
+      await expect(page).toHaveURL(/sheet=sign-csr/);
 
-      await card.getByTestId("csr-username").fill("carol");
-      await card.getByTestId("csr-so-pin").fill("123456");
-      await card.getByTestId("csr-role").selectOption("custodian");
-      await card
+      await sheet.getByTestId("csr-username").fill("carol");
+      await sheet.getByTestId("csr-so-pin").fill("123456");
+      await sheet.getByTestId("csr-role").selectOption("custodian");
+      await sheet
         .getByTestId("csr-pem")
         .fill("-----BEGIN CERTIFICATE REQUEST-----\nMIIB\n-----END CERTIFICATE REQUEST-----");
-      await card.getByTestId("csr-sign-btn").click();
+      await sheet.getByTestId("csr-sign-btn").click();
 
-      const pem = card.getByTestId("csr-cert-pem");
+      const pem = sheet.getByTestId("csr-cert-pem");
       await expect(pem).toContainText("mock-signed-carol", { timeout: 5_000 });
       await expect(pem).toContainText("-----BEGIN CERTIFICATE-----");
-      await expect(card.getByTestId("csr-cert-copy")).toBeVisible();
-      await expect(card.getByTestId("csr-so-pin")).toHaveValue("");
+      await expect(sheet.getByTestId("csr-cert-copy")).toBeVisible();
+      await expect(sheet.getByTestId("csr-so-pin")).toHaveValue("");
     });
 
     test("sign CSR error shows error toast", async ({ page }) => {
       await navigateToSealManager(page);
       const card = page.getByTestId("ceremony-card");
       await expect(card.getByTestId("ceremony-state")).toBeVisible({ timeout: LOAD_TIMEOUT });
+      await card.getByTestId("csr-open").click();
+      const sheet = page.getByTestId("csr-sheet");
+      await expect(page).toHaveURL(/sheet=sign-csr/);
       await injectError(page, "CeremonyBinding.SignCSR", "invalid SO PIN");
 
-      await card.getByTestId("csr-username").fill("carol");
-      await card.getByTestId("csr-so-pin").fill("000000");
-      await card.getByTestId("csr-pem").fill("-----BEGIN CERTIFICATE REQUEST-----\nMIIB\n-----END CERTIFICATE REQUEST-----");
-      await card.getByTestId("csr-sign-btn").click();
+      await sheet.getByTestId("csr-username").fill("carol");
+      await sheet.getByTestId("csr-so-pin").fill("000000");
+      await sheet.getByTestId("csr-pem").fill("-----BEGIN CERTIFICATE REQUEST-----\nMIIB\n-----END CERTIFICATE REQUEST-----");
+      await sheet.getByTestId("csr-sign-btn").click();
 
       const alert = page.locator('[role="alert"]').filter({ hasText: "invalid SO PIN" });
       await expect(alert).toBeVisible({ timeout: 5_000 });
-      await expect(card.getByTestId("csr-cert")).toHaveCount(0);
+      await expect(sheet.getByTestId("csr-cert")).toHaveCount(0);
     });
   });
 });

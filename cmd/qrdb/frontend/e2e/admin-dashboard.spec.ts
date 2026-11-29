@@ -762,7 +762,7 @@ test.describe("Admin - Seal Manager", () => {
 
       // Should show the Seal section card
       await expect(
-        main.locator(".card-title", { hasText: "Seal" }),
+        main.getByRole("heading", { name: "Seal", exact: true }),
       ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
       // Seal button should be available
@@ -807,7 +807,7 @@ test.describe("Admin - Seal Manager", () => {
       const main = page.locator("main");
 
       // Wait for the Seal card to render
-      const sealCard = main.locator(".card", { hasText: /^Seal/ });
+      const sealCard = main.getByTestId("seal-card");
       await expect(sealCard).toBeVisible({ timeout: LOAD_TIMEOUT });
 
       // Show confirmation
