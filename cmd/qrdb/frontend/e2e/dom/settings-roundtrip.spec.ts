@@ -51,9 +51,13 @@ async function openSettings(page: Page): Promise<void> {
   await expect(page.locator(".breadcrumbs").getByText("Settings")).toBeVisible({ timeout: LOAD_TIMEOUT });
 }
 
-/** Returns the About table's value cell for a version property. */
+/** Returns the Version section's value for a version property. */
 function versionCell(page: Page, key: string) {
-  return page.locator("main table tbody tr").filter({ has: page.locator("td", { hasText: new RegExp(`^${key}$`) }) }).locator("td").nth(1);
+  return page
+    .getByTestId("settings-version")
+    .locator("dl > div")
+    .filter({ has: page.locator("dt", { hasText: new RegExp(`^${key}$`) }) })
+    .locator("dd");
 }
 
 test.describe("Settings view on an unsealed server (seal none)", () => {
@@ -64,7 +68,7 @@ test.describe("Settings view on an unsealed server (seal none)", () => {
   test("shows the server's version, connected and initialized state", async ({ page, request }) => {
     await openSettings(page);
 
-    // The About table's server version is the build version GET /status
+    // The Version section's server version is the build version GET /status
     // reports (what `qrdbd version` prints), not the node id.
     const status = await getV1<{ version: string; node_id: string }>(request, "/status");
     expect(status.status).toBe(200);

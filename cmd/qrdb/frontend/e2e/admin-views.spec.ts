@@ -458,55 +458,35 @@ test.describe("Admin Views - Audit Log", () => {
 test.describe("Admin Views - Settings", () => {
   test.use({ mockState: stateWithDefault });
 
-  test("shows connection info, theme toggle and about section", async ({
+  test("shows the connection, theme and version sections", async ({
     page,
   }) => {
     await enterAdminMode(page);
     await navigateTo(page, "Settings");
 
-    const main = page.locator("main");
+    const connection = page.getByTestId("settings-connection");
+    await expect(connection).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(connection.getByText("Status", { exact: true })).toBeVisible();
+    await expect(connection.getByText("Transport", { exact: true })).toBeVisible();
+    await expect(connection.getByText("Address", { exact: true })).toBeVisible();
 
-    // Connection section stat titles
-    const connectionCard = main.locator(".card", { hasText: "Connection" });
-    await expect(connectionCard).toBeVisible({ timeout: LOAD_TIMEOUT });
-    await expect(
-      connectionCard.locator(".stat-title", { hasText: "Status" }),
-    ).toBeVisible();
-    await expect(
-      connectionCard.locator(".stat-title", { hasText: "Transport" }),
-    ).toBeVisible();
-    await expect(
-      connectionCard.locator(".stat-title", { hasText: "Address" }),
-    ).toBeVisible();
+    await expect(page.getByRole("radiogroup", { name: "Theme" })).toBeVisible();
 
-    // Theme toggle
-    const themeCard = main.locator(".card", { hasText: "Theme" });
-    await expect(themeCard).toBeVisible({ timeout: LOAD_TIMEOUT });
-    await expect(
-      themeCard.getByText("Toggle between light and dark mode"),
-    ).toBeVisible();
-
-    // About section
-    const aboutCard = main.locator(".card", { hasText: "About" });
-    await expect(aboutCard).toBeVisible({ timeout: LOAD_TIMEOUT });
-    await expect(aboutCard.getByText("QuicRaft DB")).toBeVisible();
+    const version = page.getByTestId("settings-version");
+    await expect(version.getByRole("heading", { name: "Version" })).toBeVisible();
   });
 
-  test("settings connected badge reflects connection store state", async ({
+  test("settings status reflects connection store state", async ({
     page,
   }) => {
     await enterAdminMode(page);
     await navigateTo(page, "Settings");
 
-    const main = page.locator("main");
-    const connectionCard = main.locator(".card", { hasText: "Connection" });
-
-    await expect(connectionCard).toBeVisible({ timeout: LOAD_TIMEOUT });
-
-    // Status badge must be present (connected or disconnected depending on mode).
-    await expect(connectionCard.locator(".badge-lg")).toBeVisible({
-      timeout: LOAD_TIMEOUT,
-    });
+    // Connected or disconnected depending on mode.
+    await expect(page.getByTestId("settings-connection-status")).toHaveText(
+      /Connected|Disconnected/,
+      { timeout: LOAD_TIMEOUT },
+    );
   });
 });
 

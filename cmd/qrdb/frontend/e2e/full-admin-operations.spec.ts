@@ -496,13 +496,13 @@ test.describe("Full Admin - Databases", () => {
 test.describe("Full Admin - Settings", () => {
   test.use({ mockState: adminState });
 
-  test("shows Settings section with About card", async ({ page }) => {
+  test("shows Settings section with the Version section", async ({ page }) => {
     await enterAdminMode(page);
     await navigateTo(page, "Settings");
 
     const main = page.locator("main");
     await expect(
-      main.locator(".card", { hasText: "About" }),
+      main.getByTestId("settings-version").getByRole("heading", { name: "Version" }),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
   });
 
@@ -532,10 +532,9 @@ test.describe("Full Admin - Settings", () => {
     await navigateTo(page, "Settings");
 
     const main = page.locator("main");
-    // The About card shows either version data or "Version information is not available."
-    // Both contain "version" or show the card title "About".
+    // The Version section shows the version data or "The version is not available."
     await expect(
-      main.locator(".card", { hasText: "About" }),
+      main.getByTestId("settings-version").getByRole("heading", { name: "Version" }),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
     // Version status text (available or unavailable) should appear.
     await expect(

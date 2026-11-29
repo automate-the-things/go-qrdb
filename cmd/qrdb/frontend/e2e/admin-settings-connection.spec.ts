@@ -55,7 +55,6 @@ test.describe("Admin - Settings connection and server", () => {
 
     const badge = page.getByTestId("settings-connection-status");
     await expect(badge).toHaveText("Connected", { timeout: LOAD_TIMEOUT });
-    await expect(badge).toHaveClass(/badge-success/);
     await expect(page.getByTestId("settings-disconnect")).toBeEnabled();
   });
 
@@ -71,7 +70,6 @@ test.describe("Admin - Settings connection and server", () => {
     // sidebar is the connection manager again, offering Connect.
     const badge = page.getByTestId("settings-connection-status");
     await expect(badge).toHaveText("Disconnected", { timeout: LOAD_TIMEOUT });
-    await expect(badge).toHaveClass(/badge-error/);
     await expect(button).toBeDisabled();
     await expect(
       page.locator("aside").getByRole("button", { name: "Connect", exact: true }),
