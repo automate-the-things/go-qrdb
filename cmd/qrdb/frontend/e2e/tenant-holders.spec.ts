@@ -16,7 +16,7 @@
 /**
  * Tenant share-holder panel tests (desktop bindings).
  *
- * The TenantManager's Holders action lists a tenant barrier's share holders
+ * The tenant sheet's Share holders tab lists a tenant barrier's share holders
  * (OfficerBinding.ListHolders with a tenant scope) and opens rekey and
  * revocation rounds on it (OfficerBinding.StartRekey / RevokeHolder). A quorum
  * of the current holders completes a round from the CLI or the desktop app.
@@ -69,7 +69,8 @@ async function openHolders(page: Page): Promise<void> {
   await expect(page.locator(".breadcrumbs").getByText("Dashboard")).toBeVisible({ timeout: LOAD_TIMEOUT });
   await page.locator("aside").getByText("Tenants").click();
   await expect(page.locator(".breadcrumbs").getByText("Tenants")).toBeVisible({ timeout: LOAD_TIMEOUT });
-  await page.getByTestId("tenant-holders-btn-default").click();
+  await page.getByTestId("tenants-table").locator("tr").filter({ hasText: "default" }).first().click();
+  await page.getByTestId("tenant-sheet").getByRole("tab", { name: "Share holders" }).click({ timeout: LOAD_TIMEOUT });
   await expect(page.getByTestId("tenant-holders-panel")).toBeVisible({ timeout: LOAD_TIMEOUT });
 }
 

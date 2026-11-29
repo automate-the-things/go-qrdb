@@ -6,7 +6,7 @@
  *
  * End-to-end per-tenant encryption barrier over REST against a live daemon
  * configured with a storage volume pool (a prerequisite for per-tenant
- * barriers). Guards the backend contract the TenantManager UI relies on:
+ * barriers). Guards the backend contract the TenantsPage UI relies on:
  *
  *   - POST /v1/tenants/{id}/barrier/init/complete {passphrase} -> 204, status initialized.
  *   - The same call WITHOUT a passphrase -> 400 "empty passphrase" (the bug the

@@ -16,7 +16,7 @@
 /**
  * Tenant CRUD tests.
  *
- * These tests exercise the TenantManager list view create, read, and delete
+ * These tests exercise the TenantsPage list view create, read, and delete
  * operations via the mock Wails bindings, covering:
  *   1. The tenant list renders existing tenants seeded in mock state.
  *   2. Creating a new tenant shows a success toast and updates the list.

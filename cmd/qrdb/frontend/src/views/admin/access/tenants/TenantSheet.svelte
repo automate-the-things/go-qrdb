@@ -2,8 +2,9 @@
   Copyright 2026 Jeremy Hahn
   SPDX-License-Identifier: Apache-2.0
 
-  TenantSheet: one tenant, in tabs: details, quotas, entitlements and trust
-  anchors. Deep link: #/access/tenants?sheet=<tenant id>.
+  TenantSheet: one tenant, in tabs: details, quotas, entitlements, trust
+  anchors, its encryption barrier and the barrier's share holders.
+  Deep link: #/access/tenants?sheet=<tenant id>.
 -->
 <script lang="ts">
   import type { Client, TenantInfo } from "@qrdb/sdk";
@@ -15,6 +16,8 @@
   import TenantQuotas from "./TenantQuotas.svelte";
   import TenantEntitlements from "./TenantEntitlements.svelte";
   import TenantTrustAnchors from "./TenantTrustAnchors.svelte";
+  import TenantBarrier from "./TenantBarrier.svelte";
+  import TenantHolders from "./TenantHolders.svelte";
 
   let {
     client,
@@ -28,6 +31,8 @@
     { value: "quotas", label: "Quotas" },
     { value: "entitlements", label: "Entitlements" },
     { value: "trust-anchors", label: "Trust anchors" },
+    { value: "barrier", label: "Barrier" },
+    { value: "holders", label: "Share holders" },
   ];
 
   let open = $state(true);
@@ -91,8 +96,12 @@
             <TenantQuotas {client} tenant={t} onsaved={saved} />
           {:else if id === "entitlements"}
             <TenantEntitlements {client} tenant={t} onsaved={saved} />
-          {:else}
+          {:else if id === "trust-anchors"}
             <TenantTrustAnchors {client} tenantId={t.id} />
+          {:else if id === "barrier"}
+            <TenantBarrier {client} tenantId={t.id} />
+          {:else}
+            <TenantHolders {client} tenantId={t.id} />
           {/if}
         </div>
       {/snippet}

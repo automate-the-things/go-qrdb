@@ -14,7 +14,7 @@
 // limitations under the License.
 
 /**
- * Web-mode (RestClient) mocked-tier coverage for the TenantManager per-tenant
+ * Web-mode (RestClient) mocked-tier coverage for the tenant sheet's per-tenant
  * "Enable Encryption" migration wizard.
  *
  * This mirrors the system-scope wizard test (web-mode-enable-encryption.spec.ts)
@@ -50,6 +50,20 @@ async function installTenantList(page: Page): Promise<void> {
       body: JSON.stringify({ tenants: [tenantRecord], total: 1 }),
     });
   });
+  // The tenant sheet loads the one tenant.
+  await page.route(`**/v1/tenants/${TENANT_ID}`, (route) => {
+    void route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(tenantRecord) });
+  });
+}
+
+/** Opens the tenant's sheet on the Barrier tab with the enable-encryption action. */
+async function openEnableEncryption(page: Page): Promise<void> {
+  await page.getByTestId("tenants-table").locator("tr").filter({ hasText: TENANT_ID }).first().click();
+  const sheet = page.getByTestId("tenant-sheet");
+  await sheet.getByRole("tab", { name: "Barrier" }).click({ timeout: LOAD_TIMEOUT });
+  // The status picks the default action; choose after it loads.
+  await expect(sheet.getByTestId("tenant-barrier-status")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await sheet.getByTestId("tenant-barrier-action").getByRole("radio", { name: "Enable encryption" }).click();
 }
 
 /** Boots the app and navigates to the Tenants admin view. */
@@ -103,9 +117,7 @@ test.describe("Web mode - tenant enable encryption wizard", () => {
 
     await openTenants(page);
 
-    // The per-tenant Enable Encryption trigger lives in the Barrier Management
-    // card and is suffixed with the tenant id.
-    await page.getByTestId(`tenant-enable-encryption-btn-${TENANT_ID}`).click();
+    await openEnableEncryption(page);
 
     // The wizard opens for this tenant.
     await expect(page.getByTestId("tenant-enable-encryption-wizard")).toBeVisible({
@@ -173,7 +185,7 @@ test.describe("Web mode - tenant enable encryption wizard", () => {
 
     await openTenants(page);
 
-    await page.getByTestId(`tenant-enable-encryption-btn-${TENANT_ID}`).click();
+    await openEnableEncryption(page);
     await expect(page.getByTestId("tenant-enable-encryption-wizard")).toBeVisible({
       timeout: LOAD_TIMEOUT,
     });

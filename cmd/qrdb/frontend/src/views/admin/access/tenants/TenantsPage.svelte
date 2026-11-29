@@ -8,7 +8,7 @@
 <script lang="ts">
   import type { Client, TenantInfo } from "@qrdb/sdk";
   import { TransportError } from "@qrdb/sdk";
-  import { onMount, type Snippet } from "svelte";
+  import { onMount } from "svelte";
   import { Building2, Plus } from "@lucide/svelte";
   import { Button, EmptyState, Table, type Column } from "../../../../components/ui";
   import { showToast } from "$stores/toast.svelte.ts";
@@ -18,17 +18,7 @@
   import TenantSheet from "./TenantSheet.svelte";
   import TenantCreateSheet from "./TenantCreateSheet.svelte";
 
-  let {
-    client,
-    onloaded,
-    below,
-  }: {
-    client: Client;
-    /** Called with the list each time it loads. */
-    onloaded?: (tenants: TenantInfo[]) => void;
-    /** Content under the table (the per-tenant barrier actions, for now). */
-    below?: Snippet<[TenantInfo[]]>;
-  } = $props();
+  let { client }: { client: Client } = $props();
 
   let tenants: TenantInfo[] = $state([]);
   let loading = $state(true);
@@ -60,7 +50,6 @@
       }
     } finally {
       loading = false;
-      onloaded?.(tenants);
     }
   }
 
@@ -112,8 +101,6 @@
       {#snippet empty()}No tenant matches. Clear the filter to see all tenants.{/snippet}
     </Table>
   {/if}
-
-  {@render below?.(tenants)}
 </div>
 
 {#if sheet === "new"}

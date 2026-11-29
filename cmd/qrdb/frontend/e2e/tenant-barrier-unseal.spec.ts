@@ -16,7 +16,7 @@
 /**
  * Per-tenant barrier unseal tests (desktop bindings).
  *
- * The TenantManager unseal panel reads the barrier status
+ * The tenant sheet's unseal section reads the barrier status
  * (TenantBinding.BarrierStatus) and then:
  *   - for a passphrase barrier, unseals with the passphrase
  *     (TenantBinding.BarrierUnseal, the passphrase base64 in `key`);
@@ -56,8 +56,13 @@ async function openUnsealPanel(page: Page): Promise<void> {
   await page.locator("aside").getByText("Tenants").click();
   await expect(page.locator(".breadcrumbs").getByText("Tenants")).toBeVisible({ timeout: LOAD_TIMEOUT });
 
-  await page.locator("main").getByRole("button", { name: "Unseal" }).first().click();
-  await expect(page.locator("h2").filter({ hasText: "Unseal Barrier — default" })).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await page.getByTestId("tenants-table").locator("tr").filter({ hasText: "default" }).first().click();
+  const sheet = page.getByTestId("tenant-sheet");
+  await sheet.getByRole("tab", { name: "Barrier" }).click({ timeout: LOAD_TIMEOUT });
+  // The status picks the default action; choose after it loads.
+  await expect(sheet.getByTestId("tenant-barrier-status")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await sheet.getByTestId("tenant-barrier-action").getByRole("radio", { name: "Unseal" }).click();
+  await expect(sheet.getByTestId("tenant-barrier-unseal")).toBeVisible({ timeout: LOAD_TIMEOUT });
 }
 
 test.describe("Admin - Tenant barrier unseal (Shamir)", () => {
@@ -78,7 +83,7 @@ test.describe("Admin - Tenant barrier unseal (Shamir)", () => {
 test.describe("Admin - Tenant barrier unseal (passphrase)", () => {
   test.use({ mockState: sealedTenant("passphrase") });
 
-  test("the passphrase unseals the barrier and returns to the list", async ({ page }) => {
+  test("the passphrase unseals the barrier and the status says so", async ({ page }) => {
     await openUnsealPanel(page);
     const main = page.locator("main");
 
@@ -86,7 +91,8 @@ test.describe("Admin - Tenant barrier unseal (passphrase)", () => {
     await main.getByRole("button", { name: "Unseal", exact: true }).click();
 
     await expect(page.locator('[role="alert"]').filter({ hasText: 'Tenant "default" barrier unsealed' })).toBeVisible({ timeout: LOAD_TIMEOUT });
-    await expect(page.locator("h2").filter({ hasText: "Unseal Barrier — default" })).toHaveCount(0);
+    await expect(main.getByTestId("tenant-unseal-open")).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(main.getByTestId("tenant-unseal-passphrase")).toHaveCount(0);
   });
 
   test("a wrong passphrase keeps the panel open with an error", async ({ page }) => {
@@ -97,7 +103,7 @@ test.describe("Admin - Tenant barrier unseal (passphrase)", () => {
     await main.getByRole("button", { name: "Unseal", exact: true }).click();
 
     await expect(page.locator('[role="alert"]').filter({ hasText: "invalid credentials" })).toBeVisible({ timeout: LOAD_TIMEOUT });
-    await expect(page.locator("h2").filter({ hasText: "Unseal Barrier — default" })).toBeVisible();
+    await expect(main.getByTestId("tenant-unseal-passphrase")).toBeVisible();
   });
 
   test("a failing unseal binding surfaces an error toast", async ({ page }) => {

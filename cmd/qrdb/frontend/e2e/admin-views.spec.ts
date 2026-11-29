@@ -544,7 +544,7 @@ test.describe("Admin Views - Settings", () => {
 test.describe("Admin Views - No Uncaught Errors on Load", () => {
   test.use({ mockState: stateWithDefault });
 
-  test("TenantManager does not throw uncaught errors when loaded", async ({ page }) => {
+  test("TenantsPage does not throw uncaught errors when loaded", async ({ page }) => {
     const pageErrors: Error[] = [];
     page.on("pageerror", (err) => pageErrors.push(err));
 
@@ -560,7 +560,7 @@ test.describe("Admin Views - No Uncaught Errors on Load", () => {
 
     expect(
       pageErrors.map((e) => e.message),
-      "TenantManager must not produce uncaught JavaScript errors",
+      "TenantsPage must not produce uncaught JavaScript errors",
     ).toHaveLength(0);
   });
 
@@ -588,7 +588,7 @@ test.describe("Admin Views - No Uncaught Errors on Load", () => {
   test.describe("with no tenants", () => {
     test.use({ mockState: { ...stateWithDefault, tenants: [] } });
 
-    test("TenantManager renders empty state when API returns no tenants", async ({ page }) => {
+    test("TenantsPage renders empty state when API returns no tenants", async ({ page }) => {
       const pageErrors: Error[] = [];
       page.on("pageerror", (err) => pageErrors.push(err));
 
@@ -602,7 +602,7 @@ test.describe("Admin Views - No Uncaught Errors on Load", () => {
 
       expect(
         pageErrors.map((e) => e.message),
-        "TenantManager must not produce uncaught errors with empty tenant list",
+        "TenantsPage must not produce uncaught errors with empty tenant list",
       ).toHaveLength(0);
     });
   });

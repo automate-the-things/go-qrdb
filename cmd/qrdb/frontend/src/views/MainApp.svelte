@@ -91,7 +91,7 @@
   import CredentialManager from "./admin/CredentialManager.svelte";
   import Settings from "./admin/Settings.svelte";
   import DaemonPanel from "../components/admin/DaemonPanel.svelte";
-  import TenantManager from "./admin/TenantManager.svelte";
+  import TenantsPage from "./admin/access/tenants/TenantsPage.svelte";
 
   // ---------------------------------------------------------------------------
   // Props
@@ -599,7 +599,7 @@
           {:else if navStore.context.view === 'seal-manager'}
             <SealManager {client} />
           {:else if navStore.context.view === 'tenants'}
-            <TenantManager {client} />
+            <TenantsPage {client} />
           {:else if navStore.context.view === 'users'}
             <UsersPage {client} />
           {:else if navStore.context.view === 'roles'}

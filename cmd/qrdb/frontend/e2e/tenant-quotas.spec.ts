@@ -16,7 +16,7 @@
 /**
  * Tenant quota management tests.
  *
- * These tests exercise the TenantManager list view and TenantDetail quota
+ * These tests exercise the TenantsPage list view and TenantDetail quota
  * editor via the mock Wails bindings, covering:
  *   1. The tenant list renders a "Default" badge for tenants without quotas.
  *   2. Clicking a tenant row opens the quota editor with the correct fields.

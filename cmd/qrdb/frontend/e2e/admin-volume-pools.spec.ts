@@ -19,7 +19,7 @@
  * Drives each VolumePoolClient operation (list, get, create, update,
  * delete, listTenants) from the VolumePoolManager view and asserts both
  * the UI and the mock VolumePoolBinding's stored catalog; then the
- * TenantManager pool picker filled from volumePools.list(), and the
+ * TenantsPage pool picker filled from volumePools.list(), and the
  * error paths (delete refused while tenants are assigned, list failure).
  */
 

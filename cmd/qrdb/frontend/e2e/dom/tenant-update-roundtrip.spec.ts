@@ -5,7 +5,7 @@
  * tenant-update-roundtrip.spec.ts (real-backend DOM tier)
  *
  * Drives the tenant update (TenantDetail → client.tenants.update) and tenant
- * delete (TenantManager → client.tenants.delete) surfaces against a live
+ * delete (TenantSheet → client.tenants.delete) surfaces against a live
  * qrdbd (committed, unencrypted barrier brought up by the first-boot
  * ceremony; auth off → system-tenant admin context), and checks every
  * outcome on the server over REST:

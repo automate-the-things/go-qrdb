@@ -19,7 +19,7 @@
  * Replaces tenant-data-root.spec.ts (decision: data_root is retired). The
  * field is shown ONLY for the dedicated-storage isolation tiers
  * (volume/raft); mirrors the CLI's `tenant create --pool` flag. The
- * TenantManager create form gates the field's visibility and clears it
+ * TenantsPage create form gates the field's visibility and clears it
  * automatically when the isolation type changes away from volume/raft, and
  * sends it (as `volume_pool`) only when eligible and non-empty.
  */

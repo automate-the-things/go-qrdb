@@ -171,7 +171,8 @@ test("barrier-isolated tenant is created and enrols a share holder (UI ↔ live 
   await page.getByRole("button", { name: "Done", exact: true }).click();
 
   // --- Holders: enrol a share holder of the tenant's own barrier ---------------------
-  await page.getByTestId(`tenant-holders-btn-${TENANT}`).click();
+  await page.getByTestId("tenants-table").getByText(TENANT, { exact: true }).first().click({ timeout: LOAD_TIMEOUT });
+  await page.getByTestId("tenant-sheet").getByRole("tab", { name: "Share holders" }).click({ timeout: LOAD_TIMEOUT });
   const panel = page.getByTestId("tenant-holders-panel");
   await expect(panel.getByText("No share holders enrolled.")).toBeVisible({ timeout: LOAD_TIMEOUT });
   await panel.getByTestId("tenant-holder-enrol-toggle").click();

@@ -14,7 +14,7 @@
 // limitations under the License.
 
 /**
- * TenantManager barrier-form guards.
+ * Tenant sheet barrier-form guards.
  *
  * Regression guards for the per-tenant barrier UI:
  *   - Create Tenant defaults the isolation type to "prefix" (works without a
@@ -27,7 +27,7 @@
  */
 
 import { test, expect, secondLaunchEmbeddedState } from "./fixtures/wails-mock.ts";
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 
 const LOAD_TIMEOUT = 10_000;
 
@@ -40,6 +40,18 @@ async function navigateToTenants(page: Page): Promise<void> {
   await expect(
     page.locator(".breadcrumbs").getByText("Tenants"),
   ).toBeVisible({ timeout: LOAD_TIMEOUT });
+}
+
+/** Opens the seeded tenant's sheet on the Barrier tab and picks an action. */
+async function openBarrierAction(page: Page, action: string): Promise<Locator> {
+  await navigateToTenants(page);
+  await page.getByTestId("tenants-table").locator("tr").filter({ hasText: "default" }).first().click();
+  const sheet = page.getByTestId("tenant-sheet");
+  await sheet.getByRole("tab", { name: "Barrier" }).click({ timeout: LOAD_TIMEOUT });
+  // The status picks the default action; choose after it loads.
+  await expect(sheet.getByTestId("tenant-barrier-status")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await sheet.getByTestId("tenant-barrier-action").getByRole("radio", { name: action }).click();
+  return sheet;
 }
 
 test.describe("Admin - Tenant barrier form", () => {
@@ -61,15 +73,8 @@ test.describe("Admin - Tenant barrier form", () => {
   test("Initialize Barrier form offers a strategy selector; fields adapt per strategy", async ({
     page,
   }) => {
-    await navigateToTenants(page);
-    const main = page.locator("main");
-
-    // The seeded tenant exposes an "Init Barrier" action (the tenant id is
-    // rendered as a separate label next to the per-tenant button row).
-    await main.getByRole("button", { name: "Init Barrier" }).first().click();
-    await expect(
-      page.locator("h2").filter({ hasText: /Initialize Barrier/ }),
-    ).toBeVisible({ timeout: LOAD_TIMEOUT });
+    const main = await openBarrierAction(page, "Initialize");
+    await expect(main.getByTestId("tenant-barrier-init")).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     // All three strategy choices are offered (none / passphrase / shamir).
     await expect(main.getByTestId("barrier-strategy-none")).toBeVisible();
@@ -83,7 +88,7 @@ test.describe("Admin - Tenant barrier form", () => {
     await expect(main.locator("#barrier-shares")).toHaveCount(0);
 
     // Submit gated until a valid (>=8 char, matching) passphrase is entered.
-    const submit = main.getByRole("button", { name: "Initialize Barrier" });
+    const submit = main.getByTestId("tenant-barrier-init-submit");
     await expect(submit).toBeDisabled();
     await main.locator("#barrier-passphrase").fill("tenant-secret-1");
     await main.locator("#barrier-passphrase-confirm").fill("tenant-secret-1");
