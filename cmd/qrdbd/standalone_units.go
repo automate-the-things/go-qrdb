@@ -29,8 +29,11 @@ type standaloneUnits struct {
 	system    storage.Storage
 	fencer    backupFencer
 	databases []string
-	barriers  *seal.BarrierRegistry
-	hosts     *server.TenantHostRegistry
+	// listDatabases, once attached, is the system unit's live database
+	// list; until then the unit holds the databases it was built with.
+	listDatabases func(ctx context.Context) ([]string, error)
+	barriers      *seal.BarrierRegistry
+	hosts         *server.TenantHostRegistry
 	// restoring holds the tenants a boot restore brings back: absent from
 	// the node when the restore began, so each is a tenant the restore
 	// creates (and discards on failure) even when the restored system
@@ -47,6 +50,34 @@ func (u *standaloneUnits) attachSystem(stg storage.Storage, fencer backupFencer)
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	u.system, u.fencer = stg, fencer
+}
+
+// attachDatabases attaches the system unit's live database list.
+func (u *standaloneUnits) attachDatabases(list func(ctx context.Context) ([]string, error)) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.listDatabases = list
+}
+
+// systemDatabaseLister lists the system tenant's databases from dbs; the
+// default database is always one of them.
+func systemDatabaseLister(dbs service.DatabaseServicer) func(ctx context.Context) ([]string, error) {
+	return func(ctx context.Context) ([]string, error) {
+		infos, err := dbs.ListForTenant(tenant.WithTenantID(ctx, tenantid.System))
+		if err != nil {
+			return nil, err
+		}
+		seen := map[string]bool{tenant.DefaultDatabase: true}
+		out := []string{tenant.DefaultDatabase}
+		for _, info := range infos {
+			if !seen[info.Name] {
+				seen[info.Name] = true
+				out = append(out, info.Name)
+			}
+		}
+		sort.Strings(out)
+		return out, nil
+	}
 }
 
 // attachTenants attaches the isolated tenants' units.
@@ -98,6 +129,7 @@ func systemDatabasePrefix(db string) [][]byte {
 func (u *standaloneUnits) sources(ctx context.Context, create []service.BackupUnit) ([]service.StandaloneUnitSource, error) {
 	u.mu.RLock()
 	system, barriers, hosts := u.system, u.barriers, u.hosts
+	databases, list := u.databases, u.listDatabases
 	var preexisting map[string]bool
 	if u.restoring != nil {
 		preexisting = make(map[string]bool, len(u.restoring))
@@ -109,8 +141,15 @@ func (u *standaloneUnits) sources(ctx context.Context, create []service.BackupUn
 
 	var out []service.StandaloneUnitSource
 	if system != nil {
+		if list != nil {
+			listed, err := list(ctx)
+			if err != nil {
+				return nil, err
+			}
+			databases = listed
+		}
 		out = append(out, service.StandaloneUnitSource{
-			Unit:           service.BackupUnit{Kind: service.BackupUnitSystem, Databases: u.databases},
+			Unit:           service.BackupUnit{Kind: service.BackupUnitSystem, Databases: databases},
 			Store:          system,
 			DatabasePrefix: systemDatabasePrefix,
 		})

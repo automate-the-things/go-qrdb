@@ -2308,6 +2308,9 @@ func runStart(f *startFlags) (err error) {
 			lockSvc := svcNode.Lock
 			collectionSvc := svcNode.Collection
 			dbSvc := svcNode.Database
+			if standalone && dbSvc != nil {
+				units.attachDatabases(systemDatabaseLister(dbSvc))
+			}
 			vectorSvc := svcNode.Vector
 			barrierSvc := svcNode.Barrier
 			ceremonySvc := svcNode.Ceremony

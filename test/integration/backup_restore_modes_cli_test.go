@@ -46,7 +46,7 @@ func TestBackupRestore_CLI_StandaloneAndRaft(t *testing.T) {
 		saID = backupCreateEncrypted(t, sa, proto, raftKey)
 
 		out, err := runCLIProto(t, sa, proto, "--output", "json", "backup", "create",
-			"--destination", "/backups/standalone-db-"+proto.name, "--database", "default",
+			"--destination", "/backups/standalone-db-"+proto.name, "--database", "system",
 			"--encryption", "aes256", "--encryption-key-file", raftKey)
 		if err != nil {
 			t.Fatalf("[%s] standalone backup create --database default: %v\noutput: %s", proto.name, err, out)

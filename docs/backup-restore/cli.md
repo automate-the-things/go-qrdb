@@ -20,6 +20,8 @@ standalone server runs without the backup service and refuses every verb (see
 | `--encryption` | string | *(unset)* | `aes256 \| none` — unset defaults to `aes256` server-side |
 | `--encryption-key-file` | string | — | **required unless `--encryption` is explicitly `none`**: the bare name of a key file inside the server's configured key directory, never a path — see [../key-wrapping/cli.md](../key-wrapping/cli.md) |
 | `--key-provider` | string | *(unset: `software`)* | the registered `keywrap.Provider` to wrap this backup's DEK with — see [../key-wrapping/cli.md](../key-wrapping/cli.md) |
+| `--tenant` | string, repeatable | every unit | standalone only: back up these isolated tenants' units; refused in raft mode |
+| `--database` | string, repeatable | whole units | standalone only: back up these databases of the system unit, or of the `--tenant` units; refused in raft mode |
 
 An unset `--encryption` is `aes256`, which requires `--encryption-key-file`.
 Plaintext is written only with an explicit `--encryption none`.
@@ -73,7 +75,9 @@ Restore shard data from a backup. **This overwrites shard state.**
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
 | `--id` | string | — (required) | backup ID to restore from |
-| `--shards` | string | all shards | comma-separated shard IDs to restore |
+| `--shards` | string | all shards | raft only: comma-separated shard IDs to restore |
+| `--tenant` | string, repeatable | every unit | standalone only: restore these tenants' units; see [standalone.md](standalone.md) |
+| `--database` | string, repeatable | whole units | standalone only: restore these databases' keys only |
 | `--validate` | bool | false | run integrity verification **before** restoring |
 | `--decryption-key-file` | string | — | overrides the key reference stored in the backup's own envelope; usually left unset — see [../key-wrapping/cli.md](../key-wrapping/cli.md) |
 | `--allow-plaintext` | bool | false | explicit opt-in to restore a backup whose stored state is plaintext; without it such a restore is refused with a typed error |

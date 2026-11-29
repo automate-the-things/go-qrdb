@@ -15,6 +15,8 @@ are not reconstructed here — their history is in the git log.
 
 ### Changed
 
+- **Standalone backup and restore (#1777).** A standalone node backs up and restores its system unit, each isolated tenant as one two-part unit (home store and databases), and its audit trail. `qrdbd start --mode standalone --restore-backup-id` restores after unseal and before any listener opens. `qrdb backup create|restore` take `--tenant` and `--database` on every transport. A restore onto a non-empty unit, a backup from the other run mode, and a snapshot older than the target are each refused with a typed error.
+
 - **Roles come only from the bound user record (#1651).** An authenticator's or token's role list is discarded on every path; a subject with no go-qrdb record, a sealed tenant and a node with no user store carry no roles. `authtest.FixedAuthenticator` gains `Users()`, the read-only user store a test pairs with it so its fixed identity's roles resolve through a record (SPEC `authz-claim-roles`).
 
 - Verifiable log review fixes (#1655): the kv surface refuses a barrier database's reserved verifiable-log keyspace with `ReservedKeyError` (`InvalidArgument`); dropping a database reclaims its logs, so a re-created name starts empty; a barrier tenant's audit trail stays on the system shard, as before, and the log service reads it there; only that audit log goes there, and the tenant's other logs stay under its own barrier; a tenant's encryption migration carries its verifiable logs; a drop reclaims logs before the name is released, behind the new `verifiable-log-drop` feature gate.

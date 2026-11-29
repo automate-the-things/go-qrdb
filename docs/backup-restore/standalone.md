@@ -90,6 +90,18 @@ The target is a **fresh** standalone node.
 | Full, offline | `qrdbd start --mode standalone --restore-backup-id <id>`, at boot before any listener opens (the `cmd/qrdbd/restore.go` pattern) | every unit and the audit trail |
 | Selective, online | `RestoreBackup` with `Tenants` and/or `Databases` | the named units |
 
+- On the CLI: `qrdb backup create|restore --tenant <id> --database <name>`,
+  both repeatable, on every transport (REST, gRPC, QUIC, MCP, unix,
+  embedded).
+- A unit's databases in the manifest are its inventory. With no `--database`
+  the whole unit is captured and restored, every key and not only its
+  databases' prefixes. With `--database` only those databases' prefixes are,
+  from a full backup or from a database backup. The system unit lists its
+  databases live: the default database plus every database the node holds.
+- The boot restore runs in the boot's order: the audit trail before the
+  audit logger opens, the system unit after unseal, the tenant units once
+  their barriers and hosts exist, all before any listener opens. A failure
+  in any part stops the boot with its error.
 - A target unit that holds any record refuses with `*RestoreTargetNotEmptyError`.
 - Tenants are re-created on the target under the target's own barriers, and
   the data is re-encrypted there.

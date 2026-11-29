@@ -368,6 +368,9 @@ func TestStandaloneBackup_FullAndSelectiveRestore(t *testing.T) {
 	src.put(t, "default/s1", "sys", src.system)
 	src.put(t, "second/s2", "sys2", src.system)
 	src.put(t, "idx/second/i2", "sys2-index", src.system)
+	// A key outside every database: a full backup and restore carry the
+	// whole unit, not only its databases' prefixes.
+	src.put(t, "catalog/users/u1", "user", src.system)
 	src.put(t, "default/a1", "acme", src.tenants["acme"])
 	src.put(t, "default/g1", "globex", src.tenants["globex"])
 	trail := []byte("record-1\nrecord-2\n")

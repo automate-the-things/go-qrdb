@@ -525,14 +525,6 @@ func WithStandaloneUnits(units StandaloneUnitProvider) BackupServiceOption {
 	}
 }
 
-// runMode is the node's run mode as the service sees it.
-func (s *BackupService) runMode() BackupRunMode {
-	if s.units != nil {
-		return BackupRunModeStandalone
-	}
-	return BackupRunModeRaft
-}
-
 // WithAuditLogger attaches a compliance-grade audit logger so a backup
 // created with encryption explicitly disabled leaves an audit trail record,
 // in addition to its WARN log line. A nil logger disables emission, so the

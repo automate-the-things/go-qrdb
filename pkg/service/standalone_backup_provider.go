@@ -565,6 +565,19 @@ const backupUnitAudit BackupUnitKind = "audit"
 // selectUnits applies a request's Tenants and Databases to the unit set:
 // none names every unit; Tenants names those tenant units; Databases alone
 // selects databases of the system unit, and with Tenants, of those tenants.
+// wholeUnits returns units scoped to every key: a unit's Databases is the
+// inventory a database selection is checked against, and with no database
+// selected the whole unit is captured and restored, not only its
+// databases' prefixes.
+func wholeUnits(units []BackupUnit) []BackupUnit {
+	out := make([]BackupUnit, len(units))
+	for i, u := range units {
+		u.Databases = nil
+		out[i] = u
+	}
+	return out
+}
+
 func selectUnits(all []BackupUnit, tenants, databases []string) ([]BackupUnit, error) {
 	if len(tenants) == 0 && len(databases) == 0 {
 		return all, nil
@@ -695,7 +708,11 @@ func (s *BackupService) createStandaloneBackup(ctx context.Context, opts BackupO
 		return &info, &BackupCreateError{Err: failErr}
 	}
 
-	capture, err := s.units.Capture(ctx, units)
+	scope := units
+	if len(opts.Databases) == 0 {
+		scope = wholeUnits(units)
+	}
+	capture, err := s.units.Capture(ctx, scope)
 	if err != nil {
 		return fail(err)
 	}
@@ -720,7 +737,9 @@ func (s *BackupService) createStandaloneBackup(ctx context.Context, opts BackupO
 		if uc.Unit.Kind == BackupUnitTenant {
 			wrapped = unitEnv[i].wrappedDEK
 		}
-		if err := seal(unitEnv[i], uc.Unit.Kind, uc.Unit.TenantID, uc.Unit.Databases, uc.Data, wrapped); err != nil {
+		// The manifest records the unit's databases, so a later restore
+		// can select from a whole-unit capture.
+		if err := seal(unitEnv[i], uc.Unit.Kind, uc.Unit.TenantID, units[i].Databases, uc.Data, wrapped); err != nil {
 			return fail(err)
 		}
 	}
@@ -834,6 +853,9 @@ func (s *BackupService) restoreStandaloneBackup(ctx context.Context, opts Restor
 		return nil, err
 	}
 	selected = unitsOfPart(selected, opts.Part)
+	if len(opts.Databases) == 0 {
+		selected = wholeUnits(selected)
+	}
 
 	open := func(mu backupManifestUnit) ([]byte, error) {
 		stored, ok := entry.shards[mu.Artifact]
