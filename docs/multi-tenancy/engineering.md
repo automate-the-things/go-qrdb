@@ -563,10 +563,31 @@ other failure to resolve or count the store refuses the delete.
 The deletion record carries a random deletion id. The fence writes the record
 once: overlapping deletes of one tenant, on one node or several, each stamp
 their own, and a pass that finds a retirement already written keeps it. Every
-pass therefore delivers `tenant_deleted` under the same `deletion_id`, and the
-teardown auditor appends no event whose id the platform trail already holds.
-It still emits before it marks the record audited, so a crash between the two
-re-delivers the same id rather than losing the event.
+pass therefore delivers `tenant_deleted` under the same `deletion_id`. A
+metadata store without put-if-absent and compare-and-swap is refused
+(`ErrTombstoneStoreNotAtomic`) before anything is written.
+
+"Once" is per trail. The teardown auditor delivers to each destination of the
+audit sink on its own (`audit.Destinations` flattens the aggregates), because
+an aggregate's `Emit` fails when any child fails after the others appended and
+its `Query` answers from the first child that holds anything. The deletion
+record keeps a per-trail ledger: a pass appends to a trail only under its
+claim on it, taken by a compare-and-swap of the tombstone, so passes on
+several nodes over one shared store append to each trail once, and a pass that
+finds a live claim leaves the mark to its holder. A failed trail's claim is
+released, and the re-issued delete delivers to that trail alone; the record is
+marked audited only once every trail holds the event. A claim older than its
+lease (two minutes) is taken over by the re-issued delete, which first checks
+the trail for the event. A trail local to a node (its chain file, ring buffer
+and log) is a trail of the node that delivered: another node's local trails do
+not receive the event. The auditor delivers before it marks, so a crash
+between the two re-delivers nothing to a trail the ledger marks delivered and
+loses no event.
+
+A tenant deleted before identity release existed left its identity-index
+claims behind. Issuing its delete again resumes the teardown, which releases
+those claims; its tombstone carries no deletion record, so no
+`tenant_deleted` is recorded for it.
 
 ### Persist the retirement before anything irreversible
 

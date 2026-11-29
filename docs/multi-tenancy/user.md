@@ -304,7 +304,10 @@ carries `tenant_id`, a `deletion_id`, `actor_tenant`, `users_removed` and
 `roles_removed`, counted before anything is removed, and the caller as its
 actor. A sealed tenant can be deleted without unsealing it: its store is not
 read, so the record carries `identities_not_counted: sealed` instead of the
-counts. Deleting one tenant from several places at once records one event. If removing
+counts. Deleting one tenant from several places at once records one event in
+each audit trail; if one trail fails to take it, the delete reports an error and
+a re-run delivers it to that trail alone. A tenant deleted before this release
+kept its identity entries; deleting it again removes them. If removing
 them fails, the delete reports an error, records nothing, and a re-run
 completes it.
 
