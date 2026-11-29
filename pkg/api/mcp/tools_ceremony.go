@@ -22,6 +22,7 @@ import (
 	mcpserver "github.com/mark3labs/mcp-go/server"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/holderwire"
+	"github.com/jeremyhahn/go-qrdb/pkg/api/internal/pinwipe"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/mcp/wire"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
@@ -136,7 +137,13 @@ func handleCeremonyInitialize(svc service.CeremonyServicer, ca ceremony.Ceremony
 		if err != nil {
 			return nil, &ToolError{Tool: "qrdb_ceremony_initialize", Err: err}
 		}
-		in.SOPin, in.UserPin = transport.Secret(soPIN), transport.Secret(userPIN)
+		// The decoded PINs are this handler's to destroy on every exit path;
+		// CeremonyInitFrom copies them, it does not take them over.
+		defer func() {
+			pinwipe.Wipe(ctx, soPIN)
+			pinwipe.Wipe(ctx, userPIN)
+		}()
+		in.SOPin, in.UserPin = soPIN, userPIN
 		if in.Secret, err = secretArg(req, "secret"); err != nil {
 			return nil, &ToolError{Tool: "qrdb_ceremony_initialize", Err: err}
 		}
@@ -227,7 +234,8 @@ func handleCeremonySignCSR(svc service.CeremonyServicer) mcpserver.ToolHandlerFu
 		if err != nil {
 			return nil, &ToolError{Tool: "qrdb_ceremony_sign_csr", Err: err}
 		}
-		if soPin == "" {
+		defer pinwipe.Wipe(ctx, soPin)
+		if len(soPin) == 0 {
 			return mcp.NewToolResultError("so_pin is required"), nil
 		}
 
@@ -241,7 +249,7 @@ func handleCeremonySignCSR(svc service.CeremonyServicer) mcpserver.ToolHandlerFu
 			return mcp.NewToolResultError("role is required"), nil
 		}
 
-		result, err := svc.CeremonySignCSR(ctx, username, soPin, csrPEM, role)
+		result, err := svc.CeremonySignCSR(ctx, username, string(soPin), csrPEM, role)
 		if err != nil {
 			return nil, &ToolError{Tool: "qrdb_ceremony_sign_csr", Err: err}
 		}

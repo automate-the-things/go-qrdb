@@ -22,6 +22,7 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/api/internal/pinwipe"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
@@ -203,6 +204,9 @@ func handleTenantCreate(svc service.TenantOnboardingServicer) mcpserver.ToolHand
 			return mcp.NewToolResultError("name is required"), nil
 		}
 
+		// The SO PIN copy is this handler's to destroy once onboarding is done.
+		soPIN := []byte(mcp.ParseString(req, "so_pin", ""))
+		defer pinwipe.Wipe(ctx, soPIN)
 		result, err := svc.OnboardTenant(ctx, &service.OnboardTenantRequest{
 			ID:                id,
 			Name:              name,
@@ -218,7 +222,7 @@ func handleTenantCreate(svc service.TenantOnboardingServicer) mcpserver.ToolHand
 			SOCSRPEM:          []byte(mcp.ParseString(req, "so_csr_pem", "")),
 			SOCertPEM:         []byte(mcp.ParseString(req, "so_cert_pem", "")),
 			SOChainPEM:        []byte(mcp.ParseString(req, "so_chain_pem", "")),
-			SOPIN:             []byte(mcp.ParseString(req, "so_pin", "")),
+			SOPIN:             soPIN,
 		})
 		if err != nil {
 			return nil, &ToolError{Tool: "qrdb_tenant_create", Err: err}

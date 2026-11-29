@@ -232,12 +232,12 @@ func TestSecretArg_RefusesBothForms(t *testing.T) {
 // TestPINArg reads a PIN from either form and refuses both together.
 func TestPINArg(t *testing.T) {
 	text := buildCallToolRequest(t, "tool", map[string]any{"so_pin": "1234"})
-	if pin, err := pinArg(text, "so_pin"); err != nil || pin != "1234" {
-		t.Fatalf("pinArg(text) = %q, %v", pin, err)
+	if pin, err := pinArg(text, "so_pin"); err != nil || string(pin) != "1234" {
+		t.Fatalf("pinArg(text) = %q, %v", string(pin), err)
 	}
 	b64 := buildCallToolRequest(t, "tool", map[string]any{"so_pin_b64": base64.StdEncoding.EncodeToString([]byte("12\xff34"))})
-	if pin, err := pinArg(b64, "so_pin"); err != nil || pin != "12\xff34" {
-		t.Fatalf("pinArg(b64) = %q, %v", pin, err)
+	if pin, err := pinArg(b64, "so_pin"); err != nil || string(pin) != "12\xff34" {
+		t.Fatalf("pinArg(b64) = %q, %v", string(pin), err)
 	}
 	both := buildCallToolRequest(t, "tool", map[string]any{"so_pin": "1", "so_pin_b64": "MQ=="})
 	var conflict *SecretArgumentConflictError
@@ -248,8 +248,8 @@ func TestPINArg(t *testing.T) {
 		t.Fatal("initializePINArgs accepted an invalid user_pin_b64")
 	}
 	so, user, err := initializePINArgs(buildCallToolRequest(t, "tool", map[string]any{"so_pin": "so", "user_pin_b64": "dXNlcg=="}))
-	if err != nil || so != "so" || user != "user" {
-		t.Fatalf("initializePINArgs = %q, %q, %v", so, user, err)
+	if err != nil || string(so) != "so" || string(user) != "user" {
+		t.Fatalf("initializePINArgs = %q, %q, %v", string(so), string(user), err)
 	}
 }
 

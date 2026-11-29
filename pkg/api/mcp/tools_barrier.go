@@ -23,6 +23,7 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/api/internal/pinwipe"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
@@ -276,7 +277,11 @@ func handleBarrierInitialize(svc service.BarrierServicer, pinBackend pin.PINBack
 		if err != nil {
 			return nil, &ToolError{Tool: "qrdb_barrier_initialize", Err: err}
 		}
-		if err := service.ProvisionInitializePINs(ctx, svc, pinBackend, soPIN, userPIN); err != nil {
+		defer func() {
+			pinwipe.Wipe(ctx, soPIN)
+			pinwipe.Wipe(ctx, userPIN)
+		}()
+		if err := service.ProvisionInitializePINs(ctx, svc, pinBackend, string(soPIN), string(userPIN)); err != nil {
 			return nil, &ToolError{Tool: "qrdb_barrier_initialize", Err: err}
 		}
 
@@ -351,7 +356,8 @@ func handleBarrierChangePassphrase(svc service.BarrierServicer, pinBackend pin.P
 		if err != nil {
 			return nil, &ToolError{Tool: "qrdb_barrier_change_passphrase", Err: err}
 		}
-		if err := pin.RequireSOPIN(ctx, pinBackend, soPIN); err != nil {
+		defer pinwipe.Wipe(ctx, soPIN)
+		if err := pin.RequireSOPIN(ctx, pinBackend, string(soPIN)); err != nil {
 			return nil, &ToolError{Tool: "qrdb_barrier_change_passphrase", Err: err}
 		}
 
@@ -382,7 +388,8 @@ func handleBarrierSeal(svc service.BarrierServicer, pinBackend pin.PINBackend) m
 		if err != nil {
 			return nil, &ToolError{Tool: "qrdb_barrier_seal", Err: err}
 		}
-		if err := pin.RequireSOPIN(ctx, pinBackend, soPIN); err != nil {
+		defer pinwipe.Wipe(ctx, soPIN)
+		if err := pin.RequireSOPIN(ctx, pinBackend, string(soPIN)); err != nil {
 			return nil, &ToolError{Tool: "qrdb_barrier_seal", Err: err}
 		}
 
@@ -513,7 +520,11 @@ func handleBarrierShamirInitialize(svc service.BarrierServicer, pinBackend pin.P
 		if err != nil {
 			return nil, &ToolError{Tool: "qrdb_barrier_shamir_initialize", Err: err}
 		}
-		if err := service.ProvisionInitializePINs(ctx, svc, pinBackend, soPIN, userPIN); err != nil {
+		defer func() {
+			pinwipe.Wipe(ctx, soPIN)
+			pinwipe.Wipe(ctx, userPIN)
+		}()
+		if err := service.ProvisionInitializePINs(ctx, svc, pinBackend, string(soPIN), string(userPIN)); err != nil {
 			return nil, &ToolError{Tool: "qrdb_barrier_shamir_initialize", Err: err}
 		}
 
@@ -562,7 +573,8 @@ func handleBarrierRecoveryGenerate(svc service.BarrierServicer, pinBackend pin.P
 		if err != nil {
 			return nil, &ToolError{Tool: "qrdb_barrier_recovery_generate", Err: err}
 		}
-		if err := pin.RequireSOPIN(ctx, pinBackend, soPIN); err != nil {
+		defer pinwipe.Wipe(ctx, soPIN)
+		if err := pin.RequireSOPIN(ctx, pinBackend, string(soPIN)); err != nil {
 			return nil, &ToolError{Tool: "qrdb_barrier_recovery_generate", Err: err}
 		}
 

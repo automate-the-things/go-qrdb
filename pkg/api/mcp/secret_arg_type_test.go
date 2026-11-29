@@ -133,8 +133,8 @@ func TestPINArg_RefusesNonStringInEitherForm(t *testing.T) {
 				req := buildCallToolRequest(t, "t", map[string]any{arg: v})
 				pin, err := pinArg(req, "so_pin")
 				assertToolArgumentError(t, err, arg)
-				if pin != "" {
-					t.Fatalf("pinArg returned %q beside its error", pin)
+				if pin != nil {
+					t.Fatalf("pinArg returned %q beside its error", string(pin))
 				}
 			})
 		}
@@ -146,8 +146,8 @@ func TestInitializePINArgs_RefusesNonString(t *testing.T) {
 		req := buildCallToolRequest(t, "t", map[string]any{arg: []any{"1234"}})
 		so, user, err := initializePINArgs(req)
 		assertToolArgumentError(t, err, arg)
-		if so != "" || user != "" {
-			t.Fatalf("initializePINArgs(%s) = %q, %q beside its error", arg, so, user)
+		if so != nil || user != nil {
+			t.Fatalf("initializePINArgs(%s) = %q, %q beside its error", arg, string(so), string(user))
 		}
 	}
 }

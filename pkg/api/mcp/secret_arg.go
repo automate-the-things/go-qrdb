@@ -20,6 +20,7 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
 // secretB64Suffix names the base64 sibling of a secret-bearing argument:
@@ -116,25 +117,28 @@ func stringArg(req mcp.CallToolRequest, name string) (value string, present bool
 }
 
 // pinArg reads a PIN argument through secretArg, so a PIN travels in the
-// same two forms a barrier secret does. The PIN backends take a string, so
-// the decoded bytes are wiped once they have been copied into one.
-func pinArg(req mcp.CallToolRequest, name string) (string, error) {
+// same two forms a barrier secret does. The decoded bytes are the caller's:
+// every tool handler wipes them with pinwipe.Wipe once the call is done, on
+// every exit path. A nil Secret is an absent or empty PIN.
+func pinArg(req mcp.CallToolRequest, name string) (transport.Secret, error) {
 	b, err := secretArg(req, name)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	defer secure.Wipe(b)
-	return string(b), nil
+	return transport.Secret(b), nil
 }
 
 // initializePINArgs reads the optional so_pin and user_pin arguments the
-// initializing tools provision into the PIN backend.
-func initializePINArgs(req mcp.CallToolRequest) (soPIN, userPIN string, err error) {
+// initializing tools provision into the PIN backend. Both returned buffers
+// are the caller's to wipe; on error nothing is returned (an SO PIN already
+// decoded is wiped here).
+func initializePINArgs(req mcp.CallToolRequest) (soPIN, userPIN transport.Secret, err error) {
 	if soPIN, err = pinArg(req, "so_pin"); err != nil {
-		return "", "", err
+		return nil, nil, err
 	}
 	if userPIN, err = pinArg(req, "user_pin"); err != nil {
-		return "", "", err
+		secure.Wipe(soPIN)
+		return nil, nil, err
 	}
 	return soPIN, userPIN, nil
 }

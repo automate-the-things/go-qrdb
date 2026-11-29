@@ -23,6 +23,7 @@ import (
 	mcpserver "github.com/mark3labs/mcp-go/server"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/holderwire"
+	"github.com/jeremyhahn/go-qrdb/pkg/api/internal/pinwipe"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/mcp/wire"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/authfactors/mtls"
@@ -73,11 +74,15 @@ func decodeHolderSOPINArgs(tool string, req mcp.CallToolRequest, v any, soPIN *t
 	if err := decodeHolderArgs(tool, req, v); err != nil {
 		return err
 	}
+	// The JSON decode above may already have filled *soPIN from the so_pin
+	// argument; that copy is wiped before pinArg's replaces it.
+	secure.Wipe(*soPIN)
+	*soPIN = nil
 	pin, err := pinArg(req, "so_pin")
 	if err != nil {
 		return &ToolError{Tool: tool, Err: err}
 	}
-	*soPIN = transport.Secret(pin)
+	*soPIN = pin
 	return nil
 }
 
@@ -287,6 +292,9 @@ func handleRekeyStart(svc service.BarrierServicer) mcpserver.ToolHandlerFunc {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		const tool = "qrdb_barrier_rekey_start"
 		var in transport.RekeyStartRequest
+		// The decoded SO PIN is this handler's to destroy on every exit
+		// path, including a decode that fails part-way.
+		defer func() { pinwipe.Wipe(ctx, in.SOPin) }()
 		if err := decodeHolderSOPINArgs(tool, req, &in, &in.SOPin); err != nil {
 			return nil, err
 		}
@@ -304,6 +312,9 @@ func handleOfficerRevoke(svc service.BarrierServicer) mcpserver.ToolHandlerFunc 
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		const tool = "qrdb_barrier_officer_revoke"
 		var in transport.OfficerRevokeRequest
+		// The decoded SO PIN is this handler's to destroy on every exit
+		// path, including a decode that fails part-way.
+		defer func() { pinwipe.Wipe(ctx, in.SOPin) }()
 		if err := decodeHolderSOPINArgs(tool, req, &in, &in.SOPin); err != nil {
 			return nil, err
 		}
