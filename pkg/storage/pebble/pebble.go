@@ -143,6 +143,27 @@ func (s *PebbleStorage) durably(synced bool, write func(*pebble.WriteOptions) er
 		}
 		defer s.seals.Done()
 	}
+	return s.writeAdmitted(synced, write)
+}
+
+// admit takes the seal lease for work that reads before it writes
+// (CompareAndSwap, an unbounded DeleteRange), so the read, the decision
+// and the write happen under one lease: a sealed store refuses the work
+// before the read, whatever the store holds. The caller calls the returned
+// done after its write, and writes through writeAdmitted, never durably.
+func (s *PebbleStorage) admit() (done func(), err error) {
+	if s.seals == nil {
+		return func() {}, nil
+	}
+	if err := s.seals.Admit(); err != nil {
+		return nil, err
+	}
+	return s.seals.Done, nil
+}
+
+// writeAdmitted runs write as durably does, under a seal lease the caller
+// already holds (see admit).
+func (s *PebbleStorage) writeAdmitted(synced bool, write func(*pebble.WriteOptions) error) error {
 	if !synced {
 		return write(pebble.NoSync)
 	}
@@ -361,8 +382,15 @@ func (s *PebbleStorage) DeleteRange(start, end []byte) error {
 	s.writeSem <- struct{}{}
 	defer func() { <-s.writeSem }()
 
+	// An empty end reads the last key to bound the range: the seal lease
+	// comes before that read, so a sealed store refuses alike whether or
+	// not the range holds keys.
+	done, err := s.admit()
+	if err != nil {
+		return &storage.OpError{Op: "delete_range", Err: err}
+	}
+	defer done()
 	if len(end) == 0 {
-		var err error
 		if end, err = unboundedRangeEnd(s.db, start); err != nil {
 			return &storage.OpError{Op: "delete_range", Err: err}
 		}
@@ -370,7 +398,7 @@ func (s *PebbleStorage) DeleteRange(start, end []byte) error {
 			return nil
 		}
 	}
-	if err := s.durably(s.config.SyncWrites, func(o *pebble.WriteOptions) error {
+	if err := s.writeAdmitted(s.config.SyncWrites, func(o *pebble.WriteOptions) error {
 		return s.db.DeleteRange(start, end, o)
 	}); err != nil {
 		return &storage.OpError{Op: "delete_range", Err: err}
@@ -432,16 +460,22 @@ func (s *PebbleStorage) CompareAndSwap(ctx context.Context, key, expected, next 
 	if len(key) == 0 {
 		return false, storage.ErrEmptyKey
 	}
-	// The seal check comes before the read: the outcome of the compare
-	// tells the caller whether the stored value equals expected.
-	if err := s.readable(); err != nil {
-		return false, err
-	}
 
 	s.casMu.Lock()
 	defer s.casMu.Unlock()
 	s.writeSem <- struct{}{}
 	defer func() { <-s.writeSem }()
+
+	// The outcome of the compare tells the caller whether the stored value
+	// equals expected, so the seal lease is taken before the read, once
+	// this CAS holds casMu, and held across the read, the compare and the
+	// write: a CAS that waited on casMu while the gate closed is refused
+	// whatever the store holds.
+	done, err := s.admit()
+	if err != nil {
+		return false, err
+	}
+	defer done()
 
 	value, closer, err := s.db.Get(key)
 	if err != nil {
@@ -458,7 +492,7 @@ func (s *PebbleStorage) CompareAndSwap(ctx context.Context, key, expected, next 
 		return false, nil
 	}
 
-	if err := s.durably(s.config.SyncWrites, func(o *pebble.WriteOptions) error {
+	if err := s.writeAdmitted(s.config.SyncWrites, func(o *pebble.WriteOptions) error {
 		return s.db.Set(key, next, o)
 	}); err != nil {
 		return false, &storage.OpError{Op: "compare-and-swap", Err: err}
