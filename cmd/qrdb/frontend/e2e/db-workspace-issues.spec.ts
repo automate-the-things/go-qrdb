@@ -350,11 +350,8 @@ test.describe("Issue 5: Connection status consistency", () => {
       page.locator(".breadcrumbs").getByText("Settings"),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
-    // Read connection status from the Settings card
-    const connectionCard = page.locator(".card", { hasText: "Connection" });
-    await expect(connectionCard).toBeVisible({ timeout: LOAD_TIMEOUT });
-
-    const settingsBadge = connectionCard.locator(".badge-lg");
+    // Read connection status from the Settings connection section
+    const settingsBadge = page.getByTestId("settings-connection-status");
     await expect(settingsBadge).toBeVisible({ timeout: LOAD_TIMEOUT });
     const settingsStatus = await settingsBadge.textContent();
 
