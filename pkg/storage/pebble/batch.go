@@ -153,7 +153,7 @@ func (b *pebbleBatch) NewIterator(opts *storage.IteratorOptions) storage.Iterato
 	if err != nil {
 		return &pebbleIterator{err: err}
 	}
-	return &pebbleIterator{iter: iter, seals: b.store.seals}
+	return &pebbleIterator{iter: iter, seals: b.store.seals, hooks: b.store.readHooks}
 }
 
 // Set adds a key-value pair to the batch.

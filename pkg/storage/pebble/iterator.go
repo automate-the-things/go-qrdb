@@ -34,6 +34,35 @@ type pebbleIterator struct {
 	// and sealed keeps the *SealedError it met for Error.
 	seals  *SealWatch
 	sealed error
+	// hooks are the store's read test seams (nil outside the package's
+	// tests): done runs after each move or copy, before its seal check.
+	hooks *readHooks
+}
+
+// sealedAfterRead reports a seal that closed while a move or copy was in
+// flight: it keeps the *SealedError for Error and wipes every copy the
+// read produced, so a read that straddles the seal serves nothing, not
+// even whether a key was there.
+func (it *pebbleIterator) sealedAfterRead(copies ...[]byte) bool {
+	if it.hooks != nil && it.hooks.done != nil {
+		it.hooks.done()
+	}
+	if err := it.seals.Readable(); err != nil {
+		for _, c := range copies {
+			clear(c)
+		}
+		it.sealed = err
+		return true
+	}
+	return false
+}
+
+// moved returns a move's result unless the seal closed during the move.
+func (it *pebbleIterator) moved(ok bool) bool {
+	if it.sealedAfterRead() {
+		return false
+	}
+	return ok
 }
 
 // usable reports whether the iterator may touch its Pebble iterator: it is
@@ -72,23 +101,23 @@ func buildIterOptions(opts *storage.IteratorOptions) *pebble.IterOptions {
 // newIterator creates a new iterator over the database.
 // Returns a sentinel (nil inner iterator) on error; the error is surfaced
 // via the Error() method.
-func newIterator(db *pebble.DB, opts *storage.IteratorOptions, seals *SealWatch) storage.Iterator {
+func newIterator(db *pebble.DB, opts *storage.IteratorOptions, seals *SealWatch, hooks *readHooks) storage.Iterator {
 	iterOpts := buildIterOptions(opts)
 	iter, err := db.NewIter(iterOpts)
 	if err != nil {
 		return &pebbleIterator{err: err}
 	}
-	return &pebbleIterator{iter: iter, seals: seals}
+	return &pebbleIterator{iter: iter, seals: seals, hooks: hooks}
 }
 
 // newSnapshotIterator creates a new iterator over a snapshot.
-func newSnapshotIterator(snap *pebble.Snapshot, opts *storage.IteratorOptions, seals *SealWatch) storage.Iterator {
+func newSnapshotIterator(snap *pebble.Snapshot, opts *storage.IteratorOptions, seals *SealWatch, hooks *readHooks) storage.Iterator {
 	iterOpts := buildIterOptions(opts)
 	iter, err := snap.NewIter(iterOpts)
 	if err != nil {
 		return &pebbleIterator{err: err}
 	}
-	return &pebbleIterator{iter: iter, seals: seals}
+	return &pebbleIterator{iter: iter, seals: seals, hooks: hooks}
 }
 
 // SeekToFirst positions the iterator at the first key.
@@ -96,7 +125,7 @@ func (it *pebbleIterator) SeekToFirst() bool {
 	if !it.usable() {
 		return false
 	}
-	return it.iter.First()
+	return it.moved(it.iter.First())
 }
 
 // SeekToLast positions the iterator at the last key.
@@ -104,7 +133,7 @@ func (it *pebbleIterator) SeekToLast() bool {
 	if !it.usable() {
 		return false
 	}
-	return it.iter.Last()
+	return it.moved(it.iter.Last())
 }
 
 // Seek positions the iterator at the first key >= target.
@@ -112,7 +141,7 @@ func (it *pebbleIterator) Seek(target []byte) bool {
 	if !it.usable() {
 		return false
 	}
-	return it.iter.SeekGE(target)
+	return it.moved(it.iter.SeekGE(target))
 }
 
 // Next advances the iterator to the next key.
@@ -120,7 +149,7 @@ func (it *pebbleIterator) Next() bool {
 	if !it.usable() {
 		return false
 	}
-	return it.iter.Next()
+	return it.moved(it.iter.Next())
 }
 
 // Prev moves the iterator to the previous key.
@@ -128,7 +157,7 @@ func (it *pebbleIterator) Prev() bool {
 	if !it.usable() {
 		return false
 	}
-	return it.iter.Prev()
+	return it.moved(it.iter.Prev())
 }
 
 // Valid reports whether the iterator is positioned at a valid entry. It
@@ -150,6 +179,10 @@ func (it *pebbleIterator) Key() []byte {
 	k := it.iter.Key()
 	out := make([]byte, len(k))
 	copy(out, k)
+	// A key copied across the seal is wiped, not served.
+	if it.sealedAfterRead(out) {
+		return nil
+	}
 	return out
 }
 
@@ -171,9 +204,7 @@ func (it *pebbleIterator) Value() []byte {
 	out := make([]byte, len(v))
 	copy(out, v)
 	// A value read across the seal is wiped, not served.
-	if err := it.seals.Readable(); err != nil {
-		clear(out)
-		it.sealed = err
+	if it.sealedAfterRead(out) {
 		return nil
 	}
 	return out

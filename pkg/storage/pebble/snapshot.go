@@ -96,7 +96,7 @@ func (s *pebbleSnapshot) NewIterator(opts *storage.IteratorOptions) storage.Iter
 	if err := s.store.readable(); err != nil {
 		return &pebbleIterator{sealed: err}
 	}
-	return newSnapshotIterator(s.snap, opts, s.store.seals)
+	return newSnapshotIterator(s.snap, opts, s.store.seals, s.store.readHooks)
 }
 
 // Close releases resources held by the snapshot. Calling Close on an

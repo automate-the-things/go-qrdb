@@ -676,7 +676,7 @@ func (s *PebbleStorage) NewIterator(opts *storage.IteratorOptions) storage.Itera
 	if err := s.readable(); err != nil {
 		return &sealedIterator{Iterator: storage.NewClosedIterator(), err: err}
 	}
-	return newIterator(s.db, opts, s.seals)
+	return newIterator(s.db, opts, s.seals, s.readHooks)
 }
 
 // Snapshot creates a point-in-time snapshot for consistent reads.

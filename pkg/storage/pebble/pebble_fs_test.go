@@ -163,7 +163,7 @@ func TestPebbleIterator_ValueFetchErrorIsReported(t *testing.T) {
 		t.Fatalf("flush: %v", err)
 	}
 
-	it := newIterator(db, nil, nil)
+	it := newIterator(db, nil, nil, nil)
 	defer func() { _ = it.Close() }()
 	if !it.SeekToFirst() || !it.Valid() {
 		t.Fatalf("iterator not positioned: %v", it.Error())
