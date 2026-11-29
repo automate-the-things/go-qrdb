@@ -130,6 +130,7 @@ import type {
     DatabaseConnectionConfig,
     DatabaseRaftConfig,
     DatabaseProtocolConfig,
+    DatabaseEtcdProtocolInfo,
     DatabaseSQLConfig,
     UpdateDatabaseSQLRequest,
     DatabaseCompactionConfig,
@@ -2268,6 +2269,36 @@ export class RestClient implements Client {
                             mysql: protocol.mysql ?? false,
                             postgresql: protocol.postgresql ?? false,
                         }),
+                    },
+                );
+            },
+            updateEtcd: async (name: string, etcd: DatabaseEtcdProtocolInfo): Promise<DatabaseInfo> => {
+                this.ensureConnected();
+                return this.fetchJSON<DatabaseInfo>(`/v1/databases/${encodeURIComponent(name)}/etcd`,
+                    {
+                        method: 'PATCH',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            enabled: etcd.enabled,
+                            listenAddr: etcd.listenAddr,
+                            ...(etcd.advertiseClientUrls === undefined || etcd.advertiseClientUrls.length === 0
+                                ? {}
+                                : { advertiseClientUrls: etcd.advertiseClientUrls }),
+                        }),
+                    },
+                );
+            },
+            seal: async (name: string): Promise<void> => {
+                this.ensureConnected();
+                await this.fetchVoid(`/v1/databases/${encodeURIComponent(name)}/seal`, { method: 'POST' });
+            },
+            unseal: async (name: string, secret: string): Promise<void> => {
+                this.ensureConnected();
+                await this.fetchVoid(`/v1/databases/${encodeURIComponent(name)}/unseal`,
+                    {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ secret }),
                     },
                 );
             },
