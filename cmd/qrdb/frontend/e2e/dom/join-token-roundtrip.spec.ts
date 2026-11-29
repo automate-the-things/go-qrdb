@@ -165,5 +165,5 @@ test("mint join token round-trip (UI ↔ live daemon)", async ({ page, request }
   // A mint without a node id is refused in the UI before any call.
   await card.getByLabel("Join node ID").fill("");
   await card.getByRole("button", { name: "Mint join token" }).click();
-  await expectToast(page, "Node ID is required");
+  await expect(card.getByRole("alert")).toContainText("Enter the new node's id");
 });

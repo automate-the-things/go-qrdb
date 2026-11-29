@@ -155,7 +155,7 @@ test("Backups view lists zero backups against a real empty backend without crash
 
   await clickAdminNavItem(page, "Backups");
   await expect(page.locator(".breadcrumbs").getByText("Backups")).toBeVisible({ timeout: LOAD_TIMEOUT });
-  await expect(page.getByText("No backups found.")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.getByText("No backups yet.")).toBeVisible({ timeout: LOAD_TIMEOUT });
 
   expect(pageErrors).toEqual([]);
 });

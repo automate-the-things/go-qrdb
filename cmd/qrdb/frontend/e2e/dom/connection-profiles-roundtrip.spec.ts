@@ -65,7 +65,7 @@ test("connection profile save, activate, disconnect, reconnect, delete round-tri
   await modal.getByPlaceholder("Remote Server").fill(PROFILE_NAME);
   await modal.locator("#ext-transport").selectOption("rest");
   await modal.locator("input[placeholder]").nth(1).fill(address);
-  await modal.locator(".card-actions .btn-primary").click();
+  await modal.getByTestId("add-server-form").getByRole("button", { name: "Connect", exact: true }).click();
 
   // A connected profile closes the modal and becomes the active server: the
   // database list of the daemon loads.

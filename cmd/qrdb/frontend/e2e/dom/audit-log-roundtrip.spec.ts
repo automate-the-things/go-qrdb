@@ -282,7 +282,7 @@ test("audit log: every filter, paging and the event detail match the server (UI 
   await expect(field("Outcome")).toHaveText(ev.outcome);
   if (ev.client_ip) await expect(field("Client IP")).toHaveText(ev.client_ip);
   if (ev.request_id) await expect(field("Request ID")).toHaveText(ev.request_id);
-  if (ev.prev_hash) await expect(field("Prev Hash")).toHaveText(ev.prev_hash);
+  if (ev.prev_hash) await expect(field("Previous hash")).toHaveText(ev.prev_hash);
   for (const [k, v] of Object.entries(ev.attributes ?? {})) {
     await expect(page.locator("pre").filter({ hasText: `"${k}"` })).toContainText(JSON.stringify(v));
   }
@@ -340,7 +340,7 @@ test("audit log load more: the view pages through the server's cursor until ever
   if (first.total > 0) expect(first.total).toBe(n);
 
   // The table holds every appended event, paged at 20 rows.
-  await expect(page.getByText(`Showing 1 - ${PAGE_SIZE} of ${n} rows`)).toBeVisible();
+  await expect(page.getByText(`Page 1 of ${Math.ceil(n / PAGE_SIZE)}`, { exact: true })).toBeVisible();
   await expect(dataRows(page)).toHaveCount(PAGE_SIZE);
 
   expect(errors).toEqual([]);
