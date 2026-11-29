@@ -24,6 +24,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -421,6 +422,19 @@ func (c *loginClient) FinishLogin(ctx context.Context, req transport.FinishLogin
 	// principal without one names no account and cannot log in.
 	if principal == nil || principal.ID == 0 {
 		return nil, &auth.InvalidFactorError{Reason: "resolved principal has no user id"}
+	}
+	// A principal whose lifecycle does not permit a login (pending,
+	// suspended, locked, disabled, deleting) is refused here, before any
+	// proof is verified and before the session issuer is called: the same
+	// *authmw.UserDisabledError the network auth middleware returns for
+	// such an account, so the embedded ceremony mints no bearer the
+	// network transports would refuse (#1803).
+	if !principal.Active {
+		return nil, &authmw.UserDisabledError{
+			Username:  principal.Username,
+			TenantID:  principal.TenantID,
+			Lifecycle: principal.Lifecycle,
+		}
 	}
 
 	// Charged to the RESOLVED principal, never the caller-supplied

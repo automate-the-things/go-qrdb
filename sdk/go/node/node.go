@@ -5106,12 +5106,13 @@ func (n *Node) buildLoginOpts(svcNode *lifecycle.Node) ([]embedded.Option, error
 			return nil, err
 		}
 		return &auth.Principal{
-			ID:       u.ID,
-			Username: u.Username,
-			Email:    u.Email,
-			TenantID: u.TenantID,
-			Roles:    principalRoles(u),
-			Active:   u.CanAuthenticate(),
+			ID:        u.ID,
+			Username:  u.Username,
+			Email:     u.Email,
+			TenantID:  u.TenantID,
+			Roles:     principalRoles(u),
+			Active:    u.CanAuthenticate(),
+			Lifecycle: string(u.Lifecycle),
 		}, nil
 	})
 
