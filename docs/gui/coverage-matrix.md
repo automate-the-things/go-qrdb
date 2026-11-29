@@ -33,8 +33,8 @@ The UI reaches the backend only through the TypeScript SDK (`@qrdb/sdk`, `sdk/ty
 | Batch | `execute` | views/user/BatchView.svelte | batch.spec.ts batch-advanced.spec.ts | *verified* |
 | Batch | `importFile` | views/user/BatchView.svelte | batch-import.spec.ts | *verified* |
 | Ceremony | `initialize` | components/ConnectionManager.svelte components/ServerInitWizard.svelte | ceremony-init-wizard.spec.ts | *verified* |
-| Ceremony | `signCSR` | views/admin/SealManager.svelte | admin-seal.spec.ts | *verified* |
-| Ceremony | `status` | views/admin/SealManager.svelte | admin-seal.spec.ts | *verified* |
+| Ceremony | `signCSR` | views/admin/keys/SealPage.svelte | admin-seal.spec.ts | *verified* |
+| Ceremony | `status` | views/admin/keys/SealPage.svelte | admin-seal.spec.ts | *verified* |
 | Cert | `enrollCert` | views/admin/CertManager.svelte | admin-certs.spec.ts | *verified* |
 | Cert | `export` | views/admin/CertManager.svelte | admin-certs.spec.ts | *verified* |
 | Cert | `issueCert` | views/admin/CertManager.svelte  | admin-certs.spec.ts  |  |
@@ -129,17 +129,17 @@ The UI reaches the backend only through the TypeScript SDK (`@qrdb/sdk`, `sdk/ty
 | MVCC | `restoreToRevision` | views/user/KVExplorer.svelte | kv-explorer-restore.spec.ts real-backend/kv-restore-mvcc-real.spec.ts | *verified* |
 | Officer | `initializeDatabaseShamir` | components/DatabaseHoldersPanel.svelte components/wizard/database/StepDatabaseHolders.svelte | database-holders.spec.ts dom/database-holders-roundtrip.spec.ts | *verified* |
 | Officer | `listDatabaseOfficers` | components/DatabaseHoldersPanel.svelte | database-holders.spec.ts dom/database-holders-roundtrip.spec.ts | *verified* |
-| Officer | `listOfficers` | views/admin/SealManager.svelte components/ServerInitWizard.svelte | admin-seal-officers.spec.ts dom/barrier-shamir.spec.ts | *verified* |
+| Officer | `listOfficers` | views/admin/keys/SealPage.svelte components/ServerInitWizard.svelte | admin-seal-officers.spec.ts dom/barrier-shamir.spec.ts | *verified* |
 | Officer | `listTenantOfficers` | views/admin/TenantManager.svelte | tenant-holders.spec.ts | *verified* |
 | Officer | `registerDatabaseOfficer` | components/DatabaseHoldersPanel.svelte components/wizard/database/StepDatabaseHolders.svelte | database-holders.spec.ts dom/database-holders-roundtrip.spec.ts | *verified* |
-| Officer | `registerOfficer` | views/admin/SealManager.svelte components/wizard/HolderEnrolmentForms.svelte | admin-seal-officers.spec.ts | *verified* |
-| Officer | `registerRecoveryOfficer` | views/admin/SealManager.svelte | admin-seal-recovery-officers.spec.ts | *verified* |
+| Officer | `registerOfficer` | views/admin/keys/SealPage.svelte components/wizard/HolderEnrolmentForms.svelte | admin-seal-officers.spec.ts | *verified* |
+| Officer | `registerRecoveryOfficer` | views/admin/keys/SealPage.svelte | admin-seal-recovery-officers.spec.ts | *verified* |
 | Officer | `registerTenantOfficer` | views/admin/TenantManager.svelte | tenant-holders.spec.ts, dom/tenant-trust-roundtrip.spec.ts | *verified* |
 | Officer | `revokeDatabaseOfficer` | components/DatabaseHoldersPanel.svelte | database-holders.spec.ts dom/database-holders-roundtrip.spec.ts | *verified* |
-| Officer | `revokeOfficer` | views/admin/SealManager.svelte | admin-seal-officers.spec.ts | *verified* |
+| Officer | `revokeOfficer` | views/admin/keys/SealPage.svelte | admin-seal-officers.spec.ts | *verified* |
 | Officer | `revokeTenantOfficer` | views/admin/TenantManager.svelte | tenant-holders.spec.ts | *verified* |
 | Officer | `startDatabaseRekey` | components/DatabaseHoldersPanel.svelte | database-holders.spec.ts dom/database-holders-roundtrip.spec.ts | *verified* |
-| Officer | `startRekey` | views/admin/SealManager.svelte | admin-seal-officers.spec.ts | *verified* |
+| Officer | `startRekey` | views/admin/keys/SealPage.svelte | admin-seal-officers.spec.ts | *verified* |
 | Officer | `startTenantRekey` | views/admin/TenantManager.svelte | tenant-holders.spec.ts | *verified* |
 | Officer | `unenrolDatabaseOfficer` | components/DatabaseHoldersPanel.svelte | database-holders.spec.ts dom/database-holders-roundtrip.spec.ts | *verified* |
 | Rebalance | `createPlan` | views/admin/RebalancePanel.svelte | rebalance-panel.spec.ts | *verified* |
@@ -155,14 +155,14 @@ The UI reaches the backend only through the TypeScript SDK (`@qrdb/sdk`, `sdk/ty
 | Role | `unassign` | views/admin/UserDetail.svelte | admin-users.spec.ts | *verified* |
 | Role | `update` | views/admin/RoleDetail.svelte | admin-roles.spec.ts | *verified* |
 | SQL | `query` | views/user/SQLBrowserScoped.svelte | sql-browser.spec.ts dom/sql-browser-roundtrip.spec.ts | *verified* |
-| Seal | `changePassphrase` | views/admin/SealManager.svelte | admin-seal.spec.ts | *verified* |
-| Seal | `clusterUnseal` | views/admin/SealManager.svelte | admin-seal.spec.ts | *verified* |
-| Seal | `enableEncryption` | views/admin/SealManager.svelte views/admin/TenantManager.svelte | web-mode-enable-encryption.spec.ts web-mode-tenant-enable-encryption.spec.ts | *verified* |
-| Seal | `initialize` | views/admin/SealManager.svelte (re-initialise) | admin-seal.spec.ts | *verified* |
-| Seal | `initializeShamir` | views/admin/SealManager.svelte | admin-seal.spec.ts | UI *verified* |
-| Seal | `seal` | views/admin/SealManager.svelte | admin-seal.spec.ts | *verified* |
-| Seal | `status` | App.svelte views/MainApp.svelte views/admin/SealManager.svelte stores/connection-manager.svelte.ts | admin-seal.spec.ts unseal.spec.ts | *verified* |
-| Seal | `unseal` | App.svelte views/admin/SealManager.svelte | unseal.spec.ts admin-seal.spec.ts | *verified* |
+| Seal | `changePassphrase` | views/admin/keys/SealPage.svelte | admin-seal.spec.ts | *verified* |
+| Seal | `clusterUnseal` | views/admin/keys/SealPage.svelte | admin-seal.spec.ts | *verified* |
+| Seal | `enableEncryption` | views/admin/keys/SealPage.svelte views/admin/TenantManager.svelte | web-mode-enable-encryption.spec.ts web-mode-tenant-enable-encryption.spec.ts | *verified* |
+| Seal | `initialize` | views/admin/keys/SealPage.svelte (re-initialise) | admin-seal.spec.ts | *verified* |
+| Seal | `initializeShamir` | views/admin/keys/SealPage.svelte | admin-seal.spec.ts | UI *verified* |
+| Seal | `seal` | views/admin/keys/SealPage.svelte | admin-seal.spec.ts | *verified* |
+| Seal | `status` | App.svelte views/MainApp.svelte views/admin/keys/SealPage.svelte stores/connection-manager.svelte.ts | admin-seal.spec.ts unseal.spec.ts | *verified* |
+| Seal | `unseal` | App.svelte views/admin/keys/SealPage.svelte | unseal.spec.ts admin-seal.spec.ts | *verified* |
 | ServerConfig | `initialized` | views/admin/Settings.svelte | admin-settings-connection.spec.ts | *verified* |
 | ServerConfig | `isEmbeddedAvailable` | views/admin/Settings.svelte | admin-settings-connection.spec.ts | *verified* |
 | Tenant | `addTrustAnchors` | views/admin/TenantDetail.svelte | tenant-trust-anchors.spec.ts | *verified* |
@@ -250,9 +250,9 @@ Each row is a read-only surface: the SDK method that returns it, its fields (`sd
 | /capabilities (`admin.capabilities`) | kv, mvcc, transaction, batch, watch, lease, index, timeSeries, vector | views/admin/Dashboard.svelte (feature list); stores/capabilities.svelte.ts gates views | admin-dashboard.spec.ts admin-views.spec.ts dom/dashboard-displays-roundtrip.spec.ts | *verified* |
 | cluster/raft topology (`admin.getTopology`) | nodeId, raftAddress, shardCount, shards[].shardId, replicaId, leaderId, replicas | views/admin/Topology.svelte (per-shard table) | admin-topology.spec.ts dom/cluster-topology.spec.ts | *verified* |
 | shard balance (`rebalance.getImbalanceReport`) | imbalance score, nodes, hotspots | views/admin/RebalancePanel.svelte (stat cards) | rebalance-panel.spec.ts rebalance-panel-web.spec.ts | *verified* |
-| seal state (`seal.status`) | sealed, initialized, strategy, sharesRequired, sharesProvided, sharesTotal | App.svelte (unseal gate), views/admin/SealManager.svelte (stats) | admin-seal.spec.ts unseal.spec.ts | *verified* |
-| cluster seal (`seal.status().clusterSeal`, `seal.clusterUnseal`) | active, sealed, epoch, principal, principalTenant, node, at, local, clusterMigration (target, generation, owners confirmed/total, per-owner step and phase) | views/admin/SealManager.svelte (all fields) | admin-seal.spec.ts | *verified* |
-| ceremony state (`ceremony.status`) | state, spkiPin | views/admin/SealManager.svelte (ceremony card: state, copyable SPKI pin, "No ceremony" before init, a warning on a load error) | admin-seal.spec.ts | *verified* |
+| seal state (`seal.status`) | sealed, initialized, strategy, sharesRequired, sharesProvided, sharesTotal | App.svelte (unseal gate), views/admin/keys/SealPage.svelte (stats) | admin-seal.spec.ts unseal.spec.ts | *verified* |
+| cluster seal (`seal.status().clusterSeal`, `seal.clusterUnseal`) | active, sealed, epoch, principal, principalTenant, node, at, local, clusterMigration (target, generation, owners confirmed/total, per-owner step and phase) | views/admin/keys/SealPage.svelte (all fields) | admin-seal.spec.ts | *verified* |
+| ceremony state (`ceremony.status`) | state, spkiPin | views/admin/keys/SealPage.svelte (ceremony card: state, copyable SPKI pin, "No ceremony" before init, a warning on a load error) | admin-seal.spec.ts | *verified* |
 | daemon status (`daemon.daemonStatus`) | running, pid, logFile | components/admin/DaemonPanel.svelte (Running/Stopped, PID, log file) | admin-daemon.spec.ts | *verified* |
 | user record (`users.get`) | username, email, name, tenantId, roleIds, lifecycle, system, certBindings[].thumbprint, kind, notAfter, createdAt, updatedAt | views/admin/UserDetail.svelte (form fields, lifecycle badge, bindings list) | admin-users.spec.ts dom/user-detail-roundtrip.spec.ts | *verified* |
 | metrics (/metrics, `admin.metrics`) | families[].name, help, type, samples[].name, labels, value | views/admin/Dashboard.svelte (Metrics card) | admin-metrics.spec.ts dom/metrics-roundtrip.spec.ts | *verified* |
@@ -286,7 +286,7 @@ One group = one implementation lane, one view or area. Ordered by user value. Ti
 | 7 | Tenant trust and holders | `tenants.addTrustAnchors`, `listTrustAnchors`, `removeTrustAnchor` (no e2e); `officers.registerTenantOfficer` | views/admin/TenantDetail.svelte, views/admin/TenantManager.svelte; new e2e/tenant-trust-anchors.spec.ts, e2e/tenant-holders.spec.ts | mocked |
 | 8 | Vector | `vector.batchUpsert`, `batchDeleteVectors`, `getVector`, `hybridSearch`, `updateMetadata` | views/user/VectorView.svelte; e2e/vector.spec.ts | mocked |
 | 9 | Time series | `timeSeries.aggregate`, `richQuery`, `getRetention`, `setRetention`, `write`, `writeBatch` | views/user/TimeSeriesView.svelte; e2e/timeseries-advanced.spec.ts | mocked; covered |
-| 10 | Seal and ceremony | `seal.clusterUnseal` (no e2e), `seal.changePassphrase`; `ceremony.status`, `ceremony.signCSR`; displays: cluster seal principal/node/at, `clusterMigration` progress, ceremony state | views/admin/SealManager.svelte; e2e/admin-seal.spec.ts; new real-backend/cluster-seal-real.spec.ts | mocked; real for cluster seal; covered |
+| 10 | Seal and ceremony | `seal.clusterUnseal` (no e2e), `seal.changePassphrase`; `ceremony.status`, `ceremony.signCSR`; displays: cluster seal principal/node/at, `clusterMigration` progress, ceremony state | views/admin/keys/SealPage.svelte; e2e/admin-seal.spec.ts; new real-backend/cluster-seal-real.spec.ts | mocked; real for cluster seal; covered |
 | 11 | Cluster operations | `admin.mintJoinToken`, `nodeCompaction`, `setNodeCompaction`; `rebalance.getShardStats` | views/admin/Cluster.svelte, views/admin/RebalancePanel.svelte; e2e/admin-cluster.spec.ts, e2e/rebalance-panel.spec.ts | mocked; real for join token; covered |
 | 12 | Dashboard displays | `status.shards`, `capabilities.index`, metrics (needs an SDK method first) | views/admin/Dashboard.svelte; sdk/typescript/src/interfaces.ts, rest.ts, wails.ts for metrics; e2e/admin-dashboard.spec.ts, e2e/admin-metrics.spec.ts, e2e/dom/dashboard-displays-roundtrip.spec.ts, e2e/dom/metrics-roundtrip.spec.ts | mocked; real for metrics; **covered** |
 | 13 | Connections and embedded server | `connectionManager.deleteProfile`, `disconnect`, `saveProfile`, `setActive` (no e2e); `connection.disconnect`, `isConnected`; `config.initialized`, `isEmbeddedAvailable`; `embeddedServer.*` (6); `batch.availableCodecs` | components/ConnectionManager.svelte, stores/connection-manager.svelte.ts, views/user/BatchView.svelte; e2e/web-mode-connection-manager.spec.ts, e2e/batch.spec.ts, e2e/admin-settings-connection.spec.ts, e2e/dom/connection-profiles-roundtrip.spec.ts, new e2e/embedded-server.spec.ts (Wails mock) | mocked; **covered** |
