@@ -27,7 +27,6 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
-	pebbleStorage "github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
 	"github.com/jeremyhahn/go-qrdb/pkg/store"
 	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
 )
@@ -57,7 +56,7 @@ var auditSMKinds = []auditSMKind{
 	{name: "pebble", new: func(l *vlog.Chain) (sm.DiskStateMachine, func() storage.Reader) {
 		s := store.NewPebbleStateMachine(nil)
 		s.SetLogs(l)
-		return s, func() storage.Reader { return pebbleStorage.NewFromDB(s.DB(), true) }
+		return s, func() storage.Reader { return store.RawReaderForTest(s) }
 	}},
 	{name: "mvcc", new: func(l *vlog.Chain) (sm.DiskStateMachine, func() storage.Reader) {
 		s := store.NewMVCCStateMachine(nil)

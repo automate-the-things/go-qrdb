@@ -401,14 +401,6 @@ func (s *PebbleStateMachine) TimeSeries() *timeseries.Storage {
 	return s.ts
 }
 
-// DB returns the underlying PebbleDB instance. Returns nil if the store
-// has not been opened.
-func (s *PebbleStateMachine) DB() *pebble.DB {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.db
-}
-
 // Open initializes the PebbleDB database at the given directory and returns
 // the last applied Raft log index for crash recovery. Returns 0 for a fresh
 // database.
@@ -492,6 +484,11 @@ func (s *PebbleStateMachine) restoreAuditChain() error {
 
 // readLastApplied reads the persisted last applied index from the metadata key.
 func (s *PebbleStateMachine) readLastApplied() (uint64, error) {
+	release, err := admit(s.seals)
+	if err != nil {
+		return 0, err
+	}
+	defer release()
 	val, closer, err := s.db.Get([]byte(metaKeyLastApplied))
 	if err != nil {
 		if errors.Is(err, pebble.ErrNotFound) {
@@ -634,6 +631,15 @@ func (s *PebbleStateMachine) Update(_ context.Context, entries []sm.Entry, resul
 //   - []byte: returns a copy of the value for the given key
 //   - string: returns a copy of the value for the given key
 func (s *PebbleStateMachine) Lookup(_ context.Context, query interface{}) (interface{}, error) {
+	// Every query kind reads the store, so each holds the seal drain for its
+	// whole read and a sealed or sealing barrier refuses it before any key is
+	// read, present or absent alike (#1798).
+	release, err := admit(s.seals)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+
 	// The state digest scans a snapshot rather than the live database, so it
 	// takes the lock only to open one; see stateDigest.
 	if _, ok := query.(statedigest.Query); ok {
@@ -974,6 +980,11 @@ func (s *PebbleStateMachine) BytesLookup(key []byte) ([]byte, error) {
 	if s.db == nil {
 		return nil, &NotOpenError{}
 	}
+	release, err := admit(s.seals)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 
 	// go-quicraft's rsm routes a []byte query here rather than to Lookup,
 	// so the reserved namespace must be refused here too -- see
@@ -1007,6 +1018,11 @@ func (s *PebbleStateMachine) PrepareSnapshot() (interface{}, error) {
 	if s.db == nil {
 		return nil, &NotOpenError{}
 	}
+	release, err := admit(s.seals)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 
 	return s.db.NewSnapshot(), nil
 }
@@ -1021,6 +1037,14 @@ func (s *PebbleStateMachine) SaveSnapshot(_ context.Context, snapshotCtx interfa
 		return &SnapshotError{Op: "save", Err: &InvalidQueryError{Reason: "invalid snapshot context type"}}
 	}
 	defer func() { _ = snap.Close() }()
+
+	// The snapshot reads the store's files, so the save holds the seal drain
+	// and a sealed barrier refuses it.
+	release, err := admit(s.seals)
+	if err != nil {
+		return err
+	}
+	defer release()
 
 	// First pass: count non-metadata entries.
 	iter, err := snap.NewIter(nil)
@@ -1221,6 +1245,11 @@ func (s *PebbleStateMachine) GetHash() (uint64, error) {
 	if s.db == nil {
 		return 0, &NotOpenError{}
 	}
+	release, err := admit(s.seals)
+	if err != nil {
+		return 0, err
+	}
+	defer release()
 
 	h := xxhash.New()
 
@@ -2319,6 +2348,14 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, _ *p
 	if err != nil {
 		return sm.Result{}, nil, err
 	}
+	// The rescope check, the clear and the backfill below read the store, so
+	// the create holds the seal drain throughout and a sealed barrier refuses
+	// it before it reads or changes anything.
+	release, err := admit(s.seals)
+	if err != nil {
+		return sm.Result{}, nil, err
+	}
+	defer release()
 
 	valueType := engine.IndexCreateValueType(opts)
 	// The key scope composes the namespace half read back off name (every
