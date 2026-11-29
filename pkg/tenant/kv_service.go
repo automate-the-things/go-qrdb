@@ -336,7 +336,11 @@ func (s *kvTenantService) deleteTenant(ctx context.Context, tenantID string, min
 
 	// 2 and 3. The fence. Neither write destroys anything, so a failure in
 	//          either leaves the tenant intact.
-	if err := putTombstone(ctx, s.store, tenantID, mint(&info, time.Now().UTC())); err != nil {
+	ts, err := s.stampDeletion(ctx, tenantID, mint(&info, time.Now().UTC()))
+	if err != nil {
+		return err
+	}
+	if err := putTombstone(ctx, s.store, tenantID, ts); err != nil {
 		return err
 	}
 	if err := s.store.Delete(ctx, key); err != nil {
@@ -363,16 +367,16 @@ func (s *kvTenantService) finishTeardown(ctx context.Context, tenantID string) e
 		return &TeardownError{TenantID: tenantID, Err: err}
 	}
 	// See TenantService.finishTeardown step 5a.
-	removed, err := s.releaseIdentities(ctx, tenantID)
-	if err != nil {
+	if _, err := s.releaseIdentities(ctx, tenantID); err != nil {
 		return &TeardownError{TenantID: tenantID, Err: err}
 	}
-	// Last: see TenantService.finishTeardown.
+	// See TenantService.finishTeardown steps 6 and 7.
 	if err := markTornDown(ctx, s.store, tenantID); err != nil {
 		return &TeardownError{TenantID: tenantID, Err: err}
 	}
-
-	s.auditDeleted(ctx, tenantID, removed)
+	if err := s.auditDeleted(ctx, s.store, tenantID); err != nil {
+		return &TeardownError{TenantID: tenantID, Err: err}
+	}
 	s.logger.Info("tenant deleted", slog.String("tenant_id", tenantID))
 	return nil
 }

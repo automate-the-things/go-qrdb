@@ -122,6 +122,31 @@ type Tombstone struct {
 	// is a write of the tombstone itself, after the metadata delete, it
 	// re-delivers the undo to every node watching the tombstones.
 	TornDown bool `json:"torn_down,omitempty"`
+
+	// Deletion is a deletion's durable audit state, set only on a retired
+	// tombstone: an undone create is not a tenant_deleted. It is written
+	// with the tombstone, before anything is destroyed, so a crash anywhere
+	// in the teardown loses neither the actor nor the counts.
+	Deletion *DeletionRecord `json:"deletion,omitempty"`
+}
+
+// DeletionRecord is what DeleteTenant's tenant_deleted event records, kept
+// on the tombstone so the event is emitted once, by whichever pass completes
+// the teardown, with the actor that issued the delete and the counts taken
+// while the tenant's own store still existed (go-qrdb#1783).
+type DeletionRecord struct {
+	// Actor and ActorTenant identify the caller that issued the delete.
+	Actor       string `json:"actor,omitempty"`
+	ActorTenant string `json:"actor_tenant,omitempty"`
+
+	// Users and Roles are the tenant's users and roles, counted in its own
+	// store before the fence.
+	Users int `json:"users,omitempty"`
+	Roles int `json:"roles,omitempty"`
+
+	// Audited is set once the event is written. A re-issued delete of a
+	// torn-down tenant finds it set and audits nothing.
+	Audited bool `json:"audited,omitempty"`
 }
 
 // TombstoneState is the state a Tombstone records.

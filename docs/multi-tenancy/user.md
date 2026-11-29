@@ -298,9 +298,12 @@ or roles before deleting the tenant: `qrdb tenant delete` removes them itself,
 including the system-side index entries that route a user or role id to its
 tenant. Afterwards no user or role of the tenant is found by id, by name or by
 email, and a new tenant with the same name sees none of them. The delete's
-audit record (`tenant_deleted`) carries `tenant_id`, `users_removed`,
-`roles_removed` and `groups_removed`. If removing them fails, the delete
-reports an error and a re-run completes it.
+audit record (`tenant_deleted`) goes to the platform trail, written once
+when the delete completes, with the deleted tenant as its resource; it
+carries `tenant_id`, `actor_tenant`, `users_removed` and `roles_removed`,
+counted before anything is removed, and the caller as its actor. If removing
+them fails, the delete reports an error, records nothing, and a re-run
+completes it.
 
 **A tenant delete failed part-way.** Run it again. The teardown is idempotent
 and resumes; by the time anything can fail, the id is already retired, so

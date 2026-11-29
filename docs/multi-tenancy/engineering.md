@@ -539,7 +539,7 @@ refuse a RESERVED id
   -> reclaim the keyspace, the tenant DEK keyring included
   -> release the tenant's identity-index claims     (its users, roles and groups)
   -> mark the teardown complete                     (an undo acknowledgement waits on it)
-  -> audit tenant_deleted                           (tenant_id, users_removed, roles_removed, groups_removed)
+  -> audit tenant_deleted                           (system trail, once; tenant_id, actor_tenant, users_removed, roles_removed)
 ```
 
 The tenant's users and roles are removed by the delete itself; no caller lists

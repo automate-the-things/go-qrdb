@@ -1709,7 +1709,13 @@ func (s *TenantService) deleteTenant(ctx context.Context, tenantID string, mint 
 
 	// 2 and 3. The fence. Nothing here destroys anything, so a failure
 	//          leaves the tenant intact and the error says only that.
-	if err := s.fence(ctx, tenantID, mint(info, time.Now().UTC())); err != nil {
+	//          The tombstone carries the deletion record, counted while the
+	//          tenant's own store still exists.
+	ts, err := s.stampDeletion(ctx, tenantID, mint(info, time.Now().UTC()))
+	if err != nil {
+		return err
+	}
+	if err := s.fence(ctx, tenantID, ts); err != nil {
 		return err
 	}
 
@@ -1825,18 +1831,21 @@ func (s *TenantService) finishTeardown(ctx context.Context, tenantID string) err
 	//     the system namespace, outside the prefix step 5 reclaims, and a
 	//     claim left behind keeps routing a by-id read of the deleted
 	//     tenant's users and roles (go-qrdb#1783).
-	removed, err := s.releaseIdentities(ctx, tenantID)
-	if err != nil {
+	if _, err := s.releaseIdentities(ctx, tenantID); err != nil {
 		return &TeardownError{TenantID: tenantID, Err: err}
 	}
 
-	// 6. Last: an undone id's teardown is complete. Nothing acknowledges
-	//    the undo before this commits.
+	// 6. An undone id's teardown is complete. Nothing acknowledges the
+	//    undo before this commits.
 	if err := markTornDown(ctx, s.store, tenantID); err != nil {
 		return &TeardownError{TenantID: tenantID, Err: err}
 	}
 
-	s.auditDeleted(ctx, tenantID, removed)
+	// 7. Last: the tenant_deleted event, from the tombstone's deletion
+	//    record, once; an undone create has no record.
+	if err := s.auditDeleted(ctx, s.store, tenantID); err != nil {
+		return &TeardownError{TenantID: tenantID, Err: err}
+	}
 	s.logger.Info("tenant deleted", slog.String("tenant_id", tenantID))
 	return nil
 }

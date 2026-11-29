@@ -4,36 +4,76 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"sync"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
-var errReleaseFault = errors.New("injected identity release fault")
+var (
+	errReleaseFault = errors.New("injected identity release fault")
+	errAuditFault   = errors.New("injected audit sink fault")
+)
 
-// faultingAtomicStore fails CompareAndDelete while fail is set, so the
-// identity removal itself sees a store failure.
+// faultingAtomicStore fails CompareAndDelete while fail is set, after
+// letting allow deletes through, so the identity removal sees a store
+// failure at its start or partway.
 type faultingAtomicStore struct {
 	kvstore.AtomicKVStore
-	fail bool
+	fail  bool
+	allow int
 }
 
 func (f *faultingAtomicStore) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
 	if f.fail {
-		return false, errReleaseFault
+		if f.allow <= 0 {
+			return false, errReleaseFault
+		}
+		f.allow--
 	}
 	return f.AtomicKVStore.CompareAndDelete(ctx, key, expected)
 }
 
 type recordingAuditor struct {
-	calls []IdentityRelease
-	ids   []string
+	calls []TenantDeletion
+	fail  bool
 }
 
-func (r *recordingAuditor) AuditTenantDeleted(_ context.Context, tenantID string, removed IdentityRelease) {
-	r.ids = append(r.ids, tenantID)
-	r.calls = append(r.calls, removed)
+func (r *recordingAuditor) AuditTenantDeleted(_ context.Context, d TenantDeletion) error {
+	if r.fail {
+		return errAuditFault
+	}
+	r.calls = append(r.calls, d)
+	return nil
+}
+
+// homeResolver gives each tenant its own IAM store, as the real resolver
+// gives a prefix tenant its confined view and an isolated tenant its home
+// store. When isolated, a tenant whose record is gone no longer resolves:
+// its home store is destroyed with it.
+type homeResolver struct {
+	mu       sync.Mutex
+	homes    map[string]kvstore.KVStore
+	svc      TenantServicer
+	isolated bool
+}
+
+func (r *homeResolver) Resolve(ctx context.Context, tenantID string) (kvstore.KVStore, error) {
+	if r.isolated {
+		if _, err := r.svc.GetTenant(ctx, tenantID); err != nil {
+			return nil, ErrTenantSealed
+		}
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	s, ok := r.homes[tenantID]
+	if !ok {
+		s = kvstore.NewMemoryKVStore()
+		r.homes[tenantID] = s
+	}
+	return s, nil
 }
 
 type identityTeardownService interface {
@@ -89,41 +129,83 @@ type seededIdentity struct {
 	id   string
 }
 
-var deletedTenantIdentities = []seededIdentity{
-	{IdentityUser, "1101"}, {IdentityUser, "1102"},
-	{IdentityRole, "2101"}, {IdentityRole, "2102"},
+var (
+	deletedTenantIdentities = []seededIdentity{
+		{IdentityUser, "1101"}, {IdentityUser, "1102"},
+		{IdentityRole, "2101"}, {IdentityRole, "2102"},
+	}
+	// keptIdentities belong to "other" and to "acme2", whose id has the
+	// deleted tenant's as a prefix.
+	keptIdentities = map[string][]seededIdentity{
+		"other": {{IdentityUser, "1301"}, {IdentityRole, "2301"}},
+		"acme2": {{IdentityUser, "1401"}, {IdentityRole, "2401"}},
+	}
+)
+
+type teardownFixture struct {
+	svc      identityTeardownService
+	index    IdentityIndex
+	faults   *faultingAtomicStore
+	auditor  *recordingAuditor
+	resolver *homeResolver
 }
 
-func seedTenantWithIdentities(t *testing.T, ctx context.Context, svc TenantServicer, index IdentityIndex) {
+// newTeardownFixture wires svc as lifecycle does and seeds acme, other
+// and acme2 with user and role records in their own stores. claims says
+// whether acme's identities also hold system index claims: a prefix
+// tenant's do, an isolated tenant's never do.
+func newTeardownFixture(t *testing.T, ctx context.Context, svc identityTeardownService, isolated, claims bool) *teardownFixture {
 	t.Helper()
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix); err != nil {
-		t.Fatalf("CreateTenant acme: %v", err)
+	f := &teardownFixture{svc: svc, auditor: &recordingAuditor{}}
+	f.index, f.faults = newFaultableIdentityIndex(t)
+	f.resolver = &homeResolver{homes: map[string]kvstore.KVStore{}, svc: svc, isolated: isolated}
+	counter, err := NewIdentityCounter(f.resolver)
+	if err != nil {
+		t.Fatalf("NewIdentityCounter: %v", err)
 	}
-	if _, err := svc.CreateTenant(ctx, "other", "Other", IsolationPrefix); err != nil {
-		t.Fatalf("CreateTenant other: %v", err)
-	}
-	for _, s := range deletedTenantIdentities {
-		if _, err := index.Record(ctx, s.kind, s.id, "acme"); err != nil {
-			t.Fatalf("Record %s/%s: %v", s.kind, s.id, err)
+	svc.SetIdentityReleaser(f.index.(IdentityReleaser))
+	svc.SetIdentityCounter(counter)
+	svc.SetTeardownAuditor(f.auditor)
+
+	seed := func(tenantID string, ids []seededIdentity, claim bool) {
+		if _, err := svc.CreateTenant(ctx, tenantID, tenantID, IsolationPrefix); err != nil {
+			t.Fatalf("CreateTenant %s: %v", tenantID, err)
+		}
+		home, err := f.resolver.Resolve(ctx, tenantID)
+		if err != nil {
+			t.Fatalf("Resolve %s: %v", tenantID, err)
+		}
+		for _, s := range ids {
+			prefix := UserRecordPrefix
+			if s.kind == IdentityRole {
+				prefix = RoleRecordPrefix
+			}
+			if err := home.Put(ctx, prefix+s.id, []byte(`{}`)); err != nil {
+				t.Fatalf("seed %s %s: %v", tenantID, s.id, err)
+			}
+			if claim {
+				if _, err := f.index.Record(ctx, s.kind, s.id, tenantID); err != nil {
+					t.Fatalf("Record %s/%s: %v", s.kind, s.id, err)
+				}
+			}
 		}
 	}
-	if _, err := index.Record(ctx, IdentityUser, "1301", "other"); err != nil {
-		t.Fatalf("Record other user: %v", err)
+	seed("acme", deletedTenantIdentities, claims)
+	for tenantID, ids := range keptIdentities {
+		seed(tenantID, ids, true)
 	}
-	if _, err := index.Record(ctx, IdentityRole, "2301", "other"); err != nil {
-		t.Fatalf("Record other role: %v", err)
-	}
+	return f
 }
 
-func assertNoIdentityOf(t *testing.T, ctx context.Context, index IdentityIndex) {
+func (f *teardownFixture) assertNoIdentityOfAcme(t *testing.T, ctx context.Context) {
 	t.Helper()
 	for _, s := range deletedTenantIdentities {
-		if claim, held, err := index.Lookup(ctx, s.kind, s.id); err != nil || held {
+		if claim, held, err := f.index.Lookup(ctx, s.kind, s.id); err != nil || held {
 			t.Fatalf("%s %s after delete: claim=%+v held=%v err=%v, want no claim", s.kind, s.id, claim, held, err)
 		}
 		// A by-id read from the system admin no longer routes to the
 		// deleted tenant.
-		owner, err := OwningTenant(ctx, index, s.kind, s.id, "read")
+		owner, err := OwningTenant(ctx, f.index, s.kind, s.id, "read")
 		if err != nil {
 			t.Fatalf("OwningTenant %s %s: %v", s.kind, s.id, err)
 		}
@@ -131,83 +213,184 @@ func assertNoIdentityOf(t *testing.T, ctx context.Context, index IdentityIndex) 
 			t.Fatalf("%s %s still routes to the deleted tenant", s.kind, s.id)
 		}
 	}
-	for _, s := range []seededIdentity{{IdentityUser, "1301"}, {IdentityRole, "2301"}} {
-		claim, held, err := index.Lookup(ctx, s.kind, s.id)
-		if err != nil || !held || tenantFromClaimToken(claim.Token) != "other" {
-			t.Fatalf("other tenant's %s %s: claim=%+v held=%v err=%v, want kept", s.kind, s.id, claim, held, err)
+}
+
+// assertKept checks every claim and record of other and acme2 survived.
+func (f *teardownFixture) assertKept(t *testing.T, ctx context.Context) {
+	t.Helper()
+	for tenantID, ids := range keptIdentities {
+		home, err := f.resolver.Resolve(ctx, tenantID)
+		if err != nil {
+			t.Fatalf("Resolve %s: %v", tenantID, err)
+		}
+		for _, s := range ids {
+			claim, held, err := f.index.Lookup(ctx, s.kind, s.id)
+			if err != nil || !held || claim.Tenant != tenantID {
+				t.Fatalf("%s's %s %s: claim=%+v held=%v err=%v, want kept", tenantID, s.kind, s.id, claim, held, err)
+			}
+			prefix := UserRecordPrefix
+			if s.kind == IdentityRole {
+				prefix = RoleRecordPrefix
+			}
+			if v, err := home.Get(ctx, prefix+s.id); err != nil || v == nil {
+				t.Fatalf("%s's %s record %s: %v, want readable", tenantID, s.kind, s.id, err)
+			}
 		}
 	}
+}
+
+func (f *teardownFixture) assertOneAudit(t *testing.T, users, roles int, actor, actorTenant string) {
+	t.Helper()
+	if len(f.auditor.calls) != 1 {
+		t.Fatalf("audit calls = %+v, want exactly one", f.auditor.calls)
+	}
+	want := TenantDeletion{TenantID: "acme", Actor: actor, ActorTenant: actorTenant, Users: users, Roles: roles}
+	if got := f.auditor.calls[0]; got != want {
+		t.Fatalf("audit = %+v, want %+v", got, want)
+	}
+}
+
+func adminCtx() context.Context {
+	return auth.WithIdentity(context.Background(), &auth.Identity{Subject: "admin-7", TenantID: tenantid.System})
 }
 
 func TestDeleteTenant_RemovesTheTenantsIdentities(t *testing.T) {
 	for mode, build := range identityTeardownModes(t) {
 		t.Run(mode, func(t *testing.T) {
-			ctx := context.Background()
-			svc := build(t)
-			index, _ := newFaultableIdentityIndex(t)
-			auditor := &recordingAuditor{}
-			svc.SetIdentityReleaser(index.(IdentityReleaser))
-			svc.SetTeardownAuditor(auditor)
-			seedTenantWithIdentities(t, ctx, svc, index)
+			ctx := adminCtx()
+			f := newTeardownFixture(t, ctx, build(t), false, true)
 
-			if err := svc.DeleteTenant(ctx, "acme"); err != nil {
+			if err := f.svc.DeleteTenant(ctx, "acme"); err != nil {
 				t.Fatalf("DeleteTenant: %v", err)
 			}
-			assertNoIdentityOf(t, ctx, index)
-			if len(auditor.calls) != 1 || auditor.ids[0] != "acme" {
-				t.Fatalf("audit calls = %v for %v, want one for acme", auditor.calls, auditor.ids)
-			}
-			if got := auditor.calls[0]; got.Users != 2 || got.Roles != 2 {
-				t.Fatalf("audit removed = %+v, want 2 users and 2 roles", got)
+			f.assertNoIdentityOfAcme(t, ctx)
+			f.assertKept(t, ctx)
+			f.assertOneAudit(t, 2, 2, "admin-7", tenantid.System)
+
+			// A re-issued delete of the torn-down tenant audits nothing.
+			_ = f.svc.DeleteTenant(ctx, "acme")
+			if len(f.auditor.calls) != 1 {
+				t.Fatalf("re-issued delete audited again: %+v", f.auditor.calls)
 			}
 
 			// A deleted id is never reused; a new tenant of the same name
 			// inherits none of them.
-			if _, err := svc.CreateTenant(ctx, "acme-2", "Acme", IsolationPrefix); err != nil {
+			if _, err := f.svc.CreateTenant(ctx, "acme-x", "acme", IsolationPrefix); err != nil {
 				t.Fatalf("re-CreateTenant: %v", err)
 			}
-			assertNoIdentityOf(t, ctx, index)
+			f.assertNoIdentityOfAcme(t, ctx)
+			f.assertKept(t, ctx)
+		})
+	}
+}
+
+// An isolated tenant's users and roles live in its home store and hold no
+// system index claims; the counts come from that store, taken before the
+// fence destroys it (go-qrdb#1783, Codex round 1).
+func TestDeleteTenant_IsolatedTenantAuditsItsTrueCounts(t *testing.T) {
+	for mode, build := range identityTeardownModes(t) {
+		t.Run(mode, func(t *testing.T) {
+			ctx := adminCtx()
+			f := newTeardownFixture(t, ctx, build(t), true, false)
+
+			if err := f.svc.DeleteTenant(ctx, "acme"); err != nil {
+				t.Fatalf("DeleteTenant: %v", err)
+			}
+			if _, err := f.resolver.Resolve(ctx, "acme"); err == nil {
+				t.Fatalf("the deleted isolated tenant's home store still resolves")
+			}
+			f.assertKept(t, ctx)
+			f.assertOneAudit(t, 2, 2, "admin-7", tenantid.System)
 		})
 	}
 }
 
 func TestDeleteTenant_IdentityRemovalFailsClosedAndReissueCompletes(t *testing.T) {
+	for _, allow := range []int{0, 1, 3} {
+		for mode, build := range identityTeardownModes(t) {
+			t.Run(mode, func(t *testing.T) {
+				ctx := adminCtx()
+				f := newTeardownFixture(t, ctx, build(t), false, true)
+
+				// The pass releases allow claims, then fails.
+				f.faults.fail, f.faults.allow = true, allow
+				err := f.svc.DeleteTenant(ctx, "acme")
+				var te *TeardownError
+				if !errors.As(err, &te) || te.TenantID != "acme" {
+					t.Fatalf("DeleteTenant with a failing removal = %v, want *TeardownError", err)
+				}
+				var re *IdentityReleaseError
+				if !errors.As(err, &re) || !errors.Is(err, errReleaseFault) {
+					t.Fatalf("DeleteTenant error %v does not carry the release failure", err)
+				}
+				if len(f.auditor.calls) != 0 {
+					t.Fatalf("an incomplete delete was audited: %+v", f.auditor.calls)
+				}
+
+				// Re-issued by another caller: it completes the teardown
+				// and audits once, with the issuing actor and true counts.
+				f.faults.fail = false
+				other := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "admin-9", TenantID: tenantid.System})
+				if err := f.svc.DeleteTenant(other, "acme"); err != nil {
+					t.Fatalf("re-issued DeleteTenant: %v", err)
+				}
+				f.assertNoIdentityOfAcme(t, ctx)
+				f.assertKept(t, ctx)
+				f.assertOneAudit(t, 2, 2, "admin-7", tenantid.System)
+			})
+		}
+	}
+}
+
+// A sink that refuses the event fails the delete without marking the
+// record, so the re-issue writes it: the event is never lost.
+func TestDeleteTenant_AuditSinkFailureIsReissuedNotLost(t *testing.T) {
 	for mode, build := range identityTeardownModes(t) {
 		t.Run(mode, func(t *testing.T) {
-			ctx := context.Background()
-			svc := build(t)
-			index, store := newFaultableIdentityIndex(t)
-			auditor := &recordingAuditor{}
-			svc.SetIdentityReleaser(index.(IdentityReleaser))
-			svc.SetTeardownAuditor(auditor)
-			seedTenantWithIdentities(t, ctx, svc, index)
+			ctx := adminCtx()
+			f := newTeardownFixture(t, ctx, build(t), false, true)
 
-			store.fail = true
-			err := svc.DeleteTenant(ctx, "acme")
-			var te *TeardownError
-			if !errors.As(err, &te) || te.TenantID != "acme" {
-				t.Fatalf("DeleteTenant with a failing removal = %v, want *TeardownError", err)
+			f.auditor.fail = true
+			err := f.svc.DeleteTenant(ctx, "acme")
+			var ae *TenantDeletedAuditError
+			if !errors.As(err, &ae) || !errors.Is(err, errAuditFault) {
+				t.Fatalf("DeleteTenant with a failing sink = %v, want *TenantDeletedAuditError", err)
 			}
-			var re *IdentityReleaseError
-			if !errors.As(err, &re) || !errors.Is(err, errReleaseFault) {
-				t.Fatalf("DeleteTenant error %v does not carry the release failure", err)
-			}
-			if len(auditor.calls) != 0 {
-				t.Fatalf("an incomplete delete was audited: %v", auditor.calls)
-			}
-			if _, held, _ := index.Lookup(ctx, IdentityUser, "1101"); !held {
-				t.Fatalf("a failed removal released a claim")
-			}
-
-			store.fail = false
-			if err := svc.DeleteTenant(ctx, "acme"); err != nil {
+			f.auditor.fail = false
+			if err := f.svc.DeleteTenant(ctx, "acme"); err != nil {
 				t.Fatalf("re-issued DeleteTenant: %v", err)
 			}
-			assertNoIdentityOf(t, ctx, index)
-			if len(auditor.calls) != 1 || auditor.calls[0].Users != 2 || auditor.calls[0].Roles != 2 {
-				t.Fatalf("audit after re-issue = %v, want one with 2 users and 2 roles", auditor.calls)
-			}
+			f.assertOneAudit(t, 2, 2, "admin-7", tenantid.System)
 		})
+	}
+}
+
+// An undone create is torn down through the same path but is not a
+// tenant_deleted.
+func TestUndoCreateTenant_EmitsNoTenantDeleted(t *testing.T) {
+	for mode, build := range identityTeardownModes(t) {
+		t.Run(mode, func(t *testing.T) {
+			ctx := adminCtx()
+			f := newTeardownFixture(t, ctx, build(t), false, true)
+			undoer, ok := f.svc.(CreateUndoer)
+			if !ok {
+				t.Fatalf("%s tenant service does not undo a create", mode)
+			}
+			f.svc.(interface{ SetTenantUndoGate(func() error) }).SetTenantUndoGate(func() error { return nil })
+			if err := undoer.UndoCreateTenant(ctx, "acme"); err != nil {
+				t.Fatalf("UndoCreateTenant: %v", err)
+			}
+			if len(f.auditor.calls) != 0 {
+				t.Fatalf("an undone create was audited: %+v", f.auditor.calls)
+			}
+			f.assertKept(t, ctx)
+		})
+	}
+}
+
+func TestNewIdentityCounter_NilResolver(t *testing.T) {
+	if _, err := NewIdentityCounter(nil); !errors.Is(err, ErrNilIdentityIndexResolver) {
+		t.Fatalf("NewIdentityCounter(nil) = %v, want ErrNilIdentityIndexResolver", err)
 	}
 }
 

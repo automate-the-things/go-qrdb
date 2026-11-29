@@ -99,6 +99,7 @@ type teardownSeams struct {
 	// and auditor records the completed delete; see teardown_identity.go.
 	identities    IdentityReleaser
 	deleteAuditor TeardownAuditor
+	counter       IdentityCounter
 }
 
 // TeardownWiring is the post-construction wiring surface for DeleteTenant's
