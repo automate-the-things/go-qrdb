@@ -532,3 +532,55 @@ func TestBuildEmbeddedOpts_LoginNoVerifier_FailsClosed(t *testing.T) {
 		})
 	}
 }
+
+// TestBuildEmbeddedOpts_LoginNoVerifier_FailsClosed_Raft is the raft-mode
+// twin of TestBuildEmbeddedOpts_LoginNoVerifier_FailsClosed (ruling 1350:
+// every feature is tested standalone and raft). On a clustered node, an
+// mtls, fido2, piv or pkcs11 login with no verifiable proof is refused and
+// mints no bearer.
+func TestBuildEmbeddedOpts_LoginNoVerifier_FailsClosed_Raft(t *testing.T) {
+	ctx := tenant.WithTenantID(context.Background(), "tenant-a")
+	issuer := newFakeSessionIssuer()
+	n, err := NewClusteredNode(context.Background(), newRaftIsolationConfig(t), raftMembers(), nil,
+		WithSessionIssuer(issuer),
+		WithNoSyncWrites(),
+	)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = n.Close() })
+	svcNode := n.Services()
+	require.NotNil(t, svcNode.User, "raft node must expose a User service")
+	u, err := svcNode.User.CreateUser(ctx, &user.CreateUserRequest{WithoutEmailLoginKey: true,
+		Username: "alice",
+		TenantID: "tenant-a",
+		RoleIDs:  []string{"admin"},
+	})
+	require.NoError(t, err)
+	opts, err := n.buildEmbeddedOpts(svcNode, nil, false, false)
+	require.NoError(t, err)
+	tp, err := embedded.New(svcNode.KV, svcNode.Admin, opts...)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tp.Close() })
+
+	for _, ft := range []transport.FactorType{transport.FactorTypeMTLS, transport.FactorTypeFIDO2, transport.FactorTypePIV, transport.FactorTypePKCS11} {
+		t.Run(string(ft), func(t *testing.T) {
+			credential := []byte("failclosed-raft-credential-" + string(ft))
+			require.NoError(t, tp.FactorClient().Enroll(ctx, u.ID, transport.Factor{
+				Type:       ft,
+				Label:      "token",
+				Credential: credential,
+			}))
+			begin, err := tp.LoginClient().BeginLogin(ctx, transport.BeginLoginRequest{Type: ft, TenantID: "tenant-a"})
+			require.NoError(t, err)
+			fin, err := tp.LoginClient().FinishLogin(ctx, transport.FinishLoginRequest{
+				SessionID: begin.SessionID,
+				Type:      ft,
+				LookupKey: credential,
+			})
+			require.Error(t, err, "a raft-mode login with no verifiable proof must be refused")
+			require.Nil(t, fin, "a refused login must mint no bearer")
+		})
+	}
+	issuer.mu.Lock()
+	defer issuer.mu.Unlock()
+	require.Zero(t, issuer.seq, "the session issuer must never be asked for a bearer")
+}
