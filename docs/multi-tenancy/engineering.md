@@ -551,7 +551,7 @@ system tenant's namespace, so the reclaim never reaches it:
 each guarded on the token it read, so a claim another tenant holds is left
 alone. A failed release is a `*TeardownError` wrapping
 `*tenant.IdentityReleaseError`, and the `tenant_deleted` audit record is written
-only once the teardown is complete (go-qrdb#1783).
+only once the teardown is complete.
 
 ### Persist the retirement before anything irreversible
 
