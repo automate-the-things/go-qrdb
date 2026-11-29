@@ -247,7 +247,7 @@ test.describe("Issue 3: IndexManager query/scan dropdowns", () => {
 
     // Wait for IndexManager to render the table heading
     await expect(
-      page.getByRole("heading", { name: "Secondary Indexes" }),
+      page.getByRole("table", { name: "Secondary indexes" }),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     // Both query and scan panels must use <select> with the "Select an index" placeholder.
@@ -269,17 +269,17 @@ test.describe("Issue 3: IndexManager query/scan dropdowns", () => {
 
     await page.locator("main [role='tablist']").getByText("Indexes", { exact: true }).click();
     await expect(
-      page.getByRole("heading", { name: "Secondary Indexes" }),
+      page.getByRole("table", { name: "Secondary indexes" }),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     // Query panel select must have the disabled placeholder
-    const queryCard = page.locator(".card", { hasText: "Query" }).first();
+    const queryCard = page.getByTestId("index-query");
     const querySelect = queryCard.locator("select");
     await expect(querySelect).toBeVisible({ timeout: LOAD_TIMEOUT });
     await expect(querySelect.locator("option[disabled]")).toHaveText("Select an index");
 
     // Scan panel select must have the disabled placeholder
-    const scanCard = page.locator(".card", { hasText: "Scan Range" });
+    const scanCard = page.getByTestId("index-scan");
     const scanSelect = scanCard.locator("select");
     await expect(scanSelect).toBeVisible({ timeout: LOAD_TIMEOUT });
     await expect(scanSelect.locator("option[disabled]")).toHaveText("Select an index");
@@ -294,28 +294,29 @@ test.describe("Issue 3: IndexManager query/scan dropdowns", () => {
 
     await page.locator("main [role='tablist']").getByText("Indexes", { exact: true }).click();
     await expect(
-      page.getByRole("heading", { name: "Secondary Indexes" }),
+      page.getByRole("table", { name: "Secondary indexes" }),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     // Create an index via the Create Index button (opens the FormModal)
-    await page.getByRole("button", { name: "Create Index" }).click();
-    await page.locator("input[placeholder='e.g. idx-email']").fill("idx-dropdown-test");
-    await page.locator("input[placeholder='e.g. email']").fill("email");
-    await page.locator(".modal").getByRole("button", { name: "Create" }).click();
+    await page.getByRole("button", { name: "Create index" }).first().click();
+    const sheet = page.getByTestId("create-index-sheet");
+    await sheet.getByLabel("Index name").fill("idx-dropdown-test");
+    await sheet.getByLabel("Field name").fill("email");
+    await sheet.getByRole("button", { name: "Create", exact: true }).click();
     await expect(
       page.getByText(/Index "idx-dropdown-test" created/),
     ).toBeVisible({ timeout: 5_000 });
 
     // After creation the index list reloads. The query panel select should include
     // the new index as an option (matched by text content, not value attribute).
-    const queryCard = page.locator(".card", { hasText: "Query" }).first();
+    const queryCard = page.getByTestId("index-query");
     const querySelect = queryCard.locator("select");
     await expect(
       querySelect.locator("option", { hasText: "idx-dropdown-test" }),
     ).toBeAttached({ timeout: 5_000 });
 
     // Same for scan panel
-    const scanCard = page.locator(".card", { hasText: "Scan Range" });
+    const scanCard = page.getByTestId("index-scan");
     const scanSelect = scanCard.locator("select");
     await expect(
       scanSelect.locator("option", { hasText: "idx-dropdown-test" }),

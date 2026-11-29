@@ -59,17 +59,17 @@ test("secondary index round-trips create -> query -> drop against the live backe
 }) => {
   await openWorkspace(page);
   await openTab(page, "Indexes", "Indexes");
-  await expect(page.getByText("No secondary indexes defined.")).toBeVisible({
+  await expect(page.getByText("No secondary indexes", { exact: true })).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
 
   // --- Create the index through the real REST path. ----------------------
-  await page.getByRole("button", { name: "Create Index", exact: true }).click();
-  const modal = page.locator(".modal").filter({ hasText: "Create Secondary Index" });
-  await expect(modal).toBeVisible({ timeout: LOAD_TIMEOUT });
-  await modal.locator("input[placeholder='e.g. idx-email']").fill(INDEX);
-  await modal.locator("input[placeholder='e.g. email']").fill("email");
-  await modal.getByRole("button", { name: "Create", exact: true }).click();
+  await page.getByRole("button", { name: "Create index", exact: true }).first().click();
+  const sheet = page.getByTestId("create-index-sheet");
+  await expect(sheet).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await sheet.getByLabel("Index name").fill(INDEX);
+  await sheet.getByLabel("Field name").fill("email");
+  await sheet.getByRole("button", { name: "Create", exact: true }).click();
   await expect(page.getByText(`Index "${INDEX}" created.`)).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
@@ -93,27 +93,31 @@ test("secondary index round-trips create -> query -> drop against the live backe
   // --- Query the index for one exact value. ------------------------------
   await openTab(page, "Indexes", "Indexes");
   await page.locator("table").getByText(INDEX, { exact: true }).click();
-  await expect(page.getByText(`Selected: ${INDEX}`)).toBeVisible({ timeout: LOAD_TIMEOUT });
-  await page.locator("input[placeholder='exact value']").fill("ada@example.com");
-  await page.getByRole("button", { name: "Query", exact: true }).click();
-  await expect(page.getByText("1 key(s) matched")).toBeVisible({ timeout: LOAD_TIMEOUT });
-  await expect(page.locator("li").filter({ hasText: "users/ada" })).toBeVisible();
-  await expect(page.locator("li").filter({ hasText: "users/bob" })).toHaveCount(0);
+  await expect(page.getByTestId("index-sheet")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await page.keyboard.press("Escape");
+  const queryPanel = page.getByTestId("index-query");
+  await queryPanel.locator("input[placeholder='exact value']").fill("ada@example.com");
+  await queryPanel.getByRole("button", { name: "Query", exact: true }).click();
+  const matches = page.getByRole("table", { name: "Matching keys" });
+  await expect(matches.getByRole("cell", { name: "users/ada" })).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(matches.getByRole("cell", { name: "users/bob" })).toHaveCount(0);
+
+  await page.locator("table").getByText(INDEX, { exact: true }).first().click();
 
   // --- Drop the index and prove it is gone server-side. ------------------
-  await page.getByRole("button", { name: "Drop Index", exact: true }).click();
+  await page.getByRole("button", { name: "Drop index", exact: true }).click();
   await page.getByRole("button", { name: "Drop", exact: true }).click();
   await expect(page.getByText(`Index "${INDEX}" dropped.`)).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
-  await expect(page.getByText("No secondary indexes defined.")).toBeVisible({
+  await expect(page.getByText("No secondary indexes", { exact: true })).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
 
   await page.reload();
   await openWorkspace(page);
   await openTab(page, "Indexes", "Indexes");
-  await expect(page.getByText("No secondary indexes defined.")).toBeVisible({
+  await expect(page.getByText("No secondary indexes", { exact: true })).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
   await expect(page.locator("table").getByText(INDEX, { exact: true })).toHaveCount(0);
