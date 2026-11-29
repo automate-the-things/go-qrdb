@@ -475,7 +475,7 @@ func MeasureRecovery(ctx context.Context, t Target, n int) (time.Duration, error
 
 // PeakRSS returns VmHWM of pid in bytes from /proc/<pid>/status.
 func PeakRSS(pid int) (int64, error) {
-	b, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "status"))
+	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/status")
 	if err != nil {
 		return 0, &Error{Step: "read status", Err: err}
 	}

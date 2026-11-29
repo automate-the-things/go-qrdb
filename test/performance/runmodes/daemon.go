@@ -302,7 +302,7 @@ func (d *Daemon) initBarrier(ctx context.Context, base string) error {
 		}
 		select {
 		case <-ctx.Done():
-			return &Error{Step: "init", Err: fmt.Errorf("%w (last: %v)", ctx.Err(), lastErr)}
+			return &Error{Step: "init", Err: fmt.Errorf("%w (last: %w)", ctx.Err(), lastErr)}
 		case <-tick.C:
 		}
 	}
