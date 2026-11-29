@@ -398,6 +398,22 @@ func (c *loginClient) FinishLogin(ctx context.Context, req transport.FinishLogin
 		return nil, &transport.FactorTypeUnsupportedError{Type: string(req.Type)}
 	}
 
+	// Login fails closed (#1803): a factor type with no registered
+	// verifier is refused, and so is a request without the proof its type
+	// requires. Both are decided here, BEFORE the lookup key is resolved,
+	// so an enrolled and an unenrolled key get the same error and the
+	// endpoint is no enrollment oracle. mtls is verified by go-qrdb's
+	// built-in verifier against the peer certificate of the current
+	// connection; fido2, piv and pkcs11 need a verifier the embedding host
+	// registered and a signature over the challenge.
+	verifier := c.transport.factorVerifier(req.Type)
+	if verifier == nil {
+		return nil, &transport.FactorTypeUnsupportedError{Type: string(req.Type)}
+	}
+	if req.Type != transport.FactorTypeMTLS && len(req.Signature) == 0 {
+		return nil, &transport.FactorVerificationError{Reason: "a " + string(req.Type) + " login requires a signature over the challenge"}
+	}
+
 	domainType := factorTypeToDomain(req.Type)
 	// Resolve LookupKey first, then any ordered fallback keys. The
 	// fallback must happen here — the login session was consumed above,
@@ -457,22 +473,10 @@ func (c *loginClient) FinishLogin(ctx context.Context, req transport.FinishLogin
 
 	// Verify the proof-of-possession BEFORE issuing a bearer. The
 	// resolution step above only maps the (type, lookupKey) to a user; it
-	// does NOT prove the caller holds the credential. Login fails closed
-	// (#1803): a factor type with no registered verifier is refused, and
-	// so is a request without the proof its type requires. mtls is
-	// verified by go-qrdb's built-in verifier against the peer certificate
-	// of the current connection; fido2, piv and pkcs11 need a verifier the
-	// embedding host registered and a signature over the challenge.
-	verifier := c.transport.factorVerifier(req.Type)
-	if verifier == nil {
-		return nil, &transport.FactorTypeUnsupportedError{Type: string(req.Type)}
-	}
+	// does NOT prove the caller holds the credential.
 	fid := ""
 	if factor != nil {
 		fid = factor.ID
-	}
-	if req.Type != transport.FactorTypeMTLS && len(req.Signature) == 0 {
-		return nil, &transport.FactorVerificationError{FactorID: fid, Reason: "a " + string(req.Type) + " login requires a signature over the challenge"}
 	}
 	tenantID := entry.tenantID
 	if tenantID == "" {
@@ -513,6 +517,10 @@ func (c *loginClient) FinishLogin(ctx context.Context, req transport.FinishLogin
 	if err != nil {
 		return nil, err
 	}
+	// The factor is marked used only now, after its proof was verified and
+	// a session issued: a refused login records no use (#1803). Resolved
+	// on the same tenant as the factor, so the tenant-routed store finds it.
+	c.transport.loginResolver.MarkUsed(resolveCtx, fid)
 
 	resp := &transport.FinishLoginResponse{
 		Bearer:    bearer,
