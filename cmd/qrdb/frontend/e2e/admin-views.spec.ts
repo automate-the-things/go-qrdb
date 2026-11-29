@@ -598,7 +598,7 @@ test.describe("Admin Views - No Uncaught Errors on Load", () => {
       // The empty-list message renders only once TenantBinding.List has
       // resolved, so any error from the load has surfaced.
       const main = page.locator("main");
-      await expect(main.getByText("No tenants found.")).toBeVisible({ timeout: LOAD_TIMEOUT });
+      await expect(main.getByTestId("tenants-empty")).toBeVisible({ timeout: LOAD_TIMEOUT });
 
       expect(
         pageErrors.map((e) => e.message),

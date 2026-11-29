@@ -81,8 +81,6 @@
       icon={Building2}
       title="No tenants yet"
       description="Create a tenant to give a team its own isolated keyspace."
-      actionLabel="Create tenant"
-      onaction={() => openSheet("new")}
       data-testid="tenants-empty"
     />
   {:else}

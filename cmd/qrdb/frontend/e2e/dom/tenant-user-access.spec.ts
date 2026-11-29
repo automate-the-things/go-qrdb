@@ -122,5 +122,5 @@ test("a refused tenant list shows the refusal, not an empty list", async ({ page
   const main = page.locator("main");
   await expect(main.getByRole("heading", { name: "Tenants" }).first()).toBeVisible({ timeout: LOAD_TIMEOUT });
   await expect(main.getByText(/403|forbidden|permission/i).first()).toBeVisible({ timeout: LOAD_TIMEOUT });
-  await expect(main.getByText("No tenants found.")).toHaveCount(0);
+  await expect(main.getByTestId("tenants-empty")).toHaveCount(0);
 });

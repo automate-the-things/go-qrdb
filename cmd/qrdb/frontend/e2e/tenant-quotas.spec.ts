@@ -70,7 +70,7 @@ async function openQuotaEditor(page: Page): Promise<void> {
 
 /** The Quotas cell of the default tenant's row in the tenant list. */
 function defaultQuotasCell(page: Page) {
-  return page.locator("main").locator("tr").filter({ hasText: "default" }).first().locator(".badge").last();
+  return page.locator("main").locator("tr").filter({ hasText: "default" }).first().getByTestId("tenant-quotas-cell");
 }
 
 // ---------------------------------------------------------------------------

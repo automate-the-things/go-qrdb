@@ -75,8 +75,8 @@ async function createTenant(
   opts: { dismiss?: boolean } = {},
 ): Promise<void> {
   const main = page.locator("main");
-  await main.getByRole("button", { name: "Create Tenant" }).click();
-  await expect(page.locator("h2").filter({ hasText: "Create Tenant" })).toBeVisible({
+  await main.getByTestId("tenants-create").click();
+  await expect(page.getByTestId("tenant-create-sheet")).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
 
@@ -102,6 +102,22 @@ async function createTenant(
  */
 async function dismissCreatedAdmin(page: Page): Promise<void> {
   await page.locator("main").getByTestId("create-tenant-admin-result-done").click();
+}
+
+/**
+ * Deletes a tenant the way an operator does: open its sheet from the list,
+ * Delete tenant, type the tenant ID into the confirmation, confirm.
+ */
+async function deleteTenantFromSheet(page: Page, id: string): Promise<void> {
+  const main = page.locator("main");
+  await main.locator("tr").filter({ hasText: id }).first().click();
+  const sheet = page.getByTestId("tenant-sheet");
+  await expect(sheet).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await sheet.getByTestId("tenant-delete").click();
+  const confirm = page.getByTestId("tenant-delete-confirm");
+  await confirm.getByRole("textbox").fill(id);
+  await confirm.getByRole("button", { name: "Delete tenant" }).click();
+  await expect(sheet).not.toBeVisible({ timeout: LOAD_TIMEOUT });
 }
 
 // ---------------------------------------------------------------------------
@@ -234,10 +250,11 @@ test.describe("Admin - Tenant CRUD", () => {
     await navigateToTenants(page);
 
     // Create a transient tenant so we can delete it without disturbing "default".
-    await createTenant(page, "temp-delete", "Temp Delete Corp");
+    await createTenant(page, "temp-delete", "Temp Delete Corp", { dismiss: false });
 
     const alert = page.locator('[role="alert"]');
     await expect(alert).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await dismissCreatedAdmin(page);
 
     // The new tenant must appear in the list before deletion.
     const main = page.locator("main");
@@ -245,15 +262,7 @@ test.describe("Admin - Tenant CRUD", () => {
       main.locator("tr").filter({ hasText: "temp-delete" }),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
-    // Select the newly created tenant row via its checkbox.
-    const tenantRow = main.locator("tr").filter({ hasText: "temp-delete" });
-    await tenantRow.locator('input[type="checkbox"]').check();
-
-    // Click the toolbar delete button — this opens a confirmation modal.
-    await main.getByRole("button", { name: "Delete Selected" }).click();
-
-    // Confirm the deletion in the confirmation modal.
-    await page.getByRole("button", { name: "Delete", exact: true }).last().click();
+    await deleteTenantFromSheet(page, "temp-delete");
 
     // The row must no longer appear in the table.
     await expect(
@@ -272,7 +281,7 @@ test.describe("Admin - Tenant CRUD", () => {
   test("create tenant does not show 404 toast on success", async ({ page }) => {
     await navigateToTenants(page);
 
-    await createTenant(page, "no404-tenant", "Success Corp");
+    await createTenant(page, "no404-tenant", "Success Corp", { dismiss: false });
 
     const alert = page.locator('[role="alert"]');
     await expect(alert).toBeVisible({ timeout: LOAD_TIMEOUT });
@@ -281,6 +290,7 @@ test.describe("Admin - Tenant CRUD", () => {
     await expect(alert).not.toContainText("404");
     await expect(alert).not.toContainText("not found");
     await expect(alert).not.toContainText("Not Found");
+    await dismissCreatedAdmin(page);
 
     // The tenant must appear in the list.
     const main = page.locator("main");
@@ -297,7 +307,6 @@ test.describe("Admin - Tenant CRUD", () => {
     // Create two additional tenants. Use .first() to avoid strict-mode failures
     // when multiple success toasts are on screen simultaneously.
     await createTenant(page, "alpha", "Alpha Corp");
-    await expect(page.locator('[role="alert"]').first()).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     // Wait for "alpha" to appear in the list before creating the second tenant.
     await expect(
@@ -305,7 +314,6 @@ test.describe("Admin - Tenant CRUD", () => {
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     await createTenant(page, "beta", "Beta Corp");
-    await expect(page.locator('[role="alert"]').first()).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     // Both new tenants must appear alongside the original "default" tenant.
     await expect(
@@ -315,13 +323,7 @@ test.describe("Admin - Tenant CRUD", () => {
       main.locator("tr").filter({ hasText: "beta" }),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
-    // Delete "alpha" by selecting its checkbox and clicking Delete Selected.
-    const alphaRow = main.locator("tr").filter({ hasText: "alpha" });
-    await alphaRow.locator('input[type="checkbox"]').check();
-    await main.getByRole("button", { name: "Delete Selected" }).click();
-
-    // Confirm the deletion in the confirmation modal.
-    await page.getByRole("button", { name: "Delete", exact: true }).last().click();
+    await deleteTenantFromSheet(page, "alpha");
 
     // "alpha" must be gone; "beta" and "default" must remain.
     await expect(

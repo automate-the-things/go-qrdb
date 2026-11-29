@@ -123,7 +123,7 @@ test.describe("Admin views - no barrier configured", () => {
       await assertNoLoadingSpinner(page);
 
       // Empty state message must appear.
-      await expect(page.getByText("No tenants found.")).toBeVisible({
+      await expect(page.getByTestId("tenants-empty")).toBeVisible({
         timeout: LOAD_TIMEOUT,
       });
 
@@ -151,7 +151,7 @@ test.describe("Admin views - no barrier configured", () => {
       ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
       await assertNoLoadingSpinner(page);
-      await expect(page.getByText("No tenants found.")).toBeVisible({
+      await expect(page.getByTestId("tenants-empty")).toBeVisible({
         timeout: LOAD_TIMEOUT,
       });
       await assertNoErrorToast(page);

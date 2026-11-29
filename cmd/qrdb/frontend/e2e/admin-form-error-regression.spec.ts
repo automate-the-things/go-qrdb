@@ -208,7 +208,7 @@ test.describe("Admin form error regression — Wails mode", () => {
 
     // The Isolation column must render the 'prefix' badge.
     await expect(
-      newRow.locator(".badge-info").filter({ hasText: "prefix" }),
+      newRow.locator("td").filter({ hasText: /^prefix$/ }),
     ).toBeVisible();
   });
 
