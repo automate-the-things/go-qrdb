@@ -1,0 +1,110 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
+)
+
+// TestTenantShardUnit_ExportImportRoundTrip exports a written tenant host
+// shard and imports it into a tenant created for the restore: the import
+// stops the target's shard, loads the stream and restarts it, so the
+// target serves the exported data.
+func TestTenantShardUnit_ExportImportRoundTrip(t *testing.T) {
+	reg := newVolumePooledRegistry(t)
+	registerVolumeTenant(t, reg, "acme")
+	registerVolumeTenant(t, reg, "fresh")
+	ctx := context.Background()
+
+	hostReg := NewTenantHostRegistry(reg, &lookupDataRootSource{registry: reg}, volTestLogger())
+	t.Cleanup(func() { _ = hostReg.CloseAll() })
+
+	src, err := hostReg.Services(ctx, "acme")
+	if err != nil {
+		t.Fatalf("Services acme: %v", err)
+	}
+	for _, k := range []string{"a", "b", "c", "d"} {
+		if err := src.KV.Put(ctx, k, []byte("v-"+k)); err != nil {
+			t.Fatalf("KV.Put %s: %v", k, err)
+		}
+	}
+
+	snap, err := NewTenantShardUnit(hostReg, "acme").ExportSnapshot(ctx)
+	if err != nil {
+		t.Fatalf("ExportSnapshot: %v", err)
+	}
+	if len(snap) == 0 {
+		t.Fatal("ExportSnapshot returned an empty stream")
+	}
+
+	dst, err := hostReg.Services(ctx, "fresh")
+	if err != nil {
+		t.Fatalf("Services fresh: %v", err)
+	}
+	if err := NewTenantShardUnit(hostReg, "fresh").ImportSnapshot(ctx, snap); err != nil {
+		t.Fatalf("ImportSnapshot: %v", err)
+	}
+	for _, k := range []string{"a", "b", "c", "d"} {
+		got, err := getWhenReadable(ctx, t, dst.KV.Get, k)
+		if err != nil || string(got) != "v-"+k {
+			t.Fatalf("fresh KV.Get %s after import = %q, %v; want v-%s", k, got, err, k)
+		}
+	}
+}
+
+// TestTenantShardUnit_UnknownTenant refuses a tenant the registry cannot
+// resolve, on both directions.
+func TestTenantShardUnit_UnknownTenant(t *testing.T) {
+	reg := newVolumePooledRegistry(t)
+	ctx := context.Background()
+	hostReg := NewTenantHostRegistry(reg, &lookupDataRootSource{registry: reg}, volTestLogger())
+	t.Cleanup(func() { _ = hostReg.CloseAll() })
+
+	unit := NewTenantShardUnit(hostReg, "ghost")
+	var the *TenantHostError
+	if _, err := unit.ExportSnapshot(ctx); !errors.As(err, &the) {
+		t.Fatalf("ExportSnapshot unknown tenant = %v; want *TenantHostError", err)
+	}
+	if err := unit.ImportSnapshot(ctx, []byte("x")); !errors.As(err, &the) {
+		t.Fatalf("ImportSnapshot unknown tenant = %v; want *TenantHostError", err)
+	}
+}
+
+// TestTenantShardSources_CreatedOnlyForNewTenants marks a source Created
+// only for a tenant the restore creates; an existing tenant named by the
+// restore is returned as is and newTenant is not called for it.
+func TestTenantShardSources_CreatedOnlyForNewTenants(t *testing.T) {
+	ctx := context.Background()
+	var made []string
+	newTenant := func(_ context.Context, id string) error { made = append(made, id); return nil }
+	create := []service.BackupUnit{
+		{Kind: service.BackupUnitTenant, TenantID: "acme"},
+		{Kind: service.BackupUnitTenant, TenantID: "beta"},
+		{Kind: service.BackupUnitSystem},
+	}
+	srcs, err := TenantShardSources(ctx, nil, []string{"acme"}, create, newTenant)
+	if err != nil {
+		t.Fatalf("TenantShardSources: %v", err)
+	}
+	if len(made) != 1 || made[0] != "beta" {
+		t.Fatalf("newTenant called for %v; want [beta]", made)
+	}
+	got := map[string]bool{}
+	for _, s := range srcs {
+		if s.Shard == nil {
+			t.Fatalf("source %s has no shard unit", s.Unit.TenantID)
+		}
+		got[s.Unit.TenantID] = s.Created
+	}
+	if len(got) != 2 || got["acme"] || !got["beta"] {
+		t.Fatalf("Created by tenant = %v; want acme false, beta true", got)
+	}
+
+	boom := errors.New("boom")
+	_, err = TenantShardSources(ctx, nil, nil, create[:1], func(context.Context, string) error { return boom })
+	if !errors.Is(err, boom) {
+		t.Fatalf("TenantShardSources create failure = %v; want boom", err)
+	}
+}

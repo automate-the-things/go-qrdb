@@ -135,6 +135,10 @@ type hostShardSnapshotProvider struct {
 	pollInterval time.Duration
 	pollTimeout  time.Duration
 
+	// tenantHost marks a host that carries one isolated tenant's data and
+	// no system tenant, so its shard ShardKV may be restored online.
+	tenantHost bool
+
 	// mu guards restarter, which may be wired in after construction (see
 	// SetShardRestarter) once the caller's IsolationRaft infrastructure
 	// exists.
@@ -173,6 +177,13 @@ func WithSnapshotPollTimeout(d time.Duration) HostShardSnapshotProviderOption {
 // available up front.
 func WithShardRestarter(r ShardRestarter) HostShardSnapshotProviderOption {
 	return func(p *hostShardSnapshotProvider) { p.restarter = r }
+}
+
+// WithTenantHost marks host as an isolated tenant's own Host: it carries
+// that tenant's data and no system tenant, so stopping its shard ShardKV
+// for an online restore takes down nothing but that tenant.
+func WithTenantHost() HostShardSnapshotProviderOption {
+	return func(p *hostShardSnapshotProvider) { p.tenantHost = true }
 }
 
 // NewHostShardSnapshotProvider returns a ShardSnapshotProvider backed by the
@@ -341,7 +352,7 @@ func (p *hostShardSnapshotProvider) RestoreShardOnline(ctx context.Context, shar
 		return &BackupUnsupportedError{Op: "restore", ShardID: shardID}
 	}
 
-	if shardID == shard.ShardKV {
+	if shardID == shard.ShardKV && !p.tenantHost {
 		return &OnlineRestoreSystemShardError{ShardID: shardID}
 	}
 

@@ -65,6 +65,12 @@ type tenantHost struct {
 	services *DatabaseServices
 	cancel   context.CancelFunc
 	logger   *slog.Logger
+
+	// The shard's start inputs, kept so a snapshot import can stop the
+	// shard and start it again exactly as newTenantHost did.
+	members  map[uint64]string
+	createFn sm.CreateFunc
+	shardCfg quicraftconfig.Config
 }
 
 // buildTenantRaftConfigs builds the Raft host and shard configuration for a
@@ -179,6 +185,9 @@ func newTenantHost(ctx context.Context, tenantID, dataRoot string, tb *seal.Tena
 		lessor:   lessor,
 		cancel:   cancel,
 		logger:   logger,
+		members:  members,
+		createFn: createFn,
+		shardCfg: shardCfg,
 		services: buildDataPlaneServices(adapter, tenantHostShardID, hub, importSessionCfg, indexCfg, tsCfg),
 	}
 
