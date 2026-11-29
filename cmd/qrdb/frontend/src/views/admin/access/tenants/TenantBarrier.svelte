@@ -44,9 +44,24 @@
       statusError = "";
       if (!chose) {
         action = !status.initialized ? "init" : status.sealed ? "unseal" : status.strategy === "none" ? "enable" : "init";
+        // Pick the default once: a re-read after an action keeps that
+        // action's result on screen.
+        chose = true;
       }
     } catch (err: unknown) {
-      statusError = errorText(err, "The barrier status did not load. Check the connection and refresh.");
+      const text = errorText(err, "The barrier status did not load. Check the connection and refresh.");
+      if (/not initialized/i.test(text)) {
+        // A tenant whose barrier was never initialized has no status to read:
+        // the server answers ErrTenantNotInitialized. Show it as such.
+        status = { tenantId, sealed: true, initialized: false, strategy: "", hardwareBacked: false } as TenantBarrierStatusResponse;
+        statusError = "";
+        if (!chose) {
+          action = "init";
+          chose = true;
+        }
+        return;
+      }
+      statusError = text;
     } finally {
       loading = false;
     }
