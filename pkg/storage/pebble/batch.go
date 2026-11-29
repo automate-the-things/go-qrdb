@@ -90,6 +90,11 @@ func (b *pebbleBatch) Get(key []byte) ([]byte, error) {
 	if b.storeClosed() {
 		return nil, &storage.BatchError{Op: "get", Err: &storage.ClosedError{}}
 	}
+	// An indexed batch reads through to the committed data, so a sealed
+	// barrier refuses its reads as it refuses the store's.
+	if err := b.store.readable(); err != nil {
+		return nil, &storage.BatchError{Op: "get", Err: err}
+	}
 
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -120,6 +125,9 @@ func (b *pebbleBatch) NewIterator(opts *storage.IteratorOptions) storage.Iterato
 	if b.storeClosed() {
 		return &pebbleIterator{err: &storage.BatchError{Op: "iterate", Err: &storage.ClosedError{}}}
 	}
+	if err := b.store.readable(); err != nil {
+		return &pebbleIterator{sealed: err}
+	}
 
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -128,7 +136,7 @@ func (b *pebbleBatch) NewIterator(opts *storage.IteratorOptions) storage.Iterato
 	if err != nil {
 		return &pebbleIterator{err: err}
 	}
-	return &pebbleIterator{iter: iter}
+	return &pebbleIterator{iter: iter, seals: b.store.seals}
 }
 
 // Set adds a key-value pair to the batch.
