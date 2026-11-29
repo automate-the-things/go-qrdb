@@ -33,9 +33,16 @@
   const columns: readonly Column<CertBinding>[] = [
     { id: "thumbprint", label: "Thumbprint", mono: true, sortable: true },
     { id: "kind", label: "Kind" },
-    { id: "notAfter", label: "Expires", value: (b) => b.notAfter ?? "Never", sortable: true },
+    { id: "notAfter", label: "Expires", value: (b) => expires(b), sortable: true },
     { id: "actions", label: "Actions", width: "w-16" },
   ];
+
+  /** The expiry as a UTC date and time, or "No expiry". */
+  function expires(b: CertBinding): string {
+    if (!b.notAfter) return "No expiry";
+    const d = new Date(b.notAfter);
+    return Number.isFinite(d.getTime()) ? d.toISOString().slice(0, 16).replace("T", " ") + " UTC" : String(b.notAfter);
+  }
 
   /** Binds the thumbprint to the user; a blank expiry never expires. */
   async function add(event: SubmitEvent): Promise<void> {
@@ -105,7 +112,7 @@
       {:else if col.id === "thumbprint"}
         <span data-testid="user-binding-thumbprint-value">{b.thumbprint}</span>
       {:else if col.id === "notAfter"}
-        {b.notAfter ?? "Never"}
+        {expires(b)}
       {:else}
         {b.kind}
       {/if}

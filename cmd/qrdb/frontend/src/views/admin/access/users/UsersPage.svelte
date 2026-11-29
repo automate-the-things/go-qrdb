@@ -164,10 +164,7 @@
     </Field>
     <form class="flex items-end gap-2" data-testid="user-thumbprint-search" onsubmit={(e) => void findByThumbprint(e)}>
       <div class="grow">
-        <Field
-          label="Find by certificate thumbprint"
-          error={notFound ? "No user holds this certificate binding. Check the thumbprint." : ""}
-        >
+        <Field label="Find by certificate thumbprint">
           {#snippet control(a)}
             <TextInput
               {...a}
@@ -190,7 +187,9 @@
       </Button>
     </form>
   </div>
-  {#if notFound}<span class="sr-only" data-testid="user-thumbprint-not-found">Not found</span>{/if}
+  {#if notFound}
+    <p class="text-sm text-brass-fg" role="status" data-testid="user-thumbprint-not-found">No user holds this certificate binding.</p>
+  {/if}
 
   {#if !loading && users.length === 0}
     <EmptyState

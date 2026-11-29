@@ -82,30 +82,32 @@ test.describe("Admin - Invitations", () => {
 
     test("invite from the user manager shows the one-time token", async ({ page }) => {
       await navigateToUsers(page);
-      await page.getByRole("button", { name: "Invite User" }).click();
-      await page.locator("#invite-username").fill("carol");
-      await page.locator("#invite-email").fill("carol@acme.com");
-      await page.getByRole("button", { name: "Invite", exact: true }).click();
+      await page.getByTestId("users-more").getByRole("button").click();
+      await page.getByRole("menuitem", { name: "Invite user" }).click();
+      await expect(page).toHaveURL(/\?sheet=invite$/);
+      await page.getByTestId("invite-username").fill("carol");
+      await page.getByTestId("invite-email").fill("carol@acme.com");
+      await page.getByTestId("invite-submit").click();
 
-      await expect(
-        page.getByRole("heading", { name: "Invitation created" }),
-      ).toBeVisible();
+      await expect(page.getByTestId("invite-issued")).toBeVisible();
       // Svelte sets the value as a property, not an attribute.
-      const tokenInput = page.locator("input[readonly].font-mono");
-      await expect(tokenInput).toHaveValue(/inv-token-\d+-carol/);
+      await expect(page.getByTestId("invite-token")).toHaveValue(/inv-token-\d+-carol/);
+      await page.getByTestId("invite-done").click();
+      await expect(page.getByTestId("invite-sheet")).toBeHidden();
     });
 
     test("invite error shows a toast and keeps the form", async ({ page }) => {
       await navigateToUsers(page);
       await injectError(page, "InvitationBinding.Invite", "username already exists");
-      await page.getByRole("button", { name: "Invite User" }).click();
-      await page.locator("#invite-username").fill("dave");
-      await page.getByRole("button", { name: "Invite", exact: true }).click();
+      // The deep link opens the sheet (a hash change keeps the injected error).
+      await page.evaluate(() => {
+        location.hash = "#/access/users?sheet=invite";
+      });
+      await page.getByTestId("invite-username").fill("dave");
+      await page.getByTestId("invite-submit").click();
 
-      await expect(page.locator('[role="alert"]').last()).toContainText(
-        "username already exists",
-      );
-      await expect(page.locator("#invite-username")).toBeVisible();
+      await expect(page.getByRole("alert").filter({ hasText: "username already exists" })).toBeVisible();
+      await expect(page.getByTestId("invite-username")).toHaveValue("dave");
     });
   });
 

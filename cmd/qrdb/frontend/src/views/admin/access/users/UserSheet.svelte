@@ -169,10 +169,10 @@
       try {
         if (on) {
           await client.roles.assign(userId!, roleId);
-          showToast("success", "Assigned role");
+          showToast("success", "Role assigned");
         } else {
           await client.roles.unassign(userId!, roleId);
-          showToast("success", "Unassigned role");
+          showToast("success", "Role unassigned");
         }
       } catch (err: unknown) {
         rolePending = false;
@@ -264,7 +264,7 @@
         </div>
       {/if}
 
-      <form id="user-form" class="flex flex-col gap-3" onsubmit={(e) => void save(e)}>
+      <form id="user-form" novalidate class="flex flex-col gap-3" onsubmit={(e) => void save(e)}>
         <Field label="Username" required error={usernameError}>
           {#snippet control(a)}
             <TextInput {...a} bind:value={username} oninput={() => (usernameError = "")} data-testid="user-username" />

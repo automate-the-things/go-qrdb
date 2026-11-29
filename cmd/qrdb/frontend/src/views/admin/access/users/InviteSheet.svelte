@@ -102,7 +102,7 @@
       </div>
     </div>
   {:else}
-    <form id="invite-form" class="flex flex-col gap-3" onsubmit={(e) => void invite(e)}>
+    <form id="invite-form" novalidate class="flex flex-col gap-3" onsubmit={(e) => void invite(e)}>
       <Field label="Username" required error={usernameError}>
         {#snippet control(a)}
           <TextInput {...a} bind:value={username} oninput={() => (usernameError = "")} data-testid="invite-username" />

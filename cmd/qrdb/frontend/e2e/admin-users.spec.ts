@@ -84,115 +84,74 @@ test.describe("Admin - User Management", () => {
   test.use({ mockState: secondLaunchEmbeddedState });
 
   test.describe("User list", () => {
-    test("displays empty state when no users exist", async ({ page }) => {
+    test("shows the empty state with its action when no users exist", async ({ page }) => {
       await navigateToUsers(page);
-
-      // CrudTable shows empty message
-      await expect(page.getByText("No users found.")).toBeVisible();
-
-      // Badge should show count of 0
-      await expect(page.locator(".badge-ghost").getByText("0")).toBeVisible();
+      const empty = page.getByTestId("users-empty");
+      await expect(empty.getByText("No users yet")).toBeVisible();
+      await empty.getByRole("button", { name: "Create user" }).click();
+      await expect(page.getByTestId("user-sheet")).toBeVisible();
+      await expect(page).toHaveURL(/#\/access\/users\?sheet=new$/);
     });
 
-    test("displays users in the table after creation", async ({ page }) => {
+    test("lists users and finds them by name", async ({ page }) => {
       await navigateToUsers(page);
-
-      // Seed users via mock binding
       await seedUser(page, "alice");
       await seedUser(page, "bob");
-
-      // Refresh the page to trigger re-fetch
       await page.locator("aside").getByText("Dashboard").click();
       await page.locator("aside").getByText("Users").click();
 
-      // Wait for users to appear in the table
-      await expect(page.getByText("alice")).toBeVisible({ timeout: LOAD_TIMEOUT });
-      await expect(page.getByText("bob")).toBeVisible();
-
-      // Badge should show count of 2
-      await expect(page.locator(".badge-ghost").getByText("2")).toBeVisible();
+      const rows = page.getByTestId("users-table-row");
+      await expect(rows).toHaveCount(2, { timeout: LOAD_TIMEOUT });
+      await page.getByTestId("users-search").fill("ALI");
+      await expect(rows).toHaveCount(1);
+      await expect(rows.first()).toContainText("alice");
+      await page.getByTestId("users-search").fill("nobody");
+      await expect(page.getByTestId("users-table-empty")).toContainText("No user matches");
     });
 
-    test("shows Create User button in toolbar", async ({ page }) => {
+    test("offers Create user and Invite user", async ({ page }) => {
       await navigateToUsers(page);
-
-      await expect(
-        page.getByRole("button", { name: "Create User" }),
-      ).toBeVisible();
+      await expect(page.getByTestId("users-create")).toHaveText(/Create user/);
+      await page.getByTestId("users-more").getByRole("button").first().click();
+      await page.getByRole("menuitem", { name: "Invite user" }).click();
+      await expect(page.getByTestId("invite-sheet")).toBeVisible();
+      await expect(page).toHaveURL(/\?sheet=invite$/);
     });
   });
 
   test.describe("Create user", () => {
-    test("opens create form when Create User button is clicked", async ({
-      page,
-    }) => {
+    test("creates a user from the sheet and lists it", async ({ page }) => {
       await navigateToUsers(page);
+      await page.getByTestId("users-create").click();
+      const sheet = page.getByTestId("user-sheet");
+      await expect(sheet.getByRole("heading", { name: "Create user" })).toBeVisible();
+      await page.getByTestId("user-username").fill("charlie");
+      await page.getByTestId("user-email").fill("charlie@example.com");
+      await page.getByTestId("user-save").click();
 
-      await page.getByRole("button", { name: "Create User" }).click();
-
-      // UserDetail should show "Create User" heading
-      await expect(
-        page.getByText("Create User", { exact: false }),
-      ).toBeVisible();
-
-      // Back button should be visible
-      await expect(
-        page.getByRole("button", { name: /^Back$/ }),
-      ).toBeVisible();
-
-      // Username input should be present
-      await expect(page.getByPlaceholder("Enter username")).toBeVisible();
+      await expect(page.getByRole("alert").filter({ hasText: "Created user charlie" })).toBeVisible();
+      await expect(sheet).toBeHidden();
+      await expect(page.getByTestId("users-table-row").filter({ hasText: "charlie" })).toBeVisible({
+        timeout: LOAD_TIMEOUT,
+      });
     });
 
-    test("creates a new user and returns to user list", async ({ page }) => {
+    test("an empty username says what to enter", async ({ page }) => {
       await navigateToUsers(page);
-
-      // Click create
-      await page.getByRole("button", { name: "Create User" }).click();
-
-      // Fill the form
-      await page.getByPlaceholder("Enter username").fill("charlie");
-      await page.getByPlaceholder("user@example.com").fill("  charlie@example.com ");
-      await page.getByPlaceholder("Optional display name").fill("Charlie C");
-
-      // Submit
-      await page.getByRole("button", { name: "Create" }).click();
-
-      // Toast should confirm creation
-      await expect(page.locator('[role="alert"]')).toBeVisible();
-
-      // Should return to user list and show the new user in the table
-      await expect(
-        page.getByText("charlie", { exact: true }),
-      ).toBeVisible({ timeout: LOAD_TIMEOUT });
-
-      // The trimmed email and the display name reach the server and load back.
-      await page.getByText("charlie", { exact: true }).click();
-      await expect(page.getByPlaceholder("user@example.com")).toHaveValue("charlie@example.com");
-      await expect(page.getByPlaceholder("Optional display name")).toHaveValue("Charlie C");
+      await page.getByTestId("users-create").click();
+      await page.getByTestId("user-save").click();
+      await expect(page.getByText("Enter a username.")).toBeVisible();
+      await expect(page.getByTestId("user-sheet")).toBeVisible();
     });
 
-    test("shows validation when username is empty", async ({ page }) => {
+    test("cancel closes the sheet without creating", async ({ page }) => {
       await navigateToUsers(page);
-
-      await page.getByRole("button", { name: "Create User" }).click();
-
-      // Leave username empty - the Create button should be disabled
-      const createBtn = page.getByRole("button", { name: "Create" });
-      await expect(createBtn).toBeDisabled();
-    });
-
-    test("cancel returns to user list without creating", async ({ page }) => {
-      await navigateToUsers(page);
-
-      await page.getByRole("button", { name: "Create User" }).click();
-      await expect(page.getByPlaceholder("Enter username")).toBeVisible();
-
-      // Click Cancel
-      await page.getByRole("button", { name: "Cancel" }).click();
-
-      // Should return to user list
-      await expect(page.getByText("No users found.")).toBeVisible();
+      await page.getByTestId("users-create").click();
+      await page.getByTestId("user-username").fill("should-not-exist");
+      await page.getByTestId("user-cancel").click();
+      await expect(page.getByTestId("user-sheet")).toBeHidden();
+      await expect(page).toHaveURL(/#\/access\/users$/);
+      await expect(page.getByText("should-not-exist")).toHaveCount(0);
     });
   });
 
@@ -205,96 +164,48 @@ test.describe("Admin - User Management", () => {
       },
     });
 
-    test("tenant defaults to the first tenant the server lists", async ({
-      page,
-    }) => {
+    test("tenant defaults to the first tenant the server lists", async ({ page }) => {
       await navigateToUsers(page);
-      await page.getByRole("button", { name: "Create User" }).click();
-
-      const tenantSelect = page.locator("select#user-detail-tenant");
-      await expect(tenantSelect).toBeVisible({ timeout: LOAD_TIMEOUT });
-      await expect(tenantSelect).toHaveValue("system");
-
-      await page.getByPlaceholder("Enter username").fill("dana");
-      await page.getByRole("button", { name: "Create" }).click();
-      await expect(page.getByText("dana", { exact: true })).toBeVisible({
+      await page.getByTestId("users-create").click();
+      const tenant = page.getByTestId("user-tenant");
+      await expect(tenant).toHaveValue("system", { timeout: LOAD_TIMEOUT });
+      await page.getByTestId("user-username").fill("dana");
+      await page.getByTestId("user-save").click();
+      await expect(page.getByTestId("users-table-row").filter({ hasText: "dana" })).toBeVisible({
         timeout: LOAD_TIMEOUT,
       });
     });
   });
 
   test.describe("Edit user", () => {
-    test("clicking a user row opens the edit form", async ({ page }) => {
+    test("selecting a row opens its sheet at a deep link", async ({ page }) => {
       await navigateToUsers(page);
-
-      // Seed a user
-      await seedUser(page, "diana");
-
-      // Refresh the list
+      const id = await seedUser(page, "edit-me");
       await page.locator("aside").getByText("Dashboard").click();
       await page.locator("aside").getByText("Users").click();
+      await page.getByTestId("users-table-row").filter({ hasText: "edit-me" }).click();
+      const sheet = page.getByTestId("user-sheet");
+      await expect(sheet.getByRole("heading", { name: "edit-me" })).toBeVisible();
+      await expect(page.getByTestId("user-username")).toHaveValue("edit-me");
+      await expect(page).toHaveURL(new RegExp(`\\?sheet=${id}$`));
 
-      // Wait for user to appear
-      await expect(page.getByText("diana")).toBeVisible({
-        timeout: LOAD_TIMEOUT,
-      });
-
-      // Click the row
-      await page.getByText("diana").click();
-
-      // Should show the edit form
-      await expect(page.getByText("Edit User")).toBeVisible();
-
-      // Username field should be populated
-      const usernameInput = page.getByPlaceholder("Enter username");
-      await expect(usernameInput).toHaveValue("diana");
+      // The deep link reopens the sheet after a reload (the mock's store
+      // does not survive it, so only the sheet is checked).
+      await page.reload();
+      await expect(page.getByTestId("user-sheet")).toBeVisible({ timeout: LOAD_TIMEOUT });
     });
 
-    test("back button returns to user list from edit form", async ({
-      page,
-    }) => {
+    test("Escape closes the sheet and back reopens it", async ({ page }) => {
       await navigateToUsers(page);
-
-      await seedUser(page, "eve");
-
-      // Refresh
+      await seedUser(page, "esc-user");
       await page.locator("aside").getByText("Dashboard").click();
       await page.locator("aside").getByText("Users").click();
-      await expect(page.getByText("eve")).toBeVisible({
-        timeout: LOAD_TIMEOUT,
-      });
-
-      // Open edit
-      await page.getByText("eve").click();
-      await expect(page.getByText("Edit User")).toBeVisible();
-
-      // Click Back
-      await page.getByRole("button", { name: /^Back$/ }).click();
-
-      // Should return to user list
-      await expect(
-        page.locator(".badge-ghost").getByText("1"),
-      ).toBeVisible();
-    });
-  });
-
-  test.describe("User lifecycle display", () => {
-    test("shows the lifecycle state for active users", async ({ page }) => {
-      await navigateToUsers(page);
-
-      // Seed an active user
-      await seedUser(page, "frank");
-
-      // Refresh
-      await page.locator("aside").getByText("Dashboard").click();
-      await page.locator("aside").getByText("Users").click();
-
-      await expect(page.getByText("frank")).toBeVisible({
-        timeout: LOAD_TIMEOUT,
-      });
-
-      // The Lifecycle column should show "active"
-      await expect(page.getByRole("cell", { name: "active", exact: true })).toBeVisible();
+      await page.getByTestId("users-table-row").filter({ hasText: "esc-user" }).click();
+      await expect(page.getByTestId("user-sheet")).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(page.getByTestId("user-sheet")).toBeHidden();
+      await page.goBack();
+      await expect(page.getByTestId("user-sheet")).toBeVisible();
     });
   });
 
@@ -361,7 +272,7 @@ test.describe("Admin - User Management", () => {
         timeout: LOAD_TIMEOUT,
       });
       await page.getByText(name, { exact: true }).click();
-      await expect(page.getByText("Edit User")).toBeVisible();
+      await expect(page.getByTestId("user-lifecycle-badge")).toBeVisible();
     }
 
     test("disables an active user", async ({ page }) => {
@@ -371,11 +282,9 @@ test.describe("Admin - User Management", () => {
 
       const badge = page.getByTestId("user-lifecycle-badge");
       await expect(badge).toHaveText("active");
-      await expect(badge).toHaveClass(/badge-success/);
       await page.getByTestId("user-disable").click();
       await expect(page.getByTestId("user-enable")).toBeVisible();
       await expect(badge).toHaveText("disabled");
-      await expect(badge).toHaveClass(/badge-error/);
       expect((await mockUser(page, id)).lifecycle).toBe("disabled");
     });
 
@@ -457,11 +366,10 @@ test.describe("Admin - User Management", () => {
       await seedUser(page, "del-user");
       await openUser(page, "del-user");
 
-      const del = page.getByTestId("user-delete");
-      await del.click();
-      await expect(del).toHaveText("Confirm Delete");
-      await del.click();
-      await expect(page.getByText("No users found.")).toBeVisible({
+      await page.getByTestId("user-delete").click();
+      await page.getByTestId("user-delete-confirm").getByRole("button", { name: "Delete user" }).click();
+      await expect(page.getByRole("alert").filter({ hasText: "Deleted user del-user" })).toBeVisible();
+      await expect(page.getByTestId("users-empty")).toBeVisible({
         timeout: LOAD_TIMEOUT,
       });
     });
@@ -477,11 +385,9 @@ test.describe("Admin - User Management", () => {
       await page.getByTestId("user-binding-add").click();
       await expect(page.getByTestId("user-binding-thumbprint-value")).toHaveText("tp-add-1");
       await expect(page.getByTestId("user-binding-row")).toContainText("spki_sha256");
-      await expect(page.getByTestId("user-binding-row")).toContainText("expires 2031-01-0");
+      await expect(page.getByTestId("user-binding-row")).toContainText("2031-01-0");
       await expect(page.getByTestId("user-cert-bindings-empty")).toHaveCount(0);
-      await expect(page.locator('[role="alert"]').first()).toContainText(
-        "Certificate binding added",
-      );
+      await expect(page.getByRole("alert").filter({ hasText: "Certificate bound" })).toBeVisible();
     });
 
     test("refuses a past certificate binding expiry", async ({ page }) => {
@@ -511,9 +417,7 @@ test.describe("Admin - User Management", () => {
       await page.getByTestId("user-binding-thumbprint").fill("tp-past-1");
       await page.getByTestId("user-binding-expiry").fill("1960-01-01T00:00");
       await page.getByTestId("user-binding-add").click();
-      await expect(
-        page.locator(".toast .alert.alert-error").filter({ hasText: "Expiry must be a future date" }),
-      ).toBeVisible();
+      await expect(page.getByTestId("user-cert-bindings").getByText("Expiry must be in the future")).toBeVisible();
       expect(
         await page.evaluate(() => (window as unknown as { addCertBindingCalls: number }).addCertBindingCalls),
       ).toBe(0);
@@ -529,12 +433,12 @@ test.describe("Admin - User Management", () => {
       await page.getByTestId("user-binding-thumbprint").fill("tp-rm-1");
       await page.getByTestId("user-binding-add").click();
       await expect(page.getByTestId("user-binding-row")).toHaveCount(1);
-      await page.getByRole("button", { name: "Remove binding tp-rm-1" }).click();
+      await page.getByRole("button", { name: "Unbind certificate tp-rm-1" }).click();
       await expect(page.getByTestId("user-binding-row")).toHaveCount(0);
       await expect(page.getByTestId("user-cert-bindings-empty")).toBeVisible();
 
       // The mock no longer resolves the thumbprint: the lookup says so inline.
-      await page.getByRole("button", { name: /^Back$/ }).click();
+      await page.getByTestId("user-cancel").click();
       await page.getByTestId("user-thumbprint-input").fill("tp-rm-1");
       await page.getByTestId("user-thumbprint-submit").click();
       await expect(page.getByTestId("user-thumbprint-not-found")).toHaveText(
@@ -551,7 +455,7 @@ test.describe("Admin - User Management", () => {
       await expect(page.getByTestId("user-thumbprint-not-found")).toHaveText(
         "No user holds this certificate binding.",
       );
-      await expect(page.locator(".toast .alert.alert-error")).toHaveCount(0);
+      await expect(page.getByRole("alert")).toHaveCount(0);
     });
 
     test("lists the bindings the server holds when a user opens", async ({ page }) => {
@@ -565,7 +469,7 @@ test.describe("Admin - User Management", () => {
         "tp-listed-1",
         "tp-listed-2",
       ]);
-      await expect(page.getByTestId("user-binding-row").first()).toContainText("no expiry");
+      await expect(page.getByTestId("user-binding-row").first()).toContainText("No expiry");
     });
 
     test("clears the not-found message on the next lookup", async ({ page }) => {
@@ -581,7 +485,7 @@ test.describe("Admin - User Management", () => {
 
       await page.getByTestId("user-thumbprint-input").fill("tp-nf-1");
       await page.getByTestId("user-thumbprint-submit").click();
-      await expect(page.getByText("Edit User")).toBeVisible({ timeout: LOAD_TIMEOUT });
+      await expect(page.getByTestId("user-username")).toHaveValue("nf-user", { timeout: LOAD_TIMEOUT });
       await expect(page.getByTestId("user-thumbprint-not-found")).toHaveCount(0);
     });
 
@@ -594,8 +498,7 @@ test.describe("Admin - User Management", () => {
 
       await page.getByTestId("user-thumbprint-input").fill("tp-find-1");
       await page.getByTestId("user-thumbprint-submit").click();
-      await expect(page.getByText("Edit User")).toBeVisible({ timeout: LOAD_TIMEOUT });
-      await expect(page.getByPlaceholder("Enter username")).toHaveValue("found-user");
+      await expect(page.getByTestId("user-username")).toHaveValue("found-user", { timeout: LOAD_TIMEOUT });
     });
 
     test("assigns a role to an existing user at once", async ({ page }) => {
@@ -680,9 +583,7 @@ test.describe("Admin - User Management", () => {
       await injectError(page, "RoleBinding.Assign", "permission denied: roles:assign");
       const box = page.getByTestId("user-role-refused-role");
       await box.click();
-      await expect(
-        page.locator(".toast .alert.alert-error").filter({ hasText: "permission denied: roles:assign" }),
-      ).toBeVisible();
+      await expect(page.getByRole("alert").filter({ hasText: "permission denied: roles:assign" })).toBeVisible();
       await expect(box).not.toBeChecked();
       await expect(box).toBeEnabled();
       expect((await mockUser(page, id)).roleIds).toEqual([]);
@@ -749,8 +650,8 @@ test.describe("Admin - User Management", () => {
       await expect(box).toBeChecked();
       await box.uncheck();
       await page.waitForFunction(() => typeof (window as { releaseUnassign?: unknown }).releaseUnassign === "function");
-      await page.getByRole("button", { name: /save/i }).click();
-      await expect(page.getByText('User "race-user" updated')).toBeVisible();
+      await page.getByTestId("user-save").click();
+      await expect(page.getByRole("alert").filter({ hasText: "Saved user race-user" })).toBeVisible();
       await page.evaluate(() => (window as unknown as { releaseUnassign: () => void }).releaseUnassign());
 
       expect((await mockUser(page, id)).roleIds).not.toContain(roleId);
@@ -764,9 +665,7 @@ test.describe("Admin - User Management", () => {
       await injectError(page, "UserBinding.AddCertBinding", "thumbprint already bound");
       await page.getByTestId("user-binding-thumbprint").fill("tp-err-1");
       await page.getByTestId("user-binding-add").click();
-      await expect(page.locator('[role="alert"]').last()).toContainText(
-        "thumbprint already bound",
-      );
+      await expect(page.getByRole("alert").filter({ hasText: "thumbprint already bound" })).toBeVisible();
       await expect(page.getByTestId("user-binding-row")).toHaveCount(0);
       await clearError(page, "UserBinding.AddCertBinding");
     });
@@ -802,18 +701,15 @@ test.describe("Admin - User Management", () => {
       await injectError(page, "UserBinding.Create", "username already exists");
 
       // Open create form
-      await page.getByRole("button", { name: "Create User" }).click();
-      await page.getByPlaceholder("Enter username").fill("duplicate");
+      await page.getByTestId("users-create").click();
+      await page.getByTestId("user-username").fill("duplicate");
+      await page.getByTestId("user-save").click();
 
-      // Submit
-      await page.getByRole("button", { name: "Create" }).click();
-
-      // Error toast should appear
-      const alert = page.locator('[role="alert"]');
-      await expect(alert).toBeVisible({ timeout: 5_000 });
-      await expect(alert.locator("span")).toContainText(
-        "username already exists",
-      );
+      await expect(page.getByRole("alert").filter({ hasText: "username already exists" })).toBeVisible({
+        timeout: 5_000,
+      });
+      // The sheet stays open with the typed values.
+      await expect(page.getByTestId("user-username")).toHaveValue("duplicate");
 
       // Clear the error for subsequent tests
       await clearError(page, "UserBinding.Create");
@@ -842,7 +738,7 @@ test.describe("Admin - User Management", () => {
       await page.locator("aside").getByText("Users").click();
 
       // Should now show the empty state without error
-      await expect(page.getByText("No users found.")).toBeVisible({
+      await expect(page.getByTestId("users-empty")).toBeVisible({
         timeout: LOAD_TIMEOUT,
       });
     });
