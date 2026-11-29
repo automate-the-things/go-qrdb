@@ -85,7 +85,7 @@
   import GroupManager from "./admin/GroupManager.svelte";
   import VolumePoolManager from "./admin/VolumePoolManager.svelte";
   import CertManager from "./admin/CertManager.svelte";
-  import AuditLog from "./admin/AuditLog.svelte";
+  import AuditLog from "./ops/AuditPage.svelte";
   import DatabaseManager from "./admin/DatabaseManager.svelte";
   import BackupManager from "./ops/BackupsPage.svelte";
   import RebalancePanel from "./cluster/RebalancePage.svelte";

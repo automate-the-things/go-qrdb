@@ -106,7 +106,7 @@ test.describe("Admin - Audit Log", () => {
     await main.getByPlaceholder("Filter by actor").fill("nonexistent-actor-xyz");
     await main.getByRole("button", { name: "Apply" }).click();
 
-    await expect(main.getByText("No audit events found.")).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(main.getByText("No audit events match these filters.")).toBeVisible({ timeout: LOAD_TIMEOUT });
   });
 
   test("clicking an event row opens the detail panel", async ({ page }) => {
@@ -117,7 +117,7 @@ test.describe("Admin - Audit Log", () => {
 
     await page.locator("table tbody tr").first().locator("td").first().click();
 
-    await expect(page.getByRole("heading", { name: "Audit Event", exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Audit event", exact: true })).toBeVisible();
     await expect(page.getByText("Request ID")).toBeVisible();
   });
 

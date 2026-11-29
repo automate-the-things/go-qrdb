@@ -201,7 +201,7 @@ test("a backup create appears in the audit log (UI ↔ live daemon)", async ({ p
   // Audit Log: filtered to this backup, its create is listed (the server
   // records a "permitted" decision and then the "success" outcome).
   const resource = `backup:${id}`;
-  await openView(page, "Audit Log", "Audit Log");
+  await openView(page, "Audit Log", "Audit log");
   await expect(page.getByRole("row").filter({ hasText: "posture-change" }).first()).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
@@ -218,9 +218,10 @@ test("a backup create appears in the audit log (UI ↔ live daemon)", async ({ p
 
   // Selecting the event opens its detail with the server's record.
   await success.click();
-  await expect(page.getByRole("cell", { name: resource, exact: true }).last()).toBeVisible();
-  await expect(page.getByRole("cell", { name: "backup.create", exact: true }).last()).toBeVisible();
-  await expect(page.getByText(destination).last()).toBeVisible();
+  const detail = page.getByTestId("audit-event");
+  await expect(detail.locator("dd", { hasText: new RegExp(`^${resource}$`) })).toBeVisible();
+  await expect(detail.locator("dd", { hasText: /^backup\.create$/ })).toBeVisible();
+  await expect(detail.getByText(destination)).toBeVisible();
 
   expect(errors).toEqual([]);
 });
