@@ -36,7 +36,7 @@ const LOAD_TIMEOUT = 10_000;
 /** Navigates to the Audit Log admin section. */
 async function navigateToAuditLog(page: Page): Promise<void> {
   await page.goto("/");
-  await expect(page.locator(".breadcrumbs").getByText("Dashboard")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({ timeout: LOAD_TIMEOUT });
   await page.locator("aside").getByText("Audit Log", { exact: true }).click();
   await expect(page.locator(".breadcrumbs").getByText("Audit Log")).toBeVisible({ timeout: LOAD_TIMEOUT });
 }
@@ -135,7 +135,7 @@ test.describe("Admin - Audit Log", () => {
 
   test("query error shows a friendly unavailable panel, not a raw error toast", async ({ page }) => {
     await page.goto("/");
-    await expect(page.locator(".breadcrumbs").getByText("Dashboard")).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     await injectError(page, "AuditBinding.Query", "audit not implemented");
 

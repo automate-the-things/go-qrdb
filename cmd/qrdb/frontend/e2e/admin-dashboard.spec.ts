@@ -115,7 +115,7 @@ async function navigateToDashboard(page: Page): Promise<void> {
 
   await page.goto("/");
   await expect(
-    page.locator(".breadcrumbs").getByText("Dashboard"),
+    page.locator(".breadcrumbs").getByText("Home"),
   ).toBeVisible({ timeout: LOAD_TIMEOUT });
 }
 
@@ -128,7 +128,7 @@ async function navigateToAdminSection(
 
   await page.goto("/");
   await expect(
-    page.locator(".breadcrumbs").getByText("Dashboard"),
+    page.locator(".breadcrumbs").getByText("Home"),
   ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
   // Admin sections are always in the sidebar — no toggle required.
@@ -459,7 +459,7 @@ test.describe("Admin - Cluster", () => {
   test("shows error when peers fail to load", async ({ page }) => {
     await page.goto("/");
     await expect(
-      page.locator(".breadcrumbs").getByText("Dashboard"),
+      page.locator(".breadcrumbs").getByText("Home"),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     // Override Peers to fail
@@ -508,7 +508,7 @@ test.describe("Admin - Seal Manager", () => {
     test("displays seal status stats", async ({ page }) => {
       await page.goto("/");
       await expect(
-        page.locator(".breadcrumbs").getByText("Dashboard"),
+        page.locator(".breadcrumbs").getByText("Home"),
       ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
       await page.locator("aside").getByText("Seal Manager").click();
@@ -557,7 +557,7 @@ test.describe("Admin - Seal Manager", () => {
     test("shows seal button when unsealed", async ({ page }) => {
       await page.goto("/");
       await expect(
-        page.locator(".breadcrumbs").getByText("Dashboard"),
+        page.locator(".breadcrumbs").getByText("Home"),
       ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
       await page.locator("aside").getByText("Seal Manager").click();
@@ -578,7 +578,7 @@ test.describe("Admin - Seal Manager", () => {
     test("seal button shows confirmation dialog", async ({ page }) => {
       await page.goto("/");
       await expect(
-        page.locator(".breadcrumbs").getByText("Dashboard"),
+        page.locator(".breadcrumbs").getByText("Home"),
       ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
       await page.locator("aside").getByText("Seal Manager").click();
@@ -603,7 +603,7 @@ test.describe("Admin - Seal Manager", () => {
     test("seal cancel hides confirmation", async ({ page }) => {
       await page.goto("/");
       await expect(
-        page.locator(".breadcrumbs").getByText("Dashboard"),
+        page.locator(".breadcrumbs").getByText("Home"),
       ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
       await page.locator("aside").getByText("Seal Manager").click();
@@ -639,7 +639,7 @@ test.describe("Admin - Seal Manager", () => {
     test("seal error displays toast", async ({ page }) => {
       await page.goto("/");
       await expect(
-        page.locator(".breadcrumbs").getByText("Dashboard"),
+        page.locator(".breadcrumbs").getByText("Home"),
       ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
       // Inject seal error
@@ -692,7 +692,7 @@ test.describe("Admin - Seal Manager", () => {
       // In desktop mode, the sealed state is surfaced via the Seal Manager,
       // not a standalone unseal screen. Navigate directly to Seal Manager.
       await expect(
-        page.locator(".breadcrumbs").getByText("Dashboard"),
+        page.locator(".breadcrumbs").getByText("Home"),
       ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
       // Navigate to Seal Manager to see the sealed state.
@@ -730,7 +730,7 @@ test.describe("Admin - Seal Manager", () => {
     test("shows 'encryption not configured' panel with Configure affordance", async ({ page }) => {
       await page.goto("/");
       await expect(
-        page.locator(".breadcrumbs").getByText("Dashboard"),
+        page.locator(".breadcrumbs").getByText("Home"),
       ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
       await page.locator("aside").getByText("Seal Manager").click();
@@ -752,7 +752,7 @@ test.describe("Admin - Seal Manager", () => {
     test("displays error toast when seal status fails", async ({ page }) => {
       await page.goto("/");
       await expect(
-        page.locator(".breadcrumbs").getByText("Dashboard"),
+        page.locator(".breadcrumbs").getByText("Home"),
       ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
       await injectError(
@@ -785,7 +785,7 @@ test.describe("Admin - Settings", () => {
   test("displays connection status", async ({ page }) => {
     await page.goto("/");
     await expect(
-      page.locator(".breadcrumbs").getByText("Dashboard"),
+      page.locator(".breadcrumbs").getByText("Home"),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     await page.locator("aside").getByText("Settings").click();
@@ -815,7 +815,7 @@ test.describe("Admin - Settings", () => {
   test("displays theme toggle", async ({ page }) => {
     await page.goto("/");
     await expect(
-      page.locator(".breadcrumbs").getByText("Dashboard"),
+      page.locator(".breadcrumbs").getByText("Home"),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     await page.locator("aside").getByText("Settings").click();
@@ -835,7 +835,7 @@ test.describe("Admin - Settings", () => {
   test("displays About section with version info", async ({ page }) => {
     await page.goto("/");
     await expect(
-      page.locator(".breadcrumbs").getByText("Dashboard"),
+      page.locator(".breadcrumbs").getByText("Home"),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     await page.locator("aside").getByText("Settings").click();
@@ -859,7 +859,7 @@ test.describe("Admin - Settings", () => {
   }) => {
     await page.goto("/");
     await expect(
-      page.locator(".breadcrumbs").getByText("Dashboard"),
+      page.locator(".breadcrumbs").getByText("Home"),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     await page.locator("aside").getByText("Settings").click();
@@ -886,7 +886,7 @@ test.describe("Admin - Settings", () => {
   test("theme toggle changes mode label", async ({ page }) => {
     await page.goto("/");
     await expect(
-      page.locator(".breadcrumbs").getByText("Dashboard"),
+      page.locator(".breadcrumbs").getByText("Home"),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     await page.locator("aside").getByText("Settings").click();
@@ -910,7 +910,7 @@ test.describe("Admin - Settings", () => {
   test("shows QRDB divider and description", async ({ page }) => {
     await page.goto("/");
     await expect(
-      page.locator(".breadcrumbs").getByText("Dashboard"),
+      page.locator(".breadcrumbs").getByText("Home"),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     await page.locator("aside").getByText("Settings").click();

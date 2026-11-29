@@ -65,8 +65,8 @@ async function waitForAppReady(
   page: Parameters<typeof test>[2] extends (args: { page: infer P }) => unknown ? P : never,
 ): Promise<void> {
   // In web mode the active profile is "self" (This Server), so the app
-  // navigates to its dashboard and the breadcrumb shows "Dashboard".
-  await page.locator(".breadcrumbs").getByText("Dashboard").waitFor({
+  // navigates to its dashboard and the breadcrumb shows "Home".
+  await page.locator(".breadcrumbs").getByText("Home").waitFor({
     state: "visible",
     timeout: LOAD_TIMEOUT,
   });
@@ -191,7 +191,7 @@ test.describe("Web Mode Connection Manager", () => {
     await waitForAppReady(page);
 
     // Admin items should be visible in the sidebar under the server node.
-    await expect(page.locator("aside").getByText("Dashboard")).toBeVisible({
+    await expect(page.locator("aside").getByRole("button", { name: "Home", exact: true })).toBeVisible({
       timeout: LOAD_TIMEOUT,
     });
     await expect(page.locator("aside").getByText("Seal Manager")).toBeVisible({
@@ -326,7 +326,7 @@ test.describe("Web Mode connection profiles", () => {
       await self.click();
     }
     await expect(
-      page.locator(".breadcrumbs").getByText("Dashboard"),
+      page.locator(".breadcrumbs").getByText("Home"),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
     await expect
       .poll(() => page.evaluate(() => localStorage.getItem("qrdb:active-profile:v1")))

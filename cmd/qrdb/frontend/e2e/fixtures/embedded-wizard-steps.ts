@@ -125,10 +125,10 @@ export async function waitForSummary(page: Page): Promise<void> {
   ).toBeVisible({ timeout: STEP_TIMEOUT });
 }
 
-/** Waits for the main app shell to load (the breadcrumb reads "Dashboard"). */
+/** Waits for the main app shell to load (the breadcrumb reads "Home"). */
 export async function waitForDashboard(page: Page): Promise<void> {
   await expect(
-    page.locator(".breadcrumbs").getByText("Dashboard"),
+    page.locator(".breadcrumbs").getByText("Home"),
   ).toBeVisible({ timeout: STEP_TIMEOUT });
 }
 

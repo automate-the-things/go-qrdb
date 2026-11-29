@@ -144,6 +144,7 @@ export type {
     OKResponse,
     ErrorResponse,
     MintJoinTokenResponse,
+    PendingJoinRequest,
     MetricFamily,
     MetricSample,
 

@@ -65,7 +65,7 @@ export function railGroups(
     {
       id: "home",
       title: "Home",
-      items: [{ view: "dashboard", label: "Dashboard", icon: LayoutDashboard }],
+      items: [{ view: "dashboard", label: "Home", icon: LayoutDashboard }],
     },
     {
       id: "databases",

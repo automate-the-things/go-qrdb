@@ -2713,6 +2713,25 @@ export interface MintJoinTokenResponse {
     readonly expiresAt: string;
 }
 
+/**
+ * A join request a node submitted that waits for an operator's review.
+ * One entry of `GET /v1/cluster/join-requests`.
+ */
+export interface PendingJoinRequest {
+    /** The request id that approve and reject name. */
+    readonly id: string;
+    /** The joining node's URI, when it sent one. */
+    readonly nodeUri?: string;
+    /** The replica id the node asked for, when it asked for one. */
+    readonly replicaId?: number;
+    /** The features the node advertises. */
+    readonly features?: readonly string[];
+    /** When the node submitted the request (RFC 3339). */
+    readonly submittedAt: string;
+    /** When the request lapses unreviewed (RFC 3339). */
+    readonly expiresAt: string;
+}
+
 /** One sample of a Prometheus metric family (text exposition format). */
 export interface MetricSample {
     /** Sample name; differs from the family name for _bucket/_sum/_count etc. */

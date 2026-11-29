@@ -109,6 +109,7 @@ import type {
     UpdateDatabaseProtocolRequest,
     UpdateDatabaseSQLRequest,
     MintJoinTokenResponse,
+    PendingJoinRequest,
     MetricFamily,
     CreateNamespaceResponse,
     CreateRoleRequest,
@@ -622,6 +623,20 @@ export class WailsClient implements Client {
             },
             joinTokenMintable: async (): Promise<boolean> => {
                 return (await b.JoinTokenMintable()) === true;
+            },
+            // The desktop binding has no join-request review: a desktop
+            // operator reviews joins through a remote (REST) connection.
+            listJoinRequests: async (): Promise<PendingJoinRequest[]> => {
+                throw new NotImplementedError('admin.listJoinRequests');
+            },
+            approveJoinRequest: async (): Promise<void> => {
+                throw new NotImplementedError('admin.approveJoinRequest');
+            },
+            rejectJoinRequest: async (): Promise<void> => {
+                throw new NotImplementedError('admin.rejectJoinRequest');
+            },
+            retireJoinIdentity: async (): Promise<void> => {
+                throw new NotImplementedError('admin.retireJoinIdentity');
             },
             addMember: async (
                 shardId: number,

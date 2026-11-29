@@ -89,7 +89,7 @@ export type NavContext =
 
 /** Human-readable labels for admin views used in breadcrumbs and tooltips. */
 export const ADMIN_VIEW_LABELS: Readonly<Record<AdminView, string>> = {
-    'dashboard': 'Dashboard',
+    'dashboard': 'Home',
     'cluster': 'Cluster',
     'topology': 'Topology',
     'seal-manager': 'Seal Manager',

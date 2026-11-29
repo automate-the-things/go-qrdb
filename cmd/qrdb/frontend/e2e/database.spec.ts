@@ -36,7 +36,7 @@ test.describe("Database Navigation", () => {
 
     // Wait for the app to fully load — Dashboard is shown automatically
     await expect(
-      page.locator(".breadcrumbs").getByText("Dashboard"),
+      page.locator(".breadcrumbs").getByText("Home"),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     // Verify the sidebar shows "No databases." under the Databases section
@@ -154,8 +154,8 @@ test.describe("Database Navigation", () => {
       await expect(page.locator(".breadcrumbs").getByText("mydb", { exact: false })).toBeVisible();
 
       // Click an admin section — this calls clearSelection() internally.
-      await page.locator("aside").getByText("Dashboard").click();
-      await expect(page.locator(".breadcrumbs").getByText("Dashboard")).toBeVisible();
+      await page.locator("aside").getByRole("button", { name: "Home", exact: true }).click();
+      await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible();
 
       // Navigate back to the database workspace — selection should be cleared.
       await sidebar.getByText("mydb").click();
@@ -240,7 +240,7 @@ test.describe("Create Database", () => {
     await page.goto("/");
 
     // Wait for app to load
-    await expect(page.locator(".breadcrumbs").getByText("Dashboard")).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     // Click the "+ New Database" button in the server tree sidebar.
     await page.locator("aside").getByText("New Database", { exact: true }).click();
@@ -253,7 +253,7 @@ test.describe("Create Database", () => {
     await page.goto("/");
 
     // Wait for Dashboard to load, then click "New Database" in the sidebar
-    await expect(page.locator(".breadcrumbs").getByText("Dashboard")).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({ timeout: LOAD_TIMEOUT });
     await page.locator("aside").getByText("New Database").click();
 
     // Verify create form (DatabaseWizard first step)
@@ -262,7 +262,7 @@ test.describe("Create Database", () => {
 
   test("engine cards show engine types", async ({ page }) => {
     await page.goto("/");
-    await expect(page.locator(".breadcrumbs").getByText("Dashboard")).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({ timeout: LOAD_TIMEOUT });
     await page.locator("aside").getByText("New Database").click();
 
     // Verify engine labels are shown (exact match avoids matching descriptions)
@@ -273,7 +273,7 @@ test.describe("Create Database", () => {
 
   test("successful database creation returns to workspace", async ({ page }) => {
     await page.goto("/");
-    await expect(page.locator(".breadcrumbs").getByText("Dashboard")).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     // Open create form via sidebar
     await page.locator("aside").getByText("New Database").click();
@@ -308,7 +308,7 @@ test.describe("Create Database", () => {
 
   test("create database with invalid name shows error", async ({ page }) => {
     await page.goto("/");
-    await expect(page.locator(".breadcrumbs").getByText("Dashboard")).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({ timeout: LOAD_TIMEOUT });
     await page.locator("aside").getByText("New Database").click();
 
     // Fill an invalid name with special characters
@@ -320,7 +320,7 @@ test.describe("Create Database", () => {
 
   test("create database error shows toast", async ({ page }) => {
     await page.goto("/");
-    await expect(page.locator(".breadcrumbs").getByText("Dashboard")).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({ timeout: LOAD_TIMEOUT });
     await page.locator("aside").getByText("New Database").click();
 
     // Inject error

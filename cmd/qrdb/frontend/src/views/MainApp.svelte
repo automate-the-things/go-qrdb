@@ -78,7 +78,7 @@
   import HomePage from "./home/HomePage.svelte";
   import MetricsPage from "./ops/MetricsPage.svelte";
   import Cluster from "./admin/Cluster.svelte";
-  import Topology from "./admin/Topology.svelte";
+  import Topology from "./cluster/TopologyPage.svelte";
   import SealManager from "./admin/SealManager.svelte";
   import UserManager from "./admin/UserManager.svelte";
   import RoleManager from "./admin/RoleManager.svelte";

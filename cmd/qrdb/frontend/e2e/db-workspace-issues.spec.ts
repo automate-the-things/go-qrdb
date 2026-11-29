@@ -335,7 +335,7 @@ test.describe("Issue 5: Connection status consistency", () => {
   }) => {
     await page.goto("/");
     await expect(
-      page.locator(".breadcrumbs").getByText("Dashboard"),
+      page.locator(".breadcrumbs").getByText("Home"),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     // Read connection status from the header badge
@@ -367,7 +367,7 @@ test.describe("Issue 5: Connection status consistency", () => {
   }) => {
     await page.goto("/");
     await expect(
-      page.locator(".breadcrumbs").getByText("Dashboard"),
+      page.locator(".breadcrumbs").getByText("Home"),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     await expect(

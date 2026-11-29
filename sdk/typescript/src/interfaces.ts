@@ -20,6 +20,7 @@ import type {
     TopologyResponse,
     CapabilitiesResponse,
     MintJoinTokenResponse,
+    PendingJoinRequest,
     MetricFamily,
 
     // MVCC
@@ -416,6 +417,30 @@ export interface AdminClient {
      * one, never the unauthenticated embedded server.
      */
     joinTokenMintable(): Promise<boolean>;
+
+    /**
+     * Lists the join requests that wait for review. Maps to
+     * `GET /v1/cluster/join-requests`.
+     */
+    listJoinRequests(): Promise<PendingJoinRequest[]>;
+
+    /**
+     * Approves a pending join request, binding the joining node to
+     * `nodeId`. Maps to `POST /v1/cluster/join-requests/approve`.
+     */
+    approveJoinRequest(id: string, nodeId: string): Promise<void>;
+
+    /**
+     * Rejects a pending join request. Maps to
+     * `POST /v1/cluster/join-requests/reject`.
+     */
+    rejectJoinRequest(id: string, reason: string): Promise<void>;
+
+    /**
+     * Retires a node's join identity, so its credentials no longer admit
+     * it. Maps to `POST /v1/cluster/join-identities/retire`.
+     */
+    retireJoinIdentity(nodeId: string, reason: string): Promise<void>;
 
     /**
      * Adds a new replica to the specified shard.

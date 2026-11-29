@@ -117,7 +117,7 @@ test("multi-node cluster: Topology view renders all 3 member nodes for the syste
   await expect(shardRow).toContainText("127.0.0.1:63031");
 
   // A leader must be elected (one row shows the Leader/Follower role badge).
-  await expect(shardRow.locator(".badge")).toBeVisible();
+  await expect(shardRow.getByTestId("topology-shard-role")).toBeVisible();
 
   // No UI↔backend drift: the daemon's own topology reports the same 3 nodes.
   const resp = await request.get(`${cluster!.adminUrl}/admin/topology`, { ignoreHTTPSErrors: true });

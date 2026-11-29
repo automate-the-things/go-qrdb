@@ -101,7 +101,7 @@ test.describe("Settings view on an unsealed server (seal none)", () => {
 
     // The sidebar server row connects a disconnected profile.
     await page.locator("aside").getByRole("button", { name: /This Server/ }).first().click();
-    await expect(page.locator(".breadcrumbs").getByText("Dashboard")).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({ timeout: LOAD_TIMEOUT });
     await expect(page.getByTestId("workspace-not-connected")).toHaveCount(0);
 
     // A fresh page load connects again too.

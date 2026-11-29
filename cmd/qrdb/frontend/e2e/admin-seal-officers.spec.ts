@@ -121,7 +121,7 @@ async function createEmbeddedShamirServer(page: Page, name = "Shamir Server"): P
 
 async function navigateToSealManager(page: Page): Promise<void> {
   await page.goto("/");
-  await expect(page.locator(".breadcrumbs").getByText("Dashboard")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({ timeout: LOAD_TIMEOUT });
   await page.locator("aside").getByText("Seal Manager").click();
   await expect(page.locator(".breadcrumbs").getByText("Seal Manager")).toBeVisible({ timeout: LOAD_TIMEOUT });
 }
@@ -148,7 +148,7 @@ test.describe("ConnectionManager — embedded server creation (passphrase)", () 
     await expect(page.getByTestId("embedded-ceremony-result")).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     await page.getByTestId("embedded-apply-ack-btn").click();
-    await expect(page.locator(".breadcrumbs").getByText("Dashboard")).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({ timeout: LOAD_TIMEOUT });
   });
 });
 
@@ -207,7 +207,7 @@ test.describe("ConnectionManager — embedded server creation (shamir)", () => {
     await expect(page.getByTestId("embedded-ceremony-result")).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     await page.getByTestId("embedded-apply-ack-btn").click();
-    await expect(page.locator(".breadcrumbs").getByText("Dashboard")).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({ timeout: LOAD_TIMEOUT });
   });
 });
 

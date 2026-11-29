@@ -33,7 +33,7 @@ const LOAD_TIMEOUT = 10_000;
 async function navigateToCluster(page: Page): Promise<void> {
   await page.goto("/");
   await expect(
-    page.locator(".breadcrumbs").getByText("Dashboard"),
+    page.locator(".breadcrumbs").getByText("Home"),
   ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
 
@@ -253,7 +253,7 @@ test.describe("Admin - Cluster", () => {
   test("add member error shows error toast", async ({ page }) => {
     await page.goto("/");
     await expect(
-      page.locator(".breadcrumbs").getByText("Dashboard"),
+      page.locator(".breadcrumbs").getByText("Home"),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     await injectError(page, "AdminBinding.AddMember", "add member failed");
@@ -386,7 +386,7 @@ test.describe("Admin - Cluster", () => {
   test("remove member error shows error toast", async ({ page }) => {
     await page.goto("/");
     await expect(
-      page.locator(".breadcrumbs").getByText("Dashboard"),
+      page.locator(".breadcrumbs").getByText("Home"),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     await injectError(page, "AdminBinding.RemoveMember", "remove member failed");
@@ -451,7 +451,7 @@ test.describe("Admin - Cluster", () => {
     await expect(page.getByText("Node compaction saved")).toBeVisible({ timeout: 5_000 });
 
     // The policy persisted in the binding: a fresh visit loads it back.
-    await page.locator("aside").getByText("Dashboard").first().click();
+    await page.locator("aside").getByRole("button", { name: "Home", exact: true }).first().click();
     await page.locator("aside").getByRole("button", { name: "Cluster", exact: true }).click();
     await expect(mode).toHaveValue("revision", { timeout: LOAD_TIMEOUT });
     await expect(card.getByLabel("Node retain revisions")).toHaveValue("5");
@@ -479,7 +479,7 @@ test.describe("Admin - Cluster", () => {
   test("node compaction load error shows the error state", async ({ page }) => {
     await page.goto("/");
     await expect(
-      page.locator(".breadcrumbs").getByText("Dashboard"),
+      page.locator(".breadcrumbs").getByText("Home"),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     await injectError(page, "AdminBinding.NodeCompaction", "node compaction unavailable");

@@ -144,7 +144,7 @@ test("switching from a database's Settings never shows the old server's metadata
   await saveProfiles(page, pageOrigin);
 
   await page.goto("/");
-  await expect(page.locator(".breadcrumbs").getByText("Dashboard")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({ timeout: LOAD_TIMEOUT });
   const aside = page.locator("aside");
   const main = page.locator("main");
 
@@ -174,7 +174,7 @@ test("switching from a database's Settings never shows the old server's metadata
   // Release B's list: B's dashboard shows, and nothing was written to B.
   bList.open();
   await expect(page.locator(".breadcrumbs").getByText("Second")).toBeVisible({ timeout: LOAD_TIMEOUT });
-  await expect(page.locator(".breadcrumbs").getByText("Dashboard")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({ timeout: LOAD_TIMEOUT });
   await expect(page.getByTestId("workspace-not-connected")).toHaveCount(0);
   await expect(main.getByText("alpha-backend")).toHaveCount(0);
   expect(writesOf(log, "B")).toEqual([]);
@@ -196,7 +196,7 @@ test("a database list the previous server answers after a switch never replaces 
 
   // A's list is held from the first load on.
   await page.goto("/");
-  await expect(page.locator(".breadcrumbs").getByText("Dashboard")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({ timeout: LOAD_TIMEOUT });
   await expect
     .poll(() => log.some((e) => e === `A GET ${LIST}`), { timeout: LOAD_TIMEOUT })
     .toBe(true);

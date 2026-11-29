@@ -58,7 +58,7 @@ const LOAD_TIMEOUT = 10_000;
 async function loadApp(page: Page): Promise<void> {
   await page.goto("/");
   await expect(
-    page.locator(".breadcrumbs").getByText("Dashboard"),
+    page.locator(".breadcrumbs").getByText("Home"),
   ).toBeVisible({ timeout: LOAD_TIMEOUT });
 }
 
@@ -171,7 +171,7 @@ test.describe("Admin - Topology view", () => {
     await navigateToTopology(page);
 
     await expect(
-      page.locator("main").getByRole("heading", { name: "Shard Placement" }),
+      page.locator("main").getByRole("heading", { name: "Shard placement" }),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
   });
 
@@ -204,7 +204,7 @@ test.describe("Admin - Topology view", () => {
     await expect(
       main
         .getByTestId("topology-shard-row")
-        .locator(".badge")
+        .getByTestId("topology-shard-role")
         .filter({ hasText: "Leader" }),
     ).toBeVisible();
   });
@@ -223,7 +223,7 @@ test.describe("Admin - Topology view", () => {
     await expect(
       main
         .getByTestId("topology-shard-row")
-        .locator(".badge")
+        .getByTestId("topology-shard-role")
         .filter({ hasText: "Follower" }),
     ).not.toBeVisible();
   });
@@ -238,7 +238,7 @@ test.describe("Admin - Topology view", () => {
     const nodeSummary = main.getByTestId("topology-node-summary");
     await expect(nodeSummary).toBeVisible({ timeout: LOAD_TIMEOUT });
 
-    await nodeSummary.getByRole("button", { name: "Refresh" }).click();
+    await main.getByTestId("topology-refresh").click();
 
     // Data must still be present after the refresh cycle completes.
     await expect(main.getByTestId("topology-node-id")).toContainText(
@@ -252,7 +252,7 @@ test.describe("Admin - Topology view", () => {
   // Error state
   // -------------------------------------------------------------------------
 
-  test("GetTopology error shows alert-error inside Shard Placement card", async ({
+  test("GetTopology error shows the topology alert", async ({
     page,
   }) => {
     await loadApp(page);
@@ -261,9 +261,34 @@ test.describe("Admin - Topology view", () => {
     await navigateToTopology(page);
 
     await expect(
-      page.locator("main").locator(".alert-error"),
-    ).toBeVisible({ timeout: LOAD_TIMEOUT });
+      page.locator("main").getByTestId("topology-error"),
+    ).toContainText("topology unavailable", { timeout: LOAD_TIMEOUT });
+  });
+
+  test("a shard row opens the shard sheet with a deep link", async ({ page }) => {
+    await loadApp(page);
+    await navigateToTopology(page);
+
+    const main = page.locator("main");
+    await main.getByTestId("topology-shard-row").first().click();
+    await expect(page.getByTestId("topology-sheet")).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(page).toHaveURL(/[?&]sheet=\d+/);
+    await expect(page.getByTestId("topology-sheet-members")).not.toBeEmpty();
+  });
+
+  test("clearing the injected error restores the shards table", async ({ page }) => {
+    await loadApp(page);
+    await injectError(page, "AdminBinding.GetTopology", "topology unavailable");
+    await navigateToTopology(page);
+    await expect(page.locator("main").getByTestId("topology-error")).toBeVisible({
+      timeout: LOAD_TIMEOUT,
+    });
 
     await clearError(page, "AdminBinding.GetTopology");
+    await page.locator("main").getByTestId("topology-refresh").click();
+    await expect(page.locator("main").getByTestId("topology-shards-table")).toBeVisible({
+      timeout: LOAD_TIMEOUT,
+    });
+    await expect(page.locator("main").getByTestId("topology-error")).toHaveCount(0);
   });
 });

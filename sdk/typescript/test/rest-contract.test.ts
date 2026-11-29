@@ -779,6 +779,58 @@ describe('admin.mintJoinToken', () => {
 });
 
 // ---------------------------------------------------------------------------
+// Join-request review: GET /v1/cluster/join-requests and the approve, reject
+// and retire-identity POSTs, snake_case as handlers_cluster_join_request.go
+// and handlers_cluster_join_identity.go decode them.
+// ---------------------------------------------------------------------------
+
+describe('admin join-request review', () => {
+    beforeEach(() => {
+        vi.unstubAllGlobals();
+    });
+
+    it('lists with GET /v1/cluster/join-requests, camelCase entries', async () => {
+        const client = await connectedClient();
+        const calls = installMockFetch({
+            requests: [{
+                id: 'jr-1', node_uri: 'spiffe://qrdb/node-4', replica_id: 4,
+                features: ['raft'], submitted_at: '2026-01-01T00:00:00Z', expires_at: '2026-01-01T01:00:00Z',
+            }],
+        });
+
+        const got = await client.admin.listJoinRequests();
+
+        expect(new URL(calls[0].url).pathname).toBe('/v1/cluster/join-requests');
+        expect(calls[0].method).toBe('GET');
+        expect(got).toEqual([{
+            id: 'jr-1', nodeUri: 'spiffe://qrdb/node-4', replicaId: 4,
+            features: ['raft'], submittedAt: '2026-01-01T00:00:00Z', expiresAt: '2026-01-01T01:00:00Z',
+        }]);
+    });
+
+    it('an empty answer without requests is an empty list', async () => {
+        const client = await connectedClient();
+        installMockFetch({});
+        expect(await client.admin.listJoinRequests()).toEqual([]);
+    });
+
+    it('approves, rejects and retires with snake_case bodies', async () => {
+        const client = await connectedClient();
+        const calls = installMockFetch({ status: 'ok' });
+
+        await client.admin.approveJoinRequest('jr-1', 'node-4');
+        await client.admin.rejectJoinRequest('jr-2', 'unknown host');
+        await client.admin.retireJoinIdentity('node-5', 'decommissioned');
+
+        expect(calls.map((c) => [c.method, new URL(c.url).pathname, c.body])).toEqual([
+            ['POST', '/v1/cluster/join-requests/approve', { id: 'jr-1', node_id: 'node-4' }],
+            ['POST', '/v1/cluster/join-requests/reject', { id: 'jr-2', reason: 'unknown host' }],
+            ['POST', '/v1/cluster/join-identities/retire', { node_id: 'node-5', reason: 'decommissioned' }],
+        ]);
+    });
+});
+
+// ---------------------------------------------------------------------------
 // Outbound snake_case transform — camelCase SDK fields must arrive as
 // snake_case in the serialized JSON body that the Go server receives.
 // These are the request types that were silently broken before jsonBody()

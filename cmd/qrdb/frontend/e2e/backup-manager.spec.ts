@@ -14,7 +14,7 @@ const LOAD_TIMEOUT = 10_000;
 /** Navigate to the admin Backups view. */
 async function navigateToBackups(page: import("@playwright/test").Page): Promise<void> {
   await page.goto("/");
-  await expect(page.locator(".breadcrumbs").getByText("Dashboard")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({ timeout: LOAD_TIMEOUT });
   await page.locator("aside").getByText("Backups", { exact: true }).click();
   await expect(page.locator(".breadcrumbs").getByText("Backups")).toBeVisible({ timeout: LOAD_TIMEOUT });
 }

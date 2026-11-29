@@ -64,7 +64,7 @@ async function clickAdminNavItem(page: Page, label: string): Promise<void> {
  * Rebalance are absent — those are covered against a real cluster in
  * cluster-topology.spec.ts). */
 const STANDALONE_ADMIN_ITEMS: readonly string[] = [
-  "Dashboard",
+  "Home",
   "Seal Manager",
   "Tenants",
   "Users",

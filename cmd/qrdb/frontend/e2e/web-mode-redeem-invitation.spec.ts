@@ -46,7 +46,7 @@ test.describe("Web Mode - Redeem Invitation", () => {
     });
 
     await page.goto("/");
-    await page.locator(".breadcrumbs").getByText("Dashboard").waitFor({
+    await page.locator(".breadcrumbs").getByText("Home").waitFor({
       state: "visible",
       timeout: LOAD_TIMEOUT,
     });

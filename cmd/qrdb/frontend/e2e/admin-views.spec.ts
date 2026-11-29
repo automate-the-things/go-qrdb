@@ -79,11 +79,11 @@ const unsealedState: MockState = {
 async function enterAdminMode(page: Page): Promise<void> {
   await page.goto("/");
   await expect(
-    page.locator(".breadcrumbs").getByText("Dashboard"),
+    page.locator(".breadcrumbs").getByText("Home"),
   ).toBeVisible({ timeout: LOAD_TIMEOUT });
-  await page.locator("aside").getByText("Dashboard", { exact: true }).click();
+  await page.locator("aside").getByRole("button", { name: "Home", exact: true }).click();
   await expect(
-    page.locator(".breadcrumbs").getByText("Dashboard"),
+    page.locator(".breadcrumbs").getByText("Home"),
   ).toBeVisible({ timeout: LOAD_TIMEOUT });
 }
 

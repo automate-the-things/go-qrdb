@@ -3713,7 +3713,7 @@ export async function waitForAppReady(
   page: Page,
   timeout = 10_000,
 ): Promise<void> {
-  await page.locator(".breadcrumbs").getByText("Dashboard").waitFor({
+  await page.locator(".breadcrumbs").getByText("Home").waitFor({
     state: "visible",
     timeout,
   });

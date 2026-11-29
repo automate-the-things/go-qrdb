@@ -22,7 +22,7 @@ const rebalanceState = {
 /** Navigate to the admin Rebalance view. */
 async function navigateToRebalance(page: import("@playwright/test").Page): Promise<void> {
   await page.goto("/");
-  await expect(page.locator(".breadcrumbs").getByText("Dashboard")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({ timeout: LOAD_TIMEOUT });
   await page.locator("aside").getByText("Rebalance", { exact: true }).click();
   await expect(page.locator(".breadcrumbs").getByText("Rebalance")).toBeVisible({ timeout: LOAD_TIMEOUT });
 }

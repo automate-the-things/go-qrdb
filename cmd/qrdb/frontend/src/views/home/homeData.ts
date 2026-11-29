@@ -12,6 +12,7 @@ import type {
   CapabilitiesResponse,
   Client,
   HealthResponse,
+  PendingJoinRequest,
   SealStatus,
   StatusResponse,
   User,
@@ -39,6 +40,8 @@ export interface HomeData {
   readonly seal: SealStatus | null;
   readonly pendingUsers: readonly User[] | null;
   readonly failedBackups: readonly BackupInfo[] | null;
+  /** Join requests waiting for review (raft only; null when not answered). */
+  readonly pendingJoins: readonly PendingJoinRequest[] | null;
   /** Shards with a leader / all shards, from the peer list (raft only). */
   readonly quorum: { readonly led: number; readonly total: number } | null;
 }
@@ -76,11 +79,12 @@ export async function loadHome(client: Client, raft: boolean): Promise<HomeData>
     client.admin.status(),
     client.admin.capabilities(),
   ]);
-  const [seal, users, backups, peers] = await Promise.all([
+  const [seal, users, backups, peers, joins] = await Promise.all([
     optional(client.seal.status()),
     optional(client.users.list({})),
     optional(client.backups.list()),
     raft ? optional(client.admin.peers()) : Promise.resolve(null),
+    raft ? optional(client.admin.listJoinRequests()) : Promise.resolve(null),
   ]);
   return {
     health,
@@ -91,6 +95,7 @@ export async function loadHome(client: Client, raft: boolean): Promise<HomeData>
       users === null ? null : (users.users ?? []).filter((u) => u.lifecycle === "pending"),
     failedBackups:
       backups === null ? null : (backups.backups ?? []).filter((b) => b.status === "failed"),
+    pendingJoins: joins,
     quorum: peers === null ? null : quorumOf(peers),
   };
 }
@@ -121,6 +126,17 @@ export function actionItems(d: HomeData): ActionItem[] {
       title: `Restore quorum on ${plural(lost, "shard", "shards")}`,
       detail: "These shards have no leader and refuse writes.",
       view: "topology",
+    });
+  }
+  if (d.pendingJoins !== null && d.pendingJoins.length > 0) {
+    items.push({
+      id: "pending-joins",
+      title: `Review ${plural(d.pendingJoins.length, "join request", "join requests")}`,
+      detail: d.pendingJoins
+        .slice(0, 3)
+        .map((j) => j.nodeUri || j.id)
+        .join(", "),
+      view: "cluster",
     });
   }
   if (d.pendingUsers !== null && d.pendingUsers.length > 0) {

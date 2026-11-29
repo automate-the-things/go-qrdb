@@ -136,6 +136,7 @@ import type {
     UpdateDatabaseCompactionRequest,
     NodeCompactionBody,
     MintJoinTokenResponse,
+    PendingJoinRequest,
     MetricFamily,
     CreateNamespaceResponse,
     Group,
@@ -848,6 +849,34 @@ export class RestClient implements Client {
             // REST is an authenticated remote transport: the server
             // authorizes the mint itself.
             joinTokenMintable: async (): Promise<boolean> => true,
+            listJoinRequests: async (): Promise<PendingJoinRequest[]> => {
+                this.ensureConnected();
+                const resp = await this.fetchJSON<{ requests?: PendingJoinRequest[] }>(
+                    '/v1/cluster/join-requests',
+                );
+                return resp.requests ?? [];
+            },
+            approveJoinRequest: async (id: string, nodeId: string): Promise<void> => {
+                this.ensureConnected();
+                await this.fetchJSON<unknown>('/v1/cluster/join-requests/approve', {
+                    method: 'POST',
+                    ...jsonBody({ id, node_id: nodeId }),
+                });
+            },
+            rejectJoinRequest: async (id: string, reason: string): Promise<void> => {
+                this.ensureConnected();
+                await this.fetchJSON<unknown>('/v1/cluster/join-requests/reject', {
+                    method: 'POST',
+                    ...jsonBody({ id, reason }),
+                });
+            },
+            retireJoinIdentity: async (nodeId: string, reason: string): Promise<void> => {
+                this.ensureConnected();
+                await this.fetchJSON<unknown>('/v1/cluster/join-identities/retire', {
+                    method: 'POST',
+                    ...jsonBody({ node_id: nodeId, reason }),
+                });
+            },
             addMember: async (
                 shardId: number,
                 replicaId: number,

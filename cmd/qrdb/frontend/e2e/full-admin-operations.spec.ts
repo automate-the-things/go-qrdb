@@ -82,7 +82,7 @@ const unsealedState: MockState = {
 async function enterAdminMode(page: Page): Promise<void> {
   await page.goto("/");
   await expect(
-    page.locator(".breadcrumbs").getByText("Dashboard"),
+    page.locator(".breadcrumbs").getByText("Home"),
   ).toBeVisible({ timeout: LOAD_TIMEOUT });
   // Admin sections are always visible in the sidebar — no toggle required.
 }
@@ -163,7 +163,7 @@ test.describe("Full Admin - Dashboard", () => {
 
   test("shows health status in the dashboard", async ({ page }) => {
     await enterAdminMode(page);
-    await navigateTo(page, "Dashboard");
+    await navigateTo(page, "Home");
     await seedAdminBindings(page);
 
     const main = page.locator("main");
@@ -175,7 +175,7 @@ test.describe("Full Admin - Dashboard", () => {
 
   test("shows capabilities section", async ({ page }) => {
     await enterAdminMode(page);
-    await navigateTo(page, "Dashboard");
+    await navigateTo(page, "Home");
     await seedAdminBindings(page);
 
     const main = page.locator("main");
@@ -186,7 +186,7 @@ test.describe("Full Admin - Dashboard", () => {
 
   test("lists the databases in the sidebar beside home", async ({ page }) => {
     await enterAdminMode(page);
-    await navigateTo(page, "Dashboard");
+    await navigateTo(page, "Home");
     await seedAdminBindings(page);
 
     // Home does not repeat the database list; the sidebar carries it.
@@ -201,7 +201,7 @@ test.describe("Full Admin - Dashboard", () => {
     // health check picks it up.
     await enterAdminMode(page);
     await injectError(page, "AdminBinding.Health", "health check timeout");
-    await navigateTo(page, "Dashboard");
+    await navigateTo(page, "Home");
     await expect(
       page.getByText("health check timeout"),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });

@@ -58,7 +58,7 @@ async function mockClusterView(page: Page): Promise<void> {
 async function navigateToCluster(page: Page): Promise<void> {
   await mockClusterView(page);
   await page.goto("/");
-  await page.locator(".breadcrumbs").getByText("Dashboard").waitFor({
+  await page.locator(".breadcrumbs").getByText("Home").waitFor({
     state: "visible",
     timeout: LOAD_TIMEOUT,
   });

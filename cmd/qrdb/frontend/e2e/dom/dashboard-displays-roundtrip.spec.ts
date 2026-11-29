@@ -33,7 +33,7 @@ test.afterEach(async () => {
 async function openDashboard(page: Page): Promise<void> {
   await page.goto(UI_BASE_URL);
   await expect(page.getByText("Seal Manager")).toBeVisible({ timeout: LOAD_TIMEOUT });
-  await page.locator(`aside button[title="Dashboard"]`).click();
+  await page.locator(`aside button[title="Home"]`).click();
   await expect(page.getByTestId("home-capabilities")).toBeVisible({ timeout: LOAD_TIMEOUT });
 }
 
