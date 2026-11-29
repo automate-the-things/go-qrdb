@@ -205,6 +205,8 @@ import type {
     Op,
     PeersResponse,
     TopologyResponse,
+    StartShardRequest,
+    StateHashesResponse,
     RangeOptions,
     RangeResponse,
     RebuildIndexRequest,
@@ -318,7 +320,7 @@ import {
     ConnectionChangedError,
     UnsupportedOptionError,
 } from './errors.js';
-import type { AuditFilter, AuditPage } from './audit.js';
+import type { AuditFilter, AuditPage, AuditVerifyResult, ChainContinuityResult } from './audit.js';
 import {
     createGroupWire,
     groupFromWire,
@@ -907,6 +909,65 @@ export class RestClient implements Client {
                 await this.fetchVoid('/drain', {
                     method: 'POST',
                 });
+            },
+            promoteMember: async (shardId: number, replicaId: number): Promise<void> => {
+                this.ensureConnected();
+                await this.fetchVoid('/membership/promote', {
+                    method: 'POST',
+                    ...jsonBody({ shard_id: shardId, replica_id: replicaId }),
+                });
+            },
+            addObserver: async (
+                shardId: number,
+                replicaId: number,
+                raftAddr: string,
+                identity?: string,
+            ): Promise<void> => {
+                this.ensureConnected();
+                const body: Record<string, unknown> = {
+                    shard_id: shardId,
+                    replica_id: replicaId,
+                    address: raftAddr,
+                };
+                if (identity !== undefined && identity !== '') body.identity = identity;
+                await this.fetchVoid('/membership/add-observer', {
+                    method: 'POST',
+                    ...jsonBody(body),
+                });
+            },
+            transferLeadership: async (shardId: number, replicaId: number): Promise<void> => {
+                this.ensureConnected();
+                await this.fetchVoid('/membership/transfer-leadership', {
+                    method: 'POST',
+                    ...jsonBody({ shard_id: shardId, replica_id: replicaId }),
+                });
+            },
+            startShard: async (req: StartShardRequest): Promise<void> => {
+                this.ensureConnected();
+                const body: Record<string, unknown> = {
+                    shard_id: req.shardId,
+                    replica_id: req.replicaId,
+                    join: req.join,
+                };
+                if (req.members !== undefined) body.members = { ...req.members };
+                await this.fetchVoid('/admin/shards', {
+                    method: 'POST',
+                    ...jsonBody(body),
+                });
+            },
+            stopShard: async (shardId: number): Promise<void> => {
+                this.ensureConnected();
+                await this.fetchVoid(`/admin/shards/${encodeURIComponent(String(shardId))}`, {
+                    method: 'DELETE',
+                });
+            },
+            stateHashes: async (shardIds: readonly number[] = []): Promise<StateHashesResponse> => {
+                this.ensureConnected();
+                const params = new URLSearchParams();
+                for (const id of shardIds) params.append('shard', String(id));
+                const query = params.size > 0 ? `?${params.toString()}` : '';
+                const resp = await this.fetchJSON<StateHashesResponse>(`/admin/state-hashes${query}`);
+                return { ...resp, replicas: resp.replicas ?? [] };
             },
             capabilities: async (): Promise<CapabilitiesResponse> => {
                 this.ensureConnected();
@@ -3279,6 +3340,18 @@ export class RestClient implements Client {
                 }
                 const query = params.size > 0 ? `?${params.toString()}` : '';
                 return this.fetchJSON<AuditPage>(`/v1/audit/events${query}`);
+            },
+            verifyChain: async (): Promise<AuditVerifyResult> => {
+                this.ensureConnected();
+                return this.fetchJSON<AuditVerifyResult>('/v1/audit/verify');
+            },
+            verifyReplicatedChain: async (tenantId?: string): Promise<ChainContinuityResult> => {
+                this.ensureConnected();
+                const query =
+                    tenantId !== undefined && tenantId !== ''
+                        ? `?tenant_id=${encodeURIComponent(tenantId)}`
+                        : '';
+                return this.fetchJSON<ChainContinuityResult>(`/v1/audit/replicated/verify${query}`);
             },
         };
     }

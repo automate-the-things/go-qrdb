@@ -830,6 +830,118 @@ describe('admin join-request review', () => {
     });
 });
 
+describe('admin membership and shard controls', () => {
+    beforeEach(() => {
+        vi.unstubAllGlobals();
+    });
+
+    it('promotes, adds an observer and transfers leadership with snake_case bodies', async () => {
+        const client = await connectedClient();
+        const calls = installMockFetch({ status: 'ok' });
+
+        await client.admin.promoteMember(1, 4);
+        await client.admin.addObserver(1, 5, 'node-5:7000', 'spiffe://qrdb/node-5');
+        await client.admin.addObserver(2, 6, 'node-6:7000');
+        await client.admin.transferLeadership(1, 2);
+
+        expect(calls.map((c) => [c.method, new URL(c.url).pathname, c.body])).toEqual([
+            ['POST', '/membership/promote', { shard_id: 1, replica_id: 4 }],
+            ['POST', '/membership/add-observer', {
+                shard_id: 1, replica_id: 5, address: 'node-5:7000', identity: 'spiffe://qrdb/node-5',
+            }],
+            ['POST', '/membership/add-observer', { shard_id: 2, replica_id: 6, address: 'node-6:7000' }],
+            ['POST', '/membership/transfer-leadership', { shard_id: 1, replica_id: 2 }],
+        ]);
+    });
+
+    it('starts a shard with POST /admin/shards', async () => {
+        const client = await connectedClient();
+        const calls = installMockFetch({ status: 'ok' });
+
+        await client.admin.startShard({ shardId: 7, replicaId: 3, members: { '3': 'node-3:7000' }, join: false });
+        await client.admin.startShard({ shardId: 8, replicaId: 3, join: true });
+
+        expect(calls.map((c) => [c.method, new URL(c.url).pathname, c.body])).toEqual([
+            ['POST', '/admin/shards', { shard_id: 7, replica_id: 3, join: false, members: { '3': 'node-3:7000' } }],
+            ['POST', '/admin/shards', { shard_id: 8, replica_id: 3, join: true }],
+        ]);
+    });
+
+    it('stops a shard with DELETE /admin/shards/{id}', async () => {
+        const client = await connectedClient();
+        const calls = installMockFetch({ status: 'ok' });
+
+        await client.admin.stopShard(7);
+
+        expect(calls[0].method).toBe('DELETE');
+        expect(new URL(calls[0].url).pathname).toBe('/admin/shards/7');
+    });
+
+    it('reads state hashes with GET /admin/state-hashes, one shard param each', async () => {
+        const client = await connectedClient();
+        const calls = installMockFetch({
+            node_id: 'node-1',
+            replicas: [{
+                tenant_id: 't1', shard_id: 1, replica_id: 2, applied_index: 40,
+                records: 12, hash: 'ab12', error: '',
+            }],
+        });
+
+        const got = await client.admin.stateHashes([1, 2]);
+
+        const url = new URL(calls[0].url);
+        expect(url.pathname).toBe('/admin/state-hashes');
+        expect(url.searchParams.getAll('shard')).toEqual(['1', '2']);
+        expect(got).toEqual({
+            nodeId: 'node-1',
+            replicas: [{
+                tenantId: 't1', shardId: 1, replicaId: 2, appliedIndex: 40,
+                records: 12, hash: 'ab12', error: '',
+            }],
+        });
+    });
+
+    it('state hashes without replicas is an empty list', async () => {
+        const client = await connectedClient();
+        const calls = installMockFetch({ node_id: 'node-1' });
+
+        const got = await client.admin.stateHashes();
+
+        expect(new URL(calls[0].url).search).toBe('');
+        expect(got).toEqual({ nodeId: 'node-1', replicas: [] });
+    });
+});
+
+describe('audit chain verify', () => {
+    beforeEach(() => {
+        vi.unstubAllGlobals();
+    });
+
+    it('verifies the local chain with GET /v1/audit/verify', async () => {
+        const client = await connectedClient();
+        const calls = installMockFetch({ verified: true, files: 2, records: 30, genesis: true });
+
+        const got = await client.audit.verifyChain();
+
+        expect(new URL(calls[0].url).pathname).toBe('/v1/audit/verify');
+        expect(got).toEqual({ verified: true, files: 2, records: 30, genesis: true });
+    });
+
+    it('verifies the replicated chain for a tenant', async () => {
+        const client = await connectedClient();
+        const calls = installMockFetch({ verified: false, reason: 'gap at 9', records: 8, head: 8, low: 1, genesis: true });
+
+        const got = await client.audit.verifyReplicatedChain('acme');
+        await client.audit.verifyReplicatedChain();
+
+        const url = new URL(calls[0].url);
+        expect(url.pathname).toBe('/v1/audit/replicated/verify');
+        expect(url.searchParams.get('tenant_id')).toBe('acme');
+        expect(new URL(calls[1].url).search).toBe('');
+        expect(got).toEqual({ verified: false, reason: 'gap at 9', records: 8, head: 8, low: 1, genesis: true });
+    });
+});
+
 // ---------------------------------------------------------------------------
 // Outbound snake_case transform — camelCase SDK fields must arrive as
 // snake_case in the serialized JSON body that the Go server receives.

@@ -18,6 +18,8 @@ import type {
     StatusResponse,
     PeersResponse,
     TopologyResponse,
+    StartShardRequest,
+    StateHashesResponse,
     CapabilitiesResponse,
     MintJoinTokenResponse,
     PendingJoinRequest,
@@ -263,7 +265,7 @@ import type {
     CredentialVersionInfo,
     CredentialRotateResult,
 } from './types.js';
-import type { AuditFilter, AuditPage } from './audit.js';
+import type { AuditFilter, AuditPage, AuditVerifyResult, ChainContinuityResult } from './audit.js';
 
 // ---------------------------------------------------------------------------
 // Connection lifecycle
@@ -471,6 +473,24 @@ export interface AdminClient {
      * rejected while in-flight operations complete.
      */
     drain(): Promise<void>;
+
+    /** Promote a non-voting member of a shard to a voter. */
+    promoteMember(shardId: number, replicaId: number): Promise<void>;
+
+    /** Add a non-voting observer to a shard. */
+    addObserver(shardId: number, replicaId: number, raftAddr: string, identity?: string): Promise<void>;
+
+    /** Move a shard's leadership to the given replica. */
+    transferLeadership(shardId: number, replicaId: number): Promise<void>;
+
+    /** Start a shard replica on this node. */
+    startShard(req: StartShardRequest): Promise<void>;
+
+    /** Stop the shard replica this node holds. */
+    stopShard(shardId: number): Promise<void>;
+
+    /** State hashes of the replicas this node holds, optionally for some shards only. */
+    stateHashes(shardIds?: readonly number[]): Promise<StateHashesResponse>;
 
     /** Returns the compile-time feature set of the QRDB binary. */
     capabilities(): Promise<CapabilitiesResponse>;
@@ -2549,6 +2569,12 @@ export interface AuditQueryClient {
      * @returns A paginated page of matching audit events.
      */
     query(f?: AuditFilter): Promise<AuditPage>;
+
+    /** Verify the node's local audit hash chain. */
+    verifyChain(): Promise<AuditVerifyResult>;
+
+    /** Verify the replicated audit chain, optionally for one tenant. */
+    verifyReplicatedChain(tenantId?: string): Promise<ChainContinuityResult>;
 }
 
 // ============================================================================

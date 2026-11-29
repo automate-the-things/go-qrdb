@@ -103,6 +103,44 @@ export interface TopologyResponse {
     readonly shards: readonly ShardInfo[];
 }
 
+/**
+ * Starts a shard's raft group on this node. The body of `POST /admin/shards`.
+ */
+export interface StartShardRequest {
+    /** The shard to start. */
+    readonly shardId: number;
+    /** This node's replica of the shard. */
+    readonly replicaId: number;
+    /** Replica id to raft address of the initial members; empty for a join. */
+    readonly members?: Readonly<Record<string, string>>;
+    /** True when this node joins an existing shard instead of forming one. */
+    readonly join: boolean;
+}
+
+/** The state digest of one replica, from `GET /admin/state-hashes`. */
+export interface ReplicaStateHash {
+    /** Empty for a shard of the node's own host, else the isolated tenant. */
+    readonly tenantId: string;
+    readonly shardId: number;
+    readonly replicaId: number;
+    /** The applied index the digest was computed at. */
+    readonly appliedIndex: number;
+    /** How many records the digest covers. */
+    readonly records: number;
+    /** The SHA-256 state digest, 64 lowercase hex digits. */
+    readonly hash: string;
+    /** Why this replica has no digest; empty on success. */
+    readonly error: string;
+}
+
+/** The answer of `GET /admin/state-hashes`. */
+export interface StateHashesResponse {
+    /** The answering node's host id. */
+    readonly nodeId: string;
+    /** One entry per selected replica, by tenant then shard. */
+    readonly replicas: readonly ReplicaStateHash[];
+}
+
 /** Result of a drain operation. */
 export interface DrainResponse {
     /** Status string indicating drain result. */

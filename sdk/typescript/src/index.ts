@@ -140,6 +140,9 @@ export type {
     DrainResponse,
     CapabilitiesResponse,
     TopologyResponse,
+    StartShardRequest,
+    StateHashesResponse,
+    ReplicaStateHash,
     ShardInfo,
     OKResponse,
     ErrorResponse,
@@ -476,7 +479,13 @@ export type {
 
 // Audit event retrieval (Phase 6 compliance)
 export { AuditClient } from './audit.js';
-export type { AuditEvent, AuditFilter, AuditPage } from './audit.js';
+export type {
+    AuditEvent,
+    AuditFilter,
+    AuditPage,
+    AuditVerifyResult,
+    ChainContinuityResult,
+} from './audit.js';
 
 // Auth factor operations (Phase 3 compliance: PKCS#11, PIV, FIDO2)
 export { AuthFactorClient, AuthFactorError } from './authfactor.js';
