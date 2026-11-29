@@ -144,11 +144,13 @@ const (
 	QRDBService_GetUserByEmail_FullMethodName                     = "/qrdb.v1.QRDBService/GetUserByEmail"
 	QRDBService_GetUserByCertThumbprint_FullMethodName            = "/qrdb.v1.QRDBService/GetUserByCertThumbprint"
 	QRDBService_AddCertBinding_FullMethodName                     = "/qrdb.v1.QRDBService/AddCertBinding"
+	QRDBService_ActivateWithCertBinding_FullMethodName            = "/qrdb.v1.QRDBService/ActivateWithCertBinding"
 	QRDBService_RemoveCertBinding_FullMethodName                  = "/qrdb.v1.QRDBService/RemoveCertBinding"
 	QRDBService_UpdateUser_FullMethodName                         = "/qrdb.v1.QRDBService/UpdateUser"
 	QRDBService_DeleteUser_FullMethodName                         = "/qrdb.v1.QRDBService/DeleteUser"
 	QRDBService_ListUsers_FullMethodName                          = "/qrdb.v1.QRDBService/ListUsers"
 	QRDBService_EnableUser_FullMethodName                         = "/qrdb.v1.QRDBService/EnableUser"
+	QRDBService_ActivatePending_FullMethodName                    = "/qrdb.v1.QRDBService/ActivatePending"
 	QRDBService_DisableUser_FullMethodName                        = "/qrdb.v1.QRDBService/DisableUser"
 	QRDBService_SuspendUser_FullMethodName                        = "/qrdb.v1.QRDBService/SuspendUser"
 	QRDBService_UnsuspendUser_FullMethodName                      = "/qrdb.v1.QRDBService/UnsuspendUser"
@@ -599,6 +601,13 @@ type QRDBServiceClient interface {
 	// AddCertBinding binds an mTLS certificate's SPKI thumbprint to a user
 	// so GetUserByCertThumbprint resolves it (the enrollment seam).
 	AddCertBinding(ctx context.Context, in *AddCertBindingRequest, opts ...grpc.CallOption) (*UserResponse, error)
+	// ActivateWithCertBinding binds an mTLS certificate's SPKI thumbprint to
+	// a PENDING account that holds no binding and moves it to active, in one
+	// conditional commit. Any other account is refused with the
+	// ACCOUNT_NOT_PENDING refusal (FAILED_PRECONDITION) and nothing is
+	// written. It binds a key, so it takes AddCertBinding's permission and
+	// certificate target rule.
+	ActivateWithCertBinding(ctx context.Context, in *ActivateWithCertBindingRequest, opts ...grpc.CallOption) (*UserResponse, error)
 	// RemoveCertBinding withdraws an mTLS certificate's SPKI thumbprint from a
 	// user so it no longer resolves and no longer authenticates. Withdrawing
 	// the LAST binding returns the account to CN/OU admission.
@@ -611,6 +620,12 @@ type QRDBServiceClient interface {
 	ListUsers(ctx context.Context, in *ListUsersRequest, opts ...grpc.CallOption) (*ListUsersResponse, error)
 	// EnableUser activates a user account.
 	EnableUser(ctx context.Context, in *EnableUserRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
+	// ActivatePending moves a PENDING account to active in one conditional
+	// commit, for flows that establish the credential first. Any other
+	// lifecycle is refused with the ACCOUNT_NOT_PENDING refusal
+	// (FAILED_PRECONDITION) and nothing is written. It is the lifecycle
+	// transition to active, so it takes EnableUser's permission.
+	ActivatePending(ctx context.Context, in *ActivatePendingRequest, opts ...grpc.CallOption) (*UserResponse, error)
 	// DisableUser deactivates a user account.
 	DisableUser(ctx context.Context, in *DisableUserRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
 	// SuspendUser moves an active user account to suspended.
@@ -2174,6 +2189,16 @@ func (c *qRDBServiceClient) AddCertBinding(ctx context.Context, in *AddCertBindi
 	return out, nil
 }
 
+func (c *qRDBServiceClient) ActivateWithCertBinding(ctx context.Context, in *ActivateWithCertBindingRequest, opts ...grpc.CallOption) (*UserResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(UserResponse)
+	err := c.cc.Invoke(ctx, QRDBService_ActivateWithCertBinding_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *qRDBServiceClient) RemoveCertBinding(ctx context.Context, in *RemoveCertBindingRequest, opts ...grpc.CallOption) (*UserResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(UserResponse)
@@ -2218,6 +2243,16 @@ func (c *qRDBServiceClient) EnableUser(ctx context.Context, in *EnableUserReques
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(emptypb.Empty)
 	err := c.cc.Invoke(ctx, QRDBService_EnableUser_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *qRDBServiceClient) ActivatePending(ctx context.Context, in *ActivatePendingRequest, opts ...grpc.CallOption) (*UserResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(UserResponse)
+	err := c.cc.Invoke(ctx, QRDBService_ActivatePending_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -4112,6 +4147,13 @@ type QRDBServiceServer interface {
 	// AddCertBinding binds an mTLS certificate's SPKI thumbprint to a user
 	// so GetUserByCertThumbprint resolves it (the enrollment seam).
 	AddCertBinding(context.Context, *AddCertBindingRequest) (*UserResponse, error)
+	// ActivateWithCertBinding binds an mTLS certificate's SPKI thumbprint to
+	// a PENDING account that holds no binding and moves it to active, in one
+	// conditional commit. Any other account is refused with the
+	// ACCOUNT_NOT_PENDING refusal (FAILED_PRECONDITION) and nothing is
+	// written. It binds a key, so it takes AddCertBinding's permission and
+	// certificate target rule.
+	ActivateWithCertBinding(context.Context, *ActivateWithCertBindingRequest) (*UserResponse, error)
 	// RemoveCertBinding withdraws an mTLS certificate's SPKI thumbprint from a
 	// user so it no longer resolves and no longer authenticates. Withdrawing
 	// the LAST binding returns the account to CN/OU admission.
@@ -4124,6 +4166,12 @@ type QRDBServiceServer interface {
 	ListUsers(context.Context, *ListUsersRequest) (*ListUsersResponse, error)
 	// EnableUser activates a user account.
 	EnableUser(context.Context, *EnableUserRequest) (*emptypb.Empty, error)
+	// ActivatePending moves a PENDING account to active in one conditional
+	// commit, for flows that establish the credential first. Any other
+	// lifecycle is refused with the ACCOUNT_NOT_PENDING refusal
+	// (FAILED_PRECONDITION) and nothing is written. It is the lifecycle
+	// transition to active, so it takes EnableUser's permission.
+	ActivatePending(context.Context, *ActivatePendingRequest) (*UserResponse, error)
 	// DisableUser deactivates a user account.
 	DisableUser(context.Context, *DisableUserRequest) (*emptypb.Empty, error)
 	// SuspendUser moves an active user account to suspended.
@@ -4908,6 +4956,9 @@ func (UnimplementedQRDBServiceServer) GetUserByCertThumbprint(context.Context, *
 func (UnimplementedQRDBServiceServer) AddCertBinding(context.Context, *AddCertBindingRequest) (*UserResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method AddCertBinding not implemented")
 }
+func (UnimplementedQRDBServiceServer) ActivateWithCertBinding(context.Context, *ActivateWithCertBindingRequest) (*UserResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ActivateWithCertBinding not implemented")
+}
 func (UnimplementedQRDBServiceServer) RemoveCertBinding(context.Context, *RemoveCertBindingRequest) (*UserResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method RemoveCertBinding not implemented")
 }
@@ -4922,6 +4973,9 @@ func (UnimplementedQRDBServiceServer) ListUsers(context.Context, *ListUsersReque
 }
 func (UnimplementedQRDBServiceServer) EnableUser(context.Context, *EnableUserRequest) (*emptypb.Empty, error) {
 	return nil, status.Error(codes.Unimplemented, "method EnableUser not implemented")
+}
+func (UnimplementedQRDBServiceServer) ActivatePending(context.Context, *ActivatePendingRequest) (*UserResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ActivatePending not implemented")
 }
 func (UnimplementedQRDBServiceServer) DisableUser(context.Context, *DisableUserRequest) (*emptypb.Empty, error) {
 	return nil, status.Error(codes.Unimplemented, "method DisableUser not implemented")
@@ -7397,6 +7451,24 @@ func _QRDBService_AddCertBinding_Handler(srv interface{}, ctx context.Context, d
 	return interceptor(ctx, in, info, handler)
 }
 
+func _QRDBService_ActivateWithCertBinding_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ActivateWithCertBindingRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QRDBServiceServer).ActivateWithCertBinding(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: QRDBService_ActivateWithCertBinding_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QRDBServiceServer).ActivateWithCertBinding(ctx, req.(*ActivateWithCertBindingRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _QRDBService_RemoveCertBinding_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(RemoveCertBindingRequest)
 	if err := dec(in); err != nil {
@@ -7483,6 +7555,24 @@ func _QRDBService_EnableUser_Handler(srv interface{}, ctx context.Context, dec f
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(QRDBServiceServer).EnableUser(ctx, req.(*EnableUserRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _QRDBService_ActivatePending_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ActivatePendingRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QRDBServiceServer).ActivatePending(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: QRDBService_ActivatePending_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QRDBServiceServer).ActivatePending(ctx, req.(*ActivatePendingRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -10811,6 +10901,10 @@ var QRDBService_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _QRDBService_AddCertBinding_Handler,
 		},
 		{
+			MethodName: "ActivateWithCertBinding",
+			Handler:    _QRDBService_ActivateWithCertBinding_Handler,
+		},
+		{
 			MethodName: "RemoveCertBinding",
 			Handler:    _QRDBService_RemoveCertBinding_Handler,
 		},
@@ -10829,6 +10923,10 @@ var QRDBService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "EnableUser",
 			Handler:    _QRDBService_EnableUser_Handler,
+		},
+		{
+			MethodName: "ActivatePending",
+			Handler:    _QRDBService_ActivatePending_Handler,
 		},
 		{
 			MethodName: "DisableUser",

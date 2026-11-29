@@ -186,6 +186,25 @@ func (t *Transport) AddCertBinding(ctx context.Context, userID uint64, thumbprin
 	return protoToUser(resp), nil
 }
 
+// ActivateWithCertBinding activates a pending account with its first mTLS
+// SPKI thumbprint binding via the qrdb ActivateWithCertBinding RPC.
+func (t *Transport) ActivateWithCertBinding(ctx context.Context, userID uint64, thumbprint string, notAfterUnix int64) (*transport.User, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+
+	resp, err := t.client.ActivateWithCertBinding(ctx, &pb.ActivateWithCertBindingRequest{
+		UserId:       userID,
+		Thumbprint:   thumbprint,
+		NotAfterUnix: notAfterUnix,
+	})
+	if err != nil {
+		return nil, mapUserNotFound("ActivateWithCertBinding", userID, err)
+	}
+
+	return protoToUser(resp), nil
+}
+
 // RemoveCertBinding withdraws an mTLS SPKI thumbprint from a user via the qrdb
 // RemoveCertBinding RPC.
 func (t *Transport) RemoveCertBinding(ctx context.Context, userID uint64, thumbprint string) (*transport.User, error) {
@@ -303,6 +322,21 @@ func (t *Transport) EnableUser(ctx context.Context, id uint64) error {
 	}
 
 	return nil
+}
+
+// ActivatePending moves a pending account to active via the qrdb
+// ActivatePending RPC.
+func (t *Transport) ActivatePending(ctx context.Context, userID uint64) (*transport.User, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+
+	resp, err := t.client.ActivatePending(ctx, &pb.ActivatePendingRequest{UserId: userID})
+	if err != nil {
+		return nil, mapUserNotFound("ActivatePending", userID, err)
+	}
+
+	return protoToUser(resp), nil
 }
 
 // DisableUser deactivates a user account.
