@@ -300,8 +300,11 @@ tenant. Afterwards no user or role of the tenant is found by id, by name or by
 email, and a new tenant with the same name sees none of them. The delete's
 audit record (`tenant_deleted`) goes to the platform trail, written once
 when the delete completes, with the deleted tenant as its resource; it
-carries `tenant_id`, `actor_tenant`, `users_removed` and `roles_removed`,
-counted before anything is removed, and the caller as its actor. If removing
+carries `tenant_id`, a `deletion_id`, `actor_tenant`, `users_removed` and
+`roles_removed`, counted before anything is removed, and the caller as its
+actor. A sealed tenant can be deleted without unsealing it: its store is not
+read, so the record carries `identities_not_counted: sealed` instead of the
+counts. Deleting one tenant from several places at once records one event. If removing
 them fails, the delete reports an error, records nothing, and a re-run
 completes it.
 

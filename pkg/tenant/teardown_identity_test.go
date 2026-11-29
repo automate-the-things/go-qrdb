@@ -7,6 +7,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
@@ -58,6 +59,9 @@ type homeResolver struct {
 	homes    map[string]kvstore.KVStore
 	svc      TenantServicer
 	isolated bool
+	// sealed names tenants whose home is sealed on this node: Resolve
+	// refuses them with ErrTenantSealed, as resolveHome does.
+	sealed map[string]bool
 }
 
 func (r *homeResolver) Resolve(ctx context.Context, tenantID string) (kvstore.KVStore, error) {
@@ -68,6 +72,9 @@ func (r *homeResolver) Resolve(ctx context.Context, tenantID string) (kvstore.KV
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.sealed[tenantID] {
+		return nil, ErrTenantSealed
+	}
 	s, ok := r.homes[tenantID]
 	if !ok {
 		s = kvstore.NewMemoryKVStore()
@@ -244,8 +251,13 @@ func (f *teardownFixture) assertOneAudit(t *testing.T, users, roles int, actor, 
 	if len(f.auditor.calls) != 1 {
 		t.Fatalf("audit calls = %+v, want exactly one", f.auditor.calls)
 	}
+	got := f.auditor.calls[0]
+	if got.DeletionID == "" {
+		t.Fatalf("audit = %+v, want a deletion id", got)
+	}
+	got.DeletionID = ""
 	want := TenantDeletion{TenantID: "acme", Actor: actor, ActorTenant: actorTenant, Users: users, Roles: roles}
-	if got := f.auditor.calls[0]; got != want {
+	if got != want {
 		t.Fatalf("audit = %+v, want %+v", got, want)
 	}
 }
@@ -415,5 +427,170 @@ func TestReleaseTenantIdentities_SystemAndEmptyAreNoops(t *testing.T) {
 func TestNewTeardownAuditor_NilSinkIsNoAuditor(t *testing.T) {
 	if NewTeardownAuditor(nil) != nil {
 		t.Fatalf("nil sink must give no auditor")
+	}
+}
+
+// A sealed tenant's home is never read by its delete: the delete succeeds,
+// releases its identity claims, and tenant_deleted says the identities
+// were not counted because the home was sealed (go-qrdb#1783).
+func TestDeleteTenant_SealedTenantIsDeletedNotCounted(t *testing.T) {
+	for mode, build := range identityTeardownModes(t) {
+		t.Run(mode, func(t *testing.T) {
+			ctx := adminCtx()
+			f := newTeardownFixture(t, ctx, build(t), true, true)
+			f.resolver.mu.Lock()
+			f.resolver.sealed = map[string]bool{"acme": true}
+			f.resolver.mu.Unlock()
+
+			if err := f.svc.DeleteTenant(ctx, "acme"); err != nil {
+				t.Fatalf("DeleteTenant of a sealed tenant: %v", err)
+			}
+			if _, err := f.svc.GetTenant(ctx, "acme"); err == nil {
+				t.Fatalf("the deleted sealed tenant still resolves")
+			}
+			f.assertNoIdentityOfAcme(t, ctx)
+			f.assertKept(t, ctx)
+			if len(f.auditor.calls) != 1 {
+				t.Fatalf("audit calls = %+v, want exactly one", f.auditor.calls)
+			}
+			got := f.auditor.calls[0]
+			if got.NotCounted != IdentitiesNotCountedSealed || got.Users != 0 || got.Roles != 0 || got.DeletionID == "" {
+				t.Fatalf("audit = %+v, want not counted: sealed with a deletion id", got)
+			}
+		})
+	}
+}
+
+// A resolve failure other than a sealed home still fails the delete closed.
+func TestDeleteTenant_CountFailureOtherThanSealedFailsClosed(t *testing.T) {
+	svc, err := NewKVTenantService(kvstore.NewMemoryKVStore(), slog.Default())
+	if err != nil {
+		t.Fatalf("NewKVTenantService: %v", err)
+	}
+	wired := svc.(identityTeardownService)
+	ctx := adminCtx()
+	if _, err := wired.CreateTenant(ctx, "acme", "acme", IsolationPrefix); err != nil {
+		t.Fatalf("CreateTenant: %v", err)
+	}
+	wired.SetIdentityCounter(failingCounter{})
+	if err := wired.DeleteTenant(ctx, "acme"); !errors.Is(err, errCountFault) {
+		t.Fatalf("DeleteTenant = %v, want the count failure", err)
+	}
+	if _, err := wired.GetTenant(ctx, "acme"); err != nil {
+		t.Fatalf("a refused delete removed the tenant: %v", err)
+	}
+}
+
+var errCountFault = errors.New("count fault")
+
+type failingCounter struct{}
+
+func (failingCounter) CountTenantIdentities(context.Context, string) (IdentityRelease, error) {
+	return IdentityRelease{}, errCountFault
+}
+
+// trailSink is an audit.AuditLogger that keeps its events and answers
+// Query over them, as the platform trail does.
+type trailSink struct {
+	mu     sync.Mutex
+	events []audit.AuditEvent
+}
+
+func (s *trailSink) Emit(_ context.Context, ev audit.AuditEvent) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.events = append(s.events, ev)
+	return nil
+}
+
+func (s *trailSink) Query(_ context.Context, f audit.Filter) (*audit.Page, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	page := &audit.Page{Total: -1}
+	for _, ev := range s.events {
+		if (f.Action == "" || ev.Action == f.Action) && (f.Resource == "" || ev.Resource == f.Resource) &&
+			(f.TenantID == "" || ev.TenantID == f.TenantID) {
+			page.Events = append(page.Events, ev)
+		}
+	}
+	return page, nil
+}
+
+func (s *trailSink) Close() error { return nil }
+
+func (s *trailSink) deleted() []audit.AuditEvent {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []audit.AuditEvent
+	for _, ev := range s.events {
+		if ev.Action == AuditActionTenantDeleted {
+			out = append(out, ev)
+		}
+	}
+	return out
+}
+
+// Overlapping deletes of one tenant deliver exactly one tenant_deleted:
+// the deletion record is written once, and delivery is idempotent by its
+// deletion id (go-qrdb#1783).
+func TestDeleteTenant_ConcurrentDeletesAuditOnce(t *testing.T) {
+	const passes = 8
+	for mode, build := range identityTeardownModes(t) {
+		t.Run(mode, func(t *testing.T) {
+			ctx := adminCtx()
+			f := newTeardownFixture(t, ctx, build(t), false, true)
+			sink := &trailSink{}
+			f.svc.SetTeardownAuditor(NewTeardownAuditor(sink))
+
+			start := make(chan struct{})
+			var wg sync.WaitGroup
+			errs := make([]error, passes)
+			for i := 0; i < passes; i++ {
+				wg.Add(1)
+				go func(i int) {
+					defer wg.Done()
+					<-start
+					errs[i] = f.svc.DeleteTenant(ctx, "acme")
+				}(i)
+			}
+			close(start)
+			wg.Wait()
+			// A pass that lost the race may report the tenant deleted or a
+			// teardown to re-issue; one re-issued delete settles every one.
+			_ = f.svc.DeleteTenant(ctx, "acme")
+
+			got := sink.deleted()
+			if len(got) != 1 {
+				t.Fatalf("tenant_deleted events = %d (%+v), want exactly one; pass errors %v", len(got), got, errs)
+			}
+			if id, _ := got[0].Attributes["deletion_id"].(string); id == "" {
+				t.Fatalf("tenant_deleted = %+v, want a deletion_id", got[0])
+			}
+		})
+	}
+}
+
+// The auditor delivers each deletion id once, even when handed it again:
+// a crash between emit and mark re-emits the same id, which the trail
+// already holds.
+func TestTeardownAuditor_DeliversADeletionIDOnce(t *testing.T) {
+	sink := &trailSink{}
+	d := TenantDeletion{TenantID: "acme", DeletionID: "d-1", Actor: "admin-7"}
+	if err := NewTeardownAuditor(sink).AuditTenantDeleted(context.Background(), d); err != nil {
+		t.Fatalf("AuditTenantDeleted: %v", err)
+	}
+	// A fresh auditor (a restarted node) reads the trail, not its memory.
+	if err := NewTeardownAuditor(sink).AuditTenantDeleted(context.Background(), d); err != nil {
+		t.Fatalf("AuditTenantDeleted again: %v", err)
+	}
+	if got := sink.deleted(); len(got) != 1 {
+		t.Fatalf("tenant_deleted events = %+v, want one", got)
+	}
+	d.DeletionID = "d-2"
+	if err := NewTeardownAuditor(sink).AuditTenantDeleted(context.Background(), d); err != nil {
+		t.Fatalf("AuditTenantDeleted d-2: %v", err)
+	}
+	if got := sink.deleted(); len(got) != 2 {
+		t.Fatalf("tenant_deleted events = %d, want a second deletion audited", len(got))
 	}
 }

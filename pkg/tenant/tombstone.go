@@ -135,6 +135,12 @@ type Tombstone struct {
 // the teardown, with the actor that issued the delete and the counts taken
 // while the tenant's own store still existed (go-qrdb#1783).
 type DeletionRecord struct {
+	// ID identifies this deletion. It is minted with the record, and the
+	// record is written once (putTombstone), so every pass over one
+	// deletion -- overlapping, retried, or on another node -- delivers
+	// tenant_deleted with the same id.
+	ID string `json:"id,omitempty"`
+
 	// Actor and ActorTenant identify the caller that issued the delete.
 	Actor       string `json:"actor,omitempty"`
 	ActorTenant string `json:"actor_tenant,omitempty"`
@@ -143,6 +149,10 @@ type DeletionRecord struct {
 	// store before the fence.
 	Users int `json:"users,omitempty"`
 	Roles int `json:"roles,omitempty"`
+
+	// NotCounted is why Users and Roles were not counted: a sealed or
+	// uninitialized home is never read by its delete.
+	NotCounted string `json:"not_counted,omitempty"`
 
 	// Audited is set once the event is written. A re-issued delete of a
 	// torn-down tenant finds it set and audits nothing.

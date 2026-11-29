@@ -539,7 +539,7 @@ refuse a RESERVED id
   -> reclaim the keyspace, the tenant DEK keyring included
   -> release the tenant's identity-index claims     (its users, roles and groups)
   -> mark the teardown complete                     (an undo acknowledgement waits on it)
-  -> audit tenant_deleted                           (system trail, once; tenant_id, actor_tenant, users_removed, roles_removed)
+  -> audit tenant_deleted                           (system trail, once per deletion_id; tenant_id, deletion_id, actor_tenant, users_removed, roles_removed or identities_not_counted)
 ```
 
 The tenant's users and roles are removed by the delete itself; no caller lists
@@ -552,6 +552,21 @@ each guarded on the token it read, so a claim another tenant holds is left
 alone. A failed release is a `*TeardownError` wrapping
 `*tenant.IdentityReleaseError`, and the `tenant_deleted` audit record is written
 only once the teardown is complete.
+
+The counts come from the tenant's own store, read before the fence. A tenant
+whose home is sealed or uninitialized on this node (the resolver's
+`ErrTenantSealed`) is not read: the deletion record says the identities were
+not counted (`identities_not_counted: sealed`) instead of carrying counts, and
+the teardown destroys the store unread, with the users and roles it holds. Any
+other failure to resolve or count the store refuses the delete.
+
+The deletion record carries a random deletion id. The fence writes the record
+once: overlapping deletes of one tenant, on one node or several, each stamp
+their own, and a pass that finds a retirement already written keeps it. Every
+pass therefore delivers `tenant_deleted` under the same `deletion_id`, and the
+teardown auditor appends no event whose id the platform trail already holds.
+It still emits before it marks the record audited, so a crash between the two
+re-delivers the same id rather than losing the event.
 
 ### Persist the retirement before anything irreversible
 

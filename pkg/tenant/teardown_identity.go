@@ -2,9 +2,12 @@ package tenant
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
@@ -59,12 +62,24 @@ type TeardownAuditor interface {
 // records it: the deleted tenant, the caller that issued the delete, and
 // the tenant's users and roles counted before anything was destroyed.
 type TenantDeletion struct {
-	TenantID    string
+	TenantID string
+	// DeletionID identifies the deletion: it is minted once, with the
+	// deletion record, and every delivery of the event carries it. The
+	// auditor appends no second event with an id it already holds.
+	DeletionID  string
 	Actor       string
 	ActorTenant string
 	Users       int
 	Roles       int
+	// NotCounted, when set, is why Users and Roles were not counted
+	// (IdentitiesNotCountedSealed); the counts are then zero.
+	NotCounted string
 }
+
+// IdentitiesNotCountedSealed is TenantDeletion.NotCounted for a tenant whose
+// home was sealed or uninitialized at the delete: the delete never reads
+// it, and destroys it unread with the users and roles it holds.
+const IdentitiesNotCountedSealed = "sealed"
 
 // IdentityCounter counts the users and roles a tenant holds in its own
 // store. DeleteTenant counts them before the fence, while an isolated
@@ -161,20 +176,39 @@ func (t *teardownSeams) stampDeletion(ctx context.Context, tenantID string, ts *
 	if ts == nil || ts.Undone() {
 		return ts, nil
 	}
-	rec := &DeletionRecord{}
-	if id := auth.IdentityFromContext(ctx); id != nil {
-		rec.Actor = id.Subject
-		rec.ActorTenant = id.TenantID
+	id, err := newDeletionID()
+	if err != nil {
+		return nil, &IdentityReleaseError{TenantID: tenantID, Err: err}
+	}
+	rec := &DeletionRecord{ID: id}
+	if ident := auth.IdentityFromContext(ctx); ident != nil {
+		rec.Actor = ident.Subject
+		rec.ActorTenant = ident.TenantID
 	}
 	if t.counter != nil {
 		n, err := t.counter.CountTenantIdentities(ctx, tenantID)
-		if err != nil {
+		switch {
+		case errors.Is(err, ErrTenantSealed):
+			// A sealed or uninitialized home is not read: the teardown
+			// destroys it unread, with the users and roles it holds.
+			rec.NotCounted = IdentitiesNotCountedSealed
+		case err != nil:
 			return nil, &IdentityReleaseError{TenantID: tenantID, Err: err}
+		default:
+			rec.Users, rec.Roles = n.Users, n.Roles
 		}
-		rec.Users, rec.Roles = n.Users, n.Roles
 	}
 	ts.Deletion = rec
 	return ts, nil
+}
+
+// newDeletionID returns a random 128-bit deletion id, hex-encoded.
+func newDeletionID() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b[:]), nil
 }
 
 func (t *teardownSeams) releaseIdentities(ctx context.Context, tenantID string) (IdentityRelease, error) {
@@ -200,12 +234,17 @@ func (t *teardownSeams) auditDeleted(ctx context.Context, store undoStore, tenan
 	// Emit, then mark: a crash between the two re-emits the same event,
 	// with the same actor and counts, on the re-issued delete; marking
 	// first would lose it.
+	// Overlapping passes all read the one record written by the fence,
+	// so they deliver the same deletion id, which the auditor appends
+	// once.
 	if err := t.deleteAuditor.AuditTenantDeleted(ctx, TenantDeletion{
 		TenantID:    tenantID,
+		DeletionID:  rec.ID,
 		Actor:       rec.Actor,
 		ActorTenant: rec.ActorTenant,
 		Users:       rec.Users,
 		Roles:       rec.Roles,
+		NotCounted:  rec.NotCounted,
 	}); err != nil {
 		return &TenantDeletedAuditError{TenantID: tenantID, Err: err}
 	}
@@ -327,6 +366,11 @@ func (i *kvIdentityIndex) ReleaseTenantIdentities(ctx context.Context, tenantID 
 // auditTeardown is the TeardownAuditor over an audit sink.
 type auditTeardown struct {
 	sink audit.AuditLogger
+
+	// mu serializes delivery, so the trail check and the append of one
+	// deletion id are not interleaved by an overlapping pass on this node.
+	mu        sync.Mutex
+	delivered map[string]struct{}
 }
 
 // NewTeardownAuditor returns a TeardownAuditor that emits one
@@ -336,25 +380,82 @@ func NewTeardownAuditor(sink audit.AuditLogger) TeardownAuditor {
 	if sink == nil {
 		return nil
 	}
-	return &auditTeardown{sink: sink}
+	return &auditTeardown{sink: sink, delivered: map[string]struct{}{}}
 }
 
 func (a *auditTeardown) AuditTenantDeleted(ctx context.Context, d TenantDeletion) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if d.DeletionID != "" {
+		if _, ok := a.delivered[d.DeletionID]; ok {
+			return nil
+		}
+		held, err := a.holds(ctx, d)
+		if err != nil {
+			return err
+		}
+		if held {
+			a.delivered[d.DeletionID] = struct{}{}
+			return nil
+		}
+	}
+	attrs := map[string]any{
+		"tenant_id":    d.TenantID,
+		"deletion_id":  d.DeletionID,
+		"actor_tenant": d.ActorTenant,
+	}
+	if d.NotCounted != "" {
+		attrs["identities_not_counted"] = d.NotCounted
+	} else {
+		attrs["users_removed"] = d.Users
+		attrs["roles_removed"] = d.Roles
+	}
 	// The platform (system tenant) trail: the deleted tenant's own record
 	// is gone by now, so an entitlement lookup keyed on it would fall back
 	// to the defaults and a tenant entitled to a replicated trail would
 	// lose the event. The deleted tenant is the Resource and an attribute.
-	return a.sink.Emit(ctx, audit.AuditEvent{
-		Actor:    d.Actor,
+	if err := a.sink.Emit(ctx, audit.AuditEvent{
+		Actor:      d.Actor,
+		TenantID:   tenantid.System,
+		Resource:   "tenant:" + d.TenantID,
+		Action:     AuditActionTenantDeleted,
+		Outcome:    audit.OutcomeSuccess,
+		Attributes: attrs,
+	}); err != nil {
+		return err
+	}
+	if d.DeletionID != "" {
+		a.delivered[d.DeletionID] = struct{}{}
+	}
+	return nil
+}
+
+// holds reports whether the trail already holds tenant_deleted for d's
+// deletion id: an emit whose mark was lost to a crash is not appended
+// again by the re-issued delete.
+func (a *auditTeardown) holds(ctx context.Context, d TenantDeletion) (bool, error) {
+	f := audit.Filter{
 		TenantID: tenantid.System,
 		Resource: "tenant:" + d.TenantID,
 		Action:   AuditActionTenantDeleted,
-		Outcome:  audit.OutcomeSuccess,
-		Attributes: map[string]any{
-			"tenant_id":     d.TenantID,
-			"actor_tenant":  d.ActorTenant,
-			"users_removed": d.Users,
-			"roles_removed": d.Roles,
-		},
-	})
+		Limit:    1000,
+	}
+	for {
+		page, err := a.sink.Query(ctx, f)
+		if err != nil {
+			return false, err
+		}
+		if page == nil {
+			return false, nil
+		}
+		for _, ev := range page.Events {
+			if id, _ := ev.Attributes["deletion_id"].(string); id == d.DeletionID {
+				return true, nil
+			}
+		}
+		if page.Next == "" || page.Next == f.Cursor {
+			return false, nil
+		}
+		f.Cursor = page.Next
+	}
 }
