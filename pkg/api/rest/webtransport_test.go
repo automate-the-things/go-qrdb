@@ -1003,24 +1003,16 @@ func TestWebTransport_NegotiationFailureOpensNoSession(t *testing.T) {
 		"no WT_ENABLED":       {broken(func(hs *wtHandshake) { hs.wtEnabled = false }), malformed},
 		"no H3_DATAGRAM":      {broken(func(hs *wtHandshake) { hs.h3Datagram = false }), malformed},
 		"no reset_stream_at":  {broken(func(hs *wtHandshake) { hs.resetStreamAt = false }), malformed},
-		// Two refusals race here, and either is correct: quic-go's
-		// http3.Server closes the connection because SETTINGS_H3_DATAGRAM
+		// quic-go's http3.Server closes the connection: SETTINGS_H3_DATAGRAM
 		// without the max_datagram_frame_size transport parameter is
 		// H3_SETTINGS_ERROR (RFC 9297 section 2.1.1). It publishes the
 		// SETTINGS first, so serveWebTransport closes it with the same code
-		// itself, or the requirement check resets the CONNECT with
-		// H3_MESSAGE_ERROR before Upgrade. The handler count below proves
-		// none opened a session.
+		// itself rather than open a session (the handler count below).
 		"no QUIC datagrams": {broken(func(hs *wtHandshake) { hs.quicDatagram = false }), func(t *testing.T, status int, body string, err error) {
 			var appErr *quic.ApplicationError
-			if errors.As(err, &appErr) && appErr.ErrorCode == quic.ApplicationErrorCode(http3.ErrCodeSettingsError) && appErr.Remote {
-				return
+			if !errors.As(err, &appErr) || appErr.ErrorCode != quic.ApplicationErrorCode(http3.ErrCodeSettingsError) || !appErr.Remote {
+				t.Fatalf("status %d (%s), err %v; want the server's H3_SETTINGS_ERROR", status, body, err)
 			}
-			var streamErr *quic.StreamError
-			if errors.As(err, &streamErr) && streamErr.ErrorCode == quic.StreamErrorCode(http3.ErrCodeMessageError) && streamErr.Remote {
-				return
-			}
-			t.Fatalf("status %d (%s), err %v; want the server's H3_SETTINGS_ERROR or H3_MESSAGE_ERROR stream reset", status, body, err)
 		}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -1041,7 +1033,6 @@ func TestWebTransportClientRequirements_EachIsRequired(t *testing.T) {
 	full := func() (*http3.Settings, quic.ConnectionState) {
 		var cs quic.ConnectionState
 		cs.SupportsStreamResetPartialDelivery.Remote = true
-		cs.SupportsDatagrams.Remote = true
 		return &http3.Settings{EnableDatagrams: true, Other: map[uint64]uint64{settingsWTEnabled: 1}}, cs
 	}
 	s, cs := full()
@@ -1060,9 +1051,6 @@ func TestWebTransportClientRequirements_EachIsRequired(t *testing.T) {
 		"no reset_stream_at": {func(_ *http3.Settings, cs *quic.ConnectionState) {
 			cs.SupportsStreamResetPartialDelivery.Remote = false
 		}, "the reset_stream_at transport parameter"},
-		"no QUIC datagrams": {func(_ *http3.Settings, cs *quic.ConnectionState) {
-			cs.SupportsDatagrams.Remote = false
-		}, "the max_datagram_frame_size transport parameter"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, cs := full()
