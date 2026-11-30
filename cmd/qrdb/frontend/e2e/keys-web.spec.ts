@@ -30,7 +30,7 @@ function json(route: Route, body: unknown, status = 200): void {
 
 async function openKeys(page: Page): Promise<void> {
   await page.goto("/");
-  await expect(page.locator(".breadcrumbs").getByText("Dashboard")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({ timeout: LOAD_TIMEOUT });
   await page.locator("aside").getByText("Seal Manager", { exact: true }).click();
   await expect(page.getByRole("heading", { name: "Keys and seal" })).toBeVisible({ timeout: LOAD_TIMEOUT });
 }
@@ -233,7 +233,7 @@ test.describe("Web mode - credential rotation policy", () => {
       }
     });
     await page.goto("/");
-    await expect(page.locator(".breadcrumbs").getByText("Dashboard")).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({ timeout: LOAD_TIMEOUT });
     await page.locator("aside").getByText("Credentials", { exact: true }).click();
     await page.getByTestId("credentials-table-row").first().click();
 
