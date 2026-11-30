@@ -306,6 +306,11 @@ func (c *Connector) resolveDataDir() (string, error) {
 func nodeConfig(dsn *qrdbdriver.DSNConfig, dataDir string) *qrdbconfig.Config {
 	cfg := qrdbconfig.DefaultConfig()
 	cfg.Raft.DataDir = dataDir
+	// The standalone node store follows storage.backend, so the DSN's
+	// backend selects it as well as the database's; empty keeps the default.
+	if dsn.Backend != "" {
+		cfg.Storage.Backend = dsn.Backend
+	}
 	cfg.Databases = []qrdbconfig.DatabaseConfig{{
 		Name:    dsn.Database,
 		Backend: dsn.Backend,
