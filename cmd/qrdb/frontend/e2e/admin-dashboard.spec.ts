@@ -37,10 +37,7 @@ function installAdminBindings(): void {
   const w = window as unknown as Record<string, unknown>;
   const go = w.go as {
     main: {
-      AdminBinding: Record<
-        string,
-        (...args: unknown[]) => Promise<unknown>
-      >;
+      AdminBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
     };
   };
 
@@ -113,11 +110,10 @@ async function navigateToDashboard(page: Page): Promise<void> {
   await overrideAdminBindingsOnLoad(page);
 
   await page.goto("/");
-  await expect(
-    page.locator(".breadcrumbs").getByText("Home"),
-  ).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({
+    timeout: LOAD_TIMEOUT,
+  });
 }
-
 
 // ---------------------------------------------------------------------------
 // Dashboard Tests
@@ -161,8 +157,12 @@ test.describe("Admin - Dashboard", () => {
     await expect(caps.locator('[data-enabled="true"]', { hasText: "Key value" })).toBeVisible();
     await expect(caps.locator('[data-enabled="true"]', { hasText: "Transactions" })).toBeVisible();
     await expect(caps.locator('[data-enabled="true"]', { hasText: "Indexes" })).toBeVisible();
-    await expect(caps.locator('[data-enabled="false"]', { hasText: "Time series (off)" })).toBeVisible();
-    await expect(caps.locator('[data-enabled="false"]', { hasText: "Vectors (off)" })).toBeVisible();
+    await expect(
+      caps.locator('[data-enabled="false"]', { hasText: "Time series (off)" }),
+    ).toBeVisible();
+    await expect(
+      caps.locator('[data-enabled="false"]', { hasText: "Vectors (off)" }),
+    ).toBeVisible();
   });
 
   test("needs your action is empty when nothing waits", async ({ page }) => {
@@ -203,6 +203,61 @@ test.describe("Admin - Dashboard", () => {
 
     await users.click();
     await expect(page.getByTestId("home-page")).toHaveCount(0);
+  });
+
+  test("a pending user on the second page of users still needs your action", async ({ page }) => {
+    await overrideAdminBindingsOnLoad(page);
+    await page.addInitScript(() => {
+      const w = window as unknown as {
+        go: { main: Record<string, Record<string, (...args: unknown[]) => Promise<unknown>>> };
+      };
+      w.go.main.UserBinding!.List = async (req: unknown) => {
+        const p = (req as { page?: number } | null)?.page ?? 1;
+        if (p === 1) {
+          return {
+            users: Array.from({ length: 100 }, (_, i) => ({
+              id: `u${i}`,
+              username: `user${i}`,
+              lifecycle: "active",
+            })),
+            total: 101,
+            hasMore: true,
+          };
+        }
+        return {
+          users: [{ id: "u100", username: "carol", lifecycle: "pending" }],
+          total: 101,
+          hasMore: false,
+        };
+      };
+    });
+    await page.goto("/");
+
+    const users = page
+      .getByTestId("needs-action-item")
+      .and(page.locator('[data-item="pending-users"]'));
+    await expect(users).toContainText("Activate 1 pending user", { timeout: LOAD_TIMEOUT });
+    await expect(users).toContainText("carol");
+  });
+
+  test("the failed backup action opens that backup's detail", async ({ page }) => {
+    await overrideAdminBindingsOnLoad(page);
+    await page.addInitScript(() => {
+      const w = window as unknown as {
+        go: { main: Record<string, Record<string, (...args: unknown[]) => Promise<unknown>>> };
+      };
+      w.go.main.BackupBinding!.List = async () => ({
+        backups: [{ id: "bk-7", status: "failed", errorMessage: "disk full" }],
+      });
+    });
+    await page.goto("/");
+
+    await page
+      .getByTestId("needs-action-item")
+      .and(page.locator('[data-item="failed-backups"]'))
+      .click({ timeout: LOAD_TIMEOUT });
+    await expect(page.getByTestId("backup-detail-sheet")).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(page.getByTestId("backup-detail-sheet")).toContainText("bk-7");
   });
 
   test("an unreachable node shows the error and a retry", async ({ page }) => {
@@ -258,31 +313,27 @@ test.describe("Admin - Seal Manager", () => {
 
     test("displays seal status stats", async ({ page }) => {
       await page.goto("/");
-      await expect(
-        page.locator(".breadcrumbs").getByText("Home"),
-      ).toBeVisible({ timeout: LOAD_TIMEOUT });
+      await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({
+        timeout: LOAD_TIMEOUT,
+      });
 
       await page.locator("aside").getByText("Seal Manager").click();
 
       const main = page.locator("main");
 
       // Should show Seal Status stat title
-      await expect(
-        main.locator(".stat-title", { hasText: "Seal Status" }),
-      ).toBeVisible({ timeout: LOAD_TIMEOUT });
+      await expect(main.locator(".stat-title", { hasText: "Seal Status" })).toBeVisible({
+        timeout: LOAD_TIMEOUT,
+      });
 
       // Should show Unsealed badge in main content
       await expect(main.locator(".badge-success").getByText("Unsealed")).toBeVisible();
 
       // Should show Initialized stat
-      await expect(
-        main.locator(".stat-title", { hasText: "Initialized" }),
-      ).toBeVisible();
+      await expect(main.locator(".stat-title", { hasText: "Initialized" })).toBeVisible();
 
       // Should show Total Shares stat
-      await expect(
-        main.locator(".stat-title", { hasText: "Total Shares" }),
-      ).toBeVisible();
+      await expect(main.locator(".stat-title", { hasText: "Total Shares" })).toBeVisible();
     });
   });
 
@@ -307,55 +358,47 @@ test.describe("Admin - Seal Manager", () => {
 
     test("shows seal button when unsealed", async ({ page }) => {
       await page.goto("/");
-      await expect(
-        page.locator(".breadcrumbs").getByText("Home"),
-      ).toBeVisible({ timeout: LOAD_TIMEOUT });
+      await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({
+        timeout: LOAD_TIMEOUT,
+      });
 
       await page.locator("aside").getByText("Seal Manager").click();
 
       const main = page.locator("main");
 
       // Should show the Seal section card
-      await expect(
-        main.locator(".card-title", { hasText: "Seal" }),
-      ).toBeVisible({ timeout: LOAD_TIMEOUT });
+      await expect(main.locator(".card-title", { hasText: "Seal" })).toBeVisible({
+        timeout: LOAD_TIMEOUT,
+      });
 
       // Seal button should be available
-      await expect(
-        main.getByRole("button", { name: "Seal", exact: true }),
-      ).toBeVisible();
+      await expect(main.getByRole("button", { name: "Seal", exact: true })).toBeVisible();
     });
 
     test("seal button shows confirmation dialog", async ({ page }) => {
       await page.goto("/");
-      await expect(
-        page.locator(".breadcrumbs").getByText("Home"),
-      ).toBeVisible({ timeout: LOAD_TIMEOUT });
+      await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({
+        timeout: LOAD_TIMEOUT,
+      });
 
       await page.locator("aside").getByText("Seal Manager").click();
 
       const main = page.locator("main");
 
       // Click Seal
-      await main
-        .getByRole("button", { name: "Seal", exact: true })
-        .click();
+      await main.getByRole("button", { name: "Seal", exact: true }).click();
 
       // Confirmation should appear
       await expect(main.getByText("Are you sure?")).toBeVisible();
-      await expect(
-        main.getByRole("button", { name: "Confirm Seal" }),
-      ).toBeVisible();
-      await expect(
-        main.getByRole("button", { name: "Cancel" }),
-      ).toBeVisible();
+      await expect(main.getByRole("button", { name: "Confirm Seal" })).toBeVisible();
+      await expect(main.getByRole("button", { name: "Cancel" })).toBeVisible();
     });
 
     test("seal cancel hides confirmation", async ({ page }) => {
       await page.goto("/");
-      await expect(
-        page.locator(".breadcrumbs").getByText("Home"),
-      ).toBeVisible({ timeout: LOAD_TIMEOUT });
+      await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({
+        timeout: LOAD_TIMEOUT,
+      });
 
       await page.locator("aside").getByText("Seal Manager").click();
 
@@ -366,32 +409,26 @@ test.describe("Admin - Seal Manager", () => {
       await expect(sealCard).toBeVisible({ timeout: LOAD_TIMEOUT });
 
       // Show confirmation
-      await sealCard
-        .getByRole("button", { name: "Seal", exact: true })
-        .click();
-      await expect(
-        sealCard.getByRole("button", { name: "Confirm Seal" }),
-      ).toBeVisible();
+      await sealCard.getByRole("button", { name: "Seal", exact: true }).click();
+      await expect(sealCard.getByRole("button", { name: "Confirm Seal" })).toBeVisible();
 
       // Cancel
       await sealCard.getByRole("button", { name: "Cancel" }).click();
 
       // Confirmation should hide
-      await expect(
-        sealCard.getByRole("button", { name: "Confirm Seal" }),
-      ).not.toBeVisible();
+      await expect(sealCard.getByRole("button", { name: "Confirm Seal" })).not.toBeVisible();
 
       // The Seal button should reappear
-      await expect(
-        sealCard.getByRole("button", { name: "Seal", exact: true }),
-      ).toBeVisible({ timeout: LOAD_TIMEOUT });
+      await expect(sealCard.getByRole("button", { name: "Seal", exact: true })).toBeVisible({
+        timeout: LOAD_TIMEOUT,
+      });
     });
 
     test("seal error displays toast", async ({ page }) => {
       await page.goto("/");
-      await expect(
-        page.locator(".breadcrumbs").getByText("Home"),
-      ).toBeVisible({ timeout: LOAD_TIMEOUT });
+      await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({
+        timeout: LOAD_TIMEOUT,
+      });
 
       // Inject seal error
       await injectError(page, "SealBinding.Seal", "seal operation failed");
@@ -401,17 +438,13 @@ test.describe("Admin - Seal Manager", () => {
       const main = page.locator("main");
 
       // Click Seal and confirm
-      await main
-        .getByRole("button", { name: "Seal", exact: true })
-        .click();
+      await main.getByRole("button", { name: "Seal", exact: true }).click();
       await main.getByRole("button", { name: "Confirm Seal" }).click();
 
       // Error toast should appear
       const alert = page.locator('[role="alert"]');
       await expect(alert).toBeVisible({ timeout: 5_000 });
-      await expect(alert.locator("span")).toContainText(
-        "seal operation failed",
-      );
+      await expect(alert.locator("span")).toContainText("seal operation failed");
 
       await clearError(page, "SealBinding.Seal");
     });
@@ -442,25 +475,25 @@ test.describe("Admin - Seal Manager", () => {
 
       // In desktop mode, the sealed state is surfaced via the Seal Manager,
       // not a standalone unseal screen. Navigate directly to Seal Manager.
-      await expect(
-        page.locator(".breadcrumbs").getByText("Home"),
-      ).toBeVisible({ timeout: LOAD_TIMEOUT });
+      await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({
+        timeout: LOAD_TIMEOUT,
+      });
 
       // Navigate to Seal Manager to see the sealed state.
       await page.locator("aside").getByText("Seal Manager").click();
-      await expect(
-        page.locator(".breadcrumbs").getByText("Seal Manager"),
-      ).toBeVisible({ timeout: LOAD_TIMEOUT });
+      await expect(page.locator(".breadcrumbs").getByText("Seal Manager")).toBeVisible({
+        timeout: LOAD_TIMEOUT,
+      });
 
       const main = page.locator("main");
 
       // Should show the seal status as Sealed.
-      await expect(
-        main.locator(".stat-title", { hasText: "Seal Status" }),
-      ).toBeVisible({ timeout: LOAD_TIMEOUT });
-      await expect(
-        main.locator(".badge-warning").getByText("Sealed"),
-      ).toBeVisible({ timeout: LOAD_TIMEOUT });
+      await expect(main.locator(".stat-title", { hasText: "Seal Status" })).toBeVisible({
+        timeout: LOAD_TIMEOUT,
+      });
+      await expect(main.locator(".badge-warning").getByText("Sealed")).toBeVisible({
+        timeout: LOAD_TIMEOUT,
+      });
     });
   });
 
@@ -480,18 +513,18 @@ test.describe("Admin - Seal Manager", () => {
 
     test("shows 'encryption not configured' panel with Configure affordance", async ({ page }) => {
       await page.goto("/");
-      await expect(
-        page.locator(".breadcrumbs").getByText("Home"),
-      ).toBeVisible({ timeout: LOAD_TIMEOUT });
+      await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({
+        timeout: LOAD_TIMEOUT,
+      });
 
       await page.locator("aside").getByText("Seal Manager").click();
 
       // No encryption barrier → the "not configured" panel is shown (replacing
       // the old "seal subsystem has not been initialized" alert) and an
       // in-place Configure Encryption affordance is offered.
-      await expect(
-        page.getByTestId("encryption-not-configured-card"),
-      ).toBeVisible({ timeout: LOAD_TIMEOUT });
+      await expect(page.getByTestId("encryption-not-configured-card")).toBeVisible({
+        timeout: LOAD_TIMEOUT,
+      });
       await expect(page.getByTestId("seal-status-not-configured")).toBeVisible();
       await expect(page.getByTestId("configure-encryption-btn")).toBeVisible();
     });
@@ -502,24 +535,18 @@ test.describe("Admin - Seal Manager", () => {
 
     test("displays error toast when seal status fails", async ({ page }) => {
       await page.goto("/");
-      await expect(
-        page.locator(".breadcrumbs").getByText("Home"),
-      ).toBeVisible({ timeout: LOAD_TIMEOUT });
+      await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({
+        timeout: LOAD_TIMEOUT,
+      });
 
-      await injectError(
-        page,
-        "SealBinding.Status",
-        "seal subsystem unavailable",
-      );
+      await injectError(page, "SealBinding.Status", "seal subsystem unavailable");
 
       await page.locator("aside").getByText("Seal Manager").click();
 
       // Error toast should appear
       const alert = page.locator('[role="alert"]');
       await expect(alert).toBeVisible({ timeout: LOAD_TIMEOUT });
-      await expect(alert.locator("span")).toContainText(
-        "seal subsystem unavailable",
-      );
+      await expect(alert.locator("span")).toContainText("seal subsystem unavailable");
 
       await clearError(page, "SealBinding.Status");
     });

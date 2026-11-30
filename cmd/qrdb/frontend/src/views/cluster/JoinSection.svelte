@@ -12,7 +12,14 @@
   import { onMount } from "svelte";
   import { Copy, KeyRound, RefreshCw, UserX } from "@lucide/svelte";
   import { showToast } from "$stores/toast.svelte.ts";
-  import { Button, ConfirmDialog, Field, Sheet, Table, TextInput } from "../../components/ui/index.ts";
+  import {
+    Button,
+    ConfirmDialog,
+    Field,
+    Sheet,
+    Table,
+    TextInput,
+  } from "../../components/ui/index.ts";
   import type { Column } from "../../components/ui/index.ts";
   import { closeSheet, openSheet, routerStore } from "../../lib/router/index.ts";
   import { errorText, parseId } from "./cluster-form.ts";
@@ -89,7 +96,10 @@
       await navigator.clipboard.writeText(minted.token);
       showToast("success", "Join token copied");
     } catch {
-      showToast("error", "The browser blocked the clipboard. Select the token and copy it by hand.");
+      showToast(
+        "error",
+        "The browser blocked the clipboard. Select the token and copy it by hand.",
+      );
     }
   }
 
@@ -115,8 +125,9 @@
 
   async function approve(): Promise<void> {
     const r = selected;
-    if (r === null) return;
-    if (await act(() => client.admin.approveJoinRequest(r.id, approveNodeId.trim()), "Join request approved")) {
+    const nodeId = approveNodeId.trim();
+    if (r === null || nodeId === "") return;
+    if (await act(() => client.admin.approveJoinRequest(r.id, nodeId), "Join request approved")) {
       closeSheet();
       await loadRequests();
     }
@@ -125,7 +136,10 @@
   async function reject(): Promise<void> {
     const r = selected;
     if (r === null) return;
-    const ok = await act(() => client.admin.rejectJoinRequest(r.id, rejectReason.trim()), "Join request rejected");
+    const ok = await act(
+      () => client.admin.rejectJoinRequest(r.id, rejectReason.trim()),
+      "Join request rejected",
+    );
     confirmReject = false;
     if (ok) {
       closeSheet();
@@ -162,7 +176,11 @@
   });
 </script>
 
-<section aria-labelledby="cluster-joins-title" class="flex flex-col gap-4" data-testid="cluster-joins">
+<section
+  aria-labelledby="cluster-joins-title"
+  class="flex flex-col gap-4"
+  data-testid="cluster-joins"
+>
   <div class="flex flex-wrap items-center justify-between gap-3">
     <h2 id="cluster-joins-title" class="text-base font-medium">Joins</h2>
     <div class="flex flex-wrap gap-2">
@@ -176,19 +194,37 @@
         }}
         data-testid="cluster-retire-identity">Retire join identity</Button
       >
-      <Button icon={RefreshCw} onclick={() => void loadRequests()} data-testid="cluster-joins-refresh">Refresh</Button>
+      <Button
+        icon={RefreshCw}
+        onclick={() => void loadRequests()}
+        data-testid="cluster-joins-refresh">Refresh</Button
+      >
     </div>
   </div>
 
   <div class="rounded-lg border border-pewter bg-felt px-4 py-4" data-testid="join-token-card">
     <h3 class="mb-3 text-sm font-medium">Mint join token</h3>
     {#if mintable}
-      <form class="flex flex-col gap-4 sm:flex-row sm:items-end" onsubmit={(e) => void mint(e)} novalidate>
+      <form
+        class="flex flex-col gap-4 sm:flex-row sm:items-end"
+        onsubmit={(e) => void mint(e)}
+        novalidate
+      >
         <Field label="Join node ID" required error={mintError}>
-          {#snippet control(c)}<TextInput {...c} mono bind:value={nodeIdInput} data-testid="join-node-id" />{/snippet}
+          {#snippet control(c)}<TextInput
+              {...c}
+              mono
+              bind:value={nodeIdInput}
+              data-testid="join-node-id"
+            />{/snippet}
         </Field>
         <Field label="Join token TTL seconds" hint="Empty uses the node's default.">
-          {#snippet control(c)}<TextInput {...c} type="number" bind:value={ttlInput} data-testid="join-ttl" />{/snippet}
+          {#snippet control(c)}<TextInput
+              {...c}
+              type="number"
+              bind:value={ttlInput}
+              data-testid="join-ttl"
+            />{/snippet}
         </Field>
         <Button variant="primary" type="submit" icon={KeyRound} {busy} data-testid="join-token-mint"
           >Mint join token</Button
@@ -196,14 +232,22 @@
       </form>
       {#if minted !== null}
         <div class="mt-4 flex items-center gap-2 text-sm" data-testid="join-token-result">
-          <code class="flex-1 break-all font-mono" data-testid="join-token-value">{minted.token}</code>
+          <code class="flex-1 break-all font-mono" data-testid="join-token-value"
+            >{minted.token}</code
+          >
           <span class="text-lichen">Expires {minted.expiresAt}</span>
-          <Button size="sm" icon={Copy} onclick={() => void copyToken()} aria-label="Copy join token">Copy</Button>
+          <Button
+            size="sm"
+            icon={Copy}
+            onclick={() => void copyToken()}
+            aria-label="Copy join token">Copy</Button
+          >
         </div>
       {/if}
     {:else}
       <p class="text-sm text-lichen" data-testid="join-token-desktop-note">
-        Join tokens are minted over an authenticated remote connection. Connect to a cluster node, then mint one.
+        Join tokens are minted over an authenticated remote connection. Connect to a cluster node,
+        then mint one.
       </p>
     {/if}
   </div>
@@ -247,21 +291,44 @@
       </div>
     </dl>
     <div class="flex flex-col gap-4">
-      <Field label="Node id" hint="The id the node joins under; empty keeps the one it asked for.">
-        {#snippet control(c)}<TextInput {...c} mono bind:value={approveNodeId} data-testid="cluster-join-node-id" />{/snippet}
+      <Field
+        label="Node id"
+        hint="The id the node joins under. Required to approve: the request does not carry one."
+      >
+        {#snippet control(c)}<TextInput
+            {...c}
+            mono
+            bind:value={approveNodeId}
+            data-testid="cluster-join-node-id"
+          />{/snippet}
       </Field>
+      {#if approveNodeId.trim() === ""}
+        <p class="text-xs text-lichen" role="status" data-testid="cluster-join-node-id-required">
+          Enter the node id to approve this request.
+        </p>
+      {/if}
       <Field label="Reason for rejecting">
-        {#snippet control(c)}<TextInput {...c} bind:value={rejectReason} data-testid="cluster-join-reason" />{/snippet}
+        {#snippet control(c)}<TextInput
+            {...c}
+            bind:value={rejectReason}
+            data-testid="cluster-join-reason"
+          />{/snippet}
       </Field>
     </div>
   {/if}
   {#snippet footer()}
     <div class="flex gap-2">
-      <Button variant="primary" {busy} onclick={() => void approve()} data-testid="cluster-join-approve"
-        >Approve join request</Button
+      <Button
+        variant="primary"
+        {busy}
+        disabled={approveNodeId.trim() === ""}
+        onclick={() => void approve()}
+        data-testid="cluster-join-approve">Approve join request</Button
       >
-      <Button variant="danger" onclick={() => (confirmReject = true)} data-testid="cluster-join-reject"
-        >Reject join request</Button
+      <Button
+        variant="danger"
+        onclick={() => (confirmReject = true)}
+        data-testid="cluster-join-reject">Reject join request</Button
       >
     </div>
   {/snippet}
@@ -276,15 +343,27 @@
 >
   <form id="cluster-retire-form" class="flex flex-col gap-4" onsubmit={askRetire} novalidate>
     <Field label="Node id" required error={retireError}>
-      {#snippet control(c)}<TextInput {...c} mono bind:value={retireNodeId} data-testid="cluster-retire-node-id" />{/snippet}
+      {#snippet control(c)}<TextInput
+          {...c}
+          mono
+          bind:value={retireNodeId}
+          data-testid="cluster-retire-node-id"
+        />{/snippet}
     </Field>
     <Field label="Reason" required>
-      {#snippet control(c)}<TextInput {...c} bind:value={retireReason} data-testid="cluster-retire-reason" />{/snippet}
+      {#snippet control(c)}<TextInput
+          {...c}
+          bind:value={retireReason}
+          data-testid="cluster-retire-reason"
+        />{/snippet}
     </Field>
   </form>
   {#snippet footer()}
-    <Button variant="danger" type="submit" form="cluster-retire-form" data-testid="cluster-retire-submit"
-      >Retire join identity</Button
+    <Button
+      variant="danger"
+      type="submit"
+      form="cluster-retire-form"
+      data-testid="cluster-retire-submit">Retire join identity</Button
     >
   {/snippet}
 </Sheet>
@@ -292,7 +371,9 @@
 <ConfirmDialog
   bind:open={confirmReject}
   title="Reject join request"
-  message={selected === null ? "" : `Reject join request ${selected.id}. The node must ask again to join.`}
+  message={selected === null
+    ? ""
+    : `Reject join request ${selected.id}. The node must ask again to join.`}
   confirmLabel="Reject join request"
   {busy}
   onconfirm={reject}

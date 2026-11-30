@@ -49,19 +49,29 @@
   let startMembers = $state("");
   let startError = $state("");
 
+  // hashGen numbers the state-hash requests: only the answer to the newest
+  // one may write the sheet, so a slow answer for shard A cannot land under
+  // shard B's heading, nor after the sheet has closed.
+  let hashGen = 0;
+
   $effect(() => {
     const id = selected?.shardId;
     if (id !== undefined) void loadHashes(id);
+    else hashGen += 1;
   });
 
   async function loadHashes(shardId: number): Promise<void> {
+    hashGen += 1;
+    const gen = hashGen;
     hashes = [];
     hashesNote = "Loading state hashes.";
     try {
       const resp = await client.admin.stateHashes([shardId]);
+      if (gen !== hashGen) return;
       hashes = resp.replicas.filter((h) => h.shardId === shardId);
       hashesNote = "";
     } catch (err: unknown) {
+      if (gen !== hashGen) return;
       hashesNote =
         err instanceof NotImplementedError
           ? "This connection cannot read state hashes."
@@ -80,9 +90,13 @@
 
   function parseMembers(raw: string): Record<string, string> | null {
     const out: Record<string, string> = {};
-    for (const part of raw.split(",").map((p) => p.trim()).filter((p) => p !== "")) {
+    for (const part of raw
+      .split(",")
+      .map((p) => p.trim())
+      .filter((p) => p !== "")) {
       const [id, addr] = part.split("=").map((s) => s.trim());
-      if (id === undefined || parseId(id) === null || addr === undefined || addr === "") return null;
+      if (id === undefined || parseId(id) === null || addr === undefined || addr === "")
+        return null;
       out[id] = addr;
     }
     return out;
@@ -327,8 +341,11 @@
     </dl>
   {/if}
   {#snippet footer()}
-    <Button variant="danger" icon={Square} onclick={() => (confirmStop = true)} data-testid="topology-stop-shard"
-      >Stop shard</Button
+    <Button
+      variant="danger"
+      icon={Square}
+      onclick={() => (confirmStop = true)}
+      data-testid="topology-stop-shard">Stop shard</Button
     >
   {/snippet}
 </Sheet>
@@ -340,12 +357,27 @@
   onclose={closeSheet}
   data-testid="topology-start-sheet"
 >
-  <form id="topology-start-form" class="flex flex-col gap-4" onsubmit={(e) => void start(e)} novalidate>
+  <form
+    id="topology-start-form"
+    class="flex flex-col gap-4"
+    onsubmit={(e) => void start(e)}
+    novalidate
+  >
     <Field label="Shard id" required error={startError}>
-      {#snippet control(c)}<TextInput {...c} type="number" bind:value={startShardId} data-testid="topology-start-shard" />{/snippet}
+      {#snippet control(c)}<TextInput
+          {...c}
+          type="number"
+          bind:value={startShardId}
+          data-testid="topology-start-shard"
+        />{/snippet}
     </Field>
     <Field label="Replica id" required>
-      {#snippet control(c)}<TextInput {...c} type="number" bind:value={startReplicaId} data-testid="topology-start-replica" />{/snippet}
+      {#snippet control(c)}<TextInput
+          {...c}
+          type="number"
+          bind:value={startReplicaId}
+          data-testid="topology-start-replica"
+        />{/snippet}
     </Field>
     <Toggle
       bind:checked={startJoin}
@@ -354,14 +386,26 @@
       data-testid="topology-start-join"
     />
     {#if !startJoin}
-      <Field label="Initial members" hint="Comma-separated replica=address, for example 1=node-1:7000, 2=node-2:7000.">
-        {#snippet control(c)}<TextInput {...c} mono bind:value={startMembers} data-testid="topology-start-members" />{/snippet}
+      <Field
+        label="Initial members"
+        hint="Comma-separated replica=address, for example 1=node-1:7000, 2=node-2:7000."
+      >
+        {#snippet control(c)}<TextInput
+            {...c}
+            mono
+            bind:value={startMembers}
+            data-testid="topology-start-members"
+          />{/snippet}
       </Field>
     {/if}
   </form>
   {#snippet footer()}
-    <Button variant="primary" type="submit" form="topology-start-form" busy={acting} data-testid="topology-start-submit"
-      >Start shard</Button
+    <Button
+      variant="primary"
+      type="submit"
+      form="topology-start-form"
+      busy={acting}
+      data-testid="topology-start-submit">Start shard</Button
     >
   {/snippet}
 </Sheet>

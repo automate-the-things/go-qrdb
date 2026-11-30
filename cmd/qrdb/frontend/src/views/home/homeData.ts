@@ -69,6 +69,23 @@ export function quorumOf(peers: unknown): { led: number; total: number } | null 
   return { led, total: shards.length };
 }
 
+/** The most user pages Home follows before it stops reading. */
+const maxUserPages = 1000;
+
+/**
+ * Reads every page of the user list: a pending account past the first page
+ * must still reach Home's action list.
+ */
+async function listAllUsers(client: Client): Promise<User[]> {
+  const out: User[] = [];
+  for (let page = 1; page <= maxUserPages; page++) {
+    const resp = await client.users.list({ page });
+    out.push(...(resp.users ?? []));
+    if (!resp.hasMore || (resp.users ?? []).length === 0) break;
+  }
+  return out;
+}
+
 /**
  * Loads Home. Health, status and capabilities are required (their failure
  * is the page's error); the rest are optional and simply leave their row out.
@@ -81,7 +98,7 @@ export async function loadHome(client: Client, raft: boolean): Promise<HomeData>
   ]);
   const [seal, users, backups, peers, joins] = await Promise.all([
     optional(client.seal.status()),
-    optional(client.users.list({})),
+    optional(listAllUsers(client)),
     optional(client.backups.list()),
     raft ? optional(client.admin.peers()) : Promise.resolve(null),
     raft ? optional(client.admin.listJoinRequests()) : Promise.resolve(null),
@@ -91,8 +108,7 @@ export async function loadHome(client: Client, raft: boolean): Promise<HomeData>
     status,
     capabilities,
     seal,
-    pendingUsers:
-      users === null ? null : (users.users ?? []).filter((u) => u.lifecycle === "pending"),
+    pendingUsers: users === null ? null : users.filter((u) => u.lifecycle === "pending"),
     failedBackups:
       backups === null ? null : (backups.backups ?? []).filter((b) => b.status === "failed"),
     pendingJoins: joins,
@@ -157,7 +173,7 @@ export function actionItems(d: HomeData): ActionItem[] {
       title: `Review ${plural(d.failedBackups.length, "failed backup", "failed backups")}`,
       detail: last?.errorMessage ? last.errorMessage : "A backup did not complete.",
       view: "backups",
-      ...(last !== undefined ? { sheet: last.id } : {}),
+      ...(last !== undefined ? { sheet: `backup-${last.id}` } : {}),
     });
   }
   return items;
