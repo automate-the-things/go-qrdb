@@ -460,6 +460,31 @@ test.describe("TimeSeries Explorer", () => {
     await expect(page.getByText("0 metrics")).toBeVisible();
   });
 
+  test("Space on a row's delete button deletes; Enter on the row opens the metric", async ({ page }) => {
+    await injectStatefulTimeSeriesBinding(page);
+    await navigateToTimeSeries(page);
+
+    await writePointViaUI(page, "key-delete", "1", { timestamp: String(Date.now() * 1_000_000) });
+    await expect(page.getByText('Data point written for "key-delete"')).toBeVisible({ timeout: 5_000 });
+    await expect(page.getByText("1 metrics")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page).not.toHaveURL(/sheet=/);
+
+    const metricRow = page.getByTestId("ts-metrics-row").filter({ hasText: "key-delete" }).first();
+    // The key belongs to the focused control: the confirmation opens, the metric sheet does not.
+    await metricRow.getByRole("button", { name: "Delete metric key-delete" }).focus();
+    await page.keyboard.press("Space");
+    await expect(page.getByText('Delete all data for "key-delete"')).toBeVisible();
+    await expect(page).not.toHaveURL(/sheet=ts-metric-/);
+    await page.getByTestId("ts-delete-confirm-cancel").click();
+    await expect(page.getByText('Delete all data for "key-delete"')).toBeHidden();
+
+    // Enter on the row itself still opens the metric.
+    await metricRow.focus();
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(/sheet=ts-metric-key-delete/);
+  });
+
   test("back to metrics button returns to metric list", async ({ page }) => {
     await injectStatefulTimeSeriesBinding(page);
     await navigateToTimeSeries(page);

@@ -99,7 +99,24 @@
     page = 0;
   }
 
+  const INTERACTIVE = "button,a,input,select,textarea,[role=button]";
+
+  /** True when the event came from a control inside the row, not the row itself. */
+  function fromControl(event: Event): boolean {
+    const row = event.currentTarget as Element;
+    const target = event.target as Element | null;
+    const control = target?.closest(INTERACTIVE);
+    return control !== null && control !== undefined && control !== row && row.contains(control);
+  }
+
+  function onRowClick(event: MouseEvent, row: R): void {
+    if (fromControl(event)) return;
+    onrowclick?.(row);
+  }
+
   function onRowKey(event: KeyboardEvent, row: R): void {
+    // A key pressed on a focused control inside the row belongs to that control.
+    if (event.target !== event.currentTarget) return;
     if (event.key === "Enter" || event.key === " ") {
       event.preventDefault();
       onrowclick?.(row);
@@ -172,7 +189,7 @@
               ? 'cursor-pointer transition-colors duration-(--motion-state) hover:bg-bone/5 focus-visible:bg-bone/5'
               : ''}"
             tabindex={onrowclick ? 0 : undefined}
-            onclick={onrowclick ? () => onrowclick(row) : undefined}
+            onclick={onrowclick ? (e) => onRowClick(e, row) : undefined}
             onkeydown={onrowclick ? (e) => onRowKey(e, row) : undefined}
             data-testid="{testid}-row"
             data-key={rowkey(row)}
