@@ -112,8 +112,10 @@ func TestClusterFault_LeaseReadAfterLeaderChange(t *testing.T) {
 			}
 			// The old leader steps down on its own (CheckQuorum) or on
 			// hearing the new term, within two maximal election timeouts.
-			// Only a positive observation fails that: the node answered
-			// /status after the bound and reported it still leads term.
+			// Only a positive observation fails that: a /status request
+			// that began after the bound reported it still leads term. A
+			// request sampled before the bound that answers after it is a
+			// slow observer, not a violation, so polling goes on.
 			// A status request that failed (a loaded runner, a node still
 			// resuming) observed nothing, so such a node is polled on, up
 			// to faultRecoveryTimeout, until it answers.
@@ -122,16 +124,18 @@ func TestClusterFault_LeaseReadAfterLeaderChange(t *testing.T) {
 			var lastOld string
 			var stillLeads bool
 			if !pollUntil(faultRecoveryTimeout, faultPollInterval, func() bool {
+				reqStart := time.Now()
 				s, err := c.dataShard(old)
 				if err != nil {
 					lastOld = "not observed: " + err.Error()
 					return false
 				}
-				lastOld = fmt.Sprintf("leader %d term %d is_leader %v, %v into the watch", s.LeaderID, s.Term, s.IsLeader, time.Since(watch))
+				lastOld = fmt.Sprintf("leader %d term %d is_leader %v, request began %v and answered %v into the watch",
+					s.LeaderID, s.Term, s.IsLeader, reqStart.Sub(watch), time.Since(watch))
 				if !s.IsLeader || s.Term > term {
 					return true
 				}
-				stillLeads = time.Since(watch) >= stepDownBound
+				stillLeads = leadsPastStepDownBound(watch, reqStart, stepDownBound)
 				return stillLeads
 			}) {
 				t.Errorf("node %d was unobservable: no /status answer showed it step down from term %d within %v (last: %s)",
@@ -188,6 +192,15 @@ func TestClusterFault_LeaseReadAfterLeaderChange(t *testing.T) {
 			}
 		})
 	}
+}
+
+// leadsPastStepDownBound reports whether a /status answer that still names
+// the old leader violates the step-down bound. It is judged by when its
+// request began (reqStart), not when the answer arrived: a status sampled
+// inside the bound but delivered after it is a slow observer, and only a
+// request that began at or after watch+bound proves the node led too long.
+func leadsPastStepDownBound(watch, reqStart time.Time, bound time.Duration) bool {
+	return reqStart.Sub(watch) >= bound
 }
 
 // signal sends sig to node i's daemon.
