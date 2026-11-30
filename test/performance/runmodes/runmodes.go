@@ -329,8 +329,10 @@ type Cell struct {
 	P99ms    float64 `json:"p99_ms"`
 }
 
-// RunCell runs op from clients goroutines until cfg.Ops operations are
-// done or cfg.Duration elapses, and returns throughput and latency.
+// RunCell runs op from clients goroutines that share exactly cfg.Ops
+// operations (client c runs cfg.Ops/clients, plus one when c is below the
+// remainder) until they are done or cfg.Duration elapses, and returns
+// throughput and latency.
 func RunCell(ctx context.Context, t Target, w Workload, clients int, cfg Config) (Cell, error) {
 	if clients < 1 {
 		clients = 1
@@ -347,14 +349,21 @@ func RunCell(ctx context.Context, t Target, w Workload, clients int, cfg Config)
 		firstErr error
 		wg       sync.WaitGroup
 	)
-	perClient := (cfg.Ops + clients - 1) / clients
+	base, rem := cfg.Ops/clients, cfg.Ops%clients
 	start := time.Now()
 	for c := 0; c < clients; c++ {
+		n := base
+		if c < rem {
+			n++
+		}
+		if n == 0 {
+			continue
+		}
 		wg.Add(1)
-		go func(c int) {
+		go func(c, n int) {
 			defer wg.Done()
-			lat := make([]time.Duration, 0, perClient)
-			for i := 0; i < perClient && cctx.Err() == nil; i++ {
+			lat := make([]time.Duration, 0, n)
+			for i := 0; i < n && cctx.Err() == nil; i++ {
 				t0 := time.Now()
 				err := w.Op(cctx, t, cfg, c, i)
 				if err != nil {
@@ -373,7 +382,7 @@ func RunCell(ctx context.Context, t Target, w Workload, clients int, cfg Config)
 			mu.Lock()
 			all = append(all, lat...)
 			mu.Unlock()
-		}(c)
+		}(c, n)
 	}
 	wg.Wait()
 	elapsed := time.Since(start)
