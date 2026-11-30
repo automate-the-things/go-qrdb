@@ -36,9 +36,10 @@ func ExampleRegister() {
 		log.Fatal(err)
 	}
 
-	// The page store: database app.db over an MVCC store. Without
-	// WithWriterLock, writers are optimistic and a losing commit is
-	// SQLITE_BUSY_SNAPSHOT.
+	// The page store: database app.db over an MVCC store. The default is
+	// WithWriterLock (serialized writers); this single-connection example
+	// opts in to optimistic writers, where a losing commit is
+	// SQLITE_BUSY_SNAPSHOT. The VFS refuses a Store with neither.
 	ms, err := mvcc.New(memory.NewStorage())
 	if err != nil {
 		log.Fatal(err)
@@ -47,7 +48,7 @@ func ExampleRegister() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	store, err := sqlitevfs.NewStore(backend, "app.db")
+	store, err := sqlitevfs.NewStore(backend, "app.db", sqlitevfs.WithOptimistic())
 	if err != nil {
 		log.Fatal(err)
 	}

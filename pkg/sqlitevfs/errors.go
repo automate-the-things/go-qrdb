@@ -73,6 +73,13 @@ var (
 	// ErrInvalidOption.
 	ErrOptimisticWithWriterLock = fmt.Errorf("%w: optimistic mode and a writer lock are exclusive", ErrInvalidOption)
 
+	// ErrNoWriterMode is returned by Store.CheckWriterMode, and the VFS
+	// refuses to open the database, when a Store has neither a writer lock
+	// (WithWriterLock, the serialized default of SPEC sqlite-vfs Q3) nor
+	// the optimistic opt-in (WithOptimistic): two such connections would
+	// both win BEGIN IMMEDIATE and the loser would fail only at commit.
+	ErrNoWriterMode = errors.New("sqlitevfs: store has no writer lock and is not optimistic")
+
 	// ErrBusy is returned when the database's writer lock is held by
 	// another writer, or when this transaction's lease on it was lost
 	// before Commit. The SQLite binding maps it to SQLITE_BUSY.

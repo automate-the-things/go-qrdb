@@ -358,6 +358,18 @@ func (s *Store) Optimistic() bool {
 	return s.optimistic
 }
 
+// CheckWriterMode returns ErrNoWriterMode unless the Store serializes its
+// writers with a writer lock or is opted in to optimistic mode. A SQLite
+// connection needs one of the two: without them Reserve takes no lock, two
+// connections both win BEGIN IMMEDIATE and the loser fails only at commit.
+// A Store used only to read (ImageAt, CountDatabases) needs neither.
+func (s *Store) CheckWriterMode() error {
+	if s.writer == nil && !s.optimistic {
+		return ErrNoWriterMode
+	}
+	return nil
+}
+
 // readMeta reads the meta record at revision rev. An absent meta record is
 // an empty database: found=false and a Meta with only FormatVersion set.
 func (s *Store) readMeta(ctx context.Context, rev int64) (Meta, bool, error) {

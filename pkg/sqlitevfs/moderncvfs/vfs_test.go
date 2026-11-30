@@ -81,10 +81,17 @@ func newBackend(t *testing.T) *sqlitevfs.MVCCBackend {
 	return b
 }
 
-// plainOpener opens a Store with opts over b for every open.
+// plainOpener opens a Store with opts over b for every open, each with its
+// own holder of the default writer lock over one in-memory locker.
 func plainOpener(b sqlitevfs.Backend, name string, opts ...sqlitevfs.Option) openFn {
+	l := newMemLocker()
+	var n atomic.Int64
 	return func(url.Values) (*sqlitevfs.Store, error) {
-		return sqlitevfs.NewStore(b, name, opts...)
+		w, err := sqlitevfs.NewLockerWriter(l, fmt.Sprintf("conn-%d", n.Add(1)), time.Minute)
+		if err != nil {
+			return nil, err
+		}
+		return sqlitevfs.NewStore(b, name, append([]sqlitevfs.Option{sqlitevfs.WithWriterLock(w)}, opts...)...)
 	}
 }
 
@@ -117,6 +124,14 @@ func mustExec(t *testing.T, db interface {
 }, q string, args ...any) {
 	t.Helper()
 	if _, err := db.Exec(q, args...); err != nil {
+		t.Fatalf("%s: %v", q, err)
+	}
+}
+
+// connExec runs q on the one connection c or fails the test.
+func connExec(t *testing.T, c *sql.Conn, q string) {
+	t.Helper()
+	if _, err := c.ExecContext(t.Context(), q); err != nil {
 		t.Fatalf("%s: %v", q, err)
 	}
 }
@@ -534,6 +549,71 @@ func TestVFS_BusyOnWriterContention(t *testing.T) {
 		t.Fatalf("first commit: %v", err)
 	}
 	mustExec(t, second, "insert into t values(2)")
+	if n := count(t, first, "t"); n != 2 {
+		t.Fatalf("rows = %d, want 2", n)
+	}
+}
+
+// TestVFS_UnconfiguredStoreIsRefused proves the VFS refuses a Store with
+// neither a writer lock nor the optimistic opt-in, and that the Store says
+// why with ErrNoWriterMode.
+func TestVFS_UnconfiguredStoreIsRefused(t *testing.T) {
+	b := newBackend(t)
+	const name = "unconfigured.db"
+	bare, err := sqlitevfs.NewStore(b, name)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	if err := bare.CheckWriterMode(); !errors.Is(err, sqlitevfs.ErrNoWriterMode) {
+		t.Fatalf("CheckWriterMode = %v, want ErrNoWriterMode", err)
+	}
+	setup(t, name, func(url.Values) (*sqlitevfs.Store, error) {
+		return sqlitevfs.NewStore(b, name)
+	})
+	db := openDB(t, name, "")
+	_, err = db.Exec("create table t(a)")
+	if c := code(err); c != sqlite3.SQLITE_CANTOPEN {
+		t.Fatalf("exec on an unconfigured store = %v (code %d), want SQLITE_CANTOPEN", err, c)
+	}
+	if n, err := sqlitevfs.CountDatabases(t.Context(), b); err != nil || n != 0 {
+		t.Fatalf("CountDatabases = %d, %v; want 0, nil", n, err)
+	}
+}
+
+// TestVFS_DefaultWritersSerialize proves two connections of the default
+// opener contend at BEGIN IMMEDIATE: the second is SQLITE_BUSY at once,
+// not SQLITE_BUSY_SNAPSHOT at commit.
+func TestVFS_DefaultWritersSerialize(t *testing.T) {
+	b := newBackend(t)
+	const name = "default-busy.db"
+	setup(t, name, plainOpener(b, name))
+	first := openDB(t, name, "")
+	second := openDB(t, name, "")
+	mustExec(t, first, "create table t(a)")
+	ctx := t.Context()
+	c1, err := first.Conn(ctx)
+	if err != nil {
+		t.Fatalf("conn: %v", err)
+	}
+	defer func() { _ = c1.Close() }()
+	c2, err := second.Conn(ctx)
+	if err != nil {
+		t.Fatalf("conn: %v", err)
+	}
+	defer func() { _ = c2.Close() }()
+	connExec(t, c1, "begin immediate")
+	_, err = c2.ExecContext(ctx, "begin immediate")
+	if c := code(err); c != sqlite3.SQLITE_BUSY {
+		t.Fatalf("second begin immediate = %v (code %d), want SQLITE_BUSY", err, c)
+	}
+	connExec(t, c1, "insert into t values(1)")
+	connExec(t, c1, "commit")
+	connExec(t, c2, "begin immediate")
+	connExec(t, c2, "insert into t values(2)")
+	connExec(t, c2, "commit")
+	// Each DB holds one connection: give them back before counting.
+	_ = c1.Close()
+	_ = c2.Close()
 	if n := count(t, first, "t"); n != 2 {
 		t.Fatalf("rows = %d, want 2", n)
 	}

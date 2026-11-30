@@ -144,6 +144,12 @@ func openMain(name string, params url.Values) (vfile, int32) {
 	if err != nil || s == nil {
 		return nil, sqlite3.SQLITE_CANTOPEN
 	}
+	// The serialized writer lock is the default and optimistic mode the
+	// opt-in (SPEC sqlite-vfs Q3); a Store with neither is refused, never
+	// opened with writers that collide only at commit.
+	if s.CheckWriterMode() != nil {
+		return nil, sqlite3.SQLITE_CANTOPEN
+	}
 	return &dbFile{store: s}, sqlite3.SQLITE_OK
 }
 
