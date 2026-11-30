@@ -82,6 +82,11 @@ type PebbleStateMachine struct {
 	mu    sync.RWMutex
 	db    *pebble.DB
 	seals *pebbleStorage.SealWatch
+	// saves counts the SaveSnapshot calls and state digest scans reading a
+	// snapshot outside s.mu. A save joins under s.mu read-held while its database is open; Close,
+	// holding s.mu for writing, waits for it to reach zero before it
+	// closes the database.
+	saves sync.WaitGroup
 	dir   string
 	opts  *pebble.Options
 
@@ -370,6 +375,54 @@ func admit(w *pebbleStorage.SealWatch) (func(), error) {
 	return w.Done, nil
 }
 
+// sealedSnapshot is the snapshot context PrepareSnapshot hands to
+// SaveSnapshot: the Pebble snapshot paired with the seal watch of the store it
+// was taken from, read together under s.mu. SaveSnapshot leases that watch,
+// never the one a later Close and reopen installed, so a save never holds one
+// store's seal drain while it reads another store, and a snapshot taken
+// before a seal refuses its reads after it (#1798).
+type sealedSnapshot struct {
+	db    *pebble.DB
+	snap  *pebble.Snapshot
+	seals *pebbleStorage.SealWatch
+}
+
+// newSealedSnapshot admits a read on seals and, admitted, takes a snapshot
+// of db paired with seals. The caller holds s.mu, so db and seals are the
+// one store's pair.
+func newSealedSnapshot(db *pebble.DB, seals *pebbleStorage.SealWatch) (*sealedSnapshot, error) {
+	release, err := admit(seals)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	return &sealedSnapshot{db: db, snap: db.NewSnapshot(), seals: seals}, nil
+}
+
+// openSealedSnapshot takes snapshotCtx as a *sealedSnapshot of the open
+// database current and admits a read on its store's seal watch. The caller
+// holds s.mu for reading, so current is the open database. A snapshot of a
+// database since closed is refused (its store is gone), and a sealed or
+// sealing barrier refuses the read. It returns the snapshot and the release
+// of the admission; the caller defers both the release and the snapshot's
+// Close. On an error the snapshot is already closed.
+func openSealedSnapshot(snapshotCtx interface{}, current *pebble.DB) (*sealedSnapshot, func(), error) {
+	ss, ok := snapshotCtx.(*sealedSnapshot)
+	if !ok || ss == nil || ss.snap == nil {
+		return nil, nil, &SnapshotError{Op: "save", Err: &InvalidQueryError{Reason: "invalid snapshot context type"}}
+	}
+	if current == nil || ss.db != current {
+		_ = ss.snap.Close()
+		return nil, nil, &SnapshotError{Op: "save", Err: &NotOpenError{}}
+	}
+	release, err := admit(ss.seals)
+	if err != nil {
+		_ = ss.snap.Close()
+		return nil, nil, err
+	}
+	return ss, release, nil
+}
+
 // recoverClearedHook, when set by a test, runs after snapshot recovery has
 // cleared the old data and before it commits the replacement.
 var recoverClearedHook func()
@@ -633,25 +686,32 @@ func (s *PebbleStateMachine) Update(_ context.Context, entries []sm.Entry, resul
 func (s *PebbleStateMachine) Lookup(_ context.Context, query interface{}) (interface{}, error) {
 	// Every query kind reads the store, so each holds the seal drain for its
 	// whole read and a sealed or sealing barrier refuses it before any key is
-	// read, present or absent alike (#1798).
+	// read, present or absent alike (#1798). The seal watch is read under
+	// s.mu with the database it guards, so a Close and reopen cannot pair one
+	// store's lease with another store's reads.
+	s.mu.RLock()
+	if s.db == nil {
+		s.mu.RUnlock()
+		return nil, &NotOpenError{}
+	}
 	release, err := admit(s.seals)
 	if err != nil {
+		s.mu.RUnlock()
 		return nil, err
 	}
 	defer release()
 
 	// The state digest scans a snapshot rather than the live database, so it
-	// takes the lock only to open one; see stateDigest.
+	// holds the lock only to open one; the admission above spans its scan.
 	if _, ok := query.(statedigest.Query); ok {
-		return s.stateDigest()
+		snap := s.db.NewSnapshot()
+		s.saves.Add(1)
+		s.mu.RUnlock()
+		defer s.saves.Done()
+		defer func() { _ = snap.Close() }()
+		return pebbleStateDigest(snap)
 	}
-
-	s.mu.RLock()
 	defer s.mu.RUnlock()
-
-	if s.db == nil {
-		return nil, &NotOpenError{}
-	}
 
 	switch q := query.(type) {
 	case kv.ListQuery:
@@ -1018,13 +1078,7 @@ func (s *PebbleStateMachine) PrepareSnapshot() (interface{}, error) {
 	if s.db == nil {
 		return nil, &NotOpenError{}
 	}
-	release, err := admit(s.seals)
-	if err != nil {
-		return nil, err
-	}
-	defer release()
-
-	return s.db.NewSnapshot(), nil
+	return newSealedSnapshot(s.db, s.seals)
 }
 
 // SaveSnapshot serializes the database state captured by PrepareSnapshot
@@ -1032,19 +1086,22 @@ func (s *PebbleStateMachine) PrepareSnapshot() (interface{}, error) {
 // [count:4 LE] then for each pair: [keyLen:4 LE][key][valLen:4 LE][val].
 // Internal metadata keys are excluded from the snapshot.
 func (s *PebbleStateMachine) SaveSnapshot(_ context.Context, snapshotCtx interface{}, w io.Writer, stopper <-chan struct{}) error {
-	snap, ok := snapshotCtx.(*pebble.Snapshot)
-	if !ok {
-		return &SnapshotError{Op: "save", Err: &InvalidQueryError{Reason: "invalid snapshot context type"}}
-	}
-	defer func() { _ = snap.Close() }()
-
-	// The snapshot reads the store's files, so the save holds the seal drain
-	// and a sealed barrier refuses it.
-	release, err := admit(s.seals)
+	// The snapshot reads its store's files, so the save holds that store's
+	// seal drain (the watch PrepareSnapshot paired with it) and a sealed
+	// barrier refuses it. The save joins s.saves under s.mu while its store
+	// is open; Close waits for it, so the database outlives the save.
+	s.mu.RLock()
+	ss, release, err := openSealedSnapshot(snapshotCtx, s.db)
 	if err != nil {
+		s.mu.RUnlock()
 		return err
 	}
+	s.saves.Add(1)
+	s.mu.RUnlock()
+	defer s.saves.Done()
 	defer release()
+	snap := ss.snap
+	defer func() { _ = snap.Close() }()
 
 	// First pass: count non-metadata entries.
 	iter, err := snap.NewIter(nil)
@@ -1230,6 +1287,9 @@ func (s *PebbleStateMachine) Close(_ context.Context) error {
 		return nil
 	}
 
+	// No save can join while Close holds s.mu; wait for the running ones,
+	// so no snapshot is read after its database closes.
+	s.saves.Wait()
 	s.seals.Close()
 	err := s.db.Close()
 	s.db = nil

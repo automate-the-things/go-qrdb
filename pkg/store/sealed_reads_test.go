@@ -127,3 +127,95 @@ func TestPebbleStateMachine_SealedStoreRefusesIndexCreate(t *testing.T) {
 	_, err = s.Lookup(context.Background(), index.IndexListRequest{})
 	wantSealed(t, "Lookup index list", err)
 }
+
+// TestMVCCStateMachine_SealedStoreRefusesSnapshotHashAndDigest proves the
+// default raft state machine's full-state reads refuse with a *SealedError
+// once the at-rest barrier is sealed: PrepareSnapshot, SaveSnapshot of a
+// snapshot prepared before the seal, GetHash and the state digest Lookup
+// (#1798). The same MVCCStateMachine backs a standalone store and every raft
+// replica (ruling 1350), so the refusal holds in both modes.
+func TestMVCCStateMachine_SealedStoreRefusesSnapshotHashAndDigest(t *testing.T) {
+	barrier := newTestBarrier(t, t.TempDir())
+	var opts pebble.Options
+	store.WithEncryptor(atrest.New(barrier))(&opts)
+	s := store.NewMVCCStateMachine(&opts)
+	ctx := context.Background()
+	if _, err := s.Open(ctx, t.TempDir(), nil); err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close(context.Background()) })
+
+	put, err := protocol.EncodeMVCCPut([]byte("member/1"), []byte("red"), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Update(ctx, []sm.Entry{{Index: 1, Cmd: put}}, make([]sm.Result, 1)); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	if _, err := s.GetHash(); err != nil {
+		t.Fatalf("GetHash before seal: %v", err)
+	}
+	if _, err := s.Lookup(ctx, statedigest.Query{}); err != nil {
+		t.Fatalf("digest Lookup before seal: %v", err)
+	}
+	snap, err := s.PrepareSnapshot()
+	if err != nil {
+		t.Fatalf("PrepareSnapshot before seal: %v", err)
+	}
+	if err := barrier.Seal(); err != nil {
+		t.Fatalf("Seal: %v", err)
+	}
+
+	_, err = s.PrepareSnapshot()
+	wantSealed(t, "PrepareSnapshot", err)
+	err = s.SaveSnapshot(ctx, snap, io.Discard, make(chan struct{}))
+	wantSealed(t, "SaveSnapshot of a snapshot prepared before the seal", err)
+	_, err = s.GetHash()
+	wantSealed(t, "GetHash", err)
+	_, err = s.Lookup(ctx, statedigest.Query{})
+	wantSealed(t, "Lookup state digest", err)
+}
+
+// TestPebbleStateMachine_ReadsRaceNoReopen drives Lookup (point and digest),
+// PrepareSnapshot and SaveSnapshot while another goroutine closes and reopens
+// the state machine. Under -race it proves the reads take the store's seal
+// watch under s.mu, paired with the database they read, rather than reading
+// s.seals unlocked while Open replaces it (#1798).
+func TestPebbleStateMachine_ReadsRaceNoReopen(t *testing.T) {
+	s := store.NewPebbleStateMachine(&pebble.Options{})
+	ctx := context.Background()
+	dir := t.TempDir()
+	if _, err := s.Open(ctx, dir, nil); err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close(context.Background()) })
+
+	stop := make(chan struct{})
+	readerDone := make(chan struct{})
+	go func() {
+		defer close(readerDone)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			_, _ = s.Lookup(ctx, "k")
+			_, _ = s.Lookup(ctx, statedigest.Query{})
+			if snap, err := s.PrepareSnapshot(); err == nil {
+				_ = s.SaveSnapshot(ctx, snap, io.Discard, make(chan struct{}))
+			}
+		}
+	}()
+	for i := 0; i < 20; i++ {
+		// Close may report the reader's prepared, not yet saved snapshot as
+		// leaked; the database closes regardless, and the save that follows
+		// is refused as a snapshot of a closed store.
+		_ = s.Close(ctx)
+		if _, err := s.Open(ctx, dir, nil); err != nil {
+			t.Fatalf("Open %d: %v", i, err)
+		}
+	}
+	close(stop)
+	<-readerDone
+}
