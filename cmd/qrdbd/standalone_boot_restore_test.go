@@ -6,11 +6,14 @@ import (
 	"errors"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"reflect"
 	"sort"
 	"syscall"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/audit"
+	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
@@ -90,6 +93,17 @@ func TestStandaloneUnits_SourcesWithTenantRegistry(t *testing.T) {
 		t.Fatalf("system databases = %v, want %v", srcs[0].Unit.Databases, want)
 	}
 
+	create := []service.BackupUnit{{Kind: service.BackupUnitTenant, TenantID: "t-restored"}}
+	// The restore creates a tenant the node lacks: on a node with no
+	// per-tenant store registry the create fails closed, naming it.
+	var hostErr *server.TenantHostError
+	if _, err := units.sources(context.Background(), create); !errors.As(err, &hostErr) || hostErr.TenantID != "t-restored" {
+		t.Fatalf("sources(create t-restored) = %v, want *server.TenantHostError for t-restored", err)
+	}
+	if srcs, err := units.sources(context.Background(), nil); err != nil || len(srcs) != 1 {
+		t.Fatalf("sources after a failed create = %d, %v; want the system unit alone", len(srcs), err)
+	}
+
 	boom := errors.New("catalog unavailable")
 	units.attachDatabases(func(context.Context) ([]string, error) { return nil, boom })
 	if _, err := units.sources(context.Background(), nil); !errors.Is(err, boom) {
@@ -120,21 +134,31 @@ func seedBootRestoreBackup(t *testing.T) (backupDir, keyDir string, trail []byte
 // --restore-backup-id: the trail, the system unit and the tenant units
 // import in boot order, then the daemon serves and shuts down cleanly.
 func TestRunStart_Standalone_BootRestoreServes(t *testing.T) {
-	backupDir, keyDir, trail := seedBootRestoreBackup(t)
-	dataDir := t.TempDir()
-	serving := servingHook(t)
-	done := startDaemon(t, func(p daemonPorts) daemonLaunch {
-		f := standaloneStartFlags(dataDir, p, "")
-		f.backupDir, f.backupKeyDir, f.restoreBackupID = backupDir, keyDir, "boot"
-		return runStartLaunch(t, f, hookFired(serving))
-	})
-	if err := signalUntilReturn(t, done, syscall.SIGTERM); err != nil {
-		t.Fatalf("runStart returned an error after a restored boot: %v", err)
-	}
-	resetSignalHandlers(syscall.SIGINT, syscall.SIGTERM)
-	got, err := os.ReadFile(complianceAuditPath(dataDir))
-	if err != nil || !bytes.HasPrefix(got, trail) {
-		t.Fatalf("trail = %q, %v; want the backup's records first", got, err)
+	for _, tc := range []struct {
+		name string
+		seal qrdbconfig.SealConfig
+	}{
+		{"no-barrier", qrdbconfig.SealConfig{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			backupDir, keyDir, trail := seedBootRestoreBackup(t)
+			dataDir := t.TempDir()
+			serving := servingHook(t)
+			done := startDaemon(t, func(p daemonPorts) daemonLaunch {
+				f := standaloneStartFlags(dataDir, p, "")
+				f.sealConfig = tc.seal
+				f.backupDir, f.backupKeyDir, f.restoreBackupID = backupDir, keyDir, "boot"
+				return runStartLaunch(t, f, hookFired(serving))
+			})
+			if err := signalUntilReturn(t, done, syscall.SIGTERM); err != nil {
+				t.Fatalf("runStart returned an error after a restored boot: %v", err)
+			}
+			resetSignalHandlers(syscall.SIGINT, syscall.SIGTERM)
+			got, err := os.ReadFile(complianceAuditPath(dataDir))
+			if err != nil || !bytes.HasPrefix(got, trail) {
+				t.Fatalf("trail = %q, %v; want the backup's records first", got, err)
+			}
+		})
 	}
 }
 
@@ -146,5 +170,32 @@ func TestRunStart_Standalone_BootRestoreWithoutSourceFails(t *testing.T) {
 	var src *RestoreBackupSourceRequiredError
 	if err := runStartUntilExit(t, f); !errors.As(err, &src) {
 		t.Fatalf("runStart = %v, want *RestoreBackupSourceRequiredError", err)
+	}
+}
+
+// TestRestoreStandaloneFromBackup_FailsByPhase: an unreadable backup
+// store fails the open phase, and an id the store does not hold fails
+// the verify phase; neither imports anything.
+func TestRestoreStandaloneFromBackup_FailsByPhase(t *testing.T) {
+	notADir := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(notADir, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	backupDir, keyDir, _ := seedBootRestoreBackup(t)
+	for _, tc := range []struct {
+		name, phase string
+		f           *startFlags
+	}{
+		{"open", "open-backup-store", &startFlags{backupDir: notADir, restoreBackupID: "boot"}},
+		{"verify", "verify", &startFlags{backupDir: backupDir, backupKeyDir: keyDir, restoreBackupID: "absent"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newStandaloneUnits(nil).provider(complianceAuditPath(t.TempDir()))
+			err := restoreStandaloneFromBackup(context.Background(), tc.f, p, service.RestorePartAll, nil, audit.FailClosed)
+			var re *RestoreBackupError
+			if !errors.As(err, &re) || re.Phase != tc.phase {
+				t.Fatalf("restore = %v, want *RestoreBackupError phase %q", err, tc.phase)
+			}
+		})
 	}
 }
