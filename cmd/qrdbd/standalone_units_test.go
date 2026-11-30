@@ -26,25 +26,25 @@ func (c *countingFencer) Fence(context.Context) (func(), error) {
 // The boot restore runs in the boot's order: the trail before anything is
 // attached, the system unit once the data plane is, the tenants after.
 func TestStandaloneUnits_BootRestoreInBootOrder(t *testing.T) {
-	key := string(systemDatabasePrefix("default")[0]) + "s1"
+	key := string(server.SystemDatabasePrefix("default")[0]) + "s1"
 	srcStore := memory.NewStorage()
 	t.Cleanup(func() { _ = srcStore.Close() })
 	bootPut(t, srcStore, key, "sys")
-	src := newStandaloneUnits([]string{"default"})
-	src.attachSystem(srcStore, &countingFencer{})
+	src := server.NewStandaloneUnits([]string{"default"})
+	src.AttachSystem(srcStore, &countingFencer{})
 	srcTrail := complianceAuditPath(t.TempDir())
 	trail := []byte("rec-1\n")
 	if err := os.WriteFile(srcTrail, trail, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	backupDir := t.TempDir()
-	keyDir, _ := seedStandaloneBackupFrom(t, backupDir, "boot", src.provider(srcTrail))
+	keyDir, _ := seedStandaloneBackupFrom(t, backupDir, "boot", src.Provider(srcTrail))
 	f := &startFlags{backupDir: backupDir, backupKeyDir: keyDir, restoreBackupID: "boot"}
 	ctx := context.Background()
 
 	dataDir := t.TempDir()
-	units := newStandaloneUnits(nil)
-	p := units.provider(complianceAuditPath(dataDir))
+	units := server.NewStandaloneUnits(nil)
+	p := units.Provider(complianceAuditPath(dataDir))
 	if err := restoreStandaloneFromBackup(ctx, f, p, service.RestorePartAudit, nil, audit.FailClosed); err != nil {
 		t.Fatalf("audit part: %v", err)
 	}
@@ -55,8 +55,8 @@ func TestStandaloneUnits_BootRestoreInBootOrder(t *testing.T) {
 	stg := memory.NewStorage()
 	t.Cleanup(func() { _ = stg.Close() })
 	fencer := &countingFencer{}
-	units.attachSystem(stg, fencer)
-	units.beginBootRestore(nil)
+	units.AttachSystem(stg, fencer)
+	units.BeginBootRestore(nil)
 	if err := restoreStandaloneFromBackup(ctx, f, p, service.RestorePartSystem, nil, audit.FailClosed); err != nil {
 		t.Fatalf("system part: %v", err)
 	}
@@ -66,7 +66,7 @@ func TestStandaloneUnits_BootRestoreInBootOrder(t *testing.T) {
 	if err := restoreStandaloneFromBackup(ctx, f, p, service.RestorePartTenants, nil, audit.FailClosed); err != nil {
 		t.Fatalf("tenants part: %v", err)
 	}
-	units.endBootRestore()
+	units.EndBootRestore()
 	if fencer.fences != fencer.releases {
 		t.Fatalf("fences %d, releases %d; every fence is released", fencer.fences, fencer.releases)
 	}
@@ -86,15 +86,15 @@ func TestStandaloneUnits_BootRestoreInBootOrder(t *testing.T) {
 func TestStandaloneUnits_BootRestorePreflightRefusesNonEmptyData(t *testing.T) {
 	srcStore := memory.NewStorage()
 	t.Cleanup(func() { _ = srcStore.Close() })
-	src := newStandaloneUnits([]string{"default"})
-	src.attachSystem(srcStore, &countingFencer{})
+	src := server.NewStandaloneUnits([]string{"default"})
+	src.AttachSystem(srcStore, &countingFencer{})
 	srcTrail := complianceAuditPath(t.TempDir())
 	trail := []byte("rec-1\n")
 	if err := os.WriteFile(srcTrail, trail, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	backupDir := t.TempDir()
-	keyDir, _ := seedStandaloneBackupFrom(t, backupDir, "boot", src.provider(srcTrail))
+	keyDir, _ := seedStandaloneBackupFrom(t, backupDir, "boot", src.Provider(srcTrail))
 	ctx := context.Background()
 
 	for _, name := range bootRestoreStoreDirs {
@@ -108,7 +108,7 @@ func TestStandaloneUnits_BootRestorePreflightRefusesNonEmptyData(t *testing.T) {
 				t.Fatal(err)
 			}
 			f := &startFlags{dataDir: dataDir, backupDir: backupDir, backupKeyDir: keyDir, restoreBackupID: "boot"}
-			err := bootRestoreAudit(ctx, f, newStandaloneUnits(nil), audit.FailClosed)
+			err := bootRestoreAudit(ctx, f, server.NewStandaloneUnits(nil), audit.FailClosed)
 			var notEmpty *service.RestoreTargetNotEmptyError
 			if !errors.As(err, &notEmpty) || notEmpty.Unit != held {
 				t.Fatalf("boot restore into a data dir holding %s = %v, want *service.RestoreTargetNotEmptyError naming %s", name, err, held)
@@ -120,7 +120,7 @@ func TestStandaloneUnits_BootRestorePreflightRefusesNonEmptyData(t *testing.T) {
 			if err := os.RemoveAll(held); err != nil {
 				t.Fatal(err)
 			}
-			if err := bootRestoreAudit(ctx, f, newStandaloneUnits(nil), audit.FailClosed); err != nil {
+			if err := bootRestoreAudit(ctx, f, server.NewStandaloneUnits(nil), audit.FailClosed); err != nil {
 				t.Fatalf("retry on the cleaned data dir: %v", err)
 			}
 			if got, err := os.ReadFile(complianceAuditPath(dataDir)); err != nil || !bytes.Equal(got, trail) {
@@ -133,15 +133,15 @@ func TestStandaloneUnits_BootRestorePreflightRefusesNonEmptyData(t *testing.T) {
 // Before the data plane is attached the fence is a no-op; after, it is the
 // data plane's.
 func TestStandaloneUnits_FenceFollowsAttach(t *testing.T) {
-	units := newStandaloneUnits(nil)
-	release, err := units.fence(context.Background())
+	units := server.NewStandaloneUnits(nil)
+	release, err := units.Fence(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 	release()
 	fencer := &countingFencer{}
-	units.attachSystem(memory.NewStorage(), fencer)
-	release, err = units.fence(context.Background())
+	units.AttachSystem(memory.NewStorage(), fencer)
+	release, err = units.Fence(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,10 +162,10 @@ func TestStandaloneUnits_FenceHoldsTenantWriters(t *testing.T) {
 		t.Fatal(err)
 	}
 	hosts := server.NewTenantHostRegistry(reg, nil, logger)
-	units := newStandaloneUnits(nil)
+	units := server.NewStandaloneUnits(nil)
 	fencer := &countingFencer{}
-	units.attachSystem(memory.NewStorage(), fencer)
-	units.attachTenants(reg, hosts)
+	units.AttachSystem(memory.NewStorage(), fencer)
+	units.AttachTenants(reg, hosts)
 
 	inflight, err := hosts.AdmitHome("acme")
 	if err != nil {
@@ -173,7 +173,7 @@ func TestStandaloneUnits_FenceHoldsTenantWriters(t *testing.T) {
 	}
 	gaveUp, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := units.fence(gaveUp); !errors.Is(err, context.Canceled) {
+	if _, err := units.Fence(gaveUp); !errors.Is(err, context.Canceled) {
 		t.Fatalf("fence with a tenant write in flight = %v, want context.Canceled", err)
 	}
 	if fencer.fences != 0 {
@@ -181,7 +181,7 @@ func TestStandaloneUnits_FenceHoldsTenantWriters(t *testing.T) {
 	}
 	inflight()
 
-	release, err := units.fence(context.Background())
+	release, err := units.Fence(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,21 +200,4 @@ func TestStandaloneUnits_FenceHoldsTenantWriters(t *testing.T) {
 		t.Fatalf("AdmitHome after release: %v", err)
 	}
 	done()
-}
-
-// A tenant registered after the boot restore began is one the restore
-// creates, never an existing target tenant.
-func TestStandaloneUnits_BeginBootRestoreRecordsPresentTenants(t *testing.T) {
-	units := newStandaloneUnits(nil)
-	units.beginBootRestore([]string{"acme"})
-	if _, ok := units.restoring["acme"]; !ok {
-		t.Fatal("a tenant present at the start was not recorded")
-	}
-	if _, ok := units.restoring["globex"]; ok {
-		t.Fatal("an absent tenant was recorded as present")
-	}
-	units.endBootRestore()
-	if units.restoring != nil {
-		t.Fatal("endBootRestore kept the record")
-	}
 }

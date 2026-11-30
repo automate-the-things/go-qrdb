@@ -50,7 +50,7 @@ func sortedNames(names ...string) []string {
 // TestSystemDatabaseLister_SortsDedupsAndAlwaysHoldsDefault: the system
 // unit's database list always names the default database once, sorted.
 func TestSystemDatabaseLister_SortsDedupsAndAlwaysHoldsDefault(t *testing.T) {
-	list := systemDatabaseLister(listingDatabases{names: []string{"zeta", tenant.DefaultDatabase, "alpha", "zeta"}})
+	list := server.SystemDatabaseLister(listingDatabases{names: []string{"zeta", tenant.DefaultDatabase, "alpha", "zeta"}})
 	got, err := list(context.Background(), tenantid.System)
 	if err != nil {
 		t.Fatal(err)
@@ -59,7 +59,7 @@ func TestSystemDatabaseLister_SortsDedupsAndAlwaysHoldsDefault(t *testing.T) {
 		t.Fatalf("databases = %v, want %v", got, want)
 	}
 	boom := errors.New("catalog unavailable")
-	if _, err := systemDatabaseLister(listingDatabases{err: boom})(context.Background(), tenantid.System); !errors.Is(err, boom) {
+	if _, err := server.SystemDatabaseLister(listingDatabases{err: boom})(context.Background(), tenantid.System); !errors.Is(err, boom) {
 		t.Fatalf("lister error = %v, want %v", err, boom)
 	}
 }
@@ -76,14 +76,14 @@ func TestStandaloneUnits_SourcesWithTenantRegistry(t *testing.T) {
 	}
 	stg := memory.NewStorage()
 	t.Cleanup(func() { _ = stg.Close() })
-	units := newStandaloneUnits([]string{"default"})
-	units.attachSystem(stg, &countingFencer{})
-	units.attachDatabases(systemDatabaseLister(listingDatabases{names: []string{"app"}}))
-	units.attachTenants(reg, server.NewTenantHostRegistry(reg, nil, logger))
-	units.beginBootRestore(nil)
-	defer units.endBootRestore()
+	units := server.NewStandaloneUnits([]string{"default"})
+	units.AttachSystem(stg, &countingFencer{})
+	units.AttachDatabases(server.SystemDatabaseLister(listingDatabases{names: []string{"app"}}))
+	units.AttachTenants(reg, server.NewTenantHostRegistry(reg, nil, logger))
+	units.BeginBootRestore(nil)
+	defer units.EndBootRestore()
 
-	srcs, err := units.sources(context.Background(), nil)
+	srcs, err := units.Sources(context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,16 +98,16 @@ func TestStandaloneUnits_SourcesWithTenantRegistry(t *testing.T) {
 	// The restore creates a tenant the node lacks: on a node with no
 	// per-tenant store registry the create fails closed, naming it.
 	var hostErr *server.TenantHostError
-	if _, err := units.sources(context.Background(), create); !errors.As(err, &hostErr) || hostErr.TenantID != "t-restored" {
+	if _, err := units.Sources(context.Background(), create); !errors.As(err, &hostErr) || hostErr.TenantID != "t-restored" {
 		t.Fatalf("sources(create t-restored) = %v, want *server.TenantHostError for t-restored", err)
 	}
-	if srcs, err := units.sources(context.Background(), nil); err != nil || len(srcs) != 1 {
+	if srcs, err := units.Sources(context.Background(), nil); err != nil || len(srcs) != 1 {
 		t.Fatalf("sources after a failed create = %d, %v; want the system unit alone", len(srcs), err)
 	}
 
 	boom := errors.New("catalog unavailable")
-	units.attachDatabases(func(context.Context, string) ([]string, error) { return nil, boom })
-	if _, err := units.sources(context.Background(), nil); !errors.Is(err, boom) {
+	units.AttachDatabases(func(context.Context, string) ([]string, error) { return nil, boom })
+	if _, err := units.Sources(context.Background(), nil); !errors.Is(err, boom) {
 		t.Fatalf("sources error = %v, want %v", err, boom)
 	}
 }
@@ -118,16 +118,16 @@ func seedBootRestoreBackup(t *testing.T) (backupDir, keyDir string, trail []byte
 	t.Helper()
 	srcStore := memory.NewStorage()
 	t.Cleanup(func() { _ = srcStore.Close() })
-	bootPut(t, srcStore, string(systemDatabasePrefix("default")[0])+"restored", "sys")
-	src := newStandaloneUnits([]string{"default"})
-	src.attachSystem(srcStore, &countingFencer{})
+	bootPut(t, srcStore, string(server.SystemDatabasePrefix("default")[0])+"restored", "sys")
+	src := server.NewStandaloneUnits([]string{"default"})
+	src.AttachSystem(srcStore, &countingFencer{})
 	srcTrail := complianceAuditPath(t.TempDir())
 	trail = []byte("rec-1\n")
 	if err := os.WriteFile(srcTrail, trail, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	backupDir = t.TempDir()
-	keyDir, _ = seedStandaloneBackupFrom(t, backupDir, "boot", src.provider(srcTrail))
+	keyDir, _ = seedStandaloneBackupFrom(t, backupDir, "boot", src.Provider(srcTrail))
 	return backupDir, keyDir, trail
 }
 
@@ -191,7 +191,7 @@ func TestRestoreStandaloneFromBackup_FailsByPhase(t *testing.T) {
 		{"verify", "verify", &startFlags{backupDir: backupDir, backupKeyDir: keyDir, restoreBackupID: "absent"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			p := newStandaloneUnits(nil).provider(complianceAuditPath(t.TempDir()))
+			p := server.NewStandaloneUnits(nil).Provider(complianceAuditPath(t.TempDir()))
 			err := restoreStandaloneFromBackup(context.Background(), tc.f, p, service.RestorePartAll, nil, audit.FailClosed)
 			var re *RestoreBackupError
 			if !errors.As(err, &re) || re.Phase != tc.phase {

@@ -1627,7 +1627,7 @@ func runStart(f *startFlags) (err error) {
 	// trail file must hold the backup's records before this process opens
 	// it and appends its own (#1777). The data units follow after unseal.
 	bootRestore := f.mode == capabilities.ModeStandalone && f.restoreBackupID != ""
-	units := newStandaloneUnits(nil)
+	units := server.NewStandaloneUnits(nil)
 	if bootRestore {
 		if err := bootRestoreAudit(sigCtx, f, units, auditPolicy); err != nil {
 			return err
@@ -1875,7 +1875,7 @@ func runStart(f *startFlags) (err error) {
 				nodeCloser = localDataPlaneCloser{local: local, storage: stg}
 				slog.Info("standalone mode: raft-free data plane composed",
 					slog.String("backend", string(localBackend)))
-				units.attachSystem(stg, local)
+				units.AttachSystem(stg, local)
 				if bootRestore {
 					// Unsealed, and nothing has written the system store
 					// yet: import the system unit before the catalog,
@@ -1884,8 +1884,8 @@ func runStart(f *startFlags) (err error) {
 					if sealSub != nil && sealSub.BarrierRegistry != nil {
 						present = sealSub.BarrierRegistry.ListTenants()
 					}
-					units.beginBootRestore(present)
-					if err := restoreStandaloneFromBackup(sigCtx, f, units.provider(complianceAuditPath(f.dataDir)),
+					units.BeginBootRestore(present)
+					if err := restoreStandaloneFromBackup(sigCtx, f, units.Provider(complianceAuditPath(f.dataDir)),
 						service.RestorePartSystem, complianceAudit, auditPolicy); err != nil {
 						_ = nodeCloser.Close()
 						return err
@@ -2088,7 +2088,7 @@ func runStart(f *startFlags) (err error) {
 			// each isolated tenant, the compliance trail (#1777).
 			var unitProvider service.StandaloneUnitProvider
 			if standalone {
-				unitProvider = units.provider(complianceAuditPath(f.dataDir))
+				unitProvider = units.Provider(complianceAuditPath(f.dataDir))
 			}
 			svcNode, err := lifecycle.BuildServices(sigCtx, lifecycle.Infra{
 				StandaloneUnits:      unitProvider,
@@ -2308,7 +2308,7 @@ func runStart(f *startFlags) (err error) {
 			collectionSvc := svcNode.Collection
 			dbSvc := svcNode.Database
 			if standalone && dbSvc != nil {
-				units.attachDatabases(systemDatabaseLister(dbSvc))
+				units.AttachDatabases(server.SystemDatabaseLister(dbSvc))
 			}
 			vectorSvc := svcNode.Vector
 			barrierSvc := svcNode.Barrier
@@ -2630,15 +2630,15 @@ func runStart(f *startFlags) (err error) {
 				slog.Warn("isolated tenants' home stores are not available on this node; their requests fail closed")
 			}
 			if standalone && barrierRegistry != nil {
-				units.attachTenants(barrierRegistry, tenantHostReg)
+				units.AttachTenants(barrierRegistry, tenantHostReg)
 			}
 			if standalone && bootRestore {
 				// The tenant units import once their barriers and hosts
 				// exist and before any listener opens; a failure stops
 				// the boot with its error (#1777).
-				err := restoreStandaloneFromBackup(sigCtx, f, units.provider(complianceAuditPath(f.dataDir)),
+				err := restoreStandaloneFromBackup(sigCtx, f, units.Provider(complianceAuditPath(f.dataDir)),
 					service.RestorePartTenants, complianceAudit, auditPolicy)
-				units.endBootRestore()
+				units.EndBootRestore()
 				if err != nil {
 					return err
 				}
