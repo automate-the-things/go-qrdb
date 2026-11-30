@@ -18,7 +18,9 @@ function pemArmour(blockType: string, body: string): string {
 
 async function openCerts(page: Page): Promise<void> {
   await page.goto("/");
-  await expect(page.locator(".breadcrumbs").getByText("Dashboard")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(
+    page.locator(".breadcrumbs").getByText("Home"),
+  ).toBeVisible({ timeout: LOAD_TIMEOUT });
   await page.locator("aside").getByText("Certificates").click();
   await expect(page.getByRole("heading", { name: "Certificates", exact: true })).toBeVisible({ timeout: LOAD_TIMEOUT });
 }

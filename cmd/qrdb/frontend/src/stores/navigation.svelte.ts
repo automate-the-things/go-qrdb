@@ -49,6 +49,7 @@ export type AdminView =
     | 'rebalance'
     | 'credentials'
     | 'audit-log'
+    | 'metrics'
     | 'daemon'
     | 'settings';
 
@@ -91,7 +92,7 @@ export type NavContext =
 
 /** Human-readable labels for admin views used in breadcrumbs and tooltips. */
 export const ADMIN_VIEW_LABELS: Readonly<Record<AdminView, string>> = {
-    'dashboard': 'Dashboard',
+    'dashboard': 'Home',
     'cluster': 'Cluster',
     'topology': 'Topology',
     'seal-manager': 'Seal Manager',
@@ -109,6 +110,7 @@ export const ADMIN_VIEW_LABELS: Readonly<Record<AdminView, string>> = {
     'rebalance': 'Rebalance',
     'credentials': 'Credentials',
     'audit-log': 'Audit Log',
+    'metrics': 'Metrics',
     'daemon': 'Daemon',
     'settings': 'Settings',
 } as const;

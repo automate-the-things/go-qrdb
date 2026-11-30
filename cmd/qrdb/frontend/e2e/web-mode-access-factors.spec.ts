@@ -60,7 +60,7 @@ async function mockFactors(page: Page): Promise<Seen[]> {
 
 async function openFactors(page: Page): Promise<void> {
   await page.goto("/");
-  await expect(page.locator(".breadcrumbs").getByText("Dashboard")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({ timeout: LOAD_TIMEOUT });
   await page.locator("aside").getByText("Auth factors", { exact: true }).click();
   await expect(page.getByTestId("factors-pick")).toBeVisible({ timeout: LOAD_TIMEOUT });
 }

@@ -11,6 +11,7 @@ import {
   Activity,
   Archive,
   Building2,
+  ChartLine,
   ClipboardList,
   FileText,
   ScrollText,
@@ -67,7 +68,7 @@ export function railGroups(
     {
       id: "home",
       title: "Home",
-      items: [{ view: "dashboard", label: "Dashboard", icon: LayoutDashboard }],
+      items: [{ view: "dashboard", label: "Home", icon: LayoutDashboard }],
     },
     {
       id: "databases",
@@ -118,6 +119,7 @@ export function railGroups(
       items: [
         { view: "backups", label: "Backups", icon: Archive },
         { view: "audit-log", label: "Audit Log", icon: ClipboardList },
+        { view: "metrics", label: "Metrics", icon: ChartLine },
         { view: "settings", label: "Settings", icon: SettingsIcon },
         // Only an external profile has a qrdbd OS process to start and stop.
         ...(isDesktop() && profileType === "external"

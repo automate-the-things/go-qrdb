@@ -30,7 +30,7 @@ async function mockList(page: Page): Promise<void> {
 
 async function openCerts(page: Page, hash = ""): Promise<void> {
   await page.goto("/");
-  await expect(page.locator(".breadcrumbs").getByText("Dashboard")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({ timeout: LOAD_TIMEOUT });
   if (hash === "") {
     await page.locator("aside").getByText("Certificates").click();
   } else {

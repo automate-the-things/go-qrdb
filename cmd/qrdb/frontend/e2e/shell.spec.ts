@@ -28,7 +28,7 @@ async function openApp(page: Page, hash = ""): Promise<void> {
 test.describe("Shell", () => {
   test("a rail page writes its route to the hash and back returns to the last one", async ({ page }) => {
     await openApp(page);
-    await expect(currentPage(page)).toHaveText("Dashboard", { timeout: LOAD_TIMEOUT });
+    await expect(currentPage(page)).toHaveText("Home", { timeout: LOAD_TIMEOUT });
 
     await page.getByTestId("rail").getByRole("button", { name: "Users", exact: true }).click();
     await expect(currentPage(page)).toHaveText("Users");
@@ -53,7 +53,7 @@ test.describe("Shell", () => {
 
   test("the command palette goes to a page by name and Escape closes it", async ({ page }) => {
     await openApp(page);
-    await expect(currentPage(page)).toHaveText("Dashboard", { timeout: LOAD_TIMEOUT });
+    await expect(currentPage(page)).toHaveText("Home", { timeout: LOAD_TIMEOUT });
 
     await page.keyboard.press("Control+k");
     const input = page.getByTestId("command-palette-input");
@@ -90,7 +90,7 @@ test.describe("Shell", () => {
   test("below 900px the rail is a drawer that closes after a navigation", async ({ page }) => {
     await page.setViewportSize({ width: 800, height: 900 });
     await page.goto("/");
-    await expect(currentPage(page)).toHaveText("Dashboard", { timeout: LOAD_TIMEOUT });
+    await expect(currentPage(page)).toHaveText("Home", { timeout: LOAD_TIMEOUT });
     const rail = page.getByTestId("rail");
     await expect(rail).not.toBeInViewport();
 

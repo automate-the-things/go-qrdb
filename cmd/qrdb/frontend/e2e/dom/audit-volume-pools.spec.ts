@@ -187,21 +187,21 @@ test("a backup create appears in the audit log (UI ↔ live daemon)", async ({ p
   // An audited admin action: create a plaintext local backup.
   await openView(page, "Backups", "Backups");
   const destination = join(daemon!.dataDir, "ui-audit-backup");
-  await page.getByRole("button", { name: "Create Backup" }).click();
-  const modal = page.locator(".modal-box").filter({ hasText: "Create Backup" });
+  await page.getByTestId("backups-create").click();
+  const modal = page.getByTestId("backup-create-sheet");
   await expect(modal).toBeVisible();
-  await modal.getByPlaceholder("/var/backups/qrdb/backup-001 or s3://bucket/key").fill(destination);
-  await modal.locator("select").nth(1).selectOption("none");
-  await modal.getByRole("button", { name: "Create", exact: true }).click();
-  const created = page.getByText(/Backup "[^"]+" created/).first();
+  await modal.getByLabel("Destination").fill(destination);
+  await modal.getByLabel("Encryption").selectOption("none");
+  await page.getByTestId("backup-create-submit").click();
+  const created = page.getByText(/Backup (\S+) created/).first();
   await expect(created).toBeVisible({ timeout: LOAD_TIMEOUT });
-  const id = /Backup "([^"]+)" created/.exec((await created.textContent()) ?? "")?.[1] ?? "";
+  const id = /Backup (\S+) created/.exec((await created.textContent()) ?? "")?.[1] ?? "";
   expect(id).not.toBe("");
 
   // Audit Log: filtered to this backup, its create is listed (the server
   // records a "permitted" decision and then the "success" outcome).
   const resource = `backup:${id}`;
-  await openView(page, "Audit Log", "Audit Log");
+  await openView(page, "Audit Log", "Audit log");
   await expect(page.getByRole("row").filter({ hasText: "posture-change" }).first()).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
@@ -218,9 +218,10 @@ test("a backup create appears in the audit log (UI ↔ live daemon)", async ({ p
 
   // Selecting the event opens its detail with the server's record.
   await success.click();
-  await expect(page.getByRole("cell", { name: resource, exact: true }).last()).toBeVisible();
-  await expect(page.getByRole("cell", { name: "backup.create", exact: true }).last()).toBeVisible();
-  await expect(page.getByText(destination).last()).toBeVisible();
+  const detail = page.getByTestId("audit-event");
+  await expect(detail.locator("dd", { hasText: new RegExp(`^${resource}$`) })).toBeVisible();
+  await expect(detail.locator("dd", { hasText: /^backup\.create$/ })).toBeVisible();
+  await expect(detail.getByText(destination)).toBeVisible();
 
   expect(errors).toEqual([]);
 });

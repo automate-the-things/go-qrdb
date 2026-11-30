@@ -18,7 +18,7 @@ async function openTenants(page: Page): Promise<void> {
     void route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ tenants: [], total: 0 }) });
   });
   await page.goto("/");
-  await expect(page.locator(".breadcrumbs").getByText("Dashboard")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({ timeout: LOAD_TIMEOUT });
   await page.locator("aside").getByText("Tenants").click();
   await expect(page.locator(".breadcrumbs").getByText("Tenants")).toBeVisible({ timeout: LOAD_TIMEOUT });
 }

@@ -75,9 +75,10 @@
   import DatabaseWizard from "../components/wizard/database/DatabaseWizard.svelte";
 
   // Admin views
-  import Dashboard from "./admin/Dashboard.svelte";
-  import Cluster from "./admin/Cluster.svelte";
-  import Topology from "./admin/Topology.svelte";
+  import HomePage from "./home/HomePage.svelte";
+  import MetricsPage from "./ops/MetricsPage.svelte";
+  import Cluster from "./cluster/ClusterPage.svelte";
+  import Topology from "./cluster/TopologyPage.svelte";
   import SealManager from "./admin/SealManager.svelte";
   import UsersPage from "./admin/access/users/UsersPage.svelte";
   import RolesPage from "./admin/access/roles/RolesPage.svelte";
@@ -87,12 +88,12 @@
   import PoliciesPage from "./admin/access/policies/PoliciesPage.svelte";
   import PermissionsPage from "./admin/access/permissions/PermissionsPage.svelte";
   import AuthFactorsPage from "./admin/access/factors/AuthFactorsPage.svelte";
-  import AuditLog from "./admin/AuditLog.svelte";
+  import AuditLog from "./ops/AuditPage.svelte";
   import DatabaseManager from "./admin/DatabaseManager.svelte";
-  import BackupManager from "./admin/BackupManager.svelte";
-  import RebalancePanel from "./admin/RebalancePanel.svelte";
+  import BackupManager from "./ops/BackupsPage.svelte";
+  import RebalancePanel from "./cluster/RebalancePage.svelte";
   import CredentialManager from "./admin/CredentialManager.svelte";
-  import Settings from "./admin/Settings.svelte";
+  import Settings from "./ops/SettingsPage.svelte";
   import DaemonPanel from "../components/admin/DaemonPanel.svelte";
   import TenantsPage from "./admin/access/tenants/TenantsPage.svelte";
 
@@ -594,7 +595,9 @@
         <!-- ── Server admin views ────────────────────────────────────── -->
         <div class="w-full p-6">
           {#if navStore.context.view === 'dashboard'}
-            <Dashboard {client} />
+            <HomePage {client} />
+          {:else if navStore.context.view === 'metrics'}
+            <MetricsPage {client} />
           {:else if navStore.context.view === 'cluster'}
             <Cluster {client} />
           {:else if navStore.context.view === 'topology'}

@@ -16,7 +16,9 @@
 -->
 <script lang="ts">
   import type { Client, CeremonyHolderCertificate, CeremonyInitializeRequest, CeremonyOfficerRequest, OfficerStatus } from "@qrdb/sdk";
-  import { ShieldCheck, AlertCircle, AlertTriangle, RefreshCw, CheckCircle, Clock, Copy, Download } from "@lucide/svelte";
+  import { ShieldCheck, AlertCircle, AlertTriangle, RefreshCw, Copy, Download } from "@lucide/svelte";
+  import { Button, Field, IconButton, StatusDot, Table, TextInput } from "./ui/index.ts";
+  import type { Column } from "./ui/types.ts";
   import StepIndicator from "./wizard/StepIndicator.svelte";
   import StepGlobalBarrier from "./wizard/setup/StepGlobalBarrier.svelte";
   import StepAdminCredential from "./wizard/setup/StepAdminCredential.svelte";
@@ -76,6 +78,15 @@
 
   // Holder claim status (polled after shamir init).
   let officerStatuses: OfficerStatus[] = $state([]);
+
+  /** The holder claim status table's columns. */
+  const claimColumns: readonly Column<OfficerStatus>[] = [
+    { id: "username", label: "Holder", mono: true },
+    { id: "role", label: "Role" },
+    { id: "shareIndex", label: "Share", numeric: true },
+    { id: "enrolledAt", label: "Enrolled", value: (o) => new Date(o.enrolledAt).toLocaleDateString() },
+    { id: "status", label: "Status", value: (o) => (o.claimedAt ? "Claimed" : "Pending") },
+  ];
   let claimStatusLoading: boolean = $state(false);
 
   // ---------------------------------------------------------------------------
@@ -283,10 +294,10 @@
     <!-- Header -->
     <div class="mb-8 text-center">
       <div class="flex items-center justify-center gap-3 mb-2">
-        <ShieldCheck class="text-primary h-8 w-8" strokeWidth={2} />
-        <h1 class="text-3xl font-bold">Server Initialization</h1>
+        <ShieldCheck class="size-8 text-verdigris" strokeWidth={2} aria-hidden="true" />
+        <h1 class="text-3xl font-semibold text-bone">Server initialization</h1>
       </div>
-      <p class="text-base-content/60 mt-1 text-sm">
+      <p class="mt-1 text-sm text-lichen">
         Configure encryption for your newly connected QRDB server.
       </p>
     </div>
@@ -299,18 +310,17 @@
     {/if}
 
     <!-- Step content -->
-    <div class="card bg-base-100 shadow-xl">
-      <div class="card-body">
+    <section class="flex flex-col gap-4 rounded-md border border-pewter bg-basalt p-6" data-testid="server-init-step">
 
         <!-- ------------------------------------------------------------------ -->
         <!-- Step: barrier                                                       -->
         <!-- ------------------------------------------------------------------ -->
         {#if currentStep === "barrier"}
           {#if applyError}
-            <div role="alert" class="alert alert-error mb-4 text-sm">
-              <AlertCircle class="h-4 w-4 shrink-0" />
+            <p role="alert" class="flex items-start gap-2 rounded-md border border-wax p-3 text-sm text-bone">
+              <AlertCircle class="size-4 shrink-0 text-wax" aria-hidden="true" />
               <span>{applyError}</span>
-            </div>
+            </p>
           {/if}
           <StepGlobalBarrier onNext={handleBarrierNext} onBack={handleBarrierBack} />
 
@@ -320,8 +330,8 @@
         {:else if currentStep === "officers"}
           <div class="flex flex-col gap-6">
             <div class="text-center">
-              <h2 class="text-2xl font-bold">Enrol Share Holders</h2>
-              <p class="text-base-content/70 mt-2 text-sm">
+              <h2 class="text-2xl font-semibold text-bone">Enrol share holders</h2>
+              <p class="mt-2 text-sm text-lichen">
                 Each holder — a Security Officer or a key custodian — provides a
                 CSR generated offline. The server's CA issues the holder
                 certificate once initialization runs (next step), which you
@@ -333,12 +343,12 @@
 
             <CeremonyOfficerForms count={totalOfficers} bind:officers />
 
-            <div class="flex justify-between mt-2">
-              <button class="btn btn-ghost" onclick={handleOfficersBack} data-testid="officers-back-btn">
+            <div class="mt-2 flex justify-between">
+              <Button variant="ghost" onclick={handleOfficersBack} data-testid="officers-back-btn">
                 Back
-              </button>
-              <button
-                class="btn btn-primary"
+              </Button>
+              <Button
+                variant="primary"
                 onclick={handleOfficersNext}
                 disabled={!allOfficersFilled}
                 data-testid="officers-next-btn"
@@ -347,7 +357,7 @@
                 {#if !allOfficersFilled}
                   <span class="text-xs opacity-70">({officers.length}/{totalOfficers})</span>
                 {/if}
-              </button>
+              </Button>
             </div>
           </div>
 
@@ -356,47 +366,51 @@
         <!-- ------------------------------------------------------------------ -->
         {:else if currentStep === "admin"}
           {#if applyError}
-            <div role="alert" class="alert alert-error mb-4 text-sm" data-testid="admin-apply-error">
-              <AlertCircle class="h-4 w-4 shrink-0" />
+            <p role="alert" class="flex items-start gap-2 rounded-md border border-wax p-3 text-sm text-bone" data-testid="admin-apply-error">
+              <AlertCircle class="size-4 shrink-0 text-wax" aria-hidden="true" />
               <span>{applyError}</span>
-            </div>
+            </p>
           {/if}
-          <div class="flex flex-col gap-3 mb-6" data-testid="init-pins">
+          <div class="mb-2 flex flex-col gap-3" data-testid="init-pins">
             <div>
-              <h2 class="text-xl font-bold">PINs</h2>
-              <p class="text-base-content/70 mt-1 text-sm">
+              <h2 class="text-xl font-semibold text-bone">PINs</h2>
+              <p class="mt-1 text-sm text-lichen">
                 Initialization seals a Security Officer PIN and a user PIN,
                 each at least {MIN_PIN_LENGTH} characters. The SO PIN
                 authorizes sealing and other officer operations.
               </p>
             </div>
             <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <label class="form-control">
-                <span class="label-text">SO PIN</span>
-                <input class="input input-bordered" type="password" autocomplete="new-password" required
-                  placeholder="SO PIN" bind:value={soPin} data-testid="so-pin-input" />
-              </label>
-              <label class="form-control">
-                <span class="label-text">Confirm SO PIN</span>
-                <input class="input input-bordered" type="password" autocomplete="new-password" required
-                  placeholder="Confirm SO PIN" bind:value={soPinConfirm} data-testid="so-pin-confirm-input" />
-              </label>
-              <label class="form-control">
-                <span class="label-text">User PIN</span>
-                <input class="input input-bordered" type="password" autocomplete="new-password" required
-                  placeholder="User PIN" bind:value={userPin} data-testid="user-pin-input" />
-              </label>
-              <label class="form-control">
-                <span class="label-text">Confirm user PIN</span>
-                <input class="input input-bordered" type="password" autocomplete="new-password" required
-                  placeholder="Confirm user PIN" bind:value={userPinConfirm} data-testid="user-pin-confirm-input" />
-              </label>
+              <Field label="SO PIN">
+                {#snippet control(a)}
+                  <TextInput {...a} type="password" autocomplete="new-password" required
+                    placeholder="SO PIN" bind:value={soPin} data-testid="so-pin-input" />
+                {/snippet}
+              </Field>
+              <Field label="Confirm SO PIN">
+                {#snippet control(a)}
+                  <TextInput {...a} type="password" autocomplete="new-password" required
+                    placeholder="Confirm SO PIN" bind:value={soPinConfirm} data-testid="so-pin-confirm-input" />
+                {/snippet}
+              </Field>
+              <Field label="User PIN">
+                {#snippet control(a)}
+                  <TextInput {...a} type="password" autocomplete="new-password" required
+                    placeholder="User PIN" bind:value={userPin} data-testid="user-pin-input" />
+                {/snippet}
+              </Field>
+              <Field label="Confirm user PIN">
+                {#snippet control(a)}
+                  <TextInput {...a} type="password" autocomplete="new-password" required
+                    placeholder="Confirm user PIN" bind:value={userPinConfirm} data-testid="user-pin-confirm-input" />
+                {/snippet}
+              </Field>
             </div>
             {#if (soPin !== "" || soPinConfirm !== "") && soPinError}
-              <p class="text-error text-sm" data-testid="so-pin-error">{soPinError}</p>
+              <p role="alert" class="text-sm text-wax-fg" data-testid="so-pin-error">{soPinError}</p>
             {/if}
             {#if (userPin !== "" || userPinConfirm !== "") && userPinError}
-              <p class="text-error text-sm" data-testid="user-pin-error">{userPinError}</p>
+              <p role="alert" class="text-sm text-wax-fg" data-testid="user-pin-error">{userPinError}</p>
             {/if}
           </div>
           <StepAdminCredential
@@ -413,10 +427,14 @@
         <!-- ------------------------------------------------------------------ -->
         {:else if currentStep === "applying"}
           <div class="flex flex-col items-center gap-6 py-8">
-            <span class="loading loading-spinner loading-lg text-primary"></span>
+            <span
+              class="size-10 animate-spin rounded-full border-4 border-verdigris border-r-transparent"
+              role="status"
+              aria-label="Initializing"
+            ></span>
             <div class="text-center">
-              <h2 class="text-xl font-semibold">Initializing Server</h2>
-              <p class="text-base-content/60 mt-1 text-sm">
+              <h2 class="text-xl font-semibold text-bone">Initializing the server</h2>
+              <p class="mt-1 text-sm text-lichen">
                 Applying encryption barrier configuration and issuing the
                 admin certificate...
               </p>
@@ -429,37 +447,36 @@
         {:else if currentStep === "complete"}
           <div class="flex flex-col gap-5 py-2">
             <div class="flex flex-col items-center gap-2 text-center">
-              <ShieldCheck class="text-success h-12 w-12" strokeWidth={1.5} />
-              <h2 class="text-2xl font-bold">Server Initialized</h2>
+              <ShieldCheck class="size-12 text-verdigris" strokeWidth={1.5} aria-hidden="true" />
+              <h2 class="text-2xl font-semibold text-bone">Server initialized</h2>
             </div>
 
             <!-- Bootstrap admin certificate -->
-            <div class="form-control">
-              <div class="flex items-center justify-between mb-1">
-                <span class="label-text font-semibold">Admin Certificate (source: {adminCredentialSource})</span>
+            <div class="flex flex-col gap-1">
+              <div class="flex items-center justify-between">
+                <span class="text-sm font-medium text-bone">Admin certificate (source: {adminCredentialSource})</span>
                 <div class="flex gap-1">
-                  <button class="btn btn-ghost btn-xs gap-1" onclick={() => copyText(issuedAdminCertPem)} aria-label="Copy admin certificate" data-testid="copy-admin-cert-btn">
-                    <Copy class="h-3 w-3" />
+                  <Button variant="ghost" size="sm" icon={Copy} onclick={() => copyText(issuedAdminCertPem)} aria-label="Copy admin certificate" data-testid="copy-admin-cert-btn">
                     Copy
-                  </button>
-                  <button class="btn btn-ghost btn-xs gap-1" onclick={() => downloadText(issuedAdminCertPem, "admin-cert.pem")} aria-label="Download admin certificate" data-testid="download-admin-cert-btn">
-                    <Download class="h-3 w-3" />
+                  </Button>
+                  <Button variant="ghost" size="sm" icon={Download} onclick={() => downloadText(issuedAdminCertPem, "admin-cert.pem")} aria-label="Download admin certificate" data-testid="download-admin-cert-btn">
                     Download
-                  </button>
+                  </Button>
                 </div>
               </div>
               <textarea
-                class="textarea textarea-bordered textarea-xs font-mono text-xs leading-tight bg-base-300"
+                class="w-full rounded-sm border border-outline bg-felt p-2 font-mono text-xs leading-tight text-bone"
                 rows={4}
                 readonly
+                aria-label="Admin certificate"
                 value={issuedAdminCertPem}
                 data-testid="admin-cert-pem-issued"
               ></textarea>
             </div>
 
             {#if adminKeyPath}
-              <div role="alert" class="alert alert-warning text-sm" data-testid="admin-key-saved-notice">
-                <AlertTriangle class="h-5 w-5 shrink-0" />
+              <p role="alert" class="flex items-start gap-2 rounded-md border border-brass p-3 text-sm text-bone" data-testid="admin-key-saved-notice">
+                <AlertTriangle class="size-5 shrink-0 text-brass" aria-hidden="true" />
                 <span>
                   The generated admin private key was saved to
                   <span class="font-mono" data-testid="admin-key-path">{adminKeyPath}</span>
@@ -467,7 +484,7 @@
                   shown on this page; this is dev/test/evaluation ONLY and
                   does not meet FedRAMP, HIPAA or PCI DSS 4.0.
                 </span>
-              </div>
+              </p>
             {/if}
 
             {#if shareCount > 0}
@@ -476,8 +493,8 @@
                 No share is ever shown here. Each holder claims its sealed
                 envelope with its own keys from the qrdb CLI or the desktop app.
               ----------------------------------------------------------- -->
-              <div role="alert" class="alert alert-info text-sm">
-                <AlertTriangle class="h-5 w-5 shrink-0" />
+              <p role="status" class="flex items-start gap-2 rounded-md border border-pewter p-3 text-sm text-bone">
+                <AlertTriangle class="size-5 shrink-0 text-series-3" aria-hidden="true" />
                 <span>
                   The barrier has been initialized with a
                   <strong>{setupWizardStore.barrierConfig.shamirThreshold}-of-{shareCount}</strong>
@@ -487,104 +504,82 @@
                   (<span class="font-mono">qrdb barrier officer claim</span>) or
                   the desktop app. No share is ever displayed here.
                 </span>
-              </div>
+              </p>
 
               {#if issuedHolders.length > 0}
-                <div class="form-control">
-                  <span class="label-text font-semibold mb-2">Holder Certificates</span>
-                  <div class="flex flex-col gap-2">
+                <section class="flex flex-col gap-2" aria-labelledby="holder-certs-heading">
+                  <h3 id="holder-certs-heading" class="text-sm font-medium text-bone">Holder certificates</h3>
+                  <ul class="flex flex-col gap-2">
                     {#each issuedHolders as holder (holder.username)}
-                      <div class="card border border-base-300 bg-base-200">
-                        <div class="card-body gap-2 p-3">
-                          <div class="flex items-center justify-between">
-                            <span class="font-mono text-sm">{holder.username} ({holder.role})</span>
-                            <div class="flex gap-1">
-                              <button class="btn btn-ghost btn-xs gap-1" onclick={() => copyText(holder.certPem)} aria-label={`Copy ${holder.username}'s certificate`} data-testid={`copy-holder-cert-${holder.username}`}>
-                                <Copy class="h-3 w-3" />
-                              </button>
-                              <button class="btn btn-ghost btn-xs gap-1" onclick={() => downloadText(holder.certPem, `holder-${holder.username}-cert.pem`)} aria-label={`Download ${holder.username}'s certificate`} data-testid={`download-holder-cert-${holder.username}`}>
-                                <Download class="h-3 w-3" />
-                              </button>
-                            </div>
+                      <li class="flex flex-col gap-2 rounded-md border border-pewter bg-felt p-3">
+                        <div class="flex items-center justify-between">
+                          <span class="font-mono text-sm text-bone">{holder.username} ({holder.role})</span>
+                          <div class="flex gap-1">
+                            <IconButton icon={Copy} size="sm" label={`Copy ${holder.username}'s certificate`} onclick={() => copyText(holder.certPem)} data-testid={`copy-holder-cert-${holder.username}`} />
+                            <IconButton icon={Download} size="sm" label={`Download ${holder.username}'s certificate`} onclick={() => downloadText(holder.certPem, `holder-${holder.username}-cert.pem`)} data-testid={`download-holder-cert-${holder.username}`} />
                           </div>
-                          <textarea
-                            class="textarea textarea-bordered textarea-xs font-mono text-xs leading-tight bg-base-300"
-                            rows={3}
-                            readonly
-                            value={holder.certPem}
-                            data-testid={`holder-cert-${holder.username}`}
-                          ></textarea>
                         </div>
-                      </div>
+                        <textarea
+                          class="w-full rounded-sm border border-outline bg-basalt p-2 font-mono text-xs leading-tight text-bone"
+                          rows={3}
+                          readonly
+                          aria-label={`${holder.username}'s certificate`}
+                          value={holder.certPem}
+                          data-testid={`holder-cert-${holder.username}`}
+                        ></textarea>
+                      </li>
                     {/each}
-                  </div>
-                </div>
+                  </ul>
+                </section>
               {/if}
 
               <!-- Officer claim status table -->
-              <div class="form-control">
-                <div class="flex items-center justify-between mb-2">
-                  <span class="label-text font-semibold">
-                    Holder Claim Status ({officerStatuses.filter((o) => o.claimedAt).length}/{shareCount} claimed)
+              <div class="flex flex-col gap-2">
+                <div class="flex items-center justify-between">
+                  <span class="text-sm font-medium text-bone">
+                    Holder claim status ({officerStatuses.filter((o) => o.claimedAt).length}/{shareCount} claimed)
                   </span>
-                  <button
-                    class="btn btn-ghost btn-xs gap-1"
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    icon={RefreshCw}
+                    busy={claimStatusLoading}
                     onclick={() => void refreshClaimStatus()}
-                    disabled={claimStatusLoading}
                     aria-label="Refresh claim status"
                   >
-                    <RefreshCw class={`h-3 w-3 ${claimStatusLoading ? 'animate-spin' : ''}`} />
                     Refresh
-                  </button>
+                  </Button>
                 </div>
 
                 {#if officerStatuses.length === 0}
-                  <div class="bg-base-200 rounded-lg p-4 text-center text-sm text-base-content/60">
+                  <p class="rounded-md border border-pewter p-4 text-center text-sm text-lichen">
                     {claimStatusLoading ? "Loading..." : "No holder status available. Ensure the holders are enrolled and refresh."}
-                  </div>
+                  </p>
                 {:else}
-                  <div class="overflow-x-auto">
-                    <table class="table table-sm" data-testid="officer-claim-status-table">
-                      <thead>
-                        <tr>
-                          <th>Holder</th>
-                          <th>Role</th>
-                          <th>Share #</th>
-                          <th>Enrolled</th>
-                          <th>Status</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {#each officerStatuses as officer (officer.shareIndex)}
-                          <tr>
-                            <td class="font-mono text-sm">{officer.username}</td>
-                            <td class="text-xs">{officer.role}</td>
-                            <td class="text-center">{officer.shareIndex}</td>
-                            <td class="text-xs text-base-content/60">
-                              {new Date(officer.enrolledAt).toLocaleDateString()}
-                            </td>
-                            <td>
-                              {#if officer.claimedAt}
-                                <span class="badge badge-success gap-1">
-                                  <CheckCircle class="h-3 w-3" />
-                                  Claimed
-                                </span>
-                              {:else}
-                                <span class="badge badge-warning gap-1">
-                                  <Clock class="h-3 w-3" />
-                                  Pending
-                                </span>
-                              {/if}
-                            </td>
-                          </tr>
-                        {/each}
-                      </tbody>
-                    </table>
-                  </div>
+                  <Table
+                    columns={claimColumns}
+                    rows={officerStatuses}
+                    rowkey={(o) => String(o.shareIndex)}
+                    caption="Holder claim status"
+                    data-testid="officer-claim-status-table"
+                  >
+                    {#snippet cell(officer, col)}
+                      {#if col.id === "status"}
+                        <StatusDot
+                          tone={officer.claimedAt ? "ok" : "warn"}
+                          label={officer.claimedAt ? "Claimed" : "Pending"}
+                        />
+                      {:else if col.id === "enrolledAt"}
+                        {new Date(officer.enrolledAt).toLocaleDateString()}
+                      {:else}
+                        {String((officer as unknown as Record<string, unknown>)[col.id] ?? "")}
+                      {/if}
+                    {/snippet}
+                  </Table>
                 {/if}
               </div>
 
-              <div class="flex flex-col gap-2 text-sm text-base-content/70">
+              <div class="flex flex-col gap-2 text-sm text-lichen">
                 <p>
                   <strong>Next steps:</strong> Give each holder its issued
                   certificate and have it claim its envelope from the qrdb CLI
@@ -597,23 +592,23 @@
                 </p>
               </div>
             {:else}
-              <p class="text-base-content/60 text-center text-sm">
+              <p class="text-center text-sm text-lichen">
                 The encryption barrier has been configured successfully.
                 Your server is ready to use.
               </p>
             {/if}
 
-            <button
-              class="btn btn-primary btn-block"
+            <Button
+              variant="primary"
+              class="w-full"
               onclick={onComplete}
               data-testid="open-database-btn"
             >
-              Open Database
-            </button>
+              Open database
+            </Button>
           </div>
         {/if}
 
-      </div>
-    </div>
+    </section>
   </div>
 </div>

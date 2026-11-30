@@ -50,7 +50,7 @@ const LOAD_TIMEOUT = 10_000;
 async function navigateToTenants(page: Page): Promise<void> {
   await page.goto("/");
   await expect(
-    page.locator(".breadcrumbs").getByText("Dashboard"),
+    page.locator(".breadcrumbs").getByText("Home"),
   ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
   // Click "Tenants" in the admin sidebar.
@@ -402,7 +402,7 @@ webTest.describe("Admin - Tenant CRUD (web mode / REST route regression)", () =>
 
       await page.goto("/");
       await expect(
-        page.locator(".breadcrumbs").getByText("Dashboard"),
+        page.locator(".breadcrumbs").getByText("Home"),
       ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
       // The web-mode app may not have a Tenants sidebar item — if it does,
@@ -460,7 +460,7 @@ webTest.describe("Admin - Tenant CRUD (web mode / REST route regression)", () =>
 
       await page.goto("/");
       await expect(
-        page.locator(".breadcrumbs").getByText("Dashboard"),
+        page.locator(".breadcrumbs").getByText("Home"),
       ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
       const tenantsSidebar = page.locator("aside").getByText("Tenants");

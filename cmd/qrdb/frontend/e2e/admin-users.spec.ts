@@ -36,7 +36,7 @@ const LOAD_TIMEOUT = 10_000;
 async function navigateToUsers(page: Page): Promise<void> {
   await page.goto("/");
   await expect(
-    page.locator(".breadcrumbs").getByText("Dashboard"),
+    page.locator(".breadcrumbs").getByText("Home"),
   ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
   // Toggle to admin mode
@@ -97,7 +97,7 @@ test.describe("Admin - User Management", () => {
       await navigateToUsers(page);
       await seedUser(page, "alice");
       await seedUser(page, "bob");
-      await page.locator("aside").getByText("Dashboard").click();
+      await page.locator("aside").getByRole("button", { name: "Home", exact: true }).click();
       await page.locator("aside").getByText("Users").click();
 
       const rows = page.getByTestId("users-table-row");
@@ -181,7 +181,7 @@ test.describe("Admin - User Management", () => {
     test("selecting a row opens its sheet at a deep link", async ({ page }) => {
       await navigateToUsers(page);
       const id = await seedUser(page, "edit-me");
-      await page.locator("aside").getByText("Dashboard").click();
+      await page.locator("aside").getByRole("button", { name: "Home", exact: true }).click();
       await page.locator("aside").getByText("Users").click();
       await page.getByTestId("users-table-row").filter({ hasText: "edit-me" }).click();
       const sheet = page.getByTestId("user-sheet");
@@ -198,7 +198,7 @@ test.describe("Admin - User Management", () => {
     test("Escape closes the sheet and back reopens it", async ({ page }) => {
       await navigateToUsers(page);
       await seedUser(page, "esc-user");
-      await page.locator("aside").getByText("Dashboard").click();
+      await page.locator("aside").getByRole("button", { name: "Home", exact: true }).click();
       await page.locator("aside").getByText("Users").click();
       await page.getByTestId("users-table-row").filter({ hasText: "esc-user" }).click();
       await expect(page.getByTestId("user-sheet")).toBeVisible();
@@ -266,7 +266,7 @@ test.describe("Admin - User Management", () => {
 
     /** Re-fetches the user list and opens the named user's detail view. */
     async function openUser(page: Page, name: string): Promise<void> {
-      await page.locator("aside").getByText("Dashboard").click();
+      await page.locator("aside").getByRole("button", { name: "Home", exact: true }).click();
       await page.locator("aside").getByText("Users").click();
       await expect(page.getByText(name, { exact: true })).toBeVisible({
         timeout: LOAD_TIMEOUT,
@@ -476,7 +476,7 @@ test.describe("Admin - User Management", () => {
       await navigateToUsers(page);
       const id = await seedUser(page, "nf-user");
       await seedBinding(page, id, "tp-nf-1");
-      await page.locator("aside").getByText("Dashboard").click();
+      await page.locator("aside").getByRole("button", { name: "Home", exact: true }).click();
       await page.locator("aside").getByText("Users").click();
 
       await page.getByTestId("user-thumbprint-input").fill("tp-unknown");
@@ -493,7 +493,7 @@ test.describe("Admin - User Management", () => {
       await navigateToUsers(page);
       const id = await seedUser(page, "found-user");
       await seedBinding(page, id, "tp-find-1");
-      await page.locator("aside").getByText("Dashboard").click();
+      await page.locator("aside").getByRole("button", { name: "Home", exact: true }).click();
       await page.locator("aside").getByText("Users").click();
 
       await page.getByTestId("user-thumbprint-input").fill("tp-find-1");
@@ -677,7 +677,7 @@ test.describe("Admin - User Management", () => {
     }) => {
       await page.goto("/");
       await expect(
-        page.locator(".breadcrumbs").getByText("Dashboard"),
+        page.locator(".breadcrumbs").getByText("Home"),
       ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
       // Inject error for user listing
@@ -718,7 +718,7 @@ test.describe("Admin - User Management", () => {
     test("recovers from list error after clearing", async ({ page }) => {
       await page.goto("/");
       await expect(
-        page.locator(".breadcrumbs").getByText("Dashboard"),
+        page.locator(".breadcrumbs").getByText("Home"),
       ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
       // Inject error
@@ -734,7 +734,7 @@ test.describe("Admin - User Management", () => {
       await clearError(page, "UserBinding.List");
 
       // Navigate away and back to trigger re-fetch
-      await page.locator("aside").getByText("Dashboard").click();
+      await page.locator("aside").getByRole("button", { name: "Home", exact: true }).click();
       await page.locator("aside").getByText("Users").click();
 
       // Should now show the empty state without error
@@ -810,7 +810,7 @@ webTest.describe("Admin - User Management (web mode / auth-disabled regression)"
 
       await page.goto("/");
       await expect(
-        page.locator(".breadcrumbs").getByText("Dashboard"),
+        page.locator(".breadcrumbs").getByText("Home"),
       ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
       const usersSidebar = page.locator("aside").getByText("Users");
@@ -864,7 +864,7 @@ webTest.describe("Admin - User Management (web mode / auth-disabled regression)"
 
       await page.goto("/");
       await expect(
-        page.locator(".breadcrumbs").getByText("Dashboard"),
+        page.locator(".breadcrumbs").getByText("Home"),
       ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
       const usersSidebar = page.locator("aside").getByText("Users");

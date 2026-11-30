@@ -277,7 +277,7 @@ test("the root session of a seal none daemon sees every admin view (UI ↔ live 
   await expect(page.getByText("Seal Manager")).toBeVisible({ timeout: 20_000 });
   const refused = await expectAdminViewsMatchServer(page, (path) => api(d, "GET", path));
   expect(refused).toEqual([]);
-  for (const label of ["Dashboard", "Seal Manager", "Users", "Roles", "Certificates", "Settings"]) {
+  for (const label of ["Home", "Seal Manager", "Users", "Roles", "Certificates", "Settings"]) {
     await expect(page.locator(`aside button[title="${label}"]`), label).toBeVisible({ timeout: LOAD_TIMEOUT });
   }
 });

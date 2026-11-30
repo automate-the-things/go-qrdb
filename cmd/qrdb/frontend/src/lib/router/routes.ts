@@ -52,6 +52,7 @@ const ADMIN_PATHS: Readonly<Record<AdminView, string>> = {
   rebalance: "/cluster/rebalance",
   backups: "/ops/backups",
   "audit-log": "/ops/audit",
+  metrics: "/ops/metrics",
   settings: "/ops/settings",
   daemon: "/ops/daemon",
 };

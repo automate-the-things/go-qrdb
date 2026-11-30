@@ -33,14 +33,14 @@ const LOAD_TIMEOUT = 10_000;
 /** Opens the roles page from the sidebar. */
 async function navigateToRoles(page: Page): Promise<void> {
   await page.goto("/");
-  await expect(page.locator(".breadcrumbs").getByText("Dashboard")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({ timeout: LOAD_TIMEOUT });
   await page.locator("aside").getByText("Roles").click();
   await expect(page.getByRole("heading", { name: "Roles", level: 1 })).toBeVisible();
 }
 
 /** Reloads the role list by leaving the page and coming back. */
 async function reloadRoles(page: Page): Promise<void> {
-  await page.locator("aside").getByText("Dashboard").click();
+  await page.locator("aside").getByRole("button", { name: "Home", exact: true }).click();
   await page.locator("aside").getByText("Roles").click();
 }
 
@@ -235,7 +235,7 @@ test.describe("Admin - Role Management", () => {
   test.describe("Error handling", () => {
     test("a failed list says why", async ({ page }) => {
       await page.goto("/");
-      await expect(page.locator(".breadcrumbs").getByText("Dashboard")).toBeVisible({ timeout: LOAD_TIMEOUT });
+      await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({ timeout: LOAD_TIMEOUT });
       await injectError(page, "RoleBinding.List", "access denied");
       await page.locator("aside").getByText("Roles").click();
       await expect(page.getByRole("alert").filter({ hasText: "access denied" })).toBeVisible({ timeout: 5_000 });
@@ -254,7 +254,7 @@ test.describe("Admin - Role Management", () => {
 
     test("recovers from a list error", async ({ page }) => {
       await page.goto("/");
-      await expect(page.locator(".breadcrumbs").getByText("Dashboard")).toBeVisible({ timeout: LOAD_TIMEOUT });
+      await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({ timeout: LOAD_TIMEOUT });
       await injectError(page, "RoleBinding.List", "service unavailable");
       await page.locator("aside").getByText("Roles").click();
       await expect(page.getByRole("alert")).toBeVisible({ timeout: 5_000 });
@@ -290,7 +290,7 @@ webTest.describe("Admin - Role Management (web mode)", () => {
     );
 
     await page.goto("/");
-    await expect(page.locator(".breadcrumbs").getByText("Dashboard")).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({ timeout: LOAD_TIMEOUT });
     await page.locator("aside").getByText("Roles").click();
     await page.getByTestId("roles-create").click();
     await page.getByTestId("role-name").fill("ops");

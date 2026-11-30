@@ -317,6 +317,7 @@ func (m *mockAdminService) Capabilities(ctx context.Context) (*capabilities.Capa
 		return m.capabilitiesFn(ctx)
 	}
 	return &capabilities.Capabilities{
+		WireVersion: capabilities.WireVersion,
 		KV:          true,
 		MVCC:        true,
 		Transaction: true,
@@ -1500,6 +1501,14 @@ func TestHandleCapabilities_Success(t *testing.T) {
 	var caps capabilities.Capabilities
 	if jsonErr := json.Unmarshal([]byte(text), &caps); jsonErr != nil {
 		t.Fatalf("unmarshal: %v", jsonErr)
+	}
+	// The tool result names the field wireVersion, always present.
+	var raw map[string]any
+	if jsonErr := json.Unmarshal([]byte(text), &raw); jsonErr != nil {
+		t.Fatalf("unmarshal raw: %v", jsonErr)
+	}
+	if got, ok := raw["wireVersion"].(float64); !ok || uint32(got) != capabilities.WireVersion {
+		t.Errorf("wireVersion = %v, want %d", raw["wireVersion"], capabilities.WireVersion)
 	}
 
 	if !caps.KV {

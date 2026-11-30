@@ -8,26 +8,38 @@ The UI reaches the backend only through the TypeScript SDK (`@qrdb/sdk`, `sdk/ty
 
 | area | SDK method | UI reach (files under src/) | Playwright specs | gap |
 |---|---|---|---|---|
-| Admin | `addMember` | views/admin/Cluster.svelte | admin-cluster.spec.ts | *verified* |
-| Admin | `capabilities` | stores/capabilities.svelte.ts views/admin/Dashboard.svelte  | admin-views.spec.ts admin-dashboard.spec.ts  |  |
-| Admin | `drain` | views/admin/Cluster.svelte  | admin-dashboard.spec.ts admin-cluster.spec.ts  |  |
-| Admin | `getTopology` | stores/connection-manager.svelte.ts views/admin/Topology.svelte  | real-backend/rebalance-real.spec.ts  |  |
-| Admin | `health` | views/admin/Dashboard.svelte  | setup-wizard.spec.ts admin-views.spec.ts  |  |
-| Admin | `metrics` | views/admin/Dashboard.svelte (Metrics card: filter, family table, expandable samples; desktop shows not available) | admin-metrics.spec.ts dom/metrics-roundtrip.spec.ts | *verified* |
-| Admin | `mintJoinToken` | views/admin/Cluster.svelte (web mode; desktop binding is not implemented by design) | admin-cluster.spec.ts web-mode-cluster.spec.ts | *verified* |
-| Admin | `nodeCompaction` | views/admin/Cluster.svelte | admin-cluster.spec.ts web-mode-cluster.spec.ts | *verified* |
-| Admin | `peers` | views/admin/Cluster.svelte  | setup-wizard.spec.ts full-admin-operations.spec.ts  |  |
-| Admin | `removeMember` | views/admin/Cluster.svelte | admin-cluster.spec.ts | *verified* |
-| Admin | `requestSnapshot` | views/admin/Cluster.svelte | admin-cluster.spec.ts | *verified* |
-| Admin | `setNodeCompaction` | views/admin/Cluster.svelte | admin-cluster.spec.ts web-mode-cluster.spec.ts | *verified* |
-| Admin | `status` | views/admin/Dashboard.svelte components/ConnectionManager.svelte | admin-dashboard.spec.ts | *verified* |
-| AuditQuery | `query` | views/admin/AuditLog.svelte | admin-audit.spec.ts | *verified* |
-| Backup | `create` | views/admin/BackupManager.svelte | backup-manager.spec.ts | *verified* |
-| Backup | `delete` | views/admin/BackupManager.svelte | backup-manager.spec.ts | *verified* |
-| Backup | `get` | views/admin/BackupManager.svelte | backup-manager.spec.ts | *verified* |
-| Backup | `list` | views/admin/BackupManager.svelte | backup-manager.spec.ts | *verified* |
-| Backup | `restore` | views/admin/BackupManager.svelte | backup-manager.spec.ts | *verified* |
-| Backup | `verify` | views/admin/BackupManager.svelte | backup-manager.spec.ts | *verified* |
+| Admin | `addMember` | views/cluster/MembersSection.svelte (#/cluster, ?sheet=add-member) | admin-cluster.spec.ts | *verified* |
+| Admin | `capabilities` | stores/capabilities.svelte.ts homeData.ts (in views/home)  | admin-views.spec.ts admin-dashboard.spec.ts  |  |
+| Admin | `drain` | views/cluster/MembersSection.svelte (behind a ConfirmDialog) | admin-cluster.spec.ts admin-views.spec.ts | *verified* |
+| Admin | `getTopology` | stores/connection-manager.svelte.ts views/cluster/TopologyPage.svelte  | admin-topology.spec.ts real-backend/rebalance-real.spec.ts  |  |
+| Admin | `health` | homeData.ts (in views/home)  | setup-wizard.spec.ts admin-views.spec.ts  |  |
+| Admin | `metrics` | views/ops/MetricsPage.svelte (#/ops/metrics: filter, a chart per family over 5 min / 15 min / 1 h, ?sheet=<family>; desktop shows not available) | admin-metrics.spec.ts dom/metrics-roundtrip.spec.ts | *verified* |
+| Admin | `mintJoinToken` | views/cluster/JoinSection.svelte (web mode; desktop binding is not implemented by design) | admin-cluster.spec.ts web-mode-cluster.spec.ts | *verified* |
+| Admin | `nodeCompaction` | views/cluster/NodeCompactionSection.svelte | admin-cluster.spec.ts web-mode-cluster.spec.ts | *verified* |
+| Admin | `peers` | views/cluster/MembersSection.svelte  | admin-cluster.spec.ts full-admin-operations.spec.ts  | *verified* |
+| Admin | `removeMember` | views/cluster/MembersSection.svelte (member sheet, behind a ConfirmDialog) | admin-cluster.spec.ts | *verified* |
+| Admin | `requestSnapshot` | views/cluster/MembersSection.svelte (?sheet=snapshot) | admin-cluster.spec.ts dom/cluster-topology.spec.ts | *verified* |
+| Admin | `setNodeCompaction` | views/cluster/NodeCompactionSection.svelte | admin-cluster.spec.ts web-mode-cluster.spec.ts | *verified* |
+| Admin | `status` | homeData.ts (in views/home) components/connections/EmbeddedSetupWizard.svelte | admin-dashboard.spec.ts setup-wizard.spec.ts | *verified* |
+| Admin | `addObserver` | views/cluster/MembersSection.svelte (?sheet=add-observer; desktop binding not implemented) | admin-cluster.spec.ts sdk rest-contract.test.ts | *verified* |
+| Admin | `listJoinRequests` | homeData.ts (in views/home) (Home "Needs your action") views/cluster/JoinSection.svelte (raft only; desktop binding not implemented, the section says so) | admin-cluster.spec.ts sdk rest-contract.test.ts | *verified* |
+| Admin | `approveJoinRequest` | views/cluster/JoinSection.svelte (?sheet=join-<id>) | sdk rest-contract.test.ts | REST only: the mocked tier is desktop, which has no join-request binding |
+| Admin | `rejectJoinRequest` | views/cluster/JoinSection.svelte (?sheet=join-<id>, behind a ConfirmDialog) | sdk rest-contract.test.ts | REST only, as above |
+| Admin | `retireJoinIdentity` | views/cluster/JoinSection.svelte (?sheet=retire-identity, behind a ConfirmDialog) | admin-cluster.spec.ts sdk rest-contract.test.ts | *verified* (confirm step; the call is REST only) |
+| Admin | `promoteMember` | views/cluster/MembersSection.svelte (?sheet=member-<shard>-<replica>) | admin-cluster.spec.ts sdk rest-contract.test.ts | *verified* |
+| Admin | `startShard` | views/cluster/TopologyPage.svelte (?sheet=start-shard; desktop binding not implemented) | admin-topology.spec.ts sdk rest-contract.test.ts | *verified* |
+| Admin | `stateHashes` | views/cluster/TopologyPage.svelte (shard sheet; desktop binding not implemented) | admin-topology.spec.ts sdk rest-contract.test.ts | *verified*; replica states use this route, since `/admin/replica-states` sends its hash as a uint64 number that JSON loses precision on |
+| Admin | `stopShard` | views/cluster/TopologyPage.svelte (shard sheet, behind a ConfirmDialog; desktop binding not implemented) | admin-topology.spec.ts sdk rest-contract.test.ts | *verified* |
+| Admin | `transferLeadership` | views/cluster/MembersSection.svelte (member sheet, followers only; desktop binding not implemented) | admin-cluster.spec.ts sdk rest-contract.test.ts | *verified* |
+| AuditQuery | `query` | views/ops/AuditPage.svelte (#/ops/audit-log: filters, Load more, ?sheet=audit-<n>) | admin-audit.spec.ts dom/audit-log-roundtrip.spec.ts | *verified* |
+| AuditQuery | `verifyChain` | views/ops/AuditPage.svelte ("Verify audit chain"; desktop binding not implemented) | audit-verify-web.spec.ts sdk rest-contract.test.ts | *verified* |
+| AuditQuery | `verifyReplicatedChain` | views/ops/AuditPage.svelte ("Verify replicated chain", scoped to the tenant filter; desktop binding not implemented) | audit-verify-web.spec.ts sdk rest-contract.test.ts | *verified* |
+| Backup | `create` | views/ops/BackupsPage.svelte | backup-manager.spec.ts | *verified* |
+| Backup | `delete` | views/ops/BackupsPage.svelte | backup-manager.spec.ts | *verified* |
+| Backup | `get` | views/ops/BackupsPage.svelte | backup-manager.spec.ts | *verified* |
+| Backup | `list` | views/ops/BackupsPage.svelte | backup-manager.spec.ts | *verified* |
+| Backup | `restore` | views/ops/BackupsPage.svelte | backup-manager.spec.ts | *verified* |
+| Backup | `verify` | views/ops/BackupsPage.svelte | backup-manager.spec.ts | *verified* |
 | Batch | `availableCodecs` | views/user/BatchView.svelte (display only; no SDK codec option yet) | batch.spec.ts | *verified* |
 | Batch | `availableImportFormats` | views/user/BatchView.svelte  | batch-import.spec.ts  |  |
 | Batch | `execute` | views/user/BatchView.svelte | batch.spec.ts batch-advanced.spec.ts | *verified* |
@@ -54,9 +66,9 @@ The UI reaches the backend only through the TypeScript SDK (`@qrdb/sdk`, `sdk/ty
 | Collection | `listDocuments` | views/user/CollectionView.svelte | collections-crud.spec.ts (documents appear in the list) | *verified* |
 | Collection | `updateDocument` | views/user/CollectionView.svelte | collection-advanced.spec.ts | *verified* |
 | Connection | `connect` | App.svelte | web-mode-smoke.spec.ts (boot path) | UI *verified* |
-| Connection | `disconnect` | views/admin/Settings.svelte | admin-settings-connection.spec.ts | *verified* |
-| Connection | `getVersion` | views/admin/Settings.svelte views/MainApp.svelte  | real-backend/sdk-wire-format.spec.ts  |  |
-| Connection | `isConnected` | views/admin/Settings.svelte | admin-settings-connection.spec.ts | *verified* |
+| Connection | `disconnect` | views/ops/SettingsPage.svelte | admin-settings-connection.spec.ts | *verified* |
+| Connection | `getVersion` | views/ops/SettingsPage.svelte views/MainApp.svelte  | real-backend/sdk-wire-format.spec.ts  |  |
+| Connection | `isConnected` | views/ops/SettingsPage.svelte | admin-settings-connection.spec.ts | *verified* |
 | ConnectionManager | `connect` | stores/connection-manager.svelte.ts | web-mode-connection-manager.spec.ts | *verified* |
 | ConnectionManager | `deleteProfile` | stores/connection-manager.svelte.ts | web-mode-connection-manager.spec.ts dom/connection-profiles-roundtrip.spec.ts | *verified* |
 | ConnectionManager | `disconnect` | stores/connection-manager.svelte.ts | web-mode-connection-manager.spec.ts dom/connection-profiles-roundtrip.spec.ts | *verified* |
@@ -85,7 +97,7 @@ The UI reaches the backend only through the TypeScript SDK (`@qrdb/sdk`, `sdk/ty
 | Database | `create` | views/admin/DatabaseDetail.svelte components/wizard/database/StepDatabaseCreating.svelte | admin-databases.spec.ts database-wizard-full-flow.spec.ts | *verified* |
 | Database | `drop` | views/admin/DatabaseDetail.svelte | admin-databases.spec.ts | *verified* |
 | Database | `get` | views/admin/DatabaseDetail.svelte | admin-databases.spec.ts | *verified* |
-| Database | `list` | views/MainApp.svelte views/admin/DatabaseManager.svelte views/admin/Dashboard.svelte views/admin/access/users/UserSheet.svelte views/admin/access/roles/RoleSheet.svelte stores/connection-manager.svelte.ts | admin-databases.spec.ts database-switching.spec.ts | *verified* |
+| Database | `list` | views/MainApp.svelte views/admin/DatabaseManager.svelte views/home/HomePage.svelte views/admin/access/users/UserSheet.svelte views/admin/access/roles/RoleSheet.svelte stores/connection-manager.svelte.ts | admin-databases.spec.ts database-switching.spec.ts | *verified* |
 | Database | `scale` | views/admin/DatabaseDetail.svelte  | database-scale.spec.ts  |  |
 | Database | `updateBarrier` | not called: the server fixes the barrier at creation (enable, disable, strategy and M-of-N changes are refused), so components/database/DatabaseSettingsForms.svelte (views/admin/DatabaseDetail.svelte) shows it read-only and points M-of-N changes to the Share Holders rekey (DatabaseHoldersPanel) | database-settings.spec.ts (read-only view, mock refusal); SDK wire: sdk/typescript/test/rest-contract.test.ts, wails-database-update-contract.test.ts | gap none (no supported edit to offer) |
 | Database | `updateCompaction` | components/database/DatabaseSettingsForms.svelte (views/admin/DatabaseDetail.svelte views/user/DatabaseSettingsView.svelte) | database-settings.spec.ts | gap none |
@@ -151,10 +163,10 @@ The UI reaches the backend only through the TypeScript SDK (`@qrdb/sdk`, `sdk/ty
 | Policy | `get` | views/admin/access/policies/PolicySheet.svelte (REST only) | web-mode-access-policies.spec.ts | *verified* |
 | Policy | `list` | views/admin/access/policies/PoliciesPage.svelte (REST only; desktop shows not available) | web-mode-access-policies.spec.ts | *verified* |
 | Policy | `update` | views/admin/access/policies/PolicySheet.svelte (REST only) | web-mode-access-policies.spec.ts | *verified* |
-| Rebalance | `createPlan` | views/admin/RebalancePanel.svelte | rebalance-panel.spec.ts | *verified* |
-| Rebalance | `execute` | views/admin/RebalancePanel.svelte | rebalance-panel.spec.ts | *verified* |
-| Rebalance | `getImbalanceReport` | views/admin/RebalancePanel.svelte | rebalance-panel.spec.ts rebalance-panel-web.spec.ts | *verified* |
-| Rebalance | `getShardStats` | views/admin/RebalancePanel.svelte | rebalance-panel.spec.ts | *verified* |
+| Rebalance | `createPlan` | views/cluster/RebalancePage.svelte | rebalance-panel.spec.ts | *verified* |
+| Rebalance | `execute` | views/cluster/RebalancePage.svelte | rebalance-panel.spec.ts | *verified* |
+| Rebalance | `getImbalanceReport` | views/cluster/RebalancePage.svelte | rebalance-panel.spec.ts rebalance-panel-web.spec.ts | *verified* |
+| Rebalance | `getShardStats` | views/cluster/RebalancePage.svelte | rebalance-panel.spec.ts | *verified* |
 | Role | `assign` | views/admin/access/users/UserSheet.svelte | admin-users.spec.ts | *verified* |
 | Role | `authorize` | views/admin/access/permissions/PermissionsPage.svelte (REST only) | web-mode-access-policies.spec.ts | *verified* |
 | Role | `create` | views/admin/access/roles/RoleSheet.svelte | admin-roles.spec.ts | *verified* |
@@ -174,8 +186,8 @@ The UI reaches the backend only through the TypeScript SDK (`@qrdb/sdk`, `sdk/ty
 | Seal | `seal` | views/admin/SealManager.svelte | admin-seal.spec.ts | *verified* |
 | Seal | `status` | App.svelte views/MainApp.svelte views/admin/SealManager.svelte stores/connection-manager.svelte.ts | admin-seal.spec.ts unseal.spec.ts | *verified* |
 | Seal | `unseal` | App.svelte views/admin/SealManager.svelte | unseal.spec.ts admin-seal.spec.ts | *verified* |
-| ServerConfig | `initialized` | views/admin/Settings.svelte | admin-settings-connection.spec.ts | *verified* |
-| ServerConfig | `isEmbeddedAvailable` | views/admin/Settings.svelte | admin-settings-connection.spec.ts | *verified* |
+| ServerConfig | `initialized` | views/ops/SettingsPage.svelte | admin-settings-connection.spec.ts | *verified* |
+| ServerConfig | `isEmbeddedAvailable` | views/ops/SettingsPage.svelte | admin-settings-connection.spec.ts | *verified* |
 | Tenant | `addTrustAnchors` | views/admin/access/tenants/TenantTrustAnchors.svelte | tenant-trust-anchors.spec.ts | *verified* |
 | Tenant | `barrierInit` | views/admin/access/tenants/TenantBarrierInit.svelte | tenant-barrier-form.spec.ts real-backend/per-tenant-barrier.spec.ts | *verified* |
 | Tenant | `barrierStatus` | views/admin/access/tenants/TenantBarrier.svelte views/admin/access/tenants/TenantEnableEncryption.svelte | tenant-barrier-unseal.spec.ts | *verified* |
@@ -265,18 +277,18 @@ Each row is a read-only surface: the SDK method that returns it, its fields (`sd
 
 | surface | fields | UI display | Playwright spec | gap |
 |---|---|---|---|---|
-| /health (`admin.health`) | status, isLeader | views/admin/Dashboard.svelte (status badge, Leader/Follower) | admin-dashboard.spec.ts | *verified* |
-| /status (`admin.status`) | nodeId, raftAddress, isLeader, leaderId, shardCount, isDraining, shards | views/admin/Dashboard.svelte (all fields; Shards card) | admin-dashboard.spec.ts dom/dashboard-displays-roundtrip.spec.ts | *verified* |
-| /peers (`admin.peers`) | shards[].shardId, peers[].replicaId, address, isLeader | views/admin/Cluster.svelte (shard, replica, address table) | admin-cluster.spec.ts | *verified* |
-| /capabilities (`admin.capabilities`) | kv, mvcc, transaction, batch, watch, lease, index, timeSeries, vector | views/admin/Dashboard.svelte (feature list); stores/capabilities.svelte.ts gates views | admin-dashboard.spec.ts admin-views.spec.ts dom/dashboard-displays-roundtrip.spec.ts | *verified* |
-| cluster/raft topology (`admin.getTopology`) | nodeId, raftAddress, shardCount, shards[].shardId, replicaId, leaderId, replicas | views/admin/Topology.svelte (per-shard table) | admin-topology.spec.ts dom/cluster-topology.spec.ts | *verified* |
-| shard balance (`rebalance.getImbalanceReport`) | imbalance score, nodes, hotspots | views/admin/RebalancePanel.svelte (stat cards) | rebalance-panel.spec.ts rebalance-panel-web.spec.ts | *verified* |
+| /health (`admin.health`) | status, isLeader | views/home/HomePage.svelte (status badge, Leader/Follower) | admin-dashboard.spec.ts | *verified* |
+| /status (`admin.status`) | nodeId, raftAddress, isLeader, leaderId, shardCount, isDraining, shards | views/home/HomePage.svelte (all fields; Shards card) | admin-dashboard.spec.ts dom/dashboard-displays-roundtrip.spec.ts | *verified* |
+| /peers (`admin.peers`) | shards[].shardId, peers[].replicaId, address, isLeader | views/cluster/ClusterPage.svelte (shard, replica, address table) | admin-cluster.spec.ts | *verified* |
+| /capabilities (`admin.capabilities`) | kv, mvcc, transaction, batch, watch, lease, index, timeSeries, vector | views/home/HomePage.svelte (feature list); stores/capabilities.svelte.ts gates views | admin-dashboard.spec.ts admin-views.spec.ts dom/dashboard-displays-roundtrip.spec.ts | *verified* |
+| cluster/raft topology (`admin.getTopology`) | nodeId, raftAddress, shardCount, shards[].shardId, replicaId, leaderId, replicas | views/cluster/TopologyPage.svelte (per-shard table) | admin-topology.spec.ts dom/cluster-topology.spec.ts | *verified* |
+| shard balance (`rebalance.getImbalanceReport`) | imbalance score, nodes, hotspots | views/cluster/RebalancePage.svelte (stat cards) | rebalance-panel.spec.ts rebalance-panel-web.spec.ts | *verified* |
 | seal state (`seal.status`) | sealed, initialized, strategy, sharesRequired, sharesProvided, sharesTotal | App.svelte (unseal gate), views/admin/SealManager.svelte (stats) | admin-seal.spec.ts unseal.spec.ts | *verified* |
 | cluster seal (`seal.status().clusterSeal`, `seal.clusterUnseal`) | active, sealed, epoch, principal, principalTenant, node, at, local, clusterMigration (target, generation, owners confirmed/total, per-owner step and phase) | views/admin/SealManager.svelte (all fields) | admin-seal.spec.ts | *verified* |
 | ceremony state (`ceremony.status`) | state, spkiPin | views/admin/SealManager.svelte (ceremony card: state, copyable SPKI pin, "No ceremony" before init, a warning on a load error) | admin-seal.spec.ts | *verified* |
 | daemon status (`daemon.daemonStatus`) | running, pid, logFile | components/admin/DaemonPanel.svelte (Running/Stopped, PID, log file) | admin-daemon.spec.ts | *verified* |
 | user record (`users.get`) | username, email, name, tenantId, roleIds, lifecycle, system, certBindings[].thumbprint, kind, notAfter, createdAt, updatedAt | views/admin/access/users/UserSheet.svelte (form fields, lifecycle badge, bindings list) | admin-users.spec.ts dom/user-detail-roundtrip.spec.ts | *verified* |
-| metrics (/metrics, `admin.metrics`) | families[].name, help, type, samples[].name, labels, value | views/admin/Dashboard.svelte (Metrics card) | admin-metrics.spec.ts dom/metrics-roundtrip.spec.ts | *verified* |
+| metrics (/metrics, `admin.metrics`) | families[].name, help, type, samples[].name, labels, value | views/ops/MetricsPage.svelte (a chart per family) | admin-metrics.spec.ts dom/metrics-roundtrip.spec.ts | *verified* |
 
 ## Shell
 
@@ -308,17 +320,17 @@ One group = one implementation lane, one view or area. Ordered by user value. Ti
 | 8 | Vector | `vector.batchUpsert`, `batchDeleteVectors`, `getVector`, `hybridSearch`, `updateMetadata` | views/user/VectorView.svelte; e2e/vector.spec.ts | mocked |
 | 9 | Time series | `timeSeries.aggregate`, `richQuery`, `getRetention`, `setRetention`, `write`, `writeBatch` | views/user/TimeSeriesView.svelte; e2e/timeseries-advanced.spec.ts | mocked; covered |
 | 10 | Seal and ceremony | `seal.clusterUnseal` (no e2e), `seal.changePassphrase`; `ceremony.status`, `ceremony.signCSR`; displays: cluster seal principal/node/at, `clusterMigration` progress, ceremony state | views/admin/SealManager.svelte; e2e/admin-seal.spec.ts; new real-backend/cluster-seal-real.spec.ts | mocked; real for cluster seal; covered |
-| 11 | Cluster operations | `admin.mintJoinToken`, `nodeCompaction`, `setNodeCompaction`; `rebalance.getShardStats` | views/admin/Cluster.svelte, views/admin/RebalancePanel.svelte; e2e/admin-cluster.spec.ts, e2e/rebalance-panel.spec.ts | mocked; real for join token; covered |
-| 12 | Dashboard displays | `status.shards`, `capabilities.index`, metrics (needs an SDK method first) | views/admin/Dashboard.svelte; sdk/typescript/src/interfaces.ts, rest.ts, wails.ts for metrics; e2e/admin-dashboard.spec.ts, e2e/admin-metrics.spec.ts, e2e/dom/dashboard-displays-roundtrip.spec.ts, e2e/dom/metrics-roundtrip.spec.ts | mocked; real for metrics; **covered** |
+| 11 | Cluster operations | `admin.mintJoinToken`, `nodeCompaction`, `setNodeCompaction`; `rebalance.getShardStats` | views/cluster/ClusterPage.svelte, views/cluster/RebalancePage.svelte; e2e/admin-cluster.spec.ts, e2e/rebalance-panel.spec.ts | mocked; real for join token; covered |
+| 12 | Dashboard displays | `status.shards`, `capabilities.index`, metrics (needs an SDK method first) | views/home/HomePage.svelte; sdk/typescript/src/interfaces.ts, rest.ts, wails.ts for metrics; e2e/admin-dashboard.spec.ts, e2e/admin-metrics.spec.ts, e2e/dom/dashboard-displays-roundtrip.spec.ts, e2e/dom/metrics-roundtrip.spec.ts | mocked; real for metrics; **covered** |
 | 13 | Connections and embedded server | `connectionManager.deleteProfile`, `disconnect`, `saveProfile`, `setActive` (no e2e); `connection.disconnect`, `isConnected`; `config.initialized`, `isEmbeddedAvailable`; `embeddedServer.*` (6); `batch.availableCodecs` | components/ConnectionManager.svelte, stores/connection-manager.svelte.ts, views/user/BatchView.svelte; e2e/web-mode-connection-manager.spec.ts, e2e/batch.spec.ts, e2e/admin-settings-connection.spec.ts, e2e/dom/connection-profiles-roundtrip.spec.ts, new e2e/embedded-server.spec.ts (Wails mock) | mocked; **covered** |
-| 14 | Detail reads | `backups.get`, `credentials.retrieveVersion`, `collection.getDocument` | views/admin/BackupManager.svelte, views/admin/CredentialManager.svelte, views/user/CollectionView.svelte; e2e/backup-manager.spec.ts, e2e/credential-manager.spec.ts, e2e/collection-advanced.spec.ts, e2e/dom/backups-detail-roundtrip.spec.ts | mocked; **covered** |
+| 14 | Detail reads | `backups.get`, `credentials.retrieveVersion`, `collection.getDocument` | views/ops/BackupsPage.svelte, views/admin/CredentialManager.svelte, views/user/CollectionView.svelte; e2e/backup-manager.spec.ts, e2e/credential-manager.spec.ts, e2e/collection-advanced.spec.ts, e2e/dom/backups-detail-roundtrip.spec.ts | mocked; **covered** |
 | 15 | Verifiable logs | `vlog.append`, `create`, `expireBodies`, `get`, `head`, `list`, `proveConsistency`, `proveInclusion`, `rotateKey`, `signHead` | views/user/VlogView.svelte; e2e/vlog.spec.ts, e2e/dom/vlog-roundtrip.spec.ts | mocked; real; **covered** |
 
 ## Summary
 
 | | total | in UI | with e2e |
 |---|---|---|---|
-| operations | 230 | 229 | 229 |
+| operations | 242 | 241 | 239 |
 | displays | 12 | 12 | 12 |
 
-Operations not in UI: 1 (`database.updateBarrier`: the server refuses barrier changes after creation, so the settings form shows the barrier read-only). In UI without e2e: 0. Displays not in UI: 0. Displays with a partial field gap: 0.
+Operations not in UI: 1 (`database.updateBarrier`: the server refuses barrier changes after creation, so the settings form shows the barrier read-only). In UI without Playwright e2e: 2 (`admin.approveJoinRequest`, `admin.rejectJoinRequest`: REST only, proved by the SDK contract test, since the mocked tier's desktop binding has no join-request call). Displays not in UI: 0. Displays with a partial field gap: 0.

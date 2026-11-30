@@ -58,7 +58,7 @@ async function mockClusterView(page: Page): Promise<void> {
 async function navigateToCluster(page: Page): Promise<void> {
   await mockClusterView(page);
   await page.goto("/");
-  await page.locator(".breadcrumbs").getByText("Dashboard").waitFor({
+  await page.locator(".breadcrumbs").getByText("Home").waitFor({
     state: "visible",
     timeout: LOAD_TIMEOUT,
   });
@@ -93,7 +93,7 @@ test.describe("Web Mode - Cluster join token", () => {
 
     await card.getByLabel("Join node ID").fill("node-4");
     await card.getByLabel("Join token TTL seconds").fill("600");
-    await card.getByRole("button", { name: "Mint Token" }).click();
+    await card.getByRole("button", { name: "Mint join token" }).click();
 
     await expect(card.getByTestId("join-token-value")).toHaveText("qrdb-join-token-abc123", {
       timeout: 5_000,
@@ -116,7 +116,7 @@ test.describe("Web Mode - Cluster join token", () => {
 
     const card = page.getByTestId("join-token-card");
     await card.getByLabel("Join node ID").fill("node-5");
-    await card.getByRole("button", { name: "Mint Token" }).click();
+    await card.getByRole("button", { name: "Mint join token" }).click();
 
     await expect(page.getByText("permission denied", { exact: false })).toBeVisible({
       timeout: 5_000,
@@ -128,7 +128,7 @@ test.describe("Web Mode - Cluster join token", () => {
     await navigateToCluster(page);
 
     const card = page.getByTestId("join-token-card");
-    await card.getByRole("button", { name: "Mint Token" }).click();
-    await expect(page.getByText("Node ID is required")).toBeVisible({ timeout: 5_000 });
+    await card.getByRole("button", { name: "Mint join token" }).click();
+    await expect(card).toContainText("Enter the new node's id", { timeout: 5_000 });
   });
 });

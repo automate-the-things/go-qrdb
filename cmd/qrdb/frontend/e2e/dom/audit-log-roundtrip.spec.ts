@@ -38,7 +38,7 @@ import {
 const LOAD_TIMEOUT = 15_000;
 const BACKUPS = 7;
 const PAGE_SIZE = 20;
-/** The view's server page size (AUDIT_PAGE_SIZE in AuditLog.svelte). */
+/** The view's server page size (AUDIT_PAGE_SIZE in AuditPage.svelte). */
 const SERVER_PAGE_SIZE = 100;
 const TENANT_ID = "audit-tenant";
 
@@ -208,7 +208,7 @@ test("audit log: every filter, paging and the event detail match the server (UI 
   await page.goto(UI_BASE_URL);
   await expect(page.getByText("Seal Manager")).toBeVisible({ timeout: 20_000 });
   await page.getByRole("button", { name: "Audit Log", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Audit Log", exact: true }).first()).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.getByRole("heading", { name: "Audit log", exact: true }).first()).toBeVisible({ timeout: LOAD_TIMEOUT });
 
   // Unfiltered: every event, the table paged at 20 rows.
   await expectRowsMatch(page, all);
@@ -274,15 +274,15 @@ test("audit log: every filter, paging and the event detail match the server (UI 
   const ev = detail.events[0]!;
   await dataRows(page).first().click();
   const field = (name: string) => 
-    page.locator("tr").filter({ has: page.locator("th", { hasText: new RegExp(`^${name}$`) }) }).locator("td");
-  await expect(field("Timestamp")).toHaveText(ev.timestamp);
+    page.getByTestId("audit-event").locator("div").filter({ has: page.locator("dt", { hasText: new RegExp(`^${name}$`) }) }).locator("dd");
+  await expect(field("Time")).toHaveText(ev.timestamp);
   await expect(field("Actor")).toHaveText(ev.actor);
   await expect(field("Resource")).toHaveText(ev.resource);
   await expect(field("Action")).toHaveText(ev.action);
   await expect(field("Outcome")).toHaveText(ev.outcome);
   if (ev.client_ip) await expect(field("Client IP")).toHaveText(ev.client_ip);
   if (ev.request_id) await expect(field("Request ID")).toHaveText(ev.request_id);
-  if (ev.prev_hash) await expect(field("Prev Hash")).toHaveText(ev.prev_hash);
+  if (ev.prev_hash) await expect(field("Previous hash")).toHaveText(ev.prev_hash);
   for (const [k, v] of Object.entries(ev.attributes ?? {})) {
     await expect(page.locator("pre").filter({ hasText: `"${k}"` })).toContainText(JSON.stringify(v));
   }
@@ -323,7 +323,7 @@ test("audit log load more: the view pages through the server's cursor until ever
   await page.goto(UI_BASE_URL);
   await expect(page.getByText("Seal Manager")).toBeVisible({ timeout: 20_000 });
   await page.getByRole("button", { name: "Audit Log", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Audit Log", exact: true }).first()).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.getByRole("heading", { name: "Audit log", exact: true }).first()).toBeVisible({ timeout: LOAD_TIMEOUT });
 
   // First page: exactly one server page, and a Load more button.
   await expect(page.getByText(totalText(SERVER_PAGE_SIZE), { exact: true })).toBeVisible({ timeout: LOAD_TIMEOUT });
@@ -340,7 +340,7 @@ test("audit log load more: the view pages through the server's cursor until ever
   if (first.total > 0) expect(first.total).toBe(n);
 
   // The table holds every appended event, paged at 20 rows.
-  await expect(page.getByText(`Showing 1 - ${PAGE_SIZE} of ${n} rows`)).toBeVisible();
+  await expect(page.getByText(`Page 1 of ${Math.ceil(n / PAGE_SIZE)}`, { exact: true })).toBeVisible();
   await expect(dataRows(page)).toHaveCount(PAGE_SIZE);
 
   expect(errors).toEqual([]);
@@ -367,7 +367,7 @@ test("audit log tenant filter: the picker lists the server's tenants and a cross
   });
 
   await page.getByRole("button", { name: "Audit Log", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Audit Log", exact: true }).first()).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.getByRole("heading", { name: "Audit log", exact: true }).first()).toBeVisible({ timeout: LOAD_TIMEOUT });
   await expectRowsMatch(page, await serverQuery(request, {}));
 
   await expect(page.locator(`#audit-filter-tenant option[value="${TENANT_ID}"]`)).toHaveCount(1, { timeout: LOAD_TIMEOUT });

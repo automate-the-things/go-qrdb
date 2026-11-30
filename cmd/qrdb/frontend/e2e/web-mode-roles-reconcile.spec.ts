@@ -26,7 +26,7 @@ async function openRoles(page: Page): Promise<{ lists: () => number }> {
     });
   });
   await page.goto("/");
-  await expect(page.locator(".breadcrumbs").getByText("Dashboard")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({ timeout: LOAD_TIMEOUT });
   await page.locator("aside").getByText("Roles", { exact: true }).click();
   await expect(page.getByTestId("roles-table").getByText("admin", { exact: true })).toBeVisible({ timeout: LOAD_TIMEOUT });
   return { lists: () => lists };

@@ -79,11 +79,11 @@ const unsealedState: MockState = {
 async function enterAdminMode(page: Page): Promise<void> {
   await page.goto("/");
   await expect(
-    page.locator(".breadcrumbs").getByText("Dashboard"),
+    page.locator(".breadcrumbs").getByText("Home"),
   ).toBeVisible({ timeout: LOAD_TIMEOUT });
-  await page.locator("aside").getByText("Dashboard", { exact: true }).click();
+  await page.locator("aside").getByRole("button", { name: "Home", exact: true }).click();
   await expect(
-    page.locator(".breadcrumbs").getByText("Dashboard"),
+    page.locator(".breadcrumbs").getByText("Home"),
   ).toBeVisible({ timeout: LOAD_TIMEOUT });
 }
 
@@ -157,26 +157,17 @@ test.describe("Admin Views - Dashboard", () => {
     await enterAdminMode(page);
     await seedAdminBindings(page);
 
-    const main = page.locator("main");
-
-    await expect(main.locator(".stat-title", { hasText: "Health" })).toBeVisible({
+    await expect(page.getByTestId("home-health")).toContainText("ok", {
       timeout: LOAD_TIMEOUT,
     });
-    await expect(main.locator(".badge-success").getByText("ok")).toBeVisible({
+    await expect(
+      page.getByTestId("home-capability").filter({ hasText: "Key value" }),
+    ).toHaveAttribute("data-enabled", "true");
+
+    // The databases are listed in the sidebar; Home does not repeat them.
+    await expect(page.locator("aside").getByText("default", { exact: true })).toBeVisible({
       timeout: LOAD_TIMEOUT,
     });
-
-    // Capabilities section
-    await expect(
-      main.getByRole("heading", { name: "Capabilities" }),
-    ).toBeVisible({ timeout: LOAD_TIMEOUT });
-    await expect(main.getByText("KV", { exact: true })).toBeVisible();
-
-    // Databases section shows seeded database
-    await expect(
-      main.getByRole("heading", { name: "Databases" }),
-    ).toBeVisible({ timeout: LOAD_TIMEOUT });
-    await expect(main.getByText("default")).toBeVisible();
   });
 });
 
@@ -187,47 +178,30 @@ test.describe("Admin Views - Dashboard", () => {
 test.describe("Admin Views - Cluster", () => {
   test.use({ mockState: raftStateWithDefault });
 
-  test("shows peers table and discovery config", async ({ page }) => {
+  test("shows the members table and the add member action", async ({ page }) => {
     await enterAdminMode(page);
     await seedAdminBindings(page);
     await navigateTo(page, "Cluster");
 
-    const main = page.locator("main");
-
-    // Peers table
-    await expect(main.getByText("Cluster Peers")).toBeVisible({
+    const members = page.getByTestId("cluster-members");
+    await expect(members.locator("th", { hasText: "Shard" })).toBeVisible({
       timeout: LOAD_TIMEOUT,
     });
-    await expect(
-      main.locator("th", { hasText: "Shard ID" }),
-    ).toBeVisible();
-    await expect(
-      main.locator("th", { hasText: "Address" }),
-    ).toBeVisible();
-    await expect(main.getByText("127.0.0.1:63001")).toBeVisible();
-
-    // Discovery / member management cards
-    await expect(
-      main.locator(".card", { hasText: "Add Member" }),
-    ).toBeVisible();
+    await expect(members.locator("th", { hasText: "Address" })).toBeVisible();
+    await expect(members.getByText("127.0.0.1:63001")).toBeVisible();
+    await expect(page.getByTestId("cluster-add-member")).toBeVisible();
   });
 
-  test("shows Drain Node and Request Snapshot sections", async ({ page }) => {
+  test("shows the drain and snapshot actions", async ({ page }) => {
     await enterAdminMode(page);
     await seedAdminBindings(page);
     await navigateTo(page, "Cluster");
 
-    const main = page.locator("main");
-
-    await expect(main.getByText("Cluster Peers")).toBeVisible({
+    await expect(page.getByTestId("cluster-members")).toBeVisible({
       timeout: LOAD_TIMEOUT,
     });
-    await expect(
-      main.locator(".card", { hasText: "Drain Node" }),
-    ).toBeVisible();
-    await expect(
-      main.locator(".card", { hasText: "Request Snapshot" }),
-    ).toBeVisible();
+    await expect(page.getByTestId("cluster-drain")).toBeVisible();
+    await expect(page.getByTestId("cluster-snapshot")).toBeVisible();
   });
 });
 
@@ -435,55 +409,35 @@ test.describe("Admin Views - Audit Log", () => {
 test.describe("Admin Views - Settings", () => {
   test.use({ mockState: stateWithDefault });
 
-  test("shows connection info, theme toggle and about section", async ({
+  test("shows the connection, theme and version sections", async ({
     page,
   }) => {
     await enterAdminMode(page);
     await navigateTo(page, "Settings");
 
-    const main = page.locator("main");
+    const connection = page.getByTestId("settings-connection");
+    await expect(connection).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(connection.getByText("Status", { exact: true })).toBeVisible();
+    await expect(connection.getByText("Transport", { exact: true })).toBeVisible();
+    await expect(connection.getByText("Address", { exact: true })).toBeVisible();
 
-    // Connection section stat titles
-    const connectionCard = main.locator(".card", { hasText: "Connection" });
-    await expect(connectionCard).toBeVisible({ timeout: LOAD_TIMEOUT });
-    await expect(
-      connectionCard.locator(".stat-title", { hasText: "Status" }),
-    ).toBeVisible();
-    await expect(
-      connectionCard.locator(".stat-title", { hasText: "Transport" }),
-    ).toBeVisible();
-    await expect(
-      connectionCard.locator(".stat-title", { hasText: "Address" }),
-    ).toBeVisible();
+    await expect(page.getByRole("radiogroup", { name: "Theme" })).toBeVisible();
 
-    // Theme toggle
-    const themeCard = main.locator(".card", { hasText: "Theme" });
-    await expect(themeCard).toBeVisible({ timeout: LOAD_TIMEOUT });
-    await expect(
-      themeCard.getByText("Toggle between light and dark mode"),
-    ).toBeVisible();
-
-    // About section
-    const aboutCard = main.locator(".card", { hasText: "About" });
-    await expect(aboutCard).toBeVisible({ timeout: LOAD_TIMEOUT });
-    await expect(aboutCard.getByText("QuicRaft DB")).toBeVisible();
+    const version = page.getByTestId("settings-version");
+    await expect(version.getByRole("heading", { name: "Version" })).toBeVisible();
   });
 
-  test("settings connected badge reflects connection store state", async ({
+  test("settings status reflects connection store state", async ({
     page,
   }) => {
     await enterAdminMode(page);
     await navigateTo(page, "Settings");
 
-    const main = page.locator("main");
-    const connectionCard = main.locator(".card", { hasText: "Connection" });
-
-    await expect(connectionCard).toBeVisible({ timeout: LOAD_TIMEOUT });
-
-    // Status badge must be present (connected or disconnected depending on mode).
-    await expect(connectionCard.locator(".badge-lg")).toBeVisible({
-      timeout: LOAD_TIMEOUT,
-    });
+    // Connected or disconnected depending on mode.
+    await expect(page.getByTestId("settings-connection-status")).toHaveText(
+      /Connected|Disconnected/,
+      { timeout: LOAD_TIMEOUT },
+    );
   });
 });
 

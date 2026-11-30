@@ -51,7 +51,7 @@ const LOAD_TIMEOUT = 10_000;
 async function navigateToTenants(page: Page): Promise<void> {
   await page.goto("/");
   await expect(
-    page.locator(".breadcrumbs").getByText("Dashboard"),
+    page.locator(".breadcrumbs").getByText("Home"),
   ).toBeVisible({ timeout: LOAD_TIMEOUT });
   await page.locator("aside").getByText("Tenants").click();
   await expect(
@@ -62,7 +62,7 @@ async function navigateToTenants(page: Page): Promise<void> {
 async function navigateToUsers(page: Page): Promise<void> {
   await page.goto("/");
   await expect(
-    page.locator(".breadcrumbs").getByText("Dashboard"),
+    page.locator(".breadcrumbs").getByText("Home"),
   ).toBeVisible({ timeout: LOAD_TIMEOUT });
   await page.locator("aside").getByText("Users").click();
   await expect(
@@ -73,7 +73,7 @@ async function navigateToUsers(page: Page): Promise<void> {
 async function navigateToRoles(page: Page): Promise<void> {
   await page.goto("/");
   await expect(
-    page.locator(".breadcrumbs").getByText("Dashboard"),
+    page.locator(".breadcrumbs").getByText("Home"),
   ).toBeVisible({ timeout: LOAD_TIMEOUT });
   await page.locator("aside").getByText("Roles").click();
   await expect(
@@ -162,7 +162,7 @@ test.describe("Admin form error regression — Wails mode", () => {
     // Navigate to the dashboard first so the mock bindings are live.
     await page.goto("/");
     await expect(
-      page.locator(".breadcrumbs").getByText("Dashboard"),
+      page.locator(".breadcrumbs").getByText("Home"),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     // Inject a tenant with isolation_type "prefix" into the live mock state.
@@ -333,7 +333,7 @@ test.describe("Admin form error regression — Wails mode", () => {
   }) => {
     await page.goto("/");
     await expect(
-      page.locator(".breadcrumbs").getByText("Dashboard"),
+      page.locator(".breadcrumbs").getByText("Home"),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     // Navigate to the new database wizard.
@@ -436,7 +436,7 @@ webTest.describe("Admin form error regression — web mode REST 409", () => {
 
       await page.goto("/");
       await expect(
-        page.locator(".breadcrumbs").getByText("Dashboard"),
+        page.locator(".breadcrumbs").getByText("Home"),
       ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
       const tenantsSidebar = page.locator("aside").getByText("Tenants");
@@ -528,7 +528,7 @@ webTest.describe("Admin form error regression — web mode REST 409", () => {
 
       await page.goto("/");
       await expect(
-        page.locator(".breadcrumbs").getByText("Dashboard"),
+        page.locator(".breadcrumbs").getByText("Home"),
       ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
       const usersSidebar = page.locator("aside").getByText("Users");
@@ -613,7 +613,7 @@ webTest.describe("Admin form error regression — web mode REST 409", () => {
 
       await page.goto("/");
       await expect(
-        page.locator(".breadcrumbs").getByText("Dashboard"),
+        page.locator(".breadcrumbs").getByText("Home"),
       ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
       const usersSidebar = page.locator("aside").getByText("Users");
@@ -698,7 +698,7 @@ webTest.describe("Admin form error regression — web mode REST 409", () => {
 
       await page.goto("/");
       await expect(
-        page.locator(".breadcrumbs").getByText("Dashboard"),
+        page.locator(".breadcrumbs").getByText("Home"),
       ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
       const rolesSidebar = page.locator("aside").getByText("Roles");
@@ -785,7 +785,7 @@ webTest.describe("Admin form error regression — web mode REST 409", () => {
 
       await page.goto("/");
       await expect(
-        page.locator(".breadcrumbs").getByText("Dashboard"),
+        page.locator(".breadcrumbs").getByText("Home"),
       ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
       const newDbLink = page.locator("aside").getByText("New Database");

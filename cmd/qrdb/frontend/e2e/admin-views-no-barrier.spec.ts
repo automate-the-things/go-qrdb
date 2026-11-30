@@ -62,7 +62,7 @@ const noBarrierState: WebMockState = {
  */
 async function waitForAppReady(page: Page): Promise<void> {
   await page.goto("/");
-  await expect(page.locator(".breadcrumbs").getByText("Dashboard")).toBeVisible(
+  await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible(
     { timeout: LOAD_TIMEOUT },
   );
 }

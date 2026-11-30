@@ -50,7 +50,7 @@ async function mockPolicies(page: Page): Promise<Seen[]> {
 
 async function openNav(page: Page, label: string): Promise<void> {
   await page.goto("/");
-  await expect(page.locator(".breadcrumbs").getByText("Dashboard")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({ timeout: LOAD_TIMEOUT });
   await page.locator("aside").getByText(label, { exact: true }).click();
 }
 

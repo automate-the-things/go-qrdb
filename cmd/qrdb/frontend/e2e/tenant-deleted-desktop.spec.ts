@@ -15,7 +15,7 @@ test.describe("Admin - deleted tenants (desktop)", () => {
 
   test("the section names the REST API and has no reconcile", async ({ page }) => {
     await page.goto("/");
-    await expect(page.locator(".breadcrumbs").getByText("Dashboard")).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({ timeout: LOAD_TIMEOUT });
     await page.locator("aside").getByText("Tenants").click();
     const section = page.getByTestId("deleted-tenants");
     await expect(section.getByTestId("deleted-tenants-unsupported")).toBeVisible({ timeout: LOAD_TIMEOUT });
