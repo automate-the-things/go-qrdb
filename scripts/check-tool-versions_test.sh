@@ -55,6 +55,7 @@ fixture() {
 		ACTIONLINT_VERSION=v1.7.12
 		GOSEC_VERSION=v2.29.0
 		GOVULNCHECK_VERSION=v1.8.0
+		BUF_VERSION=v1.75.0
 		TRIVY_VERSION=v0.75.0
 		TRIVY_IMAGE=example.test/trivy:0.75.0@sha256:0123
 	EOF
@@ -81,12 +82,14 @@ fixture() {
 		ARG GOLANGCI_LINT_VERSION=v2.14.0
 		ARG GOSEC_VERSION=v2.29.0
 		ARG GOVULNCHECK_VERSION=v1.8.0
+		ARG BUF_VERSION=v1.75.0
 		ARG TRIVY_VERSION=v0.75.0
 		FROM dev AS dev-deps
 		FROM b AS gpu
 		ARG GOLANGCI_LINT_VERSION=v2.14.0
 		ARG GOSEC_VERSION=v2.29.0
 		ARG GOVULNCHECK_VERSION=v1.8.0
+		ARG BUF_VERSION=v1.75.0
 	EOF
 
 	echo "${DIR}"
@@ -156,6 +159,16 @@ DIR=$(fixture gpu-drift)
 sed -i '/^FROM b AS gpu$/,$ s/ARG GOVULNCHECK_VERSION=v1.8.0/ARG GOVULNCHECK_VERSION=v1.6.0/' "${DIR}/build/docker/devcontainer/Dockerfile"
 assert "a gpu stage default off the pin file is rejected" 1 \
 	"GOVULNCHECK_VERSION is v1.6.0 in build/docker/devcontainer/Dockerfile stage gpu" "${DIR}"
+
+DIR=$(fixture buf-drift)
+sed -i '/^FROM a AS dev$/,/^FROM dev AS dev-deps$/ s/ARG BUF_VERSION=v1.75.0/ARG BUF_VERSION=v1.74.0/' "${DIR}/build/docker/devcontainer/Dockerfile"
+assert "a dev stage buf default off the pin file is rejected" 1 \
+	"BUF_VERSION is v1.74.0 in build/docker/devcontainer/Dockerfile stage dev" "${DIR}"
+
+DIR=$(fixture buf-pin-removed)
+sed -i '/^BUF_VERSION/d' "${DIR}/scripts/tool-pins.sh"
+assert "a buf pin that vanished from the pin file is a failure" 1 \
+	"no BUF_VERSION pin found in scripts/tool-pins.sh" "${DIR}"
 
 DIR=$(fixture trivy-drift)
 sed -i 's/ARG TRIVY_VERSION=v0.75.0/ARG TRIVY_VERSION=v0.60.0/' "${DIR}/build/docker/devcontainer/Dockerfile"
