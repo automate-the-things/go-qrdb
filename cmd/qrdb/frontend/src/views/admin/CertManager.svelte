@@ -25,7 +25,7 @@
   } from "@qrdb/sdk";
   import { isDesktop } from "@qrdb/sdk";
   import { onMount } from "svelte";
-  import { RefreshCw } from "lucide-svelte";
+  import { RefreshCw } from "@lucide/svelte";
   import { showToast } from "$stores/toast.svelte.ts";
   import { identityStore } from "$stores/identity.svelte.ts";
   import PageHeader from "../../components/PageHeader.svelte";

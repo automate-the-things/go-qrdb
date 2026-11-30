@@ -48,25 +48,30 @@ const RaftOnlyHint = "requires mode: raft"
 // authoritative — a false value may mean the feature is not compiled, is
 // forbidden by the run mode, or was disabled in configuration.
 type Capabilities struct {
-	Mode        string `json:"mode"`
-	KV          bool   `json:"kv"`
-	MVCC        bool   `json:"mvcc"`
-	Transaction bool   `json:"transaction"`
-	Batch       bool   `json:"batch"`
-	Watch       bool   `json:"watch"`
-	Lease       bool   `json:"lease"`
-	Lock        bool   `json:"lock"`
-	Index       bool   `json:"index"`
-	Cluster     bool   `json:"cluster"`
-	Backup      bool   `json:"backup"`
-	Rebalance   bool   `json:"rebalance"`
-	TimeSeries  bool   `json:"timeSeries"`
-	Vector      bool   `json:"vector"`
-	SQL         bool   `json:"sql"`
-	MySQL       bool   `json:"mysql"`
-	PostgreSQL  bool   `json:"postgresql"`
-	Etcd        bool   `json:"etcd"`
-	FTS         bool   `json:"fts"`
+	Mode string `json:"mode"`
+
+	// WireVersion is the wire protocol revision the node speaks, always
+	// the build's WireVersion: Get sets it and Seal overwrites it.
+	WireVersion uint32 `json:"wireVersion"`
+
+	KV          bool `json:"kv"`
+	MVCC        bool `json:"mvcc"`
+	Transaction bool `json:"transaction"`
+	Batch       bool `json:"batch"`
+	Watch       bool `json:"watch"`
+	Lease       bool `json:"lease"`
+	Lock        bool `json:"lock"`
+	Index       bool `json:"index"`
+	Cluster     bool `json:"cluster"`
+	Backup      bool `json:"backup"`
+	Rebalance   bool `json:"rebalance"`
+	TimeSeries  bool `json:"timeSeries"`
+	Vector      bool `json:"vector"`
+	SQL         bool `json:"sql"`
+	MySQL       bool `json:"mysql"`
+	PostgreSQL  bool `json:"postgresql"`
+	Etcd        bool `json:"etcd"`
+	FTS         bool `json:"fts"`
 
 	// UnencryptedAtRest lists, when seal is enabled, where this node keeps
 	// data on disk outside the barrier's at-rest encryption -- a state
@@ -96,6 +101,7 @@ func Register(feature string) {
 // composition roots must seal exactly once, before serving traffic.
 func Seal(c Capabilities) {
 	c.UnencryptedAtRest = slices.Clone(c.UnencryptedAtRest)
+	c.WireVersion = WireVersion
 	mu.Lock()
 	sealed = &c
 	mu.Unlock()
@@ -121,6 +127,7 @@ func Get() Capabilities {
 	if sealed != nil {
 		c := *sealed
 		c.UnencryptedAtRest = slices.Clone(c.UnencryptedAtRest)
+		c.WireVersion = WireVersion
 		return c
 	}
 
@@ -134,6 +141,7 @@ func Get() Capabilities {
 
 	return Capabilities{
 		Mode:        ModeRaft,
+		WireVersion: WireVersion,
 		KV:          true,
 		MVCC:        true,
 		Transaction: true,

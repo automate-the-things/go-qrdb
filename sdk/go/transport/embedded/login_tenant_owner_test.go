@@ -73,6 +73,7 @@ func newOwnerLogin(t *testing.T, roles role.RoleServicer, principal *auth.Princi
 	enrolledFactor(t, svc, 1, auth.AuthFactorFIDO2, cred)
 	lookup := &memUserLookup{principals: map[uint64]*auth.Principal{1: principal}}
 	tr, err := New(newMockKVService(), &mockAdminService{}, append([]Option{
+		WithFactorVerifier(testFIDO2Verifier{}),
 		WithUserAuthFactorService(svc),
 		WithLoginResolver(auth.NewLoginResolver(svc, lookup)),
 		WithSessionIssuer(newMemSessionIssuer()),
@@ -105,6 +106,7 @@ func (o *ownerLogin) tryLogin(tenantID string) (*transport.FinishLoginResponse, 
 		SessionID: begin.SessionID,
 		Type:      transport.FactorTypeFIDO2,
 		LookupKey: o.cred,
+		Signature: testLoginProof,
 	})
 }
 
