@@ -274,7 +274,9 @@ include test/integration/features.mk
 all: build test lint
 
 .PHONY: build
-build: build-server-webui build-client
+# The client build starts after the server's: both run build-frontend over the checkout's one dist.
+build: build-server-webui
+	$(MAKE) build-client
 
 # build-server builds a headless qrdbd: no web UI, no node needed. The CI,
 # release and deps-bump images call it.
