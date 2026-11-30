@@ -94,7 +94,7 @@ test.describe("Error Recovery", () => {
     // Navigate to the app and wait for it to finish its initial load.
     await page.goto("/");
     await expect(
-      page.locator(".breadcrumbs").getByText("Dashboard"),
+      page.locator(".breadcrumbs").getByText("Home"),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     // Inject the list error.
@@ -118,7 +118,7 @@ test.describe("Error Recovery", () => {
     // Use a state that includes a database so admin views render fully.
     await page.goto("/");
     await expect(
-      page.locator(".breadcrumbs").getByText("Dashboard"),
+      page.locator(".breadcrumbs").getByText("Home"),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     // Admin sections are always visible in the sidebar — no toggle required.
@@ -167,7 +167,7 @@ test.describe("Error Recovery", () => {
   test("seal status error shows toast in seal manager", async ({ page }) => {
     await page.goto("/");
     await expect(
-      page.locator(".breadcrumbs").getByText("Dashboard"),
+      page.locator(".breadcrumbs").getByText("Home"),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     // Inject the error before navigating so the status fetch on mount fails.

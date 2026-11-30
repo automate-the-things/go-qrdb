@@ -81,7 +81,7 @@ const readyState: MockState = {
 
 async function openHolders(page: Page, name: string): Promise<void> {
   await page.goto("/");
-  await expect(page.locator(".breadcrumbs").getByText("Dashboard")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({ timeout: LOAD_TIMEOUT });
   await page.locator('aside button[title="Databases"]').click();
   const main = page.locator("main");
   await expect(main.getByText(name, { exact: true })).toBeVisible({ timeout: LOAD_TIMEOUT });

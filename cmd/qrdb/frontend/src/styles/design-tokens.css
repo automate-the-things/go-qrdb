@@ -1,216 +1,304 @@
-/**
- * QRDB Design Tokens
+/*
+ * Copyright 2026 Jeremy Hahn
+ * SPDX-License-Identifier: Apache-2.0
  *
- * Shared design system tokens for the QRDB GUI.
- * Engine/feature accent colors are defined in app.css :root via oklch.
- * This file provides: shadows, spacing, radii, transitions, skeletons, and
- * utility classes that reference the accent CSS custom properties.
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
  *
- * Imported by app.css:
- *   @import "./styles/design-tokens.css";
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
  */
 
-/* ==========================================================================
-   CSS Custom Properties (Design Tokens)
-   ========================================================================== */
+/*
+ * qrdb design tokens: the one source of truth (docs/gui/design.md, Tokens).
+ *
+ * The theme is chosen by `data-theme` on <html> alone ("dark", the default,
+ * or "light"; stores/theme.svelte.ts). There is no prefers-color-scheme
+ * override. Colours are oklch, with the hex they were derived from in the
+ * comment.
+ *
+ * The *-fg variants are the same hue tuned to pass 4.5:1 as text or icon on
+ * both surfaces where the base colour does not (dark wax, light verdigris and
+ * brass). --outline is the 3:1 boundary for controls (WCAG 1.4.11); --pewter
+ * is for dividers and panel borders. Contrast on basalt / felt:
+ *
+ *   dark   bone 12.8 / 11.2   lichen 6.3 / 5.5   verdigris 5.6 / 4.9
+ *          wax-fg 5.6 / 4.9   brass 7.1 / 6.2    outline 3.9 / 3.4
+ *          on-verdigris (basalt) 5.6             on-wax (white) 5.3
+ *   light  bone 13.7 / 15.7   lichen 4.9 / 5.6   verdigris-fg 5.5 / 6.3
+ *          wax 5.9 / 6.7      brass-fg 5.8 / 6.6 outline 3.1 / 3.6
+ *          on-verdigris (white) 4.8              on-wax (white) 6.7
+ *   series 1-6 are each at least 4.5:1 on both surfaces in both themes.
+ */
+
+:root,
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  --basalt: oklch(23.9% 0.012 237.2); /* #1A2024 app background */
+  --felt: oklch(28.3% 0.015 235.5); /* #232B30 panels, sheets, the rail */
+  --pewter: oklch(38.3% 0.019 235.9); /* #3A454C borders, dividers */
+  --outline: oklch(58% 0.021 227.5); /* #6E7D84 input and control outlines */
+  --bone: oklch(91.6% 0.013 91.5); /* #E6E3DA primary text */
+  --lichen: oklch(70.4% 0.017 154.3); /* #98A39B secondary text */
+  --verdigris: oklch(66.4% 0.087 179.7); /* #4FA595 primary, focus, unsealed */
+  --verdigris-fg: var(--verdigris);
+  --on-verdigris: var(--basalt);
+  --wax: oklch(54.5% 0.152 26.8); /* #B8443D sealed, destructive, errors */
+  --wax-fg: oklch(68.9% 0.134 26.1); /* #E2776E wax as text */
+  --on-wax: oklch(100% 0 0); /* #FFFFFF */
+  --brass: oklch(73.9% 0.103 84.2); /* #C9A55A warnings, needs action */
+  --brass-fg: var(--brass);
+  --on-brass: var(--basalt);
+
+  /* Data series: one ordered set for charts, time series and vectors. */
+  --series-1: var(--verdigris); /* #4FA595 */
+  --series-2: var(--brass); /* #C9A55A */
+  --series-3: oklch(68.1% 0.068 251.6); /* #7A9CC2 slate */
+  --series-4: oklch(67.7% 0.096 44.2); /* #C98466 clay */
+  --series-5: oklch(71% 0.105 124.6); /* #93AD62 moss */
+  --series-6: oklch(68.3% 0.082 310.5); /* #A98BBF heather */
+
+  /* The one shadow, for floating layers only (sheets, menus, palette). */
+  --shadow-float: 0 12px 32px -8px oklch(0% 0 0 / 0.55), 0 2px 6px oklch(0% 0 0 / 0.35);
+  --scrim: oklch(15% 0.01 237 / 0.6);
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+
+  --basalt: oklch(95.3% 0.003 145.4); /* #EEF0EE cool paper */
+  --felt: oklch(100% 0 0); /* #FFFFFF */
+  --pewter: oklch(86.1% 0.008 164.9); /* #CDD3D0 */
+  --outline: oklch(62.3% 0.015 166.9); /* #7F8A85 */
+  --bone: oklch(25.5% 0.013 233); /* #1D2428 */
+  --lichen: oklch(51.6% 0.017 168.7); /* #5F6B66 */
+  --verdigris: oklch(54.4% 0.081 179.5); /* #2F7F71 */
+  --verdigris-fg: oklch(48.1% 0.071 179.5); /* #276B5F verdigris as text */
+  --on-verdigris: oklch(100% 0 0); /* #FFFFFF */
+  --wax: oklch(49.1% 0.143 26.9); /* #A23731 */
+  --wax-fg: var(--wax);
+  --on-wax: oklch(100% 0 0); /* #FFFFFF */
+  --brass: oklch(54.5% 0.099 83); /* #8C6A1F */
+  --brass-fg: oklch(47.8% 0.089 83.6); /* #755815 brass as text */
+  --on-brass: oklch(100% 0 0); /* #FFFFFF */
+
+  --series-1: var(--verdigris); /* #2F7F71 */
+  --series-2: var(--brass); /* #8C6A1F */
+  --series-3: oklch(50.5% 0.079 249.1); /* #3F6890 */
+  --series-4: oklch(51.7% 0.107 42.4); /* #9A5133 */
+  --series-5: oklch(51.7% 0.097 126.2); /* #5A7230 */
+  --series-6: oklch(49.7% 0.105 309.4); /* #74508F */
+
+  --shadow-float:
+    0 12px 32px -8px oklch(25% 0.013 233 / 0.22), 0 2px 6px oklch(25% 0.013 233 / 0.12);
+  --scrim: oklch(25% 0.013 233 / 0.35);
+}
 
 :root {
-  /* -------------------------------------------------------------------------
-     Shadow System
-     Consistent elevation shadows for cards and floating elements.
-     ------------------------------------------------------------------------- */
-  --shadow-sm: 0 1px 2px 0 rgba(0, 0, 0, 0.05);
-  --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.1),
-               0 2px 4px -2px rgba(0, 0, 0, 0.1);
-  --shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.1),
-               0 4px 6px -4px rgba(0, 0, 0, 0.1);
-  --shadow-xl: 0 20px 25px -5px rgba(0, 0, 0, 0.1),
-               0 8px 10px -6px rgba(0, 0, 0, 0.1);
+  /* Type. The UI face for everything; the data face only for code and
+     identifiers (keys, SQL, JSON, hashes, revisions, fingerprints). */
+  --font-ui: "Schibsted Grotesk Variable", "Schibsted Grotesk", system-ui, sans-serif;
+  --font-data: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
 
-  /* Colored shadows for accent elements */
-  --shadow-kv: 0 4px 14px -3px rgba(139, 92, 246, 0.4);
-  --shadow-timeseries: 0 4px 14px -3px rgba(249, 115, 22, 0.4);
-  --shadow-vectors: 0 4px 14px -3px rgba(20, 184, 166, 0.4);
-  --shadow-transactions: 0 4px 14px -3px rgba(6, 182, 212, 0.4);
+  /* Minor third on a 14px base. */
+  --size-12: 0.75rem;
+  --size-14: 0.875rem;
+  --size-16: 1rem;
+  --size-20: 1.25rem;
+  --size-24: 1.5rem;
+  --size-29: 1.8125rem;
+  --leading-body: 1.45;
+  --leading-title: 1.2;
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-strong: 650;
+  --measure: 80ch;
 
-  /* -------------------------------------------------------------------------
-     Spacing System (4px base unit)
-     ------------------------------------------------------------------------- */
+  /* Space: 4px base. */
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;
   --space-4: 16px;
-  --space-5: 20px;
   --space-6: 24px;
   --space-8: 32px;
-  --space-10: 40px;
   --space-12: 48px;
-  --space-16: 64px;
 
-  /* -------------------------------------------------------------------------
-     Skeleton/Loading Animation Variables
-     ------------------------------------------------------------------------- */
-  --skeleton-base: #e2e8f0;
-  --skeleton-highlight: #f1f5f9;
-  --skeleton-duration: 1.5s;
+  /* Radius by hierarchy. */
+  --radius-control: 4px; /* inputs, buttons */
+  --radius-panel: 8px; /* panels, sheets */
+  --radius-round: 9999px; /* the signet, avatars, dots */
 
-  /* -------------------------------------------------------------------------
-     Border Radius
-     ------------------------------------------------------------------------- */
-  --radius-sm: 4px;
-  --radius-md: 8px;
-  --radius-lg: 12px;
-  --radius-xl: 16px;
-  --radius-full: 9999px;
+  /* Motion. */
+  --motion-state: 150ms;
+  --motion-sheet: 220ms;
+  --ease: cubic-bezier(0.2, 0, 0, 1);
 
-  /* -------------------------------------------------------------------------
-     Transition Timing
-     ------------------------------------------------------------------------- */
-  --transition-fast: 150ms ease;
-  --transition-normal: 200ms ease;
-  --transition-slow: 300ms ease;
+  /* Shell. */
+  --rail-width: 232px;
+  --rail-width-collapsed: 56px;
+  --sheet-width: 480px;
 }
 
-/* Dark mode shadow overrides */
-@media (prefers-color-scheme: dark) {
+@media (prefers-reduced-motion: reduce) {
   :root {
-    --shadow-sm: 0 1px 2px 0 rgba(0, 0, 0, 0.3);
-    --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.4),
-                 0 2px 4px -2px rgba(0, 0, 0, 0.3);
-    --shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.4),
-                 0 4px 6px -4px rgba(0, 0, 0, 0.3);
-    --shadow-xl: 0 20px 25px -5px rgba(0, 0, 0, 0.4),
-                 0 8px 10px -6px rgba(0, 0, 0, 0.3);
-
-    --skeleton-base: #334155;
-    --skeleton-highlight: #475569;
+    --motion-state: 0ms;
+    --motion-sheet: 0ms;
   }
 }
 
-.dark {
-  --shadow-sm: 0 1px 2px 0 rgba(0, 0, 0, 0.3);
-  --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.4),
-               0 2px 4px -2px rgba(0, 0, 0, 0.3);
-  --shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.4),
-               0 4px 6px -4px rgba(0, 0, 0, 0.3);
-  --shadow-xl: 0 20px 25px -5px rgba(0, 0, 0, 0.4),
-               0 8px 10px -6px rgba(0, 0, 0, 0.3);
+/*
+ * Tailwind utilities over the tokens: bg-felt, text-lichen, border-pewter,
+ * font-mono (the data face) and so on. `inline` keeps the var() so a theme
+ * switch repaints. Radii: rounded-sm is the 4px control radius, rounded-lg
+ * the 8px panel radius.
+ */
+@theme inline {
+  --color-basalt: var(--basalt);
+  --color-felt: var(--felt);
+  --color-pewter: var(--pewter);
+  --color-outline: var(--outline);
+  --color-bone: var(--bone);
+  --color-lichen: var(--lichen);
+  --color-verdigris: var(--verdigris);
+  --color-verdigris-fg: var(--verdigris-fg);
+  --color-on-verdigris: var(--on-verdigris);
+  --color-wax: var(--wax);
+  --color-wax-fg: var(--wax-fg);
+  --color-on-wax: var(--on-wax);
+  --color-brass: var(--brass);
+  --color-brass-fg: var(--brass-fg);
+  --color-on-brass: var(--on-brass);
+  --color-series-1: var(--series-1);
+  --color-series-2: var(--series-2);
+  --color-series-3: var(--series-3);
+  --color-series-4: var(--series-4);
+  --color-series-5: var(--series-5);
+  --color-series-6: var(--series-6);
 
-  --skeleton-base: #334155;
-  --skeleton-highlight: #475569;
+  --font-sans: var(--font-ui);
+  --font-mono: var(--font-data);
+
+  /* The scale replaces Tailwind's xs..2xl steps. */
+  --text-xs: var(--size-12);
+  --text-xs--line-height: var(--leading-body);
+  --text-sm: var(--size-14);
+  --text-sm--line-height: var(--leading-body);
+  --text-base: var(--size-16);
+  --text-base--line-height: var(--leading-body);
+  --text-lg: var(--size-20);
+  --text-lg--line-height: var(--leading-title);
+  --text-xl: var(--size-24);
+  --text-xl--line-height: var(--leading-title);
+  --text-2xl: var(--size-29);
+  --text-2xl--line-height: var(--leading-title);
+
+  --font-weight-semibold: var(--weight-strong);
+  --font-weight-bold: var(--weight-strong);
+
+  /* Cards carry no shadow; floating layers carry the one shadow. */
+  --shadow-2xs: none;
+  --shadow-xs: none;
+  --shadow-sm: none;
+  --shadow-md: none;
+  --shadow-lg: var(--shadow-float);
+  --shadow-xl: var(--shadow-float);
+  --shadow-2xl: var(--shadow-float);
 }
 
-/* ==========================================================================
-   Animations
-   ========================================================================== */
-
-@keyframes skeleton-pulse {
-  0%, 100% {
-    background-color: var(--skeleton-base);
+@layer base {
+  html {
+    font-family: var(--font-ui);
+    background-color: var(--basalt);
+    color: var(--bone);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
   }
-  50% {
-    background-color: var(--skeleton-highlight);
+
+  body {
+    font-size: var(--size-14);
+    line-height: var(--leading-body);
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    line-height: var(--leading-title);
+  }
+
+  table,
+  output,
+  data,
+  meter {
+    font-variant-numeric: tabular-nums;
+  }
+
+  code,
+  kbd,
+  samp,
+  pre {
+    font-family: var(--font-data);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--verdigris);
+    outline-offset: 2px;
+  }
+
+  ::selection {
+    background-color: color-mix(in oklch, var(--verdigris) 35%, transparent);
+  }
+
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: var(--pewter);
+    border-radius: var(--radius-round);
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: var(--outline);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
   }
 }
 
-@keyframes skeleton-shimmer {
-  0% {
-    background-position: -200% 0;
-  }
-  100% {
-    background-position: 200% 0;
-  }
+/* Numbers that are counted or measured. */
+@utility tabular {
+  font-variant-numeric: tabular-nums;
 }
 
-.skeleton {
-  background-color: var(--skeleton-base);
-  animation: skeleton-pulse var(--skeleton-duration) ease-in-out infinite;
-  border-radius: var(--radius-md);
+/* A panel: the felt step with a pewter border, no shadow. */
+@utility surface-panel {
+  background-color: var(--felt);
+  border: 1px solid var(--pewter);
+  border-radius: var(--radius-panel);
 }
 
-.skeleton-shimmer {
-  background: linear-gradient(
-    90deg,
-    var(--skeleton-base) 25%,
-    var(--skeleton-highlight) 50%,
-    var(--skeleton-base) 75%
-  );
-  background-size: 200% 100%;
-  animation: skeleton-shimmer var(--skeleton-duration) ease-in-out infinite;
-  border-radius: var(--radius-md);
+/* The page ground. */
+@utility content-bg {
+  background-color: var(--basalt);
 }
-
-.skeleton-text {
-  height: 1em;
-  width: 100%;
-}
-
-.skeleton-title {
-  height: 1.5em;
-  width: 60%;
-}
-
-.skeleton-avatar {
-  width: 40px;
-  height: 40px;
-  border-radius: var(--radius-full);
-}
-
-.skeleton-card {
-  height: 120px;
-  width: 100%;
-}
-
-/* ==========================================================================
-   Accent Utility Classes
-   These reference --accent-color / --accent-bg set by engine/feature classes.
-   ========================================================================== */
-
-.engine-kv {
-  --accent-color: var(--color-kv);
-  --accent-bg: rgba(139, 92, 246, 0.1);
-  --accent-shadow: var(--shadow-kv);
-}
-
-.engine-timeseries {
-  --accent-color: var(--color-timeseries);
-  --accent-bg: rgba(249, 115, 22, 0.1);
-  --accent-shadow: var(--shadow-timeseries);
-}
-
-.engine-vectors {
-  --accent-color: var(--color-vectors);
-  --accent-bg: rgba(20, 184, 166, 0.1);
-  --accent-shadow: var(--shadow-vectors);
-}
-
-.feature-transactions {
-  --accent-color: var(--color-transactions);
-  --accent-bg: rgba(6, 182, 212, 0.1);
-  --accent-shadow: var(--shadow-transactions);
-}
-
-/* Accent button */
-.btn-accent-custom {
-  background-color: var(--accent-color);
-  color: white;
-  padding: var(--space-2) var(--space-4);
-  border-radius: var(--radius-md);
-  border: none;
-  cursor: pointer;
-  transition: opacity var(--transition-normal),
-              box-shadow var(--transition-normal);
-}
-
-.btn-accent-custom:hover {
-  opacity: 0.9;
-  box-shadow: var(--accent-shadow);
-}
-
-/* Accent badge -- uses DaisyUI's built-in .badge-accent */
-
-/* Shadow utilities */
-.shadow-sm { box-shadow: var(--shadow-sm); }
-.shadow-md { box-shadow: var(--shadow-md); }
-.shadow-lg { box-shadow: var(--shadow-lg); }
-.shadow-xl { box-shadow: var(--shadow-xl); }
