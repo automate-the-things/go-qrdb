@@ -110,6 +110,10 @@ type MVCCStateMachine struct {
 	// committed, before it publishes the batch; nil does nothing. Tests set
 	// it to begin a seal between the commit and the publication.
 	committedHook func()
+	// admittedHook, when set, is called by Update once it holds its seal
+	// lease, before it applies the entries; nil does nothing. Tests set it
+	// to close the seal's gate between the admission and the apply's reads.
+	admittedHook func()
 
 	// scans counts the full-state scans (the state digest and GetHash)
 	// running outside s.mu, each holding a view. A scan joins under s.mu
@@ -395,9 +399,12 @@ func (s *MVCCStateMachine) Update(_ context.Context, entries []sm.Entry, results
 }
 
 // finishUpdate publishes the batch numbered seq, which commit returned as
-// staged and applyErr, under adm, the seal lease of its commit. The caller
-// holds s.mu exclusively.
+// staged and applyErr, under adm, the seal lease of its commit, and ends
+// adm before it returns. The caller holds s.mu exclusively, so adm is done
+// before any reader can take s.mu and read the published view: past a
+// closed gate that view refuses.
 func (s *MVCCStateMachine) finishUpdate(adm *pebbleStorage.Admission, seq uint64, staged committedBatch, applyErr error) error {
+	defer adm.Done()
 	if seq != s.publishedSeq+1 {
 		return &ApplyOrderError{Seq: seq, Published: s.publishedSeq}
 	}
@@ -539,7 +546,12 @@ func (s *MVCCStateMachine) admitUpdate() (*pebbleStorage.Admission, error) {
 // lease Update holds through the publication; Update holds s.mu for
 // reading.
 func (s *MVCCStateMachine) commit(adm *pebbleStorage.Admission, entries []sm.Entry, results []sm.Result) (committedBatch, error) {
-	batch := s.storage.Batch()
+	if s.admittedHook != nil {
+		s.admittedHook()
+	}
+	// The batch reads through adm: a seal whose gate closes after the
+	// admission drains this apply rather than refusing its reads.
+	batch := admittedView(s.storage, adm).Batch()
 	defer func() { _ = batch.Close() }()
 
 	notifications, vectorEffects, err := s.engine.UpdateEntries(batch, entries, results)
