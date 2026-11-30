@@ -284,6 +284,7 @@ func (m *mockAdminService) Capabilities(ctx context.Context) (*capabilities.Capa
 		return m.capabilitiesFn(ctx)
 	}
 	return &capabilities.Capabilities{
+		WireVersion: capabilities.WireVersion,
 		KV:          true,
 		MVCC:        true,
 		Transaction: true,

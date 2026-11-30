@@ -33,7 +33,7 @@ const LOAD_TIMEOUT = 10_000;
 async function navigateToDaemon(page: Page): Promise<void> {
   await page.goto("/");
   await expect(
-    page.locator(".breadcrumbs").getByText("Dashboard"),
+    page.locator(".breadcrumbs").getByText("Home"),
   ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
 
@@ -320,7 +320,7 @@ test.describe("Admin - Daemon", () => {
   test("error on start shows error toast", async ({ page }) => {
     await page.goto("/");
     await expect(
-      page.locator(".breadcrumbs").getByText("Dashboard"),
+      page.locator(".breadcrumbs").getByText("Home"),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     await injectError(page, "DaemonBinding.Start", "daemon start failed");

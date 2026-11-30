@@ -52,7 +52,7 @@
     Clock,
     AlertTriangle,
     RotateCcw,
-  } from "lucide-svelte";
+  } from "@lucide/svelte";
 
   /**
    * revisionScope names the database this explorer reads (connection
@@ -860,7 +860,7 @@
 <PageHeader
   title="KV Store"
   description="Browse, create, and manage key-value pairs"
-  accentColor="var(--color-kv)"
+  accentColor="var(--series-1)"
 >
   {#snippet actions()}
     <div class="flex items-center gap-2">

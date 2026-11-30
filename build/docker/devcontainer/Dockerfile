@@ -24,7 +24,8 @@ RUN set -eu; \
       go get "github.com/securego/gosec/v2/cmd/gosec@${GOSEC_VERSION}" "golang.org/x/tools@${XTOOLS_VERSION}"; \
       go install -ldflags "-X main.Version=${GOSEC_VERSION}" github.com/securego/gosec/v2/cmd/gosec; \
       cd /; rm -rf "$d" ); \
-    go install "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}"
+    go install "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}"; \
+    go install "github.com/bufbuild/buf/cmd/buf@${BUF_VERSION}"
 # trivy comes from its official image, pinned by digest.
 COPY --from=trivy /usr/local/bin/trivy /out/trivy
 COPY scripts/check-trivy-version.sh /tmp/check-trivy-version.sh
@@ -202,6 +203,7 @@ RUN set -eu; \
 ARG GOLANGCI_LINT_VERSION=v2.14.0
 ARG GOSEC_VERSION=v2.29.0
 ARG GOVULNCHECK_VERSION=v1.8.0
+ARG BUF_VERSION=v1.75.0
 ARG TRIVY_VERSION=v0.75.0
 
 # An explicitly empty version is an error.
@@ -210,6 +212,7 @@ RUN set -eu; \
     [ -n "${GOLANGCI_LINT_VERSION:-}" ] || empty="$empty GOLANGCI_LINT_VERSION"; \
     [ -n "${GOSEC_VERSION:-}" ]         || empty="$empty GOSEC_VERSION"; \
     [ -n "${GOVULNCHECK_VERSION:-}" ]   || empty="$empty GOVULNCHECK_VERSION"; \
+    [ -n "${BUF_VERSION:-}" ]           || empty="$empty BUF_VERSION"; \
     [ -n "${TRIVY_VERSION:-}" ]         || empty="$empty TRIVY_VERSION"; \
     [ -z "$empty" ] || { \
         echo "ERROR: this image pins its analysers and was passed an EMPTY version for:$empty" >&2; \
@@ -231,6 +234,7 @@ RUN for i in 1 2 3; do \
         go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${GOLANGCI_LINT_VERSION} && \
         go install -ldflags "-X main.Version=${GOSEC_VERSION}" github.com/securego/gosec/v2/cmd/gosec@${GOSEC_VERSION} && \
         go install golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION} && \
+        go install github.com/bufbuild/buf/cmd/buf@${BUF_VERSION} && \
         go install google.golang.org/protobuf/cmd/protoc-gen-go@latest && \
         go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@latest && \
         exit 0; \
@@ -246,6 +250,7 @@ RUN set -eu; \
     require-tool.sh golangci-lint "${GOLANGCI_LINT_VERSION}" github.com/golangci/golangci-lint/v2/cmd/golangci-lint; \
     require-tool.sh gosec "${GOSEC_VERSION}" github.com/securego/gosec/v2/cmd/gosec; \
     require-tool.sh govulncheck "${GOVULNCHECK_VERSION}" golang.org/x/vuln/cmd/govulncheck; \
+    require-tool.sh buf "${BUF_VERSION}" github.com/bufbuild/buf/cmd/buf; \
     command -v trivy >/dev/null 2>&1 || { \
         echo "ERROR: trivy is not on PATH after the tool install" >&2; exit 1; }; \
     check-trivy-version.sh "$(command -v trivy)" "${TRIVY_VERSION}"
@@ -384,6 +389,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 ARG GOLANGCI_LINT_VERSION=v2.14.0
 ARG GOSEC_VERSION=v2.29.0
 ARG GOVULNCHECK_VERSION=v1.8.0
+ARG BUF_VERSION=v1.75.0
 
 # Defaults equal the Makefile's pins; an explicitly empty value is an error.
 RUN set -eu; \
@@ -391,6 +397,7 @@ RUN set -eu; \
     [ -n "${GOLANGCI_LINT_VERSION:-}" ] || empty="$empty GOLANGCI_LINT_VERSION"; \
     [ -n "${GOSEC_VERSION:-}" ]         || empty="$empty GOSEC_VERSION"; \
     [ -n "${GOVULNCHECK_VERSION:-}" ]   || empty="$empty GOVULNCHECK_VERSION"; \
+    [ -n "${BUF_VERSION:-}" ]           || empty="$empty BUF_VERSION"; \
     [ -z "$empty" ] || { \
         echo "ERROR: this image pins its analysers and was passed an EMPTY version for:$empty" >&2; \
         echo "  These ARGs have defaults, so something passed the empty string" >&2; \
@@ -403,6 +410,7 @@ RUN set -eu; \
 RUN go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${GOLANGCI_LINT_VERSION} && \
     go install -ldflags "-X main.Version=${GOSEC_VERSION}" github.com/securego/gosec/v2/cmd/gosec@${GOSEC_VERSION} && \
     go install golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION} && \
+    go install github.com/bufbuild/buf/cmd/buf@${BUF_VERSION} && \
     go install google.golang.org/protobuf/cmd/protoc-gen-go@latest && \
     go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@latest
 
@@ -411,7 +419,8 @@ COPY scripts/require-tool.sh /usr/local/bin/require-tool.sh
 RUN set -eu; \
     require-tool.sh golangci-lint "${GOLANGCI_LINT_VERSION}" github.com/golangci/golangci-lint/v2/cmd/golangci-lint; \
     require-tool.sh gosec "${GOSEC_VERSION}" github.com/securego/gosec/v2/cmd/gosec; \
-    require-tool.sh govulncheck "${GOVULNCHECK_VERSION}" golang.org/x/vuln/cmd/govulncheck
+    require-tool.sh govulncheck "${GOVULNCHECK_VERSION}" golang.org/x/vuln/cmd/govulncheck; \
+    require-tool.sh buf "${BUF_VERSION}" github.com/bufbuild/buf/cmd/buf
 
 WORKDIR /workspace/go-qrdb
 

@@ -135,7 +135,7 @@ func tryHydratorLogin(t *testing.T, opts ...node.NodeOption) (*user.User, *trans
 	cfg.Protocols.MCP = false
 
 	issuer := &hydratorSessionIssuer{byBearer: map[string]*auth.Identity{}}
-	n, err := node.NewStandaloneNode(ctx, cfg, nil, append([]node.NodeOption{node.WithSessionIssuer(issuer)}, opts...)...)
+	n, err := node.NewStandaloneNode(ctx, cfg, nil, append([]node.NodeOption{node.WithSessionIssuer(issuer), node.WithLoginFactorVerifier(signedPIVVerifier{})}, opts...)...)
 	if err != nil {
 		t.Fatalf("NewStandaloneNode: %v", err)
 	}
@@ -193,6 +193,7 @@ func tryHydratorLogin(t *testing.T, opts ...node.NodeOption) (*user.User, *trans
 		SessionID: begin.SessionID,
 		Type:      transport.FactorTypePIV,
 		LookupKey: credential,
+		Signature: []byte("proof"),
 	})
 	return alice, fin, client, err
 }

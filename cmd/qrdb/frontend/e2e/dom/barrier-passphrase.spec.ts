@@ -236,5 +236,7 @@ test("passphrase: full-screen sealed gate shows mode-aware Unseal button (Bug 3)
   await page.getByRole("button", { name: "Unseal", exact: true }).click();
 
   // After unseal, the app shell must load.
-  await expect(page.getByText("Seal Manager")).toBeVisible({ timeout: 30_000 });
+  await expect(
+    page.locator("aside").getByRole("button", { name: "Seal Manager", exact: true }),
+  ).toBeVisible({ timeout: 30_000 });
 });
