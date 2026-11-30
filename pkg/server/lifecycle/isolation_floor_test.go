@@ -331,7 +331,18 @@ type floorDouble struct {
 	readErr error
 	floor   tenant.ClusterIsolationPolicy
 	sets    int
+	// check is the strict-isolation activation check the double reports
+	// (tenant.StrictIsolationGate); nil reads as not active.
+	check func() error
 }
+
+// gateActive is an active strict-isolation activation check.
+func gateActive() error { return nil }
+
+// gateInactive is the raft check before strict-isolation is active.
+func gateInactive() error { return &feature.NotActiveError{Feature: featuregate.StrictIsolation} }
+
+func (d *floorDouble) StrictIsolationCheck() func() error { return d.check }
 
 func (d *floorDouble) SetClusterIsolationPolicy(_ context.Context, next tenant.ClusterIsolationPolicy) error {
 	d.sets++
@@ -348,24 +359,51 @@ func (d *floorDouble) ClusterIsolationPolicy(context.Context) (tenant.ClusterIso
 
 func TestApplyFIPSIsolationFloor(t *testing.T) {
 	refused := errors.New("strict tightening refused")
+	strict := tenant.ClusterIsolationPolicyStrict
 	cases := map[string]struct {
 		fips    bool
 		svc     any
 		wantErr bool
-		sets    int
+		// notActive: the refusal wraps a *feature.NotActiveError.
+		notActive bool
+		sets      int
 	}{
-		"fips off writes nothing":       {fips: false, svc: &floorDouble{}, sets: 0},
-		"floor written and read strict": {fips: true, svc: &floorDouble{}, sets: 1},
-		"write lost to a peer that already set strict": {
-			fips: true, svc: &floorDouble{setErr: refused, floor: tenant.ClusterIsolationPolicyStrict}, sets: 1,
-		},
+		"fips off writes nothing":       {fips: false, svc: &floorDouble{check: gateActive}, sets: 0},
+		"floor written and read strict": {fips: true, svc: &floorDouble{check: gateActive}, sets: 1},
+		"already strict is only read":   {fips: true, svc: &floorDouble{setErr: refused, floor: strict, check: gateActive}, sets: 0},
 		"write refused and floor not strict": {
-			fips: true, svc: &floorDouble{setErr: refused}, wantErr: true, sets: 1,
+			fips: true, svc: &floorDouble{setErr: refused, check: gateActive}, wantErr: true, sets: 1,
 		},
 		"floor unreadable": {
-			fips: true, svc: &floorDouble{readErr: errors.New("store down")}, wantErr: true, sets: 1,
+			fips: true, svc: &floorDouble{readErr: errors.New("store down"), check: gateActive}, wantErr: true, sets: 1,
 		},
 		"tenant service holds no floor": {fips: true, svc: struct{}{}, wantErr: true},
+		// The tightening rides the strict-isolation activation gate: an
+		// inactive gate refuses the start with no write.
+		"not strict and gate inactive refuses": {
+			fips: true, svc: &floorDouble{check: gateInactive}, wantErr: true, notActive: true, sets: 0,
+		},
+		"not strict and no gate refuses": {
+			fips: true, svc: &floorDouble{}, wantErr: true, notActive: true, sets: 0,
+		},
+		"already strict and gate inactive passes": {
+			fips: true, svc: &floorDouble{floor: strict, check: gateInactive}, sets: 0,
+		},
+		// The real check: standalone always passes; a raft host tightens
+		// only once strict-isolation and guarded-writes are active
+		// (ruling 1350).
+		"standalone host tightens": {
+			fips: true, svc: &floorDouble{check: strictIsolationRequired(newStandaloneHost())}, sets: 1,
+		},
+		"raft host with the features off refuses": {
+			fips: true, svc: &floorDouble{check: strictIsolationRequired(gatedHost{enabled: map[feature.Feature]bool{}})},
+			wantErr: true, notActive: true, sets: 0,
+		},
+		"raft host with the features active tightens": {
+			fips: true, svc: &floorDouble{check: strictIsolationRequired(gatedHost{enabled: map[feature.Feature]bool{
+				featuregate.StrictIsolation: true, featuregate.GuardedWrites: true,
+			}})}, sets: 1,
+		},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -376,8 +414,17 @@ func TestApplyFIPSIsolationFloor(t *testing.T) {
 			if tc.wantErr && !errors.Is(err, ErrFIPSFloorNotStrict) {
 				t.Fatalf("ApplyFIPSIsolationFloor = %v, want ErrFIPSFloorNotStrict", err)
 			}
-			if d, ok := tc.svc.(*floorDouble); ok && d.sets != tc.sets {
-				t.Fatalf("floor writes = %d, want %d", d.sets, tc.sets)
+			var notActive *feature.NotActiveError
+			if tc.notActive != errors.As(err, &notActive) {
+				t.Fatalf("ApplyFIPSIsolationFloor = %v, want NotActiveError %v", err, tc.notActive)
+			}
+			if d, ok := tc.svc.(*floorDouble); ok {
+				if d.sets != tc.sets {
+					t.Fatalf("floor writes = %d, want %d", d.sets, tc.sets)
+				}
+				if !tc.wantErr && tc.fips && d.floor != strict {
+					t.Fatalf("floor = %q, want strict", d.floor)
+				}
 			}
 		})
 	}
@@ -404,7 +451,7 @@ func TestAttachTenantHomesThenApplyFIPSFloor_AttachesBeforeTightening(t *testing
 	ctx := context.Background()
 
 	t.Run("fips attaches then tightens", func(t *testing.T) {
-		d := &homeFloorDouble{floorDouble: floorDouble{floor: tenant.ClusterIsolationPolicyOperatorAccess}}
+		d := &homeFloorDouble{floorDouble: floorDouble{floor: tenant.ClusterIsolationPolicyOperatorAccess, check: gateActive}}
 		attached, err := AttachTenantHomesThenApplyFIPSFloor(ctx, true, func() bool {
 			d.attached = true
 			return true
@@ -418,14 +465,14 @@ func TestAttachTenantHomesThenApplyFIPSFloor_AttachesBeforeTightening(t *testing
 	})
 
 	t.Run("old order refuses", func(t *testing.T) {
-		d := &homeFloorDouble{floorDouble: floorDouble{floor: tenant.ClusterIsolationPolicyOperatorAccess}}
+		d := &homeFloorDouble{floorDouble: floorDouble{floor: tenant.ClusterIsolationPolicyOperatorAccess, check: gateActive}}
 		if err := ApplyFIPSIsolationFloor(ctx, true, d); !errors.Is(err, ErrFIPSFloorNotStrict) {
 			t.Fatalf("ApplyFIPSIsolationFloor before attach = %v, want ErrFIPSFloorNotStrict", err)
 		}
 	})
 
 	t.Run("fips off attaches without a floor write", func(t *testing.T) {
-		d := &homeFloorDouble{floorDouble: floorDouble{floor: tenant.ClusterIsolationPolicyOperatorAccess}}
+		d := &homeFloorDouble{floorDouble: floorDouble{floor: tenant.ClusterIsolationPolicyOperatorAccess, check: gateActive}}
 		ran := false
 		attached, err := AttachTenantHomesThenApplyFIPSFloor(ctx, false, func() bool {
 			ran = true

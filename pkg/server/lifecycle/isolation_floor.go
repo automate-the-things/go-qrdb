@@ -180,7 +180,11 @@ func isolationFloorRefused(err error, current tenant.ClusterIsolationPolicy) boo
 }
 
 // ApplyFIPSIsolationFloor tightens the cluster isolation floor to strict
-// on a FIPS-140 node and reads it back. The write may lose to a peer that
+// on a FIPS-140 node and reads it back. A floor already strict is only
+// read. Otherwise the tightening needs the strict-isolation activation gate
+// (tenant.RequireStrictIsolation): an inactive gate refuses the start
+// (ErrFIPSFloorNotStrict wrapping the *feature.NotActiveError) with no
+// write. The write may lose to a peer that
 // already moved the floor, so only the read decides: a floor that is not
 // strict afterwards -- the tightening was refused (a governed tenant's
 // databases still on the node-keyed WAL, or no way to verify them), the
@@ -194,6 +198,19 @@ func ApplyFIPSIsolationFloor(ctx context.Context, fipsOn bool, svc any) error {
 	floor, ok := svc.(clusterIsolationFloor)
 	if !ok {
 		return fmt.Errorf("%w: the tenant service (%T) holds no cluster isolation floor", ErrFIPSFloorNotStrict, svc)
+	}
+	// A floor that is already strict needs no write: a read-only check.
+	if current, err := floor.ClusterIsolationPolicy(ctx); err == nil && current == tenant.ClusterIsolationPolicyStrict {
+		return nil
+	}
+	// Tightening to strict goes through the same activation gate as the
+	// configured floor (setIsolationFloor): in raft mode the strict-isolation
+	// and guarded-writes features must be active, or in-flight shared-store
+	// writes would land under a floor that forbids them. The caller starts
+	// synchronously, so an inactive gate refuses the start without a write
+	// instead of waiting.
+	if inactive := tenant.RequireStrictIsolation(svc); inactive != nil {
+		return fmt.Errorf("%w: the floor is not strict and cannot be tightened yet: %w", ErrFIPSFloorNotStrict, inactive)
 	}
 	setErr := floor.SetClusterIsolationPolicy(ctx, tenant.ClusterIsolationPolicyStrict)
 	got, err := floor.ClusterIsolationPolicy(ctx)
