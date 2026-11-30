@@ -40,9 +40,10 @@ import (
 	"io"
 	"os"
 
-	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
+
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
 // maxPINBytes bounds a PIN read from a file or stdin. PKCS#11 and TPM
