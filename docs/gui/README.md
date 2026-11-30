@@ -260,7 +260,7 @@ database exposes every engine, so the tabs are not gated by engine:
 
 ### Admin Area
 
-The admin navigation (`components/sidebar/AdminNav.svelte`):
+The rail (`components/shell/Rail.svelte`, groups in `components/shell/nav.ts`) lists the admin pages in groups: Home, Data (the server's databases), Databases, Access, Keys and seal, Cluster (Raft mode only) and Operations. A page the server refuses the caller is not offered, and an empty group is dropped. Every page has a hash route (`#/access/users`, `#/keys/seal`, `#/t/<tenant>/db/<name>/<tool>`; `src/lib/router/`), so a link or a reload opens it and back and forward follow it. Ctrl-K (Cmd-K on a Mac) opens the command palette, which goes to a page, a database or a command by name. The signet in the context bar shows the seal state and opens the seal sheet. Below 900px the rail is a drawer.
 
 | View             | Description                                    |
 |------------------|------------------------------------------------|

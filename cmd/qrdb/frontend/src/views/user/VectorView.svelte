@@ -43,7 +43,7 @@
   import {
     Hexagon, Plus, Search, RefreshCw, Trash2, Settings2,
     Wrench, BarChart3, Box, Ruler, Hash, Layers,
-  } from "lucide-svelte";
+  } from "@lucide/svelte";
 
   let { client }: { client: Client } = $props();
 
@@ -57,7 +57,7 @@
   // Accent color
   // ---------------------------------------------------------------------------
 
-  const accent = "var(--color-vectors)";
+  const accent = "var(--series-1)";
 
   // ---------------------------------------------------------------------------
   // Tab management

@@ -106,7 +106,7 @@ func (m *memUserLookup) LookupUser(_ context.Context, userID uint64) (*auth.Prin
 func newLoginTestTransport(t *testing.T, factorSvc *memUserAuthFactorService, lookup *memUserLookup, issuer SessionIssuer) *Transport {
 	t.Helper()
 	resolver := auth.NewLoginResolver(factorSvc, lookup)
-	tr, err := New(newMockKVService(), &mockAdminService{},
+	tr, err := New(newMockKVService(), &mockAdminService{}, WithFactorVerifier(testFIDO2Verifier{}),
 		WithUserAuthFactorService(factorSvc),
 		WithLoginResolver(resolver),
 		WithSessionIssuer(issuer),
@@ -207,6 +207,7 @@ func TestLoginClient_FinishLogin_Happy(t *testing.T) {
 		SessionID: begin.SessionID,
 		Type:      transport.FactorTypeFIDO2,
 		LookupKey: cred,
+		Signature: testLoginProof,
 	})
 	if err != nil {
 		t.Fatalf("FinishLogin: %v", err)
@@ -373,6 +374,7 @@ func TestLoginClient_ResolveIdentity_RoundTrip(t *testing.T) {
 		SessionID: begin.SessionID,
 		Type:      transport.FactorTypeFIDO2,
 		LookupKey: cred,
+		Signature: testLoginProof,
 	})
 	if err != nil {
 		t.Fatalf("FinishLogin: %v", err)
@@ -421,6 +423,7 @@ func TestLoginClient_Logout_RemovesBearer(t *testing.T) {
 		SessionID: begin.SessionID,
 		Type:      transport.FactorTypeFIDO2,
 		LookupKey: cred,
+		Signature: testLoginProof,
 	})
 	if err != nil {
 		t.Fatalf("FinishLogin: %v", err)
@@ -498,7 +501,7 @@ func TestLoginClient_FinishLogin_WithCustomHydrator(t *testing.T) {
 	}}
 	hyd := &stubHydrator{}
 	resolver := auth.NewLoginResolver(svc, lookup)
-	tr, err := New(newMockKVService(), &mockAdminService{},
+	tr, err := New(newMockKVService(), &mockAdminService{}, WithFactorVerifier(testFIDO2Verifier{}),
 		WithUserAuthFactorService(svc),
 		WithLoginResolver(resolver),
 		WithSessionIssuer(newMemSessionIssuer()),
@@ -515,6 +518,7 @@ func TestLoginClient_FinishLogin_WithCustomHydrator(t *testing.T) {
 		SessionID: begin.SessionID,
 		Type:      transport.FactorTypeFIDO2,
 		LookupKey: cred,
+		Signature: testLoginProof,
 	})
 	if err != nil {
 		t.Fatalf("FinishLogin: %v", err)
@@ -545,6 +549,7 @@ func finishLoginAs(t *testing.T, userID uint64, principal *auth.Principal, opts 
 	enrolledFactor(t, svc, userID, auth.AuthFactorFIDO2, cred)
 	lookup := &memUserLookup{principals: map[uint64]*auth.Principal{userID: principal}}
 	opts = append([]Option{
+		WithFactorVerifier(testFIDO2Verifier{}),
 		WithUserAuthFactorService(svc),
 		WithLoginResolver(auth.NewLoginResolver(svc, lookup)),
 		WithSessionIssuer(newMemSessionIssuer()),
@@ -563,6 +568,7 @@ func finishLoginAs(t *testing.T, userID uint64, principal *auth.Principal, opts 
 		SessionID: begin.SessionID,
 		Type:      transport.FactorTypeFIDO2,
 		LookupKey: cred,
+		Signature: testLoginProof,
 	})
 }
 
@@ -612,7 +618,7 @@ func TestLoginClient_FinishLogin_RefusesNilHydratedIdentity(t *testing.T) {
 func loginTransportWithVerifier(t *testing.T, factorSvc *memUserAuthFactorService, lookup *memUserLookup, issuer SessionIssuer, v FactorVerifier) *Transport {
 	t.Helper()
 	resolver := auth.NewLoginResolver(factorSvc, lookup)
-	tr, err := New(newMockKVService(), &mockAdminService{},
+	tr, err := New(newMockKVService(), &mockAdminService{}, WithFactorVerifier(testFIDO2Verifier{}),
 		WithUserAuthFactorService(factorSvc),
 		WithLoginResolver(resolver),
 		WithSessionIssuer(issuer),
@@ -693,19 +699,19 @@ func TestLoginClient_FinishLogin_RejectsBadProof(t *testing.T) {
 func TestLoginClient_FinishLogin_FailsClosedWhenProofButNoVerifier(t *testing.T) {
 	svc := newMemUserAuthFactorService()
 	cred := []byte("cred-nf")
-	enrolledFactor(t, svc, 1, auth.AuthFactorFIDO2, cred)
+	enrolledFactor(t, svc, 1, auth.AuthFactorPIV, cred)
 	lookup := &memUserLookup{principals: map[uint64]*auth.Principal{
 		1: {ID: 1, Username: "a", TenantID: "t", Active: true},
 	}}
-	tr := newLoginTestTransport(t, svc, lookup, newMemSessionIssuer()) // NO verifier registered
+	tr := newLoginTestTransport(t, svc, lookup, newMemSessionIssuer()) // NO piv verifier registered
 	lc := tr.LoginClient()
 
-	begin, err := lc.BeginLogin(context.Background(), transport.BeginLoginRequest{Type: transport.FactorTypeFIDO2})
+	begin, err := lc.BeginLogin(context.Background(), transport.BeginLoginRequest{Type: transport.FactorTypePIV})
 	if err != nil {
 		t.Fatalf("BeginLogin: %v", err)
 	}
 	_, err = lc.FinishLogin(context.Background(), transport.FinishLoginRequest{
-		SessionID: begin.SessionID, Type: transport.FactorTypeFIDO2, LookupKey: cred, Signature: []byte("proof"),
+		SessionID: begin.SessionID, Type: transport.FactorTypePIV, LookupKey: cred, Signature: []byte("proof"),
 	})
 	if err == nil {
 		t.Fatal("expected fail-closed: proof supplied but no verifier registered")
@@ -790,7 +796,7 @@ func TestLoginClient_FinishLogin_ScopesResolutionToSessionTenant(t *testing.T) {
 		1: {ID: 1, Username: "alice", TenantID: "tenant-a", Roles: []string{"User"}, Active: true},
 	}}
 	resolver := auth.NewLoginResolver(store, lookup)
-	tr, err := New(newMockKVService(), &mockAdminService{},
+	tr, err := New(newMockKVService(), &mockAdminService{}, WithFactorVerifier(testFIDO2Verifier{}),
 		WithLoginResolver(resolver),
 		WithSessionIssuer(newMemSessionIssuer()),
 		WithRoleService(newLoginRoleStore(t)),
@@ -812,6 +818,7 @@ func TestLoginClient_FinishLogin_ScopesResolutionToSessionTenant(t *testing.T) {
 		SessionID: begin.SessionID,
 		Type:      transport.FactorTypeFIDO2,
 		LookupKey: cred,
+		Signature: testLoginProof,
 	})
 	if err != nil {
 		t.Fatalf("FinishLogin: expected the session's own tenant to resolve, got: %v", err)
@@ -838,7 +845,7 @@ func TestLoginClient_FinishLogin_DeniesCrossTenantResolution(t *testing.T) {
 		1: {ID: 1, Username: "alice", TenantID: "tenant-a", Roles: []string{"User"}, Active: true},
 	}}
 	resolver := auth.NewLoginResolver(store, lookup)
-	tr, err := New(newMockKVService(), &mockAdminService{},
+	tr, err := New(newMockKVService(), &mockAdminService{}, WithFactorVerifier(testFIDO2Verifier{}),
 		WithLoginResolver(resolver),
 		WithSessionIssuer(newMemSessionIssuer()),
 		WithRoleService(newLoginRoleStore(t)),
@@ -860,6 +867,7 @@ func TestLoginClient_FinishLogin_DeniesCrossTenantResolution(t *testing.T) {
 		SessionID: begin.SessionID,
 		Type:      transport.FactorTypeFIDO2,
 		LookupKey: cred,
+		Signature: testLoginProof,
 	})
 	if err == nil {
 		t.Fatal("expected a tenant-A factor to be invisible to a tenant-B ceremony")
@@ -892,7 +900,7 @@ func TestLoginClient_FinishLogin_RateLimitsRepeatedAttemptsOnTheResolvedPrincipa
 	policies.Register(permission.UserAuthFactorsLogin, ratelimit.Policy{RatePerSecond: 1.0 / 3600, Burst: 1})
 	mw := authmw.New(rbac.New(&mockRoleServicer{}), authmw.WithRoleResolver(authtest.BuiltInRoles(t)), authmw.WithRateLimiter(limiter), authmw.WithRateLimitPolicies(policies))
 
-	tr, err := New(newMockKVService(), &mockAdminService{},
+	tr, err := New(newMockKVService(), &mockAdminService{}, WithFactorVerifier(testFIDO2Verifier{}),
 		WithUserAuthFactorService(svc),
 		WithLoginResolver(resolver),
 		WithSessionIssuer(newMemSessionIssuer()),
@@ -913,6 +921,7 @@ func TestLoginClient_FinishLogin_RateLimitsRepeatedAttemptsOnTheResolvedPrincipa
 			SessionID: begin.SessionID,
 			Type:      transport.FactorTypeFIDO2,
 			LookupKey: cred,
+			Signature: testLoginProof,
 		})
 		return err
 	}
@@ -951,7 +960,7 @@ func TestLoginClient_BeginLogin_RateLimitsTenantWideChallengeIssuance(t *testing
 	policies.Register(permission.LoginBeginAttempt, ratelimit.Policy{RatePerSecond: 1.0 / 3600, Burst: 1})
 	mw := authmw.New(rbac.New(&mockRoleServicer{}), authmw.WithRoleResolver(authtest.BuiltInRoles(t)), authmw.WithRateLimiter(limiter), authmw.WithRateLimitPolicies(policies))
 
-	tr, err := New(newMockKVService(), &mockAdminService{},
+	tr, err := New(newMockKVService(), &mockAdminService{}, WithFactorVerifier(testFIDO2Verifier{}),
 		WithUserAuthFactorService(svc),
 		WithLoginResolver(resolver),
 		WithSessionIssuer(newMemSessionIssuer()),

@@ -251,17 +251,6 @@ func NewFromDB(db *pebble.DB, syncWrites bool, opts ...Option) *PebbleStorage {
 	return s.apply(opts)
 }
 
-// DB returns the underlying PebbleDB instance. This is used by subsystems
-// like pebbleindex.New and timeseries.New that require direct PebbleDB
-// access.
-//
-// The returned handle is OUTSIDE the close gate: a caller that keeps it past
-// Close gets PebbleDB's raw semantics back, panic included. Subsystems built
-// on it own their own lifecycle against this store's.
-func (s *PebbleStorage) DB() *pebble.DB {
-	return s.db
-}
-
 // Get retrieves the value for the given key. Returns a copy that is safe
 // to retain. Returns nil, nil when the key does not exist per the
 // storage.Storage contract.
