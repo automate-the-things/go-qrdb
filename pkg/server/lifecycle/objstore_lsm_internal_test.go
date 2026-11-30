@@ -95,7 +95,7 @@ func roundTripObjstoreLSM(t *testing.T, dataDir string, enc *atrest.Encryptor) (
 			t.Fatalf("Set %d: %v", i, err)
 		}
 	}
-	if err := stg.DB().Flush(); err != nil {
+	if err := stg.Flush(); err != nil {
 		t.Fatalf("Flush: %v", err)
 	}
 	if err := stg.Close(); err != nil {

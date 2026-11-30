@@ -53,7 +53,7 @@ func TestCloseAll_ReleasesTheDataDirectory(t *testing.T) {
 	srv.closeAll()
 	_ = srv.client.Close()
 
-	if srv.stg != nil || srv.pebbleDB != nil || srv.localBackend != nil ||
+	if srv.stg != nil || srv.localBackend != nil ||
 		srv.sealStore != nil || srv.barrier != nil || srv.stopExpiry != nil {
 		t.Fatal("closeAll left a resource handle set")
 	}

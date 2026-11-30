@@ -70,7 +70,7 @@ func TestBuildServices_FallbackCredentialsMoveToTheDataPlane(t *testing.T) {
 
 	dataDir := t.TempDir()
 	enc := atrest.New(barrier)
-	stg, _, err := lifecycle.NewLocalStorage(database.BackendPebble, dataDir, enc, qrdbconfig.StorageConfig{})
+	stg, err := lifecycle.NewLocalStorage(database.BackendPebble, dataDir, enc, qrdbconfig.StorageConfig{})
 	if err != nil {
 		t.Fatalf("NewLocalStorage(pebble): %v", err)
 	}

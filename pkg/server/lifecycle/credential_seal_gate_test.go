@@ -47,7 +47,7 @@ func TestBuildServices_StandalonePebbleRefusesCredentialReadsWhenSealed(t *testi
 	// Encrypted Pebble with an enabled Encryptor in Infra: the composition
 	// that puts the credential records on the data plane behind the gate.
 	enc := atrest.New(barrier)
-	stg, _, err := lifecycle.NewLocalStorage(database.BackendPebble, dataDir, enc, qrdbconfig.StorageConfig{})
+	stg, err := lifecycle.NewLocalStorage(database.BackendPebble, dataDir, enc, qrdbconfig.StorageConfig{})
 	if err != nil {
 		t.Fatalf("NewLocalStorage(pebble): %v", err)
 	}
