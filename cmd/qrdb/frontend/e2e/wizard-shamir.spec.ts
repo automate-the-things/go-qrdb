@@ -45,7 +45,7 @@ const CSR = "-----BEGIN CERTIFICATE REQUEST-----\nmock-csr\n-----END CERTIFICATE
 /** Walks the wizard to the barrier step for a File database on a data directory. */
 async function toBarrierStep(page: Page, name: string): Promise<void> {
   await page.goto("/");
-  await expect(page.locator(".breadcrumbs").getByText("Dashboard")).toBeVisible({ timeout: INIT_TIMEOUT });
+  await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({ timeout: INIT_TIMEOUT });
   await page.locator("aside").getByText("New Database").click();
   await expect(page.getByRole("heading", { name: "Database Name & Engine" })).toBeVisible();
   await page.locator("#db-name").fill(name);
@@ -321,7 +321,7 @@ test.describe("Database view — Shamir holders", () => {
 
   async function openVault(page: Page): Promise<void> {
     await page.goto("/");
-    await expect(page.locator(".breadcrumbs").getByText("Dashboard")).toBeVisible({ timeout: INIT_TIMEOUT });
+    await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({ timeout: INIT_TIMEOUT });
     await page.locator('aside button[title="Databases"]').click();
     const main = page.locator("main");
     await expect(main.getByText("vault")).toBeVisible({ timeout: INIT_TIMEOUT });
@@ -378,7 +378,7 @@ test.describe("Database view — more holders than N", () => {
 
   test("says why Initialize cannot run, offers no more enrolment, and a removal clears the way", async ({ page }) => {
     await page.goto("/");
-    await expect(page.locator(".breadcrumbs").getByText("Dashboard")).toBeVisible({ timeout: INIT_TIMEOUT });
+    await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({ timeout: INIT_TIMEOUT });
     await openDatabaseView(page, "vault-over");
     const panel = page.getByTestId("db-holders-panel");
     const over = panel.getByTestId("db-holders-over-limit");
@@ -414,7 +414,7 @@ test.describe("Database view — removing a holder before initialization", () =>
 
   test("frees a form for another holder, counted once", async ({ page }) => {
     await page.goto("/");
-    await expect(page.locator(".breadcrumbs").getByText("Dashboard")).toBeVisible({ timeout: INIT_TIMEOUT });
+    await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({ timeout: INIT_TIMEOUT });
     await openDatabaseView(page, "vault-pending");
     const panel = page.getByTestId("db-holders-panel");
     const resume = panel.getByTestId("db-holders-resume");
@@ -439,7 +439,7 @@ test.describe("Database view — removing a holder before initialization", () =>
 
   test("shows a removal the server refuses", async ({ page }) => {
     await page.goto("/");
-    await expect(page.locator(".breadcrumbs").getByText("Dashboard")).toBeVisible({ timeout: INIT_TIMEOUT });
+    await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({ timeout: INIT_TIMEOUT });
     await openDatabaseView(page, "vault-pending");
     await page.evaluate(() => {
       const s = (window as unknown as { __QRDB_MOCK_STATE__: { errors: Record<string, string> } }).__QRDB_MOCK_STATE__;
@@ -474,7 +474,7 @@ test.describe("Wails mock — a Shamir database, as the server answers", () => {
 
   test("refuses a secret before custody, and wraps an M-of-N the seal cannot split", async ({ page }) => {
     await page.goto("/");
-    await expect(page.locator(".breadcrumbs").getByText("Dashboard")).toBeVisible({ timeout: INIT_TIMEOUT });
+    await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({ timeout: INIT_TIMEOUT });
     const create = (barrier: Record<string, unknown>) =>
       call(page, "DatabaseBinding", "Create", { name: "v", backend: "file", barrier });
     // The secret is refused first, even on a node with no custody.
@@ -494,7 +494,7 @@ test.describe("Wails mock — a Shamir database, as the server answers", () => {
 
   test("refuses a holder past N, unenrols before initialization only, and refuses a second initialization", async ({ page }) => {
     await page.goto("/");
-    await expect(page.locator(".breadcrumbs").getByText("Dashboard")).toBeVisible({ timeout: INIT_TIMEOUT });
+    await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({ timeout: INIT_TIMEOUT });
     await page.evaluate(() => {
       (window as unknown as { __QRDB_MOCK_STATE__: { databaseShamirCustody?: boolean } }).__QRDB_MOCK_STATE__.databaseShamirCustody = true;
     });

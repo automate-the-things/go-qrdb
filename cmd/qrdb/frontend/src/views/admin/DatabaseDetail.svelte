@@ -16,7 +16,7 @@
 -->
 <script lang="ts">
   import type { Client, DatabaseInfo, CreateDatabaseRequest, DatabaseProtocolConfig } from "@qrdb/sdk";
-  import { ChevronLeft, Server, HardDrive, MemoryStick, Network } from "lucide-svelte";
+  import { ChevronLeft, Server, HardDrive, MemoryStick, Network } from "@lucide/svelte";
   import { onMount } from "svelte";
   import { showToast } from "$stores/toast.svelte.ts";
   import { updateDatabase } from "$stores/database.svelte.ts";

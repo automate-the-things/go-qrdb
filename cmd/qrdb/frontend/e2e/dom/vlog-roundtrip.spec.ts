@@ -83,7 +83,7 @@ test("verifiable log: create, append, get, prove, sign, rotate and expire round-
   await page.getByLabel("Entries to append").fill(lines.join("\n"));
   await page.getByTestId("vlog-append-submit").click();
   await expectStep(page, "append", () =>
-    expect(page.getByTestId("vlog-head").locator("tr").filter({ hasText: /^\s*Size\s/ }).locator("td"))
+    expect(page.getByTestId("vlog-head").locator("tr").filter({ hasText: /^\s*Size\s*\d/ }).locator("td"))
       .toHaveText("3", { timeout: LOAD_TIMEOUT }));
   await page.getByLabel("From", { exact: true }).fill("0");
   await page.getByLabel("Limit", { exact: true }).fill("3");

@@ -289,7 +289,7 @@ func (m *mockAdminService) Capabilities(ctx context.Context) (*capabilities.Capa
 	if m.capabilitiesFn != nil {
 		return m.capabilitiesFn(ctx)
 	}
-	return &capabilities.Capabilities{KV: true}, nil
+	return &capabilities.Capabilities{WireVersion: capabilities.WireVersion, KV: true}, nil
 }
 
 func (m *mockAdminService) GetShardState(ctx context.Context, shardID uint64) (*service.ShardStateResponse, error) {

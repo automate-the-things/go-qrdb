@@ -25,6 +25,7 @@ import (
 	"testing"
 
 	unixserver "github.com/jeremyhahn/go-qrdb/pkg/api/unix"
+	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -95,8 +96,8 @@ func TestUnixRT_CeremonyInitialize(t *testing.T) {
 	defer cleanup()
 
 	resp, err := tr.CeremonyInitialize(context.Background(), &transport.CeremonyInitializeRequest{
-		SOPin:     "1234",
-		UserPin:   "5678",
+		SOPin:     transport.Secret("1234"),
+		UserPin:   transport.Secret("5678"),
 		Threshold: 2,
 		Officers: []transport.CeremonyOfficerRequest{
 			{Username: "officer1", CSRPEM: "csr-pem-1"},
@@ -133,7 +134,7 @@ func TestUnixRT_CeremonySignCSR(t *testing.T) {
 
 	resp, err := tr.CeremonySignCSR(context.Background(), &transport.SignCSRInitRequest{
 		Username: "officer1",
-		SOPin:    "1234",
+		SOPin:    transport.Secret("1234"),
 		CSRPEM:   "csr-pem",
 		Role:     "officer",
 	})
@@ -200,6 +201,9 @@ func TestUnixRT_Capabilities(t *testing.T) {
 	}
 	if !resp.KV || !resp.MVCC || !resp.Transaction || !resp.Batch || !resp.Watch || !resp.Lease || !resp.Index {
 		t.Errorf("expected all capabilities=true, got %+v", resp)
+	}
+	if resp.WireVersion != capabilities.WireVersion {
+		t.Errorf("WireVersion = %d, want %d", resp.WireVersion, capabilities.WireVersion)
 	}
 }
 

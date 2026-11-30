@@ -19,153 +19,151 @@ const rebalanceState = {
   serverMode: "raft" as const,
 };
 
-/** Navigate to the admin Rebalance view. */
+/** Navigate to the Rebalance page. */
 async function navigateToRebalance(page: import("@playwright/test").Page): Promise<void> {
   await page.goto("/");
-  await expect(page.locator(".breadcrumbs").getByText("Dashboard")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({ timeout: LOAD_TIMEOUT });
   await page.locator("aside").getByText("Rebalance", { exact: true }).click();
-  await expect(page.locator(".breadcrumbs").getByText("Rebalance")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.getByTestId("rebalance-page")).toBeVisible({ timeout: LOAD_TIMEOUT });
 }
 
-test.describe("Rebalance Panel", () => {
+async function generatePlan(page: import("@playwright/test").Page): Promise<void> {
+  await page.getByRole("button", { name: "Generate plan" }).click();
+  await expect(page.getByText(/Plan generated: 1 move/)).toBeVisible({ timeout: 5_000 });
+}
+
+test.describe("Rebalance page", () => {
   test.use({ mockState: rebalanceState });
 
   test("loads and displays the imbalance report", async ({ page }) => {
     await navigateToRebalance(page);
 
-    await expect(page.getByText("Imbalance Score")).toBeVisible();
-    await expect(page.getByText("0.420")).toBeVisible();
-    await expect(page.getByText("node-1")).toBeVisible();
-    await expect(page.getByText("node-2")).toBeVisible();
+    await expect(page.getByText("Imbalance score")).toBeVisible();
+    await expect(page.getByTestId("rebalance-score")).toHaveText("0.420");
+    await expect(page.getByTestId("rebalance-node").getByText("node-1")).toBeVisible();
+    await expect(page.getByTestId("rebalance-node").getByText("node-2")).toBeVisible();
   });
 
-  test("shows hotspot warning when hotspots are present", async ({ page }) => {
+  test("shows the hotspots when there are any", async ({ page }) => {
     await navigateToRebalance(page);
 
-    await expect(page.getByText(/Hotspots: 127\.0\.0\.1:9002/)).toBeVisible();
+    await expect(page.getByTestId("rebalance-hotspots")).toContainText("Hotspots: 127.0.0.1:9002");
   });
 
-  test("generate plan shows moves and enables execute", async ({ page }) => {
+  test("generate plan shows the moves and the execute button", async ({ page }) => {
+    await navigateToRebalance(page);
+    await generatePlan(page);
+
+    await expect(page.getByTestId("rebalance-plan-summary")).toContainText("1 move(s)");
+    await expect(page.getByRole("button", { name: "Execute plan" })).toBeVisible();
+  });
+
+  test("a target balance above 1 is refused before any call", async ({ page }) => {
     await navigateToRebalance(page);
 
-    await page.getByRole("button", { name: "Generate Plan" }).click();
-
-    await expect(page.getByText(/Plan generated: 1 move/)).toBeVisible({ timeout: 5_000 });
-    await expect(page.getByRole("button", { name: "Execute Plan" })).toBeVisible();
+    await page.getByLabel("Target balance").fill("2");
+    await page.getByRole("button", { name: "Generate plan" }).click();
+    await expect(page.getByText("Enter at least 1 move, and a target balance from 0 to 1.")).toBeVisible();
+    await expect(page.getByTestId("rebalance-plan-summary")).toHaveCount(0);
   });
 
-  test("execute plan shows the completion result", async ({ page }) => {
+  test("execute plan shows the result", async ({ page }) => {
     await navigateToRebalance(page);
+    await generatePlan(page);
 
-    await page.getByRole("button", { name: "Generate Plan" }).click();
-    await expect(page.getByText(/Plan generated/)).toBeVisible({ timeout: 5_000 });
+    await page.getByRole("button", { name: "Execute plan" }).click();
+    const confirm = page.getByTestId("rebalance-execute-confirm");
+    await expect(confirm.getByRole("heading", { name: "Execute plan" })).toBeVisible();
+    await confirm.getByRole("button", { name: "Execute plan" }).click();
 
-    await page.getByRole("button", { name: "Execute Plan" }).click();
-    await expect(page.locator(".modal").getByRole("heading", { name: "Execute Rebalance Plan" })).toBeVisible();
-    await page.locator(".modal").getByRole("button", { name: "Execute" }).click();
-
-    await expect(page.getByText(/Rebalance complete/)).toBeVisible({ timeout: 5_000 });
-    await expect(page.getByText("Last Execution Result")).toBeVisible();
+    await expect(page.getByText(/Plan executed: /)).toBeVisible({ timeout: 5_000 });
+    await expect(page.getByTestId("rebalance-result")).toContainText("Moves completed");
   });
 
-  test("error on report shows an error toast", async ({ page }) => {
+  test("cancelling the execute confirm does not execute the plan", async ({ page }) => {
+    await navigateToRebalance(page);
+    await generatePlan(page);
+
+    await page.getByRole("button", { name: "Execute plan" }).click();
+    const confirm = page.getByTestId("rebalance-execute-confirm");
+    await confirm.getByRole("button", { name: "Cancel" }).click();
+
+    await expect(page.getByTestId("rebalance-result")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Execute plan" })).toBeVisible();
+  });
+
+  test("a report error shows the error toast", async ({ page }) => {
     await navigateToRebalance(page);
 
     await injectError(page, "RebalanceBinding.GetImbalanceReport", "rebalance report unavailable");
-    await page.getByRole("button", { name: "Refresh Report" }).click();
-
-    await expect(page.getByText("rebalance report unavailable")).toBeVisible({ timeout: 5_000 });
-
+    await page.getByRole("button", { name: "Refresh report" }).click();
+    await expect(page.getByText("rebalance report unavailable.")).toBeVisible({ timeout: 5_000 });
     await clearError(page, "RebalanceBinding.GetImbalanceReport");
   });
 
-  test("error on plan generation shows an error toast", async ({ page }) => {
+  test("a plan error shows the error toast", async ({ page }) => {
     await navigateToRebalance(page);
 
     await injectError(page, "RebalanceBinding.CreatePlan", "rebalance plan failed: quorum unavailable");
-    await page.getByRole("button", { name: "Generate Plan" }).click();
-
-    await expect(page.getByText("rebalance plan failed: quorum unavailable")).toBeVisible({
-      timeout: 5_000,
-    });
-
+    await page.getByRole("button", { name: "Generate plan" }).click();
+    await expect(page.getByText("rebalance plan failed: quorum unavailable.")).toBeVisible({ timeout: 5_000 });
     await clearError(page, "RebalanceBinding.CreatePlan");
   });
 
-  test("cancel execute confirmation does not execute the plan", async ({ page }) => {
+  test("clicking a move opens the shard statistics sheet with every field", async ({ page }) => {
     await navigateToRebalance(page);
+    await generatePlan(page);
 
-    await page.getByRole("button", { name: "Generate Plan" }).click();
-    await expect(page.getByText(/Plan generated/)).toBeVisible({ timeout: 5_000 });
+    await page.getByTestId("rebalance-move").getByRole("row", { name: /node-2\s+node-1/ }).click();
+    const sheet = page.getByTestId("shard-stats-panel");
+    await expect(sheet.getByRole("heading", { name: "Shard 1 statistics" })).toBeVisible({ timeout: 5_000 });
+    await expect(page).toHaveURL(/sheet=shard-stats-1/);
+    const fields = sheet.getByTestId("shard-stats-fields");
+    await expect(fields).toContainText("Keys1000");
+    await expect(fields).toContainText("1.0 MB (1048576 bytes)");
+    await expect(fields).toContainText("Leader replica1");
+    await expect(fields).toContainText("Replicas3");
 
-    await page.getByRole("button", { name: "Execute Plan" }).click();
-    await expect(page.locator(".modal").getByRole("heading", { name: "Execute Rebalance Plan" })).toBeVisible();
-    await page.locator(".modal").getByRole("button", { name: "Cancel" }).click();
-
-    await expect(page.getByText("Last Execution Result")).not.toBeVisible();
+    await page.getByTestId("shard-stats-panel-close").click();
+    await expect(page).not.toHaveURL(/sheet=/);
   });
 
-  test("clicking a move row shows every shard stats field", async ({ page }) => {
+  test("the shard id field opens the statistics sheet and validates", async ({ page }) => {
     await navigateToRebalance(page);
 
-    await page.getByRole("button", { name: "Generate Plan" }).click();
-    await expect(page.getByText(/Plan generated/)).toBeVisible({ timeout: 5_000 });
+    await page.getByRole("button", { name: "Show shard statistics" }).click();
+    await expect(page.getByText("Enter a shard id, 1 or more.")).toBeVisible();
 
-    await page.getByRole("row", { name: /node-2\s+node-1/ }).click();
-
-    const panel = page.getByTestId("shard-stats-panel");
-    await expect(panel).toBeVisible({ timeout: 5_000 });
-    await expect(panel.getByText("Shard 1 Statistics")).toBeVisible();
-    await expect(panel.getByRole("row", { name: /Shard ID/ })).toContainText("1");
-    await expect(panel.getByRole("row", { name: /Keys/ })).toContainText("1000");
-    await expect(panel.getByRole("row", { name: /Bytes/ })).toContainText("1.0 MB (1048576)");
-    await expect(panel.getByRole("row", { name: /Leader Replica/ })).toContainText("1");
-    await expect(panel.getByRole("row", { name: /Replicas/ })).toContainText("3");
-
-    await panel.getByRole("button", { name: "Close" }).click();
-    await expect(panel).toHaveCount(0);
+    await page.getByLabel("Shard id").fill("1");
+    await page.getByRole("button", { name: "Show shard statistics" }).click();
+    await expect(page.getByTestId("shard-stats-fields")).toContainText("Keys1000", { timeout: 5_000 });
   });
 
-  test("shard stats error shows the error state", async ({ page }) => {
+  test("a shard statistics error shows in the sheet", async ({ page }) => {
     await navigateToRebalance(page);
-
-    await page.getByRole("button", { name: "Generate Plan" }).click();
-    await expect(page.getByText(/Plan generated/)).toBeVisible({ timeout: 5_000 });
+    await generatePlan(page);
 
     await injectError(page, "RebalanceBinding.GetShardStats", "shard 1 not found");
-    await page.getByRole("row", { name: /node-2\s+node-1/ }).click();
-
-    const errorBox = page.getByTestId("shard-stats-error");
-    await expect(errorBox).toBeVisible({ timeout: 5_000 });
-    await expect(errorBox).toContainText("shard 1 not found");
-
+    await page.getByTestId("rebalance-move").getByRole("row", { name: /node-2\s+node-1/ }).click();
+    await expect(page.getByTestId("shard-stats-error")).toContainText("shard 1 not found", { timeout: 5_000 });
     await clearError(page, "RebalanceBinding.GetShardStats");
   });
 
-  test("closing pending shard stats leaves Load Stats usable", async ({ page }) => {
+  test("a response that settles after the sheet closes changes nothing", async ({ page }) => {
     await navigateToRebalance(page);
+    await generatePlan(page);
 
-    await page.getByRole("button", { name: "Generate Plan" }).click();
-    await expect(page.getByText(/Plan generated/)).toBeVisible({ timeout: 5_000 });
-
-    // A slow response: Close the panel before it settles.
     await holdCall(page, "RebalanceBinding.GetShardStats");
-    await page.getByRole("row", { name: /node-2\s+node-1/ }).click();
-    const panel = page.getByTestId("shard-stats-panel");
-    await expect(panel.getByTestId("shard-stats-loading")).toBeVisible({ timeout: 5_000 });
-    const loadStats = page.getByRole("button", { name: "Load Stats" });
-    await expect(loadStats).toBeDisabled();
-    await panel.getByRole("button", { name: "Close" }).click();
-    await expect(panel).toHaveCount(0);
-    await expect(loadStats).toBeEnabled();
+    await page.getByTestId("rebalance-move").getByRole("row", { name: /node-2\s+node-1/ }).click();
+    await expect(page.getByTestId("shard-stats-loading")).toBeVisible({ timeout: 5_000 });
+    await page.getByTestId("shard-stats-panel-close").click();
+    await expect(page).not.toHaveURL(/sheet=/);
 
-    // The stale response settles with the panel closed and must not reopen it.
     expect(await releaseCall(page, "RebalanceBinding.GetShardStats")).toBe(1);
-    await expect(loadStats).toBeEnabled();
-    await expect(panel).toHaveCount(0);
+    await expect(page.getByTestId("shard-stats-fields")).toHaveCount(0);
 
-    // A fresh lookup still works.
-    await loadStats.click();
-    await expect(panel.getByRole("row", { name: /Keys/ })).toContainText("1000", { timeout: 5_000 });
+    await page.getByLabel("Shard id").fill("1");
+    await page.getByRole("button", { name: "Show shard statistics" }).click();
+    await expect(page.getByTestId("shard-stats-fields")).toContainText("Keys1000", { timeout: 5_000 });
   });
 });
