@@ -332,6 +332,13 @@ type kvIdentityIndex struct {
 	// home, when set, names the tenants whose records live in their home
 	// store. They take no claim: see Record.
 	home HomeLocator
+	// live, when set, answers whether a tenant id is tombstoned: deleting,
+	// torn down, or an undone create. Record refuses a claim for such a
+	// tenant (go-qrdb#1786). See Record for why the check follows the write.
+	live tombstoneLookup
+	// afterClaim is a test seam: it runs between Record's claim write and its
+	// liveness check, so a test can land a DeleteTenant in that window.
+	afterClaim func()
 }
 
 // NewIdentityIndex returns an IdentityIndex over a store that is ALREADY
@@ -368,12 +375,24 @@ func NewResolvedIdentityIndex(resolver StoreResolver) (IdentityIndex, error) {
 		return nil, ErrNilIdentityIndexResolver
 	}
 	home, _ := resolver.(HomeLocator)
+	var live tombstoneLookup
+	if src, ok := resolver.(tombstoneSource); ok {
+		live = src.liveness()
+	}
 	return &kvIdentityIndex{
 		store: func(ctx context.Context) (kvstore.KVStore, error) {
 			return resolver.Resolve(ctx, tenantid.System)
 		},
 		home: home,
+		live: live,
 	}, nil
+}
+
+// tombstoneSource is satisfied by the resolver NewStoreResolver returns: it
+// hands the index the tenant service's tombstone lookup, so Record can refuse
+// a claim for a tenant that is being torn down or gone.
+type tombstoneSource interface {
+	liveness() tombstoneLookup
 }
 
 // identityIndexKey composes the index key for a record. The kind segment keeps
@@ -449,6 +468,9 @@ func (i *kvIdentityIndex) Record(ctx context.Context, kind IdentityKind, id, ten
 			return "", &IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: perr}
 		}
 		if stored {
+			if lerr := i.refuseIfNotLive(ctx, atomicStore, key, token, tenantID); lerr != nil {
+				return "", &IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: lerr}
+			}
 			return token, nil
 		}
 		_, held, herr := i.holder(ctx, store, key)
@@ -461,6 +483,44 @@ func (i *kvIdentityIndex) Record(ctx context.Context, kind IdentityKind, id, ten
 		return "", &IdentityClaimConflictError{Kind: kind, ID: id}
 	}
 	return "", &IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: ErrIdentityClaimContended}
+}
+
+// refuseIfNotLive is Record's liveness check (go-qrdb#1786). It runs AFTER the
+// claim is written, and that order is what makes it atomic against a
+// teardown. DeleteTenant writes the tombstone first and sweeps the tenant's
+// claims afterwards (ReleaseTenantIdentities); Record writes its claim first
+// and reads the tombstone afterwards. Both go through one linearizable store
+// order, so either the tombstone read here sees the teardown's tombstone, and
+// the claim is taken back with CompareAndDelete and the create refused, or the
+// read ran before the tombstone was written, so the claim was written before
+// it too and the sweep, which scans after the tombstone, finds and removes it.
+// A plain check-then-write leaves the window in between: a tombstone and a
+// sweep both landing after the check and before the write.
+//
+// Any tombstone refuses: a retired id is retired for good, and an undone
+// create's tombstone is removed before its id is created again
+// (commitCreate). A failed read refuses too: fail closed.
+func (i *kvIdentityIndex) refuseIfNotLive(ctx context.Context, store kvstore.AtomicKVStore, key, token, tenantID string) error {
+	if i.live == nil || tenantid.IsSystem(tenantID) {
+		return nil
+	}
+	if i.afterClaim != nil {
+		i.afterClaim()
+	}
+	at, tombstoned, err := i.live.deletedAt(ctx, tenantID)
+	if err == nil && !tombstoned {
+		return nil
+	}
+	refusal := err
+	if err == nil {
+		refusal = &TenantDeletedError{TenantID: tenantID, DeletedAt: at}
+	}
+	// Take the claim back. Only this token is removed: the teardown's sweep
+	// may already have taken it, and a later holder's claim is not ours.
+	if _, derr := store.CompareAndDelete(ctx, key, []byte(token)); derr != nil {
+		return errors.Join(refusal, derr)
+	}
+	return refusal
 }
 
 // Forget implements IdentityIndex. It releases only a claim the named tenant
