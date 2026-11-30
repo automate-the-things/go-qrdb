@@ -53,6 +53,11 @@ const SECRET_CASES: readonly SecretCase[] = [
         call: (c) => c.seal.unseal('pass'),
     },
     {
+        name: 'database.unseal',
+        request: 'POST /v1/databases/orders/unseal',
+        call: (c) => c.database.unseal('orders', 'pass'),
+    },
+    {
         name: 'seal.changePassphrase',
         request: 'POST /v1/barrier/change-passphrase',
         call: (c) => c.seal.changePassphrase('old-pass', 'new-pass', 'SO123'),

@@ -2294,7 +2294,9 @@ export class RestClient implements Client {
             },
             unseal: async (name: string, secret: string): Promise<void> => {
                 this.ensureConnected();
-                await this.fetchVoid(`/v1/databases/${encodeURIComponent(name)}/unseal`,
+                // The passphrase goes only over https and never follows a
+                // redirect, as the node and tenant unseal.
+                await this.fetchSecretVoid(`/v1/databases/${encodeURIComponent(name)}/unseal`,
                     {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
