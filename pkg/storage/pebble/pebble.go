@@ -191,27 +191,77 @@ func (s *PebbleStorage) apply(opts []Option) *PebbleStorage {
 // full memtable rotates to. An admitted write holds the store's quiesce lease
 // until it returns, so a Seal waits for it before the key leaves memory.
 func (s *PebbleStorage) durably(synced bool, write func(*pebble.WriteOptions) error) error {
-	adm, err := s.seals.Admit()
+	adm, release, err := s.lease()
 	if err != nil {
 		return err
 	}
-	defer adm.Done()
-	return s.writeAdmitted(synced, write)
+	defer release()
+	return s.writeAdmitted(adm, synced, write)
 }
 
-// admit takes the seal lease for work that reads before it writes
-// (CompareAndSwap, an unbounded DeleteRange), so the read, the decision
-// and the write happen under one lease: a sealed store refuses the work
-// before the read, whatever the store holds. The caller calls the returned
-// Admission's Done after its write, and writes through writeAdmitted, never
-// durably.
+// lease returns the admission a write (or a read that decides a write:
+// CompareAndSwap, an unbounded DeleteRange) runs under, and the release
+// the caller defers. A view Admitted made runs under its own live
+// admission, taking no new lease; after that admission's Done the view
+// admits afresh, as the store does; a foreign admission is refused. The
+// caller writes through writeAdmitted with the returned admission.
+func (s *PebbleStorage) lease() (*Admission, func(), error) {
+	if s.adm != nil {
+		err := s.holds(s.adm)
+		if err == nil {
+			return s.adm, func() {}, nil
+		}
+		var refused *AdmissionError
+		if !errors.As(err, &refused) || !refused.Released {
+			return nil, nil, err
+		}
+	}
+	adm, err := s.admit()
+	if err != nil {
+		return nil, nil, err
+	}
+	return adm, adm.Done, nil
+}
+
+// admit takes a fresh seal lease on s's watch, bound to s's store.
 func (s *PebbleStorage) admit() (*Admission, error) {
-	return s.seals.Admit()
+	adm, err := s.seals.Admit()
+	if err != nil || adm == nil {
+		return adm, err
+	}
+	adm.core = s.pebbleCore
+	return adm, nil
 }
 
-// writeAdmitted runs write as durably does, under a seal lease the caller
-// already holds (see admit).
-func (s *PebbleStorage) writeAdmitted(synced bool, write func(*pebble.WriteOptions) error) error {
+// holds is the one check every admitted read and write passes: it accepts
+// only a live admission issued for this store, by this store's own watch
+// (and, when PebbleStorage.Admit issued it, for this store's database). A
+// foreign admission, from another store or another barrier, and one
+// already Done are refused with an *AdmissionError. A store with no seal
+// watch holds only the nil admission.
+func (s *PebbleStorage) holds(a *Admission) error {
+	if a == nil {
+		if s.seals == nil {
+			return nil
+		}
+		return &AdmissionError{Foreign: true}
+	}
+	if a.w != s.seals || (a.core != nil && a.core != s.pebbleCore) {
+		return &AdmissionError{Foreign: true}
+	}
+	if a.done.Load() {
+		return &AdmissionError{Released: true}
+	}
+	return nil
+}
+
+// writeAdmitted runs write under adm, which must be a live admission of
+// this store (holds): a foreign or released one is refused before write
+// runs.
+func (s *PebbleStorage) writeAdmitted(adm *Admission, synced bool, write func(*pebble.WriteOptions) error) error {
+	if err := s.holds(adm); err != nil {
+		return err
+	}
 	if !synced {
 		return write(pebble.NoSync)
 	}
@@ -227,38 +277,34 @@ func (s *PebbleStorage) writeAdmitted(synced bool, write func(*pebble.WriteOptio
 // seal's drain waits, so no seal completes between the commit and what
 // follows it; the work reads through s.Admitted(adm). A sealed or sealing
 // store refuses it with a *SealedError, before the work changes anything.
-// A store with no seal watch admits with a nil *Admission.
+// The admission is bound to s: every other store refuses it. A store with
+// no seal watch admits with a nil *Admission.
 func (s *PebbleStorage) Admit() (*Admission, error) {
-	adm, err := s.admit()
-	if err != nil {
-		return nil, err
-	}
-	if adm != nil {
-		adm.store = s
-	}
-	return adm, nil
+	return s.admit()
 }
 
 // Commit commits b, a batch of the admitting store or of a view of it,
-// under the admission's lease, taking no lease of its own. A nil admission
-// commits b as b.Commit does.
+// under the admission's lease, taking no lease of its own. An admission
+// the batch's store does not hold (foreign, or Done) is refused with an
+// *AdmissionError and nothing reaches Pebble. A nil admission commits b as
+// b.Commit does.
 func (a *Admission) Commit(b storage.Batch) error {
 	if a == nil {
 		return b.Commit()
 	}
 	pb, ok := b.(*pebbleBatch)
-	if !ok || a.store == nil || pb.store.pebbleCore != a.store.pebbleCore {
+	if !ok {
 		return &storage.BatchError{Op: "commit", Err: &ForeignBatchError{}}
 	}
-	return pb.commit(true)
+	return pb.commit(a)
 }
 
-// ForeignBatchError reports a batch committed under the admission of a store
-// that did not create it.
+// ForeignBatchError reports a batch of another storage committed under a
+// pebble admission.
 type ForeignBatchError struct{}
 
 func (*ForeignBatchError) Error() string {
-	return "qrdb/storage/pebble: batch committed under another store's admission"
+	return "qrdb/storage/pebble: batch of another storage committed under a pebble admission"
 }
 
 // New creates a new PebbleDB storage instance. The config is validated,
@@ -500,11 +546,11 @@ func (s *PebbleStorage) DeleteRange(start, end []byte) error {
 	// An empty end reads the last key to bound the range: the seal lease
 	// comes before that read, so a sealed store refuses alike whether or
 	// not the range holds keys.
-	adm, err := s.admit()
+	adm, release, err := s.lease()
 	if err != nil {
 		return &storage.OpError{Op: "delete_range", Err: err}
 	}
-	defer adm.Done()
+	defer release()
 	if len(end) == 0 {
 		if end, err = unboundedRangeEnd(s.db, start); err != nil {
 			return &storage.OpError{Op: "delete_range", Err: err}
@@ -513,7 +559,7 @@ func (s *PebbleStorage) DeleteRange(start, end []byte) error {
 			return nil
 		}
 	}
-	if err := s.writeAdmitted(s.config.SyncWrites, func(o *pebble.WriteOptions) error {
+	if err := s.writeAdmitted(adm, s.config.SyncWrites, func(o *pebble.WriteOptions) error {
 		return s.db.DeleteRange(start, end, o)
 	}); err != nil {
 		return &storage.OpError{Op: "delete_range", Err: err}
@@ -548,10 +594,21 @@ func unboundedRangeEnd(r pebble.Reader, start []byte) (end []byte, err error) {
 // gives.
 // A view Admitted made checks its admission instead (see Admission.Readable).
 func (s *PebbleStorage) readable() error {
-	if s.adm != nil {
-		return s.adm.Readable()
+	if s.adm == nil {
+		return s.seals.Readable()
 	}
-	return s.seals.Readable()
+	err := s.holds(s.adm)
+	if err == nil {
+		// The admitted operation holds the drain open: the gate's close
+		// does not refuse it, a sealed episode or barrier does.
+		return s.seals.sealedOrEpisode()
+	}
+	var refused *AdmissionError
+	if errors.As(err, &refused) && refused.Released {
+		// After Done the view is the store's public reader again.
+		return s.seals.Readable()
+	}
+	return err
 }
 
 // sealedIterator is the iterator a read on a sealed store returns: invalid
@@ -590,11 +647,11 @@ func (s *PebbleStorage) CompareAndSwap(ctx context.Context, key, expected, next 
 	// this CAS holds casMu, and held across the read, the compare and the
 	// write: a CAS that waited on casMu while the gate closed is refused
 	// whatever the store holds.
-	adm, err := s.admit()
+	adm, release, err := s.lease()
 	if err != nil {
 		return false, err
 	}
-	defer adm.Done()
+	defer release()
 
 	value, closer, err := s.db.Get(key)
 	if err != nil {
@@ -611,7 +668,7 @@ func (s *PebbleStorage) CompareAndSwap(ctx context.Context, key, expected, next 
 		return false, nil
 	}
 
-	if err := s.writeAdmitted(s.config.SyncWrites, func(o *pebble.WriteOptions) error {
+	if err := s.writeAdmitted(adm, s.config.SyncWrites, func(o *pebble.WriteOptions) error {
 		return s.db.Set(key, next, o)
 	}); err != nil {
 		return false, &storage.OpError{Op: "compare-and-swap", Err: err}

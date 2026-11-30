@@ -223,17 +223,37 @@ func (w *SealWatch) sealedOrEpisode() error {
 
 // Admission is one operation Admit admitted: it holds the store's quiesce
 // lease until Done, so a seal's drain waits for it. Work that must read
-// before it ends (a recovery's reload of what it restored) reads through
-// it, with PebbleStorage.Admitted: those reads are served after the gate
-// closes, while every other reader is refused. A nil *Admission is the one
-// a store without a seal watch admits; its methods do nothing and refuse
-// nothing.
+// before it ends (a recovery's reload of what it restored, an MVCC apply)
+// reads through it, with PebbleStorage.Admitted: those reads are served
+// after the gate closes, while every other reader is refused. An admission
+// is bound to the watch that issued it, and to the store when
+// PebbleStorage.Admit issued it: a store refuses an admission it did not
+// issue, and one already Done, with an *AdmissionError (see
+// PebbleStorage.holds). A nil *Admission is the one a store without a
+// seal watch admits; its methods do nothing and refuse nothing.
 type Admission struct {
 	w    *SealWatch
 	done atomic.Bool
-	// store is the store PebbleStorage.Admit admitted on, whose batches
-	// Commit commits under this lease; nil for SealWatch.Admit's own.
-	store *PebbleStorage
+	// core is the store PebbleStorage.Admit admitted on; nil for an
+	// admission SealWatch.Admit issued, which any store over the watch's
+	// database honours.
+	core *pebbleCore
+}
+
+// AdmissionError refuses an operation made under an Admission the store
+// cannot honour: one another store or another barrier's watch issued
+// (Foreign), or one already Done (Released). The read or write never
+// reaches Pebble.
+type AdmissionError struct {
+	Foreign  bool
+	Released bool
+}
+
+func (e *AdmissionError) Error() string {
+	if e.Foreign {
+		return "qrdb/storage/pebble: admission issued by another store"
+	}
+	return "qrdb/storage/pebble: admission already released"
 }
 
 // Admit checks the barrier as Check does and, when it admits, returns an
@@ -263,21 +283,6 @@ func (a *Admission) Done() {
 		return
 	}
 	a.w.lease.Release()
-}
-
-// Readable is the seal check a read made for the admitted operation
-// passes: it refuses while a sealed episode lasts or the filesystem reports
-// its barrier sealed, but not because the gate closed, since the seal's
-// drain waits for this operation. After Done it is the store's public
-// check, SealWatch.Readable.
-func (a *Admission) Readable() error {
-	if a == nil {
-		return nil
-	}
-	if a.done.Load() {
-		return a.w.Readable()
-	}
-	return a.w.sealedOrEpisode()
 }
 
 // Close removes the store's lease from the barrier's quiesce gate; call it

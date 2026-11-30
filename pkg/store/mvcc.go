@@ -549,12 +549,15 @@ func (s *MVCCStateMachine) commit(adm *pebbleStorage.Admission, entries []sm.Ent
 	if s.admittedHook != nil {
 		s.admittedHook()
 	}
-	// The batch reads through adm: a seal whose gate closes after the
-	// admission drains this apply rather than refusing its reads.
-	batch := admittedView(s.storage, adm).Batch()
+	// The apply reads through adm, its batch and the engine's own reads
+	// (a verifiable log's descriptor, an index it opens) alike: a seal
+	// whose gate closes after the admission drains this apply rather than
+	// refusing its reads.
+	admitted := admittedView(s.storage, adm)
+	batch := admitted.Batch()
 	defer func() { _ = batch.Close() }()
 
-	notifications, vectorEffects, err := s.engine.UpdateEntries(batch, entries, results)
+	notifications, vectorEffects, err := s.engine.UpdateEntries(admitted, batch, entries, results)
 	if err != nil {
 		return committedBatch{}, err
 	}

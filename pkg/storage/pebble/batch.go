@@ -219,11 +219,11 @@ func (b *pebbleBatch) DeleteRange(start, end []byte) error {
 		// The bounding read sees the store through the batch: the seal
 		// lease comes before it, so a sealed store refuses alike whether
 		// or not the range holds keys.
-		adm, err := b.store.admit()
+		_, release, err := b.store.lease()
 		if err != nil {
 			return &storage.BatchError{Op: "delete_range", Err: err}
 		}
-		defer adm.Done()
+		defer release()
 		if end, err = unboundedRangeEnd(b.batch, start); err != nil {
 			return &storage.BatchError{Op: "delete_range", Err: err}
 		}
@@ -240,12 +240,12 @@ func (b *pebbleBatch) DeleteRange(start, end []byte) error {
 // Commit atomically applies all batched operations. The batch is
 // considered closed after a successful commit.
 func (b *pebbleBatch) Commit() error {
-	return b.commit(false)
+	return b.commit(nil)
 }
 
 // commit is Commit; admitted says the caller already holds the store's seal
 // lease (see Admission), so the commit takes none of its own.
-func (b *pebbleBatch) commit(admitted bool) error {
+func (b *pebbleBatch) commit(adm *Admission) error {
 	if b.closed.Load() {
 		return &storage.BatchError{Op: "commit", Err: &storage.ClosedError{}}
 	}
@@ -262,11 +262,13 @@ func (b *pebbleBatch) commit(admitted bool) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	write := b.store.durably
-	if admitted {
-		write = b.store.writeAdmitted
+	var err error
+	if adm == nil {
+		err = b.store.durably(b.syncWrites, b.batch.Commit)
+	} else {
+		err = b.store.writeAdmitted(adm, b.syncWrites, b.batch.Commit)
 	}
-	if err := write(b.syncWrites, b.batch.Commit); err != nil {
+	if err != nil {
 		return &storage.BatchError{Op: "commit", Err: err}
 	}
 	b.closed.Store(true)
