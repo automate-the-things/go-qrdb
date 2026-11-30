@@ -27,8 +27,9 @@ Each run starts a fresh node on an empty data directory, and measures:
 - **Workloads**, each at 1, 8 and 64 concurrent clients sharing one cell's
   operations: `kv-put`, `kv-get`, `kv-range` (a prefix scan over ten
   consecutive keys) over gRPC; `sql-insert`, `sql-select` (by primary key)
-  over the MySQL protocol; `vector-upsert`, `vector-search` (4-dim, cosine,
-  HNSW) over gRPC.
+  over the MySQL protocol; `vector-upsert`, `vector-search` (32 dimensions,
+  cosine, HNSW) over gRPC. The dimension is fixed by the harness's
+  `DefaultConfig`; the results below were recorded at 32 dimensions.
 - **Peak RSS** (`VmHWM`) and the **data-directory size** after the workloads.
 - **Warm restart**: a clean stop, then a second boot on the same data
   directory up to the first answered read.
@@ -46,9 +47,14 @@ make bench-run-modes RUNMODES_ARGS="-work /data/bench -clients 1,8,64 -runs 3 -o
 ```
 
 The command is `test/performance/runmodes/cmd/benchrunmodes` (build tag
-`benchmark`); it writes JSON to `<work>/runmodes.json` and the tables below to
-stdout. `go test ./test/performance/runmodes/` is the in-process smoke of the
-same workload code in both modes and runs in the root unit target.
+`benchmark`). Each invocation runs in a new `invocation-*` directory beneath
+`-work`, so repeating a command on the same `-work` never reuses a node
+directory an earlier one initialized (a node directory that is not empty is
+refused). It writes JSON to `<work>/invocation-*/runmodes.json` and the tables
+below to stdout. `go test ./test/performance/runmodes/` runs in the root unit
+target: an in-process smoke of the same workload code in both modes, and a
+real `qrdbd` in both modes through first boot, warm restart and recovery
+after `SIGKILL`.
 
 ## Results (reduced scale)
 

@@ -91,6 +91,49 @@ func (e *Error) Error() string { return "runmodes: " + e.Step + ": " + e.Err.Err
 
 func (e *Error) Unwrap() error { return e.Err }
 
+// NodeDirInUseError refuses a node directory that already holds files: a
+// node initialized there keeps its first-boot admin bound to the old
+// certificate, so a fresh CA written over it can no longer authenticate.
+type NodeDirInUseError struct {
+	Dir string
+}
+
+func (e *NodeDirInUseError) Error() string {
+	return "runmodes: node directory " + e.Dir + " is not empty"
+}
+
+// NewInvocationDir allocates a fresh, empty directory beneath work for one
+// benchmark invocation, so repeated invocations on the same -work never
+// reuse a node directory an earlier one initialized.
+func NewInvocationDir(work string) (string, error) {
+	if err := os.MkdirAll(work, 0o700); err != nil {
+		return "", &Error{Step: "work dir", Err: err}
+	}
+	dir, err := os.MkdirTemp(work, "invocation-")
+	if err != nil {
+		return "", &Error{Step: "invocation dir", Err: err}
+	}
+	return dir, nil
+}
+
+// PrepareNodeDir creates the directory of one node run, refusing with a
+// *NodeDirInUseError a directory that exists and is not empty.
+func PrepareNodeDir(dir string) error {
+	entries, err := os.ReadDir(dir)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return &Error{Step: "node dir", Err: err}
+		}
+		return nil
+	case err != nil:
+		return &Error{Step: "node dir", Err: err}
+	case len(entries) > 0:
+		return &NodeDirInUseError{Dir: dir}
+	}
+	return nil
+}
+
 // Config shapes one measurement cell.
 type Config struct {
 	// Ops is the operation count per cell, shared by all clients.

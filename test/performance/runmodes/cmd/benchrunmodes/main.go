@@ -42,7 +42,7 @@ import (
 var (
 	qrdbdBin  = flag.String("qrdbd", "bin/runmodes/qrdbd", "qrdbd binary (built with codec_json raft qrdb_sql qrdb_mysql qrdb_vector)")
 	qrdbBin   = flag.String("qrdb", "bin/runmodes/qrdb", "qrdb CLI binary")
-	workDir   = flag.String("work", "", "work directory on the disk under test (default: a new temp dir)")
+	workDir   = flag.String("work", "", "work directory on the disk under test; each invocation runs in a new invocation-* directory beneath it (default: a new temp dir)")
 	clientsF  = flag.String("clients", "1,8,64", "comma-separated client counts")
 	runs      = flag.Int("runs", 3, "measurement runs per mode")
 	ops       = flag.Int("ops", 2000, "operations per workload cell, shared by the clients")
@@ -50,7 +50,7 @@ var (
 	keys      = flag.Int("keys", 1000, "keys, rows and vectors the read workloads draw from")
 	workloadF = flag.String("workloads", "kv,sql,vector", "comma-separated workload families: kv, sql, vector")
 	modesF    = flag.String("modes", "standalone,raft", "comma-separated run modes")
-	outFile   = flag.String("out", "", "JSON results file (default: <work>/runmodes.json)")
+	outFile   = flag.String("out", "", "JSON results file (default: <work>/invocation-*/runmodes.json)")
 	smoke     = flag.Bool("smoke", false, "smoke run: 1 client, 1 run, a few dozen ops, KV only")
 	timeout   = flag.Duration("timeout", 2*time.Hour, "deadline of the whole benchmark")
 )
@@ -85,6 +85,11 @@ func run() error {
 		}
 	}
 	if dir, err = filepath.Abs(dir); err != nil {
+		return err
+	}
+	// Every invocation gets its own directory beneath -work: a node
+	// directory an earlier invocation initialized is never reused.
+	if dir, err = runmodes.NewInvocationDir(dir); err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
@@ -134,6 +139,9 @@ func run() error {
 }
 
 func oneRun(ctx context.Context, mode, dir string, withSQL bool, ws []runmodes.Workload, clients []int, cfg runmodes.Config) (runmodes.Run, error) {
+	if err := runmodes.PrepareNodeDir(dir); err != nil {
+		return runmodes.Run{}, err
+	}
 	log, err := createLog(dir)
 	if err != nil {
 		return runmodes.Run{}, err
