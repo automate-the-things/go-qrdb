@@ -14,6 +14,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/file"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
+	quicraftconfig "github.com/jeremyhahn/go-quicraft/pkg/config"
 )
 
 // bootUnitNode is a standalone node's unit set over in-memory stores: the
@@ -149,6 +150,24 @@ func TestRestoreStandaloneFromBackup_RefusesRaftBackup(t *testing.T) {
 	var mismatch *service.BackupRunModeMismatchError
 	if !errors.As(err, &mismatch) || mismatch.BackupMode != service.BackupRunModeRaft {
 		t.Fatalf("restore of a raft backup = %v, want *service.BackupRunModeMismatchError from raft", err)
+	}
+}
+
+// TestRestoreShardFromBackup_RefusesStandaloneBackup is the other direction:
+// the offline Raft boot restore refuses a standalone backup with the typed
+// mismatch at the decrypt phase, before any shard is bootstrapped (the nil
+// host would fail any bootstrap with a different error).
+func TestRestoreShardFromBackup_RefusesStandaloneBackup(t *testing.T) {
+	backupDir, keyDir, _ := seedBootRestoreBackup(t)
+	f := &startFlags{backupDir: backupDir, restoreBackupID: "boot", backupKeyDir: keyDir}
+	err := restoreShardFromBackup(context.Background(), f, nil, nil, quicraftconfig.Config{ShardID: 1}, nil, audit.FailClosed)
+	var mismatch *service.BackupRunModeMismatchError
+	if !errors.As(err, &mismatch) || mismatch.BackupMode != service.BackupRunModeStandalone || mismatch.NodeMode != service.BackupRunModeRaft {
+		t.Fatalf("raft boot restore of a standalone backup = %v, want *service.BackupRunModeMismatchError from standalone", err)
+	}
+	var restoreErr *RestoreBackupError
+	if errors.As(err, &restoreErr) && restoreErr.Phase != "decrypt" {
+		t.Fatalf("refused at phase %q, want decrypt (before any bootstrap)", restoreErr.Phase)
 	}
 }
 

@@ -319,6 +319,16 @@ func TestStandaloneBackup_RunModeMismatchBothWays(t *testing.T) {
 	if _, err := raft.RestoreBackup(ctx, RestoreOptions{BackupID: sInfo.ID}); !errors.As(err, &mm) || mm.BackupMode != BackupRunModeStandalone {
 		t.Fatalf("raft restore of a standalone backup = %v, want mismatch", err)
 	}
+	// The offline Raft boot restore reads shards through DecryptBackupShard:
+	// a standalone backup refuses there too, before any shard is returned.
+	for _, shardID := range []uint64{0, 1} {
+		if data, err := raft.(*BackupService).DecryptBackupShard(ctx, sInfo.ID, shardID, "", false); !errors.As(err, &mm) || mm.BackupMode != BackupRunModeStandalone || data != nil {
+			t.Fatalf("offline raft decrypt of a standalone backup shard %d = %d bytes, %v; want mismatch", shardID, len(data), err)
+		}
+	}
+	if data, err := raft.(*BackupService).DecryptBackupShard(ctx, rInfo.ID, 1, "", false); err != nil || len(data) == 0 {
+		t.Fatalf("offline raft decrypt of a raft backup = %d bytes, %v; want the shard", len(data), err)
+	}
 	if _, err := standalone.RestoreBackup(ctx, RestoreOptions{BackupID: rInfo.ID}); !errors.As(err, &mm) || mm.BackupMode != BackupRunModeRaft {
 		t.Fatalf("standalone restore of a raft backup = %v, want mismatch", err)
 	}

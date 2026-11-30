@@ -1853,6 +1853,12 @@ func (s *BackupService) DecryptBackupShard(ctx context.Context, id string, shard
 	if err != nil {
 		return nil, err
 	}
+	// The offline restore bootstraps Raft shards: a standalone backup has no
+	// shard to give it, so refuse it as RestoreBackup does, before any
+	// artifact is returned. (Only a raft node stores a plaintext backup.)
+	if manifest.RunMode != BackupRunModeRaft {
+		return nil, &BackupRunModeMismatchError{BackupID: id, BackupMode: manifest.RunMode, NodeMode: BackupRunModeRaft}
+	}
 	plaintext, err := s.verifyAndDecryptShard(entry, manifestDigests(manifest), gcm, shardID)
 	if err != nil {
 		return nil, err
