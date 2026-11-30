@@ -49,6 +49,18 @@ async function clickExecute(page: import("@playwright/test").Page): Promise<void
   await page.getByRole("button", { name: "Execute" }).click();
 }
 
+/** Makes the mocked SQL binding answer every query with this result. */
+async function mockSQLResult(
+  page: import("@playwright/test").Page,
+  result: { columns: string[]; rows: Record<string, unknown>[] },
+): Promise<void> {
+  await page.evaluate((r) => {
+    const w = window as unknown as Record<string, unknown>;
+    const go = w.go as Record<string, Record<string, Record<string, unknown>>>;
+    go.main.SQLBinding.Execute = async () => ({ ...r, rowCount: r.rows.length, duration: "0.1ms" });
+  }, result);
+}
+
 // ---------------------------------------------------------------------------
 // SQL Browser - default query
 // ---------------------------------------------------------------------------
@@ -122,6 +134,24 @@ test.describe("SQL Browser - default query", () => {
     await expect(page.getByText("0 rows")).toBeVisible({ timeout: 5_000 });
     await expect(page.getByText("Query returned no rows.")).toBeVisible();
   });
+
+  test("a result naming a column twice renders both columns and their values", async ({ page }) => {
+    const errors: string[] = [];
+    page.on("console", (m) => {
+      if (m.type() === "error") errors.push(m.text());
+    });
+    page.on("pageerror", (e) => errors.push(e.message));
+    await navigateToSQL(page, "sql-kv");
+    await mockSQLResult(page, { columns: ["key", "key"], rows: [{ key: "dup-value" }] });
+
+    await clickExecute(page);
+
+    const table = page.getByTestId("sql-results");
+    await expect(table.getByRole("columnheader", { name: "key" })).toHaveCount(2, { timeout: 5_000 });
+    await expect(table.getByRole("cell", { name: "dup-value" })).toHaveCount(2);
+    expect(errors).toEqual([]);
+  });
+
 
   test("query error displays error alert", async ({ page }) => {
     await navigateToSQL(page, "sql-kv");

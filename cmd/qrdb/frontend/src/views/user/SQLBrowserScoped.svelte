@@ -38,8 +38,9 @@
   let queryHistory: string[] = $state([]);
 
   const resultColumns: Column<ResultRow>[] = $derived(
-    (result === null ? [] : result.columns).map((col) => ({
-      id: col,
+    // A query may return the same name twice (SELECT key, key): key by ordinal.
+    (result === null ? [] : result.columns).map((col, i) => ({
+      id: `c${i}`,
       label: col,
       sortable: true,
       mono: true,
