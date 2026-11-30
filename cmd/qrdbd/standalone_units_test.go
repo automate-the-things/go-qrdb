@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 )
@@ -93,6 +96,57 @@ func TestStandaloneUnits_FenceFollowsAttach(t *testing.T) {
 	if fencer.fences != 1 || fencer.releases != 1 {
 		t.Fatalf("fences %d, releases %d; want 1, 1", fencer.fences, fencer.releases)
 	}
+}
+
+// TestStandaloneUnits_FenceHoldsTenantWriters: with the tenant registry
+// attached, the units' fence drains the tenant writers before it takes the
+// system fence (a tenant write in flight holds it off, and a fence that gives
+// up takes neither), refuses tenant writes while held, and releases both.
+func TestStandaloneUnits_FenceHoldsTenantWriters(t *testing.T) {
+	logger := slog.New(slog.DiscardHandler)
+	reg, err := seal.NewBarrierRegistry(logger, newRecodeSourceBarrier(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hosts := server.NewTenantHostRegistry(reg, nil, logger)
+	units := newStandaloneUnits(nil)
+	fencer := &countingFencer{}
+	units.attachSystem(memory.NewStorage(), fencer)
+	units.attachTenants(reg, hosts)
+
+	inflight, err := hosts.AdmitHome("acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gaveUp, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := units.fence(gaveUp); !errors.Is(err, context.Canceled) {
+		t.Fatalf("fence with a tenant write in flight = %v, want context.Canceled", err)
+	}
+	if fencer.fences != 0 {
+		t.Fatalf("system fences %d before the tenant writers drained, want 0", fencer.fences)
+	}
+	inflight()
+
+	release, err := units.fence(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hosts.AdmitHome("acme"); !errors.Is(err, server.ErrTenantBackupInProgress) {
+		t.Fatalf("AdmitHome under the fence = %v, want ErrTenantBackupInProgress", err)
+	}
+	if fencer.fences != 1 {
+		t.Fatalf("system fences %d, want 1", fencer.fences)
+	}
+	release()
+	if fencer.releases != 1 {
+		t.Fatalf("system releases %d, want 1", fencer.releases)
+	}
+	done, err := hosts.AdmitHome("acme")
+	if err != nil {
+		t.Fatalf("AdmitHome after release: %v", err)
+	}
+	done()
 }
 
 // A tenant registered after the boot restore began is one the restore

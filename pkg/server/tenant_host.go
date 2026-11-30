@@ -113,7 +113,7 @@ func buildTenantRaftConfigs(dataRoot string) (quicraftconfig.HostConfig, quicraf
 // opens the encrypted Pebble immediately and a sealed barrier would fail every
 // file open with seal.ErrSealed. The caller (TenantHostRegistry) drives the
 // barrier through Initialize (create) or Unseal (boot re-attach) first.
-func newTenantHost(ctx context.Context, tenantID, dataRoot string, tb *seal.TenantBarrier, importSessionCfg qrdbconfig.ImportSessionConfig, indexCfg qrdbconfig.IndexConfig, tsCfg qrdbconfig.TimeSeriesConfig, watchHubOpts []watch.HubOption, logger *slog.Logger) (*tenantHost, error) {
+func newTenantHost(ctx context.Context, tenantID, dataRoot string, tb *seal.TenantBarrier, importSessionCfg qrdbconfig.ImportSessionConfig, indexCfg qrdbconfig.IndexConfig, tsCfg qrdbconfig.TimeSeriesConfig, watchHubOpts []watch.HubOption, writes *tenantWriteFence, logger *slog.Logger) (*tenantHost, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -188,7 +188,7 @@ func newTenantHost(ctx context.Context, tenantID, dataRoot string, tb *seal.Tena
 		members:  members,
 		createFn: createFn,
 		shardCfg: shardCfg,
-		services: buildDataPlaneServices(adapter, tenantHostShardID, hub, importSessionCfg, indexCfg, tsCfg),
+		services: buildDataPlaneServices(fencedHost{HostAdapter: adapter, tenantID: tenantID, fence: writes}, tenantHostShardID, hub, importSessionCfg, indexCfg, tsCfg),
 	}
 
 	// Leader-side lease-expiry sweeper. The tenant host is a single-node

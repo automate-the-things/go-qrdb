@@ -105,14 +105,31 @@ func (u *standaloneUnits) endBootRestore() {
 	u.restoring = nil
 }
 
+// fence holds every writer of the node's units for one backup or restore:
+// first the tenant writers (each tenant's home-store operations and its own
+// Raft host's proposals, refused and drained), then the system LocalBackend's
+// apply token. The tenant fence goes first so a tenant write already in
+// flight can finish a system write it makes before the system fence holds.
 func (u *standaloneUnits) fence(ctx context.Context) (func(), error) {
 	u.mu.RLock()
-	f := u.fencer
+	f, hosts := u.fencer, u.hosts
 	u.mu.RUnlock()
-	if f == nil {
-		return func() {}, nil
+	releaseTenants, err := hosts.FenceWrites(ctx)
+	if err != nil {
+		return nil, err
 	}
-	return f.Fence(ctx)
+	if f == nil {
+		return releaseTenants, nil
+	}
+	releaseSystem, err := f.Fence(ctx)
+	if err != nil {
+		releaseTenants()
+		return nil, err
+	}
+	return func() {
+		releaseSystem()
+		releaseTenants()
+	}, nil
 }
 
 // systemDatabasePrefix returns every prefix a system database's keys sit
