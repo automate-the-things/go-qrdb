@@ -189,6 +189,10 @@ endif
 ifeq ($(WITH_QRDB_FTS),1)
   BUILD_TAGS := $(strip $(filter-out qrdb_fts,$(BUILD_TAGS)) qrdb_fts)
 endif
+# The web UI tag survives GO_BUILD_TAGS too: a custom tag set still embeds the UI.
+ifeq ($(WITH_QRDBD_WEBUI),1)
+  BUILD_TAGS := $(strip $(filter-out qrdbd_webui,$(BUILD_TAGS)) qrdbd_webui)
+endif
 DESKTOP_TAGS := desktop production webkit2_41 $(BUILD_TAGS)
 
 # Build tag flags for go commands
@@ -280,8 +284,11 @@ build-server:
 
 # build-server-webui builds the frontend, stages it into cmd/qrdbd/webui_dist
 # and builds qrdbd with the qrdbd_webui tag, which embeds it. `make build` uses it.
+# Staging runs in the recipe, after the build-frontend prerequisite has finished,
+# so make -j never copies a missing or partly rebuilt dist.
 .PHONY: build-server-webui
-build-server-webui: build-frontend _stage-webui
+build-server-webui: build-frontend
+	$(MAKE) _stage-webui
 	WITH_QRDBD_WEBUI=1 $(MAKE) build-server
 
 # Copy frontend dist into cmd/qrdbd/webui_dist/ for go:embed.
