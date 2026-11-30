@@ -125,7 +125,7 @@ webTest.describe("Database page - seal and unseal (web)", () => {
     });
 
     await page.goto("/");
-    await baseExpect(page.locator(".breadcrumbs").getByText("Dashboard")).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await baseExpect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({ timeout: LOAD_TIMEOUT });
     await page.goto("/#/databases?sheet=database-vault");
 
     const seal = page.getByTestId("database-seal");

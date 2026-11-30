@@ -91,7 +91,13 @@
     if (isConnected) {
       if (!isActive) {
         await onactivate(profile.id);
-        navigateToAdmin(profile.id, "dashboard");
+        // The switch already landed on this server's Home: a page opened
+        // there while it activated stays open, and a later switch to another
+        // server is not undone.
+        const ctx = navStore.context;
+        if (isActive && (ctx.type === "none" || ctx.profileId !== profile.id)) {
+          navigateToAdmin(profile.id, "dashboard");
+        }
         expandServer(profile.id);
         onnavigate?.();
       } else {

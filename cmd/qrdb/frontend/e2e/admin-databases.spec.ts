@@ -34,7 +34,7 @@ const LOAD_TIMEOUT = 10_000;
 async function navigateToDatabases(page: Page): Promise<void> {
   await page.goto("/");
   await expect(
-    page.locator(".breadcrumbs").getByText("Dashboard"),
+    page.locator(".breadcrumbs").getByText("Home"),
   ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
 
@@ -200,7 +200,7 @@ test.describe("Admin - Databases", () => {
     test("error on database list fetch shows error toast", async ({ page }) => {
       await page.goto("/");
       await expect(
-        page.locator(".breadcrumbs").getByText("Dashboard"),
+        page.locator(".breadcrumbs").getByText("Home"),
       ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
       await injectError(page, "DatabaseBinding.List", "database list failed");

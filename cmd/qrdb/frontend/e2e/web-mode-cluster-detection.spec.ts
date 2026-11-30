@@ -149,7 +149,7 @@ test.describe("Web mode - cluster topology detection", () => {
 
       const aside = page.locator("aside");
       await expect(aside.getByText("Users", { exact: true })).toBeVisible({ timeout: LOAD_TIMEOUT });
-      await expect(aside.getByText("Dashboard", { exact: true })).toHaveCount(0);
+      await expect(aside.getByRole("button", { name: "Home", exact: true })).toHaveCount(0);
       const data = aside.getByRole("group", { name: "Data", exact: true });
       await expect(data).toHaveCount(1);
       await expect(data.getByRole("button", { name: "New Database" })).toBeVisible();

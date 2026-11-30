@@ -83,7 +83,7 @@ const unsealedState: MockState = {
 async function enterAdminMode(page: Page): Promise<void> {
   await page.goto("/");
   await expect(
-    page.locator(".breadcrumbs").getByText("Dashboard"),
+    page.locator(".breadcrumbs").getByText("Home"),
   ).toBeVisible({ timeout: LOAD_TIMEOUT });
   // Admin sections are always visible in the sidebar — no toggle required.
 }
@@ -164,7 +164,7 @@ test.describe("Full Admin - Dashboard", () => {
 
   test("shows health status in the dashboard", async ({ page }) => {
     await enterAdminMode(page);
-    await navigateTo(page, "Dashboard");
+    await navigateTo(page, "Home");
     await seedAdminBindings(page);
 
     const main = page.locator("main");
@@ -176,7 +176,7 @@ test.describe("Full Admin - Dashboard", () => {
 
   test("shows capabilities section", async ({ page }) => {
     await enterAdminMode(page);
-    await navigateTo(page, "Dashboard");
+    await navigateTo(page, "Home");
     await seedAdminBindings(page);
 
     const main = page.locator("main");
@@ -185,14 +185,13 @@ test.describe("Full Admin - Dashboard", () => {
     });
   });
 
-  test("shows database list in the dashboard", async ({ page }) => {
+  test("lists the databases in the sidebar beside home", async ({ page }) => {
     await enterAdminMode(page);
-    await navigateTo(page, "Dashboard");
+    await navigateTo(page, "Home");
     await seedAdminBindings(page);
 
-    const main = page.locator("main");
-    // All three seeded databases should appear somewhere on the page
-    await expect(main.getByText("admin-kv").first()).toBeVisible({
+    // Home does not repeat the database list; the sidebar carries it.
+    await expect(page.locator("aside").getByText("admin-kv").first()).toBeVisible({
       timeout: LOAD_TIMEOUT,
     });
   });
@@ -203,7 +202,7 @@ test.describe("Full Admin - Dashboard", () => {
     // health check picks it up.
     await enterAdminMode(page);
     await injectError(page, "AdminBinding.Health", "health check timeout");
-    await navigateTo(page, "Dashboard");
+    await navigateTo(page, "Home");
     await expect(
       page.getByText("health check timeout"),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
@@ -226,10 +225,7 @@ test.describe("Full Admin - Cluster", () => {
 
     const main = page.locator("main");
     // Trigger a refresh to ensure the latest binding data is loaded.
-    const refreshBtn = main.getByRole("button", { name: /Refresh/i });
-    if (await refreshBtn.isVisible({ timeout: 3_000 })) {
-      await refreshBtn.click();
-    }
+    await page.getByTestId("cluster-members-refresh").click();
 
     await expect(main.getByText(/127\.0\.0\.1:63001/).first()).toBeVisible({
       timeout: LOAD_TIMEOUT,
@@ -245,17 +241,10 @@ test.describe("Full Admin - Cluster", () => {
     await enterAdminMode(page);
     await navigateTo(page, "Cluster");
 
-    const main = page.locator("main");
-    const refreshBtn = main.getByRole("button", { name: /Refresh/i });
-    if (await refreshBtn.isVisible({ timeout: 3_000 })) {
-      await refreshBtn.click();
-    }
-
-    // Either empty message or empty table
-    const isEmpty =
-      (await main.getByText(/no peers|no members/i).isVisible({ timeout: 5_000 })) ||
-      (await main.locator("table tbody tr").count()) === 0;
-    expect(isEmpty).toBeTruthy();
+    await page.getByTestId("cluster-members-refresh").click();
+    await expect(page.getByTestId("cluster-members")).toContainText("No members yet", {
+      timeout: LOAD_TIMEOUT,
+    });
   });
 
   test("discovery config section can be expanded if present", async ({
@@ -500,13 +489,13 @@ test.describe("Full Admin - Databases", () => {
 test.describe("Full Admin - Settings", () => {
   test.use({ mockState: adminState });
 
-  test("shows Settings section with About card", async ({ page }) => {
+  test("shows Settings section with the Version section", async ({ page }) => {
     await enterAdminMode(page);
     await navigateTo(page, "Settings");
 
     const main = page.locator("main");
     await expect(
-      main.locator(".card", { hasText: "About" }),
+      main.getByTestId("settings-version").getByRole("heading", { name: "Version" }),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
   });
 
@@ -536,10 +525,9 @@ test.describe("Full Admin - Settings", () => {
     await navigateTo(page, "Settings");
 
     const main = page.locator("main");
-    // The About card shows either version data or "Version information is not available."
-    // Both contain "version" or show the card title "About".
+    // The Version section shows the version data or "The version is not available."
     await expect(
-      main.locator(".card", { hasText: "About" }),
+      main.getByTestId("settings-version").getByRole("heading", { name: "Version" }),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
     // Version status text (available or unavailable) should appear.
     await expect(

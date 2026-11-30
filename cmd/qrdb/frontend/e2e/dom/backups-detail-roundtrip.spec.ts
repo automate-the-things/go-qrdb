@@ -5,7 +5,7 @@
  * backups-detail-roundtrip.spec.ts (real-backend DOM tier)
  *
  * Detail reads against a live daemon:
- *   - backups.get: BackupManager's detail panel shows the BackupInfo that
+ *   - backups.get: the Backups page's sheet shows the BackupInfo that
  *     GET /v1/backups/{id} returns for a backup created through the UI, and a
  *     delete through the panel removes it from the server's list.
  *   - collection.getDocument: CollectionView's Document Detail shows the body
@@ -56,36 +56,34 @@ async function openHome(page: Page): Promise<void> {
   await expect(page.getByText("Seal Manager")).toBeVisible({ timeout: LOAD_TIMEOUT });
 }
 
-/** Reads the value cell of one row of the Backup Detail table. */
+/** Reads the value of one field of the backup sheet. */
 function detailCell(page: Page, label: string) {
   return page
-    .locator(".card", { has: page.getByRole("heading", { name: "Backup Detail" }) })
-    .locator("tr", { has: page.locator("th", { hasText: new RegExp(`^${label}$`) }) })
-    .locator("td");
+    .getByTestId("backup-detail")
+    .locator("div", { has: page.locator("dt", { hasText: new RegExp(`^${label}$`) }) })
+    .locator("dd");
 }
 
 test("backup detail shows the server's BackupInfo and delete removes it", async ({ page }) => {
   await openHome(page);
   await page.locator("aside").getByText("Backups", { exact: true }).first().click();
-  await expect(page.getByRole("button", { name: "Create Backup" })).toBeVisible({
-    timeout: LOAD_TIMEOUT,
-  });
+  await expect(page.getByTestId("backups-create")).toBeVisible({ timeout: LOAD_TIMEOUT });
 
   // --- Create a backup through the UI. ------------------------------------
   const destination = `${daemon!.dataDir}/ui-backup-001`;
-  await page.getByRole("button", { name: "Create Backup" }).click();
-  const modal = page.locator(".modal", { hasText: "Create Backup" });
-  await expect(modal).toBeVisible({ timeout: LOAD_TIMEOUT });
-  await modal.locator("input[placeholder^='/var/backups']").fill(destination);
-  await modal.locator("select").nth(1).selectOption("none");
-  await modal.getByRole("button", { name: "Create", exact: true }).click();
-  const created = page.locator(".toast .alert").filter({ hasText: /Backup ".+" created/ });
+  await page.getByTestId("backups-create").click();
+  const sheet = page.getByTestId("backup-create-sheet");
+  await expect(sheet).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await sheet.getByLabel("Destination").fill(destination);
+  await sheet.getByLabel("Encryption").selectOption("none");
+  await page.getByTestId("backup-create-submit").click();
+  const created = page.getByText(/Backup (\S+) created/);
   await expect(created.first()).toBeVisible({ timeout: LOAD_TIMEOUT });
-  const id = /Backup "([^"]+)" created/.exec((await created.first().textContent()) ?? "")![1];
+  const id = /Backup (\S+) created/.exec((await created.first().textContent()) ?? "")![1];
 
-  // --- Open its detail; it must equal GET /v1/backups/{id}. ---------------
-  await page.locator("table tbody tr", { hasText: id }).first().click();
-  await expect(detailCell(page, "ID")).toHaveText(id, { timeout: LOAD_TIMEOUT });
+  // --- Open its sheet; it must equal GET /v1/backups/{id}. ----------------
+  await page.getByTestId("backups-table").locator("tbody tr", { hasText: id }).first().click();
+  await expect(detailCell(page, "Backup")).toHaveText(id, { timeout: LOAD_TIMEOUT });
   const resp = await api(`/v1/backups/${encodeURIComponent(id)}`);
   expect(resp.status).toBe(200);
   const info = resp.json() as Record<string, unknown>;
@@ -97,19 +95,13 @@ test("backup detail shows the server's BackupInfo and delete removes it", async 
   await expect(detailCell(page, "Encryption")).toHaveText(String(info.encryption));
   await expect(detailCell(page, "Shards")).toHaveText(String(info.shard_count ?? info.shardCount));
 
-  // --- Delete it through the panel; the server list no longer has it. -----
-  await page
-    .locator(".card", { has: page.getByRole("heading", { name: "Backup Detail" }) })
-    .getByRole("button", { name: "Delete", exact: true })
-    .click();
-  await page
-    .locator(".modal", { hasText: "Delete Backup" })
-    .getByRole("button", { name: "Delete", exact: true })
-    .click();
-  await expect(page.locator(".toast .alert").filter({ hasText: `Backup "${id}" deleted.` })).toBeVisible({
+  // --- Delete it through the sheet; the server list no longer has it. -----
+  await page.getByTestId("backup-delete").click();
+  await page.getByTestId("backup-delete-confirm").getByRole("button", { name: "Delete backup" }).click();
+  await expect(page.getByText(`Backup ${id} deleted`)).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.getByTestId("backups-table").locator("tbody tr", { hasText: id })).toHaveCount(0, {
     timeout: LOAD_TIMEOUT,
   });
-  await expect(page.locator("table tbody tr", { hasText: id })).toHaveCount(0, { timeout: LOAD_TIMEOUT });
   const list = (await api("/v1/backups/list")).json() as { backups?: { id: string }[] };
   expect((list.backups ?? []).map((b) => b.id)).not.toContain(id);
   expect((await api(`/v1/backups/${encodeURIComponent(id)}`)).status).toBe(404);

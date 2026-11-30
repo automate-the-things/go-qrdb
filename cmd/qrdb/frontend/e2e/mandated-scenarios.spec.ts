@@ -255,7 +255,7 @@ test.describe("Scenario C - SQL protocol toggles persist", () => {
     await seedBothOn(page, "persist-proto-db");
 
     // Navigate away then back.
-    await page.locator("aside").getByRole("button", { name: "Dashboard" }).click();
+    await page.locator("aside").getByRole("button", { name: "Home" }).click();
     await waitForDashboard(page);
     await page.locator("aside").getByTitle("Databases").click();
 

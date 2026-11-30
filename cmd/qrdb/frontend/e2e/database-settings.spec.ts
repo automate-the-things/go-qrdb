@@ -48,7 +48,7 @@ const stateWithDb: MockState = {
 async function openDetail(page: Page): Promise<Locator> {
   await page.goto("/");
   await expect(
-    page.locator(".breadcrumbs").getByText("Dashboard"),
+    page.locator(".breadcrumbs").getByText("Home"),
   ).toBeVisible({ timeout: LOAD_TIMEOUT });
   await page.locator('aside button[title="Databases"]').click();
   const main = page.locator("main");
