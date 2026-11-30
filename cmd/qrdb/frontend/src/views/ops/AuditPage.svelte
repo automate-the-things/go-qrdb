@@ -3,7 +3,7 @@
   SPDX-License-Identifier: Apache-2.0
 
   Audit (#/ops/audit-log): the compliance-grade audit events with filters
-  and cursor paging, an event's detail (?sheet=audit-<n>), and the audit
+  and cursor paging, an event's detail (?sheet=audit-<key>, keyed on the event itself), and the audit
   chain and replicated-chain verifies.
 -->
 <script lang="ts">
@@ -17,6 +17,7 @@
   import TenantSelect from "../../components/admin/TenantSelect.svelte";
   import { closeSheet, openSheet, routerStore } from "../../lib/router/index.ts";
   import { errorText } from "../cluster/cluster-form.ts";
+  import { auditEventKey } from "./auditKey.ts";
 
   let { client }: { client: Client } = $props();
 
@@ -46,15 +47,32 @@
   let replicatedBusy = $state(false);
   let replicatedResult = $state<ChainContinuityResult | null>(null);
 
+  /**
+   * The event whose row was clicked. An audit event is immutable, so it stays
+   * the sheet's event after a refetch (Apply, Clear filters, Refresh) drops
+   * it from the list or moves it to another position.
+   */
+  let pinned = $state<AuditEvent | null>(null);
+
   let sheet = $derived(routerStore.sheet ?? "");
   let selected = $derived.by((): AuditEvent | null => {
     if (!sheet.startsWith("audit-")) return null;
-    const index = Number(sheet.slice("audit-".length));
-    return Number.isSafeInteger(index) ? (events[index] ?? null) : null;
+    const key = sheet.slice("audit-".length);
+    if (pinned !== null && auditEventKey(pinned) === key) return pinned;
+    // A deep link (or a reload) resolves against the loaded events.
+    return events.find((e) => auditEventKey(e) === key) ?? null;
   });
 
   type Row = AuditEvent & { readonly index: number };
   let rows = $derived<Row[]>(events.map((e, index) => ({ ...e, index })));
+
+  /** Opens the clicked event's sheet, keyed on the event and not its row. */
+  function openEvent(r: Row): void {
+    const event = events[r.index];
+    if (event === undefined) return;
+    pinned = event;
+    openSheet(`audit-${auditEventKey(event)}`);
+  }
 
   const columns: Column<Row>[] = [
     { id: "timestamp", label: "Time", mono: true, sortable: true },
@@ -275,7 +293,7 @@
       caption="Audit events"
       filterable
       pageSize={20}
-      onrowclick={(r) => openSheet(`audit-${r.index}`)}
+      onrowclick={openEvent}
       data-testid="audit-table"
     >
       {#snippet empty()}No audit events match these filters.{/snippet}
