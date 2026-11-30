@@ -61,7 +61,8 @@ export function extractDocId(internalKey: string): string {
 export const COLL_SHEETS = "coll-";
 export const CREATE_COLLECTION_SHEET = "coll-create";
 export const INSERT_DOC_SHEET = "coll-doc-new";
-export const EDIT_DOC_SHEET = "coll-doc-edit";
+/** The edit sheet names its document: coll-doc-edit-<collection>/<id>. */
+export const EDIT_DOC_PREFIX = "coll-doc-edit-";
 /** Followed by "{collection}/{id}". */
 export const DOC_SHEET = "coll-document-";
 export const CREATE_INDEX_SHEET = "coll-index-create";

@@ -27,7 +27,7 @@
   import { withRetry } from "../../lib/retry.ts";
   import { closeSheet, openSheet, routerStore } from "../../lib/router/index.ts";
   import DocumentFormSheet from "./DocumentFormSheet.svelte";
-  import { DOC_SHEET, EDIT_DOC_SHEET, INSERT_DOC_SHEET } from "./types.ts";
+  import { DOC_SHEET, EDIT_DOC_PREFIX, INSERT_DOC_SHEET } from "./types.ts";
   import type { CollectionClient, CollectionInfo, DocumentResponse } from "./types.ts";
 
   let {
@@ -57,8 +57,14 @@
   let bulkDeleteOpen = $state(false);
 
   const docSheetPrefix = $derived(`${DOC_SHEET}${collection.name}/`);
-  const showForm = $derived(routerStore.sheet === INSERT_DOC_SHEET || routerStore.sheet === EDIT_DOC_SHEET);
-  const editing = $derived(routerStore.sheet === EDIT_DOC_SHEET && current !== null);
+  const editSheetPrefix = $derived(`${EDIT_DOC_PREFIX}${collection.name}/`);
+  /** The document the edit route names, or null when the route is no edit sheet of this collection. */
+  const editRouteId = $derived(
+    routerStore.sheet.startsWith(editSheetPrefix) ? routerStore.sheet.slice(editSheetPrefix.length) : null,
+  );
+  const showForm = $derived(routerStore.sheet === INSERT_DOC_SHEET || editRouteId !== null);
+  /** The edit route's document is loaded. */
+  const editing = $derived.by(() => editRouteId !== null && current !== null && current.id === editRouteId);
   const allSelected = $derived(documents.length > 0 && documents.every((d) => selected.has(d.id)));
 
   const columns = $derived.by((): Column<DocumentResponse>[] => {
@@ -110,7 +116,8 @@
   // a newer read or another selection superseded, so a sheet labelled with
   // collection B never shows a document read from collection A.
   let fetchSeq = 0;
-  async function openDocument(id: string): Promise<void> {
+  // view = false loads the document for the edit sheet without opening its view sheet.
+  async function openDocument(id: string, view = true): Promise<void> {
     const seq = ++fetchSeq;
     const ctx = { db: database, coll: collection.name };
     const live = (): boolean => seq === fetchSeq && database === ctx.db && collection.name === ctx.coll;
@@ -118,16 +125,22 @@
       const doc = await collections.getDocument(ctx.db, ctx.coll, id);
       if (!live()) return;
       current = doc;
-      if (routerStore.sheet !== `${docSheetPrefix}${id}`) openSheet(`${docSheetPrefix}${id}`);
+      if (view && routerStore.sheet !== `${docSheetPrefix}${id}`) openSheet(`${docSheetPrefix}${id}`);
     } catch (err: unknown) {
       if (!live()) return;
       showToast("error", errText(err));
-      if (routerStore.sheet.startsWith(DOC_SHEET)) closeSheet();
+      if (routerStore.sheet.startsWith(DOC_SHEET) || routerStore.sheet.startsWith(EDIT_DOC_PREFIX)) closeSheet();
     }
   }
 
   async function save(doc: Record<string, unknown>): Promise<void> {
-    const editId = editing && current !== null ? current.id : null;
+    // An edit sheet only ever updates its own document: never insert from it.
+    const routeId = editRouteId;
+    if (routeId !== null && (current === null || current.id !== routeId)) {
+      showToast("error", `Document ${routeId} is not loaded yet.`);
+      return;
+    }
+    const editId = routeId;
     saving = true;
     try {
       if (editId !== null) {
@@ -215,7 +228,13 @@
       if (sheet.startsWith(docSheetPrefix)) {
         const id = sheet.slice(docSheetPrefix.length);
         if (current?.id !== id) void openDocument(id);
-      } else if (sheet !== EDIT_DOC_SHEET) {
+      } else if (sheet.startsWith(editSheetPrefix)) {
+        const id = sheet.slice(editSheetPrefix.length);
+        if (current?.id !== id) {
+          current = null;
+          void openDocument(id, false);
+        }
+      } else {
         current = null;
       }
     });
@@ -304,7 +323,7 @@
     </div>
   {/if}
   {#snippet footer()}
-    <Button icon={Pencil} onclick={() => openSheet(EDIT_DOC_SHEET)}>Edit</Button>
+    <Button icon={Pencil} onclick={() => current !== null && openSheet(`${editSheetPrefix}${current.id}`)}>Edit</Button>
     <Button variant="danger" icon={Trash2} onclick={() => (deleteTarget = current)}>Delete</Button>
   {/snippet}
 </Sheet>

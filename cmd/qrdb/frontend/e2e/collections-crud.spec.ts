@@ -216,6 +216,62 @@ test.describe("Collections CRUD", () => {
     });
   });
 
+  test("Back and Forward to a document's edit sheet edit that document and Save updates it", async ({ page }) => {
+    await navigateToCollections(page);
+    await createCollection(page, "edit-docs");
+    await selectCollection(page, "edit-docs");
+    await insertDocument(page, JSON.stringify({ label: "to-edit" }));
+
+    // Record which document binding a save reaches.
+    await page.evaluate(() => {
+      const w = window as unknown as Record<string, unknown>;
+      const go = w.go as Record<string, Record<string, Record<string, (...a: unknown[]) => Promise<unknown>>>>;
+      const binding = go.main.CollectionBinding;
+      const calls: string[] = [];
+      w.__docCalls = calls;
+      for (const name of ["InsertDocument", "UpdateDocument"]) {
+        const real = binding[name];
+        binding[name] = (...a: unknown[]) => {
+          calls.push(name);
+          return real(...a);
+        };
+      }
+    });
+    const docCalls = (): Promise<unknown> =>
+      page.evaluate(() => (window as unknown as Record<string, unknown>).__docCalls);
+
+    // Open the document, Edit, close the sheet.
+    await page.getByTestId("document-table").getByText("to-edit").first().click();
+    await expect(page).toHaveURL(/sheet=coll-document-/);
+    await page.getByRole("button", { name: "Edit", exact: true }).click();
+    const form = page.getByTestId("document-form-sheet");
+    const editId = form.locator("#document-edit-id");
+    await expect(editId).toBeVisible({ timeout: 5_000 });
+    const id = await editId.inputValue();
+    await expect(page).toHaveURL(/sheet=coll-doc-edit-/);
+    await page.keyboard.press("Escape");
+    await expect(form).toBeHidden();
+
+    // Back returns to the edit form of that document, loaded.
+    await page.goBack();
+    await expect(page).toHaveURL(/sheet=coll-doc-edit-/);
+    await expect(editId).toHaveValue(id, { timeout: 5_000 });
+    await form.getByRole("radio", { name: "JSON", exact: true }).click();
+    await expect(form.locator("textarea")).toHaveValue(/to-edit/);
+
+    // Back to the document, Forward to its edit form again.
+    await page.goBack();
+    await expect(page).toHaveURL(/sheet=coll-document-/);
+    await page.goForward();
+    await expect(page).toHaveURL(/sheet=coll-doc-edit-/);
+    await expect(editId).toHaveValue(id, { timeout: 5_000 });
+
+    // Save updates the document; it never inserts.
+    await form.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(page.getByText(`Document ${id} updated.`).first()).toBeVisible({ timeout: 5_000 });
+    expect(await docCalls()).toEqual(["UpdateDocument"]);
+  });
+
   test("shows error when document deletion fails", async ({ page }) => {
     await navigateToCollections(page);
     await createCollection(page, "del-err-docs");
