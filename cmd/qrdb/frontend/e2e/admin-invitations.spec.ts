@@ -38,7 +38,7 @@ const CSR_PEM =
 async function navigateToUsers(page: Page): Promise<void> {
   await page.goto("/");
   await expect(
-    page.locator(".breadcrumbs").getByText("Dashboard"),
+    page.locator(".breadcrumbs").getByText("Home"),
   ).toBeVisible({ timeout: LOAD_TIMEOUT });
   await page.locator("aside").getByText("Users").click();
   await expect(page.locator(".breadcrumbs").getByText("Users")).toBeVisible();

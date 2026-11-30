@@ -18,6 +18,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
@@ -51,6 +52,9 @@ func TestGRPCCapabilities_Success(t *testing.T) {
 	}
 	if !caps.KV {
 		t.Fatal("expected KV capability")
+	}
+	if caps.WireVersion != capabilities.WireVersion {
+		t.Fatalf("WireVersion = %d, want %d", caps.WireVersion, capabilities.WireVersion)
 	}
 }
 

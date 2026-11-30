@@ -26,7 +26,7 @@
   } from "../../stores/watch.svelte.ts";
   import { showToast } from "../../stores/toast.svelte.ts";
   import { CrudTable } from "../../components/core/CrudTable";
-  import { X, Play, Trash2 } from "lucide-svelte";
+  import { X, Play, Trash2 } from "@lucide/svelte";
   import PageHeader from "../../components/PageHeader.svelte";
 
   let { client }: { client: Client } = $props();
