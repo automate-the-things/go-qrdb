@@ -2,9 +2,14 @@ package main
 
 import (
 	"context"
+	"errors"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"sort"
 	"sync"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
@@ -211,4 +216,46 @@ func (u *standaloneUnits) provider(auditPath string) *service.LocalUnitProvider 
 // complianceAuditPath is the node's compliance trail file below dataDir.
 func complianceAuditPath(dataDir string) string {
 	return filepath.Join(dataDir, complianceAuditFile)
+}
+
+// bootRestoreStoreDirs are the --data-dir entries a node's data units live
+// in: the standalone system store of each local backend
+// (lifecycle.NewLocalStorage) and the tenant data roots under the node's
+// data dir (database binding roots). A tenant on a volume-pool root outside
+// the data dir is registered in the system store's catalog, so the system
+// store's presence covers it.
+var bootRestoreStoreDirs = []string{"pebble", "file", "objstore", "tenants"}
+
+// checkBootRestoreTarget is the boot restore's emptiness preflight over
+// every data unit, run before the audit phase imports anything: the units'
+// own CheckRestoreTargets need the stores open, which they are only after
+// unseal, so without it a non-empty data unit would be refused only after
+// the trail was written. A data dir holding a system store or a tenant data
+// root refuses with service.RestoreTargetNotEmptyError naming the path.
+func checkBootRestoreTarget(dataDir string) error {
+	for _, name := range bootRestoreStoreDirs {
+		p := filepath.Join(dataDir, name)
+		entries, err := os.ReadDir(p)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return &DataDirError{Path: p, Err: err}
+		}
+		if len(entries) > 0 {
+			return &service.RestoreTargetNotEmptyError{Unit: p}
+		}
+	}
+	return nil
+}
+
+// bootRestoreAudit is a standalone boot restore's first phase: the
+// boot-wide emptiness preflight over every data unit, then the compliance
+// trail's import, so a refused target leaves the trail untouched.
+func bootRestoreAudit(ctx context.Context, f *startFlags, units *standaloneUnits, policy audit.FailurePolicy) error {
+	if err := checkBootRestoreTarget(f.dataDir); err != nil {
+		return err
+	}
+	return restoreStandaloneFromBackup(ctx, f, units.provider(complianceAuditPath(f.dataDir)),
+		service.RestorePartAudit, nil, policy)
 }

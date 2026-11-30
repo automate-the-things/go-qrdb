@@ -1629,8 +1629,7 @@ func runStart(f *startFlags) (err error) {
 	bootRestore := f.mode == capabilities.ModeStandalone && f.restoreBackupID != ""
 	units := newStandaloneUnits(nil)
 	if bootRestore {
-		if err := restoreStandaloneFromBackup(sigCtx, f, units.provider(complianceAuditPath(f.dataDir)),
-			service.RestorePartAudit, nil, auditPolicy); err != nil {
+		if err := bootRestoreAudit(sigCtx, f, units, auditPolicy); err != nil {
 			return err
 		}
 	}
