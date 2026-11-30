@@ -27,18 +27,17 @@ const LOAD_TIMEOUT = 10_000;
 // Helpers
 // ---------------------------------------------------------------------------
 
-/** Navigates to the Settings admin section. */
+/** Navigates to the Settings page. */
 async function navigateToSettings(page: Page): Promise<void> {
   await page.goto("/");
   await expect(
-    page.locator(".breadcrumbs").getByText("Dashboard"),
+    page.locator(".breadcrumbs").getByText("Home"),
   ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
-
   await page.locator("aside").getByText("Settings").click();
-  await expect(
-    page.locator(".breadcrumbs").getByText("Settings"),
-  ).toBeVisible();
+  await expect(page.getByTestId("settings-page")).toBeVisible({
+    timeout: LOAD_TIMEOUT,
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -48,135 +47,94 @@ async function navigateToSettings(page: Page): Promise<void> {
 test.describe("Admin - Settings", () => {
   test.use({ mockState: secondLaunchEmbeddedState });
 
-  test("shows version information in About section", async ({ page }) => {
+  test("shows version information in the Version section", async ({
+    page,
+  }) => {
     await navigateToSettings(page);
 
-    const main = page.locator("main");
-    const aboutCard = main.locator(".card", { hasText: "About" });
-
-    await expect(aboutCard).toBeVisible({ timeout: LOAD_TIMEOUT });
+    const version = page.getByTestId("settings-version");
+    await expect(
+      version.getByRole("heading", { name: "Version" }),
+    ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     // The WailsClient returns { sdk: "0.1.0", server: "embedded" }.
-    await expect(aboutCard.getByText("0.1.0")).toBeVisible({
+    await expect(version.getByText("0.1.0")).toBeVisible({
       timeout: LOAD_TIMEOUT,
     });
-    await expect(aboutCard.getByText("embedded")).toBeVisible();
+    await expect(version.getByText("embedded", { exact: true })).toBeVisible();
+    await expect(version.getByText("sdk", { exact: true })).toBeVisible();
+    await expect(version.getByText("server", { exact: true })).toBeVisible();
   });
 
-  test("About section displays Property and Value table columns", async ({
+  test("shows the connection section with status, transport and address", async ({
     page,
   }) => {
     await navigateToSettings(page);
 
-    const main = page.locator("main");
-    const aboutCard = main.locator(".card", { hasText: "About" });
-
-    await expect(aboutCard.locator("th", { hasText: "Property" })).toBeVisible({
-      timeout: LOAD_TIMEOUT,
-    });
-    await expect(aboutCard.locator("th", { hasText: "Value" })).toBeVisible();
-
-    // sdk and server rows.
-    await expect(aboutCard.getByText("sdk", { exact: true })).toBeVisible();
-    await expect(aboutCard.getByText("server", { exact: true })).toBeVisible();
-  });
-
-  test("About section shows QuicRaft DB description", async ({ page }) => {
-    await navigateToSettings(page);
-
-    const main = page.locator("main");
-    const aboutCard = main.locator(".card", { hasText: "About" });
-
-    await expect(aboutCard).toBeVisible({ timeout: LOAD_TIMEOUT });
-    await expect(aboutCard.getByText("QuicRaft DB")).toBeVisible({
-      timeout: LOAD_TIMEOUT,
-    });
-  });
-
-  test("About section shows the QRDB divider and description text", async ({
-    page,
-  }) => {
-    await navigateToSettings(page);
-
-    const main = page.locator("main");
-    const aboutCard = main.locator(".card", { hasText: "About" });
-
-    await expect(aboutCard).toBeVisible({ timeout: LOAD_TIMEOUT });
-    await expect(aboutCard.locator(".divider")).toBeVisible({
-      timeout: LOAD_TIMEOUT,
-    });
+    const connection = page.getByTestId("settings-connection");
     await expect(
-      aboutCard.getByText("High-performance distributed key-value store"),
-    ).toBeVisible();
-  });
-
-  test("shows connection status section", async ({ page }) => {
-    await navigateToSettings(page);
-
-    const main = page.locator("main");
-    const connectionCard = main.locator(".card", { hasText: "Connection" });
-
-    await expect(connectionCard).toBeVisible({ timeout: LOAD_TIMEOUT });
-
-    // Status, Transport, and Address stat titles.
+      connection.getByRole("heading", { name: "Connection" }),
+    ).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(connection.getByText("Status", { exact: true })).toBeVisible();
     await expect(
-      connectionCard.locator(".stat-title", { hasText: "Status" }),
+      connection.getByText("Transport", { exact: true }),
     ).toBeVisible();
-    await expect(
-      connectionCard.locator(".stat-title", { hasText: "Transport" }),
-    ).toBeVisible();
-    await expect(
-      connectionCard.locator(".stat-title", { hasText: "Address" }),
-    ).toBeVisible();
-  });
-
-  test("shows connected status badge in connection section", async ({
-    page,
-  }) => {
-    await navigateToSettings(page);
-
-    const main = page.locator("main");
-    const connectionCard = main.locator(".card", { hasText: "Connection" });
-
-    await expect(connectionCard).toBeVisible({ timeout: LOAD_TIMEOUT });
-
-    // The connection store initialises as disconnected in the embedded mock
-    // environment (setConnected is not called during mock initialisation).
-    // Verify the status badge is present with the Disconnected label.
-    await expect(connectionCard.locator(".badge-lg")).toBeVisible({
-      timeout: LOAD_TIMEOUT,
-    });
-  });
-
-  test("shows theme toggle in Theme section", async ({ page }) => {
-    await navigateToSettings(page);
-
-    const main = page.locator("main");
-    const themeCard = main.locator(".card", { hasText: "Theme" });
-
-    await expect(themeCard).toBeVisible({ timeout: LOAD_TIMEOUT });
-    await expect(
-      themeCard.getByText("Toggle between light and dark mode"),
-    ).toBeVisible();
-  });
-
-  test("theme toggle switches between light and dark mode", async ({
-    page,
-  }) => {
-    await navigateToSettings(page);
-
-    const main = page.locator("main");
-    const themeCard = main.locator(".card", { hasText: "Theme" });
-
-    await expect(themeCard).toBeVisible({ timeout: LOAD_TIMEOUT });
-
-    // Find the dark mode toggle checkbox.
-    const themeToggle = themeCard.locator(
-      "input[aria-label='Toggle dark mode']",
+    await expect(connection.getByText("Address", { exact: true })).toBeVisible();
+    await expect(page.getByTestId("settings-transport")).toHaveText(
+      "embedded",
     );
-    await themeToggle.click({ force: true });
+    await expect(page.getByTestId("settings-address")).toHaveText(
+      "(embedded)",
+    );
+  });
 
-    // After toggling the mode label should update.
-    await expect(themeCard.locator("span.capitalize")).toBeVisible();
+  test("shows the connection status", async ({ page }) => {
+    await navigateToSettings(page);
+
+    await expect(page.getByTestId("settings-connection-status")).toHaveText(
+      /Connected|Disconnected/,
+      { timeout: LOAD_TIMEOUT },
+    );
+  });
+
+  test("shows the server's setup state", async ({ page }) => {
+    await navigateToSettings(page);
+
+    await expect(page.getByTestId("settings-server-initialized")).toHaveText(
+      "Yes",
+      { timeout: LOAD_TIMEOUT },
+    );
+    await expect(page.getByTestId("settings-server-embedded")).toBeVisible();
+  });
+
+  test("the theme control switches between dark and light", async ({
+    page,
+  }) => {
+    await navigateToSettings(page);
+
+    const theme = page.getByRole("radiogroup", { name: "Theme" });
+    await expect(theme).toBeVisible({ timeout: LOAD_TIMEOUT });
+    const dark = theme.getByRole("radio", { name: "Dark" });
+    const light = theme.getByRole("radio", { name: "Light" });
+
+    const startDark = (await dark.getAttribute("aria-checked")) === "true";
+    const other = startDark ? light : dark;
+    await other.click();
+    await expect(other).toHaveAttribute("aria-checked", "true");
+    await expect(startDark ? dark : light).toHaveAttribute(
+      "aria-checked",
+      "false",
+    );
+  });
+
+  test("the daemon section is hidden for an embedded server", async ({
+    page,
+  }) => {
+    await navigateToSettings(page);
+
+    await expect(page.getByTestId("settings-version")).toBeVisible({
+      timeout: LOAD_TIMEOUT,
+    });
+    await expect(page.getByTestId("settings-daemon")).toHaveCount(0);
   });
 });

@@ -24,7 +24,7 @@
   import DataTable from "../DataTable/DataTable.svelte";
   import FormModal from "../../FormModal.svelte";
   import ConfirmModal from "../../ConfirmModal.svelte";
-  import { Plus, Trash2 } from "lucide-svelte";
+  import { Plus, Trash2 } from "@lucide/svelte";
 
   let {
     title,

@@ -1,0 +1,21 @@
+// base/ with seeded breaks: GetResponse.revision renumbered 2 -> 3, and
+// GetRequest.key retyped string -> bytes. The wire version is not raised.
+syntax = "proto3";
+
+package fixture.v1;
+
+import "qrdb/v1/shared.proto";
+
+message GetRequest {
+  bytes key = 1;
+  qrdb.v1.Scope scope = 2;
+}
+
+message GetResponse {
+  bytes value = 1;
+  uint64 revision = 3;
+}
+
+service FixtureService {
+  rpc Get(GetRequest) returns (GetResponse);
+}
