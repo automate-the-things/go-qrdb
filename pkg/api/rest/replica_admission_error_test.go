@@ -78,17 +78,6 @@ func TestHandler_MembershipAdd_UnannouncedCandidateIsConflict(t *testing.T) {
 	}
 }
 
-// observerAdminService is a mockAdminService that also adds observers
-// (service.ObserverMemberAdder), which handleMembershipAddObserver requires.
-type observerAdminService struct {
-	*mockAdminService
-	addObserverMemberFn func(ctx context.Context, shardID, replicaID uint64, raftAddr, identity string) error
-}
-
-func (m *observerAdminService) AddObserverMember(ctx context.Context, shardID, replicaID uint64, raftAddr, identity string) error {
-	return m.addObserverMemberFn(ctx, shardID, replicaID, raftAddr, identity)
-}
-
 // releaseGapRefusal is the refusal release admission returns for a candidate
 // two minor releases from a member.
 func releaseGapRefusal() *release.GapError {
@@ -133,7 +122,7 @@ func TestHandler_MembershipAddObserver_ReleaseGapIsConflict(t *testing.T) {
 	gap := releaseGapRefusal()
 	adminSvc := &observerAdminService{
 		mockAdminService: &mockAdminService{},
-		addObserverMemberFn: func(context.Context, uint64, uint64, string, string) error {
+		addObserverFn: func(context.Context, uint64, uint64, string, string) error {
 			return gap
 		},
 	}
