@@ -46,7 +46,7 @@
     collapseServer,
   } from "../stores/navigation.svelte.ts";
   import type { AdminView } from "../stores/navigation.svelte.ts";
-  import { closeSheet, initialRoute, applyRoute, openSheet, routerStore, startRouter } from "../lib/router/index.ts";
+  import { closeSheet, initialRoute, applyRoute, openSheet, routerStore, startRouter, type Route } from "../lib/router/index.ts";
   import Rail from "../components/shell/Rail.svelte";
   import ContextBar from "../components/shell/ContextBar.svelte";
   import SealSheet from "../components/shell/SealSheet.svelte";
@@ -479,6 +479,27 @@
   // Lifecycle
   // ---------------------------------------------------------------------------
 
+  /** The tenant that owns a database of the active list ('' when none or not known). */
+  function tenantOf(db: string): string {
+    return databaseStore.databases.find((d) => d.name === db)?.tenantId ?? '';
+  }
+
+  /**
+   * A tenant-qualified database deep link from the page load. Whether the
+   * tenant owns the named database is known only from the database list, so
+   * the route is applied once the active profile's list has loaded.
+   */
+  let pendingRoute: Route | null = $state(null);
+
+  $effect(() => {
+    const route = pendingRoute;
+    if (route === null) return;
+    const activeId = connManagerStore.activeProfileId;
+    if (databaseStore.profileId !== activeId || databaseStore.loading) return;
+    pendingRoute = null;
+    untrack(() => applyRoute(route, activeId, tenantOf));
+  });
+
   onMount(() => {
     void loadMetadata();
     // In web mode the active-profile effect may have started the load.
@@ -493,7 +514,8 @@
     if (activeId !== '') {
       expandServer(activeId);
       const route = initialRoute();
-      if (route !== null) applyRoute(route, activeId);
+      if (route !== null && route.kind === 'database' && route.tenant !== '') pendingRoute = route;
+      else if (route !== null) applyRoute(route, activeId, tenantOf);
       else navigateToAdmin(activeId, 'dashboard');
     } else if (connManagerStore.profiles.length === 0) {
       // First launch with no profiles: auto-open the Add Server modal.
@@ -502,7 +524,7 @@
 
     return startRouter({
       profileId: () => connManagerStore.activeProfileId,
-      tenantOf: (db) => databaseStore.databases.find((d) => d.name === db)?.tenantId ?? '',
+      tenantOf,
     });
   });
 </script>

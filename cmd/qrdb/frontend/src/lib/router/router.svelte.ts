@@ -21,6 +21,7 @@ import {
   type NavContext,
 } from "../../stores/navigation.svelte.ts";
 import { formatRoute, parseRoute, type Route } from "./routes.ts";
+import { showToast } from "../../stores/toast.svelte.ts";
 
 /** The sheet open over the page ("" when none). */
 export const routerStore: { sheet: string } = $state({ sheet: "" });
@@ -54,7 +55,7 @@ export function routeOf(
 }
 
 /** Applies a route to the navigation store for the given (active) profile. */
-export function applyRoute(route: Route, profileId: string): void {
+export function applyRoute(route: Route, profileId: string, tenantOf: (db: string) => string): void {
   routerStore.sheet = route.sheet;
   if (profileId === "") return;
   const ctx = navStore.context;
@@ -70,6 +71,12 @@ export function applyRoute(route: Route, profileId: string): void {
       }
       return;
     case "database":
+      // Names repeat across tenants: a tenant-qualified link opens the
+      // database only when that tenant owns it, never a same-named one.
+      if (route.tenant !== "" && tenantOf(route.db) !== route.tenant) {
+        refuseTenantLink(route.tenant, route.db, profileId);
+        return;
+      }
       if (ctx.type === "database" && ctx.profileId === profileId && ctx.dbName === route.db) {
         if (ctx.tool !== route.tool) selectDbTool(route.tool);
       } else {
@@ -77,6 +84,21 @@ export function applyRoute(route: Route, profileId: string): void {
       }
       return;
   }
+}
+
+/**
+ * Leaves a tenant-qualified database link that names no database of that
+ * tenant on the server's Home, with the URL on Home and an error toast
+ * naming what the link asked for.
+ */
+function refuseTenantLink(tenant: string, db: string, profileId: string): void {
+  routerStore.sheet = "";
+  const ctx = navStore.context;
+  if (ctx.type !== "server-admin" || ctx.profileId !== profileId || ctx.view !== "dashboard") {
+    navigateToAdmin(profileId, "dashboard");
+  }
+  history.replaceState(history.state, "", formatRoute({ kind: "admin", view: "dashboard", sheet: "" }));
+  showToast("error", `No database "${db}" in tenant "${tenant}" on this server`);
 }
 
 /** The route the page was opened at, or null when the hash names none. */
@@ -96,7 +118,7 @@ export function startRouter(opts: {
 }): () => void {
   const onHashChange = (): void => {
     const route = parseRoute(window.location.hash);
-    if (route !== null) applyRoute(route, opts.profileId());
+    if (route !== null) applyRoute(route, opts.profileId(), opts.tenantOf);
   };
   window.addEventListener("hashchange", onHashChange);
 
