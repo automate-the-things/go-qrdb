@@ -182,3 +182,32 @@ func TestFinishLogin_IssuedLoginMarksTheFactorUsed(t *testing.T) {
 		t.Fatal("LastUsedAt not set after an issued login")
 	}
 }
+
+// TestFinishLogin_FailedIssuanceMarksNoFactorUsed pins the order in FinishLogin:
+// the factor is marked used only after the session is issued, so a login whose
+// proof verifies but whose session issuance fails leaves LastUsedAt untouched.
+func TestFinishLogin_FailedIssuanceMarksNoFactorUsed(t *testing.T) {
+	calls := &atomic.Int32{}
+	f, cred, store, resolver := newMarkUsedFixture(t, true, countingVerifier{typ: transport.FactorTypeFIDO2, calls: calls})
+	errIssue := errors.New("session issuance failed")
+	f.issuer.issueFn = func(context.Context, *auth.Identity) (string, time.Time, error) {
+		return "", time.Time{}, errIssue
+	}
+	fin, err := f.login(t, context.Background(), transport.FactorTypeFIDO2, cred, testLoginProof)
+	if !errors.Is(err, errIssue) {
+		t.Fatalf("login err = %v, want the issuance error", err)
+	}
+	if fin != nil {
+		t.Fatalf("a failed issuance returned a session: %+v", fin)
+	}
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("verifier ran %d time(s), want 1: the login must reach issuance", n)
+	}
+	resolver.Wait()
+	if n := store.calls.Load(); n != 0 {
+		t.Fatalf("a failed issuance called MarkUsed %d time(s)", n)
+	}
+	if ts := store.lastUsed(t, markUsedFactorID); ts != nil {
+		t.Fatalf("a failed issuance set LastUsedAt to %v", ts)
+	}
+}
