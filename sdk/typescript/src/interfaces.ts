@@ -1528,7 +1528,7 @@ export interface CertClient {
  */
 export interface UserFactorClient {
     /** Lists a user's factors and the version of the set. */
-    list(userId: number): Promise<UserAuthFactorList>;
+    list(userId: string): Promise<UserAuthFactorList>;
     /** Reads one factor. */
     get(factorId: string): Promise<UserAuthFactor>;
     /** Enrols a factor for a user. */

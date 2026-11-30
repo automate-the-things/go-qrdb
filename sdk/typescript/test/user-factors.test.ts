@@ -24,7 +24,9 @@ function jsonResponse(body: unknown, status = 200): Response {
     return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 }
 
-async function connected(onFetch: (call: Call) => { body?: unknown; status?: number }): Promise<{ client: RestClient; calls: Call[] }> {
+async function connected(
+    onFetch: (call: Call) => { body?: unknown; raw?: string; status?: number },
+): Promise<{ client: RestClient; calls: Call[] }> {
     const calls: Call[] = [];
     vi.stubGlobal('fetch', async () => jsonResponse({ status: 'ok' }));
     const client = new RestClient('https://localhost:63002');
@@ -33,6 +35,9 @@ async function connected(onFetch: (call: Call) => { body?: unknown; status?: num
         const call = { url: String(input), method: init?.method ?? 'GET', body: String(init?.body ?? '') };
         calls.push(call);
         const r = onFetch(call);
+        if (r.raw !== undefined) {
+            return new Response(r.raw, { status: r.status ?? 200, headers: { 'Content-Type': 'application/json' } });
+        }
         return jsonResponse(r.body, r.status ?? 200);
     });
     return { client, calls };
@@ -52,7 +57,7 @@ const WIRE_FACTOR = {
 
 const FACTOR = {
     id: 'f-1',
-    userId: 7,
+    userId: '7',
     type: 'fido2',
     label: 'YubiKey',
     credential: 'AQID',
@@ -69,7 +74,7 @@ afterEach(() => {
 describe('userFactors (REST)', () => {
     it('lists a user factors with the set version, metadata keys unchanged', async () => {
         const { client, calls } = await connected(() => ({ body: { factors: [WIRE_FACTOR], total: 1, factor_set_version: 4 } }));
-        const list = await client.userFactors.list(7);
+        const list = await client.userFactors.list('7');
         const url = new URL(calls[0].url);
         expect(calls[0].method).toBe('GET');
         expect(url.pathname).toBe('/v1/users/factors/list');
@@ -79,7 +84,7 @@ describe('userFactors (REST)', () => {
 
     it('maps an absent list to empty', async () => {
         const { client } = await connected(() => ({ body: { factors: null, total: 0, factor_set_version: 0 } }));
-        expect((await client.userFactors.list(7)).factors).toEqual([]);
+        expect((await client.userFactors.list('7')).factors).toEqual([]);
     });
 
     it('reads one factor by its escaped id', async () => {
@@ -92,7 +97,7 @@ describe('userFactors (REST)', () => {
     it('adds a factor with snake_case keys and the guard fields', async () => {
         const { client, calls } = await connected(() => ({ body: { factor: WIRE_FACTOR, factor_set_version: 5 }, status: 201 }));
         const r = await client.userFactors.add({
-            userId: 7,
+            userId: '7',
             type: 'fido2',
             label: 'YubiKey',
             credential: 'AQID',
@@ -143,13 +148,48 @@ describe('userFactors (REST)', () => {
 
     it('rotates to a new factor', async () => {
         const { client, calls } = await connected(() => ({ body: { new_factor: { ...WIRE_FACTOR, id: 'f-2' } } }));
-        const f = await client.userFactors.rotate('f-1', { userId: 7, type: 'fido2', credential: 'BAUG' });
+        const f = await client.userFactors.rotate('f-1', { userId: '7', type: 'fido2', credential: 'BAUG' });
         expect(new URL(calls[0].url).pathname).toBe('/v1/users/factors/rotate');
         expect(JSON.parse(calls[0].body)).toEqual({
             old_factor_id: 'f-1',
             new_factor: { user_id: 7, type: 'fido2', credential: 'BAUG' },
         });
         expect(f.id).toBe('f-2');
+    });
+
+    // A Snowflake user ID above 2^53-1 has no exact JS number: the SDK keeps it
+    // a decimal string and carries the exact digits both ways on the wire.
+    const BIG = '120000000000004097';
+
+    it('lists the factors of a user ID above 2^53 for exactly that ID', async () => {
+        const raw = `{"factors":[{"id":"f-9","user_id":${BIG},"type":"totp","credential":"AQID","metadata":{"user_id":"5"},"registered_at":"2026-11-01T10:00:00Z"}],"total":1,"factor_set_version":2}`;
+        const { client, calls } = await connected(() => ({ raw }));
+        const list = await client.userFactors.list(BIG);
+        expect(new URL(calls[0].url).searchParams.get('user_id')).toBe(BIG);
+        expect(list.factors[0].userId).toBe(BIG);
+        expect(list.factors[0].metadata).toEqual({ user_id: '5' });
+    });
+
+    it('adds and rotates a factor for a user ID above 2^53 with the exact digits', async () => {
+        const raw = `{"factor":{"id":"f-9","user_id":${BIG},"type":"totp","credential":"AQID","registered_at":"2026-11-01T10:00:00Z"},"factor_set_version":3}`;
+        const { client, calls } = await connected((c) =>
+            c.url.endsWith('/rotate')
+                ? { raw: `{"new_factor":{"id":"f-10","user_id":${BIG},"type":"totp","credential":"BAUG","registered_at":"2026-11-01T10:00:00Z"}}` }
+                : { raw, status: 201 },
+        );
+        const r = await client.userFactors.add({ userId: BIG, type: 'totp', credential: 'AQID', metadata: { user_id: '5' } });
+        expect(calls[0].body).toBe(`{"user_id":${BIG},"type":"totp","credential":"AQID","metadata":{"user_id":"5"}}`);
+        expect(r.factor.userId).toBe(BIG);
+        const f = await client.userFactors.rotate('f-9', { userId: BIG, type: 'totp', credential: 'BAUG' });
+        expect(calls[1].body).toBe(`{"old_factor_id":"f-9","new_factor":{"user_id":${BIG},"type":"totp","credential":"BAUG"}}`);
+        expect(f.userId).toBe(BIG);
+    });
+
+    it('refuses a user ID that is not a decimal number before any request', async () => {
+        const { client, calls } = await connected(() => ({ body: {} }));
+        await expect(client.userFactors.add({ userId: '1e3', type: 'totp', credential: 'AQID' })).rejects.toThrow(/user ID/);
+        await expect(client.userFactors.list('-1')).rejects.toThrow(/user ID/);
+        expect(calls).toHaveLength(0);
     });
 
     it('surfaces a refusal as an error', async () => {

@@ -26,7 +26,8 @@
     client: Client;
     factorId: string | null;
     /** The user a new factor is added for (from the page's picker). */
-    userId: number | null;
+    /** The uint64 user ID as decimal digits, never a JS number (2^53-1 would round). */
+    userId: string | null;
     /** The version of the user's factor set the page read. */
     factorSetVersion: number;
     onclose: () => void;

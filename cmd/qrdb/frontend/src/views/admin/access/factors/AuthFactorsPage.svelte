@@ -58,7 +58,7 @@
     }
     loading = true;
     try {
-      const list = await client.userFactors.list(Number(userId));
+      const list = await client.userFactors.list(userId);
       factors = list.factors;
       factorSetVersion = list.factorSetVersion;
     } catch (err: unknown) {
@@ -161,7 +161,7 @@
     <FactorSheet
       {client}
       factorId={sheet === "new" ? null : sheet}
-      userId={userId === "" ? null : Number(userId)}
+      userId={userId === "" ? null : userId}
       {factorSetVersion}
       onclose={closeSheet}
       onsaved={() => void load()}

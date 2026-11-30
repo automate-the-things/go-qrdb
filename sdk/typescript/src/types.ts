@@ -1965,7 +1965,8 @@ export interface AuthorizeDecision {
  */
 export interface UserAuthFactor {
     id: string;
-    userId: number;
+    /** The uint64 user ID as decimal digits (a JS number above 2^53-1 would round to another user). */
+    userId: string;
     /** The factor type: mtls, fido2, piv or pkcs11. */
     type: string;
     label?: string;
@@ -1990,7 +1991,8 @@ export interface UserAuthFactorList {
 
 /** Enrols a sign-in factor for a user (POST /v1/users/factors). */
 export interface AddUserAuthFactorRequest {
-    userId: number;
+    /** The uint64 user ID as decimal digits (a JS number above 2^53-1 would round to another user). */
+    userId: string;
     type: string;
     label?: string;
     /** The lookup credential, base64. */

@@ -650,7 +650,8 @@ function wireBody(data: Record<string, unknown>): RequestInit {
 /** sdk/go/transport.AuthFactorRecord as the server sends it. */
 interface WireUserAuthFactor {
     id: string;
-    user_id: number;
+    /** Quoted by parseFactorJSON: the wire carries a JSON number. */
+    user_id: string;
     type: string;
     label?: string;
     credential: string;
@@ -680,16 +681,43 @@ function fromWireUserFactor(w: WireUserAuthFactor): UserAuthFactor {
     return f;
 }
 
-/** The AuthFactorAddRequest wire body, absent fields left out. */
-function toWireAddFactor(req: AddUserAuthFactorRequest): Record<string, unknown> {
-    const w: Record<string, unknown> = { user_id: req.userId, type: req.type, credential: req.credential };
+/** The uint64 user ID digits, refused when not a plain decimal number. */
+function factorUserId(userId: string): string {
+    if (!/^(0|[1-9][0-9]{0,19})$/.test(userId)) {
+        throw new Error(`user ID ${JSON.stringify(userId)} is not a decimal number`);
+    }
+    return userId;
+}
+
+/**
+ * Parses an AuthFactorRecord response. The record's user_id is a uint64 JSON
+ * number; JSON.parse would round one above 2^53-1 to another user, so each
+ * numeric user_id is quoted first (metadata values are strings, never matched).
+ */
+function parseFactorJSON<T>(text: string): T {
+    return JSON.parse(text.replace(/("user_id"\s*:\s*)([0-9]+)/g, '$1"$2"')) as T;
+}
+
+/**
+ * The AuthFactorAddRequest wire body as JSON text, absent fields left out.
+ * user_id is spliced in as the exact digits (a JSON number, as the server
+ * reads it) instead of going through a JS number.
+ */
+function toWireAddFactor(req: AddUserAuthFactorRequest): string {
+    const userId = factorUserId(req.userId);
+    const w: Record<string, unknown> = { type: req.type, credential: req.credential };
     if (req.label !== undefined) w['label'] = req.label;
     if (req.spkiCredential !== undefined) w['spki_credential'] = req.spkiCredential;
     if (req.metadata !== undefined) w['metadata'] = req.metadata;
     if (req.createdBy !== undefined) w['created_by'] = req.createdBy;
     if (req.ifNoActiveType) w['if_no_active_type'] = true;
     if (req.expectedFactorSetVersion !== undefined) w['expected_factor_set_version'] = req.expectedFactorSetVersion;
-    return w;
+    return `{"user_id":${userId},${JSON.stringify(w).slice(1)}`;
+}
+
+/** A JSON body of already-encoded text. */
+function rawWireBody(json: string): RequestInit {
+    return { headers: { 'Content-Type': 'application/json' }, body: json };
 }
 
 /** A delegation policy as /certs/delegate/policies sends it. */
@@ -2454,11 +2482,14 @@ export class RestClient implements Client {
     /** @inheritdoc */
     get userFactors(): UserFactorClient {
         const path = (id: string): string => `/v1/users/factors/${encodeURIComponent(id)}`;
+        const fetchFactor = async <T>(p: string, init?: RequestInit): Promise<T> =>
+            parseFactorJSON<T>(await requestText(this.baseUrl, p, this.scopedInit(p, init)));
         return {
-            list: async (userId: number): Promise<UserAuthFactorList> => {
+            list: async (userId: string): Promise<UserAuthFactorList> => {
+                const id = factorUserId(userId);
                 this.ensureConnected();
-                const r = await this.fetchRawJSON<{ factors?: WireUserAuthFactor[] | null; total?: number; factor_set_version?: number }>(
-                    `/v1/users/factors/list${buildQuery({ user_id: String(userId) })}`,
+                const r = await fetchFactor<{ factors?: WireUserAuthFactor[] | null; total?: number; factor_set_version?: number }>(
+                    `/v1/users/factors/list${buildQuery({ user_id: id })}`,
                 );
                 return {
                     factors: (r.factors ?? []).map(fromWireUserFactor),
@@ -2468,20 +2499,21 @@ export class RestClient implements Client {
             },
             get: async (factorId: string): Promise<UserAuthFactor> => {
                 this.ensureConnected();
-                const r = await this.fetchRawJSON<{ factor: WireUserAuthFactor }>(path(factorId));
+                const r = await fetchFactor<{ factor: WireUserAuthFactor }>(path(factorId));
                 return fromWireUserFactor(r.factor);
             },
             add: async (req: AddUserAuthFactorRequest): Promise<AddUserAuthFactorResult> => {
+                const body = toWireAddFactor(req);
                 this.ensureConnected();
-                const r = await this.fetchRawJSON<{ factor: WireUserAuthFactor; factor_set_version?: number }>('/v1/users/factors', {
+                const r = await fetchFactor<{ factor: WireUserAuthFactor; factor_set_version?: number }>('/v1/users/factors', {
                     method: 'POST',
-                    ...wireBody(toWireAddFactor(req)),
+                    ...rawWireBody(body),
                 });
                 return { factor: fromWireUserFactor(r.factor), factorSetVersion: r.factor_set_version ?? 0 };
             },
             setLabel: async (factorId: string, label: string): Promise<UserAuthFactor> => {
                 this.ensureConnected();
-                const r = await this.fetchRawJSON<{ factor: WireUserAuthFactor }>(`${path(factorId)}/label`, {
+                const r = await fetchFactor<{ factor: WireUserAuthFactor }>(`${path(factorId)}/label`, {
                     method: 'PUT',
                     ...wireBody({ label }),
                 });
@@ -2499,10 +2531,11 @@ export class RestClient implements Client {
                 });
             },
             rotate: async (oldFactorId: string, newFactor: AddUserAuthFactorRequest): Promise<UserAuthFactor> => {
+                const body = `{"old_factor_id":${JSON.stringify(oldFactorId)},"new_factor":${toWireAddFactor(newFactor)}}`;
                 this.ensureConnected();
-                const r = await this.fetchRawJSON<{ new_factor: WireUserAuthFactor }>('/v1/users/factors/rotate', {
+                const r = await fetchFactor<{ new_factor: WireUserAuthFactor }>('/v1/users/factors/rotate', {
                     method: 'POST',
-                    ...wireBody({ old_factor_id: oldFactorId, new_factor: toWireAddFactor(newFactor) }),
+                    ...rawWireBody(body),
                 });
                 return fromWireUserFactor(r.new_factor);
             },

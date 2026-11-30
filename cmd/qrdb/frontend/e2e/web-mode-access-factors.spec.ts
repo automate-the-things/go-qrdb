@@ -109,6 +109,45 @@ test.describe("Web mode - auth factors", () => {
     await expect(page.getByTestId("factor-sheet")).toHaveCount(0);
   });
 
+  test("lists and adds factors for exactly a user ID above 2^53", async ({ page }) => {
+    // 120000000000004097 has no exact JS number (Number() gives ...4096).
+    const big = "120000000000004097";
+    const seen: Seen[] = [];
+    const record = `{"id":"f-9","user_id":${big},"type":"totp","label":"Phone","credential":"AQID","registered_at":"2026-11-01T10:00:00Z"}`;
+    await page.route("**/users/list**", (route) => {
+      void route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          users: [{ id: big, username: "bigid", tenantID: "default", roleIDs: [], lifecycle: "active", system: false }],
+          total: 1,
+          hasMore: false,
+        }),
+      });
+    });
+    await page.route("**/v1/users/factors**", (route) => {
+      const req = route.request();
+      const url = new URL(req.url());
+      seen.push({ method: req.method(), path: url.pathname, query: url.search, body: req.postData() ?? "" });
+      const list = url.pathname === "/v1/users/factors/list";
+      void route.fulfill({
+        status: list ? 200 : 201,
+        contentType: "application/json",
+        body: list ? `{"factors":[${record}],"total":1,"factor_set_version":1}` : `{"factor":${record},"factor_set_version":2}`,
+      });
+    });
+    await openFactors(page);
+    await page.getByTestId("factors-user").selectOption(big);
+    await expect(page.getByTestId("factors-table").getByText("Phone")).toBeVisible({ timeout: LOAD_TIMEOUT });
+    expect(seen[0].query).toBe(`?user_id=${big}`);
+    await page.getByTestId("factors-add").click();
+    await page.getByTestId("factor-type").selectOption("piv");
+    await page.getByTestId("factor-credential").fill("BAUG");
+    await page.getByTestId("factor-save").click();
+    await expect.poll(() => seen.filter((s) => s.method === "POST").length).toBe(1);
+    expect(seen.find((s) => s.method === "POST")!.body).toContain(`"user_id":${big},`);
+  });
+
   test("relabels with a PUT", async ({ page }) => {
     const seen = await mockFactors(page);
     await page.goto("/#/access/auth-factors?sheet=f-1");
