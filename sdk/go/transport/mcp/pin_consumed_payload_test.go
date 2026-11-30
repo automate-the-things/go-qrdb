@@ -17,7 +17,10 @@ package mcp
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -58,5 +61,61 @@ func TestConsumedPIN_MapRequestRefusedBeforeIO(t *testing.T) {
 				t.Fatalf("Request(%v) = %v, want *ConsumedPINError for the %s", tc.name, err, tc.wantField)
 			}
 		})
+	}
+}
+
+// TestConsumedPIN_SerializedArgRefusedBeforeIO proves the generic Request
+// checks a PIN argument as it goes on the wire: a wiped PIN behind a
+// pointer or in a json.RawMessage encodes to an all-NUL string the server
+// would accept as a lockout attempt, so the call is refused before any
+// tool call reaches the server. A live PIN behind a pointer is sent.
+func TestConsumedPIN_SerializedArgRefusedBeforeIO(t *testing.T) {
+	wipedSecret := func() *transport.Secret {
+		s := transport.Secret("so-1234")
+		s.Wipe()
+		return &s
+	}
+	nulString := func() *string {
+		s := string(make([]byte, 6))
+		return &s
+	}
+	nulRaw := json.RawMessage(`"\u0000\u0000\u0000\u0000\u0000\u0000"`)
+	cases := []struct {
+		name      string
+		args      map[string]any
+		wantField string
+	}{
+		{"so_pin *Secret wiped", map[string]any{"so_pin": wipedSecret()}, "SO PIN"},
+		{"so_pin *string NUL", map[string]any{"so_pin": nulString()}, "SO PIN"},
+		{"so_pin RawMessage NUL", map[string]any{"so_pin": nulRaw}, "SO PIN"},
+		{"user_pin *Secret wiped", map[string]any{"so_pin": "so-1234", "user_pin": wipedSecret()}, "user PIN"},
+		{"user_pin *string NUL", map[string]any{"so_pin": "so-1234", "user_pin": nulString()}, "user PIN"},
+		{"user_pin RawMessage NUL", map[string]any{"so_pin": "so-1234", "user_pin": nulRaw}, "user PIN"},
+	}
+	var reached atomic.Int64
+	srv := httptest.NewTLSServer(toolCallCounter(&reached))
+	t.Cleanup(srv.Close)
+	tr := connectMCP(t, srv.URL+"/mcp", trustingMCP(srv))
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var cErr *transport.ConsumedPINError
+			err := tr.Request(context.Background(), "qrdb_barrier_rekey_start", tc.args, nil)
+			if !errors.As(err, &cErr) || cErr.Method != "qrdb_barrier_rekey_start" || cErr.Field != tc.wantField {
+				t.Fatalf("Request(%v) = %v, want *ConsumedPINError for the %s", tc.name, err, tc.wantField)
+			}
+		})
+	}
+	if n := reached.Load(); n != 0 {
+		t.Fatalf("a consumed PIN reached the server (%d tool calls)", n)
+	}
+
+	live := transport.Secret("so-1234")
+	err := tr.Request(context.Background(), "qrdb_barrier_rekey_start", map[string]any{"so_pin": &live}, nil)
+	var cErr *transport.ConsumedPINError
+	if errors.As(err, &cErr) {
+		t.Fatalf("Request(live *Secret) = %v, want it sent", err)
+	}
+	if n := reached.Load(); n != 1 {
+		t.Fatalf("live *Secret: %d tool calls, want 1", n)
 	}
 }
