@@ -43,6 +43,19 @@ func buildQrdbd(t *testing.T) string {
 	return bin
 }
 
+// buildQrdb builds the CLI the daemon's SQL provisioning drives, with the
+// tags `make bench-run-modes` builds it with.
+func buildQrdb(t *testing.T) string {
+	t.Helper()
+	bin, err := qrdbdharness.BuildBinary("./cmd/qrdb",
+		qrdbdharness.WithBuildTags(runmodesBuildTags),
+		qrdbdharness.WithBinaryName("qrdb-runmodes"))
+	if err != nil {
+		t.Fatalf("build qrdb: %v", err)
+	}
+	return bin
+}
+
 // killSpy records the Kill MeasureRecovery issues, and the PID it hit, so
 // the test proves recovery followed a SIGKILL, not a graceful stop.
 type killSpy struct {
@@ -60,10 +73,12 @@ func (k *killSpy) Kill() error {
 // TestDaemonStartWarmAndRecovery drives a real qrdbd in each run mode
 // (ruling 1350: standalone and one-replica raft) through what the
 // benchmark measures: the first boot on an empty directory with its
-// first-boot ceremony, a clean stop and warm restart, and a SIGKILL after
+// first-boot ceremony and SQL tenant provisioning, every KV, SQL and
+// vector workload at one and three clients, a clean stop and warm restart, and a SIGKILL after
 // acknowledged writes followed by recovery that reads them all back.
 func TestDaemonStartWarmAndRecovery(t *testing.T) {
 	bin := buildQrdbd(t)
+	cli := buildQrdb(t)
 	for _, mode := range []string{ModeStandalone, ModeRaft} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
@@ -77,13 +92,44 @@ func TestDaemonStartWarmAndRecovery(t *testing.T) {
 			defer func() { _ = log.Close() }()
 			nodeDir := filepath.Join(dir, "node")
 
-			d, err := StartDaemon(ctx, DaemonConfig{Qrdbd: bin, Mode: mode, Dir: nodeDir, Log: log})
+			d, err := StartDaemon(ctx, DaemonConfig{Qrdbd: bin, Qrdb: cli, Mode: mode, Dir: nodeDir, SQL: true, Log: log})
 			if err != nil {
 				t.Fatalf("StartDaemon (log %s): %v", logPath, err)
 			}
 			defer func() { _ = d.Stop() }()
 			if d.Startup <= 0 {
 				t.Fatalf("first boot duration %v, want > 0", d.Startup)
+			}
+
+			// Every workload family runs against the real daemon: RunWorkloads
+			// skips a workload whose Needs fails, so all seven must show up.
+			ws, err := Workloads([]string{"kv", "sql", "vector"})
+			if err != nil {
+				t.Fatalf("Workloads: %v", err)
+			}
+			const ops = 20
+			clients := []int{1, 3}
+			cells, err := RunWorkloads(ctx, d, ws, clients, Config{Ops: ops, Keys: 20, RangeWidth: 5, VectorDim: 4})
+			if err != nil {
+				t.Fatalf("RunWorkloads (log %s): %v", logPath, err)
+			}
+			got := map[string]bool{}
+			for _, c := range cells {
+				if c.Ops != ops || c.OpsPerS <= 0 {
+					t.Fatalf("cell %s clients=%d: ops %d, ops/s %v; want %d, > 0", c.Workload, c.Clients, c.Ops, c.OpsPerS, ops)
+				}
+				got[fmt.Sprintf("%s/%d", c.Workload, c.Clients)] = true
+			}
+			names := []string{WorkloadKVPut, WorkloadKVGet, WorkloadKVRange, WorkloadSQLInsert, WorkloadSQLSelect, WorkloadVectorUpsert, WorkloadVectorSearch}
+			for _, n := range names {
+				for _, c := range clients {
+					if k := fmt.Sprintf("%s/%d", n, c); !got[k] {
+						t.Fatalf("no cell for %s (cells %v)", k, got)
+					}
+				}
+			}
+			if len(cells) != len(names)*len(clients) {
+				t.Fatalf("%d cells, want %d", len(cells), len(names)*len(clients))
 			}
 
 			// Written before the clean stop: the warm restart keeps them.
