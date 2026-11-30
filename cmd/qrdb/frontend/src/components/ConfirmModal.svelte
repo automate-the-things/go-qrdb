@@ -15,7 +15,7 @@
   limitations under the License.
 -->
 <script lang="ts">
-  import { AlertTriangle } from "lucide-svelte";
+  import { AlertTriangle } from "@lucide/svelte";
 
   let {
     open = false,
