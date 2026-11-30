@@ -4,8 +4,10 @@
 export { adminPath, formatRoute, parseRoute, type Route } from "./routes.ts";
 export {
   applyRoute,
+  closeSealSheet,
   closeSheet,
   initialRoute,
+  openSealSheet,
   openSheet,
   routeOf,
   routerStore,

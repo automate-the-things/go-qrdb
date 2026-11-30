@@ -22,17 +22,75 @@ import {
 } from "../../stores/navigation.svelte.ts";
 import { formatRoute, parseRoute, type Route } from "./routes.ts";
 
-/** The sheet open over the page ("" when none). */
-export const routerStore: { sheet: string } = $state({ sheet: "" });
+/** The page a navigation state shows, apart from its sheet ("" for none). */
+function pageKey(ctx: NavContext): string {
+  switch (ctx.type) {
+    case "none":
+      return "";
+    case "server-admin":
+      return `admin:${ctx.profileId}:${ctx.view}`;
+    case "create-database":
+      return `create-database:${ctx.profileId}`;
+    case "database":
+      return `database:${ctx.profileId}:${ctx.dbName}:${ctx.tool}`;
+  }
+}
+
+/** The page a route shows on the given profile, as {@link pageKey} names it. */
+function routePageKey(route: Route, profileId: string): string {
+  switch (route.kind) {
+    case "admin":
+      return `admin:${profileId}:${route.view}`;
+    case "create-database":
+      return `create-database:${profileId}`;
+    case "database":
+      return `database:${profileId}:${route.db}:${route.tool}`;
+  }
+}
+
+/**
+ * The page sheet, with the page it was opened over. A sheet belongs to its
+ * page: on any other page it reads as none, and the router clears it, so a
+ * user sheet never carries to Roles and ?sheet=new never opens another
+ * page's create form.
+ */
+const pageSheet: { name: string; page: string } = $state({ name: "", page: "" });
+
+/** The shell's seal sheet: global, apart from any page's sheet. */
+const sealSheet: { open: boolean } = $state({ open: false });
+
+/**
+ * The sheet open over the current page ("" when none), and whether the
+ * shell's seal sheet is open.
+ */
+export const routerStore: { readonly sheet: string; readonly seal: boolean } = {
+  get sheet(): string {
+    return pageSheet.page === pageKey(navStore.context) ? pageSheet.name : "";
+  },
+  get seal(): boolean {
+    return sealSheet.open;
+  },
+};
 
 /** Opens a named sheet over the current page; its URL gains ?sheet=<name>. */
 export function openSheet(name: string): void {
-  routerStore.sheet = name;
+  pageSheet.name = name;
+  pageSheet.page = pageKey(navStore.context);
 }
 
-/** Closes the open sheet. */
+/** Closes the open page sheet. */
 export function closeSheet(): void {
-  routerStore.sheet = "";
+  pageSheet.name = "";
+}
+
+/** Opens the shell's seal sheet; its URL gains ?seal=1. */
+export function openSealSheet(): void {
+  sealSheet.open = true;
+}
+
+/** Closes the shell's seal sheet. */
+export function closeSealSheet(): void {
+  sealSheet.open = false;
 }
 
 /** The route of a navigation state, or null when it has none (no server). */
@@ -40,22 +98,28 @@ export function routeOf(
   ctx: NavContext,
   sheet: string,
   tenantOf: (db: string) => string,
+  seal = false,
 ): Route | null {
+  const s = seal ? { seal: true } : {};
   switch (ctx.type) {
     case "none":
       return null;
     case "server-admin":
-      return { kind: "admin", view: ctx.view, sheet };
+      return { kind: "admin", view: ctx.view, sheet, ...s };
     case "create-database":
-      return { kind: "create-database", sheet };
+      return { kind: "create-database", sheet, ...s };
     case "database":
-      return { kind: "database", db: ctx.dbName, tool: ctx.tool, tenant: tenantOf(ctx.dbName), sheet };
+      return { kind: "database", db: ctx.dbName, tool: ctx.tool, tenant: tenantOf(ctx.dbName), sheet, ...s };
   }
 }
 
 /** Applies a route to the navigation store for the given (active) profile. */
 export function applyRoute(route: Route, profileId: string): void {
-  routerStore.sheet = route.sheet;
+  // The route's sheet belongs to the route's page, which the navigation
+  // below shows.
+  pageSheet.name = route.sheet;
+  pageSheet.page = routePageKey(route, profileId);
+  sealSheet.open = route.seal === true;
   if (profileId === "") return;
   const ctx = navStore.context;
   switch (route.kind) {
@@ -102,7 +166,10 @@ export function startRouter(opts: {
 
   const stopEffect = $effect.root(() => {
     $effect(() => {
-      const route = routeOf(navStore.context, routerStore.sheet, opts.tenantOf);
+      // A page change drops the sheet of the page left behind, so coming
+      // back to that page does not reopen it.
+      if (pageSheet.name !== "" && pageSheet.page !== pageKey(navStore.context)) pageSheet.name = "";
+      const route = routeOf(navStore.context, routerStore.sheet, opts.tenantOf, routerStore.seal);
       if (route === null) return;
       const hash = formatRoute(route);
       const current = parseRoute(window.location.hash);

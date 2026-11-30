@@ -16,7 +16,8 @@
 //   #/cluster, #/cluster/{topology,rebalance}
 //   #/ops/{backups,audit,settings,daemon}
 //
-// A query `?sheet=<name>` names the sheet open over the page.
+// A query `?sheet=<name>` names the sheet open over the page; `?seal=1`
+// opens the shell's seal sheet, which belongs to no page.
 
 import type { AdminView, DbTool } from "../../stores/navigation.svelte.ts";
 
@@ -30,7 +31,11 @@ export type Route = (
       readonly tenant: string;
     }
   | { readonly kind: "create-database" }
-) & { readonly sheet: string };
+) & {
+  readonly sheet: string;
+  /** The shell's seal sheet is open (?seal=1), apart from any page sheet. */
+  readonly seal?: boolean;
+};
 
 /** The path of each admin view. dashboard is the root. */
 const ADMIN_PATHS: Readonly<Record<AdminView, string>> = {
@@ -83,7 +88,7 @@ export function adminPath(view: AdminView): string {
 }
 
 /**
- * Parses a location hash ("#/keys/seal?sheet=seal") into a route, or null
+ * Parses a location hash ("#/access/users?sheet=42") into a route, or null
  * when it names no page (an empty hash, or a path the shell does not know).
  */
 export function parseRoute(hash: string): Route | null {
@@ -91,14 +96,18 @@ export function parseRoute(hash: string): Route | null {
   if (raw === "") return null;
   const q = raw.indexOf("?");
   const path = q < 0 ? raw : raw.slice(0, q);
-  const sheet = q < 0 ? "" : (new URLSearchParams(raw.slice(q + 1)).get("sheet") ?? "");
+  const query = new URLSearchParams(q < 0 ? "" : raw.slice(q + 1));
+  const sheet = query.get("sheet") ?? "";
+  // The shell's seal sheet has its own flag, so a page sheet named "seal"
+  // (a user called seal) is never taken for it.
+  const seal = query.get("seal") === "1" ? { seal: true } : {};
   const parts = path
     .split("/")
     .filter((p) => p !== "")
     .map((p) => decodeURIComponent(p));
 
   if (parts[0] === "databases" && parts[1] === "new" && parts.length === 2) {
-    return { kind: "create-database", sheet };
+    return { kind: "create-database", sheet, ...seal };
   }
 
   // [t/<tenant>/]db/<name>[/<tool>]
@@ -111,12 +120,12 @@ export function parseRoute(hash: string): Route | null {
   if (rest[0] === "db" && rest[1] !== undefined && rest.length <= 3) {
     const tool = rest[2] ?? "data";
     if (!DB_TOOLS.has(tool)) return null;
-    return { kind: "database", db: rest[1], tool: tool as DbTool, tenant, sheet };
+    return { kind: "database", db: rest[1], tool: tool as DbTool, tenant, sheet, ...seal };
   }
   if (tenant !== "") return null;
 
   const view = VIEW_BY_PATH.get("/" + parts.join("/"));
-  return view === undefined ? null : { kind: "admin", view, sheet };
+  return view === undefined ? null : { kind: "admin", view, sheet, ...seal };
 }
 
 /** Formats a route as a location hash, the inverse of parseRoute. */
@@ -136,6 +145,9 @@ export function formatRoute(route: Route): string {
       break;
     }
   }
-  const sheet = route.sheet !== "" ? `?sheet=${encodeURIComponent(route.sheet)}` : "";
-  return `#${path}${sheet}`;
+  const query = new URLSearchParams();
+  if (route.sheet !== "") query.set("sheet", route.sheet);
+  if (route.seal === true) query.set("seal", "1");
+  const qs = query.toString();
+  return `#${path}${qs !== "" ? `?${qs}` : ""}`;
 }

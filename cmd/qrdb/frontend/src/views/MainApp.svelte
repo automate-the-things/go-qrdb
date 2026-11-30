@@ -46,7 +46,7 @@
     collapseServer,
   } from "../stores/navigation.svelte.ts";
   import type { AdminView } from "../stores/navigation.svelte.ts";
-  import { closeSheet, initialRoute, applyRoute, openSheet, routerStore, startRouter } from "../lib/router/index.ts";
+  import { closeSealSheet, initialRoute, applyRoute, openSealSheet, routerStore, startRouter } from "../lib/router/index.ts";
   import Rail from "../components/shell/Rail.svelte";
   import ContextBar from "../components/shell/ContextBar.svelte";
   import SealSheet from "../components/shell/SealSheet.svelte";
@@ -234,8 +234,12 @@
     connManagerStore.profiles.find((p) => p.id === connManagerStore.activeProfileId),
   );
 
-  /** The seal sheet is open while the route names it (?sheet=seal). */
-  const sealSheetOpen = $derived(routerStore.sheet === 'seal');
+  /**
+   * The seal sheet is open while the route names it (?seal=1). It has its
+   * own state, apart from the page sheets, so it never mounts a page's
+   * sheet (a user sheet for a user called "seal").
+   */
+  const sealSheetOpen = $derived(routerStore.seal);
 
   function goAdmin(view: AdminView): void {
     const id = connManagerStore.activeProfileId;
@@ -301,7 +305,7 @@
       },
     );
     if (sealStatus !== null && (sealStore.strategy === 'passphrase' || sealStore.strategy === 'shamir')) {
-      out.push({ id: 'cmd:seal', label: 'Seal status', group: 'Keys and seal', run: () => openSheet('seal') });
+      out.push({ id: 'cmd:seal', label: 'Seal status', group: 'Keys and seal', run: () => openSealSheet() });
     }
     return out;
   });
@@ -522,7 +526,7 @@
     ontogglerail={toggleRail}
     onswitchserver={switchServer}
     onopenpalette={() => (paletteOpen = true)}
-    onopenseal={() => openSheet('seal')}
+    onopenseal={() => openSealSheet()}
   />
 
   <div class="flex flex-1 overflow-hidden">
@@ -686,9 +690,9 @@
 <SealSheet
   open={sealSheetOpen}
   canManage={activeProfile !== undefined && adminViewAllowed(activeProfile.id, 'seal-manager')}
-  onclose={closeSheet}
+  onclose={closeSealSheet}
   onmanage={() => {
-    closeSheet();
+    closeSealSheet();
     goAdmin('seal-manager');
   }}
 />
