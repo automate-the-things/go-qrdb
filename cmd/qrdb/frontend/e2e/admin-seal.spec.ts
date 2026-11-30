@@ -455,6 +455,50 @@ test.describe("Admin - Seal Manager", () => {
         page.getByTestId("configure-encryption-submit"),
       ).toBeVisible();
     });
+
+    test("the holder enrol, copy and download buttons never submit the configure form", async ({ page }) => {
+      await navigateToSealManager(page);
+      await page.getByTestId("configure-encryption-btn").click();
+      await page
+        .getByTestId("configure-encryption-mode")
+        .getByRole("radio", { name: "Shamir Secret Sharing" })
+        .click();
+      await page.getByTestId("reinit-threshold").fill("1");
+      await page.getByTestId("reinit-shares").fill("1");
+
+      // Count every barrier initialization the page asks for.
+      await page.evaluate(() => {
+        const w = window as unknown as {
+          go: { main: { SealBinding: Record<string, (...a: unknown[]) => Promise<unknown>> } };
+          __configureCalls: number;
+        };
+        w.__configureCalls = 0;
+        const seal = w.go.main.SealBinding;
+        for (const name of ["Initialize", "InitializeShamir"]) {
+          const real = seal[name];
+          seal[name] = (...a: unknown[]) => {
+            w.__configureCalls += 1;
+            return real ? real(...a) : Promise.resolve(undefined);
+          };
+        }
+      });
+      const configureCalls = (): Promise<number> =>
+        page.evaluate(() => (window as unknown as { __configureCalls: number }).__configureCalls);
+
+      await page.getByTestId("officer-username-0").fill("holder-0");
+      await page
+        .getByTestId("officer-csr-0")
+        .fill("-----BEGIN CERTIFICATE REQUEST-----\nmock-csr\n-----END CERTIFICATE REQUEST-----");
+      await page.getByTestId("register-officer-btn-0").click();
+      await expect(page.getByTestId("copy-cert-btn-0")).toBeVisible({ timeout: LOAD_TIMEOUT });
+      await page.getByTestId("copy-cert-btn-0").click();
+      await page.getByTestId("download-cert-btn-0").click();
+      await expect(page.getByTestId("configure-encryption-form")).toBeVisible();
+      expect(await configureCalls()).toBe(0);
+
+      await page.getByTestId("configure-encryption-submit").click();
+      await expect.poll(configureCalls).toBe(1);
+    });
   });
 });
 

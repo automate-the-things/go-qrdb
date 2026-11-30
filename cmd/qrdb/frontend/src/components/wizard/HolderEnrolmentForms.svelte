@@ -217,6 +217,7 @@
           {/if}
 
           <button
+            type="button"
             class="btn btn-primary btn-sm self-end"
             onclick={() => void register(i)}
             disabled={form.loading || form.username.trim() === "" || form.csrPem.trim() === ""}
@@ -233,6 +234,7 @@
               <span class="label-text text-xs font-semibold">Issued Certificate PEM</span>
               <div class="flex gap-1">
                 <button
+                  type="button"
                   class="btn btn-ghost btn-xs gap-1"
                   onclick={() => copyCert(i)}
                   aria-label="Copy certificate PEM"
@@ -242,6 +244,7 @@
                   {form.certCopied ? "Copied" : "Copy"}
                 </button>
                 <button
+                  type="button"
                   class="btn btn-ghost btn-xs gap-1"
                   onclick={() => downloadCert(i)}
                   aria-label="Download certificate PEM"

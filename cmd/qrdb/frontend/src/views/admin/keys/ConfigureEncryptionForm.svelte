@@ -36,6 +36,9 @@
   const ready = $derived(mode !== "shamir" || (enrolled === sharesN && thresholdN >= 1 && thresholdN <= sharesN));
 
   async function configure(): Promise<void> {
+    // Only the submit button may initialize the barrier, and only once every
+    // holder is enrolled: an implicit submit (Enter in a field) must not.
+    if (busy || !ready) return;
     if (mode === "passphrase") {
       if (passphrase !== passphraseConfirm) {
         showToast("error", "The passphrases do not match. Enter the same passphrase twice.");
