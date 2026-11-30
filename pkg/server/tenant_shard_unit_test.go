@@ -56,6 +56,57 @@ func TestTenantShardUnit_ExportImportRoundTrip(t *testing.T) {
 	}
 }
 
+// TestStandaloneTenantHooks_RestoreOntoFreshTenant restores one tenant's
+// shard and home records onto a node that lacks it: the production Create
+// hook registers and initializes the barrier, so the import and the home
+// writes meet an open barrier instead of seal.ErrSealed.
+func TestStandaloneTenantHooks_RestoreOntoFreshTenant(t *testing.T) {
+	reg := newVolumePooledRegistry(t)
+	registerVolumeTenant(t, reg, "acme")
+	ctx := context.Background()
+	hostReg := NewTenantHostRegistry(reg, &lookupDataRootSource{registry: reg}, volTestLogger())
+	t.Cleanup(func() { _ = hostReg.CloseAll() })
+
+	src, err := hostReg.Services(ctx, "acme")
+	if err != nil {
+		t.Fatalf("Services acme: %v", err)
+	}
+	if err := src.KV.Put(ctx, "k", []byte("v")); err != nil {
+		t.Fatalf("KV.Put: %v", err)
+	}
+	snap, err := NewTenantShardUnit(hostReg, "acme").ExportSnapshot(ctx)
+	if err != nil {
+		t.Fatalf("ExportSnapshot: %v", err)
+	}
+
+	hooks := StandaloneTenantHooks(reg, hostReg)
+	create := []service.BackupUnit{{Kind: service.BackupUnitTenant, TenantID: "fresh"}}
+	srcs, err := TenantShardSources(ctx, hostReg, nil, create, hooks)
+	if err != nil {
+		t.Fatalf("TenantShardSources(create fresh): %v", err)
+	}
+	if len(srcs) != 1 || !srcs[0].Created {
+		t.Fatalf("sources = %+v; want the created fresh tenant", srcs)
+	}
+	tb, err := reg.GetTenant("fresh")
+	if err != nil || tb.IsSealed() {
+		t.Fatalf("fresh barrier = %v, sealed %v; want registered and unsealed", err, tb != nil && tb.IsSealed())
+	}
+	if err := srcs[0].Shard.ImportSnapshot(ctx, snap); err != nil {
+		t.Fatalf("ImportSnapshot onto the fresh tenant: %v", err)
+	}
+	if err := srcs[0].Store.Set([]byte("users/a"), []byte("1")); err != nil {
+		t.Fatalf("home Set on the fresh tenant: %v", err)
+	}
+	dst, err := hostReg.Services(ctx, "fresh")
+	if err != nil {
+		t.Fatalf("Services fresh: %v", err)
+	}
+	if got, err := getWhenReadable(ctx, t, dst.KV.Get, "k"); err != nil || string(got) != "v" {
+		t.Fatalf("fresh KV.Get after import = %q, %v; want v", got, err)
+	}
+}
+
 // TestTenantShardUnit_UnknownTenant refuses a tenant the registry cannot
 // resolve, on both directions.
 func TestTenantShardUnit_UnknownTenant(t *testing.T) {

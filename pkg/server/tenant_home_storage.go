@@ -255,8 +255,17 @@ func StandaloneTenantHooks(barriers *seal.BarrierRegistry, hosts *TenantHostRegi
 			return newHomeStorage(tenantID, tb), nil
 		},
 		Create: func(ctx context.Context, tenantID string) error {
-			_, err := barriers.RegisterBarrierTenant(ctx, tenantID, true)
-			return err
+			if _, err := barriers.RegisterBarrierTenant(ctx, tenantID, true); err != nil {
+				return err
+			}
+			// A fresh registration is neither initialized nor unsealed: the
+			// import needs an open barrier, so initialize it under its
+			// system-managed strategy now, as tenant creation does, and drop
+			// the registration if that fails.
+			if err := barriers.InitializeTenant(ctx, tenantID, seal.Credentials{}); err != nil {
+				return errors.Join(err, barriers.UnregisterTenant(tenantID))
+			}
+			return nil
 		},
 		Discard: func(ctx context.Context, tenantID string) error {
 			var errs []error
