@@ -87,4 +87,32 @@ test.describe("Web mode - tenant delegation policies", () => {
     await expect(table.getByText("svc-quicbaas")).toHaveCount(0, { timeout: LOAD_TIMEOUT });
     expect(seen.filter((s) => s.method === "DELETE").map((s) => s.path)).toEqual(["/certs/delegate/policies/svc-quicbaas"]);
   });
+
+  test("another tenant's sheet is read-only: the caller's own policies are not shown there", async ({ page }) => {
+    const seen = await mockDelegation(page);
+    await page.route("**/v1/tenants/acme", (route) => {
+      void route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ id: "acme", name: "Acme", isolation_type: "shared", created_at: "2026-01-01T00:00:00Z" }),
+      });
+    });
+    await page.goto("/#/access/tenants?sheet=acme");
+    await page.getByTestId("tenant-sheet").getByRole("tab", { name: "Delegation" }).click({ timeout: LOAD_TIMEOUT });
+    await expect(page.getByTestId("tenant-delegation-other")).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(page.getByTestId("tenant-delegation-table")).toHaveCount(0);
+    await expect(page.getByTestId("tenant-delegation-save")).toHaveCount(0);
+    await expect(page.getByText("svc-quicbaas")).toHaveCount(0);
+    expect(seen.filter((s) => s.method !== "GET")).toHaveLength(0);
+  });
+
+  test("an unconfirmed caller tenant does not enable delegation", async ({ page }) => {
+    await mockDelegation(page);
+    await page.route("**/certs/delegate/policies**", (route) => {
+      void route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ policies: [] }) });
+    });
+    await openDelegation(page);
+    await expect(page.getByTestId("tenant-delegation-other")).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(page.getByTestId("tenant-delegation-save")).toHaveCount(0);
+  });
 });

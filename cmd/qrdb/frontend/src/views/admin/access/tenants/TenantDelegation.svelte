@@ -5,8 +5,10 @@
   TenantDelegation: the tenant's standing delegation policies, each naming a
   service principal, a scope that only narrows the principal's own grants
   and a maximum lifetime (/certs/delegate/policies, certs:delegate). The
-  server writes only the caller's own tenant, so another tenant's sheet says
-  so instead of listing. REST only.
+  server reads and writes only the caller's own tenant, so the tab is enabled
+  only when the caller's tenant is confirmed as the sheet's (the signed-in
+  identity, or the tenant the server's own list names); any other sheet,
+  and an unconfirmed caller, says so instead of listing. REST only.
 -->
 <script lang="ts">
   import type { Client, DelegationPolicy } from "@qrdb/sdk";
@@ -21,7 +23,17 @@
 
   let { client, tenantId }: { client: Client; tenantId: string } = $props();
 
-  const own = $derived(identityStore.tenantId === "" || identityStore.tenantId === tenantId);
+  // The tenant the server's own policy list names: the list is always the
+  // caller tenant's, so a policy in it confirms which tenant signed in.
+  let listedTenant: string | null = $state(null);
+  // Delegation is enabled only on a confirmed match: the signed-in identity
+  // names this tenant, or the server's list does. An unknown caller tenant
+  // never owns a sheet, since the server writes the caller's tenant and not
+  // the sheet's.
+  const own = $derived(
+    (identityStore.loaded && identityStore.tenantId !== "" && identityStore.tenantId === tenantId) ||
+      listedTenant === tenantId,
+  );
 
   let policies: DelegationPolicy[] = $state([]);
   let loading = $state(true);
@@ -43,7 +55,9 @@
   async function load(): Promise<void> {
     loading = true;
     try {
-      policies = await client.certs.listDelegationPolicies();
+      const listed = await client.certs.listDelegationPolicies();
+      if (listed.length > 0) listedTenant = listed[0]!.tenantId;
+      policies = listed;
     } catch (err: unknown) {
       if (err instanceof NotImplementedError) unsupported = true;
       else showToast("error", errorText(err, "The delegation policies did not load. Check the connection and refresh."));
@@ -94,23 +108,28 @@
     }
   }
 
+  // The list is the caller tenant's own, so reading it is safe on any sheet;
+  // it is shown only once it confirms this sheet's tenant.
   onMount(() => {
-    if (own) void load();
+    void load();
   });
 </script>
 
-{#if !own}
-  <p class="text-sm text-lichen" data-testid="tenant-delegation-other">
-    Delegation policies are written by the tenant itself. Sign in to tenant {tenantId} to manage its policies.
-  </p>
+{#if loading && !own}
+  <p class="text-sm text-lichen" data-testid="tenant-delegation-loading">Loading delegation policies…</p>
 {:else if unsupported}
   <p class="text-sm text-lichen" data-testid="tenant-delegation-unsupported">
     Delegation policies run over the REST API only. Use the web client or qrdb ca delegate policy.
   </p>
+{:else if !own}
+  <p class="text-sm text-lichen" data-testid="tenant-delegation-other">
+    Delegation policies are written by the tenant itself, and this session is not confirmed as tenant {tenantId}. Sign in to
+    tenant {tenantId} to manage its policies.
+  </p>
 {:else}
   <div class="flex flex-col gap-4">
     <Panel title="Delegation policies" description="Service principals this tenant lets act inside it, within a scope and a lifetime.">
-      {#if !loading && policies.length === 0}
+      {#if policies.length === 0}
         <p class="text-sm text-lichen" data-testid="tenant-delegation-empty">No delegation policies. No service can act in this tenant.</p>
       {:else}
         <Table {columns} rows={policies} rowkey={(p) => p.principal} caption="Delegation policies" data-testid="tenant-delegation-table">
