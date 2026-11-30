@@ -435,7 +435,7 @@ jobs:
           # same, with a ::warning naming it. No other event reads them.
           if [ "$EVENT:$REF" = push:refs/heads/main ]; then
             mainok=1
-            for v in "CI_MAIN_RUNNER_LABEL=$ML" "CI_MAIN_RUNNER_LABEL_DOCKER=$MLD"; do
+            for v in "CI_MAIN_RUNNER_LABEL=${ML:-}" "CI_MAIN_RUNNER_LABEL_DOCKER=${MLD:-}"; do
               val=${v#*=}
               if [ -z "$val" ]; then
                 mainok=0
@@ -664,6 +664,10 @@ jobs:
       # An incomplete review is not a finding (code-review v5.12.15).
       - name: Code review incomplete-review tests
         run: python3 -I .github/workflows/testdata/code-review-v51215-tests.py .github/workflows/code-review.yml
+      # v1.63 (Tenant Agent order): preflight's runs-on, when it reads
+      # vars.CI_MAIN_RUNNER_LABEL, is also checked with both main-only labels
+      # set; [self-hosted, linux, x64, <CI_MAIN_RUNNER_LABEL>] passes there on
+      # a push to refs/heads/main alone, never under a pull request.
       - name: Runner labels (ruling 633)
         run: |
           python3 -I - <<'PY'
@@ -1873,7 +1877,10 @@ jobs:
       CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}   # #1593: the LAN CI registry
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
     steps:
+      # CUSTOMIZE (go-qrdb, #1778): depth 2, so make check-proto-breaking has HEAD^1 as its base.
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 2
 
       - name: Mask the forge credentials
         run: |

@@ -60,7 +60,7 @@ test.describe("Web Mode Smoke", () => {
     // The app must reach its main content view without showing any
     // DesktopOnlyError message.
     await expect(
-      page.locator(".breadcrumbs").getByText("Dashboard"),
+      page.locator(".breadcrumbs").getByText("Home"),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     // No DesktopOnlyError text anywhere on the page.
@@ -75,7 +75,7 @@ test.describe("Web Mode Smoke", () => {
   test("header shows Connected badge", async ({ page }) => {
     await page.goto("/");
     await expect(
-      page.locator(".breadcrumbs").getByText("Dashboard"),
+      page.locator(".breadcrumbs").getByText("Home"),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     // The header connection badge must read "Connected".
@@ -89,7 +89,7 @@ test.describe("Web Mode Smoke", () => {
   }) => {
     await page.goto("/");
     await expect(
-      page.locator(".breadcrumbs").getByText("Dashboard"),
+      page.locator(".breadcrumbs").getByText("Home"),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     // The "default" database entry must appear in the sidebar.
@@ -101,12 +101,12 @@ test.describe("Web Mode Smoke", () => {
   test("admin sections are always visible in sidebar", async ({ page }) => {
     await page.goto("/");
     await expect(
-      page.locator(".breadcrumbs").getByText("Dashboard"),
+      page.locator(".breadcrumbs").getByText("Home"),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     // Admin sections are always present — no mode toggle required.
     await expect(
-      page.locator("aside").getByText("Dashboard"),
+      page.locator("aside").getByRole("button", { name: "Home", exact: true }),
     ).toBeVisible();
     await expect(
       page.locator("aside").getByText("Seal Manager"),
@@ -116,27 +116,27 @@ test.describe("Web Mode Smoke", () => {
   test("clicking admin section updates breadcrumb", async ({ page }) => {
     await page.goto("/");
     await expect(
-      page.locator(".breadcrumbs").getByText("Dashboard"),
+      page.locator(".breadcrumbs").getByText("Home"),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     // Click the Dashboard admin section.
-    await page.locator("aside").getByText("Dashboard").click();
+    await page.locator("aside").getByRole("button", { name: "Home", exact: true }).click();
 
     await expect(
-      page.locator(".breadcrumbs").getByText("Dashboard"),
+      page.locator(".breadcrumbs").getByText("Home"),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
   });
 
   test("clicking admin section then database workspace returns to database view", async ({ page }) => {
     await page.goto("/");
     await expect(
-      page.locator(".breadcrumbs").getByText("Dashboard"),
+      page.locator(".breadcrumbs").getByText("Home"),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     // Enter admin section.
-    await page.locator("aside").getByText("Dashboard").click();
+    await page.locator("aside").getByRole("button", { name: "Home", exact: true }).click();
     await expect(
-      page.locator(".breadcrumbs").getByText("Dashboard"),
+      page.locator(".breadcrumbs").getByText("Home"),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     // Click a database to return to workspace view.
@@ -149,10 +149,10 @@ test.describe("Web Mode Smoke", () => {
   test("footer shows seal status", async ({ page }) => {
     await page.goto("/");
     await expect(
-      page.locator(".breadcrumbs").getByText("Dashboard"),
+      page.locator(".breadcrumbs").getByText("Home"),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
-    const footer = page.locator("footer");
+    const footer = page.getByTestId("context-seal");
     await expect(footer.getByText("Unsealed")).toBeVisible({
       timeout: LOAD_TIMEOUT,
     });
