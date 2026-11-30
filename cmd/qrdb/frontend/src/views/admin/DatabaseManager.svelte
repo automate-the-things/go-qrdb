@@ -69,7 +69,11 @@
 </script>
 
 {#if detailName !== null}
-  <DatabaseDetail {client} databaseName={detailName} onBack={back} />
+  <!-- Keyed by name: a hash move from one database's sheet to another's
+       mounts a fresh detail, so its reads and saves target the new one. -->
+  {#key detailName}
+    <DatabaseDetail {client} databaseName={detailName} onBack={back} />
+  {/key}
 {:else}
   <div class="flex flex-col gap-6">
     <header class="flex flex-wrap items-start justify-between gap-4">
