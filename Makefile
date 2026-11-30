@@ -305,7 +305,8 @@ _stage-webui:
 	@cp -r '$(WEBUI_SRC_DIST)' cmd/qrdbd/webui_dist
 
 # test-webui-embed tests the qrdbd_webui build of cmd/qrdbd over a fixture
-# dist (cmd/qrdbd/testdata/webui_dist), staged and removed again.
+# dist (cmd/qrdbd/testdata/webui_dist), staged and removed again. CI runs it
+# through make test-tags.
 .PHONY: test-webui-embed
 test-webui-embed:
 	$(MAKE) _stage-webui WEBUI_SRC_DIST=cmd/qrdbd/testdata/webui_dist
@@ -1950,11 +1951,13 @@ vet-tags:
 	eval "$${GOMODAUTH:-}"; \
 	GOVET="$(GOVET)" GOLIST="$(GO) list" ./scripts/vet-modules.sh --vet "$(SUPPORTED_TAG_SETS)" "$(GORM_TAGS)"
 
-# test-tags runs the daemon and CLI tests under every rung in TEST_TAGS_SETS.
+# test-tags runs the daemon and CLI tests under every rung in TEST_TAGS_SETS,
+# the CBOR codec packages, and test-webui-embed (GO_BUILD_TAGS plus qrdbd_webui).
 .PHONY: test-tags
 test-tags:
 	GOTEST="$(GO) test" GOLIST="$(GO) list" ./scripts/test-tags.sh "$(TEST_TAGS_SETS)" "$(TEST_TAGS_PKGS)"
 	$(GO) test -count=1 -tags=$(CODEC_CBOR_TAGS) $(CODEC_CBOR_TEST_PKGS)
+	$(MAKE) test-webui-embed
 
 # print-tag-sets prints the declared combinations, one per line.
 .PHONY: print-tag-sets
