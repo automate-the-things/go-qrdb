@@ -134,7 +134,7 @@ test("a second switch waits for a held first switch, then each reaches its own a
   await saveProfiles(page, pageOrigin);
 
   await page.goto("/");
-  await expect(page.locator(".breadcrumbs").getByText("Dashboard")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({ timeout: LOAD_TIMEOUT });
   const aside = page.locator("aside");
 
   // First switch: A -> B, held at B's /health.

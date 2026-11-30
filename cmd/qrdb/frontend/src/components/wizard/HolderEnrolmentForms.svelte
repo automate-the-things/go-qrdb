@@ -30,7 +30,7 @@
 -->
 <script lang="ts">
   import type { Client, HolderRole, OfficerRegisterRequest, OfficerRegisterResponse } from "@qrdb/sdk";
-  import { AlertCircle, CheckCircle, Copy, Download, UserPlus } from "lucide-svelte";
+  import { AlertCircle, CheckCircle, Copy, Download, UserPlus } from "@lucide/svelte";
 
   let {
     client,

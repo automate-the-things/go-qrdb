@@ -67,6 +67,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
 )
 
 // adminClusterPassphrase is the shared system-barrier passphrase every node
@@ -355,15 +357,16 @@ type adminTopologyDisplay struct {
 // adminCapabilitiesDisplay mirrors transport.CapabilitiesResponse's wire
 // JSON shape, decoded from `admin capabilities --output json`.
 type adminCapabilitiesDisplay struct {
-	KV          bool `json:"kv"`
-	MVCC        bool `json:"mvcc"`
-	Transaction bool `json:"transaction"`
-	Batch       bool `json:"batch"`
-	Watch       bool `json:"watch"`
-	Lease       bool `json:"lease"`
-	Index       bool `json:"index"`
-	TimeSeries  bool `json:"timeSeries"`
-	Vector      bool `json:"vector"`
+	WireVersion uint32 `json:"wireVersion"`
+	KV          bool   `json:"kv"`
+	MVCC        bool   `json:"mvcc"`
+	Transaction bool   `json:"transaction"`
+	Batch       bool   `json:"batch"`
+	Watch       bool   `json:"watch"`
+	Lease       bool   `json:"lease"`
+	Index       bool   `json:"index"`
+	TimeSeries  bool   `json:"timeSeries"`
+	Vector      bool   `json:"vector"`
 }
 
 // adminPeersDisplay mirrors transport.PeersResponse's wire JSON shape,
@@ -400,7 +403,8 @@ func TestAdminCapabilities_CLI_PerProtocol(t *testing.T) {
 				t.Fatalf("[%s] decode `admin capabilities` JSON: %v\noutput: %s", proto.name, jerr, out)
 			}
 			want := adminCapabilitiesDisplay{
-				KV: true, MVCC: true, Transaction: true, Batch: true,
+				WireVersion: capabilities.WireVersion,
+				KV:          true, MVCC: true, Transaction: true, Batch: true,
 				Watch: true, Lease: true, Index: true, TimeSeries: true, Vector: true,
 			}
 			if caps != want {
@@ -412,7 +416,7 @@ func TestAdminCapabilities_CLI_PerProtocol(t *testing.T) {
 			if err != nil {
 				t.Fatalf("[%s] admin capabilities (table): %v\noutput: %s", proto.name, err, tableOut)
 			}
-			for _, feature := range []string{"kv", "mvcc", "transaction", "batch", "watch", "lease", "index", "timeSeries", "vector"} {
+			for _, feature := range []string{"wireVersion", "kv", "mvcc", "transaction", "batch", "watch", "lease", "index", "timeSeries", "vector"} {
 				if !strings.Contains(tableOut, feature) {
 					t.Fatalf("[%s] admin capabilities (table): missing feature %q in output: %s", proto.name, feature, tableOut)
 				}
