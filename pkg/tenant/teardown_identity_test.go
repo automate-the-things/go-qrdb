@@ -44,12 +44,12 @@ type recordingAuditor struct {
 	fail  bool
 }
 
-func (r *recordingAuditor) AuditTenantDeleted(_ context.Context, d TenantDeletion, _ TrailLedger) (bool, error) {
+func (r *recordingAuditor) AuditTenantDeleted(_ context.Context, d TenantDeletion, _ TrailLedger) ([]string, error) {
 	if r.fail {
-		return false, errAuditFault
+		return nil, errAuditFault
 	}
 	r.calls = append(r.calls, d)
-	return true, nil
+	return nil, nil
 }
 
 // homeResolver gives each tenant its own IAM store, as the real resolver
@@ -587,9 +587,9 @@ func TestTeardownAuditor_DeliversADeletionIDOnce(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ledger: %v", err)
 		}
-		ok, err := NewTeardownAuditor(sink).AuditTenantDeleted(ctx, d, ledger)
-		if err != nil || !ok {
-			t.Fatalf("AuditTenantDeleted %s = %v, %v; want delivered", what, ok, err)
+		pending, err := NewTeardownAuditor(sink).AuditTenantDeleted(ctx, d, ledger)
+		if err != nil || len(pending) != 0 {
+			t.Fatalf("AuditTenantDeleted %s = %v, %v; want delivered", what, pending, err)
 		}
 	}
 	deliver("first")

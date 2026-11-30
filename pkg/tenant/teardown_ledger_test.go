@@ -80,8 +80,8 @@ func TestAuditDeleted_TwoNodesOneSharedStoreAuditOnce(t *testing.T) {
 			go func() { errA <- nodeA.auditDeleted(ctx, store, "acme") }()
 			<-sink.entered
 
-			if err := nodeB.auditDeleted(ctx, store, "acme"); err != nil {
-				t.Fatalf("node B auditDeleted while A delivers: %v", err)
+			if err := nodeB.auditDeleted(ctx, store, "acme"); !errors.Is(err, ErrTenantDeletedAuditPending) {
+				t.Fatalf("node B auditDeleted while A delivers = %v, want ErrTenantDeletedAuditPending", err)
 			}
 			if rec := readRecord(t, store, "acme"); rec.Audited {
 				t.Fatal("node B marked the deletion audited while A still held the trail")
@@ -159,8 +159,10 @@ func TestAuditDeleted_AbandonedClaimIsTakenOver(t *testing.T) {
 			rewriteRecord(t, store, "acme", func(rec *DeletionRecord) {
 				rec.Trails = map[string]TrailDelivery{"0": {Claim: "other-pass", ClaimedAt: time.Now().UTC()}}
 			})
-			if err := seams.auditDeleted(ctx, store, "acme"); err != nil {
-				t.Fatalf("auditDeleted against a live claim: %v", err)
+			err := seams.auditDeleted(ctx, store, "acme")
+			var pending *TenantDeletedAuditPendingError
+			if !errors.As(err, &pending) || !errors.Is(err, ErrTenantDeletedAuditPending) || pending.TenantID != "acme" || len(pending.Trails) != 1 {
+				t.Fatalf("auditDeleted against a live claim = %v, want a retryable TenantDeletedAuditPendingError naming the trail", err)
 			}
 			if got := sink.deleted(); len(got) != 0 {
 				t.Fatalf("tenant_deleted appended under another pass's live claim: %+v", got)
@@ -183,6 +185,71 @@ func TestAuditDeleted_AbandonedClaimIsTakenOver(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestAuditDeleted_CrashedClaimantRetryIsPending proves a delete re-issued
+// while a crashed pass's claim is live is not reported done: it returns the
+// retryable pending error, and the retry after the lease delivers the event
+// and marks the record audited (go-qrdb#1783).
+func TestAuditDeleted_CrashedClaimantRetryIsPending(t *testing.T) {
+	for mode, mk := range ledgerStores() {
+		t.Run(mode, func(t *testing.T) {
+			ctx := context.Background()
+			store := mk()
+			seedDeletion(t, store, "acme", "d-1")
+			sink := &trailSink{}
+			seams := &teardownSeams{deleteAuditor: NewTeardownAuditor(sink)}
+
+			// The crashed pass claims every trail and never appends.
+			crashed, err := newTombstoneLedger(store, "acme")
+			if err != nil {
+				t.Fatalf("ledger: %v", err)
+			}
+			if _, err := NewTeardownAuditor(&trailSink{}).AuditTenantDeleted(ctx, TenantDeletion{TenantID: "acme", DeletionID: "d-1"}, &claimOnlyLedger{tombstoneLedger: crashed}); err != nil {
+				t.Fatalf("crashed pass claim: %v", err)
+			}
+
+			err = seams.auditDeleted(ctx, store, "acme")
+			if !errors.Is(err, ErrTenantDeletedAuditPending) {
+				t.Fatalf("retry within the lease = %v, want ErrTenantDeletedAuditPending", err)
+			}
+			if got := sink.deleted(); len(got) != 0 {
+				t.Fatalf("tenant_deleted appended under the crashed pass's claim: %+v", got)
+			}
+			if rec := readRecord(t, store, "acme"); rec.Audited {
+				t.Fatal("record audited while the crashed pass held a trail")
+			}
+
+			rewriteRecord(t, store, "acme", func(rec *DeletionRecord) {
+				for id, d := range rec.Trails {
+					d.ClaimedAt = d.ClaimedAt.Add(-2 * trailClaimLease)
+					rec.Trails[id] = d
+				}
+			})
+			if err := seams.auditDeleted(ctx, store, "acme"); err != nil {
+				t.Fatalf("retry after the lease: %v", err)
+			}
+			if got := sink.deleted(); len(got) != 1 {
+				t.Fatalf("tenant_deleted events = %d, want one after the lease", len(got))
+			}
+			if rec := readRecord(t, store, "acme"); !rec.Audited {
+				t.Fatalf("record = %+v, want audited", rec)
+			}
+		})
+	}
+}
+
+// claimOnlyLedger is a pass that crashes right after its claim: it claims
+// a trail and answers busy, so the auditor never appends nor marks it.
+type claimOnlyLedger struct {
+	*tombstoneLedger
+}
+
+func (c *claimOnlyLedger) ClaimTrail(ctx context.Context, trail string) (TrailClaim, error) {
+	if _, err := c.tombstoneLedger.ClaimTrail(ctx, trail); err != nil {
+		return 0, err
+	}
+	return TrailBusy, nil
 }
 
 // TestAuditDeleted_RefusesStoreWithoutCAS proves the delivery ledger and
