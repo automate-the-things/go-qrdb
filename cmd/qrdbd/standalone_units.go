@@ -10,7 +10,6 @@ import (
 	"sync"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
-
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
