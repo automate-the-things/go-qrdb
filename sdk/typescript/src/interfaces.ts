@@ -1196,6 +1196,21 @@ export interface UserClient {
     disable(id: string): Promise<void>;
 
     /**
+     * Suspends a user (POST /users/{id}/suspend, users:suspend): the
+     * account's lifecycle becomes suspended. Distinct from disable.
+     *
+     * @param id - User identifier.
+     */
+    suspend(id: string): Promise<void>;
+
+    /**
+     * Lifts a suspension (POST /users/{id}/unsuspend, users:suspend).
+     *
+     * @param id - User identifier.
+     */
+    unsuspend(id: string): Promise<void>;
+
+    /**
      * Resolves a user by an mTLS certificate's SPKI thumbprint via the
      * secondary index (the mTLS-auth hot path).
      *

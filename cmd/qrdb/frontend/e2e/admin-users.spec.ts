@@ -306,13 +306,42 @@ test.describe("Admin - User Management", () => {
       expect((await mockUser(page, id)).lifecycle).toBe("active");
     });
 
-    test("an active user offers Disable only", async ({ page }) => {
+    test("an active user offers Suspend and Disable, not Enable", async ({ page }) => {
       await navigateToUsers(page);
       await seedUser(page, "act-user");
       await openUser(page, "act-user");
 
-      await expect(page.getByTestId("user-disable")).toBeVisible();
+      await expect(page.getByTestId("user-disable")).toHaveText("Disable user");
+      await expect(page.getByTestId("user-suspend")).toHaveText("Suspend user");
       await expect(page.getByTestId("user-enable")).toHaveCount(0);
+      await expect(page.getByTestId("user-unsuspend")).toHaveCount(0);
+    });
+
+    test("suspends an active user over Suspend, not Disable", async ({ page }) => {
+      await navigateToUsers(page);
+      const id = await seedUser(page, "sus-user");
+      await page.evaluate(() => {
+        const w = window as unknown as {
+          go: { main: { UserBinding: Record<string, (...a: unknown[]) => Promise<unknown>> } };
+          __disableCalls?: number;
+        };
+        const b = w.go.main.UserBinding;
+        const disable = b["Disable"]!;
+        w.__disableCalls = 0;
+        b["Disable"] = (...a: unknown[]) => {
+          w.__disableCalls = (w.__disableCalls ?? 0) + 1;
+          return disable(...a);
+        };
+      });
+      await openUser(page, "sus-user");
+
+      const badge = page.getByTestId("user-lifecycle-badge");
+      await page.getByTestId("user-suspend").click();
+      await expect(badge).toHaveText("suspended");
+      await expect(page.getByTestId("user-unsuspend")).toBeVisible();
+      await expect(page.getByTestId("user-suspend")).toHaveCount(0);
+      expect((await mockUser(page, id)).lifecycle).toBe("suspended");
+      expect(await page.evaluate(() => (window as unknown as { __disableCalls?: number }).__disableCalls)).toBe(0);
     });
 
     test("enables a pending user: the invitee activates", async ({ page }) => {
@@ -341,7 +370,7 @@ test.describe("Admin - User Management", () => {
       expect((await mockUser(page, id)).lifecycle).toBe("active");
     });
 
-    test("enables a suspended user: the account is reinstated", async ({ page }) => {
+    test("unsuspends a suspended user: the account is reinstated", async ({ page }) => {
       await navigateToUsers(page);
       const id = await seedUser(page, "susp-user");
       await page.evaluate((uid: string) => {
@@ -355,9 +384,10 @@ test.describe("Admin - User Management", () => {
       const badge = page.getByTestId("user-lifecycle-badge");
       await expect(badge).toHaveText("suspended");
       await expect(page.getByTestId("user-disable")).toBeVisible();
-      await page.getByTestId("user-enable").click();
-      await expect(badge).toHaveText("active");
       await expect(page.getByTestId("user-enable")).toHaveCount(0);
+      await page.getByTestId("user-unsuspend").click();
+      await expect(badge).toHaveText("active");
+      await expect(page.getByTestId("user-unsuspend")).toHaveCount(0);
       expect((await mockUser(page, id)).lifecycle).toBe("active");
     });
 

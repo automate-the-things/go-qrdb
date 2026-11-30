@@ -194,6 +194,24 @@ test("user update, disable/enable and cert bindings round-trip (UI ↔ live daem
   await expect(badge).toHaveText("active");
   expect((await getUser(request, adminUrl, userId)).lifecycle).toBe("active");
 
+  // Suspend and Unsuspend run over /users/{id}/suspend and /unsuspend: the
+  // account is suspended, not disabled.
+  const lifecycleCalls: string[] = [];
+  page.on("request", (req) => {
+    const path = new URL(req.url()).pathname;
+    if (/\/users\/[^/]+\/(suspend|unsuspend|enable|disable)$/.test(path)) lifecycleCalls.push(path.split("/").pop()!);
+  });
+  await page.getByTestId("user-suspend").click();
+  await expectToast(page, "success", `Suspended user ${RENAMED}`);
+  await expect(badge).toHaveText("suspended");
+  expect((await getUser(request, adminUrl, userId)).lifecycle).toBe("suspended");
+
+  await page.getByTestId("user-unsuspend").click();
+  await expectToast(page, "success", `Unsuspended user ${RENAMED}`);
+  await expect(badge).toHaveText("active");
+  expect((await getUser(request, adminUrl, userId)).lifecycle).toBe("active");
+  expect(lifecycleCalls).toEqual(["suspend", "unsuspend"]);
+
   // --- 4. A refused binding shows the server's error ---------------------
   await page.getByTestId("user-binding-thumbprint").fill("not-a-thumbprint!");
   await page.getByTestId("user-binding-add").click();

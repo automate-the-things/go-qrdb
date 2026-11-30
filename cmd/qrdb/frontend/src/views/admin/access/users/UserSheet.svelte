@@ -64,9 +64,12 @@
 
   /**
    * The lifecycle states the server moves to active (EnableUser) and to
-   * disabled (DisableUser), as in pkg/user/lifecycle.go.
+   * disabled (DisableUser), as in pkg/user/lifecycle.go. A suspended user
+   * is reinstated by Unsuspend (users:suspend), not by Enable, and only an
+   * active user is suspended (Suspend, users:suspend): suspend and disable
+   * are distinct actions with distinct permissions and outcomes.
    */
-  const ENABLEABLE = new Set(["pending", "suspended", "locked", "disabled"]);
+  const ENABLEABLE = new Set(["pending", "locked", "disabled"]);
   const DISABLEABLE = new Set(["pending", "active", "suspended", "locked"]);
 
   const LIFECYCLE_TONE: Record<string, Tone> = {
@@ -80,7 +83,6 @@
   /** The enable action named by what it does to this state. */
   function enableLabel(lifecycle: string): string {
     if (lifecycle === "pending") return "Activate user";
-    if (lifecycle === "suspended") return "Unsuspend user";
     return "Enable user";
   }
 
@@ -187,21 +189,25 @@
       : selectedRoleIds.filter((id) => id !== roleId);
   }
 
-  async function setEnabled(enable: boolean): Promise<void> {
+  type LifecycleAction = "enable" | "disable" | "suspend" | "unsuspend";
+
+  async function transition(action: LifecycleAction): Promise<void> {
     if (user === null) return;
     const before = user.lifecycle;
     busy = true;
     try {
-      if (enable) await client.users.enable(user.id);
-      else await client.users.disable(user.id);
+      await client.users[action](user.id);
       user = await client.users.get(user.id);
-      const verb = enable
-        ? before === "pending"
-          ? "Activated"
-          : before === "suspended"
-            ? "Unsuspended"
+      const verb =
+        action === "enable"
+          ? before === "pending"
+            ? "Activated"
             : "Enabled"
-        : "Disabled";
+          : action === "disable"
+            ? "Disabled"
+            : action === "suspend"
+              ? "Suspended"
+              : "Unsuspended";
       showToast("success", `${verb} user ${user.username}`);
       onsaved();
     } catch (err: unknown) {
@@ -252,14 +258,20 @@
             <StatusDot tone={LIFECYCLE_TONE[user.lifecycle] ?? "neutral"} label={user.lifecycle} />
           </span>
           {#if ENABLEABLE.has(user.lifecycle)}
-            <Button size="sm" variant="primary" {busy} data-testid="user-enable" onclick={() => void setEnabled(true)}>
+            <Button size="sm" variant="primary" {busy} data-testid="user-enable" onclick={() => void transition("enable")}>
               {enableLabel(user.lifecycle)}
             </Button>
           {/if}
-          {#if DISABLEABLE.has(user.lifecycle)}
-            <Button size="sm" {busy} data-testid="user-disable" onclick={() => void setEnabled(false)}>
-              {user.lifecycle === "active" ? "Suspend user" : "Disable user"}
+          {#if user.lifecycle === "suspended"}
+            <Button size="sm" variant="primary" {busy} data-testid="user-unsuspend" onclick={() => void transition("unsuspend")}>
+              Unsuspend user
             </Button>
+          {/if}
+          {#if user.lifecycle === "active"}
+            <Button size="sm" {busy} data-testid="user-suspend" onclick={() => void transition("suspend")}>Suspend user</Button>
+          {/if}
+          {#if DISABLEABLE.has(user.lifecycle)}
+            <Button size="sm" {busy} data-testid="user-disable" onclick={() => void transition("disable")}>Disable user</Button>
           {/if}
         </div>
       {/if}

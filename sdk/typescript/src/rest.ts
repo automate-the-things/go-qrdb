@@ -2144,6 +2144,18 @@ export class RestClient implements Client {
                     { method: 'POST' },
                 );
             },
+            suspend: async (id: string): Promise<void> => {
+                this.ensureConnected();
+                await this.fetchVoid(`/users/${encodeURIComponent(id)}/suspend`,
+                    { method: 'POST' },
+                );
+            },
+            unsuspend: async (id: string): Promise<void> => {
+                this.ensureConnected();
+                await this.fetchVoid(`/users/${encodeURIComponent(id)}/unsuspend`,
+                    { method: 'POST' },
+                );
+            },
             getUserByCertThumbprint: async (thumbprint: string): Promise<User> => {
                 this.ensureConnected();
                 return this.fetchJSON<User>(`/users/by-cert-thumbprint/${encodeURIComponent(thumbprint)}`,
