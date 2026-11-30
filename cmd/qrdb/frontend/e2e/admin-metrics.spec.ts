@@ -80,9 +80,9 @@ function fulfillExposition(route: Route): Promise<void> {
   });
 }
 
-async function gotoDashboard(page: Page): Promise<void> {
-  await page.goto("/");
-  await page.locator(".breadcrumbs").getByText("Dashboard").waitFor({
+async function gotoMetrics(page: Page): Promise<void> {
+  await page.goto("/#/ops/metrics");
+  await page.getByTestId("metrics-page").waitFor({
     state: "visible",
     timeout: LOAD_TIMEOUT,
   });
@@ -93,34 +93,34 @@ webTest.describe("Dashboard Metrics card (web mode)", () => {
 
   webTest("lists metric families with type, help and sample count", async ({ page }) => {
     await routeMetrics(page, fulfillExposition);
-    await gotoDashboard(page);
+    await gotoMetrics(page);
 
-    const card = page.getByTestId("dashboard-metrics");
-    const table = card.getByTestId("metrics-table");
+    const table = page.getByTestId("metrics-table");
     await expect(table).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(table.getByTestId("metrics-family")).toHaveCount(3);
 
-    const rows = table.getByTestId("metrics-family");
-    await expect(rows).toHaveCount(3);
-
-    const requests = table.locator('[data-testid="metrics-family"][data-family="qrdb_requests_total"]');
+    const requests = table.locator("tbody tr", {
+      has: page.locator('[data-family="qrdb_requests_total"]'),
+    });
     await expect(requests).toContainText("counter");
     await expect(requests).toContainText("Total REST requests.");
-    await expect(requests.locator("td").last()).toHaveText("2");
+    await expect(requests.locator("td").nth(2)).toHaveText("2");
 
-    const histogram = table.locator('[data-testid="metrics-family"][data-family="qrdb_request_seconds"]');
+    const histogram = table.locator("tbody tr", {
+      has: page.locator('[data-family="qrdb_request_seconds"]'),
+    });
     await expect(histogram).toContainText("histogram");
-    await expect(histogram.locator("td").last()).toHaveText("4");
+    await expect(histogram.locator("td").nth(2)).toHaveText("4");
   });
 
   webTest("filter narrows the families by name, type or help", async ({ page }) => {
     await routeMetrics(page, fulfillExposition);
-    await gotoDashboard(page);
+    await gotoMetrics(page);
 
-    const card = page.getByTestId("dashboard-metrics");
-    const rows = card.getByTestId("metrics-family");
+    const rows = page.getByTestId("metrics-family");
     await expect(rows).toHaveCount(3, { timeout: LOAD_TIMEOUT });
 
-    const filter = card.getByTestId("metrics-filter");
+    const filter = page.getByTestId("metrics-filter");
     await filter.fill("goroutines");
     await expect(rows).toHaveCount(1);
     await expect(rows.first()).toHaveAttribute("data-family", "go_goroutines");
@@ -131,36 +131,36 @@ webTest.describe("Dashboard Metrics card (web mode)", () => {
 
     await filter.fill("no-such-metric");
     await expect(rows).toHaveCount(0);
-    await expect(card.getByTestId("metrics-empty")).toBeVisible();
+    await expect(page.getByTestId("metrics-empty")).toBeVisible();
 
     await filter.fill("");
     await expect(rows).toHaveCount(3);
   });
 
-  webTest("expanding a family shows its samples with decoded labels", async ({ page }) => {
+  webTest("a family's sheet shows its samples and has a deep link", async ({ page }) => {
     await routeMetrics(page, fulfillExposition);
-    await gotoDashboard(page);
+    await gotoMetrics(page);
 
-    const card = page.getByTestId("dashboard-metrics");
-    await expect(card.getByTestId("metrics-table")).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await page.getByTestId("metrics-family").and(page.locator('[data-family="qrdb_request_seconds"]')).click();
+    await expect(page).toHaveURL(/#\/ops\/metrics\?sheet=qrdb_request_seconds$/);
 
-    const toggle = card.getByRole("button", { name: "Toggle qrdb_request_seconds" });
-    await toggle.click();
-    await expect(toggle).toHaveAttribute("aria-expanded", "true");
-
-    const samples = card.locator('[data-testid="metrics-samples"][data-family="qrdb_request_seconds"]');
-    await expect(samples.getByTestId("metrics-sample")).toHaveCount(4);
-    await expect(samples).toContainText('qrdb_request_seconds_bucket{le="+Inf"}');
+    const sheet = page.getByTestId("metrics-sheet");
+    const samples = sheet.getByTestId("metrics-samples");
+    await expect(samples.locator("tbody tr")).toHaveCount(4);
     await expect(samples).toContainText("qrdb_request_seconds_sum");
+    await expect(samples).toContainText('le="+Inf"');
     await expect(samples).toContainText("0.25");
+    await expect(sheet.getByTestId("metric-chart")).toBeVisible();
 
-    await card.getByRole("button", { name: "Toggle qrdb_requests_total" }).click();
-    const requestSamples = card.locator('[data-testid="metrics-samples"][data-family="qrdb_requests_total"]');
-    await expect(requestSamples).toContainText('path="/kv/"a""');
-    await expect(requestSamples).toContainText("1027");
+    await page.keyboard.press("Escape");
+    await expect(page).toHaveURL(/#\/ops\/metrics$/);
 
-    await toggle.click();
-    await expect(samples).toHaveCount(0);
+    // The deep link opens the same sheet on a fresh load.
+    await page.goto("/#/ops/metrics?sheet=qrdb_requests_total");
+    await expect(page.getByTestId("metrics-samples")).toContainText('path="/kv/\\"a\\""', {
+      timeout: LOAD_TIMEOUT,
+    });
+    await expect(page.getByTestId("metrics-samples")).toContainText("1027");
   });
 
   webTest("refresh re-fetches /metrics", async ({ page }) => {
@@ -173,29 +173,50 @@ webTest.describe("Dashboard Metrics card (web mode)", () => {
           : "# TYPE qrdb_refreshed gauge\nqrdb_refreshed 1\n";
       return route.fulfill({ status: 200, contentType: "text/plain", body });
     });
-    await gotoDashboard(page);
+    await gotoMetrics(page);
 
-    const card = page.getByTestId("dashboard-metrics");
-    const rows = card.getByTestId("metrics-family");
+    const rows = page.getByTestId("metrics-family");
     await expect(rows).toHaveCount(3, { timeout: LOAD_TIMEOUT });
 
-    await card.getByTestId("metrics-refresh").click();
+    await page.getByTestId("metrics-refresh").click();
     await expect(rows).toHaveCount(1);
     await expect(rows.first()).toHaveAttribute("data-family", "qrdb_refreshed");
   });
 
-  webTest("a 500 from /metrics shows an error toast", async ({ page }) => {
+  webTest("a failed scrape after a good one shows its error and keeps the data", async ({
+    page,
+  }) => {
+    let calls = 0;
+    await routeMetrics(page, (route) => {
+      calls++;
+      if (calls === 1) {
+        return route.fulfill({ status: 200, contentType: "text/plain", body: EXPOSITION });
+      }
+      return route.fulfill({ status: 500, contentType: "text/plain", body: "gatherer exploded" });
+    });
+    await gotoMetrics(page);
+
+    const rows = page.getByTestId("metrics-family");
+    await expect(rows).toHaveCount(3, { timeout: LOAD_TIMEOUT });
+    await expect(page.getByTestId("metrics-error")).toHaveCount(0);
+
+    await page.getByTestId("metrics-refresh").click();
+    const alert = page.getByTestId("metrics-error");
+    await expect(alert).toContainText("Metrics did not load");
+    await expect(alert).toContainText("last successful scrape");
+    await expect(rows).toHaveCount(3);
+  });
+
+  webTest("a 500 from /metrics says what failed", async ({ page }) => {
     await routeMetrics(page, (route) =>
       route.fulfill({ status: 500, contentType: "text/plain", body: "gatherer exploded" }),
     );
-    await gotoDashboard(page);
+    await gotoMetrics(page);
 
-    await expect(page.locator(".toast").getByText(/^Metrics: /)).toBeVisible({
+    await expect(page.getByTestId("metrics-error")).toContainText("Metrics did not load", {
       timeout: LOAD_TIMEOUT,
     });
-    const card = page.getByTestId("dashboard-metrics");
-    await expect(card.getByTestId("metrics-error")).toBeVisible();
-    await expect(card.getByTestId("metrics-table")).toHaveCount(0);
+    await expect(page.getByTestId("metrics-table")).toHaveCount(0);
   });
 });
 
@@ -203,13 +224,12 @@ desktopTest.describe("Dashboard Metrics card (desktop mode)", () => {
   desktopTest.use({ mockState: secondLaunchEmbeddedState });
 
   desktopTest("shows that metrics are not available on desktop", async ({ page }) => {
-    await gotoDashboard(page);
+    await gotoMetrics(page);
 
-    const card = page.getByTestId("dashboard-metrics");
-    await expect(card.getByTestId("metrics-unavailable")).toHaveText(
-      /not available on desktop/,
+    await expect(page.getByTestId("metrics-unavailable")).toContainText(
+      "Metrics are not available here",
       { timeout: LOAD_TIMEOUT },
     );
-    await expect(card.getByTestId("metrics-filter")).toHaveCount(0);
+    await expect(page.getByTestId("metrics-filter")).toHaveCount(0);
   });
 });

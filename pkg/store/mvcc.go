@@ -555,11 +555,12 @@ func (s *MVCCStateMachine) Lookup(ctx context.Context, query interface{}) (inter
 
 	if _, ok := query.(statedigest.Query); ok {
 		// A full scan must not hold s.mu: Update's publish waits for it.
-		v, err := s.beginScan()
+		v, release, err := s.beginScan()
 		s.mu.RUnlock()
 		if err != nil {
 			return nil, err
 		}
+		defer release()
 		defer s.endScan(v)
 		s.scanning(v)
 		return readerStateDigest(v.snap)
@@ -581,16 +582,24 @@ func (s *MVCCStateMachine) Lookup(ctx context.Context, query interface{}) (inter
 // so Close waits for the scan before it closes the database. The caller holds
 // s.mu for reading and may release it once beginScan returns; it ends the scan
 // with endScan.
-func (s *MVCCStateMachine) beginScan() (*readView, error) {
+func (s *MVCCStateMachine) beginScan() (*readView, func(), error) {
 	if s.db == nil {
-		return nil, &NotOpenError{}
+		return nil, nil, &NotOpenError{}
+	}
+	// The scan reads the store, so it holds the seal drain for its whole
+	// read: a sealed or sealing barrier refuses it before Pebble reads. The
+	// watch is read under s.mu with the view it guards (#1798).
+	release, err := admit(s.seals)
+	if err != nil {
+		return nil, nil, err
 	}
 	v := s.acquireView()
 	if v == nil {
-		return nil, &NotOpenError{}
+		release()
+		return nil, nil, &NotOpenError{}
 	}
 	s.scans.Add(1)
-	return v, nil
+	return v, release, nil
 }
 
 // endScan releases a scan's view, closing its snapshot if it was the last
@@ -690,18 +699,30 @@ func (s *MVCCStateMachine) PrepareSnapshot() (interface{}, error) {
 	if s.db == nil {
 		return nil, &NotOpenError{}
 	}
-
-	return s.db.NewSnapshot(), nil
+	// A sealed or sealing barrier refuses the snapshot, and the snapshot
+	// carries this store's seal watch so SaveSnapshot refuses it once sealed.
+	return newSealedSnapshot(s.db, s.seals)
 }
 
 // SaveSnapshot serializes the database state captured by PrepareSnapshot
 // to the writer. Format: [count:4 LE] then for each pair:
 // [keyLen:4 LE][key][valLen:4 LE][val]. Internal metadata keys are excluded.
 func (s *MVCCStateMachine) SaveSnapshot(_ context.Context, snapshotCtx interface{}, w io.Writer, stopper <-chan struct{}) error {
-	snap, ok := snapshotCtx.(*pebble.Snapshot)
-	if !ok {
-		return &SnapshotError{Op: "save", Err: &InvalidQueryError{Reason: "invalid snapshot context type"}}
+	// The save holds the seal drain of the store the snapshot was taken
+	// from, so a snapshot prepared before a seal refuses its reads after it.
+	// The save joins s.scans under s.mu while its store is open; Close
+	// waits for it, so the database outlives the save.
+	s.mu.RLock()
+	ss, release, err := openSealedSnapshot(snapshotCtx, s.db)
+	if err != nil {
+		s.mu.RUnlock()
+		return err
 	}
+	s.scans.Add(1)
+	s.mu.RUnlock()
+	defer s.scans.Done()
+	defer release()
+	snap := ss.snap
 	defer func() { _ = snap.Close() }()
 
 	// First pass: count non-metadata entries.
@@ -934,11 +955,12 @@ func (s *MVCCStateMachine) Close(ctx context.Context) error {
 func (s *MVCCStateMachine) GetHash() (uint64, error) {
 	// A full scan must not hold s.mu: Update's publish waits for it.
 	s.mu.RLock()
-	v, err := s.beginScan()
+	v, release, err := s.beginScan()
 	s.mu.RUnlock()
 	if err != nil {
 		return 0, err
 	}
+	defer release()
 	defer s.endScan(v)
 	s.scanning(v)
 

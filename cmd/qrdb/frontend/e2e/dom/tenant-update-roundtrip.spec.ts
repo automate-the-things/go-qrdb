@@ -151,6 +151,7 @@ async function expectToast(
     const shown = await page.locator(".toast .alert").allInnerTexts();
     throw new Error(
       `expected ${kind} toast ${String(text)}; toasts: ${JSON.stringify(shown)}\n${err}`,
+      { cause: err },
     );
   }
   return toast;

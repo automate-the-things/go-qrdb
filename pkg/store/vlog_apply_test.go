@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package store_test
+package store
 
 import (
 	"bytes"
@@ -28,7 +28,6 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
-	"github.com/jeremyhahn/go-qrdb/pkg/store"
 	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
 )
 
@@ -609,7 +608,7 @@ func TestStoreVerifiableLog_FailedUpdateRestoresTheNamedLogs(t *testing.T) {
 // and unwraps to, both the apply fault and the restore fault.
 func TestLogsResyncError_CarriesBothFailures(t *testing.T) {
 	applyErr, restoreErr := errors.New("disk full"), errors.New("corrupt head")
-	err := error(&store.LogsResyncError{ApplyErr: applyErr, RestoreErr: restoreErr})
+	err := error(&LogsResyncError{ApplyErr: applyErr, RestoreErr: restoreErr})
 	if !errors.Is(err, applyErr) || !errors.Is(err, restoreErr) {
 		t.Fatalf("%v does not unwrap to both failures", err)
 	}

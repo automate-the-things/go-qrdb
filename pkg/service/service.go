@@ -1421,6 +1421,10 @@ func (s *AdminService) Drain(_ context.Context) error {
 func (s *AdminService) Capabilities(_ context.Context) (*capabilities.Capabilities, error) {
 	if s.profile != nil {
 		caps := *s.profile
+		// A per-node profile reports the build's wire version, as Seal
+		// stamps it on the process-wide one: no composition root can
+		// report another value.
+		caps.WireVersion = capabilities.WireVersion
 		return &caps, nil
 	}
 	caps := capabilities.Get()

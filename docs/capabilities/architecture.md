@@ -24,6 +24,12 @@ several, hands its profile to its own admin service with
 sealing, `Get` returns the sealed profile; before sealing it returns a fallback
 built from the compile-time registry alone.
 
+The wire version is the constant `capabilities.WireVersion` in
+`pkg/capabilities/wire_version.go`. `Get` sets it in both branches, `Seal`
+overwrites whatever value the composition root passed, and
+`AdminService.Capabilities` stamps it on a per-node profile too, so no
+composition root can report another value.
+
 The public report flows through `service.AdminServicer.Capabilities` (the
 per-node profile when one was given, else `Get`), then the
 REST, gRPC, QUIC, MCP, Unix socket and embedded transports. The CLI reaches it
