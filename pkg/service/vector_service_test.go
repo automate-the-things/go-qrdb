@@ -2565,6 +2565,66 @@ func TestVectorHome_ReplicaSearchSeesWritesFromAnotherNode(t *testing.T) {
 	require.Equal(t, uint64(3), res.Results[0].ID, "node A sees the vector node B wrote")
 }
 
+// TestVectorHome_DeleteRacingRebuildKeepsReinsertedVector pauses node A's
+// delete between its storage write and its index step. While it is paused,
+// node B re-inserts the id and node A rebuilds its cached index from the
+// home (which holds the re-inserted vector). The late index step must not
+// remove the re-inserted vector from A's index: A's next search still finds
+// it.
+func TestVectorHome_DeleteRacingRebuildKeepsReinsertedVector(t *testing.T) {
+	homes := newFakeVectorHomes()
+	nodeA, _ := newHomedVectorService(t, homes)
+	nodeB, _ := newHomedVectorService(t, homes)
+	ctx := tenant.WithTenantID(context.Background(), "acme")
+
+	_, err := nodeA.CreateNamespace(ctx, &CreateNamespaceRequest{Namespace: "docs", Dimension: 2, DistanceMetric: "cosine"})
+	require.NoError(t, err)
+	_, err = nodeA.UpsertVector(ctx, &UpsertVectorRequest{Namespace: "docs", ID: 1, Vector: []float32{1, 0}})
+	require.NoError(t, err)
+	_, err = nodeA.UpsertVector(ctx, &UpsertVectorRequest{Namespace: "docs", ID: 2, Vector: []float32{0, 1}})
+	require.NoError(t, err)
+
+	search := &SearchSimilarRequest{Namespace: "docs", QueryVector: []float32{1, 0}, K: 1}
+	res, err := nodeA.SearchSimilar(ctx, search)
+	require.NoError(t, err)
+	require.Len(t, res.Results, 1)
+	require.Equal(t, uint64(1), res.Results[0].ID)
+
+	paused := make(chan struct{})
+	release := make(chan struct{})
+	first := true
+	nodeA.(*vectorService).homeWriteHook = func(string) {
+		if !first {
+			return
+		}
+		first = false
+		close(paused)
+		<-release
+	}
+
+	deleted := make(chan error, 1)
+	go func() {
+		_, derr := nodeA.DeleteVector(ctx, &DeleteVectorRequest{Namespace: "docs", ID: 1})
+		deleted <- derr
+	}()
+	<-paused
+
+	_, err = nodeB.UpsertVector(ctx, &UpsertVectorRequest{Namespace: "docs", ID: 1, Vector: []float32{1, 0}})
+	require.NoError(t, err)
+	res, err = nodeA.SearchSimilar(ctx, search)
+	require.NoError(t, err)
+	require.Len(t, res.Results, 1)
+	require.Equal(t, uint64(1), res.Results[0].ID, "node A's rebuild sees node B's re-insert")
+
+	close(release)
+	require.NoError(t, <-deleted)
+
+	res, err = nodeA.SearchSimilar(ctx, search)
+	require.NoError(t, err)
+	require.Len(t, res.Results, 1)
+	require.Equal(t, uint64(1), res.Results[0].ID, "the late delete step must not drop the re-inserted vector from node A's index")
+}
+
 func TestVectorService_PrefixTenantStaysNodeWide(t *testing.T) {
 	homes := newFakeVectorHomes()
 	svc, nodeWide := newHomedVectorService(t, homes)

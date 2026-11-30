@@ -212,28 +212,78 @@ func homeReadError(scoped string, err error) error {
 	return &TenantVectorHomeError{TenantID: tenantID, Err: err}
 }
 
-// noteHomeWrite moves the cached index's generation past this node's own
-// write, which the caller applies to that index next, when no other write
-// came between; otherwise the next search rebuilds the index.
-func (v *vectorService) noteHomeWrite(ctx context.Context, st vector.Storage, scoped string) {
+// homeIndexStep is a write's local index mutation: the insert or delete it
+// makes on the namespace's cached HNSW index.
+type homeIndexStep func(index interfaces.HNSWIndex) error
+
+// noteHomeWrite settles the cached index of a home namespace after this
+// node's own storage write, and reports whether st is a home store (the
+// caller then makes no index mutation of its own). Under the same indexMu
+// lock as the generation step, it applies step to the cached index and
+// moves the cached generation forward only when that index is the one the
+// generation was recorded for and the write is exactly the next generation
+// of the same incarnation. Anything else -- another node's write came
+// between, a search rebuilt the index for a newer generation, the version
+// cannot be read, no step, or a step that fails -- drops the cached index,
+// so the next search rebuilds it from the store; a delayed local mutation
+// never lands in an index built for a newer generation. A non-home store
+// is left to the caller's own index path.
+func (v *vectorService) noteHomeWrite(ctx context.Context, st vector.Storage, scoped string, step homeIndexStep) bool {
 	home, ok := st.(generationStorage)
 	if !ok || st == v.storage {
-		return
+		return false
 	}
-	ver, err := home.Version(ctx, scoped)
-	if err != nil {
-		return
+	if hook := v.homeWriteHook; hook != nil {
+		hook(scoped)
 	}
+	ver, verErr := home.Version(ctx, scoped)
 	v.indexMu.Lock()
 	defer v.indexMu.Unlock()
 	seen, known := v.homeGens[scoped]
-	// Only this node's own write, one step past the cached version within the
-	// same incarnation, moves the cached version forward.
-	if known && seen.index == v.hnswIndexes[scoped] &&
+	cur, cached := v.hnswIndexes[scoped]
+	if verErr == nil && step != nil && known && cached && seen.index == cur &&
 		seen.ver.Incarnation == ver.Incarnation && seen.ver.Generation+1 == ver.Generation {
-		seen.ver = ver
-		v.homeGens[scoped] = seen
+		err := step(cur)
+		if err == nil {
+			seen.ver = ver
+			v.homeGens[scoped] = seen
+			return true
+		}
+		if v.logger != nil {
+			v.logger.WithFields(map[string]interface{}{
+				"namespace": scoped,
+				"error":     err,
+			}).Warn("home vector index step failed; the index is rebuilt on the next search")
+		}
 	}
+	delete(v.hnswIndexes, scoped)
+	delete(v.homeGens, scoped)
+	return true
+}
+
+// writeRouted runs write on the namespace's store and, for a home store,
+// settles the cached index with step (noteHomeWrite). home reports that the
+// index was settled here, so the caller skips its own index mutation.
+func (r *tenantRoutedVectorStorage) writeRouted(ctx context.Context, namespace string, write func(vector.Storage) error, step homeIndexStep) (home bool, err error) {
+	st, err := r.v.storageForNamespace(ctx, namespace)
+	if err != nil {
+		return false, err
+	}
+	if err := write(st); err != nil {
+		return false, err
+	}
+	return r.v.noteHomeWrite(ctx, st, namespace, step), nil
+}
+
+// writeVectors runs a vector write through the routed store and reports
+// whether it was a home namespace's write whose index step was settled
+// under the generation lock (writeRouted); a non-routed store is never
+// home.
+func (v *vectorService) writeVectors(ctx context.Context, scoped string, write func(vector.Storage) error, step homeIndexStep) (home bool, err error) {
+	if r, ok := v.routed.(*tenantRoutedVectorStorage); ok {
+		return r.writeRouted(ctx, scoped, write, step)
+	}
+	return false, write(v.routed)
 }
 
 // tenantRoutedVectorStorage is the vector.Storage the service's request paths
@@ -245,15 +295,10 @@ type tenantRoutedVectorStorage struct {
 var _ vector.Storage = (*tenantRoutedVectorStorage)(nil)
 
 func (r *tenantRoutedVectorStorage) UpsertVector(ctx context.Context, namespace string, vec *vector.VectorValue) error {
-	st, err := r.v.storageForNamespace(ctx, namespace)
-	if err != nil {
-		return err
-	}
-	if err := st.UpsertVector(ctx, namespace, vec); err != nil {
-		return err
-	}
-	r.v.noteHomeWrite(ctx, st, namespace)
-	return nil
+	_, err := r.writeRouted(ctx, namespace, func(st vector.Storage) error {
+		return st.UpsertVector(ctx, namespace, vec)
+	}, nil)
+	return err
 }
 
 func (r *tenantRoutedVectorStorage) GetVector(ctx context.Context, namespace string, id uint64) (*vector.VectorValue, error) {
@@ -265,35 +310,24 @@ func (r *tenantRoutedVectorStorage) GetVector(ctx context.Context, namespace str
 }
 
 func (r *tenantRoutedVectorStorage) DeleteVector(ctx context.Context, namespace string, id uint64) error {
-	st, err := r.v.storageForNamespace(ctx, namespace)
-	if err != nil {
-		return err
-	}
-	if err := st.DeleteVector(ctx, namespace, id); err != nil {
-		return err
-	}
-	r.v.noteHomeWrite(ctx, st, namespace)
-	return nil
+	_, err := r.writeRouted(ctx, namespace, func(st vector.Storage) error {
+		return st.DeleteVector(ctx, namespace, id)
+	}, nil)
+	return err
 }
 
 func (r *tenantRoutedVectorStorage) BatchUpsertVectors(ctx context.Context, namespace string, vecs []*vector.VectorValue) error {
-	st, err := r.v.storageForNamespace(ctx, namespace)
-	if err != nil {
-		return err
-	}
-	if err := st.BatchUpsertVectors(ctx, namespace, vecs); err != nil {
-		return err
-	}
-	r.v.noteHomeWrite(ctx, st, namespace)
-	return nil
+	_, err := r.writeRouted(ctx, namespace, func(st vector.Storage) error {
+		return st.BatchUpsertVectors(ctx, namespace, vecs)
+	}, nil)
+	return err
 }
 
 func (r *tenantRoutedVectorStorage) BatchDeleteVectors(ctx context.Context, namespace string, ids []uint64) error {
-	st, err := r.v.storageForNamespace(ctx, namespace)
-	if err != nil {
-		return err
-	}
-	return st.BatchDeleteVectors(ctx, namespace, ids)
+	_, err := r.writeRouted(ctx, namespace, func(st vector.Storage) error {
+		return st.BatchDeleteVectors(ctx, namespace, ids)
+	}, nil)
+	return err
 }
 
 func (r *tenantRoutedVectorStorage) ScanByMetadata(ctx context.Context, namespace, field, value string, opts *vector.ScanOptions) ([]*vector.VectorValue, error) {

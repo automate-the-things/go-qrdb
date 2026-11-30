@@ -95,10 +95,14 @@ type vectorService struct {
 	// homes resolves an isolated tenant's home store; routed sends every
 	// per-namespace storage call to the store storageFor picks, and
 	// homeStores caches one vector view per isolated tenant.
-	homes      atomic.Pointer[tenantHomeResolverBox]
-	routed     vector.Storage
-	homeMu     sync.Mutex
-	homeStores map[string]*tenantVectorHome
+	homes  atomic.Pointer[tenantHomeResolverBox]
+	routed vector.Storage
+	// homeWriteHook, when set, runs after a home namespace's storage write
+	// and before its index step (noteHomeWrite): a test-only seam, nil in
+	// production.
+	homeWriteHook func(scoped string)
+	homeMu        sync.Mutex
+	homeStores    map[string]*tenantVectorHome
 	// homeGens records, under indexMu, the home-store write generation each cached home-namespace index reflects.
 	homeGens map[string]homeIndexGeneration
 
@@ -1742,7 +1746,14 @@ func (v *vectorService) upsertVectorLocked(ctx context.Context, scoped string, r
 		Version:   1,
 	}
 
-	if err := v.routed.UpsertVector(ctx, scoped, vecValue); err != nil {
+	// A home namespace's index step runs under the generation lock with the
+	// write (noteHomeWrite); only a non-home namespace mutates its index here.
+	home, err := v.writeVectors(ctx, scoped, func(st vector.Storage) error {
+		return st.UpsertVector(ctx, scoped, vecValue)
+	}, func(index interfaces.HNSWIndex) error {
+		return index.Insert(req.ID, req.Vector)
+	})
+	if err != nil {
 		if v.metrics != nil {
 			v.metrics.operationErrors.With("upsert_vector", "storage_error").Inc()
 		}
@@ -1753,7 +1764,7 @@ func (v *vectorService) upsertVectorLocked(ctx context.Context, scoped string, r
 	index, exists := v.hnswIndexes[scoped]
 	v.indexMu.RUnlock()
 
-	if exists {
+	if exists && !home {
 		if err := index.Insert(req.ID, req.Vector); err != nil {
 			v.logger.WithFields(map[string]interface{}{
 				"namespace": req.Namespace,
@@ -1929,7 +1940,12 @@ func (v *vectorService) DeleteVector(ctx context.Context, req *DeleteVectorReque
 		removed = -1
 	}
 
-	if err := v.routed.DeleteVector(ctx, scoped, req.ID); err != nil {
+	home, err := v.writeVectors(ctx, scoped, func(st vector.Storage) error {
+		return st.DeleteVector(ctx, scoped, req.ID)
+	}, func(index interfaces.HNSWIndex) error {
+		return index.Delete(req.ID)
+	})
+	if err != nil {
 		v.writeMu.Unlock()
 		if v.metrics != nil {
 			v.metrics.operationErrors.With("delete_vector", "storage_error").Inc()
@@ -1941,7 +1957,7 @@ func (v *vectorService) DeleteVector(ctx context.Context, req *DeleteVectorReque
 	index, exists := v.hnswIndexes[scoped]
 	v.indexMu.RUnlock()
 
-	if exists {
+	if exists && !home {
 		if err := index.Delete(req.ID); err != nil {
 			v.logger.WithFields(map[string]interface{}{
 				"namespace": req.Namespace,
@@ -2119,7 +2135,17 @@ func (v *vectorService) BatchUpsert(ctx context.Context, req *BatchUpsertRequest
 		added = float64(distinct - stored)
 	}
 
-	if err := v.routed.BatchUpsertVectors(ctx, scoped, vecs); err != nil {
+	home, err := v.writeVectors(ctx, scoped, func(st vector.Storage) error {
+		return st.BatchUpsertVectors(ctx, scoped, vecs)
+	}, func(index interfaces.HNSWIndex) error {
+		for _, vec := range req.Vectors {
+			if err := index.Insert(vec.ID, vec.Vector); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
 		v.writeMu.Unlock()
 		if v.metrics != nil {
 			v.metrics.operationErrors.With("batch_upsert", "storage_error").Inc()
@@ -2131,7 +2157,7 @@ func (v *vectorService) BatchUpsert(ctx context.Context, req *BatchUpsertRequest
 	index, exists := v.hnswIndexes[scoped]
 	v.indexMu.RUnlock()
 
-	if exists {
+	if exists && !home {
 		for _, vec := range req.Vectors {
 			if err := index.Insert(vec.ID, vec.Vector); err != nil {
 				v.logger.WithFields(map[string]interface{}{
@@ -3425,10 +3451,26 @@ func (v *vectorService) BatchDeleteVectors(ctx context.Context, req *BatchDelete
 			_, stored := v.storedVectorIDs(ctx, scoped, req.IDs)
 			removed = -float64(stored)
 		}
-		if err := v.routed.BatchDeleteVectors(ctx, scoped, req.IDs); err != nil {
+		home, err := v.writeVectors(ctx, scoped, func(st vector.Storage) error {
+			return st.BatchDeleteVectors(ctx, scoped, req.IDs)
+		}, func(index interfaces.HNSWIndex) error {
+			for _, id := range req.IDs {
+				if err := index.Delete(id); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		if err != nil {
 			return err
 		}
-		v.removeFromLiveIndex(scoped, req.Namespace, req.IDs)
+		if !home {
+			v.removeFromLiveIndex(scoped, req.Namespace, req.IDs)
+		} else if v.metrics != nil {
+			// The index step ran under the generation lock; the delete
+			// counter moves as removeFromLiveIndex moves it.
+			v.metrics.vectorsDeleted.Add(float64(len(req.IDs)))
+		}
 		if v.metrics != nil {
 			v.metrics.addVectors(scoped, removed)
 		}
