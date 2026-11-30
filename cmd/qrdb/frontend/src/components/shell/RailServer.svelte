@@ -5,8 +5,9 @@
   One server in the rail: its row (connect, switch to it, or fold it), and
   under it when expanded the rail groups (docs/gui/design.md): Home, Data
   (its databases), Databases, Access, Keys and seal, Cluster (raft only) and
-  Operations. Collapsed, the rail shows the same pages as icons, each named
-  by its title.
+  Operations. Data shows whenever the server is connected, with or without
+  Home: a role refused the Home page leads with Data. Collapsed, the rail
+  shows the same pages as icons, each named by its title.
 -->
 <script lang="ts">
   import type { DatabaseInfo } from "@qrdb/sdk";
@@ -61,6 +62,9 @@
   const groups = $derived(
     railGroups(profile.id, profile.serverMode ?? "standalone", profile.type),
   );
+  // Data sits after Home; a role refused the Home page (the dashboard probe)
+  // still reaches its databases, so Data then leads the groups.
+  const hasHome = $derived(groups.some((g) => g.id === "home"));
 
   const statusTone = $derived.by((): string => {
     switch (connState?.status) {
@@ -163,6 +167,9 @@
 {#if isExpanded}
   <div class={collapsed ? "mt-1 flex flex-col gap-0.5" : "mt-1 mb-2 flex flex-col gap-3 pl-2"}>
     {#if isConnected || isSealed}
+      {#if isConnected && !hasHome}
+        {@render data()}
+      {/if}
       {#each groups as group, gi (group.id)}
         <div role="group" aria-label={group.title} class="flex flex-col gap-0.5">
           {#if !collapsed}
@@ -188,9 +195,6 @@
           {@render data()}
         {/if}
       {/each}
-      {#if groups.length === 0 && isConnected}
-        {@render data()}
-      {/if}
     {/if}
 
     {#if isConnected}
