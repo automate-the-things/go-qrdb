@@ -98,6 +98,7 @@ type healthResponse struct {
 // capabilitiesResponse is the JSON payload returned by GET /capabilities.
 type capabilitiesResponse struct {
 	Mode        string `json:"mode"`
+	WireVersion uint32 `json:"wireVersion"`
 	KV          bool   `json:"kv"`
 	MVCC        bool   `json:"mvcc"`
 	Transaction bool   `json:"transaction"`
@@ -316,6 +317,7 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, capabilitiesResponse{
 		Mode:        caps.Mode,
+		WireVersion: caps.WireVersion,
 		KV:          caps.KV,
 		MVCC:        caps.MVCC,
 		Transaction: caps.Transaction,
