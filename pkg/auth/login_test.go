@@ -252,11 +252,31 @@ func TestResolve_doesNotMarkUsed(t *testing.T) {
 	if _, _, err := r.ResolveFirst(context.Background(), AuthFactorMTLS, []byte("k")); err != nil {
 		t.Fatalf("ResolveFirst: %v", err)
 	}
+	// Drain every update the resolver scheduled: a MarkUsed from Resolve
+	// would otherwise still be in flight when the store is read.
+	r.Wait()
+	if n := store.markCalls.Load(); n != 0 {
+		t.Fatalf("Resolve called MarkUsed %d time(s) before any proof was verified", n)
+	}
 	store.mu.Lock()
 	marked := store.markedID
 	store.mu.Unlock()
 	if marked != "" {
 		t.Fatalf("Resolve marked factor %q used before any proof was verified", marked)
+	}
+}
+
+// TestWait_drainsScheduledUpdates pins the drain the negative tests rely on:
+// once Wait returns, every update MarkUsed scheduled has reached the store.
+func TestWait_drainsScheduledUpdates(t *testing.T) {
+	store := newStubFactorStore()
+	users := &stubUserLookup{users: map[uint64]*Principal{1: {ID: 1, Active: true}}}
+	r := NewLoginResolver(store, users)
+	r.MarkUsed(context.Background(), "f1")
+	r.MarkUsed(context.Background(), "f2")
+	r.Wait()
+	if n := store.markCalls.Load(); n != 2 {
+		t.Fatalf("after Wait, MarkUsed reached the store %d time(s), want 2", n)
 	}
 }
 

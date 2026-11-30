@@ -20,6 +20,7 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"errors"
+	"sync"
 	"time"
 )
 
@@ -71,6 +72,9 @@ func (f UserLookupFunc) LookupUser(ctx context.Context, userID uint64) (*Princip
 type LoginResolver struct {
 	store FactorStore
 	users UserLookup
+	// updates counts the factor updates MarkUsed has scheduled and not yet
+	// finished; Wait blocks on it.
+	updates sync.WaitGroup
 }
 
 // NewLoginResolver constructs a resolver bound to the given FactorStore and
@@ -148,13 +152,24 @@ func (r *LoginResolver) MarkUsed(ctx context.Context, factorID string) {
 	}
 	now := time.Now().UTC()
 	detached := context.WithoutCancel(ctx)
+	r.updates.Add(1)
 	// #nosec G118 -- deliberately detached: the update must not be cancelled
 	// when the login response returns; it carries its own timeout.
 	go func(id string, t time.Time) {
+		defer r.updates.Done()
 		bg, cancel := context.WithTimeout(detached, 5*time.Second)
 		defer cancel()
 		_ = r.store.MarkUsed(bg, id, t)
 	}(factorID, now)
+}
+
+// Wait blocks until every factor update MarkUsed scheduled before the call
+// has finished. Each update is bounded by its own timeout, so Wait returns
+// within that bound. A caller that must observe the absence of an update
+// (a refused login marks nothing) waits here before it reads the store:
+// without it, an update still in flight is indistinguishable from none.
+func (r *LoginResolver) Wait() {
+	r.updates.Wait()
 }
 
 // ResolveFirst tries each lookup key in order and returns the first

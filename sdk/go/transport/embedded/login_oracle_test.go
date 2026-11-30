@@ -56,7 +56,7 @@ const markUsedFactorID = "factor-markused"
 
 // newMarkUsedFixture enrols one fido2 factor for user 7 (active or not) and
 // registers v as the fido2 verifier; a nil v registers none.
-func newMarkUsedFixture(t *testing.T, active bool, v FactorVerifier) (*failClosedFixture, []byte, *markRecordingStore) {
+func newMarkUsedFixture(t *testing.T, active bool, v FactorVerifier) (*failClosedFixture, []byte, *markRecordingStore, *auth.LoginResolver) {
 	t.Helper()
 	cred := sha256.Sum256([]byte("markused-credential"))
 	store := &markRecordingStore{memUserAuthFactorService: newMemUserAuthFactorService(), done: make(chan string, 1)}
@@ -76,9 +76,10 @@ func newMarkUsedFixture(t *testing.T, active bool, v FactorVerifier) (*failClose
 		7: {ID: 7, Username: "alice", Active: active, Lifecycle: lifecycle},
 	}}
 	issuer := newMemSessionIssuer()
+	resolver := auth.NewLoginResolver(store, lookup)
 	opts := []Option{
 		WithUserAuthFactorService(store),
-		WithLoginResolver(auth.NewLoginResolver(store, lookup)),
+		WithLoginResolver(resolver),
 		WithSessionIssuer(issuer),
 		WithRoleService(newLoginRoleStore(t)),
 	}
@@ -89,7 +90,7 @@ func newMarkUsedFixture(t *testing.T, active bool, v FactorVerifier) (*failClose
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	return &failClosedFixture{tr: tr, issuer: issuer}, cred[:], store
+	return &failClosedFixture{tr: tr, issuer: issuer}, cred[:], store, resolver
 }
 
 // TestFinishLogin_NoEnrollmentOracle: a login with no registered verifier
@@ -110,7 +111,7 @@ func TestFinishLogin_NoEnrollmentOracle(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			f, cred, _ := newMarkUsedFixture(t, true, tc.verifier)
+			f, cred, _, _ := newMarkUsedFixture(t, true, tc.verifier)
 			finEnrolled, errEnrolled := f.login(t, context.Background(), transport.FactorTypeFIDO2, cred, tc.sig)
 			f.requireNoSession(t, finEnrolled, errEnrolled)
 			finUnenrolled, errUnenrolled := f.login(t, context.Background(), transport.FactorTypeFIDO2, unenrolled[:], tc.sig)
@@ -144,9 +145,13 @@ func TestFinishLogin_RefusedLoginMarksNoFactorUsed(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			f, cred, store := newMarkUsedFixture(t, tc.active, tc.verifier)
+			f, cred, store, resolver := newMarkUsedFixture(t, tc.active, tc.verifier)
 			fin, err := f.login(t, context.Background(), transport.FactorTypeFIDO2, cred, tc.sig)
 			f.requireNoSession(t, fin, err)
+			// Drain the resolver's scheduled factor updates: MarkUsed runs
+			// the store write in a goroutine, so without the drain a
+			// refused login that did mark the factor would still pass.
+			resolver.Wait()
 			if n := store.calls.Load(); n != 0 {
 				t.Fatalf("a refused login called MarkUsed %d time(s)", n)
 			}
@@ -160,7 +165,7 @@ func TestFinishLogin_RefusedLoginMarksNoFactorUsed(t *testing.T) {
 // TestFinishLogin_IssuedLoginMarksTheFactorUsed is the control: a login that
 // issues a session marks its factor used.
 func TestFinishLogin_IssuedLoginMarksTheFactorUsed(t *testing.T) {
-	f, cred, store := newMarkUsedFixture(t, true, countingVerifier{typ: transport.FactorTypeFIDO2, calls: &atomic.Int32{}})
+	f, cred, store, _ := newMarkUsedFixture(t, true, countingVerifier{typ: transport.FactorTypeFIDO2, calls: &atomic.Int32{}})
 	fin, err := f.login(t, context.Background(), transport.FactorTypeFIDO2, cred, testLoginProof)
 	if err != nil || fin == nil || fin.Bearer == "" {
 		t.Fatalf("login: fin=%+v err=%v", fin, err)
