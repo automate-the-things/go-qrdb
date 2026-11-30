@@ -19,8 +19,6 @@ import (
 	"log/slog"
 	"path/filepath"
 
-	"github.com/cockroachdb/pebble/v2"
-
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/backend"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
@@ -31,7 +29,6 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/file"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
-	"github.com/jeremyhahn/go-qrdb/pkg/storage/objstore"
 	pebbleStorage "github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
 	"github.com/jeremyhahn/go-qrdb/pkg/timeseries"
 	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
@@ -45,52 +42,50 @@ import (
 // the resulting engine) prevents the three roots from drifting.
 
 // NewLocalStorage creates the node-local storage backend for a raft-free
-// composition and returns the storage interface plus an optional *pebble.DB
-// handle (non-nil only for the pebble backend). enc is the at-rest encryption
-// every on-disk backend writes through: the pebble backend installs its file
-// system and the file backend does its record I/O through it, so both are
-// encrypted under the same barrier by the same mechanism (the seal barrier's
-// encfs). A nil or disabled enc leaves them plaintext. The memory backend
-// holds nothing on disk and the objstore backend is not a local file system,
-// so both ignore enc. storageCfg is the node's storage configuration: the
-// objstore backend reads its Objstore section, and the pebble backend takes
-// its block cache size, WAL directory and open-file limit from CacheSize,
-// WALDir and MaxOpenFiles, a zero value keeping pebbleStorage.DefaultConfig's.
-func NewLocalStorage(backendType database.BackendType, dataDir string, enc *atrest.Encryptor, storageCfg qrdbconfig.StorageConfig) (storage.Storage, *pebble.DB, error) {
+// composition and returns its storage interface. No raw Pebble handle leaves the store:
+// every read and write goes through the store's seal gate. enc is the at-rest encryption every on-disk backend writes
+// through: the pebble backend installs its file system and the file backend
+// does its record I/O through it, so both are encrypted under the same
+// barrier by the same mechanism (the seal barrier's encfs). The objstore
+// backend is the Pebble engine with its SSTables in the configured bucket
+// and its WAL and MANIFEST under <dataDir>/objstore-lsm (object-storage-lsm):
+// when enc is on, the local files go through the same encfs and every
+// SSTable object is encrypted under the same barrier. A nil or disabled enc
+// leaves them plaintext; the memory backend holds nothing on disk and
+// ignores it. storageCfg is the node's storage configuration: the objstore
+// backend reads its Objstore section, and the pebble and objstore backends
+// take their block cache size, WAL directory and open-file limit from
+// CacheSize, WALDir and MaxOpenFiles, a zero value keeping
+// pebbleStorage.DefaultConfig's.
+func NewLocalStorage(backendType database.BackendType, dataDir string, enc *atrest.Encryptor, storageCfg qrdbconfig.StorageConfig) (storage.Storage, error) {
 	switch backendType {
 	case database.BackendMemory:
-		return memory.NewStorage(), nil, nil
+		return memory.NewStorage(), nil
 
 	case database.BackendFile:
 		stg, err := file.New(filepath.Join(dataDir, "file"), file.WithEncryptor(enc))
 		if err != nil {
-			return nil, nil, &LocalStorageError{Backend: backendType, Err: err}
+			return nil, &LocalStorageError{Backend: backendType, Err: err}
 		}
-		return stg, nil, nil
+		return stg, nil
 
 	case database.BackendObjstore:
-		objCfg := storageCfg.Objstore
-		provider, settings := resolveObjstoreSettings(objCfg, dataDir)
-		stg, err := objstore.New(provider, settings, objstore.WithCredentialFiles(objstore.CredentialFiles{
-			KeyFile:    objCfg.Credentials.KeyFile,
-			SecretFile: objCfg.Credentials.SecretFile,
-		}))
+		stg, err := newObjstoreLSMStorage(dataDir, enc, storageCfg)
 		if err != nil {
-			return nil, nil, &LocalStorageError{Backend: backendType, Err: err}
+			return nil, &LocalStorageError{Backend: backendType, Err: err}
 		}
-		return stg, nil, nil
+		return stg, nil
 
 	case database.BackendPebble:
 		cfg := localPebbleConfig(filepath.Join(dataDir, "pebble"), enc, storageCfg)
 		stg, err := pebbleStorage.New(cfg)
 		if err != nil {
-			return nil, nil, &LocalStorageError{Backend: backendType, Err: err}
+			return nil, &LocalStorageError{Backend: backendType, Err: err}
 		}
-		pdb := stg.DB()
-		return stg, pdb, nil
+		return stg, nil
 
 	default:
-		return nil, nil, &UnsupportedLocalBackendError{Backend: backendType}
+		return nil, &UnsupportedLocalBackendError{Backend: backendType}
 	}
 }
 
@@ -170,11 +165,7 @@ func LocalEngineKeepsLeases(_ database.BackendType) bool {
 // handler itself has no notion of "standalone" and would otherwise refuse
 // every protocol.OpAuditAppend this composition root receives with
 // *statemachine.ServiceNotConfiguredError.
-//
-// pdb is accepted for callers that still need the raw pebble handle for
-// backend-specific concerns outside the engine (compaction scheduling,
-// metrics); the engine itself needs only stg, which every backend provides.
-func NewLocalEngine(_ database.BackendType, stg storage.Storage, pdb *pebble.DB, hub *watch.Hub, lr *lease.Lessor) (backend.SMAdapter, error) {
+func NewLocalEngine(_ database.BackendType, stg storage.Storage, hub *watch.Hub, lr *lease.Lessor) (backend.SMAdapter, error) {
 	mvccOpts := []engine.MVCCOption{engine.WithMVCCLogs(vlog.NewChain())}
 	if lr != nil {
 		mvccOpts = append(mvccOpts, engine.WithMVCCLessor(lr))

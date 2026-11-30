@@ -55,6 +55,24 @@ func testDBConfig(name string) database.DatabaseConfig {
 	}
 }
 
+// testRaftDBConfig returns a raft-backend database configuration: only a
+// raft-backend database takes a Raft configuration update.
+func testRaftDBConfig(name string) database.DatabaseConfig {
+	return database.DatabaseConfig{
+		Name:    name,
+		Backend: database.BackendRaft,
+	}
+}
+
+// testEtcdDBConfig returns a raft-backend database configuration: etcd needs
+// a replicated log, so only a raft-backend database may enable it.
+func testEtcdDBConfig(name string) database.DatabaseConfig {
+	return database.DatabaseConfig{
+		Name:    name,
+		Backend: database.BackendRaft,
+	}
+}
+
 func TestDatabaseService_Create(t *testing.T) {
 	svc := newTestDatabaseService(t)
 
@@ -289,9 +307,13 @@ func TestDatabaseService_UpdateRaft_Success(t *testing.T) {
 	svc := newTestDatabaseService(t)
 
 	// Create a database first.
-	cfg := testDBConfig("raft-db")
-	if _, err := svc.Create(cfg); err != nil {
+	cfg := testRaftDBConfig("raft-db")
+	created, err := svc.Create(cfg)
+	if err != nil {
 		t.Fatalf("Create() returned unexpected error: %v", err)
+	}
+	if created.Raft == nil || created.Raft.ShardID == 0 {
+		t.Fatalf("Create().Raft = %+v, want an issued shard", created.Raft)
 	}
 
 	// Update Raft config via service.
@@ -313,10 +335,9 @@ func TestDatabaseService_UpdateRaft_Success(t *testing.T) {
 	if info.Raft.ClusterMode != database.RaftLocal {
 		t.Errorf("UpdateRaft().Raft.ClusterMode = %q, want %q", info.Raft.ClusterMode, database.RaftLocal)
 	}
-	// The database was created with no Raft configuration, so it was issued
-	// no shard, and an update cannot give it one.
-	if info.Raft.ShardID != 0 {
-		t.Errorf("UpdateRaft().Raft.ShardID = %d, want 0", info.Raft.ShardID)
+	// The shard is issued at create; an update keeps it.
+	if info.Raft.ShardID != created.Raft.ShardID {
+		t.Errorf("UpdateRaft().Raft.ShardID = %d, want %d", info.Raft.ShardID, created.Raft.ShardID)
 	}
 	if info.Raft.ReplicaID != 1 {
 		t.Errorf("UpdateRaft().Raft.ReplicaID = %d, want 1", info.Raft.ReplicaID)
@@ -358,7 +379,7 @@ func TestDatabaseService_UpdateRaft_InvalidClusterMode(t *testing.T) {
 	svc := newTestDatabaseService(t)
 
 	// Create a database first.
-	cfg := testDBConfig("raft-invalid-db")
+	cfg := testRaftDBConfig("raft-invalid-db")
 	if _, err := svc.Create(cfg); err != nil {
 		t.Fatalf("Create() returned unexpected error: %v", err)
 	}

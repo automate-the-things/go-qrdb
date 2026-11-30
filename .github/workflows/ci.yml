@@ -1,4 +1,18 @@
-# ci-template: v1.56 + v1.59 runner selection + go-qrdb CUSTOMIZE blocks — canonical CI for all first-party Go repos.
+# ci-template: v1.63 main-only runners + v1.62 pool overflow + v1.61 main-push group on v1.56 + v1.59 runner selection + go-qrdb CUSTOMIZE blocks — canonical CI for all first-party Go repos.
+# v1.63 (2026-11-28, the Tenant Agent's order at 02:48Z): a push to main no
+# longer queues behind pull request runs on the self-hosted pools. Two
+# repository variables name main-only runner labels:
+# CI_MAIN_RUNNER_LABEL (the non-docker class) and
+# CI_MAIN_RUNNER_LABEL_DOCKER (the docker class). The Infra Department sets
+# both and registers the runner units that carry them. When both are set
+# and match ^[a-z0-9][a-z0-9-]{0,38}$, a push to refs/heads/main on
+# github.com runs preflight on [self-hosted, linux, x64,
+# CI_MAIN_RUNNER_LABEL], and `Balanced runner pool (ruling 1137)` makes no
+# API call and outputs that list as `runner` and the CI_MAIN_RUNNER_LABEL_DOCKER
+# list as `runner_docker`, with a ::notice. Either unset or empty gives the
+# v1.62 (2026-11-27, Tenant Agent order 18:13Z): `Balanced runner pool (ruling 1137)`
+# is the handbook v1.62 step; a public repository whose oldest queued self-hosted
+# job waited past WAIT_LIMIT (600 s) goes hosted when hosted has a free slot.
 # v1.56: the lint job's step "SPEC and ROADMAP agree (roadmap.md §2a)" runs scripts/spec-roadmap-check.py.
 # v1.55 (2026-11-22, the Tenant Agent's 12:47Z order, owner: the Software
 # plan links every project's ROADMAP, SPEC and docs, and every piece of work
@@ -190,7 +204,9 @@ on:
 # group is `schedule-{repository}`, so a repository has one schedule run at a
 # time. cancel-in-progress stays a literal `true` (Company Agent m695, m701).
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && format('schedule-{0}', github.repository) || github.ref == 'refs/heads/main' && format('main-{0}', github.event_name) || github.ref }}
+# v1.61 (adopted with v1.62, Tenant Agent order 2026-11-27 18:13Z): a push to
+# main is grouped by its sha, `main-push-{sha}`, and is never cancelled.
+  group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && format('schedule-{0}', github.repository) || github.ref == 'refs/heads/main' && github.event_name == 'push' && format('main-push-{0}', github.sha) || github.ref == 'refs/heads/main' && format('main-{0}', github.event_name) || github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -281,7 +297,13 @@ jobs:
     # v1.52 (Tenant Agent order): a pull request from a fork (its head
     # repository is not this one) takes ubuntu-latest whatever the variable
     # holds; a fork never reaches a self-hosted runner.
-    runs-on: ${{ github.server_url == 'https://github.com' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(vars.CI_PREFLIGHT_RUNS_ON || '["self-hosted","linux","x64","bigdisk"]') || 'ubuntu-latest' }}   # v1.52
+    # v1.63 (Tenant Agent order): on github.com a push to refs/heads/main
+    # takes [self-hosted, linux, x64, <CI_MAIN_RUNNER_LABEL>] when both
+    # CI_MAIN_RUNNER_LABEL and CI_MAIN_RUNNER_LABEL_DOCKER are non-empty; an
+    # expression cannot test the label pattern, so only non-empty is tested
+    # here (the selection step warns on an invalid value). Otherwise, and on
+    # every other event, the v1.52 result.
+    runs-on: ${{ github.server_url == 'https://github.com' && github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_MAIN_RUNNER_LABEL && vars.CI_MAIN_RUNNER_LABEL_DOCKER && fromJSON(format('["self-hosted","linux","x64","{0}"]', vars.CI_MAIN_RUNNER_LABEL)) || github.server_url == 'https://github.com' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(vars.CI_PREFLIGHT_RUNS_ON || '["self-hosted","linux","x64","bigdisk"]') || 'ubuntu-latest' }}   # v1.63
     timeout-minutes: 15   # CUSTOMIZE (go-qrdb): the template's 10, plus the full-tree gates
     # v1.48 (ruling 1024): actions: read lets the selection step count this
     # repository's hosted jobs with the job token.
@@ -346,6 +368,12 @@ jobs:
       # it makes no call and outputs the hosted default with a ::notice: a
       # fork never reaches a self-hosted runner. Its tests:
       # .github/workflows/testdata/runner-select-tests.py, run by the preflight step "Runner select tests".
+      # v1.63 (Tenant Agent order, 2026-11-28 02:48Z): on a push to
+      # refs/heads/main with CI_MAIN_RUNNER_LABEL and
+      # CI_MAIN_RUNNER_LABEL_DOCKER both set and valid, it makes no call and
+      # outputs [self-hosted, linux, x64, <each label>] with a ::notice.
+      # Unset or empty is v1.62; an invalid value is v1.62 with a ::warning.
+      # Every other event is unchanged. Tests: runner-select-tests.py part F.
       - name: Balanced runner pool (ruling 1137)
         id: runner
         env:
@@ -358,8 +386,12 @@ jobs:
           RUN_ID: ${{ github.run_id }}
           JOB_TOKEN: ${{ github.token }}
           HS: ${{ vars.CI_HOSTED_SHARE }}
+          PRIVATE: ${{ github.event.repository.private }}
+          WAIT_LIMIT: 600
           C1: ${{ vars.CI_SELF_HOSTED_BIGDISK }}
           C2: ${{ vars.CI_SELF_HOSTED_BIGDISK_DOCKER }}
+          ML: ${{ vars.CI_MAIN_RUNNER_LABEL }}                # v1.63
+          MLD: ${{ vars.CI_MAIN_RUNNER_LABEL_DOCKER }}        # v1.63
         run: |
           set -uo pipefail
           HOSTED='"ubuntu-latest"'
@@ -396,6 +428,29 @@ jobs:
               emit "$HOSTED" "$HOSTED"
               exit 0 ;;
           esac
+          # v1.63: a push to main takes the main-only runner units when both
+          # CI_MAIN_RUNNER_LABEL (ML) and CI_MAIN_RUNNER_LABEL_DOCKER (MLD)
+          # are set and valid: no count and no API call. Either unset or
+          # empty: the v1.62 balance below, silently; an invalid value: the
+          # same, with a ::warning naming it. No other event reads them.
+          if [ "$EVENT:$REF" = push:refs/heads/main ]; then
+            mainok=1
+            for v in "CI_MAIN_RUNNER_LABEL=${ML:-}" "CI_MAIN_RUNNER_LABEL_DOCKER=${MLD:-}"; do
+              val=${v#*=}
+              if [ -z "$val" ]; then
+                mainok=0
+              elif ! [[ "$val" =~ ^[a-z0-9][a-z0-9-]{0,38}$ ]]; then
+                mainok=0
+                shown=$(printf '%s' "$val" | tr -c 'A-Za-z0-9._-' '?' | cut -c1-60)
+                echo "::warning::runner selection: ${v%%=*}='$shown' is not a runner label (^[a-z0-9][a-z0-9-]{0,38}\$); this push to main does not use the main-only runners and balances as in v1.62 (ci-template v1.63)"
+              fi
+            done
+            if [ "$mainok" = 1 ]; then
+              echo "::notice::runner selection: a push to main with CI_MAIN_RUNNER_LABEL=$ML and CI_MAIN_RUNNER_LABEL_DOCKER=$MLD set; this run's jobs run on the main-only runners, which no pull request job can take, and no count is made (ci-template v1.63)"
+              emit "$(selfhosted "$ML")" "$(selfhosted "$MLD")"
+              exit 0
+            fi
+          fi
           # whole <value>: a whole number above 0, at most 6 digits.
           whole() { [[ "$1" =~ ^[0-9]{1,6}$ ]] && [ "$((10#$1))" -gt 0 ]; }
           whole "$C1" || hosted "CI_SELF_HOSTED_BIGDISK='$C1' is unset, 0 or not a whole number, so no bigdisk job can be placed (the Infra Department sets it)"
@@ -450,11 +505,15 @@ jobs:
           done
           # H, S1, S2: hosted, bigdisk (not bigdisk-docker) and bigdisk-docker
           # jobs in progress plus queued; HQ, SQ: the queued hosted and
-          # self-hosted (both kinds) ones. A job of this run is not counted.
-          read -r H S1 S2 HQ SQ < <(jq -rs --argjson run "$RUN_ID" '
+          # self-hosted (both kinds) ones; W1, W2: the seconds the oldest
+          # queued bigdisk and bigdisk-docker job has waited (0 for none,
+          # v1.62). A job of this run is not counted.
+          read -r H S1 S2 HQ SQ W1 W2 < <(jq -rs --argjson run "$RUN_ID" --argjson now "$(date -u +%s)" '
               [.[] | select(.run_id != $run and (.status == "queued" or .status == "in_progress"))
                    | (.labels // []) as $l
                    | {q: (.status == "queued"),
+                      w: ((try (.created_at | sub("\\.[0-9]+"; "") | fromdateiso8601) catch $now) as $c
+                          | if $now > $c then ($now - $c | floor) else 0 end),
                       p: (if ($l | any(. == "self-hosted")) then
                             (if ($l | any(. == "bigdisk-docker")) then "s2"
                              elif ($l | any(. == "bigdisk")) then "s1" else "x" end)
@@ -462,10 +521,12 @@ jobs:
                           else "x" end)}] as $j
               | def n(f): $j | map(select(f)) | length;
               [n(.p == "h"), n(.p == "s1"), n(.p == "s2"), n(.p == "h" and .q),
-               n((.p == "s1" or .p == "s2") and .q)]
+               n((.p == "s1" or .p == "s2") and .q),
+               ([$j[] | select(.p == "s1" and .q) | .w] | max // 0),
+               ([$j[] | select(.p == "s2" and .q) | .w] | max // 0)]
               | map(tostring) | join(" ")' "$RUNNER_TEMP/sel-jobs.jsonl") || hosted "the job list could not be counted"
-          [ -n "${SQ:-}" ] || hosted "the job list could not be counted"
-          echo "this repository: hosted $H of CI_HOSTED_SHARE=$HS ($HQ queued); bigdisk $S1 of CI_SELF_HOSTED_BIGDISK=$C1, bigdisk-docker $S2 of CI_SELF_HOSTED_BIGDISK_DOCKER=$C2 ($SQ self-hosted queued)"
+          [ -n "${W2:-}" ] || hosted "the job list could not be counted"
+          echo "this repository: hosted $H of CI_HOSTED_SHARE=$HS ($HQ queued); bigdisk $S1 of CI_SELF_HOSTED_BIGDISK=$C1, bigdisk-docker $S2 of CI_SELF_HOSTED_BIGDISK_DOCKER=$C2 ($SQ self-hosted queued); oldest queued bigdisk ${W1}s, bigdisk-docker ${W2}s"
           # v1.59: a short listing is a lower bound; still choose.
           [ -z "$SHORT" ] || echo "::notice::runner selection: the listing returned fewer entries than its total ($SHORT); the counts are a lower bound and the choice below uses them (ci-template v1.59)"
           pick=hosted hfull=0 sfull=0
@@ -478,6 +539,10 @@ jobs:
             pick=self; why="the hosted pool is full ($H of $HS)"
           elif [ "$sfull" = 1 ]; then
             why="the self-hosted pool is full (bigdisk $S1 of $C1, bigdisk-docker $S2 of $C2)"
+          elif [ "${PRIVATE:-}" = false ] && { [ "$W1" -gt "$WAIT_LIMIT" ] || [ "$W2" -gt "$WAIT_LIMIT" ]; }; then
+            # v1.62 overflow: a self-hosted wait past WAIT_LIMIT with a free
+            # hosted slot goes hosted (public repositories, no spend).
+            why="overflow: the oldest queued self-hosted job waited past ${WAIT_LIMIT}s (bigdisk ${W1}s, bigdisk-docker ${W2}s) and hosted has a free slot ($H of $HS) (ci-template v1.62)"
           else
             # self-hosted use, max(S1/C1, S2/C2), at or below hosted use H/HS.
             [ $((S1 * HS)) -le $((H * C1)) ] && [ $((S2 * HS)) -le $((H * C2)) ] && pick=self
@@ -555,6 +620,10 @@ jobs:
       # v1.52 (Tenant Agent order): a fork's head under pull_request, as under
       # pull_request_target (v1.51), gets no unset-variable exemption, and the
       # selection outputs read for it are the hosted default the step emits.
+      # v1.63 (Tenant Agent order): preflight's runs-on, when it reads
+      # vars.CI_MAIN_RUNNER_LABEL, is also checked with both main-only labels
+      # set; [self-hosted, linux, x64, <CI_MAIN_RUNNER_LABEL>] passes there on
+      # a push to refs/heads/main alone, never under a pull request.
       # Its tests: testdata/runner-labels-tests.py, run by the step before it.
       - name: Runner labels tests (go-qrdb #1642)
         run: python3 -I .github/workflows/testdata/runner-labels-tests.py
@@ -595,6 +664,10 @@ jobs:
       # An incomplete review is not a finding (code-review v5.12.15).
       - name: Code review incomplete-review tests
         run: python3 -I .github/workflows/testdata/code-review-v51215-tests.py .github/workflows/code-review.yml
+      # v1.63 (Tenant Agent order): preflight's runs-on, when it reads
+      # vars.CI_MAIN_RUNNER_LABEL, is also checked with both main-only labels
+      # set; [self-hosted, linux, x64, <CI_MAIN_RUNNER_LABEL>] passes there on
+      # a push to refs/heads/main alone, never under a pull request.
       - name: Runner labels (ruling 633)
         run: |
           python3 -I - <<'PY'
@@ -939,6 +1012,17 @@ jobs:
           PRE_JOB = "preflight"
           PRE_VAR = "vars.ci_preflight_runs_on"
           PRE_READ = re.compile(r"(?<![\w.])vars\.CI_PREFLIGHT_RUNS_ON(?![\w-])", re.I)
+          # v1.63 (Tenant Agent order): ci.yml's preflight alone may also read
+          # vars.CI_MAIN_RUNNER_LABEL and vars.CI_MAIN_RUNNER_LABEL_DOCKER. Its runs-on
+          # is then checked in two more states, both set (to MAIN_SET's values) with
+          # CI_PREFLIGHT_RUNS_ON unset (main) and set (main-set); in the v1.49 states
+          # both are unset. Exactly [self-hosted, linux, x64, <CI_MAIN_RUNNER_LABEL>]
+          # passes there on a push to refs/heads/main only: under a pull request, or
+          # any other event, the main label is (c). Another job reads an unknown.
+          MAIN_SET = {"vars.ci_main_runner_label": "main-label", "vars.ci_main_runner_label_docker": "main-label-docker"}
+          MAIN_READ = re.compile(r"(?<![\w.])vars\.CI_MAIN_RUNNER_LABEL(_DOCKER)?(?![\w-])", re.I)
+          MAIN_ONLY = ["self-hosted", "linux", "x64", MAIN_SET["vars.ci_main_runner_label"]]
+          PRE_SELS = ("unset", "set", "main", "main-set")
           HOSTED_CTX = [  # (event, ref, head repo) on github.com; o/r is this repository
               ("push", "refs/heads/main", None), ("push", "refs/heads/feature", None),
               ("pull_request", "refs/pull/1/merge", "o/r"), ("pull_request", "refs/pull/1/merge", "fork/r"),
@@ -955,8 +1039,10 @@ jobs:
                       # v1.52: the step outputs the hosted default for a fork's head under pull_request.
                       fork_pr = ev == "pull_request" and head == "fork/r"
                       return json.dumps("ubuntu-latest" if sel == "default" or fork_pr else ["self-hosted", "linux", "x64", SEL_OUT[p]])
-                  if sel in ("unset", "set") and p == PRE_VAR:  # v1.49: unset, or the fallback switch
-                      return None if sel == "unset" else json.dumps("ubuntu-latest")
+                  if sel in PRE_SELS and p == PRE_VAR:  # v1.49: unset, or the fallback switch
+                      return None if sel in ("unset", "main") else json.dumps("ubuntu-latest")
+                  if sel in PRE_SELS and p in MAIN_SET:  # v1.63: both set, or both unset
+                      return MAIN_SET[p] if sel.startswith("main") else None
                   if p == "github.server_url":
                       return GH
                   if p == "github.repository":
@@ -1133,6 +1219,8 @@ jobs:
                               sels = ("default", "overflow") if path.replace("\\", "/").rsplit("/", 1)[-1] in SEL_FILES else (None,)
                               if sels[0] is not None and job == PRE_JOB and PRE_READ.search(ro):
                                   sels = ("unset", "set")  # v1.49: its own two states, no selection output
+                                  if MAIN_READ.search(ro):
+                                      sels += ("main", "main-set")  # v1.63: the main-only labels set
                               for ev, ref, head in HOSTED_CTX:
                                   # v1.51: under pull_request_target, a fork's head never
                                   # reaches a self-hosted runner, overflow or not.
@@ -1146,7 +1234,9 @@ jobs:
                                           continue
                                       if got is not None and sel == "overflow" and got in OVERFLOW and not fork_target:
                                           continue
-                                      if sel == "unset" and got == OVERFLOW[0] and not fork_target:
+                                      if sel in ("main", "main-set") and got == MAIN_ONLY and (ev, ref) == ("push", "refs/heads/main"):
+                                          continue  # v1.63: a push to main alone takes the main-only label
+                                      if sel in ("unset", "main") and got == OVERFLOW[0] and not fork_target:
                                           continue
                                       if (sel is None and got == OVERFLOW[0] and ev in PR and head == "o/r"
                                               and path.replace("\\", "/").rsplit("/", 1)[-1] in REVIEW_FILES):
@@ -1154,8 +1244,10 @@ jobs:
                                       if got is None or len(got) != 1 or not STANDARD.fullmatch(got[0]):
                                           what = "an unknown label" if got is None else ", ".join(got)
                                           note = ", runner selection overflow" if sel == "overflow" else ""
-                                          if sel in ("unset", "set"):
-                                              note = ", CI_PREFLIGHT_RUNS_ON " + ("unset" if sel == "unset" else 'set to "ubuntu-latest"')
+                                          if sel in PRE_SELS:
+                                              note = ", CI_PREFLIGHT_RUNS_ON " + ("unset" if sel in ("unset", "main") else 'set to "ubuntu-latest"')
+                                              if sel.startswith("main"):
+                                                  note = ", CI_MAIN_RUNNER_LABEL and CI_MAIN_RUNNER_LABEL_DOCKER set" + note
                                           if fork_target and got is not None:
                                               note += f", {ev}: a fork never reaches a self-hosted runner"
                                           off.append(f"{ev} ({ref}{', fork' if head == 'fork/r' else ''}{note}): {what}")
@@ -1785,7 +1877,10 @@ jobs:
       CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}   # #1593: the LAN CI registry
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
     steps:
+      # CUSTOMIZE (go-qrdb, #1778): depth 2, so make check-proto-breaking has HEAD^1 as its base.
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 2
 
       - name: Mask the forge credentials
         run: |
@@ -2807,13 +2902,13 @@ jobs:
           - shard: 1
             features: audit databases distributed-locks multi-tenancy time-series
           - shard: 2
-            features: backup-restore capabilities ceremony clustering firstboot tenant-dek
+            features: backup-restore capabilities ceremony firstboot tenant-dek
           - shard: 3
             features: barrier-seal certificate-authority guarded-swap key-wrapping rag trust-anchors watch
           - shard: 4
             features: api-server auth-factors replica-forwarding run-modes secondary-indexes storage-engines volume-pools
           - shard: 5
-            features: cluster-verification collections embeddings identity-rbac key-value rate-limit shamir-custody vectors
+            features: collections embeddings identity-rbac key-value rate-limit shamir-custody vectors
           - shard: 6
             features: coordination credentials etcd-compatibility leases row-locking sql transactions trust-bootstrap
     steps:
@@ -2898,6 +2993,114 @@ jobs:
       # integration-test downs its own stack; this covers a cancelled shard.
       # docker-down-it also sweeps the stale volumes of runs whose runner died.
       - name: Tear down (shard ${{ matrix.shard }})
+        if: always()
+        run: make docker-down-it IT_PROJECT="$IT_PROJECT"
+
+      - name: Prune old CI images
+        if: ${{ always() && runner.environment != 'github-hosted' }}
+        run: scripts/ci-image.sh prune 24
+
+  # #1749 (Tenant order (d)): the multi-node suites, three self-spawned
+  # nodes that form a Raft cluster (clustering) and prove it holds
+  # (cluster-verification), run on every pull request, in the code tier, so
+  # no change merges without a cluster formed on its head. They run here and
+  # in no shard of integration-features, so each still runs once per run;
+  # feature_jobs_gate_test.go holds this job to the shards' step layout,
+  # image hand-off, teardown and project-name rules.
+  integration-cluster:
+    name: Integration (cluster)
+    runs-on: ${{ fromJSON(needs.preflight.outputs.runner_docker) }}   # v1.48 (ruling 1024)
+    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.docker-build.outputs.it_image != '') && !github.event.pull_request.draft }}   # ruling 214; v1.29.2
+    needs: [docker-build, test-typescript, preflight]
+    timeout-minutes: 120
+    env:
+      CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}   # #1593: the LAN CI registry
+      IT_PROJECT: qrdb-ci-${{ github.run_id }}-${{ github.run_attempt }}-cluster
+      IT_FEATURES: clustering cluster-verification
+      # CUSTOMIZE (go-qrdb): IT_IMAGE is not set here; the load step writes
+      # it to GITHUB_ENV, as in integration-features.
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Mask the forge credentials
+        run: |
+          for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+            val=${!v:-}
+            [ -n "$val" ] || continue
+            echo "::add-mask::$val"
+            case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
+          done
+
+      # Ruling 887: the LAN addresses this runner's environment names, masked
+      # before any step that builds can print one.
+      - name: Mask the LAN addresses
+        # v1.53: a registry a later step takes from `vars` is masked here.
+        # CUSTOMIZE: one VARS_<NAME> line per vars.<NAME> ending in _REGISTRY
+        # that this job reads (testdata/ci-mask-lan-tests.py M1 to M3). None
+        # here: CI_REGISTRY comes from secrets.CI_IMAGE_REGISTRY, which the
+        # runner masks, and the buildgates refuse any vars.CI_IMAGE_REGISTRY.
+        run: scripts/ci-mask-lan.sh
+
+      - name: Free the runner's disk
+        if: runner.environment == 'github-hosted'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          docker image prune -af >/dev/null
+          df -h /
+
+      # #1593: the LAN CI registry first, the artifact when the pull fails.
+      - name: Pull the integration image from the LAN CI registry
+        id: pull_it
+        if: ${{ needs.docker-build.outputs.registry_it_tag != '' && env.CI_REGISTRY != '' }}
+        env:
+          TAG: ${{ needs.docker-build.outputs.registry_it_tag }}
+          IMAGE: ${{ needs.docker-build.outputs.it_image }}
+          ID: ${{ needs.docker-build.outputs.it_id }}
+        run: |
+          . scripts/image-registry.sh
+          REF="$CI_REGISTRY/go-qrdb/it-image:$TAG"
+          if ! ci_registry_skip "$CI_REGISTRY" "${REF#"$CI_REGISTRY"/}" &&
+             timeout -k 10 "${CI_IMAGE_REGISTRY_TIMEOUT:-300}" docker pull -q "$REF" >/dev/null 2>&1 &&
+             [ "$(docker image inspect -f '{{.Id}}' "$REF" 2>/dev/null)" = "$ID" ] &&
+             docker tag "$ID" "$IMAGE" >/dev/null 2>&1; then
+            echo "pulled=true" >> "$GITHUB_OUTPUT"
+          else
+            ci_registry_outage "$CI_REGISTRY" "$?"
+            echo "::warning::the pull of $IMAGE from the LAN CI registry failed; loading it from the artifact"
+          fi
+          docker rmi "$REF" >/dev/null 2>&1 || true
+
+      - name: Download the integration image
+        id: download_it
+        if: ${{ steps.pull_it.outputs.pulled != 'true' }}
+        continue-on-error: true
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: it-image
+          path: ${{ runner.temp }}/it-image
+
+      - name: Download the integration image (retry)
+        if: ${{ steps.pull_it.outputs.pulled != 'true' && steps.download_it.outcome == 'failure' }}
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: it-image
+          path: ${{ runner.temp }}/it-image
+
+      - name: Load the integration image
+        env:
+          IMAGE: ${{ needs.docker-build.outputs.it_image }}
+          ID: ${{ needs.docker-build.outputs.it_id }}
+          PULLED: ${{ steps.pull_it.outputs.pulled }}
+        run: |
+          [ "$PULLED" = true ] || scripts/ci-image.sh load "$RUNNER_TEMP/it-image" "$IMAGE" "$ID"
+          echo "IT_IMAGE=$ID" >> "$GITHUB_ENV"
+
+      - name: Integration tests (cluster)
+        run: make integration-test-features IT_FEATURES="$IT_FEATURES" IT_FEATURES_IN=image IT_PROJECT="$IT_PROJECT" IT_PREBUILT=1
+
+      # integration-test downs its own stack; this covers a cancelled run.
+      # docker-down-it also sweeps the stale volumes of runs whose runner died.
+      - name: Tear down (cluster)
         if: always()
         run: make docker-down-it IT_PROJECT="$IT_PROJECT"
 
@@ -3731,7 +3934,7 @@ jobs:
     # (RESULT_*: ${{ needs.<job>.result }}), tagged to match its tier: pr,
     # code (every event but a docs-only PR, DS-3160), full or nightly. A matrix
     # job is ONE entry: needs.<job>.result is the aggregate over its legs.
-    needs: [preflight, row, docker-build, lint, lint-gates, image, coverage, coverage-merge, test-clusterproof, coverage-fts, test-tags, test-sdk, test-typescript, integration-standalone, integration-features, fips, soak, clusterproof-soak, signatures]
+    needs: [preflight, row, docker-build, lint, lint-gates, image, coverage, coverage-merge, test-clusterproof, coverage-fts, test-tags, test-sdk, test-typescript, integration-cluster, integration-standalone, integration-features, fips, soak, clusterproof-soak, signatures]
     steps:
       - name: Fail closed on any non-success
         env:
@@ -3750,6 +3953,7 @@ jobs:
           RESULT_TEST_TAGS: ${{ needs.test-tags.result }}
           RESULT_TEST_SDK: ${{ needs.test-sdk.result }}
           RESULT_TEST_TYPESCRIPT: ${{ needs.test-typescript.result }}
+          RESULT_INTEGRATION_CLUSTER: ${{ needs.integration-cluster.result }}
           RESULT_INTEGRATION_STANDALONE: ${{ needs.integration-standalone.result }}
           RESULT_INTEGRATION_FEATURES: ${{ needs.integration-features.result }}
           RESULT_FIPS: ${{ needs.fips.result }}
@@ -3847,6 +4051,7 @@ jobs:
           check test-tags "$RESULT_TEST_TAGS" code
           check test-sdk "$RESULT_TEST_SDK" code
           check test-typescript "$RESULT_TEST_TYPESCRIPT" code
+          check integration-cluster "$RESULT_INTEGRATION_CLUSTER" code
           check integration-standalone "$RESULT_INTEGRATION_STANDALONE" full
           check integration-features "$RESULT_INTEGRATION_FEATURES" full
           check fips "$RESULT_FIPS" full

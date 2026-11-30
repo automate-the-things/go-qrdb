@@ -65,14 +65,11 @@ func TestNewServer_PebbleTakesTheStorageTuning(t *testing.T) {
 // unset WALDir leaves the write-ahead log beside the data.
 func TestCreateServerStorage_ZeroTuningKeepsTheWALUnderDataDir(t *testing.T) {
 	dataDir := t.TempDir()
-	stg, pdb, err := createServerStorage(database.BackendPebble, dataDir, nil, qrdbconfig.StorageConfig{})
+	stg, err := createServerStorage(database.BackendPebble, dataDir, nil, qrdbconfig.StorageConfig{})
 	if err != nil {
 		t.Fatalf("createServerStorage: %v", err)
 	}
 	t.Cleanup(func() { _ = stg.Close() })
-	if pdb == nil {
-		t.Fatal("the pebble backend returned no *pebble.DB handle")
-	}
 	pebbleDir := filepath.Join(dataDir, "pebble")
 	if len(globWAL(t, pebbleDir)) == 0 {
 		t.Error("no WAL file under DataDir with WALDir unset")

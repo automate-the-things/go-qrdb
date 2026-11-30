@@ -90,7 +90,7 @@ test("connecting to a sealed profile activates it and opens its Seal Manager", a
   await saveProfiles(page, pageOrigin);
 
   await page.goto("/");
-  await expect(page.locator(".breadcrumbs").getByText("Dashboard")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({ timeout: LOAD_TIMEOUT });
 
   await page.locator("aside").getByText("Second", { exact: true }).first().click();
 

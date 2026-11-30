@@ -5,7 +5,7 @@
  * backup-restore-roundtrip.spec.ts (real-backend DOM tier)
  *
  * Verify and restore against a live daemon:
- *   - backups.verify: BackupManager's Verify button checks a backup created
+ *   - backups.verify: the Backups page's sheet checks a backup created
  *     through the UI and shows the server's verdict.
  *   - backups.restore: after keys are changed and deleted through /v1, a
  *     restore through the UI (validate first on) brings every original value
@@ -98,37 +98,40 @@ async function createRaftDatabase(): Promise<number> {
 }
 
 function toast(page: Page, text: string | RegExp) {
-  return page.locator(".toast .alert").filter({ hasText: text });
+  return page.getByText(text);
 }
 
-function detailCard(page: Page) {
-  return page.locator(".card", { has: page.getByRole("heading", { name: "Backup Detail" }) });
+/** Opens the restore sheet of the open backup and confirms the restore. */
+async function confirmRestore(page: Page): Promise<void> {
+  await page.getByTestId("backup-restore-submit").click();
+  await page.getByTestId("backup-restore-confirm").getByRole("button", { name: "Restore backup" }).click();
 }
 
-/** Opens Backups, creates a plaintext backup through the UI and selects it. */
+/** Opens Backups, creates a plaintext backup through the UI and opens its sheet. */
 async function createBackupInUi(page: Page): Promise<string> {
   await page.goto(UI_BASE_URL);
   await expect(page.getByText("Seal Manager")).toBeVisible({ timeout: LOAD_TIMEOUT });
   await page.locator("aside").getByText("Backups", { exact: true }).first().click();
-  await expect(page.getByRole("button", { name: "Create Backup" })).toBeVisible({
-    timeout: LOAD_TIMEOUT,
-  });
+  await expect(page.getByTestId("backups-create")).toBeVisible({ timeout: LOAD_TIMEOUT });
 
   const destination = `${daemon!.dataDir}/ui-backup-001`;
-  await page.getByRole("button", { name: "Create Backup" }).click();
-  const modal = page.locator(".modal", { hasText: "Create Backup" });
-  await expect(modal).toBeVisible({ timeout: LOAD_TIMEOUT });
-  await modal.locator("input[placeholder^='/var/backups']").fill(destination);
-  await modal.locator("select").nth(1).selectOption("none");
-  await modal.getByRole("button", { name: "Create", exact: true }).click();
-  const created = toast(page, /Backup ".+" created/);
+  await page.getByTestId("backups-create").click();
+  const sheet = page.getByTestId("backup-create-sheet");
+  await expect(sheet).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await sheet.getByLabel("Destination").fill(destination);
+  await sheet.getByLabel("Encryption").selectOption("none");
+  await page.getByTestId("backup-create-submit").click();
+  const created = toast(page, /Backup (\S+) created/);
   await expect(created.first()).toBeVisible({ timeout: LOAD_TIMEOUT });
-  const id = /Backup "([^"]+)" created/.exec((await created.first().textContent()) ?? "")![1];
+  const id = /Backup (\S+) created/.exec((await created.first().textContent()) ?? "")![1];
 
-  await page.locator("table tbody tr", { hasText: id }).first().click();
-  await expect(detailCard(page).locator("tr", { hasText: "ID" }).locator("td").first()).toHaveText(id, {
-    timeout: LOAD_TIMEOUT,
-  });
+  await page.getByTestId("backups-table").locator("tbody tr", { hasText: id }).first().click();
+  await expect(
+    page
+      .getByTestId("backup-detail")
+      .locator("div", { has: page.locator("dt", { hasText: /^Backup$/ }) })
+      .locator("dd"),
+  ).toHaveText(id, { timeout: LOAD_TIMEOUT });
   return id;
 }
 
@@ -152,9 +155,9 @@ test("verify checks a backup and restore brings changed and deleted keys back", 
   const id = await createBackupInUi(page);
 
   // --- Verify through the UI. ---------------------------------------------
-  await detailCard(page).getByRole("button", { name: "Verify", exact: true }).click();
-  await expect(toast(page, `Backup "${id}" verified OK.`)).toBeVisible({ timeout: LOAD_TIMEOUT });
-  await expect(detailCard(page).getByText("Checksum verified.")).toBeVisible();
+  await page.getByTestId("backup-verify").click();
+  await expect(toast(page, `Backup ${id} verified`)).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.getByTestId("backup-verify-result")).toContainText("Checksum verified.");
   const verified = await api(`/v1/backups/${encodeURIComponent(id)}/verify`, { method: "POST" });
   expect(verified.status, verified.text).toBe(200);
   expect((verified.json() as { valid: boolean }).valid).toBe(true);
@@ -166,32 +169,30 @@ test("verify checks a backup and restore brings changed and deleted keys back", 
   expect((await getKey("restore/beta", DB)).status).toBe(404);
 
   // --- Restore through the UI with validate-first on. ---------------------
-  await detailCard(page).getByRole("button", { name: "Restore", exact: true }).click();
-  const modal = page.locator(".modal", { hasText: "Restore Backup" });
+  await page.getByTestId("backup-restore").click();
+  const modal = page.getByTestId("backup-restore-sheet");
   await expect(modal).toBeVisible({ timeout: LOAD_TIMEOUT });
-  const validate = modal.getByLabel("Validate backup integrity before restoring");
+  const validate = modal.getByLabel("Validate the backup before restoring");
   await expect(validate).toBeChecked();
-  const allowPlaintext = modal.getByLabel("Allow restoring a plaintext (unencrypted) backup");
+  const allowPlaintext = modal.getByLabel("Allow a plaintext backup");
   await expect(allowPlaintext).not.toBeChecked();
 
   // Without the plaintext opt-in the server refuses; the UI shows its error.
   const refusedResp = page.waitForResponse((r) => r.url().endsWith("/v1/backups/restore"));
-  await modal.getByRole("button", { name: "Restore", exact: true }).click();
+  await confirmRestore(page);
   const refused = await refusedResp;
   expect(refused.status()).toBe(400);
   const refusal = (JSON.parse(await refused.text()) as { error: string }).error;
   expect(refusal).toContain("plaintext");
-  await expect(page.locator(".toast .alert-error").filter({ hasText: refusal })).toBeVisible({
-    timeout: LOAD_TIMEOUT,
-  });
+  await expect(toast(page, refusal.replace(/\.+$/, "")).first()).toBeVisible({ timeout: LOAD_TIMEOUT });
   await expect(modal).toBeVisible();
   expect((await getKey("restore/beta", DB)).status).toBe(404);
 
   // With the opt-in ticked the restore of the database's shard runs.
   await allowPlaintext.check();
-  await modal.getByLabel("Target Shards (optional)").fill(String(shardId));
+  await modal.getByLabel("Target shards").fill(String(shardId));
   const restoreResp = page.waitForResponse((r) => r.url().endsWith("/v1/backups/restore"), { timeout: 90_000 });
-  await modal.getByRole("button", { name: "Restore", exact: true }).click();
+  await confirmRestore(page);
   const rr = await restoreResp;
   const restoreText = await rr.text();
   expect(rr.status(), restoreText).toBe(200);
@@ -201,7 +202,7 @@ test("verify checks a backup and restore brings changed and deleted keys back", 
     allow_plaintext: true,
     target_shards: [shardId],
   });
-  await expect(toast(page, /^\s*Restore completed: 1 shard\(s\) restored in \d+ ms\.\s*$/)).toBeVisible({
+  await expect(toast(page, new RegExp(`Backup ${id} restored: 1 shard\\(s\\) in `))).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
   await expect(modal).toBeHidden();
@@ -229,14 +230,12 @@ test("a restore the server refuses shows the server's error", async ({ page }) =
   const serverError = String((refused.json() as { error?: string; message?: string }).error ??
     (refused.json() as { message?: string }).message);
 
-  await detailCard(page).getByRole("button", { name: "Restore", exact: true }).click();
-  const modal = page.locator(".modal", { hasText: "Restore Backup" });
+  await page.getByTestId("backup-restore").click();
+  const modal = page.getByTestId("backup-restore-sheet");
   await expect(modal).toBeVisible({ timeout: LOAD_TIMEOUT });
-  await modal.getByRole("button", { name: "Restore", exact: true }).click();
-  await expect(page.locator(".toast .alert-error").filter({ hasText: serverError })).toBeVisible({
-    timeout: LOAD_TIMEOUT,
-  });
-  // The modal stays open so the operator can correct and retry.
+  await confirmRestore(page);
+  await expect(toast(page, serverError.replace(/\.+$/, "")).first()).toBeVisible({ timeout: LOAD_TIMEOUT });
+  // The sheet stays open so the operator can correct and retry.
   await expect(modal).toBeVisible();
   expect((await getKey("restore/alpha")).text).toBe(before);
 });
