@@ -8,13 +8,14 @@ import (
 	"path/filepath"
 	"testing"
 
+	quicraftconfig "github.com/jeremyhahn/go-quicraft/pkg/config"
+
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/service/backupsink"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/file"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
-	quicraftconfig "github.com/jeremyhahn/go-quicraft/pkg/config"
 )
 
 // bootUnitNode is a standalone node's unit set over in-memory stores: the
