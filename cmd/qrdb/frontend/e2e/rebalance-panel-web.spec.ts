@@ -85,24 +85,24 @@ test.describe("Rebalance Panel (web/REST transport)", () => {
     });
 
     await page.locator("aside").getByText("Rebalance", { exact: true }).click();
-    await expect(page.getByRole("heading", { name: "Rebalance Plan" })).toBeVisible({
+    await expect(page.getByRole("heading", { name: "Plan", exact: true })).toBeVisible({
       timeout: LOAD_TIMEOUT,
     });
 
     const main = page.locator("main");
 
-    // All three stat cards render — including "Hotspots", proving
+    // All three stats render, including "Hotspots", proving
     // `(report.hotspots ?? []).length` resolved to 0 instead of throwing.
-    await expect(main.getByText("Imbalance Score")).toBeVisible({ timeout: LOAD_TIMEOUT });
-    const hotspotsCard = main.locator(".surface-panel", { hasText: "Hotspots" });
-    await expect(hotspotsCard).toBeVisible();
-    await expect(hotspotsCard.getByText("0", { exact: true })).toBeVisible();
+    await expect(main.getByText("Imbalance score")).toBeVisible({ timeout: LOAD_TIMEOUT });
+    const hotspots = main.locator("dl > div", { hasText: "Hotspots" });
+    await expect(hotspots).toBeVisible();
+    await expect(hotspots.getByText("0", { exact: true })).toBeVisible();
 
-    // The section after the stat cards (Node Load table) also renders,
-    // proving the template did not abort partway through.
-    await expect(main.getByText("Node Load")).toBeVisible();
-    await expect(main.getByText("node-1")).toBeVisible();
-    await expect(main.getByText("node-2")).toBeVisible();
+    // The node load table after the stats also renders, proving the
+    // template did not abort partway through.
+    await expect(main.getByRole("heading", { name: "Node load" })).toBeVisible();
+    await expect(main.getByTestId("rebalance-node").getByText("node-1")).toBeVisible();
+    await expect(main.getByTestId("rebalance-node").getByText("node-2")).toBeVisible();
 
     expect(pageErrors).toEqual([]);
   });

@@ -21,7 +21,7 @@
     RaftClusterMode,
   } from "$stores/database-wizard.svelte.ts";
   import { connManagerStore, isMultiNodeServer } from "$stores/connection-manager.svelte.ts";
-  import { AlertCircle, Info } from "lucide-svelte";
+  import { AlertCircle, Info } from "@lucide/svelte";
 
   let { onNext, onBack }: { onNext: () => void; onBack: () => void } =
     $props();

@@ -6,7 +6,7 @@
 ## Exported Surface
 
 `pkg/capabilities` exports `ModeStandalone`, `ModeRaft`, `RaftOnlyHint`,
-`Capabilities`, `Register`, `Seal`, `Sealed`, `Get`, `Has`, and `Reset`.
+`WireVersion`, `Capabilities`, `Register`, `Seal`, `Sealed`, `Get`, `Has`, and `Reset`.
 `Reset` is for tests only.
 
 `sdk/go` re-exports `Capabilities` as a type alias, and
@@ -42,9 +42,28 @@ current mode, optional build tags and config booleans such as `mvcc.enabled`,
 raft-only. On a raft node `statemachine.NarrowCapabilities` then clears what
 the configured state machine does not serve.
 
+`WireVersion` changes only with a breaking wire-schema change, in the same
+change, and only upward by one. `make check-proto-breaking`
+(`scripts/check-proto-breaking.sh`, in `LINT_GATES`) lays every tracked
+`.proto` outside `test/` into a temporary root for the head and for the base
+(`PROTO_BREAKING_BASE`, default `HEAD^1`: the base tip on a PR merge ref, the
+previous main on a push), runs `buf breaking` with the `FILE` rules, and fails
+when buf reports a break and the head `WireVersion` is not greater than the
+base's. A missing `buf` fails the check; it never skips. buf is pinned as
+`BUF_VERSION` in `scripts/tool-pins.sh` and installed in the toolchain image.
+
 ## Testing
 
 Run `make test-pkg PKG=./pkg/capabilities` for unit coverage and
 `make integration-test-capabilities` for the feature target. The integration
 coverage row is `test/integration/COVERAGE.md`'s
 `[capabilities](../../docs/capabilities/)` row.
+
+The wire version is tested by `pkg/capabilities` (Get before and after Seal, a
+Seal carrying another value is overwritten), one test per server transport
+(REST, gRPC, QUIC, MCP) and per SDK transport, and the CLI multi-protocol
+integration test. `make test-proto-breaking` runs
+`scripts/check-proto-breaking_test.sh` on the fixtures under
+`test/buildgates/testdata/protobreaking/`: an additive change at the same
+version passes, a break at the same version fails, a break with the version
+bumped passes, and a missing buf fails.
