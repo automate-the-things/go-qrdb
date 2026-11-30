@@ -35,7 +35,7 @@ type standaloneUnits struct {
 	databases []string
 	// listDatabases, once attached, is the system unit's live database
 	// list; until then the unit holds the databases it was built with.
-	listDatabases func(ctx context.Context) ([]string, error)
+	listDatabases func(ctx context.Context, tenantID string) ([]string, error)
 	barriers      *seal.BarrierRegistry
 	hosts         *server.TenantHostRegistry
 	// restoring holds the tenants a boot restore brings back: absent from
@@ -57,7 +57,7 @@ func (u *standaloneUnits) attachSystem(stg storage.Storage, fencer backupFencer)
 }
 
 // attachDatabases attaches the system unit's live database list.
-func (u *standaloneUnits) attachDatabases(list func(ctx context.Context) ([]string, error)) {
+func (u *standaloneUnits) attachDatabases(list func(ctx context.Context, tenantID string) ([]string, error)) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	u.listDatabases = list
@@ -65,9 +65,9 @@ func (u *standaloneUnits) attachDatabases(list func(ctx context.Context) ([]stri
 
 // systemDatabaseLister lists the system tenant's databases from dbs; the
 // default database is always one of them.
-func systemDatabaseLister(dbs service.DatabaseServicer) func(ctx context.Context) ([]string, error) {
-	return func(ctx context.Context) ([]string, error) {
-		infos, err := dbs.ListForTenant(tenant.WithTenantID(ctx, tenantid.System))
+func systemDatabaseLister(dbs service.DatabaseServicer) func(ctx context.Context, tenantID string) ([]string, error) {
+	return func(ctx context.Context, tenantID string) ([]string, error) {
+		infos, err := dbs.ListForTenant(tenant.WithTenantID(ctx, tenantID))
 		if err != nil {
 			return nil, err
 		}
@@ -163,7 +163,7 @@ func (u *standaloneUnits) sources(ctx context.Context, create []service.BackupUn
 	var out []service.StandaloneUnitSource
 	if system != nil {
 		if list != nil {
-			listed, err := list(ctx)
+			listed, err := list(ctx, tenantid.System)
 			if err != nil {
 				return nil, err
 			}
@@ -192,6 +192,7 @@ func (u *standaloneUnits) sources(ctx context.Context, create []service.BackupUn
 	}
 	sort.Strings(existing)
 	hooks := server.StandaloneTenantHooks(barriers, hosts)
+	hooks.Databases = list
 	register := hooks.Create
 	hooks.Create = func(ctx context.Context, id string) error {
 		if _, err := barriers.GetTenant(id); err == nil {

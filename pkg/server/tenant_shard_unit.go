@@ -6,6 +6,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
 // ErrTenantShardRestoreUnsupported reports a tenant host whose snapshot
@@ -21,7 +22,14 @@ type TenantShardUnit struct {
 	tenantID string
 }
 
-var _ service.StandaloneShardUnit = (*TenantShardUnit)(nil)
+var (
+	_ service.StandaloneShardUnit      = (*TenantShardUnit)(nil)
+	_ service.StandaloneShardDatabases = (*TenantShardUnit)(nil)
+)
+
+// errEmptyDatabasePrefix refuses a database read with an empty prefix,
+// which would read the whole shard.
+var errEmptyDatabasePrefix = errors.New("empty database key prefix")
 
 // NewTenantShardUnit returns the shard unit of tenantID's Host in reg. The
 // Host is resolved (and built when not yet started) through reg on each
@@ -52,6 +60,52 @@ func (u *TenantShardUnit) ImportSnapshot(ctx context.Context, data []byte) error
 		return &TenantHostError{TenantID: u.tenantID, Op: "restore", Err: ErrTenantShardRestoreUnsupported}
 	}
 	return online.RestoreShardOnline(ctx, tenantHostShardID, data)
+}
+
+// ReadPrefixes returns every key under any of prefixes on the tenant's
+// host shard, with its value: a database-selective capture's shard part.
+// It reads through the host directly, not the fenced data-plane services,
+// because a capture runs under the write fence.
+func (u *TenantShardUnit) ReadPrefixes(ctx context.Context, prefixes [][]byte) ([]service.ShardKeyValue, error) {
+	th, err := u.reg.host(ctx, u.tenantID)
+	if err != nil {
+		return nil, err
+	}
+	kv := service.NewKVService(th.adapter, tenantHostShardID)
+	var out []service.ShardKeyValue
+	for _, p := range prefixes {
+		if len(p) == 0 {
+			return nil, &TenantHostError{TenantID: u.tenantID, Op: "read databases", Err: errEmptyDatabasePrefix}
+		}
+		keys, err := kv.ListAll(ctx, string(p))
+		if err != nil {
+			return nil, &TenantHostError{TenantID: u.tenantID, Op: "read databases", Err: err}
+		}
+		for _, k := range keys {
+			v, err := kv.Get(ctx, k)
+			if err != nil {
+				return nil, &TenantHostError{TenantID: u.tenantID, Op: "read databases", Err: err}
+			}
+			out = append(out, service.ShardKeyValue{Key: []byte(k), Value: v})
+		}
+	}
+	return out, nil
+}
+
+// WriteKeys writes kvs onto the tenant's host shard: a database-selective
+// restore. Like ReadPrefixes it bypasses the write fence the restore holds.
+func (u *TenantShardUnit) WriteKeys(ctx context.Context, kvs []service.ShardKeyValue) error {
+	th, err := u.reg.host(ctx, u.tenantID)
+	if err != nil {
+		return err
+	}
+	kv := service.NewKVService(th.adapter, tenantHostShardID)
+	for _, e := range kvs {
+		if err := kv.Put(ctx, string(e.Key), e.Value); err != nil {
+			return &TenantHostError{TenantID: u.tenantID, Op: "restore databases", Err: err}
+		}
+	}
+	return nil
 }
 
 // host resolves tenantID's started Host, building it when needed.
@@ -104,6 +158,14 @@ func TenantShardSources(ctx context.Context, reg *TenantHostRegistry, existing [
 			Unit:    service.BackupUnit{Kind: service.BackupUnitTenant, TenantID: id},
 			Shard:   NewTenantShardUnit(reg, id),
 			Created: created,
+		}
+		if hooks.Databases != nil {
+			dbs, err := hooks.Databases(ctx, id)
+			if err != nil {
+				return src, &TenantHostError{TenantID: id, Op: "list databases", Err: err}
+			}
+			src.Unit.Databases = dbs
+			src.DatabasePrefix = TenantDatabasePrefix(id)
 		}
 		if hooks.Home != nil {
 			home, err := hooks.Home(ctx, id)
@@ -158,10 +220,27 @@ type TenantUnitHooks struct {
 	// Home returns the tenant's home store (its barrier backend), the
 	// unit's first part. Nil leaves the unit with its shard part only.
 	Home func(ctx context.Context, tenantID string) (storage.Storage, error)
+	// Databases lists the tenant's databases: the unit's inventory a
+	// database selection is checked against. Nil leaves the unit whole
+	// only, so a request naming databases of it is refused.
+	Databases func(ctx context.Context, tenantID string) ([]string, error)
 	// Create makes a tenant the target does not hold yet for a restore:
 	// its envelope key, its volume and barrier, and its tenant host.
 	Create func(ctx context.Context, tenantID string) error
 	// Discard removes a tenant Create made, so a unit whose parts do not
 	// all restore leaves nothing of that tenant behind.
 	Discard func(ctx context.Context, tenantID string) error
+}
+
+// TenantDatabasePrefix returns the key prefixes a tenant's database sits
+// under, in the tenant's home store and on its tenant host shard alike.
+func TenantDatabasePrefix(tenantID string) func(database string) [][]byte {
+	return func(database string) [][]byte {
+		ps := service.NamespacedKeyPrefixes(tenant.ComposeNamespace(tenantID, database))
+		out := make([][]byte, 0, len(ps))
+		for _, p := range ps {
+			out = append(out, []byte(p))
+		}
+		return out
+	}
 }

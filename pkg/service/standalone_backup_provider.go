@@ -85,9 +85,10 @@ type StandaloneUnitSource struct {
 	// Shard, when set, is the unit's second part: an isolated tenant's
 	// databases live on that tenant's own in-process Raft host, captured
 	// through its shard snapshot export and restored through its import. A
-	// unit with a shard part is captured whole: its Unit lists no
-	// Databases, so a request naming databases of it is refused with
-	// BackupUnitNotFoundError.
+	// unit with a shard part is captured whole, unless the request names
+	// databases of it: then a shard implementing StandaloneShardDatabases
+	// gives only those databases' keys (Unit.Databases lists what it holds,
+	// DatabasePrefix where each sits).
 	Shard StandaloneShardUnit
 	// Created marks a tenant unit the sources call created for this
 	// restore. A tenant unit's emptiness is its existence: a tenant that
@@ -110,6 +111,24 @@ type StandaloneShardUnit interface {
 	ExportSnapshot(ctx context.Context) ([]byte, error)
 	// ImportSnapshot loads a snapshot stream into the shard.
 	ImportSnapshot(ctx context.Context, data []byte) error
+}
+
+// ShardKeyValue is one key of a shard's keyspace and its value.
+type ShardKeyValue struct {
+	Key   []byte
+	Value []byte
+}
+
+// StandaloneShardDatabases is a shard part that can be captured and
+// restored one database at a time: a request naming databases of a unit
+// whose shard implements it captures only the keys under those databases'
+// prefixes (the source's DatabasePrefix) and restores them by writing the
+// keys into the target shard, which keeps everything else it holds.
+type StandaloneShardDatabases interface {
+	// ReadPrefixes returns every key under any of prefixes, with its value.
+	ReadPrefixes(ctx context.Context, prefixes [][]byte) ([]ShardKeyValue, error)
+	// WriteKeys writes kvs into the shard.
+	WriteKeys(ctx context.Context, kvs []ShardKeyValue) error
 }
 
 // StandaloneUnitCapture is one unit's logical dump.
@@ -193,7 +212,7 @@ func (p *LocalUnitProvider) Capture(ctx context.Context, units []BackupUnit) (*S
 		if !ok {
 			return nil, &BackupUnitNotFoundError{Unit: u.Name()}
 		}
-		if len(u.Databases) > 0 && src.DatabasePrefix == nil {
+		if len(u.Databases) > 0 && !selectsDatabases(src) {
 			return nil, &BackupCreateError{Err: fmt.Errorf("unit %s cannot select databases", u.Name())}
 		}
 		src.Unit.Databases = u.Databases
@@ -216,7 +235,7 @@ func (p *LocalUnitProvider) Capture(ctx context.Context, units []BackupUnit) (*S
 	var offset int64
 	for i, src := range selected {
 		if src.Shard != nil {
-			data, expErr := src.Shard.ExportSnapshot(ctx)
+			data, expErr := exportShard(ctx, src)
 			if expErr != nil {
 				release()
 				closeAll()
@@ -352,6 +371,83 @@ func unitPrefixes(src StandaloneUnitSource) [][]byte {
 	return out
 }
 
+// selectsDatabases reports whether src can be captured and restored one
+// database at a time: it knows where a database's keys sit, and a shard
+// part, when it has one, can read and write those keys alone.
+func selectsDatabases(src StandaloneUnitSource) bool {
+	if src.DatabasePrefix == nil {
+		return false
+	}
+	if src.Shard == nil {
+		return true
+	}
+	_, ok := src.Shard.(StandaloneShardDatabases)
+	return ok
+}
+
+// exportShard captures src's shard part: the whole snapshot, or, for a
+// unit scoped to databases, only those databases' keys.
+func exportShard(ctx context.Context, src StandaloneUnitSource) ([]byte, error) {
+	if len(src.Unit.Databases) == 0 {
+		return src.Shard.ExportSnapshot(ctx)
+	}
+	dbs, ok := src.Shard.(StandaloneShardDatabases)
+	if !ok || src.DatabasePrefix == nil {
+		return nil, fmt.Errorf("unit %s cannot select databases", src.Unit.Name())
+	}
+	kvs, err := dbs.ReadPrefixes(ctx, unitPrefixes(src))
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(kvs, func(i, j int) bool { return bytes.Compare(kvs[i].Key, kvs[j].Key) < 0 })
+	var buf bytes.Buffer
+	for _, kv := range kvs {
+		writeUvarintBytes(&buf, kv.Key)
+		writeUvarintBytes(&buf, kv.Value)
+	}
+	// The marker keeps the part non-empty (loadUnit refuses a shard unit
+	// without one) and tells it apart from a whole shard snapshot.
+	return append([]byte(shardDatabasesMarker), buf.Bytes()...), nil
+}
+
+// shardDatabasesMarker opens a shard part that holds selected databases'
+// keys rather than the whole shard snapshot.
+const shardDatabasesMarker = "qrdb-shard-databases/1\x00"
+
+// importShard restores src's shard part as exportShard captured it.
+func importShard(ctx context.Context, src StandaloneUnitSource, data []byte) error {
+	if len(src.Unit.Databases) == 0 {
+		return src.Shard.ImportSnapshot(ctx, data)
+	}
+	dbs, ok := src.Shard.(StandaloneShardDatabases)
+	if !ok || src.DatabasePrefix == nil {
+		return fmt.Errorf("unit %s cannot select databases", src.Unit.Name())
+	}
+	if !bytes.HasPrefix(data, []byte(shardDatabasesMarker)) {
+		// A whole-unit backup holds the shard's snapshot, which cannot be
+		// cut by database: restore that tenant whole.
+		return fmt.Errorf("unit %s: the backup holds the whole shard, not selected databases; restore the tenant without databases", src.Unit.Name())
+	}
+	prefixes := unitPrefixes(src)
+	r := bytes.NewReader(data[len(shardDatabasesMarker):])
+	var kvs []ShardKeyValue
+	for r.Len() > 0 {
+		k, err := readUvarintBytes(r)
+		if err != nil {
+			return err
+		}
+		v, err := readUvarintBytes(r)
+		if err != nil {
+			return err
+		}
+		if !hasAnyKeyPrefix(k, prefixes) {
+			return fmt.Errorf("unit %s: key outside the selected databases", src.Unit.Name())
+		}
+		kvs = append(kvs, ShardKeyValue{Key: k, Value: v})
+	}
+	return dbs.WriteKeys(ctx, kvs)
+}
+
 func prefixUpper(prefix []byte) []byte {
 	if len(prefix) == 0 {
 		return nil
@@ -459,7 +555,7 @@ func loadUnit(ctx context.Context, src StandaloneUnitSource, data []byte) (err e
 		}
 	}
 	if src.Shard != nil {
-		if err := src.Shard.ImportSnapshot(ctx, shardPart); err != nil {
+		if err := importShard(ctx, src, shardPart); err != nil {
 			if batch != nil {
 				_ = batch.Rollback()
 			}

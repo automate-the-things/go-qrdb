@@ -107,6 +107,78 @@ func TestStandaloneTenantHooks_RestoreOntoFreshTenant(t *testing.T) {
 	}
 }
 
+// TestTenantShardSources_DatabaseSelection: a tenant unit lists the
+// tenant's databases and where each sits, so a capture naming one database
+// takes only that database's keys off the tenant host shard, and a restore
+// of it onto a fresh tenant writes them there and nothing else.
+func TestTenantShardSources_DatabaseSelection(t *testing.T) {
+	reg := newVolumePooledRegistry(t)
+	registerVolumeTenant(t, reg, "acme")
+	ctx := context.Background()
+	hostReg := NewTenantHostRegistry(reg, &lookupDataRootSource{registry: reg}, volTestLogger())
+	t.Cleanup(func() { _ = hostReg.CloseAll() })
+
+	acme, err := hostReg.Services(ctx, "acme")
+	if err != nil {
+		t.Fatalf("Services acme: %v", err)
+	}
+	defaultKey := string(TenantDatabasePrefix("acme")("default")[0]) + "k"
+	otherKey := string(TenantDatabasePrefix("acme")("other")[0]) + "k"
+	if err := acme.KV.Put(ctx, defaultKey, []byte("default-value")); err != nil {
+		t.Fatalf("KV.Put default: %v", err)
+	}
+	if err := acme.KV.Put(ctx, otherKey, []byte("other-value")); err != nil {
+		t.Fatalf("KV.Put other: %v", err)
+	}
+
+	hooks := StandaloneTenantHooks(reg, hostReg)
+	hooks.Databases = func(context.Context, string) ([]string, error) { return []string{"default", "other"}, nil }
+	tenants := []string{"acme"}
+	provider := service.NewLocalUnitProvider(service.BackupFenceFunc(func(context.Context) (func(), error) { return func() {}, nil }),
+		func(ctx context.Context, create []service.BackupUnit) ([]service.StandaloneUnitSource, error) {
+			return TenantShardSources(ctx, hostReg, tenants, create, hooks)
+		}, "")
+	units, err := provider.Units(ctx)
+	if err != nil || len(units) != 1 || len(units[0].Databases) != 2 {
+		t.Fatalf("Units = %+v, %v; want acme listing default and other", units, err)
+	}
+
+	selected := service.BackupUnit{Kind: service.BackupUnitTenant, TenantID: "acme", Databases: []string{"default"}}
+	capture, err := provider.Capture(ctx, []service.BackupUnit{selected})
+	if err != nil {
+		t.Fatalf("Capture(acme/default): %v", err)
+	}
+
+	if err := provider.RestoreUnit(ctx, selected, capture.Units[0].Data); err == nil {
+		t.Fatal("RestoreUnit onto the existing acme = nil; want refused (not empty)")
+	}
+
+	// The restore target is another node, which does not hold acme: the
+	// restore creates it and writes the default database's keys alone.
+	reg2 := newVolumePooledRegistry(t)
+	hostReg2 := NewTenantHostRegistry(reg2, &lookupDataRootSource{registry: reg2}, volTestLogger())
+	t.Cleanup(func() { _ = hostReg2.CloseAll() })
+	hooks2 := StandaloneTenantHooks(reg2, hostReg2)
+	hooks2.Databases = func(context.Context, string) ([]string, error) { return nil, nil }
+	target := service.NewLocalUnitProvider(service.BackupFenceFunc(func(context.Context) (func(), error) { return func() {}, nil }),
+		func(ctx context.Context, create []service.BackupUnit) ([]service.StandaloneUnitSource, error) {
+			return TenantShardSources(ctx, hostReg2, nil, create, hooks2)
+		}, "")
+	if err := target.RestoreUnit(ctx, selected, capture.Units[0].Data); err != nil {
+		t.Fatalf("RestoreUnit(acme/default) onto a fresh node: %v", err)
+	}
+	dst, err := hostReg2.Services(ctx, "acme")
+	if err != nil {
+		t.Fatalf("Services acme on the target: %v", err)
+	}
+	if got, err := getWhenReadable(ctx, t, dst.KV.Get, defaultKey); err != nil || string(got) != "default-value" {
+		t.Fatalf("restored default key = %q, %v; want default-value", got, err)
+	}
+	if got, err := dst.KV.Get(ctx, otherKey); err == nil {
+		t.Fatalf("the other database's key was restored too: %q", got)
+	}
+}
+
 // TestTenantShardUnit_UnknownTenant refuses a tenant the registry cannot
 // resolve, on both directions.
 func TestTenantShardUnit_UnknownTenant(t *testing.T) {

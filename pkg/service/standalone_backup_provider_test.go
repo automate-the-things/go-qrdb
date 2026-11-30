@@ -530,6 +530,35 @@ func TestStandaloneBackup_FullRestoreChecksEveryUnitFirst(t *testing.T) {
 type memShardUnit struct {
 	data      []byte
 	importErr error
+	// kv is the shard's keyspace as its database-scoped reads and writes
+	// see it.
+	kv map[string]string
+}
+
+func (m *memShardUnit) ReadPrefixes(_ context.Context, prefixes [][]byte) ([]ShardKeyValue, error) {
+	var out []ShardKeyValue
+	for k, v := range m.kv {
+		for _, p := range prefixes {
+			if bytes.HasPrefix([]byte(k), p) {
+				out = append(out, ShardKeyValue{Key: []byte(k), Value: []byte(v)})
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
+func (m *memShardUnit) WriteKeys(_ context.Context, kvs []ShardKeyValue) error {
+	if m.importErr != nil {
+		return m.importErr
+	}
+	if m.kv == nil {
+		m.kv = map[string]string{}
+	}
+	for _, kv := range kvs {
+		m.kv[string(kv.Key)] = string(kv.Value)
+	}
+	return nil
 }
 
 func (m *memShardUnit) ExportSnapshot(context.Context) ([]byte, error) {
@@ -566,13 +595,21 @@ func TestStandaloneBackup_ShardUnitRoundTrip(t *testing.T) {
 			}
 			out := []StandaloneUnitSource{}
 			for id, sh := range shards {
-				out = append(out, StandaloneUnitSource{Unit: BackupUnit{Kind: BackupUnitTenant, TenantID: id}, Shard: fenceChecked{sh, fenced, t}, Created: created[id]})
+				out = append(out, StandaloneUnitSource{
+					Unit:           BackupUnit{Kind: BackupUnitTenant, TenantID: id, Databases: []string{"default", "other"}},
+					Shard:          fenceChecked{sh, fenced, t},
+					DatabasePrefix: func(db string) [][]byte { return [][]byte{[]byte(id + "/" + db + "/")} },
+					Created:        created[id],
+				})
 			}
 			return out, nil
 		}, "")
 	}
 	var srcFenced, dstFenced bool
-	src := map[string]*memShardUnit{"acme": {data: []byte("acme-snapshot")}}
+	src := map[string]*memShardUnit{"acme": {data: []byte("acme-snapshot"), kv: map[string]string{
+		"acme/default/k": "default-value",
+		"acme/other/k":   "other-value",
+	}}}
 	sink := newMapSink()
 	svc := mustNewBackupService(t, nil, WithStandaloneUnits(newProvider(src, &srcFenced)), WithBackupSink(sink)).(*BackupService)
 	info, err := svc.CreateBackup(ctx, standaloneOpts(t))
@@ -596,8 +633,29 @@ func TestStandaloneBackup_ShardUnitRoundTrip(t *testing.T) {
 	if _, err := newProvider(map[string]*memShardUnit{}, &dstFenced).Capture(ctx, []BackupUnit{{Kind: BackupUnitTenant, TenantID: "nobody"}}); !errors.As(err, &notFound) {
 		t.Fatalf("Capture of an unknown unit = %v, want *BackupUnitNotFoundError", err)
 	}
-	if _, err := dsvc.RestoreBackup(ctx, RestoreOptions{BackupID: info.ID, Tenants: []string{"acme"}, Databases: []string{"default"}}); !errors.As(err, &notFound) {
-		t.Fatalf("database selection of a shard unit = %v, want *BackupUnitNotFoundError", err)
+	if _, err := dsvc.RestoreBackup(ctx, RestoreOptions{BackupID: info.ID, Tenants: []string{"acme"}, Databases: []string{"missing"}}); !errors.As(err, &notFound) {
+		t.Fatalf("selection of a database the tenant does not hold = %v, want *BackupUnitNotFoundError", err)
+	}
+
+	// A database-selective backup of a shard unit captures only the named
+	// database's keys, and restores them onto a fresh tenant without
+	// replacing its shard.
+	opts := standaloneOpts(t)
+	opts.Tenants, opts.Databases = []string{"acme"}, []string{"default"}
+	dbInfo, err := svc.CreateBackup(ctx, opts)
+	if err != nil {
+		t.Fatalf("CreateBackup(tenant acme, database default): %v", err)
+	}
+	fresh := map[string]*memShardUnit{}
+	fsvc := mustNewBackupService(t, nil, WithStandaloneUnits(newProvider(fresh, &dstFenced)), WithBackupSink(sink)).(*BackupService)
+	if _, err := fsvc.RestoreBackup(ctx, RestoreOptions{BackupID: dbInfo.ID, Tenants: []string{"acme"}, Databases: []string{"default"}}); err != nil {
+		t.Fatalf("RestoreBackup(tenant acme, database default): %v", err)
+	}
+	if got := fresh["acme"].kv; len(got) != 1 || got["acme/default/k"] != "default-value" {
+		t.Fatalf("restored keys = %v, want only acme/default/k", got)
+	}
+	if got := string(fresh["acme"].data); got != "bootstrap" {
+		t.Fatalf("database restore replaced the shard: %q", got)
 	}
 }
 

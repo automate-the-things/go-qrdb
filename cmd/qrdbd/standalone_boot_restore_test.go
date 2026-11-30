@@ -20,6 +20,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
 // listingDatabases is a database service whose system tenant holds the
@@ -50,7 +51,7 @@ func sortedNames(names ...string) []string {
 // unit's database list always names the default database once, sorted.
 func TestSystemDatabaseLister_SortsDedupsAndAlwaysHoldsDefault(t *testing.T) {
 	list := systemDatabaseLister(listingDatabases{names: []string{"zeta", tenant.DefaultDatabase, "alpha", "zeta"}})
-	got, err := list(context.Background())
+	got, err := list(context.Background(), tenantid.System)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +59,7 @@ func TestSystemDatabaseLister_SortsDedupsAndAlwaysHoldsDefault(t *testing.T) {
 		t.Fatalf("databases = %v, want %v", got, want)
 	}
 	boom := errors.New("catalog unavailable")
-	if _, err := systemDatabaseLister(listingDatabases{err: boom})(context.Background()); !errors.Is(err, boom) {
+	if _, err := systemDatabaseLister(listingDatabases{err: boom})(context.Background(), tenantid.System); !errors.Is(err, boom) {
 		t.Fatalf("lister error = %v, want %v", err, boom)
 	}
 }
@@ -105,7 +106,7 @@ func TestStandaloneUnits_SourcesWithTenantRegistry(t *testing.T) {
 	}
 
 	boom := errors.New("catalog unavailable")
-	units.attachDatabases(func(context.Context) ([]string, error) { return nil, boom })
+	units.attachDatabases(func(context.Context, string) ([]string, error) { return nil, boom })
 	if _, err := units.sources(context.Background(), nil); !errors.Is(err, boom) {
 		t.Fatalf("sources error = %v, want %v", err, boom)
 	}
