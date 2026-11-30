@@ -1,4 +1,4 @@
-# code-review-template: v5.12.14 -- the code review in Gitea or GitHub CI for a pull request
+# code-review-template: v5.12.18 -- the code review in Gitea or GitHub CI for a pull request
 # that carries `code-review` and `task:ready`, routed by its labels through
 # route-labels (labels.md §2). Codex on the `codex` runner reviews every such
 # PR; `agent:opencode` adds an advisory COMMENT review by the opencode job on
@@ -31,6 +31,41 @@
 #                             on a `needs-coordinator` PR after the two-round
 #                             stop (v5.9.8, Tenant Agent m2185); default 3
 #
+# v5.12.18 (2026-11-29, Tenant Agent order 16:21Z (4): 48 superseded runs
+# queued on 11-29, old heads and duplicates): A WORKFLOW CONCURRENCY GROUP
+# FOR THE EVENTS THAT CHANGE OR REOPEN A HEAD. On GitHub, a `synchronize`,
+# `opened`, `reopened` or `ready_for_review` run is in one group per PR,
+# `code-review-pr-<n>`, with cancel-in-progress: a newer such run cancels
+# the PR's older one, queued or in progress, whatever its job. A `labeled`
+# run is in a group of its own (`code-review-run-<run_id>`), so v5.9.4's
+# hazard stays shut: no label (ci:full, dept:*) joins the PR's group, none
+# replaces or cancels a pending review, and v5.12.6's same-head twin (the
+# push's run plus the coordinator's re-added `code-review`) keeps both
+# runs. A Gitea run is in a group of its own too (Gitea cancels an older
+# head's runs on a push). The supersede job (v5.12.8) stays: it reaches a
+# `labeled` run on an older head, which the group does not. Where a cancel
+# is unsafe and why it is not taken: a `labeled` run (v5.9.4, v5.10.10).
+# There is no push trigger, so no main run is ever in the group. The
+# review job's and the gate's groups are unchanged. Its tests:
+# testdata/code-review-v51218-tests.py.
+#
+# v5.12.17 (2026-11-29, owner ruling via the Tenant Agent 14:38Z, "we should
+# allow code reviews for fix branches"; xkey-android #422 sat blocked): a
+# head in this repository on `fix/<slug>`, or on a main-fix branch
+# (`revert/<sha12>`, sdlc.md §2 (4)), is in review scope like a row branch
+# (FIX_BRANCH): the scope job's `row` output is true and the gate takes it
+# past the row check to the Codex verdict. A fork head on such a branch is
+# not (the head repository is read from the live PR). Nothing else in the
+# scope changes; the ci.yml Row check is not touched here. Its tests:
+# testdata/code-review-v51217-tests.py.
+# v5.12.16 (2026-11-27, Tenant Agent order 14:05Z, trusted-firmware #1113): the
+# step `Re-arm auto-merge on the approved head` never arms, and never
+# squash-merges on a clean status, a PR whose live labels carry a hold the
+# factory's LANE_ARM_PR=0 respects: `do-not-finish`, `needs-owner` or
+# `needs-coordinator`. It prints the labels and ends green, leaving the PR
+# unarmed; an arm already on the PR is left to the coordinator. Its tests:
+# testdata/code-review-v51216-tests.py.
+# v5.12.15: an incomplete review is not a finding: codex lists unread files in `unread`, one more pass reads them, and no verdict rests on them.
 # v5.12.14: only code is reviewed, only on a SPEC row PR; a trusted no-code PR is approved without Codex.
 # v5.12.13: drafts are not reviewed. The Codex and opencode guards and posts
 # read the live PR's draft flag, since a queued or re-run job's payload is
@@ -906,11 +941,14 @@ on:
   pull_request_target:
     types: [opened, reopened, synchronize, labeled, ready_for_review]
 
-# v5.9.4: no workflow-level concurrency. A group there takes every run the
-# events create, a run whose job the `if:` skips among them, and a newer
-# pending run replaces an older one: a `ci:full` label could drop the
-# pending review of a new head. The group is the review job's own (below),
-# which a job its `if:` skips never enters.
+# v5.9.4: a group that takes every run the events create lets a newer
+# pending run replace an older one: a `ci:full` label could drop the
+# pending review of a new head. v5.12.18 (header): so only a head-changing
+# event on GitHub shares the PR's group; a `labeled` run, and every Gitea
+# run, is alone in a group named by its run id, which nothing else joins.
+concurrency:
+  group: ${{ github.server_url == 'https://github.com' && github.event.action != 'labeled' && format('code-review-pr-{0}', github.event.pull_request.number) || format('code-review-run-{0}', github.run_id) }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -927,6 +965,8 @@ env:
   NON_CODE_PATHS: '^(docs/.+|\.changelog/.+|(.+/)?changelog\.d/.+|(.+/)?[^/]+\.(md|yml|yaml|toml|json)|(.+/)?[^/]*\.env\.example|(.+/)?(CHANGELOG|LICENSE|ROADMAP)[^/]*|\.github/(CODEOWNERS|ISSUE_TEMPLATE/.+|PULL_REQUEST_TEMPLATE[^/]*)|(.+/)?\.(gitignore|gitattributes|editorconfig|dockerignore|trivyignore|gitleaksignore|markdownlintignore|prettierignore|mailmap))$'
   # A SPEC row branch, as the Row check reads it; code is reviewed only there or under main-fix.
   ROW_BRANCH: '^row/[0-9]+-'
+  # v5.12.17: a fix branch or a main-fix branch, reviewed like a row branch when its head is in this repository.
+  FIX_BRANCH: '^(fix/[A-Za-z0-9][A-Za-z0-9._-]*|revert/[0-9a-f]{12})$'
   # Authors whose non-code PR is approved without a review: the owner and the factory Apps.
   TRUSTED_AUTHORS: '^(jeremyhahn|[A-Za-z0-9-]+-agent\[bot\])$'
   # A live PR (jq) whose no-code change needs no review: its head in this repository, its author trusted.
@@ -974,7 +1014,7 @@ jobs:
       github.event.pull_request.state == 'open' &&
       (github.event.action == 'synchronize' || github.event.action == 'reopened')
       && github.event.pull_request.draft != true
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'bigdisk' }}
     timeout-minutes: 5
     permissions:
       # The cancel only. No contents: nothing is checked out.
@@ -1070,7 +1110,7 @@ jobs:
     # skipped that run's requested review (v5.12.2), so each event's guard
     # runs to the end; it is a short API-only job.
     # Hosted on github.com: the self-hosted runner hook refuses pull_request_target.
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'bigdisk' }}
     # The guard's python runs at most 240 s (its timeout -k 10 240).
     timeout-minutes: 10
     permissions:
@@ -1123,8 +1163,14 @@ jobs:
           labels=$(jq -c '[.labels[]?.name]' <<<"$pr")
           trusted=false
           if jq -e "($TRUSTED_PR) == true" <<<"$pr" >/dev/null; then trusted=true; fi
+          samerepo=false
+          if jq -e '.head.repo.full_name != null and .head.repo.full_name == .base.repo.full_name' <<<"$pr" >/dev/null; then samerepo=true; fi
           row=false
           if [[ $HEAD_REF =~ $ROW_BRANCH ]] || jq -e 'index("main-fix") != null' <<<"$labels" >/dev/null; then
+            row=true
+          fi
+          # v5.12.17: a fix or main-fix branch whose head is in this repository is reviewed like a row branch.
+          if [ "$samerepo" = true ] && [ -n "${FIX_BRANCH:-}" ] && [[ $HEAD_REF =~ $FIX_BRANCH ]]; then
             row=true
           fi
           { echo "code=$code"; echo "row=$row"; echo "trusted=$trusted"; } >> "$GITHUB_OUTPUT"
@@ -3407,6 +3453,14 @@ jobs:
             echo "PR $PR_NUM is a draft; the factory arms it when it is marked ready."
             exit 0
           fi
+          # v5.12.16: a hold label (the ones LANE_ARM_PR=0 respects) is never
+          # armed or merged here, whatever GitHub reads.
+          held=$(jq -r '[.labels[]?.name // empty | select(. == "do-not-finish" or . == "needs-owner" or . == "needs-coordinator")] | join(", ")' <<<"$pr") ||
+            skip "its labels cannot be read"
+          if [ -n "$held" ]; then
+            echo "PR $PR_NUM carries $held; auto-merge is not armed and the PR is not merged here (code-review v5.12.16)."
+            exit 0
+          fi
           if [ "$(jq -r '.auto_merge != null' <<<"$pr")" = true ]; then
             echo "PR $PR_NUM is armed to auto-merge already; GitHub merges it once its required checks pass."
             exit 0
@@ -4038,7 +4092,7 @@ jobs:
     concurrency:
       group: ${{ format('code-review-gate-{0}-{1}', github.event.pull_request.number, github.event.pull_request.head.sha) }}
       cancel-in-progress: true
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'bigdisk' }}
     # v5.12.6 (ruling 580): no twin wait is left, so 10 minutes.
     timeout-minutes: 10
     permissions:
@@ -4158,9 +4212,16 @@ jobs:
             echo "All $n changed files are documentation or configuration: no code changed, so no code review is required."
             exit 0
           fi
-          live_labels=$(get "/pulls/$PR_NUM" | jq -r '.labels[]?.name') || fail "cannot read the labels of PR $PR_NUM"
-          [ "$nocode" = 1 ] || [[ $HEAD_REF =~ $ROW_BRANCH ]] || grep -qx main-fix <<<"$live_labels" ||
-            fail "PR $PR_NUM changes code but is not a SPEC row PR (branch row/<n>-*, or the main-fix label): code is reviewed only on a row PR, so it is not reviewed"
+          live_pr=$(get "/pulls/$PR_NUM") || fail "cannot read PR $PR_NUM"
+          live_labels=$(jq -r '.labels[]?.name' <<<"$live_pr") || fail "cannot read the labels of PR $PR_NUM"
+          # v5.12.17: a fix or main-fix branch whose head is in this repository is reviewed like a row branch.
+          fixbranch=0
+          if [ -n "${FIX_BRANCH:-}" ] && [[ $HEAD_REF =~ $FIX_BRANCH ]] &&
+             jq -e '.head.repo.full_name != null and .head.repo.full_name == .base.repo.full_name' <<<"$live_pr" >/dev/null; then
+            fixbranch=1
+          fi
+          [ "$nocode" = 1 ] || [[ $HEAD_REF =~ $ROW_BRANCH ]] || grep -qx main-fix <<<"$live_labels" || [ "$fixbranch" = 1 ] ||
+            fail "PR $PR_NUM changes code but is not a SPEC row PR (branch row/<n>-*, fix/<slug> or revert/<sha12> in this repository, or the main-fix label): code is reviewed only on a row PR, so it is not reviewed"
           if [ "$nocode" = 1 ]; then
             echo "No code changed, but the PR is from a fork or an untrusted author, so $REVIEWER must approve $EVENT_SHA."
           else

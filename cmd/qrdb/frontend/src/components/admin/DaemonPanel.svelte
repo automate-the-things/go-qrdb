@@ -18,7 +18,7 @@
   import type { Client } from "@qrdb/sdk";
   import { isDesktop } from "@qrdb/sdk";
   import { onMount } from "svelte";
-  import { Play, Square, RotateCw, RefreshCw, XCircle } from "lucide-svelte";
+  import { Play, Square, RotateCw, RefreshCw, XCircle } from "@lucide/svelte";
   import {
     daemonStore,
     updateStatus,

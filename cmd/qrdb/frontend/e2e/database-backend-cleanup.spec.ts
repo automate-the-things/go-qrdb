@@ -46,7 +46,7 @@ const STEP_TIMEOUT = 10_000;
 async function openWizard(page: Page): Promise<void> {
   await page.goto("/");
   await expect(
-    page.locator(".breadcrumbs").getByText("Dashboard"),
+    page.locator(".breadcrumbs").getByText("Home"),
   ).toBeVisible({ timeout: STEP_TIMEOUT });
   await page.locator("aside").getByText("New Database").click();
   await expect(

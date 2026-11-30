@@ -176,25 +176,31 @@ type RetireJoinIdentityRequest struct {
 
 // CapabilitiesResponse describes the compile-time feature set of the QRDB binary.
 type CapabilitiesResponse struct {
-	Mode        string `json:"mode"`
-	KV          bool   `json:"kv"`
-	MVCC        bool   `json:"mvcc"`
-	Transaction bool   `json:"transaction"`
-	Batch       bool   `json:"batch"`
-	Watch       bool   `json:"watch"`
-	Lease       bool   `json:"lease"`
-	Lock        bool   `json:"lock"`
-	Index       bool   `json:"index"`
-	Cluster     bool   `json:"cluster"`
-	Backup      bool   `json:"backup"`
-	Rebalance   bool   `json:"rebalance"`
-	TimeSeries  bool   `json:"timeSeries"`
-	Vector      bool   `json:"vector"`
-	SQL         bool   `json:"sql"`
-	MySQL       bool   `json:"mysql"`
-	PostgreSQL  bool   `json:"postgresql"`
-	Etcd        bool   `json:"etcd"`
-	FTS         bool   `json:"fts"`
+	Mode string `json:"mode"`
+
+	// WireVersion is the wire protocol revision the node speaks: a
+	// monotonic integer bumped only on a breaking wire-schema change,
+	// distinct from the release version.
+	WireVersion uint32 `json:"wireVersion"`
+
+	KV          bool `json:"kv"`
+	MVCC        bool `json:"mvcc"`
+	Transaction bool `json:"transaction"`
+	Batch       bool `json:"batch"`
+	Watch       bool `json:"watch"`
+	Lease       bool `json:"lease"`
+	Lock        bool `json:"lock"`
+	Index       bool `json:"index"`
+	Cluster     bool `json:"cluster"`
+	Backup      bool `json:"backup"`
+	Rebalance   bool `json:"rebalance"`
+	TimeSeries  bool `json:"timeSeries"`
+	Vector      bool `json:"vector"`
+	SQL         bool `json:"sql"`
+	MySQL       bool `json:"mysql"`
+	PostgreSQL  bool `json:"postgresql"`
+	Etcd        bool `json:"etcd"`
+	FTS         bool `json:"fts"`
 
 	// UnencryptedAtRest lists, when seal is enabled, where the node keeps
 	// data on disk outside the barrier's at-rest encryption. Empty otherwise.

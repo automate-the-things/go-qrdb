@@ -443,36 +443,36 @@ func (c *loginClient) FinishLogin(ctx context.Context, req transport.FinishLogin
 
 	// Verify the proof-of-possession BEFORE issuing a bearer. The
 	// resolution step above only maps the (type, lookupKey) to a user; it
-	// does NOT prove the caller holds the credential's private key. When a
-	// verifier is registered for this factor type, it MUST verify the
-	// signature over the BeginLogin challenge. When a proof is supplied but
-	// no verifier is registered, fail closed rather than issue a bearer on
-	// an unverified proof. When neither a verifier nor a proof is present,
-	// possession was established out-of-band (e.g. the mTLS handshake) and
-	// the ceremony proceeds.
-	if verifier := c.transport.factorVerifier(req.Type); verifier != nil {
-		tenantID := entry.tenantID
-		if tenantID == "" && principal != nil {
-			tenantID = principal.TenantID
-		}
-		vc := transport.VerifyChallenge{
-			Type:           req.Type,
-			Nonce:          entry.nonce,
-			Signature:      req.Signature,
-			MethodMetadata: mergeLoginMetadata(entry.metadata, req.MethodMetadata),
-		}
-		if factor != nil {
-			vc.FactorID = factor.ID
-		}
-		if vErr := verifyFactor(ctx, tenantID, verifier, factor, vc); vErr != nil {
-			fid := ""
-			if factor != nil {
-				fid = factor.ID
-			}
-			return nil, &transport.FactorVerificationError{FactorID: fid, Reason: vErr.Error()}
-		}
-	} else if len(req.Signature) > 0 {
+	// does NOT prove the caller holds the credential. Login fails closed
+	// (#1803): a factor type with no registered verifier is refused, and
+	// so is a request without the proof its type requires. mtls is
+	// verified by go-qrdb's built-in verifier against the peer certificate
+	// of the current connection; fido2, piv and pkcs11 need a verifier the
+	// embedding host registered and a signature over the challenge.
+	verifier := c.transport.factorVerifier(req.Type)
+	if verifier == nil {
 		return nil, &transport.FactorTypeUnsupportedError{Type: string(req.Type)}
+	}
+	fid := ""
+	if factor != nil {
+		fid = factor.ID
+	}
+	if req.Type != transport.FactorTypeMTLS && len(req.Signature) == 0 {
+		return nil, &transport.FactorVerificationError{FactorID: fid, Reason: "a " + string(req.Type) + " login requires a signature over the challenge"}
+	}
+	tenantID := entry.tenantID
+	if tenantID == "" {
+		tenantID = principal.TenantID
+	}
+	vc := transport.VerifyChallenge{
+		Type:           req.Type,
+		FactorID:       fid,
+		Nonce:          entry.nonce,
+		Signature:      req.Signature,
+		MethodMetadata: mergeLoginMetadata(entry.metadata, req.MethodMetadata),
+	}
+	if vErr := verifyFactor(ctx, tenantID, verifier, factor, vc); vErr != nil {
+		return nil, &transport.FactorVerificationError{FactorID: fid, Reason: vErr.Error()}
 	}
 
 	hydrator := c.transport.identityHydrator
