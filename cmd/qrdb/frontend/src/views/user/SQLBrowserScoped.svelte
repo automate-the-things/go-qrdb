@@ -29,7 +29,8 @@
   const DEFAULT_QUERY = "SELECT * FROM kv";
   const HISTORY_LIMIT = 20;
 
-  type ResultRow = Record<string, unknown> & { readonly __row: number };
+  /** One result row: its position, and its cells in result.columns order. */
+  type ResultRow = { readonly index: number; readonly cells: readonly unknown[] };
 
   let query = $state(DEFAULT_QUERY);
   let result = $state<SQLQueryResult | null>(null);
@@ -44,12 +45,15 @@
       label: col,
       sortable: true,
       mono: true,
-      value: (r: ResultRow) => cellText(r[col]),
+      value: (r: ResultRow) => cellText(r.cells[i]),
     })),
   );
-  const resultRows: ResultRow[] = $derived(
-    (result === null ? [] : result.rows).map((row, i) => ({ ...row, __row: i })),
-  );
+  // Bookkeeping stays outside the result fields, so a column named like it renders.
+  const resultRows: ResultRow[] = $derived.by(() => {
+    const r = result;
+    if (r === null) return [];
+    return r.rows.map((row, index) => ({ index, cells: r.columns.map((c) => row[c]) }));
+  });
 
   function cellText(v: unknown): string {
     if (v === null || v === undefined) return "";
@@ -162,7 +166,7 @@
         caption="Results"
         columns={resultColumns}
         rows={resultRows}
-        rowkey={(r) => String(r.__row)}
+        rowkey={(r) => String(r.index)}
         pageSize={50}
         data-testid="sql-results"
       >

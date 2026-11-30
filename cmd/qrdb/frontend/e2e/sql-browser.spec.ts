@@ -152,6 +152,27 @@ test.describe("SQL Browser - default query", () => {
     expect(errors).toEqual([]);
   });
 
+  // The row bookkeeping (index, cells) lives outside the result fields: columns
+  // with those names show their own values. (A "__row" column cannot reach the
+  // view in the mocked tier: the SDK rewrites response keys to camelCase.)
+  test("columns named like the row bookkeeping show their own values", async ({ page }) => {
+    await navigateToSQL(page, "sql-kv");
+    await mockSQLResult(page, {
+      columns: ["index", "cells"],
+      rows: [
+        { index: "a", cells: "x" },
+        { index: "b", cells: "y" },
+      ],
+    });
+
+    await clickExecute(page);
+
+    const table = page.getByTestId("sql-results");
+    for (const v of ["a", "b", "x", "y"]) {
+      await expect(table.getByRole("cell", { name: v, exact: true })).toBeVisible({ timeout: 5_000 });
+    }
+    await expect(table.getByRole("cell", { name: "0", exact: true })).toHaveCount(0);
+  });
 
   test("query error displays error alert", async ({ page }) => {
     await navigateToSQL(page, "sql-kv");
