@@ -53,7 +53,7 @@ test.describe("Web mode - cluster topology detection", () => {
       await expect(aside.getByText("Topology", { exact: true })).toBeVisible({
         timeout: LOAD_TIMEOUT,
       });
-      await expect(aside.getByText("Cluster", { exact: true })).toBeVisible({
+      await expect(aside.getByRole("button", { name: "Cluster", exact: true })).toBeVisible({
         timeout: LOAD_TIMEOUT,
       });
     });
@@ -71,7 +71,7 @@ test.describe("Web mode - cluster topology detection", () => {
       await expect(aside.getByText("Topology", { exact: true })).toBeVisible({
         timeout: LOAD_TIMEOUT,
       });
-      await expect(aside.getByText("Cluster", { exact: true })).toBeVisible({
+      await expect(aside.getByRole("button", { name: "Cluster", exact: true })).toBeVisible({
         timeout: LOAD_TIMEOUT,
       });
     });
@@ -92,7 +92,7 @@ test.describe("Web mode - cluster topology detection", () => {
       });
 
       await expect(aside.getByText("Topology", { exact: true })).toHaveCount(0);
-      await expect(aside.getByText("Cluster", { exact: true })).toHaveCount(0);
+      await expect(aside.getByRole("button", { name: "Cluster", exact: true })).toHaveCount(0);
     });
   });
 
@@ -143,9 +143,9 @@ test.describe("Web mode - cluster topology detection", () => {
       // The app shell must be loaded before asserting absence — wait for a
       // stable user-plane element first.
       const aside = page.locator("aside");
-      await expect(aside.getByText("Databases", { exact: true })).toBeVisible({ timeout: LOAD_TIMEOUT });
+      await expect(aside.getByRole("group", { name: "Data", exact: true })).toBeVisible({ timeout: LOAD_TIMEOUT });
 
-      await expect(aside.getByText("Server Admin", { exact: true })).toHaveCount(0);
+      await expect(aside.getByRole("group", { name: "Access", exact: true })).toHaveCount(0);
       await expect(aside.getByText("Users", { exact: true })).toHaveCount(0);
     });
   });

@@ -71,7 +71,7 @@ test.describe("Web mode - server without barrier route", () => {
     // App must reach MainApp — not stall on "Initializing" or show a
     // connection error view.
     await expect(
-      page.locator(".breadcrumbs").getByText("Dashboard"),
+      page.locator(".breadcrumbs").getByText("Home"),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     // The "This Server" built-in profile must show "connected" status in
@@ -106,7 +106,7 @@ test.describe("Web mode - server without barrier route", () => {
     // block on unreachable profiles — but the sidebar must reflect that
     // "This Server" is in an error state.
     await expect(
-      page.locator(".breadcrumbs").getByText("Dashboard").or(
+      page.locator(".breadcrumbs").getByText("Home").or(
         page.getByText(/Unreachable|error/i).first(),
       ),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
