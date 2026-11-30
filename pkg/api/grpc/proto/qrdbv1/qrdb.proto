@@ -2746,6 +2746,10 @@ message CapabilitiesResponse {
     // unencrypted_at_rest lists, when seal is enabled, where the node keeps
     // data on disk outside the barrier's at-rest encryption. Empty otherwise.
     repeated string unencrypted_at_rest = 20;
+    // wire_version is the wire protocol revision the node speaks
+    // (capabilities.WireVersion): a monotonic integer bumped only on a
+    // breaking wire-schema change. It is not the release version.
+    uint32 wire_version = 21;
 }
 
 // StartShardRequest is the request payload for StartShard.

@@ -71,7 +71,7 @@ func Compactor(store *pebblestore.PebbleStorage) func() error {
 		if err := store.Flush(); err != nil {
 			return err
 		}
-		levels, err := store.DB().SSTables()
+		levels, err := store.SSTables()
 		if err != nil {
 			return err
 		}
@@ -242,7 +242,7 @@ func (r *Retirer) retireFiles(ctx context.Context) error {
 	if err := r.store.Delete(rotationKey); err != nil {
 		return fmt.Errorf("rotate write-ahead log: %w", err)
 	}
-	levels, err := r.store.DB().SSTables()
+	levels, err := r.store.SSTables()
 	if err != nil {
 		return err
 	}

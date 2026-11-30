@@ -80,6 +80,42 @@ export interface AuditFilter {
     cursor?: string;
 }
 
+/** The answer of `GET /v1/audit/verify`: the node's local audit chain. */
+export interface AuditVerifyResult {
+    /** True only when every linked file's chain checked out. */
+    readonly verified: boolean;
+    /** What broke; empty when verified. */
+    readonly reason?: string;
+    /** Rotation-set files that carry records and were linked. */
+    readonly files: number;
+    /** Audit records verified, anchors excluded. */
+    readonly records: number;
+    /** The linked files in chain order, head first. */
+    readonly order?: readonly string[];
+    /** Whether the walk reached the chain's origin. */
+    readonly genesis: boolean;
+    /** The hex digest the head continues from; empty at genesis. */
+    readonly seed?: string;
+    /** The hex digest the tail ends on. */
+    readonly handoff?: string;
+}
+
+/** The answer of `GET /v1/audit/replicated/verify`: the raft-replicated chain. */
+export interface ChainContinuityResult {
+    /** True only if every surviving event folds into the chain's head digest. */
+    readonly verified: boolean;
+    /** What broke; empty when verified. */
+    readonly reason?: string;
+    /** Surviving events folded. */
+    readonly records: number;
+    /** The highest surviving sequence number. */
+    readonly head: number;
+    /** The lowest surviving sequence number. */
+    readonly low: number;
+    /** True when the walk reached the chain's origin, not a pruned tail. */
+    readonly genesis: boolean;
+}
+
 /** Paginated audit query response. */
 export interface AuditPage {
     /** Matching audit events in chronological order. */

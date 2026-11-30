@@ -7637,8 +7637,12 @@ type CapabilitiesResponse struct {
 	// unencrypted_at_rest lists, when seal is enabled, where the node keeps
 	// data on disk outside the barrier's at-rest encryption. Empty otherwise.
 	UnencryptedAtRest []string `protobuf:"bytes,20,rep,name=unencrypted_at_rest,json=unencryptedAtRest,proto3" json:"unencrypted_at_rest,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	// wire_version is the wire protocol revision the node speaks
+	// (capabilities.WireVersion): a monotonic integer bumped only on a
+	// breaking wire-schema change. It is not the release version.
+	WireVersion   uint32 `protobuf:"varint,21,opt,name=wire_version,json=wireVersion,proto3" json:"wire_version,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *CapabilitiesResponse) Reset() {
@@ -7809,6 +7813,13 @@ func (x *CapabilitiesResponse) GetUnencryptedAtRest() []string {
 		return x.UnencryptedAtRest
 	}
 	return nil
+}
+
+func (x *CapabilitiesResponse) GetWireVersion() uint32 {
+	if x != nil {
+		return x.WireVersion
+	}
+	return 0
 }
 
 // StartShardRequest is the request payload for StartShard.
@@ -37396,7 +37407,7 @@ const file_pkg_api_grpc_proto_qrdbv1_qrdb_proto_rawDesc = "" +
 	"\x19RetireJoinIdentityRequest\x12\x17\n" +
 	"\anode_id\x18\x01 \x01(\tR\x06nodeId\x12\x16\n" +
 	"\x06reason\x18\x02 \x01(\tR\x06reason\"\x15\n" +
-	"\x13CapabilitiesRequest\"\x83\x04\n" +
+	"\x13CapabilitiesRequest\"\xa6\x04\n" +
 	"\x14CapabilitiesResponse\x12\x0e\n" +
 	"\x02kv\x18\x01 \x01(\bR\x02kv\x12\x12\n" +
 	"\x04mvcc\x18\x02 \x01(\bR\x04mvcc\x12 \n" +
@@ -37421,7 +37432,8 @@ const file_pkg_api_grpc_proto_qrdbv1_qrdb_proto_rawDesc = "" +
 	"postgresql\x12\x12\n" +
 	"\x04etcd\x18\x12 \x01(\bR\x04etcd\x12\x10\n" +
 	"\x03fts\x18\x13 \x01(\bR\x03fts\x12.\n" +
-	"\x13unencrypted_at_rest\x18\x14 \x03(\tR\x11unencryptedAtRest\"\xe0\x01\n" +
+	"\x13unencrypted_at_rest\x18\x14 \x03(\tR\x11unencryptedAtRest\x12!\n" +
+	"\fwire_version\x18\x15 \x01(\rR\vwireVersion\"\xe0\x01\n" +
 	"\x11StartShardRequest\x12\x19\n" +
 	"\bshard_id\x18\x01 \x01(\x04R\ashardId\x12\x1d\n" +
 	"\n" +

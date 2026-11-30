@@ -157,7 +157,7 @@ test("A's credential Delete control is gone while B's /status is held, and no DE
 
   // A: open the credential's detail panel with its Delete control.
   await page.goto("/");
-  await expect(page.locator(".breadcrumbs").getByText("Dashboard")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({ timeout: LOAD_TIMEOUT });
   const aside = page.locator("aside");
   await aside.getByText("Credentials", { exact: true }).click();
   await expect(page.locator(".breadcrumbs").getByText("Credentials")).toBeVisible({ timeout: LOAD_TIMEOUT });

@@ -444,6 +444,11 @@ func New(kvSvc service.KVServicer, adminSvc service.AdminServicer, opts ...Optio
 		loginSessions: newLoginSessionStore(),
 		nowFunc:       func() time.Time { return time.Now().UTC() },
 		life:          &lifecycle{},
+		// go-qrdb's own mtls verifier (#1803); fido2, piv and pkcs11 have
+		// none until the embedding host registers one via WithFactorVerifier.
+		factorVerifiers: map[transport.FactorType]FactorVerifier{
+			transport.FactorTypeMTLS: mtlsFactorVerifier{},
+		},
 	}
 	for _, opt := range opts {
 		opt(t)
@@ -537,7 +542,15 @@ func (t *Transport) isClosed() bool {
 // Request dispatches a generic request to the appropriate service method
 // based on the method name. This is provided for interface compliance;
 // callers should prefer the typed KVClient and AdminClient methods.
+//
+// Request consumes the PIN buffers of any request that implements
+// WipePINs on every return: a refusal before dispatch (closed transport,
+// rejecting ContextBinder, unknown method) wipes them as the dispatched
+// typed method does.
 func (t *Transport) Request(ctx context.Context, method string, req, resp any) error {
+	if w, ok := req.(interface{ WipePINs() }); ok {
+		defer w.WipePINs()
+	}
 	ctx, err := t.admit(ctx, "Request")
 	if err != nil {
 		return err
@@ -1262,6 +1275,7 @@ func (t *Transport) Capabilities(ctx context.Context) (*transport.CapabilitiesRe
 	}
 	return &transport.CapabilitiesResponse{
 		Mode:        caps.Mode,
+		WireVersion: caps.WireVersion,
 		KV:          caps.KV,
 		MVCC:        caps.MVCC,
 		Transaction: caps.Transaction,

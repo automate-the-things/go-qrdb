@@ -17,7 +17,7 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
   import { fly, fade } from "svelte/transition";
-  import { X } from "lucide-svelte";
+  import { X } from "@lucide/svelte";
 
   let {
     open,
