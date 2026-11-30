@@ -68,7 +68,7 @@ async function routeCredentials(page: Page): Promise<void> {
 
 async function openVersioned(page: Page): Promise<void> {
   await page.goto("/");
-  await expect(page.locator(".breadcrumbs").getByText("Dashboard")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({ timeout: LOAD_TIMEOUT });
   await page.locator("aside").getByText("Credentials", { exact: true }).click();
   await expect(page.locator(".breadcrumbs").getByText("Credentials")).toBeVisible({ timeout: LOAD_TIMEOUT });
   await page.getByTestId("credentials-table-row").first().click();

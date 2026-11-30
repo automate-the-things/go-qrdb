@@ -136,6 +136,7 @@ import type {
     UpdateDatabaseCompactionRequest,
     NodeCompactionBody,
     MintJoinTokenResponse,
+    PendingJoinRequest,
     MetricFamily,
     CreateNamespaceResponse,
     Group,
@@ -204,6 +205,8 @@ import type {
     Op,
     PeersResponse,
     TopologyResponse,
+    StartShardRequest,
+    StateHashesResponse,
     RangeOptions,
     RangeResponse,
     RebuildIndexRequest,
@@ -324,7 +327,7 @@ import {
     ConnectionChangedError,
     UnsupportedOptionError,
 } from './errors.js';
-import type { AuditFilter, AuditPage } from './audit.js';
+import type { AuditFilter, AuditPage, AuditVerifyResult, ChainContinuityResult } from './audit.js';
 import {
     createGroupWire,
     groupFromWire,
@@ -855,6 +858,34 @@ export class RestClient implements Client {
             // REST is an authenticated remote transport: the server
             // authorizes the mint itself.
             joinTokenMintable: async (): Promise<boolean> => true,
+            listJoinRequests: async (): Promise<PendingJoinRequest[]> => {
+                this.ensureConnected();
+                const resp = await this.fetchJSON<{ requests?: PendingJoinRequest[] }>(
+                    '/v1/cluster/join-requests',
+                );
+                return resp.requests ?? [];
+            },
+            approveJoinRequest: async (id: string, nodeId: string): Promise<void> => {
+                this.ensureConnected();
+                await this.fetchJSON<unknown>('/v1/cluster/join-requests/approve', {
+                    method: 'POST',
+                    ...jsonBody({ id, node_id: nodeId }),
+                });
+            },
+            rejectJoinRequest: async (id: string, reason: string): Promise<void> => {
+                this.ensureConnected();
+                await this.fetchJSON<unknown>('/v1/cluster/join-requests/reject', {
+                    method: 'POST',
+                    ...jsonBody({ id, reason }),
+                });
+            },
+            retireJoinIdentity: async (nodeId: string, reason: string): Promise<void> => {
+                this.ensureConnected();
+                await this.fetchJSON<unknown>('/v1/cluster/join-identities/retire', {
+                    method: 'POST',
+                    ...jsonBody({ node_id: nodeId, reason }),
+                });
+            },
             addMember: async (
                 shardId: number,
                 replicaId: number,
@@ -885,6 +916,65 @@ export class RestClient implements Client {
                 await this.fetchVoid('/drain', {
                     method: 'POST',
                 });
+            },
+            promoteMember: async (shardId: number, replicaId: number): Promise<void> => {
+                this.ensureConnected();
+                await this.fetchVoid('/membership/promote', {
+                    method: 'POST',
+                    ...jsonBody({ shard_id: shardId, replica_id: replicaId }),
+                });
+            },
+            addObserver: async (
+                shardId: number,
+                replicaId: number,
+                raftAddr: string,
+                identity?: string,
+            ): Promise<void> => {
+                this.ensureConnected();
+                const body: Record<string, unknown> = {
+                    shard_id: shardId,
+                    replica_id: replicaId,
+                    address: raftAddr,
+                };
+                if (identity !== undefined && identity !== '') body.identity = identity;
+                await this.fetchVoid('/membership/add-observer', {
+                    method: 'POST',
+                    ...jsonBody(body),
+                });
+            },
+            transferLeadership: async (shardId: number, replicaId: number): Promise<void> => {
+                this.ensureConnected();
+                await this.fetchVoid('/membership/transfer-leadership', {
+                    method: 'POST',
+                    ...jsonBody({ shard_id: shardId, replica_id: replicaId }),
+                });
+            },
+            startShard: async (req: StartShardRequest): Promise<void> => {
+                this.ensureConnected();
+                const body: Record<string, unknown> = {
+                    shard_id: req.shardId,
+                    replica_id: req.replicaId,
+                    join: req.join,
+                };
+                if (req.members !== undefined) body.members = { ...req.members };
+                await this.fetchVoid('/admin/shards', {
+                    method: 'POST',
+                    ...jsonBody(body),
+                });
+            },
+            stopShard: async (shardId: number): Promise<void> => {
+                this.ensureConnected();
+                await this.fetchVoid(`/admin/shards/${encodeURIComponent(String(shardId))}`, {
+                    method: 'DELETE',
+                });
+            },
+            stateHashes: async (shardIds: readonly number[] = []): Promise<StateHashesResponse> => {
+                this.ensureConnected();
+                const params = new URLSearchParams();
+                for (const id of shardIds) params.append('shard', String(id));
+                const query = params.size > 0 ? `?${params.toString()}` : '';
+                const resp = await this.fetchJSON<StateHashesResponse>(`/admin/state-hashes${query}`);
+                return { ...resp, replicas: resp.replicas ?? [] };
             },
             capabilities: async (): Promise<CapabilitiesResponse> => {
                 this.ensureConnected();
@@ -3321,6 +3411,35 @@ export class RestClient implements Client {
                 }
                 const query = params.size > 0 ? `?${params.toString()}` : '';
                 return this.fetchJSON<AuditPage>(`/v1/audit/events${query}`);
+            },
+            verifyChain: async (): Promise<AuditVerifyResult> => {
+                this.ensureConnected();
+                return this.fetchJSON<AuditVerifyResult>('/v1/audit/verify');
+            },
+            verifyReplicatedChain: async (tenantId?: string): Promise<ChainContinuityResult> => {
+                this.ensureConnected();
+                const query =
+                    tenantId !== undefined && tenantId !== ''
+                        ? `?tenant_id=${encodeURIComponent(tenantId)}`
+                        : '';
+                // The server writes audit.ChainContinuityReport, a Go struct
+                // without JSON tags: the wire keys are its field names.
+                const wire = await this.fetchJSON<{
+                    Verified?: boolean;
+                    Reason?: string;
+                    Records?: number;
+                    Head?: number;
+                    Low?: number;
+                    Genesis?: boolean;
+                }>(`/v1/audit/replicated/verify${query}`);
+                return {
+                    verified: wire.Verified === true,
+                    ...(wire.Reason ? { reason: wire.Reason } : {}),
+                    records: wire.Records ?? 0,
+                    head: wire.Head ?? 0,
+                    low: wire.Low ?? 0,
+                    genesis: wire.Genesis === true,
+                };
             },
         };
     }

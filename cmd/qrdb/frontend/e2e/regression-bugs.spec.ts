@@ -42,7 +42,7 @@ test.describe("Bug 1 - no-barrier wizard sidebar navigation", () => {
 
     // We must be on the Dashboard with no error toast
     await expect(
-      page.locator(".breadcrumbs").getByText("Dashboard"),
+      page.locator(".breadcrumbs").getByText("Home"),
     ).toBeVisible({ timeout: TIMEOUT });
 
     // No "Connection failed" toast should be present — this is the core Bug 1 check
@@ -61,7 +61,7 @@ test.describe("Bug 1 - no-barrier wizard sidebar navigation", () => {
 
     // After wizard, should be in server-admin context (Dashboard visible)
     await expect(
-      page.locator(".breadcrumbs").getByText("Dashboard"),
+      page.locator(".breadcrumbs").getByText("Home"),
     ).toBeVisible({ timeout: TIMEOUT });
 
     // The server node should have admin navigation items accessible

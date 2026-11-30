@@ -64,7 +64,7 @@ async function clickAdminNavItem(page: Page, label: string): Promise<void> {
  * Rebalance are absent — those are covered against a real cluster in
  * cluster-topology.spec.ts). */
 const STANDALONE_ADMIN_ITEMS: readonly string[] = [
-  "Dashboard",
+  "Home",
   "Seal Manager",
   "Tenants",
   "Users",
@@ -155,7 +155,7 @@ test("Backups view lists zero backups against a real empty backend without crash
 
   await clickAdminNavItem(page, "Backups");
   await expect(page.locator(".breadcrumbs").getByText("Backups")).toBeVisible({ timeout: LOAD_TIMEOUT });
-  await expect(page.getByText("No backups found.")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.getByText("No backups yet.")).toBeVisible({ timeout: LOAD_TIMEOUT });
 
   expect(pageErrors).toEqual([]);
 });

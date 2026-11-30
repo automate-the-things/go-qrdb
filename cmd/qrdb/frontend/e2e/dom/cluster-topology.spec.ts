@@ -117,7 +117,7 @@ test("multi-node cluster: Topology view renders all 3 member nodes for the syste
   await expect(shardRow).toContainText("127.0.0.1:63031");
 
   // A leader must be elected (one row shows the Leader/Follower role badge).
-  await expect(shardRow.locator(".badge")).toBeVisible();
+  await expect(shardRow.getByTestId("topology-shard-role")).toBeVisible();
 
   // No UI↔backend drift: the daemon's own topology reports the same 3 nodes.
   const resp = await request.get(`${cluster!.adminUrl}/admin/topology`, { ignoreHTTPSErrors: true });
@@ -176,33 +176,34 @@ test("multi-node cluster: Cluster page requests a real snapshot for the system s
   // Navigate to the Cluster admin page (membership + snapshot management),
   // distinct from the read-only Topology view exercised above.
   await page.locator("aside").getByRole("button", { name: "Cluster", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Cluster Peers" })).toBeVisible({
+  await expect(page.getByRole("heading", { name: "Members" })).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
 
-  const main = page.locator("main");
+  const members = page.getByTestId("cluster-members");
 
-  // The peers table must already reflect the live 3-node membership fetched
+  // The members table must already reflect the live 3-node membership fetched
   // from GET /peers on mount, proving this page -- not just Topology -- talks
   // to the real cluster.
-  await expect(main.locator("table tbody tr").first()).toBeVisible({ timeout: LOAD_TIMEOUT });
-  const peerRowCount = await main.locator("table tbody tr").count();
+  await expect(members.locator("tbody tr").first()).toBeVisible({ timeout: LOAD_TIMEOUT });
+  const peerRowCount = await members.locator("tbody tr").count();
   expect(peerRowCount).toBeGreaterThanOrEqual(3);
 
-  // Drive the Snapshot card: shard 1 is the system Raft group every node
+  // Drive the snapshot sheet: shard 1 is the system Raft group every node
   // joined during cluster boot.
-  const snapshotCard = main.locator(".card", { has: page.getByRole("heading", { name: "Request Snapshot" }) });
-  await snapshotCard.getByPlaceholder("Shard ID").fill("1");
-  await snapshotCard.getByRole("button", { name: "Request Snapshot" }).click();
+  await page.getByTestId("cluster-snapshot").click();
+  const sheet = page.getByTestId("cluster-form-sheet");
+  await sheet.getByLabel("Shard id").fill("1");
+  await sheet.getByTestId("cluster-form-submit").click();
 
   // A real POST /snapshot round-trip to the live leader must succeed --
   // confirmed by the success toast (not a mocked binding).
-  await expect(page.getByRole("alert").getByText("Snapshot requested for shard 1")).toBeVisible({
+  await expect(page.getByText("Snapshot requested for shard 1")).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
 
-  // The form resets after a successful request.
-  await expect(snapshotCard.getByPlaceholder("Shard ID")).toHaveValue("");
+  // The sheet closes after a successful request.
+  await expect(page).not.toHaveURL(/sheet=snapshot/);
 });
 
 test("multi-node cluster: Rebalance page loads a real, zero-hotspots imbalance report without crashing", async ({
@@ -219,25 +220,25 @@ test("multi-node cluster: Rebalance page loads a real, zero-hotspots imbalance r
   await expect(page.getByText("Seal Manager")).toBeVisible({ timeout: LOAD_TIMEOUT });
 
   await page.locator("aside").getByText("Rebalance", { exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Rebalance Plan" })).toBeVisible({
+  await expect(page.getByRole("heading", { name: "Plan", exact: true })).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
 
   const main = page.locator("main");
 
-  // The three stat cards must render: Imbalance Score, Nodes, Hotspots. If
+  // The three stats must render: Imbalance score, Nodes, Hotspots. If
   // report.hotspots were still evaluated unconditionally, the whole section
-  // (including the other two stat cards, which render first) would never
+  // (including the other two stats, which render first) would never
   // reach the DOM because the exception aborts the entire template render.
-  await expect(main.getByText("Imbalance Score")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(main.getByText("Imbalance score")).toBeVisible({ timeout: LOAD_TIMEOUT });
   await expect(main.getByText("Nodes", { exact: true })).toBeVisible();
-  const hotspotsCard = main.locator(".surface-panel", { hasText: "Hotspots" });
+  const hotspotsCard = main.locator("dl > div", { hasText: "Hotspots" });
   await expect(hotspotsCard).toBeVisible();
   await expect(hotspotsCard.getByText("0", { exact: true })).toBeVisible();
 
-  // The Node Load table must also render (proves the render did not abort
-  // partway through, before reaching the section after the stat cards).
-  await expect(main.getByText("Node Load")).toBeVisible();
+  // The node load table must also render (proves the render did not abort
+  // partway through, before reaching the section after the stats).
+  await expect(main.getByRole("heading", { name: "Node load" })).toBeVisible();
 
   // No unhandled JS exception (the "Cannot read properties of undefined
   // (reading 'length')" symptom) fired anywhere during the load.
