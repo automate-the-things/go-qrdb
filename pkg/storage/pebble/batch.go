@@ -153,7 +153,7 @@ func (b *pebbleBatch) NewIterator(opts *storage.IteratorOptions) storage.Iterato
 	if err != nil {
 		return &pebbleIterator{err: err}
 	}
-	return &pebbleIterator{iter: iter, seals: b.store.seals, hooks: b.store.readHooks}
+	return &pebbleIterator{iter: iter, store: b.store}
 }
 
 // Set adds a key-value pair to the batch.
@@ -219,11 +219,11 @@ func (b *pebbleBatch) DeleteRange(start, end []byte) error {
 		// The bounding read sees the store through the batch: the seal
 		// lease comes before it, so a sealed store refuses alike whether
 		// or not the range holds keys.
-		done, err := b.store.admit()
+		adm, err := b.store.admit()
 		if err != nil {
 			return &storage.BatchError{Op: "delete_range", Err: err}
 		}
-		defer done()
+		defer adm.Done()
 		if end, err = unboundedRangeEnd(b.batch, start); err != nil {
 			return &storage.BatchError{Op: "delete_range", Err: err}
 		}

@@ -29,14 +29,12 @@ type pebbleIterator struct {
 	iter   *pebble.Iterator
 	closed atomic.Bool
 	err    error
-	// seals is the store's seal watch, nil when the store has none. An
+	// store is the store (or the admitted view of it) the iterator was
+	// opened on, nil when it has no seal check. An
 	// iterator opened before the barrier seals is invalid from the seal on,
 	// and sealed keeps the *SealedError it met for Error.
-	seals  *SealWatch
+	store  *PebbleStorage
 	sealed error
-	// hooks are the store's read test seams (nil outside the package's
-	// tests): done runs after each move or copy, before its seal check.
-	hooks *readHooks
 }
 
 // sealedAfterRead reports a seal that closed while a move or copy was in
@@ -44,10 +42,12 @@ type pebbleIterator struct {
 // read produced, so a read that straddles the seal serves nothing, not
 // even whether a key was there.
 func (it *pebbleIterator) sealedAfterRead(copies ...[]byte) bool {
-	if it.hooks != nil && it.hooks.done != nil {
-		it.hooks.done()
+	// The store's read test seams (nil outside the package's tests): done
+	// runs after each move or copy, before its seal check.
+	if it.store != nil && it.store.readHooks != nil && it.store.readHooks.done != nil {
+		it.store.readHooks.done()
 	}
-	if err := it.seals.Readable(); err != nil {
+	if err := it.readable(); err != nil {
 		for _, c := range copies {
 			clear(c)
 		}
@@ -72,7 +72,7 @@ func (it *pebbleIterator) usable() bool {
 	if it.iter == nil || it.closed.Load() || it.err != nil || it.sealed != nil {
 		return false
 	}
-	if err := it.seals.Readable(); err != nil {
+	if err := it.readable(); err != nil {
 		it.sealed = err
 		return false
 	}
@@ -80,6 +80,15 @@ func (it *pebbleIterator) usable() bool {
 }
 
 // buildIterOptions translates storage.IteratorOptions to pebble.IterOptions.
+// readable is the seal check of the store the iterator was opened on; an
+// iterator with no store admits every read.
+func (it *pebbleIterator) readable() error {
+	if it.store == nil {
+		return nil
+	}
+	return it.store.readable()
+}
+
 func buildIterOptions(opts *storage.IteratorOptions) *pebble.IterOptions {
 	iterOpts := &pebble.IterOptions{}
 	if opts == nil {
@@ -101,23 +110,23 @@ func buildIterOptions(opts *storage.IteratorOptions) *pebble.IterOptions {
 // newIterator creates a new iterator over the database.
 // Returns a sentinel (nil inner iterator) on error; the error is surfaced
 // via the Error() method.
-func newIterator(db *pebble.DB, opts *storage.IteratorOptions, seals *SealWatch, hooks *readHooks) storage.Iterator {
+func newIterator(db *pebble.DB, opts *storage.IteratorOptions, store *PebbleStorage) storage.Iterator {
 	iterOpts := buildIterOptions(opts)
 	iter, err := db.NewIter(iterOpts)
 	if err != nil {
 		return &pebbleIterator{err: err}
 	}
-	return &pebbleIterator{iter: iter, seals: seals, hooks: hooks}
+	return &pebbleIterator{iter: iter, store: store}
 }
 
 // newSnapshotIterator creates a new iterator over a snapshot.
-func newSnapshotIterator(snap *pebble.Snapshot, opts *storage.IteratorOptions, seals *SealWatch, hooks *readHooks) storage.Iterator {
+func newSnapshotIterator(snap *pebble.Snapshot, opts *storage.IteratorOptions, store *PebbleStorage) storage.Iterator {
 	iterOpts := buildIterOptions(opts)
 	iter, err := snap.NewIter(iterOpts)
 	if err != nil {
 		return &pebbleIterator{err: err}
 	}
-	return &pebbleIterator{iter: iter, seals: seals, hooks: hooks}
+	return &pebbleIterator{iter: iter, store: store}
 }
 
 // SeekToFirst positions the iterator at the first key.
@@ -214,7 +223,7 @@ func (it *pebbleIterator) Value() []byte {
 // error that prevented iterator creation.
 func (it *pebbleIterator) Error() error {
 	if it.sealed == nil && it.iter != nil && !it.closed.Load() {
-		if err := it.seals.Readable(); err != nil {
+		if err := it.readable(); err != nil {
 			it.sealed = err
 		}
 	}

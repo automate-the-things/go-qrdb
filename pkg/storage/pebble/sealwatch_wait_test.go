@@ -3,6 +3,8 @@ package pebble
 import (
 	"sync/atomic"
 	"testing"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/seal/quiesce"
 )
 
 // sealer seals a store one way: through the barrier's sealed state, or by
@@ -206,4 +208,64 @@ func TestPebbleStorage_ReadRechecksServeAnUnsealedStore(t *testing.T) {
 			t.Errorf("%s unsealed = %q, want %q", route.name, v, want)
 		}
 	}
+}
+
+// A List the seal closes under between two of its steps stops there: it
+// returns the *SealedError and none of the keys it had read.
+func TestPebbleStorage_ListCrossingASealReturnsNoKeys(t *testing.T) {
+	for _, sl := range sealers {
+		t.Run(sl.name, func(t *testing.T) {
+			s, seal := sl.open(t)
+			for _, k := range []string{"k/2", "k/3"} {
+				if err := s.Set([]byte(k), []byte("v")); err != nil {
+					t.Fatalf("seed %s: %v", k, err)
+				}
+			}
+			steps := 0
+			s.readHooks = &readHooks{step: func() {
+				steps++
+				if steps == 2 {
+					seal()
+				}
+			}}
+			keys, err := s.List([]byte("k/"))
+			if steps != 2 {
+				t.Fatalf("List took %d steps after the seal; want it to stop at the second", steps)
+			}
+			if len(keys) != 0 {
+				t.Errorf("a List crossing the seal returned %q", keys)
+			}
+			wantSealed(t, "List crossing the seal", err)
+		})
+	}
+}
+
+// Work admitted before the gate closes lists through its own view while the
+// public List is refused.
+func TestPebbleStorage_AdmittedListServedWhilePublicListRefused(t *testing.T) {
+	var gate quiesce.Gate
+	s := sealReadsStore(t, new(atomic.Bool))
+	s.seals.gate = &gate
+	s.seals.lease = gate.Register("reads")
+	adm, err := s.seals.Admit()
+	if err != nil {
+		t.Fatalf("Admit: %v", err)
+	}
+	view := s.Admitted(adm)
+	gate.Close()
+	keys, err := view.List([]byte("k/"))
+	if err != nil || len(keys) != 1 {
+		t.Errorf("admitted List with the gate closed = %q, %v", keys, err)
+	}
+	keys, err = s.List([]byte("k/"))
+	if len(keys) != 0 {
+		t.Errorf("public List with the gate closed returned %q", keys)
+	}
+	wantSealed(t, "public List with the gate closed", err)
+	adm.Done()
+	if err := gate.Drain(-1); err != nil {
+		t.Fatalf("Drain after Done = %v", err)
+	}
+	_, err = view.List([]byte("k/"))
+	wantSealed(t, "admitted List after Done", err)
 }
