@@ -141,9 +141,12 @@ var waiverCategories = []string{"hardware", "oversize"}
 // carries the Codex reviewer, qwen the opencode reviewer's model.
 var reviewRunnerLabels = map[string]string{"codex": reviewJob, "qwen": "review-opencode"}
 
-// ruling862Jobs are ci.yml's ruling 862 legs that load no toolchain image on
-// the pool, the only jobs ruling862RunsOn may route (DS-10476).
-var ruling862Jobs = []string{"coverage-merge", "test-clusterproof", "coverage-fts"}
+// ruling862Jobs are the only ci.yml jobs ruling862RunsOn may route: the
+// ruling 862 legs that load no toolchain image on the pool (DS-10476), and
+// the coverage, test-tags, test-sdk and fips legs, which gate sudo and the
+// cache to github-hosted runners and clean up on self-hosted ones (Infra
+// r2027, Tenant Agent 20:27Z 11-30: the hosted slots go to the reviews).
+var ruling862Jobs = []string{"coverage-merge", "test-clusterproof", "coverage-fts", "coverage", "test-tags", "test-sdk", "fips"}
 
 // releaseLabel is the release pool's runner label, which no job may name.
 const releaseLabel = "release"
@@ -931,9 +934,8 @@ func TestRunnerProblems_Exemptions(t *testing.T) {
 		// and so is the gate's route on any other job.
 		{ciFile, "ci-gate", "${{ (github.event_name != 'pull_request' && github.event_name != 'pull_request_target' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('[\"self-hosted\",\"linux\",\"x64\",\"bigdisk\"]') || 'ubuntu-latest' }}"},
 		{ciFile, "build", gateRunsOn},
-		// DS-10476: the ruling 862 route holds only on the no-image legs.
+		// DS-10476: the ruling 862 route holds only on ruling862Jobs.
 		{ciFile, "build", ruling862RunsOn},
-		{ciFile, "coverage", ruling862RunsOn},
 		{reviewWorkflow, "build", reviewRunsOn},
 	} {
 		if p, _ := runnerProblems(c.file, []byte(label(c.job, c.runsOn))); len(p) == 0 {
