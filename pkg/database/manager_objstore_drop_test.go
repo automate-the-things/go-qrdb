@@ -24,7 +24,9 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/database/databasetest"
 	"github.com/jeremyhahn/go-qrdb/pkg/database/objstoredb"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/shard"
 )
 
 // objstoreDropBarrierManager returns a database barrier manager over an
@@ -80,52 +82,74 @@ func TestManager_DropReclaimsProviderObjectsInEveryBackendState(t *testing.T) {
 		{"raw store", false},
 		{"barrier wrapped", true},
 	}
-	for _, w := range wrappers {
-		for _, st := range states {
-			t.Run(w.name+"/"+st.name, func(t *testing.T) {
-				ctx := context.Background()
-				root := filepath.Join(t.TempDir(), "objects")
-				opts := []database.ManagerOption{database.WithBackendFactory(objstoredb.NewBackendFactory())}
-				if w.barrier {
-					opts = append(opts, database.WithBarrierManager(objstoreDropBarrierManager(t)))
-				}
-				mgr := databasetest.NewManager(nil, t.TempDir(), opts...)
-				t.Cleanup(func() { _ = mgr.Close() })
+	// Ruling 1350: the drop works the same on a standalone node and on a
+	// raft database.
+	modes := []struct {
+		name string
+		raft *database.DatabaseRaftConfig
+	}{
+		{"standalone", nil},
+		{"raft", &database.DatabaseRaftConfig{ClusterMode: database.RaftLocal}},
+	}
+	for _, mode := range modes {
+		for _, w := range wrappers {
+			for _, st := range states {
+				t.Run(mode.name+"/"+w.name+"/"+st.name, func(t *testing.T) {
+					ctx := context.Background()
+					root := filepath.Join(t.TempDir(), "objects")
+					opts := []database.ManagerOption{database.WithBackendFactory(objstoredb.NewBackendFactory())}
+					if w.barrier {
+						opts = append(opts, database.WithBarrierManager(objstoreDropBarrierManager(t)))
+					}
+					mgr := databasetest.NewManager(nil, t.TempDir(), opts...)
+					t.Cleanup(func() { _ = mgr.Close() })
+					if mode.raft != nil {
+						claimer, err := shard.NewClaimer(kvstore.NewMemoryKVStore())
+						if err != nil {
+							t.Fatalf("shard.NewClaimer: %v", err)
+						}
+						mgr.SetShardIDClaimer(claimer)
+					}
 
-				cfg := localObjstore("blobs", root)
-				var db *database.Database
-				var err error
-				if w.barrier {
-					cfg.DataDir = t.TempDir() // a barrier needs a dedicated store
-					cfg.Barrier = &database.DatabaseBarrierConfig{Enabled: true, Mode: "passphrase"}
-					db, err = mgr.CreateWithCredentials(ctx, cfg, seal.MustCredentials(ctx, []byte("test-password")))
-				} else {
-					db, err = mgr.Create(cfg)
-				}
-				if err != nil {
-					t.Fatalf("Create: %v", err)
-				}
-				if _, wrapped := db.Backend().(*database.BarrierBackend); wrapped != w.barrier {
-					t.Fatalf("Backend() barrier wrapped = %v; the %s case needs %v", wrapped, w.name, w.barrier)
-				}
-				if err := db.Backend().Put(ctx, []byte("key"), []byte("v")); err != nil {
-					t.Fatalf("Put: %v", err)
-				}
-				if len(objects(t, root)) == 0 {
-					t.Fatal("no objects written to the provider")
-				}
-				st.apply(t, db)
+					cfg := localObjstore("blobs", root)
+					if mode.raft != nil {
+						raft := *mode.raft
+						cfg.Raft = &raft
+					}
+					var db *database.Database
+					var err error
+					if w.barrier {
+						cfg.DataDir = t.TempDir() // a barrier needs a dedicated store
+						cfg.Barrier = &database.DatabaseBarrierConfig{Enabled: true, Mode: "passphrase"}
+						db, err = mgr.CreateWithCredentials(ctx, cfg, seal.MustCredentials(ctx, []byte("test-password")))
+					} else {
+						db, err = mgr.Create(cfg)
+					}
+					if err != nil {
+						t.Fatalf("Create: %v", err)
+					}
+					if _, wrapped := db.Backend().(*database.BarrierBackend); wrapped != w.barrier {
+						t.Fatalf("Backend() barrier wrapped = %v; the %s case needs %v", wrapped, w.name, w.barrier)
+					}
+					if err := db.Backend().Put(ctx, []byte("key"), []byte("v")); err != nil {
+						t.Fatalf("Put: %v", err)
+					}
+					if len(objects(t, root)) == 0 {
+						t.Fatal("no objects written to the provider")
+					}
+					st.apply(t, db)
 
-				if err := mgr.Drop(ctx, "blobs"); err != nil {
-					t.Fatalf("Drop: %v", err)
-				}
-				if left := objects(t, root); len(left) != 0 {
-					t.Fatalf("Drop left provider objects: %v", left)
-				}
-				if left := objects(t, root+".journal"); len(left) != 0 {
-					t.Fatalf("Drop left journal objects: %v", left)
-				}
-			})
+					if err := mgr.Drop(ctx, "blobs"); err != nil {
+						t.Fatalf("Drop: %v", err)
+					}
+					if left := objects(t, root); len(left) != 0 {
+						t.Fatalf("Drop left provider objects: %v", left)
+					}
+					if left := objects(t, root+".journal"); len(left) != 0 {
+						t.Fatalf("Drop left journal objects: %v", left)
+					}
+				})
+			}
 		}
 	}
 }

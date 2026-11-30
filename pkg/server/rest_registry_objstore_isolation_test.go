@@ -16,12 +16,16 @@ package server
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"path/filepath"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/database/databasetest"
 	"github.com/jeremyhahn/go-qrdb/pkg/database/objstoredb"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/shard"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
@@ -40,52 +44,108 @@ func TestRESTServiceRegistry_ObjstoreDatabaseServedFromItsStoreUnderEveryIsolati
 		tenant.IsolationRaft,
 		tenant.IsolationVolume,
 	}
-	for _, mode := range modes {
-		name := string(mode)
-		if name == "" {
-			name = "unset"
-		}
-		t.Run(name, func(t *testing.T) {
-			ctx := context.Background()
-			mgr := databasetest.NewManager(nil, t.TempDir(), database.WithBackendFactory(objstoredb.NewBackendFactory()))
-			t.Cleanup(func() { _ = mgr.Close() })
-			db, err := mgr.Create(database.DatabaseConfig{
-				TenantID: "acme",
-				Name:     "blobs",
-				Backend:  database.BackendObjstore,
-				Objstore: &database.DatabaseObjstoreConfig{
-					Provider: "local",
-					Settings: map[string]string{"path": filepath.Join(t.TempDir(), "objects")},
-				},
-			})
-			if err != nil {
-				t.Fatalf("Create: %v", err)
-			}
-			nodeStore := newFilledRegistry()
-			reg := NewRESTServiceRegistry(nodeStore, nil, tenantid.System,
-				WithRegistryDatabaseManager(mgr),
-				WithTenantServicer(&isolationTenantServicer{isolation: mode}),
-			)
-
-			kv, err := reg.KVService("acme", "blobs")
-			if err != nil {
-				t.Fatalf("KVService under %s isolation: %v", name, err)
-			}
-			if err := kv.Put(ctx, "k", []byte("v")); err != nil {
-				t.Fatalf("Put: %v", err)
-			}
-			if got, err := kv.Get(ctx, "k"); err != nil || string(got) != "v" {
-				t.Fatalf("Get through the registry = %q, %v; want \"v\"", got, err)
-			}
-			if got, err := db.Backend().Get(ctx, []byte("k")); err != nil || string(got) != "v" {
-				t.Fatalf("the write is not in the database's own store: %q, %v", got, err)
-			}
-			if got, err := nodeStore.Default().KV.Get(ctx, tenant.ComposeNamespace("acme", "blobs")+"k"); err == nil && got != nil {
-				t.Fatalf("the write reached the node's shared store: %q, %v", got, err)
-			}
-			if _, err := reg.KVService("other", "blobs"); err == nil {
-				t.Fatal("another tenant resolved acme's objstore database")
-			}
-		})
+	// Ruling 1350: every isolation mode is served the same way for a
+	// standalone database and a raft one.
+	clusters := []struct {
+		name string
+		raft *database.DatabaseRaftConfig
+	}{
+		{"standalone", nil},
+		{"raft", &database.DatabaseRaftConfig{ClusterMode: database.RaftLocal}},
 	}
+	for _, cluster := range clusters {
+		for _, mode := range modes {
+			name := string(mode)
+			if name == "" {
+				name = "unset"
+			}
+			t.Run(cluster.name+"/"+name, func(t *testing.T) {
+				ctx := context.Background()
+				mgr := databasetest.NewManager(nil, t.TempDir(), database.WithBackendFactory(objstoredb.NewBackendFactory()))
+				t.Cleanup(func() { _ = mgr.Close() })
+				var raft *database.DatabaseRaftConfig
+				if cluster.raft != nil {
+					claimer, err := shard.NewClaimer(kvstore.NewMemoryKVStore())
+					if err != nil {
+						t.Fatalf("shard.NewClaimer: %v", err)
+					}
+					mgr.SetShardIDClaimer(claimer)
+					r := *cluster.raft
+					raft = &r
+				}
+				root := filepath.Join(t.TempDir(), "objects")
+				db, err := mgr.Create(database.DatabaseConfig{
+					TenantID: "acme",
+					Name:     "blobs",
+					Backend:  database.BackendObjstore,
+					Objstore: &database.DatabaseObjstoreConfig{
+						Provider: "local",
+						Settings: map[string]string{"path": root},
+					},
+					Raft: raft,
+				})
+				if err != nil {
+					t.Fatalf("Create: %v", err)
+				}
+				nodeStore := newFilledRegistry()
+				reg := NewRESTServiceRegistry(nodeStore, nil, tenantid.System,
+					WithRegistryDatabaseManager(mgr),
+					WithTenantServicer(&isolationTenantServicer{isolation: mode}),
+				)
+
+				kv, err := reg.KVService("acme", "blobs")
+				if err != nil {
+					t.Fatalf("KVService under %s isolation: %v", name, err)
+				}
+				if err := kv.Put(ctx, "k", []byte("v")); err != nil {
+					t.Fatalf("Put: %v", err)
+				}
+				if got, err := kv.Get(ctx, "k"); err != nil || string(got) != "v" {
+					t.Fatalf("Get through the registry = %q, %v; want \"v\"", got, err)
+				}
+				if got, err := db.Backend().Get(ctx, []byte("k")); err != nil || string(got) != "v" {
+					t.Fatalf("the write is not in the database's own store: %q, %v", got, err)
+				}
+				if got, err := nodeStore.Default().KV.Get(ctx, tenant.ComposeNamespace("acme", "blobs")+"k"); err == nil && got != nil {
+					t.Fatalf("the write reached the node's shared store: %q, %v", got, err)
+				}
+				if _, err := reg.KVService("other", "blobs"); err == nil {
+					t.Fatal("another tenant resolved acme's objstore database")
+				}
+
+				if err := mgr.DropForTenant(tenant.WithTenantID(ctx, "acme"), "blobs"); err != nil {
+					t.Fatalf("Drop: %v", err)
+				}
+				if left := providerFiles(t, root); len(left) != 0 {
+					t.Fatalf("Drop left provider objects: %v", left)
+				}
+				if _, err := reg.KVService("acme", "blobs"); err == nil {
+					t.Fatal("the dropped objstore database still resolves")
+				}
+			})
+		}
+	}
+}
+
+// providerFiles lists the files under a local provider root; a root that
+// does not exist holds none.
+func providerFiles(t *testing.T, root string) []string {
+	t.Helper()
+	var files []string
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
+			return err
+		}
+		if !d.IsDir() {
+			files = append(files, path)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk %s: %v", root, err)
+	}
+	return files
 }
