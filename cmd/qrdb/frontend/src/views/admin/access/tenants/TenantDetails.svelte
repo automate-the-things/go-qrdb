@@ -3,7 +3,8 @@
   SPDX-License-Identifier: Apache-2.0
 
   TenantDetails: a tenant's name, isolation type, description and metadata.
-  Metadata is edited as one key=value pair per line.
+  Metadata is edited as a JSON object of string values and sent only when
+  the text changed: the update replaces the whole map.
 -->
 <script lang="ts">
   import type { Client, TenantInfo, TenantIsolationType } from "@qrdb/sdk";
@@ -32,28 +33,37 @@
   let name = $state(t0.name);
   let isolationType: TenantIsolationType = $state(t0.isolationType ?? "prefix");
   let description = $state(t0.description ?? "");
-  let metadataText = $state(formatMetadata(t0.metadata));
+  // The update replaces the whole metadata map, so the text round-trips it
+  // exactly (JSON, no trimming) and is sent only when the operator edited it.
+  const metadataText0 = formatMetadata(t0.metadata);
+  let metadataText = $state(metadataText0);
   let metadataError = $state("");
   let saving = $state(false);
 
   function formatMetadata(m: Readonly<Record<string, string>> | undefined): string {
-    return Object.entries(m ?? {})
-      .map(([k, v]) => `${k}=${v}`)
-      .join("\n");
+    return JSON.stringify(m ?? {}, null, 2);
   }
 
-  /** Parses key=value lines; returns null and sets the error on a bad line. */
+  /** Parses a JSON object of string values; returns null and sets the error otherwise. */
   function parseMetadata(text: string): Record<string, string> | null {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      metadataError = 'Write the metadata as a JSON object, such as {"team": "ops"}.';
+      return null;
+    }
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+      metadataError = 'Write the metadata as a JSON object, such as {"team": "ops"}.';
+      return null;
+    }
     const out: Record<string, string> = {};
-    for (const raw of text.split("\n")) {
-      const line = raw.trim();
-      if (line === "") continue;
-      const eq = line.indexOf("=");
-      if (eq <= 0) {
-        metadataError = `Write each pair as key=value. "${line}" has no key.`;
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof v !== "string") {
+        metadataError = `Every metadata value is a string: "${k}" is not.`;
         return null;
       }
-      out[line.slice(0, eq).trim()] = line.slice(eq + 1).trim();
+      out[k] = v;
     }
     return out;
   }
@@ -61,8 +71,11 @@
   async function save(e: SubmitEvent): Promise<void> {
     e.preventDefault();
     metadataError = "";
-    const metadata = parseMetadata(metadataText);
-    if (metadata === null) return;
+    let metadata: Record<string, string> | null = null;
+    if (metadataText !== metadataText0) {
+      metadata = parseMetadata(metadataText);
+      if (metadata === null) return;
+    }
     saving = true;
     try {
       const trimmed = name.trim();
@@ -70,7 +83,7 @@
         ...(trimmed ? { name: trimmed } : {}),
         isolationType,
         description: description.trim(),
-        metadata,
+        ...(metadata !== null ? { metadata } : {}),
       });
       showToast("success", `Tenant ${tenant.id} saved.`);
       onsaved(resp.tenant);
@@ -103,7 +116,7 @@
         <TextInput {...a} bind:value={description} data-testid="tenant-description-input" />
       {/snippet}
     </Field>
-    <Field label="Metadata" hint="One key=value pair per line." error={metadataError}>
+    <Field label="Metadata" hint={'A JSON object of string values, such as {"team": "ops"}. Saved only when changed.'} error={metadataError}>
       {#snippet control(a)}
         <PemInput {...a} rows={4} bind:value={metadataText} data-testid="tenant-metadata-input" />
       {/snippet}
