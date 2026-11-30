@@ -929,7 +929,8 @@ describe('audit chain verify', () => {
 
     it('verifies the replicated chain for a tenant', async () => {
         const client = await connectedClient();
-        const calls = installMockFetch({ verified: false, reason: 'gap at 9', records: 8, head: 8, low: 1, genesis: true });
+        // audit.ChainContinuityReport has no JSON tags: Go field names on the wire.
+        const calls = installMockFetch({ Verified: false, Reason: 'gap at 9', Records: 8, Head: 8, Low: 1, Genesis: true });
 
         const got = await client.audit.verifyReplicatedChain('acme');
         await client.audit.verifyReplicatedChain();

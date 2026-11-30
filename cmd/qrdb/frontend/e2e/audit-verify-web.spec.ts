@@ -35,7 +35,8 @@ test.describe("Audit page chain verify (web/REST transport)", () => {
       return route.fulfill({
         status: 200,
         contentType: "application/json",
-        body: JSON.stringify({ verified: true, records: 12, head: 30, low: 19, genesis: false }),
+        // audit.ChainContinuityReport has no JSON tags: Go field names on the wire.
+        body: JSON.stringify({ Verified: true, Records: 12, Head: 30, Low: 19, Genesis: false }),
       });
     });
     await openAudit(page);

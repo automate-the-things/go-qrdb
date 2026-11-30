@@ -183,6 +183,30 @@ webTest.describe("Dashboard Metrics card (web mode)", () => {
     await expect(rows.first()).toHaveAttribute("data-family", "qrdb_refreshed");
   });
 
+  webTest("a failed scrape after a good one shows its error and keeps the data", async ({
+    page,
+  }) => {
+    let calls = 0;
+    await routeMetrics(page, (route) => {
+      calls++;
+      if (calls === 1) {
+        return route.fulfill({ status: 200, contentType: "text/plain", body: EXPOSITION });
+      }
+      return route.fulfill({ status: 500, contentType: "text/plain", body: "gatherer exploded" });
+    });
+    await gotoMetrics(page);
+
+    const rows = page.getByTestId("metrics-family");
+    await expect(rows).toHaveCount(3, { timeout: LOAD_TIMEOUT });
+    await expect(page.getByTestId("metrics-error")).toHaveCount(0);
+
+    await page.getByTestId("metrics-refresh").click();
+    const alert = page.getByTestId("metrics-error");
+    await expect(alert).toContainText("Metrics did not load");
+    await expect(alert).toContainText("last successful scrape");
+    await expect(rows).toHaveCount(3);
+  });
+
   webTest("a 500 from /metrics says what failed", async ({ page }) => {
     await routeMetrics(page, (route) =>
       route.fulfill({ status: 500, contentType: "text/plain", body: "gatherer exploded" }),

@@ -209,8 +209,15 @@
       />
     </div>
 
+    {#if error !== ""}
+      <!-- A failed scrape shows even after a good one: the table keeps the
+           last good data, and the alert says it is stale. -->
+      <p role="alert" class="text-sm text-wax" data-testid="metrics-error">
+        {error}{loaded ? " The table shows the last successful scrape." : ""}
+      </p>
+    {/if}
     {#if error !== "" && !loaded}
-      <p role="alert" class="text-sm text-wax" data-testid="metrics-error">{error}</p>
+      <!-- Nothing loaded yet: the alert above is the page. -->
     {:else if !loaded}
       <Skeleton lines={6} label="Loading metrics" />
     {:else if shown.length === 0}

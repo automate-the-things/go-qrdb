@@ -3351,7 +3351,24 @@ export class RestClient implements Client {
                     tenantId !== undefined && tenantId !== ''
                         ? `?tenant_id=${encodeURIComponent(tenantId)}`
                         : '';
-                return this.fetchJSON<ChainContinuityResult>(`/v1/audit/replicated/verify${query}`);
+                // The server writes audit.ChainContinuityReport, a Go struct
+                // without JSON tags: the wire keys are its field names.
+                const wire = await this.fetchJSON<{
+                    Verified?: boolean;
+                    Reason?: string;
+                    Records?: number;
+                    Head?: number;
+                    Low?: number;
+                    Genesis?: boolean;
+                }>(`/v1/audit/replicated/verify${query}`);
+                return {
+                    verified: wire.Verified === true,
+                    ...(wire.Reason ? { reason: wire.Reason } : {}),
+                    records: wire.Records ?? 0,
+                    head: wire.Head ?? 0,
+                    low: wire.Low ?? 0,
+                    genesis: wire.Genesis === true,
+                };
             },
         };
     }

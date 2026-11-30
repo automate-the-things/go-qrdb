@@ -1336,7 +1336,25 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
           },
           Capabilities: async () => {
             maybeReject("AdminBinding.Capabilities");
-            return { features: [] };
+            // The Go binding returns *transport.CapabilitiesResponse: one
+            // boolean per feature, keyed by its JSON tag.
+            const raft = getState().serverMode === "raft";
+            return {
+              mode: raft ? "raft" : "standalone",
+              kv: true,
+              mvcc: true,
+              transaction: true,
+              batch: true,
+              watch: true,
+              lease: true,
+              lock: true,
+              index: true,
+              cluster: raft,
+              backup: true,
+              rebalance: raft,
+              timeSeries: false,
+              vector: false,
+            };
           },
           // NodeCompaction and SetNodeCompaction mirror AdminBinding: the Go
           // *DatabaseCompactionConfig is null when no policy is set, and a
