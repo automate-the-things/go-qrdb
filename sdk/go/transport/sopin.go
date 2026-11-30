@@ -23,8 +23,11 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strconv"
 	"sync"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
@@ -84,17 +87,151 @@ func (s Secret) MarshalJSON() ([]byte, error) {
 	return json.Marshal(string(s))
 }
 
-// UnmarshalJSON decodes a JSON string (or null) into the secret.
+// UnmarshalJSON decodes a JSON string (or null) into the secret. It decodes
+// straight into a new byte slice, with no Go string copy, and wipes the
+// bytes the secret held before: an object that repeats a PIN field decodes
+// it once per occurrence, and only the last buffer reaches the caller's
+// wipe. A refused input leaves the held value as it was.
 func (s *Secret) UnmarshalJSON(data []byte) error {
 	if string(data) == "null" {
+		s.Wipe()
+		*s = nil
 		return nil
 	}
-	var str string
-	if err := json.Unmarshal(data, &str); err != nil {
+	if len(data) < 2 || data[0] != '"' || data[len(data)-1] != '"' {
+		return &json.UnmarshalTypeError{Value: "non-string", Type: reflect.TypeOf(Secret(nil))}
+	}
+	out, err := unquoteSecret(data[1 : len(data)-1])
+	if err != nil {
 		return err
 	}
-	*s = Secret(str)
+	s.Wipe()
+	*s = out
 	return nil
+}
+
+// SecretSyntaxError reports a JSON string a Secret could not decode. It
+// never carries the input: the input is the secret.
+type SecretSyntaxError struct{}
+
+func (e *SecretSyntaxError) Error() string {
+	return "transport: secret is not a valid JSON string"
+}
+
+// unquoteSecret decodes the body of a JSON string straight into a new byte
+// slice, so no Go string copy of the secret exists. It follows
+// encoding/json's string decoding: invalid UTF-8 and unpaired surrogates
+// become U+FFFD. On error the partial output is wiped.
+func unquoteSecret(body []byte) (Secret, error) {
+	out := make([]byte, 0, len(body))
+	fail := func() (Secret, error) {
+		clear(out[:cap(out)])
+		return nil, &SecretSyntaxError{}
+	}
+	for i := 0; i < len(body); {
+		c := body[i]
+		switch {
+		case c == '\\':
+			if i+1 >= len(body) {
+				return fail()
+			}
+			switch e := body[i+1]; e {
+			case '"', '\\', '/':
+				out = appendWiping(out, e)
+			case 'b':
+				out = appendWiping(out, '\b')
+			case 'f':
+				out = appendWiping(out, '\f')
+			case 'n':
+				out = appendWiping(out, '\n')
+			case 'r':
+				out = appendWiping(out, '\r')
+			case 't':
+				out = appendWiping(out, '\t')
+			case 'u':
+				r := hex4(body[i+2:])
+				if r < 0 {
+					return fail()
+				}
+				i += 6
+				if utf16.IsSurrogate(r) {
+					r2 := rune(-1)
+					if i+1 < len(body) && body[i] == '\\' && body[i+1] == 'u' {
+						r2 = hex4(body[i+2:])
+					}
+					if dec := utf16.DecodeRune(r, r2); dec != utf8.RuneError {
+						r = dec
+						i += 6
+					} else {
+						r = utf8.RuneError
+					}
+				}
+				out = appendRuneWiping(out, r)
+				continue
+			default:
+				return fail()
+			}
+			i += 2
+		case c == '"' || c < 0x20:
+			return fail()
+		case c < utf8.RuneSelf:
+			out = appendWiping(out, c)
+			i++
+		default:
+			r, size := utf8.DecodeRune(body[i:])
+			if r == utf8.RuneError && size == 1 {
+				out = appendRuneWiping(out, utf8.RuneError)
+			} else {
+				out = appendWiping(out, body[i:i+size]...)
+			}
+			i += size
+		}
+	}
+	return out, nil
+}
+
+// hex4 reads the four hex digits of a \u escape, or returns -1.
+func hex4(b []byte) rune {
+	if len(b) < 4 {
+		return -1
+	}
+	var r rune
+	for _, c := range b[:4] {
+		switch {
+		case '0' <= c && c <= '9':
+			c -= '0'
+		case 'a' <= c && c <= 'f':
+			c = c - 'a' + 10
+		case 'A' <= c && c <= 'F':
+			c = c - 'A' + 10
+		default:
+			return -1
+		}
+		r = r*16 + rune(c)
+	}
+	return r
+}
+
+// appendWiping appends b to dst; when dst must grow, the old backing array
+// is wiped after the copy, so no stale copy of the secret is left behind.
+func appendWiping(dst []byte, b ...byte) []byte {
+	if len(dst)+len(b) > cap(dst) {
+		grown := make([]byte, len(dst), 2*cap(dst)+len(b))
+		copy(grown, dst)
+		clear(dst[:cap(dst)])
+		dst = grown
+	}
+	return append(dst, b...)
+}
+
+// appendRuneWiping appends the UTF-8 encoding of r to dst and wipes the
+// scratch it encoded into.
+func appendRuneWiping(dst []byte, r rune) []byte {
+	var buf [utf8.UTFMax]byte
+	n := utf8.EncodeRune(buf[:], r)
+	dst = appendWiping(dst, buf[:n]...)
+	clear(buf[:])
+	return dst
 }
 
 // Wipe zeroes the secret's bytes in place.

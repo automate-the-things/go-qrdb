@@ -82,6 +82,99 @@ func TestSecret_UnmarshalNullAndNonString(t *testing.T) {
 	}
 }
 
+// TestSecret_RepeatedFieldWipesTheReplacedBuffer pins #1809: a JSON object
+// that repeats a PIN field decodes the field once per occurrence, and every
+// decode but the last replaces a buffer the handler's deferred wipe never
+// sees. UnmarshalJSON must zero the buffer it replaces.
+func TestSecret_RepeatedFieldWipesTheReplacedBuffer(t *testing.T) {
+	type form struct {
+		SOPin Secret `json:"so_pin"`
+	}
+	var f form
+	if err := json.Unmarshal([]byte(`{"so_pin":"1111"}`), &f); err != nil {
+		t.Fatalf("first decode: %v", err)
+	}
+	first := f.SOPin
+	if string(first) != "1111" {
+		t.Fatalf("first decode = %q", first)
+	}
+	if err := json.Unmarshal([]byte(`{"so_pin":"2222","so_pin":"3333"}`), &f); err != nil {
+		t.Fatalf("repeated decode: %v", err)
+	}
+	if string(f.SOPin) != "3333" {
+		t.Fatalf("last occurrence = %q, want 3333", f.SOPin)
+	}
+	if !bytes.Equal(first, make([]byte, len(first))) {
+		t.Fatal("the replaced PIN buffer is not zero")
+	}
+
+	var s Secret
+	if err := s.UnmarshalJSON([]byte(`"4444"`)); err != nil {
+		t.Fatalf("direct decode: %v", err)
+	}
+	held := s
+	if err := s.UnmarshalJSON([]byte(`"5555"`)); err != nil {
+		t.Fatalf("direct second decode: %v", err)
+	}
+	if !bytes.Equal(held, make([]byte, len(held))) || string(s) != "5555" {
+		t.Fatalf("direct replace: held %v, now %q", []byte(held), s)
+	}
+}
+
+// TestSecret_NullWipesTheHeldBuffer: a JSON null after a value clears the
+// secret, and the bytes it held are zeroed rather than dropped.
+func TestSecret_NullWipesTheHeldBuffer(t *testing.T) {
+	type form struct {
+		SOPin Secret `json:"so_pin"`
+	}
+	var f form
+	if err := json.Unmarshal([]byte(`{"so_pin":"1111"}`), &f); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	held := f.SOPin
+	if err := json.Unmarshal([]byte(`{"so_pin":null}`), &f); err != nil {
+		t.Fatalf("null decode: %v", err)
+	}
+	if f.SOPin != nil {
+		t.Fatalf("null left %q", f.SOPin)
+	}
+	if !bytes.Equal(held, make([]byte, len(held))) {
+		t.Fatal("null left the held PIN buffer unwiped")
+	}
+}
+
+// TestSecret_DecodeMatchesEncodingJSON: the byte-level decoder agrees with
+// encoding/json's string decoding on every escape form, and refuses what
+// encoding/json refuses, without touching the held value.
+func TestSecret_DecodeMatchesEncodingJSON(t *testing.T) {
+	for _, raw := range []string{
+		`""`, `"1234"`, `"\"\\\/"`, `"\b\f\n\r\t"`, `"é€"`,
+		`"😀"`, `"\ud83d"`, `"\ud83dx"`, `"\ud83dA"`, `"\ude00"`,
+		"\"\xff\"", "\"a\xc3\"", `"é😀"`,
+	} {
+		var want string
+		if err := json.Unmarshal([]byte(raw), &want); err != nil {
+			t.Fatalf("%s: encoding/json: %v", raw, err)
+		}
+		var s Secret
+		if err := s.UnmarshalJSON([]byte(raw)); err != nil {
+			t.Fatalf("%s: %v", raw, err)
+		}
+		if string(s) != want {
+			t.Fatalf("%s: decoded %q, encoding/json %q", raw, s, want)
+		}
+	}
+	for _, raw := range []string{`"\x"`, `"\u12"`, `"\u12g4"`, `"a`, "\"a\x01\"", `"a"b"`, `"\"`, `1234`, `{}`} {
+		s := Secret("keep")
+		if err := s.UnmarshalJSON([]byte(raw)); err == nil {
+			t.Fatalf("%s: decoded as %q", raw, s)
+		}
+		if string(s) != "keep" {
+			t.Fatalf("%s: a refused decode changed the held value to %q", raw, s)
+		}
+	}
+}
+
 func TestSecret_WipeZeroesInPlace(t *testing.T) {
 	s := Secret("1234")
 	alias := []byte(s)
