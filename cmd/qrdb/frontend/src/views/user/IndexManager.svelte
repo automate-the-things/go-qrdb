@@ -21,7 +21,7 @@
   import FormModal from "../../components/FormModal.svelte";
   import ConfirmModal from "../../components/ConfirmModal.svelte";
   import { showToast } from "../../stores/toast.svelte.ts";
-  import { Search, ScanLine } from "lucide-svelte";
+  import { Search, ScanLine } from "@lucide/svelte";
   import PageHeader from "../../components/PageHeader.svelte";
 
   let { client }: { client: Client } = $props();
