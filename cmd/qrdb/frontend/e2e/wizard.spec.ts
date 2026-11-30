@@ -46,7 +46,7 @@ async function openCreateWizard(page: import("@playwright/test").Page): Promise<
   await page.goto("/");
   // Wait for the app to load into MainApp
   await expect(
-    page.locator(".breadcrumbs").getByText("Dashboard"),
+    page.locator(".breadcrumbs").getByText("Home"),
   ).toBeVisible({ timeout: INIT_TIMEOUT });
   // Click the "New Database" button in the sidebar
   await page.locator("aside").getByText("New Database").click();

@@ -1,0 +1,20 @@
+// The base of make test-proto-breaking: additive/ and break/ are compared with it.
+syntax = "proto3";
+
+package fixture.v1;
+
+import "qrdb/v1/shared.proto";
+
+message GetRequest {
+  string key = 1;
+  qrdb.v1.Scope scope = 2;
+}
+
+message GetResponse {
+  bytes value = 1;
+  uint64 revision = 2;
+}
+
+service FixtureService {
+  rpc Get(GetRequest) returns (GetResponse);
+}
