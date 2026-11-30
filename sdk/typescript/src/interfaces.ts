@@ -1722,8 +1722,13 @@ export interface SealClient {
      */
     generateRecoveryKeys(req: GenerateRecoveryKeysRequest): Promise<RecoveryKeysResult>;
 
-    /** Destroys the system barrier's recovery key and its shares. */
-    deleteRecoveryKeys(): Promise<void>;
+    /**
+     * Destroys the system barrier's recovery key and its shares.
+     *
+     * @param soPin - The SO PIN, sent as X-QRDB-SO-PIN (https only) when
+     *   auth.so_dual_factor requires it; omitted or empty sends none.
+     */
+    deleteRecoveryKeys(soPin?: string): Promise<void>;
 
     /** Reports whether the system barrier has a recovery key. */
     hasRecoveryKeys(): Promise<boolean>;

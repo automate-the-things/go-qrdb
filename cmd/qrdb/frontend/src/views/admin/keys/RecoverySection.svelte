@@ -28,6 +28,7 @@
   let threshold = $state("2");
   let soPin = $state("");
   let confirmDelete = $state(false);
+  let deletePin = $state("");
   let busy = $state(false);
 
   function isUnavailable(err: unknown): boolean {
@@ -67,9 +68,10 @@
   async function destroy(): Promise<void> {
     busy = true;
     try {
-      await client.seal.deleteRecoveryKeys();
+      await client.seal.deleteRecoveryKeys(deletePin === "" ? undefined : deletePin);
       showToast("success", "Recovery key destroyed");
       confirmDelete = false;
+      deletePin = "";
       await loadStatus();
     } catch (err: unknown) {
       showToast("error", err instanceof Error ? err.message : "The recovery key could not be destroyed");
@@ -145,11 +147,18 @@
     <KeysNotice tone="warn">
       Destroy the recovery key? Every recovery share stops working, and a rekey or root-token generation then needs the unseal quorum.
     </KeysNotice>
+    <div class="max-w-md">
+      <Field label="SO PIN" hint="Required once a Security Officer PIN is provisioned.">
+        {#snippet control(c)}
+          <TextInput {...c} type="password" autocomplete="off" bind:value={deletePin} data-testid="recovery-delete-so-pin" />
+        {/snippet}
+      </Field>
+    </div>
     <div class="flex gap-2">
       <Button variant="danger" size="sm" {busy} disabled={busy} onclick={() => void destroy()} data-testid="recovery-delete-confirm">
         Destroy recovery key
       </Button>
-      <Button variant="ghost" size="sm" onclick={() => (confirmDelete = false)}>Cancel</Button>
+      <Button variant="ghost" size="sm" onclick={() => { confirmDelete = false; deletePin = ""; }}>Cancel</Button>
     </div>
   {/if}
 

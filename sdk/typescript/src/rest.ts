@@ -2696,15 +2696,36 @@ export class RestClient implements Client {
                 this.ensureConnected();
                 const payload: Record<string, unknown> = { threshold: req.threshold };
                 if (req.policy) payload.policy = req.policy;
-                if (req.soPin) payload.so_pin = req.soPin;
-                return this.fetchSecretJSON<RecoveryKeysResult>('/v1/barrier/recovery/generate',
-                    { method: 'POST', ...jsonBody(payload) },
-                    Boolean(req.soPin),
-                );
+                // The PIN goes twice, as changePassphrase sends it: the
+                // authorization middleware (auth.so_dual_factor) reads
+                // X-QRDB-SO-PIN, the handler's SO gate reads the body's
+                // so_pin. Only over https, never following a redirect.
+                if (!req.soPin) {
+                    return this.fetchSecretJSON<RecoveryKeysResult>('/v1/barrier/recovery/generate',
+                        { method: 'POST', ...jsonBody(payload) },
+                        false,
+                    );
+                }
+                payload.so_pin = req.soPin;
+                const body = jsonBody(payload);
+                return this.fetchSecretJSON<RecoveryKeysResult>('/v1/barrier/recovery/generate', {
+                    method: 'POST',
+                    ...body,
+                    headers: { ...(body.headers as Record<string, string>), 'X-QRDB-SO-PIN': req.soPin },
+                });
             },
-            deleteRecoveryKeys: async (): Promise<void> => {
+            deleteRecoveryKeys: async (soPin?: string): Promise<void> => {
                 this.ensureConnected();
-                await this.fetchVoid('/v1/barrier/recovery', { method: 'DELETE' });
+                if (soPin === undefined || soPin === '') {
+                    await this.fetchVoid('/v1/barrier/recovery', { method: 'DELETE' });
+                    return;
+                }
+                // The SO middleware reads the PIN from X-QRDB-SO-PIN; it is a
+                // secret, so only over https and never following a redirect.
+                await this.fetchSecretVoid('/v1/barrier/recovery', {
+                    method: 'DELETE',
+                    headers: { 'X-QRDB-SO-PIN': soPin },
+                });
             },
             hasRecoveryKeys: async (): Promise<boolean> => {
                 this.ensureConnected();

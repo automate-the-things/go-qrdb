@@ -146,6 +146,8 @@ test.describe("Web mode - recovery key", () => {
   test("generates and destroys the recovery key", async ({ page }) => {
     let hasKeys = false;
     let generated: Record<string, unknown> | null = null;
+    let generatePin: string | null = null;
+    let deletePin: string | null = null;
     await page.route("**/v1/barrier/officers", (route) => json(route, { officers: [] }));
     await page.route("**/v1/barrier/recovery**", (route) => {
       const req = route.request();
@@ -154,9 +156,11 @@ test.describe("Web mode - recovery key", () => {
         json(route, { hasKeys });
       } else if (path === "/v1/barrier/recovery/generate") {
         generated = req.postDataJSON() as Record<string, unknown>;
+        generatePin = req.headers()["x-qrdb-so-pin"] ?? null;
         hasKeys = true;
         json(route, { threshold: 2, total: 3, shareCount: 3 });
       } else if (path === "/v1/barrier/recovery" && req.method() === "DELETE") {
+        deletePin = req.headers()["x-qrdb-so-pin"] ?? null;
         hasKeys = false;
         void route.fulfill({ status: 204 });
       } else {
@@ -173,12 +177,30 @@ test.describe("Web mode - recovery key", () => {
     await card.getByTestId("recovery-generate-btn").click();
     await expect(page.getByText("Recovery key generated: 2 of 3 shares")).toBeVisible({ timeout: 5_000 });
     expect(generated).toEqual({ threshold: 2 });
+    expect(generatePin).toBeNull();
     await expect(card.getByTestId("recovery-key-status")).toHaveText(/Recovery key generated/);
 
     await card.getByTestId("recovery-delete-btn").click();
     await card.getByTestId("recovery-delete-confirm").click();
     await expect(page.getByText("Recovery key destroyed")).toBeVisible({ timeout: 5_000 });
+    expect(deletePin).toBeNull();
     await expect(card.getByTestId("recovery-key-status")).toHaveText(/No recovery key/);
+
+    // With auth.so_dual_factor the SO middleware reads the PIN header, so
+    // both mutations send X-QRDB-SO-PIN (and generate the body so_pin too).
+    await card.getByTestId("recovery-generate-toggle").click();
+    await card.getByTestId("recovery-threshold").fill("2");
+    await card.getByTestId("recovery-so-pin").fill("1234");
+    await card.getByTestId("recovery-generate-btn").click();
+    await expect(card.getByTestId("recovery-key-status")).toHaveText(/Recovery key generated/, { timeout: 5_000 });
+    expect(generated).toEqual({ threshold: 2, so_pin: "1234" });
+    expect(generatePin).toBe("1234");
+
+    await card.getByTestId("recovery-delete-btn").click();
+    await card.getByTestId("recovery-delete-so-pin").fill("5678");
+    await card.getByTestId("recovery-delete-confirm").click();
+    await expect(card.getByTestId("recovery-key-status")).toHaveText(/No recovery key/, { timeout: 5_000 });
+    expect(deletePin).toBe("5678");
   });
 });
 

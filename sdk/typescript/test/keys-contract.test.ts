@@ -17,6 +17,8 @@ interface CapturedRequest {
     url: string;
     method: string;
     body: unknown;
+    headers: Headers;
+    redirect: RequestRedirect | undefined;
 }
 
 function installMockFetch(responseBody: unknown = {}, status = 200): CapturedRequest[] {
@@ -30,7 +32,7 @@ function installMockFetch(responseBody: unknown = {}, status = 200): CapturedReq
             if (init?.body && typeof init.body === 'string') {
                 body = JSON.parse(init.body);
             }
-            calls.push({ url, method, body });
+            calls.push({ url, method, body, headers: new Headers(init?.headers), redirect: init?.redirect });
             if (status === 204) {
                 return new Response(null, { status: 204 });
             }
@@ -173,7 +175,31 @@ describe('SealClient recovery key — REST wire contract', () => {
         expect(calls[0]!.method).toBe('POST');
         expect(calls[0]!.url).toBe(`${BASE}/v1/barrier/recovery/generate`);
         expect(calls[0]!.body).toEqual({ threshold: 2, so_pin: '1234' });
+        expect(calls[0]!.headers.get('X-QRDB-SO-PIN')).toBe('1234');
+        expect(calls[0]!.redirect).toBe('error');
         expect(out).toEqual({ threshold: 2, total: 3, shareCount: 3 });
+    });
+
+    it('generateRecoveryKeys without a PIN sends no PIN header and no so_pin', async () => {
+        const client = await connectedClient();
+        const calls = installMockFetch({ threshold: 1, total: 1, share_count: 1 });
+
+        await client.seal.generateRecoveryKeys({ threshold: 1 });
+
+        expect(calls[0]!.body).toEqual({ threshold: 1 });
+        expect(calls[0]!.headers.has('X-QRDB-SO-PIN')).toBe(false);
+    });
+
+    it('deleteRecoveryKeys with a PIN sends X-QRDB-SO-PIN on the secret path', async () => {
+        const client = await connectedClient();
+        const calls = installMockFetch(null, 204);
+
+        await client.seal.deleteRecoveryKeys('1234');
+
+        expect(calls[0]!.method).toBe('DELETE');
+        expect(calls[0]!.url).toBe(`${BASE}/v1/barrier/recovery`);
+        expect(calls[0]!.headers.get('X-QRDB-SO-PIN')).toBe('1234');
+        expect(calls[0]!.redirect).toBe('error');
     });
 
     it('deleteRecoveryKeys DELETEs /v1/barrier/recovery', async () => {
@@ -184,6 +210,7 @@ describe('SealClient recovery key — REST wire contract', () => {
 
         expect(calls[0]!.method).toBe('DELETE');
         expect(calls[0]!.url).toBe(`${BASE}/v1/barrier/recovery`);
+        expect(calls[0]!.headers.has('X-QRDB-SO-PIN')).toBe(false);
     });
 
     it('hasRecoveryKeys GETs /v1/barrier/recovery/status', async () => {
