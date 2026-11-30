@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 
@@ -421,7 +420,10 @@ func (i *kvIdentityIndex) ReleaseTenantIdentities(ctx context.Context, tenantID 
 // and its Query answers from the first child holding anything, so neither
 // says which trail still lacks the event.
 type auditTeardown struct {
-	trails []audit.AuditLogger
+	// trails are the sink's destinations, keyed by their stable id.
+	trails map[string]audit.AuditLogger
+	// ids are the destinations' ids in sink order.
+	ids []string
 }
 
 // NewTeardownAuditor returns a TeardownAuditor that appends one
@@ -433,7 +435,12 @@ func NewTeardownAuditor(sink audit.AuditLogger) TeardownAuditor {
 	if len(trails) == 0 {
 		return nil
 	}
-	return &auditTeardown{trails: trails}
+	ids := audit.DestinationIDs(trails)
+	byID := make(map[string]audit.AuditLogger, len(trails))
+	for i, id := range ids {
+		byID[id] = trails[i]
+	}
+	return &auditTeardown{trails: byID, ids: ids}
 }
 
 // errNoTrailLedger refuses a delivery without a ledger: without the durable
@@ -444,17 +451,29 @@ func (a *auditTeardown) AuditTenantDeleted(ctx context.Context, d TenantDeletion
 	if ledger == nil {
 		return nil, errNoTrailLedger
 	}
+	// The first pass records the destination set the event is owed to;
+	// every later pass, on any node and under any sink configuration,
+	// delivers to that recorded set, keyed by stable destination id.
+	recorded, err := ledger.RecordDestinations(ctx, a.ids)
+	if err != nil {
+		return nil, err
+	}
 	ev := tenantDeletedEvent(d)
 	var pending []string
 	var errs []error
 	// Every trail is tried even when an earlier one fails, so one failing
 	// destination never holds the others back; the failed trail's claim is
 	// released and the re-issued delete delivers to it alone.
-	for i, trail := range a.trails {
-		id := strconv.Itoa(i)
-		busy, err := deliverToTrail(ctx, id, trail, d, ev, ledger)
+	for _, id := range recorded {
+		var busy bool
+		var err error
+		if trail, ok := a.trails[id]; ok {
+			busy, err = deliverToTrail(ctx, id, trail, d, ev, ledger)
+		} else {
+			busy, err = unconfiguredTrail(ctx, id, ledger)
+		}
 		if err != nil {
-			errs = append(errs, fmt.Errorf("audit trail %d: %w", i, err))
+			errs = append(errs, fmt.Errorf("audit trail %s: %w", id, err))
 		}
 		if busy {
 			pending = append(pending, id)
@@ -463,9 +482,31 @@ func (a *auditTeardown) AuditTenantDeleted(ctx context.Context, d TenantDeletion
 	return pending, errors.Join(errs...)
 }
 
+// ErrAuditTrailNotConfigured is a destination the deletion's tenant_deleted
+// is recorded as owed to that this node's audit sink does not carry. The
+// record stays unaudited until a pass that carries the destination
+// delivers to it.
+var ErrAuditTrailNotConfigured = errors.New("tenant: audit trail recorded for the deletion is not configured on this node")
+
+// unconfiguredTrail answers for a recorded destination this pass cannot
+// deliver to: nothing to do once it holds the event, pending while another
+// pass delivers it, and ErrAuditTrailNotConfigured otherwise.
+func unconfiguredTrail(ctx context.Context, id string, ledger TrailLedger) (busy bool, err error) {
+	claim, err := ledger.ClaimTrail(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	switch claim {
+	case TrailHeld:
+		return false, nil
+	case TrailBusy:
+		return true, nil
+	}
+	return false, errors.Join(ErrAuditTrailNotConfigured, ledger.ReleaseTrail(ctx, id))
+}
+
 // deliverToTrail appends ev to one trail under the ledger's claim on it. It
-// reports whether the trail holds the event: false with a nil error when
-// another pass holds the claim.
+// reports busy, with a nil error, when another pass holds the claim.
 func deliverToTrail(ctx context.Context, name string, trail audit.AuditLogger, d TenantDeletion, ev audit.AuditEvent, ledger TrailLedger) (busy bool, err error) {
 	claim, err := ledger.ClaimTrail(ctx, name)
 	if err != nil {

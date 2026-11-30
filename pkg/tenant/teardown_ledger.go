@@ -24,6 +24,10 @@ const (
 // TrailClaimed and its TrailDelivered, and releases the claim when the
 // append fails so a retry delivers to that trail.
 type TrailLedger interface {
+	// RecordDestinations records ids as the deletion's destination set when
+	// none is recorded yet, and returns the recorded set. It returns nil
+	// when the deletion is gone or already audited.
+	RecordDestinations(ctx context.Context, ids []string) ([]string, error)
 	ClaimTrail(ctx context.Context, trail string) (TrailClaim, error)
 	TrailDelivered(ctx context.Context, trail string) error
 	ReleaseTrail(ctx context.Context, trail string) error
@@ -90,6 +94,27 @@ func (l *tombstoneLedger) update(ctx context.Context, op string, fn func(rec *De
 		}
 	}
 	return &StoreError{Op: op, Err: errTombstoneContended}
+}
+
+func (l *tombstoneLedger) RecordDestinations(ctx context.Context, ids []string) ([]string, error) {
+	var recorded []string
+	err := l.update(ctx, "tombstone-destinations", func(rec *DeletionRecord) bool {
+		if rec == nil || rec.Audited {
+			recorded = nil
+			return false
+		}
+		if len(rec.Destinations) > 0 {
+			recorded = rec.Destinations
+			return false
+		}
+		rec.Destinations = append([]string(nil), ids...)
+		recorded = rec.Destinations
+		return true
+	})
+	if err != nil {
+		return nil, err
+	}
+	return recorded, nil
 }
 
 func (l *tombstoneLedger) ClaimTrail(ctx context.Context, trail string) (TrailClaim, error) {

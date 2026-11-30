@@ -158,8 +158,15 @@ type DeletionRecord struct {
 	// of a torn-down tenant finds it set and audits nothing.
 	Audited bool `json:"audited,omitempty"`
 
+	// Destinations is the set of audit trails, by stable destination id
+	// (audit.DestinationIDs), the deletion's tenant_deleted is owed to. The
+	// first audit pass records it; every later pass, on any node and after
+	// any sink configuration change, delivers to this set, and the record is
+	// audited only when every id in it holds the event.
+	Destinations []string `json:"destinations,omitempty"`
+
 	// Trails is the per-trail delivery ledger of tenant_deleted, keyed by
-	// the trail's position among the audit sink's destinations. A pass
+	// the trail's stable destination id. A pass
 	// appends to a trail only under its claim here, so each trail receives
 	// the event once however many passes or nodes deliver it.
 	Trails map[string]TrailDelivery `json:"trails,omitempty"`

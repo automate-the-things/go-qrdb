@@ -144,6 +144,78 @@ func TestAuditDeleted_ReplicatedFailureIsRetriedAlone(t *testing.T) {
 	}
 }
 
+// namedSink is a trail with a stable destination id.
+type namedSink struct {
+	audit.AuditLogger
+	id string
+}
+
+func (n *namedSink) DestinationID() string { return n.id }
+
+// TestAuditDeleted_RetryDeliversToRecordedDestinationsByID proves delivery
+// is keyed by stable destination id, not by position in the sink list: the
+// first pass records its four destinations, the local three take the event
+// and the replicated one fails; a retry whose sink lists only slog and
+// replicated, in other positions, delivers to replicated alone, and the
+// record is audited only once replicated holds the event. A retry missing
+// a recorded destination is refused, not audited (go-qrdb#1783).
+func TestAuditDeleted_RetryDeliversToRecordedDestinationsByID(t *testing.T) {
+	for mode, mk := range ledgerStores() {
+		t.Run(mode, func(t *testing.T) {
+			ctx := context.Background()
+			store := mk()
+			seedDeletion(t, store, "acme", "d-1")
+			file := &trailSink{}
+			ring := &trailSink{}
+			replicated := &faultSink{trailSink: &trailSink{}, fail: true}
+			first := audit.NewAggregateLogger(
+				&namedSink{AuditLogger: file, id: "file:/var/audit.log"},
+				&namedSink{AuditLogger: ring, id: "ring"},
+				audit.NewSlogSink(),
+				&namedSink{AuditLogger: replicated, id: "replicated"},
+			)
+			err := (&teardownSeams{deleteAuditor: NewTeardownAuditor(first)}).auditDeleted(ctx, store, "acme")
+			if !errors.Is(err, errAuditFault) {
+				t.Fatalf("first pass with replicated failing = %v, want the fault", err)
+			}
+			rec := readRecord(t, store, "acme")
+			if rec.Audited || len(rec.Destinations) != 4 {
+				t.Fatalf("record after the first pass = %+v, want unaudited with 4 recorded destinations", rec)
+			}
+
+			// A node whose sink lacks the replicated trail cannot finish.
+			onlySlog := &teardownSeams{deleteAuditor: NewTeardownAuditor(audit.NewSlogSink())}
+			if err := onlySlog.auditDeleted(ctx, store, "acme"); !errors.Is(err, ErrAuditTrailNotConfigured) {
+				t.Fatalf("retry without the recorded replicated trail = %v, want ErrAuditTrailNotConfigured", err)
+			}
+			if readRecord(t, store, "acme").Audited {
+				t.Fatal("record audited although a recorded destination lacks the event")
+			}
+
+			retry := &teardownSeams{deleteAuditor: NewTeardownAuditor(audit.NewAggregateLogger(
+				audit.NewSlogSink(),
+				&namedSink{AuditLogger: replicated, id: "replicated"},
+			))}
+			if err := retry.auditDeleted(ctx, store, "acme"); !errors.Is(err, errAuditFault) {
+				t.Fatalf("retry with replicated still failing = %v, want the fault", err)
+			}
+			if readRecord(t, store, "acme").Audited {
+				t.Fatal("record audited before replicated holds the event")
+			}
+			replicated.setFail(false)
+			if err := retry.auditDeleted(ctx, store, "acme"); err != nil {
+				t.Fatalf("retry: %v", err)
+			}
+			if f, r, x := len(file.deleted()), len(ring.deleted()), len(replicated.deleted()); f != 1 || r != 1 || x != 1 {
+				t.Fatalf("events file=%d ring=%d replicated=%d, want one each", f, r, x)
+			}
+			if !readRecord(t, store, "acme").Audited {
+				t.Fatal("record not audited once every recorded destination holds the event")
+			}
+		})
+	}
+}
+
 // TestAuditDeleted_AbandonedClaimIsTakenOver proves a live claim keeps a
 // pass off the trail, and a claim older than the lease, left by a pass
 // that crashed, is taken over by the re-issued delete.
@@ -157,7 +229,7 @@ func TestAuditDeleted_AbandonedClaimIsTakenOver(t *testing.T) {
 			seams := &teardownSeams{deleteAuditor: NewTeardownAuditor(sink)}
 
 			rewriteRecord(t, store, "acme", func(rec *DeletionRecord) {
-				rec.Trails = map[string]TrailDelivery{"0": {Claim: "other-pass", ClaimedAt: time.Now().UTC()}}
+				rec.Trails = map[string]TrailDelivery{audit.DestinationID(sink): {Claim: "other-pass", ClaimedAt: time.Now().UTC()}}
 			})
 			err := seams.auditDeleted(ctx, store, "acme")
 			var pending *TenantDeletedAuditPendingError
@@ -172,7 +244,7 @@ func TestAuditDeleted_AbandonedClaimIsTakenOver(t *testing.T) {
 			}
 
 			rewriteRecord(t, store, "acme", func(rec *DeletionRecord) {
-				rec.Trails = map[string]TrailDelivery{"0": {Claim: "crashed-pass", ClaimedAt: time.Now().Add(-2 * trailClaimLease).UTC()}}
+				rec.Trails = map[string]TrailDelivery{audit.DestinationID(sink): {Claim: "crashed-pass", ClaimedAt: time.Now().Add(-2 * trailClaimLease).UTC()}}
 			})
 			if err := seams.auditDeleted(ctx, store, "acme"); err != nil {
 				t.Fatalf("auditDeleted over an abandoned claim: %v", err)

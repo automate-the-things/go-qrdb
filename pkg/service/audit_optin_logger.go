@@ -104,6 +104,9 @@ func (l *OptInAuditLogger) Query(ctx context.Context, f audit.Filter) (*audit.Pa
 // Close implements audit.AuditLogger, delegating to inner.
 func (l *OptInAuditLogger) Close() error { return l.inner.Close() }
 
+// DestinationID is the gated trail's own (audit.IdentifiedDestination).
+func (l *OptInAuditLogger) DestinationID() string { return audit.DestinationID(l.inner) }
+
 // TenantChainVerifier is implemented by an audit.AuditLogger that can also
 // verify one tenant's replicated hash-chain continuity. *ReplicatedLogger
 // satisfies it directly.

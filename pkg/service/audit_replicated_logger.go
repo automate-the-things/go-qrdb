@@ -180,6 +180,10 @@ func (l *ReplicatedLogger) VerifyTenantChain(ctx context.Context, tenantID strin
 // its own -- the Host it proposes through is owned by whoever built it.
 func (l *ReplicatedLogger) Close() error { return nil }
 
+// DestinationID names the replicated trail: one cluster-wide destination,
+// the same on every node (audit.IdentifiedDestination).
+func (l *ReplicatedLogger) DestinationID() string { return "replicated" }
+
 // translateReadError mirrors LeaseService's: a not-leader read is reported
 // as the typed *NotLeaderError every transport already classifies, and
 // anything else is an opaque *ReadError.
