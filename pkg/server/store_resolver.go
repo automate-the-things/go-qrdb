@@ -48,6 +48,22 @@ type storeResolver struct {
 	barrier      homeFenceSource
 	tenantSvc    tenant.TenantServicer
 	systemTenant string
+	// objstore reports whether the catalog records (tenantID, db) as a
+	// `backend: objstore` database. Such a database is served from its own
+	// object-storage engine under every isolation (resolveObjstoreDatabase),
+	// never from the tenant's host, shard or home group, so its drop fence is
+	// the system store's: its data lives in the provider and is reclaimed by
+	// the namespace release. Nil means no database is objstore.
+	objstore func(ctx context.Context, tenantID, db string) (bool, error)
+}
+
+// isObjstore reports whether (tenantID, db) is a `backend: objstore`
+// database. A lookup error is returned, never read as "not objstore".
+func (r *storeResolver) isObjstore(ctx context.Context, tenantID, db string) (bool, error) {
+	if r.objstore == nil {
+		return false, nil
+	}
+	return r.objstore(ctx, tenantID, db)
 }
 
 // raftFenceSource is the one method the resolver needs from
@@ -168,6 +184,18 @@ func (r *storeResolver) FenceTarget(ctx context.Context, tenantID, db, incarnati
 		return service.FenceStore{}, false, nil
 	}
 	isolation := info.EffectiveIsolationType()
+	if isolation == tenant.IsolationVolume || isolation == tenant.IsolationRaft {
+		// A `backend: objstore` database holds none of its data in the
+		// tenant's host or in a shard of its own: it is fenced in the
+		// system store, as every other isolation's databases are.
+		objstore, err := r.isObjstore(ctx, tenantID, db)
+		if err != nil {
+			return service.FenceStore{}, true, err
+		}
+		if objstore {
+			return service.FenceStore{}, false, nil
+		}
+	}
 	switch isolation {
 	case tenant.IsolationVolume:
 		if isNilTenantServices(r.hosts) {
@@ -220,6 +248,16 @@ func (r *storeResolver) LogFenceTarget(ctx context.Context, tenantID, db, incarn
 		return service.FenceStore{}, true, err
 	}
 	if info == nil || info.EffectiveIsolationType() != tenant.IsolationBarrier {
+		return service.FenceStore{}, false, nil
+	}
+	// A `backend: objstore` database's logs are served from its own store
+	// (resolveObjstoreDatabase), never proposed to the home group: no
+	// second marker.
+	objstore, err := r.isObjstore(ctx, tenantID, db)
+	if err != nil {
+		return service.FenceStore{}, true, err
+	}
+	if objstore {
 		return service.FenceStore{}, false, nil
 	}
 	svcs, err := r.barrier.Services(ctx, tenantID, database.TenantHomeName)

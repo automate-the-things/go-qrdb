@@ -474,6 +474,55 @@ func TestStoreResolver_FenceTargetMissingShard(t *testing.T) {
 	}
 }
 
+// TestStoreResolver_ObjstoreDatabaseIsFencedInTheSystemStore: a
+// `backend: objstore` database is served from its own object-storage engine
+// under every isolation, so neither its tenant's host nor a shard of its own
+// holds its data: its drop fence is the system store's, and a barrier
+// tenant's objstore database has no log marker in the home group. A failed
+// backend lookup is returned, never answered with the system store.
+func TestStoreResolver_ObjstoreDatabaseIsFencedInTheSystemStore(t *testing.T) {
+	ctx := context.Background()
+	objstore := func(_ context.Context, tenantID, db string) (bool, error) {
+		return tenantID == "acme" && db == "blobs", nil
+	}
+	hostKV := newMockKVService()
+	for _, iso := range []tenant.IsolationType{tenant.IsolationRaft, tenant.IsolationVolume} {
+		r := &storeResolver{
+			hosts:        &stubTenantServices{svcs: &DatabaseServices{KV: hostKV}},
+			raft:         &stubRaftFence{err: &RaftBackendError{TenantID: "acme", Database: "blobs", Op: "db-info", Err: ErrRaftDatabaseUnknown}},
+			tenantSvc:    &isolatedTenantServicer{isolation: iso},
+			systemTenant: tenantid.System,
+			objstore:     objstore,
+		}
+		store, dedicated, err := r.FenceTarget(ctx, "acme", "blobs", "inc-1")
+		if err != nil || dedicated || store.KV != nil || store.PerDatabase {
+			t.Fatalf("%s: objstore database fence = (%+v, dedicated=%v, %v), want the system store", iso, store, dedicated, err)
+		}
+		// Any other database of the tenant keeps its isolation's store.
+		if _, dedicated, _ := r.FenceTarget(ctx, "acme", "orders", "inc-1"); !dedicated {
+			t.Fatalf("%s: a non-objstore database was fenced in the system store", iso)
+		}
+
+		boom := errors.New("catalog unreachable")
+		failing := *r
+		failing.objstore = func(context.Context, string, string) (bool, error) { return false, boom }
+		if _, dedicated, err := failing.FenceTarget(ctx, "acme", "blobs", "inc-1"); !errors.Is(err, boom) || !dedicated {
+			t.Fatalf("%s: lookup failure = (dedicated=%v, %v), want (true, %v)", iso, dedicated, err, boom)
+		}
+	}
+
+	home := &stubBarrierFence{kv: newMockKVService()}
+	r := &storeResolver{barrier: home, tenantSvc: &isolatedTenantServicer{isolation: tenant.IsolationBarrier}, systemTenant: tenantid.System, objstore: objstore}
+	if _, ok, err := r.LogFenceTarget(ctx, "acme", "blobs", "inc-1"); err != nil || ok || len(home.asks) != 0 {
+		t.Fatalf("barrier objstore log fence = (ok=%v, %v, asked %v), want no home-group marker", ok, err, home.asks)
+	}
+	boom := errors.New("catalog unreachable")
+	r.objstore = func(context.Context, string, string) (bool, error) { return false, boom }
+	if _, ok, err := r.LogFenceTarget(ctx, "acme", "blobs", "inc-1"); !errors.Is(err, boom) || !ok {
+		t.Fatalf("barrier log fence lookup failure = (ok=%v, %v), want (true, %v)", ok, err, boom)
+	}
+}
+
 // TestServer_WiresTheResolverForARaftBackendAlone: a raft backend is reason
 // enough to install the resolver, because a raft database's drop fence
 // belongs in its own shard.

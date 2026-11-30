@@ -25,6 +25,8 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/database/databasetest"
 	"github.com/jeremyhahn/go-qrdb/pkg/database/objstoredb"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/shard"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
@@ -73,6 +75,30 @@ func TestRESTServiceRegistry_ObjstoreDatabaseServedFromItsStoreUnderEveryIsolati
 					r := *cluster.raft
 					raft = &r
 				}
+				nodeStore := newFilledRegistry()
+				tenants := &isolationTenantServicer{isolation: mode}
+				// The production drop fence and create unfence: a real
+				// reclaim service over the node's system store, routed by
+				// a real store resolver with a real raft registry (no shard
+				// exists for an objstore database) and a reachable tenant
+				// Host, which holds none of the database's data.
+				hostKV := newMockKVService()
+				tenantHost := &DatabaseServices{Name: "acme-host", KV: hostKV}
+				host, _ := newSharedTestHost(t)
+				raftReg := NewRaftBackendFactoryFromManager(host, sharedHostReplicaID, sharedHostRaftAddr,
+					newVolumePooledRegistryWith(t, seal.NewNoneStrategy()), mgr, volTestLogger())
+				t.Cleanup(func() { _ = raftReg.CloseAll() })
+				reclaim := service.NewKeyspaceReclaimService(service.ReclaimTarget{KV: nodeStore.Default().KV})
+				reclaim.SetStoreResolver(&storeResolver{
+					hosts:        &stubTenantServices{svcs: tenantHost},
+					raft:         raftReg,
+					barrier:      raftReg,
+					tenantSvc:    tenants,
+					systemTenant: tenantid.System,
+					objstore:     catalogObjstoreLookup(mgr),
+				})
+				mgr.SetKeyspaceReclaimer(reclaim)
+
 				root := filepath.Join(t.TempDir(), "objects")
 				db, err := mgr.Create(database.DatabaseConfig{
 					TenantID: "acme",
@@ -87,10 +113,9 @@ func TestRESTServiceRegistry_ObjstoreDatabaseServedFromItsStoreUnderEveryIsolati
 				if err != nil {
 					t.Fatalf("Create: %v", err)
 				}
-				nodeStore := newFilledRegistry()
 				reg := NewRESTServiceRegistry(nodeStore, nil, tenantid.System,
 					WithRegistryDatabaseManager(mgr),
-					WithTenantServicer(&isolationTenantServicer{isolation: mode}),
+					WithTenantServicer(tenants),
 				)
 
 				kv, err := reg.KVService("acme", "blobs")
@@ -115,6 +140,11 @@ func TestRESTServiceRegistry_ObjstoreDatabaseServedFromItsStoreUnderEveryIsolati
 
 				if err := mgr.DropForTenant(tenant.WithTenantID(ctx, "acme"), "blobs"); err != nil {
 					t.Fatalf("Drop: %v", err)
+				}
+				// The drop fence and create's unfence went to the system
+				// store, never to the tenant's Host.
+				if len(hostKV.store) != 0 {
+					t.Fatalf("the drop fence was written to the tenant's Host: %v", hostKV.store)
 				}
 				if left := providerFiles(t, root); len(left) != 0 {
 					t.Fatalf("Drop left provider objects: %v", left)
