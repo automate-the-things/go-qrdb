@@ -10,12 +10,12 @@ The UI reaches the backend only through the TypeScript SDK (`@qrdb/sdk`, `sdk/ty
 |---|---|---|---|---|
 | Admin | `addMember` | views/cluster/MembersSection.svelte (#/cluster, ?sheet=add-member) | admin-cluster.spec.ts | *verified* |
 | Admin | `addObserver` | views/cluster/MembersSection.svelte (?sheet=add-observer; desktop binding not implemented) | admin-cluster.spec.ts sdk rest-contract.test.ts | *verified* |
-| Admin | `capabilities` | stores/capabilities.svelte.ts views/home/homeData.ts  | admin-views.spec.ts admin-dashboard.spec.ts  |  |
+| Admin | `capabilities` | stores/capabilities.svelte.ts homeData.ts (in views/home)  | admin-views.spec.ts admin-dashboard.spec.ts  |  |
 | Admin | `drain` | views/cluster/MembersSection.svelte (behind a ConfirmDialog) | admin-cluster.spec.ts admin-views.spec.ts | *verified* |
 | Admin | `getTopology` | stores/connection-manager.svelte.ts views/cluster/TopologyPage.svelte  | admin-topology.spec.ts real-backend/rebalance-real.spec.ts  |  |
-| Admin | `health` | views/home/homeData.ts  | setup-wizard.spec.ts admin-views.spec.ts  |  |
+| Admin | `health` | homeData.ts (in views/home)  | setup-wizard.spec.ts admin-views.spec.ts  |  |
 | Admin | `metrics` | views/ops/MetricsPage.svelte (#/ops/metrics: filter, a chart per family over 5 min / 15 min / 1 h, ?sheet=<family>; desktop shows not available) | admin-metrics.spec.ts dom/metrics-roundtrip.spec.ts | *verified* |
-| Admin | `listJoinRequests` | views/home/homeData.ts (Home "Needs your action") views/cluster/JoinSection.svelte (raft only; desktop binding not implemented, the section says so) | admin-cluster.spec.ts sdk rest-contract.test.ts | *verified* |
+| Admin | `listJoinRequests` | homeData.ts (in views/home) (Home "Needs your action") views/cluster/JoinSection.svelte (raft only; desktop binding not implemented, the section says so) | admin-cluster.spec.ts sdk rest-contract.test.ts | *verified* |
 | Admin | `approveJoinRequest` | views/cluster/JoinSection.svelte (?sheet=join-<id>) | sdk rest-contract.test.ts | REST only: the mocked tier is desktop, which has no join-request binding |
 | Admin | `rejectJoinRequest` | views/cluster/JoinSection.svelte (?sheet=join-<id>, behind a ConfirmDialog) | sdk rest-contract.test.ts | REST only, as above |
 | Admin | `retireJoinIdentity` | views/cluster/JoinSection.svelte (?sheet=retire-identity, behind a ConfirmDialog) | admin-cluster.spec.ts sdk rest-contract.test.ts | *verified* (confirm step; the call is REST only) |
@@ -28,7 +28,7 @@ The UI reaches the backend only through the TypeScript SDK (`@qrdb/sdk`, `sdk/ty
 | Admin | `setNodeCompaction` | views/cluster/NodeCompactionSection.svelte | admin-cluster.spec.ts web-mode-cluster.spec.ts | *verified* |
 | Admin | `startShard` | views/cluster/TopologyPage.svelte (?sheet=start-shard; desktop binding not implemented) | admin-topology.spec.ts sdk rest-contract.test.ts | *verified* |
 | Admin | `stateHashes` | views/cluster/TopologyPage.svelte (shard sheet; desktop binding not implemented) | admin-topology.spec.ts sdk rest-contract.test.ts | *verified*; replica states use this route, since `/admin/replica-states` sends its hash as a uint64 number that JSON loses precision on |
-| Admin | `status` | views/home/homeData.ts components/connections/EmbeddedSetupWizard.svelte | admin-dashboard.spec.ts setup-wizard.spec.ts | *verified* |
+| Admin | `status` | homeData.ts (in views/home) components/connections/EmbeddedSetupWizard.svelte | admin-dashboard.spec.ts setup-wizard.spec.ts | *verified* |
 | Admin | `stopShard` | views/cluster/TopologyPage.svelte (shard sheet, behind a ConfirmDialog; desktop binding not implemented) | admin-topology.spec.ts sdk rest-contract.test.ts | *verified* |
 | Admin | `transferLeadership` | views/cluster/MembersSection.svelte (member sheet, followers only; desktop binding not implemented) | admin-cluster.spec.ts sdk rest-contract.test.ts | *verified* |
 | AuditQuery | `query` | views/ops/AuditPage.svelte (#/ops/audit-log: filters, Load more, ?sheet=audit-<n>) | admin-audit.spec.ts dom/audit-log-roundtrip.spec.ts | *verified* |
