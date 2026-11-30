@@ -240,6 +240,24 @@ func RefuseConsumedPINs(method string, req any) error {
 	return nil
 }
 
+// RefuseConsumedPINsJSON returns *ConsumedPINError when data, the JSON
+// encoding of a request a transport is about to send, is an object whose
+// so_pin or user_pin (plain text, or base64 under the _b64 key) is a
+// consumed PIN. It checks the bytes that go on the wire, so every Go value
+// that encodes to such an object is covered whatever its type: a typed map,
+// json.RawMessage, a struct with json tags or a pointer to one. A body that
+// is not a JSON object, or does not decode, is not refused.
+func RefuseConsumedPINsJSON(method string, data []byte) error {
+	var args map[string]any
+	if err := json.Unmarshal(data, &args); err != nil || args == nil {
+		return nil
+	}
+	if field := consumedMapPIN(args); field != "" {
+		return &ConsumedPINError{Method: method, Field: field}
+	}
+	return nil
+}
+
 // consumedValuePIN checks a request passed by value: REST marshals any value,
 // so a *req resent after its PIN was wiped must be refused like the pointer.
 // The copy shares the value's PIN slices, so it reads the very bytes sent.

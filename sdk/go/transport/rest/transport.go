@@ -280,6 +280,13 @@ func (t *Transport) Request(ctx context.Context, method string, req, resp any) e
 		if err != nil {
 			return &transport.RequestError{Method: method, Err: &jsonEncodeError{Err: err}}
 		}
+		// The typed guard above knows the SDK's request types; this one
+		// reads the encoded body, so a consumed PIN in any value that
+		// marshals to a JSON object (a typed map, json.RawMessage, a tagged
+		// struct or a pointer to one) is refused before the request is sent.
+		if err := transport.RefuseConsumedPINsJSON(method, data); err != nil {
+			return err
+		}
 		body = bytes.NewReader(data)
 	}
 
