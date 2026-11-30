@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -306,6 +307,150 @@ func TestAuditDeleted_CrashedClaimantRetryIsPending(t *testing.T) {
 			}
 			if rec := readRecord(t, store, "acme"); !rec.Audited {
 				t.Fatalf("record = %+v, want audited", rec)
+			}
+		})
+	}
+}
+
+// onceGateSink is a trail that dedupes by attribute under its own lock, as
+// audit.RingBuffer and audit.ChainFileLogger do, and whose first EmitOnce
+// stalls (closing entered) until release is closed -- a claim holder held
+// up past its lease before it reaches the trail.
+type onceGateSink struct {
+	*trailSink
+	entered chan struct{}
+	release chan struct{}
+	gated   atomic.Bool
+}
+
+func (g *onceGateSink) EmitOnce(_ context.Context, ev audit.AuditEvent, attr string) (bool, error) {
+	// Only the first caller stalls; a sync.Once would stall the takeover
+	// pass behind it too.
+	if g.gated.CompareAndSwap(false, true) {
+		close(g.entered)
+		<-g.release
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, have := range g.events {
+		if have.Action == ev.Action && have.TenantID == ev.TenantID && have.Attributes[attr] == ev.Attributes[attr] {
+			return false, nil
+		}
+	}
+	g.events = append(g.events, ev)
+	return true, nil
+}
+
+// fenceHookLedger runs before ahead of each FenceTrail: the moment between
+// a pass's claim and its append in which another pass can take the claim.
+type fenceHookLedger struct {
+	*tombstoneLedger
+	before func()
+}
+
+func (l *fenceHookLedger) FenceTrail(ctx context.Context, trail string) (TrailClaim, error) {
+	l.before()
+	return l.tombstoneLedger.FenceTrail(ctx, trail)
+}
+
+// ageClaims moves every live claim on the record past its lease.
+func ageClaims(t *testing.T, store undoStore, tenantID string) {
+	t.Helper()
+	rewriteRecord(t, store, tenantID, func(rec *DeletionRecord) {
+		for id, d := range rec.Trails {
+			d.ClaimedAt = d.ClaimedAt.Add(-2 * trailClaimLease)
+			rec.Trails[id] = d
+		}
+	})
+}
+
+// A claim holder stalled past its lease inside the append, on a trail that
+// dedupes by deletion_id, cannot add a second tenant_deleted after another
+// pass took the claim over and delivered (go-qrdb#1783).
+func TestAuditDeleted_TakeoverDuringStalledEmitLeavesOneEvent(t *testing.T) {
+	for mode, mk := range ledgerStores() {
+		t.Run(mode, func(t *testing.T) {
+			ctx := context.Background()
+			store := mk()
+			seedDeletion(t, store, "acme", "d-1")
+			sink := &onceGateSink{trailSink: &trailSink{}, entered: make(chan struct{}), release: make(chan struct{})}
+			auditor := NewTeardownAuditor(sink)
+
+			stalled, err := newTombstoneLedger(store, "acme")
+			if err != nil {
+				t.Fatalf("ledger: %v", err)
+			}
+			done := make(chan error, 1)
+			go func() {
+				_, err := auditor.AuditTenantDeleted(ctx, TenantDeletion{TenantID: "acme", DeletionID: "d-1"}, stalled)
+				done <- err
+			}()
+			<-sink.entered
+
+			ageClaims(t, store, "acme")
+			seams := &teardownSeams{deleteAuditor: auditor}
+			if err := seams.auditDeleted(ctx, store, "acme"); err != nil {
+				t.Fatalf("takeover pass: %v", err)
+			}
+			close(sink.release)
+			if err := <-done; err != nil && !errors.Is(err, ErrTenantDeletedAuditPending) {
+				t.Fatalf("stalled pass = %v", err)
+			}
+
+			if got := sink.deleted(); len(got) != 1 {
+				t.Fatalf("tenant_deleted events = %d, want exactly one: %+v", len(got), got)
+			}
+			if rec := readRecord(t, store, "acme"); !rec.Audited {
+				t.Fatalf("record = %+v, want audited", rec)
+			}
+		})
+	}
+}
+
+// On a trail that cannot dedupe, a pass whose claim was taken over between
+// its claim and its append is fenced by the ledger and appends nothing; the
+// trail stays pending for the new holder.
+func TestAuditDeleted_LostClaimIsFencedBeforeEmit(t *testing.T) {
+	for mode, mk := range ledgerStores() {
+		t.Run(mode, func(t *testing.T) {
+			ctx := context.Background()
+			store := mk()
+			seedDeletion(t, store, "acme", "d-1")
+			sink := &trailSink{}
+			auditor := NewTeardownAuditor(sink)
+
+			taker, err := newTombstoneLedger(store, "acme")
+			if err != nil {
+				t.Fatalf("ledger: %v", err)
+			}
+			first, err := newTombstoneLedger(store, "acme")
+			if err != nil {
+				t.Fatalf("ledger: %v", err)
+			}
+			fenced := &fenceHookLedger{tombstoneLedger: first, before: func() {
+				ageClaims(t, store, "acme")
+				if _, err := auditor.AuditTenantDeleted(ctx, TenantDeletion{TenantID: "acme", DeletionID: "d-1"}, &claimOnlyLedger{tombstoneLedger: taker}); err != nil {
+					t.Errorf("takeover claim: %v", err)
+				}
+			}}
+			pending, err := auditor.AuditTenantDeleted(ctx, TenantDeletion{TenantID: "acme", DeletionID: "d-1"}, fenced)
+			if err != nil {
+				t.Fatalf("fenced pass: %v", err)
+			}
+			if len(pending) != 1 {
+				t.Fatalf("pending = %v, want the taken-over trail", pending)
+			}
+			if got := sink.deleted(); len(got) != 0 {
+				t.Fatalf("fenced pass appended after losing its claim: %+v", got)
+			}
+
+			ageClaims(t, store, "acme")
+			seams := &teardownSeams{deleteAuditor: auditor}
+			if err := seams.auditDeleted(ctx, store, "acme"); err != nil {
+				t.Fatalf("retry after the lease: %v", err)
+			}
+			if got := sink.deleted(); len(got) != 1 {
+				t.Fatalf("tenant_deleted events = %d, want one", len(got))
 			}
 		})
 	}

@@ -1,0 +1,69 @@
+package audit
+
+import (
+	"context"
+	"time"
+)
+
+// OnceEmitter is a trail that can append an event idempotently: EmitOnce
+// appends ev unless the trail already holds an event of the same tenant,
+// resource and action whose Attributes[attr] equals ev's, and decides that
+// under the same lock as the append. Two writers racing to record the same
+// keyed event -- a claim holder whose lease expired and the pass that took
+// it over -- therefore leave exactly one (go-qrdb#1783).
+type OnceEmitter interface {
+	EmitOnce(ctx context.Context, ev AuditEvent, attr string) (appended bool, err error)
+}
+
+// sameKeyedEvent reports whether have records the same keyed event as want.
+func sameKeyedEvent(have, want AuditEvent, attr string) bool {
+	if have.TenantID != want.TenantID || have.Resource != want.Resource || have.Action != want.Action {
+		return false
+	}
+	w, ok := want.Attributes[attr].(string)
+	if !ok || w == "" {
+		return false
+	}
+	h, _ := have.Attributes[attr].(string)
+	return h == w
+}
+
+// EmitOnce appends ev unless the buffer already holds the same keyed event.
+func (r *RingBuffer) EmitOnce(_ context.Context, ev AuditEvent, attr string) (bool, error) {
+	if ev.Timestamp.IsZero() {
+		ev.Timestamp = time.Now().UTC()
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i := 0; i < r.count; i++ {
+		if sameKeyedEvent(r.buf[(r.head+i)%r.capacity], ev, attr) {
+			return false, nil
+		}
+	}
+	r.appendLocked(ev)
+	return true, nil
+}
+
+// EmitOnce appends ev unless the active file already holds the same keyed
+// event. The scan and the append run under the writer's lock, so no other
+// Emit or EmitOnce of this logger can interleave between them.
+func (l *ChainFileLogger) EmitOnce(_ context.Context, ev AuditEvent, attr string) (bool, error) {
+	if ev.Timestamp.IsZero() {
+		ev.Timestamp = time.Now().UTC()
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	have, err := scanFile(l.dir, l.path, Filter{TenantID: ev.TenantID, Resource: ev.Resource, Action: ev.Action})
+	if err != nil {
+		return false, &WriteError{Backend: l.path, Err: err}
+	}
+	for _, h := range have {
+		if sameKeyedEvent(h, ev, attr) {
+			return false, nil
+		}
+	}
+	if err := l.emitLocked(ev); err != nil {
+		return false, err
+	}
+	return true, nil
+}

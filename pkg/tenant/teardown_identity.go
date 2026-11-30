@@ -523,7 +523,25 @@ func deliverToTrail(ctx context.Context, name string, trail audit.AuditLogger, d
 	// appended again.
 	held, err := holds(ctx, trail, d)
 	if err == nil && !held {
-		err = trail.Emit(ctx, ev)
+		// An expired claim holder must not append after a takeover. A trail
+		// that can dedupe by deletion_id under its own lock does so; any
+		// other is fenced by re-checking the claim in the ledger right
+		// before the append.
+		if once, ok := trail.(audit.OnceEmitter); ok {
+			_, err = once.EmitOnce(ctx, ev, "deletion_id")
+		} else {
+			var fence TrailClaim
+			fence, err = ledger.FenceTrail(ctx, name)
+			switch {
+			case err != nil:
+			case fence == TrailHeld:
+				return false, nil
+			case fence == TrailBusy:
+				return true, nil
+			default:
+				err = trail.Emit(ctx, ev)
+			}
+		}
 	}
 	if err != nil {
 		return false, errors.Join(err, ledger.ReleaseTrail(ctx, name))

@@ -31,6 +31,11 @@ type TrailLedger interface {
 	ClaimTrail(ctx context.Context, trail string) (TrailClaim, error)
 	TrailDelivered(ctx context.Context, trail string) error
 	ReleaseTrail(ctx context.Context, trail string) error
+	// FenceTrail re-checks, right before an append, that this pass still
+	// holds trail's claim and refreshes its lease: TrailClaimed when it
+	// does, TrailHeld when the trail is delivered or the record audited,
+	// TrailBusy when another pass has taken the claim over.
+	FenceTrail(ctx context.Context, trail string) (TrailClaim, error)
 }
 
 // trailClaimLease is how long a claim keeps other passes off a trail. A
@@ -175,4 +180,34 @@ func (l *tombstoneLedger) ReleaseTrail(ctx context.Context, trail string) error 
 		delete(rec.Trails, trail)
 		return true
 	})
+}
+
+// FenceTrail is a CAS on the deletion record: the claim is still this
+// ledger's token, so the lease is refreshed and the append may run, or it
+// is not, and the caller must not append.
+func (l *tombstoneLedger) FenceTrail(ctx context.Context, trail string) (TrailClaim, error) {
+	var claim TrailClaim
+	err := l.update(ctx, "tombstone-trail-fence", func(rec *DeletionRecord) bool {
+		if rec == nil || rec.Audited {
+			claim = TrailHeld
+			return false
+		}
+		d := rec.Trails[trail]
+		switch {
+		case d.Delivered:
+			claim = TrailHeld
+			return false
+		case d.Claim != l.token:
+			claim = TrailBusy
+			return false
+		}
+		d.ClaimedAt = l.now().UTC()
+		rec.Trails[trail] = d
+		claim = TrailClaimed
+		return true
+	})
+	if err != nil {
+		return 0, err
+	}
+	return claim, nil
 }
