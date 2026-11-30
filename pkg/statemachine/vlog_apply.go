@@ -222,7 +222,7 @@ func ApplyVerifiableLog(logs *vlog.Chain, r storage.Reader, w vlog.Writer, paylo
 	}
 	value, err := apply(logs, r, w, tenantID, body)
 	if err != nil {
-		if isLogTableFault(err) {
+		if IsLogTableFault(err) {
 			return sm.Result{}, err
 		}
 		// A refusal the log service answers with its typed vlog error carries
@@ -237,9 +237,12 @@ func ApplyVerifiableLog(logs *vlog.Chain, r storage.Reader, w vlog.Writer, paylo
 	return sm.Result{Value: value}, nil
 }
 
-// isLogTableFault reports whether err is a fault in this replica's own log
-// table rather than a property of the committed command.
-func isLogTableFault(err error) bool {
+// IsLogTableFault reports whether err is a fault in this replica's own log
+// table rather than a property of the committed command: a table write or
+// read fault, or a corrupt table. Such a fault must halt apply (a Go
+// error), never be answered as a refusal its peers did not make; the audit
+// append handlers of the engines apply the same rule.
+func IsLogTableFault(err error) bool {
 	var twe *vlog.TableWriteError
 	var tre *vlog.TableReadError
 	var cte *vlog.CorruptTableError
