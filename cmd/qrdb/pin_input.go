@@ -36,6 +36,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -220,7 +221,7 @@ func readPINLine(r io.Reader, p *pinInput) (transport.Secret, error) {
 			n++
 			continue
 		}
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
@@ -263,7 +264,7 @@ func readPINFile(p *pinInput) (transport.Secret, error) {
 	// Room for the PIN, "\r\n" and one byte to detect an oversize file.
 	buf := make([]byte, maxPINBytes+3)
 	n, err := io.ReadFull(f, buf)
-	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
 		clear(buf)
 		return nil, fail(err.Error())
 	}
