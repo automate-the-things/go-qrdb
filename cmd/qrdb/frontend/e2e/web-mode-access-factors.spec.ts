@@ -9,7 +9,7 @@
  */
 
 import { webTest as test, expect } from "./fixtures/web-mode-mock.ts";
-import type { Page } from "@playwright/test";
+import type { Page, Route } from "@playwright/test";
 
 const LOAD_TIMEOUT = 10_000;
 
@@ -30,6 +30,12 @@ interface Seen {
   body: string;
 }
 
+// The connect-time auth-factors nav probe lists user 0's factors; the shared
+// fixture answers it, so the spec's routes hand it back.
+function isNavProbe(url: URL): boolean {
+  return url.pathname === "/v1/users/factors/list" && url.searchParams.get("user_id") === "0";
+}
+
 async function mockFactors(page: Page): Promise<Seen[]> {
   const seen: Seen[] = [];
   await page.route("**/users/list**", (route) => {
@@ -46,6 +52,10 @@ async function mockFactors(page: Page): Promise<Seen[]> {
   await page.route("**/v1/users/factors**", (route) => {
     const req = route.request();
     const url = new URL(req.url());
+    if (isNavProbe(url)) {
+      void route.fallback();
+      return;
+    }
     seen.push({ method: req.method(), path: url.pathname, query: url.search, body: req.postData() ?? "" });
     let body: unknown = { factor: FACTOR };
     if (url.pathname === "/v1/users/factors/list") body = { factors: [FACTOR], total: 1, factor_set_version: 3 };
@@ -128,6 +138,10 @@ test.describe("Web mode - auth factors", () => {
     await page.route("**/v1/users/factors**", (route) => {
       const req = route.request();
       const url = new URL(req.url());
+      if (isNavProbe(url)) {
+        void route.fallback();
+        return;
+      }
       seen.push({ method: req.method(), path: url.pathname, query: url.search, body: req.postData() ?? "" });
       const list = url.pathname === "/v1/users/factors/list";
       void route.fulfill({
@@ -146,6 +160,110 @@ test.describe("Web mode - auth factors", () => {
     await page.getByTestId("factor-save").click();
     await expect.poll(() => seen.filter((s) => s.method === "POST").length).toBe(1);
     expect(seen.find((s) => s.method === "POST")!.body).toContain(`"user_id":${big},`);
+  });
+
+  test("drops a factor response for a user no longer picked", async ({ page }) => {
+    await page.route("**/users/list**", (route) => {
+      void route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          users: [
+            { id: "7", username: "alice", tenantID: "default", roleIDs: [], lifecycle: "active", system: false },
+            { id: "8", username: "bob", tenantID: "default", roleIDs: [], lifecycle: "active", system: false },
+          ],
+          total: 2,
+          hasMore: false,
+        }),
+      });
+    });
+    const aliceList = { factors: [FACTOR], total: 1, factor_set_version: 3 };
+    const bobList = { factors: [{ ...FACTOR, id: "f-2", user_id: 8, label: "Bob key" }], total: 1, factor_set_version: 5 };
+    let heldAlice: Route | null = null;
+    let aliceDone = false;
+    let failBob = false;
+    await page.route("**/v1/users/factors/list**", async (route) => {
+      const url = new URL(route.request().url());
+      if (isNavProbe(url)) {
+        await route.fallback();
+        return;
+      }
+      const uid = url.searchParams.get("user_id");
+      if (uid === "7" && heldAlice === null && !failBob) {
+        heldAlice = route;
+        return;
+      }
+      if (uid === "8" && failBob) {
+        await route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "boom" }) });
+        return;
+      }
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(uid === "7" ? aliceList : bobList) });
+      if (uid === "8" && heldAlice !== null) {
+        const late: Route = heldAlice;
+        await late.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(aliceList) });
+        aliceDone = true;
+      }
+    });
+    await openFactors(page);
+    const table = page.getByTestId("factors-table");
+    await page.getByTestId("factors-user").selectOption("7");
+    await page.getByTestId("factors-user").selectOption("8");
+    await expect(table.getByText("Bob key")).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect.poll(() => aliceDone).toBe(true);
+    // Let the late response reach the page before checking it was dropped.
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(null)))));
+    await expect(table.getByText("Bob key")).toBeVisible();
+    await expect(page.getByText("Work key")).toHaveCount(0);
+
+    // A failed load for the next user leaves none of the previous user's rows.
+    await page.getByTestId("factors-user").selectOption("7");
+    await expect(table.getByText("Work key")).toBeVisible({ timeout: LOAD_TIMEOUT });
+    failBob = true;
+    await page.getByTestId("factors-user").selectOption("8");
+    await expect(page.getByTestId("factors-empty")).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(page.getByText("Work key")).toHaveCount(0);
+  });
+
+  test("the user picker lists every page of users", async ({ page }) => {
+    const queries: string[] = [];
+    await page.route("**/users/list**", (route) => {
+      const url = new URL(route.request().url());
+      queries.push(url.search);
+      const second = url.searchParams.get("page") === "2";
+      void route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          users: [
+            second
+              ? { id: "9", username: "carol", tenantID: "default", roleIDs: [], lifecycle: "active", system: false }
+              : { id: "7", username: "alice", tenantID: "default", roleIDs: [], lifecycle: "active", system: false },
+          ],
+          total: 101,
+          hasMore: !second,
+        }),
+      });
+    });
+    const asked: string[] = [];
+    await page.route("**/v1/users/factors/list**", (route) => {
+      const url = new URL(route.request().url());
+      if (isNavProbe(url)) {
+        void route.fallback();
+        return;
+      }
+      asked.push(url.searchParams.get("user_id") ?? "");
+      void route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ factors: [{ ...FACTOR, id: "f-3", user_id: 9, label: "Carol key" }], total: 1, factor_set_version: 1 }),
+      });
+    });
+    await openFactors(page);
+    await expect(page.getByTestId("factors-user").locator("option", { hasText: "carol" })).toHaveCount(1, { timeout: LOAD_TIMEOUT });
+    expect(queries).toContain("?page=2&pageSize=100");
+    await page.getByTestId("factors-user").selectOption("9");
+    await expect(page.getByTestId("factors-table").getByText("Carol key")).toBeVisible({ timeout: LOAD_TIMEOUT });
+    expect(asked).toEqual(["9"]);
   });
 
   test("relabels with a PUT", async ({ page }) => {

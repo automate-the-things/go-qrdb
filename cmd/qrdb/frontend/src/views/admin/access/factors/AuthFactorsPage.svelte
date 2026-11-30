@@ -42,33 +42,55 @@
 
   const sheet = $derived(routerStore.sheet);
 
+  // The store pages users (100 a page at most): fetch every page so a user
+  // past the first one can be picked.
+  const USER_PAGE_SIZE = 100;
+
   async function loadUsers(): Promise<void> {
+    const options: Option[] = [];
     try {
-      const resp = await client.users.list({});
-      userOptions = (resp.users ?? []).map((u) => ({ value: u.id, label: `${u.username} (${u.tenantId})` }));
+      for (let page = 1; ; page++) {
+        const resp = await client.users.list({ page, pageSize: USER_PAGE_SIZE });
+        const users = resp.users ?? [];
+        for (const u of users) options.push({ value: u.id, label: `${u.username} (${u.tenantId})` });
+        userOptions = [...options];
+        if (!resp.hasMore || users.length === 0) break;
+      }
     } catch (err: unknown) {
       showToast("error", errorText(err, "The users did not load. Check the connection and refresh."));
     }
   }
 
+  // Each load is numbered: a response (or error) for a load that is no
+  // longer the latest, or for a user no longer picked, is dropped, so the
+  // table never shows one user's factors under another user's name.
+  let loadSeq = 0;
+
   async function load(): Promise<void> {
-    if (userId === "") {
-      factors = [];
+    const seq = ++loadSeq;
+    const uid = userId;
+    factors = [];
+    factorSetVersion = 0;
+    if (uid === "") {
+      loading = false;
       return;
     }
+    const current = (): boolean => seq === loadSeq && uid === userId;
     loading = true;
     try {
-      const list = await client.userFactors.list(userId);
+      const list = await client.userFactors.list(uid);
+      if (!current()) return;
       factors = list.factors;
       factorSetVersion = list.factorSetVersion;
     } catch (err: unknown) {
+      if (!current()) return;
       if (err instanceof NotImplementedError) {
         unsupported = true;
       } else {
         showToast("error", errorText(err, "The factors did not load. Check the connection and refresh."));
       }
     } finally {
-      loading = false;
+      if (current()) loading = false;
     }
   }
 
