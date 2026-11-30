@@ -207,6 +207,37 @@ func TestProposeBound_AmbiguousAddKeepsItsIntentAfterItsResolutionEnds(t *testin
 	assert.Empty(t, intentsOf(t, kv, "n4:7000"), "the restarted claimant kept its idle intent")
 }
 
+// An ambiguous add whose resolution ends while the system membership cannot
+// be read keeps its intent: the add can still commit, so a later record pass
+// that reads the candidate absent must not retire it by the Own and idle rule.
+func TestProposeBound_AmbiguousAddKeepsItsIntentWhenMembershipIsUnreadable(t *testing.T) {
+	kv := newMemKV()
+	a, b, bindA, bindB := twoLeaders(t, kv)
+
+	ambiguous := errors.New("add timed out, outcome unknown")
+	pending := make(chan struct{})
+	require.ErrorIs(t, a.ProposeBound(context.Background(), systemShard, bindA, func(<-chan struct{}) (<-chan struct{}, error) { return pending, ambiguous }), ambiguous)
+	intent := []string{ReleaseIntentPrefix + "n4:7000/0.58.0-alpha/1/3"}
+	require.Equal(t, intent, intentsOf(t, kv, "n4:7000"))
+
+	members := a.members.(*fakeMembers)
+	setMembersErr(members, errors.New("membership unavailable"))
+	close(pending)
+	waitFenceEnd(t, a)
+	setMembersErr(members, nil)
+	members.set(systemShard, 4, map[uint64]string{1: "n1:7000", 2: "n2:7000", 3: "n3:7000"})
+
+	require.NoError(t, a.recordRelease(context.Background(), kv))
+	assert.Equal(t, intent, intentsOf(t, kv, "n4:7000"), "the claimant retired the intent of an add that can still commit")
+
+	var gap *release.GapError
+	require.ErrorAs(t, b.ProposeBound(context.Background(), systemShard, bindB, func(<-chan struct{}) (<-chan struct{}, error) {
+		t.Fatal("a non-adjacent add proposed past a kept intent")
+		return nil, nil
+	}), &gap)
+	assert.Empty(t, intentsOf(t, kv, "n5:7000"))
+}
+
 // TestProposeBound_CloseBeforeAnAmbiguousResultKeepsTheIntent closes the gate
 // while the bound add is in flight, before its result reports an unknown
 // outcome: the add may still commit, so its intent stays in the store, and

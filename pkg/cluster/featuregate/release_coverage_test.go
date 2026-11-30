@@ -122,15 +122,6 @@ func TestReleaseParseIntents_SkipsMalformedKeys(t *testing.T) {
 	assert.Equal(t, releaseIntent{key: valid, addr: "n1:7000", rel: "0.60.0-alpha", claimant: 2, bound: 5}, got[0])
 }
 
-func TestReleaseIsSystemMember_Cases(t *testing.T) {
-	members := threeNodes()
-	g := newGate(t, members)
-	assert.True(t, g.isSystemMember("n2:7000"))
-	assert.False(t, g.isSystemMember("n9:7000"))
-	setMembersErr(members, errors.New("membership unavailable"))
-	assert.True(t, g.isSystemMember("n9:7000"), "an unreadable membership counts as a member")
-}
-
 func TestReleaseCheckRestartRelease_Failures(t *testing.T) {
 	t.Cleanup(release.SetForTesting("0.60.0-alpha"))
 	ctx := context.Background()

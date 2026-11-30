@@ -830,9 +830,9 @@ func (g *Gate) CheckConfigBinding(shardID uint64, b ConfigBinding) error {
 // returns propose's error at once but leaves the lock held until pending is
 // closed or the Gate closes, so an add that commits late cannot pass a
 // recheck made against the membership before it. A closed pending frees this
-// node's lock; an add whose candidate is not a member then keeps its intent,
-// because go-quicraft checks the binding only at enqueue and the add can still
-// commit. The intent goes by the Recorded rule once the candidate records a
+// node's lock and the add keeps its intents whatever the membership reads
+// (an unreadable membership included), because go-quicraft checks the binding
+// only at enqueue and the add can still commit. The intent goes by the Recorded rule once the candidate records a
 // release, or by the Own and idle rule after this process restarts (its
 // proposal queue is gone with it); see retireIntents.
 // propose gets the Gate's stop channel, closed by Close: once it closes,
@@ -905,14 +905,17 @@ func (g *Gate) ProposeBound(ctx context.Context, shardID uint64, b ConfigBinding
 	}
 	g.fenceWG.Add(1)
 	g.fenceMu.Unlock()
+	// Every resolved add keeps its intents: the add may still commit after
+	// its resolution ends, so only the Recorded rule (its candidate records a
+	// release) or the Own and idle rule after this process restarts retires
+	// them. A committed add's intent goes by the Recorded rule, which ignores
+	// kept.
 	go func() {
 		defer g.fenceWG.Done()
 		defer g.proposeMu.Unlock()
 		select {
 		case <-pending:
-			if !g.isSystemMember(b.Candidate) {
-				g.keep(created)
-			}
+			g.keep(created)
 		case <-g.fenceStop:
 		}
 	}()
@@ -1077,22 +1080,6 @@ func parseIntents(keys []string) []releaseIntent {
 		out = append(out, releaseIntent{key: k, addr: addr, rel: rel, claimant: claimant, bound: bound})
 	}
 	return out
-}
-
-// isSystemMember reports whether addr is a committed system-shard replica
-// or witness. An unreadable membership reads as a member, so an add whose
-// outcome cannot be told keeps its intent (the safe side).
-func (g *Gate) isSystemMember(addr string) bool {
-	system, err := g.members.GroupMembership(g.systemShard)
-	if err != nil {
-		return true
-	}
-	for _, m := range committedMembers(system) {
-		if m.addr == addr {
-			return true
-		}
-	}
-	return false
 }
 
 // AdmitReplicaAt is AdmitReplica that also returns the system-shard

@@ -333,6 +333,16 @@ func TestReplaceRefuses(t *testing.T) {
 		"no identity": func(c *Cluster) error {
 			return c.Replace(context.Background(), inv.Nodes[0], "qrdbd:next", map[uint64]string{})
 		},
+		"missing peer identity": func(c *Cluster) error {
+			peerless := identities(inv)
+			delete(peerless, inv.Nodes[1].ReplicaID)
+			return c.Replace(context.Background(), inv.Nodes[0], "qrdbd:next", peerless)
+		},
+		"empty peer identity": func(c *Cluster) error {
+			blank := identities(inv)
+			blank[inv.Nodes[1].ReplicaID] = ""
+			return c.Replace(context.Background(), inv.Nodes[0], "qrdbd:next", blank)
+		},
 	} {
 		r := &fakeRunner{}
 		if err := call(newTestCluster(t, inv, r)); !errors.As(err, &ce) || len(r.runs) != 0 {

@@ -94,14 +94,25 @@ func (c *Cluster) Identities(ctx context.Context) (map[uint64]string, error) {
 // each listing every founder's Raft address and member identity. It stops
 // at the first node that fails to start; Remove clears what did.
 func (c *Cluster) Start(ctx context.Context, identities map[uint64]string) error {
-	for _, n := range c.inv.Nodes {
-		if _, ok := identities[n.ReplicaID]; !ok {
-			return &ConfigError{Field: "identities", Reason: "no member identity for " + n.Name}
-		}
+	if err := c.checkIdentities(identities); err != nil {
+		return err
 	}
 	for _, n := range c.inv.Nodes {
 		if _, err := c.run(ctx, n, "start", c.startArgv(n, c.inv.ImageOf(n), identities)); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// checkIdentities refuses with *ConfigError when a member of the inventory has
+// no identity (an empty one counts as none): every member's start command
+// names every member's identity, and qrdbd refuses an empty peer identity
+// only after a detached docker run has already reported success.
+func (c *Cluster) checkIdentities(identities map[uint64]string) error {
+	for _, n := range c.inv.Nodes {
+		if identities[n.ReplicaID] == "" {
+			return &ConfigError{Field: "identities", Reason: "no member identity for " + n.Name}
 		}
 	}
 	return nil
@@ -171,8 +182,8 @@ func (c *Cluster) Replace(ctx context.Context, n Node, image string, identities 
 	if image == "" {
 		return &ConfigError{Field: "image", Reason: "empty image for " + n.Name}
 	}
-	if _, ok := identities[n.ReplicaID]; !ok {
-		return &ConfigError{Field: "identities", Reason: "no member identity for " + n.Name}
+	if err := c.checkIdentities(identities); err != nil {
+		return err
 	}
 	n = c.inv.Nodes[i]
 	if _, err := c.run(ctx, n, "remove", []string{"rm", "-f", n.Container()}); err != nil && !containerAbsent(err) {
