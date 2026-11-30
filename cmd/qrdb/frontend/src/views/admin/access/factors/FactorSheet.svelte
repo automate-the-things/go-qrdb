@@ -3,7 +3,7 @@
   SPDX-License-Identifier: Apache-2.0
 
   FactorSheet: one sign-in factor (relabel, revoke, delete), or the add form
-  when factorId is null. Its URL is #/access/auth-factors?sheet=<factor id>
+  when factorId is null. Its URL is #/access/auth-factors?sheet=factor-<factor id>
   (or ?sheet=new for the user picked on the page).
 -->
 <script lang="ts">

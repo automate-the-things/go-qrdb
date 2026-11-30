@@ -51,7 +51,7 @@ async function mockDelegation(page: Page): Promise<Seen[]> {
 }
 
 async function openDelegation(page: Page): Promise<void> {
-  await page.goto("/#/access/tenants?sheet=default");
+  await page.goto("/#/access/tenants?sheet=tenant-default");
   const sheet = page.getByTestId("tenant-sheet");
   await sheet.getByRole("tab", { name: "Delegation" }).click({ timeout: LOAD_TIMEOUT });
 }
@@ -97,7 +97,7 @@ test.describe("Web mode - tenant delegation policies", () => {
         body: JSON.stringify({ id: "acme", name: "Acme", isolation_type: "shared", created_at: "2026-01-01T00:00:00Z" }),
       });
     });
-    await page.goto("/#/access/tenants?sheet=acme");
+    await page.goto("/#/access/tenants?sheet=tenant-acme");
     await page.getByTestId("tenant-sheet").getByRole("tab", { name: "Delegation" }).click({ timeout: LOAD_TIMEOUT });
     await expect(page.getByTestId("tenant-delegation-other")).toBeVisible({ timeout: LOAD_TIMEOUT });
     await expect(page.getByTestId("tenant-delegation-table")).toHaveCount(0);

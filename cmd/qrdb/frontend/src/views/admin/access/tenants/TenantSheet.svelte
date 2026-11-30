@@ -5,7 +5,7 @@
   TenantSheet: one tenant, in tabs: details, quotas, entitlements, trust
   anchors, its encryption barrier, the barrier's share holders and its
   delegation policies.
-  Deep link: #/access/tenants?sheet=<tenant id>.
+  Deep link: #/access/tenants?sheet=tenant-<tenant id>.
 -->
 <script lang="ts">
   import type { Client, TenantInfo } from "@qrdb/sdk";

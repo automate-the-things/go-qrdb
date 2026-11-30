@@ -4,7 +4,7 @@
 /**
  * The ABAC policies page and the permissions inspector (web mode): the list
  * reads /v1/abac/policies, a policy opens as a sheet with its JSON document
- * (deep link ?sheet=<name>), create sends the document verbatim, delete asks
+ * (deep link ?sheet=policy-<name>), create sends the document verbatim, delete asks
  * first; the inspector POSTs /permissions/authorize and shows the decision.
  */
 
@@ -61,9 +61,38 @@ test.describe("Web mode - ABAC policies", () => {
     const table = page.getByTestId("policies-table");
     await expect(table.getByText("ops-read", { exact: true })).toBeVisible({ timeout: LOAD_TIMEOUT });
     await table.getByText("ops-read", { exact: true }).click();
-    await expect(page).toHaveURL(/#\/access\/policies\?sheet=ops-read/);
+    await expect(page).toHaveURL(/#\/access\/policies\?sheet=policy-ops-read/);
     const doc = page.getByTestId("policy-document");
     await expect(doc).toHaveValue(/"team_name": "ops"/, { timeout: LOAD_TIMEOUT });
+  });
+
+  test("a policy named new opens its own sheet, not the create sheet", async ({ page }) => {
+    const named = { ...POLICY, metadata: { ...POLICY.metadata, name: "new" } };
+    await page.route("**/v1/tenants/list", (route) => {
+      void route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ tenants: [], total: 0 }) });
+    });
+    await page.route("**/v1/abac/policies**", (route) => {
+      const path = new URL(route.request().url()).pathname;
+      const body = path === "/v1/abac/policies" ? { policies: [named] } : named;
+      void route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
+    });
+    await openNav(page, "Policies");
+    const table = page.getByTestId("policies-table");
+    await table.getByText("new", { exact: true }).click({ timeout: LOAD_TIMEOUT });
+    await expect(page).toHaveURL(/#\/access\/policies\?sheet=policy-new$/);
+    const doc = page.getByTestId("policy-document");
+    await expect(doc).toHaveValue(/"name": "new"/, { timeout: LOAD_TIMEOUT });
+    await expect(page.getByTestId("policy-delete")).toBeVisible();
+
+    await page.reload();
+    await expect(page.getByTestId("policy-document")).toHaveValue(/"name": "new"/, { timeout: LOAD_TIMEOUT });
+    await expect(page.getByTestId("policy-delete")).toBeVisible();
+
+    await page.goto("/#/access/policies");
+    await page.getByTestId("policies-create").click({ timeout: LOAD_TIMEOUT });
+    await expect(page).toHaveURL(/sheet=new$/);
+    await expect(page.getByTestId("policy-document")).toHaveValue(/"apiVersion"/, { timeout: LOAD_TIMEOUT });
+    await expect(page.getByTestId("policy-delete")).toHaveCount(0);
   });
 
   test("creates a policy from its document, keys unchanged", async ({ page }) => {
@@ -89,7 +118,7 @@ test.describe("Web mode - ABAC policies", () => {
 
   test("saves an edited document with a PUT and refuses a rename", async ({ page }) => {
     const seen = await mockPolicies(page);
-    await page.goto("/#/access/policies?sheet=ops-read");
+    await page.goto("/#/access/policies?sheet=policy-ops-read");
     const doc = page.getByTestId("policy-document");
     await expect(doc).toHaveValue(/ops-read/, { timeout: LOAD_TIMEOUT });
 
@@ -109,7 +138,7 @@ test.describe("Web mode - ABAC policies", () => {
 
   test("delete asks first, then deletes the named policy", async ({ page }) => {
     const seen = await mockPolicies(page);
-    await page.goto("/#/access/policies?sheet=ops-read");
+    await page.goto("/#/access/policies?sheet=policy-ops-read");
     await expect(page.getByTestId("policy-document")).toHaveValue(/ops-read/, { timeout: LOAD_TIMEOUT });
     await page.getByTestId("policy-delete").click();
     const dialog = page.getByTestId("policy-delete-confirm");
@@ -124,7 +153,15 @@ test.describe("Web mode - permissions inspector", () => {
   test("checks another identity and shows the decision and reason", async ({ page }) => {
     const bodies: string[] = [];
     await page.route("**/permissions/authorize", (route) => {
-      bodies.push(route.request().postData() ?? "");
+      const body = route.request().postData() ?? "";
+      // The connect-time Permissions nav probe checks the caller's own
+      // permissions/authorize; the shared fixture answers it.
+      const probe = JSON.parse(body || "{}") as { resource?: string; action?: string };
+      if (probe.resource === "permissions" && probe.action === "authorize") {
+        void route.fallback();
+        return;
+      }
+      bodies.push(body);
       void route.fulfill({
         status: 200,
         contentType: "application/json",

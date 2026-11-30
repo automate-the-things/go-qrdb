@@ -4,7 +4,7 @@
 /**
  * The auth factors page (web mode): pick a user, the list reads
  * /v1/users/factors/list?user_id=N, a factor opens as a sheet (deep link
- * ?sheet=<factor id>), add sends the guarded AuthFactorAddRequest, relabel is
+ * ?sheet=factor-<factor id>), add sends the guarded AuthFactorAddRequest, relabel is
  * a PUT, revoke and delete ask first. PINs have no API and the page says so.
  */
 
@@ -87,7 +87,7 @@ test.describe("Web mode - auth factors", () => {
     expect(seen[0].path).toBe("/v1/users/factors/list");
     expect(seen[0].query).toBe("?user_id=7");
     await table.getByText("Work key").click();
-    await expect(page).toHaveURL(/#\/access\/auth-factors\?sheet=f-1/);
+    await expect(page).toHaveURL(/#\/access\/auth-factors\?sheet=factor-f-1/);
     await expect(page.getByTestId("factor-details")).toContainText("aaguid");
   });
 
@@ -268,7 +268,7 @@ test.describe("Web mode - auth factors", () => {
 
   test("relabels with a PUT", async ({ page }) => {
     const seen = await mockFactors(page);
-    await page.goto("/#/access/auth-factors?sheet=f-1");
+    await page.goto("/#/access/auth-factors?sheet=factor-f-1");
     await expect(page.getByTestId("factor-label")).toHaveValue("Work key", { timeout: LOAD_TIMEOUT });
     await page.getByTestId("factor-label").fill("Backup key");
     await page.getByTestId("factor-save").click();
@@ -278,7 +278,7 @@ test.describe("Web mode - auth factors", () => {
 
   test("revoke and delete ask first", async ({ page }) => {
     const seen = await mockFactors(page);
-    await page.goto("/#/access/auth-factors?sheet=f-1");
+    await page.goto("/#/access/auth-factors?sheet=factor-f-1");
     await expect(page.getByTestId("factor-label")).toHaveValue("Work key", { timeout: LOAD_TIMEOUT });
     await page.getByTestId("factor-force").click();
     await page.getByTestId("factor-revoke").click();
@@ -290,7 +290,7 @@ test.describe("Web mode - auth factors", () => {
       "/v1/users/factors/f-1?force=true",
     ]);
 
-    await page.goto("/#/access/auth-factors?sheet=f-1");
+    await page.goto("/#/access/auth-factors?sheet=factor-f-1");
     await expect(page.getByTestId("factor-label")).toHaveValue("Work key", { timeout: LOAD_TIMEOUT });
     await page.getByTestId("factor-delete").click();
     await page.getByTestId("factor-confirm").getByRole("button", { name: "Delete record" }).click();

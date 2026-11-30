@@ -4,7 +4,7 @@
 
   AuthFactorsPage: one user's sign-in factors (/v1/users/factors/*). Pick a
   user, then select a factor to open its sheet. Deep links:
-  #/access/auth-factors?sheet=<factor id>, ?sheet=new (for the picked user).
+  #/access/auth-factors?sheet=factor-<factor id>, ?sheet=new (for the picked user).
   PINs are not listed here: they are held by the node's PIN custody backend
   and set at barrier init, with no REST API, so the page says so.
   REST only: the desktop client has no factor binding.
@@ -41,6 +41,10 @@
   ];
 
   const sheet = $derived(routerStore.sheet);
+  // A record sheet carries the factor- prefix so it cannot collide with the
+  // create sheet; any other value opens nothing.
+  const FACTOR_SHEET = "factor-";
+  const sheetFactorId = $derived(sheet.startsWith(FACTOR_SHEET) ? sheet.slice(FACTOR_SHEET.length) : null);
 
   // The store pages users (100 a page at most): fetch every page so a user
   // past the first one can be picked.
@@ -149,7 +153,7 @@
         caption="Factors"
         filterable
         pageSize={25}
-        onrowclick={(f) => openSheet(f.id)}
+        onrowclick={(f) => openSheet(`${FACTOR_SHEET}${f.id}`)}
         data-testid="factors-table"
       >
         {#snippet cell(f, col)}
@@ -178,11 +182,11 @@
   </div>
 {/if}
 
-{#if sheet !== "" && !unsupported}
+{#if (sheet === "new" || sheetFactorId !== null) && !unsupported}
   {#key sheet}
     <FactorSheet
       {client}
-      factorId={sheet === "new" ? null : sheet}
+      factorId={sheetFactorId}
       userId={userId === "" ? null : userId}
       {factorSetVersion}
       onclose={closeSheet}

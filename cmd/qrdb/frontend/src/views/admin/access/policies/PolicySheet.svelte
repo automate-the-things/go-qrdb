@@ -4,7 +4,7 @@
 
   PolicySheet: one ABAC policy (or the create form when name is null),
   edited as its JSON document, keys exactly as the server reads them. Its
-  URL is #/access/policies?sheet=<policy name> (or ?sheet=new).
+  URL is #/access/policies?sheet=policy-<policy name> (or ?sheet=new).
 -->
 <script lang="ts">
   import type { AbacPolicy, Client } from "@qrdb/sdk";

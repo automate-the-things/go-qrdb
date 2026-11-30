@@ -3,7 +3,7 @@
   SPDX-License-Identifier: Apache-2.0
 
   TenantsPage: the tenants, on the ui Table. Select one to open its sheet.
-  Deep links: #/access/tenants?sheet=<tenant id>, ?sheet=new.
+  Deep links: #/access/tenants?sheet=tenant-<tenant id>, ?sheet=new.
 -->
 <script lang="ts">
   import type { Client, TenantInfo } from "@qrdb/sdk";
@@ -36,6 +36,10 @@
   ];
 
   const sheet = $derived(routerStore.sheet);
+  // A record sheet carries the tenant- prefix so a tenant whose id is "new"
+  // cannot open the create sheet; any other value opens nothing.
+  const TENANT_SHEET = "tenant-";
+  const sheetTenantId = $derived(sheet.startsWith(TENANT_SHEET) ? sheet.slice(TENANT_SHEET.length) : null);
 
   async function load(): Promise<void> {
     loading = true;
@@ -81,7 +85,7 @@
       caption="Tenants"
       filterable
       pageSize={25}
-      onrowclick={(t) => openSheet(t.id)}
+      onrowclick={(t) => openSheet(`${TENANT_SHEET}${t.id}`)}
       data-testid="tenants-table"
     >
       {#snippet cell(t, col)}
@@ -107,8 +111,8 @@
 
 {#if sheet === "new"}
   <TenantCreateSheet {client} onclose={closeSheet} oncreated={() => void load()} />
-{:else if sheet !== ""}
+{:else if sheetTenantId !== null}
   {#key sheet}
-    <TenantSheet {client} tenantId={sheet} onclose={closeSheet} onsaved={() => void load()} />
+    <TenantSheet {client} tenantId={sheetTenantId} onclose={closeSheet} onsaved={() => void load()} />
   {/key}
 {/if}

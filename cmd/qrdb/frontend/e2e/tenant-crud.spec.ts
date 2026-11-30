@@ -215,7 +215,7 @@ test.describe("Admin - Tenant CRUD", () => {
 
     // The tenant sheet opens on its deep link.
     await expect(page.getByTestId("tenant-sheet")).toBeVisible({ timeout: LOAD_TIMEOUT });
-    await expect(page).toHaveURL(/#\/access\/tenants\?sheet=default/);
+    await expect(page).toHaveURL(/#\/access\/tenants\?sheet=tenant-default/);
   });
 
   // TenantDetail's info form saves through client.tenants.update, which the
@@ -352,6 +352,71 @@ test.describe("Admin - Tenant CRUD", () => {
  */
 webTest.describe("Admin - Tenant CRUD (web mode / REST route regression)", () => {
   const LOAD_TIMEOUT = 10_000;
+
+  // The update replaces the whole metadata map: an unedited map is not sent,
+  // and an edited one is sent exactly as written (no trimming, no splitting).
+  webTest("a tenant whose id is new opens its own sheet, not the create sheet", async ({ page }) => {
+    const tenant = { id: "new", name: "Named New", isolation_type: "prefix", created_at: "2026-01-01T00:00:00Z" };
+    await page.route("**/v1/tenants/list", (route) => {
+      void route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ tenants: [tenant], total: 1 }) });
+    });
+    await page.route("**/v1/tenants/new", (route) => {
+      void route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(tenant) });
+    });
+    await page.goto("/#/access/tenants");
+    await page.locator("tr").filter({ hasText: "Named New" }).first().click({ timeout: LOAD_TIMEOUT });
+    await expect(page).toHaveURL(/#\/access\/tenants\?sheet=tenant-new$/);
+    await expect(page.getByTestId("tenant-sheet")).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(page.getByTestId("tenant-create-sheet")).toHaveCount(0);
+
+    await page.reload();
+    await expect(page.getByTestId("tenant-sheet")).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(page.getByTestId("tenant-create-sheet")).toHaveCount(0);
+
+    await page.goto("/#/access/tenants");
+    await page.getByTestId("tenants-create").click({ timeout: LOAD_TIMEOUT });
+    await expect(page).toHaveURL(/sheet=new$/);
+    await expect(page.getByTestId("tenant-create-sheet")).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(page.getByTestId("tenant-sheet")).toHaveCount(0);
+  });
+
+  webTest("tenant metadata saves only when edited, exactly as written", async ({ page }) => {
+    const stored = { note: " line one\nteam=ops" };
+    const puts: Record<string, unknown>[] = [];
+    await page.route("**/v1/tenants/acme", async (route) => {
+      const req = route.request();
+      if (req.method() === "PUT") puts.push(JSON.parse(req.postData() ?? "{}") as Record<string, unknown>);
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ id: "acme", name: "Acme", isolation_type: "prefix", metadata: stored, created_at: "2026-01-01T00:00:00Z" }),
+      });
+    });
+    await page.goto("/#/access/tenants?sheet=tenant-acme");
+    const sheet = page.getByTestId("tenant-sheet");
+    const metadata = sheet.getByTestId("tenant-metadata-input");
+    await expect(metadata).toHaveValue(JSON.stringify(stored, null, 2), { timeout: LOAD_TIMEOUT });
+
+    await sheet.getByTestId("tenant-name-input").fill("Acme Two");
+    await sheet.getByTestId("save-tenant-info-btn").click();
+    await expect.poll(() => puts.length).toBe(1);
+    expect(puts[0].name).toBe("Acme Two");
+    expect(puts[0]).not.toHaveProperty("metadata");
+
+    await metadata.fill("{ not json");
+    await sheet.getByTestId("save-tenant-info-btn").click();
+    await expect(sheet.getByText("Write the metadata as a JSON object")).toBeVisible();
+    await metadata.fill('{"note": 7}');
+    await sheet.getByTestId("save-tenant-info-btn").click();
+    await expect(sheet.getByText('"note" is not')).toBeVisible();
+    expect(puts).toHaveLength(1);
+
+    const edited = { note: " line one\nteam=ops", owner: "  sre " };
+    await metadata.fill(JSON.stringify(edited));
+    await sheet.getByTestId("save-tenant-info-btn").click();
+    await expect.poll(() => puts.length).toBe(2);
+    expect(puts[1].metadata).toEqual(edited);
+  });
 
   webTest(
     "POST /v1/tenants returns 201 and frontend shows success",

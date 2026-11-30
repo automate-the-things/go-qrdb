@@ -3,7 +3,7 @@
   SPDX-License-Identifier: Apache-2.0
 
   PoliciesPage: the caller tenant's ABAC policies. Select one to open its
-  sheet. Deep links: #/access/policies?sheet=<policy name>, ?sheet=new.
+  sheet. Deep links: #/access/policies?sheet=policy-<policy name>, ?sheet=new.
   REST only: the desktop client has no ABAC binding, so the page says so.
 -->
 <script lang="ts">
@@ -34,6 +34,10 @@
   ];
 
   const sheet = $derived(routerStore.sheet);
+  // A record sheet carries the policy- prefix so a policy named "new" cannot
+  // open the create sheet; any other value opens nothing.
+  const POLICY_SHEET = "policy-";
+  const sheetPolicyName = $derived(sheet.startsWith(POLICY_SHEET) ? sheet.slice(POLICY_SHEET.length) : null);
 
   async function load(): Promise<void> {
     loading = true;
@@ -85,7 +89,7 @@
     caption="Policies"
     filterable
     pageSize={25}
-    onrowclick={(p) => openSheet(p.metadata.name)}
+    onrowclick={(p) => openSheet(`${POLICY_SHEET}${p.metadata.name}`)}
     data-testid="policies-table"
   >
     {#snippet cell(p, col)}
@@ -105,8 +109,8 @@
   </Table>
 {/if}
 
-{#if sheet !== "" && !unsupported}
+{#if (sheet === "new" || sheetPolicyName !== null) && !unsupported}
   {#key sheet}
-    <PolicySheet {client} name={sheet === "new" ? null : sheet} onclose={closeSheet} onsaved={() => void load()} />
+    <PolicySheet {client} name={sheetPolicyName} onclose={closeSheet} onsaved={() => void load()} />
   {/key}
 {/if}
