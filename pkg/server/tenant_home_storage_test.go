@@ -3,6 +3,8 @@ package server
 import (
 	"context"
 	"errors"
+	"io"
+	"log/slog"
 	"sort"
 	"strings"
 	"testing"
@@ -39,7 +41,7 @@ func (k *mapHomeKV) Exists(_ context.Context, key string) (bool, error) {
 	_, ok := k.m[key]
 	return ok, nil
 }
-func (k *mapHomeKV) Scan(_ context.Context, prefix string, fn func(string, []byte) error) error {
+func (k *mapHomeKV) List(_ context.Context, prefix string) ([]string, error) {
 	keys := make([]string, 0, len(k.m))
 	for key := range k.m {
 		if strings.HasPrefix(key, prefix) {
@@ -47,12 +49,7 @@ func (k *mapHomeKV) Scan(_ context.Context, prefix string, fn func(string, []byt
 		}
 	}
 	sort.Strings(keys)
-	for _, key := range keys {
-		if err := fn(key, k.m[key]); err != nil {
-			return err
-		}
-	}
-	return nil
+	return keys, nil
 }
 func (k *mapHomeKV) PutAllIfAllUnchanged(_ context.Context, _ []kvstore.Guard, writes []kvstore.KV) (bool, error) {
 	if k.refuse {
@@ -129,5 +126,50 @@ func TestHomeStorage_RefusedBatchReportsConflictAndRollbackDrops(t *testing.T) {
 	_ = b.Rollback()
 	if err := b.Commit(); err != nil || len(kv.m) != 0 {
 		t.Fatalf("Commit after Rollback = %v, %d keys; want nothing written", err, len(kv.m))
+	}
+}
+
+// TestHomeStorage_ViewOverInitializedTenantBarrier drives the view through a
+// real, initialized TenantBarrier: its raw root-key and metadata records
+// under tenant/<id>/ must be skipped before any value is decrypted.
+func TestHomeStorage_ViewOverInitializedTenantBarrier(t *testing.T) {
+	ctx := context.Background()
+	base := seal.NewMemoryBackend()
+	strategy, err := seal.NewSoftwareStrategy(ctx, []byte("home-view-pass"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tb, err := seal.NewTenantBarrier("acme", slog.New(slog.NewTextHandler(io.Discard, nil)), base, seal.BarrierConfig{}, strategy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tb.Initialize(ctx, seal.Credentials{}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := tb.List(ctx, "tenant/acme/")
+	if err != nil || len(raw) == 0 {
+		t.Fatalf("base records under tenant/acme/ = %v, %v; want the barrier's own records", raw, err)
+	}
+	if err := tb.Put(ctx, "users/a", []byte("1")); err != nil {
+		t.Fatal(err)
+	}
+	h := newHomeStorage("acme", tb)
+	if err := h.Set([]byte("users/b"), []byte("2")); err != nil {
+		t.Fatal(err)
+	}
+	got, err := h.List([]byte(""))
+	if err != nil {
+		t.Fatalf("List over an initialized barrier: %v", err)
+	}
+	if len(got) != 2 || string(got[0]) != "users/a" || string(got[1]) != "users/b" {
+		t.Fatalf("List = %q; want users/a and users/b only", got)
+	}
+	snap, err := h.Snapshot()
+	if err != nil {
+		t.Fatalf("Snapshot over an initialized barrier: %v", err)
+	}
+	defer func() { _ = snap.Close() }()
+	if v, err := snap.Get([]byte("users/b")); err != nil || string(v) != "2" {
+		t.Fatalf("snapshot users/b = %q, %v; want the decrypted value", v, err)
 	}
 }

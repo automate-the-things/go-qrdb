@@ -19,7 +19,7 @@ type homeKV interface {
 	Put(ctx context.Context, key string, value []byte) error
 	Delete(ctx context.Context, key string) error
 	Exists(ctx context.Context, key string) (bool, error)
-	Scan(ctx context.Context, prefix string, fn func(key string, value []byte) error) error
+	List(ctx context.Context, prefix string) ([]string, error)
 	PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error)
 }
 
@@ -47,16 +47,30 @@ func newHomeStorage(tenantID string, kv homeKV) *homeStorage {
 // view reads the whole logical store into an in-memory copy. A standalone
 // capture calls it inside the backup fence, so the copy is a consistent cut.
 func (h *homeStorage) view() (storage.Storage, error) {
-	mem := memory.NewStorage()
-	err := h.kv.Scan(context.Background(), "", func(key string, value []byte) error {
-		if strings.HasPrefix(key, h.reserved) {
-			return nil
-		}
-		return mem.Set([]byte(key), value)
-	})
+	ctx := context.Background()
+	// Enumerate keys first and skip the barrier's own records before any
+	// value is read: the root-key and metadata records under the reserved
+	// prefix are stored raw, so decrypting them would fail.
+	keys, err := h.kv.List(ctx, "")
 	if err != nil {
-		_ = mem.Close()
 		return nil, err
+	}
+	mem := memory.NewStorage()
+	for _, key := range keys {
+		if strings.HasPrefix(key, h.reserved) {
+			continue
+		}
+		value, gerr := h.kv.Get(ctx, key)
+		if errors.Is(gerr, seal.ErrSecretNotFound) {
+			continue
+		}
+		if gerr == nil {
+			gerr = mem.Set([]byte(key), value)
+		}
+		if gerr != nil {
+			_ = mem.Close()
+			return nil, gerr
+		}
 	}
 	return mem, nil
 }
