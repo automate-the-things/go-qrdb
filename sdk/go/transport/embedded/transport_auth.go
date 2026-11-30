@@ -397,10 +397,17 @@ func (t *Transport) RecordLogin(ctx context.Context, userID uint64, at time.Time
 	// The store's LastAuth-only merge re-checks the lifecycle on the record
 	// it swaps against: a suspend or disable landing after the read above
 	// refuses the write (*user.AccountNotActiveError) and nothing is stamped.
+	// A deletion landing there refuses it too, as the store's terminal guard
+	// (*user.LifecycleTransitionError out of deleting): that is the same
+	// "account not active" answer to this caller, so it is normalized here.
 	_, err = t.userSvc.UpdateUser(ctx, &user.UpdateUserRequest{ID: userID, LastAuth: &stamp})
 	var notActive *user.AccountNotActiveError
 	if errors.As(err, &notActive) {
 		return &transport.AccountNotActiveError{ID: userID, Lifecycle: string(notActive.Lifecycle)}
+	}
+	var transition *user.LifecycleTransitionError
+	if errors.As(err, &transition) && transition.From.Terminal() {
+		return &transport.AccountNotActiveError{ID: userID, Lifecycle: string(transition.From)}
 	}
 	return err
 }

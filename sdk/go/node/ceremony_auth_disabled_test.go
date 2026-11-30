@@ -145,3 +145,36 @@ func TestRecordLogin_SuspendBetweenCheckAndWrite(t *testing.T) {
 		})
 	}
 }
+
+// TestRecordLogin_DeletingBetweenCheckAndWrite: the account is active at
+// RecordLogin's read and enters deleting before its LastAuth write. The
+// store's terminal guard refuses the write; the caller gets
+// *transport.AccountNotActiveError for "deleting" and nothing is stamped.
+func TestRecordLogin_DeletingBetweenCheckAndWrite(t *testing.T) {
+	for name, raft := range map[string]bool{"standalone": false, "raft": true} {
+		t.Run(name, func(t *testing.T) {
+			n := authDisabledCeremonyNode(t, "auth-off-login-del", raft)
+			acme := tenant.WithTenantID(context.Background(), "acme")
+			u := createRaftCeremonyUser(t, n, "acme", "deleted-mid-login", user.LifecycleActive)
+			svc := n.Services()
+			hooked := &suspendAfterRead{UserServicer: svc.User, target: u.ID, suspend: func() error {
+				_, err := svc.User.UpdateUser(acme, &user.UpdateUserRequest{ID: u.ID, Lifecycle: user.LifecycleDeleting})
+				return err
+			}}
+			tr, err := embedded.New(svc.KV, svc.Admin, embedded.WithUserService(hooked))
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = tr.Close() })
+
+			err = tr.RecordLogin(acme, u.ID, time.Time{})
+			var notActive *transport.AccountNotActiveError
+			require.Truef(t, errors.As(err, &notActive), "RecordLogin = %v (%T); want *AccountNotActiveError", err, err)
+			require.Equal(t, string(user.LifecycleDeleting), notActive.Lifecycle)
+			require.True(t, hooked.done, "the deletion mark did not land between the check and the write")
+
+			stored, err := svc.User.GetUser(acme, u.ID)
+			require.NoError(t, err)
+			require.Equal(t, user.LifecycleDeleting, stored.Lifecycle)
+			require.Nil(t, stored.LastAuth, "a refused RecordLogin stamped the deleting account")
+		})
+	}
+}
