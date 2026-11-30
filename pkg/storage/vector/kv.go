@@ -42,6 +42,7 @@ const (
 	kvIDPrefix        = "id/"
 	kvGenPrefix       = "gen/"
 	kvIncPrefix       = "inc/"
+	kvRetiredPrefix   = "retired/"
 	kvIncLen          = 16
 	kvIDHexLen        = 16
 )
@@ -102,6 +103,29 @@ func kvIDKey(namespace string) string { return kvIDPrefix + namespace }
 func kvGenKey(namespace string) string { return kvGenPrefix + namespace }
 
 func kvIncKey(namespace string) string { return kvIncPrefix + namespace }
+
+// kvRetiredNSPrefix is the key prefix of namespace's retired-incarnation
+// records: "retired/<namespace>/<incarnation hex>" marks an incarnation whose
+// vectors a namespace delete has not finished sweeping yet.
+func kvRetiredNSPrefix(namespace string) string { return kvRetiredPrefix + namespace + "/" }
+
+func kvRetiredKey(namespace string, inc []byte) string {
+	return kvRetiredNSPrefix(namespace) + hex.EncodeToString(inc)
+}
+
+// kvParseRetiredKey returns the namespace and incarnation a retired record's
+// key names, and false for a key that is not one.
+func kvParseRetiredKey(key string) (string, []byte, bool) {
+	rest, ok := strings.CutPrefix(key, kvRetiredPrefix)
+	if !ok || len(rest) < 2*kvIncLen+2 || rest[len(rest)-2*kvIncLen-1] != '/' {
+		return "", nil, false
+	}
+	inc, err := hex.DecodeString(rest[len(rest)-2*kvIncLen:])
+	if err != nil {
+		return "", nil, false
+	}
+	return rest[:len(rest)-2*kvIncLen-1], inc, true
+}
 
 // kvVectorNSPrefix is the key prefix of one incarnation's vectors: a
 // recreated namespace gets a new incarnation, so a vector a replica wrote
@@ -574,12 +598,13 @@ func (s *KVVectorStorage) UpdateNamespace(ctx context.Context, namespace string,
 }
 
 // DeleteNamespace removes the namespace's registry entry, its ID counter and
-// every vector stored under it.
+// every vector stored under it. A delete whose vector sweep failed is
+// finished by calling DeleteNamespace again (which then returns nil rather
+// than ErrNamespaceNotFound) or by CleanupTombstones.
 func (s *KVVectorStorage) DeleteNamespace(ctx context.Context, namespace string) error {
 	if err := s.checkOpen(); err != nil {
 		return err
 	}
-	var inc []byte
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -589,16 +614,30 @@ func (s *KVVectorStorage) DeleteNamespace(ctx context.Context, namespace string)
 			return err
 		}
 		if cur == nil {
+			// A delete whose vector sweep failed left its retired record:
+			// retrying finishes that sweep. Only a name with nothing left
+			// to sweep is not found.
+			drained, err := s.drainRetired(ctx, namespace)
+			if err != nil {
+				return err
+			}
+			if drained {
+				return nil
+			}
 			return ErrNamespaceNotFound
 		}
 		// One batch retires the incarnation with its record, counter and
 		// generation: a replica write racing this delete is refused by its
 		// incarnation guard, and a recreate gets a new incarnation, so no
 		// cached (incarnation, generation) of this one ever matches again.
+		// The retired record lands in the same batch and is removed only
+		// once every vector of the incarnation is gone, so a sweep that
+		// fails part way is resumed by a retry or by CleanupTombstones.
 		applied, err := s.kv.PutAllIfAllUnchanged(ctx, []kvstore.Guard{
 			{Key: kvIncKey(namespace), Value: cur},
 			{Key: kvGenKey(namespace), Value: genRaw},
 		}, []kvstore.KV{
+			{Key: kvRetiredKey(namespace, cur), Value: cur},
 			{Key: kvNamespaceKey(namespace), Delete: true},
 			{Key: kvIncKey(namespace), Delete: true},
 			{Key: kvIDKey(namespace), Delete: true},
@@ -608,11 +647,39 @@ func (s *KVVectorStorage) DeleteNamespace(ctx context.Context, namespace string)
 			return err
 		}
 		if applied {
-			inc = cur
 			break
 		}
 	}
-	// The retired incarnation is unreachable now; sweep its vectors.
+	_, err := s.drainRetired(ctx, namespace)
+	return err
+}
+
+// drainRetired sweeps the vectors of every retired incarnation of namespace,
+// removing each retired record after its incarnation's last vector. It
+// reports whether there was any record to drain.
+func (s *KVVectorStorage) drainRetired(ctx context.Context, namespace string) (bool, error) {
+	keys, err := s.kv.List(ctx, kvRetiredNSPrefix(namespace))
+	if err != nil {
+		return false, err
+	}
+	drained := false
+	for _, key := range keys {
+		ns, inc, ok := kvParseRetiredKey(key)
+		if !ok || ns != namespace {
+			// A longer namespace name that merely shares the prefix.
+			continue
+		}
+		if err := s.sweepRetired(ctx, key, ns, inc); err != nil {
+			return drained, err
+		}
+		drained = true
+	}
+	return drained, nil
+}
+
+// sweepRetired deletes every vector of namespace's retired incarnation inc,
+// then the retired record under recordKey.
+func (s *KVVectorStorage) sweepRetired(ctx context.Context, recordKey, namespace string, inc []byte) error {
 	prefix := kvVectorNSPrefix(namespace, inc)
 	keys, err := s.kv.List(ctx, prefix)
 	if err != nil {
@@ -626,7 +693,7 @@ func (s *KVVectorStorage) DeleteNamespace(ctx context.Context, namespace string)
 			return err
 		}
 	}
-	return nil
+	return s.kv.Delete(ctx, recordKey)
 }
 
 // ListNamespaces lists every registered namespace.
@@ -784,9 +851,28 @@ func (s *KVVectorStorage) Compact(ctx context.Context, namespace string) error {
 	return s.checkOpen()
 }
 
-// CleanupTombstones is a no-op: deletion is immediate.
+// CleanupTombstones finishes every namespace delete whose vector sweep
+// failed part way: it sweeps each retired incarnation's remaining vectors and
+// then removes its retired record. olderThan is unused: a retired
+// incarnation is unreachable as soon as its delete commits.
 func (s *KVVectorStorage) CleanupTombstones(ctx context.Context, olderThan time.Duration) error {
-	return s.checkOpen()
+	if err := s.checkOpen(); err != nil {
+		return err
+	}
+	keys, err := s.kv.List(ctx, kvRetiredPrefix)
+	if err != nil {
+		return err
+	}
+	for _, key := range keys {
+		ns, inc, ok := kvParseRetiredKey(key)
+		if !ok {
+			continue
+		}
+		if err := s.sweepRetired(ctx, key, ns, inc); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Close marks the store closed; the KV store is not owned and stays open.
