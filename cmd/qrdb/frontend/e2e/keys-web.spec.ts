@@ -140,6 +140,27 @@ test.describe("Web mode - tenant keys", () => {
   });
 });
 
+// An initialized, unsealed barrier with protection none: tenant key
+// wrapping is independent of it (docs/tenant-dek/user.md).
+const noneState: WebMockState = {
+  ...defaultWebMockState,
+  sealStatus: { ...defaultWebMockState.sealStatus, initialized: true, sealed: false, strategy: "none" },
+};
+
+test.describe("Web mode - tenant keys under barrier none", () => {
+  test.use({ webMockState: noneState });
+
+  test("shows the tenant keyring and hides the passphrase change", async ({ page }) => {
+    await routeDEK(page, []);
+    await openKeys(page);
+
+    const card = page.getByTestId("tenant-keys-card");
+    await expect(card.getByTestId("tenant-keys-summary")).toContainText("acme", { timeout: LOAD_TIMEOUT });
+    await expect(card.getByTestId("tenant-keys-versions-row")).toHaveCount(2);
+    await expect(page.getByTestId("change-passphrase-card")).toHaveCount(0);
+  });
+});
+
 test.describe("Web mode - recovery key", () => {
   test.use({ webMockState: shamirState });
 

@@ -198,6 +198,10 @@
 
   {#if unsealed}
     <ChangePassphraseSection {client} />
+  {/if}
+  <!-- Tenant key wrapping is independent of the barrier's strategy (none
+       included): the DEK service's answer decides whether it is available. -->
+  {#if sealStore.initialized && !sealStore.sealed}
     <TenantKeysSection {client} />
   {/if}
 
