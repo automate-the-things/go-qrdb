@@ -19,7 +19,7 @@
   import { isDesktop } from "@qrdb/sdk";
   import type { Column } from "../../components/core/DataTable/types.ts";
   import { CrudTable } from "../../components/core/CrudTable";
-  import { ChevronUp, ChevronDown, FileUp } from "lucide-svelte";
+  import { ChevronUp, ChevronDown, FileUp } from "@lucide/svelte";
   import PageHeader from "../../components/PageHeader.svelte";
   import { showToast } from "../../stores/toast.svelte.ts";
   import HelpTip from "../../components/HelpTip.svelte";

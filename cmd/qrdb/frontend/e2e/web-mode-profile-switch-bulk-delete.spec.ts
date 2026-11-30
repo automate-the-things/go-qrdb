@@ -135,7 +135,7 @@ test("a bulk delete held on A sends nothing to B after a profile switch", async 
 
   // A: open the system database's KV explorer and delete both keys.
   await page.goto("/");
-  await expect(page.locator(".breadcrumbs").getByText("Dashboard")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({ timeout: LOAD_TIMEOUT });
   const aside = page.locator("aside");
   await aside.getByText("system", { exact: true }).first().click();
   await expect(page.getByText("2 entries")).toBeVisible({ timeout: LOAD_TIMEOUT });

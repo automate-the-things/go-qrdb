@@ -59,7 +59,7 @@ function expectNoPassphraseLogged(messages: readonly string[]): void {
 async function toBarrierStep(page: Page, dbName: string): Promise<void> {
   await page.goto("/");
   await expect(
-    page.locator(".breadcrumbs").getByText("Dashboard"),
+    page.locator(".breadcrumbs").getByText("Home"),
   ).toBeVisible({ timeout: STEP_TIMEOUT });
   await page.locator("aside").getByText("New Database").click();
   await page.locator("#db-name").fill(dbName);
