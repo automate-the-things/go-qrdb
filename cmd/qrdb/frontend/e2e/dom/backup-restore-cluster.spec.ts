@@ -92,37 +92,42 @@ async function databaseShard(): Promise<number> {
 }
 
 function toast(page: Page, text: string | RegExp) {
-  return page.locator(".toast .alert").filter({ hasText: text });
+  return page.getByText(text);
 }
 
-function detailCard(page: Page) {
-  return page.locator(".card", { has: page.getByRole("heading", { name: "Backup Detail" }) });
+/** Submits the open restore sheet and confirms the restore. */
+async function confirmRestore(page: Page): Promise<void> {
+  await page.getByTestId("backup-restore-submit").click();
+  await page.getByTestId("backup-restore-confirm").getByRole("button", { name: "Restore backup" }).click();
 }
 
-/** Opens Backups, creates a plaintext backup through the UI and selects it. */
+/** Opens Backups, creates a plaintext backup through the UI and opens its sheet. */
 async function createBackupInUi(page: Page): Promise<string> {
   await page.goto(UI_BASE_URL);
-  await expect(page.getByText("Seal Manager")).toBeVisible({ timeout: LOAD_TIMEOUT });
-  await page.locator("aside").getByText("Backups", { exact: true }).first().click();
-  await expect(page.getByRole("button", { name: "Create Backup" })).toBeVisible({
+  await expect(page.locator("aside").getByText("Backups", { exact: true }).first()).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
+  await page.locator("aside").getByText("Backups", { exact: true }).first().click();
+  await expect(page.getByTestId("backups-create")).toBeVisible({ timeout: LOAD_TIMEOUT });
 
   const destination = `${cluster!.dataDirs[0]}/ui-backup-001`;
-  await page.getByRole("button", { name: "Create Backup" }).click();
-  const modal = page.locator(".modal", { hasText: "Create Backup" });
-  await expect(modal).toBeVisible({ timeout: LOAD_TIMEOUT });
-  await modal.locator("input[placeholder^='/var/backups']").fill(destination);
-  await modal.locator("select").nth(1).selectOption("none");
-  await modal.getByRole("button", { name: "Create", exact: true }).click();
-  const created = toast(page, /Backup ".+" created/);
+  await page.getByTestId("backups-create").click();
+  const sheet = page.getByTestId("backup-create-sheet");
+  await expect(sheet).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await sheet.getByLabel("Destination").fill(destination);
+  await sheet.getByLabel("Encryption").selectOption("none");
+  await page.getByTestId("backup-create-submit").click();
+  const created = toast(page, /Backup (\S+) created/);
   await expect(created.first()).toBeVisible({ timeout: LOAD_TIMEOUT });
-  const id = /Backup "([^"]+)" created/.exec((await created.first().textContent()) ?? "")![1];
+  const id = /Backup (\S+) created/.exec((await created.first().textContent()) ?? "")![1];
 
-  await page.locator("table tbody tr", { hasText: id }).first().click();
-  await expect(detailCard(page).locator("tr", { hasText: "ID" }).locator("td").first()).toHaveText(id, {
-    timeout: LOAD_TIMEOUT,
-  });
+  await page.getByTestId("backups-table").locator("tbody tr", { hasText: id }).first().click();
+  await expect(
+    page
+      .getByTestId("backup-detail")
+      .locator("div", { has: page.locator("dt", { hasText: /^Backup$/ }) })
+      .locator("dd"),
+  ).toHaveText(id, { timeout: LOAD_TIMEOUT });
   return id;
 }
 
@@ -160,19 +165,19 @@ test.fixme("restore through the UI brings changed and deleted keys back on a clu
   expect((await getKey("restore/beta")).status).toBe(404);
 
   // --- Restore the database's shard through the UI. -----------------------
-  await detailCard(page).getByRole("button", { name: "Restore", exact: true }).click();
-  const modal = page.locator(".modal", { hasText: "Restore Backup" });
+  await page.getByTestId("backup-restore").click();
+  const modal = page.getByTestId("backup-restore-sheet");
   await expect(modal).toBeVisible({ timeout: LOAD_TIMEOUT });
-  await expect(modal.getByLabel("Validate backup integrity before restoring")).toBeChecked();
-  await modal.getByLabel("Allow restoring a plaintext (unencrypted) backup").check();
-  await modal.getByLabel("Target Shards (optional)").fill(String(shardId));
+  await expect(modal.getByLabel("Validate the backup before restoring")).toBeChecked();
+  await modal.getByLabel("Allow a plaintext backup").check();
+  await modal.getByLabel("Target shards").fill(String(shardId));
   const restoreResp = page.waitForResponse((r) => r.url().endsWith("/v1/backups/restore"), { timeout: 120_000 });
   // The list reloads once the restore has completed.
   const reload = page.waitForResponse(
     (r) => r.request().method() === "GET" && /\/v1\/backups(\?|$)/.test(r.url()),
     { timeout: 150_000 },
   );
-  await modal.getByRole("button", { name: "Restore", exact: true }).click();
+  await confirmRestore(page);
   const rr = await restoreResp;
   const restoreText = await rr.text();
   expect(rr.status(), restoreText).toBe(200);
@@ -182,12 +187,12 @@ test.fixme("restore through the UI brings changed and deleted keys back on a clu
     allow_plaintext: true,
     target_shards: [shardId],
   });
-  await expect(toast(page, /^\s*Restore completed: 1 shard\(s\) restored in \d+ ms\.\s*$/)).toBeVisible({
+  await expect(toast(page, new RegExp(`Backup ${id} restored: 1 shard\\(s\\) in `))).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
   await expect(modal).toBeHidden();
   expect((await reload).status()).toBe(200);
-  await expect(page.locator("table tbody tr", { hasText: id }).first()).toBeVisible();
+  await expect(page.getByTestId("backups-table").locator("tbody tr", { hasText: id }).first()).toBeVisible();
 
   // --- Every original value is back on the server. ------------------------
   for (const k of Object.keys(ORIGINAL)) {
@@ -201,16 +206,16 @@ test("a restore that completes with per-shard errors shows them and reloads the 
   test.setTimeout(120_000);
   const id = await createBackupInUi(page);
 
-  await detailCard(page).getByRole("button", { name: "Restore", exact: true }).click();
-  const modal = page.locator(".modal", { hasText: "Restore Backup" });
+  await page.getByTestId("backup-restore").click();
+  const modal = page.getByTestId("backup-restore-sheet");
   await expect(modal).toBeVisible({ timeout: LOAD_TIMEOUT });
-  await modal.getByLabel("Allow restoring a plaintext (unencrypted) backup").check();
+  await modal.getByLabel("Allow a plaintext backup").check();
   const restoreResp = page.waitForResponse((r) => r.url().endsWith("/v1/backups/restore"), { timeout: 60_000 });
   const reload = page.waitForResponse(
     (r) => r.request().method() === "GET" && r.url().endsWith("/v1/backups/list"),
     { timeout: 60_000 },
   );
-  await modal.getByRole("button", { name: "Restore", exact: true }).click();
+  await confirmRestore(page);
   const rr = await restoreResp;
   const result = JSON.parse(await rr.text()) as {
     shards_restored: number;
@@ -221,11 +226,12 @@ test("a restore that completes with per-shard errors shows them and reloads the 
   expect(result.shards_restored).toBe(0);
   expect(result.errors?.[0]?.shard_id).toBe(1);
   expect(result.errors?.[0]?.message).toContain("online restore of shard 1 refused");
-  await expect(toast(page, "Restore completed: 0 shard(s) restored")).toBeVisible({ timeout: LOAD_TIMEOUT });
-  await expect(toast(page, "online restore of shard 1 refused")).toBeVisible();
+  const done = toast(page, new RegExp(`Backup ${id} restored: 0 shard\\(s\\) in .*, 1 error\\(s\\)`));
+  await expect(done).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(done).toContainText("online restore of shard 1 refused");
   await expect(modal).toBeHidden();
   const reloaded = await reload;
   expect(reloaded.status()).toBe(200);
   expect(reloaded.request().timing().startTime).toBeGreaterThanOrEqual(rr.request().timing().startTime);
-  await expect(page.locator("table tbody tr", { hasText: id }).first()).toBeVisible();
+  await expect(page.getByTestId("backups-table").locator("tbody tr", { hasText: id }).first()).toBeVisible();
 });

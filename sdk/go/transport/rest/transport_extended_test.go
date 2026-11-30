@@ -285,9 +285,10 @@ func TestRESTCapabilities_Success(t *testing.T) {
 	rt, rs, _ := newExtTransport(t)
 	rs.handle(exactPath(http.MethodGet, "/capabilities"), func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, &transport.CapabilitiesResponse{
-			KV:    true,
-			MVCC:  true,
-			Index: true,
+			WireVersion: 7,
+			KV:          true,
+			MVCC:        true,
+			Index:       true,
 		})
 	})
 	caps, err := rt.Capabilities(context.Background())
@@ -296,6 +297,9 @@ func TestRESTCapabilities_Success(t *testing.T) {
 	}
 	if !caps.KV || !caps.MVCC {
 		t.Errorf("caps = %+v", caps)
+	}
+	if caps.WireVersion != 7 {
+		t.Errorf("WireVersion = %d, want 7", caps.WireVersion)
 	}
 }
 

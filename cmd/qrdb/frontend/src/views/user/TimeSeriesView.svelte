@@ -40,7 +40,7 @@
     LineChart,
     AreaChart,
     ScatterChart as ScatterChartIcon,
-  } from "lucide-svelte";
+  } from "@lucide/svelte";
 
   let { client }: { client: Client } = $props();
 

@@ -32,6 +32,8 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/cockroachdb/pebble/v2"
+
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
@@ -232,7 +234,7 @@ func killObjstoreLSMMidCompaction(t *testing.T, encrypted bool) {
 	}
 
 	cfg := crashStorageConfig(bucket)
-	reopened, _, err := lifecycle.NewLocalStorage(database.BackendObjstore, dataDir, enc, cfg)
+	reopened, err := lifecycle.NewLocalStorage(database.BackendObjstore, dataDir, enc, cfg)
 	if err != nil {
 		t.Fatalf("reopen after the kill: %v", err)
 	}
@@ -252,7 +254,7 @@ func killObjstoreLSMMidCompaction(t *testing.T, encrypted bool) {
 		t.Fatalf("Close after the kill: %v", err)
 	}
 
-	again, _, err := lifecycle.NewLocalStorage(database.BackendObjstore, dataDir, enc, cfg)
+	again, err := lifecycle.NewLocalStorage(database.BackendObjstore, dataDir, enc, cfg)
 	if err != nil {
 		t.Fatalf("second reopen: %v", err)
 	}
@@ -288,10 +290,18 @@ func runObjstoreLSMCrashChild() {
 		}
 		enc = atrest.New(barrier)
 	}
-	stg, pdb, err := lifecycle.NewLocalStorage(database.BackendObjstore, os.Getenv(crashDataDirEnv), enc,
+	stg, err := lifecycle.NewLocalStorage(database.BackendObjstore, os.Getenv(crashDataDirEnv), enc,
 		crashStorageConfig(os.Getenv(crashBucketEnv)))
 	if err != nil {
 		fail("open: %v", err)
+	}
+	pdb, ok := stg.(interface {
+		Flush() error
+		Compact(start, end []byte) error
+		Metrics() *pebble.Metrics
+	})
+	if !ok {
+		fail("the objstore backend is not the Pebble engine: %T", stg)
 	}
 	for round := 0; round < crashMaxRounds; round++ {
 		for batch := 0; batch < crashBatches; batch++ {
@@ -307,7 +317,7 @@ func runObjstoreLSMCrashChild() {
 			_, _ = fmt.Fprintf(os.Stdout, "ack %d %d\n", round, batch)
 		}
 		done := make(chan error, 1)
-		go func() { done <- pdb.Compact(context.Background(), []byte{0x00}, []byte{0xff}, false) }()
+		go func() { done <- pdb.Compact([]byte{0x00}, []byte{0xff}) }()
 		for {
 			if pdb.Metrics().Compact.NumInProgress > 0 {
 				_, _ = fmt.Fprintln(os.Stdout, "compacting")
