@@ -16,6 +16,7 @@ package embedded
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
@@ -393,7 +394,14 @@ func (t *Transport) RecordLogin(ctx context.Context, userID uint64, at time.Time
 		return &transport.AccountNotActiveError{ID: userID, Lifecycle: string(u.Lifecycle)}
 	}
 	stamp := recordLoginTime(at, time.Now())
+	// The store's LastAuth-only merge re-checks the lifecycle on the record
+	// it swaps against: a suspend or disable landing after the read above
+	// refuses the write (*user.AccountNotActiveError) and nothing is stamped.
 	_, err = t.userSvc.UpdateUser(ctx, &user.UpdateUserRequest{ID: userID, LastAuth: &stamp})
+	var notActive *user.AccountNotActiveError
+	if errors.As(err, &notActive) {
+		return &transport.AccountNotActiveError{ID: userID, Lifecycle: string(notActive.Lifecycle)}
+	}
 	return err
 }
 

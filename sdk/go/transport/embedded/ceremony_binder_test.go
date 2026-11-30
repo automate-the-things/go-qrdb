@@ -21,6 +21,8 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
+	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 )
 
 var errCeremonyExpired = errors.New("tenant service context expired")
@@ -78,8 +80,11 @@ func TestCeremonyBinder_MissingCheckIsRefused(t *testing.T) {
 // each call, and nothing else.
 func TestCeremonyBinder_LiveContextRunsOnlyTheCeremonySet(t *testing.T) {
 	var runs, checks atomic.Int32
+	// A ceremony call needs the authorization middleware (it is refused
+	// without one: TestCeremonyAdmit_RefusedWithoutAuthMiddleware).
 	tr, _ := newBinderTransport(t, WithContextBinder(ceremonyBinder(&runs,
-		func(context.Context) error { checks.Add(1); return nil })))
+		func(context.Context) error { checks.Add(1); return nil })),
+		WithAuthMiddleware(authmw.New(&recordingAuthorizer{}, authmw.WithRoleResolver(authtest.BuiltInRoles(t)))))
 	for _, method := range ceremonyBinderMethods {
 		before := checks.Load()
 		bctx, err := tr.admit(context.Background(), method)

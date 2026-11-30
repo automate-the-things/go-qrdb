@@ -72,6 +72,20 @@ func (e *NilBoundContextError) Error() string {
 	return "embedded: " + e.Method + ": context binder returned a nil context"
 }
 
+// CeremonyAuthMiddlewareAbsentError refuses a tenant service ceremony call on
+// a transport with no authorization middleware (a node with auth disabled):
+// without it the target's tenant is never checked, so the ceremony fails
+// closed.
+type CeremonyAuthMiddlewareAbsentError struct {
+	// Method is the refused operation.
+	Method string
+}
+
+// Error returns a human-readable description of the refusal.
+func (e *CeremonyAuthMiddlewareAbsentError) Error() string {
+	return "embedded: " + e.Method + ": a tenant service ceremony call needs the authorization middleware, and this transport has none"
+}
+
 // admit is the one gate every dispatch entry point passes: the sealed-window
 // and awaiting-admin-credential gate, then the context binder. The returned
 // context is the one the entry point hands to the auth middleware and the
@@ -80,7 +94,7 @@ func (t *Transport) admit(ctx context.Context, method string) (context.Context, 
 	if err := t.gate(method); err != nil {
 		return ctx, err
 	}
-	if err := ceremonyAdmit(ctx, method); err != nil {
+	if err := t.ceremonyAdmitAuthorized(ctx, method); err != nil {
 		return ctx, t.ceremonyRefused(ctx, method, err)
 	}
 	bctx, err := t.bind(ctx, method)
@@ -92,10 +106,27 @@ func (t *Transport) admit(ctx context.Context, method string) (context.Context, 
 	// set, then the tenant and lifetime re-check (ErrCeremonyCheckMissing
 	// when it carries none). A cached tenant service context the binder
 	// hands back is therefore refused once its lifetime has passed.
-	if err := ceremonyAdmit(bctx, method); err != nil {
+	if err := t.ceremonyAdmitAuthorized(bctx, method); err != nil {
 		return ctx, t.ceremonyRefused(bctx, method, err)
 	}
 	return bctx, nil
+}
+
+// ceremonyAdmitAuthorized is ceremonyAdmit, and then, for a tenant service
+// ceremony identity, the authorization middleware's presence. The ceremony
+// admission checks the operation set and the grant the context carries, but
+// the target's tenant is decided by the middleware (authorizeUserTarget,
+// authorizeIdentityTenant): a transport without one would authorize every
+// target, so a ceremony call fails closed with
+// *CeremonyAuthMiddlewareAbsentError instead.
+func (t *Transport) ceremonyAdmitAuthorized(ctx context.Context, method string) error {
+	if err := ceremonyAdmit(ctx, method); err != nil {
+		return err
+	}
+	if t.authMW == nil && ctx != nil && auth.IsTenantServiceCeremony(auth.IdentityFromContext(ctx)) {
+		return &CeremonyAuthMiddlewareAbsentError{Method: method}
+	}
+	return nil
 }
 
 // ceremonyRefused records refusal of method to the tenant service ceremony
