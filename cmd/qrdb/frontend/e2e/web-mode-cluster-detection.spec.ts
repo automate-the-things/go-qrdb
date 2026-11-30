@@ -110,6 +110,8 @@ test.describe("Web mode - cluster topology detection", () => {
       credentials: "**/v1/credentials",
       backups: "**/v1/backups/list",
       "audit-log": "**/v1/audit/events**",
+      policies: "**/v1/abac/policies",
+      "auth-factors": "**/v1/users/factors/list**",
     };
 
     async function refuse(page: Page, pattern: string): Promise<void> {
@@ -130,6 +132,39 @@ test.describe("Web mode - cluster topology detection", () => {
       await expect(aside.getByText("Users", { exact: true })).toBeVisible({ timeout: LOAD_TIMEOUT });
       await expect(aside.getByText("Tenants", { exact: true })).toHaveCount(0);
       await expect(aside.getByText("Users", { exact: true })).toBeVisible();
+    });
+
+    test("offers a policy-only operator Policies and not the other access pages", async ({ page }) => {
+      await refuse(page, "**/admin/topology");
+      await refuse(page, "**/v1/tenants/list");
+      for (const [view, pattern] of Object.entries(delegatedRoutes)) {
+        if (view !== "policies") await refuse(page, pattern);
+      }
+      // The caller's own permission check stays open to every operator.
+      await page.route("**/permissions/authorize", (route) =>
+        route.fulfill({ status: 200, contentType: "application/json", body: '{"allowed":false}' }),
+      );
+      await page.goto("/");
+
+      const aside = page.locator("aside");
+      await expect(aside.getByRole("group", { name: "Access", exact: true })).toBeVisible({ timeout: LOAD_TIMEOUT });
+      await expect(aside.getByText("Policies", { exact: true })).toBeVisible();
+      for (const label of ["Tenants", "Users", "Roles", "Groups", "Certificates", "Auth factors"]) {
+        await expect(aside.getByText(label, { exact: true })).toHaveCount(0);
+      }
+    });
+
+    test("hides Policies, Permissions and Auth factors when their routes are refused", async ({ page }) => {
+      await refuse(page, "**/v1/abac/policies");
+      await refuse(page, "**/v1/users/factors/list**");
+      await refuse(page, "**/permissions/authorize");
+      await page.goto("/");
+
+      const aside = page.locator("aside");
+      await expect(aside.getByText("Users", { exact: true })).toBeVisible({ timeout: LOAD_TIMEOUT });
+      for (const label of ["Policies", "Permissions", "Auth factors"]) {
+        await expect(aside.getByText(label, { exact: true })).toHaveCount(0);
+      }
     });
 
     test("hides the admin section when every admin view is refused", async ({ page }) => {

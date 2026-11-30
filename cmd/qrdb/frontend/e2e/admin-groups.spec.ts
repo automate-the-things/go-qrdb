@@ -319,6 +319,8 @@ webTest.describe("Admin - Groups nav probe", () => {
     "**/v1/credentials",
     "**/v1/backups/list",
     "**/v1/audit/events**",
+    "**/v1/abac/policies",
+    "**/v1/users/factors/list**",
   ];
 
   async function refuse(page: Page, pattern: string): Promise<void> {

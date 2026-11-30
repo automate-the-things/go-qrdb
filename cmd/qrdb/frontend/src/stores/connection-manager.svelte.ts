@@ -479,6 +479,13 @@ function adminViewProbes(client: Client): Array<[string, () => Promise<unknown>]
         ['databases', () => client.database.list()],
         ['backups', () => client.backups.list()],
         ['audit-log', () => client.audit.query({})],
+        ['policies', () => client.policies.list()],
+        // The route gate refuses the factor list before the handler reads the
+        // user ID, so user 0 answers for every user.
+        ['auth-factors', () => client.userFactors.list('0')],
+        // The caller's own check is open to every identified caller; the
+        // probe fails only where the server refuses the route itself.
+        ['permissions', () => client.roles.authorize({ resource: 'permissions', action: 'authorize' })],
     ];
 }
 
@@ -490,10 +497,12 @@ export function adminViewAllowed(profileId: string, view: string): boolean {
 /**
  * Admin views a delegated role may be granted on its own, without the
  * topology or the tenant list: the probe ids of {@link adminViewProbes} minus
- * dashboard, seal-manager and databases, whose read routes a plain user may
- * reach.
+ * dashboard, seal-manager, databases and permissions, whose read routes a
+ * plain user may reach (permissions answers the caller's own check).
  */
 const DELEGATED_ADMIN_VIEWS: readonly string[] = [
+    'policies',
+    'auth-factors',
     'cluster',
     'rebalance',
     'users',
