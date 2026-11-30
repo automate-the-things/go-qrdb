@@ -54,7 +54,7 @@ func TestPebbleStorage_RealSealRefusesPublicReadsWhileAdmittedWorkCompletes(t *t
 		t.Fatalf("Set: %v", err)
 	}
 
-	adm, err := s.AdmitForTest()
+	adm, err := s.Admit()
 	if err != nil {
 		t.Fatalf("Admit: %v", err)
 	}
