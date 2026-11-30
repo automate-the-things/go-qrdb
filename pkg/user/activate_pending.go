@@ -58,7 +58,24 @@ func (s *kvUserStore) ActivatePending(ctx context.Context, userID uint64) (*User
 		lastConflict = uerr
 	}
 
-	// Exhausted the bound: report the conflict, never a false activation.
+	// Exhausted the bound. The write that won the last CAS may have been a
+	// lifecycle transition (a disable or a delete): re-read once and refuse
+	// with the class the record now warrants. Only a record still pending
+	// reports the conflict. Never a false activation either way.
+	final, err := s.store.Get(ctx, primaryKey(userID))
+	if err != nil {
+		return nil, &StoreError{Op: "activate_pending", Detail: "primary lookup", Err: err}
+	}
+	if final == nil {
+		return nil, &UserNotFoundError{ID: userID}
+	}
+	current := &User{}
+	if uerr := json.Unmarshal(final, current); uerr != nil {
+		return nil, &StoreError{Op: "activate_pending", Detail: "unmarshal", Err: uerr}
+	}
+	if current.Lifecycle != LifecyclePending {
+		return nil, &AccountNotPendingError{ID: current.ID, Lifecycle: string(current.Lifecycle)}
+	}
 	return nil, lastConflict
 }
 
