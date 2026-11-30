@@ -121,6 +121,10 @@ fake gosec 'Version: v2.29.0' 'Git tag: ' 'Build date: '
 expect accept "gosec v2.29.0 vs pin v2.29.0" gosec v2.29.0 "$GOSEC"
 fake govulncheck 'Go: go1.27.1' 'Scanner: govulncheck@v1.8.0' 'DB: https://vuln.go.dev'
 expect accept "govulncheck v1.8.0 vs pin v1.8.0" govulncheck v1.8.0 "$GOVULN"
+fake buf '1.75.0'
+expect accept "buf 1.75.0 vs pin v1.75.0" buf v1.75.0 github.com/bufbuild/buf/cmd/buf
+fake buf '11.75.0'
+expect reject "buf 11.75.0 vs pin v1.75.0  (prefix digit)" buf v1.75.0 github.com/bufbuild/buf/cmd/buf
 
 echo "== NEAR MISS: the substring hole. Must REJECT =="
 fake govulncheck 'Go: go1.27.1' 'Scanner: govulncheck@v11.8.0' 'DB: https://vuln.go.dev'

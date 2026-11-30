@@ -128,7 +128,7 @@ test("mint join token round-trip (UI ↔ live daemon)", async ({ page, request }
   await card.getByLabel("Join token TTL seconds").fill(String(TTL_SECONDS));
   const uiMintedAt = Date.now();
   const uiMint = page.waitForResponse((r) => r.url().includes("/v1/cluster/join-tokens"), { timeout: LOAD_TIMEOUT });
-  await card.getByRole("button", { name: "Mint Token" }).click();
+  await card.getByRole("button", { name: "Mint join token" }).click();
   const uiResp = await uiMint;
   expect(uiResp.status(), `UI mint: ${await uiResp.text()}`).toBe(201);
   await expectToast(page, `Join token minted for ${NODE_ID}`);
@@ -164,6 +164,6 @@ test("mint join token round-trip (UI ↔ live daemon)", async ({ page, request }
 
   // A mint without a node id is refused in the UI before any call.
   await card.getByLabel("Join node ID").fill("");
-  await card.getByRole("button", { name: "Mint Token" }).click();
-  await expectToast(page, "Node ID is required");
+  await card.getByRole("button", { name: "Mint join token" }).click();
+  await expect(card.getByRole("alert")).toContainText("Enter the new node's id");
 });

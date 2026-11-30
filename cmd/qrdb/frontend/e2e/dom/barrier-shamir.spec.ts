@@ -178,8 +178,8 @@ test("shamir: initializing shows each holder's certificate and the claim instruc
     await expect(page.getByTestId(`holder-cert-officer-${i + 1}`)).toHaveValue(/BEGIN CERTIFICATE/);
   }
 
-  // The alert tells holders to claim with the CLI or the desktop app.
-  await expect(page.getByRole("alert").getByText(/qrdb barrier officer claim/)).toBeVisible();
+  // The status notice tells holders to claim with the CLI or the desktop app.
+  await expect(page.getByRole("status").getByText(/qrdb barrier officer claim/)).toBeVisible();
 
   // "Open Database" is immediately enabled.
   const openBtn = page.getByTestId("open-database-btn");

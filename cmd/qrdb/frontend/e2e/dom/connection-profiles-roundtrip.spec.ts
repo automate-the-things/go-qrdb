@@ -51,7 +51,7 @@ async function openManager(page: Page): Promise<Locator> {
 
 /** The profile card with the given name. */
 function card(modal: Locator, name: string): Locator {
-  return modal.locator(".card", { has: modal.page().getByRole("heading", { name, exact: true }) });
+  return modal.getByTestId("connection-profile").filter({ has: modal.page().getByRole("heading", { name, exact: true }), });
 }
 
 test("connection profile save, activate, disconnect, reconnect, delete round-trip (UI ↔ live daemon)", async ({ page }) => {
@@ -65,7 +65,7 @@ test("connection profile save, activate, disconnect, reconnect, delete round-tri
   await modal.getByPlaceholder("Remote Server").fill(PROFILE_NAME);
   await modal.locator("#ext-transport").selectOption("rest");
   await modal.locator("input[placeholder]").nth(1).fill(address);
-  await modal.locator(".card-actions .btn-primary").click();
+  await modal.getByTestId("add-server-form").getByRole("button", { name: "Connect", exact: true }).click();
 
   // A connected profile closes the modal and becomes the active server: the
   // database list of the daemon loads.

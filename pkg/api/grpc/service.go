@@ -666,6 +666,7 @@ func (s *qrdbServiceServer) Capabilities(ctx context.Context, _ *pb.Capabilities
 	}
 	return &pb.CapabilitiesResponse{
 		Mode:        caps.Mode,
+		WireVersion: caps.WireVersion,
 		Kv:          caps.KV,
 		Mvcc:        caps.MVCC,
 		Transaction: caps.Transaction,
