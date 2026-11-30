@@ -235,6 +235,7 @@ func (s *Server) handleCapabilities(ctx context.Context, _ []byte) ([]byte, erro
 
 	resp, err := proto.Marshal(&pb.CapabilitiesResponse{
 		Mode:        caps.Mode,
+		WireVersion: caps.WireVersion,
 		Kv:          caps.KV,
 		Mvcc:        caps.MVCC,
 		Transaction: caps.Transaction,

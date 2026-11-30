@@ -622,6 +622,7 @@ func TestHandleCapabilities_Success(t *testing.T) {
 	adminSvc := &mockAdminService{
 		capabilitiesFn: func(_ context.Context) (*capabilities.Capabilities, error) {
 			return &capabilities.Capabilities{
+				WireVersion: capabilities.WireVersion,
 				KV:          true,
 				MVCC:        true,
 				Transaction: true,
@@ -651,6 +652,9 @@ func TestHandleCapabilities_Success(t *testing.T) {
 	}
 	if !capsResp.GetMvcc() {
 		t.Error("expected mvcc to be true")
+	}
+	if got := capsResp.GetWireVersion(); got != capabilities.WireVersion {
+		t.Errorf("wire_version = %d, want %d", got, capabilities.WireVersion)
 	}
 	if !capsResp.GetTransaction() {
 		t.Error("expected transaction to be true")

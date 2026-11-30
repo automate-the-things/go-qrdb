@@ -15,7 +15,7 @@
  * Each step is checked against the server over REST, as the system or tenant
  * admin.
  */
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect } from "@playwright/test";
 import { startDaemon, stopDaemon, daemonRequest, UI_BASE_URL, type DomDaemon } from "./fixtures/dom-daemon.ts";
 
 const LOAD_TIMEOUT = 30_000;
@@ -23,7 +23,7 @@ const TENANT = "acme";
 const DB = "acmedb";
 /** Every admin view the Server Admin nav lists on a standalone web server. */
 const ADMIN_LABELS = [
-  "Dashboard", "Seal Manager", "Tenants", "Users", "Roles", "Volume Pools", "Certificates",
+  "Home", "Seal Manager", "Tenants", "Users", "Roles", "Volume Pools", "Certificates",
   "Credentials", "Databases", "Backups", "Audit Log", "Settings",
 ];
 
@@ -41,10 +41,6 @@ test.afterEach(async () => {
   await stopDaemon(daemon);
   daemon = null;
 });
-
-async function expectToast(page: Page, text: string | RegExp): Promise<void> {
-  await expect(page.locator(".toast .alert").filter({ hasText: text }).first()).toBeVisible({ timeout: LOAD_TIMEOUT });
-}
 
 test("a plain tenant user sees no server admin views and works in its database", async ({ page }) => {
   test.setTimeout(120_000);
@@ -67,8 +63,8 @@ test("a plain tenant user sees no server admin views and works in its database",
   const aside = page.locator("aside");
   await expect(aside.getByText(DB, { exact: true }).first()).toBeVisible({ timeout: LOAD_TIMEOUT });
 
-  // No Server Admin section and none of its views.
-  await expect(aside.getByText("Server Admin")).toHaveCount(0);
+  // No admin group (only Data) and none of its views.
+  await expect(aside.getByRole("group", { name: "Access", exact: true })).toHaveCount(0);
   await expect(aside.getByText("Seal Manager")).toHaveCount(0);
   await expect(aside.getByText("Tenants", { exact: true })).toHaveCount(0);
   // Not even a view whose read route is open to it (its own databases).
@@ -76,9 +72,10 @@ test("a plain tenant user sees no server admin views and works in its database",
     await expect(aside.locator(`button[title="${label}"]`), label).toHaveCount(0);
   }
 
-  // The Dashboard shows the refusal, not empty data.
-  await expect(page.locator("main").getByText("Failed to load dashboard data")).toBeVisible({ timeout: LOAD_TIMEOUT });
-  await expectToast(page, /403|forbidden|permission/i);
+  // Home shows the refusal, not empty data.
+  await expect(page.locator("main").getByTestId("home-error")).toContainText(/403|forbidden|permission/i, {
+    timeout: LOAD_TIMEOUT,
+  });
 
   // The tenant database opens and a key written in the KV explorer reads back.
   await aside.getByText(DB, { exact: true }).first().click();

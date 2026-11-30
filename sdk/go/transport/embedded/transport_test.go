@@ -294,6 +294,7 @@ func (m *mockAdminService) Drain(_ context.Context) error {
 
 func (m *mockAdminService) Capabilities(_ context.Context) (*capabilities.Capabilities, error) {
 	return &capabilities.Capabilities{
+		WireVersion: capabilities.WireVersion,
 		KV:          true,
 		MVCC:        true,
 		Transaction: true,

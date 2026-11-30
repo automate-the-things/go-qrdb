@@ -49,7 +49,7 @@
 
 <script lang="ts">
   import type { QuorumRound } from "@qrdb/sdk";
-  import { Info } from "lucide-svelte";
+  import { Info } from "@lucide/svelte";
   import { showToast } from "$stores/toast.svelte.ts";
 
   let {

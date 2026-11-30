@@ -1,0 +1,30 @@
+// base/ plus a field, a message and a method: additive, so the wire version stays.
+syntax = "proto3";
+
+package fixture.v1;
+
+import "qrdb/v1/shared.proto";
+
+message GetRequest {
+  string key = 1;
+  qrdb.v1.Scope scope = 2;
+  bool consistent = 3;
+}
+
+message GetResponse {
+  bytes value = 1;
+  uint64 revision = 2;
+}
+
+message ListRequest {
+  string prefix = 1;
+}
+
+message ListResponse {
+  repeated string keys = 1;
+}
+
+service FixtureService {
+  rpc Get(GetRequest) returns (GetResponse);
+  rpc List(ListRequest) returns (ListResponse);
+}
