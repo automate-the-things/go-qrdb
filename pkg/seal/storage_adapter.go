@@ -165,10 +165,26 @@ func (a *StorageAdapter) CompareAndSwap(_ context.Context, key string, expected,
 }
 
 // HasGuardedBatch reports whether the engine under the adapter commits
-// batches, which PutAllIfAllUnchanged needs.
+// batches, which PutAllIfAllUnchanged needs, and whether the adapter's writeMu
+// is enough to keep every writer out between the guard check and the commit.
+// An engine shared between processes (storage.Exclusive, the file engine)
+// takes its cross-process lock only inside its own commit, so a writer in
+// another process can change a guard after the check: such an engine is not
+// guarded-batch capable here.
 func (a *StorageAdapter) HasGuardedBatch() bool {
-	_, ok := a.inner.(batchingStorage)
+	_, ok := a.guardedBatcher()
 	return ok
+}
+
+// guardedBatcher returns the inner engine's batching side when the adapter
+// can apply a guarded batch over it: the engine commits batches and is not
+// shared with another process.
+func (a *StorageAdapter) guardedBatcher() (batchingStorage, bool) {
+	if _, shared := a.inner.(storage.Exclusive); shared {
+		return nil, false
+	}
+	batcher, ok := a.inner.(batchingStorage)
+	return batcher, ok
 }
 
 // PutAllIfAllUnchanged applies every write in one committed batch, and only
@@ -179,7 +195,7 @@ func (a *StorageAdapter) HasGuardedBatch() bool {
 // engine without batches is refused with ErrGuardedBatchUnsupported: applying
 // the writes one at a time could leave a prefix of them behind.
 func (a *StorageAdapter) PutAllIfAllUnchanged(_ context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
-	batcher, ok := a.inner.(batchingStorage)
+	batcher, ok := a.guardedBatcher()
 	if !ok {
 		return false, &kvstore.GuardedBatchUnsupportedError{Err: ErrGuardedBatchUnsupported}
 	}

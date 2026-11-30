@@ -9,6 +9,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/credentials"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage/file"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
 )
 
@@ -41,15 +42,50 @@ func TestNewKVStore_NamespacedWrapperPassesOnTheReport(t *testing.T) {
 	require.Equal(t, []byte("2"), got)
 }
 
-// noReportStore offers the guarded batch by type but cannot report it.
-type noReportStore struct {
+// TestNewKVStore_RefusesASharedFileEngine: a tenant barrier over the file
+// engine (shared between processes, so its guard check cannot share the
+// engine's commit lock) is refused at construction, directly and through the
+// namespaced wrapper.
+func TestNewKVStore_RefusesASharedFileEngine(t *testing.T) {
+	fdb, err := file.New(t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = fdb.Close() })
+	kv := tenantKV(t, seal.NewStorageAdapter(fdb))
+	_, err = credentials.NewKVStore(kv)
+	require.ErrorIs(t, err, credentials.ErrStoreNotAtomic)
+
+	ns, err := kvstore.NewNamespacedKVStore(kv, "home/")
+	require.NoError(t, err)
+	_, err = credentials.NewKVStore(ns)
+	require.ErrorIs(t, err, credentials.ErrStoreNotAtomic)
+}
+
+// guardedAtomicKV is every verb NewKVStore asks for by type (the conditional
+// writes and the guarded batch) without the guarded-batch report.
+type guardedAtomicKV interface {
+	kvstore.AtomicKVStore
 	kvstore.MultiGuardedBatchKVStore
 }
 
-// TestNewKVStore_RefusesAStoreThatCannotReport: offering PutAllIfAllUnchanged
-// is not enough; a store that does not report is refused, not trusted.
+// noReportStore offers every verb a credential store needs by type but
+// cannot report whether its guarded batch works: the embedded interface
+// promotes only guardedAtomicKV's methods, so HasGuardedBatch is hidden.
+type noReportStore struct {
+	guardedAtomicKV
+}
+
+// TestNewKVStore_RefusesAStoreThatCannotReport: offering every atomic verb
+// by type is not enough; a store that does not report its guarded batch is
+// refused by the report check, not trusted. The inner store is accepted on
+// its own, so the refusal comes from the hidden report alone.
 func TestNewKVStore_RefusesAStoreThatCannotReport(t *testing.T) {
-	inner := tenantKV(t, seal.NewMemoryBackend()).(kvstore.MultiGuardedBatchKVStore)
-	_, err := credentials.NewKVStore(noReportStore{inner})
+	inner, ok := tenantKV(t, seal.NewMemoryBackend()).(guardedAtomicKV)
+	require.True(t, ok, "the tenant barrier store offers every atomic verb")
+	_, err := credentials.NewKVStore(inner)
+	require.NoError(t, err, "the reporting store is accepted")
+
+	_, reports := any(noReportStore{inner}).(kvstore.GuardedBatchReporter)
+	require.False(t, reports, "noReportStore must hide the report")
+	_, err = credentials.NewKVStore(noReportStore{inner})
 	require.ErrorIs(t, err, credentials.ErrStoreNotAtomic)
 }
