@@ -268,8 +268,9 @@ func (failingUsage) IncrementQuotaUsage(context.Context, string, quota.Resource,
 
 var errRecordUsage = errors.New("record usage failed")
 
-// TestSQLiteAdmitTxn_UsageErrorIsReturned proves a failed usage increment
-// after a committed create reaches the caller instead of being discarded.
+// TestSQLiteAdmitTxn_UsageErrorIsReturned proves a failed reservation
+// refuses the create, and a failed settle after a commit reaches the caller
+// as an applied write instead of being discarded.
 func TestSQLiteAdmitTxn_UsageErrorIsReturned(t *testing.T) {
 	fakes := &admitFakes{allowed: true}
 	gate := &sqliteAdmitGate{
@@ -280,10 +281,27 @@ func TestSQLiteAdmitTxn_UsageErrorIsReturned(t *testing.T) {
 	if err != nil {
 		t.Fatalf("MetaKey: %v", err)
 	}
-	err = gate.record(t.Context(), map[string]bool{"a.db": false}, []service.Op{{Type: service.OpPut, Key: metaKey}})
-	if !errors.Is(err, errRecordUsage) {
-		t.Fatalf("record with a failing recorder = %v, want %v", err, errRecordUsage)
+	ops := []service.Op{{Type: service.OpPut, Key: metaKey}}
+	n, err := gate.reserve(t.Context(), map[string]bool{"a.db": false}, ops)
+	if !errors.Is(err, errRecordUsage) || n != 0 {
+		t.Fatalf("reserve with a failing recorder = %d, %v, want 0, %v", n, err, errRecordUsage)
 	}
+
+	// A drop the commit applied whose settle fails is reported as applied.
+	gate.adm.usage = failingDecrement{fakes}
+	drop := []service.Op{{Type: service.OpDelete, Key: metaKey}}
+	err = gate.record(t.Context(), map[string]bool{"a.db": true}, 0, drop)
+	var committed *sqliteCommittedUsageError
+	if !errors.As(err, &committed) || !errors.Is(err, errRecordUsage) || !writeApplied(err) {
+		t.Fatalf("record with a failing decrement = %v, want *sqliteCommittedUsageError wrapping %v", err, errRecordUsage)
+	}
+}
+
+// failingDecrement is a recorder whose decrements fail.
+type failingDecrement struct{ *admitFakes }
+
+func (failingDecrement) DecrementQuotaUsage(context.Context, string, quota.Resource, int64) (*tenant.TenantInfo, error) {
+	return nil, errRecordUsage
 }
 
 func TestSQLiteAdmitTxn_ExistingDatabaseOpensWithoutChecks(t *testing.T) {
@@ -494,8 +512,8 @@ func TestSQLiteAdmitMovePrefix_MoveAndExtraPutCountTogether(t *testing.T) {
 	}
 }
 
-// TestSQLiteAdmitMovePrefix_UsageErrorIsReturned proves a committed move
-// whose usage record fails returns that error to the caller instead of
+// TestSQLiteAdmitMovePrefix_UsageErrorIsReturned proves a move whose
+// creation reservation fails returns that error to the caller instead of
 // dropping it.
 func TestSQLiteAdmitMovePrefix_UsageErrorIsReturned(t *testing.T) {
 	fakes := &admitFakes{allowed: true, max: 1}

@@ -16,6 +16,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -128,15 +129,19 @@ func (s *sqliteRestoreMVCC) MovePrefix(ctx context.Context, req *service.MovePre
 	if err != nil {
 		return 0, err
 	}
+	reserved, err := s.gate.reserve(ctx, live, ops)
+	if err != nil {
+		return 0, err
+	}
 	bound := *req
 	bound.Compares = append(append(make([]service.Compare, 0, len(req.Compares)+len(pinned)), req.Compares...), pinned...)
 	rev, err := mover.MovePrefix(ctx, &bound)
 	if err != nil {
-		return rev, err
+		return rev, errors.Join(err, s.gate.unreserve(ctx, reserved))
 	}
 	// The move is committed; a usage record failure is returned with the
 	// committed revision, never dropped.
-	return rev, s.gate.record(ctx, live, ops)
+	return rev, s.gate.record(ctx, live, reserved, ops)
 }
 
 // movedMeta returns the meta-record writes the move itself makes: a delete

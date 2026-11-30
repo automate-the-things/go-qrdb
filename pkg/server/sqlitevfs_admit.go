@@ -156,12 +156,13 @@ func (g *sqliteAdmitGate) metaLive(ctx context.Context, key []byte) (bool, error
 	return found, err
 }
 
-// record counts the creates and drops of the applied ops in the tenant's
-// sqlite_databases usage, one increment of the number created and one
-// decrement of the number dropped. The system tenant records nothing. The
-// write is already committed when record runs, so a recorder error is
-// returned to the caller wrapped as such, never discarded.
-func (g *sqliteAdmitGate) record(ctx context.Context, live map[string]bool, applied []service.Op) error {
+// record settles the tenant's sqlite_databases usage after the applied ops
+// committed: reserve already counted the creations, so record gives back the
+// reserved creations the applied branch did not make and the databases it
+// dropped, in one decrement. The system tenant records nothing. The write is
+// already committed when record runs, so a recorder error is a
+// *sqliteCommittedUsageError, never an unapplied write.
+func (g *sqliteAdmitGate) record(ctx context.Context, live map[string]bool, reserved int64, applied []service.Op) error {
 	if len(live) == 0 || g.adm.usage == nil || tenantid.IsSystem(g.tenantID) {
 		return nil
 	}
@@ -180,19 +181,107 @@ func (g *sqliteAdmitGate) record(ctx context.Context, live map[string]bool, appl
 			dropped++
 		}
 	}
-	var errs []error
-	if created > 0 {
-		if _, err := g.adm.usage.IncrementQuotaUsage(ctx, g.tenantID, quota.ResourceSQLiteDatabases, created); err != nil {
-			errs = append(errs, fmt.Errorf("sqlite admission: committed, but recording %d created database(s) failed: %w", created, err))
-		}
+	// The reservation already counts the creations; settle the difference.
+	// A commit never creates more than reserve counted, so only the unused
+	// part of the reservation and the drops are given back.
+	release := dropped + reserved - created
+	if release <= 0 {
+		return nil
 	}
-	if dropped > 0 {
-		if _, err := g.adm.usage.DecrementQuotaUsage(ctx, g.tenantID, quota.ResourceSQLiteDatabases, dropped); err != nil {
-			errs = append(errs, fmt.Errorf("sqlite admission: committed, but recording %d dropped database(s) failed: %w", dropped, err))
-		}
+	if _, err := g.adm.usage.DecrementQuotaUsage(ctx, g.tenantID, quota.ResourceSQLiteDatabases, release); err != nil {
+		return &sqliteCommittedUsageError{Created: created, Dropped: dropped, Err: err}
 	}
-	return errors.Join(errs...)
+	return nil
 }
+
+// reserve counts the databases the transaction may create in the tenant's
+// sqlite_databases usage before it commits, so the cap holds against
+// concurrent creates: the tenant service increments under its cap, and a
+// create that finds no room is refused before anything is written. It
+// reserves for the branch creating the most; record gives back what the
+// applied branch did not use.
+func (g *sqliteAdmitGate) reserve(ctx context.Context, live map[string]bool, opSets ...[]service.Op) (int64, error) {
+	if len(live) == 0 || g.adm.usage == nil || tenantid.IsSystem(g.tenantID) {
+		return 0, nil
+	}
+	var n int64
+	for _, ops := range opSets {
+		if c := countCreates(live, ops); c > n {
+			n = c
+		}
+	}
+	if n == 0 {
+		return 0, nil
+	}
+	if _, err := g.adm.usage.IncrementQuotaUsage(ctx, g.tenantID, quota.ResourceSQLiteDatabases, n); err != nil {
+		return 0, err
+	}
+	return n, nil
+}
+
+// unreserve gives back a reservation whose write was not applied.
+func (g *sqliteAdmitGate) unreserve(ctx context.Context, reserved int64) error {
+	if reserved == 0 {
+		return nil
+	}
+	if _, err := g.adm.usage.DecrementQuotaUsage(ctx, g.tenantID, quota.ResourceSQLiteDatabases, reserved); err != nil {
+		return fmt.Errorf("sqlite admission: releasing %d reserved database(s) failed: %w", reserved, err)
+	}
+	return nil
+}
+
+// run admits successOps and failureOps, reserves their creations, runs exec
+// and settles the reservation against the applied branch.
+func (g *sqliteAdmitGate) run(ctx context.Context, successOps, failureOps []service.Op, exec func() (*service.TransactionResponse, error)) (*service.TransactionResponse, error) {
+	live, err := g.admit(ctx, successOps, failureOps)
+	if err != nil {
+		return nil, err
+	}
+	reserved, err := g.reserve(ctx, live, successOps, failureOps)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := exec()
+	if err != nil || resp == nil {
+		return resp, errors.Join(err, g.unreserve(ctx, reserved))
+	}
+	applied := failureOps
+	if resp.Succeeded {
+		applied = successOps
+	}
+	return resp, g.record(ctx, live, reserved, applied)
+}
+
+// countCreates is the number of distinct databases ops creates: meta-record
+// puts of databases not live.
+func countCreates(live map[string]bool, ops []service.Op) int64 {
+	seen := make(map[string]struct{})
+	for _, op := range ops {
+		if op.Type != service.OpPut {
+			continue
+		}
+		db, ok := metaDatabase(op.Key)
+		if !ok || live[db] {
+			continue
+		}
+		seen[db] = struct{}{}
+	}
+	return int64(len(seen))
+}
+
+// sqliteCommittedUsageError is a failure to settle the sqlite_databases
+// usage of a transaction that was applied. It is no unapplied write: the
+// storage-byte quota wrapper keeps the bytes charged.
+type sqliteCommittedUsageError struct {
+	Created, Dropped int64
+	Err              error
+}
+
+func (e *sqliteCommittedUsageError) Error() string {
+	return fmt.Sprintf("sqlite admission: committed (%d created, %d dropped), but settling sqlite_databases usage failed: %v", e.Created, e.Dropped, e.Err)
+}
+
+func (e *sqliteCommittedUsageError) Unwrap() error { return e.Err }
 
 // sqliteAdmitTxn is the transaction service of a gated scope.
 type sqliteAdmitTxn struct {
@@ -202,32 +291,16 @@ type sqliteAdmitTxn struct {
 
 // Execute gates the creating write of a SQLite database, then forwards.
 func (s *sqliteAdmitTxn) Execute(ctx context.Context, compares []service.Compare, successOps, failureOps []service.Op) (*service.TransactionResponse, error) {
-	live, err := s.gate.admit(ctx, successOps, failureOps)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := s.TransactionServicer.Execute(ctx, compares, successOps, failureOps)
-	return resp, s.recordResponse(ctx, live, resp, err, successOps, failureOps)
+	return s.gate.run(ctx, successOps, failureOps, func() (*service.TransactionResponse, error) {
+		return s.TransactionServicer.Execute(ctx, compares, successOps, failureOps)
+	})
 }
 
 // ExecuteWithMode is Execute with a write durability.
 func (s *sqliteAdmitTxn) ExecuteWithMode(ctx context.Context, compares []service.Compare, successOps, failureOps []service.Op, mode writemode.Mode) (*service.TransactionResponse, error) {
-	live, err := s.gate.admit(ctx, successOps, failureOps)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := s.TransactionServicer.ExecuteWithMode(ctx, compares, successOps, failureOps, mode)
-	return resp, s.recordResponse(ctx, live, resp, err, successOps, failureOps)
-}
-
-func (s *sqliteAdmitTxn) recordResponse(ctx context.Context, live map[string]bool, resp *service.TransactionResponse, err error, successOps, failureOps []service.Op) error {
-	if err != nil || resp == nil {
-		return err
-	}
-	if resp.Succeeded {
-		return s.gate.record(ctx, live, successOps)
-	}
-	return s.gate.record(ctx, live, failureOps)
+	return s.gate.run(ctx, successOps, failureOps, func() (*service.TransactionResponse, error) {
+		return s.TransactionServicer.ExecuteWithMode(ctx, compares, successOps, failureOps, mode)
+	})
 }
 
 // sqliteGatedKV is a ServiceKV whose prefix moves pass the admission gate.
@@ -251,19 +324,9 @@ type sqliteGatedServiceTxn struct {
 // Execute admits the transaction's meta-record writes, runs it and records
 // the databases the applied branch created or deleted.
 func (s sqliteGatedServiceTxn) Execute(ctx context.Context, compares []service.Compare, successOps, failureOps []service.Op) (*service.TransactionResponse, error) {
-	live, err := s.gate.admit(ctx, successOps, failureOps)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := s.inner.Execute(ctx, compares, successOps, failureOps)
-	if err != nil || resp == nil {
-		return resp, err
-	}
-	applied := failureOps
-	if resp.Succeeded {
-		applied = successOps
-	}
-	return resp, s.gate.record(ctx, live, applied)
+	return s.gate.run(ctx, successOps, failureOps, func() (*service.TransactionResponse, error) {
+		return s.inner.Execute(ctx, compares, successOps, failureOps)
+	})
 }
 
 // withSQLiteAdmission returns svcs with the SQLite creation gate on its

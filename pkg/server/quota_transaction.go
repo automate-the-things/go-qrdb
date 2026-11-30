@@ -16,6 +16,7 @@ package server
 
 import (
 	"context"
+	"errors"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -51,6 +52,14 @@ var (
 // the given tenant and limit (MaxStorageBytes).
 func newQuotaTransactionService(inner service.TransactionServicer, acct *quota.Accountant, tenantID string, limit int64) *quotaTransactionService {
 	return &quotaTransactionService{inner: inner, acct: acct, tenantID: tenantID, limit: limit}
+}
+
+// writeApplied reports whether err comes from a write that was applied: the
+// SQLite gate failing to settle a committed transaction's database count.
+// Its storage bytes stay charged.
+func writeApplied(err error) bool {
+	var committed *sqliteCommittedUsageError
+	return errors.As(err, &committed)
 }
 
 // Unwrap returns the transaction service the quota decorates.
@@ -102,6 +111,9 @@ func (s *quotaTransactionService) Execute(ctx context.Context, compares []servic
 	}
 	resp, err := s.inner.Execute(ctx, compares, successOps, failureOps)
 	if err != nil {
+		if writeApplied(err) {
+			return resp, err
+		}
 		s.acct.Release(s.tenantID, int64(n))
 		return nil, err
 	}
@@ -117,6 +129,9 @@ func (s *quotaTransactionService) ExecuteWithMode(ctx context.Context, compares 
 	}
 	resp, err := s.inner.ExecuteWithMode(ctx, compares, successOps, failureOps, mode)
 	if err != nil {
+		if writeApplied(err) {
+			return resp, err
+		}
 		s.acct.Release(s.tenantID, int64(n))
 		return nil, err
 	}
@@ -135,6 +150,9 @@ func (s *quotaTransactionService) ExecuteEntity(ctx context.Context, req *servic
 	}
 	resp, err := s.inner.ExecuteEntity(ctx, req)
 	if err != nil {
+		if writeApplied(err) {
+			return resp, err
+		}
 		s.acct.Release(s.tenantID, int64(n))
 		return nil, err
 	}

@@ -228,6 +228,9 @@ type gatingTenantServicer struct {
 	allowed bool
 	max     int64
 	usage   int64
+	// readers and readGate hold sqlite_databases reads; see holdReads.
+	readers  int
+	readGate chan struct{}
 }
 
 func (s *gatingTenantServicer) CheckIsolation(context.Context, string, string) error { return nil }
@@ -249,17 +252,43 @@ func (s *gatingTenantServicer) Quotas(context.Context, string) (*quota.Quotas, e
 
 func (s *gatingTenantServicer) GetQuotaUsage(_ context.Context, _ string, resource quota.Resource) (int64, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if resource != quota.ResourceSQLiteDatabases {
+		s.mu.Unlock()
 		return 0, nil
 	}
-	return s.usage, nil
+	usage := s.usage
+	var wait chan struct{}
+	if s.readers > 0 {
+		// The first readers reads all see the same usage and go on only
+		// together: concurrent creates all pass the admission check.
+		s.readers--
+		wait = s.readGate
+		if s.readers == 0 {
+			close(s.readGate)
+		}
+	}
+	s.mu.Unlock()
+	if wait != nil {
+		<-wait
+	}
+	return usage, nil
 }
 
-func (s *gatingTenantServicer) IncrementQuotaUsage(_ context.Context, _ string, resource quota.Resource, delta int64) (*tenant.TenantInfo, error) {
+// holdReads makes the next n sqlite_databases reads wait for each other.
+func (s *gatingTenantServicer) holdReads(n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.readers, s.readGate = n, make(chan struct{})
+}
+
+// IncrementQuotaUsage refuses past the cap, as the tenant services do.
+func (s *gatingTenantServicer) IncrementQuotaUsage(_ context.Context, tenantID string, resource quota.Resource, delta int64) (*tenant.TenantInfo, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if resource == quota.ResourceSQLiteDatabases {
+		if s.max > 0 && s.usage+delta > s.max {
+			return nil, &tenant.QuotaExceededError{TenantID: tenantID, Resource: resource.String(), Current: s.usage, Delta: delta, Limit: s.max}
+		}
 		s.usage += delta
 	}
 	return nil, nil
@@ -337,6 +366,57 @@ func TestSQLiteVFSAdmission_RegistryGatesCreateOnEveryIsolation(t *testing.T) {
 				t.Fatalf("Commit to the first database at the cap: %v", err)
 			}
 			again.assertPages(t, 0x22)
+		})
+	}
+}
+
+// TestSQLiteVFSAdmission_ConcurrentCreatesHoldTheCap proves two creates of
+// different databases that both pass the admission check at
+// max_sqlite_databases 1 cannot both commit: the count is reserved before
+// the commit, so one commits and is counted, the other is refused and
+// writes nothing.
+func TestSQLiteVFSAdmission_ConcurrentCreatesHoldTheCap(t *testing.T) {
+	for name, scene := range lockScenesWith {
+		t.Run(name, func(t *testing.T) {
+			ts := &gatingTenantServicer{isolationTenantServicer: isolationTenantServicer{isolation: scene.isolation}, allowed: true, max: 1}
+			reg := scene.build(t, ts).registry
+			stores := []*wiringStore{
+				registryStore(t, reg, lockTenantA, "one.db"),
+				registryStore(t, reg, lockTenantA, "two.db"),
+			}
+			ts.holdReads(len(stores))
+			errs := make([]error, len(stores))
+			var wg sync.WaitGroup
+			for i, w := range stores {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					errs[i] = createDatabase(t, w, byte(0x41+i))
+				}()
+			}
+			wg.Wait()
+
+			var committed, refused int
+			for i, err := range errs {
+				var exceeded *tenant.QuotaExceededError
+				switch {
+				case err == nil:
+					committed++
+				case errors.As(err, &exceeded):
+					refused++
+				default:
+					t.Fatalf("create %d = %v, want nil or *tenant.QuotaExceededError", i, err)
+				}
+			}
+			if committed != 1 || refused != 1 {
+				t.Fatalf("committed %d, refused %d; want 1 and 1", committed, refused)
+			}
+			if n := admissionCount(t, stores[0]); n != 1 {
+				t.Fatalf("CountDatabases = %d, want 1", n)
+			}
+			if n, _ := ts.GetQuotaUsage(t.Context(), lockTenantA, quota.ResourceSQLiteDatabases); n != 1 {
+				t.Fatalf("sqlite_databases usage = %d, want 1", n)
+			}
 		})
 	}
 }

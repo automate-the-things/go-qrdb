@@ -170,6 +170,29 @@ func TestQuotaTransactionService_ExecuteWithMode_InnerErrorReleases(t *testing.T
 	}
 }
 
+// TestQuotaTransactionService_AppliedWriteKeepsBytes proves an error from a
+// write that was applied (the SQLite gate failing to settle a committed
+// create's count) keeps its storage bytes charged and returns the response.
+func TestQuotaTransactionService_AppliedWriteKeepsBytes(t *testing.T) {
+	applied := &sqliteCommittedUsageError{Created: 1, Err: errBoom}
+	inner := &countingTxService{err: applied}
+	acct, _ := newTestAccountant(t, nil)
+	tx := newQuotaTransactionService(inner, acct, "t1", 1000)
+	ops := []service.Op{{Type: service.OpPut, Value: make([]byte, 50)}}
+
+	resp, err := tx.Execute(t.Context(), nil, ops, nil)
+	if !errors.Is(err, applied) || resp == nil {
+		t.Fatalf("Execute = %v, %v, want the response and the applied-write error", resp, err)
+	}
+	resp, err = tx.ExecuteWithMode(t.Context(), nil, ops, nil, writemode.Mode(0))
+	if !errors.Is(err, applied) || resp == nil {
+		t.Fatalf("ExecuteWithMode = %v, %v, want the response and the applied-write error", resp, err)
+	}
+	if got := acct.Usage("t1"); got != 100 {
+		t.Fatalf("usage after applied writes = %d, want 100 (kept)", got)
+	}
+}
+
 // TestQuotaTransactionService_ExecuteEntity_AccountsAndEnforces verifies that
 // ExecuteEntity reserves the larger entity-branch put bytes.
 func TestQuotaTransactionService_ExecuteEntity_AccountsAndEnforces(t *testing.T) {
