@@ -95,7 +95,7 @@ test.describe("Database Wizard - replicas (raft server)", () => {
 
     await page.goto("/");
     await expect(
-      page.locator(".breadcrumbs").getByText("Dashboard"),
+      page.locator(".breadcrumbs").getByText("Home"),
     ).toBeVisible({ timeout: STEP_TIMEOUT });
     await page.locator("aside").getByText("New Database").click();
     await expect(

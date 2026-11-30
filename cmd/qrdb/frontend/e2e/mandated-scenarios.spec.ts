@@ -324,7 +324,7 @@ test.describe("Scenario C - SQL protocol toggles persist", () => {
     });
 
     // Navigate away then back
-    await page.locator("aside").getByRole("button", { name: "Dashboard" }).click();
+    await page.locator("aside").getByRole("button", { name: "Home" }).click();
     await waitForDashboard(page);
 
     // Navigate to databases

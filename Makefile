@@ -1689,7 +1689,7 @@ vet-sdk:
 # lint-gates is every repository gate CI's lint job runs beside `make lint`.
 # check-public-releasable is left out: it needs an untracked pattern file, and release-alpha runs it.
 LINT_GATES := test-require-tool check-bundled-gosec test-bundled-gosec \
-	check-tool-versions test-tool-versions test-deps-check test-trivy-db \
+	check-tool-versions test-tool-versions check-proto-breaking test-proto-breaking test-deps-check test-trivy-db \
 	test-cluster-cpus test-ci-image test-in-toolchain-image \
 	check-action-pins check-integration-feature-coverage \
 	check-no-deprecated-credential-retrieve check-no-alias-language \
@@ -1835,6 +1835,19 @@ check-tool-versions:
 .PHONY: test-tool-versions
 test-tool-versions:
 	@./scripts/check-tool-versions_test.sh
+
+# A breaking .proto change against PROTO_BREAKING_BASE must raise capabilities.WireVersion (buf, BUF_VERSION).
+# It joins LINT_GATES with the lint-gates checkout's fetch-depth: 2; a depth-1 clone has no HEAD^1 (#1778).
+PROTO_BREAKING_BASE ?= HEAD^1
+
+.PHONY: check-proto-breaking
+check-proto-breaking:
+	@./scripts/check-proto-breaking.sh '$(PROTO_BREAKING_BASE)'
+
+# The seeded fixtures are test/buildgates/testdata/protobreaking/{base,additive,break}.
+.PHONY: test-proto-breaking
+test-proto-breaking:
+	@./scripts/check-proto-breaking_test.sh
 
 # The gosec bundled in golangci-lint is read from the binary and compared with GOLANGCI_GOSEC_VERSION.
 .PHONY: check-bundled-gosec
@@ -2017,6 +2030,7 @@ GOLANGCI_GOSEC_VERSION := v2.29.0
 export GOLANGCI_LINT_VERSION
 export GOSEC_VERSION
 export GOVULNCHECK_VERSION
+export BUF_VERSION
 export TRIVY_VERSION
 export TRIVY_IMAGE
 # The compose dev services need GO_IMAGE and TRIVY_IMAGE for the Dockerfile's global FROMs.
@@ -2028,6 +2042,7 @@ SCANNER_BUILD_ARGS := \
   --build-arg GOLANGCI_LINT_VERSION=$(GOLANGCI_LINT_VERSION) \
   --build-arg GOSEC_VERSION=$(GOSEC_VERSION) \
   --build-arg GOVULNCHECK_VERSION=$(GOVULNCHECK_VERSION) \
+  --build-arg BUF_VERSION=$(BUF_VERSION) \
   --build-arg TRIVY_VERSION=$(TRIVY_VERSION) \
   --build-arg TRIVY_IMAGE=$(TRIVY_IMAGE)
 

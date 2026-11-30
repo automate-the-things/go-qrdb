@@ -100,7 +100,7 @@ test.describe("Connection Manager - already configured", () => {
 
     // Main app loads directly.
     await expect(
-      page.locator(".breadcrumbs").getByText("Dashboard"),
+      page.locator(".breadcrumbs").getByText("Home"),
     ).toBeVisible({ timeout: STEP_TIMEOUT });
   });
 });
@@ -637,7 +637,7 @@ test.describe("Connection Manager - apply error handling", () => {
     // the main app loads.
     await acknowledgeCeremonyResult(page);
     await expect(
-      page.locator(".breadcrumbs").getByText("Dashboard"),
+      page.locator(".breadcrumbs").getByText("Home"),
     ).toBeVisible({ timeout: STEP_TIMEOUT });
   });
 });
