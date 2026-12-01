@@ -363,6 +363,10 @@ func (s *kvTenantService) finishTeardown(ctx context.Context, tenantID string) e
 	if destroy, err := guardTeardown(ctx, s.store, s.logger, tenantID); !destroy {
 		return err
 	}
+	// See TenantService.finishTeardown step 3a.
+	if err := s.revokeCredentials(ctx, tenantID); err != nil {
+		return err
+	}
 	if err := s.reclaim(ctx, tenantID); err != nil {
 		return &TeardownError{TenantID: tenantID, Err: err}
 	}

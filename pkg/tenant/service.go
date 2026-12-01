@@ -1793,6 +1793,14 @@ func (s *TenantService) finishTeardown(ctx context.Context, tenantID string) err
 		return err
 	}
 
+	// 3a. Revoke the tenant's credentials (go-qrdb#1788) before anything is
+	//     destroyed or released: drop what the auth chain caches about the
+	//     tenant so its sessions and bearers are refused at once, not after
+	//     a cache TTL. Fail closed; a re-issued delete runs it again.
+	if err := s.revokeCredentials(ctx, tenantID); err != nil {
+		return err
+	}
+
 	// 4a. Stop what still runs under the barrier before destroying it. A
 	//     isolated tenant's home group outlives the fence -- it is a placement,
 	//     not a database the bottom-up refusal saw dropped -- and a replica
