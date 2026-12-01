@@ -27,6 +27,12 @@ type taggedB64 struct {
 	UserPIN []byte `json:"user_pin_b64,omitempty"`
 }
 
+// taggedUpper carries the SO PIN under an upper-case json tag; the server's
+// encoding/json decode matches SO_PIN to its so_pin field case-insensitively.
+type taggedUpper struct {
+	SOPIN string `json:"SO_PIN,omitempty"`
+}
+
 // TestRequest_ConsumedPINAnyJSONForm pins that REST Request refuses a
 // consumed (all-zero) PIN in every payload form json.Marshal turns into a
 // JSON object with so_pin/user_pin (plain or _b64), returning
@@ -47,6 +53,10 @@ func TestRequest_ConsumedPINAnyJSONForm(t *testing.T) {
 		{"pointer to tagged struct", &tagged{SOPIN: zero}, &tagged{SOPIN: "123456"}, "SO PIN"},
 		{"[]byte under so_pin_b64", &taggedB64{SOPIN: make([]byte, 6)}, &taggedB64{SOPIN: []byte("123456")}, "SO PIN"},
 		{"[]byte under user_pin_b64", taggedB64{UserPIN: make([]byte, 4)}, taggedB64{UserPIN: []byte("1234")}, "user PIN"},
+		{"json.RawMessage SO_PIN", json.RawMessage(`{"SO_PIN":"\u0000\u0000\u0000\u0000"}`), json.RawMessage(`{"SO_PIN":"1234"}`), "SO PIN"},
+		{"json.RawMessage User_Pin", json.RawMessage(`{"User_Pin":"\u0000\u0000\u0000\u0000"}`), json.RawMessage(`{"User_Pin":"1234"}`), "user PIN"},
+		{"map[string]string SO_PIN", map[string]string{"SO_PIN": zero}, map[string]string{"SO_PIN": "123456"}, "SO PIN"},
+		{"struct tagged SO_PIN", taggedUpper{SOPIN: zero}, taggedUpper{SOPIN: "123456"}, "SO PIN"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

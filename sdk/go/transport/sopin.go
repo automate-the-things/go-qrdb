@@ -23,6 +23,7 @@ import (
 	"net/url"
 	"reflect"
 	"strconv"
+	"strings"
 	"sync"
 
 	"google.golang.org/grpc"
@@ -217,7 +218,8 @@ type consumedPINCarrier interface {
 // an earlier call consumed (see ConsumedPINError), and nil otherwise --
 // including for a request with no PIN fields. req is any payload a generic
 // Request accepts: an SDK request type, MCP tool arguments
-// (map[string]any: so_pin, user_pin and their _b64 forms) or a protobuf
+// (map[string]any: so_pin, user_pin and their _b64 forms, keys matched
+// case-insensitively like the server's encoding/json decoder) or a protobuf
 // request message (its so_pin and user_pin fields). Every transport calls it first
 // on each PIN-carrying call, before resolving the SO PIN and before any I/O,
 // so a resent request never reaches the server. The deferred WipePINs still
@@ -243,7 +245,10 @@ func RefuseConsumedPINs(method string, req any) error {
 // RefuseConsumedPINsJSON returns *ConsumedPINError when data, the JSON
 // encoding of a request a transport is about to send, is an object whose
 // so_pin or user_pin (plain text, or base64 under the _b64 key) is a
-// consumed PIN. It checks the bytes that go on the wire, so every Go value
+// consumed PIN. The keys match case-insensitively, as the server's
+// encoding/json decoder matches them to its tagged request structs, so
+// {"SO_PIN": ...} is refused like {"so_pin": ...}. It checks the bytes that
+// go on the wire, so every Go value
 // that encodes to such an object is covered whatever its type: a typed map,
 // json.RawMessage, a struct with json tags or a pointer to one. A body that
 // is not a JSON object, or does not decode, is not refused.
@@ -282,13 +287,23 @@ var pinArgs = []struct{ name, label string }{
 	{"user_pin", consumedUserPIN},
 }
 
-// consumedMapPIN reports the first consumed PIN in MCP tool arguments: the
-// plain so_pin/user_pin argument (a string, []byte or Secret) and its
-// base64 form so_pin_b64/user_pin_b64, which the server decodes.
+// consumedMapPIN reports the first consumed PIN in MCP tool arguments or a
+// decoded JSON body: the plain so_pin/user_pin argument (a string, []byte or
+// Secret) and its base64 form so_pin_b64/user_pin_b64, which the server
+// decodes. Keys match case-insensitively (strings.EqualFold, the Unicode
+// simple folding encoding/json uses when the REST server decodes a body into
+// its tagged request structs), so SO_PIN, So_Pin or ſo_pin is checked too.
+// With several keys that fold to one name the server keeps the last one, an
+// order the decoded map has lost, so any consumed value among them refuses.
+// The outer loop over pinArgs keeps the reported label deterministic.
 func consumedMapPIN(args map[string]any) string {
 	for _, p := range pinArgs {
-		if consumedArg(args[p.name], false) || consumedArg(args[p.name+"_b64"], true) {
-			return p.label
+		b64 := p.name + "_b64"
+		for k, v := range args {
+			if (strings.EqualFold(k, p.name) && consumedArg(v, false)) ||
+				(strings.EqualFold(k, b64) && consumedArg(v, true)) {
+				return p.label
+			}
 		}
 	}
 	return ""
