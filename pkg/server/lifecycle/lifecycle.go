@@ -35,6 +35,8 @@ import (
 	"time"
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
+	quicraftconfig "github.com/jeremyhahn/go-quicraft/pkg/config"
+	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
@@ -89,6 +91,22 @@ type Infra struct {
 	// host and its Raft-admin host: the node composes the admin, rebalance
 	// and snapshot services over it as well as the data services. Required.
 	Host service.AdminHost
+
+	// StateMachineFactory creates the state machine of a shard the admin
+	// service starts on request (AdminService.StartShard, through
+	// service.WithStateMachineFactory). A raft composer passes the factory
+	// its own system shard runs; without it StartShard refuses with
+	// *service.NoStateMachineFactoryError on every transport. A standalone
+	// (LocalBackend) node leaves it unset: its backend refuses StartShard
+	// itself.
+	StateMachineFactory sm.CreateFunc
+
+	// DefaultShardConfig is the base Raft configuration of a shard the admin
+	// service starts on request (service.WithDefaultShardConfig).
+	// AdminService.StartShard overwrites its ShardID, ReplicaID and
+	// MemberIdentities per request. Applied only with StateMachineFactory;
+	// a standalone (LocalBackend) node leaves it unset.
+	DefaultShardConfig quicraftconfig.Config
 
 	// NoRevisionHistory declares that the system shard's state machine keeps
 	// no MVCC revision history (see StateMachineKeepsRevisionHistory). The
@@ -882,6 +900,11 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	// history has none to hold.
 	if table, ok := n.MVCC.(service.CompactionStateStore); ok && !infra.NoRevisionHistory {
 		adminOpts = append(adminOpts, service.WithNodeCompaction(table))
+	}
+	if infra.StateMachineFactory != nil {
+		adminOpts = append(adminOpts,
+			service.WithStateMachineFactory(infra.StateMachineFactory),
+			service.WithDefaultShardConfig(infra.DefaultShardConfig))
 	}
 	n.Admin = service.NewAdminService(infra.Host, adminOpts...)
 	n.Batch = service.NewBatchService(infra.Host, shard.ShardKV, service.WithImportSessionLimits(

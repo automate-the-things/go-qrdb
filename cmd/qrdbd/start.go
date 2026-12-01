@@ -2058,11 +2058,14 @@ func runStart(f *startFlags) (err error) {
 				sealPauser = shardPauser
 			}
 
+			adminSMFactory, adminShardCfg := adminShardDefaults(f)
 			svcNode, err := lifecycle.BuildServices(sigCtx, lifecycle.Infra{
 				ClusterSealer:        clusterSeal,
 				ShardPauser:          sealPauser,
 				AuthMethodVocabulary: authMethods.IsAuthMethod,
 				Host:                 svcHost,
+				StateMachineFactory:  adminSMFactory,
+				DefaultShardConfig:   adminShardCfg,
 				// The raft system shard runs --sm; a type without MVCC revision
 				// history (the default pebble) is declared so, rather than
 				// discovered from a failed read.
@@ -4138,6 +4141,20 @@ func buildShardConfig(f *startFlags) quicraftconfig.Config {
 		cluster.ApplyTransportlessShardTuning(&cfg)
 	}
 	return cfg
+}
+
+// adminShardDefaults returns the state machine factory and base shard
+// configuration the admin service starts a shard with on request
+// (lifecycle.Infra.StateMachineFactory / DefaultShardConfig): on a raft node
+// the system shard's own factory (f.createFn) and buildShardConfig(f), whose
+// ShardID, ReplicaID and MemberIdentities AdminService.StartShard overwrites
+// per request. A standalone node gets neither: its LocalBackend refuses
+// StartShard itself.
+func adminShardDefaults(f *startFlags) (sm.CreateFunc, quicraftconfig.Config) {
+	if f.mode == capabilities.ModeStandalone || f.createFn == nil {
+		return nil, quicraftconfig.Config{}
+	}
+	return f.createFn, buildShardConfig(f)
 }
 
 // startShard starts the Raft shard using the configured discovery method.
