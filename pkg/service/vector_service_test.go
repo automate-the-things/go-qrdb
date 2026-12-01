@@ -3052,3 +3052,74 @@ func TestVectorHome_UpsertRacingRebuildAndRemoteWriteKeepsRemoteVector(t *testin
 	require.Len(t, res.Results, 1)
 	require.Equal(t, uint64(3), res.Results[0].ID, "node A's late upsert step must not hide node B's vector from its index")
 }
+
+// commitPauseHomes resolves every tenant through fakeVectorHomes but hands
+// out a store whose first guarded commit pauses until released: the window
+// in which another node sharing the home store writes the same ID.
+type commitPauseHomes struct {
+	*fakeVectorHomes
+	paused  chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (h *commitPauseHomes) Resolve(ctx context.Context, tenantID string) (kvstore.KVStore, error) {
+	kv, err := h.fakeVectorHomes.Resolve(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	return &commitPauseKV{GuardedMemoryStore: kv.(*kvstoretest.GuardedMemoryStore), h: h}, nil
+}
+
+type commitPauseKV struct {
+	*kvstoretest.GuardedMemoryStore
+	h *commitPauseHomes
+}
+
+func (k *commitPauseKV) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+	if k.h.release != nil {
+		k.h.once.Do(func() {
+			close(k.h.paused)
+			<-k.h.release
+		})
+	}
+	return k.GuardedMemoryStore.PutAllIfAllUnchanged(ctx, guards, writes)
+}
+
+// TestUpsertVector_HomeReplicasReportCreatedOnce: node A has read ID 9 as
+// missing and pauses before its guarded commit; node B, sharing the home
+// store, creates 9. A's commit then lands on a stored vector, so A must
+// report a replace: of two replicas' upserts of one new ID exactly one
+// reports Created.
+func TestUpsertVector_HomeReplicasReportCreatedOnce(t *testing.T) {
+	shared := newFakeVectorHomes()
+	homesA := &commitPauseHomes{fakeVectorHomes: shared}
+	nodeA, _ := newHomedVectorService(t, homesA)
+	nodeB, _ := newHomedVectorService(t, shared)
+	ctx := tenant.WithTenantID(context.Background(), "acme")
+
+	_, err := nodeB.CreateNamespace(ctx, &CreateNamespaceRequest{Namespace: "docs", Dimension: 2, DistanceMetric: "cosine", IndexType: "FLAT"})
+	require.NoError(t, err)
+
+	homesA.paused = make(chan struct{})
+	homesA.release = make(chan struct{})
+	type result struct {
+		res *UpsertVectorResponse
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		res, uerr := nodeA.UpsertVector(ctx, &UpsertVectorRequest{Namespace: "docs", ID: 9, Vector: []float32{1, 0}})
+		done <- result{res, uerr}
+	}()
+	<-homesA.paused
+
+	resB, err := nodeB.UpsertVector(ctx, &UpsertVectorRequest{Namespace: "docs", ID: 9, Vector: []float32{0, 1}})
+	require.NoError(t, err)
+	require.True(t, resB.Created, "node B's upsert of the missing ID creates it")
+
+	close(homesA.release)
+	a := <-done
+	require.NoError(t, a.err)
+	require.False(t, a.res.Created, "node A's upsert commits over node B's vector and must report a replace")
+}
