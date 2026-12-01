@@ -157,6 +157,21 @@ func (a *replicaHost) ShardMembers(ctx context.Context, shardID uint64) (map[uin
 	return out, nil
 }
 
+// ShardVoters is the shard's committed voting membership: observers and
+// witnesses are left out, so a replica still catching up as an observer
+// counts toward neither quorum nor the replication factor.
+func (a *replicaHost) ShardVoters(ctx context.Context, shardID uint64) (map[uint64]string, error) {
+	m, err := a.host.SyncGetShardMembership(ctx, shardID)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[uint64]string, len(m.Nodes))
+	for id, addr := range m.Nodes {
+		out[id] = addr
+	}
+	return out, nil
+}
+
 // RemovedReplicas reports the replica IDs the shard's committed membership
 // has removed. Raft records a removed ID permanently and refuses to admit
 // it again, so a caller finishes such a replica's removal instead.

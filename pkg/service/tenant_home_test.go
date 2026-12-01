@@ -126,6 +126,7 @@ func TestReconcileTenantHomes_ShedsAVoterAbsentFromTheSystemRoster(t *testing.T)
 		t.Fatalf("home spans %d nodes after the grow, want one on n4", len(home.Replicas))
 	}
 	host.members = membersOf(home)
+	host.voters = membersOf(home)
 
 	// n4 leaves: the system shard's roster drops it, but the home group's
 	// membership, as this node hosts it, still lists it.
@@ -448,7 +449,22 @@ type homeViewHost struct {
 	*fakeRaftHost
 	leader  bool
 	members map[uint64]string
+	// voters is the committed voting membership; observers are left out.
+	voters  map[uint64]string
 	removed map[uint64]struct{}
+}
+
+// ShardVoters reports voters less every replica a RemoveFollowerNode call
+// has already removed: a committed removal leaves the voting membership.
+func (h *homeViewHost) ShardVoters(context.Context, uint64) (map[uint64]string, error) {
+	out := make(map[uint64]string, len(h.voters))
+	for id, addr := range h.voters {
+		out[id] = addr
+	}
+	for _, c := range h.removeCalls {
+		delete(out, c.replicaID)
+	}
+	return out, nil
 }
 
 func (h *homeViewHost) IsLocalShardLeader(uint64) (bool, error) { return h.leader, nil }
@@ -485,6 +501,7 @@ func withHomeView(t *testing.T, svc *DatabaseService, store *placement.Store, le
 		fakeRaftHost: &fakeRaftHost{leaderID: 1, leaderOK: true},
 		leader:       leader,
 		members:      membersOf(loadHome(t, store)),
+		voters:       membersOf(loadHome(t, store)),
 	}
 	svc.SetRaftHost(h)
 	return h
@@ -603,6 +620,7 @@ func TestReconcileTenantHomes_FinishesARemovalWhosePlacementWriteFailed(t *testi
 		t.Fatalf("ReconcileTenantHomes (grow): %v", err)
 	}
 	host.members = membersOf(loadHome(t, store))
+	host.voters = membersOf(loadHome(t, store))
 	retired := homeReplicaOn(t, store, "n4:1")
 	if retired == nil {
 		t.Fatal("home has no replica on n4 after the grow")
@@ -756,6 +774,7 @@ func TestWatchTenantHomes_WaitsForItsRaftHost(t *testing.T) {
 		fakeRaftHost: &fakeRaftHost{leaderID: 1, leaderOK: true},
 		leader:       true,
 		members:      membersOf(before),
+		voters:       membersOf(before),
 	}
 	svc.SetRaftHost(h)
 	tickUntil(t, tick, "grew the home onto the joined node once the host is set", func() bool {
@@ -776,6 +795,7 @@ func TestReconcileTenantHomes_GrowThenShrinkShedsDepartedNodes(t *testing.T) {
 		t.Fatalf("home spans %d nodes after the grow, want 6", n)
 	}
 	host.members = membersOf(loadHome(t, store))
+	host.voters = membersOf(loadHome(t, store))
 
 	// The added nodes retire one at a time; each leave runs a reconcile.
 	for _, left := range [][]string{
@@ -819,6 +839,7 @@ func TestReconcileTenantHomes_RegrowNeverReusesARetiredReplicaID(t *testing.T) {
 	}
 	retired := first.ReplicaID
 	host.members = membersOf(loadHome(t, store))
+	host.voters = membersOf(loadHome(t, store))
 
 	topo.nodes = healthyNodes("n1", "n2", "n3")
 	if err := svc.ReconcileTenantHomes(context.Background()); err != nil {
@@ -881,5 +902,52 @@ func TestReconcileTenantHomes_KeepsDepartedReplicaAtTheReplicationFactor(t *test
 	}
 	if len(host.removeCalls) != 0 {
 		t.Fatalf("RemoveFollowerNode calls = %d, want 0", len(host.removeCalls))
+	}
+}
+
+// A replacement grown onto a new node joins as an observer. Until its
+// promotion to voter commits it must not count toward quorum or the
+// replication factor: with voters n1/n2/n3, n3 down and n4 still observing,
+// shedding departed n2 would leave n1 the only live voter of two.
+func TestReconcileTenantHomes_ObserverReplacementDoesNotLetAVoterShed(t *testing.T) {
+	svc, store, topo := homeOnTopology(t, healthyNodes("n1", "n2", "n3"))
+	host := withHomeView(t, svc, store, true)
+	down := placement.NodeLoad{NodeID: "n3", RaftAddr: "n3:1", Healthy: false}
+	topo.nodes = append(healthyNodes("n1"), down, healthyNodes("n4")[0])
+
+	if err := svc.ReconcileTenantHomes(context.Background()); err != nil {
+		t.Fatalf("ReconcileTenantHomes (grow): %v", err)
+	}
+	n4 := homeReplicaOn(t, store, "n4:1")
+	if n4 == nil {
+		t.Fatal("home did not grow onto n4")
+	}
+	// n4 is placed and a member, but still an observer.
+	host.members = membersOf(loadHome(t, store))
+	host.removeCalls = nil
+	if homeReplicaOn(t, store, "n2:1") == nil {
+		t.Fatal("home shed n2 while its replacement on n4 was only an observer")
+	}
+
+	if err := svc.ReconcileTenantHomes(context.Background()); err != nil {
+		t.Fatalf("ReconcileTenantHomes (n4 observing): %v", err)
+	}
+	if homeReplicaOn(t, store, "n2:1") == nil {
+		t.Fatal("home shed n2 while its replacement on n4 was only an observer")
+	}
+	if len(host.removeCalls) != 0 {
+		t.Fatalf("RemoveFollowerNode calls = %d, want 0 while n4 observes", len(host.removeCalls))
+	}
+
+	// n4's promotion commits: now n1, n3 and n4 vote, n2 can go.
+	host.voters[n4.ReplicaID] = n4.RaftAddr
+	if err := svc.ReconcileTenantHomes(context.Background()); err != nil {
+		t.Fatalf("ReconcileTenantHomes (n4 voting): %v", err)
+	}
+	if homeReplicaOn(t, store, "n2:1") != nil {
+		t.Fatal("home kept departed n2 after n4 became a voter")
+	}
+	if len(host.removeCalls) != 1 {
+		t.Fatalf("RemoveFollowerNode calls = %d, want 1", len(host.removeCalls))
 	}
 }

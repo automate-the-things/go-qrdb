@@ -209,6 +209,9 @@ func (s *DatabaseService) growHome(ctx context.Context, home *placement.Placemen
 type HomeGroupView interface {
 	IsLocalShardLeader(shardID uint64) (bool, error)
 	ShardMembers(ctx context.Context, shardID uint64) (map[uint64]string, error)
+	// ShardVoters is the group's committed voting members only: no
+	// observers, no witnesses.
+	ShardVoters(ctx context.Context, shardID uint64) (map[uint64]string, error)
 	// RemovedReplicas is the set of replica IDs the group's committed
 	// membership has removed. Raft never readmits a removed ID, so a placed
 	// replica in it is a removal whose placement write did not finish.
@@ -268,9 +271,19 @@ func (s *DatabaseService) readmitHomeReplicas(ctx context.Context, view HomeGrou
 // and grown to (ProvisionTenantHome, growHome): a departed replica whose
 // replacement is not yet placed (the new node unhealthy, or not admitted)
 // stays until growth has placed one.
+//
+// Both checks count committed voters only (HomeGroupView.ShardVoters, re-read
+// before each removal): growth adds a replacement as an observer, and an
+// observer satisfies neither check until its promotion to voter has
+// committed. A raft host that is not a HomeGroupView cannot say which
+// replicas vote, so nothing is shed on it.
 func (s *DatabaseService) shedDepartedHomeReplicas(ctx context.Context, home *placement.Placement) (*placement.Placement, error) {
 	known := s.placementScheduler.KnownRaftAddrs()
 	if len(known) == 0 {
+		return home, nil
+	}
+	view, ok := s.currentRaftHost().(HomeGroupView)
+	if !ok {
 		return home, nil
 	}
 	rf := max(s.placementScheduler.ClusterSize(), 1)
@@ -279,13 +292,28 @@ func (s *DatabaseService) shedDepartedHomeReplicas(ctx context.Context, home *pl
 		if known[r.RaftAddr] {
 			continue
 		}
-		live := 0
+		voters, err := view.ShardVoters(ctx, current.ShardID)
+		if err != nil {
+			return current, err
+		}
+		liveVoters, placedVoters := 0, 0
 		for _, c := range current.Replicas {
+			if _, votes := voters[c.ReplicaID]; !votes {
+				continue
+			}
+			placedVoters++
 			if known[c.RaftAddr] {
-				live++
+				liveVoters++
 			}
 		}
-		if live == 0 || live*2 <= len(current.Replicas) || len(current.Replicas)-1 < rf {
+		if liveVoters == 0 || liveVoters*2 <= len(voters) {
+			return current, nil
+		}
+		remaining := placedVoters
+		if _, votes := voters[r.ReplicaID]; votes {
+			remaining--
+		}
+		if remaining < rf {
 			return current, nil
 		}
 		updated, _, err := removeReplicaFromGroup(ctx, s.currentRaftHost(), s.placementStore, current, r.ReplicaID)
