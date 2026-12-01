@@ -311,6 +311,19 @@ kept its identity entries; deleting it again removes them. If removing
 them fails, the delete reports an error, records nothing, and a re-run
 completes it.
 
+**The tenant's credentials stop working the moment the delete returns.**
+`qrdb tenant delete` (and `DeleteTenant` in the SDK) revokes everything that
+authenticates as the tenant: its users' certificates, delegations, bearer
+tokens and API keys from an embedding application, and open SQL sessions. The
+next call with any of them, on REST, gRPC, Unix, QUIC, MCP, the SQL front ends
+or an embedded node, standalone or raft, is refused; there is no grace period
+and no cache to run out. A client certificate is refused at authentication
+(`invalid_cert: ... tenant "<id>" does not exist`), since its tenant no longer
+exists; any other identity of the tenant is refused with `tenant is not
+active: <id> (status deleted)`. An open PostgreSQL or MySQL connection of the tenant is refused or closed
+on its next statement. If revoking fails, the delete reports an error and a
+re-run completes it.
+
 **A tenant delete failed part-way.** Run it again. The teardown is idempotent
 and resumes; by the time anything can fail, the id is already retired, so
 nothing can attach to what is left. A delete against an id that was never used

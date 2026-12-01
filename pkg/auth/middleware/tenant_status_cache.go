@@ -44,6 +44,7 @@ const TenantStatusCacheMaxEntries = 4096
 type tenantStatusEntry struct {
 	status   tenant.Status
 	notFound bool
+	deleted  bool
 	expires  time.Time
 }
 
@@ -65,6 +66,8 @@ type tenantStatusCache struct {
 	size       atomic.Int64
 	// nextSweep is the UnixNano before which no insert sweeps again.
 	nextSweep atomic.Int64
+	// gen counts Invalidate calls; see leaseTenant.
+	gen atomic.Uint64
 }
 
 // NewTenantStatusCache answers reader's tenant statuses from a per-tenant
@@ -111,22 +114,42 @@ func (c *tenantStatusCache) leaseTenant(ctx context.Context, tenantID string) (*
 			return info, e.expires.Sub(now), err
 		}
 	}
-	info, err := c.reader.GetTenant(ctx, tenantID)
+	// gen is taken before the read: an Invalidate that lands while the read
+	// is in flight voids what it would cache.
+	gen := c.gen.Load()
+	info, err := readTenantStatus(ctx, c.reader, tenantID)
 	expires := now.Add(c.ttl)
+	var deleted *tenant.TenantDeletedError
 	switch {
+	case errors.As(err, &deleted):
+		// A tombstone never goes away, so the refusal is safe to cache.
+		c.keep(tenantID, &tenantStatusEntry{deleted: true, expires: expires}, now, gen)
+		info = nil
 	case errors.Is(err, tenant.ErrTenantNotFound):
-		c.store(tenantID, &tenantStatusEntry{notFound: true, expires: expires}, now)
+		c.keep(tenantID, &tenantStatusEntry{notFound: true, expires: expires}, now, gen)
 		info = nil
 	case err != nil:
 		return nil, 0, err
 	default:
 		e := &tenantStatusEntry{status: info.Status, expires: expires}
-		c.store(tenantID, e, now)
+		c.keep(tenantID, e, now, gen)
 		info, err = e.answer(tenantID)
 	}
 	// The entry's clock started before the read, so what the read took
 	// comes off its life.
 	return info, max(expires.Sub(c.now()), 0), err
+}
+
+// keep stores e unless an Invalidate ran since gen was read; one that runs
+// while e is being stored is seen on the re-check and e is dropped again.
+func (c *tenantStatusCache) keep(tenantID string, e *tenantStatusEntry, now time.Time, gen uint64) {
+	if c.gen.Load() != gen {
+		return
+	}
+	c.store(tenantID, e, now)
+	if c.gen.Load() != gen && c.entries.CompareAndDelete(tenantID, e) {
+		c.size.Add(-1)
+	}
 }
 
 // store caches e for tenantID. Replacing a tenant's entry takes no slot; a
@@ -179,7 +202,28 @@ func (c *tenantStatusCache) sweep(now time.Time) {
 	})
 }
 
+// TenantStatusInvalidator is implemented by a TenantStatusReader that keeps
+// answers: Invalidate drops what it holds for tenantID, so the next
+// admission re-reads the store. A tenant's teardown calls it so a deleted
+// tenant is refused at once, not after the entry's TTL.
+type TenantStatusInvalidator interface {
+	Invalidate(tenantID string)
+}
+
+var _ TenantStatusInvalidator = (*tenantStatusCache)(nil)
+
+// Invalidate drops tenantID's cached status.
+func (c *tenantStatusCache) Invalidate(tenantID string) {
+	c.gen.Add(1)
+	if v, ok := c.entries.Load(tenantID); ok && c.entries.CompareAndDelete(tenantID, v) {
+		c.size.Add(-1)
+	}
+}
+
 func (e *tenantStatusEntry) answer(tenantID string) (*tenant.TenantInfo, error) {
+	if e.deleted {
+		return nil, &tenant.TenantDeletedError{TenantID: tenantID}
+	}
 	if e.notFound {
 		return nil, tenant.ErrTenantNotFound
 	}

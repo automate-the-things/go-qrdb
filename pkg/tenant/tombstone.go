@@ -396,6 +396,33 @@ func (s *kvTenantService) deletedAt(ctx context.Context, tenantID string) (time.
 	return decodeDeletedAt(data)
 }
 
+// TombstoneChecker reports whether a tenant id carries a deletion
+// tombstone, so a reader that sees ErrTenantNotFound can tell a deleted
+// tenant (refused) from one that was never registered. A read error is
+// returned as is: the caller fails closed on it.
+type TombstoneChecker interface {
+	TenantTombstoned(ctx context.Context, tenantID string) (bool, error)
+}
+
+var (
+	_ TombstoneChecker = (*TenantService)(nil)
+	_ TombstoneChecker = (*kvTenantService)(nil)
+)
+
+// TenantTombstoned reports whether tenantID has been deleted (or is being
+// deleted): the tombstone is stamped before any of the tenant's state goes.
+func (s *TenantService) TenantTombstoned(ctx context.Context, tenantID string) (bool, error) {
+	_, ok, err := s.deletedAt(ctx, tenantID)
+	return ok, err
+}
+
+// TenantTombstoned reports whether tenantID has been deleted (or is being
+// deleted): the tombstone is stamped before any of the tenant's state goes.
+func (s *kvTenantService) TenantTombstoned(ctx context.Context, tenantID string) (bool, error) {
+	_, ok, err := s.deletedAt(ctx, tenantID)
+	return ok, err
+}
+
 // decodeDeletedAt turns a raw tombstone record into (deletedAt, exists).
 func decodeDeletedAt(data []byte) (time.Time, bool, error) {
 	if data == nil {

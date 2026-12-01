@@ -711,6 +711,25 @@ the security half — and which the fence commits before any is called.
 | `tenant.KeyspaceReclaimer` | `*service.KeyspaceReclaimService` | `lifecycle.BuildServices` |
 | `tenant.HomeRetirer` | `*service.DatabaseService` (`RetireTenantHome`) | `lifecycle.BuildServices` |
 | `tenant.TenantRuntimeCloser` | `server.NewTenantRuntimeCloser` | `server.WireTenantRuntimeCloser`, through `tenant.ResidueWiring` |
+| `tenant.CredentialRevoker` | the auth wiring's credential revoker (`pkg/auth/wiring/credential_teardown.go`) | `wiring.BuildAuthMiddleware`, through `tenant.CredentialTeardownWiring` |
+
+**The tenant's credentials are revoked at once, and fail closed.** The
+credential revoker runs in `finishTeardown` right after the teardown guard and
+before the keyspace reclaim and the identity release, on both services. It
+drops the tenant's entry from the auth chain's tenant status cache (a
+generation counter voids a status read already in flight) and from the RBAC
+decision cache (`RBACAuthorizer.InvalidateTenant`). The refusal itself does not
+depend on the revoker or on the tenant's users being gone: the tenant gate
+(`checkTenantActive`) reads a tenant with no record but a tombstone
+(`TenantTombstoned`) as `TenantNotActiveError{Status: "deleted"}`, and a
+tombstone read error refuses too. So every credential of the tenant is refused
+on its first use after `DeleteTenant` returns, on every transport and embedded:
+an mTLS certificate already at authentication (its trust domain names a tenant
+that no longer exists, `auth.UnknownTenantError`), and a delegation, an
+embedder's bearer token or API key, an embedded identity or an open SQL
+session's re-admission with `tenant is not active: <id> (status deleted)`
+(`test/integration/tenant_delete_credentials_cli_test.go`). A revoker failure fails the delete with a `TeardownError` wrapping
+`CredentialRevocationError`; re-issuing the delete runs it again.
 
 **Everything that runs under the tenant's barrier stops before the barrier is
 destroyed.** `RetireTenantHome` deletes the home group's placement, so every

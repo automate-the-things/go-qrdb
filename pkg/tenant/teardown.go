@@ -100,6 +100,9 @@ type teardownSeams struct {
 	identities    IdentityReleaser
 	deleteAuditor TeardownAuditor
 	counter       IdentityCounter
+	// credentials revokes what the tenant issued; see
+	// teardown_credentials.go.
+	credentials CredentialRevoker
 }
 
 // TeardownWiring is the post-construction wiring surface for DeleteTenant's
