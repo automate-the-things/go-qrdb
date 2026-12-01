@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Tests for code-review-template v5.14.0 (owner direction 12-01, with
 ci-template v1.64): the merge queue.
 

@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """code-review-v5126-tests.py -- the regression tests for code-review.yml
 v5.12.6 (Tenant Agent ruling 1046: the gate held a hosted runner up to
 4500 s while a twin run's Codex review queued for the one codex runner).

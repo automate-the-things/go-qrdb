@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """runner-labels-tests.py -- runs ci.yml's `Runner labels (ruling 633)` step
 (ci-template v1.38) as the workflow runs it and asserts what it passes and
 fails.

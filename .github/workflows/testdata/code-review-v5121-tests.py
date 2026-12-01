@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """code-review-v5121-tests.py -- the regression tests for code-review.yml
 v5.12.1 (Tenant Agent rulings 799, 804 and 805; Codex's P1s on go-qrdb
 #1616, go-trusted-platform #1986 and trusted-firmware #572), and for the

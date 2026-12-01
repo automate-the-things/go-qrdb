@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """code-review-v5122-tests.py -- the regression tests for code-review.yml
 v5.12.2 (go-trusted-platform's 4 to 7 runs per PR head; Codex's P1s on the
 v5.12.1 rollout PRs go-xkms #2251, go-quicbaas #2515 and trusted-firmware

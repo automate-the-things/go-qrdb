@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """code-review-v5129-tests.py -- the regression tests for code-review.yml
 v5.12.9 (Tenant Agent CI-queue order: a run that requests no review takes
 no runner, and a skipped gate never posts the required check's name).

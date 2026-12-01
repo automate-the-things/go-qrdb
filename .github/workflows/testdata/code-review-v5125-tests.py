@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """code-review-v5125-tests.py -- the regression tests for code-review.yml
 v5.12.5 (Tenant Agent ruling 1012: Codex reviews failed after a fixed 600 s
 wait for the host's review lock).

@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """code-review-modzip-tests.py -- runs the public-module fetch of code-review.yml
 (v5.8) as the workflow runs it and asserts what it leaves behind.
 

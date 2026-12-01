@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """code-review-v5111-tests.py -- the regression tests for code-review.yml
 v5.11.1, the review gate (ruling 589, m2669; go-qrdb #1572 and
 go-xkms #2183 merged with no Codex review).

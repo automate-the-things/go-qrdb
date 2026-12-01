@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """code-review-v5128-tests.py -- the regression tests for code-review.yml
 v5.12.8 (hosted load: a new head cancels the PR's runs on older heads, and
 never a run on its own head).

@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """code-review-v51010-tests.py -- the regression tests for code-review.yml
 v5.10.10 (Tenant Agent m2369, ruling 422; Codex's two P1s on v5.10.9).
 
