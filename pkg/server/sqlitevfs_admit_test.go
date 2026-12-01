@@ -297,6 +297,82 @@ func TestSQLiteAdmitTxn_UsageErrorIsReturned(t *testing.T) {
 	}
 }
 
+// failingMover is an MVCC service whose prefix move fails with err.
+type failingMover struct {
+	service.MVCCKVServicer
+	err error
+}
+
+func (f failingMover) MovePrefix(context.Context, *service.MovePrefixRequest) (int64, error) {
+	return 0, f.err
+}
+
+// sqliteUsage reads the fakes' sqlite_databases usage.
+func (f *admitFakes) sqliteUsage() int64 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.usage
+}
+
+// A commit can apply and then fail to answer: only an error proven not
+// stored (service.ErrNotStored) gives a create's reservation back; any other
+// error keeps it, so a live database is never left uncounted.
+func TestSQLiteAdmit_UnknownCommitOutcomeKeepsTheReservation(t *testing.T) {
+	errUnknown := errors.New("proposal timed out")
+	errNotStored := errors.Join(errors.New("refused before propose"), service.ErrNotStored)
+	cases := []struct {
+		name      string
+		err       error
+		wantUsage int64
+	}{
+		{"unknown", errUnknown, 1},
+		{"not stored", errNotStored, 0},
+	}
+	for name, build := range lockScenes {
+		t.Run(name, func(t *testing.T) {
+			reg := build(t).registry
+			metaKey, err := sqlitevfs.MetaKey("a.db")
+			if err != nil {
+				t.Fatalf("MetaKey: %v", err)
+			}
+			for _, c := range cases {
+				t.Run("exec "+c.name, func(t *testing.T) {
+					fakes := &admitFakes{allowed: true, max: 4}
+					svcs := gatedServices(t, reg, lockTenantA, fakes)
+					gate := svcs.Transaction.(*sqliteAdmitTxn).gate
+					ops := []service.Op{{Type: service.OpPut, Key: metaKey, Value: []byte("m")}}
+					_, err := gate.run(t.Context(), ops, nil, func() (*service.TransactionResponse, error) {
+						return nil, c.err
+					})
+					if !errors.Is(err, c.err) {
+						t.Fatalf("run = %v, want %v", err, c.err)
+					}
+					if got := fakes.sqliteUsage(); got != c.wantUsage {
+						t.Fatalf("sqlite_databases usage after a %s commit error = %d, want %d", c.name, got, c.wantUsage)
+					}
+				})
+				t.Run("move "+c.name, func(t *testing.T) {
+					fakes := &admitFakes{allowed: true, max: 4}
+					svcs := gatedServices(t, reg, lockTenantA, fakes)
+					stage := "stage-" + c.name + "/"
+					if err := svcs.MVCC.Put(t.Context(), stage+"meta", []byte("m")); err != nil {
+						t.Fatalf("Put staged meta: %v", err)
+					}
+					gated := *svcs.MVCC.(*sqliteRestoreMVCC)
+					gated.GuardedMVCC = sqlitevfs.NewGuardedMVCC(failingMover{MVCCKVServicer: gated.GuardedMVCC.MVCCKVServicer, err: c.err}, nil, nil, nil)
+					_, err := gated.MovePrefix(t.Context(), &service.MovePrefixRequest{Src: stage, Dst: "sqlite/a.db/", ExpectedKeys: 1})
+					if !errors.Is(err, c.err) {
+						t.Fatalf("MovePrefix = %v, want %v", err, c.err)
+					}
+					if got := fakes.sqliteUsage(); got != c.wantUsage {
+						t.Fatalf("sqlite_databases usage after a %s move error = %d, want %d", c.name, got, c.wantUsage)
+					}
+				})
+			}
+		})
+	}
+}
+
 // failingDecrement is a recorder whose decrements fail.
 type failingDecrement struct{ *admitFakes }
 

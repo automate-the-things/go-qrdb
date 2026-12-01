@@ -137,7 +137,12 @@ func (s *sqliteRestoreMVCC) MovePrefix(ctx context.Context, req *service.MovePre
 	bound.Compares = append(append(make([]service.Compare, 0, len(req.Compares)+len(pinned)), req.Compares...), pinned...)
 	rev, err := mover.MovePrefix(ctx, &bound)
 	if err != nil {
-		return rev, errors.Join(err, s.gate.unreserve(ctx, reserved))
+		// As in the gated transaction: only a move proven not stored gives
+		// its reservation back; an unknown outcome keeps it.
+		if errors.Is(err, service.ErrNotStored) {
+			return rev, errors.Join(err, s.gate.unreserve(ctx, reserved))
+		}
+		return rev, err
 	}
 	// The move is committed; a usage record failure is returned with the
 	// committed revision, never dropped.

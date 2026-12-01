@@ -219,7 +219,8 @@ func (g *sqliteAdmitGate) reserve(ctx context.Context, live map[string]bool, opS
 	return n, nil
 }
 
-// unreserve gives back a reservation whose write was not applied.
+// unreserve gives back a reservation whose write was proven not stored
+// (service.ErrNotStored) or never proposed.
 func (g *sqliteAdmitGate) unreserve(ctx context.Context, reserved int64) error {
 	if reserved == 0 {
 		return nil
@@ -242,8 +243,19 @@ func (g *sqliteAdmitGate) run(ctx context.Context, successOps, failureOps []serv
 		return nil, err
 	}
 	resp, err := exec()
-	if err != nil || resp == nil {
-		return resp, errors.Join(err, g.unreserve(ctx, reserved))
+	if err != nil {
+		// Only a write proven not stored gives its reservation back: a
+		// commit can apply and then fail to answer, and releasing then
+		// would let another create pass the cap. An unknown outcome keeps
+		// the reservation, an over-count until a drop settles it.
+		if errors.Is(err, service.ErrNotStored) {
+			return resp, errors.Join(err, g.unreserve(ctx, reserved))
+		}
+		return resp, err
+	}
+	if resp == nil {
+		// Nothing was proposed.
+		return nil, g.unreserve(ctx, reserved)
 	}
 	applied := failureOps
 	if resp.Succeeded {
