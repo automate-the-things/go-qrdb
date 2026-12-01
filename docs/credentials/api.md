@@ -1,6 +1,6 @@
 # Credentials — API
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-11-13
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-01
 > Conflicts with this document are defects. Fix them here first.
 
 gRPC service `qrdb.v1.QRDBService`. The Unix socket transport serves the same
@@ -52,6 +52,17 @@ the same `scp` permission in process. A refused policy surfaces as the typed
 Without `credentials:rotate` the embedded transport refuses set rotation
 policy, read rotation policy and resolve, and without `credentials:list` the
 conflict list, each with `auth.ErrUnauthorized`.
+
+**TypeScript SDK.** `client.credentials` (`CredentialClient`,
+sdk/typescript/src/interfaces.ts) carries Read rotation policy as
+`rotationPolicy(name)` and Set rotation policy as `setRotationPolicy({name,
+enabled, interval, retainVersions})`, the interval a Go duration string. The REST
+client (`RestClient`) sends both on the escaped name encoding above
+(`?name_encoding=escaped`, `db/main` as `db%252Fmain`), so a name holding `/`
+round-trips; its older credential methods send the name once-escaped. An
+unknown credential rejects `rotationPolicy` with a not-found error. The
+desktop client (`WailsClient`) has no binding for the two methods and rejects
+each with `NotImplementedError`; the desktop app's credential sheet says so.
 
 **Every operation acts on the caller's own store**, chosen from the tenant of
 the authenticated principal: the platform's store for a system principal, the

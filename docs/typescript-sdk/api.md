@@ -1,6 +1,6 @@
 # TypeScript SDK — API
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-11-25
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-01
 > Conflicts with this document are defects. Fix them here first.
 
 ## Capability Matrix
@@ -30,6 +30,15 @@ documented in each feature's `api.md`. Error classes are exported from
 Each feature's `api.md` maps its capabilities to the `Client` service that
 serves them; for example `client.vlog` (`VlogClient`), the verifiable logs, is
 mapped in [databases/api.md](../databases/api.md#verifiable-logs).
+The key-management methods are mapped the same way: the recovery-key methods
+of `client.seal` (`generateRecoveryKeys`, `deleteRecoveryKeys`,
+`hasRecoveryKeys`) in [shamir-custody/api.md](../shamir-custody/api.md), the
+tenant keyring methods of `client.tenants` (`dekStatus`, `dekRotate`,
+`dekRetire`, `dekRewrap`) in [tenant-dek/api.md](../tenant-dek/api.md), and
+the rotation-policy methods of `client.credentials` (`rotationPolicy`,
+`setRotationPolicy`) in [credentials/api.md](../credentials/api.md). The
+desktop client rejects all nine with `NotImplementedError`: the desktop
+binding has no method for them.
 `VlogCreateRequest.origin`, the checkpoint origin line (C2SP
 tlog-checkpoint), is required: the server refuses an empty origin (REST 400,
 a `TransportError` here) and never derives one, on REST and Wails alike.
@@ -57,9 +66,13 @@ a redirect to the same host. The guarded calls are `seal.initialize`,
 and `revokeOfficer`; `tenants.barrierInit` and `barrierUnseal`;
 `database.create` and `updateRaft` when they carry a barrier secret, discovery
 token or multicast shared secret; `certs.export`; `invitations.redeem`; and
-`credentials.submit`, `store` and `rotate`. A call whose optional secret is
-absent is not guarded. `sdk/typescript/test/secret-transport.test.ts` holds
-each one to all three outcomes.
+`credentials.submit`, `store` and `rotate`; and `seal.generateRecoveryKeys`
+and `deleteRecoveryKeys` when they carry an SO PIN, which goes in the
+`X-QRDB-SO-PIN` header (and, for generate, the body's `so_pin`). A call whose
+optional secret is absent is not guarded.
+`sdk/typescript/test/secret-transport.test.ts` holds each one to all three
+outcomes; `sdk/typescript/test/keys-contract.test.ts` holds the recovery-key
+calls' PIN header and `redirect: "error"`.
 
 ## Versioning
 

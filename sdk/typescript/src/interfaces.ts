@@ -1717,6 +1717,8 @@ export interface SealClient {
      * each enrolled recovery holder. No share is returned: holders claim
      * theirs from the CLI or the desktop app.
      *
+     * See docs/shamir-custody/api.md (Generate recovery key).
+     *
      * @param req - Threshold, factor policy and the optional SO PIN.
      * @returns The share-free distribution result.
      */
@@ -1724,13 +1726,17 @@ export interface SealClient {
 
     /**
      * Destroys the system barrier's recovery key and its shares.
+     * See docs/shamir-custody/api.md (Delete recovery key).
      *
      * @param soPin - The SO PIN, sent as X-QRDB-SO-PIN (https only) when
      *   auth.so_dual_factor requires it; omitted or empty sends none.
      */
     deleteRecoveryKeys(soPin?: string): Promise<void>;
 
-    /** Reports whether the system barrier has a recovery key. */
+    /**
+     * Reports whether the system barrier has a recovery key.
+     * See docs/shamir-custody/api.md (Recovery status).
+     */
     hasRecoveryKeys(): Promise<boolean>;
 }
 
@@ -2224,6 +2230,7 @@ export interface TenantClient {
     /**
      * Reads a tenant's data-encryption keyring: the algorithm, the current
      * version and every version's state. Never carries key material.
+     * See docs/tenant-dek/api.md (Status).
      *
      * @param tenantId - Tenant to read; omit for the caller's own tenant.
      */
@@ -2232,6 +2239,7 @@ export interface TenantClient {
     /**
      * Adds a new current key version to a tenant's keyring. Older versions
      * stay readable until they are retired.
+     * See docs/tenant-dek/api.md (Rotate).
      *
      * @param tenantId - Tenant to act on; omit for the caller's own tenant.
      * @returns The keyring after the rotation.
@@ -2241,6 +2249,7 @@ export interface TenantClient {
     /**
      * Destroys one non-current key version. Data still sealed under it can
      * no longer be read, so rewrap it first.
+     * See docs/tenant-dek/api.md (Retire).
      *
      * @param version - The key version to retire.
      * @param tenantId - Tenant to act on; omit for the caller's own tenant.
@@ -2250,6 +2259,7 @@ export interface TenantClient {
 
     /**
      * Moves one ciphertext to the tenant's current key version.
+     * See docs/tenant-dek/api.md (Rewrap).
      *
      * @param req - The ciphertext and its associated data, base64.
      * @returns The re-sealed ciphertext and the versions it moved between.
@@ -2617,7 +2627,7 @@ export interface CredentialClient {
     /**
      * Reads the named credential's scheduled rotation policy and the time
      * of its next rotation. Rejects with a not-found error for an unknown
-     * credential.
+     * credential. See docs/credentials/api.md (Read rotation policy).
      *
      * @param name - Credential name.
      */
@@ -2625,6 +2635,7 @@ export interface CredentialClient {
 
     /**
      * Sets the named credential's scheduled rotation policy.
+     * See docs/credentials/api.md (Set rotation policy).
      *
      * @param req - The credential name, the on/off switch, the interval (a
      *   Go duration string) and the versions to retain.

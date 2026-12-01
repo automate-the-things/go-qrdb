@@ -89,6 +89,34 @@ The Verifiable Logs tab creates logs, appends and reads entries, proves
 inclusion and consistency, signs heads, rotates the head-signing key and
 expires bodies.
 
+### Keys and seal
+
+Two admin pages manage the server's keys; each sheet has its own deep link.
+
+- **Keys and seal** (`#/keys/seal`): the system barrier's seal state, with
+  unseal and seal (a passphrase barrier from the page; a Shamir barrier
+  shows how its holders submit the quorum), the cluster seal status,
+  encryption set-up (configure, or enable on an unencrypted server) and
+  change passphrase. **Share holders** enrols holders from a CSR, lists them
+  with the quorum (M of N) and starts a holder rekey. **Recovery holders** enrols
+  recovery holders, and generates or deletes the recovery key (one share
+  sealed to each recovery holder; the SO PIN when the server asks for it).
+  **Ceremony** shows the initialization ceremony's timeline and signs a CSR
+  (`?sheet=sign-csr`). **Tenant keys** shows the tenant keyring's algorithm,
+  current version and each version's state, rotates in a new version,
+  retires an old one and rewraps a ciphertext (`?sheet=rewrap`); no key
+  material reaches the page.
+- **Credentials** (`#/keys/credentials`): the stored credentials and the
+  active strategy. A credential opens in a sheet
+  (`?sheet=credential:<name>`) with its versions, rotate, garbage collection
+  of expired versions, delete and its scheduled rotation policy; **New
+  credential** (`?sheet=new-credential`) stores one.
+
+The recovery key, the tenant keyring and the rotation policy are reached over
+REST only: in the desktop app these sections say the client cannot manage
+them and point to the web console or the `qrdb` CLI. Root tokens have no API,
+so no page.
+
 ## In a browser
 
 The same frontend runs against a remote `qrdbd` over its REST API. Nothing

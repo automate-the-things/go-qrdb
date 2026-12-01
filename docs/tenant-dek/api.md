@@ -1,6 +1,6 @@
 # Tenant DEK Keyring — API
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-21
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-01
 > Conflicts with this document are defects. Fix them here first.
 
 gRPC service `qrdb.v1.QRDBService`. The Unix socket transport serves the same
@@ -20,6 +20,19 @@ the same protobuf messages.
 
 Six capabilities on all six transports. Every handler routes through the same
 `service.DEKServicer`, so tenant scoping and behaviour cannot diverge.
+
+**TypeScript SDK.** Status, Rotate, Retire and Rewrap are `client.tenants`
+(`TenantClient`, sdk/typescript/src/interfaces.ts): `dekStatus(tenantId?)`,
+`dekRotate(tenantId?)`, `dekRetire(version, tenantId?)` and
+`dekRewrap({ciphertext, aad?, tenantId?})`. The REST client (`RestClient`)
+calls the REST column; the optional tenant id is the request's `tenant_id`
+(the query parameter for status, the body for the others), so it selects the
+tenant exactly as the [Tenant](#tenant) rules below say. Status, rotate and
+retire return the keyring (algorithm, current version, each version's state),
+never key material; rewrap's ciphertext and AAD are base64, passed through.
+Encrypt and Decrypt are not on the TypeScript client. The desktop client
+(`WailsClient`) has no binding for the four methods and rejects each with
+`NotImplementedError`; the desktop app's tenant keys section says so.
 
 ## Tenant
 

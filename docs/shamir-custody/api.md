@@ -1,6 +1,6 @@
 # Shamir Custody — API
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-21
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-01
 > Conflicts with this document are defects. Fix them here first.
 
 Every capability below is served on all six transports with the same
@@ -46,6 +46,21 @@ and `qrdb_barrier_recovery_generate` is `so_pin` as text or `so_pin_b64` as
 standard base64, never both, and always a JSON string
 ([../barrier-seal/api.md](../barrier-seal/api.md#secret-arguments-over-mcp)).
 The Go SDK's MCP client always sends `so_pin_b64`.
+
+**TypeScript SDK.** The three recovery-key rows of the distribution matrix are
+`client.seal` (`SealClient`, sdk/typescript/src/interfaces.ts):
+`generateRecoveryKeys({threshold, policy?, soPin?})` is Generate recovery key,
+`deleteRecoveryKeys(soPin?)` is Delete recovery key and `hasRecoveryKeys()` is
+Recovery status. The REST client (`RestClient`) calls the REST column. With an
+SO PIN, generate sends it both as the `X-QRDB-SO-PIN` header and as the body's
+`so_pin`, and delete sends it as `X-QRDB-SO-PIN`; either call is then a
+secret-bearing call, refused unless the base URL is `https://` and sent with
+`redirect: "error"`
+([../typescript-sdk/api.md](../typescript-sdk/api.md#secret-bearing-calls)).
+Without a PIN neither sends one. Generate returns the share-free distribution
+result (threshold, total, share count): no share reaches the client. The
+desktop client (`WailsClient`) has no binding for them and rejects each with
+`NotImplementedError`; the desktop app's Keys and seal page says so.
 
 ## Who may register, list and revoke node holders
 
