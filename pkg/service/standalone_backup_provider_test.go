@@ -701,6 +701,28 @@ func TestStandaloneBackup_ShardUnitRoundTrip(t *testing.T) {
 	if got := string(fresh["acme"].data); got != "bootstrap" {
 		t.Fatalf("database restore replaced the shard: %q", got)
 	}
+
+	// A database is selected from a whole-tenant backup, and one database
+	// from a backup of two: keys of the others are skipped, not refused.
+	opts = standaloneOpts(t)
+	opts.Tenants, opts.Databases = []string{"acme"}, []string{"default", "other"}
+	twoInfo, err := svc.CreateBackup(ctx, opts)
+	if err != nil {
+		t.Fatalf("CreateBackup(tenant acme, databases default+other): %v", err)
+	}
+	for name, id := range map[string]string{"whole": info.ID, "two databases": twoInfo.ID} {
+		sel := map[string]*memShardUnit{}
+		ssvc := mustNewBackupService(t, nil, WithStandaloneUnits(newProvider(sel, &dstFenced)), WithBackupSink(sink)).(*BackupService)
+		if _, err := ssvc.RestoreBackup(ctx, RestoreOptions{BackupID: id, Tenants: []string{"acme"}, Databases: []string{"default"}}); err != nil {
+			t.Fatalf("%s: RestoreBackup(tenant acme, database default): %v", name, err)
+		}
+		if got := sel["acme"].kv; len(got) != 1 || got["acme/default/k"] != "default-value" {
+			t.Fatalf("%s: restored keys = %v, want only acme/default/k", name, got)
+		}
+		if got := string(sel["acme"].data); got != "bootstrap" {
+			t.Fatalf("%s: database restore replaced the shard: %q", name, got)
+		}
+	}
 }
 
 // TestStandaloneBackup_ShardUnitEmptyIsExistence: a shard unit's emptiness
@@ -733,7 +755,7 @@ func TestStandaloneBackup_ShardUnitEmptyIsExistence(t *testing.T) {
 	if err := existing.CheckRestoreTargets(ctx, acme, false); !errors.As(err, &notEmpty) {
 		t.Fatalf("CheckRestoreTargets on an existing tenant with an empty shard = %v, want *RestoreTargetNotEmptyError", err)
 	}
-	if err := existing.RestoreUnit(ctx, acme[0], encodeUnitParts(nil, []byte("snap"))); !errors.As(err, &notEmpty) {
+	if err := existing.RestoreUnit(ctx, acme[0], encodeUnitParts(nil, []byte("snap"), nil)); !errors.As(err, &notEmpty) {
 		t.Fatalf("RestoreUnit on an existing tenant = %v, want *RestoreTargetNotEmptyError", err)
 	}
 
@@ -742,7 +764,7 @@ func TestStandaloneBackup_ShardUnitEmptyIsExistence(t *testing.T) {
 	if err := fresh.CheckRestoreTargets(ctx, acme, false); err != nil {
 		t.Fatalf("CheckRestoreTargets on an absent tenant: %v", err)
 	}
-	if err := fresh.RestoreUnit(ctx, acme[0], encodeUnitParts(nil, []byte("snap"))); err != nil {
+	if err := fresh.RestoreUnit(ctx, acme[0], encodeUnitParts(nil, []byte("snap"), nil)); err != nil {
 		t.Fatalf("RestoreUnit creating the tenant: %v", err)
 	}
 	if got := string(shards["acme"].data); got != "snap" {

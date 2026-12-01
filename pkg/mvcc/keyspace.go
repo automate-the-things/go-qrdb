@@ -201,6 +201,36 @@ func MetaUpperBound() []byte {
 	return []byte{prefixRevision}
 }
 
+// StoredUserKey returns the user key a stored record belongs to: the key of
+// a data revision, of a meta record or of a revision-index entry. Records
+// of no single key (the revision counter, compaction floors) and keys that
+// do not decode report false. A user-key prefix has no byte-prefix form in
+// this keyspace (the key length precedes the key), so a selection by user
+// key prefix decodes each stored key through this.
+func StoredUserKey(stored []byte) ([]byte, bool) {
+	if len(stored) == 0 {
+		return nil, false
+	}
+	var (
+		key []byte
+		err error
+	)
+	switch stored[0] {
+	case prefixData:
+		key, _, err = DecodeDataKey(stored)
+	case prefixMeta:
+		key, err = DecodeMetaKey(stored)
+	case prefixRevIndex:
+		_, key, err = DecodeRevIndexKey(stored)
+	default:
+		return nil, false
+	}
+	if err != nil {
+		return nil, false
+	}
+	return key, true
+}
+
 // ---------------------------------------------------------------------------
 // Revision key encoding
 // ---------------------------------------------------------------------------

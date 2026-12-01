@@ -5,6 +5,7 @@ import (
 	"sort"
 	"sync"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/mvcc"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
@@ -137,7 +138,9 @@ func (u *StandaloneUnits) Fence(ctx context.Context) (func(), error) {
 	}, nil
 }
 
-// SystemDatabasePrefix is the system store's key prefixes of database db.
+// SystemDatabasePrefix is the logical key prefixes of database db in the
+// system unit; they apply to the logical key mvcc.StoredUserKey decodes
+// from each stored record.
 func SystemDatabasePrefix(db string) [][]byte {
 	ps := service.NamespacedKeyPrefixes(tenant.ComposeNamespace(tenantid.System, db))
 	out := make([][]byte, 0, len(ps))
@@ -176,6 +179,9 @@ func (u *StandaloneUnits) Sources(ctx context.Context, create []service.BackupUn
 			Unit:           service.BackupUnit{Kind: service.BackupUnitSystem, Databases: databases},
 			Store:          system,
 			DatabasePrefix: SystemDatabasePrefix,
+			// The system store is the raw storage beneath the node's MVCC
+			// engine: its records carry the logical key encoded.
+			StoreKey: mvcc.StoredUserKey,
 		})
 	}
 	if barriers == nil {

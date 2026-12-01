@@ -870,3 +870,27 @@ func TestDecodeRevIndexKey_Keyspace_WrongPrefix(t *testing.T) {
 		t.Fatalf("err = %v, want *EncodingError for a data-key prefix", err)
 	}
 }
+
+func TestStoredUserKey(t *testing.T) {
+	key := []byte("db1/k")
+	for name, stored := range map[string][]byte{
+		"data":     EncodeDataKey(key, 7),
+		"meta":     EncodeMetaKey(key),
+		"revindex": EncodeRevIndexKey(7, key),
+	} {
+		got, ok := StoredUserKey(stored)
+		if !ok || !bytes.Equal(got, key) {
+			t.Fatalf("%s: StoredUserKey = %q, %v; want %q", name, got, ok, key)
+		}
+	}
+	for name, stored := range map[string][]byte{
+		"empty":    nil,
+		"revision": RevisionKey(),
+		"floor":    CompactionFloorKey([]byte("db1/")),
+		"short":    {prefixData, 0},
+	} {
+		if got, ok := StoredUserKey(stored); ok {
+			t.Fatalf("%s: StoredUserKey = %q, true; want false", name, got)
+		}
+	}
+}

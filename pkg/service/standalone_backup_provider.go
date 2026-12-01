@@ -83,6 +83,12 @@ type StandaloneUnitSource struct {
 	// DatabasePrefix returns every key prefix a database's keys sit under
 	// inside Store. It is required only for a request that names Databases.
 	DatabasePrefix func(database string) [][]byte
+	// StoreKey, when set, maps a key stored in Store to the logical key
+	// DatabasePrefix's prefixes apply to (false for a record of no single
+	// key). A store beneath an MVCC engine sets it: its stored keys encode
+	// the logical key behind a length, so a database selection scans the
+	// whole store and keeps the records whose logical key it selects.
+	StoreKey func(stored []byte) ([]byte, bool)
 	// Shard, when set, is the unit's second part: an isolated tenant's
 	// databases live on that tenant's own in-process Raft host, captured
 	// through its shard snapshot export and restored through its import. A
@@ -101,6 +107,25 @@ type StandaloneUnitSource struct {
 	// tenant host and its registration), so a unit whose parts do not all
 	// restore leaves nothing of that tenant behind. It is set with Created.
 	Discard func(ctx context.Context) error
+	// Catalog, when set, is the unit's catalog record: a tenant unit's
+	// TenantInfo in the node's tenant catalog, which lives in the system
+	// store and so in no part of the tenant unit. A capture carries the
+	// record as the unit's third part, and a restore writes it back once the
+	// other parts are in, so a tenant an online restore creates is a tenant
+	// of the target -- its catalog answers it and its keys resolve -- and
+	// not only a home store.
+	Catalog StandaloneUnitCatalog
+}
+
+// StandaloneUnitCatalog reads and recreates a unit's catalog record.
+type StandaloneUnitCatalog interface {
+	// ReadRecord returns the unit's record, or nil when the catalog holds
+	// none.
+	ReadRecord(ctx context.Context) ([]byte, error)
+	// RestoreRecord writes record back as the unit's record. A catalog that
+	// already holds the unit's record (a boot restore's system unit brought
+	// it back) keeps it.
+	RestoreRecord(ctx context.Context, record []byte) error
 }
 
 // StandaloneShardUnit is a unit held on a tenant host's shard. The export
@@ -220,6 +245,9 @@ func (p *LocalUnitProvider) Capture(ctx context.Context, units []BackupUnit) (*S
 		byName[src.Unit.Name()] = src
 	}
 	selected := make([]StandaloneUnitSource, 0, len(units))
+	// listed is each selected unit's own database list, which a whole
+	// capture of a shard part records key by key beside its snapshot.
+	listed := make([][]string, 0, len(units))
 	for _, u := range units {
 		src, ok := byName[u.Name()]
 		if !ok {
@@ -228,8 +256,24 @@ func (p *LocalUnitProvider) Capture(ctx context.Context, units []BackupUnit) (*S
 		if len(u.Databases) > 0 && !selectsDatabases(src) {
 			return nil, &BackupCreateError{Err: fmt.Errorf("unit %s cannot select databases", u.Name())}
 		}
+		listed = append(listed, src.Unit.Databases)
 		src.Unit.Databases = u.Databases
 		selected = append(selected, src)
+	}
+
+	// The catalog records are read through the node's services, whose
+	// reads the fence's write hold must not be asked to admit; a tenant's
+	// record changes only with its settings, never with its data.
+	catalogs := make([][]byte, len(selected))
+	for i, src := range selected {
+		if src.Catalog == nil {
+			continue
+		}
+		record, catErr := src.Catalog.ReadRecord(ctx)
+		if catErr != nil {
+			return nil, &BackupCreateError{Err: fmt.Errorf("unit %s: catalog record: %w", src.Unit.Name(), catErr)}
+		}
+		catalogs[i] = record
 	}
 
 	p.serial.Lock()
@@ -255,7 +299,7 @@ func (p *LocalUnitProvider) Capture(ctx context.Context, units []BackupUnit) (*S
 	var offset int64
 	for i, src := range selected {
 		if src.Shard != nil {
-			data, expErr := exportShard(ctx, src)
+			data, expErr := exportShard(ctx, src, listed[i])
 			if expErr != nil {
 				release()
 				closeAll()
@@ -298,7 +342,7 @@ func (p *LocalUnitProvider) Capture(ctx context.Context, units []BackupUnit) (*S
 				return nil, dumpErr
 			}
 		}
-		out.Units = append(out.Units, StandaloneUnitCapture{Unit: src.Unit, Data: encodeUnitParts(storePart, exported[i])})
+		out.Units = append(out.Units, StandaloneUnitCapture{Unit: src.Unit, Data: encodeUnitParts(storePart, exported[i], catalogs[i])})
 	}
 	if offset > 0 {
 		f, openErr := os.Open(p.auditPath)
@@ -409,15 +453,45 @@ func selectsDatabases(src StandaloneUnitSource) bool {
 
 // exportShard captures src's shard part: the whole snapshot, or, for a
 // unit scoped to databases, only those databases' keys.
-func exportShard(ctx context.Context, src StandaloneUnitSource) ([]byte, error) {
+func exportShard(ctx context.Context, src StandaloneUnitSource, listed []string) ([]byte, error) {
+	dbs, canSelect := src.Shard.(StandaloneShardDatabases)
+	canSelect = canSelect && src.DatabasePrefix != nil
 	if len(src.Unit.Databases) == 0 {
-		return src.Shard.ExportSnapshot(ctx)
+		snapshot, err := src.Shard.ExportSnapshot(ctx)
+		if err != nil || !canSelect || len(listed) == 0 {
+			return snapshot, err
+		}
+		// The snapshot is opaque, so a whole capture of a shard that can
+		// select databases also records its databases' keys: a restore
+		// that names databases takes them from these.
+		whole := src
+		whole.Unit.Databases = listed
+		records, err := readShardRecords(ctx, dbs, unitPrefixes(whole))
+		if err != nil {
+			return nil, err
+		}
+		var buf bytes.Buffer
+		buf.WriteString(shardWholeMarker)
+		writeUvarintBytes(&buf, snapshot)
+		buf.Write(records)
+		return buf.Bytes(), nil
 	}
-	dbs, ok := src.Shard.(StandaloneShardDatabases)
-	if !ok || src.DatabasePrefix == nil {
+	if !canSelect {
 		return nil, fmt.Errorf("unit %s cannot select databases", src.Unit.Name())
 	}
-	kvs, err := dbs.ReadPrefixes(ctx, unitPrefixes(src))
+	records, err := readShardRecords(ctx, dbs, unitPrefixes(src))
+	if err != nil {
+		return nil, err
+	}
+	// The marker keeps the part non-empty (loadUnit refuses a shard unit
+	// without one) and tells it apart from a whole shard snapshot.
+	return append([]byte(shardDatabasesMarker), records...), nil
+}
+
+// readShardRecords reads every key under prefixes from the shard, in key
+// order, as uvarint-length key/value records.
+func readShardRecords(ctx context.Context, dbs StandaloneShardDatabases, prefixes [][]byte) ([]byte, error) {
+	kvs, err := dbs.ReadPrefixes(ctx, prefixes)
 	if err != nil {
 		return nil, err
 	}
@@ -427,31 +501,60 @@ func exportShard(ctx context.Context, src StandaloneUnitSource) ([]byte, error) 
 		writeUvarintBytes(&buf, kv.Key)
 		writeUvarintBytes(&buf, kv.Value)
 	}
-	// The marker keeps the part non-empty (loadUnit refuses a shard unit
-	// without one) and tells it apart from a whole shard snapshot.
-	return append([]byte(shardDatabasesMarker), buf.Bytes()...), nil
+	return buf.Bytes(), nil
 }
 
 // shardDatabasesMarker opens a shard part that holds selected databases'
 // keys rather than the whole shard snapshot.
 const shardDatabasesMarker = "qrdb-shard-databases/1\x00"
 
+// shardWholeMarker opens a whole shard part that also carries its
+// databases' keys: the marker, the uvarint-length snapshot, then the same
+// key/value records a shardDatabasesMarker part holds.
+const shardWholeMarker = "qrdb-shard-whole/1\x00"
+
 // importShard restores src's shard part as exportShard captured it.
 func importShard(ctx context.Context, src StandaloneUnitSource, data []byte) error {
+	var (
+		snapshot = data
+		records  []byte
+		keyed    bool
+	)
+	switch {
+	case bytes.HasPrefix(data, []byte(shardWholeMarker)):
+		r := bytes.NewReader(data[len(shardWholeMarker):])
+		var err error
+		if snapshot, err = readUvarintBytes(r); err != nil {
+			return err
+		}
+		records, keyed = data[len(data)-r.Len():], true
+	case bytes.HasPrefix(data, []byte(shardDatabasesMarker)):
+		snapshot, records, keyed = nil, data[len(shardDatabasesMarker):], true
+	}
 	if len(src.Unit.Databases) == 0 {
-		return src.Shard.ImportSnapshot(ctx, data)
+		if snapshot == nil {
+			// A database backup holds no snapshot: it restores into a
+			// whole unit by its records.
+			return writeShardRecords(ctx, src, records, nil)
+		}
+		return src.Shard.ImportSnapshot(ctx, snapshot)
 	}
-	dbs, ok := src.Shard.(StandaloneShardDatabases)
-	if !ok || src.DatabasePrefix == nil {
-		return fmt.Errorf("unit %s cannot select databases", src.Unit.Name())
-	}
-	if !bytes.HasPrefix(data, []byte(shardDatabasesMarker)) {
-		// A whole-unit backup holds the shard's snapshot, which cannot be
-		// cut by database: restore that tenant whole.
+	if !keyed {
+		// A whole snapshot of a shard that cannot select databases.
 		return fmt.Errorf("unit %s: the backup holds the whole shard, not selected databases; restore the tenant without databases", src.Unit.Name())
 	}
-	prefixes := unitPrefixes(src)
-	r := bytes.NewReader(data[len(shardDatabasesMarker):])
+	return writeShardRecords(ctx, src, records, unitPrefixes(src))
+}
+
+// writeShardRecords writes the uvarint-length key/value records under any
+// of prefixes (every record when prefixes is nil) into the shard; records
+// outside the selection are skipped.
+func writeShardRecords(ctx context.Context, src StandaloneUnitSource, records []byte, prefixes [][]byte) error {
+	dbs, ok := src.Shard.(StandaloneShardDatabases)
+	if !ok {
+		return fmt.Errorf("unit %s cannot select databases", src.Unit.Name())
+	}
+	r := bytes.NewReader(records)
 	var kvs []ShardKeyValue
 	for r.Len() > 0 {
 		k, err := readUvarintBytes(r)
@@ -462,8 +565,8 @@ func importShard(ctx context.Context, src StandaloneUnitSource, data []byte) err
 		if err != nil {
 			return err
 		}
-		if !hasAnyKeyPrefix(k, prefixes) {
-			return fmt.Errorf("unit %s: key outside the selected databases", src.Unit.Name())
+		if prefixes != nil && !hasAnyKeyPrefix(k, prefixes) {
+			continue
 		}
 		kvs = append(kvs, ShardKeyValue{Key: k, Value: v})
 	}
@@ -488,12 +591,16 @@ func prefixUpper(prefix []byte) []byte {
 // key/value pairs, in key order.
 func dumpUnit(ctx context.Context, r storage.Reader, src StandaloneUnitSource) ([]byte, error) {
 	var buf bytes.Buffer
-	for _, prefix := range unitPrefixes(src) {
+	scan, keep := storeSelection(src)
+	for _, prefix := range scan {
 		it := r.NewIterator(&storage.IteratorOptions{LowerBound: prefix, UpperBound: prefixUpper(prefix)})
 		for ok := it.SeekToFirst(); ok && it.Valid(); ok = it.Next() {
 			if err := ctx.Err(); err != nil {
 				_ = it.Close()
 				return nil, err
+			}
+			if !keep(it.Key()) {
+				continue
 			}
 			writeUvarintBytes(&buf, it.Key())
 			writeUvarintBytes(&buf, it.Value())
@@ -507,10 +614,37 @@ func dumpUnit(ctx context.Context, r storage.Reader, src StandaloneUnitSource) (
 	return buf.Bytes(), nil
 }
 
+// storeSelection is how a unit's Store is cut to its selected databases:
+// the byte prefixes to scan and the test each scanned key must pass. A
+// whole unit scans everything; a store whose keys are the logical keys
+// scans the databases' prefixes; a store with StoreKey scans everything and
+// keeps the records whose logical key falls under a selected prefix.
+func storeSelection(src StandaloneUnitSource) (scan [][]byte, keep func(stored []byte) bool) {
+	prefixes := unitPrefixes(src)
+	all := func([]byte) bool { return true }
+	if len(src.Unit.Databases) == 0 {
+		return prefixes, all
+	}
+	if src.StoreKey == nil {
+		return prefixes, func(k []byte) bool { return hasAnyKeyPrefix(k, prefixes) }
+	}
+	return [][]byte{nil}, func(stored []byte) bool {
+		key, ok := src.StoreKey(stored)
+		return ok && hasAnyKeyPrefix(key, prefixes)
+	}
+}
+
 func scopeEmpty(src StandaloneUnitSource) (bool, error) {
-	for _, prefix := range unitPrefixes(src) {
+	scan, keep := storeSelection(src)
+	for _, prefix := range scan {
 		it := src.Store.NewIterator(&storage.IteratorOptions{LowerBound: prefix, UpperBound: prefixUpper(prefix), OnlyKeys: true})
-		found := it.SeekToFirst() && it.Valid()
+		found := false
+		for ok := it.SeekToFirst(); ok && it.Valid(); ok = it.Next() {
+			if keep(it.Key()) {
+				found = true
+				break
+			}
+		}
 		err := it.Error()
 		_ = it.Close()
 		if err != nil {
@@ -557,7 +691,7 @@ func loadUnit(ctx context.Context, src StandaloneUnitSource, data []byte) (err e
 			}
 		}
 	}()
-	storePart, shardPart, err := decodeUnitParts(data)
+	storePart, shardPart, catalogPart, err := decodeUnitParts(data)
 	if err != nil {
 		return &BackupRestoreError{Err: fmt.Errorf("unit %s: %w", src.Unit.Name(), err)}
 	}
@@ -585,7 +719,16 @@ func loadUnit(ctx context.Context, src StandaloneUnitSource, data []byte) (err e
 		}
 	}
 	if batch != nil {
-		return batch.Commit()
+		if err := batch.Commit(); err != nil {
+			return err
+		}
+	}
+	// The catalog record goes last: it is what makes the restored tenant a
+	// tenant of the node, so it never names one whose parts are not in.
+	if len(catalogPart) > 0 && src.Catalog != nil {
+		if err := src.Catalog.RestoreRecord(ctx, catalogPart); err != nil {
+			return &BackupRestoreError{Err: fmt.Errorf("unit %s: catalog record: %w", src.Unit.Name(), err)}
+		}
 	}
 	return nil
 }
@@ -593,7 +736,7 @@ func loadUnit(ctx context.Context, src StandaloneUnitSource, data []byte) (err e
 // stageStorePart writes a store part's records that fall in the unit's
 // selected scope into batch.
 func stageStorePart(src StandaloneUnitSource, batch storage.Batch, part []byte) error {
-	prefixes := unitPrefixes(src)
+	_, keep := storeSelection(src)
 	r := bytes.NewReader(part)
 	for r.Len() > 0 {
 		key, kerr := readUvarintBytes(r)
@@ -604,7 +747,7 @@ func stageStorePart(src StandaloneUnitSource, batch storage.Batch, part []byte) 
 		if verr != nil {
 			return &BackupRestoreError{Err: verr}
 		}
-		if !hasAnyKeyPrefix(key, prefixes) {
+		if !keep(key) {
 			continue
 		}
 		if err := batch.Set(key, val); err != nil {
@@ -614,28 +757,32 @@ func stageStorePart(src StandaloneUnitSource, batch storage.Batch, part []byte) 
 	return nil
 }
 
-// encodeUnitParts frames a unit's two parts: its store dump, then its shard
-// snapshot stream. Either may be empty.
-func encodeUnitParts(storePart, shardPart []byte) []byte {
+// encodeUnitParts frames a unit's three parts: its store dump, its shard
+// snapshot stream, then its catalog record. Any may be empty.
+func encodeUnitParts(storePart, shardPart, catalogPart []byte) []byte {
 	var buf bytes.Buffer
 	writeUvarintBytes(&buf, storePart)
 	writeUvarintBytes(&buf, shardPart)
+	writeUvarintBytes(&buf, catalogPart)
 	return buf.Bytes()
 }
 
 // decodeUnitParts splits what encodeUnitParts framed.
-func decodeUnitParts(data []byte) (storePart, shardPart []byte, err error) {
+func decodeUnitParts(data []byte) (storePart, shardPart, catalogPart []byte, err error) {
 	r := bytes.NewReader(data)
 	if storePart, err = readUvarintBytes(r); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if shardPart, err = readUvarintBytes(r); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
+	}
+	if catalogPart, err = readUvarintBytes(r); err != nil {
+		return nil, nil, nil, err
 	}
 	if r.Len() != 0 {
-		return nil, nil, errors.New("trailing bytes after the unit's parts")
+		return nil, nil, nil, errors.New("trailing bytes after the unit's parts")
 	}
-	return storePart, shardPart, nil
+	return storePart, shardPart, catalogPart, nil
 }
 
 func hasAnyKeyPrefix(key []byte, prefixes [][]byte) bool {
