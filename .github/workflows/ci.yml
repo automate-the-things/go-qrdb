@@ -484,6 +484,7 @@ jobs:
       # Tests: runner-select-tests.py part V (V6, V8, V9).
       - name: Balanced runner pool (ruling 1137)
         id: runner
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         env:
           SERVER: ${{ github.server_url }}
           EVENT: ${{ github.event_name }}
@@ -501,13 +502,46 @@ jobs:
           POOL: ${{ vars.CI_RUNNER_POOL }}                    # v1.64
           ML: ${{ vars.CI_MAIN_RUNNER_LABEL }}                # v1.63
           MLD: ${{ vars.CI_MAIN_RUNNER_LABEL_DOCKER }}        # v1.63
+          QL: ${{ vars.CI_QUEUE_RUNNER_LABEL }}               # v1.67
         run: |
           set -uo pipefail
           HOSTED='"ubuntu-latest"'
+          # v1.67 (Tenant Agent order 2026-12-01 19:03Z): on a merge_group run
+          # or a push to main, every self-hosted label list this step outputs
+          # also carries CI_QUEUE_RUNNER_LABEL (QL), so those jobs run only on
+          # the runner units that carry it and no older pull request job
+          # queues ahead of them. Unset or empty: no label, as in v1.66 (a
+          # label no runner has yet would leave the jobs waiting for ever). An
+          # invalid value: no label, with a ::warning. A pull request and a
+          # hosted selection never take it.
+          QEXTRA=
+          case "$EVENT:$REF" in
+            merge_group:* | push:refs/heads/main)
+              if [ -n "${QL:-}" ]; then
+                if [[ "$QL" =~ ^[a-z0-9][a-z0-9-]{0,38}$ ]]; then
+                  QEXTRA=$QL
+                else
+                  shown=$(printf '%s' "$QL" | tr -c 'A-Za-z0-9._-' '?' | cut -c1-60)
+                  echo "::warning::runner selection: CI_QUEUE_RUNNER_LABEL='$shown' is not a runner label (^[a-z0-9][a-z0-9-]{0,38}\$); no queue label is added (ci-template v1.67)"
+                fi
+              fi ;;
+          esac
           selfhosted() { printf '["self-hosted","linux","x64","%s"]' "$1"; }
+          # queued <runs-on JSON>: a self-hosted list with QEXTRA appended.
+          queued() {
+            case "$1" in
+              '['*) printf '%s' "${1%]}"; printf ',"%s"]' "$QEXTRA" ;;
+              *) printf '%s' "$1" ;;
+            esac
+          }
           emit() {
-            echo "runner: $1; runner_docker: $2"
-            { echo "runner=$1"; echo "runner_docker=$2"; } >> "$GITHUB_OUTPUT"
+            local r=$1 rd=$2
+            if [ -n "$QEXTRA" ] && { [ "${r:0:1}" = "[" ] || [ "${rd:0:1}" = "[" ]; }; then
+              r=$(queued "$r") rd=$(queued "$rd")
+              echo "::notice::runner selection: a ${EVENT/push/push to main} run; every self-hosted job of this run also takes the runner label $QEXTRA from CI_QUEUE_RUNNER_LABEL (ci-template v1.67)"
+            fi
+            echo "runner: $r; runner_docker: $rd"
+            { echo "runner=$r"; echo "runner_docker=$rd"; } >> "$GITHUB_OUTPUT"
           }
           # hosted <why>: no count, so the default, with the reason shown.
           hosted() {
@@ -1473,6 +1507,7 @@ jobs:
 
       - name: Is every changed file docs or markdown?
         id: diff
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
