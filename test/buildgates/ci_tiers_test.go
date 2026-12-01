@@ -432,9 +432,9 @@ func ciTierProblems(wf ciWorkflow) []string {
 	}
 	diffStep := false
 	for _, s := range wf.Jobs[changesJob].Steps {
-		// ci-template v1.67's guard step (guardStepName) also tests
+		// ci-template v1.67's guard step (guardStepName, env HOLD) also tests
 		// `[ "$EVENT" = pull_request ]`, to hold a run; it is not the diff step.
-		if !strings.Contains(s.Run, `[ "$EVENT" = pull_request ]`) || s.Name == guardStepName {
+		if !strings.Contains(s.Run, `[ "$EVENT" = pull_request ]`) || s.Env["HOLD"] != "" {
 			continue
 		}
 		diffStep = true
