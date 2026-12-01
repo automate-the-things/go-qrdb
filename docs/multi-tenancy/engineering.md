@@ -722,11 +722,13 @@ decision cache (`RBACAuthorizer.InvalidateTenant`). The refusal itself does not
 depend on the revoker or on the tenant's users being gone: the tenant gate
 (`checkTenantActive`) reads a tenant with no record but a tombstone
 (`TenantTombstoned`) as `TenantNotActiveError{Status: "deleted"}`, and a
-tombstone read error refuses too. So every credential of the tenant -- mTLS
-certificate, delegation, an embedder's bearer token or API key, an open SQL
-session's re-admission -- is refused with `tenant is not active: <id> (status
-deleted)` on its first use after `DeleteTenant` returns, on every transport and
-embedded. A revoker failure fails the delete with a `TeardownError` wrapping
+tombstone read error refuses too. So every credential of the tenant is refused
+on its first use after `DeleteTenant` returns, on every transport and embedded:
+an mTLS certificate already at authentication (its trust domain names a tenant
+that no longer exists, `auth.UnknownTenantError`), and a delegation, an
+embedder's bearer token or API key, an embedded identity or an open SQL
+session's re-admission with `tenant is not active: <id> (status deleted)`
+(`test/integration/tenant_delete_credentials_cli_test.go`). A revoker failure fails the delete with a `TeardownError` wrapping
 `CredentialRevocationError`; re-issuing the delete runs it again.
 
 **Everything that runs under the tenant's barrier stops before the barrier is

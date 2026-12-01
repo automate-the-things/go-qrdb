@@ -316,9 +316,11 @@ completes it.
 authenticates as the tenant: its users' certificates, delegations, bearer
 tokens and API keys from an embedding application, and open SQL sessions. The
 next call with any of them, on REST, gRPC, Unix, QUIC, MCP, the SQL front ends
-or an embedded node, standalone or raft, is refused with `tenant is not
-active: <id> (status deleted)`; there is no grace period and no cache to run
-out. An open PostgreSQL or MySQL connection of the tenant is refused or closed
+or an embedded node, standalone or raft, is refused; there is no grace period
+and no cache to run out. A client certificate is refused at authentication
+(`invalid_cert: ... tenant "<id>" does not exist`), since its tenant no longer
+exists; any other identity of the tenant is refused with `tenant is not
+active: <id> (status deleted)`. An open PostgreSQL or MySQL connection of the tenant is refused or closed
 on its next statement. If revoking fails, the delete reports an error and a
 re-run completes it.
 
