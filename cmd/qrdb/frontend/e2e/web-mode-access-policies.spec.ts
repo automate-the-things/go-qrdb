@@ -189,4 +189,37 @@ test.describe("Web mode - permissions inspector", () => {
       identity: { subject: "bob", tenant_id: "acme", roles: ["reader", "auditor"] },
     });
   });
+
+  test("a named subject needs its tenant: none sends no request, one sends identity.tenant_id", async ({ page }) => {
+    const bodies: string[] = [];
+    await page.route("**/permissions/authorize", (route) => {
+      const body = route.request().postData() ?? "";
+      const probe = JSON.parse(body || "{}") as { resource?: string; action?: string };
+      if (probe.resource === "permissions" && probe.action === "authorize") {
+        void route.fallback();
+        return;
+      }
+      bodies.push(body);
+      void route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ allowed: true }) });
+    });
+    await openNav(page, "Permissions");
+    await page.getByTestId("permissions-resource").fill("kv/ops/a");
+    await page.getByTestId("permissions-action").fill("kv:read");
+    await page.getByTestId("permissions-subject").fill("carol");
+    await page.getByTestId("permissions-check").click();
+    await expect(page.getByText("Enter the subject's tenant.")).toBeVisible();
+    await expect(page.getByTestId("permissions-decision")).toHaveCount(0);
+    expect(bodies).toHaveLength(0);
+
+    await page.getByTestId("permissions-tenant").fill("globex");
+    await expect(page.getByText("Enter the subject's tenant.")).toHaveCount(0);
+    await page.getByTestId("permissions-check").click();
+    await expect(page.getByTestId("permissions-decision")).toContainText("Allowed", { timeout: LOAD_TIMEOUT });
+    expect(bodies).toHaveLength(1);
+    expect(JSON.parse(bodies[0])).toEqual({
+      resource: "kv/ops/a",
+      action: "kv:read",
+      identity: { subject: "carol", tenant_id: "globex" },
+    });
+  });
 });

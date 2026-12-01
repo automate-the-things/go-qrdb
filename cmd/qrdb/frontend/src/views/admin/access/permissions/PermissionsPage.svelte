@@ -28,6 +28,8 @@
   let actionError = $state("");
   let checking = $state(false);
   let subjectError = $state("");
+  // The server and both SDKs refuse a named subject without its tenant.
+  let tenantError = $state("");
   const desktop = isDesktop();
   let decision: (AuthorizeDecision & { asked: string }) | null = $state(null);
 
@@ -42,7 +44,7 @@
       ...base,
       identity: {
         subject: subject.trim(),
-        ...(tenantId.trim() !== "" ? { tenantId: tenantId.trim() } : {}),
+        tenantId: tenantId.trim(),
         ...(roleList.length > 0 ? { roles: roleList } : {}),
       },
     };
@@ -53,7 +55,8 @@
     resourceError = resource.trim() === "" ? "Enter a resource, such as kv/ops/config." : "";
     actionError = action.trim() === "" ? "Enter an action, such as kv:read." : "";
     subjectError = desktop && subject.trim() === "" ? "Enter the subject to check. The desktop app checks a named subject." : "";
-    if (resourceError !== "" || actionError !== "" || subjectError !== "") return;
+    tenantError = subject.trim() !== "" && tenantId.trim() === "" ? "Enter the subject's tenant." : "";
+    if (resourceError !== "" || actionError !== "" || subjectError !== "" || tenantError !== "") return;
     checking = true;
     try {
       const req = request();
@@ -92,9 +95,15 @@
           <TextInput {...a} bind:value={subject} oninput={() => (subjectError = "")} data-testid="permissions-subject" />
         {/snippet}
       </Field>
-      <Field label="Tenant" hint="The subject's tenant. Empty means yours.">
+      <Field label="Tenant" required={subject.trim() !== ""} error={tenantError} hint="The subject's tenant.">
         {#snippet control(a)}
-          <TextInput {...a} bind:value={tenantId} disabled={subject.trim() === ""} data-testid="permissions-tenant" />
+          <TextInput
+            {...a}
+            bind:value={tenantId}
+            disabled={subject.trim() === ""}
+            oninput={() => (tenantError = "")}
+            data-testid="permissions-tenant"
+          />
         {/snippet}
       </Field>
       <Field label="Roles" hint="The subject's roles, separated by commas.">

@@ -209,6 +209,8 @@ export interface MockState {
   userFactors?: Record<string, unknown>[];
   /** Delegation policies CertBinding serves (Go keys: tenantID, principal, scope, ttl). */
   delegationPolicies?: { tenantID: string; principal: string; scope: string[]; ttl: string }[];
+  /** Requests RoleBinding.Authorize received, in order (filled by the mock). */
+  authorizeRequests?: Record<string, unknown>[];
   errors: Record<string, string>;
 }
 
@@ -2326,9 +2328,13 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
             return { tenant_id: tenantId || "default", roles: [] };
           },
           // RoleBinding.Authorize evaluates a named identity only.
-          Authorize: async (req: { resource: string; action: string; identity?: { subject: string } }) => {
+          // Like the server, it refuses a named subject without its tenant.
+          Authorize: async (req: { resource: string; action: string; identity?: { subject: string; tenantID: string; roles: string[] } }) => {
             maybeReject("RoleBinding.Authorize");
+            const s = getState();
+            s.authorizeRequests = [...(s.authorizeRequests ?? []), req as unknown as Record<string, unknown>];
             if (!req.identity) throw new Error("invalid identity: is required on the desktop");
+            if (!req.identity.tenantID) throw new Error("invalid identity: tenant is required");
             return { allowed: true, reason: "" };
           },
         },

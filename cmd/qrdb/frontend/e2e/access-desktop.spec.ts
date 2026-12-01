@@ -105,3 +105,30 @@ test.describe("Admin - delegation policies (desktop)", () => {
     await expect(page.getByTestId("delegation-empty")).toBeVisible({ timeout: LOAD_TIMEOUT });
   });
 });
+
+test.describe("Admin - permissions inspector (desktop)", () => {
+  test.use({ mockState: { ...secondLaunchEmbeddedState } });
+
+  test("a named subject needs its tenant: none sends no request, one sends identity.tenantID", async ({ page }) => {
+    const sent = (): Promise<Record<string, unknown>[]> =>
+      page.evaluate(
+        () =>
+          ((window as unknown as { __QRDB_MOCK_STATE__: { authorizeRequests?: Record<string, unknown>[] } }).__QRDB_MOCK_STATE__
+            .authorizeRequests ?? []) as Record<string, unknown>[],
+      );
+    await openNav(page, "Permissions");
+    await page.getByTestId("permissions-resource").fill("kv/ops/a", { timeout: LOAD_TIMEOUT });
+    await page.getByTestId("permissions-action").fill("kv:read");
+    await page.getByTestId("permissions-subject").fill("carol");
+    await page.getByTestId("permissions-check").click();
+    await expect(page.getByText("Enter the subject's tenant.")).toBeVisible();
+    expect(await sent()).toHaveLength(0);
+
+    await page.getByTestId("permissions-tenant").fill("globex");
+    await page.getByTestId("permissions-check").click();
+    await expect(page.getByTestId("permissions-decision")).toContainText("Allowed", { timeout: LOAD_TIMEOUT });
+    expect(await sent()).toEqual([
+      { resource: "kv/ops/a", action: "kv:read", identity: { subject: "carol", tenantID: "globex", roles: [] } },
+    ]);
+  });
+});
