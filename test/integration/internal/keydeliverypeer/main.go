@@ -173,6 +173,7 @@ func receive(tb *peerTB, logger *slog.Logger, listen, tlsDir string) result {
 			NextProtos:   append([]string{"http/1.1"}, keydelivery.Protocols...),
 		},
 	}
+	keydelivery.ServeProtocols(srv)
 	go func() { _ = srv.ServeTLS(ln, "", "") }()
 	emit(map[string]string{"url": "https://" + ln.Addr().String()})
 

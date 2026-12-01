@@ -515,9 +515,9 @@ func WithTLS(cfg *tls.Config) ServerOption {
 // with the no_application_protocol alert. A base with no ALPN list keeps
 // serving HTTP/1.1 to its other clients by offering "http/1.1" first: with
 // only the key-delivery protocols offered, a client offering h2 and http/1.1
-// would be refused by the handshake. net/http serves a negotiated protocol it
-// has no TLSNextProto handler for as HTTP/1.1, so the key-delivery handler
-// serves it.
+// would be refused by the handshake. net/http closes a connection whose
+// negotiated protocol has no TLSNextProto entry, so Start registers
+// keydelivery.ServeProtocols on the server, which serves it as HTTP/1.1.
 //
 // It composes through clienttrust.ReassertListenerTLS, as WithTLS's floor
 // does, so a connection that takes the Key B GetConfigForClient path offers
@@ -1384,6 +1384,11 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 		ReadTimeout:  5 * time.Second,
 		WriteTimeout: serverWriteTimeout,
 		IdleTimeout:  serverIdleTimeout,
+	}
+	if s.clusterKeyReceiver != nil {
+		// The listener offers the key-delivery protocols (keyDeliveryTLS);
+		// serve a connection that negotiated one as HTTP/1.1.
+		keydelivery.ServeProtocols(s.server)
 	}
 
 	return s

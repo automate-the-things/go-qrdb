@@ -1125,7 +1125,7 @@ func TestHandler_EvilClusterNode_RejectedAtPlacement(t *testing.T) {
 		},
 	})
 	req := httptest.NewRequest(http.MethodPost, "/v1/cluster/keydelivery", bytes.NewReader(body))
-	req.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{evil.cert}}
+	req.TLS = &tls.ConnectionState{NegotiatedProtocol: keydelivery.ProtocolV1, PeerCertificates: []*x509.Certificate{evil.cert}}
 	rec := httptest.NewRecorder()
 	recv.Handler()(rec, req)
 
@@ -1165,7 +1165,7 @@ func TestHandler_InvalidPeerCert(t *testing.T) {
 		},
 	})
 	req := httptest.NewRequest(http.MethodPost, "/v1/cluster/keydelivery", bytes.NewReader(body))
-	req.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{rogue.cert}}
+	req.TLS = &tls.ConnectionState{NegotiatedProtocol: keydelivery.ProtocolV1, PeerCertificates: []*x509.Certificate{rogue.cert}}
 	rec := httptest.NewRecorder()
 	recv.Handler()(rec, req)
 
@@ -1915,7 +1915,7 @@ func TestHandler_CertWithoutNodeSAN_401(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodPost, "/v1/cluster/keydelivery",
 		strings.NewReader("{not valid json"))
-	req.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{notNode.cert}}
+	req.TLS = &tls.ConnectionState{NegotiatedProtocol: keydelivery.ProtocolV1, PeerCertificates: []*x509.Certificate{notNode.cert}}
 	rec := httptest.NewRecorder()
 	recv.Handler()(rec, req)
 
@@ -1952,7 +1952,7 @@ func TestHandler_TrustDomainMismatch(t *testing.T) {
 		},
 	})
 	req := httptest.NewRequest(http.MethodPost, "/v1/cluster/keydelivery", bytes.NewReader(body))
-	req.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{wrongDomain.cert}}
+	req.TLS = &tls.ConnectionState{NegotiatedProtocol: keydelivery.ProtocolV1, PeerCertificates: []*x509.Certificate{wrongDomain.cert}}
 	rec := httptest.NewRecorder()
 	recv.Handler()(rec, req)
 
@@ -1980,7 +1980,7 @@ func TestHandler_CorrectNodeSAN_Proceeds(t *testing.T) {
 	// follower.cert has spiffe://cluster.local/node/follower-node-1 — correct.
 	req := httptest.NewRequest(http.MethodPost, "/v1/cluster/keydelivery",
 		strings.NewReader("{bad json"))
-	req.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{follower.cert}}
+	req.TLS = &tls.ConnectionState{NegotiatedProtocol: keydelivery.ProtocolV1, PeerCertificates: []*x509.Certificate{follower.cert}}
 	rec := httptest.NewRecorder()
 	recv.Handler()(rec, req)
 

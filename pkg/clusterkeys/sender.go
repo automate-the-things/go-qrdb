@@ -128,6 +128,11 @@ func (s *Sender) fetchNodeKey(ctx context.Context, adminURL, expectedNodeID stri
 	}
 	resp, err := s.client.Do(req)
 	if err != nil {
+		// The node-key fetch is the delivery's first connection, so a
+		// recipient speaking no common key-delivery protocol refuses it.
+		if refusal := s.protocolRefusal(expectedNodeID, err); refusal != nil {
+			return nil, refusal
+		}
 		return nil, errors.Join(ErrNodeKeyFetch, err)
 	}
 	defer resp.Body.Close()
@@ -235,19 +240,8 @@ func (s *Sender) Deliver(ctx context.Context, target placement.Replica, meta key
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := s.client.Do(req)
 	if err != nil {
-		if noApplicationProtocol(err) {
-			// The recipient speaks none of the key-delivery wire
-			// versions this node offered (keydelivery.Protocols): it
-			// runs a release outside the adjacent range. The handshake
-			// carries no release, so the peer's is unknown.
-			s.logger.Warn("clusterkeys: key delivery refused by the recipient's handshake: no common key-delivery protocol",
-				slog.String("target", target.NodeID),
-				slog.Any("offered", keydelivery.Protocols),
-				slog.String("error", err.Error()))
-			return errors.Join(ErrDelivery, &release.GapError{
-				Channel: keyDeliveryChannel,
-				Local:   release.Version(),
-			})
+		if refusal := s.protocolRefusal(target.NodeID, err); refusal != nil {
+			return refusal
 		}
 		return errors.Join(ErrDelivery, err)
 	}
@@ -283,6 +277,27 @@ func deliveryConflict(body io.Reader) error {
 		Channel: keyDeliveryChannel,
 		Local:   release.Version(),
 		Peer:    refusal.ReleaseVersion,
+	})
+}
+
+// protocolRefusal returns the typed key-delivery refusal when err is the
+// recipient's handshake ending with the no_application_protocol alert: the
+// recipient speaks none of the key-delivery wire versions this node offered
+// (keydelivery.Protocols), so it runs a release outside the adjacent range.
+// It is ErrDelivery joined with a *release.GapError for the key-delivery
+// channel; the handshake carries no release, so the peer's is unknown. Any
+// other err returns nil. The refusal is final: nothing retries it.
+func (s *Sender) protocolRefusal(nodeID string, err error) error {
+	if !noApplicationProtocol(err) {
+		return nil
+	}
+	s.logger.Warn("clusterkeys: key delivery refused by the recipient's handshake: no common key-delivery protocol",
+		slog.String("target", nodeID),
+		slog.Any("offered", keydelivery.Protocols),
+		slog.String("error", err.Error()))
+	return errors.Join(ErrDelivery, &release.GapError{
+		Channel: keyDeliveryChannel,
+		Local:   release.Version(),
 	})
 }
 
