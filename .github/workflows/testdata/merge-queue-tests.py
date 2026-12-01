@@ -149,12 +149,6 @@ def main():
           "M20 every preflight step after the guard skips on a held run")
     check('elif [ "$EVENT" = pull_request ] && [ -n "$HOLD" ]; then' in text and text.count("verdict=held") == 1,
           "M20a the guard sets held on a pull_request only")
-    # CUSTOMIZE (go-qrdb): go-qrdb carries no automerge.yml, so M21 and M22
-    # have nothing to read; they run where the file exists.
-    if not os.path.exists(AUTOMERGE):
-        print("SKIP: M21 M22 no automerge.yml in this repository")
-        print(f"{'ALL PASS' if not failures else f'{len(failures)} FAILED'}")
-        sys.exit(1 if failures else 0)
     am = open(AUTOMERGE).read()
     ub = re.search(r"update_branch\(\) \{.*?\n          \}\n", am, re.S)
     check(ub is not None and ub.group(0).index('"${CI_MERGE_QUEUE:-}" = true') < ub.group(0).index("/update?style=merge")
