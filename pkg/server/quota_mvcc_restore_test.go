@@ -316,18 +316,46 @@ func TestQuotaMVCCService_MovePrefixRefusedOverLimit(t *testing.T) {
 }
 
 func TestQuotaMVCCService_MovePrefixReleasesOnInnerError(t *testing.T) {
-	fault := errors.New("move failed")
-	inner := &movingMVCC{err: fault}
+	n := int64(opPutBytes(moveRequest().Ops))
+	if n == 0 {
+		t.Fatal("moveRequest charges no bytes, the test proves nothing")
+	}
+	cases := []struct {
+		name     string
+		err      error
+		errRev   int64
+		wantRev  int64
+		wantKept int64
+	}{
+		// Proven not stored: the bytes go back.
+		{name: "not stored", err: &service.CommandConflictError{Message: "taken"}, wantKept: 0},
+		// Unknown outcome (a proposal timeout): the bytes stay charged.
+		{name: "unknown", err: errors.New("proposal timed out"), wantKept: n},
+		// Committed, usage settle failed: bytes stay, the revision returns.
+		{name: "committed", err: &sqliteCommittedUsageError{Created: 1, Err: errors.New("usage")}, errRev: 42, wantRev: 42, wantKept: n},
+		// Committed with a settle error that is itself marked not stored:
+		// the move was applied, so the bytes still stay.
+		{name: "committed not-stored settle", err: &sqliteCommittedUsageError{Created: 1, Err: &service.CommandConflictError{}}, errRev: 43, wantRev: 43, wantKept: n},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			inner := &movingMVCC{err: tc.err, errRev: tc.errRev}
+			acct, _ := newTestAccountant(t, nil)
+			svc := newQuotaMVCCService(inner, acct, "t1", 100)
+			rev, err := svc.MovePrefix(context.Background(), moveRequest())
+			if !errors.Is(err, tc.err) {
+				t.Fatalf("MovePrefix = %v, want the inner error", err)
+			}
+			if rev != tc.wantRev {
+				t.Fatalf("MovePrefix revision = %d, want %d", rev, tc.wantRev)
+			}
+			if got := acct.Usage("t1"); got != tc.wantKept {
+				t.Fatalf("usage = %d, want %d", got, tc.wantKept)
+			}
+		})
+	}
+
 	acct, _ := newTestAccountant(t, nil)
-	svc := newQuotaMVCCService(inner, acct, "t1", 100)
-
-	if _, err := svc.MovePrefix(context.Background(), moveRequest()); !errors.Is(err, fault) {
-		t.Fatalf("MovePrefix = %v, want the inner error", err)
-	}
-	if got := acct.Usage("t1"); got != 0 {
-		t.Fatalf("usage = %d, want 0 after a failed move", got)
-	}
-
 	_, err := newQuotaMVCCService(&globalOnlyMVCC{}, acct, "t1", 100).MovePrefix(context.Background(), moveRequest())
 	var unsupported *service.PrefixMoveUnsupportedError
 	if !errors.As(err, &unsupported) {

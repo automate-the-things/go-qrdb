@@ -118,6 +118,12 @@ func (s *sqliteRestoreMVCC) MovePrefix(ctx context.Context, req *service.MovePre
 	if s.gate == nil || req == nil {
 		return mover.MovePrefix(ctx, req)
 	}
+	// A request the inner service would refuse is refused here, before any
+	// database slot is reserved: the refusal is proven not stored, and a
+	// reservation it left behind would block later creates under the cap.
+	if err := service.ValidateMovePrefix(req); err != nil {
+		return 0, err
+	}
 	moved, pinned, err := s.movedMeta(ctx, req)
 	if err != nil {
 		return 0, err

@@ -67,8 +67,11 @@ func (s *quotaMVCCService) PutWithLease(ctx context.Context, key string, value [
 
 // MovePrefix admits only the value bytes of the request's extra puts, then
 // forwards to the inner service's server-side move
-// (*service.PrefixMoveUnsupportedError when it has none), releasing the
-// reservation when the move fails. The moved bytes are not charged again:
+// (*service.PrefixMoveUnsupportedError when it has none). A failed move gives
+// the reservation back only when its error proves nothing was stored
+// (service.ErrNotStored); a move that committed (the SQLite gate's
+// *sqliteCommittedUsageError) or whose outcome is unknown (a proposal
+// timeout) keeps it, and the inner revision is returned with the error. The moved bytes are not charged again:
 // they were charged when they were staged (Q5 A of
 // docs/decisions/sqlite-vfs-build.md), and their source keys are deleted at
 // the same revision. Destination bytes the move overwrites are not credited,
@@ -86,11 +89,10 @@ func (s *quotaMVCCService) MovePrefix(ctx context.Context, req *service.MovePref
 		return 0, err
 	}
 	rev, err := mover.MovePrefix(ctx, req)
-	if err != nil {
-		s.acct.Release(s.tenantID, int64(n))
-		return 0, err
+	if err != nil && !writeApplied(err) {
+		s.releaseIfProvenNotStored(err, n)
 	}
-	return rev, nil
+	return rev, err
 }
 
 // PutWithLeaseAndMode accounts len(value) bytes after admitting the write.

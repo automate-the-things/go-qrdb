@@ -921,7 +921,8 @@ func (s *MVCCKVService) MovePrefix(ctx context.Context, req *MovePrefixRequest) 
 		return 0, err
 	}
 	if gated, ok := s.host.(FeatureGatedHost); ok && !gated.FeatureEnabled(s.shardID, featuregate.PrefixMove) {
-		return 0, &feature.NotActiveError{Feature: featuregate.PrefixMove, ShardID: s.shardID}
+		// Nothing was proposed: the refusal is proven not stored.
+		return 0, markNotStored(&feature.NotActiveError{Feature: featuregate.PrefixMove, ShardID: s.shardID})
 	}
 	ops := make([][]byte, len(req.Ops))
 	for i, op := range req.Ops {

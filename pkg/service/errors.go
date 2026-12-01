@@ -1506,6 +1506,10 @@ func (e *PrefixMoveInvalidError) Error() string {
 	return "service: prefix move " + strconv.Quote(e.Src) + " -> " + strconv.Quote(e.Dst) + " refused: " + e.Reason
 }
 
+// Is reports ErrNotStored: the move was refused before anything was
+// proposed.
+func (e *PrefixMoveInvalidError) Is(target error) bool { return target == ErrNotStored }
+
 // PrefixMoveUnsupportedError is returned by a wrapper whose inner servicer
 // cannot move a prefix server side; it never falls back to per-key writes.
 type PrefixMoveUnsupportedError struct{}
@@ -1514,6 +1518,10 @@ type PrefixMoveUnsupportedError struct{}
 func (e *PrefixMoveUnsupportedError) Error() string {
 	return "service: this store does not support a server-side prefix move"
 }
+
+// Is reports ErrNotStored: the move was refused before anything was
+// proposed.
+func (e *PrefixMoveUnsupportedError) Is(target error) bool { return target == ErrNotStored }
 
 // CompactRevisionInvalidError is returned when Compact names a revision below
 // 1.

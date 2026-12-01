@@ -65,6 +65,9 @@ func TestMVCCKVService_MovePrefix_RefusesInvalidBeforeProposing(t *testing.T) {
 			if !stderrors.As(err, &invalid) {
 				t.Fatalf("MovePrefix = %v, want *PrefixMoveInvalidError", err)
 			}
+			if !stderrors.Is(err, ErrNotStored) || !stderrors.Is(ValidateMovePrefix(req), ErrNotStored) {
+				t.Fatalf("an invalid move %v is not proven not stored", err)
+			}
 			if len(*cmds) != 0 || len(host.asked) != 0 {
 				t.Fatalf("a refused move proposed %d commands and asked the gate %v", len(*cmds), host.asked)
 			}
@@ -83,8 +86,26 @@ func TestMVCCKVService_MovePrefix_RefusedUntilTheGateIsActive(t *testing.T) {
 	if !stderrors.As(err, &notActive) || notActive.Feature != featuregate.PrefixMove || notActive.ShardID != 1 {
 		t.Fatalf("MovePrefix on an inactive gate = %v, want a prefix-move NotActiveError for shard 1", err)
 	}
+	if !stderrors.Is(err, ErrNotStored) {
+		t.Fatalf("MovePrefix on an inactive gate = %v, want it proven not stored", err)
+	}
 	if len(*cmds) != 0 {
 		t.Fatalf("an inactive gate still proposed %d commands", len(*cmds))
+	}
+}
+
+// TestPrefixMoveRefusals_AreNotStored checks the prefix-move refusals made
+// before anything is proposed report ErrNotStored, so a quota or SQLite
+// gate wrapper gives its reservation back.
+func TestPrefixMoveRefusals_AreNotStored(t *testing.T) {
+	for name, err := range map[string]error{
+		"invalid":     ValidateMovePrefix(nil),
+		"unsupported": &PrefixMoveUnsupportedError{},
+		"encode":      &EncodeRequestError{Err: stderrors.New("encode")},
+	} {
+		if !stderrors.Is(err, ErrNotStored) {
+			t.Errorf("%s refusal %v does not report ErrNotStored", name, err)
+		}
 	}
 }
 

@@ -588,6 +588,47 @@ func TestSQLiteAdmitMovePrefix_MoveAndExtraPutCountTogether(t *testing.T) {
 	}
 }
 
+// TestSQLiteAdmitMovePrefix_InvalidMoveReservesNoSlot checks that a move the
+// service refuses as invalid is refused before a database slot is reserved:
+// with a cap of one, a rejected move that would have created a database
+// leaves the usage unchanged and the next valid create is admitted.
+func TestSQLiteAdmitMovePrefix_InvalidMoveReservesNoSlot(t *testing.T) {
+	for name, build := range lockScenes {
+		t.Run(name, func(t *testing.T) {
+			fakes := &admitFakes{allowed: true, max: 1}
+			svcs := gatedServices(t, build(t).registry, lockTenantA, fakes)
+			seed := []service.Op{{Type: service.OpPut, Key: []byte("seed/" + wiringDB + "/meta"), Value: []byte("staged")}}
+			if resp, err := svcs.Transaction.Execute(t.Context(), nil, seed, nil); err != nil || resp == nil || !resp.Succeeded {
+				t.Fatalf("seed: %+v, %v", resp, err)
+			}
+			otherMeta, err := sqlitevfs.MetaKey("other")
+			if err != nil {
+				t.Fatalf("MetaKey: %v", err)
+			}
+			mover := svcs.MVCC.(service.PrefixMover)
+			invalid := &service.MovePrefixRequest{
+				Src: "seed/", Dst: "sqlite/", ExpectedKeys: 0,
+				Ops: []service.Op{{Type: service.OpPut, Key: otherMeta, Value: []byte("extra")}},
+			}
+			_, err = mover.MovePrefix(t.Context(), invalid)
+			var refused *service.PrefixMoveInvalidError
+			if !errors.As(err, &refused) || !errors.Is(err, service.ErrNotStored) {
+				t.Fatalf("move with ExpectedKeys 0 = %v, want *service.PrefixMoveInvalidError, not stored", err)
+			}
+			if usage, _ := fakes.counts(); usage != 0 {
+				t.Fatalf("usage after an invalid move = %d, want 0", usage)
+			}
+
+			if _, err := mover.MovePrefix(t.Context(), &service.MovePrefixRequest{Src: "seed/", Dst: "sqlite/", ExpectedKeys: 1}); err != nil {
+				t.Fatalf("valid create after an invalid move: %v", err)
+			}
+			if usage, _ := fakes.counts(); usage != 1 {
+				t.Fatalf("usage after the create = %d, want 1", usage)
+			}
+		})
+	}
+}
+
 // TestSQLiteAdmitMovePrefix_UsageErrorIsReturned proves a move whose
 // creation reservation fails returns that error to the caller instead of
 // dropping it.

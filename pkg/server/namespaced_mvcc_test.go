@@ -138,12 +138,15 @@ type movingMVCC struct {
 	service.MVCCKVServicer
 	moves []*service.MovePrefixRequest
 	err   error
+	// errRev is the revision returned with err: a move that committed
+	// but failed after (the SQLite gate's usage record).
+	errRev int64
 }
 
 func (m *movingMVCC) MovePrefix(_ context.Context, req *service.MovePrefixRequest) (int64, error) {
 	m.moves = append(m.moves, req)
 	if m.err != nil {
-		return 0, m.err
+		return m.errRev, m.err
 	}
 	return 11, nil
 }
