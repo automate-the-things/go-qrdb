@@ -15,7 +15,7 @@ require (
 	github.com/jeremyhahn/go-qrdb v0.58.0-alpha
 	// go-quicraft: the newest tag, in lockstep with the root module (#944).
 	github.com/jeremyhahn/go-quicraft v0.24.3-alpha
-	github.com/mark3labs/mcp-go v1.5.0
+	github.com/mark3labs/mcp-go v1.7.0
 	github.com/quic-go/quic-go v0.65.0
 	github.com/stretchr/testify v1.12.1
 	golang.org/x/tools v0.52.0
