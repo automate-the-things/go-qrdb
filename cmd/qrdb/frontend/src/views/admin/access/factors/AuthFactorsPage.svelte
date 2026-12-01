@@ -91,6 +91,15 @@
     }
   }
 
+  // An open sheet belongs to the user it was opened for: a create sheet
+  // carries that user's credential and factor-set version, a record sheet
+  // that user's factor. Switching the picked user closes it, so nothing
+  // entered for one user is saved on another's account.
+  function userChanged(): void {
+    if (sheet !== "") closeSheet();
+    void load();
+  }
+
   onMount(() => void loadUsers());
 </script>
 
@@ -110,7 +119,7 @@
           {...a}
           bind:value={userId}
           options={[{ value: "", label: "Choose a user" }, ...userOptions]}
-          onchange={() => void load()}
+          onchange={userChanged}
           data-testid="factors-user"
         />
       {/snippet}
@@ -165,7 +174,7 @@
 </div>
 
 {#if sheet === "new" || sheetFactorId !== null}
-  {#key sheet}
+  {#key `${sheet}|${userId}`}
     <FactorSheet
       {client}
       factorId={sheetFactorId}

@@ -21,6 +21,7 @@ import {
   clearError,
   holdCall,
   releaseCall,
+  userListCalls,
 } from "./fixtures/wails-mock.ts";
 import { webTest } from "./fixtures/web-mode-mock.ts";
 import type { Page } from "@playwright/test";
@@ -107,6 +108,43 @@ test.describe("Admin - User Management", () => {
       await expect(rows.first()).toContainText("alice");
       await page.getByTestId("users-search").fill("nobody");
       await expect(page.getByTestId("users-table-empty")).toContainText("No user matches");
+    });
+
+    test.describe("past the first page", () => {
+      const seeded = [
+        ...Array.from({ length: 100 }, (_, i) => ({
+          id: String(i + 1),
+          username: `user-${String(i + 1).padStart(3, "0")}`,
+          tenant: "default",
+          tenantId: "default",
+          lifecycle: "active",
+          createdAt: "2026-01-01T00:00:00Z",
+          updatedAt: "2026-01-01T00:00:00Z",
+        })),
+        {
+          id: "101",
+          username: "zed",
+          email: "zed@example.com",
+          tenant: "default",
+          tenantId: "default",
+          lifecycle: "active",
+          createdAt: "2026-01-01T00:00:00Z",
+          updatedAt: "2026-01-01T00:00:00Z",
+        },
+      ];
+      test.use({ mockState: { ...secondLaunchEmbeddedState, users: seeded } });
+
+      test("the lookup finds a user on the second page of UserBinding.List", async ({ page }) => {
+        await navigateToUsers(page);
+        await expect(page.getByTestId("users-table")).toBeVisible({ timeout: LOAD_TIMEOUT });
+        await page.getByTestId("users-search").fill("zed");
+        const rows = page.getByTestId("users-table-row");
+        await expect(rows).toHaveCount(1, { timeout: LOAD_TIMEOUT });
+        await expect(rows.first()).toContainText("zed@example.com");
+        const calls = await userListCalls(page);
+        expect(calls.map((c) => c.page)).toEqual(expect.arrayContaining([1, 2]));
+        expect(calls.every((c) => c.pageSize === 100)).toBe(true);
+      });
     });
 
     test("offers Create user and Invite user", async ({ page }) => {
@@ -811,6 +849,33 @@ webTest.describe("Admin - User Management (web mode)", () => {
     await page.goto("/#/access/users");
     await expect(page.getByTestId("users-table").getByText("listed-user")).toBeVisible({ timeout: LOAD_TIMEOUT });
     expect(asked.length).toBeGreaterThan(0);
+  });
+
+  webTest("the lookup finds a user on the second page of /users/list", async ({ page }) => {
+    const pages: { page: string | null; pageSize: string | null }[] = [];
+    await page.route("**/users/list**", (route) => {
+      const q = new URL(route.request().url()).searchParams;
+      pages.push({ page: q.get("page"), pageSize: q.get("pageSize") });
+      const n = Number(q.get("page") ?? "1");
+      const size = Number(q.get("pageSize") ?? "100");
+      const users =
+        n === 1
+          ? Array.from({ length: size }, (_, i) => user(String(i + 1), `user-${String(i + 1).padStart(3, "0")}`, "default"))
+          : [{ ...user("101", "zed", "default"), email: "zed@example.com" }];
+      void route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ users, total: size + 1, hasMore: n === 1 }),
+      });
+    });
+    await page.goto("/#/access/users");
+    await expect(page.getByTestId("users-table")).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await page.getByTestId("users-search").fill("zed");
+    const rows = page.getByTestId("users-table-row");
+    await expect(rows).toHaveCount(1, { timeout: LOAD_TIMEOUT });
+    await expect(rows.first()).toContainText("zed@example.com");
+    expect(pages.map((p) => p.page)).toEqual(expect.arrayContaining(["1", "2"]));
+    expect(pages.every((p) => p.pageSize === "100")).toBe(true);
   });
 
   webTest("picking a tenant filter lists that tenant's users", async ({ page }) => {

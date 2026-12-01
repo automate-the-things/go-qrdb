@@ -119,6 +119,71 @@ test.describe("Web mode - auth factors", () => {
     await expect(page.getByTestId("factor-sheet")).toHaveCount(0);
   });
 
+  test("switching the picked user closes an open Add factor sheet", async ({ page }) => {
+    const seen = await mockFactors(page);
+    // Registered after mockFactors, so it answers the user list: alice and bob.
+    await page.route("**/users/list**", (route) => {
+      void route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          users: [
+            { id: "7", username: "alice", tenantID: "default", roleIDs: [], lifecycle: "active", system: false },
+            { id: "8", username: "bob", tenantID: "default", roleIDs: [], lifecycle: "active", system: false },
+          ],
+          total: 2,
+          hasMore: false,
+        }),
+      });
+    });
+    await openFactors(page);
+    await expect(page.getByTestId("factors-user").locator("option", { hasText: "bob" })).toHaveCount(1, { timeout: LOAD_TIMEOUT });
+    await page.getByTestId("factors-user").selectOption("7");
+    await expect(page.getByTestId("factors-table").getByText("Work key")).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await page.getByTestId("factors-add").click();
+    await expect(page.getByTestId("factor-sheet")).toBeVisible();
+    await page.getByTestId("factor-type").selectOption("piv");
+    await page.getByTestId("factor-label").fill("Alice badge");
+    await page.getByTestId("factor-credential").fill("BAUG");
+
+    // Alice's credential must not survive onto Bob's account.
+    await page.getByTestId("factors-user").selectOption("8");
+    await expect(page.getByTestId("factor-sheet")).toHaveCount(0);
+    await expect(page).not.toHaveURL(/sheet=/);
+    await expect.poll(() => seen.filter((s) => s.path === "/v1/users/factors/list" && s.query === "?user_id=8").length).toBe(1);
+
+    await page.getByTestId("factors-add").click();
+    await expect(page.getByTestId("factor-sheet")).toBeVisible();
+    await expect(page.getByTestId("factor-label")).toHaveValue("");
+    await expect(page.getByTestId("factor-credential")).toHaveValue("");
+    expect(seen.filter((s) => s.method === "POST" && s.path === "/v1/users/factors")).toEqual([]);
+  });
+
+  test("switching the picked user closes an open factor record sheet", async ({ page }) => {
+    await mockFactors(page);
+    await page.route("**/users/list**", (route) => {
+      void route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          users: [
+            { id: "7", username: "alice", tenantID: "default", roleIDs: [], lifecycle: "active", system: false },
+            { id: "8", username: "bob", tenantID: "default", roleIDs: [], lifecycle: "active", system: false },
+          ],
+          total: 2,
+          hasMore: false,
+        }),
+      });
+    });
+    await openFactors(page);
+    await expect(page.getByTestId("factors-user").locator("option", { hasText: "bob" })).toHaveCount(1, { timeout: LOAD_TIMEOUT });
+    await page.getByTestId("factors-user").selectOption("7");
+    await page.getByTestId("factors-table").getByText("Work key").click();
+    await expect(page.getByTestId("factor-sheet")).toBeVisible();
+    await page.getByTestId("factors-user").selectOption("8");
+    await expect(page.getByTestId("factor-sheet")).toHaveCount(0);
+  });
+
   test("lists and adds factors for exactly a user ID above 2^53", async ({ page }) => {
     // 120000000000004097 has no exact JS number (Number() gives ...4096).
     const big = "120000000000004097";

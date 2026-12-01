@@ -2086,11 +2086,23 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
             maybeReject("UserBinding.Delete");
             userStore.delete(id);
           },
-          List: async () => {
+          List: async (req?: { tenant_id?: string; page?: number; page_size?: number }) => {
             maybeReject("UserBinding.List");
+            // Pages as the user store does (ListUsersRequest: page 1-based,
+            // page_size 100 by default; the reply carries has_more), and
+            // records each request so a test can see which pages were read.
+            const w = window as unknown as {
+              __QRDB_MOCK_USER_LIST_CALLS__?: Array<{ tenantId: string; page: number; pageSize: number }>;
+            };
+            const tenantId = req?.tenant_id ?? "";
+            const pageNo = req?.page && req.page > 0 ? req.page : 1;
+            const pageSize = req?.page_size && req.page_size > 0 ? req.page_size : 100;
+            (w.__QRDB_MOCK_USER_LIST_CALLS__ ??= []).push({ tenantId, page: pageNo, pageSize });
             // Seeded users (decimal IDs, as the server issues) come first.
-            const users = [...(getState().users ?? []), ...userStore.values()];
-            return { users, total: users.length };
+            const all = [...(getState().users ?? []), ...userStore.values()];
+            const start = (pageNo - 1) * pageSize;
+            const users = all.slice(start, start + pageSize);
+            return { users, total: all.length, has_more: start + pageSize < all.length };
           },
           Enable: async (id: string) => {
             maybeReject("UserBinding.Enable");
@@ -3837,6 +3849,16 @@ export async function mvccCalls(page: Page): Promise<Array<{ method: string; dat
       __QRDB_MOCK_MVCC_CALLS__?: Array<{ method: string; database: string }>;
     };
     return [...(w.__QRDB_MOCK_MVCC_CALLS__ ?? [])];
+  });
+}
+
+/** The UserBinding.List requests the app made, in order. */
+export async function userListCalls(page: Page): Promise<Array<{ tenantId: string; page: number; pageSize: number }>> {
+  return page.evaluate(() => {
+    const w = window as unknown as {
+      __QRDB_MOCK_USER_LIST_CALLS__?: Array<{ tenantId: string; page: number; pageSize: number }>;
+    };
+    return [...(w.__QRDB_MOCK_USER_LIST_CALLS__ ?? [])];
   });
 }
 

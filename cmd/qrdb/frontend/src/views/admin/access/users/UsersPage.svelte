@@ -72,19 +72,39 @@
 
   const sheet = $derived(routerStore.sheet);
 
+  // The store pages users (100 a page at most): the lookup filters the
+  // loaded list, so every page is fetched, or a match past the first page
+  // would never show.
+  const USER_PAGE_SIZE = 100;
+
+  // Each load is numbered: a reply for a load that is no longer the latest
+  // (the tenant filter changed mid-load) is dropped, so the list never mixes
+  // one filter's pages with another's.
+  let loadSeq = 0;
+
   async function load(): Promise<void> {
+    const seq = ++loadSeq;
+    const filter = tenantFilter;
     loading = true;
     try {
-      const resp = await client.users.list(tenantFilter ? { tenantId: tenantFilter } : {});
-      users = [...(resp.users ?? [])];
+      const all: User[] = [];
+      for (let page = 1; ; page++) {
+        const resp = await client.users.list({ ...(filter ? { tenantId: filter } : {}), page, pageSize: USER_PAGE_SIZE });
+        if (seq !== loadSeq) return;
+        const batch = resp.users ?? [];
+        all.push(...batch);
+        if (!resp.hasMore || batch.length === 0) break;
+      }
+      users = all;
     } catch (err: unknown) {
+      if (seq !== loadSeq) return;
       if (err instanceof TransportError && [404, 501, 503].includes(err.statusCode ?? 0)) {
         users = [];
       } else {
         showToast("error", err instanceof Error ? err.message : "The users did not load. Check the connection and refresh.");
       }
     } finally {
-      loading = false;
+      if (seq === loadSeq) loading = false;
     }
   }
 

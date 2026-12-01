@@ -61,6 +61,15 @@ test.describe("Admin - auth factors (desktop)", () => {
           createdAt: "2026-11-01T00:00:00Z",
           updatedAt: "2026-11-01T00:00:00Z",
         },
+        {
+          id: "43",
+          username: "bob",
+          tenant: "default",
+          tenantId: "default",
+          lifecycle: "active",
+          createdAt: "2026-11-01T00:00:00Z",
+          updatedAt: "2026-11-01T00:00:00Z",
+        },
       ],
       userFactors: [
         {
@@ -84,6 +93,27 @@ test.describe("Admin - auth factors (desktop)", () => {
     await expect(table.getByText("Work key")).toBeVisible({ timeout: LOAD_TIMEOUT });
     await expect(table.getByText("x509", { exact: true })).toBeVisible();
     await expect(page.getByTestId("factors-add")).toBeEnabled();
+  });
+
+  test("switching the picked user closes an open Add factor sheet", async ({ page }) => {
+    await openNav(page, "Auth factors");
+    await expect(page.getByTestId("factors-user").locator("option", { hasText: "bob" })).toHaveCount(1, { timeout: LOAD_TIMEOUT });
+    await page.getByTestId("factors-user").selectOption("42");
+    await expect(page.getByTestId("factors-table").getByText("Work key")).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await page.getByTestId("factors-add").click();
+    await expect(page.getByTestId("factor-sheet")).toBeVisible();
+    await page.getByTestId("factor-type").selectOption("piv");
+    await page.getByTestId("factor-label").fill("Alice badge");
+    await page.getByTestId("factor-credential").fill("BAUG");
+
+    await page.getByTestId("factors-user").selectOption("43");
+    await expect(page.getByTestId("factor-sheet")).toHaveCount(0);
+    // Nothing was enrolled for bob: his list is still empty.
+    await expect(page.getByTestId("factors-empty")).toBeVisible({ timeout: LOAD_TIMEOUT });
+
+    await page.getByTestId("factors-add").click();
+    await expect(page.getByTestId("factor-label")).toHaveValue("");
+    await expect(page.getByTestId("factor-credential")).toHaveValue("");
   });
 });
 
