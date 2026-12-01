@@ -45,7 +45,7 @@ func TestInvalidIsolationPolicyMetadata_RoundTrips(t *testing.T) {
 	}
 }
 
-func TestReconcileFailure(t *testing.T) {
+func TestReconcileFailure_NamesEachFailure(t *testing.T) {
 	if err := ReconcileFailure(nil, nil); err != nil {
 		t.Fatalf("nil response: %v", err)
 	}

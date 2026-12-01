@@ -157,6 +157,51 @@ func TestTenantUnaryClientInterceptor_SetsEmptyTenantField(t *testing.T) {
 	}
 }
 
+// TestTenantUnaryClientInterceptor_QualifiesCertBindings: AddCertBinding and
+// RemoveCertBinding act on a user's identity record, so a --tenant-id call
+// on gRPC and Unix must carry the target tenant (and pass its operator
+// admission) instead of acting on the caller's own tenant. The certificate
+// issuance calls are not identity operations and are never matched.
+func TestTenantUnaryClientInterceptor_QualifiesCertBindings(t *testing.T) {
+	icpt := TenantUnaryClientInterceptor()
+	ctx := WithTenantQualifier(context.Background(), "acme")
+	invoke := func(context.Context, string, any, any, *grpc.ClientConn, ...grpc.CallOption) error { return nil }
+
+	add := &pb.AddCertBindingRequest{UserId: 7}
+	if err := icpt(ctx, pb.QRDBService_AddCertBinding_FullMethodName, add, nil, nil, invoke); err != nil {
+		t.Fatal(err)
+	}
+	if add.GetTenantId() != "acme" {
+		t.Fatalf("AddCertBinding tenant_id = %q, want acme", add.GetTenantId())
+	}
+	remove := &pb.RemoveCertBindingRequest{UserId: 7}
+	if err := icpt(ctx, pb.QRDBService_RemoveCertBinding_FullMethodName, remove, nil, nil, invoke); err != nil {
+		t.Fatal(err)
+	}
+	if remove.GetTenantId() != "acme" {
+		t.Fatalf("RemoveCertBinding tenant_id = %q, want acme", remove.GetTenantId())
+	}
+
+	named := &pb.AddCertBindingRequest{UserId: 7, TenantId: "globex"}
+	if err := icpt(ctx, pb.QRDBService_AddCertBinding_FullMethodName, named, nil, nil, invoke); err != nil {
+		t.Fatal(err)
+	}
+	if named.GetTenantId() != "globex" {
+		t.Fatalf("an explicit tenant_id was overwritten: %q", named.GetTenantId())
+	}
+
+	for _, method := range []string{
+		pb.QRDBService_IssueCert_FullMethodName,
+		pb.QRDBService_EnrollCert_FullMethodName,
+		pb.QRDBService_RevokeCert_FullMethodName,
+		pb.QRDBService_ListCerts_FullMethodName,
+	} {
+		if isIdentityMethod(method) {
+			t.Fatalf("%s matched as an identity method", method)
+		}
+	}
+}
+
 // TestTenantUnaryClientInterceptor_LeavesSystemBarrierCallsUnqualified
 // proves a barrier call, whose empty tenant_id names the system barrier,
 // is sent with the tenant its caller set, while a role call on the same

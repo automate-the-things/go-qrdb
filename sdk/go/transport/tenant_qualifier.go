@@ -35,8 +35,9 @@ func TenantQualifierFromContext(ctx context.Context) string {
 	return s
 }
 
-// TenantUnaryClientInterceptor sets the tenant qualifier on every user and
-// role request message that has an empty string field tenant_id.
+// TenantUnaryClientInterceptor sets the tenant qualifier on every user, role
+// and certificate-binding request message that has an empty string field
+// tenant_id.
 func TenantUnaryClientInterceptor() grpc.UnaryClientInterceptor {
 	return func(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {
 		if tid := TenantQualifierFromContext(ctx); tid != "" && isIdentityMethod(method) {
@@ -48,13 +49,19 @@ func TenantUnaryClientInterceptor() grpc.UnaryClientInterceptor {
 	}
 }
 
-// isIdentityMethod reports whether the gRPC full method name is a user or
-// role operation, the only calls the tenant qualifier targets (as on REST,
-// QUIC and MCP). Every other request with a tenant_id field, such as a
-// barrier call where an empty tenant_id names the system barrier, keeps the
-// tenant its caller set.
+// isIdentityMethod reports whether the gRPC full method name is a user,
+// role or certificate-binding operation, the only calls the tenant
+// qualifier targets (as on REST, QUIC and MCP). The certificate-binding
+// operations are matched by exact name: IssueCert, EnrollCert and the other
+// certificate calls are not identity operations. Every other request with a
+// tenant_id field, such as a barrier call where an empty tenant_id names
+// the system barrier, keeps the tenant its caller set.
 func isIdentityMethod(fullMethod string) bool {
 	name := fullMethod[strings.LastIndex(fullMethod, "/")+1:]
+	switch name {
+	case "AddCertBinding", "RemoveCertBinding":
+		return true
+	}
 	return strings.Contains(name, "User") || strings.Contains(name, "Role")
 }
 
