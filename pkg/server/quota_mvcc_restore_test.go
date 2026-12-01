@@ -141,6 +141,32 @@ func TestQuotaMVCCService_RestoreReleasesReservationOnApplyFailure(t *testing.T)
 	}
 }
 
+// TestQuotaMVCCService_RestorePartialFailureReleasesOnlyUnwritten: a restore
+// that fails after part of its plan committed keeps the written (or
+// unknown-outcome) bytes charged and releases only the changes it proved
+// unwritten.
+func TestQuotaMVCCService_RestorePartialFailureReleasesOnlyUnwritten(t *testing.T) {
+	unwritten := service.RestoreKeyChange{Key: "b", Action: service.RestoreActionRevert, ValueBytes: 25}
+	inner := newRestorePricingMVCC([]service.RestoreKeyChange{
+		{Key: "a", Action: service.RestoreActionRevert, ValueBytes: 40},
+		unwritten,
+	})
+	inner.applyErr = &service.RestorePartialError{Err: errBoom, Unwritten: []service.RestoreKeyChange{unwritten}}
+	acct, _ := newTestAccountant(t, nil)
+	svc := newQuotaMVCCService(inner, acct, "t1", 100)
+
+	_, err := svc.RestoreToRevision(context.Background(), &service.RestoreRevisionRequest{
+		Revision: 5, Prefix: "app/",
+	})
+	var partial *service.RestorePartialError
+	if !errors.As(err, &partial) || !errors.Is(err, errBoom) {
+		t.Fatalf("expected the partial inner error, got %#v", err)
+	}
+	if got := acct.Usage("t1"); got != 40 {
+		t.Fatalf("usage = %d, want 40: only the unwritten change's bytes are released", got)
+	}
+}
+
 // TestQuotaMVCCService_RestoreDryRunIsUnaccounted checks a dry run is
 // forwarded once and charges nothing: it writes nothing.
 func TestQuotaMVCCService_RestoreDryRunIsUnaccounted(t *testing.T) {

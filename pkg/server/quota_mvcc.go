@@ -16,6 +16,7 @@ package server
 
 import (
 	"context"
+	"errors"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/compaction"
 	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
@@ -184,6 +185,11 @@ func (s *quotaMVCCService) CurrentRevision(ctx context.Context) (int64, error) {
 // limit. Over-reserving is the conservative direction — it can refuse a
 // restore that would have just fit, never admit one that does not.
 //
+// A failed restore releases the whole reservation, unless the failure is a
+// *service.RestorePartialError: part of the plan may then have committed,
+// so only the bytes of its Unwritten changes (capped at the reservation)
+// are released and every other change stays charged.
+//
 // A dry run is forwarded unaccounted: it writes nothing.
 func (s *quotaMVCCService) RestoreToRevision(ctx context.Context, req *service.RestoreRevisionRequest) (*service.RestoreRevisionResult, error) {
 	if req != nil && req.DryRun {
@@ -207,8 +213,17 @@ func (s *quotaMVCCService) RestoreToRevision(ctx context.Context, req *service.R
 
 	result, err := s.mvcc.RestoreToRevision(ctx, req)
 	if err != nil {
-		if written > 0 {
-			s.acct.Release(s.tenantID, written)
+		release := written
+		var partial *service.RestorePartialError
+		if errors.As(err, &partial) {
+			release = 0
+			for _, c := range partial.Unwritten {
+				release += c.ValueBytes
+			}
+			release = min(release, written)
+		}
+		if release > 0 {
+			s.acct.Release(s.tenantID, release)
 		}
 		return nil, err
 	}

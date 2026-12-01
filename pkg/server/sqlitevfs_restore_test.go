@@ -193,6 +193,97 @@ func TestSQLiteVFSRestore_HeldWriterLockIsConflict(t *testing.T) {
 	}
 }
 
+// TestSQLiteVFSRestore_DryRunRefusesForgedPageCount: a plain transaction
+// stores a well-formed meta record declaring 2^32-1 pages; a dry run
+// restoring to that revision is refused with RestoreScopeTooLargeError
+// instead of materialising a plan of that many pages.
+func TestSQLiteVFSRestore_DryRunRefusesForgedPageCount(t *testing.T) {
+	for name, build := range lockScenes {
+		t.Run(name, func(t *testing.T) {
+			reg := build(t).registry
+			w := newRestoreStore(t, reg, lockTenantA)
+			metaKey, err := sqlitevfs.MetaKey(wiringDB)
+			if err != nil {
+				t.Fatalf("MetaKey: %v", err)
+			}
+			forged, err := (&sqlitevfs.Meta{FormatVersion: sqlitevfs.FormatVersion, PageSize: 4096, PageCount: 0xffffffff}).MarshalBinary()
+			if err != nil {
+				t.Fatalf("MarshalBinary: %v", err)
+			}
+			r, err := w.backend.Commit(t.Context(), nil, map[string][]byte{string(metaKey): forged}, nil)
+			if err != nil {
+				t.Fatalf("Commit forged meta: %v", err)
+			}
+			later, err := (&sqlitevfs.Meta{FormatVersion: sqlitevfs.FormatVersion, PageSize: 4096}).MarshalBinary()
+			if err != nil {
+				t.Fatalf("MarshalBinary: %v", err)
+			}
+			if _, err := w.backend.Commit(t.Context(), nil, map[string][]byte{string(metaKey): later}, nil); err != nil {
+				t.Fatalf("Commit later meta: %v", err)
+			}
+			_, err = restoreScope(t, reg, lockTenantA, "sqlite/", r, true)
+			var tooLarge *service.RestoreScopeTooLargeError
+			if !errors.As(err, &tooLarge) {
+				t.Fatalf("dry run to a forged page count = %v, want RestoreScopeTooLargeError", err)
+			}
+		})
+	}
+}
+
+// TestSQLiteVFSRestore_PartialRestoreKeepsCommittedCharge: a forced restore
+// of two databases commits the first and fails on the second (its writer
+// lock is held). The call fails with a RestorePartialError, the first
+// database is restored, and the tenant stays charged for the first
+// database's restored bytes: the reservation is not released whole.
+func TestSQLiteVFSRestore_PartialRestoreKeepsCommittedCharge(t *testing.T) {
+	const dbA, dbB = "a.db", "b.db"
+	for name, scene := range lockScenesWith {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			q := newQuotaScene(t, scene)
+			a := q.storeDB(t, lockTenantA, lockHolderA, dbA)
+			b := q.storeDB(t, lockTenantA, lockHolderA, dbB)
+			a.commitPages(t, 0x41, 0x42)
+			b.commitPages(t, 0x61, 0x62)
+			r := a.revision(t)
+			a.commitPages(t, 0x51)
+			b.commitPages(t, 0x71)
+
+			writer, err := sqlitevfs.NewLockServiceWriter(lockSvcFor(t, q.registry, lockTenantA), "cli-writer", time.Minute)
+			if err != nil {
+				t.Fatalf("NewLockServiceWriter: %v", err)
+			}
+			keyB, err := sqlitevfs.WriterLockKey(dbB)
+			if err != nil {
+				t.Fatalf("WriterLockKey: %v", err)
+			}
+			if _, err := writer.Acquire(ctx, keyB); err != nil {
+				t.Fatalf("Acquire: %v", err)
+			}
+			mvccSvc, err := q.registry.MVCCService(lockTenantA, lockTestDB)
+			if err != nil {
+				t.Fatalf("MVCCService: %v", err)
+			}
+			before := q.acct.Usage(lockTenantA)
+
+			_, err = mvccSvc.RestoreToRevision(ctx, &service.RestoreRevisionRequest{Revision: r, Prefix: "sqlite/", Force: true})
+			var partial *service.RestorePartialError
+			if !errors.As(err, &partial) || !errors.Is(err, sqlitevfs.ErrBusy) {
+				t.Fatalf("forced restore with B's writer lock held = %v, want a RestorePartialError over ErrBusy", err)
+			}
+			q.storeDB(t, lockTenantA, lockHolderA, dbA).assertPages(t, 0x41, 0x42)
+			q.storeDB(t, lockTenantA, lockHolderA, dbB).assertPages(t, 0x71, 0x62)
+
+			// A's restored image (its meta and two pages) stays charged; B's
+			// is unknown-outcome and stays charged too, so usage grows by
+			// at least A's two pages.
+			if got := q.acct.Usage(lockTenantA) - before; got < 2*wiringPageSize {
+				t.Fatalf("usage grew by %d bytes, want at least A's restored %d page bytes kept charged", got, 2*wiringPageSize)
+			}
+		})
+	}
+}
+
 // mustRestore restores the scope's sqlite/ keys to rev and fails on error.
 func mustRestore(t *testing.T, reg service.Registry, rev int64) *service.RestoreRevisionResult {
 	t.Helper()

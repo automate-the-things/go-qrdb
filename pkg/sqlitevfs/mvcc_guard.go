@@ -159,7 +159,7 @@ func (g *GuardedMVCC) Restore(ctx context.Context, req *service.RestoreRevisionR
 		return nil, fmt.Errorf("sqlitevfs restore: writer lock: %w", err)
 	}
 	conflicted := make(map[string]bool)
-	for _, db := range dbs {
+	for i, db := range dbs {
 		store, err := NewStore(backend, db, WithWriterLock(writer))
 		switch {
 		case err != nil:
@@ -175,7 +175,14 @@ func (g *GuardedMVCC) Restore(ctx context.Context, req *service.RestoreRevisionR
 			conflicted[db] = true
 			continue
 		}
-		return nil, fmt.Errorf("sqlitevfs restore: restore database %q to revision %d: %w", db, req.Revision, err)
+		// The databases before this one committed (or were conflicted and
+		// wrote nothing) and this one's outcome is unknown: only the
+		// changes of conflicted databases and of databases not yet
+		// attempted are proven unwritten.
+		return nil, &service.RestorePartialError{
+			Err:       fmt.Errorf("sqlitevfs restore: restore database %q to revision %d: %w", db, req.Revision, err),
+			Unwritten: unwrittenChanges(changes, dbs[i+1:], conflicted),
+		}
 	}
 	for _, c := range changes {
 		db, ok := DatabaseOfKey([]byte(c.Key))
@@ -274,6 +281,27 @@ func restoredDatabases(changes []service.RestoreKeyChange) []string {
 	return dbs
 }
 
+// unwrittenChanges returns the SQLite changes of a restore plan that a
+// failed restore proved it never wrote: those of the databases it had not
+// yet attempted and of the databases it found conflicted. Non-SQLite keys,
+// already applied before the databases, are never in the result.
+func unwrittenChanges(changes []service.RestoreKeyChange, notAttempted []string, conflicted map[string]bool) []service.RestoreKeyChange {
+	skip := make(map[string]bool, len(notAttempted)+len(conflicted))
+	for _, db := range notAttempted {
+		skip[db] = true
+	}
+	for db := range conflicted {
+		skip[db] = true
+	}
+	var out []service.RestoreKeyChange
+	for _, c := range changes {
+		if db, ok := DatabaseOfKey([]byte(c.Key)); ok && skip[db] {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
 // imageChanges replaces the plan's per-key changes of each database in dbs
 // with that database's image at rev: a database is restored whole.
 func (g *GuardedMVCC) imageChanges(ctx context.Context, changes []service.RestoreKeyChange, dbs []string, rev int64) ([]service.RestoreKeyChange, error) {
@@ -298,6 +326,12 @@ func (g *GuardedMVCC) imageChanges(ctx context.Context, changes []service.Restor
 		image, err := store.ImageAt(ctx, rev)
 		if err != nil {
 			return nil, fmt.Errorf("sqlitevfs restore: image of %q at revision %d: %w", db, rev, err)
+		}
+		// Several databases, each under the cap, may not together exceed
+		// it: the whole plan is bounded before anything is committed or
+		// reserved.
+		if len(out)+len(image) > service.MaxRestoreKeys {
+			return nil, &service.RestoreScopeTooLargeError{Limit: service.MaxRestoreKeys, Scope: "restore plan"}
 		}
 		for _, k := range image {
 			out = append(out, service.RestoreKeyChange{Key: k.Key, Action: service.RestoreActionRevert, ToRevision: rev, ValueBytes: k.Bytes})

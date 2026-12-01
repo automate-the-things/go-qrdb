@@ -84,6 +84,12 @@ func newQuotaScene(t *testing.T, scene lockSceneWith) *quotaScene {
 // commit writes one page per stage chunk.
 func (q *quotaScene) store(t *testing.T, tenantID, holder string) *wiringStore {
 	t.Helper()
+	return q.storeDB(t, tenantID, holder, wiringDB)
+}
+
+// storeDB is store for the named database.
+func (q *quotaScene) storeDB(t *testing.T, tenantID, holder, db string) *wiringStore {
+	t.Helper()
 	mvccSvc, err := q.registry.MVCCService(tenantID, lockTestDB)
 	if err != nil {
 		t.Fatalf("MVCCService(%s): %v", tenantID, err)
@@ -108,7 +114,7 @@ func (q *quotaScene) store(t *testing.T, tenantID, holder string) *wiringStore {
 	if err != nil {
 		t.Fatalf("NewLockServiceWriter: %v", err)
 	}
-	s, err := sqlitevfs.NewStore(backend, wiringDB,
+	s, err := sqlitevfs.NewStore(backend, db,
 		sqlitevfs.WithWriterLock(w),
 		sqlitevfs.WithStageThreshold(wiringStageThreshold),
 		sqlitevfs.WithStageChunkBytes(wiringPageSize))
