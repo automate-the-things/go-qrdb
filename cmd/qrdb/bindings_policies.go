@@ -6,7 +6,6 @@ package main
 import (
 	"context"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/auth/abac"
 	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
@@ -25,7 +24,7 @@ func NewPolicyBinding(log *sdk.ConcreteLogger, conn *ConnectionBinding) *PolicyB
 }
 
 // List returns every policy document of the caller's tenant, sorted by name.
-func (b *PolicyBinding) List() ([]*abac.Policy, error) {
+func (b *PolicyBinding) List() ([]*sdk.ABACPolicy, error) {
 	b.logger.Debug("List called")
 	cl, err := b.conn.loadClient()
 	if err != nil {
@@ -39,13 +38,13 @@ func (b *PolicyBinding) List() ([]*abac.Policy, error) {
 	}
 	b.logger.Debug("List completed", "count", len(resp.Policies))
 	if resp.Policies == nil {
-		return []*abac.Policy{}, nil
+		return []*sdk.ABACPolicy{}, nil
 	}
 	return resp.Policies, nil
 }
 
 // Get returns one policy document by name.
-func (b *PolicyBinding) Get(name string) (*abac.Policy, error) {
+func (b *PolicyBinding) Get(name string) (*sdk.ABACPolicy, error) {
 	b.logger.Debug("Get called", "name", name)
 	cl, err := b.conn.loadClient()
 	if err != nil {
@@ -62,7 +61,7 @@ func (b *PolicyBinding) Get(name string) (*abac.Policy, error) {
 }
 
 // Create stores a new policy document and returns it as stored.
-func (b *PolicyBinding) Create(policy *abac.Policy) (*abac.Policy, error) {
+func (b *PolicyBinding) Create(policy *sdk.ABACPolicy) (*sdk.ABACPolicy, error) {
 	b.logger.Debug("Create called")
 	cl, err := b.conn.loadClient()
 	if err != nil {
@@ -86,7 +85,7 @@ func (b *PolicyBinding) Create(policy *abac.Policy) (*abac.Policy, error) {
 // Update replaces the document of the policy called name. The document's
 // metadata.name must be name: a rename is refused rather than applied to
 // another policy.
-func (b *PolicyBinding) Update(name string, policy *abac.Policy) (*abac.Policy, error) {
+func (b *PolicyBinding) Update(name string, policy *sdk.ABACPolicy) (*sdk.ABACPolicy, error) {
 	b.logger.Debug("Update called", "name", name)
 	cl, err := b.conn.loadClient()
 	if err != nil {

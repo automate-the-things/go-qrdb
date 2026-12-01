@@ -18,7 +18,6 @@ import (
 	"context"
 	"errors"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
@@ -234,9 +233,10 @@ func (b *RoleBinding) Authorize(req AuthorizeInput) (*AuthorizeDecision, error) 
 		return &AuthorizeDecision{Allowed: true}, nil
 	}
 	var denied *transport.AuthorizationDeniedError
-	if errors.As(err, &denied) || errors.Is(err, auth.ErrUnauthorized) {
+	if errors.As(err, &denied) || errors.Is(err, sdk.ErrPermissionDenied) {
 		// A remote transport reports a denial as AuthorizationDeniedError;
-		// the embedded one returns the authorizer's ErrUnauthorized.
+		// the embedded one returns the authorizer's denial, which matches
+		// ErrPermissionDenied (a *PermissionDeniedError wraps it).
 		b.logger.Debug("Authorize completed", "allowed", false)
 		return &AuthorizeDecision{Allowed: false, Reason: err.Error()}, nil
 	}

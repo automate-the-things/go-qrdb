@@ -95,6 +95,11 @@ type NoopAuthorizer = auth.NoopAuthorizer
 // wrapped by DecorateAuthorizer adds the ABAC policy's own denial.)
 type PermissionDeniedError = rbac.PermissionDeniedError
 
+// ErrPermissionDenied is the authorization sentinel every permission denial
+// matches under errors.Is: an authorizer may return it bare, and
+// PermissionDeniedError wraps it. (Aliases pkg/auth.ErrUnauthorized.)
+var ErrPermissionDenied = auth.ErrUnauthorized
+
 // RBACAuthorizer is qrdb's role-based Authorizer: the one policy decision
 // point every transport runs. A layer that authorizes its own requests (go-xkms
 // key operations) constructs it with NewRBACAuthorizer and gets the server's
