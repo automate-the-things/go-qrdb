@@ -158,6 +158,22 @@ type multiProtoClusterNodeConfig struct {
 	log  io.Writer
 }
 
+// startMultiProtocolClusterWithNodeConfig is startMultiProtocolCluster with
+// a per-node config: nodeYAML(i), when non-nil, returns extra daemon YAML
+// for genesis node i (0-based), appended to the shared seal and peer-URL
+// config in that node's own --config file -- so each node can carry its own
+// volume pool directories. Every returned node keeps bin, startArgs, proc
+// and configPath, so multiProtoNode.restart can restart it.
+func startMultiProtocolClusterWithNodeConfig(t *testing.T, spareCount int, nodeYAML func(i int) string) (nodes [3]*multiProtoNode, spares []adminClusterSpareReplica) {
+	t.Helper()
+	if nodeYAML == nil {
+		return startMultiProtocolClusterWithConfig(t, spareCount, nil)
+	}
+	return startMultiProtocolClusterWithConfig(t, spareCount, func(i int) multiProtoClusterNodeConfig {
+		return multiProtoClusterNodeConfig{yaml: nodeYAML(i)}
+	})
+}
+
 // startMultiProtocolClusterWithConfig is startMultiProtocolCluster whose
 // genesis node i takes nodeConfig(i); a nil nodeConfig adds nothing.
 func startMultiProtocolClusterWithConfig(t *testing.T, spareCount int, nodeConfig func(i int) multiProtoClusterNodeConfig) (nodes [3]*multiProtoNode, spares []adminClusterSpareReplica) {

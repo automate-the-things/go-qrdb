@@ -230,7 +230,7 @@ func seedPlacement(t *testing.T, kv *fenceGuardedKV, p *placement.Placement) {
 }
 
 func placementRaw(kv *fenceGuardedKV, p *placement.Placement) []byte {
-	return kv.raw(placement.PlacementPrefix + p.TenantID + "/" + p.Database)
+	return kv.raw(placement.PlacementPrefix + p.TenantID + "/" + p.DatabaseID)
 }
 
 func requireFenceRefusal(t *testing.T, err error) {

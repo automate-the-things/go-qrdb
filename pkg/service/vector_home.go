@@ -95,6 +95,8 @@ func (v *vectorService) storageFor(ctx context.Context, tenantID string) (vector
 	v.homeMu.Lock()
 	defer v.homeMu.Unlock()
 	if cached, ok := v.homeStores[tenantID]; ok && cacheable && cached.kv == resolved {
+		// A seed that failed when the store was opened is retried here.
+		v.seedHomeMetrics(ctx, tenantID, cached.st)
 		return cached.st, nil
 	}
 	scoped, err := kvstore.NewNamespacedKVStore(resolved, tenantVectorHomePrefix)
@@ -110,7 +112,28 @@ func (v *vectorService) storageFor(ctx context.Context, tenantID string) (vector
 	} else {
 		delete(v.homeStores, tenantID)
 	}
+	v.seedHomeMetrics(ctx, tenantID, st)
 	return st, nil
+}
+
+// seedHomeMetrics seeds, once per tenant, the vector metrics from the
+// namespaces a tenant's home store already holds: loadNamespaces reads only
+// the node-local store, so after a restart a home-backed namespace would
+// otherwise count from zero. It runs under homeMu, on the tenant's first
+// home access, before any write of this process reaches that store.
+func (v *vectorService) seedHomeMetrics(ctx context.Context, tenantID string, st vector.Storage) {
+	if v.metrics == nil || v.homeSeeded[tenantID] {
+		return
+	}
+	namespaces, err := st.ListNamespaces(ctx)
+	if err != nil {
+		// Unseeded: the next home access retries.
+		return
+	}
+	v.homeSeeded[tenantID] = true
+	for i := range namespaces {
+		v.seedNamespaceMetrics(ctx, st, &namespaces[i])
+	}
 }
 
 // storageForNamespace returns the store of the tenant a scoped namespace
@@ -118,27 +141,6 @@ func (v *vectorService) storageFor(ctx context.Context, tenantID string) (vector
 func (v *vectorService) storageForNamespace(ctx context.Context, scoped string) (vector.Storage, error) {
 	tenantID, _ := unscopedNamespace(scoped)
 	return v.storageFor(ctx, tenantID)
-}
-
-// refuseRaftIsolatedHome refuses (*RaftVectorIsolatedHomeError) a write a
-// service built WithRaftNode would propose to its fixed vector shard when
-// scoped's tenant has an isolated home: the shard's log is the shared,
-// node-keyed WAL. A home lookup that fails refuses the write with its
-// error. A service without a raft node writes through the home and is not
-// refused.
-func (v *vectorService) refuseRaftIsolatedHome(ctx context.Context, scoped string) error {
-	if v.raftNode == nil {
-		return nil
-	}
-	st, err := v.storageForNamespace(ctx, scoped)
-	if err != nil {
-		return err
-	}
-	if st != v.storage {
-		tenantID, _ := unscopedNamespace(scoped)
-		return &RaftVectorIsolatedHomeError{TenantID: tenantID}
-	}
-	return nil
 }
 
 // generationStorage is a vector store that counts each namespace's writes,
@@ -178,10 +180,10 @@ func (v *vectorService) homeIndex(ctx context.Context, home generationStorage, s
 		return nil, homeReadError(scoped, err)
 	}
 	v.indexMu.Lock()
-	defer v.indexMu.Unlock()
 	if cur, ok := v.hnswIndexes[scoped]; ok {
 		if seen, known := v.homeGens[scoped]; known && seen.index == cur &&
 			seen.ver.Incarnation == ver.Incarnation && seen.ver.Generation >= ver.Generation {
+			v.indexMu.Unlock()
 			return cur, nil
 		}
 	}
@@ -190,6 +192,9 @@ func (v *vectorService) homeIndex(ctx context.Context, home generationStorage, s
 	}
 	v.hnswIndexes[scoped] = built
 	v.homeGens[scoped] = homeIndexGeneration{index: built, ver: ver}
+	v.indexMu.Unlock()
+	// The rebuilt index replaces the one the index-size gauge measured.
+	v.refreshIndexSizeMetric(scoped)
 	return built, nil
 }
 
@@ -261,29 +266,111 @@ func (v *vectorService) noteHomeWrite(ctx context.Context, st vector.Storage, sc
 	return true
 }
 
-// writeRouted runs write on the namespace's store and, for a home store,
+// writeHome runs write on the namespace's store and, for a home store,
 // settles the cached index with step (noteHomeWrite). home reports that the
 // index was settled here, so the caller skips its own index mutation.
-func (r *tenantRoutedVectorStorage) writeRouted(ctx context.Context, namespace string, write func(vector.Storage) error, step homeIndexStep) (home bool, err error) {
-	st, err := r.v.storageForNamespace(ctx, namespace)
+func (v *vectorService) writeHome(ctx context.Context, scoped string, write func(vector.Storage) error, step homeIndexStep) (home bool, err error) {
+	st, err := v.storageForNamespace(ctx, scoped)
 	if err != nil {
 		return false, err
 	}
 	if err := write(st); err != nil {
 		return false, err
 	}
-	return r.v.noteHomeWrite(ctx, st, namespace, step), nil
+	return v.noteHomeWrite(ctx, st, scoped, step), nil
 }
 
 // writeVectors runs a vector write through the routed store and reports
 // whether it was a home namespace's write whose index step was settled
-// under the generation lock (writeRouted); a non-routed store is never
-// home.
+// under the generation lock (writeHome); a non-routed store is never home.
 func (v *vectorService) writeVectors(ctx context.Context, scoped string, write func(vector.Storage) error, step homeIndexStep) (home bool, err error) {
-	if r, ok := v.routed.(*tenantRoutedVectorStorage); ok {
-		return r.writeRouted(ctx, scoped, write, step)
+	if _, ok := v.routed.(*tenantRoutedVectorStorage); ok {
+		return v.writeHome(ctx, scoped, write, step)
 	}
 	return false, write(v.routed)
+}
+
+// refuseRaftIsolatedHome refuses (*RaftVectorIsolatedHomeError) a write a
+// service built WithRaftNode would propose to its fixed vector shard when
+// scoped's tenant has an isolated home: the shard's log is the shared,
+// node-keyed WAL. A home lookup that fails refuses the write with its
+// error. A service without a raft node writes through the home and is not
+// refused.
+func (v *vectorService) refuseRaftIsolatedHome(ctx context.Context, scoped string) error {
+	if v.raftNode == nil {
+		return nil
+	}
+	st, err := v.storageForNamespace(ctx, scoped)
+	if err != nil {
+		return err
+	}
+	if st != v.storage {
+		tenantID, _ := unscopedNamespace(scoped)
+		return &RaftVectorIsolatedHomeError{TenantID: tenantID}
+	}
+	return nil
+}
+
+// guardedVectorWriter is a vector store whose writes are guarded commits
+// against the stored namespace incarnation and generation
+// (vector.KVVectorStorage: every tenant home store), so a write can be
+// bound to what it validated or read, on whichever replica it runs.
+type guardedVectorWriter interface {
+	UpsertVectorChecked(ctx context.Context, namespace string, vec *vector.VectorValue, check func(*vector.NamespaceInfo) error) error
+	BatchUpsertVectorsChecked(ctx context.Context, namespace string, vecs []*vector.VectorValue, check func(*vector.NamespaceInfo) error) error
+	UpdateVector(ctx context.Context, namespace string, id uint64, update func(*vector.VectorValue) (*vector.VectorValue, error)) (*vector.VectorValue, error)
+}
+
+// upsertVectorChecked writes vec to the namespace's store. On a guarded
+// store check runs on the namespace record of the incarnation the write
+// commits to, in the same commit, so a delete and re-create after the
+// caller's validation cannot receive the write. Another store has only
+// this node's writers, whom the caller's writeMu already orders after its
+// validation.
+func (v *vectorService) upsertVectorChecked(ctx context.Context, scoped string, vec *vector.VectorValue, check func(*vector.NamespaceInfo) error, step homeIndexStep) (home bool, err error) {
+	return v.writeHome(ctx, scoped, func(st vector.Storage) error {
+		if g, ok := st.(guardedVectorWriter); ok {
+			return g.UpsertVectorChecked(ctx, scoped, vec, check)
+		}
+		return st.UpsertVector(ctx, scoped, vec)
+	}, step)
+}
+
+// batchUpsertVectorsChecked is upsertVectorChecked for a batch: on a guarded
+// store check judges the namespace record the batch commits to, under the
+// same guard as the write.
+func (v *vectorService) batchUpsertVectorsChecked(ctx context.Context, scoped string, vecs []*vector.VectorValue, check func(*vector.NamespaceInfo) error, step homeIndexStep) (home bool, err error) {
+	return v.writeHome(ctx, scoped, func(st vector.Storage) error {
+		if g, ok := st.(guardedVectorWriter); ok {
+			return g.BatchUpsertVectorsChecked(ctx, scoped, vecs, check)
+		}
+		return st.BatchUpsertVectors(ctx, scoped, vecs)
+	}, step)
+}
+
+// updateStoredVector runs update as one read-modify-write of the stored
+// vector id when the namespace's store is guarded, so concurrent updates
+// on different replicas of a home store all survive. guarded is false,
+// and nothing is written, on another store.
+func (v *vectorService) updateStoredVector(ctx context.Context, scoped string, id uint64, update func(*vector.VectorValue) (*vector.VectorValue, error)) (stored *vector.VectorValue, guarded bool, err error) {
+	st, err := v.storageForNamespace(ctx, scoped)
+	if err != nil {
+		return nil, true, err
+	}
+	g, ok := st.(guardedVectorWriter)
+	// The node-local store under Raft is written by the state machine, in
+	// log order, never directly.
+	if !ok || (v.raftNode != nil && st == v.storage) {
+		return nil, false, nil
+	}
+	stored, err = g.UpdateVector(ctx, scoped, id, update)
+	if err != nil {
+		return nil, true, err
+	}
+	// No index step: the caller's index path runs after this returns, so
+	// the cached home index is dropped and rebuilt on the next search.
+	v.noteHomeWrite(ctx, st, scoped, nil)
+	return stored, true, nil
 }
 
 // tenantRoutedVectorStorage is the vector.Storage the service's request paths
@@ -295,7 +382,7 @@ type tenantRoutedVectorStorage struct {
 var _ vector.Storage = (*tenantRoutedVectorStorage)(nil)
 
 func (r *tenantRoutedVectorStorage) UpsertVector(ctx context.Context, namespace string, vec *vector.VectorValue) error {
-	_, err := r.writeRouted(ctx, namespace, func(st vector.Storage) error {
+	_, err := r.v.writeHome(ctx, namespace, func(st vector.Storage) error {
 		return st.UpsertVector(ctx, namespace, vec)
 	}, nil)
 	return err
@@ -310,21 +397,21 @@ func (r *tenantRoutedVectorStorage) GetVector(ctx context.Context, namespace str
 }
 
 func (r *tenantRoutedVectorStorage) DeleteVector(ctx context.Context, namespace string, id uint64) error {
-	_, err := r.writeRouted(ctx, namespace, func(st vector.Storage) error {
+	_, err := r.v.writeHome(ctx, namespace, func(st vector.Storage) error {
 		return st.DeleteVector(ctx, namespace, id)
 	}, nil)
 	return err
 }
 
 func (r *tenantRoutedVectorStorage) BatchUpsertVectors(ctx context.Context, namespace string, vecs []*vector.VectorValue) error {
-	_, err := r.writeRouted(ctx, namespace, func(st vector.Storage) error {
+	_, err := r.v.writeHome(ctx, namespace, func(st vector.Storage) error {
 		return st.BatchUpsertVectors(ctx, namespace, vecs)
 	}, nil)
 	return err
 }
 
 func (r *tenantRoutedVectorStorage) BatchDeleteVectors(ctx context.Context, namespace string, ids []uint64) error {
-	_, err := r.writeRouted(ctx, namespace, func(st vector.Storage) error {
+	_, err := r.v.writeHome(ctx, namespace, func(st vector.Storage) error {
 		return st.BatchDeleteVectors(ctx, namespace, ids)
 	}, nil)
 	return err
@@ -365,10 +452,10 @@ func (r *tenantRoutedVectorStorage) CreateNamespace(ctx context.Context, info *v
 	return st.CreateNamespace(ctx, info)
 }
 
-func (r *tenantRoutedVectorStorage) UpdateNamespace(ctx context.Context, namespace string, update *vector.NamespaceUpdate) error {
+func (r *tenantRoutedVectorStorage) UpdateNamespace(ctx context.Context, namespace string, update *vector.NamespaceUpdate) (bool, error) {
 	st, err := r.v.storageForNamespace(ctx, namespace)
 	if err != nil {
-		return err
+		return false, err
 	}
 	return st.UpdateNamespace(ctx, namespace, update)
 }

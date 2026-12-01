@@ -103,6 +103,10 @@ type vectorService struct {
 	homeWriteHook func(scoped string)
 	homeMu        sync.Mutex
 	homeStores    map[string]*tenantVectorHome
+	// homeSeeded records, under homeMu, the tenants whose home-store vector
+	// counts the metrics were seeded from, so a store re-opened or not
+	// cacheable is never counted twice.
+	homeSeeded map[string]bool
 	// homeGens records, under indexMu, the home-store write generation each cached home-namespace index reflects.
 	homeGens map[string]homeIndexGeneration
 
@@ -593,6 +597,7 @@ func NewVectorService(
 		rebuildJobs:    make(map[string]*RebuildJobState),
 		compactionJobs: make(map[string]*CompactionJobState),
 		homeStores:     make(map[string]*tenantVectorHome),
+		homeSeeded:     make(map[string]bool),
 	}
 	svc.routed = &tenantRoutedVectorStorage{v: svc}
 	svc.bgCtx, svc.bgCancel = context.WithCancel(context.Background())
@@ -799,22 +804,28 @@ func (v *vectorService) loadNamespaces() error {
 			continue
 		}
 
-		// Update metrics with logical namespace name and tenant label so
-		// that no scoped key (containing \x1f) appears in emitted label values.
-		// The seed is the stored count: ListNamespaces returns the record
-		// as created, whose VectorCount no write updates, while
-		// GetNamespaceInfo overlays the live count of stored vectors.
-		if v.metrics != nil {
-			stored := ns.VectorCount
-			if info, err := v.storage.GetNamespaceInfo(ctx, ns.Name); err == nil && info != nil {
-				stored = info.VectorCount
-			}
-			v.metrics.addVectors(ns.Name, float64(stored))
-			v.refreshIndexSizeMetric(ns.Name)
-		}
+		v.seedNamespaceMetrics(ctx, v.storage, &ns)
 	}
 
 	return nil
+}
+
+// seedNamespaceMetrics adds ns's stored vector count from st to the vector
+// count gauge and refreshes its index-size gauge. The metrics carry the
+// logical namespace name and tenant label, so no scoped key (containing
+// \x1f) appears in emitted label values. The seed is the stored count:
+// ListNamespaces returns the record as created, whose VectorCount no write
+// updates, while GetNamespaceInfo overlays the live count.
+func (v *vectorService) seedNamespaceMetrics(ctx context.Context, st vector.Storage, ns *vector.NamespaceInfo) {
+	if v.metrics == nil || ns == nil {
+		return
+	}
+	stored := ns.VectorCount
+	if info, err := st.GetNamespaceInfo(ctx, ns.Name); err == nil && info != nil {
+		stored = info.VectorCount
+	}
+	v.metrics.addVectors(ns.Name, float64(stored))
+	v.refreshIndexSizeMetric(ns.Name)
 }
 
 // ensureHNSWIndex ensures that an HNSW index exists for the given namespace.
@@ -1339,12 +1350,16 @@ func (v *vectorService) UpdateNamespace(ctx context.Context, req *UpdateNamespac
 
 	metadata := convertToStringMap(req.Metadata)
 	now := time.Now().UnixNano()
-	update, requiresRebuild := vector.MergeNamespaceUpdate(info, req.IndexConfig, metadata, now)
+	// The request is a patch: storage (or the state machine) applies it to
+	// the record its write replaces, so another node's patch of other keys,
+	// committed since the read above, is kept. requiresRebuild is the
+	// applied merge's.
+	update := &vector.NamespaceUpdate{IndexConfig: req.IndexConfig, Metadata: metadata, UpdatedAt: now}
+	var requiresRebuild bool
 
 	v.logger.WithFields(map[string]interface{}{
-		"namespace":        req.Namespace,
-		"scoped":           scoped,
-		"requires_rebuild": requiresRebuild,
+		"namespace": req.Namespace,
+		"scoped":    scoped,
 	}).Debug("updating namespace")
 
 	if v.raftNode != nil {
@@ -1353,13 +1368,23 @@ func (v *vectorService) UpdateNamespace(ctx context.Context, req *UpdateNamespac
 		}
 		cmd := statemachine.NewUpdateNamespaceCommand(scoped, req.IndexConfig, req.Metadata, v.nodeID)
 		cmd.Dimension = req.Dimension
-		if _, err := v.proposeToRaft(ctx, cmd); err != nil {
+		var result sm.Result
+		if _, err := v.proposeToRaftResult(ctx, cmd, &result); err != nil {
 			if v.metrics != nil {
 				v.metrics.operationErrors.With("update_namespace", "raft_error").Inc()
 			}
 			return nil, err
 		}
-	} else if err := v.routed.UpdateNamespace(ctx, scoped, update); err != nil {
+		// The state machine reports the merge it applied; an apply with no
+		// storage behind it reports nothing and changed nothing.
+		if len(result.Data) > 0 {
+			var applied statemachine.UpdateNamespaceResult
+			if err := applied.Decode(result.Data); err != nil {
+				return nil, err
+			}
+			requiresRebuild = applied.RequiresRebuild
+		}
+	} else if requiresRebuild, err = v.routed.UpdateNamespace(ctx, scoped, update); err != nil {
 		if v.metrics != nil {
 			v.metrics.operationErrors.With("update_namespace", "storage_error").Inc()
 		}
@@ -1673,11 +1698,11 @@ func (v *vectorService) upsertVectorLocked(ctx context.Context, scoped string, r
 		}
 		cmd := statemachine.NewUpsertCommand(scoped, req.ID, req.Vector, req.Metadata, v.nodeID)
 		var result sm.Result
+		// The proposal and its index insert are one step under writeMu
+		// (held by the caller), so a concurrent delete of the ID cannot
+		// land between them.
 		// applied is 1 when the committed entry stored a new id and 0 on a
-		// re-upsert, as the state machine counted it in log order. The
-		// proposal and its index insert are one step under writeMu (held
-		// by the caller), so a concurrent delete of the ID cannot land
-		// between them.
+		// re-upsert, as the state machine counted it in log order.
 		applied, err := v.proposeToRaftResult(ctx, cmd, &result)
 		if err != nil {
 			if v.metrics != nil {
@@ -1727,13 +1752,8 @@ func (v *vectorService) upsertVectorLocked(ctx context.Context, scoped string, r
 	// vector, and two concurrent upserts of one new id add it once.
 	unlock := v.lockNamespaceWrites(scoped)
 	defer unlock()
-	// The existence read, the write and the index insert are one step under
-	// writeMu (held by the caller), so of two upserts of a missing ID exactly
-	// one reports created and a concurrent delete of the ID cannot land
-	// between write and index.
-	created := v.vectorIsNew(ctx, scoped, req.ID)
 	var added float64
-	if v.metrics != nil && created {
+	if v.metrics != nil && !v.vectorStored(ctx, scoped, req.ID) {
 		added = 1
 	}
 
@@ -1746,14 +1766,28 @@ func (v *vectorService) upsertVectorLocked(ctx context.Context, scoped string, r
 		Version:   1,
 	}
 
+	// The existence read, the write and the index insert are one step under
+	// writeMu (held by the caller), so of two upserts of a missing ID exactly
+	// one reports created and a concurrent delete of the ID cannot land
+	// between write and index.
+	created := v.vectorIsNew(ctx, scoped, req.ID)
+	// The write re-validates the namespace record it commits to, so a
+	// namespace deleted and re-created since the check above (another
+	// replica's, or another dimension) refuses it.
 	// A home namespace's index step runs under the generation lock with the
 	// write (noteHomeWrite); only a non-home namespace mutates its index here.
-	home, err := v.writeVectors(ctx, scoped, func(st vector.Storage) error {
-		return st.UpsertVector(ctx, scoped, vecValue)
+	home, err := v.upsertVectorChecked(ctx, scoped, vecValue, func(info *vector.NamespaceInfo) error {
+		return checkUpsertNamespace(scoped, info, len(req.Vector))
 	}, func(index interfaces.HNSWIndex) error {
 		return index.Insert(req.ID, req.Vector)
 	})
 	if err != nil {
+		if mismatch, ok := errors.AsType[*DimensionMismatchError](err); ok {
+			return nil, mismatch
+		}
+		if geometry, ok := errors.AsType[*UnsupportedNamespaceGeometryError](err); ok {
+			return nil, geometry
+		}
 		if v.metrics != nil {
 			v.metrics.operationErrors.With("upsert_vector", "storage_error").Inc()
 		}
@@ -1884,10 +1918,10 @@ func (v *vectorService) DeleteVector(ctx context.Context, req *DeleteVectorReque
 			return nil, err
 		}
 		cmd := statemachine.NewDeleteCommand(scoped, req.ID, v.nodeID)
-		// applied is 1 when the committed entry removed a stored id and 0
-		// when the id was missing, as the state machine counted it. The
-		// proposal and its index delete are one step under writeMu.
+		// The proposal and its index delete are one step under writeMu.
 		v.writeMu.Lock()
+		// applied is 1 when the committed entry removed a stored id and 0
+		// when the id was missing, as the state machine counted it.
 		applied, err := v.proposeToRaft(ctx, cmd)
 		if err != nil {
 			v.writeMu.Unlock()
@@ -2057,10 +2091,10 @@ func (v *vectorService) BatchUpsert(ctx context.Context, req *BatchUpsertRequest
 		}
 
 		cmd := statemachine.NewBatchUpsertCommand(scoped, batchIDs, batchVectors, v.nodeID)
-		// applied is the number of distinct ids the committed entry stored
-		// that were not stored before, as the state machine counted them.
 		// The proposal and its index inserts are one step under writeMu.
 		v.writeMu.Lock()
+		// applied is the number of distinct ids the committed entry stored
+		// that were not stored before, as the state machine counted them.
 		applied, err := v.proposeToRaft(ctx, cmd)
 		if err != nil {
 			v.writeMu.Unlock()
@@ -2135,8 +2169,14 @@ func (v *vectorService) BatchUpsert(ctx context.Context, req *BatchUpsertRequest
 		added = float64(distinct - stored)
 	}
 
-	home, err := v.writeVectors(ctx, scoped, func(st vector.Storage) error {
-		return st.BatchUpsertVectors(ctx, scoped, vecs)
+	// The write re-validates the namespace record it commits to, so a
+	// namespace deleted and re-created since the check above (another
+	// replica's, or another dimension) refuses the whole batch.
+	home, err := v.batchUpsertVectorsChecked(ctx, scoped, vecs, func(info *vector.NamespaceInfo) error {
+		if err := checkStoredGeometry(scoped, info); err != nil {
+			return err
+		}
+		return validateBatchDimensions(req.Vectors, info.Dimension)
 	}, func(index interfaces.HNSWIndex) error {
 		for _, vec := range req.Vectors {
 			if err := index.Insert(vec.ID, vec.Vector); err != nil {
@@ -2147,6 +2187,15 @@ func (v *vectorService) BatchUpsert(ctx context.Context, req *BatchUpsertRequest
 	})
 	if err != nil {
 		v.writeMu.Unlock()
+		if mismatch, ok := errors.AsType[*DimensionMismatchError](err); ok {
+			if v.metrics != nil {
+				v.metrics.operationErrors.With("batch_upsert", "invalid_dimension").Inc()
+			}
+			return nil, mismatch
+		}
+		if geometry, ok := errors.AsType[*UnsupportedNamespaceGeometryError](err); ok {
+			return nil, geometry
+		}
 		if v.metrics != nil {
 			v.metrics.operationErrors.With("batch_upsert", "storage_error").Inc()
 		}
@@ -2346,7 +2395,12 @@ func (v *vectorService) SearchByMetadata(ctx context.Context, req *SearchByMetad
 		limit = 1000
 	}
 
-	vecs, err := v.routed.ScanByMultipleFilters(ctx, scoped, filters, &vector.ScanOptions{Limit: limit, Offset: req.Offset})
+	opts := &vector.ScanOptions{
+		Limit:  limit,
+		Offset: req.Offset,
+	}
+
+	vecs, err := v.routed.ScanByMultipleFilters(ctx, scoped, filters, opts)
 	if err != nil {
 		if v.metrics != nil {
 			v.metrics.operationErrors.With("search_by_metadata", "scan_failed").Inc()
@@ -3406,9 +3460,9 @@ func (v *vectorService) BatchDeleteVectors(ctx context.Context, req *BatchDelete
 			v.writeMu.Lock()
 			defer v.writeMu.Unlock()
 			cmd := statemachine.NewBatchDeleteCommand(scoped, req.IDs, v.nodeID)
-			// applied is the number of distinct stored ids the committed
-			// entry removed, as the state machine counted them.
-			applied, err := v.proposeToRaft(ctx, cmd)
+			// removed is the number of distinct stored ids the committed
+			// entry deleted, as the state machine counted them.
+			removed, err := v.proposeToRaft(ctx, cmd)
 			if err != nil {
 				if v.metrics != nil {
 					v.metrics.operationErrors.With("batch_delete", "raft_error").Inc()
@@ -3417,7 +3471,7 @@ func (v *vectorService) BatchDeleteVectors(ctx context.Context, req *BatchDelete
 			}
 			v.removeFromLiveIndex(scoped, req.Namespace, req.IDs)
 			if v.metrics != nil {
-				v.metrics.addVectors(scoped, -float64(applied))
+				v.metrics.addVectors(scoped, -float64(removed))
 			}
 			return nil
 		})
@@ -3434,16 +3488,15 @@ func (v *vectorService) BatchDeleteVectors(ctx context.Context, req *BatchDelete
 		}, nil
 	}
 
+	// The read that decides the gauge delta, the delete and the gauge move
+	// are one step under the namespace's write lock: the batch removes only
+	// the distinct ids stored now, and a concurrent delete of the same ids
+	// cannot take them away from the gauge a second time.
 	err := v.admit(func() error {
 		// The storage delete and its index removal are one step under
 		// writeMu; the per-ID fallback below runs after the lock is released.
 		v.writeMu.Lock()
 		defer v.writeMu.Unlock()
-		// The read that decides the gauge delta, the delete and the gauge
-		// move are one step under the namespace's write lock: the batch
-		// removes only the distinct ids stored now, and a concurrent delete
-		// of the same ids cannot take them away from the gauge a second
-		// time.
 		unlock := v.lockNamespaceWrites(scoped)
 		defer unlock()
 		var removed float64
@@ -3526,8 +3579,10 @@ func (v *vectorService) BatchDeleteVectors(ctx context.Context, req *BatchDelete
 
 // removeFromLiveIndex drops ids from the namespace's live HNSW index after
 // storage has deleted them and moves the delete metrics, as DeleteVector does
-// for one ID. A failed index removal is logged and the rest go on. Callers
-// hold v.mu read-locked with v.closed checked (v.admit).
+// for one ID. A failed index removal is logged and the rest go on. The
+// vector_count gauge is the caller's: it moves by the ids the delete removed
+// (addVectors), not by len(ids). Callers hold v.mu read-locked with v.closed
+// checked (v.admit).
 func (v *vectorService) removeFromLiveIndex(scoped, namespace string, ids []uint64) {
 	v.indexMu.RLock()
 	index, exists := v.hnswIndexes[scoped]
@@ -3545,8 +3600,6 @@ func (v *vectorService) removeFromLiveIndex(scoped, namespace string, ids []uint
 		}
 	}
 
-	// The vector-count gauge moves by what the delete removed, which the
-	// caller counts (addVectors); this counts the requested deletes.
 	if v.metrics != nil {
 		v.metrics.vectorsDeleted.Add(float64(len(ids)))
 	}
@@ -3680,28 +3733,48 @@ func (v *vectorService) UpdateMetadata(ctx context.Context, req *UpdateVectorMet
 	v.writeMu.Lock()
 	defer v.writeMu.Unlock()
 
+	// On a guarded store (a tenant home, replicated across its group) the
+	// read and the write are one guarded commit, so a concurrent update on
+	// another replica is merged rather than overwritten.
+	stored, guarded, err := v.updateStoredVector(ctx, scoped, req.ID, func(old *vector.VectorValue) (*vector.VectorValue, error) {
+		next := *old
+		next.Metadata = convertToStringMap(mergeVectorMetadata(old.Metadata, req))
+		next.UpdatedAt = time.Now().UnixNano()
+		if err := v.validateUpsertVectorRequest(&UpsertVectorRequest{
+			Namespace: req.Namespace,
+			ID:        req.ID,
+			Vector:    old.Embedding,
+			Metadata:  mergeVectorMetadata(old.Metadata, req),
+			ShardID:   req.ShardID,
+		}); err != nil {
+			return nil, err
+		}
+		return &next, nil
+	})
+	if guarded {
+		if err != nil {
+			if invalid, ok := errors.AsType[*InvalidVectorError](err); ok {
+				return nil, invalid
+			}
+			return nil, vectorStorageError("update vector metadata", req.Namespace, req.ID, err)
+		}
+		if v.metrics != nil {
+			v.metrics.operationDuration.With("update_metadata").Observe(time.Since(start).Seconds())
+		}
+		return &UpdateVectorMetadataResponse{
+			ID:        req.ID,
+			Version:   stored.Version,
+			Timestamp: stored.UpdatedAt,
+			Success:   true,
+		}, nil
+	}
+
 	existingVector, err := v.routed.GetVector(ctx, scoped, req.ID)
 	if err != nil {
 		return nil, vectorStorageError("find vector", req.Namespace, req.ID, err)
 	}
 
-	var newMetadata map[string]interface{}
-	if req.MergeMetadata {
-		newMetadata = make(map[string]interface{})
-		if existingVector.Metadata != nil {
-			for k, val := range existingVector.Metadata {
-				newMetadata[k] = val
-			}
-		}
-		for k, val := range req.Metadata {
-			newMetadata[k] = val
-		}
-		for _, key := range req.DeleteKeys {
-			delete(newMetadata, key)
-		}
-	} else {
-		newMetadata = req.Metadata
-	}
+	newMetadata := mergeVectorMetadata(existingVector.Metadata, req)
 
 	upsertReq := &UpsertVectorRequest{
 		Namespace: req.Namespace,
@@ -3729,6 +3802,26 @@ func (v *vectorService) UpdateMetadata(ctx context.Context, req *UpdateVectorMet
 		Timestamp: resp.Timestamp,
 		Success:   true,
 	}, nil
+}
+
+// mergeVectorMetadata is the metadata req leaves on a vector that holds
+// stored: req.Metadata over stored less req.DeleteKeys on a merge, else
+// req.Metadata alone.
+func mergeVectorMetadata(stored map[string]string, req *UpdateVectorMetadataRequest) map[string]interface{} {
+	if !req.MergeMetadata {
+		return req.Metadata
+	}
+	merged := make(map[string]interface{}, len(stored)+len(req.Metadata))
+	for k, val := range stored {
+		merged[k] = val
+	}
+	for k, val := range req.Metadata {
+		merged[k] = val
+	}
+	for _, key := range req.DeleteKeys {
+		delete(merged, key)
+	}
+	return merged
 }
 
 // SearchByID finds similar vectors using an existing vector's ID as the query.

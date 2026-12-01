@@ -182,16 +182,33 @@ func isolationFloorRefused(err error, current tenant.ClusterIsolationPolicy) boo
 // ApplyFIPSIsolationFloor tightens the cluster isolation floor to strict
 // on a FIPS-140 node and reads it back. A floor already strict is only
 // read. Otherwise the tightening needs the strict-isolation activation gate
-// (tenant.RequireStrictIsolation): an inactive gate refuses the start
-// (ErrFIPSFloorNotStrict wrapping the *feature.NotActiveError) with no
-// write. The write may lose to a peer that
+// (tenant.RequireStrictIsolation): a gate still inactive after the bounded
+// wait below refuses the start (ErrFIPSFloorNotStrict wrapping the
+// *feature.NotActiveError) with no write. The write may lose to a peer that
 // already moved the floor, so only the read decides: a floor that is not
 // strict afterwards -- the tightening was refused (a governed tenant's
 // databases still on the node-keyed WAL, or no way to verify them), the
 // floor cannot be read, or the tenant service holds no floor -- refuses
 // the start (ErrFIPSFloorNotStrict), naming the cause. With FIPS off it
 // does nothing.
+//
+// Before the write it waits, bounded by ctx and by the start-up floor wait
+// (30 s), until the strict-isolation and
+// guarded-writes cluster features are active (tenant.RequireStrictIsolation),
+// as the normal floor path does: on a new raft cluster they activate once
+// every member advertises; a standalone node has them active at once. A
+// floor that is already strict needs no wait. A wait that ends first refuses
+// the start (ErrFIPSFloorNotStrict) naming the feature that is not active.
 func ApplyFIPSIsolationFloor(ctx context.Context, fipsOn bool, svc any) error {
+	return applyFIPSIsolationFloor(ctx, fipsOn, svc, defaultFloorRetry)
+}
+
+// applyFIPSIsolationFloor is ApplyFIPSIsolationFloor with the retry policy
+// injected. The wait for the strict-isolation features is bounded by
+// policy.wait, as the configured floor's wait is (applyIsolationFloor), so a
+// start never blocks without limit on a caller ctx that only a signal ends:
+// past it the start is refused, naming the feature that is not active.
+func applyFIPSIsolationFloor(ctx context.Context, fipsOn bool, svc any, policy floorRetryPolicy) error {
 	if !fipsOn {
 		return nil
 	}
@@ -206,11 +223,14 @@ func ApplyFIPSIsolationFloor(ctx context.Context, fipsOn bool, svc any) error {
 	// Tightening to strict goes through the same activation gate as the
 	// configured floor (setIsolationFloor): in raft mode the strict-isolation
 	// and guarded-writes features must be active, or in-flight shared-store
-	// writes would land under a floor that forbids them. The caller starts
-	// synchronously, so an inactive gate refuses the start without a write
-	// instead of waiting.
-	if inactive := tenant.RequireStrictIsolation(svc); inactive != nil {
-		return fmt.Errorf("%w: the floor is not strict and cannot be tightened yet: %w", ErrFIPSFloorNotStrict, inactive)
+	// writes would land under a floor that forbids them. The wait is bounded
+	// by policy.wait; a gate still inactive then refuses the start without a
+	// write.
+	waitCtx, cancel := context.WithTimeout(ctx, policy.wait)
+	err := awaitStrictIsolationFeatures(waitCtx, floor, policy.retry)
+	cancel()
+	if err != nil {
+		return err
 	}
 	setErr := floor.SetClusterIsolationPolicy(ctx, tenant.ClusterIsolationPolicyStrict)
 	got, err := floor.ClusterIsolationPolicy(ctx)
@@ -230,6 +250,33 @@ func ApplyFIPSIsolationFloor(ctx context.Context, fipsOn bool, svc any) error {
 		slog.Info("tenant isolation: the cluster floor was already strict under FIPS-140", slog.Any("write_error", setErr))
 	}
 	return nil
+}
+
+// awaitStrictIsolationFeatures returns nil once the strict-isolation and
+// guarded-writes features are active, or at once when the floor is already
+// strict. When ctx ends first it returns ErrFIPSFloorNotStrict wrapping the
+// feature.NotActiveError that names the missing feature. It polls every
+// retry.
+func awaitStrictIsolationFeatures(ctx context.Context, floor clusterIsolationFloor, retry time.Duration) error {
+	logged := false
+	for {
+		inactive := tenant.RequireStrictIsolation(floor)
+		if inactive == nil {
+			return nil
+		}
+		if got, err := floor.ClusterIsolationPolicy(ctx); err == nil && got == tenant.ClusterIsolationPolicyStrict {
+			return nil
+		}
+		if !logged {
+			slog.Info("tenant isolation: waiting for the cluster features before the FIPS-140 strict floor", slog.Any("reason", inactive))
+			logged = true
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("%w: the strict-isolation and guarded-writes features are not active: %w", ErrFIPSFloorNotStrict, inactive)
+		case <-time.After(retry):
+		}
+	}
 }
 
 // AttachTenantHomesThenApplyFIPSFloor attaches the isolated tenants' home

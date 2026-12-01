@@ -22,7 +22,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"maps"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -42,9 +41,14 @@ const (
 	kvIDPrefix        = "id/"
 	kvGenPrefix       = "gen/"
 	kvIncPrefix       = "inc/"
-	kvRetiredPrefix   = "retired/"
-	kvIncLen          = 16
-	kvIDHexLen        = 16
+	// kvRetiredPrefix keys a deleted incarnation whose vectors are not all
+	// swept yet: DeleteNamespace writes it in the batch that retires the
+	// incarnation and removes it once the sweep is done, so a failed or
+	// interrupted sweep is finished by a retry, Compact or
+	// CleanupTombstones.
+	kvRetiredPrefix = "ret/"
+	kvIncLen        = 16
+	kvIDHexLen      = 16
 )
 
 // KVVectorStorage implements Storage over a kvstore.KVStore, so a store that
@@ -104,20 +108,20 @@ func kvGenKey(namespace string) string { return kvGenPrefix + namespace }
 
 func kvIncKey(namespace string) string { return kvIncPrefix + namespace }
 
-// kvRetiredNSPrefix is the key prefix of namespace's retired-incarnation
-// records: "retired/<namespace>/<incarnation hex>" marks an incarnation whose
-// vectors a namespace delete has not finished sweeping yet.
-func kvRetiredNSPrefix(namespace string) string { return kvRetiredPrefix + namespace + "/" }
-
+// kvRetiredKey is the pending-sweep key of namespace's retired incarnation
+// inc. The incarnation is the fixed-length hex suffix, so the namespace,
+// which may itself hold "/", is everything between the prefix and it.
 func kvRetiredKey(namespace string, inc []byte) string {
 	return kvRetiredNSPrefix(namespace) + hex.EncodeToString(inc)
 }
 
-// kvParseRetiredKey returns the namespace and incarnation a retired record's
-// key names, and false for a key that is not one.
-func kvParseRetiredKey(key string) (string, []byte, bool) {
-	rest, ok := strings.CutPrefix(key, kvRetiredPrefix)
-	if !ok || len(rest) < 2*kvIncLen+2 || rest[len(rest)-2*kvIncLen-1] != '/' {
+// kvRetiredNSPrefix is the key prefix of namespace's pending-sweep records.
+func kvRetiredNSPrefix(namespace string) string { return kvRetiredPrefix + namespace + "/" }
+
+// kvParseRetiredKey reverses kvRetiredKey.
+func kvParseRetiredKey(key string) (namespace string, inc []byte, ok bool) {
+	rest, found := strings.CutPrefix(key, kvRetiredPrefix)
+	if !found || len(rest) < 2*kvIncLen+1 || rest[len(rest)-2*kvIncLen-1] != '/' {
 		return "", nil, false
 	}
 	inc, err := hex.DecodeString(rest[len(rest)-2*kvIncLen:])
@@ -218,6 +222,19 @@ func (s *KVVectorStorage) readVersion(ctx context.Context, namespace string) (in
 // namespace that is gone (or was recreated under a new incarnation between
 // the caller's read and the batch) is ErrNamespaceNotFound.
 func (s *KVVectorStorage) commit(ctx context.Context, namespace string, build func(inc []byte) ([]kvstore.KV, error)) error {
+	return s.commitGuarded(ctx, namespace, func(inc []byte) ([]kvstore.Guard, []kvstore.KV, error) {
+		writes, err := build(inc)
+		return nil, writes, err
+	})
+}
+
+// commitGuarded is commit whose build also returns guards on the keys it
+// read, so the writes apply only while those keys, the incarnation and the
+// generation are unchanged. A build that validates the namespace record
+// at inc therefore commits to that incarnation and no other: a delete and
+// re-create in between fails the guard and the retry, seeing another
+// incarnation, refuses with ErrNamespaceNotFound.
+func (s *KVVectorStorage) commitGuarded(ctx context.Context, namespace string, build func(inc []byte) ([]kvstore.Guard, []kvstore.KV, error)) error {
 	var first []byte
 	for {
 		if err := ctx.Err(); err != nil {
@@ -231,15 +248,16 @@ func (s *KVVectorStorage) commit(ctx context.Context, namespace string, build fu
 			return ErrNamespaceNotFound
 		}
 		first = inc
-		writes, err := build(inc)
+		guards, writes, err := build(inc)
 		if err != nil {
 			return err
 		}
 		writes = append(writes, kvstore.KV{Key: kvGenKey(namespace), Value: encodeID(gen + 1)})
-		applied, err := s.kv.PutAllIfAllUnchanged(ctx, []kvstore.Guard{
+		guards = append([]kvstore.Guard{
 			{Key: kvIncKey(namespace), Value: inc},
 			{Key: kvGenKey(namespace), Value: genRaw},
-		}, writes)
+		}, guards...)
+		applied, err := s.kv.PutAllIfAllUnchanged(ctx, guards, writes)
 		if err != nil {
 			return err
 		}
@@ -267,6 +285,93 @@ func (s *KVVectorStorage) UpsertVector(ctx context.Context, namespace string, ve
 		}
 		return []kvstore.KV{put}, nil
 	})
+}
+
+// UpsertVectorChecked stores vec as UpsertVector does, after check accepts
+// the namespace record of the incarnation the write commits to. The record
+// is read and the vector written in one guarded commit, so a namespace
+// deleted and re-created (with another dimension or geometry) after the
+// check never receives the write: it fails with ErrNamespaceNotFound.
+func (s *KVVectorStorage) UpsertVectorChecked(ctx context.Context, namespace string, vec *VectorValue, check func(*NamespaceInfo) error) error {
+	if err := s.checkOpenCtx(ctx); err != nil {
+		return err
+	}
+	if vec == nil {
+		return ErrInvalidVector
+	}
+	if vec.ID == 0 {
+		return ErrInvalidID
+	}
+	return s.commitGuarded(ctx, namespace, func(inc []byte) ([]kvstore.Guard, []kvstore.KV, error) {
+		raw, err := s.kv.Get(ctx, kvNamespaceKey(namespace))
+		if err != nil {
+			return nil, nil, err
+		}
+		if raw == nil {
+			return nil, nil, ErrNamespaceNotFound
+		}
+		if check != nil {
+			si, err := schema.DecodeNamespaceInfo(raw)
+			if err != nil {
+				return nil, nil, err
+			}
+			if err := check(fromSchemaNamespaceInfo(si)); err != nil {
+				return nil, nil, err
+			}
+		}
+		put, err := vectorPut(namespace, inc, vec)
+		if err != nil {
+			return nil, nil, err
+		}
+		return []kvstore.Guard{{Key: kvNamespaceKey(namespace), Value: raw}}, []kvstore.KV{put}, nil
+	})
+}
+
+// UpdateVector replaces the stored vector id with what update returns for
+// it, as one read-modify-write: the read and the write are one guarded
+// commit at one namespace generation, so of two concurrent updates (on
+// any replica of a replicated store) each sees the other's result and
+// neither is lost. update may be called more than once; it must not
+// change the ID. The stored result is returned.
+func (s *KVVectorStorage) UpdateVector(ctx context.Context, namespace string, id uint64, update func(*VectorValue) (*VectorValue, error)) (*VectorValue, error) {
+	if err := s.checkOpenCtx(ctx); err != nil {
+		return nil, err
+	}
+	if id == 0 || update == nil {
+		return nil, ErrInvalidID
+	}
+	var stored *VectorValue
+	err := s.commitGuarded(ctx, namespace, func(inc []byte) ([]kvstore.Guard, []kvstore.KV, error) {
+		key := kvVectorKey(namespace, inc, id)
+		raw, err := s.kv.Get(ctx, key)
+		if err != nil {
+			return nil, nil, err
+		}
+		if raw == nil {
+			return nil, nil, ErrVectorNotFound
+		}
+		sv, err := schema.DecodeVectorValue(raw)
+		if err != nil {
+			return nil, nil, err
+		}
+		next, err := update(fromSchemaVectorValue(sv))
+		if err != nil {
+			return nil, nil, err
+		}
+		if next == nil || next.ID != id {
+			return nil, nil, ErrInvalidVector
+		}
+		put, err := vectorPut(namespace, inc, next)
+		if err != nil {
+			return nil, nil, err
+		}
+		stored = next
+		return []kvstore.Guard{{Key: key, Value: raw}}, []kvstore.KV{put}, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return stored, nil
 }
 
 // GetVector retrieves a vector by ID.
@@ -332,6 +437,16 @@ func (s *KVVectorStorage) DeleteVector(ctx context.Context, namespace string, id
 
 // BatchUpsertVectors validates every vector, then writes each one.
 func (s *KVVectorStorage) BatchUpsertVectors(ctx context.Context, namespace string, vecs []*VectorValue) error {
+	return s.BatchUpsertVectorsChecked(ctx, namespace, vecs, nil)
+}
+
+// BatchUpsertVectorsChecked is BatchUpsertVectors with check run against the
+// namespace record read under the write's guard, as UpsertVectorChecked does
+// for one vector: the record is guarded alongside the incarnation, so a
+// namespace deleted and recreated with another geometry after the caller's
+// own read fails check (or the guard) and stores nothing, instead of the
+// batch landing in a namespace it was never validated against.
+func (s *KVVectorStorage) BatchUpsertVectorsChecked(ctx context.Context, namespace string, vecs []*VectorValue, check func(*NamespaceInfo) error) error {
 	if err := s.checkOpenCtx(ctx); err != nil {
 		return err
 	}
@@ -346,16 +461,32 @@ func (s *KVVectorStorage) BatchUpsertVectors(ctx context.Context, namespace stri
 			return ErrInvalidID
 		}
 	}
-	return s.commit(ctx, namespace, func(inc []byte) ([]kvstore.KV, error) {
+	return s.commitGuarded(ctx, namespace, func(inc []byte) ([]kvstore.Guard, []kvstore.KV, error) {
+		raw, err := s.kv.Get(ctx, kvNamespaceKey(namespace))
+		if err != nil {
+			return nil, nil, err
+		}
+		if raw == nil {
+			return nil, nil, ErrNamespaceNotFound
+		}
+		if check != nil {
+			si, err := schema.DecodeNamespaceInfo(raw)
+			if err != nil {
+				return nil, nil, err
+			}
+			if err := check(fromSchemaNamespaceInfo(si)); err != nil {
+				return nil, nil, err
+			}
+		}
 		writes := make([]kvstore.KV, 0, len(vecs)+1)
 		for _, vec := range vecs {
 			put, err := vectorPut(namespace, inc, vec)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			writes = append(writes, put)
 		}
-		return writes, nil
+		return []kvstore.Guard{{Key: kvNamespaceKey(namespace), Value: raw}}, writes, nil
 	})
 }
 
@@ -550,61 +681,60 @@ func (s *KVVectorStorage) CreateNamespace(ctx context.Context, info *NamespaceIn
 // metadata lands first wins and every other one is ErrNamespaceExists.
 // UpdateNamespace replaces the namespace's index parameters and metadata in
 // place; its vectors are untouched.
-func (s *KVVectorStorage) UpdateNamespace(ctx context.Context, namespace string, update *NamespaceUpdate) error {
+func (s *KVVectorStorage) UpdateNamespace(ctx context.Context, namespace string, update *NamespaceUpdate) (bool, error) {
 	if err := s.checkOpen(); err != nil {
-		return err
+		return false, err
 	}
 	if namespace == "" || update == nil {
-		return ErrInvalidNamespace
+		return false, ErrInvalidNamespace
 	}
 	for {
 		if err := ctx.Err(); err != nil {
-			return err
+			return false, err
 		}
 		inc, err := s.readIncarnation(ctx, namespace)
 		if err != nil {
-			return err
+			return false, err
 		}
 		raw, err := s.kv.Get(ctx, kvNamespaceKey(namespace))
 		if err != nil {
-			return err
+			return false, err
 		}
 		if inc == nil || raw == nil {
-			return ErrNamespaceNotFound
+			return false, ErrNamespaceNotFound
 		}
 		si, err := schema.DecodeNamespaceInfo(raw)
 		if err != nil {
-			return err
+			return false, err
 		}
-		info := fromSchemaNamespaceInfo(si)
-		info.IndexConfig = maps.Clone(update.IndexConfig)
-		info.Metadata = maps.Clone(update.Metadata)
-		info.UpdatedAt = update.UpdatedAt
+		// The patch is merged against the record this attempt guards, so a
+		// patch another node committed since (of other keys) is kept, and a
+		// lost CAS re-merges against the record that won.
+		info, requiresRebuild := ApplyNamespaceUpdate(fromSchemaNamespaceInfo(si), update)
 		value, err := schema.EncodeNamespaceInfo(toSchemaNamespaceInfo(info))
 		if err != nil {
-			return err
+			return false, err
 		}
 		applied, err := s.kv.PutAllIfAllUnchanged(ctx, []kvstore.Guard{
 			{Key: kvIncKey(namespace), Value: inc},
 			{Key: kvNamespaceKey(namespace), Value: raw},
 		}, []kvstore.KV{{Key: kvNamespaceKey(namespace), Value: value}})
 		if err != nil {
-			return err
+			return false, err
 		}
 		if applied {
-			return nil
+			return requiresRebuild, nil
 		}
 	}
 }
 
 // DeleteNamespace removes the namespace's registry entry, its ID counter and
-// every vector stored under it. A delete whose vector sweep failed is
-// finished by calling DeleteNamespace again (which then returns nil rather
-// than ErrNamespaceNotFound) or by CleanupTombstones.
+// every vector stored under it.
 func (s *KVVectorStorage) DeleteNamespace(ctx context.Context, namespace string) error {
 	if err := s.checkOpen(); err != nil {
 		return err
 	}
+	var inc []byte
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -614,72 +744,46 @@ func (s *KVVectorStorage) DeleteNamespace(ctx context.Context, namespace string)
 			return err
 		}
 		if cur == nil {
-			// A delete whose vector sweep failed left its retired record:
-			// retrying finishes that sweep. Only a name with nothing left
-			// to sweep is not found.
-			drained, err := s.drainRetired(ctx, namespace)
+			// A sweep an earlier delete left unfinished is finished here.
+			swept, err := s.drainRetired(ctx, kvRetiredNSPrefix(namespace), namespace)
 			if err != nil {
 				return err
 			}
-			if drained {
-				return nil
+			if swept == 0 {
+				return ErrNamespaceNotFound
 			}
-			return ErrNamespaceNotFound
+			return nil
 		}
 		// One batch retires the incarnation with its record, counter and
 		// generation: a replica write racing this delete is refused by its
 		// incarnation guard, and a recreate gets a new incarnation, so no
 		// cached (incarnation, generation) of this one ever matches again.
-		// The retired record lands in the same batch and is removed only
-		// once every vector of the incarnation is gone, so a sweep that
-		// fails part way is resumed by a retry or by CleanupTombstones.
 		applied, err := s.kv.PutAllIfAllUnchanged(ctx, []kvstore.Guard{
 			{Key: kvIncKey(namespace), Value: cur},
 			{Key: kvGenKey(namespace), Value: genRaw},
 		}, []kvstore.KV{
-			{Key: kvRetiredKey(namespace, cur), Value: cur},
 			{Key: kvNamespaceKey(namespace), Delete: true},
 			{Key: kvIncKey(namespace), Delete: true},
 			{Key: kvIDKey(namespace), Delete: true},
 			{Key: kvGenKey(namespace), Delete: true},
+			{Key: kvRetiredKey(namespace, cur), Value: []byte(namespace)},
 		})
 		if err != nil {
 			return err
 		}
 		if applied {
+			inc = cur
 			break
 		}
 	}
-	_, err := s.drainRetired(ctx, namespace)
-	return err
-}
-
-// drainRetired sweeps the vectors of every retired incarnation of namespace,
-// removing each retired record after its incarnation's last vector. It
-// reports whether there was any record to drain.
-func (s *KVVectorStorage) drainRetired(ctx context.Context, namespace string) (bool, error) {
-	keys, err := s.kv.List(ctx, kvRetiredNSPrefix(namespace))
-	if err != nil {
-		return false, err
-	}
-	drained := false
-	for _, key := range keys {
-		ns, inc, ok := kvParseRetiredKey(key)
-		if !ok || ns != namespace {
-			// A longer namespace name that merely shares the prefix.
-			continue
-		}
-		if err := s.sweepRetired(ctx, key, ns, inc); err != nil {
-			return drained, err
-		}
-		drained = true
-	}
-	return drained, nil
+	// The retired incarnation is unreachable now; sweep its vectors.
+	return s.sweepRetired(ctx, namespace, inc)
 }
 
 // sweepRetired deletes every vector of namespace's retired incarnation inc,
-// then the retired record under recordKey.
-func (s *KVVectorStorage) sweepRetired(ctx context.Context, recordKey, namespace string, inc []byte) error {
+// then its pending-sweep key: a sweep that fails part-way keeps the key, so
+// the next DeleteNamespace, Compact or CleanupTombstones finishes it.
+func (s *KVVectorStorage) sweepRetired(ctx context.Context, namespace string, inc []byte) error {
 	prefix := kvVectorNSPrefix(namespace, inc)
 	keys, err := s.kv.List(ctx, prefix)
 	if err != nil {
@@ -693,7 +797,28 @@ func (s *KVVectorStorage) sweepRetired(ctx context.Context, recordKey, namespace
 			return err
 		}
 	}
-	return s.kv.Delete(ctx, recordKey)
+	return s.kv.Delete(ctx, kvRetiredKey(namespace, inc))
+}
+
+// drainRetired finishes every pending sweep under prefix, limited to
+// namespace when it is not empty, and returns how many it found.
+func (s *KVVectorStorage) drainRetired(ctx context.Context, prefix, namespace string) (int, error) {
+	keys, err := s.kv.List(ctx, prefix)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, key := range keys {
+		ns, inc, ok := kvParseRetiredKey(key)
+		if !ok || (namespace != "" && ns != namespace) {
+			continue
+		}
+		n++
+		if err := s.sweepRetired(ctx, ns, inc); err != nil {
+			return n, err
+		}
+	}
+	return n, nil
 }
 
 // ListNamespaces lists every registered namespace.
@@ -846,33 +971,25 @@ func (s *KVVectorStorage) BatchAllocateIDs(namespace string, count int) ([]uint6
 	return ids, nil
 }
 
-// Compact is a no-op: the KV store owns its own compaction.
+// Compact finishes every pending namespace-delete sweep; the KV store owns
+// its own compaction.
 func (s *KVVectorStorage) Compact(ctx context.Context, namespace string) error {
-	return s.checkOpen()
+	return s.drainAllRetired(ctx)
 }
 
-// CleanupTombstones finishes every namespace delete whose vector sweep
-// failed part way: it sweeps each retired incarnation's remaining vectors and
-// then removes its retired record. olderThan is unused: a retired
-// incarnation is unreachable as soon as its delete commits.
-func (s *KVVectorStorage) CleanupTombstones(ctx context.Context, olderThan time.Duration) error {
+// drainAllRetired finishes every pending namespace-delete sweep.
+func (s *KVVectorStorage) drainAllRetired(ctx context.Context) error {
 	if err := s.checkOpen(); err != nil {
 		return err
 	}
-	keys, err := s.kv.List(ctx, kvRetiredPrefix)
-	if err != nil {
-		return err
-	}
-	for _, key := range keys {
-		ns, inc, ok := kvParseRetiredKey(key)
-		if !ok {
-			continue
-		}
-		if err := s.sweepRetired(ctx, key, ns, inc); err != nil {
-			return err
-		}
-	}
-	return nil
+	_, err := s.drainRetired(ctx, kvRetiredPrefix, "")
+	return err
+}
+
+// CleanupTombstones finishes every pending namespace-delete sweep; vector
+// deletion is otherwise immediate.
+func (s *KVVectorStorage) CleanupTombstones(ctx context.Context, olderThan time.Duration) error {
+	return s.drainAllRetired(ctx)
 }
 
 // Close marks the store closed; the KV store is not owned and stays open.
