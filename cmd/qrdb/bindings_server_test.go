@@ -24,6 +24,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"log/slog"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -34,6 +35,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/trustanchor"
 	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded"
 )
 
 // ---------------------------------------------------------------------------
@@ -1148,5 +1150,70 @@ func TestEmbeddedServerBinding_SetTrustAnchors_NilClearsRegistry(t *testing.T) {
 
 	if esb.trustAnchors != nil {
 		t.Fatal("expected trustAnchors to be cleared by a nil SetTrustAnchors")
+	}
+}
+
+// The desktop Local Server serves the access bindings the GUI exposes: the
+// user-factor service and the RBAC authorizer are wired by the real
+// StartEmbedded composer, so neither answers its Missing*Error (#1793).
+func TestStartEmbedded_AccessBindingsWired(t *testing.T) {
+	for _, raft := range []bool{false, true} {
+		t.Run(map[bool]string{false: "standalone", true: "raft"}[raft], func(t *testing.T) {
+			esb, conn := startEmbeddedWithMode(t, "pebble", raft)
+			defer func() {
+				if err := esb.StopEmbedded(); err != nil {
+					t.Fatalf("StopEmbedded: %v", err)
+				}
+			}()
+			log := testLogger(t)
+
+			users := NewUserBinding(log, conn)
+			u, err := users.Create(&transport.CreateUserRequest{
+				Username: "factor-user",
+				Email:    "factor-user@example.com",
+				TenantID: sdk.SystemTenantID,
+			})
+			if err != nil {
+				t.Fatalf("Create user: %v", err)
+			}
+			factors := NewUserFactorBinding(log, conn)
+			if _, err := factors.List(strconv.FormatUint(u.ID, 10)); err != nil {
+				var missing *embedded.MissingUserAuthFactorServiceError
+				if errors.As(err, &missing) {
+					t.Fatalf("factor List: the user factor service is not wired: %v", err)
+				}
+				t.Fatalf("factor List: %v", err)
+			}
+
+			roles := NewRoleBinding(log, conn)
+			reader, err := roles.Create(&transport.CreateRoleRequest{
+				Name:        "tenant-reader",
+				TenantID:    sdk.SystemTenantID,
+				Permissions: []string{"tenants:read"},
+			})
+			if err != nil {
+				t.Fatalf("Create role: %v", err)
+			}
+			holder := &transport.Identity{Subject: "reader", TenantID: sdk.SystemTenantID, Roles: []string{reader.ID}}
+			allowed, err := roles.Authorize(AuthorizeInput{Resource: "tenants", Action: "read", Identity: holder})
+			if err != nil {
+				var missing *embedded.MissingRBACAuthorizerError
+				if errors.As(err, &missing) {
+					t.Fatalf("Authorize: the RBAC authorizer is not wired: %v", err)
+				}
+				t.Fatalf("Authorize (holder): %v", err)
+			}
+			if !allowed.Allowed {
+				t.Fatalf("Authorize (holder) = denied (%s), want allowed", allowed.Reason)
+			}
+			stranger := &transport.Identity{Subject: "stranger", TenantID: sdk.SystemTenantID}
+			denied, err := roles.Authorize(AuthorizeInput{Resource: "tenants", Action: "read", Identity: stranger})
+			if err != nil {
+				t.Fatalf("Authorize (no role): %v", err)
+			}
+			if denied.Allowed || denied.Reason == "" {
+				t.Fatalf("Authorize (no role) = %+v, want a denial with a reason", denied)
+			}
+		})
 	}
 }

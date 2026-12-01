@@ -30,6 +30,7 @@ import (
 	quicraftconfig "github.com/jeremyhahn/go-quicraft/pkg/config"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/rbac"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/wiring"
 	"github.com/jeremyhahn/go-qrdb/pkg/backend"
 	"github.com/jeremyhahn/go-qrdb/pkg/cakey"
@@ -39,6 +40,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/engine"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
+	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
@@ -344,7 +346,25 @@ func (b *EmbeddedServerBinding) StartEmbedded(cfg *EmbeddedConfig) error {
 		opts = append(opts, embedded.WithUserService(svcNode.User))
 	}
 	if svcNode.Role != nil {
-		opts = append(opts, embedded.WithRoleService(svcNode.Role))
+		// The RBAC authorizer, built as sdk/go/node and qrdbd build it:
+		// rbac.New over the role service with the separation-of-duties
+		// posture BuildServices got above. The desktop has no ABAC policy
+		// configuration, so it is not decorated (sdk/go/node's decorateABAC
+		// returns it unchanged in that case too). Without it the embedded
+		// RBACClient.Authorize answered MissingRBACAuthorizerError. Role
+		// writes go through the same grant guard over this authorizer, as
+		// on every other transport.
+		authz := rbac.New(svcNode.Role, rbac.WithStrictSeparation(wiring.ResolveStrictSeparation(false)))
+		opts = append(opts,
+			embedded.WithRoleService(role.NewGrantGuard(svcNode.Role, authz)),
+			embedded.WithRBACAuthorizer(authz),
+		)
+	}
+	// The user-side auth-factor service, tenant-routed through the node's
+	// StoreResolver (non-nil exactly when that resolver is). Without it the
+	// desktop's factor operations answered MissingUserAuthFactorServiceError.
+	if svcNode.UserAuthFactor != nil {
+		opts = append(opts, embedded.WithUserAuthFactorService(svcNode.UserAuthFactor))
 	}
 	if svcNode.Tenant != nil {
 		opts = append(opts, embedded.WithTenantService(svcNode.Tenant))
