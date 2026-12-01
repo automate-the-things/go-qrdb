@@ -3,6 +3,7 @@ package node
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -31,14 +32,24 @@ func TestBackupDestination_NodeWritesAndSecondNodeReads(t *testing.T) {
 	ctx := context.Background()
 	destination := filepath.Join(t.TempDir(), "repo")
 
+	// A standalone backup is always encrypted: the software key-wrap
+	// provider's key file, shared by both nodes.
+	keyDir := t.TempDir()
+	key := make([]byte, 32)
+	for i := range key {
+		key[i] = byte(i + 7)
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(keyDir, "backup.key"), key, 0o600))
+	serverOpts := []server.ServerOption{server.WithKeyDir(keyDir)}
+
 	cfg := newTenantIsolationConfig(t)
 	cfg.Backup.Destination = localDestination(destination)
-	first, err := NewStandaloneNode(ctx, cfg, nil)
+	first, err := NewStandaloneNode(ctx, cfg, serverOpts)
 	require.NoError(t, err)
 	info, err := first.Services().Backup.CreateBackup(ctx, service.BackupOptions{
 		Destination: "backup-destination-sdk",
 		Compression: service.CompressionNone,
-		Encryption:  service.EncryptionNone,
+		KeyRef:      "backup.key",
 	})
 	if err != nil {
 		_ = first.Close()
@@ -48,7 +59,7 @@ func TestBackupDestination_NodeWritesAndSecondNodeReads(t *testing.T) {
 
 	cfg2 := newTenantIsolationConfig(t)
 	cfg2.Backup.Destination = localDestination(destination)
-	second, err := NewStandaloneNode(ctx, cfg2, nil)
+	second, err := NewStandaloneNode(ctx, cfg2, serverOpts)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = second.Close() })
 
