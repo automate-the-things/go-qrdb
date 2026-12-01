@@ -319,7 +319,7 @@ func (v *vectorService) refuseRaftIsolatedHome(ctx context.Context, scoped strin
 // (vector.KVVectorStorage: every tenant home store), so a write can be
 // bound to what it validated or read, on whichever replica it runs.
 type guardedVectorWriter interface {
-	UpsertVectorChecked(ctx context.Context, namespace string, vec *vector.VectorValue, check func(*vector.NamespaceInfo) error) error
+	UpsertVectorCheckedCreated(ctx context.Context, namespace string, vec *vector.VectorValue, check func(*vector.NamespaceInfo) error) (bool, error)
 	BatchUpsertVectorsChecked(ctx context.Context, namespace string, vecs []*vector.VectorValue, check func(*vector.NamespaceInfo) error) error
 	UpdateVector(ctx context.Context, namespace string, id uint64, update func(*vector.VectorValue) (*vector.VectorValue, error)) (*vector.VectorValue, error)
 }
@@ -330,13 +330,25 @@ type guardedVectorWriter interface {
 // caller's validation cannot receive the write. Another store has only
 // this node's writers, whom the caller's writeMu already orders after its
 // validation.
-func (v *vectorService) upsertVectorChecked(ctx context.Context, scoped string, vec *vector.VectorValue, check func(*vector.NamespaceInfo) error, step homeIndexStep) (home bool, err error) {
-	return v.writeHome(ctx, scoped, func(ctx context.Context, st vector.Storage) error {
+//
+// On a guarded store the commit also decides whether the ID was new
+// (decided, created): another node sharing the home store may write the
+// same ID between this node's read and its commit, so only the commit
+// knows. On another store decided is false and the caller's own read under
+// writeMu stands.
+func (v *vectorService) upsertVectorChecked(ctx context.Context, scoped string, vec *vector.VectorValue, check func(*vector.NamespaceInfo) error, step homeIndexStep) (home, created, decided bool, err error) {
+	home, err = v.writeHome(ctx, scoped, func(ctx context.Context, st vector.Storage) error {
 		if g, ok := st.(guardedVectorWriter); ok {
-			return g.UpsertVectorChecked(ctx, scoped, vec, check)
+			c, gerr := g.UpsertVectorCheckedCreated(ctx, scoped, vec, check)
+			created, decided = c, gerr == nil
+			return gerr
 		}
 		return st.UpsertVector(ctx, scoped, vec)
 	}, step)
+	if err != nil {
+		return false, false, false, err
+	}
+	return home, created, decided, nil
 }
 
 // batchUpsertVectorsChecked is upsertVectorChecked for a batch: on a guarded

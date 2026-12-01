@@ -298,16 +298,27 @@ func (s *KVVectorStorage) UpsertVector(ctx context.Context, namespace string, ve
 // deleted and re-created (with another dimension or geometry) after the
 // check never receives the write: it fails with ErrNamespaceNotFound.
 func (s *KVVectorStorage) UpsertVectorChecked(ctx context.Context, namespace string, vec *VectorValue, check func(*NamespaceInfo) error) error {
+	_, err := s.UpsertVectorCheckedCreated(ctx, namespace, vec, check)
+	return err
+}
+
+// UpsertVectorCheckedCreated is UpsertVectorChecked that also reports whether
+// the ID was absent before the write. The answer is read inside the guarded
+// commit: every vector write advances the namespace generation the commit is
+// guarded on, so the read of the applied attempt is the state the write
+// replaced, and two writers racing on one ID see exactly one create.
+func (s *KVVectorStorage) UpsertVectorCheckedCreated(ctx context.Context, namespace string, vec *VectorValue, check func(*NamespaceInfo) error) (bool, error) {
 	if err := s.checkOpenCtx(ctx); err != nil {
-		return err
+		return false, err
 	}
 	if vec == nil {
-		return ErrInvalidVector
+		return false, ErrInvalidVector
 	}
 	if vec.ID == 0 {
-		return ErrInvalidID
+		return false, ErrInvalidID
 	}
-	return s.commitGuarded(ctx, namespace, func(inc []byte) ([]kvstore.Guard, []kvstore.KV, error) {
+	created := false
+	err := s.commitGuarded(ctx, namespace, func(inc []byte) ([]kvstore.Guard, []kvstore.KV, error) {
 		raw, err := s.kv.Get(ctx, kvNamespaceKey(namespace))
 		if err != nil {
 			return nil, nil, err
@@ -328,8 +339,17 @@ func (s *KVVectorStorage) UpsertVectorChecked(ctx context.Context, namespace str
 		if err != nil {
 			return nil, nil, err
 		}
+		existing, err := s.kv.Get(ctx, put.Key)
+		if err != nil {
+			return nil, nil, err
+		}
+		created = existing == nil
 		return []kvstore.Guard{{Key: kvNamespaceKey(namespace), Value: raw}}, []kvstore.KV{put}, nil
 	})
+	if err != nil {
+		return false, err
+	}
+	return created, nil
 }
 
 // UpdateVector replaces the stored vector id with what update returns for

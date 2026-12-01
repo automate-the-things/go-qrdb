@@ -1767,20 +1767,31 @@ func (v *vectorService) upsertVectorLocked(ctx context.Context, scoped string, r
 	}
 
 	// The existence read, the write and the index insert are one step under
-	// writeMu (held by the caller), so of two upserts of a missing ID exactly
-	// one reports created and a concurrent delete of the ID cannot land
-	// between write and index.
+	// writeMu (held by the caller), so of two upserts of a missing ID on this
+	// node exactly one reports created and a concurrent delete of the ID
+	// cannot land between write and index. Another node sharing a home store
+	// is not ordered by writeMu, so on a guarded store the commit itself
+	// decides created (and the gauge delta) below.
 	created := v.vectorIsNew(ctx, scoped, req.ID)
 	// The write re-validates the namespace record it commits to, so a
 	// namespace deleted and re-created since the check above (another
 	// replica's, or another dimension) refuses it.
 	// A home namespace's index step runs under the generation lock with the
 	// write (noteHomeWrite); only a non-home namespace mutates its index here.
-	home, err := v.upsertVectorChecked(ctx, scoped, vecValue, func(info *vector.NamespaceInfo) error {
+	home, committedCreated, decided, err := v.upsertVectorChecked(ctx, scoped, vecValue, func(info *vector.NamespaceInfo) error {
 		return checkUpsertNamespace(scoped, info, len(req.Vector))
 	}, func(index interfaces.HNSWIndex) error {
 		return index.Insert(req.ID, req.Vector)
 	})
+	if err == nil && decided {
+		created = committedCreated
+		if v.metrics != nil {
+			added = 0
+			if created {
+				added = 1
+			}
+		}
+	}
 	if err != nil {
 		if mismatch, ok := errors.AsType[*DimensionMismatchError](err); ok {
 			return nil, mismatch
