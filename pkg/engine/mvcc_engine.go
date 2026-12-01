@@ -2181,7 +2181,11 @@ func (e *MVCCEngine) handleDeleteRange(s *mvcc.Store, lr *lease.Lessor, batch st
 // staged-commit publish (Q2 A, ruling 1115): at ONE new revision it puts the
 // value of every live key under src at dst + (key without src), with no
 // lease, deletes the src key, and applies the extra puts and single-key
-// deletes after them (a later op on the same key wins, as in a batch). The
+// deletes after them (a later op on the same key wins, as in a batch). All
+// source deletes are staged before the destination puts, and the unique
+// pre-check is the ordered one (protocol.CmdFlagOrderedUnique), so a moved
+// record under a unique index frees its value before its destination takes
+// it and pre-validation agrees with execution order. The
 // source keys are read through the batch at apply, as handleDeleteRange's
 // are, so every replica moves the same set. A live count that differs from
 // the expected count writes nothing and answers AppErrorConflict: the move
@@ -2239,32 +2243,38 @@ func (e *MVCCEngine) handleMovePrefix(s *mvcc.Store, lr *lease.Lessor, batch sto
 	if err != nil {
 		return sm.Result{}, nil, err
 	}
-	ops := make([]protocol.DecodedOp, 0, 2*len(kvs)+len(extra))
+	deletes := make([]protocol.DecodedOp, 0, len(kvs))
+	puts := make([]protocol.DecodedOp, 0, len(kvs))
 	for _, kv := range kvs {
 		if statemachine.IsReservedKey(kv.Key) || vector.IsForgedKey(kv.Key) {
 			continue
 		}
 		moved := make([]byte, 0, len(dst)+len(kv.Key)-len(src))
 		moved = append(append(moved, dst...), kv.Key[len(src):]...)
-		ops = append(ops,
-			protocol.DecodedOp{Type: protocol.OpMVCCPut, Key: moved, Value: kv.Value},
-			protocol.DecodedOp{Type: protocol.OpMVCCDelete, Key: append([]byte(nil), kv.Key...)})
+		deletes = append(deletes, protocol.DecodedOp{Type: protocol.OpMVCCDelete, Key: append([]byte(nil), kv.Key...)})
+		puts = append(puts, protocol.DecodedOp{Type: protocol.OpMVCCPut, Key: moved, Value: kv.Value})
 	}
-	if got := int64(len(ops) / 2); got != expected {
+	if got := int64(len(puts)); got != expected {
 		return sm.Result{Data: protocol.EncodeAppError(protocol.AppErrorConflict,
 			fmt.Sprintf("move prefix: %d live keys under the source, expected %d", got, expected))}, nil, nil
 	}
 	// A destination key longer than the client key limit could never be
 	// written by a client: the whole move is refused before anything is
 	// staged, so neither the source nor the destination changes.
-	for i := 0; i < len(ops); i += 2 {
-		if n := len(ops[i].Key); n > protocol.MaxClientKeyLength {
+	for _, put := range puts {
+		if n := len(put.Key); n > protocol.MaxClientKeyLength {
 			return sm.Result{Data: protocol.EncodeAppError(protocol.AppErrorInvalid,
 				fmt.Sprintf("move prefix: destination key of %d bytes exceeds the %d-byte key limit",
 					n, protocol.MaxClientKeyLength))}, nil, nil
 		}
 	}
-	return e.applyDecodedBatch(s, lr, batch, append(ops, extra...), 0)
+	// Every source is deleted before any destination is put (src and dst
+	// never overlap, so the order changes no key's final value), and the
+	// ordered unique pre-check judges the ops in that execution order: a
+	// moved record frees its unique value before its destination takes it.
+	ops := make([]protocol.DecodedOp, 0, len(deletes)+len(puts)+len(extra))
+	ops = append(append(append(ops, deletes...), puts...), extra...)
+	return e.applyDecodedBatch(s, lr, batch, ops, protocol.CmdFlagOrderedUnique)
 }
 
 // applyDecodedBatch applies a decoded operation set atomically at one new

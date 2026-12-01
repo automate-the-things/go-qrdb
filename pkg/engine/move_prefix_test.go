@@ -110,6 +110,57 @@ func TestMVCCEngine_MovePrefix_PublishesAtOneRevision(t *testing.T) {
 	}
 }
 
+// TestMVCCEngine_MovePrefix_UniqueIndexedRecordMoves: a record under a
+// unique index moves to the destination prefix. The source frees its
+// indexed value before the destination takes it, so the apply neither
+// fails fatally nor refuses, and the index names only the destination. An
+// extra op that takes the moved value from another key is judged in order
+// and refuses the whole move with an app error, writing nothing.
+func TestMVCCEngine_MovePrefix_UniqueIndexedRecordMoves(t *testing.T) {
+	const (
+		idxName = "tenant-a/sales/users.email"
+		oldKey  = "tenant-a/sales/records/old/1"
+		newKey  = "tenant-a/sales/records/new/1"
+		value   = `{"email":"a@x"}`
+	)
+	t.Run("moves", func(t *testing.T) {
+		eng := newScopedEngine(t)
+		applyOne(t, eng, 1, mustEncode(protocol.EncodeIndexCreateOpts(idxName, "email", protocol.IndexCreateOptions{Unique: true})))
+		applyMVCCPut(t, eng, 2, oldKey, value)
+
+		res := applyOne(t, eng, 3, movePrefixEntry(t, 3, "tenant-a/sales/records/old/", "tenant-a/sales/records/new/", 1, nil).Cmd)
+		if _, refused := protocol.DecodeAppError(res.Data); refused {
+			t.Fatalf("move refused: %s", res.Data)
+		}
+		if v, _ := mvccValue(t, eng, newKey); v != value {
+			t.Fatalf("%s = %q, want %q", newKey, v, value)
+		}
+		if mvccLive(t, eng, oldKey) {
+			t.Fatalf("%s survived the move", oldKey)
+		}
+		assertIndexed(t, eng, idxName, newKey)
+	})
+	t.Run("extra op taking the value refuses", func(t *testing.T) {
+		eng := newScopedEngine(t)
+		applyOne(t, eng, 1, mustEncode(protocol.EncodeIndexCreateOpts(idxName, "email", protocol.IndexCreateOptions{Unique: true})))
+		applyMVCCPut(t, eng, 2, oldKey, value)
+		before := eng.Store().CurrentRevision()
+
+		res := applyOne(t, eng, 3, movePrefixEntry(t, 3, "tenant-a/sales/records/old/", "tenant-a/sales/records/new/", 1, nil,
+			[2]string{"tenant-a/sales/other/2", value}).Cmd)
+		if _, refused := protocol.DecodeAppError(res.Data); !refused {
+			t.Fatalf("move with a conflicting extra op was not refused: %+v", res)
+		}
+		if got := eng.Store().CurrentRevision(); got != before {
+			t.Fatalf("revision = %d, want %d: a refused move writes nothing", got, before)
+		}
+		if !mvccLive(t, eng, oldKey) || mvccLive(t, eng, newKey) || mvccLive(t, eng, "tenant-a/sales/other/2") {
+			t.Fatal("a refused move changed a key")
+		}
+		assertIndexed(t, eng, idxName, oldKey)
+	})
+}
+
 func TestMVCCEngine_MovePrefix_CountMismatchWritesNothing(t *testing.T) {
 	eng, stg := newMVCCEngine(t)
 	defer func() { _ = stg.Close() }()
