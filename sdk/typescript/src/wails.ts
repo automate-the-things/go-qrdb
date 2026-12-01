@@ -1484,8 +1484,7 @@ export class WailsClient implements Client {
             list: async (tenantId: string): Promise<ListCertsResponse> => {
                 return b.List(tenantId) as Promise<ListCertsResponse>;
             },
-            // Delegation policies have no desktop binding: REST only.
-            // The Go record's keys (tenantID, principal, scope, ttl) have no
+            // Delegation policies go over the CertBinding. The Go record's keys (tenantID, principal, scope, ttl) have no
             // underscore, so the result arrives as sent.
             listDelegationPolicies: async (): Promise<DelegationPolicy[]> => {
                 const r = (await b.ListDelegationPolicies()) as WireDelegationPolicy[] | null;
@@ -1835,8 +1834,7 @@ export class WailsClient implements Client {
             barrierStatus: async (tenantId: string): Promise<TenantBarrierStatusResponse> => {
                 return b.BarrierStatus(tenantId) as Promise<TenantBarrierStatusResponse>;
             },
-            // The desktop app has no TenantBinding for the deleted-tenants
-            // routes: they are REST-only.
+            // Deleted tenants go over TenantBinding.ListDeleted/ReconcileDeleted.
             listDeleted: async (opts?: ListDeletedTenantsOptions): Promise<DeletedTenantsPage> => {
                 const page = (await b.ListDeleted(opts?.pageSize ?? 0, opts?.pageToken ?? '')) as DeletedTenantsPage;
                 return { ...page, tombstones: page.tombstones ?? [] };
