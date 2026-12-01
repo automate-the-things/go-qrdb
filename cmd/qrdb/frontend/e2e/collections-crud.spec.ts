@@ -111,6 +111,54 @@ async function insertDocument(page: Page, json: string): Promise<void> {
 // Tests
 // ---------------------------------------------------------------------------
 
+test.describe("Collections CRUD - edit link", () => {
+  // Seeded: the mock's collection stores are rebuilt on every load.
+  test.use({
+    mockState: {
+      ...collectionCrudState,
+      seedCollections: [{ database: "crud-db", name: "seeded", documents: { "42": { label: "seeded-doc" } } }],
+    },
+  });
+
+  test("a document's edit link, opened directly and reloaded, edits that document and Save updates it", async ({ page }) => {
+    await navigateToCollections(page);
+    await selectCollection(page, "seeded");
+    await page.getByTestId("document-table").getByText("seeded-doc").first().click();
+    await page.getByRole("button", { name: "Edit", exact: true }).click();
+    await expect(page).toHaveURL(/sheet=coll-doc-edit-seeded/);
+    const editUrl = page.url();
+
+    // Open the edit link from a fresh page, then reload it.
+    await page.goto("/");
+    await page.goto(editUrl);
+    await page.reload();
+
+    const form = page.getByTestId("document-form-sheet");
+    const editId = form.locator("#document-edit-id");
+    await expect(editId).toHaveValue("42", { timeout: LOAD_TIMEOUT });
+    await form.getByRole("radio", { name: "JSON", exact: true }).click();
+    await expect(form.locator("textarea")).toHaveValue(/seeded-doc/);
+
+    await page.evaluate(() => {
+      const w = window as unknown as Record<string, unknown>;
+      const go = w.go as Record<string, Record<string, Record<string, (...a: unknown[]) => Promise<unknown>>>>;
+      const binding = go.main.CollectionBinding;
+      const calls: string[] = [];
+      w.__docCalls = calls;
+      for (const name of ["InsertDocument", "UpdateDocument"]) {
+        const real = binding[name];
+        binding[name] = (...a: unknown[]) => {
+          calls.push(name);
+          return real(...a);
+        };
+      }
+    });
+    await form.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(page.getByText("Document 42 updated.").first()).toBeVisible({ timeout: LOAD_TIMEOUT });
+    expect(await page.evaluate(() => (window as unknown as Record<string, unknown>).__docCalls)).toEqual(["UpdateDocument"]);
+  });
+});
+
 test.describe("Collections CRUD", () => {
   test.use({ mockState: collectionCrudState });
 

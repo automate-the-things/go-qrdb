@@ -180,6 +180,12 @@ export interface MockState {
    */
   databaseBarrierInitializedAt?: Record<string, string>;
   /**
+   * Collections (and their documents, keyed by id) the mock starts with.
+   * The collection stores live in the page, so a spec that reloads seeds
+   * its data here: the seed is applied again on every load.
+   */
+  seedCollections?: { database: string; name: string; documents: Record<string, Record<string, unknown>> }[];
+  /**
    * Per-tenant barrier state keyed by tenant ID (for the per-tenant unseal
    * tests). Tenants without an entry report "barrier not initialized" from
    * BarrierStatus / BarrierUnseal.
@@ -708,6 +714,18 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
       created_at: string;
     }>();
     const documentStore = new Map<string, Map<string, Record<string, unknown>>>();
+    for (const seed of getState().seedCollections ?? []) {
+      const key = `${seed.database}/${seed.name}`;
+      const docs = new Map(Object.entries(seed.documents).map(([id, doc]) => [id, { ...doc }]));
+      collectionStore.set(key, {
+        name: seed.name,
+        database: seed.database,
+        id_strategy: "unix_nano",
+        document_count: docs.size,
+        created_at: new Date(0).toISOString(),
+      });
+      documentStore.set(key, docs);
+    }
     // Use BigInt for document ID generation to avoid JavaScript precision loss
     // on unix_nano-style IDs (which exceed Number.MAX_SAFE_INTEGER).
     let nextDocId = BigInt("1773108930009562724");

@@ -29,7 +29,7 @@
   import CollectionCreateSheet from "../../components/collection/CollectionCreateSheet.svelte";
   import CollectionDocumentsSection from "../../components/collection/CollectionDocumentsSection.svelte";
   import CollectionIndexesSection from "../../components/collection/CollectionIndexesSection.svelte";
-  import { COLL_SHEETS, CREATE_COLLECTION_SHEET, DOC_SHEET } from "../../components/collection/types.ts";
+  import { COLL_SHEETS, CREATE_COLLECTION_SHEET, DOC_SHEET, EDIT_DOC_PREFIX } from "../../components/collection/types.ts";
   import type { CollectionClient, CollectionInfo } from "../../components/collection/types.ts";
 
   let { client, database }: { client: Client; database: DatabaseInfo } = $props();
@@ -85,10 +85,12 @@
     indexCount = 0;
   }
 
-  // A deep link to a document names its collection; select it.
+  // A deep link to a document, or to its edit form, names its collection;
+  // select it.
   function selectFromSheet(sheet: string): void {
-    if (!sheet.startsWith(DOC_SHEET)) return;
-    const name = sheet.slice(DOC_SHEET.length).split("/")[0];
+    const prefix = [DOC_SHEET, EDIT_DOC_PREFIX].find((p) => sheet.startsWith(p));
+    if (prefix === undefined) return;
+    const name = sheet.slice(prefix.length).split("/")[0];
     const c = collections.find((x) => x.name === name);
     if (c !== undefined && selected?.name !== c.name) {
       selected = c;
