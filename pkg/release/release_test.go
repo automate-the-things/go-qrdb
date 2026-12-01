@@ -174,6 +174,74 @@ func TestVersion_EmbeddedNodeFromModuleBuildInfo(t *testing.T) {
 	})
 }
 
+// withMainBuildInfo makes the build info name go-qrdb as the main module at
+// version v, as for a qrdbd built with go install <module>/cmd/qrdbd@v.
+func withMainBuildInfo(t *testing.T, v string) {
+	t.Helper()
+	restore := SetForTesting(Dev)
+	forced = false
+	old := readBuildInfo
+	readBuildInfo = func() (*debug.BuildInfo, bool) {
+		return &debug.BuildInfo{
+			Main: debug.Module{Path: modulePath, Version: v},
+			Deps: []*debug.Module{{Path: "example.com/other", Version: "v1.2.3"}},
+		}, true
+	}
+	t.Cleanup(func() {
+		readBuildInfo = old
+		restore()
+	})
+}
+
+func TestVersion_InstalledDaemonFromMainModule(t *testing.T) {
+	cases := []struct {
+		name    string
+		version string
+		want    string
+	}{
+		{"installed tagged daemon", "v0.58.0-alpha", "0.58.0-alpha"},
+		{"devel", "(devel)", Dev},
+		{"empty", "", Dev},
+		{"pseudo-version", "v0.58.1-0.20261130120000-abcdef123456", Dev},
+		{"dirty", "v0.58.0-alpha+dirty", Dev},
+		{"unparsable", "v1.2", Dev},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			withMainBuildInfo(t, c.version)
+			if got := Version(); got != c.want {
+				t.Fatalf("Version() = %q, want %q", got, c.want)
+			}
+		})
+	}
+
+	t.Run("pseudo-version dependency", func(t *testing.T) {
+		withBuildInfo(t, &debug.Module{Path: modulePath, Version: "v0.58.1-0.20261130120000-abcdef123456"})
+		if got := Version(); got != Dev {
+			t.Fatalf("Version() = %q, want %q", got, Dev)
+		}
+	})
+
+	t.Run("stamp wins", func(t *testing.T) {
+		withMainBuildInfo(t, "v0.58.0-alpha")
+		version = "0.60.0"
+		if got := Version(); got != "0.60.0" {
+			t.Fatalf("Version() = %q, want the link stamp", got)
+		}
+	})
+
+	t.Run("installed release refuses a gap", func(t *testing.T) {
+		withMainBuildInfo(t, "v0.58.0-alpha")
+		var gap *GapError
+		if err := Check("enrollment", "0.60.0-alpha"); !errors.As(err, &gap) {
+			t.Fatalf("Check = %v, want *GapError", err)
+		}
+		if err := Check("enrollment", Dev); !errors.As(err, &gap) {
+			t.Fatalf("Check(dev) = %v, want *GapError", err)
+		}
+	})
+}
+
 func TestGapError_NamesBothVersions(t *testing.T) {
 	withVersion(t, "0.58.0-alpha")
 	for _, peer := range []string{"0.60.0-alpha", "", "garbage"} {

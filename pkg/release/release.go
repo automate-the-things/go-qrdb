@@ -25,12 +25,15 @@ import (
 	"runtime/debug"
 	"strconv"
 	"strings"
+
+	"golang.org/x/mod/module"
 )
 
 // Dev is the release of a development build: a binary with no version stamp
 // whose module build info names no released go-qrdb (a go test or go run
-// build of this tree, or an embedder that replaces go-qrdb with a local
-// checkout).
+// build of this tree, a build of an untagged commit (pseudo-version) or of a
+// modified checkout (+dirty), or an embedder that replaces go-qrdb with a
+// local checkout).
 const Dev = "dev"
 
 // modulePath is the go-qrdb module an embedding application depends on.
@@ -49,11 +52,13 @@ var forced bool
 // readBuildInfo is debug.ReadBuildInfo, replaced by tests.
 var readBuildInfo = debug.ReadBuildInfo
 
-// Version returns the release this binary was built as: the link stamp;
-// else, for an application embedding go-qrdb as a module dependency, that
-// dependency's SemVer module version (its replacement's, when replaced by
-// another module version; a local-path replacement or a (devel) version
-// names no release); else Dev.
+// Version returns the release this binary was built as: the link stamp,
+// which always wins; else, for a qrdbd installed with go install at a
+// version, go-qrdb's main module version; else, for an application
+// embedding go-qrdb as a module dependency, that dependency's SemVer module
+// version (its replacement's, when replaced by another module version);
+// else Dev. A local-path replacement, a (devel) version, a pseudo-version
+// and a +dirty build name no release and stay Dev.
 func Version() string {
 	if version != Dev || forced {
 		return version
@@ -64,28 +69,43 @@ func Version() string {
 	return Dev
 }
 
-// moduleVersion returns the go-qrdb dependency's release from the build info.
+// moduleVersion returns go-qrdb's release from the build info: from the
+// main module when the binary is go-qrdb itself (go install
+// github.com/jeremyhahn/go-qrdb/cmd/qrdbd@<version>, whose Deps never list
+// go-qrdb), else from the go-qrdb dependency of an embedding application.
 func moduleVersion() (string, bool) {
 	bi, ok := readBuildInfo()
 	if !ok || bi == nil {
 		return "", false
 	}
+	if bi.Main.Path == modulePath {
+		return moduleRelease(&bi.Main)
+	}
 	for _, dep := range bi.Deps {
 		if dep == nil || dep.Path != modulePath {
 			continue
 		}
-		if dep.Replace != nil {
-			dep = dep.Replace
-		}
-		if dep.Version == "" || dep.Version == "(devel)" {
-			return "", false
-		}
-		if _, ok := parse(dep.Version); !ok {
-			return "", false
-		}
-		return strings.TrimPrefix(dep.Version, "v"), true
+		return moduleRelease(dep)
 	}
 	return "", false
+}
+
+// moduleRelease returns the release a module version names, following a
+// replacement. An empty or (devel) version, a pseudo-version (an untagged
+// commit), a +dirty build (a modified checkout) and an unparsable version
+// name no release.
+func moduleRelease(m *debug.Module) (string, bool) {
+	if m.Replace != nil {
+		m = m.Replace
+	}
+	v := m.Version
+	if v == "" || v == "(devel)" || module.IsPseudoVersion(v) || strings.HasSuffix(v, "+dirty") {
+		return "", false
+	}
+	if _, ok := parse(v); !ok {
+		return "", false
+	}
+	return strings.TrimPrefix(v, "v"), true
 }
 
 // SetForTesting makes Version return v until the returned restore function
