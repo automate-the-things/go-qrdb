@@ -641,7 +641,7 @@ func (s *BatchService) ExecuteEntity(ctx context.Context, req *BatchEntityReques
 			return nil, &InvalidEntityOpTypeError{OpType: op.Type}
 		}
 
-		key := []byte(entityKey(op.EntityType, op.ID))
+		key := []byte(EntityKey(op.EntityType, op.ID))
 		encoded, encErr := protocol.EncodeOp(protocolOp, key, op.Data, nil, 0)
 		if encErr != nil {
 			return nil, &EncodeRequestError{Err: encErr}

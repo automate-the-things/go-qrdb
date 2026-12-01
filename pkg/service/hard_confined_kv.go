@@ -225,7 +225,7 @@ func (h *hardConfinedKV) ExistsWithConsistency(ctx context.Context, key string, 
 
 func (h *hardConfinedKV) PutEntity(ctx context.Context, req *PutEntityRequest) (*PutEntityResponse, error) {
 	if req != nil {
-		if key := entityKey(req.EntityType, req.ID); isHardConfinedKey(key) {
+		if key := EntityKey(req.EntityType, req.ID); isHardConfinedKey(key) {
 			return nil, &HardConfinedKeyError{Key: key}
 		}
 	}
@@ -234,7 +234,7 @@ func (h *hardConfinedKV) PutEntity(ctx context.Context, req *PutEntityRequest) (
 
 func (h *hardConfinedKV) GetEntity(ctx context.Context, req *GetEntityRequest) (*GetEntityResponse, error) {
 	if req != nil {
-		if key := entityKey(req.EntityType, req.ID); isHardConfinedKey(key) {
+		if key := EntityKey(req.EntityType, req.ID); isHardConfinedKey(key) {
 			return nil, &HardConfinedKeyError{Key: key}
 		}
 	}
@@ -243,7 +243,7 @@ func (h *hardConfinedKV) GetEntity(ctx context.Context, req *GetEntityRequest) (
 
 func (h *hardConfinedKV) DeleteEntity(ctx context.Context, req *DeleteEntityRequest) (*DeleteEntityResponse, error) {
 	if req != nil {
-		if key := entityKey(req.EntityType, req.ID); isHardConfinedKey(key) {
+		if key := EntityKey(req.EntityType, req.ID); isHardConfinedKey(key) {
 			return nil, &HardConfinedKeyError{Key: key}
 		}
 	}

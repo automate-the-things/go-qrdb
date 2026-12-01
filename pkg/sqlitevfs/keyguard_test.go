@@ -288,3 +288,148 @@ func TestKeyGuardBatch_ImportCommitDelegatesWithCallerContext(t *testing.T) {
 		t.Fatalf("import context lost the caller's values: %v", got)
 	}
 }
+
+// entityKV records the entity writes that reach it.
+type entityKV struct {
+	service.MVCCKVServicer
+	calls []string
+}
+
+func (e *entityKV) PutEntity(context.Context, *service.PutEntityRequest) (*service.PutEntityResponse, error) {
+	e.calls = append(e.calls, "PutEntity")
+	return &service.PutEntityResponse{}, nil
+}
+
+func (e *entityKV) DeleteEntity(context.Context, *service.DeleteEntityRequest) (*service.DeleteEntityResponse, error) {
+	e.calls = append(e.calls, "DeleteEntity")
+	return &service.DeleteEntityResponse{}, nil
+}
+
+// entityBatch records the entity batches that reach it.
+type entityBatch struct {
+	service.BatchServicer
+	calls int
+}
+
+func (e *entityBatch) ExecuteEntity(context.Context, *service.BatchEntityRequest) (*service.BatchEntityResponse, error) {
+	e.calls++
+	return &service.BatchEntityResponse{}, nil
+}
+
+// entityTxn records the entity transactions that reach it.
+type entityTxn struct {
+	service.TransactionServicer
+	calls int
+}
+
+func (e *entityTxn) ExecuteEntity(context.Context, *service.TransactionEntityRequest) (*service.TransactionEntityResponse, error) {
+	e.calls++
+	return &service.TransactionEntityResponse{}, nil
+}
+
+// sqliteEntityIDs are entity ids whose composed key (type "sqlite") is a
+// SQLite database's meta or page key.
+var sqliteEntityIDs = []string{"app.db/meta", "app.db/page/1"}
+
+func TestRefuseEntityKey(t *testing.T) {
+	for _, id := range sqliteEntityIDs {
+		var keyErr *service.SQLiteKeyError
+		if err := RefuseEntityKey("sqlite", id); !errors.As(err, &keyErr) {
+			t.Fatalf("RefuseEntityKey(sqlite, %q) = %v, want SQLiteKeyError", id, err)
+		}
+	}
+	if err := RefuseEntityKey("user", "app.db/meta"); err != nil {
+		t.Fatalf("RefuseEntityKey(user) = %v, want nil", err)
+	}
+}
+
+func TestEntityWritesRefuseSQLiteKeys(t *testing.T) {
+	ctx := context.Background()
+	writes := []struct {
+		name string
+		call func(id string, et service.EntityType) (inner func() int, err error)
+	}{
+		{"KeyGuardKV.PutEntity", func(id string, et service.EntityType) (func() int, error) {
+			in := &entityKV{}
+			_, err := GuardKV(in).PutEntity(ctx, &service.PutEntityRequest{EntityType: et, ID: id})
+			return func() int { return len(in.calls) }, err
+		}},
+		{"KeyGuardKV.DeleteEntity", func(id string, et service.EntityType) (func() int, error) {
+			in := &entityKV{}
+			_, err := GuardKV(in).DeleteEntity(ctx, &service.DeleteEntityRequest{EntityType: et, ID: id})
+			return func() int { return len(in.calls) }, err
+		}},
+		{"KeyGuardBatch.ExecuteEntity", func(id string, et service.EntityType) (func() int, error) {
+			in := &entityBatch{}
+			_, err := GuardBatch(in).ExecuteEntity(ctx, &service.BatchEntityRequest{Ops: []service.BatchEntityOp{
+				{Type: "put", EntityType: "user", ID: "a"},
+				{Type: "put", EntityType: et, ID: id},
+			}})
+			return func() int { return in.calls }, err
+		}},
+		{"GuardedMVCC.PutEntity", func(id string, et service.EntityType) (func() int, error) {
+			in := &entityKV{}
+			_, err := GuardMVCC(in, nil, nil).PutEntity(ctx, &service.PutEntityRequest{EntityType: et, ID: id})
+			return func() int { return len(in.calls) }, err
+		}},
+		{"GuardedMVCC.DeleteEntity", func(id string, et service.EntityType) (func() int, error) {
+			in := &entityKV{}
+			_, err := GuardMVCC(in, nil, nil).DeleteEntity(ctx, &service.DeleteEntityRequest{EntityType: et, ID: id})
+			return func() int { return len(in.calls) }, err
+		}},
+		{"KeyGuardTxn.ExecuteEntity success", func(id string, et service.EntityType) (func() int, error) {
+			in := &entityTxn{}
+			_, err := GuardTxn(in).ExecuteEntity(ctx, &service.TransactionEntityRequest{
+				Compares: []service.EntityCompare{{EntityType: "sqlite", ID: "app.db/meta"}},
+				Success:  []service.TransactionEntityOp{{Type: "put", EntityType: et, ID: id}},
+			})
+			return func() int { return in.calls }, err
+		}},
+		{"KeyGuardTxn.ExecuteEntity failure", func(id string, et service.EntityType) (func() int, error) {
+			in := &entityTxn{}
+			_, err := GuardTxn(in).ExecuteEntity(ctx, &service.TransactionEntityRequest{
+				Failure: []service.TransactionEntityOp{{Type: "delete", EntityType: et, ID: id}},
+			})
+			return func() int { return in.calls }, err
+		}},
+	}
+	for _, w := range writes {
+		t.Run(w.name, func(t *testing.T) {
+			for _, id := range sqliteEntityIDs {
+				calls, err := w.call(id, "sqlite")
+				var keyErr *service.SQLiteKeyError
+				if !errors.As(err, &keyErr) {
+					t.Fatalf("%s(sqlite/%s) = %v, want SQLiteKeyError", w.name, id, err)
+				}
+				if calls() != 0 {
+					t.Fatalf("%s(sqlite/%s) reached the inner service", w.name, id)
+				}
+			}
+			calls, err := w.call("app.db/meta", "user")
+			if err != nil {
+				t.Fatalf("%s(user entity) = %v", w.name, err)
+			}
+			if calls() != 1 {
+				t.Fatalf("%s(user entity) reached the inner service %d times, want 1", w.name, calls())
+			}
+		})
+	}
+}
+
+func TestGuardTxn_WrapsOnce(t *testing.T) {
+	if GuardTxn(nil) != nil {
+		t.Fatal("GuardTxn(nil) != nil")
+	}
+	once := GuardTxn(&entityTxn{})
+	if _, ok := once.(KeyGuardTxn); !ok {
+		t.Fatalf("GuardTxn = %T, want KeyGuardTxn", once)
+	}
+	twice := GuardTxn(once)
+	inner, ok := twice.(KeyGuardTxn)
+	if !ok {
+		t.Fatalf("GuardTxn(GuardTxn) = %T, want KeyGuardTxn", twice)
+	}
+	if _, nested := inner.TransactionServicer.(KeyGuardTxn); nested {
+		t.Fatal("GuardTxn wrapped an already guarded service again")
+	}
+}

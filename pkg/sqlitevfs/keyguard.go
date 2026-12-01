@@ -165,3 +165,79 @@ func (b KeyGuardBatch) ImportCommit(ctx context.Context, sessionID string) (*ser
 		return RefuseKey([]byte(key))
 	}), sessionID)
 }
+
+// RefuseEntityKey refuses the entity (t, id) when its composed storage key
+// (service.EntityKey) belongs to a SQLite database (see RefuseKey). Without
+// it an entity write names sqlite/<db>/meta or a page directly and seeds a
+// database past its entitlement and the count cap.
+func RefuseEntityKey(t service.EntityType, id string) error {
+	return RefuseKey([]byte(service.EntityKey(t, id)))
+}
+
+// PutEntity refuses an entity whose key is a SQLite key, else delegates.
+func (k KeyGuardKV) PutEntity(ctx context.Context, req *service.PutEntityRequest) (*service.PutEntityResponse, error) {
+	if req != nil {
+		if err := RefuseEntityKey(req.EntityType, req.ID); err != nil {
+			return nil, err
+		}
+	}
+	return k.KVServicer.PutEntity(ctx, req)
+}
+
+// DeleteEntity refuses an entity whose key is a SQLite key, else delegates.
+func (k KeyGuardKV) DeleteEntity(ctx context.Context, req *service.DeleteEntityRequest) (*service.DeleteEntityResponse, error) {
+	if req != nil {
+		if err := RefuseEntityKey(req.EntityType, req.ID); err != nil {
+			return nil, err
+		}
+	}
+	return k.KVServicer.DeleteEntity(ctx, req)
+}
+
+// ExecuteEntity refuses an entity batch when one of its ops names a SQLite
+// key, else delegates. It proposes its ops directly, never through Execute,
+// so the embedded method would bypass RefuseBatch.
+func (b KeyGuardBatch) ExecuteEntity(ctx context.Context, req *service.BatchEntityRequest) (*service.BatchEntityResponse, error) {
+	if req != nil {
+		for _, op := range req.Ops {
+			if err := RefuseEntityKey(op.EntityType, op.ID); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return b.BatchServicer.ExecuteEntity(ctx, req)
+}
+
+// GuardTxn returns txn refusing entity transactions that write SQLite keys.
+// A nil txn stays nil and an already guarded txn is returned unchanged.
+func GuardTxn(txn service.TransactionServicer) service.TransactionServicer {
+	if txn == nil {
+		return nil
+	}
+	if _, guarded := txn.(KeyGuardTxn); guarded {
+		return txn
+	}
+	return KeyGuardTxn{TransactionServicer: txn}
+}
+
+// KeyGuardTxn is a TransactionServicer whose ExecuteEntity refuses a
+// Success or Failure op naming a SQLite key. Plain Execute and
+// ExecuteWithMode pass through: the VFS commits its pages there and the
+// admission gate covers them. Entity compares are reads and stay allowed.
+type KeyGuardTxn struct {
+	service.TransactionServicer
+}
+
+// ExecuteEntity refuses a transaction writing a SQLite key, else delegates.
+func (t KeyGuardTxn) ExecuteEntity(ctx context.Context, req *service.TransactionEntityRequest) (*service.TransactionEntityResponse, error) {
+	if req != nil {
+		for _, ops := range [][]service.TransactionEntityOp{req.Success, req.Failure} {
+			for _, op := range ops {
+				if err := RefuseEntityKey(op.EntityType, op.ID); err != nil {
+					return nil, err
+				}
+			}
+		}
+	}
+	return t.TransactionServicer.ExecuteEntity(ctx, req)
+}

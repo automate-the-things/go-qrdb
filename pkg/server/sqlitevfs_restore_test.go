@@ -45,7 +45,7 @@ const restoreStageCommitID = "0123456789abcdef0123456789abcdef"
 // newRestoreStore returns a page store of database wiringDB over tenantID's
 // services in reg, without a writer lock (the default), so two stores can
 // hold open write transactions at once.
-func newRestoreStore(t *testing.T, reg service.Registry, tenantID string) *wiringStore {
+func newRestoreStore(t *testing.T, reg service.Registry, tenantID string, opts ...sqlitevfs.Option) *wiringStore {
 	t.Helper()
 	mvccSvc, err := reg.MVCCService(tenantID, lockTestDB)
 	if err != nil {
@@ -67,7 +67,7 @@ func newRestoreStore(t *testing.T, reg service.Registry, tenantID string) *wirin
 	if err != nil {
 		t.Fatalf("NewServiceBackend: %v", err)
 	}
-	s, err := sqlitevfs.NewStore(backend, wiringDB)
+	s, err := sqlitevfs.NewStore(backend, wiringDB, opts...)
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
@@ -579,9 +579,11 @@ func TestSQLiteVFSRestore_StockSQLiteSeesRestore(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx := t.Context()
 			reg := build(t).registry
-			a := newRestoreStore(t, reg, lockTenantA)
+			// The VFS refuses a Store with no writer mode; two connections
+			// committing across each other is the optimistic mode.
+			a := newRestoreStore(t, reg, lockTenantA, sqlitevfs.WithOptimistic())
 			dbA := bindingOpen(t, stores, name+"-restore-a", a.store)
-			dbB := bindingOpen(t, stores, name+"-restore-b", newRestoreStore(t, reg, lockTenantA).store)
+			dbB := bindingOpen(t, stores, name+"-restore-b", newRestoreStore(t, reg, lockTenantA, sqlitevfs.WithOptimistic()).store)
 
 			bindingExec(t, dbA, "create table t(id integer primary key, v blob)")
 			bindingExec(t, dbA, "insert into t(id, v) values(1, randomblob(300)), (2, randomblob(300))")
@@ -610,7 +612,7 @@ func TestSQLiteVFSRestore_StockSQLiteSeesRestore(t *testing.T) {
 			// The refused commit told the connection; it, and a fresh one,
 			// read R's rows, and integrity_check (in bindingState) is ok.
 			var n, sum int64
-			fresh := bindingOpen(t, stores, name+"-restore-fresh", newRestoreStore(t, reg, lockTenantA).store)
+			fresh := bindingOpen(t, stores, name+"-restore-fresh", newRestoreStore(t, reg, lockTenantA, sqlitevfs.WithOptimistic()).store)
 			for label, db := range map[string]*sql.DB{"dbA": dbA, "fresh": fresh} {
 				if n, sum = bindingState(t, db); n != 2 || sum != 3 {
 					t.Fatalf("%s rows after the restore = %d (ids sum %d), want R's 2 (3)", label, n, sum)

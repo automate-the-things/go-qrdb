@@ -359,13 +359,15 @@ func withSQLiteAdmission(svcs *DatabaseServices, tenantID string, adm *sqliteAdm
 	return &out
 }
 
-// withSQLiteKeyGuard returns svcs with its KV and batch services refusing
-// writes to the keys of a SQLite database, which only the gated
-// transaction service writes.
+// withSQLiteKeyGuard returns svcs with its KV and batch services, and the
+// transaction service's entity transactions, refusing writes to the keys of
+// a SQLite database, which only the gated transaction service's plain
+// Execute writes.
 func withSQLiteKeyGuard(svcs *DatabaseServices) *DatabaseServices {
 	out := *svcs
 	out.KV = sqlitevfs.GuardKV(svcs.KV)
 	out.Batch = sqlitevfs.GuardBatch(svcs.Batch)
+	out.Transaction = sqlitevfs.GuardTxn(svcs.Transaction)
 	return &out
 }
 

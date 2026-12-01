@@ -402,3 +402,23 @@ func (g *GuardedMVCC) PutWithLeaseAndMode(ctx context.Context, key string, value
 	}
 	return g.MVCCKVServicer.PutWithLeaseAndMode(ctx, key, value, leaseID, mode)
 }
+
+// PutEntity refuses an entity whose key is a SQLite key, else delegates.
+func (g *GuardedMVCC) PutEntity(ctx context.Context, req *service.PutEntityRequest) (*service.PutEntityResponse, error) {
+	if req != nil {
+		if err := RefuseEntityKey(req.EntityType, req.ID); err != nil {
+			return nil, err
+		}
+	}
+	return g.MVCCKVServicer.PutEntity(ctx, req)
+}
+
+// DeleteEntity refuses an entity whose key is a SQLite key, else delegates.
+func (g *GuardedMVCC) DeleteEntity(ctx context.Context, req *service.DeleteEntityRequest) (*service.DeleteEntityResponse, error) {
+	if req != nil {
+		if err := RefuseEntityKey(req.EntityType, req.ID); err != nil {
+			return nil, err
+		}
+	}
+	return g.MVCCKVServicer.DeleteEntity(ctx, req)
+}

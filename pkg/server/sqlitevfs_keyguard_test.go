@@ -210,3 +210,55 @@ func TestSQLiteKeyGuard_MVCCWritesIntoADatabaseAreRefused(t *testing.T) {
 		})
 	}
 }
+
+// An entity write composes its storage key as "{type}/{id}", so the entity
+// (sqlite, app.db/meta) names sqlite/app.db/meta: every entity write path
+// of the scoped services refuses it, and no database is counted.
+func TestSQLiteKeyGuard_EntityWritesIntoADatabaseAreRefused(t *testing.T) {
+	for name, build := range lockScenes {
+		t.Run(name, func(t *testing.T) {
+			fakes := &admitFakes{allowed: true, max: 4}
+			reg := build(t).registry
+			svcs := gatedServices(t, reg, lockTenantA, fakes)
+			kv, err := reg.KVService(lockTenantA, lockTestDB)
+			if err != nil {
+				t.Fatalf("KVService: %v", err)
+			}
+			batch, err := reg.BatchService(lockTenantA, lockTestDB)
+			if err != nil {
+				t.Fatalf("BatchService: %v", err)
+			}
+			// The scene registry has no SQLite admission of its own: admit
+			// its KV and batch services with the same fakes.
+			plain := withSQLiteAdmission(&DatabaseServices{KV: kv, Batch: batch}, lockTenantA, fakes.admission())
+			svcs.KV, svcs.Batch = plain.KV, plain.Batch
+			if svcs.KV == nil || svcs.Batch == nil || svcs.MVCC == nil || svcs.Transaction == nil {
+				t.Fatal("scoped services lack KV, batch, MVCC or transaction")
+			}
+			ctx := t.Context()
+			const et, id = service.EntityType("sqlite"), "app.db/meta"
+			writes := map[string]error{}
+			_, writes["KV PutEntity"] = svcs.KV.PutEntity(ctx, &service.PutEntityRequest{EntityType: et, ID: id, Data: []byte("x")})
+			_, writes["KV DeleteEntity"] = svcs.KV.DeleteEntity(ctx, &service.DeleteEntityRequest{EntityType: et, ID: id})
+			_, writes["Batch ExecuteEntity"] = svcs.Batch.ExecuteEntity(ctx, &service.BatchEntityRequest{Ops: []service.BatchEntityOp{{Type: "put", EntityType: et, ID: id, Data: []byte("x")}}})
+			_, writes["MVCC PutEntity"] = svcs.MVCC.PutEntity(ctx, &service.PutEntityRequest{EntityType: et, ID: id, Data: []byte("x")})
+			_, writes["MVCC DeleteEntity"] = svcs.MVCC.DeleteEntity(ctx, &service.DeleteEntityRequest{EntityType: et, ID: id})
+			_, writes["Transaction ExecuteEntity"] = svcs.Transaction.ExecuteEntity(ctx, &service.TransactionEntityRequest{Success: []service.TransactionEntityOp{{Type: "put", EntityType: et, ID: id, Data: []byte("x")}}})
+			for op, err := range writes {
+				var owned *service.SQLiteKeyError
+				if !errors.As(err, &owned) || owned.Key != "sqlite/app.db/meta" {
+					t.Errorf("%s(sqlite/app.db/meta) = %v, want a SQLiteKeyError", op, err)
+				}
+			}
+			fakes.mu.Lock()
+			usage := fakes.usage
+			fakes.mu.Unlock()
+			if usage != 0 {
+				t.Fatalf("sqlite_databases usage after the refused entity writes = %d, want 0", usage)
+			}
+			if _, err := svcs.KV.PutEntity(ctx, &service.PutEntityRequest{EntityType: "user", ID: id, Data: []byte("x")}); err != nil {
+				t.Fatalf("KV PutEntity outside a SQLite database = %v, want nil", err)
+			}
+		})
+	}
+}

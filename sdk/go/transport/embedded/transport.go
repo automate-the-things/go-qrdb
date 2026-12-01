@@ -468,6 +468,7 @@ func New(kvSvc service.KVServicer, adminSvc service.AdminServicer, opts ...Optio
 	t.kvSvc = sqlitevfs.GuardKV(t.kvSvc)
 	t.batchSvc = sqlitevfs.GuardBatch(t.batchSvc)
 	t.mvccSvc = sqlitevfs.GuardMVCC(t.mvccSvc, t.txSvc, t.sqliteRestoreLocks)
+	t.txSvc = sqlitevfs.GuardTxn(t.txSvc)
 	t.watchSvc = service.NewHardConfinedWatch(t.watchSvc)
 	if t.countWatch {
 		t.watchSvc = service.NewCountedWatch(t.watchSvc)
