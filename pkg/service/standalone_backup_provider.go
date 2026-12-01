@@ -388,7 +388,7 @@ func (p *LocalUnitProvider) RestoreUnit(ctx context.Context, unit BackupUnit, da
 			continue
 		}
 		src.Unit.Databases = unit.Databases
-		return loadUnit(ctx, src, data)
+		return loadUnit(ctx, src, data, p.fence)
 	}
 	return &BackupUnitNotFoundError{Unit: unit.Name()}
 }
@@ -692,7 +692,22 @@ func unitEmpty(_ context.Context, src StandaloneUnitSource) (bool, error) {
 // staged in one batch, the shard part is imported, and only then is the
 // batch committed. A failure after the target tenant was created for this
 // restore discards that tenant, so nothing of it is left behind.
-func loadUnit(ctx context.Context, src StandaloneUnitSource, data []byte) (err error) {
+func loadUnit(ctx context.Context, src StandaloneUnitSource, data []byte, fence BackupFence) (err error) {
+	// The write fence is held from the emptiness check through the import's
+	// commit, so no write lands between them: a write that starts meanwhile
+	// waits for the restore and then lands after the restored data (or is
+	// refused while the fence holds it), and the import never overwrites it.
+	// The import itself writes through the raw store and the shard's own
+	// import, beneath the fenced writers. The fence is released before the
+	// catalog record is written and before a created tenant is discarded,
+	// both of which go through the node's (fenced) services.
+	unfence, err := fence.Acquire(ctx)
+	if err != nil {
+		return err
+	}
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(unfence) }
+	defer release()
 	empty, err := unitEmpty(ctx, src)
 	if err != nil {
 		return err
@@ -701,6 +716,7 @@ func loadUnit(ctx context.Context, src StandaloneUnitSource, data []byte) (err e
 		return &RestoreTargetNotEmptyError{Unit: src.Unit.Name()}
 	}
 	defer func() {
+		release()
 		if err != nil && src.Created && src.Discard != nil {
 			if derr := src.Discard(ctx); derr != nil {
 				err = &BackupRestoreError{Err: fmt.Errorf("unit %s: %w (discarding the created tenant: %w)", src.Unit.Name(), err, derr)}
@@ -739,6 +755,7 @@ func loadUnit(ctx context.Context, src StandaloneUnitSource, data []byte) (err e
 			return err
 		}
 	}
+	release()
 	// The catalog record goes last: it is what makes the restored tenant a
 	// tenant of the node, so it never names one whose parts are not in.
 	if len(catalogPart) > 0 && src.Catalog != nil {

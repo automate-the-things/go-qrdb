@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"sort"
+	"sync"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/backend"
@@ -80,6 +81,97 @@ func TestStandaloneUnits_SystemDatabaseSelectionReadsMVCCKeys(t *testing.T) {
 	}
 	if keys, err := restored.ListAll(ctx, db2); err != nil || len(keys) != 0 {
 		t.Fatalf("db2 keys = %q, %v; want none", keys, err)
+	}
+}
+
+// onFence is the system unit's real write fence (the node's LocalBackend)
+// that runs fenced once the fence is held.
+type onFence struct {
+	host    *backend.LocalBackend
+	once    sync.Once
+	fenced  func()
+	entered chan struct{}
+}
+
+func (f *onFence) Fence(ctx context.Context) (func(), error) {
+	release, err := f.host.Fence(ctx)
+	if err != nil {
+		return nil, err
+	}
+	f.once.Do(func() {
+		close(f.entered)
+		f.fenced()
+	})
+	return release, nil
+}
+
+// TestStandaloneUnits_RestoreHoldsTheWriteFence pins Codex round 5 finding 3:
+// a system-database write that starts while an online --database restore
+// holds the system unit blocks on the node's write fence until the restore
+// has committed its import, then lands after the restored data; the import
+// never overwrites it.
+func TestStandaloneUnits_RestoreHoldsTheWriteFence(t *testing.T) {
+	ctx := context.Background()
+	srcStore := memory.NewStorage()
+	srcKV := kvOver(t, srcStore)
+	db1 := string(SystemDatabasePrefix("db1")[0])
+	for _, put := range [][2]string{{db1 + "a", "a1"}, {db1 + "b", "b1"}} {
+		if err := srcKV.Put(ctx, put[0], []byte(put[1])); err != nil {
+			t.Fatalf("Put %s: %v", put[0], err)
+		}
+	}
+	src := NewStandaloneUnits([]string{"db1"})
+	src.AttachSystem(srcStore, nopFencer{})
+	unit := service.BackupUnit{Kind: service.BackupUnitSystem, Databases: []string{"db1"}}
+	capture, err := src.Provider("").Capture(ctx, []service.BackupUnit{unit})
+	if err != nil {
+		t.Fatalf("Capture: %v", err)
+	}
+
+	dstStore := memory.NewStorage()
+	eng, err := engine.NewMVCCEngine(dstStore)
+	if err != nil {
+		t.Fatalf("NewMVCCEngine: %v", err)
+	}
+	host := backend.NewLocalBackend(eng)
+	t.Cleanup(func() { _ = host.Close() })
+	dstKV := service.NewKVService(host, 1)
+	type landed struct {
+		err         error
+		sawRestored bool
+	}
+	wrote := make(chan landed, 1)
+	fence := &onFence{host: host, entered: make(chan struct{})}
+	fence.fenced = func() {
+		// The restore holds the fence and has not checked or imported yet.
+		go func() {
+			perr := dstKV.Put(ctx, db1+"live", []byte("live"))
+			got, gerr := dstKV.Get(ctx, db1+"a")
+			wrote <- landed{err: perr, sawRestored: gerr == nil && string(got) == "a1"}
+		}()
+	}
+	dst := NewStandaloneUnits([]string{"db1"})
+	dst.AttachSystem(dstStore, fence)
+	if err := dst.Provider("").RestoreUnit(ctx, unit, capture.Units[0].Data); err != nil {
+		t.Fatalf("RestoreUnit: %v", err)
+	}
+	select {
+	case <-fence.entered:
+	default:
+		t.Fatal("the restore never took the write fence")
+	}
+	w := <-wrote
+	if w.err != nil {
+		t.Fatalf("concurrent Put: %v", w.err)
+	}
+	if !w.sawRestored {
+		t.Fatal("the concurrent write landed before the restore committed its import")
+	}
+	for key, want := range map[string]string{db1 + "a": "a1", db1 + "b": "b1", db1 + "live": "live"} {
+		got, err := dstKV.Get(ctx, key)
+		if err != nil || string(got) != want {
+			t.Fatalf("Get %s = %q, %v; want %q", key, got, err, want)
+		}
 	}
 }
 
