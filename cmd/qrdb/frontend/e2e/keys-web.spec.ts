@@ -245,6 +245,26 @@ test.describe("Web mode - recovery key", () => {
     await expect(card.getByTestId("recovery-key-status")).toHaveText(/No recovery key/, { timeout: 5_000 });
     expect(deletePin).toBe("5678");
   });
+
+  test("a failed status read shows the error and a retry restores the controls", async ({ page }) => {
+    let reads = 0;
+    await page.route("**/v1/barrier/officers", (route) => json(route, { officers: [] }));
+    await page.route("**/v1/barrier/recovery/status", (route) => {
+      reads += 1;
+      if (reads === 1) json(route, { error: "boom" }, 500);
+      else json(route, { hasKeys: false });
+    });
+    await openKeys(page);
+
+    const card = page.getByTestId("recovery-officers-card");
+    await expect(card.getByTestId("recovery-status-error")).toContainText("boom", { timeout: LOAD_TIMEOUT });
+    await expect(card.getByTestId("recovery-key-status")).toHaveCount(0);
+
+    await card.getByTestId("recovery-status-retry").click();
+    await expect(card.getByTestId("recovery-key-status")).toHaveText(/No recovery key/, { timeout: 5_000 });
+    await expect(card.getByTestId("recovery-generate-toggle")).toBeVisible();
+    await expect(card.getByTestId("recovery-status-error")).toHaveCount(0);
+  });
 });
 
 test.describe("Web mode - credential rotation policy", () => {

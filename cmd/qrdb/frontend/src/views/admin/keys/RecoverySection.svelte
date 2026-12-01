@@ -24,6 +24,8 @@
   /** null while unread or when this client cannot read it. */
   let hasKeys = $state<boolean | null>(null);
   let unavailable = $state(false);
+  /** A status read that failed for another reason than "not available here". */
+  let statusError = $state("");
   let generating = $state(false);
   let threshold = $state("2");
   let soPin = $state("");
@@ -37,11 +39,16 @@
   }
 
   async function loadStatus(): Promise<void> {
+    statusError = "";
     try {
       hasKeys = await client.seal.hasRecoveryKeys();
+      unavailable = false;
     } catch (err: unknown) {
       hasKeys = null;
       unavailable = isUnavailable(err);
+      if (!unavailable) {
+        statusError = err instanceof Error && err.message !== "" ? err.message : "The recovery-key status could not be read";
+      }
     }
   }
 
@@ -117,6 +124,11 @@
     </div>
   {:else if unavailable}
     <KeysNotice tone="info">This client cannot manage the recovery key. Use the web console or the qrdb CLI.</KeysNotice>
+  {:else if statusError !== ""}
+    <div class="flex flex-col items-start gap-2" data-testid="recovery-status-error">
+      <KeysNotice tone="danger">{statusError}</KeysNotice>
+      <Button variant="secondary" size="sm" onclick={() => void loadStatus()} data-testid="recovery-status-retry">Retry</Button>
+    </div>
   {/if}
 
   {#if generating && hasKeys === false}
