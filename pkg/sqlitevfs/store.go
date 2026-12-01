@@ -25,6 +25,8 @@ import (
 	"sort"
 	"sync"
 	"time"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
 
 // Backend is the versioned key-value store the page store reads and commits
@@ -415,6 +417,9 @@ func (s *Store) ImageAt(ctx context.Context, rev int64) ([]ImageKey, error) {
 	if enc, err := meta.MarshalBinary(); err == nil && int64(len(enc)) > metaBytes {
 		metaBytes = int64(len(enc))
 	}
+	if err := s.checkRestorePageCount(meta); err != nil {
+		return nil, err
+	}
 	out := make([]ImageKey, 0, int(meta.PageCount)+1)
 	out = append(out, ImageKey{Key: string(s.metaKey), Bytes: metaBytes})
 	for pgno := uint32(1); pgno <= meta.PageCount && pgno != 0; pgno++ {
@@ -425,6 +430,20 @@ func (s *Store) ImageAt(ctx context.Context, rev int64) ([]ImageKey, error) {
 		out = append(out, ImageKey{Key: string(key), Bytes: int64(meta.PageSize)})
 	}
 	return out, nil
+}
+
+// checkRestorePageCount refuses a restore image whose metadata declares
+// more keys (its pages plus the metadata record) than one restore may span,
+// service.MaxRestoreKeys. The page count is tenant-controlled metadata, so
+// it is bounded before any plan is allocated or any page enumerated.
+func (s *Store) checkRestorePageCount(meta Meta) error {
+	if int64(meta.PageCount)+1 > int64(service.MaxRestoreKeys) {
+		return &service.RestoreScopeTooLargeError{
+			Limit: service.MaxRestoreKeys,
+			Scope: fmt.Sprintf("sqlite database %q", s.db),
+		}
+	}
+	return nil
 }
 
 // Begin starts a transaction: it pins the backend's current revision and
@@ -593,6 +612,11 @@ func (s *Store) restoreOnce(ctx context.Context, rev, observed int64) (int64, er
 	target, targetFound, err := s.readMeta(ctx, rev)
 	if err != nil {
 		return 0, err
+	}
+	if targetFound {
+		if err := s.checkRestorePageCount(target); err != nil {
+			return 0, err
+		}
 	}
 	var t *Txn
 	if observed >= 0 {

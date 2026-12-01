@@ -19,6 +19,8 @@ import (
 	"context"
 	"errors"
 	"testing"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
 
 // pageFailBackend fails every read of a page key of db, and nothing else.
@@ -303,6 +305,58 @@ func TestStoreImageAt(t *testing.T) {
 		}
 		if _, err := s.ImageAt(ctx, rev); err == nil {
 			t.Fatal("ImageAt accepted a corrupt meta record")
+		}
+	})
+}
+
+// commitForgedMeta writes a well-formed meta record declaring pageCount
+// pages (none of which exist) and returns its revision. A plain
+// transaction can store such a record, so its page count is
+// tenant-controlled.
+func commitForgedMeta(t *testing.T, b *MVCCBackend, db string, pageCount uint32) int64 {
+	t.Helper()
+	metaKey, _ := MetaKey(db)
+	raw, err := (&Meta{FormatVersion: FormatVersion, PageSize: 4096, PageCount: pageCount}).MarshalBinary()
+	if err != nil {
+		t.Fatalf("MarshalBinary: %v", err)
+	}
+	rev, err := b.Commit(t.Context(), nil, map[string][]byte{string(metaKey): raw}, nil)
+	if err != nil {
+		t.Fatalf("Commit forged meta: %v", err)
+	}
+	return rev
+}
+
+// TestStoreRestoreBoundsForgedPageCount: a meta declaring more pages than
+// one restore may span is refused with RestoreScopeTooLargeError before a
+// plan is allocated or a page enumerated, by ImageAt and by a direct
+// restore alike; a meta just under the cap still plans.
+func TestStoreRestoreBoundsForgedPageCount(t *testing.T) {
+	ctx := t.Context()
+
+	t.Run("a forged huge page count is refused", func(t *testing.T) {
+		b := newTestBackend(t)
+		s := newTestStore(t, b, "app.db")
+		rev := commitForgedMeta(t, b, "app.db", 0xffffffff)
+		var tooLarge *service.RestoreScopeTooLargeError
+		if _, err := s.ImageAt(ctx, rev); !errors.As(err, &tooLarge) {
+			t.Fatalf("ImageAt over a forged page count = %v, want RestoreScopeTooLargeError", err)
+		}
+		if _, err := s.RestoreToRevision(ctx, rev); !errors.As(err, &tooLarge) {
+			t.Fatalf("RestoreToRevision to a forged page count = %v, want RestoreScopeTooLargeError", err)
+		}
+	})
+
+	t.Run("a page count under the cap plans", func(t *testing.T) {
+		b := newTestBackend(t)
+		s := newTestStore(t, b, "app.db")
+		rev := commitForgedMeta(t, b, "app.db", uint32(service.MaxRestoreKeys-1))
+		plan, err := s.ImageAt(ctx, rev)
+		if err != nil {
+			t.Fatalf("ImageAt: %v", err)
+		}
+		if len(plan) != service.MaxRestoreKeys {
+			t.Fatalf("plan has %d keys, want %d", len(plan), service.MaxRestoreKeys)
 		}
 	})
 }
