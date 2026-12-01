@@ -13,7 +13,10 @@ import (
 // when a need failed or skipped, so the gate fails closed (Codex on #1680).
 // ci-template v1.64 (#1837): a merge_group run keeps always() as a pull
 // request does, so a cancelled queue run still posts a failing gate.
-const ciGateIf = "${{ (startsWith(github.event_name, 'pull_request') || github.event_name == 'merge_group') && always() || !cancelled() }}"
+// ci-template v1.67 (Tenant Agent order 2026-12-01 18:17Z): with the
+// repository variable CI_MERGE_QUEUE `true`, a pull request's gate takes
+// !cancelled(); merge_group keeps always().
+const ciGateIf = "${{ (github.event_name == 'merge_group' || (startsWith(github.event_name, 'pull_request') && vars.CI_MERGE_QUEUE != 'true')) && always() || !cancelled() }}"
 
 // ciGateIfProblem returns "" when cond, whitespace collapsed, is ciGateIf,
 // and otherwise what is wrong with it.
@@ -47,12 +50,13 @@ func TestCIGateIfCanFail(t *testing.T) {
 		"no condition (success() by default)":                             "",
 		"pull_request only, no pull_request_target":                       "${{ github.event_name == 'pull_request' && always() || !cancelled() }}",
 		"no merge_group (a cancelled queue run skips the required check)": "${{ startsWith(github.event_name, 'pull_request') && always() || !cancelled() }}",
+		"the v1.64 gate (no CI_MERGE_QUEUE)":                              "${{ (startsWith(github.event_name, 'pull_request') || github.event_name == 'merge_group') && always() || !cancelled() }}",
 	} {
 		if ciGateIfProblem(cond) == "" {
 			t.Errorf("%s: %q passed", name, cond)
 		}
 	}
-	if p := ciGateIfProblem("${{  (startsWith(github.event_name, 'pull_request')\n  || github.event_name == 'merge_group')\n  && always() || !cancelled() }}"); p != "" {
+	if p := ciGateIfProblem("${{  (github.event_name == 'merge_group'\n  || (startsWith(github.event_name, 'pull_request') && vars.CI_MERGE_QUEUE != 'true'))\n  && always() || !cancelled() }}"); p != "" {
 		t.Errorf("a reflowed copy of the expression failed: %s", p)
 	}
 }

@@ -78,14 +78,17 @@ const (
 	// fullTierEventIf is the full tier's event condition (ci-template v1.41,
 	// ruling 742 (2), #1708 item 3): every event, a non-draft pull request
 	// included, but a workflow_dispatch off main. ci.yml's env evaluates it
-	// into CI_FULL_TIER, which the full-tier steps read.
-	fullTierEventIf = "github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'"
+	// into CI_FULL_TIER, which the full-tier steps read. ci-template v1.67
+	// (Tenant Agent order 2026-12-01 18:17Z, replacing 742 (2)): a
+	// pull_request run is the fast tier unless the PR is labelled ci:full;
+	// the merge_group run is the full tier.
+	fullTierEventIf = "(github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full'))"
 
 	// fullTierIf is the condition every full-tier job carries: the event
 	// condition and the code tier's, so a docs-only pull request skips the
 	// full jobs as it skips the code jobs. A job-level `if:` cannot read env,
 	// so each full-tier job repeats it.
-	fullTierIf = "(" + fullTierEventIf + ") && " + codeTierIf
+	fullTierIf = fullTierEventIf + " && " + codeTierIf
 
 	// fullTierGateEnv is ci-gate's FULL_TIER: the workflow's CI_FULL_TIER on
 	// every run but a docs-only pull request, whose full-job skips it excuses.
@@ -147,7 +150,8 @@ const (
 	tierPull = "pull"
 
 	// pullTierIf is a pull job's `if:` and pullTierGateEnv ci-gate's PULL.
-	pullTierIf      = "${{ github.event_name == 'pull_request' && !github.event.pull_request.draft }}"
+	// v1.67: never on a held run (preflight's verdict `held`).
+	pullTierIf      = "${{ github.event_name == 'pull_request' && !github.event.pull_request.draft && needs.preflight.outputs.verdict != 'held' }}"
 	pullTierGateEnv = "${{ github.event_name == 'pull_request' }}"
 
 	// ciGateJob is the one required check.
@@ -309,8 +313,16 @@ type ciWorkflow struct {
 // tierCondition is a job's `if:` as the tier checks read it: without the
 // draft skip, which is not a tier.
 func tierCondition(cond string) string {
-	return withoutDraftSkip(cond)
+	c := withoutDraftSkip(cond)
+	if c == "("+heldSkipCondition+")" || c == heldSkipCondition {
+		return ""
+	}
+	return c
 }
+
+// heldSkipCondition is ci-template v1.67's held-run skip: like the draft
+// skip, it selects no tier (a held pull request run skips every job).
+const heldSkipCondition = "needs.preflight.outputs.verdict != 'held'"
 
 // readCIBody reads ci.yml.
 func readCIBody(t *testing.T) string {
@@ -420,7 +432,9 @@ func ciTierProblems(wf ciWorkflow) []string {
 	}
 	diffStep := false
 	for _, s := range wf.Jobs[changesJob].Steps {
-		if !strings.Contains(s.Run, `[ "$EVENT" = pull_request ]`) {
+		// ci-template v1.67's guard step (guardStepName) also tests
+		// `[ "$EVENT" = pull_request ]`, to hold a run; it is not the diff step.
+		if !strings.Contains(s.Run, `[ "$EVENT" = pull_request ]`) || s.Name == guardStepName {
 			continue
 		}
 		diffStep = true

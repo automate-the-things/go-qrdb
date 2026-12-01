@@ -127,6 +127,10 @@ const (
 	// runnerSelectStep is preflight's step that writes runner and
 	// runner_docker; its env names github.server_url.
 	runnerSelectStep = "- name: Balanced runner pool (ruling 1137)\n"
+	// holdStep is preflight's ci-template v1.67 step that holds a pull
+	// request run; its env names github.server_url (the live PR is read on
+	// github.com only). The strip ends at the next step, go-qrdb's guard.
+	holdStep = "- name: Hold a pull request run (v1.67)\n"
 	// selfHostedWaiver opens the waiver a self-hosted runs-on line carries:
 	// `# self-hosted: <category>: <reason>` (owner rulings 999 and 1006).
 	selfHostedWaiver = "# self-hosted: "
@@ -633,7 +637,9 @@ func TestCIServerURLAbsentFromCI(t *testing.T) {
 	// ci-template v1.53 (ruling 1087) also names it in preflight's v1.52
 	// runs-on (preflightRunsOn, exact) and in the env of the step Balanced
 	// runner pool (ruling 1137), which selects no self-hosted runner off
-	// github.com. Those three are stripped; any other server_url fails.
+	// github.com. ci-template v1.67 names it in the env of the step Hold a
+	// pull request run (v1.67), which reads the live PR on github.com only.
+	// Those four are stripped; any other server_url fails.
 	body := readCIBody(t)
 	if i := strings.Index(body, runnerLabelsStep); i >= 0 {
 		if end := strings.Index(body[i:], "\n          PY\n"); end >= 0 {
@@ -641,9 +647,11 @@ func TestCIServerURLAbsentFromCI(t *testing.T) {
 		}
 	}
 	body = strings.Replace(body, "runs-on: "+preflightRunsOn, "", 1)
-	if i := strings.Index(body, runnerSelectStep); i >= 0 {
-		if end := strings.Index(body[i:], "\n      - "); end >= 0 {
-			body = body[:i] + body[i+end:]
+	for _, step := range []string{holdStep, runnerSelectStep} {
+		if i := strings.Index(body, step); i >= 0 {
+			if end := strings.Index(body[i:], "\n      - "); end >= 0 {
+				body = body[:i] + body[i+end:]
+			}
 		}
 	}
 	if strings.Contains(body, "server_url") {
@@ -657,8 +665,9 @@ const runnerLabelsStep = "- name: Runner labels (ruling 633)\n"
 
 // runnerLabelsTestsStep runs the Python gate's own accepting and rejecting
 // cases before the gate, so CI goes red when the gate stops refusing
-// (go-qrdb #1642's Codex review).
-const runnerLabelsTestsStep = "- name: Runner labels tests (go-qrdb #1642)\n        run: python3 -I .github/workflows/testdata/runner-labels-tests.py\n"
+// (go-qrdb #1642's Codex review). This and the steps below carry ci-template
+// v1.67's held-run skip.
+const runnerLabelsTestsStep = "- name: Runner labels tests (go-qrdb #1642)\n        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67\n        run: python3 -I .github/workflows/testdata/runner-labels-tests.py\n"
 
 func TestCIRunnerLabelsStepPresent(t *testing.T) {
 	body := readCIBody(t)
@@ -688,13 +697,13 @@ func TestCIRunnerLabelsStepPresent(t *testing.T) {
 // expression evaluator from code-review-v51210-tests.py; supersedeTestsStep
 // runs the supersede job's cancel-step tests (#1708).
 const (
-	runnerSelectTestsStep     = "- name: Runner select tests (go-qrdb #1671)\n        run: python3 -I .github/workflows/testdata/runner-select-tests.py\n"
-	lanMaskTestsStep          = "- name: LAN mask tests (go-qrdb #1671)\n        run: python3 -I .github/workflows/testdata/ci-mask-lan-tests.py\n"
-	jobOutputHandoffTestsStep = "- name: Job output handoff tests (ci-template v1.54)\n        run: python3 -I .github/workflows/testdata/job-output-handoff-tests.py\n"
-	rowJobTestsStep           = "- name: Row job tests (ci-template v1.55)\n        run: python3 -I .github/workflows/testdata/row-job-tests.py\n"
-	specRoadmapCheckTestsStep = "- name: SPEC and ROADMAP check tests (ci-template v1.56)\n        run: python3 -I .github/workflows/testdata/spec-roadmap-check-tests.py\n"
-	codeReviewTestsStep       = "- name: Code review workflow tests (v5.12.11)\n        run: python3 -I .github/workflows/testdata/code-review-v51211-tests.py\n"
-	supersedeTestsStep        = "- name: Supersede job tests (#1708)\n        run: python3 -I .github/workflows/testdata/code-review-supersede-tests.py\n"
+	runnerSelectTestsStep     = "- name: Runner select tests (go-qrdb #1671)\n        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67\n        run: python3 -I .github/workflows/testdata/runner-select-tests.py\n"
+	lanMaskTestsStep          = "- name: LAN mask tests (go-qrdb #1671)\n        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67\n        run: python3 -I .github/workflows/testdata/ci-mask-lan-tests.py\n"
+	jobOutputHandoffTestsStep = "- name: Job output handoff tests (ci-template v1.54)\n        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67\n        run: python3 -I .github/workflows/testdata/job-output-handoff-tests.py\n"
+	rowJobTestsStep           = "- name: Row job tests (ci-template v1.55)\n        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67\n        run: python3 -I .github/workflows/testdata/row-job-tests.py\n"
+	specRoadmapCheckTestsStep = "- name: SPEC and ROADMAP check tests (ci-template v1.56)\n        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67\n        run: python3 -I .github/workflows/testdata/spec-roadmap-check-tests.py\n"
+	codeReviewTestsStep       = "- name: Code review workflow tests (v5.12.11)\n        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67\n        run: python3 -I .github/workflows/testdata/code-review-v51211-tests.py\n"
+	supersedeTestsStep        = "- name: Supersede job tests (#1708)\n        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67\n        run: python3 -I .github/workflows/testdata/code-review-supersede-tests.py\n"
 )
 
 func TestCIRunnerSelectAndMaskTestsPresent(t *testing.T) {
