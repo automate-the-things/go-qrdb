@@ -62,6 +62,16 @@ func writeApplied(err error) bool {
 	return errors.As(err, &committed)
 }
 
+// releasable reports whether a failed transaction's reserved bytes may be
+// given back: only an error proving the write was not stored
+// (service.ErrNotStored) of a write that was not applied. A proposal can
+// commit and then fail to answer (ErrOutcomeUnknown, or any unmarked
+// error), so every other error keeps the bytes charged, an over-count
+// rather than durable data past the quota.
+func releasable(err error) bool {
+	return writeProvenNotStored(err) && !writeApplied(err)
+}
+
 // Unwrap returns the transaction service the quota decorates.
 func (s *quotaTransactionService) Unwrap() service.TransactionServicer {
 	return s.inner
@@ -111,7 +121,7 @@ func (s *quotaTransactionService) Execute(ctx context.Context, compares []servic
 	}
 	resp, err := s.inner.Execute(ctx, compares, successOps, failureOps)
 	if err != nil {
-		if writeApplied(err) {
+		if !releasable(err) {
 			return resp, err
 		}
 		s.acct.Release(s.tenantID, int64(n))
@@ -129,7 +139,7 @@ func (s *quotaTransactionService) ExecuteWithMode(ctx context.Context, compares 
 	}
 	resp, err := s.inner.ExecuteWithMode(ctx, compares, successOps, failureOps, mode)
 	if err != nil {
-		if writeApplied(err) {
+		if !releasable(err) {
 			return resp, err
 		}
 		s.acct.Release(s.tenantID, int64(n))
@@ -150,7 +160,7 @@ func (s *quotaTransactionService) ExecuteEntity(ctx context.Context, req *servic
 	}
 	resp, err := s.inner.ExecuteEntity(ctx, req)
 	if err != nil {
-		if writeApplied(err) {
+		if !releasable(err) {
 			return resp, err
 		}
 		s.acct.Release(s.tenantID, int64(n))

@@ -155,8 +155,8 @@ func TestQuotaTransactionService_ExecuteWithMode_AccountsAndEnforces(t *testing.
 
 // TestQuotaTransactionService_ExecuteWithMode_InnerErrorReleases verifies
 // that reserved bytes are released when the inner service returns an error.
-func TestQuotaTransactionService_ExecuteWithMode_InnerErrorReleases(t *testing.T) {
-	inner := &countingTxService{err: errBoom}
+func TestQuotaTransactionService_ExecuteWithMode_NotStoredErrorReleases(t *testing.T) {
+	inner := &countingTxService{err: errBoomNotStored}
 	acct, _ := newTestAccountant(t, nil)
 	tx := newQuotaTransactionService(inner, acct, "t1", 1000)
 	ctx := context.Background()
@@ -239,8 +239,8 @@ func TestQuotaTransactionService_ExecuteEntity_NilReqZeroBytes(t *testing.T) {
 
 // TestQuotaTransactionService_ExecuteEntity_InnerErrorReleases verifies that
 // reserved bytes are released on inner error.
-func TestQuotaTransactionService_ExecuteEntity_InnerErrorReleases(t *testing.T) {
-	inner := &countingTxService{err: errBoom}
+func TestQuotaTransactionService_ExecuteEntity_NotStoredErrorReleases(t *testing.T) {
+	inner := &countingTxService{err: errBoomNotStored}
 	acct, _ := newTestAccountant(t, nil)
 	tx := newQuotaTransactionService(inner, acct, "t1", 1000)
 	ctx := context.Background()

@@ -152,7 +152,7 @@ func (s *sqliteRestoreMVCC) MovePrefix(ctx context.Context, req *service.MovePre
 	}
 	// The move is committed; a usage record failure is returned with the
 	// committed revision, never dropped.
-	return rev, s.gate.record(ctx, live, reserved, ops)
+	return rev, s.gate.record(ctx, live, reserved, ops, rev)
 }
 
 // movedMeta returns the meta-record writes the move itself makes: a delete

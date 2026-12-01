@@ -17,6 +17,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
@@ -172,8 +173,97 @@ func TestQuotaTransactionService_EnforcesLargerBranch(t *testing.T) {
 	}
 }
 
-func TestQuotaTransactionService_InnerErrorReleases(t *testing.T) {
-	inner := &failingTxn{err: errBoom}
+// errBoomNotStored is errBoom proven not stored: the only kind of inner
+// error after which the transaction quota wrapper gives the bytes back.
+var errBoomNotStored = fmt.Errorf("%w: %w", errBoom, service.ErrNotStored)
+
+// TestQuotaTransactionService_UnknownOutcomeKeepsCharge pins that a
+// transaction whose outcome is unknown keeps its bytes charged: a proposal
+// can commit and then lose its response, so releasing would leave durable
+// data outside the quota.
+func TestQuotaTransactionService_UnknownOutcomeKeepsCharge(t *testing.T) {
+	unknown := fmt.Errorf("propose: %w", service.ErrOutcomeUnknown)
+	for _, tc := range []struct {
+		name string
+		run  func(q *quotaTransactionService) error
+		want int64
+	}{
+		{"Execute", func(q *quotaTransactionService) error {
+			_, err := q.Execute(context.Background(), nil, []service.Op{putOp(100)}, nil)
+			return err
+		}, 100},
+		{"ExecuteWithMode", func(q *quotaTransactionService) error {
+			_, err := q.ExecuteWithMode(context.Background(), nil, []service.Op{putOp(50)}, nil, writemode.Mode(0))
+			return err
+		}, 50},
+		{"ExecuteEntity", func(q *quotaTransactionService) error {
+			_, err := q.ExecuteEntity(context.Background(), &service.TransactionEntityRequest{
+				Success: []service.TransactionEntityOp{{Type: "put", Data: make([]byte, 30)}},
+			})
+			return err
+		}, 30},
+	} {
+		for _, inErr := range []error{unknown, errBoom} {
+			t.Run(tc.name+"/"+inErr.Error(), func(t *testing.T) {
+				acct, _ := newTestAccountant(t, nil)
+				q := newQuotaTransactionService(&countingTxService{err: inErr}, acct, "t1", 1000)
+				if err := tc.run(q); !errors.Is(err, inErr) {
+					t.Fatalf("err = %v, want %v", err, inErr)
+				}
+				if got := acct.Usage("t1"); got != tc.want {
+					t.Fatalf("usage after an unknown outcome = %d, want %d (kept charged)", got, tc.want)
+				}
+			})
+		}
+	}
+}
+
+// lostResponseTxn commits the transaction, then loses its response the way a
+// proposal that applied but timed out does.
+type lostResponseTxn struct {
+	service.TransactionServicer
+}
+
+func (l lostResponseTxn) Execute(ctx context.Context, compares []service.Compare, successOps, failureOps []service.Op) (*service.TransactionResponse, error) {
+	if _, err := l.TransactionServicer.Execute(ctx, compares, successOps, failureOps); err != nil {
+		return nil, err
+	}
+	return nil, fmt.Errorf("response lost: %w", service.ErrOutcomeUnknown)
+}
+
+// TestQuotaTransactionService_CommittedLostResponseKeepsCharge pins, over a
+// real transaction service, that a transaction which committed and then lost
+// its response keeps its bytes charged: they are stored.
+func TestQuotaTransactionService_CommittedLostResponseKeepsCharge(t *testing.T) {
+	for name, build := range lockScenes {
+		t.Run(name, func(t *testing.T) {
+			reg := build(t).registry
+			txn, err := reg.TransactionService(lockTenantA, lockTestDB)
+			if err != nil {
+				t.Fatalf("TransactionService: %v", err)
+			}
+			mvcc, err := reg.MVCCService(lockTenantA, lockTestDB)
+			if err != nil {
+				t.Fatalf("MVCCService: %v", err)
+			}
+			acct, _ := newTestAccountant(t, nil)
+			q := newQuotaTransactionService(lostResponseTxn{txn}, acct, lockTenantA, 1<<20)
+			ops := []service.Op{{Type: service.OpPut, Key: []byte("lost-response"), Value: make([]byte, 64)}}
+			if _, err := q.Execute(t.Context(), nil, ops, nil); !errors.Is(err, service.ErrOutcomeUnknown) {
+				t.Fatalf("Execute = %v, want ErrOutcomeUnknown", err)
+			}
+			if _, err := mvcc.GetRevision(t.Context(), "lost-response"); err != nil {
+				t.Fatalf("the committed value is not stored: %v", err)
+			}
+			if got, want := acct.Usage(lockTenantA), int64(branchPutBytes(ops, nil)); got != want || want == 0 {
+				t.Fatalf("usage after a lost response = %d, want %d (kept charged)", got, want)
+			}
+		})
+	}
+}
+
+func TestQuotaTransactionService_NotStoredErrorReleases(t *testing.T) {
+	inner := &failingTxn{err: errBoomNotStored}
 	acct, _ := newTestAccountant(t, nil)
 	q := newQuotaTransactionService(inner, acct, "t1", 1000)
 	ctx := context.Background()

@@ -76,8 +76,9 @@ func newSQLiteAdmission(tenantSvc tenant.TenantServicer) *sqliteAdmission {
 // live value is admitted by sqlitevfs.Admit first, and a refusal writes
 // nothing. Once applied, the create counts +1 in the tenant's
 // sqlite_databases usage and a delete of a live meta record (a dropped
-// database) counts -1. The existence read and the write are not atomic, so
-// the count is the soft bound sqlitevfs.Admit documents.
+// database) counts -1. The admission read and the write are not atomic, so
+// the cap is the soft bound sqlitevfs.Admit documents; the count itself
+// follows the state each write applied over (record).
 type sqliteAdmitGate struct {
 	adm      *sqliteAdmission
 	tenantID string
@@ -157,15 +158,22 @@ func (g *sqliteAdmitGate) metaLive(ctx context.Context, key []byte) (bool, error
 }
 
 // record settles the tenant's sqlite_databases usage after the applied ops
-// committed: reserve already counted the creations, so record gives back the
-// reserved creations the applied branch did not make and the databases it
-// dropped, in one decrement. The system tenant records nothing. The write is
-// already committed when record runs, so a recorder error is a
+// committed at revision rev: reserve already counted the creations, so record
+// gives back the reserved creations the applied branch did not make and the
+// databases it dropped, in one decrement, or counts the creations reserve did
+// not foresee. The system tenant records nothing. The write is already
+// committed when record runs, so a recorder error is a
 // *sqliteCommittedUsageError, never an unapplied write.
-func (g *sqliteAdmitGate) record(ctx context.Context, live map[string]bool, reserved int64, applied []service.Op) error {
+//
+// The transitions are derived from the state the write actually applied
+// over, not from admit's earlier read: every write advances the revision, so
+// the state at rev-1 is the state just before it, and two concurrent drops of
+// one database count it once (see liveBefore).
+func (g *sqliteAdmitGate) record(ctx context.Context, live map[string]bool, reserved int64, applied []service.Op, rev int64) error {
 	if len(live) == 0 || g.adm.usage == nil || tenantid.IsSystem(g.tenantID) {
 		return nil
 	}
+	live = g.liveBefore(ctx, live, applied, rev)
 	var created, dropped int64
 	for _, op := range applied {
 		db, ok := metaDatabase(op.Key)
@@ -185,13 +193,51 @@ func (g *sqliteAdmitGate) record(ctx context.Context, live map[string]bool, rese
 	// A commit never creates more than reserve counted, so only the unused
 	// part of the reservation and the drops are given back.
 	release := dropped + reserved - created
-	if release <= 0 {
-		return nil
-	}
-	if _, err := g.adm.usage.DecrementQuotaUsage(ctx, g.tenantID, quota.ResourceSQLiteDatabases, release); err != nil {
-		return &sqliteCommittedUsageError{Created: created, Dropped: dropped, Err: err}
+	switch {
+	case release > 0:
+		if _, err := g.adm.usage.DecrementQuotaUsage(ctx, g.tenantID, quota.ResourceSQLiteDatabases, release); err != nil {
+			return &sqliteCommittedUsageError{Created: created, Dropped: dropped, Err: err}
+		}
+	case release < 0:
+		// A database admit saw live was dropped before this write applied,
+		// so its put created it again without a reservation: count it.
+		if _, err := g.adm.usage.IncrementQuotaUsage(ctx, g.tenantID, quota.ResourceSQLiteDatabases, -release); err != nil {
+			return &sqliteCommittedUsageError{Created: created, Dropped: dropped, Err: err}
+		}
 	}
 	return nil
+}
+
+// liveBefore returns, for each database whose meta record applied names,
+// whether it was live just before the write that committed at rev applied:
+// the state at rev-1, read in one pass. A database it cannot read there (no
+// revision, or a read error such as a compacted revision) keeps what admit
+// read, the soft bound sqlitevfs.Admit documents.
+func (g *sqliteAdmitGate) liveBefore(ctx context.Context, live map[string]bool, applied []service.Op, rev int64) map[string]bool {
+	out := make(map[string]bool, len(live))
+	for db, found := range live {
+		out[db] = found
+	}
+	if rev <= 1 {
+		return out
+	}
+	read := make(map[string]struct{})
+	for _, op := range applied {
+		db, ok := metaDatabase(op.Key)
+		if !ok {
+			continue
+		}
+		if _, done := read[db]; done {
+			continue
+		}
+		read[db] = struct{}{}
+		_, found, err := g.backend.GetAt(ctx, op.Key, rev-1)
+		if err != nil {
+			continue
+		}
+		out[db] = found
+	}
+	return out
 }
 
 // reserve counts the databases the transaction may create in the tenant's
@@ -231,9 +277,16 @@ func (g *sqliteAdmitGate) unreserve(ctx context.Context, reserved int64) error {
 	return nil
 }
 
-// run admits successOps and failureOps, reserves their creations, runs exec
-// and settles the reservation against the applied branch.
-func (g *sqliteAdmitGate) run(ctx context.Context, successOps, failureOps []service.Op, exec func() (*service.TransactionResponse, error)) (*service.TransactionResponse, error) {
+// run validates compares, admits successOps and failureOps, reserves their
+// creations, runs exec and settles the reservation against the applied
+// branch. A request the transaction service refuses before proposing (an
+// empty compare key) is refused here first, so it never holds a slot.
+func (g *sqliteAdmitGate) run(ctx context.Context, compares []service.Compare, successOps, failureOps []service.Op, exec func() (*service.TransactionResponse, error)) (*service.TransactionResponse, error) {
+	for _, c := range compares {
+		if len(c.Key) == 0 {
+			return nil, ErrEmptyCompareKey
+		}
+	}
 	live, err := g.admit(ctx, successOps, failureOps)
 	if err != nil {
 		return nil, err
@@ -261,7 +314,7 @@ func (g *sqliteAdmitGate) run(ctx context.Context, successOps, failureOps []serv
 	if resp.Succeeded {
 		applied = successOps
 	}
-	return resp, g.record(ctx, live, reserved, applied)
+	return resp, g.record(ctx, live, reserved, applied, resp.Revision)
 }
 
 // countCreates is the number of distinct databases ops creates: meta-record
@@ -303,14 +356,14 @@ type sqliteAdmitTxn struct {
 
 // Execute gates the creating write of a SQLite database, then forwards.
 func (s *sqliteAdmitTxn) Execute(ctx context.Context, compares []service.Compare, successOps, failureOps []service.Op) (*service.TransactionResponse, error) {
-	return s.gate.run(ctx, successOps, failureOps, func() (*service.TransactionResponse, error) {
+	return s.gate.run(ctx, compares, successOps, failureOps, func() (*service.TransactionResponse, error) {
 		return s.TransactionServicer.Execute(ctx, compares, successOps, failureOps)
 	})
 }
 
 // ExecuteWithMode is Execute with a write durability.
 func (s *sqliteAdmitTxn) ExecuteWithMode(ctx context.Context, compares []service.Compare, successOps, failureOps []service.Op, mode writemode.Mode) (*service.TransactionResponse, error) {
-	return s.gate.run(ctx, successOps, failureOps, func() (*service.TransactionResponse, error) {
+	return s.gate.run(ctx, compares, successOps, failureOps, func() (*service.TransactionResponse, error) {
 		return s.TransactionServicer.ExecuteWithMode(ctx, compares, successOps, failureOps, mode)
 	})
 }
@@ -336,7 +389,7 @@ type sqliteGatedServiceTxn struct {
 // Execute admits the transaction's meta-record writes, runs it and records
 // the databases the applied branch created or deleted.
 func (s sqliteGatedServiceTxn) Execute(ctx context.Context, compares []service.Compare, successOps, failureOps []service.Op) (*service.TransactionResponse, error) {
-	return s.gate.run(ctx, successOps, failureOps, func() (*service.TransactionResponse, error) {
+	return s.gate.run(ctx, compares, successOps, failureOps, func() (*service.TransactionResponse, error) {
 		return s.inner.Execute(ctx, compares, successOps, failureOps)
 	})
 }

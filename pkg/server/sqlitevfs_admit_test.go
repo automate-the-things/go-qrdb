@@ -25,6 +25,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/sqlitevfs"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
 )
 
 // admitFakes is the tenant side of the gate: the sqlite_vfs entitlement, a
@@ -290,7 +291,7 @@ func TestSQLiteAdmitTxn_UsageErrorIsReturned(t *testing.T) {
 	// A drop the commit applied whose settle fails is reported as applied.
 	gate.adm.usage = failingDecrement{fakes}
 	drop := []service.Op{{Type: service.OpDelete, Key: metaKey}}
-	err = gate.record(t.Context(), map[string]bool{"a.db": true}, 0, drop)
+	err = gate.record(t.Context(), map[string]bool{"a.db": true}, 0, drop, 0)
 	var committed *sqliteCommittedUsageError
 	if !errors.As(err, &committed) || !errors.Is(err, errRecordUsage) || !writeApplied(err) {
 		t.Fatalf("record with a failing decrement = %v, want *sqliteCommittedUsageError wrapping %v", err, errRecordUsage)
@@ -341,7 +342,7 @@ func TestSQLiteAdmit_UnknownCommitOutcomeKeepsTheReservation(t *testing.T) {
 					svcs := gatedServices(t, reg, lockTenantA, fakes)
 					gate := svcs.Transaction.(*sqliteAdmitTxn).gate
 					ops := []service.Op{{Type: service.OpPut, Key: metaKey, Value: []byte("m")}}
-					_, err := gate.run(t.Context(), ops, nil, func() (*service.TransactionResponse, error) {
+					_, err := gate.run(t.Context(), nil, ops, nil, func() (*service.TransactionResponse, error) {
 						return nil, c.err
 					})
 					if !errors.Is(err, c.err) {
@@ -456,6 +457,106 @@ func TestSQLiteAdmitTxn_CreateAndDropRecordUsage(t *testing.T) {
 			}
 			if usage, _ := fakes.counts(); usage != 1 {
 				t.Fatalf("usage after the re-create = %d, want 1", usage)
+			}
+		})
+	}
+}
+
+// putMeta creates database db with a bare meta record through the gated
+// transaction service.
+func putMeta(t *testing.T, svcs *DatabaseServices, db string) error {
+	t.Helper()
+	key, err := sqlitevfs.MetaKey(db)
+	if err != nil {
+		t.Fatalf("MetaKey(%s): %v", db, err)
+	}
+	_, err = svcs.Transaction.Execute(t.Context(), nil, []service.Op{{Type: service.OpPut, Key: key, Value: []byte("m")}}, nil)
+	return err
+}
+
+// TestSQLiteAdmitTxn_ConcurrentDropsCountOnce pins that two unconditional
+// deletes of one database's meta record that both read it live before either
+// applies count one drop: the count follows the state each delete applied
+// over, so the database left standing still holds its slot.
+func TestSQLiteAdmitTxn_ConcurrentDropsCountOnce(t *testing.T) {
+	for name, build := range lockScenes {
+		t.Run(name, func(t *testing.T) {
+			fakes := &admitFakes{allowed: true, max: 2}
+			svcs := gatedServices(t, build(t).registry, lockTenantA, fakes)
+			for _, db := range []string{"a.db", "b.db"} {
+				if err := putMeta(t, svcs, db); err != nil {
+					t.Fatalf("create %s: %v", db, err)
+				}
+			}
+			if got := fakes.sqliteUsage(); got != 2 {
+				t.Fatalf("usage after two creates = %d, want 2", got)
+			}
+			metaA, err := sqlitevfs.MetaKey("a.db")
+			if err != nil {
+				t.Fatalf("MetaKey: %v", err)
+			}
+			drop := []service.Op{{Type: service.OpDelete, Key: metaA}}
+			gated := svcs.Transaction.(*sqliteAdmitTxn)
+			// The second drop's admission read sees a.db live; the first
+			// drop then commits before the second applies.
+			resp, err := gated.gate.run(t.Context(), nil, drop, nil, func() (*service.TransactionResponse, error) {
+				first, err := svcs.Transaction.Execute(t.Context(), nil, drop, nil)
+				if err != nil || first == nil || !first.Succeeded {
+					t.Fatalf("first drop: %+v, %v", first, err)
+				}
+				return gated.TransactionServicer.Execute(t.Context(), nil, drop, nil)
+			})
+			if err != nil || resp == nil || !resp.Succeeded {
+				t.Fatalf("second drop: %+v, %v", resp, err)
+			}
+			if got := fakes.sqliteUsage(); got != 1 {
+				t.Fatalf("usage after two drops of a.db with b.db standing = %d, want 1", got)
+			}
+			// b.db holds its slot: one more create fits the cap of 2, a
+			// second one does not.
+			if err := putMeta(t, svcs, "c.db"); err != nil {
+				t.Fatalf("create c.db: %v", err)
+			}
+			var exceeded *quota.ExceededError
+			if err := putMeta(t, svcs, "d.db"); !errors.As(err, &exceeded) {
+				t.Fatalf("create d.db past the cap = %v, want quota.ExceededError", err)
+			}
+		})
+	}
+}
+
+// TestSQLiteAdmitTxn_EmptyCompareKeyReservesNoSlot pins that a transaction
+// the namespaced transaction service refuses before proposing (an empty
+// compare key) holds no sqlite_databases slot, so later valid creates still
+// fit the cap.
+func TestSQLiteAdmitTxn_EmptyCompareKeyReservesNoSlot(t *testing.T) {
+	for name, build := range lockScenes {
+		t.Run(name, func(t *testing.T) {
+			fakes := &admitFakes{allowed: true, max: 1}
+			svcs := gatedServices(t, build(t).registry, lockTenantA, fakes)
+			metaKey, err := sqlitevfs.MetaKey("a.db")
+			if err != nil {
+				t.Fatalf("MetaKey: %v", err)
+			}
+			put := []service.Op{{Type: service.OpPut, Key: metaKey, Value: []byte("m")}}
+			empty := []service.Compare{{Target: service.CompareVersion, Result: service.CompareEqual}}
+			if _, err := svcs.Transaction.Execute(t.Context(), empty, put, nil); !errors.Is(err, ErrEmptyCompareKey) {
+				t.Fatalf("Execute with an empty compare key = %v, want ErrEmptyCompareKey", err)
+			}
+			if _, err := svcs.Transaction.ExecuteWithMode(t.Context(), empty, put, nil, writemode.Mode(0)); !errors.Is(err, ErrEmptyCompareKey) {
+				t.Fatalf("ExecuteWithMode with an empty compare key = %v, want ErrEmptyCompareKey", err)
+			}
+			if got := fakes.sqliteUsage(); got != 0 {
+				t.Fatalf("usage after refused transactions = %d, want 0", got)
+			}
+			// The namespaced service's own refusal proves nothing was
+			// stored, so a wrapper that reserved anyway gives it back.
+			inner := svcs.Transaction.(*sqliteAdmitTxn).TransactionServicer
+			if _, err := inner.Execute(t.Context(), empty, put, nil); !errors.Is(err, ErrEmptyCompareKey) || !errors.Is(err, service.ErrNotStored) {
+				t.Fatalf("namespaced Execute with an empty compare key = %v, want ErrEmptyCompareKey and service.ErrNotStored", err)
+			}
+			if err := putMeta(t, svcs, "a.db"); err != nil {
+				t.Fatalf("create at a free cap: %v", err)
 			}
 		})
 	}
