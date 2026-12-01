@@ -143,7 +143,7 @@ describe('CredentialClient rotation policy — REST wire contract', () => {
         const policy = await client.credentials.rotationPolicy('db password');
 
         expect(calls[0]!.method).toBe('GET');
-        expect(calls[0]!.url).toBe(`${BASE}/v1/credentials/db%20password/rotation-policy`);
+        expect(calls[0]!.url).toBe(`${BASE}/v1/credentials/db%20password/rotation-policy?name_encoding=escaped`);
         expect(policy).toEqual({
             name: 'db password',
             enabled: true,
@@ -160,8 +160,33 @@ describe('CredentialClient rotation policy — REST wire contract', () => {
         await client.credentials.setRotationPolicy({ name: 'db-password', enabled: false, interval: '24h', retainVersions: 1 });
 
         expect(calls[0]!.method).toBe('PUT');
-        expect(calls[0]!.url).toBe(`${BASE}/v1/credentials/db-password/rotation-policy`);
+        expect(calls[0]!.url).toBe(`${BASE}/v1/credentials/db-password/rotation-policy?name_encoding=escaped`);
         expect(calls[0]!.body).toEqual({ name: 'db-password', enabled: false, interval: '24h', retain_versions: 1 });
+    });
+
+    it.each([
+        ['db/main', 'db%252Fmain'],
+        ['a%b', 'a%2525b'],
+    ])('rotationPolicy sends %s in the escaped name encoding', async (name, segment) => {
+        const client = await connectedClient();
+        const calls = installMockFetch({ name, enabled: false, interval: '', retain_versions: 0 });
+
+        await client.credentials.rotationPolicy(name);
+
+        expect(calls[0]!.url).toBe(`${BASE}/v1/credentials/${segment}/rotation-policy?name_encoding=escaped`);
+    });
+
+    it.each([
+        ['db/main', 'db%252Fmain'],
+        ['a%b', 'a%2525b'],
+    ])('setRotationPolicy sends %s in the escaped name encoding', async (name, segment) => {
+        const client = await connectedClient();
+        const calls = installMockFetch(null, 204);
+
+        await client.credentials.setRotationPolicy({ name, enabled: true, interval: '24h', retainVersions: 2 });
+
+        expect(calls[0]!.url).toBe(`${BASE}/v1/credentials/${segment}/rotation-policy?name_encoding=escaped`);
+        expect(calls[0]!.body).toEqual({ name, enabled: true, interval: '24h', retain_versions: 2 });
     });
 });
 

@@ -608,6 +608,19 @@ function buildQuery(params: Record<string, string | number | boolean | undefined
  * `camelToSnakeKey` only transforms uppercase characters and leaves lowercase
  * underscore sequences unchanged.
  */
+/**
+ * credentialPath builds a /v1/credentials/{name}{suffix} URL in the server's
+ * escaped-name encoding (credentialNameFromSegment in
+ * pkg/api/rest/handlers_credentials.go), as the Go SDK does: '%' and '/' are
+ * escaped once into the name, then the segment is URL-encoded, so a
+ * slash-containing name survives the server's path canonicalisation.
+ * `db/main` travels as `db%252Fmain`.
+ */
+function credentialPath(name: string, suffix: string): string {
+    const escaped = name.replace(/%/g, '%25').replace(/\//g, '%2F');
+    return `/v1/credentials/${encodeURIComponent(escaped)}${suffix}?name_encoding=escaped`;
+}
+
 function jsonBody(data: unknown): RequestInit {
     return {
         headers: { 'Content-Type': 'application/json' },
@@ -3402,12 +3415,12 @@ export class RestClient implements Client {
             rotationPolicy: async (name: string): Promise<CredentialRotationPolicy> => {
                 this.ensureConnected();
                 return this.fetchJSON<CredentialRotationPolicy>(
-                    `/v1/credentials/${encodeURIComponent(name)}/rotation-policy`,
+                    credentialPath(name, '/rotation-policy'),
                 );
             },
             setRotationPolicy: async (req: CredentialSetRotationPolicyRequest): Promise<void> => {
                 this.ensureConnected();
-                await this.fetchVoid(`/v1/credentials/${encodeURIComponent(req.name)}/rotation-policy`,
+                await this.fetchVoid(credentialPath(req.name, '/rotation-policy'),
                     { method: 'PUT', ...jsonBody(req) },
                 );
             }
