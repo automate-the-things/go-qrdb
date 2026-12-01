@@ -935,6 +935,10 @@ jobs:
       - name: Code review workflow tests (v5.14.3)
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-v5143-tests.py .github/workflows/code-review.yml
+      # A review is never parked; a Dependabot dependency update needs no Codex round (code-review v5.14.4).
+      - name: Code review workflow tests (v5.14.4)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/code-review-v5144-tests.py .github/workflows/code-review.yml
       # The merge_group trigger, its concurrency group and CI Gate under always() (ci-template v1.64).
       - name: Merge queue tests (v1.65)
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
