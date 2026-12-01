@@ -532,9 +532,7 @@ webTest.describe("Admin form error regression — web mode REST 409", () => {
       ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
       const usersSidebar = page.locator("aside").getByText("Users");
-      if (!(await usersSidebar.isVisible())) {
-        return;
-      }
+      await expect(usersSidebar).toBeVisible({ timeout: LOAD_TIMEOUT });
 
       await usersSidebar.click();
       await expect(
@@ -544,9 +542,7 @@ webTest.describe("Admin form error regression — web mode REST 409", () => {
       await page.getByTestId("users-create").click();
 
       const usernameInput = page.getByTestId("user-username");
-      if (!(await usernameInput.isVisible({ timeout: 3_000 }).catch(() => false))) {
-        return;
-      }
+      await expect(usernameInput).toBeVisible({ timeout: LOAD_TIMEOUT });
 
       await usernameInput.fill("duplicate");
       await page.getByTestId("user-save").click();
@@ -617,9 +613,7 @@ webTest.describe("Admin form error regression — web mode REST 409", () => {
       ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
       const usersSidebar = page.locator("aside").getByText("Users");
-      if (!(await usersSidebar.isVisible())) {
-        return;
-      }
+      await expect(usersSidebar).toBeVisible({ timeout: LOAD_TIMEOUT });
 
       await usersSidebar.click();
       await expect(
@@ -629,9 +623,7 @@ webTest.describe("Admin form error regression — web mode REST 409", () => {
       await page.getByTestId("users-create").click();
 
       const usernameInput = page.getByTestId("user-username");
-      if (!(await usernameInput.isVisible({ timeout: 3_000 }).catch(() => false))) {
-        return;
-      }
+      await expect(usernameInput).toBeVisible({ timeout: LOAD_TIMEOUT });
 
       await usernameInput.fill("bad username!");
       await page.getByTestId("user-save").click();
@@ -702,9 +694,7 @@ webTest.describe("Admin form error regression — web mode REST 409", () => {
       ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
       const rolesSidebar = page.locator("aside").getByText("Roles");
-      if (!(await rolesSidebar.isVisible())) {
-        return;
-      }
+      await expect(rolesSidebar).toBeVisible({ timeout: LOAD_TIMEOUT });
 
       await rolesSidebar.click();
       await expect(
@@ -714,9 +704,7 @@ webTest.describe("Admin form error regression — web mode REST 409", () => {
       await page.getByTestId("roles-create").click();
 
       const nameInput = page.getByTestId("role-name");
-      if (!(await nameInput.isVisible({ timeout: 3_000 }).catch(() => false))) {
-        return;
-      }
+      await expect(nameInput).toBeVisible({ timeout: LOAD_TIMEOUT });
 
       await nameInput.fill("admin");
       await page.getByTestId("role-save").click();
@@ -789,9 +777,7 @@ webTest.describe("Admin form error regression — web mode REST 409", () => {
       ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
       const newDbLink = page.locator("aside").getByText("New Database");
-      if (!(await newDbLink.isVisible())) {
-        return;
-      }
+      await expect(newDbLink).toBeVisible({ timeout: LOAD_TIMEOUT });
 
       await newDbLink.click();
       await expect(

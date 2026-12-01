@@ -115,7 +115,6 @@ test.beforeAll(async () => {
   const adminUrl = `https://127.0.0.1:${adminPort}`;
   daemon = { proc, adminUrl, dataDir };
 
-  await new Promise((r) => setTimeout(r, 300));
   await waitForSealedWindow(adminUrl);
   // Initialize the system barrier, then wait for full bootstrap.
   const init = await https("POST", `${adminUrl}/v1/barrier/initialize`, { secret: b64("system-secret") });
@@ -125,8 +124,13 @@ test.beforeAll(async () => {
 
 test.afterAll(async () => {
   if (daemon?.proc) {
-    daemon.proc.kill("SIGTERM");
-    await new Promise((r) => setTimeout(r, 400));
+    const proc = daemon.proc;
+    const exited = new Promise<void>((r) => {
+      if (proc.exitCode !== null || proc.signalCode !== null) r();
+      else proc.once("exit", () => r());
+    });
+    proc.kill("SIGTERM");
+    await exited;
   }
   if (daemon?.dataDir) {
     try {

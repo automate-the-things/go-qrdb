@@ -158,23 +158,23 @@ The UI reaches the backend only through the TypeScript SDK (`@qrdb/sdk`, `sdk/ty
 | Officer | `startRekey` | views/admin/SealManager.svelte | admin-seal-officers.spec.ts | *verified* |
 | Officer | `startTenantRekey` | views/admin/access/tenants/TenantHolders.svelte | tenant-holders.spec.ts | *verified* |
 | Officer | `unenrolDatabaseOfficer` | components/DatabaseHoldersPanel.svelte | database-holders.spec.ts dom/database-holders-roundtrip.spec.ts | *verified* |
-| Policy | `create` | views/admin/access/policies/PolicySheet.svelte (REST only) | web-mode-access-policies.spec.ts | *verified* |
-| Policy | `delete` | views/admin/access/policies/PolicySheet.svelte (REST only) | web-mode-access-policies.spec.ts | *verified* |
-| Policy | `get` | views/admin/access/policies/PolicySheet.svelte (REST only) | web-mode-access-policies.spec.ts | *verified* |
-| Policy | `list` | views/admin/access/policies/PoliciesPage.svelte (REST only; desktop shows not available) | web-mode-access-policies.spec.ts | *verified* |
-| Policy | `update` | views/admin/access/policies/PolicySheet.svelte (REST only) | web-mode-access-policies.spec.ts | *verified* |
+| Policy | `create` | views/admin/access/policies/PolicySheet.svelte (both transports) | web-mode-access-policies.spec.ts access-desktop.spec.ts | *verified* |
+| Policy | `delete` | views/admin/access/policies/PolicySheet.svelte (both transports) | web-mode-access-policies.spec.ts access-desktop.spec.ts | *verified* |
+| Policy | `get` | views/admin/access/policies/PolicySheet.svelte (both transports) | web-mode-access-policies.spec.ts access-desktop.spec.ts | *verified* |
+| Policy | `list` | views/admin/access/policies/PoliciesPage.svelte (both transports) | web-mode-access-policies.spec.ts access-desktop.spec.ts | *verified* |
+| Policy | `update` | views/admin/access/policies/PolicySheet.svelte (both transports) | web-mode-access-policies.spec.ts access-desktop.spec.ts | *verified* |
 | Rebalance | `createPlan` | views/cluster/RebalancePage.svelte | rebalance-panel.spec.ts | *verified* |
 | Rebalance | `execute` | views/cluster/RebalancePage.svelte | rebalance-panel.spec.ts | *verified* |
 | Rebalance | `getImbalanceReport` | views/cluster/RebalancePage.svelte | rebalance-panel.spec.ts rebalance-panel-web.spec.ts | *verified* |
 | Rebalance | `getShardStats` | views/cluster/RebalancePage.svelte | rebalance-panel.spec.ts | *verified* |
 | Role | `assign` | views/admin/access/users/UserSheet.svelte | admin-users.spec.ts | *verified* |
-| Role | `authorize` | views/admin/access/permissions/PermissionsPage.svelte (REST only) | web-mode-access-policies.spec.ts | *verified* |
+| Role | `authorize` | views/admin/access/permissions/PermissionsPage.svelte (both transports) | web-mode-access-policies.spec.ts access-desktop.spec.ts | *verified* |
 | Role | `create` | views/admin/access/roles/RoleSheet.svelte | admin-roles.spec.ts | *verified* |
 | Role | `delete` | views/admin/access/roles/RoleSheet.svelte | admin-roles.spec.ts | *verified* |
 | Role | `get` | views/admin/access/roles/RoleSheet.svelte | admin-roles.spec.ts | *verified* |
 | Role | `list` | views/admin/access/roles/RolesPage.svelte views/admin/access/users/UserSheet.svelte views/admin/access/groups/GroupSheet.svelte | admin-roles.spec.ts | *verified* |
 | Role | `listPermissions` | views/admin/access/roles/RolePermissions.svelte | mandated-scenarios.spec.ts regression-bugs.spec.ts | *verified* |
-| Role | `reconcile` | views/admin/access/roles/RolesPage.svelte (REST only) | web-mode-roles-reconcile.spec.ts | *verified* |
+| Role | `reconcile` | views/admin/access/roles/RolesPage.svelte (both transports) | web-mode-roles-reconcile.spec.ts | *verified* |
 | Role | `unassign` | views/admin/access/users/UserSheet.svelte | admin-users.spec.ts | *verified* |
 | Role | `update` | views/admin/access/roles/RoleSheet.svelte | admin-roles.spec.ts | *verified* |
 | SQL | `query` | views/user/SQLBrowserScoped.svelte | sql-browser.spec.ts dom/sql-browser-roundtrip.spec.ts | *verified* |
@@ -196,9 +196,9 @@ The UI reaches the backend only through the TypeScript SDK (`@qrdb/sdk`, `sdk/ty
 | Tenant | `delete` | views/admin/access/tenants/TenantSheet.svelte | tenant-crud.spec.ts | *verified* |
 | Tenant | `get` | views/admin/access/tenants/TenantSheet.svelte | tenant-crud.spec.ts tenant-quotas.spec.ts | *verified* |
 | Tenant | `list` | views/admin/access/tenants/TenantsPage.svelte components/admin/TenantSelect.svelte | tenant-crud.spec.ts | *verified* |
-| Tenant | `listDeleted` | views/admin/access/tenants/DeletedTenants.svelte (REST only; desktop shows not available) | web-mode-deleted-tenants.spec.ts tenant-deleted-desktop.spec.ts | *verified* |
+| Tenant | `listDeleted` | views/admin/access/tenants/DeletedTenants.svelte (both transports) | web-mode-deleted-tenants.spec.ts tenant-deleted-desktop.spec.ts | *verified* |
 | Tenant | `listTrustAnchors` | views/admin/access/tenants/TenantTrustAnchors.svelte | tenant-trust-anchors.spec.ts, dom/tenant-trust-roundtrip.spec.ts | *verified* |
-| Tenant | `reconcileDeleted` | views/admin/access/tenants/DeletedTenants.svelte (REST only) | web-mode-deleted-tenants.spec.ts | *verified* |
+| Tenant | `reconcileDeleted` | views/admin/access/tenants/DeletedTenants.svelte (both transports) | web-mode-deleted-tenants.spec.ts | *verified* |
 | Tenant | `removeTrustAnchor` | views/admin/access/tenants/TenantTrustAnchors.svelte | tenant-trust-anchors.spec.ts | *verified* |
 | Tenant | `update` | views/admin/access/tenants/TenantDetails.svelte | dom/tenant-management.spec.ts | *verified* |
 | Tenant | `updateEntitlements` | views/admin/access/tenants/TenantEntitlements.svelte | tenant-multitenancy-web.spec.ts dom/tenant-management.spec.ts | *verified* |
@@ -224,13 +224,13 @@ The UI reaches the backend only through the TypeScript SDK (`@qrdb/sdk`, `sdk/ty
 | User | `list` | views/admin/access/users/UsersPage.svelte | admin-users.spec.ts | *verified* |
 | User | `removeCertBinding` | views/admin/access/users/UserBindings.svelte | admin-users.spec.ts dom/user-detail-roundtrip.spec.ts | *verified* |
 | User | `update` | views/admin/access/users/UserSheet.svelte (username, email, display name) | dom/user-detail-roundtrip.spec.ts | *verified* |
-| UserFactor | `add` | views/admin/access/factors/FactorSheet.svelte (REST only; if-no-active-type and expected-version guards) | web-mode-access-factors.spec.ts | *verified* |
-| UserFactor | `delete` | views/admin/access/factors/FactorSheet.svelte (REST only) | web-mode-access-factors.spec.ts | *verified* |
-| UserFactor | `get` | views/admin/access/factors/FactorSheet.svelte (REST only) | web-mode-access-factors.spec.ts | *verified* |
-| UserFactor | `list` | views/admin/access/factors/AuthFactorsPage.svelte (REST only; desktop shows not available) | web-mode-access-factors.spec.ts | *verified* |
-| UserFactor | `revoke` | views/admin/access/factors/FactorSheet.svelte (REST only) | web-mode-access-factors.spec.ts | *verified* |
+| UserFactor | `add` | views/admin/access/factors/FactorSheet.svelte (both transports; if-no-active-type and expected-version guards) | web-mode-access-factors.spec.ts access-desktop.spec.ts | *verified* |
+| UserFactor | `delete` | views/admin/access/factors/FactorSheet.svelte (both transports) | web-mode-access-factors.spec.ts access-desktop.spec.ts | *verified* |
+| UserFactor | `get` | views/admin/access/factors/FactorSheet.svelte (both transports) | web-mode-access-factors.spec.ts access-desktop.spec.ts | *verified* |
+| UserFactor | `list` | views/admin/access/factors/AuthFactorsPage.svelte (both transports) | web-mode-access-factors.spec.ts access-desktop.spec.ts | *verified* |
+| UserFactor | `revoke` | views/admin/access/factors/FactorSheet.svelte (both transports) | web-mode-access-factors.spec.ts access-desktop.spec.ts | *verified* |
 | UserFactor | `rotate` | none | none | no UI action: a rotation needs the new factor's credential, which only its enrolment ceremony (qrdb CLI, or the login factors) produces |
-| UserFactor | `setLabel` | views/admin/access/factors/FactorSheet.svelte (REST only) | web-mode-access-factors.spec.ts | *verified* |
+| UserFactor | `setLabel` | views/admin/access/factors/FactorSheet.svelte (both transports) | web-mode-access-factors.spec.ts access-desktop.spec.ts | *verified* |
 | (PIN) | set, change | none | none | no API: PINs are held by the PIN custody backend (`pin.PINBackend`) and set in pairs at `qrdb barrier init`; the auth factors page says so |
 | Vector | `batchDeleteVectors` | views/user/VectorView.svelte | vector-advanced.spec.ts, dom/vector-advanced-roundtrip.spec.ts | *verified* |
 | Vector | `batchUpsert` | views/user/VectorView.svelte | vector-advanced.spec.ts, dom/vector-advanced-roundtrip.spec.ts | *verified* |

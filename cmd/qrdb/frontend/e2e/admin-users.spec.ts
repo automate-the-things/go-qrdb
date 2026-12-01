@@ -160,7 +160,7 @@ test.describe("Admin - User Management", () => {
     test.use({
       mockState: {
         ...secondLaunchEmbeddedState,
-        tenants: [{ id: "system", name: "System" }],
+        tenants: [{ id: "system", name: "System", created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z" }],
       },
     });
 

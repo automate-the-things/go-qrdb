@@ -322,6 +322,8 @@ export async function injectWebRestMock(
     ["**/v1/backups/list**", { backups: [] }],
     ["**/v1/audit/events**", { events: [] }],
     ["**/v1/abac/policies", { policies: [] }],
+    // The tenants page lists the signed-in tenant's delegation policies.
+    ["**/certs/delegate/policies", { policies: [] }],
     // The auth-factors probe lists user 0's factors.
     ["**/v1/users/factors/list**", { factors: [], total: 0, factor_set_version: 0 }],
     // The permissions probe is the caller's own check.
