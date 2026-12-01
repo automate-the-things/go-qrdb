@@ -3,7 +3,8 @@
 
 /**
  * The desktop app manages ABAC policies and auth factors over its bindings
- * (PolicyBinding, UserFactorBinding), with the same pages as the web client.
+ * (PolicyBinding, UserFactorBinding), and the signed-in tenant's delegation
+ * policies over CertBinding, with the same pages as the web client.
  */
 
 import type { Page } from "@playwright/test";
@@ -83,5 +84,24 @@ test.describe("Admin - auth factors (desktop)", () => {
     await expect(table.getByText("Work key")).toBeVisible({ timeout: LOAD_TIMEOUT });
     await expect(table.getByText("x509", { exact: true })).toBeVisible();
     await expect(page.getByTestId("factors-add")).toBeEnabled();
+  });
+});
+
+test.describe("Admin - delegation policies (desktop)", () => {
+  test.use({ mockState: { ...secondLaunchEmbeddedState, delegationPolicies: [] } });
+
+  test("creates the first policy from an empty list, then deletes it", async ({ page }) => {
+    await openNav(page, "Tenants");
+    await expect(page.getByTestId("delegation-empty")).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await page.getByTestId("delegation-principal").fill("svc-xkms");
+    await page.getByTestId("delegation-scope").fill("users:read");
+    await page.getByTestId("delegation-save").click();
+    const table = page.getByTestId("delegation-table");
+    await expect(table.getByText("svc-xkms")).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(table.getByText("users:read")).toBeVisible();
+
+    await page.getByRole("button", { name: "Delete the policy for svc-xkms" }).click();
+    await page.getByTestId("delegation-delete-confirm").getByRole("button", { name: "Delete policy" }).click();
+    await expect(page.getByTestId("delegation-empty")).toBeVisible({ timeout: LOAD_TIMEOUT });
   });
 });

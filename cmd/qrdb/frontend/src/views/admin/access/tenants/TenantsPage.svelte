@@ -18,6 +18,7 @@
   import TenantSheet from "./TenantSheet.svelte";
   import TenantCreateSheet from "./TenantCreateSheet.svelte";
   import DeletedTenants from "./DeletedTenants.svelte";
+  import DelegationPolicies from "./DelegationPolicies.svelte";
 
   let { client }: { client: Client } = $props();
 
@@ -107,6 +108,7 @@
     </Table>
   {/if}
   <DeletedTenants {client} />
+  <DelegationPolicies {client} />
 </div>
 
 {#if sheet === "new"}

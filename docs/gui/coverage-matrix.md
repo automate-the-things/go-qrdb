@@ -47,14 +47,14 @@ The UI reaches the backend only through the TypeScript SDK (`@qrdb/sdk`, `sdk/ty
 | Ceremony | `initialize` | components/ConnectionManager.svelte components/ServerInitWizard.svelte | ceremony-init-wizard.spec.ts | *verified* |
 | Ceremony | `signCSR` | views/admin/SealManager.svelte | admin-seal.spec.ts | *verified* |
 | Ceremony | `status` | views/admin/SealManager.svelte | admin-seal.spec.ts | *verified* |
-| Cert | `deleteDelegationPolicy` | views/admin/access/tenants/TenantDelegation.svelte (REST only; the caller's own tenant) | web-mode-tenant-delegation.spec.ts | *verified* |
+| Cert | `deleteDelegationPolicy` | views/admin/access/tenants/DelegationPolicies.svelte (tenants page; the signed-in tenant's own policies; desktop CertBinding) | web-mode-tenant-delegation.spec.ts access-desktop.spec.ts | *verified* |
 | Cert | `enrollCert` | views/admin/access/certificates/EnrollCertSheet.svelte | admin-certs.spec.ts | *verified* |
 | Cert | `export` | views/admin/access/certificates/ExportCertSheet.svelte | admin-certs.spec.ts | *verified* |
 | Cert | `issueCert` | views/admin/access/certificates/IssueCertSheet.svelte | admin-certs.spec.ts |  |
 | Cert | `issueCertWithLocalKey` | views/admin/access/certificates/IssueCertSheet.svelte | admin-certs.spec.ts (blank-CSR issue) | *verified* |
 | Cert | `list` | views/admin/access/certificates/CertificatesPage.svelte | admin-certs.spec.ts | *verified* |
-| Cert | `listDelegationPolicies` | views/admin/access/tenants/TenantDelegation.svelte (REST only; the caller's own tenant) | web-mode-tenant-delegation.spec.ts | *verified* |
-| Cert | `putDelegationPolicy` | views/admin/access/tenants/TenantDelegation.svelte (REST only) | web-mode-tenant-delegation.spec.ts | *verified* |
+| Cert | `listDelegationPolicies` | views/admin/access/tenants/DelegationPolicies.svelte (tenants page; the signed-in tenant's own policies; desktop CertBinding) | web-mode-tenant-delegation.spec.ts access-desktop.spec.ts | *verified* |
+| Cert | `putDelegationPolicy` | views/admin/access/tenants/DelegationPolicies.svelte (tenants page; the signed-in tenant's own policies; desktop CertBinding) | web-mode-tenant-delegation.spec.ts access-desktop.spec.ts | *verified* |
 | Cert | `revoke` | views/admin/access/certificates/CertificatesPage.svelte (RevokeCertSheet.svelte) | admin-certs.spec.ts | *verified* |
 | Collection | `create` | views/user/CollectionView.svelte (via `collectionClient`) | collections-crud.spec.ts | *verified* |
 | Collection | `deleteDocument` | views/user/CollectionView.svelte | collections-crud.spec.ts collection-advanced.spec.ts | *verified* |
