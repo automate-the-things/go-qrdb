@@ -130,6 +130,45 @@ test.describe("Web mode - tenant keys", () => {
     await expect(page.getByRole("dialog")).toBeVisible();
   });
 
+  /** Loads tenant acme's keyring and opens the rewrap sheet for it. */
+  async function openRewrapForAcme(page: Page): Promise<void> {
+    await openKeys(page);
+    await expect(page.getByTestId("tenant-keys-summary")).toContainText("acme", { timeout: LOAD_TIMEOUT });
+    const loaded = page.waitForResponse((r) => r.url().includes("/v1/dek/status?tenant_id=acme"));
+    await page.getByTestId("tenant-keys-tenant").fill("acme");
+    await page.getByTestId("tenant-keys-load").click();
+    await loaded;
+    await page.getByTestId("tenant-keys-rewrap-open").click();
+    await expect(page.getByTestId("rewrap-sheet")).toBeVisible();
+    await page.getByTestId("rewrap-ciphertext").fill("b2xk");
+    await page.getByTestId("rewrap-aad").fill("YWFk");
+  }
+
+  test("rewrap submits the ciphertext, AAD and loaded tenant and shows the new ciphertext", async ({ page }) => {
+    const bodies: Record<string, unknown>[] = [];
+    await routeDEK(page, bodies);
+    await openRewrapForAcme(page);
+
+    await page.getByTestId("rewrap-submit").click();
+    await expect(page.getByText("Rewrapped from version 1 to 2")).toBeVisible({ timeout: 5_000 });
+    // The request body is the snake_case wire form (sdk/typescript dekRewrap).
+    expect(bodies.at(-1)).toEqual({ ciphertext: "b2xk", aad: "YWFk", tenant_id: "acme" });
+    const result = page.getByTestId("rewrap-result");
+    await expect(result).toContainText("Version 2 ciphertext");
+    await expect(result).toContainText("cmV3cmFwcGVk");
+  });
+
+  test("a failed rewrap shows the server's error and no result", async ({ page }) => {
+    await routeDEK(page, []);
+    // Registered after routeDEK, so it answers /v1/dek/rewrap first.
+    await page.route("**/v1/dek/rewrap", (route) => json(route, { error: "ciphertext is not base64" }, 400));
+    await openRewrapForAcme(page);
+
+    await page.getByTestId("rewrap-submit").click();
+    await expect(page.getByText("ciphertext is not base64")).toBeVisible({ timeout: 5_000 });
+    await expect(page.getByTestId("rewrap-result")).toHaveCount(0);
+  });
+
   test("a server error reads as a danger notice", async ({ page }) => {
     await page.route("**/v1/dek/status", (route) => json(route, { error: "tenant not found" }, 404));
     await openKeys(page);
