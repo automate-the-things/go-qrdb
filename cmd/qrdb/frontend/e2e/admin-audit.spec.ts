@@ -121,6 +121,62 @@ test.describe("Admin - Audit Log", () => {
     await expect(page.getByText("Request ID")).toBeVisible();
   });
 
+  test("the open event's sheet keeps its event when a filter drops it from the list", async ({ page }) => {
+    await navigateToAuditLog(page);
+
+    const main = page.locator("main");
+    await expect(main.getByText("admin").first()).toBeVisible({ timeout: LOAD_TIMEOUT });
+
+    await page.locator("table tbody tr").filter({ hasText: "barrier" }).locator("td").first().click();
+    const sheet = page.getByTestId("audit-event-sheet");
+    await expect(sheet.getByText("admin", { exact: true })).toBeVisible();
+
+    await main.getByPlaceholder("Filter by actor").fill("alice");
+    await main.getByRole("button", { name: "Apply" }).click();
+    await expect(page.locator("table tbody").getByText("admin")).not.toBeVisible({ timeout: LOAD_TIMEOUT });
+
+    await expect(sheet.getByText("admin", { exact: true })).toBeVisible();
+    await expect(sheet.getByText("barrier", { exact: true })).toBeVisible();
+    await expect(sheet.getByText("alice", { exact: true })).toHaveCount(0);
+  });
+
+  test("the open event's sheet keeps its event across a refresh", async ({ page }) => {
+    await navigateToAuditLog(page);
+
+    const main = page.locator("main");
+    await expect(main.getByText("alice").first()).toBeVisible({ timeout: LOAD_TIMEOUT });
+
+    await page.locator("table tbody tr").filter({ hasText: "alice" }).locator("td").first().click();
+    const sheet = page.getByTestId("audit-event-sheet");
+    await expect(sheet.getByText("alice", { exact: true })).toBeVisible();
+
+    // The open sheet covers the toolbar's right edge: press Refresh from the
+    // keyboard, as a keyboard user does with the sheet open.
+    await main.getByTestId("audit-refresh").press("Enter");
+    await expect(main.getByText("admin").first()).toBeVisible({ timeout: LOAD_TIMEOUT });
+
+    await expect(sheet.getByText("alice", { exact: true })).toBeVisible();
+    await expect(sheet.getByText("tenant:acme", { exact: true })).toBeVisible();
+  });
+
+  test("reloading an event's sheet link opens the same event", async ({ page }) => {
+    await navigateToAuditLog(page);
+
+    const main = page.locator("main");
+    await expect(main.getByText("alice").first()).toBeVisible({ timeout: LOAD_TIMEOUT });
+
+    await page.locator("table tbody tr").filter({ hasText: "alice" }).locator("td").first().click();
+    const sheet = page.getByTestId("audit-event-sheet");
+    await expect(sheet.getByText("tenant:acme", { exact: true })).toBeVisible();
+    await expect(page).toHaveURL(/sheet=audit-[0-9a-f]{16}/);
+
+    await page.reload();
+
+    await expect(sheet.getByText("tenant:acme", { exact: true })).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(sheet.getByText("alice", { exact: true })).toBeVisible();
+    await expect(sheet.getByText("admin", { exact: true })).toHaveCount(0);
+  });
+
   test("refresh button reloads events", async ({ page }) => {
     await navigateToAuditLog(page);
 
