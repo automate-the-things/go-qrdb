@@ -115,6 +115,22 @@ type StandaloneUnitSource struct {
 	// of the target -- its catalog answers it and its keys resolve -- and
 	// not only a home store.
 	Catalog StandaloneUnitCatalog
+	// Watermark, when set, keeps the revision counter of an engine over
+	// Store ahead of the records a restore imports beneath it, so a
+	// database restore onto a running engine never leaves restored records
+	// at revisions the engine issues again.
+	Watermark *StandaloneStoreWatermark
+}
+
+// StandaloneStoreWatermark is the revision bookkeeping of an engine whose
+// records sit in a unit's Store. Of gives a stored record's revision (false
+// for a record of none); Stage writes into the import batch the counter
+// that covers highest; Reload, when set, has the running engine take that
+// counter up once the batch is in, while the restore still holds the fence.
+type StandaloneStoreWatermark struct {
+	Of     func(key, value []byte) (int64, bool)
+	Stage  func(stg storage.Storage, batch storage.Batch, highest int64) error
+	Reload func() error
 }
 
 // StandaloneUnitCatalog reads and recreates a unit's catalog record.
@@ -754,6 +770,14 @@ func loadUnit(ctx context.Context, src StandaloneUnitSource, data []byte, fence 
 		if err := batch.Commit(); err != nil {
 			return err
 		}
+		// The running engine takes the restored counter up before any
+		// write the fence holds back is applied, so none of them is issued
+		// a revision a restored record already carries.
+		if src.Watermark != nil && src.Watermark.Reload != nil {
+			if err := src.Watermark.Reload(); err != nil {
+				return &BackupRestoreError{Err: fmt.Errorf("unit %s: revision watermark: %w", src.Unit.Name(), err)}
+			}
+		}
 	}
 	release()
 	// The catalog record goes last: it is what makes the restored tenant a
@@ -770,6 +794,7 @@ func loadUnit(ctx context.Context, src StandaloneUnitSource, data []byte, fence 
 // selected scope into batch.
 func stageStorePart(src StandaloneUnitSource, batch storage.Batch, part []byte) error {
 	_, keep := storeSelection(src)
+	var highest int64
 	r := bytes.NewReader(part)
 	for r.Len() > 0 {
 		key, kerr := readUvarintBytes(r)
@@ -780,11 +805,24 @@ func stageStorePart(src StandaloneUnitSource, batch storage.Batch, part []byte) 
 		if verr != nil {
 			return &BackupRestoreError{Err: verr}
 		}
+		// Every record of the part counts toward the watermark, kept or
+		// not: the part's revision counter is among them, and a counter at
+		// least that high never sits below a record the capture held.
+		if src.Watermark != nil {
+			if rev, ok := src.Watermark.Of(key, val); ok && rev > highest {
+				highest = rev
+			}
+		}
 		if !keep(key) {
 			continue
 		}
 		if err := batch.Set(key, val); err != nil {
 			return err
+		}
+	}
+	if src.Watermark != nil && src.Watermark.Stage != nil {
+		if err := src.Watermark.Stage(src.Store, batch, highest); err != nil {
+			return &BackupRestoreError{Err: err}
 		}
 	}
 	return nil

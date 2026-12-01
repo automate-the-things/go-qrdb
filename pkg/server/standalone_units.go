@@ -163,12 +163,25 @@ func SystemDatabasePrefix(db string) [][]byte {
 	return out
 }
 
+// systemWatermark is the system unit's revision bookkeeping: records are
+// the MVCC engine's, and a fencer that runs that engine (LocalBackend)
+// reloads its counter after an import. A boot restore attaches no fencer:
+// the engine is built after the import and reads the counter then.
+func systemWatermark(fencer BackupFencer) *service.StandaloneStoreWatermark {
+	w := &service.StandaloneStoreWatermark{Of: mvcc.StoredRevision, Stage: mvcc.StageRevisionWatermark}
+	if r, ok := fencer.(interface{ ReloadRevision() error }); ok {
+		w.Reload = r.ReloadRevision
+	}
+	return w
+}
+
 // Sources is the node's unit sources: the system unit once attached, and
 // every tenant unit once the tenants are attached. create names the tenant
 // units a restore brings back that the node does not hold.
 func (u *StandaloneUnits) Sources(ctx context.Context, create []service.BackupUnit) ([]service.StandaloneUnitSource, error) {
 	u.mu.RLock()
 	system, barriers, hosts, records := u.system, u.barriers, u.hosts, u.records
+	fencer := u.fencer
 	databases, list := u.databases, u.listDatabases
 	var preexisting map[string]bool
 	if u.restoring != nil {
@@ -195,6 +208,10 @@ func (u *StandaloneUnits) Sources(ctx context.Context, create []service.BackupUn
 			// The system store is the raw storage beneath the node's MVCC
 			// engine: its records carry the logical key encoded.
 			StoreKey: mvcc.StoredUserKey,
+			// A database restore imports records beneath the running
+			// engine: the import's counter covers them, and the engine
+			// (when one runs over the store) takes it up.
+			Watermark: systemWatermark(fencer),
 		})
 	}
 	if barriers == nil {

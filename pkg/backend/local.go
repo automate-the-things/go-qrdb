@@ -300,6 +300,16 @@ func (b *LocalBackend) Close() error {
 	return b.sm.Close(context.Background())
 }
 
+// ReloadRevision has the engine re-read the revision counter persisted in
+// its storage, for records an online restore imported beneath it while the
+// caller held Fence. An engine that keeps no such counter has nothing to do.
+func (b *LocalBackend) ReloadRevision() error {
+	if r, ok := b.sm.(interface{ ReloadRevision() error }); ok {
+		return r.ReloadRevision()
+	}
+	return nil
+}
+
 // Fence holds the apply token until the returned release is called: every
 // write waits (it is not refused) while the fence is held, so a backup reads
 // one consistent cut of the engine. It honours ctx while waiting for the

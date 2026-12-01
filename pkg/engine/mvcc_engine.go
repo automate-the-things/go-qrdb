@@ -1035,6 +1035,14 @@ func (e *MVCCEngine) lookupPrefix(r storage.Reader, q *statemachine.PrefixQuery)
 // Close
 // ---------------------------------------------------------------------------
 
+// ReloadRevision raises the engine's revision and committed counters to the
+// counter persisted in its storage: an online restore imports records
+// beneath the running engine and advances that counter in the same batch,
+// and the engine re-reads it so its next revision is above every one of them.
+func (e *MVCCEngine) ReloadRevision() error {
+	return e.store.ReloadRevision()
+}
+
 // Close releases all resources held by the engine. All registered indexes
 // are closed. The underlying storage is not owned by the engine and must
 // be closed by the caller.

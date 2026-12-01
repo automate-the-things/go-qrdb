@@ -4,6 +4,8 @@ import (
 	"context"
 	"sort"
 	"sync"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/mvcc"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/backend"
@@ -172,6 +174,70 @@ func TestStandaloneUnits_RestoreHoldsTheWriteFence(t *testing.T) {
 		if err != nil || string(got) != want {
 			t.Fatalf("Get %s = %q, %v; want %q", key, got, err, want)
 		}
+	}
+}
+
+// persistedRevision reads the MVCC revision counter stored in stg.
+func persistedRevision(t *testing.T, stg storage.Storage) int64 {
+	t.Helper()
+	val, err := stg.Get(mvcc.RevisionKey())
+	if err != nil || val == nil {
+		t.Fatalf("revision key = %v, %v", val, err)
+	}
+	rev, err := mvcc.DecodeRevision(val)
+	if err != nil {
+		t.Fatalf("DecodeRevision: %v", err)
+	}
+	return rev
+}
+
+func TestStandaloneUnits_DatabaseRestoreAdvancesTheRevisionWatermark(t *testing.T) {
+	ctx := context.Background()
+	srcStore := memory.NewStorage()
+	srcKV := kvOver(t, srcStore)
+	db1 := string(SystemDatabasePrefix("db1")[0])
+	for i := 0; i < 5; i++ {
+		if err := srcKV.Put(ctx, db1+"a", []byte{byte('0' + i)}); err != nil {
+			t.Fatalf("Put: %v", err)
+		}
+	}
+	restoredTop := persistedRevision(t, srcStore)
+	src := NewStandaloneUnits([]string{"db1"})
+	src.AttachSystem(srcStore, nopFencer{})
+	unit := service.BackupUnit{Kind: service.BackupUnitSystem, Databases: []string{"db1"}}
+	capture, err := src.Provider("").Capture(ctx, []service.BackupUnit{unit})
+	if err != nil {
+		t.Fatalf("Capture: %v", err)
+	}
+
+	// The target engine runs with a counter below every restored record.
+	dstStore := memory.NewStorage()
+	eng, err := engine.NewMVCCEngine(dstStore)
+	if err != nil {
+		t.Fatalf("NewMVCCEngine: %v", err)
+	}
+	host := backend.NewLocalBackend(eng)
+	t.Cleanup(func() { _ = host.Close() })
+	dstKV := service.NewKVService(host, 1)
+	dst := NewStandaloneUnits([]string{"db1"})
+	dst.AttachSystem(dstStore, host)
+	if err := dst.Provider("").RestoreUnit(ctx, unit, capture.Units[0].Data); err != nil {
+		t.Fatalf("RestoreUnit: %v", err)
+	}
+	if got := persistedRevision(t, dstStore); got < restoredTop {
+		t.Fatalf("persisted counter after restore = %d, want >= %d (a reopened engine would reissue restored revisions)", got, restoredTop)
+	}
+	if got, err := dstKV.Get(ctx, db1+"a"); err != nil || string(got) != "4" {
+		t.Fatalf("Get restored = %q, %v", got, err)
+	}
+	if err := dstKV.Put(ctx, db1+"next", []byte("n")); err != nil {
+		t.Fatalf("Put after restore: %v", err)
+	}
+	if got := persistedRevision(t, dstStore); got <= restoredTop {
+		t.Fatalf("revision of the first write after restore = %d, want > %d", got, restoredTop)
+	}
+	if got, err := dstKV.Get(ctx, db1+"a"); err != nil || string(got) != "4" {
+		t.Fatalf("Get restored after a new write = %q, %v", got, err)
 	}
 }
 
