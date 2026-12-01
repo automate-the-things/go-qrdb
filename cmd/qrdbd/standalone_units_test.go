@@ -10,10 +10,15 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
+	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
+	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/logger"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
+	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
+	vectorstorage "github.com/jeremyhahn/go-qrdb/pkg/storage/vector"
 )
 
 type countingFencer struct{ fences, releases int }
@@ -125,6 +130,83 @@ func TestStandaloneUnits_BootRestorePreflightRefusesNonEmptyData(t *testing.T) {
 			}
 			if got, err := os.ReadFile(complianceAuditPath(dataDir)); err != nil || !bytes.Equal(got, trail) {
 				t.Fatalf("trail after the retry = %q, %v; want %q", got, err, trail)
+			}
+		})
+	}
+}
+
+// TestStandaloneUnits_BootRestorePreflightRefusesEveryRealStore builds each
+// local store lifecycle opens under a data dir -- every local backend's
+// system store (the objstore backend's Pebble state included) and the
+// vector store -- and pins that a boot restore into that data dir is refused
+// naming one of bootRestoreStoreDirs, with the audit trail untouched.
+func TestStandaloneUnits_BootRestorePreflightRefusesEveryRealStore(t *testing.T) {
+	srcStore := memory.NewStorage()
+	t.Cleanup(func() { _ = srcStore.Close() })
+	src := server.NewStandaloneUnits([]string{"default"})
+	src.AttachSystem(srcStore, &countingFencer{})
+	srcTrail := complianceAuditPath(t.TempDir())
+	if err := os.WriteFile(srcTrail, []byte("rec-1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	backupDir := t.TempDir()
+	keyDir, _ := seedStandaloneBackupFrom(t, backupDir, "boot", src.Provider(srcTrail))
+	ctx := context.Background()
+
+	backend := func(bt database.BackendType) func(t *testing.T, dataDir string) {
+		return func(t *testing.T, dataDir string) {
+			stg, err := lifecycle.NewLocalStorage(bt, dataDir, nil, qrdbconfig.StorageConfig{})
+			if err != nil {
+				t.Fatalf("NewLocalStorage(%s): %v", bt, err)
+			}
+			if err := stg.Set([]byte("k"), []byte("v")); err != nil {
+				t.Fatalf("Set: %v", err)
+			}
+			if err := stg.Close(); err != nil {
+				t.Fatalf("Close: %v", err)
+			}
+		}
+	}
+	stores := map[string]func(t *testing.T, dataDir string){
+		"file":     backend(database.BackendFile),
+		"pebble":   backend(database.BackendPebble),
+		"objstore": backend(database.BackendObjstore),
+		"vector": func(t *testing.T, dataDir string) {
+			lg, err := logger.NewWithHandler(slog.DiscardHandler, logger.LogConfig{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			vs, err := vectorstorage.NewPebbleVectorStorage(vectorstorage.DefaultConfig(filepath.Join(dataDir, lifecycle.VectorDir)), logger.NewAdapter(lg))
+			if err != nil {
+				t.Fatalf("NewPebbleVectorStorage: %v", err)
+			}
+			if err := vs.Close(); err != nil {
+				t.Fatalf("Close: %v", err)
+			}
+		},
+	}
+	for name, build := range stores {
+		t.Run(name, func(t *testing.T) {
+			dataDir := t.TempDir()
+			build(t, dataDir)
+			if err := os.WriteFile(complianceAuditPath(dataDir), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			f := &startFlags{dataDir: dataDir, backupDir: backupDir, backupKeyDir: keyDir, restoreBackupID: "boot"}
+			err := bootRestoreAudit(ctx, f, server.NewStandaloneUnits(nil), audit.FailClosed)
+			var notEmpty *service.RestoreTargetNotEmptyError
+			if !errors.As(err, &notEmpty) {
+				t.Fatalf("boot restore into a data dir holding a %s store = %v, want *service.RestoreTargetNotEmptyError", name, err)
+			}
+			named := false
+			for _, dir := range bootRestoreStoreDirs {
+				named = named || notEmpty.Unit == filepath.Join(dataDir, dir)
+			}
+			if !named {
+				t.Fatalf("refusal names %q, want one of the boot restore store dirs", notEmpty.Unit)
+			}
+			if got, err := os.ReadFile(complianceAuditPath(dataDir)); err != nil || len(got) != 0 {
+				t.Fatalf("trail after the refusal = %q, %v; want untouched and empty", got, err)
 			}
 		})
 	}

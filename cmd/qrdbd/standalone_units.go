@@ -9,6 +9,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
+	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
 
@@ -18,12 +19,14 @@ func complianceAuditPath(dataDir string) string {
 }
 
 // bootRestoreStoreDirs are the --data-dir entries a node's data units live
-// in: the standalone system store of each local backend
-// (lifecycle.NewLocalStorage) and the tenant data roots under the node's
-// data dir (database binding roots). A tenant on a volume-pool root outside
-// the data dir is registered in the system store's catalog, so the system
-// store's presence covers it.
-var bootRestoreStoreDirs = []string{"pebble", "file", "objstore", "tenants"}
+// in: every local store directory lifecycle writes (each local backend's
+// standalone system store, the objstore backend's Pebble state and object
+// cache, and the vector store -- lifecycle.LocalStorageDirs, so the list
+// follows the stores) and the tenant data roots under the node's data dir
+// (database binding roots). A tenant on a volume-pool root outside the data
+// dir is registered in the system store's catalog, so the system store's
+// presence covers it.
+var bootRestoreStoreDirs = append(lifecycle.LocalStorageDirs(), "tenants")
 
 // checkBootRestoreTarget is the boot restore's emptiness preflight over
 // every data unit, run before the audit phase imports anything: the units'

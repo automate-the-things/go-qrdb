@@ -1201,7 +1201,7 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 			enc = atrest.New(infra.SealBarrier)
 		}
 
-		vectorDataDir := filepath.Join(infra.DataDir, "vector")
+		vectorDataDir := filepath.Join(infra.DataDir, VectorDir)
 		vectorCfg := vectorstorage.DefaultConfig(vectorDataDir)
 
 		vectorStorageOpts := []vectorstorage.StorageOption{
