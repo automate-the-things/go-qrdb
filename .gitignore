@@ -114,3 +114,4 @@ cmd/qrdbd/webui_dist/
 # whole tracked tree is publicly releasable.
 scheduled_tasks.lock
 lane-records/
+__pycache__/
