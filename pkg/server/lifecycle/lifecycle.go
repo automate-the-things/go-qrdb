@@ -94,8 +94,12 @@ type Infra struct {
 
 	// StateMachineFactory creates the state machine of a shard the admin
 	// service starts on request (AdminService.StartShard, through
-	// service.WithStateMachineFactory). A raft composer passes the factory
-	// its own system shard runs; without it StartShard refuses with
+	// service.WithStateMachineFactory). A raft composer passes a factory of
+	// the type its system shard runs. The factory must not share per-shard
+	// subsystems (lessor, watch hub, log chain) with a running shard: the
+	// admin service opens new shards with it, and opening a state machine
+	// restores those subsystems from that shard's storage, replacing what a
+	// running shard holds. Without it StartShard refuses with
 	// *service.NoStateMachineFactoryError on every transport. A standalone
 	// (LocalBackend) node leaves it unset: its backend refuses StartShard
 	// itself.
