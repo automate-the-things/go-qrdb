@@ -1,4 +1,24 @@
-# ci-template: v1.63 main-only runners + v1.62 pool overflow + v1.61 main-push group on v1.56 + v1.59 runner selection + go-qrdb CUSTOMIZE blocks — canonical CI for all first-party Go repos.
+# ci-template: v1.64 merge queue + hosted by default + v1.63 main-only runners + v1.62 pool overflow + v1.61 main-push group on v1.56 + v1.59 runner selection + go-qrdb CUSTOMIZE blocks — canonical CI for all first-party Go repos.
+# v1.64 (2026-12-01, owner direction relayed by the Tenant Agent: merge
+# queues, and every CI job on GitHub-hosted runners): (a) a `merge_group`
+# trigger (types: checks_requested), so the ruleset rule "Require merge
+# queue" can be switched on. A merge_group run is the full pull request gate
+# set on the queue ref (refs/heads/gh-readonly-queue/main/...): CI_FULL_TIER
+# is true, docs_only is false (no pull_request diff), Row skips as `pull`
+# and CI Gate reports on the queue commit. Its concurrency group is that
+# ref, unique per queue entry, so one queue run never cancels another; CI
+# Gate runs on always() under merge_group as under pull_request, so a
+# cancelled queue run posts a failing gate, never a skip the queue could
+# read as passed. A merge_group run is never a fork head: the runner
+# selection takes the hosted default for it. (b) Hosted by default: on
+# github.com preflight runs on ubuntu-latest, and `Balanced runner pool
+# (ruling 1137)` outputs the hosted default for every event with a
+# ::notice, unless the repository variable CI_RUNNER_POOL is `balanced`,
+# which restores the v1.63 selection (the self-hosted balance and the
+# main-only labels) unchanged. CI_PREFLIGHT_RUNS_ON is no longer read. A job
+# that needs AMD SEV or board, debugger or other hardware keeps its own
+# runs-on with `# self-hosted: hardware: <reason>` (ruling 999). The release
+# job is unchanged. testdata/merge-queue-tests.py holds the cases.
 # v1.63 (2026-11-28, the Tenant Agent's order at 02:48Z): a push to main no
 # longer queues behind pull request runs on the self-hosted pools. Two
 # repository variables name main-only runner labels:
@@ -185,6 +205,12 @@ on:
     # run when it is marked ready (v1.35.3, DS-8544), so no empty commit is
     # needed. test/buildgates/ci_tiers_test.go holds this line.
     types: [opened, synchronize, reopened, ready_for_review]
+  # v1.64: the merge queue. GitHub creates a run for each queue entry on its
+  # gh-readonly-queue/main/* ref; CI Gate on that commit is what the queue
+  # waits for. merge_group takes no branch filter here: the ruleset that
+  # requires the queue is on main only.
+  merge_group:
+    types: [checks_requested]
   workflow_dispatch:                    # re-fire a whole workflow
   # v1.23: main's full tier after every merge and every night at 04:00 UTC
   # (ruling 633, owner decision 219(a): GitHub Actions schedule triggers are
@@ -203,9 +229,12 @@ on:
 # group, so a PR's newer run cancels the older. v1.29.3: a schedule run's
 # group is `schedule-{repository}`, so a repository has one schedule run at a
 # time. cancel-in-progress stays a literal `true` (Company Agent m695, m701).
-concurrency:
+# v1.64: a merge_group run falls to the last branch, github.ref, which is its
+# queue ref (gh-readonly-queue/main/pr-<n>-<sha>): one group per queue entry,
+# so no queue run cancels another; the queue itself removes entries.
 # v1.61 (adopted with v1.62, Tenant Agent order 2026-11-27 18:13Z): a push to
 # main is grouped by its sha, `main-push-{sha}`, and is never cancelled.
+concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && format('schedule-{0}', github.repository) || github.ref == 'refs/heads/main' && github.event_name == 'push' && format('main-push-{0}', github.sha) || github.ref == 'refs/heads/main' && format('main-{0}', github.event_name) || github.ref }}
   cancel-in-progress: true
 
@@ -303,7 +332,10 @@ jobs:
     # expression cannot test the label pattern, so only non-empty is tested
     # here (the selection step warns on an invalid value). Otherwise, and on
     # every other event, the v1.52 result.
-    runs-on: ${{ github.server_url == 'https://github.com' && github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_MAIN_RUNNER_LABEL && vars.CI_MAIN_RUNNER_LABEL_DOCKER && fromJSON(format('["self-hosted","linux","x64","{0}"]', vars.CI_MAIN_RUNNER_LABEL)) || github.server_url == 'https://github.com' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(vars.CI_PREFLIGHT_RUNS_ON || '["self-hosted","linux","x64","bigdisk"]') || 'ubuntu-latest' }}   # v1.63
+    # v1.64 (owner direction 12-01): ubuntu-latest on every event; the
+    # v1.49, v1.52 and v1.63 self-hosted placements and CI_PREFLIGHT_RUNS_ON
+    # are withdrawn. Off github.com it was already the ubuntu-latest label.
+    runs-on: ubuntu-latest   # v1.64
     timeout-minutes: 15   # CUSTOMIZE (go-qrdb): the template's 10, plus the full-tree gates
     # v1.48 (ruling 1024): actions: read lets the selection step count this
     # repository's hosted jobs with the job token.
@@ -390,6 +422,7 @@ jobs:
           WAIT_LIMIT: 600
           C1: ${{ vars.CI_SELF_HOSTED_BIGDISK }}
           C2: ${{ vars.CI_SELF_HOSTED_BIGDISK_DOCKER }}
+          POOL: ${{ vars.CI_RUNNER_POOL }}                    # v1.64
           ML: ${{ vars.CI_MAIN_RUNNER_LABEL }}                # v1.63
           MLD: ${{ vars.CI_MAIN_RUNNER_LABEL_DOCKER }}        # v1.63
         run: |
@@ -408,6 +441,13 @@ jobs:
           }
           if [ "$SERVER" != https://github.com ]; then
             echo "not github.com: each job keeps its forge label (bigdisk, ci-gate); no selection"
+            emit "$HOSTED" "$HOSTED"
+            exit 0
+          fi
+          # v1.64 (owner direction 12-01): hosted unless CI_RUNNER_POOL is
+          # `balanced`; then the v1.63 selection below, unchanged.
+          if [ "${POOL:-}" != balanced ]; then
+            echo "::notice::runner selection: every job of this run takes the GitHub-hosted default, ubuntu-latest (ci-template v1.64; CI_RUNNER_POOL=balanced restores the self-hosted balance)"
             emit "$HOSTED" "$HOSTED"
             exit 0
           fi
@@ -664,6 +704,15 @@ jobs:
       # An incomplete review is not a finding (code-review v5.12.15).
       - name: Code review incomplete-review tests
         run: python3 -I .github/workflows/testdata/code-review-v51215-tests.py .github/workflows/code-review.yml
+      # The codex job owns scope, supersede and gate for this repository's heads (code-review v5.13.0).
+      - name: Code review workflow tests (v5.13.0)
+        run: python3 -I .github/workflows/testdata/code-review-v5130-tests.py .github/workflows/code-review.yml
+      # The code review on hosted runners and the merge queue (code-review v5.14.0).
+      - name: Code review workflow tests (v5.14.0)
+        run: python3 -I .github/workflows/testdata/code-review-v5140-tests.py .github/workflows/code-review.yml
+      # The merge_group trigger, its concurrency group and CI Gate under always() (ci-template v1.64).
+      - name: Merge queue tests (v1.64)
+        run: python3 -I .github/workflows/testdata/merge-queue-tests.py .github/workflows/ci.yml
       # v1.63 (Tenant Agent order): preflight's runs-on, when it reads
       # vars.CI_MAIN_RUNNER_LABEL, is also checked with both main-only labels
       # set; [self-hosted, linux, x64, <CI_MAIN_RUNNER_LABEL>] passes there on
@@ -3925,7 +3974,9 @@ jobs:
     # skipped required check counts as passed, so a cancelled PR run must post
     # a failing gate, never a skip; only an older head of the PR is cancelled
     # by its group, and the head that merges has its own run.
-    if: ${{ startsWith(github.event_name, 'pull_request') && always() || !cancelled() }}
+    # v1.64: a merge_group run keeps always() as a pull request does: the
+    # queue must read a failing gate, never a skip, from a cancelled run.
+    if: ${{ (startsWith(github.event_name, 'pull_request') || github.event_name == 'merge_group') && always() || !cancelled() }}
     # CUSTOMIZE: the repo's job list. Add every CUSTOMIZE job here AND as a
     # check line below; remove none of the template's jobs.
     #

@@ -359,7 +359,7 @@ def main():
     if not WORKFLOW.is_file():
         fatal(f"no workflow at {WORKFLOW}")
     src = WORKFLOW.read_text()
-    once(r"^# code-review-template: v5\.12\.(1[2-9]|[2-9]\d)\b", src, "a version at or above v5.12.12")
+    once(r"^# code-review-template: (v5\.12\.(1[2-9]|[2-9]\d)|v5\.(1[3-9]|[2-9]\d)\.\d+)\b", src, "a version at or above v5.12.12")
     check("\n# v5.12.12 (2026-11-21, Tenant Agent rulings 1083 (5) and 1084 (1)" in src, "S1 the header has the v5.12.12 entry")
     script = run_script(step(job(src, "supersede"), STEP))
     others = [(1000 + i, OLD, title(70, OLD)) for i in range(100)]
