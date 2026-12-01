@@ -118,8 +118,14 @@ type hostCloser interface{ Close() error }
 // rolling upgrades clause (3)): it keeps the refusal, withdraws the member
 // record and the feature advertisement, and closes the Raft host so the node
 // no longer votes, replicates or serves. The node's seal probe
-// (refusalProbe) then refuses every data-plane call. Node.Close stays safe
-// afterwards: Host.Close is idempotent and the advertisers are swapped out.
+// (refusalProbe) then refuses every data-plane call, and every open stream
+// subscribed to the node's cluster seal registry -- watches, etcd watch and
+// keep-alive streams, SQL sessions, on every transport -- ends with the
+// refusal as its terminal cause. The gate closes before the streams end, as
+// a seal's does: a stream that subscribes after EndAll is refused by its
+// re-check (embedded: the probe; listeners: the registry's node refusal).
+// Node.Close stays safe afterwards: Host.Close is idempotent and the
+// advertisers are swapped out.
 func (n *Node) quarantine(host leaderReporter, err error) {
 	n.refusal.Store(&nodeRefusal{err: err})
 	if adv := n.memberAdv.Swap(nil); adv != nil {
@@ -132,6 +138,9 @@ func (n *Node) quarantine(host leaderReporter, err error) {
 		if cerr := c.Close(); cerr != nil {
 			n.featureLogger().Error("feature gate: closing the refused node's Raft host", slog.Any("error", cerr))
 		}
+	}
+	if n.clusterSeal != nil {
+		n.clusterSeal.Streams().EndAll(err)
 	}
 }
 

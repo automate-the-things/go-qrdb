@@ -30,11 +30,15 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
+	qkv "github.com/jeremyhahn/go-qrdb/pkg/kv"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/release"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/watch"
 	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded"
 )
 
@@ -205,6 +209,81 @@ func TestNode_QuarantineRefusesSealDisabledEmbeddedClient(t *testing.T) {
 	require.NoError(t, err)
 	_, err = tr.Get(context.Background(), "k")
 	require.Error(t, err, "a quarantined node's embedded Get must be refused")
+}
+
+// TestNode_QuarantineEndsOpenStreams: a watch opened through the node's
+// embedded client before the release check quarantines the node ends with
+// the release refusal as its terminal cause and then closes, so nothing
+// written afterwards reaches it, and a watch opened afterwards is refused.
+// The feature gate runs only on a clustered node (standalone has no release
+// check), so there is no standalone variant.
+func TestNode_QuarantineEndsOpenStreams(t *testing.T) {
+	t.Cleanup(release.SetForTesting("0.60.0-alpha"))
+	kv := &releaseHistoryKV{keys: map[string]bool{featuregate.ReleasePrefix + "1/0.58.0-alpha": true}}
+	n := gatedNode(t, kv, embedded.WithLeaseService(noLeases{}))
+	n.clusterSeal = clusterseal.NewDeferred()
+	hub := watch.NewHub()
+	t.Cleanup(hub.Close)
+	tr, err := embedded.New(&releaseHistoryKV{keys: map[string]bool{}}, struct{ service.AdminServicer }{},
+		embedded.WithWatchService(service.NewWatchService(hub)),
+		embedded.WithSealStreams(n.clusterSeal.Streams()),
+		embedded.WithSealProbe(n.embeddedSealProbe(nil)))
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	ch, err := tr.Watch(ctx, "k", transport.WatchOptions{})
+	require.NoError(t, err)
+	put := func(rev int64) {
+		hub.NotifyPut([]byte("k"), &qkv.KeyValue{Key: []byte("k"), Value: []byte("v"), CreateRevision: rev, ModRevision: rev}, nil)
+	}
+	put(1)
+	select {
+	case resp, ok := <-ch:
+		require.True(t, ok, "the watch closed before its first event")
+		require.False(t, resp.Canceled)
+	case <-ctx.Done():
+		t.Fatal("the watch delivered nothing before the quarantine")
+	}
+
+	l := &closingLeader{}
+	l.known.Store(true)
+	n.startFeatureGate(l, kv)
+	n.featureWG.Wait()
+	t.Cleanup(func() {
+		n.bgCancel()
+		require.NoError(t, n.stopFeatureGate())
+		require.NoError(t, n.stopMemberRecord())
+	})
+	refusal := n.Refusal()
+	var gap *release.GapError
+	require.ErrorAs(t, refusal, &gap)
+	put(2)
+
+	var terminal *transport.WatchResponse
+	for done := false; !done; {
+		select {
+		case resp, ok := <-ch:
+			if !ok {
+				done = true
+				break
+			}
+			for _, ev := range resp.Events {
+				require.NotEqual(t, int64(2), ev.Kv.ModRevision, "a write after the quarantine reached the watch")
+			}
+			if resp.Canceled {
+				r := resp
+				terminal = &r
+			}
+		case <-ctx.Done():
+			t.Fatal("the watch was still open after the quarantine")
+		}
+	}
+	require.NotNil(t, terminal, "the watch closed with no terminal frame")
+	assert.Equal(t, refusal.Error(), terminal.CancelReason, "the watch must end with the release refusal")
+	assert.Zero(t, n.clusterSeal.Streams().Len(), "the quarantine must end every subscription")
+
+	_, err = tr.Watch(ctx, "k", transport.WatchOptions{})
+	require.Error(t, err, "a watch opened after the quarantine must be refused")
 }
 
 // F3 (#1628): the probe the node hands its network listeners (REST, gRPC,

@@ -81,3 +81,26 @@ func TestRESTRegistry_StreamRefusalNamesEverySealThatKeepsAStreamShut(t *testing
 		t.Fatalf("StreamRefusal with the node barrier sealed = %v, want *SealedError for the node barrier", err)
 	}
 }
+
+// flagProbe is a SealedWindowProbe a test flips.
+type flagProbe struct{ sealed bool }
+
+func (p *flagProbe) IsSealed() bool { return p.sealed }
+
+// TestRESTRegistry_StreamRefusalAsksTheNodeProbe: a listener stream's
+// re-check after it subscribed asks the server's sealed-window probe, which a
+// node the release check quarantined reports sealed, so a stream that
+// subscribes after the quarantine ended every open stream is refused.
+func TestRESTRegistry_StreamRefusalAsksTheNodeProbe(t *testing.T) {
+	probe := &flagProbe{}
+	s := &Server{opts: serverOptions{sealedWindowProbe: probe}}
+	r := newRESTRegistry(nil, nil, tenantid.System, withNodeRefusal(s.nodeRefusal))
+	if err := r.StreamRefusal("acme", "default"); err != nil {
+		t.Fatalf("a serving node refused a stream: %v", err)
+	}
+	probe.sealed = true
+	var sealed *clusterseal.SealedError
+	if err := r.StreamRefusal("acme", "default"); !errors.As(err, &sealed) {
+		t.Fatalf("a quarantined node's stream: err = %v, want the node's sealed refusal", err)
+	}
+}

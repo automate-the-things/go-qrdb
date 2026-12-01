@@ -2547,6 +2547,9 @@ func (s *Server) restRegistryOptions() []RESTRegistryOption {
 	if s.opts.clusterSeal != nil {
 		regOpts = append(regOpts, withClusterSealRegistry(s.opts.clusterSeal))
 	}
+	if s.opts.sealedWindowProbe != nil {
+		regOpts = append(regOpts, withNodeRefusal(s.nodeRefusal))
+	}
 	if admitter := s.streamAdmitter(); admitter != nil {
 		regOpts = append(regOpts, withStreamAdmitter(admitter))
 	}
