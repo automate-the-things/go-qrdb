@@ -223,8 +223,24 @@ func DatabaseSelectionPrefixes(ns string) [][]byte {
 // the engine is built after the import and reads the counter then.
 func systemWatermark(fencer BackupFencer) *service.StandaloneStoreWatermark {
 	w := &service.StandaloneStoreWatermark{Of: mvcc.StoredRevision, Stage: mvcc.StageRevisionWatermark}
-	if r, ok := fencer.(interface{ ReloadRevision() error }); ok {
-		w.Reload = r.ReloadRevision
+	rev, hasRev := fencer.(interface{ ReloadRevision() error })
+	idx, hasIdx := fencer.(interface{ ReloadIndexes() error })
+	if !hasRev && !hasIdx {
+		return w
+	}
+	// Both run while the restore still holds the write fence: the counter
+	// first, then the index set, so the restored index definitions answer
+	// queries and enforce uniqueness before any held-back write applies.
+	w.Reload = func() error {
+		if hasRev {
+			if err := rev.ReloadRevision(); err != nil {
+				return err
+			}
+		}
+		if hasIdx {
+			return idx.ReloadIndexes()
+		}
+		return nil
 	}
 	return w
 }

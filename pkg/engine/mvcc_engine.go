@@ -1043,6 +1043,17 @@ func (e *MVCCEngine) ReloadRevision() error {
 	return e.store.ReloadRevision()
 }
 
+// ReloadIndexes rebuilds the engine's index set from the index catalog
+// records in its store, as opening the engine does: every open index is
+// closed and each catalogued definition is opened over the stored entries,
+// under indexMu held for writing. An online restore that imports index
+// definitions and entries beneath a running engine calls it (with writes
+// fenced) so the restored indexes answer queries and enforce uniqueness at
+// once, not only after a restart.
+func (e *MVCCEngine) ReloadIndexes() error {
+	return e.restoreIndexes()
+}
+
 // Close releases all resources held by the engine. All registered indexes
 // are closed. The underlying storage is not owned by the engine and must
 // be closed by the caller.

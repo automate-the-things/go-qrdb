@@ -310,6 +310,16 @@ func (b *LocalBackend) ReloadRevision() error {
 	return nil
 }
 
+// ReloadIndexes rebuilds the state machine's index set from its store's
+// index catalog (MVCCEngine.ReloadIndexes); a state machine without
+// indexes has nothing to reload.
+func (b *LocalBackend) ReloadIndexes() error {
+	if r, ok := b.sm.(interface{ ReloadIndexes() error }); ok {
+		return r.ReloadIndexes()
+	}
+	return nil
+}
+
 // Fence holds the apply token until the returned release is called: every
 // write waits (it is not refused) while the fence is held, so a backup reads
 // one consistent cut of the engine. It honours ctx while waiting for the

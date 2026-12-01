@@ -443,6 +443,53 @@ func TestStandaloneUnits_DatabaseRestoreAdvancesTheRevisionWatermark(t *testing.
 	}
 }
 
+// TestStandaloneUnits_OnlineRestoreLoadsRestoredIndexes pins that a database
+// restored onto a running engine brings its index definitions into the
+// engine at once: without a restart, a query on the restored unique index
+// returns the restored entry and a write duplicating its value is refused.
+func TestStandaloneUnits_OnlineRestoreLoadsRestoredIndexes(t *testing.T) {
+	ctx := context.Background()
+	ns := tenant.ComposeNamespace(tenantid.System, "db1")
+	srcStore := memory.NewStorage()
+	srcKV, srcIdx := servicesOver(t, srcStore)
+	if err := srcIdx.CreateIndex(ctx, ns+"byname", "name", index.IndexConfig{Unique: true, CaseSensitive: true}); err != nil {
+		t.Fatalf("CreateIndex: %v", err)
+	}
+	if err := srcKV.Put(ctx, ns+"u1", []byte(`{"name":"alice"}`)); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	src := NewStandaloneUnits([]string{"db1"})
+	src.AttachSystem(srcStore, nopFencer{})
+	unit := service.BackupUnit{Kind: service.BackupUnitSystem, Databases: []string{"db1"}}
+	capture, err := src.Provider("").Capture(ctx, []service.BackupUnit{unit})
+	if err != nil {
+		t.Fatalf("Capture: %v", err)
+	}
+
+	dstStore := memory.NewStorage()
+	eng, err := engine.NewMVCCEngine(dstStore)
+	if err != nil {
+		t.Fatalf("NewMVCCEngine: %v", err)
+	}
+	host := backend.NewLocalBackend(eng)
+	t.Cleanup(func() { _ = host.Close() })
+	dstKV, dstIdx := service.NewKVService(host, 1), service.NewIndexService(host, 1)
+	dst := NewStandaloneUnits([]string{"db1"})
+	dst.AttachSystem(dstStore, host)
+	if err := dst.Provider("").RestoreUnit(ctx, unit, capture.Units[0].Data); err != nil {
+		t.Fatalf("RestoreUnit: %v", err)
+	}
+	if keys, err := dstIdx.Query(ctx, ns+"byname", []byte("alice")); err != nil || len(keys) != 1 {
+		t.Fatalf("restored index byname alice = %q, %v; want the restored key", keys, err)
+	}
+	if err := dstKV.Put(ctx, ns+"u2", []byte(`{"name":"alice"}`)); err == nil {
+		t.Fatal("a write duplicating a restored unique value was accepted")
+	}
+	if err := dstKV.Put(ctx, ns+"u3", []byte(`{"name":"bob"}`)); err != nil {
+		t.Fatalf("Put of a new value: %v", err)
+	}
+}
+
 // A tenant registered after the boot restore began is one the restore
 // creates, never an existing target tenant.
 func TestStandaloneUnits_BeginBootRestoreRecordsPresentTenants(t *testing.T) {
