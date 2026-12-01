@@ -167,6 +167,21 @@ var giteaOnlyJobs = map[string]map[string]bool{
 	"automerge.yml": {"merge": true},
 }
 
+// githubOnlyJobs keep a job if: that names github.server_url only in the
+// exact form pinned here. automerge v13.4's restart-held (ci-template v1.67's
+// held PR runs; Tenant 22:36Z, DS-11080) re-runs a held CI run through the
+// GitHub Actions API, so the template keeps it off other forges. Any other
+// job, or another if: on this one, is refused.
+var githubOnlyJobs = map[string]map[string]string{
+	"automerge.yml": {"restart-held": restartHeldIf},
+}
+
+// restartHeldIf is automerge v13.4's restart-held if:, as the folded
+// scalar reads.
+const restartHeldIf = "github.server_url == 'https://github.com' && " +
+	"github.event_name == 'pull_request_target' && github.event.action == 'unlabeled' && " +
+	`contains(fromJSON('["needs-coordinator","do-not-finish","needs-owner"]'), github.event.label.name)`
+
 // serverURLExemptWorkflows keep their server_url splits for now: batch.yml's
 // failure-notification steps are its owner's to collapse.
 var serverURLExemptWorkflows = map[string]bool{"batch.yml": true}
@@ -333,7 +348,8 @@ func runnerProblems(file string, body []byte) (problems []string, jobs int) {
 		}
 		problems = append(problems, timeoutProblems(file, name, job)...)
 		if !serverURLExemptWorkflows[file] && !giteaOnlyJobs[file][name] {
-			if strings.Contains(job.If, "server_url") {
+			pinned, githubOnly := githubOnlyJobs[file][name]
+			if strings.Contains(job.If, "server_url") && (!githubOnly || job.If != pinned) {
 				add("job " + name + "'s if: splits on github.server_url; every job runs on github.com")
 			}
 			for _, s := range job.Steps {
@@ -978,6 +994,26 @@ func TestRunnerProblems_Exemptions(t *testing.T) {
 	}
 	if p, _ := runnerProblems("batch.yml", []byte(guarded)); len(p) != 0 {
 		t.Errorf("batch.yml keeps its splits for its owner, got %v", p)
+	}
+	// automerge v13.4's restart-held keeps its exact github.com guard
+	// (Tenant 22:36Z); the same if: on another job or workflow, and
+	// another if: on restart-held, are refused.
+	held := func(job, cond string) string {
+		return strings.Replace(runnerFixture, "  build:\n    runs-on: ubuntu-latest", "  "+job+":\n    if: >-\n      "+cond+"\n    runs-on: ubuntu-latest", 1)
+	}
+	if p, _ := runnerProblems("automerge.yml", []byte(held("restart-held", restartHeldIf))); len(p) != 0 {
+		t.Errorf("automerge.yml's restart-held keeps its pinned guard, got %v", p)
+	}
+	for _, c := range []struct{ file, job, cond string }{
+		{"automerge.yml", "sweep", restartHeldIf},
+		{ciFile, "restart-held", restartHeldIf},
+		{"nightly.yml", "restart-held", restartHeldIf},
+		{"automerge.yml", "restart-held", "github.server_url == 'https://github.com'"},
+		{"automerge.yml", "restart-held", "github.server_url != 'https://github.com' && " + restartHeldIf},
+	} {
+		if p, _ := runnerProblems(c.file, []byte(held(c.job, c.cond))); len(p) == 0 {
+			t.Errorf("%s job %s with if: %q passed", c.file, c.job, c.cond)
+		}
 	}
 }
 
