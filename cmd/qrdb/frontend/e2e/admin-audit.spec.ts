@@ -177,6 +177,28 @@ test.describe("Admin - Audit Log", () => {
     await expect(sheet.getByText("admin", { exact: true })).toHaveCount(0);
   });
 
+  test("a reloaded event's sheet keeps its event when a filter drops it from the list", async ({ page }) => {
+    await navigateToAuditLog(page);
+
+    const main = page.locator("main");
+    await expect(main.getByText("alice").first()).toBeVisible({ timeout: LOAD_TIMEOUT });
+
+    await page.locator("table tbody tr").filter({ hasText: "alice" }).locator("td").first().click();
+    const sheet = page.getByTestId("audit-event-sheet");
+    await expect(sheet.getByText("tenant:acme", { exact: true })).toBeVisible();
+
+    await page.reload();
+    await expect(sheet.getByText("tenant:acme", { exact: true })).toBeVisible({ timeout: LOAD_TIMEOUT });
+
+    await main.getByPlaceholder("Filter by actor").fill("admin");
+    await main.getByRole("button", { name: "Apply" }).click();
+    await expect(page.locator("table tbody").getByText("alice")).not.toBeVisible({ timeout: LOAD_TIMEOUT });
+
+    await expect(sheet.getByText("alice", { exact: true })).toBeVisible();
+    await expect(sheet.getByText("tenant:acme", { exact: true })).toBeVisible();
+    await expect(sheet.getByText("barrier", { exact: true })).toHaveCount(0);
+  });
+
   test("refresh button reloads events", async ({ page }) => {
     await navigateToAuditLog(page);
 

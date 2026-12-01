@@ -9,7 +9,7 @@
 <script lang="ts">
   import type { AuditEvent, AuditFilter, AuditVerifyResult, ChainContinuityResult, Client } from "@qrdb/sdk";
   import { TransportError } from "@qrdb/sdk";
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import { RefreshCw, ShieldCheck } from "@lucide/svelte";
   import { showToast } from "$stores/toast.svelte.ts";
   import { Button, Field, Select, Sheet, Table, TextInput } from "../../components/ui/index.ts";
@@ -48,9 +48,11 @@
   let replicatedResult = $state<ChainContinuityResult | null>(null);
 
   /**
-   * The event whose row was clicked. An audit event is immutable, so it stays
-   * the sheet's event after a refetch (Apply, Clear filters, Refresh) drops
-   * it from the list or moves it to another position.
+   * The sheet's event, however the sheet was opened: a row click, or a sheet
+   * link (a reload, a deep link, a back/forward navigation) that resolved
+   * against the loaded events. An audit event is immutable, so it stays the
+   * sheet's event after a refetch (Apply, Clear filters, Refresh) drops it
+   * from the list or moves it to another position.
    */
   let pinned = $state<AuditEvent | null>(null);
 
@@ -61,6 +63,13 @@
     if (pinned !== null && auditEventKey(pinned) === key) return pinned;
     // A deep link (or a reload) resolves against the loaded events.
     return events.find((e) => auditEventKey(e) === key) ?? null;
+  });
+
+  // Pin an event the sheet key resolved from the loaded list, so a later
+  // filter or refresh that drops it keeps the open sheet.
+  $effect(() => {
+    const event = selected;
+    if (event !== null && event !== untrack(() => pinned)) pinned = event;
   });
 
   type Row = AuditEvent & { readonly index: number };
