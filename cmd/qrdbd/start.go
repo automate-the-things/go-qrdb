@@ -1864,33 +1864,31 @@ func runStart(f *startFlags) (err error) {
 				if lerr != nil {
 					return lerr
 				}
-				eng, lerr := lifecycle.NewLocalEngine(localBackend, stg, watchHub, lr)
+				var restoreSystem func() error
+				if bootRestore {
+					// Unsealed, and nothing has written the system store
+					// yet: import the system unit before the catalog,
+					// users and roles are read or bootstrapped (#1777).
+					restoreSystem = func() error {
+						var present []string
+						if sealSub != nil && sealSub.BarrierRegistry != nil {
+							present = sealSub.BarrierRegistry.ListTenants()
+						}
+						units.BeginBootRestore(present)
+						return restoreStandaloneFromBackup(sigCtx, f, units.Provider(complianceAuditPath(f.dataDir)),
+							service.RestorePartSystem, complianceAudit, auditPolicy)
+					}
+				}
+				local, lerr := composeStandaloneSystem(localBackend, stg, watchHub, lr, units, restoreSystem)
 				if lerr != nil {
 					_ = stg.Close()
 					return lerr
 				}
-				local := backend.NewLocalBackend(eng)
 				svcHost = local
 				rnode = local
 				nodeCloser = localDataPlaneCloser{local: local, storage: stg}
 				slog.Info("standalone mode: raft-free data plane composed",
 					slog.String("backend", string(localBackend)))
-				units.AttachSystem(stg, local)
-				if bootRestore {
-					// Unsealed, and nothing has written the system store
-					// yet: import the system unit before the catalog,
-					// users and roles are read or bootstrapped (#1777).
-					var present []string
-					if sealSub != nil && sealSub.BarrierRegistry != nil {
-						present = sealSub.BarrierRegistry.ListTenants()
-					}
-					units.BeginBootRestore(present)
-					if err := restoreStandaloneFromBackup(sigCtx, f, units.Provider(complianceAuditPath(f.dataDir)),
-						service.RestorePartSystem, complianceAudit, auditPolicy); err != nil {
-						_ = nodeCloser.Close()
-						return err
-					}
-				}
 			} else {
 				h, err := initializeNode(sigCtx, f, bundle, complianceAudit, auditPolicy)
 				if err != nil {
@@ -4023,6 +4021,30 @@ func newEmbeddedClient(
 // the LocalBackend first (stops accepting applies), then the storage it
 // wraps. It satisfies the io.Closer contract shutdownNode expects from the
 // raft host in raft mode.
+// composeStandaloneSystem builds the standalone node's system engine over
+// stg and attaches it to units as the system backup unit. restoreSystem,
+// when set, is the boot restore of the system unit: it runs against the raw
+// store before the engine is built, so the engine's revision counter,
+// lessor table and index catalog are rebuilt from the restored data rather
+// than from the empty store they were opened over (#1777). Nothing writes
+// through an engine during that import, so the unit needs no write fence.
+// The caller owns stg and closes it on error.
+func composeStandaloneSystem(kind database.BackendType, stg storage.Storage, hub *watch.Hub, lr *lease.Lessor, units *server.StandaloneUnits, restoreSystem func() error) (*backend.LocalBackend, error) {
+	if restoreSystem != nil {
+		units.AttachSystem(stg, nil)
+		if err := restoreSystem(); err != nil {
+			return nil, err
+		}
+	}
+	eng, err := lifecycle.NewLocalEngine(kind, stg, hub, lr)
+	if err != nil {
+		return nil, err
+	}
+	local := backend.NewLocalBackend(eng)
+	units.AttachSystem(stg, local)
+	return local, nil
+}
+
 type localDataPlaneCloser struct {
 	local   *backend.LocalBackend
 	storage storage.Storage
