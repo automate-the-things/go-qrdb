@@ -141,6 +141,38 @@ func TestRestoreStandaloneFromBackup_FullRoundTrip(t *testing.T) {
 	}
 }
 
+// TestRestoreStandaloneFromBackup_VerifyUsesKeyRefOverride pins Codex round 5
+// finding 1: the backup is encrypted under key name "backup.key", the recovery
+// node holds that key only as "recovery.key", and the restore names
+// "recovery.key". Boot verification opens the manifest under the override, so
+// verify and restore both succeed; without the override verification fails.
+func TestRestoreStandaloneFromBackup_VerifyUsesKeyRefOverride(t *testing.T) {
+	src := newBootUnitNode(t, "acme")
+	bootPut(t, src.system, "default/s1", "sys")
+	backupDir := t.TempDir()
+	keyDir, keyName := seedStandaloneBackup(t, backupDir, "sa-backup", src)
+	if err := os.Rename(filepath.Join(keyDir, keyName), filepath.Join(keyDir, "recovery.key")); err != nil {
+		t.Fatalf("Rename: %v", err)
+	}
+
+	without := newBootUnitNode(t)
+	f := &startFlags{backupDir: backupDir, backupKeyDir: keyDir, restoreBackupID: "sa-backup"}
+	err := restoreStandaloneFromBackup(context.Background(), f, without.provider(), service.RestorePartAll, nil, audit.FailClosed)
+	var verifyErr *RestoreBackupVerifyError
+	if !errors.As(err, &verifyErr) {
+		t.Fatalf("restore without override = %v, want *RestoreBackupVerifyError", err)
+	}
+
+	dst := newBootUnitNode(t)
+	f.restoreDecryptionKeyRef = "recovery.key"
+	if err := restoreStandaloneFromBackup(context.Background(), f, dst.provider(), service.RestorePartAll, nil, audit.FailClosed); err != nil {
+		t.Fatalf("restore with override: %v", err)
+	}
+	if got := bootGet(t, dst.system, "default/s1"); got != "sys" {
+		t.Fatalf("system default/s1 = %q, want sys", got)
+	}
+}
+
 // TestRestoreStandaloneFromBackup_RefusesRaftBackup: a raft backup is
 // refused at a standalone boot with the run-mode mismatch.
 func TestRestoreStandaloneFromBackup_RefusesRaftBackup(t *testing.T) {

@@ -269,7 +269,7 @@ func restoreStandaloneFromBackup(ctx context.Context, f *startFlags, units servi
 	}
 
 	slog.Info("offline standalone restore: verifying backup", "backup_id", f.restoreBackupID)
-	verifyResult, err := backupSvc.VerifyBackup(ctx, f.restoreBackupID)
+	verifyResult, err := verifyStandaloneBackup(ctx, backupSvc, f.restoreBackupID, f.restoreDecryptionKeyRef)
 	if err != nil {
 		return &RestoreBackupError{Phase: "verify", BackupID: f.restoreBackupID, Err: err}
 	}
@@ -285,4 +285,15 @@ func restoreStandaloneFromBackup(ctx context.Context, f *startFlags, units servi
 	}
 	slog.Info("offline standalone restore: part complete", "backup_id", f.restoreBackupID, "part", int(part))
 	return nil
+}
+
+// verifyStandaloneBackup verifies the backup a boot restore is about to import
+// under the same key reference the import uses: --restore-decryption-key-file
+// overrides the reference the backup records for both, so a recovery node that
+// holds the backup key under another name verifies and restores alike.
+func verifyStandaloneBackup(ctx context.Context, backupSvc service.BackupServicer, id, keyRef string) (*service.VerifyResult, error) {
+	if bs, ok := backupSvc.(*service.BackupService); ok {
+		return bs.VerifyBackupWithKeyRef(ctx, id, keyRef)
+	}
+	return backupSvc.VerifyBackup(ctx, id)
 }

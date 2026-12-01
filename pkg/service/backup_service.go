@@ -1870,6 +1870,15 @@ func (s *BackupService) DecryptBackupShard(ctx context.Context, id string, shard
 // VerifyBackup verifies the integrity of a backup by recomputing the
 // checksum and comparing it to the stored value.
 func (s *BackupService) VerifyBackup(ctx context.Context, id string) (*VerifyResult, error) {
+	return s.VerifyBackupWithKeyRef(ctx, id, "")
+}
+
+// VerifyBackupWithKeyRef verifies a backup like VerifyBackup, opening a
+// standalone manifest with keyRef in place of the key reference the backup
+// records when keyRef is not empty. A restore that names a decryption key
+// reference verifies under that same reference, so a recovery node that holds
+// the backup key under another name can verify what it is about to restore.
+func (s *BackupService) VerifyBackupWithKeyRef(ctx context.Context, id, keyRef string) (*VerifyResult, error) {
 	if id == "" {
 		return nil, &BackupEmptyIDError{}
 	}
@@ -1884,7 +1893,7 @@ func (s *BackupService) VerifyBackup(ctx context.Context, id string) (*VerifyRes
 		return nil, err
 	}
 	if s.units != nil && entry.envelope != nil {
-		s.verifyStandaloneManifest(ctx, entry, result)
+		s.verifyStandaloneManifest(ctx, entry, result, keyRef)
 	}
 	return result, nil
 }
@@ -1894,8 +1903,8 @@ func (s *BackupService) VerifyBackup(ctx context.Context, id string) (*VerifyRes
 // opens the manifest under the backup's DEK and checks every unit's
 // recorded digest against its stored artifact. A failure marks result
 // invalid with the reason, as a checksum mismatch does.
-func (s *BackupService) verifyStandaloneManifest(ctx context.Context, entry *backupEntry, result *VerifyResult) {
-	_, manifest, err := s.resolveManifest(ctx, entry, "")
+func (s *BackupService) verifyStandaloneManifest(ctx context.Context, entry *backupEntry, result *VerifyResult, keyRef string) {
+	_, manifest, err := s.resolveManifest(ctx, entry, keyRef)
 	if err != nil {
 		result.Valid = false
 		result.Errors = append(result.Errors, "manifest: "+err.Error())
