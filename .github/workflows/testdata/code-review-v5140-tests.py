@@ -88,7 +88,9 @@ def evaluate(expr, ctx):
 def main():
     J = jobs()
     # T
-    check(SRC.startswith("# code-review-template: v5.14.0 "), "T1 line 1 is v5.14.0")
+    # v5.14.1: line 1 moves on; T1 accepts v5.14.0 or a later version.
+    check(re.match(r"# code-review-template: v5\.(14\.\d+|(1[5-9]|[2-9]\d)\.\d+) ", SRC) is not None,
+          "T1 line 1 is v5.14.0 or later")
     on = SRC.split("\non:\n", 1)[1].split("\n\n", 1)[0]
     check("\n  merge_group:\n    types: [checks_requested]" in "\n" + on, "T2 on: takes merge_group (checks_requested)")
     check("pull_request_target:\n    types: [opened, reopened, synchronize, labeled, ready_for_review]" in on,
