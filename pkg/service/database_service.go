@@ -868,6 +868,7 @@ type DatabaseService struct {
 	// logReclaimer deletes a dropped database's verifiable logs; nil
 	// without the verifiable-log service.
 	logReclaimer LogReclaimer
+	dropHook     DatabaseDropHook
 	logger       *slog.Logger
 
 	// scaleLeaderWaitTimeout/scaleLeaderWaitInterval bound
@@ -968,6 +969,18 @@ func (s *DatabaseService) SetLogReclaimer(r LogReclaimer) {
 	}
 	s.manager.SetLogReclaimer(r)
 }
+
+// DatabaseDropHook releases what a tenant's database holds outside the
+// database's own keyspace when DropForTenant drops it. PrepareDrop runs
+// before the drop is fenced, while the database is still readable, and
+// returns the release to run once the drop has succeeded (nil for none). A
+// drop that fails, or whose outcome is unknown, never runs the release.
+type DatabaseDropHook interface {
+	PrepareDrop(ctx context.Context, tenantID, name string) func(context.Context)
+}
+
+// SetDropHook installs h on DropForTenant; nil removes it.
+func (s *DatabaseService) SetDropHook(h DatabaseDropHook) { s.dropHook = h }
 
 // checkLogs refuses a drop whose verifiable logs the wired reclaimer could
 // not reclaim. A drop with no reclaimer has no logs to reclaim; a database
@@ -2286,6 +2299,12 @@ func (s *DatabaseService) DropForTenant(ctx context.Context, name string) error 
 		return err
 	}
 
+	// release runs only after manager.DropForTenant succeeded below.
+	var release func(context.Context)
+	if s.dropHook != nil {
+		release = s.dropHook.PrepareDrop(ctx, tenantID, name)
+	}
+
 	hadPlacement, owned, err := s.dropRaftPlacement(ctx, tenantID, name)
 	if err != nil {
 		return err
@@ -2322,6 +2341,9 @@ func (s *DatabaseService) DropForTenant(ctx context.Context, name string) error 
 		if wasDedicatedWAL {
 			_, _ = s.quotaUsage.DecrementQuotaUsage(ctx, tenantID, quota.ResourceDedicatedWALGroups, 1)
 		}
+	}
+	if release != nil {
+		release(ctx)
 	}
 
 	// Phase 4c-1b: remove the database's placement entry so the reconciler

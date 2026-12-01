@@ -383,5 +383,62 @@ func withSQLiteKeyGuard(svcs *DatabaseServices) *DatabaseServices {
 	return &out
 }
 
+// sqliteDropRelease is the service.DatabaseDropHook that gives back the
+// sqlite_databases slots of a dropped qrdb database: the SQLite databases
+// live in the qrdb database's keyspace, so dropping it drops them, and no
+// meta-record delete ever passes the admission gate to count them -1.
+type sqliteDropRelease struct {
+	adm *sqliteAdmission
+	// mvcc resolves the gated MVCC service of a tenant's database.
+	mvcc func(tenantID, db string) (service.MVCCKVServicer, error)
+}
+
+var _ service.DatabaseDropHook = sqliteDropRelease{}
+
+// PrepareDrop counts the SQLite databases name holds while it is still
+// readable and returns the decrement to run once the drop succeeded. A
+// database that cannot be resolved or read releases nothing: the count stays
+// an over-count, the soft bound sqlitevfs.Admit documents, and the drop
+// itself is never refused for it.
+func (d sqliteDropRelease) PrepareDrop(ctx context.Context, tenantID, name string) func(context.Context) {
+	if d.adm == nil || d.adm.usage == nil || d.mvcc == nil || tenantid.IsSystem(tenantID) {
+		return nil
+	}
+	mvcc, err := d.mvcc(tenantID, name)
+	if err != nil {
+		return nil
+	}
+	gate := sqliteGateOf(mvcc)
+	if gate == nil {
+		return nil
+	}
+	n, err := sqlitevfs.CountDatabases(ctx, gate.backend)
+	if err != nil || n == 0 {
+		return nil
+	}
+	usage := d.adm.usage
+	return func(ctx context.Context) {
+		// The drop is committed; like the other quota releases of a drop, a
+		// recorder error leaves an over-count rather than failing the drop.
+		_, _ = usage.DecrementQuotaUsage(ctx, tenantID, quota.ResourceSQLiteDatabases, n)
+	}
+}
+
+// sqliteGateOf returns the admission gate of a resolved MVCC service, looking
+// through the storage-byte quota wrapper; nil when it has none.
+func sqliteGateOf(mvcc service.MVCCKVServicer) *sqliteAdmitGate {
+	for mvcc != nil {
+		switch m := mvcc.(type) {
+		case *sqliteRestoreMVCC:
+			return m.gate
+		case *quotaMVCCService:
+			mvcc = m.mvcc
+		default:
+			return nil
+		}
+	}
+	return nil
+}
+
 // The MVCC service's own writes refuse SQLite keys; the SQLite VFS writes
 // them through the transaction service and MovePrefix instead.
