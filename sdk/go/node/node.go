@@ -2012,6 +2012,9 @@ func (n *Node) completeStandaloneBoot(ctx context.Context, pending *pendingStand
 	n.standaloneUnits.AttachDatabases(server.SystemDatabaseLister(svcNode.Database))
 	if n.tenantHosts != nil {
 		n.standaloneUnits.AttachTenants(barrierRegistry, n.tenantHosts)
+		if records, ok := svcNode.Tenant.(server.TenantCatalogRecords); ok {
+			n.standaloneUnits.AttachCatalog(records)
+		}
 	}
 
 	if err := n.wireClientAndServer(ctx, svcNode, pending.cfg, pending.serverOpts, true); err != nil {

@@ -259,3 +259,46 @@ func TestTenantShardSources_CreatedOnlyForNewTenants(t *testing.T) {
 		t.Fatalf("home store failure after create = %v, discarded %v; want boom and the created tenant discarded", err, discarded)
 	}
 }
+
+// mapRecords is a tenant catalog of raw records keyed by tenant id.
+type mapRecords map[string][]byte
+
+func (m mapRecords) TenantRecord(_ context.Context, id string) ([]byte, error) { return m[id], nil }
+
+func (m mapRecords) RestoreTenantRecord(_ context.Context, id string, rec []byte) error {
+	if _, ok := m[id]; !ok {
+		m[id] = rec
+	}
+	return nil
+}
+
+// TestTenantShardSources_CatalogFromRecords: with the tenant catalog attached
+// every tenant unit, existing or created, reads and restores its own
+// tenant's record; without it the unit carries no catalog part.
+func TestTenantShardSources_CatalogFromRecords(t *testing.T) {
+	ctx := context.Background()
+	records := mapRecords{"acme": []byte(`{"id":"acme"}`)}
+	create := []service.BackupUnit{{Kind: service.BackupUnitTenant, TenantID: "beta"}}
+	hooks := TenantUnitHooks{Create: func(context.Context, string) error { return nil }, Records: records}
+	srcs, err := TenantShardSources(ctx, nil, []string{"acme"}, create, hooks)
+	if err != nil || len(srcs) != 2 {
+		t.Fatalf("TenantShardSources = %d sources, %v; want 2", len(srcs), err)
+	}
+	for _, src := range srcs {
+		if src.Catalog == nil {
+			t.Fatalf("unit %s has no catalog", src.Unit.TenantID)
+		}
+	}
+	if rec, err := srcs[0].Catalog.ReadRecord(ctx); err != nil || string(rec) != `{"id":"acme"}` {
+		t.Fatalf("acme ReadRecord = %q, %v", rec, err)
+	}
+	if err := srcs[1].Catalog.RestoreRecord(ctx, []byte(`{"id":"beta"}`)); err != nil || string(records["beta"]) != `{"id":"beta"}` {
+		t.Fatalf("beta RestoreRecord: %v; catalog = %q", err, records["beta"])
+	}
+
+	hooks.Records = nil
+	srcs, err = TenantShardSources(ctx, nil, []string{"acme"}, nil, hooks)
+	if err != nil || len(srcs) != 1 || srcs[0].Catalog != nil {
+		t.Fatalf("without records: %+v, %v; want one unit, no catalog", srcs, err)
+	}
+}

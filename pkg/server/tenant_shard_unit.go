@@ -174,6 +174,9 @@ func TenantShardSources(ctx context.Context, reg *TenantHostRegistry, existing [
 			}
 			src.Store = home
 		}
+		if hooks.Records != nil {
+			src.Catalog = tenantUnitCatalog{records: hooks.Records, tenantID: id}
+		}
 		if created && hooks.Discard != nil {
 			src.Discard = func(ctx context.Context) error { return hooks.Discard(ctx, id) }
 		}
@@ -230,6 +233,39 @@ type TenantUnitHooks struct {
 	// Discard removes a tenant Create made, so a unit whose parts do not
 	// all restore leaves nothing of that tenant behind.
 	Discard func(ctx context.Context, tenantID string) error
+	// Records is the tenant catalog: a capture writes the tenant's record
+	// as the unit's catalog part and a restore puts it back, so a restored
+	// tenant is a tenant the target serves. Nil leaves the unit without it.
+	Records TenantCatalogRecords
+}
+
+// TenantCatalogRecords reads and recreates tenants' catalog records (their
+// TenantInfo). tenant.TenantServicer implementations provide it.
+type TenantCatalogRecords interface {
+	// TenantRecord returns tenantID's stored record, or nil when the
+	// catalog holds none.
+	TenantRecord(ctx context.Context, tenantID string) ([]byte, error)
+	// RestoreTenantRecord writes record as tenantID's record; a catalog
+	// that already holds one keeps it.
+	RestoreTenantRecord(ctx context.Context, tenantID string, record []byte) error
+}
+
+// The standalone composition hands its tenant service to AttachCatalog by a
+// type assertion: keep the service a TenantCatalogRecords.
+var _ TenantCatalogRecords = (*tenant.TenantService)(nil)
+
+// tenantUnitCatalog is one tenant unit's view of the tenant catalog.
+type tenantUnitCatalog struct {
+	records  TenantCatalogRecords
+	tenantID string
+}
+
+func (c tenantUnitCatalog) ReadRecord(ctx context.Context) ([]byte, error) {
+	return c.records.TenantRecord(ctx, c.tenantID)
+}
+
+func (c tenantUnitCatalog) RestoreRecord(ctx context.Context, record []byte) error {
+	return c.records.RestoreTenantRecord(ctx, c.tenantID, record)
 }
 
 // TenantDatabasePrefix returns the key prefixes a tenant's database sits

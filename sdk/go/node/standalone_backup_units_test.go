@@ -104,4 +104,13 @@ func TestStandaloneNode_BackupRestoreUnits(t *testing.T) {
 	require.Equal(t, "v", string(got))
 	_, err = restored.KV.Get(ctx, "outside")
 	require.Error(t, err, "a key outside the selected database was restored")
+
+	// The unit carried acme's catalog record: the fresh node's tenant
+	// catalog -- what a public request for acme resolves against -- holds
+	// the tenant, served here, and not only its home store.
+	info, err := dst.Services().Tenant.GetTenant(ctx, "acme")
+	require.NoError(t, err, "the restored tenant is unknown to the target's catalog")
+	require.Equal(t, "Acme Corp", info.Name)
+	require.Equal(t, tenant.IsolationVolume, info.IsolationType)
+	require.Nil(t, info.Refusal, "the restored tenant is refused on the target")
 }

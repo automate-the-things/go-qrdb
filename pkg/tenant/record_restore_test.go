@@ -1,0 +1,61 @@
+package tenant
+
+import (
+	"context"
+	"log/slog"
+	"testing"
+)
+
+// TestTenantRecord_RoundTripsOntoAFreshCatalog: the bytes TenantRecord reads
+// from one catalog, given to RestoreTenantRecord on a catalog that does not
+// hold the tenant, make it a tenant there; a catalog that holds it keeps its
+// own record, and a record naming another tenant is refused.
+func TestTenantRecord_RoundTripsOntoAFreshCatalog(t *testing.T) {
+	ctx := context.Background()
+	newSvc := func() TenantServicer {
+		svc, err := NewKVTenantService(newMemKVStore(), slog.Default())
+		if err != nil {
+			t.Fatalf("NewKVTenantService: %v", err)
+		}
+		return svc
+	}
+	type records interface {
+		TenantRecord(ctx context.Context, tenantID string) ([]byte, error)
+		RestoreTenantRecord(ctx context.Context, tenantID string, record []byte) error
+	}
+
+	src := newSvc()
+	if rec, err := src.(records).TenantRecord(ctx, "acme"); err != nil || rec != nil {
+		t.Fatalf("TenantRecord(absent) = %q, %v; want nil, nil", rec, err)
+	}
+	if _, err := src.CreateTenant(ctx, "acme", "Acme Corp", ""); err != nil {
+		t.Fatalf("CreateTenant: %v", err)
+	}
+	rec, err := src.(records).TenantRecord(ctx, "acme")
+	if err != nil || len(rec) == 0 {
+		t.Fatalf("TenantRecord(acme) = %q, %v; want the record", rec, err)
+	}
+
+	dst := newSvc()
+	if err := dst.(records).RestoreTenantRecord(ctx, "other", rec); err == nil {
+		t.Fatal("RestoreTenantRecord accepted a record naming another tenant")
+	}
+	if err := dst.(records).RestoreTenantRecord(ctx, "acme", rec); err != nil {
+		t.Fatalf("RestoreTenantRecord(acme): %v", err)
+	}
+	info, err := dst.GetTenant(ctx, "acme")
+	if err != nil || info.Name != "Acme Corp" {
+		t.Fatalf("GetTenant(acme) after restore = %+v, %v", info, err)
+	}
+
+	// The record already there stays: a second restore is a no-op.
+	if _, err := dst.UpdateTenant(ctx, "acme", TenantPatch{Name: "Renamed"}); err != nil {
+		t.Fatalf("UpdateTenant: %v", err)
+	}
+	if err := dst.(records).RestoreTenantRecord(ctx, "acme", rec); err != nil {
+		t.Fatalf("RestoreTenantRecord(existing): %v", err)
+	}
+	if info, err := dst.GetTenant(ctx, "acme"); err != nil || info.Name != "Renamed" {
+		t.Fatalf("GetTenant(acme) after a second restore = %+v, %v; want the catalog's own record kept", info, err)
+	}
+}

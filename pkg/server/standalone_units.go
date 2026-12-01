@@ -36,6 +36,9 @@ type StandaloneUnits struct {
 	listDatabases func(ctx context.Context, tenantID string) ([]string, error)
 	barriers      *seal.BarrierRegistry
 	hosts         *TenantHostRegistry
+	// records is the tenant catalog each tenant unit carries its record
+	// from and restores it into; nil until AttachCatalog.
+	records TenantCatalogRecords
 	// restoring holds the tenants a boot restore brings back: absent from
 	// the node when the restore began, so each is a tenant the restore
 	// creates (and discards on failure) even when the restored system
@@ -94,6 +97,16 @@ func (u *StandaloneUnits) AttachTenants(barriers *seal.BarrierRegistry, hosts *T
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	u.barriers, u.hosts = barriers, hosts
+}
+
+// AttachCatalog attaches the tenant catalog: from then on a tenant unit
+// captures its tenant's record and a restore of it puts the record back, so
+// a tenant restored onto a node that did not hold it is a tenant the node
+// serves, not only a home store (#1777).
+func (u *StandaloneUnits) AttachCatalog(records TenantCatalogRecords) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.records = records
 }
 
 // BeginBootRestore records the tenants present when a boot restore begins;
@@ -155,7 +168,7 @@ func SystemDatabasePrefix(db string) [][]byte {
 // units a restore brings back that the node does not hold.
 func (u *StandaloneUnits) Sources(ctx context.Context, create []service.BackupUnit) ([]service.StandaloneUnitSource, error) {
 	u.mu.RLock()
-	system, barriers, hosts := u.system, u.barriers, u.hosts
+	system, barriers, hosts, records := u.system, u.barriers, u.hosts, u.records
 	databases, list := u.databases, u.listDatabases
 	var preexisting map[string]bool
 	if u.restoring != nil {
@@ -202,6 +215,7 @@ func (u *StandaloneUnits) Sources(ctx context.Context, create []service.BackupUn
 	sort.Strings(existing)
 	hooks := StandaloneTenantHooks(barriers, hosts)
 	hooks.Databases = list
+	hooks.Records = records
 	register := hooks.Create
 	hooks.Create = func(ctx context.Context, id string) error {
 		if _, err := barriers.GetTenant(id); err == nil {

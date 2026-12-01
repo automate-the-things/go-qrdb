@@ -2629,6 +2629,9 @@ func runStart(f *startFlags) (err error) {
 			}
 			if standalone && barrierRegistry != nil {
 				units.AttachTenants(barrierRegistry, tenantHostReg)
+				if records, ok := svcNode.Tenant.(server.TenantCatalogRecords); ok {
+					units.AttachCatalog(records)
+				}
 			}
 			if standalone && bootRestore {
 				// The tenant units import once their barriers and hosts
