@@ -114,6 +114,22 @@ type BackupCreateError struct {
 	Err error
 }
 
+// BackupDedicatedStoreError refuses a standalone backup or restore whose
+// selection covers a database served from its own dedicated local store (a
+// database with its own barrier and data directory): no unit carries that
+// store, so a capture would report success without the database's data. It
+// is wrapped in a BackupCreateError.
+type BackupDedicatedStoreError struct {
+	Unit     string
+	Database string
+}
+
+// Error returns a human-readable description naming the database.
+func (e *BackupDedicatedStoreError) Error() string {
+	return "unit " + e.Unit + ": database " + strconv.Quote(e.Database) +
+		" is served from a dedicated local store, which standalone backups do not carry"
+}
+
 // Error returns a human-readable description.
 func (e *BackupCreateError) Error() string {
 	return "service: backup creation failed: " + e.Err.Error()

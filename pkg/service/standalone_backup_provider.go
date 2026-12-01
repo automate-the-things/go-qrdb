@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -89,6 +90,11 @@ type StandaloneUnitSource struct {
 	// the logical key behind a length, so a database selection scans the
 	// whole store and keeps the records whose logical key it selects.
 	StoreKey func(stored []byte) ([]byte, bool)
+	// Dedicated lists the unit's databases served from their own dedicated
+	// local store rather than from Store or Shard. No part carries them,
+	// so a capture or restore whose selection covers one is refused with
+	// BackupDedicatedStoreError rather than completing without its data.
+	Dedicated []string
 	// Shard, when set, is the unit's second part: an isolated tenant's
 	// databases live on that tenant's own in-process Raft host, captured
 	// through its shard snapshot export and restored through its import. A
@@ -291,6 +297,9 @@ func (p *LocalUnitProvider) Capture(ctx context.Context, units []BackupUnit) (*S
 		}
 		listed = append(listed, src.Unit.Databases)
 		src.Unit.Databases = u.Databases
+		if err := refuseDedicated(src); err != nil {
+			return nil, err
+		}
 		selected = append(selected, src)
 	}
 
@@ -404,6 +413,9 @@ func (p *LocalUnitProvider) RestoreUnit(ctx context.Context, unit BackupUnit, da
 			continue
 		}
 		src.Unit.Databases = unit.Databases
+		if err := refuseDedicated(src); err != nil {
+			return err
+		}
 		return loadUnit(ctx, src, data, p.fence)
 	}
 	return &BackupUnitNotFoundError{Unit: unit.Name()}
@@ -651,6 +663,22 @@ func dumpUnit(ctx context.Context, r storage.Reader, src StandaloneUnitSource) (
 // whole unit scans everything; a store whose keys are the logical keys
 // scans the databases' prefixes; a store with StoreKey scans everything and
 // keeps the records whose logical key falls under a selected prefix.
+// refuseDedicated refuses a unit whose selection (every database when it
+// names none) covers a database on a dedicated local store.
+func refuseDedicated(src StandaloneUnitSource) error {
+	if len(src.Dedicated) == 0 {
+		return nil
+	}
+	dedicated := append([]string(nil), src.Dedicated...)
+	sort.Strings(dedicated)
+	for _, db := range dedicated {
+		if len(src.Unit.Databases) == 0 || slices.Contains(src.Unit.Databases, db) {
+			return &BackupCreateError{Err: &BackupDedicatedStoreError{Unit: src.Unit.Name(), Database: db}}
+		}
+	}
+	return nil
+}
+
 func storeSelection(src StandaloneUnitSource) (scan [][]byte, keep func(stored []byte) bool) {
 	prefixes := unitPrefixes(src)
 	all := func([]byte) bool { return true }
