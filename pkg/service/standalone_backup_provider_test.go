@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -917,6 +918,54 @@ func TestStandaloneBackup_CreatedTenantDiscardedWhenFenceFails(t *testing.T) {
 		t.Fatalf("retry RestoreUnit: %v", err)
 	}
 	assertSameStore(t, "acme home", home, tenants["acme"])
+}
+
+// TestStandaloneBackup_AuditRestoreRefusesSymlinkOutsideTrailDir pins that
+// the audit part is written, and its emptiness checked, only inside the
+// trail's own directory: a dangling audit-events.ndjson symlink to a path
+// outside it is refused, and the outside file is never created.
+func TestStandaloneBackup_AuditRestoreRefusesSymlinkOutsideTrailDir(t *testing.T) {
+	ctx := context.Background()
+	dir, outside := t.TempDir(), t.TempDir()
+	target := filepath.Join(outside, "planted.ndjson")
+	trail := filepath.Join(dir, "audit-events.ndjson")
+	if err := os.Symlink(target, trail); err != nil {
+		t.Fatalf("Symlink: %v", err)
+	}
+	fence := BackupFenceFunc(func(context.Context) (func(), error) { return func() {}, nil })
+	provider := NewLocalUnitProvider(fence, func(context.Context, []BackupUnit) ([]StandaloneUnitSource, error) {
+		return nil, nil
+	}, trail)
+
+	var restoreErr *BackupRestoreError
+	if err := provider.CheckRestoreTargets(ctx, nil, true); !errors.As(err, &restoreErr) {
+		t.Fatalf("CheckRestoreTargets over an escaping symlink = %v, want a BackupRestoreError", err)
+	}
+	if err := provider.RestoreAudit(ctx, []byte("{\"event\":1}\n")); !errors.As(err, &restoreErr) {
+		t.Fatalf("RestoreAudit over an escaping symlink = %v, want a BackupRestoreError", err)
+	}
+	if _, err := os.Lstat(target); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the file outside the trail directory exists (Lstat err %v)", err)
+	}
+
+	// A regular trail file inside the directory restores, and a second
+	// restore onto it is refused as not empty.
+	if err := os.Remove(trail); err != nil {
+		t.Fatalf("Remove: %v", err)
+	}
+	if err := provider.CheckRestoreTargets(ctx, nil, true); err != nil {
+		t.Fatalf("CheckRestoreTargets on a missing trail: %v", err)
+	}
+	if err := provider.RestoreAudit(ctx, []byte("{\"event\":1}\n")); err != nil {
+		t.Fatalf("RestoreAudit: %v", err)
+	}
+	var notEmpty *RestoreTargetNotEmptyError
+	if err := provider.CheckRestoreTargets(ctx, nil, true); !errors.As(err, &notEmpty) {
+		t.Fatalf("CheckRestoreTargets on a written trail = %v, want RestoreTargetNotEmptyError", err)
+	}
+	if err := provider.RestoreAudit(ctx, []byte("x\n")); !errors.As(err, &notEmpty) {
+		t.Fatalf("RestoreAudit onto a written trail = %v, want RestoreTargetNotEmptyError", err)
+	}
 }
 
 // TestStandaloneBackup_CaptureWaitsForRestore: a restore holds the

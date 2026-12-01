@@ -9,7 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"slices"
 	"sort"
 	"sync"
@@ -458,18 +460,63 @@ func (p *LocalUnitProvider) RestoreAudit(_ context.Context, data []byte) error {
 	if p.auditPath == "" {
 		return &BackupRestoreError{Err: errors.New("target node has no audit trail")}
 	}
-	if fi, err := os.Stat(p.auditPath); err == nil && fi.Size() > 0 {
+	f, err := openAuditTarget(p.auditPath, os.O_WRONLY|os.O_CREATE)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if fi, err := f.Stat(); err != nil {
+		return &BackupRestoreError{Err: fmt.Errorf("audit trail: %w", err)}
+	} else if fi.Size() > 0 {
 		return &RestoreTargetNotEmptyError{Unit: "audit"}
 	}
-	return os.WriteFile(p.auditPath, data, 0o600)
+	if _, err := f.Write(data); err != nil {
+		return &BackupRestoreError{Err: fmt.Errorf("audit trail: %w", err)}
+	}
+	if err := f.Sync(); err != nil {
+		return &BackupRestoreError{Err: fmt.Errorf("audit trail: %w", err)}
+	}
+	return f.Close()
+}
+
+// openAuditTarget opens the audit trail file at path confined to its own
+// directory (an os.Root), so neither a symlinked trail file nor a ".."
+// component reaches a file outside that directory: an open that would is
+// refused. With flag read-only, a trail file that does not exist yet
+// returns (nil, nil).
+func openAuditTarget(path string, flag int) (*os.File, error) {
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return nil, &BackupRestoreError{Err: fmt.Errorf("audit trail directory: %w", err)}
+	}
+	defer root.Close()
+	f, err := root.OpenFile(filepath.Base(path), flag, 0o600)
+	if err != nil {
+		if flag&os.O_CREATE == 0 && errors.Is(err, fs.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, &BackupRestoreError{Err: fmt.Errorf("audit trail: %w", err)}
+	}
+	return f, nil
 }
 
 // CheckRestoreTargets implements StandaloneUnitProvider. It creates
 // nothing: a unit the node does not hold yet is empty.
 func (p *LocalUnitProvider) CheckRestoreTargets(ctx context.Context, units []BackupUnit, audit bool) error {
 	if audit && p.auditPath != "" {
-		if fi, err := os.Stat(p.auditPath); err == nil && fi.Size() > 0 {
-			return &RestoreTargetNotEmptyError{Unit: "audit"}
+		f, err := openAuditTarget(p.auditPath, os.O_RDONLY)
+		if err != nil {
+			return err
+		}
+		if f != nil {
+			fi, err := f.Stat()
+			_ = f.Close()
+			if err != nil {
+				return &BackupRestoreError{Err: fmt.Errorf("audit trail: %w", err)}
+			}
+			if fi.Size() > 0 {
+				return &RestoreTargetNotEmptyError{Unit: "audit"}
+			}
 		}
 	}
 	srcs, err := p.sources(ctx, nil)
