@@ -291,4 +291,89 @@ test.describe("Web mode - credential rotation policy", () => {
     // The request body is the snake_case wire form.
     expect(saved).toEqual({ name: "db-password", enabled: true, interval: "24h", retain_versions: 3 });
   });
+
+  /**
+   * Serves credentials db-a and db-b and holds each one's rotation-policy
+   * read until the test answers it, so the test orders the two answers.
+   */
+  async function routeTwoCredentials(page: Page): Promise<{ held: (name: string) => Promise<Route> }> {
+    const waiting = new Map<string, (r: Route) => void>();
+    const arrived = new Map<string, Route>();
+    await page.route("**/v1/credentials**", (route) => {
+      const path = new URL(route.request().url()).pathname;
+      const policy = /^\/v1\/credentials\/(db-[ab])\/rotation-policy$/.exec(path);
+      if (policy !== null) {
+        const n = policy[1] ?? "";
+        const resolve = waiting.get(n);
+        if (resolve) resolve(route);
+        else arrived.set(n, route);
+        return;
+      }
+      const versions = /^\/v1\/credentials\/(db-[ab])\/versions$/.exec(path);
+      if (versions !== null) {
+        json(route, { name: versions[1], versions: [{ version: 1, is_current: true, created_at_unix: 1_700_000_000 }] });
+        return;
+      }
+      if (path === "/v1/credentials") json(route, { names: ["db-a", "db-b"] });
+      else if (path === "/v1/credentials/strategy") json(route, { strategy: "manual" });
+      else json(route, { error: "not found" }, 404);
+    });
+    return {
+      held: (name) => {
+        const r = arrived.get(name);
+        if (r) return Promise.resolve(r);
+        return new Promise<Route>((resolve) => waiting.set(name, resolve));
+      },
+    };
+  }
+
+  async function openCredentials(page: Page): Promise<void> {
+    await page.goto("/");
+    await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await page.locator("aside").getByText("Credentials", { exact: true }).click();
+    await expect(page.getByTestId("credentials-table-row")).toHaveCount(2, { timeout: LOAD_TIMEOUT });
+  }
+
+  /** Opens db-a, then moves to db-b while db-a's policy read is still held. */
+  async function switchWhileAHeld(page: Page, held: (name: string) => Promise<Route>): Promise<{ a: Route; b: Route }> {
+    await page.getByTestId("credentials-table-row").filter({ hasText: "db-a" }).click();
+    const a = await held("db-a");
+    await page.evaluate(() => {
+      window.location.hash = "#/keys/credentials?sheet=credential:db-b";
+    });
+    const b = await held("db-b");
+    return { a, b };
+  }
+
+  test("a stale policy answer never unlocks or fills another credential's form", async ({ page }) => {
+    const { held } = await routeTwoCredentials(page);
+    await openCredentials(page);
+    const { a, b } = await switchWhileAHeld(page, held);
+    const policy = page.getByTestId("credential-policy");
+
+    // db-a answers first, while db-b's read is still pending: the form stays locked.
+    const aDone = page.waitForResponse((r) => r.url().includes("/v1/credentials/db-a/rotation-policy"));
+    json(a, { name: "db-a", enabled: false, interval: "999h", retainVersions: 9 });
+    await aDone;
+    await expect(policy.getByTestId("credential-policy-interval")).toHaveCount(0);
+    await expect(policy.getByTestId("credential-policy-save")).toHaveCount(0);
+
+    json(b, { name: "db-b", enabled: true, interval: "24h", retainVersions: 5 });
+    await expect(policy.getByTestId("credential-policy-interval")).toHaveValue("24h", { timeout: LOAD_TIMEOUT });
+    await expect(policy.getByTestId("credential-policy-retain")).toHaveValue("5");
+  });
+
+  test("a stale policy failure never replaces another credential's form", async ({ page }) => {
+    const { held } = await routeTwoCredentials(page);
+    await openCredentials(page);
+    const { a, b } = await switchWhileAHeld(page, held);
+    const policy = page.getByTestId("credential-policy");
+
+    const aDone = page.waitForResponse((r) => r.url().includes("/v1/credentials/db-a/rotation-policy"));
+    json(a, { error: "boom" }, 500);
+    await aDone;
+    json(b, { name: "db-b", enabled: true, interval: "24h", retainVersions: 5 });
+    await expect(policy.getByTestId("credential-policy-interval")).toHaveValue("24h", { timeout: LOAD_TIMEOUT });
+    await expect(policy).not.toContainText("boom");
+  });
 });

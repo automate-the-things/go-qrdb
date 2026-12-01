@@ -28,27 +28,42 @@
     return (err as { statusCode?: number } | null)?.statusCode;
   }
 
+  /**
+   * The latest load request. A completion of any older one (the user moved
+   * to another credential while it ran) changes nothing.
+   */
+  let generation = 0;
+
   async function load(n: string): Promise<void> {
+    const gen = ++generation;
     loading = true;
     loadError = "";
     unavailable = false;
+    policy = null;
+    enabled = false;
+    interval = "720h";
+    retain = "2";
     try {
       const p = await client.credentials.rotationPolicy(n);
-      if (n !== name) return;
+      if (gen !== generation) return;
       policy = p;
       enabled = p.enabled;
       interval = p.interval;
       retain = String(p.retainVersions);
     } catch (err: unknown) {
+      if (gen !== generation) return;
       policy = null;
       if (err instanceof Error && (err.name === "NotImplementedError" || statusOf(err) === 501)) unavailable = true;
       else if (statusOf(err) !== 404) loadError = err instanceof Error ? err.message : "The rotation policy could not be read";
     } finally {
-      loading = false;
+      if (gen === generation) loading = false;
     }
   }
 
   async function save(): Promise<void> {
+    if (loading) return;
+    const n = name;
+    const gen = generation;
     const r = Number.parseInt(retain, 10);
     if (!Number.isInteger(r) || r < 1) {
       showToast("warning", "Keep at least 1 version.");
@@ -60,9 +75,9 @@
     }
     busy = true;
     try {
-      await client.credentials.setRotationPolicy({ name, enabled, interval: interval.trim(), retainVersions: r });
-      showToast("success", `Rotation policy of "${name}" saved`);
-      await load(name);
+      await client.credentials.setRotationPolicy({ name: n, enabled, interval: interval.trim(), retainVersions: r });
+      showToast("success", `Rotation policy of "${n}" saved`);
+      if (gen === generation) await load(n);
     } catch (err: unknown) {
       showToast("error", err instanceof Error ? err.message : "The rotation policy could not be saved");
     } finally {
@@ -107,7 +122,7 @@
         </Field>
       </div>
       <div>
-        <Button type="submit" variant="secondary" size="sm" {busy} disabled={busy} data-testid="credential-policy-save">
+        <Button type="submit" variant="secondary" size="sm" {busy} disabled={busy || loading} data-testid="credential-policy-save">
           Save policy
         </Button>
       </div>
