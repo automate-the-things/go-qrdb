@@ -269,3 +269,48 @@ func (b *TenantBinding) RemoveTrustAnchor(tenantID, fingerprint string) error {
 	}
 	return nil
 }
+
+// ListDeleted returns one page of retired tenant ids, in ascending id
+// order. pageSize 0 is the server default; pageToken is the previous page's
+// next_page_token, empty for the first page.
+func (b *TenantBinding) ListDeleted(pageSize int32, pageToken string) (*transport.ListDeletedTenantsResponse, error) {
+	b.logger.Debug("ListDeleted called", "pageSize", pageSize)
+	cl, err := b.conn.loadClient()
+	if err != nil {
+		b.logger.Error("ListDeleted failed", "error", err)
+		return nil, err
+	}
+	resp, err := cl.Tenants().ListDeletedTenants(context.Background(), &transport.ListDeletedTenantsRequest{PageSize: pageSize, PageToken: pageToken})
+	if err != nil {
+		b.logger.Error("ListDeleted failed", "error", err)
+		return nil, err
+	}
+	if resp.Tenants == nil {
+		resp.Tenants = []transport.DeletedTenant{}
+	}
+	b.logger.Debug("ListDeleted completed", "count", len(resp.Tenants))
+	return resp, nil
+}
+
+// ReconcileDeleted runs one deleted-tenant reconcile pass on the node that
+// serves the connection. A pass that could not reclaim some ids returns its
+// report with those ids in failed, not an error: the report is the answer.
+func (b *TenantBinding) ReconcileDeleted() (*transport.ReconcileDeletedTenantsResponse, error) {
+	b.logger.Debug("ReconcileDeleted called")
+	cl, err := b.conn.loadClient()
+	if err != nil {
+		b.logger.Error("ReconcileDeleted failed", "error", err)
+		return nil, err
+	}
+	resp, err := cl.Tenants().ReconcileDeletedTenants(context.Background())
+	if err != nil {
+		var partial *transport.ReconcileDeletedTenantsError
+		if resp == nil || !errors.As(err, &partial) {
+			b.logger.Error("ReconcileDeleted failed", "error", err)
+			return nil, err
+		}
+		b.logger.Warn("ReconcileDeleted left ids unreclaimed", "failed", len(resp.Failed))
+	}
+	b.logger.Debug("ReconcileDeleted completed", "inspected", resp.Inspected)
+	return resp, nil
+}

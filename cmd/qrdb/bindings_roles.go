@@ -16,7 +16,9 @@ package main
 
 import (
 	"context"
+	"errors"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
@@ -173,4 +175,71 @@ func (b *RoleBinding) ListPermissions() (*transport.ListPermissionsResponse, err
 	}
 	b.logger.Debug("ListPermissions completed")
 	return resp, nil
+}
+
+// Reconcile converges the built-in roles of tenantID onto this server
+// build's definitions and reports what changed. An empty tenantID is the
+// caller's own tenant, as POST /roles/reconcile treats an omitted tenant_id.
+func (b *RoleBinding) Reconcile(tenantID string) (*transport.ReconcileRolesResponse, error) {
+	b.logger.Debug("Reconcile called", "tenant", tenantID)
+	cl, err := b.conn.loadClient()
+	if err != nil {
+		b.logger.Error("Reconcile failed", "error", err)
+		return nil, err
+	}
+	resp, err := cl.Roles().ReconcileBuiltInRoles(context.Background(), &transport.ReconcileRolesRequest{TenantID: tenantID})
+	if err != nil {
+		b.logger.Error("Reconcile failed", "tenant", tenantID, "error", err)
+		return nil, err
+	}
+	b.logger.Debug("Reconcile completed", "tenant", resp.TenantID, "changed", len(resp.Roles))
+	return resp, nil
+}
+
+// AuthorizeInput is the desktop form of an authorize request: the identity
+// whose access to (resource, action) is evaluated.
+type AuthorizeInput struct {
+	Resource string              `json:"resource"`
+	Action   string              `json:"action"`
+	Identity *transport.Identity `json:"identity,omitempty"`
+}
+
+// AuthorizeDecision is the outcome of Authorize: Allowed, or the denial's
+// reason.
+type AuthorizeDecision struct {
+	Allowed bool   `json:"allowed"`
+	Reason  string `json:"reason"`
+}
+
+// Authorize evaluates whether req.Identity may perform req.Action on
+// req.Resource. A typed denial is a decision (Allowed false, its message as
+// Reason); any other failure is returned as an error. The Go SDK's
+// RBAC().Authorize evaluates a named identity only, so the desktop needs
+// req.Identity: an omitted identity is refused rather than guessed.
+func (b *RoleBinding) Authorize(req AuthorizeInput) (*AuthorizeDecision, error) {
+	b.logger.Debug("Authorize called", "resource", req.Resource, "action", req.Action)
+	cl, err := b.conn.loadClient()
+	if err != nil {
+		b.logger.Error("Authorize failed", "error", err)
+		return nil, err
+	}
+	if req.Identity == nil {
+		err := &InvalidInputError{Field: "identity", Reason: "is required on the desktop: the Go SDK evaluates a named identity"}
+		b.logger.Error("Authorize failed", "error", err)
+		return nil, err
+	}
+	err = cl.RBAC().Authorize(context.Background(), req.Identity, req.Resource, req.Action)
+	if err == nil {
+		b.logger.Debug("Authorize completed", "allowed", true)
+		return &AuthorizeDecision{Allowed: true}, nil
+	}
+	var denied *transport.AuthorizationDeniedError
+	if errors.As(err, &denied) || errors.Is(err, auth.ErrUnauthorized) {
+		// A remote transport reports a denial as AuthorizationDeniedError;
+		// the embedded one returns the authorizer's ErrUnauthorized.
+		b.logger.Debug("Authorize completed", "allowed", false)
+		return &AuthorizeDecision{Allowed: false, Reason: err.Error()}, nil
+	}
+	b.logger.Error("Authorize failed", "error", err)
+	return nil, err
 }

@@ -171,3 +171,59 @@ func (b *CertBinding) List(tenantID string) (*transport.ListCertsResponse, error
 	b.logger.Debug("List completed", "tenantID", tenantID)
 	return resp, nil
 }
+
+// ListDelegationPolicies returns the caller's tenant's standing delegation
+// policies.
+func (b *CertBinding) ListDelegationPolicies() ([]transport.DelegationPolicy, error) {
+	b.logger.Debug("ListDelegationPolicies called")
+	cl, err := b.conn.loadClient()
+	if err != nil {
+		b.logger.Error("ListDelegationPolicies failed", "error", err)
+		return nil, err
+	}
+	policies, err := cl.Certs().ListDelegationPolicies(context.Background())
+	if err != nil {
+		b.logger.Error("ListDelegationPolicies failed", "error", err)
+		return nil, err
+	}
+	b.logger.Debug("ListDelegationPolicies completed", "count", len(policies))
+	if policies == nil {
+		return []transport.DelegationPolicy{}, nil
+	}
+	return policies, nil
+}
+
+// PutDelegationPolicy writes the standing delegation policy for
+// req.Principal in the caller's tenant and returns it as stored.
+func (b *CertBinding) PutDelegationPolicy(req transport.DelegationPolicyRequest) (*transport.DelegationPolicy, error) {
+	b.logger.Debug("PutDelegationPolicy called", "principal", req.Principal)
+	cl, err := b.conn.loadClient()
+	if err != nil {
+		b.logger.Error("PutDelegationPolicy failed", "error", err)
+		return nil, err
+	}
+	p, err := cl.Certs().PutDelegationPolicy(context.Background(), &req)
+	if err != nil {
+		b.logger.Error("PutDelegationPolicy failed", "principal", req.Principal, "error", err)
+		return nil, err
+	}
+	b.logger.Debug("PutDelegationPolicy completed", "principal", req.Principal)
+	return p, nil
+}
+
+// DeleteDelegationPolicy removes the standing delegation policy for
+// principal in the caller's tenant.
+func (b *CertBinding) DeleteDelegationPolicy(principal string) error {
+	b.logger.Debug("DeleteDelegationPolicy called", "principal", principal)
+	cl, err := b.conn.loadClient()
+	if err != nil {
+		b.logger.Error("DeleteDelegationPolicy failed", "error", err)
+		return err
+	}
+	if err := cl.Certs().DeleteDelegationPolicy(context.Background(), principal); err != nil {
+		b.logger.Error("DeleteDelegationPolicy failed", "principal", principal, "error", err)
+		return err
+	}
+	b.logger.Debug("DeleteDelegationPolicy completed", "principal", principal)
+	return nil
+}
