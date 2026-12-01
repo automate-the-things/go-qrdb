@@ -35,13 +35,13 @@ func TestStartLocalLeaseExpiry_DeletesAnExpiredLeasesKeys(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	stg, pdb, err := lifecycle.NewLocalStorage(database.BackendMemory, t.TempDir(), nil, qrdbconfig.StorageConfig{})
+	stg, err := lifecycle.NewLocalStorage(database.BackendMemory, t.TempDir(), nil, qrdbconfig.StorageConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = stg.Close() })
 	lr := lease.NewLessor()
-	eng, err := lifecycle.NewLocalEngine(database.BackendMemory, stg, pdb, nil, lr)
+	eng, err := lifecycle.NewLocalEngine(database.BackendMemory, stg, nil, lr)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +84,7 @@ func TestStartLocalLeaseExpiry_NilIsANoOp(t *testing.T) {
 // it -- which is what lets a composer close the backend right after it.
 func TestStartLocalLeaseExpiry_StopWaitsAndStaysStopped(t *testing.T) {
 	ctx := context.Background()
-	stg, pdb, err := lifecycle.NewLocalStorage(database.BackendMemory, t.TempDir(), nil, qrdbconfig.StorageConfig{})
+	stg, err := lifecycle.NewLocalStorage(database.BackendMemory, t.TempDir(), nil, qrdbconfig.StorageConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +93,7 @@ func TestStartLocalLeaseExpiry_StopWaitsAndStaysStopped(t *testing.T) {
 	// time past the lease's TTL without a wall-clock wait.
 	fake := clocktest.New()
 	lr := lease.NewLessor(lease.WithClock(fake))
-	eng, err := lifecycle.NewLocalEngine(database.BackendMemory, stg, pdb, nil, lr)
+	eng, err := lifecycle.NewLocalEngine(database.BackendMemory, stg, nil, lr)
 	if err != nil {
 		t.Fatal(err)
 	}
