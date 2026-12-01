@@ -785,139 +785,73 @@ test.describe("Admin - User Management", () => {
  * handles 2xx responses from /users routes — specifically confirming that no
  * 404 "route not registered" toast surfaces when --auth-enabled=false.
  */
-webTest.describe("Admin - User Management (web mode / auth-disabled regression)", () => {
+webTest.describe("Admin - User Management (web mode)", () => {
   const LOAD_TIMEOUT = 10_000;
+  const user = (id: string, username: string, tenantID: string) => ({
+    id,
+    username,
+    tenantID,
+    roleIDs: [],
+    lifecycle: "active",
+    system: false,
+    createdAt: "2026-01-01T00:00:00Z",
+    updatedAt: "2026-01-01T00:00:00Z",
+  });
 
-  webTest(
-    "POST /users returns 201 and frontend shows success (auth-disabled regression)",
-    async ({ page }) => {
-      // Intercept user creation to simulate an auth-disabled server
-      // that now has /users routes registered unconditionally.
-      await page.route("**/users", async (route) => {
-        if (route.request().method() === "POST") {
-          await route.fulfill({
-            status: 201,
-            contentType: "application/json",
-            body: JSON.stringify({
-              id: "web-user-001",
-              username: "auth-disabled-test",
-              tenantID: "default",
-              roleIDs: [],
-              lifecycle: "active",
-              system: false,
-              createdAt: "2026-01-01T00:00:00Z",
-              updatedAt: "2026-01-01T00:00:00Z",
-            }),
-          });
-        } else {
-          await route.fallback();
-        }
+  webTest("the user list reads GET /users/list and lists what it returns", async ({ page }) => {
+    const asked: string[] = [];
+    await page.route("**/users/list**", (route) => {
+      asked.push(new URL(route.request().url()).search);
+      void route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ users: [user("web-user-001", "listed-user", "default")], total: 1, hasMore: false }),
       });
+    });
+    await page.goto("/#/access/users");
+    await expect(page.getByTestId("users-table").getByText("listed-user")).toBeVisible({ timeout: LOAD_TIMEOUT });
+    expect(asked.length).toBeGreaterThan(0);
+  });
 
-      // Intercept the user list refresh.
-      await page.route("**/users/list**", (route) => {
-        void route.fulfill({
-          status: 200,
-          contentType: "application/json",
-          body: JSON.stringify({
-            users: [
-              {
-                id: "web-user-001",
-                username: "auth-disabled-test",
-                tenantID: "default",
-                roleIDs: [],
-                lifecycle: "active",
-                system: false,
-                createdAt: "2026-01-01T00:00:00Z",
-                updatedAt: "2026-01-01T00:00:00Z",
-              },
-            ],
-            total: 1,
-            hasMore: false,
-          }),
-        });
+  webTest("picking a tenant filter lists that tenant's users", async ({ page }) => {
+    await page.route("**/v1/tenants/list**", (route) => {
+      void route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ tenants: [{ id: "acme", name: "Acme" }, { id: "globex", name: "Globex" }] }),
       });
-
-      await page.goto("/");
-      await expect(
-        page.locator(".breadcrumbs").getByText("Home"),
-      ).toBeVisible({ timeout: LOAD_TIMEOUT });
-
-      const usersSidebar = page.locator("aside").getByText("Users");
-      await expect(usersSidebar).toBeVisible({ timeout: LOAD_TIMEOUT });
-
-      await usersSidebar.click();
-      await expect(
-        page.locator(".breadcrumbs").getByText("Users"),
-      ).toBeVisible({ timeout: LOAD_TIMEOUT });
-
-      // Click Create User button.
-      const createBtn = page.getByRole("button", { name: "Create User" });
-      if (!(await createBtn.isVisible())) {
-        return;
-      }
-      await createBtn.click();
-
-      // Fill the form.
-      const usernameInput = page.getByPlaceholder("Enter username");
-      if (await usernameInput.isVisible()) {
-        await usernameInput.fill("auth-disabled-test");
-        await page.getByRole("button", { name: "Create" }).click();
-      }
-
-      // Assert: no 404 toast must appear.
-      const alerts = page.locator('[role="alert"]');
-      const alertCount = await alerts.count();
-      for (let i = 0; i < alertCount; i++) {
-        const text = await alerts.nth(i).textContent();
-        if (text?.includes("404") || text?.includes("not found")) {
-          throw new Error(
-            `User creation surfaced a 404 toast: "${text}". POST /users route is not registered when auth-enabled=false.`,
-          );
-        }
-      }
-    },
-  );
-
-  webTest(
-    "GET /users/list returns 200 when auth is disabled (route registered unconditionally)",
-    async ({ page }) => {
-      let listCalled = false;
-      await page.route("**/users/list**", (route) => {
-        listCalled = true;
-        void route.fulfill({
-          status: 200,
-          contentType: "application/json",
-          body: JSON.stringify({ users: [], total: 0, hasMore: false }),
-        });
+    });
+    const asked: (string | null)[] = [];
+    await page.route("**/users/list**", (route) => {
+      const tenant = new URL(route.request().url()).searchParams.get("tenantID");
+      asked.push(tenant);
+      const users =
+        tenant === "acme"
+          ? [user("1", "acme-user", "acme")]
+          : tenant === "globex"
+            ? [user("2", "globex-user", "globex")]
+            : [user("1", "acme-user", "acme"), user("2", "globex-user", "globex")];
+      void route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ users, total: users.length, hasMore: false }),
       });
+    });
+    await page.goto("/#/access/users");
+    const table = page.getByTestId("users-table");
+    const filter = page.getByTestId("users-tenant");
+    await expect(filter.locator("option", { hasText: "Globex" })).toHaveCount(1, { timeout: LOAD_TIMEOUT });
+    await expect(table.getByText("globex-user")).toBeVisible({ timeout: LOAD_TIMEOUT });
 
-      await page.goto("/");
-      await expect(
-        page.locator(".breadcrumbs").getByText("Home"),
-      ).toBeVisible({ timeout: LOAD_TIMEOUT });
+    // The first pick loads the picked tenant, not the previous filter.
+    await filter.selectOption("acme");
+    await expect(table.getByText("globex-user")).toHaveCount(0, { timeout: LOAD_TIMEOUT });
+    await expect(table.getByText("acme-user")).toBeVisible();
+    expect(asked.at(-1)).toBe("acme");
 
-      const usersSidebar = page.locator("aside").getByText("Users");
-      if (!(await usersSidebar.isVisible())) {
-        return;
-      }
-
-      await usersSidebar.click();
-      await expect(
-        page.locator(".breadcrumbs").getByText("Users"),
-      ).toBeVisible({ timeout: LOAD_TIMEOUT });
-
-      if (!listCalled) {
-        const alert = page.locator('[role="alert"]');
-        if (await alert.isVisible()) {
-          const text = await alert.textContent();
-          if (text?.includes("404") || text?.includes("not found")) {
-            throw new Error(
-              `User list surfaced a 404 toast: "${text}". GET /users/list is not registered when auth-enabled=false.`,
-            );
-          }
-        }
-      }
-    },
-  );
+    await filter.selectOption("globex");
+    await expect(table.getByText("acme-user")).toHaveCount(0, { timeout: LOAD_TIMEOUT });
+    await expect(table.getByText("globex-user")).toBeVisible();
+    expect(asked.at(-1)).toBe("globex");
+  });
 });

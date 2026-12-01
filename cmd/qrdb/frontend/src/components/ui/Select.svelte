@@ -4,6 +4,8 @@
 
   Select: a native select over a list of options, so the keyboard and
   screen-reader behaviour are the platform's. Use inside a Field.
+  `onchange` gets the new value after the bound `value` holds it, so a
+  caller reading the bound state sees the pick, not the previous one.
 -->
 <script lang="ts">
   import { ChevronDown } from "@lucide/svelte";
@@ -16,13 +18,20 @@
     placeholder = "",
     size = "md",
     class: extra = "",
+    onchange,
     ...rest
-  }: Omit<HTMLSelectAttributes, "value" | "size"> & {
+  }: Omit<HTMLSelectAttributes, "value" | "size" | "onchange"> & {
     value?: string;
+    onchange?: (value: string) => void;
     options: readonly Option[];
     placeholder?: string;
     size?: "sm" | "md";
   } = $props();
+
+  function change(e: Event & { currentTarget: HTMLSelectElement }): void {
+    value = e.currentTarget.value;
+    onchange?.(value);
+  }
 
   const sizes = { sm: "h-7 pl-2 pr-7 text-xs", md: "h-8 pl-3 pr-8 text-sm" };
 </script>
@@ -31,6 +40,7 @@
   <select
     {...rest}
     bind:value
+    onchange={change}
     class="w-full appearance-none rounded-sm border border-outline bg-basalt text-bone transition-colors duration-(--motion-state) hover:border-lichen focus-visible:border-verdigris disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-wax {sizes[
       size
     ]}"

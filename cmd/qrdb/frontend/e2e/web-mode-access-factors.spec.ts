@@ -224,6 +224,50 @@ test.describe("Web mode - auth factors", () => {
     await expect(page.getByText("Work key")).toHaveCount(0);
   });
 
+  test("picking user A then user B lists A's factors, then B's", async ({ page }) => {
+    await page.route("**/users/list**", (route) => {
+      void route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          users: [
+            { id: "7", username: "alice", tenantID: "default", roleIDs: [], lifecycle: "active", system: false },
+            { id: "8", username: "bob", tenantID: "default", roleIDs: [], lifecycle: "active", system: false },
+          ],
+          total: 2,
+          hasMore: false,
+        }),
+      });
+    });
+    const asked: string[] = [];
+    await page.route("**/v1/users/factors/list**", (route) => {
+      const url = new URL(route.request().url());
+      if (isNavProbe(url)) {
+        void route.fallback();
+        return;
+      }
+      const uid = url.searchParams.get("user_id") ?? "";
+      asked.push(uid);
+      const factor = uid === "7" ? FACTOR : { ...FACTOR, id: "f-2", user_id: 8, label: "Bob key" };
+      void route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ factors: [factor], total: 1, factor_set_version: 1 }),
+      });
+    });
+    await openFactors(page);
+    const table = page.getByTestId("factors-table");
+    await expect(page.getByTestId("factors-user").locator("option", { hasText: "bob" })).toHaveCount(1, { timeout: LOAD_TIMEOUT });
+    // The first pick requests the picked user's factors (no empty-ID skip).
+    await page.getByTestId("factors-user").selectOption("7");
+    await expect(table.getByText("Work key")).toBeVisible({ timeout: LOAD_TIMEOUT });
+    expect(asked).toEqual(["7"]);
+    await page.getByTestId("factors-user").selectOption("8");
+    await expect(table.getByText("Bob key")).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(table.getByText("Work key")).toHaveCount(0);
+    expect(asked).toEqual(["7", "8"]);
+  });
+
   test("the user picker lists every page of users", async ({ page }) => {
     const queries: string[] = [];
     await page.route("**/users/list**", (route) => {
