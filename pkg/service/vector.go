@@ -1974,7 +1974,7 @@ func (v *vectorService) DeleteVector(ctx context.Context, req *DeleteVectorReque
 		removed = -1
 	}
 
-	home, err := v.writeVectors(ctx, scoped, func(st vector.Storage) error {
+	home, err := v.writeVectors(ctx, scoped, func(ctx context.Context, st vector.Storage) error {
 		return st.DeleteVector(ctx, scoped, req.ID)
 	}, func(index interfaces.HNSWIndex) error {
 		return index.Delete(req.ID)
@@ -3504,7 +3504,7 @@ func (v *vectorService) BatchDeleteVectors(ctx context.Context, req *BatchDelete
 			_, stored := v.storedVectorIDs(ctx, scoped, req.IDs)
 			removed = -float64(stored)
 		}
-		home, err := v.writeVectors(ctx, scoped, func(st vector.Storage) error {
+		home, err := v.writeVectors(ctx, scoped, func(ctx context.Context, st vector.Storage) error {
 			return st.BatchDeleteVectors(ctx, scoped, req.IDs)
 		}, func(index interfaces.HNSWIndex) error {
 			for _, id := range req.IDs {

@@ -3000,3 +3000,55 @@ func TestVectorHome_DeleteRacingRebuildKeepsReinsertedVector(t *testing.T) {
 	require.Len(t, res.Results, 1)
 	require.Equal(t, uint64(1), res.Results[0].ID, "the late delete step must not drop the re-inserted vector from node A's index")
 }
+
+// TestVectorHome_UpsertRacingRebuildAndRemoteWriteKeepsRemoteVector: node A
+// commits an upsert at generation n+1 and pauses before settling its cached
+// index; a search on A rebuilds at n+1; node B commits another ID at n+2.
+// A's late step must settle at the generation its own write committed
+// (n+1), which the rebuilt index already holds, never at n+2 read later:
+// marking the index n+2 would hide B's vector from every later search.
+func TestVectorHome_UpsertRacingRebuildAndRemoteWriteKeepsRemoteVector(t *testing.T) {
+	homes := newFakeVectorHomes()
+	nodeA, _ := newHomedVectorService(t, homes)
+	nodeB, _ := newHomedVectorService(t, homes)
+	ctx := tenant.WithTenantID(context.Background(), "acme")
+
+	_, err := nodeA.CreateNamespace(ctx, &CreateNamespaceRequest{Namespace: "docs", Dimension: 2, DistanceMetric: "cosine", IndexType: "FLAT"})
+	require.NoError(t, err)
+	_, err = nodeA.UpsertVector(ctx, &UpsertVectorRequest{Namespace: "docs", ID: 1, Vector: []float32{1, 0}})
+	require.NoError(t, err)
+	_, err = nodeA.SearchSimilar(ctx, &SearchSimilarRequest{Namespace: "docs", QueryVector: []float32{1, 0}, K: 1})
+	require.NoError(t, err)
+
+	paused := make(chan struct{})
+	release := make(chan struct{})
+	first := true
+	nodeA.(*vectorService).homeWriteHook = func(string) {
+		if !first {
+			return
+		}
+		first = false
+		close(paused)
+		<-release
+	}
+
+	upserted := make(chan error, 1)
+	go func() {
+		_, uerr := nodeA.UpsertVector(ctx, &UpsertVectorRequest{Namespace: "docs", ID: 2, Vector: []float32{0, 1}})
+		upserted <- uerr
+	}()
+	<-paused
+
+	_, err = nodeA.SearchSimilar(ctx, &SearchSimilarRequest{Namespace: "docs", QueryVector: []float32{0, 1}, K: 1})
+	require.NoError(t, err)
+	_, err = nodeB.UpsertVector(ctx, &UpsertVectorRequest{Namespace: "docs", ID: 3, Vector: []float32{-1, 0}})
+	require.NoError(t, err)
+
+	close(release)
+	require.NoError(t, <-upserted)
+
+	res, err := nodeA.SearchSimilar(ctx, &SearchSimilarRequest{Namespace: "docs", QueryVector: []float32{-1, 0}, K: 1})
+	require.NoError(t, err)
+	require.Len(t, res.Results, 1)
+	require.Equal(t, uint64(3), res.Results[0].ID, "node A's late upsert step must not hide node B's vector from its index")
+}

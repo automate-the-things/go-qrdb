@@ -275,7 +275,7 @@ func TestTenantRoutedVectorStorage_HomeRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, ids, 2)
 
-	vs.noteHomeWrite(ctx, mustStorageFor(t, vs, "acme"), ns, nil)
+	vs.noteHomeWrite(ctx, mustStorageFor(t, vs, "acme"), ns, nil, nil)
 	require.NoError(t, r.DeleteVector(ctx, ns, 1))
 	require.NoError(t, r.BatchDeleteVectors(ctx, ns, []uint64{2}))
 	require.NoError(t, r.Compact(ctx, ns))
@@ -397,7 +397,7 @@ func TestVectorService_StorageForRoutesAndCaches(t *testing.T) {
 	require.True(t, ok, "got %v", err)
 
 	// noteHomeWrite ignores the node-wide store.
-	vs.noteHomeWrite(ctx, vs.storage, scopedNamespace("acme", "docs"), nil)
+	vs.noteHomeWrite(ctx, vs.storage, scopedNamespace("acme", "docs"), nil, nil)
 }
 
 // TestVectorService_RaftWritesStayOutOfTheSharedShardForIsolatedTenants: a

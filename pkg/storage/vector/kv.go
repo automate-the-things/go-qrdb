@@ -262,6 +262,11 @@ func (s *KVVectorStorage) commitGuarded(ctx context.Context, namespace string, b
 			return err
 		}
 		if applied {
+			if rec := commitRecordFrom(ctx); rec != nil {
+				rec.Commits++
+				rec.Version = NamespaceVersion{Generation: gen + 1}
+				copy(rec.Version.Incarnation[:], inc)
+			}
 			return nil
 		}
 	}
@@ -924,6 +929,30 @@ func (s *KVVectorStorage) increment(ctx context.Context, key string, count uint6
 type NamespaceVersion struct {
 	Incarnation [kvIncLen]byte
 	Generation  uint64
+}
+
+// CommitRecord is what a write made with WithCommitRecord learns about its
+// own guarded commits: how many committed, and the namespace version the
+// last one produced. A caller that settles derived state (a cached index)
+// at "the version my write made" reads it here, never from a later Version
+// read, which another writer may already have advanced.
+type CommitRecord struct {
+	Version NamespaceVersion
+	Commits int
+}
+
+type commitRecordKey struct{}
+
+// WithCommitRecord returns a context under which every guarded commit of a
+// KVVectorStorage write records the version it produced in rec.
+func WithCommitRecord(ctx context.Context, rec *CommitRecord) context.Context {
+	return context.WithValue(ctx, commitRecordKey{}, rec)
+}
+
+// commitRecordFrom returns the CommitRecord WithCommitRecord set on ctx, or nil.
+func commitRecordFrom(ctx context.Context) *CommitRecord {
+	rec, _ := ctx.Value(commitRecordKey{}).(*CommitRecord)
+	return rec
 }
 
 // Version returns namespace's current incarnation and write generation, or
