@@ -10,7 +10,10 @@ import (
 // resource and action whose Attributes[attr] equals ev's, and decides that
 // under the same lock as the append. Two writers racing to record the same
 // keyed event -- a claim holder whose lease expired and the pass that took
-// it over -- therefore leave exactly one (go-qrdb#1783).
+// it over -- therefore leave exactly one (go-qrdb#1783). An existing match
+// is reported (appended false, err nil) only once it is durable: a trail that
+// syncs its writes syncs before answering, and returns the sync's error
+// otherwise, so a caller never counts an unsynced event as delivered.
 type OnceEmitter interface {
 	EmitOnce(ctx context.Context, ev AuditEvent, attr string) (appended bool, err error)
 }
@@ -46,7 +49,10 @@ func (r *RingBuffer) EmitOnce(_ context.Context, ev AuditEvent, attr string) (bo
 
 // EmitOnce appends ev unless the active file already holds the same keyed
 // event. The scan and the append run under the writer's lock, so no other
-// Emit or EmitOnce of this logger can interleave between them.
+// Emit or EmitOnce of this logger can interleave between them. A match is
+// reported only once the file is synced (with syncPerWrite): a line an
+// earlier append wrote but whose fsync failed is readable without being
+// durable.
 func (l *ChainFileLogger) EmitOnce(_ context.Context, ev AuditEvent, attr string) (bool, error) {
 	if ev.Timestamp.IsZero() {
 		ev.Timestamp = time.Now().UTC()
@@ -58,9 +64,18 @@ func (l *ChainFileLogger) EmitOnce(_ context.Context, ev AuditEvent, attr string
 		return false, &WriteError{Backend: l.path, Err: err}
 	}
 	for _, h := range have {
-		if sameKeyedEvent(h, ev, attr) {
-			return false, nil
+		if !sameKeyedEvent(h, ev, attr) {
+			continue
 		}
+		if l.syncPerWrite {
+			if err := l.ensureOpen(); err != nil {
+				return false, &WriteError{Backend: l.path, Err: err}
+			}
+			if err := l.sync(); err != nil {
+				return false, &WriteError{Backend: l.path, Err: err}
+			}
+		}
+		return false, nil
 	}
 	if err := l.emitLocked(ev); err != nil {
 		return false, err

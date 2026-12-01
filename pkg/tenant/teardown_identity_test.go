@@ -1,10 +1,13 @@
 package tenant
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -375,6 +378,113 @@ func TestDeleteTenant_AuditSinkFailureIsReissuedNotLost(t *testing.T) {
 				t.Fatalf("re-issued DeleteTenant: %v", err)
 			}
 			f.assertOneAudit(t, 2, 2, "admin-7", tenantid.System)
+		})
+	}
+}
+
+var errSyncFault = errors.New("fsync: input/output error")
+
+// syncFaultFileTrail is a ChainFileLogger trail whose append reaches the
+// file and whose next failSyncs EmitOnce calls then report a failed fsync
+// -- the line is readable, not durable. It counts its EmitOnce calls.
+type syncFaultFileTrail struct {
+	*audit.ChainFileLogger
+	dir       string
+	mu        sync.Mutex
+	failSyncs int
+	calls     int
+}
+
+func newSyncFaultFileTrail(t *testing.T, opts ...audit.ChainFileOption) *syncFaultFileTrail {
+	t.Helper()
+	dir := t.TempDir()
+	l, err := audit.NewFileLogger(dir+"/audit.log", opts...)
+	if err != nil {
+		t.Fatalf("NewFileLogger: %v", err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	return &syncFaultFileTrail{ChainFileLogger: l, dir: dir}
+}
+
+func (s *syncFaultFileTrail) EmitOnce(ctx context.Context, ev audit.AuditEvent, attr string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.calls++
+	appended, err := s.ChainFileLogger.EmitOnce(ctx, ev, attr)
+	if err == nil && s.failSyncs > 0 {
+		s.failSyncs--
+		return false, &audit.WriteError{Backend: "file", Err: errSyncFault}
+	}
+	return appended, err
+}
+
+func (s *syncFaultFileTrail) emitOnceCalls() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.calls
+}
+
+// deletedInRotationSet counts tenant_deleted events in every file of the
+// trail's directory: the active file and its archives.
+func (s *syncFaultFileTrail) deletedInRotationSet(t *testing.T) (n, files int) {
+	t.Helper()
+	entries, err := os.ReadDir(s.dir)
+	if err != nil {
+		t.Fatalf("ReadDir: %v", err)
+	}
+	for _, e := range entries {
+		data, err := os.ReadFile(filepath.Join(s.dir, e.Name()))
+		if err != nil {
+			t.Fatalf("ReadFile: %v", err)
+		}
+		files++
+		for _, line := range bytes.Split(data, []byte("\n")) {
+			var ev audit.AuditEvent
+			if len(line) == 0 || json.Unmarshal(line, &ev) != nil {
+				continue
+			}
+			if ev.Action == AuditActionTenantDeleted {
+				n++
+			}
+		}
+	}
+	return n, files
+}
+
+// TestDeleteTenant_UnsyncedFileTrailIsNotDelivered: a tenant_deleted line
+// whose fsync failed is readable but not durable, so a re-issued delete asks
+// the trail (EmitOnce, which syncs) rather than counting a query hit as
+// delivered (go-qrdb#1783).
+func TestDeleteTenant_UnsyncedFileTrailIsNotDelivered(t *testing.T) {
+	for mode, build := range identityTeardownModes(t) {
+		t.Run(mode, func(t *testing.T) {
+			ctx := adminCtx()
+			f := newTeardownFixture(t, ctx, build(t), false, true)
+			trail := newSyncFaultFileTrail(t)
+			trail.failSyncs = 2
+			f.svc.SetTeardownAuditor(NewTeardownAuditor(trail))
+
+			if err := f.svc.DeleteTenant(ctx, "acme"); !errors.Is(err, errSyncFault) {
+				t.Fatalf("DeleteTenant with fsync failing = %v, want the sync fault", err)
+			}
+			if err := f.svc.DeleteTenant(ctx, "acme"); !errors.Is(err, errSyncFault) {
+				t.Fatalf("re-issued DeleteTenant with fsync still failing = %v, want the sync fault", err)
+			}
+			if err := f.svc.DeleteTenant(ctx, "acme"); err != nil {
+				t.Fatalf("re-issued DeleteTenant once fsync recovers: %v", err)
+			}
+			calls := trail.emitOnceCalls()
+			if calls != 3 {
+				t.Fatalf("EmitOnce calls = %d, want one per pass", calls)
+			}
+			// Delivered and audited: a further delete does not ask the trail.
+			_ = f.svc.DeleteTenant(ctx, "acme")
+			if got := trail.emitOnceCalls(); got != calls {
+				t.Fatalf("EmitOnce calls after delivery = %d, want %d (record audited)", got, calls)
+			}
+			if n, _ := trail.deletedInRotationSet(t); n != 1 {
+				t.Fatalf("tenant_deleted lines = %d, want one", n)
+			}
 		})
 	}
 }

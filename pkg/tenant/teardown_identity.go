@@ -518,18 +518,20 @@ func deliverToTrail(ctx context.Context, name string, trail audit.AuditLogger, d
 	case TrailBusy:
 		return true, nil
 	}
-	// A pass that appended and then lost its mark (a crash, or a lease
-	// taken over) left the event in a trail that answers queries; it is not
-	// appended again.
-	held, err := holds(ctx, trail, d)
-	if err == nil && !held {
-		// An expired claim holder must not append after a takeover. A trail
-		// that can dedupe by deletion_id under its own lock does so; any
-		// other is fenced by re-checking the claim in the ledger right
-		// before the append.
-		if once, ok := trail.(audit.OnceEmitter); ok {
-			_, err = once.EmitOnce(ctx, ev, "deletion_id")
-		} else {
+	// An expired claim holder must not append after a takeover. A trail
+	// that can dedupe by deletion_id under its own lock goes straight to
+	// EmitOnce: it reports an event it already holds only once that event
+	// is durable, which a query of the trail cannot confirm. Any other
+	// trail is checked with a query -- a pass that appended and then lost
+	// its mark left the event in a trail that answers queries -- and then
+	// fenced by re-checking the claim in the ledger right before the
+	// append.
+	if once, ok := trail.(audit.OnceEmitter); ok {
+		_, err = once.EmitOnce(ctx, ev, "deletion_id")
+	} else {
+		var held bool
+		held, err = holds(ctx, trail, d)
+		if err == nil && !held {
 			var fence TrailClaim
 			fence, err = ledger.FenceTrail(ctx, name)
 			switch {
