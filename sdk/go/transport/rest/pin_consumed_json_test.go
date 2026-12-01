@@ -57,6 +57,8 @@ func TestRequest_ConsumedPINAnyJSONForm(t *testing.T) {
 		{"json.RawMessage User_Pin", json.RawMessage(`{"User_Pin":"\u0000\u0000\u0000\u0000"}`), json.RawMessage(`{"User_Pin":"1234"}`), "user PIN"},
 		{"map[string]string SO_PIN", map[string]string{"SO_PIN": zero}, map[string]string{"SO_PIN": "123456"}, "SO PIN"},
 		{"struct tagged SO_PIN", taggedUpper{SOPIN: zero}, taggedUpper{SOPIN: "123456"}, "SO PIN"},
+		{"json.RawMessage consumed then null", json.RawMessage(`{"domain":"unseal","threshold":2,"so_pin":"\u0000\u0000\u0000\u0000","so_pin":null}`), json.RawMessage(`{"domain":"unseal","threshold":2,"so_pin":"1234","so_pin":null}`), "SO PIN"},
+		{"json.RawMessage user_pin consumed then null", json.RawMessage(`{"user_pin":"\u0000\u0000\u0000\u0000","user_pin":null}`), json.RawMessage(`{"user_pin":"1234","user_pin":null}`), "user PIN"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

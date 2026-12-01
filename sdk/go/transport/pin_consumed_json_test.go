@@ -42,6 +42,15 @@ func TestRefuseConsumedPINsJSON(t *testing.T) {
 		{"null body", `null`, ""},
 		{"undecodable", `{"so_pin":`, ""},
 		{"empty", ``, ""},
+		{"consumed so_pin then null", `{"so_pin":"\u0000\u0000\u0000\u0000","so_pin":null}`, "SO PIN"},
+		{"consumed SO_PIN then null so_pin", `{"SO_PIN":"\u0000\u0000\u0000\u0000","so_pin":null}`, "SO PIN"},
+		{"consumed so_pin_b64 then null", `{"so_pin_b64":"` + zeroB64 + `","so_pin_b64":null}`, "SO PIN"},
+		{"consumed user_pin then live", `{"user_pin":"\u0000\u0000","user_pin":"1234"}`, "user PIN"},
+		{"consumed so_pin then number", `{"so_pin":"\u0000\u0000","so_pin":1}`, "SO PIN"},
+		{"null so_pin", `{"so_pin":null}`, ""},
+		{"live so_pin then null", `{"so_pin":"1234","so_pin":null}`, ""},
+		{"truncated after consumed so_pin", `{"so_pin":"\u0000\u0000","x":`, "SO PIN"},
+		{"user then so consumed label order", `{"user_pin":"\u0000\u0000","so_pin":"\u0000\u0000"}`, "SO PIN"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -57,6 +66,19 @@ func TestRefuseConsumedPINsJSON(t *testing.T) {
 				t.Fatalf("RefuseConsumedPINsJSON = %v, want *ConsumedPINError{M, %s}", err, tc.wantField)
 			}
 		})
+	}
+}
+
+// TestRekeyStartRequest_TrailingNullKeepsPIN pins the server-decoder
+// behaviour RefuseConsumedPINsJSON guards against: a trailing duplicate null
+// leaves the earlier PIN in the Secret field, so the server would verify it.
+func TestRekeyStartRequest_TrailingNullKeepsPIN(t *testing.T) {
+	var req RekeyStartRequest
+	if err := json.Unmarshal([]byte(`{"so_pin":"\u0000\u0000","so_pin":null}`), &req); err != nil {
+		t.Fatalf("Unmarshal = %v", err)
+	}
+	if string(req.SOPin) != "\x00\x00" {
+		t.Fatalf("SOPin = %q, want the earlier zero PIN kept", string(req.SOPin))
 	}
 }
 

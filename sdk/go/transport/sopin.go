@@ -250,17 +250,67 @@ func RefuseConsumedPINs(method string, req any) error {
 // {"SO_PIN": ...} is refused like {"so_pin": ...}. It checks the bytes that
 // go on the wire, so every Go value
 // that encodes to such an object is covered whatever its type: a typed map,
-// json.RawMessage, a struct with json tags or a pointer to one. A body that
-// is not a JSON object, or does not decode, is not refused.
+// json.RawMessage, a struct with json tags or a pointer to one.
+//
+// It reads every top-level member in wire order and never collapses
+// duplicate keys, so a later occurrence of a PIN key cannot hide an earlier
+// consumed one: the server's encoding/json decoder leaves a Secret field
+// unchanged for a trailing null, so {"so_pin":"\u0000\u0000","so_pin":null}
+// would still verify the consumed PIN there. Any consumed occurrence refuses;
+// a null or non-string value is skipped. A body that is not a JSON object is
+// not refused, nor is one that fails to decode before a consumed PIN is seen
+// (the server rejects malformed JSON without verifying a PIN).
 func RefuseConsumedPINsJSON(method string, data []byte) error {
-	var args map[string]any
-	if err := json.Unmarshal(data, &args); err != nil || args == nil {
-		return nil
-	}
-	if field := consumedMapPIN(args); field != "" {
+	if field := consumedJSONPIN(data); field != "" {
 		return &ConsumedPINError{Method: method, Field: field}
 	}
 	return nil
+}
+
+// consumedJSONPIN scans the members of the JSON object data in order and
+// returns the label of the first pinArgs entry (SO PIN before user PIN) with
+// a consumed occurrence, or "" when there is none. It stops at a decode
+// error, keeping what it has seen.
+func consumedJSONPIN(data []byte) string {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return ""
+	}
+	seen := make(map[string]bool, len(pinArgs))
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			break
+		}
+		key, ok := tok.(string)
+		if !ok {
+			break
+		}
+		var raw json.RawMessage
+		if err := dec.Decode(&raw); err != nil {
+			break
+		}
+		if len(raw) == 0 || raw[0] != '"' {
+			continue
+		}
+		for _, p := range pinArgs {
+			isPlain := strings.EqualFold(key, p.name)
+			isB64 := strings.EqualFold(key, p.name+"_b64")
+			if !isPlain && !isB64 {
+				continue
+			}
+			var s string
+			if json.Unmarshal(raw, &s) == nil && consumedText(s, isB64) {
+				seen[p.label] = true
+			}
+		}
+	}
+	for _, p := range pinArgs {
+		if seen[p.label] {
+			return p.label
+		}
+	}
+	return ""
 }
 
 // consumedValuePIN checks a request passed by value: REST marshals any value,
