@@ -272,7 +272,14 @@ type PINInputError struct {
 	PIN    string
 	Source string
 	Reason string
+	// Err is the underlying cause when one is matchable, such as
+	// context.Canceled when a signal aborts the prompt. It never
+	// carries PIN bytes.
+	Err error
 }
+
+// Unwrap returns the underlying cause, if any.
+func (e *PINInputError) Unwrap() error { return e.Err }
 
 // Error implements error.
 func (e *PINInputError) Error() string {

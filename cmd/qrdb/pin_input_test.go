@@ -18,6 +18,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"os"
@@ -212,7 +213,7 @@ func fakeTerminal(t *testing.T, answer string) *int {
 	calls := new(int)
 	oldFD, oldRead := pinTerminalFD, pinReadPassword
 	pinTerminalFD = func(io.Reader) (int, bool) { return 7, true }
-	pinReadPassword = func(fd int) ([]byte, error) {
+	pinReadPassword = func(_ context.Context, fd int) ([]byte, error) {
 		*calls++
 		if fd != 7 {
 			t.Errorf("ReadPassword fd %d, want 7", fd)
@@ -252,6 +253,46 @@ func TestReadPIN_TerminalEmptyAnswer(t *testing.T) {
 	var pe *PINInputError
 	if _, err := readPIN(pinTestCmd(nil), p, pinRequired); !errors.As(err, &pe) {
 		t.Fatalf("required empty: want PINInputError, got %v", err)
+	}
+}
+
+// TestReadPIN_TerminalCanceled: canceling the command context (what
+// SIGINT/SIGTERM do through signal.NotifyContext in main) ends a
+// prompt that is waiting for input with a PINInputError that matches
+// context.Canceled.
+func TestReadPIN_TerminalCanceled(t *testing.T) {
+	oldFD, oldRead := pinTerminalFD, pinReadPassword
+	pinTerminalFD = func(io.Reader) (int, bool) { return 7, true }
+	waiting := make(chan struct{})
+	pinReadPassword = func(ctx context.Context, _ int) ([]byte, error) {
+		close(waiting)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	t.Cleanup(func() { pinTerminalFD, pinReadPassword = oldFD, oldRead })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cmd := pinTestCmd(nil)
+	cmd.SetContext(ctx)
+	type result struct {
+		pin []byte
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		pin, err := readPIN(cmd, &pinInput{flag: "pin", label: "PIN"}, pinRequired)
+		done <- result{pin, err}
+	}()
+	<-waiting
+	cancel()
+	r := <-done
+	var pe *PINInputError
+	if !errors.As(r.err, &pe) || !errors.Is(r.err, context.Canceled) {
+		t.Fatalf("want PINInputError wrapping context.Canceled, got %v", r.err)
+	}
+	if pe.Reason != "canceled" || r.pin != nil {
+		t.Fatalf("reason %q, pin %q", pe.Reason, r.pin)
 	}
 }
 
@@ -318,7 +359,7 @@ func TestReadPINPair_PromptOneEmptyRefused(t *testing.T) {
 	oldFD, oldRead := pinTerminalFD, pinReadPassword
 	pinTerminalFD = func(io.Reader) (int, bool) { return 3, true }
 	var got []byte
-	pinReadPassword = func(int) ([]byte, error) {
+	pinReadPassword = func(context.Context, int) ([]byte, error) {
 		a := answers[0]
 		answers = answers[1:]
 		if a != nil {

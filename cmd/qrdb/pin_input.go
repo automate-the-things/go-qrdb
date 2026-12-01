@@ -20,8 +20,8 @@ package main
 // through ps and /proc/<pid>/cmdline and lands in shell history. Each
 // PIN a command takes has exactly three sources:
 //
-//   - the default: a no-echo prompt on stderr, read with
-//     term.ReadPassword, only when stdin is a terminal;
+//   - the default: a no-echo prompt on stderr, only when stdin is a
+//     terminal; SIGINT/SIGTERM abort it and restore the echo;
 //   - --<pin>-file PATH: a regular file owned by the caller with no
 //     group or other permission bits (mode&0o077 == 0); one trailing
 //     newline ("\n" or "\r\n") is stripped;
@@ -126,9 +126,11 @@ var pinTerminalFD = func(r io.Reader) (int, bool) {
 	return fd, term.IsTerminal(fd)
 }
 
-// pinReadPassword reads a line from the terminal without echo.
+// pinReadPassword reads a line from the terminal without echo. It
+// returns ctx.Err() as soon as ctx is done (SIGINT/SIGTERM cancel the
+// root context) and restores the terminal state on every path.
 // A package variable so tests can stand in a fake terminal.
-var pinReadPassword = term.ReadPassword
+var pinReadPassword = readPasswordContext
 
 // readPIN reads the PIN p from its source. A nil Secret with a nil
 // error means "no PIN" and only happens for pinOptional.
@@ -160,10 +162,17 @@ func readPIN(cmd *cobra.Command, p *pinInput, need pinNeed) (transport.Secret, e
 	}
 	errOut := cmd.ErrOrStderr()
 	_, _ = fmt.Fprint(errOut, prompt+": ")
-	b, err := pinReadPassword(fd)
+	ctx := cmd.Context()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	b, err := pinReadPassword(ctx, fd)
 	_, _ = fmt.Fprintln(errOut)
 	if err != nil {
 		clear(b)
+		if cerr := ctx.Err(); cerr != nil {
+			return nil, &PINInputError{PIN: p.label, Source: "terminal", Reason: "canceled", Err: cerr}
+		}
 		return nil, &PINInputError{PIN: p.label, Source: "terminal", Reason: err.Error()}
 	}
 	if len(b) > maxPINBytes {

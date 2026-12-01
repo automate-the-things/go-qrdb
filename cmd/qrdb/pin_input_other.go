@@ -17,9 +17,40 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"os"
+
+	"golang.org/x/term"
 )
+
+// readPasswordContext reads a line with term.ReadPassword and returns
+// ctx.Err() as soon as ctx is done, restoring the terminal state saved
+// on entry. Best effort: the console read cannot be interrupted, so
+// its goroutine stays blocked until input arrives or the process ends.
+func readPasswordContext(ctx context.Context, fd int) ([]byte, error) {
+	saved, err := term.GetState(fd)
+	if err != nil {
+		return nil, err
+	}
+	type result struct {
+		b   []byte
+		err error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		b, err := term.ReadPassword(fd)
+		ch <- result{b, err}
+	}()
+	select {
+	case r := <-ch:
+		return r.b, r.err
+	case <-ctx.Done():
+		_ = term.Restore(fd, saved)
+		go func() { clear((<-ch).b) }()
+		return nil, ctx.Err()
+	}
+}
 
 // errPINFileUnsupported: the owner and no-follow checks a PIN file
 // needs are unix-only; elsewhere use the prompt or --<pin>-stdin.
