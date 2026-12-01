@@ -141,14 +141,30 @@ func (b *StandaloneBackend) DeleteRange(_ context.Context, start, end []byte) er
 // cross-process write lock as well, so no writer in another process can land
 // between the read and the write. The store hands fn a ReadWriter that does not
 // take the lock a second time; for a store that is not shared, fn gets the
-// store itself and writeMu is the whole of the exclusion.
+// store itself and writeMu is the whole of the exclusion. Before fn reads, it
+// settles any commit the store left pending (settlePending), so fn's read sees
+// the state its own write lands on.
 func (b *StandaloneBackend) guarded(fn func(storage.ReadWriter) error) error {
 	b.writeMu.Lock()
 	defer b.writeMu.Unlock()
+	if err := b.settlePending(); err != nil {
+		return err
+	}
 	if x, ok := b.store.(storage.Exclusive); ok {
 		return x.Exclusive(fn)
 	}
 	return fn(b.store)
+}
+
+// settlePending settles a commit the store left pending, when the store can
+// have one (it implements storage.PendingSettler); for any other store it does
+// nothing. The caller holds writeMu, so no write of this backend lands between
+// the settle and the caller's read.
+func (b *StandaloneBackend) settlePending() error {
+	if s, ok := b.store.(storage.PendingSettler); ok {
+		return s.SettlePending()
+	}
+	return nil
 }
 
 // PutIfAbsent stores value under key only when the key is absent, reporting
@@ -236,12 +252,24 @@ func (b *StandaloneBackend) HasGuardedBatch() bool {
 // under writeMu, which every write on this backend takes, so no writer lands
 // between the check and the commit; the batch's own commit makes the writes
 // all-or-nothing. A guard that does not hold leaves the store untouched.
+//
+// Before the first guard is read, a commit the store left pending (the
+// object-store engine's journal after a failed batch) is settled, so the
+// guards are judged against the state this batch's commit lands on, not the
+// state before the pending commit replays. The settle, the guard reads and the
+// commit all run under writeMu, and this backend is the store's sole owner, so
+// no commit can fail and leave a new commit pending between the settle and
+// batch.Commit. A settle that fails returns its error with the store
+// untouched.
 func (b *StandaloneBackend) PutAllIfAllUnchanged(_ context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
 	if !b.HasGuardedBatch() {
 		return false, &kvstore.GuardedBatchUnsupportedError{Err: seal.ErrGuardedBatchUnsupported}
 	}
 	b.writeMu.Lock()
 	defer b.writeMu.Unlock()
+	if err := b.settlePending(); err != nil {
+		return false, err
+	}
 
 	for _, g := range guards {
 		current, err := b.store.Get([]byte(g.Key))

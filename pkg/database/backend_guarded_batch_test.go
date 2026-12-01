@@ -7,7 +7,9 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/file"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 )
 
 var _ GuardedBatchBackend = (*StandaloneBackend)(nil)
@@ -112,4 +114,82 @@ func TestStandaloneBackend_GuardedBatch_SharedStoreRefused(t *testing.T) {
 	if !errors.Is(err, seal.ErrGuardedBatchUnsupported) {
 		t.Fatalf("err = %v, want ErrGuardedBatchUnsupported", err)
 	}
+}
+
+// settlerStore is a memory store with one pending write, as the object-store
+// engine has after a failed batch: SettlePending applies it (or fails and
+// leaves it pending), and the store records every SettlePending and Get.
+type settlerStore struct {
+	*memory.MemoryStorage
+	pendingKey, pendingValue []byte
+	settleErr                error
+	calls                    []string
+}
+
+var _ storage.PendingSettler = (*settlerStore)(nil)
+
+func (s *settlerStore) SettlePending() error {
+	s.calls = append(s.calls, "settle")
+	if s.settleErr != nil {
+		return s.settleErr
+	}
+	if s.pendingKey != nil {
+		if err := s.MemoryStorage.Set(s.pendingKey, s.pendingValue); err != nil {
+			return err
+		}
+		s.pendingKey, s.pendingValue = nil, nil
+	}
+	return nil
+}
+
+func (s *settlerStore) Get(key []byte) ([]byte, error) {
+	s.calls = append(s.calls, "get:"+string(key))
+	return s.MemoryStorage.Get(key)
+}
+
+func newSettlerStore(t *testing.T) *settlerStore {
+	t.Helper()
+	s := &settlerStore{MemoryStorage: memory.NewStorage()}
+	t.Cleanup(func() { _ = s.MemoryStorage.Close() })
+	if err := s.MemoryStorage.Set([]byte("k"), []byte("old")); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+	s.pendingKey, s.pendingValue = []byte("k"), []byte("pending")
+	return s
+}
+
+// The standalone guarded batch settles the store's pending commit before it
+// reads its first guard, and refuses with the settle error when it cannot.
+func TestStandaloneBackend_GuardedBatch_SettlesPendingBeforeGuards(t *testing.T) {
+	ctx := context.Background()
+	guards := []kvstore.Guard{{Key: "k", Value: []byte("old")}}
+	writes := []kvstore.KV{{Key: "k", Value: []byte("new")}}
+
+	t.Run("settled first", func(t *testing.T) {
+		s := newSettlerStore(t)
+		applied, err := NewStandaloneBackend(s).PutAllIfAllUnchanged(ctx, guards, writes)
+		if err != nil || applied {
+			t.Fatalf("PutAllIfAllUnchanged = %v, %v; want false, nil (the guard no longer holds)", applied, err)
+		}
+		if len(s.calls) < 2 || s.calls[0] != "settle" || s.calls[1] != "get:k" {
+			t.Fatalf("calls = %v, want settle before the first guard read", s.calls)
+		}
+		if v, _ := s.MemoryStorage.Get([]byte("k")); string(v) != "pending" {
+			t.Fatalf("k = %q, want the settled commit", v)
+		}
+	})
+	t.Run("settle error refuses", func(t *testing.T) {
+		s := newSettlerStore(t)
+		s.settleErr = errors.New("journal unreachable")
+		applied, err := NewStandaloneBackend(s).PutAllIfAllUnchanged(ctx, guards, writes)
+		if !errors.Is(err, s.settleErr) || applied {
+			t.Fatalf("PutAllIfAllUnchanged = %v, %v; want false, the settle error", applied, err)
+		}
+		if len(s.calls) != 1 {
+			t.Fatalf("calls = %v, want no guard read after a failed settle", s.calls)
+		}
+		if v, _ := s.MemoryStorage.Get([]byte("k")); string(v) != "old" {
+			t.Fatalf("k = %q, want it untouched", v)
+		}
+	})
 }
