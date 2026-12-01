@@ -291,6 +291,24 @@ import {
     type GroupWire,
     type ListGroupsWire,
 } from './group-wire.js';
+import type {
+    AbacPolicy,
+    AddUserAuthFactorRequest,
+    AddUserAuthFactorResult,
+    AuthorizeRequest,
+    DelegationPolicy,
+    PutDelegationPolicyRequest,
+    RoleReconcileResult,
+    UserAuthFactor,
+    UserAuthFactorList,
+} from './types.js';
+import {
+    factorUserId,
+    fromWireDelegationPolicy,
+    fromWireUserFactor,
+    type WireDelegationPolicy,
+    type WireUserAuthFactor,
+} from './access-wire.js';
 
 import {
     ceremonyOfficerWire,
@@ -433,6 +451,8 @@ interface WailsBindings {
         TimeSeriesBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
         VectorBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
         UserBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
+        UserFactorBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
+        PolicyBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
         InvitationBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
         RoleBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
         GroupBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
@@ -1327,25 +1347,58 @@ export class WailsClient implements Client {
             listPermissions: async (): Promise<ListPermissionsResponse> => {
                 return b.ListPermissions() as Promise<ListPermissionsResponse>;
             },
-            reconcile: async (): Promise<ReconcileRolesReport> => {
-                throw new NotImplementedError('roles.reconcile');
+            reconcile: async (tenantId?: string): Promise<ReconcileRolesReport> => {
+                const report = (await b.Reconcile(tenantId ?? '')) as {
+                    tenantId?: string;
+                    roles?: Partial<RoleReconcileResult>[] | null;
+                };
+                return {
+                    tenantId: report.tenantId ?? '',
+                    roles: (report.roles ?? []).map((r) => ({
+                        roleId: r.roleId ?? '',
+                        name: r.name ?? '',
+                        created: r.created ?? false,
+                        added: r.added ?? [],
+                        removed: r.removed ?? [],
+                    })),
+                };
             },
-            authorize: async (): Promise<AuthorizeDecision> => {
-                throw new NotImplementedError('roles.authorize');
+            authorize: async (req: AuthorizeRequest): Promise<AuthorizeDecision> => {
+                // The Go SDK evaluates a named identity: the binding refuses an
+                // omitted one rather than guessing the caller.
+                const id = req.identity;
+                const d = (await b.Authorize({
+                    resource: req.resource,
+                    action: req.action,
+                    ...(id
+                        ? { identity: { subject: id.subject, tenantID: id.tenantId ?? '', roles: id.roles ?? [] } }
+                        : {}),
+                })) as { allowed?: boolean; reason?: string };
+                return { allowed: d.allowed ?? false, reason: d.reason ?? '' };
             },
         };
     }
 
     get policies(): PolicyClient {
-        const unsupported = (op: string) => async (): Promise<never> => {
-            throw new NotImplementedError(`policies.${op}`);
-        };
+        // Not wrapBindings: a policy document's keys are the document's own
+        // and must not be camelized.
+        const b = getBindings().main.PolicyBinding;
+        const call = <T>(p: Promise<unknown>): Promise<T> =>
+            p.then(
+                (r) => r as T,
+                (e: unknown) => {
+                    throw toError(e);
+                },
+            );
         return {
-            list: unsupported('list'),
-            get: unsupported('get'),
-            create: unsupported('create'),
-            update: unsupported('update'),
-            delete: unsupported('delete'),
+            list: async (): Promise<AbacPolicy[]> => (await call<AbacPolicy[] | null>(b.List())) ?? [],
+            get: async (name: string): Promise<AbacPolicy> => call<AbacPolicy>(b.Get(name)),
+            create: async (policy: AbacPolicy): Promise<AbacPolicy> => call<AbacPolicy>(b.Create(policy)),
+            update: async (name: string, policy: AbacPolicy): Promise<AbacPolicy> =>
+                call<AbacPolicy>(b.Update(name, policy)),
+            delete: async (name: string): Promise<void> => {
+                await call<unknown>(b.Delete(name));
+            },
         };
     }
 
@@ -1432,31 +1485,85 @@ export class WailsClient implements Client {
                 return b.List(tenantId) as Promise<ListCertsResponse>;
             },
             // Delegation policies have no desktop binding: REST only.
-            listDelegationPolicies: async (): Promise<never> => {
-                throw new NotImplementedError('certs.listDelegationPolicies');
+            // The Go record's keys (tenantID, principal, scope, ttl) have no
+            // underscore, so the result arrives as sent.
+            listDelegationPolicies: async (): Promise<DelegationPolicy[]> => {
+                const r = (await b.ListDelegationPolicies()) as WireDelegationPolicy[] | null;
+                return (r ?? []).map(fromWireDelegationPolicy);
             },
-            putDelegationPolicy: async (): Promise<never> => {
-                throw new NotImplementedError('certs.putDelegationPolicy');
+            putDelegationPolicy: async (req: PutDelegationPolicyRequest): Promise<DelegationPolicy> => {
+                const p = (await b.PutDelegationPolicy({
+                    principal: req.principal,
+                    scope: req.scope,
+                    ...(req.ttl ? { ttl: req.ttl } : {}),
+                })) as WireDelegationPolicy;
+                return fromWireDelegationPolicy(p);
             },
-            deleteDelegationPolicy: async (): Promise<never> => {
-                throw new NotImplementedError('certs.deleteDelegationPolicy');
+            deleteDelegationPolicy: async (principal: string): Promise<void> => {
+                await b.DeleteDelegationPolicy(principal);
             },
         };
     }
 
     /** @inheritdoc */
     get userFactors(): UserFactorClient {
-        const unsupported = (op: string) => async (): Promise<never> => {
-            throw new NotImplementedError(`userFactors.${op}`);
+        // Not wrapBindings: factor metadata keys are the caller's own. The
+        // binding sends user_id as a decimal string, so no ID is rounded.
+        const b = getBindings().main.UserFactorBinding;
+        const call = <T>(p: Promise<unknown>): Promise<T> =>
+            p.then(
+                (r) => r as T,
+                (e: unknown) => {
+                    throw toError(e);
+                },
+            );
+        const toInput = (req: AddUserAuthFactorRequest): Record<string, unknown> => {
+            const w: Record<string, unknown> = {
+                user_id: factorUserId(req.userId),
+                type: req.type,
+                credential: req.credential,
+            };
+            if (req.label !== undefined) w['label'] = req.label;
+            if (req.spkiCredential !== undefined) w['spki_credential'] = req.spkiCredential;
+            if (req.metadata !== undefined) w['metadata'] = req.metadata;
+            if (req.createdBy !== undefined) w['created_by'] = req.createdBy;
+            if (req.ifNoActiveType) w['if_no_active_type'] = true;
+            if (req.expectedFactorSetVersion !== undefined) {
+                w['expected_factor_set_version'] = req.expectedFactorSetVersion;
+            }
+            return w;
         };
         return {
-            list: unsupported('list'),
-            get: unsupported('get'),
-            add: unsupported('add'),
-            setLabel: unsupported('setLabel'),
-            revoke: unsupported('revoke'),
-            delete: unsupported('delete'),
-            rotate: unsupported('rotate'),
+            list: async (userId: string): Promise<UserAuthFactorList> => {
+                const r = await call<{
+                    factors?: WireUserAuthFactor[] | null;
+                    total?: number;
+                    factor_set_version?: number;
+                }>(b.List(factorUserId(userId)));
+                return {
+                    factors: (r.factors ?? []).map(fromWireUserFactor),
+                    total: r.total ?? 0,
+                    factorSetVersion: r.factor_set_version ?? 0,
+                };
+            },
+            get: async (factorId: string): Promise<UserAuthFactor> =>
+                fromWireUserFactor(await call<WireUserAuthFactor>(b.Get(factorId))),
+            add: async (req: AddUserAuthFactorRequest): Promise<AddUserAuthFactorResult> => {
+                const r = await call<{ factor: WireUserAuthFactor; factor_set_version?: number }>(
+                    b.Add(toInput(req)),
+                );
+                return { factor: fromWireUserFactor(r.factor), factorSetVersion: r.factor_set_version ?? 0 };
+            },
+            setLabel: async (factorId: string, label: string): Promise<UserAuthFactor> =>
+                fromWireUserFactor(await call<WireUserAuthFactor>(b.SetLabel(factorId, label))),
+            revoke: async (factorId: string, force = false): Promise<void> => {
+                await call<unknown>(b.Revoke(factorId, force));
+            },
+            delete: async (factorId: string, force = false): Promise<void> => {
+                await call<unknown>(b.Delete(factorId, force));
+            },
+            rotate: async (oldFactorId: string, newFactor: AddUserAuthFactorRequest): Promise<UserAuthFactor> =>
+                fromWireUserFactor(await call<WireUserAuthFactor>(b.Rotate(oldFactorId, toInput(newFactor)))),
         };
     }
 
@@ -1730,11 +1837,12 @@ export class WailsClient implements Client {
             },
             // The desktop app has no TenantBinding for the deleted-tenants
             // routes: they are REST-only.
-            listDeleted: async (_opts?: ListDeletedTenantsOptions): Promise<DeletedTenantsPage> => {
-                throw new NotImplementedError('tenants.listDeleted');
+            listDeleted: async (opts?: ListDeletedTenantsOptions): Promise<DeletedTenantsPage> => {
+                const page = (await b.ListDeleted(opts?.pageSize ?? 0, opts?.pageToken ?? '')) as DeletedTenantsPage;
+                return { ...page, tombstones: page.tombstones ?? [] };
             },
             reconcileDeleted: async (): Promise<ReconcileDeletedTenantsReport> => {
-                throw new NotImplementedError('tenants.reconcileDeleted');
+                return b.ReconcileDeleted() as Promise<ReconcileDeletedTenantsReport>;
             },
             updateQuotas: async (req: UpdateTenantQuotasRequest): Promise<UpdateTenantQuotasResponse> => {
                 return b.UpdateQuotas(toSnake(req)) as Promise<UpdateTenantQuotasResponse>;

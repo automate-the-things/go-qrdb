@@ -348,6 +348,13 @@ import {
     type ListGroupsWire,
 } from './group-wire.js';
 import { parsePrometheusText } from './metrics.js';
+import {
+    factorUserId,
+    fromWireDelegationPolicy,
+    fromWireUserFactor,
+    type WireDelegationPolicy,
+    type WireUserAuthFactor,
+} from './access-wire.js';
 
 // ---------------------------------------------------------------------------
 // SDK version constant
@@ -648,47 +655,6 @@ function wireBody(data: Record<string, unknown>): RequestInit {
 }
 
 /** sdk/go/transport.AuthFactorRecord as the server sends it. */
-interface WireUserAuthFactor {
-    id: string;
-    /** Quoted by parseFactorJSON: the wire carries a JSON number. */
-    user_id: string;
-    type: string;
-    label?: string;
-    credential: string;
-    spki_credential?: string;
-    metadata?: Record<string, string>;
-    registered_at: string;
-    last_used_at?: string;
-    revoked_at?: string;
-    created_by?: string;
-}
-
-/** Maps a factor record to the SDK shape, metadata keys unchanged. */
-function fromWireUserFactor(w: WireUserAuthFactor): UserAuthFactor {
-    const f: UserAuthFactor = {
-        id: w.id,
-        userId: w.user_id,
-        type: w.type,
-        credential: w.credential,
-        registeredAt: w.registered_at,
-    };
-    if (w.label !== undefined) f.label = w.label;
-    if (w.spki_credential !== undefined) f.spkiCredential = w.spki_credential;
-    if (w.metadata !== undefined) f.metadata = w.metadata;
-    if (w.last_used_at !== undefined) f.lastUsedAt = w.last_used_at;
-    if (w.revoked_at !== undefined) f.revokedAt = w.revoked_at;
-    if (w.created_by !== undefined) f.createdBy = w.created_by;
-    return f;
-}
-
-/** The uint64 user ID digits, refused when not a plain decimal number. */
-function factorUserId(userId: string): string {
-    if (!/^(0|[1-9][0-9]{0,19})$/.test(userId)) {
-        throw new Error(`user ID ${JSON.stringify(userId)} is not a decimal number`);
-    }
-    return userId;
-}
-
 /**
  * Parses an AuthFactorRecord response. The record's user_id is a uint64 JSON
  * number; JSON.parse would round one above 2^53-1 to another user, so each
@@ -720,17 +686,6 @@ function rawWireBody(json: string): RequestInit {
     return { headers: { 'Content-Type': 'application/json' }, body: json };
 }
 
-/** A delegation policy as /certs/delegate/policies sends it. */
-interface WireDelegationPolicy {
-    tenantID: string;
-    principal: string;
-    scope?: string[] | null;
-    ttl: string;
-}
-
-function fromWireDelegationPolicy(w: WireDelegationPolicy): DelegationPolicy {
-    return { tenantId: w.tenantID, principal: w.principal, scope: w.scope ?? [], ttl: w.ttl };
-}
 
 // ---------------------------------------------------------------------------
 // RestClient

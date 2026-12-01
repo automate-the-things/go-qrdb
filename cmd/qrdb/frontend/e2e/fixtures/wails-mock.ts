@@ -197,6 +197,16 @@ export interface MockState {
    * answers 501 when called with one of them.
    */
   noRevisionDatabases?: string[];
+  /** Retired tenants TenantBinding.ListDeleted answers (Go snake_case record). */
+  deletedTenants?: { id: string; name?: string; isolation_type?: string; deleted_at: string }[];
+  /** The report TenantBinding.ReconcileDeleted answers (default: nothing to reclaim). */
+  reconcileDeletedReport?: Record<string, unknown>;
+  /** ABAC policy documents PolicyBinding serves (default: none). */
+  abacPolicies?: Record<string, unknown>[];
+  /** Auth factor records UserFactorBinding serves (user_id a decimal string). */
+  userFactors?: Record<string, unknown>[];
+  /** Delegation policies CertBinding serves (Go keys: tenantID, principal, scope, ttl). */
+  delegationPolicies?: { tenantID: string; principal: string; scope: string[]; ttl: string }[];
   errors: Record<string, string>;
 }
 
@@ -2308,6 +2318,104 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
             maybeReject("RoleBinding.ListPermissions");
             return { categories: [] };
           },
+          Reconcile: async (tenantId: string) => {
+            maybeReject("RoleBinding.Reconcile");
+            return { tenant_id: tenantId || "default", roles: [] };
+          },
+          // RoleBinding.Authorize evaluates a named identity only.
+          Authorize: async (req: { resource: string; action: string; identity?: { subject: string } }) => {
+            maybeReject("RoleBinding.Authorize");
+            if (!req.identity) throw new Error("invalid identity: is required on the desktop");
+            return { allowed: true, reason: "" };
+          },
+        },
+        PolicyBinding: {
+          List: async () => {
+            maybeReject("PolicyBinding.List");
+            return getState().abacPolicies ?? [];
+          },
+          Get: async (name: string) => {
+            maybeReject("PolicyBinding.Get");
+            const p = (getState().abacPolicies ?? []).find(
+              (x) => (x.metadata as { name?: string } | undefined)?.name === name,
+            );
+            if (!p) throw new Error(`policy "${name}" not found`);
+            return p;
+          },
+          Create: async (policy: Record<string, unknown>) => {
+            maybeReject("PolicyBinding.Create");
+            const s = getState();
+            const name = (policy.metadata as { name?: string } | undefined)?.name ?? "";
+            s.abacPolicies = s.abacPolicies ?? [];
+            if (s.abacPolicies.some((x) => (x.metadata as { name?: string }).name === name)) {
+              throw new Error(`policy "${name}" already exists`);
+            }
+            s.abacPolicies.push(policy);
+            return policy;
+          },
+          Update: async (name: string, policy: Record<string, unknown>) => {
+            maybeReject("PolicyBinding.Update");
+            const s = getState();
+            const list = s.abacPolicies ?? [];
+            const idx = list.findIndex((x) => (x.metadata as { name?: string }).name === name);
+            if (idx === -1) throw new Error(`policy "${name}" not found`);
+            list[idx] = policy;
+            return policy;
+          },
+          Delete: async (name: string) => {
+            maybeReject("PolicyBinding.Delete");
+            const s = getState();
+            s.abacPolicies = (s.abacPolicies ?? []).filter((x) => (x.metadata as { name?: string }).name !== name);
+          },
+        },
+        UserFactorBinding: {
+          List: async (userId: string) => {
+            maybeReject("UserFactorBinding.List");
+            const factors = (getState().userFactors ?? []).filter((f) => f.user_id === userId);
+            return { factors, total: factors.length, factor_set_version: 1 };
+          },
+          Get: async (factorId: string) => {
+            maybeReject("UserFactorBinding.Get");
+            const f = (getState().userFactors ?? []).find((x) => x.id === factorId);
+            if (!f) throw new Error(`factor "${factorId}" not found`);
+            return f;
+          },
+          Add: async (input: Record<string, unknown>) => {
+            maybeReject("UserFactorBinding.Add");
+            const s = getState();
+            s.userFactors = s.userFactors ?? [];
+            const factor = { ...input, id: `f-${s.userFactors.length + 1}`, registered_at: new Date().toISOString() };
+            s.userFactors.push(factor);
+            return { factor, factor_set_version: 2 };
+          },
+          SetLabel: async (factorId: string, label: string) => {
+            maybeReject("UserFactorBinding.SetLabel");
+            const f = (getState().userFactors ?? []).find((x) => x.id === factorId);
+            if (!f) throw new Error(`factor "${factorId}" not found`);
+            f.label = label;
+            return f;
+          },
+          Revoke: async (factorId: string) => {
+            maybeReject("UserFactorBinding.Revoke");
+            const f = (getState().userFactors ?? []).find((x) => x.id === factorId);
+            if (!f) throw new Error(`factor "${factorId}" not found`);
+            f.revoked_at = new Date().toISOString();
+          },
+          Delete: async (factorId: string) => {
+            maybeReject("UserFactorBinding.Delete");
+            const s = getState();
+            s.userFactors = (s.userFactors ?? []).filter((x) => x.id !== factorId);
+          },
+          Rotate: async (oldFactorId: string, input: Record<string, unknown>) => {
+            maybeReject("UserFactorBinding.Rotate");
+            const s = getState();
+            const old = (s.userFactors ?? []).find((x) => x.id === oldFactorId);
+            if (!old) throw new Error(`factor "${oldFactorId}" not found`);
+            old.revoked_at = new Date().toISOString();
+            const factor = { ...input, id: `f-${(s.userFactors ?? []).length + 1}`, registered_at: new Date().toISOString() };
+            s.userFactors?.push(factor);
+            return factor;
+          },
         },
         // GroupBinding speaks the Go transport group types: requests and
         // responses use the keys tenantID, roleIDs, groupID and userID, as
@@ -2469,6 +2577,22 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
           List: async (_tenant: string) => {
             maybeReject("CertBinding.List");
             return { certs: Array.from(certStore.values()) };
+          },
+          ListDelegationPolicies: async () => {
+            maybeReject("CertBinding.ListDelegationPolicies");
+            return getState().delegationPolicies ?? [];
+          },
+          PutDelegationPolicy: async (req: { principal: string; scope: string[]; ttl?: string }) => {
+            maybeReject("CertBinding.PutDelegationPolicy");
+            const s = getState();
+            const p = { tenantID: "default", principal: req.principal, scope: req.scope ?? [], ttl: req.ttl || "1h0m0s" };
+            s.delegationPolicies = [...(s.delegationPolicies ?? []).filter((x) => x.principal !== req.principal), p];
+            return p;
+          },
+          DeleteDelegationPolicy: async (principal: string) => {
+            maybeReject("CertBinding.DeleteDelegationPolicy");
+            const s = getState();
+            s.delegationPolicies = (s.delegationPolicies ?? []).filter((x) => x.principal !== principal);
           },
         },
         CollectionBinding: {
@@ -3212,6 +3336,14 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
             const idx = anchors.findIndex((a) => a.fingerprint === fingerprint);
             if (idx === -1) throw new Error(`trust anchor "${fingerprint}" not found`);
             anchors.splice(idx, 1);
+          },
+          ListDeleted: async (_pageSize: number, _pageToken: string) => {
+            maybeReject("TenantBinding.ListDeleted");
+            return { tombstones: getState().deletedTenants ?? [] };
+          },
+          ReconcileDeleted: async () => {
+            maybeReject("TenantBinding.ReconcileDeleted");
+            return getState().reconcileDeletedReport ?? { inspected: (getState().deletedTenants ?? []).length };
           },
         },
         BackupBinding: {

@@ -11,7 +11,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { RestClient } from '../src/rest.js';
 import { WailsClient } from '../src/wails.js';
-import { NotImplementedError } from '../src/index.js';
 import type { AbacPolicy } from '../src/types.js';
 
 interface Call {
@@ -143,14 +142,61 @@ describe('roles.authorize (REST)', () => {
 });
 
 describe('policies and roles.authorize (Wails)', () => {
-    it('are REST only and throw NotImplementedError', async () => {
-        vi.stubGlobal('window', { go: { main: { RoleBinding: {} } } });
+    it('calls PolicyBinding with the document verbatim', async () => {
+        const PolicyBinding = {
+            List: vi.fn(async () => [POLICY]),
+            Get: vi.fn(async () => POLICY),
+            Create: vi.fn(async () => POLICY),
+            Update: vi.fn(async () => POLICY),
+            Delete: vi.fn(async () => undefined),
+        };
+        vi.stubGlobal('window', { go: { main: { PolicyBinding } } });
         const client = new WailsClient();
-        await expect(client.policies.list()).rejects.toBeInstanceOf(NotImplementedError);
-        await expect(client.policies.get('x')).rejects.toBeInstanceOf(NotImplementedError);
-        await expect(client.policies.create(POLICY)).rejects.toBeInstanceOf(NotImplementedError);
-        await expect(client.policies.update('x', POLICY)).rejects.toBeInstanceOf(NotImplementedError);
-        await expect(client.policies.delete('x')).rejects.toBeInstanceOf(NotImplementedError);
-        await expect(client.roles.authorize({ resource: 'r', action: 'a' })).rejects.toBeInstanceOf(NotImplementedError);
+        const list = await client.policies.list();
+        expect(list).toEqual([POLICY]);
+        // Keys are the document's own: not camel- or snake-cased.
+        expect(list[0].metadata.labels).toEqual({ team_name: 'ops' });
+        expect(await client.policies.get('ops-read')).toEqual(POLICY);
+        expect(PolicyBinding.Get).toHaveBeenCalledWith('ops-read');
+        await client.policies.create(POLICY);
+        expect(PolicyBinding.Create).toHaveBeenCalledWith(POLICY);
+        await client.policies.update('ops-read', POLICY);
+        expect(PolicyBinding.Update).toHaveBeenCalledWith('ops-read', POLICY);
+        await client.policies.delete('ops-read');
+        expect(PolicyBinding.Delete).toHaveBeenCalledWith('ops-read');
+    });
+
+    it('maps a null list to empty and a binding error to an Error', async () => {
+        vi.stubGlobal('window', {
+            go: { main: { PolicyBinding: { List: async () => null, Get: async () => Promise.reject('policy "x" not found') } } },
+        });
+        const client = new WailsClient();
+        expect(await client.policies.list()).toEqual([]);
+        await expect(client.policies.get('x')).rejects.toThrow(/not found/);
+    });
+
+    it('authorizes a named identity through RoleBinding.Authorize', async () => {
+        const Authorize = vi.fn(async () => ({ allowed: false, reason: 'no rule allows kv:write' }));
+        vi.stubGlobal('window', { go: { main: { RoleBinding: { Authorize } } } });
+        const client = new WailsClient();
+        const d = await client.roles.authorize({
+            resource: 'kv/ops/a',
+            action: 'kv:write',
+            identity: { subject: 'bob', tenantId: 'acme', roles: ['reader'] },
+        });
+        expect(Authorize).toHaveBeenCalledWith({
+            resource: 'kv/ops/a',
+            action: 'kv:write',
+            identity: { subject: 'bob', tenantID: 'acme', roles: ['reader'] },
+        });
+        expect(d).toEqual({ allowed: false, reason: 'no rule allows kv:write' });
+    });
+
+    it('passes an omitted identity to the binding, which refuses it', async () => {
+        const Authorize = vi.fn(async () => Promise.reject('invalid identity: is required on the desktop'));
+        vi.stubGlobal('window', { go: { main: { RoleBinding: { Authorize } } } });
+        const client = new WailsClient();
+        await expect(client.roles.authorize({ resource: 'r', action: 'a' })).rejects.toThrow(/identity/);
+        expect(Authorize).toHaveBeenCalledWith({ resource: 'r', action: 'a' });
     });
 });

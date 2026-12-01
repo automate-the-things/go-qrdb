@@ -11,7 +11,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { RestClient } from '../src/rest.js';
 import { WailsClient } from '../src/wails.js';
-import { NotImplementedError } from '../src/index.js';
 
 interface Call {
     url: string;
@@ -228,18 +227,77 @@ describe('certs delegation policies (REST)', () => {
 });
 
 describe('userFactors and delegation policies (Wails)', () => {
-    it('are REST only and throw NotImplementedError', async () => {
-        vi.stubGlobal('window', { go: { main: { CertBinding: {} } } });
+    // The desktop binding sends user_id as a decimal string.
+    const BINDING_FACTOR = { ...WIRE_FACTOR, user_id: '7' };
+
+    it('calls UserFactorBinding with snake_case input, metadata keys unchanged', async () => {
+        const UserFactorBinding = {
+            List: vi.fn(async () => ({ factors: [BINDING_FACTOR], total: 1, factor_set_version: 4 })),
+            Get: vi.fn(async () => BINDING_FACTOR),
+            Add: vi.fn(async () => ({ factor: BINDING_FACTOR, factor_set_version: 5 })),
+            SetLabel: vi.fn(async () => ({ ...BINDING_FACTOR, label: 'Backup key' })),
+            Revoke: vi.fn(async () => undefined),
+            Delete: vi.fn(async () => undefined),
+            Rotate: vi.fn(async () => ({ ...BINDING_FACTOR, id: 'f-2' })),
+        };
+        vi.stubGlobal('window', { go: { main: { UserFactorBinding } } });
         const client = new WailsClient();
-        await expect(client.userFactors.list(1)).rejects.toBeInstanceOf(NotImplementedError);
-        await expect(client.userFactors.get('x')).rejects.toBeInstanceOf(NotImplementedError);
-        await expect(client.userFactors.add({ userId: 1, type: 'mtls', credential: '' })).rejects.toBeInstanceOf(NotImplementedError);
-        await expect(client.userFactors.setLabel('x', 'y')).rejects.toBeInstanceOf(NotImplementedError);
-        await expect(client.userFactors.revoke('x')).rejects.toBeInstanceOf(NotImplementedError);
-        await expect(client.userFactors.delete('x')).rejects.toBeInstanceOf(NotImplementedError);
-        await expect(client.userFactors.rotate('x', { userId: 1, type: 'mtls', credential: '' })).rejects.toBeInstanceOf(NotImplementedError);
-        await expect(client.certs.listDelegationPolicies()).rejects.toBeInstanceOf(NotImplementedError);
-        await expect(client.certs.putDelegationPolicy({ principal: 'p', scope: [] })).rejects.toBeInstanceOf(NotImplementedError);
-        await expect(client.certs.deleteDelegationPolicy('p')).rejects.toBeInstanceOf(NotImplementedError);
+        expect(await client.userFactors.list('7')).toEqual({ factors: [FACTOR], total: 1, factorSetVersion: 4 });
+        expect(UserFactorBinding.List).toHaveBeenCalledWith('7');
+        expect(await client.userFactors.get('f-1')).toEqual(FACTOR);
+        const r = await client.userFactors.add({
+            userId: '7',
+            type: 'fido2',
+            credential: 'AQID',
+            metadata: { aaguid_Hex: 'ee88' },
+            ifNoActiveType: true,
+            expectedFactorSetVersion: 4,
+        });
+        expect(UserFactorBinding.Add).toHaveBeenCalledWith({
+            user_id: '7',
+            type: 'fido2',
+            credential: 'AQID',
+            metadata: { aaguid_Hex: 'ee88' },
+            if_no_active_type: true,
+            expected_factor_set_version: 4,
+        });
+        expect(r).toEqual({ factor: FACTOR, factorSetVersion: 5 });
+        expect((await client.userFactors.setLabel('f-1', 'Backup key')).label).toBe('Backup key');
+        expect(UserFactorBinding.SetLabel).toHaveBeenCalledWith('f-1', 'Backup key');
+        await client.userFactors.revoke('f-1');
+        expect(UserFactorBinding.Revoke).toHaveBeenCalledWith('f-1', false);
+        await client.userFactors.delete('f-1', true);
+        expect(UserFactorBinding.Delete).toHaveBeenCalledWith('f-1', true);
+        const f = await client.userFactors.rotate('f-1', { userId: '7', type: 'fido2', credential: 'BAUG' });
+        expect(UserFactorBinding.Rotate).toHaveBeenCalledWith('f-1', { user_id: '7', type: 'fido2', credential: 'BAUG' });
+        expect(f.id).toBe('f-2');
+    });
+
+    it('keeps a user ID above 2^53 exact and refuses a non-decimal one', async () => {
+        const BIG = '120000000000004097';
+        const List = vi.fn(async () => ({ factors: [{ ...BINDING_FACTOR, user_id: BIG }], total: 1, factor_set_version: 1 }));
+        vi.stubGlobal('window', { go: { main: { UserFactorBinding: { List } } } });
+        const client = new WailsClient();
+        expect((await client.userFactors.list(BIG)).factors[0].userId).toBe(BIG);
+        expect(List).toHaveBeenCalledWith(BIG);
+        await expect(client.userFactors.list('1e3')).rejects.toThrow(/user ID/);
+        expect(List).toHaveBeenCalledTimes(1);
+    });
+
+    it('maps delegation policies through CertBinding', async () => {
+        const WIRE = { tenantID: 'acme', principal: 'svc-quicbaas', scope: ['users:read'], ttl: '1h0m0s' };
+        const POLICY = { tenantId: 'acme', principal: 'svc-quicbaas', scope: ['users:read'], ttl: '1h0m0s' };
+        const CertBinding = {
+            ListDelegationPolicies: vi.fn(async () => [WIRE, { ...WIRE, principal: 'p2', scope: null }]),
+            PutDelegationPolicy: vi.fn(async () => WIRE),
+            DeleteDelegationPolicy: vi.fn(async () => undefined),
+        };
+        vi.stubGlobal('window', { go: { main: { CertBinding } } });
+        const client = new WailsClient();
+        expect(await client.certs.listDelegationPolicies()).toEqual([POLICY, { ...POLICY, principal: 'p2', scope: [] }]);
+        expect(await client.certs.putDelegationPolicy({ principal: 'svc-quicbaas', scope: ['users:read'], ttl: '1h' })).toEqual(POLICY);
+        expect(CertBinding.PutDelegationPolicy).toHaveBeenCalledWith({ principal: 'svc-quicbaas', scope: ['users:read'], ttl: '1h' });
+        await client.certs.deleteDelegationPolicy('svc/a');
+        expect(CertBinding.DeleteDelegationPolicy).toHaveBeenCalledWith('svc/a');
     });
 });

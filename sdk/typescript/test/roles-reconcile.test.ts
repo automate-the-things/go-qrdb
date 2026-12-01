@@ -7,7 +7,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { RestClient } from '../src/rest.js';
 import { WailsClient } from '../src/wails.js';
-import { NotImplementedError } from '../src/index.js';
 
 function jsonResponse(body: unknown): Response {
     return new Response(JSON.stringify(body), {
@@ -64,9 +63,28 @@ describe('roles.reconcile (REST)', () => {
 });
 
 describe('roles.reconcile (Wails)', () => {
-    it('is REST only and throws NotImplementedError', async () => {
-        vi.stubGlobal('window', { go: { main: { RoleBinding: {} } } });
+    it('calls RoleBinding.Reconcile and maps the report as REST does', async () => {
+        const Reconcile = vi.fn(async () => ({
+            tenant_id: 'acme',
+            roles: [
+                { role_id: 'r1', name: 'admin', created: false, added: ['kv:read'], removed: ['kv:old'] },
+                { role_id: 'r2', name: 'reader', created: true },
+            ],
+        }));
+        vi.stubGlobal('window', { go: { main: { RoleBinding: { Reconcile } } } });
         const client = new WailsClient();
-        await expect(client.roles.reconcile()).rejects.toBeInstanceOf(NotImplementedError);
+        const report = await client.roles.reconcile('acme');
+        expect(Reconcile).toHaveBeenCalledWith('acme');
+        expect(report.tenantId).toBe('acme');
+        expect(report.roles[0]).toEqual({ roleId: 'r1', name: 'admin', created: false, added: ['kv:read'], removed: ['kv:old'] });
+        expect(report.roles[1]).toEqual({ roleId: 'r2', name: 'reader', created: true, added: [], removed: [] });
+    });
+
+    it('sends an empty tenant for the caller and maps no roles to empty', async () => {
+        const Reconcile = vi.fn(async () => ({ tenant_id: 'default' }));
+        vi.stubGlobal('window', { go: { main: { RoleBinding: { Reconcile } } } });
+        const report = await new WailsClient().roles.reconcile();
+        expect(Reconcile).toHaveBeenCalledWith('');
+        expect(report).toEqual({ tenantId: 'default', roles: [] });
     });
 });

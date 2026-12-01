@@ -8,7 +8,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { RestClient } from '../src/rest.js';
 import { WailsClient } from '../src/wails.js';
-import { NotImplementedError } from '../src/index.js';
 
 function jsonResponse(body: unknown): Response {
     return new Response(JSON.stringify(body), {
@@ -86,10 +85,39 @@ describe('tenants.reconcileDeleted (REST)', () => {
 });
 
 describe('tenants deleted methods (Wails)', () => {
-    it('are REST only and throw NotImplementedError', async () => {
-        vi.stubGlobal('window', { go: { main: { TenantBinding: {} } } });
+    it('lists through TenantBinding.ListDeleted and camel-cases the page', async () => {
+        const ListDeleted = vi.fn(async () => ({
+            tombstones: [{ id: 'acme', name: 'Acme', isolation_type: 'prefix', deleted_at: '2026-11-01T00:00:00Z' }],
+            next_page_token: 'tok2',
+        }));
+        vi.stubGlobal('window', { go: { main: { TenantBinding: { ListDeleted } } } });
         const client = new WailsClient();
-        await expect(client.tenants.listDeleted()).rejects.toBeInstanceOf(NotImplementedError);
-        await expect(client.tenants.reconcileDeleted()).rejects.toBeInstanceOf(NotImplementedError);
+        const page = await client.tenants.listDeleted({ pageSize: 2, pageToken: 'tok1' });
+        expect(ListDeleted).toHaveBeenCalledWith(2, 'tok1');
+        expect(page.nextPageToken).toBe('tok2');
+        expect(page.tombstones[0].isolationType).toBe('prefix');
+        expect(page.tombstones[0].deletedAt).toBe('2026-11-01T00:00:00Z');
+    });
+
+    it('sends the server defaults without options and maps a null list to empty', async () => {
+        const ListDeleted = vi.fn(async () => ({ tombstones: null }));
+        vi.stubGlobal('window', { go: { main: { TenantBinding: { ListDeleted } } } });
+        const page = await new WailsClient().tenants.listDeleted();
+        expect(ListDeleted).toHaveBeenCalledWith(0, '');
+        expect(page.tombstones).toEqual([]);
+    });
+
+    it('reconciles through TenantBinding.ReconcileDeleted', async () => {
+        const ReconcileDeleted = vi.fn(async () => ({
+            inspected: 3,
+            reclaimed: [{ tenant_id: 'acme', path: '/data/acme' }],
+            failed: [{ tenant_id: 'beta', op: 'remove', error: 'busy' }],
+        }));
+        vi.stubGlobal('window', { go: { main: { TenantBinding: { ReconcileDeleted } } } });
+        const report = await new WailsClient().tenants.reconcileDeleted();
+        expect(ReconcileDeleted).toHaveBeenCalledTimes(1);
+        expect(report.inspected).toBe(3);
+        expect(report.reclaimed?.[0].tenantId).toBe('acme');
+        expect(report.failed?.[0].op).toBe('remove');
     });
 });
