@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"sort"
+	"sync"
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
@@ -172,13 +173,25 @@ type LocalUnitProvider struct {
 	// (under the target's own barrier) a tenant unit that does not exist.
 	sources   func(ctx context.Context, create []BackupUnit) ([]StandaloneUnitSource, error)
 	auditPath string
+	// serial is held by Capture across its fenced snapshot and by
+	// RestoreUnit across its whole import, so a capture never sees a unit
+	// half restored. Restore's own writes do not pass the write fence.
+	serial *sync.Mutex
 }
 
 // NewLocalUnitProvider builds the provider over a node-wide write fence, the
 // node's unit sources and the audit trail file path (empty when the node has
 // no trail).
 func NewLocalUnitProvider(fence BackupFence, sources func(ctx context.Context, create []BackupUnit) ([]StandaloneUnitSource, error), auditPath string) *LocalUnitProvider {
-	return &LocalUnitProvider{fence: fence, sources: sources, auditPath: auditPath}
+	return &LocalUnitProvider{fence: fence, sources: sources, auditPath: auditPath, serial: &sync.Mutex{}}
+}
+
+// WithSerial makes the provider share serial with every other provider
+// built over the same node's units, so capture and restore through any of
+// them never interleave. It returns p.
+func (p *LocalUnitProvider) WithSerial(serial *sync.Mutex) *LocalUnitProvider {
+	p.serial = serial
+	return p
 }
 
 // Units lists the node's units.
@@ -219,9 +232,16 @@ func (p *LocalUnitProvider) Capture(ctx context.Context, units []BackupUnit) (*S
 		selected = append(selected, src)
 	}
 
+	p.serial.Lock()
 	release, err := p.fence.Acquire(ctx)
 	if err != nil {
+		p.serial.Unlock()
 		return nil, err
+	}
+	unfenced := release
+	release = func() {
+		unfenced()
+		p.serial.Unlock()
 	}
 	snaps := make([]storage.Snapshot, 0, len(selected))
 	exported := make([][]byte, len(selected))
@@ -297,6 +317,8 @@ func (p *LocalUnitProvider) Capture(ctx context.Context, units []BackupUnit) (*S
 // RestoreUnit imports data into the target unit, refusing a target that
 // holds any record in the restored scope.
 func (p *LocalUnitProvider) RestoreUnit(ctx context.Context, unit BackupUnit, data []byte) error {
+	p.serial.Lock()
+	defer p.serial.Unlock()
 	srcs, err := p.sources(ctx, []BackupUnit{unit})
 	if err != nil {
 		return err

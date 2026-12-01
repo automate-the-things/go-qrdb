@@ -40,6 +40,9 @@ type StandaloneUnits struct {
 	// creates (and discards on failure) even when the restored system
 	// unit's catalog has re-registered its barrier since.
 	restoring map[string]bool
+	// serial is shared by every provider built over these units, so a
+	// capture and a restore never interleave whichever provider runs them.
+	serial sync.Mutex
 }
 
 // NewStandaloneUnits returns the units of a standalone node whose system
@@ -211,5 +214,5 @@ func (u *StandaloneUnits) Sources(ctx context.Context, create []service.BackupUn
 // the audit trail file at auditPath (empty when the node keeps no trail
 // file).
 func (u *StandaloneUnits) Provider(auditPath string) *service.LocalUnitProvider {
-	return service.NewLocalUnitProvider(service.BackupFenceFunc(u.Fence), u.Sources, auditPath)
+	return service.NewLocalUnitProvider(service.BackupFenceFunc(u.Fence), u.Sources, auditPath).WithSerial(&u.serial)
 }

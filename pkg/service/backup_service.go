@@ -25,6 +25,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"sort"
@@ -1878,7 +1879,43 @@ func (s *BackupService) VerifyBackup(ctx context.Context, id string) (*VerifyRes
 		return nil, err
 	}
 
-	return s.verifyEntry(entry)
+	result, err := s.verifyEntry(entry)
+	if err != nil {
+		return nil, err
+	}
+	if s.units != nil && entry.envelope != nil {
+		s.verifyStandaloneManifest(ctx, entry, result)
+	}
+	return result, nil
+}
+
+// verifyStandaloneManifest authenticates a standalone backup's envelope
+// and sealed manifest, which the stored checksum does not cover: it
+// opens the manifest under the backup's DEK and checks every unit's
+// recorded digest against its stored artifact. A failure marks result
+// invalid with the reason, as a checksum mismatch does.
+func (s *BackupService) verifyStandaloneManifest(ctx context.Context, entry *backupEntry, result *VerifyResult) {
+	_, manifest, err := s.resolveManifest(ctx, entry, "")
+	if err != nil {
+		result.Valid = false
+		result.Errors = append(result.Errors, "manifest: "+err.Error())
+		return
+	}
+	if manifest.RunMode != BackupRunModeStandalone {
+		return
+	}
+	for _, mu := range manifest.Units {
+		stored, ok := entry.shards[mu.Artifact]
+		if !ok {
+			result.Valid = false
+			result.Errors = append(result.Errors, (&BackupShardNotFoundError{BackupID: entry.info.ID, ShardID: mu.Artifact}).Error())
+			continue
+		}
+		if actual := shardDigest(stored); actual != mu.Digest {
+			result.Valid = false
+			result.Errors = append(result.Errors, fmt.Sprintf("unit %d digest mismatch: expected %s, got %s", mu.Artifact, mu.Digest, actual))
+		}
+	}
 }
 
 // verifyEntry performs the actual checksum verification on a backup entry.

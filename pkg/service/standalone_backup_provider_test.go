@@ -298,6 +298,45 @@ func TestStandaloneBackup_TamperedUnitRefusedBeforeImport(t *testing.T) {
 	}
 }
 
+// TestStandaloneBackup_VerifyAuthenticatesManifest: the stored checksum
+// covers only the unit artifacts, so VerifyBackup on a standalone node
+// must also open the sealed manifest under the wrapped DEK and check
+// every unit digest; a backup whose wrapped key or manifest alone is
+// corrupted is not valid.
+func TestStandaloneBackup_VerifyAuthenticatesManifest(t *testing.T) {
+	ctx := context.Background()
+	src := newStandaloneNode(t, "acme")
+	src.put(t, "default/x", "1", src.system, src.tenants["acme"])
+	sink := newMapSink()
+	svc := newStandaloneService(t, src, sink)
+	info, err := svc.CreateBackup(ctx, standaloneOpts(t))
+	if err != nil {
+		t.Fatalf("CreateBackup: %v", err)
+	}
+	if vr, err := svc.VerifyBackup(ctx, info.ID); err != nil || !vr.Valid {
+		t.Fatalf("intact VerifyBackup = %+v, %v; want valid", vr, err)
+	}
+
+	env := sink.envs[info.ID]
+	for name, field := range map[string][]byte{"wrapped DEK": env.WrappedDEK, "sealed manifest": env.SealedManifest} {
+		field[len(field)/2] ^= 0xff
+		vr, err := svc.VerifyBackup(ctx, info.ID)
+		if err != nil {
+			t.Fatalf("%s: VerifyBackup: %v", name, err)
+		}
+		if vr.Valid || len(vr.Errors) == 0 {
+			t.Fatalf("%s corrupted: VerifyBackup = %+v, want invalid with a reason", name, vr)
+		}
+		if !vr.ChecksumMatch {
+			t.Fatalf("%s corrupted: the artifact checksum should still match", name)
+		}
+		field[len(field)/2] ^= 0xff
+	}
+	if vr, err := svc.VerifyBackup(ctx, info.ID); err != nil || !vr.Valid {
+		t.Fatalf("restored VerifyBackup = %+v, %v; want valid", vr, err)
+	}
+}
+
 func TestStandaloneBackup_RunModeMismatchBothWays(t *testing.T) {
 	ctx := context.Background()
 	sink := newMapSink()
@@ -533,6 +572,8 @@ type memShardUnit struct {
 	// kv is the shard's keyspace as its database-scoped reads and writes
 	// see it.
 	kv map[string]string
+	// onImport, when set, runs after ImportSnapshot stored the data.
+	onImport func()
 }
 
 func (m *memShardUnit) ReadPrefixes(_ context.Context, prefixes [][]byte) ([]ShardKeyValue, error) {
@@ -570,6 +611,9 @@ func (m *memShardUnit) ImportSnapshot(_ context.Context, data []byte) error {
 		return m.importErr
 	}
 	m.data = append([]byte(nil), data...)
+	if m.onImport != nil {
+		m.onImport()
+	}
 	return nil
 }
 
@@ -769,6 +813,94 @@ func TestStandaloneBackup_TwoPartTenantUnit(t *testing.T) {
 	if _, ok := failing["acme"]; ok {
 		t.Fatal("a unit whose shard part failed left its created tenant behind")
 	}
+}
+
+// TestStandaloneBackup_CaptureWaitsForRestore: a restore holds the
+// provider's serial lock from its first import to its batch commit, so a
+// CreateBackup started between the tenant's shard import and its home
+// batch commit waits for the restore and captures both parts.
+func TestStandaloneBackup_CaptureWaitsForRestore(t *testing.T) {
+	ctx := context.Background()
+	type tenant struct {
+		home  storage.Storage
+		shard *memShardUnit
+	}
+	var tenantsMu sync.Mutex
+	newProvider := func(tenants map[string]*tenant, onImport func()) *LocalUnitProvider {
+		fence := BackupFenceFunc(func(context.Context) (func(), error) { return func() {}, nil })
+		return NewLocalUnitProvider(fence, func(_ context.Context, create []BackupUnit) ([]StandaloneUnitSource, error) {
+			tenantsMu.Lock()
+			defer tenantsMu.Unlock()
+			created := map[string]bool{}
+			for _, u := range create {
+				if u.Kind == BackupUnitTenant && tenants[u.TenantID] == nil {
+					tenants[u.TenantID] = &tenant{home: memory.NewStorage(), shard: &memShardUnit{onImport: onImport}}
+					created[u.TenantID] = true
+				}
+			}
+			out := []StandaloneUnitSource{}
+			for id, tn := range tenants {
+				out = append(out, StandaloneUnitSource{
+					Unit: BackupUnit{Kind: BackupUnitTenant, TenantID: id}, Store: tn.home, Shard: tn.shard,
+					Created: created[id],
+				})
+			}
+			return out, nil
+		}, "")
+	}
+	home := memory.NewStorage()
+	if err := home.Set([]byte("home/key"), []byte("home-value")); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+	src := map[string]*tenant{"acme": {home: home, shard: &memShardUnit{data: []byte("acme-snapshot")}}}
+	sink := newMapSink()
+	svc := mustNewBackupService(t, nil, WithStandaloneUnits(newProvider(src, nil)), WithBackupSink(sink)).(*BackupService)
+	info, err := svc.CreateBackup(ctx, standaloneOpts(t))
+	if err != nil {
+		t.Fatalf("CreateBackup: %v", err)
+	}
+
+	type created struct {
+		info *BackupInfo
+		err  error
+	}
+	captured := make(chan created, 1)
+	held := true
+	dst := map[string]*tenant{}
+	var dsvc *BackupService
+	var dprov *LocalUnitProvider
+	dprov = newProvider(dst, func() {
+		// Between the shard import and the home batch commit.
+		if dprov.serial.TryLock() {
+			dprov.serial.Unlock()
+			held = false
+		}
+		go func() {
+			ci, cerr := dsvc.CreateBackup(ctx, standaloneOpts(t))
+			captured <- created{ci, cerr}
+		}()
+	})
+	dsvc = mustNewBackupService(t, nil, WithStandaloneUnits(dprov), WithBackupSink(sink)).(*BackupService)
+	if _, err := dsvc.RestoreBackup(ctx, RestoreOptions{BackupID: info.ID, Tenants: []string{"acme"}}); err != nil {
+		t.Fatalf("RestoreBackup: %v", err)
+	}
+	if !held {
+		t.Fatal("the restore did not hold the capture lock across its import")
+	}
+	c := <-captured
+	if c.err != nil {
+		t.Fatalf("concurrent CreateBackup: %v", c.err)
+	}
+
+	again := map[string]*tenant{}
+	asvc := mustNewBackupService(t, nil, WithStandaloneUnits(newProvider(again, nil)), WithBackupSink(sink)).(*BackupService)
+	if _, err := asvc.RestoreBackup(ctx, RestoreOptions{BackupID: c.info.ID}); err != nil {
+		t.Fatalf("RestoreBackup of the concurrent capture: %v", err)
+	}
+	if got := string(again["acme"].shard.data); got != "acme-snapshot" {
+		t.Fatalf("captured shard part = %q, want acme-snapshot", got)
+	}
+	assertSameStore(t, "acme home", home, again["acme"].home)
 }
 
 // fenceChecked fails the test when a shard unit is exported outside the
