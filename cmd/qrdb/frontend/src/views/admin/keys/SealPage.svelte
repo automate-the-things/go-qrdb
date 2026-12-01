@@ -199,9 +199,11 @@
   {#if unsealed}
     <ChangePassphraseSection {client} />
   {/if}
-  <!-- Tenant key wrapping is independent of the barrier's strategy (none
-       included): the DEK service's answer decides whether it is available. -->
-  {#if sealStore.initialized && !sealStore.sealed}
+  <!-- Tenant key wrapping is independent of the barrier: its strategy (none
+       included), its initialization and whether the seal subsystem exists at
+       all (a 404 on /v1/barrier/status). The DEK service's own answer decides
+       whether the section is available; only a sealed barrier hides it. -->
+  {#if !statusLoading && !sealStore.sealed}
     <TenantKeysSection {client} />
   {/if}
 

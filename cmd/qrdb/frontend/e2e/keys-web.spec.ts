@@ -161,6 +161,28 @@ test.describe("Web mode - tenant keys under barrier none", () => {
   });
 });
 
+test.describe("Web mode - tenant keys with the seal subsystem disabled", () => {
+  test("shows the tenant keyring when /v1/barrier/status is 404", async ({ page }) => {
+    // A server without the barrier service answers 404 on the status
+    // route; the DEK service is wired regardless and decides on its own.
+    await page.unroute("**/v1/barrier/status");
+    await page.route("**/v1/barrier/status", (route) => {
+      void route.fulfill({
+        status: 404,
+        contentType: "text/plain",
+        body: "404 page not found",
+      });
+    });
+    await routeDEK(page, []);
+    await openKeys(page);
+
+    const card = page.getByTestId("tenant-keys-card");
+    await expect(card.getByTestId("tenant-keys-summary")).toContainText("acme", { timeout: LOAD_TIMEOUT });
+    await expect(card.getByTestId("tenant-keys-versions-row")).toHaveCount(2);
+    await expect(page.getByTestId("change-passphrase-card")).toHaveCount(0);
+  });
+});
+
 test.describe("Web mode - recovery key", () => {
   test.use({ webMockState: shamirState });
 
