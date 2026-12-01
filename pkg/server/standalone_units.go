@@ -5,6 +5,7 @@ import (
 	"sort"
 	"sync"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/mvcc"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
@@ -35,6 +36,10 @@ type StandaloneUnits struct {
 	// listDatabases, once attached, is the system unit's live database
 	// list; until then the unit holds the databases it was built with.
 	listDatabases func(ctx context.Context, tenantID string) ([]string, error)
+	// listDedicated, once attached, lists a tenant's databases served from
+	// their own dedicated local store: no unit carries those stores, so a
+	// capture or restore covering one is refused by name.
+	listDedicated func(ctx context.Context, tenantID string) ([]string, error)
 	barriers      *seal.BarrierRegistry
 	hosts         *TenantHostRegistry
 	// records is the tenant catalog each tenant unit carries its record
@@ -84,6 +89,36 @@ func SystemDatabaseLister(dbs service.DatabaseServicer) func(ctx context.Context
 		for _, info := range infos {
 			if !seen[info.Name] {
 				seen[info.Name] = true
+				out = append(out, info.Name)
+			}
+		}
+		sort.Strings(out)
+		return out, nil
+	}
+}
+
+// AttachDedicated attaches the lister of each tenant's databases on
+// dedicated local stores (DedicatedDatabaseLister); the system and tenant
+// units refuse a capture or restore whose selection covers one.
+func (u *StandaloneUnits) AttachDedicated(list func(ctx context.Context, tenantID string) ([]string, error)) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.listDedicated = list
+}
+
+// DedicatedDatabaseLister lists a tenant's databases served from their own
+// dedicated local store (barrier enabled, non-raft backend, data directory
+// set: the databases resolveDedicatedDatabaseBarrier serves), sorted.
+func DedicatedDatabaseLister(dbs service.DatabaseServicer) func(ctx context.Context, tenantID string) ([]string, error) {
+	return func(ctx context.Context, tenantID string) ([]string, error) {
+		infos, err := dbs.ListForTenant(tenant.WithTenantID(ctx, tenantID))
+		if err != nil {
+			return nil, err
+		}
+		var out []string
+		for _, info := range infos {
+			cfg := database.DatabaseConfig{Backend: info.Backend, DataDir: info.DataDir, Barrier: info.Barrier}
+			if servesFromNodeLocalStore(&cfg) {
 				out = append(out, info.Name)
 			}
 		}
@@ -201,7 +236,7 @@ func (u *StandaloneUnits) Sources(ctx context.Context, create []service.BackupUn
 	u.mu.RLock()
 	system, barriers, hosts, records := u.system, u.barriers, u.hosts, u.records
 	fencer := u.fencer
-	databases, list := u.databases, u.listDatabases
+	databases, list, dedicated := u.databases, u.listDatabases, u.listDedicated
 	var preexisting map[string]bool
 	if u.restoring != nil {
 		preexisting = make(map[string]bool, len(u.restoring))
@@ -220,8 +255,17 @@ func (u *StandaloneUnits) Sources(ctx context.Context, create []service.BackupUn
 			}
 			databases = listed
 		}
+		var onDedicated []string
+		if dedicated != nil {
+			listed, err := dedicated(ctx, tenantid.System)
+			if err != nil {
+				return nil, err
+			}
+			onDedicated = listed
+		}
 		out = append(out, service.StandaloneUnitSource{
 			Unit:           service.BackupUnit{Kind: service.BackupUnitSystem, Databases: databases},
+			Dedicated:      onDedicated,
 			Store:          system,
 			DatabasePrefix: SystemDatabasePrefix,
 			// The system store is the raw storage beneath the node's MVCC
@@ -264,6 +308,25 @@ func (u *StandaloneUnits) Sources(ctx context.Context, create []service.BackupUn
 	tenants, err := TenantShardSources(ctx, hosts, existing, create, hooks)
 	if err != nil {
 		return nil, err
+	}
+	if dedicated != nil {
+		// Only a tenant present on the node has databases to list; one the
+		// restore creates has none yet.
+		present := make(map[string]bool, len(existing))
+		for _, id := range existing {
+			present[id] = true
+		}
+		for i := range tenants {
+			id := tenants[i].Unit.TenantID
+			if tenants[i].Unit.Kind != service.BackupUnitTenant || !present[id] {
+				continue
+			}
+			listed, err := dedicated(ctx, id)
+			if err != nil {
+				return nil, err
+			}
+			tenants[i].Dedicated = listed
+		}
 	}
 	return append(out, tenants...), nil
 }

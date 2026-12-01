@@ -658,11 +658,6 @@ func dumpUnit(ctx context.Context, r storage.Reader, src StandaloneUnitSource) (
 	return buf.Bytes(), nil
 }
 
-// storeSelection is how a unit's Store is cut to its selected databases:
-// the byte prefixes to scan and the test each scanned key must pass. A
-// whole unit scans everything; a store whose keys are the logical keys
-// scans the databases' prefixes; a store with StoreKey scans everything and
-// keeps the records whose logical key falls under a selected prefix.
 // refuseDedicated refuses a unit whose selection (every database when it
 // names none) covers a database on a dedicated local store.
 func refuseDedicated(src StandaloneUnitSource) error {
@@ -679,6 +674,11 @@ func refuseDedicated(src StandaloneUnitSource) error {
 	return nil
 }
 
+// storeSelection is how a unit's Store is cut to its selected databases:
+// the byte prefixes to scan and the test each scanned key must pass. A
+// whole unit scans everything; a store whose keys are the logical keys
+// scans the databases' prefixes; a store with StoreKey scans everything and
+// keeps the records whose logical key falls under a selected prefix.
 func storeSelection(src StandaloneUnitSource) (scan [][]byte, keep func(stored []byte) bool) {
 	prefixes := unitPrefixes(src)
 	all := func([]byte) bool { return true }

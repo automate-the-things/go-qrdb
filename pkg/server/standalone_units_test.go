@@ -2,12 +2,14 @@ package server
 
 import (
 	"context"
+	"errors"
 	"sort"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/backend"
+	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/engine"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/mvcc"
@@ -219,6 +221,70 @@ func TestStandaloneUnits_DatabaseSelectionKeepsTimeseriesAndIndexes(t *testing.T
 			t.Fatalf("RestoreUnit: %v", err)
 		}
 		assertDatabaseRestored(t, dstStore, "db1", "db2")
+	})
+}
+
+// dedicatedListing is a database service whose tenant lists one database
+// on a dedicated local store beside a shared one, a raft one with a data
+// directory and a barrier-less one with a data directory.
+type dedicatedListing struct {
+	service.DatabaseServicer
+}
+
+func (dedicatedListing) ListForTenant(context.Context) ([]database.DatabaseInfo, error) {
+	on := &database.DatabaseBarrierConfig{Enabled: true}
+	return []database.DatabaseInfo{
+		{Name: "db1", Backend: database.BackendPebble},
+		{Name: "vault", Backend: database.BackendPebble, DataDir: "/data/vault", Barrier: on},
+		{Name: "replicated", Backend: database.BackendRaft, DataDir: "/data/r", Barrier: on},
+		{Name: "plain", Backend: database.BackendPebble, DataDir: "/data/p"},
+	}, nil
+}
+
+func TestStandaloneUnits_DedicatedStoreDatabaseIsRefused(t *testing.T) {
+	ctx := context.Background()
+	srcStore := memory.NewStorage()
+	seedDatabase(t, srcStore, "db1")
+	src := NewStandaloneUnits([]string{"db1", "vault"})
+	src.AttachSystem(srcStore, nopFencer{})
+	src.AttachDedicated(DedicatedDatabaseLister(dedicatedListing{}))
+
+	refused := func(t *testing.T, err error) {
+		t.Helper()
+		var create *service.BackupCreateError
+		var dedicated *service.BackupDedicatedStoreError
+		if !errors.As(err, &create) || !errors.As(err, &dedicated) {
+			t.Fatalf("err = %v, want a BackupCreateError wrapping BackupDedicatedStoreError", err)
+		}
+		if dedicated.Database != "vault" {
+			t.Fatalf("refused database = %q, want vault", dedicated.Database)
+		}
+	}
+	whole := service.BackupUnit{Kind: service.BackupUnitSystem}
+	named := service.BackupUnit{Kind: service.BackupUnitSystem, Databases: []string{"vault"}}
+	selected := service.BackupUnit{Kind: service.BackupUnitSystem, Databases: []string{"db1"}}
+
+	t.Run("whole backup", func(t *testing.T) {
+		_, err := src.Provider("").Capture(ctx, []service.BackupUnit{whole})
+		refused(t, err)
+	})
+	t.Run("backup naming the database", func(t *testing.T) {
+		_, err := src.Provider("").Capture(ctx, []service.BackupUnit{named})
+		refused(t, err)
+	})
+	t.Run("another database", func(t *testing.T) {
+		capture, err := src.Provider("").Capture(ctx, []service.BackupUnit{selected})
+		if err != nil {
+			t.Fatalf("Capture: %v", err)
+		}
+		dstStore := memory.NewStorage()
+		dst := NewStandaloneUnits([]string{"db1", "vault"})
+		dst.AttachSystem(dstStore, nopFencer{})
+		dst.AttachDedicated(DedicatedDatabaseLister(dedicatedListing{}))
+		if err := dst.Provider("").RestoreUnit(ctx, selected, capture.Units[0].Data); err != nil {
+			t.Fatalf("RestoreUnit: %v", err)
+		}
+		refused(t, dst.Provider("").RestoreUnit(ctx, named, capture.Units[0].Data))
 	})
 }
 

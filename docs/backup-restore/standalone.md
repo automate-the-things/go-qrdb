@@ -36,6 +36,8 @@ addressed by name, never by a synthetic shard ID:
 | `tenant` | one isolated tenant's barrier backend at its data root: the home store (keyspace `__home/`), the verifiable logs (`service.BarrierLogKeyspace`), the tenant's databases | tenant ID, then database names |
 | `audit` | the compliance audit trail file (`audit.OpenTrailIn` in `DataDir`) | none, always captured |
 
+A database served from its own dedicated local store (barrier enabled, a non-raft backend and its own `DataDir`) is carried by no unit, so a backup or restore whose selection covers it (a whole unit, or one naming it) is refused with `*BackupCreateError` wrapping `*BackupDedicatedStoreError`, which names the database; selecting the unit's other databases still works.
+
 ## Consistency under writes
 
 1. The provider takes one short **node-wide write fence**: the admission the
