@@ -163,6 +163,8 @@ var hostWipeStep = regexp.MustCompile(`\bsudo\s+rm\b|\bdocker\s+(image\s+|system
 // so do not run on github.com: the server_url guard is what keeps them off.
 var giteaOnlyJobs = map[string]map[string]bool{
 	"nightly.yml": {"signal": true},
+	// automerge v13.4's merge job: Gitea's merge endpoint and merge trains.
+	"automerge.yml": {"merge": true},
 }
 
 // serverURLExemptWorkflows keep their server_url splits for now: batch.yml's
