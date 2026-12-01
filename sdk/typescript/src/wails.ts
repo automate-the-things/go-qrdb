@@ -1443,13 +1443,11 @@ export class WailsClient implements Client {
                         : { advertiseClientUrls: etcd.advertiseClientUrls }),
                 }) as Promise<DatabaseInfo>;
             },
-            // The desktop app has no per-database seal binding: a database
-            // barrier is sealed and unsealed through a server's REST API.
-            seal: async (_name: string): Promise<void> => {
-                throw new NotImplementedError('database.seal');
+            seal: async (name: string): Promise<void> => {
+                await b.Seal(name);
             },
-            unseal: async (_name: string, _secret: string): Promise<void> => {
-                throw new NotImplementedError('database.unseal');
+            unseal: async (name: string, secret: string): Promise<void> => {
+                await b.Unseal(name, secret);
             },
             updateSQL: async (name: string, sql?: DatabaseSQLConfig): Promise<DatabaseInfo> => {
                 // DatabaseBinding.UpdateSQL takes the Go UpdateDatabaseSQLRequest,

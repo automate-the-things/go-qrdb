@@ -5,8 +5,8 @@
  * The database page's etcd listener and per-database seal (#1792).
  *
  * The etcd section runs on the desktop mock (DatabaseBinding.UpdateEtcd).
- * Seal and unseal have no desktop binding, so the desktop page shows the
- * barrier state only; the web tier drives POST /v1/databases/{name}/seal and
+ * Seal and unseal run on the desktop mock too (DatabaseBinding.Seal and
+ * Unseal); the web tier drives POST /v1/databases/{name}/seal and
  * /unseal through route mocks.
  */
 import { expect as baseExpect } from "@playwright/test";
@@ -86,12 +86,20 @@ test.describe("Database page - etcd listener", () => {
 test.describe("Database page - seal on desktop", () => {
   test.use({ mockState: etcdState });
 
-  test("shows the barrier state and no seal action", async ({ page }) => {
+  test("seals the database, then unseals it with its passphrase", async ({ page }) => {
     await openDatabase(page, "vault");
     const seal = page.getByTestId("database-seal");
     await expect(seal.getByTestId("database-seal-state")).toContainText("Unsealed", { timeout: LOAD_TIMEOUT });
-    await expect(seal.getByTestId("database-seal-desktop")).toBeVisible();
-    await expect(seal.getByTestId("database-seal-button")).toHaveCount(0);
+
+    await seal.getByTestId("database-seal-button").click();
+    await page.getByTestId("database-seal-confirm-confirm").click();
+    await expect(seal.getByTestId("database-seal-state")).toContainText("Sealed", { timeout: LOAD_TIMEOUT });
+    await expect(seal.getByTestId("database-seal-state")).not.toContainText("Unsealed");
+
+    await seal.getByTestId("database-unseal-passphrase").fill("vault-passphrase");
+    await seal.getByTestId("database-unseal-button").click();
+    await expect(seal.getByTestId("database-seal-state")).toContainText("Unsealed", { timeout: LOAD_TIMEOUT });
+    await expect(seal.getByTestId("database-seal-button")).toBeVisible();
   });
 
   test("a database without a barrier has no seal section", async ({ page }) => {

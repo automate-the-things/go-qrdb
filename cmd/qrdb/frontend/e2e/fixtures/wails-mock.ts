@@ -2699,6 +2699,29 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
               initialized_at: s.databaseBarrierInitializedAt?.[name] ?? "0001-01-01T00:00:00Z",
             };
           },
+          // Seal and Unseal mirror DatabaseBinding.Seal/Unseal: they flip
+          // the database's barrier, which BarrierStatus then reports.
+          Seal: async (name: string) => {
+            maybeReject("DatabaseBinding.Seal");
+            const db = getState().databases.find((d: { name: string }) => d.name === name) as
+              | (Record<string, unknown> & { status?: string; barrier?: { enabled?: boolean } })
+              | undefined;
+            if (!db) throw new Error(`database "${name}" not found`);
+            if (db.barrier?.enabled !== true) throw new Error("qrdb/seal: tenant not found");
+            db.status = "sealed";
+            return null;
+          },
+          Unseal: async (name: string, secret: string) => {
+            maybeReject("DatabaseBinding.Unseal");
+            const db = getState().databases.find((d: { name: string }) => d.name === name) as
+              | (Record<string, unknown> & { status?: string; barrier?: { enabled?: boolean } })
+              | undefined;
+            if (!db) throw new Error(`database "${name}" not found`);
+            if (db.barrier?.enabled !== true) throw new Error("qrdb/seal: tenant not found");
+            if (secret === "") throw new Error("qrdb/seal: a secret is required");
+            db.status = "open";
+            return null;
+          },
           List: async () => {
             maybeReject("DatabaseBinding.List");
             return getState().databases;

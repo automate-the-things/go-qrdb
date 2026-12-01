@@ -21,7 +21,7 @@
   Shamir barrier unseals through its holders' shares.
 -->
 <script lang="ts">
-  import { isDesktop, type Client, type DatabaseBarrierStatus } from "@qrdb/sdk";
+  import type { Client, DatabaseBarrierStatus } from "@qrdb/sdk";
   import { Lock, LockOpen } from "@lucide/svelte";
   import { onMount } from "svelte";
   import { showToast } from "../../stores/toast.svelte.ts";
@@ -31,9 +31,6 @@
   let { client, database, mode }: { client: Client; database: string; mode: string } = $props();
 
   const headingId = $props.id();
-  // The desktop SDK has no per-database seal binding: it refuses both.
-  const desktop = isDesktop();
-
   let status: DatabaseBarrierStatus | null = $state(null);
   let loading = $state(true);
   let confirmSeal = $state(false);
@@ -94,9 +91,7 @@
     <div data-testid="database-seal-state">
       <StatusDot tone={status.sealed ? "warn" : "ok"} label={status.sealed ? "Sealed" : "Unsealed"} />
     </div>
-    {#if desktop}
-      <p class="text-sm text-lichen" data-testid="database-seal-desktop">The desktop app cannot seal or unseal a database; use the web console.</p>
-    {:else if !status.sealed}
+    {#if !status.sealed}
       <div>
         <Button variant="danger" icon={Lock} onclick={() => (confirmSeal = true)} disabled={busy} data-testid="database-seal-button">Seal database</Button>
       </div>
