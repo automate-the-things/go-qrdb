@@ -49,11 +49,11 @@
   import KVRestoreSheet from "../../components/kv/KVRestoreSheet.svelte";
 
   // Deep links: ?sheet=kv-key-<key> opens a key, kv-create the create
-  // form, kv-edit the edit form of the open key, kv-restore the restore sheet.
+  // form, kv-edit-<key> the edit form of that key, kv-restore the restore sheet.
   const KV_SHEETS = "kv-";
   const ENTRY_SHEET = "kv-key-";
   const CREATE_SHEET = "kv-create";
-  const EDIT_SHEET = "kv-edit";
+  const EDIT_SHEET = "kv-edit-";
   const RESTORE_SHEET = "kv-restore";
 
   /**
@@ -95,8 +95,13 @@
   let prefixFilter: string = $state("");
 
   // Create / edit form, open at ?sheet=kv-create or kv-edit.
-  const showCreatePanel = $derived(routerStore.sheet === CREATE_SHEET || routerStore.sheet === EDIT_SHEET);
-  const editMode = $derived(routerStore.sheet === EDIT_SHEET);
+  const editMode = $derived(routerStore.sheet.startsWith(EDIT_SHEET));
+  const showCreatePanel = $derived(routerStore.sheet === CREATE_SHEET || editMode);
+  // The key whose value and lease fill the edit form; null until loaded.
+  // The edit route names its key, so a reload or a history step back to an
+  // edit form loads that key rather than editing whatever was open last.
+  let editLoadedKey: string | null = $state(null);
+  let editLoading: boolean = $state(false);
   let modalKey: string = $state("");
   let modalValue: string = $state("");
   let modalLoading: boolean = $state(false);
@@ -464,10 +469,43 @@
     modalValue = entry.value;
     modalLeaseId = meta?.leaseId ? String(meta.leaseId) : "";
     modalLeaseUnknown = meta === null;
-    openSheet(EDIT_SHEET);
+    editLoadedKey = entry.key;
+    editLoading = false;
+    openSheet(`${EDIT_SHEET}${entry.key}`);
+  }
+
+  /** Fills the edit form for key from the database: its value and lease. */
+  async function loadEditForm(key: string): Promise<void> {
+    const gen = scopeGeneration;
+    const readClient = client;
+    editLoadedKey = key;
+    editLoading = true;
+    modalKey = key;
+    modalValue = "";
+    modalLeaseId = "";
+    modalLeaseUnknown = false;
+    const current = (): boolean => isCurrentScope(gen) && editLoadedKey === key;
+    const [value, meta] = await Promise.allSettled([readClient.kv.get(key), readClient.mvcc.getRevision(key)]);
+    if (!current()) return;
+    if (value.status === "rejected") {
+      editLoading = false;
+      editLoadedKey = null;
+      showToast("error", value.reason instanceof Error ? value.reason.message : String(value.reason));
+      closeSheet();
+      return;
+    }
+    modalValue = value.value;
+    if (meta.status === "fulfilled") {
+      modalLeaseId = meta.value.leaseId ? String(meta.value.leaseId) : "";
+    } else {
+      modalLeaseUnknown = true;
+    }
+    if (selectedEntry?.key !== key) selectedEntry = { key, value: value.value };
+    editLoading = false;
   }
 
   async function handleSaveEntry(): Promise<void> {
+    if (editMode && editLoading) return;
     if (modalKey.trim() === "") {
       showToast("warning", "Key is required.");
       return;
@@ -661,10 +699,14 @@
   $effect(() => {
     const sheet = routerStore.sheet;
     untrack(() => {
+      if (!sheet.startsWith(EDIT_SHEET)) editLoadedKey = null;
       if (sheet.startsWith(ENTRY_SHEET)) {
         const key = sheet.slice(ENTRY_SHEET.length);
         if (selectedEntry?.key !== key) void openKey(key);
-      } else if (sheet !== EDIT_SHEET && sheet !== RESTORE_SHEET && selectedEntry !== null) {
+      } else if (sheet.startsWith(EDIT_SHEET)) {
+        const key = sheet.slice(EDIT_SHEET.length);
+        if (editLoadedKey !== key) void loadEditForm(key);
+      } else if (sheet !== RESTORE_SHEET && selectedEntry !== null) {
         selectedEntry = null;
       }
     });
@@ -936,7 +978,7 @@
   </form>
   {#snippet footer()}
     <Button onclick={() => closeSheet()} disabled={modalLoading}>Cancel</Button>
-    <Button variant="primary" type="submit" form="kv-entry-form" busy={modalLoading}>{editMode ? "Save" : "Create"}</Button>
+    <Button variant="primary" type="submit" form="kv-entry-form" busy={modalLoading} disabled={editMode && editLoading}>{editMode ? "Save" : "Create"}</Button>
   {/snippet}
 </Sheet>
 
