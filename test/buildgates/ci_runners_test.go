@@ -105,11 +105,13 @@ const (
 	// The three runs-on expressions of ci-template v1.53 (ruling 1087), the
 	// only "${{" runs-on ci.yml may carry, byte-exact. preflightRunsOn picks
 	// the bigdisk runner for this repository on github.com and ubuntu-latest
-	// otherwise (v1.52), and since v1.63 the CI_MAIN_RUNNER_LABEL runner for
-	// a push to main when both main labels are set; the other two read
+	// otherwise (v1.52); since v1.66 a push to main with both main labels set
+	// takes ubuntu-latest (the label value is no longer read), and a
+	// merge_group run is placed like a same-repository pull request; the
+	// other two read
 	// preflight's selection (v1.48, ruling 1024; balanced since v1.54,
 	// ruling 1137).
-	preflightRunsOn    = `${{ vars.CI_RUNNER_POOL == 'balanced' && (github.server_url == 'https://github.com' && github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_MAIN_RUNNER_LABEL && vars.CI_MAIN_RUNNER_LABEL_DOCKER && fromJSON(format('["self-hosted","linux","x64","{0}"]', vars.CI_MAIN_RUNNER_LABEL)) || github.server_url == 'https://github.com' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(vars.CI_PREFLIGHT_RUNS_ON || '["self-hosted","linux","x64","bigdisk"]') || 'ubuntu-latest') || 'ubuntu-latest' }}`
+	preflightRunsOn    = `${{ vars.CI_RUNNER_POOL == 'balanced' && (github.server_url == 'https://github.com' && github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_MAIN_RUNNER_LABEL && vars.CI_MAIN_RUNNER_LABEL_DOCKER && 'ubuntu-latest' || github.server_url == 'https://github.com' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'merge_group') && fromJSON(vars.CI_PREFLIGHT_RUNS_ON || '["self-hosted","linux","x64","bigdisk"]') || 'ubuntu-latest') || 'ubuntu-latest' }}`
 	runnerDockerRunsOn = `${{ fromJSON(needs.preflight.outputs.runner_docker) }}`
 	runnerRunsOn       = `${{ fromJSON(needs.preflight.outputs.runner || '"ubuntu-latest"') }}`
 	// DS-10437 (Tenant 03:31Z 11-24, ruling 617): ci.yml's ci-gate and the
