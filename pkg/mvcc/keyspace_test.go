@@ -894,3 +894,19 @@ func TestStoredUserKey(t *testing.T) {
 		}
 	}
 }
+
+func TestStoredSelectionKey(t *testing.T) {
+	if key, ok := StoredSelectionKey(EncodeDataKey([]byte("ns/a"), 7)); !ok || string(key) != "ns/a" {
+		t.Fatalf("data key = %q, %v; want ns/a", key, ok)
+	}
+	for _, raw := range []string{"ts:ns/cpu:x", "idx:metric:ns/cpu", "retention:ns/cpu", "idx:ns/byname:alice", "\x00qrdb.index/ns/byname"} {
+		if key, ok := StoredSelectionKey([]byte(raw)); !ok || string(key) != raw {
+			t.Fatalf("raw key %q = %q, %v; want itself", raw, key, ok)
+		}
+	}
+	for _, internal := range [][]byte{RevisionKey(), CompactionFloorKey([]byte("ns/")), nil} {
+		if key, ok := StoredSelectionKey(internal); ok {
+			t.Fatalf("engine key %q selected as %q", internal, key)
+		}
+	}
+}

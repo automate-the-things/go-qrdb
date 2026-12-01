@@ -4,15 +4,19 @@ import (
 	"context"
 	"sort"
 	"sync"
-
-	"github.com/jeremyhahn/go-qrdb/pkg/mvcc"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/backend"
 	"github.com/jeremyhahn/go-qrdb/pkg/engine"
+	"github.com/jeremyhahn/go-qrdb/pkg/index"
+	"github.com/jeremyhahn/go-qrdb/pkg/mvcc"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
+	"github.com/jeremyhahn/go-qrdb/pkg/timeseries"
 )
 
 type nopFencer struct{}
@@ -84,6 +88,138 @@ func TestStandaloneUnits_SystemDatabaseSelectionReadsMVCCKeys(t *testing.T) {
 	if keys, err := restored.ListAll(ctx, db2); err != nil || len(keys) != 0 {
 		t.Fatalf("db2 keys = %q, %v; want none", keys, err)
 	}
+}
+
+// servicesOver opens a fresh engine over stg and returns its KV and index
+// services, as the node composes them.
+func servicesOver(t *testing.T, stg storage.Storage) (service.KVServicer, service.IndexServicer) {
+	t.Helper()
+	eng, err := engine.NewMVCCEngine(stg)
+	if err != nil {
+		t.Fatalf("NewMVCCEngine: %v", err)
+	}
+	host := backend.NewLocalBackend(eng)
+	t.Cleanup(func() { _ = host.Close() })
+	return service.NewKVService(host, 1), service.NewIndexService(host, 1)
+}
+
+// seedDatabase writes one KV key, one time-series point with its retention
+// policy and one secondary index over the KV key into database db of the
+// system unit, the way the node's services lay them out.
+func seedDatabase(t *testing.T, stg storage.Storage, db string) {
+	t.Helper()
+	ctx := context.Background()
+	ns := tenant.ComposeNamespace(tenantid.System, db)
+	kv, idx := servicesOver(t, stg)
+	if err := idx.CreateIndex(ctx, ns+"byname", "name", index.IndexConfig{}); err != nil {
+		t.Fatalf("CreateIndex %s: %v", db, err)
+	}
+	if err := kv.Put(ctx, ns+"u1", []byte(`{"name":"alice"}`)); err != nil {
+		t.Fatalf("Put %s: %v", db, err)
+	}
+	if keys, err := idx.Query(ctx, ns+"byname", []byte("alice")); err != nil || len(keys) != 1 {
+		t.Fatalf("source index %s byname alice = %q, %v", db, keys, err)
+	}
+	ts, err := timeseries.New(stg)
+	if err != nil {
+		t.Fatalf("timeseries.New: %v", err)
+	}
+	batch := stg.Batch()
+	point := &timeseries.DataPoint{Metric: ns + "cpu", Value: 42, Timestamp: time.Unix(1000, 0).UTC()}
+	if err := ts.WritePoint(batch, point); err != nil {
+		t.Fatalf("WritePoint: %v", err)
+	}
+	if err := ts.SetRetentionPolicy(batch, ns+"cpu", &timeseries.RetentionPolicy{Duration: time.Hour}); err != nil {
+		t.Fatalf("SetRetentionPolicy: %v", err)
+	}
+	if err := batch.Commit(); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+}
+
+// assertDatabaseRestored checks that database db's KV key, time-series point,
+// retention policy and secondary index all answer on stg, and that database
+// other left nothing behind.
+func assertDatabaseRestored(t *testing.T, stg storage.Storage, db, other string) {
+	t.Helper()
+	ctx := context.Background()
+	ns := tenant.ComposeNamespace(tenantid.System, db)
+	kv, idx := servicesOver(t, stg)
+	if got, err := kv.Get(ctx, ns+"u1"); err != nil || string(got) != `{"name":"alice"}` {
+		t.Fatalf("Get %s u1 = %q, %v", db, got, err)
+	}
+	keys, err := idx.Query(ctx, ns+"byname", []byte("alice"))
+	if err != nil || len(keys) != 1 || string(keys[0]) != ns+"u1" {
+		t.Fatalf("index %s byname alice = %q, %v; want the u1 key", db, keys, err)
+	}
+	ts, err := timeseries.New(stg)
+	if err != nil {
+		t.Fatalf("timeseries.New: %v", err)
+	}
+	points, err := ts.Query(ns+"cpu", time.Unix(0, 1), time.Unix(2000, 0))
+	if err != nil || len(points) != 1 || points[0].Value != 42 {
+		t.Fatalf("timeseries %s cpu = %+v, %v; want one point 42", db, points, err)
+	}
+	policy, err := ts.GetRetentionPolicy(ns + "cpu")
+	if err != nil || policy.Duration != time.Hour {
+		t.Fatalf("retention %s cpu = %+v, %v; want 1h", db, policy, err)
+	}
+	otherNS := tenant.ComposeNamespace(tenantid.System, other)
+	if got, err := kv.Get(ctx, otherNS+"u1"); err == nil {
+		t.Fatalf("%s's key was restored: %q", other, got)
+	}
+	if points, err := ts.Query(otherNS+"cpu", time.Unix(0, 1), time.Unix(2000, 0)); err != nil || len(points) != 0 {
+		t.Fatalf("%s's points were restored: %+v, %v", other, points, err)
+	}
+	if policy, err := ts.GetRetentionPolicy(otherNS + "cpu"); err != nil || policy.Duration != 0 {
+		t.Fatalf("%s's retention was restored: %+v, %v", other, policy, err)
+	}
+	if _, err := idx.Query(ctx, otherNS+"byname", []byte("alice")); err == nil {
+		t.Fatalf("%s's index was restored", other)
+	}
+}
+
+// TestStandaloneUnits_DatabaseSelectionKeepsTimeseriesAndIndexes pins Codex
+// round 5: a --database backup, and a full backup restored with --database
+// selection, carry the database's time-series points, retention policies and
+// secondary indexes (written raw beside the MVCC engine), not only its KV keys.
+func TestStandaloneUnits_DatabaseSelectionKeepsTimeseriesAndIndexes(t *testing.T) {
+	ctx := context.Background()
+	srcStore := memory.NewStorage()
+	seedDatabase(t, srcStore, "db1")
+	seedDatabase(t, srcStore, "db2")
+	src := NewStandaloneUnits([]string{"db1", "db2"})
+	src.AttachSystem(srcStore, nopFencer{})
+	selected := service.BackupUnit{Kind: service.BackupUnitSystem, Databases: []string{"db1"}}
+
+	t.Run("database backup", func(t *testing.T) {
+		capture, err := src.Provider("").Capture(ctx, []service.BackupUnit{selected})
+		if err != nil {
+			t.Fatalf("Capture: %v", err)
+		}
+		dstStore := memory.NewStorage()
+		dst := NewStandaloneUnits([]string{"db1", "db2"})
+		dst.AttachSystem(dstStore, nopFencer{})
+		if err := dst.Provider("").RestoreUnit(ctx, selected, capture.Units[0].Data); err != nil {
+			t.Fatalf("RestoreUnit: %v", err)
+		}
+		assertDatabaseRestored(t, dstStore, "db1", "db2")
+	})
+
+	t.Run("full backup restored with database selection", func(t *testing.T) {
+		whole := service.BackupUnit{Kind: service.BackupUnitSystem}
+		capture, err := src.Provider("").Capture(ctx, []service.BackupUnit{whole})
+		if err != nil {
+			t.Fatalf("Capture: %v", err)
+		}
+		dstStore := memory.NewStorage()
+		dst := NewStandaloneUnits([]string{"db1", "db2"})
+		dst.AttachSystem(dstStore, nopFencer{})
+		if err := dst.Provider("").RestoreUnit(ctx, selected, capture.Units[0].Data); err != nil {
+			t.Fatalf("RestoreUnit: %v", err)
+		}
+		assertDatabaseRestored(t, dstStore, "db1", "db2")
+	})
 }
 
 // onFence is the system unit's real write fence (the node's LocalBackend)

@@ -231,6 +231,28 @@ func StoredUserKey(stored []byte) ([]byte, bool) {
 	return key, true
 }
 
+// StoredSelectionKey returns the key a database selection tests for a record
+// of a store beneath the MVCC engine. An MVCC data, meta or revision-index
+// record answers its logical key (StoredUserKey). The engine's own counters
+// (revision, compaction floors) belong to no database and answer false.
+// Every other record is written raw beside the engine -- time-series points,
+// metric indexes and retention policies, secondary-index entries and the
+// index catalog -- and its stored key is its own key, which carries the
+// database's namespace.
+func StoredSelectionKey(stored []byte) ([]byte, bool) {
+	if len(stored) == 0 {
+		return nil, false
+	}
+	switch stored[0] {
+	case prefixData, prefixMeta, prefixRevIndex:
+		return StoredUserKey(stored)
+	case prefixRevision, prefixCompact, prefixNodeComp:
+		return nil, false
+	default:
+		return stored, true
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Revision key encoding
 // ---------------------------------------------------------------------------

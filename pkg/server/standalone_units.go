@@ -5,6 +5,7 @@ import (
 	"sort"
 	"sync"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/mvcc"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -152,10 +153,28 @@ func (u *StandaloneUnits) Fence(ctx context.Context) (func(), error) {
 }
 
 // SystemDatabasePrefix is the logical key prefixes of database db in the
-// system unit; they apply to the logical key mvcc.StoredUserKey decodes
+// system unit; they apply to the logical key mvcc.StoredSelectionKey decodes
 // from each stored record.
 func SystemDatabasePrefix(db string) [][]byte {
-	ps := service.NamespacedKeyPrefixes(tenant.ComposeNamespace(tenantid.System, db))
+	return DatabaseSelectionPrefixes(tenant.ComposeNamespace(tenantid.System, db))
+}
+
+// secondaryIndexKeyPrefix is the key prefix of every secondary-index entry
+// (pkg/index/pebbleindex: "idx:" + index name + ":" + value + entity).
+const secondaryIndexKeyPrefix = "idx:"
+
+// DatabaseSelectionPrefixes returns every key prefix the records of the
+// database with namespace ns sit under: its KV keys, its time-series points,
+// metric index and retention policies (service.NamespacedKeyPrefixes), and
+// its secondary indexes -- the entries and the index catalog records, both
+// keyed by the index name, which a database's index service prefixes with
+// ns. A backup's database selection keeps exactly these.
+func DatabaseSelectionPrefixes(ns string) [][]byte {
+	ps := service.NamespacedKeyPrefixes(ns)
+	if len(ps) == 0 {
+		return nil
+	}
+	ps = append(ps, secondaryIndexKeyPrefix+ns, index.CatalogPrefix+ns)
 	out := make([][]byte, 0, len(ps))
 	for _, p := range ps {
 		out = append(out, []byte(p))
@@ -206,8 +225,10 @@ func (u *StandaloneUnits) Sources(ctx context.Context, create []service.BackupUn
 			Store:          system,
 			DatabasePrefix: SystemDatabasePrefix,
 			// The system store is the raw storage beneath the node's MVCC
-			// engine: its records carry the logical key encoded.
-			StoreKey: mvcc.StoredUserKey,
+			// engine: its MVCC records carry the logical key encoded, and
+			// the time-series and secondary-index records written beside
+			// the engine carry it as is.
+			StoreKey: mvcc.StoredSelectionKey,
 			// A database restore imports records beneath the running
 			// engine: the import's counter covers them, and the engine
 			// (when one runs over the store) takes it up.

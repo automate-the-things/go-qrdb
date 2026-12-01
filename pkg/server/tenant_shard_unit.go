@@ -272,11 +272,6 @@ func (c tenantUnitCatalog) RestoreRecord(ctx context.Context, record []byte) err
 // under, in the tenant's home store and on its tenant host shard alike.
 func TenantDatabasePrefix(tenantID string) func(database string) [][]byte {
 	return func(database string) [][]byte {
-		ps := service.NamespacedKeyPrefixes(tenant.ComposeNamespace(tenantID, database))
-		out := make([][]byte, 0, len(ps))
-		for _, p := range ps {
-			out = append(out, []byte(p))
-		}
-		return out
+		return DatabaseSelectionPrefixes(tenant.ComposeNamespace(tenantID, database))
 	}
 }
