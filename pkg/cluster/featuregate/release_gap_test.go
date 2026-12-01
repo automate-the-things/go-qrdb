@@ -560,12 +560,152 @@ func TestEnforceRelease_NilStoreIsAConfigError(t *testing.T) {
 func TestParseReleases_SkipsMalformedKeys(t *testing.T) {
 	got := parseReleases([]string{
 		ReleasePrefix + "1/0.60.0-alpha",
+		ReleasePrefix + "2/0.61.0-alpha" + releasePendingSuffix,
 		ReleasePrefix + "x/0.60.0-alpha",
 		ReleasePrefix + "2",
 		ReleasePrefix + "3/",
+		ReleasePrefix + "3" + releasePendingSuffix,
+		ReleasePrefix + "3/0.60.0-alpha/other",
+		ReleasePrefix + "3/0.60.0-alpha/pending/pending",
 		"other/4/0.60.0-alpha",
 	})
-	assert.Equal(t, map[uint64][]string{1: {"0.60.0-alpha"}}, got)
+	assert.Equal(t, map[uint64][]string{1: {"0.60.0-alpha"}, 2: {"0.61.0-alpha"}}, got)
+}
+
+// expiringKV is a store whose calls honour their context. With cancel set
+// it ends the startup attempt's context as soon as the provisional release
+// record is written, so the check that follows fails on an expired
+// deadline; failDeletes refuses that many deletes before the store
+// recovers.
+type expiringKV struct {
+	*memKV
+	cancel      context.CancelFunc
+	failDeletes atomic.Int32
+}
+
+func (k *expiringKV) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	created, err := k.memKV.PutIfAbsent(ctx, key, value)
+	if k.cancel != nil && strings.HasSuffix(key, releasePendingSuffix) {
+		k.cancel()
+	}
+	return created, err
+}
+
+func (k *expiringKV) ListAll(ctx context.Context, prefix string) ([]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return k.memKV.ListAll(ctx, prefix)
+}
+
+func (k *expiringKV) ListStale(ctx context.Context, prefix string) ([]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return k.memKV.ListStale(ctx, prefix)
+}
+
+func (k *expiringKV) Delete(ctx context.Context, key string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if k.failDeletes.Add(-1) >= 0 {
+		return errors.New("delete refused")
+	}
+	return k.memKV.Delete(ctx, key)
+}
+
+// ownReleaseKeys lists replica 1's release records.
+func ownReleaseKeys(t *testing.T, kv ActivationKV) []string {
+	t.Helper()
+	keys, err := kv.ListAll(context.Background(), ReleasePrefix+"1/")
+	require.NoError(t, err)
+	return keys
+}
+
+func TestEnforceRelease_ExpiredCheckLeavesThePreviousReleaseRestartable(t *testing.T) {
+	restore := release.SetForTesting("0.60.0-alpha")
+	t.Cleanup(restore)
+	kv := &expiringKV{memKV: newMemKV()}
+	_, err := kv.PutIfAbsent(context.Background(), ReleasePrefix+"1/0.58.0-alpha", []byte("n1:7000"))
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(context.Background())
+	kv.cancel = cancel
+
+	// The attempt's deadline ends during the check: the refusal still
+	// withdraws the provisional record under its own deadline.
+	require.Error(t, newGate(t, threeNodes()).EnforceRelease(ctx, kv))
+	assert.Equal(t, []string{ReleasePrefix + "1/0.58.0-alpha"}, ownReleaseKeys(t, kv))
+
+	// The original binary restarts on its own history.
+	kv.cancel = nil
+	release.SetForTesting("0.58.0-alpha")
+	g := newGate(t, threeNodes())
+	require.NoError(t, g.EnforceRelease(context.Background(), kv))
+	assert.NoError(t, g.Refusal())
+	assert.Equal(t, []string{ReleasePrefix + "1/0.58.0-alpha"}, ownReleaseKeys(t, kv))
+}
+
+func TestEnforceRelease_LeftoverRefusedRecordDoesNotRefuseThePreviousRelease(t *testing.T) {
+	restore := release.SetForTesting("0.60.0-alpha")
+	t.Cleanup(restore)
+	kv := &expiringKV{memKV: newMemKV()}
+	_, err := kv.PutIfAbsent(context.Background(), ReleasePrefix+"1/0.58.0-alpha", []byte("n1:7000"))
+	require.NoError(t, err)
+	kv.failDeletes.Store(1)
+
+	// The refused attempt's record cannot be withdrawn: it stays
+	// provisional, and a retry of the same binary is refused again.
+	var gap *release.GapError
+	require.ErrorAs(t, newGate(t, threeNodes()).EnforceRelease(context.Background(), kv), &gap)
+	pending := ReleasePrefix + "1/0.60.0-alpha" + releasePendingSuffix
+	assert.True(t, kv.has(pending))
+	assert.False(t, kv.has(ReleasePrefix+"1/0.60.0-alpha"), "a refused binary records no accepted release")
+	require.ErrorAs(t, newGate(t, threeNodes()).EnforceRelease(context.Background(), kv), &gap)
+	assert.False(t, kv.has(pending), "a retry withdraws its own provisional record")
+
+	kv.failDeletes.Store(0)
+	_, err = kv.PutIfAbsent(context.Background(), pending, []byte("n1:7000"))
+	require.NoError(t, err)
+	// The original binary ignores and removes the leftover provisional
+	// record of another release and restarts.
+	release.SetForTesting("0.58.0-alpha")
+	g := newGate(t, threeNodes())
+	require.NoError(t, g.EnforceRelease(context.Background(), kv))
+	assert.NoError(t, g.Refusal())
+	assert.Equal(t, []string{ReleasePrefix + "1/0.58.0-alpha"}, ownReleaseKeys(t, kv))
+}
+
+func TestEnforceRelease_PassedCheckLeavesOneAcceptedRecord(t *testing.T) {
+	t.Cleanup(release.SetForTesting("0.60.0-alpha"))
+	kv := newMemKV()
+	for _, k := range []string{"1/0.59.0-alpha", "1/0.60.0-alpha" + releasePendingSuffix} {
+		_, err := kv.PutIfAbsent(context.Background(), ReleasePrefix+k, []byte("n1:7000"))
+		require.NoError(t, err)
+	}
+	require.NoError(t, newGate(t, threeNodes()).EnforceRelease(context.Background(), kv))
+	assert.Equal(t, []string{ReleasePrefix + "1/0.60.0-alpha"}, ownReleaseKeys(t, kv))
+}
+
+func TestAdmitReplica_MemberProvisionalReleaseIsItsRelease(t *testing.T) {
+	t.Cleanup(release.SetForTesting("0.59.0-alpha"))
+	store, kv := newLeaseStore(), newMemKV()
+	store.advertiseRelease(t, 2, "n2:7000", "0.58.0-alpha")
+	store.advertiseRelease(t, 3, "n3:7000", "0.59.0-alpha")
+	_, err := kv.PutIfAbsent(context.Background(), ReleasePrefix+"2/0.58.0-alpha"+releasePendingSuffix, []byte("n2:7000"))
+	require.NoError(t, err)
+	g := newGate(t, threeNodes())
+	require.NoError(t, g.Start(context.Background(), kv, store))
+	store.expire(2)
+	store.advertiseRelease(t, 4, "n4:7000", "0.60.0-alpha")
+	require.NoError(t, g.reseed(context.Background(), 0, store))
+
+	var gap *release.GapError
+	require.ErrorAs(t, g.AdmitReplica(systemShard, "n4:7000"), &gap)
+	assert.Equal(t, "0.58.0-alpha", gap.Local)
 }
 
 func TestUnknownMemberReleaseError_NamesTheMember(t *testing.T) {

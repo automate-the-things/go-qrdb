@@ -355,6 +355,11 @@ const (
 	// member, valued with its raft address. A member's gate writes its own
 	// key once it is committed, so its release outlives its advertisement
 	// lease and a joiner is still compared against an offline member.
+	// A restart writes "{ReleasePrefix}{replicaID}/{release}/pending"
+	// (releasePendingSuffix) before its gap check: every reader takes it as
+	// that member's release, but the member's own history ignores its
+	// provisional records of other releases, so a refused attempt whose
+	// record could not be withdrawn never refuses the previous binary.
 	ReleasePrefix = "__sys:cluster/features/releases/"
 
 	// ReleaseIntentPrefix is where a leader claims a bound system-shard
@@ -1439,8 +1444,8 @@ func (g *Gate) recordRelease(ctx context.Context, kv ActivationKV) error {
 	if err != nil {
 		return err
 	}
-	// The running release is persisted before any earlier record of this
-	// member is removed: a crash or a failed write between the two leaves
+	// The running release is persisted, accepted, before any other record
+	// of this member (its provisional one included) is removed: a crash or a failed write between the two leaves
 	// both on record, never neither, so the history a later restart checks
 	// is never lost.
 	recorded, stale := slices.Contains(keys, key), false
@@ -1595,14 +1600,45 @@ func listReleases(ctx context.Context, kv ActivationKV) ([]string, error) {
 func parseReleases(keys []string) map[uint64][]string {
 	releases := make(map[uint64][]string, len(keys))
 	for _, k := range keys {
-		idText, rel, ok := strings.Cut(strings.TrimPrefix(k, ReleasePrefix), "/")
-		id, err := strconv.ParseUint(idText, 10, 64)
-		if !ok || err != nil || rel == "" || !strings.HasPrefix(k, ReleasePrefix) {
+		id, rel, _, ok := parseReleaseKey(k)
+		if !ok {
 			continue
 		}
 		releases[id] = append(releases[id], rel)
 	}
 	return releases
+}
+
+// releasePendingSuffix marks a provisional release record: one a restart
+// writes before its gap check and that only a passed check makes accepted
+// (see EnforceRelease).
+const releasePendingSuffix = "/pending"
+
+// parseReleaseKey reads a release record key: the member's replica ID, its
+// release, and whether the record is provisional. A release holds no "/".
+func parseReleaseKey(k string) (id uint64, rel string, pending bool, ok bool) {
+	rest, found := strings.CutPrefix(k, ReleasePrefix)
+	if !found {
+		return 0, "", false, false
+	}
+	rest, pending = strings.CutSuffix(rest, releasePendingSuffix)
+	idText, rel, found := strings.Cut(rest, "/")
+	id, err := strconv.ParseUint(idText, 10, 64)
+	if !found || err != nil || rel == "" || strings.Contains(rel, "/") {
+		return 0, "", false, false
+	}
+	return id, rel, pending, true
+}
+
+// acceptedReleases is parseReleases for one member's accepted records only.
+func acceptedReleases(keys []string, member uint64) []string {
+	var rels []string
+	for _, k := range keys {
+		if id, rel, pending, ok := parseReleaseKey(k); ok && !pending && id == member {
+			rels = append(rels, rel)
+		}
+	}
+	return rels
 }
 
 // checkRestartRelease refuses, with the *release.GapError admission
@@ -1614,8 +1650,9 @@ func parseReleases(keys []string) map[uint64][]string {
 // data directory on a new binary -- 0.58 to 0.60 in an all-0.59 cluster, an
 // upgrade that skips a release -- is judged here, before it records its
 // release or serves. Another member's release is its live advertisement's,
-// else the releases it recorded under ReleasePrefix; this node's is every
-// release it recorded or still advertises; a live record without a release
+// else the releases it recorded under ReleasePrefix (provisional records
+// included); this node's is every release it recorded as accepted or still
+// advertises, never its own provisional records; a live record without a release
 // is a gap. A member with neither is skipped: a cold restart of a cluster
 // whose members have not recorded a release yet must still come up. A node
 // that is not yet a member is left to admission. A membership or recorded
@@ -1668,9 +1705,13 @@ func (g *Gate) checkRestartRelease(ctx context.Context, kv ActivationKV) error {
 		recs := liveRecords(view, m.id, m.addr)
 		live := announcedReleases(recs)
 		if m.id == g.self.ReplicaID {
-			// This node's own record is the release its data directory
-			// last ran: the upgrade itself must be to an adjacent release.
-			rels = append(slices.Clone(rels), live...)
+			// This node's own accepted record is the release its data
+			// directory last ran: the upgrade itself must be to an
+			// adjacent release. Its provisional records are attempts
+			// that never passed this check (a refused binary whose
+			// record was not withdrawn): they are not its history, so
+			// the previous binary still restarts.
+			rels = append(acceptedReleases(keys, m.id), live...)
 		} else if len(recs) > 0 {
 			rels = live
 		}
@@ -1854,20 +1895,35 @@ func (g *Gate) EnforceRelease(ctx context.Context, kv ActivationKV) error {
 	// The running release is written before it is checked: an admission
 	// claims its intent before it lists the records, and this restart
 	// records before it lists the intents, so of the two at least one sees
-	// the other (see claimRelease). A record already on file needs no
-	// write. A check that refuses deletes the record only when this call
-	// created it, never an earlier one.
-	key := ReleasePrefix + strconv.FormatUint(self.ReplicaID, 10) + "/" + release.Version()
+	// the other (see claimRelease). The record written here is provisional
+	// ("/pending"): admission reads it as this member's release, but this
+	// member's own history does not, and only a passed check makes it
+	// accepted (recordRelease). A record already accepted needs no write.
+	own := ReleasePrefix + strconv.FormatUint(self.ReplicaID, 10) + "/"
+	key := own + release.Version()
+	pending := key + releasePendingSuffix
 	keys, err := listReleases(ctx, kv)
 	if err != nil {
 		return err
 	}
-	created := false
+	// Provisional records of other releases are refused attempts of other
+	// binaries on this data directory (only this replica writes them)
+	// whose withdrawal failed: remove them, under their own deadline.
+	keys = slices.DeleteFunc(keys, func(k string) bool {
+		if !strings.HasPrefix(k, own) || !strings.HasSuffix(k, releasePendingSuffix) || k == pending {
+			return false
+		}
+		return g.withdrawRelease(ctx, kv, k) == nil
+	})
+	provisional := false
 	if !slices.Contains(keys, key) {
-		if created, err = kv.PutIfAbsent(ctx, key, []byte(self.Address)); err != nil {
+		provisional = true
+		if _, err := kv.PutIfAbsent(ctx, pending, []byte(self.Address)); err != nil {
 			return &StoreError{Op: "record release", Err: err}
 		}
-		keys = append(keys, key)
+		if !slices.Contains(keys, pending) {
+			keys = append(keys, pending)
+		}
 	}
 	// Intents this node claimed in an earlier process for candidates that
 	// never joined (a crash between claim and outcome, or a failed
@@ -1877,10 +1933,13 @@ func (g *Gate) EnforceRelease(ctx context.Context, kv ActivationKV) error {
 	// another claimant's intents stay.
 	g.retireIntents(ctx, kv, self, parseReleases(keys))
 	if err := g.checkRestartRelease(ctx, kv); err != nil {
-		if created {
-			if derr := kv.Delete(ctx, key); derr != nil {
-				g.logger.Error("feature gate: refused release record not withdrawn", "key", key, "error", derr)
-			}
+		// The refused release's provisional record is withdrawn whether
+		// this call or an earlier attempt of the same binary wrote it, and
+		// under its own deadline: the attempt's may be what ended the
+		// check. A withdrawal that still fails leaves a provisional record
+		// the next start of any binary removes.
+		if provisional {
+			_ = g.withdrawRelease(ctx, kv, pending)
 		}
 		var gap *release.GapError
 		if errors.As(err, &gap) {
@@ -1890,14 +1949,29 @@ func (g *Gate) EnforceRelease(ctx context.Context, kv ActivationKV) error {
 	}
 	// The running release must be on record before the node reports the
 	// check passed: an unrecorded release would let the next binary skip
-	// the gap check against it. recordRelease now only removes this
-	// member's earlier records and reloads the history. Every record
-	// failure refuses the start.
+	// the gap check against it. recordRelease writes the accepted record,
+	// then removes this member's other records (the provisional one
+	// included) and reloads the history. Every record failure refuses the
+	// start.
 	if err := g.recordRelease(ctx, kv); err != nil {
 		var notMember *NotAMemberError
 		if errors.As(err, &notMember) {
 			return nil
 		}
+		return err
+	}
+	return nil
+}
+
+// withdrawRelease deletes one of this member's provisional release records
+// under a deadline of its own, independent of the caller's: a cleanup must
+// not fail because the attempt it cleans up after ran out of time. A
+// failure is logged and returned; it is never fatal.
+func (g *Gate) withdrawRelease(ctx context.Context, kv ActivationKV, key string) error {
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), admitReadTimeout)
+	defer cancel()
+	if err := kv.Delete(cctx, key); err != nil {
+		g.logger.Error("feature gate: provisional release record not withdrawn", "key", key, "error", err)
 		return err
 	}
 	return nil
