@@ -22,6 +22,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 )
 
@@ -198,6 +199,71 @@ func TestMVCCEngine_MovePrefix_FailedCompareWritesNothing(t *testing.T) {
 	}
 	if v, _ := mvccValue(t, eng, "p/1"); v != "changed" {
 		t.Fatalf("p/1 = %q, want the newer write", v)
+	}
+}
+
+// leasedMoveEntry is a move of src to dst whose one extra op puts key=value
+// bound to leaseID.
+func leasedMoveEntry(t *testing.T, idx uint64, src, dst string, expected int64, key, value string, leaseID int64) sm.Entry {
+	t.Helper()
+	op, err := protocol.EncodeOp(protocol.OpMVCCPut, []byte(key), []byte(value), nil, leaseID)
+	if err != nil {
+		t.Fatalf("EncodeOp: %v", err)
+	}
+	cmd, err := protocol.EncodeMVCCMovePrefix([]byte(src), []byte(dst), expected, [][]byte{op}, nil)
+	if err != nil {
+		t.Fatalf("EncodeMVCCMovePrefix: %v", err)
+	}
+	return sm.Entry{Index: idx, Cmd: cmd}
+}
+
+// An extra put naming a granted lease binds its key to the lease: revoking
+// the lease deletes it, as for a plain put with that lease.
+func TestMVCCEngine_MovePrefix_ExtraPutKeepsItsLease(t *testing.T) {
+	lr := lease.NewLessor()
+	eng, stg := newMVCCEngine(t, WithMVCCLessor(lr))
+	defer func() { _ = stg.Close() }()
+	defer func() { _ = eng.Close(context.Background()) }()
+	seedMVCC(t, eng, "s/a")
+	id := int64(applyLeaseCmd(t, eng, 10, mustEncode(protocol.EncodeLeaseGrant(60))).Value)
+
+	applyLeaseCmd(t, eng, 11, leasedMoveEntry(t, 11, "s/", "p/", 1, "meta", "m2", id).Cmd)
+	if !mvccLive(t, eng, "p/a") || mvccLive(t, eng, "s/a") {
+		t.Fatal("the move did not move s/a to p/a")
+	}
+	if got := lr.LeaseOf([]byte("meta")); got != id {
+		t.Fatalf("meta bound to lease %d, want %d", got, id)
+	}
+	applyLeaseCmd(t, eng, 12, mustEncode(protocol.EncodeLeaseRevoke(id)))
+	if mvccLive(t, eng, "meta") {
+		t.Fatal("revoking the lease left the key the move bound to it")
+	}
+	if !mvccLive(t, eng, "p/a") {
+		t.Fatal("revoking the lease deleted a moved key it never held")
+	}
+}
+
+// An extra put naming a lease that does not exist refuses the whole move:
+// nothing is written, the source stays and the destination stays empty.
+func TestMVCCEngine_MovePrefix_UnknownLeaseWritesNothing(t *testing.T) {
+	eng, stg := newMVCCEngine(t, WithMVCCLessor(lease.NewLessor()))
+	defer func() { _ = stg.Close() }()
+	defer func() { _ = eng.Close(context.Background()) }()
+	seedMVCC(t, eng, "s/a", "s/b")
+	before := eng.Store().CurrentRevision()
+
+	results := applyMVCCEntries(t, eng, []sm.Entry{leasedMoveEntry(t, 10, "s/", "p/", 2, "meta", "m2", 4242)})
+	if _, refused := protocol.DecodeAppError(results[0].Data); !refused {
+		t.Fatalf("result = %+v, want a refusal for an unknown lease", results[0])
+	}
+	if got := eng.Store().CurrentRevision(); got != before {
+		t.Fatalf("revision = %d, want %d: a refused move writes nothing", got, before)
+	}
+	if !mvccLive(t, eng, "s/a") || !mvccLive(t, eng, "s/b") || mvccLive(t, eng, "p/a") || mvccLive(t, eng, "p/b") {
+		t.Fatal("a refused move moved a key")
+	}
+	if mvccLive(t, eng, "meta") {
+		t.Fatal("a refused move applied its extra op")
 	}
 }
 

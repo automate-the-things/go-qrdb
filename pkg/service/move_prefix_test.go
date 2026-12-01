@@ -91,7 +91,10 @@ func TestMVCCKVService_MovePrefix_RefusedUntilTheGateIsActive(t *testing.T) {
 func TestMVCCKVService_MovePrefix_ProposesTheMove(t *testing.T) {
 	inner, cmds := recordingHost(sm.Result{Value: 7})
 	host := &gatedHost{mockHost: inner, enabled: map[uint64]bool{1: true}}
-	rev, err := NewMVCCKVService(host, 1).(*MVCCKVService).MovePrefix(context.Background(), validMoveRequest())
+	req := validMoveRequest()
+	// An extra put naming a lease keeps it: the move binds the key to it.
+	req.Ops = append(req.Ops, Op{Type: OpPut, Key: []byte("t/db/leased"), Value: []byte("l"), LeaseID: 42})
+	rev, err := NewMVCCKVService(host, 1).(*MVCCKVService).MovePrefix(context.Background(), req)
 	if err != nil || rev != 7 {
 		t.Fatalf("MovePrefix = (%d, %v), want (7, nil)", rev, err)
 	}
@@ -102,9 +105,10 @@ func TestMVCCKVService_MovePrefix_ProposesTheMove(t *testing.T) {
 	if err != nil || string(src) != "t/db/s/1/" || string(dst) != "t/db/p/" || expected != 3 {
 		t.Fatalf("the proposed command decodes as %q %q %d %v", src, dst, expected, err)
 	}
-	if len(ops) != 2 || ops[0].Type != protocol.OpMVCCPut || string(ops[0].Key) != "t/db/meta" ||
+	if len(ops) != 3 || ops[0].Type != protocol.OpMVCCPut || string(ops[0].Key) != "t/db/meta" ||
 		string(ops[0].Value) != "m2" || ops[0].LeaseID != 0 ||
-		ops[1].Type != protocol.OpMVCCDelete || string(ops[1].Key) != "t/db/p/9" {
+		ops[1].Type != protocol.OpMVCCDelete || string(ops[1].Key) != "t/db/p/9" ||
+		ops[2].Type != protocol.OpMVCCPut || string(ops[2].Key) != "t/db/leased" || ops[2].LeaseID != 42 {
 		t.Fatalf("the proposed ops are %+v", ops)
 	}
 	if len(cmps) != 2 ||

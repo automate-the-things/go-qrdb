@@ -925,7 +925,7 @@ func (s *MVCCKVService) MovePrefix(ctx context.Context, req *MovePrefixRequest) 
 	}
 	ops := make([][]byte, len(req.Ops))
 	for i, op := range req.Ops {
-		encoded, err := encodeServiceOp(Op{Type: op.Type, Key: op.Key, Value: op.Value})
+		encoded, err := encodeServiceOp(Op{Type: op.Type, Key: op.Key, Value: op.Value, LeaseID: op.LeaseID})
 		if err != nil {
 			return 0, &EncodeRequestError{Err: err}
 		}
