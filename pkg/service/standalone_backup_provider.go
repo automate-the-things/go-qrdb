@@ -202,6 +202,9 @@ type LocalUnitProvider struct {
 	// RestoreUnit across its whole import, so a capture never sees a unit
 	// half restored. Restore's own writes do not pass the write fence.
 	serial *sync.Mutex
+	// onCaptureWait, when set (tests), runs as Capture is about to wait
+	// for serial.
+	onCaptureWait func()
 }
 
 // NewLocalUnitProvider builds the provider over a node-wide write fence, the
@@ -236,6 +239,20 @@ func (p *LocalUnitProvider) Units(ctx context.Context) ([]BackupUnit, error) {
 // Capture opens one snapshot per unit inside one fence, records the audit
 // trail offset there, releases the fence and streams every unit outside it.
 func (p *LocalUnitProvider) Capture(ctx context.Context, units []BackupUnit) (*StandaloneCapture, error) {
+	// serial is taken before the units are listed and their catalog records
+	// read: a restore holds it from the moment it creates a tenant until
+	// that tenant's catalog record is in, so a capture never lists a unit
+	// whose record is still missing.
+	if p.onCaptureWait != nil {
+		p.onCaptureWait()
+	}
+	p.serial.Lock()
+	serialHeld := true
+	defer func() {
+		if serialHeld {
+			p.serial.Unlock()
+		}
+	}()
 	srcs, err := p.sources(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -276,15 +293,14 @@ func (p *LocalUnitProvider) Capture(ctx context.Context, units []BackupUnit) (*S
 		catalogs[i] = record
 	}
 
-	p.serial.Lock()
 	release, err := p.fence.Acquire(ctx)
 	if err != nil {
-		p.serial.Unlock()
 		return nil, err
 	}
 	unfenced := release
 	release = func() {
 		unfenced()
+		serialHeld = false
 		p.serial.Unlock()
 	}
 	snaps := make([]storage.Snapshot, 0, len(selected))

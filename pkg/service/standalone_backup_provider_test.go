@@ -925,6 +925,125 @@ func TestStandaloneBackup_CaptureWaitsForRestore(t *testing.T) {
 	assertSameStore(t, "acme home", home, again["acme"].home)
 }
 
+// heldCatalog is a tenant unit's catalog record; onRestore runs as a restore
+// is about to write the record, onRead as a capture reads it.
+type heldCatalog struct {
+	mu        sync.Mutex
+	record    []byte
+	onRestore func()
+	onRead    func()
+}
+
+func (c *heldCatalog) ReadRecord(context.Context) ([]byte, error) {
+	if c.onRead != nil {
+		c.onRead()
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]byte(nil), c.record...), nil
+}
+
+func (c *heldCatalog) RestoreRecord(_ context.Context, record []byte) error {
+	if c.onRestore != nil {
+		c.onRestore()
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.record = append([]byte(nil), record...)
+	return nil
+}
+
+// TestStandaloneBackup_CaptureListsNoTenantBeforeItsRecord pins Codex round 5
+// finding 2: an online restore creates a tenant (its barrier is registered,
+// so the node lists it) and is held before it writes the tenant's catalog
+// record. A --tenant capture started in that window waits for the restore
+// before it lists units or reads catalog records, so the unit it captures
+// carries the restored record, never a nil one.
+func TestStandaloneBackup_CaptureListsNoTenantBeforeItsRecord(t *testing.T) {
+	ctx := context.Background()
+	fence := BackupFenceFunc(func(context.Context) (func(), error) { return func() {}, nil })
+	acme := BackupUnit{Kind: BackupUnitTenant, TenantID: "acme"}
+
+	home := memory.NewStorage()
+	if err := home.Set([]byte("home/key"), []byte("home-value")); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+	srcCatalog := &heldCatalog{record: []byte("acme-record")}
+	srcProv := NewLocalUnitProvider(fence, func(context.Context, []BackupUnit) ([]StandaloneUnitSource, error) {
+		return []StandaloneUnitSource{{Unit: acme, Store: home, Catalog: srcCatalog}}, nil
+	}, "")
+	seed, err := srcProv.Capture(ctx, []BackupUnit{acme})
+	if err != nil {
+		t.Fatalf("source Capture: %v", err)
+	}
+
+	var mu sync.Mutex
+	var dstHome storage.Storage
+	dstCatalog := &heldCatalog{}
+	dprov := NewLocalUnitProvider(fence, func(_ context.Context, create []BackupUnit) ([]StandaloneUnitSource, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		created := false
+		if len(create) > 0 && dstHome == nil {
+			dstHome, created = memory.NewStorage(), true
+		}
+		if dstHome == nil {
+			return nil, nil
+		}
+		return []StandaloneUnitSource{{Unit: acme, Store: dstHome, Catalog: dstCatalog, Created: created}}, nil
+	}, "")
+
+	readDuringRestore := make(chan struct{}, 1)
+	waiting := make(chan struct{}, 1)
+	restoring := true
+	dstCatalog.onRead = func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if restoring {
+			readDuringRestore <- struct{}{}
+		}
+	}
+	dprov.onCaptureWait = func() { waiting <- struct{}{} }
+	type captured struct {
+		out *StandaloneCapture
+		err error
+	}
+	done := make(chan captured, 1)
+	dstCatalog.onRestore = func() {
+		// The tenant exists on the node; its record is not in yet.
+		go func() {
+			out, cerr := dprov.Capture(ctx, []BackupUnit{acme})
+			done <- captured{out, cerr}
+		}()
+		<-waiting
+		select {
+		case <-readDuringRestore:
+			t.Error("the capture read the tenant's catalog record while the restore was writing it")
+		default:
+		}
+		mu.Lock()
+		restoring = false
+		mu.Unlock()
+	}
+	if err := dprov.RestoreUnit(ctx, acme, seed.Units[0].Data); err != nil {
+		t.Fatalf("RestoreUnit: %v", err)
+	}
+	c := <-done
+	if c.err != nil {
+		t.Fatalf("concurrent Capture: %v", c.err)
+	}
+	if len(c.out.Units) != 1 {
+		t.Fatalf("concurrent Capture units = %d, want 1", len(c.out.Units))
+	}
+	_, _, record, err := decodeUnitParts(c.out.Units[0].Data)
+	if err != nil {
+		t.Fatalf("decodeUnitParts: %v", err)
+	}
+	if string(record) != "acme-record" {
+		t.Fatalf("captured catalog record = %q, want acme-record", record)
+	}
+}
+
 // fenceChecked fails the test when a shard unit is exported outside the
 // provider's write fence.
 type fenceChecked struct {
