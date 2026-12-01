@@ -117,3 +117,32 @@ func TestEmitOnce_ExistingMatchIsReportedOnlyOnceSynced(t *testing.T) {
 		})
 	}
 }
+
+// TestEmitOnce_DedupsAcrossRotatedArchives: an event that ordinary traffic
+// rotated into an archive before the retry is still found (go-qrdb#1783).
+func TestEmitOnce_DedupsAcrossRotatedArchives(t *testing.T) {
+	l, err := NewFileLogger(t.TempDir()+"/audit.log", WithMaxBytes(512))
+	if err != nil {
+		t.Fatalf("NewFileLogger: %v", err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	ctx := context.Background()
+	if got, err := l.EmitOnce(ctx, keyedDeletion("x"), "deletion_id"); err != nil || !got {
+		t.Fatalf("first EmitOnce = %v, %v; want appended", got, err)
+	}
+	for i := 0; i < 8; i++ {
+		if err := l.Emit(ctx, AuditEvent{TenantID: "acme", Resource: "kv", Action: "put", Outcome: OutcomeSuccess}); err != nil {
+			t.Fatalf("Emit %d: %v", i, err)
+		}
+	}
+	active, err := scanFile(l.dir, l.path, Filter{TenantID: "acme", Action: "tenant_deleted"})
+	if err != nil || len(active) != 0 {
+		t.Fatalf("active file tenant_deleted = %v, %v; want the event rotated out", active, err)
+	}
+	if got, err := l.EmitOnce(ctx, keyedDeletion("x"), "deletion_id"); err != nil || got {
+		t.Fatalf("retry EmitOnce = %v, %v; want false, nil", got, err)
+	}
+	if n := countKeyed(t, l, "x"); n != 1 {
+		t.Fatalf("events with deletion_id x across the rotation set = %d, want one", n)
+	}
+}

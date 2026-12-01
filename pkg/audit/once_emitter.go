@@ -47,35 +47,43 @@ func (r *RingBuffer) EmitOnce(_ context.Context, ev AuditEvent, attr string) (bo
 	return true, nil
 }
 
-// EmitOnce appends ev unless the active file already holds the same keyed
-// event. The scan and the append run under the writer's lock, so no other
-// Emit or EmitOnce of this logger can interleave between them. A match is
-// reported only once the file is synced (with syncPerWrite): a line an
-// earlier append wrote but whose fsync failed is readable without being
-// durable.
+// EmitOnce appends ev unless the retained rotation set -- the archives and
+// the active file -- already holds the same keyed event. The scan and the
+// append run under the writer's lock, so no other Emit or EmitOnce of this
+// logger can interleave between them. A match in the active file is reported
+// only once the file is synced (with syncPerWrite): a line an earlier append
+// wrote but whose fsync failed is readable without being durable. A match in
+// an archive needs no sync, because rotate syncs the file before renaming it.
 func (l *ChainFileLogger) EmitOnce(_ context.Context, ev AuditEvent, attr string) (bool, error) {
 	if ev.Timestamp.IsZero() {
 		ev.Timestamp = time.Now().UTC()
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	have, err := scanFile(l.dir, l.path, Filter{TenantID: ev.TenantID, Resource: ev.Resource, Action: ev.Action})
+	paths, _, err := rotationSetFiles(l.dir, l.path)
 	if err != nil {
 		return false, &WriteError{Backend: l.path, Err: err}
 	}
-	for _, h := range have {
-		if !sameKeyedEvent(h, ev, attr) {
-			continue
+	f := Filter{TenantID: ev.TenantID, Resource: ev.Resource, Action: ev.Action}
+	for _, p := range paths {
+		have, err := scanFile(l.dir, p, f)
+		if err != nil {
+			return false, &WriteError{Backend: l.path, Err: err}
 		}
-		if l.syncPerWrite {
-			if err := l.ensureOpen(); err != nil {
-				return false, &WriteError{Backend: l.path, Err: err}
+		for _, h := range have {
+			if !sameKeyedEvent(h, ev, attr) {
+				continue
 			}
-			if err := l.sync(); err != nil {
-				return false, &WriteError{Backend: l.path, Err: err}
+			if p == l.path && l.syncPerWrite {
+				if err := l.ensureOpen(); err != nil {
+					return false, &WriteError{Backend: l.path, Err: err}
+				}
+				if err := l.sync(); err != nil {
+					return false, &WriteError{Backend: l.path, Err: err}
+				}
 			}
+			return false, nil
 		}
-		return false, nil
 	}
 	if err := l.emitLocked(ev); err != nil {
 		return false, err

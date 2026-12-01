@@ -489,6 +489,40 @@ func TestDeleteTenant_UnsyncedFileTrailIsNotDelivered(t *testing.T) {
 	}
 }
 
+// TestDeleteTenant_AppendedEventRotatedBeforeRetryIsNotDuplicated: a pass
+// whose append reached the file but whose delivery was not recorded leaves
+// the event to be found by the retry, even after ordinary traffic rotated it
+// into an archive (go-qrdb#1783).
+func TestDeleteTenant_AppendedEventRotatedBeforeRetryIsNotDuplicated(t *testing.T) {
+	for mode, build := range identityTeardownModes(t) {
+		t.Run(mode, func(t *testing.T) {
+			ctx := adminCtx()
+			f := newTeardownFixture(t, ctx, build(t), false, true)
+			trail := newSyncFaultFileTrail(t, audit.WithMaxBytes(512))
+			trail.failSyncs = 1
+			f.svc.SetTeardownAuditor(NewTeardownAuditor(trail))
+
+			if err := f.svc.DeleteTenant(ctx, "acme"); !errors.Is(err, errSyncFault) {
+				t.Fatalf("first DeleteTenant = %v, want the delivery fault", err)
+			}
+			for i := 0; i < 8; i++ {
+				if err := trail.Emit(ctx, audit.AuditEvent{TenantID: "beta", Resource: "kv", Action: "put", Outcome: audit.OutcomeSuccess}); err != nil {
+					t.Fatalf("Emit %d: %v", i, err)
+				}
+			}
+			if _, files := trail.deletedInRotationSet(t); files < 2 {
+				t.Fatalf("trail files = %d, want the event rotated into an archive", files)
+			}
+			if err := f.svc.DeleteTenant(ctx, "acme"); err != nil {
+				t.Fatalf("re-issued DeleteTenant: %v", err)
+			}
+			if n, _ := trail.deletedInRotationSet(t); n != 1 {
+				t.Fatalf("tenant_deleted events across the rotation set = %d, want one", n)
+			}
+		})
+	}
+}
+
 // An undone create is torn down through the same path but is not a
 // tenant_deleted.
 func TestUndoCreateTenant_EmitsNoTenantDeleted(t *testing.T) {
