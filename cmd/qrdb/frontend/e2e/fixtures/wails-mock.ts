@@ -197,6 +197,8 @@ export interface MockState {
    * answers 501 when called with one of them.
    */
   noRevisionDatabases?: string[];
+  /** Users UserBinding.List answers ahead of the ones created in the session. */
+  users?: { id: string; username: string; tenant: string; tenantId: string; lifecycle: string; createdAt: string; updatedAt: string }[];
   /** Retired tenants TenantBinding.ListDeleted answers (Go snake_case record). */
   deletedTenants?: { id: string; name?: string; isolation_type?: string; deleted_at: string }[];
   /** The report TenantBinding.ReconcileDeleted answers (default: nothing to reclaim). */
@@ -2084,7 +2086,8 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
           },
           List: async () => {
             maybeReject("UserBinding.List");
-            const users = Array.from(userStore.values());
+            // Seeded users (decimal IDs, as the server issues) come first.
+            const users = [...(getState().users ?? []), ...userStore.values()];
             return { users, total: users.length };
           },
           Enable: async (id: string) => {

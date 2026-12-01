@@ -4,11 +4,9 @@
 
   PoliciesPage: the caller tenant's ABAC policies. Select one to open its
   sheet. Deep links: #/access/policies?sheet=policy-<policy name>, ?sheet=new.
-  REST only: the desktop client has no ABAC binding, so the page says so.
 -->
 <script lang="ts">
   import type { AbacPolicy, Client } from "@qrdb/sdk";
-  import { NotImplementedError } from "@qrdb/sdk";
   import { onMount } from "svelte";
   import { Plus, ScrollText } from "@lucide/svelte";
   import { Button, EmptyState, StatusDot, Table, type Column } from "../../../../components/ui";
@@ -23,7 +21,6 @@
 
   let policies: AbacPolicy[] = $state([]);
   let loading = $state(true);
-  let unsupported = $state(false);
 
   const columns: readonly Column<AbacPolicy>[] = [
     { id: "name", label: "Name", value: (p) => p.metadata.name, sortable: true },
@@ -44,11 +41,7 @@
     try {
       policies = await client.policies.list();
     } catch (err: unknown) {
-      if (err instanceof NotImplementedError) {
-        unsupported = true;
-      } else {
-        showToast("error", errorText(err, "The policies did not load. Check the connection and refresh."));
-      }
+      showToast("error", errorText(err, "The policies did not load. Check the connection and refresh."));
     } finally {
       loading = false;
     }
@@ -59,20 +52,11 @@
 
 <PageHead title="Policies" description="Attribute-based rules that allow or deny actions on resources.">
   {#snippet actions()}
-    {#if !unsupported}
-      <Button variant="primary" icon={Plus} onclick={() => openSheet("new")} data-testid="policies-create">Create policy</Button>
-    {/if}
+    <Button variant="primary" icon={Plus} onclick={() => openSheet("new")} data-testid="policies-create">Create policy</Button>
   {/snippet}
 </PageHead>
 
-{#if unsupported}
-  <EmptyState
-    icon={ScrollText}
-    title="Policies run over the REST API only"
-    description="Connect to a daemon over the web client, or use the qrdb CLI, to manage ABAC policies."
-    data-testid="policies-unsupported"
-  />
-{:else if !loading && policies.length === 0}
+{#if !loading && policies.length === 0}
   <EmptyState
     icon={ScrollText}
     title="No policies yet"
@@ -109,7 +93,7 @@
   </Table>
 {/if}
 
-{#if (sheet === "new" || sheetPolicyName !== null) && !unsupported}
+{#if sheet === "new" || sheetPolicyName !== null}
   {#key sheet}
     <PolicySheet {client} name={sheetPolicyName} onclose={closeSheet} onsaved={() => void load()} />
   {/key}

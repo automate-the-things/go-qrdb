@@ -4,12 +4,12 @@
 
   DeletedTenants: the retired tenant ids (GET /v1/tenants/deleted/list), a
   page at a time, and reconcile (POST /v1/tenants/deleted/reconcile), which
-  removes what deleted tenants left on this node. Both are REST only: the
-  desktop client has no binding for them, so the section says so.
+  removes what deleted tenants left on this node. The desktop client runs
+  both over its tenant binding.
 -->
 <script lang="ts">
   import type { Client, DeletedTenant, ReconcileDeletedTenantsReport } from "@qrdb/sdk";
-  import { NotImplementedError, TransportError } from "@qrdb/sdk";
+  import { TransportError } from "@qrdb/sdk";
   import { onMount } from "svelte";
   import { RefreshCw } from "@lucide/svelte";
   import { Button, ConfirmDialog, Table, type Column } from "../../../../components/ui";
@@ -25,7 +25,6 @@
   let nextToken = $state("");
   let loading = $state(true);
   let error = $state("");
-  let unsupported = $state(false);
   let confirmReconcile = $state(false);
   let reconciling = $state(false);
   let report: ReconcileDeletedTenantsReport | null = $state(null);
@@ -46,9 +45,7 @@
       nextToken = page.nextPageToken ?? "";
       error = "";
     } catch (err: unknown) {
-      if (err instanceof NotImplementedError) {
-        unsupported = true;
-      } else if (err instanceof TransportError && [404, 501, 503].includes(err.statusCode ?? 0)) {
+      if (err instanceof TransportError && [404, 501, 503].includes(err.statusCode ?? 0)) {
         // A daemon without tenancy has no deleted tenants: an empty list.
         rows = [];
         nextToken = "";
@@ -83,18 +80,12 @@
 
 <Panel title="Deleted tenants" data-testid="deleted-tenants">
   {#snippet actions()}
-    {#if !unsupported}
-      <Button size="sm" variant="ghost" icon={RefreshCw} busy={loading} onclick={() => void load()} aria-label="Refresh the deleted tenants">
-        Refresh
-      </Button>
-      <Button size="sm" onclick={() => (confirmReconcile = true)} data-testid="deleted-tenants-reconcile">Reconcile</Button>
-    {/if}
+    <Button size="sm" variant="ghost" icon={RefreshCw} busy={loading} onclick={() => void load()} aria-label="Refresh the deleted tenants">
+      Refresh
+    </Button>
+    <Button size="sm" onclick={() => (confirmReconcile = true)} data-testid="deleted-tenants-reconcile">Reconcile</Button>
   {/snippet}
-  {#if unsupported}
-    <p class="text-sm text-lichen" data-testid="deleted-tenants-unsupported">
-      The deleted tenants are listed over the REST API only. Use the qrdb CLI or the web client.
-    </p>
-  {:else if error !== ""}
+  {#if error !== ""}
     <p class="text-sm text-wax" role="alert" data-testid="deleted-tenants-error">{error}</p>
   {:else}
     <div class="flex flex-col gap-3">

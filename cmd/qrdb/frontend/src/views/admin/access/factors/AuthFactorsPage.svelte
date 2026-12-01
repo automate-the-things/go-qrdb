@@ -7,11 +7,9 @@
   #/access/auth-factors?sheet=factor-<factor id>, ?sheet=new (for the picked user).
   PINs are not listed here: they are held by the node's PIN custody backend
   and set at barrier init, with no REST API, so the page says so.
-  REST only: the desktop client has no factor binding.
 -->
 <script lang="ts">
   import type { Client, UserAuthFactor } from "@qrdb/sdk";
-  import { NotImplementedError } from "@qrdb/sdk";
   import { onMount } from "svelte";
   import { KeyRound, Plus } from "@lucide/svelte";
   import { Button, EmptyState, Field, Select, StatusDot, Table, type Column, type Option } from "../../../../components/ui";
@@ -30,7 +28,6 @@
   let factors: UserAuthFactor[] = $state([]);
   let factorSetVersion = $state(0);
   let loading = $state(false);
-  let unsupported = $state(false);
 
   const columns: readonly Column<UserAuthFactor>[] = [
     { id: "type", label: "Type", sortable: true },
@@ -88,11 +85,7 @@
       factorSetVersion = list.factorSetVersion;
     } catch (err: unknown) {
       if (!current()) return;
-      if (err instanceof NotImplementedError) {
-        unsupported = true;
-      } else {
-        showToast("error", errorText(err, "The factors did not load. Check the connection and refresh."));
-      }
+      showToast("error", errorText(err, "The factors did not load. Check the connection and refresh."));
     } finally {
       if (current()) loading = false;
     }
@@ -103,86 +96,75 @@
 
 <PageHead title="Auth factors" description="The sign-in factors each user holds: certificates, security keys and smart cards.">
   {#snippet actions()}
-    {#if !unsupported}
-      <Button variant="primary" icon={Plus} disabled={userId === ""} onclick={() => openSheet("new")} data-testid="factors-add">
-        Add factor
-      </Button>
-    {/if}
+    <Button variant="primary" icon={Plus} disabled={userId === ""} onclick={() => openSheet("new")} data-testid="factors-add">
+      Add factor
+    </Button>
   {/snippet}
 </PageHead>
 
-{#if unsupported}
-  <EmptyState
-    icon={KeyRound}
-    title="Auth factors run over the REST API only"
-    description="Connect to a daemon over the web client, or use the qrdb CLI, to manage sign-in factors."
-    data-testid="factors-unsupported"
-  />
-{:else}
-  <div class="flex flex-col gap-4">
-    <div class="md:w-72">
-      <Field label="User">
-        {#snippet control(a)}
-          <Select
-            {...a}
-            bind:value={userId}
-            options={[{ value: "", label: "Choose a user" }, ...userOptions]}
-            onchange={() => void load()}
-            data-testid="factors-user"
-          />
-        {/snippet}
-      </Field>
-    </div>
-
-    {#if userId === ""}
-      <EmptyState icon={KeyRound} title="Choose a user" description="Pick a user to see the factors they sign in with." data-testid="factors-pick" />
-    {:else if !loading && factors.length === 0}
-      <EmptyState
-        icon={KeyRound}
-        title="No factors yet"
-        description="Add a factor so this user can sign in with it."
-        actionLabel="Add factor"
-        onaction={() => openSheet("new")}
-        data-testid="factors-empty"
-      />
-    {:else}
-      <Table
-        {columns}
-        rows={factors}
-        rowkey={(f) => f.id}
-        caption="Factors"
-        filterable
-        pageSize={25}
-        onrowclick={(f) => openSheet(`${FACTOR_SHEET}${f.id}`)}
-        data-testid="factors-table"
-      >
-        {#snippet cell(f, col)}
-          {#if col.id === "label"}
-            {f.label ?? ""}
-          {:else if col.id === "status"}
-            <StatusDot tone={f.revokedAt ? "neutral" : "ok"} label={f.revokedAt ? "Revoked" : "Active"} />
-          {:else if col.id === "registeredAt"}
-            {factorTime(f.registeredAt)}
-          {:else if col.id === "lastUsedAt"}
-            {factorTime(f.lastUsedAt)}
-          {:else}
-            <span class="font-mono">{f.type}</span>
-          {/if}
-        {/snippet}
-        {#snippet empty()}No factor matches. Clear the filter to see all factors.{/snippet}
-      </Table>
-    {/if}
-
-    <Panel title="PINs" description="PINs are held by the node's PIN custody backend, not stored as sign-in factors.">
-      <p class="text-sm text-lichen" data-testid="factors-pin-note">
-        Operator PINs are set in pairs when the barrier is initialised (qrdb barrier init) and have no REST API, so they
-        cannot be set or changed here.
-      </p>
-    </Panel>
+<div class="flex flex-col gap-4">
+  <div class="md:w-72">
+    <Field label="User">
+      {#snippet control(a)}
+        <Select
+          {...a}
+          bind:value={userId}
+          options={[{ value: "", label: "Choose a user" }, ...userOptions]}
+          onchange={() => void load()}
+          data-testid="factors-user"
+        />
+      {/snippet}
+    </Field>
   </div>
-{/if}
 
-{#if (sheet === "new" || sheetFactorId !== null) && !unsupported}
+  {#if userId === ""}
+    <EmptyState icon={KeyRound} title="Choose a user" description="Pick a user to see the factors they sign in with." data-testid="factors-pick" />
+  {:else if !loading && factors.length === 0}
+    <EmptyState
+      icon={KeyRound}
+      title="No factors yet"
+      description="Add a factor so this user can sign in with it."
+      actionLabel="Add factor"
+      onaction={() => openSheet("new")}
+      data-testid="factors-empty"
+    />
+  {:else}
+    <Table
+      {columns}
+      rows={factors}
+      rowkey={(f) => f.id}
+      caption="Factors"
+      filterable
+      pageSize={25}
+      onrowclick={(f) => openSheet(`${FACTOR_SHEET}${f.id}`)}
+      data-testid="factors-table"
+    >
+      {#snippet cell(f, col)}
+        {#if col.id === "label"}
+          {f.label ?? ""}
+        {:else if col.id === "status"}
+          <StatusDot tone={f.revokedAt ? "neutral" : "ok"} label={f.revokedAt ? "Revoked" : "Active"} />
+        {:else if col.id === "registeredAt"}
+          {factorTime(f.registeredAt)}
+        {:else if col.id === "lastUsedAt"}
+          {factorTime(f.lastUsedAt)}
+        {:else}
+          <span class="font-mono">{f.type}</span>
+        {/if}
+      {/snippet}
+      {#snippet empty()}No factor matches. Clear the filter to see all factors.{/snippet}
+    </Table>
+  {/if}
+
+  <Panel title="PINs" description="PINs are held by the node's PIN custody backend, not stored as sign-in factors.">
+    <p class="text-sm text-lichen" data-testid="factors-pin-note">
+      Operator PINs are set in pairs when the barrier is initialised (qrdb barrier init) and have no REST API, so they
+      cannot be set or changed here.
+    </p>
+  </Panel>
+</div>
+
+{#if sheet === "new" || sheetFactorId !== null}
   {#key sheet}
     <FactorSheet
       {client}

@@ -8,11 +8,10 @@
   server reads and writes only the caller's own tenant, so the tab is enabled
   only when the caller's tenant is confirmed as the sheet's (the signed-in
   identity, or the tenant the server's own list names); any other sheet,
-  and an unconfirmed caller, says so instead of listing. REST only.
+  and an unconfirmed caller, says so instead of listing.
 -->
 <script lang="ts">
   import type { Client, DelegationPolicy } from "@qrdb/sdk";
-  import { NotImplementedError } from "@qrdb/sdk";
   import { onMount } from "svelte";
   import { Trash2 } from "@lucide/svelte";
   import { Button, ConfirmDialog, Field, IconButton, Table, TextInput, type Column } from "../../../../components/ui";
@@ -37,7 +36,6 @@
 
   let policies: DelegationPolicy[] = $state([]);
   let loading = $state(true);
-  let unsupported = $state(false);
   let principal = $state("");
   let scope = $state("");
   let ttl = $state("");
@@ -59,8 +57,7 @@
       if (listed.length > 0) listedTenant = listed[0]!.tenantId;
       policies = listed;
     } catch (err: unknown) {
-      if (err instanceof NotImplementedError) unsupported = true;
-      else showToast("error", errorText(err, "The delegation policies did not load. Check the connection and refresh."));
+      showToast("error", errorText(err, "The delegation policies did not load. Check the connection and refresh."));
     } finally {
       loading = false;
     }
@@ -117,10 +114,6 @@
 
 {#if loading && !own}
   <p class="text-sm text-lichen" data-testid="tenant-delegation-loading">Loading delegation policies…</p>
-{:else if unsupported}
-  <p class="text-sm text-lichen" data-testid="tenant-delegation-unsupported">
-    Delegation policies run over the REST API only. Use the web client or qrdb ca delegate policy.
-  </p>
 {:else if !own}
   <p class="text-sm text-lichen" data-testid="tenant-delegation-other">
     Delegation policies are written by the tenant itself, and this session is not confirmed as tenant {tenantId}. Sign in to

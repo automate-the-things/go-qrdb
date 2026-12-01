@@ -7,7 +7,6 @@
 -->
 <script lang="ts">
   import type { Client, ReconcileRolesReport, Role } from "@qrdb/sdk";
-  import { NotImplementedError } from "@qrdb/sdk";
   import { onMount } from "svelte";
   import { Plus, RefreshCw, ShieldCheck } from "@lucide/svelte";
   import { Button, ConfirmDialog, EmptyState, Field, Select, Table, type Column, type Option } from "../../../../components/ui";
@@ -40,8 +39,7 @@
   let report: ReconcileRolesReport | null = $state(null);
 
   // Reconcile the built-in roles of the tenant in the filter (empty = the
-  // caller's own tenant). REST only: the desktop client throws
-  // NotImplementedError, which the toast reports.
+  // caller's own tenant).
   async function reconcile(): Promise<void> {
     reconciling = true;
     try {
@@ -51,12 +49,7 @@
       confirmReconcile = false;
       await load();
     } catch (err: unknown) {
-      if (err instanceof NotImplementedError) {
-        showToast("error", "Reconcile runs over the REST API only. Use the qrdb CLI or the web client.");
-        confirmReconcile = false;
-      } else {
-        showToast("error", errorText(err, "The reconcile did not run. Check the connection and try again."));
-      }
+      showToast("error", errorText(err, "The reconcile did not run. Check the connection and try again."));
     } finally {
       reconciling = false;
     }
