@@ -1996,6 +1996,8 @@ type recordLocker struct {
 	mu          sync.Mutex
 	locks       map[string]recordLock
 	afterExtend func()
+	// afterTryLock, when set, runs once after the next successful TryLock.
+	afterTryLock func()
 }
 
 type recordLock struct {
@@ -2008,7 +2010,22 @@ func newRecordLocker(b *MVCCBackend) *recordLocker {
 	return &recordLocker{b: b, locks: make(map[string]recordLock)}
 }
 
-func (r *recordLocker) TryLock(ctx context.Context, key, holderID string, _ time.Duration, _ bool) (*lock.Lock, error) {
+func (r *recordLocker) TryLock(ctx context.Context, key, holderID string, ttl time.Duration, wait bool) (*lock.Lock, error) {
+	l, err := r.tryLock(ctx, key, holderID, ttl, wait)
+	if err != nil {
+		return nil, err
+	}
+	r.mu.Lock()
+	hook := r.afterTryLock
+	r.afterTryLock = nil
+	r.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	return l, nil
+}
+
+func (r *recordLocker) tryLock(ctx context.Context, key, holderID string, _ time.Duration, _ bool) (*lock.Lock, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	rec := []byte(lock.RecordKey(key))
@@ -2149,6 +2166,62 @@ func TestWriterLeaseExpiredAfterCheckStaged(t *testing.T) {
 	}
 	if err := other.Rollback(t.Context()); err != nil {
 		t.Fatalf("Rollback: %v", err)
+	}
+}
+
+// TestReserveLeaseHandoffKeepsNextWritersStages checks the stage sweep is
+// fenced by the writer's lock token: writer A acquires the lock in Reserve
+// and stalls, its lease expires, writer B acquires and stages serialized
+// pages without publishing yet, and A resumes. A's snapshot still matches
+// the meta record (B has not published), so A reaches its sweep with B's
+// stages live; the fence refuses every delete, A's Reserve is ErrBusy, and
+// B's commit publishes.
+func TestReserveLeaseHandoffKeepsNextWritersStages(t *testing.T) {
+	b := newStagingBackend(t)
+	r := newRecordLocker(b.MVCCBackend)
+	sa := newFencedStore(t, b, r, "a")
+	sb := newFencedStore(t, b, r, "b")
+	seeded := beginReserved(t, sa)
+	writePages(t, seeded, 0x01)
+	commit(t, seeded)
+	root, err := StageRoot("app.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	staged := make(chan struct{})
+	release := make(chan struct{})
+	done := make(chan error, 1)
+	r.afterTryLock = func() {
+		r.expire(sa.lockKey)
+		other := beginReserved(t, sb)
+		writePages(t, other, 0x07, 0x08, 0x09)
+		b.onPublish = func() {
+			b.onPublish = nil
+			close(staged)
+			<-release
+		}
+		go func() {
+			_, err := other.Commit(context.Background())
+			done <- err
+		}()
+		<-staged
+	}
+	txn := begin(t, sa)
+	err = txn.Reserve(t.Context())
+	stages := liveKeys(t, b.MVCCBackend, root)
+	close(release)
+	if cerr := <-done; cerr != nil {
+		t.Fatalf("the next writer's Commit after the stalled sweep: %v", cerr)
+	}
+	if !errors.Is(err, ErrBusy) {
+		t.Fatalf("Reserve whose lease expired after Acquire err = %v, want ErrBusy", err)
+	}
+	if len(stages) == 0 || len(stages) != len(b.stageKeys) {
+		t.Fatalf("%d of the next writer's %d stage keys live after the stalled sweep", len(stages), len(b.stageKeys))
+	}
+	if got := readAll(t, begin(t, sb)); !bytes.Equal(got, append(append(pageOf(0x07), pageOf(0x08)...), pageOf(0x09)...)) {
+		t.Fatal("the next writer's published pages do not read back")
 	}
 }
 

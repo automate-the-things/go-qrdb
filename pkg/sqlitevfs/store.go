@@ -748,9 +748,12 @@ func (t *Txn) commitRemoval(ctx context.Context, now int64, reads []ReadCheck) (
 // sweepStages deletes every staged page key of the database live at
 // revision rev, except those of optimistic commits still in flight
 // (stageInFlight), in delete-only Backend.Commits each under the transport
-// request cap. The caller holds the writer lock with fencing token token;
-// the lease is renewed between chunks, and the first failed chunk or lost
-// lease stops the sweep and is returned.
+// request cap. The caller holds the writer lock with fencing token token.
+// When the lock record lives in the backend's keyspace (fenceKey) every
+// chunk carries a read check that the record still holds token, so a chunk
+// of a writer whose lease expired is refused and the lock's error returned;
+// otherwise the lease is checked before every chunk, the first included.
+// The first failed chunk or lost lease stops the sweep and is returned.
 func (s *Store) sweepStages(ctx context.Context, rev int64, token int64) error {
 	root, err := StageRoot(s.db)
 	if err != nil {
@@ -766,18 +769,40 @@ func (s *Store) sweepStages(ctx context.Context, rev int64, token int64) error {
 			keys = append(keys, key)
 		}
 	}
-	spent := encodedRequestBytes(nil, nil, nil)
+	// Every delete chunk is conditional on the writer lock's record still
+	// holding token, the same fence readSet puts on a publish: a writer
+	// whose lease expired before (or during) the sweep must not delete the
+	// stages of the writer that acquired the lock after it.
+	var guard []ReadCheck
+	if s.fenceKey != nil {
+		guard = []ReadCheck{{Key: s.fenceKey, CreateRev: token}}
+	}
+	spent := encodedRequestBytes(guard, nil, nil)
 	for len(keys) > 0 {
 		head, rest := s.splitDeletes(spent, keys)
 		if len(head) == 0 {
 			return fmt.Errorf("sqlitevfs: stage key of %d bytes does not fit a request under the cap %d", len(keys[0]), s.requestBytes)
 		}
-		if _, err := s.backend.Commit(ctx, nil, nil, head); err != nil {
+		if guard == nil {
+			// No fence in the backend's keyspace: renew the lease before
+			// every chunk, the first included, and stop once it was lost.
+			if err := s.writer.Check(ctx, s.lockKey, token); err != nil {
+				return err
+			}
+		}
+		if _, err := s.backend.Commit(ctx, guard, nil, head); err != nil {
+			if guard != nil && errors.Is(err, ErrSnapshotChanged) {
+				// The fence refused the chunk: report the lock's own error.
+				if cerr := s.writer.Check(context.WithoutCancel(ctx), s.lockKey, token); cerr != nil {
+					return cerr
+				}
+			}
 			return err
 		}
 		keys = rest
-		if len(keys) > 0 {
-			// Renews the lease between chunks and stops once it was lost.
+		if guard != nil && len(keys) > 0 {
+			// Renews the lease between chunks; the fence already stops a
+			// chunk committed after the lease was lost.
 			if err := s.writer.Check(ctx, s.lockKey, token); err != nil {
 				return err
 			}
@@ -894,8 +919,11 @@ func (t *Txn) Size() int64 {
 // An optimistic Store takes no lock, so the stage of an optimistic commit
 // is kept until it is older than the optimistic stage age
 // (DefaultOptimisticStageAge). Reserve deletes the abandoned keys in
-// delete-only Backend.Commits under the transport request cap, renewing
-// the lease between them. A failed sweep releases the lock and is returned.
+// delete-only Backend.Commits under the transport request cap, each fenced
+// by the lock's token (sweepStages): a writer whose lease expired after
+// Acquire, while the next holder staged, deletes none of that holder's
+// stages and gets the lock's error (ErrBusy). A failed sweep releases the
+// lock and is returned.
 // Every lock call, read and sweep Reserve makes uses its own ctx.
 func (t *Txn) Reserve(ctx context.Context) error {
 	if t.done {

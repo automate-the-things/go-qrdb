@@ -386,3 +386,87 @@ func TestReserveSweepsAbandonedStagesInChunks(t *testing.T) {
 		}
 	})
 }
+
+// sweepRecorder records the read checks of every delete-only commit (a
+// stage sweep chunk) and runs onKeys, once, before the next Keys listing.
+type sweepRecorder struct {
+	*MVCCBackend
+	sweeps [][]ReadCheck
+	onKeys func()
+}
+
+func (b *sweepRecorder) Commit(ctx context.Context, reads []ReadCheck, puts map[string][]byte, deletes [][]byte) (int64, error) {
+	if len(puts) == 0 && len(deletes) > 0 {
+		b.sweeps = append(b.sweeps, append([]ReadCheck(nil), reads...))
+	}
+	return b.MVCCBackend.Commit(ctx, reads, puts, deletes)
+}
+
+func (b *sweepRecorder) Keys(ctx context.Context, prefix []byte, rev int64) ([][]byte, error) {
+	if hook := b.onKeys; hook != nil {
+		b.onKeys = nil
+		hook()
+	}
+	return b.MVCCBackend.Keys(ctx, prefix, rev)
+}
+
+// TestReserveSweepChunksCarryTheLockFence checks that, with the lock record
+// in the page store's keyspace, every sweep chunk carries the read check
+// that the record still holds the writer's token.
+func TestReserveSweepChunksCarryTheLockFence(t *testing.T) {
+	b := newTestBackend(t)
+	rec := &sweepRecorder{MVCCBackend: b}
+	s := newFencedStore(t, rec, newRecordLocker(b), "a")
+	s.requestBytes = truncCap
+	abandonStage(t, b, sweepStageKeys)
+	root, err := StageRoot("app.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	txn := beginReserved(t, s)
+	if len(rec.sweeps) < 2 {
+		t.Fatalf("%d sweep chunks: the sweep was not split", len(rec.sweeps))
+	}
+	for i, reads := range rec.sweeps {
+		if len(reads) != 1 || !bytes.Equal(reads[0].Key, s.fenceKey) || reads[0].CreateRev != txn.token {
+			t.Fatalf("sweep chunk %d reads = %+v, want the lock fence %q at token %d", i, reads, s.fenceKey, txn.token)
+		}
+	}
+	if keys := liveKeys(t, b, root); len(keys) != 0 {
+		t.Fatalf("%d stage keys left after the sweep", len(keys))
+	}
+	if err := txn.Rollback(t.Context()); err != nil {
+		t.Fatalf("Rollback: %v", err)
+	}
+}
+
+// TestReserveUnfencedSweepChecksLeaseFirst checks that, with the lock record
+// outside the page store's keyspace, the lease is checked before the first
+// sweep chunk: a lease lost before the sweep deletes nothing.
+func TestReserveUnfencedSweepChecksLeaseFirst(t *testing.T) {
+	b := newTestBackend(t)
+	rec := &sweepRecorder{MVCCBackend: b}
+	locker := newMemLocker()
+	s := newLockedStore(t, rec, locker, "a")
+	if s.fenceKey != nil {
+		t.Fatal("a memory lock lives outside the page store's keyspace, want no fence")
+	}
+	abandonStage(t, b, sweepStageKeys)
+	root, err := StageRoot("app.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	txn := begin(t, s)
+	rec.onKeys = func() { locker.expire(s.lockKey) }
+	if err := txn.Reserve(t.Context()); !errors.Is(err, ErrBusy) {
+		t.Fatalf("Reserve whose lease was lost before the sweep err = %v, want ErrBusy", err)
+	}
+	if len(rec.sweeps) != 0 {
+		t.Fatalf("%d sweep chunks committed after the lease was lost", len(rec.sweeps))
+	}
+	if keys := liveKeys(t, b, root); len(keys) != sweepStageKeys {
+		t.Fatalf("%d of %d stage keys left, want none deleted", len(keys), sweepStageKeys)
+	}
+}
