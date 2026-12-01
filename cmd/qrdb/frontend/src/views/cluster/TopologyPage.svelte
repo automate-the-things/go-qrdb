@@ -9,7 +9,6 @@
 -->
 <script lang="ts">
   import type { Client, ReplicaStateHash, TopologyResponse } from "@qrdb/sdk";
-  import { NotImplementedError } from "@qrdb/sdk";
   import { onMount } from "svelte";
   import { CircleAlert, Play, RefreshCw, Square } from "@lucide/svelte";
   import { showToast } from "$stores/toast.svelte.ts";
@@ -72,10 +71,7 @@
       hashesNote = "";
     } catch (err: unknown) {
       if (gen !== hashGen) return;
-      hashesNote =
-        err instanceof NotImplementedError
-          ? "This connection cannot read state hashes."
-          : `The node did not return state hashes: ${errorText(err)}.`;
+      hashesNote = `The node did not return state hashes: ${errorText(err)}.`;
     }
   }
 
