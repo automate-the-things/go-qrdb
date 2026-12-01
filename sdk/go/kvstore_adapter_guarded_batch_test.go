@@ -162,6 +162,50 @@ func TestKVStoreAdapter_HasGuardedBatch_OverAPlainTransport(t *testing.T) {
 	}
 }
 
+// reportingTransactionTransportKV is a TransactionClient that also reports
+// whether its transaction service is present.
+type reportingTransactionTransportKV struct {
+	*mockTransactionTransportKV
+	hasService bool
+}
+
+func (r *reportingTransactionTransportKV) HasTransactionService() bool { return r.hasService }
+
+// TestKVStoreAdapter_HasGuardedBatch_ConsultsTheTransactionServiceReporter
+// pins that the adapter reads a TransactionServiceReporter rather than the
+// method set: a TransactionClient reporting no service has no guarded batch
+// and a credential store refuses it at construction (#1796).
+func TestKVStoreAdapter_HasGuardedBatch_ConsultsTheTransactionServiceReporter(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		hasService bool
+	}{
+		{"service absent", false},
+		{"service present", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			kv := &reportingTransactionTransportKV{
+				mockTransactionTransportKV: &mockTransactionTransportKV{mockTransportKV: newEmptyMockTransportKV()},
+				hasService:                 tc.hasService,
+			}
+			adapter, err := NewKVStoreAdapter(kv, &mockTransportIndex{})
+			if err != nil {
+				t.Fatalf("NewKVStoreAdapter: %v", err)
+			}
+			if got := adapter.(kvstore.GuardedBatchReporter).HasGuardedBatch(); got != tc.hasService {
+				t.Errorf("HasGuardedBatch = %v, want %v", got, tc.hasService)
+			}
+			_, err = credentials.NewKVStore(adapter)
+			if tc.hasService && err != nil {
+				t.Errorf("credentials.NewKVStore: %v, want a store", err)
+			}
+			if !tc.hasService && !errors.Is(err, credentials.ErrStoreNotAtomic) {
+				t.Errorf("credentials.NewKVStore error = %v, want ErrStoreNotAtomic", err)
+			}
+		})
+	}
+}
+
 // TestKVStoreAdapter_PutAllIfUnchanged_IsASingleGuardBatch proves
 // PutAllIfUnchanged is PutAllIfAllUnchanged with exactly one guard.
 func TestKVStoreAdapter_PutAllIfUnchanged_IsASingleGuardBatch(t *testing.T) {
