@@ -30,6 +30,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -59,6 +60,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/clustertls"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/group"
+	"github.com/jeremyhahn/go-qrdb/pkg/keydelivery"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
@@ -504,6 +506,35 @@ func WithTLS(cfg *tls.Config) ServerOption {
 			}
 		})
 	}
+}
+
+// keyDeliveryTLS returns base offering the key-delivery ALPN protocols
+// (keydelivery.Protocols) after its own entries, so a cluster peer negotiates
+// the key-delivery wire version on this listener (SPEC rolling upgrades
+// clause (2)) and a peer offering none of the listener's protocols is refused
+// with the no_application_protocol alert. A base with no ALPN list keeps
+// serving HTTP/1.1 to its other clients by offering "http/1.1" first: with
+// only the key-delivery protocols offered, a client offering h2 and http/1.1
+// would be refused by the handshake. net/http serves a negotiated protocol it
+// has no TLSNextProto handler for as HTTP/1.1, so the key-delivery handler
+// serves it.
+//
+// It composes through clienttrust.ReassertListenerTLS, as WithTLS's floor
+// does, so a connection that takes the Key B GetConfigForClient path offers
+// the same protocols.
+func keyDeliveryTLS(base *tls.Config) *tls.Config {
+	return clienttrust.ReassertListenerTLS(base, func(c *tls.Config) {
+		protos := slices.Clone(c.NextProtos)
+		if len(protos) == 0 {
+			protos = []string{"http/1.1"}
+		}
+		for _, p := range keydelivery.Protocols {
+			if !slices.Contains(protos, p) {
+				protos = append(protos, p)
+			}
+		}
+		c.NextProtos = protos
+	})
 }
 
 // WithCACertPool sets the CA certificate pool used by the forwarding
@@ -1443,8 +1474,14 @@ func (s *Server) Start() error {
 	observers := apimodule.ConnObserversOf(s.modules)
 	ln = observers.Listener(ln, apimodule.TransportREST)
 
-	// Wrap listener with TLS (always configured; guarded above).
-	ln = tls.NewListener(ln, s.tlsConfig)
+	// Wrap listener with TLS (always configured; guarded above). A node
+	// that receives cluster keys also offers the key-delivery ALPN
+	// protocols, its wire-version negotiation.
+	listenerTLS := s.tlsConfig
+	if s.clusterKeyReceiver != nil {
+		listenerTLS = keyDeliveryTLS(listenerTLS)
+	}
+	ln = tls.NewListener(ln, listenerTLS)
 	s.listener = ln
 
 	// Add Alt-Svc header middleware to advertise HTTP/3 availability.

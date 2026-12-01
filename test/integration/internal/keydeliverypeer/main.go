@@ -170,6 +170,7 @@ func receive(tb *peerTB, logger *slog.Logger, listen, tlsDir string) result {
 			Certificates: []tls.Certificate{node},
 			ClientAuth:   tls.VerifyClientCertIfGiven,
 			ClientCAs:    caPool,
+			NextProtos:   append([]string{"http/1.1"}, keydelivery.Protocols...),
 		},
 	}
 	go func() { _ = srv.ServeTLS(ln, "", "") }()
@@ -212,6 +213,7 @@ func send(tb *peerTB, logger *slog.Logger, to, tlsDir string) result {
 			MinVersion:   tls.VersionTLS13,
 			RootCAs:      caPool,
 			Certificates: []tls.Certificate{node},
+			NextProtos:   append([]string(nil), keydelivery.Protocols...),
 		}},
 	}
 	sender, err := clusterkeys.NewSender(staticResolver{raftAddr: followerNode + ":9000", url: to},

@@ -19,6 +19,7 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
@@ -26,6 +27,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 
 	"github.com/jeremyhahn/go-enclave"
@@ -233,10 +235,27 @@ func (s *Sender) Deliver(ctx context.Context, target placement.Replica, meta key
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := s.client.Do(req)
 	if err != nil {
+		if noApplicationProtocol(err) {
+			// The recipient speaks none of the key-delivery wire
+			// versions this node offered (keydelivery.Protocols): it
+			// runs a release outside the adjacent range. The handshake
+			// carries no release, so the peer's is unknown.
+			s.logger.Warn("clusterkeys: key delivery refused by the recipient's handshake: no common key-delivery protocol",
+				slog.String("target", target.NodeID),
+				slog.Any("offered", keydelivery.Protocols),
+				slog.String("error", err.Error()))
+			return errors.Join(ErrDelivery, &release.GapError{
+				Channel: keyDeliveryChannel,
+				Local:   release.Version(),
+			})
+		}
 		return errors.Join(ErrDelivery, err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusConflict {
+	// 409: the envelope's release is not adjacent; 426: the recipient
+	// negotiated no key-delivery protocol. Both name the recipient's
+	// release.
+	if resp.StatusCode == http.StatusConflict || resp.StatusCode == http.StatusUpgradeRequired {
 		return deliveryConflict(resp.Body)
 	}
 	if resp.StatusCode != http.StatusOK {
@@ -265,6 +284,19 @@ func deliveryConflict(body io.Reader) error {
 		Local:   release.Version(),
 		Peer:    refusal.ReleaseVersion,
 	})
+}
+
+// noApplicationProtocol reports whether err is a TLS handshake the
+// recipient ended with the no_application_protocol alert (120, RFC 7301
+// section 3.2). crypto/tls surfaces a received alert as an unexported type
+// over TCP and as tls.AlertError over QUIC, so the alert's text is matched
+// when the typed form is absent.
+func noApplicationProtocol(err error) bool {
+	var alert tls.AlertError
+	if errors.As(err, &alert) {
+		return alert == tls.AlertError(120)
+	}
+	return strings.Contains(err.Error(), "no application protocol")
 }
 
 // ownKeyOnEveryNode is the strategies whose barrier every serving node

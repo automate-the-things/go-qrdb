@@ -33,6 +33,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strings"
 
 	"github.com/jeremyhahn/go-enclave"
 
@@ -243,6 +244,21 @@ func (r *Receiver) Handler() http.HandlerFunc {
 			}
 		}
 
+		// --- a2: wire version -------------------------------------------
+		// Key delivery negotiates its wire version by ALPN (SPEC rolling
+		// upgrades clause (2)): the listener offers keydelivery.Protocols
+		// and a sender offering none of them is refused by the handshake
+		// with the no_application_protocol alert. A peer that reached this
+		// handler without negotiating one (no ALPN, or h2/http/1.1) speaks
+		// no key-delivery version this node knows: refuse it before
+		// decoding anything.
+		if !keydelivery.Negotiated(req.TLS.NegotiatedProtocol) {
+			writeProtocolRefusal(w)
+			r.logger.Warn("clusterkeys: key delivery refused: no key-delivery protocol negotiated",
+				slog.String("negotiated", req.TLS.NegotiatedProtocol))
+			return
+		}
+
 		// --- b: decode envelope ------------------------------------------
 		// Bound the body: the endpoint is RBAC-exempt, so an unbounded body
 		// from even an authenticated peer is an OOM
@@ -436,6 +452,19 @@ func writeJSONError(w http.ResponseWriter, code int, msg string) {
 func writeGapRefusal(w http.ResponseWriter, err error) {
 	writeJSON(w, http.StatusConflict, map[string]string{
 		"error":           err.Error(),
+		"release_version": release.Version(),
+	})
+}
+
+// writeProtocolRefusal answers a delivery that negotiated no key-delivery
+// wire version: 426 naming the protocols this node speaks, which the sender
+// maps to the same typed refusal as the handshake's no_application_protocol
+// alert.
+func writeProtocolRefusal(w http.ResponseWriter) {
+	w.Header().Set("Upgrade", strings.Join(keydelivery.Protocols, ", "))
+	writeJSON(w, http.StatusUpgradeRequired, map[string]any{
+		"error":           "key delivery protocol not negotiated",
+		"protocols":       keydelivery.Protocols,
 		"release_version": release.Version(),
 	})
 }
