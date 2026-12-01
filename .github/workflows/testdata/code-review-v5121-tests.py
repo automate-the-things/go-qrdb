@@ -16,8 +16,8 @@ reaches the network.
   G. THE GATE (ruling 443; no approval reused on a failure or a hold), run
      end to end: docs only is exempt; CI config is exempt only when the scope
      job passed; otherwise an approval of the head is needed, and it is not
-     reused when this run's review job failed or the PR carries needs-owner or
-     needs-coordinator.
+     reused when this run's review job failed or the PR carries needs-owner
+     (v5.14.4: needs-coordinator is no hold).
   R. THE RESUME (ruling 799). The guard's resume block, run under bash: a
      fresh owner-resume restarts the count with needs-coordinator on or off;
      without one, needs-coordinator keeps the count; a person's removal of
@@ -241,7 +241,7 @@ def main():
     ok, log = gate_run(["pkg/x.go"], result="failure", approved=True)
     check(not ok and "review job failed" in log, "G8 code, approved, this run's review failed: fails")
     ok, log = gate_run(["pkg/x.go"], labels=("code-review", "needs-coordinator"), approved=True)
-    check(not ok and "needs-coordinator" in log, "G9 code, approved, needs-coordinator: fails")
+    check(ok, "G9 code, approved, needs-coordinator: passes (v5.14.4: no hold)")
     ok, log = gate_run(["pkg/x.go"], labels=("needs-owner",), approved=True)
     check(not ok and "needs-owner" in log, "G10 code, approved, needs-owner: fails")
     ok, log = gate_run(["pkg/x.go"], approved=False)

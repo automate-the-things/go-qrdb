@@ -237,7 +237,7 @@ def main():
     # ---- C: the marker, the hist parser and the reconcile block -------------
     body_prog = once(
         r'jq -r --arg e "\$event" --arg s "\$EVENT_SHA" --arg m "\$MODEL" --arg f "\$EFFORT" --arg u "\$RUN_URL" \\\n'
-        r'\s*--arg p "\$PATCH_ID" --arg x "\$HUNK_CTX" --arg r "\$ROUND" --arg t "\$stop" --arg o "\$resume"(?: --arg n "\$unread")? \'\n'
+        r'\s*--arg p "\$PATCH_ID" --arg x "\$HUNK_CTX" --arg r "\$ROUND"(?: --arg t "\$stop")? --arg o "\$resume"(?: --arg n "\$unread")? \'\n'
         r"(.*?)' \\\n\s*\"\$WORK/findings\.json\" > \"\$WORK/body\.md\"",
         post, "the posting step's body program")
     findings = json.dumps({"summary": "ok", "findings": []})
