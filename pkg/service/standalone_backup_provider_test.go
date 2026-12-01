@@ -837,6 +837,88 @@ func TestStandaloneBackup_TwoPartTenantUnit(t *testing.T) {
 	}
 }
 
+// TestStandaloneBackup_CreatedTenantDiscardedWhenFenceFails pins that a
+// tenant the sources call created is removed when the restore fails before
+// the import -- the fence's Acquire refusing, or the request's context being
+// cancelled -- with a context that is not cancelled, and that a retry then
+// restores onto an empty target.
+func TestStandaloneBackup_CreatedTenantDiscardedWhenFenceFails(t *testing.T) {
+	ctx := context.Background()
+	acquireErr := errors.New("fence refused")
+	failAcquire := true
+	fence := BackupFenceFunc(func(ctx context.Context) (func(), error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if failAcquire {
+			return nil, acquireErr
+		}
+		return func() {}, nil
+	})
+	tenants := map[string]storage.Storage{}
+	var discardCtxErr error
+	discards := 0
+	provider := NewLocalUnitProvider(fence, func(_ context.Context, create []BackupUnit) ([]StandaloneUnitSource, error) {
+		created := map[string]bool{}
+		for _, u := range create {
+			if u.Kind == BackupUnitTenant && tenants[u.TenantID] == nil {
+				tenants[u.TenantID] = memory.NewStorage()
+				created[u.TenantID] = true
+			}
+		}
+		out := []StandaloneUnitSource{}
+		for id, home := range tenants {
+			out = append(out, StandaloneUnitSource{
+				Unit: BackupUnit{Kind: BackupUnitTenant, TenantID: id}, Store: home,
+				Created: created[id],
+				Discard: func(dctx context.Context) error {
+					discards++
+					discardCtxErr = dctx.Err()
+					delete(tenants, id)
+					return nil
+				},
+			})
+		}
+		return out, nil
+	}, "")
+
+	home := memory.NewStorage()
+	if err := home.Set([]byte("home/key"), []byte("home-value")); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+	storePart, err := dumpUnit(ctx, home, StandaloneUnitSource{Store: home})
+	if err != nil {
+		t.Fatalf("dumpUnit: %v", err)
+	}
+	data := encodeUnitParts(storePart, nil, nil)
+	unit := BackupUnit{Kind: BackupUnitTenant, TenantID: "acme"}
+
+	if err := provider.RestoreUnit(ctx, unit, data); !errors.Is(err, acquireErr) {
+		t.Fatalf("RestoreUnit with a refusing fence = %v, want the fence's error", err)
+	}
+	if _, ok := tenants["acme"]; ok || discards != 1 {
+		t.Fatalf("refused fence: tenant left registered=%v, discards=%d", ok, discards)
+	}
+
+	failAcquire = false
+	cctx, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := provider.RestoreUnit(cctx, unit, data); !errors.Is(err, context.Canceled) {
+		t.Fatalf("RestoreUnit with a cancelled context = %v, want context.Canceled", err)
+	}
+	if _, ok := tenants["acme"]; ok || discards != 2 {
+		t.Fatalf("cancelled restore: tenant left registered=%v, discards=%d", ok, discards)
+	}
+	if discardCtxErr != nil {
+		t.Fatalf("Discard ran with a done context: %v", discardCtxErr)
+	}
+
+	if err := provider.RestoreUnit(ctx, unit, data); err != nil {
+		t.Fatalf("retry RestoreUnit: %v", err)
+	}
+	assertSameStore(t, "acme home", home, tenants["acme"])
+}
+
 // TestStandaloneBackup_CaptureWaitsForRestore: a restore holds the
 // provider's serial lock from its first import to its batch commit, so a
 // CreateBackup started between the tenant's shard import and its home

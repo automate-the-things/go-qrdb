@@ -401,7 +401,7 @@ func (p *LocalUnitProvider) Capture(ctx context.Context, units []BackupUnit) (*S
 
 // RestoreUnit imports data into the target unit, refusing a target that
 // holds any record in the restored scope.
-func (p *LocalUnitProvider) RestoreUnit(ctx context.Context, unit BackupUnit, data []byte) error {
+func (p *LocalUnitProvider) RestoreUnit(ctx context.Context, unit BackupUnit, data []byte) (err error) {
 	p.serial.Lock()
 	defer p.serial.Unlock()
 	srcs, err := p.sources(ctx, []BackupUnit{unit})
@@ -412,6 +412,18 @@ func (p *LocalUnitProvider) RestoreUnit(ctx context.Context, unit BackupUnit, da
 		if src.Unit.Name() != unit.Name() {
 			continue
 		}
+		// A tenant the sources call created for this restore is removed
+		// again on any failure from here on -- the dedicated-store refusal,
+		// the fence, the import or the catalog record -- so a restore that
+		// does not complete leaves no tenant behind and a retry finds the
+		// target empty.
+		if src.Created && src.Discard != nil {
+			defer func() {
+				if err != nil {
+					err = discardCreated(ctx, src, err)
+				}
+			}()
+		}
 		src.Unit.Databases = unit.Databases
 		if err := refuseDedicated(src); err != nil {
 			return err
@@ -419,6 +431,23 @@ func (p *LocalUnitProvider) RestoreUnit(ctx context.Context, unit BackupUnit, da
 		return loadUnit(ctx, src, data, p.fence)
 	}
 	return &BackupUnitNotFoundError{Unit: unit.Name()}
+}
+
+// discardCreatedTimeout bounds the removal of a tenant a failed restore
+// created; the removal runs even when the request's context is cancelled.
+const discardCreatedTimeout = time.Minute
+
+// discardCreated removes the tenant src's restore created after the restore
+// failed with cause. It runs detached from ctx's cancellation (a cancelled
+// request is a failed restore that must still clean up), bounded by its own
+// timeout, and returns cause, or cause joined with the removal's failure.
+func discardCreated(ctx context.Context, src StandaloneUnitSource, cause error) error {
+	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), discardCreatedTimeout)
+	defer cancel()
+	if derr := src.Discard(dctx); derr != nil {
+		return &BackupRestoreError{Err: fmt.Errorf("unit %s: %w (discarding the created tenant: %w)", src.Unit.Name(), cause, derr)}
+	}
+	return cause
 }
 
 // RestoreAudit writes the captured audit trail prefix byte-for-byte.
@@ -743,8 +772,8 @@ func loadUnit(ctx context.Context, src StandaloneUnitSource, data []byte, fence 
 	// refused while the fence holds it), and the import never overwrites it.
 	// The import itself writes through the raw store and the shard's own
 	// import, beneath the fenced writers. The fence is released before the
-	// catalog record is written and before a created tenant is discarded,
-	// both of which go through the node's (fenced) services.
+	// catalog record is written and before RestoreUnit discards a created
+	// tenant, both of which go through the node's (fenced) services.
 	unfence, err := fence.Acquire(ctx)
 	if err != nil {
 		return err
@@ -759,14 +788,6 @@ func loadUnit(ctx context.Context, src StandaloneUnitSource, data []byte, fence 
 	if !empty {
 		return &RestoreTargetNotEmptyError{Unit: src.Unit.Name()}
 	}
-	defer func() {
-		release()
-		if err != nil && src.Created && src.Discard != nil {
-			if derr := src.Discard(ctx); derr != nil {
-				err = &BackupRestoreError{Err: fmt.Errorf("unit %s: %w (discarding the created tenant: %w)", src.Unit.Name(), err, derr)}
-			}
-		}
-	}()
 	storePart, shardPart, catalogPart, err := decodeUnitParts(data)
 	if err != nil {
 		return &BackupRestoreError{Err: fmt.Errorf("unit %s: %w", src.Unit.Name(), err)}
