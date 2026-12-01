@@ -159,6 +159,8 @@ def main():
     check("set -euo pipefail" in script, "Q0 the step runs under set -euo pipefail")
 
     H, OLD, QS = "a" * 40, "b" * 40, "c" * 40
+    m = re.search(r"\n  CODEX_ATTEMPT_JQ: \|\n((?:    [^\n]*\n|\n)+?)(?=  \S|\S)", SRC)
+    ATTEMPT_JQ = "".join(l[4:] + "\n" for l in m.group(1).split("\n")) if m else ""
     qref = f"refs/heads/gh-readonly-queue/main/pr-7-{QS}"
 
     def pr(**kw):
@@ -184,13 +186,19 @@ def main():
             (d / "step.sh").write_text(script)
             env = {"PATH": f"{d / 'bin'}:{os.environ.get('PATH', '/usr/bin:/bin')}", "TABLE": str(d / "table.json"),
                    "GH_API_TOKEN": TOKEN, "REVIEWER": reviewer, "REPO_API": "https://api.github.com/repos/o/r",
-                   "QUEUE_REF": ref, "QUEUE_BASE": base_ref, "QUEUE_SHA": sha, "FAKE_TOKEN": TOKEN}
+                   "QUEUE_REF": ref, "QUEUE_BASE": base_ref, "QUEUE_SHA": sha, "FAKE_TOKEN": TOKEN,
+                   # v5.14.2: this run (99, workflow 5) and the attempt reader.
+                   "GITHUB_RUN_ID": "99", "CODEX_ATTEMPT_JQ": ATTEMPT_JQ}
             p = subprocess.run(["bash", "--noprofile", "--norc", "-e", str(d / "step.sh")], cwd=d, env=env,
                                capture_output=True, text=True, timeout=60)
             return p.returncode, p.stdout + p.stderr
 
     def table(p, reviews):
-        t = {"/pulls/7": [200, p]}
+        t = {"/pulls/7": [200, p],
+             # v5.14.2: no other run on the head (code-review-v5142-tests.py
+             # runs the attempt and lineage readers).
+             "/actions/runs/99": [200, {"workflow_id": 5}],
+             f"/actions/workflows/5/runs?head_sha={H}&per_page=100": [200, {"total_count": 0, "workflow_runs": []}]}
         pages = [reviews[i:i + 100] for i in range(0, len(reviews), 100)] + [[]]
         for i, page in enumerate(pages, 1):
             t[f"/pulls/7/reviews?per_page=100&page={i}"] = [200, page]

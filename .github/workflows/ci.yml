@@ -735,6 +735,9 @@ jobs:
       # The code review template's regression tests for the re-arm that adds a clean PR to the merge queue (code-review v5.14.1).
       - name: Code review workflow tests (v5.14.1)
         run: python3 -I .github/workflows/testdata/code-review-v5141-tests.py .github/workflows/code-review.yml
+      # Every attempt reader knows the folded job; the queue job reads re-reviews and carried approvals as the gates do (code-review v5.14.2).
+      - name: Code review workflow tests (v5.14.2)
+        run: python3 -I .github/workflows/testdata/code-review-v5142-tests.py .github/workflows/code-review.yml
       # The merge_group trigger, its concurrency group and CI Gate under always() (ci-template v1.64).
       - name: Merge queue tests (v1.65)
         run: python3 -I .github/workflows/testdata/merge-queue-tests.py .github/workflows/ci.yml
