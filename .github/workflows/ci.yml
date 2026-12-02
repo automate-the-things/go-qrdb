@@ -1734,7 +1734,8 @@ jobs:
   docker-build:
     # v1.67 (CUSTOMIZE, go-qrdb): never on a held run (preflight's verdict
     # `held`); every other job but row and signatures needs this one, so it
-    # skips with it.
+    # skips with it. row and signatures each carry the held skip themselves
+    # (v1.70 rollout: signatures needs preflight).
     if: ${{ (needs.preflight.outputs.verdict != 'held') && !github.event.pull_request.draft }}   # ruling 214: a draft PR runs no CI
     name: Devcontainer images
     runs-on: ${{ fromJSON(needs.preflight.outputs.runner_docker) }}   # v1.48 (ruling 1024)
@@ -4050,8 +4051,15 @@ jobs:
   # with a copy's path to check that copy.
   signatures:
     name: Signatures
+    # CUSTOMIZE (go-qrdb, v1.70 rollout): never on a held run (preflight's
+    # verdict `held`), in the form docker-build uses. automerge v13.6 counts a
+    # run as held only when every job but Preflight and CI Gate skipped; a
+    # Signatures job that ran on a held run made the run look not held, so
+    # removing needs-owner never restarted it. testdata/hold-tests.py holds
+    # the go-qrdb case.
+    needs: [preflight]
     runs-on: ubuntu-latest
-    if: ${{ !github.event.pull_request.draft }}
+    if: ${{ (needs.preflight.outputs.verdict != 'held') && !github.event.pull_request.draft }}   # ruling 214: a draft PR runs no CI
     timeout-minutes: 5
     permissions:
       contents: read

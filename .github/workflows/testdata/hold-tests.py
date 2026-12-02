@@ -381,7 +381,54 @@ def restart_cases(am):
     check(not reran(calls) and "no CI run" in out, f"R15 needs-owner removed with no CI run on the head restarts nothing: {out[-300:]}")
 
 
+def qrdb_signatures_cases(text, am):
+    """CUSTOMIZE (go-qrdb): Q1-Q4. go-qrdb keeps a local `signatures:` job in
+    ci.yml (the template moved it to signatures.yml at v1.35.2). automerge
+    v13.6 counts a run as held only when every job but Preflight and CI Gate
+    skipped, so that job must skip a held run, or removing needs-owner never
+    restarts a go-qrdb held run."""
+    job = re.search(r"\n  signatures:\n((?:    [^\n]*\n|\s*\n)*?)    steps:\n", text)
+    check(job is not None, "Q0 ci.yml has go-qrdb's signatures job")
+    if job is None:
+        return
+    head = job.group(1)
+    check(re.search(r"^    needs: \[preflight\]$", head, re.M) is not None, "Q1 the signatures job needs preflight")
+    cond = re.search(r"^    if: \$\{\{ (.*?) \}\}", head, re.M)
+    check(cond is not None and "needs.preflight.outputs.verdict != 'held'" in cond.group(1),
+          f"Q2 the signatures job skips a held run: {cond.group(1) if cond else None!r}")
+    script = step_script(am, "Re-run the head's held CI run")
+    if script is None:
+        return
+    run_api = f"repos/{REPO}/actions/runs/100"
+
+    def shaped(sig):
+        # go-qrdb's real job shape: Preflight, Signatures, the jobs needing
+        # docker-build, and CI Gate (failed held step: no merge queue).
+        j = jobs("failure")
+        j["jobs"][1:1] = [{"name": "Signatures", "conclusion": sig, "steps": []},
+                          {"name": "Row [one SPEC row per pull request]", "conclusion": "skipped", "steps": []},
+                          {"name": "Devcontainer images", "conclusion": "skipped", "steps": []}]
+        return {("GET", run_api): [(200, {"status": "completed", "run_attempt": 1})],
+                ("GET", run_api + "/jobs"): [(200, j)],
+                ("GET", f"repos/{REPO}/pulls/7"): [(200, live_pr())],
+                ("POST", run_api + "/rerun"): [(200, {})]}
+
+    out, calls = run_restart(script, "workflow_run", shaped("skipped"))
+    check(f"POST {run_api}/rerun" in calls, f"Q3 a go-qrdb held run (Signatures skipped) is re-run once its hold clears: {out[-300:]}")
+    out, calls = run_restart(script, "workflow_run", shaped("success"))
+    check(f"POST {run_api}/rerun" not in calls and "not held" in out,
+          f"Q4 a go-qrdb run whose Signatures job ran is not held: {out[-300:]}")
+
+
 if __name__ == "__main__":
     main()
+    qrdb_signatures_cases(open(CI).read(), open(AUTOMERGE).read())   # CUSTOMIZE (go-qrdb)
+    # Mutation: the v1.67 signatures job (no needs, draft skip only) fails Q1/Q2.
+    _before = len(failures)
+    qrdb_signatures_cases(re.sub(r"\n    needs: \[preflight\]\n(    runs-on: ubuntu-latest\n)    if: [^\n]*\n",
+                                 r"\n\1    if: ${{ !github.event.pull_request.draft }}\n", open(CI).read(), count=1), open(AUTOMERGE).read())
+    _caught = len(failures) > _before
+    del failures[_before:]
+    check(_caught, "the mutation 'signatures runs on a held run' passes Q1/Q2")
     print(f"{'ALL PASS' if not failures else f'{len(failures)} FAILED'}")
     sys.exit(1 if failures else 0)
