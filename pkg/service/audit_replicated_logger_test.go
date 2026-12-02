@@ -584,3 +584,69 @@ func TestReplicatedLogger_Emit_SystemRouteAppendInFlightAcrossTighteningIsRefuse
 		})
 	}
 }
+
+// TestReplicatedLogger_Emit_SystemAppendRefusedOnceAnotherResolverRetiresTheRoute:
+// resolver B holds widgets' recorded system route with the current epoch
+// and its proposal is delayed. A tightening that fails before it writes an
+// epoch shows resolver A its marker: A, holding nothing itself, retires the
+// unchained system route; the marker goes and A records the home route and
+// appends home. B's delayed system append must not apply: its guard
+// compares the recorded route at apply time, so it is refused as retryable
+// and its retry appends home, keeping widgets one chain.
+func TestReplicatedLogger_Emit_SystemAppendRefusedOnceAnotherResolverRetiresTheRoute(t *testing.T) {
+	ctx := context.Background()
+	epochKey := tenant.IsolationEpochKeys("widgets")[0]
+	system := newGuardedSystemShard(map[string][]byte{epochKey: []byte("epoch-1")})
+	lookup := newEpochIsolationLookup(tenant.TenantIsolationPolicyInherit, tenant.ClusterIsolationPolicyOperatorAccess,
+		map[string][]byte{epochKey: []byte("epoch-1")})
+	homes, homeCmds := homeShard()
+	b := NewReplicatedLogger(system.resolver(t, lookup, homes, AuditRouteSystem))
+	a := NewReplicatedLogger(system.resolver(t, lookup, homes, ""))
+
+	done := make(chan error, 1)
+	go func() { done <- b.Emit(ctx, audit.AuditEvent{TenantID: "widgets", Action: "delete"}) }()
+	<-system.proposing
+
+	// A tightening writes its marker; A's append sees it and retires the
+	// system route B holds on its own resolver only.
+	lookup.tightening = true
+	var routeErr *tenant.SystemAuditRouteError
+	if err := a.Emit(ctx, audit.AuditEvent{TenantID: "widgets", Action: "delete"}); !errors.As(err, &routeErr) {
+		t.Fatalf("A Emit during the tightening = %v, want *tenant.SystemAuditRouteError", err)
+	}
+	if got := system.routes.route("widgets"); got != "" {
+		t.Fatalf("route after A's refusal = %q, want retired", got)
+	}
+	// The tightening fails before writing an epoch and removes its marker.
+	lookup.tightening = false
+	if err := a.Emit(ctx, audit.AuditEvent{TenantID: "widgets", Action: "delete"}); err != nil {
+		t.Fatalf("A Emit after the failed tightening: %v", err)
+	}
+	if got := system.routes.route("widgets"); got != AuditRouteHome {
+		t.Fatalf("route = %q, want %q", got, AuditRouteHome)
+	}
+	homeAppends := len(*homeCmds)
+	if homeAppends == 0 {
+		t.Fatal("A's append did not reach the home group")
+	}
+
+	close(system.proceed)
+	err := <-done
+	var refused *WriteGuardRefusedError
+	if !errors.As(err, &refused) || refused.Key != AuditRouteKey("widgets") {
+		t.Fatalf("B Emit = %v, want the retryable refusal on %q", err, AuditRouteKey("widgets"))
+	}
+	if got := system.appliedCount(); got != 0 {
+		t.Fatalf("applied %d audit commands on the system shard after the route moved home, want 0", got)
+	}
+	// B's retry follows the recorded home route.
+	if err := b.Emit(ctx, audit.AuditEvent{TenantID: "widgets", Action: "delete"}); err != nil {
+		t.Fatalf("B retried Emit: %v", err)
+	}
+	if got := system.appliedCount(); got != 0 {
+		t.Fatalf("applied %d audit commands on the system shard after B's retry, want 0", got)
+	}
+	if len(*homeCmds) <= homeAppends {
+		t.Fatal("B's retry did not reach the home group")
+	}
+}

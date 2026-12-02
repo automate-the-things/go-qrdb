@@ -1193,8 +1193,10 @@ func TestDropForTenant_ResumesWithANewPlacementStoreAfterCatalogRemoval(t *testi
 	if err != nil {
 		t.Fatalf("placement.NewStore: %v", err)
 	}
-	if _, err := fresh.GetByName(ctx, "rt", "orders"); !errors.Is(err, placement.ErrPlacementNotFound) {
-		t.Fatalf("a new Store named the entry without the catalog (err = %v); the test would not exercise the drop record", err)
+	// Without the catalog the new Store cannot name the entry, and says so
+	// rather than reporting the name absent: only the drop record finds it.
+	if _, err := fresh.GetByName(ctx, "rt", "orders"); !errors.Is(err, placement.ErrPlacementNameUnresolved) {
+		t.Fatalf("a new Store without the catalog: GetByName err = %v, want ErrPlacementNameUnresolved; the test would not exercise the drop record", err)
 	}
 	scheduler, err := placement.NewScheduler(&staticTopology{nodes: healthyNodes("n1")})
 	if err != nil {

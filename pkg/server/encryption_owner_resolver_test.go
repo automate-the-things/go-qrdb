@@ -129,7 +129,7 @@ func TestOwnerResolver_TenantScope_UnresolvedNameFailsClosed(t *testing.T) {
 	cold.SetNameResolver(unavailableNames{})
 	r := newClusterOwnerResolver(cold, nil, ownerSystemShard, "n1")
 	_, owners, err := r.Owners(ctx, "acme", "appdata")
-	if !errors.Is(err, ErrPlacementNameUnresolved) || owners != nil {
+	if !errors.Is(err, placement.ErrPlacementNameUnresolved) || owners != nil {
 		t.Fatalf("Owners(unresolved name) = (%v, %v), want ErrPlacementNameUnresolved and no owners", owners, err)
 	}
 	var oerr *OwnerResolveError

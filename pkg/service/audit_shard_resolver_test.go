@@ -744,22 +744,28 @@ func TestSystemShardAuditResolver_HoldAuditAppendGuardsSystemRouteOnIsolationEpo
 		if heldAppends(r, "widgets") != 1 {
 			t.Fatalf("held = %d, want 1", heldAppends(r, "widgets"))
 		}
-		if len(guard.compares) != len(keys) {
-			t.Fatalf("guard has %d compares, want %d", len(guard.compares), len(keys))
+		// The recorded route first, then the isolation epochs.
+		wantKeys := append([]string{AuditRouteKey("widgets")}, keys...)
+		wantValues := map[string][]byte{AuditRouteKey("widgets"): []byte(AuditRouteSystem)}
+		for _, key := range keys {
+			wantValues[key] = lookup.epochs[key]
+		}
+		if len(guard.compares) != len(wantKeys) {
+			t.Fatalf("guard has %d compares, want %d", len(guard.compares), len(wantKeys))
 		}
 		for i, frame := range guard.compares {
 			c, _, err := protocol.DecodeCompare(frame)
 			if err != nil {
 				t.Fatalf("DecodeCompare: %v", err)
 			}
-			if string(c.Key) != keys[i] || c.Target != byte(CompareValue) || c.Result != byte(CompareEqual) {
-				t.Fatalf("compare %d = key %q target %d result %d; want %q value-equal", i, c.Key, c.Target, c.Result, keys[i])
+			if string(c.Key) != wantKeys[i] || c.Target != byte(CompareValue) || c.Result != byte(CompareEqual) {
+				t.Fatalf("compare %d = key %q target %d result %d; want %q value-equal", i, c.Key, c.Target, c.Result, wantKeys[i])
 			}
-			if want := lookup.epochs[keys[i]]; !bytes.Equal(c.Value, want) {
+			if want := wantValues[wantKeys[i]]; !bytes.Equal(c.Value, want) {
 				t.Fatalf("compare %d value = %q, want %q", i, c.Value, want)
 			}
 		}
-		if c, _, _ := protocol.DecodeCompare(guard.compares[1]); len(c.Value) != 0 {
+		if c, _, _ := protocol.DecodeCompare(guard.compares[2]); len(c.Value) != 0 {
 			t.Fatalf("absent floor epoch compared as %q, want absent", c.Value)
 		}
 	})
@@ -800,8 +806,17 @@ func TestSystemShardAuditResolver_HoldAuditAppendGuardsSystemRouteOnIsolationEpo
 			t.Fatalf("HoldAuditAppend: %v", err)
 		}
 		release()
-		if !guard.IsZero() {
-			t.Fatal("lookup without IsolationEpochs yields a guard, want the zero guard")
+		// No epoch reader: the append is still guarded on its recorded
+		// route, and on nothing else.
+		if len(guard.compares) != 1 {
+			t.Fatalf("guard has %d compares, want the route compare only", len(guard.compares))
+		}
+		c, _, err := protocol.DecodeCompare(guard.compares[0])
+		if err != nil {
+			t.Fatalf("DecodeCompare: %v", err)
+		}
+		if string(c.Key) != AuditRouteKey("widgets") || string(c.Value) != AuditRouteSystem {
+			t.Fatalf("compare = %q == %q, want %q == %q", c.Key, c.Value, AuditRouteKey("widgets"), AuditRouteSystem)
 		}
 	})
 
