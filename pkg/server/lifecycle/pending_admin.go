@@ -77,6 +77,13 @@ func (n *Node) completePendingTenantAdmin(log *slog.Logger) tenant.BarrierReadyH
 			if errors.Is(err, tenant.ErrTenantSealed) || errors.As(err, &deferred) {
 				return tenant.ErrTenantAdminPending
 			}
+			// The barrier is already keyed: an attempt the request's deadline
+			// cut short leaves the record for the next unseal or status read,
+			// as a deferred one does, so the init still answers with its
+			// holder certificates instead of failing a committed init.
+			if err != nil && ctx.Err() != nil {
+				return tenant.ErrTenantAdminPending
+			}
 			return err
 		}
 		// The completion outlives the request that started it but not the
