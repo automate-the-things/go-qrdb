@@ -35,6 +35,7 @@ package main
 // the call.
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -278,9 +279,7 @@ func readPINLineUntil(ctx context.Context, r io.Reader, p *pinInput) (transport.
 			return nil, &PINInputError{PIN: p.label, Source: "stdin", Reason: err.Error()}
 		}
 	}
-	if n > 0 && buf[n-1] == '\r' {
-		n--
-	}
+	n = len(bytes.TrimSuffix(buf[:n], []byte{'\r'}))
 	clear(buf[n:])
 	return transport.Secret(buf[:n:n]), nil
 }
@@ -317,11 +316,8 @@ func readPINFile(p *pinInput) (transport.Secret, error) {
 		clear(buf)
 		return nil, fail(err.Error())
 	}
-	if n > 0 && buf[n-1] == '\n' {
-		n--
-		if n > 0 && buf[n-1] == '\r' {
-			n--
-		}
+	if line, ok := bytes.CutSuffix(buf[:n], []byte{'\n'}); ok {
+		n = len(bytes.TrimSuffix(line, []byte{'\r'}))
 	}
 	if n > maxPINBytes {
 		clear(buf)
