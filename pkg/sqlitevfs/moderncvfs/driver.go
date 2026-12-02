@@ -16,9 +16,13 @@ package moderncvfs
 
 import (
 	// The pure-Go SQLite engine; it registers the database/sql driver
-	// named DriverName.
+	// DriverName wraps.
 	_ "modernc.org/sqlite"
 )
 
-// DriverName is the database/sql driver name modernc.org/sqlite registers.
-const DriverName = "sqlite"
+// DriverName is the database/sql driver this package registers: the
+// modernc.org/sqlite driver, whose connections pass each SQL statement's
+// context to the backend calls of their qrdb VFS files (see stmtctx.go).
+// A database opened through modernc's own driver name works, but its
+// backend calls run under context.Background and cannot be cancelled.
+const DriverName = "qrdb-sqlite"
