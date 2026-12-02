@@ -124,35 +124,65 @@ func (s *sqliteRestoreMVCC) MovePrefix(ctx context.Context, req *service.MovePre
 	if err := service.ValidateMovePrefix(req); err != nil {
 		return 0, refusedBeforeWrite(err)
 	}
-	moved, pinned, err := s.movedMeta(ctx, req)
-	if err != nil {
-		return 0, refusedBeforeWrite(err)
-	}
-	// The moved metas and the extra ops commit in one transaction, so
-	// every database they create counts against the cap together.
-	ops := append(append(make([]service.Op, 0, len(moved)+len(req.Ops)), moved...), req.Ops...)
-	live, err := s.gate.admit(ctx, ops)
-	if err != nil {
-		return 0, refusedBeforeWrite(err)
-	}
-	reserved, err := s.gate.reserve(ctx, live, ops)
-	if err != nil {
-		return 0, refusedBeforeWrite(err)
-	}
-	bound := *req
-	bound.Compares = append(append(make([]service.Compare, 0, len(req.Compares)+len(pinned)), req.Compares...), pinned...)
-	rev, err := mover.MovePrefix(ctx, &bound)
-	if err != nil {
-		// As in the gated transaction: only a move proven not stored gives
-		// its reservation back; an unknown outcome keeps it.
-		if errors.Is(err, service.ErrNotStored) {
-			return rev, errors.Join(err, s.gate.unreserve(ctx, reserved))
+	for attempt := 1; ; attempt++ {
+		moved, pinned, err := s.movedMeta(ctx, req)
+		if err != nil {
+			return 0, refusedBeforeWrite(err)
 		}
-		return rev, err
+		// The moved metas and the extra ops commit in one transaction, so
+		// every database they create counts against the cap together.
+		ops := append(append(make([]service.Op, 0, len(moved)+len(req.Ops)), moved...), req.Ops...)
+		live, fence, err := s.gate.admit(ctx, ops)
+		if err != nil {
+			return 0, refusedBeforeWrite(err)
+		}
+		reserved, err := s.gate.reserve(ctx, live, ops)
+		if err != nil {
+			return 0, refusedBeforeWrite(err)
+		}
+		if s.gate.beforeApply != nil {
+			s.gate.beforeApply()
+		}
+		// The fence pins every meta record a put was waived admission for
+		// (the database existed): a delete before apply refuses the move.
+		bound := *req
+		bound.Compares = append(append(append(make([]service.Compare, 0, len(req.Compares)+len(pinned)+len(fence)), req.Compares...), pinned...), fence...)
+		rev, err := mover.MovePrefix(ctx, &bound)
+		if err != nil {
+			// As in the gated transaction: only a move proven not stored gives
+			// its reservation back; an unknown outcome keeps it.
+			if !errors.Is(err, service.ErrNotStored) {
+				return rev, err
+			}
+			if uerr := s.gate.unreserve(ctx, reserved); uerr != nil {
+				return rev, errors.Join(err, uerr)
+			}
+			if attempt < sqliteAdmitAttempts && fenceRefused(err, fence) {
+				// Admit again, against the database as it is now.
+				continue
+			}
+			return rev, err
+		}
+		// The move is committed; a usage record failure is returned with the
+		// committed revision, never dropped.
+		return rev, s.gate.record(ctx, live, reserved, ops, rev)
 	}
-	// The move is committed; a usage record failure is returned with the
-	// committed revision, never dropped.
-	return rev, s.gate.record(ctx, live, reserved, ops, rev)
+}
+
+// fenceRefused reports whether err is the refusal of one of fence's compares.
+func fenceRefused(err error, fence []service.Compare) bool {
+	var refused *service.WriteGuardRefusedError
+	if !errors.As(err, &refused) {
+		return false
+	}
+	for _, c := range fence {
+		// A namespaced scope reports the key with its namespace prefix.
+		key := string(c.Key)
+		if refused.Key == key || strings.HasSuffix(refused.Key, "/"+key) {
+			return true
+		}
+	}
+	return false
 }
 
 // movedMeta returns the meta-record writes the move itself makes: a delete

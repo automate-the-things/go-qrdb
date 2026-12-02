@@ -83,6 +83,11 @@ type sqliteAdmitGate struct {
 	adm      *sqliteAdmission
 	tenantID string
 	backend  sqlitevfs.Backend
+	// kv reads a meta record's create revision, the fence of an admission
+	// waived because the database exists.
+	kv sqlitevfs.ServiceKV
+	// beforeApply, when set (tests), runs between admission and apply.
+	beforeApply func()
 }
 
 // metaDatabase returns the database whose meta record key is, if it is one.
@@ -100,14 +105,17 @@ func metaDatabase(key []byte) (string, bool) {
 
 // admit admits every meta put of opSets and returns, for each database whose
 // meta record any op of opSets names, whether it was live before.
-func (g *sqliteAdmitGate) admit(ctx context.Context, opSets ...[]service.Op) (map[string]bool, error) {
+func (g *sqliteAdmitGate) admit(ctx context.Context, opSets ...[]service.Op) (map[string]bool, []service.Compare, error) {
 	var live map[string]bool
+	var fence []service.Compare
+	fenced := make(map[string]struct{})
+	created := make(map[string]int64)
 	for _, ops := range opSets {
 		// Only one branch applies, so each branch's creations are counted
 		// on their own, and together: one transaction creating two
 		// databases needs room for two.
 		var creates []string
-		created := make(map[string]struct{})
+		admitted := make(map[string]struct{})
 		for _, op := range ops {
 			if op.Type != service.OpPut && op.Type != service.OpDelete {
 				continue
@@ -120,41 +128,83 @@ func (g *sqliteAdmitGate) admit(ctx context.Context, opSets ...[]service.Op) (ma
 				live = make(map[string]bool)
 			}
 			if _, known := live[db]; !known {
-				found, err := g.metaLive(ctx, op.Key)
+				found, createRev, err := g.metaLive(ctx, op.Key)
 				if err != nil {
-					return nil, err
+					return nil, nil, err
 				}
 				live[db] = found
+				created[db] = createRev
 			}
-			if op.Type != service.OpPut || live[db] {
+			if op.Type != service.OpPut {
 				continue
 			}
-			if _, dup := created[db]; dup {
+			if live[db] {
+				// The database exists, so this put creates nothing and
+				// skips admission. That waiver holds only while the meta
+				// record read here is the one apply sees: a delete (and
+				// an unadmitted re-create) between this read and apply
+				// would turn the put into a creation nobody admitted. The
+				// fence pins the record's create revision at apply.
+				if _, done := fenced[db]; !done && created[db] != 0 {
+					fenced[db] = struct{}{}
+					fence = append(fence, service.Compare{
+						Key:            append([]byte(nil), op.Key...),
+						Target:         service.CompareCreateRevision,
+						Result:         service.CompareEqual,
+						CreateRevision: created[db],
+					})
+				}
+				continue
+			}
+			if _, dup := admitted[db]; dup {
 				continue
 			}
 			if err := sqlitevfs.Admit(ctx, g.backend, g.tenantID, db, g.adm.ents, g.adm.lim); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
-			created[db] = struct{}{}
+			admitted[db] = struct{}{}
 			creates = append(creates, db)
 		}
 		if len(creates) > 1 && !tenantid.IsSystem(g.tenantID) {
 			if err := g.adm.lim.CheckN(ctx, g.tenantID, quota.ResourceSQLiteDatabases, int64(len(creates))); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		}
 	}
-	return live, nil
+	return live, fence, nil
 }
 
-// metaLive reports whether key has a live value at the newest revision.
-func (g *sqliteAdmitGate) metaLive(ctx context.Context, key []byte) (bool, error) {
-	rev, err := g.backend.Revision(ctx)
-	if err != nil {
-		return false, err
+// metaLive reports whether key has a live value at the newest revision, and
+// its create revision (0 when unknown: no fence is then built on it).
+func (g *sqliteAdmitGate) metaLive(ctx context.Context, key []byte) (bool, int64, error) {
+	if g.kv == nil {
+		rev, err := g.backend.Revision(ctx)
+		if err != nil {
+			return false, 0, err
+		}
+		_, found, err := g.backend.GetAt(ctx, key, rev)
+		return found, 0, err
 	}
-	_, found, err := g.backend.GetAt(ctx, key, rev)
-	return found, err
+	rev, err := g.kv.CurrentRevision(ctx)
+	if err != nil {
+		return false, 0, err
+	}
+	if rev <= 0 {
+		return false, 0, nil
+	}
+	kv, err := g.kv.GetAtRevision(ctx, string(key), rev)
+	if err != nil {
+		var notFound *service.KeyNotFoundError
+		var noRevision *service.RevisionNotFoundError
+		if errors.As(err, &notFound) || errors.As(err, &noRevision) {
+			return false, 0, nil
+		}
+		return false, 0, err
+	}
+	if kv == nil {
+		return false, 0, nil
+	}
+	return true, kv.CreateRevision, nil
 }
 
 // record settles the tenant's sqlite_databases usage after the applied ops
@@ -284,24 +334,106 @@ func (g *sqliteAdmitGate) unreserve(ctx context.Context, reserved int64) error {
 // creations, runs exec and settles the reservation against the applied
 // branch. A request the transaction service refuses before proposing (an
 // empty compare key) is refused here first, so it never holds a slot.
-func (g *sqliteAdmitGate) run(ctx context.Context, compares []service.Compare, successOps, failureOps []service.Op, exec func() (*service.TransactionResponse, error)) (*service.TransactionResponse, error) {
+func (g *sqliteAdmitGate) run(ctx context.Context, compares []service.Compare, successOps, failureOps []service.Op, exec func(compares []service.Compare, failureOps []service.Op) (*service.TransactionResponse, error)) (*service.TransactionResponse, error) {
 	for _, c := range compares {
 		if len(c.Key) == 0 {
 			return nil, refusedBeforeWrite(ErrEmptyCompareKey)
 		}
 	}
-	live, err := g.admit(ctx, successOps, failureOps)
-	if err != nil {
-		return nil, refusedBeforeWrite(err)
+	for attempt := 1; ; attempt++ {
+		live, fence, err := g.admit(ctx, successOps, failureOps)
+		if err != nil {
+			return nil, refusedBeforeWrite(err)
+		}
+		reserved, err := g.reserve(ctx, live, successOps, failureOps)
+		if err != nil {
+			return nil, refusedBeforeWrite(err)
+		}
+		if g.beforeApply != nil {
+			g.beforeApply()
+		}
+		if len(fence) == 0 {
+			resp, err := exec(compares, failureOps)
+			return g.settle(ctx, live, reserved, resp, err, successOps, failureOps)
+		}
+		// The success branch carries the fence. The failure branch cannot:
+		// a fence that broke would run it while the caller's compares hold.
+		// So this first attempt has none, and writes nothing unless the
+		// caller's compares and the fence all hold.
+		fenced := append(append(make([]service.Compare, 0, len(compares)+len(fence)), compares...), fence...)
+		resp, err := exec(fenced, nil)
+		if err != nil || resp == nil || resp.Succeeded {
+			return g.settle(ctx, live, reserved, resp, err, successOps, nil)
+		}
+		held, err := g.fenceHolds(ctx, fence)
+		if err != nil {
+			return nil, errors.Join(refusedBeforeWrite(err), g.unreserve(ctx, reserved))
+		}
+		if !held {
+			// A database admission was waived for was deleted or re-created
+			// since: admit again, against what is there now.
+			if err := g.unreserve(ctx, reserved); err != nil {
+				return nil, err
+			}
+			if attempt >= sqliteAdmitAttempts {
+				return nil, refusedBeforeWrite(&service.CommandConflictError{Message: fmt.Sprintf(
+					"sqlitevfs admission: a database's meta record changed during each of %d attempts", attempt)})
+			}
+			continue
+		}
+		// A create revision never comes back once changed, so the fence
+		// held at the first attempt too: the caller's compares failed.
+		if len(failureOps) == 0 {
+			return g.settle(ctx, live, reserved, resp, nil, successOps, nil)
+		}
+		// The failure branch runs without the fence, so every put that
+		// was waived admission passes the entitlement check instead: a
+		// database deleted meanwhile is re-created only by an entitled
+		// tenant.
+		if err := g.entitled(ctx); err != nil {
+			return nil, errors.Join(refusedBeforeWrite(err), g.unreserve(ctx, reserved))
+		}
+		resp, err = exec(compares, failureOps)
+		return g.settle(ctx, live, reserved, resp, err, successOps, failureOps)
 	}
-	reserved, err := g.reserve(ctx, live, successOps, failureOps)
-	if err != nil {
-		return nil, refusedBeforeWrite(err)
+}
+
+// sqliteAdmitAttempts bounds how often a gated write is admitted again after
+// a database it was waived admission for changed before apply.
+const sqliteAdmitAttempts = 8
+
+// fenceHolds reports whether every meta record of fence still has the create
+// revision admission read.
+func (g *sqliteAdmitGate) fenceHolds(ctx context.Context, fence []service.Compare) (bool, error) {
+	for _, c := range fence {
+		found, createRev, err := g.metaLive(ctx, c.Key)
+		if err != nil {
+			return false, err
+		}
+		if !found || createRev != c.CreateRevision {
+			return false, nil
+		}
 	}
-	resp, err := exec()
+	return true, nil
+}
+
+// entitled checks the tenant's sqlite-vfs entitlement; the system tenant
+// needs none.
+func (g *sqliteAdmitGate) entitled(ctx context.Context) error {
+	if tenantid.IsSystem(g.tenantID) {
+		return nil
+	}
+	if g.adm.ents == nil {
+		return sqlitevfs.ErrNilAdmissionChecker
+	}
+	return g.adm.ents.CheckFeature(ctx, g.tenantID, quota.FeatureSQLiteVFS)
+}
+
+// settle ends a gated write: only a write proven not stored gives its
+// reservation back; an applied one records its usage.
+func (g *sqliteAdmitGate) settle(ctx context.Context, live map[string]bool, reserved int64, resp *service.TransactionResponse, err error, successOps, failureOps []service.Op) (*service.TransactionResponse, error) {
 	if err != nil {
-		// Only a write proven not stored gives its reservation back: a
-		// commit can apply and then fail to answer, and releasing then
+		// A commit can apply and then fail to answer, and releasing then
 		// would let another create pass the cap. An unknown outcome keeps
 		// the reservation, an over-count until a drop settles it.
 		if errors.Is(err, service.ErrNotStored) {
@@ -391,14 +523,14 @@ func (t *sqliteAdmitTxn) Unwrap() service.TransactionServicer {
 
 // Execute gates the creating write of a SQLite database, then forwards.
 func (s *sqliteAdmitTxn) Execute(ctx context.Context, compares []service.Compare, successOps, failureOps []service.Op) (*service.TransactionResponse, error) {
-	return s.gate.run(ctx, compares, successOps, failureOps, func() (*service.TransactionResponse, error) {
+	return s.gate.run(ctx, compares, successOps, failureOps, func(compares []service.Compare, failureOps []service.Op) (*service.TransactionResponse, error) {
 		return s.TransactionServicer.Execute(ctx, compares, successOps, failureOps)
 	})
 }
 
 // ExecuteWithMode is Execute with a write durability.
 func (s *sqliteAdmitTxn) ExecuteWithMode(ctx context.Context, compares []service.Compare, successOps, failureOps []service.Op, mode writemode.Mode) (*service.TransactionResponse, error) {
-	return s.gate.run(ctx, compares, successOps, failureOps, func() (*service.TransactionResponse, error) {
+	return s.gate.run(ctx, compares, successOps, failureOps, func(compares []service.Compare, failureOps []service.Op) (*service.TransactionResponse, error) {
 		return s.TransactionServicer.ExecuteWithMode(ctx, compares, successOps, failureOps, mode)
 	})
 }
@@ -424,7 +556,7 @@ type sqliteGatedServiceTxn struct {
 // Execute admits the transaction's meta-record writes, runs it and records
 // the databases the applied branch created or deleted.
 func (s sqliteGatedServiceTxn) Execute(ctx context.Context, compares []service.Compare, successOps, failureOps []service.Op) (*service.TransactionResponse, error) {
-	return s.gate.run(ctx, compares, successOps, failureOps, func() (*service.TransactionResponse, error) {
+	return s.gate.run(ctx, compares, successOps, failureOps, func(compares []service.Compare, failureOps []service.Op) (*service.TransactionResponse, error) {
 		return s.inner.Execute(ctx, compares, successOps, failureOps)
 	})
 }
@@ -450,7 +582,7 @@ func withSQLiteAdmission(svcs *DatabaseServices, tenantID string, adm *sqliteAdm
 	if err != nil {
 		return svcs
 	}
-	gate := &sqliteAdmitGate{adm: adm, tenantID: tenantID, backend: backend}
+	gate := &sqliteAdmitGate{adm: adm, tenantID: tenantID, backend: backend, kv: mvcc.kv}
 	gated := *mvcc
 	gated.gate = gate
 	out := *svcs

@@ -342,7 +342,7 @@ func TestSQLiteAdmit_UnknownCommitOutcomeKeepsTheReservation(t *testing.T) {
 					svcs := gatedServices(t, reg, lockTenantA, fakes)
 					gate := svcs.Transaction.(*sqliteAdmitTxn).gate
 					ops := []service.Op{{Type: service.OpPut, Key: metaKey, Value: []byte("m")}}
-					_, err := gate.run(t.Context(), nil, ops, nil, func() (*service.TransactionResponse, error) {
+					_, err := gate.run(t.Context(), nil, ops, nil, func([]service.Compare, []service.Op) (*service.TransactionResponse, error) {
 						return nil, c.err
 					})
 					if !errors.Is(err, c.err) {
@@ -414,6 +414,101 @@ func TestSQLiteAdmitTxn_ExistingDatabaseOpensWithoutChecks(t *testing.T) {
 			if usage != 1 {
 				t.Fatalf("usage = %d, want 1 (the one create)", usage)
 			}
+		})
+	}
+}
+
+// dropBeforeApply arranges for the database's keys to be deleted, once,
+// between the gate's admission read and its apply: the race in which a
+// put admitted because the database existed would recreate it unchecked.
+func dropBeforeApply(t *testing.T, svcs *DatabaseServices) *sqliteAdmitGate {
+	t.Helper()
+	gated, ok := svcs.Transaction.(*sqliteAdmitTxn)
+	if !ok {
+		t.Fatalf("gated transaction %T is no *sqliteAdmitTxn", svcs.Transaction)
+	}
+	metaKey, err := sqlitevfs.MetaKey(wiringDB)
+	if err != nil {
+		t.Fatalf("MetaKey: %v", err)
+	}
+	var once sync.Once
+	gated.gate.beforeApply = func() {
+		once.Do(func() {
+			drop := []service.Op{{Type: service.OpDelete, Key: metaKey}}
+			if resp, err := gated.TransactionServicer.Execute(t.Context(), nil, drop, nil); err != nil || resp == nil || !resp.Succeeded {
+				t.Errorf("concurrent drop: %+v, %v", resp, err)
+			}
+		})
+	}
+	return gated.gate
+}
+
+func TestSQLiteAdmitTxn_DropBetweenReadAndApplyIsAdmitted(t *testing.T) {
+	branches := map[string]func(metaKey []byte) ([]service.Compare, []service.Op, []service.Op){
+		"success": func(metaKey []byte) ([]service.Compare, []service.Op, []service.Op) {
+			return nil, []service.Op{{Type: service.OpPut, Key: metaKey, Value: []byte("raw")}}, nil
+		},
+		"failure": func(metaKey []byte) ([]service.Compare, []service.Op, []service.Op) {
+			stale := []service.Compare{{Key: []byte("other"), Target: service.CompareVersion, Result: service.CompareEqual, Version: 1 << 40}}
+			return stale, nil, []service.Op{{Type: service.OpPut, Key: metaKey, Value: []byte("raw")}}
+		},
+	}
+	for name, build := range lockScenes {
+		for branch, ops := range branches {
+			t.Run(name+"/"+branch, func(t *testing.T) {
+				fakes := &admitFakes{allowed: true, max: 4}
+				svcs := gatedServices(t, build(t).registry, lockTenantA, fakes)
+				w := gatedStore(t, svcs)
+				if err := createDatabase(t, w, 0x11); err != nil {
+					t.Fatalf("create: %v", err)
+				}
+				fakes.mu.Lock()
+				fakes.allowed = false
+				fakes.mu.Unlock()
+				dropBeforeApply(t, svcs)
+				metaKey, err := sqlitevfs.MetaKey(wiringDB)
+				if err != nil {
+					t.Fatalf("MetaKey: %v", err)
+				}
+				compares, success, failure := ops(metaKey)
+				resp, err := svcs.Transaction.Execute(t.Context(), compares, success, failure)
+				var ent *quota.EntitlementError
+				if !errors.As(err, &ent) {
+					t.Fatalf("put recreating a database dropped after admission = %+v, %v; want quota.EntitlementError", resp, err)
+				}
+				assertNoMeta(t, w)
+			})
+		}
+	}
+}
+
+func TestSQLiteAdmitMovePrefix_DropBetweenReadAndApplyIsAdmitted(t *testing.T) {
+	for name, build := range lockScenes {
+		t.Run(name, func(t *testing.T) {
+			fakes := &admitFakes{allowed: true, max: 4}
+			svcs := gatedServices(t, build(t).registry, lockTenantA, fakes)
+			w := gatedStore(t, svcs)
+			if err := createDatabase(t, w, 0x11); err != nil {
+				t.Fatalf("create: %v", err)
+			}
+			seed := []service.Op{{Type: service.OpPut, Key: []byte("seed/" + wiringDB + "/meta"), Value: []byte("staged")}}
+			if resp, err := svcs.Transaction.Execute(t.Context(), nil, seed, nil); err != nil || resp == nil || !resp.Succeeded {
+				t.Fatalf("seed: %+v, %v", resp, err)
+			}
+			fakes.mu.Lock()
+			fakes.allowed = false
+			fakes.mu.Unlock()
+			dropBeforeApply(t, svcs)
+			mover, ok := svcs.MVCC.(service.PrefixMover)
+			if !ok {
+				t.Fatalf("gated MVCC %T is no PrefixMover", svcs.MVCC)
+			}
+			_, err := mover.MovePrefix(t.Context(), &service.MovePrefixRequest{Src: "seed/", Dst: "sqlite/", ExpectedKeys: 1})
+			var ent *quota.EntitlementError
+			if !errors.As(err, &ent) {
+				t.Fatalf("move recreating a database dropped after admission = %v, want quota.EntitlementError", err)
+			}
+			assertNoMeta(t, w)
 		})
 	}
 }
@@ -570,7 +665,7 @@ func TestSQLiteAdmitTxn_ConcurrentDropsCountOnce(t *testing.T) {
 			gated := svcs.Transaction.(*sqliteAdmitTxn)
 			// The second drop's admission read sees a.db live; the first
 			// drop then commits before the second applies.
-			resp, err := gated.gate.run(t.Context(), nil, drop, nil, func() (*service.TransactionResponse, error) {
+			resp, err := gated.gate.run(t.Context(), nil, drop, nil, func([]service.Compare, []service.Op) (*service.TransactionResponse, error) {
 				first, err := svcs.Transaction.Execute(t.Context(), nil, drop, nil)
 				if err != nil || first == nil || !first.Succeeded {
 					t.Fatalf("first drop: %+v, %v", first, err)
