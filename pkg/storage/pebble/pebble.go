@@ -88,6 +88,41 @@ type PebbleStorage struct {
 	// remotelsm.WithRemote's remote SSTable storage; nil for a plain local
 	// store. New reads it before it opens the database.
 	hook OpenHook
+	// readHooks are test seams around a read; nil outside the package's
+	// tests.
+	readHooks *readHooks
+}
+
+// readHooks lets the package's tests stop a read at the points where a
+// seal can close under it: wait runs just before the read blocks on its
+// slot (readSem, or a batch's mutex), done just after the read and
+// before its last seal check.
+type readHooks struct {
+	wait func()
+	done func()
+}
+
+// beforeReadWait runs the wait hook, if any.
+func (s *PebbleStorage) beforeReadWait() {
+	if s.readHooks != nil && s.readHooks.wait != nil {
+		s.readHooks.wait()
+	}
+}
+
+// sealedAfterRead reports a seal that closed while a read was in flight,
+// wiping every value the read produced: a read that straddles a seal
+// returns the *SealedError and nothing it read.
+func (s *PebbleStorage) sealedAfterRead(values ...[]byte) error {
+	if s.readHooks != nil && s.readHooks.done != nil {
+		s.readHooks.done()
+	}
+	if err := s.readable(); err != nil {
+		for _, v := range values {
+			clear(v)
+		}
+		return err
+	}
+	return nil
 }
 
 // errWALDisabled is the message Pebble's commit path returns, before it
@@ -299,20 +334,32 @@ func (s *PebbleStorage) Get(key []byte) ([]byte, error) {
 		return nil, err
 	}
 
+	s.beforeReadWait()
 	s.readSem <- struct{}{}
 	defer func() { <-s.readSem }()
+	// The seal may have closed while the read waited for its slot.
+	if err := s.readable(); err != nil {
+		return nil, err
+	}
 
+	var result []byte
 	value, closer, err := s.db.Get(key)
+	if err == nil {
+		result = make([]byte, len(value))
+		copy(result, value)
+		_ = closer.Close()
+	}
+	// Nor is a read that straddles the seal served: not its value, not
+	// whether the key was found.
+	if sealErr := s.sealedAfterRead(result); sealErr != nil {
+		return nil, sealErr
+	}
 	if err != nil {
 		if errors.Is(err, pebble.ErrNotFound) {
 			return nil, nil
 		}
 		return nil, &storage.OpError{Op: "get", Err: err}
 	}
-	defer func() { _ = closer.Close() }()
-
-	result := make([]byte, len(value))
-	copy(result, value)
 	return result, nil
 }
 
@@ -513,8 +560,13 @@ func (s *PebbleStorage) List(prefix []byte) ([][]byte, error) {
 		return nil, err
 	}
 
+	s.beforeReadWait()
 	s.readSem <- struct{}{}
 	defer func() { <-s.readSem }()
+	// The seal may have closed while the list waited for its slot.
+	if err := s.readable(); err != nil {
+		return nil, err
+	}
 
 	iterOpts := &pebble.IterOptions{}
 	if len(prefix) > 0 {
@@ -546,8 +598,13 @@ func (s *PebbleStorage) List(prefix []byte) ([][]byte, error) {
 		copy(cp, iter.Key())
 		keys = append(keys, cp)
 	}
-	if err := iter.Error(); err != nil {
-		return nil, &storage.OpError{Op: "list", Err: err}
+	iterErr := iter.Error()
+	// A list that straddles the seal returns none of the keys it read.
+	if err := s.sealedAfterRead(keys...); err != nil {
+		return nil, err
+	}
+	if iterErr != nil {
+		return nil, &storage.OpError{Op: "list", Err: iterErr}
 	}
 	return keys, nil
 }
@@ -567,17 +624,28 @@ func (s *PebbleStorage) Exists(key []byte) (bool, error) {
 		return false, err
 	}
 
+	s.beforeReadWait()
 	s.readSem <- struct{}{}
 	defer func() { <-s.readSem }()
+	// The seal may have closed while the check waited for its slot.
+	if err := s.readable(); err != nil {
+		return false, err
+	}
 
 	_, closer, err := s.db.Get(key)
+	if err == nil {
+		_ = closer.Close()
+	}
+	// A check that straddles the seal does not say whether the key exists.
+	if sealErr := s.sealedAfterRead(); sealErr != nil {
+		return false, sealErr
+	}
 	if err != nil {
 		if errors.Is(err, pebble.ErrNotFound) {
 			return false, nil
 		}
 		return false, &storage.OpError{Op: "exists", Err: err}
 	}
-	_ = closer.Close()
 	return true, nil
 }
 
