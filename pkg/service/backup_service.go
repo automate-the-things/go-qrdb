@@ -231,12 +231,15 @@ type backupManifest struct {
 // WrappedDEK is set for a tenant unit, sealed under its own DEK; the system
 // and audit units are sealed under the backup's DEK.
 type backupManifestUnit struct {
-	Kind       BackupUnitKind `json:"kind"`
-	TenantID   string         `json:"tenant_id,omitempty"`
-	Databases  []string       `json:"databases,omitempty"`
-	Artifact   uint64         `json:"artifact"`
-	Digest     string         `json:"digest"`
-	WrappedDEK []byte         `json:"wrapped_dek,omitempty"`
+	Kind      BackupUnitKind `json:"kind"`
+	TenantID  string         `json:"tenant_id,omitempty"`
+	Databases []string       `json:"databases,omitempty"`
+	// SharedStore is BackupUnit.SharedStore: the tenant unit's databases
+	// were captured from the node's shared system store.
+	SharedStore bool   `json:"shared_store,omitempty"`
+	Artifact    uint64 `json:"artifact"`
+	Digest      string `json:"digest"`
+	WrappedDEK  []byte `json:"wrapped_dek,omitempty"`
 }
 
 // manifestAlgorithm is the sole algorithm backupManifest.Algorithm ever

@@ -155,11 +155,14 @@ func (r tenantShardRestarter) RestartAfterRestore(ctx context.Context, shardID u
 func TenantShardSources(ctx context.Context, reg *TenantHostRegistry, existing []string, create []service.BackupUnit, hooks TenantUnitHooks) ([]service.StandaloneUnitSource, error) {
 	have := make(map[string]bool, len(existing))
 	out := make([]service.StandaloneUnitSource, 0, len(existing)+len(create))
-	source := func(id string, created bool) (service.StandaloneUnitSource, error) {
+	source := func(id string, created, shared bool) (service.StandaloneUnitSource, error) {
 		src := service.StandaloneUnitSource{
-			Unit:    service.BackupUnit{Kind: service.BackupUnitTenant, TenantID: id},
+			Unit:    service.BackupUnit{Kind: service.BackupUnitTenant, TenantID: id, SharedStore: shared},
 			Shard:   NewTenantShardUnit(reg, id),
 			Created: created,
+		}
+		if shared {
+			src.Shard = sharedStorePart{store: hooks.SharedStore, tenantID: id, watermark: hooks.SharedWatermark}
 		}
 		if hooks.Databases != nil {
 			dbs, err := hooks.Databases(ctx, id)
@@ -193,7 +196,18 @@ func TenantShardSources(ctx context.Context, reg *TenantHostRegistry, existing [
 			continue
 		}
 		have[id] = true
-		src, err := source(id, false)
+		// A tenant's databases live on its own tenant host only when it is
+		// volume-isolated; a barrier-isolated tenant's live in the shared
+		// system store under its namespace prefixes.
+		shared := false
+		if hooks.SharedStore != nil {
+			volume, err := reg.HostsTenant(ctx, id)
+			if err != nil {
+				return nil, &TenantHostError{TenantID: id, Op: "isolation", Err: err}
+			}
+			shared = !volume
+		}
+		src, err := source(id, false, shared)
 		if err != nil {
 			return nil, err
 		}
@@ -210,7 +224,9 @@ func TenantShardSources(ctx context.Context, reg *TenantHostRegistry, existing [
 			return nil, &TenantHostError{TenantID: u.TenantID, Op: "create", Err: err}
 		}
 		have[u.TenantID] = true
-		src, err := source(u.TenantID, true)
+		// The tenant is not on the target yet: its unit's database part
+		// goes where the backup recorded it was captured from.
+		src, err := source(u.TenantID, true, u.SharedStore && hooks.SharedStore != nil)
 		if err != nil {
 			if hooks.Discard != nil {
 				_ = hooks.Discard(ctx, u.TenantID)
@@ -248,6 +264,17 @@ type TenantUnitHooks struct {
 	// the tenant's home store at its HomeCatalogKey). Nil leaves a restored
 	// database to the node's next catalog load.
 	Open func(ctx context.Context, tenantID, name string) error
+	// SharedStore is the node's system store, the raw storage beneath its
+	// MVCC engine. A barrier-isolated tenant's databases live there under
+	// the tenant's namespace prefixes (TenantStorePrefixes), so its unit's
+	// database part reads and writes them there; only a volume-isolated
+	// tenant's unit takes its tenant host's shard. Nil gives every tenant
+	// unit its tenant host's shard part.
+	SharedStore storage.Storage
+	// SharedWatermark keeps the revision counter of the engine over
+	// SharedStore ahead of the records a restore writes into it, and has
+	// the running engine take the counter and index definitions up.
+	SharedWatermark *service.StandaloneStoreWatermark
 }
 
 // HomeCatalogKey is the key a tenant database's catalog record is stored

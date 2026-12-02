@@ -285,6 +285,17 @@ func (u *StandaloneUnits) Sources(ctx context.Context, create []service.BackupUn
 	u.mu.RUnlock()
 
 	var out []service.StandaloneUnitSource
+	// Every tenant registered on the node has a unit of its own, which
+	// carries whatever of it sits in the system store (a barrier-isolated
+	// tenant's databases), so the system unit leaves those prefixes out.
+	var tenantPrefixes [][]byte
+	if barriers != nil {
+		for _, id := range barriers.ListTenants() {
+			if id != tenantid.System {
+				tenantPrefixes = append(tenantPrefixes, TenantStorePrefixes(id)...)
+			}
+		}
+	}
 	if system != nil {
 		if list != nil {
 			listed, err := list(ctx, tenantid.System)
@@ -321,6 +332,7 @@ func (u *StandaloneUnits) Sources(ctx context.Context, create []service.BackupUn
 			// the time-series and secondary-index records written beside
 			// the engine carry it as is.
 			StoreKey: mvcc.StoredSelectionKey,
+			Exclude:  tenantPrefixes,
 			// A database restore imports records beneath the running
 			// engine: the import's counter covers them, and the engine
 			// (when one runs over the store) takes it up.
@@ -347,6 +359,10 @@ func (u *StandaloneUnits) Sources(ctx context.Context, create []service.BackupUn
 	hooks.Databases = list
 	hooks.Records = records
 	hooks.Open = open
+	if system != nil {
+		hooks.SharedStore = system
+		hooks.SharedWatermark = systemWatermark(fencer)
+	}
 	register := hooks.Create
 	hooks.Create = func(ctx context.Context, id string) error {
 		if _, err := barriers.GetTenant(id); err == nil {

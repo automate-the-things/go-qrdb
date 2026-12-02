@@ -13,6 +13,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/engine"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/mvcc"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
@@ -504,5 +505,82 @@ func TestStandaloneUnits_BeginBootRestoreRecordsPresentTenants(t *testing.T) {
 	units.EndBootRestore()
 	if units.restoring != nil {
 		t.Fatal("EndBootRestore kept the record")
+	}
+}
+
+// barrierTenantNode is a standalone node's units over a system store with
+// a barrier-isolated tenant registry beside it.
+func barrierTenantNode(t *testing.T) (*StandaloneUnits, storage.Storage, *seal.BarrierRegistry) {
+	t.Helper()
+	reg := newVolumePooledRegistry(t)
+	hosts := NewTenantHostRegistry(reg, &lookupDataRootSource{registry: reg}, volTestLogger())
+	t.Cleanup(func() { _ = hosts.CloseAll() })
+	stg := memory.NewStorage()
+	units := NewStandaloneUnits([]string{"db1"})
+	units.AttachSystem(stg, nopFencer{})
+	units.AttachTenants(reg, hosts)
+	return units, stg, reg
+}
+
+// TestStandaloneUnits_BarrierTenantDatabasesTravelWithTheTenantUnit: a
+// barrier-isolated tenant's databases live in the shared system store under
+// its namespace prefixes. Its tenant unit captures them from there and a
+// restore that creates the tenant writes them back there, readable through
+// the node's engine; the system unit leaves them out, so restoring it alone
+// brings back the system database and nothing of the tenant.
+func TestStandaloneUnits_BarrierTenantDatabasesTravelWithTheTenantUnit(t *testing.T) {
+	ctx := context.Background()
+	src, srcStore, srcReg := barrierTenantNode(t)
+	if _, err := srcReg.RegisterBarrierTenant(ctx, "acme", true); err != nil {
+		t.Fatalf("RegisterBarrierTenant: %v", err)
+	}
+	if err := srcReg.InitializeTenant(ctx, "acme", seal.Credentials{}); err != nil {
+		t.Fatalf("InitializeTenant: %v", err)
+	}
+	tenantKey := tenant.ComposeNamespace("acme", "sales") + "k"
+	systemKey := string(SystemDatabasePrefix("db1")[0]) + "s"
+	kv := kvOver(t, srcStore)
+	for key, val := range map[string]string{tenantKey: "tenant-value", systemKey: "system-value"} {
+		if err := kv.Put(ctx, key, []byte(val)); err != nil {
+			t.Fatalf("Put %s: %v", key, err)
+		}
+	}
+
+	capture, err := src.Provider("").Capture(ctx, []service.BackupUnit{
+		{Kind: service.BackupUnitSystem},
+		{Kind: service.BackupUnitTenant, TenantID: "acme"},
+	})
+	if err != nil {
+		t.Fatalf("Capture: %v", err)
+	}
+	if len(capture.Units) != 2 {
+		t.Fatalf("captured %d units, want 2", len(capture.Units))
+	}
+	system, acme := capture.Units[0], capture.Units[1]
+	if system.Unit.Kind != service.BackupUnitSystem {
+		system, acme = acme, system
+	}
+	if !acme.Unit.SharedStore {
+		t.Fatal("the barrier tenant's unit does not record its databases in the shared store")
+	}
+
+	dst, dstStore, _ := barrierTenantNode(t)
+	if err := dst.Provider("").RestoreUnit(ctx, system.Unit, system.Data); err != nil {
+		t.Fatalf("RestoreUnit system: %v", err)
+	}
+	// Read through a fresh engine after each restore, as a node opening the
+	// restored store does.
+	if got, err := kvOver(t, dstStore).Get(ctx, systemKey); err != nil || string(got) != "system-value" {
+		t.Fatalf("system key after the system restore = %q, %v", got, err)
+	}
+	if got, err := kvOver(t, dstStore).Get(ctx, tenantKey); err == nil {
+		t.Fatalf("the system unit carried the barrier tenant's key: %q", got)
+	}
+
+	if err := dst.Provider("").RestoreUnit(ctx, acme.Unit, acme.Data); err != nil {
+		t.Fatalf("RestoreUnit acme: %v", err)
+	}
+	if got, err := kvOver(t, dstStore).Get(ctx, tenantKey); err != nil || string(got) != "tenant-value" {
+		t.Fatalf("tenant key after the tenant restore = %q, %v; want %q", got, err, "tenant-value")
 	}
 }

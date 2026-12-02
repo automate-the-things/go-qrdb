@@ -51,6 +51,13 @@ type BackupUnit struct {
 	Kind      BackupUnitKind
 	TenantID  string
 	Databases []string
+	// SharedStore marks a tenant unit whose databases live in the node's
+	// shared system store under the tenant's namespace prefixes (a
+	// barrier-isolated tenant) rather than on a tenant host of its own (a
+	// volume-isolated tenant). The manifest records it, so a restore that
+	// creates the tenant imports the unit's database part where it was
+	// captured from.
+	SharedStore bool
 }
 
 // Name is the unit's stable name: "system" or "tenant/<id>".
@@ -104,6 +111,12 @@ type StandaloneUnitSource struct {
 	// the logical key behind a length, so a database selection scans the
 	// whole store and keeps the records whose logical key it selects.
 	StoreKey func(stored []byte) ([]byte, bool)
+	// Exclude lists logical key prefixes inside Store that another unit
+	// carries: the databases of barrier-isolated tenants share the system
+	// store under their namespace prefixes, and their tenant's unit holds
+	// them. The unit neither captures, counts toward its emptiness, nor
+	// restores a record under one (through StoreKey when it is set).
+	Exclude [][]byte
 	// Dedicated lists the unit's databases served from their own dedicated
 	// local store rather than from Store or Shard. No part carries them,
 	// so a capture or restore whose selection covers one is refused with
@@ -191,6 +204,15 @@ type StandaloneShardDatabases interface {
 	ReadPrefixes(ctx context.Context, prefixes [][]byte) ([]ShardKeyValue, error)
 	// WriteKeys writes kvs into the shard.
 	WriteKeys(ctx context.Context, kvs []ShardKeyValue) error
+}
+
+// StandaloneShardKeys is implemented by a shard part whose records carry
+// their keys as stored beneath an MVCC engine rather than as the logical
+// keys a database's prefixes apply to: SelectionKey maps a stored key to
+// its logical key (false for a record of no single key), so a restore that
+// names databases keeps the records it selects.
+type StandaloneShardKeys interface {
+	SelectionKey(stored []byte) ([]byte, bool)
 }
 
 // StandaloneUnitCapture is one unit's logical dump.
@@ -686,6 +708,7 @@ func writeShardRecords(ctx context.Context, src StandaloneUnitSource, records []
 	if !ok {
 		return fmt.Errorf("unit %s cannot select databases", src.Unit.Name())
 	}
+	logical, encoded := src.Shard.(StandaloneShardKeys)
 	r := bytes.NewReader(records)
 	var kvs []ShardKeyValue
 	for r.Len() > 0 {
@@ -697,8 +720,14 @@ func writeShardRecords(ctx context.Context, src StandaloneUnitSource, records []
 		if err != nil {
 			return err
 		}
-		if prefixes != nil && !hasAnyKeyPrefix(k, prefixes) {
-			continue
+		if prefixes != nil {
+			key, ok := k, true
+			if encoded {
+				key, ok = logical.SelectionKey(k)
+			}
+			if !ok || !hasAnyKeyPrefix(key, prefixes) {
+				continue
+			}
 		}
 		kvs = append(kvs, ShardKeyValue{Key: k, Value: v})
 	}
@@ -776,6 +805,24 @@ func storeSelection(src StandaloneUnitSource) (scan [][]byte, keep func(stored [
 // part of what a database restore carries, but not of what decides whether
 // the target already holds the database's data.
 func selection(src StandaloneUnitSource, withKeys bool) (scan [][]byte, keep func(stored []byte) bool) {
+	scan, inner := selected(src, withKeys)
+	if len(src.Exclude) == 0 {
+		return scan, inner
+	}
+	return scan, func(stored []byte) bool {
+		if !inner(stored) {
+			return false
+		}
+		key, ok := stored, true
+		if src.StoreKey != nil {
+			key, ok = src.StoreKey(stored)
+		}
+		return !ok || !hasAnyKeyPrefix(key, src.Exclude)
+	}
+}
+
+// selected is selection before Exclude applies.
+func selected(src StandaloneUnitSource, withKeys bool) (scan [][]byte, keep func(stored []byte) bool) {
 	prefixes := unitPrefixes(src)
 	all := func([]byte) bool { return true }
 	if len(src.Unit.Databases) == 0 {
@@ -1212,6 +1259,7 @@ func (s *BackupService) createStandaloneBackup(ctx context.Context, opts BackupO
 		if err := seal(unitEnv[i], uc.Unit.Kind, uc.Unit.TenantID, units[i].Databases, uc.Data, wrapped); err != nil {
 			return fail(err)
 		}
+		manifestUnits[len(manifestUnits)-1].SharedStore = uc.Unit.SharedStore
 	}
 	if len(opts.Tenants) == 0 && len(opts.Databases) == 0 && capture.AuditOffset > 0 {
 		if err := seal(envSetup, backupUnitAudit, "", nil, capture.Audit, nil); err != nil {
@@ -1314,7 +1362,7 @@ func (s *BackupService) restoreStandaloneBackup(ctx context.Context, opts Restor
 			audit = &manifest.Units[i]
 			continue
 		}
-		u := BackupUnit{Kind: mu.Kind, TenantID: mu.TenantID, Databases: mu.Databases}
+		u := BackupUnit{Kind: mu.Kind, TenantID: mu.TenantID, Databases: mu.Databases, SharedStore: mu.SharedStore}
 		held = append(held, u)
 		byName[u.Name()] = mu
 	}
