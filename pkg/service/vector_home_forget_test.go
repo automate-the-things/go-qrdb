@@ -67,3 +67,38 @@ func TestVectorHome_DeleteNamespaceReleasesTheSearchedIndex(t *testing.T) {
 	require.False(t, index, "node A keeps the deleted namespace's index")
 	require.False(t, gen, "node A keeps the deleted namespace's home generation and its index")
 }
+
+func TestVectorHome_RebuildIndexKeepsItsConfigAndGeneration(t *testing.T) {
+	svc, _ := newHomedVectorService(t, newFakeVectorHomes())
+	ctx := tenant.WithTenantID(context.Background(), "acme")
+	scoped := scopedNamespace("acme", "docs")
+
+	_, err := svc.CreateNamespace(ctx, &CreateNamespaceRequest{Namespace: "docs", Dimension: 2, DistanceMetric: "cosine"})
+	require.NoError(t, err)
+	_, err = svc.UpsertVector(ctx, &UpsertVectorRequest{Namespace: "docs", ID: 1, Vector: []float32{0, 1}})
+	require.NoError(t, err)
+
+	config := map[string]string{"ef_search": "77"}
+	_, err = svc.RebuildIndex(ctx, &RebuildIndexRequest{Namespace: "docs", IndexConfig: config})
+	require.NoError(t, err)
+
+	info, err := svc.GetNamespaceInfo(ctx, &GetNamespaceInfoRequest{Namespace: "docs"})
+	require.NoError(t, err)
+	require.Equal(t, "77", info.IndexConfig["ef_search"], "the requested index config is persisted for the home namespace")
+
+	v := svc.(*vectorService)
+	v.indexMu.RLock()
+	rebuilt := v.hnswIndexes[scoped]
+	seen, known := v.homeGens[scoped]
+	v.indexMu.RUnlock()
+	require.True(t, known, "the rebuilt index is published with its home generation")
+	require.True(t, rebuilt != nil && seen.index == rebuilt, "the generation names the rebuilt index")
+
+	res, err := svc.SearchSimilar(ctx, &SearchSimilarRequest{Namespace: "docs", QueryVector: []float32{0, 1}, K: 1})
+	require.NoError(t, err)
+	require.Len(t, res.Results, 1)
+	v.indexMu.RLock()
+	searched := v.hnswIndexes[scoped]
+	v.indexMu.RUnlock()
+	require.True(t, searched == rebuilt, "the search reuses the rebuilt index rather than reconstructing it")
+}
