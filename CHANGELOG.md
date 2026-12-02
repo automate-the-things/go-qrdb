@@ -15,6 +15,7 @@ are not reconstructed here — their history is in the git log.
 
 ### Changed
 
+- **The system admin reads another tenant's roles and users (#1768).** The read-only `roles:read:cross`, `roles:list:cross`, `users:read:cross` and `users:list:cross`, granted to the system admin only, list and get an `operator-access` tenant's roles and users on every transport; a strict tenant (the default on every FIPS node) is refused with `CrossTenantIsolationError`. Each cross read is recorded in the platform trail with the principal and the target tenant, and an admitted read whose record cannot be written is refused. There is no cross-tenant role or user write.
 - **A non-raft database refuses UpdateEtcd and UpdateRaft (#923).** A database without the raft backend refuses update-etcd and update-raft, and says which backend it has.
 - Secondary-index definitions persist across restarts; an index is backfilled in the batch that records it and readers see it only once that batch commits (IndexCatalog feature gate) (#923).
 - **Roles come only from the bound user record (#1651).** An authenticator's or token's role list is discarded on every path; a subject with no go-qrdb record, a sealed tenant and a node with no user store carry no roles. `authtest.FixedAuthenticator` gains `Users()`, the read-only user store a test pairs with it so its fixed identity's roles resolve through a record (SPEC `authz-claim-roles`).
