@@ -1,0 +1,213 @@
+package embedded
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"reflect"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+)
+
+// markRecordingStore is the in-memory factor service, recording every
+// MarkUsed it is asked for.
+type markRecordingStore struct {
+	*memUserAuthFactorService
+	calls atomic.Int32
+	done  chan string
+}
+
+func (s *markRecordingStore) MarkUsed(ctx context.Context, id string, ts time.Time) error {
+	err := s.memUserAuthFactorService.MarkUsed(ctx, id, ts)
+	s.calls.Add(1)
+	select {
+	case s.done <- id:
+	default:
+	}
+	return err
+}
+
+// lastUsed returns the factor's LastUsedAt as the store holds it.
+func (s *markRecordingStore) lastUsed(t *testing.T, id string) *time.Time {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f, ok := s.factors[id]
+	if !ok {
+		t.Fatalf("factor %q not in the store", id)
+	}
+	return f.LastUsedAt
+}
+
+// refusingVerifier rejects every proof.
+type refusingVerifier struct{ typ transport.FactorType }
+
+func (v refusingVerifier) Type() transport.FactorType { return v.typ }
+
+func (refusingVerifier) Verify(context.Context, *auth.AuthFactor, transport.VerifyChallenge) error {
+	return errors.New("signature does not verify")
+}
+
+const markUsedFactorID = "factor-markused"
+
+// newMarkUsedFixture enrols one fido2 factor for user 7 (active or not) and
+// registers v as the fido2 verifier; a nil v registers none.
+func newMarkUsedFixture(t *testing.T, active bool, v FactorVerifier) (*failClosedFixture, []byte, *markRecordingStore, *auth.LoginResolver) {
+	t.Helper()
+	cred := sha256.Sum256([]byte("markused-credential"))
+	store := &markRecordingStore{memUserAuthFactorService: newMemUserAuthFactorService(), done: make(chan string, 1)}
+	if err := store.Add(context.Background(), 7, &auth.AuthFactor{
+		ID:         markUsedFactorID,
+		UserID:     7,
+		Type:       auth.AuthFactorFIDO2,
+		Credential: cred[:],
+	}); err != nil {
+		t.Fatalf("Add factor: %v", err)
+	}
+	lifecycle := "active"
+	if !active {
+		lifecycle = "disabled"
+	}
+	lookup := &memUserLookup{principals: map[uint64]*auth.Principal{
+		7: {ID: 7, Username: "alice", Active: active, Lifecycle: lifecycle},
+	}}
+	issuer := newMemSessionIssuer()
+	resolver := auth.NewLoginResolver(store, lookup)
+	opts := []Option{
+		WithUserAuthFactorService(store),
+		WithLoginResolver(resolver),
+		WithSessionIssuer(issuer),
+		WithRoleService(newLoginRoleStore(t)),
+	}
+	if v != nil {
+		opts = append(opts, WithFactorVerifier(v))
+	}
+	tr, err := New(newMockKVService(), &mockAdminService{}, opts...)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	return &failClosedFixture{tr: tr, issuer: issuer}, cred[:], store, resolver
+}
+
+// TestFinishLogin_NoEnrollmentOracle: a login with no registered verifier
+// for its type, or without the signature its type requires, is refused
+// before the lookup key is resolved, so an enrolled and an unenrolled key
+// get the same error and the ceremony does not reveal which keys are
+// enrolled (#1803).
+func TestFinishLogin_NoEnrollmentOracle(t *testing.T) {
+	unenrolled := sha256.Sum256([]byte("never-enrolled"))
+	cases := []struct {
+		name     string
+		verifier FactorVerifier
+		sig      []byte
+		want     any
+	}{
+		{name: "no verifier", sig: testLoginProof, want: new(*transport.FactorTypeUnsupportedError)},
+		{name: "no signature", verifier: countingVerifier{typ: transport.FactorTypeFIDO2, calls: &atomic.Int32{}}, want: new(*transport.FactorVerificationError)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f, cred, _, _ := newMarkUsedFixture(t, true, tc.verifier)
+			finEnrolled, errEnrolled := f.login(t, context.Background(), transport.FactorTypeFIDO2, cred, tc.sig)
+			f.requireNoSession(t, finEnrolled, errEnrolled)
+			finUnenrolled, errUnenrolled := f.login(t, context.Background(), transport.FactorTypeFIDO2, unenrolled[:], tc.sig)
+			f.requireNoSession(t, finUnenrolled, errUnenrolled)
+			if !errors.As(errEnrolled, tc.want) {
+				t.Fatalf("enrolled key: err = %T %v, want %T", errEnrolled, errEnrolled, reflect.ValueOf(tc.want).Elem().Interface())
+			}
+			if reflect.TypeOf(errEnrolled) != reflect.TypeOf(errUnenrolled) || errEnrolled.Error() != errUnenrolled.Error() {
+				t.Fatalf("enrolled key err = %T %q, unenrolled key err = %T %q: the errors differ, so the login is an enrollment oracle",
+					errEnrolled, errEnrolled, errUnenrolled, errUnenrolled)
+			}
+		})
+	}
+}
+
+// TestFinishLogin_RefusedLoginMarksNoFactorUsed: a login refused for any
+// reason (an inactive account, a proof that does not verify, no signature)
+// leaves the factor's used state unchanged; only an issued session marks it
+// used (#1803). The refusal paths start no MarkUsed, so the check after a
+// refusal is synchronous.
+func TestFinishLogin_RefusedLoginMarksNoFactorUsed(t *testing.T) {
+	cases := []struct {
+		name     string
+		active   bool
+		verifier FactorVerifier
+		sig      []byte
+	}{
+		{name: "inactive account", active: false, verifier: countingVerifier{typ: transport.FactorTypeFIDO2, calls: &atomic.Int32{}}, sig: testLoginProof},
+		{name: "bad proof", active: true, verifier: refusingVerifier{typ: transport.FactorTypeFIDO2}, sig: testLoginProof},
+		{name: "no signature", active: true, verifier: countingVerifier{typ: transport.FactorTypeFIDO2, calls: &atomic.Int32{}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f, cred, store, resolver := newMarkUsedFixture(t, tc.active, tc.verifier)
+			fin, err := f.login(t, context.Background(), transport.FactorTypeFIDO2, cred, tc.sig)
+			f.requireNoSession(t, fin, err)
+			// Drain the resolver's scheduled factor updates: MarkUsed runs
+			// the store write in a goroutine, so without the drain a
+			// refused login that did mark the factor would still pass.
+			resolver.Wait()
+			if n := store.calls.Load(); n != 0 {
+				t.Fatalf("a refused login called MarkUsed %d time(s)", n)
+			}
+			if ts := store.lastUsed(t, markUsedFactorID); ts != nil {
+				t.Fatalf("a refused login set LastUsedAt to %v", ts)
+			}
+		})
+	}
+}
+
+// TestFinishLogin_IssuedLoginMarksTheFactorUsed is the control: a login that
+// issues a session marks its factor used.
+func TestFinishLogin_IssuedLoginMarksTheFactorUsed(t *testing.T) {
+	f, cred, store, _ := newMarkUsedFixture(t, true, countingVerifier{typ: transport.FactorTypeFIDO2, calls: &atomic.Int32{}})
+	fin, err := f.login(t, context.Background(), transport.FactorTypeFIDO2, cred, testLoginProof)
+	if err != nil || fin == nil || fin.Bearer == "" {
+		t.Fatalf("login: fin=%+v err=%v", fin, err)
+	}
+	select {
+	case id := <-store.done:
+		if id != markUsedFactorID {
+			t.Fatalf("MarkUsed(%q), want %q", id, markUsedFactorID)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("an issued login never marked its factor used")
+	}
+	if store.lastUsed(t, markUsedFactorID) == nil {
+		t.Fatal("LastUsedAt not set after an issued login")
+	}
+}
+
+// TestFinishLogin_FailedIssuanceMarksNoFactorUsed pins the order in FinishLogin:
+// the factor is marked used only after the session is issued, so a login whose
+// proof verifies but whose session issuance fails leaves LastUsedAt untouched.
+func TestFinishLogin_FailedIssuanceMarksNoFactorUsed(t *testing.T) {
+	calls := &atomic.Int32{}
+	f, cred, store, resolver := newMarkUsedFixture(t, true, countingVerifier{typ: transport.FactorTypeFIDO2, calls: calls})
+	errIssue := errors.New("session issuance failed")
+	f.issuer.issueFn = func(context.Context, *auth.Identity) (string, time.Time, error) {
+		return "", time.Time{}, errIssue
+	}
+	fin, err := f.login(t, context.Background(), transport.FactorTypeFIDO2, cred, testLoginProof)
+	if !errors.Is(err, errIssue) {
+		t.Fatalf("login err = %v, want the issuance error", err)
+	}
+	if fin != nil {
+		t.Fatalf("a failed issuance returned a session: %+v", fin)
+	}
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("verifier ran %d time(s), want 1: the login must reach issuance", n)
+	}
+	resolver.Wait()
+	if n := store.calls.Load(); n != 0 {
+		t.Fatalf("a failed issuance called MarkUsed %d time(s)", n)
+	}
+	if ts := store.lastUsed(t, markUsedFactorID); ts != nil {
+		t.Fatalf("a failed issuance set LastUsedAt to %v", ts)
+	}
+}
