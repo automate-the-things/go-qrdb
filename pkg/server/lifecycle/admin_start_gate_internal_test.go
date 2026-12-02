@@ -20,6 +20,8 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-quicraft/pkg/config"
+	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 )
 
 type openGate struct{}
@@ -65,5 +67,58 @@ func TestSealGatedAdminHost_NoGateKeepsTheHost(t *testing.T) {
 	host := hashingHost{}
 	if got := sealGatedAdminHost(host, nil); got != service.AdminHost(host) {
 		t.Fatalf("sealGatedAdminHost without a gate = %T, want the host itself", got)
+	}
+}
+
+// pauseOnlyPauser is a service.ShardPauser with no start gate.
+type pauseOnlyPauser struct{}
+
+func (pauseOnlyPauser) PauseShards(context.Context) error { return nil }
+
+// startRecordingHost is a hashingHost that records its StartShard calls.
+type startRecordingHost struct {
+	hashingHost
+	starts *int
+}
+
+func (h startRecordingHost) StartShard(map[uint64]string, bool, sm.CreateFunc, config.Config) error {
+	*h.starts++
+	return nil
+}
+
+// TestSealGatedAdminHost_PauserWithoutGateRefusesStarts: a configured
+// pauser that cannot order a start against its seal fails closed -- every
+// admin start is refused before it reaches the host -- while the host's
+// optional interfaces stay visible.
+func TestSealGatedAdminHost_PauserWithoutGateRefusesStarts(t *testing.T) {
+	var starts int
+	got := sealGatedAdminHost(startRecordingHost{starts: &starts}, pauseOnlyPauser{})
+	err := got.StartShard(map[uint64]string{1: "a"}, false, nil, config.Config{})
+	if !errors.Is(err, ErrAdminShardStartUngated) {
+		t.Fatalf("StartShard = %v, want ErrAdminShardStartUngated", err)
+	}
+	if starts != 0 {
+		t.Fatalf("host StartShard called %d times, want 0", starts)
+	}
+	hasher, ok := got.(service.StateMachineHasher)
+	if !ok {
+		t.Fatal("the refusing host lost the StateMachineHasher")
+	}
+	if hash, applied, supported, err := hasher.StateMachineHash(1); hash != 42 || applied != 7 || !supported || err != nil {
+		t.Fatalf("StateMachineHash = %d, %d, %v, %v", hash, applied, supported, err)
+	}
+	if a, ok := got.(service.ReplicaAdmitter); !ok || !errors.Is(a.AdmitReplica(1, "x"), errRefusedAddr) {
+		t.Fatal("the refusing host does not forward AdmitReplica")
+	}
+}
+
+// TestSealGatedAdminHost_TypedNilPauserWithoutGateRefusesStarts: a typed
+// nil pauser is a configured (non-nil) interface, not a standalone node.
+func TestSealGatedAdminHost_TypedNilPauserWithoutGateRefusesStarts(t *testing.T) {
+	var starts int
+	var p *pauseOnlyPauser
+	got := sealGatedAdminHost(startRecordingHost{starts: &starts}, p)
+	if err := got.StartShard(nil, false, nil, config.Config{}); !errors.Is(err, ErrAdminShardStartUngated) || starts != 0 {
+		t.Fatalf("StartShard = %v with %d host starts, want ErrAdminShardStartUngated and 0", err, starts)
 	}
 }

@@ -15,6 +15,8 @@
 package lifecycle
 
 import (
+	"errors"
+
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-quicraft/pkg/config"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
@@ -28,15 +30,29 @@ type shardStartGate interface {
 	BeginShardStart() (done func(), err error)
 }
 
+// ErrAdminShardStartUngated refuses an admin shard start on a node whose
+// shard pauser cannot order a start against its seal (it has PauseShards but
+// no BeginShardStart): the start could bring up a replica the seal's pause
+// never lists, serving unpaused while the seal wipes the keys.
+var ErrAdminShardStartUngated = errors.New("lifecycle: admin shard start refused: the node's shard pauser has no start gate")
+
 // sealGatedAdminHost returns the host the admin service starts shards on:
-// host itself when pauser is no shardStartGate (a standalone node pauses
-// nothing), otherwise host with StartShard held inside the gate, so a shard
-// an admin starts is either refused by a node seal or registered before
-// the seal's pause lists the shards it stops.
+// host itself when there is no pauser (a nil interface: a standalone node
+// pauses nothing); host with StartShard held inside the gate when the pauser
+// is a shardStartGate, so a shard an admin starts is either refused by a
+// node seal or registered before the seal's pause lists the shards it
+// stops; and, failing closed, host with every StartShard refused with
+// ErrAdminShardStartUngated when the pauser is not a gate. A typed-nil
+// pauser is a non-nil interface and takes the same two branches: through
+// its gate when it has one (a nil *server.ShardPauser admits every start,
+// as it pauses nothing), refused otherwise.
 func sealGatedAdminHost(host service.AdminHost, pauser service.ShardPauser) service.AdminHost {
-	gate, ok := pauser.(shardStartGate)
-	if !ok || host == nil {
+	if pauser == nil || host == nil {
 		return host
+	}
+	gate, ok := pauser.(shardStartGate)
+	if !ok {
+		gate = refusingStartGate{}
 	}
 	gated := &gatedAdminHost{AdminHost: host, gate: gate}
 	// The admin service reads replica states through the host's optional
@@ -45,6 +61,15 @@ func sealGatedAdminHost(host service.AdminHost, pauser service.ShardPauser) serv
 		return &gatedHashingAdminHost{gatedAdminHost: gated, hasher: hasher}
 	}
 	return gated
+}
+
+// refusingStartGate is the start gate of a pauser that has none: it refuses
+// every start, so no admin start reaches the host unordered against a seal.
+type refusingStartGate struct{}
+
+// BeginShardStart refuses the start with ErrAdminShardStartUngated.
+func (refusingStartGate) BeginShardStart() (done func(), err error) {
+	return nil, ErrAdminShardStartUngated
 }
 
 // gatedAdminHost is an AdminHost whose StartShard passes the node's seal
