@@ -50,6 +50,13 @@ func TestLeadsPastStepDownBound(t *testing.T) {
 type statusStep struct {
 	shard faultShard
 	err   error
+	delay time.Duration // fake time the request spends before it answers
+}
+
+// slowly makes step answer only after d of fake time inside the request.
+func slowly(d time.Duration, step statusStep) statusStep {
+	step.delay = d
+	return step
 }
 
 func follows(leader, term uint64) statusStep {
@@ -116,15 +123,29 @@ func TestAwaitElection(t *testing.T) {
 		},
 		{
 			// The first sweep reads the clock once, then node 0's request
-			// once more: start bound-3ms puts that request at bound-1ms.
-			name: "a leader requested just before the bound is elected", start: bound - 3*time.Millisecond, maxSweeps: 5,
+			// starts and answers on the next two reads: start bound-4ms
+			// puts the answer at bound-1ms.
+			name: "a leader answered just before the bound is elected", start: bound - 4*time.Millisecond, maxSweeps: 5,
 			sweeps: [][]statusStep{{leads(5)}},
 			want:   electionElected, wantLeader: 0, wantTerm: 5,
 		},
 		{
-			name: "a leader requested exactly at the bound is unobservable", start: bound - 2*time.Millisecond, maxSweeps: 5,
+			name: "a leader answered exactly at the bound is unobservable", start: bound - 3*time.Millisecond, maxSweeps: 5,
 			sweeps: [][]statusStep{{leads(5)}},
 			want:   electionUnobservable, wantLeader: -1,
+		},
+		{
+			// The request begins 100ms before the bound and waits inside
+			// status until a node is newly elected 500ms past it: begun
+			// in time, it shows nothing about an election within the bound.
+			name: "a request begun before the bound that answers a new leader past it is unobservable", start: bound - 102*time.Millisecond, maxSweeps: 5,
+			sweeps: [][]statusStep{{slowly(600*time.Millisecond, leads(5))}},
+			want:   electionUnobservable, wantLeader: -1,
+		},
+		{
+			name: "a slow request that still answers a leader before the bound is elected", start: bound - 702*time.Millisecond, maxSweeps: 5,
+			sweeps: [][]statusStep{{slowly(600*time.Millisecond, leads(5))}},
+			want:   electionElected, wantLeader: 0, wantTerm: 5,
 		},
 		{
 			name: "a leader in a term not after afterTerm does not count", start: bound, maxSweeps: 5,
@@ -177,6 +198,7 @@ func TestAwaitElection(t *testing.T) {
 				}
 				step := script[calls]
 				calls++
+				clock = clock.Add(step.delay)
 				return step.shard, step.err
 			}
 			sweeps := 0
