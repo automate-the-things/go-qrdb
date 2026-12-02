@@ -462,6 +462,39 @@ func TestSQLiteAdmitTxn_CreateAndDropRecordUsage(t *testing.T) {
 	}
 }
 
+// TestSQLiteAdmitTxn_RangedMetaDeleteReleasesSlot: the MVCC executor
+// deletes op.Key whatever its range end, so a transaction deleting the meta
+// record with a nonempty range end drops the database, and the gate must
+// give its slot back: under a cap of one the database can be created again
+// (#1716 Codex P1).
+func TestSQLiteAdmitTxn_RangedMetaDeleteReleasesSlot(t *testing.T) {
+	for name, build := range lockScenes {
+		t.Run(name, func(t *testing.T) {
+			fakes := &admitFakes{allowed: true, max: 1}
+			svcs := gatedServices(t, build(t).registry, lockTenantA, fakes)
+			if err := createDatabase(t, gatedStore(t, svcs), 0x11); err != nil {
+				t.Fatalf("create: %v", err)
+			}
+			metaKey, err := sqlitevfs.MetaKey(wiringDB)
+			if err != nil {
+				t.Fatalf("MetaKey: %v", err)
+			}
+			end := append(append([]byte(nil), metaKey...), 0x00)
+			drop := []service.Op{{Type: service.OpDelete, Key: metaKey, RangeEnd: end}}
+			resp, err := svcs.Transaction.Execute(t.Context(), nil, drop, nil)
+			if err != nil || resp == nil || !resp.Succeeded {
+				t.Fatalf("ranged drop: %+v, %v", resp, err)
+			}
+			if usage, _ := fakes.counts(); usage != 0 {
+				t.Fatalf("usage after the ranged drop = %d, want 0", usage)
+			}
+			if err := createDatabase(t, gatedStore(t, svcs), 0x12); err != nil {
+				t.Fatalf("re-create under a cap of one: %v", err)
+			}
+		})
+	}
+}
+
 // putMeta creates database db with a bare meta record through the gated
 // transaction service.
 func putMeta(t *testing.T, svcs *DatabaseServices, db string) error {

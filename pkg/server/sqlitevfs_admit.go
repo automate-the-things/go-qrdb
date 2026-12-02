@@ -184,7 +184,10 @@ func (g *sqliteAdmitGate) record(ctx context.Context, live map[string]bool, rese
 		case op.Type == service.OpPut && !live[db]:
 			live[db] = true
 			created++
-		case op.Type == service.OpDelete && len(op.RangeEnd) == 0 && live[db]:
+		case op.Type == service.OpDelete && live[db]:
+			// The executor deletes op.Key whatever the range end
+			// (MVCCEngine.executeDecodedOpWithNotify), so a delete naming
+			// the meta key drops the database even when it carries one.
 			live[db] = false
 			dropped++
 		}
