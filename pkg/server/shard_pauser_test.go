@@ -17,6 +17,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"slices"
@@ -113,6 +114,29 @@ func unsealNode(t *testing.T, reg *seal.BarrierRegistry) {
 	t.Helper()
 	if err := reg.SystemBarrier().Unseal(context.Background(), seal.Credentials{}); err != nil {
 		t.Fatalf("Unseal: %v", err)
+	}
+}
+
+// writeOnceLeaderElected runs write until the shard accepts it. The resume
+// after an unseal can leave the shard electing a leader after its membership
+// is already readable (a loaded host logs "became leader" only afterwards),
+// so a write refused as not leader is retried until raftharness.Bound; any
+// other result is returned to the caller's assertion as it is.
+func writeOnceLeaderElected(t *testing.T, write func() error) error {
+	t.Helper()
+	deadline := time.Now().Add(raftharness.Bound)
+	poll := time.NewTicker(10 * time.Millisecond)
+	defer poll.Stop()
+	for {
+		err := write()
+		var nl *service.NotLeaderError
+		if !errors.Is(err, quicraft.ErrNotLeader) && !errors.As(err, &nl) {
+			return err
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("shard elected no leader within %v: %w", raftharness.Bound, err)
+		}
+		<-poll.C
 	}
 }
 
@@ -512,7 +536,10 @@ func TestShardPauser_WriteRacingTheSealNeverReachesTheLogAfterTheWipe(t *testing
 	unsealNode(t, reg)
 	writers.Wait()
 	c.WaitReadable(t, shard.ShardKV, host)
-	if _, err := host.SyncPropose(ctx, shard.ShardKV, put); err != nil {
+	if err := writeOnceLeaderElected(t, func() error {
+		_, err := host.SyncPropose(ctx, shard.ShardKV, put)
+		return err
+	}); err != nil {
 		t.Fatalf("write after the unseal: %v", err)
 	}
 	if got := lastIndex(); got <= wiped {
@@ -614,7 +641,7 @@ func TestShardPauser_WriteInFlightAtTheSealCommitsOrIsRefused(t *testing.T) {
 
 	unsealNode(t, reg)
 	c.WaitReadable(t, stalledShard, host)
-	if err := write(); err != nil {
+	if err := writeOnceLeaderElected(t, write); err != nil {
 		t.Fatalf("write after the unseal: %v", err)
 	}
 }
@@ -709,7 +736,7 @@ func TestShardPauser_SealWaitsForASubmittedProposal(t *testing.T) {
 
 	unsealNode(t, reg)
 	c.WaitReadable(t, shardID, host)
-	if err := write(); err != nil {
+	if err := writeOnceLeaderElected(t, write); err != nil {
 		t.Fatalf("write after the unseal: %v", err)
 	}
 }
