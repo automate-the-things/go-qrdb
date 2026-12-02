@@ -16,6 +16,7 @@ package objstoredb_test
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -217,11 +218,17 @@ func TestNamespace_LocalRootIsScopedPerDatabase(t *testing.T) {
 	if a == b {
 		t.Fatalf("two databases on one local path share namespace %q", a)
 	}
+	if _, err := os.Stat(database.DatabaseScopedPath(path, "", "a")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("Namespace created the database's root (stat err = %v)", err)
+	}
 	first, err := objstoredb.Open(cfg("a"))
 	if err != nil {
 		t.Fatalf("Open(a): %v", err)
 	}
 	defer func() { _ = first.Close() }()
+	if again, err := objstoredb.Namespace(cfg("a")); err != nil || again != a {
+		t.Fatalf("Namespace(a) once open = %q, %v; want %q as before the root existed", again, err, a)
+	}
 	second, err := objstoredb.Open(cfg("b"))
 	if err != nil {
 		t.Fatalf("Open(b) on a's path: %v", err)
