@@ -977,13 +977,17 @@ func (g *Gate) claimRelease(b ConfigBinding) (claimed, created []string, withdra
 	// Retire the intents a committed configuration change or a recorded
 	// release has made obsolete before they are judged: an admission-only
 	// gate (StartAdmission) runs no refresh loop, so without this a removed
-	// claimant's intent would refuse every later add until a restart. The
-	// caller holds proposeMu, so the Own and idle rule never applies here.
+	// claimant's intent, or this node's own intent left by a failed
+	// withdraw, would refuse every later add until a restart. ProposeBound
+	// holds proposeMu from before this claim until the add's outcome, so no
+	// other add of this node sits between claim and outcome: the Own and
+	// idle rule applies here too, and still skips the kept intents of
+	// ambiguous adds of this process.
 	keys, err := listReleases(ctx, kv)
 	if err != nil {
 		return refuse(err)
 	}
-	g.retireIntents(ctx, kv, self, parseReleases(keys))
+	g.retireIntentsLocked(ctx, kv, self, parseReleases(keys), true)
 	prefix := ReleaseIntentPrefix + url.PathEscape(b.Candidate) + "/"
 	suffix := "/" + strconv.FormatUint(self.ReplicaID, 10) + "/" + strconv.FormatUint(b.ConfigChangeID, 10)
 	for _, rel := range b.CandidateReleases {
@@ -1498,16 +1502,20 @@ func (g *Gate) recordRelease(ctx context.Context, kv ActivationKV) error {
 // effort; an intent left behind only keeps refusing non-adjacent adds and
 // restarts, and the next record pass retries. recordRelease runs it after
 // each record pass, and EnforceRelease before its restart check, once this
-// node's release is on record.
+// node's release is on record. claimRelease runs retireIntentsLocked before
+// each claim, under the proposeMu ProposeBound holds, so an admission-only
+// gate (no record pass) retires them too.
 //
 //   - Recorded: its candidate is now a committed member with a release
 //     record of its own (this node's, just written, included). The record
 //     carries the claim from here on.
 //   - Own and idle: its candidate is not a committed member, the claimant is
-//     this node, and proposeMu is free. ProposeBound holds proposeMu from
-//     before the claim until the add's outcome, so a free proposeMu means
-//     this node has no add between claim and outcome and the intent is left
-//     over from a crashed process or a failed withdraw. proposeMu is held
+//     this node, and proposeMu is free (or held by the claim about to
+//     start). ProposeBound holds proposeMu from before the claim until the
+//     add's outcome, so a free proposeMu, or one held by a claim that has
+//     not yet claimed, means this node has no add between claim and outcome
+//     and the intent is left over from a crashed process or a failed
+//     withdraw. proposeMu is held
 //     across the listing and the deletes so no claim can start in between.
 //     An intent kept for an ambiguous add of this process is skipped:
 //     go-quicraft checks the binding only at enqueue and the add can still
@@ -1521,11 +1529,22 @@ func (g *Gate) recordRelease(ctx context.Context, kv ActivationKV) error {
 //
 // An add's candidate becomes a committed member when its add commits, so an
 // intent whose add committed is only ever retired by the Recorded rule.
+//
+// retireIntents takes proposeMu with TryLock for the Own and idle rule; a
+// caller that already holds it calls retireIntentsLocked.
 func (g *Gate) retireIntents(ctx context.Context, kv ActivationKV, self Self, releases map[uint64][]string) {
 	idle := g.proposeMu.TryLock()
 	if idle {
 		defer g.proposeMu.Unlock()
 	}
+	g.retireIntentsLocked(ctx, kv, self, releases, idle)
+}
+
+// retireIntentsLocked applies the rules of retireIntents; idle reports that
+// the caller holds proposeMu exclusively with no add of this node between
+// claim and outcome, which enables the Own and idle rule. Kept intents are
+// skipped by that rule either way.
+func (g *Gate) retireIntentsLocked(ctx context.Context, kv ActivationKV, self Self, releases map[uint64][]string, idle bool) {
 	intents, err := listIntents(ctx, kv)
 	if err != nil || len(intents) == 0 {
 		return
