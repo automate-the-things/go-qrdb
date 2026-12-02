@@ -60,6 +60,14 @@ var (
 	// than pick one.
 	ErrAmbiguousPlacement = errors.New("placement: more than one live placement names the database")
 
+	// ErrPlacementNameUnresolved is returned by Store.GetByName when no entry
+	// matched the name but an entry of the tenant reads with no name: its
+	// catalog could not be read (sealed, home not open, a failed listing),
+	// so the miss proves nothing. The entry may be the database's own, and a
+	// caller that took the miss for absence would act without its replica
+	// set and fence -- a local-only shard start above all.
+	ErrPlacementNameUnresolved = errors.New("placement: a placement of the tenant has an unresolved database name; absence cannot be proven")
+
 	// ErrWatchUnsupported is returned by Store.Watch when the backing KV does
 	// not implement Watcher.
 	ErrWatchUnsupported = errors.New("placement: watch not supported by kv backend")

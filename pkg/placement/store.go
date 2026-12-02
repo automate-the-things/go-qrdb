@@ -882,7 +882,12 @@ func (s *Store) GetByName(ctx context.Context, tenantID, name string) (*Placemen
 	}
 	var live, dropping *Placement
 	fenced := 0
+	unresolved := false
 	for _, p := range placements {
+		if p.Database == "" {
+			unresolved = true
+			continue
+		}
 		if p.Database != name {
 			continue
 		}
@@ -909,6 +914,12 @@ func (s *Store) GetByName(ctx context.Context, tenantID, name string) (*Placemen
 	}
 	if dropping != nil {
 		return dropping, nil
+	}
+	// An entry whose name the catalog could not resolve may be this
+	// database's: the miss is not absence, and a caller that read it as
+	// such would start or act on the database without its placement.
+	if unresolved {
+		return nil, &StoreError{TenantID: tenantID, DatabaseID: name, Op: "get", Err: ErrPlacementNameUnresolved}
 	}
 	return nil, &StoreError{TenantID: tenantID, Op: "get", Err: ErrPlacementNotFound}
 }

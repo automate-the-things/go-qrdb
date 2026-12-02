@@ -1503,6 +1503,49 @@ func TestStore_HomeNameResolvesWithoutTheCatalog(t *testing.T) {
 	}
 }
 
+// failingNames is a NameResolver whose catalog listing fails: it returns
+// nothing, as DatabaseNames does for a tenant whose catalog it cannot read.
+type failingNames struct{ calls int }
+
+func (f *failingNames) DatabaseNames(context.Context, string) map[string]string {
+	f.calls++
+	return nil
+}
+
+// A cold name cache and a failing catalog listing leave the tenant's entry
+// without a name. GetByName must not report that as absence: a caller that
+// takes the miss for proof falls back to a local-only shard start without
+// the placement's replicas and fence (#1576 Codex P1).
+func TestStore_GetByNameRefusesAnUnresolvedMiss(t *testing.T) {
+	ctx := context.Background()
+	kv := newAtomicKV()
+	writer, _ := NewStore(kv)
+	if err := writer.Put(ctx, samplePlacement("acme", "db-1", 1001)); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	reader, _ := NewStore(kv)
+	names := &failingNames{}
+	reader.SetNameResolver(names)
+
+	_, err := reader.GetByName(ctx, "acme", "orders")
+	if errors.Is(err, ErrPlacementNotFound) {
+		t.Fatalf("GetByName with an unresolved entry = %v; a miss that proves nothing must not read as not-found", err)
+	}
+	if !errors.Is(err, ErrPlacementNameUnresolved) {
+		t.Fatalf("GetByName with an unresolved entry = %v, want ErrPlacementNameUnresolved", err)
+	}
+	if names.calls == 0 {
+		t.Fatal("the catalog resolver was never asked")
+	}
+
+	// A tenant whose every entry resolves, none to the name, has no such
+	// database: that miss is absence.
+	reader.SetNameResolver(staticNames{"acme": {"db-1": "orders"}})
+	if _, err := reader.GetByName(ctx, "acme", "billing"); !errors.Is(err, ErrPlacementNotFound) {
+		t.Fatalf("GetByName of an absent name = %v, want ErrPlacementNotFound", err)
+	}
+}
+
 // TestStore_GetByNameOfTheHomeAsksNoResolver: an isolated tenant's catalog
 // is located through GetByName of its home, so finding the home must not
 // resolve the tenant's other entries through that catalog.

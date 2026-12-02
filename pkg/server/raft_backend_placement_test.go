@@ -202,6 +202,56 @@ func TestPlacementInfoSource_NoEntryFallsBack(t *testing.T) {
 	}
 }
 
+// unreadableCatalogNames is a placement.NameResolver whose catalog listing
+// fails: it resolves nothing.
+type unreadableCatalogNames struct{}
+
+func (unreadableCatalogNames) DatabaseNames(context.Context, string) map[string]string { return nil }
+
+// TestPlacementInfoSource_UnresolvedNameNeverFallsBack: with a cold name cache
+// and a failing catalog listing, the database's placement entry reads with
+// no name. That miss is not absence: resolution must refuse, never fall back
+// to the meta source and start a one-node shard without the placement's
+// replicas and fence -- here on a node the placement does not name
+// (#1576 Codex P1).
+func TestPlacementInfoSource_UnresolvedNameNeverFallsBack(t *testing.T) {
+	ctx := context.Background()
+	kv := newMemKV()
+	writer, err := placement.NewStore(kv)
+	if err != nil {
+		t.Fatalf("placement.NewStore: %v", err)
+	}
+	if err := writer.Put(ctx, &placement.Placement{
+		TenantID: "rt", DatabaseID: "db-7", Database: "orders", ShardID: 7777, RF: 2, LeaderReplicaID: 1,
+		Replicas: []placement.Replica{
+			{ReplicaID: 1, NodeID: "other:1", RaftAddr: "other:1"},
+			{ReplicaID: 2, NodeID: "other:2", RaftAddr: "other:2"},
+		},
+	}); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	// A restarted node: a fresh store over the replicated table, its name
+	// cache cold, its catalog listing failing.
+	store, err := placement.NewStore(kv)
+	if err != nil {
+		t.Fatalf("placement.NewStore: %v", err)
+	}
+	store.SetNameResolver(unreadableCatalogNames{})
+
+	fallback := newFakeRaftInfoSource()
+	fallback.add("rt", "orders", 1234, "/meta/root")
+	src := &placementRaftInfoSource{store: store, localNodeID: "local:1", fallback: fallback,
+		timeout: placementResolveTimeout, localRootResolver: poolRootResolver,
+		logger: slog.New(slog.NewTextHandler(&lockedBuffer{}, nil))}
+
+	if _, _, _, ok, err := src.databaseAndPlacementInfo("rt", "orders"); ok || !errors.Is(err, placement.ErrPlacementNameUnresolved) {
+		t.Fatalf("databaseAndPlacementInfo = ok %v, %v; want ErrPlacementNameUnresolved", ok, err)
+	}
+	if shardID, dataDir, ok := src.databaseInfo("rt", "orders", false); ok {
+		t.Fatalf("databaseInfo fell back to a local-only start (shard %d at %q) for an unresolved placement", shardID, dataDir)
+	}
+}
+
 // TestPlacementInfoSource_NoLocalReplicaIsRefused verifies a placement entry
 // that assigns no replica to the local node is refused with
 // *placement.NotAReplicaError carrying the replica set -- never resolved
