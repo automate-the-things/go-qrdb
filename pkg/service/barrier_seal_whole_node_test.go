@@ -197,15 +197,15 @@ type recordingPauser struct {
 
 var _ ShardPauser = (*recordingPauser)(nil)
 
-func (p *recordingPauser) AbortPause(context.Context) { p.aborts++ }
+func (p *recordingPauser) AbortPause(context.Context, uint64) { p.aborts++ }
 
-func (p *recordingPauser) PauseShards(context.Context) error {
+func (p *recordingPauser) PauseShards(context.Context) (uint64, error) {
 	p.calls++
 	p.sysKeyHeld = !p.sys.IsSealed()
 	if p.dbs != nil {
 		p.databaseKeyHeld = !databaseKeyWiped(p.t, p.dbs, "secure")
 	}
-	return p.err
+	return uint64(p.calls), p.err
 }
 
 func TestSealWholeNode_PausesTheShardsBeforeAnyKeyGoes(t *testing.T) {
