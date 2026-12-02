@@ -109,6 +109,60 @@ func TestNodeEncryptedStoreDirs_ListsExistingNodeStores(t *testing.T) {
 	}
 }
 
+// walMigrationFactory reports a storage.wal_dir, as the node factory does
+// when one is configured.
+type walMigrationFactory struct {
+	*migrationFactory
+	wal string
+}
+
+func (f *walMigrationFactory) StorageWALDir() string { return f.wal }
+
+// TestTenantEncryptedStoreDirs_ListsOnlyTheTenantsLocalStores covers the
+// tenant encryption migration's store list: only the tenant's own
+// tenant-encrypted local stores, never another tenant's, a node-encrypted one
+// or a raft group's (the tenant migration re-encrypts those itself); a pebble
+// store whose WAL lives under storage.wal_dir is refused.
+func TestTenantEncryptedStoreDirs_ListsOnlyTheTenantsLocalStores(t *testing.T) {
+	if p, f, err := TenantEncryptedStoreDirs(context.Background(), nil, "acme"); p != nil || f != nil || err != nil {
+		t.Fatalf("nil manager = %v, %v, %v; want nothing", p, f, err)
+	}
+	root := t.TempDir()
+	peb, file, other, node, raft := filepath.Join(root, "p"), filepath.Join(root, "f"), filepath.Join(root, "o"),
+		filepath.Join(root, "n"), filepath.Join(root, "r")
+	mkdirs(t, filepath.Join(peb, "pebble"), filepath.Join(file, "file"), filepath.Join(other, "pebble"),
+		filepath.Join(node, "pebble"), filepath.Join(raft, "shard-1"))
+	mf := &migrationFactory{bindings: map[string]*Binding{
+		"peb":   {TenantID: "acme", Database: "peb", Backend: BackendPebble, DataRoot: peb, Encryptor: EncryptorTenant},
+		"file":  {TenantID: "acme", Backend: BackendFile, DataRoot: file, Encryptor: EncryptorTenant},
+		"other": {TenantID: "globex", Backend: BackendPebble, DataRoot: other, Encryptor: EncryptorTenant},
+		"node":  {TenantID: "acme", Backend: BackendPebble, DataRoot: node, Encryptor: EncryptorNode},
+		"raft":  {TenantID: "acme", Backend: BackendRaft, DataRoot: raft, Encryptor: EncryptorTenant},
+	}}
+	f := &walMigrationFactory{migrationFactory: mf}
+	m := newMigrationManager(t, f, []string{"peb", "file", "other", "node", "raft"}, nil)
+
+	pebbleDirs, fileDirs, err := TenantEncryptedStoreDirs(context.Background(), m, "acme")
+	if err != nil {
+		t.Fatalf("TenantEncryptedStoreDirs: %v", err)
+	}
+	if want := []string{filepath.Join(peb, "pebble")}; !reflect.DeepEqual(pebbleDirs, want) {
+		t.Fatalf("pebble dirs = %v, want %v", pebbleDirs, want)
+	}
+	if want := []string{filepath.Join(file, "file")}; !reflect.DeepEqual(fileDirs, want) {
+		t.Fatalf("file dirs = %v, want %v", fileDirs, want)
+	}
+
+	// The node keeps WALs under storage.wal_dir: the tenant's pebble store
+	// cannot move with its log, so the migration is refused.
+	f.wal = filepath.Join(root, "wal")
+	_, _, err = TenantEncryptedStoreDirs(context.Background(), m, "acme")
+	var unsupported *StoreMigrationUnsupportedError
+	if !errors.As(err, &unsupported) || unsupported.Database != "peb" {
+		t.Fatalf("wal_dir err = %v, want *StoreMigrationUnsupportedError for peb", err)
+	}
+}
+
 // A store the migration cannot move is refused, naming the database.
 func TestNodeEncryptedStoreDirs_RefusesUnmovableStores(t *testing.T) {
 	root := t.TempDir()

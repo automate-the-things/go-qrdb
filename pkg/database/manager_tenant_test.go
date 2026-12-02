@@ -763,6 +763,43 @@ func TestTenantDatabases_ReflectsADrop(t *testing.T) {
 	}
 }
 
+// TestManager_CloseTenant_ClosesOnlyThatTenantsDatabases covers a tenant
+// home's close: the tenant's open databases close and leave the manager,
+// while another tenant's database stays open.
+func TestManager_CloseTenant_ClosesOnlyThatTenantsDatabases(t *testing.T) {
+	m := newCatalogManager(nil, t.TempDir())
+	t.Cleanup(func() { _ = m.Close() })
+
+	acme, err := m.Create(DatabaseConfig{Name: "ledger", TenantID: "acme", Backend: BackendMemory})
+	if err != nil {
+		t.Fatalf("Create acme: %v", err)
+	}
+	globex, err := m.Create(DatabaseConfig{Name: "orders", TenantID: "globex", Backend: BackendMemory})
+	if err != nil {
+		t.Fatalf("Create globex: %v", err)
+	}
+
+	if err := m.CloseTenant("acme"); err != nil {
+		t.Fatalf("CloseTenant: %v", err)
+	}
+	if acme.Status() == StatusOpen {
+		t.Errorf("acme database status = %v after CloseTenant, want closed", acme.Status())
+	}
+	if globex.Status() != StatusOpen {
+		t.Errorf("globex database status = %v after closing acme, want open", globex.Status())
+	}
+	if _, ok := m.databases.Load(dbKey{tenant: "acme", name: "ledger"}); ok {
+		t.Error("acme database still held by the manager after CloseTenant")
+	}
+	if _, ok := m.databases.Load(dbKey{tenant: "globex", name: "orders"}); !ok {
+		t.Error("globex database dropped from the manager by closing acme")
+	}
+	// A second close of a tenant with nothing open is a no-op.
+	if err := m.CloseTenant("acme"); err != nil {
+		t.Fatalf("second CloseTenant: %v", err)
+	}
+}
+
 func TestTenantRecords_ListsARecordThisNodeHasNotOpened(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
