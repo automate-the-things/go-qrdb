@@ -213,39 +213,6 @@ var scheduleAllowed = map[string]bool{
 	"nightly.yml":  true,
 }
 
-// scheduleCronPinned names the workflows allowed a `schedule:` only with
-// exactly one pinned cron. automerge v13.6 (ci-template v1.67) keeps its
-// 30-minute sweep: it picks up approvals, held PRs and stale merge-train
-// races that no PR event reports (Tenant 22:36Z, DS-11080). Another cron,
-// or a second entry, is refused.
-var scheduleCronPinned = map[string]string{
-	"automerge.yml": "*/30 * * * *",
-}
-
-// onScheduleCrons returns every cron under on.schedule, and "" for an entry
-// without one.
-func onScheduleCrons(on yaml.Node) []string {
-	var crons []string
-	if on.Kind != yaml.MappingNode {
-		return nil
-	}
-	for i := 0; i+1 < len(on.Content); i += 2 {
-		if on.Content[i].Value != "schedule" {
-			continue
-		}
-		for _, entry := range on.Content[i+1].Content {
-			cron := ""
-			for j := 0; entry.Kind == yaml.MappingNode && j+1 < len(entry.Content); j += 2 {
-				if entry.Content[j].Value == "cron" {
-					cron = entry.Content[j+1].Value
-				}
-			}
-			crons = append(crons, cron)
-		}
-	}
-	return crons
-}
-
 // prTierJobs, codeTierJobs, fullTierJobs, nightlyTierJobs and fullTierJob pin
 // the split itself, not just its consistency: moving a job between tiers is a
 // deliberate edit to this file. integration-features (featureJob) is one job
@@ -1234,12 +1201,7 @@ type workflowFile struct {
 func workflowTriggerProblems(name string, wf workflowFile) []string {
 	var problems []string
 	triggers := onTriggers(wf.On)
-	if want, pinned := scheduleCronPinned[name]; pinned && slices.Contains(triggers, "schedule") {
-		if crons := onScheduleCrons(wf.On); !slices.Equal(crons, []string{want}) {
-			problems = append(problems, name+" runs on `schedule:` crons ["+strings.Join(crons, ", ")+"]; want exactly one cron, "+
-				strconv.Quote(want)+" (automerge v13.6's sweep, Tenant 22:36Z)")
-		}
-	} else if slices.Contains(triggers, "schedule") && !scheduleAllowed[name] {
+	if slices.Contains(triggers, "schedule") && !scheduleAllowed[name] {
 		problems = append(problems, name+" runs on `schedule:`: only ci.yml's in-template nightly and nightly.yml (#1683) are schedulers (rulings "+
 			"135, 216(1) and 633; host cron and timers stay banned); keep workflow_dispatch and dispatch it by hand")
 	}
@@ -1431,16 +1393,13 @@ func TestWorkflowTriggerProblems_CanFail(t *testing.T) {
 	if p := workflowTriggerProblems("nightly.yml", parse("on:\n  schedule:\n    - cron: '45 4 * * *'\n  workflow_dispatch:\n")); len(p) != 0 {
 		t.Fatalf("nightly.yml may run on schedule (#1683), got %v", p)
 	}
-	// automerge v13.6 keeps its one 30-minute sweep (Tenant 22:36Z); any
-	// other cron there, a second entry, or that cron elsewhere is refused.
+	// automerge v13.7 removed v13.6's 30-minute sweep: it runs on events
+	// only, so automerge.yml, like every workflow but ci.yml and
+	// nightly.yml, is refused a schedule.
 	const sweep = "on:\n  pull_request_target:\n    types: [unlabeled]\n  schedule:\n    - cron: '*/30 * * * *'\n"
-	if p := workflowTriggerProblems("automerge.yml", parse(sweep)); len(p) != 0 {
-		t.Fatalf("automerge.yml may run its */30 sweep, got %v", p)
-	}
 	for _, c := range []struct{ file, on string }{
+		{"automerge.yml", sweep},
 		{"automerge.yml", strings.Replace(sweep, "*/30", "*/10", 1)},
-		{"automerge.yml", sweep + "    - cron: '0 3 * * *'\n"},
-		{"automerge.yml", strings.Replace(sweep, "- cron: '*/30 * * * *'", "- {}", 1)},
 		{"release.yml", sweep},
 		{"code-review.yml", sweep},
 	} {

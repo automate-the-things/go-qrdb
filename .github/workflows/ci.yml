@@ -955,7 +955,11 @@ jobs:
       - name: Code review workflow tests (v5.14.5)
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-v5145-tests.py .github/workflows/code-review.yml
-      # v1.70 / automerge v13.6: the hold step, the guard, CI Gate's held step
+      # code-review v5.14.7: the config-only review class; removing needs-owner restarts the review.
+      - name: Code review workflow tests (v5.14.7)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/code-review-v5147-tests.py .github/workflows/code-review.yml
+      # v1.70 / automerge v13.7: the hold step, the guard, CI Gate's held step
       # and automerge's restart of a held run (and go-qrdb's Signatures job).
       - name: Hold tests (v1.70)
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
