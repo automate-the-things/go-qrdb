@@ -21,6 +21,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -100,5 +101,68 @@ func TestServeProtocols_ShutdownClosesANegotiatedIdleConnection(t *testing.T) {
 	}
 	if err == nil {
 		t.Fatal("the negotiated connection sent data after Shutdown")
+	}
+}
+
+func TestNegotiated(t *testing.T) {
+	if !Negotiated(ProtocolV1) {
+		t.Fatalf("Negotiated(%q) = false, want true", ProtocolV1)
+	}
+	for _, p := range []string{"", "h2", "http/1.1"} {
+		if Negotiated(p) {
+			t.Fatalf("Negotiated(%q) = true, want false", p)
+		}
+	}
+}
+
+// A connection that negotiated the key-delivery protocol after the outer
+// server's shutdown began is not served: the tracker refuses the inner server.
+func TestServeHTTP1_RefusedAfterShutdown(t *testing.T) {
+	i := &innerServers{live: map[*http.Server]struct{}{}}
+	i.shutdown()
+	if i.add(&http.Server{ReadHeaderTimeout: time.Second}) {
+		t.Fatal("add after shutdown = true, want false")
+	}
+	client, server := net.Pipe()
+	defer func() { _ = client.Close() }()
+	defer func() { _ = server.Close() }()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		i.serveHTTP1(&http.Server{}, tls.Server(server, &tls.Config{MinVersion: tls.VersionTLS13}), http.NotFoundHandler())
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("serveHTTP1 served a connection after shutdown")
+	}
+	if len(i.live) != 0 {
+		t.Fatalf("live inner servers = %d, want 0", len(i.live))
+	}
+}
+
+func TestOneConnListener_HandsTheConnectionOnce(t *testing.T) {
+	client, server := net.Pipe()
+	defer func() { _ = client.Close() }()
+	defer func() { _ = server.Close() }()
+	l := &oneConnListener{conn: server}
+	if l.Addr() != server.LocalAddr() {
+		t.Fatalf("Addr = %v, want %v", l.Addr(), server.LocalAddr())
+	}
+	if l.handed.Load() {
+		t.Fatal("handed before Accept")
+	}
+	c, err := l.Accept()
+	if err != nil || c != server {
+		t.Fatalf("first Accept = %v, %v; want the connection", c, err)
+	}
+	if !l.handed.Load() {
+		t.Fatal("not handed after Accept")
+	}
+	if _, err := l.Accept(); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("second Accept error = %v, want net.ErrClosed", err)
+	}
+	if err := l.Close(); err != nil {
+		t.Fatalf("Close = %v", err)
 	}
 }
