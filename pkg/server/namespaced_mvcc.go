@@ -282,6 +282,15 @@ func (s *namespacedMVCCService) MovePrefix(ctx context.Context, req *service.Mov
 	if s.mover == nil {
 		return 0, &service.PrefixMoveUnsupportedError{}
 	}
+	if req != nil {
+		// Every lease an extra put names must be this namespace's, as for
+		// PutWithLease: the apply checks only that the lease exists.
+		for _, op := range req.Ops {
+			if err := s.requireOwnedLease(ctx, op.LeaseID); err != nil {
+				return 0, err
+			}
+		}
+	}
 	ctx = s.scope(ctx)
 	if req == nil || s.prefix == "" {
 		return s.mover.MovePrefix(ctx, req)
