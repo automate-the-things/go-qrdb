@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package store_test
+package store
 
 import (
 	"bytes"
@@ -28,7 +28,6 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	pebbleStorage "github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
-	"github.com/jeremyhahn/go-qrdb/pkg/store"
 	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
 )
 
@@ -55,12 +54,16 @@ type auditSMKind struct {
 
 var auditSMKinds = []auditSMKind{
 	{name: "pebble", new: func(l *vlog.Chain) (sm.DiskStateMachine, func() storage.Reader) {
-		s := store.NewPebbleStateMachine(nil)
+		s := NewPebbleStateMachine(nil)
 		s.SetLogs(l)
-		return s, func() storage.Reader { return pebbleStorage.NewFromDB(s.DB(), true) }
+		return s, func() storage.Reader {
+			s.mu.RLock()
+			defer s.mu.RUnlock()
+			return pebbleStorage.NewFromDB(s.db, true)
+		}
 	}},
 	{name: "mvcc", new: func(l *vlog.Chain) (sm.DiskStateMachine, func() storage.Reader) {
-		s := store.NewMVCCStateMachine(nil)
+		s := NewMVCCStateMachine(nil)
 		s.SetLogs(l)
 		return s, func() storage.Reader { return s.Store().Storage() }
 	}},

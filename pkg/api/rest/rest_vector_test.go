@@ -1429,6 +1429,15 @@ func TestHandleCapabilities_Success(t *testing.T) {
 	srv.dispatch(rec, req)
 	assertStatus(t, rec, http.StatusOK)
 
+	// The body names the field wireVersion and always carries it.
+	var raw map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
+		t.Fatalf("unmarshal raw: %v", err)
+	}
+	if got, ok := raw["wireVersion"].(float64); !ok || uint32(got) != capabilities.WireVersion {
+		t.Fatalf("wireVersion = %v, want %d", raw["wireVersion"], capabilities.WireVersion)
+	}
+
 	var resp capabilitiesResponse
 	decodeJSON(t, rec, &resp)
 	if !resp.KV {

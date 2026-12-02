@@ -15,7 +15,7 @@
   limitations under the License.
 -->
 <script lang="ts">
-  import { TrendingUp, TrendingDown } from "lucide-svelte";
+  import { TrendingUp, TrendingDown } from "@lucide/svelte";
 
   type TrendDirection = "up" | "down" | "neutral";
 

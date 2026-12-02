@@ -19,6 +19,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
 	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
 	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -126,6 +127,9 @@ func TestCapabilities_Success(t *testing.T) {
 	}
 	if !caps.KV || !caps.MVCC || !caps.Index {
 		t.Errorf("caps = %+v", caps)
+	}
+	if caps.WireVersion != capabilities.WireVersion {
+		t.Errorf("WireVersion = %d, want %d", caps.WireVersion, capabilities.WireVersion)
 	}
 }
 

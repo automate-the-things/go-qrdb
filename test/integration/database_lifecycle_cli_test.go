@@ -127,20 +127,37 @@ func testDatabaseLifecycleOverProtocol(t *testing.T, node *multiProtoNode, proto
 	}
 
 	// --- update-raft -------------------------------------------------
-	// An unrecognized cluster mode must fail closed.
-	out, err = runCLIProto(t, node, proto, "database", "update-raft", dbName, "--cluster-mode", "bogus-mode")
+	// A Raft configuration means nothing off the raft backend: update-raft
+	// on this pebble database is refused (RaftOptionsRequireRaftBackendError).
+	out, err = runCLIProto(t, node, proto, "database", "update-raft", dbName, "--cluster-mode", "none")
 	if err == nil {
-		t.Fatalf("[%s] database update-raft %s --cluster-mode bogus-mode succeeded, want error (output: %s)", proto.name, dbName, out)
+		t.Fatalf("[%s] database update-raft %s (backend pebble) succeeded, want error (output: %s)", proto.name, dbName, out)
+	}
+	if !strings.Contains(strings.ToLower(out+err.Error()), "requires backend") {
+		t.Fatalf("[%s] database update-raft %s (backend pebble) error should mention %q, got: %s / %v", proto.name, dbName, "requires backend", out, err)
+	}
+	// The cluster-mode checks run on a raft-backend database.
+	raftName := dbName + "-raft"
+	t.Cleanup(func() {
+		_, _ = runCLIProto(t, node, proto, "database", "drop", raftName)
+	})
+	out, err = runCLIProto(t, node, proto, "database", "create", raftName,
+		"--backend", "raft", "--cluster-mode", "local", "--replicas", "1")
+	if err != nil {
+		t.Fatalf("[%s] database create %s --backend raft: %v\noutput: %s", proto.name, raftName, err, out)
+	}
+	// An unrecognized cluster mode must fail closed.
+	out, err = runCLIProto(t, node, proto, "database", "update-raft", raftName, "--cluster-mode", "bogus-mode")
+	if err == nil {
+		t.Fatalf("[%s] database update-raft %s --cluster-mode bogus-mode succeeded, want error (output: %s)", proto.name, raftName, out)
 	}
 	if !strings.Contains(strings.ToLower(out+err.Error()), "cluster mode") {
-		t.Fatalf("[%s] database update-raft %s --cluster-mode bogus-mode error should mention %q, got: %s / %v", proto.name, dbName, "cluster mode", out, err)
+		t.Fatalf("[%s] database update-raft %s --cluster-mode bogus-mode error should mention %q, got: %s / %v", proto.name, raftName, "cluster mode", out, err)
 	}
-	// A recognized cluster mode ("none") succeeds and updates the
-	// metadata even off a non-raft-backend database -- the server's
-	// UpdateRaft does not gate on the database's storage backend.
-	out, err = runCLIProto(t, node, proto, "database", "update-raft", dbName, "--cluster-mode", "none")
+	// A recognized cluster mode succeeds and updates the metadata.
+	out, err = runCLIProto(t, node, proto, "database", "update-raft", raftName, "--cluster-mode", "local")
 	if err != nil {
-		t.Fatalf("[%s] database update-raft %s --cluster-mode none: %v\noutput: %s", proto.name, dbName, err, out)
+		t.Fatalf("[%s] database update-raft %s --cluster-mode local: %v\noutput: %s", proto.name, raftName, err, out)
 	}
 
 	// --- update-barrier ------------------------------------------------

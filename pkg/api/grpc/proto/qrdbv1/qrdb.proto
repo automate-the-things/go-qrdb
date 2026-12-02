@@ -717,6 +717,15 @@ service QRDBService {
         option (qrdb.v1.permission) = "users:enable";
     }
 
+    // ActivatePending moves a PENDING account to active in one conditional
+    // commit, for flows that establish the credential first. Any other
+    // lifecycle is refused with the ACCOUNT_NOT_PENDING refusal
+    // (FAILED_PRECONDITION) and nothing is written. It is the lifecycle
+    // transition to active, so it takes EnableUser's permission.
+    rpc ActivatePending(ActivatePendingRequest) returns (UserResponse) {
+        option (qrdb.v1.permission) = "users:enable";
+    }
+
     // DisableUser deactivates a user account.
     rpc DisableUser(DisableUserRequest) returns (google.protobuf.Empty) {
         option (qrdb.v1.permission) = "users:disable";
@@ -2708,6 +2717,10 @@ message CapabilitiesResponse {
     // unencrypted_at_rest lists, when seal is enabled, where the node keeps
     // data on disk outside the barrier's at-rest encryption. Empty otherwise.
     repeated string unencrypted_at_rest = 20;
+    // wire_version is the wire protocol revision the node speaks
+    // (capabilities.WireVersion): a monotonic integer bumped only on a
+    // breaking wire-schema change. It is not the release version.
+    uint32 wire_version = 21;
 }
 
 // StartShardRequest is the request payload for StartShard.
@@ -3492,6 +3505,11 @@ message ListUsersResponse {
 // EnableUserRequest activates a user account.
 message EnableUserRequest {
     uint64 id = 1;
+}
+
+// ActivatePendingRequest activates a pending account.
+message ActivatePendingRequest {
+    uint64 user_id = 1;
 }
 
 // DisableUserRequest deactivates a user account.

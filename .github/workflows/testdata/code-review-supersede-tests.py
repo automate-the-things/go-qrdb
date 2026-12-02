@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """code-review-supersede-tests.py -- the behavioural tests for code-review.yml's
 `supersede` job (Cancel superseded runs), row #1708, Codex round 3 on #1709.
 

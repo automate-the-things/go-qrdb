@@ -90,11 +90,11 @@ func readBack(t *testing.T, b database.BackendType, root string, enc *atrest.Enc
 // and returns its host and a func that closes the host and then the storage.
 func openBack(t *testing.T, b database.BackendType, root string, enc *atrest.Encryptor) (service.Host, func(), error) {
 	t.Helper()
-	stg, pdb, err := lifecycle.NewLocalStorage(b, root, enc, qrdbconfig.StorageConfig{})
+	stg, err := lifecycle.NewLocalStorage(b, root, enc, qrdbconfig.StorageConfig{})
 	if err != nil {
 		return nil, nil, err
 	}
-	eng, err := lifecycle.NewLocalEngine(b, stg, pdb, watch.NewHub(), lease.NewLessor())
+	eng, err := lifecycle.NewLocalEngine(b, stg, watch.NewHub(), lease.NewLessor())
 	if err != nil {
 		_ = stg.Close()
 		return nil, nil, err
