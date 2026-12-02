@@ -474,13 +474,15 @@ func TestStoreResolver_FenceTargetMissingShard(t *testing.T) {
 	}
 }
 
-// TestStoreResolver_ObjstoreDatabaseIsFencedInTheSystemStore: a
+// TestStoreResolver_ObjstoreDatabaseFencesSystemStoreAndHomeGroupLogs: a
 // `backend: objstore` database is served from its own object-storage engine
 // under every isolation, so neither its tenant's host nor a shard of its own
-// holds its data: its drop fence is the system store's, and a barrier
-// tenant's objstore database has no log marker in the home group. A failed
-// backend lookup is returned, never answered with the system store.
-func TestStoreResolver_ObjstoreDatabaseIsFencedInTheSystemStore(t *testing.T) {
+// holds its data: its drop fence is the system store's. A failed backend
+// lookup is returned, never answered with the system store. The
+// verifiable-log service still routes a barrier tenant's objstore database
+// logs to the home group, so their log marker is the home group's, like any
+// other database of that tenant.
+func TestStoreResolver_ObjstoreDatabaseFencesSystemStoreAndHomeGroupLogs(t *testing.T) {
 	ctx := context.Background()
 	objstore := func(_ context.Context, tenantID, db string) (bool, error) {
 		return tenantID == "acme" && db == "blobs", nil
@@ -511,15 +513,15 @@ func TestStoreResolver_ObjstoreDatabaseIsFencedInTheSystemStore(t *testing.T) {
 		}
 	}
 
-	home := &stubBarrierFence{kv: newMockKVService()}
+	homeKV := newMockKVService()
+	home := &stubBarrierFence{kv: homeKV}
 	r := &storeResolver{barrier: home, tenantSvc: &isolatedTenantServicer{isolation: tenant.IsolationBarrier}, systemTenant: tenantid.System, objstore: objstore}
-	if _, ok, err := r.LogFenceTarget(ctx, "acme", "blobs", "inc-1"); err != nil || ok || len(home.asks) != 0 {
-		t.Fatalf("barrier objstore log fence = (ok=%v, %v, asked %v), want no home-group marker", ok, err, home.asks)
+	store, ok, err := r.LogFenceTarget(ctx, "acme", "blobs", "inc-1")
+	if err != nil || !ok || store.PerDatabase || store.KV != service.ReclaimKV(homeKV) {
+		t.Fatalf("barrier objstore log fence = (%+v, ok=%v, %v), want the home group", store, ok, err)
 	}
-	boom := errors.New("catalog unreachable")
-	r.objstore = func(context.Context, string, string) (bool, error) { return false, boom }
-	if _, ok, err := r.LogFenceTarget(ctx, "acme", "blobs", "inc-1"); !errors.Is(err, boom) || !ok {
-		t.Fatalf("barrier log fence lookup failure = (ok=%v, %v), want (true, %v)", ok, err, boom)
+	if len(home.asks) != 1 || home.asks[0] != database.TenantHomeName {
+		t.Fatalf("barrier objstore log fence resolved %v, want the home group %q", home.asks, database.TenantHomeName)
 	}
 }
 
