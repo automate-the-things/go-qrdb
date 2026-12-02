@@ -84,6 +84,16 @@ type dbFile struct {
 	// unlock below SHARED: the snapshot reads are pinned at, retried there
 	// if the pin after the commit failed.
 	pinRev int64
+
+	// In serialized mode page 1 shows the meta change counter plus shift.
+	// lastServed and servedGen are the value and generation this file last
+	// served; gap is set when it has since seen the database missing. A
+	// change of incarnation moves shift (see counter).
+	haveServed bool
+	gap        bool
+	servedGen  uint64
+	lastServed uint32
+	shift      uint32
 }
 
 // servedSeq numbers the counters served in optimistic mode.
@@ -106,7 +116,24 @@ func (f *dbFile) counter(txn *sqlitevfs.Txn) uint64 {
 		}
 		return uint64(nextServed())
 	}
-	return txn.ChangeCounter()
+	if !txn.Found() {
+		// No header is served; a database that appears again is another
+		// incarnation, whatever its generation.
+		f.gap = f.haveServed
+		return txn.ChangeCounter()
+	}
+	cc := uint32(txn.ChangeCounter())
+	if f.haveServed && (f.gap || txn.Generation() != f.servedGen) {
+		// Another incarnation: a restore resets the change counter, which
+		// may then equal what SQLite remembers while the pages differ.
+		// Serve two past the last value this file served, so it differs
+		// from both SQLite's last read and its own commit's write of
+		// that plus one, and SQLite drops its page cache.
+		f.shift = f.lastServed + 2 - cc
+	}
+	v := cc + f.shift
+	f.haveServed, f.gap, f.servedGen, f.lastServed = true, false, txn.Generation(), v
+	return uint64(v)
 }
 
 // reader returns the Txn reads use and a func to call after the read.

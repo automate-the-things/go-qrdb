@@ -103,6 +103,12 @@ A connection that stays at SHARED after its own commit (an open read
 statement) reads on at that commit's revision, not the newest one.
 A local page cache (invalidated by a watch on the namespace, or by
 revision comparison at snapshot pin) keeps warm reads off the network.
+SQLite's own pager keeps its cache while page 1's change counter is
+unchanged, so the counter page 1 shows also marks each restore: in
+optimistic mode it is new every transaction, and in serialized mode a
+connection that sees another generation, or saw the database missing,
+is served a counter past any it was served before, since a restore resets
+the stored one.
 
 ### Write path
 
