@@ -712,3 +712,69 @@ func TestUnknownMemberReleaseError_NamesTheMember(t *testing.T) {
 	err := &UnknownMemberReleaseError{ReplicaID: 2, Address: "n2:7000"}
 	assert.Equal(t, "feature gate: release of system-shard member 2 at n2:7000 cannot be established", err.Error())
 }
+
+// admissionOnlyGate starts replica 1 of an all-0.59 three-node system shard
+// with StartAdmission only (no refresh or record loop) on kv, with a 0.58
+// candidate n4 and a 0.60 candidate n5, non-adjacent to each other.
+func admissionOnlyGate(t *testing.T, kv ActivationKV) (g *Gate, bind4, bind5 ConfigBinding) {
+	t.Helper()
+	t.Cleanup(release.SetForTesting("0.59.0-alpha"))
+	store := newLeaseStore()
+	for id, addr := range map[uint64]string{1: "n1:7000", 2: "n2:7000", 3: "n3:7000"} {
+		store.advertiseRelease(t, id, addr, "0.59.0-alpha")
+	}
+	store.advertiseRelease(t, 4, "n4:7000", "0.58.0-alpha")
+	store.advertiseRelease(t, 5, "n5:7000", "0.60.0-alpha")
+	g = newGate(t, threeNodes())
+	require.NoError(t, g.StartAdmission(context.Background(), kv, store))
+	bind4, err := g.AdmitReplicaAt(systemShard, "n4:7000")
+	require.NoError(t, err)
+	bind5, err = g.AdmitReplicaAt(systemShard, "n5:7000")
+	require.NoError(t, err)
+	return g, bind4, bind5
+}
+
+// An admission-only gate runs no record pass, so the claim is the only place
+// its own abandoned intents retire: a refused add whose withdraw failed must
+// not refuse a later valid non-adjacent add with a GapError until a restart.
+func TestProposeBound_AdmissionOnlyRetiresOwnAbandonedIntent(t *testing.T) {
+	kv := &releaseFaultKV{memKV: newMemKV()}
+	g, bind4, bind5 := admissionOnlyGate(t, kv)
+
+	refusedAdd := errors.New("add refused")
+	kv.failDelete = true
+	require.ErrorIs(t, g.ProposeBound(context.Background(), systemShard, bind4, func(<-chan struct{}) (<-chan struct{}, error) { return nil, refusedAdd }), refusedAdd)
+	require.Equal(t, []string{ReleaseIntentPrefix + "n4:7000/0.58.0-alpha/1/3"}, intentsOf(t, kv, "n4:7000"), "the failed withdraw left no intent behind")
+	kv.failDelete = false
+
+	proposed := false
+	require.NoError(t, g.ProposeBound(context.Background(), systemShard, bind5, func(<-chan struct{}) (<-chan struct{}, error) {
+		proposed = true
+		return nil, nil
+	}))
+	assert.True(t, proposed, "an abandoned own intent refused a valid add on an admission-only gate")
+	assert.Empty(t, intentsOf(t, kv, "n4:7000"), "the claim did not retire its own abandoned intent")
+}
+
+// The claim's Own rule still skips an intent kept for an ambiguous add of
+// this process: that add can still commit.
+func TestProposeBound_AdmissionOnlyKeepsAnAmbiguousAddsIntent(t *testing.T) {
+	kv := newMemKV()
+	g, bind4, bind5 := admissionOnlyGate(t, kv)
+
+	ambiguous := errors.New("add timed out, outcome unknown")
+	pending := make(chan struct{})
+	require.ErrorIs(t, g.ProposeBound(context.Background(), systemShard, bind4, func(<-chan struct{}) (<-chan struct{}, error) { return pending, ambiguous }), ambiguous)
+	close(pending)
+	waitFenceEnd(t, g)
+	intent := []string{ReleaseIntentPrefix + "n4:7000/0.58.0-alpha/1/3"}
+	require.Equal(t, intent, intentsOf(t, kv, "n4:7000"))
+
+	var gap *release.GapError
+	require.ErrorAs(t, g.ProposeBound(context.Background(), systemShard, bind5, func(<-chan struct{}) (<-chan struct{}, error) {
+		t.Fatal("a non-adjacent add proposed past a kept intent")
+		return nil, nil
+	}), &gap)
+	assert.Equal(t, intent, intentsOf(t, kv, "n4:7000"), "the claim retired the intent of an add that can still commit")
+	assert.Empty(t, intentsOf(t, kv, "n5:7000"))
+}
