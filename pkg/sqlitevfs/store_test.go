@@ -2469,6 +2469,53 @@ func TestMVCCBackendKeys(t *testing.T) {
 	}
 }
 
+// TestMVCCBackendKeysAtCurrentRevisionHoldsCommits proves Keys at the
+// current revision is a snapshot: a Commit that would delete a listed key
+// between the capture of the current revision and the scan cannot run there.
+// The hook commits the delete whenever the commit lock is free at that point,
+// as a concurrent Commit would.
+func TestMVCCBackendKeysAtCurrentRevisionHoldsCommits(t *testing.T) {
+	ctx := context.Background()
+	b := newTestBackend(t)
+	rev, err := b.Commit(ctx, nil, map[string][]byte{"p/a": []byte("1"), "p/b": []byte("2")}, nil)
+	if err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+	ran := false
+	b.keysScanHook = func() {
+		if !b.mu.TryLock() {
+			return
+		}
+		defer b.mu.Unlock()
+		ran = true
+		if _, err := b.commitLocked(nil, [][]byte{[]byte("p/a")}); err != nil {
+			t.Errorf("concurrent delete: %v", err)
+		}
+	}
+	keys, err := b.Keys(ctx, []byte("p/"), rev)
+	b.keysScanHook = nil
+	if err != nil {
+		t.Fatalf("Keys: %v", err)
+	}
+	if ran {
+		t.Fatal("a Commit ran between the revision capture and the scan")
+	}
+	if len(keys) != 2 || string(keys[0]) != "p/a" || string(keys[1]) != "p/b" {
+		t.Fatalf("Keys(p/, %d) = %q, want [p/a p/b]", rev, keys)
+	}
+	// The delete commits after Keys; the old revision still lists both keys.
+	if _, err := b.Commit(ctx, nil, nil, [][]byte{[]byte("p/a")}); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	keys, err = b.Keys(ctx, []byte("p/"), rev)
+	if err != nil {
+		t.Fatalf("Keys after delete: %v", err)
+	}
+	if len(keys) != 2 {
+		t.Fatalf("Keys(p/, %d) after delete = %q, want both keys", rev, keys)
+	}
+}
+
 func newOptimisticStore(t *testing.T, b Backend) *Store {
 	t.Helper()
 	s, err := NewStore(b, "app.db", WithOptimistic(), WithStageThreshold(2*testPageSize), WithStageChunkBytes(testPageSize))

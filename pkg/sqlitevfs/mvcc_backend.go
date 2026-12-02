@@ -37,8 +37,13 @@ import (
 // local storage batch.
 type MVCCBackend struct {
 	store *mvcc.Store
-	// mu serializes Commit: each commit claims CurrentRevision()+1.
+	// mu serializes Commit: each commit claims CurrentRevision()+1. Keys
+	// holds it too, so the revision it treats as current and the live
+	// metadata it enumerates describe the same state.
 	mu sync.Mutex
+	// keysScanHook, when set (tests only), runs inside Keys between the
+	// capture of the current revision and the scan.
+	keysScanHook func()
 }
 
 // NewMVCCBackend returns a Backend over s. A nil store is refused with
@@ -88,12 +93,27 @@ func (b *MVCCBackend) Keys(ctx context.Context, prefix []byte, rev int64) ([][]b
 	if rev <= 0 {
 		return nil, nil
 	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.keysLocked(prefix, rev)
+}
+
+// keysLocked is Keys with b.mu held: no Commit can move the store between
+// the capture of the current revision and the scan of live metadata, so a
+// key a concurrent commit deletes is still listed at the revision it lived at.
+func (b *MVCCBackend) keysLocked(prefix []byte, rev int64) ([][]byte, error) {
+	if rev <= 0 {
+		return nil, nil
+	}
 	opts := []lock.RangeOption{lock.WithKeysOnly()}
 	current := b.store.CurrentRevision()
 	if rev < current {
 		// A past revision scans the data entries, so a key deleted
 		// since rev is still listed.
 		opts = append(opts, lock.WithRevision(rev))
+	}
+	if b.keysScanHook != nil {
+		b.keysScanHook()
 	}
 	kvs, _, _, err := b.store.RangeFrom(b.store.Storage(), current, prefix, prefixEnd(prefix), opts...)
 	if err != nil {
@@ -198,7 +218,7 @@ func (b *MVCCBackend) Publish(ctx context.Context, src, dst []byte, expectedKeys
 		return 0, err
 	}
 	rev := b.store.CurrentRevision()
-	keys, err := b.Keys(ctx, src, rev)
+	keys, err := b.keysLocked(src, rev)
 	if err != nil {
 		return 0, fmt.Errorf("sqlitevfs: publish list %q at revision %d: %w", src, rev, err)
 	}
