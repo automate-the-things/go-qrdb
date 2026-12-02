@@ -21,6 +21,7 @@ import (
 	"net/url"
 	"sync"
 
+	"modernc.org/libc"
 	sqlite3 "modernc.org/sqlite/lib"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/sqlitevfs"
@@ -133,14 +134,14 @@ func classify(flags int32, anonymous bool) fileKind {
 	}
 }
 
-func openMain(name string, params url.Values, flags int32) (vfile, int32) {
+func openMain(tls *libc.TLS, name string, params url.Values, flags int32) (vfile, int32) {
 	reg.mu.Lock()
 	open := reg.open
 	reg.mu.Unlock()
 	if open == nil {
 		return nil, sqlite3.SQLITE_CANTOPEN
 	}
-	ctx := context.Background()
+	ctx := contextFor(tls)
 	s, err := open(ctx, name, params)
 	if err != nil || s == nil {
 		return nil, sqlite3.SQLITE_CANTOPEN
@@ -162,7 +163,14 @@ func openMain(name string, params url.Values, flags int32) (vfile, int32) {
 			return nil, sqlite3.SQLITE_CANTOPEN
 		}
 	}
-	return &dbFile{store: s}, sqlite3.SQLITE_OK
+	return &dbFile{store: s, tls: tls}, sqlite3.SQLITE_OK
+}
+
+// registered reports whether VFS qrdb is registered.
+func registered() bool {
+	reg.mu.Lock()
+	defer reg.mu.Unlock()
+	return reg.open != nil
 }
 
 // handles maps the id in each open sqlite3_file to its Go file.

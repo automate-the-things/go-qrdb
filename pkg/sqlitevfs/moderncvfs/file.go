@@ -23,10 +23,17 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"modernc.org/libc"
 	sqlite3 "modernc.org/sqlite/lib"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/sqlitevfs"
 )
+
+// ctx is the context of the SQL statement running on this file's
+// connection (see contextFor): backend calls a statement causes stop when
+// it is cancelled. Rollbacks stay on context.Background, so a cancelled
+// statement still releases what it holds.
+func (f *dbFile) ctx() context.Context { return contextFor(f.tls) }
 
 // vfile is a file open on VFS qrdb: the database file or its journal.
 // Each method returns a SQLite result code.
@@ -67,7 +74,9 @@ const headerEnd = 100
 // journal playback is a no-op, and every later sync returns the failure
 // code, so a retried commit never reports writes it dropped.
 type dbFile struct {
-	store    *sqlitevfs.Store
+	store *sqlitevfs.Store
+	// tls is the connection's; ctx reads its statement context.
+	tls      *libc.TLS
 	level    int32
 	txn      *sqlitevfs.Txn
 	reserved bool
@@ -165,7 +174,7 @@ func (f *dbFile) writer() (*sqlitevfs.Txn, error) {
 		f.served = nextServed()
 	}
 	if !f.reserved {
-		if err := f.txn.Reserve(context.Background()); err != nil {
+		if err := f.txn.Reserve(f.ctx()); err != nil {
 			return nil, err
 		}
 		f.reserved = true
@@ -188,9 +197,9 @@ func (f *dbFile) release() {
 // mix two database states; the read fails until the unlock ends the pin.
 func (f *dbFile) begin() (*sqlitevfs.Txn, error) {
 	if f.pinRev != 0 {
-		return f.store.BeginAt(context.Background(), f.pinRev)
+		return f.store.BeginAt(f.ctx(), f.pinRev)
 	}
-	return f.store.Begin(context.Background())
+	return f.store.Begin(f.ctx())
 }
 
 // commit commits the Txn as one revision. On failure the file enters
@@ -210,14 +219,14 @@ func (f *dbFile) commit(fallback int32) int32 {
 		f.failed = resultCode(err, fallback)
 		return f.failed
 	}
-	rev, err := txn.Commit(context.Background())
+	rev, err := txn.Commit(f.ctx())
 	if err != nil {
 		_ = txn.Rollback(context.Background())
 		f.failed = resultCode(err, fallback)
 		return f.failed
 	}
 	f.pinRev = rev
-	if pinned, err := f.store.BeginAt(context.Background(), rev); err == nil {
+	if pinned, err := f.store.BeginAt(f.ctx(), rev); err == nil {
 		f.txn = pinned
 		f.published = true
 	}
@@ -344,7 +353,7 @@ func (f *dbFile) lock(level int32) int32 {
 		return sqlite3.SQLITE_OK
 	}
 	if f.txn == nil {
-		txn, err := f.store.Begin(context.Background())
+		txn, err := f.store.Begin(f.ctx())
 		if err != nil {
 			return resultCode(err, sqlite3.SQLITE_IOERR_LOCK)
 		}
@@ -352,7 +361,7 @@ func (f *dbFile) lock(level int32) int32 {
 		f.served = nextServed()
 	}
 	if level >= sqlite3.SQLITE_LOCK_RESERVED && !f.reserved {
-		if err := f.txn.Reserve(context.Background()); err != nil {
+		if err := f.txn.Reserve(f.ctx()); err != nil {
 			return resultCode(err, sqlite3.SQLITE_IOERR_LOCK)
 		}
 		f.reserved = true
