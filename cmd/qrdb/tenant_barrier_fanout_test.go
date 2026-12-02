@@ -100,11 +100,10 @@ func servingNodeOn(t *testing.T, addr string, svc *mockTenantService) servingNod
 }
 
 // passphraseInit is the op barrier-init sends each node.
-func passphraseInit(pass string) func(context.Context, transport.TenantClient) error {
+func passphraseInit(pass string) barrierInitOp {
 	req := &transport.TenantBarrierInitRequest{TenantID: "acme", Passphrase: []byte(pass)}
-	return func(ctx context.Context, tenants transport.TenantClient) error {
-		_, err := tenants.TenantBarrierInit(ctx, req)
-		return err
+	return func(ctx context.Context, tenants transport.TenantClient) (*transport.TenantBarrierInitResponse, error) {
+		return tenants.TenantBarrierInit(ctx, req)
 	}
 }
 
@@ -226,6 +225,48 @@ func TestRenderNodeResults_PrintsEveryNode(t *testing.T) {
 		"json": func(out string) bool {
 			var got []nodeResult
 			return json.Unmarshal([]byte(out), &got) == nil && len(got) == 2 && got[0].Error == "" && got[1].Error == "refused here"
+		},
+	} {
+		t.Run(format, func(t *testing.T) {
+			var buf bytes.Buffer
+			savedWriter, savedFormat := outputWriter, outputFormat
+			defer func() { outputWriter, outputFormat = savedWriter, savedFormat }()
+			outputWriter, outputFormat = &buf, format
+			if err := renderNodeResults(results); err != nil {
+				t.Fatal(err)
+			}
+			if !check(buf.String()) {
+				t.Fatalf("output = %q", buf.String())
+			}
+		})
+	}
+}
+
+// TestBarrierInitFanOut_RendersPendingFirstAdmin pins #1854's Codex P1: a
+// fanned-out non-Shamir init whose first admin is still pending on a node
+// says so for that node, not a bare "OK".
+func TestBarrierInitFanOut_RendersPendingFirstAdmin(t *testing.T) {
+	pending := newInitRecorder(nil, nil)
+	pending.svc.barrierInitResult = &tenant.TenantBarrierInitResult{TenantID: "acme", Strategy: "passphrase", AdminPending: true}
+	done := newInitRecorder(nil, nil)
+	done.svc.barrierInitResult = &tenant.TenantBarrierInitResult{TenantID: "acme", Strategy: "passphrase"}
+	nodes := []servingNode{servingNodeOn(t, "n1", pending.svc), servingNodeOn(t, "n2", done.svc)}
+	results, err := sendToServingNodes(context.Background(), nodes, "the barrier init", passphraseInit("pass"))
+	if err != nil || len(results) != 2 {
+		t.Fatalf("results = %+v, err = %v; want both nodes accepted", results, err)
+	}
+	if results[0].Init == nil || !results[0].Init.AdminPending || results[1].Init == nil || results[1].Init.AdminPending {
+		t.Fatalf("results = %+v; want n1's answer pending and n2's complete", results)
+	}
+	for format, check := range map[string]func(string) bool{
+		"table": func(out string) bool {
+			return strings.Contains(out, "n1: OK\nn1: AdminPending: the first admin is still completing; the next unseal or status read finishes it\n") &&
+				strings.Contains(out, "n2: OK\n") && !strings.Contains(out, "n2: AdminPending")
+		},
+		"json": func(out string) bool {
+			var got []nodeResult
+			return json.Unmarshal([]byte(out), &got) == nil && len(got) == 2 &&
+				got[0].Init != nil && got[0].Init.AdminPending && got[1].Init != nil && !got[1].Init.AdminPending
 		},
 	} {
 		t.Run(format, func(t *testing.T) {
