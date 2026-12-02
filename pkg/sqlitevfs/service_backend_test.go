@@ -165,29 +165,33 @@ func (d *serviceDouble) Execute(ctx context.Context, compares []service.Compare,
 // the service does: an absent key has mod revision 0. Only the mod revision
 // target is modelled, since that is all the backend sends.
 func (d *serviceDouble) compareHolds(c service.Compare, now int64) (bool, error) {
-	if c.Target != service.CompareModRevision {
+	if c.Target != service.CompareModRevision && c.Target != service.CompareCreateRevision {
 		return false, fmt.Errorf("serviceDouble: compare target %v is not modelled", c.Target)
 	}
-	var modRev int64
+	var modRev, createRev int64
 	if now > 0 {
 		kv, err := d.b.store.GetAtRevision(c.Key, now)
 		switch {
 		case err == nil:
-			modRev = kv.ModRevision
+			modRev, createRev = kv.ModRevision, kv.CreateRevision
 		case isMVCCNotFound(err):
 		default:
 			return false, err
 		}
 	}
+	got, want := modRev, c.ModRevision
+	if c.Target == service.CompareCreateRevision {
+		got, want = createRev, c.CreateRevision
+	}
 	switch c.Result {
 	case service.CompareEqual:
-		return modRev == c.ModRevision, nil
+		return got == want, nil
 	case service.CompareNotEqual:
-		return modRev != c.ModRevision, nil
+		return got != want, nil
 	case service.CompareGreater:
-		return modRev > c.ModRevision, nil
+		return got > want, nil
 	case service.CompareLess:
-		return modRev < c.ModRevision, nil
+		return got < want, nil
 	default:
 		return false, fmt.Errorf("serviceDouble: compare result %v is not modelled", c.Result)
 	}
