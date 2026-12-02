@@ -354,6 +354,15 @@ type sqliteAdmitTxn struct {
 	gate *sqliteAdmitGate
 }
 
+// The lock service finds the base transaction service, and with it the
+// fencing-token feature gate (go-qrdb#1088), through the gate.
+var _ service.TransactionUnwrapper = (*sqliteAdmitTxn)(nil)
+
+// Unwrap returns the transaction service the gate decorates.
+func (t *sqliteAdmitTxn) Unwrap() service.TransactionServicer {
+	return t.TransactionServicer
+}
+
 // Execute gates the creating write of a SQLite database, then forwards.
 func (s *sqliteAdmitTxn) Execute(ctx context.Context, compares []service.Compare, successOps, failureOps []service.Op) (*service.TransactionResponse, error) {
 	return s.gate.run(ctx, compares, successOps, failureOps, func() (*service.TransactionResponse, error) {

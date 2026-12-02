@@ -228,6 +228,15 @@ type KeyGuardTxn struct {
 	service.TransactionServicer
 }
 
+// The lock service finds the base transaction service, and with it the
+// fencing-token feature gate (go-qrdb#1088), through the guard.
+var _ service.TransactionUnwrapper = KeyGuardTxn{}
+
+// Unwrap returns the transaction service the guard decorates.
+func (t KeyGuardTxn) Unwrap() service.TransactionServicer {
+	return t.TransactionServicer
+}
+
 // ExecuteEntity refuses a transaction writing a SQLite key, else delegates.
 func (t KeyGuardTxn) ExecuteEntity(ctx context.Context, req *service.TransactionEntityRequest) (*service.TransactionEntityResponse, error) {
 	if req != nil {
