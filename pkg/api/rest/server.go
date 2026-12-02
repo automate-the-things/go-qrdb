@@ -1362,6 +1362,12 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 // may take before its response can no longer be written.
 const serverWriteTimeout = 30 * time.Second
 
+// tenantBarrierInitBound bounds a tenant barrier init/complete's work below
+// serverWriteTimeout, leaving the handler time to write its answer: an
+// HTTP/2 server resets the stream of a handler that runs past WriteTimeout
+// (INTERNAL_ERROR) instead of letting it answer.
+const tenantBarrierInitBound = serverWriteTimeout - 5*time.Second
+
 // serverIdleTimeout is the http.Server IdleTimeout: how long a keep-alive
 // connection may sit idle before the server closes it. It is set
 // explicitly because net/http falls back to ReadTimeout (5 s) when it is

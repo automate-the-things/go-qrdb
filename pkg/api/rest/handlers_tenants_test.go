@@ -28,6 +28,8 @@ import (
 	"testing"
 	"time"
 
+	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
+
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
@@ -1322,11 +1324,12 @@ func TestHandleTenantBarrierInit_Success(t *testing.T) {
 // share distribution), bounded on every other transport by the caller's own
 // deadline; REST alone ending it at 5s failed a CLI init the other four
 // transports completed under the same 10s client timeout.
-func TestHandleTenantBarrierInit_LeavesDeadlineToCaller(t *testing.T) {
+func TestHandleTenantBarrierInit_BoundedBelowTheWriteTimeout(t *testing.T) {
+	var deadline time.Time
 	var sawDeadline bool
 	svc := &mockTenantService{
 		tenantBarrierInitFn: func(ctx context.Context, _ string, _ []byte, _, _ int) error {
-			_, sawDeadline = ctx.Deadline()
+			deadline, sawDeadline = ctx.Deadline()
 			return nil
 		},
 	}
@@ -1334,18 +1337,25 @@ func TestHandleTenantBarrierInit_LeavesDeadlineToCaller(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodPost, "/v1/tenants/acme/barrier/init/complete", strings.NewReader(`{}`))
 	rec := httptest.NewRecorder()
+	start := time.Now()
 	srv.dispatch(rec, req)
 
 	assertStatus(t, rec, http.StatusNoContent)
-	if sawDeadline {
-		t.Fatal("barrier init ran under a handler deadline, want the request's own context")
+	if !sawDeadline {
+		t.Fatal("barrier init ran without a bound, want one below the WriteTimeout")
+	}
+	if tenantBarrierInitBound >= serverWriteTimeout {
+		t.Fatalf("tenantBarrierInitBound %v is not below serverWriteTimeout %v", tenantBarrierInitBound, serverWriteTimeout)
+	}
+	if deadline.After(start.Add(tenantBarrierInitBound).Add(time.Second)) {
+		t.Fatalf("service deadline %v is past the handler's bound %v", deadline.Sub(start), tenantBarrierInitBound)
 	}
 }
 
 // TestHandleTenantBarrierInit_KeepsCallerDeadline pins the other half: a
 // caller's deadline, however long, reaches the service unshortened.
 func TestHandleTenantBarrierInit_KeepsCallerDeadline(t *testing.T) {
-	want := time.Now().Add(time.Minute)
+	want := time.Now().Add(tenantBarrierInitBound / 2)
 	var got time.Time
 	svc := &mockTenantService{
 		tenantBarrierInitFn: func(ctx context.Context, _ string, _ []byte, _, _ int) error {
@@ -1363,8 +1373,26 @@ func TestHandleTenantBarrierInit_KeepsCallerDeadline(t *testing.T) {
 
 	assertStatus(t, rec, http.StatusNoContent)
 	if !got.Equal(want) {
-		t.Fatalf("service deadline = %v, want the caller's %v", got, want)
+		t.Fatalf("service deadline = %v, want the caller's earlier %v", got, want)
 	}
+}
+
+// TestHandleTenantBarrierInit_RaftTimeoutIsUnavailable proves a raft round
+// that times out under the init answers a typed, retryable 503 -- never a
+// stream reset or a 500.
+func TestHandleTenantBarrierInit_RaftTimeoutIsUnavailable(t *testing.T) {
+	svc := &mockTenantService{
+		tenantBarrierInitFn: func(_ context.Context, tenantID string, _ []byte, _, _ int) error {
+			return &tenant.BarrierError{TenantID: tenantID, Op: "initialize", Err: fmt.Errorf("service: read failed: %w", quicraft.ErrTimeout)}
+		},
+	}
+	srv := newTenantServer(svc)
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/tenants/acme/barrier/init/complete", strings.NewReader(`{}`))
+	rec := httptest.NewRecorder()
+	srv.dispatch(rec, req)
+
+	assertStatus(t, rec, http.StatusServiceUnavailable)
 }
 
 func TestHandleTenantBarrierInit_EmptyBodyDefaults(t *testing.T) {

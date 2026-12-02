@@ -855,10 +855,13 @@ func (s *Server) handleTenantBarrierInit(w http.ResponseWriter, r *http.Request,
 	// deferred wipe covers every exit path including the error ones.
 	defer secure.Wipe(req.Passphrase)
 
-	// Like every tenant endpoint, initialization is bounded by the caller's
-	// deadline alone, as on every other transport: it is a sequence of Raft
-	// proposals that a fixed per-request bound would end part-way.
-	ctx := r.Context()
+	// Initialization is a sequence of Raft proposals and then the first
+	// admin's completion. It is bounded below the server's WriteTimeout
+	// (tenantBarrierInitBound), past which HTTP/2 resets the stream: a raft
+	// round slower than that answers 503, or admin_pending once the init
+	// has committed, never a reset.
+	ctx, cancel := context.WithTimeout(r.Context(), tenantBarrierInitBound)
+	defer cancel()
 	proof := &authmw.TenantBarrierInitProof{Nonce: req.Nonce, PublicKey: req.PublicKey, Signature: req.Signature}
 	if err := s.authorizeTenantBarrierInit(ctx, id, proof); err != nil {
 		writeAuthzErrorJSON(w, err)

@@ -31,7 +31,9 @@ import (
 //
 // The completion runs inside the init, unseal or status request that raised
 // the hook, before that request answers, so the account exists when an init
-// returns and the caller's next request finds it. A completion that fails
+// returns and the caller's next request finds it. A completion still running
+// when the request's deadline comes answers tenant.ErrTenantAdminPending and
+// carries on as the node's work (completeWithin). A completion that fails
 // fails a barrier initialization with its own error (tenant.BarrierReadyHook);
 // an unseal or status read answers regardless and the next one retries it. A
 // tenant whose identity records are still sealed is not a failure: the next
@@ -78,16 +80,42 @@ func (n *Node) completePendingTenantAdmin(log *slog.Logger) tenant.BarrierReadyH
 			return err
 		}
 		// The completion outlives the request that started it but not the
-		// node: Stop cancels it.
-		ctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+		// node: it runs as the node's own work, which Stop cancels, and the
+		// request waits for it only until the request's own deadline.
+		return n.completeWithin(ctx, log, tenantID, deps)
+	}
+}
+
+// completeWithin runs bootstrap.CompletePendingTenantAdminWithin for
+// tenantID as the node's own work -- the caller's values, its own bounds,
+// cancelled by Stop -- and waits for it until ctx ends. A caller whose
+// context ends first gets tenant.ErrTenantAdminPending while the completion
+// carries on: a raft round slower than the request's deadline must not hold
+// the request past the point its transport can still answer it (an HTTP/2
+// server resets a stream that outlives its WriteTimeout). A node already
+// stopping runs nothing and answers the same.
+func (n *Node) completeWithin(ctx context.Context, log *slog.Logger, tenantID string, deps bootstrap.Dependencies) error {
+	scoped := context.WithoutCancel(ctx)
+	done := make(chan error, 1)
+	started := n.work.start(func(nodeCtx context.Context) {
+		wctx, cancel := context.WithCancel(scoped)
 		defer cancel()
-		defer context.AfterFunc(n.work.context(), cancel)()
-		done, err := bootstrap.CompletePendingTenantAdminWithin(ctx, tenantID, deps, n.adminCompletionBounds)
-		logAdminCompletion(log, tenantID, done, err)
+		defer context.AfterFunc(nodeCtx, cancel)()
+		ok, err := bootstrap.CompletePendingTenantAdminWithin(wctx, tenantID, deps, n.adminCompletionBounds)
+		logAdminCompletion(log, tenantID, ok, err)
+		done <- err
+	})
+	if !started {
+		return tenant.ErrTenantAdminPending
+	}
+	select {
+	case err := <-done:
 		if errors.Is(err, tenant.ErrTenantSealed) {
 			return nil
 		}
 		return err
+	case <-ctx.Done():
+		return tenant.ErrTenantAdminPending
 	}
 }
 
