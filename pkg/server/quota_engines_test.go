@@ -245,6 +245,55 @@ func TestQuotaTransaction_ConfinementRefusalReleasesBytes(t *testing.T) {
 	}
 }
 
+// A transaction whose compares fail runs its failure branch, so only that
+// branch's put bytes stay charged. A SQLite commit whose read check is
+// beaten by another writer is such a transaction with an empty failure
+// branch: it stores nothing and must keep nothing (#1716 Codex round 31).
+func TestQuotaTransaction_FailedCompareSettlesToAppliedBranch(t *testing.T) {
+	ctx := context.Background()
+	compares := []service.Compare{{Key: []byte("k"), Result: service.CompareEqual}}
+	for _, tc := range []struct {
+		name          string
+		compareFailed bool
+		failure       []service.Op
+		want          int64
+	}{
+		{name: "conflict, empty failure branch", compareFailed: true, want: 0},
+		{name: "conflict, failure branch puts", compareFailed: true, failure: []service.Op{putOp(20)}, want: 3 * 20},
+		{name: "compares held", compareFailed: false, failure: []service.Op{putOp(20)}, want: 3 * 50},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, call := range []string{"Execute", "ExecuteWithMode", "ExecuteEntity"} {
+				t.Run(call, func(t *testing.T) {
+					acct, _ := newTestAccountant(t, nil)
+					q := newQuotaTransactionService(&countingTxService{compareFailed: tc.compareFailed}, acct, "t1", 1000)
+					for i := 0; i < 3; i++ {
+						var err error
+						switch call {
+						case "Execute":
+							_, err = q.Execute(ctx, compares, []service.Op{putOp(50)}, tc.failure)
+						case "ExecuteWithMode":
+							_, err = q.ExecuteWithMode(ctx, compares, []service.Op{putOp(50)}, tc.failure, writemode.Mode(0))
+						case "ExecuteEntity":
+							req := &service.TransactionEntityRequest{Success: []service.TransactionEntityOp{{Type: "put", Data: make([]byte, 50)}}}
+							for _, op := range tc.failure {
+								req.Failure = append(req.Failure, service.TransactionEntityOp{Type: "put", Data: op.Value})
+							}
+							_, err = q.ExecuteEntity(ctx, req)
+						}
+						if err != nil {
+							t.Fatalf("%s: %v", call, err)
+						}
+					}
+					if got := acct.Usage("t1"); got != tc.want {
+						t.Fatalf("usage = %d, want %d", got, tc.want)
+					}
+				})
+			}
+		})
+	}
+}
+
 type readsInactiveHost struct {
 	service.Host
 }

@@ -33,21 +33,24 @@ type countingTxService struct {
 	service.TransactionServicer
 	calls int
 	err   error
+	// compareFailed makes the transaction answer as if its compares did
+	// not hold, so the failure branch ran (Succeeded=false).
+	compareFailed bool
 }
 
 func (c *countingTxService) Execute(context.Context, []service.Compare, []service.Op, []service.Op) (*service.TransactionResponse, error) {
 	c.calls++
-	return &service.TransactionResponse{}, c.err
+	return &service.TransactionResponse{Succeeded: !c.compareFailed}, c.err
 }
 
 func (c *countingTxService) ExecuteWithMode(context.Context, []service.Compare, []service.Op, []service.Op, writemode.Mode) (*service.TransactionResponse, error) {
 	c.calls++
-	return &service.TransactionResponse{}, c.err
+	return &service.TransactionResponse{Succeeded: !c.compareFailed}, c.err
 }
 
 func (c *countingTxService) ExecuteEntity(context.Context, *service.TransactionEntityRequest) (*service.TransactionEntityResponse, error) {
 	c.calls++
-	return &service.TransactionEntityResponse{}, c.err
+	return &service.TransactionEntityResponse{Succeeded: !c.compareFailed}, c.err
 }
 
 func TestEntityBranchPutBytes_SelectsLarger(t *testing.T) {
@@ -196,7 +199,8 @@ func TestQuotaTransactionService_AppliedWriteKeepsBytes(t *testing.T) {
 // TestQuotaTransactionService_ExecuteEntity_AccountsAndEnforces verifies that
 // ExecuteEntity reserves the larger entity-branch put bytes.
 func TestQuotaTransactionService_ExecuteEntity_AccountsAndEnforces(t *testing.T) {
-	inner := &countingTxService{}
+	// The compares fail, so the failure branch (the larger, 60 bytes) runs.
+	inner := &countingTxService{compareFailed: true}
 	acct, _ := newTestAccountant(t, nil)
 	tx := newQuotaTransactionService(inner, acct, "t1", 100)
 	ctx := context.Background()
@@ -209,9 +213,9 @@ func TestQuotaTransactionService_ExecuteEntity_AccountsAndEnforces(t *testing.T)
 	if err != nil {
 		t.Fatalf("ExecuteEntity within limit: %v", err)
 	}
-	// failure branch is larger (60 bytes) → that's what was reserved.
+	// The failure branch ran (60 bytes), so that is what stays charged.
 	if got := acct.Usage("t1"); got != 60 {
-		t.Fatalf("usage = %d, want 60 (larger branch)", got)
+		t.Fatalf("usage = %d, want 60 (applied failure branch)", got)
 	}
 	if inner.calls != 1 {
 		t.Fatalf("inner calls = %d, want 1", inner.calls)

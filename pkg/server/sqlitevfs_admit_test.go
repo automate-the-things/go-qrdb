@@ -495,6 +495,44 @@ func TestSQLiteAdmitTxn_RangedMetaDeleteReleasesSlot(t *testing.T) {
 	}
 }
 
+// A SQLite commit whose read check fails (another writer moved a checked
+// key) stores none of its page puts, so the storage quota keeps none of
+// them: the real transaction service answers Succeeded=false and the
+// quota wrapper settles to the empty failure branch (#1716 Codex round 31).
+func TestSQLiteAdmitTxn_ReadCheckConflictReleasesStorage(t *testing.T) {
+	for name, build := range lockScenes {
+		t.Run(name, func(t *testing.T) {
+			fakes := &admitFakes{allowed: true, max: 1}
+			svcs := gatedServices(t, build(t).registry, lockTenantA, fakes)
+			if err := createDatabase(t, gatedStore(t, svcs), 0x11); err != nil {
+				t.Fatalf("create: %v", err)
+			}
+			acct, _ := newTestAccountant(t, nil)
+			tx := newQuotaTransactionService(svcs.Transaction, acct, lockTenantA, 10_000)
+			metaKey, err := sqlitevfs.MetaKey(wiringDB)
+			if err != nil {
+				t.Fatalf("MetaKey: %v", err)
+			}
+			page, err := sqlitevfs.PageKey(wiringDB, 7)
+			if err != nil {
+				t.Fatalf("PageKey: %v", err)
+			}
+			// The read check names a meta version the store never had.
+			stale := []service.Compare{{Key: metaKey, Target: service.CompareVersion, Result: service.CompareEqual, Version: 1 << 40}}
+			puts := []service.Op{{Type: service.OpPut, Key: page, Value: make([]byte, 4096)}}
+			for i := 0; i < 3; i++ {
+				resp, err := tx.Execute(t.Context(), stale, puts, nil)
+				if err != nil || resp == nil || resp.Succeeded {
+					t.Fatalf("conflicting commit: %+v, %v, want Succeeded=false", resp, err)
+				}
+			}
+			if got := acct.Usage(lockTenantA); got != 0 {
+				t.Fatalf("storage usage after rejected commits = %d, want 0", got)
+			}
+		})
+	}
+}
+
 // putMeta creates database db with a bare meta record through the gated
 // transaction service.
 func putMeta(t *testing.T, svcs *DatabaseServices, db string) error {
