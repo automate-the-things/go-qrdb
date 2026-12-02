@@ -20,6 +20,8 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
@@ -215,6 +217,62 @@ func TestQuotaTransactionService_UnknownOutcomeKeepsCharge(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// readsInactiveHost answers the feature gate as a raft group that has not
+// activated transaction-reads yet. The transaction service refuses a read
+// before it touches the host, so the embedded Host is never called.
+type readsInactiveHost struct {
+	service.Host
+}
+
+func (readsInactiveHost) FeatureEnabled(_ uint64, f feature.Feature) bool {
+	return f != featuregate.TransactionReads
+}
+
+var _ service.FeatureGatedHost = readsInactiveHost{}
+
+// TestQuotaTransactionService_ReadsGateRefusalReleasesReservation pins that
+// a transaction the real TransactionService refuses before proposing
+// (transaction-reads inactive) gives back the bytes its puts reserved,
+// while the caller still sees the *feature.NotActiveError.
+func TestQuotaTransactionService_ReadsGateRefusalReleasesReservation(t *testing.T) {
+	get := service.Op{Type: service.OpGet, Key: []byte("k")}
+	rng := service.Op{Type: service.OpRange, Key: []byte("a"), RangeEnd: []byte("z")}
+	for _, tc := range []struct {
+		name string
+		run  func(q *quotaTransactionService) error
+	}{
+		{"Execute/get", func(q *quotaTransactionService) error {
+			_, err := q.Execute(context.Background(), nil, []service.Op{putOp(100), get}, nil)
+			return err
+		}},
+		{"Execute/range", func(q *quotaTransactionService) error {
+			_, err := q.Execute(context.Background(), nil, []service.Op{putOp(100)}, []service.Op{rng})
+			return err
+		}},
+		{"ExecuteWithMode/get", func(q *quotaTransactionService) error {
+			_, err := q.ExecuteWithMode(context.Background(), nil, []service.Op{putOp(50), get}, nil, writemode.Mode(0))
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			acct, _ := newTestAccountant(t, nil)
+			inner := service.NewTransactionService(readsInactiveHost{}, 1)
+			q := newQuotaTransactionService(inner, acct, "t1", 1000)
+			err := tc.run(q)
+			var nae *feature.NotActiveError
+			if !errors.As(err, &nae) || nae.Feature != featuregate.TransactionReads {
+				t.Fatalf("err = %v, want *feature.NotActiveError for %s", err, featuregate.TransactionReads)
+			}
+			if !errors.Is(err, service.ErrNotStored) {
+				t.Fatalf("err = %v, want it to match service.ErrNotStored", err)
+			}
+			if got := acct.Usage("t1"); got != 0 {
+				t.Fatalf("usage after a gate refusal = %d, want 0 (reservation released)", got)
+			}
+		})
 	}
 }
 

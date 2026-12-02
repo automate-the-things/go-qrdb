@@ -232,7 +232,9 @@ func (s *TransactionService) refuseInactiveReads(successOps, failureOps []Op) er
 		return nil
 	}
 	if gated, ok := s.host.(FeatureGatedHost); ok && !gated.FeatureEnabled(s.shardID, featuregate.TransactionReads) {
-		return &feature.NotActiveError{Feature: featuregate.TransactionReads, ShardID: s.shardID}
+		// Refused before anything is proposed: nothing was stored, so a
+		// quota wrapper gives back the bytes it reserved for the writes.
+		return markNotStored(&feature.NotActiveError{Feature: featuregate.TransactionReads, ShardID: s.shardID})
 	}
 	return nil
 }
