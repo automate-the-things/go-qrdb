@@ -18,6 +18,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"io"
 	"net/http"
@@ -48,10 +49,12 @@ func negotiatedServer(t *testing.T) *httptest.Server {
 // one keep-alive request on it, leaving it idle.
 func dialNegotiated(t *testing.T, srv *httptest.Server) (*tls.Conn, *bufio.Reader) {
 	t.Helper()
+	roots := x509.NewCertPool()
+	roots.AddCert(srv.Certificate())
 	conn, err := tls.Dial("tcp", srv.Listener.Addr().String(), &tls.Config{
-		MinVersion:         tls.VersionTLS13,
-		InsecureSkipVerify: true, //nolint:gosec // httptest's self-signed certificate; the test is about the connection's lifetime.
-		NextProtos:         []string{ProtocolV1},
+		MinVersion: tls.VersionTLS13,
+		RootCAs:    roots,
+		NextProtos: []string{ProtocolV1},
 	})
 	if err != nil {
 		t.Fatalf("dial: %v", err)
