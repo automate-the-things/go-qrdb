@@ -40,6 +40,7 @@ type signedInitRecorder struct {
 	seen        []byte
 	beginErr    error
 	completeErr error
+	deadline    time.Time
 }
 
 func newSignedInitRecorder() *signedInitRecorder {
@@ -57,7 +58,8 @@ func (r *signedInitRecorder) TenantBarrierInitBegin(_ context.Context, req *tena
 	}, nil
 }
 
-func (r *signedInitRecorder) TenantBarrierInitComplete(_ context.Context, req *tenant.TenantBarrierInitCompleteRequest) (*tenant.TenantBarrierInitResult, error) {
+func (r *signedInitRecorder) TenantBarrierInitComplete(ctx context.Context, req *tenant.TenantBarrierInitCompleteRequest) (*tenant.TenantBarrierInitResult, error) {
+	r.deadline, _ = ctx.Deadline()
 	r.complete = req
 	r.passphrase = req.Passphrase
 	_ = req.Passphrase.WithBytes(func(p []byte) error { r.seen = bytes.Clone(p); return nil })
@@ -150,6 +152,27 @@ func TestHandleTenantBarrierSignedInitComplete_MapsRequestAndAlwaysAnswersWithAB
 	}
 	if resp.TenantID != "acme" || resp.Strategy != "passphrase" {
 		t.Fatalf("response = %+v", resp)
+	}
+}
+
+// TestHandleTenantBarrierSignedInitComplete_BoundCountsFromArrival: the
+// completion's bound counts from the request's arrival, where WriteTimeout
+// starts, not from the handler's start: a request that spent 6s in
+// authentication keeps only the rest of the bound, so a stalled completion
+// still answers before HTTP/2 resets the stream.
+func TestHandleTenantBarrierSignedInitComplete_BoundCountsFromArrival(t *testing.T) {
+	svc := newSignedInitRecorder()
+	arrival := time.Now().Add(-6 * time.Second)
+	srv := newTenantServer(svc)
+	h := requestStartMiddleware(func() time.Time { return arrival }, http.HandlerFunc(srv.dispatch))
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/tenants/acme/barrier/signed-init/complete", strings.NewReader(`{"reference":"cmVm","signature":"c2ln"}`))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	assertStatus(t, rec, http.StatusOK)
+	if want := arrival.Add(tenantBarrierInitBound); !svc.deadline.Equal(want) {
+		t.Fatalf("service deadline = %v after arrival, want %v", svc.deadline.Sub(arrival), tenantBarrierInitBound)
 	}
 }
 

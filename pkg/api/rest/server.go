@@ -1347,6 +1347,10 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 	// eventually does. See maxBodyMiddleware's doc comment for why that
 	// ordering -- not merely "before auth" -- is what the cap requires.
 	handler = maxBodyMiddleware(resolveMaxBodyBytes(s.maxBodyBytes), handler)
+	// Outside even that: the arrival time, from which a handler bounded below
+	// WriteTimeout (tenantBarrierInitBound) counts, so the time spent in
+	// authentication is inside its bound and not added to it.
+	handler = requestStartMiddleware(time.Now, handler)
 
 	s.server = &http.Server{
 		Handler:      handler,

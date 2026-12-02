@@ -1377,6 +1377,56 @@ func TestHandleTenantBarrierInit_KeepsCallerDeadline(t *testing.T) {
 	}
 }
 
+// TestHandleTenantBarrierInit_BoundCountsFromArrival: the init's bound
+// counts from the request's arrival, where WriteTimeout starts, not from the
+// handler's start: a request that spent 6s in authentication (lookupUser
+// settling leadership) keeps only the rest of the bound, so a stalled admin
+// completion answers admin_pending before HTTP/2 resets the stream.
+func TestHandleTenantBarrierInit_BoundCountsFromArrival(t *testing.T) {
+	var deadline time.Time
+	svc := &mockTenantService{
+		tenantBarrierInitFn: func(ctx context.Context, _ string, _ []byte, _, _ int) error {
+			deadline, _ = ctx.Deadline()
+			return nil
+		},
+	}
+	arrival := time.Now().Add(-6 * time.Second)
+	srv := newTenantServer(svc)
+	h := requestStartMiddleware(func() time.Time { return arrival }, http.HandlerFunc(srv.dispatch))
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/tenants/acme/barrier/init/complete", strings.NewReader(`{}`))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	assertStatus(t, rec, http.StatusNoContent)
+	if want := arrival.Add(tenantBarrierInitBound); !deadline.Equal(want) {
+		t.Fatalf("service deadline = %v after arrival, want %v", deadline.Sub(arrival), tenantBarrierInitBound)
+	}
+}
+
+// TestServerHandler_StampsArrivalBeforeTheHandler: the server's own chain
+// records the arrival, so the bound above applies to served requests and
+// not only to a test that installs the middleware itself.
+func TestServerHandler_StampsArrivalBeforeTheHandler(t *testing.T) {
+	var stamped bool
+	svc := &mockTenantService{
+		tenantBarrierInitFn: func(ctx context.Context, _ string, _ []byte, _, _ int) error {
+			_, stamped = ctx.Value(requestStartKey{}).(time.Time)
+			return nil
+		},
+	}
+	srv := newTenantServer(svc)
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/tenants/acme/barrier/init/complete", strings.NewReader(`{}`))
+	rec := httptest.NewRecorder()
+	srv.server.Handler.ServeHTTP(rec, req)
+
+	assertStatus(t, rec, http.StatusNoContent)
+	if !stamped {
+		t.Fatal("the server's handler chain did not record the request's arrival")
+	}
+}
+
 // TestHandleTenantBarrierInit_RaftTimeoutIsUnavailable proves a raft round
 // that times out under the init answers a typed, retryable 503 -- never a
 // stream reset or a 500.

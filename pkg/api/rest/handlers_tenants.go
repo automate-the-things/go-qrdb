@@ -859,8 +859,9 @@ func (s *Server) handleTenantBarrierInit(w http.ResponseWriter, r *http.Request,
 	// admin's completion. It is bounded below the server's WriteTimeout
 	// (tenantBarrierInitBound), past which HTTP/2 resets the stream: a raft
 	// round slower than that answers 503, or admin_pending once the init
-	// has committed, never a reset.
-	ctx, cancel := context.WithTimeout(r.Context(), tenantBarrierInitBound)
+	// has committed, never a reset. The bound counts from the request's
+	// arrival, as WriteTimeout does, so authentication spends from it.
+	ctx, cancel := requestBoundContext(r, tenantBarrierInitBound)
 	defer cancel()
 	proof := &authmw.TenantBarrierInitProof{Nonce: req.Nonce, PublicKey: req.PublicKey, Signature: req.Signature}
 	if err := s.authorizeTenantBarrierInit(ctx, id, proof); err != nil {
