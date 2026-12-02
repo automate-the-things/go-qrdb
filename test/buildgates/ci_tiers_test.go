@@ -652,6 +652,21 @@ func ciTierProblems(wf ciWorkflow) []string {
 			}
 		}
 	}
+	// #1860: the integration jobs (one feature per integration-features job,
+	// integration-cluster, integration-standalone) start on the image alone;
+	// none waits on a web-tier job, which a web-only pull request runs and
+	// they skip.
+	for _, name := range names {
+		if !strings.HasPrefix(name, "integration-") {
+			continue
+		}
+		for _, dep := range needsList(wf.Jobs[name].Needs) {
+			if tierOf[dep] == tierWeb {
+				problems = append(problems, "integration job "+name+" needs web-tier job "+dep+
+					": the per-feature integration jobs wait on nothing but the image (#1860)")
+			}
+		}
+	}
 	return problems
 }
 
@@ -928,6 +943,9 @@ func TestCITierProblems_CanFail(t *testing.T) {
 			"web-tier job test-typescript does not need docker-build"},
 		"pr job needs a web job": {replace("  build:\n    steps:", "  build:\n    needs: [test-typescript]\n    steps:"),
 			"pr-tier job build needs web-tier job test-typescript"},
+		"integration job needs a web job": {replace("  integration-x:\n    if: "+fullTierIf+"\n    needs: [preflight, docker-build]\n",
+			"  integration-x:\n    if: "+fullTierIf+"\n    needs: [preflight, docker-build, test-typescript]\n"),
+			"integration job integration-x needs web-tier job test-typescript"},
 		"web job needs a code job": {replace("    if: "+webTierIf+"\n    needs: [preflight, docker-build]\n",
 			"    if: "+webTierIf+"\n    needs: [preflight, docker-build, test-tags]\n"),
 			"web-tier job test-typescript needs code-tier job test-tags"},
