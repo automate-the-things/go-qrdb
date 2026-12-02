@@ -27,6 +27,7 @@ import (
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm/kv"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
 	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
 	"github.com/jeremyhahn/go-qrdb/pkg/raftadmin"
 	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
@@ -2048,6 +2049,29 @@ func TestAdminService_Capabilities(t *testing.T) {
 	}
 	if caps == nil {
 		t.Fatal("expected non-nil capabilities")
+	}
+}
+
+// TestAdminService_Capabilities_ProfileCarriesWireVersion pins that a
+// per-node profile (an SDK node, standalone or raft) reports the build's wire
+// version whatever value the composition root put in it.
+func TestAdminService_Capabilities_ProfileCarriesWireVersion(t *testing.T) {
+	for _, mode := range []string{capabilities.ModeStandalone, capabilities.ModeRaft} {
+		t.Run(mode, func(t *testing.T) {
+			for _, given := range []uint32{0, capabilities.WireVersion + 9} {
+				svc := NewAdminService(&mockHost{}, WithCapabilityProfile(capabilities.Capabilities{Mode: mode, WireVersion: given}))
+				caps, err := svc.Capabilities(context.Background())
+				if err != nil {
+					t.Fatalf("Capabilities: %v", err)
+				}
+				if caps.WireVersion != capabilities.WireVersion {
+					t.Fatalf("WireVersion = %d with profile value %d, want %d", caps.WireVersion, given, capabilities.WireVersion)
+				}
+				if caps.Mode != mode {
+					t.Fatalf("Mode = %q, want %q", caps.Mode, mode)
+				}
+			}
+		})
 	}
 }
 

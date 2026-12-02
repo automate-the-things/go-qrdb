@@ -219,7 +219,7 @@ export async function daemonRequest(
         let text = "";
         res.on("data", (c: Buffer) => (text += c.toString()));
         res.on("end", () => {
-          let json: unknown = null;
+          let json: unknown;
           try {
             json = text ? JSON.parse(text) : null;
           } catch {
@@ -486,7 +486,7 @@ export async function startDaemon(opts: StartDaemonOptions): Promise<DomDaemon> 
     await waitForReady(adminUrl, opts.seal);
   } catch (err) {
     proc.kill("SIGTERM");
-    throw new Error(`${err}\nstderr:\n${Buffer.concat(stderr).toString()}`);
+    throw new Error(`${err}\nstderr:\n${Buffer.concat(stderr).toString()}`, { cause: err });
   }
   const daemon: DomDaemon = { adminUrl, dataDir, proc };
   if (opts.tenantUser !== undefined) {
@@ -494,7 +494,7 @@ export async function startDaemon(opts: StartDaemonOptions): Promise<DomDaemon> 
       Object.assign(daemon, await provisionTenantUser(daemon, opts.tenantUser));
     } catch (err) {
       proc.kill("SIGTERM");
-      throw new Error(`${err}\nstderr:\n${Buffer.concat(stderr).toString()}`);
+      throw new Error(`${err}\nstderr:\n${Buffer.concat(stderr).toString()}`, { cause: err });
     }
     setProxyClientCert(daemon.tenantUser!);
   } else if (opts.tenantAdmin !== undefined) {
@@ -502,7 +502,7 @@ export async function startDaemon(opts: StartDaemonOptions): Promise<DomDaemon> 
       Object.assign(daemon, await provisionTenantAdmin(daemon, opts.tenantAdmin));
     } catch (err) {
       proc.kill("SIGTERM");
-      throw new Error(`${err}\nstderr:\n${Buffer.concat(stderr).toString()}`);
+      throw new Error(`${err}\nstderr:\n${Buffer.concat(stderr).toString()}`, { cause: err });
     }
     setProxyClientCert(daemon.tenantAdmin!);
   }
