@@ -56,7 +56,11 @@ func (r *TenantHostRegistry) MigrateEncryption(ctx context.Context, tenantID str
 	// set, Services returns ErrTenantMigrationInProgress instead of wrapping a new
 	// host with the stale source barrier. Cleared explicitly before the final
 	// Attach (once the keyed barrier is installed) and via defer on any error path.
-	r.migrating.Store(tenantID, struct{}{})
+	// The guard holds this migration's own fence: its catalog read below
+	// runs under it (withMigrationFence) and is admitted to the home store
+	// the guard otherwise closes.
+	fence := &migrationFence{tenantID: tenantID}
+	r.migrating.Store(tenantID, fence)
 	defer r.migrating.Delete(tenantID)
 	// The tenant's dedicated raft shards -- its home group -- run beside the
 	// Host under the same barrier: hold them stopped until the keyed barrier is
@@ -101,9 +105,16 @@ func (r *TenantHostRegistry) MigrateEncryption(ctx context.Context, tenantID str
 	// The tenant's materialized databases keep stores of their own under the
 	// tenant barrier (lifecycle.LocalBindingFactory): they are re-encrypted
 	// and swapped with the Host's. A store the migration cannot move refuses
-	// it here, before anything is staged or stopped.
+	// it here, before anything is staged or stopped. The list is read after
+	// the fence is set, so a database created meanwhile is either listed or
+	// refused; the read itself passes the fence as this migration's own.
+	// The home-store operations admitted before the fence (a create's
+	// catalog write) drain first, so the list holds every record they wrote.
+	if derr := r.drainHomeOps(ctx, tenantID); derr != nil {
+		return derr
+	}
 	databases := r.databases.Load()
-	dbPebble, dbFile, err := database.TenantEncryptedStoreDirs(ctx, databases, tenantID)
+	dbPebble, dbFile, err := database.TenantEncryptedStoreDirs(withMigrationFence(ctx, fence), databases, tenantID)
 	if err != nil {
 		return &TenantHostError{TenantID: tenantID, Op: "migrate-list-databases", Err: err}
 	}
