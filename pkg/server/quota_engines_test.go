@@ -223,6 +223,28 @@ func TestQuotaTransactionService_UnknownOutcomeKeepsCharge(t *testing.T) {
 // readsInactiveHost answers the feature gate as a raft group that has not
 // activated transaction-reads yet. The transaction service refuses a read
 // before it touches the host, so the embedded Host is never called.
+// TestQuotaTransaction_ConfinementRefusalReleasesBytes: a transaction the
+// real hard-confinement wrapper refuses before proposing (an ordinary put
+// next to a compare on a confined key) stores nothing, so the quota wrapper
+// gives back every byte it reserved for the put (#1716 Codex P1).
+func TestQuotaTransaction_ConfinementRefusalReleasesBytes(t *testing.T) {
+	inner := &countingTxService{}
+	acct, _ := newTestAccountant(t, nil)
+	q := newQuotaTransactionService(service.NewHardConfinedTransaction(inner), acct, "t1", 1000)
+	compares := []service.Compare{{Key: []byte("__sys:cert_delegation_policy/t1/p"), Result: service.CompareEqual}}
+	ops := []service.Op{putOp(50)}
+	for i := 0; i < 3; i++ {
+		_, err := q.Execute(context.Background(), compares, ops, nil)
+		var confined *service.HardConfinedKeyError
+		if !errors.As(err, &confined) {
+			t.Fatalf("err = %v, want *HardConfinedKeyError", err)
+		}
+	}
+	if got := acct.Usage("t1"); got != 0 {
+		t.Fatalf("usage after confinement refusals = %d, want 0", got)
+	}
+}
+
 type readsInactiveHost struct {
 	service.Host
 }
