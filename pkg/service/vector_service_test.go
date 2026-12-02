@@ -24,6 +24,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -3167,4 +3168,72 @@ func TestUpdateNamespace_HomeReplicaRecreatedAtOtherDimensionIsRefused(t *testin
 	info, err := nodeB.GetNamespaceInfo(ctx, &GetNamespaceInfoRequest{Namespace: "docs"})
 	require.NoError(t, err)
 	require.NotContains(t, info.Metadata, "owner", "the refused update left the replacement untouched")
+}
+
+// failDeleteHomes resolves every tenant through fakeVectorHomes but fails
+// the home store's single-key deletes while failing is set, as a sweep that
+// times out part-way does.
+type failDeleteHomes struct {
+	*fakeVectorHomes
+	failing atomic.Bool
+}
+
+func (h *failDeleteHomes) Resolve(ctx context.Context, tenantID string) (kvstore.KVStore, error) {
+	kv, err := h.fakeVectorHomes.Resolve(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	return &failDeleteKV{GuardedMemoryStore: kv.(*kvstoretest.GuardedMemoryStore), h: h}, nil
+}
+
+type failDeleteKV struct {
+	*kvstoretest.GuardedMemoryStore
+	h *failDeleteHomes
+}
+
+func (k *failDeleteKV) Delete(ctx context.Context, key string) error {
+	if k.h.failing.Load() {
+		return context.DeadlineExceeded
+	}
+	return k.GuardedMemoryStore.Delete(ctx, key)
+}
+
+// TestReclaimVectorNamespaces_RetriedDropFinishesAFailedHomeSweep: a DROP
+// retires a home-backed namespace but its vector sweep fails, so the
+// namespace leaves the registry with its vectors still stored. The
+// reclaimer's retry must finish the sweep: ListNamespaces no longer lists
+// the namespace, and a retry that only walked the listing would succeed
+// with the embeddings and the retired record left in the tenant home.
+func TestReclaimVectorNamespaces_RetriedDropFinishesAFailedHomeSweep(t *testing.T) {
+	shared := newFakeVectorHomes()
+	homes := &failDeleteHomes{fakeVectorHomes: shared}
+	svc, _ := newHomedVectorService(t, homes)
+	ctx := tenant.WithTenantID(context.Background(), "acme")
+	dbNS := tenant.ComposeNamespace("acme", "reports")
+	name := dbNS + "docs"
+
+	_, err := svc.CreateNamespace(ctx, &CreateNamespaceRequest{Namespace: name, Dimension: 2, DistanceMetric: "cosine", IndexType: "FLAT"})
+	require.NoError(t, err)
+	for id := uint64(1); id <= 3; id++ {
+		_, err = svc.UpsertVector(ctx, &UpsertVectorRequest{Namespace: name, ID: id, Vector: []float32{1, float32(id)}})
+		require.NoError(t, err)
+	}
+	home := shared.home("acme")
+	before, err := home.List(ctx, "")
+	require.NoError(t, err)
+	require.NotEmpty(t, before)
+
+	homes.failing.Store(true)
+	err = reclaimVectorNamespaces(ctx, svc, dbNS, nil)
+	require.Error(t, err, "the first drop's sweep fails part-way")
+	homes.failing.Store(false)
+
+	listed, err := svc.ListNamespaces(ctx, &ListNamespacesRequest{})
+	require.NoError(t, err)
+	require.Empty(t, listed.Namespaces, "the retired namespace is no longer listed")
+
+	require.NoError(t, reclaimVectorNamespaces(ctx, svc, dbNS, nil), "the retried drop")
+	left, err := home.List(ctx, "")
+	require.NoError(t, err)
+	require.Empty(t, left, "the retried drop leaves no vector, record or retired marker in the home")
 }

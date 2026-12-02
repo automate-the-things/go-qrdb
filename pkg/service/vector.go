@@ -181,6 +181,38 @@ type VectorNamespaceLocker interface {
 // Compile-time interface check.
 var _ VectorNamespaceLocker = (*vectorService)(nil)
 
+// RetiredVectorSweeper finishes the sweeps of vector namespaces a delete
+// already removed from the registry but did not finish emptying (a sweep
+// that timed out or failed part-way). ListNamespaces no longer lists such a
+// namespace, so KeyspaceReclaimService calls it on every reclamation pass:
+// a retried DROP then removes the leftover vectors, not only the listed
+// namespaces.
+type RetiredVectorSweeper interface {
+	// SweepRetiredNamespaces finishes every pending sweep of a namespace
+	// of the caller's tenant whose logical name starts with prefix.
+	SweepRetiredNamespaces(ctx context.Context, prefix string) error
+}
+
+var _ RetiredVectorSweeper = (*vectorService)(nil)
+
+// SweepRetiredNamespaces implements RetiredVectorSweeper on the store the
+// caller's tenant uses.
+func (v *vectorService) SweepRetiredNamespaces(ctx context.Context, prefix string) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.closed {
+		return &VectorServiceClosedError{}
+	}
+	sw, ok := v.routed.(retiredSweeper)
+	if !ok {
+		return nil
+	}
+	if err := sw.SweepRetiredUnder(ctx, scopedFromContext(ctx, prefix)); err != nil {
+		return vectorStorageError("sweep retired namespaces", prefix, 0, err)
+	}
+	return nil
+}
+
 // namespaceLock returns the lock registered for namespace, creating one if
 // none exists yet.
 func (v *vectorService) namespaceLock(namespace string) *sync.RWMutex {

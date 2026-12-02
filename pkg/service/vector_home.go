@@ -553,6 +553,26 @@ func (r *tenantRoutedVectorStorage) CleanupTombstones(ctx context.Context, older
 	return r.v.storage.CleanupTombstones(ctx, olderThan)
 }
 
+// retiredSweeper is a store that can finish the pending sweeps of
+// namespaces already removed from its registry (vector.KVVectorStorage).
+type retiredSweeper interface {
+	SweepRetiredUnder(ctx context.Context, namespacePrefix string) error
+}
+
+// SweepRetiredUnder finishes the pending namespace-delete sweeps under
+// namespacePrefix in the store the caller's tenant uses. A store that
+// deletes a namespace and its vectors in one batch has none to finish.
+func (r *tenantRoutedVectorStorage) SweepRetiredUnder(ctx context.Context, namespacePrefix string) error {
+	st, err := r.v.storageFor(ctx, tenant.FromContext(ctx))
+	if err != nil {
+		return err
+	}
+	if sw, ok := st.(retiredSweeper); ok {
+		return sw.SweepRetiredUnder(ctx, namespacePrefix)
+	}
+	return nil
+}
+
 // Close closes nothing: the service owns the node-wide store and a home store
 // belongs to its tenant.
 func (r *tenantRoutedVectorStorage) Close() error { return nil }

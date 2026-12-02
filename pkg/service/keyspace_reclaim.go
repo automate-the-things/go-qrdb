@@ -1147,6 +1147,14 @@ func reclaimVectorNamespaces(ctx context.Context, vec ReclaimVector, ns string, 
 			return &ReclaimVectorError{Namespace: info.Namespace, Op: "delete", Err: err}
 		}
 	}
+	// A namespace an earlier pass retired but did not finish sweeping is
+	// no longer listed: its leftover vectors are finished here, so a
+	// retried DROP succeeds only once they are gone.
+	if sw, ok := vec.(RetiredVectorSweeper); ok {
+		if err := sw.SweepRetiredNamespaces(ctx, ns); err != nil {
+			return &ReclaimVectorError{Namespace: ns, Op: "sweep", Err: err}
+		}
+	}
 	return nil
 }
 

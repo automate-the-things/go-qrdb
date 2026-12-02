@@ -1048,6 +1048,21 @@ func (s *KVVectorStorage) CleanupTombstones(ctx context.Context, olderThan time.
 	return s.drainAllRetired(ctx)
 }
 
+// SweepRetiredUnder finishes every pending namespace-delete sweep of a
+// namespace whose name starts with namespacePrefix. A DROP that retired a
+// namespace but failed part-way through its sweep leaves the namespace out
+// of ListNamespaces, so its retry reaches the leftover vectors only here.
+func (s *KVVectorStorage) SweepRetiredUnder(ctx context.Context, namespacePrefix string) error {
+	if err := s.checkOpen(); err != nil {
+		return err
+	}
+	if namespacePrefix == "" {
+		return ErrInvalidNamespace
+	}
+	_, err := s.drainRetired(ctx, kvRetiredPrefix+namespacePrefix, "")
+	return err
+}
+
 // Close marks the store closed; the KV store is not owned and stays open.
 func (s *KVVectorStorage) Close() error {
 	s.closed.Store(true)
