@@ -312,7 +312,7 @@ test.describe("Database Wizard - raft options (standalone server)", () => {
     await installRaftAndCapture(page, "standalone");
     await page.goto("/");
     await expect(
-      page.locator(".breadcrumbs").getByText("Dashboard"),
+      page.locator("aside").getByRole("button", { name: "Home", exact: true }),
     ).toBeVisible({ timeout: STEP_TIMEOUT });
     await page.locator("aside").getByText("New Database").click();
     await expect(
