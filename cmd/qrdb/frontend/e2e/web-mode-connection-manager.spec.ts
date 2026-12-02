@@ -65,8 +65,8 @@ async function waitForAppReady(
   page: Parameters<typeof test>[2] extends (args: { page: infer P }) => unknown ? P : never,
 ): Promise<void> {
   // In web mode the active profile is "self" (This Server), so the app
-  // navigates to its dashboard and the breadcrumb shows "Dashboard".
-  await page.locator(".breadcrumbs").getByText("Dashboard").waitFor({
+  // navigates to its dashboard and the breadcrumb shows "Home".
+  await page.locator(".breadcrumbs").getByText("Home").waitFor({
     state: "visible",
     timeout: LOAD_TIMEOUT,
   });
@@ -166,7 +166,7 @@ test.describe("Web Mode Connection Manager", () => {
     });
 
     // The profile card for "This Server" must not contain a delete button.
-    const serverCard = page.locator(".modal-box").locator(".card", {
+    const serverCard = page.locator(".modal-box").getByTestId("connection-profile").filter({
       has: page.getByText("This Server"),
     });
     await expect(serverCard).toBeVisible({ timeout: LOAD_TIMEOUT });
@@ -191,7 +191,7 @@ test.describe("Web Mode Connection Manager", () => {
     await waitForAppReady(page);
 
     // Admin items should be visible in the sidebar under the server node.
-    await expect(page.locator("aside").getByText("Dashboard")).toBeVisible({
+    await expect(page.locator("aside").getByRole("button", { name: "Home", exact: true })).toBeVisible({
       timeout: LOAD_TIMEOUT,
     });
     await expect(page.locator("aside").getByText("Seal Manager")).toBeVisible({
@@ -228,7 +228,7 @@ async function openManager(page: WebPage): Promise<void> {
 }
 
 function profileCard(page: WebPage, name: string) {
-  return page.locator(".modal-box").locator(".card", {
+  return page.locator(".modal-box").getByTestId("connection-profile").filter({
     has: page.getByText(name, { exact: true }),
   });
 }
@@ -244,9 +244,7 @@ async function addRemoteServer(page: WebPage): Promise<void> {
   await modal.locator("#ext-name").fill(REMOTE_NAME);
   await modal.locator("#ext-transport").selectOption("rest");
   await modal.locator("#ext-address").fill(new URL(page.url()).origin);
-  await modal.locator(".card", {
-    has: page.getByRole("heading", { name: "Connect to Server" }),
-  }).getByRole("button", { name: "Connect", exact: true }).click();
+  await modal.getByTestId("add-server-form").getByRole("button", { name: "Connect", exact: true }).click();
   // A successful connect closes the manager (onConnect) only after the
   // profile is saved and listed in the sidebar; wait for the close so a
   // following openManager does not see the closing modal and skip its click.
@@ -326,7 +324,7 @@ test.describe("Web Mode connection profiles", () => {
       await self.click();
     }
     await expect(
-      page.locator(".breadcrumbs").getByText("Dashboard"),
+      page.locator(".breadcrumbs").getByText("Home"),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
     await expect
       .poll(() => page.evaluate(() => localStorage.getItem("qrdb:active-profile:v1")))

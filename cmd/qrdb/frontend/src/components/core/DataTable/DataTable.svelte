@@ -32,7 +32,7 @@
   import DataTableFooter from "./DataTableFooter.svelte";
   import DataTableFilters from "./DataTableFilters.svelte";
   import { untrack } from "svelte";
-  import { Inbox } from "lucide-svelte";
+  import { Inbox } from "@lucide/svelte";
 
   // ---------------------------------------------------------------------------
   // Props

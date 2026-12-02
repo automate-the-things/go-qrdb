@@ -49,7 +49,7 @@ async function openRebalance(page: Page): Promise<void> {
   await page.goto(UI_BASE_URL);
   await expect(page.getByText("Seal Manager")).toBeVisible({ timeout: LOAD_TIMEOUT });
   await page.locator("aside").getByText("Rebalance", { exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Rebalance Plan" })).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.getByRole("heading", { name: "Plan", exact: true })).toBeVisible({ timeout: LOAD_TIMEOUT });
 }
 
 test("multi-node cluster: rebalance panel shows the server's node load and plan", async ({ page, request }) => {
@@ -68,7 +68,7 @@ test("multi-node cluster: rebalance panel shows the server's node load and plan"
 
   await openRebalance(page);
   const main = page.locator("main");
-  const nodeTable = main.locator(".card", { hasText: "Node Load" }).locator("table");
+  const nodeTable = main.getByTestId("rebalance-node");
   await expect(nodeTable.locator("tbody tr")).toHaveCount(3, { timeout: LOAD_TIMEOUT });
 
   for (const node of report.nodes) {
@@ -91,12 +91,12 @@ test("multi-node cluster: rebalance panel shows the server's node load and plan"
   const plan = await planResp.json();
   const moves: unknown[] = plan.moves ?? [];
 
-  await main.getByRole("button", { name: "Generate Plan" }).click();
+  await main.getByRole("button", { name: "Generate plan" }).click();
   await expectToast(page, `Plan generated: ${moves.length} move(s)`);
   if (moves.length === 0) {
-    await expect(main.getByRole("button", { name: "Execute Plan" })).toHaveCount(0);
+    await expect(main.getByRole("button", { name: "Execute plan" })).toHaveCount(0);
   } else {
-    await expect(main.getByRole("button", { name: "Execute Plan" })).toBeVisible();
+    await expect(main.getByRole("button", { name: "Execute plan" })).toBeVisible();
   }
 });
 
@@ -126,29 +126,24 @@ test("multi-node cluster: rebalance panel shows live shard statistics for a plan
 
   await openRebalance(page);
   const main = page.locator("main");
-  await main.getByRole("button", { name: "Generate Plan" }).click();
+  await main.getByRole("button", { name: "Generate plan" }).click();
   await expectToast(page, "Plan generated: 1 move(s)");
 
-  const moveRow = main.locator(".card", { hasText: "Rebalance Plan" }).locator("tbody tr", { hasText: from });
+  const moveRow = main.getByTestId("rebalance-move").locator("tbody tr", { hasText: from });
   await expect(moveRow).toHaveCount(1, { timeout: LOAD_TIMEOUT });
   await moveRow.click();
 
-  await expect(main.getByRole("heading", { name: "Shard 1 Statistics" })).toBeVisible({ timeout: LOAD_TIMEOUT });
-  const statsTable = main.locator("table", { has: page.locator("th", { hasText: "Leader Replica" }) });
-  await expect(statsTable.locator("tr", { hasText: "Shard ID" }).locator("td")).toHaveText("1", {
-    timeout: LOAD_TIMEOUT,
-  });
-  await expect(statsTable.locator("tr", { hasText: "Keys" }).locator("td")).toHaveText(String(stats.key_count));
-  await expect(statsTable.locator("tr", { hasText: "Bytes" }).locator("td")).toContainText(
-    `(${stats.byte_count})`,
-  );
-  await expect(statsTable.locator("tr", { hasText: "Leader Replica" }).locator("td")).toHaveText(
-    String(stats.leader_id),
-  );
-  await expect(statsTable.locator("tr", { hasText: "Replicas" }).locator("td")).toHaveText(
-    String(stats.replica_count),
-  );
+  const sheet = page.getByTestId("shard-stats-panel");
+  await expect(sheet.getByRole("heading", { name: "Shard 1 statistics" })).toBeVisible({ timeout: LOAD_TIMEOUT });
+  const fields = sheet.getByTestId("shard-stats-fields");
+  const cell = (label: string) =>
+    fields.locator("div", { has: page.locator("dt", { hasText: new RegExp(`^${label}$`) }) }).locator("dd");
+  await expect(cell("Shard id")).toHaveText("1", { timeout: LOAD_TIMEOUT });
+  await expect(cell("Keys")).toHaveText(String(stats.key_count));
+  await expect(cell("Size")).toContainText(`(${stats.byte_count} bytes)`);
+  await expect(cell("Leader replica")).toHaveText(String(stats.leader_id));
+  await expect(cell("Replicas")).toHaveText(String(stats.replica_count));
 
-  await main.getByRole("button", { name: "Close" }).click();
-  await expect(main.getByRole("heading", { name: "Shard 1 Statistics" })).toHaveCount(0);
+  await page.getByTestId("shard-stats-panel-close").click();
+  await expect(page).not.toHaveURL(/sheet=/);
 });

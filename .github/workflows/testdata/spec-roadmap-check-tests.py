@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """spec-roadmap-check.py v1 (ci-template v1.56): the SPEC/ROADMAP agreement
 check in CI, from a local checkout with no token.
 

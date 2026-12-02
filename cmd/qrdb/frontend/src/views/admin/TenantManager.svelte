@@ -41,7 +41,7 @@
     CheckCircle,
     Users,
     RefreshCw,
-  } from "lucide-svelte";
+  } from "@lucide/svelte";
   import { CrudTable } from "../../components/core/CrudTable";
   import { showToast } from "$stores/toast.svelte.ts";
   import { errorText } from "./tenantDefault.ts";
