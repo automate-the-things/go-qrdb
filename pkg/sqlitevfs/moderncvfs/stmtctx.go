@@ -94,7 +94,10 @@ func bindTLS(tls *libc.TLS, token string) {
 	if !ok {
 		return
 	}
-	cc := v.(*connCtx)
+	cc, ok := v.(*connCtx)
+	if !ok {
+		return
+	}
 	cc.tls = tls
 	bindings.Store(tls, cc)
 }
@@ -115,7 +118,9 @@ func (s statementContext) Value(key any) any           { return s.c.get().Value(
 func contextFor(tls *libc.TLS) context.Context {
 	if tls != nil {
 		if v, ok := bindings.Load(tls); ok {
-			return statementContext{c: v.(*connCtx)}
+			if cc, ok := v.(*connCtx); ok {
+				return statementContext{c: cc}
+			}
 		}
 	}
 	return context.Background()
