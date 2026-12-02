@@ -28,11 +28,14 @@ package integration_test
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
 	"testing"
 	"time"
+
+	gomysql "github.com/go-sql-driver/mysql"
 )
 
 // sqlShowTables returns the table names replica idx currently serves, over
@@ -495,4 +498,116 @@ func TestSQLCluster_DDL_FollowerOriginatedDDL(t *testing.T) {
 			t.Fatalf("%s: note = %q, want written-on-a-follower", label, note)
 		}
 	}
+}
+
+// assertCreateTableIfNotExistsOverMySQL drives the MySQL wire with a
+// repeated CREATE TABLE IF NOT EXISTS on one table, which must be a no-op
+// that keeps the first definition, and then a plain CREATE TABLE on the
+// same table, which must still be refused as "table already exists".
+func assertCreateTableIfNotExistsOverMySQL(t *testing.T, db *sql.DB) {
+	t.Helper()
+	const table = "ddl_if_not_exists"
+	for i, stmt := range []string{
+		fmt.Sprintf("CREATE TABLE IF NOT EXISTS %s (id INT PRIMARY KEY, note VARCHAR(64))", table),
+		fmt.Sprintf("CREATE TABLE IF NOT EXISTS %s (id INT PRIMARY KEY, note VARCHAR(64), extra INT)", table),
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatalf("CREATE TABLE IF NOT EXISTS #%d: %v", i+1, err)
+		}
+	}
+	cols := sqlColumnNamesOf(t, db, table)
+	if strings.Join(cols, ",") != "id,note" {
+		t.Fatalf("columns after the repeated IF NOT EXISTS = %v, want [id note] (the first definition)", cols)
+	}
+
+	// The refusal's MySQL error number is go-mysql-server's CastSQLError's
+	// choice, which maps no code for sql.ErrTableAlreadyExists (it reports
+	// 1105); the test pins the refusal and its meaning, not that number.
+	_, err := db.Exec(fmt.Sprintf("CREATE TABLE %s (id INT PRIMARY KEY)", table))
+	var myErr *gomysql.MySQLError
+	if !errors.As(err, &myErr) {
+		t.Fatalf("plain CREATE TABLE on an existing table: err = %v (%T), want a MySQL error", err, err)
+	}
+	if !strings.Contains(myErr.Message, "table with name "+table+" already exists") {
+		t.Fatalf("plain CREATE TABLE on an existing table: MySQL error %d %q, want table already exists", myErr.Number, myErr.Message)
+	}
+}
+
+// sqlColumnNamesOf returns table's column names in declaration order.
+func sqlColumnNamesOf(t *testing.T, db *sql.DB, table string) []string {
+	t.Helper()
+	rows, err := db.Query(fmt.Sprintf("SHOW COLUMNS FROM %s", table))
+	if err != nil {
+		t.Fatalf("SHOW COLUMNS FROM %s: %v", table, err)
+	}
+	defer rows.Close()
+	colTypes, err := rows.Columns()
+	if err != nil {
+		t.Fatalf("SHOW COLUMNS columns: %v", err)
+	}
+	var names []string
+	for rows.Next() {
+		vals := make([]sql.RawBytes, len(colTypes))
+		ptrs := make([]any, len(vals))
+		for i := range vals {
+			ptrs[i] = &vals[i]
+		}
+		if err := rows.Scan(ptrs...); err != nil {
+			t.Fatalf("SHOW COLUMNS scan: %v", err)
+		}
+		names = append(names, string(vals[0]))
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("SHOW COLUMNS rows: %v", err)
+	}
+	return names
+}
+
+// startStandaloneSQLNode boots one --mode standalone qrdbd with the MySQL
+// listener on, initializes and unseals its barrier, and returns a MySQL
+// connection authenticated as the bound admin.
+func startStandaloneSQLNode(t *testing.T) *sql.DB {
+	t.Helper()
+	bin := buildBinary(t)
+	ca := generateTestCA(t)
+	dataDir := t.TempDir()
+	cfgPath := writeStandaloneModeConfig(t, "pebble", "")
+	tcpPorts := allocateTCPPorts(t, 3) // admin (REST), grpc, mysql
+	restPort, grpcPort, mysqlPort := tcpPorts[0], tcpPorts[1], tcpPorts[2]
+
+	args := []string{
+		"start",
+		"--config", cfgPath,
+		"--mode", "standalone",
+		"--data-dir", dataDir,
+		"--admin-port", fmt.Sprintf("%d", restPort),
+		"--grpc-port", fmt.Sprintf("%d", grpcPort),
+		"--auth-enabled",
+		"--enable-rest",
+		"--enable-mysql", "--mysql-port", fmt.Sprintf("%d", mysqlPort),
+		"--sql-database", "qrdb",
+	}
+	args = append(args, ca.tlsFlags(t)...)
+	startNode(t, bin, args, "[standalone-sql] ")
+
+	waitForBarrierStatusReachable(t, ca, restPort, 90*time.Second)
+	initAndUnsealBarrier(t, ca, restPort, "standalone-sql-harness-passphrase")
+	waitForAdmin(t, ca.Pool, restPort, 90*time.Second)
+
+	certPath, keyPath := ca.boundAdminCert(t, dataDir)
+	return waitForMySQL(t, ca, certPath, keyPath, mysqlPort, "admin")
+}
+
+// TestSQL_MySQL_CreateTableIfNotExists_Standalone: a repeated CREATE TABLE
+// IF NOT EXISTS is a no-op over MySQL on a standalone node (#1779).
+func TestSQL_MySQL_CreateTableIfNotExists_Standalone(t *testing.T) {
+	assertCreateTableIfNotExistsOverMySQL(t, startStandaloneSQLNode(t))
+}
+
+// TestSQL_MySQL_CreateTableIfNotExists_Raft: the same over MySQL on a raft
+// node, where the CREATE goes through the replicated catalog.
+func TestSQL_MySQL_CreateTableIfNotExists_Raft(t *testing.T) {
+	_, mysqlPort, _, ca := startSingleNodeWithSQL(t)
+	certPath, keyPath := ca.boundAdminCert(t, t.TempDir())
+	assertCreateTableIfNotExistsOverMySQL(t, waitForMySQL(t, ca, certPath, keyPath, mysqlPort, "admin"))
 }

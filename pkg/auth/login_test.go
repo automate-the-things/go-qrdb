@@ -238,10 +238,49 @@ func TestResolve_userMissing(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// Resolve invokes MarkUsed asynchronously.
+// Resolve never marks a factor used; MarkUsed does, asynchronously.
 // ---------------------------------------------------------------------------
 
-func TestResolve_invokesMarkUsed(t *testing.T) {
+// TestResolve_doesNotMarkUsed: the lookup key is unproven when Resolve runs,
+// so Resolve records no use; a refused login must leave LastUsedAt alone
+// (#1803). Resolve starts no goroutine, so the check is synchronous.
+func TestResolve_doesNotMarkUsed(t *testing.T) {
+	store := newStubFactorStore()
+	users := &stubUserLookup{users: map[uint64]*Principal{1: {ID: 1, Active: true}}}
+	r := NewLoginResolver(store, users)
+	store.put(AuthFactorMTLS, []byte("k"), &AuthFactor{ID: "f1", UserID: 1, Type: AuthFactorMTLS, Credential: []byte("k")})
+	if _, _, err := r.ResolveFirst(context.Background(), AuthFactorMTLS, []byte("k")); err != nil {
+		t.Fatalf("ResolveFirst: %v", err)
+	}
+	// Drain every update the resolver scheduled: a MarkUsed from Resolve
+	// would otherwise still be in flight when the store is read.
+	r.Wait()
+	if n := store.markCalls.Load(); n != 0 {
+		t.Fatalf("Resolve called MarkUsed %d time(s) before any proof was verified", n)
+	}
+	store.mu.Lock()
+	marked := store.markedID
+	store.mu.Unlock()
+	if marked != "" {
+		t.Fatalf("Resolve marked factor %q used before any proof was verified", marked)
+	}
+}
+
+// TestWait_drainsScheduledUpdates pins the drain the negative tests rely on:
+// once Wait returns, every update MarkUsed scheduled has reached the store.
+func TestWait_drainsScheduledUpdates(t *testing.T) {
+	store := newStubFactorStore()
+	users := &stubUserLookup{users: map[uint64]*Principal{1: {ID: 1, Active: true}}}
+	r := NewLoginResolver(store, users)
+	r.MarkUsed(context.Background(), "f1")
+	r.MarkUsed(context.Background(), "f2")
+	r.Wait()
+	if n := store.markCalls.Load(); n != 2 {
+		t.Fatalf("after Wait, MarkUsed reached the store %d time(s), want 2", n)
+	}
+}
+
+func TestMarkUsed_marksTheFactor(t *testing.T) {
 	store := newStubFactorStore()
 	users := &stubUserLookup{users: map[uint64]*Principal{1: {ID: 1, Active: true}}}
 	r := NewLoginResolver(store, users)
@@ -251,9 +290,7 @@ func TestResolve_invokesMarkUsed(t *testing.T) {
 		Type:       AuthFactorMTLS,
 		Credential: []byte("k"),
 	})
-	if _, _, err := r.Resolve(context.Background(), AuthFactorMTLS, []byte("k")); err != nil {
-		t.Fatalf("Resolve: %v", err)
-	}
+	r.MarkUsed(context.Background(), "f1")
 
 	select {
 	case <-store.markDone:
@@ -270,8 +307,8 @@ func TestResolve_invokesMarkUsed(t *testing.T) {
 // UserLookupFunc
 // ---------------------------------------------------------------------------
 
-// TestResolve_markUsedKeepsTheRequestScope asserts the detached LastUsedAt
-// update still carries the values bound to the resolve context.
+// TestMarkUsed_keepsTheRequestScope asserts the detached LastUsedAt
+// update still carries the values bound to the login context.
 //
 // The update is deliberately detached so a returning login response cannot
 // cancel it. Detaching with context.Background() would also drop the tenant
@@ -279,16 +316,14 @@ func TestResolve_invokesMarkUsed(t *testing.T) {
 // would not fail this test either unless the scope is asserted: MarkUsed is
 // still called, just against the wrong tenant's store, and LastUsedAt would
 // silently stop advancing for every tenant but the default one.
-func TestResolve_markUsedKeepsTheRequestScope(t *testing.T) {
+func TestMarkUsed_keepsTheRequestScope(t *testing.T) {
 	store := newStubFactorStore()
 	users := &stubUserLookup{users: map[uint64]*Principal{77: {ID: 77, Username: "scoped", Active: true}}}
 	store.put(AuthFactorMTLS, []byte("scoped-key"), &AuthFactor{ID: "factor-scope", UserID: 77, Type: AuthFactorMTLS})
 
 	r := NewLoginResolver(store, users)
 	ctx := context.WithValue(context.Background(), loginScopeKey{}, "acme")
-	if _, _, err := r.Resolve(ctx, AuthFactorMTLS, []byte("scoped-key")); err != nil {
-		t.Fatalf("Resolve: %v", err)
-	}
+	r.MarkUsed(ctx, "factor-scope")
 
 	select {
 	case <-store.markDone:
@@ -303,18 +338,16 @@ func TestResolve_markUsedKeepsTheRequestScope(t *testing.T) {
 	}
 }
 
-// TestResolve_markUsedSurvivesTheRequestContext asserts the other half of the
+// TestMarkUsed_survivesTheRequestContext asserts the other half of the
 // same detach: cancelling the request context must not cancel the update.
-func TestResolve_markUsedSurvivesTheRequestContext(t *testing.T) {
+func TestMarkUsed_survivesTheRequestContext(t *testing.T) {
 	store := newStubFactorStore()
 	users := &stubUserLookup{users: map[uint64]*Principal{78: {ID: 78, Username: "detached", Active: true}}}
 	store.put(AuthFactorMTLS, []byte("detach-key"), &AuthFactor{ID: "factor-detach", UserID: 78, Type: AuthFactorMTLS})
 
 	r := NewLoginResolver(store, users)
 	ctx, cancel := context.WithCancel(context.Background())
-	if _, _, err := r.Resolve(ctx, AuthFactorMTLS, []byte("detach-key")); err != nil {
-		t.Fatalf("Resolve: %v", err)
-	}
+	r.MarkUsed(ctx, "factor-detach")
 	cancel()
 
 	select {

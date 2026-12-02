@@ -25,6 +25,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -163,13 +164,18 @@ func TestTenantBarrierInit_SingleMemberRaft_Passphrase_CLI_PerProtocol(t *testin
 }
 
 // tenantBarrierInitRequestBound bounds one request of a non-Shamir tenant
-// barrier init. The server answers init/complete only once the tenant's first
-// admin is usable (tenant.AdminCompletionWithin), retrying the completion for
-// up to bootstrap.DefaultAdminCompletionBudget, which qrdbd does not
-// override; the handler has no bound of its own. The request is given that
-// budget plus the 15s it had for the init's own proposals; the whole call
-// adds another 15s for Connect and init/begin.
+// barrier init. The handler bounds its own work below the REST server's
+// write timeout and answers admin_pending when the first admin's completion
+// outlives that bound (the caller awaits the admin, seatTenantProvisioner);
+// a raft stall inside the bound is answered 503, which the caller retries.
+// The request is given the completion budget so a slow but live server is
+// never cut short by the client.
 const tenantBarrierInitRequestBound = bootstrap.DefaultAdminCompletionBudget + 15*time.Second
+
+// tenantBarrierInitRetryWindow is how long a first-admin barrier init keeps
+// retrying a typed retryable (503) answer, such as a raft timeout on a node
+// that is electing or catching up.
+const tenantBarrierInitRetryWindow = 2 * time.Minute
 
 // initTenantBarrierAsFirstAdmin initializes tenantID's barrier with the none
 // strategy over the REST listener at baseURL, as the first admin whose
@@ -205,16 +211,25 @@ func initTenantBarrierAsFirstAdmin(t *testing.T, baseURL, caPath string, certPEM
 	}
 	defer client.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), tenantBarrierInitRequestBound+15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), tenantBarrierInitRetryWindow+tenantBarrierInitRequestBound+15*time.Second)
 	defer cancel()
 	if err := client.Connect(ctx); err != nil {
 		t.Fatalf("connect as the first admin: %v", err)
 	}
-	if _, err := client.Tenants().TenantBarrierInit(ctx, &transport.TenantBarrierInitRequest{
-		TenantID: tenantID,
-		Strategy: "none",
-		Signer:   pair.PrivateKey.(crypto.Signer),
-	}); err != nil {
-		t.Fatalf("tenant barrier init as the first admin: %v", err)
+	// A raft timeout or a node that refuses the tenant mid-election is a
+	// typed retryable answer (503): retry it until the window ends. Any
+	// other answer ends the wait.
+	var initErr error
+	pollUntil(tenantBarrierInitRetryWindow, 500*time.Millisecond, func() bool {
+		_, initErr = client.Tenants().TenantBarrierInit(ctx, &transport.TenantBarrierInitRequest{
+			TenantID: tenantID,
+			Strategy: "none",
+			Signer:   pair.PrivateKey.(crypto.Signer),
+		})
+		var reqErr *transport.RequestError
+		return !errors.As(initErr, &reqErr) || reqErr.StatusCode != http.StatusServiceUnavailable
+	})
+	if initErr != nil {
+		t.Fatalf("tenant barrier init as the first admin: %v", initErr)
 	}
 }
