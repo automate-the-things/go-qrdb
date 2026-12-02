@@ -214,13 +214,10 @@ var scheduleAllowed = map[string]bool{
 }
 
 // scheduleCronPinned names the workflows allowed a `schedule:` only with
-// exactly one pinned cron. automerge v13.6 (ci-template v1.67) keeps its
-// 30-minute sweep: it picks up approvals, held PRs and stale merge-train
-// races that no PR event reports (Tenant 22:36Z, DS-11080). Another cron,
-// or a second entry, is refused.
-var scheduleCronPinned = map[string]string{
-	"automerge.yml": "*/30 * * * *",
-}
+// exactly one pinned cron. automerge v13.7 removed its 30-minute sweep with
+// the forge merge job it fed (#1846 Codex round 5 P1), so no workflow is
+// pinned today; a cron on automerge.yml is refused like any other.
+var scheduleCronPinned = map[string]string{}
 
 // onScheduleCrons returns every cron under on.schedule, and "" for an entry
 // without one.
@@ -1237,7 +1234,7 @@ func workflowTriggerProblems(name string, wf workflowFile) []string {
 	if want, pinned := scheduleCronPinned[name]; pinned && slices.Contains(triggers, "schedule") {
 		if crons := onScheduleCrons(wf.On); !slices.Equal(crons, []string{want}) {
 			problems = append(problems, name+" runs on `schedule:` crons ["+strings.Join(crons, ", ")+"]; want exactly one cron, "+
-				strconv.Quote(want)+" (automerge v13.6's sweep, Tenant 22:36Z)")
+				strconv.Quote(want)+" (pinned sweep)")
 		}
 	} else if slices.Contains(triggers, "schedule") && !scheduleAllowed[name] {
 		problems = append(problems, name+" runs on `schedule:`: only ci.yml's in-template nightly and nightly.yml (#1683) are schedulers (rulings "+
@@ -1431,13 +1428,11 @@ func TestWorkflowTriggerProblems_CanFail(t *testing.T) {
 	if p := workflowTriggerProblems("nightly.yml", parse("on:\n  schedule:\n    - cron: '45 4 * * *'\n  workflow_dispatch:\n")); len(p) != 0 {
 		t.Fatalf("nightly.yml may run on schedule (#1683), got %v", p)
 	}
-	// automerge v13.6 keeps its one 30-minute sweep (Tenant 22:36Z); any
-	// other cron there, a second entry, or that cron elsewhere is refused.
+	// automerge v13.7 has no sweep (#1846 Codex round 5 P1): its old */30
+	// cron, any other cron there, or that cron elsewhere is refused.
 	const sweep = "on:\n  pull_request_target:\n    types: [unlabeled]\n  schedule:\n    - cron: '*/30 * * * *'\n"
-	if p := workflowTriggerProblems("automerge.yml", parse(sweep)); len(p) != 0 {
-		t.Fatalf("automerge.yml may run its */30 sweep, got %v", p)
-	}
 	for _, c := range []struct{ file, on string }{
+		{"automerge.yml", sweep},
 		{"automerge.yml", strings.Replace(sweep, "*/30", "*/10", 1)},
 		{"automerge.yml", sweep + "    - cron: '0 3 * * *'\n"},
 		{"automerge.yml", strings.Replace(sweep, "- cron: '*/30 * * * *'", "- {}", 1)},

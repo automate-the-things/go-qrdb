@@ -162,16 +162,16 @@ const releaseLabel = "release"
 // other jobs on a shared self-hosted runner hold.
 var hostWipeStep = regexp.MustCompile(`\bsudo\s+rm\b|\bdocker\s+(image\s+|system\s+|container\s+|builder\s+)?prune\b`)
 
-// giteaOnlyJobs speak the Gitea API (its issue queue, its merge endpoint) and
-// so do not run on github.com: the server_url guard is what keeps them off.
+// giteaOnlyJobs speak the Gitea API (its issue queue) and so do not run on
+// github.com: the server_url guard is what keeps them off. automerge v13.7
+// removed its Gitea merge job (#1846 Codex round 5 P1), so automerge.yml has
+// none.
 var giteaOnlyJobs = map[string]map[string]bool{
 	"nightly.yml": {"signal": true},
-	// automerge v13.6's merge job: Gitea's merge endpoint and merge trains.
-	"automerge.yml": {"merge": true},
 }
 
 // githubOnlyJobs keep a job if: that names github.server_url only in the
-// exact form pinned here. automerge v13.6's restart-held (ci-template v1.67's
+// exact form pinned here. automerge v13.7's restart-held (ci-template v1.67's
 // held PR runs, v1.70's held gate; Tenant 22:36Z, DS-11080; Tenant 03:47Z)
 // re-runs a held CI run through the
 // GitHub Actions API, so the template keeps it off other forges. Any other
@@ -180,7 +180,7 @@ var githubOnlyJobs = map[string]map[string]string{
 	"automerge.yml": {"restart-held": restartHeldIf},
 }
 
-// restartHeldIf is automerge v13.6's restart-held if:, as the folded
+// restartHeldIf is automerge v13.7's restart-held if:, as the folded
 // scalar reads (its more-indented lines keep their line breaks): the
 // needs-owner unlabel, or (v13.6) a completed pull_request CI run, so a hold
 // cleared while its run was queued or running still restarts it.
@@ -1004,7 +1004,7 @@ func TestRunnerProblems_Exemptions(t *testing.T) {
 	if p, _ := runnerProblems("batch.yml", []byte(guarded)); len(p) != 0 {
 		t.Errorf("batch.yml keeps its splits for its owner, got %v", p)
 	}
-	// automerge v13.6's restart-held keeps its exact github.com guard
+	// automerge v13.7's restart-held keeps its exact github.com guard
 	// (Tenant 22:36Z); the same if: on another job or workflow, and
 	// another if: on restart-held, are refused. A multi-line guard is
 	// written as the folded scalar automerge.yml carries.
