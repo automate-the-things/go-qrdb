@@ -1328,8 +1328,10 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
           TransferLeadership: async () => {
             maybeReject("AdminBinding.TransferLeadership");
           },
-          StartShard: async () => {
+          StartShard: async (req: unknown) => {
             maybeReject("AdminBinding.StartShard");
+            // Tests read the request the page sent (its join anchors).
+            (window as unknown as Record<string, unknown>).__lastStartShard = req;
           },
           StopShard: async () => {
             maybeReject("AdminBinding.StopShard");

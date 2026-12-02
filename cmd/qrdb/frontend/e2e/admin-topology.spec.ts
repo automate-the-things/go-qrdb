@@ -336,6 +336,26 @@ test.describe("Admin - Topology view", () => {
     await expect(page.getByText("Shard 7 started")).toBeVisible({ timeout: 5_000 });
   });
 
+  // A host with a Raft transport refuses a join that names no existing
+  // member to take its identity from, so the join form keeps the members
+  // field as its anchors and sends them.
+  test("a join sends its anchor members", async ({ page }) => {
+    await loadApp(page);
+    await navigateToTopology(page);
+    await page.getByTestId("topology-start-shard").click();
+    const sheet = page.getByTestId("topology-start-sheet");
+    await sheet.getByLabel("Shard id").fill("7");
+    await sheet.getByLabel("Replica id").fill("3");
+    await sheet.getByTestId("topology-start-join").click();
+    await sheet.getByLabel("Anchor members").fill("1=node-1:7000");
+    await sheet.getByTestId("topology-start-submit").click();
+    await expect(page.getByText("Shard 7 started")).toBeVisible({ timeout: 5_000 });
+    const sent = await page.evaluate(() =>
+      JSON.stringify((window as unknown as Record<string, unknown>).__lastStartShard),
+    );
+    expect(JSON.parse(sent)).toMatchObject({ join: true, members: { 1: "node-1:7000" } });
+  });
+
   test("clearing the injected error restores the shards table", async ({ page }) => {
     await loadApp(page);
     await injectError(page, "AdminBinding.GetTopology", "topology unavailable");
