@@ -17,8 +17,11 @@ package middleware
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"strconv"
+	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/spiffe"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
@@ -173,13 +176,13 @@ func (m *AuthMiddleware) AuthorizeCrossTenantRead(ctx context.Context, targetTen
 		}
 	}
 	if err := m.revalidateDelegation(ctx, identity); err != nil {
-		if auditErr := m.auditDecision(ctx, identity, cross, err); auditErr != nil {
+		if auditErr := m.auditCrossRead(ctx, identity, cross, target, err); auditErr != nil {
 			return nil, auditErr
 		}
 		return nil, err
 	}
 	if err := m.decide(tenant.WithTenantID(ctx, tenantid.System), identity, cross); err != nil {
-		if auditErr := m.auditDecision(tenant.WithTenantID(ctx, target), identity, cross, err); auditErr != nil {
+		if auditErr := m.auditCrossRead(tenant.WithTenantID(ctx, target), identity, cross, target, err); auditErr != nil {
 			return nil, auditErr
 		}
 		return nil, err
@@ -187,12 +190,78 @@ func (m *AuthMiddleware) AuthorizeCrossTenantRead(ctx context.Context, targetTen
 	// Only a :cross holder gets here, so nothing about the target tenant
 	// (its existence, its policy) is disclosed to anyone else.
 	if err := m.checkCrossReadIsolation(ctx, identity, target, cross); err != nil {
-		if auditErr := m.auditDecision(tenant.WithTenantID(ctx, target), identity, cross, err); auditErr != nil {
+		if auditErr := m.auditCrossRead(tenant.WithTenantID(ctx, target), identity, cross, target, err); auditErr != nil {
 			return nil, auditErr
 		}
 		return nil, err
 	}
+	// An admitted read of another tenant's records is recorded, and is
+	// refused when the record cannot be written.
+	if err := m.auditCrossRead(tenant.WithTenantID(ctx, target), identity, cross, target, nil); err != nil {
+		return nil, err
+	}
 	return tenant.WithTenantID(ctx, target), nil
+}
+
+// Audit metadata keys of a cross-tenant read record.
+const (
+	crossReadTargetTenantAuditKey    = "target_tenant"
+	crossReadPrincipalAuditKey       = "principal"
+	crossReadPrincipalTenantAuditKey = "principal_tenant"
+)
+
+// auditCrossRead records a cross-tenant read decision in the platform
+// trail: the entry names the principal (subject and home tenant) and the
+// target tenant, beside any delegation metadata. A refusal follows the
+// configured audit failure policy, as every authorize record does. An
+// admitted read is refused when its record cannot be written, whatever the
+// policy: an operator's read of a tenant's identity records is never left
+// unrecorded. With no audit logger configured nothing is recorded.
+func (m *AuthMiddleware) auditCrossRead(ctx context.Context, identity *auth.Identity, cross permission.Permission, target string, decision error) error {
+	if m.audit == nil {
+		return m.auditDecision(ctx, identity, cross, decision)
+	}
+	meta, delegated := delegationAuditMetadata(identity)
+	if meta == nil {
+		meta = make(map[string]string, 3)
+	}
+	meta[crossReadTargetTenantAuditKey] = target
+	meta[crossReadPrincipalAuditKey] = identity.Subject
+	meta[crossReadPrincipalTenantAuditKey] = identity.TenantID
+
+	result := audit.ResultSuccess
+	if decision != nil {
+		result = audit.ResultDenied
+	}
+	auditErr := m.audit.Log(ctx, &audit.Entry{
+		Timestamp: time.Now().UTC(),
+		Subject:   identity.Subject,
+		TenantID:  identity.TenantID,
+		Action:    "auth.authorize",
+		Resource:  cross.String(),
+		Result:    result,
+		Metadata:  meta,
+	})
+	if auditErr == nil {
+		return nil
+	}
+	policy := m.auditFailure
+	if delegated || decision == nil {
+		policy = audit.FailClosed
+	}
+	auditWriteFailures().With(auditFailureOutcomes[policy]).Inc()
+	slog.Error("auth/middleware: cross-tenant read audit failed",
+		"error", auditErr,
+		"subject", identity.Subject,
+		"tenant", identity.TenantID,
+		"target_tenant", target,
+		"permission", cross.String(),
+		"policy", policy.String(),
+	)
+	if policy == audit.FailOpen {
+		return nil
+	}
+	return &audit.GateError{Component: authorizeComponent, Err: auditErr}
 }
 
 // checkCrossReadIsolation refuses a cross-tenant read of target unless its
