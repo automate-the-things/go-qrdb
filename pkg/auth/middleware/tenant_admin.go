@@ -111,3 +111,68 @@ func (m *AuthMiddleware) FilterTenantList(ctx context.Context, tenants []tenant.
 	}
 	return own, nil
 }
+
+// crossTenantReadPermission maps a tenant-local IAM read permission to the
+// ScopeCross permission that lets the system tenant perform the same read
+// against ANOTHER tenant (#1768). Only reads and lists have an entry: there
+// is no cross-tenant create, update or delete of roles or users.
+var crossTenantReadPermission = map[permission.Permission]permission.Permission{
+	permission.RolesRead: permission.RolesReadCross,
+	permission.RolesList: permission.RolesListCross,
+	permission.UsersRead: permission.UsersReadCross,
+	permission.UsersList: permission.UsersListCross,
+}
+
+// AuthorizeCrossTenantRead admits a role or user read or list that names
+// the target tenant targetTenantID, and returns the context the service
+// call must run under.
+//
+// When targetTenantID is empty or the caller's own tenant, the request is
+// tenant-local: ctx is returned unchanged and the entry check that already
+// ran for perm stands. Otherwise the caller must hold the ScopeCross
+// sibling of perm (roles:read:cross, roles:list:cross, users:read:cross,
+// users:list:cross), decided against the system tenant exactly as
+// tenants:read:cross is in AuthorizeTenantTarget; on success the returned
+// context carries targetTenantID, so the per-tenant routing services
+// resolve the target tenant's own store in standalone and raft alike. A
+// refusal is audited and returned; a perm with no cross sibling is refused
+// with the cross-tenant error the routing services already return.
+//
+// A nil middleware means auth is disabled: the context is retargeted
+// unconditionally, as every other built-in tenant route admits then.
+func (m *AuthMiddleware) AuthorizeCrossTenantRead(ctx context.Context, targetTenantID string, perm permission.Permission) (context.Context, error) {
+	if m == nil {
+		if targetTenantID == "" {
+			return ctx, nil
+		}
+		return tenant.WithTenantID(ctx, targetTenantID), nil
+	}
+	identity := auth.IdentityFromContext(ctx)
+	if identity == nil {
+		return nil, auth.ErrUnauthenticated
+	}
+	if targetTenantID == "" || targetTenantID == identity.TenantID {
+		return ctx, nil
+	}
+	cross, ok := crossTenantReadPermission[perm]
+	if !ok {
+		return nil, &tenant.CrossTenantDeniedError{
+			IdentityTenantID:  identity.TenantID,
+			RequestedTenantID: targetTenantID,
+			Op:                perm.String(),
+		}
+	}
+	if err := m.revalidateDelegation(ctx, identity); err != nil {
+		if auditErr := m.auditDecision(ctx, identity, cross, err); auditErr != nil {
+			return nil, auditErr
+		}
+		return nil, err
+	}
+	if err := m.decide(tenant.WithTenantID(ctx, tenantid.System), identity, cross); err != nil {
+		if auditErr := m.auditDecision(tenant.WithTenantID(ctx, targetTenantID), identity, cross, err); auditErr != nil {
+			return nil, auditErr
+		}
+		return nil, err
+	}
+	return tenant.WithTenantID(ctx, targetTenantID), nil
+}
