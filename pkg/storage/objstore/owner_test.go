@@ -128,10 +128,26 @@ func TestEngine_ReleaseClaim(t *testing.T) {
 // TestClaimOwner_ProviderFaults covers the provider failures on the claim:
 // the marker read, the marker body and the marker write.
 func TestClaimOwner_ProviderFaults(t *testing.T) {
-	t.Run("marker read fails", func(t *testing.T) {
+	t.Run("marker read fails on a present marker", func(t *testing.T) {
+		e, fs := newFaultEngine(t)
+		require.NoError(t, e.claimOwner("db-a"))
+		fs.getFails[ownerMarkerName] = true
+		assert.ErrorIs(t, e.claimOwner("db-b"), errProvider)
+	})
+	t.Run("marker read and exists probe both fail", func(t *testing.T) {
 		e, fs := newFaultEngine(t)
 		fs.getFails[ownerMarkerName] = true
+		fs.existsFails = true
 		assert.ErrorIs(t, e.claimOwner("db-a"), errProvider)
+	})
+	t.Run("plain error on an absent marker claims", func(t *testing.T) {
+		e, fs := newFaultEngine(t)
+		fs.getFails[ownerMarkerName] = true
+		require.NoError(t, e.claimOwner("db-a"), "the probe finds no marker, so the namespace is unowned")
+		fs.getFails[ownerMarkerName] = false
+		owned, err := ownerMarkerNames(fs, "db-a")
+		require.NoError(t, err)
+		assert.True(t, owned)
 	})
 	t.Run("marker body unreadable", func(t *testing.T) {
 		e, fs := newFaultEngine(t)

@@ -482,7 +482,7 @@ func (e *Engine) acceptReclaimedRemains(names []string, owner string) error {
 	}
 	rc, err := e.store.Get(ownerMarkerName)
 	if err != nil {
-		if notFound(err) {
+		if e.missing(ownerMarkerName, err) {
 			return &FormatMarkerMissingError{Provider: e.provider}
 		}
 		return err
@@ -930,7 +930,9 @@ func (e *Engine) claimOwner(owner string) error {
 		}
 		return e.ownerConflict(string(found), owner)
 	}
-	if !notFound(err) {
+	// A provider may answer a missing marker with its own error rather than
+	// common.ErrKeyNotFound: missing probes the object before refusing.
+	if !e.missing(ownerMarkerName, err) {
 		return err
 	}
 	// A failed Put may still have committed the marker (a provider that
@@ -990,7 +992,7 @@ func (e *Engine) ReleaseOwnerMarker() error {
 func ownerMarkerNames(store objcommon.Storage, owner string) (bool, error) {
 	rc, err := store.Get(ownerMarkerName)
 	if err != nil {
-		if notFound(err) {
+		if missingIn(context.Background(), store, ownerMarkerName, err) {
 			return false, nil
 		}
 		return false, err

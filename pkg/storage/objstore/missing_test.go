@@ -66,7 +66,17 @@ const plainMissingProvider = "missing-test-plain-error"
 var registerPlainMissing sync.Once
 
 // openPlainMissing opens an engine over a fresh plainMissingStore through the provider registry.
-func openPlainMissing(t *testing.T) *Engine {
+func openPlainMissing(t *testing.T, opts ...Option) *Engine {
+	t.Helper()
+	registerPlainMissingProvider(t)
+	e, err := New(plainMissingProvider, map[string]string{}, opts...)
+	require.NoError(t, err, "an empty store without the not-found sentinel opens")
+	t.Cleanup(func() { _ = e.Close() })
+	return e
+}
+
+// registerPlainMissingProvider registers the plainMissingStore provider once.
+func registerPlainMissingProvider(t *testing.T) {
 	t.Helper()
 	registerPlainMissing.Do(func() {
 		require.NoError(t, RegisterProvider(plainMissingProvider, ProviderCredentials{},
@@ -78,10 +88,49 @@ func openPlainMissing(t *testing.T) *Engine {
 				return plainMissingStore{Storage: store}, nil
 			}))
 	})
-	e, err := New(plainMissingProvider, map[string]string{})
-	require.NoError(t, err, "an empty store without the not-found sentinel opens")
-	t.Cleanup(func() { _ = e.Close() })
-	return e
+}
+
+// TestEngine_OwnedOpenWithoutSentinel: a provider that answers a missing
+// owner marker with its own error, not common.ErrKeyNotFound, still lets an
+// owned open claim an empty namespace, and releasing the marker is
+// idempotent there.
+func TestEngine_OwnedOpenWithoutSentinel(t *testing.T) {
+	e := openPlainMissing(t, WithOwner("owner-a"))
+	require.True(t, e.FreshlyClaimed(), "the owned open claims the empty namespace")
+
+	_, err := e.store.Get(ownerMarkerName + ".absent")
+	require.Error(t, err)
+	require.False(t, notFound(err), "the double must answer a missing object natively")
+
+	owned, err := ownerMarkerNames(e.store, "owner-a")
+	require.NoError(t, err)
+	require.True(t, owned, "the claim wrote the owner marker")
+
+	require.NoError(t, e.ReleaseOwnerMarker())
+	owned, err = ownerMarkerNames(e.store, "owner-a")
+	require.NoError(t, err, "a native not-found answer on the marker reads as unowned")
+	require.False(t, owned)
+	require.NoError(t, e.ReleaseOwnerMarker(), "a repeated marker release is a no-op")
+	require.NoError(t, ReleaseOwnerMarkerOf(plainMissingProvider, map[string]string{}, WithOwner("owner-a")),
+		"releasing the marker of an unclaimed namespace is a no-op")
+
+	t.Run("claim after release", func(t *testing.T) {
+		require.NoError(t, e.claimOwner("owner-a"), "the released namespace is claimed again")
+		owned, err := ownerMarkerNames(e.store, "owner-a")
+		require.NoError(t, err)
+		require.True(t, owned)
+	})
+	t.Run("another owner is refused", func(t *testing.T) {
+		var owned *NamespaceOwnedError
+		require.ErrorAs(t, e.claimOwner("owner-b"), &owned)
+	})
+	t.Run("remains of a reclaimed namespace", func(t *testing.T) {
+		pm := plainMissingStore{Storage: objmemory.New()}
+		bare := &Engine{store: pm, journal: pm, provider: plainMissingProvider}
+		var missing *FormatMarkerMissingError
+		require.ErrorAs(t, bare.acceptReclaimedRemains([]string{"x"}, "owner-a"), &missing,
+			"a native not-found answer on the marker is a missing marker")
+	})
 }
 
 func TestEngine_MissingWithoutSentinel(t *testing.T) {
