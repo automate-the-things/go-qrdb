@@ -44,7 +44,6 @@ func full() *database.DatabaseInfo {
 		DedicatedWAL: true,
 		Raft:         dbwiretest.RaftConfig(),
 		Barrier:      &database.DatabaseBarrierConfig{Enabled: true, Mode: "shamir", SharesRequired: 2, SharesTotal: 3},
-		Connection:   &database.DatabaseConnectionConfig{Transport: "grpc", Address: "db.example.com:63000", CAFile: "/etc/qrdb/ca.pem"},
 		SQL:          &database.SQLConfig{Concurrency: database.ConcurrencyPessimistic},
 	}
 }
@@ -80,9 +79,6 @@ func TestInfo_CarriesEveryFieldAndNoSecret(t *testing.T) {
 	if b := out.Barrier; b == nil || !b.Enabled || b.Mode != "shamir" || b.SharesRequired != 2 || b.SharesTotal != 3 {
 		t.Errorf("barrier = %+v", out.Barrier)
 	}
-	if c := out.Connection; c == nil || c.Address != "db.example.com:63000" || c.CAFile != "/etc/qrdb/ca.pem" {
-		t.Errorf("connection = %+v", out.Connection)
-	}
 	if out.SQL == nil || out.SQL.Concurrency != "pessimistic" {
 		t.Errorf("sql = %+v", out.SQL)
 	}
@@ -109,8 +105,8 @@ func TestInfoProto_CarriesEveryFieldAndNoSecret(t *testing.T) {
 	if r.GetMulticast().GetMulticastGroup() != in.Raft.Multicast.MulticastGroup || r.GetDns().GetDomain() != "example.com" || r.GetToken().GetClusterSize() != 3 {
 		t.Errorf("raft discovery = %v", r)
 	}
-	if out.GetBarrier().GetSharesTotal() != 3 || out.GetConnection().GetRemoteAddress() != "db.example.com:63000" {
-		t.Errorf("barrier/connection = %v / %v", out.GetBarrier(), out.GetConnection())
+	if out.GetBarrier().GetSharesTotal() != 3 {
+		t.Errorf("barrier = %v", out.GetBarrier())
 	}
 	if out.GetSql().GetConcurrency() != "pessimistic" {
 		t.Errorf("sql = %v", out.GetSql())
@@ -142,11 +138,11 @@ func TestInfo_UnsetSecretIsNotReportedSet(t *testing.T) {
 func TestInfo_OptionalBlocksAbsent(t *testing.T) {
 	in := &database.DatabaseInfo{Name: "plain", Backend: database.BackendMemory}
 	j := dbwire.Info(in)
-	if j.Raft != nil || j.Barrier != nil || j.Connection != nil || j.SQL != nil || j.Protocol.Etcd != nil {
+	if j.Raft != nil || j.Barrier != nil || j.SQL != nil || j.Protocol.Etcd != nil {
 		t.Errorf("JSON invented blocks: %+v", j)
 	}
 	p := dbwire.InfoProto(in)
-	if p.GetRaft() != nil || p.GetBarrier() != nil || p.GetConnection() != nil || p.GetSql() != nil || p.GetProtocol().GetEtcd() != nil {
+	if p.GetRaft() != nil || p.GetBarrier() != nil || p.GetSql() != nil || p.GetProtocol().GetEtcd() != nil {
 		t.Errorf("protobuf invented blocks: %v", p)
 	}
 	r := dbwire.Info(&database.DatabaseInfo{Raft: &database.DatabaseRaftConfig{ClusterMode: database.RaftLocal}}).Raft
