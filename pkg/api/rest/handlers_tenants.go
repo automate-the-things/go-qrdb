@@ -17,10 +17,14 @@ package rest
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
+
+	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/holderwire"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
@@ -879,10 +883,27 @@ func (s *Server) handleTenantBarrierInit(w http.ResponseWriter, r *http.Request,
 		tenant.WithInitStatement(req.InitStatement),
 		tenant.WithPreparedShamir(req.Roster, req.UnsealKeyCheck))
 	if err != nil {
+		err = barrierInitBoundError(r, ctx, err)
 		writeErrorJSON(w, mapHTTPError(err), err)
 		return
 	}
 	writeTenantBarrierInitResult(w, result)
+}
+
+// barrierInitBoundError answers err, a barrier init's failure under ctx (the
+// request's tenantBarrierInitBound context), as the caller should see it.
+// When the server's own bound ran out while the caller's context is still
+// live, the expiry is the server's doing, not the caller's: it answers the
+// typed, retryable Unavailable a raft round timing out answers
+// (quicraft.ErrTimeout, a 503), not DeadlineExceeded's 504, so a caller with
+// budget left retries. A caller's own expired or cancelled context keeps its
+// error, as does every other failure. The cause is kept in the message only:
+// left in the chain, its DeadlineExceeded would classify first.
+func barrierInitBoundError(r *http.Request, ctx context.Context, err error) error {
+	if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() == nil || r.Context().Err() != nil {
+		return err
+	}
+	return fmt.Errorf("tenant barrier init: the server's %v bound ran out (%v): %w", tenantBarrierInitBound, err, quicraft.ErrTimeout)
 }
 
 // writeTenantBarrierInitResult writes a committed tenant barrier init's

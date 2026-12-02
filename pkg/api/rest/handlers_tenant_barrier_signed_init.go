@@ -117,6 +117,7 @@ func (s *Server) handleTenantBarrierSignedInitComplete(w http.ResponseWriter, r 
 		Passphrase: passphrase,
 	})
 	if err != nil {
+		err = barrierInitBoundError(r, ctx, err)
 		writeErrorJSON(w, mapHTTPError(err), err)
 		return
 	}

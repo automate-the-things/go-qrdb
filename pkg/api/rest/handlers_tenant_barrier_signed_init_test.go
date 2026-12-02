@@ -176,6 +176,41 @@ func TestHandleTenantBarrierSignedInitComplete_BoundCountsFromArrival(t *testing
 	}
 }
 
+// blockingSignedInitService's completion waits out its context and answers
+// the context's error, as a raft round still running at the deadline does.
+type blockingSignedInitService struct{ *mockTenantService }
+
+func (blockingSignedInitService) TenantBarrierInitComplete(ctx context.Context, _ *tenant.TenantBarrierInitCompleteRequest) (*tenant.TenantBarrierInitResult, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// TestHandleTenantBarrierSignedInitComplete_BoundExpiryIsUnavailable proves
+// the server's own bound running out before the completion commits answers
+// the retryable 503 a raft timeout answers, not a 504, while the caller's
+// context is live; a caller whose own deadline ran out keeps the 504.
+func TestHandleTenantBarrierSignedInitComplete_BoundExpiryIsUnavailable(t *testing.T) {
+	const body = `{"reference":"cmVm","signature":"c2ln"}`
+	srv := newTenantServer(blockingSignedInitService{&mockTenantService{}})
+
+	t.Run("server bound", func(t *testing.T) {
+		arrival := time.Now().Add(-tenantBarrierInitBound + 50*time.Millisecond)
+		h := requestStartMiddleware(func() time.Time { return arrival }, http.HandlerFunc(srv.dispatch))
+		req := httptest.NewRequest(http.MethodPost, "/v1/tenants/acme/barrier/signed-init/complete", strings.NewReader(body))
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		assertStatus(t, rec, http.StatusServiceUnavailable)
+	})
+	t.Run("caller deadline", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
+		req := httptest.NewRequest(http.MethodPost, "/v1/tenants/acme/barrier/signed-init/complete", strings.NewReader(body)).WithContext(ctx)
+		rec := httptest.NewRecorder()
+		srv.dispatch(rec, req)
+		assertStatus(t, rec, http.StatusGatewayTimeout)
+	})
+}
+
 func TestHandleTenantBarrierSignedInitComplete_WipesDecodedPassphrase(t *testing.T) {
 	svc := newSignedInitRecorder()
 	assertStatus(t, postSignedInit(t, svc, "complete", `{"reference":"cmVm","signature":"c2ln","passphrase":"c2VjcmV0LXBhc3NwaHJhc2U="}`), http.StatusOK)

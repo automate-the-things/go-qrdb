@@ -1445,6 +1445,37 @@ func TestHandleTenantBarrierInit_RaftTimeoutIsUnavailable(t *testing.T) {
 	assertStatus(t, rec, http.StatusServiceUnavailable)
 }
 
+// TestHandleTenantBarrierInit_BoundExpiryIsUnavailable proves the server's
+// own bound running out before the init commits answers the retryable 503 a
+// raft timeout answers, not a 504, while the caller's context is live; a
+// caller whose own deadline ran out keeps the 504.
+func TestHandleTenantBarrierInit_BoundExpiryIsUnavailable(t *testing.T) {
+	svc := &mockTenantService{
+		tenantBarrierInitFn: func(ctx context.Context, _ string, _ []byte, _, _ int) error {
+			<-ctx.Done()
+			return ctx.Err()
+		},
+	}
+	srv := newTenantServer(svc)
+
+	t.Run("server bound", func(t *testing.T) {
+		arrival := time.Now().Add(-tenantBarrierInitBound + 50*time.Millisecond)
+		h := requestStartMiddleware(func() time.Time { return arrival }, http.HandlerFunc(srv.dispatch))
+		req := httptest.NewRequest(http.MethodPost, "/v1/tenants/acme/barrier/init/complete", strings.NewReader(`{}`))
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		assertStatus(t, rec, http.StatusServiceUnavailable)
+	})
+	t.Run("caller deadline", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
+		req := httptest.NewRequest(http.MethodPost, "/v1/tenants/acme/barrier/init/complete", strings.NewReader(`{}`)).WithContext(ctx)
+		rec := httptest.NewRecorder()
+		srv.dispatch(rec, req)
+		assertStatus(t, rec, http.StatusGatewayTimeout)
+	})
+}
+
 func TestHandleTenantBarrierInit_EmptyBodyDefaults(t *testing.T) {
 	var sawThreshold, sawShares int
 	svc := &mockTenantService{
