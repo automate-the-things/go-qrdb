@@ -145,6 +145,45 @@ type ptyReadResult struct {
 	err error
 }
 
+// syncInput returns once everything written to the master so far is in
+// the slave's line discipline: a read on the slave first flushes the
+// pty's pending input work. The probe is non-blocking on its own open
+// of the slave, so with no complete line queued it consumes nothing.
+func (p *testPTY) syncInput(t *testing.T) {
+	t.Helper()
+	fd, err := unix.Open(p.slave.Name(), unix.O_RDWR|unix.O_NOCTTY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatalf("open slave probe: %v", err)
+	}
+	defer func() { _ = unix.Close(fd) }()
+	var b [1]byte
+	if n, err := unix.Read(fd, b[:]); n > 0 || !errors.Is(err, unix.EAGAIN) {
+		t.Fatalf("probe read on a queue with no line: n %d, err %v", n, err)
+	}
+}
+
+// nextLine types "next\n" on the master and returns the line the next
+// reader of the slave gets.
+func (p *testPTY) nextLine(t *testing.T) string {
+	t.Helper()
+	if _, err := io.WriteString(p.master, "next\n"); err != nil {
+		t.Fatalf("type line: %v", err)
+	}
+	got := make(chan string, 1)
+	go func() {
+		buf := make([]byte, 64)
+		n, _ := p.slave.Read(buf)
+		got <- string(buf[:max(n, 0)])
+	}()
+	select {
+	case s := <-got:
+		return s
+	case <-time.After(ptyFailBound):
+		t.Fatal("no line reached the slave")
+		return ""
+	}
+}
+
 // startPTYRead runs readPIN with the real terminal seams on the slave.
 func startPTYRead(ctx context.Context, p *testPTY) <-chan ptyReadResult {
 	cmd := pinTestCmd(p.slave)
@@ -185,6 +224,11 @@ func TestReadPIN_PTYSignalCancels(t *testing.T) {
 
 			done := startPTYRead(ctx, p)
 			p.waitEchoOff(t)
+			// A PIN typed without Enter sits in the canonical queue.
+			if _, err := io.WriteString(p.master, "1234"); err != nil {
+				t.Fatalf("type PIN: %v", err)
+			}
+			p.syncInput(t)
 			if err := syscall.Kill(os.Getpid(), sig); err != nil {
 				t.Fatalf("kill: %v", err)
 			}
@@ -197,6 +241,11 @@ func TestReadPIN_PTYSignalCancels(t *testing.T) {
 			}
 			if after := p.termios(t); after != before {
 				t.Fatalf("terminal state not restored: lflag %#x, want %#x", after.Lflag, before.Lflag)
+			}
+			// The next foreground reader gets only what is typed after
+			// the prompt ended, not the unterminated PIN.
+			if got := p.nextLine(t); got != "next\n" {
+				t.Fatalf("unterminated PIN left for the next reader: %q", got)
 			}
 		})
 	}

@@ -23,3 +23,12 @@ const (
 	ioctlReadTermios  = unix.TIOCGETA
 	ioctlWriteTermios = unix.TIOCSETA
 )
+
+// fread is FREAD of <sys/fcntl.h>: TIOCFLUSH with it flushes input.
+const fread = 0x1
+
+// flushTerminalInput discards the terminal's pending input queue, as
+// tcflush(fd, TCIFLUSH) does on the BSDs (TIOCFLUSH with FREAD).
+func flushTerminalInput(fd int) error {
+	return unix.IoctlSetPointerInt(fd, unix.TIOCFLUSH, fread)
+}

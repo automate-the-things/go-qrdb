@@ -33,7 +33,8 @@ import (
 // off, like term.ReadPassword, but returns ctx.Err() as soon as ctx is
 // done: the read waits in select(2) on fd and on a self-pipe that a
 // watcher goroutine writes when ctx ends. The terminal state saved on
-// entry is restored on every return path.
+// entry is restored on every return path; on cancellation the pending
+// input queue is flushed first, so an unterminated PIN is discarded.
 func readPasswordContext(ctx context.Context, fd int) ([]byte, error) {
 	if fd < 0 || fd >= unix.FD_SETSIZE {
 		return nil, fmt.Errorf("terminal fd %d out of select range", fd)
@@ -55,6 +56,7 @@ func readPasswordContext(ctx context.Context, fd int) ([]byte, error) {
 		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
+		_ = flushTerminalInput(fd)
 		return nil, err
 	}
 
@@ -81,7 +83,14 @@ func readPasswordContext(ctx context.Context, fd int) ([]byte, error) {
 		_ = unix.Close(pipe[0])
 		_ = unix.Close(pipe[1])
 	}()
-	return readPasswordLine(ctx, fd, pipe[0])
+	b, err := readPasswordLine(ctx, fd, pipe[0])
+	if err != nil && ctx.Err() != nil {
+		// A PIN typed without Enter is still in the canonical input
+		// queue: discard it before the deferred restore so the next
+		// foreground reader (the shell) never sees it.
+		_ = flushTerminalInput(fd)
+	}
+	return b, err
 }
 
 // readPasswordLine reads up to the newline from fd one byte at a time,

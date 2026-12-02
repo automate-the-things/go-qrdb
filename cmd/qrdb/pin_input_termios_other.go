@@ -23,3 +23,9 @@ const (
 	ioctlReadTermios  = unix.TCGETS
 	ioctlWriteTermios = unix.TCSETS
 )
+
+// flushTerminalInput discards the terminal's pending input queue, as
+// tcflush(fd, TCIFLUSH).
+func flushTerminalInput(fd int) error {
+	return unix.IoctlSetInt(fd, unix.TCFLSH, unix.TCIFLUSH)
+}
