@@ -614,6 +614,10 @@ var databaseRules = []rule{
 	// The Raft state storage is recorded at create and fixed: an update
 	// naming another one is refused.
 	as(&database.StateStorageUpdateError{Name: "db", Recorded: database.BackendPebble, Requested: database.BackendMemory}, InvalidArgument),
+	// A raft-only option, or the etcd protocol, on a non-raft backend: refused
+	// at create by ResolveBinding and at update-raft / update-etcd.
+	as(&database.RaftOptionsRequireRaftBackendError{Name: "db", Backend: database.BackendMemory, Option: "raft"}, InvalidArgument),
+	as(&database.EtcdRequiresRaftBackendError{Name: "db", Backend: database.BackendMemory}, InvalidArgument),
 	// An admin start in the user range the cluster issues to databases.
 	as(&service.UserRangeShardError{ShardID: 1000}, InvalidArgument),
 	// A raft create on a node with no shard ID issuer: a composition fault.

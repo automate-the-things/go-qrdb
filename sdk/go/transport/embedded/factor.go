@@ -16,6 +16,8 @@ package embedded
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
 	"errors"
 	"time"
 
@@ -90,6 +92,55 @@ func verifyFactor(ctx context.Context, tenantID string, v FactorVerifier, factor
 		return tv.VerifyTenant(ctx, tenantID, factor, challenge)
 	}
 	return v.Verify(ctx, factor, challenge)
+}
+
+// mtlsFactorVerifier is go-qrdb's built-in verifier for mtls factors
+// (#1803). The proof of possession is the verified peer certificate of the
+// current connection, read from the context the way the transport auth
+// middleware binds it (auth.VerifiedPeerCertificate). Its SHA-256
+// fingerprint must equal the factor's credential (SHA-256 of the DER
+// certificate), or its SPKI digest the factor's SPKI credential (renewal
+// with the same keypair). No peer certificate, an unverified one, or a
+// different one is refused, so an mtls login never rests on an
+// out-of-band assumption.
+type mtlsFactorVerifier struct{}
+
+// Type returns transport.FactorTypeMTLS.
+func (mtlsFactorVerifier) Type() transport.FactorType { return transport.FactorTypeMTLS }
+
+// Verify checks the connection's verified peer certificate against the
+// enrolled factor.
+func (mtlsFactorVerifier) Verify(ctx context.Context, factor *auth.AuthFactor, _ transport.VerifyChallenge) error {
+	if factor == nil {
+		return &MTLSProofError{Reason: "no factor resolved"}
+	}
+	if factor.RevokedAt != nil {
+		return &auth.FactorRevokedError{FactorID: factor.ID}
+	}
+	cert, err := auth.VerifiedPeerCertificate(ctx)
+	if err != nil {
+		return &MTLSProofError{Reason: "no verified peer certificate on the connection: " + err.Error()}
+	}
+	certFP := sha256.Sum256(cert.Raw)
+	if len(factor.Credential) == len(certFP) && subtle.ConstantTimeCompare(factor.Credential, certFP[:]) == 1 {
+		return nil
+	}
+	spkiFP := sha256.Sum256(cert.RawSubjectPublicKeyInfo)
+	if len(factor.SPKICredential) == len(spkiFP) && subtle.ConstantTimeCompare(factor.SPKICredential, spkiFP[:]) == 1 {
+		return nil
+	}
+	return &MTLSProofError{Reason: "peer certificate does not match the enrolled factor"}
+}
+
+// MTLSProofError reports an mtls login whose connection carries no peer
+// certificate matching the enrolled factor.
+type MTLSProofError struct {
+	Reason string
+}
+
+// Error returns a human-readable description.
+func (e *MTLSProofError) Error() string {
+	return "embedded: mtls proof refused: " + e.Reason
 }
 
 // factorClient is the embedded implementation of transport.FactorClient.
@@ -368,9 +419,12 @@ func WithUserAuthFactorService(svc service.UserAuthFactorServicer) Option {
 	}
 }
 
-// WithFactorVerifier registers a FactorVerifier for one factor type.
-// Calling WithFactorVerifier multiple times for the same type
-// overwrites the previous entry — last-write-wins, idempotent.
+// WithFactorVerifier registers a FactorVerifier for one factor type, keyed
+// by v.Type(). The last registration for a factor type wins: a later
+// WithFactorVerifier for the same type silently replaces the earlier
+// verifier, which then never runs, so register exactly one verifier per
+// type. Registering the same verifier again is idempotent. A nil verifier
+// is ignored.
 func WithFactorVerifier(v FactorVerifier) Option {
 	return func(t *Transport) {
 		if v == nil {

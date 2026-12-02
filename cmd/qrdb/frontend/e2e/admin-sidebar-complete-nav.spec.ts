@@ -37,7 +37,7 @@ const LOAD_TIMEOUT = 10_000;
 async function goToRoot(page: Page): Promise<void> {
   await page.goto("/");
   await expect(
-    page.locator(".breadcrumbs").getByText("Dashboard"),
+    page.locator(".breadcrumbs").getByText("Home"),
   ).toBeVisible({ timeout: LOAD_TIMEOUT });
 }
 
@@ -75,7 +75,7 @@ test.describe("Admin Sidebar - Complete Navigation (raft)", () => {
     // Walk every admin section in sidebar order and confirm breadcrumb updates.
     // Cluster is included because raftClusterState sets serverMode: "raft".
     const sections = [
-      "Dashboard",
+      "Home",
       "Cluster",
       "Rebalance",
       "Seal Manager",
@@ -108,7 +108,7 @@ test.describe("Admin Sidebar - Complete Navigation", () => {
       page.locator("aside").getByText("Seal Manager", { exact: true }),
     ).toBeVisible();
     await expect(
-      page.locator("aside").getByText("Dashboard", { exact: true }),
+      page.locator("aside").getByRole("button", { name: "Home", exact: true }),
     ).toBeVisible();
     await expect(
       page.locator("aside").getByText("Users", { exact: true }),
