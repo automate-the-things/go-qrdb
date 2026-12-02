@@ -300,8 +300,19 @@ func (b *EmbeddedServerBinding) StartEmbedded(cfg *EmbeddedConfig) error {
 	// it must not also surface as lifecycle.BuildServices' "seal disabled"
 	// warning, which is reserved for an actual operator decision to run
 	// without a barrier at all (go-qrdb#550 review).
+	// A raft node's seal pauses every shard it hosts and refuses shard
+	// starts (the admin service's included) while sealed, as on qrdbd: a
+	// replica started behind the seal would run unpaused with the keys gone.
+	// A standalone node has no Raft shards and leaves it nil.
+	var sealPauser service.ShardPauser
+	if b.host != nil && cfg.RaftEnabled {
+		if p := server.NewShardPauser(b.host, embeddedRegistry, slog.Default()); p != nil {
+			sealPauser = p
+		}
+	}
 	svcNode, svcErr := lifecycle.BuildServices(context.Background(), lifecycle.Infra{
 		Host:                   svcHost,
+		ShardPauser:            sealPauser,
 		StateMachineFactory:    smFactory,
 		DefaultShardConfig:     shardCfg,
 		WatchHub:               hub,

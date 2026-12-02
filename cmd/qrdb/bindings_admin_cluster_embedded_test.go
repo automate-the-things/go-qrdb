@@ -26,6 +26,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/shard"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 )
 
 // TestAdminBinding_StartShardEmbeddedRaft: the desktop's embedded raft
@@ -74,6 +75,39 @@ func TestAdminBinding_StartShardEmbeddedRaft(t *testing.T) {
 
 	if err := admin.StopShard(id); err != nil {
 		t.Fatalf("StopShard(%d): %v", id, err)
+	}
+}
+
+// TestAdminBinding_StartShardEmbeddedRaftSealed seals the desktop's
+// embedded raft node and then asks AdminBinding to start a shard: the start
+// is refused and the host brings up no replica, as on qrdbd -- a replica
+// started behind the seal would run unpaused with the keys gone.
+func TestAdminBinding_StartShardEmbeddedRaftSealed(t *testing.T) {
+	esb, conn := startEmbeddedWithMode(t, "pebble", true)
+	t.Cleanup(func() { _ = esb.StopEmbedded() })
+	admin := NewAdminBinding(testLogger(t), conn)
+
+	topo, err := admin.GetTopology()
+	if err != nil {
+		t.Fatalf("GetTopology: %v", err)
+	}
+	if err := esb.svcNode.Barrier.BarrierSeal(context.Background()); err != nil {
+		t.Fatalf("BarrierSeal: %v", err)
+	}
+	const id = shard.SystemMin + 8
+	err = admin.StartShard(&transport.StartShardRequest{
+		ShardID:   id,
+		ReplicaID: defaultReplicaID,
+		Members:   map[uint64]string{defaultReplicaID: topo.RaftAddress},
+	})
+	if err == nil {
+		t.Fatalf("StartShard(%d) on a sealed node succeeded; want it refused", id)
+	}
+	info := esb.host.NodeHostInfo(quicraft.NodeHostInfoOption{SkipLogInfo: true})
+	for _, s := range info.ShardInfoList {
+		if s.ShardID == id {
+			t.Fatalf("the sealed node brought up a replica of shard %d (StartShard: %v)", id, err)
+		}
 	}
 }
 
