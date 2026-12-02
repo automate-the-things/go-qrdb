@@ -6,8 +6,10 @@ import (
 	"fmt"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/mvcc"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
+	"github.com/jeremyhahn/go-qrdb/pkg/store"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
@@ -32,6 +34,8 @@ var (
 // errEmptyDatabasePrefix refuses a database read with an empty prefix,
 // which would read the whole shard.
 var errEmptyDatabasePrefix = errors.New("empty database key prefix")
+
+var errTenantShardNotStarted = errors.New("tenant host shard state machine not started")
 
 // NewTenantShardUnit returns the shard unit of tenantID's Host in reg. The
 // Host is resolved (and built when not yet started) through reg on each
@@ -64,50 +68,74 @@ func (u *TenantShardUnit) ImportSnapshot(ctx context.Context, data []byte) error
 	return online.RestoreShardOnline(ctx, tenantHostShardID, data)
 }
 
-// ReadPrefixes returns every key under any of prefixes on the tenant's
-// host shard, with its value: a database-selective capture's shard part.
-// It reads through the host directly, not the fenced data-plane services,
-// because a capture runs under the write fence.
+// ReadPrefixes returns every record of the tenant's host shard whose
+// logical key sits under any of prefixes, as the shard stores it: a
+// database-selective capture's shard part. Records are read from the
+// shard's state machine, so a database's KV revisions, time-series points
+// and retention, and secondary index entries and definitions all travel,
+// and its write fence (held by the capture) does not apply.
 func (u *TenantShardUnit) ReadPrefixes(ctx context.Context, prefixes [][]byte) ([]service.ShardKeyValue, error) {
-	th, err := u.reg.host(ctx, u.tenantID)
-	if err != nil {
-		return nil, err
-	}
-	kv := service.NewKVService(th.adapter, tenantHostShardID)
-	var out []service.ShardKeyValue
 	for _, p := range prefixes {
 		if len(p) == 0 {
 			return nil, &TenantHostError{TenantID: u.tenantID, Op: "read databases", Err: errEmptyDatabasePrefix}
 		}
-		keys, err := kv.ListAll(ctx, string(p))
-		if err != nil {
-			return nil, &TenantHostError{TenantID: u.tenantID, Op: "read databases", Err: err}
-		}
-		for _, k := range keys {
-			v, err := kv.Get(ctx, k)
-			if err != nil {
-				return nil, &TenantHostError{TenantID: u.tenantID, Op: "read databases", Err: err}
-			}
-			out = append(out, service.ShardKeyValue{Key: []byte(k), Value: v})
-		}
+	}
+	m, err := u.machine(ctx, "read databases")
+	if err != nil {
+		return nil, err
+	}
+	recs, err := m.StoredRecords(ctx, func(stored []byte) bool {
+		key, ok := mvcc.StoredSelectionKey(stored)
+		return ok && hasPrefix(key, prefixes)
+	})
+	if err != nil {
+		return nil, &TenantHostError{TenantID: u.tenantID, Op: "read databases", Err: err}
+	}
+	out := make([]service.ShardKeyValue, len(recs))
+	for i, r := range recs {
+		out[i] = service.ShardKeyValue{Key: r.Key, Value: r.Value}
 	}
 	return out, nil
 }
 
-// WriteKeys writes kvs onto the tenant's host shard: a database-selective
-// restore. Like ReadPrefixes it bypasses the write fence the restore holds.
+// WriteKeys writes records ReadPrefixes returned into the tenant's host
+// shard as stored, raising the shard's revision counter over them and
+// reloading its index definitions: a database-selective restore. The tenant
+// host is the single replica of its shard and the restore holds its write
+// fence, so the records are written beneath the running state machine as a
+// snapshot recovery writes them.
 func (u *TenantShardUnit) WriteKeys(ctx context.Context, kvs []service.ShardKeyValue) error {
-	th, err := u.reg.host(ctx, u.tenantID)
+	m, err := u.machine(ctx, "restore databases")
 	if err != nil {
 		return err
 	}
-	kv := service.NewKVService(th.adapter, tenantHostShardID)
-	for _, e := range kvs {
-		if err := kv.Put(ctx, string(e.Key), e.Value); err != nil {
-			return &TenantHostError{TenantID: u.tenantID, Op: "restore databases", Err: err}
-		}
+	recs := make([]store.StoredRecord, len(kvs))
+	for i, kv := range kvs {
+		recs[i] = store.StoredRecord{Key: kv.Key, Value: kv.Value}
+	}
+	if err := m.ImportStoredRecords(ctx, recs); err != nil {
+		return &TenantHostError{TenantID: u.tenantID, Op: "restore databases", Err: err}
 	}
 	return nil
+}
+
+// SelectionKey implements service.StandaloneShardKeys: the records
+// ReadPrefixes returns carry their keys as the shard stores them.
+func (u *TenantShardUnit) SelectionKey(stored []byte) ([]byte, bool) {
+	return mvcc.StoredSelectionKey(stored)
+}
+
+// machine returns the tenant shard's running state machine.
+func (u *TenantShardUnit) machine(ctx context.Context, op string) (*store.MVCCStateMachine, error) {
+	th, err := u.reg.host(ctx, u.tenantID)
+	if err != nil {
+		return nil, err
+	}
+	m := th.machine.Load()
+	if m == nil {
+		return nil, &TenantHostError{TenantID: u.tenantID, Op: op, Err: errTenantShardNotStarted}
+	}
+	return m, nil
 }
 
 // host resolves tenantID's started Host, building it when needed.
