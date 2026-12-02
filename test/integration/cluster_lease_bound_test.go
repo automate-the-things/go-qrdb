@@ -106,6 +106,27 @@ func TestAwaitElection(t *testing.T) {
 			want: electionElected, wantLeader: 1, wantTerm: 5,
 		},
 		{
+			name: "failed sweeps past the bound, then the first leader is requested after it", start: 0, maxSweeps: 5,
+			sweeps: [][]statusStep{
+				{unanswered(), follows(0, 4), follows(0, 4)},
+				{follows(0, 4), unanswered(), follows(0, 4)},
+				{follows(0, 4), leads(5)},
+			},
+			want: electionUnobservable, wantLeader: -1,
+		},
+		{
+			// The first sweep reads the clock once, then node 0's request
+			// once more: start bound-3ms puts that request at bound-1ms.
+			name: "a leader requested just before the bound is elected", start: bound - 3*time.Millisecond, maxSweeps: 5,
+			sweeps: [][]statusStep{{leads(5)}},
+			want:   electionElected, wantLeader: 0, wantTerm: 5,
+		},
+		{
+			name: "a leader requested exactly at the bound is unobservable", start: bound - 2*time.Millisecond, maxSweeps: 5,
+			sweeps: [][]statusStep{{leads(5)}},
+			want:   electionUnobservable, wantLeader: -1,
+		},
+		{
 			name: "a leader in a term not after afterTerm does not count", start: bound, maxSweeps: 5,
 			sweeps: [][]statusStep{{follows(2, 4), follows(2, 4), leads(4)}},
 			want:   electionOverBound, wantLeader: -1,
