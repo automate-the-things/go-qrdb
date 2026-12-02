@@ -67,6 +67,9 @@ type BarrierDatabases interface {
 // *server.ShardPauser satisfies it.
 type ShardPauser interface {
 	PauseShards(ctx context.Context) error
+	// AbortPause undoes PauseShards when the seal that paused the shards
+	// did not leave the node barrier sealed, so no unseal will resume them.
+	AbortPause(ctx context.Context)
 }
 
 // SealWholeNode is the one whole-node seal. Every path that seals a node --
@@ -97,7 +100,22 @@ func SealWholeNode(ctx context.Context, shards ShardPauser, registry *seal.Barri
 	case system != nil:
 		errs = append(errs, system.Seal())
 	}
+	// A seal that paused the shards but did not leave the node barrier
+	// sealed has no unseal to resume them: undo the pause now, so the
+	// node's proposals and shards do not stay stopped behind a live key.
+	if shards != nil && !nodeBarrierSealed(registry, system) {
+		shards.AbortPause(ctx)
+	}
 	return errors.Join(errs...)
+}
+
+// nodeBarrierSealed reports whether the node barrier SealWholeNode sealed
+// through registry, or else system, is sealed; false when it has neither.
+func nodeBarrierSealed(registry *seal.BarrierRegistry, system *seal.StorageBarrier) bool {
+	if registry != nil {
+		system = registry.SystemBarrier()
+	}
+	return system != nil && system.IsSealed()
 }
 
 // WithBarrierDatabases makes a node seal seal every database barrier and mark

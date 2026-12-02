@@ -714,6 +714,68 @@ func TestShardPauser_SealWaitsForASubmittedProposal(t *testing.T) {
 	}
 }
 
+// TestShardPauser_ASealThatDoesNotSealResumesTheShards: a whole-node seal
+// that pauses the shards but leaves the node barrier unsealed has no unseal
+// to resume them, so it must resume them itself.
+func TestShardPauser_ASealThatDoesNotSealResumesTheShards(t *testing.T) {
+	reg := newEnforcerRegistry(t)
+	node := &fakeShardHost{shards: []uint64{shard.ShardKV, 7}}
+	p := newShardPauser(node, reg, nil)
+
+	// No barrier given: the pause runs, the node barrier stays unsealed.
+	if err := service.SealWholeNode(context.Background(), p, nil, nil, nil); err != nil {
+		t.Fatalf("SealWholeNode: %v", err)
+	}
+	if reg.SystemBarrier().IsSealed() {
+		t.Fatal("the node barrier sealed with no barrier given to the seal")
+	}
+	if got, want := node.sortedPaused(), []uint64{shard.ShardKV, 7}; !slices.Equal(got, want) {
+		t.Fatalf("paused %v, want %v", got, want)
+	}
+	if got, want := node.sortedResumed(), []uint64{shard.ShardKV, 7}; !slices.Equal(got, want) {
+		t.Fatalf("resumed %v after a seal that left the node unsealed, want %v: no unseal will "+
+			"ever resume them", got, want)
+	}
+	done, err := p.beginStart()
+	if err != nil {
+		t.Fatalf("a shard start is refused after a seal that left the node unsealed: %v", err)
+	}
+	done()
+
+	// A seal that does seal still leaves the shards to the unseal.
+	sealNode(t, p, reg)
+	if got := node.sortedResumed(); len(got) != 2 {
+		t.Fatalf("a shard resumed while the node is sealed: %v", got)
+	}
+	unsealNode(t, reg)
+	if got := node.sortedResumed(); len(got) != 4 {
+		t.Fatalf("the unseal resumed %v, want both shards again", got)
+	}
+}
+
+// TestShardPauser_ASealThatDoesNotSealReopensTheProposalGate: the drain
+// closes the host's proposal gate; a seal that leaves the node barrier
+// unsealed must reopen it, or every later write is refused as sealing.
+func TestShardPauser_ASealThatDoesNotSealReopensTheProposalGate(t *testing.T) {
+	c := raftharness.NewCluster(t, 1)
+	host := c.Hosts[0]
+	reg := newEnforcerRegistry(t)
+	p := NewShardPauser(host, reg, nil)
+	adapter := backendraft.New(host)
+	shardID := uint64(shard.ShardKV)
+	c.WaitReadable(t, shardID, host)
+
+	if err := service.SealWholeNode(context.Background(), p, nil, nil, nil); err != nil {
+		t.Fatalf("SealWholeNode: %v", err)
+	}
+	c.WaitReadable(t, shardID, host)
+	ctx, cancel := context.WithTimeout(context.Background(), raftharness.Bound)
+	defer cancel()
+	if _, err := adapter.SyncPropose(ctx, shardID, []byte("put")); err != nil {
+		t.Fatalf("write after a seal that left the node unsealed: %v", err)
+	}
+}
+
 // applyStall is an on-disk state machine, the shape of the Pebble store
 // (pkg/store), whose Update parks while a stall is armed. It keeps no state.
 type applyStall struct {
