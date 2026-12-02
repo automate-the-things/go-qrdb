@@ -33,16 +33,16 @@ import (
 // namespace layer rejects it up front so the observed behavior matches the
 // un-namespaced case. Nothing is proposed, so it is service.ErrNotStored:
 // the quota and SQLite admission wrappers above give their reservations back.
-var ErrEmptyCompareKey error = notStoredRefusal("server: transaction compare key cannot be empty")
+var ErrEmptyCompareKey error = notStoredRefusalError("server: transaction compare key cannot be empty")
 
-// notStoredRefusal is a sentinel refusal raised before anything is proposed;
+// notStoredRefusalError is a sentinel refusal raised before anything is proposed;
 // it matches service.ErrNotStored.
-type notStoredRefusal string
+type notStoredRefusalError string
 
-func (e notStoredRefusal) Error() string { return string(e) }
+func (e notStoredRefusalError) Error() string { return string(e) }
 
 // Is reports the refusal as proven not stored.
-func (e notStoredRefusal) Is(target error) bool { return target == service.ErrNotStored }
+func (e notStoredRefusalError) Is(target error) bool { return target == service.ErrNotStored }
 
 // namespacedTransactionService wraps a TransactionServicer so that the keys of
 // every compare and operation are transparently prefixed with the composite
