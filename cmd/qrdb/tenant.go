@@ -577,9 +577,8 @@ func newTenantBarrierInitCmd() *cobra.Command {
 				// deployment's -- is that node's, reached on --server's
 				// client over any transport, unix and embedded included.
 				if len(status.Nodes) > 1 {
-					return runOnServingNodes(cmd, status.Nodes, "the barrier init", func(ctx context.Context, tenants transport.TenantClient) error {
-						_, err := tenants.TenantBarrierInit(ctx, req)
-						return err
+					return runOnServingNodes(cmd, status.Nodes, "the barrier init", func(ctx context.Context, tenants transport.TenantClient) (*transport.TenantBarrierInitResponse, error) {
+						return tenants.TenantBarrierInit(ctx, req)
 					})
 				}
 			}
@@ -717,14 +716,23 @@ func printTenantBarrierInitResponse(resp *transport.TenantBarrierInitResponse) e
 		for _, h := range resp.Holders {
 			_, _ = fmt.Fprintf(outputWriter, "Holder:      %s (%s)\n", h.Username, h.Role)
 		}
-		if resp.AdminPending {
-			if resp.ShareCount > 0 {
-				_, _ = fmt.Fprintln(outputWriter, "AdminPending: the first admin completes once holders unseal enough nodes for the tenant's home group to elect a leader")
-			} else {
-				_, _ = fmt.Fprintln(outputWriter, "AdminPending: the first admin is still completing; the next unseal or status read finishes it")
-			}
+		if guidance := adminPendingGuidance(resp); guidance != "" {
+			_, _ = fmt.Fprintln(outputWriter, "AdminPending: "+guidance)
 		}
 		return nil
+	}
+}
+
+// adminPendingGuidance is what an operator does about an init whose first
+// admin is still pending, or "" when the admin is complete.
+func adminPendingGuidance(resp *transport.TenantBarrierInitResponse) string {
+	switch {
+	case resp == nil || !resp.AdminPending:
+		return ""
+	case resp.ShareCount > 0:
+		return "the first admin completes once holders unseal enough nodes for the tenant's home group to elect a leader"
+	default:
+		return "the first admin is still completing; the next unseal or status read finishes it"
 	}
 }
 
