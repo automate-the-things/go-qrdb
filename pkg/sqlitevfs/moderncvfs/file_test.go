@@ -15,6 +15,7 @@
 package moderncvfs
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -147,6 +148,32 @@ func TestDBFile_ShortAndFailedReads(t *testing.T) {
 	}
 	if rc := f.read(make([]byte, 4), -1); rc != sqlite3.SQLITE_IOERR_READ {
 		t.Fatalf("read at a negative offset rc = %d, want SQLITE_IOERR_READ", rc)
+	}
+}
+
+// TestDBFile_ReadSpanningEOFIsShortRead covers a read that starts inside the
+// file and runs past its end: the bytes present are returned, the rest is
+// zero-filled and the result is SQLITE_IOERR_SHORT_READ, not a hard
+// SQLITE_IOERR_READ.
+func TestDBFile_ReadSpanningEOFIsShortRead(t *testing.T) {
+	f := newFile(t, newBackend(t), "span.db")
+	if rc := f.lock(sqlite3.SQLITE_LOCK_SHARED); rc != sqlite3.SQLITE_OK {
+		t.Fatalf("SHARED rc = %d", rc)
+	}
+	if rc := f.lock(sqlite3.SQLITE_LOCK_RESERVED); rc != sqlite3.SQLITE_OK {
+		t.Fatalf("RESERVED rc = %d", rc)
+	}
+	page := make([]byte, 4096)
+	copy(page[4092:], []byte{5, 6, 7, 8})
+	if rc := f.write(page, 0); rc != sqlite3.SQLITE_OK {
+		t.Fatalf("write rc = %d", rc)
+	}
+	p := []byte{9, 9, 9, 9, 9, 9, 9, 9}
+	if rc := f.read(p, 4092); rc != sqlite3.SQLITE_IOERR_SHORT_READ {
+		t.Fatalf("read spanning the end rc = %d, want SQLITE_IOERR_SHORT_READ", rc)
+	}
+	if want := []byte{5, 6, 7, 8, 0, 0, 0, 0}; !bytes.Equal(p, want) {
+		t.Fatalf("read spanning the end = %v, want %v", p, want)
 	}
 }
 

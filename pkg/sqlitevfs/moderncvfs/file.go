@@ -208,7 +208,10 @@ func (f *dbFile) read(p []byte, off int64) int32 {
 	overlayCounter(p[:n], off, f.counter(txn))
 	if n < len(p) {
 		clear(p[n:])
-		if err != nil && !errors.Is(err, io.EOF) {
+		// A read wholly past the end reports io.EOF, one that starts inside
+		// the file and runs past it io.ErrUnexpectedEOF: both are short
+		// reads, zero-filled above.
+		if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
 			return resultCode(err, sqlite3.SQLITE_IOERR_READ)
 		}
 		return sqlite3.SQLITE_IOERR_SHORT_READ
