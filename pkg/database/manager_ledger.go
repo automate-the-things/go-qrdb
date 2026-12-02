@@ -152,6 +152,16 @@ func publishLedgerFile(path string, data []byte) error {
 	return nil
 }
 
+// DatabaseScopedPath is the directory under root that belongs to the
+// database tenantID/name alone, spelled as the manager spells every
+// per-database directory (a system-tenant database directly under root, a
+// tenant's under its hashed tenant directory). The local object-storage
+// provider roots each database here (objstoredb), so no two databases share
+// or reclaim one root.
+func DatabaseScopedPath(root, tenantID, name string) string {
+	return tenantScopedPath(root, tenantID, name)
+}
+
 // WasDropped reports whether tenantID's database name was dropped on this
 // node and not created again since: its store holds the dropped tombstone. A
 // resolution that finds no catalog record uses it to tell "never a database

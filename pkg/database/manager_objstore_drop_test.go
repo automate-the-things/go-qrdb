@@ -145,7 +145,7 @@ func TestManager_DropReclaimsProviderObjectsInEveryBackendState(t *testing.T) {
 					if left := objects(t, root); len(left) != 0 {
 						t.Fatalf("Drop left provider objects: %v", left)
 					}
-					if left := objects(t, root+".journal"); len(left) != 0 {
+					if left := objects(t, dbRoot(root, "blobs")+".journal"); len(left) != 0 {
 						t.Fatalf("Drop left journal objects: %v", left)
 					}
 				})
@@ -220,7 +220,7 @@ func TestManager_DropReclaimsProviderObjectsNeverUsedInThisProcess(t *testing.T)
 			if left := objects(t, root); len(left) != 0 {
 				t.Fatalf("Drop left provider objects: %v", left)
 			}
-			if left := objects(t, root+".journal"); len(left) != 0 {
+			if left := objects(t, dbRoot(root, "blobs")+".journal"); len(left) != 0 {
 				t.Fatalf("Drop left journal objects: %v", left)
 			}
 		})
