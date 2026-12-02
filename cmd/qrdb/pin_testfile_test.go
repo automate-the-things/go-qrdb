@@ -28,6 +28,7 @@ func testPINFile(t testing.TB, pin string) string {
 	if err := os.WriteFile(path, []byte(pin+"\n"), 0o600); err != nil {
 		t.Fatalf("write PIN file: %v", err)
 	}
+	restrictTestPINFile(t, path)
 	return path
 }
 

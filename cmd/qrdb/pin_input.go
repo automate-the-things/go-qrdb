@@ -303,10 +303,7 @@ func readPINFile(p *pinInput) (transport.Secret, error) {
 	if !fi.Mode().IsRegular() {
 		return nil, fail("not a regular file")
 	}
-	if perm := fi.Mode().Perm(); perm&0o077 != 0 {
-		return nil, fail(fmt.Sprintf("mode %04o grants group or other access; chmod 600 it", perm))
-	}
-	if err := pinFileOwner(fi); err != nil {
+	if err := checkPINFileAccess(f, fi); err != nil {
 		return nil, fail(err.Error())
 	}
 	// Room for the PIN, "\r\n" and one byte to detect an oversize file.

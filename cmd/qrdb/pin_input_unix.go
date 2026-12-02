@@ -164,8 +164,12 @@ func openPINFile(path string) (*os.File, error) {
 	return os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
 }
 
-// pinFileOwner refuses a PIN file not owned by the effective uid.
-func pinFileOwner(fi os.FileInfo) error {
+// checkPINFileAccess refuses a PIN file that grants group or other any
+// access, or that the effective uid does not own.
+func checkPINFileAccess(_ *os.File, fi os.FileInfo) error {
+	if perm := fi.Mode().Perm(); perm&0o077 != 0 {
+		return fmt.Errorf("mode %04o grants group or other access; chmod 600 it", perm)
+	}
 	st, ok := fi.Sys().(*syscall.Stat_t)
 	if !ok {
 		return errors.New("cannot read the file owner")

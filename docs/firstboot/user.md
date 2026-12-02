@@ -60,7 +60,9 @@ qrdb init --barrier-strategy shamir --shares 5 --threshold 3 \
 
 The PINs never come from the command line or the environment: `qrdb init`
 prompts for them without echo, or reads them from an owner-only file
-(`--so-pin-file`, `--user-pin-file`, mode 0600 or stricter) or one line on
+(`--so-pin-file`, `--user-pin-file`, mode 0600 or stricter; on Windows a
+DACL granting only you, SYSTEM and Administrators, set with
+`icacls FILE /inheritance:r /grant:r "%USERNAME%:R"`) or one line on
 stdin (`--so-pin-stdin` or `--user-pin-stdin`, one PIN per command). You can
 supply the strategy, shares and names through the environment instead —
 `QRDB_BARRIER_STRATEGY`,
