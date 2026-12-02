@@ -95,6 +95,7 @@ fi
 #	gosec           Version: v2.29.0
 #	govulncheck     Scanner: govulncheck@v1.8.0
 #	actionlint      1.7.12   (first line alone; build details follow)
+#	buf             1.75.0   (the whole output, one line)
 #
 # An UNRECOGNISED tool is a hard failure rather than a fallback to something
 # looser. A version format nobody has read is a version that cannot be
@@ -117,6 +118,11 @@ govulncheck)
 	;;
 actionlint)
 	# The first line is the bare version; the lines after it describe the build.
+	got="$(printf '%s\n' "$report" |
+		sed -n '1s/^\(v\{0,1\}[0-9][0-9.]*\)[[:space:]]*$/\1/p')"
+	;;
+buf)
+	# One line, the bare version and nothing else.
 	got="$(printf '%s\n' "$report" |
 		sed -n '1s/^\(v\{0,1\}[0-9][0-9.]*\)[[:space:]]*$/\1/p')"
 	;;

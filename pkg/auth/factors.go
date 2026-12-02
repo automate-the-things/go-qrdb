@@ -197,6 +197,14 @@ type Principal struct {
 	// Roles is the list of role names assigned to this principal.
 	Roles []string `json:"roles,omitempty"`
 
-	// Active reports whether the user account itself is enabled.
+	// Active reports whether the user account's lifecycle state permits a
+	// login. A login ceremony refuses a principal that is not Active before
+	// it verifies any proof or issues any session.
 	Active bool `json:"active"`
+
+	// Lifecycle is the account's lifecycle state (pending, active,
+	// suspended, locked, disabled, deleting) when the resolver knows it. It
+	// names the state in the refusal of an inactive principal; Active, not
+	// Lifecycle, decides whether a login may proceed.
+	Lifecycle string `json:"lifecycle,omitempty"`
 }

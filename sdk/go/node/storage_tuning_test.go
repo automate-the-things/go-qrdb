@@ -32,14 +32,11 @@ func TestCreateNodeStorage_PebbleTakesTheStorageTuning(t *testing.T) {
 	walDir := filepath.Join(t.TempDir(), "wal")
 	cfg := qrdbconfig.StorageConfig{CacheSize: 16 << 20, WALDir: walDir, MaxOpenFiles: 222}
 
-	stg, pdb, err := createNodeStorage(nil, database.BackendPebble, dataDir, nil, cfg)
+	stg, err := createNodeStorage(nil, database.BackendPebble, dataDir, nil, cfg)
 	if err != nil {
 		t.Fatalf("createNodeStorage: %v", err)
 	}
 	t.Cleanup(func() { _ = stg.Close() })
-	if pdb == nil {
-		t.Fatal("the pebble backend returned no *pebble.DB handle")
-	}
 	assertPebbleTuning(t, filepath.Join(dataDir, "pebble"), walDir,
 		"cache_size=16777216", "max_open_files=222", "wal_dir="+walDir)
 }
@@ -51,7 +48,7 @@ func TestCreateNodeStorage_FallbackToPebbleKeepsTheTuning(t *testing.T) {
 	dataDir := t.TempDir()
 	walDir := filepath.Join(t.TempDir(), "wal")
 
-	stg, _, err := createNodeStorage(nil, "", dataDir, nil, qrdbconfig.StorageConfig{WALDir: walDir})
+	stg, err := createNodeStorage(nil, "", dataDir, nil, qrdbconfig.StorageConfig{WALDir: walDir})
 	if err != nil {
 		t.Fatalf("createNodeStorage: %v", err)
 	}
