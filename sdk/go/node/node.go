@@ -2011,6 +2011,9 @@ func (n *Node) completeStandaloneBoot(ctx context.Context, pending *pendingStand
 	// tenant home is a unit once the tenant hosts exist.
 	n.standaloneUnits.AttachDatabases(server.SystemDatabaseLister(svcNode.Database))
 	n.standaloneUnits.AttachDedicated(server.DedicatedDatabaseLister(svcNode.Database))
+	if n.dbManager != nil {
+		n.standaloneUnits.AttachOpener(server.ManagerDatabaseOpener(n.dbManager))
+	}
 	if n.tenantHosts != nil {
 		n.standaloneUnits.AttachTenants(barrierRegistry, n.tenantHosts)
 		if records, ok := svcNode.Tenant.(server.TenantCatalogRecords); ok {
@@ -3455,6 +3458,9 @@ func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts [
 	n.svcNode.Store(svcNode)
 	n.standaloneUnits.AttachDatabases(server.SystemDatabaseLister(svcNode.Database))
 	n.standaloneUnits.AttachDedicated(server.DedicatedDatabaseLister(svcNode.Database))
+	if n.dbManager != nil {
+		n.standaloneUnits.AttachOpener(server.ManagerDatabaseOpener(n.dbManager))
+	}
 
 	if err := n.wireClientAndServer(ctx, svcNode, cfg, serverOpts, true); err != nil {
 		_ = svcNode.Stop(context.Background())

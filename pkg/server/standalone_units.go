@@ -40,8 +40,11 @@ type StandaloneUnits struct {
 	// their own dedicated local store: no unit carries those stores, so a
 	// capture or restore covering one is refused by name.
 	listDedicated func(ctx context.Context, tenantID string) ([]string, error)
-	barriers      *seal.BarrierRegistry
-	hosts         *TenantHostRegistry
+	// openDatabase, once attached, opens a database a database-selective
+	// restore wrote back, from its restored catalog record.
+	openDatabase func(ctx context.Context, tenantID, name string) error
+	barriers     *seal.BarrierRegistry
+	hosts        *TenantHostRegistry
 	// records is the tenant catalog each tenant unit carries its record
 	// from and restores it into; nil until AttachCatalog.
 	records TenantCatalogRecords
@@ -124,6 +127,24 @@ func DedicatedDatabaseLister(dbs service.DatabaseServicer) func(ctx context.Cont
 		}
 		sort.Strings(out)
 		return out, nil
+	}
+}
+
+// AttachOpener attaches what opens a database a database-selective restore
+// wrote back (ManagerDatabaseOpener), so the node serves it at once.
+func (u *StandaloneUnits) AttachOpener(open func(ctx context.Context, tenantID, name string) error) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.openDatabase = open
+}
+
+// ManagerDatabaseOpener is the opener AttachOpener takes over the node's
+// database manager: it opens a database from its catalog record, so the
+// node's resolvers serve a database a restore has just written back.
+func ManagerDatabaseOpener(m *database.Manager) func(ctx context.Context, tenantID, name string) error {
+	return func(ctx context.Context, tenantID, name string) error {
+		_, err := m.Open(ctx, tenantID, name)
+		return err
 	}
 }
 
@@ -253,6 +274,7 @@ func (u *StandaloneUnits) Sources(ctx context.Context, create []service.BackupUn
 	system, barriers, hosts, records := u.system, u.barriers, u.hosts, u.records
 	fencer := u.fencer
 	databases, list, dedicated := u.databases, u.listDatabases, u.listDedicated
+	open := u.openDatabase
 	var preexisting map[string]bool
 	if u.restoring != nil {
 		preexisting = make(map[string]bool, len(u.restoring))
@@ -279,11 +301,21 @@ func (u *StandaloneUnits) Sources(ctx context.Context, create []service.BackupUn
 			}
 			onDedicated = listed
 		}
+		var openSystem func(ctx context.Context, databases []string) error
+		if open != nil {
+			openSystem = openEach(tenantid.System, open)
+		}
 		out = append(out, service.StandaloneUnitSource{
 			Unit:           service.BackupUnit{Kind: service.BackupUnitSystem, Databases: databases},
 			Dedicated:      onDedicated,
 			Store:          system,
 			DatabasePrefix: SystemDatabasePrefix,
+			// A system database's catalog record sits in the system store
+			// outside the database's namespace.
+			DatabaseKeys: func(db string) [][]byte {
+				return [][]byte{[]byte(database.CatalogKey(tenantid.System, db))}
+			},
+			OpenDatabases: openSystem,
 			// The system store is the raw storage beneath the node's MVCC
 			// engine: its MVCC records carry the logical key encoded, and
 			// the time-series and secondary-index records written beside
@@ -314,6 +346,7 @@ func (u *StandaloneUnits) Sources(ctx context.Context, create []service.BackupUn
 	hooks := StandaloneTenantHooks(barriers, hosts)
 	hooks.Databases = list
 	hooks.Records = records
+	hooks.Open = open
 	register := hooks.Create
 	hooks.Create = func(ctx context.Context, id string) error {
 		if _, err := barriers.GetTenant(id); err == nil {

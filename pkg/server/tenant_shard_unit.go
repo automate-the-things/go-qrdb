@@ -3,7 +3,9 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -166,6 +168,10 @@ func TenantShardSources(ctx context.Context, reg *TenantHostRegistry, existing [
 			}
 			src.Unit.Databases = dbs
 			src.DatabasePrefix = TenantDatabasePrefix(id)
+			src.DatabaseKeys = func(db string) [][]byte { return [][]byte{HomeCatalogKey(id, db)} }
+			if hooks.Open != nil {
+				src.OpenDatabases = openEach(id, hooks.Open)
+			}
 		}
 		if hooks.Home != nil {
 			home, err := hooks.Home(ctx, id)
@@ -237,6 +243,36 @@ type TenantUnitHooks struct {
 	// as the unit's catalog part and a restore puts it back, so a restored
 	// tenant is a tenant the target serves. Nil leaves the unit without it.
 	Records TenantCatalogRecords
+	// Open opens a database of the tenant from its catalog record once a
+	// database-selective restore has written it back (the record sits in
+	// the tenant's home store at its HomeCatalogKey). Nil leaves a restored
+	// database to the node's next catalog load.
+	Open func(ctx context.Context, tenantID, name string) error
+}
+
+// HomeCatalogKey is the key a tenant database's catalog record is stored
+// under in the tenant's home store as a tenant unit's Store reads it: the
+// catalog's key beneath the tenant.HomeName keyspace of the barrier.
+func HomeCatalogKey(tenantID, name string) []byte {
+	return []byte(tenant.HomeName + "/" + database.CatalogKey(tenantID, name))
+}
+
+// openEach returns a StandaloneUnitSource.OpenDatabases that opens each
+// restored database of tenantID through open.
+func openEach(tenantID string, open func(ctx context.Context, tenantID, name string) error) func(ctx context.Context, databases []string) error {
+	return func(ctx context.Context, databases []string) error {
+		for _, db := range databases {
+			if db == tenant.DefaultDatabase {
+				// The default database has no catalog record: every
+				// tenant has it, and the node serves it unopened.
+				continue
+			}
+			if err := open(ctx, tenantID, db); err != nil {
+				return fmt.Errorf("database %s: %w", db, err)
+			}
+		}
+		return nil
+	}
 }
 
 // TenantCatalogRecords reads and recreates tenants' catalog records (their

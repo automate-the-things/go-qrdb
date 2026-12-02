@@ -86,6 +86,18 @@ type StandaloneUnitSource struct {
 	// DatabasePrefix returns every key prefix a database's keys sit under
 	// inside Store. It is required only for a request that names Databases.
 	DatabasePrefix func(database string) [][]byte
+	// DatabaseKeys, when set, returns the exact keys inside Store that
+	// belong to a database beside its prefixes -- its catalog record, which
+	// a prefix would share with every database whose name extends it. A
+	// database selection carries and restores them with the database's
+	// data; they do not count toward the target's emptiness, since a node
+	// may hold a database's catalog record before any of its data.
+	DatabaseKeys func(database string) [][]byte
+	// OpenDatabases, when set, brings the databases a database-selective
+	// restore wrote into service on the target once their records and
+	// catalog records are in: the node's database manager opens each from
+	// its restored catalog record, so the node resolves it.
+	OpenDatabases func(ctx context.Context, databases []string) error
 	// StoreKey, when set, maps a key stored in Store to the logical key
 	// DatabasePrefix's prefixes apply to (false for a record of no single
 	// key). A store beneath an MVCC engine sets it: its stored keys encode
@@ -756,22 +768,43 @@ func refuseDedicated(src StandaloneUnitSource) error {
 // scans the databases' prefixes; a store with StoreKey scans everything and
 // keeps the records whose logical key falls under a selected prefix.
 func storeSelection(src StandaloneUnitSource) (scan [][]byte, keep func(stored []byte) bool) {
+	return selection(src, true)
+}
+
+// selection is storeSelection, with or without the exact keys
+// (DatabaseKeys) of the selected databases: a database's catalog record is
+// part of what a database restore carries, but not of what decides whether
+// the target already holds the database's data.
+func selection(src StandaloneUnitSource, withKeys bool) (scan [][]byte, keep func(stored []byte) bool) {
 	prefixes := unitPrefixes(src)
 	all := func([]byte) bool { return true }
 	if len(src.Unit.Databases) == 0 {
 		return prefixes, all
 	}
+	exact := make(map[string]bool)
+	if withKeys && src.DatabaseKeys != nil {
+		for _, db := range src.Unit.Databases {
+			for _, k := range src.DatabaseKeys(db) {
+				exact[string(k)] = true
+			}
+		}
+	}
+	selects := func(key []byte) bool { return exact[string(key)] || hasAnyKeyPrefix(key, prefixes) }
 	if src.StoreKey == nil {
-		return prefixes, func(k []byte) bool { return hasAnyKeyPrefix(k, prefixes) }
+		scan = prefixes
+		for k := range exact {
+			scan = append(scan, []byte(k))
+		}
+		return scan, selects
 	}
 	return [][]byte{nil}, func(stored []byte) bool {
 		key, ok := src.StoreKey(stored)
-		return ok && hasAnyKeyPrefix(key, prefixes)
+		return ok && selects(key)
 	}
 }
 
 func scopeEmpty(src StandaloneUnitSource) (bool, error) {
-	scan, keep := storeSelection(src)
+	scan, keep := selection(src, false)
 	for _, prefix := range scan {
 		it := src.Store.NewIterator(&storage.IteratorOptions{LowerBound: prefix, UpperBound: prefixUpper(prefix), OnlyKeys: true})
 		found := false
@@ -881,6 +914,11 @@ func loadUnit(ctx context.Context, src StandaloneUnitSource, data []byte, fence 
 	if len(catalogPart) > 0 && src.Catalog != nil {
 		if err := src.Catalog.RestoreRecord(ctx, catalogPart); err != nil {
 			return &BackupRestoreError{Err: fmt.Errorf("unit %s: catalog record: %w", src.Unit.Name(), err)}
+		}
+	}
+	if len(src.Unit.Databases) > 0 && src.OpenDatabases != nil {
+		if err := src.OpenDatabases(ctx, src.Unit.Databases); err != nil {
+			return &BackupRestoreError{Err: fmt.Errorf("unit %s: open restored databases: %w", src.Unit.Name(), err)}
 		}
 	}
 	return nil
