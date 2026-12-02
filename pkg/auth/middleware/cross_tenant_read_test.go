@@ -21,7 +21,7 @@ var iamReadPerms = []permission.Permission{
 // The system admin holds every :cross sibling, so a read or list naming
 // another tenant is admitted and the returned context carries that tenant.
 func TestAuthorizeCrossTenantRead_SystemAdminRetargets(t *testing.T) {
-	m := builtInMiddleware(t)
+	m := builtInMiddleware(t, WithIsolationPolicyReader(operatorAccess()))
 	ctx := as(authtest.AdminIdentity(tenantid.System, "root"))
 	for _, perm := range iamReadPerms {
 		got, err := m.AuthorizeCrossTenantRead(ctx, "acme", perm)
