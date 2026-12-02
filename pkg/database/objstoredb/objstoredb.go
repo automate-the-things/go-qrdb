@@ -26,6 +26,7 @@ package objstoredb
 import (
 	"errors"
 	"maps"
+	"path/filepath"
 	"strconv"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
@@ -100,11 +101,32 @@ var errNoObjstoreConfig = errors.New("objstoredb: the database has no object-sto
 
 // Namespace is the database.ObjectStorageNamespacer of an objstore database:
 // the namespace key (objstore.NamespaceKey) of its provider and settings.
+// A local database's root (databaseSettings) does not exist before the
+// database first opens, nor after its drop reclaims it, and the key resolves
+// the root's symlinks: a local database is keyed on its configured path,
+// which must resolve, and its root's place under that path, so the key is
+// the same before the root exists, while it does and after the drop, and
+// taking it creates nothing.
 func Namespace(cfg database.DatabaseConfig) (string, error) {
 	if cfg.Objstore == nil {
 		return "", errNoObjstoreConfig
 	}
-	return objstore.NamespaceKey(cfg.Objstore.Provider, databaseSettings(cfg))
+	oc := cfg.Objstore
+	settings := databaseSettings(cfg)
+	configured := oc.Settings[localPathSetting]
+	scoped := settings[localPathSetting]
+	if oc.Provider != "local" || configured == "" || scoped == configured {
+		return objstore.NamespaceKey(oc.Provider, settings)
+	}
+	key, err := objstore.NamespaceKey(oc.Provider, oc.Settings)
+	if err != nil {
+		return "", err
+	}
+	rel, err := filepath.Rel(configured, scoped)
+	if err != nil {
+		return "", err
+	}
+	return key + "\x00" + filepath.ToSlash(rel), nil
 }
 
 // localPathSetting is the local provider's root directory setting.
