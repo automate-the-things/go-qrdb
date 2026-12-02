@@ -393,10 +393,12 @@ func (r *SystemShardAuditResolver) HoldAuditAppend(ctx context.Context, tenantID
 			return nil, 0, nil, WriteGuard{}, err
 		}
 		if string(recorded) == AuditRouteSystem {
-			if !guarded {
-				return host, shardID, release, WriteGuard{}, nil
-			}
-			guard, err := isolationEpochGuard(routed, epochs)
+			// The hold is local to this resolver: another resolver can
+			// retire the route meanwhile, and a home append can follow. The
+			// guard compares the recorded route at apply time, so a system
+			// append that applies after the route is gone is refused on
+			// every replica and the tenant keeps one chain.
+			guard, err := systemRouteGuard(routed, epochs, guarded)
 			if err != nil {
 				release()
 				return nil, 0, nil, WriteGuard{}, err
@@ -440,6 +442,29 @@ func isolationEpochGuard(tenantID string, epochs map[string][]byte) (WriteGuard,
 			Result: CompareEqual,
 			Value:  epochs[key],
 		})
+	}
+	return NewWriteGuard(compares...)
+}
+
+// systemRouteGuard is the apply-time guard of an append on tenantID's
+// recorded system route: the route key must still hold AuditRouteSystem and,
+// when guarded, each isolation epoch must be the one read in epochs.
+func systemRouteGuard(tenantID string, epochs map[string][]byte, guarded bool) (WriteGuard, error) {
+	compares := []Compare{{
+		Key:    []byte(AuditRouteKey(tenantID)),
+		Target: CompareValue,
+		Result: CompareEqual,
+		Value:  []byte(AuditRouteSystem),
+	}}
+	if guarded {
+		for _, key := range tenant.IsolationEpochKeys(tenantID) {
+			compares = append(compares, Compare{
+				Key:    []byte(key),
+				Target: CompareValue,
+				Result: CompareEqual,
+				Value:  epochs[key],
+			})
+		}
 	}
 	return NewWriteGuard(compares...)
 }
