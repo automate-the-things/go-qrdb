@@ -18,6 +18,7 @@ import (
 	"strconv"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
 // SetLocalNode records the identity this node is known by in the cluster:
@@ -54,6 +55,14 @@ func (m *Manager) LocalNode() string {
 // diverging copy.
 func (m *Manager) ownerFor(cfg DatabaseConfig) string {
 	if cfg.Backend == BackendRaft || cfg.Raft != nil {
+		return ""
+	}
+	// The system database lives on the replicated fallback store every node
+	// holds, whatever binding factory the node runs (one that is not a
+	// RecordBindingResolver says nothing about it): pinning it to the node
+	// that provisioned it first refuses it on every other node, which then
+	// cannot start.
+	if tenantid.IsSystem(cfg.TenantID) && cfg.Name == tenantid.System {
 		return ""
 	}
 	// A database the node's binding factory does not materialize in a store

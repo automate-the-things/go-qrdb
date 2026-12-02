@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
 const (
@@ -146,6 +147,28 @@ func TestManager_Provision_FirstNodeOwnsAndTheOtherForwards(t *testing.T) {
 	again, err := a.Provision(ctx, cfg)
 	require.NoError(t, err)
 	assert.Same(t, db, again)
+}
+
+// The system database lives on the replicated store every node holds: with
+// a binding factory that is no RecordBindingResolver, the first node to
+// provision it records no owner, and every other node provisions it too
+// rather than being refused (a cluster's second node could not otherwise
+// start). Any other local database is still recorded as the creator's.
+func TestManager_Provision_SystemDatabaseHasNoOwner(t *testing.T) {
+	a, b, cat, _ := ownedPair(t)
+	ctx := context.Background()
+	cfg := fileConfig(tenantid.System)
+	cfg.TenantID = tenantid.System
+	db, err := a.Provision(ctx, cfg)
+	require.NoError(t, err)
+	assert.Empty(t, db.Info().OwnerNode)
+	meta, err := cat.Get(ctx, tenantid.System, tenantid.System)
+	require.NoError(t, err)
+	assert.Empty(t, meta.OwnerNode)
+
+	_, err = b.Provision(ctx, cfg)
+	require.NoError(t, err, "a second node provisions the system database")
+	assert.Equal(t, ownerNodeA, a.ownerFor(DatabaseConfig{TenantID: "tenant-a", Name: "orders", Backend: BackendPebble}))
 }
 
 // A standalone node has no identity and records no owner, provisioned or not.
