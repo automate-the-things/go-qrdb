@@ -734,8 +734,15 @@ func (s *KVVectorStorage) UpdateNamespace(ctx context.Context, namespace string,
 		}
 		// The patch is merged against the record this attempt guards, so a
 		// patch another node committed since (of other keys) is kept, and a
-		// lost CAS re-merges against the record that won.
-		info, requiresRebuild := ApplyNamespaceUpdate(fromSchemaNamespaceInfo(si), update)
+		// lost CAS re-merges against the record that won. The caller's
+		// precondition is checked against that same record, so a namespace
+		// re-created (with another dimension) since the caller's read is
+		// refused rather than patched.
+		cur := fromSchemaNamespaceInfo(si)
+		if err := update.checkRecord(cur); err != nil {
+			return false, err
+		}
+		info, requiresRebuild := ApplyNamespaceUpdate(cur, update)
 		value, err := schema.EncodeNamespaceInfo(toSchemaNamespaceInfo(info))
 		if err != nil {
 			return false, err

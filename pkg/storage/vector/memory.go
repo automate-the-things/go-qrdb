@@ -404,6 +404,9 @@ func (s *MemoryVectorStorage) UpdateNamespace(ctx context.Context, namespace str
 	if !exists {
 		return false, ErrNamespaceNotFound
 	}
+	if err := update.checkRecord(&ns.info); err != nil {
+		return false, err
+	}
 	merged, requiresRebuild := ApplyNamespaceUpdate(&ns.info, update)
 	ns.info.IndexConfig = merged.IndexConfig
 	ns.info.Metadata = merged.Metadata

@@ -956,6 +956,9 @@ func (s *PebbleVectorStorage) UpdateNamespace(ctx context.Context, namespace str
 
 	// The cached record is shared with readers holding a copy of its
 	// pointer, so the patch is applied to a fresh record and swapped in.
+	if err := update.checkRecord(cached); err != nil {
+		return false, err
+	}
 	updated, requiresRebuild := ApplyNamespaceUpdate(cached, update)
 
 	value, err := schema.EncodeNamespaceInfo(toSchemaNamespaceInfo(updated))

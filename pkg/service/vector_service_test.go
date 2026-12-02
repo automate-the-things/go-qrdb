@@ -3123,3 +3123,48 @@ func TestUpsertVector_HomeReplicasReportCreatedOnce(t *testing.T) {
 	require.NoError(t, a.err)
 	require.False(t, a.res.Created, "node A's upsert commits over node B's vector and must report a replace")
 }
+
+// TestUpdateNamespace_HomeReplicaRecreatedAtOtherDimensionIsRefused: node A
+// checks a dimension-2 update against the dimension-2 namespace and pauses
+// before its guarded commit; node B, sharing the home store, deletes the
+// namespace and re-creates it at dimension 3. A's update must be refused
+// with a dimension mismatch, not patch the replacement.
+func TestUpdateNamespace_HomeReplicaRecreatedAtOtherDimensionIsRefused(t *testing.T) {
+	shared := newFakeVectorHomes()
+	homesA := &commitPauseHomes{fakeVectorHomes: shared}
+	nodeA, _ := newHomedVectorService(t, homesA)
+	nodeB, _ := newHomedVectorService(t, shared)
+	ctx := tenant.WithTenantID(context.Background(), "acme")
+
+	_, err := nodeB.CreateNamespace(ctx, &CreateNamespaceRequest{Namespace: "docs", Dimension: 2, DistanceMetric: "cosine", IndexType: "FLAT"})
+	require.NoError(t, err)
+
+	homesA.paused = make(chan struct{})
+	homesA.release = make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		_, uerr := nodeA.UpdateNamespace(ctx, &UpdateNamespaceRequest{
+			Namespace: "docs",
+			Dimension: 2,
+			Metadata:  map[string]interface{}{"owner": "a"},
+		})
+		done <- uerr
+	}()
+	<-homesA.paused
+
+	_, err = nodeB.DeleteNamespace(ctx, &DeleteNamespaceRequest{Namespace: "docs"})
+	require.NoError(t, err)
+	_, err = nodeB.CreateNamespace(ctx, &CreateNamespaceRequest{Namespace: "docs", Dimension: 3, DistanceMetric: "cosine", IndexType: "FLAT"})
+	require.NoError(t, err)
+
+	close(homesA.release)
+	uerr := <-done
+	var mismatch *DimensionMismatchError
+	require.ErrorAs(t, uerr, &mismatch, "the dimension-2 update must not patch the dimension-3 replacement")
+	require.Equal(t, 3, mismatch.Expected)
+	require.Equal(t, 2, mismatch.Actual)
+
+	info, err := nodeB.GetNamespaceInfo(ctx, &GetNamespaceInfoRequest{Namespace: "docs"})
+	require.NoError(t, err)
+	require.NotContains(t, info.Metadata, "owner", "the refused update left the replacement untouched")
+}

@@ -1355,6 +1355,19 @@ func (v *vectorService) UpdateNamespace(ctx context.Context, req *UpdateNamespac
 	// committed since the read above, is kept. requiresRebuild is the
 	// applied merge's.
 	update := &vector.NamespaceUpdate{IndexConfig: req.IndexConfig, Metadata: metadata, UpdatedAt: now}
+	if req.Dimension != 0 {
+		// The check above read the record before the write; this one runs
+		// against the record the storage write replaces, so a namespace
+		// another node deleted and re-created at another dimension since is
+		// refused, as the Raft command path refuses it in its apply.
+		want := req.Dimension
+		update.Check = func(cur *vector.NamespaceInfo) error {
+			if cur.Dimension != want {
+				return &DimensionMismatchError{Expected: int(cur.Dimension), Actual: int(want)}
+			}
+			return nil
+		}
+	}
 	var requiresRebuild bool
 
 	v.logger.WithFields(map[string]interface{}{
@@ -1385,6 +1398,12 @@ func (v *vectorService) UpdateNamespace(ctx context.Context, req *UpdateNamespac
 			requiresRebuild = applied.RequiresRebuild
 		}
 	} else if requiresRebuild, err = v.routed.UpdateNamespace(ctx, scoped, update); err != nil {
+		if mismatch, ok := errors.AsType[*DimensionMismatchError](err); ok {
+			if v.metrics != nil {
+				v.metrics.operationErrors.With("update_namespace", "dimension_mismatch").Inc()
+			}
+			return nil, mismatch
+		}
 		if v.metrics != nil {
 			v.metrics.operationErrors.With("update_namespace", "storage_error").Inc()
 		}

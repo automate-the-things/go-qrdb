@@ -108,6 +108,22 @@ type NamespaceUpdate struct {
 
 	// UpdatedAt is the update timestamp in Unix nanoseconds.
 	UpdatedAt int64
+
+	// Check, when set, is run against the namespace record the update
+	// replaces, under the same guard as the write: an error aborts the
+	// update and is returned unchanged. A precondition the caller read
+	// earlier (the namespace's dimension) is thereby validated against
+	// the record actually patched, not a predecessor another node deleted
+	// and re-created since.
+	Check func(*NamespaceInfo) error
+}
+
+// checkRecord runs u.Check against info, when both are set.
+func (u *NamespaceUpdate) checkRecord(info *NamespaceInfo) error {
+	if u == nil || u.Check == nil || info == nil {
+		return nil
+	}
+	return u.Check(info)
 }
 
 // ApplyNamespaceUpdate returns a copy of info with update's keys set over its
