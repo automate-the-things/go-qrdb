@@ -4424,7 +4424,7 @@ func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc servic
 	if idNode == 0 {
 		idNode = 1
 	}
-	userIDGen, err := dao.NewSnowflakeGenerator(idNode)
+	userIDGen, err := newSnowflakeGeneratorFn(idNode)
 	if err != nil {
 		return nil, &AuthBootstrapError{Step: "user id generator", Err: err}
 	}
@@ -4467,7 +4467,7 @@ func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc servic
 	// node this daemon builds constructs one unconditionally
 	// (pkg/server/lifecycle.BuildServices), so this does not newly require
 	// anything a production node does not already have.
-	guardedBootAdapter, gerr := newGuardedKVServiceAdapter(bootKVSvc, txSvc, nil, nil)
+	guardedBootAdapter, gerr := guardedKVServiceAdapterFn(bootKVSvc, txSvc, nil, nil)
 	if gerr != nil {
 		return nil, &AuthBootstrapError{Step: "boot store adapter", Err: gerr}
 	}
@@ -4492,7 +4492,7 @@ func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc servic
 	if err := requireGuardedBatch(ctx, guardedBatch); err != nil {
 		return nil, err
 	}
-	bootStore, err := kvstore.NewNamespacedKVStore(
+	bootStore, err := namespacedKVStoreFn(
 		guardedBootAdapter,
 		tenant.IdentityNamespace(tenantid.System),
 	)
@@ -4515,7 +4515,7 @@ func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc servic
 	// this daemon writes is placed, including the ones firstboot seeds before
 	// a StoreResolver exists. A write path that skipped it would be the same
 	// divergence, one layer down.
-	bootIdentityIndex, err := tenant.NewIdentityIndex(bootStore)
+	bootIdentityIndex, err := identityIndexFn(bootStore)
 	if err != nil {
 		return nil, &AuthBootstrapError{Step: "boot placement index", Err: err}
 	}
@@ -4524,20 +4524,20 @@ func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc servic
 	// over bootStore itself: the claim and every record write this store
 	// makes land in the SAME physical store, by construction, not by
 	// assumption. See role.WithAtomicIdentity / user.WithAtomicIdentity.
-	bootUserSvc, err := user.NewStore(bootStore, userIDGen, append([]user.Option{
+	bootUserSvc, err := userStoreFn(bootStore, userIDGen, append([]user.Option{
 		user.WithAuditLogger(auditLogger), user.WithIdentityIndex(bootIdentityIndex), user.WithAtomicIdentity()}, userOpts...)...)
 	if err != nil {
 		return nil, &AuthBootstrapError{Step: "boot user store", Err: err}
 	}
-	bootHolders, err := user.NewRoleRevoker(bootUserSvc)
+	bootHolders, err := userRoleRevokerFn(bootUserSvc)
 	if err != nil {
 		return nil, &AuthBootstrapError{Step: "boot role holder revoker", Err: err}
 	}
-	bootGroupHolders, err := group.NewRoleRevoker(bootStore)
+	bootGroupHolders, err := groupRoleRevokerFn(bootStore)
 	if err != nil {
 		return nil, &AuthBootstrapError{Step: "boot group role holder revoker", Err: err}
 	}
-	bootRoleSvc, err := role.NewStore(bootStore,
+	bootRoleSvc, err := roleStoreFn(bootStore,
 		role.WithAuditLogger(auditLogger), role.WithIdentityIndex(bootIdentityIndex), role.WithAtomicIdentity(),
 		role.WithHolderRevoker(role.HolderRevokers(bootHolders, bootGroupHolders)))
 	if err != nil {
@@ -4571,10 +4571,10 @@ func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc servic
 	// way, and FIRST: both records are on this one shard, so a replica that
 	// sees the admin's record -- which Phase 2.5 of runFirstBoot waits for
 	// -- sees the SO's too. The record carries the SO PIN only as its hash.
-	if err := firstboot.WriteIssuedSystemSOIfAny(ctx, ceremonyCoreSvc, pendingAdminStore, service.LeadershipTransient); err != nil {
+	if err := writeIssuedSystemSOFn(ctx, ceremonyCoreSvc, pendingAdminStore, service.LeadershipTransient); err != nil {
 		return nil, &AuthBootstrapError{Step: "pending system SO", Err: err}
 	}
-	if err := firstboot.WriteIssuedAdminCertIfAny(ctx, ceremonyCoreSvc, pendingAdminStore, service.LeadershipTransient); err != nil {
+	if err := writeIssuedAdminCertFn(ctx, ceremonyCoreSvc, pendingAdminStore, service.LeadershipTransient); err != nil {
 		return nil, &AuthBootstrapError{Step: "pending admin credential", Err: err}
 	}
 
@@ -4603,7 +4603,7 @@ func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc servic
 	// Built before first boot because the system SO's PIN record is
 	// committed into it: it is the store the request-time SO authenticator
 	// (bootstrapAuthEnforcement) verifies SO PINs against.
-	runtimeStore, gerr := newGuardedKVServiceAdapter(runtimeKVSvc, txSvc, nil, nil)
+	runtimeStore, gerr := guardedKVServiceAdapterFn(runtimeKVSvc, txSvc, nil, nil)
 	if gerr != nil {
 		return nil, &AuthBootstrapError{Step: "runtime store adapter", Err: gerr}
 	}
@@ -4612,7 +4612,7 @@ func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc servic
 	// with *firstboot.MissingSOSeamError.
 	var bootSOPINs firstboot.SOPINSetter
 	if auditLogger != nil {
-		soAuth, err := auth.NewSOAuthenticator(runtimeStore, auditLogger, slog.Default())
+		soAuth, err := soAuthenticatorFn(runtimeStore, auditLogger, slog.Default())
 		if err != nil {
 			return nil, &AuthBootstrapError{Step: "first-boot SO PIN store", Err: err}
 		}
@@ -4623,14 +4623,14 @@ func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc servic
 	// create the admin user with the canonical Admin@system grant. The
 	// system-tenant rule in pkg/auth/rbac promotes that single grant to
 	// cross-tenant authority. Idempotent across daemon restarts.
-	if err := runFirstBoot(ctx, node, leaderWait, shardID, bootUserSvc, bootRoleSvc, tenantSvc, strictSoD, barriers, sealStrategy, mtlsBindingPolicy, pendingAdminStore, ceremonyCA, clientCACertPEM, bootSOPINs, soTrust); err != nil {
+	if err := runFirstBootFn(ctx, node, leaderWait, shardID, bootUserSvc, bootRoleSvc, tenantSvc, strictSoD, barriers, sealStrategy, mtlsBindingPolicy, pendingAdminStore, ceremonyCA, clientCACertPEM, bootSOPINs, soTrust); err != nil {
 		return nil, err
 	}
 
 	// The binding committed (or the admin already held one): the pending
 	// record, if any, has served its purpose. Best-effort -- the binding
 	// already succeeded, so a failure here is logged, not fatal.
-	if err := firstboot.ClearPendingAdminCert(ctx, pendingAdminStore); err != nil {
+	if err := clearPendingAdminCertFn(ctx, pendingAdminStore); err != nil {
 		slog.Warn("first-boot: failed to clear the pending admin credential record", slog.Any("error", err))
 	}
 	// The system SO's only once it is enrolled: once consumed, a later
@@ -4648,7 +4648,7 @@ func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc servic
 	firstboot.ClearPendingSystemSOInBackground(ctx, pendingAdminStore, bootUserSvc, soPINCheck,
 		pendingSystemSOClearInterval, pendingSystemSOClearAttempts, slog.Default())
 
-	systemStore, err := kvstore.NewNamespacedKVStore(
+	systemStore, err := namespacedKVStoreFn(
 		runtimeStore, tenant.IdentityNamespace(tenantid.System))
 	if err != nil {
 		return nil, &AuthBootstrapError{Step: "system store namespace", Err: err}
@@ -4657,24 +4657,24 @@ func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc servic
 	// Same placement index, reached through the system tenant's confined
 	// runtime view: the plain services address the identical keys the boot
 	// services and the routed services do.
-	systemIdentityIndex, err := tenant.NewIdentityIndex(systemStore)
+	systemIdentityIndex, err := identityIndexFn(systemStore)
 	if err != nil {
 		return nil, &AuthBootstrapError{Step: "system placement index", Err: err}
 	}
-	userSvc, err := user.NewStore(systemStore, userIDGen, append([]user.Option{
+	userSvc, err := userStoreFn(systemStore, userIDGen, append([]user.Option{
 		user.WithAuditLogger(auditLogger), user.WithIdentityIndex(systemIdentityIndex), user.WithAtomicIdentity()}, userOpts...)...)
 	if err != nil {
 		return nil, &AuthBootstrapError{Step: "user store", Err: err}
 	}
-	holders, err := user.NewRoleRevoker(userSvc)
+	holders, err := userRoleRevokerFn(userSvc)
 	if err != nil {
 		return nil, &AuthBootstrapError{Step: "role holder revoker", Err: err}
 	}
-	groupHolders, err := group.NewRoleRevoker(systemStore)
+	groupHolders, err := groupRoleRevokerFn(systemStore)
 	if err != nil {
 		return nil, &AuthBootstrapError{Step: "group role holder revoker", Err: err}
 	}
-	roleSvc, err := role.NewStore(systemStore,
+	roleSvc, err := roleStoreFn(systemStore,
 		role.WithAuditLogger(auditLogger), role.WithIdentityIndex(systemIdentityIndex), role.WithAtomicIdentity(),
 		role.WithHolderRevoker(role.HolderRevokers(holders, groupHolders)))
 	if err != nil {
@@ -4707,23 +4707,23 @@ func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc servic
 	servedRoleSvc := roleSvc
 	var storeResolver tenant.StoreResolver
 	if tenantSvc != nil {
-		resolver, resErr := tenant.NewStoreResolver(runtimeStore, barriers, tenantSvc)
+		resolver, resErr := storeResolverFn(runtimeStore, barriers, tenantSvc)
 		if resErr != nil {
 			return nil, &AuthBootstrapError{Step: "store resolver", Err: resErr}
 		}
-		routedUsers, ruErr := user.NewRoutingService(resolver, userIDGen, append([]user.Option{user.WithAuditLogger(auditLogger)}, userOpts...)...)
+		routedUsers, ruErr := userRoutingServiceFn(resolver, userIDGen, append([]user.Option{user.WithAuditLogger(auditLogger)}, userOpts...)...)
 		if ruErr != nil {
 			return nil, &AuthBootstrapError{Step: "routed user store", Err: ruErr}
 		}
-		routedHolders, rhErr := user.NewRoleRevoker(routedUsers)
+		routedHolders, rhErr := userRoleRevokerFn(routedUsers)
 		if rhErr != nil {
 			return nil, &AuthBootstrapError{Step: "routed role holder revoker", Err: rhErr}
 		}
-		routedGroupHolders, rgErr := group.NewRoutingRoleRevoker(resolver)
+		routedGroupHolders, rgErr := groupRoutingRoleRevokerFn(resolver)
 		if rgErr != nil {
 			return nil, &AuthBootstrapError{Step: "routed group role holder revoker", Err: rgErr}
 		}
-		routedRoles, rrErr := role.NewRoutingService(resolver, role.WithAuditLogger(auditLogger),
+		routedRoles, rrErr := roleRoutingServiceFn(resolver, role.WithAuditLogger(auditLogger),
 			role.WithHolderRevoker(role.HolderRevokers(routedHolders, routedGroupHolders)))
 		if rrErr != nil {
 			return nil, &AuthBootstrapError{Step: "routed role store", Err: rrErr}
@@ -4740,16 +4740,16 @@ func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc servic
 	// inside it. Deleting a group revokes it from every member through the
 	// served user store; a group's roles are looked up in the served role
 	// store, so a role of another tenant is refused.
-	groupMembers, err := user.NewGroupMembership(servedUserSvc)
+	groupMembers, err := groupMembershipFn(servedUserSvc)
 	if err != nil {
 		return nil, &AuthBootstrapError{Step: "group membership", Err: err}
 	}
 	groupOpts := []group.Option{group.WithRoleLookup(servedRoleSvc), group.WithMemberRevoker(groupMembers)}
 	var servedGroupSvc group.GroupServicer
 	if storeResolver != nil {
-		servedGroupSvc, err = group.NewRoutingService(storeResolver, groupOpts...)
+		servedGroupSvc, err = groupRoutingServiceFn(storeResolver, groupOpts...)
 	} else {
-		servedGroupSvc, err = group.NewStore(systemStore, groupOpts...)
+		servedGroupSvc, err = groupStoreFn(systemStore, groupOpts...)
 	}
 	if err != nil {
 		return nil, &AuthBootstrapError{Step: "group store", Err: err}
@@ -4769,6 +4769,32 @@ func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc servic
 		legacyFactorStore: runtimeStore,
 	}, nil
 }
+
+// Constructor seams for bootstrapUserRoleStores. Each defaults to the real
+// call and is reassigned only by tests, to force the error return that
+// follows it; production never changes them.
+var (
+	newSnowflakeGeneratorFn   = dao.NewSnowflakeGenerator
+	guardedKVServiceAdapterFn = newGuardedKVServiceAdapter
+	namespacedKVStoreFn       = kvstore.NewNamespacedKVStore
+	identityIndexFn           = tenant.NewIdentityIndex
+	userStoreFn               = user.NewStore
+	userRoleRevokerFn         = user.NewRoleRevoker
+	groupRoleRevokerFn        = group.NewRoleRevoker
+	roleStoreFn               = role.NewStore
+	writeIssuedSystemSOFn     = firstboot.WriteIssuedSystemSOIfAny
+	writeIssuedAdminCertFn    = firstboot.WriteIssuedAdminCertIfAny
+	soAuthenticatorFn         = auth.NewSOAuthenticator
+	runFirstBootFn            = runFirstBoot
+	clearPendingAdminCertFn   = firstboot.ClearPendingAdminCert
+	storeResolverFn           = tenant.NewStoreResolver
+	userRoutingServiceFn      = user.NewRoutingService
+	groupRoutingRoleRevokerFn = group.NewRoutingRoleRevoker
+	roleRoutingServiceFn      = role.NewRoutingService
+	groupMembershipFn         = user.NewGroupMembership
+	groupRoutingServiceFn     = group.NewRoutingService
+	groupStoreFn              = group.NewStore
+)
 
 // gatePendingSweep holds the pending-user reaper behind the pending-user TTL
 // activation check (lifecycle.PendingUserTTLRequired): until ttlGate passes,
