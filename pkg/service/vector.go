@@ -2753,12 +2753,29 @@ func (v *vectorService) performIndexRebuild(ctx context.Context, jobID, namespac
 		job.mu.Unlock()
 	}()
 
-	newIndex, err := v.newNamespaceIndex(info, indexConfig)
-	if err != nil {
+	fail := func(op string, err error) error {
 		job.mu.Lock()
 		job.Error = err
 		job.mu.Unlock()
-		return &VectorOperationError{Op: "create new index", Err: err}
+		return &VectorOperationError{Op: op, Err: err}
+	}
+
+	// A home-backed namespace's cached index is reused only while it
+	// matches the home store's generation (homeIndex), and is otherwise
+	// rebuilt from the stored IndexConfig: the requested config is
+	// persisted first, and the rebuilt index is published with the
+	// generation that includes it.
+	home, ver, homeInfo, err := v.prepareHomeRebuild(ctx, namespace, indexConfig)
+	if err != nil {
+		return fail("persist index config", err)
+	}
+	if home != nil {
+		info, indexConfig = homeInfo, nil
+	}
+
+	newIndex, err := v.newNamespaceIndex(info, indexConfig)
+	if err != nil {
+		return fail("create new index", err)
 	}
 
 	opts := &vector.ScanOptions{
@@ -2771,17 +2788,11 @@ func (v *vectorService) performIndexRebuild(ctx context.Context, jobID, namespac
 		// Close cancels an async rebuild's context; stop between pages
 		// rather than scan storage its owner is about to close.
 		if err := ctx.Err(); err != nil {
-			job.mu.Lock()
-			job.Error = err
-			job.mu.Unlock()
-			return &VectorOperationError{Op: "scan vectors", Err: err}
+			return fail("scan vectors", err)
 		}
 		vecs, err := v.routed.ScanNamespace(ctx, namespace, opts)
 		if err != nil {
-			job.mu.Lock()
-			job.Error = err
-			job.mu.Unlock()
-			return &VectorOperationError{Op: "scan vectors", Err: err}
+			return fail("scan vectors", err)
 		}
 
 		if len(vecs) == 0 {
@@ -2810,8 +2821,15 @@ func (v *vectorService) performIndexRebuild(ctx context.Context, jobID, namespac
 	}
 
 	v.indexMu.Lock()
-	v.hnswIndexes[namespace] = newIndex
+	if home == nil {
+		v.hnswIndexes[namespace] = newIndex
+	} else {
+		v.publishHomeIndex(namespace, newIndex, ver)
+	}
 	v.indexMu.Unlock()
+	if home != nil {
+		v.refreshIndexSizeMetric(namespace)
+	}
 
 	v.logger.WithFields(map[string]interface{}{
 		"namespace": namespace,
@@ -2819,6 +2837,61 @@ func (v *vectorService) performIndexRebuild(ctx context.Context, jobID, namespac
 	}).Info("index rebuild completed successfully")
 
 	return nil
+}
+
+// prepareHomeRebuild returns, for a home-backed namespace, its home store,
+// the generation a rebuild started now reflects and the stored namespace
+// info, after persisting indexConfig (when set) so a later rebuild from
+// the store uses it. It returns a nil store for a namespace on the shared
+// storage.
+func (v *vectorService) prepareHomeRebuild(ctx context.Context, namespace string, indexConfig map[string]string) (generationStorage, vector.NamespaceVersion, *vector.NamespaceInfo, error) {
+	st, err := v.storageForNamespace(ctx, namespace)
+	if err != nil {
+		return nil, vector.NamespaceVersion{}, nil, err
+	}
+	home, ok := st.(generationStorage)
+	if !ok || st == v.storage {
+		return nil, vector.NamespaceVersion{}, nil, nil
+	}
+	if indexConfig != nil {
+		update := &vector.NamespaceUpdate{IndexConfig: indexConfig, UpdatedAt: time.Now().UnixNano()}
+		if _, err := home.UpdateNamespace(ctx, namespace, update); err != nil {
+			return nil, vector.NamespaceVersion{}, nil, err
+		}
+	}
+	// Read the generation before the stored info and the scan: a write
+	// that lands meanwhile moves the generation past it, so the published
+	// index is rebuilt on the next search rather than reused stale.
+	ver, err := home.Version(ctx, namespace)
+	if err != nil {
+		return nil, vector.NamespaceVersion{}, nil, err
+	}
+	info, err := home.GetNamespaceInfo(ctx, namespace)
+	if err != nil {
+		return nil, vector.NamespaceVersion{}, nil, err
+	}
+	if err := checkStoredGeometry(namespace, info); err != nil {
+		return nil, vector.NamespaceVersion{}, nil, err
+	}
+	return home, ver, info, nil
+}
+
+// publishHomeIndex installs a rebuilt home-namespace index with the
+// generation it reflects, so homeIndex reuses it, unless the cache already
+// holds an index of this incarnation at a later generation. The caller
+// holds indexMu.
+func (v *vectorService) publishHomeIndex(namespace string, index interfaces.HNSWIndex, ver vector.NamespaceVersion) {
+	if cur, ok := v.hnswIndexes[namespace]; ok {
+		if seen, known := v.homeGens[namespace]; known && seen.index == cur &&
+			seen.ver.Incarnation == ver.Incarnation && seen.ver.Generation > ver.Generation {
+			return
+		}
+	}
+	if v.homeGens == nil {
+		v.homeGens = make(map[string]homeIndexGeneration)
+	}
+	v.hnswIndexes[namespace] = index
+	v.homeGens[namespace] = homeIndexGeneration{index: index, ver: ver}
 }
 
 // GetIndexStats retrieves statistics about the vector index.
