@@ -980,6 +980,18 @@ func (t *Txn) ChangeCounter() uint64 {
 	return t.base.ChangeCounter
 }
 
+// Generation is the restore generation of the snapshot's meta record, 0
+// when the database does not exist at it (see Found).
+func (t *Txn) Generation() uint64 {
+	return t.base.Generation
+}
+
+// Found reports whether the database exists at the snapshot: false means
+// no meta record, an empty file.
+func (t *Txn) Found() bool {
+	return t.baseFound
+}
+
 // Revision returns the revision the transaction reads at.
 func (t *Txn) Revision() int64 {
 	return t.rev

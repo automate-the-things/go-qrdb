@@ -692,6 +692,80 @@ func TestVFS_SnapshotChangedIsBusySnapshot(t *testing.T) {
 	}
 }
 
+// TestVFS_RestoredImageDropsTheCachedPages keeps a connection open, with
+// its page cache warm, across the removal of its database and the restore
+// of a different image from history. Both images are one write
+// transaction on a fresh database, so they have the same change counter,
+// page count and freelist fields: only the generation tells them apart,
+// and the connection must read the restored rows, not its cached ones.
+func TestVFS_RestoredImageDropsTheCachedPages(t *testing.T) {
+	b := newBackend(t)
+	const name = "restored-cache.db"
+	setup(t, name, plainOpener(b, name))
+	ctx := t.Context()
+	restore, err := sqlitevfs.NewStore(b, name)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	absent, err := b.Revision(ctx)
+	if err != nil {
+		t.Fatalf("Revision: %v", err)
+	}
+	const image = "begin; create table t(a text); insert into t values(?); commit"
+
+	// The image to restore later: 'new', made by a connection now closed.
+	writer := openDB(t, name, "")
+	mustExec(t, writer, image, "new")
+	_ = writer.Close()
+	withNew, err := b.Revision(ctx)
+	if err != nil {
+		t.Fatalf("Revision: %v", err)
+	}
+	if _, err := restore.RestoreToRevision(ctx, absent); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+
+	// The reader's own image, 'old', read so its page cache holds it.
+	reader := openDB(t, name, "")
+	mustExec(t, reader, image, "old")
+	if got := readA(t, reader); got != "old" {
+		t.Fatalf("reader reads %q, want old", got)
+	}
+
+	// Remove and restore 'new' while the reader's connection stays open.
+	if _, err := restore.RestoreToRevision(ctx, absent); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+	if _, err := restore.RestoreToRevision(ctx, withNew); err != nil {
+		t.Fatalf("restore: %v", err)
+	}
+
+	var got string
+	for attempt := 0; ; attempt++ {
+		err := reader.QueryRow("select a from t").Scan(&got)
+		if err == nil {
+			break
+		}
+		// The first read after the restore may see the new generation as
+		// SQLITE_BUSY_SNAPSHOT; the retry reads it.
+		if c := code(err); c != sqlite3.SQLITE_BUSY_SNAPSHOT || attempt > 0 {
+			t.Fatalf("read after the restore = %v (code %d)", err, c)
+		}
+	}
+	if got != "new" {
+		t.Fatalf("reader reads %q after the restore, want the restored new: its page cache survived the generation change", got)
+	}
+}
+
+func readA(t *testing.T, db *sql.DB) string {
+	t.Helper()
+	var a string
+	if err := db.QueryRow("select a from t").Scan(&a); err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	return a
+}
+
 // fullBackend answers ErrFull from Commit and Publish while full is set.
 type fullBackend struct {
 	*sqlitevfs.MVCCBackend
