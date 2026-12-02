@@ -284,16 +284,16 @@ func (g *sqliteAdmitGate) unreserve(ctx context.Context, reserved int64) error {
 func (g *sqliteAdmitGate) run(ctx context.Context, compares []service.Compare, successOps, failureOps []service.Op, exec func() (*service.TransactionResponse, error)) (*service.TransactionResponse, error) {
 	for _, c := range compares {
 		if len(c.Key) == 0 {
-			return nil, ErrEmptyCompareKey
+			return nil, refusedBeforeWrite(ErrEmptyCompareKey)
 		}
 	}
 	live, err := g.admit(ctx, successOps, failureOps)
 	if err != nil {
-		return nil, err
+		return nil, refusedBeforeWrite(err)
 	}
 	reserved, err := g.reserve(ctx, live, successOps, failureOps)
 	if err != nil {
-		return nil, err
+		return nil, refusedBeforeWrite(err)
 	}
 	resp, err := exec()
 	if err != nil {
@@ -347,6 +347,29 @@ func (e *sqliteCommittedUsageError) Error() string {
 }
 
 func (e *sqliteCommittedUsageError) Unwrap() error { return e.Err }
+
+// sqliteAdmissionRefusedError is a refusal the SQLite gate returns before
+// the write is proposed: entitlement, the sqlite_databases cap, the usage
+// reservation or a malformed request. Nothing is stored, so it matches
+// service.ErrNotStored and the storage-byte quota outside the gate gives
+// the write's reservation back. Err stays reachable through Unwrap, so a
+// transport still maps quota.EntitlementError and quota.ExceededError.
+type sqliteAdmissionRefusedError struct {
+	Err error
+}
+
+func (e *sqliteAdmissionRefusedError) Error() string { return e.Err.Error() }
+
+func (e *sqliteAdmissionRefusedError) Unwrap() error { return e.Err }
+
+// Is reports the refusal as proven not stored.
+func (e *sqliteAdmissionRefusedError) Is(target error) bool { return target == service.ErrNotStored }
+
+// refusedBeforeWrite marks err, a refusal raised before anything was
+// proposed, as not stored.
+func refusedBeforeWrite(err error) error {
+	return &sqliteAdmissionRefusedError{Err: err}
+}
 
 // sqliteAdmitTxn is the transaction service of a gated scope.
 type sqliteAdmitTxn struct {

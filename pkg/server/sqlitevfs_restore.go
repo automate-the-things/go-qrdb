@@ -122,22 +122,22 @@ func (s *sqliteRestoreMVCC) MovePrefix(ctx context.Context, req *service.MovePre
 	// database slot is reserved: the refusal is proven not stored, and a
 	// reservation it left behind would block later creates under the cap.
 	if err := service.ValidateMovePrefix(req); err != nil {
-		return 0, err
+		return 0, refusedBeforeWrite(err)
 	}
 	moved, pinned, err := s.movedMeta(ctx, req)
 	if err != nil {
-		return 0, err
+		return 0, refusedBeforeWrite(err)
 	}
 	// The moved metas and the extra ops commit in one transaction, so
 	// every database they create counts against the cap together.
 	ops := append(append(make([]service.Op, 0, len(moved)+len(req.Ops)), moved...), req.Ops...)
 	live, err := s.gate.admit(ctx, ops)
 	if err != nil {
-		return 0, err
+		return 0, refusedBeforeWrite(err)
 	}
 	reserved, err := s.gate.reserve(ctx, live, ops)
 	if err != nil {
-		return 0, err
+		return 0, refusedBeforeWrite(err)
 	}
 	bound := *req
 	bound.Compares = append(append(make([]service.Compare, 0, len(req.Compares)+len(pinned)), req.Compares...), pinned...)
