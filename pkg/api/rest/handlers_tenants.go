@@ -903,7 +903,7 @@ func barrierInitBoundError(r *http.Request, ctx context.Context, err error) erro
 	if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() == nil || r.Context().Err() != nil {
 		return err
 	}
-	return fmt.Errorf("tenant barrier init: the server's %v bound ran out (%v): %w", tenantBarrierInitBound, err, quicraft.ErrTimeout)
+	return fmt.Errorf("tenant barrier init: the server's %v bound ran out (%s): %w", tenantBarrierInitBound, err.Error(), quicraft.ErrTimeout)
 }
 
 // writeTenantBarrierInitResult writes a committed tenant barrier init's
