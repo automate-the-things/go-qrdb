@@ -89,7 +89,7 @@ func TestUpdateRaft_StateStorageIsKept(t *testing.T) {
 	t.Cleanup(func() { _ = m.Close() })
 	if _, err := m.Create(DatabaseConfig{
 		Name: "storage", Backend: BackendRaft,
-		Raft: &DatabaseRaftConfig{ClusterMode: RaftNone, StateStorage: BackendFile},
+		Raft: &DatabaseRaftConfig{ClusterMode: RaftNone, StateStorage: BackendMemory},
 	}); err != nil {
 		t.Fatal(err)
 	}
