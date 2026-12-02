@@ -155,9 +155,38 @@ func updateTenantRecord(ctx context.Context, u tenantRecordUpdater, swapper tena
 // UpdateEntitlements' writes.
 func replaceQuotas(quotas *quota.Quotas) tenantRecordMutation {
 	return func(info *TenantInfo) (func(error), error) {
-		info.Quotas = quotas
+		info.Quotas = keepUsage(quotas, info.Quotas)
 		return nil, nil
 	}
+}
+
+// keepUsage returns a copy of limits carrying the current usage counters of
+// stored. An update sets limits only: the counters are the record's own
+// accounting (a sqlite-vfs database slot, a database, a raft group), so a
+// request that names limits must not reset them. Done inside the record
+// swap, it keeps usage that another writer changed between read and write.
+func keepUsage(limits, stored *quota.Quotas) *quota.Quotas {
+	if limits == nil || stored == nil {
+		return limits
+	}
+	next := *limits
+	next.CurrentDatabases = stored.CurrentDatabases
+	next.CurrentRaftGroups = stored.CurrentRaftGroups
+	next.CurrentTotalReplicas = stored.CurrentTotalReplicas
+	next.CurrentCollections = stored.CurrentCollections
+	next.CurrentKeys = stored.CurrentKeys
+	next.CurrentStorageBytes = stored.CurrentStorageBytes
+	next.CurrentDatabaseSizeBytes = stored.CurrentDatabaseSizeBytes
+	next.CurrentUsers = stored.CurrentUsers
+	next.CurrentRoles = stored.CurrentRoles
+	next.CurrentCertificates = stored.CurrentCertificates
+	next.CurrentBackups = stored.CurrentBackups
+	next.CurrentVectorDims = stored.CurrentVectorDims
+	next.CurrentTSMetrics = stored.CurrentTSMetrics
+	next.CurrentDedicatedWALGroups = stored.CurrentDedicatedWALGroups
+	next.CurrentSQLiteDatabases = stored.CurrentSQLiteDatabases
+	next.CurrentSystemBarrierBytes = stored.CurrentSystemBarrierBytes
+	return &next
 }
 
 func replaceEntitlements(entitlements *quota.Entitlements) tenantRecordMutation {

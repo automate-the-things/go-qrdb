@@ -118,6 +118,42 @@ func TestIncrementQuotaUsage_LimitCheckedAgainstCommittedUsage(t *testing.T) {
 	}
 }
 
+// TestUpdateQuotas_KeepsUsage: an update names limits only, so reapplying a
+// cap after a SQLite database was created keeps that database counted and
+// the cap still refuses a second one (#1716 Codex P1).
+func TestUpdateQuotas_KeepsUsage(t *testing.T) {
+	for name, c := range racedServices(t) {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			limits := &quota.Quotas{MaxSQLiteDatabases: 1}
+			if _, err := c.svc.UpdateQuotas(ctx, "acme", limits); err != nil {
+				t.Fatalf("UpdateQuotas: %v", err)
+			}
+			if _, err := c.svc.IncrementQuotaUsage(ctx, "acme", quota.ResourceSQLiteDatabases, 1); err != nil {
+				t.Fatalf("IncrementQuotaUsage: %v", err)
+			}
+			if _, err := c.svc.UpdateQuotas(ctx, "acme", &quota.Quotas{MaxSQLiteDatabases: 1}); err != nil {
+				t.Fatalf("second UpdateQuotas: %v", err)
+			}
+			usage, err := c.svc.GetQuotaUsage(ctx, "acme", quota.ResourceSQLiteDatabases)
+			if err != nil {
+				t.Fatalf("GetQuotaUsage: %v", err)
+			}
+			if usage != 1 {
+				t.Fatalf("usage after reapplying the cap = %d, want 1", usage)
+			}
+			_, err = c.svc.IncrementQuotaUsage(ctx, "acme", quota.ResourceSQLiteDatabases, 1)
+			var exceeded *QuotaExceededError
+			if !errors.As(err, &exceeded) {
+				t.Fatalf("second create err = %v, want *QuotaExceededError", err)
+			}
+			if limits.CurrentSQLiteDatabases != 0 {
+				t.Fatalf("UpdateQuotas wrote usage into the caller's limits")
+			}
+		})
+	}
+}
+
 func TestRecordWrites_StoreWithoutSwapRefused(t *testing.T) {
 	ctx := context.Background()
 	unguarded := unguardedSealStore{seal.NewMemoryBackend()}
