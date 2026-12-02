@@ -96,10 +96,13 @@ func (t *Txn) commitStaged(ctx context.Context, reads []ReadCheck, metaValue []b
 		if len(chunk) == 0 {
 			return nil
 		}
+		// The chunk counts as staged once attempted: a Commit whose
+		// outcome is unknown (a lost response) may have stored it, so a
+		// failure's cleanup deletes it too.
+		staged = append(staged, chunkKeys...)
 		if _, err := s.backend.Commit(ctx, nil, chunk, nil); err != nil {
 			return err
 		}
-		staged = append(staged, chunkKeys...)
 		chunk = make(map[string][]byte)
 		chunkKeys = nil
 		chunkBytes = 0
@@ -143,5 +146,10 @@ func (t *Txn) commitStaged(ctx context.Context, reads []ReadCheck, metaValue []b
 		return fail(t.fenceLost(ctx, err))
 	}
 	s.trimAfter(ctx, rev, rest)
+	if s.optimistic {
+		// A failed commit's cleanup can itself fail with an unknown
+		// outcome; with no Reserve to sweep its stages, commits do.
+		s.sweepExpiredOptimisticStages(ctx, rev)
+	}
 	return rev, nil
 }

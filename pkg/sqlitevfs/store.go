@@ -24,6 +24,7 @@ import (
 	"math"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -110,6 +111,9 @@ type Store struct {
 	// commit's stage; now is the clock commit ids and the sweep read.
 	optimisticStageAge time.Duration
 	now                func() time.Time
+	// lastStageSweep is when (unix nanos) an optimistic commit last swept
+	// the expired optimistic stages (sweepExpiredOptimisticStages).
+	lastStageSweep atomic.Int64
 
 	// mu guards seenGen, seenFound and seen: the meta generation of this
 	// Store's last snapshot pin, whether that pin found a meta record, and
@@ -851,6 +855,54 @@ func (s *Store) stageInFlight(root, key []byte) bool {
 	}
 	age := s.now().Sub(created)
 	return age < s.optimisticStageAge && age > -s.optimisticStageAge
+}
+
+// sweepExpiredOptimisticStages deletes, as of rev, the optimistic stages of
+// s.db older than optimisticStageAge: those of commits that failed with an
+// unknown outcome, whose own cleanup could not prove them gone. A
+// serialized store's Reserve sweeps them already; an optimistic-only
+// workload has no Reserve, so its commits sweep instead, at most once per
+// optimisticStageAge per Store. Only expired optimistic stages are taken: a
+// publish of one finds its keys short and fails with ErrPublishConflict,
+// retryable, and a serialized writer's stage is never touched. Best effort:
+// a failure leaves the stages to the next sweep.
+func (s *Store) sweepExpiredOptimisticStages(ctx context.Context, rev int64) {
+	now := s.now()
+	last := s.lastStageSweep.Load()
+	if last != 0 && now.Sub(time.Unix(0, last)) < s.optimisticStageAge {
+		return
+	}
+	if !s.lastStageSweep.CompareAndSwap(last, now.UnixNano()) {
+		return
+	}
+	root, err := StageRoot(s.db)
+	if err != nil {
+		return
+	}
+	live, err := s.backend.Keys(ctx, root, rev)
+	if err != nil {
+		return
+	}
+	var expired [][]byte
+	for _, key := range live {
+		if s.optimisticStageExpired(root, key) {
+			expired = append(expired, key)
+		}
+	}
+	s.deleteChunked(ctx, nil, expired)
+}
+
+// optimisticStageExpired reports whether key is a stage key of an
+// optimistic commit older than optimisticStageAge.
+func (s *Store) optimisticStageExpired(root, key []byte) bool {
+	if len(key) < len(root)+commitIDLen {
+		return false
+	}
+	optimistic, created, err := parseCommitID(string(key[len(root) : len(root)+commitIDLen]))
+	if err != nil || !optimistic {
+		return false
+	}
+	return s.now().Sub(created) >= s.optimisticStageAge
 }
 
 // Txn is one transaction on a database file: a snapshot at the revision

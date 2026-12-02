@@ -154,6 +154,78 @@ func TestFailedStageCleanupChunksDeletesUnderTheCap(t *testing.T) {
 	}
 }
 
+// lostStageResponse stores every staging chunk and then reports an error,
+// as a remote Commit whose response was lost does.
+type lostStageResponse struct{ *MVCCBackend }
+
+var errLostResponse = errors.New("response lost")
+
+func (b lostStageResponse) Commit(ctx context.Context, reads []ReadCheck, puts map[string][]byte, deletes [][]byte) (int64, error) {
+	rev, err := b.MVCCBackend.Commit(ctx, reads, puts, deletes)
+	if err == nil && len(puts) > 0 && len(deletes) == 0 {
+		for key := range puts {
+			if !strings.HasPrefix(key, keyRoot+"app.db"+stageSegment) {
+				return rev, nil
+			}
+		}
+		return rev, errLostResponse
+	}
+	return rev, err
+}
+
+// A staging chunk stored by a Commit whose outcome is unknown is deleted by
+// the failed commit's cleanup, the first chunk included.
+func TestFailedStageCleanupDeletesTheUnknownOutcomeChunk(t *testing.T) {
+	b := newTestBackend(t)
+	s := newOptimisticStore(t, lostStageResponse{b})
+	txn := begin(t, s)
+	writePages(t, txn, 0x11, 0x22, 0x33)
+	if _, err := txn.Commit(t.Context()); !errors.Is(err, errLostResponse) {
+		t.Fatalf("Commit = %v, want the lost response", err)
+	}
+	root, err := StageRoot("app.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if keys := liveKeys(t, b, root); len(keys) != 0 {
+		t.Fatalf("%d stage keys left after the unknown-outcome chunk", len(keys))
+	}
+}
+
+// An optimistic-only workload reclaims expired optimistic stages a failed
+// cleanup left: the next optimistic commit sweeps them, and keeps live ones.
+func TestOptimisticCommitSweepsExpiredStages(t *testing.T) {
+	b := newTestBackend(t)
+	s := newOptimisticStore(t, b)
+	now := time.Now()
+	s.now = func() time.Time { return now }
+	expired, err := newCommitID(true, now.Add(-DefaultOptimisticStageAge-time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	live, err := newCommitID(true, now.Add(-time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stageUnder(t, b, expired, 2)
+	stageUnder(t, b, live, 2)
+	txn := begin(t, s)
+	writePages(t, txn, 0x44, 0x55, 0x66)
+	commit(t, txn)
+	root, err := StageRoot("app.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefix, err := StagePrefix("app.db", live)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := liveKeys(t, b, root)
+	if len(keys) != 2 || !bytes.HasPrefix(keys[0], prefix) || !bytes.HasPrefix(keys[1], prefix) {
+		t.Fatalf("stage keys after the commit = %q, want the 2 of the live stage", keys)
+	}
+}
+
 // sweepStageKeys is more abandoned stage keys than one delete request under
 // truncCap carries.
 const sweepStageKeys = 600
