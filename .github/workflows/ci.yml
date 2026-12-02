@@ -955,7 +955,7 @@ jobs:
       - name: Code review workflow tests (v5.14.5)
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-v5145-tests.py .github/workflows/code-review.yml
-      # v1.70 / automerge v13.6: the hold step, the guard, CI Gate's held step
+      # v1.70 / automerge v13.7: the hold step, the guard, CI Gate's held step
       # and automerge's restart of a held run (and go-qrdb's Signatures job).
       - name: Hold tests (v1.70)
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
@@ -4052,7 +4052,7 @@ jobs:
   signatures:
     name: Signatures
     # CUSTOMIZE (go-qrdb, v1.70 rollout): never on a held run (preflight's
-    # verdict `held`), in the form docker-build uses. automerge v13.6 counts a
+    # verdict `held`), in the form docker-build uses. automerge v13.7 counts a
     # run as held only when every job but Preflight and CI Gate skipped; a
     # Signatures job that ran on a held run made the run look not held, so
     # removing needs-owner never restarted it. testdata/hold-tests.py holds
@@ -4298,7 +4298,7 @@ jobs:
       # run is ever held, and preflight must have succeeded) passes only under
       # a required merge queue, whose merge_group run is never held and
       # guards main. Without CI_MERGE_QUEUE `true` it fails: a passing held
-      # gate would let an approved PR merge with no job run. automerge v13.6
+      # gate would let an approved PR merge with no job run. automerge v13.7
       # reads this step's name through the jobs API to know a run was held.
       - name: Report a held run (v1.70)
         id: held
