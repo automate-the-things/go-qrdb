@@ -27,6 +27,7 @@ import (
 	"github.com/dolthub/vitess/go/sqltypes"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	goerrors "gopkg.in/src-d/go-errors.v1"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/sql/catalog"
@@ -97,8 +98,29 @@ func TestDatabase_CreateTable_Duplicate(t *testing.T) {
 
 	_, _, err := execQuery(prov, "shop", "CREATE TABLE users (id BIGINT UNSIGNED PRIMARY KEY)")
 	require.Error(t, err)
+	// go-mysql-server's own kind, which is what its IF NOT EXISTS check
+	// tests for (a type check, not errors.Is).
+	require.True(t, sqle.ErrTableAlreadyExists.Is(err), "want sql.ErrTableAlreadyExists, got %T: %v", err, err)
+	var kindErr *goerrors.Error
+	require.ErrorAs(t, err, &kindErr)
 	var exists *service.TableAlreadyExistsError
-	require.ErrorAs(t, err, &exists)
+	require.ErrorAs(t, kindErr.Cause(), &exists)
+	assert.Equal(t, "users", exists.Name)
+}
+
+// TestDatabase_CreateTable_IfNotExistsTwiceIsNoOp pins that a repeated
+// CREATE TABLE IF NOT EXISTS on an existing table succeeds and leaves the
+// table's definition as the first statement created it.
+func TestDatabase_CreateTable_IfNotExistsTwiceIsNoOp(t *testing.T) {
+	h := newDDLHarness()
+	prov := h.newDDLProvider("shop")
+
+	mustExecQuery(t, prov, "shop", "CREATE TABLE IF NOT EXISTS users (id BIGINT UNSIGNED PRIMARY KEY)")
+	mustExecQuery(t, prov, "shop", "CREATE TABLE IF NOT EXISTS users (id BIGINT UNSIGNED PRIMARY KEY, email VARCHAR(64))")
+
+	def, err := h.tableSvc.GetTable(context.Background(), "shop", "users")
+	require.NoError(t, err)
+	assert.Len(t, def.Columns, 1)
 }
 
 func TestDatabase_CreateTable_NoRegistry(t *testing.T) {
