@@ -238,8 +238,14 @@ verification repopulates it, with no separate PIN change. It is zeroed on
   proof. Login refuses a factor type with no registered verifier
   (`transport.FactorTypeUnsupportedError` naming the type), and refuses a
   request without the proof its type requires (`transport.FactorVerificationError`);
-  no session is issued in either case. There is no "possession established
-  out-of-band" path.
+  no session is issued in either case. Both checks run before the lookup key
+  is resolved, so an enrolled and an unenrolled key get the same error and
+  the ceremony is no enrollment oracle. A resolved account whose lifecycle
+  does not permit a login (pending, suspended, locked, disabled, deleting) is
+  refused with `*authmw.UserDisabledError` before its proof is verified. A
+  factor is marked used (`LastUsedAt`) only after its proof is verified and a
+  session issued; a refused login records no use. There is no "possession
+  established out-of-band" path.
 
   | Factor type | Verifier | Proof checked |
   |---|---|---|
@@ -249,7 +255,11 @@ verification repopulates it, with no separate PIN change. It is zeroed on
   | `pkcs11` | embedding host, via `node.WithLoginFactorVerifier` | a signature over the `BeginLogin` challenge, accepted by the host's verifier |
 
   A node whose host registers no verifier for `fido2`, `piv` or `pkcs11`
-  refuses every login of that type. `LoginAuthFactor` (the `auth login`
+  refuses every login of that type. Verifiers are keyed by factor type, and
+  the last registration for a factor type wins: a later
+  `node.WithLoginFactorVerifier` (or `embedded.WithFactorVerifier`) for the
+  same type silently replaces the earlier verifier, so register exactly one
+  per type. `LoginAuthFactor` (the `auth login`
   verb on every transport) is a different surface: an authorized lookup that
   resolves a lookup key to a user record and issues no session or bearer.
 - **A credential resolves only inside the tenant that holds it.** The store a
