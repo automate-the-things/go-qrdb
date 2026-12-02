@@ -464,6 +464,15 @@ func printDatabaseInfo(info *transport.DatabaseInfo) error {
 			_, _ = fmt.Fprintf(outputWriter, "Barrier:\n")
 			_, _ = fmt.Fprintf(outputWriter, "  Enabled:  %s\n", strconv.FormatBool(info.Barrier.Enabled))
 		}
+		if info.Binding != nil {
+			_, _ = fmt.Fprintf(outputWriter, "Binding:\n")
+			_, _ = fmt.Fprintf(outputWriter, "  Kind:       %s\n", info.Binding.Kind)
+			_, _ = fmt.Fprintf(outputWriter, "  Encryption: %s\n", info.Binding.Encryption)
+			_, _ = fmt.Fprintf(outputWriter, "  Generation: %d\n", info.Binding.Generation)
+			if len(info.Binding.Nodes) > 0 {
+				_, _ = fmt.Fprintf(outputWriter, "  Nodes:      %s\n", strings.Join(info.Binding.Nodes, ","))
+			}
+		}
 		if info.SQL != nil && info.SQL.Concurrency != "" {
 			_, _ = fmt.Fprintf(outputWriter, "SQL:\n")
 			_, _ = fmt.Fprintf(outputWriter, "  Concurrency: %s\n", info.SQL.Concurrency)

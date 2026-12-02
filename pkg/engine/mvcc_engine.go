@@ -882,6 +882,9 @@ func (e *MVCCEngine) LookupAt(_ context.Context, r storage.Reader, rev int64, qu
 	case *statemachine.PrefixQuery:
 		return e.lookupPrefix(r, q)
 
+	case *statemachine.RawPrefixExistsQuery:
+		return e.lookupRawPrefixExists(r, q)
+
 	case kv.ListQuery:
 		return e.listKeys(r, q.Prefix)
 
@@ -1061,6 +1064,36 @@ func (e *MVCCEngine) lookupPrefix(r storage.Reader, q *statemachine.PrefixQuery)
 		return nil, fmt.Errorf("prefix query: read %q: %w", q.Prefix, readErr)
 	}
 	return result, nil
+}
+
+// lookupRawPrefixExists answers a RawPrefixExistsQuery with one bounded
+// iterator per prefix over the raw keyspace: the first key found answers
+// true; an iterator fault is returned, never read as absence.
+func (e *MVCCEngine) lookupRawPrefixExists(r storage.Reader, q *statemachine.RawPrefixExistsQuery) (bool, error) {
+	for _, prefix := range q.Prefixes {
+		if len(prefix) == 0 {
+			return false, &InvalidQueryError{Reason: "raw prefix exists query: empty prefix"}
+		}
+		found, err := rawPrefixExists(r, prefix)
+		if err != nil || found {
+			return found, err
+		}
+	}
+	return false, nil
+}
+
+func rawPrefixExists(r storage.Reader, prefix []byte) (bool, error) {
+	iter := r.NewIterator(&storage.IteratorOptions{
+		LowerBound: prefix,
+		UpperBound: storage.PrefixEnd(prefix),
+		OnlyKeys:   true,
+	})
+	defer func() { _ = iter.Close() }()
+	found := iter.SeekToFirst() && iter.Valid()
+	if err := iter.Error(); err != nil {
+		return false, fmt.Errorf("raw prefix exists query: scan %q: %w", prefix, err)
+	}
+	return found, nil
 }
 
 // ---------------------------------------------------------------------------

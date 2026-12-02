@@ -3017,6 +3017,26 @@ export interface DatabaseInfo {
     readonly raft?: DatabaseRaftInfo;
     /** Encryption barrier configuration. */
     readonly barrier?: DatabaseBarrierConfig;
+    /** Read-only binding block: what the server's binding resolver decided
+     * for the database. Absent where the server describes no bindings. */
+    readonly binding?: DatabaseBindingInfo;
+}
+
+/** Read-only binding block of {@link DatabaseInfo}. */
+export interface DatabaseBindingInfo {
+    /** Kind of host that applies the database's writes: "local" or "raft". */
+    readonly kind: string;
+    /** Nodes that hold the database; absent when any node opens it. */
+    readonly nodes?: readonly string[];
+    /** Whose key encrypts the store at rest: "node", "tenant", or
+     * "tenant+database" when the database has its own barrier. */
+    readonly encryption: string;
+    /** The database's generation: each create of a name gets a number higher
+     * than any earlier create of that name, so a recreated database never
+     * shares a generation with the one it replaced. Generations only rise but
+     * may skip values. A uint64 on the wire, within
+     * Number.MAX_SAFE_INTEGER in practice. */
+    readonly generation: number;
 }
 
 /** Request to create a new database. */

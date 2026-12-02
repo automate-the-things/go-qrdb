@@ -181,9 +181,12 @@ func NewLocalEngine(_ database.BackendType, stg storage.Storage, hub *watch.Hub,
 		mvccOpts = append(mvccOpts, engine.WithMVCCTimeSeries(tsStorage))
 	}
 
-	// extra carries a caller's own options, such as the binding store's
-	// engine-owned vector index (engine.WithMVCCVectorIndex), which the warm
-	// below loads; without one the warm is a no-op.
+	// The engine owns the vector index and updates it on every applied
+	// vector command, as each raft replica's engine does. extra carries a
+	// caller's own options, such as the binding store's engine-owned vector
+	// index (engine.WithMVCCVectorIndex), which replaces this default since
+	// a later option wins.
+	mvccOpts = append(mvccOpts, engine.WithMVCCVectorIndex("", nil))
 	mvccOpts = append(mvccOpts, extra...)
 	eng, err := engine.NewMVCCEngine(stg, mvccOpts...)
 	if err != nil {

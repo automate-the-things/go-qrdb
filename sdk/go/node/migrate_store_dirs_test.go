@@ -112,6 +112,9 @@ func TestNodeMigrationProvider_StoreDirs_RefusesAnObjstoreLSMStore(t *testing.T)
 		dataDir := t.TempDir()
 		cfg := qrdbconfig.DefaultConfig()
 		cfg.Raft.DataDir = dataDir
+		// The standalone node store follows storage.backend (not
+		// databases[0].backend); per-database objstore bindings are refused
+		// by database.NodeEncryptedStoreDirs.
 		cfg.Storage.Backend = string(database.BackendObjstore)
 
 		p := &nodeMigrationProvider{node: &Node{retainedStandalone: &pendingStandaloneBoot{dataDir: dataDir, cfg: cfg}}}
