@@ -15,6 +15,7 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"testing"
@@ -50,6 +51,59 @@ func fillSQLiteQuota(t *testing.T, svcs *DatabaseServices, prefix string, n int)
 	}
 }
 
+// prepareFencedDrop runs the hook as DatabaseService.DropForTenant does:
+// PrepareDrop before the fence, beforeFence in the window up to it, then
+// the fenced step. It returns the release (nil for none).
+func prepareFencedDrop(t *testing.T, hook sqliteDropRelease, tenantID, db string, beforeFence func()) func(context.Context) {
+	t.Helper()
+	step := hook.PrepareDrop(t.Context(), tenantID, db)
+	if beforeFence != nil {
+		beforeFence()
+	}
+	if step == nil {
+		return nil
+	}
+	return step(t.Context())
+}
+
+// TestSQLiteDropRelease_DeleteBeforeFenceCountsOnce: a SQLite database
+// deleted after PrepareDrop and before the drop's fence gives its slot back
+// once, through the gate; the drop counts at the fence and so releases only
+// the databases still there. The other qrdb database's slot survives.
+func TestSQLiteDropRelease_DeleteBeforeFenceCountsOnce(t *testing.T) {
+	const capN = 3
+	for name, build := range lockScenes {
+		t.Run(name, func(t *testing.T) {
+			fakes := &admitFakes{allowed: true, max: capN}
+			svcs := gatedServices(t, build(t).registry, lockTenantA, fakes)
+			fillSQLiteQuota(t, svcs, "dropped", 2)
+			// The tenant's surviving qrdb database holds the third slot.
+			fillSQLiteQuota(t, gatedServices(t, build(t).registry, lockTenantA, fakes), "kept", 1)
+
+			hook := sqliteDropRelease{adm: fakes.admission(), mvcc: func(string, string) (service.MVCCKVServicer, error) {
+				return svcs.MVCC, nil
+			}}
+			release := prepareFencedDrop(t, hook, lockTenantA, lockTestDB, func() {
+				metaKey, err := sqlitevfs.MetaKey("dropped-0")
+				if err != nil {
+					t.Fatalf("MetaKey: %v", err)
+				}
+				del := []service.Op{{Type: service.OpDelete, Key: metaKey}}
+				if resp, err := svcs.Transaction.Execute(t.Context(), nil, del, nil); err != nil || resp == nil || !resp.Succeeded {
+					t.Fatalf("delete before the fence: %+v, %v", resp, err)
+				}
+			})
+			if release == nil {
+				t.Fatal("fenced step of a database still holding a SQLite database returned no release")
+			}
+			release(t.Context())
+			if usage, _ := fakes.counts(); usage != 1 {
+				t.Fatalf("usage after the drop = %d, want 1 (the surviving database's slot)", usage)
+			}
+		})
+	}
+}
+
 // TestSQLiteDropRelease_DroppedDatabaseGivesBackItsSlots fills the tenant's
 // sqlite_databases cap, drops the qrdb database that holds them, and fills
 // the cap again: the drop gives back one slot per SQLite database it held.
@@ -72,7 +126,7 @@ func TestSQLiteDropRelease_DroppedDatabaseGivesBackItsSlots(t *testing.T) {
 				}
 				return svcs.MVCC, nil
 			}}
-			release := hook.PrepareDrop(t.Context(), lockTenantA, lockTestDB)
+			release := prepareFencedDrop(t, hook, lockTenantA, lockTestDB, nil)
 			if release == nil {
 				t.Fatal("PrepareDrop of a database holding SQLite databases returned no release")
 			}
@@ -107,16 +161,16 @@ func TestSQLiteDropRelease_NoReleaseWithoutSQLite(t *testing.T) {
 			hook := sqliteDropRelease{adm: fakes.admission(), mvcc: func(string, string) (service.MVCCKVServicer, error) {
 				return svcs.MVCC, nil
 			}}
-			if release := hook.PrepareDrop(t.Context(), lockTenantA, lockTestDB); release != nil {
+			if release := prepareFencedDrop(t, hook, lockTenantA, lockTestDB, nil); release != nil {
 				t.Fatal("PrepareDrop of a database without SQLite databases returned a release")
 			}
-			if release := hook.PrepareDrop(t.Context(), tenantid.System, lockTestDB); release != nil {
+			if release := prepareFencedDrop(t, hook, tenantid.System, lockTestDB, nil); release != nil {
 				t.Fatal("PrepareDrop for the system tenant returned a release")
 			}
 			unresolved := sqliteDropRelease{adm: fakes.admission(), mvcc: func(string, string) (service.MVCCKVServicer, error) {
 				return nil, errors.New("not served")
 			}}
-			if release := unresolved.PrepareDrop(t.Context(), lockTenantA, lockTestDB); release != nil {
+			if release := prepareFencedDrop(t, unresolved, lockTenantA, lockTestDB, nil); release != nil {
 				t.Fatal("PrepareDrop of an unresolved database returned a release")
 			}
 			if usage, _ := fakes.counts(); usage != 1 {

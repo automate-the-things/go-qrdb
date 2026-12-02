@@ -480,12 +480,14 @@ type sqliteDropRelease struct {
 
 var _ service.DatabaseDropHook = sqliteDropRelease{}
 
-// PrepareDrop counts the SQLite databases name holds while it is still
-// readable and returns the decrement to run once the drop succeeded. A
+// PrepareDrop resolves name's SQLite gate while the database still
+// resolves; the step it returns counts the SQLite databases name holds once
+// the drop has fenced it, and returns the decrement to run once the drop
+// succeeded. A
 // database that cannot be resolved or read releases nothing: the count stays
 // an over-count, the soft bound sqlitevfs.Admit documents, and the drop
 // itself is never refused for it.
-func (d sqliteDropRelease) PrepareDrop(ctx context.Context, tenantID, name string) func(context.Context) {
+func (d sqliteDropRelease) PrepareDrop(_ context.Context, tenantID, name string) service.DropFencedStep {
 	if d.adm == nil || d.adm.usage == nil || d.mvcc == nil || tenantid.IsSystem(tenantID) {
 		return nil
 	}
@@ -497,15 +499,20 @@ func (d sqliteDropRelease) PrepareDrop(ctx context.Context, tenantID, name strin
 	if gate == nil {
 		return nil
 	}
-	n, err := sqlitevfs.CountDatabases(ctx, gate.backend)
-	if err != nil || n == 0 {
-		return nil
-	}
 	usage := d.adm.usage
-	return func(ctx context.Context) {
-		// The drop is committed; like the other quota releases of a drop, a
-		// recorder error leaves an over-count rather than failing the drop.
-		_, _ = usage.DecrementQuotaUsage(ctx, tenantID, quota.ResourceSQLiteDatabases, n)
+	return func(ctx context.Context) func(context.Context) {
+		// The database is fenced: no create or delete of a meta record
+		// lands after this count, so a deletion that already gave its
+		// slot back is not counted again (and none can race it).
+		n, err := sqlitevfs.CountDatabases(ctx, gate.backend)
+		if err != nil || n == 0 {
+			return nil
+		}
+		return func(ctx context.Context) {
+			// The drop is committed; like the other quota releases of a drop, a
+			// recorder error leaves an over-count rather than failing the drop.
+			_, _ = usage.DecrementQuotaUsage(ctx, tenantID, quota.ResourceSQLiteDatabases, n)
+		}
 	}
 }
 

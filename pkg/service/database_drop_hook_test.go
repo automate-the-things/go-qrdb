@@ -17,18 +17,71 @@ package service
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 )
 
-// recordingDropHook counts the drops it prepared and the releases it ran.
+// recordingDropHook counts the drops it prepared, the fenced steps and the
+// releases it ran; events, when set, logs the fenced step in order.
 type recordingDropHook struct {
 	prepared []string
+	fenced   int
 	released int
+	events   *[]string
 }
 
-func (h *recordingDropHook) PrepareDrop(_ context.Context, tenantID, name string) func(context.Context) {
+func (h *recordingDropHook) PrepareDrop(_ context.Context, tenantID, name string) DropFencedStep {
 	h.prepared = append(h.prepared, tenantID+"/"+name)
-	return func(context.Context) { h.released++ }
+	return func(context.Context) func(context.Context) {
+		h.fenced++
+		if h.events != nil {
+			*h.events = append(*h.events, "count")
+		}
+		return func(context.Context) { h.released++ }
+	}
+}
+
+// orderReclaimer logs the fence and the reclamation of a drop.
+type orderReclaimer struct{ events *[]string }
+
+func (r orderReclaimer) FenceDatabaseKeyspace(context.Context, string, string, string, string) error {
+	*r.events = append(*r.events, "fence")
+	return nil
+}
+
+func (r orderReclaimer) ReclaimDatabaseKeyspace(context.Context, string, string, string, string) error {
+	*r.events = append(*r.events, "reclaim")
+	return nil
+}
+
+func (orderReclaimer) UnfenceDatabaseKeyspace(context.Context, string, string, string, string) error {
+	return nil
+}
+
+// TestDropForTenant_DropHookCountsInsideTheFence: the hook's fenced step
+// runs after the keyspace fence -- no write, such as a concurrent delete of
+// a counted SQLite meta record, lands after it -- and before the data is
+// reclaimed, so the count it settles is the database's final state.
+func TestDropForTenant_DropHookCountsInsideTheFence(t *testing.T) {
+	svc := newTestDatabaseService(t).(*DatabaseService)
+	var events []string
+	hook := &recordingDropHook{events: &events}
+	svc.SetDropHook(hook)
+	ctx := tenantCtx("tenant-hook")
+
+	if _, err := svc.CreateForTenant(ctx, testDBConfig("fenced")); err != nil {
+		t.Fatalf("CreateForTenant: %v", err)
+	}
+	svc.manager.SetKeyspaceReclaimer(orderReclaimer{events: &events})
+	if err := svc.DropForTenant(ctx, "fenced"); err != nil {
+		t.Fatalf("DropForTenant: %v", err)
+	}
+	if want := []string{"fence", "count", "reclaim"}; !slices.Equal(events, want) {
+		t.Fatalf("drop order = %v, want %v", events, want)
+	}
+	if hook.released != 1 {
+		t.Fatalf("released = %d, want 1", hook.released)
+	}
 }
 
 // failingLogReclaimer passes the drop's precheck and then fails to reclaim
