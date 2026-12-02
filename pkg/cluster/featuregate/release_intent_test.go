@@ -207,6 +207,42 @@ func TestProposeBound_AmbiguousAddKeepsItsIntentAfterItsResolutionEnds(t *testin
 	assert.Empty(t, intentsOf(t, kv, "n4:7000"), "the restarted claimant kept its idle intent")
 }
 
+// A refused add whose withdrawal fails leaves its intent behind; a retry under
+// the same configuration reuses that key (PutIfAbsent finds it) rather than
+// creating one. When the retry is ambiguous, the reused key is what its add
+// relies on, so it is kept like a created one: the claimant's idle rule does
+// not retire it after the resolution ends while the add can still commit.
+func TestProposeBound_AmbiguousRetryKeepsAReusedIntent(t *testing.T) {
+	kv := &prefixFaultKV{memKV: newMemKV(), delFail: ReleaseIntentPrefix}
+	a, b, bindA, bindB := twoLeaders(t, kv)
+	intent := []string{ReleaseIntentPrefix + "n4:7000/0.58.0-alpha/1/3"}
+
+	refused := errors.New("add refused")
+	require.ErrorIs(t, a.ProposeBound(context.Background(), systemShard, bindA, func(<-chan struct{}) (<-chan struct{}, error) { return nil, refused }), refused)
+	require.Equal(t, intent, intentsOf(t, kv, "n4:7000"), "the failed withdrawal left no intent behind")
+	kv.mu.Lock()
+	kv.delFail = ""
+	kv.mu.Unlock()
+
+	ambiguous := errors.New("add timed out, outcome unknown")
+	pending := make(chan struct{})
+	require.ErrorIs(t, a.ProposeBound(context.Background(), systemShard, bindA, func(<-chan struct{}) (<-chan struct{}, error) { return pending, ambiguous }), ambiguous)
+	require.Equal(t, intent, intentsOf(t, kv, "n4:7000"))
+
+	a.members.(*fakeMembers).set(systemShard, 4, map[uint64]string{1: "n1:7000", 2: "n2:7000", 3: "n3:7000"})
+	close(pending)
+	waitFenceEnd(t, a)
+	require.NoError(t, a.recordRelease(context.Background(), kv))
+	assert.Equal(t, intent, intentsOf(t, kv, "n4:7000"), "the claimant retired a reused intent its ambiguous add relies on")
+
+	var gap *release.GapError
+	require.ErrorAs(t, b.ProposeBound(context.Background(), systemShard, bindB, func(<-chan struct{}) (<-chan struct{}, error) {
+		t.Fatal("a non-adjacent add proposed past a reused intent")
+		return nil, nil
+	}), &gap)
+	assert.Empty(t, intentsOf(t, kv, "n5:7000"))
+}
+
 // An ambiguous add whose resolution ends while the system membership cannot
 // be read keeps its intent: the add can still commit, so a later record pass
 // that reads the candidate absent must not retire it by the Own and idle rule.
@@ -543,7 +579,7 @@ func TestRetireIntents_PermanentlyRemovedClaimantsIntentIsRetired(t *testing.T) 
 	require.NoError(t, claimant.Start(context.Background(), kv, store))
 	bind4, err := claimant.AdmitReplicaAt(systemShard, "n4:7000")
 	require.NoError(t, err)
-	created, _, err := claimant.claimRelease(bind4)
+	_, created, _, err := claimant.claimRelease(bind4)
 	require.NoError(t, err)
 	stranded := []string{ReleaseIntentPrefix + "n4:7000/0.58.0-alpha/3/3"}
 	require.Equal(t, stranded, created)
@@ -600,7 +636,7 @@ func TestStartAdmission_RetiresAClaimantRemovedAfterStart(t *testing.T) {
 	require.NoError(t, claimant.Start(context.Background(), kv, store))
 	bind4, err := claimant.AdmitReplicaAt(systemShard, "n4:7000")
 	require.NoError(t, err)
-	created, _, err := claimant.claimRelease(bind4)
+	_, created, _, err := claimant.claimRelease(bind4)
 	require.NoError(t, err)
 	stranded := []string{ReleaseIntentPrefix + "n4:7000/0.58.0-alpha/3/3"}
 	require.Equal(t, stranded, created)

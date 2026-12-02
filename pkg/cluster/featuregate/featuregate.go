@@ -885,7 +885,7 @@ func (g *Gate) ProposeBound(ctx context.Context, shardID uint64, b ConfigBinding
 	// proposeMu serializes adds through this node only; a leader elected
 	// while this add is in flight does not share it. The intent claim does:
 	// see claimRelease.
-	created, withdraw, err := g.claimRelease(b)
+	claimed, _, withdraw, err := g.claimRelease(b)
 	if err != nil {
 		g.proposeMu.Unlock()
 		return err
@@ -904,7 +904,7 @@ func (g *Gate) ProposeBound(ctx context.Context, shardID uint64, b ConfigBinding
 		// intents stay claimed (no withdraw), and kept, so this process
 		// never retires them by the idle rule.
 		g.fenceMu.Unlock()
-		g.keep(created)
+		g.keep(claimed)
 		g.proposeMu.Unlock()
 		return err
 	}
@@ -920,7 +920,7 @@ func (g *Gate) ProposeBound(ctx context.Context, shardID uint64, b ConfigBinding
 		defer g.proposeMu.Unlock()
 		select {
 		case <-pending:
-			g.keep(created)
+			g.keep(claimed)
 		case <-g.fenceStop:
 		}
 	}()
@@ -946,11 +946,11 @@ func (g *Gate) ProposeBound(ctx context.Context, shardID uint64, b ConfigBinding
 // it reached raft. An add that committed keeps
 // its intent until the member's own release record replaces it
 // (recordRelease). Before Start, with no KV, nothing is claimed.
-func (g *Gate) claimRelease(b ConfigBinding) (created []string, withdraw func(), err error) {
+func (g *Gate) claimRelease(b ConfigBinding) (claimed, created []string, withdraw func(), err error) {
 	noop := func() {}
 	stores := g.stores.Load()
 	if stores == nil || len(b.CandidateReleases) == 0 {
-		return nil, noop, nil
+		return nil, nil, noop, nil
 	}
 	kv := stores.kv
 	ctx, cancel := context.WithTimeout(context.Background(), admitReadTimeout)
@@ -964,9 +964,9 @@ func (g *Gate) claimRelease(b ConfigBinding) (created []string, withdraw func(),
 			}
 		}
 	}
-	refuse := func(err error) ([]string, func(), error) {
+	refuse := func(err error) ([]string, []string, func(), error) {
 		withdraw()
-		return nil, noop, err
+		return nil, nil, noop, err
 	}
 	// The claimant is this node's own replica ID, never 0: a gate that is
 	// not a system member cannot claim.
@@ -996,6 +996,10 @@ func (g *Gate) claimRelease(b ConfigBinding) (created []string, withdraw func(),
 		if err != nil {
 			return refuse(&StoreError{Op: "record release intent", Err: err})
 		}
+		// The proposal relies on the key whether this call wrote it or an
+		// earlier attempt under the same configuration left it behind (a
+		// failed withdrawal): both are claimed, only the new one is withdrawn.
+		claimed = append(claimed, key)
 		if ok {
 			created = append(created, key)
 		}
@@ -1041,7 +1045,7 @@ func (g *Gate) claimRelease(b ConfigBinding) (created []string, withdraw func(),
 			}
 		}
 	}
-	return created, withdraw, nil
+	return claimed, created, withdraw, nil
 }
 
 // releaseIntent is one parsed intent key.
