@@ -136,9 +136,9 @@ func (g *GuardedMVCC) Restore(ctx context.Context, req *service.RestoreRevisionR
 		Changes:  changes,
 		Skipped:  plan.Skipped,
 	}
-	if err := g.restoreOtherKeys(ctx, req, plan.Changes, result); err != nil {
-		return nil, err
-	}
+	// Every SQLite restore prerequisite resolves before the first write:
+	// a failure here returns with nothing written, so a plain error stays
+	// truthful and the caller's quota may release the whole restore.
 	backend, err := NewServiceBackend(commitKV, commitTxn)
 	if err != nil {
 		return nil, fmt.Errorf("sqlitevfs restore: %w", err)
@@ -157,6 +157,9 @@ func (g *GuardedMVCC) Restore(ctx context.Context, req *service.RestoreRevisionR
 	writer, err := NewLockServiceWriter(lockSvc, holder, RestoreLockTTL)
 	if err != nil {
 		return nil, fmt.Errorf("sqlitevfs restore: writer lock: %w", err)
+	}
+	if err := g.restoreOtherKeys(ctx, req, plan.Changes, result); err != nil {
+		return nil, err
 	}
 	conflicted := make(map[string]bool)
 	for i, db := range dbs {

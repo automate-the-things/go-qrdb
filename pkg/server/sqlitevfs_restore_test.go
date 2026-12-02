@@ -646,6 +646,68 @@ func TestSQLiteVFSRestore_MixedKeysRestoresBoth(t *testing.T) {
 	}
 }
 
+// TestSQLiteVFSRestore_MixedRestoreLockFailureWritesNothing: a mixed restore
+// (a SQLite database and an ordinary key) whose lock service cannot be
+// resolved fails before any write: the ordinary key keeps its current
+// value, so the plain error is truthful and the quota may release the
+// whole restore. With a working resolver the same restore applies both.
+func TestSQLiteVFSRestore_MixedRestoreLockFailureWritesNothing(t *testing.T) {
+	errLocks := errors.New("lock service unavailable")
+	for name, build := range lockScenes {
+		t.Run(name, func(t *testing.T) {
+			reg := build(t).registry
+			mvccSvc, err := reg.MVCCService(lockTenantA, lockTestDB)
+			if err != nil {
+				t.Fatal(err)
+			}
+			txnSvc, err := reg.TransactionService(lockTenantA, lockTestDB)
+			if err != nil {
+				t.Fatal(err)
+			}
+			inner := mvccSvc
+			if rm, ok := mvccSvc.(*sqliteRestoreMVCC); ok {
+				inner = rm.MVCCKVServicer
+			}
+			hooked := func(locks sqliteLockResolver) service.MVCCKVServicer {
+				return withSQLiteRestoreHook(&DatabaseServices{MVCC: inner, Transaction: txnSvc}, locks).MVCC
+			}
+			if err := mvccSvc.Put(t.Context(), "s/plain", []byte("old")); err != nil {
+				t.Fatalf("Put: %v", err)
+			}
+			a := newRestoreStore(t, reg, lockTenantA)
+			r := a.restoreCommit(t, 0x11)
+			if err := mvccSvc.Put(t.Context(), "s/plain", []byte("new")); err != nil {
+				t.Fatalf("Put: %v", err)
+			}
+			a.restoreCommit(t, 0x22, 0x33)
+			req := &service.RestoreRevisionRequest{Revision: r, Prefix: "s"}
+
+			failing := hooked(func() (sqlitevfs.LockServiceLocker, error) { return nil, errLocks })
+			_, err = failing.RestoreToRevision(t.Context(), req)
+			var partial *service.RestorePartialError
+			if !errors.Is(err, errLocks) || errors.As(err, &partial) {
+				t.Fatalf("restore with a failing lock resolver = %v, want the plain resolver error", err)
+			}
+			if got, err := mvccSvc.Get(t.Context(), "s/plain"); err != nil || string(got) != "new" {
+				t.Fatalf("s/plain after the failed restore = %q, %v, want new (nothing written)", got, err)
+			}
+			newRestoreStore(t, reg, lockTenantA).assertPages(t, 0x22, 0x33)
+
+			result, err := hooked(restoreLocks(t, reg, lockTenantA)).RestoreToRevision(t.Context(), req)
+			if err != nil {
+				t.Fatalf("restore with a working resolver: %v", err)
+			}
+			if result.Applied != len(result.Changes) || result.Conflicted != 0 {
+				t.Fatalf("restore result = %+v, want every change applied", result)
+			}
+			if got, err := mvccSvc.Get(t.Context(), "s/plain"); err != nil || string(got) != "old" {
+				t.Fatalf("s/plain after the restore = %q, %v, want old", got, err)
+			}
+			newRestoreStore(t, reg, lockTenantA).assertPages(t, 0x11)
+		})
+	}
+}
+
 // bindingExtendedCode is the extended SQLite result code of err, -1 if err
 // is not a *sqlite.Error.
 func bindingExtendedCode(err error) int {
