@@ -163,24 +163,31 @@ var hostWipeStep = regexp.MustCompile(`\bsudo\s+rm\b|\bdocker\s+(image\s+|system
 // so do not run on github.com: the server_url guard is what keeps them off.
 var giteaOnlyJobs = map[string]map[string]bool{
 	"nightly.yml": {"signal": true},
-	// automerge v13.4's merge job: Gitea's merge endpoint and merge trains.
+	// automerge v13.6's merge job: Gitea's merge endpoint and merge trains.
 	"automerge.yml": {"merge": true},
 }
 
 // githubOnlyJobs keep a job if: that names github.server_url only in the
-// exact form pinned here. automerge v13.4's restart-held (ci-template v1.67's
-// held PR runs; Tenant 22:36Z, DS-11080) re-runs a held CI run through the
+// exact form pinned here. automerge v13.6's restart-held (ci-template v1.67's
+// held PR runs, v1.70's held gate; Tenant 22:36Z, DS-11080; Tenant 03:47Z)
+// re-runs a held CI run through the
 // GitHub Actions API, so the template keeps it off other forges. Any other
 // job, or another if: on this one, is refused.
 var githubOnlyJobs = map[string]map[string]string{
 	"automerge.yml": {"restart-held": restartHeldIf},
 }
 
-// restartHeldIf is automerge v13.4's restart-held if:, as the folded
-// scalar reads.
-const restartHeldIf = "github.server_url == 'https://github.com' && " +
-	"github.event_name == 'pull_request_target' && github.event.action == 'unlabeled' && " +
-	`contains(fromJSON('["needs-coordinator","do-not-finish","needs-owner"]'), github.event.label.name)`
+// restartHeldIf is automerge v13.6's restart-held if:, as the folded
+// scalar reads (its more-indented lines keep their line breaks): the
+// needs-owner unlabel, or (v13.6) a completed pull_request CI run, so a hold
+// cleared while its run was queued or running still restarts it.
+const restartHeldIf = "github.server_url == 'https://github.com' && ( " +
+	"(github.event_name == 'pull_request_target' && github.event.action == 'unlabeled' &&\n" +
+	" github.event.label.name == 'needs-owner'\n" +
+	") || (\n" +
+	" github.event_name == 'workflow_run' && github.event.workflow_run.name == 'CI' &&\n" +
+	" github.event.workflow_run.event == 'pull_request' &&\n" +
+	" (github.event.workflow_run.conclusion == 'success' || github.event.workflow_run.conclusion == 'failure')))"
 
 // serverURLExemptWorkflows keep their server_url splits for now: batch.yml's
 // failure-notification steps are its owner's to collapse.
@@ -995,11 +1002,12 @@ func TestRunnerProblems_Exemptions(t *testing.T) {
 	if p, _ := runnerProblems("batch.yml", []byte(guarded)); len(p) != 0 {
 		t.Errorf("batch.yml keeps its splits for its owner, got %v", p)
 	}
-	// automerge v13.4's restart-held keeps its exact github.com guard
+	// automerge v13.6's restart-held keeps its exact github.com guard
 	// (Tenant 22:36Z); the same if: on another job or workflow, and
-	// another if: on restart-held, are refused.
+	// another if: on restart-held, are refused. A multi-line guard is
+	// written as the folded scalar automerge.yml carries.
 	held := func(job, cond string) string {
-		return strings.Replace(runnerFixture, "  build:\n    runs-on: ubuntu-latest", "  "+job+":\n    if: >-\n      "+cond+"\n    runs-on: ubuntu-latest", 1)
+		return strings.Replace(runnerFixture, "  build:\n    runs-on: ubuntu-latest", "  "+job+":\n    if: >-\n      "+strings.ReplaceAll(cond, "\n", "\n      ")+"\n    runs-on: ubuntu-latest", 1)
 	}
 	if p, _ := runnerProblems("automerge.yml", []byte(held("restart-held", restartHeldIf))); len(p) != 0 {
 		t.Errorf("automerge.yml's restart-held keeps its pinned guard, got %v", p)

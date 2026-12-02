@@ -214,7 +214,7 @@ var scheduleAllowed = map[string]bool{
 }
 
 // scheduleCronPinned names the workflows allowed a `schedule:` only with
-// exactly one pinned cron. automerge v13.4 (ci-template v1.67) keeps its
+// exactly one pinned cron. automerge v13.6 (ci-template v1.67) keeps its
 // 30-minute sweep: it picks up approvals, held PRs and stale merge-train
 // races that no PR event reports (Tenant 22:36Z, DS-11080). Another cron,
 // or a second entry, is refused.
@@ -1237,7 +1237,7 @@ func workflowTriggerProblems(name string, wf workflowFile) []string {
 	if want, pinned := scheduleCronPinned[name]; pinned && slices.Contains(triggers, "schedule") {
 		if crons := onScheduleCrons(wf.On); !slices.Equal(crons, []string{want}) {
 			problems = append(problems, name+" runs on `schedule:` crons ["+strings.Join(crons, ", ")+"]; want exactly one cron, "+
-				strconv.Quote(want)+" (automerge v13.4's sweep, Tenant 22:36Z)")
+				strconv.Quote(want)+" (automerge v13.6's sweep, Tenant 22:36Z)")
 		}
 	} else if slices.Contains(triggers, "schedule") && !scheduleAllowed[name] {
 		problems = append(problems, name+" runs on `schedule:`: only ci.yml's in-template nightly and nightly.yml (#1683) are schedulers (rulings "+
@@ -1431,7 +1431,7 @@ func TestWorkflowTriggerProblems_CanFail(t *testing.T) {
 	if p := workflowTriggerProblems("nightly.yml", parse("on:\n  schedule:\n    - cron: '45 4 * * *'\n  workflow_dispatch:\n")); len(p) != 0 {
 		t.Fatalf("nightly.yml may run on schedule (#1683), got %v", p)
 	}
-	// automerge v13.4 keeps its one 30-minute sweep (Tenant 22:36Z); any
+	// automerge v13.6 keeps its one 30-minute sweep (Tenant 22:36Z); any
 	// other cron there, a second entry, or that cron elsewhere is refused.
 	const sweep = "on:\n  pull_request_target:\n    types: [unlabeled]\n  schedule:\n    - cron: '*/30 * * * *'\n"
 	if p := workflowTriggerProblems("automerge.yml", parse(sweep)); len(p) != 0 {
