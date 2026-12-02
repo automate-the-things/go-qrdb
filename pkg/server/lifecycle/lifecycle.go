@@ -912,10 +912,7 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	}
 	// An admin shard start passes the same seal gate as every other start
 	// on the node, so a node seal's pause never misses the shard.
-	if gate, ok := infra.ShardPauser.(service.ShardStartGate); ok {
-		adminOpts = append(adminOpts, service.WithShardStartGate(gate))
-	}
-	n.Admin = service.NewAdminService(infra.Host, adminOpts...)
+	n.Admin = service.NewAdminService(sealGatedAdminHost(infra.Host, infra.ShardPauser), adminOpts...)
 	n.Batch = service.NewBatchService(infra.Host, shard.ShardKV, service.WithImportSessionLimits(
 		infra.ImportSession.ResolvedMaxSessionBytes(),
 		infra.ImportSession.ResolvedMaxChunksPerSession(),

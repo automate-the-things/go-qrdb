@@ -1095,32 +1095,12 @@ func WithDefaultShardConfig(cfg config.Config) AdminServiceOption {
 	}
 }
 
-// ShardStartGate orders a shard start against a whole-node seal:
-// BeginShardStart admits the start, or refuses it once a seal has begun
-// pausing the node's shards, and holds the pause off until done is called.
-// *server.ShardPauser satisfies it.
-type ShardStartGate interface {
-	BeginShardStart() (done func(), err error)
-}
-
-// WithShardStartGate makes StartShard pass the node's seal gate, the one
-// every other shard start on the node passes, so a shard an admin starts
-// never comes up unpaused behind a node seal's pause.
-func WithShardStartGate(g ShardStartGate) AdminServiceOption {
-	return func(s *AdminService) {
-		s.startGate = g
-	}
-}
-
 // AdminService implements AdminServicer backed by a QuicRaft host.
 type AdminService struct {
 	host       AdminHost
 	smFactory  sm.CreateFunc
 	defaultCfg config.Config
-	// startGate admits a StartShard against a whole-node seal
-	// (WithShardStartGate); nil admits every start.
-	startGate ShardStartGate
-	profile   *capabilities.Capabilities
+	profile    *capabilities.Capabilities
 	// nodeCompaction is the shared store's compaction table, which holds
 	// the platform's node-keyspace policy (WithNodeCompaction).
 	nodeCompaction CompactionStateStore
@@ -1472,16 +1452,6 @@ func (s *AdminService) StartShard(ctx context.Context, req *StartShardRequest) e
 	}
 	cfg.MemberIdentities = identities
 
-	// The start holds the node's seal gate until the host has registered
-	// the shard, so a pause either refuses it or lists it among the
-	// replicas it stops before a key goes.
-	if s.startGate != nil {
-		done, err := s.startGate.BeginShardStart()
-		if err != nil {
-			return &ShardStartError{ShardID: req.ShardID, Err: err}
-		}
-		defer done()
-	}
 	if err := s.host.StartShard(req.Members, req.Join, s.smFactory, cfg); err != nil {
 		return &ShardStartError{ShardID: req.ShardID, Err: err}
 	}

@@ -48,10 +48,25 @@ func (h *adminStartHost) StartShard(_ map[uint64]string, _ bool, _ sm.CreateFunc
 	return nil
 }
 
+// gatedStartHost holds a start inside the pauser's start gate, as the
+// lifecycle composer's admin host does.
+type gatedStartHost struct {
+	*adminStartHost
+	p *ShardPauser
+}
+
+func (h *gatedStartHost) StartShard(members map[uint64]string, join bool, create sm.CreateFunc, cfg config.Config) error {
+	done, err := h.p.BeginShardStart()
+	if err != nil {
+		return err
+	}
+	defer done()
+	return h.adminStartHost.StartShard(members, join, create, cfg)
+}
+
 func newGatedAdminService(p *ShardPauser, host *adminStartHost) service.AdminServicer {
-	return service.NewAdminService(host,
-		service.WithStateMachineFactory(func(uint64, uint64) any { return nil }),
-		service.WithShardStartGate(p))
+	return service.NewAdminService(&gatedStartHost{adminStartHost: host, p: p},
+		service.WithStateMachineFactory(func(uint64, uint64) any { return nil }))
 }
 
 // TestShardPauser_NoAdminShardStartsBetweenThePauseAndTheWipe starts a shard
