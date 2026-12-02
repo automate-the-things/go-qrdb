@@ -2219,6 +2219,14 @@ func (e *MVCCEngine) handleMovePrefix(s *mvcc.Store, lr *lease.Lessor, batch sto
 		return sm.Result{Data: protocol.EncodeAppError(protocol.AppErrorInvalid,
 			"move prefix: source and destination prefixes overlap")}, nil, nil
 	}
+	// A source whose every byte is 0xff has no exclusive end key, and a nil
+	// range end reads one key, not the prefix: such a move could pass the
+	// count check while leaving descendant keys behind, so it is refused.
+	srcEnd := storage.PrefixEnd(src)
+	if srcEnd == nil {
+		return sm.Result{Data: protocol.EncodeAppError(protocol.AppErrorInvalid,
+			"move prefix: source prefix has no upper bound (every byte is 0xff)")}, nil, nil
+	}
 	for _, op := range extra {
 		if (op.Type != protocol.OpMVCCPut && op.Type != protocol.OpMVCCDelete) || len(op.RangeEnd) > 0 {
 			return sm.Result{Data: protocol.EncodeAppError(protocol.AppErrorInvalid,
@@ -2239,7 +2247,7 @@ func (e *MVCCEngine) handleMovePrefix(s *mvcc.Store, lr *lease.Lessor, batch sto
 			return sm.Result{Data: protocol.EncodeGuardRefusal(dc.Key)}, nil, nil
 		}
 	}
-	kvs, _, _, err := s.RangeInBatchAt(batch, s.CurrentRevision(), src, storage.PrefixEnd(src))
+	kvs, _, _, err := s.RangeInBatchAt(batch, s.CurrentRevision(), src, srcEnd)
 	if err != nil {
 		return sm.Result{}, nil, err
 	}
