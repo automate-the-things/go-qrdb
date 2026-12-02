@@ -392,6 +392,19 @@ func (s *Store) readMeta(ctx context.Context, rev int64) (Meta, bool, error) {
 	return meta, found, nil
 }
 
+// Exists reports whether the database has been created: its metadata
+// record is present at the current revision. A Store over a missing
+// database reads as empty, so an open that must not create (SQLite's
+// mode=ro or mode=rw) checks Exists first.
+func (s *Store) Exists(ctx context.Context) (bool, error) {
+	rev, err := s.backend.Revision(ctx)
+	if err != nil {
+		return false, fmt.Errorf("sqlitevfs: exists %q: %w", s.db, err)
+	}
+	_, found, err := s.readMeta(ctx, rev)
+	return found, err
+}
+
 // ImageKey is one key a restore of the database may write, and the bytes
 // it writes there.
 type ImageKey struct {

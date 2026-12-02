@@ -133,14 +133,15 @@ func classify(flags int32, anonymous bool) fileKind {
 	}
 }
 
-func openMain(name string, params url.Values) (vfile, int32) {
+func openMain(name string, params url.Values, flags int32) (vfile, int32) {
 	reg.mu.Lock()
 	open := reg.open
 	reg.mu.Unlock()
 	if open == nil {
 		return nil, sqlite3.SQLITE_CANTOPEN
 	}
-	s, err := open(context.Background(), name, params)
+	ctx := context.Background()
+	s, err := open(ctx, name, params)
 	if err != nil || s == nil {
 		return nil, sqlite3.SQLITE_CANTOPEN
 	}
@@ -149,6 +150,17 @@ func openMain(name string, params url.Values) (vfile, int32) {
 	// opened with writers that collide only at commit.
 	if s.CheckWriterMode() != nil {
 		return nil, sqlite3.SQLITE_CANTOPEN
+	}
+	// Without SQLITE_OPEN_CREATE (mode=ro, mode=rw) a missing database
+	// fails to open, as on the OS VFS; only mode=rwc may create one.
+	if flags&sqlite3.SQLITE_OPEN_CREATE == 0 {
+		exists, err := s.Exists(ctx)
+		if err != nil {
+			return nil, resultCode(err, sqlite3.SQLITE_CANTOPEN)
+		}
+		if !exists {
+			return nil, sqlite3.SQLITE_CANTOPEN
+		}
 	}
 	return &dbFile{store: s}, sqlite3.SQLITE_OK
 }

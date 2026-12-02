@@ -181,6 +181,50 @@ func TestVFS_CreateInsertSelect(t *testing.T) {
 	}
 }
 
+// TestVFS_MissingDatabaseOpensOnlyWithCreate covers SQLite's open modes on
+// a database that does not exist: mode=rw and mode=ro fail with
+// SQLITE_CANTOPEN and create nothing; mode=rwc creates it, after which
+// mode=ro opens it.
+func TestVFS_MissingDatabaseOpensOnlyWithCreate(t *testing.T) {
+	b := newBackend(t)
+	const name = "missing.db"
+	setup(t, name, plainOpener(b, name))
+	exists := func() bool {
+		t.Helper()
+		s, err := sqlitevfs.NewStore(b, name)
+		if err != nil {
+			t.Fatalf("NewStore: %v", err)
+		}
+		ok, err := s.Exists(t.Context())
+		if err != nil {
+			t.Fatalf("Exists: %v", err)
+		}
+		return ok
+	}
+	for _, mode := range []string{"rw", "ro"} {
+		db := openDB(t, name, "&mode="+mode)
+		_, err := db.Exec("create table t(a)")
+		if code(err) != sqlite3.SQLITE_CANTOPEN {
+			t.Fatalf("mode=%s on a missing database err = %v (code %d), want SQLITE_CANTOPEN", mode, err, code(err))
+		}
+		_ = db.Close()
+		if exists() {
+			t.Fatalf("mode=%s created the database", mode)
+		}
+	}
+	rwc := openDB(t, name, "&mode=rwc")
+	mustExec(t, rwc, "create table t(a)")
+	mustExec(t, rwc, "insert into t(a) values(1)")
+	_ = rwc.Close()
+	if !exists() {
+		t.Fatal("mode=rwc did not create the database")
+	}
+	ro := openDB(t, name, "&mode=ro")
+	if n := count(t, ro, "t"); n != 1 {
+		t.Fatalf("mode=ro rows = %d, want 1", n)
+	}
+}
+
 func TestVFS_RollbackLeavesDatabaseUnchanged(t *testing.T) {
 	b := newBackend(t)
 	setup(t, "rollback.db", plainOpener(b, "rollback.db"))

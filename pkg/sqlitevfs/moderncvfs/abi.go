@@ -175,7 +175,7 @@ func xOpen(tls *libc.TLS, pVfs, zName, pFile uintptr, flags int32, pOutFlags uin
 			}
 			params.Add(libc.GoString(k), libc.GoString(sqlite3.Xsqlite3_uri_parameter(tls, zName, k)))
 		}
-		f, rc := openMain(libc.GoString(zName), params)
+		f, rc := openMain(libc.GoString(zName), params, flags)
 		if rc != sqlite3.SQLITE_OK {
 			return rc
 		}

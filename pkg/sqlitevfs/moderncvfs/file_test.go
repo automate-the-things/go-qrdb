@@ -460,7 +460,7 @@ func TestRegister_NilAndUnregisterCycle(t *testing.T) {
 	if err := Unregister(); err != nil {
 		t.Fatalf("second Unregister: %v", err)
 	}
-	if f, rc := openMain("cycle.db", url.Values{}); f != nil || rc != sqlite3.SQLITE_CANTOPEN {
+	if f, rc := openMain("cycle.db", url.Values{}, sqlite3.SQLITE_OPEN_CREATE); f != nil || rc != sqlite3.SQLITE_CANTOPEN {
 		t.Fatalf("openMain with no opener = %v, %d, want nil, SQLITE_CANTOPEN", f, rc)
 	}
 	if err := Register(saved); err != nil {
