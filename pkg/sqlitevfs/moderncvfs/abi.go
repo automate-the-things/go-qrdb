@@ -175,7 +175,18 @@ func xOpen(tls *libc.TLS, pVfs, zName, pFile uintptr, flags int32, pOutFlags uin
 			}
 			params.Add(libc.GoString(k), libc.GoString(sqlite3.Xsqlite3_uri_parameter(tls, zName, k)))
 		}
-		f, rc := openMain(libc.GoString(zName), params, flags)
+		if token := params.Get(probeParam); token != "" {
+			// A DriverName connection's binding probe: record its
+			// TLS, and open nothing.
+			bindTLS(tls, token)
+			return sqlite3.SQLITE_CANTOPEN
+		}
+		if token := params.Get(bindParam); token != "" {
+			// A DriverName connection opening its main database.
+			bindTLS(tls, token)
+			params.Del(bindParam)
+		}
+		f, rc := openMain(tls, libc.GoString(zName), params, flags)
 		if rc != sqlite3.SQLITE_OK {
 			return rc
 		}
