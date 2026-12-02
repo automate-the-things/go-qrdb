@@ -577,3 +577,56 @@ func TestRetireIntents_PermanentlyRemovedClaimantsIntentIsRetired(t *testing.T) 
 	}))
 	assert.True(t, proposed, "the admission was not decided on the surviving releases")
 }
+
+// An admission-only gate runs no refresh loop, so nothing calls recordRelease
+// after StartAdmission: the admission itself retires the intent of a claimant
+// removed after the gate started, and the replacement add is decided on the
+// surviving releases without a restart.
+func TestStartAdmission_RetiresAClaimantRemovedAfterStart(t *testing.T) {
+	t.Cleanup(release.SetForTesting("0.59.0-alpha"))
+	kv, store := newMemKV(), newLeaseStore()
+	members := threeNodes()
+	for id, addr := range map[uint64]string{1: "n1:7000", 2: "n2:7000", 3: "n3:7000", 6: "n6:7000"} {
+		store.advertiseRelease(t, id, addr, "0.59.0-alpha")
+	}
+	store.advertiseRelease(t, 4, "n4:7000", "0.58.0-alpha")
+	store.advertiseRelease(t, 5, "n5:7000", "0.60.0-alpha")
+
+	survivor := newGate(t, members)
+	require.NoError(t, survivor.StartAdmission(context.Background(), kv, store))
+
+	claimant, err := New(Config{Self: Self{ReplicaID: 3}, SystemShardID: systemShard, Members: members, RefreshInterval: time.Hour})
+	require.NoError(t, err)
+	require.NoError(t, claimant.Start(context.Background(), kv, store))
+	bind4, err := claimant.AdmitReplicaAt(systemShard, "n4:7000")
+	require.NoError(t, err)
+	created, _, err := claimant.claimRelease(bind4)
+	require.NoError(t, err)
+	stranded := []string{ReleaseIntentPrefix + "n4:7000/0.58.0-alpha/3/3"}
+	require.Equal(t, stranded, created)
+	// The claimant crashes before proposing: nothing withdraws the intent.
+	require.NoError(t, claimant.Close())
+
+	bind5, err := survivor.AdmitReplicaAt(systemShard, "n5:7000")
+	require.NoError(t, err)
+	var gap *release.GapError
+	require.ErrorAs(t, survivor.ProposeBound(context.Background(), systemShard, bind5, func(<-chan struct{}) (<-chan struct{}, error) {
+		t.Fatal("a non-adjacent add proposed past a live claimant's intent")
+		return nil, nil
+	}), &gap)
+	assert.Equal(t, stranded, intentsOf(t, kv, "n4:7000"), "the admission retired a live claimant's intent")
+
+	// The claimant is permanently removed and replaced by replica 6, after
+	// the admission-only gate started.
+	members.set(systemShard, 5, map[uint64]string{1: "n1:7000", 2: "n2:7000", 6: "n6:7000"})
+	bind5, err = survivor.AdmitReplicaAt(systemShard, "n5:7000")
+	require.NoError(t, err)
+	proposed := false
+	require.NoError(t, survivor.ProposeBound(context.Background(), systemShard, bind5, func(<-chan struct{}) (<-chan struct{}, error) {
+		proposed = true
+		return nil, nil
+	}))
+	assert.True(t, proposed, "an admission-only gate kept refusing on a removed claimant's intent")
+	assert.Empty(t, intentsOf(t, kv, "n4:7000"), "a removed claimant's intent stranded later admissions")
+	assert.False(t, survivor.Activated(GuardedWrites), "release housekeeping activated a feature on an admission-only gate")
+}

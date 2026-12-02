@@ -974,6 +974,16 @@ func (g *Gate) claimRelease(b ConfigBinding) (created []string, withdraw func(),
 	if err != nil {
 		return refuse(err)
 	}
+	// Retire the intents a committed configuration change or a recorded
+	// release has made obsolete before they are judged: an admission-only
+	// gate (StartAdmission) runs no refresh loop, so without this a removed
+	// claimant's intent would refuse every later add until a restart. The
+	// caller holds proposeMu, so the Own and idle rule never applies here.
+	keys, err := listReleases(ctx, kv)
+	if err != nil {
+		return refuse(err)
+	}
+	g.retireIntents(ctx, kv, self, parseReleases(keys))
 	prefix := ReleaseIntentPrefix + url.PathEscape(b.Candidate) + "/"
 	suffix := "/" + strconv.FormatUint(self.ReplicaID, 10) + "/" + strconv.FormatUint(b.ConfigChangeID, 10)
 	for _, rel := range b.CandidateReleases {
@@ -994,7 +1004,7 @@ func (g *Gate) claimRelease(b ConfigBinding) (created []string, withdraw func(),
 	if err != nil {
 		return refuse(err)
 	}
-	keys, err := kv.ListAll(ctx, ReleasePrefix)
+	keys, err = kv.ListAll(ctx, ReleasePrefix)
 	if err != nil {
 		return refuse(&StoreError{Op: "list releases", Err: err})
 	}
