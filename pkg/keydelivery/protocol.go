@@ -15,11 +15,13 @@
 package keydelivery
 
 import (
+	"context"
 	"crypto/tls"
 	"net"
 	"net/http"
 	"slices"
 	"sync"
+	"sync/atomic"
 )
 
 // ProtocolV1 is the TLS ALPN identifier (RFC 7301) of the first key-delivery
@@ -50,6 +52,11 @@ func Negotiated(proto string) bool {
 // handler. Registering a TLSNextProto entry turns off net/http's default
 // HTTP/2, so a server with no explicit Protocols keeps HTTP/1 and HTTP/2.
 // Call it before srv serves.
+//
+// Each negotiated connection is served by an inner HTTP/1.1 server, which
+// srv.Shutdown drains with srv: an idle kept-alive connection is closed at
+// once, an active one after its request, and a connection handed over once
+// the shutdown has begun is closed unserved.
 func ServeProtocols(srv *http.Server) {
 	if srv.Protocols == nil && srv.TLSNextProto == nil {
 		var p http.Protocols
@@ -60,8 +67,52 @@ func ServeProtocols(srv *http.Server) {
 	if srv.TLSNextProto == nil {
 		srv.TLSNextProto = make(map[string]func(*http.Server, *tls.Conn, http.Handler))
 	}
+	inner := &innerServers{live: make(map[*http.Server]struct{})}
+	srv.RegisterOnShutdown(inner.shutdown)
 	for _, proto := range Protocols {
-		srv.TLSNextProto[proto] = serveHTTP1
+		srv.TLSNextProto[proto] = inner.serveHTTP1
+	}
+}
+
+// innerServers tracks the inner servers of one outer server's negotiated
+// connections, so the outer server's Shutdown reaches them.
+type innerServers struct {
+	mu     sync.Mutex
+	closed bool
+	live   map[*http.Server]struct{}
+}
+
+// add registers s; it reports false once the outer server is shutting down.
+func (i *innerServers) add(s *http.Server) bool {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.closed {
+		return false
+	}
+	i.live[s] = struct{}{}
+	return true
+}
+
+func (i *innerServers) remove(s *http.Server) {
+	i.mu.Lock()
+	delete(i.live, s)
+	i.mu.Unlock()
+}
+
+// shutdown runs when the outer server's Shutdown starts: it refuses later
+// handovers and shuts every live inner server down. The outer Shutdown waits
+// for the handed-over connections, so its deadline bounds this; Close on the
+// outer server closes those connections outright.
+func (i *innerServers) shutdown() {
+	i.mu.Lock()
+	i.closed = true
+	live := make([]*http.Server, 0, len(i.live))
+	for s := range i.live {
+		live = append(live, s)
+	}
+	i.mu.Unlock()
+	for _, s := range live {
+		go func() { _ = s.Shutdown(context.Background()) }()
 	}
 }
 
@@ -71,7 +122,7 @@ func ServeProtocols(srv *http.Server) {
 // inner server behind a plain net.Conn, so it does not dispatch on the
 // negotiated protocol again; h (net/http's ALPN handler) still sets each
 // request's TLS state from conn.
-func serveHTTP1(outer *http.Server, conn *tls.Conn, h http.Handler) {
+func (i *innerServers) serveHTTP1(outer *http.Server, conn *tls.Conn, h http.Handler) {
 	done := make(chan struct{})
 	var once sync.Once
 	inner := &http.Server{
@@ -88,7 +139,16 @@ func serveHTTP1(outer *http.Server, conn *tls.Conn, h http.Handler) {
 			}
 		},
 	}
-	_ = inner.Serve(&oneConnListener{conn: plainConn{conn}})
+	if !i.add(inner) {
+		return
+	}
+	defer i.remove(inner)
+	l := &oneConnListener{conn: plainConn{conn}}
+	_ = inner.Serve(l)
+	if !l.handed.Load() {
+		// The inner server was shut down before it took the connection.
+		return
+	}
 	<-done
 }
 
@@ -98,8 +158,9 @@ type plainConn struct{ net.Conn }
 // oneConnListener hands out its connection once, then reports itself
 // closed, which ends Serve while the connection's own goroutine serves on.
 type oneConnListener struct {
-	conn net.Conn
-	once sync.Once
+	conn   net.Conn
+	once   sync.Once
+	handed atomic.Bool
 }
 
 func (l *oneConnListener) Accept() (net.Conn, error) {
@@ -108,6 +169,7 @@ func (l *oneConnListener) Accept() (net.Conn, error) {
 	if c == nil {
 		return nil, net.ErrClosed
 	}
+	l.handed.Store(true)
 	return c, nil
 }
 
