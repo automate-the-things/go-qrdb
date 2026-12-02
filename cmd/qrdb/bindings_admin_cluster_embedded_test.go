@@ -22,11 +22,12 @@ import (
 	"testing"
 	"time"
 
+	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
+
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/shard"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
-	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 )
 
 // TestAdminBinding_StartShardEmbeddedRaft: the desktop's embedded raft
