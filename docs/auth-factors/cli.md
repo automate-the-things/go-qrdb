@@ -169,7 +169,8 @@ qrdb barrier recovery generate --threshold 3 --so-pin-file so.pin
 ```
 
 PINs never come from argv: each comes from a no-echo prompt, an owner-only
-file (`--so-pin-file`, `--user-pin-file`, mode 0600 or stricter) or one line on
+file (`--so-pin-file`, `--user-pin-file`, mode 0600 or stricter; on Windows a
+DACL granting only you, SYSTEM and Administrators) or one line on
 stdin (`--so-pin-stdin`, `--user-pin-stdin`). `qrdb init` requires both PINs.
 **Dual control** on `qrdb barrier init` and `qrdb barrier init-shamir`: an SO
 PIN source requires a User PIN source and vice versa. `qrdb barrier init` refuses any PIN with

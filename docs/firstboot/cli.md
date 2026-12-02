@@ -13,7 +13,7 @@ default role set in a single transactional ceremony**.
 
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
-| `--so-pin-file` | string | — | file holding the Security Officer PIN (FIPS 140-3 / PCI-DSS v4 SO credential); a regular file owned by the caller, mode 0600 or stricter, one trailing newline stripped |
+| `--so-pin-file` | string | — | file holding the Security Officer PIN (FIPS 140-3 / PCI-DSS v4 SO credential); a regular file owned by the caller, mode 0600 or stricter (on Windows: owned by the caller, SYSTEM or Administrators, with a DACL that grants access only to the owner, SYSTEM and Administrators; a NULL DACL or any other allow entry is refused, fix with `icacls FILE /inheritance:r /grant:r "%USERNAME%:R"`), one trailing newline stripped |
 | `--so-pin-stdin` | bool | `false` | read the Security Officer PIN as one line from stdin |
 | `--user-pin-file` | string | — | file holding the User PIN (FIPS 140-3 / PCI-DSS v4 user credential); same file rules |
 | `--user-pin-stdin` | bool | `false` | read the User PIN as one line from stdin |

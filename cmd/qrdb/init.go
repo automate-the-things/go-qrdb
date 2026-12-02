@@ -161,7 +161,8 @@ there is no credential-less default.
 The SO PIN and user PIN are both required and never come from argv or the
 environment: on a terminal each is prompted for without echo; otherwise pass
 --so-pin-file/--user-pin-file PATH (a regular file owned by you, mode 0600 or
-stricter; one trailing newline stripped) or --so-pin-stdin/--user-pin-stdin
+stricter -- on Windows a DACL granting only you, SYSTEM and Administrators;
+one trailing newline stripped) or --so-pin-stdin/--user-pin-stdin
 (one line; at most one PIN per command). With no source and no terminal the
 command fails (PINSourceMissingError) instead of waiting on a prompt.
 

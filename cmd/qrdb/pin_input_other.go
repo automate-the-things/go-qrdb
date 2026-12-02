@@ -18,8 +18,6 @@ package main
 
 import (
 	"context"
-	"errors"
-	"os"
 )
 
 // readPasswordContext reads a line from the console fd with echo off
@@ -32,11 +30,3 @@ func readPasswordContext(ctx context.Context, fd int) ([]byte, error) {
 	}
 	return readConsolePassword(ctx, c)
 }
-
-// errPINFileUnsupported: the owner and no-follow checks a PIN file
-// needs are unix-only; elsewhere use the prompt or --<pin>-stdin.
-var errPINFileUnsupported = errors.New("PIN files are supported on unix only; use the prompt or --<pin>-stdin")
-
-func openPINFile(string) (*os.File, error) { return nil, errPINFileUnsupported }
-
-func pinFileOwner(os.FileInfo) error { return errPINFileUnsupported }
