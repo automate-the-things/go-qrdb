@@ -165,7 +165,7 @@ func LocalEngineKeepsLeases(_ database.BackendType) bool {
 // handler itself has no notion of "standalone" and would otherwise refuse
 // every protocol.OpAuditAppend this composition root receives with
 // *statemachine.ServiceNotConfiguredError.
-func NewLocalEngine(_ database.BackendType, stg storage.Storage, hub *watch.Hub, lr *lease.Lessor) (backend.SMAdapter, error) {
+func NewLocalEngine(_ database.BackendType, stg storage.Storage, hub *watch.Hub, lr *lease.Lessor, extra ...engine.MVCCOption) (backend.SMAdapter, error) {
 	mvccOpts := []engine.MVCCOption{engine.WithMVCCLogs(vlog.NewChain())}
 	if lr != nil {
 		mvccOpts = append(mvccOpts, engine.WithMVCCLessor(lr))
@@ -181,8 +181,16 @@ func NewLocalEngine(_ database.BackendType, stg storage.Storage, hub *watch.Hub,
 		mvccOpts = append(mvccOpts, engine.WithMVCCTimeSeries(tsStorage))
 	}
 
+	// extra carries a caller's own options, such as the binding store's
+	// engine-owned vector index (engine.WithMVCCVectorIndex), which the warm
+	// below loads; without one the warm is a no-op.
+	mvccOpts = append(mvccOpts, extra...)
 	eng, err := engine.NewMVCCEngine(stg, mvccOpts...)
 	if err != nil {
+		return nil, &LocalEngineError{Err: err}
+	}
+	if err := eng.WarmVectorIndex(); err != nil {
+		_ = eng.Close(context.Background())
 		return nil, &LocalEngineError{Err: err}
 	}
 	return eng, nil

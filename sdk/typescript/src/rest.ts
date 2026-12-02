@@ -1746,7 +1746,6 @@ export class RestClient implements Client {
                             distance_metric: distanceMetricToRestWire(req.distanceMetric),
                             index_type: indexTypeToRestWire(req.indexType),
                             index_config: indexParamsToWire(req.indexParams),
-                            shard_id: req.shardId,
                         }),
                     },
                 );
@@ -1760,10 +1759,10 @@ export class RestClient implements Client {
                 );
             },
             listNamespaces: async (
-                req: ListNamespacesRequest,
+                _req: ListNamespacesRequest,
             ): Promise<ListNamespacesResponse> => {
                 this.ensureConnected();
-                const resp = await this.fetchJSON<ListNamespacesResponse>(`/vector/namespaces${buildQuery({ shard_id: req.shardId })}`,
+                const resp = await this.fetchJSON<ListNamespacesResponse>('/vector/namespaces',
                 );
                 // Namespace entries that arrive as info objects carry wire
                 // enum strings; convert them to the SDK's numeric enums.
@@ -1776,7 +1775,6 @@ export class RestClient implements Client {
                 this.ensureConnected();
                 const info = await this.fetchJSON<NamespaceInfo>(`/vector/namespace/info${buildQuery({
                         namespace: req.namespace,
-                        shard_id: req.shardId,
                     })}`,
                 );
                 return normalizeVectorEnumFields(info);
@@ -1796,7 +1794,6 @@ export class RestClient implements Client {
                         namespace: req.namespace,
                         id: req.id,
                         consistency: req.consistency,
-                        shard_id: req.shardId,
                     })}`,
                 );
                 return normalizeVectorIDField(vec);
@@ -1853,7 +1850,6 @@ export class RestClient implements Client {
                         namespace: req.namespace,
                         limit: req.limit,
                         cursor: req.cursor,
-                        shard_id: req.shardId,
                     })}`,
                 );
                 // The wire answers the namespace size as total_count.
@@ -1908,7 +1904,6 @@ export class RestClient implements Client {
                             k: req.k,
                             metadataFilter: req.metadataFilters,
                             consistency: req.consistency,
-                            shardId: req.shardId,
                         }),
                     },
                 );
@@ -1941,7 +1936,6 @@ export class RestClient implements Client {
                 const resp = await this.fetchJSON<WireRebuildProgress>(`/vector/index/rebuild/progress${buildQuery({
                         namespace: req.namespace,
                         job_id: req.jobId,
-                        shard_id: req.shardId,
                     })}`,
                 );
                 return rebuildProgressFromWire(resp);
@@ -1955,7 +1949,6 @@ export class RestClient implements Client {
                     indexSizeBytes?: number;
                 }>(`/vector/index/stats${buildQuery({
                         namespace: req.namespace,
-                        shard_id: req.shardId,
                     })}`,
                 );
                 const { memoryUsageBytes, indexSizeBytes, ...rest } = stats;
@@ -1982,7 +1975,6 @@ export class RestClient implements Client {
                 const resp = await this.fetchJSON<WireCompactionProgress>(`/vector/compact/progress${buildQuery({
                         namespace: req.namespace,
                         operation_id: req.jobId,
-                        shard_id: req.shardId,
                     })}`,
                 );
                 return compactionProgressFromWire(resp);

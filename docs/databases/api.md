@@ -191,27 +191,33 @@ database's state-machine store (OD-8).
                "sharesRequired": 3, "sharesTotal": 5 } }
 ```
 
-`DatabaseInfo` gains a read-only `binding` block reporting what the resolver
-decided:
+`database info` and `database list` carry a read-only `binding` block on every
+transport, reporting what the resolver decided:
 
 ```json
-{ "name": "billing", "tenantId": "acme", "backend": "raft", "status": "open",
-  "shardId": 4107, "replicas": 3,
-  "binding": { "kind": "raft", "nodes": ["node-1", "node-2", "node-3"],
-               "encryption": "tenant+database", "generation": 1 } }
+{ "name": "orders", "tenantId": "acme", "backend": "file", "status": "open",
+  "binding": { "kind": "local", "nodes": ["node-1"],
+               "encryption": "tenant+database", "generation": 3 } }
 ```
 
-`kind` is `local` or `raft`; `nodes` is the owning node of a local binding or
-the replica nodes of a raft one; `encryption` is `node`, `tenant` or
-`tenant+database`; `generation` increments each time the name is created, so a
-dropped-and-recreated database is distinguishable from its predecessor.
+`kind` is `local` or `raft`; `nodes` names the owning node when the catalog
+records one (absent otherwise); `encryption` is the scope whose key encrypts
+the store at rest, `node` or `tenant`, with `+database` appended when the
+database has its own barrier. `generation` numbers this create of the name: a
+database dropped and created again under the same name reports a higher
+generation than the one it replaced, so a client can tell them apart.
+Generations rise but may skip values (a create that fails still uses one up).
+The block is absent when the server cannot resolve the binding. gRPC carries it
+as `DatabaseBindingInfo binding = 19` on `DatabaseInfoResponse` (`generation` is
+its field 4); the CLI table output prints it under `Binding:`.
 
-`DatabaseInfoResponse` gains a `DatabaseBindingInfo binding` message field.
+Target: a raft binding lists its replica nodes.
 Remote mode is removed (OD-9 A): there is no update-connection verb on any
 transport, no `connection` field on a create request or in `DatabaseInfo`, and
 no gRPC `DatabaseUpdateConnection` RPC; `DatabaseInfoResponse` reserves field
 11 and the name `connection`. A create or a config entry carrying `mode:
-remote` or a `connection` block is refused (invalid mode / unknown field).
+remote` or a `connection` block is refused (invalid mode / unknown field;
+REST refuses a `connection` field as an unknown field).
 
 ### Updates, scale and unseal
 

@@ -1057,7 +1057,6 @@ export class WailsClient implements Client {
                     distanceMetric: distanceMetricToIpcWire(req.distanceMetric),
                     indexType: indexTypeToIpcWire(req.indexType),
                     indexConfig: req.indexParams,
-                    shardId: req.shardId,
                 })) as Promise<CreateNamespaceResponse>;
             },
             deleteNamespace: async (req: DeleteNamespaceRequest): Promise<void> => {
@@ -1158,7 +1157,6 @@ export class WailsClient implements Client {
                     includeVectors: true,
                     includeMetadata: true,
                     consistency: req.consistency,
-                    shardId: req.shardId,
                 })) as WireSearchResponse | null;
                 return searchResponseFromWire(resp ?? {});
             },
