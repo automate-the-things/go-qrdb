@@ -163,6 +163,11 @@ type homeIndexGeneration struct {
 func (v *vectorService) homeIndex(ctx context.Context, home generationStorage, scoped string) (interfaces.HNSWIndex, error) {
 	ver, err := home.Version(ctx, scoped)
 	if err != nil {
+		if errors.Is(err, vector.ErrNamespaceNotFound) {
+			// Deleted through another node: what this node cached for it is
+			// released here, not kept until the process exits.
+			v.forgetIndex(scoped)
+		}
 		return nil, homeReadError(scoped, err)
 	}
 	v.indexMu.RLock()
@@ -196,6 +201,17 @@ func (v *vectorService) homeIndex(ctx context.Context, home generationStorage, s
 	// The rebuilt index replaces the one the index-size gauge measured.
 	v.refreshIndexSizeMetric(scoped)
 	return built, nil
+}
+
+// forgetIndex releases everything this node caches for the scoped namespace:
+// its HNSW index and the home generation that index reflects. Both go under
+// indexMu together, because homeGens holds the built index as strongly as
+// hnswIndexes does; deleting only one keeps the whole graph reachable.
+func (v *vectorService) forgetIndex(scoped string) {
+	v.indexMu.Lock()
+	delete(v.hnswIndexes, scoped)
+	delete(v.homeGens, scoped)
+	v.indexMu.Unlock()
 }
 
 // homeReadError turns a failure to read scoped's version or vectors from its

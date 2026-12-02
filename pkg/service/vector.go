@@ -1449,9 +1449,7 @@ func (v *vectorService) DeleteNamespace(ctx context.Context, req *DeleteNamespac
 			return nil, err
 		}
 
-		v.indexMu.Lock()
-		delete(v.hnswIndexes, scoped)
-		v.indexMu.Unlock()
+		v.forgetIndex(scoped)
 
 		if v.metrics != nil {
 			v.metrics.namespacesDeleted.Inc()
@@ -1474,9 +1472,7 @@ func (v *vectorService) DeleteNamespace(ctx context.Context, req *DeleteNamespac
 		return nil, vectorStorageError("delete namespace", req.Namespace, 0, err)
 	}
 
-	v.indexMu.Lock()
-	delete(v.hnswIndexes, scoped)
-	v.indexMu.Unlock()
+	v.forgetIndex(scoped)
 
 	if v.metrics != nil {
 		v.metrics.namespacesDeleted.Inc()

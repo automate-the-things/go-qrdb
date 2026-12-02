@@ -1,0 +1,69 @@
+// Copyright (c) 2026 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package service
+
+import (
+	"context"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+)
+
+// cachedHomeIndex reports whether svc still holds a cached index or a home
+// generation (which references the built index) for scoped.
+func cachedHomeIndex(t *testing.T, svc VectorService, scoped string) (index, gen bool) {
+	t.Helper()
+	v, ok := svc.(*vectorService)
+	require.True(t, ok, "svc is %T, want *vectorService", svc)
+	v.indexMu.RLock()
+	defer v.indexMu.RUnlock()
+	_, index = v.hnswIndexes[scoped]
+	_, gen = v.homeGens[scoped]
+	return index, gen
+}
+
+// TestVectorHome_DeleteNamespaceReleasesTheSearchedIndex: a home-backed
+// namespace that was searched (so this node built and cached its index) and
+// then deleted leaves nothing cached: neither the index nor the home
+// generation, which holds the same built graph.
+func TestVectorHome_DeleteNamespaceReleasesTheSearchedIndex(t *testing.T) {
+	homes := newFakeVectorHomes()
+	nodeA, _ := newHomedVectorService(t, homes)
+	nodeB, _ := newHomedVectorService(t, homes)
+	ctx := tenant.WithTenantID(context.Background(), "acme")
+	scoped := scopedNamespace("acme", "docs")
+
+	_, err := nodeA.CreateNamespace(ctx, &CreateNamespaceRequest{Namespace: "docs", Dimension: 2, DistanceMetric: "cosine"})
+	require.NoError(t, err)
+	_, err = nodeA.UpsertVector(ctx, &UpsertVectorRequest{Namespace: "docs", ID: 1, Vector: []float32{0, 1}})
+	require.NoError(t, err)
+
+	search := &SearchSimilarRequest{Namespace: "docs", QueryVector: []float32{1, 0}, K: 1}
+	for name, node := range map[string]VectorService{"A": nodeA, "B": nodeB} {
+		res, err := node.SearchSimilar(ctx, search)
+		require.NoError(t, err)
+		require.Len(t, res.Results, 1)
+		index, gen := cachedHomeIndex(t, node, scoped)
+		require.True(t, index && gen, "node %s caches the index it searched", name)
+	}
+
+	_, err = nodeA.DeleteNamespace(ctx, &DeleteNamespaceRequest{Namespace: "docs"})
+	require.NoError(t, err)
+	index, gen := cachedHomeIndex(t, nodeA, scoped)
+	require.False(t, index, "node A keeps the deleted namespace's index")
+	require.False(t, gen, "node A keeps the deleted namespace's home generation and its index")
+}
