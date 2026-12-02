@@ -195,6 +195,49 @@ func TestNamespace_KeysTheProviderNamespace(t *testing.T) {
 	}
 }
 
+// TestNamespace_LocalRootIsScopedPerDatabase pins that two databases on one
+// configured local path own distinct roots (namespaces), and that both open
+// at once, each with its own objects.
+func TestNamespace_LocalRootIsScopedPerDatabase(t *testing.T) {
+	// The configured path exists: the namespace key resolves the scoped
+	// root's parent.
+	path := t.TempDir()
+	cfg := func(name string) database.DatabaseConfig {
+		return database.DatabaseConfig{Name: name, Incarnation: "one", Backend: database.BackendObjstore,
+			Objstore: &database.DatabaseObjstoreConfig{Provider: "local", Settings: map[string]string{"path": path}}}
+	}
+	a, err := objstoredb.Namespace(cfg("a"))
+	if err != nil {
+		t.Fatalf("Namespace(a): %v", err)
+	}
+	b, err := objstoredb.Namespace(cfg("b"))
+	if err != nil {
+		t.Fatalf("Namespace(b): %v", err)
+	}
+	if a == b {
+		t.Fatalf("two databases on one local path share namespace %q", a)
+	}
+	first, err := objstoredb.Open(cfg("a"))
+	if err != nil {
+		t.Fatalf("Open(a): %v", err)
+	}
+	defer func() { _ = first.Close() }()
+	second, err := objstoredb.Open(cfg("b"))
+	if err != nil {
+		t.Fatalf("Open(b) on a's path: %v", err)
+	}
+	defer func() { _ = second.Close() }()
+	if err := first.Set([]byte("k"), []byte("a")); err != nil {
+		t.Fatalf("Set(a): %v", err)
+	}
+	if got, _ := second.Get([]byte("k")); string(got) == "a" {
+		t.Fatal("b reads a's key")
+	}
+	if cfg("a").Objstore.Settings["path"] != path {
+		t.Fatal("the configured settings were modified")
+	}
+}
+
 // TestNilObjstoreConfig_Refused pins the branches a database record with no
 // object-storage configuration takes: Open builds no engine, and Namespace
 // and ReleaseOwnerMarker refuse with the missing-configuration error.

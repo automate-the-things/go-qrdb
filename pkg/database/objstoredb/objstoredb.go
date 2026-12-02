@@ -25,6 +25,7 @@ package objstoredb
 
 import (
 	"errors"
+	"maps"
 	"strconv"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
@@ -42,7 +43,7 @@ func Open(cfg database.DatabaseConfig) (storage.Storage, error) {
 	if cfg.Objstore != nil {
 		oc = *cfg.Objstore
 	}
-	engine, err := objstore.New(oc.Provider, oc.Settings,
+	engine, err := objstore.New(oc.Provider, databaseSettings(cfg),
 		objstore.WithCredentialFiles(objstore.CredentialFiles{
 			KeyFile:    oc.KeyFile,
 			SecretFile: oc.SecretFile,
@@ -76,7 +77,7 @@ func ReleaseOwnerMarker(cfg database.DatabaseConfig) error {
 		return errNoObjstoreConfig
 	}
 	oc := *cfg.Objstore
-	return objstore.ReleaseOwnerMarkerOf(oc.Provider, oc.Settings,
+	return objstore.ReleaseOwnerMarkerOf(oc.Provider, databaseSettings(cfg),
 		objstore.WithCredentialFiles(objstore.CredentialFiles{
 			KeyFile:    oc.KeyFile,
 			SecretFile: oc.SecretFile,
@@ -103,7 +104,30 @@ func Namespace(cfg database.DatabaseConfig) (string, error) {
 	if cfg.Objstore == nil {
 		return "", errNoObjstoreConfig
 	}
-	return objstore.NamespaceKey(cfg.Objstore.Provider, cfg.Objstore.Settings)
+	return objstore.NamespaceKey(cfg.Objstore.Provider, databaseSettings(cfg))
+}
+
+// localPathSetting is the local provider's root directory setting.
+const localPathSetting = "path"
+
+// databaseSettings is the provider settings the database cfg opens with.
+// A local provider's configured path is the parent of the database's root,
+// not the root: the database owns database.DatabaseScopedPath(path, tenant,
+// name) alone, so two databases configured onto one path never share a root,
+// and one's drop reclaims nothing of the other's. Every other provider's
+// settings are used as configured.
+func databaseSettings(cfg database.DatabaseConfig) map[string]string {
+	oc := cfg.Objstore
+	if oc == nil {
+		return nil
+	}
+	root := oc.Settings[localPathSetting]
+	if oc.Provider != "local" || root == "" {
+		return oc.Settings
+	}
+	settings := maps.Clone(oc.Settings)
+	settings[localPathSetting] = database.DatabaseScopedPath(root, cfg.TenantID, cfg.Name)
+	return settings
 }
 
 // ValidateSettings is the database.ObjectStorageSettingsValidator the node

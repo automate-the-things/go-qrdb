@@ -45,6 +45,12 @@ func localObjstore(name, root string) database.DatabaseConfig {
 	}}
 }
 
+// dbRoot is the local-provider root a system-tenant database named name owns
+// under the configured path root (objstoredb scopes each database's root).
+func dbRoot(root, name string) string {
+	return database.DatabaseScopedPath(root, "", name)
+}
+
 func newManager(t *testing.T, dataDir string) *database.Manager {
 	t.Helper()
 	mgr := databasetest.NewManager(nil, dataDir, database.WithBackendFactory(objstoredb.NewBackendFactory()))
@@ -132,7 +138,7 @@ func TestManager_DropReclaimsProviderObjects(t *testing.T) {
 	if left := objects(t, root); len(left) != 0 {
 		t.Fatalf("Drop left provider objects: %v", left)
 	}
-	if left := objects(t, root+".journal"); len(left) != 0 {
+	if left := objects(t, dbRoot(root, "blobs")+".journal"); len(left) != 0 {
 		t.Fatalf("Drop left journal objects: %v", left)
 	}
 
@@ -184,7 +190,7 @@ func TestManager_DropReclaimsAClosedOrFailedBackendsObjects(t *testing.T) {
 			if left := objects(t, root); len(left) != 0 {
 				t.Fatalf("Drop left provider objects: %v", left)
 			}
-			if left := objects(t, root+".journal"); len(left) != 0 {
+			if left := objects(t, dbRoot(root, "blobs")+".journal"); len(left) != 0 {
 				t.Fatalf("Drop left journal objects: %v", left)
 			}
 		})
@@ -242,7 +248,7 @@ func TestManager_DropResumesAfterReclaimWithForeignObject(t *testing.T) {
 			if err := db.Backend().Put(ctx, []byte("key"), []byte("v")); err != nil {
 				t.Fatalf("Put: %v", err)
 			}
-			foreign := filepath.Join(root, "child", "x")
+			foreign := filepath.Join(dbRoot(root, "blobs"), "child", "x")
 			if err := os.MkdirAll(filepath.Dir(foreign), 0o700); err != nil {
 				t.Fatalf("MkdirAll: %v", err)
 			}
@@ -269,7 +275,7 @@ func TestManager_DropResumesAfterReclaimWithForeignObject(t *testing.T) {
 				switch {
 				case path == foreign:
 					foundForeign = true
-				case filepath.Dir(path) == root && strings.HasPrefix(filepath.Base(path), "qrdb-objstore-owner"):
+				case filepath.Dir(path) == dbRoot(root, "blobs") && strings.HasPrefix(filepath.Base(path), "qrdb-objstore-owner"):
 					// The owner marker (and the local provider's metadata
 					// file for it) stays while the foreign object does.
 				default:
@@ -287,7 +293,7 @@ func TestManager_DropResumesAfterReclaimWithForeignObject(t *testing.T) {
 
 			// Once the foreign object is gone, the boot's retry finishes the
 			// release and a new database can claim the namespace.
-			if err := os.RemoveAll(filepath.Join(root, "child")); err != nil {
+			if err := os.RemoveAll(filepath.Join(dbRoot(root, "blobs"), "child")); err != nil {
 				t.Fatalf("RemoveAll: %v", err)
 			}
 			if err := resumed.Close(); err != nil {
@@ -303,7 +309,7 @@ func TestManager_DropResumesAfterReclaimWithForeignObject(t *testing.T) {
 			if left := releaseLedgerFiles(t, dataDir); len(left) != 0 {
 				t.Fatalf("the completed release was not forgotten: %v", left)
 			}
-			if _, err := next.Create(localObjstore("other", root)); err != nil {
+			if _, err := next.Create(localObjstore("blobs", root)); err != nil {
 				t.Fatalf("Create onto the released namespace: %v", err)
 			}
 		})
@@ -333,9 +339,16 @@ func TestManager_DropKeepsNamespaceUntilCatalogDelete(t *testing.T) {
 	if err := mgr.Drop(ctx, "blobs"); !errors.Is(err, errCatalogDeleteFault) {
 		t.Fatalf("Drop = %v, want the catalog delete fault", err)
 	}
+	// Only another incarnation of the name reaches its root (objstoredb
+	// scopes a local root per database); the dropping one still owns it.
+	successor := localObjstore("blobs", root)
+	successor.Incarnation = "successor"
 	var owned *objstore.NamespaceOwnedError
-	if _, err := mgr.Create(localObjstore("other", root)); !errors.As(err, &owned) {
-		t.Fatalf("Create onto the dropping namespace = %v, want *NamespaceOwnedError", err)
+	if store, err := objstoredb.Open(successor); !errors.As(err, &owned) {
+		if err == nil {
+			_ = store.Close()
+		}
+		t.Fatalf("Open onto the dropping namespace = %v, want *NamespaceOwnedError", err)
 	}
 	if err := mgr.DropForTenant(ctx, "blobs"); err != nil {
 		t.Fatalf("drop retry: %v", err)
@@ -343,7 +356,7 @@ func TestManager_DropKeepsNamespaceUntilCatalogDelete(t *testing.T) {
 	if left := objects(t, root); len(left) != 0 {
 		t.Fatalf("the drop left %v", left)
 	}
-	other, err := mgr.Create(localObjstore("other", root))
+	other, err := mgr.Create(localObjstore("blobs", root))
 	if err != nil {
 		t.Fatalf("Create after the drop: %v", err)
 	}
@@ -388,13 +401,13 @@ func TestManager_FailedCreateReleasesFreshNamespace(t *testing.T) {
 			t.Fatalf("the failed create left %v", left)
 		}
 		mgr.SetKeyspaceReclaimer(nil)
-		if _, err := mgr.Create(localObjstore("other", root)); err != nil {
+		if _, err := mgr.Create(localObjstore("blobs", root)); err != nil {
 			t.Fatalf("Create after the failed create: %v", err)
 		}
 	})
 	t.Run("pre-existing data is kept", func(t *testing.T) {
 		root := filepath.Join(t.TempDir(), "objects")
-		unowned, err := objstore.New("local", map[string]string{"path": root})
+		unowned, err := objstore.New("local", map[string]string{"path": dbRoot(root, "blobs")})
 		if err != nil {
 			t.Fatalf("New: %v", err)
 		}
@@ -429,7 +442,7 @@ func TestManager_FailedCreateReleasesFreshNamespace(t *testing.T) {
 // wrote goes, so a differently named database may open the namespace.
 func TestManager_FailedCreateOntoExistingDataDropsOwnerMarker(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "objects")
-	unowned, err := objstore.New("local", map[string]string{"path": root})
+	unowned, err := objstore.New("local", map[string]string{"path": dbRoot(root, "blobs")})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -449,7 +462,7 @@ func TestManager_FailedCreateOntoExistingDataDropsOwnerMarker(t *testing.T) {
 		t.Fatalf("the failed create left %v, want %v", after, before)
 	}
 	mgr.SetKeyspaceReclaimer(nil)
-	if _, err := mgr.Create(localObjstore("other", root)); err != nil {
+	if _, err := mgr.Create(localObjstore("blobs", root)); err != nil {
 		t.Fatalf("Create of another database after the failed create: %v", err)
 	}
 }
@@ -1454,31 +1467,45 @@ func TestManager_SecondDatabaseCannotReachAnothersNamespace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create(first): %v", err)
 	}
-	if err := first.Backend().Put(ctx, []byte("key"), []byte("v")); err != nil {
-		t.Fatalf("Put: %v", err)
+	if err := first.Backend().Put(ctx, []byte("key"), []byte("v1")); err != nil {
+		t.Fatalf("Put(first): %v", err)
+	}
+	// A second database configured onto the same local path opens its own
+	// root under it, never first's.
+	second, err := mgr.Create(localObjstore("second", root))
+	if err != nil {
+		t.Fatalf("Create(second) on first's path: %v", err)
+	}
+	if got, _ := second.Backend().Get(ctx, []byte("key")); string(got) == "v1" {
+		t.Fatal("second reads first's key")
+	}
+	if err := second.Backend().Put(ctx, []byte("key"), []byte("v2")); err != nil {
+		t.Fatalf("Put(second): %v", err)
+	}
+	if got, err := first.Backend().Get(ctx, []byte("key")); err != nil || string(got) != "v1" {
+		t.Fatalf("first Get = %q, %v; want v1", got, err)
 	}
 
-	_, err = mgr.Create(localObjstore("second", root))
-	// Open in this process by first, the namespace refuses second before
-	// its owner marker is read; either refusal keeps first's objects.
-	var owned *objstore.NamespaceOwnedError
-	var inUse *objstore.NamespaceInUseError
-	if !errors.As(err, &owned) && !errors.As(err, &inUse) {
-		t.Fatalf("Create(second) on first's path = %v, want an objstore owner refusal", err)
-	}
-	if _, err := mgr.Get("second"); err == nil {
-		t.Fatal("the refused database is served")
-	}
-	got, err := first.Backend().Get(ctx, []byte("key"))
-	if err != nil || string(got) != "v" {
-		t.Fatalf("first Get = %q, %v; want v", got, err)
-	}
-
+	// Dropping first leaves every object of second's readable.
 	if err := mgr.Drop(ctx, "first"); err != nil {
 		t.Fatalf("Drop(first): %v", err)
 	}
-	if _, err := mgr.Create(localObjstore("second", root)); err != nil {
-		t.Fatalf("Create(second) after first's drop: %v", err)
+	if left := objects(t, dbRoot(root, "first")); len(left) != 0 {
+		t.Fatalf("Drop(first) left %v", left)
+	}
+	if got, err := second.Backend().Get(ctx, []byte("key")); err != nil || string(got) != "v2" {
+		t.Fatalf("second Get after first's drop = %q, %v; want v2", got, err)
+	}
+	if err := mgr.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	store, err := objstoredb.Open(localObjstore("second", root))
+	if err == nil {
+		defer func() { _ = store.Close() }()
+	}
+	var owned *objstore.NamespaceOwnedError
+	if !errors.As(err, &owned) {
+		t.Fatalf("Open of second's root by another incarnation after first's drop = %v; want *NamespaceOwnedError (second still owns it)", err)
 	}
 }
 
@@ -1532,7 +1559,7 @@ func TestManager_ListForTenantDoesNotReopenADatabaseDroppedMidListing(t *testing
 	if hasOwnerMarker(t, root) {
 		t.Fatalf("the listing wrote an owner marker for a dropped database: %v", objects(t, root))
 	}
-	if _, err := mgr.Create(localObjstore("other", root)); err != nil {
+	if _, err := mgr.Create(localObjstore("blobs", root)); err != nil {
 		t.Fatalf("Create on the dropped database's namespace: %v", err)
 	}
 }
