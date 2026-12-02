@@ -137,3 +137,36 @@ func TestSQLiteAdmission_MovePrefixRefusalKeepsNoStorageBytes(t *testing.T) {
 		})
 	}
 }
+
+// TestSQLiteKeyGuard_RefusedKVWritesKeepNoStorageBytes: a KV write into a
+// SQLite database's keys is refused by the key guard before anything is
+// proposed, so the storage-byte quota outside it gives the reservation
+// back, however often the write repeats.
+func TestSQLiteKeyGuard_RefusedKVWritesKeepNoStorageBytes(t *testing.T) {
+	const key = "sqlite/app/meta"
+	value := []byte("a nonempty value the quota reserves bytes for")
+	for name, scene := range lockScenesWith {
+		t.Run(name, func(t *testing.T) {
+			q := admittedQuotaScene(t, scene, &admitFakes{allowed: true})
+			kv, err := q.registry.KVService(lockTenantA, lockTestDB)
+			if err != nil {
+				t.Fatalf("KVService: %v", err)
+			}
+			before := q.acct.Usage(lockTenantA)
+			for i := range refusedAttempts {
+				writes := map[string]error{"Put": kv.Put(t.Context(), key, value)}
+				_, writes["PutIfAbsent"] = kv.PutIfAbsent(t.Context(), key, value)
+				_, writes["CompareAndSwap"] = kv.CompareAndSwap(t.Context(), key, []byte("x"), value)
+				for op, err := range writes {
+					var owned *service.SQLiteKeyError
+					if !errors.As(err, &owned) || !errors.Is(err, service.ErrNotStored) {
+						t.Fatalf("attempt %d: %s = %v, want a not-stored SQLiteKeyError", i, op, err)
+					}
+				}
+			}
+			if after := q.acct.Usage(lockTenantA); after != before {
+				t.Fatalf("storage usage after %d refused writes = %d, want %d", refusedAttempts, after, before)
+			}
+		})
+	}
+}

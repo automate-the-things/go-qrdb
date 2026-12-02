@@ -88,6 +88,11 @@ func (e *SQLiteKeyError) Error() string {
 	return fmt.Sprintf("kv: key %q belongs to a SQLite database and is written only through the SQLite VFS", e.Key)
 }
 
+// Is reports the refusal as ErrNotStored: the key guards raise it before
+// delegating, so nothing was proposed and a quota wrapper outside the guard
+// gives the write's reservation back.
+func (e *SQLiteKeyError) Is(target error) bool { return target == ErrNotStored }
+
 func (e *ReservedKeyError) Error() string {
 	if e.Range {
 		return fmt.Sprintf("kv: delete range overlaps the reserved verifiable-log keyspace %q", e.Key)
