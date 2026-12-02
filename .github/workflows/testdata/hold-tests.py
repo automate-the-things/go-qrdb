@@ -20,7 +20,7 @@ steps themselves under bash:
           the hold; it runs only on a pull_request whose preflight
           succeeded with verdict held; `Fail closed on any non-success`
           runs only when it skipped and has no held branch.
-  R0-R21  automerge v13.7's `Restart a held CI run` step, with a fake gh on
+  R0-R24b automerge v13.8's `Restart a held CI run` step, with a fake gh on
           PATH: the completion path (workflow_run) re-runs a held run whose
           PR no longer holds it, a hold removed while the run was in flight
           included; the unlabeled path leaves a run in flight to it; runs
@@ -323,11 +323,18 @@ def jobs(gate_step="success", others="skipped", preflight="success", fail_closed
 
 def live_pr(labels=(), draft=False, state="clean", pr_state="open", head=HEAD):
     return {"state": pr_state, "draft": draft, "mergeable_state": state,
-            "head": {"sha": head}, "labels": [{"name": n} for n in labels]}
+            "head": {"sha": head, "ref": "feature", "repo": {"full_name": REPO}},
+            "labels": [{"name": n} for n in labels]}
+
+
+def ci_run(i, pr=7, branch="feature", repo=REPO):
+    """A CI run in the head's runs list: pr names its PR, None names none."""
+    return {"id": i, "pull_requests": [] if pr is None else [{"number": pr}],
+            "head_branch": branch, "head_repository": {"full_name": repo}}
 
 
 def restart_cases(am):
-    """R1-R21: automerge v13.7's `Restart a held CI run` step against a fake gh."""
+    """R1-R24b: automerge v13.8's `Restart a held CI run` step against a fake gh."""
     script = step_script(am, "Re-run the head's held CI run")
     check(script is not None and "${{" not in script, "R0 the restart step's script is found and reads only env")
     if script is None:
@@ -339,7 +346,7 @@ def restart_cases(am):
     list_api = f"repos/{REPO}/actions/workflows/ci.yml/runs"
 
     def base(gate_step="success", attempt=1, status="completed", pr=None, runs=(100,), **kw):
-        return {("GET", list_api): [(200, {"workflow_runs": [{"id": i} for i in runs]})],
+        return {("GET", list_api): [(200, {"workflow_runs": [ci_run(i) for i in runs]})],
                 ("GET", run_api): [(200, {"status": status, "run_attempt": attempt})],
                 ("GET", jobs_api): [(200, jobs(gate_step, **kw))],
                 ("GET", pr_api): [(200, pr if pr is not None else live_pr())],
@@ -376,7 +383,7 @@ def restart_cases(am):
     out, calls = run_restart(script, "workflow_run", {**base("success"), pulls_api: [(200, [open_pr(8, sha="b" * 40)])]}, pr="")
     check(not reran(calls) and "0 open pull requests" in out and "::notice::" in out,
           f"R11 a run that names no PR and matches no open PR is not re-run (notice): {out[-300:]}")
-    lst = {("GET", list_api): [(200, {"workflow_runs": [{"id": 100}]})]}
+    lst = {("GET", list_api): [(200, {"workflow_runs": [ci_run(100)]})]}
     out, calls = run_restart(script, "pull_request_target", {**base("success", status="in_progress"), **lst})
     check(not reran(calls) and "its completion restarts it" in out, f"R12 needs-owner removed while the run is in progress leaves it to its completion: {out[-300:]}")
     out, calls = run_restart(script, "pull_request_target", {**base("failure"), **lst})
@@ -387,7 +394,8 @@ def restart_cases(am):
     out, calls = run_restart(script, "workflow_run", b)
     check(reran(calls) and "already re-run" in out and "::warning::" not in out,
           f"R14 both paths racing: a refused re-run of a run already re-running is no warning: {out[-300:]}")
-    out, calls = run_restart(script, "pull_request_target", {("GET", list_api): [(200, {"workflow_runs": []})]})
+    out, calls = run_restart(script, "pull_request_target", {("GET", list_api): [(200, {"workflow_runs": []})],
+                                                             ("GET", pr_api): [(200, live_pr())]})
     check(not reran(calls) and "no CI run" in out, f"R15 needs-owner removed with no CI run on the head restarts nothing: {out[-300:]}")
 
     # v13.7: only the newest CI run on the head is re-run.
@@ -399,7 +407,7 @@ def restart_cases(am):
     check(reran(calls) and lst_get in calls and calls.index(lst_get) < calls.index(f"POST {run_api}/rerun"),
           f"R17 a held run that is the newest on its head, its hold clear, is re-run after the runs are listed: {calls}")
     b = base("failure")
-    b[("GET", list_api)] = [(200, {"workflow_runs": [{"id": 100}]}), (200, {"workflow_runs": [{"id": 100}, {"id": 102}]})]
+    b[("GET", list_api)] = [(200, {"workflow_runs": [ci_run(100)]}), (200, {"workflow_runs": [ci_run(100), ci_run(102)]})]
     out, calls = run_restart(script, "pull_request_target", b)
     check(not reran(calls) and "CI run 102 is newer" in out,
           f"R18 the unlabeled path checks again before the re-run: a run started since is left alone: {out[-300:]}")
@@ -417,6 +425,27 @@ def restart_cases(am):
     out, calls = run_restart(script, "workflow_run", {**base("failure"), ("GET", list_api): [(500, {})]})
     check(not reran(calls) and "::warning::" in out,
           f"R21a the head's CI runs cannot be read before the re-run: no re-run (warning): {out[-300:]}")
+
+    # v13.8: PR #7 (A) and PR #8 (B) share the head commit; only #7's runs count.
+    def shared(*runs):
+        b = base("failure")
+        b[("GET", list_api)] = [(200, {"workflow_runs": list(runs)})]
+        return b
+    out, calls = run_restart(script, "pull_request_target", shared(ci_run(100), ci_run(101, pr=8, branch="other")))
+    check(reran(calls) and "re-running held CI run 100" in out,
+          f"R22 needs-owner removed from A while B has a newer unheld run on the shared commit: A's held run is re-run: {out[-300:]}")
+    out, calls = run_restart(script, "workflow_run", shared(ci_run(100), ci_run(101, pr=8, branch="other")))
+    check(reran(calls) and "newer" not in out,
+          f"R23 A's held run completes while B has a newer run on the shared commit: A's run is restarted: {out[-300:]}")
+    out, calls = run_restart(script, "workflow_run", shared(ci_run(100), ci_run(101, pr=None, branch="other"),
+                                                            ci_run(102, pr=None, repo="fork/qrdb")))
+    check(reran(calls), f"R24 runs naming no PR from another branch or another repository are not A's: A's run is re-run: {out[-300:]}")
+    out, calls = run_restart(script, "workflow_run", shared(ci_run(100), ci_run(103, pr=None)))
+    check(not reran(calls) and "CI run 103 is newer than held CI run 100" in out,
+          f"R24a a run naming no PR from A's head branch and repository is A's: the newer one stops the restart: {out[-300:]}")
+    out, calls = run_restart(script, "pull_request_target", {**shared(ci_run(100)), ("GET", pr_api): [(500, {})]})
+    check(not reran(calls) and "::warning::PR #7 could not be read" in out,
+          f"R24b needs-owner removed and the PR cannot be read: no re-run (warning): {out[-300:]}")
 
 def qrdb_signatures_cases(text, am):
     """CUSTOMIZE (go-qrdb): Q1-Q4. go-qrdb keeps a local `signatures:` job in
@@ -446,8 +475,8 @@ def qrdb_signatures_cases(text, am):
                           {"name": "Row [one SPEC row per pull request]", "conclusion": "skipped", "steps": []},
                           {"name": "Devcontainer images", "conclusion": "skipped", "steps": []}]
         # automerge v13.7 lists the head's CI runs before the re-run; run 100
-        # is the newest.
-        return {("GET", f"repos/{REPO}/actions/workflows/ci.yml/runs"): [(200, {"workflow_runs": [{"id": 100}]})],
+        # is the newest of PR #7's (v13.8).
+        return {("GET", f"repos/{REPO}/actions/workflows/ci.yml/runs"): [(200, {"workflow_runs": [ci_run(100)]})],
                 ("GET", run_api): [(200, {"status": "completed", "run_attempt": 1})],
                 ("GET", run_api + "/jobs"): [(200, j)],
                 ("GET", f"repos/{REPO}/pulls/7"): [(200, live_pr())],
