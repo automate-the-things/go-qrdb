@@ -79,14 +79,13 @@ in place of proxy.golang.org and sum.golang.org; nothing reaches the network.
         an edit moved within its function, one moved in a file with no
         function context and a v5.10.3 ctx= carry nothing either (v5.10.4),
         while the no-context edit at the same lines carries; a label
-        just added to change the route reviews again; two rounds without a
-        standing approval end skip=round-limit, red, nothing posted, no
-        label (v5.14.4), also when the latest is dismissed and when the
-        markers predate round=; `needs-coordinator` allows COORDINATOR_TURNS
-        more rounds (default 3), then skip=round-limit again;
-        COORDINATOR_TURNS 0 stops at round 2; `needs-owner` reviews nothing
-        and hands nothing on (v5.14.4);
-        COORDINATOR_TURNS not a number dies; re-adding `code-review` starts
+        just added to change the route reviews again; five rounds without a
+        standing approval end skip=round-limit on an unchanged head, red,
+        nothing posted, no label (v5.14.4; five since v5.14.5), also when
+        the latest is dismissed and when the markers predate round=; two,
+        three and four rounds run the next round; a leftover
+        `needs-coordinator` changes nothing (v5.14.5); `needs-owner`
+        reviews nothing and hands nothing on (v5.14.4); re-adding `code-review` starts
         over, and a standing approval lets the next round run; another
         login's marker and a review without a marker do not count;
         v5.10.6 (Codex's P1 at go-xkms #2026): with the real pr_diff, a PR
@@ -445,7 +444,7 @@ def part_d(tmp):
     Pc = patch_id(DIFF.replace("b := 3", "b := 5") % (10, 10))
 
     def run(name, reviews, diff=DIFF % (10, 10), forge="github", again="", labels=("code-review", "task:ready"),
-            action="synchronize", label="", rc=0, out=None, post=None, turns="3", absent=(), live=None,
+            action="synchronize", label="", rc=0, out=None, post=None, absent=(), live=None,
             live_state="open", pulls=None, live_base="main", live_labels=None, timeline=(), have=None):
         w = tempfile.mkdtemp(prefix="d3-", dir=tmp)
         json.dump(list(labels if live_labels is None else live_labels), open(os.path.join(w, "have"), "w"))
@@ -490,7 +489,7 @@ def part_d(tmp):
             """) + hold + relab + getdiff
         env = dict(os.environ, WORK=w, GITHUB_OUTPUT=gho, DFILE=dfile, R=json.dumps(reviews), FORGE=forge,
                    REVIEWER="bot", EVENT_SHA=C, PR_NUM="7", AGAIN=again, LABELS=json.dumps(list(labels)),
-                   EVENT_ACTION=action, EVENT_LABEL=label, COORDINATOR_TURNS=turns,
+                   EVENT_ACTION=action, EVENT_LABEL=label,
                    LIVE=live or C, LIVE_STATE=live_state, LIVE_BASE=live_base, BASE_REF="main",
                    TL=json.dumps(list(timeline)))
         if pulls is not None:
@@ -511,8 +510,8 @@ def part_d(tmp):
             ok = ok and json.load(open(os.path.join(w, "have"))) == list(have)
         check("D3 " + name, ok, (p.returncode, o, sj, p.stdout[-300:], p.stderr[-300:]))
 
-    run("a first review is round 1 of 2, keyed by the patch and its ctx", [],
-        out={"round": "1", "limit": "2", "patch_id": P1, "hunk_ctx": X1}, absent=("stop",))
+    run("a first review is round 1 of 5, keyed by the patch and its ctx (v5.14.5)", [],
+        out={"round": "1", "limit": "5", "patch_id": P1, "hunk_ctx": X1}, absent=("stop",))
     run("no diff from the forge keys by head, round 1", [], diff=None,
         out={"round": "1", "patch_id": "", "hunk_ctx": ""})
     carried = lambda ev: lambda sj: (sj["event"] == ev and sj["commit_id"] == C and sj["body"].startswith(
@@ -575,25 +574,24 @@ def part_d(tmp):
     two = [rv(5, A, "CHANGES_REQUESTED", body("REQUEST_CHANGES", A, Pb, 1)),
            rv(6, C, "CHANGES_REQUESTED", body("REQUEST_CHANGES", C, Pc, 2))]
     # v5.12.12 (ruling 1087 (3)): the latest verdict is at EVENT_SHA, so no
-    # pushed fix is pending and the round limit applies.
-    run("two rounds, latest a rejection: skip=round-limit, red, nothing posted, no label (v5.14.4)", two,
-        rc=1, out={"skip": "round-limit"})
-    nc = ("code-review", "task:ready", "needs-coordinator")
-    run("needs-coordinator: round 3 of 2 + COORDINATOR_TURNS (5)", two, labels=nc,
+    # pushed fix is pending and the round limit applies from round 5
+    # (v5.14.5).
+    run("two rounds, latest a rejection on this head: round 3 of 5 runs (v5.14.5)", two,
         out={"round": "3", "limit": "5"}, absent=("stop", "skip"))
-    run("needs-coordinator, COORDINATOR_TURNS 1: round 3 of 3", two, labels=nc, turns="1",
-        out={"round": "3", "limit": "3"})
     hd = lambda k, n: C if k == n else (B if k % 2 else A)
     rounds = lambda n: [rv(4 + k, hd(k, n), "CHANGES_REQUESTED",
                            body("REQUEST_CHANGES", hd(k, n), "", k)) for k in range(1, n + 1)]
-    run("needs-coordinator, four rounds rejected: round 5 runs", rounds(4), labels=nc,
-        out={"round": "5", "limit": "5"})
-    run("needs-coordinator, five rounds rejected: skip=round-limit, no label (v5.14.4)", rounds(5), labels=nc,
-        rc=1, out={"skip": "round-limit"})
-    run("three rounds rejected and needs-coordinator taken off: skip=round-limit, no label (v5.14.4)", rounds(3),
-        rc=1, out={"skip": "round-limit"})
-    run("COORDINATOR_TURNS 0 with needs-coordinator: two rounds rejected stop, no label (v5.14.4)", two, turns="0", labels=nc,
-        rc=1, out={"skip": "round-limit"})
+    run("three rounds rejected, the same head: round 4 of 5 runs (v5.14.5)", rounds(3),
+        out={"round": "4", "limit": "5"}, absent=("skip",))
+    run("four rounds rejected, the same head: round 5 of 5 runs (v5.14.5)", rounds(4),
+        out={"round": "5", "limit": "5"}, absent=("skip",))
+    run("five rounds rejected, the same head: skip=round-limit, red, nothing posted, no label (v5.14.5)", rounds(5),
+        rc=1, out={"skip": "round-limit"}, absent=("round",))
+    nc = ("code-review", "task:ready", "needs-coordinator")
+    run("a leftover needs-coordinator, four rounds: round 5 of 5, the limit unchanged (v5.14.5)", rounds(4), labels=nc,
+        out={"round": "5", "limit": "5"}, absent=("skip",))
+    run("a leftover needs-coordinator, five rounds: skip=round-limit, the limit unchanged (v5.14.5)", rounds(5), labels=nc,
+        rc=1, out={"skip": "round-limit"}, absent=("round",))
     # v5.10.8 (ruling 416; Codex's P1 on v5.10.7 at go-qrdb #1436): the
     # count starts over only on evidence of the owner, never on the label's
     # absence alone. The latest of rounds(5) is review 9, submitted 10:09Z.
@@ -601,8 +599,6 @@ def part_d(tmp):
         event="unlabeled", label=dict(name=lab), actor=dict(login=login, type=typ), created_at=at)
     run("needs-owner absent after five rounds, no removal in the timeline: no reset, no label (v5.10.8, v5.14.4)",
         rounds(5), rc=1, out={"skip": "round-limit"}, absent=("round",))
-    run("COORDINATOR_TURNS 0, needs-owner absent after two rounds, no evidence: no reset (v5.10.8)", two,
-        turns="0", rc=1, out={"skip": "round-limit"}, absent=("round",))
     run("needs-owner taken off by an agent principal: no reset (v5.10.8)", rounds(5),
         timeline=[unl("agent-example", "2026-11-09T11:00:00Z")], rc=1,
         out={"skip": "round-limit"}, absent=("round",))
@@ -613,11 +609,14 @@ def part_d(tmp):
         timeline=[unl("owner", "2026-11-09T10:08:00Z")], rc=1,
         out={"skip": "round-limit"}, absent=("round",))
     run("another label taken off by a person: no reset (v5.10.8)", rounds(5),
-        timeline=[unl("owner", "2026-11-09T11:00:00Z", lab="needs-coordinator")], rc=1,
+        timeline=[unl("owner", "2026-11-09T11:00:00Z", lab="ci:full")], rc=1,
         out={"skip": "round-limit"}, absent=("round",))
-    run("needs-owner taken off by a person after the latest verdict: round 1 of 2 again (v5.10.8)", rounds(5),
+    run("needs-owner taken off by a person after the latest verdict: round 1 of 5 again (v5.10.8)", rounds(5),
         timeline=[unl("agent-example", "2026-11-09T10:30:00Z"), unl("owner", "2026-11-09T11:00:00Z")],
-        out={"round": "1", "limit": "2"}, absent=("skip", "stop"))
+        out={"round": "1", "limit": "5"}, absent=("skip", "stop"))
+    run("a person's needs-owner removal with a leftover needs-coordinator: round 1 again (v5.14.5)", rounds(5),
+        labels=nc, timeline=[unl("owner", "2026-11-09T11:00:00Z")],
+        out={"round": "1", "limit": "5"}, absent=("skip", "stop"))
     run("the timeline is not evidence on Gitea: no reset (v5.10.8)", rounds(5), forge="gitea",
         timeline=[unl("owner", "2026-11-09T11:00:00Z")], rc=1,
         out={"skip": "round-limit"}, absent=("round",))
@@ -626,9 +625,9 @@ def part_d(tmp):
     ors = ("code-review", "task:ready", "owner-resume")
     gh_add = lambda i, at: dict(id=i, event="labeled", label=dict(name="owner-resume"), created_at=at)
     gt_add = lambda i, at: dict(id=i, type="label", body="1", label=dict(name="owner-resume"), created_at=at)
-    run("the owner-resume label: round 1 of 2 again; the guard leaves the label for the post (v5.10.9)",
+    run("the owner-resume label: round 1 of 5 again; the guard leaves the label for the post (v5.10.9)",
         rounds(5), labels=ors, timeline=[gh_add(41, "2026-11-09T11:00:00Z")],
-        out={"round": "1", "limit": "2", "owner_resume": "label", "owner_resume_id": "41"},
+        out={"round": "1", "limit": "5", "owner_resume": "label", "owner_resume_id": "41"},
         absent=("skip", "stop"), have=["code-review", "task:ready", "owner-resume"])
     run("owner-resume on Gitea: round 1 again, the label left for the post (v5.10.9)", rounds(5), forge="gitea",
         labels=ors, timeline=[gt_add(42, "2026-11-09T06:00:00-05:00")],
@@ -650,18 +649,26 @@ def part_d(tmp):
     run("needs-owner holds over a re-added code-review, no label (v5.14.4)", two,
         action="labeled", label="code-review", labels=("code-review", "task:ready", "needs-owner"), rc=1,
         out={"skip": "needs-owner"})
-    run("COORDINATOR_TURNS not a number dies", [], turns="three", rc=7, absent=("round",))
     run("re-adding code-review starts over at round 1", two, action="labeled", label="code-review",
         out={"round": "1"})
     run("two rounds, latest a standing approval: the next round runs",
         two[:1] + [rv(6, B, "APPROVED", body("APPROVED", B, Pc, 2))], out={"round": "3"})
-    run("two rounds, latest dismissed: skip=round-limit",
+    run("two rounds, latest dismissed: round 3 runs (v5.14.5)",
         two[:1] + [rv(6, C, "APPROVED", body("APPROVED", C, Pc, 2), dismissed=True)],
+        out={"round": "3"}, absent=("skip",))
+    run("five rounds, latest dismissed on this head: skip=round-limit",
+        rounds(4) + [rv(9, C, "APPROVED", body("APPROVED", C, "", 5), dismissed=True)],
         rc=1, out={"skip": "round-limit"})
     legacy = lambda sha: "<!-- codex-review:verdict head=%s -->\n## Codex review: Request changes\n" % sha
-    run("markers before round= count one round per head: skip=round-limit",
-        [rv(5, A, "CHANGES_REQUESTED", legacy(A)), rv(6, C, "REQUEST_CHANGES", legacy(C))],
+    D, E = "d" * 40, "e" * 40
+    run("markers before round= count one round per head: five heads, skip=round-limit",
+        [rv(5, A, "CHANGES_REQUESTED", legacy(A)), rv(6, B, "CHANGES_REQUESTED", legacy(B)),
+         rv(7, D, "CHANGES_REQUESTED", legacy(D)), rv(8, E, "CHANGES_REQUESTED", legacy(E)),
+         rv(9, C, "REQUEST_CHANGES", legacy(C))],
         rc=1, out={"skip": "round-limit"})
+    run("markers before round= count one round per head: two heads, round 3",
+        [rv(5, A, "CHANGES_REQUESTED", legacy(A)), rv(6, C, "REQUEST_CHANGES", legacy(C))],
+        out={"round": "3"}, absent=("skip",))
     run("another login's marker and an unmarked review do not count",
         [rv(5, A, "CHANGES_REQUESTED", legacy(A), u="other"), rv(6, B, "CHANGES_REQUESTED", "plain"),
          rv(7, B, "CHANGES_REQUESTED", legacy(B))], out={"round": "2"})

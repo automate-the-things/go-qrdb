@@ -274,7 +274,7 @@ def main():
     block = once(r'\n(          resume_id=""\n.*?\n          fi\n)          # v5\.10\.7: THE OWNER RESUMES\.',
                  guard, "the owner-resume reconcile block")
     check("C the reconcile block is outside the round-limit branch (every run)",
-          guard.find(block) < guard.find('if [ "$done_rounds" -ge "$last_round" ]'), True)
+          guard.find(block) < guard.find('if [ "$done_rounds" -ge "$limit" ] && [ "$latest" != APPROVED ]; then'), True)
     check("C the guard takes owner-resume off in one place only",
           len(re.findall(r'relabel "[^"]*" owner-resume', guard)), 1)
     case = once(r"(case \"\$\(jq -r '\.fresh' <<<\"\$ores\"\)\" in\n.*?\n\s*esac)", block, "the reconcile case")

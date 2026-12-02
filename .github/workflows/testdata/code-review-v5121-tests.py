@@ -19,11 +19,12 @@ reaches the network.
      reused when this run's review job failed or the PR carries needs-owner
      (v5.14.4: needs-coordinator is no hold).
   R. THE RESUME (ruling 799). The guard's resume block, run under bash: a
-     fresh owner-resume restarts the count with needs-coordinator on or off;
-     without one, needs-coordinator keeps the count; a person's removal of
-     needs-owner resumes only with needs-coordinator off.
-  P. THE POSTING STEP takes owner-resume and needs-coordinator off when it
-     files a resumed round's verdict, and neither otherwise.
+     fresh owner-resume restarts the count, with a leftover needs-coordinator
+     on or off; without one the count stands; a person's removal of
+     needs-owner resumes, and since v5.14.5 a leftover needs-coordinator no
+     longer blocks it.
+  P. THE POSTING STEP takes owner-resume off when it files a resumed round's
+     verdict, and nothing otherwise (v5.14.5: never needs-coordinator).
   M. THE RE-ARM STEP (v5.12.0), run end to end: it arms auto-merge pinned to
      the approved head; on GitHub's "clean status" refusal it squash-merges
      pinned to that head (v5.14.1: after reading that the base branch has
@@ -249,9 +250,9 @@ def main():
 
     # R
     guard = step(review, "Check the container, the request, the head and any standing verdict")
-    m = re.search(r"\n((?:          # v5\.12\.1 \(ruling 799\)[^\n]*\n(?:          #[^\n]*\n)*          coordinator=0\n.*?)?"
-                  r"          if \[ \"\$done_rounds\" -ge \"\$last_round\" \].*?\n          fi\n)"
-                  r"          if \[ \"\$done_rounds\" -ge \"\$limit\" \]", guard, re.S)
+    m = re.search(r"\n(          if \[ \"\$done_rounds\" -ge \"\$limit\" \] && \[ \"\$latest\" != APPROVED \]; then\n.*?\n          fi\n)"
+                  r"          if \[ \"\$done_rounds\" -ge \"\$limit\" \] && \[ \"\$latest\" != APPROVED \] && \[ \"\$head_moved\"",
+                  guard, re.S)
     if not m:
         fatal("the guard's resume block")
     resume_block = "\n".join(line[10:] for line in m.group(1).split("\n")) + "\n"
@@ -268,7 +269,7 @@ def main():
                       "die() { echo \"die: $*\" >&2; exit 4; }\n"
                       f"labels='{json.dumps(list(labels))}'\n"
                       f"resume_id='{resume_id}'\n"
-                      "done_rounds=5; last_round=5; latest=REQUEST_CHANGES\n"
+                      "done_rounds=5; limit=5; latest=REQUEST_CHANGES\n"
                       "hist='[{\"at\":\"2026-11-17T01:00:00Z\"}]'\n"
                       + resume_block + "echo \"DONE=$done_rounds\"\n")
             out = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False,
@@ -281,13 +282,13 @@ def main():
 
     done, out = resume(["code-review", "needs-coordinator", "owner-resume"], resume_id="901")
     check(done == "0" and "owner_resume=label" in out and "owner_resume_id=901" in out,
-          "R1 a fresh owner-resume with needs-coordinator on restarts the count (ruling 799)")
+          "R1 a fresh owner-resume with a leftover needs-coordinator restarts the count (ruling 799)")
     done, out = resume(["code-review", "owner-resume"], resume_id="902")
-    check(done == "0" and "owner_resume=label" in out, "R2 a fresh owner-resume with needs-coordinator off restarts it")
+    check(done == "0" and "owner_resume=label" in out, "R2 a fresh owner-resume restarts it")
     done, out = resume(["code-review", "needs-coordinator"])
-    check(done == "5" and "owner_resume" not in out, "R3 needs-coordinator and no resume: the count stands")
+    check(done == "5" and "owner_resume" not in out, "R3 a leftover needs-coordinator and no resume: the count stands")
     done, out = resume(["code-review", "needs-coordinator"], person=True)
-    check(done == "5", "R4 a person's needs-owner removal does not resume with needs-coordinator on")
+    check(done == "0", "R4 a person's needs-owner removal resumes with a leftover needs-coordinator on (v5.14.5)")
     done, out = resume(["code-review"], person=True)
     check(done == "0" and "owner_resume" not in out, "R5 a person's needs-owner removal resumes with it off")
 
@@ -306,8 +307,8 @@ def main():
             fatal(f"posting block exit {out.returncode}: {out.stderr.strip()}")
         return re.findall(r"drop=\[([^\]]*)\]", out.stdout)
 
-    check(sorted(posting("label")) == ["needs-coordinator", "owner-resume"],
-          "P1 a resumed round's verdict takes owner-resume and needs-coordinator off")
+    check(posting("label") == ["owner-resume"],
+          "P1 a resumed round's verdict takes owner-resume off, and no other label (v5.14.5)")
     check(posting("") == [], "P2 any other verdict takes neither off")
 
     # M

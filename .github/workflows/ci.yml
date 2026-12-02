@@ -951,6 +951,10 @@ jobs:
       - name: Code review workflow tests (v5.14.4)
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-v5144-tests.py .github/workflows/code-review.yml
+      # code-review v5.14.5: five review rounds, no needs-coordinator, the gate names the true cause.
+      - name: Code review workflow tests (v5.14.5)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/code-review-v5145-tests.py .github/workflows/code-review.yml
       # v1.70 / automerge v13.6: the hold step, the guard, CI Gate's held step
       # and automerge's restart of a held run (and go-qrdb's Signatures job).
       - name: Hold tests (v1.70)
