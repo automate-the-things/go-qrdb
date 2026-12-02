@@ -48,7 +48,7 @@ const tenantOnboardingAuditComponent = "tenant-onboarding"
 // tenantOnboardingSettleTimeout bounds the write of an onboarding's outcome
 // record, which is made after the tenant is committed or refused and so
 // does not ride on the request's budget.
-const tenantOnboardingSettleTimeout = 5 * time.Second
+var tenantOnboardingSettleTimeout = 5 * time.Second
 
 // TenantOnboardingServicer is the one service every transport's tenant-create
 // verb delegates to. A tenant is created with its first admin's login
@@ -434,7 +434,12 @@ func (s *TenantOnboardingService) OnboardTenant(ctx context.Context, req *Onboar
 		defer cancel()
 		audit.EmitBestEffort(actx, s.audit, tenantOnboardingAuditComponent, ev)
 		if err == nil {
-			s.fileTenantOnboardEvent(actx, req.ID, onboardTenantEvent(ctx, req))
+			// The tenant's record is filed on a bound of its own: a platform
+			// sink that spends the outcome's bound must not leave the
+			// tenant's trail without the record or a pending copy to retry.
+			tctx, tcancel := context.WithTimeout(context.WithoutCancel(ctx), tenantOnboardingSettleTimeout)
+			defer tcancel()
+			s.fileTenantOnboardEvent(tctx, req.ID, onboardTenantEvent(ctx, req))
 		}
 	}
 

@@ -615,6 +615,72 @@ func TestOnboardTenant_PendingRecordRetryLeavesOneNodeLocalRecord(t *testing.T) 
 	}
 }
 
+// deadlineSpendingSink is a platform audit sink whose first write waits out
+// its caller's deadline, as a slow chain or remote sink does, and whose
+// later writes record only on a live context, as every real sink does.
+type deadlineSpendingSink struct {
+	*audit.RingBuffer
+	mu      sync.Mutex
+	stalled bool
+}
+
+func (s *deadlineSpendingSink) Emit(ctx context.Context, ev audit.AuditEvent) error {
+	// Only a bounded write stalls: the admission record rides the
+	// request's own context, which has no deadline to wait out.
+	_, bounded := ctx.Deadline()
+	s.mu.Lock()
+	stall := bounded && !s.stalled
+	if stall {
+		s.stalled = true
+	}
+	s.mu.Unlock()
+	if stall {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return s.RingBuffer.Emit(ctx, ev)
+}
+
+// A platform outcome write that spends the whole settle bound must not take
+// the tenant's onboarding record with it: the pending record is kept on a
+// bound of its own, and the tenant's event reaches the trail (#1576 Codex P1).
+func TestOnboardTenant_SlowPlatformSinkKeepsTheTenantRecord(t *testing.T) {
+	prev := tenantOnboardingSettleTimeout
+	tenantOnboardingSettleTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { tenantOnboardingSettleTimeout = prev })
+
+	ctx := context.Background()
+	deps := newOnboardingDeps(t)
+	identity := kvstore.NewMemoryKVStore()
+	deps.Pending = tenantadmin.NewKVStore(identity)
+	deps.PendingAudit = tenantadmin.NewAuditKVStore(identity)
+	sink := &deadlineSpendingSink{RingBuffer: audit.NewRingBuffer(32)}
+	deps.Audit = sink
+	svc := NewTenantOnboardingService(deps)
+
+	_, csrPEM, err := certtest.NewCSR("irrelevant-csr-subject")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.OnboardTenant(ctx, &OnboardTenantRequest{
+		ID: "acme", AdminUsername: "admin", AdminCSRPEM: csrPEM,
+	}); err != nil {
+		t.Fatalf("OnboardTenant: %v", err)
+	}
+	var tenantRecords int
+	for _, ev := range sink.Snapshot() {
+		if ev.Action == ActionTenantOnboard && ev.TenantID == "acme" && ev.Outcome == audit.OutcomeSuccess {
+			tenantRecords++
+		}
+	}
+	if tenantRecords != 1 {
+		t.Fatalf("tenant trail holds %d tenant.onboard records after a slow platform write, want 1", tenantRecords)
+	}
+}
+
 // When the node-local trail fails the write and the tenant's trail takes the
 // onboarding record, the record is done: the pending record is deleted, and a
 // later retry appends nothing, so the tenant's trail holds it exactly once.
