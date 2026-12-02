@@ -34,6 +34,33 @@ func (e *AuditFeatureNotActiveError) Error() string {
 		"audit-append on every replica of this shard"
 }
 
+// AuditRouteUnknownError is returned when a tenant's recorded audit route is
+// neither AuditRouteSystem nor AuditRouteHome: the record is corrupt or was
+// written by an unknown writer, so the append is refused rather than routed
+// to a shard the record does not name. Route is the recorded value.
+type AuditRouteUnknownError struct {
+	TenantID string
+	Route    string
+}
+
+func (e *AuditRouteUnknownError) Error() string {
+	return "service: the recorded audit route of tenant " + strconv.Quote(e.TenantID) +
+		" is " + strconv.Quote(e.Route) + ", neither " + strconv.Quote(AuditRouteSystem) +
+		" nor " + strconv.Quote(AuditRouteHome)
+}
+
+// AuditRouteContendedError is returned when a tenant's audit route claim
+// keeps losing to a route that is released before it can be read: the
+// append is refused rather than routed without a recorded route.
+type AuditRouteContendedError struct {
+	TenantID string
+}
+
+func (e *AuditRouteContendedError) Error() string {
+	return "service: the audit route of tenant " + strconv.Quote(e.TenantID) +
+		" could not be recorded: each claim lost to a route that was released before it was read"
+}
+
 // AuditHomeNotActiveError is returned when an isolated tenant's audit trail
 // belongs in its home group but featuregate.VerifiableLogAudit is not yet
 // active on the system shard: some replica does not advertise the audit

@@ -447,6 +447,113 @@ func TestSystemShardAuditResolver_StrictAppendLosingToARecordedSystemRouteIsRefu
 	}
 }
 
+// vanishingRouteStore is a route store on which this writer's first claim
+// loses to another writer's chainless system route that another resolver
+// releases (releaseUnchainedSystemRoute) before this writer's reread: the
+// reread finds no route.
+type vanishingRouteStore struct {
+	*memRouteStore
+	vanish   int // claims still to lose to a vanishing winner
+	vanished int
+}
+
+func (s *vanishingRouteStore) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	if s.vanished == s.vanish {
+		return s.memRouteStore.PutIfAbsent(ctx, key, value)
+	}
+	s.vanished++
+	if _, err := s.memRouteStore.PutIfAbsent(ctx, key, []byte(AuditRouteSystem)); err != nil {
+		return false, err
+	}
+	if _, err := s.memRouteStore.CompareAndDelete(ctx, key, []byte(AuditRouteSystem)); err != nil {
+		return false, err
+	}
+	return false, nil
+}
+
+func TestAuditRoute_LostClaimWhoseWinnerVanishedClaimsAgain(t *testing.T) {
+	for _, policy := range []tenant.TenantIsolationPolicy{"", tenant.TenantIsolationPolicyStrict} {
+		t.Run(string(policy), func(t *testing.T) {
+			system := newChainShard(0, auditActive())
+			homes, homeCmds := homeShard()
+			r := NewSystemShardAuditResolver(system.host, 1, barrierTenantLookup(policy, ""))
+			routes := &vanishingRouteStore{memRouteStore: newMemRouteStore(), vanish: 1}
+			r.SetHomeGroupSource(homes, routes)
+
+			_, _, release, _, err := r.HoldAuditAppend(context.Background(), "widgets")
+			if err != nil {
+				t.Fatalf("HoldAuditAppend: %v", err)
+			}
+			release()
+			if routes.vanished != 1 {
+				t.Fatal("the vanishing claim was never made")
+			}
+			if got := routes.route("widgets"); got != AuditRouteHome {
+				t.Fatalf("recorded route = %q, want the retried claim's %q", got, AuditRouteHome)
+			}
+			if err := NewReplicatedLogger(r).Emit(context.Background(), audit.AuditEvent{TenantID: "widgets", Action: "delete"}); err != nil {
+				t.Fatalf("Emit: %v", err)
+			}
+			if len(*system.cmds) != 0 || len(*homeCmds) != 1 {
+				t.Fatalf("proposals: system %d, home %d; want the event on the home group", len(*system.cmds), len(*homeCmds))
+			}
+		})
+	}
+}
+
+func TestAuditRoute_UnknownRecordedRouteIsRefused(t *testing.T) {
+	system := newChainShard(0, auditActive())
+	homes, homeCmds := homeShard()
+	r := NewSystemShardAuditResolver(system.host, 1, barrierTenantLookup("", ""))
+	routes := newMemRouteStore()
+	routes.data[AuditRouteKey("widgets")] = []byte("elsewhere")
+	r.SetHomeGroupSource(homes, routes)
+
+	err := NewReplicatedLogger(r).Emit(context.Background(), audit.AuditEvent{TenantID: "widgets", Action: "delete"})
+	var unknown *AuditRouteUnknownError
+	if !errors.As(err, &unknown) || unknown.TenantID != "widgets" || unknown.Route != "elsewhere" {
+		t.Fatalf("Emit = %v, want *AuditRouteUnknownError for widgets/elsewhere", err)
+	}
+	if _, err := r.SystemAuditRoute(context.Background(), "widgets"); !errors.As(err, &unknown) {
+		t.Fatalf("SystemAuditRoute = %v, want *AuditRouteUnknownError", err)
+	}
+	if len(*system.cmds) != 0 || len(*homeCmds) != 0 {
+		t.Fatalf("proposals: system %d, home %d; want none", len(*system.cmds), len(*homeCmds))
+	}
+	if unknown.Error() == "" {
+		t.Fatal("empty error message")
+	}
+}
+
+func TestAuditRoute_ClaimLosingEveryTimeToAVanishingWinnerIsRefused(t *testing.T) {
+	system := newChainShard(0, auditActive())
+	homes, homeCmds := homeShard()
+	r := NewSystemShardAuditResolver(system.host, 1, barrierTenantLookup("", ""))
+	routes := &vanishingRouteStore{memRouteStore: newMemRouteStore(), vanish: maxAuditRouteHoldAttempts}
+	r.SetHomeGroupSource(homes, routes)
+
+	err := NewReplicatedLogger(r).Emit(context.Background(), audit.AuditEvent{TenantID: "widgets", Action: "delete"})
+	var contended *AuditRouteContendedError
+	if !errors.As(err, &contended) || contended.TenantID != "widgets" || contended.Error() == "" {
+		t.Fatalf("Emit = %v, want *AuditRouteContendedError for widgets", err)
+	}
+	if len(*system.cmds) != 0 || len(*homeCmds) != 0 {
+		t.Fatalf("proposals: system %d, home %d; want none", len(*system.cmds), len(*homeCmds))
+	}
+}
+
+func TestAuditRoute_CancelledClaimStops(t *testing.T) {
+	system := newChainShard(0, auditActive())
+	homes, _ := homeShard()
+	r := NewSystemShardAuditResolver(system.host, 1, barrierTenantLookup("", ""))
+	r.SetHomeGroupSource(homes, newMemRouteStore())
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, _, _, _, err := r.HoldAuditAppend(ctx, "widgets"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("HoldAuditAppend = %v, want context.Canceled", err)
+	}
+}
+
 // tighteningIsolationLookup reports a tightening marker (or a marker read
 // error) for every tenant.
 type tighteningIsolationLookup struct {
