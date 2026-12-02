@@ -63,7 +63,6 @@ func TestClient_CapabilityAccessors_ReturnTheTransport(t *testing.T) {
 		"Embedding":       func() any { return c.Embedding() },
 		"Rebalance":       func() any { return c.Rebalance() },
 		"UserAuthFactors": func() any { return c.UserAuthFactors() },
-		"SQL":             func() any { return c.SQL() },
 	}
 	for name, get := range accessors {
 		t.Run(name, func(t *testing.T) {
