@@ -419,9 +419,12 @@ func WithUserAuthFactorService(svc service.UserAuthFactorServicer) Option {
 	}
 }
 
-// WithFactorVerifier registers a FactorVerifier for one factor type.
-// Calling WithFactorVerifier multiple times for the same type
-// overwrites the previous entry — last-write-wins, idempotent.
+// WithFactorVerifier registers a FactorVerifier for one factor type, keyed
+// by v.Type(). The last registration for a factor type wins: a later
+// WithFactorVerifier for the same type silently replaces the earlier
+// verifier, which then never runs, so register exactly one verifier per
+// type. Registering the same verifier again is idempotent. A nil verifier
+// is ignored.
 func WithFactorVerifier(v FactorVerifier) Option {
 	return func(t *Transport) {
 		if v == nil {
