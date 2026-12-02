@@ -15,15 +15,17 @@ covers using it from Go. A runnable example is `ExampleRegister` in
    - `sqlitevfs.NewServiceBackend(kv, txn)` over a scope's MVCC and
      transaction services (an embedded server's).
 2. Build one `sqlitevfs.Store` per database file with
-   `sqlitevfs.NewStore(backend, "app.db", opts...)`. Options:
-   - default: one writer commits at a time against the whole database; a
-     commit that finds the database moved since its snapshot is refused;
+   `sqlitevfs.NewStore(backend, "app.db", opts...)`. Pass one of the two
+   concurrency options; a Store with neither is refused when SQLite opens
+   the file (`sqlitevfs.ErrNoWriterMode`, so `SQLITE_CANTOPEN`):
    - `sqlitevfs.WithWriterLock(w)`: serialized writers through a lock
      (`sqlitevfs.NewLockServiceWriter` over the server's lock service), so
      a second writer gets `SQLITE_BUSY` at `BEGIN IMMEDIATE` or its first
      write;
    - `sqlitevfs.WithOptimistic()`: no lock; a commit is refused only when a
-     page it read changed, so writers on disjoint pages both commit;
+     page it read changed, so writers on disjoint pages both commit.
+
+   Further options:
    - `sqlitevfs.WithStageThreshold(n)` / `WithStageChunkBytes(n)`: the size
      above which a commit stages its pages and publishes them in one move.
 3. Register an `moderncvfs.Opener` with `moderncvfs.Register(open)`. The
