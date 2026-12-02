@@ -272,6 +272,7 @@ func TestE2E_Capabilities_HappyPath(t *testing.T) {
 		return wire.StatusOK, mustMarshal(&pb.CapabilitiesResponse{
 			Kv: true, Mvcc: true, Transaction: true, Batch: true,
 			Watch: true, Lease: true, Index: true, TimeSeries: true, Vector: true,
+			WireVersion: 7,
 		})
 	})
 	resp, err := tr.Capabilities(context.Background())
@@ -280,6 +281,9 @@ func TestE2E_Capabilities_HappyPath(t *testing.T) {
 	}
 	if !resp.KV || !resp.MVCC || !resp.Vector {
 		t.Fatalf("Capabilities = %+v", resp)
+	}
+	if resp.WireVersion != 7 {
+		t.Fatalf("WireVersion = %d, want 7", resp.WireVersion)
 	}
 }
 

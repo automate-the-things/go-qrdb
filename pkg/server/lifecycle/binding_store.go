@@ -657,7 +657,7 @@ func (f *LocalBindingFactory) open(b *database.Binding) (*MaterializedBinding, e
 			return nil, openErr(err)
 		}
 	}
-	stg, pdb, err := NewLocalStorage(b.Backend, b.DataRoot, enc, storageCfg)
+	stg, err := NewLocalStorage(b.Backend, b.DataRoot, enc, storageCfg)
 	if err != nil {
 		return nil, openErr(err)
 	}
@@ -688,7 +688,7 @@ func (f *LocalBindingFactory) open(b *database.Binding) (*MaterializedBinding, e
 	m.StandaloneBackend = database.NewStandaloneBackend(stg)
 	m.build = func() error {
 		lr := lease.NewLessor()
-		eng, err := NewLocalEngine(b.Backend, stg, pdb, m.hub, lr)
+		eng, err := NewLocalEngine(b.Backend, stg, m.hub, lr)
 		if err != nil {
 			return openErr(err)
 		}

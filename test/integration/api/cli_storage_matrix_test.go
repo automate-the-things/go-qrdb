@@ -104,6 +104,18 @@ func TestCLIStorageMatrixLifecycle(t *testing.T) {
 // work correctly for each backend x protocol combination. For each backend, a
 // database is created and then every update operation is applied and verified
 // via database info output.
+// invalidArgumentByProto is how each transport's CLI error renders the
+// InvalidArgument class (pkg/api/errclass): only gRPC and the unix socket
+// print the status code's name; REST prints the HTTP status, QUIC and MCP the
+// class in words.
+var invalidArgumentByProto = map[ProtocolType]string{
+	ProtocolREST: "status 400",
+	ProtocolGRPC: "code = InvalidArgument",
+	ProtocolQUIC: "invalid argument",
+	ProtocolMCP:  "invalid argument",
+	ProtocolUnix: "code = InvalidArgument",
+}
+
 func TestCLIStorageMatrixUpdateOperations(t *testing.T) {
 	cfg := LoadTestConfig()
 	requireCLI(t, cfg)
@@ -219,7 +231,11 @@ func TestCLIStorageMatrixUpdateOperations(t *testing.T) {
 						proto, backend, stdout)
 				}
 				refusal := stdout + stderr + err.Error()
-				assertContains(t, refusal, "InvalidArgument",
+				invalidArgument, ok := invalidArgumentByProto[proto]
+				if !ok {
+					t.Fatalf("[%s] invalidArgumentByProto names no InvalidArgument rendering for this protocol", proto)
+				}
+				assertContains(t, refusal, invalidArgument,
 					fmt.Sprintf("[%s] update-raft refusal on a %s database should be InvalidArgument", proto, backend))
 				assertContains(t, refusal, `option "raft"`,
 					fmt.Sprintf("[%s] update-raft refusal should name option \"raft\"", proto))
@@ -251,6 +267,31 @@ func TestCLIStorageMatrixUpdateOperations(t *testing.T) {
 				assertContains(t, strings.ToLower(stdout+stderr+err.Error()), "dedicated store",
 					fmt.Sprintf("[%s] shared-store barrier rejection should name the dedicated-store requirement", proto))
 				t.Logf("[%s] update-barrier --enabled correctly rejected on shared store", proto)
+
+				// Update 5: update-connection --conn-transport tcp --address remote:9000
+				stdout, stderr, err = execCLIWithProtocol(t, cfg, proto,
+					"database", "update-connection", dbName,
+					"--conn-transport", "tcp",
+					"--address", "remote:9000")
+				if err != nil {
+					t.Logf("stdout: %s", stdout)
+					t.Logf("stderr: %s", stderr)
+					t.Fatalf("[%s] database update-connection failed: %v", proto, err)
+				}
+				output = stdout + stderr
+				assertNotEmpty(t, output,
+					fmt.Sprintf("[%s] database update-connection produced no output", proto))
+				t.Logf("[%s] update-connection --transport tcp passed", proto)
+
+				// Verify update-connection via info.
+				stdout, stderr, err = execCLIWithProtocol(t, cfg, proto, "database", "info", dbName)
+				if err != nil {
+					t.Logf("stdout: %s", stdout)
+					t.Logf("stderr: %s", stderr)
+					t.Fatalf("[%s] database info after update-connection failed: %v", proto, err)
+				}
+				assertContains(t, stdout, "Connection:",
+					fmt.Sprintf("[%s] database info should contain 'Connection:' after update-connection", proto))
 
 				// Drop the database.
 				stdout, stderr, err = execCLIWithProtocol(t, cfg, proto, "database", "drop", dbName)

@@ -196,9 +196,9 @@ func TestStandaloneNode_DatabaseLivesUnderItsBindingRoot(t *testing.T) {
 // in for data written before the database had a store of its own.
 func seedSharedStore(ctx context.Context, t *testing.T, cfg *qrdbconfig.Config, db, key, value string) {
 	t.Helper()
-	stg, pdb, err := lifecycle.NewLocalStorage(database.BackendPebble, cfg.Raft.DataDir, nil, cfg.Storage)
+	stg, err := lifecycle.NewLocalStorage(database.BackendPebble, cfg.Raft.DataDir, nil, cfg.Storage)
 	require.NoError(t, err)
-	eng, err := lifecycle.NewLocalEngine(database.BackendPebble, stg, pdb, watch.NewHub(), lease.NewLessor())
+	eng, err := lifecycle.NewLocalEngine(database.BackendPebble, stg, watch.NewHub(), lease.NewLessor())
 	if err != nil {
 		_ = stg.Close()
 		require.NoError(t, err)

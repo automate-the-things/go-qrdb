@@ -24,21 +24,6 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 )
 
-// stateDigest answers a statedigest.Query for the pebble state machine. The
-// read lock Update excludes is held only while the snapshot is opened; the
-// scan runs against the snapshot, so apply is not held up by it.
-func (s *PebbleStateMachine) stateDigest() (statedigest.Digest, error) {
-	s.mu.RLock()
-	if s.db == nil {
-		s.mu.RUnlock()
-		return statedigest.Digest{}, &NotOpenError{}
-	}
-	snap := s.db.NewSnapshot()
-	s.mu.RUnlock()
-	defer func() { _ = snap.Close() }()
-	return pebbleStateDigest(snap)
-}
-
 // pebbleStateDigest is the state digest of one Pebble snapshot: every record
 // SaveSnapshot would carry, with the applied index read from the same
 // snapshot. Update commits the applied index in the same batch as the entry's

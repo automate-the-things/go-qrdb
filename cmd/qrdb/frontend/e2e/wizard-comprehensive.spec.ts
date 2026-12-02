@@ -51,7 +51,7 @@ const INIT_TIMEOUT = 10_000;
 async function openCreateWizard(page: import("@playwright/test").Page): Promise<void> {
   await page.goto("/");
   await expect(
-    page.locator(".breadcrumbs").getByText("Dashboard"),
+    page.locator(".breadcrumbs").getByText("Home"),
   ).toBeVisible({ timeout: INIT_TIMEOUT });
   await page.locator("aside").getByText("New Database").click();
   await expect(

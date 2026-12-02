@@ -2629,14 +2629,6 @@ func (e *MVCCEngine) handleVerifiableLog(_ *mvcc.Store, _ *lease.Lessor, batch s
 // Index handlers
 // ---------------------------------------------------------------------------
 
-// batchClearableIndex is an index the apply path clears and backfills in the
-// apply batch (index.StoragePebbleIndex), so its entries change atomically
-// with its catalog record.
-type batchClearableIndex interface {
-	index.BatchableIndex
-	ClearBatch(batch storage.Batch) error
-}
-
 // handleIndexCreate creates a new secondary index, storage-backed via
 // index.NewStoragePebbleIndex so it works identically over every
 // storage.Storage implementation. After creation, existing data is
@@ -2687,11 +2679,11 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 			e.indexMu.Unlock()
 			return sm.Result{Value: 1}, nil, nil
 		}
-		// A different value type (see IndexCreateValueType) or, for a
-		// command carrying Rescope, key scope rebuilds the index at the
-		// requested one: the old terms are cleared and only the new scope is
-		// backfilled. A unique rescope whose new scope already holds a
-		// duplicate is refused before anything changes.
+		// A different value type (see IndexCreateValueType) or key scope
+		// rebuilds the index at the requested one: the old terms are cleared
+		// and only the new scope is backfilled. The stale index leaves the
+		// apply view now; readers keep it, over its committed terms, until the
+		// batch carrying the rebuild commits, and it is closed then.
 		if opts.Rescope && opts.Unique && !bytes.Equal(e.indexScopes[name], scope) {
 			check := NewUniqueScopeCheck(fieldName, scope, index.IndexConfig{ValueType: valueType, CaseSensitive: !opts.CaseInsensitive})
 			start, end := backfillRange(scope)
@@ -2708,9 +2700,6 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 				return RescopeConflictResult(name), nil, nil
 			}
 		}
-		// The stale index leaves the apply view now; readers keep it, over
-		// its committed terms, until the batch carrying the rebuild commits,
-		// and it is closed then.
 		e.unpublishIndex(name, existing)
 	}
 
@@ -2738,37 +2727,28 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 	// creating an index on one database does not read every other database's
 	// keys on the way past.
 	//
-	// Entries already stored under the name are cleared first. They are
-	// what a create leaves behind when it is applied again over storage
-	// that outlived the in-memory index -- and they may be terms of an
-	// older encoding, which would sort among the new ones out of numeric
-	// order. Clearing and backfilling is the rebuild a stale definition
-	// gets.
-	//
-	// Both the clear and the backfill are queued into the apply batch, the
-	// one the catalog record below is written in, so a batch that fails to
-	// commit leaves the old definition and its terms exactly as they were.
+	// Entries already stored under the name are cleared first, then the scope
+	// is backfilled. A command carrying Rescope clears and backfills through
+	// the apply batch, dropping index entries earlier entries of the batch
+	// staged; a command without it clears committed storage and backfills
+	// directly, as every replica of the merge base does.
 	start, end := backfillRange(scope)
 	scan := func() ([]*service.KeyValue, error) {
 		kvs, _, _, err := store.RangeInBatch(batch, start, end)
 		return kvs, err
 	}
 	//
-	// Only a create proposed under the index-catalog feature (opts.Catalog)
+	// A create proposed under the index-catalog feature (opts.Catalog) also
 	// clears and backfills in the batch: a member that predates the feature
 	// clears the committed entries and writes the backfill outside it, and a
 	// put earlier in the same batch would leave the two with different
-	// entries. Without the feature, every member does what the old one does.
-	//
-	// A command carrying Rescope (featuregate.IndexRescope) clears and
-	// backfills in the batch too, so a rebuild drops the index entries
-	// earlier entries of the batch staged.
-	if bIdx, ok := idx.(batchClearableIndex); ok && (opts.Catalog || opts.Rescope) {
-		if err := bIdx.ClearBatch(batch); err != nil {
+	// entries. Without either flag, every member does what the old one does.
+	if opts.Rescope || opts.Catalog {
+		if err := idx.ClearBatch(batch); err != nil {
 			_ = idx.Close()
 			return sm.Result{}, nil, err
 		}
-		BackfillIndexBatch(scan, bIdx, batch, fieldName, scope)
+		BackfillIndexInBatch(batch, scan, idx, fieldName, scope)
 	} else {
 		if exists {
 			e.indexMu.Lock()
@@ -2818,7 +2798,7 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 // clear, backfill or publish the index. The apply path (handleIndexCreate)
 // and the restore path (restoreIndexes) both build through it, so an index
 // restored on open is configured exactly as the create configured it.
-func (e *MVCCEngine) openIndex(name string, opts protocol.IndexCreateOptions) (index.Index, []byte, error) {
+func (e *MVCCEngine) openIndex(name string, opts protocol.IndexCreateOptions) (*index.StoragePebbleIndex, []byte, error) {
 	// Sparse is carried on the config for fidelity with the command, but no
 	// Index implementation reads it: skipping absent fields happens in the
 	// backfill/maintenance callers (see indexing.go), not in the index.
@@ -2873,6 +2853,13 @@ func (e *MVCCEngine) publishIndex(name, fieldName string, idx index.Index, scope
 	e.indexOwners[name] = opts.Owner
 	e.indexValueTypes[name] = IndexCreateValueType(opts)
 	e.indexPublishPending = true
+}
+
+// batchClearableIndex is an index that can stage the removal of its entries
+// into an apply batch, so the removal commits with the rest of the batch.
+// Every index the engine opens (index.StoragePebbleIndex) is one.
+type batchClearableIndex interface {
+	ClearBatch(batch storage.Batch) error
 }
 
 // unpublishIndex removes name from the apply view and retires idx: readers

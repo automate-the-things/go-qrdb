@@ -294,6 +294,7 @@ func (m *mockAdminService) Drain(_ context.Context) error {
 
 func (m *mockAdminService) Capabilities(_ context.Context) (*capabilities.Capabilities, error) {
 	return &capabilities.Capabilities{
+		WireVersion: capabilities.WireVersion,
 		KV:          true,
 		MVCC:        true,
 		Transaction: true,
@@ -1164,6 +1165,21 @@ func TestTranslateError_NotLeader(t *testing.T) {
 	}
 	if nle.LeaderAddress != "10.0.0.1:63001" {
 		t.Errorf("expected leader address '10.0.0.1:63001', got %q", nle.LeaderAddress)
+	}
+}
+
+// The translated not-leader refusal stays an election state: a replica
+// closed while its shard is leaderless (no leader known) gets this error,
+// and service.LeadershipTransient must still classify it as transient.
+func TestTranslateError_NotLeaderIsLeadershipTransient(t *testing.T) {
+	for _, svcErr := range []*service.NotLeaderError{
+		{ShardID: 1},
+		{ShardID: 1, LeaderID: 2, LeaderAddress: "10.0.0.1:63001"},
+	} {
+		err := translateError(svcErr)
+		if !service.LeadershipTransient(err) {
+			t.Errorf("LeadershipTransient(%v) = false, want true", err)
+		}
 	}
 }
 

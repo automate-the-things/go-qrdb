@@ -1082,20 +1082,6 @@ func TestPebbleStateMachine_OpenWithCorruptedLastApplied(t *testing.T) {
 // pebble.go: Accessor methods
 // ---------------------------------------------------------------------------
 
-func TestPebbleStateMachine_DBReturnsNilWhenNotOpened(t *testing.T) {
-	s := NewPebbleStateMachine(nil)
-	if s.DB() != nil {
-		t.Fatal("expected nil DB before Open")
-	}
-}
-
-func TestPebbleStateMachine_DBReturnsNonNilAfterOpen(t *testing.T) {
-	s := openStore(t)
-	if s.DB() == nil {
-		t.Fatal("expected non-nil DB after Open")
-	}
-}
-
 func TestPebbleStateMachine_LessorReturnsNil(t *testing.T) {
 	s := NewPebbleStateMachine(nil)
 	if s.Lessor() != nil {
