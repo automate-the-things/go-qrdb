@@ -30,6 +30,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
 // memPlacementKV is an in-memory placement.KV for service-layer placement tests.
@@ -256,6 +257,39 @@ func TestPlaceProvisioned_PlacesARaftDatabaseWithoutOne(t *testing.T) {
 	}
 	if again.LeaderReplicaID != leader || again.ShardID != p.ShardID {
 		t.Errorf("second PlaceProvisioned rewrote the placement: %+v, want %+v", again, p)
+	}
+}
+
+// TestPlaceProvisioned_UnsetReplicasSpanTheCluster covers a boot database
+// recorded with no replica count (database_defaults.replicas unset): its group
+// spans every cluster node, so any node serves it and it survives the loss of
+// one, instead of a single replica on the node that booted it.
+func TestPlaceProvisioned_UnsetReplicasSpanTheCluster(t *testing.T) {
+	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: 5, MaxTotalReplicas: 100}}
+	svcI, store := newPlacementDatabaseService(t, raftTenant(t), f, healthyNodes("n1", "n2", "n3"))
+	svc := svcI.(*DatabaseService)
+	ctx := tenant.WithTenantID(context.Background(), "rt")
+
+	cfg := raftDefaultDBConfig("boot")
+	cfg.Backend = database.BackendRaft
+	cfg.Replicas = 0
+	db, err := svc.manager.Provision(ctx, cfg)
+	if err != nil {
+		t.Fatalf("Provision: %v", err)
+	}
+	if got := db.Info().Replicas; got != 0 {
+		t.Fatalf("recorded Replicas = %d, want 0 (unset)", got)
+	}
+
+	if err := svc.PlaceProvisioned(ctx, db); err != nil {
+		t.Fatalf("PlaceProvisioned: %v", err)
+	}
+	p, err := store.Get(ctx, tenantid.Normalize(db.Info().TenantID), "boot")
+	if err != nil {
+		t.Fatalf("placement Get: %v", err)
+	}
+	if p.RF != 3 || len(p.Replicas) != 3 {
+		t.Errorf("placement RF = %d replicas = %d, want 3/3 (the whole cluster)", p.RF, len(p.Replicas))
 	}
 }
 

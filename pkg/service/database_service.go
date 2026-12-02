@@ -2185,8 +2185,12 @@ func (s *DatabaseService) PlaceProvisioned(ctx context.Context, db *database.Dat
 	}
 	// The API create clamps the replication factor to the live cluster
 	// before it records the database; the boot recorded the node's default,
-	// so the plan clamps it here instead.
-	if size := s.placementScheduler.ClusterSize(); size >= 1 && info.Replicas > size {
+	// so the plan clamps it here instead. A boot database with no replica
+	// count (database_defaults.replicas unset) spans the whole cluster, as
+	// the boot database did when it lived on the system shard: one replica
+	// would leave every other node unable to serve it and lose it with its
+	// one node.
+	if size := s.placementScheduler.ClusterSize(); size >= 1 && (info.Replicas < 1 || info.Replicas > size) {
 		info.Replicas = size
 	}
 	plan, err := s.placementPlan(ctx, tenantID, &info)
