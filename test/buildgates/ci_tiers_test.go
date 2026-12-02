@@ -78,14 +78,26 @@ const (
 	// fullTierEventIf is the full tier's event condition (ci-template v1.41,
 	// ruling 742 (2), #1708 item 3): every event, a non-draft pull request
 	// included, but a workflow_dispatch off main. ci.yml's env evaluates it
-	// into CI_FULL_TIER, which the full-tier steps read.
-	fullTierEventIf = "github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'"
+	// into CI_FULL_TIER, which the full-tier steps read. ci-template v1.67
+	// (Tenant Agent order 2026-12-01 18:17Z, replacing 742 (2)): a
+	// pull_request run is the fast tier unless the PR is labelled ci:full;
+	// the merge_group run is the full tier.
+	fullTierEventIf = "(github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full'))"
 
 	// fullTierIf is the condition every full-tier job carries: the event
 	// condition and the code tier's, so a docs-only pull request skips the
 	// full jobs as it skips the code jobs. A job-level `if:` cannot read env,
 	// so each full-tier job repeats it.
-	fullTierIf = "(" + fullTierEventIf + ") && " + codeTierIf
+	fullTierIf = fullTierEventIf + " && " + codeTierIf
+
+	// integrationTierIf is the full-tier condition an integration-* job
+	// carries from ci-template v1.76 (item 412): the full tier's, plus
+	// preflight's integration_paths, so a ci:full pull request with no
+	// changed file matching INTEGRATION_PATTERN skips the integration jobs.
+	integrationTierIf = fullTierEventIf + " && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.integration_paths != 'false' && needs." + codeTierImageJob + ".outputs.it_image != ''"
+
+	// integrationJobPrefix names the jobs that carry integrationTierIf.
+	integrationJobPrefix = "integration-"
 
 	// fullTierGateEnv is ci-gate's FULL_TIER: the workflow's CI_FULL_TIER on
 	// every run but a docs-only pull request, whose full-job skips it excuses.
@@ -147,7 +159,8 @@ const (
 	tierPull = "pull"
 
 	// pullTierIf is a pull job's `if:` and pullTierGateEnv ci-gate's PULL.
-	pullTierIf      = "${{ github.event_name == 'pull_request' && !github.event.pull_request.draft }}"
+	// v1.67: never on a held run (preflight's verdict `held`).
+	pullTierIf      = "${{ github.event_name == 'pull_request' && !github.event.pull_request.draft && needs.preflight.outputs.verdict != 'held' }}"
 	pullTierGateEnv = "${{ github.event_name == 'pull_request' }}"
 
 	// ciGateJob is the one required check.
@@ -309,8 +322,16 @@ type ciWorkflow struct {
 // tierCondition is a job's `if:` as the tier checks read it: without the
 // draft skip, which is not a tier.
 func tierCondition(cond string) string {
-	return withoutDraftSkip(cond)
+	c := withoutDraftSkip(cond)
+	if c == "("+heldSkipCondition+")" || c == heldSkipCondition {
+		return ""
+	}
+	return c
 }
+
+// heldSkipCondition is ci-template v1.67's held-run skip: like the draft
+// skip, it selects no tier (a held pull request run skips every job).
+const heldSkipCondition = "needs.preflight.outputs.verdict != 'held'"
 
 // readCIBody reads ci.yml.
 func readCIBody(t *testing.T) string {
@@ -420,7 +441,9 @@ func ciTierProblems(wf ciWorkflow) []string {
 	}
 	diffStep := false
 	for _, s := range wf.Jobs[changesJob].Steps {
-		if !strings.Contains(s.Run, `[ "$EVENT" = pull_request ]`) {
+		// ci-template v1.67's guard step (guardStepName, env HOLD) also tests
+		// `[ "$EVENT" = pull_request ]`, to hold a run; it is not the diff step.
+		if !strings.Contains(s.Run, `[ "$EVENT" = pull_request ]`) || s.Env["HOLD"] != "" {
 			continue
 		}
 		diffStep = true
@@ -493,7 +516,11 @@ func ciTierProblems(wf ciWorkflow) []string {
 		tierOf[name] = c.tier
 		switch c.tier {
 		case tierFull:
-			if tierCondition(job.If) != fullTierIf {
+			wantIf := fullTierIf
+			if strings.HasPrefix(name, integrationJobPrefix) {
+				wantIf = integrationTierIf
+			}
+			if tierCondition(job.If) != wantIf {
 				problems = append(problems, "job "+name+" is tagged full in "+ciGateJob+
 					" but its `if:` is "+strconv.Quote(tierCondition(job.If))+", not the full-tier condition")
 			}
@@ -681,7 +708,7 @@ jobs:
     steps:
       - run: make test-typescript
   integration-x:
-    if: ` + fullTierIf + `
+    if: ` + integrationTierIf + `
     needs: [preflight, docker-build]
     steps:
       - run: make integration-test-x
@@ -743,9 +770,9 @@ func TestCITierProblems_CanFail(t *testing.T) {
 		"pull_request with labeled":             replace("ready_for_review]", "ready_for_review, labeled]"),
 		"pull_request without reopened":         replace("reopened, ready_for_review]", "ready_for_review]"),
 		"pull_request without ready_for_review": replace("reopened, ready_for_review]", "reopened]"),
-		"full job with a different if": replace("    if: "+fullTierIf+"\n    needs: [preflight, docker-build]",
+		"full job with a different if": replace("    if: "+integrationTierIf+"\n    needs: [preflight, docker-build]",
 			"    if: github.event_name == 'push'\n    needs: [preflight, docker-build]"),
-		"full job with no if": replace("    if: "+fullTierIf+"\n    needs: [preflight, docker-build]", "    needs: [preflight, docker-build]"),
+		"full job with no if": replace("    if: "+integrationTierIf+"\n    needs: [preflight, docker-build]", "    needs: [preflight, docker-build]"),
 		"full job on the v1.23 label if": replace("    if: "+fullTierIf+"\n",
 			"    if: (github.event_name != 'pull_request' && ("+fullTierEventIf+")) || contains(github.event.pull_request.labels.*.name, 'ci:full')\n"),
 		"pr job with an if":    replace("  build:\n    steps:", "  build:\n    if: github.event_name == 'push'\n    steps:"),
@@ -819,11 +846,11 @@ func TestCITierProblems_CanFail(t *testing.T) {
 			changesJob + "'s diff step does not read CI_FULL_LABEL alone"},
 		"preflight has no diff step": {replace("          "+docsOnlyDiffTest+"\n            docs_only=true\n          fi\n", ""),
 			changesJob + " has no diff step"},
-		"full job without preflight in needs": {replace("    if: "+fullTierIf+"\n    needs: [preflight, docker-build]",
-			"    if: "+fullTierIf+"\n    needs: [docker-build]"),
+		"full job without preflight in needs": {replace("    if: "+integrationTierIf+"\n    needs: [preflight, docker-build]",
+			"    if: "+integrationTierIf+"\n    needs: [docker-build]"),
 			"full-tier job integration-x does not need preflight"},
-		"full job without docker-build in needs": {replace("    if: "+fullTierIf+"\n    needs: [preflight, docker-build]",
-			"    if: "+fullTierIf+"\n    needs: [preflight]"),
+		"full job without docker-build in needs": {replace("    if: "+integrationTierIf+"\n    needs: [preflight, docker-build]",
+			"    if: "+integrationTierIf+"\n    needs: [preflight]"),
 			"full-tier job integration-x does not need docker-build"},
 		// The clusterproof tier (#1619).
 		"CLUSTERPROOF differs": {replace("CLUSTERPROOF: "+clusterproofGateEnv, "CLUSTERPROOF: ${{ github.event_name == 'pull_request' }}"),
@@ -896,9 +923,10 @@ func runGate(t *testing.T, run string, env map[string]string, results map[string
 		t.Fatalf("bash is required to execute %s's script: %v", ciGateJob, err)
 	}
 	// PULL (v1.55) defaults to a pull request run; an extra PULL=... after it
-	// wins, as exec keeps the last value of a duplicate key.
+	// wins, as exec keeps the last value of a duplicate key. INTEGRATION_SEL
+	// (v1.76) defaults to a run whose diff matches INTEGRATION_PATTERN.
 	vars := []string{"PATH=" + os.Getenv("PATH"), "FULL_TIER=" + fullTier, "NIGHTLY=" + nightly, "DOCS_ONLY=" + docsOnly,
-		"CLUSTERPROOF=" + clusterproof, "PULL=true"}
+		"CLUSTERPROOF=" + clusterproof, "PULL=true", "INTEGRATION_SEL=true"}
 	vars = append(vars, extra...)
 	for k, v := range env {
 		m := needsResult.FindStringSubmatch(v)
@@ -1378,6 +1406,20 @@ func TestWorkflowTriggerProblems_CanFail(t *testing.T) {
 	// Owner order #1683: nightly.yml runs on its own schedule.
 	if p := workflowTriggerProblems("nightly.yml", parse("on:\n  schedule:\n    - cron: '45 4 * * *'\n  workflow_dispatch:\n")); len(p) != 0 {
 		t.Fatalf("nightly.yml may run on schedule (#1683), got %v", p)
+	}
+	// automerge v13.7 removed v13.6's 30-minute sweep: it runs on events
+	// only, so automerge.yml, like every workflow but ci.yml and
+	// nightly.yml, is refused a schedule.
+	const sweep = "on:\n  pull_request_target:\n    types: [unlabeled]\n  schedule:\n    - cron: '*/30 * * * *'\n"
+	for _, c := range []struct{ file, on string }{
+		{"automerge.yml", sweep},
+		{"automerge.yml", strings.Replace(sweep, "*/30", "*/10", 1)},
+		{"release.yml", sweep},
+		{"code-review.yml", sweep},
+	} {
+		if p := workflowTriggerProblems(c.file, parse(c.on)); len(p) == 0 {
+			t.Errorf("%s with %q passed the schedule rule", c.file, c.on)
+		}
 	}
 	type fixture struct{ file, body string }
 	cases := map[string]fixture{

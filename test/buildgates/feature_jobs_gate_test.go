@@ -210,7 +210,7 @@ func featureJobProblems(body []byte, want []string) []string {
 	if !ok {
 		return append(problems, "ci.yml has no "+featureJob+" job: no feature's integration tests run in CI")
 	}
-	if strings.TrimSpace(withoutDraftSkip(job.If)) != fullTierIf {
+	if strings.TrimSpace(withoutDraftSkip(job.If)) != integrationTierIf {
 		problems = append(problems, featureJob+"'s if: is "+strconv.Quote(withoutDraftSkip(job.If))+"; want the full-tier condition")
 	}
 	if ff := job.Strategy.FailFast; ff == nil || *ff {
@@ -637,7 +637,7 @@ const featureJobFixture = `on:
 jobs:
   integration-features:
     name: Integration (${{ matrix.feature }})
-    if: (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && needs.preflight.outputs.docs_only != 'true' && needs.docker-build.outputs.it_image != ''
+    if: (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.integration_paths != 'false' && needs.docker-build.outputs.it_image != ''
     needs: [docker-build, preflight]
     timeout-minutes: 120
     env:
