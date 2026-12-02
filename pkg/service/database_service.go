@@ -2421,6 +2421,11 @@ func (s *DatabaseService) DropForTenant(ctx context.Context, name string) error 
 	replicaCount := 0
 	wasDedicatedWAL := false
 	knownID := ""
+	// knownIncarnation is the incarnation of the database this drop resolved.
+	// The catalog drop below is bound to it and knownID: a drop that pauses
+	// after the read while another request drops the name and creates it again
+	// must not delete the replacement, whose placement it never fenced.
+	knownIncarnation := ""
 	db, dbErr := s.manager.GetForTenantIgnoringFence(ctx, name)
 	switch {
 	case dbErr != nil && database.IsTenantHome(name):
@@ -2433,6 +2438,7 @@ func (s *DatabaseService) DropForTenant(ctx context.Context, name string) error 
 		replicaCount = info.Replicas
 		wasDedicatedWAL = info.DedicatedWAL
 		knownID = info.ID
+		knownIncarnation = db.Incarnation()
 	case s.placementStore != nil:
 		// No local record on this node for name at all. See this method's
 		// doc comment: refuse now, before the replicated fence is ever
@@ -2484,9 +2490,10 @@ func (s *DatabaseService) DropForTenant(ctx context.Context, name string) error 
 		return err
 	}
 
-	if err := s.manager.DropForTenant(ctx, name); err != nil {
+	if err := s.dropResolvedForTenant(ctx, name, knownID, knownIncarnation); err != nil {
 		var notFound *database.NotFoundError
-		if hadPlacement && errors.As(err, &notFound) {
+		var superseded *database.DropSupersededError
+		if hadPlacement && (errors.As(err, &notFound) || errors.As(err, &superseded)) {
 			committed, cerr := s.raftPlacementDropAlreadyCommitted(ctx, tenantID, databaseID)
 			if cerr != nil {
 				return cerr
@@ -2531,6 +2538,21 @@ func (s *DatabaseService) DropForTenant(ctx context.Context, name string) error 
 		return s.finishDropTeardown(ctx, tenantID, name, databaseID)
 	}
 	return nil
+}
+
+// dropResolvedForTenant drops the context tenant's database name in the
+// catalog. A drop that resolved a database (id, with its incarnation when this
+// node holds the record) drops only that database: the name dropped and
+// created again by another request in between is refused with
+// *database.DropSupersededError and left alone, because this drop fenced and
+// retires only the placement of the database it resolved. A drop that resolved
+// no database (id "") drops by name, which reclaims a stranded provisional
+// record and otherwise reports the name missing.
+func (s *DatabaseService) dropResolvedForTenant(ctx context.Context, name, id, incarnation string) error {
+	if id == "" {
+		return s.manager.DropForTenant(ctx, name)
+	}
+	return s.manager.DropIncarnationForTenant(ctx, name, id, incarnation)
 }
 
 // UpdateProtocolForTenant updates the wire protocol configuration for the named
