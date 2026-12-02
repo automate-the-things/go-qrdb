@@ -237,6 +237,14 @@ func (p *ShardPauser) beginStart() (done func(), err error) {
 	return p.gate.RUnlock, nil
 }
 
+// BeginShardStart admits a shard start the admin service makes
+// (service.ShardStartGate) through the same gate as the node's other shard
+// starts: refused with seal.ErrSealed once a pause has begun, and holding a
+// pause off until done is called.
+func (p *ShardPauser) BeginShardStart() (done func(), err error) {
+	return p.beginStart()
+}
+
 // setSealed flips sealed once every admitted start has finished.
 func (p *ShardPauser) setSealed(sealed bool) {
 	p.gate.Lock()
