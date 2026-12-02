@@ -217,6 +217,36 @@ func TestPrintTenantBarrierInitResponse_JSONCarriesAdminPending(t *testing.T) {
 	}
 }
 
+// A non-Shamir init (no shares) whose admin completion the request's
+// deadline cut short reports the pending admin in every format, never a
+// bare OK.
+func TestPrintTenantBarrierInitResponse_NonShamirPendingAdmin(t *testing.T) {
+	resp := &transport.TenantBarrierInitResponse{TenantID: "tenant-1", Strategy: "passphrase", AdminPending: true}
+	for _, tc := range []struct {
+		format string
+		want   []string
+	}{
+		{"table", []string{"TenantID:    tenant-1", "Strategy:    passphrase", "AdminPending:"}},
+		{"json", []string{`"admin_pending": true`, `"strategy": "passphrase"`}},
+		{"yaml", []string{"adminpending: true", "tenantid: tenant-1"}},
+	} {
+		t.Run(tc.format, func(t *testing.T) {
+			out, err := executePrintTenantBarrierInitResponse(t, tc.format, resp)
+			if err != nil {
+				t.Fatalf("printTenantBarrierInitResponse %s: %v", tc.format, err)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(out, want) {
+					t.Errorf("output missing %q, got: %q", want, out)
+				}
+			}
+			if tc.format == "table" && (strings.Contains(out, "ShareCount") || strings.TrimSpace(out) == "OK") {
+				t.Errorf("non-Shamir pending output printed shares or a bare OK: %q", out)
+			}
+		})
+	}
+}
+
 func TestPrintTenantBarrierInitResponse_JSON(t *testing.T) {
 	resp := &transport.TenantBarrierInitResponse{TenantID: "tenant-1", Strategy: "shamir", ShareCount: 1}
 	out, err := executePrintTenantBarrierInitResponse(t, "json", resp)
