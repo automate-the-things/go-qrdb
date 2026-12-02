@@ -430,22 +430,6 @@ func (r *SystemShardAuditResolver) isolationEpochs(ctx context.Context, tenantID
 	return epochs, true, nil
 }
 
-// isolationEpochGuard compares each of tenant.IsolationEpochKeys(tenantID)
-// to the value in epochs; an absent key compares as absent.
-func isolationEpochGuard(tenantID string, epochs map[string][]byte) (WriteGuard, error) {
-	keys := tenant.IsolationEpochKeys(tenantID)
-	compares := make([]Compare, 0, len(keys))
-	for _, key := range keys {
-		compares = append(compares, Compare{
-			Key:    []byte(key),
-			Target: CompareValue,
-			Result: CompareEqual,
-			Value:  epochs[key],
-		})
-	}
-	return NewWriteGuard(compares...)
-}
-
 // systemRouteGuard is the apply-time guard of an append on tenantID's
 // recorded system route: the route key must still hold AuditRouteSystem and,
 // when guarded, each isolation epoch must be the one read in epochs.
