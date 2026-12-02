@@ -42,6 +42,9 @@ func TestClassify_DatabaseBarrierRequestRefusals(t *testing.T) {
 		{&database.ShamirSecretNotAllowedError{Name: "vault"}, InvalidArgument},
 		{&database.ShamirCustodyNotConfiguredError{Name: "vault"}, FailedPrecondition},
 		{&database.NotShamirBarrierError{Name: "plain"}, FailedPrecondition},
+		// An object-storage database on a seal-enabled node: the node's
+		// configuration refuses it, so neither a 500 nor gRPC Internal.
+		{&database.SealedNodeBackendError{Name: "blobs", Backend: database.BackendObjstore}, FailedPrecondition},
 	}
 	for _, tc := range cases {
 		if got := Classify(tc.err); got != tc.want {
