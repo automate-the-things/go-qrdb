@@ -792,3 +792,59 @@ func TestRaftBackendFactory_PurgeHoldsTheNameUntilTheDirectoryIsGone(t *testing.
 		t.Fatalf("ListOnHost = %v, want the successor running", got)
 	}
 }
+
+func TestRaftBackendFactory_PurgeWaitHonorsTheCallersContext(t *testing.T) {
+	f, reg, src := newRaftFactory(t)
+	dataRoot, _ := registerVolumeTenant(t, reg, "rt")
+	src.add("rt", "a", shardOfa, dataRoot)
+	if _, err := f.Services(context.Background(), "rt", "a"); err != nil {
+		t.Fatalf("Services(a) = %v, want the predecessor started", err)
+	}
+
+	stopped := make(chan struct{})
+	release := make(chan struct{})
+	f.purgeHook = func() {
+		close(stopped)
+		<-release
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	// The caller gives up once it is waiting on the purge.
+	f.purgeWaitHook = cancel
+	teardown := make(chan error, 1)
+	go func() {
+		_, err := f.CloseShardIfOwned("rt", "a", shardOfa, true)
+		teardown <- err
+	}()
+	<-stopped
+
+	key := raftShardKey{tenantID: "rt", database: "a"}
+	waiter := resolveAsync(ctx, f, "rt", "a")
+	select {
+	case r := <-waiter:
+		if !errors.Is(r.err, context.Canceled) {
+			close(release)
+			t.Fatalf("Services(cancelled) = %v, want context.Canceled", r.err)
+		}
+	case <-time.After(10 * time.Second):
+		close(release)
+		t.Fatal("Services(cancelled) still waits on the purge, want it to return the context's error")
+	}
+	f.mu.Lock()
+	fenced := f.purging[key] != nil
+	f.mu.Unlock()
+	if !fenced {
+		close(release)
+		t.Fatal("the purge fence was removed by the cancelled waiter, want it kept until the purge ends")
+	}
+
+	close(release)
+	if err := <-teardown; err != nil {
+		t.Fatalf("CloseShardIfOwned(predecessor) = %v, want the purge completed", err)
+	}
+	f.mu.Lock()
+	fenced = f.purging[key] != nil
+	f.mu.Unlock()
+	if fenced {
+		t.Fatal("the purge fence is still installed after the purge ended")
+	}
+}

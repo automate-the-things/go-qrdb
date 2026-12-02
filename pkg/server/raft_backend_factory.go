@@ -967,12 +967,18 @@ func (f *RaftBackendFactory) services(ctx context.Context, tenantID, db string, 
 		switch {
 		case purge != nil:
 			// A predecessor under this name is still removing the
-			// directory a start here would open: wait for it to end.
+			// directory a start here would open: wait for it to end, or
+			// for the caller to give up. The purge's fence stays installed
+			// either way.
 			if f.purgeWaitHook != nil {
 				f.purgeWaitHook()
 			}
-			<-purge
-			continue
+			select {
+			case <-purge:
+				continue
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
 		case cached:
 			services, again, err := f.cachedServices(ctx, key, rs, honorFence, pin)
 			if !again {
