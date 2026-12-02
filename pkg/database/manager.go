@@ -622,7 +622,35 @@ func (m *Manager) openRecord(key dbKey, meta DatabaseMeta) (*Database, error) {
 	if db, ok, err := m.loadOpen(key); ok {
 		return db, err
 	}
+	// meta was read before the claim: a drop that held the claim in
+	// between may have deleted the record and released its namespace
+	// since. Opening it then would bring back a dropped incarnation and,
+	// on object storage, write an owner marker no record holds, refusing
+	// every later create on that namespace. Under the claim no drop of
+	// this name can finish, so the catalog read here is current.
+	if err := m.requireRecord(key, meta); err != nil {
+		return nil, err
+	}
 	return m.openMeta(key, meta)
+}
+
+// requireRecord returns *NotFoundError unless the catalog still records
+// meta's incarnation under key. The caller holds key's claim.
+func (m *Manager) requireRecord(key dbKey, meta DatabaseMeta) error {
+	cat, err := m.catalog("open database")
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), catalogTimeout)
+	defer cancel()
+	current, err := cat.Get(ctx, meta.TenantID, meta.Name)
+	if err != nil {
+		return err
+	}
+	if current.Incarnation != meta.Incarnation {
+		return &NotFoundError{Name: key.name}
+	}
+	return nil
 }
 
 // loadOpen returns the entry this node holds open for key, and whether it

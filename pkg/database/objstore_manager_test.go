@@ -1481,3 +1481,58 @@ func TestManager_SecondDatabaseCannotReachAnothersNamespace(t *testing.T) {
 		t.Fatalf("Create(second) after first's drop: %v", err)
 	}
 }
+
+// listThenCatalog runs then once, after a tenant listing has read the
+// catalog and before the listing opens what it read.
+type listThenCatalog struct {
+	database.Catalog
+	then func()
+}
+
+func (c *listThenCatalog) ListTenant(ctx context.Context, tenantID string) ([]database.DatabaseMeta, error) {
+	metas, err := c.Catalog.ListTenant(ctx, tenantID)
+	if then := c.then; then != nil {
+		c.then = nil
+		then()
+	}
+	return metas, err
+}
+
+// A listing that read a record a drop then finished must not open the
+// dropped incarnation: on object storage that would write an owner marker
+// no record holds, and every later create on the namespace would fail.
+func TestManager_ListForTenantDoesNotReopenADatabaseDroppedMidListing(t *testing.T) {
+	ctx := context.Background()
+	root := filepath.Join(t.TempDir(), "objects")
+	dataDir := t.TempDir()
+	mgr := newManager(t, dataDir)
+	if _, err := mgr.Create(localObjstore("blobs", root)); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	var dropErr error
+	dropped := false
+	mgr.SetCatalog(&listThenCatalog{Catalog: databasetest.Catalog(dataDir), then: func() {
+		dropped = true
+		dropErr = mgr.Drop(ctx, "blobs")
+	}})
+
+	infos, err := mgr.ListForTenant(ctx)
+	if err != nil {
+		t.Fatalf("ListForTenant: %v", err)
+	}
+	if !dropped || dropErr != nil {
+		t.Fatalf("drop between the listing and the open: ran=%v err=%v", dropped, dropErr)
+	}
+	if len(infos) != 0 {
+		t.Fatalf("ListForTenant listed %v, want the dropped database left out", infos)
+	}
+	if _, err := mgr.Get("blobs"); err == nil {
+		t.Fatal("the dropped database was opened by the listing")
+	}
+	if hasOwnerMarker(t, root) {
+		t.Fatalf("the listing wrote an owner marker for a dropped database: %v", objects(t, root))
+	}
+	if _, err := mgr.Create(localObjstore("other", root)); err != nil {
+		t.Fatalf("Create on the dropped database's namespace: %v", err)
+	}
+}
