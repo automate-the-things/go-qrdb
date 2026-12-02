@@ -998,6 +998,7 @@ are not reconstructed here — their history is in the git log.
 
 ### Security
 
+- Dependency bumps for the nightly Trivy MEDIUM findings: `github.com/labstack/echo/v4` v4.16.1 → v4.16.6 (CVE-2026-118651, CVE-2026-118653; echo is only in the module graph through the Wails devserver), `vitest` → ^4.1.12 in `sdk/typescript` (`@vitest/mocker` CVE-2026-112949, CVE-2026-112950), and an npm override pinning `minimatch` to ^11.0.1 in `cmd/qrdb/frontend` (CVE-2026-118764).
 - **Named credentials are never stored in an unencrypted data plane** (#1201): with seal enabled, a standalone node whose backend is `objstore` (which does not encrypt at rest) and whose credential strategy is `barrier` now binds the system seal barrier, which encrypts every record, as the credential store instead of the data plane (the `manual` strategy writes nothing to the data plane and starts on any backend). A legacy `<name>#meta` value with data after its JSON document now migrates as a credential under its full name, not as `<name>`'s metadata.
 - Barrier secrets and the SO PIN are never resent on any redirect, the same
   host included (REST, MCP), and an explicit `http://` address makes every

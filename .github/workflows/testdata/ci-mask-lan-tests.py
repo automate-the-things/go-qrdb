@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Behavioural tests for scripts/ci-mask-lan.sh and the ci.yml steps that run it.
 
 Run: python3 -I .github/workflows/testdata/ci-mask-lan-tests.py (the preflight
