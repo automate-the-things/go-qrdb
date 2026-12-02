@@ -178,6 +178,86 @@ func TestReadPINStdin_OneLine(t *testing.T) {
 	}
 }
 
+// TestReadPINStdin_Canceled: canceling the command context (SIGINT or
+// SIGTERM through signal.NotifyContext in main) ends a --<pin>-stdin
+// read that is waiting for the rest of the line, with a PINInputError
+// matching context.Canceled and no PIN.
+func TestReadPINStdin_Canceled(t *testing.T) {
+	pr, pw := io.Pipe()
+	defer func() { _ = pw.Close() }()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cmd := pinTestCmd(pr)
+	cmd.SetContext(ctx)
+	type result struct {
+		pin []byte
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		pin, err := readPIN(cmd, &pinInput{flag: "so-pin", label: "SO PIN", stdin: true}, pinRequired)
+		done <- result{pin, err}
+	}()
+	// io.Pipe's Write returns once the reader has consumed every byte,
+	// so the partial PIN is in the read buffer when cancel runs.
+	if _, err := io.WriteString(pw, "12"); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	r := <-done
+	var pe *PINInputError
+	if !errors.As(r.err, &pe) || !errors.Is(r.err, context.Canceled) {
+		t.Fatalf("want PINInputError wrapping context.Canceled, got %v", r.err)
+	}
+	if pe.Reason != "canceled" || pe.Source != "stdin" || r.pin != nil {
+		t.Fatalf("reason %q source %q pin %q", pe.Reason, pe.Source, r.pin)
+	}
+}
+
+// TestReadPINStdin_CanceledBeforeRead: a context already done reads
+// nothing from stdin.
+func TestReadPINStdin_CanceledBeforeRead(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	in := strings.NewReader("1234\n")
+	cmd := pinTestCmd(in)
+	cmd.SetContext(ctx)
+	_, err := readPIN(cmd, &pinInput{flag: "so-pin", label: "SO PIN", stdin: true}, pinRequired)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("want context.Canceled, got %v", err)
+	}
+	if in.Len() != len("1234\n") {
+		t.Fatalf("canceled read consumed stdin: %d bytes left", in.Len())
+	}
+}
+
+// TestReadPINLineUntil_WipesPartialOnCancel: the reader goroutine left
+// in Read when the context ends stops at its next byte and returns no
+// PIN, so the partial PIN does not outlive the cancel.
+func TestReadPINLineUntil_WipesPartialOnCancel(t *testing.T) {
+	pr, pw := io.Pipe()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	type result struct {
+		pin []byte
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		pin, err := readPINLineUntil(ctx, pr, &pinInput{flag: "so-pin", label: "SO PIN"})
+		done <- result{pin, err}
+	}()
+	if _, err := io.WriteString(pw, "12"); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	_ = pw.Close()
+	r := <-done
+	if !errors.Is(r.err, context.Canceled) || r.pin != nil {
+		t.Fatalf("got %q, %v; want no PIN and context.Canceled", r.pin, r.err)
+	}
+}
+
 func TestCheckPINStdin_AtMostOne(t *testing.T) {
 	so := &pinInput{flag: "so-pin", stdin: true}
 	user := &pinInput{flag: "user-pin", stdin: true}
@@ -305,7 +385,7 @@ func TestReadPIN_SecretHoldsOnlyThePIN(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fromStdin, err := readPINLine(strings.NewReader("abcd\r\n"), p)
+	fromStdin, err := readPINLine(context.Background(), strings.NewReader("abcd\r\n"), p)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -390,5 +470,34 @@ func TestBarrierSeal_StdinPINNeedsAssumeYes(t *testing.T) {
 	var ia *InvalidArgError
 	if !errors.As(err, &ia) || ia.Arg != "--so-pin-stdin" {
 		t.Fatalf("want InvalidArgError on --so-pin-stdin, got %v", err)
+	}
+}
+
+// TestBarrierSeal_StdinPINCanceled: `barrier seal --so-pin-stdin -y`
+// waiting on an unterminated PIN line ends when the command context is
+// canceled (as SIGINT/SIGTERM do in main), before any client call.
+func TestBarrierSeal_StdinPINCanceled(t *testing.T) {
+	pr, pw := io.Pipe()
+	defer func() { _ = pw.Close() }()
+	cmd := newBarrierSealCmd()
+	cmd.SetIn(pr)
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	cmd.SetArgs([]string{"--so-pin-stdin", "-y"})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- cmd.ExecuteContext(ctx) }()
+	if _, err := io.WriteString(pw, "12"); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	err := <-done
+	var pe *PINInputError
+	if !errors.As(err, &pe) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("want PINInputError wrapping context.Canceled, got %v", err)
+	}
+	if strings.Contains(err.Error(), "12") {
+		t.Fatalf("error leaks the partial PIN: %v", err)
 	}
 }

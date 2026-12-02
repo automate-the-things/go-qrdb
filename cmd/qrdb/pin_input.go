@@ -135,6 +135,10 @@ var pinReadPassword = readPasswordContext
 // readPIN reads the PIN p from its source. A nil Secret with a nil
 // error means "no PIN" and only happens for pinOptional.
 func readPIN(cmd *cobra.Command, p *pinInput, need pinNeed) (transport.Secret, error) {
+	ctx := cmd.Context()
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	switch {
 	case p.file != "":
 		pin, err := readPINFile(p)
@@ -143,7 +147,7 @@ func readPIN(cmd *cobra.Command, p *pinInput, need pinNeed) (transport.Secret, e
 		}
 		return nonEmptyPIN(pin, p, p.file)
 	case p.stdin:
-		pin, err := readPINLine(cmd.InOrStdin(), p)
+		pin, err := readPINLine(ctx, cmd.InOrStdin(), p)
 		if err != nil {
 			return nil, err
 		}
@@ -162,10 +166,6 @@ func readPIN(cmd *cobra.Command, p *pinInput, need pinNeed) (transport.Secret, e
 	}
 	errOut := cmd.ErrOrStderr()
 	_, _ = fmt.Fprint(errOut, prompt+": ")
-	ctx := cmd.Context()
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	b, err := pinReadPassword(ctx, fd)
 	_, _ = fmt.Fprintln(errOut)
 	if err != nil {
@@ -210,14 +210,54 @@ func nonEmptyPIN(pin transport.Secret, p *pinInput, source string) (transport.Se
 }
 
 // readPINLine reads one line from r one byte at a time, so nothing
-// past the newline is consumed. A trailing "\r" is stripped.
-func readPINLine(r io.Reader, p *pinInput) (transport.Secret, error) {
+// past the newline is consumed. A trailing "\r" is stripped. It returns
+// a PINInputError wrapping ctx.Err() as soon as ctx is done (SIGINT or
+// SIGTERM through the command context), with any partial PIN wiped.
+func readPINLine(ctx context.Context, r io.Reader, p *pinInput) (transport.Secret, error) {
+	canceled := func(err error) error {
+		return &PINInputError{PIN: p.label, Source: "stdin", Reason: "canceled", Err: err}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, canceled(err)
+	}
+	type result struct {
+		pin transport.Secret
+		err error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		pin, err := readPINLineUntil(ctx, r, p)
+		ch <- result{pin, err}
+	}()
+	select {
+	case res := <-ch:
+		if err := ctx.Err(); err != nil {
+			res.pin.Wipe()
+			return nil, canceled(err)
+		}
+		return res.pin, res.err
+	case <-ctx.Done():
+		// The reader goroutine stays in Read until input or EOF arrives;
+		// it then sees ctx done and wipes its buffer. Wipe anything it
+		// returned in the meantime too.
+		go func() { (<-ch).pin.Wipe() }()
+		return nil, canceled(ctx.Err())
+	}
+}
+
+// readPINLineUntil is readPINLine's reader: it stops, wiping the
+// partial PIN, at the first byte read after ctx is done.
+func readPINLineUntil(ctx context.Context, r io.Reader, p *pinInput) (transport.Secret, error) {
 	buf := make([]byte, maxPINBytes)
 	var one [1]byte
 	defer clear(one[:])
 	n := 0
 	for {
 		k, err := r.Read(one[:])
+		if cerr := ctx.Err(); cerr != nil {
+			clear(buf)
+			return nil, cerr
+		}
 		if k == 1 {
 			if one[0] == '\n' {
 				break
