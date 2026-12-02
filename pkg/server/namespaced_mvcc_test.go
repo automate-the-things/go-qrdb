@@ -198,6 +198,52 @@ func TestNamespacedMVCC_MovePrefix_DedicatedViewForwardsUnchanged(t *testing.T) 
 	}
 }
 
+// TestNamespacedMVCC_MovePrefix_RefusesAForeignLease proves a move's extra
+// put cannot name another namespace's lease on a shared shard, on the
+// prefixed and the empty-prefix path alike, while the owner's lease and no
+// lease (0) forward unchanged.
+func TestNamespacedMVCC_MovePrefix_RefusesAForeignLease(t *testing.T) {
+	ctx := context.Background()
+	lessor := newSharedLessor()
+	acmeLeases := newNamespacedLeaseService(lessor, lessor, "acme/app/")
+	globexLeases := newNamespacedLeaseService(lessor, lessor, "globex/app/")
+	granted, err := acmeLeases.Grant(ctx, 30)
+	if err != nil {
+		t.Fatalf("Grant: %v", err)
+	}
+	leased := func(id int64) *service.MovePrefixRequest {
+		req := moveRequest()
+		req.Ops[0].LeaseID = id
+		return req
+	}
+
+	for _, prefix := range []string{"globex/app/", ""} {
+		inner := &movingMVCC{}
+		globex := newNamespacedMVCCService(inner, prefix, globexLeases)
+		var notFound *service.LeaseNotFoundError
+		for _, id := range []int64{granted.ID, granted.ID + 1000} {
+			if _, err := globex.MovePrefix(ctx, leased(id)); !errors.As(err, &notFound) || notFound.LeaseID != id {
+				t.Fatalf("prefix %q: MovePrefix naming lease %d = %v, want *service.LeaseNotFoundError for it", prefix, id, err)
+			}
+		}
+		if len(inner.moves) != 0 {
+			t.Fatalf("prefix %q: a refused move was forwarded: %+v", prefix, inner.moves)
+		}
+		if _, err := globex.MovePrefix(ctx, moveRequest()); err != nil || len(inner.moves) != 1 {
+			t.Fatalf("prefix %q: a move with no lease = %v after %d forwards, want it forwarded", prefix, err, len(inner.moves))
+		}
+	}
+
+	inner := &movingMVCC{}
+	acme := newNamespacedMVCCService(inner, "acme/app/", acmeLeases)
+	if _, err := acme.MovePrefix(ctx, leased(granted.ID)); err != nil {
+		t.Fatalf("owner MovePrefix: %v", err)
+	}
+	if len(inner.moves) != 1 || inner.moves[0].Ops[0].LeaseID != granted.ID {
+		t.Fatalf("owner move forwarded %+v, want its lease kept", inner.moves)
+	}
+}
+
 func TestNamespacedMVCC_MovePrefix_RefusesAnInnerWithoutIt(t *testing.T) {
 	_, err := newNamespacedMVCCService(&globalOnlyMVCC{}, "acme/db/", nil).MovePrefix(context.Background(), moveRequest())
 	var unsupported *service.PrefixMoveUnsupportedError
