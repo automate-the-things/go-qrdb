@@ -615,58 +615,94 @@ func (r *SystemShardAuditResolver) auditRoute(ctx context.Context, homes *auditH
 		// Not a home route: drop it and read the recorded one.
 		homes.recorded.Delete(tenantID)
 	}
+	// A lost claim whose winner is released before the reread (another
+	// resolver's releaseUnchainedSystemRoute) leaves no route to follow:
+	// claim again rather than route without one.
+	for range maxAuditRouteHoldAttempts {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		route, settled, err := r.claimAuditRoute(ctx, homes, tenantID, write)
+		if err != nil || settled {
+			return route, err
+		}
+	}
+	return "", &AuditRouteContendedError{TenantID: tenantID}
+}
+
+// claimAuditRoute makes one attempt to read, or for a write record, the
+// tenant's audit route. settled is false only when this writer's claim lost
+// and the winning route was gone by the reread.
+func (r *SystemShardAuditResolver) claimAuditRoute(ctx context.Context, homes *auditHomeGroupSource, tenantID string, write bool) (route string, settled bool, err error) {
 	key := AuditRouteKey(tenantID)
 	recorded, err := homes.routes.Get(ctx, key)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	if recorded != nil {
-		if string(recorded) == AuditRouteHome {
+		route, err = recordedAuditRoute(tenantID, recorded)
+		if err == nil && route == AuditRouteHome {
 			homes.recorded.Store(tenantID, AuditRouteHome)
 		}
-		return string(recorded), nil
+		return route, true, err
 	}
-	route := AuditRouteSystem
+	route = AuditRouteSystem
 	if r.auditInstanceActive() {
 		hasChain, chainErr := r.hasSystemChain(ctx, tenantID)
 		if chainErr != nil {
-			return "", chainErr
+			return "", false, chainErr
 		}
 		if !hasChain {
 			route = AuditRouteHome
 		}
 	}
 	if !write {
-		return route, nil
+		return route, true, nil
 	}
 	checkSystem := route == AuditRouteSystem
 	if checkSystem {
 		// A strict tenant never records a fresh system route. A loss to
 		// another writer's recorded system route is checked by barrierRoute.
 		if err := r.refuseStrictSystemAppend(ctx, tenantID); err != nil {
-			return "", err
+			return "", false, err
 		}
 	}
 	won, err := homes.routes.PutIfAbsent(ctx, key, []byte(route))
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	if !won {
 		if recorded, err = homes.routes.Get(ctx, key); err != nil {
-			return "", err
+			return "", false, err
 		}
-		route = string(recorded)
+		if recorded == nil {
+			return "", false, nil
+		}
+		if route, err = recordedAuditRoute(tenantID, recorded); err != nil {
+			return "", false, err
+		}
 	} else if checkSystem {
 		// The claim landed: check it again, so a tightening that committed
 		// while this writer paused before the claim is seen.
 		if err := r.refuseStrictSystemAppend(ctx, tenantID); err != nil {
-			return "", r.releaseUnchainedSystemRoute(ctx, homes, tenantID, err)
+			return "", false, r.releaseUnchainedSystemRoute(ctx, homes, tenantID, err)
 		}
 	}
 	if route == AuditRouteHome {
 		homes.recorded.Store(tenantID, route)
 	}
-	return route, nil
+	return route, true, nil
+}
+
+// recordedAuditRoute validates a recorded route value: only AuditRouteSystem
+// and AuditRouteHome name a shard, so any other value is refused.
+func recordedAuditRoute(tenantID string, recorded []byte) (string, error) {
+	switch route := string(recorded); route {
+	case AuditRouteSystem, AuditRouteHome:
+		return route, nil
+	default:
+		return "", &AuditRouteUnknownError{TenantID: tenantID, Route: route}
+	}
 }
 
 // strictPolicy reports whether info's effective isolation policy is strict:
@@ -711,7 +747,11 @@ func (r *SystemShardAuditResolver) SystemAuditRoute(ctx context.Context, tenantI
 			return false, err
 		}
 		if recorded != nil {
-			return string(recorded) == AuditRouteSystem, nil
+			route, err := recordedAuditRoute(routed, recorded)
+			if err != nil {
+				return false, err
+			}
+			return route == AuditRouteSystem, nil
 		}
 		return r.hasSystemChain(ctx, routed)
 	}
