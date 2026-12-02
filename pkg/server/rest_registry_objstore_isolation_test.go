@@ -19,6 +19,7 @@ import (
 	"errors"
 	"io/fs"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
@@ -88,11 +89,16 @@ func TestRESTServiceRegistry_ObjstoreDatabaseServedFromItsStoreUnderEveryIsolati
 				raftReg := NewRaftBackendFactoryFromManager(host, sharedHostReplicaID, sharedHostRaftAddr,
 					newVolumePooledRegistryWith(t, seal.NewNoneStrategy()), mgr, volTestLogger())
 				t.Cleanup(func() { _ = raftReg.CloseAll() })
+				// A barrier tenant's home group: the log service routes an
+				// objstore database's logs there like any other database's,
+				// so its log fence marker is written and tombstoned there.
+				homeKV := newMockKVService()
+				home := &stubBarrierFence{kv: homeKV}
 				reclaim := service.NewKeyspaceReclaimService(service.ReclaimTarget{KV: nodeStore.Default().KV})
 				reclaim.SetStoreResolver(&storeResolver{
 					hosts:        &stubTenantServices{svcs: tenantHost},
 					raft:         raftReg,
-					barrier:      raftReg,
+					barrier:      home,
 					tenantSvc:    tenants,
 					systemTenant: tenantid.System,
 					objstore:     catalogObjstoreLookup(mgr),
@@ -145,6 +151,14 @@ func TestRESTServiceRegistry_ObjstoreDatabaseServedFromItsStoreUnderEveryIsolati
 				// store, never to the tenant's Host.
 				if len(hostKV.store) != 0 {
 					t.Fatalf("the drop fence was written to the tenant's Host: %v", hostKV.store)
+				}
+				logMarker, inHome := homeKV.store[service.DropFenceKey("acme", "blobs")]
+				if mode == tenant.IsolationBarrier {
+					if !inHome || !strings.HasPrefix(string(logMarker), "\x00dropped") {
+						t.Fatalf("barrier home-group log marker after the drop = %q (present=%v), want the drop tombstone", logMarker, inHome)
+					}
+				} else if len(homeKV.store) != 0 {
+					t.Fatalf("%s isolation wrote a home-group log marker: %v", name, homeKV.store)
 				}
 				if left := providerFiles(t, root); len(left) != 0 {
 					t.Fatalf("Drop left provider objects: %v", left)
