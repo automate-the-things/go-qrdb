@@ -884,6 +884,17 @@ var _ PrefixMover = (*MVCCKVService)(nil)
 
 // ValidateMovePrefix refuses a request that is not a well-formed prefix move,
 // with a *PrefixMoveInvalidError, before anything is proposed.
+// allFF reports whether every byte of s is 0xff: such a prefix has no
+// exclusive end key, so no range scan can list the keys under it.
+func allFF(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] != 0xff {
+			return false
+		}
+	}
+	return true
+}
+
 func ValidateMovePrefix(req *MovePrefixRequest) error {
 	if req == nil {
 		return &PrefixMoveInvalidError{Reason: "no request"}
@@ -898,6 +909,8 @@ func ValidateMovePrefix(req *MovePrefixRequest) error {
 		return invalid("source and destination prefixes overlap")
 	case req.ExpectedKeys < 1:
 		return invalid("expected key count below 1")
+	case allFF(req.Src):
+		return invalid("source prefix has no upper bound (every byte is 0xff)")
 	}
 	for _, op := range req.Ops {
 		if (op.Type != OpPut && op.Type != OpDelete) || len(op.RangeEnd) != 0 || len(op.Key) == 0 {

@@ -47,6 +47,8 @@ func TestMVCCKVService_MovePrefix_RefusesInvalidBeforeProposing(t *testing.T) {
 		"src under dst":     func(r *MovePrefixRequest) { r.Dst = "t/db/s/" },
 		"dst under src":     func(r *MovePrefixRequest) { r.Dst = "t/db/s/1/x/" },
 		"expected zero":     func(r *MovePrefixRequest) { r.ExpectedKeys = 0 },
+		"0xff src":          func(r *MovePrefixRequest) { r.Src = "\xff" },
+		"all-0xff src":      func(r *MovePrefixRequest) { r.Src = "\xff\xff\xff" },
 		"range op":          func(r *MovePrefixRequest) { r.Ops = []Op{{Type: OpRange, Key: []byte("a")}} },
 		"ranged delete":     func(r *MovePrefixRequest) { r.Ops = []Op{{Type: OpDelete, Key: []byte("a"), RangeEnd: []byte("b")}} },
 		"op with empty key": func(r *MovePrefixRequest) { r.Ops = []Op{{Type: OpPut}} },

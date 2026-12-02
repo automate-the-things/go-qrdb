@@ -187,6 +187,36 @@ func TestMVCCEngine_MovePrefix_CountMismatchWritesNothing(t *testing.T) {
 	}
 }
 
+// TestMVCCEngine_MovePrefix_RefusesAnUnboundedSource covers a source whose
+// every byte is 0xff: it has no exclusive end key, so a scan of it would
+// read the one key 0xff and miss its descendants. With 0xff and 0xff61
+// live, a move naming one source key is refused outright: nothing moves,
+// both keys stay and the extra op is not applied.
+func TestMVCCEngine_MovePrefix_RefusesAnUnboundedSource(t *testing.T) {
+	eng, stg := newMVCCEngine(t)
+	defer func() { _ = stg.Close() }()
+	defer func() { _ = eng.Close(context.Background()) }()
+	seedMVCC(t, eng, "\xff", "\xffa", "meta")
+	before := eng.Store().CurrentRevision()
+
+	for i, src := range []string{"\xff", "\xff\xff"} {
+		results := applyMVCCEntries(t, eng, []sm.Entry{movePrefixEntry(t, uint64(20+i), src, "p/", 1, nil, [2]string{"meta", "m2"})})
+		msg, refused := protocol.DecodeAppError(results[0].Data)
+		if !refused || !strings.Contains(msg, "no upper bound") {
+			t.Fatalf("source %q: result = %+v, want the unbounded-source refusal", src, results[0])
+		}
+	}
+	if got := eng.Store().CurrentRevision(); got != before {
+		t.Fatalf("revision = %d, want %d: a refused move writes nothing", got, before)
+	}
+	if !mvccLive(t, eng, "\xff") || !mvccLive(t, eng, "\xffa") || mvccLive(t, eng, "p/") || mvccLive(t, eng, "p/a") {
+		t.Fatal("a refused move moved a key")
+	}
+	if v, _ := mvccValue(t, eng, "meta"); v != "v-meta" {
+		t.Fatalf("meta = %q: a refused move applied an extra op", v)
+	}
+}
+
 // TestMVCCEngine_MovePrefix_RefusesDestinationKeyOverLimit moves a key of
 // the maximum client length under a 1-byte source to a 2-byte destination:
 // the generated key is one byte over the limit, so the whole move is
