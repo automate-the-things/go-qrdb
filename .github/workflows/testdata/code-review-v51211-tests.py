@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """code-review-v51211-tests.py -- the regression tests for code-review.yml
 v5.12.11 (Tenant Agent ruling 1079; Codex's two P1s on go-trusted-platform
 #2227, and three gate hardenings from that repository's copy).
@@ -59,6 +58,10 @@ NON_CODE = re.search(r"\n  NON_CODE_PATHS: '([^']*)'\n", _ENV).group(1)
 ROW_BRANCH = re.search(r"\n  ROW_BRANCH: '([^']*)'\n", _ENV).group(1)
 TRUSTED_AUTHORS = re.search(r"\n  TRUSTED_AUTHORS: '([^']*)'\n", _ENV).group(1)
 TRUSTED_PR = re.search(r"\n  TRUSTED_PR: '([^']*)'\n", _ENV).group(1)
+# v5.14.2: the review attempt reader (CODEX_ATTEMPT_JQ) that the handoff, the
+# gates and the queue job run; "" in a workflow before v5.14.2.
+_AJ = re.search(r"\n  CODEX_ATTEMPT_JQ: \|\n((?:    [^\n]*\n|\n)+?)(?=  \S|\S)", _ENV)
+ATTEMPT_JQ = "".join(l[4:] + "\n" for l in _AJ.group(1).split("\n")) if _AJ else ""
 FAILS = []
 HEAD = "a" * 40
 BASE = "b" * 40
@@ -164,7 +167,7 @@ def run(script, routes, run_id="77", forge="github", **env_over):
         (bin_dir / "curl").chmod(0o755)
         log = tmp / "requests.log"
         log.write_text("")
-        env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp), "FAKE_LOG": str(log),
+        env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp), "FAKE_LOG": str(log), "CODEX_ATTEMPT_JQ": ATTEMPT_JQ,
                "FAKE_STATE": str(tmp / "state"), "FAKE_ROUTES": json.dumps(routes),
                "FAKE_BASE": API, "FORGE": forge, "REVIEWER": REVIEWER, "REPO_API": API, "PR_NUM": "7",
                "EVENT_SHA": HEAD, "BASE_SHA": BASE, "BASE_REF": "main", "GITHUB_RUN_ID": run_id,
@@ -268,11 +271,23 @@ def main():
     # S. The text.
     check(re.fullmatch(r"v5\.12\.(1[1-9]|[2-9]\d)|v5\.(1[3-9]|[2-9]\d)\.\d+|v([6-9]|\d\d)\.\d+\.\d+", version) is not None, f"S1 the version line ({version}), v5.12.11 or later")
     check("\n# v5.12.11 (2026-11-21, Tenant Agent ruling 1079" in src, "S2 the header has the v5.12.11 entry")
-    check(block(texts["scope"], "if") == "github.event.pull_request.draft != true\n&& github.event.pull_request.state == 'open'",
-          "S3 scope's if is the draft clause and the open state, no label filter")
+    # v5.13.0: on GitHub the scope job runs for a fork head only (the codex
+    # job folds it for a head in this repository), and the review job keeps
+    # v5.12.9's `if:` on Gitea; the guard step's `if:` holds it on GitHub.
+    v5130 = not version.startswith("v5.12.")
+    hosted = ("\n&& (github.server_url != 'https://github.com'"
+              "\n|| github.event.pull_request.head.repo.full_name != github.repository)") if v5130 else ""
+    check(block(texts["scope"], "if") == "github.event.pull_request.draft != true\n&& github.event.pull_request.state == 'open'" + hosted,
+          "S3 scope's if is the draft clause and the open state, no label filter" + (" (Gitea or a fork head)" if v5130 else ""))
     rv = block(texts["review"], "if")
-    check(rv.startswith(EV["SHARED"] + "\n&& ") and "needs.scope.outputs.skip != 'true'" in rv,
-          "S4 review keeps the shared condition and skips on scope skip=true")
+    if v5130:
+        guard = EV["V5130"].step_if(EV["V5130"].step_text(texts["review"], EV["V5130"].GUARD_STEP) or "") or ""
+        check("(needs.scope.result == 'success'\n&& " + EV["SHARED"] + "\n&& " in rv and "needs.scope.outputs.skip != 'true'" in rv
+              and "(steps.scope.outputs.skip || needs.scope.outputs.skip) != 'true'" in guard,
+              "S4 review keeps the shared condition and skips on scope skip=true (Gitea: the job's if; GitHub: the guard step's)")
+    else:
+        check(rv.startswith(EV["SHARED"] + "\n&& ") and "needs.scope.outputs.skip != 'true'" in rv,
+              "S4 review keeps the shared condition and skips on scope skip=true")
     check(block(texts["review-opencode"], "if").startswith(EV["SHARED"] + "\n&& "), "S5 review-opencode keeps the shared condition")
     writes = re.findall(r"api (POST|PUT|PATCH|DELETE) \"([^\"]*)\"", s2)
     check(writes == [("POST", "/actions/jobs/$gate/rerun")], f"S6 the handoff's only write is the gate job re-run ({writes})")
