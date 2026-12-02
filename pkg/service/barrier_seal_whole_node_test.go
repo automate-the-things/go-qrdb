@@ -189,12 +189,15 @@ type recordingPauser struct {
 	t   *testing.T
 
 	calls           int
+	aborts          int
 	sysKeyHeld      bool
 	databaseKeyHeld bool
 	err             error
 }
 
 var _ ShardPauser = (*recordingPauser)(nil)
+
+func (p *recordingPauser) AbortPause(context.Context) { p.aborts++ }
 
 func (p *recordingPauser) PauseShards(context.Context) error {
 	p.calls++

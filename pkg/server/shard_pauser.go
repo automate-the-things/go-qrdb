@@ -287,6 +287,21 @@ func (p *ShardPauser) resume(ctx context.Context) {
 	clear(p.paused)
 }
 
+// AbortPause undoes a PauseShards whose seal did not leave the node barrier
+// sealed (the seal failed or was aborted): no unseal will follow to run
+// resume, so the proposal gate would stay closed and the shards paused for
+// good. It reopens the gate and resumes the paused shards now. It does
+// nothing while the node barrier is sealed: the unseal resumes then.
+func (p *ShardPauser) AbortPause(ctx context.Context) {
+	if p == nil {
+		return
+	}
+	if system := p.barriers.SystemBarrier(); system != nil && system.IsSealed() {
+		return
+	}
+	p.resume(ctx)
+}
+
 // beginStart admits a shard start, holding a pause off until done is called.
 // Once a pause ran it refuses with seal.ErrSealed until the resume: the pause
 // lists the shards it pauses once, so a shard started after it would serve

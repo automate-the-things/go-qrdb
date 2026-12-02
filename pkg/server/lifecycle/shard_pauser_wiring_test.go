@@ -34,6 +34,8 @@ type keyCheckingPauser struct {
 
 var _ service.ShardPauser = (*keyCheckingPauser)(nil)
 
+func (p *keyCheckingPauser) AbortPause(context.Context) {}
+
 func (p *keyCheckingPauser) PauseShards(context.Context) error {
 	p.calls++
 	p.keyHeld = !p.barrier.IsSealed()
