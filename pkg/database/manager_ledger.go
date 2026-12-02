@@ -27,6 +27,8 @@ import (
 	"strings"
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/util/fsync"
 )
 
 // ---------------------------------------------------------------------------
@@ -109,12 +111,45 @@ func (m *Manager) ClaimShardID(ctx context.Context) (uint64, error) {
 
 // recordDrop remembers that tenantID's database name was dropped on this node.
 func (m *Manager) recordDrop(tenantID, name string) error {
-	path := m.dropEntry(tenantID, name)
+	return publishLedgerFile(m.dropEntry(tenantID, name), nil)
+}
+
+// publishLedgerFile durably publishes a ledger entry at path: it creates
+// the missing directories, writes the file atomically and then fsyncs the
+// entry's directory and the parent of every directory it created, so an
+// entry reported recorded survives a crash. writeFileAtomic's own directory
+// sync is best-effort; a ledger entry's is not, and a failure is returned.
+func publishLedgerFile(path string, data []byte) error {
 	dir := filepath.Dir(path)
+	// The directories MkdirAll will create, outermost first.
+	var created []string
+	for d := dir; ; {
+		if _, err := os.Stat(d); err == nil || !errors.Is(err, fs.ErrNotExist) {
+			break
+		}
+		created = append([]string{d}, created...)
+		parent := filepath.Dir(d)
+		if parent == d {
+			break
+		}
+		d = parent
+	}
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return &MetaWriteError{Path: dir, Err: err}
 	}
-	return writeFileAtomic(dir, filepath.Base(path), nil)
+	for _, d := range created {
+		parent := filepath.Dir(d)
+		if err := fsync.Dir(parent); err != nil {
+			return &MetaWriteError{Path: parent, Err: err}
+		}
+	}
+	if err := writeFileAtomic(dir, filepath.Base(path), data); err != nil {
+		return err
+	}
+	if err := fsync.Dir(dir); err != nil {
+		return &MetaWriteError{Path: dir, Err: err}
+	}
+	return nil
 }
 
 // WasDropped reports whether tenantID's database name was dropped on this
@@ -209,12 +244,7 @@ func (m *Manager) recordRelease(key dbKey, cfg DatabaseConfig, incarnation strin
 	if err != nil {
 		return "", err
 	}
-	path := m.releaseEntryPath(key.tenant, key.name, file)
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o750); err != nil {
-		return "", &MetaWriteError{Path: dir, Err: err}
-	}
-	if err := writeFileAtomic(dir, file, data); err != nil {
+	if err := publishLedgerFile(m.releaseEntryPath(key.tenant, key.name, file), data); err != nil {
 		return "", err
 	}
 	return file, nil

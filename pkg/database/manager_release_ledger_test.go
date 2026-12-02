@@ -146,6 +146,52 @@ func TestRecordRelease_MkdirFailure(t *testing.T) {
 	}
 }
 
+// TestRecordRelease_SyncsTheLedgerDirectories pins that a release entry is
+// durably published: the entry's directory, and the parent of every
+// directory recordRelease created for it, are fsynced.
+func TestRecordRelease_SyncsTheLedgerDirectories(t *testing.T) {
+	m := newTestManager(t)
+	synced := countSyncDir(t)
+	key := dbKey{tenant: "", name: "blobs"}
+	file, err := m.recordRelease(key, ledgerConfig("blobs"), "0a1b", false)
+	if err != nil {
+		t.Fatalf("recordRelease = %v", err)
+	}
+	dir := filepath.Dir(m.releaseEntryPath(key.tenant, key.name, file))
+	want := map[string]bool{dir: false, filepath.Dir(dir): false}
+	for _, d := range *synced {
+		if _, ok := want[d]; ok {
+			want[d] = true
+		}
+	}
+	for d, seen := range want {
+		if !seen {
+			t.Errorf("directory %s not fsynced; synced = %v", d, *synced)
+		}
+	}
+}
+
+// TestRecordRelease_DirectorySyncFailureIsReturned pins that a release entry
+// whose directory cannot be fsynced is not reported recorded.
+func TestRecordRelease_DirectorySyncFailureIsReturned(t *testing.T) {
+	m := newTestManager(t)
+	sentinel, _ := failSyncDir(t)
+	_, err := m.recordRelease(dbKey{name: "blobs"}, ledgerConfig("blobs"), "0a1b", false)
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("recordRelease = %v, want the directory-sync failure", err)
+	}
+}
+
+// TestRecordDrop_DirectorySyncFailureIsReturned pins the same for a drop
+// entry.
+func TestRecordDrop_DirectorySyncFailureIsReturned(t *testing.T) {
+	m := newTestManager(t)
+	sentinel, _ := failSyncDir(t)
+	if err := m.recordDrop("", "blobs"); !errors.Is(err, sentinel) {
+		t.Fatalf("recordDrop = %v, want the directory-sync failure", err)
+	}
+}
+
 func TestSameObjectStorageNamespace_Rules(t *testing.T) {
 	m := newTestManager(t)
 	m.factory = NewEmbeddedBackendFactory(WithObjectStorageNamespace(func(cfg DatabaseConfig) (string, error) {
