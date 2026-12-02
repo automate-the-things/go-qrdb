@@ -868,6 +868,33 @@ func waitForAdmin(t *testing.T, pool *x509.CertPool, port int, timeout time.Dura
 	}
 }
 
+// waitForProtocolReady polls one protocol's own listener with the
+// authenticated flags until it admits a KV write. After `qrdb init` the
+// daemon replaces its sealed-window listeners with the full host's one
+// protocol at a time, so the REST /health answer waitForAdmin sees says
+// nothing about the gRPC, QUIC, MCP or unix listener: a put over one of
+// those can still dial a listener that is restarting. The probe writes
+// its own key (probeKey) and returns on the first acknowledged put; a
+// listener that never admits one by the deadline fails the test with the
+// last error.
+func waitForProtocolReady(t *testing.T, cli string, flags []string, probeKey string, timeout time.Duration) {
+	t.Helper()
+	args := append(append([]string{}, flags...), "kv", "put", probeKey, "ready")
+	var lastErr error
+	var lastStderr string
+	if pollUntil(timeout, 200*time.Millisecond, func() bool {
+		_, stderr, err := runCLISplit(t, cli, args...)
+		if err == nil {
+			return true
+		}
+		lastErr, lastStderr = err, stderr
+		return false
+	}) {
+		return
+	}
+	t.Fatalf("timed out after %v waiting for the listener to admit a kv put: %v\nstderr: %s", timeout, lastErr, lastStderr)
+}
+
 // adminAfterUnsealReserve is the part of a test's deadline that
 // waitForAdminAfterUnseal leaves unspent, so a node still silent at the end
 // fails with its goroutine dump before the test binary's own timeout panics.

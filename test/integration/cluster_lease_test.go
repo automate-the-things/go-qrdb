@@ -90,7 +90,7 @@ func TestClusterFault_LeaseReadAfterLeaderChange(t *testing.T) {
 			}
 			cut := time.Now()
 
-			next, nextTerm := c.leader(t, c.others(old), term, faultElectionBound)
+			next, nextTerm := c.electedWithin(t, c.others(old), term, cut, faultElectionBound)
 			c.putAcked(t, writer, next, key, after, faultRecoveryTimeout)
 			overwritten := time.Now()
 			t.Logf("leader node %d cut off in term %d; node %d elected in term %d and overwrote %s %v later",
@@ -112,17 +112,36 @@ func TestClusterFault_LeaseReadAfterLeaderChange(t *testing.T) {
 			}
 			// The old leader steps down on its own (CheckQuorum) or on
 			// hearing the new term, within two maximal election timeouts.
+			// Only a positive observation fails that: a /status request
+			// that began after the bound reported it still leads term. A
+			// request sampled before the bound that answers after it is a
+			// slow observer, not a violation, so polling goes on.
+			// A status request that failed (a loaded runner, a node still
+			// resuming) observed nothing, so such a node is polled on, up
+			// to faultRecoveryTimeout, until it answers.
+			stepDownBound := 2 * faultMaxElectionTimeout
+			watch := time.Now()
 			var lastOld string
-			if !pollUntil(2*faultMaxElectionTimeout, faultPollInterval, func() bool {
+			var stillLeads bool
+			if !pollUntil(faultRecoveryTimeout, faultPollInterval, func() bool {
+				reqStart := time.Now()
 				s, err := c.dataShard(old)
 				if err != nil {
-					lastOld = err.Error()
+					lastOld = "not observed: " + err.Error()
 					return false
 				}
-				lastOld = fmt.Sprintf("leader %d term %d is_leader %v", s.LeaderID, s.Term, s.IsLeader)
-				return !s.IsLeader || s.Term > term
+				lastOld = fmt.Sprintf("leader %d term %d is_leader %v, request began %v and answered %v into the watch",
+					s.LeaderID, s.Term, s.IsLeader, reqStart.Sub(watch), time.Since(watch))
+				if !s.IsLeader || s.Term > term {
+					return true
+				}
+				stillLeads = leadsPastStepDownBound(watch, reqStart, stepDownBound)
+				return stillLeads
 			}) {
-				t.Errorf("node %d still leads term %d %v after the cut (last: %s)", c.nodes[old].replicaID, term, 2*faultMaxElectionTimeout, lastOld)
+				t.Errorf("node %d was unobservable: no /status answer showed it step down from term %d within %v (last: %s)",
+					c.nodes[old].replicaID, term, faultRecoveryTimeout, lastOld)
+			} else if stillLeads {
+				t.Errorf("node %d still leads term %d %v after the cut (observed: %s)", c.nodes[old].replicaID, term, stepDownBound, lastOld)
 			}
 			reads := probe.stop()
 
@@ -173,6 +192,15 @@ func TestClusterFault_LeaseReadAfterLeaderChange(t *testing.T) {
 			}
 		})
 	}
+}
+
+// leadsPastStepDownBound reports whether a /status answer that still names
+// the old leader violates the step-down bound. It is judged by when its
+// request began (reqStart), not when the answer arrived: a status sampled
+// inside the bound but delivered after it is a slow observer, and only a
+// request that began at or after watch+bound proves the node led too long.
+func leadsPastStepDownBound(watch, reqStart time.Time, bound time.Duration) bool {
+	return reqStart.Sub(watch) >= bound
 }
 
 // signal sends sig to node i's daemon.
