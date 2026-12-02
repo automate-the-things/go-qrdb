@@ -1,0 +1,203 @@
+"""code-review-v5111-tests.py -- the regression tests for code-review.yml
+v5.11.1, the review gate (ruling 589, m2669; go-qrdb #1572 and
+go-xkms #2183 merged with no Codex review).
+
+The code under test is read out of the workflow file, not copied. Each marker
+must be found exactly once, or the test stops with FATAL (exit 9) and
+measures nothing. Nothing reaches the network.
+
+  A. THE REQUIRED NAME: exactly one job is named `Code Review (codex)`, the
+     `gate` job; it needs the review job and runs `if: always()`, so no `if:`
+     can skip it. The review job is `Codex review`, and the twin waits read
+     that name, never the gate's.
+  B. THE NO-REVIEW LIST, run under `grep -E` as the gate runs it: docs/,
+     any *.md, .github/, .gitea/ and changelog.d/ pass; code, go.mod,
+     Makefile, .claude/, CODEOWNERS, .gitignore and LICENSE do not.
+  C. THE EXEMPTION: a change whose every file (old path of a rename too) is
+     on the list is exempt; one file off the list, an empty list or a list
+     of 300 or more files is not.
+  D. THE VERDICT, run under jq as the gate runs it: only the reviewer's
+     latest standing APPROVED on the head is APPROVED. No review (the PR
+     had no labels), a COMMENTED or dismissed review, an approval of another
+     head or by another user, and a later REQUEST_CHANGES are not.
+  E. THE ONLY GREEN EXITS: the gate's script exits 0 only on the exemption
+     and on the APPROVED case; every other case calls fail.
+
+Run: python3 -I software/templates/github-actions/testdata/code-review-v5111-tests.py
+"""
+import json
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+
+HERE = pathlib.Path(__file__).resolve().parent
+WORKFLOW = HERE.parent / "code-review.yml"
+FAILS = []
+
+
+def fatal(msg):
+    print(f"FATAL: {msg}")
+    sys.exit(9)
+
+
+def once(pattern, text, what):
+    found = re.findall(pattern, text, re.S)
+    if len(found) != 1:
+        fatal(f"{what}: found {len(found)} times in {WORKFLOW.name}, want 1")
+    return found[0]
+
+
+def check(ok, what):
+    print(("ok   " if ok else "FAIL ") + what)
+    if not ok:
+        FAILS.append(what)
+
+
+def main():
+    for tool in ("jq", "grep"):
+        if shutil.which(tool) is None:
+            fatal(f"{tool} is not on PATH")
+    src = WORKFLOW.read_text()
+    gate = once(r"\n  gate:\n(.*?)\Z", src, "the gate job (last in the file)")
+
+    # A
+    # v5.12.9: the gate's name is an expression that is `Code Review (codex)`
+    # only when the gate runs (code-review-v5129-tests.py evaluates it).
+    # v5.13.0: two names carry the expression, the hosted gate's (fork heads
+    # and Gitea) and the codex job's (a GitHub head in this repository);
+    # their clauses are disjoint, so one job is named it per run
+    # (code-review-v5130-tests.py evaluates both for every case).
+    # v5.14.0: a third, the merge queue job's, true on merge_group alone
+    # (code-review-v5140-tests.py evaluates it).
+    v514 = re.search(r"^# code-review-template: v5\.(1[4-9]|[2-9]\d)\.\d+\b", src, re.M) is not None
+    check(len(re.findall(r"\n    name: [^\n]*Code Review \(codex\)", src)) == 0
+          and src.count("&& 'Code Review (codex)' ||") == (3 if v514 else 2),
+          "A1 one job is named Code Review (codex)")
+    # v5.12.10: the name and if: are the draft clause alone
+    # (code-review-v51210-tests.py evaluates them).
+    check(gate.startswith("    # v5.12.9") and "\n      && 'Code Review (codex)' || 'Code Review (not requested)' }}\n" in gate,
+          "A2 that job is the gate")
+    check(re.search(r"\n    needs: \[scope, review\]\n", gate) is not None,
+          "A3 the gate needs the review job (and, from v5.12.1, the scope job)")
+    # v5.14.0: and never on merge_group.
+    check(re.search(r"\n    if: >-\n      always\(\) && (github\.event_name != 'merge_group'\n      && )?github\.event\.pull_request\.draft != true\n", gate) is not None,
+          "A4 the gate runs if: always() (v5.12.10: and not a draft)")
+    # v5.13.0: the review job's name is an expression; off the folded case
+    # (Gitea, a fork head, a draft) it is still `Codex review`.
+    check(re.search(r"\n  review:\n(?:    #[^\n]*\n)*    name: >-\n(?:      [^\n]*\n)*?      && 'Code Review \(codex\)' \|\| 'Codex review' \}\}\n", src) is not None,
+          "A5 the review job is named Codex review")
+    # v5.12.7: the handoff step re-runs a newer gate by its name; the verdict
+    # step (the first) still never waits on it.
+    first = gate.split("\n      - name: ")[1]
+    # v5.13.0: the twin read counts a `Code Review (codex)` job only with the
+    # `codex` label (the folded review job, a review twin); the hosted
+    # gate's name alone is still never waited on.
+    bare = [l for l in first.splitlines() if '.name == "Code Review (codex)"' in l and 'index("codex")' not in l]
+    check(not bare, "A6 no twin wait reads the gate's name")
+
+    # B
+    rx = once(r"\n  NON_CODE_PATHS: '([^']*)'\n", src, "NON_CODE_PATHS")
+
+    def listed(path):
+        out = subprocess.run(["grep", "-Ec", rx], input=path + "\n",
+                             capture_output=True, text=True, check=False)
+        if out.returncode not in (0, 1):
+            fatal(f"grep exit {out.returncode}: {out.stderr.strip()}")
+        return out.stdout.strip() == "1"
+
+    for p in ("docs/a.md", "docs/img/x.png", "README.md", "CHANGELOG.md", "sdk/go/README.md",
+              "pkg/x/NOTES.md", ".github/workflows/ci.yml", ".gitea/workflows/ci.yml",
+              "changelog.d/123.fix", "sdk/go/changelog.d/1.md", ".claude/settings.json",
+              ".github/CODEOWNERS", ".gitignore", ".gitattributes", "LICENSE"):
+        check(listed(p), f"B listed     {p}")
+    for p in ("main.go", "pkg/cors/cors.go", "go.mod", "go.sum", "Makefile", "Dockerfile",
+              "NOTICE", "scripts/x.sh", "docs", "README.md.go", "x.md/y.go", "a/docs/b.go",
+              ".githubx/y", "changelog.d", ".github/scripts/x.py"):
+        check(not listed(p), f"B not listed {p}")
+
+    # C: the exemption pipeline as the gate runs it
+    pipe = once(r"\n          n=\$\(jq 'length' <<<\"\$files\"\)\n(.*?)\n          if \[ \"\$exempt\" = 1 \]",
+                gate, "the exemption block")
+
+
+    # v5.12.1: CI config is exempt only when the scope job (InfoSec's guard)
+    # passed; these cases run with it passed, code-review-v5121-tests.py
+    # with it not run or refused.
+    def exempt(files, scope="true"):
+        live = '{"user": {"login": "o-agent[bot]"}, "head": {"repo": {"full_name": "o/r"}}, "base": {"repo": {"full_name": "o/r"}}}'
+        script = ("set -euo pipefail\nexempt=0 nocode=0\nfiles=$1\nget() { printf '%s' '" + live + "'; }\n"
+                  "n=$(jq 'length' <<<\"$files\")\n" + pipe + "\necho \"$exempt\"\n")
+        out = subprocess.run(["bash", "-c", script, "x", json.dumps(files)],
+                             capture_output=True, text=True, check=False,
+                             env={"PATH": "/usr/bin:/bin", "PR_NUM": "7", "NON_CODE_PATHS": rx,
+                                  "TRUSTED_AUTHORS": once(r"\n  TRUSTED_AUTHORS: '([^']*)'\n", src, "TRUSTED_AUTHORS"),
+                                  "TRUSTED_PR": once(r"\n  TRUSTED_PR: '([^']*)'\n", src, "TRUSTED_PR")})
+        if out.returncode != 0:
+            fatal(f"exemption block exit {out.returncode}: {out.stderr.strip()}")
+        return out.stdout.strip().splitlines()[-1] == "1"
+
+    f = lambda *ps: [{"filename": p} for p in ps]
+    check(exempt(f("docs/a.md", ".github/workflows/ci.yml")), "C1 docs and CI only: exempt")
+    check(not exempt(f("docs/a.md", "pkg/cors/cors.go")), "C2 one code file: not exempt")
+    check(not exempt([]), "C3 no files read: not exempt")
+    check(not exempt(f(*[f"docs/{i}.md" for i in range(300)])), "C4 300 files: not exempt")
+    check(not exempt([{"filename": "docs/cors.md", "previous_filename": "pkg/cors.go"}]),
+          "C5 code renamed into docs/: not exempt")
+    check(exempt(f(*[f"docs/{i}.md" for i in range(299)])), "C6 299 docs files: exempt")
+
+    # D: the verdict jq
+    prog = once(r"jq -r --arg u \"\$REVIEWER\" --arg s \"\$EVENT_SHA\" '\n(.*?)'\) \|\|", gate,
+                "the verdict jq program")
+    H, O, U = "a" * 40, "b" * 40, "codex[bot]"
+
+    def rv(state, sha=H, user=U, t="2026-11-13T22:00:00Z", i=1, dismissed=None):
+        r = {"id": i, "state": state, "commit_id": sha, "user": {"login": user}, "submitted_at": t}
+        if dismissed is not None:
+            r["dismissed"] = dismissed
+        return r
+
+    def verdict(reviews):
+        out = subprocess.run(["jq", "-r", "--arg", "u", U, "--arg", "s", H, prog],
+                             input=json.dumps(reviews), capture_output=True, text=True, check=False)
+        if out.returncode != 0:
+            fatal(f"jq exit {out.returncode}: {out.stderr.strip()}")
+        return out.stdout.strip()
+
+    check(verdict([]) == "NONE", "D1 no review (no labels): NONE")
+    check(verdict([rv("APPROVED")]) == "APPROVED", "D2 approval of the head: APPROVED")
+    check(verdict([rv("APPROVED", sha=O)]) == "NONE", "D3 approval of another head: NONE")
+    check(verdict([rv("APPROVED", user="someone")]) == "NONE", "D4 approval by another user: NONE")
+    check(verdict([rv("COMMENTED")]) == "NONE", "D5 a COMMENTED review: NONE")
+    check(verdict([rv("APPROVED", dismissed=True)]) == "NONE", "D6 a dismissed approval: NONE")
+    check(verdict([rv("APPROVED", i=1), rv("CHANGES_REQUESTED", t="2026-11-13T23:00:00Z", i=2)])
+          == "REQUEST_CHANGES", "D7 a later REQUEST_CHANGES stands")
+    check(verdict([rv("REQUEST_CHANGES", i=1), rv("APPROVED", t="2026-11-13T23:00:00Z", i=2)])
+          == "APPROVED", "D8 a later APPROVED stands")
+    check(verdict([rv("PENDING")]) == "NONE", "D9 a PENDING review: NONE")
+
+    # E
+    # v5.12.7: the verdict step only; the handoff step after it runs only
+    # on that step's success (code-review-v5127-tests.py).
+    first = gate.split("\n      - name: ")[1].split("\n\n      # ")[0]
+    script = once(r"\n        run: \|\n(.*)", first, "the gate script")
+    check(len(re.findall(r"\bexit 0\b", script)) == 1, "E1 one exit 0 (the exemption)")
+    case = once(r'\n          case "\$verdict" in\n(.*?)\n          esac', script, "the verdict case")
+    # v5.14.2: the APPROVED arm reads the attempts and the lineage (each a
+    # fail) before its echo.
+    arms = [a.strip() for a in re.split(r"\n(?=            \S)", "\n" + case.strip("\n")) if a.strip()]
+    check(len(arms) == 3 and arms[0].startswith("APPROVED)")
+          and arms[0].endswith('echo "$REVIEWER approved $EVENT_SHA." ;;')
+          and all("fail " in a for a in arms[1:]) and arms[2].startswith("*)"),
+          "E2 only APPROVED is green; REQUEST_CHANGES and everything else fail")
+    check(script.rstrip().endswith("esac"), "E3 nothing runs after the verdict case")
+
+    if FAILS:
+        print(f"{len(FAILS)} FAILED")
+        sys.exit(1)
+    print("all passed")
+
+
+if __name__ == "__main__":
+    main()

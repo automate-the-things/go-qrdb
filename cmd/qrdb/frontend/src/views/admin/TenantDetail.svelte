@@ -28,7 +28,7 @@
   } from "@qrdb/sdk";
   import { TransportError } from "@qrdb/sdk";
   import { onMount } from "svelte";
-  import { ChevronLeft, Trash2 } from "lucide-svelte";
+  import { ChevronLeft, Trash2 } from "@lucide/svelte";
   import { showToast } from "$stores/toast.svelte.ts";
 
   let {

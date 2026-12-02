@@ -24,6 +24,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -397,6 +398,22 @@ func (c *loginClient) FinishLogin(ctx context.Context, req transport.FinishLogin
 		return nil, &transport.FactorTypeUnsupportedError{Type: string(req.Type)}
 	}
 
+	// Login fails closed (#1803): a factor type with no registered
+	// verifier is refused, and so is a request without the proof its type
+	// requires. Both are decided here, BEFORE the lookup key is resolved,
+	// so an enrolled and an unenrolled key get the same error and the
+	// endpoint is no enrollment oracle. mtls is verified by go-qrdb's
+	// built-in verifier against the peer certificate of the current
+	// connection; fido2, piv and pkcs11 need a verifier the embedding host
+	// registered and a signature over the challenge.
+	verifier := c.transport.factorVerifier(req.Type)
+	if verifier == nil {
+		return nil, &transport.FactorTypeUnsupportedError{Type: string(req.Type)}
+	}
+	if req.Type != transport.FactorTypeMTLS && len(req.Signature) == 0 {
+		return nil, &transport.FactorVerificationError{Reason: "a " + string(req.Type) + " login requires a signature over the challenge"}
+	}
+
 	domainType := factorTypeToDomain(req.Type)
 	// Resolve LookupKey first, then any ordered fallback keys. The
 	// fallback must happen here — the login session was consumed above,
@@ -422,6 +439,19 @@ func (c *loginClient) FinishLogin(ctx context.Context, req transport.FinishLogin
 	if principal == nil || principal.ID == 0 {
 		return nil, &auth.InvalidFactorError{Reason: "resolved principal has no user id"}
 	}
+	// A principal whose lifecycle does not permit a login (pending,
+	// suspended, locked, disabled, deleting) is refused here, before any
+	// proof is verified and before the session issuer is called: the same
+	// *authmw.UserDisabledError the network auth middleware returns for
+	// such an account, so the embedded ceremony mints no bearer the
+	// network transports would refuse (#1803).
+	if !principal.Active {
+		return nil, &authmw.UserDisabledError{
+			Username:  principal.Username,
+			TenantID:  principal.TenantID,
+			Lifecycle: principal.Lifecycle,
+		}
+	}
 
 	// Charged to the RESOLVED principal, never the caller-supplied
 	// LookupKey/hint: the lookup key is attacker-controlled before any
@@ -443,36 +473,24 @@ func (c *loginClient) FinishLogin(ctx context.Context, req transport.FinishLogin
 
 	// Verify the proof-of-possession BEFORE issuing a bearer. The
 	// resolution step above only maps the (type, lookupKey) to a user; it
-	// does NOT prove the caller holds the credential's private key. When a
-	// verifier is registered for this factor type, it MUST verify the
-	// signature over the BeginLogin challenge. When a proof is supplied but
-	// no verifier is registered, fail closed rather than issue a bearer on
-	// an unverified proof. When neither a verifier nor a proof is present,
-	// possession was established out-of-band (e.g. the mTLS handshake) and
-	// the ceremony proceeds.
-	if verifier := c.transport.factorVerifier(req.Type); verifier != nil {
-		tenantID := entry.tenantID
-		if tenantID == "" && principal != nil {
-			tenantID = principal.TenantID
-		}
-		vc := transport.VerifyChallenge{
-			Type:           req.Type,
-			Nonce:          entry.nonce,
-			Signature:      req.Signature,
-			MethodMetadata: mergeLoginMetadata(entry.metadata, req.MethodMetadata),
-		}
-		if factor != nil {
-			vc.FactorID = factor.ID
-		}
-		if vErr := verifyFactor(ctx, tenantID, verifier, factor, vc); vErr != nil {
-			fid := ""
-			if factor != nil {
-				fid = factor.ID
-			}
-			return nil, &transport.FactorVerificationError{FactorID: fid, Reason: vErr.Error()}
-		}
-	} else if len(req.Signature) > 0 {
-		return nil, &transport.FactorTypeUnsupportedError{Type: string(req.Type)}
+	// does NOT prove the caller holds the credential.
+	fid := ""
+	if factor != nil {
+		fid = factor.ID
+	}
+	tenantID := entry.tenantID
+	if tenantID == "" {
+		tenantID = principal.TenantID
+	}
+	vc := transport.VerifyChallenge{
+		Type:           req.Type,
+		FactorID:       fid,
+		Nonce:          entry.nonce,
+		Signature:      req.Signature,
+		MethodMetadata: mergeLoginMetadata(entry.metadata, req.MethodMetadata),
+	}
+	if vErr := verifyFactor(ctx, tenantID, verifier, factor, vc); vErr != nil {
+		return nil, &transport.FactorVerificationError{FactorID: fid, Reason: vErr.Error()}
 	}
 
 	hydrator := c.transport.identityHydrator
@@ -499,6 +517,10 @@ func (c *loginClient) FinishLogin(ctx context.Context, req transport.FinishLogin
 	if err != nil {
 		return nil, err
 	}
+	// The factor is marked used only now, after its proof was verified and
+	// a session issued: a refused login records no use (#1803). Resolved
+	// on the same tenant as the factor, so the tenant-routed store finds it.
+	c.transport.loginResolver.MarkUsed(resolveCtx, fid)
 
 	resp := &transport.FinishLoginResponse{
 		Bearer:    bearer,

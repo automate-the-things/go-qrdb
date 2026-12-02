@@ -73,7 +73,7 @@ async function loadApp(page: Page): Promise<{ errors: Error[] }> {
   const collector = attachPageErrorCollector(page);
   await page.goto("/");
   await expect(
-    page.locator(".breadcrumbs").getByText("Dashboard"),
+    page.locator(".breadcrumbs").getByText("Home"),
   ).toBeVisible({ timeout: LOAD_TIMEOUT });
   return collector;
 }
@@ -130,7 +130,7 @@ test.describe("Admin Nav Smoke — standalone mode", () => {
   // Cluster is absent because serverMode is "standalone".
   // Daemon is included because the mock environment treats isDesktop() as true.
   const standaloneItems: readonly string[] = [
-    "Dashboard",
+    "Home",
     "Seal Manager",
     "Tenants",
     "Users",
@@ -149,7 +149,7 @@ test.describe("Admin Nav Smoke — standalone mode", () => {
 
       // Navigate away from Dashboard first so the click is a genuine
       // navigation (Dashboard is already active on load).
-      if (item !== "Dashboard") {
+      if (item !== "Home") {
         await clickSidebarItem(page, item);
       }
 
@@ -220,7 +220,7 @@ test.describe("Admin Nav Smoke — raft cluster mode", () => {
 
   test("navigating through all raft items accumulates no errors", async ({ page }) => {
     const allItems = [
-      "Dashboard",
+      "Home",
       "Cluster",
       "Topology",
       "Rebalance",
@@ -268,7 +268,7 @@ test.describe("Admin Nav Smoke — binding regression guards", () => {
 
     await page.goto("/");
     await expect(
-      page.locator(".breadcrumbs").getByText("Dashboard"),
+      page.locator(".breadcrumbs").getByText("Home"),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     await clickSidebarItem(page, "Tenants");
@@ -309,7 +309,7 @@ test.describe("Admin Nav Smoke — binding regression guards", () => {
 
     await page.goto("/");
     await expect(
-      page.locator(".breadcrumbs").getByText("Dashboard"),
+      page.locator(".breadcrumbs").getByText("Home"),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     // Directly exercise the BackupBinding.List() method the same way a
@@ -352,7 +352,7 @@ test.describe("Admin Nav Smoke — binding regression guards", () => {
 
       await page.goto("/");
       await expect(
-        page.locator(".breadcrumbs").getByText("Dashboard"),
+        page.locator(".breadcrumbs").getByText("Home"),
       ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
       const result = await page.evaluate(
@@ -386,7 +386,7 @@ test.describe("Admin Nav Smoke — binding regression guards", () => {
   test("accessing a missing binding name throws immediately (control regression)", async ({ page }) => {
     await page.goto("/");
     await expect(
-      page.locator(".breadcrumbs").getByText("Dashboard"),
+      page.locator(".breadcrumbs").getByText("Home"),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     // Accessing a non-existent binding should return undefined, not throw.

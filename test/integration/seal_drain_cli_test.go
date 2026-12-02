@@ -80,6 +80,7 @@ func TestSealDrain_InFlightWrites_PerProtocol(t *testing.T) {
 			node.initSystem(t, proto, "--barrier-strategy", "passphrase", "--passphrase", passphrase)
 			node.waitForFullBoot(t)
 			flags := node.flagsFor(proto)
+			waitForProtocolReady(t, node.cli, flags, "seal-drain-ready-"+proto.name, 60*time.Second)
 			run := func(args ...string) (string, string, error) {
 				return runCLISplit(t, node.cli, append(append([]string{}, flags...), args...)...)
 			}
@@ -331,6 +332,7 @@ func TestSealDrain_HeldWrite_PerProtocol(t *testing.T) {
 			node.initSystem(t, proto, "--barrier-strategy", "passphrase", "--passphrase", passphrase)
 			waitForAdmin(t, node.ca.Pool, node.restPort, 90*time.Second)
 			flags := node.flagsFor(proto)
+			waitForProtocolReady(t, node.cli, flags, "seal-hold-ready-"+proto.name, 60*time.Second)
 			run := func(args ...string) (string, string, error) {
 				return runCLISplit(t, node.cli, append(append([]string{}, flags...), args...)...)
 			}
