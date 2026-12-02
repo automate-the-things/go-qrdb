@@ -113,7 +113,28 @@ func entityOpPutBytes(ops []service.TransactionEntityOp) int {
 	return n
 }
 
-// Execute admits the larger branch's put bytes against the quota, then forwards.
+// appliedPutBytes returns the put bytes of the branch the transaction ran:
+// the success branch when its compares held, the failure branch otherwise.
+func appliedPutBytes(succeeded bool, successOps, failureOps []service.Op) int {
+	if succeeded {
+		return opPutBytes(successOps)
+	}
+	return opPutBytes(failureOps)
+}
+
+// settle gives back the part of a reservation that the applied branch did
+// not store. The reservation covers the larger branch; once the response
+// names the branch that ran, only its put bytes stay charged, so a
+// transaction whose compares failed with an empty failure branch (an
+// optimistic-conflict refusal) keeps nothing.
+func (s *quotaTransactionService) settle(reserved, applied int) {
+	if extra := reserved - applied; extra > 0 {
+		s.acct.Release(s.tenantID, int64(extra))
+	}
+}
+
+// Execute admits the larger branch's put bytes against the quota, forwards,
+// and settles the reservation to the branch that ran.
 func (s *quotaTransactionService) Execute(ctx context.Context, compares []service.Compare, successOps, failureOps []service.Op) (*service.TransactionResponse, error) {
 	n := branchPutBytes(successOps, failureOps)
 	if err := s.reserve(ctx, n); err != nil {
@@ -126,6 +147,9 @@ func (s *quotaTransactionService) Execute(ctx context.Context, compares []servic
 		}
 		s.acct.Release(s.tenantID, int64(n))
 		return nil, err
+	}
+	if resp != nil {
+		s.settle(n, appliedPutBytes(resp.Succeeded, successOps, failureOps))
 	}
 	return resp, nil
 }
@@ -144,6 +168,9 @@ func (s *quotaTransactionService) ExecuteWithMode(ctx context.Context, compares 
 		}
 		s.acct.Release(s.tenantID, int64(n))
 		return nil, err
+	}
+	if resp != nil {
+		s.settle(n, appliedPutBytes(resp.Succeeded, successOps, failureOps))
 	}
 	return resp, nil
 }
@@ -165,6 +192,13 @@ func (s *quotaTransactionService) ExecuteEntity(ctx context.Context, req *servic
 		}
 		s.acct.Release(s.tenantID, int64(n))
 		return nil, err
+	}
+	if resp != nil && req != nil {
+		applied := entityOpPutBytes(req.Failure)
+		if resp.Succeeded {
+			applied = entityOpPutBytes(req.Success)
+		}
+		s.settle(n, applied)
 	}
 	return resp, nil
 }
