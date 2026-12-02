@@ -25,8 +25,10 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/backend"
@@ -82,6 +84,9 @@ type LocalBindingFactory struct {
 	// database's vector service consults, as the shared vector service
 	// does; nil means no requirement.
 	policy tenant.ClusterIsolationPolicyReader
+	// homes lists every known tenant's home directory on this node, read
+	// on each call (TenantHomeRoots); nil means no tenant source.
+	homes func() ([]database.TenantHomeRoot, error)
 }
 
 // NewLocalBindingFactory returns a factory for node. enc is the node
@@ -177,6 +182,87 @@ func (f *LocalBindingFactory) ReservedRoots() ([]string, error) {
 		}
 	}
 	return roots, nil
+}
+
+// WithTenantHomeRoots sets the source of every known tenant's home
+// directory on this node, which TenantHomeRoots reports.
+func (f *LocalBindingFactory) WithTenantHomeRoots(homes func() ([]database.TenantHomeRoot, error)) *LocalBindingFactory {
+	f.homes = homes
+	return f
+}
+
+// TenantHomeRoots reports every known tenant's home directory on this node
+// (database.TenantHomeRootsReporter): the default <dataDir>/tenants/<id> of
+// each tenant and a volume-pool tenant's data root, read on each call so a
+// tenant created since -- sealed or not, with or without databases -- is
+// included. An error fails the caller's data-directory check closed.
+func (f *LocalBindingFactory) TenantHomeRoots() ([]database.TenantHomeRoot, error) {
+	if f.homes == nil {
+		return nil, nil
+	}
+	return f.homes()
+}
+
+// tenantHomeLookupTimeout bounds one read of the tenant list and the
+// tenants' volume data roots.
+const tenantHomeLookupTimeout = 10 * time.Second
+
+// NodeTenantHomeRoots returns a source of every known tenant's home
+// directory on a node whose data dir is dataDir: <dataDir>/tenants/<id> for
+// each tenant the tenant service lists, plus, for a volume-isolated tenant,
+// each local data root the barrier registry resolves for it. The services
+// are read late, on each call, because they are built after the factory. A
+// tenant service that is not built yet, a list that fails, or a volume
+// tenant whose root cannot be resolved is an error: the caller refuses the
+// directory rather than risk a tenant's home.
+func NodeTenantHomeRoots(dataDir string, tenants func() tenant.TenantServicer, roots func() TenantDataRootLister) func() ([]database.TenantHomeRoot, error) {
+	return func() ([]database.TenantHomeRoot, error) {
+		var svc tenant.TenantServicer
+		if tenants != nil {
+			svc = tenants()
+		}
+		if svc == nil {
+			return nil, fmt.Errorf("list tenant homes: tenant service unavailable")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), tenantHomeLookupTimeout)
+		defer cancel()
+		infos, err := svc.ListTenants(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("list tenant homes: %w", err)
+		}
+		var reg TenantDataRootLister
+		if roots != nil {
+			reg = roots()
+		}
+		homes := make([]database.TenantHomeRoot, 0, len(infos))
+		for i := range infos {
+			id := infos[i].ID
+			if strings.TrimSpace(id) == "" {
+				continue
+			}
+			if dataDir != "" {
+				abs, err := filepath.Abs(filepath.Join(dataDir, "tenants", id))
+				if err != nil {
+					return nil, fmt.Errorf("resolve tenant %s home under data dir %q: %w", id, dataDir, err)
+				}
+				homes = append(homes, database.TenantHomeRoot{TenantID: id, Root: abs})
+			}
+			if infos[i].EffectiveIsolationType() != tenant.IsolationVolume {
+				continue
+			}
+			if reg == nil {
+				return nil, &BindingTenantUnavailableError{TenantID: id}
+			}
+			local, err := reg.TenantDataRootCandidates(ctx, id)
+			if err != nil {
+				return nil, fmt.Errorf("resolve tenant %s data root: %w", id, err)
+			}
+			for _, r := range local {
+				homes = append(homes, database.TenantHomeRoot{TenantID: id, Root: r})
+			}
+		}
+		return homes, nil
+	}
 }
 
 // lateIsolationPolicy reads the cluster isolation policy from the tenant
@@ -514,7 +600,29 @@ func NewNodeBindingFactory(dataDir string, defaults database.Defaults, enc *atre
 	return NewLocalBindingFactory(database.BindingNode{DataDir: dataDir, Defaults: defaults}, enc, storageCfg,
 		TenantServiceBindingLookup(tenants, registryDataRoots(barriers)), hubOpts...).
 		WithTenantEncryptors(TenantBarrierEncryptorLookup(barriers)).
-		WithIsolationPolicy(lateIsolationPolicy{tenants: tenants})
+		WithIsolationPolicy(lateIsolationPolicy{tenants: tenants}).
+		WithTenantHomeRoots(NodeTenantHomeRoots(dataDir, tenants, registryRootLister(barriers)))
+}
+
+// TenantDataRootLister lists the local directories that hold, or will
+// hold, a volume tenant's data on this node; a tenant placed on no local
+// pool has none (seal.BarrierRegistry.TenantDataRootCandidates).
+type TenantDataRootLister interface {
+	TenantDataRootCandidates(ctx context.Context, tenantID string) ([]string, error)
+}
+
+// registryRootLister reads the barrier registry late, as registryDataRoots
+// does; a registry not built yet is no lister, never a typed nil.
+func registryRootLister(get func() *seal.BarrierRegistry) func() TenantDataRootLister {
+	return func() TenantDataRootLister {
+		if get == nil {
+			return nil
+		}
+		if reg := get(); reg != nil {
+			return reg
+		}
+		return nil
+	}
 }
 
 // encryptor returns the encryptor b's store is written through, by its
