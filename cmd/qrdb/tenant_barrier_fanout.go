@@ -57,6 +57,9 @@ type servingNode struct {
 type nodeResult struct {
 	Node  string `json:"node" yaml:"node"`
 	Error string `json:"error,omitempty" yaml:"error,omitempty"`
+	// Init is the node's answer to an accepted barrier init: a non-Shamir
+	// init whose first admin is still completing says so here.
+	Init *transport.TenantBarrierInitResponse `json:"init,omitempty" yaml:"init,omitempty"`
 }
 
 // BarrierFanOutError reports the nodes that refused a request sent to every
@@ -168,15 +171,21 @@ func dialServingNodes(cmd *cobra.Command, nodes []transport.TenantBarrierNode) (
 // the fan-out for that whole budget. A node that refuses op, or could not be reached, does
 // not stop the others; they are reported together as *BarrierFanOutError
 // naming opName.
-func sendToServingNodes(ctx context.Context, nodes []servingNode, opName string, op func(context.Context, transport.TenantClient) error) ([]nodeResult, error) {
+// barrierInitOp sends one barrier request to one serving node and returns
+// that node's answer: a barrier init's response, or nil for a request,
+// such as an unseal, that answers none.
+type barrierInitOp func(context.Context, transport.TenantClient) (*transport.TenantBarrierInitResponse, error)
+
+func sendToServingNodes(ctx context.Context, nodes []servingNode, opName string, op barrierInitOp) ([]nodeResult, error) {
 	errs := make([]error, len(nodes))
+	resps := make([]*transport.TenantBarrierInitResponse, len(nodes))
 	var wg sync.WaitGroup
 	for i, n := range nodes {
 		if n.err != nil {
 			errs[i] = n.err
 			continue
 		}
-		wg.Go(func() { errs[i] = op(ctx, n.client.Tenants()) })
+		wg.Go(func() { resps[i], errs[i] = op(ctx, n.client.Tenants()) })
 	}
 	wg.Wait()
 	results := make([]nodeResult, 0, len(nodes))
@@ -186,6 +195,8 @@ func sendToServingNodes(ctx context.Context, nodes []servingNode, opName string,
 		if errs[i] != nil {
 			r.Error = errs[i].Error()
 			failed = append(failed, n.addr)
+		} else {
+			r.Init = resps[i]
 		}
 		results = append(results, r)
 	}
@@ -197,7 +208,7 @@ func sendToServingNodes(ctx context.Context, nodes []servingNode, opName string,
 
 // runOnServingNodes sends op to every node in nodes and reports each node's
 // answer.
-func runOnServingNodes(cmd *cobra.Command, nodes []transport.TenantBarrierNode, opName string, send fanOutSender, op func(context.Context, transport.TenantClient) error) error {
+func runOnServingNodes(cmd *cobra.Command, nodes []transport.TenantBarrierNode, opName string, send fanOutSender, op barrierInitOp) error {
 	serving, closeNodes, err := dialServingNodes(cmd, nodes)
 	if err != nil {
 		return err
@@ -213,7 +224,7 @@ func runOnServingNodes(cmd *cobra.Command, nodes []transport.TenantBarrierNode, 
 // fanOutSender sends a fan-out operation to the dialled serving nodes:
 // sendToServingNodes sends it to every node that answered,
 // sendToAllServingNodes only when every node answered.
-type fanOutSender func(ctx context.Context, nodes []servingNode, opName string, op func(context.Context, transport.TenantClient) error) ([]nodeResult, error)
+type fanOutSender func(ctx context.Context, nodes []servingNode, opName string, op barrierInitOp) ([]nodeResult, error)
 
 // NodeNotSentError reports a node that answered but was not sent an
 // all-or-none fan-out because other serving nodes could not be reached.
@@ -231,7 +242,7 @@ func (e *NodeNotSentError) Error() string {
 // their key, so the tenant's home group cannot elect a leader and the init
 // cannot be rerun on the nodes that took it; refusing it everywhere keeps a
 // rerun, once every node is reachable, a whole init.
-func sendToAllServingNodes(ctx context.Context, nodes []servingNode, opName string, op func(context.Context, transport.TenantClient) error) ([]nodeResult, error) {
+func sendToAllServingNodes(ctx context.Context, nodes []servingNode, opName string, op barrierInitOp) ([]nodeResult, error) {
 	var unreached []string
 	for _, n := range nodes {
 		if n.err != nil {
@@ -258,10 +269,13 @@ func sendToAllServingNodes(ctx context.Context, nodes []servingNode, opName stri
 func renderNodeResults(results []nodeResult) error {
 	return renderHolder(results, func() {
 		for _, r := range results {
-			if r.Error == "" {
-				_, _ = fmt.Fprintf(outputWriter, "%s: OK\n", r.Node)
-			} else {
+			if r.Error != "" {
 				_, _ = fmt.Fprintf(outputWriter, "%s: refused: %s\n", r.Node, r.Error)
+				continue
+			}
+			_, _ = fmt.Fprintf(outputWriter, "%s: OK\n", r.Node)
+			if guidance := adminPendingGuidance(r.Init); guidance != "" {
+				_, _ = fmt.Fprintf(outputWriter, "%s: AdminPending: %s\n", r.Node, guidance)
 			}
 		}
 	})

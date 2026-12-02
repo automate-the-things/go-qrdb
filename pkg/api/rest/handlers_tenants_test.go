@@ -28,6 +28,8 @@ import (
 	"testing"
 	"time"
 
+	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
+
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
@@ -1322,11 +1324,12 @@ func TestHandleTenantBarrierInit_Success(t *testing.T) {
 // share distribution), bounded on every other transport by the caller's own
 // deadline; REST alone ending it at 5s failed a CLI init the other four
 // transports completed under the same 10s client timeout.
-func TestHandleTenantBarrierInit_LeavesDeadlineToCaller(t *testing.T) {
+func TestHandleTenantBarrierInit_BoundedBelowTheWriteTimeout(t *testing.T) {
+	var deadline time.Time
 	var sawDeadline bool
 	svc := &mockTenantService{
 		tenantBarrierInitFn: func(ctx context.Context, _ string, _ []byte, _, _ int) error {
-			_, sawDeadline = ctx.Deadline()
+			deadline, sawDeadline = ctx.Deadline()
 			return nil
 		},
 	}
@@ -1334,18 +1337,25 @@ func TestHandleTenantBarrierInit_LeavesDeadlineToCaller(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodPost, "/v1/tenants/acme/barrier/init/complete", strings.NewReader(`{}`))
 	rec := httptest.NewRecorder()
+	start := time.Now()
 	srv.dispatch(rec, req)
 
 	assertStatus(t, rec, http.StatusNoContent)
-	if sawDeadline {
-		t.Fatal("barrier init ran under a handler deadline, want the request's own context")
+	if !sawDeadline {
+		t.Fatal("barrier init ran without a bound, want one below the WriteTimeout")
+	}
+	if tenantBarrierInitBound >= serverWriteTimeout {
+		t.Fatalf("tenantBarrierInitBound %v is not below serverWriteTimeout %v", tenantBarrierInitBound, serverWriteTimeout)
+	}
+	if deadline.After(start.Add(tenantBarrierInitBound).Add(time.Second)) {
+		t.Fatalf("service deadline %v is past the handler's bound %v", deadline.Sub(start), tenantBarrierInitBound)
 	}
 }
 
 // TestHandleTenantBarrierInit_KeepsCallerDeadline pins the other half: a
 // caller's deadline, however long, reaches the service unshortened.
 func TestHandleTenantBarrierInit_KeepsCallerDeadline(t *testing.T) {
-	want := time.Now().Add(time.Minute)
+	want := time.Now().Add(tenantBarrierInitBound / 2)
 	var got time.Time
 	svc := &mockTenantService{
 		tenantBarrierInitFn: func(ctx context.Context, _ string, _ []byte, _, _ int) error {
@@ -1363,8 +1373,107 @@ func TestHandleTenantBarrierInit_KeepsCallerDeadline(t *testing.T) {
 
 	assertStatus(t, rec, http.StatusNoContent)
 	if !got.Equal(want) {
-		t.Fatalf("service deadline = %v, want the caller's %v", got, want)
+		t.Fatalf("service deadline = %v, want the caller's earlier %v", got, want)
 	}
+}
+
+// TestHandleTenantBarrierInit_BoundCountsFromArrival: the init's bound
+// counts from the request's arrival, where WriteTimeout starts, not from the
+// handler's start: a request that spent 6s in authentication (lookupUser
+// settling leadership) keeps only the rest of the bound, so a stalled admin
+// completion answers admin_pending before HTTP/2 resets the stream.
+func TestHandleTenantBarrierInit_BoundCountsFromArrival(t *testing.T) {
+	var deadline time.Time
+	svc := &mockTenantService{
+		tenantBarrierInitFn: func(ctx context.Context, _ string, _ []byte, _, _ int) error {
+			deadline, _ = ctx.Deadline()
+			return nil
+		},
+	}
+	arrival := time.Now().Add(-6 * time.Second)
+	srv := newTenantServer(svc)
+	h := requestStartMiddleware(func() time.Time { return arrival }, http.HandlerFunc(srv.dispatch))
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/tenants/acme/barrier/init/complete", strings.NewReader(`{}`))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	assertStatus(t, rec, http.StatusNoContent)
+	if want := arrival.Add(tenantBarrierInitBound); !deadline.Equal(want) {
+		t.Fatalf("service deadline = %v after arrival, want %v", deadline.Sub(arrival), tenantBarrierInitBound)
+	}
+}
+
+// TestServerHandler_StampsArrivalBeforeTheHandler: the server's own chain
+// records the arrival, so the bound above applies to served requests and
+// not only to a test that installs the middleware itself.
+func TestServerHandler_StampsArrivalBeforeTheHandler(t *testing.T) {
+	var stamped bool
+	svc := &mockTenantService{
+		tenantBarrierInitFn: func(ctx context.Context, _ string, _ []byte, _, _ int) error {
+			_, stamped = ctx.Value(requestStartKey{}).(time.Time)
+			return nil
+		},
+	}
+	srv := newTenantServer(svc)
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/tenants/acme/barrier/init/complete", strings.NewReader(`{}`))
+	rec := httptest.NewRecorder()
+	srv.server.Handler.ServeHTTP(rec, req)
+
+	assertStatus(t, rec, http.StatusNoContent)
+	if !stamped {
+		t.Fatal("the server's handler chain did not record the request's arrival")
+	}
+}
+
+// TestHandleTenantBarrierInit_RaftTimeoutIsUnavailable proves a raft round
+// that times out under the init answers a typed, retryable 503 -- never a
+// stream reset or a 500.
+func TestHandleTenantBarrierInit_RaftTimeoutIsUnavailable(t *testing.T) {
+	svc := &mockTenantService{
+		tenantBarrierInitFn: func(_ context.Context, tenantID string, _ []byte, _, _ int) error {
+			return &tenant.BarrierError{TenantID: tenantID, Op: "initialize", Err: fmt.Errorf("service: read failed: %w", quicraft.ErrTimeout)}
+		},
+	}
+	srv := newTenantServer(svc)
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/tenants/acme/barrier/init/complete", strings.NewReader(`{}`))
+	rec := httptest.NewRecorder()
+	srv.dispatch(rec, req)
+
+	assertStatus(t, rec, http.StatusServiceUnavailable)
+}
+
+// TestHandleTenantBarrierInit_BoundExpiryIsUnavailable proves the server's
+// own bound running out before the init commits answers the retryable 503 a
+// raft timeout answers, not a 504, while the caller's context is live; a
+// caller whose own deadline ran out keeps the 504.
+func TestHandleTenantBarrierInit_BoundExpiryIsUnavailable(t *testing.T) {
+	svc := &mockTenantService{
+		tenantBarrierInitFn: func(ctx context.Context, _ string, _ []byte, _, _ int) error {
+			<-ctx.Done()
+			return ctx.Err()
+		},
+	}
+	srv := newTenantServer(svc)
+
+	t.Run("server bound", func(t *testing.T) {
+		arrival := time.Now().Add(-tenantBarrierInitBound + 50*time.Millisecond)
+		h := requestStartMiddleware(func() time.Time { return arrival }, http.HandlerFunc(srv.dispatch))
+		req := httptest.NewRequest(http.MethodPost, "/v1/tenants/acme/barrier/init/complete", strings.NewReader(`{}`))
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		assertStatus(t, rec, http.StatusServiceUnavailable)
+	})
+	t.Run("caller deadline", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
+		req := httptest.NewRequest(http.MethodPost, "/v1/tenants/acme/barrier/init/complete", strings.NewReader(`{}`)).WithContext(ctx)
+		rec := httptest.NewRecorder()
+		srv.dispatch(rec, req)
+		assertStatus(t, rec, http.StatusGatewayTimeout)
+	})
 }
 
 func TestHandleTenantBarrierInit_EmptyBodyDefaults(t *testing.T) {
