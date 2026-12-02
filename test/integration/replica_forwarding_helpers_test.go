@@ -392,7 +392,7 @@ func (c *fwdCluster) createDatabase(t *testing.T, name string, replicas int) uin
 	var shardID uint64
 	if !pollUntil(90*time.Second, 500*time.Millisecond, func() bool {
 		body, st = iraftAPIPost(t, c.tenant, url, map[string]interface{}{
-			"name": name, "backend": "pebble", "replicas": replicas,
+			"name": name, "backend": "raft", "replicas": replicas,
 		})
 		if st == http.StatusCreated || st == http.StatusOK {
 			var info struct {
