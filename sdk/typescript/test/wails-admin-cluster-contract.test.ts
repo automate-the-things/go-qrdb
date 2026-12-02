@@ -135,7 +135,7 @@ describe('WailsClient admin cluster operations', () => {
         const admin = new WailsClient().admin;
         await expect(admin.addObserver(1, 4, 'a')).rejects.toThrow(/unsupported capability/);
         await expect(admin.transferLeadership(1, 2)).rejects.toThrow(/unsupported capability/);
-        await expect(admin.startShard({ shardId: 1, replicaId: 1 })).rejects.toThrow(/unsupported capability/);
+        await expect(admin.startShard({ shardId: 1, replicaId: 1, members: { '1': '127.0.0.1:7001' }, join: false })).rejects.toThrow(/unsupported capability/);
         await expect(admin.stopShard(1)).rejects.toThrow(/unsupported capability/);
         await expect(admin.stateHashes()).rejects.toThrow(/unsupported capability/);
     });

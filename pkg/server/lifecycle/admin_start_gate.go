@@ -17,9 +17,10 @@ package lifecycle
 import (
 	"errors"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-quicraft/pkg/config"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
 
 // shardStartGate orders a shard start against a whole-node seal:
