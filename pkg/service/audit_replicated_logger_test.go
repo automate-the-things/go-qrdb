@@ -422,8 +422,12 @@ func TestReplicatedLogger_Close_IsANoOp(t *testing.T) {
 // after closing proposing; applied holds the inner commands that applied.
 type guardedSystemShard struct {
 	*chainShard
-	mu        sync.Mutex
-	kv        map[string][]byte
+	mu sync.Mutex
+	kv map[string][]byte
+	// routes is the audit route store: it records into the same system KV
+	// (lifecycle wires both over Node.KV), so a compare on a route key
+	// reads what it holds.
+	routes    *memRouteStore
 	applied   [][]byte
 	proposing chan struct{}
 	proceed   chan struct{}
@@ -436,6 +440,7 @@ func newGuardedSystemShard(kv map[string][]byte) *guardedSystemShard {
 	s := &guardedSystemShard{
 		chainShard: newChainShard(0, on),
 		kv:         kv,
+		routes:     newMemRouteStore(),
 		proposing:  make(chan struct{}),
 		proceed:    make(chan struct{}),
 	}
@@ -461,7 +466,7 @@ func (s *guardedSystemShard) apply(cmd []byte) (sm.Result, error) {
 			if c.Target != byte(CompareValue) || c.Result != byte(CompareEqual) {
 				return sm.Result{}, errors.New("unexpected compare")
 			}
-			if !bytes.Equal(s.kv[string(c.Key)], c.Value) {
+			if !bytes.Equal(s.value(string(c.Key)), c.Value) {
 				return sm.Result{Data: protocol.EncodeGuardRefusal(c.Key)}, nil
 			}
 		}
@@ -469,6 +474,29 @@ func (s *guardedSystemShard) apply(cmd []byte) (sm.Result, error) {
 	}
 	s.applied = append(s.applied, append([]byte(nil), cmd...))
 	return sm.Result{Value: 1}, nil
+}
+
+// value reads key from the system KV as a compare sees it at apply time.
+func (s *guardedSystemShard) value(key string) []byte {
+	if len(key) >= len(auditRoutePrefix) && key[:len(auditRoutePrefix)] == auditRoutePrefix {
+		v, _ := s.routes.Get(context.Background(), key)
+		return v
+	}
+	return s.kv[key]
+}
+
+// resolver is a resolver over this shard's system KV recording route as
+// widgets' audit route, appending home through homes.
+func (s *guardedSystemShard) resolver(t *testing.T, lookup AuditIsolationLookup, homes AuditHomeGroupSource, route string) *SystemShardAuditResolver {
+	t.Helper()
+	if route != "" {
+		if _, err := s.routes.PutIfAbsent(context.Background(), AuditRouteKey("widgets"), []byte(route)); err != nil {
+			t.Fatalf("PutIfAbsent: %v", err)
+		}
+	}
+	r := NewSystemShardAuditResolver(s.host, 1, lookup)
+	r.SetHomeGroupSource(homes, s.routes)
+	return r
 }
 
 func (s *guardedSystemShard) set(key string, value []byte) {
@@ -504,7 +532,8 @@ func TestReplicatedLogger_Emit_SystemRouteAppendInFlightAcrossTighteningIsRefuse
 			system := newGuardedSystemShard(map[string][]byte{epochKey: []byte("epoch-1")})
 			lookup := newEpochIsolationLookup(tenant.TenantIsolationPolicyInherit, tenant.ClusterIsolationPolicyOperatorAccess,
 				map[string][]byte{epochKey: []byte("epoch-1")})
-			logger := NewReplicatedLogger(routedResolver(t, system.chainShard, lookup, AuditRouteSystem))
+			homes, _ := homeShard()
+			logger := NewReplicatedLogger(system.resolver(t, lookup, homes, AuditRouteSystem))
 
 			done := make(chan error, 1)
 			go func() { done <- logger.Emit(ctx, audit.AuditEvent{TenantID: "widgets", Action: "delete"}) }()
