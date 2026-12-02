@@ -18,8 +18,9 @@
   import { onMount } from "svelte";
   import { getClient, isDesktop, TransportError } from "@qrdb/sdk";
   import type { Client, SealStatus } from "@qrdb/sdk";
-  import { Lock, Ticket, XCircle } from "lucide-svelte";
+  import { Lock, Ticket, XCircle } from "@lucide/svelte";
   import RedeemInvitationModal from "./components/RedeemInvitationModal.svelte";
+  import Button from "./components/ui/Button.svelte";
   import MainApp from "./views/MainApp.svelte";
   import SealManager from "./views/admin/SealManager.svelte";
   import { isClusterHeldError } from "./lib/clusterHeld.ts";
@@ -354,30 +355,49 @@
   </main>
 
 {:else if appState === "unauthenticated" && client !== null}
-  <div class="flex min-h-screen items-center justify-center">
-    <div class="card bg-base-200 w-96 shadow-xl" data-testid="app-unauthenticated">
-      <div class="card-body items-center text-center">
-        <h2 class="card-title">Sign-in Required</h2>
-        <p class="text-base-content/70 text-sm">
-          This server requires a client certificate. If you were sent an invitation, redeem it
-          to receive your credentials.
+  <main class="flex min-h-screen items-center justify-center p-6">
+    <section
+      class="flex w-[min(34rem,100%)] flex-col gap-5 rounded-lg border border-pewter bg-felt p-8 text-bone shadow-lg"
+      aria-labelledby="unauth-title"
+      data-testid="app-unauthenticated"
+    >
+      <div class="flex flex-col gap-2">
+        <h1 id="unauth-title" class="text-xl font-semibold">Sign-in Required</h1>
+        <p class="text-sm text-lichen">
+          This server lets in only people who present a client certificate it issued. Your
+          browser did not send one.
         </p>
-        <div class="card-actions mt-4">
-          <button
-            class="btn btn-primary"
-            data-testid="app-redeem-invitation"
-            onclick={() => (showRedeem = true)}
-          >
-            <Ticket class="h-4 w-4" />
-            Redeem Invitation
-          </button>
-          <button class="btn btn-ghost" data-testid="app-unauthenticated-retry" onclick={initialize}>
-            Retry
-          </button>
-        </div>
       </div>
-    </div>
-  </div>
+      <ol class="flex list-decimal flex-col gap-3 pl-5 text-sm" data-testid="app-unauthenticated-steps">
+        <li>
+          <span class="font-medium">Get your certificate.</span>
+          An administrator of this server issues it to you, as a PKCS#12 file
+          (<span class="font-mono text-xs">.p12</span>) with its password. If you were sent an
+          invitation instead, redeem it below: that issues the certificate for you.
+        </li>
+        <li>
+          <span class="font-medium">Install it.</span>
+          Open the <span class="font-mono text-xs">.p12</span> file and enter its password: your
+          system's certificate store (Keychain, the Windows certificate manager) takes it, and
+          Firefox imports it under Settings, Privacy and Security, Certificates.
+        </li>
+        <li>
+          <span class="font-medium">Come back and retry.</span>
+          Restart the browser if it does not offer the certificate, then choose Retry and pick
+          the certificate when the browser asks.
+        </li>
+      </ol>
+      <div class="flex flex-wrap gap-2 pt-1">
+        <Button
+          variant="primary"
+          icon={Ticket}
+          onclick={() => (showRedeem = true)}
+          data-testid="app-redeem-invitation">Redeem an invitation</Button
+        >
+        <Button onclick={initialize} data-testid="app-unauthenticated-retry">Retry</Button>
+      </div>
+    </section>
+  </main>
   <RedeemInvitationModal {client} open={showRedeem} onClose={() => (showRedeem = false)} />
 
 {:else if appState === "error"}

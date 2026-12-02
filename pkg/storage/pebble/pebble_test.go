@@ -863,16 +863,16 @@ func TestBatch_Delete_EmptyKey(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 // TestNewFromDB_RoundTrip verifies that NewFromDB wraps the given *pebble.DB
-// and that DB() returns the same instance.
+// and serves it.
 func TestNewFromDB_RoundTrip(t *testing.T) {
-	db := openTestStorage(t).DB()
+	db := openTestStorage(t).db
 
 	s := NewFromDB(db, true)
 	if s == nil {
 		t.Fatal("NewFromDB returned nil")
 	}
-	if got := s.DB(); got != db {
-		t.Fatalf("DB(): got %p, want %p", got, db)
+	if s.db != db {
+		t.Fatalf("NewFromDB wraps %p, want %p", s.db, db)
 	}
 }
 

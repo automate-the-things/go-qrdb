@@ -143,7 +143,9 @@ test("none -> passphrase migration through the Seal Manager preserves data", asy
   await page.reload();
 
   // After unseal the app shell loads again.
-  await expect(page.getByText("Seal Manager")).toBeVisible({ timeout: 30_000 });
+  await expect(
+    page.locator("aside").getByRole("button", { name: "Seal Manager", exact: true }),
+  ).toBeVisible({ timeout: 30_000 });
 
   // --- Zero data loss: the pre-migration entry is still readable through
   // the real crypto path (decrypted under the new passphrase-derived key).

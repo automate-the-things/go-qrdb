@@ -232,6 +232,36 @@ verification repopulates it, with no separate PIN change. It is zeroed on
 - **qrdb does not perform hardware verification.** The CLI's `auth login`
   resolves a `(method, lookup key)` tuple to a user; it does not touch a device.
   End-to-end hardware login is `xkmsctl auth login` or `platformctl auth login`.
+- **A bearer-issuing login fails closed.** `LoginClient.FinishLogin` (the
+  `BeginLogin`/`FinishLogin` ceremony that mints a session) issues a bearer
+  only after a registered `FactorVerifier` for the factor's type accepts the
+  proof. Login refuses a factor type with no registered verifier
+  (`transport.FactorTypeUnsupportedError` naming the type), and refuses a
+  request without the proof its type requires (`transport.FactorVerificationError`);
+  no session is issued in either case. Both checks run before the lookup key
+  is resolved, so an enrolled and an unenrolled key get the same error and
+  the ceremony is no enrollment oracle. A resolved account whose lifecycle
+  does not permit a login (pending, suspended, locked, disabled, deleting) is
+  refused with `*authmw.UserDisabledError` before its proof is verified. A
+  factor is marked used (`LastUsedAt`) only after its proof is verified and a
+  session issued; a refused login records no use. There is no "possession
+  established out-of-band" path.
+
+  | Factor type | Verifier | Proof checked |
+  |---|---|---|
+  | `mtls` | **built in** (go-qrdb) | the verified peer certificate of the current connection: SHA-256 of its DER must equal the factor's credential, or SHA-256 of its SPKI the factor's SPKI credential; no peer certificate, an unverified one, or another one is refused |
+  | `fido2` | embedding host, via `node.WithLoginFactorVerifier` | a signature over the `BeginLogin` challenge, accepted by the host's verifier |
+  | `piv` | embedding host, via `node.WithLoginFactorVerifier` | a signature over the `BeginLogin` challenge, accepted by the host's verifier |
+  | `pkcs11` | embedding host, via `node.WithLoginFactorVerifier` | a signature over the `BeginLogin` challenge, accepted by the host's verifier |
+
+  A node whose host registers no verifier for `fido2`, `piv` or `pkcs11`
+  refuses every login of that type. Verifiers are keyed by factor type, and
+  the last registration for a factor type wins: a later
+  `node.WithLoginFactorVerifier` (or `embedded.WithFactorVerifier`) for the
+  same type silently replaces the earlier verifier, so register exactly one
+  per type. `LoginAuthFactor` (the `auth login`
+  verb on every transport) is a different surface: an authorized lookup that
+  resolves a lookup key to a user record and issues no session or bearer.
 - **A credential resolves only inside the tenant that holds it.** The store a
   lookup reaches is selected from the tenant the login was begun under, and
   nothing downstream re-checks it — so every path to the factor records goes

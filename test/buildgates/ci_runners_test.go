@@ -105,9 +105,13 @@ const (
 	// The three runs-on expressions of ci-template v1.53 (ruling 1087), the
 	// only "${{" runs-on ci.yml may carry, byte-exact. preflightRunsOn picks
 	// the bigdisk runner for this repository on github.com and ubuntu-latest
-	// otherwise (v1.52); the other two read preflight's selection (v1.48,
-	// ruling 1024; balanced since v1.54, ruling 1137).
-	preflightRunsOn    = `${{ github.server_url == 'https://github.com' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(vars.CI_PREFLIGHT_RUNS_ON || '["self-hosted","linux","x64","bigdisk"]') || 'ubuntu-latest' }}`
+	// otherwise (v1.52); since v1.66 a push to main with both main labels set
+	// takes ubuntu-latest (the label value is no longer read), and a
+	// merge_group run is placed like a same-repository pull request; the
+	// other two read
+	// preflight's selection (v1.48, ruling 1024; balanced since v1.54,
+	// ruling 1137).
+	preflightRunsOn    = `${{ vars.CI_RUNNER_POOL == 'balanced' && (github.server_url == 'https://github.com' && github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_MAIN_RUNNER_LABEL && vars.CI_MAIN_RUNNER_LABEL_DOCKER && 'ubuntu-latest' || github.server_url == 'https://github.com' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'merge_group') && fromJSON(vars.CI_PREFLIGHT_RUNS_ON || '["self-hosted","linux","x64","bigdisk"]') || 'ubuntu-latest') || 'ubuntu-latest' }}`
 	runnerDockerRunsOn = `${{ fromJSON(needs.preflight.outputs.runner_docker) }}`
 	runnerRunsOn       = `${{ fromJSON(needs.preflight.outputs.runner || '"ubuntu-latest"') }}`
 	// DS-10437 (Tenant 03:31Z 11-24, ruling 617): ci.yml's ci-gate and the
@@ -164,6 +168,29 @@ var serverURLExemptWorkflows = map[string]bool{"batch.yml": true}
 // bigdiskFallback is a runs-on that resolves to ubuntu-latest on github.com
 // and to the persistent bigdisk pool elsewhere; no job may name it unwaived.
 const bigdiskFallback = "${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'bigdisk' }}"
+
+// serverURLRoute is code-review.yml v5.12.18's routing runs-on (#1818):
+// `${{ github.server_url == 'https://github.com' && '<A>' || '<B>' }}`,
+// with one quoted label on each side.
+var serverURLRoute = regexp.MustCompile(`^\$\{\{ github\.server_url == 'https://github\.com' && '([^']+)' \|\| '([^']+)' \}\}$`)
+
+// githubRunner returns the label a serverURLRoute runs-on resolves to on
+// github.com, where github.server_url is https://github.com and the
+// expression yields <A>. It reports false for any other runs-on.
+func githubRunner(runsOn string) (string, bool) {
+	m := serverURLRoute.FindStringSubmatch(runsOn)
+	if m == nil {
+		return "", false
+	}
+	return m[1], true
+}
+
+// resolvesHosted reports whether runsOn is a serverURLRoute that resolves
+// to the hosted runner on github.com.
+func resolvesHosted(runsOn string) bool {
+	label, ok := githubRunner(runsOn)
+	return ok && label == hostedRunner
+}
 
 // removedScripts are the scripts that implemented the self-hosted CI
 // DS-7377 removed.
@@ -263,6 +290,10 @@ func runnerProblems(file string, body []byte) (problems []string, jobs int) {
 			file == reviewWorkflow && (name == "scope" || name == "gate") && runsOn == reviewRunsOn:
 			// DS-10437 (ruling 617): bigdisk for main and same-repository heads,
 			// ubuntu-latest for a fork's.
+		case file == reviewWorkflow && name != reviewJob && resolvesHosted(runsOn):
+			// code-review.yml v5.12.18 (#1818): the routing runs-on is judged
+			// by what it resolves to on github.com, which must be the hosted
+			// runner (owner ruling 999).
 		case runsOn == "" || strings.Contains(runsOn, "${{"):
 			add("job "+name+" runs on ", nodeText(job.RunsOn), ", not the literal "+hostedRunner+" nor one self-hosted label (owner ruling 999)")
 		default:
@@ -884,14 +915,17 @@ func TestRunnerProblems_Exemptions(t *testing.T) {
 		{reviewWorkflow, reviewJob, "codex"},
 		{reviewWorkflow, "build", credential},
 		{ciFile, reviewJob, credential},
-		// An unwaived bigdisk fallback is the persistent pool on Gitea,
-		// whichever job or workflow names it (owner ruling 999, #1642).
+		// The server_url route is judged by what it resolves to on
+		// github.com, in code-review.yml alone and off its review job
+		// (owner ruling 999, #1642, #1818).
 		{reviewWorkflow, reviewJob, bigdiskFallback},
-		{reviewWorkflow, "build", bigdiskFallback},
-		{reviewWorkflow, "scope", bigdiskFallback},
-		{reviewWorkflow, "gate", bigdiskFallback},
 		{ciFile, "gate", bigdiskFallback},
+		{hostedFile, "build", bigdiskFallback},
+		{reviewWorkflow, "gate", "${{ github.server_url == 'https://github.com' && 'bigdisk' || 'ubuntu-latest' }}"},
+		{reviewWorkflow, "gate", "${{ github.server_url == 'https://gitea.example' && 'ubuntu-latest' || 'bigdisk' }}"},
+		{reviewWorkflow, "gate", "${{ github.server_url == 'https://github.com' && fromJSON('[\"ubuntu-latest\"]') || 'bigdisk' }}"},
 		{reviewWorkflow, "gate", "bigdisk"},
+		{reviewWorkflow, "gate", "${{ matrix.runner }}"},
 		{reviewWorkflow, "gate", "${{ 'ubuntu-latest' }}"},
 		// DS-10437: the CI Gate's bigdisk route holds only for a push to main
 		// and a same-repository head; a route that also takes schedule,
@@ -906,6 +940,11 @@ func TestRunnerProblems_Exemptions(t *testing.T) {
 	} {
 		if p, _ := runnerProblems(c.file, []byte(label(c.job, c.runsOn))); len(p) == 0 {
 			t.Errorf("%s job %s on %q passed", c.file, c.job, c.runsOn)
+		}
+	}
+	for _, job := range []string{"build", "scope", "gate", "supersede"} {
+		if p, _ := runnerProblems(reviewWorkflow, []byte(label(job, bigdiskFallback))); len(p) != 0 {
+			t.Errorf("code-review.yml's %s on the server_url route resolves to %s on github.com, got %v", job, hostedRunner, p)
 		}
 	}
 	for _, job := range ruling862Jobs {
