@@ -248,9 +248,10 @@ sharded until none does. `test/buildgates/ci_runners_test.go` holds every
 `runs-on`, the limits and the absence of the removed self-hosted machinery.
 
 The full-tier jobs wait on the image build, not on the checks:
-`integration-standalone` and `integration-features` each need `docker-build`,
-which builds the devcontainer images and hands them on as run artifacts, and
-`test-typescript` and `preflight`. They run beside `lint`, `lint-gates`,
+`integration-standalone`, `integration-features` and `integration-cluster`
+each need `docker-build`, which builds the devcontainer images and hands them
+on as run artifacts, and `preflight`, not `test-typescript` (Tenant 15:39Z
+order, 2026-12-02), which `ci-gate` still needs. They run beside `lint`, `lint-gates`,
 `image` and the unit-suite jobs, which need `docker-build` too and run, side
 by side in those images, the lint stages and `make deps-check` (`lint`), the
 repository gates (`lint-gates`), the build and, in the full tier, the arm64
@@ -259,7 +260,7 @@ cross-build and the security stages (`image`), and the unit suites
 `test-sdk`'s legs), so the long legs wait for none of them. A full-tier run
 whose `lint`, `lint-gates`, `image` or unit-suite job fails still runs the
 legs, and `ci-gate`, which needs every job, fails on that result; a run whose
-`docker-build`, `test-typescript` or `preflight` fails reports the legs
+`docker-build` or `preflight` fails reports the legs
 `skipped`, which `ci-gate` fails as well.
 
 The stages are separate jobs, not the ci-template's one image job, because
@@ -443,27 +444,25 @@ certifying each with the same age check, and fails closed when none is fresh.
 A fallback widens where the database may come from, never how
 old it may be.
 
-`integration-features` is one job with six matrix legs, the shards, each
-carrying a literal list of features: each shard runs
+`integration-features` is one job with one matrix leg per feature, each
+carrying its literal feature: each leg runs
 `make integration-test-features IT_FEATURES_IN=image`, which runs
-`make integration-test IT_FEATURE=<feature>` in that `integration` image for
-every feature in its list, goes on past a failing one, prints a PASS/FAIL line
-with seconds per feature and fails the shard if any failed. The lists together
-with `integration-cluster`'s one list (the code-tier leg that runs the
-multi-node suites on every pull request, #1749) name every feature of
-`make -s print-integration-features` once, balanced to
-about nine minutes a shard on the fleet; each shard has its own 120-minute
-limit, four times the longest shard's measured 21.2 minutes with room, and the
-shards run in parallel. Sharding pays the per-job setup once per shard rather
-than once per feature (engineering.md, "Per-feature integration jobs").
+`make integration-test IT_FEATURE=<feature>` in that `integration` image,
+prints a PASS/FAIL line with its seconds and fails the leg if it failed. The
+legs together with `integration-cluster`'s one list (the code-tier leg that
+runs the multi-node suites on every pull request, #1749) name every feature of
+`make -s print-integration-features` once; each leg has its own 120-minute
+limit, far above the longest feature, `barrier-seal`, at about 580 s, and the
+legs run in parallel, so the job takes as long as its slowest feature
+(engineering.md, "Per-feature integration jobs").
 `ci-gate` needs the job once and reads its aggregate result, which is
-`failure` when any shard fails. `integration-standalone` runs the Docker `test/integration/api`
+`failure` when any leg fails. `integration-standalone` runs the Docker `test/integration/api`
 suites on the `dev-integration` stage image of `build/docker/devcontainer/Dockerfile`.
 
 `test/buildgates/ci_tiers_test.go`,
 `test/buildgates/ci_image_digest_test.go` and
 `test/buildgates/feature_jobs_gate_test.go` hold the tiers, the image hand-off, the gate, the
-triggers and the feature shards together; see engineering.md.
+triggers and the feature legs together; see engineering.md.
 
 A draft pull request runs no CI: every job
 skips on `pull_request.draft`, CI Gate fails on a draft, and the workflow has
