@@ -767,7 +767,12 @@ committed meanwhile is kept rather than refused.
   administration of another tenant's registry entry (read, delete, rename)
   goes through `tenants:read:cross`, `tenants:delete:cross` and
   `tenants:update:cross` (`pkg/permission/cross_scope.go`), which
-  `AuthMiddleware.AuthorizeTenantTarget` checks.
+  `AuthMiddleware.AuthorizeTenantTarget` checks. A read-only view of another
+  tenant's roles and users goes through `roles:read:cross`,
+  `roles:list:cross`, `users:read:cross` and `users:list:cross` (#1768), which
+  `AuthMiddleware.AuthorizeCrossTenantRead` checks against the `system`
+  tenant before it retargets the request to the named tenant; there is no
+  cross-tenant create, update or delete of a role or user.
 - **The home store, for every isolated tenant, in both modes.** Every
   `barrier`, `volume` and `raft` tenant has a home store, whatever its
   isolation policy: the policy decides what an operator may do, never where a

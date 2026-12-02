@@ -1443,7 +1443,10 @@ Store key:
     every floor, cross-tenant identity reach is absent.
   - `tenants:read:cross`, `tenants:delete:cross` and `tenants:update:cross`
     (`pkg/permission/cross_scope.go`) cover reading, deleting and updating
-    another tenant. `tenants:update` stays self-scoped (see its row in
+    another tenant. `roles:read:cross`, `roles:list:cross`, `users:read:cross` and
+    `users:list:cross` cover reading and listing another tenant's roles and
+    users (`AuthMiddleware.AuthorizeCrossTenantRead`, #1768); no cross-tenant
+    role or user write exists. `tenants:update` stays self-scoped (see its row in
     [Tenant-administration
     authorization](#tenant-administration-authorization) above).
     `AuthMiddleware.AuthorizeTenantTarget`
