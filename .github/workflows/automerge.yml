@@ -1,4 +1,4 @@
-# automerge v13.7: restarts a pull_request CI run that ci.yml's preflight held
+# automerge v13.8: restarts a pull_request CI run that ci.yml's preflight held
 # (ci-template v1.67 and later) once the hold has cleared. That is its only
 # job. It merges nothing: on GitHub the Main ruleset and GitHub's squash
 # auto-merge merge a PR (sdlc.md §3). The file name and the workflow name
@@ -12,6 +12,12 @@
 # github.com only, from the base branch's definition, checks out nothing and
 # runs no PR code. It reads no secret and no repository variable.
 #
+# automerge v13.8 (2026-12-02, Codex round 7 on PR #1846): two PRs can share
+# a head commit, so the CI runs on $HEAD_SHA can belong to another PR. The
+# step now reads the PR once and counts only its own runs: those naming it,
+# and those naming no PR from its head branch and repository. Another PR's
+# newer run no longer stops this PR's held run from being re-run.
+# testdata/hold-tests.py R22-R24b.
 # automerge v13.7 (2026-12-01, the Codex review of the ci-template rollout
 # PRs, and the owner's retirement of the private-forge merge path): (a) the
 # private-forge `merge` job is removed with everything only it used: the
@@ -85,6 +91,7 @@ jobs:
   # v13.7: on either event it re-runs the run only when it is the newest
   # pull_request CI run on its head, and a completed run that names no PR
   # takes the one open PR whose head is that run's branch and commit.
+  # v13.8: "newest on its head" counts the PR's own runs only.
   restart-held:
     timeout-minutes: 5
     name: Restart a held CI run
@@ -118,11 +125,27 @@ jobs:
           MAX_ATTEMPT: '3'
         run: |
           set -uo pipefail
+          # v13.8: the PR is read once (read_pr), before the first latest();
+          # its head branch and repository pick its own runs out of the runs
+          # on $HEAD_SHA, which other PRs on the same commit share.
+          pr_read=
+          read_pr() {
+            [ -n "$pr_read" ] && return 0
+            live=$(gh api "repos/$REPOSITORY/pulls/$PR" \
+                     --jq '"\(.state) \(.head.sha) \(.draft) \(.mergeable_state // "unknown") \(.head.ref // "-") \(.head.repo.full_name // "-") \([.labels[]?.name] | join(","))"') || return 1
+            read -r state head draft mstate PR_HEAD_REF PR_HEAD_REPO labels <<<"$live"
+            export PR PR_HEAD_REF PR_HEAD_REPO
+            pr_read=1
+          }
           # v13.7: the newest pull_request CI run on $HEAD_SHA, or "" when it
-          # has none; fails when the runs cannot be read.
+          # has none; fails when the runs cannot be read. v13.8: only runs of
+          # #$PR count: runs naming it, and runs naming no PR (a fork's PR,
+          # or GitHub omitting it) from its head branch and repository.
           latest() {
             gh api "repos/$REPOSITORY/actions/workflows/ci.yml/runs?event=pull_request&head_sha=$HEAD_SHA&per_page=100" \
-              --jq '[.workflow_runs[]?.id] | max // ""'
+              --jq '[.workflow_runs[]? | select(any(.pull_requests[]?; (.number | tostring) == env.PR)
+                      or (((.pull_requests // []) | length) == 0 and .head_branch == env.PR_HEAD_REF
+                          and .head_repository.full_name? == env.PR_HEAD_REPO)) | .id] | max // ""'
           }
           if [ "$EVENT" = workflow_run ]; then
             why="CI run $RUN_ID completed"
@@ -146,6 +169,10 @@ jobs:
             id=$RUN_ID
           else
             why="needs-owner removed from #$PR"
+            if ! read_pr; then
+              echo "::warning::PR #$PR could not be read; push or re-run CI by hand"
+              exit 0
+            fi
             if ! id=$(latest); then
               echo "::warning::the CI runs of $HEAD_SHA could not be read; push or re-run CI by hand"
               exit 0
@@ -181,12 +208,10 @@ jobs:
             echo "::warning::$why: held CI run $id ended held on attempt $attempt; it is not re-run again (push or re-run CI by hand)"
             exit 0
           fi
-          if ! live=$(gh api "repos/$REPOSITORY/pulls/$PR" \
-                        --jq '"\(.state) \(.head.sha) \(.draft) \(.mergeable_state // "unknown") \([.labels[]?.name] | join(","))"'); then
+          if ! read_pr; then
             echo "::warning::PR #$PR could not be read; push or re-run CI by hand"
             exit 0
           fi
-          read -r state head draft mstate labels <<<"$live"
           hold=
           if [ "$state" != open ]; then hold="${hold:+$hold, }$state"; fi
           if [ "$head" != "$HEAD_SHA" ]; then hold="${hold:+$hold, }head moved to $head (its own run)"; fi
