@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -515,6 +516,68 @@ func TestVFS_SynchronousOffRefused(t *testing.T) {
 	}
 	if n := count(t, openDB(t, "syncoff.db", ""), "t"); n != 1 {
 		t.Fatalf("rows after reopen = %d, want 1", n)
+	}
+}
+
+// An ATTACHed qrdb-VFS database inherits locking_mode=EXCLUSIVE from an
+// unqualified pragma, issued before or after the ATTACH, without its file
+// seeing SQLITE_FCNTL_PRAGMA: the file refuses the transaction after its
+// first commit, and holds no backend lock once refused.
+func TestVFS_ExclusiveLockingRefusedOnAttach(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		before bool
+	}{
+		{"pragma-before-attach", true},
+		{"pragma-after-attach", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			label := "attach-exclusive-" + tc.name + ".db"
+			setup(t, label, plainOpener(newBackend(t), label))
+			db, err := sql.Open(DriverName, "file:"+filepath.Join(t.TempDir(), "main.db"))
+			if err != nil {
+				t.Fatalf("sql.Open: %v", err)
+			}
+			db.SetMaxOpenConns(1)
+			t.Cleanup(func() { _ = db.Close() })
+
+			if tc.before {
+				mustExec(t, db, "pragma locking_mode=EXCLUSIVE")
+			}
+			mustExec(t, db, "attach database 'file:"+label+"?vfs="+VFSName+"' as a")
+			if !tc.before {
+				mustExec(t, db, "pragma locking_mode=EXCLUSIVE")
+			}
+			var mode string
+			if err := db.QueryRow("pragma a.locking_mode").Scan(&mode); err != nil {
+				t.Fatalf("pragma a.locking_mode: %v", err)
+			}
+			if !strings.EqualFold(mode, "exclusive") {
+				t.Fatalf("a.locking_mode = %q, want exclusive", mode)
+			}
+
+			// The first transaction commits; the next one, which SQLite
+			// starts without unlocking the file, is refused.
+			mustExec(t, db, "create table a.t(x)")
+			_, err = db.Exec("insert into a.t values(1)")
+			if err == nil {
+				t.Fatal("insert after an EXCLUSIVE-mode commit succeeded, want it refused")
+			}
+			if c := code(err); c != sqlite3.SQLITE_IOERR_LOCK {
+				t.Fatalf("insert: code %d (%v), want SQLITE_IOERR_LOCK", c, err)
+			}
+
+			// The refusal released the backend: a normal-mode connection
+			// writes, and sees only the first transaction's table.
+			other := openDB(t, label, "")
+			if n := count(t, other, "t"); n != 0 {
+				t.Fatalf("rows = %d, want 0", n)
+			}
+			mustExec(t, other, "insert into t values(2)")
+			if n := count(t, other, "t"); n != 1 {
+				t.Fatalf("rows after the normal-mode insert = %d, want 1", n)
+			}
+		})
 	}
 }
 

@@ -89,6 +89,12 @@ type dbFile struct {
 	// published is set from a commit until the unlock that ends it: txn
 	// is then the snapshot pinned at this connection's own publication.
 	published bool
+	// committed is set from a successful commit until the next unlock.
+	// SQLite always unlocks after a commit unless locking_mode=EXCLUSIVE
+	// holds its locks and page cache across transactions; a lock, read
+	// or write while it is set is that mode's next transaction, refused
+	// (see refuseExclusive).
+	committed bool
 	// pinRev is the revision of this connection's own commit until the
 	// unlock below SHARED: the snapshot reads are pinned at, retried there
 	// if the pin after the commit failed.
@@ -226,6 +232,7 @@ func (f *dbFile) commit(fallback int32) int32 {
 		return f.failed
 	}
 	f.pinRev = rev
+	f.committed = true
 	if pinned, err := f.store.BeginAt(f.ctx(), rev); err == nil {
 		f.txn = pinned
 		f.published = true
@@ -234,6 +241,10 @@ func (f *dbFile) commit(fallback int32) int32 {
 }
 
 func (f *dbFile) read(p []byte, off int64) int32 {
+	if f.refuseExclusive() {
+		clear(p)
+		return sqlite3.SQLITE_IOERR_LOCK
+	}
 	txn, done, err := f.reader()
 	if err != nil {
 		clear(p)
@@ -286,6 +297,9 @@ func (f *dbFile) write(p []byte, off int64) int32 {
 	if f.failed != sqlite3.SQLITE_OK {
 		return sqlite3.SQLITE_OK
 	}
+	if f.refuseExclusive() {
+		return sqlite3.SQLITE_IOERR_LOCK
+	}
 	txn, err := f.writer()
 	if err != nil {
 		return resultCode(err, sqlite3.SQLITE_IOERR_WRITE)
@@ -313,6 +327,9 @@ func (f *dbFile) truncate(size int64) int32 {
 	// and takes no new writer reservation.
 	if f.published && !f.reserved && f.txn != nil && f.txn.Size() == size {
 		return sqlite3.SQLITE_OK
+	}
+	if f.refuseExclusive() {
+		return sqlite3.SQLITE_IOERR_LOCK
 	}
 	txn, err := f.writer()
 	if err != nil {
@@ -349,6 +366,9 @@ func (f *dbFile) size() (int64, int32) {
 }
 
 func (f *dbFile) lock(level int32) int32 {
+	if f.refuseExclusive() {
+		return sqlite3.SQLITE_IOERR_LOCK
+	}
 	if level <= f.level {
 		return sqlite3.SQLITE_OK
 	}
@@ -384,9 +404,27 @@ func (f *dbFile) unlock(level int32) int32 {
 		f.release()
 	}
 	f.failed = sqlite3.SQLITE_OK
-	f.published = false
+	f.published, f.committed = false, false
 	f.level = level
 	return rc
+}
+
+// refuseExclusive reports whether SQLite is starting a new transaction on
+// this file after a commit with no unlock in between: the signature of
+// locking_mode=EXCLUSIVE, which SQLite applies to an ATTACHed database
+// (an unqualified PRAGMA, or the default set before the ATTACH) without
+// sending it SQLITE_FCNTL_PRAGMA, so control never sees it. That mode
+// keeps its locks and page cache across transactions; this file never
+// holds a backend snapshot or writer lock across them. On refusal the
+// backend Txn is released, and every lock, read and write stays refused
+// until SQLite unlocks the file (locking_mode=NORMAL, or a close): the
+// caller sees SQLITE_IOERR_LOCK.
+func (f *dbFile) refuseExclusive() bool {
+	if !f.committed {
+		return false
+	}
+	f.release()
+	return true
 }
 
 // control answers the batch-atomic file controls and SQLITE_NOTFOUND
@@ -397,7 +435,9 @@ func (f *dbFile) unlock(level int32) int32 {
 // and locking_mode=EXCLUSIVE in every concurrency mode (SQLite would keep
 // its locks and page cache across transactions and never drop back to the
 // lock levels this file commits and pins snapshots at), and
-// leaves every other pragma to SQLite.
+// leaves every other pragma to SQLite. SQLite sends the pragma to the
+// main database's file only, so an ATTACHed file in EXCLUSIVE mode is
+// refused at its next transaction instead (refuseExclusive).
 func (f *dbFile) control(op int32, arg uintptr) int32 {
 	switch op {
 	case sqlite3.SQLITE_FCNTL_PRAGMA:
