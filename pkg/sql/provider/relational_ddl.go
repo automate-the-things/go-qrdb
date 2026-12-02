@@ -106,6 +106,21 @@ func (d *Database) createTable(ctx *sqle.Context, name string, schema sqle.Prima
 		Comment:    comment,
 	}
 	_, err = tableSvc.CreateTable(ctx, req)
+	return engineCreateTableError(err, name)
+}
+
+// engineCreateTableError maps the catalog's "table already exists" refusal
+// to go-mysql-server's sql.ErrTableAlreadyExists kind, wrapping the service
+// error as its cause. The engine skips the create under IF NOT EXISTS only
+// when sql.ErrTableAlreadyExists.Is(err) holds, and that is a type check on
+// *errors.Error, not errors.Is: the bare service error made a repeated
+// CREATE TABLE IF NOT EXISTS fail. A plain CREATE TABLE still fails, with
+// the engine's own "table with name ... already exists" message.
+func engineCreateTableError(err error, name string) error {
+	var exists *service.TableAlreadyExistsError
+	if errors.As(err, &exists) {
+		return sqle.ErrTableAlreadyExists.Wrap(err, name)
+	}
 	return err
 }
 
