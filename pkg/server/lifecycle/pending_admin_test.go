@@ -25,6 +25,7 @@ import (
 	"io"
 	"log/slog"
 	"math/big"
+	"sync"
 	"testing"
 	"time"
 
@@ -292,7 +293,8 @@ func (s *contextRoleServicer) CreateRole(ctx context.Context, req *role.CreateRo
 // TestCompletePendingTenantAdmin_RunsAsTheCallerOnItsOwnClock proves the
 // completion keeps the caller's identity but not the caller's deadline: an
 // init that spent its whole request budget waiting for the tenant's groups to
-// elect still gets its first admin.
+// elect answers tenant.ErrTenantAdminPending and still gets its first admin,
+// the completion carrying on as the node's work.
 func TestCompletePendingTenantAdmin_RunsAsTheCallerOnItsOwnClock(t *testing.T) {
 	users, roles := newRealUserAndRole(t)
 	recording := &contextRoleServicer{RoleServicer: roles}
@@ -302,9 +304,10 @@ func TestCompletePendingTenantAdmin_RunsAsTheCallerOnItsOwnClock(t *testing.T) {
 
 	caller, cancel := context.WithCancel(context.WithValue(context.Background(), callerKey{}, "rt1-admin"))
 	cancel() // the request's deadline is already spent
-	if err := n.completePendingTenantAdmin(discardLog())(caller, "acme", tenant.AdminCompletionWithin); err != nil {
-		t.Fatalf("hook = %v; want nil", err)
+	if err := n.completePendingTenantAdmin(discardLog())(caller, "acme", tenant.AdminCompletionWithin); !errors.Is(err, tenant.ErrTenantAdminPending) {
+		t.Fatalf("hook = %v; want tenant.ErrTenantAdminPending", err)
 	}
+	n.work.wg.Wait()
 
 	if len(recording.seen) == 0 {
 		t.Fatal("the completion created no role")
@@ -427,5 +430,59 @@ func TestCompletePendingTenantAdmin_InitFailsWithTheCompletionError(t *testing.T
 	}
 	if got, err := pending.Get(ctx, "acme"); err != nil || got == nil {
 		t.Fatalf("pending after the failed init = %+v, %v; want it kept for the next unseal or status read", got, err)
+	}
+}
+
+// stalledRoleServicer holds CreateRole, as a raft round that does not
+// commit does, until release is closed; entered is closed when it is first
+// held.
+type stalledRoleServicer struct {
+	role.RoleServicer
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (s *stalledRoleServicer) CreateRole(ctx context.Context, req *role.CreateRoleRequest) (*role.Role, error) {
+	s.once.Do(func() { close(s.entered) })
+	select {
+	case <-s.release:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	return s.RoleServicer.CreateRole(ctx, req)
+}
+
+// TestCompletePendingTenantAdmin_InitPastItsDeadlineAnswersAdminPending
+// proves a non-Shamir init whose first-admin completion is stalled by raft
+// past the request's deadline answers at that deadline -- the init committed,
+// admin_pending -- instead of holding the request until its transport resets
+// it, and that the completion carries on and creates the account.
+func TestCompletePendingTenantAdmin_InitPastItsDeadlineAnswersAdminPending(t *testing.T) {
+	users, roles := newRealUserAndRole(t)
+	stalled := &stalledRoleServicer{RoleServicer: roles, entered: make(chan struct{}), release: make(chan struct{})}
+	pending := tenantadmin.NewKVStore(kvstore.NewMemoryKVStore())
+	n := &Node{PendingAdmins: pending, User: users, Role: stalled}
+	svc := tenantServiceWithHook(t, n, "acme")
+	putPending(t, pending, "acme", "admin", spkiThumbprint(t))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		<-stalled.entered
+		cancel() // the request's deadline comes while raft is stalled
+	}()
+	res, err := svc.TenantBarrierInitWithStrategy(ctx, "acme", []byte("acme-passphrase"), 0, 0, seal.StrategyPassphrase, nil)
+	if err != nil || res == nil || !res.AdminPending {
+		t.Fatalf("TenantBarrierInitWithStrategy = %+v, %v; want a committed init with AdminPending", res, err)
+	}
+
+	close(stalled.release)
+	n.work.wg.Wait()
+	if _, err := users.GetUserByUsername(context.Background(), "acme", "admin"); err != nil {
+		t.Fatalf("the completion did not carry on past the request: %v", err)
+	}
+	if got, err := pending.Get(context.Background(), "acme"); err != nil || got != nil {
+		t.Fatalf("pending after the completion = %+v, %v; want it gone", got, err)
 	}
 }

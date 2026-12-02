@@ -103,7 +103,9 @@ func (s *Server) handleTenantBarrierSignedInitComplete(w http.ResponseWriter, r 
 		return
 	}
 	defer passphrase.Destroy()
-	ctx := r.Context()
+	// Bounded below the WriteTimeout, as handleTenantBarrierInit is.
+	ctx, cancel := requestBoundContext(r, tenantBarrierInitBound)
+	defer cancel()
 	if err := s.authorizeTenantBarrierSignedInit(ctx, id); err != nil {
 		writeAuthzErrorJSON(w, err)
 		return
@@ -115,6 +117,7 @@ func (s *Server) handleTenantBarrierSignedInitComplete(w http.ResponseWriter, r 
 		Passphrase: passphrase,
 	})
 	if err != nil {
+		err = barrierInitBoundError(r, ctx, err)
 		writeErrorJSON(w, mapHTTPError(err), err)
 		return
 	}
