@@ -39,6 +39,10 @@ type quiesceFS struct {
 
 func (fs quiesceFS) Quiesce() *quiesce.Gate { return fs.gate }
 
+// BarrierSealed reports the double's barrier unsealed: a barrier with a gate
+// that cannot report its state fails closed (sealwatch_read_test.go).
+func (fs quiesceFS) BarrierSealed() bool { return false }
+
 // openQuiesced opens a database under a watch over a gated file system.
 func openQuiesced(t *testing.T, gate *quiesce.Gate) (*pebble.DB, *SealWatch) {
 	t.Helper()

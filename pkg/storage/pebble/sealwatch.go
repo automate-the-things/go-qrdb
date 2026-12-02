@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 
 	"github.com/cockroachdb/pebble/v2"
 	"github.com/cockroachdb/pebble/v2/vfs"
@@ -39,6 +40,9 @@ type SealedError struct {
 }
 
 func (e *SealedError) Error() string {
+	if errors.Is(e.Err, ErrBarrierSealed) {
+		return e.Err.Error()
+	}
 	return fmt.Sprintf("qrdb/storage/pebble: at-rest barrier sealed: %v", e.Err)
 }
 
@@ -69,6 +73,10 @@ type SealWatch struct {
 	lease *quiesce.Lease
 	// dir is the directory Open registered lease under.
 	dir string
+
+	// cause mirrors the current episode's sealed error, nil while no
+	// episode runs, so a read checks it with one atomic load.
+	cause atomic.Pointer[SealedError]
 
 	mu         sync.Mutex
 	episode    *sealEpisode // the current episode, or the next one to begin
@@ -130,6 +138,11 @@ func NewSealWatch(logger pebble.Logger, isSealed func(error) bool) *SealWatch {
 func (w *SealWatch) Attach(opts *pebble.Options) {
 	w.barrierSealed = barrierSealedProbe(opts.FS)
 	w.gate = quiesceGateProbe(opts.FS)
+	if w.gate != nil && w.barrierSealed == nil {
+		// A filesystem over a barrier that cannot report its state fails
+		// closed: an unreadable state is sealed, not unsealed.
+		w.barrierSealed = func() bool { return true }
+	}
 	var prev pebble.EventListener
 	if opts.EventListener != nil {
 		prev = *opts.EventListener
@@ -158,9 +171,10 @@ func (w *SealWatch) Attach(opts *pebble.Options) {
 
 // Err returns a *SealedError while the barrier is sealed, and nil otherwise.
 func (w *SealWatch) Err() error {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.episode.err()
+	if e := w.cause.Load(); e != nil {
+		return e
+	}
+	return nil
 }
 
 // Check returns a *SealedError while a sealed episode lasts or while the
@@ -170,6 +184,27 @@ func (w *SealWatch) Err() error {
 func (w *SealWatch) Check() error {
 	if err := w.Err(); err != nil {
 		return err
+	}
+	if w.barrierSealed != nil && w.barrierSealed() {
+		return &SealedError{Err: ErrBarrierSealed}
+	}
+	return nil
+}
+
+// Readable returns a *SealedError when a read must be refused: while a
+// sealed episode lasts, from the moment the barrier's quiesce gate closes
+// (the moment Admit refuses writes, so a read is not served during the
+// seal's drain), and while the filesystem reports its barrier sealed. It
+// takes no lock. A nil *SealWatch admits every read.
+func (w *SealWatch) Readable() error {
+	if w == nil {
+		return nil
+	}
+	if e := w.cause.Load(); e != nil {
+		return e
+	}
+	if w.gate != nil && w.gate.Closed() {
+		return &SealedError{Err: ErrBarrierSealed}
 	}
 	if w.barrierSealed != nil && w.barrierSealed() {
 		return &SealedError{Err: ErrBarrierSealed}
@@ -283,6 +318,7 @@ func (w *SealWatch) observe(err error) bool {
 		return true
 	}
 	w.episode.cause = err
+	w.cause.Store(&SealedError{Err: err})
 	close(w.episode.c)
 	w.logger.Errorf("background error: %s; flushes and compactions stop until the barrier is unsealed", err)
 	return true
@@ -297,6 +333,7 @@ func (w *SealWatch) resume() {
 	}
 	w.logger.Infof("barrier unsealed: flushes and compactions resumed after %d further sealed errors", w.suppressed)
 	w.episode, w.suppressed = newSealEpisode(), 0
+	w.cause.Store(nil)
 }
 
 // err returns the episode's *SealedError once it has begun, and nil before.

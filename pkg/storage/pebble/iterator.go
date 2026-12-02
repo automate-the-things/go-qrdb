@@ -29,6 +29,25 @@ type pebbleIterator struct {
 	iter   *pebble.Iterator
 	closed atomic.Bool
 	err    error
+	// seals is the store's seal watch, nil when the store has none. An
+	// iterator opened before the barrier seals is invalid from the seal on,
+	// and sealed keeps the *SealedError it met for Error.
+	seals  *SealWatch
+	sealed error
+}
+
+// usable reports whether the iterator may touch its Pebble iterator: it is
+// open, has no error, and its store's barrier admits reads. A refusal by the
+// barrier is kept, so the iterator stays invalid after an unseal.
+func (it *pebbleIterator) usable() bool {
+	if it.iter == nil || it.closed.Load() || it.err != nil || it.sealed != nil {
+		return false
+	}
+	if err := it.seals.Readable(); err != nil {
+		it.sealed = err
+		return false
+	}
+	return true
 }
 
 // buildIterOptions translates storage.IteratorOptions to pebble.IterOptions.
@@ -53,28 +72,28 @@ func buildIterOptions(opts *storage.IteratorOptions) *pebble.IterOptions {
 // newIterator creates a new iterator over the database.
 // Returns a sentinel (nil inner iterator) on error; the error is surfaced
 // via the Error() method.
-func newIterator(db *pebble.DB, opts *storage.IteratorOptions) storage.Iterator {
+func newIterator(db *pebble.DB, opts *storage.IteratorOptions, seals *SealWatch) storage.Iterator {
 	iterOpts := buildIterOptions(opts)
 	iter, err := db.NewIter(iterOpts)
 	if err != nil {
 		return &pebbleIterator{err: err}
 	}
-	return &pebbleIterator{iter: iter}
+	return &pebbleIterator{iter: iter, seals: seals}
 }
 
 // newSnapshotIterator creates a new iterator over a snapshot.
-func newSnapshotIterator(snap *pebble.Snapshot, opts *storage.IteratorOptions) storage.Iterator {
+func newSnapshotIterator(snap *pebble.Snapshot, opts *storage.IteratorOptions, seals *SealWatch) storage.Iterator {
 	iterOpts := buildIterOptions(opts)
 	iter, err := snap.NewIter(iterOpts)
 	if err != nil {
 		return &pebbleIterator{err: err}
 	}
-	return &pebbleIterator{iter: iter}
+	return &pebbleIterator{iter: iter, seals: seals}
 }
 
 // SeekToFirst positions the iterator at the first key.
 func (it *pebbleIterator) SeekToFirst() bool {
-	if it.iter == nil || it.closed.Load() || it.err != nil {
+	if !it.usable() {
 		return false
 	}
 	return it.iter.First()
@@ -82,7 +101,7 @@ func (it *pebbleIterator) SeekToFirst() bool {
 
 // SeekToLast positions the iterator at the last key.
 func (it *pebbleIterator) SeekToLast() bool {
-	if it.iter == nil || it.closed.Load() || it.err != nil {
+	if !it.usable() {
 		return false
 	}
 	return it.iter.Last()
@@ -90,7 +109,7 @@ func (it *pebbleIterator) SeekToLast() bool {
 
 // Seek positions the iterator at the first key >= target.
 func (it *pebbleIterator) Seek(target []byte) bool {
-	if it.iter == nil || it.closed.Load() || it.err != nil {
+	if !it.usable() {
 		return false
 	}
 	return it.iter.SeekGE(target)
@@ -98,7 +117,7 @@ func (it *pebbleIterator) Seek(target []byte) bool {
 
 // Next advances the iterator to the next key.
 func (it *pebbleIterator) Next() bool {
-	if it.iter == nil || it.closed.Load() || it.err != nil {
+	if !it.usable() {
 		return false
 	}
 	return it.iter.Next()
@@ -106,7 +125,7 @@ func (it *pebbleIterator) Next() bool {
 
 // Prev moves the iterator to the previous key.
 func (it *pebbleIterator) Prev() bool {
-	if it.iter == nil || it.closed.Load() || it.err != nil {
+	if !it.usable() {
 		return false
 	}
 	return it.iter.Prev()
@@ -116,7 +135,7 @@ func (it *pebbleIterator) Prev() bool {
 // reports false once an error has been recorded, so a loop over the
 // iterator ends and the caller's Error check reports the failure.
 func (it *pebbleIterator) Valid() bool {
-	if it.iter == nil || it.closed.Load() || it.err != nil {
+	if !it.usable() {
 		return false
 	}
 	return it.iter.Valid()
@@ -157,6 +176,14 @@ func (it *pebbleIterator) Value() []byte {
 // Error returns any accumulated error encountered during iteration, or the
 // error that prevented iterator creation.
 func (it *pebbleIterator) Error() error {
+	if it.sealed == nil && it.iter != nil && !it.closed.Load() {
+		if err := it.seals.Readable(); err != nil {
+			it.sealed = err
+		}
+	}
+	if it.sealed != nil {
+		return it.sealed
+	}
 	if it.err != nil {
 		return &storage.IteratorError{Err: it.err}
 	}
