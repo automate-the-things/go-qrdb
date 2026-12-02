@@ -95,8 +95,8 @@ func TestSealGatedAdminHost_PauserWithoutGateRefusesStarts(t *testing.T) {
 	var starts int
 	got := sealGatedAdminHost(startRecordingHost{starts: &starts}, pauseOnlyPauser{})
 	err := got.StartShard(map[uint64]string{1: "a"}, false, nil, config.Config{})
-	if !errors.Is(err, ErrAdminShardStartUngated) {
-		t.Fatalf("StartShard = %v, want ErrAdminShardStartUngated", err)
+	if !errors.Is(err, errAdminShardStartUngated) {
+		t.Fatalf("StartShard = %v, want errAdminShardStartUngated", err)
 	}
 	if starts != 0 {
 		t.Fatalf("host StartShard called %d times, want 0", starts)
@@ -119,7 +119,7 @@ func TestSealGatedAdminHost_TypedNilPauserWithoutGateRefusesStarts(t *testing.T)
 	var starts int
 	var p *pauseOnlyPauser
 	got := sealGatedAdminHost(startRecordingHost{starts: &starts}, p)
-	if err := got.StartShard(nil, false, nil, config.Config{}); !errors.Is(err, ErrAdminShardStartUngated) || starts != 0 {
-		t.Fatalf("StartShard = %v with %d host starts, want ErrAdminShardStartUngated and 0", err, starts)
+	if err := got.StartShard(nil, false, nil, config.Config{}); !errors.Is(err, errAdminShardStartUngated) || starts != 0 {
+		t.Fatalf("StartShard = %v with %d host starts, want errAdminShardStartUngated and 0", err, starts)
 	}
 }
