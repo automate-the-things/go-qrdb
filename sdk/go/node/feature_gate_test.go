@@ -267,8 +267,9 @@ func TestNode_QuarantineRefusesSealDisabledEmbeddedClient(t *testing.T) {
 	require.Error(t, err, "a quarantined node's embedded Get must be refused")
 }
 
-// TestNode_QuarantineEndsOpenStreams: a watch opened through the node's
-// embedded client before the release check quarantines the node ends with
+// TestNode_QuarantineEndsOpenStreams: no watch opens through the node's
+// embedded client before the release check admits the node; one that got
+// past that gate before the check quarantines the node ends with
 // the release refusal as its terminal cause and then closes, so nothing
 // written afterwards reaches it, and a watch opened afterwards is refused.
 // The feature gate runs only on a clustered node (standalone has no release
@@ -287,6 +288,12 @@ func TestNode_QuarantineEndsOpenStreams(t *testing.T) {
 	require.NoError(t, err)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	_, err = tr.Watch(ctx, "k", transport.WatchOptions{})
+	require.Error(t, err, "no watch opens before the release check admits the node")
+	// The pending gate already keeps every stream from opening before the
+	// check; open it here to prove the quarantine still ends a stream that
+	// got past it (defence in depth).
+	n.releasePending.Store(false)
 	ch, err := tr.Watch(ctx, "k", transport.WatchOptions{})
 	require.NoError(t, err)
 	put := func(rev int64) {
