@@ -717,7 +717,7 @@ func (s *KVVectorStorage) UpdateNamespace(ctx context.Context, namespace string,
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}
-		inc, err := s.readIncarnation(ctx, namespace)
+		inc, genRaw, gen, err := s.readVersion(ctx, namespace)
 		if err != nil {
 			return false, err
 		}
@@ -747,10 +747,19 @@ func (s *KVVectorStorage) UpdateNamespace(ctx context.Context, namespace string,
 		if err != nil {
 			return false, err
 		}
+		// The configuration change advances the generation in the same
+		// guarded batch, so every node's cached index of this incarnation
+		// (validated against the generation) is rebuilt from the new
+		// config, and an index cached at a later generation was built
+		// after this record landed.
 		applied, err := s.kv.PutAllIfAllUnchanged(ctx, []kvstore.Guard{
 			{Key: kvIncKey(namespace), Value: inc},
+			{Key: kvGenKey(namespace), Value: genRaw},
 			{Key: kvNamespaceKey(namespace), Value: raw},
-		}, []kvstore.KV{{Key: kvNamespaceKey(namespace), Value: value}})
+		}, []kvstore.KV{
+			{Key: kvNamespaceKey(namespace), Value: value},
+			{Key: kvGenKey(namespace), Value: encodeID(gen + 1)},
+		})
 		if err != nil {
 			return false, err
 		}
