@@ -270,7 +270,7 @@ func (s *MVCCStateMachine) Open(_ context.Context, initialDir string, _ <-chan s
 	if s.enableTimeSeries {
 		ts, tsErr := timeseries.New(s.storage)
 		if tsErr != nil {
-			seals.Close()
+			closeSeals(seals)
 			_ = db.Close()
 			s.db = nil
 			s.storage = nil
@@ -281,7 +281,7 @@ func (s *MVCCStateMachine) Open(_ context.Context, initialDir string, _ <-chan s
 
 	e, err := engine.NewMVCCEngine(s.storage, engineOpts...)
 	if err != nil {
-		seals.Close()
+		closeSeals(seals)
 		_ = db.Close()
 		s.db = nil
 		s.storage = nil
@@ -292,7 +292,7 @@ func (s *MVCCStateMachine) Open(_ context.Context, initialDir string, _ <-chan s
 	lastApplied, err := s.readLastApplied()
 	if err != nil {
 		_ = e.Close(context.Background())
-		seals.Close()
+		closeSeals(seals)
 		_ = db.Close()
 		s.db = nil
 		s.storage = nil
@@ -300,8 +300,12 @@ func (s *MVCCStateMachine) Open(_ context.Context, initialDir string, _ <-chan s
 		return 0, &ReadError{Key: metaKeyLastApplied, Err: err}
 	}
 
-	if err := s.publishView(); err != nil {
+	if openPublishHook != nil {
+		openPublishHook()
+	}
+	if err := s.publishView(nil); err != nil {
 		_ = e.Close(context.Background())
+		closeSeals(seals)
 		_ = db.Close()
 		s.db = nil
 		s.storage = nil
@@ -354,6 +358,11 @@ func (s *MVCCStateMachine) Update(_ context.Context, entries []sm.Entry, results
 		s.mu.RUnlock()
 		return &NotOpenError{}
 	}
+	// One admission spans the commit and its publication: a gate closing
+	// between them waits for the read view the commit needs, rather than
+	// refusing it and leaving a durable batch unpublished.
+	adm, admErr := s.seals.Admit()
+	defer adm.Done()
 	if s.engine.RequiresExclusiveApply(entries) {
 		s.mu.RUnlock()
 		s.mu.Lock()
@@ -362,21 +371,49 @@ func (s *MVCCStateMachine) Update(_ context.Context, entries []sm.Entry, results
 			return &NotOpenError{}
 		}
 		seq := s.applySeq.Add(1)
-		staged, applyErr := s.commit(entries, results)
-		return s.finishUpdate(seq, staged, applyErr)
+		staged, applyErr := s.commitAdmitted(entries, results, admErr)
+		if updateCommittedHook != nil {
+			updateCommittedHook()
+		}
+		return s.finishUpdate(seq, staged, applyErr, adm)
 	}
 	seq := s.applySeq.Add(1)
-	staged, applyErr := s.commit(entries, results)
+	staged, applyErr := s.commitAdmitted(entries, results, admErr)
 	s.mu.RUnlock()
+	if updateCommittedHook != nil {
+		updateCommittedHook()
+	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.finishUpdate(seq, staged, applyErr)
+	return s.finishUpdate(seq, staged, applyErr, adm)
 }
+
+// updateCommittedHook, when set by a test, runs after Update's commit and
+// before its publication.
+var updateCommittedHook func()
+
+// commitAdmitted commits the batch unless its admission was refused, which
+// is the batch's write failure.
+func (s *MVCCStateMachine) commitAdmitted(entries []sm.Entry, results []sm.Result, admErr error) (committedBatch, error) {
+	if admErr != nil {
+		return committedBatch{}, &WriteError{Err: admErr}
+	}
+	return s.commit(entries, results)
+}
+
+// closeSeals closes the seal watch of an Open that fails, unregistering its
+// quiesce lease. It is a variable so a test can see each failed Open close
+// the watch it attached.
+var closeSeals = func(w *pebbleStorage.SealWatch) { w.Close() }
+
+// openPublishHook, when set by a test, runs in Open just before the first
+// read view is published.
+var openPublishHook func()
 
 // finishUpdate publishes the batch numbered seq, which commit returned as
 // staged and applyErr. The caller holds s.mu exclusively.
-func (s *MVCCStateMachine) finishUpdate(seq uint64, staged committedBatch, applyErr error) error {
+func (s *MVCCStateMachine) finishUpdate(seq uint64, staged committedBatch, applyErr error, adm *pebbleStorage.Admission) error {
 	if seq != s.publishedSeq+1 {
 		return &ApplyOrderError{Seq: seq, Published: s.publishedSeq}
 	}
@@ -389,7 +426,7 @@ func (s *MVCCStateMachine) finishUpdate(seq uint64, staged committedBatch, apply
 	if applyErr != nil {
 		return s.resyncLogs(applyErr)
 	}
-	return s.publish(staged)
+	return s.publish(staged, adm)
 }
 
 // resyncLogs rebuilds the log registry from committed storage after an
@@ -473,8 +510,8 @@ func (s *MVCCStateMachine) setView(v *readView) {
 
 // publishView takes a view of the state committed through the store's
 // committed revision and makes it current. The caller holds s.mu for writing.
-func (s *MVCCStateMachine) publishView() error {
-	v, err := newReadView(s.storage, s.engine.Store().CommittedRevision())
+func (s *MVCCStateMachine) publishView(adm *pebbleStorage.Admission) error {
+	v, err := newReadView(admittedView(s.storage, adm), s.engine.Store().CommittedRevision())
 	if err != nil {
 		return err
 	}
@@ -486,8 +523,8 @@ func (s *MVCCStateMachine) publishView() error {
 // revision to revision-scoped reads, then its watch events and vector index
 // effects. Update holds s.mu for writing. The view is taken first, so a
 // failure to take it publishes nothing and readers keep the previous state.
-func (s *MVCCStateMachine) publish(b committedBatch) error {
-	v, err := newReadView(s.storage, max(b.rev, s.engine.Store().CommittedRevision()))
+func (s *MVCCStateMachine) publish(b committedBatch, adm *pebbleStorage.Admission) error {
+	v, err := newReadView(admittedView(s.storage, adm), max(b.rev, s.engine.Store().CommittedRevision()))
 	if err != nil {
 		return err
 	}
@@ -917,7 +954,7 @@ func (s *MVCCStateMachine) RecoverFromSnapshot(_ context.Context, r io.Reader, s
 	}
 	s.engine = e
 
-	if err := s.publishView(); err != nil {
+	if err := s.publishView(adm); err != nil {
 		return &SnapshotError{Op: "recover", Err: err}
 	}
 	return nil
