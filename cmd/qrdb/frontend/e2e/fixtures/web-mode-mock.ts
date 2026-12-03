@@ -317,6 +317,8 @@ export async function injectWebRestMock(
     ["**/v1/credentials", { names: [] }],
     ["**/v1/backups/list**", { backups: [] }],
     ["**/v1/audit/events**", { events: [] }],
+    // Home's pending-join check on a raft server.
+    ["**/v1/cluster/join-requests", { requests: [] }],
   ];
   for (const [pattern, body] of probeAnswers) {
     await page.route(pattern, (route) => {

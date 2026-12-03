@@ -59,33 +59,22 @@ import (
 // longer needs it -- the engine and its time-series storage are both built
 // from stg alone, which every backend provides.
 func TestNewLocalStorage_EveryBackend(t *testing.T) {
-	for _, tc := range []struct {
-		backend    database.BackendType
-		wantPebble bool
-	}{
-		{database.BackendMemory, false},
-		{database.BackendFile, false},
-		{database.BackendPebble, true},
-		{database.BackendObjstore, true},
+	for _, backend := range []database.BackendType{
+		database.BackendMemory,
+		database.BackendFile,
+		database.BackendPebble,
+		database.BackendObjstore,
 	} {
-		t.Run(string(tc.backend), func(t *testing.T) {
-			stg, pdb, err := lifecycle.NewLocalStorage(
-				tc.backend, t.TempDir(), nil, qrdbconfig.StorageConfig{})
+		t.Run(string(backend), func(t *testing.T) {
+			stg, err := lifecycle.NewLocalStorage(
+				backend, t.TempDir(), nil, qrdbconfig.StorageConfig{})
 			if err != nil {
-				t.Fatalf("NewLocalStorage(%s): %v", tc.backend, err)
+				t.Fatalf("NewLocalStorage(%s): %v", backend, err)
 			}
 			if stg == nil {
-				t.Fatalf("NewLocalStorage(%s) returned a nil storage and no error", tc.backend)
+				t.Fatalf("NewLocalStorage(%s) returned a nil storage and no error", backend)
 			}
 			t.Cleanup(func() { _ = stg.Close() })
-
-			if tc.wantPebble && pdb == nil {
-				t.Errorf("%s must return a *pebble.DB handle: the MVCC engine and "+
-					"timeseries.New are both built from it", tc.backend)
-			}
-			if !tc.wantPebble && pdb != nil {
-				t.Errorf("%s returned a *pebble.DB handle; only the pebble backend has one", tc.backend)
-			}
 		})
 	}
 }
@@ -97,7 +86,7 @@ func TestNewLocalStorage_EveryBackend(t *testing.T) {
 func TestNewLocalStorage_UnsupportedBackend(t *testing.T) {
 	for _, backend := range []database.BackendType{database.BackendRaft, "", "not-a-backend"} {
 		t.Run(string(backend), func(t *testing.T) {
-			stg, pdb, err := lifecycle.NewLocalStorage(
+			stg, err := lifecycle.NewLocalStorage(
 				backend, t.TempDir(), nil, qrdbconfig.StorageConfig{})
 			if err == nil {
 				t.Fatalf("NewLocalStorage(%q) returned no error", backend)
@@ -109,8 +98,8 @@ func TestNewLocalStorage_UnsupportedBackend(t *testing.T) {
 			if unsupported.Backend != backend {
 				t.Errorf("Backend = %q, want %q", unsupported.Backend, backend)
 			}
-			if stg != nil || pdb != nil {
-				t.Error("a refused backend must return no storage and no handle")
+			if stg != nil {
+				t.Error("a refused backend must return no storage")
 			}
 		})
 	}
@@ -138,7 +127,7 @@ func TestNewLocalStorage_OpenFailureNamesTheBackend(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(string(tc.backend), func(t *testing.T) {
-			stg, pdb, err := lifecycle.NewLocalStorage(tc.backend, tc.dataDir, nil, qrdbconfig.StorageConfig{Objstore: tc.objCfg})
+			stg, err := lifecycle.NewLocalStorage(tc.backend, tc.dataDir, nil, qrdbconfig.StorageConfig{Objstore: tc.objCfg})
 			var target *lifecycle.LocalStorageError
 			if !asError(err, &target) {
 				t.Fatalf("error = %T (%v), want *LocalStorageError", err, err)
@@ -149,8 +138,8 @@ func TestNewLocalStorage_OpenFailureNamesTheBackend(t *testing.T) {
 			if target.Err == nil {
 				t.Error("LocalStorageError carries no cause")
 			}
-			if stg != nil || pdb != nil {
-				t.Error("a failed open must return no storage and no handle")
+			if stg != nil {
+				t.Error("a failed open must return no storage")
 			}
 		})
 	}
@@ -167,7 +156,7 @@ func TestNewLocalStorage_OnDiskBackendsEncryptThroughTheEncryptor(t *testing.T) 
 	for _, backend := range []database.BackendType{database.BackendPebble, database.BackendFile, database.BackendObjstore} {
 		t.Run(string(backend), func(t *testing.T) {
 			dataDir := t.TempDir()
-			stg, _, err := lifecycle.NewLocalStorage(backend, dataDir, enc, qrdbconfig.StorageConfig{})
+			stg, err := lifecycle.NewLocalStorage(backend, dataDir, enc, qrdbconfig.StorageConfig{})
 			if err != nil {
 				t.Fatalf("NewLocalStorage(%s): %v", backend, err)
 			}
@@ -251,7 +240,7 @@ func newUnsealedBarrier(t *testing.T) *seal.StorageBarrier {
 // up, and does it without an error.
 func TestNewLocalStorage_ObjstoreDefaultsUnderDataDir(t *testing.T) {
 	dataDir := t.TempDir()
-	stg, _, err := lifecycle.NewLocalStorage(
+	stg, err := lifecycle.NewLocalStorage(
 		database.BackendObjstore, dataDir, nil, qrdbconfig.StorageConfig{})
 	if err != nil {
 		t.Fatalf("NewLocalStorage(objstore): %v", err)
@@ -269,7 +258,7 @@ func TestNewLocalStorage_ObjstoreHonoursAnExplicitPath(t *testing.T) {
 	dataDir := t.TempDir()
 	explicit := filepath.Join(t.TempDir(), "elsewhere")
 
-	stg, _, err := lifecycle.NewLocalStorage(database.BackendObjstore, dataDir, nil,
+	stg, err := lifecycle.NewLocalStorage(database.BackendObjstore, dataDir, nil,
 		qrdbconfig.StorageConfig{Objstore: qrdbconfig.ObjstoreConfig{Provider: "local", Settings: map[string]string{"path": explicit}}})
 	if err != nil {
 		t.Fatalf("NewLocalStorage(objstore): %v", err)
@@ -295,12 +284,9 @@ func TestNewLocalStorage_ObjstoreIsTheLSMEngine(t *testing.T) {
 	cfg := qrdbconfig.StorageConfig{Objstore: qrdbconfig.ObjstoreConfig{Provider: "local", Settings: map[string]string{"path": bucket}}}
 	keys := map[string]string{"alpha": "1", "beta": "2", "gamma": "3"}
 
-	stg, pdb, err := lifecycle.NewLocalStorage(database.BackendObjstore, dataDir, nil, cfg)
+	stg, err := lifecycle.NewLocalStorage(database.BackendObjstore, dataDir, nil, cfg)
 	if err != nil {
 		t.Fatalf("NewLocalStorage(objstore): %v", err)
-	}
-	if pdb == nil {
-		t.Fatal("the objstore backend returned a nil *pebble.DB")
 	}
 	for k, v := range keys {
 		if err := stg.Set([]byte(k), []byte(v)); err != nil {
@@ -311,7 +297,7 @@ func TestNewLocalStorage_ObjstoreIsTheLSMEngine(t *testing.T) {
 		t.Fatalf("Close: %v", err)
 	}
 
-	reopened, _, err := lifecycle.NewLocalStorage(database.BackendObjstore, dataDir, nil, cfg)
+	reopened, err := lifecycle.NewLocalStorage(database.BackendObjstore, dataDir, nil, cfg)
 	if err != nil {
 		t.Fatalf("reopen NewLocalStorage(objstore): %v", err)
 	}
@@ -349,7 +335,7 @@ func TestNewLocalStorage_ObjstoreOpensWithReferencedCredentials(t *testing.T) {
 		t.Fatal(err)
 	}
 	provider := objstoretest.NewProvider(t)
-	stg, _, err := lifecycle.NewLocalStorage(database.BackendObjstore, t.TempDir(), nil,
+	stg, err := lifecycle.NewLocalStorage(database.BackendObjstore, t.TempDir(), nil,
 		qrdbconfig.StorageConfig{Objstore: qrdbconfig.ObjstoreConfig{Provider: provider.Name(), Credentials: qrdbconfig.ObjstoreCredentialsConfig{KeyFile: keyFile, SecretFile: secretFile}}})
 	if err != nil {
 		t.Fatalf("NewLocalStorage(objstore, credentials): %v", err)
@@ -368,7 +354,7 @@ func TestNewLocalStorage_ObjstoreOpensWithReferencedCredentials(t *testing.T) {
 func TestNewLocalStorage_ObjstoreCredentialFileFailureNamesTheReference(t *testing.T) {
 	provider := objstoretest.NewProvider(t)
 	missing := filepath.Join(t.TempDir(), "absent-secret")
-	_, _, err := lifecycle.NewLocalStorage(database.BackendObjstore, t.TempDir(), nil,
+	_, err := lifecycle.NewLocalStorage(database.BackendObjstore, t.TempDir(), nil,
 		qrdbconfig.StorageConfig{Objstore: qrdbconfig.ObjstoreConfig{Provider: provider.Name(), Credentials: qrdbconfig.ObjstoreCredentialsConfig{SecretFile: missing}}})
 	var lse *lifecycle.LocalStorageError
 	if !errors.As(err, &lse) || lse.Backend != database.BackendObjstore {
@@ -389,7 +375,7 @@ func TestNewLocalStorage_ObjstoreCredentialFileFailureNamesTheReference(t *testi
 // file proves.
 func TestNewLocalStorage_ObjstoreRefusesCredentialsTheProviderIgnores(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "absent-secret")
-	_, _, err := lifecycle.NewLocalStorage(database.BackendObjstore, t.TempDir(), nil,
+	_, err := lifecycle.NewLocalStorage(database.BackendObjstore, t.TempDir(), nil,
 		qrdbconfig.StorageConfig{Objstore: qrdbconfig.ObjstoreConfig{Provider: "memory", Credentials: qrdbconfig.ObjstoreCredentialsConfig{SecretFile: missing}}})
 	var lse *lifecycle.LocalStorageError
 	if !errors.As(err, &lse) || lse.Backend != database.BackendObjstore {
@@ -409,7 +395,7 @@ func TestNewLocalStorage_DoesNotMutateTheCallerSettings(t *testing.T) {
 	settings := map[string]string{}
 	cfg := qrdbconfig.StorageConfig{Objstore: qrdbconfig.ObjstoreConfig{Provider: "local", Settings: settings}}
 
-	stg, _, err := lifecycle.NewLocalStorage(database.BackendObjstore, t.TempDir(), nil, cfg)
+	stg, err := lifecycle.NewLocalStorage(database.BackendObjstore, t.TempDir(), nil, cfg)
 	if err != nil {
 		t.Fatalf("NewLocalStorage(objstore): %v", err)
 	}
@@ -429,14 +415,11 @@ func TestNewLocalStorage_PebbleTakesTheStorageTuning(t *testing.T) {
 	walDir := filepath.Join(t.TempDir(), "wal")
 	cfg := qrdbconfig.StorageConfig{CacheSize: 64 << 20, WALDir: walDir, MaxOpenFiles: 321}
 
-	stg, pdb, err := lifecycle.NewLocalStorage(database.BackendPebble, dataDir, nil, cfg)
+	stg, err := lifecycle.NewLocalStorage(database.BackendPebble, dataDir, nil, cfg)
 	if err != nil {
 		t.Fatalf("NewLocalStorage(pebble): %v", err)
 	}
 	t.Cleanup(func() { _ = stg.Close() })
-	if pdb == nil {
-		t.Fatal("the pebble backend returned no *pebble.DB handle")
-	}
 
 	pebbleDir := filepath.Join(dataDir, "pebble")
 	options := pebbleOptionsFile(t, pebbleDir)
@@ -458,7 +441,7 @@ func TestNewLocalStorage_PebbleTakesTheStorageTuning(t *testing.T) {
 // pebbleStorage.DefaultConfig's values, with the WAL beside the data.
 func TestNewLocalStorage_ZeroTuningKeepsThePebbleDefaults(t *testing.T) {
 	dataDir := t.TempDir()
-	stg, _, err := lifecycle.NewLocalStorage(database.BackendPebble, dataDir, nil, qrdbconfig.StorageConfig{})
+	stg, err := lifecycle.NewLocalStorage(database.BackendPebble, dataDir, nil, qrdbconfig.StorageConfig{})
 	if err != nil {
 		t.Fatalf("NewLocalStorage(pebble): %v", err)
 	}
@@ -523,14 +506,14 @@ func TestNewLocalEngine_EngineBoundary(t *testing.T) {
 		database.BackendObjstore,
 	} {
 		t.Run(string(tc), func(t *testing.T) {
-			stg, pdb, err := lifecycle.NewLocalStorage(
+			stg, err := lifecycle.NewLocalStorage(
 				tc, t.TempDir(), nil, qrdbconfig.StorageConfig{})
 			if err != nil {
 				t.Fatalf("NewLocalStorage(%s): %v", tc, err)
 			}
 			t.Cleanup(func() { _ = stg.Close() })
 
-			eng, err := lifecycle.NewLocalEngine(tc, stg, pdb, watch.NewHub(), lease.NewLessor())
+			eng, err := lifecycle.NewLocalEngine(tc, stg, watch.NewHub(), lease.NewLessor())
 			if err != nil {
 				t.Fatalf("NewLocalEngine(%s): %v", tc, err)
 			}
@@ -568,12 +551,12 @@ func TestLocalEngineKeepsLeases_MatchesTheComposedEngine(t *testing.T) {
 			if got := lifecycle.LocalEngineKeepsLeases(tc.backend); got != tc.want {
 				t.Fatalf("LocalEngineKeepsLeases(%s) = %v; want %v", tc.backend, got, tc.want)
 			}
-			stg, pdb, err := lifecycle.NewLocalStorage(tc.backend, t.TempDir(), nil, qrdbconfig.StorageConfig{})
+			stg, err := lifecycle.NewLocalStorage(tc.backend, t.TempDir(), nil, qrdbconfig.StorageConfig{})
 			if err != nil {
 				t.Fatalf("NewLocalStorage(%s): %v", tc.backend, err)
 			}
 			t.Cleanup(func() { _ = stg.Close() })
-			eng, err := lifecycle.NewLocalEngine(tc.backend, stg, pdb, watch.NewHub(), lease.NewLessor())
+			eng, err := lifecycle.NewLocalEngine(tc.backend, stg, watch.NewHub(), lease.NewLessor())
 			if err != nil {
 				t.Fatalf("NewLocalEngine(%s): %v", tc.backend, err)
 			}
@@ -599,14 +582,14 @@ func TestLocalEngineKeepsLeases_MatchesTheComposedEngine(t *testing.T) {
 // nil one must not panic. The engine is the only publisher of change events,
 // so a nil hub means "nothing is watching", not "misconfigured".
 func TestNewLocalEngine_NilHubIsAccepted(t *testing.T) {
-	stg, pdb, err := lifecycle.NewLocalStorage(
+	stg, err := lifecycle.NewLocalStorage(
 		database.BackendMemory, t.TempDir(), nil, qrdbconfig.StorageConfig{})
 	if err != nil {
 		t.Fatalf("NewLocalStorage: %v", err)
 	}
 	t.Cleanup(func() { _ = stg.Close() })
 
-	eng, err := lifecycle.NewLocalEngine(database.BackendMemory, stg, pdb, nil, nil)
+	eng, err := lifecycle.NewLocalEngine(database.BackendMemory, stg, nil, nil)
 	if err != nil {
 		t.Fatalf("NewLocalEngine with a nil hub: %v", err)
 	}
@@ -629,14 +612,14 @@ func TestNewLocalEngine_AttachesAuditChainUnconditionally(t *testing.T) {
 		database.BackendObjstore,
 	} {
 		t.Run(string(tc), func(t *testing.T) {
-			stg, pdb, err := lifecycle.NewLocalStorage(
+			stg, err := lifecycle.NewLocalStorage(
 				tc, t.TempDir(), nil, qrdbconfig.StorageConfig{})
 			if err != nil {
 				t.Fatalf("NewLocalStorage(%s): %v", tc, err)
 			}
 			t.Cleanup(func() { _ = stg.Close() })
 
-			eng, err := lifecycle.NewLocalEngine(tc, stg, pdb, nil, nil)
+			eng, err := lifecycle.NewLocalEngine(tc, stg, nil, nil)
 			if err != nil {
 				t.Fatalf("NewLocalEngine(%s): %v", tc, err)
 			}

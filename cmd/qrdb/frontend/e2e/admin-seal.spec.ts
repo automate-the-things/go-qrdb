@@ -34,7 +34,7 @@ const LOAD_TIMEOUT = 10_000;
 async function navigateToSealManager(page: Page): Promise<void> {
   await page.goto("/");
   await expect(
-    page.locator(".breadcrumbs").getByText("Dashboard"),
+    page.locator(".breadcrumbs").getByText("Home"),
   ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
 
@@ -112,7 +112,7 @@ test.describe("Admin - Seal Manager", () => {
     test("status error shows error toast", async ({ page }) => {
       await page.goto("/");
       await expect(
-        page.locator(".breadcrumbs").getByText("Dashboard"),
+        page.locator(".breadcrumbs").getByText("Home"),
       ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
       await injectError(page, "SealBinding.Status", "seal status unavailable");
@@ -255,7 +255,7 @@ test.describe("Admin - Seal Manager", () => {
     test("shows seal status as Sealed in Seal Manager when sealed", async ({ page }) => {
       await page.goto("/");
       await expect(
-        page.locator(".breadcrumbs").getByText("Dashboard"),
+        page.locator(".breadcrumbs").getByText("Home"),
       ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
       // In desktop mode, navigate to Seal Manager to see seal status.
@@ -279,7 +279,7 @@ test.describe("Admin - Seal Manager", () => {
     test("a sealed Shamir barrier points to the holder quorum and takes no share", async ({ page }) => {
       await page.goto("/");
       await expect(
-        page.locator(".breadcrumbs").getByText("Dashboard"),
+        page.locator(".breadcrumbs").getByText("Home"),
       ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
       await page.locator("aside").getByText("Seal Manager").click();
@@ -319,7 +319,7 @@ test.describe("Admin - Seal Manager", () => {
     test("unseal error shows error toast", async ({ page }) => {
       await page.goto("/");
       await expect(
-        page.locator(".breadcrumbs").getByText("Dashboard"),
+        page.locator(".breadcrumbs").getByText("Home"),
       ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
       // Navigate to Seal Manager.
@@ -689,7 +689,7 @@ test.describe("Admin - Seal Manager: cluster seal, passphrase and ceremony", () 
 
     test("ceremony status error is a warning, not a crash", async ({ page }) => {
       await page.goto("/");
-      await expect(page.locator(".breadcrumbs").getByText("Dashboard")).toBeVisible({ timeout: LOAD_TIMEOUT });
+      await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({ timeout: LOAD_TIMEOUT });
       await injectError(page, "CeremonyBinding.Status", "ceremony status unavailable");
       await page.locator("aside").getByText("Seal Manager").click();
 
@@ -703,7 +703,7 @@ test.describe("Admin - Seal Manager: cluster seal, passphrase and ceremony", () 
 
     test("ceremony status error is shown in the card", async ({ page }) => {
       await page.goto("/");
-      await expect(page.locator(".breadcrumbs").getByText("Dashboard")).toBeVisible({ timeout: LOAD_TIMEOUT });
+      await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({ timeout: LOAD_TIMEOUT });
       await injectError(page, "CeremonyBinding.Status", "ceremony status unavailable");
       await page.locator("aside").getByText("Seal Manager").click();
 
@@ -790,7 +790,7 @@ webTest.describe("Web mode - cluster-held node at startup", () => {
 
       // Clearing the cluster seal lets the node serve: the app shell loads.
       await page.getByTestId("cluster-unseal-btn").click();
-      await expect(page.locator(".breadcrumbs").getByText("Dashboard")).toBeVisible({
+      await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({
         timeout: LOAD_TIMEOUT,
       });
       await expect(page.getByTestId("app-cluster-held")).toHaveCount(0);
@@ -810,7 +810,7 @@ webTest.describe("Web mode - cluster-held node at startup", () => {
       // The next status poll observes the release.
       await page.clock.runFor(5000);
 
-      await expect(page.locator(".breadcrumbs").getByText("Dashboard")).toBeVisible({
+      await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({
         timeout: LOAD_TIMEOUT,
       });
       await expect(page.getByTestId("app-cluster-held")).toHaveCount(0);
@@ -835,7 +835,7 @@ webTest.describe("Web mode - cluster-held node at startup", () => {
 
       // A later poll sees the release and the app shell loads.
       await page.clock.runFor(5000);
-      await expect(page.locator(".breadcrumbs").getByText("Dashboard")).toBeVisible({
+      await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({
         timeout: LOAD_TIMEOUT,
       });
       await expect(page.getByTestId("app-cluster-held")).toHaveCount(0);

@@ -94,7 +94,7 @@ async function createEmbeddedPassphraseServer(page: Page, name = "Passphrase Ser
 async function toEmbeddedShamirOfficersStep(page: Page, name = "Shamir Server"): Promise<void> {
   await toEmbeddedBarrierStep(page, name, "Shamir");
   await page.getByRole("button", { name: "Next" }).click();
-  await expect(page.getByText("Each holder — a Security Officer or a key custodian")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.getByText("Each holder, a security officer or a key custodian")).toBeVisible({ timeout: LOAD_TIMEOUT });
 }
 
 /** Fills every officer form from..to-1 on the (already-visible) officers step. */
@@ -121,7 +121,7 @@ async function createEmbeddedShamirServer(page: Page, name = "Shamir Server"): P
 
 async function navigateToSealManager(page: Page): Promise<void> {
   await page.goto("/");
-  await expect(page.locator(".breadcrumbs").getByText("Dashboard")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({ timeout: LOAD_TIMEOUT });
   await page.locator("aside").getByText("Seal Manager").click();
   await expect(page.locator(".breadcrumbs").getByText("Seal Manager")).toBeVisible({ timeout: LOAD_TIMEOUT });
 }
@@ -148,7 +148,7 @@ test.describe("ConnectionManager — embedded server creation (passphrase)", () 
     await expect(page.getByTestId("embedded-ceremony-result")).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     await page.getByTestId("embedded-apply-ack-btn").click();
-    await expect(page.locator(".breadcrumbs").getByText("Dashboard")).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({ timeout: LOAD_TIMEOUT });
   });
 });
 
@@ -207,7 +207,7 @@ test.describe("ConnectionManager — embedded server creation (shamir)", () => {
     await expect(page.getByTestId("embedded-ceremony-result")).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     await page.getByTestId("embedded-apply-ack-btn").click();
-    await expect(page.locator(".breadcrumbs").getByText("Dashboard")).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({ timeout: LOAD_TIMEOUT });
   });
 });
 

@@ -36,7 +36,7 @@ const LOAD_TIMEOUT = 10_000;
 /** Navigates to the Audit Log admin section. */
 async function navigateToAuditLog(page: Page): Promise<void> {
   await page.goto("/");
-  await expect(page.locator(".breadcrumbs").getByText("Dashboard")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({ timeout: LOAD_TIMEOUT });
   await page.locator("aside").getByText("Audit Log", { exact: true }).click();
   await expect(page.locator(".breadcrumbs").getByText("Audit Log")).toBeVisible({ timeout: LOAD_TIMEOUT });
 }
@@ -106,7 +106,7 @@ test.describe("Admin - Audit Log", () => {
     await main.getByPlaceholder("Filter by actor").fill("nonexistent-actor-xyz");
     await main.getByRole("button", { name: "Apply" }).click();
 
-    await expect(main.getByText("No audit events found.")).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(main.getByText("No audit events match these filters.")).toBeVisible({ timeout: LOAD_TIMEOUT });
   });
 
   test("clicking an event row opens the detail panel", async ({ page }) => {
@@ -117,7 +117,7 @@ test.describe("Admin - Audit Log", () => {
 
     await page.locator("table tbody tr").first().locator("td").first().click();
 
-    await expect(page.getByRole("heading", { name: "Audit Event", exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Audit event", exact: true })).toBeVisible();
     await expect(page.getByText("Request ID")).toBeVisible();
   });
 
@@ -135,7 +135,7 @@ test.describe("Admin - Audit Log", () => {
 
   test("query error shows a friendly unavailable panel, not a raw error toast", async ({ page }) => {
     await page.goto("/");
-    await expect(page.locator(".breadcrumbs").getByText("Dashboard")).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     await injectError(page, "AuditBinding.Query", "audit not implemented");
 

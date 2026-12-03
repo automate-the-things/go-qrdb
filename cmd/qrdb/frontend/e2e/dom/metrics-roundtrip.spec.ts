@@ -35,8 +35,8 @@ test.afterEach(async () => {
 async function openDashboard(page: Page): Promise<void> {
   await page.goto(UI_BASE_URL);
   await expect(page.getByText("Seal Manager")).toBeVisible({ timeout: LOAD_TIMEOUT });
-  await page.locator("aside").getByText("Dashboard", { exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Metrics" })).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await page.locator(`aside button[title="Metrics"]`).click();
+  await expect(page.getByTestId("metrics-page")).toBeVisible({ timeout: LOAD_TIMEOUT });
 }
 
 /** The family names a Prometheus text exposition declares with # TYPE lines. */

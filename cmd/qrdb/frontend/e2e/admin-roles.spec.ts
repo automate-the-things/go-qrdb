@@ -34,7 +34,7 @@ const LOAD_TIMEOUT = 10_000;
 async function navigateToRoles(page: Page): Promise<void> {
   await page.goto("/");
   await expect(
-    page.locator(".breadcrumbs").getByText("Dashboard"),
+    page.locator(".breadcrumbs").getByText("Home"),
   ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
   // Toggle to admin mode
@@ -103,7 +103,7 @@ test.describe("Admin - Role Management", () => {
       await seedRole(page, "viewer", ["kv:read"]);
 
       // Refresh the list by navigating away and back
-      await page.locator("aside").getByText("Dashboard").click();
+      await page.locator("aside").getByRole("button", { name: "Home", exact: true }).click();
       await page.locator("aside").getByText("Roles").click();
 
       // Wait for roles to appear in the table
@@ -123,7 +123,7 @@ test.describe("Admin - Role Management", () => {
       await seedRole(page, "editor", ["kv:read", "kv:write", "kv:delete"]);
 
       // Refresh
-      await page.locator("aside").getByText("Dashboard").click();
+      await page.locator("aside").getByRole("button", { name: "Home", exact: true }).click();
       await page.locator("aside").getByText("Roles").click();
 
       await expect(page.getByText("editor")).toBeVisible({
@@ -148,7 +148,7 @@ test.describe("Admin - Role Management", () => {
       await seedRole(page, "custom-role", []);
 
       // Refresh
-      await page.locator("aside").getByText("Dashboard").click();
+      await page.locator("aside").getByRole("button", { name: "Home", exact: true }).click();
       await page.locator("aside").getByText("Roles").click();
 
       await expect(page.getByText("custom-role")).toBeVisible({
@@ -273,7 +273,7 @@ test.describe("Admin - Role Management", () => {
       await seedRole(page, "auditor", ["audit:read"]);
 
       // Refresh
-      await page.locator("aside").getByText("Dashboard").click();
+      await page.locator("aside").getByRole("button", { name: "Home", exact: true }).click();
       await page.locator("aside").getByText("Roles").click();
 
       // Wait for the role to appear
@@ -306,7 +306,7 @@ test.describe("Admin - Role Management", () => {
       });
       await navigateToRoles(page);
       await seedRole(page, "copied-role");
-      await page.locator("aside").getByText("Dashboard").click();
+      await page.locator("aside").getByRole("button", { name: "Home", exact: true }).click();
       await page.locator("aside").getByText("Roles").click();
       const cell = page.getByRole("cell", { name: "copied-role" });
       await expect(cell).toBeVisible({ timeout: LOAD_TIMEOUT });
@@ -329,7 +329,7 @@ test.describe("Admin - Role Management", () => {
       await seedRole(page, "mgr-role");
 
       // Refresh
-      await page.locator("aside").getByText("Dashboard").click();
+      await page.locator("aside").getByRole("button", { name: "Home", exact: true }).click();
       await page.locator("aside").getByText("Roles").click();
       await expect(page.getByText("mgr-role")).toBeVisible({
         timeout: LOAD_TIMEOUT,
@@ -356,7 +356,7 @@ test.describe("Admin - Role Management", () => {
       await seedRole(page, "test-role", ["kv:read"]);
 
       // Refresh
-      await page.locator("aside").getByText("Dashboard").click();
+      await page.locator("aside").getByRole("button", { name: "Home", exact: true }).click();
       await page.locator("aside").getByText("Roles").click();
 
       await expect(page.getByText("test-role")).toBeVisible({
@@ -384,7 +384,7 @@ test.describe("Admin - Role Management", () => {
   test.describe("Delete role", () => {
     /** Re-fetches the role list and opens the named role's detail view. */
     async function openRole(page: Page, name: string): Promise<void> {
-      await page.locator("aside").getByText("Dashboard").click();
+      await page.locator("aside").getByRole("button", { name: "Home", exact: true }).click();
       await page.locator("aside").getByText("Roles").click();
       await expect(page.getByText(name, { exact: true })).toBeVisible({
         timeout: LOAD_TIMEOUT,
@@ -430,7 +430,7 @@ test.describe("Admin - Role Management", () => {
     }) => {
       await page.goto("/");
       await expect(
-        page.locator(".breadcrumbs").getByText("Dashboard"),
+        page.locator(".breadcrumbs").getByText("Home"),
       ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
       // Inject error for role listing
@@ -472,7 +472,7 @@ test.describe("Admin - Role Management", () => {
     test("recovers from list error after clearing", async ({ page }) => {
       await page.goto("/");
       await expect(
-        page.locator(".breadcrumbs").getByText("Dashboard"),
+        page.locator(".breadcrumbs").getByText("Home"),
       ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
       // Inject error
@@ -488,7 +488,7 @@ test.describe("Admin - Role Management", () => {
       await clearError(page, "RoleBinding.List");
 
       // Navigate away and back
-      await page.locator("aside").getByText("Dashboard").click();
+      await page.locator("aside").getByRole("button", { name: "Home", exact: true }).click();
       await page.locator("aside").getByText("Roles").click();
 
       // Should show empty state
@@ -531,7 +531,7 @@ webTest.describe("Admin - Role Management (web mode)", () => {
 
       await page.goto("/");
       await expect(
-        page.locator(".breadcrumbs").getByText("Dashboard"),
+        page.locator(".breadcrumbs").getByText("Home"),
       ).toBeVisible({ timeout: LOAD_TIMEOUT });
       await page.locator("aside").getByText("Roles").click();
       await page.getByRole("button", { name: "Create Role" }).click();

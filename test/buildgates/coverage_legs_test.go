@@ -5,9 +5,10 @@
 // in matrix legs, one per name in the Makefile's COVER_LEGS, each
 // `make coverage-leg COVER_LEG=<leg>` uploading its profile, and ONE merge
 // job downloads every profile and runs `make coverage-merge`, the threshold
-// and the baseline ratchet. ci.yml's test-sdk job is sharded the same way
-// over TEST_SDK_LEGS. The gate is whole only while the legs are exactly the
-// Makefile's lists, so this test fails when:
+// and the baseline ratchet. ci.yml's test-sdk job
+// runs the TEST_SDK_LEGS legs (`make test-sdk-leg`) as its own matrix, kept by
+// the merged ci-template v1.80 as on main. The gate is whole only while the
+// legs are exactly the Makefile's lists, so this test fails when:
 //
 //   - a matrix is not the Makefile's list (`make -s print-coverage-legs`,
 //     `make -s print-test-sdk-legs`), names a leg twice, or adds an axis;
@@ -72,6 +73,7 @@ var (
 
 type legStep struct {
 	Name string            `yaml:"name"`
+	If   string            `yaml:"if"`
 	Uses string            `yaml:"uses"`
 	Run  string            `yaml:"run"`
 	Env  map[string]string `yaml:"env"`
