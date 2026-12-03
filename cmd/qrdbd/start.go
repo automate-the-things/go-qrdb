@@ -2062,12 +2062,7 @@ func runStart(f *startFlags) (err error) {
 			// node-key log probe reads its names, and the SQL default
 			// database's, each time it runs (go-qrdb#1565).
 			var sharedRegistry atomic.Pointer[server.DatabaseServiceRegistry]
-			sharedDatabaseNames := lifecycle.SharedNames(f.sqlDatabase, func() []string {
-				if r := sharedRegistry.Load(); r != nil {
-					return r.List()
-				}
-				return nil
-			})
+			sharedDatabaseNames := lifecycle.SharedNames(f.sqlDatabase, registryNames(&sharedRegistry))
 
 			svcNode, err := lifecycle.BuildServices(sigCtx, lifecycle.Infra{
 				SharedDatabaseNames:  sharedDatabaseNames,
@@ -3424,6 +3419,19 @@ func runStart(f *startFlags) (err error) {
 			return nil
 		}
 		slog.Info("re-initializing data plane in-process after system encryption migration")
+	}
+}
+
+// registryNames returns a function that lists the databases of the
+// registry p holds when it is called, or nil before one is stored. The
+// shared-name probe is built before the database registry exists, so it
+// must read p on every call rather than capture a registry (go-qrdb#1565).
+func registryNames(p *atomic.Pointer[server.DatabaseServiceRegistry]) func() []string {
+	return func() []string {
+		if r := p.Load(); r != nil {
+			return r.List()
+		}
+		return nil
 	}
 }
 
