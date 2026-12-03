@@ -61,6 +61,16 @@ func (it *pebbleIterator) readable() error {
 	return it.store.readable()
 }
 
+// sealedAfterCopy rechecks the seal after a key or value has been copied out
+// of the iterator: a copy that straddles the seal is wiped and the sealed
+// error returned, so the caller serves nothing read across it.
+func (it *pebbleIterator) sealedAfterCopy(vals ...[]byte) error {
+	if it.store == nil {
+		return nil
+	}
+	return it.store.sealedAfterRead(vals...)
+}
+
 func buildIterOptions(opts *storage.IteratorOptions) *pebble.IterOptions {
 	iterOpts := &pebble.IterOptions{}
 	if opts == nil {
@@ -160,6 +170,11 @@ func (it *pebbleIterator) Key() []byte {
 	k := it.iter.Key()
 	out := make([]byte, len(k))
 	copy(out, k)
+	// A key read across the seal is wiped, not served.
+	if err := it.sealedAfterCopy(out); err != nil {
+		it.sealed = err
+		return nil
+	}
 	return out
 }
 
@@ -181,8 +196,7 @@ func (it *pebbleIterator) Value() []byte {
 	out := make([]byte, len(v))
 	copy(out, v)
 	// A value read across the seal is wiped, not served.
-	if err := it.readable(); err != nil {
-		clear(out)
+	if err := it.sealedAfterCopy(out); err != nil {
 		it.sealed = err
 		return nil
 	}
