@@ -70,6 +70,48 @@ func SelectedRecords(r storage.Reader, selects func(key []byte) bool) ([]Record,
 	return out, nil
 }
 
+// SelectRecords keeps, of a dump's lease-table records, the ones
+// SelectedRecords would carry for selects: the bindings of selected keys and
+// the lease, checkpoint and renewal records of the leases they name. A
+// selection restored from a whole unit's dump holds its whole table (the
+// sequence and other databases' leases); a selection's own dump passes
+// through unchanged.
+func SelectRecords(records []Record, selects func(key []byte) bool) []Record {
+	ids := make(map[int64]bool)
+	for _, rec := range records {
+		if !bytes.HasPrefix(rec.Key, []byte(bindingPrefix)) || !selects(rec.Key[len(bindingPrefix):]) {
+			continue
+		}
+		if id, ok := decodeInt64(rec.Value); ok {
+			ids[id] = true
+		}
+	}
+	var out []Record
+	for _, rec := range records {
+		k := rec.Key
+		var prefix string
+		switch {
+		case bytes.HasPrefix(k, []byte(bindingPrefix)):
+			if selects(k[len(bindingPrefix):]) {
+				out = append(out, rec)
+			}
+			continue
+		case bytes.HasPrefix(k, []byte(leaseRecordPrefix)):
+			prefix = leaseRecordPrefix
+		case bytes.HasPrefix(k, []byte(checkpointRecordPrefix)):
+			prefix = checkpointRecordPrefix
+		case bytes.HasPrefix(k, []byte(renewalRecordPrefix)):
+			prefix = renewalRecordPrefix
+		default:
+			continue
+		}
+		if id, ok := decodeInt64(k[len(prefix):]); ok && ids[id] {
+			out = append(out, rec)
+		}
+	}
+	return out
+}
+
 // StageSelected stages records SelectedRecords returned into the lease
 // table r reads, through w. The leases are issued new ids above r's
 // sequence, in the order of their old ids, and the sequence is raised over

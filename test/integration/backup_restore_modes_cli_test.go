@@ -135,7 +135,7 @@ func TestBackupRestore_CLI_StandaloneTenantsAndDatabases(t *testing.T) {
 		if out, err := runCLIProto(t, dst, proto, "backup", "restore", "--id", id, "--tenant", tenantID); err != nil {
 			t.Fatalf("[%s] online restore --tenant %s: %v\noutput: %s", proto.name, tenantID, err, out)
 		}
-		if out, err := runCLIProto(t, dst, proto, "tenant", "get", "--id", tenantID); err != nil || !strings.Contains(out, tenantID) {
+		if out, err := runCLIProto(t, dst, proto, "tenant", "get", tenantID); err != nil || !strings.Contains(out, tenantID) {
 			t.Fatalf("[%s] tenant get %s after the restore: %v\noutput: %s", proto.name, tenantID, err, out)
 		}
 		out, err := runCLIProto(t, dst, proto, "backup", "restore", "--id", id, "--tenant", tenantID)

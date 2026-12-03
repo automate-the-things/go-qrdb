@@ -1195,6 +1195,9 @@ func stageStorePart(src StandaloneUnitSource, batch storage.Batch, part []byte) 
 		// The selection's leases join the target's table under new ids
 		// above its sequence; the running lessor takes them up with the
 		// watermark's reload, before the fence lifts.
+		// A selection restored from a whole unit's dump holds the whole
+		// table: only its keys' bindings and their leases join.
+		leaseRecs = lease.SelectRecords(leaseRecs, leaseSelects(src))
 		if err := lease.StageSelected(src.Store, batch, leaseRecs); err != nil {
 			return &BackupRestoreError{Err: fmt.Errorf("unit %s: lease table: %w", src.Unit.Name(), err)}
 		}
