@@ -108,3 +108,44 @@ func TestOperatorTenantContext_MissingTenantIsNotFound(t *testing.T) {
 		}
 	}
 }
+
+// ctxCausePolicyReader fails the tenant lookup with a wrapped context
+// cause, as a reader with its own bounded read does while the RPC is live.
+type ctxCausePolicyReader struct{ cause error }
+
+func (r ctxCausePolicyReader) GetTenant(_ context.Context, id string) (*tenant.TenantInfo, error) {
+	return nil, fmt.Errorf("get tenant %q: %w", id, r.cause)
+}
+
+func (ctxCausePolicyReader) ClusterIsolationPolicy(context.Context) (tenant.ClusterIsolationPolicy, error) {
+	return tenant.ClusterIsolationPolicyOperatorAccess, nil
+}
+
+// TestOperatorTenantContext_PolicyLookupContextCauseKeepsItsCode: a policy
+// lookup cut short by its deadline or cancellation answers that cause's
+// code, never PermissionDenied.
+func TestOperatorTenantContext_PolicyLookupContextCauseKeepsItsCode(t *testing.T) {
+	for _, tc := range []struct {
+		cause error
+		want  codes.Code
+	}{
+		{context.DeadlineExceeded, codes.DeadlineExceeded},
+		{context.Canceled, codes.Canceled},
+	} {
+		sink := &unavailablePolicySink{}
+		roles := authtest.BuiltInRoles(t, tenantid.System, "acme")
+		mw := authmw.New(rbac.New(roles),
+			authmw.WithRoleResolver(roles),
+			authmw.WithAuditLogger(sink), authmw.WithOperatorAccessTenantTrail(sink),
+			authmw.WithIsolationPolicyReader(ctxCausePolicyReader{cause: tc.cause}))
+		srv := &qrdbServiceServer{roleSvc: roles, authMW: mw}
+		ctx := auth.WithIdentity(tenant.WithTenantID(context.Background(), tenantid.System),
+			authtest.AdminIdentity(tenantid.System, "operator"))
+		for _, perm := range []permission.Permission{permission.UsersReadTenant, permission.UsersWriteTenant} {
+			_, err := srv.operatorTenantContext(ctx, "acme", perm)
+			if got := status.Code(err); got != tc.want {
+				t.Fatalf("%s with lookup cause %v: code = %v, want %v (err %v)", perm, tc.cause, got, tc.want, err)
+			}
+		}
+	}
+}
