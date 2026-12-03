@@ -237,6 +237,12 @@ func agreedLeader(t testing.TB, nodes []*Node) (uint64, bool) {
 		if err != nil || !known || (leader != 0 && id != leader) {
 			return 0, false
 		}
+		// A node serves callers only once the restart release check has
+		// admitted it (Node.releasePending); until then every caller call is
+		// refused as unconfirmed, so the cluster is not yet usable.
+		if n.releasePending.Load() {
+			return 0, false
+		}
 		leader = id
 	}
 	return leader, true
@@ -867,6 +873,8 @@ func TestClusteredNode_UnsealRetriesAfterACancelledBoot(t *testing.T) {
 	if client == nil {
 		t.Fatal("the retried node reports unsealed but never finished booting: it has no client")
 	}
+	// The nodes serve only once the restart release check admits them.
+	awaitAgreedLeader(t, nodes)
 	putCtx, putCancel := context.WithTimeout(context.Background(), clusterFormationBudget)
 	defer putCancel()
 	if err := putUntilCommitted(putCtx, client.KV(), "retried", []byte("v")); err != nil {
