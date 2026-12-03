@@ -53,7 +53,9 @@ func (s *pebbleSnapshot) Admitted(a *Admission) storage.Snapshot {
 // isClosed reports whether the snapshot, or the snapshot an admitted view
 // shares its Pebble snapshot with, is closed.
 func (s *pebbleSnapshot) isClosed() bool {
-	return s.closed.Load() || (s.parent != nil && s.parent.closed.Load())
+	// Walk the whole chain: a view of a view shares the owner's Pebble
+	// snapshot, so closing the owner or any view between refuses it too.
+	return s.closed.Load() || (s.parent != nil && s.parent.isClosed())
 }
 
 // newSnapshot wraps a PebbleDB snapshot taken from s.
