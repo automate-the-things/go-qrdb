@@ -5,6 +5,8 @@ x-int-image: &int-image "${QRDB_INT_IMAGE:?QRDB_INT_IMAGE is unset, run this sta
 x-scanner-pins: &scanner-pins
   GOLANGCI_LINT_VERSION:
   GOSEC_VERSION:
+  XTOOLS_VERSION:
+  XNET_VERSION:
   GOVULNCHECK_VERSION:
   TRIVY_VERSION:
   QRDB_BUILD_TAGS:
