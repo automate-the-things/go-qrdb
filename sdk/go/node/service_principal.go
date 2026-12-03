@@ -213,12 +213,17 @@ func (e *TenantServiceContextError) Unwrap() error { return e.Err }
 // It fails closed: ErrNoServicePrincipal when no principal is configured;
 // *service.DataPlaneRecyclingError while the data plane is being rebuilt;
 // *TenantServiceContextError when tenantID is empty, invalid, the system
-// tenant, reserved, unknown or not active, or when the principal holds no
-// grant of a ceremony operation. The context then re-checks on every call:
-// past its fixed lifetime (two minutes) or once the tenant is no longer
-// active, each call is refused with *TenantServiceContextError
-// (ErrTenantServiceContextExpired as the cause of an expiry), so a tenant
-// suspended mid-ceremony refuses the next call.
+// tenant, reserved, unknown or not active, when its effective isolation
+// policy is strict (ErrTenantServiceContextStrictTenant as the cause), or
+// when the principal holds no grant of a ceremony operation. A
+// strict-isolation tenant is never acted in through this context (owner
+// ruling 1807 item 1): go-xkms runs its ceremonies under a delegation the
+// tenant issues (DelegatedContext). The context then re-checks on every
+// call: past its fixed lifetime (two minutes), once the tenant is no longer
+// active, or once it has become strict, each call is refused with
+// *TenantServiceContextError (ErrTenantServiceContextExpired as the cause
+// of an expiry), so a tenant suspended or made strict mid-ceremony refuses
+// the next call.
 func (n *Node) TenantServiceContext(ctx context.Context, tenantID string) (context.Context, error) {
 	if n.servicePrincipal == "" {
 		return nil, ErrNoServicePrincipal
@@ -279,6 +284,12 @@ var ceremonyNow = time.Now
 // refusing a call made through a TenantServiceContext past its lifetime.
 var ErrTenantServiceContextExpired = errors.New("node: tenant service context expired")
 
+// ErrTenantServiceContextStrictTenant is the cause a TenantServiceContextError
+// wraps when the tenant's effective isolation policy is strict, at mint or
+// on a call made with a context minted before the tenant became strict
+// (owner ruling 1807 item 1).
+var ErrTenantServiceContextStrictTenant = errors.New("node: tenant service context refused in a strict-isolation tenant")
+
 // tenantServiceTenantActive refuses unless tenantID is a known, active tenant
 // on this node's data plane. TenantServiceContext runs it when it mints the
 // context and the embedded transport before every call made with it, so a
@@ -301,6 +312,29 @@ func (n *Node) tenantServiceTenantActive(ctx context.Context, tenantID string) e
 			status = string(info.Status)
 		}
 		return &TenantServiceContextError{TenantID: tenantID, Reason: "tenant is not active (" + status + ")"}
+	}
+	return tenantServiceIsolationAllows(ctx, sv.Tenant, info)
+}
+
+// tenantServiceIsolationAllows refuses a tenant whose effective isolation
+// policy (tenant.EffectiveIsolationPolicy of the cluster floor and the
+// tenant's own policy) is strict: a strict tenant is never acted in from
+// outside (owner ruling 363 (a)), so the ceremony context does not apply
+// there and go-xkms runs that tenant's ceremonies under a delegation the
+// tenant issues (Node.DelegatedContext; owner ruling 1807 item 1). It fails
+// closed: a tenant service with no floor reader, or a floor read that
+// fails, refuses as strict would.
+func tenantServiceIsolationAllows(ctx context.Context, svc tenant.TenantServicer, info *tenant.TenantInfo) error {
+	reader, ok := svc.(tenant.ClusterIsolationPolicyReader)
+	if !ok {
+		return &TenantServiceContextError{TenantID: info.ID, Reason: "the cluster isolation floor cannot be read"}
+	}
+	floor, err := reader.ClusterIsolationPolicy(ctx)
+	if err != nil {
+		return &TenantServiceContextError{TenantID: info.ID, Reason: "the cluster isolation floor cannot be read", Err: err}
+	}
+	if tenant.EffectiveIsolationPolicy(floor, info.IsolationPolicy) == tenant.ClusterIsolationPolicyStrict {
+		return &TenantServiceContextError{TenantID: info.ID, Reason: "the tenant is under strict isolation; act in it under a delegation it issues", Err: ErrTenantServiceContextStrictTenant}
 	}
 	return nil
 }

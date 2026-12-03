@@ -425,3 +425,102 @@ func TestTenantServiceContext_ReservedIDsRefused(t *testing.T) {
 		}
 	}
 }
+
+// requireStrictTenantRefused fails unless err is the strict-isolation
+// refusal of the ceremony context for tenantID.
+func requireStrictTenantRefused(t *testing.T, op, tenantID string, err error) {
+	t.Helper()
+	var refused *node.TenantServiceContextError
+	if !errors.As(err, &refused) || refused.TenantID != tenantID || !errors.Is(err, node.ErrTenantServiceContextStrictTenant) {
+		t.Errorf("%s = %v (%T); want *TenantServiceContextError for %s wrapping ErrTenantServiceContextStrictTenant", op, err, err, tenantID)
+	}
+}
+
+// makeTenantStrict opts tenantID into strict isolation, a one-way change.
+func makeTenantStrict(t *testing.T, n *node.Node, tenantID string) {
+	t.Helper()
+	if _, err := n.Services().Tenant.UpdateTenant(context.Background(), tenantID, tenant.TenantPatch{IsolationPolicy: tenant.TenantIsolationPolicyStrict}); err != nil {
+		t.Fatalf("make %s strict: %v", tenantID, err)
+	}
+}
+
+// TestTenantServiceContext_StrictTenantRefused pins owner ruling 1807 item 1:
+// the ceremony context is refused in a strict-isolation tenant at mint and
+// on every call made with a context minted before the tenant became strict,
+// while a tenant that is not strict keeps the ceremony set.
+func TestTenantServiceContext_StrictTenantRefused(t *testing.T) {
+	n, users, _, _ := ceremonyNode(t, "ceremony-strict")
+	u := createCeremonyUser(t, n, delegatingTenant, "ceremony-strict", user.LifecycleActive)
+	pending := createCeremonyUser(t, n, delegatingTenant, "ceremony-strict-pending", user.LifecyclePending)
+
+	t.Run("refused at mint", func(t *testing.T) {
+		makeTenantStrict(t, n, otherTenant)
+		got, err := n.TenantServiceContext(context.Background(), otherTenant)
+		if got != nil {
+			t.Errorf("TenantServiceContext(strict %s) minted a context", otherTenant)
+		}
+		requireStrictTenantRefused(t, "TenantServiceContext", otherTenant, err)
+	})
+
+	ctx, err := n.TenantServiceContext(context.Background(), delegatingTenant)
+	if err != nil {
+		t.Fatalf("TenantServiceContext(%s, not strict): %v", delegatingTenant, err)
+	}
+	t.Run("a tenant that is not strict works", func(t *testing.T) {
+		if _, err := users.GetUser(ctx, u.ID); err != nil {
+			t.Fatalf("GetUser in a tenant that is not strict: %v", err)
+		}
+		if err := users.RecordLogin(ctx, u.ID, time.Now()); err != nil {
+			t.Fatalf("RecordLogin in a tenant that is not strict: %v", err)
+		}
+	})
+
+	t.Run("refused on the next call once the tenant is strict", func(t *testing.T) {
+		makeTenantStrict(t, n, delegatingTenant)
+		_, err := users.GetUser(ctx, u.ID)
+		requireStrictTenantRefused(t, "GetUser", delegatingTenant, err)
+		_, err = users.GetUserByEmail(ctx, delegatingTenant, u.Email)
+		requireStrictTenantRefused(t, "GetUserByEmail", delegatingTenant, err)
+		_, err = users.ActivatePending(ctx, pending.ID)
+		requireStrictTenantRefused(t, "ActivatePending", delegatingTenant, err)
+		requireStrictTenantRefused(t, "RecordLogin", delegatingTenant, users.RecordLogin(ctx, u.ID, time.Now()))
+		stored, err := n.Services().User.GetUser(tenant.WithTenantID(context.Background(), delegatingTenant), pending.ID)
+		if err != nil || stored.Lifecycle != user.LifecyclePending {
+			t.Errorf("a refused ActivatePending moved the user: %+v, %v", stored, err)
+		}
+		_, err = n.TenantServiceContext(context.Background(), delegatingTenant)
+		requireStrictTenantRefused(t, "TenantServiceContext after the change", delegatingTenant, err)
+	})
+}
+
+// TestTenantServiceContext_StrictClusterFloorRefused proves the effective
+// policy is read, not the tenant's own setting alone: a strict cluster
+// floor refuses the ceremony context in a tenant that inherits it, at mint
+// and on the next call of a context minted before the floor was raised.
+func TestTenantServiceContext_StrictClusterFloorRefused(t *testing.T) {
+	n, users, _, _ := ceremonyNode(t, "ceremony-strict-floor")
+	u := createCeremonyUser(t, n, delegatingTenant, "ceremony-strict-floor", user.LifecycleActive)
+	ctx, err := n.TenantServiceContext(context.Background(), delegatingTenant)
+	if err != nil {
+		t.Fatalf("TenantServiceContext under the default floor: %v", err)
+	}
+	if _, err := users.GetUser(ctx, u.ID); err != nil {
+		t.Fatalf("GetUser under the default floor: %v", err)
+	}
+	setter, ok := n.Services().Tenant.(interface {
+		SetClusterIsolationPolicy(context.Context, tenant.ClusterIsolationPolicy) error
+	})
+	if !ok {
+		t.Fatalf("the node's tenant service %T cannot set the cluster isolation floor", n.Services().Tenant)
+	}
+	if err := setter.SetClusterIsolationPolicy(context.Background(), tenant.ClusterIsolationPolicyStrict); err != nil {
+		t.Fatalf("SetClusterIsolationPolicy(strict): %v", err)
+	}
+	_, err = users.GetUser(ctx, u.ID)
+	requireStrictTenantRefused(t, "GetUser under a strict floor", delegatingTenant, err)
+	got, err := n.TenantServiceContext(context.Background(), delegatingTenant)
+	if got != nil {
+		t.Errorf("TenantServiceContext under a strict floor minted a context")
+	}
+	requireStrictTenantRefused(t, "TenantServiceContext under a strict floor", delegatingTenant, err)
+}
