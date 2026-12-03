@@ -55,6 +55,10 @@ func (s *pebbleSnapshot) Get(key []byte) ([]byte, error) {
 	if s.store.closed.Load() {
 		return nil, &storage.SnapshotError{Op: "get", Err: &storage.ClosedError{}}
 	}
+	// A snapshot taken before the seal serves nothing once it seals.
+	if err := s.store.readable(); err != nil {
+		return nil, &storage.SnapshotError{Op: "get", Err: err}
+	}
 
 	value, closer, err := s.snap.Get(key)
 	if err != nil {
@@ -82,7 +86,10 @@ func (s *pebbleSnapshot) NewIterator(opts *storage.IteratorOptions) storage.Iter
 	if s.store.closed.Load() {
 		return storage.NewClosedIterator()
 	}
-	return newSnapshotIterator(s.snap, opts)
+	if err := s.store.readable(); err != nil {
+		return &pebbleIterator{sealed: err}
+	}
+	return newSnapshotIterator(s.snap, opts, s.store.seals)
 }
 
 // Close releases resources held by the snapshot. Calling Close on an

@@ -404,10 +404,7 @@ func unboundedRangeEnd(r pebble.Reader, start []byte) (end []byte, err error) {
 // from memory; the refusal matches the one a reopen under the sealed barrier
 // gives.
 func (s *PebbleStorage) readable() error {
-	if s.seals == nil {
-		return nil
-	}
-	return s.seals.Check()
+	return s.seals.Readable()
 }
 
 // sealedIterator is the iterator a read on a sealed store returns: invalid
@@ -434,6 +431,11 @@ func (s *PebbleStorage) CompareAndSwap(ctx context.Context, key, expected, next 
 	}
 	if len(key) == 0 {
 		return false, storage.ErrEmptyKey
+	}
+	// The seal check comes before the read: the outcome of the compare
+	// tells the caller whether the stored value equals expected.
+	if err := s.readable(); err != nil {
+		return false, err
 	}
 
 	s.casMu.Lock()
@@ -572,7 +574,7 @@ func (s *PebbleStorage) NewIterator(opts *storage.IteratorOptions) storage.Itera
 	if err := s.readable(); err != nil {
 		return &sealedIterator{Iterator: storage.NewClosedIterator(), err: err}
 	}
-	return newIterator(s.db, opts)
+	return newIterator(s.db, opts, s.seals)
 }
 
 // Snapshot creates a point-in-time snapshot for consistent reads.
