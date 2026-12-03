@@ -228,11 +228,14 @@ func TestManager_RecordBindings(t *testing.T) {
 	})
 	t.Run("resolver error names the record", func(t *testing.T) {
 		cause := errors.New("tenant unknown")
-		f := &recordBindingFactory{errs: map[string]error{"a": cause}}
+		f := &recordBindingFactory{}
 		m := newDescribingManager(t, f)
 		if _, err := m.Create(DatabaseConfig{TenantID: "acme", Name: "a", Backend: BackendMemory}); err != nil {
 			t.Fatalf("Create a: %v", err)
 		}
+		// The resolver fails only after the create: a create resolves its
+		// own binding and fails with it (TestManager_FailedCreateRemovesBindingRoot).
+		f.errs = map[string]error{"a": cause}
 		got, err := m.RecordBindings(ctx)
 		var unresolved *RecordRootUnresolvedError
 		if !errors.As(err, &unresolved) || unresolved.Name != "a" || unresolved.TenantID != "acme" {
@@ -982,6 +985,84 @@ func TestManager_RootFreedAfterAFailedMaterializedCreate(t *testing.T) {
 	homes.sealed["iso"] = true
 	if _, err := m.Create(DatabaseConfig{Name: "reuse", Backend: BackendMemory, DataDir: filepath.Join(dir, "iso-root")}); err != nil {
 		t.Fatalf("Create reuse over the failed create's root: %v", err)
+	}
+}
+
+// materializingFactory opens each database's store at its record binding's
+// root, outside the Manager's dbDir, and its write-ahead log in walDir, then
+// fails the open with fail, as a store that materialized and failed later.
+type materializingFactory struct {
+	recordBindingFactory
+	walDirs map[string]string
+	fail    error
+}
+
+func (f *materializingFactory) BindingWALDir(b *Binding) string {
+	return f.walDirs[b.Database]
+}
+
+func (f *materializingFactory) Create(cfg DatabaseConfig, dataDir string) (Backend, error) {
+	b := f.bindings[cfg.Name]
+	for _, d := range []string{b.DataRoot, f.walDirs[cfg.Name]} {
+		if d == "" {
+			continue
+		}
+		if err := os.MkdirAll(d, 0o750); err != nil {
+			return nil, err
+		}
+		if err := os.WriteFile(filepath.Join(d, "000001.log"), []byte("x"), 0o600); err != nil {
+			return nil, err
+		}
+	}
+	if f.fail != nil {
+		return nil, f.fail
+	}
+	return f.EmbeddedBackendFactory.Create(cfg, dataDir)
+}
+
+// TestManager_FailedCreateRemovesBindingRoot pins that a create failing after
+// the factory materialized the database's own store removes the binding root
+// and the external write-ahead log directory it made, and keeps a root that
+// existed before the create.
+func TestManager_FailedCreateRemovesBindingRoot(t *testing.T) {
+	ext := t.TempDir()
+	boom := errors.New("store open failed")
+	root := filepath.Join(ext, "tenants", "acme", "databases", "app")
+	wal := filepath.Join(ext, "wal", "app")
+	kept := filepath.Join(ext, "kept")
+	f := &materializingFactory{
+		recordBindingFactory: recordBindingFactory{bindings: map[string]*Binding{
+			"app":  {TenantID: "acme", Database: "app", Kind: BindingLocal, Backend: BackendPebble, DataRoot: root},
+			"kept": {TenantID: "acme", Database: "kept", Kind: BindingLocal, Backend: BackendPebble, DataRoot: kept},
+		}},
+		walDirs: map[string]string{"app": wal},
+		fail:    boom,
+	}
+	m := newDescribingManager(t, f)
+
+	if _, err := m.Create(DatabaseConfig{TenantID: "acme", Name: "app", Backend: BackendPebble}); !errors.Is(err, boom) {
+		t.Fatalf("Create app: err = %v, want %v", err, boom)
+	}
+	for _, d := range []string{root, wal} {
+		if _, err := os.Stat(d); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s after the failed create: stat err = %v, want it removed", d, err)
+		}
+	}
+
+	if err := os.MkdirAll(kept, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Create(DatabaseConfig{TenantID: "acme", Name: "kept", Backend: BackendPebble}); !errors.Is(err, boom) {
+		t.Fatalf("Create kept: err = %v, want %v", err, boom)
+	}
+	if info, err := os.Stat(kept); err != nil || !info.IsDir() {
+		t.Fatalf("pre-existing binding root after the failed create: %v, want it kept", err)
+	}
+
+	cause := errors.New("tenant unknown")
+	f.errs = map[string]error{"app": cause}
+	if _, err := m.Create(DatabaseConfig{TenantID: "acme", Name: "app", Backend: BackendPebble}); !errors.Is(err, cause) {
+		t.Fatalf("Create with an unresolvable binding: err = %v, want %v", err, cause)
 	}
 }
 

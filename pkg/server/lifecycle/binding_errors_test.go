@@ -320,6 +320,36 @@ func TestLocalBindingFactory_StandaloneRaftAndLookupBranches(t *testing.T) {
 	}
 }
 
+// TestLocalBindingFactory_BindingWALDir pins database.BindingWALDirResolver:
+// a Pebble or objstore binding on a node with storage.wal_dir logs to its own
+// subdirectory of it; any other binding, or no wal_dir, logs under its root.
+func TestLocalBindingFactory_BindingWALDir(t *testing.T) {
+	var _ database.BindingWALDirResolver = (*LocalBindingFactory)(nil)
+	f := &LocalBindingFactory{}
+	f.storageCfg.WALDir = "/wal"
+	pebble := &database.Binding{Backend: database.BackendPebble, DataRoot: "/data/acme/app"}
+	if got, want := f.BindingWALDir(pebble), BindingWALDir("/wal", "/data/acme/app"); got != want || got == "" {
+		t.Fatalf("BindingWALDir(pebble) = %q, want %q", got, want)
+	}
+	objstore := &database.Binding{Backend: database.BackendObjstore, DataRoot: "/data/acme/obj"}
+	if got := f.BindingWALDir(objstore); got != BindingWALDir("/wal", "/data/acme/obj") {
+		t.Fatalf("BindingWALDir(objstore) = %q, want its own wal subdirectory", got)
+	}
+	for name, b := range map[string]*database.Binding{
+		"memory": {Backend: database.BackendMemory, DataRoot: "/data/acme/mem"},
+		"nil":    nil,
+		"noroot": {Backend: database.BackendPebble},
+	} {
+		if got := f.BindingWALDir(b); got != "" {
+			t.Fatalf("BindingWALDir(%s) = %q, want empty", name, got)
+		}
+	}
+	f.storageCfg.WALDir = ""
+	if got := f.BindingWALDir(pebble); got != "" {
+		t.Fatalf("BindingWALDir(pebble, no wal_dir) = %q, want empty", got)
+	}
+}
+
 func TestNodeIdentityError_ReasonAndCause(t *testing.T) {
 	bare := &NodeIdentityError{Reason: "no leaf"}
 	if got, want := bare.Error(), "lifecycle: node identity: no leaf"; got != want {

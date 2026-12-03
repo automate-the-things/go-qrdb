@@ -617,6 +617,14 @@ func (m *Manager) create(ctx context.Context, cfg DatabaseConfig, creds seal.Cre
 			slog.String("error", gerr.Error()))
 	}
 
+	// A database materialized in a store of its own opens it at its binding
+	// root, and maybe an external write-ahead log, outside dbDir; both are
+	// made here so a failure at any later step removes them. A root that
+	// existed before the call is kept (mkdirAll records only what it made).
+	if err := m.recordBindingDirs(undo, cfg); err != nil {
+		return nil, undo.run(ctx, err)
+	}
+
 	// Open storage backend via factory.
 	backend, err := m.factory.Create(cfg, dataDir)
 	if err != nil {
@@ -2200,6 +2208,37 @@ type RecordRootResolver interface {
 // opening it, or nil for a database it serves from the fallback store.
 type RecordBindingResolver interface {
 	RecordBinding(cfg DatabaseConfig) (*Binding, error)
+}
+
+// recordBindingDirs makes, through undo, the binding root of the store of
+// its own cfg's database opens and the external write-ahead log directory
+// beside it (BindingWALDirResolver), so a create that fails after the
+// factory opened the store removes them. A factory that is no
+// RecordBindingResolver, or a database it serves from the fallback store,
+// makes nothing.
+func (m *Manager) recordBindingDirs(undo *createUndo, cfg DatabaseConfig) error {
+	resolver, ok := m.factory.(RecordBindingResolver)
+	if !ok {
+		return nil
+	}
+	b, err := resolver.RecordBinding(cfg)
+	if err != nil {
+		return err
+	}
+	if b == nil || b.DataRoot == "" {
+		return nil
+	}
+	if err := undo.mkdirAll(b.DataRoot); err != nil {
+		return &OpenError{Name: cfg.Name, Err: err}
+	}
+	if wr, ok := m.factory.(BindingWALDirResolver); ok {
+		if walDir := wr.BindingWALDir(b); walDir != "" {
+			if err := undo.mkdirAll(walDir); err != nil {
+				return &OpenError{Name: cfg.Name, Err: err}
+			}
+		}
+	}
+	return nil
 }
 
 // BindingDescriber is implemented by a BackendFactory that can say what

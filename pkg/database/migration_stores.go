@@ -43,6 +43,14 @@ type BindingWALReporter interface {
 	StorageWALDir() string
 }
 
+// BindingWALDirResolver is implemented by a BackendFactory whose bindings
+// may keep their write-ahead log outside their store directory:
+// BindingWALDir returns the directory the binding b's log is written to, ""
+// when it lives under b.DataRoot. A failed create removes it with the root.
+type BindingWALDirResolver interface {
+	BindingWALDir(b *Binding) string
+}
+
 // TenantEncryptedStoreDirs lists the store directories of every database
 // tenantID's own barrier encrypts at rest -- a barrier or volume tenant's
 // materialized databases -- so the tenant's encryption migration
