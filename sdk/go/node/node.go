@@ -1605,6 +1605,15 @@ type Node struct {
 	// (see Node.quarantine); nil while the node may serve.
 	refusal   atomic.Pointer[nodeRefusal]
 	featureWG sync.WaitGroup
+	// releasePending is true from the moment a clustered node holds a
+	// feature gate until startFeatureGate's release admission succeeds
+	// (SPEC rolling upgrades clause (3)): while it is set the node's seal
+	// probes report it sealed and unconfirmed, so the embedded caller
+	// client and every listener refuse with the retryable "not yet
+	// confirmed" refusal, while the internal feature client (no probe) runs
+	// the check. A refusal leaves it set and quarantine takes over; a
+	// standalone node never sets it.
+	releasePending atomic.Bool
 
 	// memberAdv publishes this node's member record once startMemberRecord
 	// has brought it up; memberWG tracks that goroutine so Close can wait it
@@ -2379,6 +2388,7 @@ func (n *Node) completeClusteredBoot(ctx context.Context, pending *pendingCluste
 			// stopped.
 			n.host = nil
 			n.featureGate = nil
+			n.releasePending.Store(false)
 			n.svcNode.Store(preBootSvcNode)
 			n.retractDataPlaneServices()
 			n.encMigrator.Store(nil)
@@ -2475,6 +2485,9 @@ func (n *Node) completeClusteredBoot(ctx context.Context, pending *pendingCluste
 		return &HostCreateError{Err: err}
 	}
 	n.featureGate = gate
+	// Closed to callers until the release check admits this node; set
+	// before any listener or caller client exists.
+	n.releasePending.Store(true)
 	hostAdapter := raftbackend.New(host, raftbackend.WithFeatureGate(gate))
 
 	// Attach the volume-pool catalog BEFORE buildServices: the TenantService
@@ -3634,6 +3647,9 @@ func NewClusteredNode(ctx context.Context, cfg *qrdbconfig.Config, members map[u
 		return nil, &HostCreateError{Err: err}
 	}
 	n.featureGate = gate
+	// Closed to callers until the release check admits this node; set
+	// before any listener or caller client exists.
+	n.releasePending.Store(true)
 	hostAdapter := raftbackend.New(host, raftbackend.WithFeatureGate(gate))
 
 	// Pinned per instance, as the sealed path pins it: without it the node
