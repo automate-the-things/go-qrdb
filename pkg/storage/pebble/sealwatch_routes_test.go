@@ -154,9 +154,6 @@ func TestPebbleStorage_ReadsRefusedFromTheMomentTheGateCloses(t *testing.T) {
 		}
 	}
 	for op, err := range readEntryPoints(t, s) {
-		if op == "Snapshot" {
-			continue
-		}
 		wantSealed(t, "public "+op+" while admitted work drains", err)
 	}
 	adm.Done()
@@ -167,22 +164,14 @@ func TestPebbleStorage_ReadsRefusedFromTheMomentTheGateCloses(t *testing.T) {
 	// The seal's drain with no admitted work left: the gate is closed, the
 	// barrier not yet sealed.
 	for op, err := range readEntryPoints(t, s) {
-		if op == "Snapshot" {
-			// Taking a snapshot serves nothing; its reads are refused.
-			continue
-		}
 		wantSealed(t, "during the drain "+op, err)
 	}
-	snap, err := s.Snapshot()
-	if err != nil {
-		t.Fatalf("Snapshot during the drain: %v", err)
+	if snap, err := s.Snapshot(); err == nil {
+		_ = snap.Close()
+		t.Error("a public Snapshot was taken during the drain")
+	} else {
+		wantSealed(t, "during the drain Snapshot", err)
 	}
-	v, err := snap.Get([]byte("k/1"))
-	if v != nil {
-		t.Errorf("a snapshot taken during the drain served %q", v)
-	}
-	wantSealed(t, "during the drain snapshot Get", err)
-	_ = snap.Close()
 	_, err = s.Batch().Get([]byte("k/1"))
 	wantSealed(t, "during the drain batch Get", err)
 	wantIteratorSealed(t, "iterator during the drain", open)
@@ -246,9 +235,6 @@ func TestPebbleStorage_AdmittedViewDerivedReadsServeTheDrainAndRefuseOnceSealed(
 
 	sealed.Store(true)
 	for op, err := range readEntryPoints(t, view) {
-		if op == "Snapshot" {
-			continue
-		}
 		wantSealed(t, "admitted "+op+" under a sealed barrier", err)
 	}
 	v, err := b.Get([]byte("k/1"))
@@ -289,16 +275,10 @@ func TestPebbleStorage_AdmissionOfAnotherStoreAdmitsNothing(t *testing.T) {
 	}
 	gateB.Close()
 	for op, err := range readEntryPoints(t, view) {
-		if op == "Snapshot" {
-			continue
-		}
 		wantSealed(t, "B's "+op+" under A's admission with B's gate closed", err)
 	}
 	admA.Done()
 	for op, err := range readEntryPoints(t, view) {
-		if op == "Snapshot" {
-			continue
-		}
 		wantSealed(t, "B's "+op+" after A's admission is done", err)
 	}
 

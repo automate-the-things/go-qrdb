@@ -245,6 +245,12 @@ func (w *SealWatch) Admit() (*Admission, error) {
 	if w == nil {
 		return nil, nil
 	}
+	// A watch attached to a gate but holding no lease on it cannot keep
+	// the gate's drain waiting: admitting through it would let work run
+	// past the seal, so it refuses.
+	if w.gate != nil && w.lease == nil {
+		return nil, &SealedError{Err: ErrBarrierSealed}
+	}
 	if err := w.lease.Acquire(); err != nil {
 		return nil, &SealedError{Err: ErrBarrierSealed}
 	}
@@ -364,11 +370,12 @@ func (w *SealWatch) observe(err error) bool {
 		w.suppressed++
 		return true
 	}
-	// Log before announcing the episode: a Flush the announcement wakes
-	// returns at once, and the episode's line is logged by then.
-	w.logger.Errorf("background error: %s; flushes and compactions stop until the barrier is unsealed", err)
+	// Publish the cause before logging, so a read refuses at once even
+	// while a slow logger blocks; wake waiters only after the log line, so
+	// a Flush the announcement wakes returns with the episode logged.
 	w.episode.cause = err
 	w.cause.Store(&SealedError{Err: err})
+	w.logger.Errorf("background error: %s; flushes and compactions stop until the barrier is unsealed", err)
 	close(w.episode.c)
 	return true
 }
