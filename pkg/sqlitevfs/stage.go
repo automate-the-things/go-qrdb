@@ -80,8 +80,13 @@ func (t *Txn) commitStaged(ctx context.Context, reads []ReadCheck, metaValue []b
 			// The cleanup ignores the caller's cancellation
 			// (context.WithoutCancel), so a cancelled ctx cannot leave
 			// staged keys behind, and is chunked under the transport cap.
-			// No publish names this commit id, so nothing guards it.
-			s.deleteChunked(context.WithoutCancel(ctx), nil, staged)
+			// It is bounded by stageCleanupTimeout, so a stalled backend
+			// cannot hold Commit (and the writer) forever; what it leaves
+			// goes to the stage sweep. No publish names this commit id,
+			// so nothing guards it.
+			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.stageCleanupTimeout)
+			s.deleteChunked(cleanupCtx, nil, staged)
+			cancel()
 		}
 		return 0, fmt.Errorf("sqlitevfs: staged commit %q: %w", s.db, err)
 	}

@@ -745,6 +745,60 @@ func TestStagedCommitCleanupIgnoresCancel(t *testing.T) {
 	}
 }
 
+// stallCleanupBackend blocks every delete-only Commit (a failed staged
+// commit's cleanup) until its ctx ends.
+type stallCleanupBackend struct {
+	*stagingBackend
+	stalls int
+}
+
+func (b *stallCleanupBackend) Commit(ctx context.Context, reads []ReadCheck, puts map[string][]byte, deletes [][]byte) (int64, error) {
+	if len(puts) == 0 && len(deletes) > 0 {
+		b.stalls++
+		<-ctx.Done()
+		return 0, ctx.Err()
+	}
+	return b.stagingBackend.Commit(ctx, reads, puts, deletes)
+}
+
+// TestStagedCommitCleanupIsBounded: a backend that stalls the cleanup of a
+// failed staged commit until its ctx ends cannot hold Commit past the
+// cleanup timeout, even when the caller's ctx is already cancelled.
+func TestStagedCommitCleanupIsBounded(t *testing.T) {
+	b := &stallCleanupBackend{stagingBackend: newStagingBackend(t)}
+	s, err := NewStore(b, "app.db", WithStageThreshold(2*testPageSize), WithStageChunkBytes(testPageSize),
+		WithStageCleanupTimeout(50*time.Millisecond))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	seed(t, s, 0x01, 0x02)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	b.failPublish = true
+	b.onPublish = cancel
+	txn := begin(t, s)
+	writePages(t, txn, 0x11, 0x12, 0x13, 0x14, 0x15)
+	done := make(chan error, 1)
+	go func() {
+		_, err := txn.Commit(ctx)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, errInjected) {
+			t.Fatalf("Commit err = %v, want errInjected", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Commit still blocked on the stalled cleanup")
+	}
+	if b.stalls == 0 {
+		t.Fatal("the cleanup never reached the backend")
+	}
+	if _, err := NewStore(b, "app.db", WithStageCleanupTimeout(0)); !errors.Is(err, ErrInvalidOption) {
+		t.Fatalf("zero cleanup timeout: %v, want ErrInvalidOption", err)
+	}
+}
+
 // ctxBackend is an MVCCBackend that records the context of its last GetAt
 // and its last Commit call.
 type ctxBackend struct {
