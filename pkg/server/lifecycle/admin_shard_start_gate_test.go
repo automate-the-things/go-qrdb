@@ -21,6 +21,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/backend"
 	"github.com/jeremyhahn/go-qrdb/pkg/engine"
+	"github.com/jeremyhahn/go-qrdb/pkg/server/internal/shardstart"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
@@ -33,11 +34,25 @@ type sealingPauser struct{ asked int }
 
 var errStartSealed = errors.New("node sealing")
 
-func (p *sealingPauser) PauseShards(context.Context) error { return nil }
+func (p *sealingPauser) PauseShards(context.Context) (uint64, error) { return 0, nil }
 
-func (p *sealingPauser) BeginShardStart() (func(), error) {
+func (p *sealingPauser) AbortPause(context.Context, uint64) {}
+
+func (p *sealingPauser) beginStart() (func(), error) {
 	p.asked++
 	return nil, errStartSealed
+}
+
+// init registers sealingPauser's start gate the way pkg/server registers
+// *server.ShardPauser's, so BuildServices finds it through shardstart.
+func init() {
+	shardstart.Register(func(pauser any) (shardstart.Gate, bool) {
+		p, ok := pauser.(*sealingPauser)
+		if !ok {
+			return nil, false
+		}
+		return p.beginStart, true
+	})
 }
 
 // TestBuildServices_AdminShardStartPassesTheShardPauserGate: the admin

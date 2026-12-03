@@ -24,6 +24,7 @@ import (
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/server/internal/shardstart"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
 
@@ -56,7 +57,9 @@ type gatedStartHost struct {
 }
 
 func (h *gatedStartHost) StartShard(members map[uint64]string, join bool, create sm.CreateFunc, cfg config.Config) error {
-	done, err := h.p.BeginShardStart()
+	// The gate lifecycle composes the admin service with: the one
+	// shardstart hands it for a *ShardPauser.
+	done, err := shardstart.Of(h.p)()
 	if err != nil {
 		return err
 	}
@@ -82,7 +85,7 @@ func TestShardPauser_NoAdminShardStartsBetweenThePauseAndTheWipe(t *testing.T) {
 	ctx := context.Background()
 	req := &service.StartShardRequest{ShardID: 7, ReplicaID: 1, Members: map[uint64]string{1: "127.0.0.1:9100"}}
 
-	if err := p.PauseShards(ctx); err != nil {
+	if _, err := p.PauseShards(ctx); err != nil {
 		t.Fatalf("PauseShards: %v", err)
 	}
 	if err := svc.StartShard(ctx, req); !errors.Is(err, seal.ErrSealed) {

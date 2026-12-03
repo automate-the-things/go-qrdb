@@ -22,13 +22,26 @@ import (
 	"github.com/jeremyhahn/go-quicraft/pkg/config"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/server"
+	"github.com/jeremyhahn/go-qrdb/pkg/server/internal/shardstart"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
 
 type openGate struct{}
 
-func (openGate) PauseShards(context.Context) error         { return nil }
-func (openGate) BeginShardStart() (done func(), err error) { return func() {}, nil }
+func (openGate) PauseShards(context.Context) (uint64, error) { return 0, nil }
+func (openGate) AbortPause(context.Context, uint64)          {}
+
+// init registers openGate's start gate, which admits every start, the way
+// pkg/server registers *server.ShardPauser's.
+func init() {
+	shardstart.Register(func(pauser any) (shardstart.Gate, bool) {
+		if _, ok := pauser.(openGate); !ok {
+			return nil, false
+		}
+		return func() (func(), error) { return func() {}, nil }, true
+	})
+}
 
 // hashingHost is an AdminHost that hashes its state machines and admits
 // replicas, the optional interfaces the admin service reads off its host.
@@ -74,7 +87,8 @@ func TestSealGatedAdminHost_NoGateKeepsTheHost(t *testing.T) {
 // pauseOnlyPauser is a service.ShardPauser with no start gate.
 type pauseOnlyPauser struct{}
 
-func (pauseOnlyPauser) PauseShards(context.Context) error { return nil }
+func (pauseOnlyPauser) PauseShards(context.Context) (uint64, error) { return 0, nil }
+func (pauseOnlyPauser) AbortPause(context.Context, uint64)          {}
 
 // startRecordingHost is a hashingHost that records its StartShard calls.
 type startRecordingHost struct {
@@ -121,5 +135,18 @@ func TestSealGatedAdminHost_TypedNilPauserWithoutGateRefusesStarts(t *testing.T)
 	got := sealGatedAdminHost(startRecordingHost{starts: &starts}, p)
 	if err := got.StartShard(nil, false, nil, config.Config{}); !errors.Is(err, errAdminShardStartUngated) || starts != 0 {
 		t.Fatalf("StartShard = %v with %d host starts, want errAdminShardStartUngated and 0", err, starts)
+	}
+}
+
+// TestSealGatedAdminHost_ServerShardPauserGatesStarts proves pkg/server hands
+// lifecycle a *server.ShardPauser's start gate through shardstart: a nil
+// pauser, which pauses nothing, admits the start instead of the ungated
+// refusal.
+func TestSealGatedAdminHost_ServerShardPauserGatesStarts(t *testing.T) {
+	var starts int
+	var p *server.ShardPauser
+	got := sealGatedAdminHost(startRecordingHost{starts: &starts}, p)
+	if err := got.StartShard(nil, false, nil, config.Config{}); err != nil || starts != 1 {
+		t.Fatalf("StartShard = %v with %d host starts, want nil and 1", err, starts)
 	}
 }

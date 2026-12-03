@@ -20,40 +20,34 @@ import (
 	"github.com/jeremyhahn/go-quicraft/pkg/config"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/server/internal/shardstart"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
 
-// shardStartGate orders a shard start against a whole-node seal:
-// BeginShardStart admits the start, or refuses it once a seal has begun
-// pausing the node's shards, and holds the pause off until done is called.
-// *server.ShardPauser satisfies it.
-type shardStartGate interface {
-	BeginShardStart() (done func(), err error)
-}
-
 // errAdminShardStartUngated refuses an admin shard start on a node whose
 // shard pauser cannot order a start against its seal (it has PauseShards but
-// no BeginShardStart): the start could bring up a replica the seal's pause
+// no start gate shardstart knows): the start could bring up a replica the seal's pause
 // never lists, serving unpaused while the seal wipes the keys.
 var errAdminShardStartUngated = errors.New("lifecycle: admin shard start refused: the node's shard pauser has no start gate")
 
 // sealGatedAdminHost returns the host the admin service starts shards on:
 // host itself when there is no pauser (a nil interface: a standalone node
 // pauses nothing); host with StartShard held inside the gate when the pauser
-// is a shardStartGate, so a shard an admin starts is either refused by a
-// node seal or registered before the seal's pause lists the shards it
-// stops; and, failing closed, host with every StartShard refused with
-// errAdminShardStartUngated when the pauser is not a gate. A typed-nil
-// pauser is a non-nil interface and takes the same two branches: through
-// its gate when it has one (a nil *server.ShardPauser admits every start,
-// as it pauses nothing), refused otherwise.
+// has a start gate (shardstart.Of: pkg/server hands lifecycle the gate of a
+// *server.ShardPauser without exporting it), so a shard an admin starts is
+// either refused by a node seal or registered before the seal's pause lists
+// the shards it stops; and, failing closed, host with every StartShard
+// refused with errAdminShardStartUngated when the pauser has no gate. A
+// typed-nil pauser is a non-nil interface and takes the same two branches:
+// through its gate when it has one (a nil *server.ShardPauser admits every
+// start, as it pauses nothing), refused otherwise.
 func sealGatedAdminHost(host service.AdminHost, pauser service.ShardPauser) service.AdminHost {
 	if pauser == nil || host == nil {
 		return host
 	}
-	gate, ok := pauser.(shardStartGate)
-	if !ok {
-		gate = refusingStartGate{}
+	gate := shardstart.Of(pauser)
+	if gate == nil {
+		gate = refuseShardStart
 	}
 	gated := &gatedAdminHost{AdminHost: host, gate: gate}
 	// The admin service reads replica states through the host's optional
@@ -64,12 +58,10 @@ func sealGatedAdminHost(host service.AdminHost, pauser service.ShardPauser) serv
 	return gated
 }
 
-// refusingStartGate is the start gate of a pauser that has none: it refuses
-// every start, so no admin start reaches the host unordered against a seal.
-type refusingStartGate struct{}
-
-// BeginShardStart refuses the start with errAdminShardStartUngated.
-func (refusingStartGate) BeginShardStart() (done func(), err error) {
+// refuseShardStart is the start gate of a pauser that has none: it refuses
+// every start with errAdminShardStartUngated, so no admin start reaches the
+// host unordered against a seal.
+func refuseShardStart() (done func(), err error) {
 	return nil, errAdminShardStartUngated
 }
 
@@ -77,12 +69,12 @@ func (refusingStartGate) BeginShardStart() (done func(), err error) {
 // start gate.
 type gatedAdminHost struct {
 	service.AdminHost
-	gate shardStartGate
+	gate shardstart.Gate
 }
 
 // StartShard starts the shard on the wrapped host while holding the gate.
 func (h *gatedAdminHost) StartShard(members map[uint64]string, join bool, create sm.CreateFunc, cfg config.Config) error {
-	done, err := h.gate.BeginShardStart()
+	done, err := h.gate()
 	if err != nil {
 		return err
 	}
