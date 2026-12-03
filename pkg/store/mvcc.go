@@ -239,6 +239,17 @@ func (s *MVCCStateMachine) Open(_ context.Context, initialDir string, _ <-chan s
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	// The engine attaches its history replayer to the hub when it is built;
+	// an Open that fails after that closes the database the replayer reads,
+	// so a failed Open leaves the hub without history (start-revision
+	// watches fail closed) rather than replaying over a closed store.
+	opened := false
+	defer func() {
+		if !opened && s.hub != nil {
+			s.hub.SetHistory(nil)
+		}
+	}()
+
 	db, seals, err := openPebble(initialDir, s.opts)
 	if err != nil {
 		return 0, &OpenError{Dir: initialDir, Err: err}
@@ -313,6 +324,7 @@ func (s *MVCCStateMachine) Open(_ context.Context, initialDir string, _ <-chan s
 		return 0, &OpenError{Dir: initialDir, Err: err}
 	}
 
+	opened = true
 	return lastApplied, nil
 }
 
@@ -902,18 +914,20 @@ func (s *MVCCStateMachine) RecoverFromSnapshot(_ context.Context, r io.Reader, s
 	if err != nil {
 		return &SnapshotError{Op: "recover", Err: err}
 	}
-	// No watch replays history while the recovery runs: the engine it
-	// builds reads through the admission, and a replay through it would
-	// read past a closed gate. The history comes back once the admission
-	// is done -- the new engine's on success, the old one's otherwise.
+	// No watch replays history while the recovery runs: the delete below
+	// leaves the old engine's revision index over an empty store. History
+	// comes back only with a consistent store -- the engine built over the
+	// committed replacement attaches its own. A recovery that fails after
+	// this point keeps history unavailable, so a start-revision watch fails
+	// closed instead of syncing past events it never delivered.
 	recovered := false
 	if s.hub != nil {
 		s.hub.SetHistory(nil)
 	}
 	defer func() {
 		adm.Done()
-		if !recovered && s.hub != nil && s.engine != nil {
-			s.engine.AttachHistory()
+		if !recovered && s.hub != nil {
+			s.hub.SetHistory(nil)
 		}
 	}()
 
@@ -978,7 +992,7 @@ func (s *MVCCStateMachine) RecoverFromSnapshot(_ context.Context, r io.Reader, s
 	// Re-create engine to load revision/compacted from restored data.
 	var engineOpts []engine.MVCCOption
 	if s.hub != nil {
-		engineOpts = append(engineOpts, engine.WithMVCCWatchHub(s.hub), engine.WithMVCCDeferredHistory())
+		engineOpts = append(engineOpts, engine.WithMVCCWatchHub(s.hub))
 	}
 	if s.lessor != nil {
 		engineOpts = append(engineOpts, engine.WithMVCCLessor(s.lessor))
@@ -1002,8 +1016,6 @@ func (s *MVCCStateMachine) RecoverFromSnapshot(_ context.Context, r io.Reader, s
 		return &SnapshotError{Op: "recover", Err: err}
 	}
 	recovered = true
-	adm.Done()
-	e.AttachHistory()
 	return nil
 }
 
