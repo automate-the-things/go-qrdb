@@ -248,7 +248,10 @@ func NodeTenantHomeRoots(dataDir string, tenants func() tenant.TenantServicer, r
 				}
 				homes = append(homes, database.TenantHomeRoot{TenantID: id, Root: abs})
 			}
-			if infos[i].EffectiveIsolationType() != tenant.IsolationVolume {
+			// Tenant creation reserves and registers a volume-pool root for
+			// both volume and Raft tenants, so both homes guard the
+			// directory claims and the recursive delete at drop.
+			if iso := infos[i].EffectiveIsolationType(); iso != tenant.IsolationVolume && iso != tenant.IsolationRaft {
 				continue
 			}
 			if reg == nil {

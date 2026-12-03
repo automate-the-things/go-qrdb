@@ -112,9 +112,20 @@ func TestNodeTenantHomeRoots_FailsClosed(t *testing.T) {
 // through this factory may neither take that home as its data_dir nor sit
 // inside it, and no database record or directory is left by the refusal.
 func TestLocalBindingFactory_TenantWithoutDatabasesKeepsItsHome(t *testing.T) {
+	// Tenant creation reserves a pool root for volume and Raft tenants
+	// alike, so a Raft tenant's pool home with no database record is
+	// guarded too.
+	for _, iso := range []tenant.IsolationType{tenant.IsolationVolume, tenant.IsolationRaft} {
+		t.Run(string(iso), func(t *testing.T) {
+			testTenantWithoutDatabasesKeepsItsHome(t, iso)
+		})
+	}
+}
+
+func testTenantWithoutDatabasesKeepsItsHome(t *testing.T, iso tenant.IsolationType) {
 	dir := t.TempDir()
 	pool := filepath.Join(t.TempDir(), "external-pool", "idle")
-	svc := listTenantSvc{infos: []tenant.TenantInfo{{ID: "idle", IsolationType: tenant.IsolationVolume}}}
+	svc := listTenantSvc{infos: []tenant.TenantInfo{{ID: "idle", IsolationType: iso}}}
 	f := NewLocalBindingFactory(database.BindingNode{DataDir: dir}, nil, qrdbconfig.StorageConfig{}, nil).
 		WithTenantHomeRoots(NodeTenantHomeRoots(dir,
 			func() tenant.TenantServicer { return svc },
