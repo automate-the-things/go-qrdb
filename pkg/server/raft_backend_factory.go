@@ -147,10 +147,15 @@ type raftShard struct {
 	// placement-assigned one, not necessarily the factory's localReplicaID.
 	replicaID uint64
 	dataDir   string // absolute shard DataDir (absDir); SM Pebble at {dataDir}/shard-{shardID}
-	hub       *watch.Hub
-	lessor    *lease.Lessor
-	services  *DatabaseServices
-	cancel    context.CancelFunc
+	// explicitRoot is set when dataDir is the explicit data_dir the
+	// database's catalog record names, which may lie outside the node group
+	// root and the volume pools; purgeShard removes it by
+	// requireExplicitPurgeable instead of requirePurgeablePath.
+	explicitRoot bool
+	hub          *watch.Hub
+	lessor       *lease.Lessor
+	services     *DatabaseServices
+	cancel       context.CancelFunc
 	// vector is the shard's own vector service, built on the first
 	// resolution once the shard serves reads; closeVector stops it.
 	vectorMu      sync.Mutex
@@ -447,6 +452,44 @@ func (f *RaftBackendFactory) requirePurgeablePath(dir string) error {
 		}
 	}
 	return f.barrierReg.RequirePathInsideLocalPools(context.Background(), dir)
+}
+
+// requireShardPurgeable fails unless rs's data directory may be removed: an
+// explicit data_dir by requireExplicitPurgeable, any other by
+// requirePurgeablePath.
+func (f *RaftBackendFactory) requireShardPurgeable(rs *raftShard) error {
+	if rs.explicitRoot {
+		return f.requireExplicitPurgeable(rs.dataDir)
+	}
+	return f.requirePurgeablePath(rs.dataDir)
+}
+
+// requireExplicitPurgeable fails for an explicit data_dir no purge may
+// remove: empty, the filesystem root, a relative or unclean path, the node
+// group root itself or any of its ancestors. The placement resolver checks
+// an explicit data_dir against the tenant's root when the tenant owns one;
+// the database's data_dir root claim keeps another database out of it.
+func (f *RaftBackendFactory) requireExplicitPurgeable(dir string) error {
+	refuse := func(reason string) error {
+		return fmt.Errorf("explicit raft data_dir %q is not purgeable: %s", dir, reason)
+	}
+	switch {
+	case dir == "":
+		return refuse("empty path")
+	case !filepath.IsAbs(dir):
+		return refuse("not an absolute path")
+	case filepath.Clean(dir) != dir:
+		return refuse("not a clean path")
+	case dir == string(filepath.Separator) || filepath.Dir(dir) == dir:
+		return refuse("filesystem root")
+	}
+	if f.nodeGroupRoot != "" {
+		rel, err := filepath.Rel(dir, filepath.Clean(f.nodeGroupRoot))
+		if err == nil && (rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel))) {
+			return refuse("the node group root or one of its ancestors")
+		}
+	}
+	return nil
 }
 
 // groupBarrier returns the barrier a tenant's database groups run under: the
@@ -1151,10 +1194,13 @@ func (f *RaftBackendFactory) services(ctx context.Context, tenantID, db string, 
 // barrier, placement and member identities planStart read with f.mu
 // released. startPlanned acts on it only while the cache still agrees.
 type shardStartPlan struct {
-	tenantID     string
-	db           string
-	shardID      uint64
-	dataDir      string
+	tenantID string
+	db       string
+	shardID  uint64
+	dataDir  string
+	// explicitRoot is set when dataDir is the explicit data_dir the
+	// database's catalog record names (raftShard.explicitRoot).
+	explicitRoot bool
 	tb           *seal.TenantBarrier
 	replicaID    uint64
 	join         bool
@@ -1195,16 +1241,17 @@ func (f *RaftBackendFactory) planStart(ctx context.Context, tenantID, db string,
 	// When the info source is a placementRaftInfoSource, databaseAndPlacementInfo
 	// is called once; for all other source types we use the standard two-step.
 	var (
-		shardID uint64
-		dataDir string
-		pInfo   *placement.Placement
+		shardID      uint64
+		dataDir      string
+		pInfo        *placement.Placement
+		explicitRoot bool
 	)
 	if src, ok := f.dbInfo.(*placementRaftInfoSource); ok {
 		var (
 			resolved bool
 			perr     error
 		)
-		shardID, dataDir, pInfo, resolved, perr = src.databaseAndPlacementInfo(tenantID, db)
+		shardID, dataDir, pInfo, explicitRoot, resolved, perr = src.databaseAndPlacementLocation(tenantID, db)
 		if perr != nil {
 			return nil, &RaftBackendError{TenantID: tenantID, Database: db, Op: "placement-lookup", Err: perr}
 		}
@@ -1320,6 +1367,7 @@ func (f *RaftBackendFactory) planStart(ctx context.Context, tenantID, db string,
 		db:           db,
 		shardID:      shardID,
 		dataDir:      dataDir,
+		explicitRoot: explicitRoot,
 		tb:           tb,
 		replicaID:    f.localReplicaID,
 		members:      local,
@@ -1709,6 +1757,7 @@ func (f *RaftBackendFactory) startShardAsMember(plan *shardStartPlan) (*raftShar
 		shardID:      shardID,
 		replicaID:    replicaID,
 		dataDir:      absDir,
+		explicitRoot: plan.explicitRoot,
 		hub:          hub,
 		lessor:       lessor,
 		services:     buildDataPlaneServices(f.adapter, shardID, tenantID, hub, f.importSessionCfg, f.indexCfg, f.tsCfg, service.WithDedicatedKeyspace()),
@@ -1948,14 +1997,16 @@ func (f *RaftBackendFactory) purgeShard(key raftShardKey, rs *raftShard) error {
 	// the replica ID (a re-added node rejoins under a new one, as Raft
 	// requires). A dedicated WAL is unregistered by stopShard and lives under
 	// rs.dataDir, so the RemoveAll below takes it.
+	// Delete only inside this node's own volume pool or its node group root,
+	// or the explicit data_dir the database's record names: a shard
+	// directory is resolved locally, so anything else is a path this node
+	// does not own, and is refused however the shard came to name it. The
+	// check runs before the log is removed, so a refused shard keeps it.
+	if err := f.requireShardPurgeable(rs); err != nil {
+		return &RaftBackendError{TenantID: tenantID, Database: db, Op: "purge-data-dir", Err: err}
+	}
 	if err := f.host.RemoveData(rs.shardID, rs.replicaID); err != nil {
 		return &RaftBackendError{TenantID: tenantID, Database: db, Op: "purge-log", Err: err}
-	}
-	// Delete only inside this node's own volume pool or its node group root:
-	// a shard directory is resolved locally, so anything else is a path this
-	// node does not own, and is refused however the shard came to name it.
-	if err := f.requirePurgeablePath(rs.dataDir); err != nil {
-		return &RaftBackendError{TenantID: tenantID, Database: db, Op: "purge-data-dir", Err: err}
 	}
 	if err := os.RemoveAll(rs.dataDir); err != nil {
 		return &RaftBackendError{TenantID: tenantID, Database: db, Op: "purge-data-dir", Err: err}
@@ -2326,6 +2377,23 @@ func (s *placementRaftInfoSource) databaseInfo(tenantID, db string, ignoreFence 
 // means "no placement", which callers resolve through the local catalog. This
 // avoids two separate store.Get calls in Services (M2 optimization).
 func (s *placementRaftInfoSource) databaseAndPlacementInfo(tenantID, db string) (shardID uint64, dataDir string, p *placement.Placement, ok bool, err error) {
+	shardID, dataDir, p, _, ok, err = s.databaseAndPlacementLocation(tenantID, db)
+	return shardID, dataDir, p, ok, err
+}
+
+// databaseAndPlacementLocation is databaseAndPlacementInfo, also reporting
+// whether dataDir is the explicit data_dir the database's catalog record
+// names rather than the default under this node's tenant root. A purge
+// removes an explicit directory by its own rule (requireExplicitPurgeable).
+func (s *placementRaftInfoSource) databaseAndPlacementLocation(tenantID, db string) (shardID uint64, dataDir string, p *placement.Placement, explicitRoot, ok bool, err error) {
+	shardID, dataDir, p, ok, err = s.placementLocation(tenantID, db, &explicitRoot)
+	return shardID, dataDir, p, explicitRoot, ok, err
+}
+
+// placementLocation resolves the database's shard and this node's directory
+// for it from its placement entry, setting *explicitRoot when the directory
+// is the catalog record's explicit data_dir.
+func (s *placementRaftInfoSource) placementLocation(tenantID, db string, explicitRoot *bool) (shardID uint64, dataDir string, p *placement.Placement, ok bool, err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), s.timeout)
 	defer cancel()
 	p, err = s.store.Get(ctx, tenantID, db)
@@ -2385,6 +2453,7 @@ func (s *placementRaftInfoSource) databaseAndPlacementInfo(tenantID, db string) 
 				return 0, "", nil, false, err
 			}
 		}
+		*explicitRoot = true
 		return p.ShardID, filepath.Clean(explicit), p, true, nil
 	}
 	return p.ShardID, filepath.Join(tenantRoot, "databases", db), p, true, nil

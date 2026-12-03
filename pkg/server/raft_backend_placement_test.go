@@ -406,8 +406,11 @@ func TestPlacementInfoSource_PeerResolvesDefaultDataDirUnderItsOwnRoot(t *testin
 		},
 	}
 
-	shardID, dataDir, _, ok, err := src.databaseAndPlacementInfo("rt", "orders")
+	shardID, dataDir, _, explicitRoot, ok, err := src.databaseAndPlacementLocation("rt", "orders")
 	want := filepath.Join(peerRoot, "databases", "orders")
+	if explicitRoot {
+		t.Fatal("peer databaseAndPlacementLocation(orders) reported the default data_dir as explicit")
+	}
 	if err != nil || !ok || shardID != 7201 || dataDir != want {
 		t.Fatalf("peer databaseAndPlacementInfo(orders) = (%d, %q, ok %v, %v); want (7201, %q, true, nil)",
 			shardID, dataDir, ok, err, want)
@@ -454,9 +457,9 @@ func TestPlacementInfoSource_ExplicitDataDirFollowsIsolation(t *testing.T) {
 		t.Fatalf("dbInfo = %T, want *placementRaftInfoSource", f.dbInfo)
 	}
 	for _, id := range []string{"pfx", "bar"} {
-		_, dataDir, _, ok, err := src.databaseAndPlacementInfo(id, "orders")
-		if err != nil || !ok || dataDir != outside {
-			t.Fatalf("%s tenant: (%q, ok %v, %v); want the explicit %s honored", id, dataDir, ok, err, outside)
+		_, dataDir, _, explicitRoot, ok, err := src.databaseAndPlacementLocation(id, "orders")
+		if err != nil || !ok || dataDir != outside || !explicitRoot {
+			t.Fatalf("%s tenant: (%q, explicit %v, ok %v, %v); want the explicit %s honored and reported", id, dataDir, explicitRoot, ok, err, outside)
 		}
 	}
 	for _, id := range []string{"vol", "rt"} {
