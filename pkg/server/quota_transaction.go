@@ -40,6 +40,81 @@ type quotaTransactionService struct {
 	acct     *quota.Accountant
 	tenantID string
 	limit    int64
+	// prior reads the value a transactional delete is about to remove, so
+	// a successful delete gives its bytes back as quotaKVService.Delete
+	// does. Nil leaves deletes uncredited.
+	prior priorValueReader
+}
+
+// priorValueReader reads a key's current value; the tenant's KV servicer
+// under the quota wrapper satisfies it.
+type priorValueReader interface {
+	Get(ctx context.Context, key string) ([]byte, error)
+}
+
+// deletePriorSizes reads the current value size of every single-key delete
+// in either branch, before the transaction runs (the read-then-delete of
+// quotaKVService.Delete). A key that does not exist, or whose read fails,
+// is left out: nothing is credited for it. Range deletes are not read.
+func (s *quotaTransactionService) deletePriorSizes(ctx context.Context, branches ...[]service.Op) map[string]int64 {
+	if s.prior == nil {
+		return nil
+	}
+	var sizes map[string]int64
+	for _, ops := range branches {
+		for _, op := range ops {
+			if op.Type != service.OpDelete || op.RangeEnd != nil {
+				continue
+			}
+			key := string(op.Key)
+			if _, seen := sizes[key]; seen {
+				continue
+			}
+			v, err := s.prior.Get(ctx, key)
+			if err != nil || len(v) == 0 {
+				continue
+			}
+			if sizes == nil {
+				sizes = make(map[string]int64)
+			}
+			sizes[key] = int64(len(v))
+		}
+	}
+	return sizes
+}
+
+// creditDeletes gives back the prior bytes of the keys the branch that ran
+// deleted. Each key counts once, and a key the same branch also puts is not
+// credited: its put bytes stay charged for the value it leaves.
+func (s *quotaTransactionService) creditDeletes(sizes map[string]int64, ops []service.Op) {
+	if len(sizes) == 0 {
+		return
+	}
+	put := make(map[string]bool)
+	for _, op := range ops {
+		if op.Type == service.OpPut {
+			put[string(op.Key)] = true
+		}
+	}
+	var n int64
+	done := make(map[string]bool)
+	for _, op := range ops {
+		key := string(op.Key)
+		if op.Type != service.OpDelete || op.RangeEnd != nil || done[key] || put[key] {
+			continue
+		}
+		done[key] = true
+		n += sizes[key]
+	}
+	s.acct.Sub(s.tenantID, n)
+}
+
+// ranOps returns the branch a transaction response says ran.
+func ranOps(succeeded bool, successOps, failureOps []service.Op) []service.Op {
+	if succeeded {
+		return successOps
+	}
+	return failureOps
 }
 
 // Compile-time interface check.
@@ -140,6 +215,7 @@ func (s *quotaTransactionService) Execute(ctx context.Context, compares []servic
 	if err := s.reserve(ctx, n); err != nil {
 		return nil, err
 	}
+	sizes := s.deletePriorSizes(ctx, successOps, failureOps)
 	resp, err := s.inner.Execute(ctx, compares, successOps, failureOps)
 	if err != nil {
 		if !releasable(err) {
@@ -150,6 +226,7 @@ func (s *quotaTransactionService) Execute(ctx context.Context, compares []servic
 	}
 	if resp != nil {
 		s.settle(n, appliedPutBytes(resp.Succeeded, successOps, failureOps))
+		s.creditDeletes(sizes, ranOps(resp.Succeeded, successOps, failureOps))
 	}
 	return resp, nil
 }
@@ -161,6 +238,7 @@ func (s *quotaTransactionService) ExecuteWithMode(ctx context.Context, compares 
 	if err := s.reserve(ctx, n); err != nil {
 		return nil, err
 	}
+	sizes := s.deletePriorSizes(ctx, successOps, failureOps)
 	resp, err := s.inner.ExecuteWithMode(ctx, compares, successOps, failureOps, mode)
 	if err != nil {
 		if !releasable(err) {
@@ -171,6 +249,7 @@ func (s *quotaTransactionService) ExecuteWithMode(ctx context.Context, compares 
 	}
 	if resp != nil {
 		s.settle(n, appliedPutBytes(resp.Succeeded, successOps, failureOps))
+		s.creditDeletes(sizes, ranOps(resp.Succeeded, successOps, failureOps))
 	}
 	return resp, nil
 }

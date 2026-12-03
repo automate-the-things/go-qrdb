@@ -260,6 +260,79 @@ func TestQuotaTransactionService_ExecuteEntity_NotStoredErrorReleases(t *testing
 	}
 }
 
+// memTxnKV is an in-memory transaction service whose compares always hold,
+// with the Get a quotaTransactionService reads prior values through.
+type memTxnKV struct {
+	service.TransactionServicer
+	data map[string][]byte
+}
+
+func (m *memTxnKV) Get(_ context.Context, key string) ([]byte, error) {
+	v, ok := m.data[key]
+	if !ok {
+		return nil, errors.New("not found")
+	}
+	return v, nil
+}
+
+func (m *memTxnKV) Execute(_ context.Context, _ []service.Compare, successOps, _ []service.Op) (*service.TransactionResponse, error) {
+	for _, op := range successOps {
+		switch op.Type {
+		case service.OpPut:
+			m.data[string(op.Key)] = op.Value
+		case service.OpDelete:
+			delete(m.data, string(op.Key))
+		}
+	}
+	return &service.TransactionResponse{Succeeded: true}, nil
+}
+
+func (m *memTxnKV) ExecuteWithMode(ctx context.Context, compares []service.Compare, successOps, failureOps []service.Op, _ writemode.Mode) (*service.TransactionResponse, error) {
+	return m.Execute(ctx, compares, successOps, failureOps)
+}
+
+// TestQuotaTransactionService_DeletesCreditStorage fills a tenant's quota
+// with staged keys, deletes them through transactions (the stage cleanup
+// and sweep path), and checks the bytes come back: a later write fits.
+func TestQuotaTransactionService_DeletesCreditStorage(t *testing.T) {
+	for _, withMode := range []bool{false, true} {
+		inner := &memTxnKV{data: map[string][]byte{}}
+		acct, _ := newTestAccountant(t, nil)
+		tx := newQuotaTransactionService(inner, acct, "t1", 100)
+		tx.prior = inner
+		ctx := context.Background()
+		exec := func(ops []service.Op) error {
+			if withMode {
+				_, err := tx.ExecuteWithMode(ctx, nil, ops, nil, writemode.Mode(0))
+				return err
+			}
+			_, err := tx.Execute(ctx, nil, ops, nil)
+			return err
+		}
+		var dels []service.Op
+		for _, k := range []string{"stage/1", "stage/2", "stage/3", "stage/4"} {
+			if err := exec([]service.Op{{Type: service.OpPut, Key: []byte(k), Value: make([]byte, 25)}}); err != nil {
+				t.Fatalf("stage put %s: %v", k, err)
+			}
+			dels = append(dels, service.Op{Type: service.OpDelete, Key: []byte(k)})
+		}
+		if err := exec([]service.Op{{Type: service.OpPut, Key: []byte("page"), Value: make([]byte, 10)}}); err == nil {
+			t.Fatal("put over a full quota succeeded, want a quota refusal")
+		}
+		// A repeated key and a key that never existed credit nothing more.
+		dels = append(dels, dels[0], service.Op{Type: service.OpDelete, Key: []byte("stage/absent")})
+		if err := exec(dels); err != nil {
+			t.Fatalf("delete stages: %v", err)
+		}
+		if got := acct.Usage("t1"); got != 0 {
+			t.Fatalf("usage after deleting every stage = %d, want 0", got)
+		}
+		if err := exec([]service.Op{{Type: service.OpPut, Key: []byte("page"), Value: make([]byte, 10)}}); err != nil {
+			t.Fatalf("put after the stages were deleted: %v", err)
+		}
+	}
+}
+
 // ---------------------------------------------------------------------------
 // quota_batch.go — ExecuteWithMode, ExecuteEntity, ImportCommit
 // ---------------------------------------------------------------------------
