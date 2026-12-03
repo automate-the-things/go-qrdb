@@ -272,11 +272,21 @@ func StandaloneTenantHooks(barriers *seal.BarrierRegistry, hosts *TenantHostRegi
 			if hosts != nil {
 				errs = append(errs, hosts.Close(tenantID))
 			}
+			// Reverse the registration fully, as DestroyTenant does: the
+			// barrier and its per-tenant store close (ReleaseTenant), the
+			// data roots go, and last the records naming them -- the
+			// barrier posture, the volume assignment and its capacity
+			// reservation (DropTenantRecords) -- so a retry, or a tenant
+			// created later under the id, finds nothing of this one.
 			roots, rerr := barriers.TenantDataRootCandidates(ctx, tenantID)
-			errs = append(errs, rerr, barriers.RemoveTenant(tenantID))
+			errs = append(errs, rerr)
+			if err := barriers.ReleaseTenant(ctx, tenantID); err != nil && !errors.Is(err, seal.ErrTenantNotFound) {
+				errs = append(errs, err)
+			}
 			for _, root := range roots {
 				errs = append(errs, barriers.RemoveDataRoot(ctx, root))
 			}
+			errs = append(errs, barriers.DropTenantRecords(ctx, tenantID))
 			return errors.Join(errs...)
 		},
 	}
