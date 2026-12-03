@@ -277,6 +277,53 @@ func TestHostVectorStorage_InactiveMetadataMergeGateProposesNoUpdate(t *testing.
 	}
 }
 
+// A namespace patch carries only the patched keys, which a replica from
+// before the metadata-merge gate applies as a replace: with the gate
+// inactive the patch is refused and nothing is proposed.
+func TestHostVectorStorage_InactiveMetadataMergeGateProposesNoPatch(t *testing.T) {
+	ctx := context.Background()
+	eng, err := engine.NewMVCCEngine(memory.NewStorage())
+	if err != nil {
+		t.Fatalf("NewMVCCEngine: %v", err)
+	}
+	host := &vectorGateHost{Host: backend.NewLocalBackend(eng), enabled: true, mergeOff: true}
+	stg, ok := service.NewHostVectorStorage(host, shard.ShardKV).(interface {
+		vectorstorage.Storage
+		PatchNamespace(ctx context.Context, namespace string, indexConfig, metadata map[string]string, updatedAt int64) error
+	})
+	if !ok {
+		t.Fatal("host vector storage has no PatchNamespace")
+	}
+	if err := stg.CreateNamespace(ctx, &vectorstorage.NamespaceInfo{Name: "ns", Dimension: 2}); err != nil {
+		t.Fatalf("CreateNamespace: %v", err)
+	}
+	before := host.proposals
+	calls := map[string]func() error{
+		"PatchNamespace": func() error {
+			return stg.PatchNamespace(ctx, "ns", nil, map[string]string{"a": "1"}, 2)
+		},
+		"UpdateNamespace": func() error {
+			return stg.UpdateNamespace(ctx, "ns", &vectorstorage.NamespaceUpdate{Metadata: map[string]string{"a": "1"}, UpdatedAt: 2})
+		},
+	}
+	for name, call := range calls {
+		var notActive *feature.NotActiveError
+		if err := call(); !errors.As(err, &notActive) || notActive.Feature != featuregate.VectorMetadataMerge {
+			t.Fatalf("%s with the gate inactive: err = %v, want *feature.NotActiveError for %s", name, err, featuregate.VectorMetadataMerge)
+		}
+	}
+	if host.proposals != before {
+		t.Fatalf("%d namespace patches reached the host with the metadata-merge gate inactive", host.proposals-before)
+	}
+	host.mergeOff = false
+	if err := stg.PatchNamespace(ctx, "ns", nil, map[string]string{"a": "1"}, 2); err != nil {
+		t.Fatalf("PatchNamespace with the gate active: %v", err)
+	}
+	if host.proposals == before {
+		t.Fatal("PatchNamespace with the gate active proposed nothing")
+	}
+}
+
 func TestHostVectorStorage_RestartFindsTheNamespace(t *testing.T) {
 	ctx := context.Background()
 	stg := memory.NewStorage()

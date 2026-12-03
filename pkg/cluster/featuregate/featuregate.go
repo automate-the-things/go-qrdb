@@ -280,7 +280,11 @@ const VectorManhattan feature.Feature = "vector-manhattan"
 // flag byte as the start of the metadata block, so it would apply a
 // different metadata set than its up-to-date peers. A metadata update is
 // refused with a typed failed-precondition error until every replica of the
-// group advertises it (docs/vectors/architecture.md).
+// group advertises it (docs/vectors/architecture.md). It also marks the
+// merge apply of OpVectorIndexReconfigure: a namespace patch
+// (PatchNamespace) carries only the patched keys, which a binary from
+// before it applies as a replace of the namespace's index parameters, so a
+// patch is refused the same way until every replica advertises it.
 const VectorMetadataMerge feature.Feature = "vector-metadata-merge"
 
 // CommandCaps is the admission cap a capped command carries: the
