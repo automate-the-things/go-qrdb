@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -281,5 +282,27 @@ func TestOperatorIdentityAccess_PolicyReadFailureIsUnavailable(t *testing.T) {
 				t.Fatalf("unresolved access classified %v, want unavailable", got)
 			}
 		})
+	}
+}
+
+// TestAuthorizeOperatorIdentityAccess_NilAuthorizerRefusesCrossTenant is
+// #1576 Codex P0: with no auth middleware (an MCP server registers the
+// identity tools without one), a qualifier naming another tenant is
+// refused, not bound to the request unauthenticated and unrecorded. The
+// caller's own tenant, or no qualifier, is unchanged.
+func TestAuthorizeOperatorIdentityAccess_NilAuthorizerRefusesCrossTenant(t *testing.T) {
+	var m *AuthMiddleware
+	in := tenant.WithTenantID(context.Background(), "globex")
+
+	_, err := m.AuthorizeOperatorIdentityAccess(in, "acme", permission.UsersReadTenant)
+	var refused *OperatorAccessNoAuthorizerError
+	if !errors.As(err, &refused) || !errors.Is(err, auth.ErrUnauthorized) {
+		t.Fatalf("nil authorizer, cross-tenant = %v; want *OperatorAccessNoAuthorizerError (unauthorized)", err)
+	}
+	for _, target := range []string{"", "globex"} {
+		ctx, err := m.AuthorizeOperatorIdentityAccess(in, target, permission.UsersReadTenant)
+		if err != nil || tenant.FromContext(ctx) != "globex" {
+			t.Fatalf("nil authorizer, target %q = %v (tenant %q); want the caller's own tenant", target, err, tenant.FromContext(ctx))
+		}
 	}
 }
