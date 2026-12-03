@@ -3045,23 +3045,24 @@ jobs:
         run: scripts/ci-sweep-volumes.sh
 
   # CUSTOMIZE (go-qrdb, #674): the self-spawned integration suites, one
-  # feature list per shard; `make -s print-integration-features` is every
-  # feature, each in exactly one shard (test/buildgates/feature_jobs_gate_test.go).
-  # Every feature in a shard runs `make integration-test IT_FEATURE=<feature>`
-  # in the hardened integration container, past a failing one. The shard
-  # loads the integration image docker-build built (IT_PREBUILT=1), never
-  # builds one. The longest shard measured 21.2 minutes (run 76127); at a 4x
-  # slowdown it fits the 120-minute limit.
+  # feature per job (Tenant 15:39Z order, 2026-12-02); `make -s
+  # print-integration-features` is every feature, each in exactly one job here
+  # or in integration-cluster (test/buildgates/feature_jobs_gate_test.go).
+  # Each job runs `make integration-test IT_FEATURE=<feature>` for its one
+  # feature in the hardened integration container. The job loads the
+  # integration image docker-build built (IT_PREBUILT=1), never builds one.
+  # The longest feature, barrier-seal, measures about 580 s; at a 4x
+  # slowdown it fits the 120-minute limit with room to spare.
   integration-features:
-    name: Integration (shard ${{ matrix.shard }})
+    name: Integration (${{ matrix.feature }})
     runs-on: ${{ fromJSON(needs.preflight.outputs.runner_docker) }}   # v1.48 (ruling 1024)
     if: ${{ ((github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && needs.preflight.outputs.docs_only != 'true' && needs.docker-build.outputs.it_image != '') && !github.event.pull_request.draft }}   # ruling 214
-    needs: [docker-build, test-typescript, preflight]
+    needs: [docker-build, preflight]
     timeout-minutes: 120
     env:
       CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}   # #1593: the LAN CI registry
-      IT_PROJECT: qrdb-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}
-      IT_FEATURES: ${{ matrix.features }}
+      IT_PROJECT: qrdb-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.feature }}
+      IT_FEATURES: ${{ matrix.feature }}
       # CUSTOMIZE (go-qrdb): IT_IMAGE is not set here. The load step writes it
       # to GITHUB_ENV; an empty IT_IMAGE in the job environment would reach
       # make as a defined, empty variable and override its own default.
@@ -3069,18 +3070,45 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - shard: 1
-            features: audit databases distributed-locks multi-tenancy time-series
-          - shard: 2
-            features: backup-restore capabilities ceremony firstboot tenant-dek
-          - shard: 3
-            features: barrier-seal certificate-authority guarded-swap key-wrapping rag trust-anchors watch
-          - shard: 4
-            features: api-server auth-factors replica-forwarding run-modes secondary-indexes storage-engines volume-pools
-          - shard: 5
-            features: collections embeddings identity-rbac key-value rate-limit shamir-custody vectors
-          - shard: 6
-            features: coordination credentials etcd-compatibility leases row-locking sql transactions trust-bootstrap
+          - feature: api-server
+          - feature: audit
+          - feature: auth-factors
+          - feature: backup-restore
+          - feature: barrier-seal
+          - feature: capabilities
+          - feature: ceremony
+          - feature: certificate-authority
+          - feature: collections
+          - feature: coordination
+          - feature: credentials
+          - feature: databases
+          - feature: distributed-locks
+          - feature: embeddings
+          - feature: etcd-compatibility
+          - feature: firstboot
+          - feature: guarded-swap
+          - feature: identity-rbac
+          - feature: key-value
+          - feature: key-wrapping
+          - feature: leases
+          - feature: multi-tenancy
+          - feature: rag
+          - feature: rate-limit
+          - feature: replica-forwarding
+          - feature: row-locking
+          - feature: run-modes
+          - feature: secondary-indexes
+          - feature: shamir-custody
+          - feature: sql
+          - feature: storage-engines
+          - feature: tenant-dek
+          - feature: time-series
+          - feature: transactions
+          - feature: trust-anchors
+          - feature: trust-bootstrap
+          - feature: vectors
+          - feature: volume-pools
+          - feature: watch
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
@@ -3157,12 +3185,12 @@ jobs:
           [ "$PULLED" = true ] || scripts/ci-image.sh load "$RUNNER_TEMP/it-image" "$IMAGE" "$ID"
           echo "IT_IMAGE=$ID" >> "$GITHUB_ENV"
 
-      - name: Integration tests (shard ${{ matrix.shard }})
+      - name: Integration tests (${{ matrix.feature }})
         run: make integration-test-features IT_FEATURES="$IT_FEATURES" IT_FEATURES_IN=image IT_PROJECT="$IT_PROJECT" IT_PREBUILT=1
 
-      # integration-test downs its own stack; this covers a cancelled shard.
+      # integration-test downs its own stack; this covers a cancelled job.
       # docker-down-it also sweeps the stale volumes of runs whose runner died.
-      - name: Tear down (shard ${{ matrix.shard }})
+      - name: Tear down (${{ matrix.feature }})
         if: always()
         run: make docker-down-it IT_PROJECT="$IT_PROJECT"
 
@@ -3174,14 +3202,14 @@ jobs:
   # nodes that form a Raft cluster (clustering) and prove it holds
   # (cluster-verification), run on every pull request, in the code tier, so
   # no change merges without a cluster formed on its head. They run here and
-  # in no shard of integration-features, so each still runs once per run;
-  # feature_jobs_gate_test.go holds this job to the shards' step layout,
+  # in no job of integration-features, so each still runs once per run;
+  # feature_jobs_gate_test.go holds this job to the feature jobs' step layout,
   # image hand-off, teardown and project-name rules.
   integration-cluster:
     name: Integration (cluster)
     runs-on: ${{ fromJSON(needs.preflight.outputs.runner_docker) }}   # v1.48 (ruling 1024)
     if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.docker-build.outputs.it_image != '') && !github.event.pull_request.draft }}   # ruling 214; v1.29.2
-    needs: [docker-build, test-typescript, preflight]
+    needs: [docker-build, preflight]
     timeout-minutes: 120
     env:
       CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}   # #1593: the LAN CI registry
@@ -3288,7 +3316,7 @@ jobs:
     name: Integration (standalone stack)
     runs-on: ${{ fromJSON(needs.preflight.outputs.runner_docker) }}   # v1.48 (ruling 1024)
     if: ${{ ((github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && needs.preflight.outputs.docs_only != 'true' && needs.docker-build.outputs.it_image != '') && !github.event.pull_request.draft }}   # ruling 214
-    needs: [docker-build, test-typescript, preflight]
+    needs: [docker-build, preflight]
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
