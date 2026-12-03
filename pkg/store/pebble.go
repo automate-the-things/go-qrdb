@@ -1113,10 +1113,12 @@ func (s *PebbleStateMachine) getStagedKey(rd storage.Reader, key []byte) ([]byte
 
 // getKey retrieves a single key's value, returning a defensive copy.
 func (s *PebbleStateMachine) getKey(rd storage.Reader, key []byte) ([]byte, error) {
-	// The empty key is never stored; the storage refuses it as a key, so
-	// it is answered as absent here, as every other unwritten key is.
+	// A put may store a record under the zero-length key, which the storage
+	// reader refuses as a key. Every caller holds s.mu and the seal admission
+	// rd was opened with, so the drain waits for this read too: it is served
+	// from the database directly (#1804).
 	if len(key) == 0 {
-		return nil, &kv.KeyNotFoundError{Key: string(key)}
+		return s.getEmptyKey()
 	}
 	val, err := rd.Get(key)
 	if err != nil {
@@ -1126,6 +1128,24 @@ func (s *PebbleStateMachine) getKey(rd storage.Reader, key []byte) ([]byte, erro
 		return nil, &kv.KeyNotFoundError{Key: string(key)}
 	}
 	return val, nil
+}
+
+// getEmptyKey reads the record stored under the zero-length key. The caller
+// holds s.mu (read) and a seal admission on s.seals.
+func (s *PebbleStateMachine) getEmptyKey() ([]byte, error) {
+	val, closer, err := s.db.Get([]byte{})
+	if err != nil {
+		if errors.Is(err, pebble.ErrNotFound) {
+			return nil, &kv.KeyNotFoundError{}
+		}
+		return nil, &ReadError{Err: err}
+	}
+	out := bytes.Clone(val)
+	if out == nil {
+		out = []byte{}
+	}
+	_ = closer.Close()
+	return out, nil
 }
 
 // BytesLookup performs a zero-allocation byte-slice lookup for the NALookup
