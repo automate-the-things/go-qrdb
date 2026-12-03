@@ -71,8 +71,8 @@ standalone embedded node, accepts it.
 |---|---|---|---|
 | `--barrier-strategy` | string | `passphrase` | `none \| passphrase` (`shamir` is refused — use `init-shamir`) |
 | `--passphrase` | string | — | **required** for `passphrase`; **rejected** for `none` |
-| `--so-pin` | string | — | Security Officer PIN; **requires `--user-pin`** |
-| `--user-pin` | string | — | User PIN; **requires `--so-pin`** |
+| `--so-pin-file` | string | — | Security Officer PIN; **requires `--user-pin-file`** |
+| `--user-pin-file` | string | — | User PIN; **requires `--so-pin-file`** |
 
 Local validation: `--barrier-strategy shamir` is refused with an
 `InvalidArgError` (a Shamir barrier is initialized with `init-shamir`); a PIN
@@ -96,7 +96,7 @@ put under Shamir custody by `qrdb init --barrier-strategy shamir`. See
 | `--threshold` | int | minimum holders to unseal (M) |
 | `--total` | int | N — must equal the number of enrolled holders |
 | `--policy` | string | factor policy: `designated` (default) or `any-enrolled` |
-| `--so-pin` / `--user-pin` | string | same dual-control rule as `init` |
+| `--so-pin-file` / `--user-pin-file` | string | same dual-control rule as `init` |
 
 There is no secret to supply: the barrier generates its keys. **The response
 is share-free.** One envelope is sealed to each enrolled holder, who claims it
@@ -135,7 +135,7 @@ passphrase. The root key and the data are unchanged; the next unseal takes
 is refused with `supplied credentials do not match the barrier's current key`
 and writes nothing. Requires `seal:rekey` and the Security Officer PIN, which
 every transport verifies before the barrier is reached, as for `barrier seal`
-and `barrier rekey`: once an SO PIN is provisioned, `--so-pin` is required, and
+and `barrier rekey`: once an SO PIN is provisioned, `--so-pin-file` is required, and
 a missing or wrong one is refused with nothing written. A node with no PIN
 backend refuses the change outright (`pin: no PIN backend configured`).
 
@@ -143,10 +143,10 @@ backend refuses the change outright (`pin: no PIN backend configured`).
 |---|---|---|
 | `--current` | string | yes |
 | `--next` | string | yes |
-| `--so-pin` | string | once an SO PIN is provisioned |
+| `--so-pin-file` | string | once an SO PIN is provisioned |
 
 ```bash
-qrdb barrier change-passphrase --current '<current>' --next '<next>' --so-pin "$SO_PIN"
+qrdb barrier change-passphrase --current '<current>' --next '<next>' --so-pin-file "$SO_PIN_FILE"
 ```
 
 `TestBarrierCLI_ChangePassphrase_PerProtocol` drives it on REST, gRPC, QUIC,
@@ -166,7 +166,7 @@ seal` behave the same way for their barriers. See
 
 | Flag | Type | Meaning |
 |---|---|---|
-| `--so-pin` | string | **required** once an SO PIN is provisioned; refused with no PIN backend |
+| `--so-pin-file` | string | **required** once an SO PIN is provisioned; refused with no PIN backend |
 | `-y`, `--assume-yes` | bool | skip the interactive confirmation |
 
 A Shamir barrier refuses a single-caller seal: M holders seal it with
@@ -190,7 +190,7 @@ Prompts for confirmation on a TTY; pass `-y` from scripts.
 
 ```bash
 qrdb barrier seal -y
-qrdb barrier seal --so-pin SO123 --assume-yes
+qrdb barrier seal --so-pin-file so.pin --assume-yes
 ```
 
 ## `qrdb barrier cluster-unseal`
@@ -221,7 +221,7 @@ previously distributed shares are cryptographically revoked.** Flags and the
 revocation form are in [../shamir-custody/cli.md](../shamir-custody/cli.md).
 
 ```bash
-qrdb barrier rekey --threshold 3 --so-pin "$SO_PIN"
+qrdb barrier rekey --threshold 3 --so-pin-file "$SO_PIN_FILE"
 ```
 
 ## `qrdb barrier enable-encryption`

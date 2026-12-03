@@ -121,7 +121,7 @@ other whole-tree test/buildgates gates this file already tracks.
 | `scripts/touched-features.sh` (`make test-touched-features`) | `touched-features.sh <base> <tip>` (HEAD must be `<tip>`, else exit 2) or `--files` (paths on stdin) prints, sorted, the features whose `make integration-test-<feature>` the diff needs, read from `features.mk` only through `make -s print-integration-feature-map`; a mapped file also selects the features of every other mapped file that names one of its top-level identifiers (a helper it declares), and an unmapped file naming one prints `ALL`; a path outside every feature's file list (a Go package, `Makefile`, `features.mk`, `.github`, `scripts`, `go.mod`) prints `ALL`, and a docs-only diff (ci.yml's `DOCS_ONLY_PATTERN`) prints nothing. It selects targets only: the section 4 gate that every feature has a target is `make check-integration-feature-coverage`, below |
 | `scripts/touched-packages.sh` (`make test-touched-packages`) | same arguments; prints, as `./<dir>` for `make test-pkg PKG=`, the root-module packages the diff changed and their direct importers (`Imports`, `TestImports`, `XTestImports` read under `make -s print-build-tags` and under each `make -s print-optional-test-tags` tag, today `qrdb_fts`); a selected package with files behind such a tag also prints `./<dir> WITH_<FLAG>=1` (e.g. `./pkg/fts WITH_QRDB_FTS=1`), which `make test-pkg PKG=` compiles with the tag added to `BUILD_TAGS` (also when `GO_BUILD_TAGS` overrides the composed set); a renamed file counts at both ends (`git diff --no-renames`); a `.go` path whose directory holds no `.go` file (a deleted package), `go.mod`, `go.sum` or `Makefile` prints `ALL`, nested modules (`sdk/go` and the rest with their own `go.mod`; a `go.mod` under `testdata/` is a fixture and counts for its owning package) and docs-only paths print nothing; a `go list` that fails under any of those tag sets exits 2 and prints nothing |
 | `test/buildgates/feature_integration_coverage_test.go` (`make check-integration-feature-coverage`) | every `docs/*/architecture.md` folder has a `features.mk` entry, and every non-Docker integration `Test` function is named by some feature's file list |
-| `Makefile` — `INT_FEATURES`, `print-integration-features` | every feature whose `features.mk` entry maps at least one file, sorted: the features CI's `integration-features` shards run, each in one shard. `make -s print-integration-features` prints them |
+| `Makefile` — `INT_FEATURES`, `print-integration-features` | every feature whose `features.mk` entry maps at least one file, sorted: the features CI's `integration-features` legs run, one leg each, but for `integration-cluster`'s. `make -s print-integration-features` prints them |
 | `Makefile` — `print-integration-feature-map` | one line per feature in `INT_FEATURES`: the feature, then the `test/integration` files its `integration-test-<feature>` selects; `scripts/touched-features.sh` reads the table through it, never a copy |
 | `Makefile` — `integration-test-features` | runs each feature in `IT_FEATURES` past a failing one, prints a PASS/FAIL line with seconds per feature and a summary naming the failures, and fails if any failed; an unknown name is a FAIL. `IT_FEATURES_IN=host` (default) runs `integration-test-feature`, `image` runs `integration-test IT_FEATURE=<f>` |
 | `test/buildgates/feature_jobs_gate_test.go` (also run by `make check-integration-feature-coverage`) | ci.yml's `integration-features` matrix is only `include` entries, each exactly a literal `shard` name (unique) and a non-empty literal `features` list, and the lists together name every feature of `make -s print-integration-features` exactly once and nothing else (a missing, duplicated or unknown feature fails with the feature and its fix), and that list is exactly the `features.mk` entries that map a file; each shard needs `docker-build` and runs, after the checkout, the "Mask the forge credentials" step first and "Free the runner's disk" (neither runs `make`), the download of the `it-image` artifact to `$RUNNER_TEMP/it-image` (after the LAN CI registry pull `pull_it`, and skipped when it pulled), `scripts/ci-image.sh load` behind `[ "$PULLED" = true ] ||` with `IMAGE` and `ID` bound to `docker-build`'s `it_image` and `it_id` handing the verified image ID, never the tag, on as `IT_IMAGE`, `make integration-test-features IT_FEATURES="$IT_FEATURES" IT_FEATURES_IN=image IT_PROJECT="$IT_PROJECT" IT_PREBUILT=1` with `IT_FEATURES: ${{ matrix.features }}` in the job env, and `make docker-down-it` under `always()`, with an `IT_PROJECT` that starts `qrdb-ci-` and carries the run, the attempt and the shard, and no job-level `IT_IMAGE`; `make -s it-image` prints a stable `qrdb-ci-it:<16-hex hash>`, `make docker-down-it` removes no image, and a concurrent load of the image does not make `make docker-build-it` fail; `timeout-minutes` is 120; `fail-fast` is `false`; the job carries the full-tier `if:`; ci.yml runs on push and pull_request. Each rule has a fixture mutation that must redden it |
@@ -311,7 +311,7 @@ the `fips` legs, which take the toolchain image; `image`, in the code tier
 (the build-tag assertion, the builds and, in the full tier, the linux/arm64
 release cross-build, security and the trivy image scan), which takes the
 toolchain image and, in the full tier, the integration image; the
-`integration-features` shards and, in the code tier, `integration-cluster`,
+`integration-features` legs and, in the code tier, `integration-cluster`,
 which take the integration image; and the soak. The ci-template runs the stages but lint-gates in one image job; this
 repository splits it because together the stages outlast one job's limit,
 and each job has a limit sized to its own stages (architecture.md, "CI
@@ -414,7 +414,7 @@ Last, in the full tier only,
 `make trivy-image TRIVY_IMAGE_INPUT=it-image.tar` scans the
 integration image the job loaded, saved to `it-image.tar` by the
 content-hash tag whose ID `scripts/ci-image.sh load` checked, so the scan
-reads the bytes the shards run, and fails on a fixable HIGH or CRITICAL
+reads the bytes the integration legs run, and fails on a fixable HIGH or CRITICAL
 finding; the job removes the tarball under `always()`.
 It takes the two image-only flags of handbook `devops.md` §8:
 `--ignore-unfixed`, because a base image carries advisories with no fixed
@@ -469,15 +469,15 @@ one machine still need distinct `INT_PROJECT` values.
 
 CI runs the self-spawned integration suites (`test/integration`, no
 Docker) as `integration-features` in
-`.github/workflows/ci.yml`: six matrix legs, the shards, each carrying a
-literal feature list (`features:` in its `include` entry, handed to the step
-as `IT_FEATURES`) and running
+`.github/workflows/ci.yml`: one matrix leg per feature, each carrying its
+literal feature (`feature:` in its `include` entry, which also names the job
+`Integration (<feature>)`, handed to the step as `IT_FEATURES`) and running
 `make integration-test-features IT_FEATURES="$IT_FEATURES" IT_FEATURES_IN=image IT_PROJECT="$IT_PROJECT" IT_PREBUILT=1`.
 That target runs `make integration-test IT_FEATURE=<feature>` for each feature
 in the list, one after another, with `make -k` semantics: a failing feature
 does not stop the rest, each prints `==> integration-test-features: PASS|FAIL
 <feature> <seconds>s` as it ends, a summary repeats every line and names the
-failing features, and the shard fails if any failed. A name that is not a
+failing features, and the leg fails if any failed. A name that is not a
 feature with integration tests is a FAIL, not a zero-test pass. On a host,
 `make integration-test-features IT_FEATURES="<feature> ..."` (the default
 `IT_FEATURES_IN=host`) runs the same loop over `make integration-test-<feature>`.
@@ -486,7 +486,7 @@ has no `make`; each feature is its own `compose run` in it.
 
 `make integration-test IT_FEATURE=<feature>` runs on the integration image
 (`build/docker/devcontainer/Dockerfile`, stage `integration`: base plus the
-source) that `docker-build` built and uploaded and the shard loaded from the
+source) that `docker-build` built and uploaded and the leg loaded from the
 `it-image` artifact, its ID checked ("The CI image", above). That target
 runs the feature's selection, the
 same one `make integration-test-<feature>` runs on a host, inside the hardened
@@ -502,66 +502,43 @@ one per transport: a single-node test whose daemon shares no port or path
 with another calls `t.Parallel()`, and a per-protocol test whose subtests
 each need a fresh daemon (an init, seal or drain is one-shot) runs those
 subtests in parallel, while a per-protocol test whose subtests are
-independent shares one daemon across every transport. The shards run in
+independent shares one daemon across every transport. The legs run in
 parallel, each under its own `timeout-minutes: 120`, and
-`feature_jobs_gate_test.go` refuses any other limit. The longest
-shard measured 21.2 minutes (run 76127) on the self-hosted runners; planned
-at a 4x slowdown on a 4-vCPU hosted runner that is about 85 minutes, inside
-the limit. `GOMAXPROCS` reaches `go test`, the harness's `go build` and every
+`feature_jobs_gate_test.go` refuses any other limit. The longest feature,
+`barrier-seal`, measures about 580 s on the self-hosted runners; planned at a
+4x slowdown on a 4-vCPU hosted runner that is under 40 minutes, inside the
+limit. `GOMAXPROCS` reaches `go test`, the harness's `go build` and every
 spawned qrdbd through the compose `integration` service, and the per-feature
-`go test` takes `-p 4` (the Makefile's `INT_PROCS`, #1286); a shard runs one
+`go test` takes `-p 4` (the Makefile's `INT_PROCS`, #1286); a leg runs one
 package, so `-p` bounds only its build. The selection's per-package budget is
 `GOTEST_TIMEOUT`, 30 minutes. A
-feature whose `features.mk` entry is empty is in no shard: it would run zero
-tests and pass. `fail-fast` is `false`, so one red shard does not cancel the
+feature whose `features.mk` entry is empty is in no leg: it would run zero
+tests and pass. `fail-fast` is `false`, so one red leg does not cancel the
 others.
 
-Sharding exists because each leg pays the checkout, the credential mask, the
-disk cleanup, the image download and load, and the teardown before and after
-its tests: with one leg per feature, a feature whose tests take a quarter of a
-minute held a runner for well over a minute. The lists are
-balanced longest-first by the per-feature job times of main run 65165, with
-setup assumed to be about 60 s of each leg (counted once per shard) and
-`barrier-seal` taken at its first-attempt 300 s rather than the 585 s its
-rerun recorded. `rate-limit`, added after that run, is counted at the 24 s its
-test took in a lane, in shard 5, then the shard with the least expected time. `sqlite-vfs`, added
-after that run, is in shard 2, then tied with shard 4 for the least expected
-time; it is not yet timed, so shard 2's expected time leaves it out:
+The job ran six shards of five to eight features each until the Tenant
+15:39Z order (2026-12-02): a shard paid each leg's setup (the checkout, the
+credential mask, the disk cleanup, the image download and load, and the
+teardown) once, but the run's wall time was its slowest shard, about nine and
+a half minutes plus setup. One leg per feature spends more runner slots on
+setup and makes the job as long as its slowest feature, `barrier-seal`.
 
-| Shard | Features | Expected (s) | Limit |
-|---|---|---|---|
-| 1 | audit databases distributed-locks multi-tenancy time-series | 552 | 120 min |
-| 2 | backup-restore capabilities ceremony firstboot sqlite-vfs tenant-dek | 551 | 120 min |
-| 3 | barrier-seal certificate-authority guarded-swap key-wrapping rag trust-anchors watch | 563 | 120 min |
-| 4 | api-server auth-factors replica-forwarding run-modes secondary-indexes storage-engines volume-pools | 551 | 120 min |
-| 5 | collections embeddings identity-rbac key-value rate-limit shamir-custody vectors | 574 | 120 min |
-
-`clustering` and `cluster-verification`, the multi-node suites, left shards 2
-and 5 for `integration-cluster` (#1749), one code-tier leg with the shards'
+`clustering` and `cluster-verification`, the multi-node suites, run in
+`integration-cluster` (#1749), one code-tier leg with the feature legs'
 steps, its own 120-minute limit and the `-cluster` compose project, so every
-pull request forms a Raft cluster before it merges. The Expected column above
-is the balance as measured, with those two suites still in it; rebalance from
-the next full-tier run's PASS lines.
-| 6 | coordination credentials etcd-compatibility leases row-locking sql transactions trust-bootstrap | 562 | 120 min |
+pull request forms a Raft cluster before it merges.
 
-That run's 40 feature legs held 5654 slot-seconds (1.57 slot-hours; 5369, or
-1.49, with `barrier-seal` at 300 s); the six shards are expected to hold 3353
-(0.93 slot-hours), with the wall time of the job going from its slowest leg
-to its slowest shard, about nine and a half minutes. A new feature goes in the
-`features:` of the shard with the least expected time; rebalance when a
-shard's measured time drifts well past the others.
-
-Each shard names its own compose project, `IT_PROJECT`, from the run, the
-attempt and the shard, under the `qrdb-ci-` prefix. The image is the
-opposite: every shard of a run runs the one image `docker-build` built,
+Each leg names its own compose project, `IT_PROJECT`, from the run, the
+attempt and the feature, under the `qrdb-ci-` prefix. The image is the
+opposite: every leg of a run runs the one image `docker-build` built,
 `qrdb-ci-it:<hash>` (`make -s it-image`), whose hash covers the build
 arguments that change the image and the build context (the commit's tree,
 plus, on a dirty checkout, the diff and the untracked files `.gitignore` does
 not exclude). With `IT_PREBUILT=1`, `make integration-test` builds nothing: it
 requires that tag on the daemon and fails, naming `scripts/ci-image.sh load`,
-when it is not there. So a shard never runs a tree it built itself.
+when it is not there. So a leg never runs a tree it built itself.
 
-Each shard runs, after the checkout, "Mask the forge credentials", which
+Each leg runs, after the checkout, "Mask the forge credentials", which
 registers every `GIT_CONFIG_*` value, and the token inside any URL among
 them, with `::add-mask::` before any step can print one; "Free the runner's
 disk"; the download of the `it-image` artifact to `$RUNNER_TEMP/it-image`;
@@ -569,9 +546,9 @@ disk"; the download of the `it-image` artifact to `$RUNNER_TEMP/it-image`;
 `IMAGE` and `ID` bound to `docker-build`'s `it_image` and `it_id`, which
 hands the verified image ID (never the tag, which another job on a shared
 daemon can retag) on as `IT_IMAGE`;
-`make integration-test-features ... IT_PREBUILT=1`, every feature of the
-shard; and, under `if: always()`, `make docker-down-it`, which removes the
-shard's project and never the image. No workflow runs `docker compose`
+`make integration-test-features ... IT_PREBUILT=1`, the leg's feature;
+and, under `if: always()`, `make docker-down-it`, which removes the
+leg's project and never the image. No workflow runs `docker compose`
 itself (`integration_image_tag_test.go`); `feature_jobs_gate_test.go`
 requires those steps in that order, the mask and the disk cleanup running no
 `make`, the toolchain artifact or image never standing in for the
@@ -584,14 +561,15 @@ as `integration-test-<feature>` does. On a host, `make integration-test-<feature
 and `make integration-down-<feature>` still run a feature without Docker;
 `integration_job_names_test.go` holds those two goals to one set of names.
 
-The union of the shard lists and `integration-cluster`'s `IT_FEATURES` is
+The union of the legs' features and `integration-cluster`'s `IT_FEATURES` is
 `make -s print-integration-features`, each feature in exactly one leg. The handbook's rule is to write matrices
 literally (devops.md §1, "Write matrices literally"), so a reviewer reads the
-shards in the diff, and ci.yml spells the lists out and `test/buildgates/feature_jobs_gate_test.go` fails on a feature
-no shard runs, a feature two shards (or one shard twice) run, and a listed
-name the Makefile does not print, naming the feature and the edit that fixes
-it. A new test needs no list edit; a new feature, or an entry that gains or
-loses its last file, needs one shard's `features:` changed.
+legs in the diff, and ci.yml spells the features out and `test/buildgates/feature_jobs_gate_test.go` fails on a feature
+no leg runs, a feature two legs run, a leg that runs more than one feature,
+and a listed name the Makefile does not print, naming the feature and the
+edit that fixes it. A new test needs no matrix edit; a new feature needs its
+own `- feature: <feature>` entry, and an entry that loses its last file is
+deleted.
 
 `make integration-test-<feature>` is the Makefile's `integration-test-%`
 pattern rule, and GNU make prefers an explicit rule to a pattern rule. An
@@ -612,9 +590,10 @@ tiers"): every leg shares its full-tier `if:`, so a docs-only pull request or a
 skip; a push to `main`, the nightly schedule, a dispatch on `main` and every
 non-draft pull request that is not docs-only run all of them (ci-template
 v1.41; `ci:full` selects no tier).
-No leg starts before `docker-build`, `test-typescript` and `preflight` have
-passed: the job needs those three, as does `integration-standalone`, and not
-`lint`, `lint-gates`, `image` or the unit-suite jobs, so the legs start once the images are built and run beside
+No leg starts before `docker-build` and `preflight` have passed: the job
+needs those two, as do `integration-standalone` and `integration-cluster`,
+and not `test-typescript` (Tenant 15:39Z order, 2026-12-02: that wait added
+about 13 minutes in series; `ci-gate` still needs it), `lint`, `lint-gates`, `image` or the unit-suite jobs, so the legs start once the images are built and run beside
 those jobs' checks; `ci-gate` still fails the run on any red check. The label goes on once, when the pull
 request is green on the PR tier and ready to merge (architecture.md, "CI
 tiers").
@@ -630,11 +609,11 @@ lands in SPEC through its own docs pull request first.
 `.github/workflows/testdata/row-job-tests.py`, run in preflight, holds the
 cases.
 
-Each shard runs on its own GitHub-hosted `ubuntu-latest` runner, as the
+Each leg runs on its own GitHub-hosted `ubuntu-latest` runner, as the
 image job and the standalone and soak jobs do.
 Load on a runner breaks a 3-node cluster's elections and a CLI call's
 10-second deadline first; a hosted runner VM runs one job, so the load there
-is the shard's own. The selection runs
+is the leg's own. The selection runs
 `go test -timeout=30m` per package, under the job's limit, so a hung test
 still dumps its goroutines.
 
