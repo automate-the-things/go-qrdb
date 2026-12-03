@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 )
 
@@ -153,6 +154,12 @@ type StandaloneUnitSource struct {
 	// database restore onto a running engine never leaves restored records
 	// at revisions the engine issues again.
 	Watermark *StandaloneStoreWatermark
+	// LeaseTable marks a Store that holds the lease table (pkg/lease) of
+	// the engine over it. A database selection then carries the bindings
+	// of its keys and the leases they name, and a restore gives those
+	// leases new ids above the target's sequence; Watermark.Reload has the
+	// running lessor take them up.
+	LeaseTable bool
 }
 
 // StandaloneStoreWatermark is the revision bookkeeping of an engine whose
@@ -791,7 +798,36 @@ func dumpUnit(ctx context.Context, r storage.Reader, src StandaloneUnitSource) (
 			return nil, err
 		}
 	}
+	if leaseSelection(src) {
+		// A selection's records leave the lease table out (no logical key
+		// of a database names it): the bindings of the selected keys and
+		// the leases they name are carried beside them.
+		recs, err := lease.SelectedRecords(r, leaseSelects(src))
+		if err != nil {
+			return nil, err
+		}
+		for _, rec := range recs {
+			writeUvarintBytes(&buf, rec.Key)
+			writeUvarintBytes(&buf, rec.Value)
+		}
+	}
 	return buf.Bytes(), nil
+}
+
+// leaseSelection reports whether src is a database selection of a store
+// holding the lease table of the engine over it.
+func leaseSelection(src StandaloneUnitSource) bool {
+	return src.LeaseTable && len(src.Unit.Databases) > 0
+}
+
+// leaseSelects returns whether a key bound to a lease belongs to src's
+// selection: it sits under a selected database's prefixes and under none
+// another unit carries.
+func leaseSelects(src StandaloneUnitSource) func(key []byte) bool {
+	prefixes := unitPrefixes(src)
+	return func(key []byte) bool {
+		return hasAnyKeyPrefix(key, prefixes) && !hasAnyKeyPrefix(key, src.Exclude)
+	}
 }
 
 // refuseDedicated refuses a unit whose selection (every database when it
@@ -1024,6 +1060,8 @@ func loadUnit(ctx context.Context, src StandaloneUnitSource, data []byte, fence 
 // selected scope into batch.
 func stageStorePart(src StandaloneUnitSource, batch storage.Batch, part []byte) error {
 	_, keep := storeSelection(src)
+	leases := leaseSelection(src)
+	var leaseRecs []lease.Record
 	var highest int64
 	r := bytes.NewReader(part)
 	for r.Len() > 0 {
@@ -1043,11 +1081,23 @@ func stageStorePart(src StandaloneUnitSource, batch storage.Batch, part []byte) 
 				highest = rev
 			}
 		}
+		if leases && lease.IsTableKey(key) {
+			leaseRecs = append(leaseRecs, lease.Record{Key: key, Value: val})
+			continue
+		}
 		if !keep(key) {
 			continue
 		}
 		if err := batch.Set(key, val); err != nil {
 			return err
+		}
+	}
+	if leases {
+		// The selection's leases join the target's table under new ids
+		// above its sequence; the running lessor takes them up with the
+		// watermark's reload, before the fence lifts.
+		if err := lease.StageSelected(src.Store, batch, leaseRecs); err != nil {
+			return &BackupRestoreError{Err: fmt.Errorf("unit %s: lease table: %w", src.Unit.Name(), err)}
 		}
 	}
 	if src.Watermark != nil && src.Watermark.Stage != nil {

@@ -320,6 +320,14 @@ func (b *LocalBackend) ReloadIndexes() error {
 	return nil
 }
 
+// ReloadLeases has the state machine's lessor rebuild from its lease table.
+func (b *LocalBackend) ReloadLeases() error {
+	if r, ok := b.sm.(interface{ ReloadLeases() error }); ok {
+		return r.ReloadLeases()
+	}
+	return nil
+}
+
 // Fence holds the apply token until the returned release is called: every
 // write waits (it is not refused) while the fence is held, so a backup reads
 // one consistent cut of the engine. It honours ctx while waiting for the
