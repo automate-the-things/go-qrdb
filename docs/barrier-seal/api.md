@@ -99,7 +99,7 @@ on every transport:
 
 | Client | How the PIN is supplied |
 |---|---|
-| CLI | `qrdb barrier seal --so-pin <pin>` |
+| CLI | `qrdb barrier seal --so-pin-file <so-pin-file>` |
 | Go SDK | `BarrierSeal(ctx)` with the PIN bound by `transport.WithSOPIN(ctx, pin)`; every network transport fills `so_pin` from it |
 | TypeScript SDK | `client.seal.seal(soPin)` |
 | Desktop binding | `SealBinding.Seal(soPin)` |
@@ -122,7 +122,7 @@ for seal and rekey: no PIN backend is `412` / `FailedPrecondition`
 `transport.WithSOPIN` the same way. The SDK clients fill `so_pin` from that
 bound PIN; on REST a client sends the PIN twice, in the header for the gate
 and in the body's `so_pin` for the handler, and a request carrying only one of
-them is `401`. The CLI takes `--so-pin`, the Go SDK the PIN
+them is `401`. The CLI takes `--so-pin-file`, the Go SDK the PIN
 bound by `transport.WithSOPIN`, the TypeScript SDK
 `client.seal.changePassphrase(current, next, soPin)`, and the desktop binding
 `SealBinding.ChangePassphrase`. The TypeScript SDK sends this and every other

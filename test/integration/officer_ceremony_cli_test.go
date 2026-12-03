@@ -476,7 +476,7 @@ func TestCLI_Init_PassphraseHappyPath(t *testing.T) {
 	// binding, is refused as a redundant retry (service.AdminAlreadyBoundError)
 	// rather than re-running the whole ceremony.
 	retryOut, err := runQRDB(t, cli, node.restArgsAdmin(),
-		"init", "--so-pin", "SOPIN12345", "--user-pin", "USERPIN12345", "--barrier-strategy", "none",
+		"init", "--so-pin-file", pinFile(t, "SOPIN12345"), "--user-pin-file", pinFile(t, "USERPIN12345"), "--barrier-strategy", "none",
 		"--admin-generate")
 	if err == nil {
 		t.Fatalf("second qrdb init should have failed; output: %s", retryOut)
@@ -511,7 +511,7 @@ func TestCLI_Init_ShamirFlags_RequiresOfficers(t *testing.T) {
 	// never reaches a successful ceremony.
 	out, err := runQRDB(t, cli, node.restArgsNoAuth(),
 		"init",
-		"--so-pin", "SOPIN12345", "--user-pin", "USERPIN12345",
+		"--so-pin-file", pinFile(t, "SOPIN12345"), "--user-pin-file", pinFile(t, "USERPIN12345"),
 		"--barrier-strategy", "shamir", "--shares", "5", "--threshold", "3",
 		"--admin-generate")
 	if err == nil {
@@ -684,7 +684,7 @@ func TestCLI_Init_LocalFlagValidation(t *testing.T) {
 	}{
 		{
 			name:    "shamir strategy without shares",
-			args:    []string{"init", "--so-pin", "a", "--user-pin", "b", "--barrier-strategy", "shamir"},
+			args:    []string{"init", "--so-pin-file", pinFile(t, "a"), "--user-pin-file", pinFile(t, "b"), "--barrier-strategy", "shamir"},
 			wantErr: "--shares",
 		},
 		{
@@ -692,17 +692,17 @@ func TestCLI_Init_LocalFlagValidation(t *testing.T) {
 			// An explicit non-Shamir strategy and a valid admin credential
 			// flag, so the case fails on --shares rather than on the default
 			// passphrase strategy's --passphrase or the credential flag.
-			args:    []string{"init", "--so-pin", "a", "--user-pin", "b", "--barrier-strategy", "none", "--admin-generate", "--shares", "3"},
+			args:    []string{"init", "--so-pin-file", pinFile(t, "a"), "--user-pin-file", pinFile(t, "b"), "--barrier-strategy", "none", "--admin-generate", "--shares", "3"},
 			wantErr: "--shares/--threshold",
 		},
 		{
 			name:    "missing so-pin",
-			args:    []string{"init", "--user-pin", "b"},
-			wantErr: "--so-pin",
+			args:    []string{"init", "--user-pin-file", pinFile(t, "b"), "--barrier-strategy", "none", "--admin-generate"},
+			wantErr: pinSourceMissing("Security Officer PIN", "so-pin"),
 		},
 		{
 			name:    "invalid barrier strategy",
-			args:    []string{"init", "--so-pin", "a", "--user-pin", "b", "--barrier-strategy", "bogus"},
+			args:    []string{"init", "--so-pin-file", pinFile(t, "a"), "--user-pin-file", pinFile(t, "b"), "--barrier-strategy", "bogus"},
 			wantErr: "--barrier-strategy",
 		},
 	}
@@ -764,7 +764,7 @@ func TestCLI_BarrierInitShamir_RefusedOnSystemBarrier(t *testing.T) {
 //     node serves only the unseal call), enrolling after an
 //     M-of-N init, operational once every holder has claimed.
 //   - `ceremony sign-csr`: issues holder certificates only while the ceremony
-//     is enrolling. It succeeds with the correct --so-pin (the one supplied to
+//     is enrolling. It succeeds with the correct --so-pin-file (the one supplied to
 //     `qrdb init`), is refused by the PIN backend for a wrong one, and is
 //     refused outright once the ceremony is operational.
 func TestCLI_Ceremony_StatusAndSubcommands(t *testing.T) {
@@ -845,7 +845,7 @@ func TestCLI_Ceremony_StatusAndSubcommands(t *testing.T) {
 	csrPath := writeTempFile(t, "svc1.csr", csrPEM)
 	signCSR := func(username, pin string) (string, error) {
 		return runQRDB(t, cli, node.restArgsAdmin(),
-			"ceremony", "sign-csr", "--username", username, "--so-pin", pin,
+			"ceremony", "sign-csr", "--username", username, "--so-pin-file", pinFile(t, pin),
 			"--csr-file", csrPath, "--role", "custodian")
 	}
 
@@ -938,7 +938,7 @@ func testCeremonySignCSROverProtocol(t *testing.T, proto multiProtocol) {
 	csrPath := writeTempFile(t, "svc-"+proto.name+".csr", csrPEM)
 
 	out, err := runQRDB(t, node.cli, flags,
-		"ceremony", "sign-csr", "--username", "svc1", "--so-pin", soPin,
+		"ceremony", "sign-csr", "--username", "svc1", "--so-pin-file", pinFile(t, soPin),
 		"--csr-file", csrPath, "--role", "custodian")
 	if err != nil {
 		t.Fatalf("ceremony sign-csr with the correct SO PIN should succeed: %v\noutput: %s", err, out)
@@ -948,7 +948,7 @@ func testCeremonySignCSROverProtocol(t *testing.T, proto multiProtocol) {
 	}
 
 	out, err = runQRDB(t, node.cli, flags,
-		"ceremony", "sign-csr", "--username", "svc2", "--so-pin", "wrong-pin",
+		"ceremony", "sign-csr", "--username", "svc2", "--so-pin-file", pinFile(t, "wrong-pin"),
 		"--csr-file", csrPath, "--role", "custodian")
 	if err == nil {
 		t.Fatalf("ceremony sign-csr with the wrong SO PIN should fail; output: %s", out)
@@ -1045,7 +1045,7 @@ func TestCLI_RecoveryOfficerFlow_CLI_PerProtocol(t *testing.T) {
 			off3 := registerOfficer(t, node.cli, workDir, flags, scope, "r3-"+proto.name)
 
 			out, err := runQRDB(t, node.cli, flags, "barrier", "recovery", "generate",
-				"--threshold", "2", "--so-pin", sealNodeSOPIN, "--output", "json")
+				"--threshold", "2", "--so-pin-file", pinFile(t, sealNodeSOPIN), "--output", "json")
 			if err != nil {
 				t.Fatalf("[%s] barrier recovery generate: %v\noutput: %s", proto.name, err, out)
 			}
@@ -1075,7 +1075,7 @@ func TestCLI_RecoveryOfficerFlow_CLI_PerProtocol(t *testing.T) {
 			// The recover op requires the barrier SEALED; this node's
 			// primary strategy is "none", so the single-caller seal
 			// applies.
-			if out, err := runQRDB(t, node.cli, flags, "barrier", "seal", "-y", "--so-pin", sealNodeSOPIN); err != nil {
+			if out, err := runQRDB(t, node.cli, flags, "barrier", "seal", "-y", "--so-pin-file", pinFile(t, sealNodeSOPIN)); err != nil {
 				t.Fatalf("[%s] barrier seal: %v\noutput: %s", proto.name, err, out)
 			}
 
