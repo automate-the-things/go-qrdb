@@ -146,6 +146,10 @@ func requireNotActivated(t *testing.T, c *upgradeCluster, when string) {
 // one N+1, and one N and two N+1 -- serves every transport through the CLI
 // on every node, and forwards writes in both directions: through an N+1
 // follower to an N leader, and through an N follower to an N+1 leader.
+// Replica forwarding crosses the release gap both ways on every transport:
+// a pebble database held only on one node is written and read through a
+// node of the other release, whose forward counter rises, and reads back
+// on the holder, which logs no release-gap refusal.
 // The upgrade-probe keys put before activation read back on the N nodes,
 // and the node logs prove the gated command never entered the Raft log: no
 // member logged an OpUpgradeProbe apply, before or after the forwarding.
@@ -224,6 +228,50 @@ func TestRollingUpgrade_MixedCluster_CLI(t *testing.T) {
 				}
 				c.requireReadsEverywhere(t, fwd)
 				c.requireSQLReadsEverywhere(t, fwdSQL)
+			}
+
+			// Replica forwarding across the release gap: a --backend pebble
+			// database of the system tenant is held only on the node it was
+			// created through, so a request for it through another node is
+			// sent to the holder over the signed on-behalf exchange (not
+			// forwarded inside raft, as the shard-1 writes above are). The
+			// forwarder's served-forward counter rising proves the request
+			// left via, and the value reading back through the holder
+			// itself proves the holder served it. The SQL wires do not
+			// replica-forward, so they have no case here.
+			for _, dir := range []struct {
+				name       string
+				owner, via int
+			}{
+				{name: "N non-replica to next holder", owner: nextIdx, via: nIdx},
+				{name: "next non-replica to N holder", owner: nIdx, via: nextIdx},
+			} {
+				db := fmt.Sprintf("fwd-owner-node%d", dir.owner+1)
+				if out, err := runCLIProto(t, c.nodes[dir.owner], multiProtocols[0], "database", "create", db, "--backend", "pebble"); err != nil {
+					t.Fatalf("%s: database create %s on node %d: %v\noutput: %s", dir.name, db, dir.owner+1, err, out)
+				}
+				var listing string
+				if !pollUntil(30*time.Second, 200*time.Millisecond, func() bool {
+					listing, _ = runCLIProto(t, c.nodes[dir.via], multiProtocols[0], "database", "list")
+					return strings.Contains(listing, db)
+				}) {
+					t.Fatalf("%s: database list on node %d never named %s: %s", dir.name, dir.via+1, db, listing)
+				}
+				for _, proto := range multiProtocols {
+					key := fmt.Sprintf("owner%d-via%d/%s", dir.owner+1, dir.via+1, proto.name)
+					value := "held-" + proto.name
+					before := c.forwardsServed(t, dir.via, proto)
+					putAckedIn(t, c.nodes[dir.via], proto, db, key, value)
+					requireReadIn(t, c.nodes[dir.via], proto, db, key, value)
+					if after := c.forwardsServed(t, dir.via, proto); after <= before {
+						t.Fatalf("%s [%s]: node %d served-forward count %v -> %v; want the put and get forwarded to node %d",
+							dir.name, proto.name, dir.via+1, before, after, dir.owner+1)
+					}
+					requireReadIn(t, c.nodes[dir.owner], proto, db, key, value)
+				}
+				if c.logs[dir.owner].Contains("refused a forward across a release gap") {
+					t.Fatalf("%s: node %d refused a forward across the release gap", dir.name, dir.owner+1)
+				}
 			}
 			requireNoProbeApplied(t, c, "after the forwarded writes in a mixed N/N+1 cluster")
 			requireNotActivated(t, c, "in a mixed N/N+1 cluster")
