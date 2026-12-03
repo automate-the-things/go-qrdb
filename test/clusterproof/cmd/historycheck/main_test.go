@@ -19,8 +19,10 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/test/clusterproof/history"
@@ -117,5 +119,21 @@ func TestRun_Errors(t *testing.T) {
 		if stderr.Len() == 0 {
 			t.Errorf("%s: no error on stderr", name)
 		}
+	}
+}
+
+// failWriter is a stdout whose every Write fails.
+type failWriter struct{}
+
+func (failWriter) Write([]byte) (int, error) { return 0, errors.New("stdout closed") }
+
+func TestRun_StdoutWriteError(t *testing.T) {
+	path := writeHistory(t, history.History{put(1, 0, "k", "v1", 10, 20, history.OutcomeOK)})
+	var stderr bytes.Buffer
+	if code := run([]string{path}, failWriter{}, &stderr); code != exitError {
+		t.Fatalf("exit %d, want %d", code, exitError)
+	}
+	if !strings.HasPrefix(stderr.String(), "historycheck: ") {
+		t.Fatalf("stderr %q, want prefix %q", stderr.String(), "historycheck: ")
 	}
 }
