@@ -160,8 +160,9 @@ type AuthMiddleware struct {
 	// stays lock-free.
 	publicGRPCMethods atomic.Pointer[map[string]struct{}]
 
-	// lookupSettle is how lookupUser waits out an election of the user
-	// store's shard. A zero field reads as service.DefaultSettlePolicy's.
+	// lookupSettle is how lookupUser and tenantOwner wait out an election
+	// of the user and role stores' shard. A zero field reads as
+	// service.DefaultSettlePolicy's.
 	lookupSettle service.SettlePolicy
 }
 
@@ -843,7 +844,22 @@ func (m *AuthMiddleware) decideTenantOwner(ctx context.Context, identity *auth.I
 // it a draining node, which rejects linearizable reads, could not admit the
 // operator who drains it. A sealed tenant is authoritative and never retried.
 // For every other tenant the primary's error stands.
+//
+// An attempt that fails because the role store's shard is electing a leader
+// or moving it (service.LeadershipTransient) is retried until a leader
+// answers, ctx ends, or the settle budget passes; its error then stands. The
+// user lookup in front of it (lookupUser) and the RBAC resolve behind it wait
+// out the same election, so without this a request authenticated through
+// them would be refused here with a 503 on the first ReadIndex timeout.
 func (m *AuthMiddleware) tenantOwner(ctx context.Context, identity *auth.Identity) (bool, error) {
+	return service.SettleLeadership(ctx, m.lookupSettle, func(attemptCtx context.Context) (bool, error) {
+		return m.tenantOwnerOnce(attemptCtx, identity)
+	})
+}
+
+// tenantOwnerOnce is one attempt of tenantOwner: the role store, then, for
+// the system tenant only, its fallback.
+func (m *AuthMiddleware) tenantOwnerOnce(ctx context.Context, identity *auth.Identity) (bool, error) {
 	if m.roles == nil || m.rolesFallback == nil || !tenantid.IsSystem(identity.TenantID) {
 		return role.IsTenantOwner(ctx, m.roles, identity)
 	}
