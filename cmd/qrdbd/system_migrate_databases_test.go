@@ -148,6 +148,40 @@ func TestHandleSystemMigration_RefusesUnmovableDatabaseStore(t *testing.T) {
 	}
 }
 
+// TestPreflightSystemMigration_RefusesBeforeTeardown pins go-qrdb#1771
+// round 6 P1 7: the boot loop runs the refusal checks before it stops any
+// service of its own, so an unmovable store answers the client while the
+// node keeps serving, and the create fence is lifted again.
+func TestPreflightSystemMigration_RefusesBeforeTeardown(t *testing.T) {
+	dataDir := t.TempDir()
+	m, closes := newMigrationDatabase(t, dataDir, true)
+	req := &systemMigrationRequest{opts: validSystemMigrateOpts(), done: make(chan error, 1)}
+	f := &startFlags{dataDir: dataDir, smType: "pebble",
+		storageConfig: qrdbconfig.StorageConfig{WALDir: filepath.Join(dataDir, "external-wal")}}
+	pre, err := preflightSystemMigration(req, f, &sealSubsystem{SealBarrier: newRecodeSourceBarrier(t)},
+		migrationDatabases{manager: m, close: func() error { *closes++; return nil }})
+	var unsupported *database.StoreMigrationUnsupportedError
+	if pre != nil || !errors.As(err, &unsupported) {
+		t.Fatalf("preflight = %v, %v; want nil, *StoreMigrationUnsupportedError", pre, err)
+	}
+	if doneErr := <-req.done; !errors.Is(doneErr, err) {
+		t.Fatalf("req.done = %v, want %v", doneErr, err)
+	}
+	if *closes != 0 {
+		t.Fatalf("preflight closed the database manager %d times", *closes)
+	}
+	if _, err := m.Create(database.DatabaseConfig{TenantID: "acme", Name: "after", Backend: database.BackendMemory}); err != nil {
+		t.Fatalf("create after a refused preflight: %v (fence not lifted)", err)
+	}
+
+	pre, err = preflightSystemMigration(&systemMigrationRequest{opts: validSystemMigrateOpts(), done: make(chan error, 1)},
+		f, nil, migrationDatabases{manager: m})
+	var disabled *SystemMigrationSealDisabledError
+	if pre != nil || !errors.As(err, &disabled) {
+		t.Fatalf("preflight without seal = %v, %v; want *SystemMigrationSealDisabledError", pre, err)
+	}
+}
+
 // The system migration fences database creates before it lists the stores;
 // the release lifts the fence.
 func TestSystemMigrationDatabases_FenceCreates(t *testing.T) {

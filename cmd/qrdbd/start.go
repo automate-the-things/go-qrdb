@@ -3355,108 +3355,123 @@ func runStart(f *startFlags) (err error) {
 			slog.Info("qrdbd node started, waiting for signals")
 
 			// Block until a shutdown signal or an in-process system encryption migration.
-			select {
-			case <-sigCtx.Done():
-				slog.Info("received signal, shutting down")
-				// Wait for an in-flight tenant move step before any store,
-				// server or host closes; the step resumes at the next start.
-				stopMoveWorker()
+			// A migration refused by its preflight leaves the node serving,
+			// so the wait resumes.
+			for {
+				select {
+				case <-sigCtx.Done():
+					slog.Info("received signal, shutting down")
+					// Wait for an in-flight tenant move step before any store,
+					// server or host closes; the step resumes at the next start.
+					stopMoveWorker()
 
-				if memberRecord != nil {
-					if err := memberRecord.Close(); err != nil {
-						slog.Error("member record close failed", slog.Any("error", err))
+					if memberRecord != nil {
+						if err := memberRecord.Close(); err != nil {
+							slog.Error("member record close failed", slog.Any("error", err))
+						}
 					}
-				}
-				withdrawFeatures(gateCloser)
+					withdrawFeatures(gateCloser)
 
-				// Clean up bootstrap servers and cert reloader.
-				if bootServers != nil {
-					bootServers.Stop()
-				}
-				memberAnchorAdv.Stop()
-				if bundle.Reloader != nil {
-					_ = bundle.Reloader.Stop()
-				}
+					// Clean up bootstrap servers and cert reloader.
+					if bootServers != nil {
+						bootServers.Stop()
+					}
+					memberAnchorAdv.Stop()
+					if bundle.Reloader != nil {
+						_ = bundle.Reloader.Stop()
+					}
 
-				// Stop all dedicated per-database raft shards first so their Pebble locks on
-				// {DataRoot}/databases/{db} are released (the shared host itself is closed
-				// later, below) before the barrier per-tenant Pebbles are closed.
-				if raftBackendReg != nil {
-					if err := raftBackendReg.CloseAll(); err != nil {
-						slog.Error("dedicated raft shard close-all failed", slog.Any("error", err))
+					// Stop all dedicated per-database raft shards first so their Pebble locks on
+					// {DataRoot}/databases/{db} are released (the shared host itself is closed
+					// later, below) before the barrier per-tenant Pebbles are closed.
+					if raftBackendReg != nil {
+						if err := raftBackendReg.CloseAll(); err != nil {
+							slog.Error("dedicated raft shard close-all failed", slog.Any("error", err))
+						}
 					}
-				}
 
-				// Close all per-tenant volume Hosts first so their Raft shards stop and
-				// their Pebble locks on {DataRoot}/databases are released before the
-				// barrier per-tenant Pebbles (which live under {DataRoot}/barrier) are
-				// closed below.
-				if tenantHostReg != nil {
-					if err := tenantHostReg.CloseAll(); err != nil {
-						slog.Error("per-tenant volume host close-all failed", slog.Any("error", err))
+					// Close all per-tenant volume Hosts first so their Raft shards stop and
+					// their Pebble locks on {DataRoot}/databases are released before the
+					// barrier per-tenant Pebbles (which live under {DataRoot}/barrier) are
+					// closed below.
+					if tenantHostReg != nil {
+						if err := tenantHostReg.CloseAll(); err != nil {
+							slog.Error("per-tenant volume host close-all failed", slog.Any("error", err))
+						}
 					}
-				}
 
-				// Close all per-tenant Pebbles allocated through the volume pool.
-				// We use a short-lived background context here because sigCtx is
-				// already cancelled by the time we reach this point.
-				if perTenantReg != nil {
-					closed := perTenantReg.List()
-					if err := perTenantReg.CloseAll(context.Background()); err != nil {
-						slog.Error("per-tenant pebble close-all failed",
-							slog.Any("error", err),
-							slog.Int("count", len(closed)))
-					} else {
-						slog.Info("closed per-tenant pebbles on shutdown",
-							slog.Int("count", len(closed)))
+					// Close all per-tenant Pebbles allocated through the volume pool.
+					// We use a short-lived background context here because sigCtx is
+					// already cancelled by the time we reach this point.
+					if perTenantReg != nil {
+						closed := perTenantReg.List()
+						if err := perTenantReg.CloseAll(context.Background()); err != nil {
+							slog.Error("per-tenant pebble close-all failed",
+								slog.Any("error", err),
+								slog.Int("count", len(closed)))
+						} else {
+							slog.Info("closed per-tenant pebbles on shutdown",
+								slog.Int("count", len(closed)))
+						}
 					}
-				}
 
-				srv.Stop()
-				stopLeaseExpiry()
-				return shutdownNode(nodeCloser)
-			case req := <-migrateCh:
-				// The next boot iteration starts its own worker: stop this
-				// one, and wait for its step, before the migration stops
-				// svcNode and the stores under it.
-				stopMoveWorker()
-				if host == nil {
-					// Unreachable: the migrator is not wired in standalone.
-					slog.Error("system encryption migration is not supported in standalone mode")
-					return &StandaloneMigrationError{}
-				}
-				// In-process system encryption migration: quiesce, re-encrypt the
-				// system host's stores, adopt the keyed root key, and signal the boot
-				// loop to re-initialize (the barrier comes back up sealed, pending
-				// operator unseal with the newly-set credential). The ceremony service
-				// is carried into the next iteration: a Shamir target's envelopes
-				// live in it and must survive the restart.
-				if svcNode != nil && svcNode.Ceremony != nil {
-					if core, ok := service.CeremonyServiceCore(svcNode.Ceremony); ok {
-						carriedCeremony = core
+					srv.Stop()
+					stopLeaseExpiry()
+					return shutdownNode(nodeCloser)
+				case req := <-migrateCh:
+					// The refusal checks run while the node still serves: a
+					// store the migration cannot move refuses the request to
+					// its client, and nothing below is stopped or withdrawn.
+					dbs := migrationDatabases{manager: dbManager, close: closeDBManager}
+					pre, perr := preflightSystemMigration(req, f, sealSub, dbs)
+					if perr != nil {
+						slog.Warn("system encryption migration refused before teardown; node keeps serving",
+							slog.Any("error", perr))
+						continue
 					}
-				}
-				withdrawFeatures(gateCloser)
-				// The next iteration starts its own anchor listener on the same
-				// Noise port, and memberAnchorAdv's deferred Stop only runs when
-				// runStart itself returns, so release the port here.
-				memberAnchorAdv.Stop()
-				reboot, mErr := handleSystemMigration(req, f, srv, svcNode, host, raftBackendReg, tenantHostReg, memberRecord, bootCancel, sealSub,
-					migrationDatabases{manager: dbManager, close: closeDBManager})
-				// handleSystemMigration stopped svcNode to release its store locks
-				// for re-encryption; nil it so the deferred Stop above is skipped.
-				svcNode = nil
-				rebootForMigration = reboot
-				if reboot && perTenantReg != nil {
-					// handleSystemMigration closed the tenant Hosts; now release the
-					// per-tenant volume-pool Pebble locks too, so the next boot
-					// iteration does not fail to reattach volume tenants on their
-					// still-locked per-tenant Pebbles.
-					if cerr := perTenantReg.CloseAll(context.Background()); cerr != nil {
-						slog.Error("per-tenant pebble close during migration failed", slog.Any("error", cerr))
+					dbs.preflight = pre
+					// The next boot iteration starts its own worker: stop this
+					// one, and wait for its step, before the migration stops
+					// svcNode and the stores under it.
+					stopMoveWorker()
+					if host == nil {
+						// Unreachable: the migrator is not wired in standalone.
+						pre.release()
+						slog.Error("system encryption migration is not supported in standalone mode")
+						return &StandaloneMigrationError{}
 					}
+					// In-process system encryption migration: quiesce, re-encrypt the
+					// system host's stores, adopt the keyed root key, and signal the boot
+					// loop to re-initialize (the barrier comes back up sealed, pending
+					// operator unseal with the newly-set credential). The ceremony service
+					// is carried into the next iteration: a Shamir target's envelopes
+					// live in it and must survive the restart.
+					if svcNode != nil && svcNode.Ceremony != nil {
+						if core, ok := service.CeremonyServiceCore(svcNode.Ceremony); ok {
+							carriedCeremony = core
+						}
+					}
+					withdrawFeatures(gateCloser)
+					// The next iteration starts its own anchor listener on the same
+					// Noise port, and memberAnchorAdv's deferred Stop only runs when
+					// runStart itself returns, so release the port here.
+					memberAnchorAdv.Stop()
+					reboot, mErr := handleSystemMigration(req, f, srv, svcNode, host, raftBackendReg, tenantHostReg, memberRecord, bootCancel, sealSub, dbs)
+					// handleSystemMigration stopped svcNode to release its store locks
+					// for re-encryption; nil it so the deferred Stop above is skipped.
+					svcNode = nil
+					rebootForMigration = reboot
+					if reboot && perTenantReg != nil {
+						// handleSystemMigration closed the tenant Hosts; now release the
+						// per-tenant volume-pool Pebble locks too, so the next boot
+						// iteration does not fail to reattach volume tenants on their
+						// still-locked per-tenant Pebbles.
+						if cerr := perTenantReg.CloseAll(context.Background()); cerr != nil {
+							slog.Error("per-tenant pebble close during migration failed", slog.Any("error", cerr))
+						}
+					}
+					return mErr
 				}
-				return mErr
 			}
 		}()
 		if bootErr != nil {
