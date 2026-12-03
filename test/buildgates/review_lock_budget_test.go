@@ -248,7 +248,8 @@ func TestReviewLockBudget_BadStart(t *testing.T) {
 
 // TestReviewLockBudget_MatchesTheWorkflow: the constants above are the
 // workflow's: the review job's timeout-minutes is JOB_BUDGET, and codex's
-// limits are the normal and large ones the tests run.
+// limits are the normal and large ones the tests run. v5.14.6: the large-head
+// count is REVIEW_LARGE_FILES from the workflow env, checked to be a count.
 func TestReviewLockBudget_MatchesTheWorkflow(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join(repoRoot(t), ".github", "workflows", reviewWorkflow))
 	if err != nil {
@@ -263,7 +264,7 @@ func TestReviewLockBudget_MatchesTheWorkflow(t *testing.T) {
 	if m == nil || m[1] != strconv.Itoa(lockBudgetMinutes) {
 		t.Fatalf("the codex review job's timeout-minutes is %v, want %d, JOB_BUDGET's minutes", m, lockBudgetMinutes)
 	}
-	l := regexp.MustCompile(`(?s)\n *large=\d+\n *limit=(\d+)\n.{0,200}?\n *limit=(\d+)\n`).FindStringSubmatch(text)
+	l := regexp.MustCompile(`(?s)\n *large=\$REVIEW_LARGE_FILES\n[^\n]*\n *limit=(\d+)\n.{0,200}?\n *limit=(\d+)\n`).FindStringSubmatch(text)
 	if l == nil || l[1] != strconv.Itoa(lockReviewLimit) || l[2] != strconv.Itoa(lockLargeReviewLimit) {
 		t.Fatalf("codex's limits are %v, want %d and %d at a large head", l, lockReviewLimit, lockLargeReviewLimit)
 	}

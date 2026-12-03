@@ -61,6 +61,7 @@ var webOnlySkipJobs = []string{
 // clusterproof-soak have their own selection).
 var webOnlyRunJobs = []string{
 	"preflight", "row", "docker-build", "lint", "lint-gates", "test-typescript", "signatures", "soak", "clusterproof-soak",
+	"template-harness",
 }
 
 // goTestsReadingTypeScript pins every Go test file outside test/buildgates
