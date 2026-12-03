@@ -85,6 +85,28 @@ func TestPebbleStorage_UnboundedDeleteRangeSealedAfterItsReadWritesNothing(t *te
 	}
 }
 
+// TestPebbleStorage_EmptyUnboundedDeleteRangeSealedAfterItsReadRefuses: an
+// unbounded range delete over an empty range rechecks the seal after its
+// bounding read, on the store and through a batch, rather than report
+// success past the seal.
+func TestPebbleStorage_EmptyUnboundedDeleteRangeSealedAfterItsReadRefuses(t *testing.T) {
+	s, hit := barrierStore(t)
+	err := s.DeleteRange([]byte("z/"), nil)
+	if !*hit {
+		t.Fatal("DeleteRange did not reach the done hook")
+	}
+	wantSealed(t, "store DeleteRange over an empty range sealed after its bound read", err)
+
+	b, bhit := barrierStore(t)
+	batch := b.Batch()
+	defer func() { _ = batch.Close() }()
+	err = batch.DeleteRange([]byte("z/"), nil)
+	if !*bhit {
+		t.Fatal("batch DeleteRange did not reach the done hook")
+	}
+	wantSealed(t, "batch DeleteRange over an empty range sealed after its bound read", err)
+}
+
 // Admitted with no admission, or another store's, on an admitted view gives
 // the public view: its reads are refused once the gate closes.
 func TestPebbleStorage_AdmittedOfAnAdmittedViewWithoutItsAdmissionIsPublic(t *testing.T) {

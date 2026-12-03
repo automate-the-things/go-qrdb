@@ -476,13 +476,14 @@ func (s *PebbleStorage) DeleteRange(start, end []byte) error {
 		if end, err = unboundedRangeEnd(s.db, start); err != nil {
 			return &storage.OpError{Op: "delete_range", Err: err}
 		}
-		if end == nil {
-			return nil
-		}
 		// The barrier may have sealed while the bound was read: the
-		// delete admitted before that read must not land past the seal.
+		// delete admitted before that read must not land past the seal,
+		// and an empty range read under a seal reports it alike.
 		if err := s.admittedAfterRead(adm); err != nil {
 			return &storage.OpError{Op: "delete_range", Err: err}
+		}
+		if end == nil {
+			return nil
 		}
 	}
 	if err := s.writeAdmitted(s.config.SyncWrites, func(o *pebble.WriteOptions) error {
