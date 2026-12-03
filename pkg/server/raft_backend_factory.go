@@ -492,6 +492,75 @@ func (f *RaftBackendFactory) requireExplicitPurgeable(dir string) error {
 	return nil
 }
 
+// ExplicitDataDirForeignError refuses a replica's explicit raft data_dir
+// that already holds an entry the database's own shard does not own. The
+// data_dir is copied from the catalog record, written on the creating
+// node, so on a replica with a different disk layout it can name another
+// store; the shard neither opens there nor deletes it at drop.
+type ExplicitDataDirForeignError struct {
+	Dir     string
+	Entry   string
+	ShardID uint64
+}
+
+func (e *ExplicitDataDirForeignError) Error() string {
+	return fmt.Sprintf("explicit raft data_dir %q holds %q, which shard %d does not own", e.Dir, e.Entry, e.ShardID)
+}
+
+// explicitShardEntries are the names a shard creates under its data
+// directory: its state-machine store and its dedicated WAL.
+func explicitShardEntries(shardID uint64) [2]string {
+	return [2]string{"shard-" + strconv.FormatUint(shardID, 10), dedicatedWALSubdir}
+}
+
+// requireExplicitShardDir validates, on this replica, the explicit
+// data_dir the catalog names before the shard opens anything under it:
+// the path rules of requireExplicitPurgeable, and a directory that is
+// missing, empty or holds only the shard's own entries.
+func (f *RaftBackendFactory) requireExplicitShardDir(dir string, shardID uint64) error {
+	if err := f.requireExplicitPurgeable(dir); err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("inspect explicit raft data_dir %q: %w", dir, err)
+	}
+	own := explicitShardEntries(shardID)
+	for _, e := range entries {
+		if e.Name() != own[0] && e.Name() != own[1] {
+			return &ExplicitDataDirForeignError{Dir: dir, Entry: e.Name(), ShardID: shardID}
+		}
+	}
+	return nil
+}
+
+// purgeExplicitShardDir removes only what the shard owns under an explicit
+// data_dir, its state-machine store and its dedicated WAL, and then the
+// directory itself only when nothing else is left in it.
+func purgeExplicitShardDir(dir string, shardID uint64) error {
+	for _, name := range explicitShardEntries(shardID) {
+		if err := os.RemoveAll(filepath.Join(dir, name)); err != nil {
+			return err
+		}
+	}
+	entries, err := os.ReadDir(dir)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return nil
+	case err != nil:
+		return err
+	case len(entries) > 0:
+		return nil
+	}
+	if err := os.Remove(dir); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
 // groupBarrier returns the barrier a tenant's database groups run under: the
 // tenant barrier for a barrier, volume or raft tenant, the node barrier for a
 // prefix tenant (nodeScoped). Anything else fails closed.
@@ -1275,6 +1344,15 @@ func (f *RaftBackendFactory) planStart(ctx context.Context, tenantID, db string,
 		}
 	}
 
+	// An explicit data_dir comes from the catalog record, written on the
+	// creating node: on this replica it may name a root or another store.
+	// Validate it here, before the shard opens anything under it.
+	if explicitRoot {
+		if err := f.requireExplicitShardDir(dataDir, shardID); err != nil {
+			return nil, &RaftBackendError{TenantID: tenantID, Database: db, Op: "explicit-data-dir", Err: err}
+		}
+	}
+
 	// Cold-path check, mirroring the cache-hit one above: refuse before
 	// ever starting or attaching a shard for a database whose replicated
 	// placement entry is already marked dropping (go-qrdb#482).
@@ -2008,7 +2086,13 @@ func (f *RaftBackendFactory) purgeShard(key raftShardKey, rs *raftShard) error {
 	if err := f.host.RemoveData(rs.shardID, rs.replicaID); err != nil {
 		return &RaftBackendError{TenantID: tenantID, Database: db, Op: "purge-log", Err: err}
 	}
-	if err := os.RemoveAll(rs.dataDir); err != nil {
+	// An explicit data_dir is a path the catalog record names, not one this
+	// node reserved: remove only the shard's own entries in it.
+	purge := func() error { return os.RemoveAll(rs.dataDir) }
+	if rs.explicitRoot {
+		purge = func() error { return purgeExplicitShardDir(rs.dataDir, rs.shardID) }
+	}
+	if err := purge(); err != nil {
 		return &RaftBackendError{TenantID: tenantID, Database: db, Op: "purge-data-dir", Err: err}
 	}
 	f.logger.Info("dedicated raft database shard data purged",

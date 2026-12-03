@@ -16,6 +16,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -212,6 +213,89 @@ func TestRaftBackendFactory_PurgeExplicitDataDir(t *testing.T) {
 	}
 	if _, ok, err := mux.GetBootstrap(plainShard, replicaID); err != nil || !ok {
 		t.Fatalf("refused shard's bootstrap: ok %v, err %v; want its log kept", ok, err)
+	}
+}
+
+// An explicit data_dir is the catalog record's path, so on a replica it can
+// also hold another store: the purge removes only the shard's own entries
+// and keeps the directory while anything else is in it.
+func TestRaftBackendFactory_PurgeExplicitDataDirKeepsForeignEntries(t *testing.T) {
+	const tenantID, db, shardID = "rl", "explicit", uint64(1293)
+	host, mux := newSharedTestHostWithMux(t)
+	reg := newVolumePooledRegistry(t)
+	src := newFakeRaftInfoSource()
+	f := NewRaftBackendFactory(host, sharedHostReplicaID, sharedHostRaftAddr, reg, src,
+		volTestLogger(), WithMultiplexLogDB(mux), WithNodeGroupRoot(t.TempDir()))
+	t.Cleanup(func() { _ = f.CloseAll() })
+	ctx := context.Background()
+	registerVolumeTenant(t, reg, tenantID)
+
+	root := filepath.Join(t.TempDir(), "operator")
+	src.add(tenantID, db, shardID, root)
+	dir := filepath.Join(root, "databases", db)
+	svcs, err := f.Services(ctx, tenantID, db)
+	if err != nil {
+		t.Fatalf("Services: %v", err)
+	}
+	if err := svcs.KV.Put(ctx, "k", []byte("v")); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	f.mu.Lock()
+	f.shards[raftShardKey{tenantID: tenantID, database: db}].explicitRoot = true
+	f.mu.Unlock()
+
+	foreign := filepath.Join(dir, "pebble", "MANIFEST-000001")
+	if err := os.MkdirAll(filepath.Dir(foreign), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(foreign, []byte("another store"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.CloseAndPurge(tenantID, db, shardID); err != nil {
+		t.Fatalf("CloseAndPurge: %v", err)
+	}
+	if _, err := os.Stat(foreign); err != nil {
+		t.Fatalf("foreign store entry after the purge: %v, want it kept", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "shard-1293")); !os.IsNotExist(err) {
+		t.Fatalf("the shard's own store after the purge: stat err = %v, want it removed", err)
+	}
+}
+
+func TestRaftBackendFactory_RequireExplicitShardDir(t *testing.T) {
+	f := &RaftBackendFactory{nodeGroupRoot: t.TempDir()}
+	const shardID = uint64(7)
+	missing := filepath.Join(t.TempDir(), "missing")
+	empty := t.TempDir()
+	own := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(own, "shard-7"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(own, dedicatedWALSubdir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{missing, empty, own} {
+		if err := f.requireExplicitShardDir(dir, shardID); err != nil {
+			t.Fatalf("requireExplicitShardDir(%s) = %v, want nil", dir, err)
+		}
+	}
+
+	for name, entry := range map[string]string{"other shard": "shard-8", "pebble store": "pebble"} {
+		dir := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(dir, entry), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		err := f.requireExplicitShardDir(dir, shardID)
+		foreign, ok := errors.AsType[*ExplicitDataDirForeignError](err)
+		if !ok || foreign.Entry != entry {
+			t.Fatalf("%s: requireExplicitShardDir = %v, want *ExplicitDataDirForeignError for %q", name, err, entry)
+		}
+	}
+	if err := f.requireExplicitShardDir("relative/dir", shardID); err == nil {
+		t.Fatal("requireExplicitShardDir(relative path) = nil, want refused")
+	}
+	if err := f.requireExplicitShardDir(filepath.Dir(f.nodeGroupRoot), shardID); err == nil {
+		t.Fatal("requireExplicitShardDir(ancestor of the node group root) = nil, want refused")
 	}
 }
 
