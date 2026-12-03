@@ -1039,8 +1039,14 @@ func (e *MVCCEngine) lookupPrefix(r storage.Reader, q *statemachine.PrefixQuery)
 // counter persisted in its storage: an online restore imports records
 // beneath the running engine and advances that counter in the same batch,
 // and the engine re-reads it so its next revision is above every one of them.
+// It raises the in-memory compaction floors to those persisted too: the same
+// batch carries the floors of the restored records, and a read below one is
+// refused, not answered from the history the source compacted away.
 func (e *MVCCEngine) ReloadRevision() error {
-	return e.store.ReloadRevision()
+	if err := e.store.ReloadRevision(); err != nil {
+		return err
+	}
+	return e.store.ReloadFloors()
 }
 
 // ReloadIndexes rebuilds the engine's index set from the index catalog
