@@ -56,6 +56,12 @@ func (n *Node) startFeatureGate(host leaderReporter, activations featuregate.Act
 	gate := n.featureGate
 	client := n.featureClient.Load()
 	if gate == nil || client == nil || activations == nil {
+		// No check can ever run, so a pending release admission would keep
+		// the node closed for good: open it and say so.
+		if n.releasePending.Swap(false) {
+			n.featureLogger().Warn("feature gate: release admission cannot run on this node; " +
+				"serving without the restart release check")
+		}
 		return
 	}
 	ctx := n.background()
@@ -90,6 +96,10 @@ func (n *Node) startFeatureGate(host leaderReporter, activations featuregate.Act
 					if adv != nil {
 						n.featureAdv.Store(adv)
 					}
+					// Admitted: open the data plane (SPEC rolling upgrades
+					// clause (3)). A refusal below leaves it closed and
+					// quarantine takes over.
+					n.releasePending.Store(false)
 					return
 				}
 				if featureGateRefused(err) {
@@ -167,7 +177,9 @@ type quarantineProbe struct {
 
 // embeddedSealProbe is the seal probe the node's embedded client reads: the
 // refusal-wrapped node seal (barrier and cluster seal) when the seal is
-// enabled, Node.Refusal alone on a seal-disabled node (barrier nil). The
+// enabled, Node.Refusal alone on a seal-disabled node (barrier nil); on a
+// clustered node it stays closed until the restart release check admits
+// the node (see SealState). The
 // inner probe is built only from a non-nil barrier, so a typed-nil barrier
 // never reaches the interface.
 func (n *Node) embeddedSealProbe(barrier *seal.StorageBarrier) quarantineProbe {
@@ -185,7 +197,11 @@ func (n *Node) embeddedSealProbe(barrier *seal.StorageBarrier) quarantineProbe {
 // listenerSealProbe is the sealed-window probe the node hands its network
 // listeners (REST, gRPC, QUIC, unix, MCP): the refusal-wrapped barrier, or
 // Node.Refusal alone on a seal-disabled node, so a quarantined node refuses
-// on every listener. The server wraps it with the cluster seal afterwards.
+// on every listener, and a clustered node not yet admitted by the restart
+// release check refuses on every listener with the retryable refusal (see
+// SealState). The server wraps it with the cluster seal afterwards. The
+// node's internal feature client carries no seal probe, so the check
+// itself still runs.
 func (n *Node) listenerSealProbe(barrier *seal.StorageBarrier) quarantineProbe {
 	var inner embedded.SealProbe
 	if barrier != nil {
@@ -201,10 +217,18 @@ type sealStateProbe interface {
 	SealState() (sealed, unconfirmed bool)
 }
 
-// SealState implements the transport gates' two-valued seal probe.
+// SealState implements the transport gates' two-valued seal probe. A
+// quarantined node is sealed (terminal); a clustered node the restart
+// release check has not yet admitted (Node.releasePending) is sealed and
+// unconfirmed, the retryable refusal of an unconfirmed cluster seal, so no
+// caller reads or writes before the check (SPEC rolling upgrades clause
+// (3)); otherwise the inner probe decides, and a nil inner one is open.
 func (p quarantineProbe) SealState() (sealed, unconfirmed bool) {
 	if p.n.Refusal() != nil {
 		return true, false
+	}
+	if p.n.releasePending.Load() {
+		return true, true
 	}
 	if p.inner == nil {
 		return false, false
