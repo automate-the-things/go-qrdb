@@ -226,6 +226,99 @@ func TestOptimisticCommitSweepsExpiredStages(t *testing.T) {
 	}
 }
 
+// stageQuotaBackend refuses, with ErrFull, a Commit that would leave more
+// than limit live stage keys of app.db: a tenant storage quota an abandoned
+// stage can fill.
+type stageQuotaBackend struct {
+	*MVCCBackend
+	limit int
+}
+
+func (b *stageQuotaBackend) Commit(ctx context.Context, reads []ReadCheck, puts map[string][]byte, deletes [][]byte) (int64, error) {
+	root, err := StageRoot("app.db")
+	if err != nil {
+		return 0, err
+	}
+	rev, err := b.Revision(ctx)
+	if err != nil {
+		return 0, err
+	}
+	live, err := b.Keys(ctx, root, rev)
+	if err != nil {
+		return 0, err
+	}
+	n := len(live)
+	for key := range puts {
+		if strings.HasPrefix(key, string(root)) {
+			n++
+		}
+	}
+	if n > b.limit {
+		return 0, ErrFull
+	}
+	return b.MVCCBackend.Commit(ctx, reads, puts, deletes)
+}
+
+// An optimistic writer that staged and died before its publish leaves a
+// stage no publish ever reclaims; a later commit below the staging
+// threshold still sweeps it once it is past DefaultOptimisticStageAge.
+func TestOptimisticSmallCommitSweepsAbandonedStage(t *testing.T) {
+	b := newTestBackend(t)
+	s := newOptimisticStore(t, b)
+	now := time.Now()
+	s.now = func() time.Time { return now }
+	abandoned, err := newCommitID(true, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stageUnder(t, b, abandoned, 3)
+	root, err := StageRoot("app.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if keys := liveKeys(t, b, root); len(keys) != 3 {
+		t.Fatalf("stage keys before = %q, want the 3 of the abandoned stage", keys)
+	}
+	now = now.Add(DefaultOptimisticStageAge + time.Second)
+	txn := begin(t, s)
+	writePages(t, txn, 0x44)
+	commit(t, txn)
+	if keys := liveKeys(t, b, root); len(keys) != 0 {
+		t.Fatalf("stage keys after a small commit = %q, want none", keys)
+	}
+}
+
+// An abandoned stage that fills the quota is reclaimed before the next
+// staged commit stages, so that commit has the room and succeeds.
+func TestOptimisticStagedCommitReclaimsQuotaFirst(t *testing.T) {
+	b := &stageQuotaBackend{MVCCBackend: newTestBackend(t), limit: 3}
+	s := newOptimisticStore(t, b)
+	now := time.Now()
+	s.now = func() time.Time { return now }
+	abandoned, err := newCommitID(true, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stageUnder(t, b.MVCCBackend, abandoned, 3)
+	now = now.Add(DefaultOptimisticStageAge + time.Second)
+	txn := begin(t, s)
+	writePages(t, txn, 0x44, 0x55, 0x66)
+	commit(t, txn)
+	root, err := StageRoot("app.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if keys := liveKeys(t, b.MVCCBackend, root); len(keys) != 0 {
+		t.Fatalf("stage keys after the staged commit = %q, want none", keys)
+	}
+	got := begin(t, s)
+	defer func() { _ = got.Rollback(t.Context()) }()
+	buf := make([]byte, testPageSize)
+	if _, err := got.ReadAt(buf, 2*testPageSize); err != nil || !bytes.Equal(buf, pageOf(0x66)) {
+		t.Fatalf("page 3 after the staged commit = %x…, %v; want the committed page", buf[:4], err)
+	}
+}
+
 // sweepStageKeys is more abandoned stage keys than one delete request under
 // truncCap carries.
 const sweepStageKeys = 600

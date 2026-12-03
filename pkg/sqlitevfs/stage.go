@@ -146,10 +146,5 @@ func (t *Txn) commitStaged(ctx context.Context, reads []ReadCheck, metaValue []b
 		return fail(t.fenceLost(ctx, err))
 	}
 	s.trimAfter(ctx, rev, rest)
-	if s.optimistic {
-		// A failed commit's cleanup can itself fail with an unknown
-		// outcome; with no Reserve to sweep its stages, commits do.
-		s.sweepExpiredOptimisticStages(ctx, rev)
-	}
 	return rev, nil
 }
