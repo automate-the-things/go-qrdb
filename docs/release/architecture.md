@@ -194,22 +194,25 @@ which publishes, has no such group.
 ## CI tiers
 
 "CI green" above means `ci-gate` on the commit's **push to `main`**, which
-always runs the full tier. CI runs in four tiers; a docs-only pull request
-skips the code tier, and the nightly tier carries the soak:
+always runs the full tier. CI runs in five tiers; a docs-only pull request
+skips the web and code tiers, a web-only pull request skips the code tier,
+and the nightly tier carries the soak:
 
 | Tier | When | Jobs |
 |---|---|---|
 | PR | every run | `preflight` (the changed-file diff, then the architecture gates), `docker-build` (the devcontainer images), `lint` (`make lint`, then `make deps-check`), `lint-gates` (`make lint-gates`), `ci-gate` |
-| Code | every run but a docs-only pull request | `image` (the build), the unit-suite jobs `coverage` (`make coverage-leg`, a matrix over `COVER_LEGS`) and `coverage-merge` (`make coverage-merge`, the repo-wide gate), `test-clusterproof`, `coverage-fts`, `test-tags` and `test-sdk` (a matrix over `TEST_SDK_LEGS`), `test-typescript`, `integration-cluster` (the multi-node suites `clustering` and `cluster-verification`, three self-spawned nodes forming a Raft cluster, #1749) |
-| Full | every event but a `workflow_dispatch` off main: a push to `main`, the schedule, and every non-draft pull request that is not docs-only (ci-template v1.41, ruling 742 (2)) | the PR and code tiers, plus the linux/arm64 release cross-build (plain and FIPS), security and the trivy image scan in `image`, `integration-standalone`, `integration-features` (six shards of the features `integration-cluster` does not run) and `fips` (both unit suites under FIPS 140-3, as parallel legs) |
+| Web | every run but a docs-only pull request | `test-typescript` (the TypeScript SDK and the desktop frontend) |
+| Code | every run but a docs-only or a web-only pull request | `image` (the build), the unit-suite jobs `coverage` (`make coverage-leg`, a matrix over `COVER_LEGS`) and `coverage-merge` (`make coverage-merge`, the repo-wide gate), `test-clusterproof`, `coverage-fts`, `test-tags` and `test-sdk` (a matrix over `TEST_SDK_LEGS`), `integration-cluster` (the multi-node suites `clustering` and `cluster-verification`, three self-spawned nodes forming a Raft cluster, #1749) |
+| Full | every event but a `workflow_dispatch` off main: a push to `main`, the schedule, and every non-draft pull request that is neither docs-only nor web-only (ci-template v1.41, ruling 742 (2)) | the PR, web and code tiers, plus the linux/arm64 release cross-build (plain and FIPS), security and the trivy image scan in `image`, `integration-standalone`, `integration-features` (six shards of the features `integration-cluster` does not run) and `fips` (both unit suites under FIPS 140-3, as parallel legs) |
 | Nightly | `workflow_dispatch` | the full tier, plus `soak` and `clusterproof-soak` |
 
 ci.yml evaluates the full tier's event condition once, into its
 `CI_FULL_TIER` environment variable, which the steps it gates read; a
 job-level `if:` cannot read the environment, so each full-tier job repeats
-the expression, together with the code tier's condition, so a docs-only pull
-request skips the full jobs too. `ci-gate`'s `FULL_TIER` is `CI_FULL_TIER`
-except on a docs-only pull request, where it is `false`. The nightly tier's condition is a scheduled run or a
+the expression, together with the code tier's condition, so a docs-only or
+web-only pull request skips the full jobs too. `ci-gate`'s `FULL_TIER` is
+`CI_FULL_TIER` except on a docs-only or web-only pull request, where it is
+`false`. The nightly tier's condition is a scheduled run or a
 `workflow_dispatch`, and ci.yml carries one nightly `schedule:` (cron
 `0 4 * * *`, 04:00 UTC every night): `soak` loops the `clustering` integration suite, a fresh
 stack each iteration, for 30 minutes and fails on the first red iteration.
@@ -224,8 +227,10 @@ other than `success`, with three exceptions: a job tagged `full` that was
 skipped because the run did not select the full tier, a job tagged
 `nightly` that was skipped because the run was not a dispatch, and a job
 tagged `code` that was skipped because the `preflight` job said the pull request
-is docs-only (its DOCS_ONLY is `true`). In a run that selected the tier a
-skipped job fails it, and an unreadable DOCS_ONLY fails the gate. The pull-request trigger has no
+is docs-only or web-only (its DOCS_ONLY or WEB_ONLY is `true`), and a job
+tagged `web` that was skipped on a docs-only pull request. In a run that
+selected the tier a skipped job fails it, and an unreadable DOCS_ONLY or
+WEB_ONLY fails the gate. The pull-request trigger has no
 `labeled` type, because a label-triggered run would cancel the PR's run in
 progress, so adding `ci:full` starts nothing by
 itself: it takes effect on the PR's next push or update-branch.
@@ -245,9 +250,10 @@ sharded until none does. `test/buildgates/ci_runners_test.go` holds every
 `runs-on`, the limits and the absence of the removed self-hosted machinery.
 
 The full-tier jobs wait on the image build, not on the checks:
-`integration-standalone` and `integration-features` each need `docker-build`,
-which builds the devcontainer images and hands them on as run artifacts, and
-`test-typescript` and `preflight`. They run beside `lint`, `lint-gates`,
+`integration-standalone`, `integration-features` and `integration-cluster`
+each need `docker-build`, which builds the devcontainer images and hands them
+on as run artifacts, and `preflight`, not `test-typescript` (Tenant 15:39Z
+order, 2026-12-02), which `ci-gate` still needs. They run beside `lint`, `lint-gates`,
 `image` and the unit-suite jobs, which need `docker-build` too and run, side
 by side in those images, the lint stages and `make deps-check` (`lint`), the
 repository gates (`lint-gates`), the build and, in the full tier, the arm64
@@ -256,7 +262,7 @@ cross-build and the security stages (`image`), and the unit suites
 `test-sdk`'s legs), so the long legs wait for none of them. A full-tier run
 whose `lint`, `lint-gates`, `image` or unit-suite job fails still runs the
 legs, and `ci-gate`, which needs every job, fails on that result; a run whose
-`docker-build`, `test-typescript` or `preflight` fails reports the legs
+`docker-build` or `preflight` fails reports the legs
 `skipped`, which `ci-gate` fails as well.
 
 The stages are separate jobs, not the ci-template's one image job, because
@@ -357,18 +363,38 @@ go-objstore import check and the compose-target check). Those jobs still
 succeed, so `ci-gate` needs no exception for them. Every job of the code tier
 (`image`, with the build-tag assertion and the builds, the unit-suite jobs
 `coverage`, `coverage-merge`, `test-clusterproof`, `coverage-fts`, `test-tags` and `test-sdk`,
-and `test-typescript`) carries exactly
-`if: needs.preflight.outputs.docs_only != 'true'`, needs `preflight`, and is
-skipped. The gates that read `docs/` --
+and `integration-cluster`) carries exactly
+`if: needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.docker-build.outputs.it_image != ''`,
+needs `preflight` and `docker-build`, and is skipped; the web tier's
+`test-typescript` carries
+`if: needs.preflight.outputs.docs_only != 'true' && needs.docker-build.outputs.toolchain_image != ''`
+and is skipped too. The gates that read `docs/` --
 `check-publication-bound`, `check-integration-feature-coverage` and
 `check-no-alias-language` -- are in `make lint-gates`, so a docs-only pull
 request runs every one of them in the `lint-gates` job. `preflight` decides nothing off a pull request
 or under `ci:full`: those runs are never docs-only.
 
+A pull request that is not docs-only and whose every changed file is
+markdown, under `docs/`, under `cmd/qrdb/frontend/` or under
+`sdk/typescript/` (`WEB_ONLY_PATTERN`) is web-only, unless a changed file
+matches `WEB_GO_PATTERN`: the TypeScript files a Go test reads (the Wails and
+REST clients `sdk/typescript/src/wails.ts` and `rest.ts`, the wire fixtures
+under `sdk/typescript/test/fixtures/` and the Wails mock
+`cmd/qrdb/frontend/e2e/fixtures/wails-mock.ts`;
+`test/buildgates/ci_web_only_test.go` fails when a Go test reads another).
+An empty pattern, a failed diff, an empty list, a run off a pull request and
+`ci:full` all leave web-only false. A web-only run is the docs-only run plus
+`test-typescript`, which builds and tests the SDK and the frontend:
+`docker-build` builds the toolchain image alone and outputs an empty
+`it_image`, `lint` skips its gosec step, and the code and full jobs skip. No
+CI Go job embeds a frontend build (`GO_BUILD_TAGS` holds neither `desktop`
+nor `qrdbd_webui`), so a frontend change cannot break one.
+
 The `ci:full` label selects no tier (ci-template v1.41): every non-draft pull
 request already runs the full tier. ci.yml reads it into `CI_FULL_LABEL`, and
-it only keeps a pull request off the docs-only path, so a docs-only change
-that must still run the code and full tiers carries it.
+it only keeps a pull request off the docs-only and web-only paths, so a
+docs-only or web-only change that must still run the code and full tiers
+carries it.
 
 `ci.yml`'s concurrency block has a literal `cancel-in-progress: true` and a
 `main`-specific group. A pull request's ref is one group, so a newer push to
@@ -420,27 +446,25 @@ certifying each with the same age check, and fails closed when none is fresh.
 A fallback widens where the database may come from, never how
 old it may be.
 
-`integration-features` is one job with six matrix legs, the shards, each
-carrying a literal list of features: each shard runs
+`integration-features` is one job with one matrix leg per feature, each
+carrying its literal feature: each leg runs
 `make integration-test-features IT_FEATURES_IN=image`, which runs
-`make integration-test IT_FEATURE=<feature>` in that `integration` image for
-every feature in its list, goes on past a failing one, prints a PASS/FAIL line
-with seconds per feature and fails the shard if any failed. The lists together
-with `integration-cluster`'s one list (the code-tier leg that runs the
-multi-node suites on every pull request, #1749) name every feature of
-`make -s print-integration-features` once, balanced to
-about nine minutes a shard on the fleet; each shard has its own 120-minute
-limit, four times the longest shard's measured 21.2 minutes with room, and the
-shards run in parallel. Sharding pays the per-job setup once per shard rather
-than once per feature (engineering.md, "Per-feature integration jobs").
+`make integration-test IT_FEATURE=<feature>` in that `integration` image,
+prints a PASS/FAIL line with its seconds and fails the leg if it failed. The
+legs together with `integration-cluster`'s one list (the code-tier leg that
+runs the multi-node suites on every pull request, #1749) name every feature of
+`make -s print-integration-features` once; each leg has its own 120-minute
+limit, far above the longest feature, `barrier-seal`, at about 580 s, and the
+legs run in parallel, so the job takes as long as its slowest feature
+(engineering.md, "Per-feature integration jobs").
 `ci-gate` needs the job once and reads its aggregate result, which is
-`failure` when any shard fails. `integration-standalone` runs the Docker `test/integration/api`
+`failure` when any leg fails. `integration-standalone` runs the Docker `test/integration/api`
 suites on the `dev-integration` stage image of `build/docker/devcontainer/Dockerfile`.
 
 `test/buildgates/ci_tiers_test.go`,
 `test/buildgates/ci_image_digest_test.go` and
 `test/buildgates/feature_jobs_gate_test.go` hold the tiers, the image hand-off, the gate, the
-triggers and the feature shards together; see engineering.md.
+triggers and the feature legs together; see engineering.md.
 
 A draft pull request runs no CI: every job
 skips on `pull_request.draft`, CI Gate fails on a draft, and the workflow has
