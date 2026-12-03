@@ -622,8 +622,11 @@ func TestAll_TotalCount(t *testing.T) {
 	//   (groups:create/read/update/delete/list/add_member/remove_member;
 	//   ScopeSelf, granted like their roles:* counterparts)
 	// + 1 volume_pools:move, starting and cancelling a tenant's move
-	//   between volume pools (ScopeCross) = 425 total.
-	const expectedTotal = 425
+	//   between volume pools (ScopeCross)
+	// + 4 roles:read:cross, roles:list:cross, users:read:cross,
+	//   users:list:cross, the system admin's cross-tenant IAM reads
+	//   (ScopeCross, #1768) = 429 total.
+	const expectedTotal = 429
 	all := All()
 	if len(all) != expectedTotal {
 		t.Fatalf("All() count: got %d, want %d", len(all), expectedTotal)

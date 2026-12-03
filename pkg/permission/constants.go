@@ -1185,6 +1185,7 @@ var categories = []Category{
 			UsersSuspend, UsersUnsuspend,
 			UsersGetByCertThumbprint, UsersAddCertBinding,
 			UsersRemoveCertBinding, UsersInvite,
+			UsersReadCross, UsersListCross,
 		},
 	},
 	{
@@ -1194,6 +1195,7 @@ var categories = []Category{
 			RolesCreate, RolesRead, RolesUpdate, RolesDelete,
 			RolesList, RolesAssign, RolesUnassign, PermissionsList,
 			PermissionsResolve, RolesReconcileAll,
+			RolesReadCross, RolesListCross,
 		},
 	},
 	{
