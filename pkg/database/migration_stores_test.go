@@ -3,11 +3,11 @@ package database
 import (
 	"context"
 	"errors"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
@@ -302,18 +302,15 @@ func TestNodeEncryptedStoreDirs_RaftRootIsLiteral(t *testing.T) {
 // A store directory that cannot be inspected refuses the migration with a
 // *StoreInspectError; only a confirmed missing directory is skipped.
 func TestNodeEncryptedStoreDirs_InspectErrorsRefuse(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root reads a mode-0 directory")
-	}
 	root := t.TempDir()
+	// A regular file where a directory is expected makes Stat and ReadDir
+	// fail with ENOTDIR, an inspect error that is neither absence nor success.
 	locked := filepath.Join(root, "locked")
 	peb, raftRoot := filepath.Join(locked, "p"), filepath.Join(root, "raft")
-	mkdirs(t, filepath.Join(peb, "pebble"), filepath.Join(raftRoot, "shard-1"))
-	for _, d := range []string{locked, raftRoot} {
-		if err := os.Chmod(d, 0); err != nil {
+	for _, f := range []string{locked, raftRoot} {
+		if err := os.WriteFile(f, nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { _ = os.Chmod(d, 0o700) })
 	}
 	cases := map[string]*migrationFactory{
 		"pebble": {bindings: map[string]*Binding{
@@ -335,8 +332,8 @@ func TestNodeEncryptedStoreDirs_InspectErrorsRefuse(t *testing.T) {
 			if _, ok := errors.AsType[*StoreInspectError](err); !ok {
 				t.Fatalf("NodeEncryptedStoreDirs = %v, %v, %v; want *StoreInspectError", p, fd, err)
 			}
-			if !errors.Is(err, fs.ErrPermission) {
-				t.Fatalf("error %v does not unwrap to fs.ErrPermission", err)
+			if !errors.Is(err, syscall.ENOTDIR) {
+				t.Fatalf("error %v does not unwrap to ENOTDIR", err)
 			}
 		})
 	}
