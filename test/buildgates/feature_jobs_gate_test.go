@@ -637,7 +637,7 @@ const featureJobFixture = `on:
 jobs:
   integration-features:
     name: Integration (${{ matrix.feature }})
-    if: (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && needs.preflight.outputs.docs_only != 'true' && needs.docker-build.outputs.it_image != ''
+    if: (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.docker-build.outputs.it_image != ''
     needs: [docker-build, preflight]
     timeout-minutes: 120
     env:
@@ -677,7 +677,7 @@ jobs:
         run: make docker-down-it IT_PROJECT="$IT_PROJECT"
   integration-cluster:
     name: Integration (cluster)
-    if: needs.preflight.outputs.docs_only != 'true' && needs.docker-build.outputs.it_image != ''
+    if: needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.docker-build.outputs.it_image != ''
     needs: [docker-build, preflight]
     timeout-minutes: 120
     env:
