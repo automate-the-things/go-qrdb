@@ -71,6 +71,20 @@ func (it *pebbleIterator) sealedAfterCopy(vals ...[]byte) error {
 	return it.store.sealedAfterRead(vals...)
 }
 
+// moved settles a move: a move that lands on an entry while the barrier
+// seals reports the seal instead, so whether the move found an entry (and
+// so whether a key lies in a range) is not revealed across the seal.
+func (it *pebbleIterator) moved(ok bool) bool {
+	if !ok {
+		return false
+	}
+	if err := it.sealedAfterCopy(); err != nil {
+		it.sealed = err
+		return false
+	}
+	return true
+}
+
 func buildIterOptions(opts *storage.IteratorOptions) *pebble.IterOptions {
 	iterOpts := &pebble.IterOptions{}
 	if opts == nil {
@@ -116,7 +130,7 @@ func (it *pebbleIterator) SeekToFirst() bool {
 	if !it.usable() {
 		return false
 	}
-	return it.iter.First()
+	return it.moved(it.iter.First())
 }
 
 // SeekToLast positions the iterator at the last key.
@@ -124,7 +138,7 @@ func (it *pebbleIterator) SeekToLast() bool {
 	if !it.usable() {
 		return false
 	}
-	return it.iter.Last()
+	return it.moved(it.iter.Last())
 }
 
 // Seek positions the iterator at the first key >= target.
@@ -132,7 +146,7 @@ func (it *pebbleIterator) Seek(target []byte) bool {
 	if !it.usable() {
 		return false
 	}
-	return it.iter.SeekGE(target)
+	return it.moved(it.iter.SeekGE(target))
 }
 
 // Next advances the iterator to the next key.
@@ -140,7 +154,7 @@ func (it *pebbleIterator) Next() bool {
 	if !it.usable() {
 		return false
 	}
-	return it.iter.Next()
+	return it.moved(it.iter.Next())
 }
 
 // Prev moves the iterator to the previous key.
@@ -148,7 +162,7 @@ func (it *pebbleIterator) Prev() bool {
 	if !it.usable() {
 		return false
 	}
-	return it.iter.Prev()
+	return it.moved(it.iter.Prev())
 }
 
 // Valid reports whether the iterator is positioned at a valid entry. It
