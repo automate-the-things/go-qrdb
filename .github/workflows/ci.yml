@@ -16,6 +16,9 @@
 # no publish-images job; docker-build keeps its own GHCR push on main (its
 # packages: write, CUSTOMIZE). A repository adopts v1.77 in one CI-file PR
 # that also takes toolchain-image.yml v1 and ci-image-cache.sh v5.
+# CUSTOMIZE (go-qrdb, DS-11231, 2026-12-03): go-qrdb drops test-sdk (the
+# coverage legs sdk-transport + sdk run the same packages) and narrows fips to
+# the crypto packages, without -race.
 # v1.76 (2026-12-02, Tenant Agent order 17:34Z, item 412): (a) the ci:full
 # label on a pull request runs the Integration jobs only when a changed file
 # matches the new CUSTOMIZE pattern INTEGRATION_PATTERN. Preflight's
@@ -3152,140 +3155,10 @@ jobs:
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
         run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make -k test-tags GO_BUILD_TAGS='$GO_BUILD_TAGS'"
 
-      - name: Save the Go caches (main)
-        if: ${{ !cancelled() && env.CI_CACHE_SAVE == 'true' && runner.environment == 'github-hosted' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/ci-cache
-          key: go-test-tags-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
-
-      # CUSTOMIZE (go-qrdb, #1596): a pool host's temp dir outlives the job;
-      # remove any cache an older run left there. Its files belong to the
-      # stages' uid, so the helper deletes them as root in the toolchain
-      # image; a failure is a ::warning::, never a failed job.
-      - name: Remove the temp Go caches
-        if: ${{ always() && runner.environment != 'github-hosted' }}
-        run: bash scripts/ci-cache-clean.sh "$RUNNER_TEMP/ci-cache"
-
-      - name: Prune old CI images
-        if: ${{ always() && runner.environment != 'github-hosted' }}
-        run: scripts/ci-image.sh prune 24
-
-      # A runner killed mid-job never ran its teardown or its EXIT traps:
-      # drop the dangling CI volumes of runs that ended over 3 h ago.
-      - name: Sweep stale CI volumes
-        if: ${{ always() && runner.environment != 'github-hosted' }}
-        run: scripts/ci-sweep-volumes.sh
-
-  # CUSTOMIZE (go-qrdb, DS-7377): `make test-sdk` in legs, the Makefile's
-  # TEST_SDK_LEGS, each `make test-sdk-leg SDK_LEG=<leg>`; together they are
-  # exactly `make test-sdk`. The whole measured 29.8 minutes (run 76127),
-  # about 120 at a 4x slowdown, too close to the 150-minute estimate for one
-  # job. test/buildgates/coverage_legs_test.go fails when this matrix is not
-  # TEST_SDK_LEGS or a leg's budget is not the limit less 5 minutes.
-  test-sdk:
-    name: Unit [make test-sdk-leg ${{ matrix.leg }}]
-    runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # Infra r2027 (Tenant 20:27Z): balanced selection like coverage-merge, hosted for fork heads
-    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.docker-build.outputs.it_image != '') && !github.event.pull_request.draft }}   # ruling 214; v1.29.2
-    needs: [preflight, docker-build]
-    timeout-minutes: 150
-    strategy:
-      fail-fast: false
-      matrix:
-        leg:
-          - sdk-transport
-          - sdk
-    env:
-      CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}   # #1593: the LAN CI registry
-      CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-
-      - name: Mask the forge credentials
-        run: |
-          for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
-            val=${!v:-}
-            [ -n "$val" ] || continue
-            echo "::add-mask::$val"
-            case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
-          done
-
-      - name: Free the runner's disk
-        if: runner.environment == 'github-hosted'
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          docker image prune -af >/dev/null
-          df -h /
-
-      # #1593: the LAN CI registry first, the artifact when the pull fails.
-      - name: Pull the toolchain image from the LAN CI registry
-        id: pull_toolchain
-        if: ${{ needs.docker-build.outputs.registry_toolchain_tag != '' && env.CI_REGISTRY != '' }}
-        env:
-          TAG: ${{ needs.docker-build.outputs.registry_toolchain_tag }}
-          IMAGE: ${{ needs.docker-build.outputs.toolchain_image }}
-          ID: ${{ needs.docker-build.outputs.toolchain_id }}
-        run: |
-          . scripts/image-registry.sh
-          REF="$CI_REGISTRY/go-qrdb/toolchain-image:$TAG"
-          if ! ci_registry_skip "$CI_REGISTRY" "${REF#"$CI_REGISTRY"/}" &&
-             timeout -k 10 "${CI_IMAGE_REGISTRY_TIMEOUT:-300}" docker pull -q "$REF" >/dev/null 2>&1 &&
-             [ "$(docker image inspect -f '{{.Id}}' "$REF" 2>/dev/null)" = "$ID" ] &&
-             docker tag "$ID" "$IMAGE" >/dev/null 2>&1; then
-            echo "pulled=true" >> "$GITHUB_OUTPUT"
-          else
-            ci_registry_outage "$CI_REGISTRY" "$?"
-            echo "::warning::the pull of $IMAGE from the LAN CI registry failed; loading it from the artifact"
-          fi
-          docker rmi "$REF" >/dev/null 2>&1 || true
-
-      - name: Download the toolchain image
-        id: download_toolchain
-        if: ${{ steps.pull_toolchain.outputs.pulled != 'true' }}
-        continue-on-error: true
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
-        with:
-          name: toolchain-image
-          path: ${{ runner.temp }}/toolchain-image
-
-      - name: Download the toolchain image (retry)
-        if: ${{ steps.pull_toolchain.outputs.pulled != 'true' && steps.download_toolchain.outcome == 'failure' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
-        with:
-          name: toolchain-image
-          path: ${{ runner.temp }}/toolchain-image
-
-      - name: Load the toolchain image
-        env:
-          IMAGE: ${{ needs.docker-build.outputs.toolchain_image }}
-          ID: ${{ needs.docker-build.outputs.toolchain_id }}
-          PULLED: ${{ steps.pull_toolchain.outputs.pulled }}
-        run: |
-          [ "$PULLED" = true ] || scripts/ci-image.sh load "$RUNNER_TEMP/toolchain-image" "$IMAGE" "$ID"
-          echo "TOOLCHAIN_IMAGE=$ID" >> "$GITHUB_ENV"
-
-      - name: Restore the Go caches
-        if: ${{ runner.environment == 'github-hosted' }}
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/ci-cache
-          key: go-test-sdk-${{ matrix.leg }}-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
-          restore-keys: |
-            go-test-sdk-${{ matrix.leg }}-${{ hashFiles('**/go.sum') }}-
-            go-test-sdk-${{ matrix.leg }}-
-
-      - name: Point the stages at the Go caches
-        run: bash scripts/ci-cache-dir.sh >> "$GITHUB_ENV"
-
-      - name: make test-sdk-leg ${{ matrix.leg }}
-        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
-        env:
-          SDK_LEG: ${{ matrix.leg }}
-        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make -k test-sdk-leg SDK_LEG='$SDK_LEG' GOTEST_TIMEOUT=145m GO_BUILD_TAGS='$GO_BUILD_TAGS'"
+      # CUSTOMIZE (go-qrdb, DS-11231): moved here from the retired test-sdk
+      # job (its sdk leg), the one step it ran that no other job runs.
       - name: make test-objstore-cloud
-        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && matrix.leg == 'sdk' }}
-        env:
-          SDK_LEG: ${{ matrix.leg }}
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
         run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make -k test-objstore-cloud GO_BUILD_TAGS='$GO_BUILD_TAGS'"
 
       - name: Save the Go caches (main)
@@ -3293,7 +3166,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/ci-cache
-          key: go-test-sdk-${{ matrix.leg }}-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
+          key: go-test-tags-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
 
       # CUSTOMIZE (go-qrdb, #1596): a pool host's temp dir outlives the job;
       # remove any cache an older run left there. Its files belong to the
@@ -3627,15 +3500,16 @@ jobs:
         run: make integration-down INT_PROJECT="qrdb-int-${GITHUB_RUN_ID:-local}" || true
 
   # CUSTOMIZE (go-qrdb, #20): FIPS 140-3, a required gate on the full tier
-  # (security-review.md §6, docs/seal/fips140-mode.md). The whole unit suite,
-  # both modules, race-enabled, built against the Go Cryptographic Module and
-  # run under GODEBUG=fips140=only.
+  # (docs/seal/fips140-mode.md). The crypto packages (DS-11231, owner
+  # 2026-12-03, which replaces the 2026-08-17 whole-suite scope), built
+  # against the Go Cryptographic Module and run under GODEBUG=fips140=only,
+  # without -race: the coverage legs already run every package under race.
   #
   # GOFIPS140 selects the module at BUILD time; GODEBUG selects the
   # enforcement level at RUN time, and both are needed. "only" rather than
   # "on": "on" loads the module but still PERMITS non-approved algorithms, so
   # a regulated path using MD5, SHA-1 or GCM with a caller-chosen IV passes
-  # silently. Ratified by the owner 2026-08-17; see
+  # silently. "only" ratified by the owner 2026-08-17; see
   # ../handbook/software/conventions/configuration.md §5. The two settings
   # ride in each stage's command (FIPS_ENV), not in the job environment:
   # in-toolchain-image.sh forwards a fixed environment to the container.
@@ -3645,14 +3519,14 @@ jobs:
   # format mandates the primitive -- isolate it and record a cited exemption
   # in docs/seal/fips140-mode.md. Do NOT set this back to "on", add
   # continue-on-error, add a build tag that skips a package, or narrow the
-  # package list.
+  # crypto package list.
   #
-  # The suites run as parallel legs (#1230): each leg is
+  # The crypto packages run as parallel legs (#1230, DS-11231): each leg is
   # `make test-fips-leg FIPS_LEG=<leg>`; the Makefile's FIPS_LEGS is the one
-  # list of legs, and together they are exactly `make test` and
-  # `make test-sdk`, each package once. test/buildgates/fips_legs_test.go
-  # fails when this matrix is not FIPS_LEGS or a package is in two legs or
-  # none. No cache: the FIPS module's build is the leg's own, and the
+  # list of legs (seal, crypto, sdk-crypto) and FIPS_LEG_PKGS_<leg> its
+  # packages. test/buildgates/fips_legs_test.go fails when this matrix is not
+  # FIPS_LEGS, a package is in two legs or outside the crypto set, or the leg
+  # runs -race. No cache: the FIPS module's build is the leg's own, and the
   # repository's cache storage is bounded.
   fips:
     name: FIPS 140-3 (${{ matrix.leg }})
@@ -3661,38 +3535,17 @@ jobs:
     needs: [preflight, docker-build]   # v1.48: runs-on reads preflight's runner_docker
     strategy:
       fail-fast: false
-      # DS-7377: the legs measured 7 to 14.3 minutes (run 76127) on the
-      # self-hosted runners; at a 4x slowdown on a 4-vCPU runner the slowest
-      # is about 57 minutes, so every leg's limit is 120. go test's
-      # per-package budget is the limit less 5 minutes, so a runaway package
-      # is named before the leg is killed. pkg/tenant, pkg/seal and pkg/server
-      # are each split by test name over two legs (#1234).
+      # DS-11231: three legs over the crypto packages, without -race, 30
+      # minutes each. go test's per-package budget is the limit less 5
+      # minutes, so a runaway package is named before the leg is killed.
       matrix:
         include:
-          - leg: tenant-lifecycle
-            minutes: 120
-          - leg: tenant
-            minutes: 120
-          - leg: seal-barrier
-            minutes: 120
           - leg: seal
-            minutes: 120
-          - leg: server-raft
-            minutes: 120
-          - leg: server
-            minutes: 120
-          - leg: auth
-            minutes: 120
-          - leg: service
-            minutes: 120
-          - leg: api-keys
-            minutes: 120
-          - leg: rest
-            minutes: 120
-          - leg: sdk-transport
-            minutes: 120
-          - leg: sdk
-            minutes: 120
+            minutes: 30
+          - leg: crypto
+            minutes: 30
+          - leg: sdk-crypto
+            minutes: 30
     timeout-minutes: ${{ matrix.minutes }}
     env:
       CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}   # #1593: the LAN CI registry
@@ -3772,10 +3625,10 @@ jobs:
       - name: Build all packages against the FIPS module
         run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "$FIPS_ENV go build ./..."
 
-      # The packages the unit suites run, with the same build tags: this leg's
-      # share of them, and every leg together is the whole of both. The scope
-      # is deliberately identical: a FIPS job over a subset of the suite
-      # cannot tell you the product is FIPS-clean.
+      # This leg's share of the crypto packages (DS-11231, 2026-12-03, which
+      # replaces the 2026-08-17 whole-suite note), with the unit suites' build
+      # tags and without -race: the coverage legs carry race over every
+      # package.
       #
       # GOTEST_TIMEOUT is go test's PER-PACKAGE budget. FIPS mode swaps the
       # KDF from Argon2id to PBKDF2-HMAC-SHA256 at 600,000 iterations, which
@@ -3785,7 +3638,7 @@ jobs:
       # scope.
       #
       # pipefail matters: without it tee's exit status hides a failing suite.
-      - name: Unit tests (race, FIPS 140-only)
+      - name: Unit tests (FIPS 140-only, crypto packages)
         env:
           FIPS_LEG: ${{ matrix.leg }}
           FIPS_LEG_MINUTES: ${{ matrix.minutes }}
@@ -4424,7 +4277,7 @@ jobs:
     # (RESULT_*: ${{ needs.<job>.result }}), tagged to match its tier: pr,
     # code (every event but a docs-only PR, DS-3160), full or nightly. A matrix
     # job is ONE entry: needs.<job>.result is the aggregate over its legs.
-    needs: [preflight, row, docker-build, lint, lint-gates, image, coverage, coverage-merge, test-clusterproof, coverage-fts, test-tags, test-sdk, test-typescript, integration-cluster, integration-standalone, integration-features, fips, soak, clusterproof-soak, signatures]
+    needs: [preflight, row, docker-build, lint, lint-gates, image, coverage, coverage-merge, test-clusterproof, coverage-fts, test-tags, test-typescript, integration-cluster, integration-standalone, integration-features, fips, soak, clusterproof-soak, signatures]
     steps:
       # v1.70 (the Codex review of go-xkms #2518): a held pull request run (a
       # draft, a conflict with the base, or a hold label; only a pull_request
@@ -4463,7 +4316,6 @@ jobs:
           RESULT_TEST_CLUSTERPROOF: ${{ needs.test-clusterproof.result }}
           RESULT_COVERAGE_FTS: ${{ needs.coverage-fts.result }}
           RESULT_TEST_TAGS: ${{ needs.test-tags.result }}
-          RESULT_TEST_SDK: ${{ needs.test-sdk.result }}
           RESULT_TEST_TYPESCRIPT: ${{ needs.test-typescript.result }}
           RESULT_INTEGRATION_CLUSTER: ${{ needs.integration-cluster.result }}
           RESULT_INTEGRATION_STANDALONE: ${{ needs.integration-standalone.result }}
@@ -4568,7 +4420,6 @@ jobs:
           check test-clusterproof "$RESULT_TEST_CLUSTERPROOF" code
           check coverage-fts "$RESULT_COVERAGE_FTS" code
           check test-tags "$RESULT_TEST_TAGS" code
-          check test-sdk "$RESULT_TEST_SDK" code
           check test-typescript "$RESULT_TEST_TYPESCRIPT" code
           check integration-cluster "$RESULT_INTEGRATION_CLUSTER" code
           check integration-standalone "$RESULT_INTEGRATION_STANDALONE" full
