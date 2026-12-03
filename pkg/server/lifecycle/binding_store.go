@@ -314,6 +314,16 @@ func (f *LocalBindingFactory) StorageWALDir() string {
 	return f.storageCfg.WALDir
 }
 
+// BindingWALDir returns the directory outside b's root that b's write-ahead
+// log is written to when the node sets storage.wal_dir, "" when the log
+// lives under b.DataRoot (database.BindingWALDirResolver).
+func (f *LocalBindingFactory) BindingWALDir(b *database.Binding) string {
+	if b == nil || b.DataRoot == "" || f.storageCfg.WALDir == "" || !bindingHasPebbleWAL(b.Backend) {
+		return ""
+	}
+	return BindingWALDir(f.storageCfg.WALDir, b.DataRoot)
+}
+
 // Create opens cfg's backend. A qualifying database gets a
 // *MaterializedBinding over its own store; any other is opened by the
 // embedded factory at dataDir, unchanged.
