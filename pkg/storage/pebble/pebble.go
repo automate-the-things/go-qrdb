@@ -262,6 +262,15 @@ func (s *PebbleStorage) writeAdmitted(adm *Admission, synced bool, write func(*p
 	if err := s.holds(adm); err != nil {
 		return err
 	}
+	// A live admission lets work through a gate that is only closed
+	// (draining), never past a seal: the barrier seals even when its bounded
+	// drain times out with admissions still live, and a write then would
+	// mutate a sealed store.
+	if s.seals != nil {
+		if err := s.seals.sealedOrEpisode(); err != nil {
+			return err
+		}
+	}
 	if !synced {
 		return write(pebble.NoSync)
 	}
