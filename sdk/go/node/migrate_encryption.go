@@ -336,12 +336,19 @@ func (p *nodeMigrationProvider) StoreDirs(ctx context.Context, scope service.Bar
 	if n.sealRetirer != nil {
 		stores.RetireRecords = n.sealRetirer.Retire
 	}
+	// Database creates are fenced before the listing and stay fenced until
+	// the migration ends (MigrationStores.ReleaseCreates): a database
+	// created after the listing would be closed by Quiesce but never
+	// re-encrypted.
+	release := n.dbManager.FenceCreates()
 	pebbleRoots, fileRoots, err := p.databaseStoreDirs(ctx)
 	if err != nil {
+		release()
 		return service.MigrationStores{}, err
 	}
 	stores.Pebble = append(stores.Pebble, pebbleRoots...)
 	stores.File = append(stores.File, fileRoots...)
+	stores.ReleaseCreates = release
 	return stores, nil
 }
 

@@ -475,6 +475,20 @@ func (e *ReclaimerRequiredError) Error() string {
 		" was dropped on this node; creating it again requires the data plane to be attached"
 }
 
+// CreatesFencedError refuses a database create while an encryption
+// migration runs (Manager.FenceCreates): the migration enumerated the
+// database stores before it, and a store created now would not be migrated.
+// The create succeeds once the migration ends.
+type CreatesFencedError struct {
+	Name     string
+	TenantID string
+}
+
+// Error returns a human-readable description of the refusal.
+func (e *CreatesFencedError) Error() string {
+	return "database " + strconv.Quote(e.Name) + ": creates are fenced while an encryption migration runs"
+}
+
 // UnmigratedDatabasesError is returned when a node opens its databases and
 // finds database records written before the catalog became the record of
 // databases: a meta.json in a database's directory. This version reads no

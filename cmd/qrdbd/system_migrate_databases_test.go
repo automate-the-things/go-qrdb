@@ -147,3 +147,20 @@ func TestHandleSystemMigration_RefusesUnmovableDatabaseStore(t *testing.T) {
 		t.Fatalf("active strategy = %q, want %q", got, seal.StrategyNone)
 	}
 }
+
+// The system migration fences database creates before it lists the stores;
+// the release lifts the fence.
+func TestSystemMigrationDatabases_FenceCreates(t *testing.T) {
+	migrationDatabases{}.fenceCreates()()
+	m, _ := newMigrationDatabase(t, t.TempDir(), false)
+	release := migrationDatabases{manager: m}.fenceCreates()
+	_, err := m.Create(database.DatabaseConfig{TenantID: "acme", Name: "billing", Backend: database.BackendMemory})
+	var fenced *database.CreatesFencedError
+	if !errors.As(err, &fenced) {
+		t.Fatalf("create under the fence: err = %v, want *database.CreatesFencedError", err)
+	}
+	release()
+	if _, err := m.Create(database.DatabaseConfig{TenantID: "acme", Name: "billing", Backend: database.BackendMemory}); err != nil {
+		t.Fatalf("create after the release: %v", err)
+	}
+}
