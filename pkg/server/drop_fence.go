@@ -99,6 +99,21 @@ func (s *guardedCollectionService) DropCollection(ctx context.Context, req *serv
 	return s.inner.DropCollection(s.scope(ctx), req)
 }
 
+// guardedCollectionService keeps its inner surface's metered drop, which a
+// storage quota (quotaCollectionService) drops through.
+var _ service.CollectionDropMeter = (*guardedCollectionService)(nil)
+
+// DropCollectionMetered drops a collection under the database's write guard,
+// as DropCollection does, and returns the document bytes the inner drop
+// freed (service.CollectionDropMeter).
+func (s *guardedCollectionService) DropCollectionMetered(ctx context.Context, req *service.DropCollectionRequest) (int64, error) {
+	meter, ok := s.inner.(service.CollectionDropMeter)
+	if !ok {
+		return 0, notImplemented("metered collection drop", "")
+	}
+	return meter.DropCollectionMetered(s.scope(ctx), req)
+}
+
 // ListCollections lists collections.
 func (s *guardedCollectionService) ListCollections(ctx context.Context, req *service.ListCollectionsRequest) (*service.ListCollectionsResponse, error) {
 	return s.inner.ListCollections(ctx, req)
