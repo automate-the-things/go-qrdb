@@ -766,6 +766,18 @@ func (s *MVCCStateMachine) SaveSnapshot(_ context.Context, snapshotCtx interface
 // RecoverFromSnapshot restores the database state from the reader, replacing
 // all existing data. After recovery, the engine is re-created to reflect the
 // restored revision and compacted markers.
+// admittedView returns the view of stg whose reads check adm: work admitted
+// before a seal's gate closed reads through it. A storage with no such view
+// is returned as is.
+func admittedView(stg storage.Storage, adm *pebbleStorage.Admission) storage.Storage {
+	if p, ok := stg.(interface {
+		Admitted(*pebbleStorage.Admission) *pebbleStorage.PebbleStorage
+	}); ok {
+		return p.Admitted(adm)
+	}
+	return stg
+}
+
 func (s *MVCCStateMachine) RecoverFromSnapshot(_ context.Context, r io.Reader, stopper <-chan struct{}) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -777,11 +789,14 @@ func (s *MVCCStateMachine) RecoverFromSnapshot(_ context.Context, r io.Reader, s
 	// One quiesce lease spans the whole recovery, from the delete of the
 	// old data through the commit of its replacement: a seal either refuses
 	// recovery before anything is deleted or drains until it has finished.
-	release, err := admit(s.seals)
+	// The engine re-created after the commit loads what was restored
+	// through the admission: a seal that closed the gate meanwhile refuses
+	// every other reader, but drains this recovery to its end.
+	adm, err := s.seals.Admit()
 	if err != nil {
 		return &SnapshotError{Op: "recover", Err: err}
 	}
-	defer release()
+	defer adm.Done()
 
 	// Clear all existing data.
 	if err := s.clearAll(); err != nil {
@@ -856,7 +871,9 @@ func (s *MVCCStateMachine) RecoverFromSnapshot(_ context.Context, r io.Reader, s
 		engineOpts = append(engineOpts, engine.WithMVCCTimeSeries(s.engine.TimeSeries()))
 	}
 
-	e, err := engine.NewMVCCEngine(s.storage, engineOpts...)
+	// The engine keeps the admitted view; once the recovery is done its
+	// reads are the store's public reads again.
+	e, err := engine.NewMVCCEngine(admittedView(s.storage, adm), engineOpts...)
 	if err != nil {
 		return &SnapshotError{Op: "recover", Err: err}
 	}

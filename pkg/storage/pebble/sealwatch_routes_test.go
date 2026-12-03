@@ -140,15 +140,29 @@ func TestPebbleStorage_ReadsRefusedFromTheMomentTheGateCloses(t *testing.T) {
 		t.Fatalf("iterator before the drain: %v", open.Error())
 	}
 
-	// Work admitted before the close finishes its own reads in the drain.
-	if err := s.seals.Admit(); err != nil {
+	// Work admitted before the close finishes its own reads in the drain,
+	// through its own view; the public reads are refused at once.
+	adm, err := s.seals.Admit()
+	if err != nil {
 		t.Fatalf("Admit: %v", err)
 	}
+	view := s.Admitted(adm)
 	gate.Close()
-	if _, err := s.Get([]byte("k/1")); err != nil {
-		t.Errorf("a read of work admitted before the close = %v", err)
+	for op, err := range readEntryPoints(t, view) {
+		if err != nil {
+			t.Errorf("admitted %s with the gate closed: %v", op, err)
+		}
 	}
-	s.seals.Done()
+	for op, err := range readEntryPoints(t, s) {
+		if op == "Snapshot" {
+			continue
+		}
+		wantSealed(t, "public "+op+" while admitted work drains", err)
+	}
+	adm.Done()
+	if _, err := view.Get([]byte("k/1")); !errors.Is(err, ErrBarrierSealed) {
+		t.Errorf("the admitted view's Get after Done = %v; want the public refusal", err)
+	}
 
 	// The seal's drain with no admitted work left: the gate is closed, the
 	// barrier not yet sealed.
