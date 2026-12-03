@@ -80,7 +80,7 @@ func createPostureTenant(t *testing.T, n *multiProtoNode, proto multiProtocol, p
 	if out, err := runCLIProto(t, n, proto, "tenant", "create",
 		"--id", id, "--name", id, "--isolation-type", "prefix",
 		"--admin-username", id+"-admin", "--admin-csr", filepath.Join(adminCSR, "csr.pem"),
-		"--so-username", soName, "--so-csr", filepath.Join(soCSR, "csr.pem"), "--so-pin", "so-pin-1234",
+		"--so-username", soName, "--so-csr", filepath.Join(soCSR, "csr.pem"), "--so-pin-file", pinFile(t, "so-pin-1234"),
 		"--out", outDir,
 	); err != nil {
 		t.Fatalf("[%s] tenant create: %v\noutput: %s", proto.name, err, out)
