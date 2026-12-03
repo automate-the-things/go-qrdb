@@ -129,6 +129,11 @@ type PebbleStateMachine struct {
 	// reader is the database's storage view, built once by Open and
 	// cleared by Close; reads take its Admitted view under their admission.
 	reader *pebbleStorage.PebbleStorage
+	// applying is reader's view under the admission of the update in
+	// progress, set by Update for its duration (s.mu held for writing) and
+	// nil otherwise: the update's handlers read and stage through it, so
+	// none takes a second admission a gate close could refuse mid-update.
+	applying *pebbleStorage.PebbleStorage
 
 	// enableTimeSeries indicates that a time-series storage engine
 	// should be created in Open() using the same PebbleDB instance.
@@ -334,21 +339,62 @@ func (s *PebbleStateMachine) SetTimeSeries(ts *timeseries.Storage) {
 	s.ts = ts
 }
 
-// tsAutoCommit runs fn against a fresh, synchronously-committed storage.Batch
-// over this state machine's own PebbleDB, then commits it. pkg/timeseries's
-// write methods take a caller-owned batch so a Raft apply loop can share one
-// across an entry's whole effect; this disk state machine is not built over
-// that abstraction (it manages its own *pebble.Batch per command), so each
-// time-series write here gets its own batch and commits immediately --
-// exactly the self-committing behaviour this state machine's time-series
-// support has always had.
-func (s *PebbleStateMachine) tsAutoCommit(fn func(storage.Batch) error) error {
-	batch := pebbleStorage.NewFromDB(s.db, true, pebbleSyncs(s.dir), pebbleStorage.WithSealWatch(s.seals)).Batch()
-	defer func() { _ = batch.Close() }()
-	if err := fn(batch); err != nil {
-		return err
+// tsStage runs a time-series mutation fn against a storage.Batch that
+// stages into batch, Update's own batch, through the reader Update admitted
+// (s.applying): the mutation commits with the entry that carries it, under
+// the one admission spanning the update, so a gate close after Update
+// admitted cannot refuse it on its own and leave lastApplied past a write
+// never applied. A failure that is a refusal on the request's merits, with
+// nothing staged, is returned as is; a storage failure, or any failure after
+// part of the mutation was staged (staged writes cannot be withdrawn from the
+// shared batch), is returned as a *tsApplyFault, which the handler turns
+// into an apply error that discards the whole update.
+func (s *PebbleStateMachine) tsStage(batch *pebble.Batch, fn func(storage.Batch) error) error {
+	staged := s.applyReader().Stage(batch)
+	defer func() { _ = staged.Close() }()
+	before := batch.Count()
+	err := fn(staged)
+	if err == nil {
+		return nil
 	}
-	return batch.Commit()
+	if batch.Count() != before || tsStorageFailure(err) {
+		return &tsApplyFault{Err: err}
+	}
+	return err
+}
+
+// tsApplyFault is a time-series mutation failure tsStage cannot answer as a
+// result: a storage failure, or a failure after part of the mutation was
+// staged into the update's batch.
+type tsApplyFault struct {
+	Err error
+}
+
+func (e *tsApplyFault) Error() string { return "time-series apply: " + e.Err.Error() }
+
+func (e *tsApplyFault) Unwrap() error { return e.Err }
+
+// tsStorageFailure reports whether err, a time-series mutation's failure,
+// came from storage (a read or write of the batch, or the barrier's seal)
+// rather than from the request's merits.
+func tsStorageFailure(err error) bool {
+	var (
+		sealed   *pebbleStorage.SealedError
+		batchErr *storage.BatchError
+		readErr  *timeseries.ReadError
+		writeErr *timeseries.WriteError
+	)
+	return errors.As(err, &sealed) || errors.As(err, &batchErr) ||
+		errors.As(err, &readErr) || errors.As(err, &writeErr)
+}
+
+// applyReader is the storage view an update's handlers read through: the
+// reader Update admitted while an update runs, else the public reader.
+func (s *PebbleStateMachine) applyReader() *pebbleStorage.PebbleStorage {
+	if s.applying != nil {
+		return s.applying
+	}
+	return s.reader
 }
 
 // commitPebbleBatch commits an Update's batch. It is a variable so a test
@@ -358,6 +404,11 @@ var commitPebbleBatch = func(b *pebble.Batch) error { return b.Commit(pebble.Syn
 // lookupAdmittedHook, when set by a test, runs in PebbleStateMachine.Lookup
 // right after the lookup is admitted and before it reads. Nil in production.
 var lookupAdmittedHook func()
+
+// updateAdmittedHook, when set by a test, runs in PebbleStateMachine.Update
+// right after the update is admitted and before it stages anything. Nil in
+// production.
+var updateAdmittedHook func()
 
 // admit takes w's quiesce lease and returns its release; a nil watch admits
 // unconditionally. A caller that holds the lease across several writes, as
@@ -424,14 +475,28 @@ func openSealedSnapshot(snapshotCtx interface{}, current *pebble.DB) (*sealedSna
 // cleared the old data and before it commits the replacement.
 var recoverClearedHook func()
 
-// tsRefusalResult is the application result of a time-series write that
-// tsAutoCommit refused: a metric-cap refusal carries its typed encoding, any
-// other failure the generic refusal.
-func tsRefusalResult(err error) sm.Result {
-	if refusal, ok := engine.MetricLimitResult(err); ok {
-		return refusal
+// tsRefusalResult answers a time-series write that tsStage refused: a
+// metric-cap refusal carries its typed encoding, any other refusal the
+// generic one, and a *tsApplyFault is an apply error (tsFailure).
+func tsRefusalResult(err error) (sm.Result, []pebbleNotification, error) {
+	return tsFailure(err, func(err error) sm.Result {
+		if refusal, ok := engine.MetricLimitResult(err); ok {
+			return refusal
+		}
+		return statemachine.RefusalResult(err)
+	})
+}
+
+// tsFailure answers a time-series mutation's failure from tsStage: a
+// *tsApplyFault is an apply error that discards the update, so lastApplied
+// never passes a mutation that was not applied; any other failure is the
+// refusal result refuse encodes.
+func tsFailure(err error, refuse func(error) sm.Result) (sm.Result, []pebbleNotification, error) {
+	var fault *tsApplyFault
+	if errors.As(err, &fault) {
+		return sm.Result{}, nil, &WriteError{Err: fault.Err}
 	}
-	return statemachine.RefusalResult(err)
+	return refuse(err), nil, nil
 }
 
 // SetTimeSeriesEnabled instructs the PebbleStateMachine to create a
@@ -603,6 +668,11 @@ func (s *PebbleStateMachine) Update(_ context.Context, entries []sm.Entry, resul
 			err = s.resyncLogs(err, adm)
 		}
 	}()
+	s.applying = s.reader.Admitted(adm)
+	defer func() { s.applying = nil }()
+	if updateAdmittedHook != nil {
+		updateAdmittedHook()
+	}
 
 	// Every update stages its log writes afresh over what is committed; see
 	// vlog.Chain.BeginUpdate.
@@ -2785,7 +2855,7 @@ func (s *PebbleStateMachine) removeIndexesOnDelete(key, oldValue []byte) error {
 // ---------------------------------------------------------------------------
 
 // pebbleHandleTSWrite stores a single time-series data point.
-func (s *PebbleStateMachine) pebbleHandleTSWrite(_ *PebbleStateMachine, _ *pebble.Batch, payload []byte) (sm.Result, []pebbleNotification, error) {
+func (s *PebbleStateMachine) pebbleHandleTSWrite(_ *PebbleStateMachine, batch *pebble.Batch, payload []byte) (sm.Result, []pebbleNotification, error) {
 	if s.ts == nil {
 		return statemachine.RefusalResult(&statemachine.ServiceNotConfiguredError{Service: "timeseries"}), nil, nil
 	}
@@ -2795,20 +2865,20 @@ func (s *PebbleStateMachine) pebbleHandleTSWrite(_ *PebbleStateMachine, _ *pebbl
 		return sm.Result{}, nil, err
 	}
 
-	if err := s.tsAutoCommit(func(b storage.Batch) error {
+	if err := s.tsStage(batch, func(b storage.Batch) error {
 		if err := timeseries.AdmitMetrics(b, []string{params.Metric}, params.MaxMetrics); err != nil {
 			return err
 		}
 		return s.ts.Write(b, params.Metric, params.Value, time.Unix(0, params.Timestamp), params.Tags)
 	}); err != nil {
-		return tsRefusalResult(err), nil, nil
+		return tsRefusalResult(err)
 	}
 
 	return sm.Result{Value: 1}, nil, nil
 }
 
 // pebbleHandleTSWriteBatch stores multiple time-series data points.
-func (s *PebbleStateMachine) pebbleHandleTSWriteBatch(_ *PebbleStateMachine, _ *pebble.Batch, payload []byte) (sm.Result, []pebbleNotification, error) {
+func (s *PebbleStateMachine) pebbleHandleTSWriteBatch(_ *PebbleStateMachine, batch *pebble.Batch, payload []byte) (sm.Result, []pebbleNotification, error) {
 	if s.ts == nil {
 		return statemachine.RefusalResult(&statemachine.ServiceNotConfiguredError{Service: "timeseries"}), nil, nil
 	}
@@ -2828,20 +2898,20 @@ func (s *PebbleStateMachine) pebbleHandleTSWriteBatch(_ *PebbleStateMachine, _ *
 		}
 	}
 
-	if err := s.tsAutoCommit(func(b storage.Batch) error {
+	if err := s.tsStage(batch, func(b storage.Batch) error {
 		if err := timeseries.AdmitMetrics(b, engine.TSBatchMetrics(params), maxMetrics); err != nil {
 			return err
 		}
 		return s.ts.WriteBatch(b, points)
 	}); err != nil {
-		return tsRefusalResult(err), nil, nil
+		return tsRefusalResult(err)
 	}
 
 	return sm.Result{Value: uint64(len(points))}, nil, nil
 }
 
 // pebbleHandleTSWritePoint stores a single validated time-series data point.
-func (s *PebbleStateMachine) pebbleHandleTSWritePoint(_ *PebbleStateMachine, _ *pebble.Batch, payload []byte) (sm.Result, []pebbleNotification, error) {
+func (s *PebbleStateMachine) pebbleHandleTSWritePoint(_ *PebbleStateMachine, batch *pebble.Batch, payload []byte) (sm.Result, []pebbleNotification, error) {
 	if s.ts == nil {
 		return statemachine.RefusalResult(&statemachine.ServiceNotConfiguredError{Service: "timeseries"}), nil, nil
 	}
@@ -2857,20 +2927,20 @@ func (s *PebbleStateMachine) pebbleHandleTSWritePoint(_ *PebbleStateMachine, _ *
 		Timestamp: time.Unix(0, params.Timestamp),
 		Tags:      params.Tags,
 	}
-	if err := s.tsAutoCommit(func(b storage.Batch) error {
+	if err := s.tsStage(batch, func(b storage.Batch) error {
 		if err := timeseries.AdmitMetrics(b, []string{params.Metric}, params.MaxMetrics); err != nil {
 			return err
 		}
 		return s.ts.WritePoint(b, dp)
 	}); err != nil {
-		return tsRefusalResult(err), nil, nil
+		return tsRefusalResult(err)
 	}
 
 	return sm.Result{Value: 1}, nil, nil
 }
 
 // pebbleHandleTSDeleteSeries deletes time-series data matching criteria.
-func (s *PebbleStateMachine) pebbleHandleTSDeleteSeries(_ *PebbleStateMachine, _ *pebble.Batch, payload []byte) (sm.Result, []pebbleNotification, error) {
+func (s *PebbleStateMachine) pebbleHandleTSDeleteSeries(_ *PebbleStateMachine, batch *pebble.Batch, payload []byte) (sm.Result, []pebbleNotification, error) {
 	if s.ts == nil {
 		return statemachine.RefusalResult(&statemachine.ServiceNotConfiguredError{Service: "timeseries"}), nil, nil
 	}
@@ -2891,17 +2961,17 @@ func (s *PebbleStateMachine) pebbleHandleTSDeleteSeries(_ *PebbleStateMachine, _
 		req.EndTime = time.Unix(0, params.EndNs)
 	}
 
-	if err := s.tsAutoCommit(func(b storage.Batch) error {
+	if err := s.tsStage(batch, func(b storage.Batch) error {
 		return s.ts.DeleteSeries(b, req)
 	}); err != nil {
-		return statemachine.RefusalResult(err), nil, nil
+		return tsFailure(err, statemachine.RefusalResult)
 	}
 
 	return sm.Result{Value: 1}, nil, nil
 }
 
 // pebbleHandleTSSetRetention sets the retention policy for a metric.
-func (s *PebbleStateMachine) pebbleHandleTSSetRetention(_ *PebbleStateMachine, _ *pebble.Batch, payload []byte) (sm.Result, []pebbleNotification, error) {
+func (s *PebbleStateMachine) pebbleHandleTSSetRetention(_ *PebbleStateMachine, batch *pebble.Batch, payload []byte) (sm.Result, []pebbleNotification, error) {
 	if s.ts == nil {
 		return statemachine.RefusalResult(&statemachine.ServiceNotConfiguredError{Service: "timeseries"}), nil, nil
 	}
@@ -2917,10 +2987,10 @@ func (s *PebbleStateMachine) pebbleHandleTSSetRetention(_ *PebbleStateMachine, _
 		Aggregation: timeseries.AggFunc(params.Aggregation),
 	}
 
-	if err := s.tsAutoCommit(func(b storage.Batch) error {
+	if err := s.tsStage(batch, func(b storage.Batch) error {
 		return s.ts.SetRetentionPolicy(b, params.Metric, policy)
 	}); err != nil {
-		return statemachine.RefusalResult(err), nil, nil
+		return tsFailure(err, statemachine.RefusalResult)
 	}
 
 	return sm.Result{Value: 1}, nil, nil
