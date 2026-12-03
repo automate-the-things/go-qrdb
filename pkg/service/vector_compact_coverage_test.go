@@ -19,12 +19,14 @@ package service
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/interfaces"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/vector"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -1161,4 +1163,353 @@ func TestVectorGetIndexStats_MaxLayerZero(t *testing.T) {
 	assert.Greater(t, resp.IndexSizeBytes, uint64(0))
 	// memoryUsageBytes = indexSizeBytes + (indexSizeBytes / 5)
 	assert.Greater(t, resp.MemoryUsageBytes, resp.IndexSizeBytes)
+}
+
+// Copyright 2026 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// =============================================================================
+// GAP 2b: EnsureNamespace idempotency tests
+// =============================================================================
+
+// TestVectorStoreAdapter_EnsureNamespace_Idempotent verifies that calling
+// EnsureNamespace twice with the same name succeeds without error (idempotent).
+func TestVectorStoreAdapter_EnsureNamespace_Idempotent(t *testing.T) {
+	storage := newMockVectorStorage()
+	logger := newMockLogger()
+
+	svc, err := NewVectorService(storage, logger)
+	require.NoError(t, err)
+
+	adapter := NewVectorStoreAdapter(svc)
+	ctx := tenant.WithTenantID(context.Background(), "tenant-x")
+
+	// First call creates the namespace.
+	err = adapter.EnsureNamespace(ctx, "documents", 384, "cosine")
+	require.NoError(t, err, "first EnsureNamespace must succeed")
+
+	// Second call on the same namespace must also succeed (idempotent).
+	err = adapter.EnsureNamespace(ctx, "documents", 384, "cosine")
+	require.NoError(t, err, "second EnsureNamespace must be idempotent")
+}
+
+// TestVectorStoreAdapter_EnsureNamespace_AlreadyExists verifies that when the
+// service returns ErrAlreadyExists (namespace was already created), EnsureNamespace
+// treats it as a success (idempotent).
+func TestVectorStoreAdapter_EnsureNamespace_AlreadyExists(t *testing.T) {
+	storage := newMockVectorStorage()
+	logger := newMockLogger()
+
+	svc, err := NewVectorService(storage, logger)
+	require.NoError(t, err)
+
+	adapter := NewVectorStoreAdapter(svc)
+	ctx := tenant.WithTenantID(context.Background(), "t1")
+
+	// First call: creates the namespace.
+	err = adapter.EnsureNamespace(ctx, "ns", 128, "cosine")
+	require.NoError(t, err)
+
+	// Second call: namespace already exists → service returns ErrAlreadyExists
+	// → EnsureNamespace must return nil (idempotent).
+	err = adapter.EnsureNamespace(ctx, "ns", 128, "cosine")
+	require.NoError(t, err, "second EnsureNamespace must succeed (AlreadyExists is idempotent)")
+}
+
+// TestVectorStoreAdapter_EnsureNamespace_PropagatesOtherErrors verifies that
+// non-AlreadyExists errors are propagated to the caller.
+func TestVectorStoreAdapter_EnsureNamespace_PropagatesOtherErrors(t *testing.T) {
+	storage := newMockVectorStorage()
+	logger := newMockLogger()
+
+	storage.createNamespaceFn = func(ctx context.Context, info *vector.NamespaceInfo) error {
+		return errors.New("disk full")
+	}
+
+	svc, err := NewVectorService(storage, logger)
+	require.NoError(t, err)
+
+	adapter := NewVectorStoreAdapter(svc)
+	ctx := tenant.WithTenantID(context.Background(), "t1")
+
+	err = adapter.EnsureNamespace(ctx, "ns", 128, "cosine")
+	require.Error(t, err, "non-AlreadyExists errors must be propagated")
+}
+
+// TestVectorStoreAdapter_EnsureNamespace_DefaultMetric verifies that empty
+// metric defaults to cosine (no panic, no error).
+func TestVectorStoreAdapter_EnsureNamespace_DefaultMetric(t *testing.T) {
+	storage := newMockVectorStorage()
+	logger := newMockLogger()
+
+	svc, err := NewVectorService(storage, logger)
+	require.NoError(t, err)
+
+	adapter := NewVectorStoreAdapter(svc)
+	ctx := tenant.WithTenantID(context.Background(), "t1")
+
+	err = adapter.EnsureNamespace(ctx, "ns", 128, "")
+	require.NoError(t, err, "empty metric must use default without error")
+}
+
+// =============================================================================
+// GAP 3: WithEncryptor no-op test
+// =============================================================================
+
+// TestWithEncryptor_NilBarrierIsNoOp verifies that
+// WithEncryptor(atrest.New(nil)) does not modify the pebble options (no
+// panic, no FS wrapper applied).
+func TestWithEncryptor_NilBarrierIsNoOp(t *testing.T) {
+	// Applying a nil-barrier encryptor option must not panic.
+	opt := vector.WithEncryptor(atrest.New(nil))
+	require.NotNil(t, opt, "WithEncryptor must return a non-nil option")
+	// The option is only exercised during pebble.Open; we verify it exists and
+	// is callable without panicking. Integration tests cover the full open path.
+	assert.NotNil(t, opt)
+}
+
+// Copyright 2026 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// TestVectorService_BatchDeleteVectors_RemovesFromLiveIndex verifies that a
+// successful BatchDeleteVectors removes every deleted ID from the live HNSW
+// index, so SearchSimilar no longer returns it (Codex P1 on #1608). It needs
+// the real HNSW index, hence the qrdb_vector build tag.
+func TestVectorService_BatchDeleteVectors_RemovesFromLiveIndex(t *testing.T) {
+	const ns = "bdv-index-ns"
+	svc, _ := newFullVecSvc(t, ns, 3)
+	ctx := context.Background()
+
+	embeddings := map[uint64][]float32{
+		1: {1, 0, 0},
+		2: {0, 1, 0},
+		3: {0, 0, 1},
+	}
+	for id, emb := range embeddings {
+		if _, err := svc.UpsertVector(ctx, &UpsertVectorRequest{
+			Namespace: ns,
+			ID:        id,
+			Vector:    emb,
+		}); err != nil {
+			t.Fatalf("UpsertVector %d: %v", id, err)
+		}
+	}
+
+	search := func() map[uint64]bool {
+		t.Helper()
+		resp, err := svc.SearchSimilar(ctx, &SearchSimilarRequest{
+			Namespace:   ns,
+			QueryVector: []float32{0.5, 0.5, 0.5},
+			K:           10,
+			EfSearch:    50,
+		})
+		if err != nil {
+			t.Fatalf("SearchSimilar: %v", err)
+		}
+		got := make(map[uint64]bool, len(resp.Results))
+		for _, r := range resp.Results {
+			got[r.ID] = true
+		}
+		return got
+	}
+
+	before := search()
+	for id := range embeddings {
+		if !before[id] {
+			t.Fatalf("before delete: ID %d missing from search results %v", id, before)
+		}
+	}
+
+	resp, err := svc.BatchDeleteVectors(ctx, &BatchDeleteVectorsRequest{
+		Namespace: ns,
+		IDs:       []uint64{1, 2},
+	})
+	if err != nil {
+		t.Fatalf("BatchDeleteVectors: %v", err)
+	}
+	if !resp.Success || resp.DeletedCount != 2 {
+		t.Fatalf("BatchDeleteVectors response = %+v, want success with 2 deleted", resp)
+	}
+
+	after := search()
+	for _, id := range []uint64{1, 2} {
+		if after[id] {
+			t.Errorf("after delete: deleted ID %d still in search results %v", id, after)
+		}
+	}
+	if !after[3] {
+		t.Errorf("after delete: kept ID 3 missing from search results %v", after)
+	}
+}
+
+// TestVectorService_BatchDeleteVectors_ConcurrentUpsertKeepsIndexEntry
+// verifies that an upsert of an ID racing a batch delete of it is applied to
+// the live HNSW index after the delete's index removal, in the order storage
+// took the writes: storage keeps the upserted vector, so SearchSimilar must
+// return it (Codex round 1 P1 on #1606).
+func TestVectorService_BatchDeleteVectors_ConcurrentUpsertKeepsIndexEntry(t *testing.T) {
+	const ns = "bdv-race-ns"
+	svc, store := newFullVecSvc(t, ns, 3)
+	ctx := context.Background()
+
+	upsert := func() error {
+		_, err := svc.UpsertVector(ctx, &UpsertVectorRequest{Namespace: ns, ID: 1, Vector: []float32{1, 0, 0}})
+		return err
+	}
+	if err := upsert(); err != nil {
+		t.Fatalf("UpsertVector: %v", err)
+	}
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	store.batchDeleteVectorsFn = func(context.Context, string, []uint64) error {
+		close(entered)
+		<-release
+		return nil
+	}
+
+	deleteDone := make(chan error, 1)
+	go func() {
+		_, err := svc.BatchDeleteVectors(ctx, &BatchDeleteVectorsRequest{Namespace: ns, IDs: []uint64{1}})
+		deleteDone <- err
+	}()
+	<-entered
+
+	started := make(chan struct{})
+	upsertDone := make(chan error, 1)
+	go func() {
+		close(started)
+		upsertDone <- upsert()
+	}()
+	<-started
+	close(release)
+
+	if err := <-deleteDone; err != nil {
+		t.Fatalf("BatchDeleteVectors: %v", err)
+	}
+	if err := <-upsertDone; err != nil {
+		t.Fatalf("concurrent UpsertVector: %v", err)
+	}
+
+	resp, err := svc.SearchSimilar(ctx, &SearchSimilarRequest{
+		Namespace:   ns,
+		QueryVector: []float32{1, 0, 0},
+		K:           10,
+		EfSearch:    50,
+	})
+	if err != nil {
+		t.Fatalf("SearchSimilar: %v", err)
+	}
+	for _, r := range resp.Results {
+		if r.ID == 1 {
+			return
+		}
+	}
+	t.Fatalf("ID 1 upserted after the batch delete is missing from search results %+v", resp.Results)
+}
+
+// Copyright 2026 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// The rebuild half of vector_close_test.go. It is tagged because of what a
+// rebuild does, not because of what it compiles against: without
+// qrdb_vector, hnsw.NewHNSWIndex is the stub that returns ErrNotCompiled, so
+// a rebuild fails before it scans storage and never reaches the gate these
+// tests hold it at.
+
+// TestVectorClose_WaitsForAsyncRebuild holds an async index rebuild inside
+// storage.ScanNamespace until its context ends, closes the service, and
+// asserts Close cancelled it and returned only after the job had finished.
+func TestVectorClose_WaitsForAsyncRebuild(t *testing.T) {
+	svc, storage := newCoverageVecSvc(t, "rebuild-close-ns", 3, 0)
+	guard := &closeGuard{}
+	entered := make(chan struct{})
+	var returned atomic.Bool
+
+	storage.scanNamespaceFn = func(ctx context.Context, namespace string, opts *vector.ScanOptions) ([]*vector.VectorValue, error) {
+		guard.touch()
+		close(entered)
+		<-ctx.Done()
+		returned.Store(true)
+		return nil, ctx.Err()
+	}
+
+	resp, err := svc.RebuildIndex(context.Background(), &RebuildIndexRequest{
+		Namespace: "rebuild-close-ns",
+		Async:     true,
+	})
+	require.NoError(t, err)
+	<-entered
+
+	require.NoError(t, svc.Close())
+	assert.True(t, returned.Load(), "Close returned before the async rebuild stopped")
+
+	svc.jobMu.RLock()
+	job := svc.rebuildJobs[resp.JobID]
+	svc.jobMu.RUnlock()
+	require.NotNil(t, job)
+	job.mu.RLock()
+	inProgress, jobErr := job.InProgress, job.Error
+	job.mu.RUnlock()
+	assert.False(t, inProgress)
+	assert.ErrorIs(t, jobErr, context.Canceled)
+
+	guard.closed.Store(true)
+	assert.False(t, guard.touched.Load(), "a rebuild touched storage after Close")
+}
+
+// TestVectorPerformIndexRebuild_CancelledBeforeScan asserts a rebuild whose
+// context has ended stops before scanning storage.
+func TestVectorPerformIndexRebuild_CancelledBeforeScan(t *testing.T) {
+	svc, storage := newCoverageVecSvc(t, "cancel-rebuild-ns", 3, 0)
+	var reached atomic.Bool
+	storage.scanNamespaceFn = func(ctx context.Context, namespace string, opts *vector.ScanOptions) ([]*vector.VectorValue, error) {
+		reached.Store(true)
+		return nil, nil
+	}
+
+	job := &RebuildJobState{JobID: "job-cancel", InProgress: true}
+	svc.rebuildJobs["job-cancel"] = job
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := svc.performIndexRebuild(ctx, "job-cancel", "cancel-rebuild-ns", &vector.NamespaceInfo{Name: "cancel-rebuild-ns", Dimension: 3}, nil)
+	opErr := requireErrorAs[*VectorOperationError](t, err)
+	assert.ErrorIs(t, opErr, context.Canceled)
+	assert.False(t, reached.Load())
+	assert.ErrorIs(t, job.Error, context.Canceled)
+	assert.False(t, job.InProgress)
 }

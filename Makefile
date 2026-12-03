@@ -44,8 +44,11 @@ GOVULNCHECK   := govulncheck
 # gosec rule exclusions; each was measured by enabling one rule at a time, and inline #nosec covers the rest.
 GOSEC_EXCLUDE := G115,G304,G704
 
-# Directories the root-module gosec scan skips: separately pinned benchmark modules and analyzer fixtures gosec cannot typecheck.
-GOSEC_EXCLUDE_DIRS := -exclude-dir=test/performance -exclude-dir=pkg/secure/analyzer/testdata
+# Directories the root-module gosec scan skips: separately pinned benchmark modules, and every
+# testdata directory (fixtures, e.g. analyzer sources and scripts/depscheck's fake module cache,
+# that gosec cannot typecheck). gosec matches -exclude-dir as an unanchored path regexp, so
+# `testdata` drops each testdata directory at any depth (DS-11242).
+GOSEC_EXCLUDE_DIRS := -exclude-dir=test/performance -exclude-dir=testdata
 
 # Coverage
 COVER_MIN     := $(or $(COVERAGE_THRESHOLD),91)
@@ -2015,6 +2018,8 @@ GOLANGCI_GOSEC_VERSION := v2.29.0
 
 export GOLANGCI_LINT_VERSION
 export GOSEC_VERSION
+export XTOOLS_VERSION
+export XNET_VERSION
 export GOVULNCHECK_VERSION
 export BUF_VERSION
 export TRIVY_VERSION
@@ -2027,13 +2032,16 @@ SCANNER_BUILD_ARGS := \
   --build-arg GO_IMAGE=$(GO_IMAGE) \
   --build-arg GOLANGCI_LINT_VERSION=$(GOLANGCI_LINT_VERSION) \
   --build-arg GOSEC_VERSION=$(GOSEC_VERSION) \
+  --build-arg XTOOLS_VERSION=$(XTOOLS_VERSION) \
+  --build-arg XNET_VERSION=$(XNET_VERSION) \
   --build-arg GOVULNCHECK_VERSION=$(GOVULNCHECK_VERSION) \
   --build-arg BUF_VERSION=$(BUF_VERSION) \
   --build-arg TRIVY_VERSION=$(TRIVY_VERSION) \
   --build-arg TRIVY_IMAGE=$(TRIVY_IMAGE)
 
-# gosec's install hint carries the same -ldflags as the images.
-GOSEC_INSTALL       := go install -ldflags '-X main.Version=$(GOSEC_VERSION)' github.com/securego/gosec/v2/cmd/gosec@$(GOSEC_VERSION)
+# gosec's install hint builds it as the images do: in a throwaway module with the
+# pinned x/tools and x/net, its version stamped by -ldflags.
+GOSEC_INSTALL       := rm -rf /tmp/gosec-build && mkdir /tmp/gosec-build && cd /tmp/gosec-build && go mod init gosec-build && go get github.com/securego/gosec/v2/cmd/gosec@$(GOSEC_VERSION) golang.org/x/tools@$(XTOOLS_VERSION) golang.org/x/net@$(XNET_VERSION) && go install -ldflags '-X main.Version=$(GOSEC_VERSION)' github.com/securego/gosec/v2/cmd/gosec && cd / && rm -rf /tmp/gosec-build
 GOVULNCHECK_INSTALL := go install golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
 # trivy is copied from the official image pinned by digest, as the images install it.
 TRIVY_INSTALL       := docker create --name trivy-pin $(TRIVY_IMAGE) && docker cp trivy-pin:/usr/local/bin/trivy /usr/local/bin/trivy && docker rm trivy-pin
@@ -2051,7 +2059,7 @@ gosec-sdk:
 	$(call require-scanner,$(GOSEC),$(GOSEC_INSTALL))
 	@$(stage-gomodauth) \
 	eval "$${GOMODAUTH:-}"; \
-	cd $(SDK_DIR) && $(GOSEC) $(GOSEC_FLAGS) ./...
+	cd $(SDK_DIR) && $(GOSEC) $(GOSEC_FLAGS) -exclude-dir=testdata ./...
 
 # SARIF for GitHub code scanning.
 .PHONY: gosec-sarif
