@@ -1748,6 +1748,13 @@ func (s *DatabaseService) createForTenantWithCredentials(ctx context.Context, cf
 			// node names falls back to local. A request that names a backend
 			// keeps it: isolation and backend compose, neither overrides the
 			// other (docs/databases/architecture.md).
+			// The node's configured database_defaults.backend applies before
+			// the isolation default, as for every other tenant: omitting the
+			// backend means what the node configures, and raft only when it
+			// configures none (docs/databases/architecture.md defaults).
+			if cfg.Backend == "" {
+				cfg.Backend = s.manager.ConfiguredBackend()
+			}
 			if cfg.Backend == "" {
 				cfg.Backend = database.BackendRaft
 			}
