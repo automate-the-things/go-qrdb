@@ -791,9 +791,10 @@ func WithContextBinder(b embedded.ContextBinder) NodeOption {
 // WithLoginFactorVerifier registers a hardware FactorVerifier (PIV, FIDO2,
 // PKCS#11, ...) with the unified-login ceremony. The verifier is forwarded
 // to the embedded transport via embedded.WithFactorVerifier, which keys it
-// by its Type(); registering two verifiers for the same type is
-// last-write-wins. Call the option once per factor type. A nil verifier is
-// ignored.
+// by its Type(). The last registration for a factor type wins: a later
+// WithLoginFactorVerifier for the same type silently replaces the earlier
+// verifier, which then never runs. Call the option once per factor type. A
+// nil verifier is ignored.
 func WithLoginFactorVerifier(v embedded.FactorVerifier) NodeOption {
 	return func(o *nodeOptions) {
 		if v == nil {
@@ -5138,12 +5139,13 @@ func (n *Node) buildLoginOpts(svcNode *lifecycle.Node) ([]embedded.Option, error
 			return nil, err
 		}
 		return &auth.Principal{
-			ID:       u.ID,
-			Username: u.Username,
-			Email:    u.Email,
-			TenantID: u.TenantID,
-			Roles:    principalRoles(u),
-			Active:   u.CanAuthenticate(),
+			ID:        u.ID,
+			Username:  u.Username,
+			Email:     u.Email,
+			TenantID:  u.TenantID,
+			Roles:     principalRoles(u),
+			Active:    u.CanAuthenticate(),
+			Lifecycle: string(u.Lifecycle),
 		}, nil
 	})
 

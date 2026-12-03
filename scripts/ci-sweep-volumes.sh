@@ -3,7 +3,7 @@
 # behind on a self-hosted runner when a job's teardown never ran (runner
 # killed, SIGKILL) or failed:
 #
-#   qrdb-ci-<run>-<attempt>-<shard|soak[-i]>_<vol>  integration compose projects
+#   qrdb-ci-<run>-<attempt>-<leg|soak[-i]>_<vol>    integration compose projects
 #   go-qrdb-ci-tc-<run>-<n>-mcast                 scripts/in-toolchain-image.sh
 #
 # Only dangling volumes with one of those names, created more than
@@ -54,7 +54,9 @@ if [ "$own" = 1 ] && [ -n "${IT_PROJECT:-}" ]; then
 fi
 
 # The soak job runs each iteration as project "$IT_PROJECT-<i>".
-stale_re='^(qrdb-ci-[0-9]+-[0-9]+-([0-9]+|soak(-[0-9]+)?)_[a-z0-9-]+|go-qrdb-ci-tc-[0-9]+-[0-9]+-mcast)$'
+# Integration legs are named by their feature (integration-features, one
+# feature per job), cluster or standalone; older runs named numbered shards.
+stale_re='^(qrdb-ci-[0-9]+-[0-9]+-([0-9]+|[a-z][a-z0-9-]*)_[a-z0-9-]+|go-qrdb-ci-tc-[0-9]+-[0-9]+-mcast)$'
 
 # is_own <name>: the volume belongs to "$IT_PROJECT" or "$IT_PROJECT-<i>".
 is_own() {

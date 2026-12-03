@@ -129,12 +129,12 @@ someone no longer a holder.
 Every change to who holds the key is a **rekey**, and a rekey needs M current
 holders to agree.
 
-- **Add a holder**: enrol them, then `qrdb barrier rekey --threshold M --so-pin …`, and M
+- **Add a holder**: enrol them, then `qrdb barrier rekey --threshold M --so-pin-file …`, and M
   holders submit with `--op rekey`.
-- **Remove a holder**: `qrdb barrier officer revoke --username erin --so-pin …`, and M of
+- **Remove a holder**: `qrdb barrier officer revoke --username erin --so-pin-file …`, and M of
   the *remaining* holders submit with `--op rekey`. It is refused if the
   remaining holders could not meet the threshold.
-- **Change M or the policy**: `qrdb barrier rekey --threshold 4 --policy any-enrolled --so-pin …`.
+- **Change M or the policy**: `qrdb barrier rekey --threshold 4 --policy any-enrolled --so-pin-file …`.
 
 Starting a rekey or revocation on the system barrier needs the Security
 Officer PIN.
