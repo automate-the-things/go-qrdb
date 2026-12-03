@@ -70,7 +70,7 @@ jobs:
   # scans and the `security` issue live in scans.yml; this schedule runs it.
   security:
     name: Security scans
-    if: ${{ github.ref == 'refs/heads/main' }}
+    if: ${{ github.server_url == 'https://github.com' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
     permissions:
       contents: read
       issues: write

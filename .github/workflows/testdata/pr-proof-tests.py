@@ -1,20 +1,24 @@
 """Behavioural tests of ci-template v1.80's merge_group pull request proof:
-a merge_group run whose commit has the queued pull request head's tree, and
-whose pull_request run on that head passed CI Gate and every fast-tier job,
-takes the verdict `pr-proven`; anything else leaves `run`.
+a pull_request run records the tree it tests as the `tested-tree` annotation
+on its Preflight job; a merge_group run whose commit has a tree that a
+pull_request run of the queued head recorded, with CI Gate and every
+fast-tier job green, takes the verdict `pr-proven`; anything else leaves `run`.
 CUSTOMIZE (go-qrdb): the guard step is `Is this pull request run held?
 (v1.67)`; the job names are go-qrdb's. The guard step runs under bash with a
 fake curl on PATH that answers by URL:
   R1   same tree, a green PR run: pr-proven, proof its id
-  R1a  the reads name the PR, both commits and the PR run filter
-  R2   the trees differ: run, and no runs read
+  R1a  the reads name the PR, this commit, the PR run filter and the PR run's
+       Preflight annotations, and not the PR head commit
+  R2   the recorded tree differs (main moved, a group of PRs): run
   R3   CI Gate not success: run
   R4   a fast-tier job missing (a held or docs-only PR run): run
   R5   a fast-tier job skipped or failed: run
   R6   the newest run that passes is taken
-  R7   a failed read (pulls, commits, runs, jobs): run, warning, empty proof
+  R7   a failed read (pulls, commits, runs, jobs, annotations): run, warning,
+       empty proof
   R8   a head ref that is not gh-readonly-queue/<base>/pr-<n>-*: run, warning
-  R9   a push to main and a pull_request run make no PR proof call
+  R9   a push to main makes no PR proof call; a pull_request run reads only
+       its own commit and records its tree; a failed read warns
   R10  CI Gate excuses a skipped job only when it is in PR_PROVEN_JOBS, and
        docker-build and the full tier are not in it
 """
@@ -60,6 +64,7 @@ case "$url" in
   */actions/runs/*/jobs\?*) id=${url%/jobs\?*}; id=${id##*/}; f="$FAKE_DIR/jobs.$id";;
   */pulls/*) f="$FAKE_DIR/pull";;
   */git/commits/*) f="$FAKE_DIR/commit.${url##*/}";;
+  */check-runs/*/annotations\?*) id=${url%/annotations\?*}; id=${id##*/}; f="$FAKE_DIR/ann.$id";;
   *) f=/nonexistent;;
 esac
 if [ ! -f "$f" ]; then printf 404; exit 0; fi
@@ -69,7 +74,8 @@ head -1 "$f" | tr -d '\n'; tail -n +2 "$f" > "${out:-/dev/null}"
 FAST = ["Preflight", "Devcontainer images", "Devcontainer image [lint]", "Lint Gates [toolchain image]",
         "Devcontainer image [build]"] + [f"Unit [make coverage-leg {l}]" for l in ("tenant", "sdk")] + [
         "Unit [make coverage-merge]", "Unit [make test-clusterproof]", "Unit [make coverage-fts]",
-        "Unit [make test-tags]", "Test (TypeScript SDK + desktop frontend)", "Integration (cluster)",
+        "Unit [make test-tags]"] + [f"Unit [make test-sdk-leg {l}]" for l in ("sdk-transport", "sdk")] + [
+        "Test (TypeScript SDK + desktop frontend)", "Integration (cluster)",
         "Template Harness [hosted, python3]", "Signatures", "CI Gate"]
 GREEN = [(n, "success") for n in FAST]
 
@@ -81,7 +87,7 @@ def write(d, name, code, obj):
 
 def run(script, event="merge_group", ref="refs/heads/gh-readonly-queue/main/pr-12-" + "b" * 40,
         head_ref=None, pull=(200, HEAD), trees=(TREE, TREE), commit_code=200,
-        runs=None, jobs=None, token="placeholder"):
+        runs=None, jobs=None, token="placeholder", ann_code=200):
     with tempfile.TemporaryDirectory() as d:
         bindir = os.path.join(d, "bin")
         os.mkdir(bindir)
@@ -95,7 +101,10 @@ def run(script, event="merge_group", ref="refs/heads/gh-readonly-queue/main/pr-1
         if runs is not None:
             write(d, "runs", runs[0], {"total_count": len(runs[1]), "workflow_runs": runs[1]})
         for i, (code, js) in (jobs or {}).items():
-            write(d, f"jobs.{i}", code, {"jobs": [{"name": n, "conclusion": c} for n, c in js]})
+            write(d, f"jobs.{i}", code, {"jobs": [{"id": i * 1000 + k, "name": n, "conclusion": c}
+                                                  for k, (n, c) in enumerate(js)]})
+            # the PR run's Preflight (index 0) recorded trees[1] as its tested tree
+            write(d, f"ann.{i * 1000}", ann_code, [{"title": "tested-tree", "message": trees[1]}])
         out = os.path.join(d, "output")
         open(out, "w").close()
         env = {"PATH": bindir + ":" + os.environ.get("PATH", "/usr/bin:/bin"),
@@ -131,13 +140,14 @@ def main():
     v, p, out, urls = run(guard, runs=(200, [prun(7)]), jobs={7: (200, GREEN)})
     check(v == "pr-proven" and p == "7", f"R1 same tree and a green PR run: {v!r} {p!r} {out[-300:]}")
     check(any(u.endswith("/pulls/12") for u in urls) and any(u.endswith("/git/commits/" + SHA) for u in urls)
-          and any(u.endswith("/git/commits/" + HEAD) for u in urls)
-          and any("event=pull_request" in u and f"head_sha={HEAD}" in u and "status=success" in u for u in urls),
-          f"R1a the reads name the PR, both commits and the PR run filter: {urls}")
+          and not any(u.endswith("/git/commits/" + HEAD) for u in urls)
+          and any("event=pull_request" in u and f"head_sha={HEAD}" in u and "status=success" in u for u in urls)
+          and any("/check-runs/7000/annotations" in u for u in urls),
+          f"R1a the reads name the PR, this commit, the PR run filter and its Preflight annotations: {urls}")
 
     v, p, out, urls = run(guard, trees=(TREE, "f" * 40), runs=(200, [prun(7)]), jobs={7: (200, GREEN)})
-    check(v == "run" and p == "" and not any("/actions/" in u for u in urls) and "full suite runs" in out,
-          f"R2 the trees differ: {v!r} {p!r} {urls}")
+    check(v == "run" and p == "" and "full suite runs" in out,
+          f"R2 the recorded tree differs: {v!r} {p!r} {urls}")
 
     bad_gate = [(n, "failure" if n == "CI Gate" else c) for n, c in GREEN]
     v, p, _, _ = run(guard, runs=(200, [prun(7)]), jobs={7: (200, bad_gate)})
@@ -161,7 +171,8 @@ def main():
     check(v == "pr-proven" and p == "8", f"R6 the newest passing run is taken: {v!r} {p!r}")
 
     for label, kw in (("pulls", {"pull": (500, HEAD)}), ("commits", {"commit_code": 502}),
-                      ("runs", {"runs": (500, [])}), ("jobs", {"jobs": {7: (502, [])}})):
+                      ("runs", {"runs": (500, [])}), ("jobs", {"jobs": {7: (502, [])}}),
+                      ("annotations", {"ann_code": 502})):
         kw.setdefault("runs", (200, [prun(7)]))
         kw.setdefault("jobs", {7: (200, GREEN)})
         v, p, out, _ = run(guard, **kw)
@@ -173,8 +184,13 @@ def main():
     v, p, _, urls = run(guard, runs=(200, [prun(7)]), jobs={7: (200, GREEN)}, token="")
     check(v == "run" and p == "" and urls == [], f"R8a no job token: {v!r} {p!r} {urls}")
 
-    v, p, _, urls = run(guard, event="pull_request", ref="refs/pull/12/merge", runs=(200, [prun(7)]), jobs={7: (200, GREEN)})
-    check(v == "run" and p == "" and urls == [], f"R9 a pull_request run makes no proof call: {v!r} {p!r} {urls}")
+    v, p, out, urls = run(guard, event="pull_request", ref="refs/pull/12/merge", runs=(200, [prun(7)]), jobs={7: (200, GREEN)})
+    check(v == "run" and p == "" and urls == ["https://api.github.com/repos/o/r/git/commits/" + SHA]
+          and "::notice title=tested-tree::" + TREE in out,
+          f"R9 a pull_request run reads only its commit and records its tree: {v!r} {p!r} {urls}")
+    v, p, out, _ = run(guard, event="pull_request", ref="refs/pull/12/merge", commit_code=502)
+    check(v == "run" and "::notice title=tested-tree::" not in out and "could not be read" in out,
+          f"R9b a pull_request run whose tree cannot be read records none and warns: {v!r} {out[-200:]}")
     v, p, _, urls = run(guard, event="push", ref="refs/heads/main", runs=(200, []))
     check(not any("/pulls/" in u or "/git/commits/" in u for u in urls), f"R9 a push to main makes no PR proof call: {urls}")
 

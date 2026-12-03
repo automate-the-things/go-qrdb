@@ -38,7 +38,7 @@ env:
 jobs:
   scans:
     name: Scans
-    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+    if: ${{ github.server_url == 'https://github.com' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     outputs:
@@ -125,7 +125,7 @@ jobs:
   report:
     name: Report findings
     needs: [scans]
-    if: ${{ always() && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+    if: ${{ always() && github.server_url == 'https://github.com' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -152,6 +152,11 @@ jobs:
             'The nightly security scans on main (scans.yml: deps-check, gosec, gosec-sdk, govulncheck, mod-verify, trivy fs, trivy image) failed. Each finding needs a fix PR or a documented reason (devops.md §9). The Scans step log of the run names each finding.' \
             "Firing: ${FIRED:-none recorded; the scans job ended $RESULT before a result}." \
             "Run: $RUN_URL")
+          # v1.80 (template): create the label when the repository lacks it.
+          if ! gh api "repos/$REPO/labels/$SCAN_ISSUE_LABEL" >/dev/null 2>&1; then
+            gh api "repos/$REPO/labels" -f name="$SCAN_ISSUE_LABEL" -f color=b60205 \
+              -f description='Nightly security scan findings' >/dev/null || true
+          fi
           issue=$(gh api --paginate "repos/$REPO/issues?state=open&labels=$SCAN_ISSUE_LABEL&per_page=100" \
             --jq ".[] | select(.pull_request == null and .title == \"$SCAN_ISSUE_TITLE\") | .number" | head -n1)
           if [ -z "$issue" ]; then
