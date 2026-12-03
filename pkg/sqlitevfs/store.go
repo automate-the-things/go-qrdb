@@ -87,6 +87,9 @@ type Store struct {
 	// the page bytes of each staging Backend.Commit.
 	stageThreshold  int
 	stageChunkBytes int
+	// stageCleanupTimeout bounds the detached delete of a failed staged
+	// commit's keys; what it leaves goes to the stage sweep.
+	stageCleanupTimeout time.Duration
 	// requestBytes is the transport request cap: a commit whose encoded
 	// request (encodedRequestBytes) would reach it goes through staging,
 	// and a staging commit is flushed before its request would reach it.
@@ -270,6 +273,23 @@ func WithStageChunkBytes(bytes int) Option {
 	}
 }
 
+// DefaultStageCleanupTimeout bounds the cleanup of a failed staged commit.
+const DefaultStageCleanupTimeout = 30 * time.Second
+
+// WithStageCleanupTimeout sets how long a failed staged commit may spend
+// deleting its staged keys once the caller's ctx no longer bounds it; a
+// stalled backend then leaves them to the stage sweep instead of holding
+// Commit.
+func WithStageCleanupTimeout(d time.Duration) Option {
+	return func(s *Store) error {
+		if d <= 0 {
+			return fmt.Errorf("%w: stage cleanup timeout %s", ErrInvalidOption, d)
+		}
+		s.stageCleanupTimeout = d
+		return nil
+	}
+}
+
 // WithOptimisticStageAge sets how long the Store's stage sweep keeps the
 // stage of an optimistic commit (DefaultOptimisticStageAge by default).
 // A non-positive age is refused with ErrInvalidOption.
@@ -335,8 +355,9 @@ func NewStore(b Backend, db string, opts ...Option) (*Store, error) {
 		stageChunkBytes: DefaultStageChunkBytes,
 		requestBytes:    TransportRequestBytes,
 
-		optimisticStageAge: DefaultOptimisticStageAge,
-		now:                time.Now,
+		optimisticStageAge:  DefaultOptimisticStageAge,
+		now:                 time.Now,
+		stageCleanupTimeout: DefaultStageCleanupTimeout,
 	}
 	for _, opt := range opts {
 		if err := opt(s); err != nil {
