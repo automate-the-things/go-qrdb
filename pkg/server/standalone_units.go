@@ -246,12 +246,15 @@ func systemWatermark(fencer BackupFencer) *service.StandaloneStoreWatermark {
 	w := &service.StandaloneStoreWatermark{Of: mvcc.StoredRevision, Stage: mvcc.StageRevisionWatermark}
 	rev, hasRev := fencer.(interface{ ReloadRevision() error })
 	idx, hasIdx := fencer.(interface{ ReloadIndexes() error })
-	if !hasRev && !hasIdx {
+	les, hasLes := fencer.(interface{ ReloadLeases() error })
+	if !hasRev && !hasIdx && !hasLes {
 		return w
 	}
-	// Both run while the restore still holds the write fence: the counter
+	// All run while the restore still holds the write fence: the counter
 	// first, then the index set, so the restored index definitions answer
-	// queries and enforce uniqueness before any held-back write applies.
+	// queries and enforce uniqueness before any held-back write applies,
+	// then the lessor, so a restored key's lease is held (and expires it)
+	// before any write the fence held back touches the key.
 	w.Reload = func() error {
 		if hasRev {
 			if err := rev.ReloadRevision(); err != nil {
@@ -259,7 +262,12 @@ func systemWatermark(fencer BackupFencer) *service.StandaloneStoreWatermark {
 			}
 		}
 		if hasIdx {
-			return idx.ReloadIndexes()
+			if err := idx.ReloadIndexes(); err != nil {
+				return err
+			}
+		}
+		if hasLes {
+			return les.ReloadLeases()
 		}
 		return nil
 	}
@@ -337,6 +345,9 @@ func (u *StandaloneUnits) Sources(ctx context.Context, create []service.BackupUn
 			// engine: the import's counter covers them, and the engine
 			// (when one runs over the store) takes it up.
 			Watermark: systemWatermark(fencer),
+			// The system store holds the node engine's lease table: a
+			// database selection carries its keys' leases.
+			LeaseTable: true,
 		})
 	}
 	if barriers == nil {

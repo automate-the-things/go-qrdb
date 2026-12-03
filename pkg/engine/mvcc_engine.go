@@ -1054,6 +1054,16 @@ func (e *MVCCEngine) ReloadIndexes() error {
 	return e.restoreIndexes()
 }
 
+// ReloadLeases rebuilds the lessor from the lease table in storage, so
+// leases a restore wrote beneath the running engine are held (and expire)
+// as those the engine granted. It is a no-op without a lessor.
+func (e *MVCCEngine) ReloadLeases() error {
+	if e.lessor == nil {
+		return nil
+	}
+	return e.lessor.Restore(e.stg)
+}
+
 // Close releases all resources held by the engine. All registered indexes
 // are closed. The underlying storage is not owned by the engine and must
 // be closed by the caller.
