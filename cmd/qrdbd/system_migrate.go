@@ -189,6 +189,48 @@ func (m *daemonSystemMigrator) EnableEncryption(ctx context.Context, scope servi
 type migrationDatabases struct {
 	manager *database.Manager
 	close   func() error
+	// preflight, when set, is the refusal check the boot loop already ran
+	// while the node served (preflightSystemMigration); handleSystemMigration
+	// runs it itself when it is nil.
+	preflight *systemMigrationPreflight
+}
+
+// systemMigrationPreflight is what a passed preflight holds for the
+// migration: the release of the database-create fence and the database
+// stores listed under it.
+type systemMigrationPreflight struct {
+	release      func()
+	pebble, file []string
+}
+
+// preflightSystemMigration runs every refusal a system migration can return
+// before the data plane is torn down: a seal-disabled node, and a database
+// store the migration cannot move. It fences database creates first, so a
+// database created after the listing cannot escape the migration. On a
+// refusal it lifts the fence, destroys the credential and reports the error
+// on req.done, and the node keeps serving.
+func preflightSystemMigration(req *systemMigrationRequest, f *startFlags, sealSub *sealSubsystem, databases migrationDatabases) (*systemMigrationPreflight, error) {
+	// Defensive: daemonSystemMigrator.EnableEncryption already rejects a
+	// seal-disabled node with ErrMigrationProviderUnavailable before ever
+	// enqueueing a request, so sealSub should never be nil here. This guard
+	// gives a caller that bypasses that check a typed error instead of the
+	// nil-pointer panic at sealSub.SealBarrier (go-qrdb#550 review).
+	if sealSub == nil {
+		seal.DestroyCredentials(req.opts.Credentials)
+		rerr := &SystemMigrationSealDisabledError{}
+		req.done <- rerr
+		return nil, rerr
+	}
+	release := databases.fenceCreates()
+	pebble, file, lerr := databases.storeDirs(context.Background(), f.storageConfig.WALDir)
+	if lerr != nil {
+		release()
+		seal.DestroyCredentials(req.opts.Credentials)
+		rerr := fmt.Errorf("system encryption migration: list database stores: %w", lerr)
+		req.done <- rerr
+		return nil, rerr
+	}
+	return &systemMigrationPreflight{release: release, pebble: pebble, file: file}, nil
 }
 
 // storeDirs lists the store directories of every database the node barrier
@@ -220,35 +262,22 @@ func handleSystemMigration(
 	sealSub *sealSubsystem,
 	databases migrationDatabases,
 ) (reboot bool, err error) {
-	// Defensive: daemonSystemMigrator.EnableEncryption already rejects a
-	// seal-disabled node with ErrMigrationProviderUnavailable before ever
-	// enqueueing a request, so sealSub should never be nil here. This guard
-	// exists so a future caller of handleSystemMigration that bypasses that
-	// check gets a typed error instead of the nil-pointer panic this function
-	// used to hit at sealSub.SealBarrier below (go-qrdb#550 review).
-	if sealSub == nil {
-		seal.DestroyCredentials(req.opts.Credentials)
-		rerr := &SystemMigrationSealDisabledError{}
-		req.done <- rerr
-		return false, rerr
-	}
 	// The node barrier also encrypts every system or prefix-tenant database
 	// in a store of its own (an explicit data_dir included), opened on this
-	// node or not. List them while the catalog is still served: a database
-	// store that cannot be migrated refuses before anything is torn down.
-	// Database creates are fenced before the stores are listed: a database
-	// created after the listing would be stopped with the server but never
-	// re-encrypted. The node reboots on success; every error return lifts
-	// the fence.
-	releaseCreates := databases.fenceCreates()
-	defer releaseCreates()
-	dbPebble, dbFile, lerr := databases.storeDirs(context.Background(), f.storageConfig.WALDir)
-	if lerr != nil {
-		seal.DestroyCredentials(req.opts.Credentials)
-		rerr := fmt.Errorf("system encryption migration: list database stores: %w", lerr)
-		req.done <- rerr
-		return false, rerr
+	// node or not. The preflight lists them while the catalog is still
+	// served, with database creates fenced, so a store that cannot be
+	// migrated refuses before anything is torn down. The boot loop runs it
+	// before it stops anything of its own; the node reboots on success and
+	// every error return lifts the fence.
+	pre := databases.preflight
+	if pre == nil {
+		var perr error
+		if pre, perr = preflightSystemMigration(req, f, sealSub, databases); perr != nil {
+			return false, perr
+		}
 	}
+	defer pre.release()
+	dbPebble, dbFile := pre.pebble, pre.file
 
 	slog.Info("system encryption migration requested; quiescing data plane in-process",
 		slog.String("strategy", string(req.opts.TargetStrategy)))
