@@ -43,6 +43,7 @@ are not reconstructed here — their history is in the git log.
 
 ### Changed
 
+- **CI: a web-only pull request runs only the web jobs.** A pull request that changes only `cmd/qrdb/frontend/`, `sdk/typescript/` or docs and markdown, and no TypeScript file a Go test reads, builds the toolchain image alone, runs `test-typescript` (the new web tier) and skips gosec and the Go, coverage, integration and fips jobs; `ci:full` keeps it on the full run.
 - SQL serves the engine tables under reserved qrdb_ names; SHOW TABLES works on the PostgreSQL wire; SQL CREATE DATABASE and --sql-database create through database_defaults.
 - A `backend: raft` database of a prefix, barrier or volume tenant runs its own Raft group (#923).
 - A standalone node's non-shared database keeps its vectors in its own binding store (memory, file, pebble or objstore), written through its apply host under its encryptor; the separate per-database Pebble vector store under `<root>/vector` is gone (#923).
