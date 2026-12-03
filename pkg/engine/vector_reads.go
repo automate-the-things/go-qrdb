@@ -54,10 +54,17 @@ func lookupVectorNamespaces(r storage.Reader) ([]service.VectorNamespaceAnswer, 
 		OnlyKeys:   true,
 	})
 	var names []string
+	var err error
 	for it.SeekToFirst(); it.Valid(); it.Next() {
-		names = append(names, string(it.Key()[len(prefix):]))
+		var name []byte
+		if name, err = iteratorKeySuffix(it, prefix); err != nil {
+			break
+		}
+		names = append(names, string(name))
 	}
-	err := it.Error()
+	if err == nil {
+		err = it.Error()
+	}
 	_ = it.Close()
 	if err != nil {
 		return nil, err
@@ -125,10 +132,16 @@ func lookupVectorScan(r storage.Reader, q service.VectorScanQuery) ([]service.Ve
 		if q.Limit > 0 && len(out) >= q.Limit {
 			break
 		}
-		key := append([]byte(nil), it.Key()...)
-		value := append([]byte(nil), it.Value()...)
-		id, err := strconv.ParseUint(string(key[len(prefix):]), 16, 64)
+		suffix, err := iteratorKeySuffix(it, prefix)
 		if err != nil {
+			return nil, err
+		}
+		id, err := strconv.ParseUint(string(suffix), 16, 64)
+		if err != nil {
+			return nil, err
+		}
+		value := append([]byte(nil), it.Value()...)
+		if err := it.Error(); err != nil {
 			return nil, err
 		}
 		rec, err := vector.DecodeVectorRecord(value)
@@ -141,4 +154,19 @@ func lookupVectorScan(r storage.Reader, q service.VectorScanQuery) ([]service.Ve
 		return nil, err
 	}
 	return out, nil
+}
+
+// iteratorKeySuffix returns the current key of it with prefix cut off. A
+// gated iterator can refuse between Valid and Key (a tenant seal), leaving a
+// nil key and the refusal in Error; that error is returned rather than the
+// key being sliced. A key shorter than prefix is a corrupt range.
+func iteratorKeySuffix(it storage.Iterator, prefix []byte) ([]byte, error) {
+	key := it.Key()
+	if err := it.Error(); err != nil {
+		return nil, err
+	}
+	if len(key) < len(prefix) {
+		return nil, fmt.Errorf("engine: iterator key %q is shorter than its prefix %q", key, prefix)
+	}
+	return append([]byte(nil), key[len(prefix):]...), nil
 }
