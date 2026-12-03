@@ -477,6 +477,57 @@ func TestStandaloneBackup_FullAndSelectiveRestore(t *testing.T) {
 	}
 }
 
+// TestStandaloneBackup_FullBackupHoldsTheUnitsAtTheFence creates a tenant
+// after the backup lists the node's units but before its fence: the whole
+// node backup holds the units at the cut, so a full restore brings the
+// tenant back, its data and its databases.
+func TestStandaloneBackup_FullBackupHoldsTheUnitsAtTheFence(t *testing.T) {
+	ctx := context.Background()
+	src := newStandaloneNode(t, "acme")
+	src.put(t, "default/s1", "sys", src.system)
+	src.put(t, "default/a1", "acme", src.tenants["acme"])
+	created := false
+	fence := BackupFenceFunc(func(context.Context) (func(), error) {
+		if !created {
+			created = true
+			late := memory.NewStorage()
+			src.put(t, "default/l1", "late", late)
+			src.mu.Lock()
+			src.tenants["late"] = late
+			src.mu.Unlock()
+		}
+		src.fence.Lock()
+		return src.fence.Unlock, nil
+	})
+	sink := newMapSink()
+	svc := mustNewBackupService(t, nil,
+		WithStandaloneUnits(NewLocalUnitProvider(fence, src.sources, src.audit)),
+		WithBackupSink(sink)).(*BackupService)
+	info, err := svc.CreateBackup(ctx, standaloneOpts(t))
+	if err != nil {
+		t.Fatalf("CreateBackup: %v", err)
+	}
+
+	full := newStandaloneNode(t)
+	fsvc := newStandaloneService(t, full, sink)
+	if _, err := fsvc.RestoreBackup(ctx, RestoreOptions{BackupID: info.ID}); err != nil {
+		t.Fatalf("full RestoreBackup: %v", err)
+	}
+	if full.tenants["late"] == nil {
+		t.Fatal("the tenant created before the fence is not in the full backup")
+	}
+	for _, id := range []string{"acme", "late"} {
+		assertSameStore(t, id, src.tenants[id], full.tenants[id])
+	}
+	assertSameStore(t, "system", src.system, full.system)
+
+	sel := newStandaloneNode(t)
+	if _, err := newStandaloneService(t, sel, sink).RestoreBackup(ctx, RestoreOptions{BackupID: info.ID, Tenants: []string{"late"}, Databases: []string{"default"}}); err != nil {
+		t.Fatalf("database RestoreBackup of the late tenant: %v", err)
+	}
+	assertSameStore(t, "late", src.tenants["late"], sel.tenants["late"])
+}
+
 // TestStandaloneBackup_RestoreByPart: a boot restore imports the audit
 // trail, the system unit and the tenant units at three points of the boot;
 // each part imports only itself, and together they equal a full restore.
