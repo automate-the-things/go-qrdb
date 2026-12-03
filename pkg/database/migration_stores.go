@@ -36,7 +36,7 @@ func (e *StoreMigrationUnsupportedError) Error() string {
 // a *StoreMigrationUnsupportedError. The daemon and the embedded node both
 // enumerate through here.
 func NodeEncryptedStoreDirs(ctx context.Context, m *Manager, walDir string) (pebbleDirs, fileDirs []string, err error) {
-	return encryptedStoreDirs(ctx, m, walDir, func(b *Binding) bool { return b.Encryptor == EncryptorNode })
+	return encryptedStoreDirs(ctx, m, walDir, nil, func(b *Binding) bool { return b.Encryptor == EncryptorNode })
 }
 
 // BindingWALReporter is implemented by a BackendFactory whose Pebble
@@ -72,18 +72,19 @@ func TenantEncryptedStoreDirs(ctx context.Context, m *Manager, tenantID string) 
 	}
 	// A raft binding's group runs on the tenant's own Host or its dedicated
 	// shards, whose stores the tenant migration already re-encrypts.
-	return encryptedStoreDirs(ctx, m, walDir, func(b *Binding) bool {
+	inTenant := func(meta DatabaseMeta) bool { return meta.TenantID == tenantID }
+	return encryptedStoreDirs(ctx, m, walDir, inTenant, func(b *Binding) bool {
 		return b.Encryptor == EncryptorTenant && b.TenantID == tenantID && b.Backend != BackendRaft
 	})
 }
 
 // encryptedStoreDirs lists the store directories of the bindings keep
 // selects; see NodeEncryptedStoreDirs.
-func encryptedStoreDirs(ctx context.Context, m *Manager, walDir string, keep func(*Binding) bool) (pebbleDirs, fileDirs []string, err error) {
+func encryptedStoreDirs(ctx context.Context, m *Manager, walDir string, scope func(DatabaseMeta) bool, keep func(*Binding) bool) (pebbleDirs, fileDirs []string, err error) {
 	if m == nil {
 		return nil, nil, nil
 	}
-	bindings, err := m.migrationBindings(ctx)
+	bindings, err := m.migrationBindings(ctx, scope)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -129,11 +130,24 @@ func encryptedStoreDirs(ctx context.Context, m *Manager, walDir string, keep fun
 // raft record the factory describes (BindingDescriber) added: a raft-mode
 // factory materializes no group store of its own, yet a group's state store
 // is encrypted at rest by its binding's encryptor all the same.
-func (m *Manager) migrationBindings(ctx context.Context) ([]*Binding, error) {
+func (m *Manager) migrationBindings(ctx context.Context, scope func(DatabaseMeta) bool) ([]*Binding, error) {
+	// A database pinned to another node (DatabaseMeta.OwnerNode) has no
+	// store here: it is that node's migration that moves it, and resolving
+	// it here would inspect, or refuse on, paths this node does not hold.
+	// A raft database's group is listed from the literal root on disk,
+	// which only the group's replicas hold.
+	local := m.LocalNode()
+	inScope := scope
+	scope = func(meta DatabaseMeta) bool {
+		if meta.OwnerNode != "" && local != "" && meta.OwnerNode != local {
+			return false
+		}
+		return inScope == nil || inScope(meta)
+	}
 	// A record whose drop has not finished still owns its store: it is
 	// migrated with the rest, or a later drop retry would meet a store
 	// left under the old barrier key.
-	bindings, err := m.recordBindings(ctx, true)
+	bindings, err := m.recordBindings(ctx, true, scope)
 	if err != nil {
 		return nil, err
 	}
@@ -150,7 +164,7 @@ func (m *Manager) migrationBindings(ctx context.Context) ([]*Binding, error) {
 		return nil, err
 	}
 	for _, meta := range metas {
-		if meta.Backend != BackendRaft || seen[keyFor(meta.TenantID, meta.Name)] {
+		if meta.Backend != BackendRaft || seen[keyFor(meta.TenantID, meta.Name)] || !scope(meta) {
 			continue
 		}
 		b, err := describer.DescribeBinding(configFromMeta(meta))
