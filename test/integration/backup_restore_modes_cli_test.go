@@ -4,6 +4,7 @@ package integration_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -71,6 +72,76 @@ func TestBackupRestore_CLI_StandaloneAndRaft(t *testing.T) {
 	for _, proto := range multiProtocols {
 		out, err := runCLIProto(t, raft, proto, "backup", "restore", "--id", saID)
 		expectRefused(t, proto, "raft restore of a standalone backup", out, err, "cannot be restored on a node in mode")
+	}
+}
+
+// TestBackupRestore_CLI_StandaloneTenantsAndDatabases drives `qrdb backup`
+// on every transport against a standalone node that holds a populated
+// barrier-isolated tenant and a second system database. Every write the
+// node acknowledged before `backup create` returned is in the backup; an
+// online restore of that tenant (--tenant) and of that database
+// (--database) onto a second, empty standalone node succeeds; the
+// database's keys read back there, and the tenant's restored unit is no
+// longer empty (a second restore of it is refused as non-empty).
+func TestBackupRestore_CLI_StandaloneTenantsAndDatabases(t *testing.T) {
+	backupDir := t.TempDir()
+	keyDir := t.TempDir()
+	key := writeIntegrationKeyFile(t, keyDir, 0x31)
+	start := func() *multiProtoNode {
+		n := startStandaloneModeNodeWithConfig(t, "pebble", standaloneBarrierTenantYAML(t.TempDir()),
+			"--backup-dir", backupDir, "--backup-key-dir", keyDir)
+		createVolumePoolCLI(t, n.cli, n.cliArgsFor(multiProtocols[0]), "default")
+		return n
+	}
+	src := start()
+	dst := start()
+
+	for _, proto := range multiProtocols {
+		tenantID := "bkt-" + proto.name
+		dbName := "sales_" + proto.name
+
+		// A barrier-isolated tenant with data in its own store.
+		cert, keyPath := createTenantWithAdminCert(t, src, proto, tenantID, "Backup Tenant", "barrier", true, tenantID+"-admin")
+		tconn := tenantCLIArgsForProto(src, proto, cert, keyPath)
+		if out, err := runCLI(t, src.cli, append(tconn, "kv", "put", "tenant-key", "tenant-value")...); err != nil {
+			t.Fatalf("[%s] tenant kv put: %v\noutput: %s", proto.name, err, out)
+		}
+
+		// A second system database, written right before the backup: the
+		// acknowledged writes are in the capture.
+		if out, err := runCLIProto(t, src, proto, "database", "create", dbName, "--backend", "pebble"); err != nil {
+			t.Fatalf("[%s] database create %s: %v\noutput: %s", proto.name, dbName, err, out)
+		}
+		seed := map[string]string{}
+		for i := 0; i < 5; i++ {
+			k, v := fmt.Sprintf("db-key-%d", i), fmt.Sprintf("db-value-%d", i)
+			if out, err := runCLIProto(t, src, proto, "--database", dbName, "kv", "put", k, v); err != nil {
+				t.Fatalf("[%s] kv put %s in %s: %v\noutput: %s", proto.name, k, dbName, err, out)
+			}
+			seed[k] = v
+		}
+		id := backupCreateEncrypted(t, src, proto, key)
+
+		// Online restore of the tenant onto the empty node.
+		if out, err := runCLIProto(t, dst, proto, "backup", "restore", "--id", id, "--tenant", tenantID); err != nil {
+			t.Fatalf("[%s] online restore --tenant %s: %v\noutput: %s", proto.name, tenantID, err, out)
+		}
+		if out, err := runCLIProto(t, dst, proto, "tenant", "get", "--id", tenantID); err != nil || !strings.Contains(out, tenantID) {
+			t.Fatalf("[%s] tenant get %s after the restore: %v\noutput: %s", proto.name, tenantID, err, out)
+		}
+		out, err := runCLIProto(t, dst, proto, "backup", "restore", "--id", id, "--tenant", tenantID)
+		expectRefused(t, proto, "second restore of the restored tenant", out, err, "is not empty")
+
+		// Online restore of the database onto the node that lacks it.
+		if out, err := runCLIProto(t, dst, proto, "backup", "restore", "--id", id, "--database", dbName); err != nil {
+			t.Fatalf("[%s] online restore --database %s: %v\noutput: %s", proto.name, dbName, err, out)
+		}
+		for k, v := range seed {
+			out, err := runCLIProto(t, dst, proto, "--database", dbName, "kv", "get", k)
+			if err != nil || strings.TrimSpace(out) != v {
+				t.Fatalf("[%s] kv get %s in %s after the restore = %q (err=%v), want %q", proto.name, k, dbName, out, err, v)
+			}
+		}
 	}
 }
 
