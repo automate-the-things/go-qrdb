@@ -16,6 +16,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
@@ -102,4 +103,37 @@ func TestVectorReads_GetAndScanAnswerFromTheEngineStore(t *testing.T) {
 			t.Fatalf("absent namespace scan = %+v, want empty", got)
 		}
 	})
+}
+
+// sealingIterator is positioned on one entry, then seals between Valid and
+// Key: Key and Value return nil and Error reports the refusal, as a
+// seal-gated iterator does when the barrier seals mid-scan.
+type sealingIterator struct{ err error }
+
+func (it *sealingIterator) SeekToFirst() bool      { return true }
+func (it *sealingIterator) SeekToLast() bool       { return true }
+func (it *sealingIterator) Seek([]byte) bool       { return true }
+func (it *sealingIterator) Next() bool             { return true }
+func (it *sealingIterator) Prev() bool             { return true }
+func (it *sealingIterator) Valid() bool            { return it.err == nil }
+func (it *sealingIterator) Key() []byte            { it.err = errSealedForTest; return nil }
+func (it *sealingIterator) Value() []byte          { return nil }
+func (it *sealingIterator) Error() error           { return it.err }
+func (it *sealingIterator) Close() error           { return nil }
+func (r sealingReader) Get([]byte) ([]byte, error) { return nil, errSealedForTest }
+func (r sealingReader) NewIterator(*storage.IteratorOptions) storage.Iterator {
+	return &sealingIterator{}
+}
+
+type sealingReader struct{}
+
+var errSealedForTest = errors.New("tenant barrier sealed")
+
+func TestVectorReads_SealBetweenValidAndKeyRefusesWithoutPanic(t *testing.T) {
+	if _, err := lookupVectorNamespaces(sealingReader{}); !errors.Is(err, errSealedForTest) {
+		t.Fatalf("namespace list = %v, want the seal refusal", err)
+	}
+	if _, err := lookupVectorScan(sealingReader{}, service.VectorScanQuery{Namespace: "ns"}); !errors.Is(err, errSealedForTest) {
+		t.Fatalf("vector scan = %v, want the seal refusal", err)
+	}
 }
