@@ -152,3 +152,86 @@ func TestRaftBackendFactory_PurgeRemovesTheReplicasLogData(t *testing.T) {
 		}
 	}
 }
+
+// TestRaftBackendFactory_PurgeExplicitDataDir pins that a shard running in
+// the explicit data_dir its catalog record names, outside the node group
+// root and the volume pools, is purged (directory and log), while a shard
+// whose resolved directory is outside both is refused before its log is
+// removed, so the refusal leaves nothing half-purged.
+func TestRaftBackendFactory_PurgeExplicitDataDir(t *testing.T) {
+	const tenantID = "rl"
+	host, mux := newSharedTestHostWithMux(t)
+	reg := newVolumePooledRegistry(t)
+	src := newFakeRaftInfoSource()
+	f := NewRaftBackendFactory(host, sharedHostReplicaID, sharedHostRaftAddr, reg, src,
+		volTestLogger(), WithMultiplexLogDB(mux), WithNodeGroupRoot(t.TempDir()))
+	t.Cleanup(func() { _ = f.CloseAll() })
+	ctx := context.Background()
+	registerVolumeTenant(t, reg, tenantID)
+
+	start := func(db string, shardID uint64, explicit bool) (string, uint64) {
+		t.Helper()
+		root := filepath.Join(t.TempDir(), "operator")
+		src.add(tenantID, db, shardID, root)
+		dir := filepath.Join(root, "databases", db)
+		svcs, err := f.Services(ctx, tenantID, db)
+		if err != nil {
+			t.Fatalf("Services(%s): %v", db, err)
+		}
+		if err := svcs.KV.Put(ctx, "k", []byte("v")); err != nil {
+			t.Fatalf("Put(%s): %v", db, err)
+		}
+		f.mu.Lock()
+		rs := f.shards[raftShardKey{tenantID: tenantID, database: db}]
+		// The placement resolver marks a shard started in its record's
+		// explicit data_dir (TestPlacementInfoSource_ExplicitDataDirFollowsIsolation).
+		rs.explicitRoot = explicit
+		replicaID := rs.replicaID
+		f.mu.Unlock()
+		return dir, replicaID
+	}
+
+	const explicitShard, plainShard = uint64(1291), uint64(1292)
+	dir, replicaID := start("explicit", explicitShard, true)
+	if err := f.CloseAndPurge(tenantID, "explicit", explicitShard); err != nil {
+		t.Fatalf("CloseAndPurge(explicit data_dir): %v", err)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("explicit data_dir after the purge: stat err = %v, want it removed", err)
+	}
+	if _, ok, err := mux.GetBootstrap(explicitShard, replicaID); err == nil && ok {
+		t.Fatal("the LogDB still holds the purged explicit shard's bootstrap record")
+	}
+
+	dir, replicaID = start("plain", plainShard, false)
+	if err := f.CloseAndPurge(tenantID, "plain", plainShard); err == nil {
+		t.Fatal("CloseAndPurge of a non-explicit shard outside the node's roots succeeded, want refused")
+	}
+	if _, err := os.Stat(dir); err != nil {
+		t.Fatalf("refused shard's directory: %v, want it kept", err)
+	}
+	if _, ok, err := mux.GetBootstrap(plainShard, replicaID); err != nil || !ok {
+		t.Fatalf("refused shard's bootstrap: ok %v, err %v; want its log kept", ok, err)
+	}
+}
+
+// TestRaftBackendFactory_RequireExplicitPurgeable pins the paths an explicit
+// data_dir purge refuses: empty, relative, unclean, the filesystem root, the
+// node group root and its ancestors.
+func TestRaftBackendFactory_RequireExplicitPurgeable(t *testing.T) {
+	nodeDir := t.TempDir()
+	f := &RaftBackendFactory{}
+	WithNodeGroupRoot(nodeDir)(f)
+	for _, dir := range []string{
+		"", "/", "relative/db", nodeDir + "/../x", filepath.Join(nodeDir, "tenants"), nodeDir, filepath.Dir(nodeDir),
+	} {
+		if err := f.requireExplicitPurgeable(dir); err == nil {
+			t.Errorf("requireExplicitPurgeable(%q) = nil, want refused", dir)
+		}
+	}
+	for _, dir := range []string{"/srv/operator/orders", filepath.Join(nodeDir, "tenants", "rl", "custom")} {
+		if err := f.requireExplicitPurgeable(dir); err != nil {
+			t.Errorf("requireExplicitPurgeable(%q) = %v, want accepted", dir, err)
+		}
+	}
+}
