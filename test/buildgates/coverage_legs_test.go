@@ -68,6 +68,7 @@ var (
 	legJobs = []legJob{
 		{"ci.yml", "coverage", "print-coverage-legs", "coverage-leg COVER_LEG=", "COVER_LEG", true, true},
 		{"release.yml", "coverage", "print-coverage-legs", "coverage-leg COVER_LEG=", "COVER_LEG", true, false},
+		{"ci.yml", "test-sdk", "print-test-sdk-legs", "test-sdk-leg SDK_LEG=", "SDK_LEG", false, false},
 	}
 	mergeJobs = []mergeJob{
 		{"ci.yml", "coverage-merge", "coverage"},
@@ -208,8 +209,12 @@ func TestCoverageLegs_MatchTheMakefile(t *testing.T) {
 	files := workflowFiles(t)
 	for _, spec := range legJobs {
 		legs := strings.Fields(makeOutput(t, root, spec.legsTarget))
-		if len(legs) < coverLegFloor {
-			t.Fatalf("`make -s %s` printed %d legs, under the floor of %d", spec.legsTarget, len(legs), coverLegFloor)
+		floor := coverLegFloor
+		if spec.job == "test-sdk" {
+			floor = sdkLegFloor
+		}
+		if len(legs) < floor {
+			t.Fatalf("`make -s %s` printed %d legs, under the floor of %d", spec.legsTarget, len(legs), floor)
 		}
 		for _, p := range legJobProblems(files[spec.workflow], spec, legs) {
 			t.Error(p)
@@ -220,88 +225,14 @@ func TestCoverageLegs_MatchTheMakefile(t *testing.T) {
 			t.Error(p)
 		}
 	}
-	sdk := strings.Fields(makeOutput(t, root, "print-test-sdk-legs"))
-	if len(sdk) < sdkLegFloor {
-		t.Fatalf("`make -s print-test-sdk-legs` printed %d legs, under the floor of %d", len(sdk), sdkLegFloor)
-	}
-	// The remainder step runs `go test` with no -run/-skip, so `make
-	// test-sdk-leg` must pass none either for the fold to be exact.
-	for _, l := range sdk {
-		if f := makeOutput(t, root, "print-fips-leg-filter", "FIPS_LEG="+l); f != "run=\nskip=" {
-			t.Errorf("sdk leg %s has a test filter (%q) that ci.yml's test-sdk remainder step does not apply", l, f)
-		}
-	}
-	for _, p := range sdkFoldProblems(files["ci.yml"], sdk) {
-		t.Error(p)
-	}
 }
 
 // sdkRemainderTarget marks the coverage step that runs the packages of
 // `make test-sdk-leg` the coverage profile excludes (ci-template v1.80).
-const sdkRemainderTarget = "print-unit-leg-packages"
-
 // sdkFoldProblems checks ci.yml's coverage job carries the removed test-sdk
 // job (ci-template v1.80): one remainder step on exactly the TEST_SDK_LEGS
 // legs, from the matrix's leg, under -race within the leg's budget, and one
 // test-objstore-cloud step on the sdk leg.
-func sdkFoldProblems(body []byte, sdkLegs []string) []string {
-	var wf legWorkflow
-	if err := yaml.Unmarshal(body, &wf); err != nil {
-		return []string{"ci.yml: not parseable YAML: " + err.Error()}
-	}
-	job, ok := wf.Jobs["coverage"]
-	if !ok {
-		return []string{"ci.yml has no coverage job"}
-	}
-	const where = "ci.yml's coverage"
-	var problems []string
-	minutes, err := strconv.Atoi(job.Timeout)
-	budget := "-timeout=" + strconv.Itoa(minutes-legBudgetMargin) + "m"
-	rest, cloud := 0, 0
-	for _, s := range job.Steps {
-		if strings.Contains(s.Run, sdkRemainderTarget) {
-			rest++
-			if s.Env["SDK_LEG"] != legMatrixEnv || !strings.Contains(s.Run, "UNIT_LEG='$SDK_LEG'") ||
-				!strings.Contains(s.Run, "COVER_LEG='$SDK_LEG'") || !strings.Contains(s.Run, "print-coverage-leg-packages") {
-				problems = append(problems, where+"'s step "+strconv.Quote(s.Name)+" does not take the matrix's leg's unit packages less its "+
-					"coverage packages; want env SDK_LEG: "+legMatrixEnv+" passed as UNIT_LEG and COVER_LEG")
-			}
-			if !strings.Contains(s.Run, "go test -race ") {
-				problems = append(problems, where+"'s step "+strconv.Quote(s.Name)+" does not run the remainder under -race, as test-sdk did")
-			}
-			if err == nil && !strings.Contains(s.Run, budget) {
-				problems = append(problems, where+"'s step "+strconv.Quote(s.Name)+" does not set "+budget+
-					", go test's per-package budget 5 minutes inside the leg's limit")
-			}
-			if n := strings.Count(s.If, "matrix.leg == '"); n != len(sdkLegs) {
-				problems = append(problems, where+"'s step "+strconv.Quote(s.Name)+" runs on "+strconv.Itoa(n)+
-					" legs; want exactly TEST_SDK_LEGS "+strings.Join(sdkLegs, ","))
-			}
-			for _, l := range sdkLegs {
-				if !strings.Contains(s.If, "matrix.leg == '"+l+"'") {
-					problems = append(problems, where+"'s step "+strconv.Quote(s.Name)+" does not run on sdk leg "+l+
-						": its test-sdk remainder would run nowhere")
-				}
-			}
-		}
-		if strings.Contains(s.Run, "make -k test-objstore-cloud") {
-			cloud++
-			if !strings.Contains(s.If, "matrix.leg == 'sdk'") || strings.Count(s.If, "matrix.leg == '") != 1 {
-				problems = append(problems, where+"'s test-objstore-cloud step runs under if: "+strconv.Quote(s.If)+
-					"; want the sdk leg alone")
-			}
-		}
-	}
-	if rest != 1 {
-		problems = append(problems, where+" has "+strconv.Itoa(rest)+" steps running the test-sdk remainder ("+
-			sdkRemainderTarget+"); want exactly one")
-	}
-	if cloud != 1 {
-		problems = append(problems, where+" has "+strconv.Itoa(cloud)+" steps running make -k test-objstore-cloud; want exactly one")
-	}
-	return problems
-}
-
 func TestCoverageLegs_ListsAreTheUnitLegs(t *testing.T) {
 	root := repoRoot(t)
 	cover := makeOutput(t, root, "print-coverage-legs")
@@ -390,44 +321,3 @@ func TestCoverageLegs_CanFail(t *testing.T) {
 }
 
 // sdkFoldFixture is the v1.80 shape of the coverage job's test-sdk steps.
-const sdkFoldFixture = `jobs:
-  coverage:
-    timeout-minutes: 180
-    steps:
-      - name: test-sdk remainder
-        if: ${{ !cancelled() && (matrix.leg == 'x' || matrix.leg == 'sdk') }}
-        env:
-          SDK_LEG: ${{ matrix.leg }}
-        run: unit=$(make print-unit-leg-packages UNIT_LEG='$SDK_LEG'); cover=$(make print-coverage-leg-packages COVER_LEG='$SDK_LEG'); go test -race -count=1 -timeout=175m $rest
-      - name: make test-objstore-cloud
-        if: ${{ !cancelled() && matrix.leg == 'sdk' }}
-        run: make -k test-objstore-cloud
-`
-
-func TestCoverageLegs_SDKFoldCanFail(t *testing.T) {
-	legs := []string{"x", "sdk"}
-	if p := sdkFoldProblems([]byte(sdkFoldFixture), legs); len(p) != 0 {
-		t.Fatalf("the fixture has problems: %v", p)
-	}
-	cases := map[string]struct{ old, new, want string }{
-		"a leg left out":          {"matrix.leg == 'x' || ", "", "runs on 1 legs"},
-		"an extra leg":            {"|| matrix.leg == 'sdk')", "|| matrix.leg == 'sdk' || matrix.leg == 'y')", "runs on 3 legs"},
-		"a fixed leg":             {"SDK_LEG: ${{ matrix.leg }}", "SDK_LEG: sdk", "does not take the matrix's leg"},
-		"no -race":                {"go test -race ", "go test ", "under -race"},
-		"a budget past the limit": {"-timeout=175m", "-timeout=180m", "-timeout=175m"},
-		"no remainder":            {"print-unit-leg-packages", "print-unit-packages", "want exactly one"},
-		"no objstore-cloud":       {"make -k test-objstore-cloud", "true", "test-objstore-cloud; want exactly one"},
-		"objstore-cloud on all":   {"if: ${{ !cancelled() && matrix.leg == 'sdk' }}", "if: ${{ !cancelled() }}", "the sdk leg alone"},
-	}
-	for name, c := range cases {
-		t.Run(name, func(t *testing.T) {
-			if !strings.Contains(sdkFoldFixture, c.old) {
-				t.Fatalf("the fixture lacks %q", c.old)
-			}
-			problems := sdkFoldProblems([]byte(strings.Replace(sdkFoldFixture, c.old, c.new, 1)), legs)
-			if !slices.ContainsFunc(problems, func(p string) bool { return strings.Contains(p, c.want) }) {
-				t.Fatalf("want a problem containing %q, got %v", c.want, problems)
-			}
-		})
-	}
-}
