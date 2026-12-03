@@ -17,6 +17,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/url"
@@ -256,7 +257,7 @@ func newSQLiteQueryCmd() *cobra.Command {
 				for _, row := range rows {
 					m := make(map[string]any, len(columns))
 					for i, c := range columns {
-						m[c] = row[i]
+						m[c] = sqliteEncodedCell(row[i])
 					}
 					out = append(out, m)
 				}
@@ -269,11 +270,7 @@ func newSQLiteQueryCmd() *cobra.Command {
 				for _, row := range rows {
 					cells := make([]string, len(row))
 					for i, v := range row {
-						if v == nil {
-							cells[i] = "NULL"
-						} else {
-							cells[i] = fmt.Sprint(v)
-						}
+						cells[i] = sqliteTableCell(v)
 					}
 					table = append(table, cells)
 				}
@@ -286,8 +283,32 @@ func newSQLiteQueryCmd() *cobra.Command {
 	return cmd
 }
 
-// sqliteQuery runs stmt and returns its columns and rows, a text or blob
-// value as a string.
+// sqliteQuery runs stmt and returns its columns and rows: a text value as a
+// string and a blob as []byte, never converted, so bytes that are not valid
+// UTF-8 reach the output unchanged.
+// sqliteEncodedCell returns v for json or yaml output: a blob as its
+// standard base64 string, so both formats carry it reversibly (yaml would
+// print a blob that is valid UTF-8 as plain text), and any other value as is.
+func sqliteEncodedCell(v any) any {
+	if b, ok := v.([]byte); ok {
+		return base64.StdEncoding.EncodeToString(b)
+	}
+	return v
+}
+
+// sqliteTableCell returns v for table output: NULL, a blob as a hex literal
+// (X'FF80'), and any other value as fmt.Sprint prints it.
+func sqliteTableCell(v any) string {
+	switch c := v.(type) {
+	case nil:
+		return "NULL"
+	case []byte:
+		return fmt.Sprintf("X'%X'", c)
+	default:
+		return fmt.Sprint(c)
+	}
+}
+
 func sqliteQuery(ctx context.Context, conn *sql.DB, stmt string) ([]string, [][]any, error) {
 	rs, err := conn.QueryContext(ctx, stmt)
 	if err != nil {
@@ -307,11 +328,6 @@ func sqliteQuery(ctx context.Context, conn *sql.DB, stmt string) ([]string, [][]
 		}
 		if err := rs.Scan(ptrs...); err != nil {
 			return nil, nil, err
-		}
-		for i, v := range row {
-			if b, ok := v.([]byte); ok {
-				row[i] = string(b)
-			}
 		}
 		rows = append(rows, row)
 	}

@@ -15,13 +15,16 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"strconv"
 	"strings"
 	"testing"
 
+	gocodecyaml "github.com/jeremyhahn/go-codec/pkg/yaml"
 	"github.com/spf13/cobra"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
@@ -115,6 +118,39 @@ func TestSQLiteCmd_ExecThenQuery(t *testing.T) {
 	out = runSQLite(t, root, "sqlite", "query", "app", "SELECT id, name FROM t ORDER BY id")
 	if !strings.Contains(out, "alice") || !strings.Contains(out, "carol") || !strings.Contains(strings.ToUpper(out), "NAME") {
 		t.Fatalf("table output = %q, want the header and both rows", out)
+	}
+}
+
+// TestSQLiteCmd_QueryBlobRoundTrips proves a BLOB cell that is not valid
+// UTF-8 survives json and yaml output byte for byte (base64), and prints as
+// a hex literal in a table.
+func TestSQLiteCmd_QueryBlobRoundTrips(t *testing.T) {
+	_, root := newSQLiteTestServer(t)
+	want := []byte{0xFF, 0x80}
+	const stmt = "SELECT X'FF80' AS data"
+	out := runSQLite(t, root, "--output", "json", "sqlite", "query", "app", stmt)
+	var jrows []map[string][]byte
+	if err := json.Unmarshal([]byte(out), &jrows); err != nil {
+		t.Fatalf("json output %q: %v", out, err)
+	}
+	if len(jrows) != 1 || !bytes.Equal(jrows[0]["data"], want) {
+		t.Fatalf("json output %q decodes to %v, want data %x", out, jrows, want)
+	}
+	out = runSQLite(t, root, "--output", "yaml", "sqlite", "query", "app", stmt)
+	var yrows []map[string]string
+	if err := gocodecyaml.New[[]map[string]string]().Unmarshal([]byte(out), &yrows); err != nil {
+		t.Fatalf("yaml output %q: %v", out, err)
+	}
+	if len(yrows) != 1 {
+		t.Fatalf("yaml output %q: rows = %d, want 1", out, len(yrows))
+	}
+	got, err := base64.StdEncoding.DecodeString(yrows[0]["data"])
+	if err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("yaml output %q decodes to %x (%v), want %x", out, got, err, want)
+	}
+	out = runSQLite(t, root, "sqlite", "query", "app", stmt)
+	if !strings.Contains(out, "X'FF80'") {
+		t.Fatalf("table output = %q, want the blob as X'FF80'", out)
 	}
 }
 
