@@ -66,6 +66,16 @@ jobs:
       - name: Trivy sub-threshold report (MEDIUM/LOW; blocks no merge)
         run: make trivy-report
 
+  # v1.80 (CI pipeline time): every security scan, nightly on main. The
+  # scans and the `security` issue live in scans.yml; this schedule runs it.
+  security:
+    name: Security scans
+    if: ${{ github.ref == 'refs/heads/main' }}
+    permissions:
+      contents: read
+      issues: write
+    uses: ./.github/workflows/scans.yml
+
   # Reports the nightly verdict as a tracking issue.
   signal:
     name: Signal
