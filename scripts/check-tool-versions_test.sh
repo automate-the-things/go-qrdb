@@ -54,6 +54,8 @@ fixture() {
 		GOLANGCI_LINT_VERSION=v2.14.0
 		ACTIONLINT_VERSION=v1.7.12
 		GOSEC_VERSION=v2.29.0
+		XTOOLS_VERSION=v0.52.0
+		XNET_VERSION=v0.62.0
 		GOVULNCHECK_VERSION=v1.8.0
 		BUF_VERSION=v1.75.0
 		TRIVY_VERSION=v0.75.0
@@ -81,6 +83,8 @@ fixture() {
 		FROM a AS dev
 		ARG GOLANGCI_LINT_VERSION=v2.14.0
 		ARG GOSEC_VERSION=v2.29.0
+		ARG XTOOLS_VERSION=v0.52.0
+		ARG XNET_VERSION=v0.62.0
 		ARG GOVULNCHECK_VERSION=v1.8.0
 		ARG BUF_VERSION=v1.75.0
 		ARG TRIVY_VERSION=v0.75.0
@@ -88,6 +92,8 @@ fixture() {
 		FROM b AS gpu
 		ARG GOLANGCI_LINT_VERSION=v2.14.0
 		ARG GOSEC_VERSION=v2.29.0
+		ARG XTOOLS_VERSION=v0.52.0
+		ARG XNET_VERSION=v0.62.0
 		ARG GOVULNCHECK_VERSION=v1.8.0
 		ARG BUF_VERSION=v1.75.0
 	EOF
@@ -193,6 +199,14 @@ DIR=$(fixture pin-file-moved)
 sed -i 's/^GOSEC_VERSION=v2.29.0/GOSEC_VERSION=v2.30.0/' "${DIR}/scripts/tool-pins.sh"
 assert "a bump in the pin file alone names the copies left behind" 1 \
 	"GOSEC_VERSION is v2.29.0 in build/docker/devcontainer/Dockerfile stage gpu but v2.30.0" "${DIR}"
+
+# The x/net gosec is built against is held in both stages like the tool pins.
+DIR=$(fixture xnet-moved)
+sed -i 's/^XNET_VERSION=v0.62.0/XNET_VERSION=v0.63.0/' "${DIR}/scripts/tool-pins.sh"
+assert "an x/net bump in the pin file alone names the dev stage" 1 \
+	"XNET_VERSION is v0.62.0 in build/docker/devcontainer/Dockerfile stage dev but v0.63.0" "${DIR}"
+assert "an x/net bump in the pin file alone names the gpu stage" 1 \
+	"XNET_VERSION is v0.62.0 in build/docker/devcontainer/Dockerfile stage gpu but v0.63.0" "${DIR}"
 
 # ---------------------------------------------------------------------------
 # One pin file: the Makefile reads it and does not copy it.
