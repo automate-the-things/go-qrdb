@@ -106,7 +106,12 @@ func TestBackupRestore_CLI_StandaloneTenantsAndDatabases(t *testing.T) {
 		// create answers: wait for it, as the other tenant CLI tests do,
 		// before the tenant's first write.
 		awaitTenantAdminID(t, src.restPort, tenantID, mtlsHTTPClientFromFiles(t, src.ca, cert, keyPath, 15*time.Second))
-		tconn := tenantCLIArgsForProto(src, proto, cert, keyPath)
+		// The admin holds the tenant's administrative grants, not kv:
+		// the data goes in through a tenant identity granted kv, as the
+		// other barrier tenant CLI tests write theirs.
+		dataCert, dataKey := src.ca.generateClientCertForTenant(t, tenantID)
+		provisionTenantIdentityFor(t, src, tenantID, "bk-data-"+proto.name, []string{"kv:put", "kv:get"}, dataCert)
+		tconn := tenantCLIArgsForProto(src, proto, dataCert, dataKey)
 		if out, err := runCLI(t, src.cli, append(tconn, "kv", "put", "tenant-key", "tenant-value")...); err != nil {
 			t.Fatalf("[%s] tenant kv put: %v\noutput: %s", proto.name, err, out)
 		}
