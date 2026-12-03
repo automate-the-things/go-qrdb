@@ -18,6 +18,13 @@ import { startDaemon, stopDaemon, waitForHealthy, UI_BASE_URL, type DomDaemon } 
 
 const LOAD_TIMEOUT = 15_000;
 
+/** The scope switcher shows the database's workspace: its name, then the Data page. */
+async function expectWorkspace(page: Page, name: string): Promise<void> {
+  const scope = page.getByTestId("scope-switcher");
+  await expect(scope).toContainText(name, { timeout: LOAD_TIMEOUT });
+  await expect(scope.locator('[aria-current="page"]')).toHaveText("Data", { timeout: LOAD_TIMEOUT });
+}
+
 /** The per-database barrier passphrase typed into the wizard. */
 const PASSPHRASE = "wizard-barrier-passphrase-1";
 
@@ -84,7 +91,7 @@ async function createThroughWizard(
   await page.getByRole("button", { name: /^Create/ }).click();
   // On completion the wizard opens the new database's Data tool.
   try {
-    await expect(page.getByText(`${name} / Data`)).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expectWorkspace(page, name);
   } catch (err) {
     const alerts = await page.locator("main [role=alert]").allInnerTexts();
     throw new Error(`wizard did not complete; alerts: ${JSON.stringify(alerts)}\n${err}`, { cause: err });
@@ -95,7 +102,7 @@ async function createThroughWizard(
 async function expectOpens(page: Page, name: string): Promise<void> {
   await openApp(page);
   await page.getByRole("button", { name, exact: true }).first().click();
-  await expect(page.getByText(`${name} / Data`)).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expectWorkspace(page, name);
   await expect(page.getByRole("heading", { name: "Key-Value Entries" })).toBeVisible({ timeout: LOAD_TIMEOUT });
   await expect(page.getByText("No data available")).toBeVisible({ timeout: LOAD_TIMEOUT });
   const errors = await page.locator(".toast .alert-error").allInnerTexts();
@@ -239,9 +246,9 @@ test("a memory database asks for its revision once across three opens", async ({
   const aside = page.locator("aside");
   for (let i = 0; i < 2; i++) {
     await aside.getByRole("button", { name: "system", exact: true }).first().click();
-    await expect(page.getByText("system / Data")).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expectWorkspace(page, "system");
     await aside.getByRole("button", { name, exact: true }).first().click();
-    await expect(page.getByText(`${name} / Data`)).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expectWorkspace(page, name);
     await expect(page.getByText("No data available")).toBeVisible({ timeout: LOAD_TIMEOUT });
   }
 

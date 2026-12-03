@@ -15,7 +15,7 @@
   limitations under the License.
 -->
 <script lang="ts">
-  import { Plus, X } from "lucide-svelte";
+  import { Plus, X } from "@lucide/svelte";
 
   interface Props {
     schema: Record<string, string>;

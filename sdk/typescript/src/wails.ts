@@ -109,6 +109,7 @@ import type {
     UpdateDatabaseProtocolRequest,
     UpdateDatabaseSQLRequest,
     MintJoinTokenResponse,
+    PendingJoinRequest,
     MetricFamily,
     CreateNamespaceResponse,
     CreateRoleRequest,
@@ -169,6 +170,8 @@ import type {
     Op,
     PeersResponse,
     TopologyResponse,
+    StartShardRequest,
+    StateHashesResponse,
     RangeOptions,
     RangeResponse,
     RebuildIndexRequest,
@@ -268,7 +271,7 @@ import type {
     CredentialVersionInfo,
     CredentialRotateResult,
 } from './types.js';
-import type { AuditFilter, AuditPage } from './audit.js';
+import type { AuditFilter, AuditPage, AuditVerifyResult, ChainContinuityResult } from './audit.js';
 import { NotImplementedError } from './errors.js';
 import {
     createGroupWire,
@@ -623,6 +626,20 @@ export class WailsClient implements Client {
             joinTokenMintable: async (): Promise<boolean> => {
                 return (await b.JoinTokenMintable()) === true;
             },
+            // The desktop binding has no join-request review: a desktop
+            // operator reviews joins through a remote (REST) connection.
+            listJoinRequests: async (): Promise<PendingJoinRequest[]> => {
+                throw new NotImplementedError('admin.listJoinRequests');
+            },
+            approveJoinRequest: async (): Promise<void> => {
+                throw new NotImplementedError('admin.approveJoinRequest');
+            },
+            rejectJoinRequest: async (): Promise<void> => {
+                throw new NotImplementedError('admin.rejectJoinRequest');
+            },
+            retireJoinIdentity: async (): Promise<void> => {
+                throw new NotImplementedError('admin.retireJoinIdentity');
+            },
             addMember: async (
                 shardId: number,
                 replicaId: number,
@@ -638,6 +655,24 @@ export class WailsClient implements Client {
             },
             drain: async (): Promise<void> => {
                 await b.Drain();
+            },
+            promoteMember: async (shardId: number, replicaId: number): Promise<void> => {
+                await b.PromoteMember(shardId, replicaId);
+            },
+            addObserver: async (): Promise<void> => {
+                throw new NotImplementedError('admin.addObserver');
+            },
+            transferLeadership: async (): Promise<void> => {
+                throw new NotImplementedError('admin.transferLeadership');
+            },
+            startShard: async (_req: StartShardRequest): Promise<void> => {
+                throw new NotImplementedError('admin.startShard');
+            },
+            stopShard: async (): Promise<void> => {
+                throw new NotImplementedError('admin.stopShard');
+            },
+            stateHashes: async (): Promise<StateHashesResponse> => {
+                throw new NotImplementedError('admin.stateHashes');
             },
             capabilities: async (): Promise<CapabilitiesResponse> => {
                 return b.Capabilities() as Promise<CapabilitiesResponse>;
@@ -1834,6 +1869,12 @@ export class WailsClient implements Client {
         return {
             query: async (f: AuditFilter = {}): Promise<AuditPage> => {
                 return b.Query(toSnake(f)) as Promise<AuditPage>;
+            },
+            verifyChain: async (): Promise<AuditVerifyResult> => {
+                throw new NotImplementedError('audit.verifyChain');
+            },
+            verifyReplicatedChain: async (): Promise<ChainContinuityResult> => {
+                throw new NotImplementedError('audit.verifyReplicatedChain');
             },
         };
     }
