@@ -66,6 +66,7 @@ package buildgates
 
 import (
 	"context"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -250,7 +251,7 @@ var scheduleAllowed = map[string]bool{
 // and image need it. lint, lint-gates (v1.27.0) and preflight stay PR tier
 // because make lint-gates and make check-public-releasable read docs too; image (#1046),
 // the unit-suite jobs (coverage, test-clusterproof, coverage-fts, test-tags
-// and test-sdk, ruling 211) build and test nothing a docs-only or web-only
+// and, until ci-template v1.80 removed it, test-sdk, ruling 211) build and test nothing a docs-only or web-only
 // pull request changes (DS-3160; owner order via the Tenant Agent 20:53Z
 // 11-30). test-typescript is the web tier: it tests what a web-only pull
 // request changes and skips only on a docs-only one. clusterproof-soak
@@ -259,7 +260,7 @@ var scheduleAllowed = map[string]bool{
 var (
 	prTierJobs           = []string{changesJob, "lint", "lint-gates"}
 	webTierJobs          = []string{"test-typescript"}
-	codeTierJobs         = []string{"image", "coverage", "coverage-merge", "test-clusterproof", "coverage-fts", "test-tags", "test-sdk", featureClusterJob, templateHarnessJob}
+	codeTierJobs         = []string{"image", "coverage", "coverage-merge", "test-clusterproof", "coverage-fts", "test-tags", featureClusterJob, templateHarnessJob}
 	fullTierJobs         = []string{"integration-standalone", featureJob, fipsJob}
 	nightlyTierJobs      = []string{"soak"}
 	clusterproofTierJobs = []string{"clusterproof-soak"}
@@ -331,6 +332,7 @@ func gateChecks(run string) map[string]gateCheck {
 type ciWorkflow struct {
 	Jobs map[string]struct {
 		If    string    `yaml:"if"`
+		Uses  string    `yaml:"uses"`
 		Needs yaml.Node `yaml:"needs"`
 		Steps []struct {
 			If  string            `yaml:"if"`
@@ -345,12 +347,84 @@ type ciWorkflow struct {
 // tierCondition is a job's `if:` as the tier checks read it: without the
 // draft skip, which is not a tier.
 func tierCondition(cond string) string {
-	c := withoutDraftSkip(cond)
+	c, _ := withoutPRProvenSkip(withoutDraftSkip(cond))
 	if c == "("+heldSkipCondition+")" || c == heldSkipCondition ||
-		c == "("+proofSkipCondition+")" || c == proofSkipCondition {
+		c == "("+proofSkipCondition+")" || c == proofSkipCondition ||
+		c == "("+prProvenRunCondition+")" || c == prProvenRunCondition {
 		return ""
 	}
 	return c
+}
+
+// prProvenSkipCondition is ci-template v1.80's merge_group skip: a fast-tier
+// job does not run again on a merge_group run whose tree the queued pull
+// request's own run already proved green (verdict `pr-proven`). It selects
+// no tier; ci-gate excuses the skip only for the jobs it names in
+// PR_PROVEN_JOBS (prProvenProblems).
+const prProvenSkipCondition = "needs.preflight.outputs.verdict != 'pr-proven'"
+
+// prProvenRunCondition is docker-build's v1.80 form of proofSkipCondition: it
+// also runs on verdict `pr-proven`, since the full tier still needs its
+// images there.
+const prProvenRunCondition = "needs.preflight.outputs.verdict == 'run' || needs.preflight.outputs.verdict == 'pr-proven'"
+
+// withoutPRProvenSkip strips the v1.80 pr-proven skip from a condition the
+// draft skip is already off, in the two forms ci.yml writes it:
+// `(<tier>) && <skip>` and, on a PR-tier job, `<skip> && <draft skip>`. It
+// reports whether the skip was there.
+func withoutPRProvenSkip(c string) (string, bool) {
+	if c == prProvenSkipCondition || c == prProvenSkipCondition+" && "+draftSkipCondition {
+		return "", true
+	}
+	// withoutDraftSkip leaves `(X) && <skip> && <draft skip>` whole: its
+	// parenthesised form wants `(X) && <draft skip>`.
+	s, ok := strings.CutSuffix(strings.TrimSuffix(c, " && "+draftSkipCondition), " && "+prProvenSkipCondition)
+	if !ok {
+		return c, false
+	}
+	if inner, ok := strings.CutPrefix(s, "("); ok {
+		if inner, ok := strings.CutSuffix(inner, ")"); ok {
+			return inner, true
+		}
+	}
+	return s, true
+}
+
+// prProvenProblems holds ci-template v1.80's pr-proven skip to the fast
+// tier: a job that carries the skip must be one ci-gate excuses by name in
+// PR_PROVEN_JOBS, every name there must be a pr-, code- or web-tier job of
+// ci.yml, and no full, pull, nightly or clusterproof job may carry the skip
+// or be named (the merge_group run is the only run of the full tier).
+func prProvenProblems(wf ciWorkflow, env map[string]string, checks map[string]gateCheck) []string {
+	var problems []string
+	excused := strings.Fields(env["PR_PROVEN_JOBS"])
+	fast := []string{tierPR, tierCode, tierWeb}
+	for _, name := range excused {
+		if _, found := wf.Jobs[name]; !found {
+			problems = append(problems, ciGateJob+"'s PR_PROVEN_JOBS names "+name+", which is not a job in ci.yml")
+			continue
+		}
+		if c, found := checks[name]; !found || !slices.Contains(fast, c.tier) {
+			problems = append(problems, ciGateJob+"'s PR_PROVEN_JOBS names "+name+", tagged "+strconv.Quote(checks[name].tier)+
+				": only a pr-, code- or web-tier job may skip on a pr-proven merge_group run")
+		}
+	}
+	names := slices.Sorted(maps.Keys(wf.Jobs))
+	for _, name := range names {
+		_, skips := withoutPRProvenSkip(withoutDraftSkip(wf.Jobs[name].If))
+		if !skips {
+			continue
+		}
+		if !slices.Contains(excused, name) {
+			problems = append(problems, "job "+name+" skips on verdict pr-proven but "+ciGateJob+
+				"'s PR_PROVEN_JOBS does not name it: the gate would fail every pr-proven merge_group run")
+		}
+		if c, found := checks[name]; found && !slices.Contains(fast, c.tier) {
+			problems = append(problems, "job "+name+" is tagged "+c.tier+" and skips on verdict pr-proven: "+
+				"the merge_group run is the only run of that tier")
+		}
+	}
+	return problems
 }
 
 // heldSkipCondition is ci-template v1.67's held-run skip: like the draft
@@ -513,6 +587,7 @@ func ciTierProblems(wf ciWorkflow) []string {
 	checks := gateChecks(run)
 	gateNeeds := needsList(wf.Jobs[ciGateJob].Needs)
 	tierOf := map[string]string{}
+	problems = append(problems, prProvenProblems(wf, env, checks)...)
 
 	names := make([]string, 0, len(wf.Jobs))
 	for name := range wf.Jobs {
@@ -1003,6 +1078,23 @@ func TestCITierProblems_CanFail(t *testing.T) {
 			"    if: "+webTierIf+"\n    needs: [preflight, docker-build, test-tags]\n"),
 			"web-tier job test-typescript needs code-tier job test-tags"},
 	}
+	// ci-template v1.80's pr-proven skip: fast tier only, and excused by
+	// name in the gate's PR_PROVEN_JOBS.
+	provenCode := "  test-tags:\n    if: (" + codeTierIf + ") && " + prProvenSkipCondition + "\n    needs: [preflight, docker-build]\n"
+	provenFull := "    if: (" + integrationTierIf + ") && " + prProvenSkipCondition + "\n    needs: [preflight, docker-build]"
+	excuse := func(body, jobs string) string {
+		return strings.Replace(body, "          WEB_ONLY: "+webOnlyGateEnv+"\n",
+			"          WEB_ONLY: "+webOnlyGateEnv+"\n          PR_PROVEN_JOBS: "+jobs+"\n", 1)
+	}
+	codeCases["code job skips on pr-proven, not excused"] = struct{ body, want string }{replace(codeJob, provenCode),
+		"job test-tags skips on verdict pr-proven but " + ciGateJob + "'s PR_PROVEN_JOBS does not name it"}
+	codeCases["full job skips on pr-proven"] = struct{ body, want string }{
+		excuse(replace("    if: "+integrationTierIf+"\n    needs: [preflight, docker-build]", provenFull), "integration-x"),
+		"job integration-x is tagged full and skips on verdict pr-proven"}
+	codeCases["PR_PROVEN_JOBS names a full job"] = struct{ body, want string }{excuse(tierFixture, "integration-x"),
+		"PR_PROVEN_JOBS names integration-x, tagged \"full\""}
+	codeCases["PR_PROVEN_JOBS names no job"] = struct{ body, want string }{excuse(tierFixture, "ghost"),
+		"PR_PROVEN_JOBS names ghost, which is not a job in ci.yml"}
 	for name, tc := range codeCases {
 		t.Run(name, func(t *testing.T) {
 			p := ciTierProblems(parseWorkflow(t, tc.body))
@@ -1010,6 +1102,9 @@ func TestCITierProblems_CanFail(t *testing.T) {
 				t.Fatalf("want a problem containing %q, got %q", tc.want, p)
 			}
 		})
+	}
+	if p := ciTierProblems(parseWorkflow(t, excuse(replace(codeJob, provenCode), "test-tags"))); len(p) != 0 {
+		t.Fatalf("a code job's pr-proven skip the gate excuses must have no problems, got %v", p)
 	}
 
 	// fips (#20) on the PR tier: no `if:` and tagged pr is self-consistent to
