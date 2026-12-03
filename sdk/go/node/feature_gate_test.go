@@ -94,6 +94,8 @@ func gatedNode(t *testing.T, kv service.KVServicer, opts ...embedded.Option) *No
 	client, err := sdk.NewClient(tr)
 	require.NoError(t, err)
 	n := &Node{featureGate: gate}
+	// As node.go does when a clustered node takes its gate.
+	n.releasePending.Store(true)
 	n.featureClient.Store(client)
 	return n
 }
@@ -164,7 +166,9 @@ func TestNode_RestartReleaseGapQuarantinesTheNode(t *testing.T) {
 	kv := &releaseHistoryKV{keys: map[string]bool{featuregate.ReleasePrefix + "1/0.58.0-alpha": true}}
 	n := gatedNode(t, kv, embedded.WithLeaseService(noLeases{}))
 	require.NoError(t, n.Refusal(), "a node not yet checked is not refused")
-	assert.False(t, n.refusalProbe(nil).IsSealed())
+	sealed, unconfirmed := n.refusalProbe(nil).SealState()
+	assert.True(t, sealed, "a node not yet checked is closed")
+	assert.True(t, unconfirmed, "a node not yet checked is closed with the retryable refusal")
 	l := &closingLeader{}
 	l.known.Store(true)
 
@@ -172,6 +176,56 @@ func TestNode_RestartReleaseGapQuarantinesTheNode(t *testing.T) {
 	n.featureWG.Wait()
 	var gap *release.GapError
 	assertQuarantined(t, n, l, &gap)
+}
+
+// TestNode_DataPlaneClosedUntilReleaseAdmission (Codex round 25 P1, SPEC
+// rolling upgrades clause (3)): a clustered node serves nothing -- neither
+// its embedded caller client nor any listener -- until the restart release
+// check admits it. While the check waits for a shard-KV leader both probes
+// report the node sealed and unconfirmed (the retryable refusal) and a
+// caller's Get is refused; once the check admits the node both open.
+func TestNode_DataPlaneClosedUntilReleaseAdmission(t *testing.T) {
+	t.Cleanup(release.SetForTesting("0.60.0-alpha"))
+	kv := &releaseHistoryKV{keys: map[string]bool{featuregate.ReleasePrefix + "1/0.60.0-alpha": true}}
+	n := gatedNode(t, kv, embedded.WithLeaseService(noLeases{}))
+	require.Nil(t, n.barrier.Load(), "the node must be seal-disabled")
+	l := &closingLeader{}
+	n.startFeatureGate(l, kv)
+	t.Cleanup(func() {
+		n.bgCancel()
+		require.NoError(t, n.stopFeatureGate())
+	})
+	require.Eventually(t, func() bool { return l.asked.Load() > 0 }, 2*time.Second, 5*time.Millisecond)
+
+	for name, probe := range map[string]quarantineProbe{
+		"embedded": n.embeddedSealProbe(nil),
+		"listener": n.listenerSealProbe(nil),
+	} {
+		sealed, unconfirmed := probe.SealState()
+		assert.True(t, sealed, "%s: a node the release check has not admitted must be closed", name)
+		assert.True(t, unconfirmed, "%s: the pending check is a retryable refusal", name)
+		assert.True(t, probe.IsSealed(), "%s", name)
+	}
+	require.True(t, n.embeddedSealProbe(nil).IsSealed(), "the caller client must refuse before admission")
+	tr, err := embedded.New(&releaseHistoryKV{keys: map[string]bool{}}, struct{ service.AdminServicer }{},
+		embedded.WithSealProbe(n.embeddedSealProbe(nil)))
+	require.NoError(t, err)
+	_, err = tr.Get(context.Background(), "k")
+	require.Error(t, err, "a caller's Get before release admission must be refused")
+
+	l.known.Store(true)
+	n.featureWG.Wait()
+	require.NoError(t, n.Refusal(), "a same-release restart is admitted")
+	for name, probe := range map[string]quarantineProbe{
+		"embedded": n.embeddedSealProbe(nil),
+		"listener": n.listenerSealProbe(nil),
+	} {
+		sealed, unconfirmed := probe.SealState()
+		assert.False(t, sealed, "%s: an admitted node serves", name)
+		assert.False(t, unconfirmed, "%s", name)
+		assert.False(t, probe.IsSealed(), "%s", name)
+	}
+	assert.Zero(t, l.closed.Load(), "an admitted node keeps its Raft host")
 }
 
 // quarantineSealDisabled runs the restart-release-gap check on a node with
@@ -182,8 +236,10 @@ func quarantineSealDisabled(t *testing.T) *Node {
 	kv := &releaseHistoryKV{keys: map[string]bool{featuregate.ReleasePrefix + "1/0.58.0-alpha": true}}
 	n := gatedNode(t, kv, embedded.WithLeaseService(noLeases{}))
 	require.Nil(t, n.barrier.Load(), "the node must be seal-disabled")
-	assert.False(t, n.embeddedSealProbe(nil).IsSealed(), "a node not yet checked is not refused")
-	assert.False(t, n.listenerSealProbe(nil).IsSealed(), "a node not yet checked is not refused")
+	for _, probe := range []quarantineProbe{n.embeddedSealProbe(nil), n.listenerSealProbe(nil)} {
+		sealed, unconfirmed := probe.SealState()
+		assert.True(t, sealed && unconfirmed, "a node not yet checked is closed with the retryable refusal")
+	}
 	l := &closingLeader{}
 	l.known.Store(true)
 	n.startFeatureGate(l, kv)
