@@ -2855,6 +2855,18 @@ func (v *vectorService) prepareHomeRebuild(ctx context.Context, namespace string
 	}
 	if indexConfig != nil {
 		update := &vector.NamespaceUpdate{IndexConfig: indexConfig, UpdatedAt: time.Now().UnixNano()}
+		// Build an index from the merged config before persisting it: a
+		// config the index refuses (m=0, say) must fail the rebuild with
+		// the stored config untouched, or every later search on any node
+		// would rebuild from the invalid config and fail.
+		current, err := home.GetNamespaceInfo(ctx, namespace)
+		if err != nil {
+			return nil, vector.NamespaceVersion{}, nil, err
+		}
+		merged, _ := vector.ApplyNamespaceUpdate(current, update)
+		if _, err := v.newNamespaceIndex(merged, nil); err != nil {
+			return nil, vector.NamespaceVersion{}, nil, err
+		}
 		if _, err := home.UpdateNamespace(ctx, namespace, update); err != nil {
 			return nil, vector.NamespaceVersion{}, nil, err
 		}
