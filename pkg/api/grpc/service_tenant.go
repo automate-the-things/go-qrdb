@@ -533,7 +533,11 @@ func (s *qrdbServiceServer) operatorTenantContext(ctx context.Context, tenantID 
 	}
 	out, err := s.authMW.AuthorizeOperatorIdentityAccess(ctx, tenantID, perm)
 	if err != nil {
-		if errors.Is(err, tenant.ErrTenantNotFound) {
+		// A missing tenant and a policy lookup cut short by its deadline
+		// or cancellation are not authorization verdicts: they keep
+		// their own status (NotFound, DeadlineExceeded, Canceled).
+		if errors.Is(err, tenant.ErrTenantNotFound) ||
+			errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 			return nil, mapServiceError(err)
 		}
 		return nil, authmw.GRPCError(err, codes.PermissionDenied)
