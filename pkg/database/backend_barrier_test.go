@@ -18,7 +18,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -91,6 +93,8 @@ type reclaimSpyStore struct {
 	putStarted chan struct{}
 	startOnce  sync.Once
 	release    chan struct{}
+	reclaimed  chan struct{}
+	reclaimOne sync.Once
 }
 
 func newReclaimSpyStore() *reclaimSpyStore {
@@ -100,6 +104,7 @@ func newReclaimSpyStore() *reclaimSpyStore {
 		MemoryStorage: memory.NewStorage(),
 		putStarted:    make(chan struct{}),
 		release:       release,
+		reclaimed:     make(chan struct{}),
 	}
 }
 
@@ -126,6 +131,7 @@ func (s *reclaimSpyStore) Set(key, value []byte) error {
 
 func (s *reclaimSpyStore) Reclaim() error {
 	s.record("reclaim")
+	s.reclaimOne.Do(func() { close(s.reclaimed) })
 	return nil
 }
 
@@ -162,8 +168,29 @@ func TestBarrierBackend_ReclaimWaitsForAnInFlightWrite(t *testing.T) {
 	go func() { putErr <- b.Put(context.Background(), []byte("k"), []byte("v")) }()
 	<-spy.putStarted
 
+	reclaimStarted := make(chan struct{})
 	reclaimErr := make(chan error, 1)
-	go func() { reclaimErr <- b.Reclaim() }()
+	go func() {
+		close(reclaimStarted)
+		reclaimErr <- b.Reclaim()
+	}()
+	<-reclaimStarted
+
+	// The writer is still held. Wait until the reclaim goroutine is parked
+	// on the backend's write lock; if it reaches the engine instead, the
+	// lock did not hold it back.
+	for !reclaimBlockedOnWriteLock() {
+		select {
+		case <-spy.reclaimed:
+			t.Fatalf("reclaim reached the engine while a write was in flight: events = %v", spy.recorded())
+		default:
+		}
+		runtime.Gosched()
+	}
+	if got := spy.recorded(); slices.Contains(got, "reclaim") {
+		t.Fatalf("reclaim ran while a write was in flight: events = %v", got)
+	}
+
 	close(spy.release)
 
 	if err := <-putErr; err != nil {
@@ -176,6 +203,20 @@ func TestBarrierBackend_ReclaimWaitsForAnInFlightWrite(t *testing.T) {
 	if got := spy.recorded(); !slices.Equal(got, want) {
 		t.Fatalf("events = %v, want %v", got, want)
 	}
+}
+
+// reclaimBlockedOnWriteLock reports whether a goroutine is parked acquiring
+// a mutex inside StandaloneBackend.Reclaim.
+func reclaimBlockedOnWriteLock() bool {
+	buf := make([]byte, 1<<20)
+	buf = buf[:runtime.Stack(buf, true)]
+	for g := range strings.SplitSeq(string(buf), "\n\n") {
+		if strings.Contains(g, "(*StandaloneBackend).Reclaim(") &&
+			strings.Contains(g, "sync.(*Mutex).Lock") {
+			return true
+		}
+	}
+	return false
 }
 
 func TestBarrierBackend_PutGet(t *testing.T) {
