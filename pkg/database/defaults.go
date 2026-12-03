@@ -123,3 +123,15 @@ func (m *Manager) ResolveDefaults(cfg DatabaseConfig) DatabaseConfig {
 	m.defaults.fill(&cfg)
 	return cfg
 }
+
+// ConfiguredBackend returns the backend the node's database_defaults name
+// explicitly, or "" when they name none. Unlike ResolveDefaults it never
+// falls back to the run mode's backend, so a caller with its own default (a
+// raft-isolated tenant's dedicated group) applies the configured backend
+// first and its own default only when none is configured.
+func (m *Manager) ConfiguredBackend() BackendType {
+	if m == nil {
+		return ""
+	}
+	return m.defaults.Backend
+}

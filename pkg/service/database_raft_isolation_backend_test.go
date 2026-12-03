@@ -80,3 +80,34 @@ func TestCreateForTenant_IsolationRaft_RequestedBackend(t *testing.T) {
 		t.Fatalf("CreateForTenant(memory, replicas) err = %v, want *database.RaftOptionsRequireRaftBackendError", err)
 	}
 }
+
+// A raft-isolated tenant's request that omits its backend gets the node's
+// configured database_defaults.backend, exactly as one naming that backend
+// does; the dedicated Raft group is the default only when none is configured.
+func TestCreateForTenant_IsolationRaft_ConfiguredDefaultBackendApplies(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
+	mgr := databasetest.NewManager(logger, t.TempDir(), database.WithDefaults(database.Defaults{Backend: database.BackendPebble}))
+	mgr.SetShardIDClaimer(testShardClaimer(t))
+	t.Cleanup(func() { _ = mgr.Close() })
+	svc := NewDatabaseService(mgr,
+		WithEntitlementChecker(&mockEntitlementChecker{}),
+		WithTenantInfoLookup(&fakeTenantInfoLookup{info: &tenant.TenantInfo{ID: "rt", IsolationType: tenant.IsolationRaft, VolumePool: "pool"}}),
+		WithTenantDataRootResolver(&fakeDataRootResolver{roots: map[string]string{"rt": t.TempDir()}}),
+		WithDatabaseLogger(logger),
+	)
+	ctx := tenant.WithTenantID(context.Background(), "rt")
+
+	omitted, err := svc.CreateForTenant(ctx, database.DatabaseConfig{Name: "omitted"})
+	if err != nil {
+		t.Fatalf("CreateForTenant(no backend): %v", err)
+	}
+	named, err := svc.CreateForTenant(ctx, database.DatabaseConfig{Name: "named", Backend: database.BackendPebble})
+	if err != nil {
+		t.Fatalf("CreateForTenant(pebble): %v", err)
+	}
+	for _, info := range []*database.DatabaseInfo{omitted, named} {
+		if info.Backend != database.BackendPebble || info.Raft != nil || info.ShardID != 0 {
+			t.Fatalf("%s = backend %q raft %+v shard %d, want the configured pebble default", info.Name, info.Backend, info.Raft, info.ShardID)
+		}
+	}
+}
