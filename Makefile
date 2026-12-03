@@ -44,8 +44,11 @@ GOVULNCHECK   := govulncheck
 # gosec rule exclusions; each was measured by enabling one rule at a time, and inline #nosec covers the rest.
 GOSEC_EXCLUDE := G115,G304,G704
 
-# Directories the root-module gosec scan skips: separately pinned benchmark modules and analyzer fixtures gosec cannot typecheck.
-GOSEC_EXCLUDE_DIRS := -exclude-dir=test/performance -exclude-dir=pkg/secure/analyzer/testdata
+# Directories the root-module gosec scan skips: separately pinned benchmark modules, and every
+# testdata directory (fixtures, e.g. analyzer sources and scripts/depscheck's fake module cache,
+# that gosec cannot typecheck). gosec matches -exclude-dir as an unanchored path regexp, so
+# `testdata` drops each testdata directory at any depth (DS-11242).
+GOSEC_EXCLUDE_DIRS := -exclude-dir=test/performance -exclude-dir=testdata
 
 # Coverage
 COVER_MIN     := $(or $(COVERAGE_THRESHOLD),91)
@@ -2056,7 +2059,7 @@ gosec-sdk:
 	$(call require-scanner,$(GOSEC),$(GOSEC_INSTALL))
 	@$(stage-gomodauth) \
 	eval "$${GOMODAUTH:-}"; \
-	cd $(SDK_DIR) && $(GOSEC) $(GOSEC_FLAGS) ./...
+	cd $(SDK_DIR) && $(GOSEC) $(GOSEC_FLAGS) -exclude-dir=testdata ./...
 
 # SARIF for GitHub code scanning.
 .PHONY: gosec-sarif
