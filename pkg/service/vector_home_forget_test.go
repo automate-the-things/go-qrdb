@@ -102,3 +102,30 @@ func TestVectorHome_RebuildIndexKeepsItsConfigAndGeneration(t *testing.T) {
 	v.indexMu.RUnlock()
 	require.True(t, searched == rebuilt, "the search reuses the rebuilt index rather than reconstructing it")
 }
+
+// TestVectorHome_RefusedRebuildConfigIsNotPersisted is #1576 Codex P1: a
+// home-backed rebuild whose merged index config the index refuses (m=0)
+// fails without persisting that config, so a node with no cached index,
+// which builds from the stored config, still serves searches.
+func TestVectorHome_RefusedRebuildConfigIsNotPersisted(t *testing.T) {
+	homes := newFakeVectorHomes()
+	svc, _ := newHomedVectorService(t, homes)
+	ctx := tenant.WithTenantID(context.Background(), "acme")
+
+	_, err := svc.CreateNamespace(ctx, &CreateNamespaceRequest{Namespace: "docs", Dimension: 2, DistanceMetric: "cosine"})
+	require.NoError(t, err)
+	_, err = svc.UpsertVector(ctx, &UpsertVectorRequest{Namespace: "docs", ID: 1, Vector: []float32{0, 1}})
+	require.NoError(t, err)
+
+	_, err = svc.RebuildIndex(ctx, &RebuildIndexRequest{Namespace: "docs", IndexConfig: map[string]string{"m": "0"}})
+	require.Error(t, err, "a rebuild with an index config the index refuses fails")
+
+	info, err := svc.GetNamespaceInfo(ctx, &GetNamespaceInfoRequest{Namespace: "docs"})
+	require.NoError(t, err)
+	require.NotEqual(t, "0", info.IndexConfig["m"], "the refused config is not persisted")
+
+	fresh, _ := newHomedVectorService(t, homes)
+	res, err := fresh.SearchSimilar(ctx, &SearchSimilarRequest{Namespace: "docs", QueryVector: []float32{0, 1}, K: 1})
+	require.NoError(t, err, "a fresh node builds its index from the stored config")
+	require.Len(t, res.Results, 1)
+}
