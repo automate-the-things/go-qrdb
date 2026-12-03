@@ -379,6 +379,14 @@ env:
   # embeds or generates from docs/ or markdown. The gates that read docs/ are
   # lint-class and run in `make lint-gates`, which a docs-only PR still runs.
   DOCS_ONLY_PATTERN: '(\.md$|^docs/)'
+  # Owner order (Tenant Agent 20:53Z 11-30): the files a web-only PR may
+  # touch: docs and markdown, the GUI frontend and the TypeScript SDK. No CI
+  # Go job embeds a frontend build (GO_BUILD_TAGS holds neither `desktop`
+  # nor `qrdbd_webui`), and test-typescript builds and tests both trees.
+  WEB_ONLY_PATTERN: '(\.md$|^docs/|^cmd/qrdb/frontend/|^sdk/typescript/)'
+  # The TypeScript files a Go test reads: a PR changing one of them is not
+  # web-only (test/buildgates/ci_web_only_test.go pins the list).
+  WEB_GO_PATTERN: '^(sdk/typescript/src/(wails|rest)\.ts$|sdk/typescript/test/fixtures/|cmd/qrdb/frontend/e2e/fixtures/wails-mock\.ts$)'
   # #1619: a PR changing any file that matches this runs clusterproof-soak.
   CLUSTERPROOF_PATTERN: '^(scripts/cluster-proof-ci\.sh|test/clusterproof/)'
   # v1.54 (ruling 1137): HOSTED_JOBS_PER_REPO and HOSTED_QUEUE_GRACE_SECONDS
@@ -395,10 +403,18 @@ jobs:
   #
   # CUSTOMIZE (go-qrdb, DS-3160): docs_only also selects the `code` tier, the
   # jobs that run on every event but a docs-only PR. Each carries exactly
-  # `if: needs.preflight.outputs.docs_only != 'true' && needs.docker-build.outputs.it_image != ''`
+  # `if: needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.docker-build.outputs.it_image != ''`
   # (and the draft test) and lists preflight and docker-build in needs; CI Gate
-  # excuses its skip only when DOCS_ONLY is true. v1.29.2 (ruling 239(8)): the
-  # `if:` also tests docker-build's it_image, empty on a docs-only PR.
+  # excuses its skip only when DOCS_ONLY or WEB_ONLY is true. v1.29.2 (ruling
+  # 239(8)): the `if:` also tests docker-build's it_image, empty on a
+  # docs-only or web-only PR.
+  #
+  # Owner order (Tenant Agent 20:53Z 11-30): a PR whose every changed file
+  # matches WEB_ONLY_PATTERN, none matches WEB_GO_PATTERN and that is not
+  # docs-only is web_only: it runs the PR tier and the `web` tier
+  # (test-typescript) and skips the code and full tiers. The same doubts as
+  # docs_only (off pull_request, ci:full, a failed diff, an empty list, an
+  # empty pattern) read as false.
   #
   # v1.34: preflight is the changed-file diff and the architecture gates in
   # one job (go-qrdb has no schedule guard, DS-7377).
@@ -484,6 +500,7 @@ jobs:
       pull-requests: read     # v1.67: the hold step reads the live PR
     outputs:
       docs_only: ${{ steps.diff.outputs.docs_only }}
+      web_only: ${{ steps.diff.outputs.web_only }}
       clusterproof: ${{ steps.diff.outputs.clusterproof }}
       integration_paths: ${{ steps.diff.outputs.integration_paths }}   # v1.76
       verdict: ${{ steps.guard.outputs.verdict }}   # v1.67: held or run
@@ -1715,7 +1732,7 @@ jobs:
           # v1.76: integration_paths is false only on a ci:full PR whose
           # changed files all miss INTEGRATION_PATTERN; any doubt (the diff
           # unread or empty) runs Integration.
-          docs_only=false integration_paths=true
+          docs_only=false web_only=false integration_paths=true
           if [ "$EVENT" = pull_request ] && [ "$CI_FULL_LABEL" = true ]; then
             if files=$(git diff --name-only --no-renames "$BASE...$HEAD") && [ -n "$files" ]; then
               printf '%s\n' "$files" | grep -qE "$INTEGRATION_PATTERN" || integration_paths=false
@@ -1727,11 +1744,23 @@ jobs:
               if ! printf '%s\n' "$files" | grep -qvE "$DOCS_ONLY_PATTERN"; then
                 docs_only=true
               fi
+              # Owner order (Tenant Agent 20:53Z 11-30): web-only = not
+              # docs-only, every file in WEB_ONLY_PATTERN and none read by a
+              # Go test (WEB_GO_PATTERN). An empty pattern fails closed. A
+              # here-string, not a pipe: no SIGPIPE can flip a grep result.
+              if [ "$docs_only" != true ] \
+                && [ -n "$WEB_ONLY_PATTERN" ] && [ -n "$WEB_GO_PATTERN" ] \
+                && ! grep -qvE "$WEB_ONLY_PATTERN" <<<"$files" \
+                && ! grep -qE "$WEB_GO_PATTERN" <<<"$files"; then
+                web_only=true
+              fi
               printf '%s\n' "$files"
             fi
           fi
           echo "docs only: $docs_only"
           echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
+          echo "web only: $web_only"
+          echo "web_only=$web_only" >> "$GITHUB_OUTPUT"
           echo "integration paths: $integration_paths"
           echo "integration_paths=$integration_paths" >> "$GITHUB_OUTPUT"
           # #1619: a PR that changes the cluster proof's script or harness
@@ -1877,7 +1906,7 @@ jobs:
       # Docker, and this job has Docker (bigdisk-docker or hosted) and runs on
       # every event preflight does.
       - name: make check-compose-targets test-compose-targets
-        if: needs.preflight.outputs.docs_only != 'true'
+        if: needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true'
         run: make check-compose-targets test-compose-targets
 
       # CUSTOMIZE (go-qrdb, DS-7377): the preinstalled SDKs no stage uses take
@@ -1897,7 +1926,7 @@ jobs:
       # reads none. The consumers take the image's tag from this job's
       # outputs, so no other job reads the sum.
       - name: Read the Alpine package index
-        if: ${{ needs.preflight.outputs.docs_only != 'true' }}
+        if: ${{ needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' }}
         run: |
           sum=$(make -s apk-index-sum)
           echo "APK_INDEX_SUM=$sum" >> "$GITHUB_ENV"
@@ -1915,10 +1944,11 @@ jobs:
         if: ${{ runner.environment != 'github-hosted' }}
         env:
           DOCS_ONLY: ${{ needs.preflight.outputs.docs_only }}
+          WEB_ONLY: ${{ needs.preflight.outputs.web_only }}
         run: |
           t=$(make -s toolchain-image)
           echo "toolchain_record=${t//:/_}" >> "$GITHUB_OUTPUT"
-          if [ "$DOCS_ONLY" != true ]; then
+          if [ "$DOCS_ONLY" != true ] && [ "$WEB_ONLY" != true ]; then
             i=$(make -s it-image)
             echo "it_record=${i//:/_}" >> "$GITHUB_OUTPUT"
           fi
@@ -1965,6 +1995,7 @@ jobs:
         id: build
         env:
           DOCS_ONLY: ${{ needs.preflight.outputs.docs_only }}
+          WEB_ONLY: ${{ needs.preflight.outputs.web_only }}
           # #1609: set on a self-hosted runner alone; unset, no pull is tried.
           CI_IMAGE_DIGEST_DIR: ${{ runner.environment != 'github-hosted' && format('{0}/ci-image-digests', runner.temp) || '' }}
           TOOLCHAIN_RECORD: ${{ steps.names.outputs.toolchain_record }}
@@ -1985,7 +2016,7 @@ jobs:
           # daemon can retag between the build and the pin. save archives
           # the pin.
           iids=$(mktemp -d "$RUNNER_TEMP/iid.XXXXXX")
-          if [ "$DOCS_ONLY" = true ]; then
+          if [ "$DOCS_ONLY" = true ] || [ "$WEB_ONLY" = true ]; then
             make docker-build-toolchain MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" TOOLCHAIN_IIDFILE="$iids/toolchain"
             it_image=
           else
@@ -2272,7 +2303,7 @@ jobs:
       # `make gosec-sdk` for sdk/go, which the root's ./... does not reach.
       # Both read only the tree, so the gate stays hermetic.
       - name: make gosec gosec-sdk
-        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && needs.preflight.outputs.docs_only != 'true' }}
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' }}
         run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make gosec gosec-sdk GO_BUILD_TAGS='$GO_BUILD_TAGS'"
 
       # ci-template v1.30: vet-tags and the secure analyzer, on the nightly
@@ -2458,7 +2489,7 @@ jobs:
   image:
     name: Devcontainer image [build]
     runs-on: ${{ fromJSON(needs.preflight.outputs.runner_docker) }}   # v1.48 (ruling 1024)
-    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.docker-build.outputs.it_image != '') && !github.event.pull_request.draft }}   # ruling 214; v1.29.2
+    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.docker-build.outputs.it_image != '') && !github.event.pull_request.draft }}   # ruling 214; v1.29.2
     needs: [preflight, docker-build]
     timeout-minutes: 90
     env:
@@ -2668,7 +2699,7 @@ jobs:
   coverage:
     name: Unit [make coverage-leg ${{ matrix.leg }}]
     runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # Infra r2027 (Tenant 20:27Z): balanced selection like coverage-merge, hosted for fork heads
-    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.docker-build.outputs.it_image != '') && !github.event.pull_request.draft }}   # ruling 214; v1.29.2
+    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.docker-build.outputs.it_image != '') && !github.event.pull_request.draft }}   # ruling 214; v1.29.2
     needs: [preflight, docker-build]
     timeout-minutes: 180
     strategy:
@@ -2823,7 +2854,7 @@ jobs:
     # and a same-repository PR; hosted otherwise. Hosted steps keep the
     # toolchain image; the pool runs the same target natively.
     runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # ruling 862 (DS-10476): no toolchain image on the pool (native make, artifact download hosted-only), so the balanced selection for a push to main or a same-repository head; hosted otherwise
-    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.docker-build.outputs.it_image != '') && !github.event.pull_request.draft }}   # ruling 214; v1.29.2
+    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.docker-build.outputs.it_image != '') && !github.event.pull_request.draft }}   # ruling 214; v1.29.2
     needs: [preflight, docker-build, coverage]
     timeout-minutes: 30
     env:
@@ -2910,7 +2941,7 @@ jobs:
     # and a same-repository PR; hosted otherwise. Hosted steps keep the
     # toolchain image; the pool runs the same target natively.
     runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # ruling 862 (DS-10476): no toolchain image on the pool (native make, artifact download hosted-only), so the balanced selection for a push to main or a same-repository head; hosted otherwise
-    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.docker-build.outputs.it_image != '') && !github.event.pull_request.draft }}   # ruling 214; v1.29.2
+    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.docker-build.outputs.it_image != '') && !github.event.pull_request.draft }}   # ruling 214; v1.29.2
     needs: [preflight, docker-build]
     timeout-minutes: 20
     env:
@@ -2990,7 +3021,7 @@ jobs:
     # and a same-repository PR; hosted otherwise. Hosted steps keep the
     # toolchain image; the pool runs the same target natively.
     runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # ruling 862 (DS-10476): no toolchain image on the pool (native make, artifact download hosted-only), so the balanced selection for a push to main or a same-repository head; hosted otherwise
-    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.docker-build.outputs.it_image != '') && !github.event.pull_request.draft }}   # ruling 214; v1.29.2
+    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.docker-build.outputs.it_image != '') && !github.event.pull_request.draft }}   # ruling 214; v1.29.2
     needs: [preflight, docker-build]
     timeout-minutes: 20
     env:
@@ -3066,7 +3097,7 @@ jobs:
   test-tags:
     name: Unit [make test-tags]
     runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # Infra r2027 (Tenant 20:27Z): balanced selection like coverage-merge, hosted for fork heads
-    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.docker-build.outputs.it_image != '') && !github.event.pull_request.draft }}   # ruling 214; v1.29.2
+    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.docker-build.outputs.it_image != '') && !github.event.pull_request.draft }}   # ruling 214; v1.29.2
     needs: [preflight, docker-build]
     timeout-minutes: 90
     env:
@@ -3198,7 +3229,7 @@ jobs:
   integration-features:
     name: Integration (${{ matrix.feature }})
     runs-on: ${{ fromJSON(needs.preflight.outputs.runner_docker) }}   # v1.48 (ruling 1024)
-    if: ${{ ((github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.integration_paths != 'false' && needs.docker-build.outputs.it_image != '') && !github.event.pull_request.draft }}   # ruling 214; v1.76 (item 412): a ci:full PR also needs a changed file matching INTEGRATION_PATTERN
+    if: ${{ ((github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.integration_paths != 'false' && needs.docker-build.outputs.it_image != '') && !github.event.pull_request.draft }}   # ruling 214; v1.76 (item 412): a ci:full PR also needs a changed file matching INTEGRATION_PATTERN
     needs: [docker-build, preflight]
     timeout-minutes: 120
     env:
@@ -3350,7 +3381,7 @@ jobs:
   integration-cluster:
     name: Integration (cluster)
     runs-on: ${{ fromJSON(needs.preflight.outputs.runner_docker) }}   # v1.48 (ruling 1024)
-    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.docker-build.outputs.it_image != '') && !github.event.pull_request.draft }}   # ruling 214; v1.29.2
+    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.docker-build.outputs.it_image != '') && !github.event.pull_request.draft }}   # ruling 214; v1.29.2
     needs: [docker-build, preflight]
     timeout-minutes: 120
     env:
@@ -3457,7 +3488,7 @@ jobs:
   integration-standalone:
     name: Integration (standalone stack)
     runs-on: ${{ fromJSON(needs.preflight.outputs.runner_docker) }}   # v1.48 (ruling 1024)
-    if: ${{ ((github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.integration_paths != 'false' && needs.docker-build.outputs.it_image != '') && !github.event.pull_request.draft }}   # ruling 214; v1.76 (item 412): a ci:full PR also needs a changed file matching INTEGRATION_PATTERN
+    if: ${{ ((github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.integration_paths != 'false' && needs.docker-build.outputs.it_image != '') && !github.event.pull_request.draft }}   # ruling 214; v1.76 (item 412): a ci:full PR also needs a changed file matching INTEGRATION_PATTERN
     needs: [docker-build, preflight]
     timeout-minutes: 120
     steps:
@@ -3531,7 +3562,7 @@ jobs:
   fips:
     name: FIPS 140-3 (${{ matrix.leg }})
     runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # Infra r2027 (Tenant 20:27Z): balanced selection like coverage-merge, hosted for fork heads
-    if: ${{ ((github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && needs.preflight.outputs.docs_only != 'true' && needs.docker-build.outputs.it_image != '') && !github.event.pull_request.draft }}   # ruling 214
+    if: ${{ ((github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.docker-build.outputs.it_image != '') && !github.event.pull_request.draft }}   # ruling 214
     needs: [preflight, docker-build]   # v1.48: runs-on reads preflight's runner_docker
     strategy:
       fail-fast: false
@@ -3702,12 +3733,14 @@ jobs:
   # npm ci, tsc, npm test (vitest, and the wire contract test pinning the
   # SDK's types to the REST handler's output) and build, then svelte-check on
   # the frontend against the built SDK, then the MOCKED Playwright tier. A job
-  # of its own because the toolchain image carries no Node. Code tier
-  # (DS-3160). It needs docker-build only for the code-tier `if:` (v1.29.2).
+  # of its own because the toolchain image carries no Node. Web tier (owner
+  # order, Tenant Agent 20:53Z 11-30): it runs on every run but a docs-only
+  # PR, a web-only PR included. It needs docker-build only for the web-tier
+  # `if:`, which reads toolchain_image, set on every run (v1.29.2).
   test-typescript:
     name: Test (TypeScript SDK + desktop frontend)
     runs-on: ubuntu-latest
-    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.docker-build.outputs.it_image != '') && !github.event.pull_request.draft }}   # ruling 214; v1.29.2
+    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.docker-build.outputs.toolchain_image != '') && !github.event.pull_request.draft }}   # ruling 214; v1.29.2
     needs: [preflight, docker-build]
     timeout-minutes: 30
     steps:
@@ -4325,17 +4358,22 @@ jobs:
           RESULT_CLUSTERPROOF_SOAK: ${{ needs.clusterproof-soak.result }}
           RESULT_SIGNATURES: ${{ needs.signatures.result }}
           # The full tier is CI_FULL_TIER (v1.41): every event but a
-          # workflow_dispatch off main and (v1.67) a PR not labelled ci:full; a docs-only
-          # PR skips the full jobs, so FULL_TIER is false there. A job marked
-          # `full` may be skipped below only when it is not selected; a `pr`
-          # job may never be skipped.
-          FULL_TIER: ${{ env.CI_FULL_TIER == 'true' && needs.preflight.outputs.docs_only != 'true' }}
+          # workflow_dispatch off main and (v1.67) a PR not labelled ci:full; a
+          # docs-only PR and a web-only PR skip the full jobs, so FULL_TIER is
+          # false there. A job marked `full` may be skipped below only when it
+          # is not selected; a `pr` job may never be skipped.
+          FULL_TIER: ${{ env.CI_FULL_TIER == 'true' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' }}
           # v1.24: a `nightly` job runs on schedule and workflow_dispatch only.
           NIGHTLY: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
           # CUSTOMIZE (go-qrdb, DS-3160): a `code` job runs on every event but
           # a docs-only PR (the preflight job's docs_only, false off
           # pull_request and on a PR labelled ci:full, CI_FULL_LABEL).
           DOCS_ONLY: ${{ needs.preflight.outputs.docs_only }}
+          # Owner order (Tenant Agent 20:53Z 11-30): a `code` job is also
+          # skipped on a web-only PR (preflight's web_only, false off
+          # pull_request, on ci:full and on a docs-only PR); a `web` job
+          # runs on every event but a docs-only PR.
+          WEB_ONLY: ${{ needs.preflight.outputs.web_only }}
           # v1.55: the Row job runs on pull_request only (a `pull` job).
           PULL: ${{ github.event_name == 'pull_request' }}
           # v1.76: false only on a ci:full PR whose diff misses INTEGRATION_PATTERN.
@@ -4354,14 +4392,18 @@ jobs:
             exit 1
           fi
           BAD=0
-          echo "full tier selected: ${FULL_TIER}; nightly selected: ${NIGHTLY}; docs-only pull request: ${DOCS_ONLY}; cluster proof selected: ${CLUSTERPROOF}"
-          # CUSTOMIZE (go-qrdb): an unreadable FULL_TIER, NIGHTLY, DOCS_ONLY or
-          # CLUSTERPROOF cannot say which skips to excuse, so it fails closed.
-          # DOCS_ONLY and CLUSTERPROOF are empty only when preflight did not
-          # succeed, which fails the gate too.
+          echo "full tier selected: ${FULL_TIER}; nightly selected: ${NIGHTLY}; docs-only pull request: ${DOCS_ONLY}; web-only pull request: ${WEB_ONLY}; cluster proof selected: ${CLUSTERPROOF}"
+          # CUSTOMIZE (go-qrdb): an unreadable FULL_TIER, NIGHTLY, DOCS_ONLY,
+          # WEB_ONLY or CLUSTERPROOF cannot say which skips to excuse, so it
+          # fails closed. DOCS_ONLY, WEB_ONLY and CLUSTERPROOF are empty only
+          # when preflight did not succeed, which fails the gate too.
           case "${DOCS_ONLY}" in
             true|false) ;;
             *) echo "FAIL: DOCS_ONLY is unreadable ('${DOCS_ONLY}')"; BAD=1;;
+          esac
+          case "${WEB_ONLY}" in
+            true|false) ;;
+            *) echo "FAIL: WEB_ONLY is unreadable ('${WEB_ONLY}')"; BAD=1;;
           esac
           case "${FULL_TIER}" in
             true|false) ;;
@@ -4379,7 +4421,7 @@ jobs:
             true|false) ;;
             *) echo "FAIL: CLUSTERPROOF is unreadable ('${CLUSTERPROOF}')"; BAD=1;;
           esac
-          check() { # <job> <result> <pr|code|full|pull|nightly|clusterproof>
+          check() { # <job> <result> <pr|code|web|full|pull|nightly|clusterproof>
             case "$2" in
               success) echo "OK   $1";;
               skipped)
@@ -4393,7 +4435,9 @@ jobs:
                   echo "SKIP $1 (nightly and dispatch only)"
                 elif [ "$3" = clusterproof ] && [ "${NIGHTLY}" != true ] && [ "${CLUSTERPROOF}" != true ]; then
                   echo "SKIP $1 (nightly, dispatch or a PR changing the cluster proof only)"
-                elif [ "$3" = code ] && [ "${DOCS_ONLY}" = true ]; then
+                elif [ "$3" = code ] && { [ "${DOCS_ONLY}" = true ] || [ "${WEB_ONLY}" = true ]; }; then
+                  echo "SKIP $1 (docs-only or web-only pull request)"
+                elif [ "$3" = web ] && [ "${DOCS_ONLY}" = true ]; then
                   echo "SKIP $1 (docs-only pull request)"
                 else
                   echo "FAIL $1 (skipped)"; BAD=1
@@ -4405,8 +4449,9 @@ jobs:
           # full tier by its `if:` is marked full, one gated to schedule and
           # workflow_dispatch is nightly, one gated to schedule, dispatch or
           # preflight's clusterproof selection (#1619) is clusterproof, one
-          # skipped on a docs-only PR (go-qrdb, DS-3160) is code; every other
-          # job is pr.
+          # skipped on a docs-only or a web-only PR (go-qrdb, DS-3160) is code,
+          # one skipped on a docs-only PR alone (test-typescript, owner order
+          # via Tenant Agent 20:53Z 11-30) is web; every other job is pr.
           # v1.55: row runs on pull_request only, so it is pull.
           check preflight "$RESULT_PREFLIGHT" pr
           check row "$RESULT_ROW" pull
@@ -4420,7 +4465,7 @@ jobs:
           check test-clusterproof "$RESULT_TEST_CLUSTERPROOF" code
           check coverage-fts "$RESULT_COVERAGE_FTS" code
           check test-tags "$RESULT_TEST_TAGS" code
-          check test-typescript "$RESULT_TEST_TYPESCRIPT" code
+          check test-typescript "$RESULT_TEST_TYPESCRIPT" web
           check integration-cluster "$RESULT_INTEGRATION_CLUSTER" code
           check integration-standalone "$RESULT_INTEGRATION_STANDALONE" full
           check integration-features "$RESULT_INTEGRATION_FEATURES" full
