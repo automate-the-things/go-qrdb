@@ -320,7 +320,7 @@ func TestTenantCreateCmd_OneFileForAdminAndSO(t *testing.T) {
 	if _, err := executeTenantCmdOnboard(t, onboard,
 		"create", "--id", "tenant-001", "--name", "Alpha",
 		"--admin-username", "admin1", "--admin-csr", csrFile,
-		"--so-username", "admin1", "--so-csr", csrFile, "--so-pin", "so-pin-1234"); err != nil {
+		"--so-username", "admin1", "--so-csr", csrFile, "--so-pin-file", testPINFile(t, "so-pin-1234")); err != nil {
 		t.Fatalf("tenant create: %v", err)
 	}
 	if got == nil || len(got.AdminCSRPEM) == 0 || !bytes.Equal(got.AdminCSRPEM, got.SOCSRPEM) {
