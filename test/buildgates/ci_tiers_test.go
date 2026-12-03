@@ -343,7 +343,8 @@ type ciWorkflow struct {
 // draft skip, which is not a tier.
 func tierCondition(cond string) string {
 	c := withoutDraftSkip(cond)
-	if c == "("+heldSkipCondition+")" || c == heldSkipCondition {
+	if c == "("+heldSkipCondition+")" || c == heldSkipCondition ||
+		c == "("+proofSkipCondition+")" || c == proofSkipCondition {
 		return ""
 	}
 	return c
@@ -352,6 +353,11 @@ func tierCondition(cond string) string {
 // heldSkipCondition is ci-template v1.67's held-run skip: like the draft
 // skip, it selects no tier (a held pull request run skips every job).
 const heldSkipCondition = "needs.preflight.outputs.verdict != 'held'"
+
+// proofSkipCondition is docker-build's ci-template v1.72 skip: it runs only
+// on verdict `run`, so a held run and a push to main proven by a green
+// merge_group run skip it. It selects no tier either.
+const proofSkipCondition = "needs.preflight.outputs.verdict == 'run'"
 
 // readCIBody reads ci.yml.
 func readCIBody(t *testing.T) string {
@@ -1021,12 +1027,11 @@ func runGate(t *testing.T, run string, env map[string]string, results map[string
 		t.Fatalf("bash is required to execute %s's script: %v", ciGateJob, err)
 	}
 	// PULL (v1.55) defaults to a pull request run and WEB_ONLY to a PR that
-	// is not web-only; an extra PULL=..., WEB_ONLY=... or INTEGRATION_SEL=...
-	// after them wins, as exec keeps the last value of a duplicate key.
-	// INTEGRATION_SEL (v1.76) defaults to a run whose diff matches
-	// INTEGRATION_PATTERN.
+	// is not web-only; an extra PULL=... or WEB_ONLY=... after them wins, as
+	// exec keeps the last value of a duplicate key. INTEGRATION_SEL (v1.76)
+	// defaults to a run whose diff matches INTEGRATION_PATTERN.
 	vars := []string{"PATH=" + os.Getenv("PATH"), "FULL_TIER=" + fullTier, "NIGHTLY=" + nightly, "DOCS_ONLY=" + docsOnly,
-		"CLUSTERPROOF=" + clusterproof, "PULL=true", "WEB_ONLY=false", "INTEGRATION_SEL=true"}
+		"CLUSTERPROOF=" + clusterproof, "PULL=true", "INTEGRATION_SEL=true", "WEB_ONLY=false"}
 	vars = append(vars, extra...)
 	for k, v := range env {
 		m := needsResult.FindStringSubmatch(v)
@@ -1346,6 +1351,47 @@ func TestCIGateScriptHonoursTheTiers(t *testing.T) {
 	for _, tc := range pullCases {
 		t.Run(tc.name, func(t *testing.T) {
 			exit := runGate(t, run, env, tc.results, tc.fullTier, "false", "false", "false", "PULL="+tc.pull)
+			if tc.wantExit && exit == 0 {
+				t.Fatalf("%s passed; want it to fail", ciGateJob)
+			}
+			if !tc.wantExit && exit != 0 {
+				t.Fatalf("%s failed with exit %d; want it to pass", ciGateJob, exit)
+			}
+		})
+	}
+
+	// ci-template v1.72: a push to main proven by a green merge_group run
+	// (VERDICT proven, PROOF its id) skips docker-build and every job that
+	// needs it; the gate excuses those skips only with a proof, and never a
+	// nightly one.
+	provenRun := func() map[string]string {
+		m := map[string]string{}
+		for _, jobs := range [][]string{pr, code, full} {
+			for j, r := range all(jobs, "skipped") {
+				if j != "preflight" {
+					m[j] = r
+				}
+			}
+		}
+		return m
+	}
+	proofCases := []struct {
+		name     string
+		results  map[string]string
+		nightly  string
+		proof    []string
+		wantExit bool
+	}{
+		{"pr, code and full jobs skipped on a proven main push", provenRun(), "false", []string{"VERDICT=proven", "PROOF=7"}, false},
+		{"proven without a proof run id", provenRun(), "false", []string{"VERDICT=proven", "PROOF="}, true},
+		{"the same skips on a run verdict", provenRun(), "false", []string{"VERDICT=run", "PROOF=7"}, true},
+		{"a proof excuses no nightly skip on a dispatch", allNightly("skipped"), "true", []string{"VERDICT=proven", "PROOF=7"}, true},
+		{"a proof excuses no failure", map[string]string{pr[0]: "failure"}, "false", []string{"VERDICT=proven", "PROOF=7"}, true},
+	}
+	for _, tc := range proofCases {
+		t.Run(tc.name, func(t *testing.T) {
+			extra := append([]string{"PULL=false"}, tc.proof...)
+			exit := runGate(t, run, env, tc.results, "true", tc.nightly, "false", "false", extra...)
 			if tc.wantExit && exit == 0 {
 				t.Fatalf("%s passed; want it to fail", ciGateJob)
 			}
