@@ -177,6 +177,25 @@ type StandaloneUnitCatalog interface {
 	RestoreRecord(ctx context.Context, record []byte) error
 }
 
+// StandaloneUnitCatalogRemover is a unit catalog that takes back the record
+// a restore wrote: a restore that created its tenant and then fails after
+// the record is in (opening the restored databases) removes it, so the
+// failed restore leaves no tenant in the target's catalog.
+type StandaloneUnitCatalogRemover interface {
+	RemoveRecord(ctx context.Context) error
+}
+
+// StandaloneShardRevert is a unit's second part whose import commits on its
+// own, outside the unit's home-store batch: a barrier-isolated tenant's
+// databases written into the node's shared system store. When a later step
+// of the same restore fails -- the home batch, the revision watermark, the
+// catalog record or opening the databases -- RevertImport deletes every
+// record that import wrote, so the shared store holds nothing of the failed
+// restore.
+type StandaloneShardRevert interface {
+	RevertImport(ctx context.Context) error
+}
+
 // StandaloneShardUnit is a unit held on a tenant host's shard. The export
 // is taken inside the provider's write fence; the import writes through the
 // target tenant's state machine, so the data lands under the target's own
@@ -941,6 +960,18 @@ func loadUnit(ctx context.Context, src StandaloneUnitSource, data []byte, fence 
 			}
 			return &BackupRestoreError{Err: fmt.Errorf("unit %s: %w", src.Unit.Name(), err)}
 		}
+		// A shard part that commits on its own (the shared system store)
+		// is taken back on any failure from here on, so a restore that
+		// does not complete leaves none of its records behind.
+		if rv, ok := src.Shard.(StandaloneShardRevert); ok {
+			defer func() {
+				if err != nil {
+					if rerr := rv.RevertImport(ctx); rerr != nil {
+						err = errors.Join(err, &BackupRestoreError{Err: fmt.Errorf("unit %s: revert shared-store records: %w", src.Unit.Name(), rerr)})
+					}
+				}
+			}()
+		}
 	}
 	if batch != nil {
 		if err := batch.Commit(); err != nil {
@@ -961,6 +992,24 @@ func loadUnit(ctx context.Context, src StandaloneUnitSource, data []byte, fence 
 	if len(catalogPart) > 0 && src.Catalog != nil {
 		if err := src.Catalog.RestoreRecord(ctx, catalogPart); err != nil {
 			return &BackupRestoreError{Err: fmt.Errorf("unit %s: catalog record: %w", src.Unit.Name(), err)}
+		}
+		// A tenant this restore created takes its catalog record back if
+		// the restore fails after it is in, so the catalog names no tenant
+		// the failed restore leaves behind.
+		if src.Created {
+			defer func() {
+				if err == nil {
+					return
+				}
+				rm, ok := src.Catalog.(StandaloneUnitCatalogRemover)
+				if !ok {
+					err = errors.Join(err, &BackupRestoreError{Err: fmt.Errorf("unit %s: the catalog cannot remove the restored record", src.Unit.Name())})
+					return
+				}
+				if rerr := rm.RemoveRecord(ctx); rerr != nil {
+					err = errors.Join(err, &BackupRestoreError{Err: fmt.Errorf("unit %s: remove catalog record: %w", src.Unit.Name(), rerr)})
+				}
+			}()
 		}
 	}
 	if len(src.Unit.Databases) > 0 && src.OpenDatabases != nil {

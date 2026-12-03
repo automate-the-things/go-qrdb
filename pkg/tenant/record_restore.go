@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 )
 
 // TenantRecord returns the stored bytes of tenantID's catalog record, or nil
@@ -63,4 +65,29 @@ func restoreTenantRecord(ctx context.Context, store any, read tombstoneReader, t
 		return nil
 	}
 	return err
+}
+
+// RemoveTenantRecord removes tenantID's catalog record. A standalone restore
+// that wrote the record for a tenant it created, and then failed, takes the
+// record back so the failed restore leaves no tenant in the catalog (#1777).
+// A catalog without the record is not an error.
+func (s *TenantService) RemoveTenantRecord(ctx context.Context, tenantID string) error {
+	if tenantID == "" {
+		return ErrEmptyTenantID
+	}
+	if err := s.store.Delete(ctx, metadataPrefix+tenantID); err != nil && !errors.Is(err, seal.ErrSecretNotFound) {
+		return &StoreError{Op: "delete", Err: err}
+	}
+	return nil
+}
+
+// RemoveTenantRecord: see TenantService.RemoveTenantRecord.
+func (s *kvTenantService) RemoveTenantRecord(ctx context.Context, tenantID string) error {
+	if tenantID == "" {
+		return ErrEmptyTenantID
+	}
+	if err := s.store.Delete(ctx, metadataPrefix+tenantID); err != nil {
+		return &StoreError{Op: "delete", Err: err}
+	}
+	return nil
 }
