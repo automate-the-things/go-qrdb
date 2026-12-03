@@ -152,6 +152,10 @@ type raftShard struct {
 	// root and the volume pools; purgeShard removes it by
 	// requireExplicitPurgeable instead of requirePurgeablePath.
 	explicitRoot bool
+	// stateStorage is the store the group's state machine runs on; a
+	// memory state machine keeps no {dataDir}/shard-{shardID} store, its
+	// durable state being the WAL and the snapshots it references.
+	stateStorage database.BackendType
 	hub          *watch.Hub
 	lessor       *lease.Lessor
 	services     *DatabaseServices
@@ -1836,6 +1840,7 @@ func (f *RaftBackendFactory) startShardAsMember(plan *shardStartPlan) (*raftShar
 		replicaID:    replicaID,
 		dataDir:      absDir,
 		explicitRoot: plan.explicitRoot,
+		stateStorage: plan.stateStorage,
 		hub:          hub,
 		lessor:       lessor,
 		services:     buildDataPlaneServices(f.adapter, shardID, tenantID, hub, f.importSessionCfg, f.indexCfg, f.tsCfg, service.WithDedicatedKeyspace()),
