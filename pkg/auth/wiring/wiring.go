@@ -568,6 +568,12 @@ func BuildAuthMiddleware(cfg AuthMiddlewareConfig) (*middleware.AuthMiddleware, 
 	if cfg.TenantStatusReader != nil {
 		opts = append(opts, middleware.WithTenantStatusReader(
 			middleware.NewTenantStatusCache(cfg.TenantStatusReader, middleware.TenantStatusTTL)))
+		// A cross-tenant read reaches only an operator-access tenant, decided
+		// against the tenant servicer itself (uncached); without it every
+		// cross read is refused.
+		if r, ok := cfg.TenantStatusReader.(middleware.IsolationPolicyReader); ok {
+			opts = append(opts, middleware.WithIsolationPolicyReader(r))
+		}
 	}
 	if cfg.UserServiceFallback != nil {
 		opts = append(opts, middleware.WithUserServiceFallback(cfg.UserServiceFallback))
