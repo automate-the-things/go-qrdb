@@ -15,6 +15,8 @@ are not reconstructed here — their history is in the git log.
 
 ### Changed
 
+- **CI: a web-only pull request runs only the web jobs.** A pull request that changes only `cmd/qrdb/frontend/`, `sdk/typescript/` or docs and markdown, and no TypeScript file a Go test reads, builds the toolchain image alone, runs `test-typescript` (the new web tier) and skips gosec and the Go, coverage, integration and fips jobs; `ci:full` keeps it on the full run.
+- SQL serves the engine tables under reserved qrdb_ names; SHOW TABLES works on the PostgreSQL wire; SQL CREATE DATABASE and --sql-database create through database_defaults.
 - **A non-raft database refuses UpdateEtcd and UpdateRaft (#923).** A database without the raft backend refuses update-etcd and update-raft, and says which backend it has.
 - Secondary-index definitions persist across restarts; an index is backfilled in the batch that records it and readers see it only once that batch commits (IndexCatalog feature gate) (#923).
 - **Roles come only from the bound user record (#1651).** An authenticator's or token's role list is discarded on every path; a subject with no go-qrdb record, a sealed tenant and a node with no user store carry no roles. `authtest.FixedAuthenticator` gains `Users()`, the read-only user store a test pairs with it so its fixed identity's roles resolve through a record (SPEC `authz-claim-roles`).
