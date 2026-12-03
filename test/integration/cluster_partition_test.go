@@ -66,7 +66,7 @@ func TestClusterFault_PartitionIsolatesLeader(t *testing.T) {
 	// leads. It can append them to its own log but never commit them.
 	refused := c.minorityWrites(client, old, ledger.prefix+"-isolated-a", 5)
 
-	next, nextTerm := c.leader(t, majority, term, faultElectionBound)
+	next, nextTerm := c.electedWithin(t, majority, term, cut, faultElectionBound)
 	t.Logf("isolated leader node %d (term %d): node %d elected in term %d after %v (bound %v)",
 		c.nodes[old].replicaID, term, c.nodes[next].replicaID, nextTerm, time.Since(cut), faultElectionBound)
 	for n := range 9 {
@@ -75,7 +75,7 @@ func TestClusterFault_PartitionIsolatesLeader(t *testing.T) {
 
 	// CheckQuorum: a leader that hears from no quorum for an election
 	// timeout steps down on its own side of the cut.
-	c.waitNotLeader(t, old, faultElectionBound)
+	c.waitNotLeader(t, old, time.Now(), faultElectionBound)
 	refusedLater := c.minorityWrites(client, old, ledger.prefix+"-isolated-b", 5)
 
 	for _, outcomes := range []<-chan faultMinorityWrite{refused, refusedLater} {
@@ -127,14 +127,33 @@ func (c *faultCluster) minorityWrites(client *http.Client, i int, prefix string,
 
 // waitNotLeader waits until node i stops reporting itself leader of the data
 // shard.
-func (c *faultCluster) waitNotLeader(t *testing.T, i int, timeout time.Duration) {
+func (c *faultCluster) waitNotLeader(t *testing.T, i int, since time.Time, bound time.Duration) {
 	t.Helper()
+	// Only a positive observation fails the bound: node i answered /status
+	// at least bound after since and still reported it leads. A failed
+	// status request observed nothing, so polling goes on, up to
+	// faultRecoveryTimeout, until the node answers.
 	var s faultShard
 	var err error
-	if !pollUntil(timeout, faultPollInterval, func() bool {
+	var latency time.Duration
+	var stillLeads bool
+	if !pollUntil(faultRecoveryTimeout, faultPollInterval, func() bool {
+		reqStart := time.Now()
 		s, err = c.dataShard(i)
-		return err == nil && !s.IsLeader
+		latency = time.Since(reqStart)
+		if err != nil {
+			return false
+		}
+		if !s.IsLeader {
+			return true
+		}
+		stillLeads = reqStart.Sub(since) >= bound
+		return stillLeads
 	}) {
-		t.Fatalf("node %d still leads %v after it was cut off (last: %+v, %v)", c.nodes[i].replicaID, timeout, s, err)
+		t.Fatalf("node %d was unobservable: no /status answer showed it step down within %v (last: %+v, %v; status %v)",
+			c.nodes[i].replicaID, faultRecoveryTimeout, s, err, latency)
+	}
+	if stillLeads {
+		t.Fatalf("node %d still leads %v after it was cut off (observed: %+v; status %v)", c.nodes[i].replicaID, bound, s, latency)
 	}
 }
