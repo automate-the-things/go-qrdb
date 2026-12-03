@@ -48,7 +48,15 @@ func newMigrationManager(t *testing.T, f BackendFactory, names, raftNames []stri
 	}
 	m.SetCatalog(cat)
 	for _, name := range names {
-		if err := cat.Create(context.Background(), DatabaseMeta{Name: name, Incarnation: "i-" + name, Backend: BackendMemory}); err != nil {
+		// The record carries the tenant its binding names, as a real
+		// catalog record does.
+		meta := DatabaseMeta{Name: name, Incarnation: "i-" + name, Backend: BackendMemory}
+		if r, ok := f.(RecordBindingResolver); ok {
+			if b, _ := r.RecordBinding(DatabaseConfig{Name: name}); b != nil {
+				meta.TenantID = b.TenantID
+			}
+		}
+		if err := cat.Create(context.Background(), meta); err != nil {
 			t.Fatalf("record %s: %v", name, err)
 		}
 	}
@@ -180,7 +188,7 @@ func TestEncryptedStoreDirs_ListsDroppingRecords(t *testing.T) {
 		t.Fatalf("catalog: %v", err)
 	}
 	for _, name := range []string{"node", "tenant"} {
-		if err := cat.Create(context.Background(), DatabaseMeta{Name: name, Incarnation: "i-" + name, Backend: BackendMemory, Dropping: true}); err != nil {
+		if err := cat.Create(context.Background(), DatabaseMeta{TenantID: f.bindings[name].TenantID, Name: name, Incarnation: "i-" + name, Backend: BackendMemory, Dropping: true}); err != nil {
 			t.Fatalf("record %s: %v", name, err)
 		}
 	}
@@ -331,6 +339,49 @@ func TestNodeEncryptedStoreDirs_InspectErrorsRefuse(t *testing.T) {
 				t.Fatalf("error %v does not unwrap to fs.ErrPermission", err)
 			}
 		})
+	}
+}
+
+// TestEncryptedStoreDirs_FiltersOwnerAndScopeBeforeResolving pins
+// go-qrdb#1771 round 6 P1 8: a database pinned to another node, or of
+// another tenant than the one migrating, is never resolved, so neither its
+// paths nor a resolution failure nor an unmovable backend refuses this
+// node's migration.
+func TestEncryptedStoreDirs_FiltersOwnerAndScopeBeforeResolving(t *testing.T) {
+	root := t.TempDir()
+	mine := filepath.Join(root, "mine")
+	mkdirs(t, filepath.Join(mine, "pebble"))
+	f := &migrationFactory{
+		bindings: map[string]*Binding{
+			"mine":   {TenantID: "acme", Backend: BackendPebble, DataRoot: mine, Encryptor: EncryptorTenant},
+			"remote": {TenantID: "acme", Backend: BackendObjstore, DataRoot: filepath.Join(root, "remote"), Encryptor: EncryptorTenant},
+		},
+		errs: map[string]error{
+			"broken": errors.New("unresolvable on this node"),
+			"other":  errors.New("another tenant's record"),
+		},
+	}
+	m := newDescribingManager(t, f)
+	m.SetLocalNode("node-a")
+	cat, err := NewKVCatalog(kvstore.NewMemoryKVStore(), nil)
+	if err != nil {
+		t.Fatalf("NewKVCatalog: %v", err)
+	}
+	m.SetCatalog(cat)
+	for _, meta := range []DatabaseMeta{
+		{TenantID: "acme", Name: "mine", OwnerNode: "node-a"},
+		{TenantID: "acme", Name: "remote", OwnerNode: "node-b"},
+		{TenantID: "acme", Name: "broken", OwnerNode: "node-b"},
+		{TenantID: "other", Name: "other", OwnerNode: "node-a"},
+	} {
+		meta.Incarnation, meta.Backend = "i-"+meta.Name, BackendMemory
+		if err := cat.Create(context.Background(), meta); err != nil {
+			t.Fatalf("record %s: %v", meta.Name, err)
+		}
+	}
+	p, fd, err := TenantEncryptedStoreDirs(context.Background(), m, "acme")
+	if err != nil || len(fd) != 0 || len(p) != 1 || p[0] != filepath.Join(mine, "pebble") {
+		t.Fatalf("TenantEncryptedStoreDirs = %v, %v, %v; want only %s", p, fd, err, filepath.Join(mine, "pebble"))
 	}
 }
 

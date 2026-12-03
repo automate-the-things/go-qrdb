@@ -2314,12 +2314,12 @@ func (m *Manager) SetRaftReplicaNodes(nodes RaftReplicaNodes) {
 // dropped are left out; an encryption migration lists them too
 // (recordBindings with keepDropping).
 func (m *Manager) RecordBindings(ctx context.Context) ([]*Binding, error) {
-	return m.recordBindings(ctx, false)
+	return m.recordBindings(ctx, false, nil)
 }
 
 // recordBindings is RecordBindings; keepDropping also resolves the records
 // whose drop has not finished.
-func (m *Manager) recordBindings(ctx context.Context, keepDropping bool) ([]*Binding, error) {
+func (m *Manager) recordBindings(ctx context.Context, keepDropping bool, scope func(DatabaseMeta) bool) ([]*Binding, error) {
 	resolver, ok := m.factory.(RecordBindingResolver)
 	if !ok {
 		return nil, nil
@@ -2330,6 +2330,12 @@ func (m *Manager) recordBindings(ctx context.Context, keepDropping bool) ([]*Bin
 	}
 	var out []*Binding
 	for _, meta := range metas {
+		// A record out of the caller's scope is not resolved at all: its
+		// paths are not this caller's to inspect, and a record that cannot
+		// resolve here must not refuse a listing it is not part of.
+		if scope != nil && !scope(meta) {
+			continue
+		}
 		b, err := resolver.RecordBinding(configFromMeta(meta))
 		if err != nil {
 			return nil, &RecordRootUnresolvedError{Name: meta.Name, TenantID: meta.TenantID, With: meta.Name, Err: err}
