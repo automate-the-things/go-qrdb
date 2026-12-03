@@ -198,10 +198,11 @@ func (w *SealWatch) Check() error {
 // Readable returns a *SealedError when a read must be refused: while a
 // sealed episode lasts, from the moment the barrier's quiesce gate closes
 // (the moment Admit refuses writes), and while the filesystem reports its
-// barrier sealed. While the gate is closed, reads are served only as long as
-// work this store admitted before the close is still in flight, so that work
-// (a state machine's publish, a recovery's revision load) can finish and
-// release the drain; the last Done ends them. It takes no lock. A nil
+// barrier sealed. While the gate is closed and work this store admitted
+// before the close is still in flight, every read is served, any caller's
+// and not only that work's, so that work (a state machine's publish, a
+// recovery's revision load) can finish and release the drain; the last Done
+// ends that window, and the seal's SealDrainTimeout bounds it. It takes no lock. A nil
 // *SealWatch admits every read.
 func (w *SealWatch) Readable() error {
 	if w == nil {
