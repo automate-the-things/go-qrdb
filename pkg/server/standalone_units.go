@@ -252,7 +252,12 @@ func DatabaseSelectionPrefixes(ns string) [][]byte {
 // reloads its counter after an import. A boot restore attaches no fencer:
 // the engine is built after the import and reads the counter then.
 func systemWatermark(fencer BackupFencer) *service.StandaloneStoreWatermark {
-	w := &service.StandaloneStoreWatermark{Of: mvcc.StoredRevision, Stage: mvcc.StageRevisionWatermark}
+	w := &service.StandaloneStoreWatermark{
+		Of:         mvcc.StoredRevision,
+		Stage:      mvcc.StageRevisionWatermark,
+		Floors:     mvcc.SelectionFloors,
+		StageFloor: mvcc.StageCompactionFloor,
+	}
 	rev, hasRev := fencer.(interface{ ReloadRevision() error })
 	idx, hasIdx := fencer.(interface{ ReloadIndexes() error })
 	les, hasLes := fencer.(interface{ ReloadLeases() error })

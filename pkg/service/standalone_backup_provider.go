@@ -172,6 +172,15 @@ type StandaloneStoreWatermark struct {
 	Of     func(key, value []byte) (int64, bool)
 	Stage  func(stg storage.Storage, batch storage.Batch, highest int64) error
 	Reload func() error
+	// Floors, when set, reports the compaction floors that cover a
+	// database selection's keyspace prefixes, as floor records of the
+	// engine (the selection's own records leave them out: no logical key
+	// names them). StageFloor writes such a record into the import batch,
+	// never below the floor the target holds, and answers false for any
+	// other record. Reload takes the floors up with the counter, so a read
+	// below a restored floor is refused as it was on the source.
+	Floors     func(r storage.Reader, prefixes [][]byte, emit func(key, value []byte)) error
+	StageFloor func(stg storage.Storage, batch storage.Batch, key, value []byte) (bool, error)
 }
 
 // StandaloneUnitCatalog reads and recreates a unit's catalog record.
@@ -861,6 +870,15 @@ func dumpUnit(ctx context.Context, r storage.Reader, src StandaloneUnitSource) (
 			return nil, err
 		}
 	}
+	if floorSelection(src) {
+		emit := func(key, value []byte) {
+			writeUvarintBytes(&buf, key)
+			writeUvarintBytes(&buf, value)
+		}
+		if err := src.Watermark.Floors(r, unitPrefixes(src), emit); err != nil {
+			return nil, err
+		}
+	}
 	if leaseSelection(src) {
 		// A selection's records leave the lease table out (no logical key
 		// of a database names it): the bindings of the selected keys and
@@ -916,6 +934,14 @@ func refuseDedicated(src StandaloneUnitSource) error {
 // keeps the records whose logical key falls under a selected prefix.
 func storeSelection(src StandaloneUnitSource) (scan [][]byte, keep func(stored []byte) bool) {
 	return selection(src, true)
+}
+
+// floorSelection reports whether src is a database selection of a store
+// whose engine keeps compaction floors: the selection then carries the
+// floors covering its prefixes beside its records.
+func floorSelection(src StandaloneUnitSource) bool {
+	return len(src.Unit.Databases) > 0 && src.Watermark != nil &&
+		src.Watermark.Floors != nil && src.Watermark.StageFloor != nil
 }
 
 // selection is storeSelection, with or without the exact keys
@@ -1124,6 +1150,7 @@ func loadUnit(ctx context.Context, src StandaloneUnitSource, data []byte, fence 
 func stageStorePart(src StandaloneUnitSource, batch storage.Batch, part []byte) error {
 	_, keep := storeSelection(src)
 	leases := leaseSelection(src)
+	floors := floorSelection(src)
 	var leaseRecs []lease.Record
 	var highest int64
 	r := bytes.NewReader(part)
@@ -1147,6 +1174,15 @@ func stageStorePart(src StandaloneUnitSource, batch storage.Batch, part []byte) 
 		if leases && lease.IsTableKey(key) {
 			leaseRecs = append(leaseRecs, lease.Record{Key: key, Value: val})
 			continue
+		}
+		if floors {
+			handled, err := src.Watermark.StageFloor(src.Store, batch, key, val)
+			if err != nil {
+				return &BackupRestoreError{Err: fmt.Errorf("unit %s: compaction floor: %w", src.Unit.Name(), err)}
+			}
+			if handled {
+				continue
+			}
 		}
 		if !keep(key) {
 			continue
