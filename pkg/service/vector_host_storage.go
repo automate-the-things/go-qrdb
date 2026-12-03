@@ -282,6 +282,13 @@ func (s *hostVectorStorage) UpdateNamespace(ctx context.Context, namespace strin
 // reserved keys (name, tenant, owner, metric, index type) are never part of
 // a patch: hostParams refuses an index-config key with the reserved prefix.
 func (s *hostVectorStorage) PatchNamespace(ctx context.Context, namespace string, indexConfig, metadata map[string]string, updatedAt int64) error {
+	// The command carries only the patched keys, which a replica from
+	// before featuregate.VectorMetadataMerge applies as a replace, dropping
+	// the namespace's name, tenant and index keys: refuse before proposing
+	// until every replica of the group merges.
+	if gated, ok := s.host.(FeatureGatedHost); ok && !gated.FeatureEnabled(s.shardID, featuregate.VectorMetadataMerge) {
+		return &feature.NotActiveError{Feature: featuregate.VectorMetadataMerge, ShardID: s.shardID}
+	}
 	a, err := s.namespaceAnswer(ctx, namespace)
 	if err != nil {
 		return err
