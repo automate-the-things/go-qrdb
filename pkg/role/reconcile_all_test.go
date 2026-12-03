@@ -17,8 +17,10 @@ package role
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -216,7 +218,7 @@ func TestReconcileAllTenants_GatesEveryTargetTenant(t *testing.T) {
 		t.Fatalf("NewRoutingService: %v", err)
 	}
 	lister := listedTenants{infos: []tenant.TenantInfo{{ID: "strict"}, {ID: "acme"}}}
-	refusal := errors.New("operator access refused by strict policy")
+	refusal := fmt.Errorf("operator access refused by strict policy: %w", auth.ErrUnauthorized)
 	var gated []string
 	gate := func(ctx context.Context, id string) (context.Context, error) {
 		gated = append(gated, id)
@@ -246,6 +248,40 @@ func TestReconcileAllTenants_GatesEveryTargetTenant(t *testing.T) {
 	}
 	if _, err := ReconcileAllTenants(context.Background(), svc, lister, nil); err == nil {
 		t.Fatal("nil gate: want error")
+	}
+}
+
+// TestReconcileAllTenants_GateFailureIsFailedNotSkipped pins that only a
+// policy refusal (auth.ErrUnauthorized) is a skip: a gate whose decision
+// itself failed (policy read, audit write) reports the tenant as failed, so
+// the pass never reads as complete for a tenant it did not reconcile.
+func TestReconcileAllTenants_GateFailureIsFailedNotSkipped(t *testing.T) {
+	resolver := &fakeResolver{shared: newFakeKVStore(), tenants: map[string]kvstore.KVStore{}}
+	svc, err := NewRoutingService(resolver)
+	if err != nil {
+		t.Fatalf("NewRoutingService: %v", err)
+	}
+	lister := listedTenants{infos: []tenant.TenantInfo{{ID: "acme"}}}
+	gate := func(ctx context.Context, id string) (context.Context, error) {
+		if id == "acme" {
+			return nil, errors.New("isolation policy read failed: storage unavailable")
+		}
+		return tenant.WithTenantID(ctx, id), nil
+	}
+	report, err := ReconcileAllTenants(context.Background(), svc, lister, gate)
+	if err != nil {
+		t.Fatalf("ReconcileAllTenants: %v", err)
+	}
+	if len(report.Skipped) != 0 {
+		t.Fatalf("skipped = %v, want none: an operational gate failure is not a refusal", report.Skipped)
+	}
+	if len(report.Failed) != 1 || report.Failed[0].TenantID != "acme" || report.Failed[0].Error == "" {
+		t.Fatalf("failed = %v, want acme with the gate error", report.Failed)
+	}
+	for _, tr := range report.Tenants {
+		if tr.TenantID == "acme" {
+			t.Fatal("acme was reconciled although its gate failed")
+		}
 	}
 }
 
