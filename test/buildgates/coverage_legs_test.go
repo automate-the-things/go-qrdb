@@ -5,18 +5,13 @@
 // in matrix legs, one per name in the Makefile's COVER_LEGS, each
 // `make coverage-leg COVER_LEG=<leg>` uploading its profile, and ONE merge
 // job downloads every profile and runs `make coverage-merge`, the threshold
-// and the baseline ratchet. ci-template v1.80 removed ci.yml's test-sdk job:
-// for each leg of TEST_SDK_LEGS the coverage leg of the same name also runs
-// the remainder of `make test-sdk-leg` its profile excludes, and the sdk leg
-// runs test-objstore-cloud (sdkFoldProblems). The gate is whole only while
-// the legs are exactly the Makefile's lists, so this test fails when:
+// and the baseline ratchet. ci.yml's test-sdk job
+// runs the TEST_SDK_LEGS legs (`make test-sdk-leg`) as its own matrix, kept by
+// the merged ci-template v1.80 as on main. The gate is whole only while the
+// legs are exactly the Makefile's lists, so this test fails when:
 //
-//   - a matrix is not the Makefile's list (`make -s print-coverage-legs`),
-//     names a leg twice, or adds an axis;
-//   - the coverage job does not run the test-sdk remainder on exactly the
-//     TEST_SDK_LEGS legs, under -race inside the leg's budget, or
-//     test-objstore-cloud on the sdk leg, or an sdk leg gains a -run/-skip
-//     filter the remainder step does not apply;
+//   - a matrix is not the Makefile's list (`make -s print-coverage-legs`,
+//     `make -s print-test-sdk-legs`), names a leg twice, or adds an axis;
 //   - a matrix lets one leg's failure cancel the others;
 //   - a leg's limit is not a literal number of minutes at most
 //     jobMinutesCeiling, or its go test per-package budget is not that limit
@@ -227,12 +222,6 @@ func TestCoverageLegs_MatchTheMakefile(t *testing.T) {
 	}
 }
 
-// sdkRemainderTarget marks the coverage step that runs the packages of
-// `make test-sdk-leg` the coverage profile excludes (ci-template v1.80).
-// sdkFoldProblems checks ci.yml's coverage job carries the removed test-sdk
-// job (ci-template v1.80): one remainder step on exactly the TEST_SDK_LEGS
-// legs, from the matrix's leg, under -race within the leg's budget, and one
-// test-objstore-cloud step on the sdk leg.
 func TestCoverageLegs_ListsAreTheUnitLegs(t *testing.T) {
 	root := repoRoot(t)
 	cover := makeOutput(t, root, "print-coverage-legs")
@@ -319,5 +308,3 @@ func TestCoverageLegs_CanFail(t *testing.T) {
 		})
 	}
 }
-
-// sdkFoldFixture is the v1.80 shape of the coverage job's test-sdk steps.

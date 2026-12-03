@@ -4536,7 +4536,7 @@ jobs:
   gitleaks:
     if: ${{ !github.event.pull_request.draft }}   # ruling 214: a draft PR runs no CI
     name: Gitleaks [pull request diff]
-    runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'batch' }}   # v1.80: hosted, as template-harness
+    runs-on: ubuntu-latest   # ruling 999: the literal hosted label, no host split
     needs: [preflight]
     timeout-minutes: 10
     permissions:
@@ -4548,15 +4548,26 @@ jobs:
       # checksums file and the release asset digest, which agree.
       GITLEAKS_SHA256: '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb'
     steps:
-      - name: Not a pull request or merge group
-        if: ${{ env.DIFF_EVENT != 'true' }}
-        run: echo "gitleaks scans a pull request's or a merge group's diff; this ${GITHUB_EVENT_NAME} run has none, so nothing is scanned"
-
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         if: ${{ env.DIFF_EVENT == 'true' }}
         with:
           fetch-depth: 0
           persist-credentials: false
+
+      # As in every job that runs curl: the forge credentials are masked
+      # before the first download. On a hosted runner it finds nothing.
+      - name: Mask the forge credentials
+        run: |
+          for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+            val=${!v:-}
+            [ -n "$val" ] || continue
+            echo "::add-mask::$val"
+            case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
+          done
+
+      - name: Not a pull request or merge group
+        if: ${{ env.DIFF_EVENT != 'true' }}
+        run: echo "gitleaks scans a pull request's or a merge group's diff; this ${GITHUB_EVENT_NAME} run has none, so nothing is scanned"
 
       - name: Install gitleaks (pinned, checksum checked)
         if: ${{ env.DIFF_EVENT == 'true' }}
