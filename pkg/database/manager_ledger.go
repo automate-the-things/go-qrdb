@@ -111,42 +111,53 @@ func (m *Manager) ClaimShardID(ctx context.Context) (uint64, error) {
 
 // recordDrop remembers that tenantID's database name was dropped on this node.
 func (m *Manager) recordDrop(tenantID, name string) error {
-	return publishLedgerFile(m.dropEntry(tenantID, name), nil)
+	return publishLedgerFile(filepath.Join(m.dataDir, droppedDir), m.dropEntry(tenantID, name), nil)
 }
 
-// publishLedgerFile durably publishes a ledger entry at path: it creates
-// the missing directories, writes the file atomically and then fsyncs the
-// entry's directory and the parent of every directory it created, so an
-// entry reported recorded survives a crash. writeFileAtomic's own directory
-// sync is best-effort; a ledger entry's is not, and a failure is returned.
-func publishLedgerFile(path string, data []byte) error {
+// syncLedgerDir makes a ledger directory's entries durable; a test replaces
+// it to fail one sync.
+var syncLedgerDir = fsync.Dir
+
+// publishLedgerFile durably publishes a ledger entry at path, under the
+// ledger directory root: it creates the missing directories, fsyncs the
+// parent of every directory from root down to the entry's -- present or
+// not, so a retry or a concurrent publication makes the whole chain durable
+// even when an earlier one created it and failed before its syncs -- writes
+// the file atomically and then fsyncs the entry's directory, so an entry
+// reported recorded survives a crash. writeFileAtomic's own directory sync
+// is best-effort; a ledger entry's is not, and a failure is returned.
+func publishLedgerFile(root, path string, data []byte) error {
+	root = filepath.Clean(root)
 	dir := filepath.Dir(path)
-	// The directories MkdirAll will create, outermost first.
-	var created []string
-	for d := dir; ; {
-		if _, err := os.Stat(d); err == nil || !errors.Is(err, fs.ErrNotExist) {
-			break
-		}
-		created = append([]string{d}, created...)
-		parent := filepath.Dir(d)
-		if parent == d {
-			break
-		}
-		d = parent
+	rel, err := filepath.Rel(root, dir)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return &MetaWriteError{Path: dir, Err: errors.New("ledger entry is outside its ledger root " + root)}
 	}
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return &MetaWriteError{Path: dir, Err: err}
 	}
-	for _, d := range created {
+	// Every directory from the ledger root down to the entry's, outermost
+	// first. Each one's parent is synced on every call, not only when this
+	// call made it: a directory present now may be one an earlier or a
+	// concurrent publication made and failed to make durable.
+	chain := []string{root}
+	if rel != "." {
+		d := root
+		for _, elem := range strings.Split(rel, string(filepath.Separator)) {
+			d = filepath.Join(d, elem)
+			chain = append(chain, d)
+		}
+	}
+	for _, d := range chain {
 		parent := filepath.Dir(d)
-		if err := fsync.Dir(parent); err != nil {
+		if err := syncLedgerDir(parent); err != nil {
 			return &MetaWriteError{Path: parent, Err: err}
 		}
 	}
 	if err := writeFileAtomic(dir, filepath.Base(path), data); err != nil {
 		return err
 	}
-	if err := fsync.Dir(dir); err != nil {
+	if err := syncLedgerDir(dir); err != nil {
 		return &MetaWriteError{Path: dir, Err: err}
 	}
 	return nil
@@ -254,7 +265,7 @@ func (m *Manager) recordRelease(key dbKey, cfg DatabaseConfig, incarnation strin
 	if err != nil {
 		return "", err
 	}
-	if err := publishLedgerFile(m.releaseEntryPath(key.tenant, key.name, file), data); err != nil {
+	if err := publishLedgerFile(filepath.Join(m.dataDir, releasingDir), m.releaseEntryPath(key.tenant, key.name, file), data); err != nil {
 		return "", err
 	}
 	return file, nil
