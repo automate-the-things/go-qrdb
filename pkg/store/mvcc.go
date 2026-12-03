@@ -401,6 +401,10 @@ var updateCommittedHook func()
 
 // updateUnlockedHook, when set by a test, runs after Update released its
 // publication lock and before it returns.
+// commitStagedHook, when set by a test, runs after commit has staged its
+// batch and before the batch commits.
+var commitStagedHook func()
+
 var updateUnlockedHook func(*MVCCStateMachine)
 
 // commitAdmitted commits the batch unless its admission was refused, which
@@ -586,6 +590,9 @@ func (s *MVCCStateMachine) commit(entries []sm.Entry, results []sm.Result, adm *
 		}
 	}
 
+	if commitStagedHook != nil {
+		commitStagedHook()
+	}
 	if err := batch.Commit(); err != nil {
 		return committedBatch{}, &WriteError{Err: err}
 	}
