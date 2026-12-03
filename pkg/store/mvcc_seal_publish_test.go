@@ -16,6 +16,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -26,6 +27,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/quiesce"
+	pebbleStorage "github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
 )
 
@@ -123,6 +125,38 @@ func TestMVCCUpdate_SealBetweenCommitAndPublish(t *testing.T) {
 
 	fs.sealed.Store(false)
 	gate.Reopen()
+	if err := s.Close(context.Background()); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+}
+
+// TestMVCCOpen_PublishFailureUnregistersTheSealLease proves that an Open
+// refused at its first publication, because the barrier sealed after the
+// last-applied read, unregisters the store's quiesce lease: a leaked lease
+// would still admit once the barrier unseals.
+func TestMVCCOpen_PublishFailureUnregistersTheSealLease(t *testing.T) {
+	var gate quiesce.Gate
+	fs := &sealableFS{FS: vfs.NewMem(), gate: &gate}
+	s := NewMVCCStateMachine(&pebble.Options{FS: fs})
+	s.openedHook = func() { fs.sealed.Store(true) }
+	var openErr *OpenError
+	if _, err := s.Open(context.Background(), "sm", nil); !errors.As(err, &openErr) {
+		t.Fatalf("Open with the barrier sealed before publication = %v; want an *OpenError", err)
+	}
+	fs.sealed.Store(false)
+	adm, err := s.seals.Admit()
+	if err == nil {
+		adm.Done()
+		t.Fatal("the failed Open left its seal lease registered: Admit admitted")
+	}
+	var sealed *pebbleStorage.SealedError
+	if !errors.As(err, &sealed) {
+		t.Fatalf("Admit after the failed Open = %v; want a *SealedError", err)
+	}
+	s.openedHook = nil
+	if _, err := s.Open(context.Background(), "sm", nil); err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
 	if err := s.Close(context.Background()); err != nil {
 		t.Fatalf("Close: %v", err)
 	}

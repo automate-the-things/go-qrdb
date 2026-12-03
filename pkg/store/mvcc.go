@@ -114,6 +114,10 @@ type MVCCStateMachine struct {
 	// lease, before it applies the entries; nil does nothing. Tests set it
 	// to close the seal's gate between the admission and the apply's reads.
 	admittedHook func()
+	// openedHook, when set, is called by Open once it has read the last
+	// applied index, before it publishes the first view; nil does nothing.
+	// Tests set it to seal the barrier in that window.
+	openedHook func()
 
 	// scans counts the full-state scans (the state digest and GetHash)
 	// running outside s.mu, each holding a view. A scan joins under s.mu
@@ -318,8 +322,13 @@ func (s *MVCCStateMachine) Open(_ context.Context, initialDir string, _ <-chan s
 		return 0, &ReadError{Key: metaKeyLastApplied, Err: err}
 	}
 
+	if s.openedHook != nil {
+		s.openedHook()
+	}
+
 	if err := s.publishView(); err != nil {
 		_ = e.Close(context.Background())
+		seals.Close()
 		_ = db.Close()
 		s.db = nil
 		s.storage = nil
