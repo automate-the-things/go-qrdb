@@ -231,8 +231,28 @@ func (w *SealWatch) sealedOrEpisode() error {
 // a store without a seal watch admits; its methods do nothing and refuse
 // nothing.
 type Admission struct {
+	st *admissionState
+}
+
+// admissionState is the state every copy of an Admission shares: the watch
+// that admitted the operation and the one release flag, so Done on any copy
+// releases the lease once and every copy sees the release.
+type admissionState struct {
 	w    *SealWatch
 	done atomic.Bool
+}
+
+// newAdmission returns an admission of w sharing one release flag.
+func newAdmission(w *SealWatch) *Admission {
+	return &Admission{st: &admissionState{w: w}}
+}
+
+// watch is the SealWatch that admitted a, nil for a nil or zero admission.
+func (a *Admission) watch() *SealWatch {
+	if a == nil || a.st == nil {
+		return nil
+	}
+	return a.st.w
 }
 
 // Admit checks the barrier as Check does and, when it admits, returns an
@@ -258,16 +278,16 @@ func (w *SealWatch) Admit() (*Admission, error) {
 		w.lease.Release()
 		return nil, err
 	}
-	return &Admission{w: w}, nil
+	return newAdmission(w), nil
 }
 
 // Done ends the admitted operation and releases its lease. A second Done
 // does nothing.
 func (a *Admission) Done() {
-	if a == nil || !a.done.CompareAndSwap(false, true) {
+	if a == nil || a.st == nil || !a.st.done.CompareAndSwap(false, true) {
 		return
 	}
-	a.w.lease.Release()
+	a.st.w.lease.Release()
 }
 
 // Readable is the seal check a read made for the admitted operation
@@ -276,13 +296,13 @@ func (a *Admission) Done() {
 // drain waits for this operation. After Done it is the store's public
 // check, SealWatch.Readable.
 func (a *Admission) Readable() error {
-	if a == nil {
+	if a == nil || a.st == nil {
 		return nil
 	}
-	if a.done.Load() {
-		return a.w.Readable()
+	if a.st.done.Load() {
+		return a.st.w.Readable()
 	}
-	return a.w.sealedOrEpisode()
+	return a.st.w.sealedOrEpisode()
 }
 
 // Close removes the store's lease from the barrier's quiesce gate; call it
