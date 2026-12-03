@@ -874,7 +874,8 @@ func (s *Store) stageInFlight(root, key []byte) bool {
 // s.db older than optimisticStageAge: those of commits that failed with an
 // unknown outcome, whose own cleanup could not prove them gone. A
 // serialized store's Reserve sweeps them already; an optimistic-only
-// workload has no Reserve, so its commits sweep instead, at most once per
+// workload has no Reserve, so its commits sweep instead (every optimistic
+// commit, staged or not, before it stages), at most once per
 // optimisticStageAge per Store. Only expired optimistic stages are taken: a
 // publish of one finds its keys short and fails with ErrPublishConflict,
 // retryable, and a serialized writer's stage is never touched. Best effort:
@@ -1371,6 +1372,13 @@ func (t *Txn) commitWrites(ctx context.Context) (int64, error) {
 		counter = current.ChangeCounter
 	}
 	reads := t.readSet(now, metaFound)
+	if t.store.optimistic {
+		// Every optimistic commit, staged or not, reclaims the expired
+		// stages of writers that died after staging, and does so before
+		// this commit stages anything: an abandoned stage that holds the
+		// storage quota is gone before the new stage needs the room.
+		t.store.sweepExpiredOptimisticStages(ctx, now)
+	}
 	if t.remove {
 		return t.commitRemoval(ctx, now, reads)
 	}
