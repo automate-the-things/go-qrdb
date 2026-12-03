@@ -97,6 +97,24 @@ func TestMovePrefix_UnknownOpTypeIsInvalidArgument(t *testing.T) {
 	assertStatus(t, rec, http.StatusBadRequest)
 }
 
+// A guard naming a compare target or result that does not exist is refused
+// before the move: read as version == 0 it would be satisfied by an absent key.
+func TestMovePrefix_UnknownCompareIsInvalidArgument(t *testing.T) {
+	for name, body := range map[string]string{
+		"target": `{"src":"YS8=","dst":"Yi8=","expected_keys":1,"compares":[{"key":"Yw==","target":"createRevision","result":"equal","create_revision":42}]}`,
+		"result": `{"src":"YS8=","dst":"Yi8=","expected_keys":1,"compares":[{"key":"Yw==","target":"create_revision","result":"eq","create_revision":42}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			mover := &moverMVCCService{rev: 7}
+			rec := postMovePrefix(t, mover, body)
+			assertStatus(t, rec, http.StatusBadRequest)
+			if mover.got != nil {
+				t.Fatalf("MovePrefix ran despite a malformed guard: %+v", mover.got)
+			}
+		})
+	}
+}
+
 func TestMovePrefix_InnerWithoutMoverIsUnimplemented(t *testing.T) {
 	rec := postMovePrefix(t, &mockMVCCService{}, `{"src":"YS8=","dst":"Yi8="}`)
 	assertStatus(t, rec, http.StatusNotImplemented)

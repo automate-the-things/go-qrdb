@@ -347,10 +347,15 @@ func (s *Server) handleMovePrefix(w http.ResponseWriter, r *http.Request) {
 	}
 	compares := make([]service.Compare, len(req.Compares))
 	for i, c := range req.Compares {
+		target, result, err := parseCompareGuard(c.Target, c.Result)
+		if err != nil {
+			writeErrorJSON(w, mapHTTPError(err), err)
+			return
+		}
 		compares[i] = service.Compare{
 			Key:            c.Key,
-			Target:         parseCompareTarget(c.Target),
-			Result:         parseCompareResult(c.Result),
+			Target:         target,
+			Result:         result,
 			Value:          c.Value,
 			Version:        c.Version,
 			CreateRevision: c.CreateRevision,
