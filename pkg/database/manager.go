@@ -1742,12 +1742,20 @@ func (m *Manager) updateMeta(ctx context.Context, db *Database, mutate func(*Dat
 
 // ListRecords returns every database record the catalog holds, open on
 // this node or not: the system store's, and an isolated tenant's in its
-// home store. Records being dropped are left out. Background maintenance
+// home store. Records being dropped are left out (an encryption migration
+// enumerates them too, through listRecords: a half-dropped database still
+// owns its store). Background maintenance
 // enumerates these, not List, so a database nothing has opened since a
 // restart is still reached. A tenant whose home is sealed here is
 // skipped (*TenantsSkippedError): maintenance cannot reach its stores
 // anyway, and every other tenant's databases are still listed.
 func (m *Manager) ListRecords(ctx context.Context) ([]DatabaseMeta, error) {
+	return m.listRecords(ctx, false)
+}
+
+// listRecords is ListRecords; keepDropping also returns the records whose
+// drop has not finished.
+func (m *Manager) listRecords(ctx context.Context, keepDropping bool) ([]DatabaseMeta, error) {
 	cat, err := m.catalog("list database records")
 	if err != nil {
 		return nil, err
@@ -1764,7 +1772,7 @@ func (m *Manager) ListRecords(ctx context.Context) ([]DatabaseMeta, error) {
 	}
 	out := metas[:0]
 	for _, meta := range metas {
-		if meta.Dropping {
+		if meta.Dropping && !keepDropping {
 			continue
 		}
 		out = append(out, meta)
@@ -2227,13 +2235,21 @@ func (m *Manager) SetRaftReplicaNodes(nodes RaftReplicaNodes) {
 // that the backend factory materializes in a store of its own, opened on
 // this node or not. A factory that materializes nothing returns none. A
 // record whose binding cannot be resolved fails the listing: a caller
-// that rewrites every database's store must not miss one.
+// that rewrites every database's store must not miss one. Records being
+// dropped are left out; an encryption migration lists them too
+// (recordBindings with keepDropping).
 func (m *Manager) RecordBindings(ctx context.Context) ([]*Binding, error) {
+	return m.recordBindings(ctx, false)
+}
+
+// recordBindings is RecordBindings; keepDropping also resolves the records
+// whose drop has not finished.
+func (m *Manager) recordBindings(ctx context.Context, keepDropping bool) ([]*Binding, error) {
 	resolver, ok := m.factory.(RecordBindingResolver)
 	if !ok {
 		return nil, nil
 	}
-	metas, err := m.ListRecords(ctx)
+	metas, err := m.listRecords(ctx, keepDropping)
 	if err != nil {
 		return nil, err
 	}
