@@ -148,7 +148,7 @@ func createTenantWithAdminCert(t *testing.T, node *multiProtoNode, proto multiPr
 		// tenant on a node under FIPS 140-3, which runs separation of
 		// duties strict, keeps an SO for the SO-exclusive operations.
 		soCSR := tenantSOCSR(t, node, proto, id+"-so")
-		args = append(args, "--so-username", id+"-so", "--so-csr", filepath.Join(soCSR, "csr.pem"), "--so-pin", "so-pin-1234")
+		args = append(args, "--so-username", id+"-so", "--so-csr", filepath.Join(soCSR, "csr.pem"), "--so-pin-file", pinFile(t, "so-pin-1234"))
 		args = append(args, "--out", certDir)
 		certPath = filepath.Join(certDir, "admin-cert.pem")
 	}
@@ -889,7 +889,7 @@ func TestTenantIsolation_SystemSealed_BlocksTenantData_PerProtocol(t *testing.T)
 
 	// Seal the SYSTEM barrier as the system admin identity.
 	sysConn := node.cliArgsFor(setupProto)
-	if out, err := runQRDB(t, node.cli, sysConn, "barrier", "seal", "-y", "--so-pin", harnessSOPIN); err != nil {
+	if out, err := runQRDB(t, node.cli, sysConn, "barrier", "seal", "-y", "--so-pin-file", pinFile(t, harnessSOPIN)); err != nil {
 		t.Fatalf("barrier seal: %v\noutput: %s", err, out)
 	}
 
