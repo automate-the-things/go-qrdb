@@ -177,6 +177,10 @@ func closeStores(stores ...objcommon.Storage) error {
 	return errors.Join(errs...)
 }
 
+// CloseStore releases a store OpenStore returned, for a caller that owns it
+// and stops using it: a store with no Close method is left as it is.
+func CloseStore(store objcommon.Storage) error { return closeStores(store) }
+
 // sameStorage reports whether a and b are one provider value. A
 // RegisterProvider creator may return a value type holding a map or a
 // slice, which == panics on, so two values are compared only when both
