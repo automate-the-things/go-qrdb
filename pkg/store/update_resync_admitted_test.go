@@ -56,3 +56,36 @@ func TestPebbleUpdate_RefusedCommitAfterGateCloseResyncsLogs(t *testing.T) {
 		t.Fatalf("next append first index = %d, want 1: the failed Update's append outlived it", res[0].Value)
 	}
 }
+
+// TestPebbleUpdate_VerifiableLogCheckpointAcrossGateCloseAfterAdmit checks a
+// verifiable-log command reads the log table through the reader Update
+// admitted: a gate close after the update was admitted does not refuse the
+// checkpoint's read, and the checkpoint applies (finding 5, round 9).
+func TestPebbleUpdate_VerifiableLogCheckpointAcrossGateCloseAfterAdmit(t *testing.T) {
+	var gate quiesce.Gate
+	s := NewPebbleStateMachine(&pebble.Options{FS: &heldWALFS{FS: vfs.NewMem(), gate: &gate}})
+	s.SetLogs(vlog.NewChain())
+	if _, err := s.Open(context.Background(), "sm", nil); err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close(context.Background()) })
+	n := &logNode{sm: s, next: 1}
+
+	p := enc(t)
+	requireNoRefusal(t, n.apply(t,
+		p(protocol.EncodeVerifiableLogCreate(storeLog, storeLogDescriptor())),
+		p(protocol.EncodeVerifiableLogAppend(storeLog, [][]byte{[]byte("a")})),
+	))
+
+	head := n.lookup(t, vlog.HeadRequest{ID: storeLog}).(*vlog.Head)
+
+	// A checkpoint reads the log table for one already recorded at its size.
+	updateAdmittedHook = gate.Close
+	res, err := n.update(p(protocol.EncodeVerifiableLogCheckpoint(storeLog, 1, head.Root, []byte("signed-1"))))
+	updateAdmittedHook = nil
+	gate.Reopen()
+	if err != nil {
+		t.Fatalf("checkpoint admitted before the gate closed = %v; want it applied", err)
+	}
+	requireNoRefusal(t, res)
+}
