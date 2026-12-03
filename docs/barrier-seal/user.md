@@ -103,7 +103,7 @@ separately, after the system is up, by the tenant admin with
 `qrdb tenant barrier-init`.
 
 ```bash
-qrdb init --so-pin <so-pin> --user-pin <user-pin> \
+qrdb init --so-pin-file <so-pin-file> --user-pin-file <user-pin-file> \
   --barrier-strategy passphrase --passphrase '<passphrase>'
 qrdb barrier status
 ```
@@ -195,7 +195,7 @@ a seal or a rekey: a missing or wrong PIN is refused and changes nothing, and
 a node with no PIN backend configured refuses the change outright.
 
 ```bash
-qrdb barrier change-passphrase --current '<current>' --next '<next>' --so-pin "$SO_PIN"
+qrdb barrier change-passphrase --current '<current>' --next '<next>' --so-pin-file "$SO_PIN_FILE"
 ```
 
 An embedder calls `Node.ChangePassphrase(ctx, current, next)`, which returns
@@ -209,7 +209,7 @@ custody workflow is [../shamir-custody/user.md](../shamir-custody/user.md).
 
 ```bash
 qrdb init --barrier-strategy shamir --shares 5 --threshold 3 --admin-csr admin.csr \
-  --so-pin <so-pin> --user-pin <user-pin> \
+  --so-pin-file <so-pin-file> --user-pin-file <user-pin-file> \
   --officers alice=alice.csr --officers bob=bob.csr --officers carol=carol.csr \
   --custodians dave=dave.csr --custodians erin=erin.csr
 ```
@@ -221,7 +221,7 @@ holders complete. Every earlier share stops working.
 
 ```bash
 qrdb barrier quorum submit --op unseal --username alice --envelope alice.env --key alice.key
-qrdb barrier rekey --threshold 3 --so-pin "$SO_PIN"
+qrdb barrier rekey --threshold 3 --so-pin-file "$SO_PIN_FILE"
 ```
 
 **Turn on encryption for a deployment that started with `none`.**
@@ -285,8 +285,8 @@ database barrier status do not.
 
 **Dual control on the system barrier is in `qrdb init`.** `barrier init`
 refuses the system barrier, PINs included (`POST /v1/barrier/initialize`
-carries no tenant scope). `qrdb init` requires both `--so-pin` and
-`--user-pin` on every call, so the system barrier's bring-up satisfies
+carries no tenant scope). `qrdb init` requires both `--so-pin-file` and
+`--user-pin-file` on every call, so the system barrier's bring-up satisfies
 FIPS 140-3 / PCI-DSS v4 dual control: one party supplying the SO PIN alone, or
 the user PIN alone, is never enough. `tenant barrier-init` accepts no PIN
 pair, so a tenant's own barrier has no dual-control path.
@@ -455,8 +455,8 @@ clears the record.
 because hardware strategies were composed in) and the server will not guess.
 Name one with `--barrier-strategy`.
 
-**Your PIN was rejected.** Two rules: PINs come in pairs (`--so-pin` requires
-`--user-pin`), and no PIN is accepted at all with `--barrier-strategy=none` —
+**Your PIN was rejected.** Two rules: PINs come in pairs (an SO PIN source
+requires a User PIN source), and no PIN is accepted at all with `--barrier-strategy=none` —
 there is nothing to protect.
 
 **You cannot change from `passphrase` to `shamir`.** The strategy is fixed at

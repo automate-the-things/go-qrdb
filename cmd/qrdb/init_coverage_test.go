@@ -78,8 +78,8 @@ func newTestRootCmdInit() *cobra.Command {
 func TestRunInit_SuccessPath_Table(t *testing.T) {
 	root := newTestRootCmdInit()
 	out, err := executeCommand(root, "init",
-		"--so-pin", "sopin",
-		"--user-pin", "userpin",
+		"--so-pin-file", testPINFile(t, "sopin"),
+		"--user-pin-file", testPINFile(t, "userpin"),
 		"--barrier-strategy", "none",
 		"--admin-generate",
 	)
@@ -94,8 +94,8 @@ func TestRunInit_SuccessPath_Table(t *testing.T) {
 func TestRunInit_SuccessPath_JSON(t *testing.T) {
 	root := newTestRootCmdInit()
 	_, err := executeCommand(root, "--output", "json", "init",
-		"--so-pin", "sopin",
-		"--user-pin", "userpin",
+		"--so-pin-file", testPINFile(t, "sopin"),
+		"--user-pin-file", testPINFile(t, "userpin"),
 		"--barrier-strategy", "none",
 		"--admin-generate",
 	)
@@ -107,8 +107,8 @@ func TestRunInit_SuccessPath_JSON(t *testing.T) {
 func TestRunInit_SuccessPath_YAML(t *testing.T) {
 	root := newTestRootCmdInit()
 	_, err := executeCommand(root, "--output", "yaml", "init",
-		"--so-pin", "sopin",
-		"--user-pin", "userpin",
+		"--so-pin-file", testPINFile(t, "sopin"),
+		"--user-pin-file", testPINFile(t, "userpin"),
 		"--barrier-strategy", "none",
 		"--admin-generate",
 	)
@@ -120,8 +120,8 @@ func TestRunInit_SuccessPath_YAML(t *testing.T) {
 func TestRunInit_WithSANs_Success(t *testing.T) {
 	root := newTestRootCmdInit()
 	_, err := executeCommand(root, "init",
-		"--so-pin", "sopin",
-		"--user-pin", "userpin",
+		"--so-pin-file", testPINFile(t, "sopin"),
+		"--user-pin-file", testPINFile(t, "userpin"),
 		"--barrier-strategy", "none",
 		"--admin-generate",
 		"--sans", "host1.example.com,host2.example.com",
