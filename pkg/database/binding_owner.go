@@ -15,6 +15,7 @@
 package database
 
 import (
+	"fmt"
 	"strconv"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
@@ -100,13 +101,16 @@ func (m *Manager) ownerRefusal(key dbKey, meta DatabaseMeta) (*placement.NotARep
 // holdsInMemoryStore reports whether the node's binding factory materializes
 // cfg in a memory store of its own: the database's contents live only in
 // that open store, so it must not be closed to be reopened later.
-func (m *Manager) holdsInMemoryStore(cfg DatabaseConfig) bool {
+func (m *Manager) holdsInMemoryStore(cfg DatabaseConfig) (bool, error) {
 	resolver, ok := m.factory.(RecordBindingResolver)
 	if !ok {
-		return false
+		return false, nil
 	}
 	b, err := resolver.RecordBinding(cfg)
-	return err == nil && b != nil && b.Backend == BackendMemory
+	if err != nil {
+		return false, fmt.Errorf("database %q: resolve its binding: %w", cfg.Name, err)
+	}
+	return b != nil && b.Backend == BackendMemory, nil
 }
 
 func remoteInfo(meta DatabaseMeta) DatabaseInfo {

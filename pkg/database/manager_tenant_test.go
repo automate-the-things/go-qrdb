@@ -837,6 +837,33 @@ func TestManager_CloseTenant_KeepsMemoryStoreDatabases(t *testing.T) {
 	}
 }
 
+// A binding lookup that fails during CloseTenant cannot tell a memory store
+// from an on-disk one: the database stays open and the error is returned, so
+// a transient lookup failure never discards the only copy of its contents.
+func TestManager_CloseTenant_BindingLookupErrorKeepsDatabaseOpen(t *testing.T) {
+	bindings := map[string]*Binding{
+		"cache": {TenantID: "acme", Database: "cache", Backend: BackendMemory, Encryptor: EncryptorTenant},
+	}
+	f := &migrationFactory{bindings: bindings, described: bindings}
+	m := newMigrationManager(t, f, nil, nil)
+	t.Cleanup(func() { _ = m.Close() })
+	cache, err := m.Create(DatabaseConfig{Name: "cache", TenantID: "acme", Backend: BackendMemory})
+	if err != nil {
+		t.Fatalf("Create cache: %v", err)
+	}
+	lookup := errors.New("tenant lookup unavailable")
+	f.errs = map[string]error{"cache": lookup}
+	if err := m.CloseTenant("acme"); !errors.Is(err, lookup) {
+		t.Fatalf("CloseTenant = %v, want the binding lookup error", err)
+	}
+	if cache.Status() != StatusOpen {
+		t.Fatalf("database status = %v after a failed lookup, want open", cache.Status())
+	}
+	if got, ok := m.databases.Load(dbKey{tenant: "acme", name: "cache"}); !ok || got != cache {
+		t.Fatal("database evicted after a failed binding lookup: its contents are lost")
+	}
+}
+
 func TestTenantRecords_ListsARecordThisNodeHasNotOpened(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()

@@ -1917,7 +1917,17 @@ func (m *Manager) CloseTenant(tenantID string) error {
 		// It stays open across the barrier change; its seal gate resolves
 		// the tenant's barrier on every operation, so it serves again under
 		// the barrier the migration installs.
-		if m.holdsInMemoryStore(db.Config()) {
+		// A binding that cannot be resolved may be such a store: it stays
+		// open too, and the failure is reported so the caller does not
+		// proceed as if the tenant were closed.
+		memory, err := m.holdsInMemoryStore(db.Config())
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			return true
+		}
+		if memory {
 			return true
 		}
 		if status := db.Status(); status == StatusOpen || status == StatusSealed {
