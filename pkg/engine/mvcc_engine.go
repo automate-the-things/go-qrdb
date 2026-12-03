@@ -80,8 +80,12 @@ type mvccHandler func(s *mvcc.Store, lr *lease.Lessor, batch storage.Batch, payl
 // maps -- indexes, indexFields and indexScopes -- are therefore guarded by
 // indexMu (single-writer/multi-reader).
 type MVCCEngine struct {
-	store       *mvcc.Store
-	stg         storage.Storage
+	store *mvcc.Store
+	stg   storage.Storage
+	// applyStg is the storage the running UpdateEntries reads through (an
+	// MVCC Update's admitted view); nil outside an apply. Applies run one
+	// at a time, so only the apply's own handlers read it.
+	applyStg    storage.Storage
 	indexMu     sync.RWMutex
 	indexes     map[string]index.Index
 	indexFields map[string]string
@@ -297,7 +301,7 @@ func (e *MVCCEngine) update(entries []sm.Entry, results []sm.Result) error {
 	batch := e.stg.Batch()
 	defer func() { _ = batch.Close() }()
 
-	notifications, vectorEffects, err := e.UpdateEntries(batch, entries, results)
+	notifications, vectorEffects, err := e.UpdateEntries(nil, batch, entries, results)
 	if err != nil {
 		return err
 	}
@@ -447,7 +451,15 @@ func (e *MVCCEngine) restoreIndexes() error {
 // delivery after the caller commits the batch. This method is used by
 // MVCCStateMachine which needs to inject Raft metadata (lastApplied) into the
 // same batch before committing.
-func (e *MVCCEngine) UpdateEntries(batch storage.Batch, entries []sm.Entry, results []sm.Result) ([]Notification, []vector.IndexEffect, error) {
+//
+// stg is the storage the apply's reads go through besides batch: a
+// store's admitted view for an apply a seal's drain waits for, so the
+// verifiable-log and index reads of the apply are served after the seal's
+// gate closes while every public reader is refused. A nil stg reads
+// through the engine's own storage.
+func (e *MVCCEngine) UpdateEntries(stg storage.Storage, batch storage.Batch, entries []sm.Entry, results []sm.Result) ([]Notification, []vector.IndexEffect, error) {
+	e.applyStg = stg
+	defer func() { e.applyStg = nil }()
 	var notifications []Notification
 	var vectorEffects []vector.IndexEffect
 
@@ -2621,8 +2633,17 @@ func (e *MVCCEngine) handleAuditAppend(_ *mvcc.Store, _ *lease.Lessor, batch sto
 // registry. Classification -- refusal versus halt -- is
 // statemachine.ApplyVerifiableLog's, shared with the pebble state machine.
 func (e *MVCCEngine) handleVerifiableLog(_ *mvcc.Store, _ *lease.Lessor, batch storage.Batch, payload []byte) (sm.Result, []Notification, error) {
-	res, err := statemachine.ApplyVerifiableLog(e.logs, e.stg, batch, payload)
+	res, err := statemachine.ApplyVerifiableLog(e.logs, e.reader(), batch, payload)
 	return res, nil, err
+}
+
+// reader is the storage an apply handler reads through: the running
+// UpdateEntries' storage, or the engine's own outside an apply.
+func (e *MVCCEngine) reader() storage.Storage {
+	if e.applyStg != nil {
+		return e.applyStg
+	}
+	return e.stg
 }
 
 // ---------------------------------------------------------------------------
@@ -2852,7 +2873,7 @@ func (e *MVCCEngine) openIndex(name string, opts protocol.IndexCreateOptions) (i
 	if log == nil {
 		log = defaultLogger()
 	}
-	idx, err := index.NewStoragePebbleIndex(e.stg, cfg, log)
+	idx, err := index.NewStoragePebbleIndex(e.reader(), cfg, log)
 	if err != nil {
 		return nil, nil, err
 	}
