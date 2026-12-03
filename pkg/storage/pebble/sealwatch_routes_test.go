@@ -385,6 +385,50 @@ func TestPebbleSnapshot_AdmittedViewServesTheDrainAndRefusesOnceSealed(t *testin
 	}
 }
 
+// A view of a view shares the owner's Pebble snapshot: closing the owner, or
+// any view between, refuses reads through every view below it.
+func TestPebbleSnapshot_AdmittedViewOfAViewRefusesOnceAnAncestorCloses(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		close func(owner, view1 storage.Snapshot) error
+	}{
+		{"owner closed", func(owner, _ storage.Snapshot) error { return owner.Close() }},
+		{"intermediate view closed", func(_, view1 storage.Snapshot) error { return view1.Close() }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var sealed atomic.Bool
+			s := sealReadsStore(t, &sealed)
+			owner, err := s.Snapshot()
+			if err != nil {
+				t.Fatalf("Snapshot: %v", err)
+			}
+			defer func() { _ = owner.Close() }()
+			adm, err := s.seals.Admit()
+			if err != nil {
+				t.Fatalf("Admit: %v", err)
+			}
+			defer adm.Done()
+			view1 := owner.(*pebbleSnapshot).Admitted(adm)
+			view2 := view1.(*pebbleSnapshot).Admitted(adm)
+			if v, err := view2.Get([]byte("k/1")); err != nil || string(v) != "marker" {
+				t.Fatalf("view of a view Get = %q, %v; want the marker", v, err)
+			}
+			if err := tc.close(owner, view1); err != nil {
+				t.Fatalf("Close: %v", err)
+			}
+			var closed *storage.ClosedError
+			if v, err := view2.Get([]byte("k/1")); !errors.As(err, &closed) {
+				t.Errorf("view of a view Get after an ancestor closed = %q, %v; want the closed error", v, err)
+			}
+			it := view2.NewIterator(nil)
+			if it.Valid() || it.SeekToFirst() {
+				t.Error("view of a view iterator after an ancestor closed is not closed")
+			}
+			_ = it.Close()
+		})
+	}
+}
+
 // gateOnlyFS is a filesystem over a barrier with a quiesce gate that cannot
 // report whether the barrier is sealed.
 type gateOnlyFS struct {
