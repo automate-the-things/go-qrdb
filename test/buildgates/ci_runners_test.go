@@ -123,7 +123,13 @@ const (
 	// download hosted-only) take preflight's balanced selection for a push to
 	// main and a same-repository head, and ubuntu-latest otherwise.
 	ruling862RunsOn = `${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}`
-	reviewRunsOn    = `${{ github.event.pull_request.head.repo.full_name == github.repository && fromJSON('["self-hosted","linux","x64","bigdisk"]') || 'ubuntu-latest' }}`
+	// templateHarnessRunsOn (ci-template v1.78, DS-11253): the
+	// template-harness job's runs-on, verbatim: template-harness-tests.py H0
+	// pins it. On github.com, the only forge ci.yml runs on, it is the hosted
+	// ubuntu-latest runner (owner ruling 999), which has python3.
+	templateHarnessJob    = "template-harness"
+	templateHarnessRunsOn = `${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'batch' }}`
+	reviewRunsOn          = `${{ github.event.pull_request.head.repo.full_name == github.repository && fromJSON('["self-hosted","linux","x64","bigdisk"]') || 'ubuntu-latest' }}`
 	// runnerSelectStep is preflight's step that writes runner and
 	// runner_docker; its env names github.server_url.
 	runnerSelectStep = "- name: Balanced runner pool (ruling 1137)\n"
@@ -317,6 +323,8 @@ func runnerProblems(file string, body []byte) (problems []string, jobs int) {
 		case file == ciFile && slices.Contains(ruling862Jobs, name) && runsOn == ruling862RunsOn:
 			// DS-10476 (ruling 862): the no-image legs on the pool for main
 			// and same-repository heads, hosted otherwise.
+		case file == ciFile && name == templateHarnessJob && runsOn == templateHarnessRunsOn:
+			// ci-template v1.78 (DS-11253): hosted ubuntu-latest on github.com.
 		case file == ciFile && name == "ci-gate" && runsOn == gateRunsOn,
 			file == reviewWorkflow && (name == "scope" || name == "gate") && runsOn == reviewRunsOn:
 			// DS-10437 (ruling 617): bigdisk for main and same-repository heads,
@@ -667,7 +675,9 @@ func TestCIServerURLAbsentFromCI(t *testing.T) {
 	// runner pool (ruling 1137), which selects no self-hosted runner off
 	// github.com. ci-template v1.67 names it in the env of the step Hold a
 	// pull request run (v1.67), which reads the live PR on github.com only.
-	// Those four are stripped; any other server_url fails.
+	// ci-template v1.78 names it in template-harness's runs-on
+	// (templateHarnessRunsOn, exact), which template-harness-tests.py pins.
+	// Those five are stripped; any other server_url fails.
 	body := readCIBody(t)
 	if i := strings.Index(body, runnerLabelsStep); i >= 0 {
 		if end := strings.Index(body[i:], "\n          PY\n"); end >= 0 {
@@ -675,6 +685,7 @@ func TestCIServerURLAbsentFromCI(t *testing.T) {
 		}
 	}
 	body = strings.Replace(body, "runs-on: "+preflightRunsOn, "", 1)
+	body = strings.Replace(body, "runs-on: "+templateHarnessRunsOn, "", 1)
 	for _, step := range []string{holdStep, runnerSelectStep} {
 		if i := strings.Index(body, step); i >= 0 {
 			if end := strings.Index(body[i:], "\n      - "); end >= 0 {

@@ -140,7 +140,10 @@ const (
 	// `if:` that read only the preflight output left such a job skipped
 	// unstarted on a pull_request. A web-only pull request (owner order via
 	// the Tenant Agent 20:53Z 11-30) skips the code jobs too.
-	codeTierIf = "needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs." + codeTierImageJob + ".outputs.it_image != ''"
+	// templateHarnessIf is template-harness's `if:` (ci-template v1.78,
+	// pinned by template-harness-tests.py): where the image job runs.
+	templateHarnessIf = "needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true'"
+	codeTierIf        = "needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs." + codeTierImageJob + ".outputs.it_image != ''"
 
 	// webTierIf is the `if:` of every web-tier job (test-typescript): every
 	// event but a docs-only pull request, a web-only one included. It tests
@@ -256,7 +259,7 @@ var scheduleAllowed = map[string]bool{
 var (
 	prTierJobs           = []string{changesJob, "lint", "lint-gates"}
 	webTierJobs          = []string{"test-typescript"}
-	codeTierJobs         = []string{"image", "coverage", "coverage-merge", "test-clusterproof", "coverage-fts", "test-tags", "test-sdk", featureClusterJob}
+	codeTierJobs         = []string{"image", "coverage", "coverage-merge", "test-clusterproof", "coverage-fts", "test-tags", "test-sdk", featureClusterJob, templateHarnessJob}
 	fullTierJobs         = []string{"integration-standalone", featureJob, fipsJob}
 	nightlyTierJobs      = []string{"soak"}
 	clusterproofTierJobs = []string{"clusterproof-soak"}
@@ -289,7 +292,7 @@ var prTriggerTypes = []string{"opened", "synchronize", "reopened", "ready_for_re
 
 // checkLine matches one call of ci-gate's check function:
 // `check <job> "$RESULT_X" <tier>`.
-var checkLine = regexp.MustCompile(`(?m)^\s*check\s+(\S+)\s+"\$(\w+)"\s*(\S*)\s*$`)
+var checkLine = regexp.MustCompile(`(?m)^\s*check\s+(\S+)\s+"\$(\w+)"\s*([^\s#]*)\s*(?:#.*)?$`)
 
 // needsResult matches the expression a RESULT_ variable must carry.
 var needsResult = regexp.MustCompile(`^\$\{\{\s*needs\.([A-Za-z0-9_-]+)\.result\s*\}\}$`)
@@ -582,6 +585,23 @@ func ciTierProblems(wf ciWorkflow) []string {
 					" would fail every docs-only pull request that skips it")
 			}
 		case tierCode:
+			if name == templateHarnessJob {
+				// ci-template v1.78 (DS-11253): template-harness-tests.py H0
+				// pins this job's `if:` and needs verbatim (it runs where the
+				// image job runs, verdict run and not docs-only) and its gate
+				// line as code. It skips on a docs-only pull request, which
+				// the code tier excuses, and runs on a web-only one, which the
+				// code tier would excuse but which never skips it.
+				if tierCondition(job.If) != templateHarnessIf {
+					problems = append(problems, "job "+name+" is tagged code in "+ciGateJob+
+						" but its `if:` is "+strconv.Quote(tierCondition(job.If))+", not ci-template v1.78's "+strconv.Quote(templateHarnessIf))
+				}
+				if needs := needsList(job.Needs); len(needs) != 1 || needs[0] != changesJob {
+					problems = append(problems, "job "+name+" needs "+strings.Join(needs, ",")+
+						", not "+changesJob+" alone (ci-template v1.78)")
+				}
+				break
+			}
 			if tierCondition(job.If) != codeTierIf {
 				problems = append(problems, "job "+name+" is tagged code in "+ciGateJob+
 					" but its `if:` is "+strconv.Quote(tierCondition(job.If))+", not the code-tier condition "+strconv.Quote(codeTierIf))
