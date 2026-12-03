@@ -151,7 +151,10 @@ func (b barrierReader) NewIterator(opts *storage.IteratorOptions) storage.Iterat
 	if err != nil {
 		return gatedIterator(it, func() error { return err })
 	}
-	return &barrierIterator{Iterator: it, enc: enc}
+	// The inner gate keeps the barrier check live on every key read and
+	// navigation: a seal after construction ends the scan with the latched
+	// sealed error rather than serving keys under a closed barrier.
+	return &barrierIterator{Iterator: gatedIterator(it, b.s.check), enc: enc}
 }
 
 func (s *databaseBarrierStorage) Get(key []byte) ([]byte, error) {

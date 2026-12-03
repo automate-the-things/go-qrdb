@@ -868,23 +868,65 @@ func (s *sealGatedSnapshot) NewIterator(opts *storage.IteratorOptions) storage.I
 // sealed, so a scan ends with the error instead of reading as empty.
 type sealGatedIterator struct {
 	storage.Iterator
-	err error
+	check func() error
+	err   error
 }
 
+// gatedIterator gates it on check for its whole life, not only at
+// construction: every navigation and every Valid, Key and Value call
+// re-checks the barrier, and the first refusal is latched, so a scan that
+// spans a seal stops at the seal and reports the sealed error from Error,
+// whether the iterator came from the store, a batch or a snapshot.
 func gatedIterator(it storage.Iterator, check func() error) storage.Iterator {
-	if err := check(); err != nil {
-		return &sealGatedIterator{Iterator: it, err: err}
-	}
-	return it
+	g := &sealGatedIterator{Iterator: it, check: check}
+	g.gate()
+	return g
 }
 
-func (it *sealGatedIterator) SeekToFirst() bool  { return false }
-func (it *sealGatedIterator) SeekToLast() bool   { return false }
-func (it *sealGatedIterator) Seek(_ []byte) bool { return false }
-func (it *sealGatedIterator) Next() bool         { return false }
-func (it *sealGatedIterator) Prev() bool         { return false }
-func (it *sealGatedIterator) Valid() bool        { return false }
-func (it *sealGatedIterator) Error() error       { return it.err }
+// gate reports whether the barrier is still open, latching the first
+// refusal.
+func (it *sealGatedIterator) gate() bool {
+	if it.err != nil {
+		return false
+	}
+	if it.check != nil {
+		if err := it.check(); err != nil {
+			it.err = err
+			return false
+		}
+	}
+	return true
+}
+
+func (it *sealGatedIterator) SeekToFirst() bool { return it.gate() && it.Iterator.SeekToFirst() }
+func (it *sealGatedIterator) SeekToLast() bool  { return it.gate() && it.Iterator.SeekToLast() }
+func (it *sealGatedIterator) Seek(k []byte) bool {
+	return it.gate() && it.Iterator.Seek(k)
+}
+func (it *sealGatedIterator) Next() bool  { return it.gate() && it.Iterator.Next() }
+func (it *sealGatedIterator) Prev() bool  { return it.gate() && it.Iterator.Prev() }
+func (it *sealGatedIterator) Valid() bool { return it.gate() && it.Iterator.Valid() }
+
+func (it *sealGatedIterator) Key() []byte {
+	if !it.gate() {
+		return nil
+	}
+	return it.Iterator.Key()
+}
+
+func (it *sealGatedIterator) Value() []byte {
+	if !it.gate() {
+		return nil
+	}
+	return it.Iterator.Value()
+}
+
+func (it *sealGatedIterator) Error() error {
+	if it.err != nil {
+		return it.err
+	}
+	return it.Iterator.Error()
+}
 
 // bindingStorageConfig returns the storage configuration a binding's store
 // opens with. An objstore database on the local provider lives under its
