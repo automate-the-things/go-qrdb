@@ -2,8 +2,12 @@ package database
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // StoreMigrationUnsupportedError refuses a node encryption migration for a
@@ -92,21 +96,30 @@ func encryptedStoreDirs(ctx context.Context, m *Manager, walDir string, keep fun
 			return nil, nil, &StoreMigrationUnsupportedError{TenantID: b.TenantID, Database: b.Database,
 				Reason: "is stored in objstore, which cannot encrypt at rest"}
 		case BackendPebble:
-			db := existingStoreDirs(filepath.Join(b.DataRoot, "pebble"))
+			db, err := existingStoreDirs(filepath.Join(b.DataRoot, "pebble"))
+			if err != nil {
+				return nil, nil, err
+			}
 			if walDir != "" && len(db) > 0 {
 				return nil, nil, &StoreMigrationUnsupportedError{TenantID: b.TenantID, Database: b.Database,
 					Reason: "keeps its write-ahead log under storage.wal_dir; encryption migration moves the store directory alone"}
 			}
 			pebbleDirs = append(pebbleDirs, db...)
 		case BackendFile:
-			fileDirs = append(fileDirs, existingStoreDirs(filepath.Join(b.DataRoot, "file"))...)
+			fd, err := existingStoreDirs(filepath.Join(b.DataRoot, "file"))
+			if err != nil {
+				return nil, nil, err
+			}
+			fileDirs = append(fileDirs, fd...)
 		case BackendRaft:
 			if b.Raft != nil && b.Raft.StateStorage == BackendMemory {
 				continue
 			}
-			// The pattern is constant and well-formed, so Glob cannot fail.
-			groups, _ := filepath.Glob(filepath.Join(b.DataRoot, "shard-*"))
-			pebbleDirs = append(pebbleDirs, existingStoreDirs(groups...)...)
+			groups, err := raftGroupStoreDirs(b.DataRoot)
+			if err != nil {
+				return nil, nil, err
+			}
+			pebbleDirs = append(pebbleDirs, groups...)
 		}
 	}
 	return pebbleDirs, fileDirs, nil
@@ -152,12 +165,54 @@ func (m *Manager) migrationBindings(ctx context.Context) ([]*Binding, error) {
 }
 
 // existingStoreDirs returns the directories of dirs that exist.
-func existingStoreDirs(dirs ...string) []string {
+// StoreInspectError reports a store directory encryption migration could
+// not inspect: a permission or I/O error, never a confirmed absence. The
+// migration refuses rather than journal an incomplete set of stores.
+type StoreInspectError struct {
+	Path string
+	Err  error
+}
+
+func (e *StoreInspectError) Error() string {
+	return fmt.Sprintf("encryption migration: inspect store directory %q: %v", e.Path, e.Err)
+}
+
+func (e *StoreInspectError) Unwrap() error { return e.Err }
+
+func existingStoreDirs(dirs ...string) ([]string, error) {
 	var out []string
 	for _, d := range dirs {
-		if info, err := os.Stat(d); err == nil && info.IsDir() {
-			out = append(out, d)
+		info, err := os.Stat(d)
+		switch {
+		case err == nil:
+			if info.IsDir() {
+				out = append(out, d)
+			}
+		case errors.Is(err, fs.ErrNotExist):
+		default:
+			return nil, &StoreInspectError{Path: d, Err: err}
 		}
 	}
-	return out
+	return out, nil
+}
+
+// raftGroupStoreDirs lists the shard-<id> group directories directly under
+// the literal root (never a glob pattern: a root such as "db[1]" names
+// itself, not "db1"). A missing root has no groups; any other read error
+// is returned.
+func raftGroupStoreDirs(root string) ([]string, error) {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, &StoreInspectError{Path: root, Err: err}
+	}
+	var groups []string
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), "shard-") {
+			groups = append(groups, filepath.Join(root, e.Name()))
+		}
+	}
+	return existingStoreDirs(groups...)
 }

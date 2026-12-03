@@ -3,6 +3,7 @@ package database
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -267,6 +268,69 @@ func TestNodeEncryptedStoreDirs_DescribesRaftRecords(t *testing.T) {
 	want := map[string]bool{filepath.Join(ledger, "shard-1"): true, filepath.Join(bound, "shard-3"): true}
 	if !reflect.DeepEqual(got, want) || len(pebbleDirs) != 2 || fileDirs != nil {
 		t.Fatalf("dirs = %v, %v; want pebble %v and no file dirs", pebbleDirs, fileDirs, want)
+	}
+}
+
+// A Raft record's data root is a literal path, never a glob pattern: a
+// root named "db[1]" lists its own groups and never the neighbouring
+// "db1".
+func TestNodeEncryptedStoreDirs_RaftRootIsLiteral(t *testing.T) {
+	root := t.TempDir()
+	literal, neighbour := filepath.Join(root, "db[1]"), filepath.Join(root, "db1")
+	mkdirs(t, filepath.Join(literal, "shard-1"), filepath.Join(neighbour, "shard-2"))
+	f := &migrationFactory{described: map[string]*Binding{
+		"lit": {Backend: BackendRaft, DataRoot: literal, Encryptor: EncryptorNode, Raft: &RaftBinding{StateStorage: BackendPebble}},
+	}}
+	m := newMigrationManager(t, f, nil, []string{"lit"})
+	pebbleDirs, _, err := NodeEncryptedStoreDirs(context.Background(), m, "")
+	if err != nil {
+		t.Fatalf("NodeEncryptedStoreDirs: %v", err)
+	}
+	if want := []string{filepath.Join(literal, "shard-1")}; !reflect.DeepEqual(pebbleDirs, want) {
+		t.Fatalf("pebble dirs = %v, want %v", pebbleDirs, want)
+	}
+}
+
+// A store directory that cannot be inspected refuses the migration with a
+// *StoreInspectError; only a confirmed missing directory is skipped.
+func TestNodeEncryptedStoreDirs_InspectErrorsRefuse(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a mode-0 directory")
+	}
+	root := t.TempDir()
+	locked := filepath.Join(root, "locked")
+	peb, raftRoot := filepath.Join(locked, "p"), filepath.Join(root, "raft")
+	mkdirs(t, filepath.Join(peb, "pebble"), filepath.Join(raftRoot, "shard-1"))
+	for _, d := range []string{locked, raftRoot} {
+		if err := os.Chmod(d, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(d, 0o700) })
+	}
+	cases := map[string]*migrationFactory{
+		"pebble": {bindings: map[string]*Binding{
+			"peb": {Backend: BackendPebble, DataRoot: peb, Encryptor: EncryptorNode},
+		}},
+		"raft": {described: map[string]*Binding{
+			"ledger": {Backend: BackendRaft, DataRoot: raftRoot, Encryptor: EncryptorNode, Raft: &RaftBinding{StateStorage: BackendPebble}},
+		}},
+	}
+	for name, f := range cases {
+		t.Run(name, func(t *testing.T) {
+			var m *Manager
+			if name == "pebble" {
+				m = newMigrationManager(t, f, []string{"peb"}, nil)
+			} else {
+				m = newMigrationManager(t, f, nil, []string{"ledger"})
+			}
+			p, fd, err := NodeEncryptedStoreDirs(context.Background(), m, "")
+			if _, ok := errors.AsType[*StoreInspectError](err); !ok {
+				t.Fatalf("NodeEncryptedStoreDirs = %v, %v, %v; want *StoreInspectError", p, fd, err)
+			}
+			if !errors.Is(err, fs.ErrPermission) {
+				t.Fatalf("error %v does not unwrap to fs.ErrPermission", err)
+			}
+		})
 	}
 }
 
