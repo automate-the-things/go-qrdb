@@ -170,6 +170,12 @@ func (it *pebbleIterator) Value() []byte {
 	}
 	out := make([]byte, len(v))
 	copy(out, v)
+	// A value read across the seal is wiped, not served.
+	if err := it.seals.Readable(); err != nil {
+		clear(out)
+		it.sealed = err
+		return nil
+	}
 	return out
 }
 
