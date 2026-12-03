@@ -622,7 +622,13 @@ func (r *restServiceRegistry) applyQuota(svcs *DatabaseServices, tenantID string
 		out.Batch = newQuotaBatchService(out.Batch, r.accountant, tenantID, limit)
 	}
 	if out.Transaction != nil {
-		out.Transaction = newQuotaTransactionService(out.Transaction, r.accountant, tenantID, limit)
+		tx := newQuotaTransactionService(out.Transaction, r.accountant, tenantID, limit)
+		if svcs.KV != nil {
+			// The pre-quota KV reads a transactional delete's prior value,
+			// so the delete credits its bytes back.
+			tx.prior = svcs.KV
+		}
+		out.Transaction = tx
 	}
 	// TimeSeries and Vector engines write independent tenant payload (data
 	// points, embeddings + metadata) outside the KV/MVCC servicers, so they are
