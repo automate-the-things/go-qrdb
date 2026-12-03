@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -244,7 +245,9 @@ type StandaloneShardKeys interface {
 // StandaloneUnitCapture is one unit's logical dump.
 type StandaloneUnitCapture struct {
 	Unit BackupUnit
-	Data []byte
+	// Listed is the unit's databases at the capture's cut.
+	Listed []string
+	Data   []byte
 }
 
 // StandaloneCapture is one consistent point across every captured unit.
@@ -323,6 +326,42 @@ func (p *LocalUnitProvider) Units(ctx context.Context) ([]BackupUnit, error) {
 // Capture opens one snapshot per unit inside one fence, records the audit
 // trail offset there, releases the fence and streams every unit outside it.
 func (p *LocalUnitProvider) Capture(ctx context.Context, units []BackupUnit) (*StandaloneCapture, error) {
+	if units != nil {
+		out, _, err := p.capture(ctx, units)
+		return out, err
+	}
+	// A whole-node capture's membership is the node's units at the cut: a
+	// tenant or database created (or removed) between the listing and the
+	// fence changes it, and the capture is taken again.
+	for attempt := 1; ; attempt++ {
+		out, changed, err := p.capture(ctx, nil)
+		if !changed {
+			return out, err
+		}
+		if attempt == captureMembershipAttempts {
+			return nil, &BackupCreateError{Err: errors.New("the node's units kept changing during the capture")}
+		}
+	}
+}
+
+// captureMembershipAttempts bounds how often a whole-node capture is taken
+// again because the node's units changed before its fence.
+const captureMembershipAttempts = 3
+
+// membership is the names and listed databases of srcs, in order.
+func membership(srcs []StandaloneUnitSource) []string {
+	out := make([]string, 0, len(srcs))
+	for _, src := range srcs {
+		out = append(out, src.Unit.Name()+"\x00"+strings.Join(src.Unit.Databases, "\x00"))
+	}
+	sort.Strings(out)
+	return out
+}
+
+// capture is Capture of units, or of every unit of the node when units is
+// nil; changed reports a whole-node capture whose units changed between
+// their listing and the fence, which captured nothing.
+func (p *LocalUnitProvider) capture(ctx context.Context, units []BackupUnit) (_ *StandaloneCapture, changed bool, _ error) {
 	// serial is taken before the units are listed and their catalog records
 	// read: a restore holds it from the moment it creates a tenant until
 	// that tenant's catalog record is in, so a capture never lists a unit
@@ -339,7 +378,17 @@ func (p *LocalUnitProvider) Capture(ctx context.Context, units []BackupUnit) (*S
 	}()
 	srcs, err := p.sources(ctx, nil)
 	if err != nil {
-		return nil, err
+		return nil, false, err
+	}
+	whole := units == nil
+	if whole {
+		units = make([]BackupUnit, 0, len(srcs))
+		for _, src := range srcs {
+			u := src.Unit
+			u.Databases = nil
+			units = append(units, u)
+		}
+		sortUnits(units)
 	}
 	byName := make(map[string]StandaloneUnitSource, len(srcs))
 	for _, src := range srcs {
@@ -352,15 +401,15 @@ func (p *LocalUnitProvider) Capture(ctx context.Context, units []BackupUnit) (*S
 	for _, u := range units {
 		src, ok := byName[u.Name()]
 		if !ok {
-			return nil, &BackupUnitNotFoundError{Unit: u.Name()}
+			return nil, false, &BackupUnitNotFoundError{Unit: u.Name()}
 		}
 		if len(u.Databases) > 0 && !selectsDatabases(src) {
-			return nil, &BackupCreateError{Err: fmt.Errorf("unit %s cannot select databases", u.Name())}
+			return nil, false, &BackupCreateError{Err: fmt.Errorf("unit %s cannot select databases", u.Name())}
 		}
 		listed = append(listed, src.Unit.Databases)
 		src.Unit.Databases = u.Databases
 		if err := refuseDedicated(src); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		selected = append(selected, src)
 	}
@@ -375,20 +424,34 @@ func (p *LocalUnitProvider) Capture(ctx context.Context, units []BackupUnit) (*S
 		}
 		record, catErr := src.Catalog.ReadRecord(ctx)
 		if catErr != nil {
-			return nil, &BackupCreateError{Err: fmt.Errorf("unit %s: catalog record: %w", src.Unit.Name(), catErr)}
+			return nil, false, &BackupCreateError{Err: fmt.Errorf("unit %s: catalog record: %w", src.Unit.Name(), catErr)}
 		}
 		catalogs[i] = record
 	}
 
 	release, err := p.fence.Acquire(ctx)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	unfenced := release
 	release = func() {
 		unfenced()
 		serialHeld = false
 		p.serial.Unlock()
+	}
+	if whole {
+		// The fence holds every write that creates or removes a tenant or
+		// a database, so the units listed now are the units at the cut. A
+		// whole-node capture holds exactly those, or is taken again.
+		atCut, listErr := p.sources(ctx, nil)
+		if listErr != nil {
+			release()
+			return nil, false, listErr
+		}
+		if !slices.Equal(membership(atCut), membership(srcs)) {
+			release()
+			return nil, true, nil
+		}
 	}
 	snaps := make([]storage.Snapshot, 0, len(selected))
 	exported := make([][]byte, len(selected))
@@ -406,7 +469,7 @@ func (p *LocalUnitProvider) Capture(ctx context.Context, units []BackupUnit) (*S
 			if expErr != nil {
 				release()
 				closeAll()
-				return nil, &BackupCreateError{Err: fmt.Errorf("unit %s: %w", src.Unit.Name(), expErr)}
+				return nil, false, &BackupCreateError{Err: fmt.Errorf("unit %s: %w", src.Unit.Name(), expErr)}
 			}
 			exported[i] = data
 		}
@@ -418,7 +481,7 @@ func (p *LocalUnitProvider) Capture(ctx context.Context, units []BackupUnit) (*S
 		if snapErr != nil {
 			release()
 			closeAll()
-			return nil, snapErr
+			return nil, false, snapErr
 		}
 		snaps = append(snaps, sn)
 	}
@@ -430,7 +493,7 @@ func (p *LocalUnitProvider) Capture(ctx context.Context, units []BackupUnit) (*S
 		case !errors.Is(statErr, os.ErrNotExist):
 			release()
 			closeAll()
-			return nil, statErr
+			return nil, false, statErr
 		}
 	}
 	release()
@@ -442,23 +505,23 @@ func (p *LocalUnitProvider) Capture(ctx context.Context, units []BackupUnit) (*S
 		if snaps[i] != nil {
 			var dumpErr error
 			if storePart, dumpErr = dumpUnit(ctx, snaps[i], src); dumpErr != nil {
-				return nil, dumpErr
+				return nil, false, dumpErr
 			}
 		}
-		out.Units = append(out.Units, StandaloneUnitCapture{Unit: src.Unit, Data: encodeUnitParts(storePart, exported[i], catalogs[i])})
+		out.Units = append(out.Units, StandaloneUnitCapture{Unit: src.Unit, Listed: listed[i], Data: encodeUnitParts(storePart, exported[i], catalogs[i])})
 	}
 	if offset > 0 {
 		f, openErr := os.Open(p.auditPath)
 		if openErr != nil {
-			return nil, openErr
+			return nil, false, openErr
 		}
 		defer f.Close()
 		out.Audit = make([]byte, offset)
 		if _, readErr := io.ReadFull(f, out.Audit); readErr != nil {
-			return nil, readErr
+			return nil, false, readErr
 		}
 	}
-	return out, nil
+	return out, false, nil
 }
 
 // RestoreUnit imports data into the target unit, refusing a target that
@@ -1293,16 +1356,6 @@ func (s *BackupService) createStandaloneBackup(ctx context.Context, opts BackupO
 	if err != nil {
 		return nil, err
 	}
-	unitEnv := make([]*envelopeSetup, len(units))
-	for i, u := range units {
-		if u.Kind != BackupUnitTenant {
-			unitEnv[i] = envSetup
-			continue
-		}
-		if unitEnv[i], err = s.prepareEnvelope(ctx, opts); err != nil {
-			return nil, err
-		}
-	}
 
 	start := time.Now()
 	id := s.idGen()
@@ -1325,12 +1378,29 @@ func (s *BackupService) createStandaloneBackup(ctx context.Context, opts BackupO
 	}
 
 	scope := units
-	if len(opts.Databases) == 0 {
+	switch {
+	case len(opts.Tenants) == 0 && len(opts.Databases) == 0:
+		// A whole-node backup holds the units the node has at the capture's
+		// fence, not those listed before it: a tenant or database created
+		// or dropped in between is in the backup exactly when it is in the
+		// cut.
+		scope = nil
+	case len(opts.Databases) == 0:
 		scope = wholeUnits(units)
 	}
 	capture, err := s.units.Capture(ctx, scope)
 	if err != nil {
 		return fail(err)
+	}
+	unitEnv := make([]*envelopeSetup, len(capture.Units))
+	for i, uc := range capture.Units {
+		if uc.Unit.Kind != BackupUnitTenant {
+			unitEnv[i] = envSetup
+			continue
+		}
+		if unitEnv[i], err = s.prepareEnvelope(ctx, opts); err != nil {
+			return fail(err)
+		}
 	}
 
 	artifacts := make(map[uint64][]byte, len(capture.Units)+1)
@@ -1354,8 +1424,13 @@ func (s *BackupService) createStandaloneBackup(ctx context.Context, opts BackupO
 			wrapped = unitEnv[i].wrappedDEK
 		}
 		// The manifest records the unit's databases, so a later restore
-		// can select from a whole-unit capture.
-		if err := seal(unitEnv[i], uc.Unit.Kind, uc.Unit.TenantID, units[i].Databases, uc.Data, wrapped); err != nil {
+		// can select from a whole-unit capture: those listed at the cut
+		// for a whole unit, the selected ones otherwise.
+		dbs := uc.Listed
+		if len(opts.Databases) > 0 {
+			dbs = uc.Unit.Databases
+		}
+		if err := seal(unitEnv[i], uc.Unit.Kind, uc.Unit.TenantID, dbs, uc.Data, wrapped); err != nil {
 			return fail(err)
 		}
 		manifestUnits[len(manifestUnits)-1].SharedStore = uc.Unit.SharedStore
