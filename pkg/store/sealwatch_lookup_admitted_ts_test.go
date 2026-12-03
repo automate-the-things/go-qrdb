@@ -59,6 +59,33 @@ func TestPebbleStateMachine_LookupAdmittedTimeSeriesAcrossGateCloseFinishes(t *t
 				t.Fatalf("got metrics %v in the drain, want [cpu.usage]", metrics)
 			}
 		}},
+		{"timeseries.TSAggregateRequest", timeseries.TSAggregateRequest{Metric: "cpu.usage", Start: at.Add(-time.Second), End: at.Add(time.Second), Func: timeseries.AggSum, Interval: time.Minute}, func(t *testing.T, res interface{}) {
+			aggs, ok := res.([]timeseries.AggResult)
+			if !ok {
+				t.Fatalf("Lookup result = %T, want []timeseries.AggResult", res)
+			}
+			if len(aggs) != 1 || aggs[0].Value != 1.5 || aggs[0].Count != 1 {
+				t.Fatalf("got aggregates %v in the drain, want one sum of 1.5 over 1 point", aggs)
+			}
+		}},
+		{"timeseries.TSRichQueryRequest", timeseries.TSRichQueryRequest{Request: &timeseries.QueryRequest{Metric: "cpu.usage", StartTime: at.Add(-time.Second), EndTime: at.Add(time.Second)}}, func(t *testing.T, res interface{}) {
+			rich, ok := res.(*timeseries.QueryResult)
+			if !ok {
+				t.Fatalf("Lookup result = %T, want *timeseries.QueryResult", res)
+			}
+			if len(rich.Points) != 1 || rich.Points[0].Value != 1.5 {
+				t.Fatalf("got rich result %+v in the drain, want the one point written", rich)
+			}
+		}},
+		{"timeseries.TSGetRetentionRequest", timeseries.TSGetRetentionRequest{Metric: "cpu.usage"}, func(t *testing.T, res interface{}) {
+			policy, ok := res.(*timeseries.RetentionPolicy)
+			if !ok {
+				t.Fatalf("Lookup result = %T, want *timeseries.RetentionPolicy", res)
+			}
+			if policy == nil || policy.Duration != time.Hour {
+				t.Fatalf("got retention %+v in the drain, want the 1h policy set", policy)
+			}
+		}},
 	}
 	for _, q := range queries {
 		t.Run(q.name, func(t *testing.T) {
@@ -72,6 +99,7 @@ func TestPebbleStateMachine_LookupAdmittedTimeSeriesAcrossGateCloseFinishes(t *t
 			defer func() { _ = s.Close(context.Background()) }()
 			defer gate.Reopen()
 			applyExtEntries(t, s, []sm.Entry{{Index: 1, Cmd: mustEncode(protocol.EncodeTSWrite("cpu.usage", at.UnixNano(), 1.5, nil))}})
+			applyExtEntries(t, s, []sm.Entry{{Index: 2, Cmd: mustEncode(protocol.EncodeTSSetRetention("cpu.usage", int64(time.Hour), 0, 0))}})
 
 			var closed bool
 			lookupAdmittedHook = func() {
