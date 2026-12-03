@@ -164,3 +164,78 @@ func TestPebbleStorage_AdmittedWritesRefusedAfterDrainTimeoutSeal(t *testing.T) 
 		}
 	}
 }
+
+// TestPebbleStorage_AdmittedDecisionReadsRefusedAfterDrainTimeoutSeal: once a
+// drain timeout seals the barrier with an admission live, CompareAndSwap and
+// an unbounded DeleteRange on the admitted view refuse alike whatever the
+// store holds, so neither answers whether a key exists or matches.
+func TestPebbleStorage_AdmittedDecisionReadsRefusedAfterDrainTimeoutSeal(t *testing.T) {
+	b := newRealSealBarrierDrain(t, -1)
+	cfg := pebblestore.DefaultConfig(t.TempDir())
+	cfg.FS = pebblestore.WrapVFS(vfs.Default, atrest.New(b).Wrap)
+	s, err := pebblestore.New(cfg)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	if err := s.Set([]byte("k"), []byte("v")); err != nil {
+		t.Fatalf("Set k: %v", err)
+	}
+	if err := s.Set([]byte("p/1"), []byte("1")); err != nil {
+		t.Fatalf("Set p/1: %v", err)
+	}
+
+	adm, err := s.Admit()
+	if err != nil {
+		t.Fatalf("Admit: %v", err)
+	}
+	defer adm.Done()
+	view := s.Admitted(adm)
+
+	if err := b.Seal(); err == nil {
+		t.Fatal("Seal with an admission live and no drain wait = nil; want a drain timeout")
+	}
+	if !b.IsSealed() {
+		t.Fatal("the barrier is not sealed after a drain timeout")
+	}
+
+	ctx := context.Background()
+	var refused *pebblestore.SealedError
+	for _, tc := range []struct {
+		name          string
+		key, expected []byte
+	}{
+		{"missing key", []byte("absent"), []byte("v")},
+		{"mismatched value", []byte("k"), []byte("x")},
+		{"matching value", []byte("k"), []byte("v")},
+	} {
+		ok, err := view.CompareAndSwap(ctx, tc.key, tc.expected, []byte("w"))
+		if ok || !errors.As(err, &refused) {
+			t.Fatalf("admitted CompareAndSwap (%s) on a sealed barrier = %v, %v; want false and a *SealedError", tc.name, ok, err)
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		start []byte
+	}{
+		{"empty range", []byte("zzz")},
+		{"populated range", []byte("p/")},
+	} {
+		if err := view.DeleteRange(tc.start, nil); !errors.As(err, &refused) {
+			t.Fatalf("admitted unbounded DeleteRange (%s) on a sealed barrier = %v; want a *SealedError", tc.name, err)
+		}
+	}
+	adm.Done()
+
+	if err := b.Unseal(ctx, seal.MustCredentials(ctx, []byte(barrierSealPassphrase))); err != nil {
+		t.Fatalf("Unseal: %v", err)
+	}
+	for k, want := range map[string]string{"k": "v", "p/1": "1"} {
+		if v, err := s.Get([]byte(k)); err != nil || string(v) != want {
+			t.Fatalf("Get %s after unseal = %q, %v; want %q: a refused write reached the database", k, v, err, want)
+		}
+	}
+	if v, err := s.Get([]byte("absent")); err != nil || v != nil {
+		t.Fatalf("Get absent after unseal = %q, %v; want nothing: a refused write reached the database", v, err)
+	}
+}

@@ -209,6 +209,16 @@ func (s *PebbleStorage) lease() (*Admission, func(), error) {
 	if s.adm != nil {
 		err := s.holds(s.adm)
 		if err == nil {
+			// A drain that timed out seals the barrier with this
+			// admission still live: refuse before CompareAndSwap or
+			// DeleteRange reads the store, so no decision read answers
+			// differently for present and absent data once sealed. A
+			// gate that is only closed (draining) still lets it through.
+			if s.seals != nil {
+				if sealed := s.seals.sealedOrEpisode(); sealed != nil {
+					return nil, nil, sealed
+				}
+			}
 			return s.adm, func() {}, nil
 		}
 		var refused *AdmissionError
