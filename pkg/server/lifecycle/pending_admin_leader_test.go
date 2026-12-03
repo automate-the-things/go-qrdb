@@ -202,6 +202,34 @@ func TestCompletePendingTenantAdmin_OnceFailsOnOtherErrors(t *testing.T) {
 	}
 }
 
+// TestCompletePendingTenantAdmin_OncePastTheDeadlineIsPending is a Shamir
+// init whose barrier has committed and whose one completion attempt is
+// stalled by raft until the request's deadline: the attempt answers
+// tenant.ErrTenantAdminPending, so the init still returns its holder
+// certificates, and the record stays for the next unseal or status read.
+func TestCompletePendingTenantAdmin_OncePastTheDeadlineIsPending(t *testing.T) {
+	users, roles := newRealUserAndRole(t)
+	stalled := &stalledRoleServicer{RoleServicer: roles, entered: make(chan struct{}), release: make(chan struct{})}
+	defer close(stalled.release)
+	pending := tenantadmin.NewKVStore(kvstore.NewMemoryKVStore())
+	putPending(t, pending, "acme", "admin", spkiThumbprint(t))
+	n, leadership := homeGroupNode(pending, users, stalled, time.Minute)
+	leadership.leads.Store(true)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		<-stalled.entered
+		cancel() // the request's deadline comes while raft is stalled
+	}()
+	if err := n.completePendingTenantAdmin(discardLog())(ctx, "acme", tenant.AdminCompletionOnce); !errors.Is(err, tenant.ErrTenantAdminPending) {
+		t.Fatalf("the completion = %v; want tenant.ErrTenantAdminPending", err)
+	}
+	if got, err := pending.Get(context.Background(), "acme"); err != nil || got == nil {
+		t.Fatalf("pending after the cut-short attempt = %v, %v; want the record kept", got, err)
+	}
+}
+
 // TestCompletePendingTenantAdmin_ALaterTriggerFinishesAPendingOnce is the
 // rest of a Shamir init: the init's attempt leaves the record, the holders
 // unseal the other nodes, the home group elects this node, and the next
