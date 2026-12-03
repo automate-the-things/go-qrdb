@@ -23,9 +23,10 @@ import (
 	"testing"
 	"time"
 
+	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
+
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/authfactors"
-	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 )
 
 // ---------------------------------------------------------------------------
