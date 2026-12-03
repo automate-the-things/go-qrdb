@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"sort"
 	"sync"
 
@@ -412,6 +413,12 @@ func (u *StandaloneUnits) Sources(ctx context.Context, create []service.BackupUn
 				continue
 			}
 			listed, err := dedicated(ctx, id)
+			if errors.Is(err, ErrTenantBackupInProgress) && tenants[i].Store != nil {
+				// A capture re-lists its sources under its own write
+				// fence, which refuses the database service's home
+				// admission; the home store's catalog is the same list.
+				listed, err = homeCatalogDedicated(tenants[i].Store, id)
+			}
 			if err != nil {
 				return nil, err
 			}

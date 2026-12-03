@@ -2,8 +2,10 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/mvcc"
@@ -192,8 +194,23 @@ func TenantShardSources(ctx context.Context, reg *TenantHostRegistry, existing [
 		if shared {
 			src.Shard = sharedStorePart{store: hooks.SharedStore, tenantID: id, watermark: hooks.SharedWatermark, written: new([][]byte)}
 		}
+		if hooks.Home != nil {
+			home, err := hooks.Home(ctx, id)
+			if err != nil {
+				return src, &TenantHostError{TenantID: id, Op: "home store", Err: err}
+			}
+			src.Store = home
+		}
 		if hooks.Databases != nil {
 			dbs, err := hooks.Databases(ctx, id)
+			if err != nil && errors.Is(err, ErrTenantBackupInProgress) && src.Store != nil {
+				// A capture lists its units again under its own write
+				// fence, which the node's database service is not
+				// admitted through: the tenant's catalog records are read
+				// from its home store directly, which the fence holds
+				// still.
+				dbs, err = homeCatalogDatabases(src.Store, id)
+			}
 			if err != nil {
 				return src, &TenantHostError{TenantID: id, Op: "list databases", Err: err}
 			}
@@ -203,13 +220,6 @@ func TenantShardSources(ctx context.Context, reg *TenantHostRegistry, existing [
 			if hooks.Open != nil {
 				src.OpenDatabases = openEach(id, hooks.Open)
 			}
-		}
-		if hooks.Home != nil {
-			home, err := hooks.Home(ctx, id)
-			if err != nil {
-				return src, &TenantHostError{TenantID: id, Op: "home store", Err: err}
-			}
-			src.Store = home
 		}
 		if hooks.Records != nil {
 			src.Catalog = tenantUnitCatalog{records: hooks.Records, tenantID: id}
@@ -310,6 +320,63 @@ type TenantUnitHooks struct {
 // catalog's key beneath the tenant.HomeName keyspace of the barrier.
 func HomeCatalogKey(tenantID, name string) []byte {
 	return []byte(tenant.HomeName + "/" + database.CatalogKey(tenantID, name))
+}
+
+// homeCatalogDatabases lists a tenant's databases from the catalog records
+// in its home store (HomeCatalogKey), with tenant.DefaultDatabase, sorted:
+// the list SystemDatabaseLister answers through the database service.
+func homeCatalogDatabases(home storage.Reader, tenantID string) ([]string, error) {
+	prefix := HomeCatalogKey(tenantID, "")
+	upper := append(append([]byte(nil), prefix...), 0xff)
+	it := home.NewIterator(&storage.IteratorOptions{LowerBound: prefix, UpperBound: upper})
+	defer func() { _ = it.Close() }()
+	seen := map[string]bool{tenant.DefaultDatabase: true}
+	out := []string{tenant.DefaultDatabase}
+	for ok := it.SeekToFirst(); ok && it.Valid(); ok = it.Next() {
+		name := string(it.Key()[len(prefix):])
+		if name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		out = append(out, name)
+	}
+	if err := it.Error(); err != nil {
+		return nil, err
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+// homeCatalogDedicated lists, sorted, the tenant's databases whose catalog
+// records in its home store (HomeCatalogKey) say they are served from their
+// own node-local store: the list DedicatedDatabaseLister answers through the
+// database service, read without the home admission a backup's write fence
+// refuses.
+func homeCatalogDedicated(home storage.Reader, tenantID string) ([]string, error) {
+	prefix := HomeCatalogKey(tenantID, "")
+	upper := append(append([]byte(nil), prefix...), 0xff)
+	it := home.NewIterator(&storage.IteratorOptions{LowerBound: prefix, UpperBound: upper})
+	defer func() { _ = it.Close() }()
+	var out []string
+	for ok := it.SeekToFirst(); ok && it.Valid(); ok = it.Next() {
+		var meta database.DatabaseMeta
+		if err := json.Unmarshal(it.Value(), &meta); err != nil {
+			return nil, fmt.Errorf("server: tenant %s catalog record %q: %w", tenantID, it.Key(), err)
+		}
+		name := meta.Name
+		if name == "" {
+			name = string(it.Key()[len(prefix):])
+		}
+		cfg := database.DatabaseConfig{Backend: meta.Backend, DataDir: meta.DataDir, Barrier: meta.Barrier}
+		if servesFromNodeLocalStore(&cfg) {
+			out = append(out, name)
+		}
+	}
+	if err := it.Error(); err != nil {
+		return nil, err
+	}
+	sort.Strings(out)
+	return out, nil
 }
 
 // openEach returns a StandaloneUnitSource.OpenDatabases that opens each
