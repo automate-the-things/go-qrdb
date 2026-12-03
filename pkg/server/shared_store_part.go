@@ -34,6 +34,37 @@ type sharedStorePart struct {
 	store     storage.Storage
 	tenantID  string
 	watermark *service.StandaloneStoreWatermark
+	// written, when set, collects the keys every committed WriteKeys put
+	// into the shared store, so RevertImport can take a failed restore's
+	// records back out (#1777).
+	written *[][]byte
+}
+
+// RevertImport deletes every record this part's imports wrote into the
+// shared store and has the running engine reload its index definitions, so
+// a restore that fails after its shared-store records committed leaves none
+// of them behind. The restore's emptiness check found none of those keys in
+// the store, so deleting them restores the store as it was.
+func (p sharedStorePart) RevertImport(context.Context) error {
+	if p.written == nil || len(*p.written) == 0 {
+		return nil
+	}
+	batch := p.store.Batch()
+	defer func() { _ = batch.Close() }()
+	for _, k := range *p.written {
+		if err := batch.Delete(k); err != nil {
+			_ = batch.Rollback()
+			return err
+		}
+	}
+	if err := batch.Commit(); err != nil {
+		return err
+	}
+	*p.written = nil
+	if p.watermark != nil && p.watermark.Reload != nil {
+		return p.watermark.Reload()
+	}
+	return nil
 }
 
 var errSharedStoreRecord = errors.New("shared store part: truncated record")
@@ -130,6 +161,11 @@ func (p sharedStorePart) WriteKeys(ctx context.Context, kvs []service.ShardKeyVa
 	}
 	if err := batch.Commit(); err != nil {
 		return err
+	}
+	if p.written != nil {
+		for _, kv := range kvs {
+			*p.written = append(*p.written, append([]byte(nil), kv.Key...))
+		}
 	}
 	if p.watermark != nil && p.watermark.Reload != nil {
 		return p.watermark.Reload()

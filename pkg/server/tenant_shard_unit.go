@@ -190,7 +190,7 @@ func TenantShardSources(ctx context.Context, reg *TenantHostRegistry, existing [
 			Created: created,
 		}
 		if shared {
-			src.Shard = sharedStorePart{store: hooks.SharedStore, tenantID: id, watermark: hooks.SharedWatermark}
+			src.Shard = sharedStorePart{store: hooks.SharedStore, tenantID: id, watermark: hooks.SharedWatermark, written: new([][]byte)}
 		}
 		if hooks.Databases != nil {
 			dbs, err := hooks.Databases(ctx, id)
@@ -357,6 +357,22 @@ func (c tenantUnitCatalog) ReadRecord(ctx context.Context) ([]byte, error) {
 
 func (c tenantUnitCatalog) RestoreRecord(ctx context.Context, record []byte) error {
 	return c.records.RestoreTenantRecord(ctx, c.tenantID, record)
+}
+
+// TenantCatalogRecordRemover is a tenant catalog that removes a tenant's
+// record: a restore that created the tenant and then failed takes back the
+// record it wrote.
+type TenantCatalogRecordRemover interface {
+	RemoveTenantRecord(ctx context.Context, tenantID string) error
+}
+
+// RemoveRecord removes the unit's tenant record from the catalog.
+func (c tenantUnitCatalog) RemoveRecord(ctx context.Context) error {
+	rm, ok := c.records.(TenantCatalogRecordRemover)
+	if !ok {
+		return fmt.Errorf("tenant %s: the tenant catalog cannot remove a record", c.tenantID)
+	}
+	return rm.RemoveTenantRecord(ctx, c.tenantID)
 }
 
 // TenantDatabasePrefix returns the key prefixes a tenant's database sits
