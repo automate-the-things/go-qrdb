@@ -163,6 +163,46 @@ func TestTenantEncryptedStoreDirs_ListsOnlyTheTenantsLocalStores(t *testing.T) {
 	}
 }
 
+// A record whose drop has not finished still owns its store: the
+// migration lists it, or the store would stay under the old barrier key.
+func TestEncryptedStoreDirs_ListsDroppingRecords(t *testing.T) {
+	root := t.TempDir()
+	node, tenant := filepath.Join(root, "n"), filepath.Join(root, "t")
+	mkdirs(t, filepath.Join(node, "pebble"), filepath.Join(tenant, "pebble"))
+	f := &migrationFactory{bindings: map[string]*Binding{
+		"node":   {Database: "node", Backend: BackendPebble, DataRoot: node, Encryptor: EncryptorNode},
+		"tenant": {TenantID: "acme", Database: "tenant", Backend: BackendPebble, DataRoot: tenant, Encryptor: EncryptorTenant},
+	}}
+	m := newMigrationManager(t, f, nil, nil)
+	cat, err := m.catalog("test")
+	if err != nil {
+		t.Fatalf("catalog: %v", err)
+	}
+	for _, name := range []string{"node", "tenant"} {
+		if err := cat.Create(context.Background(), DatabaseMeta{Name: name, Incarnation: "i-" + name, Backend: BackendMemory, Dropping: true}); err != nil {
+			t.Fatalf("record %s: %v", name, err)
+		}
+	}
+	if metas, err := m.ListRecords(context.Background()); err != nil || len(metas) != 0 {
+		t.Fatalf("ListRecords = %v, %v; want dropping records left out", metas, err)
+	}
+
+	pebbleDirs, _, err := NodeEncryptedStoreDirs(context.Background(), m, "")
+	if err != nil {
+		t.Fatalf("NodeEncryptedStoreDirs: %v", err)
+	}
+	if want := []string{filepath.Join(node, "pebble")}; !reflect.DeepEqual(pebbleDirs, want) {
+		t.Fatalf("node pebble dirs = %v, want %v", pebbleDirs, want)
+	}
+	pebbleDirs, _, err = TenantEncryptedStoreDirs(context.Background(), m, "acme")
+	if err != nil {
+		t.Fatalf("TenantEncryptedStoreDirs: %v", err)
+	}
+	if want := []string{filepath.Join(tenant, "pebble")}; !reflect.DeepEqual(pebbleDirs, want) {
+		t.Fatalf("tenant pebble dirs = %v, want %v", pebbleDirs, want)
+	}
+}
+
 // A store the migration cannot move is refused, naming the database.
 func TestNodeEncryptedStoreDirs_RefusesUnmovableStores(t *testing.T) {
 	root := t.TempDir()

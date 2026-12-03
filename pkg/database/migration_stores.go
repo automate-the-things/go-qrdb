@@ -109,7 +109,10 @@ func encryptedStoreDirs(ctx context.Context, m *Manager, walDir string, keep fun
 // factory materializes no group store of its own, yet a group's state store
 // is encrypted at rest by its binding's encryptor all the same.
 func (m *Manager) migrationBindings(ctx context.Context) ([]*Binding, error) {
-	bindings, err := m.RecordBindings(ctx)
+	// A record whose drop has not finished still owns its store: it is
+	// migrated with the rest, or a later drop retry would meet a store
+	// left under the old barrier key.
+	bindings, err := m.recordBindings(ctx, true)
 	if err != nil {
 		return nil, err
 	}
@@ -121,7 +124,7 @@ func (m *Manager) migrationBindings(ctx context.Context) ([]*Binding, error) {
 	for _, b := range bindings {
 		seen[keyFor(b.TenantID, b.Database)] = true
 	}
-	metas, err := m.ListRecords(ctx)
+	metas, err := m.listRecords(ctx, true)
 	if err != nil {
 		return nil, err
 	}
