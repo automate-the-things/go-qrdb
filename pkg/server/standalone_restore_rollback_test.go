@@ -9,6 +9,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/volume"
 )
 
 // memTenantCatalog is an in-memory tenant catalog. failRestore makes
@@ -135,5 +136,43 @@ func TestStandaloneRestore_BarrierTenantFailedOpenLeavesNoResidue(t *testing.T) 
 	}
 	if cat.has("acme") {
 		t.Fatal("the failed restore left the tenant's TenantInfo in the catalog")
+	}
+}
+
+// TestStandaloneTenantHooks_DiscardReleasesTheTenantFully creates a tenant
+// as a restore does and discards it: the barrier is gone and the volume
+// assignment (with its capacity reservation) is released, as DestroyTenant
+// leaves them, so nothing of the failed restore's tenant remains.
+func TestStandaloneTenantHooks_DiscardReleasesTheTenantFully(t *testing.T) {
+	ctx := context.Background()
+	reg := newVolumePooledRegistry(t)
+	hosts := NewTenantHostRegistry(reg, &lookupDataRootSource{registry: reg}, volTestLogger())
+	t.Cleanup(func() { _ = hosts.CloseAll() })
+	allocAny, ok := testVolumeAllocators.Load(reg)
+	if !ok {
+		t.Fatal("no allocator for the registry")
+	}
+	alloc := allocAny.(volume.Allocator)
+	hooks := StandaloneTenantHooks(reg, hosts)
+
+	if err := hooks.Create(ctx, "acme"); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if _, err := alloc.Resolve(ctx, "acme"); err != nil {
+		t.Fatalf("Resolve after Create: %v", err)
+	}
+	if err := hooks.Discard(ctx, "acme"); err != nil {
+		t.Fatalf("Discard: %v", err)
+	}
+	if _, err := reg.GetTenant("acme"); err == nil {
+		t.Fatal("the discarded tenant's barrier is still registered")
+	}
+	var notFound *volume.AssignmentNotFoundError
+	if _, err := alloc.Resolve(ctx, "acme"); !errors.As(err, &notFound) {
+		t.Fatalf("Resolve after Discard = %v, want AssignmentNotFoundError (assignment and reservation released)", err)
+	}
+	// A tenant created again under the id starts clean.
+	if err := hooks.Create(ctx, "acme"); err != nil {
+		t.Fatalf("Create after Discard: %v", err)
 	}
 }
