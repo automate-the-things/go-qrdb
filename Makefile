@@ -31,6 +31,8 @@ GOTEST_TIMEOUT ?= 30m
 GOTEST        := $(GO) test -race -count=1 -v -timeout=$(GOTEST_TIMEOUT)
 # COVER_GOTEST omits -count=1 so unchanged packages replay their cached result and coverage profile.
 COVER_GOTEST  := $(GO) test -race -v -timeout=$(GOTEST_TIMEOUT)
+# FIPS_GOTEST omits -race: the coverage legs carry the race detector, the FIPS legs only the module (DS-11231).
+FIPS_GOTEST   := $(GO) test -count=1 -v -timeout=$(GOTEST_TIMEOUT)
 # INT_GOTEST omits -race for the integration suites; INT_PARALLEL is the per-feature -parallel, one per transport.
 INT_PARALLEL  ?= 5
 INT_GOTEST    := $(GO) test -count=1 -v -timeout=$(GOTEST_TIMEOUT) -parallel $(INT_PARALLEL)
@@ -481,7 +483,21 @@ UNIT_LEG_sdk-transport := ./transport/...
 UNIT_ROOT_LEGS := tenant-lifecycle tenant seal-barrier seal server-raft server auth service api-keys
 UNIT_SDK_LEGS  := sdk-transport
 UNIT_LEGS      := $(UNIT_ROOT_LEGS) rest $(UNIT_SDK_LEGS) sdk
-FIPS_LEGS      := $(UNIT_LEGS)
+
+# FIPS legs run the crypto packages only, under GODEBUG=fips140=only and without -race (DS-11231, 2026-12-03).
+# sdk-crypto runs in the SDK module ($(SDK_DIR)); the others in the root module.
+FIPS_LEG_PKGS_seal       := ./pkg/seal/...
+FIPS_LEG_PKGS_crypto     := ./pkg/crypto/... ./pkg/keywrap/... ./pkg/dek/... ./pkg/cakey/... ./pkg/cert/... \
+                            ./pkg/certenroll/... ./pkg/clusterca/... ./pkg/clusterkeys/... ./pkg/clusterseal/... \
+                            ./pkg/clustertls/... ./pkg/clienttrust/... ./pkg/trustanchor/... ./pkg/keydelivery/... \
+                            ./pkg/initproof/... ./pkg/pin/... ./pkg/barrierinit/... ./pkg/ceremony/... \
+                            ./pkg/credentials/... ./pkg/authfactors/... ./pkg/auth/... ./pkg/secret/... ./pkg/atrest/...
+FIPS_LEG_PKGS_sdk-crypto := ./transport/internal/peertls/...
+FIPS_SDK_LEGS  := sdk-crypto
+FIPS_LEGS      := seal crypto $(FIPS_SDK_LEGS)
+fips-leg-dir   = $(if $(filter $(1),$(FIPS_SDK_LEGS)),$(SDK_DIR),.)
+fips-leg-check = case " $(FIPS_LEGS) " in *" $(1) "*) ;; \
+	*) echo "FIPS_LEG must be one of: $(FIPS_LEGS)" >&2; exit 2 ;; esac
 
 # Helpers for the unit legs: module directory, leg check, test filter and taken packages.
 unit-leg-dir = $(if $(filter $(1),$(UNIT_SDK_LEGS) sdk),$(SDK_DIR),.)
@@ -491,11 +507,23 @@ unit-leg-filter = $(if $(UNIT_RUN_$(1)),-run '$(UNIT_RUN_$(1))') \
 	$(if $(UNIT_SKIP_$(1)),-skip '$(UNIT_SKIP_$(1))')
 unit-leg-taken = $(GO) list $(TAG_FLAG) $(foreach l,$(if $(filter $(1),sdk),$(UNIT_SDK_LEGS),$(UNIT_ROOT_LEGS)),$(UNIT_LEG_$(l)))
 
-# print-fips-leg-filter prints the -run and -skip patterns FIPS_LEG passes to go test.
+# print-fips-leg-filter prints the package patterns FIPS_LEG passes to go test, one per line,
+# relative to the leg's module directory (print-fips-leg-dir).
 .PHONY: print-fips-leg-filter
 print-fips-leg-filter:
-	@$(call unit-leg-check,$(FIPS_LEG),FIPS_LEG)
-	@printf 'run=%s\nskip=%s\n' '$(UNIT_RUN_$(FIPS_LEG))' '$(UNIT_SKIP_$(FIPS_LEG))'
+	@$(call fips-leg-check,$(FIPS_LEG))
+	@printf '%s\n' $(FIPS_LEG_PKGS_$(FIPS_LEG))
+
+.PHONY: print-fips-leg-dir
+print-fips-leg-dir:
+	@$(call fips-leg-check,$(FIPS_LEG))
+	@printf '%s\n' '$(call fips-leg-dir,$(FIPS_LEG))'
+
+# print-unit-leg-filter prints the -run and -skip patterns UNIT_LEG passes to go test.
+.PHONY: print-unit-leg-filter
+print-unit-leg-filter:
+	@$(call unit-leg-check,$(UNIT_LEG),UNIT_LEG)
+	@printf 'run=%s\nskip=%s\n' '$(UNIT_RUN_$(UNIT_LEG))' '$(UNIT_SKIP_$(UNIT_LEG))'
 
 .PHONY: print-fips-legs
 print-fips-legs:
@@ -522,10 +550,8 @@ print-unit-leg-packages:
 
 .PHONY: test-fips-leg
 test-fips-leg:
-	@$(call unit-leg-check,$(FIPS_LEG),FIPS_LEG)
-	$(if $(filter rest,$(FIPS_LEG)),$(MAKE) --no-print-directory test-clusterproof)
-	pkgs=$$($(MAKE) -s --no-print-directory print-unit-leg-packages UNIT_LEG=$(FIPS_LEG)) && \
-		cd $(call unit-leg-dir,$(FIPS_LEG)) && $(GOTEST) $(TAG_FLAG) $(call unit-leg-filter,$(FIPS_LEG)) $$pkgs
+	@$(call fips-leg-check,$(FIPS_LEG))
+	cd $(call fips-leg-dir,$(FIPS_LEG)) && $(FIPS_GOTEST) $(TAG_FLAG) $(FIPS_LEG_PKGS_$(FIPS_LEG))
 
 # Unit tests of the cluster proof harness, a separate module under the clusterproof tag.
 .PHONY: test-clusterproof
@@ -868,20 +894,6 @@ test-sql: test-sql-provider test-sql-engine test-sql-mysql test-sql-pgsql test-s
 .PHONY: test-sdk
 test-sdk:
 	cd $(SDK_DIR) && $(GOTEST) $(TAG_FLAG) ./...
-
-# test-sdk-leg runs one SDK_LEG of test-sdk; TEST_SDK_LEGS together are exactly `make test-sdk`.
-TEST_SDK_LEGS := $(UNIT_SDK_LEGS) sdk
-
-.PHONY: print-test-sdk-legs
-print-test-sdk-legs:
-	@printf '%s\n' $(TEST_SDK_LEGS)
-
-.PHONY: test-sdk-leg
-test-sdk-leg:
-	@case " $(TEST_SDK_LEGS) " in *" $(SDK_LEG) "*) ;; \
-		*) echo "SDK_LEG must be one of: $(TEST_SDK_LEGS)" >&2; exit 2 ;; esac
-	pkgs=$$($(MAKE) -s --no-print-directory print-unit-leg-packages UNIT_LEG=$(SDK_LEG)) && \
-		cd $(SDK_DIR) && $(GOTEST) $(TAG_FLAG) $(call unit-leg-filter,$(SDK_LEG)) $$pkgs
 
 # The qrdbd integration-test harness, run on its own.
 .PHONY: test-testutil-qrdbdharness

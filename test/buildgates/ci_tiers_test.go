@@ -229,14 +229,14 @@ var scheduleAllowed = map[string]bool{
 // (v1.24) is PR tier: it decides whether a pull request is docs-only, and lint
 // and image need it. lint, lint-gates (v1.27.0) and preflight stay PR tier
 // because make lint-gates and make check-public-releasable read docs too; image (#1046),
-// the unit-suite jobs (coverage, test-clusterproof, coverage-fts, test-tags
-// and test-sdk, ruling 211) and test-typescript build and test nothing a
+// the unit-suite jobs (coverage, test-clusterproof, coverage-fts and
+// test-tags, ruling 211) and test-typescript build and test nothing a
 // docs-only pull request changes (DS-3160). clusterproof-soak (#1619) is its
 // own clusterproof tier: the nightly events run it, and so does a pull request
 // preflight selects, whose skip the gate must not excuse.
 var (
 	prTierJobs           = []string{changesJob, "lint", "lint-gates"}
-	codeTierJobs         = []string{"test-typescript", "image", "coverage", "coverage-merge", "test-clusterproof", "coverage-fts", "test-tags", "test-sdk", featureClusterJob}
+	codeTierJobs         = []string{"test-typescript", "image", "coverage", "coverage-merge", "test-clusterproof", "coverage-fts", "test-tags", featureClusterJob}
 	fullTierJobs         = []string{"integration-standalone", featureJob, fipsJob}
 	nightlyTierJobs      = []string{"soak"}
 	clusterproofTierJobs = []string{"clusterproof-soak"}
