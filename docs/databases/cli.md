@@ -257,7 +257,7 @@ Absent, the server's default database (`system`) is used.
 The same verbs and flags as the tenant forms in
 [../shamir-custody/cli.md](../shamir-custody/cli.md), taking `--database <name>`
 in place of `--tenant-id`; rekey and revocation are authorized by RBAC and take
-no `--so-pin`. The database is resolved in the caller's tenant.
+no `--so-pin-file`. The database is resolved in the caller's tenant.
 
 ```bash
 qrdb database create vault --backend file --data-dir <install-dir>/vault \
