@@ -102,6 +102,10 @@ func TestBackupRestore_CLI_StandaloneTenantsAndDatabases(t *testing.T) {
 
 		// A barrier-isolated tenant with data in its own store.
 		cert, keyPath := createTenantWithAdminCert(t, src, proto, tenantID, "Backup Tenant", "barrier", true, tenantID+"-admin")
+		// The admin's account (and its mTLS binding) completes after the
+		// create answers: wait for it, as the other tenant CLI tests do,
+		// before the tenant's first write.
+		awaitTenantAdminID(t, src.restPort, tenantID, mtlsHTTPClientFromFiles(t, src.ca, cert, keyPath, 15*time.Second))
 		tconn := tenantCLIArgsForProto(src, proto, cert, keyPath)
 		if out, err := runCLI(t, src.cli, append(tconn, "kv", "put", "tenant-key", "tenant-value")...); err != nil {
 			t.Fatalf("[%s] tenant kv put: %v\noutput: %s", proto.name, err, out)
