@@ -115,11 +115,21 @@ func NodeSealProbe(barrier SealedWindowProbe, cs ClusterSeal) SealedWindowProbe 
 // barrier; a node cut off from the seal records, or not yet confirmed, is
 // *clusterseal.SealStateUnconfirmedError. Listeners with no sealed-window
 // middleware of their own -- the per-database etcd listener -- refuse with it.
+// A probe that reports the node closed but unconfirmed refuses it even with
+// no cluster seal behind it: an embedded node whose restart release check has
+// not yet admitted it reports exactly that.
 func (s *Server) nodeRefusal() error {
-	if sealed, unconfirmed := sealedwindow.Sample(s.opts.sealedWindowProbe); sealed && !unconfirmed {
+	sealed, unconfirmed := sealedwindow.Sample(s.opts.sealedWindowProbe)
+	if sealed && !unconfirmed {
 		return &clusterseal.SealedError{Barrier: clusterseal.NodeBarrier()}
 	}
-	return clusterSealNodeRefusal(s.opts.clusterSeal)
+	if err := clusterSealNodeRefusal(s.opts.clusterSeal); err != nil {
+		return err
+	}
+	if sealed {
+		return &clusterseal.SealStateUnconfirmedError{}
+	}
+	return nil
 }
 
 // clusterSealNodeRefusal returns why cs refuses this node, or nil while it
