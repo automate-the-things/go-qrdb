@@ -231,7 +231,7 @@ const dispatchTarget = "integration-test-feature"
 
 // shardTarget runs a list of features, each through dispatchTarget on a host
 // or `make integration-test IT_FEATURE=<f>` in the image (CI's
-// integration-features shards); a feature named like it would be shadowed the
+// integration-features jobs); a feature named like it would be shadowed the
 // same way.
 const shardTarget = "integration-test-features"
 

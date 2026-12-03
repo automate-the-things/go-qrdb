@@ -24,7 +24,7 @@ initial share holders:
 
 ```bash
 qrdb init --barrier-strategy shamir --shares 5 --threshold 3 \
-     --so-pin "$SO_PIN" --user-pin "$USER_PIN" \
+     --so-pin-file "$SO_PIN_FILE" --user-pin-file "$USER_PIN_FILE" \
      --officers alice=alice.csr --officers bob=bob.csr \
      --custodians carol=carol.csr --custodians dave=dave.csr \
      --custodians erin=erin.csr
@@ -82,7 +82,7 @@ factor's own enrolment tooling, not file references.
 
 ```bash
 qrdb init --barrier-strategy shamir --shares 5 --threshold 3 \
-     --so-pin "$SO_PIN" --user-pin "$USER_PIN" \
+     --so-pin-file "$SO_PIN_FILE" --user-pin-file "$USER_PIN_FILE" \
      --officers-file officers.json
 ```
 
@@ -116,13 +116,13 @@ Every flag is required.
 | `--csr-file` | string | path to the CSR PEM |
 | `--username` | string | holder username |
 | `--role` | string | `so` or `custodian` |
-| `--so-pin` | string | Security Officer PIN |
+| `--so-pin-file` | string | Security Officer PIN |
 
 Text output prints the issued certificate after `CertPEM:`.
 
 ```bash
 qrdb ceremony sign-csr --csr-file dave.csr --username dave \
-     --role custodian --so-pin SO123
+     --role custodian --so-pin-file so.pin
 ```
 
 ## Related groups

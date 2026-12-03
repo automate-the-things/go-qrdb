@@ -122,7 +122,7 @@ func TestSealDrain_InFlightWrites_PerProtocol(t *testing.T) {
 
 			// The seal drains the writes in flight within seal.drain_timeout,
 			// so it exits zero: a non-zero exit is the drain-timeout error.
-			if _, stderr, err := run("barrier", "seal", "-y", "--so-pin", sealNodeSOPIN); err != nil {
+			if _, stderr, err := run("barrier", "seal", "-y", "--so-pin-file", pinFile(t, sealNodeSOPIN)); err != nil {
 				t.Fatalf("[%s] barrier seal with writes in flight: %v\nstderr: %s", proto.name, err, stderr)
 			}
 			wg.Wait()
@@ -369,8 +369,9 @@ func TestSealDrain_HeldWrite_PerProtocol(t *testing.T) {
 			// and waits; the seal does not return.
 			drainingC := hold.read("draining")
 			sealC := make(chan result, 1)
+			soPINFile := pinFile(t, sealNodeSOPIN)
 			go func() {
-				_, stderr, err := run("barrier", "seal", "-y", "--so-pin", sealNodeSOPIN)
+				_, stderr, err := run("barrier", "seal", "-y", "--so-pin-file", soPINFile)
 				sealC <- result{stderr, err}
 			}()
 			select {

@@ -655,7 +655,7 @@ accepted, and a corrupted record is an error rather than a re-initialization.
 ## Dual control
 
 The `qrdb` CLI enforces the PIN pair on `barrier init` and `barrier
-init-shamir`: supplying `--so-pin` requires `--user-pin` and vice versa
+init-shamir`: an SO PIN source (`--so-pin-file`/`--so-pin-stdin`) requires a User PIN source and vice versa
 (FIPS 140-3 and PCI-DSS v4 dual control), refused with `*InvalidArgError`.
 On `barrier init`, any PIN with `--barrier-strategy=none` is refused with
 `*PINsNotAllowedError` (`cmd/qrdb/errors.go`). Both checks run in the CLI
