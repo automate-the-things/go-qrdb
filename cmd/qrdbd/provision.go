@@ -135,11 +135,17 @@ func provisionDatabases(ctx context.Context, f *startFlags, dbs databaseProvisio
 	if f.sqlDatabase == "" || (!f.enableMySQL && !f.enablePgSQL) {
 		return nil
 	}
-	_, err := dbs.GetOwned(f.sqlDatabase, tenantid.System)
+	existing, err := dbs.GetOwned(f.sqlDatabase, tenantid.System)
 	if heldElsewhere(err) {
 		return nil
 	}
 	if err == nil {
+		// Placement is idempotent and runs on every boot: a create whose
+		// placement failed, or whose process exited before it ran, has
+		// its catalog record but no replica assignment until it does.
+		if err := place(f.sqlDatabase, existing); err != nil {
+			return err
+		}
 		return server.WhileSystemShardSettling(ctx, node, "update protocol of SQL database "+f.sqlDatabase, func(context.Context) error {
 			return dbs.UpdateProtocolForTenant(ctx, f.sqlDatabase, sqlDatabaseConfig(f).Protocol)
 		})
