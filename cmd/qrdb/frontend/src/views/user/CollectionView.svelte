@@ -35,7 +35,7 @@
     Pencil,
     FileText,
     RefreshCw,
-  } from "lucide-svelte";
+  } from "@lucide/svelte";
 
   let { client, database }: { client: Client; database: DatabaseInfo } = $props();
 

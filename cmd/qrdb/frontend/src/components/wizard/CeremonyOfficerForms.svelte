@@ -32,7 +32,7 @@
 -->
 <script lang="ts">
   import type { CeremonyOfficerRequest, HolderRole } from "@qrdb/sdk";
-  import { AlertCircle, UserPlus } from "lucide-svelte";
+  import { AlertCircle, UserPlus } from "@lucide/svelte";
 
   let {
     count,

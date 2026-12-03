@@ -28,10 +28,11 @@ func TestSeal_GetReturnsSealedProfileVerbatim(t *testing.T) {
 	t.Cleanup(Reset)
 
 	profile := Capabilities{
-		Mode:  ModeStandalone,
-		KV:    true,
-		Batch: true,
-		Index: true,
+		Mode:        ModeStandalone,
+		WireVersion: WireVersion,
+		KV:          true,
+		Batch:       true,
+		Index:       true,
 		// Every raft-only feature deliberately false.
 	}
 	Seal(profile)
