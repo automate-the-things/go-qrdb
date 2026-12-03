@@ -17,6 +17,7 @@ package database
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -797,6 +798,42 @@ func TestManager_CloseTenant_ClosesOnlyThatTenantsDatabases(t *testing.T) {
 	// A second close of a tenant with nothing open is a no-op.
 	if err := m.CloseTenant("acme"); err != nil {
 		t.Fatalf("second CloseTenant: %v", err)
+	}
+}
+
+// TestManager_CloseTenant_KeepsMemoryStoreDatabases pins go-qrdb#1771
+// round 6 P0 3: a database the binding factory holds in a memory store of
+// its own has no copy anywhere else, so a tenant migration's CloseTenant
+// keeps it open instead of evicting (and losing) it; a database in an
+// on-disk store of its own is still closed.
+func TestManager_CloseTenant_KeepsMemoryStoreDatabases(t *testing.T) {
+	root := t.TempDir()
+	bindings := map[string]*Binding{
+		"cache":  {TenantID: "acme", Database: "cache", Backend: BackendMemory, Encryptor: EncryptorTenant},
+		"ledger": {TenantID: "acme", Database: "ledger", Backend: BackendPebble, DataRoot: filepath.Join(root, "ledger"), Encryptor: EncryptorTenant},
+	}
+	f := &migrationFactory{bindings: bindings, described: bindings}
+	m := newMigrationManager(t, f, nil, nil)
+	t.Cleanup(func() { _ = m.Close() })
+	cache, err := m.Create(DatabaseConfig{Name: "cache", TenantID: "acme", Backend: BackendMemory})
+	if err != nil {
+		t.Fatalf("Create cache: %v", err)
+	}
+	ledger, err := m.Create(DatabaseConfig{Name: "ledger", TenantID: "acme", Backend: BackendMemory})
+	if err != nil {
+		t.Fatalf("Create ledger: %v", err)
+	}
+	if err := m.CloseTenant("acme"); err != nil {
+		t.Fatalf("CloseTenant: %v", err)
+	}
+	if cache.Status() != StatusOpen {
+		t.Fatalf("memory-store database status = %v after CloseTenant, want open", cache.Status())
+	}
+	if got, ok := m.databases.Load(dbKey{tenant: "acme", name: "cache"}); !ok || got != cache {
+		t.Fatal("memory-store database evicted by CloseTenant: its contents are lost")
+	}
+	if ledger.Status() == StatusOpen {
+		t.Fatalf("on-disk database status = %v after CloseTenant, want closed", ledger.Status())
 	}
 }
 

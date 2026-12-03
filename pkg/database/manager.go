@@ -1902,7 +1902,9 @@ func (m *Manager) Close() error {
 // open-database map, releasing its store's locks; the next access opens it
 // again (Get, Open), through the factory's current encryptor. A tenant's
 // encryption migration calls it before re-encrypting the tenant's database
-// stores. The first close error is returned; every database is dropped.
+// stores. The first close error is returned; every database is dropped but
+// one held in a memory store of its own (holdsInMemoryStore), which stays
+// open so its contents survive the barrier change.
 func (m *Manager) CloseTenant(tenantID string) error {
 	var firstErr error
 	m.databases.Range(func(key, value any) bool {
@@ -1910,6 +1912,14 @@ func (m *Manager) CloseTenant(tenantID string) error {
 			return true
 		}
 		db := value.(*Database) //nolint:errcheck // type assertion on a value this container only ever holds
+		// A database the factory materializes in a memory store of its
+		// own holds its contents nowhere else: closing it would lose them.
+		// It stays open across the barrier change; its seal gate resolves
+		// the tenant's barrier on every operation, so it serves again under
+		// the barrier the migration installs.
+		if m.holdsInMemoryStore(db.Config()) {
+			return true
+		}
 		if status := db.Status(); status == StatusOpen || status == StatusSealed {
 			if err := db.Close(); err != nil && firstErr == nil {
 				firstErr = err
