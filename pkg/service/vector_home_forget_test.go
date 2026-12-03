@@ -129,3 +129,45 @@ func TestVectorHome_RefusedRebuildConfigIsNotPersisted(t *testing.T) {
 	require.NoError(t, err, "a fresh node builds its index from the stored config")
 	require.Len(t, res.Results, 1)
 }
+
+// TestVectorHome_ConfigUpdateInvalidatesOtherNodesCachedIndex is #1576
+// Codex P1: an index-config update through one node advances the home
+// generation, so another node whose cached index predates it rebuilds
+// from the new config instead of serving the old index indefinitely.
+func TestVectorHome_ConfigUpdateInvalidatesOtherNodesCachedIndex(t *testing.T) {
+	homes := newFakeVectorHomes()
+	a, _ := newHomedVectorService(t, homes)
+	b, _ := newHomedVectorService(t, homes)
+	ctx := tenant.WithTenantID(context.Background(), "acme")
+	scoped := scopedNamespace("acme", "docs")
+
+	_, err := a.CreateNamespace(ctx, &CreateNamespaceRequest{Namespace: "docs", Dimension: 2, DistanceMetric: "cosine"})
+	require.NoError(t, err)
+	_, err = a.UpsertVector(ctx, &UpsertVectorRequest{Namespace: "docs", ID: 1, Vector: []float32{0, 1}})
+	require.NoError(t, err)
+
+	search := func(svc VectorService) {
+		t.Helper()
+		res, err := svc.SearchSimilar(ctx, &SearchSimilarRequest{Namespace: "docs", QueryVector: []float32{0, 1}, K: 1})
+		require.NoError(t, err)
+		require.Len(t, res.Results, 1)
+	}
+	cachedGen := func(svc VectorService) (any, uint64) {
+		v := svc.(*vectorService)
+		v.indexMu.RLock()
+		defer v.indexMu.RUnlock()
+		return v.hnswIndexes[scoped], v.homeGens[scoped].ver.Generation
+	}
+	search(a)
+	search(b)
+	warmed, warmedGen := cachedGen(b)
+	require.NotNil(t, warmed)
+
+	_, err = a.UpdateNamespace(ctx, &UpdateNamespaceRequest{Namespace: "docs", IndexConfig: map[string]string{"ef_search": "77"}})
+	require.NoError(t, err)
+
+	search(b)
+	rebuilt, rebuiltGen := cachedGen(b)
+	require.Greater(t, rebuiltGen, warmedGen, "the config update advanced the home generation")
+	require.True(t, rebuilt != warmed, "the other node rebuilt its cached index after the config update")
+}
