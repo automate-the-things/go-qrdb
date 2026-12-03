@@ -74,9 +74,10 @@ func TestMVCCUpdate_GateClosingBeforeTheCommitStillCommits(t *testing.T) {
 		t.Fatal(err)
 	}
 	hit := false
-	commitStagedHook = func() {
+	commitStagedHook = func() error {
 		hit = true
 		gate.Close()
+		return nil
 	}
 	defer func() { commitStagedHook = nil }()
 	defer gate.Reopen()

@@ -381,7 +381,7 @@ func (s *MVCCStateMachine) Update(_ context.Context, entries []sm.Entry, results
 		if updateCommittedHook != nil {
 			updateCommittedHook()
 		}
-		return s.finishUpdate(seq, staged, applyErr, adm)
+		return s.finishUpdate(seq, staged, applyErr, adm, admErr)
 	}
 	seq := s.applySeq.Add(1)
 	staged, applyErr := s.commitAdmitted(entries, results, adm, admErr)
@@ -392,7 +392,7 @@ func (s *MVCCStateMachine) Update(_ context.Context, entries []sm.Entry, results
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.finishUpdate(seq, staged, applyErr, adm)
+	return s.finishUpdate(seq, staged, applyErr, adm, admErr)
 }
 
 // updateCommittedHook, when set by a test, runs after Update's commit and
@@ -402,8 +402,8 @@ var updateCommittedHook func()
 // updateUnlockedHook, when set by a test, runs after Update released its
 // publication lock and before it returns.
 // commitStagedHook, when set by a test, runs after commit has staged its
-// batch and before the batch commits.
-var commitStagedHook func()
+// batch and before the batch commits; an error it returns is the commit's.
+var commitStagedHook func() error
 
 var updateUnlockedHook func(*MVCCStateMachine)
 
@@ -427,7 +427,7 @@ var openPublishHook func()
 
 // finishUpdate publishes the batch numbered seq, which commit returned as
 // staged and applyErr. The caller holds s.mu exclusively.
-func (s *MVCCStateMachine) finishUpdate(seq uint64, staged committedBatch, applyErr error, adm *pebbleStorage.Admission) error {
+func (s *MVCCStateMachine) finishUpdate(seq uint64, staged committedBatch, applyErr error, adm *pebbleStorage.Admission, admErr error) error {
 	// The admission ends under the publication lock: once a reader can take
 	// the view published here, its reads answer to the public seal check, not
 	// to the writer's admission.
@@ -442,18 +442,25 @@ func (s *MVCCStateMachine) finishUpdate(seq uint64, staged committedBatch, apply
 		return &NotOpenError{}
 	}
 	if applyErr != nil {
-		return s.resyncLogs(applyErr)
+		if admErr != nil {
+			// Nothing was staged: the refusal is the update's error and the
+			// registry has nothing to restore.
+			return applyErr
+		}
+		return s.resyncLogs(applyErr, adm)
 	}
 	return s.publish(staged, adm)
 }
 
 // resyncLogs rebuilds the log registry from committed storage after an
 // Update that did not commit, exactly as PebbleStateMachine.resyncLogs.
-func (s *MVCCStateMachine) resyncLogs(applyErr error) error {
+func (s *MVCCStateMachine) resyncLogs(applyErr error, adm *pebbleStorage.Admission) error {
 	if s.logs == nil {
 		return applyErr
 	}
-	if err := s.logs.Restore(s.storage); err != nil {
+	// The restore reads under the update's admission: a gate that closed
+	// after the update was admitted does not refuse it.
+	if err := s.logs.Restore(admittedView(s.storage, adm)); err != nil {
 		return &LogsResyncError{ApplyErr: applyErr, RestoreErr: err}
 	}
 	return applyErr
@@ -591,7 +598,9 @@ func (s *MVCCStateMachine) commit(entries []sm.Entry, results []sm.Result, adm *
 	}
 
 	if commitStagedHook != nil {
-		commitStagedHook()
+		if err := commitStagedHook(); err != nil {
+			return committedBatch{}, &WriteError{Err: err}
+		}
 	}
 	if err := batch.Commit(); err != nil {
 		return committedBatch{}, &WriteError{Err: err}
