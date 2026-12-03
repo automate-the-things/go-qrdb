@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/hex"
 	"sort"
 	"sync"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
+	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
 )
 
 // BackupFencer holds a store's writes for a backup cut: Fence drains the
@@ -230,7 +232,14 @@ func DatabaseSelectionPrefixes(ns string) [][]byte {
 	if len(ps) == 0 {
 		return nil
 	}
-	ps = append(ps, secondaryIndexKeyPrefix+ns, index.CatalogPrefix+ns)
+	// The database's verifiable logs: the named logs' table keys each log
+	// under LogTablePrefix + tenant + "/" + database + "/" (ns), stored
+	// as is in a state machine's raw keyspace and, in a barrier tenant's
+	// barrier, under BarrierLogKeyspace in lower-case hex -- which keeps
+	// every prefix of the key a prefix of its stored form.
+	logs := vlog.LogTablePrefix + ns
+	ps = append(ps, secondaryIndexKeyPrefix+ns, index.CatalogPrefix+ns,
+		logs, service.BarrierLogKeyspace+"/"+hex.EncodeToString([]byte(logs)))
 	out := make([][]byte, 0, len(ps))
 	for _, p := range ps {
 		out = append(out, []byte(p))
