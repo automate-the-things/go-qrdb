@@ -343,6 +343,55 @@ func putAcked(t *testing.T, node *multiProtoNode, proto multiProtocol, key, valu
 	}
 }
 
+// putAckedIn is putAcked against the named database (the root --database
+// flag) instead of the default one.
+func putAckedIn(t *testing.T, node *multiProtoNode, proto multiProtocol, db, key, value string) {
+	t.Helper()
+	var out string
+	var err error
+	if !pollUntil(60*time.Second, 200*time.Millisecond, func() bool {
+		out, err = runCLIProto(t, node, proto, "--database", db, "kv", "put", key, value)
+		return err == nil
+	}) {
+		t.Fatalf("[%s] kv put %s in %s never acknowledged: %v\noutput: %s", proto.name, key, db, err, out)
+	}
+}
+
+// requireReadIn polls a kv get of key in the named database through node
+// until it reads value.
+func requireReadIn(t *testing.T, node *multiProtoNode, proto multiProtocol, db, key, value string) {
+	t.Helper()
+	var out string
+	var err error
+	if !pollUntil(30*time.Second, 200*time.Millisecond, func() bool {
+		out, err = runCLIProto(t, node, proto, "--database", db, "kv", "get", key)
+		return err == nil && strings.Contains(out, value)
+	}) {
+		t.Fatalf("[%s] kv get %s in %s never read %q: %v\noutput: %s", proto.name, key, db, value, err, out)
+	}
+}
+
+// forwardsServed scrapes node idx's /metrics and returns how many of its
+// replica forwards over proto's API protocol a target served:
+// qrdb_replica_forward_total with outcome ok or retried_ok. The unix
+// socket is served by the gRPC server, so it counts under grpc.
+func (c *upgradeCluster) forwardsServed(t *testing.T, idx int, proto multiProtocol) float64 {
+	t.Helper()
+	label := proto.name
+	if label == "unix" {
+		label = "grpc"
+	}
+	exposition := scrapeMetrics(t, c.ca, c.nodes[idx].restPort)
+	var total float64
+	for _, outcome := range []string{"ok", "retried_ok"} {
+		name := fmt.Sprintf("qrdb_replica_forward_total{outcome=%q,protocol=%q}", outcome, label)
+		if v, ok := sampleValue(t, exposition, name); ok {
+			total += v
+		}
+	}
+	return total
+}
+
 // requireReadsEverywhere fails the test unless every key in want reads back
 // its value on every node over every transport.
 func (c *upgradeCluster) requireReadsEverywhere(t *testing.T, want map[string]string) {
