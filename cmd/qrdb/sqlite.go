@@ -253,13 +253,13 @@ func newSQLiteQueryCmd() *cobra.Command {
 			}
 			switch outputFormat {
 			case "json", "yaml":
-				out := make([]map[string]any, 0, len(rows))
+				out := sqliteQueryOutput{Columns: columns, Rows: make([][]any, 0, len(rows))}
 				for _, row := range rows {
-					m := make(map[string]any, len(columns))
-					for i, c := range columns {
-						m[c] = sqliteEncodedCell(row[i])
+					cells := make([]any, len(row))
+					for i, v := range row {
+						cells[i] = sqliteEncodedCell(v)
 					}
-					out = append(out, m)
+					out.Rows = append(out.Rows, cells)
 				}
 				if outputFormat == "json" {
 					return printJSON(out)
@@ -289,6 +289,15 @@ func newSQLiteQueryCmd() *cobra.Command {
 // sqliteEncodedCell returns v for json or yaml output: a blob as its
 // standard base64 string, so both formats carry it reversibly (yaml would
 // print a blob that is valid UTF-8 as plain text), and any other value as is.
+// sqliteQueryOutput is the json/yaml shape of qrdb sqlite query: the column
+// names in order and each row as a list of cells by position, so a query
+// whose columns share a name (SELECT 1 AS x, 2 AS x, or a join) keeps every
+// cell.
+type sqliteQueryOutput struct {
+	Columns []string `json:"columns" yaml:"columns"`
+	Rows    [][]any  `json:"rows" yaml:"rows"`
+}
+
 func sqliteEncodedCell(v any) any {
 	if b, ok := v.([]byte); ok {
 		return base64.StdEncoding.EncodeToString(b)

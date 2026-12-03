@@ -20,6 +20,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
@@ -80,13 +81,16 @@ func runSQLite(t *testing.T, root func() *cobra.Command, args ...string) string 
 func queryNames(t *testing.T, root func() *cobra.Command, db string) []string {
 	t.Helper()
 	out := runSQLite(t, root, "--output", "json", "sqlite", "query", db, "SELECT name FROM t ORDER BY id")
-	var rows []map[string]any
-	if err := json.Unmarshal([]byte(out), &rows); err != nil {
+	var res sqliteQueryOutput
+	if err := json.Unmarshal([]byte(out), &res); err != nil {
 		t.Fatalf("query output %q: %v", out, err)
 	}
-	names := make([]string, 0, len(rows))
-	for _, r := range rows {
-		s, _ := r["name"].(string)
+	if len(res.Columns) != 1 || res.Columns[0] != "name" {
+		t.Fatalf("query output %q: columns = %v, want [name]", out, res.Columns)
+	}
+	names := make([]string, 0, len(res.Rows))
+	for _, r := range res.Rows {
+		s, _ := r[0].(string)
 		names = append(names, s)
 	}
 	return names
@@ -129,28 +133,58 @@ func TestSQLiteCmd_QueryBlobRoundTrips(t *testing.T) {
 	want := []byte{0xFF, 0x80}
 	const stmt = "SELECT X'FF80' AS data"
 	out := runSQLite(t, root, "--output", "json", "sqlite", "query", "app", stmt)
-	var jrows []map[string][]byte
-	if err := json.Unmarshal([]byte(out), &jrows); err != nil {
+	var jres struct{ Rows [][][]byte }
+	if err := json.Unmarshal([]byte(out), &jres); err != nil {
 		t.Fatalf("json output %q: %v", out, err)
 	}
-	if len(jrows) != 1 || !bytes.Equal(jrows[0]["data"], want) {
-		t.Fatalf("json output %q decodes to %v, want data %x", out, jrows, want)
+	if len(jres.Rows) != 1 || len(jres.Rows[0]) != 1 || !bytes.Equal(jres.Rows[0][0], want) {
+		t.Fatalf("json output %q decodes to %v, want data %x", out, jres.Rows, want)
 	}
 	out = runSQLite(t, root, "--output", "yaml", "sqlite", "query", "app", stmt)
-	var yrows []map[string]string
-	if err := gocodecyaml.New[[]map[string]string]().Unmarshal([]byte(out), &yrows); err != nil {
+	var yres struct {
+		Rows [][]string `yaml:"rows"`
+	}
+	if err := gocodecyaml.New[struct {
+		Rows [][]string `yaml:"rows"`
+	}]().Unmarshal([]byte(out), &yres); err != nil {
 		t.Fatalf("yaml output %q: %v", out, err)
 	}
-	if len(yrows) != 1 {
-		t.Fatalf("yaml output %q: rows = %d, want 1", out, len(yrows))
+	if len(yres.Rows) != 1 || len(yres.Rows[0]) != 1 {
+		t.Fatalf("yaml output %q: rows = %v, want one row of one cell", out, yres.Rows)
 	}
-	got, err := base64.StdEncoding.DecodeString(yrows[0]["data"])
+	got, err := base64.StdEncoding.DecodeString(yres.Rows[0][0])
 	if err != nil || !bytes.Equal(got, want) {
 		t.Fatalf("yaml output %q decodes to %x (%v), want %x", out, got, err, want)
 	}
 	out = runSQLite(t, root, "sqlite", "query", "app", stmt)
 	if !strings.Contains(out, "X'FF80'") {
 		t.Fatalf("table output = %q, want the blob as X'FF80'", out)
+	}
+}
+
+// TestSQLiteCmd_QueryDuplicateColumnsKeepEveryCell proves json and yaml
+// output keep both cells of two columns that share a name.
+func TestSQLiteCmd_QueryDuplicateColumnsKeepEveryCell(t *testing.T) {
+	_, root := newSQLiteTestServer(t)
+	const stmt = "SELECT 1 AS x, 2 AS x"
+	for _, format := range []string{"json", "yaml"} {
+		out := runSQLite(t, root, "--output", format, "sqlite", "query", "app", stmt)
+		var res sqliteQueryOutput
+		var err error
+		if format == "json" {
+			err = json.Unmarshal([]byte(out), &res)
+		} else {
+			err = gocodecyaml.New[sqliteQueryOutput]().Unmarshal([]byte(out), &res)
+		}
+		if err != nil {
+			t.Fatalf("%s output %q: %v", format, out, err)
+		}
+		if got := strings.Join(res.Columns, ","); got != "x,x" {
+			t.Fatalf("%s columns = %q, want x,x", format, got)
+		}
+		if got := fmt.Sprint(res.Rows); got != "[[1 2]]" {
+			t.Fatalf("%s rows = %s, want [[1 2]]", format, got)
+		}
 	}
 }
 

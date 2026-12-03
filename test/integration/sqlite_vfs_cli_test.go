@@ -338,17 +338,32 @@ func sqliteQueryJSON(t *testing.T, node *multiProtoNode, proto multiProtocol, db
 	return sqliteDecodeRows(t, proto, out)
 }
 
-// sqliteDecodeRows decodes the JSON row array `qrdb --output json sqlite
-// query` prints, skipping any output before it.
+// sqliteDecodeRows decodes the {columns, rows} object `qrdb --output json
+// sqlite query` prints, skipping any output before it, into one map per row
+// keyed by column name (the queries here never repeat a name).
 func sqliteDecodeRows(t *testing.T, proto multiProtocol, out string) []map[string]any {
 	t.Helper()
-	start := strings.Index(out, "[")
+	start := strings.Index(out, "{")
 	if start < 0 {
-		t.Fatalf("[%s] sqlite query output carries no JSON array: %s", proto.name, out)
+		t.Fatalf("[%s] sqlite query output carries no JSON object: %s", proto.name, out)
 	}
-	var rows []map[string]any
-	if err := json.Unmarshal([]byte(out[start:]), &rows); err != nil {
+	var res struct {
+		Columns []string `json:"columns"`
+		Rows    [][]any  `json:"rows"`
+	}
+	if err := json.Unmarshal([]byte(out[start:]), &res); err != nil {
 		t.Fatalf("[%s] decode sqlite query output %q: %v", proto.name, out, err)
+	}
+	rows := make([]map[string]any, 0, len(res.Rows))
+	for _, r := range res.Rows {
+		if len(r) != len(res.Columns) {
+			t.Fatalf("[%s] sqlite query row %v has %d cells for columns %v", proto.name, r, len(r), res.Columns)
+		}
+		m := make(map[string]any, len(r))
+		for i, c := range res.Columns {
+			m[c] = r[i]
+		}
+		rows = append(rows, m)
 	}
 	return rows
 }
