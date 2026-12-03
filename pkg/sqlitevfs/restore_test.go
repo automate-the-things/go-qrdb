@@ -19,6 +19,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
@@ -344,6 +345,30 @@ func TestStoreRestoreBoundsForgedPageCount(t *testing.T) {
 		}
 		if _, err := s.RestoreToRevision(ctx, rev); !errors.As(err, &tooLarge) {
 			t.Fatalf("RestoreToRevision to a forged page count = %v, want RestoreScopeTooLargeError", err)
+		}
+	})
+
+	t.Run("a forged huge current page count is refused", func(t *testing.T) {
+		b := newTestBackend(t)
+		s := newTestStore(t, b, "app.db")
+		small := commitForgedMeta(t, b, "app.db", 2)
+		forged := commitForgedMeta(t, b, "app.db", 0xffffffff)
+		rctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		var tooLarge *service.RestoreScopeTooLargeError
+		if _, err := s.RestoreToRevision(rctx, small); !errors.As(err, &tooLarge) {
+			t.Fatalf("RestoreToRevision over a forged current page count = %v, want RestoreScopeTooLargeError", err)
+		}
+		cur, err := b.Revision(ctx)
+		if err != nil {
+			t.Fatalf("Revision: %v", err)
+		}
+		if cur != forged {
+			t.Fatalf("revision after a refused restore = %d, want %d (nothing committed)", cur, forged)
+		}
+		meta, found, err := s.readMeta(ctx, cur)
+		if err != nil || !found || meta.PageCount != 0xffffffff {
+			t.Fatalf("meta after a refused restore = %+v found=%v err=%v, want the forged one", meta, found, err)
 		}
 	})
 

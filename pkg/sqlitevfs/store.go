@@ -449,10 +449,12 @@ func (s *Store) ImageAt(ctx context.Context, rev int64) ([]ImageKey, error) {
 	return out, nil
 }
 
-// checkRestorePageCount refuses a restore image whose metadata declares
-// more keys (its pages plus the metadata record) than one restore may span,
-// service.MaxRestoreKeys. The page count is tenant-controlled metadata, so
-// it is bounded before any plan is allocated or any page enumerated.
+// checkRestorePageCount refuses an image whose metadata declares more keys
+// (its pages plus the metadata record) than one restore may span,
+// service.MaxRestoreKeys. A restore bounds both images it enumerates: the
+// target it writes back and the current (base) image whose pages past the
+// target it deletes. The page count is tenant-controlled metadata, so it is
+// bounded before any plan is allocated or any page enumerated.
 func (s *Store) checkRestorePageCount(meta Meta) error {
 	if int64(meta.PageCount)+1 > int64(service.MaxRestoreKeys) {
 		return &service.RestoreScopeTooLargeError{
@@ -643,6 +645,14 @@ func (s *Store) restoreOnce(ctx context.Context, rev, observed int64) (int64, er
 	}
 	if err != nil {
 		return 0, err
+	}
+	if t.baseFound {
+		// Commit enumerates every page of the current image past the
+		// target too, so a forged current page count is bounded here.
+		if err := s.checkRestorePageCount(t.base); err != nil {
+			_ = t.Rollback(ctx)
+			return 0, err
+		}
 	}
 	if err := t.Reserve(ctx); err != nil {
 		_ = t.Rollback(ctx)
@@ -1403,6 +1413,11 @@ func (t *Txn) commitWrites(ctx context.Context) (int64, error) {
 	// under the new record and may follow in trimAfter.
 	var deletes, trim [][]byte
 	for pgno := uint64(t.floor) + 1; pgno <= uint64(max(t.base.PageCount, t.meta.PageCount)); pgno++ {
+		if pgno%4096 == 0 {
+			if err := ctx.Err(); err != nil {
+				return 0, err
+			}
+		}
 		if _, ok := t.dirty[uint32(pgno)]; ok { //nolint:gosec // G115: pgno <= a page count, a uint32
 			continue
 		}
