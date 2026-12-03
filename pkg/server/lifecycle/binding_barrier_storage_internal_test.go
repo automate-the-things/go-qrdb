@@ -317,4 +317,90 @@ func TestSealedHost_RefusesEveryCall(t *testing.T) {
 	}
 }
 
+// wantIteratorSealsMidScan reads one entry from it, seals through seal,
+// and requires the same handle to stop serving keys and values and to
+// latch the sealed error even after unseal reopens the barrier.
+func wantIteratorSealsMidScan(t *testing.T, name string, it storage.Iterator, seal, unseal func()) {
+	t.Helper()
+	defer func() { _ = it.Close() }()
+	if !it.SeekToFirst() || string(it.Key()) != "a" || string(it.Value()) != "1" {
+		t.Fatalf("%s: first entry = %q=%q, want a=1", name, it.Key(), it.Value())
+	}
+	seal()
+	if k := it.Key(); k != nil {
+		t.Fatalf("%s: Key after the seal = %q, want nil", name, k)
+	}
+	if v := it.Value(); v != nil {
+		t.Fatalf("%s: Value after the seal = %q, want nil", name, v)
+	}
+	if it.Valid() {
+		t.Fatalf("%s: Valid after the seal = true", name)
+	}
+	if it.Next() || it.Seek([]byte("b")) || it.SeekToLast() || it.Prev() || it.SeekToFirst() {
+		t.Fatalf("%s: navigation after the seal positioned on a key", name)
+	}
+	wantSealed(t, name+" Error after the seal", it.Error())
+	unseal()
+	if it.SeekToFirst() || it.Key() != nil {
+		t.Fatalf("%s: the iterator served again after the barrier reopened", name)
+	}
+	wantSealed(t, name+" latched Error", it.Error())
+}
+
+func TestDatabaseBarrierStorage_IteratorSealedMidScanStopsServing(t *testing.T) {
+	s := &databaseBarrierStorage{Storage: memory.NewStorage()}
+	t.Cleanup(func() { _ = s.Storage.Close() })
+	barrier := &tagBarrier{}
+	s.attach(barrier)
+	for _, kv := range [][2]string{{"a", "1"}, {"b", "2"}, {"c", "3"}} {
+		if err := s.Set([]byte(kv[0]), []byte(kv[1])); err != nil {
+			t.Fatalf("Set %s: %v", kv[0], err)
+		}
+	}
+	seal := func() { barrier.sealed = true }
+	unseal := func() { barrier.sealed = false }
+
+	wantIteratorSealsMidScan(t, "store", s.NewIterator(nil), seal, unseal)
+
+	b := s.Batch()
+	wantIteratorSealsMidScan(t, "batch", b.NewIterator(nil), seal, unseal)
+
+	snap, err := s.Snapshot()
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	defer func() { _ = snap.Close() }()
+	wantIteratorSealsMidScan(t, "snapshot", snap.NewIterator(nil), seal, unseal)
+}
+
+func TestSealGatedStorage_IteratorSealedMidScanStopsServing(t *testing.T) {
+	var sealed bool
+	s := &sealGatedStorage{Storage: memory.NewStorage(), check: func() error {
+		if sealed {
+			return &database.SealedError{}
+		}
+		return nil
+	}}
+	t.Cleanup(func() { _ = s.Storage.Close() })
+	for _, kv := range [][2]string{{"a", "1"}, {"b", "2"}, {"c", "3"}} {
+		if err := s.Set([]byte(kv[0]), []byte(kv[1])); err != nil {
+			t.Fatalf("Set %s: %v", kv[0], err)
+		}
+	}
+	seal := func() { sealed = true }
+	unseal := func() { sealed = false }
+
+	wantIteratorSealsMidScan(t, "store", s.NewIterator(nil), seal, unseal)
+
+	b := s.Batch()
+	wantIteratorSealsMidScan(t, "batch", b.NewIterator(nil), seal, unseal)
+
+	snap, err := s.Snapshot()
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	defer func() { _ = snap.Close() }()
+	wantIteratorSealsMidScan(t, "snapshot", snap.NewIterator(nil), seal, unseal)
+}
+
 var _ storage.Storage = (*databaseBarrierStorage)(nil)
