@@ -138,14 +138,11 @@ var crossTenantReadPermission = map[permission.Permission]permission.Permission{
 // refusal is audited and returned; a perm with no cross sibling is refused
 // with the cross-tenant error the routing services already return.
 //
-// A nil middleware means auth is disabled: the context is retargeted
-// unconditionally, as every other built-in tenant route admits then.
+// A nil middleware means auth is disabled: ctx is returned unchanged, so
+// the request reaches the service exactly as it did before this check.
 func (m *AuthMiddleware) AuthorizeCrossTenantRead(ctx context.Context, targetTenantID string, perm permission.Permission) (context.Context, error) {
 	if m == nil {
-		if targetTenantID == "" {
-			return ctx, nil
-		}
-		return tenant.WithTenantID(ctx, targetTenantID), nil
+		return ctx, nil
 	}
 	identity := auth.IdentityFromContext(ctx)
 	if identity == nil {
