@@ -701,6 +701,30 @@ func TestVectorConsensusFSM_UpsertVector(t *testing.T) {
 		require.Error(t, err)
 		require.NoError(t, fsm.Close(context.Background()))
 	})
+
+	// #1576 Codex P1: a failed existence read refuses the upsert before
+	// storage is written, rather than writing a new id and reporting it as
+	// an update with no count change.
+	t.Run("refuses the upsert when the existence read fails", func(t *testing.T) {
+		log := createTestVectorLogger(t)
+		storage := newMockVectorStorage()
+		storage.getVecErr = errors.New("read failed")
+		fsm := NewVectorConsensusFSMWithStorage(VectorShardID, 1, storage, log)
+
+		upsertCmd := encodeVectorCmd(t, &VectorCommand{
+			Op:        OpUpsertVector,
+			Namespace: "read-err-ns",
+			ID:        7,
+			Vector:    []float32{1.0},
+		})
+		results := make([]sm.Result, 1)
+		err := fsm.Update(context.Background(), []sm.Entry{{Index: 1, Cmd: upsertCmd}}, results)
+		require.Error(t, err)
+		storage.getVecErr = nil
+		_, err = storage.GetVector(context.Background(), "read-err-ns", 7)
+		require.Error(t, err, "nothing is stored when the existence read fails")
+		require.NoError(t, fsm.Close(context.Background()))
+	})
 }
 
 // =============================================================================

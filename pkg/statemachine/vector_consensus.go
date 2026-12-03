@@ -469,15 +469,19 @@ func (v *VectorConsensusFSM) applyUpsertVector(ctx context.Context, cmd *VectorC
 		// the write below are one atomic step: of two upserts of a missing
 		// ID exactly one reports created.
 		stored, err := vectorStored(ctx, v.storage, cmd.Namespace, cmd.ID)
-		created = err == nil && !stored
 		if err != nil {
+			// The created flag and count delta hang on this read; a write
+			// made without it could report an update for a new id, and a
+			// replica whose read succeeded would answer differently. The
+			// command is refused before storage is touched.
 			v.logger.WithFields(map[string]interface{}{
 				"namespace": cmd.Namespace,
 				"id":        cmd.ID,
 				"error":     err,
 			}).Error("Failed to read vector before upsert")
-			stored = true // unknown: count nothing
+			return sm.Result{}, err
 		}
+		created = !stored
 
 		if err := v.storage.UpsertVector(ctx, cmd.Namespace, vec); err != nil {
 			v.logger.WithFields(map[string]interface{}{
