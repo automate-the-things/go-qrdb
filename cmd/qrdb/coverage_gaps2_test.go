@@ -309,7 +309,7 @@ func TestCeremonySignCSR_YAMLFormat(t *testing.T) {
 	svc := &mockCeremonyService{}
 	output, err := executeCeremonyCmd(t, svc, "sign-csr",
 		"--username", "alice",
-		"--so-pin", "sopin123",
+		"--so-pin-file", testPINFile(t, "sopin123"),
 		"--csr-file", csrFile,
 		"--role", "officer",
 	)

@@ -37,35 +37,37 @@ import (
 // (all at 0 %)
 // ===========================================================================
 
-func TestResolveAndValidateInitFlags_MissingSOPin(t *testing.T) {
+func TestResolveAndValidateInitFlags_TwoStdinPINs(t *testing.T) {
 	cmd := newInitCmd()
-	f := &initFlags{userPin: "u", barrierStrategy: "passphrase"}
-	err := resolveAndValidateInitFlags(cmd, f, "QRDB_TEST_NOOP")
-	if err == nil {
-		t.Fatal("expected error when --so-pin missing")
+	f := &initFlags{
+		soPin:           pinInput{flag: "so-pin", label: "SO PIN", stdin: true},
+		userPin:         pinInput{flag: "user-pin", label: "User PIN", stdin: true},
+		barrierStrategy: "passphrase",
 	}
-	var ma *MissingArgError
-	if !errors.As(err, &ma) {
-		t.Fatalf("expected MissingArgError, got %T: %v", err, err)
+	err := resolveAndValidateInitFlags(cmd, f, "QRDB_TEST_NOOP")
+	var ia *InvalidArgError
+	if !errors.As(err, &ia) || ia.Arg != "--user-pin-stdin" {
+		t.Fatalf("expected InvalidArgError on --user-pin-stdin, got %T: %v", err, err)
 	}
 }
 
-func TestResolveAndValidateInitFlags_MissingUserPin(t *testing.T) {
+func TestInitPIN_NoSourceNoTerminal(t *testing.T) {
 	cmd := newInitCmd()
-	f := &initFlags{soPin: "s", barrierStrategy: "passphrase"}
-	err := resolveAndValidateInitFlags(cmd, f, "QRDB_TEST_NOOP")
-	if err == nil {
-		t.Fatal("expected error when --user-pin missing")
+	cmd.SetIn(strings.NewReader(""))
+	f := &initFlags{
+		soPin:   testPINInput(t, "so-pin", "s"),
+		userPin: pinInput{flag: "user-pin", label: "User PIN"},
 	}
-	var ma *MissingArgError
-	if !errors.As(err, &ma) {
-		t.Fatalf("expected MissingArgError, got %T: %v", err, err)
+	_, err := readPIN(cmd, &f.userPin, pinRequired)
+	var me *PINSourceMissingError
+	if !errors.As(err, &me) || me.Flag != "user-pin" {
+		t.Fatalf("expected PINSourceMissingError for the user PIN, got %T: %v", err, err)
 	}
 }
 
 func TestResolveAndValidateInitFlags_InvalidStrategy(t *testing.T) {
 	cmd := newInitCmd()
-	f := &initFlags{soPin: "s", userPin: "u", barrierStrategy: "rainbow"}
+	f := &initFlags{soPin: testPINInput(t, "so-pin", "s"), userPin: testPINInput(t, "user-pin", "u"), barrierStrategy: "rainbow"}
 	err := resolveAndValidateInitFlags(cmd, f, "QRDB_TEST_NOOP")
 	if err == nil {
 		t.Fatal("expected error for invalid barrier strategy")
@@ -79,8 +81,8 @@ func TestResolveAndValidateInitFlags_InvalidStrategy(t *testing.T) {
 func TestResolveAndValidateInitFlags_ShamirInvalidShares(t *testing.T) {
 	cmd := newInitCmd()
 	f := &initFlags{
-		soPin:           "s",
-		userPin:         "u",
+		soPin:           testPINInput(t, "so-pin", "s"),
+		userPin:         testPINInput(t, "user-pin", "u"),
 		barrierStrategy: "shamir",
 		shares:          1, // must be >= 2
 		threshold:       1,
@@ -94,8 +96,8 @@ func TestResolveAndValidateInitFlags_ShamirInvalidShares(t *testing.T) {
 func TestResolveAndValidateInitFlags_ShamirInvalidThreshold(t *testing.T) {
 	cmd := newInitCmd()
 	f := &initFlags{
-		soPin:           "s",
-		userPin:         "u",
+		soPin:           testPINInput(t, "so-pin", "s"),
+		userPin:         testPINInput(t, "user-pin", "u"),
 		barrierStrategy: "shamir",
 		shares:          3,
 		threshold:       1, // must be >= 2
@@ -109,8 +111,8 @@ func TestResolveAndValidateInitFlags_ShamirInvalidThreshold(t *testing.T) {
 func TestResolveAndValidateInitFlags_ShamirThresholdExceedsShares(t *testing.T) {
 	cmd := newInitCmd()
 	f := &initFlags{
-		soPin:           "s",
-		userPin:         "u",
+		soPin:           testPINInput(t, "so-pin", "s"),
+		userPin:         testPINInput(t, "user-pin", "u"),
 		barrierStrategy: "shamir",
 		shares:          3,
 		threshold:       5, // threshold > shares
@@ -124,8 +126,8 @@ func TestResolveAndValidateInitFlags_ShamirThresholdExceedsShares(t *testing.T) 
 func TestResolveAndValidateInitFlags_SharesWithNonShamir(t *testing.T) {
 	cmd := newInitCmd()
 	f := &initFlags{
-		soPin:           "s",
-		userPin:         "u",
+		soPin:           testPINInput(t, "so-pin", "s"),
+		userPin:         testPINInput(t, "user-pin", "u"),
 		barrierStrategy: "passphrase",
 		shares:          3,
 	}
@@ -138,8 +140,8 @@ func TestResolveAndValidateInitFlags_SharesWithNonShamir(t *testing.T) {
 func TestResolveAndValidateInitFlags_ValidPassphrase(t *testing.T) {
 	cmd := newInitCmd()
 	f := &initFlags{
-		soPin:           "s",
-		userPin:         "u",
+		soPin:           testPINInput(t, "so-pin", "s"),
+		userPin:         testPINInput(t, "user-pin", "u"),
 		barrierStrategy: "passphrase",
 		passphrase:      "correct horse battery staple",
 		adminGenerate:   true,
@@ -166,7 +168,7 @@ func TestResolveAndValidateInitFlags_SystemSO(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			f := &initFlags{soPin: "s", userPin: "u", barrierStrategy: "none", adminGenerate: true,
+			f := &initFlags{soPin: testPINInput(t, "so-pin", "s"), userPin: testPINInput(t, "user-pin", "u"), barrierStrategy: "none", adminGenerate: true,
 				soUsername: tc.username, soCSR: tc.csr, soCert: tc.cert, soChain: tc.chain}
 			err := resolveAndValidateInitFlags(newInitCmd(), f, "QRDB_TEST_NOOP")
 			if tc.wantArg == "" {
@@ -218,8 +220,8 @@ func TestReadSOFlags(t *testing.T) {
 func TestResolveAndValidateInitFlags_ValidShamir(t *testing.T) {
 	cmd := newInitCmd()
 	f := &initFlags{
-		soPin:           "s",
-		userPin:         "u",
+		soPin:           testPINInput(t, "so-pin", "s"),
+		userPin:         testPINInput(t, "user-pin", "u"),
 		barrierStrategy: "shamir",
 		shares:          5,
 		threshold:       3,
