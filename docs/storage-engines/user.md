@@ -156,13 +156,16 @@ bucket or prefix of its own: any object it did not write causes the same
 refusal.
 
 **A database refused to open with "namespace is owned by" or "namespace is
-in use by owner".** Each object-storage database owns its bucket or
-directory: the first database opened there records itself in the
+in use by owner".** Each object-storage database owns its bucket, prefix
+or directory: the first database opened there records itself in the
 `qrdb-objstore-owner` marker, and any other database pointed at the same
-place — including through a symlink to the directory, another spelling of the
-same endpoint, or the node's own `storage.backend` bucket — is refused, as is
-a `local` path nested inside another open database's directory. Give each
-database a bucket, container or directory of its own. A dropped database's
+place — including through another spelling of the same endpoint, or the
+node's own `storage.backend` bucket — is refused, as is a database whose
+directory lies inside another open database's directory. For the `local`
+provider the place is the database's own directory under the configured
+`path` (`<path>/<name>`, or `<path>/tenants.d/<tenant hash>/<name>` for a
+tenant's database), so databases sharing one `path` do not collide. Give each
+database a bucket, container or prefix of its own. A dropped database's
 location is reusable once the drop has released it; if that release failed
 (the node logs "database dropped; object-storage namespace not released"),
 the node retries it at its next start and before the next object-storage
