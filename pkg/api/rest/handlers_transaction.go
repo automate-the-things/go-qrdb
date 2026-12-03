@@ -91,10 +91,15 @@ func (s *Server) handleTransaction(w http.ResponseWriter, r *http.Request) {
 
 	compares := make([]service.Compare, len(req.Compares))
 	for i, c := range req.Compares {
+		target, result, err := parseCompareGuard(c.Target, c.Result)
+		if err != nil {
+			writeErrorJSON(w, mapHTTPError(err), err)
+			return
+		}
 		compares[i] = service.Compare{
 			Key:            []byte(c.Key),
-			Target:         parseCompareTarget(c.Target),
-			Result:         parseCompareResult(c.Result),
+			Target:         target,
+			Result:         result,
 			Value:          []byte(c.Value),
 			Version:        c.Version,
 			CreateRevision: c.CreateRevision,
@@ -182,20 +187,37 @@ var restOpTypeMap = map[string]service.OpType{
 	"range":  service.OpRange,
 }
 
-// parseCompareTarget converts a JSON string to a CompareTarget constant.
-func parseCompareTarget(s string) service.CompareTarget {
+// parseCompareTarget converts a JSON string to a CompareTarget constant. An
+// unknown string is refused: defaulting it to a version compare would let an
+// absent key satisfy a guard the caller never wrote.
+func parseCompareTarget(s string) (service.CompareTarget, error) {
 	if target, ok := compareTargetMap[s]; ok {
-		return target
+		return target, nil
 	}
-	return service.CompareVersion
+	return 0, &UnknownCompareTargetError{Target: s}
 }
 
-// parseCompareResult converts a JSON string to a CompareResult constant.
-func parseCompareResult(s string) service.CompareResult {
+// parseCompareResult converts a JSON string to a CompareResult constant. An
+// unknown string is refused rather than read as equal.
+func parseCompareResult(s string) (service.CompareResult, error) {
 	if result, ok := compareResultMap[s]; ok {
-		return result
+		return result, nil
 	}
-	return service.CompareEqual
+	return 0, &UnknownCompareResultError{Result: s}
+}
+
+// parseCompareGuard converts a guard's JSON target and result strings,
+// refusing either one that names no compare.
+func parseCompareGuard(target, result string) (service.CompareTarget, service.CompareResult, error) {
+	t, err := parseCompareTarget(target)
+	if err != nil {
+		return 0, 0, err
+	}
+	r, err := parseCompareResult(result)
+	if err != nil {
+		return 0, 0, err
+	}
+	return t, r, nil
 }
 
 // parseOpType converts a JSON string to an OpType constant, refusing a string

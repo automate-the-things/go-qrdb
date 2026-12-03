@@ -133,6 +133,31 @@ func (e *UnknownOpTypeError) Error() string {
 	return "rest: unknown op type " + strconv.Quote(e.Type) + "; want put, get, delete or range"
 }
 
+// UnknownCompareTargetError is returned when a transaction or move-prefix
+// guard names a compare target that is not version, create_revision,
+// mod_revision or value. It is refused rather than read as a version
+// compare, which an absent key could satisfy.
+type UnknownCompareTargetError struct {
+	Target string
+}
+
+// Error returns a human-readable description.
+func (e *UnknownCompareTargetError) Error() string {
+	return "rest: unknown compare target " + strconv.Quote(e.Target) + "; want version, create_revision, mod_revision or value"
+}
+
+// UnknownCompareResultError is returned when a transaction or move-prefix
+// guard names a compare result that is not equal, greater, less or
+// not_equal. It is refused rather than read as an equality compare.
+type UnknownCompareResultError struct {
+	Result string
+}
+
+// Error returns a human-readable description.
+func (e *UnknownCompareResultError) Error() string {
+	return "rest: unknown compare result " + strconv.Quote(e.Result) + "; want equal, greater, less or not_equal"
+}
+
 // LeaderForwardError is returned when proxying a write request to the
 // leader's REST server fails. The underlying error describes the network
 // or protocol failure.
