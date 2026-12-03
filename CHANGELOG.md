@@ -16,6 +16,7 @@ are not reconstructed here — their history is in the git log.
 ### Changed
 
 - **The system admin reads another tenant's roles and users (#1768).** The read-only `roles:read:cross`, `roles:list:cross`, `users:read:cross` and `users:list:cross`, granted to the system admin only, list and get an `operator-access` tenant's roles and users on every transport; a strict tenant (the default on every FIPS node) is refused with `CrossTenantIsolationError`. Each cross read is recorded in the platform trail with the principal and the target tenant, and an admitted read whose record cannot be written is refused. There is no cross-tenant role or user write.
+- **CI: a web-only pull request runs only the web jobs.** A pull request that changes only `cmd/qrdb/frontend/`, `sdk/typescript/` or docs and markdown, and no TypeScript file a Go test reads, builds the toolchain image alone, runs `test-typescript` (the new web tier) and skips gosec and the Go, coverage, integration and fips jobs; `ci:full` keeps it on the full run.
 - SQL serves the engine tables under reserved qrdb_ names; SHOW TABLES works on the PostgreSQL wire; SQL CREATE DATABASE and --sql-database create through database_defaults.
 - **A non-raft database refuses UpdateEtcd and UpdateRaft (#923).** A database without the raft backend refuses update-etcd and update-raft, and says which backend it has.
 - Secondary-index definitions persist across restarts; an index is backfilled in the batch that records it and readers see it only once that batch commits (IndexCatalog feature gate) (#923).
