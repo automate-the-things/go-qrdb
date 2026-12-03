@@ -266,6 +266,49 @@ func TestPebbleStorage_AdmittedViewDerivedReadsServeTheDrainAndRefuseOnceSealed(
 	wantIteratorSealed(t, "admitted iterator under a sealed barrier", it)
 }
 
+// An admission admits reads only of the store whose watch issued it: a view
+// of store B built over an admission of store A is B itself, so its reads
+// are refused once B's gate closes (B's drain does not wait for A's lease),
+// before and after A's admission is done.
+func TestPebbleStorage_AdmissionOfAnotherStoreAdmitsNothing(t *testing.T) {
+	var sealedA, sealedB atomic.Bool
+	a := sealReadsStore(t, &sealedA)
+	b := sealReadsStore(t, &sealedB)
+	var gateA, gateB quiesce.Gate
+	a.seals.gate = &gateA
+	a.seals.lease = gateA.Register("reads")
+	b.seals.gate = &gateB
+	b.seals.lease = gateB.Register("reads")
+	admA, err := a.seals.Admit()
+	if err != nil {
+		t.Fatalf("Admit on A: %v", err)
+	}
+	view := b.Admitted(admA)
+	if view != b {
+		t.Error("B.Admitted(an admission of A) built an admitted view; want B")
+	}
+	gateB.Close()
+	for op, err := range readEntryPoints(t, view) {
+		if op == "Snapshot" {
+			continue
+		}
+		wantSealed(t, "B's "+op+" under A's admission with B's gate closed", err)
+	}
+	admA.Done()
+	for op, err := range readEntryPoints(t, view) {
+		if op == "Snapshot" {
+			continue
+		}
+		wantSealed(t, "B's "+op+" after A's admission is done", err)
+	}
+
+	// readable is bound to the issuing watch even for a view built by hand.
+	forged := &PebbleStorage{pebbleCore: b.pebbleCore, adm: &Admission{w: a.seals}}
+	if _, err := forged.Get([]byte("k/1")); !errors.Is(err, ErrBarrierSealed) {
+		t.Errorf("a view of B holding A's admission Get = %v; want B's refusal", err)
+	}
+}
+
 // gateOnlyFS is a filesystem over a barrier with a quiesce gate that cannot
 // report whether the barrier is sealed.
 type gateOnlyFS struct {
