@@ -236,8 +236,15 @@ var typeScriptRead = regexp.MustCompile(`"typescript"|sdk/typescript/|frontend/e
 
 func TestGoTestsReadingTypeScriptAreNotWebOnly(t *testing.T) {
 	root := repoRoot(t)
+	// Read each walked file through a handle scoped to the repository root, not the
+	// walked path, so a path swapped during the walk cannot escape it (gosec G122).
+	repo, err := os.OpenRoot(root)
+	if err != nil {
+		t.Fatalf("open the repository root: %v", err)
+	}
+	defer func() { _ = repo.Close() }()
 	found := map[string]bool{}
-	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -255,7 +262,7 @@ func TestGoTestsReadingTypeScriptAreNotWebOnly(t *testing.T) {
 		if !strings.HasSuffix(rel, "_test.go") {
 			return nil
 		}
-		b, err := os.ReadFile(path) // #nosec G304 -- a test file under the repository root
+		b, err := repo.ReadFile(filepath.FromSlash(rel))
 		if err != nil {
 			return err
 		}
