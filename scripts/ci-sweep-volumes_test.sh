@@ -108,6 +108,8 @@ $hex $old 1 0
 go-quicbaas-ci-9-1_x $old 1 0
 qrdb-ci-555-1-soak_gocache $old 0 0
 qrdb-ci-556-1-soak-3_gocache $old 1 0
+qrdb-ci-557-1-key-value_gocache $old 1 0
+qrdb-ci-558-1-barrier-seal_gocache $young 1 0
 EOF
 unset IT_PROJECT
 run
@@ -126,6 +128,8 @@ for keep in go-qrdb-ci-cache-gobuild "$hex" go-quicbaas-ci-9-1_x; do
 done
 if ! removed qrdb-ci-555-1-soak_gocache; then ok "non-dangling volume kept"; else bad "non-dangling volume kept"; fi
 if removed qrdb-ci-556-1-soak-3_gocache; then ok "stale soak iteration volume removed"; else bad "stale soak iteration volume removed"; fi
+if removed qrdb-ci-557-1-key-value_gocache; then ok "stale feature-job volume removed"; else bad "stale feature-job volume removed"; fi
+if ! removed qrdb-ci-558-1-barrier-seal_gocache; then ok "young feature-job volume kept"; else bad "young feature-job volume kept"; fi
 
 # SWEEP_MIN_AGE moves the age bound.
 SWEEP_MIN_AGE=5m run
