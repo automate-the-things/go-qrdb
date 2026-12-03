@@ -305,6 +305,11 @@ func (a *Admission) Readable() error {
 	return a.st.w.sealedOrEpisode()
 }
 
+// live reports whether a is an admission whose Done has not run.
+func (a *Admission) live() bool {
+	return a != nil && a.st != nil && !a.st.done.Load()
+}
+
 // Close removes the store's lease from the barrier's quiesce gate; call it
 // when the watched database closes. It is idempotent.
 func (w *SealWatch) Close() {
