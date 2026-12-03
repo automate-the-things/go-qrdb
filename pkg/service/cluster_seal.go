@@ -66,7 +66,15 @@ type BarrierDatabases interface {
 // first PauseShards returns ctx's error and the replicas stay paused.
 // *server.ShardPauser satisfies it.
 type ShardPauser interface {
-	PauseShards(ctx context.Context) error
+	// PauseShards also returns the pause's number, which the same seal
+	// hands back to AbortPause.
+	PauseShards(ctx context.Context) (pause uint64, err error)
+	// AbortPause undoes the pause numbered pause when the seal that paused
+	// the shards did not leave the node barrier sealed, so no unseal will
+	// resume them. It does nothing once that pause is no longer the
+	// pending one: a resume already ran, or a newer seal paused again and
+	// still needs its shards paused.
+	AbortPause(ctx context.Context, pause uint64)
 }
 
 // SealWholeNode is the one whole-node seal. Every path that seals a node --
@@ -85,8 +93,11 @@ type ShardPauser interface {
 // caller's.
 func SealWholeNode(ctx context.Context, shards ShardPauser, registry *seal.BarrierRegistry, system *seal.StorageBarrier, databases BarrierDatabases) error {
 	var errs []error
+	var pause uint64
 	if shards != nil {
-		errs = append(errs, shards.PauseShards(ctx))
+		var err error
+		pause, err = shards.PauseShards(ctx)
+		errs = append(errs, err)
 	}
 	if databases != nil {
 		errs = append(errs, databases.SealBarrierDatabases())
@@ -97,7 +108,25 @@ func SealWholeNode(ctx context.Context, shards ShardPauser, registry *seal.Barri
 	case system != nil:
 		errs = append(errs, system.Seal())
 	}
+	// A seal that paused the shards but did not leave the node barrier
+	// sealed has no unseal to resume them: undo the pause now, so the
+	// node's proposals and shards do not stay stopped behind a live key.
+	// The abort names this seal's own pause, so it cannot undo the pause
+	// of a newer seal that ran meanwhile (the pauser re-checks the barrier
+	// under its own lock).
+	if shards != nil && !nodeBarrierSealed(registry, system) {
+		shards.AbortPause(ctx, pause)
+	}
 	return errors.Join(errs...)
+}
+
+// nodeBarrierSealed reports whether the node barrier SealWholeNode sealed
+// through registry, or else system, is sealed; false when it has neither.
+func nodeBarrierSealed(registry *seal.BarrierRegistry, system *seal.StorageBarrier) bool {
+	if registry != nil {
+		system = registry.SystemBarrier()
+	}
+	return system != nil && system.IsSealed()
 }
 
 // WithBarrierDatabases makes a node seal seal every database barrier and mark
