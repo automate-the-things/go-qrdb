@@ -52,7 +52,7 @@ function sealedTenant(strategy: "passphrase" | "shamir"): MockState {
 /** Opens the per-tenant unseal panel for the default tenant. */
 async function openUnsealPanel(page: Page): Promise<void> {
   await page.goto("/");
-  await expect(page.locator(".breadcrumbs").getByText("Dashboard")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({ timeout: LOAD_TIMEOUT });
   await page.locator("aside").getByText("Tenants").click();
   await expect(page.locator(".breadcrumbs").getByText("Tenants")).toBeVisible({ timeout: LOAD_TIMEOUT });
 

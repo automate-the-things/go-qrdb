@@ -16,7 +16,7 @@
 -->
 <script lang="ts" generics="T">
   import type { Column, SortState, SelectionMode } from "./types.ts";
-  import { ChevronUp, ChevronDown, ArrowUpDown, Filter } from "lucide-svelte";
+  import { ChevronUp, ChevronDown, ArrowUpDown, Filter } from "@lucide/svelte";
 
   // ---------------------------------------------------------------------------
   // Props

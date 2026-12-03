@@ -613,7 +613,6 @@ func (n *Node) teardownDataPlane() {
 	if n.stg != nil {
 		_ = n.stg.Close()
 		n.stg = nil
-		n.pebbleDB = nil
 	}
 	// The standalone rebuild reopens the catalog (newStandaloneDatabaseManager)
 	// against the rebuilt barrier.

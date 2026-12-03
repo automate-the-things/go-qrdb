@@ -16,6 +16,9 @@ are not reconstructed here — their history is in the git log.
 ### Changed
 
 - The Go SDK re-exports `AccountNotPendingError` (`user.AccountNotPendingError`) and `ErrActivationUnsupported` (`user.ErrActivationUnsupported`, same sentinel) beside `InvalidLifecycleError` and `LifecycleTransitionError`, so a consumer matches activation refusals with `errors.As`/`errors.Is` without importing `pkg/user` (#1822).
+- **CI toolchain (ci-template v1.77 rollout, DS-11199):** trivy v0.77.0 from the digest-pinned official image, and gosec v2.30.0 built in a throwaway module against golang.org/x/tools v0.52.0 and golang.org/x/net v0.62.0 in every image stage and in the `make gosec` install hint, so the toolchain image's trivy gate no longer finds fixed vulnerabilities in the scanners themselves.
+- **CI: a web-only pull request runs only the web jobs.** A pull request that changes only `cmd/qrdb/frontend/`, `sdk/typescript/` or docs and markdown, and no TypeScript file a Go test reads, builds the toolchain image alone, runs `test-typescript` (the new web tier) and skips gosec and the Go, coverage, integration and fips jobs; `ci:full` keeps it on the full run.
+- SQL serves the engine tables under reserved qrdb_ names; SHOW TABLES works on the PostgreSQL wire; SQL CREATE DATABASE and --sql-database create through database_defaults.
 - **A non-raft database refuses UpdateEtcd and UpdateRaft (#923).** A database without the raft backend refuses update-etcd and update-raft, and says which backend it has.
 - Secondary-index definitions persist across restarts; an index is backfilled in the batch that records it and readers see it only once that batch commits (IndexCatalog feature gate) (#923).
 - **Roles come only from the bound user record (#1651).** An authenticator's or token's role list is discarded on every path; a subject with no go-qrdb record, a sealed tenant and a node with no user store carry no roles. `authtest.FixedAuthenticator` gains `Users()`, the read-only user store a test pairs with it so its fixed identity's roles resolve through a record (SPEC `authz-claim-roles`).
@@ -998,6 +1001,7 @@ are not reconstructed here — their history is in the git log.
 
 ### Security
 
+- Dependency bumps for the nightly Trivy MEDIUM findings: `github.com/labstack/echo/v4` v4.16.1 → v4.16.6 (CVE-2026-118651, CVE-2026-118653; echo is only in the module graph through the Wails devserver), `vitest` → ^4.1.12 in `sdk/typescript` (`@vitest/mocker` CVE-2026-112949, CVE-2026-112950), and an npm override pinning `minimatch` to ^11.0.1 in `cmd/qrdb/frontend` (CVE-2026-118764).
 - **Named credentials are never stored in an unencrypted data plane** (#1201): with seal enabled, a standalone node whose backend is `objstore` (which does not encrypt at rest) and whose credential strategy is `barrier` now binds the system seal barrier, which encrypts every record, as the credential store instead of the data plane (the `manual` strategy writes nothing to the data plane and starts on any backend). A legacy `<name>#meta` value with data after its JSON document now migrates as a credential under its full name, not as `<name>`'s metadata.
 - Barrier secrets and the SO PIN are never resent on any redirect, the same
   host included (REST, MCP), and an explicit `http://` address makes every

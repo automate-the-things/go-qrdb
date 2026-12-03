@@ -504,7 +504,9 @@ type TenantBarrierInitResult struct {
 	// admin, onboarded before the barrier existed, is not created yet: a
 	// Shamir init unseals only the node that served it, and the tenant's
 	// home group completes the admin once holders have unsealed enough of
-	// the other nodes for it to elect a leader. The pending record stays,
+	// the other nodes for it to elect a leader; any other init answered
+	// before its completion finished, at the request's deadline, while the
+	// completion carries on as the node's work. The pending record stays,
 	// and the next unseal, quorum unseal or status read completes it.
 	AdminPending bool `json:"admin_pending,omitempty"`
 }
@@ -627,8 +629,9 @@ type AdminCompletion int
 
 const (
 	// AdminCompletionWithin lets the hook retry within its own bounds until
-	// the admin is complete: a non-Shamir barrier init answers only once the
-	// admin is usable, and every node serving the barrier unseals it from
+	// the admin is complete: a non-Shamir barrier init answers once the
+	// admin is usable, or ErrTenantAdminPending at the caller's deadline
+	// while the completion carries on, and every node serving the barrier unseals it from
 	// its own key, so the tenant's home group elects a leader unaided. An
 	// unseal or status read runs the hook this way too.
 	AdminCompletionWithin AdminCompletion = iota
@@ -2349,13 +2352,20 @@ func (s *TenantService) TenantBarrierInitWithStrategy(
 	s.logger.Info("tenant barrier initialized",
 		slog.String("tenant_id", tenantID),
 		slog.String("strategy", string(strategyID)))
+	// The init has committed: a completion the request's deadline cut short
+	// answers admin_pending, as a Shamir init's does, and carries on.
+	adminPending := false
 	if err := s.barrierReadyAfterInit(ctx, tenantID, AdminCompletionWithin); err != nil {
-		return nil, err
+		if !errors.Is(err, ErrTenantAdminPending) {
+			return nil, err
+		}
+		adminPending = true
 	}
 
 	return &TenantBarrierInitResult{
-		TenantID: tenantID,
-		Strategy: string(strategyID),
+		TenantID:     tenantID,
+		Strategy:     string(strategyID),
+		AdminPending: adminPending,
 	}, nil
 }
 
