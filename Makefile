@@ -2015,6 +2015,8 @@ GOLANGCI_GOSEC_VERSION := v2.29.0
 
 export GOLANGCI_LINT_VERSION
 export GOSEC_VERSION
+export XTOOLS_VERSION
+export XNET_VERSION
 export GOVULNCHECK_VERSION
 export BUF_VERSION
 export TRIVY_VERSION
@@ -2027,13 +2029,16 @@ SCANNER_BUILD_ARGS := \
   --build-arg GO_IMAGE=$(GO_IMAGE) \
   --build-arg GOLANGCI_LINT_VERSION=$(GOLANGCI_LINT_VERSION) \
   --build-arg GOSEC_VERSION=$(GOSEC_VERSION) \
+  --build-arg XTOOLS_VERSION=$(XTOOLS_VERSION) \
+  --build-arg XNET_VERSION=$(XNET_VERSION) \
   --build-arg GOVULNCHECK_VERSION=$(GOVULNCHECK_VERSION) \
   --build-arg BUF_VERSION=$(BUF_VERSION) \
   --build-arg TRIVY_VERSION=$(TRIVY_VERSION) \
   --build-arg TRIVY_IMAGE=$(TRIVY_IMAGE)
 
-# gosec's install hint carries the same -ldflags as the images.
-GOSEC_INSTALL       := go install -ldflags '-X main.Version=$(GOSEC_VERSION)' github.com/securego/gosec/v2/cmd/gosec@$(GOSEC_VERSION)
+# gosec's install hint builds it as the images do: in a throwaway module with the
+# pinned x/tools and x/net, its version stamped by -ldflags.
+GOSEC_INSTALL       := rm -rf /tmp/gosec-build && mkdir /tmp/gosec-build && cd /tmp/gosec-build && go mod init gosec-build && go get github.com/securego/gosec/v2/cmd/gosec@$(GOSEC_VERSION) golang.org/x/tools@$(XTOOLS_VERSION) golang.org/x/net@$(XNET_VERSION) && go install -ldflags '-X main.Version=$(GOSEC_VERSION)' github.com/securego/gosec/v2/cmd/gosec && cd / && rm -rf /tmp/gosec-build
 GOVULNCHECK_INSTALL := go install golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
 # trivy is copied from the official image pinned by digest, as the images install it.
 TRIVY_INSTALL       := docker create --name trivy-pin $(TRIVY_IMAGE) && docker cp trivy-pin:/usr/local/bin/trivy /usr/local/bin/trivy && docker rm trivy-pin
