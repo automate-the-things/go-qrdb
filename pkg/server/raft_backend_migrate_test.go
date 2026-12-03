@@ -19,6 +19,8 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"log/slog"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -29,6 +31,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/sealtest"
@@ -522,6 +525,72 @@ func TestScopedEncryptionMigrator_RoutesIsolationRaft(t *testing.T) {
 		})
 	if !errors.Is(err, ErrRaftDatabaseUnknown) {
 		t.Fatalf("IsolationRaft tenant routed to %v, want raft path (ErrRaftDatabaseUnknown)", err)
+	}
+}
+
+// raftTenantPebbleBindings resolves every record to a tenant-encrypted
+// pebble store of its own under root.
+type raftTenantPebbleBindings struct{ root string }
+
+func (f *raftTenantPebbleBindings) Create(database.DatabaseConfig, string) (database.Backend, error) {
+	return nil, errors.New("raftTenantPebbleBindings creates no backend")
+}
+
+func (f *raftTenantPebbleBindings) Close() error { return nil }
+
+func (f *raftTenantPebbleBindings) RecordBinding(cfg database.DatabaseConfig) (*database.Binding, error) {
+	return &database.Binding{TenantID: cfg.TenantID, Database: cfg.Name, Backend: database.BackendPebble,
+		DataRoot: filepath.Join(f.root, cfg.Name), Encryptor: database.EncryptorTenant}, nil
+}
+
+// TestScopedEncryptionMigrator_RaftTenantLocalStoresRefused pins
+// go-qrdb#1771 round 6 P0 2: the raft tenant migration re-encrypts the
+// tenant's shards only, so a raft tenant with a local pebble store under its
+// barrier is refused before the key changes; the barrier keeps its strategy.
+func TestScopedEncryptionMigrator_RaftTenantLocalStoresRefused(t *testing.T) {
+	ctx := context.Background()
+	s := newRaftMigrateStack(t)
+	if _, err := s.tenants.CreateTenant(ctx, "rt", "rt", tenant.IsolationRaft,
+		tenant.WithBarrierAutoUnseal(false)); err != nil {
+		t.Fatalf("CreateTenant: %v", err)
+	}
+	if err := s.reg.InitializeTenant(ctx, "rt", seal.Credentials{}); err != nil {
+		t.Fatalf("InitializeTenant: %v", err)
+	}
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "orders", "pebble"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := database.NewKVCatalog(kvstore.NewMemoryKVStore(), nil)
+	if err != nil {
+		t.Fatalf("NewKVCatalog: %v", err)
+	}
+	if err := catalog.Create(ctx, database.DatabaseMeta{TenantID: "rt", Name: "orders", Incarnation: "i-orders", Backend: database.BackendPebble}); err != nil {
+		t.Fatalf("record: %v", err)
+	}
+	mgr := database.NewManager(slog.New(slog.DiscardHandler), t.TempDir(), database.WithBackendFactory(&raftTenantPebbleBindings{root: root}))
+	mgr.SetCatalog(catalog)
+	hosts := &TenantHostRegistry{}
+	hosts.databases.Store(mgr)
+
+	m := NewScopedEncryptionMigrator(nil, hosts, s.raftReg, s.reg, s.tenants)
+	err = m.EnableEncryption(ctx, service.BarrierScope{Kind: service.ScopeTenant, TenantID: "rt"},
+		seal.MigrationOptions{
+			TargetStrategy: seal.StrategyPassphrase,
+			Mechanism:      seal.MechanismSwap,
+			Availability:   seal.AvailabilityQuiesced,
+			Credentials:    seal.MustCredentials(context.Background(), []byte("pw")),
+		})
+	var local *RaftTenantLocalStoresError
+	if !errors.As(err, &local) || len(local.Stores) != 1 || local.Stores[0] != filepath.Join(root, "orders", "pebble") {
+		t.Fatalf("EnableEncryption = %v, want *RaftTenantLocalStoresError naming the orders store", err)
+	}
+	b, err := s.reg.GetTenant("rt")
+	if err != nil {
+		t.Fatalf("GetTenant: %v", err)
+	}
+	if got := b.Barrier().ActiveStrategy(); got != seal.StrategyNone {
+		t.Fatalf("tenant barrier strategy = %q after the refusal, want %q", got, seal.StrategyNone)
 	}
 }
 
