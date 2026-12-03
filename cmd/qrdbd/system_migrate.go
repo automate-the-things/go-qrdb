@@ -197,6 +197,16 @@ func (d migrationDatabases) storeDirs(ctx context.Context, walDir string) (pebbl
 	return database.NodeEncryptedStoreDirs(ctx, d.manager, walDir)
 }
 
+// fenceCreates refuses every database create until the returned release
+// runs, once the creates in flight have finished (Manager.FenceCreates).
+// Without a manager there is nothing to fence.
+func (d migrationDatabases) fenceCreates() func() {
+	if d.manager == nil {
+		return func() {}
+	}
+	return d.manager.FenceCreates()
+}
+
 func handleSystemMigration(
 	req *systemMigrationRequest,
 	f *startFlags,
@@ -226,6 +236,12 @@ func handleSystemMigration(
 	// in a store of its own (an explicit data_dir included), opened on this
 	// node or not. List them while the catalog is still served: a database
 	// store that cannot be migrated refuses before anything is torn down.
+	// Database creates are fenced before the stores are listed: a database
+	// created after the listing would be stopped with the server but never
+	// re-encrypted. The node reboots on success; every error return lifts
+	// the fence.
+	releaseCreates := databases.fenceCreates()
+	defer releaseCreates()
 	dbPebble, dbFile, lerr := databases.storeDirs(context.Background(), f.storageConfig.WALDir)
 	if lerr != nil {
 		seal.DestroyCredentials(req.opts.Credentials)

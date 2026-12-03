@@ -164,6 +164,36 @@ type Manager struct {
 	// would remove the other's committed store. Guarded by createRootsMu.
 	createRootsMu sync.Mutex
 	createRoots   map[*createRootReservation]struct{}
+
+	// createFence is read-held by every create from its start to its
+	// return; FenceCreates write-locks it to wait out the creates in
+	// flight and set createsFenced, which refuses every later create until
+	// the fence is released. An encryption migration enumerates the
+	// database stores under the fence, so no store is created after the
+	// listing and left unmigrated. createsFenced is guarded by createFence.
+	createFence   sync.RWMutex
+	createsFenced bool
+}
+
+// FenceCreates refuses every database create that starts after it returns
+// (*CreatesFencedError) until release is called, and returns only once
+// every create already in flight has finished, committed or rolled back.
+// release is idempotent. A nil manager fences nothing.
+func (m *Manager) FenceCreates() (release func()) {
+	if m == nil {
+		return func() {}
+	}
+	m.createFence.Lock()
+	m.createsFenced = true
+	m.createFence.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			m.createFence.Lock()
+			m.createsFenced = false
+			m.createFence.Unlock()
+		})
+	}
 }
 
 // createRootReservation is the set of canonical data roots one in-flight
@@ -398,6 +428,12 @@ func (m *Manager) Provision(ctx context.Context, cfg DatabaseConfig) (*Database,
 // create is CreateWithCredentials and Provision. shared selects the empty,
 // node-shared incarnation (see Provision).
 func (m *Manager) create(ctx context.Context, cfg DatabaseConfig, creds seal.Credentials, shared bool) (*Database, error) {
+	// Held to the end of the create, so FenceCreates waits for it.
+	m.createFence.RLock()
+	defer m.createFence.RUnlock()
+	if m.createsFenced {
+		return nil, &CreatesFencedError{Name: cfg.Name, TenantID: cfg.TenantID}
+	}
 	// The node's defaults are filled in once, here, and recorded with the
 	// rest of the config; opening the database never consults them again.
 	// A raft database always records a raft block (see fill), boot

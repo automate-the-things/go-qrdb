@@ -17,6 +17,7 @@ package node
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"testing"
@@ -25,6 +26,7 @@ import (
 
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
@@ -45,11 +47,39 @@ func TestNodeMigrationProvider_StoreDirs_ClassifiesPebbleAndFileStores(t *testin
 	p := &nodeMigrationProvider{node: &Node{retainedStandalone: &pendingStandaloneBoot{dataDir: dataDir}}}
 	got, err := p.StoreDirs(context.Background(), service.BarrierScope{Kind: service.ScopeSystem})
 	require.NoError(t, err)
+	require.NotNil(t, got.ReleaseCreates)
+	got.ReleaseCreates()
+	got.ReleaseCreates = nil
 	require.Equal(t, service.MigrationStores{
 		Pebble:  []string{filepath.Join(dataDir, "pebble")},
 		File:    []string{filepath.Join(dataDir, "file")},
 		Records: []seal.StagedRecords{{Prefix: "sealstore/", StagingPrefix: "sealstore.migrating/"}},
 	}, got)
+}
+
+// StoreDirs fences database creates before it lists the stores: a database
+// created after the listing would be quiesced but never re-encrypted. The
+// fence holds until the migration releases it.
+func TestNodeMigrationProvider_StoreDirs_FencesCreatesUntilReleased(t *testing.T) {
+	dataDir := t.TempDir()
+	mgr := database.NewManager(slog.Default(), filepath.Join(dataDir, "databases"))
+	cat, err := database.NewKVCatalog(kvstore.NewMemoryKVStore(), nil)
+	require.NoError(t, err)
+	mgr.SetCatalog(cat)
+	t.Cleanup(func() { _ = mgr.Close() })
+
+	p := &nodeMigrationProvider{node: &Node{dbManager: mgr, retainedStandalone: &pendingStandaloneBoot{dataDir: dataDir}}}
+	stores, err := p.StoreDirs(context.Background(), service.BarrierScope{Kind: service.ScopeSystem})
+	require.NoError(t, err)
+	require.NotNil(t, stores.ReleaseCreates)
+
+	_, err = mgr.Create(database.DatabaseConfig{Name: "billing", Backend: database.BackendMemory})
+	var fenced *database.CreatesFencedError
+	require.ErrorAs(t, err, &fenced)
+
+	stores.ReleaseCreates()
+	_, err = mgr.Create(database.DatabaseConfig{Name: "billing", Backend: database.BackendMemory})
+	require.NoError(t, err)
 }
 
 // TestNodeMigrationProvider_StoreDirs_RefusesWithoutAStandaloneSystemScope
