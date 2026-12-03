@@ -21,12 +21,19 @@ const barrierSealPassphrase = "pebble-admitted-reader-passphrase"
 // newRealSealBarrier returns an initialised, unsealed software barrier.
 func newRealSealBarrier(t *testing.T) *seal.StorageBarrier {
 	t.Helper()
+	return newRealSealBarrierDrain(t, time.Minute)
+}
+
+// newRealSealBarrierDrain is newRealSealBarrier with the seal's drain bounded
+// by drain; a negative drain seals without waiting.
+func newRealSealBarrierDrain(t *testing.T, drain time.Duration) *seal.StorageBarrier {
+	t.Helper()
 	ctx := context.Background()
 	strategy, err := seal.NewSoftwareStrategy(ctx, []byte(barrierSealPassphrase))
 	if err != nil {
 		t.Fatalf("NewSoftwareStrategy: %v", err)
 	}
-	cfg := seal.BarrierConfig{RootKeyPath: "pebble-admitted-root-key", SealDrainTimeout: time.Minute}
+	cfg := seal.BarrierConfig{RootKeyPath: "pebble-admitted-root-key", SealDrainTimeout: drain}
 	b, err := seal.NewStorageBarrier(slog.New(slog.NewTextHandler(io.Discard, nil)), seal.NewMemoryBackend(), cfg, strategy)
 	if err != nil {
 		t.Fatalf("NewStorageBarrier: %v", err)
@@ -96,5 +103,64 @@ func TestPebbleStorage_RealSealRefusesPublicReadsWhileAdmittedWorkCompletes(t *t
 	}
 	if _, err := view.Get([]byte("k")); !errors.As(err, &refused) {
 		t.Fatalf("admitted view Get after Done and seal = %v; want a *SealedError", err)
+	}
+}
+
+// A seal whose drain runs out seals the barrier with admissions still live.
+// Those admissions pass a gate that is only closing, never a sealed barrier:
+// their batch commits and their views' writes are refused with the barrier's
+// *SealedError, and nothing they carried reaches the database.
+func TestPebbleStorage_AdmittedWritesRefusedAfterDrainTimeoutSeal(t *testing.T) {
+	b := newRealSealBarrierDrain(t, -1)
+	cfg := pebblestore.DefaultConfig(t.TempDir())
+	cfg.FS = pebblestore.WrapVFS(vfs.Default, atrest.New(b).Wrap)
+	s, err := pebblestore.New(cfg)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	if err := s.Set([]byte("k"), []byte("v")); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+
+	adm, err := s.Admit()
+	if err != nil {
+		t.Fatalf("Admit: %v", err)
+	}
+	defer adm.Done()
+	view := s.Admitted(adm)
+	batch := view.Batch()
+	defer func() { _ = batch.Close() }()
+	if err := batch.Set([]byte("batched"), []byte("1")); err != nil {
+		t.Fatalf("batch Set: %v", err)
+	}
+
+	if err := b.Seal(); err == nil {
+		t.Fatal("Seal with an admission live and no drain wait = nil; want a drain timeout")
+	}
+	if !b.IsSealed() {
+		t.Fatal("the barrier is not sealed after a drain timeout")
+	}
+
+	var refused *pebblestore.SealedError
+	if err := adm.Commit(batch); !errors.As(err, &refused) {
+		t.Fatalf("admitted Commit on a sealed barrier = %v; want a *SealedError", err)
+	}
+	if err := view.Set([]byte("viewed"), []byte("1")); !errors.As(err, &refused) {
+		t.Fatalf("admitted view Set on a sealed barrier = %v; want a *SealedError", err)
+	}
+	adm.Done()
+
+	ctx := context.Background()
+	if err := b.Unseal(ctx, seal.MustCredentials(ctx, []byte(barrierSealPassphrase))); err != nil {
+		t.Fatalf("Unseal: %v", err)
+	}
+	if v, err := s.Get([]byte("k")); err != nil || string(v) != "v" {
+		t.Fatalf("Get k after unseal = %q, %v; want v", v, err)
+	}
+	for _, k := range []string{"batched", "viewed"} {
+		if v, err := s.Get([]byte(k)); err != nil || v != nil {
+			t.Fatalf("Get %s after unseal = %q, %v; want nothing: the refused write reached the database", k, v, err)
+		}
 	}
 }
