@@ -951,6 +951,12 @@ var identityRules = []rule{
 	// structured refusal (refusal.go), so no client confuses it with a bad
 	// field, an expired binding or a store failure (go-qrdb#1764).
 	as(&user.AccountNotPendingError{}, FailedPrecondition),
+	// A login recorded (a LastAuth-only update) against an account that cannot
+	// authenticate (pending, suspended, locked or disabled): the request is
+	// well formed, the account's state forbids it. It reaches every transport
+	// through UpdateUser, not only the embedded RecordLogin, so it must not
+	// fall through to Internal (go-qrdb#1775).
+	as(&user.AccountNotActiveError{}, FailedPrecondition),
 	// A lost optimistic-concurrency check: re-read and retry.
 	as(&user.ConcurrentUpdateError{}, Aborted),
 	// The commit may have landed: reconcile, do not assume failure.

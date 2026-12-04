@@ -136,7 +136,7 @@ func registerGovernanceDuties() {
 		GroupsDelete, GroupsList, GroupsAddMember,
 		GroupsRemoveMember,
 		// User administration.
-		UsersCreate, UsersRead, UsersUpdate,
+		UsersCreate, UsersRead, UsersUpdate, UsersRecordLogin,
 		UsersDelete, UsersList, UsersEnable,
 		UsersDisable, UsersSuspend, UsersUnsuspend, UsersInvite,
 		// Tenant administration.
