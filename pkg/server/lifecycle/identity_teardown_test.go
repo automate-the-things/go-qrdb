@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"sync"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
@@ -14,24 +13,6 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
-
-type recordingAuditSink struct {
-	mu     sync.Mutex
-	events []audit.AuditEvent
-}
-
-func (r *recordingAuditSink) Emit(_ context.Context, ev audit.AuditEvent) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.events = append(r.events, ev)
-	return nil
-}
-
-func (r *recordingAuditSink) Query(context.Context, audit.Filter) (*audit.Page, error) {
-	return &audit.Page{}, nil
-}
-
-func (r *recordingAuditSink) Close() error { return nil }
 
 // notEntitled answers as the entitlement lookup does for a tenant whose
 // record is gone: the defaults, no replicated trail.
@@ -97,7 +78,11 @@ func TestWireIdentityTeardown_TenantDeletedReachesThePlatformTrail(t *testing.T)
 	if err != nil {
 		t.Fatalf("NewStoreResolver: %v", err)
 	}
-	inner := &recordingAuditSink{}
+	// The platform trail is a real trail that appends a keyed event once
+	// (audit.OnceEmitter), as the node's ReplicatedLogger does: the
+	// teardown refuses a trail that cannot, so a fake that only records
+	// Emit would never see the event.
+	inner := audit.NewRingBuffer(64)
 	sink := service.NewOptInAuditLogger(inner, notEntitled{}, true)
 	if err := wireIdentityTeardown(svc, resolver, sink); err != nil {
 		t.Fatalf("wireIdentityTeardown: %v", err)
@@ -120,16 +105,27 @@ func TestWireIdentityTeardown_TenantDeletedReachesThePlatformTrail(t *testing.T)
 		t.Fatalf("DeleteTenant: %v", err)
 	}
 
-	var got []audit.AuditEvent
-	for _, ev := range inner.events {
-		if ev.Action == tenant.AuditActionTenantDeleted {
-			got = append(got, ev)
-		}
-	}
+	got := deletedEvents(inner)
 	if len(got) != 1 {
 		t.Fatalf("tenant_deleted events = %+v, want one", got)
 	}
 	ev := got[0]
+	if id, _ := ev.Attributes["deletion_id"].(string); id == "" {
+		t.Fatalf("event = %+v, want a deletion_id", ev)
+	}
+	// A stalled pass that delivers the same deletion again, through the
+	// same opt-in sink, appends nothing: the sink hands the keyed event to
+	// the trail's EmitOnce rather than to Emit.
+	once, ok := any(sink).(audit.OnceEmitter)
+	if !ok {
+		t.Fatalf("%T is not an audit.OnceEmitter", sink)
+	}
+	if appended, err := once.EmitOnce(ctx, ev, "deletion_id"); err != nil || appended {
+		t.Fatalf("replayed EmitOnce = (%v, %v), want (false, nil)", appended, err)
+	}
+	if again := deletedEvents(inner); len(again) != 1 {
+		t.Fatalf("tenant_deleted events after a replay = %+v, want one", again)
+	}
 	if ev.TenantID != tenantid.System || ev.Resource != "tenant:acme" || ev.Actor != "admin-7" {
 		t.Fatalf("event = %+v, want the platform trail, Resource tenant:acme, actor admin-7", ev)
 	}
@@ -139,4 +135,15 @@ func TestWireIdentityTeardown_TenantDeletedReachesThePlatformTrail(t *testing.T)
 			t.Fatalf("attribute %s = %v, want %v (%+v)", k, ev.Attributes[k], v, ev.Attributes)
 		}
 	}
+}
+
+// deletedEvents returns the tenant_deleted events trail holds.
+func deletedEvents(trail *audit.RingBuffer) []audit.AuditEvent {
+	var got []audit.AuditEvent
+	for _, ev := range trail.Snapshot() {
+		if ev.Action == tenant.AuditActionTenantDeleted {
+			got = append(got, ev)
+		}
+	}
+	return got
 }
