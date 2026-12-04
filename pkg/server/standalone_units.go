@@ -51,6 +51,9 @@ type StandaloneUnits struct {
 	// records is the tenant catalog each tenant unit carries its record
 	// from and restores it into; nil until AttachCatalog.
 	records TenantCatalogRecords
+	// isolation, when the catalog provides it, tells a strict-isolation
+	// tenant apart: its unit is held under its own barrier key (DS-11434).
+	isolation TenantIsolationLookup
 	// restoring holds the tenants a boot restore brings back: absent from
 	// the node when the restore began, so each is a tenant the restore
 	// creates (and discards on failure) even when the restored system
@@ -167,6 +170,64 @@ func (u *StandaloneUnits) AttachCatalog(records TenantCatalogRecords) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	u.records = records
+	u.isolation, _ = records.(TenantIsolationLookup)
+}
+
+// TenantIsolationLookup resolves a tenant's effective isolation policy:
+// the tenant's own policy over the cluster floor. The standalone tenant
+// service implements it; AttachCatalog picks it up from the catalog.
+type TenantIsolationLookup interface {
+	GetTenant(ctx context.Context, tenantID string) (*tenant.TenantInfo, error)
+	ClusterIsolationPolicy(ctx context.Context) (tenant.ClusterIsolationPolicy, error)
+}
+
+// The standalone composition's tenant service must stay a
+// TenantIsolationLookup, or no tenant would be told apart as strict.
+var _ TenantIsolationLookup = (*tenant.TenantService)(nil)
+
+// TenantKey returns a strict-isolation tenant's backup unit key: its tenant
+// barrier, which wraps and unwraps a unit DEK so the operator's keywrap key
+// never holds it (DS-11434). A tenant that is not strict, or one this node
+// has no record of, has no key (nil). A strict tenant whose barrier is
+// absent or sealed is a *service.BackupTenantKeyUnavailableError: the tenant
+// unseals it first.
+func (u *StandaloneUnits) TenantKey(ctx context.Context, tenantID string) (*service.TenantUnitKey, error) {
+	u.mu.RLock()
+	iso, barriers := u.isolation, u.barriers
+	u.mu.RUnlock()
+	if iso == nil {
+		return nil, nil
+	}
+	info, err := iso.GetTenant(ctx, tenantID)
+	if errors.Is(err, tenant.ErrTenantNotFound) || (err == nil && info == nil) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	floor, err := iso.ClusterIsolationPolicy(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if tenant.EffectiveIsolationPolicy(floor, info.IsolationPolicy) != tenant.ClusterIsolationPolicyStrict {
+		return nil, nil
+	}
+	if barriers == nil {
+		return nil, &service.BackupTenantKeyUnavailableError{TenantID: tenantID, Err: errors.New("no tenant barrier registry")}
+	}
+	tb, err := barriers.Tenant(tenantID)
+	if err != nil {
+		return nil, &service.BackupTenantKeyUnavailableError{TenantID: tenantID, Err: err}
+	}
+	if tb.IsSealed() {
+		return nil, &service.BackupTenantKeyUnavailableError{TenantID: tenantID, Err: errors.New("the tenant's barrier is sealed")}
+	}
+	b := tb.Barrier()
+	return &service.TenantUnitKey{
+		KeyID:  tenantID + "/" + string(tb.Status().Strategy),
+		Wrap:   b.Encrypt,
+		Unwrap: b.Decrypt,
+	}, nil
 }
 
 // BeginBootRestore records the tenants present when a boot restore begins;
@@ -435,5 +496,5 @@ func (u *StandaloneUnits) Sources(ctx context.Context, create []service.BackupUn
 // the audit trail file at auditPath (empty when the node keeps no trail
 // file).
 func (u *StandaloneUnits) Provider(auditPath string) *service.LocalUnitProvider {
-	return service.NewLocalUnitProvider(service.BackupFenceFunc(u.Fence), u.Sources, auditPath).WithSerial(&u.serial)
+	return service.NewLocalUnitProvider(service.BackupFenceFunc(u.Fence), u.Sources, auditPath).WithSerial(&u.serial).WithTenantKeys(u.TenantKey)
 }
