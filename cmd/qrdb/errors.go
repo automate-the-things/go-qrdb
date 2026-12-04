@@ -269,7 +269,7 @@ func (e *PINsNotAllowedError) Error() string {
 // readable by group/other, an empty PIN, or a read failure. The PIN
 // bytes are never part of the message.
 type PINInputError struct {
-	PIN    string
+	Which  string
 	Source string
 	Reason string
 	// Err is the underlying cause when one is matchable, such as
@@ -283,20 +283,20 @@ func (e *PINInputError) Unwrap() error { return e.Err }
 
 // Error implements error.
 func (e *PINInputError) Error() string {
-	return "qrdb: " + e.PIN + " from " + e.Source + ": " + e.Reason
+	return "qrdb: " + e.Which + " from " + e.Source + ": " + e.Reason
 }
 
 // PINSourceMissingError reports a required PIN with no source: no
 // --<pin>-file, no --<pin>-stdin and stdin is not a terminal, so the
 // no-echo prompt cannot run. The CLI never blocks on a prompt here.
 type PINSourceMissingError struct {
-	PIN  string
-	Flag string
+	Which string
+	Flag  string
 }
 
 // Error implements error.
 func (e *PINSourceMissingError) Error() string {
-	return "qrdb: " + e.PIN + " required: stdin is not a terminal; pass --" + e.Flag + "-file PATH or --" + e.Flag + "-stdin"
+	return "qrdb: " + e.Which + " required: stdin is not a terminal; pass --" + e.Flag + "-file PATH or --" + e.Flag + "-stdin"
 }
 
 // UserAbortError is returned when an interactive operator declines a
