@@ -557,6 +557,14 @@ func (m *Manager) create(ctx context.Context, cfg DatabaseConfig, creds seal.Cre
 	if err := undo.mkdirAll(dbDir); err != nil {
 		return nil, &OpenError{Name: cfg.Name, Err: err}
 	}
+	// An explicit data directory that already exists is adopted, not owned:
+	// what it holds now is noted, so Drop removes only what the store puts
+	// there (removeStoreRoot).
+	if cfg.DataDir != "" && !cfg.DataDirDefault {
+		if err := m.noteAdoptedRoot(dbDir, dataDir); err != nil {
+			return nil, undo.run(ctx, &OpenError{Name: cfg.Name, Err: err})
+		}
+	}
 	if err := undo.mkdirAll(dataDir); err != nil {
 		return nil, undo.run(ctx, &OpenError{Name: cfg.Name, Err: err})
 	}
@@ -1206,7 +1214,9 @@ func (m *Manager) drop(ctx context.Context, key dbKey, db *Database) error {
 			if err := m.removableRoot(key.tenant, name, root); err != nil {
 				return &DropError{Name: name, Err: err}
 			}
-			if err := os.RemoveAll(root); err != nil {
+			// Only the store's own entries: an explicit directory the
+			// create adopted keeps what it held before (removeStoreRoot).
+			if err := removeStoreRoot(m.dbDir(key.tenant, name), root); err != nil {
 				return &DropError{Name: name, Err: err}
 			}
 		}
