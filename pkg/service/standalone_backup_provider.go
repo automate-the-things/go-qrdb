@@ -161,6 +161,13 @@ type StandaloneUnitSource struct {
 	// leases new ids above the target's sequence; Watermark.Reload has the
 	// running lessor take them up.
 	LeaseTable bool
+	// LeaseRef, when set with LeaseTable, rewrites the lease id a stored
+	// record's value carries through rebind (mvcc.RebindStoredLease): a
+	// key's metadata names its lease, and a client revokes the id it reads
+	// back. A database selection's restore maps each id to the new id its
+	// lease took, and an id it did not restore to no lease, so no restored
+	// key names a lease of the target's own.
+	LeaseRef func(stored, value []byte, rebind func(old int64) int64) ([]byte, error)
 }
 
 // StandaloneStoreWatermark is the revision bookkeeping of an engine whose
@@ -1155,7 +1162,7 @@ func stageStorePart(src StandaloneUnitSource, batch storage.Batch, part []byte) 
 	_, keep := storeSelection(src)
 	leases := leaseSelection(src)
 	floors := floorSelection(src)
-	var leaseRecs []lease.Record
+	var leaseRecs, kept []lease.Record
 	var highest int64
 	r := bytes.NewReader(part)
 	for r.Len() > 0 {
@@ -1191,6 +1198,11 @@ func stageStorePart(src StandaloneUnitSource, batch storage.Batch, part []byte) 
 		if !keep(key) {
 			continue
 		}
+		if leases {
+			// Written once the leases have their new ids (below).
+			kept = append(kept, lease.Record{Key: key, Value: val})
+			continue
+		}
 		if err := batch.Set(key, val); err != nil {
 			return err
 		}
@@ -1202,8 +1214,23 @@ func stageStorePart(src StandaloneUnitSource, batch storage.Batch, part []byte) 
 		// A selection restored from a whole unit's dump holds the whole
 		// table: only its keys' bindings and their leases join.
 		leaseRecs = lease.SelectRecords(leaseRecs, leaseSelects(src))
-		if err := lease.StageSelected(src.Store, batch, leaseRecs); err != nil {
+		remap, err := lease.StageSelectedIDs(src.Store, batch, leaseRecs)
+		if err != nil {
 			return &BackupRestoreError{Err: fmt.Errorf("unit %s: lease table: %w", src.Unit.Name(), err)}
+		}
+		// Every lease id a kept record names follows its lease to its new
+		// id; an id the restore did not bring becomes no lease.
+		rebind := lease.Rebind(remap)
+		for _, rec := range kept {
+			val := rec.Value
+			if src.LeaseRef != nil {
+				if val, err = src.LeaseRef(rec.Key, val, rebind); err != nil {
+					return &BackupRestoreError{Err: fmt.Errorf("unit %s: lease reference: %w", src.Unit.Name(), err)}
+				}
+			}
+			if err := batch.Set(rec.Key, val); err != nil {
+				return err
+			}
 		}
 	}
 	if src.Watermark != nil && src.Watermark.Stage != nil {

@@ -454,6 +454,41 @@ func DecodeMeta(data []byte) (*KeyMeta, error) {
 	}, nil
 }
 
+// RebindStoredLease returns value, a stored record's value under its stored
+// key, with the lease id it carries mapped through rebind: a key's metadata
+// and its revision-index change records name the lease the key was written
+// under, and a client reads that id back (and revokes it). Records of every
+// other kind carry no lease id and are returned unchanged.
+func RebindStoredLease(stored, value []byte, rebind func(old int64) int64) ([]byte, error) {
+	if len(stored) == 0 {
+		return value, nil
+	}
+	switch stored[0] {
+	case prefixMeta:
+		m, err := DecodeMeta(value)
+		if err != nil {
+			return nil, err
+		}
+		if m.LeaseID == 0 {
+			return value, nil
+		}
+		m.LeaseID = rebind(m.LeaseID)
+		return EncodeMeta(m), nil
+	case prefixRevIndex:
+		r, err := DecodeChangeRecord(value)
+		if err != nil {
+			return nil, err
+		}
+		if r.LeaseID == 0 {
+			return value, nil
+		}
+		r.LeaseID = rebind(r.LeaseID)
+		return EncodeChangeRecord(r), nil
+	default:
+		return value, nil
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Data value encoding
 // ---------------------------------------------------------------------------
