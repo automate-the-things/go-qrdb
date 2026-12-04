@@ -34,6 +34,9 @@ var _ transport.CeremonyClient = (*Transport)(nil)
 // CeremonyInitialize starts the initialization ceremony.
 func (t *Transport) CeremonyInitialize(ctx context.Context, req *transport.CeremonyInitializeRequest) (*transport.CeremonyInitializeResponse, error) {
 	defer req.WipePINs()
+	if err := transport.RefuseConsumedPINs("CeremonyInitialize", req); err != nil {
+		return nil, err
+	}
 	if err := t.requireTLS(req); err != nil {
 		return nil, err
 	}
@@ -82,6 +85,9 @@ func (t *Transport) CeremonyStatus(ctx context.Context) (*transport.CeremonyStat
 // CeremonySignCSR submits a CSR for signing during or after the ceremony.
 func (t *Transport) CeremonySignCSR(ctx context.Context, req *transport.SignCSRInitRequest) (*transport.SignCSRInitResponse, error) {
 	defer req.WipePINs()
+	if err := transport.RefuseConsumedPINs("CeremonySignCSR", req); err != nil {
+		return nil, err
+	}
 	if err := t.requireTLS(req); err != nil {
 		return nil, err
 	}

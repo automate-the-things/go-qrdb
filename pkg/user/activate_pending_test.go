@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -294,5 +295,112 @@ func TestActivatePending_RejectsZeroIDAndMissingUser(t *testing.T) {
 	var nf *UserNotFoundError
 	if _, err := s.ActivatePending(ctx, 424242); !errors.As(err, &nf) {
 		t.Fatalf("missing user: err = %v, want *UserNotFoundError", err)
+	}
+}
+
+// loseEveryMemActivationCAS makes every one of ActivatePending's conditional
+// commits on u's primary record lose: right before each of them, it commits
+// a competing write through the real store. Writes the hook itself makes are
+// not interfered with. compete is called with the attempt number, starting
+// at 1. It returns the number of activation commits it interfered with.
+func loseEveryMemActivationCAS(t *testing.T, kv *memKVStore, s *kvUserStore, id uint64, compete func(attempt int) error) *int {
+	t.Helper()
+	key := primaryKey(id)
+	attempts := 0
+	inHook := false
+	kv.beforeCAS = func(k string) {
+		if k != key || inHook {
+			return
+		}
+		inHook = true
+		defer func() { inHook = false }()
+		attempts++
+		if err := compete(attempts); err != nil {
+			t.Errorf("competing write %d: %v", attempts, err)
+		}
+	}
+	t.Cleanup(func() { kv.beforeCAS = nil })
+	return &attempts
+}
+
+func TestActivatePending_LastLostCommitToADisableIsNotPending(t *testing.T) {
+	kv := newMemKVStore()
+	s := &kvUserStore{store: kv, idgen: newTestIDGen(t)}
+	ctx := context.Background()
+	u, err := s.CreateUser(ctx, &CreateUserRequest{Username: "invitee", TenantID: "acme", WithoutEmailLoginKey: true, Pending: true})
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	attempts := loseEveryMemActivationCAS(t, kv, s, u.ID, func(attempt int) error {
+		if attempt < certBindingMutationAttempts {
+			_, err := s.UpdateUser(ctx, &UpdateUserRequest{ID: u.ID, Name: fmt.Sprintf("invitee %d", attempt)})
+			return err
+		}
+		return s.DisableUser(ctx, u.ID)
+	})
+
+	_, err = s.ActivatePending(ctx, u.ID)
+	var np *AccountNotPendingError
+	if !errors.As(err, &np) || np.ID != u.ID || np.Lifecycle != string(LifecycleDisabled) {
+		t.Fatalf("err = %v, want *AccountNotPendingError for disabled", err)
+	}
+	if *attempts != certBindingMutationAttempts {
+		t.Fatalf("interfered with %d commits, want %d", *attempts, certBindingMutationAttempts)
+	}
+	stored, _ := s.GetUser(ctx, u.ID)
+	if stored.Lifecycle != LifecycleDisabled {
+		t.Fatalf("stored lifecycle = %s, want disabled", stored.Lifecycle)
+	}
+}
+
+func TestActivatePending_LastLostCommitToAnActivationIsNotPending(t *testing.T) {
+	kv := newMemKVStore()
+	s := &kvUserStore{store: kv, idgen: newTestIDGen(t)}
+	ctx := context.Background()
+	u, err := s.CreateUser(ctx, &CreateUserRequest{Username: "invitee", TenantID: "acme", WithoutEmailLoginKey: true, Pending: true})
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	loseEveryMemActivationCAS(t, kv, s, u.ID, func(attempt int) error {
+		if attempt < certBindingMutationAttempts {
+			_, err := s.UpdateUser(ctx, &UpdateUserRequest{ID: u.ID, Name: fmt.Sprintf("invitee %d", attempt)})
+			return err
+		}
+		_, err := s.ActivatePending(ctx, u.ID)
+		return err
+	})
+
+	_, err = s.ActivatePending(ctx, u.ID)
+	var np *AccountNotPendingError
+	if !errors.As(err, &np) || np.ID != u.ID || np.Lifecycle != string(LifecycleActive) {
+		t.Fatalf("err = %v, want *AccountNotPendingError for active", err)
+	}
+	stored, _ := s.GetUser(ctx, u.ID)
+	if stored.Lifecycle != LifecycleActive {
+		t.Fatalf("stored lifecycle = %s, want active", stored.Lifecycle)
+	}
+}
+
+func TestActivatePending_EveryCommitLostWhileStillPendingIsAConflict(t *testing.T) {
+	kv := newMemKVStore()
+	s := &kvUserStore{store: kv, idgen: newTestIDGen(t)}
+	ctx := context.Background()
+	u, err := s.CreateUser(ctx, &CreateUserRequest{Username: "invitee", TenantID: "acme", WithoutEmailLoginKey: true, Pending: true})
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	loseEveryMemActivationCAS(t, kv, s, u.ID, func(attempt int) error {
+		_, err := s.UpdateUser(ctx, &UpdateUserRequest{ID: u.ID, Name: fmt.Sprintf("invitee %d", attempt)})
+		return err
+	})
+
+	_, err = s.ActivatePending(ctx, u.ID)
+	var lost *ConcurrentUpdateError
+	if !errors.As(err, &lost) || lost.ID != u.ID {
+		t.Fatalf("err = %v, want *ConcurrentUpdateError", err)
+	}
+	stored, _ := s.GetUser(ctx, u.ID)
+	if stored.Lifecycle != LifecyclePending {
+		t.Fatalf("stored lifecycle = %s, want pending", stored.Lifecycle)
 	}
 }
