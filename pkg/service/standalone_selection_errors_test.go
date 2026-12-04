@@ -170,3 +170,43 @@ func TestWithTenantHost_MarksTheProvider(t *testing.T) {
 		t.Fatalf("provider %T not marked as a tenant host", p)
 	}
 }
+
+func TestStandaloneBackup_VerifyNamesATamperedOrMissingUnit(t *testing.T) {
+	ctx := context.Background()
+	src := newStandaloneNode(t, "acme")
+	src.put(t, "default/x", "1", src.system, src.tenants["acme"])
+	sink := newMapSink()
+	svc := newStandaloneService(t, src, sink)
+	info, err := svc.CreateBackup(ctx, standaloneOpts(t))
+	if err != nil {
+		t.Fatalf("CreateBackup: %v", err)
+	}
+	artifacts := sink.shards[info.ID]
+	var id uint64
+	for k := range artifacts {
+		id = k
+		break
+	}
+	verifyFails := func(name, want string) {
+		t.Helper()
+		vr, err := svc.VerifyBackup(ctx, info.ID)
+		if err != nil {
+			t.Fatalf("%s: VerifyBackup: %v", name, err)
+		}
+		found := false
+		for _, e := range vr.Errors {
+			found = found || strings.Contains(e, want)
+		}
+		if vr.Valid || !found {
+			t.Fatalf("%s: VerifyBackup = %+v; want invalid naming %q", name, vr, want)
+		}
+	}
+
+	stored := artifacts[id]
+	artifacts[id] = append(append([]byte(nil), stored...), 0x00)
+	verifyFails("tampered unit", "digest mismatch")
+
+	delete(artifacts, id)
+	verifyFails("missing unit", "not found")
+	artifacts[id] = stored
+}
