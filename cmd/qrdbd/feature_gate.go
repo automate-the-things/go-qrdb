@@ -67,7 +67,7 @@ func startFeatureGate(ctx context.Context, gate *featuregate.Gate, svc *lifecycl
 	// The attempt's deadline bounds the start's reads, which a leader not yet
 	// committed in its term drops unanswered; the advertisement and the gate
 	// it starts run on until featureGateCloser closes them.
-	err = server.WhileSystemShardSettling(ctx, leaders, "feature gate start", func(actx context.Context) error {
+	err = server.WhileSystemShardSettlingWrites(ctx, leaders, "feature gate start", func(actx context.Context) error {
 		var serr error
 		adv, serr = client.StartFeatureGate(actx, gate, svc.KV, cluster.WithAdvertiseSealProbe(nodeSeal))
 		return serr
@@ -80,7 +80,7 @@ func startFeatureGate(ctx context.Context, gate *featuregate.Gate, svc *lifecycl
 				slog.String("reason", unsupported.Message))
 			// The release history and the joiners' unleased records need
 			// no lease, so release admission still runs.
-			if err := server.WhileSystemShardSettling(ctx, leaders, "release admission start", func(actx context.Context) error {
+			if err := server.WhileSystemShardSettlingWrites(ctx, leaders, "release admission start", func(actx context.Context) error {
 				return gate.StartAdmission(actx, svc.KV, client.NewMembershipStoreAt(featuregate.AdvertisementPrefix))
 			}); err != nil {
 				return nil, err
