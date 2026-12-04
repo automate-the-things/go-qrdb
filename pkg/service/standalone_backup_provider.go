@@ -820,6 +820,7 @@ func writeShardRecords(ctx context.Context, src StandaloneUnitSource, records []
 	logical, encoded := src.Shard.(StandaloneShardKeys)
 	r := bytes.NewReader(records)
 	var kvs []ShardKeyValue
+	var table []lease.Record
 	for r.Len() > 0 {
 		k, err := readUvarintBytes(r)
 		if err != nil {
@@ -828,6 +829,12 @@ func writeShardRecords(ctx context.Context, src StandaloneUnitSource, records []
 		v, err := readUvarintBytes(r)
 		if err != nil {
 			return err
+		}
+		if lease.IsTableKey(k) {
+			// The shard's lease table names no database: the bindings of
+			// the selected keys and their leases are kept below.
+			table = append(table, lease.Record{Key: k, Value: v})
+			continue
 		}
 		if prefixes != nil {
 			key, ok := k, true
@@ -839,6 +846,12 @@ func writeShardRecords(ctx context.Context, src StandaloneUnitSource, records []
 			}
 		}
 		kvs = append(kvs, ShardKeyValue{Key: k, Value: v})
+	}
+	if prefixes != nil {
+		table = lease.SelectRecords(table, func(key []byte) bool { return hasAnyKeyPrefix(key, prefixes) })
+	}
+	for _, rec := range table {
+		kvs = append(kvs, ShardKeyValue{Key: rec.Key, Value: rec.Value})
 	}
 	return dbs.WriteKeys(ctx, kvs)
 }
