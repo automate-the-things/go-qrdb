@@ -623,7 +623,9 @@ func TestAll_TotalCount(t *testing.T) {
 	//   ScopeSelf, granted like their roles:* counterparts)
 	// + 1 volume_pools:move, starting and cancelling a tenant's move
 	//   between volume pools (ScopeCross) = 425 total.
-	const expectedTotal = 425
+	// + 1 users:record_login, the LastAuth-only write of RecordLogin, apart
+	//   from users:update (ScopeSelf) = 426 total.
+	const expectedTotal = 426
 	all := All()
 	if len(all) != expectedTotal {
 		t.Fatalf("All() count: got %d, want %d", len(all), expectedTotal)
