@@ -710,7 +710,9 @@ func TestCIServerURLAbsentFromCI(t *testing.T) {
 	// pull request run (v1.67), which reads the live PR on github.com only.
 	// ci-template v1.78 names it in template-harness's runs-on
 	// (templateHarnessRunsOn, exact), which template-harness-tests.py pins.
-	// Those five are stripped; any other server_url fails.
+	// ci-template v1.81 names it in the failure-issue job's `if:`
+	// (failureIssueIf, exact), which keeps the issue filing on github.com.
+	// Those six are stripped; any other server_url fails.
 	body := readCIBody(t)
 	if i := strings.Index(body, runnerLabelsStep); i >= 0 {
 		if end := strings.Index(body[i:], "\n          PY\n"); end >= 0 {
@@ -719,6 +721,7 @@ func TestCIServerURLAbsentFromCI(t *testing.T) {
 	}
 	body = strings.Replace(body, "runs-on: "+preflightRunsOn, "", 1)
 	body = strings.Replace(body, "runs-on: "+templateHarnessRunsOn, "", 1)
+	body = strings.Replace(body, "\n    if: "+failureIssueIf+"\n", "\n", 1)
 	for _, step := range []string{holdStep, runnerSelectStep} {
 		if i := strings.Index(body, step); i >= 0 {
 			if end := strings.Index(body[i:], "\n      - "); end >= 0 {
