@@ -79,3 +79,19 @@ Host (which lifts the fence), and if that `Attach` fails it lifts the fence
 with `TenantHostRegistry.Unfence` so the next request rebuilds the Host. No
 barrier is registered again. A close that succeeds hands the tenant over and
 keeps it fenced on the source until the move's reopen.
+
+## Fence keyed to the barrier instance (#1921 review round 2)
+
+The fence was keyed by tenant id alone and dropped only when a later
+`services()` saw the barrier sealed or unregistered. A teardown fences while
+the barrier is unsealed, then `DestroyTenant` releases it; a tenant
+re-created under the same id registers a new barrier before any request
+sees the gap, and the stale fence refused it with `ErrTenantFenced` until a
+restart. The fence now records the barrier instance it was set on
+(`fenced[tenantID] = tb`): `services()` refuses only when `GetTenant` returns
+that same instance and drops the entry when it finds another one, and every
+`CloseFenced` prunes the fences whose barrier is released, sealed or
+replaced. Tests: `TestTenantHostFence_ReCreatedTenantNotFenced` (fence,
+`DestroyTenant`, re-register the same id, `Services` builds the Host) and
+`TestTenantHostFence_DestroyedFencePruned`, on the real
+`TenantHostRegistry` and `BarrierRegistry`.
