@@ -288,6 +288,13 @@ func assertNoiseOnlyBootstrapRefused(t *testing.T, bin string) {
 		"--auth-enabled=false",
 		"--bootstrap-noise-key", strings.Repeat("ab", 32),
 		"--bootstrap-noise-addr", "127.0.0.1:1",
+		// A join listener, Noise only like the anchor fetch: without one
+		// Join refuses with EnrollmentUnavailableError before the FIPS
+		// suite selection runs, and the refusal names neither FIPS nor
+		// --bootstrap-p256-key (qrdbd prints no usage text after a runtime
+		// error, #1904, so the flag help no longer stands in for it).
+		"--bootstrap-join-addr", "127.0.0.1:1",
+		"--bootstrap-join-key", strings.Repeat("cd", 32),
 	)
 	out, err := cmd.CombinedOutput()
 	if err == nil {
