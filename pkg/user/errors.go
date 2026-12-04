@@ -475,6 +475,24 @@ func (e *InvalidLifecycleError) Error() string {
 	return msg
 }
 
+// AccountNotActiveError is returned by the LastAuth-only update (the login
+// record) when the record it merges into is not active: only an account that
+// can authenticate has a login to record. The lifecycle is read on the same
+// record the conditional commit swaps, so a suspend or disable that lands
+// before the write refuses it.
+type AccountNotActiveError struct {
+	// ID is the account.
+	ID uint64
+
+	// Lifecycle is the state the record held when the write was refused.
+	Lifecycle Lifecycle
+}
+
+// Error returns a human-readable description of the refusal.
+func (e *AccountNotActiveError) Error() string {
+	return "user: account " + strconv.FormatUint(e.ID, 10) + " is " + string(e.Lifecycle) + ", not active"
+}
+
 // LifecycleTransitionError is returned when an account is asked to move between
 // two states the transition table does not connect.
 //

@@ -504,6 +504,18 @@ func (e *DelegationUnauditedError) Error() string {
 	return "auth/middleware: no audit logger is wired, and a delegated request is never served unaudited"
 }
 
+// CeremonyUnauditedError is the cause a tenant service ceremony call is
+// refused with when the middleware has no audit logger: the node acting
+// inside a tenant (principal_kind tenant-service-ceremony) is always
+// recorded, so with nowhere to record it the call is not served. It reaches
+// the caller wrapped in an *audit.GateError.
+type CeremonyUnauditedError struct{}
+
+// Error says why the call was refused.
+func (e *CeremonyUnauditedError) Error() string {
+	return "auth/middleware: no audit logger is wired, and a tenant service ceremony call is never served unaudited"
+}
+
 // UnresolvedUserSubjectError is returned when an identity names a user
 // account by its immutable id -- its UserID is set, or its Subject has the
 // form auth.UserSubject renders -- and no account with that id exists in the
