@@ -594,6 +594,87 @@ func TestScopedEncryptionMigrator_RaftTenantLocalStoresRefused(t *testing.T) {
 	}
 }
 
+// createDuringListBindings is raftTenantPebbleBindings that, the first time
+// the migration's listing resolves the "orders" record, tries to create the
+// database "late" through the real manager -- a create racing the listing.
+type createDuringListBindings struct {
+	raftTenantPebbleBindings
+	mgr     *database.Manager
+	once    sync.Once
+	created chan error
+}
+
+func (f *createDuringListBindings) RecordBinding(cfg database.DatabaseConfig) (*database.Binding, error) {
+	if cfg.Name == "orders" {
+		f.once.Do(func() {
+			done := make(chan error, 1)
+			go func() {
+				_, err := f.mgr.Create(database.DatabaseConfig{Name: "late", TenantID: "rt", Backend: database.BackendPebble})
+				done <- err
+			}()
+			select {
+			case err := <-done:
+				f.created <- err
+			case <-time.After(5 * time.Second):
+				f.created <- errors.New("the create did not return while the migration listed the stores")
+			}
+		})
+	}
+	return f.raftTenantPebbleBindings.RecordBinding(cfg)
+}
+
+// TestScopedEncryptionMigrator_RaftTenantCreateDuringMigrateIsFenced pins
+// go-qrdb#1771 round 7 P1: a raft tenant's migration lists its local stores
+// and then recodes its shards; a database created between the two would hold
+// a store under the old key that neither the listing nor the recode saw. The
+// real migrator fences the real manager's creates across both, so the create
+// is refused with *database.CreatesFencedError and leaves no record.
+func TestScopedEncryptionMigrator_RaftTenantCreateDuringMigrateIsFenced(t *testing.T) {
+	ctx := context.Background()
+	s := newRaftMigrateStack(t)
+	if _, err := s.tenants.CreateTenant(ctx, "rt", "rt", tenant.IsolationRaft,
+		tenant.WithBarrierAutoUnseal(false)); err != nil {
+		t.Fatalf("CreateTenant: %v", err)
+	}
+	if err := s.reg.InitializeTenant(ctx, "rt", seal.Credentials{}); err != nil {
+		t.Fatalf("InitializeTenant: %v", err)
+	}
+	catalog, err := database.NewKVCatalog(kvstore.NewMemoryKVStore(), nil)
+	if err != nil {
+		t.Fatalf("NewKVCatalog: %v", err)
+	}
+	if err := catalog.Create(ctx, database.DatabaseMeta{TenantID: "rt", Name: "orders", Incarnation: "i-orders", Backend: database.BackendPebble}); err != nil {
+		t.Fatalf("record: %v", err)
+	}
+	bindings := &createDuringListBindings{raftTenantPebbleBindings: raftTenantPebbleBindings{root: t.TempDir()}, created: make(chan error, 1)}
+	mgr := database.NewManager(slog.New(slog.DiscardHandler), t.TempDir(), database.WithBackendFactory(bindings))
+	mgr.SetCatalog(catalog)
+	bindings.mgr = mgr
+	hosts := &TenantHostRegistry{}
+	hosts.databases.Store(mgr)
+
+	m := NewScopedEncryptionMigrator(nil, hosts, s.raftReg, s.reg, s.tenants)
+	_ = m.EnableEncryption(ctx, service.BarrierScope{Kind: service.ScopeTenant, TenantID: "rt"},
+		seal.MigrationOptions{
+			TargetStrategy: seal.StrategyPassphrase,
+			Mechanism:      seal.MechanismSwap,
+			Availability:   seal.AvailabilityQuiesced,
+			Credentials:    seal.MustCredentials(context.Background(), []byte("pw")),
+		})
+	select {
+	case err := <-bindings.created:
+		var fenced *database.CreatesFencedError
+		if !errors.As(err, &fenced) || fenced.Name != "late" {
+			t.Fatalf("create during the migration = %v, want *database.CreatesFencedError for late", err)
+		}
+	default:
+		t.Fatal("the migration never listed the orders record")
+	}
+	if _, err := catalog.Get(ctx, "rt", "late"); err == nil {
+		t.Fatal("a create refused during the migration left a catalog record")
+	}
+}
+
 // TestRaftBackendFactory_MigrateTenantEncryption_NoShards reports an unknown
 // database when the tenant has no started shards on this node.
 func TestRaftBackendFactory_MigrateTenantEncryption_NoShards(t *testing.T) {

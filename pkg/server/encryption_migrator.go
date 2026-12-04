@@ -230,6 +230,15 @@ func (m *scopedEncryptionMigrator) EnableEncryption(ctx context.Context, scope s
 		// dedicated raft shards on the shared host, recycled per-shard; every
 		// other dedicated-barrier tenant uses a per-tenant volume Host.
 		if m.raft != nil && m.isRaftTenant(ctx, scope.TenantID) {
+			// Creates are fenced from before the local stores are listed
+			// until the shards are recoded: a database created after the
+			// listing would hold a store under the old key that neither the
+			// refusal saw nor the migration recodes. Creates in flight finish
+			// first, so the listing holds every store they made.
+			if m.tenants != nil {
+				release := m.tenants.databases.Load().FenceCreates()
+				defer release()
+			}
 			if err := m.refuseRaftTenantLocalStores(ctx, scope.TenantID); err != nil {
 				return err
 			}
