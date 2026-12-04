@@ -121,7 +121,7 @@ func DecodeDataKey(encoded []byte) (key []byte, revision int64, err error) {
 		return nil, 0, &EncodingError{Reason: "data key length mismatch"}
 	}
 	key = make([]byte, keyLen)
-	copy(key, encoded[9:9+keyLen])
+	copy(key, encoded[9:9+keyLen]) // #nosec G602 -- len(encoded) == 1+8+keyLen+8 is checked above
 	complement := binary.BigEndian.Uint64(encoded[9+keyLen:])
 	revision = uncomplement(complement)
 	return key, revision, nil
