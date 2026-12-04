@@ -57,6 +57,9 @@ func run() int {
 		Use:   "qrdbd",
 		Short: "QuicRaft DB -- distributed key-value store daemon",
 		Long:  "QuicRaft DB daemon is a high-performance distributed key-value store powered by multi-group Raft consensus with QUIC transport.",
+		// A runtime error (a node failing its boot) is not a usage error:
+		// print the error, not the usage text after it (#1904).
+		SilenceUsage: true,
 	}
 
 	rootCmd.AddCommand(newStartCmd())
