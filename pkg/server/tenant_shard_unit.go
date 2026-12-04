@@ -40,6 +40,10 @@ var errEmptyDatabasePrefix = errors.New("empty database key prefix")
 
 var errTenantShardNotStarted = errors.New("tenant host shard state machine not started")
 
+// errTenantShardNoPinnedSnapshot: a pin taken for a database selection was
+// asked for the whole shard's snapshot.
+var errTenantShardNoPinnedSnapshot = errors.New("tenant host shard pin holds no snapshot")
+
 // NewTenantShardUnit returns the shard unit of tenantID's Host in reg. The
 // Host is resolved (and built when not yet started) through reg on each
 // call.
@@ -64,6 +68,87 @@ func selectLeaseRecords(recs []store.StoredRecord, selects func(key []byte) bool
 		out = append(out, store.StoredRecord{Key: r.Key, Value: r.Value})
 	}
 	return out
+}
+
+// PinExport pins the tenant shard's state for a capture: its stored
+// records are pinned and, when snapshot is set, a shard snapshot is
+// requested and PinExport returns once that snapshot has fixed its state.
+// Both are taken inside the capture's write fence, so they hold the same
+// state; the pin's ExportSnapshot and ReadPrefixes stream it after the
+// fence is released.
+func (u *TenantShardUnit) PinExport(ctx context.Context, snapshot bool) (service.StandaloneShardPin, error) {
+	th, err := u.reg.host(ctx, u.tenantID)
+	if err != nil {
+		return nil, err
+	}
+	m := th.machine.Load()
+	if m == nil {
+		return nil, &TenantHostError{TenantID: u.tenantID, Op: "pin", Err: errTenantShardNotStarted}
+	}
+	records, err := m.PinStoredRecords(ctx)
+	if err != nil {
+		return nil, &TenantHostError{TenantID: u.tenantID, Op: "pin", Err: err}
+	}
+	pin := &tenantShardPin{TenantShardUnit: u, records: records}
+	if !snapshot {
+		return pin, nil
+	}
+	prepared := m.SnapshotPrepared()
+	exportCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	pin.cancel, pin.done = cancel, make(chan struct{})
+	go func() {
+		defer close(pin.done)
+		pin.snapshot, pin.err = service.NewHostShardSnapshotProvider(th.adapter).SnapshotShard(exportCtx, tenantHostShardID)
+	}()
+	select {
+	case <-prepared:
+	case <-pin.done:
+	case <-ctx.Done():
+		_ = pin.Close()
+		return nil, ctx.Err()
+	}
+	return pin, nil
+}
+
+// tenantShardPin is a TenantShardUnit's state pinned by PinExport.
+type tenantShardPin struct {
+	*TenantShardUnit
+	records *store.StoredRecordsPin
+
+	// cancel and done are the pinned snapshot's export, nil when none was
+	// requested; snapshot and err are its result once done is closed.
+	cancel   context.CancelFunc
+	done     chan struct{}
+	snapshot []byte
+	err      error
+}
+
+// ExportSnapshot returns the snapshot pinned with the records.
+func (p *tenantShardPin) ExportSnapshot(ctx context.Context) ([]byte, error) {
+	if p.done == nil {
+		return nil, &TenantHostError{TenantID: p.tenantID, Op: "snapshot", Err: errTenantShardNoPinnedSnapshot}
+	}
+	select {
+	case <-p.done:
+		return p.snapshot, p.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// ReadPrefixes reads the pinned records.
+func (p *tenantShardPin) ReadPrefixes(ctx context.Context, prefixes [][]byte) ([]service.ShardKeyValue, error) {
+	return p.readPrefixes(ctx, prefixes, p.records.Records)
+}
+
+// Close releases the pinned records and ends the snapshot's export.
+func (p *tenantShardPin) Close() error {
+	p.records.Close()
+	if p.cancel != nil {
+		p.cancel()
+		<-p.done
+	}
+	return nil
 }
 
 // ExportSnapshot returns the tenant host shard's snapshot stream.
@@ -106,7 +191,17 @@ func (u *TenantShardUnit) ReadPrefixes(ctx context.Context, prefixes [][]byte) (
 	if err != nil {
 		return nil, err
 	}
-	recs, err := m.StoredRecords(ctx, func(stored []byte) bool {
+	return u.readPrefixes(ctx, prefixes, m.StoredRecords)
+}
+
+// readPrefixes is ReadPrefixes over the records read returns.
+func (u *TenantShardUnit) readPrefixes(ctx context.Context, prefixes [][]byte, read func(context.Context, func([]byte) bool) ([]store.StoredRecord, error)) ([]service.ShardKeyValue, error) {
+	for _, p := range prefixes {
+		if len(p) == 0 {
+			return nil, &TenantHostError{TenantID: u.tenantID, Op: "read databases", Err: errEmptyDatabasePrefix}
+		}
+	}
+	recs, err := read(ctx, func(stored []byte) bool {
 		if lease.IsTableKey(stored) {
 			return true
 		}

@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"context"
+	"sync"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/mvcc"
@@ -31,6 +32,27 @@ func (e *NodeLocalRecordError) Error() string {
 // are never returned. It reads the view a full scan reads, so it sees one
 // committed state.
 func (s *MVCCStateMachine) StoredRecords(ctx context.Context, keep func(stored []byte) bool) ([]StoredRecord, error) {
+	pin, err := s.PinStoredRecords(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer pin.Close()
+	return pin.Records(ctx, keep)
+}
+
+// StoredRecordsPin is the store's state at the point PinStoredRecords
+// returned: Records reads that state however many writes land after it,
+// until Close. A pin holds a scan, so Close of the store waits for it.
+type StoredRecordsPin struct {
+	s       *MVCCStateMachine
+	v       *readView
+	release func()
+	once    sync.Once
+}
+
+// PinStoredRecords pins the store's current state for StoredRecords-style
+// reads, so a caller can fix a consistent point cheaply and read it later.
+func (s *MVCCStateMachine) PinStoredRecords(ctx context.Context) (*StoredRecordsPin, error) {
 	if err := s.rlock(ctx); err != nil {
 		return nil, &ReadError{Key: "", Err: err}
 	}
@@ -40,11 +62,13 @@ func (s *MVCCStateMachine) StoredRecords(ctx context.Context, keep func(stored [
 	if err != nil {
 		return nil, err
 	}
-	defer release()
-	defer s.endScan(v)
-	s.scanning(v)
+	return &StoredRecordsPin{s: s, v: v, release: release}, nil
+}
 
-	iter := v.snap.NewIterator(nil)
+// Records returns every pinned record keep accepts, as StoredRecords does.
+func (p *StoredRecordsPin) Records(ctx context.Context, keep func(stored []byte) bool) ([]StoredRecord, error) {
+	p.s.scanning(p.v)
+	iter := p.v.snap.NewIterator(nil)
 	defer func() { _ = iter.Close() }()
 	var out []StoredRecord
 	for iter.SeekToFirst(); iter.Valid(); iter.Next() {
@@ -61,6 +85,14 @@ func (s *MVCCStateMachine) StoredRecords(ctx context.Context, keep func(stored [
 		return nil, &ReadError{Key: "", Err: err}
 	}
 	return out, nil
+}
+
+// Close releases the pin; later calls do nothing.
+func (p *StoredRecordsPin) Close() {
+	p.once.Do(func() {
+		p.s.endScan(p.v)
+		p.release()
+	})
 }
 
 // ImportStoredRecords writes records, as StoredRecords returned them, into
