@@ -71,11 +71,15 @@ type TenantHostRegistry struct {
 	hosts map[string]*tenantHost
 
 	// fenced holds, under mu, the tenants CloseFenced closed while their
-	// barrier stayed unsealed: services refuses them with ErrTenantFenced
-	// until Attach (the explicit re-attach) lifts the fence, or until it
-	// finds the barrier sealed or unregistered, the stronger fence whose
-	// unseal or registration re-opens the tenant (#1912).
-	fenced map[string]struct{}
+	// barrier stayed unsealed, each with the barrier instance it fenced:
+	// services refuses them with ErrTenantFenced until Attach (the explicit
+	// re-attach) lifts the fence, or until it finds the barrier sealed,
+	// unregistered or replaced by another instance -- the teardown's
+	// DestroyTenant releases the fenced barrier, and a tenant re-created
+	// under the same id registers a new one, which the fence does not
+	// cover (#1912). A fence whose barrier is gone is dropped when services
+	// next sees it and on every CloseFenced (pruneFencesLocked).
+	fenced map[string]*seal.TenantBarrier
 
 	// migrating marks tenants whose barrier is mid encryption-migration recycle.
 	// While set, Services must NOT lazily (re)build the tenant Host: the barrier
@@ -300,9 +304,15 @@ func (r *TenantHostRegistry) services(ctx context.Context, tenantID string, hono
 	}
 	// A fenced close left the key in memory: only Attach (which does not
 	// honour the move hold either) re-opens the tenant; its build below
-	// lifts the fence.
-	if _, fenced := r.fenced[tenantID]; fenced && honourMoveHold {
-		return nil, &TenantHostError{TenantID: tenantID, Op: "resolve", Err: ErrTenantFenced}
+	// lifts the fence. The fence covers only the barrier it was set on: a
+	// different instance is a tenant re-registered (or re-created under
+	// the same id) since, which the fence must not refuse.
+	if fencedBarrier, fenced := r.fenced[tenantID]; fenced {
+		if fencedBarrier != tb {
+			delete(r.fenced, tenantID)
+		} else if honourMoveHold {
+			return nil, &TenantHostError{TenantID: tenantID, Op: "resolve", Err: ErrTenantFenced}
+		}
 	}
 
 	dataRoot, err := r.tenants.dataRootOf(ctx, tenantID)
@@ -441,11 +451,12 @@ func (r *TenantHostRegistry) CloseFenced(tenantID string) error {
 		delete(r.hosts, tenantID)
 	}
 	if r.barrierReg != nil {
+		r.pruneFencesLocked()
 		if tb, err := r.barrierReg.GetTenant(tenantID); err == nil && !tb.IsSealed() {
 			if r.fenced == nil {
-				r.fenced = make(map[string]struct{})
+				r.fenced = make(map[string]*seal.TenantBarrier)
 			}
-			r.fenced[tenantID] = struct{}{}
+			r.fenced[tenantID] = tb
 		}
 	}
 	r.mu.Unlock()
@@ -455,9 +466,23 @@ func (r *TenantHostRegistry) CloseFenced(tenantID string) error {
 	return th.Close()
 }
 
-// Fenced reports whether CloseFenced fenced the tenant and no Attach (or
-// sealed or unregistered barrier) has lifted the fence since.
-func (r *TenantHostRegistry) Fenced(tenantID string) bool {
+// pruneFencesLocked drops every fence whose barrier is no longer the
+// tenant's registered, unsealed barrier: released (a teardown's
+// DestroyTenant), sealed, or replaced by a re-registration. Such a fence
+// refuses nothing (services drops it on sight), so pruning only keeps the
+// map from holding the barriers of tenants torn down here. r.mu is held.
+func (r *TenantHostRegistry) pruneFencesLocked() {
+	for id, fencedBarrier := range r.fenced {
+		if tb, err := r.barrierReg.GetTenant(id); err != nil || tb != fencedBarrier || tb.IsSealed() {
+			delete(r.fenced, id)
+		}
+	}
+}
+
+// isFenced reports whether the registry still holds a CloseFenced fence for
+// the tenant: no Attach lifted it, and neither services nor a prune has
+// dropped it for a sealed, released or replaced barrier. Tests read it.
+func (r *TenantHostRegistry) isFenced(tenantID string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	_, ok := r.fenced[tenantID]

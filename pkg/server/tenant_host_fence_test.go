@@ -49,7 +49,7 @@ func requireFencedThenAttach(t *testing.T, hostReg *TenantHostRegistry) {
 	if err := hostReg.Attach(ctx, "vt"); err != nil {
 		t.Fatalf("Attach: %v", err)
 	}
-	if hostReg.Fenced("vt") {
+	if hostReg.isFenced("vt") {
 		t.Fatal("Attach did not lift the fence")
 	}
 	if svcs, err := hostReg.Services(ctx, "vt"); err != nil || svcs == nil {
@@ -108,7 +108,7 @@ func TestTenantHostFence_MoveSourceClose(t *testing.T) {
 	if err := closer.CloseTenantStores(ctx, "vt"); err != nil {
 		t.Fatalf("CloseTenantStores: %v", err)
 	}
-	if !hostReg.Fenced("vt") {
+	if !hostReg.isFenced("vt") {
 		t.Fatal("the move-source close did not fence the tenant")
 	}
 	if _, err := hostReg.Services(ctx, "vt"); err == nil {
@@ -121,7 +121,7 @@ func TestTenantHostFence_MoveSourceClose(t *testing.T) {
 	if err := closer.OpenTenantStores(ctx, "vt"); err != nil {
 		t.Fatalf("OpenTenantStores: %v", err)
 	}
-	if hostReg.Fenced("vt") {
+	if hostReg.isFenced("vt") {
 		t.Fatal("the move's reopen did not lift the fence")
 	}
 	if svcs, err := hostReg.Services(ctx, "vt"); err != nil || svcs == nil {
@@ -152,7 +152,7 @@ func TestTenantHostFence_FailedMoveCloseUnfences(t *testing.T) {
 		t.Fatalf("the failed close unregistered the barrier: %v", err)
 	}
 	// The abort reopens nothing: the tenant serves without it.
-	if hostReg.Fenced("vt") {
+	if hostReg.isFenced("vt") {
 		t.Fatal("the failed move close left the tenant fenced")
 	}
 	if !hostReg.Started("vt") {
@@ -173,7 +173,7 @@ func TestTenantHostFence_FailedMoveCloseUnfences(t *testing.T) {
 	if err := ok.CloseTenantStores(ctx, "vt"); err != nil {
 		t.Fatalf("CloseTenantStores on the retry: %v", err)
 	}
-	if !hostReg.Fenced("vt") || hostReg.Started("vt") {
+	if !hostReg.isFenced("vt") || hostReg.Started("vt") {
 		t.Fatal("the retried move close did not fence the tenant")
 	}
 }
@@ -206,7 +206,7 @@ func TestTenantHostFence_FailedMoveCloseReattachFails(t *testing.T) {
 	if !errors.Is(err, errFenceTestBarrierClose) || !errors.Is(err, errFenceTestAttach) {
 		t.Fatalf("CloseTenantStores = %v, want the barrier close and attach errors", err)
 	}
-	if hostReg.Fenced("vt") {
+	if hostReg.isFenced("vt") {
 		t.Fatal("a failed re-attach left the tenant fenced")
 	}
 	if svcs, err := hostReg.Services(ctx, "vt"); err != nil || svcs == nil {
@@ -224,10 +224,69 @@ func TestTenantHostFence_SealedBarrierNotFenced(t *testing.T) {
 	if err := hostReg.CloseFenced("vt"); err != nil {
 		t.Fatalf("CloseFenced: %v", err)
 	}
-	if hostReg.Fenced("vt") {
+	if hostReg.isFenced("vt") {
 		t.Fatal("CloseFenced fenced a sealed tenant")
 	}
 	if _, err := hostReg.Services(context.Background(), "vt"); !errors.Is(err, seal.ErrSealed) {
 		t.Fatalf("Services on the sealed tenant = %v, want seal.ErrSealed", err)
+	}
+}
+
+// fenceTestTeardown runs the teardown's fenced close of "vt" and then
+// destroys its barrier, as a tenant delete does, leaving the fence entry
+// set on the released barrier.
+func fenceTestTeardown(t *testing.T, reg *seal.BarrierRegistry, hostReg *TenantHostRegistry) {
+	t.Helper()
+	ctx := context.Background()
+	closer := &tenantRuntimeCloser{hosts: hostReg}
+	if err := closer.CloseTenantRuntime(ctx, "vt"); err != nil {
+		t.Fatalf("CloseTenantRuntime: %v", err)
+	}
+	if !hostReg.isFenced("vt") {
+		t.Fatal("the teardown close did not fence the tenant")
+	}
+	if err := reg.DestroyTenant(ctx, "vt"); err != nil {
+		t.Fatalf("DestroyTenant: %v", err)
+	}
+}
+
+// TestTenantHostFence_ReCreatedTenantNotFenced: a teardown fences the
+// tenant and destroys its barrier; a tenant re-created under the same id
+// registers a new barrier, which the old fence must not refuse (Tenant
+// review round 2 on #1921).
+func TestTenantHostFence_ReCreatedTenantNotFenced(t *testing.T) {
+	reg, alloc, hostReg := newFenceTestHosts(t)
+	ctx := context.Background()
+	fenceTestTeardown(t, reg, hostReg)
+
+	sealtest.ReserveVolumeTenant(t, alloc, "vt")
+	if _, _, err := reg.RegisterVolumeTenant(ctx, "vt", true); err != nil {
+		t.Fatalf("RegisterVolumeTenant again: %v", err)
+	}
+	if err := reg.InitializeTenant(ctx, "vt", seal.Credentials{}); err != nil {
+		t.Fatalf("InitializeTenant again: %v", err)
+	}
+	if svcs, err := hostReg.Services(ctx, "vt"); err != nil || svcs == nil {
+		t.Fatalf("Services on the re-created tenant = %v, %v; want its Host", svcs, err)
+	}
+	if hostReg.isFenced("vt") {
+		t.Fatal("the released barrier's fence outlived the re-created tenant's build")
+	}
+}
+
+// TestTenantHostFence_DestroyedFencePruned: the fence of a destroyed
+// tenant does not stay in the registry until a request for that id comes:
+// the next CloseFenced, of any tenant, drops it.
+func TestTenantHostFence_DestroyedFencePruned(t *testing.T) {
+	reg, _, hostReg := newFenceTestHosts(t)
+	fenceTestTeardown(t, reg, hostReg)
+	if err := hostReg.CloseFenced("other"); err != nil {
+		t.Fatalf("CloseFenced(other): %v", err)
+	}
+	if hostReg.isFenced("vt") {
+		t.Fatal("the fence of a destroyed tenant survived the next CloseFenced")
+	}
+	if hostReg.isFenced("other") {
+		t.Fatal("CloseFenced fenced a tenant with no registered barrier")
 	}
 }
