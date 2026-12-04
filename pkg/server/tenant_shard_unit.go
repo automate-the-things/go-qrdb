@@ -8,6 +8,7 @@ import (
 	"sort"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/mvcc"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
@@ -44,6 +45,25 @@ var errTenantShardNotStarted = errors.New("tenant host shard state machine not s
 // call.
 func NewTenantShardUnit(reg *TenantHostRegistry, tenantID string) *TenantShardUnit {
 	return &TenantShardUnit{reg: reg, tenantID: tenantID}
+}
+
+// selectLeaseRecords keeps recs' records outside the lease table and, of the
+// lease table's, the bindings of keys selects accepts and the leases they
+// name (lease.SelectRecords).
+func selectLeaseRecords(recs []store.StoredRecord, selects func(key []byte) bool) []store.StoredRecord {
+	var table []lease.Record
+	out := recs[:0]
+	for _, r := range recs {
+		if lease.IsTableKey(r.Key) {
+			table = append(table, lease.Record{Key: r.Key, Value: r.Value})
+			continue
+		}
+		out = append(out, r)
+	}
+	for _, r := range lease.SelectRecords(table, selects) {
+		out = append(out, store.StoredRecord{Key: r.Key, Value: r.Value})
+	}
+	return out
 }
 
 // ExportSnapshot returns the tenant host shard's snapshot stream.
@@ -87,12 +107,18 @@ func (u *TenantShardUnit) ReadPrefixes(ctx context.Context, prefixes [][]byte) (
 		return nil, err
 	}
 	recs, err := m.StoredRecords(ctx, func(stored []byte) bool {
+		if lease.IsTableKey(stored) {
+			return true
+		}
 		key, ok := mvcc.StoredSelectionKey(stored)
 		return ok && hasPrefix(key, prefixes)
 	})
 	if err != nil {
 		return nil, &TenantHostError{TenantID: u.tenantID, Op: "read databases", Err: err}
 	}
+	// The lease table names no database: only the bindings of the
+	// selected keys and the leases they name travel with them.
+	recs = selectLeaseRecords(recs, func(key []byte) bool { return hasPrefix(key, prefixes) })
 	out := make([]service.ShardKeyValue, len(recs))
 	for i, r := range recs {
 		out[i] = service.ShardKeyValue{Key: r.Key, Value: r.Value}

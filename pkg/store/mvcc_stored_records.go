@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/mvcc"
 )
 
@@ -67,7 +68,10 @@ func (s *MVCCStateMachine) StoredRecords(ctx context.Context, keep func(stored [
 // persisted revision counter over every revision the records carry. The
 // engine then re-reads its revision counter and index definitions and a new
 // view is published, so the next write is numbered above the imported
-// records and the imported indexes answer at once.
+// records and the imported indexes answer at once. Lease-table records
+// among them (lease.SelectRecords) join the table under new ids, the lease
+// id each imported key names is rewritten to match, and the lessor reloads,
+// so the imported leases still expire and revoke their keys.
 //
 // Like RecoverFromSnapshot it writes outside the Raft log: only the single
 // replica of a single-replica shard may call it, with the shard's writes
@@ -84,15 +88,37 @@ func (s *MVCCStateMachine) ImportStoredRecords(ctx context.Context, records []St
 
 	batch := s.storage.Batch()
 	defer func() { _ = batch.Close() }()
-	var highest int64
+	var leaseRecs []lease.Record
 	for _, r := range records {
 		if isNodeLocalKey(r.Key) {
 			return &NodeLocalRecordError{Key: string(r.Key)}
 		}
+		if lease.IsTableKey(r.Key) {
+			leaseRecs = append(leaseRecs, lease.Record{Key: r.Key, Value: r.Value})
+		}
+	}
+	// The records' leases join the table under new ids above its sequence,
+	// and every lease id a record names follows its lease to its new id (an
+	// id the records do not carry becomes no lease), so no imported key
+	// names a lease the store already holds for keys of its own.
+	remap, err := lease.StageSelectedIDs(s.storage, batch, leaseRecs)
+	if err != nil {
+		return &WriteError{Err: err}
+	}
+	rebind := lease.Rebind(remap)
+	var highest int64
+	for _, r := range records {
+		if lease.IsTableKey(r.Key) {
+			continue
+		}
 		if rev, ok := mvcc.StoredRevision(r.Key, r.Value); ok && rev > highest {
 			highest = rev
 		}
-		if err := batch.Set(r.Key, r.Value); err != nil {
+		val, err := mvcc.RebindStoredLease(r.Key, r.Value, rebind)
+		if err != nil {
+			return &WriteError{Err: err}
+		}
+		if err := batch.Set(r.Key, val); err != nil {
 			return &WriteError{Err: err}
 		}
 	}
@@ -107,6 +133,11 @@ func (s *MVCCStateMachine) ImportStoredRecords(ctx context.Context, records []St
 	}
 	if err := s.engine.ReloadIndexes(); err != nil {
 		return err
+	}
+	if len(leaseRecs) > 0 {
+		if err := s.engine.ReloadLeases(); err != nil {
+			return err
+		}
 	}
 	return s.publishView()
 }
