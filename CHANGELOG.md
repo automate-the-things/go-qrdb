@@ -13,6 +13,10 @@ are not reconstructed here — their history is in the git log.
 
 ## [Unreleased]
 
+### Security
+
+- **A closed volume tenant Host stays closed until an explicit re-attach (#1912).** Since #1906 a Host close leaves the tenant key in memory, so the pool-seal store close, the tenant teardown runtime close and the move-source close now fence the tenant while its barrier is unsealed: a request gets the typed `ErrTenantFenced` in place of a rebuilt Host on a pool being locked, a tenant being torn down or a move's source directory. The move's reopen (`Attach`) lifts the fence; a sealed barrier is not fenced, its unseal re-opens it as before.
+
 ### Changed
 
 - **CI toolchain (ci-template v1.77 rollout, DS-11199):** trivy v0.77.0 from the digest-pinned official image, and gosec v2.30.0 built in a throwaway module against golang.org/x/tools v0.52.0 and golang.org/x/net v0.62.0 in every image stage and in the `make gosec` install hint, so the toolchain image's trivy gate no longer finds fixed vulnerabilities in the scanners themselves.

@@ -70,6 +70,13 @@ type TenantHostRegistry struct {
 	mu    sync.Mutex
 	hosts map[string]*tenantHost
 
+	// fenced holds, under mu, the tenants CloseFenced closed while their
+	// barrier stayed unsealed: services refuses them with ErrTenantFenced
+	// until Attach (the explicit re-attach) lifts the fence, or until it
+	// finds the barrier sealed or unregistered, the stronger fence whose
+	// unseal or registration re-opens the tenant (#1912).
+	fenced map[string]struct{}
+
 	// migrating marks tenants whose barrier is mid encryption-migration recycle.
 	// While set, Services must NOT lazily (re)build the tenant Host: the barrier
 	// is being swapped from the source (none) to a keyed barrier and the at-rest
@@ -284,10 +291,18 @@ func (r *TenantHostRegistry) services(ctx context.Context, tenantID string, hono
 				return nil, &TenantHostError{TenantID: tenantID, Op: "data-root", Err: derr}
 			}
 		}
+		delete(r.fenced, tenantID)
 		return nil, &TenantHostError{TenantID: tenantID, Op: "barrier-lookup", Err: err}
 	}
 	if tb.IsSealed() {
+		delete(r.fenced, tenantID)
 		return nil, &TenantHostError{TenantID: tenantID, Op: "resolve", Err: seal.ErrSealed}
+	}
+	// A fenced close left the key in memory: only Attach (which does not
+	// honour the move hold either) re-opens the tenant; its build below
+	// lifts the fence.
+	if _, fenced := r.fenced[tenantID]; fenced && honourMoveHold {
+		return nil, &TenantHostError{TenantID: tenantID, Op: "resolve", Err: ErrTenantFenced}
 	}
 
 	dataRoot, err := r.tenants.dataRootOf(ctx, tenantID)
@@ -310,6 +325,7 @@ func (r *TenantHostRegistry) services(ctx context.Context, tenantID string, hono
 		return nil, err
 	}
 	r.hosts[tenantID] = th
+	delete(r.fenced, tenantID)
 	return th.services, nil
 }
 
@@ -405,6 +421,47 @@ func (r *TenantHostRegistry) Close(tenantID string) error {
 		return nil
 	}
 	return th.Close()
+}
+
+// CloseFenced closes the tenant's Host like Close and, when the tenant's
+// barrier is registered and unsealed, fences the tenant: since #1906 a Host
+// close leaves the tenant key in memory, so without the fence the next
+// Services would rebuild the Host on a pool being locked, for a tenant being
+// torn down or on a move's source directory. While fenced, Services refuses
+// with ErrTenantFenced; Attach, the explicit re-attach, lifts the fence. A
+// sealed or unregistered barrier is not fenced: it refuses the rebuild
+// itself, and its unseal or registration is the explicit re-open. The pool
+// seal (CloseTenantStoresForPool), the teardown (CloseTenantRuntime) and the
+// move-source close (MoveStoreCloser.CloseTenantStores) call it; see
+// docs/plans/1912-trace.md.
+func (r *TenantHostRegistry) CloseFenced(tenantID string) error {
+	r.mu.Lock()
+	th, ok := r.hosts[tenantID]
+	if ok {
+		delete(r.hosts, tenantID)
+	}
+	if r.barrierReg != nil {
+		if tb, err := r.barrierReg.GetTenant(tenantID); err == nil && !tb.IsSealed() {
+			if r.fenced == nil {
+				r.fenced = make(map[string]struct{})
+			}
+			r.fenced[tenantID] = struct{}{}
+		}
+	}
+	r.mu.Unlock()
+	if !ok {
+		return nil
+	}
+	return th.Close()
+}
+
+// Fenced reports whether CloseFenced fenced the tenant and no Attach (or
+// sealed or unregistered barrier) has lifted the fence since.
+func (r *TenantHostRegistry) Fenced(tenantID string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	_, ok := r.fenced[tenantID]
+	return ok
 }
 
 // CloseAll stops and closes every live per-tenant Host. Errors are joined so a
