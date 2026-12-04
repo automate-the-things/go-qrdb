@@ -158,6 +158,10 @@ var reviewRunnerLabels = map[string]string{"codex": reviewJob, "qwen": "review-o
 // the coverage, test-tags, test-sdk and fips legs, which gate sudo and the
 // cache to github-hosted runners and clean up on self-hosted ones (Infra
 // r2027, Tenant Agent 20:27Z 11-30: the hosted slots go to the reviews).
+// localWorkflowPrefix is the uses: of a job calling a reusable workflow of
+// this repository (ci-template v1.80: nightly.yml calls scans.yml).
+const localWorkflowPrefix = "./.github/workflows/"
+
 var ruling862Jobs = []string{"coverage-merge", "test-clusterproof", "coverage-fts", "coverage", "test-tags", "test-sdk", "fips"}
 
 // releaseLabel is the release pool's runner label, which no job may name.
@@ -249,6 +253,7 @@ type runnerStep struct {
 }
 
 type runnerJob struct {
+	Uses      string    `yaml:"uses"`
 	RunsOn    yaml.Node `yaml:"runs-on"`
 	Container yaml.Node `yaml:"container"`
 	Services  yaml.Node `yaml:"services"`
@@ -310,6 +315,17 @@ func runnerProblems(file string, body []byte) (problems []string, jobs int) {
 	for _, name := range names {
 		job := wf.Jobs[name]
 		jobs++
+		if job.Uses != "" && job.RunsOn.Kind == 0 && len(job.Steps) == 0 {
+			// ci-template v1.80: a job that calls a reusable workflow
+			// (nightly.yml's security job calls scans.yml) takes no runs-on
+			// and no timeout-minutes; the called workflow's own jobs are
+			// held to these rules in their own file. Only a workflow of
+			// this repository may be called.
+			if !strings.HasPrefix(job.Uses, localWorkflowPrefix) {
+				add("job "+name+" calls ", job.Uses, ", not a workflow of this repository ("+localWorkflowPrefix+"...); its runners and timeouts would escape these rules")
+			}
+			continue
+		}
 		runsOn := ""
 		if job.RunsOn.Kind == yaml.ScalarNode {
 			runsOn = job.RunsOn.Value
@@ -1001,6 +1017,18 @@ func TestRunnerProblems_Exemptions(t *testing.T) {
 	}
 	if p, _ := runnerProblems(ciFile, []byte(label("ci-gate", gateRunsOn))); len(p) != 0 {
 		t.Errorf("ci.yml's ci-gate keeps its DS-10437 bigdisk route, got %v", p)
+	}
+	// ci-template v1.80: a job calling a workflow of this repository has no
+	// runs-on or timeout of its own; one calling another repository's is
+	// refused.
+	call := func(uses string) string {
+		return strings.Replace(runnerFixture, "jobs:\n", "jobs:\n  security:\n    uses: "+uses+"\n", 1)
+	}
+	if p, _ := runnerProblems("nightly.yml", []byte(call(localWorkflowPrefix+"scans.yml"))); len(p) != 0 {
+		t.Errorf("nightly.yml's call of scans.yml takes no runs-on or timeout, got %v", p)
+	}
+	if p, _ := runnerProblems("nightly.yml", []byte(call("other/repo/.github/workflows/scans.yml@0000000000000000000000000000000000000000"))); len(p) == 0 {
+		t.Error("a call of another repository's workflow passed")
 	}
 	if p, _ := runnerProblems(ciFile, []byte(label("build", "gpu  # self-hosted: hardware: a fixture reason"))); len(p) != 0 {
 		t.Errorf("a hardware waiver holds in any workflow, got %v", p)
