@@ -67,12 +67,20 @@ func TestRoleReconcileAllTenantsTool_ReportsEveryTenant(t *testing.T) {
 			}}}, nil
 		},
 	}
-	tools := roleReconcileAllTools(nil, svc, liveMCPTenants(t, "acme", "broken"))
+	// A real authorizer whose tenants inherit the cluster's operator-access
+	// policy: a nil authorizer only reaches the caller's own tenant.
+	roles := authtest.BuiltInRoles(t, tenantid.System, "acme", "broken")
+	sink := &operatorAuditSink{trails: map[string]bool{}}
+	mw := authmw.New(rbac.New(roles), authmw.WithRoleResolver(roles),
+		authmw.WithAuditLogger(sink), authmw.WithOperatorAccessTenantTrail(sink),
+		authmw.WithIsolationPolicyReader(inheritPolicy{}))
+	tools := roleReconcileAllTools(mw, svc, liveMCPTenants(t, "acme", "broken"))
 	if len(tools) != 1 || tools[0].Tool.Name != reconcileAllTool || tools[0].Perm != permission.RolesReconcileAll {
 		t.Fatalf("tools = %+v; want the one %s tool gated by roles:reconcile_all", tools, reconcileAllTool)
 	}
 
-	ctx := tenant.WithTenantID(context.Background(), tenantid.System)
+	ctx := auth.WithIdentity(tenant.WithTenantID(context.Background(), tenantid.System),
+		authtest.AdminIdentity(tenantid.System, "operator"))
 	result, err := tools[0].Handler(ctx, mcp.CallToolRequest{})
 	if err != nil {
 		t.Fatalf("handler: %v", err)
@@ -104,6 +112,18 @@ func TestRoleReconcileAllTenantsTool_ReportsEveryTenant(t *testing.T) {
 	if len(body.Failed) != 1 || body.Failed[0].TenantID != "broken" || body.Failed[0].Error == "" {
 		t.Fatalf("failed = %+v; want broken with its error", body.Failed)
 	}
+}
+
+// inheritPolicy reads every tenant as inheriting the cluster's
+// operator-access policy.
+type inheritPolicy struct{}
+
+func (inheritPolicy) GetTenant(_ context.Context, id string) (*tenant.TenantInfo, error) {
+	return &tenant.TenantInfo{ID: id, IsolationType: tenant.IsolationRaft, IsolationPolicy: tenant.TenantIsolationPolicyInherit}, nil
+}
+
+func (inheritPolicy) ClusterIsolationPolicy(context.Context) (tenant.ClusterIsolationPolicy, error) {
+	return tenant.ClusterIsolationPolicyOperatorAccess, nil
 }
 
 // TestRoleReconcileAllTenantsTool_StrictTenantRefusedAndRecorded pins that
