@@ -83,22 +83,6 @@ func (e *OperatorAccessRefusedError) Error() string {
 // Unwrap classifies the refusal as an authorization failure.
 func (e *OperatorAccessRefusedError) Unwrap() error { return auth.ErrUnauthorized }
 
-// OperatorAccessNoAuthorizerError is the refusal of a tenant qualifier
-// naming another tenant on a server with no auth middleware: the access
-// could be neither authorized against the target's isolation policy nor
-// recorded, so it is never admitted.
-type OperatorAccessNoAuthorizerError struct {
-	TenantID string
-}
-
-func (e *OperatorAccessNoAuthorizerError) Error() string {
-	return "auth/middleware: no authorizer is configured; access to tenant " +
-		strconv.Quote(e.TenantID) + " by a tenant qualifier is refused"
-}
-
-// Unwrap classifies the refusal as an authorization failure.
-func (e *OperatorAccessNoAuthorizerError) Unwrap() error { return auth.ErrUnauthorized }
-
 // OperatorAccessUnresolvedError is the refusal of an operator's access to a
 // tenant's identity records when the tenant's isolation policy cannot be
 // read: no policy reader is wired, the tenant record is absent from the
@@ -164,13 +148,15 @@ func (e *OperatorAccessUnauditedError) Unwrap() error { return e.Err }
 // in both is refused.
 func (m *AuthMiddleware) AuthorizeOperatorIdentityAccess(ctx context.Context, tenantID string, perm permission.Permission) (context.Context, error) {
 	if m == nil {
-		// No authorizer: nothing can authenticate the caller, check the
-		// target's isolation policy or record the access, so a qualifier
-		// naming another tenant is refused rather than bound unchecked.
-		if tenantID == "" || tenantid.Normalize(tenantID) == tenantid.Normalize(tenant.FromContext(ctx)) {
+		// No authorizer: authentication is disabled on this node, and a
+		// node run with authentication disabled applies none of the
+		// tenant decisions on any transport (docs/multi-tenancy/api.md,
+		// docs/embedding.md): every caller is anonymous and every call is
+		// admitted, so the qualifier names the tenant to act on.
+		if tenantID == "" {
 			return ctx, nil
 		}
-		return nil, &OperatorAccessNoAuthorizerError{TenantID: tenantID}
+		return tenant.WithTenantID(ctx, tenantID), nil
 	}
 	identity := auth.IdentityFromContext(ctx)
 	if identity == nil {
