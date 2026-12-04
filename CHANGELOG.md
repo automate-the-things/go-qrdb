@@ -16,6 +16,11 @@ are not reconstructed here — their history is in the git log.
 ### Changed
 
 - The Go SDK re-exports `AccountNotPendingError` (`user.AccountNotPendingError`) and `ErrActivationUnsupported` (`user.ErrActivationUnsupported`, same sentinel) beside `InvalidLifecycleError` and `LifecycleTransitionError`, so a consumer matches activation refusals with `errors.As`/`errors.Is` without importing `pkg/user` (#1822).
+- The SDK refuses a request whose SO or user PIN was consumed (wiped to all
+  zero bytes by an earlier call) client-side, before any I/O, with the typed
+  `sdk.ConsumedPINError` naming the method and which PIN, on every transport
+  and through `Request`; a resent request no longer burns an SO PIN attempt
+  (#1807).
 - **CI toolchain (ci-template v1.77 rollout, DS-11199):** trivy v0.77.0 from the digest-pinned official image, and gosec v2.30.0 built in a throwaway module against golang.org/x/tools v0.52.0 and golang.org/x/net v0.62.0 in every image stage and in the `make gosec` install hint, so the toolchain image's trivy gate no longer finds fixed vulnerabilities in the scanners themselves.
 - **CI: a web-only pull request runs only the web jobs.** A pull request that changes only `cmd/qrdb/frontend/`, `sdk/typescript/` or docs and markdown, and no TypeScript file a Go test reads, builds the toolchain image alone, runs `test-typescript` (the new web tier) and skips gosec and the Go, coverage, integration and fips jobs; `ci:full` keeps it on the full run.
 - SQL serves the engine tables under reserved qrdb_ names; SHOW TABLES works on the PostgreSQL wire; SQL CREATE DATABASE and --sql-database create through database_defaults.
