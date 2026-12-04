@@ -28,9 +28,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/aws/aws-sdk-go/aws/credentials"
-	v4 "github.com/aws/aws-sdk-go/aws/signer/v4"
 )
 
 // signedStubPut builds a PUT of body to the stub, signed the way the S3
@@ -51,10 +48,10 @@ func signedStubPut(t *testing.T, stub *s3Stub, key, secret, region string, body 
 	req.Header.Set("Content-Length", strconv.Itoa(len(body)))
 	req.Header.Set("Content-Md5", base64.StdEncoding.EncodeToString(md5sum[:]))
 	req.Header.Set("X-Amz-Content-Sha256", payloadDigest)
-	signer := v4.NewSigner(credentials.NewStaticCredentials(key, secret, ""), func(sg *v4.Signer) {
-		sg.DisableURIPathEscaping = true
-	})
-	if _, err := signer.Sign(req, bytes.NewReader(body), "s3", region, time.Now()); err != nil {
+	// The v2 signer signs the length from req.ContentLength, not from the
+	// header map, so the length is set before signing.
+	req.ContentLength = int64(len(body))
+	if err := signStubRequest(req, key, secret, region, payloadDigest, time.Now()); err != nil {
 		t.Fatalf("sign: %v", err)
 	}
 	setStubBody(req, body)

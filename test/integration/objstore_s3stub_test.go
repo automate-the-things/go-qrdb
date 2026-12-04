@@ -18,6 +18,7 @@ package integration_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/xml"
@@ -33,8 +34,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aws/aws-sdk-go/aws/credentials"
-	v4 "github.com/aws/aws-sdk-go/aws/signer/v4"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 )
 
 // s3Stub is an in-memory S3 endpoint, path-style or virtual-hosted (as the
@@ -248,10 +249,12 @@ func (s *s3Stub) verifySignature(r *http.Request, body []byte) error {
 			}
 		}
 	}
-	signer := v4.NewSigner(credentials.NewStaticCredentials(s.key, s.secret, ""), func(sg *v4.Signer) {
-		sg.DisableURIPathEscaping = true
-	})
-	if _, err := signer.Sign(clone, bytes.NewReader(body), "s3", s.region, signTime); err != nil {
+	payloadHash := digest
+	if payloadHash == "" {
+		sum := sha256.Sum256(body)
+		payloadHash = hex.EncodeToString(sum[:])
+	}
+	if err := signStubRequest(clone, s.key, s.secret, s.region, payloadHash, signTime); err != nil {
 		return fmt.Errorf("re-sign: %v", err)
 	}
 	want := ""
@@ -264,6 +267,17 @@ func (s *s3Stub) verifySignature(r *http.Request, body []byte) error {
 		return fmt.Errorf("signature does not recompute with the generated secret")
 	}
 	return nil
+}
+
+// signStubRequest SigV4-signs r in place for the stub's S3 service with the
+// static key and secret, over payloadHash (the hex SHA-256 of the body, or
+// UNSIGNED-PAYLOAD). S3 paths are signed unescaped, as the S3 clients do.
+func signStubRequest(r *http.Request, key, secret, region, payloadHash string, signTime time.Time) error {
+	signer := v4.NewSigner(func(o *v4.SignerOptions) {
+		o.DisableURIPathEscaping = true
+	})
+	creds := aws.Credentials{AccessKeyID: key, SecretAccessKey: secret}
+	return signer.SignHTTP(context.Background(), creds, r, payloadHash, "s3", region, signTime)
 }
 
 func (s *s3Stub) serveBucket(w http.ResponseWriter, r *http.Request, body []byte) {
