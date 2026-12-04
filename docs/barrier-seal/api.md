@@ -99,7 +99,7 @@ on every transport:
 
 | Client | How the PIN is supplied |
 |---|---|
-| CLI | `qrdb barrier seal --so-pin <pin>` |
+| CLI | `qrdb barrier seal --so-pin-file <so-pin-file>` |
 | Go SDK | `BarrierSeal(ctx)` with the PIN bound by `transport.WithSOPIN(ctx, pin)`; every network transport fills `so_pin` from it |
 | TypeScript SDK | `client.seal.seal(soPin)` |
 | Desktop binding | `SealBinding.Seal(soPin)` |
@@ -122,7 +122,7 @@ for seal and rekey: no PIN backend is `412` / `FailedPrecondition`
 `transport.WithSOPIN` the same way. The SDK clients fill `so_pin` from that
 bound PIN; on REST a client sends the PIN twice, in the header for the gate
 and in the body's `so_pin` for the handler, and a request carrying only one of
-them is `401`. The CLI takes `--so-pin`, the Go SDK the PIN
+them is `401`. The CLI takes `--so-pin-file`, the Go SDK the PIN
 bound by `transport.WithSOPIN`, the TypeScript SDK
 `client.seal.changePassphrase(current, next, soPin)`, and the desktop binding
 `SealBinding.ChangePassphrase`. The TypeScript SDK sends this and every other
@@ -406,7 +406,11 @@ is recoverable from a core dump or a memory scrape for an unbounded period. A
 byte slice can be wiped, and is:
 
 - The **caller** owns the slice it puts in the request and may zeroize it as
-  soon as the call returns. Nothing in the SDK retains it.
+  soon as the call returns. Nothing in the SDK retains it. The SDK zeroizes
+  the request's SO and user PINs itself when the call returns, so a request
+  resent with a consumed (non-empty, all-zero) PIN is refused client-side with
+  `sdk.ConsumedPINError` before any I/O, on every transport, and burns no SO
+  PIN attempt.
 - The **daemon** owns the slice its decoder produced and zeroizes it before the
   handler returns — on the success path and on every error path, including a
   rejected unseal.
