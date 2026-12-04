@@ -119,7 +119,7 @@ terminal it is prompted for without echo; otherwise pass --so-pin-file PATH
 	}
 
 	cmd.Flags().StringVar(&username, "username", "", "Officer username")
-	bindPINInput(cmd, &soPin, "so-pin", "Security Officer PIN")
+	bindPINInput(cmd, &soPin, "so-pin", PINNameSO)
 	cmd.Flags().StringVar(&csrFile, "csr-file", "", "Path to the CSR PEM file")
 	cmd.Flags().StringVar(&role, "role", "", "Role for the signed certificate")
 	_ = cmd.MarkFlagRequired("username")
