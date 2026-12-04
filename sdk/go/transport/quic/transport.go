@@ -436,7 +436,10 @@ func reachableButSealed(err error) bool {
 // buffers are still wiped: the caller handed them to the transport.
 func (t *Transport) Request(_ context.Context, method string, req, _ any) error {
 	if w, ok := req.(interface{ WipePINs() }); ok {
-		w.WipePINs()
+		defer w.WipePINs()
+	}
+	if err := transport.RefuseConsumedPINs(method, req); err != nil {
+		return err
 	}
 	return &transport.NotImplementedError{Method: "Request(" + method + ")"}
 }

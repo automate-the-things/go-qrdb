@@ -22,6 +22,7 @@ import (
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	dberrors "github.com/jeremyhahn/go-qrdb/pkg/errors"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/shard"
@@ -502,6 +503,9 @@ var leadershipTransient = []error{
 	quicraft.ErrShardNotReady,
 	quicraft.ErrReadIndexNotReady,
 	quicraft.ErrTransferInProgress,
+	// A cluster write whose attempt ran past its own deadline while the
+	// caller's context was live: a loaded host, not a final answer (#1904).
+	cluster.ErrAttemptDeadline,
 }
 
 // LeadershipTransient reports whether err, from a read or write through this
