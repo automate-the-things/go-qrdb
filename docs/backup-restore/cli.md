@@ -25,6 +25,13 @@ standalone server runs without the backup service and refuses every verb (see
 
 An unset `--encryption` is `aes256`, which requires `--encryption-key-file`.
 Plaintext is written only with an explicit `--encryption none`.
+A standalone node refuses `--encryption none`; when the backup covers a
+strict-isolation tenant it refuses with `BackupStrictTenantPlaintextError`
+(`failed-precondition`), and a restore with `--allow-plaintext` covering
+one is refused the same way. A strict tenant's unit is held under the
+tenant's own barrier key, not under `--encryption-key-file`: the key file
+opens the archive, but only that tenant's unsealed barrier on the node
+opens its unit (DS-11434, [standalone.md](standalone.md#encryption)).
 
 ```bash
 qrdb backup create --destination /backups/daily --encryption-key-file backup.key
