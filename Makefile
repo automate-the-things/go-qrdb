@@ -31,8 +31,6 @@ GOTEST_TIMEOUT ?= 30m
 GOTEST        := $(GO) test -race -count=1 -v -timeout=$(GOTEST_TIMEOUT)
 # COVER_GOTEST omits -count=1 so unchanged packages replay their cached result and coverage profile.
 COVER_GOTEST  := $(GO) test -race -v -timeout=$(GOTEST_TIMEOUT)
-# FIPS_GOTEST omits -race: the coverage legs carry the race detector, the FIPS legs only the module (DS-11231).
-FIPS_GOTEST   := $(GO) test -count=1 -v -timeout=$(GOTEST_TIMEOUT)
 # INT_GOTEST omits -race for the integration suites; INT_PARALLEL is the per-feature -parallel, one per transport.
 INT_PARALLEL  ?= 5
 INT_GOTEST    := $(GO) test -count=1 -v -timeout=$(GOTEST_TIMEOUT) -parallel $(INT_PARALLEL)
@@ -487,18 +485,14 @@ UNIT_ROOT_LEGS := tenant-lifecycle tenant seal-barrier seal server-raft server a
 UNIT_SDK_LEGS  := sdk-transport
 UNIT_LEGS      := $(UNIT_ROOT_LEGS) rest $(UNIT_SDK_LEGS) sdk
 
-# FIPS legs run the crypto packages only, under GODEBUG=fips140=only and without -race (DS-11231, 2026-12-03).
-# sdk-crypto runs in the SDK module ($(SDK_DIR)); the others in the root module.
-FIPS_LEG_PKGS_seal       := ./pkg/seal/...
-FIPS_LEG_PKGS_crypto     := ./pkg/crypto/... ./pkg/keywrap/... ./pkg/dek/... ./pkg/cakey/... ./pkg/cert/... \
-                            ./pkg/certenroll/... ./pkg/clusterca/... ./pkg/clusterkeys/... ./pkg/clusterseal/... \
-                            ./pkg/clustertls/... ./pkg/clienttrust/... ./pkg/trustanchor/... ./pkg/keydelivery/... \
-                            ./pkg/initproof/... ./pkg/pin/... ./pkg/barrierinit/... ./pkg/ceremony/... \
-                            ./pkg/credentials/... ./pkg/authfactors/... ./pkg/auth/... ./pkg/secret/... ./pkg/atrest/...
-FIPS_LEG_PKGS_sdk-crypto := ./transport/internal/peertls/...
-FIPS_SDK_LEGS  := sdk-crypto
-FIPS_LEGS      := seal crypto $(FIPS_SDK_LEGS)
-fips-leg-dir   = $(if $(filter $(1),$(FIPS_SDK_LEGS)),$(SDK_DIR),.)
+# FIPS 140-3 shards (Tenant 12:55Z review of #1902): the FIPS legs test every package the unit legs
+# test, `make test` and `make test-sdk` (print-fips-packages), each package once and whole, split
+# into the FIPS_LEGS shards by a sorted round-robin. The order is the FIPS_SHARD_FIRST packages (the
+# slowest, each split by test name over two unit legs) first, then the rest of the root module
+# sorted by import path, then the SDK module sorted; shard-k takes positions k-1, k-1+N, k-1+2N, ...
+# for N shards. The last shard also runs test-clusterproof, as the `rest` leg did.
+FIPS_LEGS        := shard-1 shard-2 shard-3 shard-4 shard-5 shard-6
+FIPS_SHARD_FIRST := ./pkg/tenant ./pkg/seal ./pkg/server
 fips-leg-check = case " $(FIPS_LEGS) " in *" $(1) "*) ;; \
 	*) echo "FIPS_LEG must be one of: $(FIPS_LEGS)" >&2; exit 2 ;; esac
 
@@ -510,17 +504,29 @@ unit-leg-filter = $(if $(UNIT_RUN_$(1)),-run '$(UNIT_RUN_$(1))') \
 	$(if $(UNIT_SKIP_$(1)),-skip '$(UNIT_SKIP_$(1))')
 unit-leg-taken = $(GO) list $(TAG_FLAG) $(foreach l,$(if $(filter $(1),sdk),$(UNIT_SDK_LEGS),$(UNIT_ROOT_LEGS)),$(UNIT_LEG_$(l)))
 
-# print-fips-leg-filter prints the package patterns FIPS_LEG passes to go test, one per line,
-# relative to the leg's module directory (print-fips-leg-dir).
-.PHONY: print-fips-leg-filter
-print-fips-leg-filter:
-	@$(call fips-leg-check,$(FIPS_LEG))
-	@printf '%s\n' $(FIPS_LEG_PKGS_$(FIPS_LEG))
+# print-fips-packages prints every package the FIPS shards run, one `<module dir> <import path>`
+# per line in shard order: the packages of `make test` (dir .) and of `make test-sdk` ($(SDK_DIR)),
+# the packages every unit leg together runs.
+.PHONY: print-fips-packages
+print-fips-packages:
+	@set -e; \
+	first=$$($(GO) list $(TAG_FLAG) $(FIPS_SHARD_FIRST)); \
+	all=$$($(GO) list $(TAG_FLAG) $(TEST_PKGS)); \
+	sdk=$$(cd $(SDK_DIR) && $(GO) list $(TAG_FLAG) ./...); \
+	rest=$$(printf '%s\n' "$$all" | LC_ALL=C sort -u | grep -vxF "$$first" || true); \
+	sdk=$$(printf '%s\n' "$$sdk" | LC_ALL=C sort -u); \
+	for p in $$first $$rest; do printf '. %s\n' "$$p"; done; \
+	for p in $$sdk; do printf '%s %s\n' '$(SDK_DIR)' "$$p"; done
 
-.PHONY: print-fips-leg-dir
-print-fips-leg-dir:
+# print-fips-leg-packages prints FIPS_LEG's share of print-fips-packages, in the same format.
+.PHONY: print-fips-leg-packages
+print-fips-leg-packages:
 	@$(call fips-leg-check,$(FIPS_LEG))
-	@printf '%s\n' '$(call fips-leg-dir,$(FIPS_LEG))'
+	@set -e; \
+	list=$$($(MAKE) -s --no-print-directory print-fips-packages); \
+	printf '%s\n' "$$list" | { i=0; while read -r d p; do \
+		if [ $$((i % $(words $(FIPS_LEGS)))) -eq $$(($(patsubst shard-%,%,$(FIPS_LEG)) - 1)) ]; then printf '%s %s\n' "$$d" "$$p"; fi; \
+		i=$$((i + 1)); done; }
 
 # print-unit-leg-filter prints the -run and -skip patterns UNIT_LEG passes to go test.
 .PHONY: print-unit-leg-filter
@@ -554,7 +560,16 @@ print-unit-leg-packages:
 .PHONY: test-fips-leg
 test-fips-leg:
 	@$(call fips-leg-check,$(FIPS_LEG))
-	cd $(call fips-leg-dir,$(FIPS_LEG)) && $(FIPS_GOTEST) $(TAG_FLAG) $(FIPS_LEG_PKGS_$(FIPS_LEG))
+	$(if $(filter $(lastword $(FIPS_LEGS)),$(FIPS_LEG)),$(MAKE) --no-print-directory test-clusterproof)
+	@set -e; \
+	list=$$($(MAKE) -s --no-print-directory print-fips-leg-packages FIPS_LEG=$(FIPS_LEG)); \
+	root=$$(printf '%s\n' "$$list" | while read -r d p; do if [ "$$d" = . ]; then echo "$$p"; fi; done); \
+	sdk=$$(printf '%s\n' "$$list" | while read -r d p; do if [ "$$d" = '$(SDK_DIR)' ]; then echo "$$p"; fi; done); \
+	if [ -z "$$root$$sdk" ]; then echo "test-fips-leg: $(FIPS_LEG) runs no package" >&2; exit 1; fi; \
+	rc=0; \
+	if [ -n "$$root" ]; then echo "$(GOTEST) $(TAG_FLAG) $$root"; $(GOTEST) $(TAG_FLAG) $$root || rc=$$?; fi; \
+	if [ -n "$$sdk" ]; then echo "cd $(SDK_DIR) && $(GOTEST) $(TAG_FLAG) $$sdk"; (cd $(SDK_DIR) && $(GOTEST) $(TAG_FLAG) $$sdk) || rc=$$?; fi; \
+	exit $$rc
 
 # Unit tests of the cluster proof harness, a separate module under the clusterproof tag.
 .PHONY: test-clusterproof

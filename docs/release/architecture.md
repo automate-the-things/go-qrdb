@@ -201,7 +201,7 @@ and the nightly tier carries the soak:
 | PR | every run | `preflight` (the changed-file diff, then the architecture gates), `docker-build` (the devcontainer images), `lint` (`make lint`, then `make deps-check`), `lint-gates` (`make lint-gates`), `ci-gate` |
 | Web | every run but a docs-only pull request | `test-typescript` (the TypeScript SDK and the desktop frontend) |
 | Code | every run but a docs-only or a web-only pull request | `image` (the build), the unit-suite jobs `coverage` (`make coverage-leg`, a matrix over `COVER_LEGS`) and `coverage-merge` (`make coverage-merge`, the repo-wide gate), `test-clusterproof`, `coverage-fts`, `test-tags`, `integration-cluster` (the multi-node suites `clustering` and `cluster-verification`, three self-spawned nodes forming a Raft cluster, #1749) |
-| Full | every event but a `workflow_dispatch` off main: a push to `main`, the schedule, and every non-draft pull request that is neither docs-only nor web-only (ci-template v1.41, ruling 742 (2)) | the PR, web and code tiers, plus the linux/arm64 release cross-build (plain and FIPS), security and the trivy image scan in `image`, `integration-standalone`, `integration-features` (six shards of the features `integration-cluster` does not run) and `fips` (the crypto packages under FIPS 140-3, as parallel legs, DS-11231) |
+| Full | every event but a `workflow_dispatch` off main: a push to `main`, the schedule, and every non-draft pull request that is neither docs-only nor web-only (ci-template v1.41, ruling 742 (2)) | the PR, web and code tiers, plus the linux/arm64 release cross-build (plain and FIPS), security and the trivy image scan in `image`, `integration-standalone`, `integration-features` (six shards of the features `integration-cluster` does not run) and `fips` (the whole unit suite under FIPS 140-3, as six parallel shards) |
 | Nightly | `workflow_dispatch` | the full tier, plus `soak` and `clusterproof-soak` |
 
 ci.yml evaluates the full tier's event condition once, into its
@@ -280,7 +280,8 @@ the profiles into `coverage/` and runs `make coverage-merge`, which merges
 them and applies `COVER_MIN` and the baseline ratchet to the one merged
 profile, exactly as `make coverage` does to its own.
 The coverage legs `sdk-transport` and `sdk` run `sdk/go` under `-race`; the
-former `test-sdk` job ran the same packages again and was dropped (DS-11231),
+former `test-sdk` job ran the same packages again and was dropped (#1902; the
+`fips` shards run every one of them too),
 its one unique step, `make test-objstore-cloud`, moved into `test-tags`.
 `test/buildgates/coverage_legs_test.go`
 fails when a matrix is not its Makefile list, a coverage leg uploads no
@@ -306,22 +307,25 @@ each to the load and every registry step to a push to `main`
 (engineering.md, "The CI image").
 
 `fips` needs `docker-build` alone and runs in the toolchain image: it builds
-every package with `GOFIPS140=latest` and runs the crypto packages' tests
-under `GODEBUG=fips140=only`, so a primitive outside the FIPS 140-3 boundary
-reached by a crypto package's tests fails it, and `ci-gate` fails with it
-([seal/fips140-mode.md](../seal/fips140-mode.md)). The scope is the crypto
-packages, without `-race` (DS-11231, owner 2026-12-03, which replaces the
-2026-08-17 whole-suite scope): the coverage legs already run every package
-under race. It is a full-tier job.
+every package with `GOFIPS140=latest` and runs the tests of every package of
+both modules under `GODEBUG=fips140=only`, so a primitive outside the FIPS
+140-3 boundary reached by any test fails it, and `ci-gate` fails with it
+([seal/fips140-mode.md](../seal/fips140-mode.md)). The scope is the whole
+unit suite, without `-race` (ci-template v1.80: the coverage legs already run
+every package under race); it is sharded, never narrowed (Tenant 12:55Z
+review of #1902). It is a full-tier job.
 
-`fips` is a matrix of three parallel legs, each under a 30-minute limit. Each
-leg runs `make test-fips-leg FIPS_LEG=<leg>`, and the Makefile's `FIPS_LEGS`
-(`seal`, `crypto`, `sdk-crypto`) is the one list of them, each leg's packages
-its `FIPS_LEG_PKGS_<leg>` (docs/seal/fips140-mode.md, "The legs").
-`test/buildgates/fips_legs_test.go` fails when a leg is empty, a package is in
-two legs or outside the crypto set, the matrix is not `FIPS_LEGS`, a leg runs
-`-race`, or a leg lacks its own limit, exceeds 350 minutes, or has a
-per-package budget other than its limit less 5 minutes. `ci-gate` needs
+`fips` is a matrix of six parallel shards, each under a 120-minute limit.
+Each shard runs `make test-fips-leg FIPS_LEG=<shard>`; the Makefile's
+`FIPS_LEGS` (`shard-1` to `shard-6`) is the one list of them, and
+`make -s print-fips-packages` deals every package of `make test` and
+`make test-sdk` round-robin over them in a fixed sorted order
+(docs/seal/fips140-mode.md, "Scope").
+`test/buildgates/fips_legs_test.go` fails when the shards' union is not both
+suites or misses a unit leg's package, a package is in two shards, a shard is
+empty, the matrix is not `FIPS_LEGS`, the step runs `-race`, or a shard lacks
+its own limit, exceeds 350 minutes, or has a per-package budget other than its
+limit less 5 minutes. `ci-gate` needs
 `fips`, whose result is every leg's: one failed leg fails it.
 
 `make lint-gates` is its own `lint-gates` job, in

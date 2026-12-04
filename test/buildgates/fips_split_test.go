@@ -20,7 +20,8 @@ import (
 // tests with `go test -run` and `-skip`. The gate below fails when a test
 // function of a split package is selected by no unit (coverage) leg or by
 // more than one, so a new test cannot fall out of the coverage run. The FIPS
-// legs no longer split (DS-11231); the gate reads the unit legs.
+// shards run each package whole (fips_legs_test.go), so the gate reads the
+// unit legs.
 
 const (
 	// Floors, well under today's counts (3 split packages, over 300 tests

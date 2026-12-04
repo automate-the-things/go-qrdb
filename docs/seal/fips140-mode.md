@@ -23,8 +23,9 @@ ci.yml's `fips` job (`FIPS 140-3`) runs in the full tier — every push to
 `main`, every `workflow_dispatch` on `main`, and every non-draft pull request
 that is not docs-only — in
 the one toolchain image `docker-build` produces, and executes the unit tests
-of the **crypto packages**, without `-race`, as parallel matrix legs, one per
-name in the Makefile's `FIPS_LEGS` (#1230, DS-11231). Each leg runs:
+of **every package of both modules** (`make test` and `make test-sdk`),
+without `-race`, as parallel matrix shards, one per name in the Makefile's
+`FIPS_LEGS` (#1230). Each shard runs:
 
 ```
 GOFIPS140=latest GODEBUG=fips140=only go build ./...
@@ -33,8 +34,8 @@ GOFIPS140=latest GODEBUG=fips140=only make test-fips-leg FIPS_LEG=<leg>
 
 The `go build ./...` line runs in the **root module only**: the job has no
 build step for `sdk/go`. The SDK is compiled under the FIPS module only as far
-as its `sdk-crypto` leg compiles it — `go test ./transport/internal/peertls/...`
-in `sdk/go`, with the test build tags. Whatever is claimed about the SDK
+as its shards compile it — `go test` over every `sdk/go` package (the
+`sdk/go` lines of `make -s print-fips-packages`), with the test build tags. Whatever is claimed about the SDK
 below is a claim about that step, not about a `go build`.
 
 `GOFIPS140` selects the module at build time. `GODEBUG` selects the enforcement
@@ -50,26 +51,30 @@ prohibited cryptography and the job still reports green. `only` is the setting a
 FedRAMP / PCI DSS v4 / HIPAA gate has to run (handbook
 `software/conventions/configuration.md` §5).
 
-**Scope (DS-11231, owner, 2026-12-03).** The job runs the crypto packages
-only, and without the race detector: the coverage legs already run the whole
-of both modules under `-race`, and a second whole-suite run cost about 231
-runner-minutes per full-tier run. This replaces the 2026-08-17 whole-suite
-scope. The crypto set is the Makefile's `FIPS_LEG_PKGS_<leg>` lists, three
-legs of 30 minutes each, go test's per-package budget 5 minutes inside:
+**Scope: the whole suite, sharded (Tenant 12:55Z review of #1902).** The job
+runs every package the unit legs run, each whole and once, never a subset: a
+FIPS job over part of the suite cannot tell you the product is FIPS-clean. It
+runs without the race detector (ci-template v1.80): the coverage legs already
+run every package of both modules under `-race`. Speed comes from sharding,
+not from narrowing. `make -s print-fips-packages` lists the packages as
+`<module dir> <import path>` lines in a fixed order: `pkg/tenant`, `pkg/seal`
+and `pkg/server` (the slowest, the Makefile's `FIPS_SHARD_FIRST`) first, then
+the rest of the root module sorted by import path, then `sdk/go` sorted. The
+`FIPS_LEGS` shards (`shard-1` to `shard-6`) take them round-robin: `shard-k`
+runs positions k-1, k-1+N, k-1+2N, ... of N shards
+(`make -s print-fips-leg-packages FIPS_LEG=<shard>`), so every package lands
+in exactly one shard, the slowest three open separate shards, and the shards'
+package counts differ by at most one. The last shard also runs
+`make test-clusterproof`. Each shard's limit is 120 minutes, go test's
+per-package budget 5 minutes inside.
 
-| Leg | Module | Packages |
-|---|---|---|
-| `seal` | root | `pkg/seal/...` |
-| `crypto` | root | `pkg/crypto`, `keywrap`, `dek`, `cakey`, `cert`, `certenroll`, `clusterca`, `clusterkeys`, `clusterseal`, `clustertls`, `clienttrust`, `trustanchor`, `keydelivery`, `initproof`, `pin`, `barrierinit`, `ceremony`, `credentials`, `authfactors`, `auth`, `secret`, `atrest` (each `/...`) |
-| `sdk-crypto` | `sdk/go` | `transport/internal/peertls/...` |
-
-`make -s print-fips-legs` prints the legs and
-`make -s print-fips-leg-filter FIPS_LEG=<leg>` a leg's package patterns.
-`test/buildgates/fips_legs_test.go` fails when a pattern matches no package, a
-package is in two legs or outside the crypto set, a leg runs `-race`, ci.yml's
-matrix is not `FIPS_LEGS`, or a leg has no limit of its own, one over 350
-minutes, or a per-package budget other than its limit less 5 minutes. A
-package that does cryptography outside the set is added to a leg's list, never
+`make -s print-fips-legs` prints the shards.
+`test/buildgates/fips_legs_test.go` fails when a package of `make test`,
+`make test-sdk` or any unit leg is in no shard, a package is in two shards or
+outside both suites, a shard is empty, the shards' counts differ by more than
+one, ci.yml's matrix is not `FIPS_LEGS`, its step runs `-race`, or a shard has
+no limit of its own, one over 350 minutes, or a per-package budget other than
+its limit less 5 minutes. A new package joins a shard on its own; nothing is
 left out.
 
 Every leg runs to the end when another fails (`fail-fast: false`), so a red

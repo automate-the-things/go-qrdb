@@ -1,18 +1,19 @@
-// fips_legs_test.go is the gate over CI's FIPS 140-3 legs (#1230, DS-11231).
+// fips_legs_test.go is the gate over CI's FIPS 140-3 legs (#1230).
 //
-// ci.yml's `fips` job runs the crypto packages' unit tests under
-// GODEBUG=fips140=only, without -race (the coverage legs carry race), as
-// parallel matrix legs, one per name in the Makefile's FIPS_LEGS, each
-// `make test-fips-leg FIPS_LEG=<leg>`. The owner's order DS-11231
-// (2026-12-03) scopes it to the crypto set below, replacing the 2026-08-17
-// whole-suite scope. This gate fails when:
+// ci.yml's `fips` job runs the two unit suites, `make test` and `make
+// test-sdk`, under GODEBUG=fips140=only as parallel matrix shards, one per
+// name in the Makefile's FIPS_LEGS, each `make test-fips-leg FIPS_LEG=<shard>`
+// running its share of `make -s print-fips-packages`, each package whole.
+// The job is the evidence the product is FIPS-clean only while the shards
+// together are exactly both suites (sharded, not narrowed: Tenant 12:55Z
+// review of #1902), so this gate fails when:
 //
-//   - a leg's package pattern matches no package, or a leg runs none;
-//   - a package is in two legs, or outside the crypto set;
-//   - test-fips-leg runs go test with -race;
+//   - a package of either suite, or of any unit leg, is in no shard;
+//   - a package is in two shards, or a shard runs none or a package outside
+//     both suites, or in the other module's directory;
+//   - the shards' package counts differ by more than one (the round-robin);
 //   - ci.yml's matrix is not FIPS_LEGS, lets one leg's failure cancel the
-//     others, or its test step is not fipsStep, runs -race or does not run
-//     the matrix's leg;
+//     others, or its test step runs -race or does not run the matrix's leg;
 //   - a leg has no time limit of its own, one over the hosted runner's
 //     ceiling (jobMinutesCeiling), or a go test per-package budget not 5
 //     minutes inside it.
@@ -37,11 +38,10 @@ import (
 )
 
 const (
-	fipsLegTarget = "make test-fips-leg FIPS_LEG="
-	fipsLegKey    = "leg"
-	fipsLegEnv    = "${{ matrix.leg }}"
-	// fipsStep is the name of the fips job's test step.
-	fipsStep       = "Unit tests (FIPS 140-only, crypto packages)"
+	fipsLegTarget  = "make test-fips-leg FIPS_LEG="
+	fipsLegKey     = "leg"
+	fipsLegEnv     = "${{ matrix.leg }}"
+	fipsLegFix     = "print-fips-packages must list every package of `make test` and `make test-sdk`"
 	fipsMinutesKey = "minutes"
 	fipsMinutesEnv = "${{ matrix.minutes }}"
 	// fipsBudget is the step's go test per-package budget: the leg's limit
@@ -53,36 +53,16 @@ const (
 	// fipsLegCeiling is the most minutes any leg may run: a hosted job's.
 	fipsLegCeiling = jobMinutesCeiling
 
-	// Floors, at or under today's counts (3 legs, 47 packages), so a broken
-	// listing fails rather than checks nothing.
-	fipsLegFloor = 3
-	fipsPkgFloor = 30
+	// Floors, well under today's counts (6 shards, 210 root and 53 SDK
+	// packages), so a broken listing fails rather than checks nothing.
+	fipsLegFloor     = 4
+	fipsRootPkgFloor = 150
+	fipsSDKPkgFloor  = 40
 
-	// fipsModule is the root module's path; the SDK module is under it.
-	fipsModule = "github.com/jeremyhahn/go-qrdb/"
+	// fipsSDKDir is the SDK module's directory, as print-fips-packages
+	// prints it; the root module's is ".".
+	fipsSDKDir = "sdk/go"
 )
-
-// fipsCryptoSet is the crypto set DS-11231 scopes the FIPS legs to, as
-// directories relative to the repository root: every package a leg runs is
-// one of them or below one.
-var fipsCryptoSet = []string{
-	"pkg/seal", "pkg/crypto", "pkg/keywrap", "pkg/dek", "pkg/cakey", "pkg/cert", "pkg/certenroll",
-	"pkg/clusterca", "pkg/clusterkeys", "pkg/clusterseal", "pkg/clustertls", "pkg/clienttrust",
-	"pkg/trustanchor", "pkg/keydelivery", "pkg/initproof", "pkg/pin", "pkg/barrierinit", "pkg/ceremony",
-	"pkg/credentials", "pkg/authfactors", "pkg/auth", "pkg/secret", "pkg/atrest",
-	"sdk/go/transport/internal/peertls",
-}
-
-// fipsInCryptoSet reports whether import path p is in fipsCryptoSet.
-func fipsInCryptoSet(p string) bool {
-	rel, ok := strings.CutPrefix(p, fipsModule)
-	if !ok {
-		return false
-	}
-	return slices.ContainsFunc(fipsCryptoSet, func(d string) bool {
-		return rel == d || strings.HasPrefix(rel, d+"/")
-	})
-}
 
 // fipsWorkflow is the slice of ci.yml the gate reads.
 type fipsWorkflow struct {
@@ -126,14 +106,6 @@ func fipsJobProblems(body []byte, legs []string) []string {
 			continue
 		}
 		runs++
-		if s.Name != fipsStep {
-			problems = append(problems, fipsJob+"'s test step is named "+strconv.Quote(s.Name)+"; want "+
-				strconv.Quote(fipsStep))
-		}
-		if strings.Contains(s.Run, "-race") {
-			problems = append(problems, fipsJob+"'s step "+strconv.Quote(s.Name)+" runs -race; the coverage "+
-				"legs carry the race detector (DS-11231)")
-		}
 		if s.Env["FIPS_LEG"] != fipsLegEnv || !strings.Contains(s.Run, fipsLegTarget+"'$FIPS_LEG'") {
 			problems = append(problems, fipsJob+"'s step "+strconv.Quote(s.Name)+" does not run the matrix's "+
 				"leg; want env FIPS_LEG: "+fipsLegEnv+" and "+fipsLegTarget+"'$FIPS_LEG'")
@@ -224,26 +196,43 @@ func fipsEntryProblems(e *yaml.Node) (string, []string) {
 
 // fipsPartitionProblems checks every leg runs a package, each package runs
 // in one leg, and inSet holds each of them.
-func fipsPartitionProblems(legs []string, legPkgs map[string][]string, inSet func(string) bool) []string {
+// fipsPartitionProblems checks the shards' packages are the suite's, each
+// in exactly one shard, and the shards' sizes differ by at most one.
+func fipsPartitionProblems(legs []string, legPkgs map[string][]string, suite []string) []string {
 	var problems []string
 	legOf := map[string]string{}
+	low, high := -1, 0
 	for _, l := range legs {
-		if len(legPkgs[l]) == 0 {
-			problems = append(problems, "FIPS leg "+strconv.Quote(l)+" runs no package; fix: delete it "+
-				"from FIPS_LEGS or correct its FIPS_LEG_PKGS_"+l+" patterns")
+		n := len(legPkgs[l])
+		if n == 0 {
+			problems = append(problems, "FIPS shard "+strconv.Quote(l)+" runs no package; fix: delete it "+
+				"from FIPS_LEGS, or correct print-fips-leg-packages")
 		}
+		if low < 0 || n < low {
+			low = n
+		}
+		high = max(high, n)
 		for _, p := range legPkgs[l] {
 			if prev, dup := legOf[p]; dup {
-				problems = append(problems, p+" runs in FIPS leg "+prev+" and again in leg "+l+
-					"; fix: delete it from one leg's FIPS_LEG_PKGS_<leg> patterns")
+				problems = append(problems, p+" runs in FIPS shard "+prev+" and again in shard "+l+
+					"; fix: print-fips-packages must list each package once")
 				continue
 			}
 			legOf[p] = l
-			if !inSet(p) {
-				problems = append(problems, "FIPS leg "+l+" runs "+p+", which is outside the DS-11231 "+
-					"crypto set; fix: delete it from FIPS_LEG_PKGS_"+l)
+			if !slices.Contains(suite, p) {
+				problems = append(problems, "FIPS shard "+l+" runs "+p+", which neither `make test` nor "+
+					"`make test-sdk` runs; fix: correct print-fips-packages")
 			}
 		}
+	}
+	for _, p := range suite {
+		if _, ok := legOf[p]; !ok {
+			problems = append(problems, p+" is in no FIPS shard; fix: "+fipsLegFix)
+		}
+	}
+	if high-low > 1 {
+		problems = append(problems, "the FIPS shards run "+strconv.Itoa(low)+" to "+strconv.Itoa(high)+
+			" packages; a round-robin deals them within one of each other")
 	}
 	return problems
 }
@@ -333,7 +322,7 @@ func TestFIPSLegs_ListPackagesListsAPackage(t *testing.T) {
 	}
 }
 
-func TestFIPSLegs_CryptoPackagesOnly(t *testing.T) {
+func TestFIPSLegs_ShardsPartitionTheSuites(t *testing.T) {
 	root := repoRoot(t)
 	legs := strings.Fields(makeOutput(t, root, "print-fips-legs"))
 	if len(legs) < fipsLegFloor {
@@ -341,27 +330,41 @@ func TestFIPSLegs_CryptoPackagesOnly(t *testing.T) {
 	}
 
 	tags := makeOutput(t, root, "print-build-tags")
+	rootPkgs := goList(t, root, tags, strings.Fields(makeOutput(t, root, "print-test-pkgs"))...)
+	sdkPkgs := goList(t, filepath.Join(root, fipsSDKDir), tags, "./...")
+	if len(rootPkgs) < fipsRootPkgFloor || len(sdkPkgs) < fipsSDKPkgFloor {
+		t.Fatalf("listed %d root and %d SDK packages, below the floors of %d and %d",
+			len(rootPkgs), len(sdkPkgs), fipsRootPkgFloor, fipsSDKPkgFloor)
+	}
+	suite := append(slices.Clone(rootPkgs), sdkPkgs...)
+
 	legPkgs := make(map[string][]string, len(legs))
-	total := 0
 	for _, l := range legs {
-		dir := filepath.Join(root, makeOutput(t, root, "print-fips-leg-dir", "FIPS_LEG="+l))
-		for _, pat := range strings.Fields(makeOutput(t, root, "print-fips-leg-filter", "FIPS_LEG="+l)) {
-			pkgs := goList(t, dir, tags, pat)
-			if len(pkgs) == 0 {
-				t.Errorf("FIPS leg %s's pattern %s matches no package; fix: delete it from FIPS_LEG_PKGS_%s", l, pat, l)
+		for line := range strings.Lines(makeOutput(t, root, "print-fips-leg-packages", "FIPS_LEG="+l)) {
+			dir, p, ok := strings.Cut(strings.TrimSpace(line), " ")
+			want := rootPkgs
+			if dir == fipsSDKDir {
+				want = sdkPkgs
 			}
-			legPkgs[l] = append(legPkgs[l], pkgs...)
-		}
-		total += len(legPkgs[l])
-		if cmd := makeOutput(t, root, "-n", "test-fips-leg", "FIPS_LEG="+l); strings.Contains(cmd, "-race") {
-			t.Errorf("make test-fips-leg FIPS_LEG=%s runs -race; the coverage legs carry race (DS-11231):\n%s", l, cmd)
+			if !ok || (dir != "." && dir != fipsSDKDir) || !slices.Contains(want, p) {
+				t.Errorf("FIPS shard %s lists %q; want `<module dir> <import path>` with dir . for a root "+
+					"package and %s for an SDK one", l, line, fipsSDKDir)
+			}
+			legPkgs[l] = append(legPkgs[l], p)
 		}
 	}
-	if total < fipsPkgFloor {
-		t.Fatalf("the FIPS legs list %d packages, below the floor of %d", total, fipsPkgFloor)
-	}
-	for _, p := range fipsPartitionProblems(legs, legPkgs, fipsInCryptoSet) {
+	for _, p := range fipsPartitionProblems(legs, legPkgs, suite) {
 		t.Error(p)
+	}
+
+	// Every package a unit leg runs is in the suites, so it is in a shard:
+	// the FIPS run covers what the unit legs cover.
+	for _, l := range strings.Fields(makeOutput(t, root, "print-coverage-legs")) {
+		for _, p := range strings.Fields(makeOutput(t, root, "print-unit-leg-packages", "UNIT_LEG="+l)) {
+			if !slices.Contains(suite, p) {
+				t.Errorf("unit leg %s runs %s, which no FIPS shard runs; fix: %s", l, p, fipsLegFix)
+			}
+		}
 	}
 
 	body, err := os.ReadFile(filepath.Join(root, ".github", "workflows", "ci.yml"))
@@ -375,20 +378,22 @@ func TestFIPSLegs_CryptoPackagesOnly(t *testing.T) {
 
 func TestFIPSLegs_PartitionProblems(t *testing.T) {
 	legs := []string{"a", "b"}
-	inSet := func(p string) bool { return strings.HasPrefix(p, "p") }
+	suite := []string{"p1", "p2", "p3"}
 	cases := []struct {
 		name    string
 		legPkgs map[string][]string
 		want    string
 	}{
-		{"valid", map[string][]string{"a": {"p1"}, "b": {"p2", "p3"}}, ""},
-		{"duplicate", map[string][]string{"a": {"p1", "p2"}, "b": {"p2", "p3"}}, "p2 runs in FIPS leg a and again in leg b"},
-		{"empty leg", map[string][]string{"a": nil, "b": {"p1", "p2", "p3"}}, `FIPS leg "a" runs no package`},
-		{"outside the crypto set", map[string][]string{"a": {"p1", "x"}, "b": {"p2", "p3"}}, "FIPS leg a runs x"},
+		{"valid", map[string][]string{"a": {"p1", "p3"}, "b": {"p2"}}, ""},
+		{"missing", map[string][]string{"a": {"p1"}, "b": {"p2"}}, "p3 is in no FIPS shard"},
+		{"duplicate", map[string][]string{"a": {"p1", "p2"}, "b": {"p2", "p3"}}, "p2 runs in FIPS shard a and again in shard b"},
+		{"empty shard", map[string][]string{"a": nil, "b": {"p1", "p2", "p3"}}, `FIPS shard "a" runs no package`},
+		{"outside the suites", map[string][]string{"a": {"p1", "x"}, "b": {"p2", "p3"}}, "FIPS shard a runs x"},
+		{"unbalanced", map[string][]string{"a": {"p1", "p2", "p3"}, "b": {"p1"}}, "within one of each other"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			p := fipsPartitionProblems(legs, c.legPkgs, inSet)
+			p := fipsPartitionProblems(legs, c.legPkgs, suite)
 			if c.want == "" {
 				if len(p) != 0 {
 					t.Fatalf("want no problems, got %q", p)
@@ -399,23 +404,6 @@ func TestFIPSLegs_PartitionProblems(t *testing.T) {
 				t.Fatalf("want a problem containing %q, got %q", c.want, p)
 			}
 		})
-	}
-}
-
-func TestFIPSLegs_InCryptoSet(t *testing.T) {
-	for p, want := range map[string]bool{
-		fipsModule + "pkg/seal":                          true,
-		fipsModule + "pkg/seal/kdf":                      true,
-		fipsModule + "pkg/auth/middleware":               true,
-		fipsModule + "pkg/authz":                         false,
-		fipsModule + "pkg/server":                        false,
-		fipsModule + "sdk/go/transport/internal/peertls": true,
-		fipsModule + "sdk/go/transport":                  false,
-		"example.com/other/pkg/seal":                     false,
-	} {
-		if got := fipsInCryptoSet(p); got != want {
-			t.Errorf("fipsInCryptoSet(%q) = %v; want %v", p, got, want)
-		}
 	}
 }
 
@@ -431,7 +419,7 @@ const fipsJobFixture = `jobs:
             minutes: 30
     timeout-minutes: ${{ matrix.minutes }}
     steps:
-      - name: Unit tests (FIPS 140-only, crypto packages)
+      - name: Unit tests (FIPS 140-only)
         env:
           FIPS_LEG: ${{ matrix.leg }}
           FIPS_LEG_MINUTES: ${{ matrix.minutes }}
@@ -465,8 +453,6 @@ func TestFIPSLegs_JobProblems(t *testing.T) {
 		{"under -race", "go test -count=1 -v", "go test -race -count=1 -v", "runs under -race"},
 		{"no minutes env", "          FIPS_LEG_MINUTES: ${{ matrix.minutes }}\n", "", "per-package budget"},
 		{"no leg step", "make test-fips-leg", "make test", "0 steps running"},
-		{"old step name", "- name: Unit tests (FIPS 140-only, crypto packages)", "- name: Unit tests (race, FIPS 140-only)", "test step is named"},
-		{"race", "make test-fips-leg", "GOFLAGS=-race make test-fips-leg", "runs -race"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
