@@ -108,6 +108,28 @@ func buildTenantRaftConfigs(dataRoot string) (quicraftconfig.HostConfig, quicraf
 // opens the encrypted Pebble immediately and a sealed barrier would fail every
 // file open with seal.ErrSealed. The caller (TenantHostRegistry) drives the
 // barrier through Initialize (create) or Unseal (boot re-attach) first.
+// ownerSealedBarrier is the view of a tenant's epoch barrier handed to a
+// per-tenant quicraft Host. It forwards every method to the barrier except
+// Seal, which is a no-op: quicraft's Host.Close seals the barriers it was given,
+// but a TenantBarrier is not the Host's to seal. One tenant can have several
+// stores open on the same TenantBarrier at once -- the source and destination
+// pool hosts during a volume move, cancel or copy-back -- and sealing it when
+// one of them closes made the other's next WAL or Pebble MANIFEST write fail
+// with "barrier is sealed", which Pebble treats as fatal (#1904). The barrier's
+// lifecycle stays with its owner, the BarrierRegistry (SealTenant and daemon
+// shutdown), which also zeroes the key material.
+//
+// A view rather than a reference count across hosts: the tenant's data Pebble
+// and the registry also hold the barrier, so a count over hosts alone would
+// still seal under them, and the owner already seals it on every path that
+// should.
+type ownerSealedBarrier struct {
+	*seal.EpochBarrier
+}
+
+// Seal leaves the shared barrier unsealed; its owner seals it.
+func (*ownerSealedBarrier) Seal() error { return nil }
+
 func newTenantHost(ctx context.Context, tenantID, dataRoot string, tb *seal.TenantBarrier, importSessionCfg qrdbconfig.ImportSessionConfig, indexCfg qrdbconfig.IndexConfig, tsCfg qrdbconfig.TimeSeriesConfig, watchHubOpts []watch.HubOption, logger *slog.Logger) (*tenantHost, error) {
 	if logger == nil {
 		logger = slog.Default()
@@ -120,7 +142,15 @@ func newTenantHost(ctx context.Context, tenantID, dataRoot string, tb *seal.Tena
 	// wrapped by the encfs Encryptor below, and the replication log is wrapped
 	// here. The underlying EpochBarrier satisfies quicraft.Barrier and must be
 	// unsealed (the caller guarantees this).
-	barrier := tb.Barrier().EpochBarrier()
+	//
+	// The Host gets an ownerSealedBarrier view, not the barrier itself:
+	// quicraft's Host.Close seals every barrier it was given, and the
+	// TenantBarrier is shared with every other store of the tenant (the other
+	// pool's host during a move, cancel or copy-back). See ownerSealedBarrier.
+	// The WAL gets the same view: quicraft accepts a plaintext-mode WAL only
+	// when it is routed through the very barrier the Host was given, matched
+	// by pointer identity, so both get this one pointer.
+	barrier := &ownerSealedBarrier{tb.Barrier().EpochBarrier()}
 	walDB, err := waldb.Open(hostCfg.WALDir, waldb.WithBarrier(barrier), waldb.WithMetrics(database.NewRaftMetrics(
 		syncwatch.WithLogger(logger),
 		syncwatch.WithAttrs(slog.String("tenant", tenantID), slog.String("wal_dir", hostCfg.WALDir)),
