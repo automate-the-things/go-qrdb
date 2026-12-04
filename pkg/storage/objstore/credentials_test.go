@@ -235,10 +235,15 @@ func TestOpenCredentials_RefusesAWorldReadableFile(t *testing.T) {
 	assert.NotContains(t, err.Error(), fakeSecret)
 }
 
-func TestOpenCredentials_KeyWithoutSecret(t *testing.T) {
-	_, release, err := openCredentials(CredentialFiles{KeyFile: writeCredentialFile(t, "key", fakeKey)})
-	require.NotNil(t, release)
-	release()
+// The key-without-secret refusal runs in preflight, before openCredentials
+// reads either file: New, OpenStore and CheckProvider give it alike.
+func TestPreflight_KeyWithoutSecret(t *testing.T) {
+	checkProviders(t)
+	files := CredentialFiles{KeyFile: writeCredentialFile(t, "key", fakeKey)}
+	assert.ErrorIs(t, CheckProvider(checkReadsBoth, nil, WithCredentialFiles(files)), ErrCredentialKeyWithoutSecret)
+	_, err := New(checkReadsBoth, map[string]string{}, WithCredentialFiles(files))
+	assert.ErrorIs(t, err, ErrCredentialKeyWithoutSecret)
+	_, err = OpenStore(checkReadsBoth, map[string]string{}, WithCredentialFiles(files))
 	assert.ErrorIs(t, err, ErrCredentialKeyWithoutSecret)
 }
 
