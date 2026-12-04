@@ -94,7 +94,9 @@ func CloseTenantStoresForPool(ctx context.Context, allocator volume.Allocator, h
 		if a.Pool != pool {
 			continue
 		}
-		if cerr := hosts.Close(a.TenantID); cerr != nil {
+		// Fenced: a request must not rebuild the Host on the pool being
+		// locked while the tenant key stays in memory (#1912).
+		if cerr := hosts.CloseFenced(a.TenantID); cerr != nil {
 			errs = append(errs, cerr)
 		}
 	}

@@ -55,6 +55,23 @@ type MoveTenantHosts interface {
 	Close(tenantID string) error
 }
 
+// fencedCloser is the part of TenantHostRegistry that closes a Host and
+// fences its tenant until the next Attach (#1912).
+type fencedCloser interface {
+	CloseFenced(tenantID string) error
+}
+
+// closeMoveSourceHost closes the move source's Host, fenced when hosts can
+// fence: if the barrier close after it fails, the move hold is released while
+// the key is still in memory, and the fence keeps a request from rebuilding
+// the Host on the source directory until the reopen's Attach.
+func closeMoveSourceHost(hosts MoveTenantHosts, tenantID string) error {
+	if f, ok := hosts.(fencedCloser); ok {
+		return f.CloseFenced(tenantID)
+	}
+	return hosts.Close(tenantID)
+}
+
 // ReplicaCaughtUp reports whether this node's replica of (tenantID, db)
 // has caught up with its raft group.
 type ReplicaCaughtUp func(ctx context.Context, tenantID, db string) (bool, error)
@@ -245,7 +262,7 @@ func (c *MoveStoreCloser) CloseTenantStores(ctx context.Context, tenantID string
 	sort.Strings(dbs)
 	c.closed[tenantID] = dbs
 	if c.hosts != nil && c.hosts.Started(tenantID) {
-		if err := c.hosts.Close(tenantID); err != nil {
+		if err := closeMoveSourceHost(c.hosts, tenantID); err != nil {
 			return err
 		}
 		c.closedHost[tenantID] = true
