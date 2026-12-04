@@ -20,6 +20,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
 // TestRaftBackendFactory_PurgeHoldsOffARecreate drops a database's group and,
@@ -262,6 +264,57 @@ func TestRaftBackendFactory_PurgeExplicitDataDirKeepsForeignEntries(t *testing.T
 	}
 }
 
+// TestRaftBackendFactory_PurgeSharedWALShardKeepsWAL starts, on the real
+// factory, a prefix tenant's group on the shared host WAL in an explicit
+// data_dir, puts another store's `wal` beside it, and drops the group: the
+// `wal` entry is not the shard's and survives, while the shard's own store is
+// removed (go-qrdb#923 r7 P0).
+func TestRaftBackendFactory_PurgeSharedWALShardKeepsWAL(t *testing.T) {
+	const tenantID, db, shardID = "pt", "explicit", uint64(1294)
+	host, mux := newSharedTestHostWithMux(t)
+	reg := newVolumePooledRegistry(t)
+	src := newFakeRaftInfoSource()
+	f := NewRaftBackendFactory(host, sharedHostReplicaID, sharedHostRaftAddr, reg, src,
+		volTestLogger(), WithMultiplexLogDB(mux), WithNodeGroupRoot(t.TempDir()),
+		WithTenantIsolation(isolationByTenant(map[string]tenant.IsolationType{tenantID: tenant.IsolationPrefix})))
+	t.Cleanup(func() { _ = f.CloseAll() })
+	ctx := context.Background()
+
+	root := filepath.Join(t.TempDir(), "operator")
+	src.add(tenantID, db, shardID, root)
+	dir := filepath.Join(root, "databases", db)
+	svcs, err := f.Services(ctx, tenantID, db)
+	if err != nil {
+		t.Fatalf("Services: %v", err)
+	}
+	if err := svcs.KV.Put(ctx, "k", []byte("v")); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	if mux.IsDedicated(shardID) {
+		t.Fatalf("prefix tenant shard %d must be on the shared WAL", shardID)
+	}
+	f.mu.Lock()
+	f.shards[raftShardKey{tenantID: tenantID, database: db}].explicitRoot = true
+	f.mu.Unlock()
+
+	sharedWAL := filepath.Join(dir, dedicatedWALSubdir, "000001.log")
+	if err := os.MkdirAll(filepath.Dir(sharedWAL), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sharedWAL, []byte("another store's log"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.CloseAndPurge(tenantID, db, shardID); err != nil {
+		t.Fatalf("CloseAndPurge: %v", err)
+	}
+	if _, err := os.Stat(sharedWAL); err != nil {
+		t.Fatalf("shared WAL after the purge: %v, want it untouched", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "shard-1294")); !os.IsNotExist(err) {
+		t.Fatalf("the shard's own store after the purge: stat err = %v, want it removed", err)
+	}
+}
+
 func TestRaftBackendFactory_RequireExplicitShardDir(t *testing.T) {
 	f := &RaftBackendFactory{nodeGroupRoot: t.TempDir()}
 	const shardID = uint64(7)
@@ -275,9 +328,15 @@ func TestRaftBackendFactory_RequireExplicitShardDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, dir := range []string{missing, empty, own} {
-		if err := f.requireExplicitShardDir(dir, shardID); err != nil {
+		if err := f.requireExplicitShardDir(dir, shardID, true); err != nil {
 			t.Fatalf("requireExplicitShardDir(%s) = %v, want nil", dir, err)
 		}
+	}
+	// On the shared host WAL the shard owns no `wal` entry: one there is
+	// another store's.
+	err := f.requireExplicitShardDir(own, shardID, false)
+	if foreign, ok := errors.AsType[*ExplicitDataDirForeignError](err); !ok || foreign.Entry != dedicatedWALSubdir {
+		t.Fatalf("shared-WAL shard over a wal entry: requireExplicitShardDir = %v, want *ExplicitDataDirForeignError for %q", err, dedicatedWALSubdir)
 	}
 
 	for name, entry := range map[string]string{"other shard": "shard-8", "pebble store": "pebble"} {
@@ -285,16 +344,16 @@ func TestRaftBackendFactory_RequireExplicitShardDir(t *testing.T) {
 		if err := os.MkdirAll(filepath.Join(dir, entry), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		err := f.requireExplicitShardDir(dir, shardID)
+		err := f.requireExplicitShardDir(dir, shardID, true)
 		foreign, ok := errors.AsType[*ExplicitDataDirForeignError](err)
 		if !ok || foreign.Entry != entry {
 			t.Fatalf("%s: requireExplicitShardDir = %v, want *ExplicitDataDirForeignError for %q", name, err, entry)
 		}
 	}
-	if err := f.requireExplicitShardDir("relative/dir", shardID); err == nil {
+	if err := f.requireExplicitShardDir("relative/dir", shardID, true); err == nil {
 		t.Fatal("requireExplicitShardDir(relative path) = nil, want refused")
 	}
-	if err := f.requireExplicitShardDir(filepath.Dir(f.nodeGroupRoot), shardID); err == nil {
+	if err := f.requireExplicitShardDir(filepath.Dir(f.nodeGroupRoot), shardID, true); err == nil {
 		t.Fatal("requireExplicitShardDir(ancestor of the node group root) = nil, want refused")
 	}
 }

@@ -22,6 +22,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -512,16 +513,23 @@ func (e *ExplicitDataDirForeignError) Error() string {
 }
 
 // explicitShardEntries are the names a shard creates under its data
-// directory: its state-machine store and its dedicated WAL.
-func explicitShardEntries(shardID uint64) [2]string {
-	return [2]string{"shard-" + strconv.FormatUint(shardID, 10), dedicatedWALSubdir}
+// directory: its state-machine store and, only when the shard has a WAL of
+// its own (dedicatedWAL), that WAL. A shard on the shared host WAL owns no
+// `wal` entry: one there is another store's, never the shard's to remove.
+func explicitShardEntries(shardID uint64, dedicatedWAL bool) []string {
+	own := []string{"shard-" + strconv.FormatUint(shardID, 10)}
+	if dedicatedWAL {
+		own = append(own, dedicatedWALSubdir)
+	}
+	return own
 }
 
 // requireExplicitShardDir validates, on this replica, the explicit
 // data_dir the catalog names before the shard opens anything under it:
 // the path rules of requireExplicitPurgeable, and a directory that is
-// missing, empty or holds only the shard's own entries.
-func (f *RaftBackendFactory) requireExplicitShardDir(dir string, shardID uint64) error {
+// missing, empty or holds only the shard's own entries (explicitShardEntries:
+// a `wal` entry counts as the shard's only when dedicatedWAL).
+func (f *RaftBackendFactory) requireExplicitShardDir(dir string, shardID uint64, dedicatedWAL bool) error {
 	if err := f.requireExplicitPurgeable(dir); err != nil {
 		return err
 	}
@@ -532,9 +540,9 @@ func (f *RaftBackendFactory) requireExplicitShardDir(dir string, shardID uint64)
 		}
 		return fmt.Errorf("inspect explicit raft data_dir %q: %w", dir, err)
 	}
-	own := explicitShardEntries(shardID)
+	own := explicitShardEntries(shardID, dedicatedWAL)
 	for _, e := range entries {
-		if e.Name() != own[0] && e.Name() != own[1] {
+		if !slices.Contains(own, e.Name()) {
 			return &ExplicitDataDirForeignError{Dir: dir, Entry: e.Name(), ShardID: shardID}
 		}
 	}
@@ -542,10 +550,11 @@ func (f *RaftBackendFactory) requireExplicitShardDir(dir string, shardID uint64)
 }
 
 // purgeExplicitShardDir removes only what the shard owns under an explicit
-// data_dir, its state-machine store and its dedicated WAL, and then the
-// directory itself only when nothing else is left in it.
-func purgeExplicitShardDir(dir string, shardID uint64) error {
-	for _, name := range explicitShardEntries(shardID) {
+// data_dir, its state-machine store and, when it has one (dedicatedWAL), its
+// dedicated WAL, and then the directory itself only when nothing else is
+// left in it. A shard on the shared host WAL never removes a `wal` entry.
+func purgeExplicitShardDir(dir string, shardID uint64, dedicatedWAL bool) error {
+	for _, name := range explicitShardEntries(shardID, dedicatedWAL) {
 		if err := os.RemoveAll(filepath.Join(dir, name)); err != nil {
 			return err
 		}
@@ -1348,15 +1357,6 @@ func (f *RaftBackendFactory) planStart(ctx context.Context, tenantID, db string,
 		}
 	}
 
-	// An explicit data_dir comes from the catalog record, written on the
-	// creating node: on this replica it may name a root or another store.
-	// Validate it here, before the shard opens anything under it.
-	if explicitRoot {
-		if err := f.requireExplicitShardDir(dataDir, shardID); err != nil {
-			return nil, &RaftBackendError{TenantID: tenantID, Database: db, Op: "explicit-data-dir", Err: err}
-		}
-	}
-
 	// Cold-path check, mirroring the cache-hit one above: refuse before
 	// ever starting or attaching a shard for a database whose replicated
 	// placement entry is already marked dropping (go-qrdb#482).
@@ -1440,6 +1440,16 @@ func (f *RaftBackendFactory) planStart(ctx context.Context, tenantID, db string,
 		}
 		if iso == tenant.IsolationVolume {
 			dedicatedWAL = true
+		}
+	}
+
+	// An explicit data_dir comes from the catalog record, written on the
+	// creating node: on this replica it may name a root or another store.
+	// Validate it here, against the WAL this shard resolves to and before
+	// the shard opens anything under it.
+	if explicitRoot {
+		if err := f.requireExplicitShardDir(dataDir, shardID, dedicatedWAL); err != nil {
+			return nil, &RaftBackendError{TenantID: tenantID, Database: db, Op: "explicit-data-dir", Err: err}
 		}
 	}
 
@@ -2095,7 +2105,9 @@ func (f *RaftBackendFactory) purgeShard(key raftShardKey, rs *raftShard) error {
 	// node reserved: remove only the shard's own entries in it.
 	purge := func() error { return os.RemoveAll(rs.dataDir) }
 	if rs.explicitRoot {
-		purge = func() error { return purgeExplicitShardDir(rs.dataDir, rs.shardID) }
+		// Against the shard's own WAL configuration: on the shared host
+		// WAL no `wal` entry is the shard's.
+		purge = func() error { return purgeExplicitShardDir(rs.dataDir, rs.shardID, rs.dedicatedWAL != nil) }
 	}
 	if err := purge(); err != nil {
 		return &RaftBackendError{TenantID: tenantID, Database: db, Op: "purge-data-dir", Err: err}
