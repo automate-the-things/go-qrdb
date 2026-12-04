@@ -50,13 +50,10 @@ const (
 	// BackendRaft uses Raft consensus for distributed, replicated storage.
 	BackendRaft BackendType = "raft"
 
-	// BackendObjstore keeps the database's data in object storage: the
-	// node's go-objstore backend (local, s3, gcs, azure, ...) holds the
-	// store's SSTables under a prefix of the database's own, while its WAL
-	// and MANIFEST stay in the database's data directory. The node supplies
-	// the engine through an ObjstoreOpener (WithObjstoreOpener); a Manager
-	// without one refuses the backend with *ObjstoreOpenerRequiredError. It
-	// is not a Raft state machine's hot apply path.
+	// BackendObjstore uses an object store (go-objstore: local, s3, gcs,
+	// azure, ...) as a flat key-value backend. Like BackendFile it is a
+	// simple KV engine (no MVCC); it is intended for blob/backup-oriented
+	// workloads, not hot consensus paths.
 	BackendObjstore BackendType = "objstore"
 )
 
