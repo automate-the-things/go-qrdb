@@ -138,14 +138,18 @@ func RepairEmptyClusters(vectors [][]float32, assignments []int, clusterSizes []
 		// every distance was NaN. Donating would only move a duplicate value,
 		// churning bookkeeping without growing the set of distinct
 		// centroids, so the empty cluster keeps the centroid it has.
-		if farthestIdx < 0 {
+		//
+		// The upper bounds hold by the contract (assignments covers vectors,
+		// centroids covers clusterSizes); checking them keeps a caller that
+		// breaks it from panicking here.
+		if farthestIdx < 0 || farthestIdx >= len(vectors) || farthestIdx >= len(assignments) || i >= len(centroids) {
 			continue
 		}
-		donor := assignments[farthestIdx]
+		donor := assignments[farthestIdx] // #nosec G602 -- 0 <= farthestIdx < len(assignments) is checked above
 
 		// Move it into the empty cluster.
-		centroids[i] = append([]float32(nil), vectors[farthestIdx]...)
-		assignments[farthestIdx] = i
+		centroids[i] = append([]float32(nil), vectors[farthestIdx]...) // #nosec G602 -- i < len(centroids) and farthestIdx < len(vectors) are checked above
+		assignments[farthestIdx] = i                                   // #nosec G602 -- farthestIdx < len(assignments) is checked above
 		clusterSizes[i] = 1
 		clusterSizes[donor]--
 	}

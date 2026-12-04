@@ -772,9 +772,33 @@ func TestCredential_CLI_Cluster_OneStore_PerProtocol(t *testing.T) {
 
 	for _, proto := range multiProtocols {
 		t.Run(proto.name, func(t *testing.T) {
+			// Phase "readiness": every node serves a linearizable read over
+			// this transport before the store phases start, so a runner
+			// whose disk stalls between subtests (slow pebble syncs) is
+			// waited out here and not reported as a credential-store failure.
+			for i, node := range nodes {
+				waitForLinearizableCLIRead(t, node, proto, string(rune('A'+i)), faultRecoveryTimeout)
+			}
 			testCredentialOneStoreOverProtocol(t, nodes, proto)
 		})
 	}
+}
+
+// waitForLinearizableCLIRead polls node over proto with the readiness probe
+// waitForCLIProtoReady uses, a `kv exists`, held to --consistency
+// linearizable, until it is served. The failure names the phase and node.
+func waitForLinearizableCLIRead(t *testing.T, node *multiProtoNode, proto multiProtocol, label string, timeout time.Duration) {
+	t.Helper()
+	var lastOut string
+	var lastErr error
+	if pollUntil(timeout, 200*time.Millisecond, func() bool {
+		lastOut, lastErr = runCLIProto(t, node, proto, "kv", "exists", "__multi_proto_ready_probe__", "--consistency", "linearizable")
+		return lastErr == nil
+	}) {
+		return
+	}
+	t.Fatalf("[%s] phase readiness: node %s served no linearizable read within %v: %v\noutput: %s",
+		proto.name, label, timeout, lastErr, lastOut)
 }
 
 func testCredentialOneStoreOverProtocol(t *testing.T, nodes [3]*multiProtoNode, proto multiProtocol) {
@@ -784,7 +808,7 @@ func testCredentialOneStoreOverProtocol(t *testing.T, nodes [3]*multiProtoNode, 
 
 	// --- a credential stored through A is read through B and C ------------
 	if out, err := runCLIProto(t, a, proto, "credential", "store", name, "--value", "cluster-value-1"); err != nil {
-		t.Fatalf("[%s] credential store on A: %v\noutput: %s", proto.name, err, out)
+		t.Fatalf("[%s] phase store (every node served a linearizable read): credential store on A: %v\noutput: %s", proto.name, err, out)
 	}
 	for label, node := range map[string]*multiProtoNode{"B": b, "C": c} {
 		out, err := runCLIProto(t, node, proto, "credential", "retrieve", name)

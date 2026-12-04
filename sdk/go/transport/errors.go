@@ -618,6 +618,22 @@ func (e *AccountNotPendingError) Error() string {
 	return "user: account " + strconv.FormatUint(e.ID, 10) + " is " + e.Lifecycle + ", not pending"
 }
 
+// AccountNotActiveError is the refusal of an operation that needs an active
+// account (RecordLogin): the account is pending, suspended, locked, disabled
+// or being deleted, and nothing was written. Match it with errors.As.
+type AccountNotActiveError struct {
+	// ID is the account.
+	ID uint64
+
+	// Lifecycle is the state the account holds.
+	Lifecycle string
+}
+
+// Error returns a human-readable description of the refusal.
+func (e *AccountNotActiveError) Error() string {
+	return "user: account " + strconv.FormatUint(e.ID, 10) + " is " + e.Lifecycle + ", not active"
+}
+
 // ReasonAccountNotPending is the structured-refusal reason every transport
 // carries beside the message of an *AccountNotPendingError, so a client
 // rebuilds the typed error without parsing text.
