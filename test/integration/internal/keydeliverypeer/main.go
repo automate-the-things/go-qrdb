@@ -44,9 +44,10 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
-	"encoding/pem"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -84,60 +85,87 @@ type result struct {
 	Error       string `json:"error,omitempty"`
 }
 
-func main() {
-	if len(os.Args) < 2 {
-		fail("usage: keydeliverypeer receive|send [flags]")
+func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
+
+// run executes one mode and prints its result as the last JSON line on
+// stdout. A fatal error prints a result of mode "fatal" and returns 2.
+func run(args []string, stdout, stderr io.Writer) int {
+	out := json.NewEncoder(stdout)
+	code := 0
+	res, err := execute(args, out, stderr)
+	if err != nil {
+		res, code = result{Mode: "fatal", Error: err.Error()}, 2
 	}
-	fs := flag.NewFlagSet(os.Args[1], flag.ExitOnError)
+	res.Release = release.Version()
+	if err := out.Encode(res); err != nil {
+		return 2
+	}
+	return code
+}
+
+// execute parses args and runs the mode they name. A failure inside the
+// sealtest helpers reaches it as a panic from peerTB and is returned.
+func execute(args []string, out *json.Encoder, stderr io.Writer) (res result, err error) {
+	if len(args) < 1 {
+		return res, errors.New("usage: keydeliverypeer receive|send [flags]")
+	}
+	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
+	fs.SetOutput(stderr)
 	listen := fs.String("listen", "127.0.0.1:0", "receive: address to listen on")
 	to := fs.String("to", "", "send: receiver base URL")
 	tlsDir := fs.String("tls-dir", "", "directory holding ca.pem and the node certificates")
-	if err := fs.Parse(os.Args[2:]); err != nil {
-		fail(err.Error())
+	wait := fs.Duration("wait", 2*time.Minute, "receive: how long to wait for a delivery attempt")
+	if err := fs.Parse(args[1:]); err != nil {
+		return res, err
 	}
 	if *tlsDir == "" {
-		fail("--tls-dir is required")
+		return res, errors.New("--tls-dir is required")
 	}
-	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	logger := slog.New(slog.NewTextHandler(stderr, nil))
 	tb := newPeerTB()
 	defer tb.cleanup()
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("%v", r)
+		}
+	}()
 
-	var res result
-	switch os.Args[1] {
+	switch args[0] {
 	case "receive":
-		res = receive(tb, logger, *listen, *tlsDir)
+		return receive(tb, logger, out, *listen, *tlsDir, *wait)
 	case "send":
 		if *to == "" {
-			fail("--to is required")
+			return res, errors.New("--to is required")
 		}
-		res = send(tb, logger, *to, *tlsDir)
+		return send(tb, logger, *to, *tlsDir)
 	default:
-		fail("unknown mode " + os.Args[1])
+		return res, errors.New("unknown mode " + args[0])
 	}
-	res.Release = release.Version()
-	emit(res)
 }
 
-func receive(tb *peerTB, logger *slog.Logger, listen, tlsDir string) result {
+func receive(tb *peerTB, logger *slog.Logger, out *json.Encoder, listen, tlsDir string, wait time.Duration) (result, error) {
 	res := result{Mode: "receive"}
 	ctx := context.Background()
-	caPool, node, nodePEM, nodeKey := loadTLS(tlsDir, followerNode)
+	caPool, node, nodePEM, nodeKey, err := loadTLS(tlsDir, followerNode)
+	if err != nil {
+		return res, err
+	}
 
 	reg, alloc := newRegistry(tb, logger)
 	sealtest.ReserveVolumeTenant(tb, alloc, tenantID)
 
 	dec, err := keydelivery.PrivateKeyFor(keydelivery.KEMP256, nodeKey)
 	if err != nil {
-		fail("keydelivery.PrivateKeyFor: " + err.Error())
+		return res, fmt.Errorf("keydelivery.PrivateKeyFor: %w", err)
 	}
 	kd, err := keydelivery.NewReceiver(dec, followerNode)
 	if err != nil {
-		fail("keydelivery.NewReceiver: " + err.Error())
+		return res, fmt.Errorf("keydelivery.NewReceiver: %w", err)
 	}
 	recv, err := clusterkeys.NewReceiver(kd, reg, staticPlacement{p: deliveryPlacement()},
 		trustDomain, followerNode, caPool, nil, nodePEM, logger)
 	if err != nil {
-		fail("clusterkeys.NewReceiver: " + err.Error())
+		return res, fmt.Errorf("clusterkeys.NewReceiver: %w", err)
 	}
 
 	done := make(chan result, 1)
@@ -147,20 +175,20 @@ func receive(tb *peerTB, logger *slog.Logger, listen, tlsDir string) result {
 	mux.HandleFunc("/v1/cluster/keydelivery", func(w http.ResponseWriter, req *http.Request) {
 		rec := &recordingWriter{ResponseWriter: w, status: http.StatusOK}
 		deliver(rec, req)
-		out := result{Mode: "receive", Status: rec.status, Body: strings.TrimSpace(rec.body.String())}
-		if tb, err := reg.GetTenant(tenantID); err == nil {
-			out.Imported = true
-			out.Fingerprint, out.Error = fingerprint(ctx, tb.Barrier())
+		got := result{Mode: "receive", Status: rec.status, Body: strings.TrimSpace(rec.body.String())}
+		if tenant, err := reg.GetTenant(tenantID); err == nil {
+			got.Imported = true
+			got.Fingerprint, got.Error = fingerprint(ctx, tenant.Barrier())
 		}
 		select {
-		case done <- out:
+		case done <- got:
 		default:
 		}
 	})
 
 	ln, err := net.Listen("tcp", listen)
 	if err != nil {
-		fail("listen: " + err.Error())
+		return res, fmt.Errorf("listen: %w", err)
 	}
 	srv := &http.Server{
 		Handler:           mux,
@@ -175,37 +203,44 @@ func receive(tb *peerTB, logger *slog.Logger, listen, tlsDir string) result {
 	}
 	keydelivery.ServeProtocols(srv)
 	go func() { _ = srv.ServeTLS(ln, "", "") }()
-	emit(map[string]string{"url": "https://" + ln.Addr().String()})
+	defer func() {
+		shutdownCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutdownCtx)
+	}()
+	if err := out.Encode(map[string]string{"url": "https://" + ln.Addr().String()}); err != nil {
+		return res, err
+	}
 
 	select {
 	case res = <-done:
-	case <-time.After(2 * time.Minute):
-		res.Error = "no delivery attempt within 2m"
+	case <-time.After(wait):
+		res.Error = fmt.Sprintf("no delivery attempt within %s", wait)
 	}
-	shutdownCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	_ = srv.Shutdown(shutdownCtx)
-	return res
+	return res, nil
 }
 
-func send(tb *peerTB, logger *slog.Logger, to, tlsDir string) result {
+func send(tb *peerTB, logger *slog.Logger, to, tlsDir string) (result, error) {
 	res := result{Mode: "send"}
 	ctx := context.Background()
-	caPool, node, _, _ := loadTLS(tlsDir, leaderNode)
+	caPool, node, _, _, err := loadTLS(tlsDir, leaderNode)
+	if err != nil {
+		return res, err
+	}
 
 	reg, alloc := newRegistry(tb, logger)
 	sealtest.ReserveVolumeTenant(tb, alloc, tenantID)
 	_, tenant, err := reg.RegisterVolumeTenant(ctx, tenantID, true)
 	if err != nil {
-		fail("RegisterVolumeTenant: " + err.Error())
+		return res, fmt.Errorf("RegisterVolumeTenant: %w", err)
 	}
 	if err := tenant.Initialize(ctx, seal.Credentials{}); err != nil {
-		fail("Initialize tenant: " + err.Error())
+		return res, fmt.Errorf("initialize tenant: %w", err)
 	}
 	barrier := tenant.Barrier()
 	res.Strategy = string(barrier.PersistedStrategy(ctx))
 	if res.Fingerprint, res.Error = fingerprint(ctx, barrier); res.Error != "" {
-		return res
+		return res, nil
 	}
 
 	client := &http.Client{
@@ -220,14 +255,14 @@ func send(tb *peerTB, logger *slog.Logger, to, tlsDir string) result {
 	sender, err := clusterkeys.NewSender(staticResolver{raftAddr: followerNode + ":9000", url: to},
 		client, caPool, trustDomain, nil, logger)
 	if err != nil {
-		fail("clusterkeys.NewSender: " + err.Error())
+		return res, fmt.Errorf("clusterkeys.NewSender: %w", err)
 	}
 	if err := sender.DistributeTenantKey(ctx, deliveryPlacement(), barrier, leaderNode); err != nil {
 		res.Error = err.Error()
-		return res
+		return res, nil
 	}
 	res.Imported = true
-	return res
+	return res, nil
 }
 
 // newRegistry builds a barrier registry over a fresh volume pool with an
@@ -236,11 +271,11 @@ func newRegistry(tb *peerTB, logger *slog.Logger) (*seal.BarrierRegistry, volume
 	sys, err := seal.NewStorageBarrier(logger, seal.NewMemoryBackend(),
 		seal.BarrierConfig{RootKeyPath: "system/root-key"}, seal.NewNoneStrategy())
 	if err != nil {
-		fail("NewStorageBarrier(system): " + err.Error())
+		tb.Fatalf("NewStorageBarrier(system): %v", err)
 	}
 	reg, _, alloc := sealtest.PooledRegistry(tb, sys)
 	if err := reg.SystemBarrier().Initialize(context.Background(), seal.Credentials{}); err != nil {
-		fail("Initialize system barrier: " + err.Error())
+		tb.Fatalf("Initialize system barrier: %v", err)
 	}
 	return reg, alloc
 }
@@ -270,41 +305,40 @@ func fingerprint(ctx context.Context, b *seal.StorageBarrier) (string, string) {
 	return hex.EncodeToString(sum[:]), ""
 }
 
-func loadTLS(dir, nodeID string) (*x509.CertPool, tls.Certificate, []byte, *ecdsa.PrivateKey) {
+// loadTLS reads the CA pool and nodeID's certificate and P-256 key from
+// dir.
+func loadTLS(dir, nodeID string) (*x509.CertPool, tls.Certificate, []byte, *ecdsa.PrivateKey, error) {
+	var none tls.Certificate
 	root, err := os.OpenRoot(dir)
 	if err != nil {
-		fail(err.Error())
+		return nil, none, nil, nil, err
 	}
 	defer func() { _ = root.Close() }()
 	caPEM, err := root.ReadFile("ca.pem")
 	if err != nil {
-		fail(err.Error())
+		return nil, none, nil, nil, err
 	}
 	pool := x509.NewCertPool()
 	if !pool.AppendCertsFromPEM(caPEM) {
-		fail("no certificate in ca.pem")
+		return nil, none, nil, nil, errors.New("no certificate in ca.pem")
 	}
 	certPEM, err := root.ReadFile(nodeID + ".pem")
 	if err != nil {
-		fail(err.Error())
+		return nil, none, nil, nil, err
 	}
 	keyPEM, err := root.ReadFile(nodeID + "-key.pem")
 	if err != nil {
-		fail(err.Error())
+		return nil, none, nil, nil, err
 	}
 	pair, err := tls.X509KeyPair(certPEM, keyPEM)
 	if err != nil {
-		fail("X509KeyPair: " + err.Error())
+		return nil, none, nil, nil, fmt.Errorf("X509KeyPair: %w", err)
 	}
-	block, _ := pem.Decode(keyPEM)
-	if block == nil {
-		fail("no PEM block in " + nodeID + "-key.pem")
+	key, ok := pair.PrivateKey.(*ecdsa.PrivateKey)
+	if !ok {
+		return nil, none, nil, nil, fmt.Errorf("%s-key.pem: %T is not an ECDSA key", nodeID, pair.PrivateKey)
 	}
-	key, err := x509.ParseECPrivateKey(block.Bytes)
-	if err != nil {
-		fail("ParseECPrivateKey: " + err.Error())
-	}
-	return pool, pair, certPEM, key
+	return pool, pair, certPEM, key, nil
 }
 
 type staticPlacement struct{ p *placement.Placement }
@@ -342,7 +376,8 @@ func (r *recordingWriter) Write(p []byte) (int, error) {
 // peerTB satisfies the testing.TB that pkg/seal/sealtest's volume-pool
 // helpers take, so this program builds its registries exactly as the
 // clusterkeys package tests do. Only the methods sealtest calls are
-// implemented; the embedded nil TB makes any other call panic loudly.
+// implemented; the embedded nil TB makes any other call panic, and
+// execute reports that panic, like a Fatalf, as the fatal result.
 type peerTB struct {
 	testing.TB
 	dirs     []string
@@ -353,14 +388,18 @@ func newPeerTB() *peerTB { return &peerTB{} }
 
 func (p *peerTB) Helper() {}
 
-func (p *peerTB) Fatalf(format string, args ...any) { fail(fmt.Sprintf(format, args...)) }
+// peerFatal is the panic value Fatalf raises; execute recovers it and
+// reports it as the fatal result.
+type peerFatal string
+
+func (p *peerTB) Fatalf(format string, args ...any) { panic(peerFatal(fmt.Sprintf(format, args...))) }
 
 func (p *peerTB) Cleanup(f func()) { p.cleanups = append(p.cleanups, f) }
 
 func (p *peerTB) TempDir() string {
 	dir, err := os.MkdirTemp("", "keydeliverypeer-*")
 	if err != nil {
-		fail("MkdirTemp: " + err.Error())
+		p.Fatalf("MkdirTemp: %v", err)
 	}
 	p.dirs = append(p.dirs, dir)
 	return dir
@@ -373,15 +412,4 @@ func (p *peerTB) cleanup() {
 	for _, d := range p.dirs {
 		_ = os.RemoveAll(d)
 	}
-}
-
-func emit(v any) {
-	if err := json.NewEncoder(os.Stdout).Encode(v); err != nil {
-		fail(err.Error())
-	}
-}
-
-func fail(msg string) {
-	_ = json.NewEncoder(os.Stdout).Encode(result{Mode: "fatal", Release: release.Version(), Error: msg})
-	os.Exit(2)
 }
