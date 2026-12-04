@@ -88,7 +88,7 @@ def run_gate(script, results, guard="run", proof="", pull="true"):
     check("${{" not in body, "the gate step has an expression the test does not set")
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "DRAFT": "false", "FULL_TIER": "true",
            "NIGHTLY": "false", "SCHEDULE": "false", "SCHEDULE_GUARD": guard, "PROOF": proof,
-           "DOCS_ONLY": "false", "WEB_ONLY": "false", "LINT_GATES_SEL": "true", "PULL": pull,
+           "DOCS_ONLY": "false", "LINT_GATES_SEL": "true", "PULL": pull,
            "HOLD_REASON": "label needs-owner",
            "CLUSTERPROOF": "false",   # CUSTOMIZE (go-qrdb): the #1619 cluster proof selection
            "WEB_ONLY": "false"}   # CUSTOMIZE (go-qrdb): the gate fails closed on an unreadable web-only selection
