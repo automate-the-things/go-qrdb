@@ -157,7 +157,7 @@ func readPIN(cmd *cobra.Command, p *pinInput, need pinNeed) (transport.Secret, e
 	fd, ok := pinTerminalFD(cmd.InOrStdin())
 	if !ok {
 		if need == pinRequired {
-			return nil, &PINSourceMissingError{PIN: p.label, Flag: p.flag}
+			return nil, &PINSourceMissingError{Which: p.label, Flag: p.flag}
 		}
 		return nil, nil
 	}
@@ -172,17 +172,17 @@ func readPIN(cmd *cobra.Command, p *pinInput, need pinNeed) (transport.Secret, e
 	if err != nil {
 		clear(b)
 		if cerr := ctx.Err(); cerr != nil {
-			return nil, &PINInputError{PIN: p.label, Source: "terminal", Reason: "canceled", Err: cerr}
+			return nil, &PINInputError{Which: p.label, Source: "terminal", Reason: "canceled", Err: cerr}
 		}
-		return nil, &PINInputError{PIN: p.label, Source: "terminal", Reason: err.Error()}
+		return nil, &PINInputError{Which: p.label, Source: "terminal", Reason: err.Error()}
 	}
 	if len(b) > maxPINBytes {
 		clear(b)
-		return nil, &PINInputError{PIN: p.label, Source: "terminal", Reason: fmt.Sprintf("longer than %d bytes", maxPINBytes)}
+		return nil, &PINInputError{Which: p.label, Source: "terminal", Reason: fmt.Sprintf("longer than %d bytes", maxPINBytes)}
 	}
 	if len(b) == 0 {
 		if need == pinRequired {
-			return nil, &PINInputError{PIN: p.label, Source: "terminal", Reason: "empty"}
+			return nil, &PINInputError{Which: p.label, Source: "terminal", Reason: "empty"}
 		}
 		return nil, nil
 	}
@@ -205,7 +205,7 @@ func withSOPINInput(cmd *cobra.Command, p *pinInput) (context.Context, func(), e
 // source and giving nothing is a mistake, not "no PIN".
 func nonEmptyPIN(pin transport.Secret, p *pinInput, source string) (transport.Secret, error) {
 	if len(pin) == 0 {
-		return nil, &PINInputError{PIN: p.label, Source: source, Reason: "empty"}
+		return nil, &PINInputError{Which: p.label, Source: source, Reason: "empty"}
 	}
 	return pin, nil
 }
@@ -216,7 +216,7 @@ func nonEmptyPIN(pin transport.Secret, p *pinInput, source string) (transport.Se
 // SIGTERM through the command context), with any partial PIN wiped.
 func readPINLine(ctx context.Context, r io.Reader, p *pinInput) (transport.Secret, error) {
 	canceled := func(err error) error {
-		return &PINInputError{PIN: p.label, Source: "stdin", Reason: "canceled", Err: err}
+		return &PINInputError{Which: p.label, Source: "stdin", Reason: "canceled", Err: err}
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, canceled(err)
@@ -265,7 +265,7 @@ func readPINLineUntil(ctx context.Context, r io.Reader, p *pinInput) (transport.
 			}
 			if n == len(buf) {
 				clear(buf)
-				return nil, &PINInputError{PIN: p.label, Source: "stdin", Reason: fmt.Sprintf("longer than %d bytes", maxPINBytes)}
+				return nil, &PINInputError{Which: p.label, Source: "stdin", Reason: fmt.Sprintf("longer than %d bytes", maxPINBytes)}
 			}
 			buf[n] = one[0]
 			n++
@@ -276,7 +276,7 @@ func readPINLineUntil(ctx context.Context, r io.Reader, p *pinInput) (transport.
 		}
 		if err != nil {
 			clear(buf)
-			return nil, &PINInputError{PIN: p.label, Source: "stdin", Reason: err.Error()}
+			return nil, &PINInputError{Which: p.label, Source: "stdin", Reason: err.Error()}
 		}
 	}
 	n = len(bytes.TrimSuffix(buf[:n], []byte{'\r'}))
@@ -289,7 +289,7 @@ func readPINLineUntil(ctx context.Context, r io.Reader, p *pinInput) (transport.
 // without following a symlink, and strips one trailing newline.
 func readPINFile(p *pinInput) (transport.Secret, error) {
 	fail := func(reason string) error {
-		return &PINInputError{PIN: p.label, Source: p.file, Reason: reason}
+		return &PINInputError{Which: p.label, Source: p.file, Reason: reason}
 	}
 	f, err := openPINFile(p.file)
 	if err != nil {
