@@ -15,6 +15,7 @@ ARG GO_BUILD_PROXY
 ENV GOTOOLCHAIN=local CGO_ENABLED=0 GOPROXY=${GO_BUILD_PROXY} GOBIN=/out
 COPY scripts/tool-pins.sh /tmp/tool-pins.sh
 # gosec builds in its own module with XTOOLS_VERSION and XNET_VERSION and its version stamped by -ldflags.
+# buf builds in its own module with XNET_VERSION too (buf's own go.mod still pins an x/net with a HIGH CVE).
 RUN set -eu; \
     . /tmp/tool-pins.sh; \
     go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${GOLANGCI_LINT_VERSION}"; \
@@ -25,7 +26,11 @@ RUN set -eu; \
       go install -ldflags "-X main.Version=${GOSEC_VERSION}" github.com/securego/gosec/v2/cmd/gosec; \
       cd /; rm -rf "$d" ); \
     go install "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}"; \
-    go install "github.com/bufbuild/buf/cmd/buf@${BUF_VERSION}"
+    ( d="$(mktemp -d)"; cd "$d"; \
+      go mod init buf-build; \
+      go get "github.com/bufbuild/buf/cmd/buf@${BUF_VERSION}" "golang.org/x/net@${XNET_VERSION}"; \
+      go install github.com/bufbuild/buf/cmd/buf; \
+      cd /; rm -rf "$d" )
 # trivy comes from its official image, pinned by digest.
 COPY --from=trivy /usr/local/bin/trivy /out/trivy
 COPY scripts/check-trivy-version.sh /tmp/check-trivy-version.sh
@@ -234,6 +239,7 @@ RUN set -eu; \
     }
 
 # gosec builds in its own module with XTOOLS_VERSION and XNET_VERSION and its version stamped by -ldflags.
+# buf builds in its own module with XNET_VERSION too (buf's own go.mod still pins an x/net with a HIGH CVE).
 RUN for i in 1 2 3; do \
         go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${GOLANGCI_LINT_VERSION} && \
         ( d="$(mktemp -d)" && cd "$d" && \
@@ -242,7 +248,11 @@ RUN for i in 1 2 3; do \
           go install -ldflags "-X main.Version=${GOSEC_VERSION}" github.com/securego/gosec/v2/cmd/gosec && \
           cd / && rm -rf "$d" ) && \
         go install golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION} && \
-        go install github.com/bufbuild/buf/cmd/buf@${BUF_VERSION} && \
+        ( d="$(mktemp -d)" && cd "$d" && \
+          go mod init buf-build && \
+          go get "github.com/bufbuild/buf/cmd/buf@${BUF_VERSION}" "golang.org/x/net@${XNET_VERSION}" && \
+          go install github.com/bufbuild/buf/cmd/buf && \
+          cd / && rm -rf "$d" ) && \
         go install google.golang.org/protobuf/cmd/protoc-gen-go@latest && \
         go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@latest && \
         exit 0; \
@@ -419,6 +429,7 @@ RUN set -eu; \
     }
 
 # gosec builds in its own module with XTOOLS_VERSION and XNET_VERSION and its version stamped by -ldflags.
+# buf builds in its own module with XNET_VERSION too (buf's own go.mod still pins an x/net with a HIGH CVE).
 RUN go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${GOLANGCI_LINT_VERSION} && \
     ( d="$(mktemp -d)" && cd "$d" && \
       go mod init gosec-build && \
@@ -426,7 +437,11 @@ RUN go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${GOLANGCI
       go install -ldflags "-X main.Version=${GOSEC_VERSION}" github.com/securego/gosec/v2/cmd/gosec && \
       cd / && rm -rf "$d" ) && \
     go install golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION} && \
-    go install github.com/bufbuild/buf/cmd/buf@${BUF_VERSION} && \
+    ( d="$(mktemp -d)" && cd "$d" && \
+      go mod init buf-build && \
+      go get "github.com/bufbuild/buf/cmd/buf@${BUF_VERSION}" "golang.org/x/net@${XNET_VERSION}" && \
+      go install github.com/bufbuild/buf/cmd/buf && \
+      cd / && rm -rf "$d" ) && \
     go install google.golang.org/protobuf/cmd/protoc-gen-go@latest && \
     go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@latest
 
