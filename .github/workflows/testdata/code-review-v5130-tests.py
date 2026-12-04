@@ -252,7 +252,9 @@ def layout_problems(ev, src):
                     sup = server == GH and action in ("synchronize", "reopened")
                     if ran["supersede"] != sup:
                         bad.append(f"{tag}: supersede ran={ran['supersede']}, want {sup}")
-                if ran["review-opencode"] and (server == GH or not ran["review"]):
+                # v5.15.0: review-opencode runs on GitHub too (no server_url
+                # fence); never without the codex job, never for a fork head.
+                if ran["review-opencode"] and (fork or not ran["review"]):
                     bad.append(f"{tag}: review-opencode ran")
     return bad, n
 
