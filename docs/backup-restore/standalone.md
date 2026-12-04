@@ -68,6 +68,34 @@ is copied byte-for-byte up to the fence offset.
 - Each `tenant` unit has **its own DEK**, wrapped by the same KEK reference.
   A selective restore of one tenant unwraps only that tenant's DEK and never
   unseals another tenant's data (ruling 1350).
+- A **strict-isolation** tenant's unit (the tenant's `isolation_policy` is
+  `strict`, or the cluster floor is) stays under the **tenant's own key**
+  (owner decision DS-11434). Its DEK is wrapped by the tenant's barrier on
+  the node, not by the KEK reference. The manifest records the unit with
+  `key_holder: tenant` and a `key_id` naming the tenant and its barrier's
+  sealing strategy, never key material. The operator key alone cannot open
+  the unit.
+  - Capture needs the tenant's barrier unsealed. A sealed or absent barrier
+    refuses the backup with `*BackupTenantKeyUnavailableError` before any
+    unit is captured.
+  - Restore unwraps the DEK only through the target node's barrier for that
+    tenant; the KEK reference is never tried. If the tenant is not strict on
+    the target, its barrier is sealed, or its barrier key is not the one
+    that wrapped the DEK, the restore is refused with
+    `*BackupTenantKeyUnavailableError` before anything is imported. A
+    selective restore (`--tenant`, `--database`) follows the same path.
+  - A tenant barrier's key is per node, so a strict unit opens only on a
+    node that holds that tenant's barrier key: the node that took the
+    backup, with its tenant barrier intact and unsealed. A fresh node cannot
+    open it (see [plans/1777.md](../plans/1777.md), DS-11434).
+  - A plaintext request covering a strict tenant (`Encryption: none` or no
+    key reference on a backup, `AllowPlaintext` on a restore) is refused
+    with `*BackupStrictTenantPlaintextError`, classified
+    `failed-precondition` on every transport.
+  - The unit is still read through the barrier at capture and written
+    through it at restore: the platform handles the tenant's plaintext in
+    memory while the tenant's barrier is unsealed. Only the archive is held
+    under the tenant's key.
 - `KeyRef` stays a provider-resolved name; no key material is stored in the
   backup or handled by qrdb beyond the keywrap provider.
 
@@ -78,7 +106,9 @@ The sealed manifest changes outright (ruling 1354, no v1 reader). It records:
 - `RunMode`: `standalone` or `raft`;
 - for raft, the shard list as today;
 - for standalone, the unit set: kind, tenant ID, database names, the unit's
-  SHA-256 digest, its wrapped DEK (tenant units), and the audit offset.
+  SHA-256 digest, its wrapped DEK (tenant units), the DEK's key holder
+  (`key_holder: tenant` and `key_id` for a strict tenant's unit), and the
+  audit offset.
 
 Verification checks the manifest seal, then every unit's digest, before any
 import.
