@@ -222,6 +222,25 @@ func preflightSystemMigration(req *systemMigrationRequest, f *startFlags, sealSu
 		return nil, rerr
 	}
 	release := databases.fenceCreates()
+	// The migration closes the database manager: a memory database has only
+	// this process to live in, so it would be erased. Refuse while any is
+	// held here, after the create fence so none is created behind the check.
+	if databases.manager != nil {
+		memory, merr := database.NodeMemoryDatabases(context.Background(), databases.manager)
+		var rerr error
+		switch {
+		case merr != nil:
+			rerr = fmt.Errorf("system encryption migration: list memory databases: %w", merr)
+		case len(memory) > 0:
+			rerr = &SystemMigrationMemoryDatabasesError{Databases: memory}
+		}
+		if rerr != nil {
+			release()
+			seal.DestroyCredentials(req.opts.Credentials)
+			req.done <- rerr
+			return nil, rerr
+		}
+	}
 	pebble, file, lerr := databases.storeDirs(context.Background(), f.storageConfig.WALDir)
 	if lerr != nil {
 		release()

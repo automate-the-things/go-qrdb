@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -37,6 +38,49 @@ func (e *StoreMigrationUnsupportedError) Error() string {
 // enumerate through here.
 func NodeEncryptedStoreDirs(ctx context.Context, m *Manager, walDir string) (pebbleDirs, fileDirs []string, err error) {
 	return encryptedStoreDirs(ctx, m, walDir, nil, func(b *Binding) bool { return b.Encryptor == EncryptorNode })
+}
+
+// NodeMemoryDatabases names, as "<tenant>/<name>" and sorted, every database
+// this node holds in a memory store: its data lives only in this process, so
+// anything that closes the database manager erases it. Its catalog record is
+// read the way NodeEncryptedStoreDirs reads it (a database pinned to another
+// node is that node's), and a record naming the memory backend counts even
+// where no binding resolves.
+func NodeMemoryDatabases(ctx context.Context, m *Manager) ([]string, error) {
+	if m == nil {
+		return nil, nil
+	}
+	bindings, err := m.migrationBindings(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	var out []string
+	add := func(tenantID, name string) {
+		id := tenantID + "/" + name
+		if !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	for _, b := range bindings {
+		if b.Backend == BackendMemory {
+			add(b.TenantID, b.Database)
+		}
+	}
+	metas, err := m.listRecords(ctx, true)
+	if err != nil {
+		return nil, err
+	}
+	local := m.LocalNode()
+	for _, meta := range metas {
+		if meta.Backend != BackendMemory || (meta.OwnerNode != "" && local != "" && meta.OwnerNode != local) {
+			continue
+		}
+		add(meta.TenantID, meta.Name)
+	}
+	slices.Sort(out)
+	return out, nil
 }
 
 // BindingWALReporter is implemented by a BackendFactory whose Pebble

@@ -148,6 +148,47 @@ func TestHandleSystemMigration_RefusesUnmovableDatabaseStore(t *testing.T) {
 	}
 }
 
+// TestHandleSystemMigration_RefusesWhileMemoryDatabasesLive drives the real
+// migration entry point on a Raft node's real database manager holding a live
+// memory database: the migration is refused with a typed error naming it,
+// before anything is torn down, and the memory database keeps its data
+// (go-qrdb#923 r7 P0).
+func TestHandleSystemMigration_RefusesWhileMemoryDatabasesLive(t *testing.T) {
+	dataDir := t.TempDir()
+	m, closes := newMigrationDatabase(t, dataDir, true)
+	mem, err := m.Create(database.DatabaseConfig{TenantID: "acme", Name: "cache", Backend: database.BackendMemory})
+	if err != nil {
+		t.Fatalf("Create memory database: %v", err)
+	}
+	if err := mem.Backend().Put(context.Background(), []byte("k"), migrationDatabaseCanary); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	source := newRecodeSourceBarrier(t)
+	req := &systemMigrationRequest{opts: validSystemMigrateOpts(), done: make(chan error, 1)}
+	f := &startFlags{dataDir: dataDir, smType: "pebble"}
+	bootCtx, bootCancel := context.WithCancel(context.Background())
+	defer bootCancel()
+	reboot, err := handleSystemMigration(req, f, nil, nil, nil, nil, nil, nil, bootCancel,
+		&sealSubsystem{SealBarrier: source}, migrationDatabases{manager: m, close: func() error { *closes++; return nil }})
+	var memErr *SystemMigrationMemoryDatabasesError
+	if reboot || !errors.As(err, &memErr) || len(memErr.Databases) != 1 || memErr.Databases[0] != "acme/cache" {
+		t.Fatalf("handleSystemMigration = %v, %v; want *SystemMigrationMemoryDatabasesError naming acme/cache, no reboot", reboot, err)
+	}
+	if doneErr := <-req.done; !errors.Is(doneErr, err) {
+		t.Fatalf("req.done = %v, want %v", doneErr, err)
+	}
+	if bootCtx.Err() != nil || *closes != 0 {
+		t.Fatalf("data plane torn down before the refusal (boot ctx %v, closes %d)", bootCtx.Err(), *closes)
+	}
+	got, err := mem.Backend().Get(context.Background(), []byte("k"))
+	if err != nil || string(got) != string(migrationDatabaseCanary) {
+		t.Fatalf("memory database after the refusal: %q, %v; want the canary", got, err)
+	}
+	if active := source.ActiveStrategy(); active != seal.StrategyNone {
+		t.Fatalf("active strategy = %q, want %q", active, seal.StrategyNone)
+	}
+}
+
 // TestPreflightSystemMigration_RefusesBeforeTeardown pins go-qrdb#1771
 // round 6 P1 7: the boot loop runs the refusal checks before it stops any
 // service of its own, so an unmovable store answers the client while the
