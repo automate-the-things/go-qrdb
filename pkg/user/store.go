@@ -2834,6 +2834,13 @@ func (s *kvUserStore) mergeLastAuth(ctx context.Context, id uint64, at time.Time
 				To:   existing.Lifecycle,
 			}
 		}
+		// Only an account that can authenticate has a login to record. The
+		// check reads the record this attempt swaps against, so a suspend or
+		// disable that commits after a caller's own lifecycle read, and
+		// before this write, refuses the write instead of stamping it.
+		if !existing.Lifecycle.CanAuthenticate() {
+			return nil, &AccountNotActiveError{ID: existing.ID, Lifecycle: existing.Lifecycle}
+		}
 
 		// Already at or past the mark: nothing to commit, and therefore no race
 		// to lose.

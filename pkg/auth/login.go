@@ -20,6 +20,7 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"errors"
+	"sync"
 	"time"
 )
 
@@ -71,6 +72,9 @@ func (f UserLookupFunc) LookupUser(ctx context.Context, userID uint64) (*Princip
 type LoginResolver struct {
 	store FactorStore
 	users UserLookup
+	// updates counts the factor updates MarkUsed has scheduled and not yet
+	// finished; Wait blocks on it.
+	updates sync.WaitGroup
 }
 
 // NewLoginResolver constructs a resolver bound to the given FactorStore and
@@ -96,9 +100,10 @@ func NewLoginResolver(store FactorStore, users UserLookup) *LoginResolver {
 // is the CALLER's responsibility — Resolve only handles the database
 // mapping.
 //
-// LastUsedAt is updated asynchronously via FactorStore.MarkUsed; failures
-// of the async update do not surface to the caller because they are not
-// required for correctness of the current login.
+// Resolve never marks the factor used: the lookup key is unproven when it
+// runs, so a refused login (inactive account, missing or bad proof) would
+// otherwise record a use the credential holder never made (#1803). The
+// login ceremony calls MarkUsed once it has issued a session.
 func (r *LoginResolver) Resolve(ctx context.Context, t AuthFactorType, lookupKey []byte) (*Principal, *AuthFactor, error) {
 	if !t.IsValid() {
 		return nil, nil, &FactorTypeUnsupportedError{Type: string(t)}
@@ -126,25 +131,45 @@ func (r *LoginResolver) Resolve(ctx context.Context, t AuthFactorType, lookupKey
 		return nil, factor, &UserHasNoFactorsError{UserID: factor.UserID}
 	}
 
-	// Best-effort async last-used update. Failures here are non-fatal.
-	//
-	// Detached with context.WithoutCancel, NOT context.Background: the update
-	// must outlive the login response, but it must not lose the request's
-	// VALUES. The factor store is tenant-routed (go-qrdb#393) and reads the
-	// tenant off this context, so a background context would resolve the
-	// system tenant, look for the factor in the wrong store, and silently stop
-	// recording LastUsedAt for every tenant but one.
+	return principal, factor, nil
+}
+
+// MarkUsed records factorID's LastUsedAt as now, asynchronously and best
+// effort: a failure does not surface, because it is not required for the
+// correctness of the login that has already succeeded. Call it only after
+// the login ceremony verified the proof and issued a session; never on a
+// refused login (#1803).
+//
+// Detached with context.WithoutCancel, NOT context.Background: the update
+// must outlive the login response, but it must not lose the request's
+// VALUES. The factor store is tenant-routed (go-qrdb#393) and reads the
+// tenant off this context, so a background context would resolve the
+// system tenant, look for the factor in the wrong store, and silently stop
+// recording LastUsedAt for every tenant but one.
+func (r *LoginResolver) MarkUsed(ctx context.Context, factorID string) {
+	if factorID == "" {
+		return
+	}
 	now := time.Now().UTC()
 	detached := context.WithoutCancel(ctx)
+	r.updates.Add(1)
 	// #nosec G118 -- deliberately detached: the update must not be cancelled
 	// when the login response returns; it carries its own timeout.
 	go func(id string, t time.Time) {
+		defer r.updates.Done()
 		bg, cancel := context.WithTimeout(detached, 5*time.Second)
 		defer cancel()
 		_ = r.store.MarkUsed(bg, id, t)
-	}(factor.ID, now)
+	}(factorID, now)
+}
 
-	return principal, factor, nil
+// Wait blocks until every factor update MarkUsed scheduled before the call
+// has finished. Each update is bounded by its own timeout, so Wait returns
+// within that bound. A caller that must observe the absence of an update
+// (a refused login marks nothing) waits here before it reads the store:
+// without it, an update still in flight is indistinguishable from none.
+func (r *LoginResolver) Wait() {
+	r.updates.Wait()
 }
 
 // ResolveFirst tries each lookup key in order and returns the first
