@@ -112,3 +112,73 @@ func TestStandaloneUnits_DatabaseSelectionCarriesItsLeases(t *testing.T) {
 		t.Fatalf("a lease granted after the restore reused id %d", next.ID)
 	}
 }
+
+// TestStandaloneUnits_DatabaseSelectionRebindsKeyLeaseIDs: a database
+// selection's restore rewrites the lease id each restored key's metadata
+// carries to the new id its lease took. Before the fix the restored key kept
+// its source lease id, which on the target named the target's own lease of
+// another database: a client revoking the id it read back deleted that
+// database's keys. Revoking the id now deletes only the restored lease's keys.
+func TestStandaloneUnits_DatabaseSelectionRebindsKeyLeaseIDs(t *testing.T) {
+	ctx := context.Background()
+	ns := tenant.ComposeNamespace(tenantid.System, "db1")
+	other := tenant.ComposeNamespace(tenantid.System, "db2")
+
+	src := newLeasedNode(t)
+	l1, err := src.leases.Grant(ctx, 600)
+	if err != nil {
+		t.Fatalf("Grant: %v", err)
+	}
+	if _, err := src.mvcc.PutWithLease(ctx, ns+"k", []byte("v"), l1.ID); err != nil {
+		t.Fatalf("PutWithLease: %v", err)
+	}
+	units := NewStandaloneUnits([]string{"db1", "db2"})
+	units.AttachSystem(src.store, nopFencer{})
+	unit := service.BackupUnit{Kind: service.BackupUnitSystem, Databases: []string{"db1"}}
+	capture, err := units.Provider("").Capture(ctx, []service.BackupUnit{unit})
+	if err != nil {
+		t.Fatalf("Capture: %v", err)
+	}
+
+	// The target holds a lease of the same id, binding a key of db2.
+	dst := newLeasedNode(t)
+	held, err := dst.leases.Grant(ctx, 600)
+	if err != nil {
+		t.Fatalf("Grant on the target: %v", err)
+	}
+	if held.ID != l1.ID {
+		t.Fatalf("target lease id %d, want %d (the test needs colliding ids)", held.ID, l1.ID)
+	}
+	if _, err := dst.mvcc.PutWithLease(ctx, other+"k", []byte("theirs"), held.ID); err != nil {
+		t.Fatalf("PutWithLease on the target: %v", err)
+	}
+	dstUnits := NewStandaloneUnits([]string{"db1", "db2"})
+	dstUnits.AttachSystem(dst.store, dst.host)
+	if err := dstUnits.Provider("").RestoreUnit(ctx, unit, capture.Units[0].Data); err != nil {
+		t.Fatalf("RestoreUnit: %v", err)
+	}
+
+	kv, err := dst.mvcc.GetRevision(ctx, ns+"k")
+	if err != nil {
+		t.Fatalf("GetRevision of the restored key: %v", err)
+	}
+	bound := dst.lessor.LeaseOf([]byte(ns + "k"))
+	if kv.LeaseID != bound {
+		t.Fatalf("the restored key reports lease %d, but is bound to lease %d", kv.LeaseID, bound)
+	}
+	if kv.LeaseID == held.ID {
+		t.Fatalf("the restored key reports the target's own lease %d", held.ID)
+	}
+	if err := dst.leases.Revoke(ctx, kv.LeaseID); err != nil {
+		t.Fatalf("Revoke(%d): %v", kv.LeaseID, err)
+	}
+	if _, err := dst.mvcc.GetRevision(ctx, ns+"k"); err == nil {
+		t.Fatal("revoking the restored key's lease left the key")
+	}
+	if got, err := dst.mvcc.GetRevision(ctx, other+"k"); err != nil || string(got.Value) != "theirs" {
+		t.Fatalf("revoking the restored lease touched db2's key: %+v, %v", got, err)
+	}
+	if _, err := dst.lessor.TimeToLive(held.ID); err != nil {
+		t.Fatalf("revoking the restored lease revoked the target's lease %d: %v", held.ID, err)
+	}
+}

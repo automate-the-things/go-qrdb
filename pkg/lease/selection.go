@@ -121,12 +121,21 @@ func SelectRecords(records []Record, selects func(key []byte) bool) []Record {
 // otherwise. A record that is no lease-table record, or is malformed, is
 // refused before anything is staged.
 func StageSelected(r storage.Reader, w Writer, records []Record) error {
+	_, err := StageSelectedIDs(r, w, records)
+	return err
+}
+
+// StageSelectedIDs is StageSelected returning the new id each staged lease
+// took, by its id in records. A restore rewrites every lease reference its
+// other records carry through it (Rebind), so no restored key names a lease
+// id of the target's own table.
+func StageSelectedIDs(r storage.Reader, w Writer, records []Record) (map[int64]int64, error) {
 	if len(records) == 0 {
-		return nil
+		return nil, nil
 	}
 	t, err := readTable(r)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	ttls := make(map[int64]int64)
 	checkpoints := make(map[int64]int64)
@@ -138,42 +147,42 @@ func StageSelected(r storage.Reader, w Writer, records []Record) error {
 		case bytes.HasPrefix(k, []byte(bindingPrefix)):
 			id, ok := decodeInt64(rec.Value)
 			if !ok {
-				return &CorruptTableError{Key: string(k), Reason: "malformed binding record"}
+				return nil, &CorruptTableError{Key: string(k), Reason: "malformed binding record"}
 			}
 			bindings[string(k[len(bindingPrefix):])] = id
 		case bytes.HasPrefix(k, []byte(leaseRecordPrefix)):
 			id, idOK := decodeInt64(k[len(leaseRecordPrefix):])
 			ttl, ttlOK := decodeInt64(rec.Value)
 			if !idOK || !ttlOK || id <= 0 || ttl <= 0 {
-				return &CorruptTableError{Key: string(k), Reason: "malformed lease record"}
+				return nil, &CorruptTableError{Key: string(k), Reason: "malformed lease record"}
 			}
 			ttls[id] = ttl
 		case bytes.HasPrefix(k, []byte(checkpointRecordPrefix)):
 			id, idOK := decodeInt64(k[len(checkpointRecordPrefix):])
 			rem, remOK := decodeInt64(rec.Value)
 			if !idOK || !remOK || rem <= 0 {
-				return &CorruptTableError{Key: string(k), Reason: "malformed checkpoint record"}
+				return nil, &CorruptTableError{Key: string(k), Reason: "malformed checkpoint record"}
 			}
 			checkpoints[id] = rem
 		case bytes.HasPrefix(k, []byte(renewalRecordPrefix)):
 			id, idOK := decodeInt64(k[len(renewalRecordPrefix):])
 			idx, idxOK := decodeIndex(rec.Value)
 			if !idOK || !idxOK {
-				return &CorruptTableError{Key: string(k), Reason: "malformed renewal record"}
+				return nil, &CorruptTableError{Key: string(k), Reason: "malformed renewal record"}
 			}
 			renewals[id] = idx
 		default:
-			return &CorruptTableError{Key: string(k), Reason: "not a selected lease-table record"}
+			return nil, &CorruptTableError{Key: string(k), Reason: "not a selected lease-table record"}
 		}
 	}
 	for k, id := range bindings {
 		if _, ok := ttls[id]; !ok {
-			return &CorruptTableError{Key: string(bindingKey([]byte(k))), Reason: "binding names a lease the selection does not hold"}
+			return nil, &CorruptTableError{Key: string(bindingKey([]byte(k))), Reason: "binding names a lease the selection does not hold"}
 		}
 	}
 	for id, rem := range checkpoints {
 		if ttl, ok := ttls[id]; !ok || rem > ttl {
-			return &CorruptTableError{Key: string(checkpointRecordKey(id)), Reason: "checkpoint is outside a selected lease"}
+			return nil, &CorruptTableError{Key: string(checkpointRecordKey(id)), Reason: "checkpoint is outside a selected lease"}
 		}
 	}
 	old := make([]int64, 0, len(ttls))
@@ -202,5 +211,21 @@ func StageSelected(r storage.Reader, w Writer, records []Record) error {
 		errs = append(errs, w.Set(bindingKey([]byte(k)), encodeInt64(remap[id])))
 	}
 	errs = append(errs, w.Set([]byte(sequenceKey), encodeInt64(seq)))
-	return errors.Join(errs...)
+	if err := errors.Join(errs...); err != nil {
+		return nil, err
+	}
+	return remap, nil
+}
+
+// Rebind returns the function a restore maps every lease id its records
+// carry through: a lease StageSelectedIDs staged takes its new id, and any
+// other id -- a lease the restore did not bring, so one the target may hold
+// for keys of its own -- becomes NoLease.
+func Rebind(remap map[int64]int64) func(old int64) int64 {
+	return func(old int64) int64 {
+		if old == NoLease {
+			return NoLease
+		}
+		return remap[old]
+	}
 }

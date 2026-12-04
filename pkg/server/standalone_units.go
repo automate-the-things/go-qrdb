@@ -363,6 +363,9 @@ func (u *StandaloneUnits) Sources(ctx context.Context, create []service.BackupUn
 			// The system store holds the node engine's lease table: a
 			// database selection carries its keys' leases.
 			LeaseTable: true,
+			// Its keys' metadata names their leases: a restore maps each to
+			// the new id its lease took.
+			LeaseRef: mvcc.RebindStoredLease,
 		})
 	}
 	if barriers == nil {

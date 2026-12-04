@@ -133,3 +133,17 @@ func TestStageSelected_RefusesMalformedSelections(t *testing.T) {
 		t.Fatalf("StageSelected with a renewal record = %v", err)
 	}
 }
+
+// TestRebind_UnrestoredLeaseBecomesNoLease: a staged lease's id maps to its
+// new id; any other id maps to NoLease, never to itself.
+func TestRebind_UnrestoredLeaseBecomesNoLease(t *testing.T) {
+	rebind := Rebind(map[int64]int64{1: 7})
+	for _, tc := range []struct{ old, want int64 }{{1, 7}, {2, NoLease}, {NoLease, NoLease}} {
+		if got := rebind(tc.old); got != tc.want {
+			t.Fatalf("Rebind(%d) = %d, want %d", tc.old, got, tc.want)
+		}
+	}
+	if got := Rebind(nil)(3); got != NoLease {
+		t.Fatalf("Rebind(nil)(3) = %d, want NoLease", got)
+	}
+}
