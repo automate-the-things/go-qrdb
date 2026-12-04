@@ -8,8 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm/kv"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 )
 
 // TestLocalBackend_FenceHoldsWrites: a write issued while the fence is held
