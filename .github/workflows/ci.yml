@@ -1,4 +1,125 @@
-# ci-template: v1.66 balanced merge_group + hosted main preflight + v1.65 balanced preflight + v1.64 merge queue + hosted by default + v1.63 main-only runners + v1.62 pool overflow + v1.61 main-push group on v1.56 + v1.59 runner selection + go-qrdb CUSTOMIZE blocks — canonical CI for all first-party Go repos.
+# ci-template: v1.80 scans to nightly + one run per test + merge_group PR-tree proof + v1.79 two-way runner overflow + v1.78 template harness job + v1.77 toolchain image cache on ghcr.io + v1.76 INTEGRATION_PATTERN and hosted preflight + v1.73 draft gate skip under the merge queue + v1.72 merge_group main proof + v1.70 held gate only under the merge queue + v1.69 needs-owner the only hold label + v1.68 queue runner label on merge_group only + v1.67 held PR runs + fast PR tier + v1.66 balanced merge_group + hosted main preflight + v1.65 balanced preflight + v1.64 merge queue + hosted by default + v1.63 main-only runners + v1.62 pool overflow + v1.61 main-push group on v1.56 + v1.59 runner selection + go-qrdb CUSTOMIZE blocks — canonical CI for all first-party Go repos.
+# v1.80 (2026-12-03, Tenant Agent order 15:33Z; handbook ci-template v1.80):
+# (1) security scans leave the PR pipeline: `make gosec gosec-sdk` leaves the
+# lint job (renamed `Devcontainer image [lint]`), and gosec leaves
+# .golangci.yml's linters. scans.yml (called by nightly.yml's schedule) runs
+# deps-check, gosec, gosec-sdk, govulncheck, mod-verify, trivy fs and trivy
+# image on main, fails on a finding and opens or comments on one issue
+# labelled `security`. toolchain-image.yml keeps its trivy gate. (2) The job
+# `gitleaks` scans the pull request's diff (the commits it adds; on a
+# merge_group run the queue's base to head) with gitleaks v8.30.1, its
+# SHA-256 checked; CI Gate requires it (pr tier: on every other event it
+# scans nothing and passes). (3) One run per test: the FIPS 140-3 legs run
+# without -race (the coverage legs already run every package under -race;
+# every package still runs under GOFIPS140=latest GODEBUG=fips140=only once
+# per change). go-qrdb drops test-sdk (#1902, below); fips keeps every
+# package, sharded. (4) Merge queue same-tree skip: a
+# pull_request run records the tree it tests (`::notice title=tested-tree::`
+# on Preflight). A merge_group run whose commit has that tree, for the queued
+# PR's newest successful pull_request run with a green CI Gate and every
+# fast-tier job, takes the preflight verdict `pr-proven`: the fast tier skips
+# and CI Gate excuses it by name (PR_PROVEN_JOBS); docker-build, gitleaks and
+# the full tier (integration-standalone, integration-features, FIPS) still
+# run. A different tree (main moved, a group of two or more PRs) or a proof
+# that cannot be read runs everything.
+# v1.79 (2026-12-03, Tenant Agent order 05:45Z, owner: both pools full):
+# two-way overflow in `Balanced runner pool (ruling 1137)`, ahead of every
+# other choice, for a public repository on a pull request, a push to main
+# or a merge queue run that balances. A backlog is a queued job of this
+# repository that has waited more than OW (90 s): HW for hosted, W1/W2 for
+# bigdisk/bigdisk-docker. Self-hosted backlogged and hosted not: the run
+# goes hosted, whatever CI_HOSTED_SHARE says, because a hosted job that
+# does not queue shows the account's hosted pool has room. Hosted
+# backlogged and self-hosted not (and under C1 and C2): the run goes
+# self-hosted. Both or neither backlogged: the v1.62 choice, unchanged. The
+# per-repository shares stop capping a run while the other pool is
+# backlogged, so no per-tick retarget of the variables is needed. A private
+# repository keeps the v1.62 choice (no hosted spend). Jobs already queued
+# keep their label; the rule places each new run. testdata/runner-select-tests.py
+# part W holds the cases.
+# v1.78 (2026-12-03, DS-11247, Tenant Agent order 04:47Z): the template's
+# harness scripts (testdata/*-tests.py, run through the repository's Go
+# wrappers) get a job of their own, `template-harness`, on a hosted
+# ubuntu-latest runner with python3. The toolchain image has no python3 and
+# gets none, so inside it every wrapper skipped and no CI run executed the
+# scripts. The job installs Go from go.mod with actions/setup-go and runs
+# `go test -count=1 -v` with the new CUSTOMIZE value TEMPLATE_HARNESS_TEST
+# (the wrapper package and -run pattern; `none` when the repository has no
+# wrapper; empty fails) and with CI_REQUIRE_PYTHON3=1. Under that flag a
+# wrapper that finds no python3 fails instead of skipping (t.Fatalf in place
+# of t.Skipf; README.md, "Template harness wrappers"). The job also fails
+# when python3 is missing on the runner, when the output still reports a
+# python3 skip (a wrapper that does not read the flag yet), and when the
+# pattern matched no test. It runs where the image job runs (verdict `run`,
+# not docs-only) and CI Gate checks it as `code`. The other jobs still run
+# the wrappers in the toolchain image, where they skip as before, so nothing
+# runs twice. testdata/template-harness-tests.py holds the cases. A
+# repository adopts v1.78 in one CI-file PR that sets TEMPLATE_HARNESS_TEST
+# and makes its wrappers read CI_REQUIRE_PYTHON3.
+# v1.77 (2026-12-02, owner order 21:45Z via the Tenant Agent at 21:51Z): the
+# toolchain image cache on github.com, with no new credential. The new
+# workflow toolchain-image.yml (v1, ships beside this file) runs on a push to
+# main and a dispatch on main only: it builds the toolchain image once per
+# content hash and pushes it to ghcr.io under the repository,
+# ghcr.io/<owner>/<repo>/toolchain:<hash>-main, with the workflow GITHUB_TOKEN
+# (packages: write on that job alone). CUSTOMIZE (go-qrdb): the toolchain is
+# built in one job, docker-build, and every other job loads it from there, so
+# docker-build's pull step (scripts/ci-image-cache.sh v5) resolves that tag
+# to its digest and pulls the image BY DIGEST before `make docker-build`; on
+# a hit the daemon holds the toolchain tag and the build makes the
+# integration image alone. A miss (a pull request that changes a toolchain
+# input, an unreachable registry, a fork run without the token) prints a
+# notice and builds as before, so no job goes red on the cache. go-qrdb has
+# no publish-images job; docker-build keeps its own GHCR push on main (its
+# packages: write, CUSTOMIZE). A repository adopts v1.77 in one CI-file PR
+# that also takes toolchain-image.yml v1 and ci-image-cache.sh v5.
+# CUSTOMIZE (go-qrdb, #1902; Tenant 12:55Z review of #1902): go-qrdb drops
+# test-sdk (the coverage legs sdk-transport + sdk run its packages under
+# -race, the fips shards every one of them) and runs fips as shards over the
+# whole unit suite, without -race: sharded, never narrowed.
+# v1.76 (2026-12-02, Tenant Agent order 17:34Z, item 412): (a) the ci:full
+# label on a pull request runs the Integration jobs only when a changed file
+# matches the new CUSTOMIZE pattern INTEGRATION_PATTERN. Preflight's
+# changed-files step sets the output `integration_paths`: false only on a
+# ci:full pull_request run whose diff was read, was not empty and has no
+# file matching the pattern; true on every other event and on any doubt, so
+# the merge_group run is always the full tier. The default pattern `.`
+# matches every file, so a repository that does not narrow it behaves as
+# v1.70. CI Gate reads a skipped `full` job on a pull request as passed when
+# `integration_paths` is false. (b) preflight runs on ubuntu-latest on every
+# event; the v1.65/v1.66 CI_RUNNER_POOL=balanced placement and the
+# CI_PREFLIGHT_RUNS_ON fallback are withdrawn from preflight. The
+# `Runner labels (ruling 633)` lint is unchanged. testdata/merge-queue-tests.py
+# M7, M8 and M24 hold the cases.
+# v1.73 (2026-12-02, Tenant Agent order 17:34Z, item 408; ruling 1744):
+# under the merge queue (repository variable CI_MERGE_QUEUE `true`) CI Gate
+# skips a draft pull request's run instead of reporting it: the job's `if:`
+# is false when preflight succeeded and held a pull_request run for a reason
+# that starts `draft`. No CI Gate job runs, so a draft takes no runner for
+# its gate. The ruleset requires the merge queue and CI Gate; a draft cannot
+# be queued, and the queue's merge_group run is never held, so main is still
+# guarded by a gate that ran. Marking the PR ready starts its own run
+# (`ready_for_review`). With no merge queue a draft still fails CI Gate as in
+# v1.70, because a skipped required check counts as passed. A held run that
+# is not a draft (a conflict, needs-owner) is unchanged. automerge v13.7
+# needs no change: a draft's run has no `Report a held run (v1.70)` step, so
+# it is not restarted, and the run that marking it ready starts is the
+# head's own. testdata/ci-gate-cancel-tests.py G18-G21 hold the cases.
+# v1.72 (2026-12-02, ruling 1744 item 405, Tenant Agent order 17:34Z): a
+# push to main on github.com skips its test jobs when a green merge_group
+# run exists for the same commit. The schedule
+# guard's v1.30 tree proof was forge-only; on github.com it now reads this
+# workflow's successful merge_group runs on the push's SHA (the merge queue
+# moves main to the commit its run tested) and takes the newest whose CI
+# Gate and Integration jobs all succeeded. Verdict `proven` skips lint,
+# image, lint-gates, integration and soak, and CI Gate passes on the skips
+# as before. Any read that fails, or no such run, leaves `run`: the full
+# tier runs (fail open). The nightly full run is the existing schedule
+# (`0 4 * * *`), which is never proven, so main's full tier still runs
+# every night. testdata/main-proof-tests.py P1-P11 run the guard.
+# CUSTOMIZE (go-qrdb): the proof sits in the `Is this pull request run
+# held? (v1.67)` guard, github.com only, and `proven` skips docker-build
+# and so every job that needs it.
 # v1.66 (2026-12-01, the Tenant Agent's order at 13:43Z, handbook issue 172,
 # Codex round 2 on go-trusted-platform 2585; the #150 defect): under
 # CI_RUNNER_POOL=balanced, preflight no longer takes the main-only label. A
@@ -281,6 +402,11 @@ permissions:
   contents: read
 
 env:
+  # v1.78 (DS-11247): the `go test` arguments of the repository's template
+  # harness wrappers; `none` when there is none. CUSTOMIZE (go-qrdb,
+  # DS-11253): none. go-qrdb has no Go wrappers: Preflight runs every
+  # testdata/*-tests.py itself with python3 -I on its hosted runner.
+  TEMPLATE_HARNESS_TEST: none
   # CUSTOMIZE (go-qrdb): COVER_MIN, the repo-wide floor `make coverage-merge`
   # enforces beside the per-package baseline in test/coverage-baseline.txt (#500).
   COVERAGE_THRESHOLD: 91      # CUSTOMIZE: per testing-guidelines.md
@@ -304,9 +430,21 @@ env:
   # jobs' `if:`). Steps read it as env.CI_FULL_TIER; a job-level `if:` cannot
   # read env, so each full-tier job repeats this expression. Keep them equal
   # (test/buildgates/ci_tiers_test.go).
-  CI_FULL_TIER: ${{ github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' }}
-  # v1.41: `ci:full` on a PR turns off the docs-only path; it selects no tier.
+  # v1.67 (the Tenant Agent's order 2026-12-01 18:17Z, replacing ruling
+  # 742 (2)): a pull_request run is the fast tier unless the PR is labelled
+  # ci:full; the merge_group (queue) run is the full tier, as are a push to
+  # main, a schedule run and a dispatch on main.
+  CI_FULL_TIER: ${{ (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
+  # v1.41: `ci:full` on a PR turns off the docs-only path. v1.67: it also
+  # selects the full tier on the PR (CI_FULL_TIER).
   CI_FULL_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:full') }}
+  # v1.76 (Tenant Agent order 17:34Z, item 412): a ci:full pull request runs
+  # the Integration jobs only when a changed file matches this extended
+  # regex. CUSTOMIZE: narrow it to the paths the integration tests exercise
+  # (the packages they import, their compose files, the image inputs). The
+  # default matches every file, so every ci:full PR runs Integration. The
+  # merge_group run and main never read it: they are always the full tier.
+  INTEGRATION_PATTERN: '.'
   # CUSTOMIZE (go-qrdb): the one event that publishes, a push to main. It
   # alone pushes the CI images to GHCR; every other event, a fork's pull
   # request included, pushes none (test/buildgates/ci_image_digest_test.go).
@@ -368,6 +506,10 @@ jobs:
   # tracked tree, docs included, so a docs-only PR runs these steps; the
   # code-only step skips there.
   preflight:
+    # CUSTOMIZE (go-qrdb): v1.67 drops this `if:` so that a draft reaches the
+    # hold step; go-qrdb keeps it (test/buildgates/ci_draft_skip_test.go,
+    # ruling 214), so a draft still runs no CI and its CI Gate fails, and
+    # the hold step holds a conflicting or hold-labelled PR.
     if: ${{ !github.event.pull_request.draft }}   # ruling 214: a draft PR runs no CI
     name: Preflight
     # m2479: the entry job every other job waits on. git, grep and sh only;
@@ -423,17 +565,26 @@ jobs:
     # bigdisk or CI_PREFLIGHT_RUNS_ON. A queue entry is always a ref of this
     # repository (refs/heads/gh-readonly-queue/...), never a fork head. A
     # fork's pull request and every other non-PR event stay on ubuntu-latest.
-    runs-on: ${{ vars.CI_RUNNER_POOL == 'balanced' && (github.server_url == 'https://github.com' && github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_MAIN_RUNNER_LABEL && vars.CI_MAIN_RUNNER_LABEL_DOCKER && 'ubuntu-latest' || github.server_url == 'https://github.com' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'merge_group') && fromJSON(vars.CI_PREFLIGHT_RUNS_ON || '["self-hosted","linux","x64","bigdisk"]') || 'ubuntu-latest') || 'ubuntu-latest' }}   # v1.66
+    # v1.76 (Tenant Agent order 17:34Z, item 412): ubuntu-latest on every
+    # event. The v1.65/v1.66 CI_RUNNER_POOL=balanced placement and the
+    # CI_PREFLIGHT_RUNS_ON fallback described above are withdrawn here.
+    runs-on: ubuntu-latest   # v1.76
     timeout-minutes: 15   # CUSTOMIZE (go-qrdb): the template's 10, plus the full-tree gates
     # v1.48 (ruling 1024): actions: read lets the selection step count this
     # repository's hosted jobs with the job token.
     permissions:
       actions: read
       contents: read
+      pull-requests: read     # v1.67: the hold step reads the live PR
+      checks: read            # v1.80: the merge queue proof reads a PR run's tested-tree annotation
     outputs:
       docs_only: ${{ steps.diff.outputs.docs_only }}
       web_only: ${{ steps.diff.outputs.web_only }}
       clusterproof: ${{ steps.diff.outputs.clusterproof }}
+      integration_paths: ${{ steps.diff.outputs.integration_paths }}   # v1.76
+      verdict: ${{ steps.guard.outputs.verdict }}   # v1.67 held or run; v1.72 proven; v1.80 pr-proven
+      proof: ${{ steps.guard.outputs.proof }}   # v1.72
+      hold: ${{ steps.hold.outputs.reason }}        # v1.67: why a run is held
       # v1.48 (ruling 1024): runs-on JSON for the two hosted-capable classes,
       # read as fromJSON(needs.preflight.outputs.runner_docker) by every job
       # that builds or runs images and fromJSON(needs.preflight.outputs.runner)
@@ -446,6 +597,216 @@ jobs:
       # volume pool, which is go-objstore's pool type.
       OBJSTORE_SEAMS: 'pkg/storage/objstore/|sdk/go/transport/embedded/'      # CUSTOMIZE
     steps:
+      # v1.67 (Tenant Agent order 2026-12-01 18:17Z): a pull_request run is
+      # held, and ends here, when the PR is a draft, conflicts with its base
+      # (mergeable_state `dirty`) or carries a hold label. On github.com the
+      # live PR is read from the API, so a re-run after a hold label comes off
+      # sees the label gone; `unknown` is read again, twice, 5 s apart. A
+      # reply that is not 200 leaves the event payload's draft and labels and
+      # no conflict check: any doubt runs the tier. It checks nothing out and
+      # runs no repository code. merge_group, push, schedule and
+      # workflow_dispatch are never held.
+      - name: Hold a pull request run (v1.67)
+        id: hold
+        if: ${{ github.event_name == 'pull_request' }}
+        env:
+          SERVER: ${{ github.server_url }}
+          PR_API: ${{ github.api_url }}/repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}
+          JOB_TOKEN: ${{ github.token }}
+          EV_DRAFT: ${{ github.event.pull_request.draft }}
+          EV_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          HOLD_LABELS: 'needs-owner'   # v1.69: needs-owner only
+        run: |
+          set -uo pipefail
+          draft=$EV_DRAFT state=
+          labels=$(jq -r '.[]?' <<<"$EV_LABELS" 2>/dev/null) || labels=
+          if [ "$SERVER" = https://github.com ]; then
+            for try in 1 2 3; do
+              code=$(curl -sS --max-time 30 -o "$RUNNER_TEMP/pr.json" -w '%{http_code}' \
+                -H @<(printf 'Authorization: Bearer %s\n' "$JOB_TOKEN") \
+                -H 'Accept: application/vnd.github+json' "$PR_API") || code="curl exit $?"
+              if [ "$code" != 200 ]; then
+                echo "::warning::the PR read got HTTP $code: the event payload's draft and labels decide, and no conflict check is made"
+                state=
+                break
+              fi
+              draft=$(jq -r '.draft' "$RUNNER_TEMP/pr.json")
+              labels=$(jq -r '.labels[]?.name' "$RUNNER_TEMP/pr.json")
+              state=$(jq -r '.mergeable_state // "unknown"' "$RUNNER_TEMP/pr.json")
+              [ "$state" = unknown ] || break
+              [ "$try" = 3 ] || sleep 5
+            done
+          fi
+          reason=
+          if [ "$draft" = true ]; then reason="draft"; fi
+          if [ "$state" = dirty ]; then reason="${reason:+$reason, }conflicts with the base (mergeable_state dirty)"; fi
+          for l in $HOLD_LABELS; do
+            if grep -qxF -- "$l" <<<"$labels"; then reason="${reason:+$reason, }label $l"; fi
+          done
+          echo "draft: $draft; mergeable_state: ${state:-not read}; labels: $(tr '\n' ' ' <<<"$labels")"
+          if [ -n "$reason" ]; then echo "::notice::held: $reason; every job skips and CI Gate reports HELD"; fi
+          echo "reason=$reason" >> "$GITHUB_OUTPUT"
+
+      # CUSTOMIZE (go-qrdb): the template's v1.29 guard step (a main push run
+      # in flight, the schedule guard, checkpoint branches) is not in
+      # go-qrdb's preflight; this step carries its v1.67 held branch and its
+      # v1.72 merge_group proof (github.com only: get and mgproof, no forge
+      # tree proof), so steps.guard.outputs.verdict is `held`, `run` or
+      # `proven` as the template's is, and proof names the proving run.
+      - name: Is this pull request run held? (v1.67)
+        id: guard
+        env:
+          HOLD: ${{ steps.hold.outputs.reason }}   # v1.67
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+          # v1.72 (ruling 1744 item 405): github.com's REST API, for the
+          # merge_group proof of a push to main.
+          GH_RUNS_API: ${{ github.api_url }}/repos/${{ github.repository }}/actions/workflows/ci.yml/runs
+          GH_REPO_API: ${{ github.api_url }}/repos/${{ github.repository }}
+          JOB_TOKEN: ${{ github.token }}
+          MG_HEAD_REF: ${{ github.event.merge_group.head_ref }}   # v1.80
+        run: |
+          set -uo pipefail
+          # get <token> <url> <file>: 0 on a 200 reply, saved in <file>.
+          get() {
+            [ "$(curl -sS --max-time 30 -o "$3" -w '%{http_code}' \
+              -H @<(printf 'Authorization: token %s\n' "$1") "$2")" = 200 ]
+          }
+          # v1.72 (ruling 1744 item 405): mgproof <token>, on github.com: sets
+          # PROOF to the id of the newest successful merge_group run of this
+          # workflow on this very commit whose CI Gate and Integration jobs
+          # all succeeded (at least one of each). The merge queue moves main
+          # to the commit its merge_group run tested, so a push run's SHA is
+          # that run's head_sha. It returns 1 when a reply is not 200 or has
+          # no run list, and 0 with PROOF empty when no run proves the commit.
+          mgproof() {
+            local id
+            PROOF=
+            get "$1" "$GH_RUNS_API?event=merge_group&head_sha=$SHA&status=success&per_page=20" "$RUNNER_TEMP/mg.json" || return 1
+            jq -e '.workflow_runs | type == "array"' "$RUNNER_TEMP/mg.json" >/dev/null || return 1
+            while read -r id; do
+              get "$1" "$GH_REPO_API/actions/runs/$id/jobs?per_page=100" "$RUNNER_TEMP/j.json" || return 1
+              if jq -e '(.jobs | map(select(.name == "CI Gate")) | length > 0 and all(.conclusion == "success"))
+                        and (.jobs | map(select(.name | startswith("Integration"))) | length > 0 and all(.conclusion == "success"))' \
+                   "$RUNNER_TEMP/j.json" >/dev/null; then
+                PROOF=$id
+                echo "commit $SHA: merge_group run $id has a green CI Gate and full tier"
+                return 0
+              fi
+            done < <(jq -r '[.workflow_runs[] | select(.event == "merge_group" and .head_sha == env.SHA and .conclusion == "success") | .id] | sort | reverse | .[]' "$RUNNER_TEMP/mg.json")
+            echo "commit $SHA: no successful merge_group run with a green CI Gate and full tier"
+          }
+          # v1.80 (ci-template v1.80 merge queue proof): prproof <token>, on a
+          # merge_group run: sets PROOF to the id of the newest successful
+          # pull_request run of this workflow on the queued PR's head commit
+          # when (a) that run's CI Gate and every fast-tier job named in FAST
+          # below succeeded (at least one of each, so a held or docs-only PR
+          # run proves nothing) and (b) its Preflight job recorded, as the
+          # `tested-tree` annotation, this commit's tree: the PR run tested
+          # these exact files (the PR merged into its base), this workflow
+          # included. A base that moved since the PR run, or a group of two or
+          # more PRs, gives another tree and no proof. It returns 1 when a
+          # reply is not 200 or lacks a field, and 0 with PROOF empty when no
+          # run proves the tree.
+          FAST='Devcontainer image [lint]|Lint Gates [toolchain image]|Devcontainer image [build]|Unit [make coverage-leg |Unit [make coverage-merge]|Unit [make test-clusterproof]|Unit [make coverage-fts]|Unit [make test-tags]|Test (TypeScript SDK + desktop frontend)|Integration (cluster)|Template Harness [hosted, python3]'
+          # tree_of <token> <sha>: prints the commit's tree; 1 on a failed read.
+          tree_of() {
+            local tr
+            get "$1" "$GH_REPO_API/git/commits/$2" "$RUNNER_TEMP/commit.json" || return 1
+            tr=$(jq -r '.tree.sha // empty' "$RUNNER_TEMP/commit.json")
+            [[ "$tr" =~ ^[0-9a-f]{40}$ ]] || return 1
+            printf '%s\n' "$tr"
+          }
+          prproof() {
+            local pr head mytree id pre t
+            PROOF=
+            pr=$(printf '%s\n' "$MG_HEAD_REF" | sed -n 's#^refs/heads/gh-readonly-queue/[^/]*/pr-\([0-9][0-9]*\)-.*#\1#p')
+            [ -n "$pr" ] || return 1
+            get "$1" "$GH_REPO_API/pulls/$pr" "$RUNNER_TEMP/pr.json" || return 1
+            head=$(jq -r '.head.sha // empty' "$RUNNER_TEMP/pr.json")
+            [[ "$head" =~ ^[0-9a-f]{40}$ ]] || return 1
+            mytree=$(tree_of "$1" "$SHA") || return 1
+            get "$1" "$GH_RUNS_API?event=pull_request&head_sha=$head&status=success&per_page=20" "$RUNNER_TEMP/pr-runs.json" || return 1
+            jq -e '.workflow_runs | type == "array"' "$RUNNER_TEMP/pr-runs.json" >/dev/null || return 1
+            while read -r id; do
+              get "$1" "$GH_REPO_API/actions/runs/$id/jobs?per_page=100" "$RUNNER_TEMP/pj.json" || return 1
+              if FAST="$FAST" jq -e '
+                   (.jobs | map(select(.name == "CI Gate")) | length > 0 and all(.conclusion == "success"))
+                   and ((env.FAST | split("|")) as $f | .jobs as $j
+                        | all($f[]; . as $p | ($j | map(select(.name | startswith($p)))) as $m
+                                    | ($m | length > 0) and ($m | all(.conclusion == "success"))))' \
+                   "$RUNNER_TEMP/pj.json" >/dev/null; then
+                pre=$(jq -r '[.jobs[] | select(.name == "Preflight") | .id] | if length == 1 then (.[0] | tostring) else "" end' "$RUNNER_TEMP/pj.json")
+                [ -n "$pre" ] || continue
+                get "$1" "$GH_REPO_API/check-runs/$pre/annotations?per_page=100" "$RUNNER_TEMP/pa.json" || return 1
+                t=$(jq -r '[.[]? | select(.title == "tested-tree") | .message] | if length == 1 then .[0] else "" end' "$RUNNER_TEMP/pa.json")
+                if [ "$t" = "$mytree" ]; then
+                  PROOF=$id
+                  echo "merge_group $SHA: tree $mytree was tested by pull_request run $id of PR #$pr (head $head) with a green CI Gate and fast tier"
+                  return 0
+                fi
+              fi
+            done < <(HEAD="$head" jq -r '[.workflow_runs[] | select(.event == "pull_request" and .head_sha == env.HEAD and .conclusion == "success") | .id] | sort | reverse | .[]' "$RUNNER_TEMP/pr-runs.json")
+            echo "merge_group $SHA: no green pull_request run of PR #$pr (head $head) tested tree $mytree: the full suite runs"
+          }
+          verdict=run PROOF=
+          if [ "$EVENT" != pull_request ]; then
+            :   # merge_group, push, schedule and workflow_dispatch are never held
+          elif [ "$EVENT" = pull_request ] && [ -n "$HOLD" ]; then
+            # v1.67: held (the hold step's reason); every job skips and CI Gate passes as HELD.
+            verdict=held
+          fi
+          # v1.72 (ruling 1744 item 405): a push to main on github.com is
+          # proven by a green merge_group run on the same commit (mgproof). A
+          # proof that cannot be read leaves `run`: the full tier runs. A
+          # schedule run (the nightly full run, `0 4 * * *`) is never proven.
+          # CUSTOMIZE (go-qrdb): no SERVER test; go-qrdb runs on github.com
+          # alone and names no server URL (TestCIServerURLAbsentFromCI).
+          if [ "$verdict" = run ] && [ "$EVENT" = push ] && [ "$REF" = refs/heads/main ]; then
+            read_ok=no
+            [ -n "$JOB_TOKEN" ] && mgproof "$JOB_TOKEN" && read_ok=yes
+            if [ "$read_ok" = yes ]; then
+              if [ -n "$PROOF" ]; then
+                verdict=proven
+                echo "::notice::this commit already has a green full tier in run $PROOF: the test jobs skip, and CI Gate passes on it"
+              fi
+            else
+              PROOF=
+              echo "::warning::the tree proof could not be read: the full tier runs"
+            fi
+          fi
+          # v1.80: a merge_group run whose tree the queued PR's own run already
+          # proved green skips the fast tier (verdict `pr-proven`); its full
+          # tier (integration-standalone, integration-features, FIPS), which a
+          # plain PR does not run, still runs here. A proof that cannot be read
+          # leaves `run`: everything runs.
+          if [ "$verdict" = run ] && [ "$EVENT" = merge_group ]; then
+            if [ -n "$JOB_TOKEN" ] && prproof "$JOB_TOKEN"; then
+              if [ -n "$PROOF" ]; then
+                verdict="pr-proven"
+                echo "::notice::this tree already passed the fast tier in pull request run $PROOF: those jobs skip, the full tier runs"
+              fi
+            else
+              PROOF=
+              echo "::warning::the pull request tree proof could not be read: the full suite runs"
+            fi
+          fi
+          # v1.80: a pull_request run that runs records the tree it tests
+          # (github.sha, the PR merged into its base) on this job, so the
+          # queue's merge_group run of the same tree can skip its fast tier.
+          # A failed read records nothing: that queue run runs everything.
+          if [ "$verdict" = run ] && [ "$EVENT" = pull_request ]; then
+            if [ -n "$JOB_TOKEN" ] && tested=$(tree_of "$JOB_TOKEN" "$SHA"); then
+              echo "::notice title=tested-tree::$tested"
+            else
+              echo "::warning::the tested tree could not be read: a merge_group run of this PR runs every job"
+            fi
+          fi
+          echo "verdict: $verdict${PROOF:+ (proof: run $PROOF)}"
+          echo "verdict=$verdict" >> "$GITHUB_OUTPUT"
+          echo "proof=$PROOF" >> "$GITHUB_OUTPUT"
+
       # v1.54 (Tenant Agent ruling 1137, owner order; it replaces the hosted
       # first rule of rulings 999 and 1024, v1.48 to v1.53): the run goes to
       # whichever of the two pools, GitHub-hosted or the Dells' self-hosted
@@ -499,8 +860,12 @@ jobs:
       # run on refs/heads/gh-readonly-queue/* is balanced like a
       # same-repository pull request; any other non-PR event stays hosted.
       # Tests: runner-select-tests.py part V (V6, V8, V9).
+      # v1.68 (dept-software 772): on a merge_group run, CI_QUEUE_RUNNER_LABEL
+      # replaces the pool label in each self-hosted list (<label>-docker for
+      # bigdisk-docker); a push to main never takes it. Tests: part Q.
       - name: Balanced runner pool (ruling 1137)
         id: runner
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         env:
           SERVER: ${{ github.server_url }}
           EVENT: ${{ github.event_name }}
@@ -513,18 +878,61 @@ jobs:
           HS: ${{ vars.CI_HOSTED_SHARE }}
           PRIVATE: ${{ github.event.repository.private }}
           WAIT_LIMIT: 600
+          OW: 90                                              # v1.79 two-way overflow
           C1: ${{ vars.CI_SELF_HOSTED_BIGDISK }}
           C2: ${{ vars.CI_SELF_HOSTED_BIGDISK_DOCKER }}
           POOL: ${{ vars.CI_RUNNER_POOL }}                    # v1.64
           ML: ${{ vars.CI_MAIN_RUNNER_LABEL }}                # v1.63
           MLD: ${{ vars.CI_MAIN_RUNNER_LABEL_DOCKER }}        # v1.63
+          QL: ${{ vars.CI_QUEUE_RUNNER_LABEL }}               # v1.67; v1.68 merge_group only
         run: |
           set -uo pipefail
           HOSTED='"ubuntu-latest"'
+          # v1.68 (dept-software 772, the Infra Department, 20:15Z; it replaces
+          # v1.67's append): on a merge_group run with CI_QUEUE_RUNNER_LABEL
+          # (QL) set and valid, each self-hosted label list this step outputs
+          # is replaced by the queue label: a host-Docker list (bigdisk-docker)
+          # becomes [self-hosted, linux, x64, QL-docker], every other
+          # self-hosted list [self-hosted, linux, x64, QL]. The queue units
+          # carry those labels, so a queue job runs only there, and no pull
+          # request job, which never asks for them, can take a queue unit. A
+          # push to main never takes QL: its lists are v1.66's (main-only or
+          # the pool); v1.67 appended QL to the main-only lists, which no
+          # runner matched. Unset or empty: unchanged, as in v1.66 (a label no
+          # runner has yet would leave the jobs waiting for ever). An invalid
+          # value: unchanged, with a ::warning. A pull request and a hosted
+          # selection never take it.
+          QEXTRA=
+          case "$EVENT" in
+            merge_group)
+              if [ -n "${QL:-}" ]; then
+                if [[ "$QL" =~ ^[a-z0-9][a-z0-9-]{0,38}$ ]]; then
+                  QEXTRA=$QL
+                else
+                  shown=$(printf '%s' "$QL" | tr -c 'A-Za-z0-9._-' '?' | cut -c1-60)
+                  echo "::warning::runner selection: CI_QUEUE_RUNNER_LABEL='$shown' is not a runner label (^[a-z0-9][a-z0-9-]{0,38}\$); the queue label is not used (ci-template v1.68)"
+                fi
+              fi ;;
+          esac
           selfhosted() { printf '["self-hosted","linux","x64","%s"]' "$1"; }
+          # queued <runs-on JSON>: a self-hosted list replaced by the queue
+          # label, QEXTRA-docker for a host-Docker list (its pool label ends
+          # in -docker), QEXTRA for any other; a hosted value unchanged.
+          queued() {
+            case "$1" in
+              '['*'-docker"]') selfhosted "$QEXTRA-docker" ;;
+              '['*) selfhosted "$QEXTRA" ;;
+              *) printf '%s' "$1" ;;
+            esac
+          }
           emit() {
-            echo "runner: $1; runner_docker: $2"
-            { echo "runner=$1"; echo "runner_docker=$2"; } >> "$GITHUB_OUTPUT"
+            local r=$1 rd=$2
+            if [ -n "$QEXTRA" ] && { [ "${r:0:1}" = "[" ] || [ "${rd:0:1}" = "[" ]; }; then
+              r=$(queued "$r") rd=$(queued "$rd")
+              echo "::notice::runner selection: a merge_group run; every self-hosted job of this run runs only on the queue runner label $QEXTRA (host-Docker jobs: $QEXTRA-docker) from CI_QUEUE_RUNNER_LABEL, in place of its pool label (ci-template v1.68)"
+            fi
+            echo "runner: $r; runner_docker: $rd"
+            { echo "runner=$r"; echo "runner_docker=$rd"; } >> "$GITHUB_OUTPUT"
           }
           # hosted <why>: no count, so the default, with the reason shown.
           hosted() {
@@ -645,7 +1053,8 @@ jobs:
           # self-hosted (both kinds) ones; W1, W2: the seconds the oldest
           # queued bigdisk and bigdisk-docker job has waited (0 for none,
           # v1.62). A job of this run is not counted.
-          read -r H S1 S2 HQ SQ W1 W2 < <(jq -rs --argjson run "$RUN_ID" --argjson now "$(date -u +%s)" '
+          # v1.79: HW, the seconds the oldest queued hosted job has waited.
+          read -r H S1 S2 HQ SQ W1 W2 HW < <(jq -rs --argjson run "$RUN_ID" --argjson now "$(date -u +%s)" '
               [.[] | select(.run_id != $run and (.status == "queued" or .status == "in_progress"))
                    | (.labels // []) as $l
                    | {q: (.status == "queued"),
@@ -660,16 +1069,28 @@ jobs:
               [n(.p == "h"), n(.p == "s1"), n(.p == "s2"), n(.p == "h" and .q),
                n((.p == "s1" or .p == "s2") and .q),
                ([$j[] | select(.p == "s1" and .q) | .w] | max // 0),
-               ([$j[] | select(.p == "s2" and .q) | .w] | max // 0)]
+               ([$j[] | select(.p == "s2" and .q) | .w] | max // 0),
+               ([$j[] | select(.p == "h" and .q) | .w] | max // 0)]
               | map(tostring) | join(" ")' "$RUNNER_TEMP/sel-jobs.jsonl") || hosted "the job list could not be counted"
-          [ -n "${W2:-}" ] || hosted "the job list could not be counted"
+          [ -n "${HW:-}" ] || hosted "the job list could not be counted"
           echo "this repository: hosted $H of CI_HOSTED_SHARE=$HS ($HQ queued); bigdisk $S1 of CI_SELF_HOSTED_BIGDISK=$C1, bigdisk-docker $S2 of CI_SELF_HOSTED_BIGDISK_DOCKER=$C2 ($SQ self-hosted queued); oldest queued bigdisk ${W1}s, bigdisk-docker ${W2}s"
           # v1.59: a short listing is a lower bound; still choose.
           [ -z "$SHORT" ] || echo "::notice::runner selection: the listing returned fewer entries than its total ($SHORT); the counts are a lower bound and the choice below uses them (ci-template v1.59)"
           pick=hosted hfull=0 sfull=0
           [ "$H" -lt "$HS" ] || hfull=1
           { [ "$S1" -lt "$C1" ] && [ "$S2" -lt "$C2" ]; } || sfull=1
-          if [ "$hfull" = 1 ] && [ "$sfull" = 1 ]; then
+          # v1.79 two-way overflow: a backlog is a queued job of this
+          # repository older than OW seconds. Public repositories only.
+          [[ "${OW:-}" =~ ^[0-9]{1,6}$ ]] || OW=90
+          hback=0 sback=0
+          [ "$HW" -gt "$OW" ] && hback=1
+          { [ "$W1" -gt "$OW" ] || [ "$W2" -gt "$OW" ]; } && sback=1
+          if [ "${PRIVATE:-}" = false ] && [ "$sback" = 1 ] && [ "$hback" = 0 ]; then
+            why="two-way overflow (v1.79), self-hosted backlogged: the oldest queued self-hosted job waited past ${OW}s (bigdisk ${W1}s, bigdisk-docker ${W2}s) and no hosted job waits past it (oldest ${HW}s; hosted $H, CI_HOSTED_SHARE $HS)"
+          elif [ "${PRIVATE:-}" = false ] && [ "$hback" = 1 ] && [ "$sback" = 0 ] && [ "$sfull" = 0 ]; then
+            pick=self
+            why="two-way overflow (v1.79), hosted backlogged: the oldest queued hosted job waited ${HW}s, past ${OW}s, and no self-hosted job waits past it (bigdisk $S1 of $C1, bigdisk-docker $S2 of $C2)"
+          elif [ "$hfull" = 1 ] && [ "$sfull" = 1 ]; then
             [ "$SQ" -le "$HQ" ] && pick=self
             why="both pools full: hosted $HQ queued, self-hosted $SQ queued"
           elif [ "$hfull" = 1 ]; then
@@ -697,11 +1118,13 @@ jobs:
       # architecture gates scan the whole tree, so one full checkout serves both.
       # No credential is left in the checkout: nothing after it fetches or pushes.
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         with:
           fetch-depth: 0
           persist-credentials: false
 
       - name: Mask the forge credentials
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: |
           for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
             val=${!v:-}
@@ -716,6 +1139,7 @@ jobs:
       # so the LAN addresses are masked before any of them (local Codex
       # review on #1680).
       - name: Mask the LAN addresses
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: scripts/ci-mask-lan.sh
 
       # reads every .github/workflows/*.yml and *.yaml of the repository as
@@ -763,62 +1187,113 @@ jobs:
       # a push to refs/heads/main alone, never under a pull request.
       # Its tests: testdata/runner-labels-tests.py, run by the step before it.
       - name: Runner labels tests (go-qrdb #1642)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/runner-labels-tests.py
       # Codex round 1 on #1671: the step "Balanced runner pool (ruling 1137)"
       # run against a stub Actions API (balance, full pools, forks,
       # unset variables, unreadable replies, off github.com); the handbook's
       # v1.59 testdata/runner-select-tests.py, verbatim.
       - name: Runner select tests (go-qrdb #1671)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/runner-select-tests.py
       # Codex round 1 on #1671: scripts/ci-mask-lan.sh masks an entry's
       # userinfo and classifies the host after it, and every mask step runs it.
       - name: LAN mask tests (go-qrdb #1671)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/ci-mask-lan-tests.py
       # v1.54: no job output carries a registry address (H1 to H5).
       - name: Job output handoff tests (ci-template v1.54)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/job-output-handoff-tests.py
       # v1.55: the Row job's check, run against a stub base and label API.
       - name: Row job tests (ci-template v1.55)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/row-job-tests.py
       # v1.56: the SPEC/ROADMAP agreement check, run against fixture trees.
       - name: SPEC and ROADMAP check tests (ci-template v1.56)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/spec-roadmap-check-tests.py
       # The code review template's regression tests, against a fake curl forge; nothing reaches the network.
       - name: Code review workflow tests (v5.12.11)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-v51211-tests.py
       # A cancelled review is no review, and the round limit (code-review v5.12.12).
       - name: Code review round tests
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-v51212-tests.py .github/workflows/code-review.yml
       # Codex round 3 P1 on #1709: the supersede job's cancel step (actions:write) ran in no test.
       - name: Supersede job tests (#1708)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-supersede-tests.py
       # Drafts are not reviewed, by job condition and by the live PR (code-review v5.12.13).
       - name: Code review draft tests
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-v51213-tests.py .github/workflows/code-review.yml
       # Only code is code reviewed, and only on a SPEC row PR (code-review v5.12.14).
       - name: Code review code-only tests
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-v51214-tests.py .github/workflows/code-review.yml
       # An incomplete review is not a finding (code-review v5.12.15).
       - name: Code review incomplete-review tests
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-v51215-tests.py .github/workflows/code-review.yml
       # The codex job owns scope, supersede and gate for this repository's heads (code-review v5.13.0).
       - name: Code review workflow tests (v5.13.0)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-v5130-tests.py .github/workflows/code-review.yml
       # The code review on hosted runners and the merge queue (code-review v5.14.0).
       - name: Code review workflow tests (v5.14.0)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-v5140-tests.py .github/workflows/code-review.yml
       # The code review template's regression tests for the re-arm that adds a clean PR to the merge queue (code-review v5.14.1).
       - name: Code review workflow tests (v5.14.1)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-v5141-tests.py .github/workflows/code-review.yml
       # Every attempt reader knows the folded job; the queue job reads re-reviews and carried approvals as the gates do (code-review v5.14.2).
       - name: Code review workflow tests (v5.14.2)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-v5142-tests.py .github/workflows/code-review.yml
       # A requested review whose folded job was cancelled before its guard started is a failed attempt (code-review v5.14.3).
       - name: Code review workflow tests (v5.14.3)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-v5143-tests.py .github/workflows/code-review.yml
+      # A review is never parked; a Dependabot dependency update needs no Codex round (code-review v5.14.4).
+      - name: Code review workflow tests (v5.14.4)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/code-review-v5144-tests.py .github/workflows/code-review.yml
+      # code-review v5.14.5: five review rounds, no needs-coordinator, the gate names the true cause.
+      - name: Code review workflow tests (v5.14.5)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/code-review-v5145-tests.py .github/workflows/code-review.yml
+      # code-review v5.14.7: the config-only review class; removing needs-owner restarts the review.
+      - name: Code review workflow tests (v5.14.7)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/code-review-v5147-tests.py .github/workflows/code-review.yml
+      # v1.70 / automerge v13.7: the hold step, the guard, CI Gate's held step
+      # and automerge's restart of a held run (and go-qrdb's Signatures job).
+      - name: Hold tests (v1.70)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/hold-tests.py
+      # v1.70: CI Gate's if: and its held and fail-closed steps.
+      - name: CI Gate cancel tests (v1.70)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/ci-gate-cancel-tests.py
       # The merge_group trigger, its concurrency group and CI Gate under always() (ci-template v1.64).
       - name: Merge queue tests (v1.65)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/merge-queue-tests.py .github/workflows/ci.yml
+      - name: Toolchain image tests (v1.77)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/toolchain-image-tests.py
+      - name: Template harness tests (v1.78)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/template-harness-tests.py .github/workflows/ci.yml
+      - name: Main proof tests (v1.72)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/main-proof-tests.py
+      - name: PR proof tests (v1.80)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/pr-proof-tests.py
       # v1.63 (Tenant Agent order): preflight's runs-on, when it reads
       # vars.CI_MAIN_RUNNER_LABEL, is also checked with both main-only labels
       # set; [self-hosted, linux, x64, <CI_MAIN_RUNNER_LABEL>] passes there on
@@ -826,6 +1301,7 @@ jobs:
       # v1.66: the template's preflight no longer takes it (ubuntu-latest
       # there); the lint still accepts it as above.
       - name: Runner labels (ruling 633)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: |
           python3 -I - <<'PY'
           import glob, json, re, sys
@@ -1490,13 +1966,22 @@ jobs:
 
       - name: Is every changed file docs or markdown?
         id: diff
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
           EVENT: ${{ github.event_name }}
         run: |
-          docs_only=false
-          web_only=false
+          # v1.76: integration_paths is false only on a ci:full PR whose
+          # changed files all miss INTEGRATION_PATTERN; any doubt (the diff
+          # unread or empty) runs Integration.
+          docs_only=false web_only=false integration_paths=true
+          if [ "$EVENT" = pull_request ] && [ "$CI_FULL_LABEL" = true ]; then
+            if files=$(git diff --name-only --no-renames "$BASE...$HEAD") && [ -n "$files" ]; then
+              printf '%s\n' "$files" | grep -qE "$INTEGRATION_PATTERN" || integration_paths=false
+              printf '%s\n' "$files"
+            fi
+          fi
           if [ "$EVENT" = pull_request ] && [ "$CI_FULL_LABEL" != true ]; then
             if files=$(git diff --name-only --no-renames "$BASE...$HEAD") && [ -n "$files" ]; then
               if ! printf '%s\n' "$files" | grep -qvE "$DOCS_ONLY_PATTERN"; then
@@ -1517,6 +2002,8 @@ jobs:
           fi
           echo "docs only: $docs_only"
           echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
+          echo "integration paths: $integration_paths"
+          echo "integration_paths=$integration_paths" >> "$GITHUB_OUTPUT"
           echo "web only: $web_only"
           echo "web_only=$web_only" >> "$GITHUB_OUTPUT"
           # #1619: a PR that changes the cluster proof's script or harness
@@ -1538,7 +2025,7 @@ jobs:
           echo "clusterproof=$clusterproof" >> "$GITHUB_OUTPUT"
 
       - name: No direct go-objstore import outside the storage seam
-        if: steps.diff.outputs.docs_only != 'true'
+        if: ${{ steps.guard.outputs.verdict != 'held' && steps.diff.outputs.docs_only != 'true' }}   # v1.67
         run: |
           if [ "$(sed -n 's/^module //p' go.mod)" = github.com/jeremyhahn/go-objstore ]; then
             echo "OK: this is go-objstore"; exit 0
@@ -1559,6 +2046,7 @@ jobs:
       # without the secret cannot run the scan: the step says so in a warning
       # rather than pass it silently (DS-7377).
       - name: make check-public-releasable
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         env:
           PUBLIC_RELEASE_PATTERNS: ${{ secrets.PUBLIC_RELEASE_PATTERNS }}
         run: |
@@ -1593,7 +2081,14 @@ jobs:
   # no make target prints that file, the job environment (`env`, `printenv`,
   # `set -x`) or a matched line (ci-standard.md §5, Company Agent m605 item 8).
   docker-build:
-    if: ${{ !github.event.pull_request.draft }}   # ruling 214: a draft PR runs no CI
+    # v1.67 (CUSTOMIZE, go-qrdb): never on a held run (preflight's verdict
+    # `held`); every other job but row and signatures needs this one, so it
+    # skips with it. row and signatures each carry the held skip themselves
+    # (v1.70 rollout: signatures needs preflight). v1.72: nor on a proven
+    # push to main (verdict `proven`, a green merge_group run on the same
+    # commit), so every job that needs it skips too; its GHCR push only
+    # feeds this run's own jobs.
+    if: ${{ (needs.preflight.outputs.verdict == 'run' || needs.preflight.outputs.verdict == 'pr-proven') && !github.event.pull_request.draft }}   # ruling 214: a draft PR runs no CI; v1.80: pr-proven still builds for the full tier
     name: Devcontainer images
     runs-on: ${{ fromJSON(needs.preflight.outputs.runner_docker) }}   # v1.48 (ruling 1024)
     needs: [preflight]
@@ -1719,6 +2214,28 @@ jobs:
           path: ${{ runner.temp }}/ci-image-digests/${{ steps.names.outputs.it_record }}
           key: ci-image-digest-${{ steps.names.outputs.it_record }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: ci-image-digest-${{ steps.names.outputs.it_record }}-
+
+      # v1.77 (CUSTOMIZE, go-qrdb): the toolchain image from ghcr.io first,
+      # by digest (toolchain-image.yml publishes it from main). This job
+      # already holds packages: write for its own GHCR push on main, which
+      # includes the read. On a hit the daemon holds the toolchain tag, so
+      # `make docker-build` builds the integration image alone (the
+      # Makefile's docker-build-toolchain skips a tag the daemon holds and
+      # still writes TOOLCHAIN_IIDFILE); a miss builds, as before.
+      - name: Pull the toolchain image from the registry cache
+        id: tcache
+        # CUSTOMIZE (go-qrdb): only main's push reaches a registry
+        # (test/buildgates registryProblems); a pull request builds the
+        # toolchain itself.
+        if: ${{ env.CI_PUBLISH == 'true' }}
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}   # v1.77: packages: read (CUSTOMIZE go-qrdb: CI runs on github.com alone)
+        run: |
+          if scripts/ci-image-cache.sh pull; then
+            echo "hit=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice title=toolchain-image::no cached toolchain image for this hash; this job builds it"
+          fi
 
       - name: Build the devcontainer images
         id: build
@@ -1914,8 +2431,8 @@ jobs:
   # lint-gates are the PR tier and are all a docs-only PR runs of the stages;
   # image is the code tier (DS-3160).
   lint:
-    if: ${{ !github.event.pull_request.draft }}   # ruling 214: a draft PR runs no CI
-    name: Devcontainer image [lint, gosec, gosec-sdk]
+    if: ${{ needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft }}   # ruling 214: a draft PR runs no CI; v1.80 pr-proven
+    name: Devcontainer image [lint]
     runs-on: ${{ fromJSON(needs.preflight.outputs.runner_docker) }}   # v1.48 (ruling 1024)
     needs: [preflight, docker-build]
     timeout-minutes: 120
@@ -2026,14 +2543,11 @@ jobs:
       # database, so its answer changes with no change to the tree;
       # scans.yml runs it on dispatch on main. The Makefile keeps the target.
 
-      # ci-template v1.30: gosec on the PR tier. v1.42 (ruling 742 (1)):
-      # `make security` left the image job, so its gosec half runs here on
-      # every event but a docs-only PR: `make gosec` for the root module and
-      # `make gosec-sdk` for sdk/go, which the root's ./... does not reach.
-      # Both read only the tree, so the gate stays hermetic.
-      - name: make gosec gosec-sdk
-        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' }}
-        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make gosec gosec-sdk GO_BUILD_TAGS='$GO_BUILD_TAGS'"
+      # v1.80 (security scans to nightly): `make gosec gosec-sdk` left this
+      # job. scans.yml, called by nightly.yml's schedule, runs them, with
+      # govulncheck and trivy, on main; a finding fails that run and opens or
+      # comments on the `security` issue. The Makefile keeps the targets, and
+      # .golangci.yml no longer enables gosec.
 
       # ci-template v1.30: vet-tags and the secure analyzer, on the nightly
       # schedule alone.
@@ -2070,7 +2584,7 @@ jobs:
 
   # v1.27.0 (ruling 211): `make lint-gates` beside `make lint`, on the PR tier.
   lint-gates:
-    if: ${{ !github.event.pull_request.draft }}   # ruling 214: a draft PR runs no CI
+    if: ${{ needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft }}   # ruling 214: a draft PR runs no CI; v1.80 pr-proven
     name: Lint Gates [toolchain image]
     runs-on: ${{ fromJSON(needs.preflight.outputs.runner_docker) }}   # v1.48 (ruling 1024)
     needs: [preflight, docker-build]
@@ -2218,7 +2732,7 @@ jobs:
   image:
     name: Devcontainer image [build]
     runs-on: ${{ fromJSON(needs.preflight.outputs.runner_docker) }}   # v1.48 (ruling 1024)
-    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.docker-build.outputs.it_image != '') && !github.event.pull_request.draft }}   # ruling 214; v1.29.2
+    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.docker-build.outputs.it_image != '') && needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft }}   # ruling 214; v1.29.2; v1.80 pr-proven
     needs: [preflight, docker-build]
     timeout-minutes: 90
     env:
@@ -2427,8 +2941,8 @@ jobs:
   # slowdown, the slowest fits the 180-minute limit.
   coverage:
     name: Unit [make coverage-leg ${{ matrix.leg }}]
-    runs-on: ubuntu-latest   # CUSTOMIZE (go-qrdb): ruling 862, the coverage, test and fips legs stay hosted
-    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.docker-build.outputs.it_image != '') && !github.event.pull_request.draft }}   # ruling 214; v1.29.2
+    runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # Infra r2027 (Tenant 20:27Z): balanced selection like coverage-merge, hosted for fork heads
+    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.docker-build.outputs.it_image != '') && needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft }}   # ruling 214; v1.29.2; v1.80 pr-proven
     needs: [preflight, docker-build]
     timeout-minutes: 180
     strategy:
@@ -2583,7 +3097,7 @@ jobs:
     # and a same-repository PR; hosted otherwise. Hosted steps keep the
     # toolchain image; the pool runs the same target natively.
     runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # ruling 862 (DS-10476): no toolchain image on the pool (native make, artifact download hosted-only), so the balanced selection for a push to main or a same-repository head; hosted otherwise
-    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.docker-build.outputs.it_image != '') && !github.event.pull_request.draft }}   # ruling 214; v1.29.2
+    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.docker-build.outputs.it_image != '') && needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft }}   # ruling 214; v1.29.2; v1.80 pr-proven
     needs: [preflight, docker-build, coverage]
     timeout-minutes: 30
     env:
@@ -2670,7 +3184,7 @@ jobs:
     # and a same-repository PR; hosted otherwise. Hosted steps keep the
     # toolchain image; the pool runs the same target natively.
     runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # ruling 862 (DS-10476): no toolchain image on the pool (native make, artifact download hosted-only), so the balanced selection for a push to main or a same-repository head; hosted otherwise
-    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.docker-build.outputs.it_image != '') && !github.event.pull_request.draft }}   # ruling 214; v1.29.2
+    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.docker-build.outputs.it_image != '') && needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft }}   # ruling 214; v1.29.2; v1.80 pr-proven
     needs: [preflight, docker-build]
     timeout-minutes: 20
     env:
@@ -2750,7 +3264,7 @@ jobs:
     # and a same-repository PR; hosted otherwise. Hosted steps keep the
     # toolchain image; the pool runs the same target natively.
     runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # ruling 862 (DS-10476): no toolchain image on the pool (native make, artifact download hosted-only), so the balanced selection for a push to main or a same-repository head; hosted otherwise
-    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.docker-build.outputs.it_image != '') && !github.event.pull_request.draft }}   # ruling 214; v1.29.2
+    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.docker-build.outputs.it_image != '') && needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft }}   # ruling 214; v1.29.2; v1.80 pr-proven
     needs: [preflight, docker-build]
     timeout-minutes: 20
     env:
@@ -2825,8 +3339,8 @@ jobs:
 
   test-tags:
     name: Unit [make test-tags]
-    runs-on: ubuntu-latest   # CUSTOMIZE (go-qrdb): ruling 862, the coverage, test and fips legs stay hosted
-    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.docker-build.outputs.it_image != '') && !github.event.pull_request.draft }}   # ruling 214; v1.29.2
+    runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # Infra r2027 (Tenant 20:27Z): balanced selection like coverage-merge, hosted for fork heads
+    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.docker-build.outputs.it_image != '') && needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft }}   # ruling 214; v1.29.2; v1.80 pr-proven
     needs: [preflight, docker-build]
     timeout-minutes: 90
     env:
@@ -2915,140 +3429,10 @@ jobs:
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
         run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make -k test-tags GO_BUILD_TAGS='$GO_BUILD_TAGS'"
 
-      - name: Save the Go caches (main)
-        if: ${{ !cancelled() && env.CI_CACHE_SAVE == 'true' && runner.environment == 'github-hosted' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/ci-cache
-          key: go-test-tags-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
-
-      # CUSTOMIZE (go-qrdb, #1596): a pool host's temp dir outlives the job;
-      # remove any cache an older run left there. Its files belong to the
-      # stages' uid, so the helper deletes them as root in the toolchain
-      # image; a failure is a ::warning::, never a failed job.
-      - name: Remove the temp Go caches
-        if: ${{ always() && runner.environment != 'github-hosted' }}
-        run: bash scripts/ci-cache-clean.sh "$RUNNER_TEMP/ci-cache"
-
-      - name: Prune old CI images
-        if: ${{ always() && runner.environment != 'github-hosted' }}
-        run: scripts/ci-image.sh prune 24
-
-      # A runner killed mid-job never ran its teardown or its EXIT traps:
-      # drop the dangling CI volumes of runs that ended over 3 h ago.
-      - name: Sweep stale CI volumes
-        if: ${{ always() && runner.environment != 'github-hosted' }}
-        run: scripts/ci-sweep-volumes.sh
-
-  # CUSTOMIZE (go-qrdb, DS-7377): `make test-sdk` in legs, the Makefile's
-  # TEST_SDK_LEGS, each `make test-sdk-leg SDK_LEG=<leg>`; together they are
-  # exactly `make test-sdk`. The whole measured 29.8 minutes (run 76127),
-  # about 120 at a 4x slowdown, too close to the 150-minute estimate for one
-  # job. test/buildgates/coverage_legs_test.go fails when this matrix is not
-  # TEST_SDK_LEGS or a leg's budget is not the limit less 5 minutes.
-  test-sdk:
-    name: Unit [make test-sdk-leg ${{ matrix.leg }}]
-    runs-on: ubuntu-latest   # CUSTOMIZE (go-qrdb): ruling 862, the coverage, test and fips legs stay hosted
-    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.docker-build.outputs.it_image != '') && !github.event.pull_request.draft }}   # ruling 214; v1.29.2
-    needs: [preflight, docker-build]
-    timeout-minutes: 150
-    strategy:
-      fail-fast: false
-      matrix:
-        leg:
-          - sdk-transport
-          - sdk
-    env:
-      CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}   # #1593: the LAN CI registry
-      CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-
-      - name: Mask the forge credentials
-        run: |
-          for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
-            val=${!v:-}
-            [ -n "$val" ] || continue
-            echo "::add-mask::$val"
-            case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
-          done
-
-      - name: Free the runner's disk
-        if: runner.environment == 'github-hosted'
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          docker image prune -af >/dev/null
-          df -h /
-
-      # #1593: the LAN CI registry first, the artifact when the pull fails.
-      - name: Pull the toolchain image from the LAN CI registry
-        id: pull_toolchain
-        if: ${{ needs.docker-build.outputs.registry_toolchain_tag != '' && env.CI_REGISTRY != '' }}
-        env:
-          TAG: ${{ needs.docker-build.outputs.registry_toolchain_tag }}
-          IMAGE: ${{ needs.docker-build.outputs.toolchain_image }}
-          ID: ${{ needs.docker-build.outputs.toolchain_id }}
-        run: |
-          . scripts/image-registry.sh
-          REF="$CI_REGISTRY/go-qrdb/toolchain-image:$TAG"
-          if ! ci_registry_skip "$CI_REGISTRY" "${REF#"$CI_REGISTRY"/}" &&
-             timeout -k 10 "${CI_IMAGE_REGISTRY_TIMEOUT:-300}" docker pull -q "$REF" >/dev/null 2>&1 &&
-             [ "$(docker image inspect -f '{{.Id}}' "$REF" 2>/dev/null)" = "$ID" ] &&
-             docker tag "$ID" "$IMAGE" >/dev/null 2>&1; then
-            echo "pulled=true" >> "$GITHUB_OUTPUT"
-          else
-            ci_registry_outage "$CI_REGISTRY" "$?"
-            echo "::warning::the pull of $IMAGE from the LAN CI registry failed; loading it from the artifact"
-          fi
-          docker rmi "$REF" >/dev/null 2>&1 || true
-
-      - name: Download the toolchain image
-        id: download_toolchain
-        if: ${{ steps.pull_toolchain.outputs.pulled != 'true' }}
-        continue-on-error: true
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
-        with:
-          name: toolchain-image
-          path: ${{ runner.temp }}/toolchain-image
-
-      - name: Download the toolchain image (retry)
-        if: ${{ steps.pull_toolchain.outputs.pulled != 'true' && steps.download_toolchain.outcome == 'failure' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
-        with:
-          name: toolchain-image
-          path: ${{ runner.temp }}/toolchain-image
-
-      - name: Load the toolchain image
-        env:
-          IMAGE: ${{ needs.docker-build.outputs.toolchain_image }}
-          ID: ${{ needs.docker-build.outputs.toolchain_id }}
-          PULLED: ${{ steps.pull_toolchain.outputs.pulled }}
-        run: |
-          [ "$PULLED" = true ] || scripts/ci-image.sh load "$RUNNER_TEMP/toolchain-image" "$IMAGE" "$ID"
-          echo "TOOLCHAIN_IMAGE=$ID" >> "$GITHUB_ENV"
-
-      - name: Restore the Go caches
-        if: ${{ runner.environment == 'github-hosted' }}
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/ci-cache
-          key: go-test-sdk-${{ matrix.leg }}-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
-          restore-keys: |
-            go-test-sdk-${{ matrix.leg }}-${{ hashFiles('**/go.sum') }}-
-            go-test-sdk-${{ matrix.leg }}-
-
-      - name: Point the stages at the Go caches
-        run: bash scripts/ci-cache-dir.sh >> "$GITHUB_ENV"
-
-      - name: make test-sdk-leg ${{ matrix.leg }}
-        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
-        env:
-          SDK_LEG: ${{ matrix.leg }}
-        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make -k test-sdk-leg SDK_LEG='$SDK_LEG' GOTEST_TIMEOUT=145m GO_BUILD_TAGS='$GO_BUILD_TAGS'"
+      # CUSTOMIZE (go-qrdb, #1902): moved here from the retired test-sdk
+      # job (its sdk leg), the one step it ran that no other job runs.
       - name: make test-objstore-cloud
-        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && matrix.leg == 'sdk' }}
-        env:
-          SDK_LEG: ${{ matrix.leg }}
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
         run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make -k test-objstore-cloud GO_BUILD_TAGS='$GO_BUILD_TAGS'"
 
       - name: Save the Go caches (main)
@@ -3056,7 +3440,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/ci-cache
-          key: go-test-sdk-${{ matrix.leg }}-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
+          key: go-test-tags-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
 
       # CUSTOMIZE (go-qrdb, #1596): a pool host's temp dir outlives the job;
       # remove any cache an older run left there. Its files belong to the
@@ -3088,7 +3472,7 @@ jobs:
   integration-features:
     name: Integration (${{ matrix.feature }})
     runs-on: ${{ fromJSON(needs.preflight.outputs.runner_docker) }}   # v1.48 (ruling 1024)
-    if: ${{ ((github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.docker-build.outputs.it_image != '') && !github.event.pull_request.draft }}   # ruling 214
+    if: ${{ ((github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.integration_paths != 'false' && needs.docker-build.outputs.it_image != '') && !github.event.pull_request.draft }}   # ruling 214; v1.76 (item 412): a ci:full PR also needs a changed file matching INTEGRATION_PATTERN
     needs: [docker-build, preflight]
     timeout-minutes: 120
     env:
@@ -3132,7 +3516,6 @@ jobs:
           - feature: secondary-indexes
           - feature: shamir-custody
           - feature: sql
-          - feature: sqlite-vfs
           - feature: storage-engines
           - feature: tenant-dek
           - feature: time-series
@@ -3241,7 +3624,7 @@ jobs:
   integration-cluster:
     name: Integration (cluster)
     runs-on: ${{ fromJSON(needs.preflight.outputs.runner_docker) }}   # v1.48 (ruling 1024)
-    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.docker-build.outputs.it_image != '') && !github.event.pull_request.draft }}   # ruling 214; v1.29.2
+    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.docker-build.outputs.it_image != '') && needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft }}   # ruling 214; v1.29.2; v1.80 pr-proven
     needs: [docker-build, preflight]
     timeout-minutes: 120
     env:
@@ -3348,7 +3731,7 @@ jobs:
   integration-standalone:
     name: Integration (standalone stack)
     runs-on: ${{ fromJSON(needs.preflight.outputs.runner_docker) }}   # v1.48 (ruling 1024)
-    if: ${{ ((github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.docker-build.outputs.it_image != '') && !github.event.pull_request.draft }}   # ruling 214
+    if: ${{ ((github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.integration_paths != 'false' && needs.docker-build.outputs.it_image != '') && !github.event.pull_request.draft }}   # ruling 214; v1.76 (item 412): a ci:full PR also needs a changed file matching INTEGRATION_PATTERN
     needs: [docker-build, preflight]
     timeout-minutes: 120
     steps:
@@ -3392,8 +3775,15 @@ jobs:
 
   # CUSTOMIZE (go-qrdb, #20): FIPS 140-3, a required gate on the full tier
   # (security-review.md §6, docs/seal/fips140-mode.md). The whole unit suite,
-  # both modules, race-enabled, built against the Go Cryptographic Module and
-  # run under GODEBUG=fips140=only.
+  # both modules, built against the Go Cryptographic Module and run under
+  # GODEBUG=fips140=only.
+  #
+  # v1.80 (duplicate runs): the legs run WITHOUT -race. The coverage legs
+  # already run every one of these packages under -race on every change;
+  # here the race detector repeated that work at several times the cost.
+  # The FIPS run itself covers every package of both suites with
+  # GOFIPS140=latest and GODEBUG=fips140=only. The override is GOTEST on
+  # make's command line, the Makefile's own GOTEST less -race.
   #
   # GOFIPS140 selects the module at BUILD time; GODEBUG selects the
   # enforcement level at RUN time, and both are needed. "only" rather than
@@ -3411,51 +3801,42 @@ jobs:
   # continue-on-error, add a build tag that skips a package, or narrow the
   # package list.
   #
-  # The suites run as parallel legs (#1230): each leg is
-  # `make test-fips-leg FIPS_LEG=<leg>`; the Makefile's FIPS_LEGS is the one
-  # list of legs, and together they are exactly `make test` and
-  # `make test-sdk`, each package once. test/buildgates/fips_legs_test.go
-  # fails when this matrix is not FIPS_LEGS or a package is in two legs or
-  # none. No cache: the FIPS module's build is the leg's own, and the
-  # repository's cache storage is bounded.
+  # The suites run as parallel shards (#1230; sharded, not narrowed: Tenant
+  # 12:55Z review of #1902): each leg is `make test-fips-leg FIPS_LEG=<shard>`;
+  # the Makefile's FIPS_LEGS is the one list of shards and
+  # print-fips-packages the packages, every package of `make test` and
+  # `make test-sdk`, each whole, dealt round-robin over a fixed sorted order
+  # so each lands in exactly one shard. test/buildgates/fips_legs_test.go
+  # fails when this matrix is not FIPS_LEGS, the shards' union is not both
+  # suites, a package is in two shards, or the step runs -race. No cache: the
+  # FIPS module's build is the leg's own, and the repository's cache storage
+  # is bounded.
   fips:
     name: FIPS 140-3 (${{ matrix.leg }})
-    runs-on: ubuntu-latest   # CUSTOMIZE (go-qrdb): ruling 862, the coverage, test and fips legs stay hosted
-    if: ${{ ((github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.docker-build.outputs.it_image != '') && !github.event.pull_request.draft }}   # ruling 214
+    runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # Infra r2027 (Tenant 20:27Z): balanced selection like coverage-merge, hosted for fork heads
+    if: ${{ ((github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.docker-build.outputs.it_image != '') && !github.event.pull_request.draft }}   # ruling 214
     needs: [preflight, docker-build]   # v1.48: runs-on reads preflight's runner_docker
     strategy:
       fail-fast: false
-      # DS-7377: the legs measured 7 to 14.3 minutes (run 76127) on the
-      # self-hosted runners; at a 4x slowdown on a 4-vCPU runner the slowest
-      # is about 57 minutes, so every leg's limit is 120. go test's
-      # per-package budget is the limit less 5 minutes, so a runaway package
-      # is named before the leg is killed. pkg/tenant, pkg/seal and pkg/server
-      # are each split by test name over two legs (#1234).
+      # DS-7377: the unit legs measured 7 to 14.3 minutes (run 76127) on the
+      # self-hosted runners under -race. A shard runs about two legs' worth of
+      # packages without -race, and the slowest packages (the Makefile's
+      # FIPS_SHARD_FIRST) open separate shards, so every shard keeps the
+      # legs' limit of 120. go test's per-package budget is the limit less 5
+      # minutes, so a runaway package is named before the leg is killed.
       matrix:
         include:
-          - leg: tenant-lifecycle
+          - leg: shard-1
             minutes: 120
-          - leg: tenant
+          - leg: shard-2
             minutes: 120
-          - leg: seal-barrier
+          - leg: shard-3
             minutes: 120
-          - leg: seal
+          - leg: shard-4
             minutes: 120
-          - leg: server-raft
+          - leg: shard-5
             minutes: 120
-          - leg: server
-            minutes: 120
-          - leg: auth
-            minutes: 120
-          - leg: service
-            minutes: 120
-          - leg: api-keys
-            minutes: 120
-          - leg: rest
-            minutes: 120
-          - leg: sdk-transport
-            minutes: 120
-          - leg: sdk
+          - leg: shard-6
             minutes: 120
     timeout-minutes: ${{ matrix.minutes }}
     env:
@@ -3536,10 +3917,10 @@ jobs:
       - name: Build all packages against the FIPS module
         run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "$FIPS_ENV go build ./..."
 
-      # The packages the unit suites run, with the same build tags: this leg's
-      # share of them, and every leg together is the whole of both. The scope
-      # is deliberately identical: a FIPS job over a subset of the suite
-      # cannot tell you the product is FIPS-clean.
+      # This shard's share of the packages the unit suites run, with the same
+      # build tags: every shard together is the whole of both. The scope is
+      # deliberately identical: a FIPS job over a subset of the suite cannot
+      # tell you the product is FIPS-clean.
       #
       # GOTEST_TIMEOUT is go test's PER-PACKAGE budget. FIPS mode swaps the
       # KDF from Argon2id to PBKDF2-HMAC-SHA256 at 600,000 iterations, which
@@ -3549,13 +3930,13 @@ jobs:
       # scope.
       #
       # pipefail matters: without it tee's exit status hides a failing suite.
-      - name: Unit tests (race, FIPS 140-only)
+      - name: Unit tests (FIPS 140-only)
         env:
           FIPS_LEG: ${{ matrix.leg }}
           FIPS_LEG_MINUTES: ${{ matrix.minutes }}
         run: |
           set -o pipefail
-          scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "$FIPS_ENV make test-fips-leg FIPS_LEG='$FIPS_LEG' GOTEST_TIMEOUT=$((FIPS_LEG_MINUTES - 5))m GO_BUILD_TAGS='$GO_BUILD_TAGS'" 2>&1 | tee fips-test.log
+          scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "$FIPS_ENV make test-fips-leg FIPS_LEG='$FIPS_LEG' GOTEST='go test -count=1 -v -timeout=$((FIPS_LEG_MINUTES - 5))m' GO_BUILD_TAGS='$GO_BUILD_TAGS'" 2>&1 | tee fips-test.log
 
       # A per-package timeout panic names whichever test was running when the
       # alarm fired, NOT the test that consumed the budget. This step lists the
@@ -3620,7 +4001,7 @@ jobs:
   test-typescript:
     name: Test (TypeScript SDK + desktop frontend)
     runs-on: ubuntu-latest
-    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.docker-build.outputs.toolchain_image != '') && !github.event.pull_request.draft }}   # ruling 214; v1.29.2
+    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.docker-build.outputs.toolchain_image != '') && needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft }}   # ruling 214; v1.29.2; v1.80 pr-proven
     needs: [preflight, docker-build]
     timeout-minutes: 30
     steps:
@@ -3922,6 +4303,172 @@ jobs:
           REPO: ${{ github.repository }}
         run: gh workflow run deps-bump.yml --repo "$REPO" --ref main
 
+  # v1.78 (DS-11247, Tenant Agent order 2026-12-03 04:47Z): the template's
+  # harness scripts, through the repository's Go wrappers, on a hosted
+  # ubuntu-latest runner, which has python3. The toolchain image has none
+  # and gets none, so the wrappers skip there; CI_REQUIRE_PYTHON3=1 turns
+  # that skip into a failure here. Off github.com it runs on `batch`. It
+  # runs where the image job runs and CI Gate checks it as `code`.
+  template-harness:
+    name: Template Harness [hosted, python3]
+    needs: [preflight]
+    runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'batch' }}   # v1.78: hosted on every event, python3 on the runner
+    if: ${{ needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' }}
+    timeout-minutes: 15       # CUSTOMIZE: ceil(1.5 x this job's 72-hour p95), ci-standard.md §12
+    permissions:
+      contents: read
+    env:
+      CI_REQUIRE_PYTHON3: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      # As in every job that builds: the forge credentials, then the LAN
+      # addresses, are masked before the first build step. On a hosted
+      # runner both find nothing to mask; off github.com the job is on a pool.
+      - name: Mask the forge credentials
+        run: |
+          for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+            val=${!v:-}
+            [ -n "$val" ] || continue
+            echo "::add-mask::$val"
+            case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
+          done
+
+      - name: Mask the LAN addresses
+        env:
+          # As in the other jobs (v1.53): the guarded secret, empty on a
+          # GitHub-hosted runner, so a pool host masks the registry name.
+          CI_IMAGE_REGISTRY: ${{ runner.environment != 'github-hosted' && secrets.CI_IMAGE_REGISTRY || '' }}
+        run: scripts/ci-mask-lan.sh
+
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+          cache: ${{ runner.environment != 'self-hosted' }}
+
+      - name: Template harness (python3 required)
+        run: |
+          set -u
+          if [ -z "${TEMPLATE_HARNESS_TEST}" ]; then
+            echo "::error::TEMPLATE_HARNESS_TEST is empty: set it to the template harness wrappers' go test arguments (package and -run pattern), or to none when the repository has no wrapper (ci-template v1.78)"
+            exit 1
+          fi
+          if [ "${TEMPLATE_HARNESS_TEST}" = none ]; then
+            echo "Template harness: none in this repository (TEMPLATE_HARNESS_TEST=none)"
+            exit 0
+          fi
+          if ! command -v python3 >/dev/null 2>&1; then
+            echo "::error::python3 is not on this runner; the template harness scripts need it and CI_REQUIRE_PYTHON3=1 allows no skip"
+            exit 1
+          fi
+          python3 --version
+          log="${RUNNER_TEMP:-/tmp}/template-harness.log"
+          set -o pipefail
+          rc=0
+          eval "go test -count=1 -v ${TEMPLATE_HARNESS_TEST}" 2>&1 | tee "$log" || rc=$?
+          if [ "$rc" -ne 0 ]; then
+            echo "::error::the template harness failed (go test exit $rc)"
+            exit 1
+          fi
+          if grep -qiE 'python3? (not found|missing|is not|absent)|no python3' "$log"; then
+            echo "::error::a template harness wrapper skipped for want of python3 although CI_REQUIRE_PYTHON3=1; make it read the flag (t.Fatalf in place of t.Skipf, ci-template v1.78)"
+            exit 1
+          fi
+          if grep -q 'no tests to run' "$log" || ! grep -q '^--- PASS' "$log"; then
+            echo "::error::TEMPLATE_HARNESS_TEST ran no test; its -run pattern matches no wrapper"
+            exit 1
+          fi
+          echo "Template harness: $(grep -c '^--- PASS' "$log") wrapper test(s) passed with python3"
+
+
+  # v1.80 (ci-template v1.80, Tenant Agent order 2026-12-03 15:33Z): secret
+  # scanning stays on the pull request, on its diff only. On a pull_request
+  # run it reads the commits the PR adds (the merge commit's second parent
+  # back to its first; the event's base and head when the checkout is not a
+  # merge), on a merge_group run the commits from the queue's base to its
+  # head, merges excluded. A pinned gitleaks release is downloaded and its
+  # SHA-256 checked before it runs; a mismatch fails the job. Any finding
+  # fails it, with the secret redacted. .gitleaks.toml and .gitleaksignore at
+  # the root are read; a change to either is reviewed like code. Hosted,
+  # read-only token, no credentials persisted.
+  # CUSTOMIZE (go-qrdb): the template's `diff` gate class is not one of
+  # ci_tiers_test.go's tiers, so the job is pr tier (no `if:` but the draft
+  # skip): on every event other than pull_request and merge_group it checks
+  # nothing out, scans nothing and passes, and CI Gate requires it on all.
+  gitleaks:
+    if: ${{ !github.event.pull_request.draft }}   # ruling 214: a draft PR runs no CI
+    name: Gitleaks [pull request diff]
+    runs-on: ubuntu-latest   # ruling 999: the literal hosted label, no host split
+    needs: [preflight]
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      DIFF_EVENT: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
+      GITLEAKS_VERSION: '8.30.1'
+      # sha256 of gitleaks_8.30.1_linux_x64.tar.gz, from the release's
+      # checksums file and the release asset digest, which agree.
+      GITLEAKS_SHA256: '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        if: ${{ env.DIFF_EVENT == 'true' }}
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # As in every job that runs curl: the forge credentials are masked
+      # before the first download. On a hosted runner it finds nothing.
+      - name: Mask the forge credentials
+        run: |
+          for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+            val=${!v:-}
+            [ -n "$val" ] || continue
+            echo "::add-mask::$val"
+            case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
+          done
+
+      - name: Not a pull request or merge group
+        if: ${{ env.DIFF_EVENT != 'true' }}
+        run: echo "gitleaks scans a pull request's or a merge group's diff; this ${GITHUB_EVENT_NAME} run has none, so nothing is scanned"
+
+      - name: Install gitleaks (pinned, checksum checked)
+        if: ${{ env.DIFF_EVENT == 'true' }}
+        run: |
+          set -euo pipefail
+          url="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSL --retry 3 --max-time 120 -o "$RUNNER_TEMP/gitleaks.tar.gz" "$url"
+          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/gitleaks.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/gitleaks"
+          tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP/gitleaks" gitleaks
+          "$RUNNER_TEMP/gitleaks/gitleaks" version
+
+      - name: gitleaks (the diff only)
+        if: ${{ env.DIFF_EVENT == 'true' }}
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          MQ_BASE: ${{ github.event.merge_group.base_sha }}
+          MQ_HEAD: ${{ github.event.merge_group.head_sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = merge_group ]; then
+            base=$MQ_BASE head=$MQ_HEAD
+          elif git rev-parse -q --verify 'HEAD^2' >/dev/null; then
+            base=$(git rev-parse 'HEAD^1') head=$(git rev-parse 'HEAD^2')
+          else
+            base=$PR_BASE head=$PR_HEAD
+          fi
+          if ! git cat-file -e "${base}^{commit}" 2>/dev/null || ! git cat-file -e "${head}^{commit}" 2>/dev/null; then
+            echo "::error::the diff's commits ($base..$head) are not in the checkout, so gitleaks cannot scan it"
+            exit 1
+          fi
+          echo "gitleaks: $(git rev-list --count --no-merges "$base..$head") commit(s) in $base..$head"
+          "$RUNNER_TEMP/gitleaks/gitleaks" git --no-banner --redact --exit-code 1 \
+            --log-opts="--no-merges $base..$head" .
+
   # v1.53 (the Tenant Agent's read of the Codex P1 on go-trusted-platform
   # #2311): a job output never carries a registry address. The LAN mask
   # registers each internal registry as a secret, and GitHub drops a job
@@ -3941,8 +4488,15 @@ jobs:
   # with a copy's path to check that copy.
   signatures:
     name: Signatures
+    # CUSTOMIZE (go-qrdb, v1.70 rollout): never on a held run (preflight's
+    # verdict `held`), in the form docker-build uses. automerge v13.6 counts a
+    # run as held only when every job but Preflight and CI Gate skipped; a
+    # Signatures job that ran on a held run made the run look not held, so
+    # removing needs-owner never restarted it. testdata/hold-tests.py holds
+    # the go-qrdb case.
+    needs: [preflight]
     runs-on: ubuntu-latest
-    if: ${{ !github.event.pull_request.draft }}
+    if: ${{ (needs.preflight.outputs.verdict != 'held') && !github.event.pull_request.draft }}   # ruling 214: a draft PR runs no CI
     timeout-minutes: 5
     permissions:
       contents: read
@@ -4063,7 +4617,8 @@ jobs:
     name: Row [one SPEC row per pull request]
     needs: [preflight]
     runs-on: ${{ fromJSON(needs.preflight.outputs.runner || '"ubuntu-latest"') }}   # v1.55: CI Gate's runner
-    if: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft }}
+    # v1.67: never on a held run (preflight's verdict `held`).
+    if: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft && needs.preflight.outputs.verdict != 'held' }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -4160,7 +4715,20 @@ jobs:
     # by its group, and the head that merges has its own run.
     # v1.64: a merge_group run keeps always() as a pull request does: the
     # queue must read a failing gate, never a skip, from a cancelled run.
-    if: ${{ (startsWith(github.event_name, 'pull_request') || github.event_name == 'merge_group') && always() || !cancelled() }}
+    # v1.67 (Tenant Agent order 2026-12-01 18:17Z): when the repository
+    # variable CI_MERGE_QUEUE is `true`, a pull request takes !cancelled():
+    # the queue's merge_group run, still on always(), is what guards main, so
+    # a cancelled PR run posts no gate and leaves nothing waiting.
+    # v1.73 (Tenant Agent order 2026-12-02 17:34Z, item 408): under the merge
+    # queue (CI_MERGE_QUEUE `true`) a draft pull request's run skips CI Gate
+    # instead of running it: preflight read the live PR, succeeded and held
+    # the run with a reason that starts `draft`. The ruleset requires the
+    # merge queue, a draft cannot enter it, and the queue's merge_group run
+    # (never held, gate on always()) is what guards main, so the skipped PR
+    # gate is never the one a merge uses. Marking the PR ready starts a run
+    # of its own (`ready_for_review`). With no merge queue a draft still
+    # fails CI Gate (v1.70): a skipped required check counts as passed.
+    if: ${{ ((github.event_name == 'merge_group' || (startsWith(github.event_name, 'pull_request') && vars.CI_MERGE_QUEUE != 'true')) && always() || !cancelled()) && !(github.event_name == 'pull_request' && vars.CI_MERGE_QUEUE == 'true' && needs.preflight.result == 'success' && needs.preflight.outputs.verdict == 'held' && startsWith(needs.preflight.outputs.hold, 'draft')) }}
     # CUSTOMIZE: the repo's job list. Add every CUSTOMIZE job here AND as a
     # check line below; remove none of the template's jobs.
     #
@@ -4169,9 +4737,31 @@ jobs:
     # (RESULT_*: ${{ needs.<job>.result }}), tagged to match its tier: pr,
     # code (every event but a docs-only PR, DS-3160), full or nightly. A matrix
     # job is ONE entry: needs.<job>.result is the aggregate over its legs.
-    needs: [preflight, row, docker-build, lint, lint-gates, image, coverage, coverage-merge, test-clusterproof, coverage-fts, test-tags, test-sdk, test-typescript, integration-cluster, integration-standalone, integration-features, fips, soak, clusterproof-soak, signatures]
+    needs: [preflight, row, docker-build, lint, lint-gates, image, coverage, coverage-merge, test-clusterproof, coverage-fts, test-tags, test-typescript, integration-cluster, integration-standalone, integration-features, fips, soak, clusterproof-soak, signatures, template-harness, gitleaks]
     steps:
+      # v1.70 (the Codex review of go-xkms #2518): a held pull request run (a
+      # draft, a conflict with the base, or a hold label; only a pull_request
+      # run is ever held, and preflight must have succeeded) passes only under
+      # a required merge queue, whose merge_group run is never held and
+      # guards main. Without CI_MERGE_QUEUE `true` it fails: a passing held
+      # gate would let an approved PR merge with no job run. automerge v13.6
+      # reads this step's name through the jobs API to know a run was held.
+      - name: Report a held run (v1.70)
+        id: held
+        if: ${{ github.event_name == 'pull_request' && needs.preflight.result == 'success' && needs.preflight.outputs.verdict == 'held' }}
+        env:
+          HOLD_REASON: ${{ needs.preflight.outputs.hold }}
+          MERGE_QUEUE: ${{ vars.CI_MERGE_QUEUE }}
+        run: |
+          if [ "${MERGE_QUEUE}" = true ]; then
+            echo "HELD ${HOLD_REASON:-held by preflight}: no job ran; the merge queue's run builds this PR before it reaches main. The run starts again when the hold clears (ready for review, a new push, the hold label removed)."
+            exit 0
+          fi
+          echo "HELD ${HOLD_REASON:-held by preflight}: no job ran, so CI Gate is not success: this repository requires no merge queue (CI_MERGE_QUEUE is not true), and nothing else would build this PR before it merges. The run starts again when the hold clears (ready for review, a new push, the hold label removed)."
+          exit 1
+
       - name: Fail closed on any non-success
+        if: ${{ steps.held.outcome == 'skipped' }}   # v1.70
         env:
           # ruling 214: a draft PR runs no CI, so its gate fails rather than pass on skips.
           DRAFT: ${{ github.event.pull_request.draft == true }}
@@ -4186,7 +4776,6 @@ jobs:
           RESULT_TEST_CLUSTERPROOF: ${{ needs.test-clusterproof.result }}
           RESULT_COVERAGE_FTS: ${{ needs.coverage-fts.result }}
           RESULT_TEST_TAGS: ${{ needs.test-tags.result }}
-          RESULT_TEST_SDK: ${{ needs.test-sdk.result }}
           RESULT_TEST_TYPESCRIPT: ${{ needs.test-typescript.result }}
           RESULT_INTEGRATION_CLUSTER: ${{ needs.integration-cluster.result }}
           RESULT_INTEGRATION_STANDALONE: ${{ needs.integration-standalone.result }}
@@ -4195,11 +4784,13 @@ jobs:
           RESULT_SOAK: ${{ needs.soak.result }}
           RESULT_CLUSTERPROOF_SOAK: ${{ needs.clusterproof-soak.result }}
           RESULT_SIGNATURES: ${{ needs.signatures.result }}
+          RESULT_TEMPLATE_HARNESS: ${{ needs.template-harness.result }}   # v1.78
+          RESULT_GITLEAKS: ${{ needs.gitleaks.result }}   # v1.80
           # The full tier is CI_FULL_TIER (v1.41): every event but a
-          # workflow_dispatch off main, a non-draft PR included; a docs-only
-          # PR and a web-only PR skip the full jobs, so FULL_TIER is false
-          # there. A job marked `full` may be skipped below only when it is
-          # not selected; a `pr` job may never be skipped.
+          # workflow_dispatch off main and (v1.67) a PR not labelled ci:full; a
+          # docs-only PR and a web-only PR skip the full jobs, so FULL_TIER is
+          # false there. A job marked `full` may be skipped below only when it
+          # is not selected; a `pr` job may never be skipped.
           FULL_TIER: ${{ env.CI_FULL_TIER == 'true' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' }}
           # v1.24: a `nightly` job runs on schedule and workflow_dispatch only.
           NIGHTLY: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
@@ -4214,12 +4805,26 @@ jobs:
           WEB_ONLY: ${{ needs.preflight.outputs.web_only }}
           # v1.55: the Row job runs on pull_request only (a `pull` job).
           PULL: ${{ github.event_name == 'pull_request' }}
+          # v1.76: false only on a ci:full PR whose diff misses INTEGRATION_PATTERN.
+          INTEGRATION_SEL: ${{ needs.preflight.outputs.integration_paths != 'false' }}
           # #1619: preflight's clusterproof output, true on a PR changing the
           # cluster proof's script or harness, false off pull_request. A
           # `clusterproof` job's skip is excused only when neither it nor
           # NIGHTLY selects the job.
           CLUSTERPROOF: ${{ needs.preflight.outputs.clusterproof }}
+          # v1.72: a push to main proven by a green merge_group run on the
+          # same commit skips its test jobs; non-nightly skips pass on it.
+          VERDICT: ${{ needs.preflight.outputs.verdict }}
+          # v1.80: on a merge_group run whose tree a green pull_request run of
+          # the queued PR recorded as tested (verdict `pr-proven`), these jobs skip and
+          # their skip passes on the proving PR run. The full tier, the build
+          # and every nightly or clusterproof rule are unchanged.
+          PR_PROVEN_JOBS: lint lint-gates image coverage coverage-merge test-clusterproof coverage-fts test-tags test-typescript integration-cluster template-harness
+          PROOF: ${{ needs.preflight.outputs.proof }}   # v1.72
         run: |
+          # v1.70: a held pull request run is `Report a held run (v1.70)`'s,
+          # and this step skips on it. A `held` verdict reaching this step
+          # (preflight failed) fails closed on its skipped jobs.
           if [ "$DRAFT" = "true" ]; then
             echo "FAIL draft pull request: no CI runs on a draft. Mark it ready, then push an empty commit to start its run."
             exit 1
@@ -4258,8 +4863,14 @@ jobs:
             case "$2" in
               success) echo "OK   $1";;
               skipped)
-                if [ "$3" = full ] && [ "${FULL_TIER}" != true ]; then
+                if [ "${VERDICT}" = proven ] && [ -n "${PROOF}" ] && [ "$3" != nightly ]; then
+                  echo "SKIP $1 (commit proven by merge_group run ${PROOF})"
+                elif [ "${VERDICT}" = pr-proven ] && [ -n "${PROOF}" ] && [[ " ${PR_PROVEN_JOBS} " == *" $1 "* ]]; then
+                  echo "SKIP $1 (same tree proven by pull request run ${PROOF})"
+                elif [ "$3" = full ] && [ "${FULL_TIER}" != true ]; then
                   echo "SKIP $1 (full tier not selected)"
+                elif [ "$3" = full ] && [ "${PULL}" = true ] && [ "${INTEGRATION_SEL}" != true ]; then
+                  echo "SKIP $1 (no changed file matches INTEGRATION_PATTERN)"
                 elif [ "$3" = pull ] && [ "${PULL}" != true ]; then
                   echo "SKIP $1 (pull request only)"
                 elif [ "$3" = nightly ] && [ "${NIGHTLY}" != true ]; then
@@ -4296,7 +4907,6 @@ jobs:
           check test-clusterproof "$RESULT_TEST_CLUSTERPROOF" code
           check coverage-fts "$RESULT_COVERAGE_FTS" code
           check test-tags "$RESULT_TEST_TAGS" code
-          check test-sdk "$RESULT_TEST_SDK" code
           check test-typescript "$RESULT_TEST_TYPESCRIPT" web
           check integration-cluster "$RESULT_INTEGRATION_CLUSTER" code
           check integration-standalone "$RESULT_INTEGRATION_STANDALONE" full
@@ -4305,4 +4915,6 @@ jobs:
           check soak "$RESULT_SOAK" nightly
           check clusterproof-soak "$RESULT_CLUSTERPROOF_SOAK" clusterproof
           check signatures "$RESULT_SIGNATURES" pr
+          check template-harness "$RESULT_TEMPLATE_HARNESS" code   # v1.78
+          check gitleaks "$RESULT_GITLEAKS" pr   # v1.80: scans on pull_request and merge_group, passes elsewhere
           exit $BAD

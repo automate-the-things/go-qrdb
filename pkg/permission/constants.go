@@ -276,6 +276,12 @@ const (
 	UsersRead Permission = "users:read"
 	// UsersUpdate grants access to update user account details.
 	UsersUpdate Permission = "users:update"
+	// UsersRecordLogin grants access to record a successful login of a user
+	// account: the LastAuth high-water mark alone, never another field. It
+	// is the tenant service ceremony's login write (embedded RecordLogin),
+	// distinct from UsersUpdate so a grant of it cannot authorize a full
+	// user update.
+	UsersRecordLogin Permission = "users:record_login"
 	// UsersDelete grants access to delete user accounts.
 	UsersDelete Permission = "users:delete"
 	// UsersList grants access to list user accounts.
@@ -1188,7 +1194,7 @@ var categories = []Category{
 		Name:  "User Management",
 		Group: "Management Services",
 		Permissions: []Permission{
-			UsersCreate, UsersRead, UsersUpdate, UsersDelete,
+			UsersCreate, UsersRead, UsersUpdate, UsersRecordLogin, UsersDelete,
 			UsersList, UsersEnable, UsersDisable,
 			UsersSuspend, UsersUnsuspend,
 			UsersGetByCertThumbprint, UsersAddCertBinding,

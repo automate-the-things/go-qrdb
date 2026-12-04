@@ -19,8 +19,8 @@
 # The image builds only ever exercise the ACCEPTING branch: the pinned digest
 # reports the pinned version. The rejecting branches are the reason the check
 # exists, so they are cases here. The check was once a substring (case-glob)
-# test for `Version: ${TRIVY_VERSION#v}`, which accepts `0.75.0-rc1`, `0.75.0-dev`
-# and `0.75.01` for a v0.75.0 pin; `--mutate` re-loosens the comparison in a
+# test for `Version: ${TRIVY_VERSION#v}`, which accepts `0.77.0-rc1`, `0.77.0-dev`
+# and `0.77.01` for a v0.77.0 pin; `--mutate` re-loosens the comparison in a
 # COPY of the script to prove the near-miss cases still catch it.
 #
 # The accepting fake prints trivy's real output format: its own version on an
@@ -93,41 +93,41 @@ expect() { # expect <accept|reject> <label> <pin>
 }
 
 echo "== real output, matching pin: must ACCEPT =="
-fake 'Version: 0.75.0'
-expect accept "0.75.0 vs pin v0.75.0" v0.75.0
-fake_db 0.75.0
-expect accept "0.75.0 with DB version lines vs pin v0.75.0" v0.75.0
-expect accept "0.75.0 vs bare pin 0.75.0" 0.75.0
+fake 'Version: 0.77.0'
+expect accept "0.77.0 vs pin v0.77.0" v0.77.0
+fake_db 0.77.0
+expect accept "0.77.0 with DB version lines vs pin v0.77.0" v0.77.0
+expect accept "0.77.0 vs bare pin 0.77.0" 0.77.0
 
 echo "== NEAR MISS: the substring hole. Must REJECT =="
-fake_db 0.75.0-rc1
-expect reject "0.75.0-rc1 vs pin v0.75.0  (prerelease)" v0.75.0
-fake_db 0.75.0-dev
-expect reject "0.75.0-dev vs pin v0.75.0  (dev build)" v0.75.0
-fake_db 0.75.01
-expect reject "0.75.01 vs pin v0.75.0  (suffix digit)" v0.75.0
-fake_db 10.75.0
-expect reject "10.75.0 vs pin v0.75.0  (prefix digit)" v0.75.0
+fake_db 0.77.0-rc1
+expect reject "0.77.0-rc1 vs pin v0.77.0  (prerelease)" v0.77.0
+fake_db 0.77.0-dev
+expect reject "0.77.0-dev vs pin v0.77.0  (dev build)" v0.77.0
+fake_db 0.77.01
+expect reject "0.77.01 vs pin v0.77.0  (suffix digit)" v0.77.0
+fake_db 10.77.0
+expect reject "10.77.0 vs pin v0.77.0  (prefix digit)" v0.77.0
 
 echo "== a different version: must REJECT =="
-fake_db 0.74.0
-expect reject "0.74.0 vs pin v0.75.0" v0.75.0
+fake_db 0.76.0
+expect reject "0.76.0 vs pin v0.77.0" v0.77.0
 
 echo "== unparseable / unreadable: must REJECT =="
 fake 'trivy, some format nobody documented'
-expect reject "output with no Version: line" v0.75.0
-fake 'Vulnerability DB:' '  Version: 0.75.0'
-expect reject "only an indented (database) Version: line" v0.75.0
-fake 'Version: 0.75.0' 'Version: 0.74.0'
-expect reject "two unindented Version: lines" v0.75.0
+expect reject "output with no Version: line" v0.77.0
+fake 'Vulnerability DB:' '  Version: 0.77.0'
+expect reject "only an indented (database) Version: line" v0.77.0
+fake 'Version: 0.77.0' 'Version: 0.76.0'
+expect reject "two unindented Version: lines" v0.77.0
 {
 	echo '#!/bin/sh'
 	echo 'exit 3'
 } > "$work/bin/trivy"
 chmod +x "$work/bin/trivy"
-expect reject "trivy --version exits non-zero" v0.75.0
+expect reject "trivy --version exits non-zero" v0.77.0
 rm -f "$work/bin/trivy"
-expect reject "trivy binary absent" v0.75.0
+expect reject "trivy binary absent" v0.77.0
 
 echo ""
 echo "passed ${pass}, failed ${fail}"

@@ -52,7 +52,7 @@ const webOnlyRead = "needs.preflight.outputs.web_only != 'true'"
 // webOnlySkipJobs are the jobs in ci-gate's needs a web-only pull request
 // skips: every Go, integration, coverage and fips job.
 var webOnlySkipJobs = []string{
-	"image", "coverage", "coverage-merge", "test-clusterproof", "coverage-fts", "test-tags", "test-sdk",
+	"image", "coverage", "coverage-merge", "test-clusterproof", "coverage-fts", "test-tags",
 	"integration-cluster", "integration-standalone", "integration-features", "fips",
 }
 
@@ -61,6 +61,7 @@ var webOnlySkipJobs = []string{
 // clusterproof-soak have their own selection).
 var webOnlyRunJobs = []string{
 	"preflight", "row", "docker-build", "lint", "lint-gates", "test-typescript", "signatures", "soak", "clusterproof-soak",
+	"template-harness",
 }
 
 // goTestsReadingTypeScript pins every Go test file outside test/buildgates
@@ -149,18 +150,8 @@ func webOnlyProblems(wf ciWorkflow) []string {
 			problems = append(problems, "job "+name+"'s `if:` reads web_only: a web-only pull request must run it")
 		}
 	}
-	gosec := false
-	for _, s := range wf.Jobs["lint"].Steps {
-		if strings.Contains(s.Run, "make gosec gosec-sdk") {
-			gosec = true
-			if !strings.Contains(s.If, webOnlyRead) {
-				problems = append(problems, "lint's gosec step does not read web_only: a web-only pull request would scan unchanged Go")
-			}
-		}
-	}
-	if !gosec {
-		problems = append(problems, "lint has no gosec step")
-	}
+	// ci-template v1.80 moved gosec to the nightly scans (scans.yml); the
+	// hermetic-gate test (deps_check_tier_test.go) refuses it in ci.yml.
 	if got := tierCondition(wf.Jobs["test-typescript"].If); got != webTierIf {
 		problems = append(problems, "test-typescript's `if:` is "+strconv.Quote(got)+", not the web-tier condition "+strconv.Quote(webTierIf))
 	}

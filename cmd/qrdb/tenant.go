@@ -219,7 +219,7 @@ be named the SO, by its username and key together.`,
 	cmd.Flags().StringVar(&soCSRFile, "so-csr", "", "The SO's PEM certificate signing request")
 	cmd.Flags().StringVar(&soCertFile, "so-cert", "", "The SO's own PEM certificate (must chain to --trust-anchors)")
 	cmd.Flags().StringVar(&soChainFile, "so-chain", "", "Optional PEM intermediates for --so-cert")
-	bindPINInput(cmd, &soPin, "so-pin", "SO PIN (the second factor the SO gate asks for)")
+	bindPINInput(cmd, &soPin, "so-pin", PINNameTenantSO)
 	cmd.Flags().StringVar(&outDir, "out", "", "Also write the admin's certificate to this directory as admin-cert.pem, and the SO's as so-cert.pem")
 	cmd.MarkFlagsMutuallyExclusive("admin-csr", "admin-cert")
 	cmd.MarkFlagsOneRequired("admin-csr", "admin-cert")

@@ -97,6 +97,9 @@ func (t *Transport) CreateTenant(ctx context.Context, req *transport.CreateTenan
 	if t.closed.Load() {
 		return nil, &transport.ClosedError{}
 	}
+	if err := transport.RefuseConsumedPINs("CreateTenant", req); err != nil {
+		return nil, err
+	}
 	ctx, err := t.guardSecret(ctx, req)
 	if err != nil {
 		return nil, err
