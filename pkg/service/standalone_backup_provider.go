@@ -3,6 +3,8 @@ package service
 import (
 	"bytes"
 	"context"
+	"crypto/cipher"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -19,6 +21,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
+	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 )
 
@@ -327,6 +330,9 @@ type LocalUnitProvider struct {
 	// onCaptureWait, when set (tests), runs as Capture is about to wait
 	// for serial.
 	onCaptureWait func()
+	// tenantKeys resolves a strict tenant's unit key; nil holds every
+	// tenant unit under the operator envelope.
+	tenantKeys TenantUnitKeyFunc
 }
 
 // NewLocalUnitProvider builds the provider over a node-wide write fence, the
@@ -342,6 +348,48 @@ func NewLocalUnitProvider(fence BackupFence, sources func(ctx context.Context, c
 func (p *LocalUnitProvider) WithSerial(serial *sync.Mutex) *LocalUnitProvider {
 	p.serial = serial
 	return p
+}
+
+// UnitKeyHolderTenant is backupManifestUnit.KeyHolder for a unit whose DEK
+// is wrapped by its tenant's own barrier key: a strict-isolation tenant's
+// unit (owner decision DS-11434). The operator's keywrap key never wraps
+// that DEK, so the operator key alone does not open the unit.
+const UnitKeyHolderTenant = "tenant"
+
+// TenantUnitKey is the key a strict-isolation tenant's backup unit is held
+// under: its tenant barrier, unsealed only by the tenant's credential. Wrap
+// and Unwrap seal a unit DEK; KeyID names the key (never its material) for
+// the backup's manifest.
+type TenantUnitKey struct {
+	KeyID  string
+	Wrap   func(dek []byte) ([]byte, error)
+	Unwrap func(wrapped []byte) ([]byte, error)
+}
+
+// TenantUnitKeyFunc returns tenantID's key when the tenant's effective
+// isolation is strict, nil when it is not. A strict tenant whose key the
+// node cannot use (its barrier sealed or absent) is an error.
+type TenantUnitKeyFunc func(ctx context.Context, tenantID string) (*TenantUnitKey, error)
+
+// StandaloneTenantKeys is implemented by a StandaloneUnitProvider whose
+// tenants can be strict: the backup asks it for each tenant unit's key.
+type StandaloneTenantKeys interface {
+	TenantKey(ctx context.Context, tenantID string) (*TenantUnitKey, error)
+}
+
+// WithTenantKeys resolves strict tenants' unit keys through keys.
+func (p *LocalUnitProvider) WithTenantKeys(keys TenantUnitKeyFunc) *LocalUnitProvider {
+	p.tenantKeys = keys
+	return p
+}
+
+// TenantKey implements StandaloneTenantKeys: nil (no strict tenant) when
+// no key source is attached.
+func (p *LocalUnitProvider) TenantKey(ctx context.Context, tenantID string) (*TenantUnitKey, error) {
+	if p.tenantKeys == nil {
+		return nil, nil
+	}
+	return p.tenantKeys(ctx, tenantID)
 }
 
 // Units lists the node's units.
@@ -1465,6 +1513,9 @@ func (s *BackupService) createStandaloneBackup(ctx context.Context, opts BackupO
 			opts.Encryption = EncryptionAES256
 			break
 		}
+		if err := s.refuseStrictPlaintext(ctx, opts); err != nil {
+			return nil, err
+		}
 		return nil, &BackupEncryptionRequiredError{}
 	case opts.Encryption != EncryptionAES256:
 		return nil, &BackupInvalidEncryptionError{Encryption: string(opts.Encryption)}
@@ -1486,6 +1537,21 @@ func (s *BackupService) createStandaloneBackup(ctx context.Context, opts BackupO
 	envSetup, err := s.prepareEnvelope(ctx, opts)
 	if err != nil {
 		return nil, err
+	}
+	// A strict-isolation tenant's unit is held under the tenant's own key
+	// (DS-11434): a strict tenant whose key this node cannot use refuses
+	// the backup before any unit is captured.
+	tenantKeys := make(map[string]*TenantUnitKey)
+	for _, u := range units {
+		if u.Kind != BackupUnitTenant {
+			continue
+		}
+		if _, done := tenantKeys[u.TenantID]; done {
+			continue
+		}
+		if tenantKeys[u.TenantID], err = s.tenantUnitKey(ctx, u.TenantID); err != nil {
+			return nil, err
+		}
 	}
 
 	start := time.Now()
@@ -1524,9 +1590,24 @@ func (s *BackupService) createStandaloneBackup(ctx context.Context, opts BackupO
 		return fail(err)
 	}
 	unitEnv := make([]*envelopeSetup, len(capture.Units))
+	unitKeys := make([]*TenantUnitKey, len(capture.Units))
 	for i, uc := range capture.Units {
 		if uc.Unit.Kind != BackupUnitTenant {
 			unitEnv[i] = envSetup
+			continue
+		}
+		key, known := tenantKeys[uc.Unit.TenantID]
+		if !known {
+			// A tenant a whole-node capture found at its fence.
+			if key, err = s.tenantUnitKey(ctx, uc.Unit.TenantID); err != nil {
+				return fail(err)
+			}
+		}
+		if key != nil {
+			if unitEnv[i], err = tenantEnvelope(key, uc.Unit.TenantID); err != nil {
+				return fail(err)
+			}
+			unitKeys[i] = key
 			continue
 		}
 		if unitEnv[i], err = s.prepareEnvelope(ctx, opts); err != nil {
@@ -1565,6 +1646,10 @@ func (s *BackupService) createStandaloneBackup(ctx context.Context, opts BackupO
 			return fail(err)
 		}
 		manifestUnits[len(manifestUnits)-1].SharedStore = uc.Unit.SharedStore
+		if unitKeys[i] != nil {
+			manifestUnits[len(manifestUnits)-1].KeyHolder = UnitKeyHolderTenant
+			manifestUnits[len(manifestUnits)-1].KeyID = unitKeys[i].KeyID
+		}
 	}
 	if len(opts.Tenants) == 0 && len(opts.Databases) == 0 && capture.AuditOffset > 0 {
 		if err := seal(envSetup, backupUnitAudit, "", nil, capture.Audit, nil); err != nil {
@@ -1691,7 +1776,17 @@ func (s *BackupService) restoreStandaloneBackup(ctx context.Context, opts Restor
 				Err: &BackupChecksumMismatchError{Expected: mu.Digest, Actual: shardDigest(stored)}}
 		}
 		unitGCM := gcm
-		if mu.Kind == BackupUnitTenant {
+		switch {
+		case mu.Kind == BackupUnitTenant && mu.KeyHolder == UnitKeyHolderTenant:
+			// Only the tenant's own key opens a strict tenant's unit; the
+			// operator key is never tried (DS-11434).
+			var uerr error
+			if unitGCM, uerr = s.openTenantUnitKey(ctx, mu); uerr != nil {
+				return nil, uerr
+			}
+		case mu.KeyHolder != "":
+			return nil, &BackupManifestInvalidError{BackupID: opts.BackupID}
+		case mu.Kind == BackupUnitTenant:
 			tenantEntry := *entry
 			env := *entry.envelope
 			env.WrappedDEK = mu.WrappedDEK
@@ -1708,6 +1803,13 @@ func (s *BackupService) restoreStandaloneBackup(ctx context.Context, opts Restor
 		return pt, nil
 	}
 
+	if opts.AllowPlaintext {
+		for _, u := range selected {
+			if mu := byName[u.Name()]; mu.KeyHolder == UnitKeyHolderTenant {
+				return nil, &BackupStrictTenantPlaintextError{TenantID: mu.TenantID}
+			}
+		}
+	}
 	plaintexts := make([][]byte, len(selected))
 	for i, u := range selected {
 		if plaintexts[i], err = open(byName[u.Name()]); err != nil {
@@ -1756,4 +1858,94 @@ func (s *BackupService) restoreStandaloneBackup(ctx context.Context, opts Restor
 	}
 	result.Duration = time.Since(start)
 	return result, nil
+}
+
+// tenantUnitKey returns tenantID's strict-isolation key from the node's
+// units, nil for a tenant that is not strict (or a node with no tenant key
+// source). A failure to resolve it is a *BackupTenantKeyUnavailableError.
+func (s *BackupService) tenantUnitKey(ctx context.Context, tenantID string) (*TenantUnitKey, error) {
+	keys, ok := s.units.(StandaloneTenantKeys)
+	if !ok {
+		return nil, nil
+	}
+	key, err := keys.TenantKey(ctx, tenantID)
+	if err != nil {
+		var unavailable *BackupTenantKeyUnavailableError
+		if errors.As(err, &unavailable) {
+			return nil, err
+		}
+		return nil, &BackupTenantKeyUnavailableError{TenantID: tenantID, Err: err}
+	}
+	if key != nil && (key.Wrap == nil || key.Unwrap == nil) {
+		return nil, &BackupTenantKeyUnavailableError{TenantID: tenantID}
+	}
+	return key, nil
+}
+
+// refuseStrictPlaintext refuses a plaintext backup request whose scope
+// holds a strict-isolation tenant with *BackupStrictTenantPlaintextError.
+func (s *BackupService) refuseStrictPlaintext(ctx context.Context, opts BackupOptions) error {
+	all, err := s.units.Units(ctx)
+	if err != nil {
+		return &BackupCreateError{Err: err}
+	}
+	units, err := selectUnits(all, opts.Tenants, opts.Databases)
+	if err != nil {
+		return err
+	}
+	for _, u := range units {
+		if u.Kind != BackupUnitTenant {
+			continue
+		}
+		key, err := s.tenantUnitKey(ctx, u.TenantID)
+		if err != nil {
+			return err
+		}
+		if key != nil {
+			return &BackupStrictTenantPlaintextError{TenantID: u.TenantID}
+		}
+	}
+	return nil
+}
+
+// tenantEnvelope draws a strict tenant unit's DEK and wraps it under the
+// tenant's own key: the operator's keywrap key never sees it.
+func tenantEnvelope(key *TenantUnitKey, tenantID string) (*envelopeSetup, error) {
+	dek := make([]byte, dekLength)
+	if _, err := io.ReadFull(rand.Reader, dek); err != nil {
+		return nil, &BackupCreateError{Err: err}
+	}
+	defer secure.Wipe(dek)
+	gcm, err := newShardGCM(dek)
+	if err != nil {
+		return nil, &BackupCreateError{Err: err}
+	}
+	wrapped, err := key.Wrap(dek)
+	if err != nil {
+		return nil, &BackupTenantKeyUnavailableError{TenantID: tenantID, Err: err}
+	}
+	return &envelopeSetup{gcm: gcm, wrappedDEK: wrapped}, nil
+}
+
+// openTenantUnitKey unwraps a strict tenant unit's DEK through the
+// tenant's key on this node; a node that holds no key for the tenant, or
+// another key, cannot open it.
+func (s *BackupService) openTenantUnitKey(ctx context.Context, mu backupManifestUnit) (cipher.AEAD, error) {
+	key, err := s.tenantUnitKey(ctx, mu.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	if key == nil {
+		return nil, &BackupTenantKeyUnavailableError{TenantID: mu.TenantID, Err: errors.New("no strict-isolation tenant key for it on this node")}
+	}
+	dek, err := key.Unwrap(mu.WrappedDEK)
+	if err != nil {
+		return nil, &BackupTenantKeyUnavailableError{TenantID: mu.TenantID, Err: errors.New("the tenant's key does not open the unit")}
+	}
+	defer secure.Wipe(dek)
+	gcm, err := newShardGCM(dek)
+	if err != nil {
+		return nil, &BackupTenantKeyUnavailableError{TenantID: mu.TenantID, Err: err}
+	}
+	return gcm, nil
 }

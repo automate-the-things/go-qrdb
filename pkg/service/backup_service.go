@@ -240,6 +240,12 @@ type backupManifestUnit struct {
 	Artifact    uint64 `json:"artifact"`
 	Digest      string `json:"digest"`
 	WrappedDEK  []byte `json:"wrapped_dek,omitempty"`
+	// KeyHolder is UnitKeyHolderTenant when WrappedDEK is wrapped by the
+	// tenant's own barrier key (a strict-isolation tenant, DS-11434), empty
+	// when the operator's keywrap key wraps it. KeyID then names the
+	// tenant key (its sealing strategy), never key material.
+	KeyHolder string `json:"key_holder,omitempty"`
+	KeyID     string `json:"key_id,omitempty"`
 }
 
 // manifestAlgorithm is the sole algorithm backupManifest.Algorithm ever

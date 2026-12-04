@@ -830,6 +830,13 @@ var backupRules = []rule{
 	as(&service.BackupEmptyIDError{}, InvalidArgument),
 	as(&service.BackupEncryptionKeyRequiredError{}, InvalidArgument),
 	as(&service.BackupEncryptionRequiredError{}, InvalidArgument),
+	// A strict-isolation tenant's unit never leaves its tenant key: a
+	// plaintext backup or a plaintext opt-in restore covering one is the
+	// tenant's isolation policy refusing it (DS-11434), and a node whose
+	// tenant barrier is sealed or absent cannot open one until the tenant
+	// unseals it.
+	as(&service.BackupStrictTenantPlaintextError{}, FailedPrecondition),
+	as(&service.BackupTenantKeyUnavailableError{}, FailedPrecondition),
 	// The caller did not opt in (RestoreOptions.AllowPlaintext /
 	// allow_plaintext) to restore a backup whose stored state is
 	// plaintext -- the explicit-override discipline CreateBackup's own

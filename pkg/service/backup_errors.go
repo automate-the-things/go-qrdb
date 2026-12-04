@@ -75,6 +75,44 @@ func (e *BackupEncryptionRequiredError) Error() string {
 	return "service: backups are encrypted by default (aes256); supply a key reference, or explicitly request encryption \"none\""
 }
 
+// BackupStrictTenantPlaintextError is returned when a standalone backup or
+// restore request would take a strict-isolation tenant's unit to
+// plaintext: a backup with encryption "none" (or no key reference), or a
+// restore with the plaintext opt-in (AllowPlaintext / allow_plaintext),
+// whose scope holds the tenant. A strict tenant's unit stays under the
+// tenant's own key (owner decision DS-11434).
+type BackupStrictTenantPlaintextError struct {
+	TenantID string
+}
+
+// Error returns a human-readable description.
+func (e *BackupStrictTenantPlaintextError) Error() string {
+	return "service: tenant " + e.TenantID + " is strict-isolation; its backup unit stays encrypted under the tenant's key and is never plaintext"
+}
+
+// BackupTenantKeyUnavailableError is returned when a strict-isolation
+// tenant's unit, held under the tenant's own key, cannot be captured or
+// opened on this node: the tenant's barrier is sealed or absent, or its
+// key is not the one that wrapped the unit. The operator key is never
+// tried in its place; the tenant unseals its barrier and the request is
+// run again.
+type BackupTenantKeyUnavailableError struct {
+	TenantID string
+	Err      error
+}
+
+// Error returns a human-readable description.
+func (e *BackupTenantKeyUnavailableError) Error() string {
+	msg := "service: tenant " + e.TenantID + "'s backup unit is held under the tenant's key, which this node cannot use"
+	if e.Err != nil {
+		msg += ": " + e.Err.Error()
+	}
+	return msg
+}
+
+// Unwrap returns the underlying cause.
+func (e *BackupTenantKeyUnavailableError) Unwrap() error { return e.Err }
+
 // BackupDecryptionFailedError is returned when a backup's envelope cannot
 // be processed: resolving its keywrap.Provider failed (an unregistered
 // KeyProviderID, at either create or restore time), or wrapping or
