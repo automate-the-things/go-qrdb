@@ -1428,9 +1428,12 @@ func (f *RaftBackendFactory) planStart(ctx context.Context, tenantID, db string,
 			return nil, &RaftBackendError{TenantID: tenantID, Database: db, Op: "placement-lookup", Err: err}
 		}
 	}
-	if nodeScoped {
+	if nodeScoped && dedicatedWAL {
 		// The per-tenant-KEY WAL needs a tenant key; a prefix tenant has none.
-		dedicatedWAL = false
+		// The shard does not start: a database that asked for its own WAL is
+		// never silently moved onto the shared, node-keyed one.
+		return nil, &RaftBackendError{TenantID: tenantID, Database: db, Op: "dedicated-wal",
+			Err: &database.TenantWALUnavailableError{TenantID: tenantID, ShardID: shardID, Err: database.ErrDedicatedWALNoTenantKey}}
 	}
 	if !nodeScoped && f.isolation != nil {
 		// A volume tenant's group log always lives under its own key and root.
