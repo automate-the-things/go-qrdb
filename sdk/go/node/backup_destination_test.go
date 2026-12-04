@@ -28,19 +28,31 @@ func localDestination(path string) *qrdbconfig.ObjstoreConfig {
 // SDK route: a node opened over cfg.Backup.Destination writes its backups
 // to that repository, and a fresh node (new data dir) over the same
 // destination lists, reads and verifies them.
+// standaloneBackupKeyRef names the key file standaloneBackupKey writes.
+const standaloneBackupKeyRef = "backup.key"
+
+// standaloneBackupKey writes the software key-wrap provider's key file
+// standaloneBackupKeyRef into a fresh key directory and returns the server
+// options that point a node at it. A standalone backup is always encrypted,
+// so every standalone CreateBackup in these tests names that key.
+func standaloneBackupKey(t *testing.T) []server.ServerOption {
+	t.Helper()
+	keyDir := t.TempDir()
+	key := make([]byte, 32)
+	for i := range key {
+		key[i] = byte(i + 7)
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(keyDir, standaloneBackupKeyRef), key, 0o600))
+	return []server.ServerOption{server.WithKeyDir(keyDir)}
+}
+
 func TestBackupDestination_NodeWritesAndSecondNodeReads(t *testing.T) {
 	ctx := context.Background()
 	destination := filepath.Join(t.TempDir(), "repo")
 
 	// A standalone backup is always encrypted: the software key-wrap
 	// provider's key file, shared by both nodes.
-	keyDir := t.TempDir()
-	key := make([]byte, 32)
-	for i := range key {
-		key[i] = byte(i + 7)
-	}
-	require.NoError(t, os.WriteFile(filepath.Join(keyDir, "backup.key"), key, 0o600))
-	serverOpts := []server.ServerOption{server.WithKeyDir(keyDir)}
+	serverOpts := standaloneBackupKey(t)
 
 	cfg := newTenantIsolationConfig(t)
 	cfg.Backup.Destination = localDestination(destination)

@@ -543,28 +543,32 @@ func (p *LocalUnitProvider) RestoreUnit(ctx context.Context, unit BackupUnit, da
 		return err
 	}
 	for _, src := range srcs {
-		if src.Unit.Name() != unit.Name() {
-			continue
+		if src.Unit.Name() == unit.Name() {
+			return restoreSource(ctx, src, unit.Databases, data, p.fence)
 		}
-		// A tenant the sources call created for this restore is removed
-		// again on any failure from here on -- the dedicated-store refusal,
-		// the fence, the import or the catalog record -- so a restore that
-		// does not complete leaves no tenant behind and a retry finds the
-		// target empty.
-		if src.Created && src.Discard != nil {
-			defer func() {
-				if err != nil {
-					err = discardCreated(ctx, src, err)
-				}
-			}()
-		}
-		src.Unit.Databases = unit.Databases
-		if err := refuseDedicated(src); err != nil {
-			return err
-		}
-		return loadUnit(ctx, src, data, p.fence)
 	}
 	return &BackupUnitNotFoundError{Unit: unit.Name()}
+}
+
+// restoreSource imports data into src, the target of a unit restore that
+// selects databases (all of them when empty). A tenant the sources call
+// created for this restore is removed again on any failure from here on --
+// the dedicated-store refusal, the fence, the import or the catalog record
+// -- so a restore that does not complete leaves no tenant behind and a retry
+// finds the target empty.
+func restoreSource(ctx context.Context, src StandaloneUnitSource, databases []string, data []byte, fence BackupFence) (err error) {
+	if src.Created && src.Discard != nil {
+		defer func() {
+			if err != nil {
+				err = discardCreated(ctx, src, err)
+			}
+		}()
+	}
+	src.Unit.Databases = databases
+	if err := refuseDedicated(src); err != nil {
+		return err
+	}
+	return loadUnit(ctx, src, data, fence)
 }
 
 // discardCreatedTimeout bounds the removal of a tenant a failed restore
