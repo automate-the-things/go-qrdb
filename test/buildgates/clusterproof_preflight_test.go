@@ -55,8 +55,10 @@ func preflightScript(t *testing.T) (string, map[string]string) {
 }
 
 // runPreflight runs the diff step with a git whose `diff` prints files and
-// exits with diffRC, and returns the step's GITHUB_OUTPUT and stdout.
-func runPreflight(t *testing.T, files string, diffRC string) (string, string) {
+// exits with diffRC, and returns the step's GITHUB_OUTPUT and stdout. Each
+// extra KEY=value is appended to the environment, so it overrides a default
+// (exec keeps the last value of a duplicate key).
+func runPreflight(t *testing.T, files string, diffRC string, extra ...string) (string, string) {
 	t.Helper()
 	script, wfEnv := preflightScript(t)
 	dir := t.TempDir()
@@ -85,9 +87,12 @@ func runPreflight(t *testing.T, files string, diffRC string) (string, string) {
 		"CI_FULL_LABEL=false",
 		"DOCS_ONLY_PATTERN=" + wfEnv["DOCS_ONLY_PATTERN"],
 		"CLUSTERPROOF_PATTERN=" + wfEnv["CLUSTERPROOF_PATTERN"],
+		"WEB_ONLY_PATTERN=" + wfEnv["WEB_ONLY_PATTERN"],
+		"WEB_GO_PATTERN=" + wfEnv["WEB_GO_PATTERN"],
 		"STUB_FILES=" + files,
 		"STUB_RC=" + diffRC,
 	}
+	cmd.Env = append(cmd.Env, extra...)
 	stdout, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("preflight diff step: %v\n%s", err, stdout)

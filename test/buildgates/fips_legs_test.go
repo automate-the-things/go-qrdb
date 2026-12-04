@@ -42,7 +42,10 @@ const (
 	fipsMinutesEnv = "${{ matrix.minutes }}"
 	// fipsBudget is the step's go test per-package budget: the leg's limit
 	// less 5 minutes, so a runaway package is named before the leg is killed.
-	fipsBudget = "GOTEST_TIMEOUT=$((FIPS_LEG_MINUTES - 5))m"
+	// ci-template v1.80 sets it through a GOTEST override with no -race: every
+	// package already runs under -race in the coverage legs, and the FIPS legs
+	// prove the FIPS 140-3 mode (GOFIPS140=latest GODEBUG=fips140=only).
+	fipsBudget = "GOTEST='go test -count=1 -v -timeout=$((FIPS_LEG_MINUTES - 5))m'"
 	// fipsLegCeiling is the most minutes any leg may run: a hosted job's.
 	fipsLegCeiling = jobMinutesCeiling
 
@@ -103,6 +106,10 @@ func fipsJobProblems(body []byte, legs []string) []string {
 			problems = append(problems, fipsJob+"'s step "+strconv.Quote(s.Name)+" does not set go test's "+
 				"per-package budget inside the leg's limit; want env FIPS_LEG_MINUTES: "+fipsMinutesEnv+
 				" and "+fipsBudget)
+		}
+		if strings.Contains(s.Run, "-race") {
+			problems = append(problems, fipsJob+"'s step "+strconv.Quote(s.Name)+" runs under -race; ci-template v1.80 "+
+				"runs the FIPS legs without it (the coverage legs run every package under -race)")
 		}
 	}
 	if runs != 1 {
@@ -381,7 +388,7 @@ const fipsJobFixture = `jobs:
         env:
           FIPS_LEG: ${{ matrix.leg }}
           FIPS_LEG_MINUTES: ${{ matrix.minutes }}
-        run: make test-fips-leg FIPS_LEG='$FIPS_LEG' GOTEST_TIMEOUT=$((FIPS_LEG_MINUTES - 5))m
+        run: make test-fips-leg FIPS_LEG='$FIPS_LEG' GOTEST='go test -count=1 -v -timeout=$((FIPS_LEG_MINUTES - 5))m'
 `
 
 func TestFIPSLegs_JobProblems(t *testing.T) {
@@ -405,7 +412,10 @@ func TestFIPSLegs_JobProblems(t *testing.T) {
 		{"fixed limit", "timeout-minutes: ${{ matrix.minutes }}", "timeout-minutes: 45", "timeout-minutes is \"45\""},
 		{"fail-fast", "fail-fast: false", "fail-fast: true", "fail-fast: false"},
 		{"fixed leg", "FIPS_LEG='$FIPS_LEG'", "FIPS_LEG=a", "does not run the matrix's leg"},
-		{"fixed budget", "GOTEST_TIMEOUT=$((FIPS_LEG_MINUTES - 5))m", "GOTEST_TIMEOUT=40m", "per-package budget"},
+		{"fixed budget", "-timeout=$((FIPS_LEG_MINUTES - 5))m", "-timeout=40m", "per-package budget"},
+		// v1.79's GOTEST_TIMEOUT kept the Makefile's -race GOTEST.
+		{"default GOTEST", "GOTEST='go test -count=1 -v -timeout=$((FIPS_LEG_MINUTES - 5))m'", "GOTEST_TIMEOUT=$((FIPS_LEG_MINUTES - 5))m", "per-package budget"},
+		{"under -race", "go test -count=1 -v", "go test -race -count=1 -v", "runs under -race"},
 		{"no minutes env", "          FIPS_LEG_MINUTES: ${{ matrix.minutes }}\n", "", "per-package budget"},
 		{"no leg step", "make test-fips-leg", "make test", "0 steps running"},
 	}

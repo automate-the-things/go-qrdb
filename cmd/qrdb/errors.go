@@ -249,7 +249,7 @@ func (e *EmbeddedBarrierError) Unwrap() error {
 	return e.Err
 }
 
-// PINsNotAllowedError is returned when --so-pin or --user-pin is
+// PINsNotAllowedError is returned when an SO PIN or user PIN source is
 // supplied for a barrier strategy that has no PIN store (strategy
 // "none" is identity passthrough; there is nothing to protect). The
 // shape matches the sibling CLIs (xkmsctl, quicbaas, platformctl) per
@@ -261,7 +261,42 @@ type PINsNotAllowedError struct {
 
 // Error returns a human-readable description.
 func (e *PINsNotAllowedError) Error() string {
-	return "qrdb: barrier " + e.Op + ": --so-pin/--user-pin are not allowed when --barrier-strategy=" + e.Strategy
+	return "qrdb: barrier " + e.Op + ": an SO PIN or user PIN source (--so-pin-file/--so-pin-stdin/--user-pin-file/--user-pin-stdin) is not allowed when --barrier-strategy=" + e.Strategy
+}
+
+// PINInputError reports a PIN source that was refused or unreadable:
+// a PIN file that is not a regular file, not owned by the caller or
+// readable by group/other, an empty PIN, or a read failure. The PIN
+// bytes are never part of the message.
+type PINInputError struct {
+	Which  string
+	Source string
+	Reason string
+	// Err is the underlying cause when one is matchable, such as
+	// context.Canceled when a signal aborts the prompt. It never
+	// carries PIN bytes.
+	Err error
+}
+
+// Unwrap returns the underlying cause, if any.
+func (e *PINInputError) Unwrap() error { return e.Err }
+
+// Error implements error.
+func (e *PINInputError) Error() string {
+	return "qrdb: " + e.Which + " from " + e.Source + ": " + e.Reason
+}
+
+// PINSourceMissingError reports a required PIN with no source: no
+// --<pin>-file, no --<pin>-stdin and stdin is not a terminal, so the
+// no-echo prompt cannot run. The CLI never blocks on a prompt here.
+type PINSourceMissingError struct {
+	Which string
+	Flag  string
+}
+
+// Error implements error.
+func (e *PINSourceMissingError) Error() string {
+	return "qrdb: " + e.Which + " required: stdin is not a terminal; pass --" + e.Flag + "-file PATH or --" + e.Flag + "-stdin"
 }
 
 // UserAbortError is returned when an interactive operator declines a
