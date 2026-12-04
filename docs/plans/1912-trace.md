@@ -66,3 +66,16 @@ is dropped then, so a later unseal or registration re-opens as before. The
 three paths above call `CloseFenced`; `Close` stays unfenced for the
 seal enforcer, the pause resume and the encryption migration, which seal or
 guard the barrier themselves and rely on the lazy rebuild afterwards.
+
+## Move abort after a failed source close (#1921 review)
+
+A move-source close (`CloseTenantStores`) that fails after the Host closed,
+the Host close or the barrier close after it, leaves the barrier registered.
+The uncopied abort (`MoveStepRunner.abortUncopied`) then finds the tenant
+open in the barrier registry and skips its reopen, so nothing called `Attach`
+and the fence lasted until a restart. The failed close now undoes itself
+before it releases the move hold: `reattachMoveSourceHost` re-attaches the
+Host (which lifts the fence), and if that `Attach` fails it lifts the fence
+with `TenantHostRegistry.Unfence` so the next request rebuilds the Host. No
+barrier is registered again. A close that succeeds hands the tenant over and
+keeps it fenced on the source until the move's reopen.

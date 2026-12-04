@@ -464,6 +464,15 @@ func (r *TenantHostRegistry) Fenced(tenantID string) bool {
 	return ok
 }
 
+// Unfence lifts a CloseFenced fence without building the Host: the next
+// Services call rebuilds it. A move whose source close failed calls it when
+// its re-attach fails, so the tenant is not left fenced until a restart.
+func (r *TenantHostRegistry) Unfence(tenantID string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.fenced, tenantID)
+}
+
 // CloseAll stops and closes every live per-tenant Host. Errors are joined so a
 // single failing Host does not prevent the rest from closing.
 func (r *TenantHostRegistry) CloseAll() error {

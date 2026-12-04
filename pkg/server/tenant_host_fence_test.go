@@ -98,19 +98,21 @@ func (b *failingCloseBarriers) ReopenVolumeTenant(ctx context.Context, tenantID 
 func TestTenantHostFence_MoveSourceClose(t *testing.T) {
 	reg, _, hostReg := newFenceTestHosts(t)
 	ctx := context.Background()
-	closer, err := NewMoveStoreCloser(nil, &failingCloseBarriers{reg: reg}, nil, 0, WithMoveTenantHosts(hostReg))
+	closer, err := NewMoveStoreCloser(nil, reg, nil, 0, WithMoveTenantHosts(hostReg))
 	if err != nil {
 		t.Fatalf("NewMoveStoreCloser: %v", err)
 	}
 	hostReg.SetMoveHold(closer)
-	if err := closer.CloseTenantStores(ctx, "vt"); !errors.Is(err, errFenceTestBarrierClose) {
-		t.Fatalf("CloseTenantStores = %v, want the barrier close error", err)
+	// A completed move-source close hands the tenant over: it stays fenced
+	// on the source, and no request rebuilds its Host there.
+	if err := closer.CloseTenantStores(ctx, "vt"); err != nil {
+		t.Fatalf("CloseTenantStores: %v", err)
 	}
-	if closer.HoldsTenant("vt") {
-		t.Fatal("a failed close kept the move hold")
+	if !hostReg.Fenced("vt") {
+		t.Fatal("the move-source close did not fence the tenant")
 	}
-	if _, err := hostReg.Services(ctx, "vt"); !errors.Is(err, ErrTenantFenced) {
-		t.Fatalf("Services after the failed close = %v, want ErrTenantFenced", err)
+	if _, err := hostReg.Services(ctx, "vt"); err == nil {
+		t.Fatal("Services served the tenant after the move-source close")
 	}
 	if hostReg.Started("vt") {
 		t.Fatal("Services rebuilt the Host on the move source")
@@ -124,6 +126,91 @@ func TestTenantHostFence_MoveSourceClose(t *testing.T) {
 	}
 	if svcs, err := hostReg.Services(ctx, "vt"); err != nil || svcs == nil {
 		t.Fatalf("Services after the reopen = %v, %v", svcs, err)
+	}
+}
+
+// TestTenantHostFence_FailedMoveCloseUnfences covers #1921: a barrier close
+// that fails during a move leaves the barrier registered, so the move's
+// uncopied abort sees the tenant open and skips its reopen. The failed close
+// itself must re-attach the Host, so the tenant serves on the source again
+// with no reopen and no restart.
+func TestTenantHostFence_FailedMoveCloseUnfences(t *testing.T) {
+	reg, _, hostReg := newFenceTestHosts(t)
+	ctx := context.Background()
+	closer, err := NewMoveStoreCloser(nil, &failingCloseBarriers{reg: reg}, nil, 0, WithMoveTenantHosts(hostReg))
+	if err != nil {
+		t.Fatalf("NewMoveStoreCloser: %v", err)
+	}
+	hostReg.SetMoveHold(closer)
+	if err := closer.CloseTenantStores(ctx, "vt"); !errors.Is(err, errFenceTestBarrierClose) {
+		t.Fatalf("CloseTenantStores = %v, want the barrier close error", err)
+	}
+	if closer.HoldsTenant("vt") {
+		t.Fatal("a failed close kept the move hold")
+	}
+	if _, err := reg.GetTenant("vt"); err != nil {
+		t.Fatalf("the failed close unregistered the barrier: %v", err)
+	}
+	// The abort reopens nothing: the tenant serves without it.
+	if hostReg.Fenced("vt") {
+		t.Fatal("the failed move close left the tenant fenced")
+	}
+	if !hostReg.Started("vt") {
+		t.Fatal("the failed move close did not re-attach the Host")
+	}
+	if svcs, err := hostReg.Services(ctx, "vt"); err != nil || svcs == nil {
+		t.Fatalf("Services after the failed close = %v, %v", svcs, err)
+	}
+	if len(closer.PendingReopen()) != 0 {
+		t.Fatalf("PendingReopen = %v, want none", closer.PendingReopen())
+	}
+	// A later move of the same tenant still closes and fences it.
+	ok, err := NewMoveStoreCloser(nil, reg, nil, 0, WithMoveTenantHosts(hostReg))
+	if err != nil {
+		t.Fatalf("NewMoveStoreCloser: %v", err)
+	}
+	hostReg.SetMoveHold(ok)
+	if err := ok.CloseTenantStores(ctx, "vt"); err != nil {
+		t.Fatalf("CloseTenantStores on the retry: %v", err)
+	}
+	if !hostReg.Fenced("vt") || hostReg.Started("vt") {
+		t.Fatal("the retried move close did not fence the tenant")
+	}
+}
+
+// failingAttachHosts fails every Attach, so the re-attach after a failed
+// move close cannot rebuild the Host.
+type failingAttachHosts struct {
+	*TenantHostRegistry
+}
+
+var errFenceTestAttach = errors.New("attach failed")
+
+func (failingAttachHosts) Attach(context.Context, string) error {
+	return errFenceTestAttach
+}
+
+// TestTenantHostFence_FailedMoveCloseReattachFails covers a failed move close
+// whose re-attach fails too: the fence is lifted anyway, so the next request
+// rebuilds the Host.
+func TestTenantHostFence_FailedMoveCloseReattachFails(t *testing.T) {
+	reg, _, hostReg := newFenceTestHosts(t)
+	ctx := context.Background()
+	closer, err := NewMoveStoreCloser(nil, &failingCloseBarriers{reg: reg}, nil, 0,
+		WithMoveTenantHosts(failingAttachHosts{hostReg}))
+	if err != nil {
+		t.Fatalf("NewMoveStoreCloser: %v", err)
+	}
+	hostReg.SetMoveHold(closer)
+	err = closer.CloseTenantStores(ctx, "vt")
+	if !errors.Is(err, errFenceTestBarrierClose) || !errors.Is(err, errFenceTestAttach) {
+		t.Fatalf("CloseTenantStores = %v, want the barrier close and attach errors", err)
+	}
+	if hostReg.Fenced("vt") {
+		t.Fatal("a failed re-attach left the tenant fenced")
+	}
+	if svcs, err := hostReg.Services(ctx, "vt"); err != nil || svcs == nil {
+		t.Fatalf("Services after the failed re-attach = %v, %v", svcs, err)
 	}
 }
 
