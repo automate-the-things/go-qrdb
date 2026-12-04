@@ -86,6 +86,9 @@ func requireRaftCeremonyRefused(t *testing.T, op string, err error) {
 // and audited whatever the principal holds, a tenant overridden after mint is
 // refused, and a tenant suspended mid-ceremony refuses the next call.
 func TestTenantServiceContext_Raft(t *testing.T) {
+	// The ceremony context acts only in a non-strict tenant (owner ruling
+	// 1807 item 1), which a FIPS-140 build's strict floor never leaves.
+	withoutFIPSFloor(t)
 	ctx := context.Background()
 	principal := "tsc-raft-" + strings.ToLower(strings.ReplaceAll(t.Name(), "/", "-"))
 	permission.RegisterRoleGrant(principal,
