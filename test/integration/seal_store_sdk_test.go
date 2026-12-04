@@ -77,7 +77,29 @@ func startEmbeddedOnlySealNode(t *testing.T, proto multiProtocol) (*sealNodeAllT
 	waitForBarrierReachable(t, cli, node.noAuthFlagsFor(proto), 60*time.Second)
 	node.initSystem(t, cli, proto, "--barrier-strategy", "passphrase", "--passphrase", embeddedOnlySealPassphrase)
 	node.waitForFullBoot(t)
+	waitForSDKConnect(t, node, proto, 60*time.Second)
 	return node, cli
+}
+
+// waitForSDKConnect blocks until an admin SDK client connects to node over
+// proto. waitForFullBoot asks REST only; unseal tears the sealed-window
+// listeners down and the full server brings its gRPC, QUIC, MCP and unix
+// listeners up after REST, so the endpoint under test can still be down
+// (or answer Health Unavailable) when waitForFullBoot returns (#1916).
+func waitForSDKConnect(t *testing.T, node *sealNodeAllTransports, proto multiProtocol, timeout time.Duration) {
+	t.Helper()
+	var lastErr error
+	if pollUntil(timeout, 200*time.Millisecond, func() bool {
+		client := sealNodeAdminClient(t, node, proto)
+		defer client.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		lastErr = client.Connect(ctx)
+		return lastErr == nil
+	}) {
+		return
+	}
+	t.Fatalf("[%s] timed out after %v waiting for an SDK connect: %v", proto.name, timeout, lastErr)
 }
 
 func sealNodeAdminClient(t *testing.T, node *sealNodeAllTransports, proto multiProtocol) *sdk.Client {
