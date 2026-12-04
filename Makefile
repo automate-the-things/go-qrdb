@@ -620,7 +620,7 @@ CLUSTERPROOF_CI_PROOF = PROOF_NODES=$(CLUSTERPROOF_CI_NODES) \
 # The image the CI cluster's fault commands run in.
 .PHONY: cluster-proof-fault-image
 cluster-proof-fault-image:
-	docker build -f test/clusterproof/fault.Dockerfile -t clusterproof-fault:$(BUILD_VERSION) test/clusterproof
+	docker buildx build --load -f test/clusterproof/fault.Dockerfile -t clusterproof-fault:$(BUILD_VERSION) test/clusterproof
 
 .PHONY: cluster-proof-ci
 cluster-proof-ci:
@@ -997,7 +997,7 @@ export QRDB_INT_GPU_IMAGE := $(INT_GPU_IMAGE)
 .PHONY: integration-image
 integration-image:
 	@$(stage-gomodauth) \
-	DOCKER_BUILDKIT=1 docker build \
+	DOCKER_BUILDKIT=1 docker buildx build --load \
 	  --secret id=gomodauth,env=GOMODAUTH \
 	  $(SCANNER_BUILD_ARGS) \
 	  --build-arg QRDB_BUILD_TAGS="$(strip $(BUILD_TAGS))" \
@@ -2192,7 +2192,7 @@ test-deps-check:
 .PHONY: docker-build-release
 docker-build-release:
 	@$(stage-gomodauth) \
-	DOCKER_BUILDKIT=1 docker build \
+	DOCKER_BUILDKIT=1 docker buildx build --load \
 	  --secret id=gomodauth,env=GOMODAUTH \
 	  -t qrdbd:$(BUILD_VERSION) .
 
@@ -2237,6 +2237,12 @@ it-image-step = $(if $(filter 1,$(IT_PREBUILT))$(findstring @sha256:,$(IT_IMAGE)
 REQUIRE_BUILDX = @docker buildx version >/dev/null 2>&1 || { echo "docker buildx is required (the Dockerfile mounts the gomodauth BuildKit secret)" >&2; exit 1; }
 
 # Image builds pass the module credentials as a BuildKit secret.
+# DS-11366 (#1918): every image build is `docker buildx build --load`, so it
+# follows BUILDX_BUILDER and still lands in the daemon. A self-hosted CI job
+# sets BUILDX_BUILDER=qrdb-ci, a docker-container builder whose containers run
+# under ci.slice; that driver keeps a result in its cache alone unless --load
+# is given. With BUILDX_BUILDER unset, the daemon's default builder builds.
+# `docker compose` builds follow BUILDX_BUILDER as well and always load.
 DEVCONTAINER_BUILD = DOCKER_BUILDKIT=1 docker buildx build --load \
 	--secret id=gomodauth,env=GOMODAUTH \
 	--build-arg GO_IMAGE=$(GO_IMAGE) \
