@@ -19,7 +19,8 @@ runs under bash with a fake curl on PATH that answers by URL:
   P8   the jobs read fails: verdict run, warning, empty proof
   P9   no job token: verdict run, no API call
   P10  a schedule run, a pull_request and a merge_group run on github.com
-       are never proven, and make no proof call
+       are never proven, and make no proof call (v1.80: a pull_request run
+       reads only its own commit, to record its tested tree)
   P11  a run listed with another head_sha or event is ignored
 """
 import json
@@ -158,7 +159,9 @@ def main():
     for ev, ref in (("schedule", "refs/heads/main"), ("pull_request", "refs/pull/1/merge"),
                     ("merge_group", "refs/heads/gh-readonly-queue/main/pr-1-x")):
         v, p, out, urls = run(guard, runs=(200, [mg(7)]), jobs={7: (200, GREEN)}, event=ev, ref=ref)
-        check(v == "run" and p == "" and urls == [], f"P10 a {ev} run is never proven: {v!r} {p!r} {urls}")
+        rec = [u for u in urls if ev == "pull_request" and u.endswith("/git/commits/" + SHA)]
+        check(v == "run" and p == "" and [u for u in urls if u not in rec] == [],
+              f"P10 a {ev} run is never proven: {v!r} {p!r} {urls}")
 
     v, p, out, _ = run(guard, runs=(200, [mg(7, sha="b" * 40), mg(6, event="pull_request")]),
                        jobs={7: (200, GREEN), 6: (200, GREEN)})
