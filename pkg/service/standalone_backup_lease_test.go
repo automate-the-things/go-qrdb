@@ -26,6 +26,10 @@ type leaseNode struct {
 	stageFloorErr error
 	stageErr      error
 	reloadErr     error
+	openErr       error
+
+	// opened lists the databases a restore brought into service.
+	opened []string
 }
 
 func leaseDBPrefix(db string) [][]byte { return [][]byte{[]byte(db + "/")} }
@@ -94,6 +98,13 @@ func (n *leaseNode) service(t *testing.T, sink *mapSink) *BackupService {
 			Watermark:      n.watermark(),
 			LeaseTable:     true,
 			LeaseRef:       n.leaseRef,
+			OpenDatabases: func(_ context.Context, dbs []string) error {
+				if n.openErr != nil {
+					return n.openErr
+				}
+				n.opened = append(n.opened, dbs...)
+				return nil
+			},
 		}}, nil
 	}, "")
 	return mustNewBackupService(t, nil, WithStandaloneUnits(p), WithBackupSink(sink)).(*BackupService)
@@ -210,6 +221,9 @@ func TestStandaloneBackup_DatabaseSelectionCarriesLeasesAndFloors(t *testing.T) 
 		if dst.reloads != 1 {
 			t.Fatalf("%s: watermark reloads = %d, want 1", name, dst.reloads)
 		}
+		if len(dst.opened) != 1 || dst.opened[0] != "db1" {
+			t.Fatalf("%s: databases brought into service = %v, want [db1]", name, dst.opened)
+		}
 		recs, err := lease.SelectedRecords(dst.store, func(k []byte) bool { return bytes.HasPrefix(k, []byte("db1/")) })
 		if err != nil {
 			t.Fatalf("%s: SelectedRecords: %v", name, err)
@@ -250,6 +264,7 @@ func TestStandaloneBackup_DatabaseSelectionRestoreFaults(t *testing.T) {
 		{"compaction floor", func(n *leaseNode) { n.stageFloorErr = boom }, false},
 		{"watermark stage", func(n *leaseNode) { n.stageErr = boom }, false},
 		{"watermark reload", func(n *leaseNode) { n.reloadErr = boom }, true},
+		{"open databases", func(n *leaseNode) { n.openErr = boom }, true},
 	}
 	for _, tc := range cases {
 		dst := newLeaseTarget(t)
