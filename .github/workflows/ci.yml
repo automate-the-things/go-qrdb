@@ -12,8 +12,8 @@
 # scans nothing and passes). (3) One run per test: the FIPS 140-3 legs run
 # without -race (the coverage legs already run every package under -race;
 # every package still runs under GOFIPS140=latest GODEBUG=fips140=only once
-# per change). go-qrdb narrows this further (DS-11231, below): fips runs the
-# crypto packages only and test-sdk is dropped. (4) Merge queue same-tree skip: a
+# per change). go-qrdb drops test-sdk (#1902, below); fips keeps every
+# package, sharded. (4) Merge queue same-tree skip: a
 # pull_request run records the tree it tests (`::notice title=tested-tree::`
 # on Preflight). A merge_group run whose commit has that tree, for the queued
 # PR's newest successful pull_request run with a green CI Gate and every
@@ -73,9 +73,10 @@
 # no publish-images job; docker-build keeps its own GHCR push on main (its
 # packages: write, CUSTOMIZE). A repository adopts v1.77 in one CI-file PR
 # that also takes toolchain-image.yml v1 and ci-image-cache.sh v5.
-# CUSTOMIZE (go-qrdb, DS-11231, 2026-12-03): go-qrdb drops test-sdk (the
-# coverage legs sdk-transport + sdk run the same packages) and narrows fips to
-# the crypto packages, without -race.
+# CUSTOMIZE (go-qrdb, #1902; Tenant 12:55Z review of #1902): go-qrdb drops
+# test-sdk (the coverage legs sdk-transport + sdk run its packages under
+# -race, the fips shards every one of them) and runs fips as shards over the
+# whole unit suite, without -race: sharded, never narrowed.
 # v1.76 (2026-12-02, Tenant Agent order 17:34Z, item 412): (a) the ci:full
 # label on a pull request runs the Integration jobs only when a changed file
 # matches the new CUSTOMIZE pattern INTEGRATION_PATTERN. Preflight's
@@ -3428,7 +3429,7 @@ jobs:
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
         run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make -k test-tags GO_BUILD_TAGS='$GO_BUILD_TAGS'"
 
-      # CUSTOMIZE (go-qrdb, DS-11231): moved here from the retired test-sdk
+      # CUSTOMIZE (go-qrdb, #1902): moved here from the retired test-sdk
       # job (its sdk leg), the one step it ran that no other job runs.
       - name: make test-objstore-cloud
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
@@ -3773,16 +3774,22 @@ jobs:
         run: make integration-down INT_PROJECT="qrdb-int-${GITHUB_RUN_ID:-local}" || true
 
   # CUSTOMIZE (go-qrdb, #20): FIPS 140-3, a required gate on the full tier
-  # (docs/seal/fips140-mode.md). The crypto packages (DS-11231, owner
-  # 2026-12-03, which replaces the 2026-08-17 whole-suite scope), built
-  # against the Go Cryptographic Module and run under GODEBUG=fips140=only,
-  # without -race: the coverage legs already run every package under race.
+  # (security-review.md §6, docs/seal/fips140-mode.md). The whole unit suite,
+  # both modules, built against the Go Cryptographic Module and run under
+  # GODEBUG=fips140=only.
+  #
+  # v1.80 (duplicate runs): the legs run WITHOUT -race. The coverage legs
+  # already run every one of these packages under -race on every change;
+  # here the race detector repeated that work at several times the cost.
+  # The FIPS run itself covers every package of both suites with
+  # GOFIPS140=latest and GODEBUG=fips140=only. The override is GOTEST on
+  # make's command line, the Makefile's own GOTEST less -race.
   #
   # GOFIPS140 selects the module at BUILD time; GODEBUG selects the
   # enforcement level at RUN time, and both are needed. "only" rather than
   # "on": "on" loads the module but still PERMITS non-approved algorithms, so
   # a regulated path using MD5, SHA-1 or GCM with a caller-chosen IV passes
-  # silently. "only" ratified by the owner 2026-08-17; see
+  # silently. Ratified by the owner 2026-08-17; see
   # ../handbook/software/conventions/configuration.md §5. The two settings
   # ride in each stage's command (FIPS_ENV), not in the job environment:
   # in-toolchain-image.sh forwards a fixed environment to the container.
@@ -3792,15 +3799,18 @@ jobs:
   # format mandates the primitive -- isolate it and record a cited exemption
   # in docs/seal/fips140-mode.md. Do NOT set this back to "on", add
   # continue-on-error, add a build tag that skips a package, or narrow the
-  # crypto package list.
+  # package list.
   #
-  # The crypto packages run as parallel legs (#1230, DS-11231): each leg is
-  # `make test-fips-leg FIPS_LEG=<leg>`; the Makefile's FIPS_LEGS is the one
-  # list of legs (seal, crypto, sdk-crypto) and FIPS_LEG_PKGS_<leg> its
-  # packages. test/buildgates/fips_legs_test.go fails when this matrix is not
-  # FIPS_LEGS, a package is in two legs or outside the crypto set, or the leg
-  # runs -race. No cache: the FIPS module's build is the leg's own, and the
-  # repository's cache storage is bounded.
+  # The suites run as parallel shards (#1230; sharded, not narrowed: Tenant
+  # 12:55Z review of #1902): each leg is `make test-fips-leg FIPS_LEG=<shard>`;
+  # the Makefile's FIPS_LEGS is the one list of shards and
+  # print-fips-packages the packages, every package of `make test` and
+  # `make test-sdk`, each whole, dealt round-robin over a fixed sorted order
+  # so each lands in exactly one shard. test/buildgates/fips_legs_test.go
+  # fails when this matrix is not FIPS_LEGS, the shards' union is not both
+  # suites, a package is in two shards, or the step runs -race. No cache: the
+  # FIPS module's build is the leg's own, and the repository's cache storage
+  # is bounded.
   fips:
     name: FIPS 140-3 (${{ matrix.leg }})
     runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # Infra r2027 (Tenant 20:27Z): balanced selection like coverage-merge, hosted for fork heads
@@ -3808,17 +3818,26 @@ jobs:
     needs: [preflight, docker-build]   # v1.48: runs-on reads preflight's runner_docker
     strategy:
       fail-fast: false
-      # DS-11231: three legs over the crypto packages, without -race, 30
-      # minutes each. go test's per-package budget is the limit less 5
+      # DS-7377: the unit legs measured 7 to 14.3 minutes (run 76127) on the
+      # self-hosted runners under -race. A shard runs about two legs' worth of
+      # packages without -race, and the slowest packages (the Makefile's
+      # FIPS_SHARD_FIRST) open separate shards, so every shard keeps the
+      # legs' limit of 120. go test's per-package budget is the limit less 5
       # minutes, so a runaway package is named before the leg is killed.
       matrix:
         include:
-          - leg: seal
-            minutes: 30
-          - leg: crypto
-            minutes: 30
-          - leg: sdk-crypto
-            minutes: 30
+          - leg: shard-1
+            minutes: 120
+          - leg: shard-2
+            minutes: 120
+          - leg: shard-3
+            minutes: 120
+          - leg: shard-4
+            minutes: 120
+          - leg: shard-5
+            minutes: 120
+          - leg: shard-6
+            minutes: 120
     timeout-minutes: ${{ matrix.minutes }}
     env:
       CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}   # #1593: the LAN CI registry
@@ -3898,10 +3917,10 @@ jobs:
       - name: Build all packages against the FIPS module
         run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "$FIPS_ENV go build ./..."
 
-      # This leg's share of the crypto packages (DS-11231, 2026-12-03, which
-      # replaces the 2026-08-17 whole-suite note), with the unit suites' build
-      # tags and without -race: the coverage legs carry race over every
-      # package.
+      # This shard's share of the packages the unit suites run, with the same
+      # build tags: every shard together is the whole of both. The scope is
+      # deliberately identical: a FIPS job over a subset of the suite cannot
+      # tell you the product is FIPS-clean.
       #
       # GOTEST_TIMEOUT is go test's PER-PACKAGE budget. FIPS mode swaps the
       # KDF from Argon2id to PBKDF2-HMAC-SHA256 at 600,000 iterations, which
@@ -3911,7 +3930,7 @@ jobs:
       # scope.
       #
       # pipefail matters: without it tee's exit status hides a failing suite.
-      - name: Unit tests (FIPS 140-only, crypto packages)
+      - name: Unit tests (FIPS 140-only)
         env:
           FIPS_LEG: ${{ matrix.leg }}
           FIPS_LEG_MINUTES: ${{ matrix.minutes }}
