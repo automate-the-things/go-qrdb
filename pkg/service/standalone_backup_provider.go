@@ -221,7 +221,8 @@ type StandaloneShardRevert interface {
 }
 
 // StandaloneShardUnit is a unit held on a tenant host's shard. The export
-// is taken inside the provider's write fence; the import writes through the
+// is taken inside the provider's write fence, or pinned there and streamed
+// after it (StandaloneShardPinner); the import writes through the
 // target tenant's state machine, so the data lands under the target's own
 // barrier.
 type StandaloneShardUnit interface {
@@ -229,6 +230,24 @@ type StandaloneShardUnit interface {
 	ExportSnapshot(ctx context.Context) ([]byte, error)
 	// ImportSnapshot loads a snapshot stream into the shard.
 	ImportSnapshot(ctx context.Context, data []byte) error
+}
+
+// StandaloneShardPinner is a shard part whose capture can be pinned.
+// PinExport, called inside the capture's write fence, fixes the shard's
+// state at that point -- its snapshot prepared when snapshot is set, its
+// records pinned -- and returns a shard part whose ExportSnapshot and
+// ReadPrefixes read only that state. The capture releases the fence once
+// every unit is pinned and streams the export after, so writes proceed
+// while it streams and none made after the pin joins the backup.
+type StandaloneShardPinner interface {
+	PinExport(ctx context.Context, snapshot bool) (StandaloneShardPin, error)
+}
+
+// StandaloneShardPin is a shard part pinned at a capture's point. Close
+// releases what the pin holds.
+type StandaloneShardPin interface {
+	StandaloneShardUnit
+	Close() error
 }
 
 // ShardKeyValue is one key of a shard's keyspace and its value.
@@ -471,16 +490,32 @@ func (p *LocalUnitProvider) capture(ctx context.Context, units []BackupUnit) (_ 
 	}
 	snaps := make([]storage.Snapshot, 0, len(selected))
 	exported := make([][]byte, len(selected))
+	pins := make([]StandaloneShardPin, len(selected))
 	closeAll := func() {
 		for _, sn := range snaps {
 			if sn != nil {
 				_ = sn.Close()
 			}
 		}
+		for _, pin := range pins {
+			if pin != nil {
+				_ = pin.Close()
+			}
+		}
 	}
 	var offset int64
 	for i, src := range selected {
-		if src.Shard != nil {
+		if pinner, ok := src.Shard.(StandaloneShardPinner); ok {
+			// Only the shard's point is fixed under the fence; its export
+			// streams from the pin once the fence is released.
+			pin, pinErr := pinner.PinExport(ctx, len(src.Unit.Databases) == 0)
+			if pinErr != nil {
+				release()
+				closeAll()
+				return nil, false, &BackupCreateError{Err: fmt.Errorf("unit %s: %w", src.Unit.Name(), pinErr)}
+			}
+			pins[i] = pin
+		} else if src.Shard != nil {
 			data, expErr := exportShard(ctx, src, listed[i])
 			if expErr != nil {
 				release()
@@ -514,6 +549,19 @@ func (p *LocalUnitProvider) capture(ctx context.Context, units []BackupUnit) (_ 
 	}
 	release()
 	defer closeAll()
+
+	for i, pin := range pins {
+		if pin == nil {
+			continue
+		}
+		pinned := selected[i]
+		pinned.Shard = pin
+		data, expErr := exportShard(ctx, pinned, listed[i])
+		if expErr != nil {
+			return nil, false, &BackupCreateError{Err: fmt.Errorf("unit %s: %w", pinned.Unit.Name(), expErr)}
+		}
+		exported[i] = data
+	}
 
 	out := &StandaloneCapture{AuditOffset: offset}
 	for i, src := range selected {
