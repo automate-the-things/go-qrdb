@@ -65,6 +65,13 @@ type SOPINForeignHostError = transport.SOPINForeignHostError
 // (Aliases sdk/go/transport.SOPINConflictError.)
 type SOPINConflictError = transport.SOPINConflictError
 
+// ConsumedPINError is returned by every transport, before anything is sent,
+// when a request's SO or user PIN is non-empty and all zero bytes: an earlier
+// call consumed (wiped) it, so the request object is being resent. Field
+// names the PIN ("SO PIN" or "user PIN"), never its value.
+// (Aliases sdk/go/transport.ConsumedPINError.)
+type ConsumedPINError = transport.ConsumedPINError
+
 // BarrierSecretRequiresTLSError is returned when a request carrying a barrier
 // secret in its body -- an init secret, unseal key, passphrase, Shamir share
 // or user PIN -- would travel over a connection that is not TLS: a plaintext
