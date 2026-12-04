@@ -375,6 +375,9 @@ func (s *MVCCStateMachine) Update(_ context.Context, entries []sm.Entry, results
 	// refusing it and leaving a durable batch unpublished.
 	adm, admErr := s.seals.Admit()
 	defer adm.Done()
+	if admErr == nil && mvccUpdateAdmittedHook != nil {
+		mvccUpdateAdmittedHook()
+	}
 	// Runs after the publication lock is released (defers unwind in reverse).
 	defer func() {
 		if updateUnlockedHook != nil {
@@ -578,10 +581,14 @@ func (s *MVCCStateMachine) publish(b committedBatch, adm *pebbleStorage.Admissio
 // reading.
 func (s *MVCCStateMachine) commit(entries []sm.Entry, results []sm.Result, adm *pebbleStorage.Admission) (committedBatch, error) {
 	// The batch stages, reads and commits under the update's admission.
-	batch := admittedView(s.storage, adm).Batch()
+	view := admittedView(s.storage, adm)
+	batch := view.Batch()
 	defer func() { _ = batch.Close() }()
 
-	notifications, vectorEffects, err := s.engine.UpdateEntries(batch, entries, results)
+	// The handlers' committed reads (the verifiable log's tree) go through
+	// the same admitted view, not the engine's public store: a gate closing
+	// mid-update would refuse those and halt apply (go-qrdb#1804).
+	notifications, vectorEffects, err := s.engine.UpdateEntriesAdmitted(batch, view, entries, results)
 	if err != nil {
 		return committedBatch{}, err
 	}
@@ -676,6 +683,11 @@ func (s *MVCCStateMachine) Lookup(ctx context.Context, query interface{}) (inter
 // mvccLookupAdmittedHook, when set by a test, runs in Lookup once the lookup
 // is admitted and before it reads.
 var mvccLookupAdmittedHook func()
+
+// mvccUpdateAdmittedHook, when set by a test, runs in MVCCStateMachine.Update
+// once the update is admitted and before it stages anything. Nil in
+// production.
+var mvccUpdateAdmittedHook func()
 
 // beginScan acquires the current view for a full-state scan and joins scans,
 // so Close waits for the scan before it closes the database. The caller holds
@@ -887,9 +899,6 @@ func (s *MVCCStateMachine) SaveSnapshot(_ context.Context, snapshotCtx interface
 	return iter.Error()
 }
 
-// RecoverFromSnapshot restores the database state from the reader, replacing
-// all existing data. After recovery, the engine is re-created to reflect the
-// restored revision and compacted markers.
 // admittedView returns the view of stg whose reads check adm: work admitted
 // before a seal's gate closed reads through it. A storage with no such view
 // is returned as is.
@@ -915,6 +924,9 @@ func admittedSnapshot(snap storage.Snapshot, adm *pebbleStorage.Admission) stora
 	return snap
 }
 
+// RecoverFromSnapshot restores the database state from the reader, replacing
+// all existing data. After recovery, the engine is re-created to reflect the
+// restored revision and compacted markers.
 func (s *MVCCStateMachine) RecoverFromSnapshot(_ context.Context, r io.Reader, stopper <-chan struct{}) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
