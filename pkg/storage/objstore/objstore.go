@@ -101,6 +101,9 @@ type Engine struct {
 var providerResolved = func(string) {}
 
 func New(provider string, settings map[string]string, opts ...Option) (*Engine, error) {
+	if provider == "" {
+		return nil, storage.ErrInvalidPath
+	}
 	var o options
 	for _, opt := range opts {
 		opt(&o)
