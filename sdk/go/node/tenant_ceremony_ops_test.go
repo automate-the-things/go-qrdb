@@ -62,6 +62,9 @@ func testThumbprint(seed string) string {
 // permission the tests try, so each refusal is the ceremony set's.
 func ceremonyNode(t *testing.T, prefix string) (*node.Node, ceremonyUsers, audit.AuditLogger, string) {
 	t.Helper()
+	// The ceremony context acts only in a non-strict tenant (owner ruling
+	// 1807 item 1), which a FIPS-140 build's strict floor never leaves.
+	node.WithoutFIPSFloorForTest(t)
 	principal := uniquePrincipal(prefix)
 	permission.RegisterRoleGrant(principal,
 		permission.UsersRead, permission.UsersUpdate, permission.UsersEnable, permission.UsersDisable,
@@ -336,6 +339,9 @@ func TestTenantServiceCeremony_Operations(t *testing.T) {
 // context is minted, the ceremony operations run, every other write is still
 // refused.
 func TestTenantServiceContext_WildcardGrant(t *testing.T) {
+	// The ceremony context acts only in a non-strict tenant (owner ruling
+	// 1807 item 1), which a FIPS-140 build's strict floor never leaves.
+	node.WithoutFIPSFloorForTest(t)
 	principal := uniquePrincipal("ceremony-wildcard")
 	permission.RegisterRoleGrant(principal, permission.Permission("users:*"))
 	n, _, _ := newDelegatingNodeWithTrail(t, principal)
