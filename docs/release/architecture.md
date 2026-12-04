@@ -200,8 +200,8 @@ and the nightly tier carries the soak:
 |---|---|---|
 | PR | every run | `preflight` (the changed-file diff, then the architecture gates), `docker-build` (the devcontainer images), `lint` (`make lint`, then `make deps-check`), `lint-gates` (`make lint-gates`), `ci-gate` |
 | Web | every run but a docs-only pull request | `test-typescript` (the TypeScript SDK and the desktop frontend) |
-| Code | every run but a docs-only or a web-only pull request | `image` (the build), the unit-suite jobs `coverage` (`make coverage-leg`, a matrix over `COVER_LEGS`) and `coverage-merge` (`make coverage-merge`, the repo-wide gate), `test-clusterproof`, `coverage-fts`, `test-tags` and `test-sdk` (a matrix over `TEST_SDK_LEGS`), `integration-cluster` (the multi-node suites `clustering` and `cluster-verification`, three self-spawned nodes forming a Raft cluster, #1749) |
-| Full | every event but a `workflow_dispatch` off main: a push to `main`, the schedule, and every non-draft pull request that is neither docs-only nor web-only (ci-template v1.41, ruling 742 (2)) | the PR, web and code tiers, plus the linux/arm64 release cross-build (plain and FIPS), security and the trivy image scan in `image`, `integration-standalone`, `integration-features` (six shards of the features `integration-cluster` does not run) and `fips` (both unit suites under FIPS 140-3, as parallel legs) |
+| Code | every run but a docs-only or a web-only pull request | `image` (the build), the unit-suite jobs `coverage` (`make coverage-leg`, a matrix over `COVER_LEGS`) and `coverage-merge` (`make coverage-merge`, the repo-wide gate), `test-clusterproof`, `coverage-fts`, `test-tags`, `integration-cluster` (the multi-node suites `clustering` and `cluster-verification`, three self-spawned nodes forming a Raft cluster, #1749) |
+| Full | every event but a `workflow_dispatch` off main: a push to `main`, the schedule, and every non-draft pull request that is neither docs-only nor web-only (ci-template v1.41, ruling 742 (2)) | the PR, web and code tiers, plus the linux/arm64 release cross-build (plain and FIPS), security and the trivy image scan in `image`, `integration-standalone`, `integration-features` (six shards of the features `integration-cluster` does not run) and `fips` (the whole unit suite under FIPS 140-3, as six parallel shards) |
 | Nightly | `workflow_dispatch` | the full tier, plus `soak` and `clusterproof-soak` |
 
 ci.yml evaluates the full tier's event condition once, into its
@@ -256,8 +256,8 @@ order, 2026-12-02), which `ci-gate` still needs. They run beside `lint`, `lint-g
 by side in those images, the lint stages and `make deps-check` (`lint`), the
 repository gates (`lint-gates`), the build and, in the full tier, the arm64
 cross-build and the security stages (`image`), and the unit suites
-(`coverage`'s legs, `test-clusterproof`, `coverage-fts`, `test-tags`,
-`test-sdk`'s legs), so the long legs wait for none of them. A full-tier run
+(`coverage`'s legs, `test-clusterproof`, `coverage-fts`, `test-tags`),
+so the long legs wait for none of them. A full-tier run
 whose `lint`, `lint-gates`, `image` or unit-suite job fails still runs the
 legs, and `ci-gate`, which needs every job, fails on that result; a run whose
 `docker-build` or `preflight` fails reports the legs
@@ -273,21 +273,23 @@ the longest rather than on their sum.
 `make coverage` stays one repo-wide gate, run as legs and a merge. Measured
 at 84.8 minutes on the fleet, it would plan at about 340 on a hosted runner,
 so the `coverage` job is a matrix over the Makefile's `COVER_LEGS`, the same
-twelve `UNIT_LEGS` the `fips` job runs: each leg runs `make coverage-leg
+twelve `UNIT_LEGS` the unit suites partition into: each leg runs `make coverage-leg
 COVER_LEG=<leg>` under a 180-minute limit and uploads its profile as the
 artifact `coverage-leg-<leg>`. `coverage-merge` needs every leg, downloads
 the profiles into `coverage/` and runs `make coverage-merge`, which merges
 them and applies `COVER_MIN` and the baseline ratchet to the one merged
 profile, exactly as `make coverage` does to its own.
-`test-sdk` (29.8 minutes, about 120 at four times) is a matrix over
-`TEST_SDK_LEGS`, the two unit legs that hold `sdk/go`, each running
-`make test-sdk-leg SDK_LEG=<leg>`. `test/buildgates/coverage_legs_test.go`
+The coverage legs `sdk-transport` and `sdk` run `sdk/go` under `-race`; the
+former `test-sdk` job ran the same packages again and was dropped (#1902; the
+`fips` shards run every one of them too),
+its one unique step, `make test-objstore-cloud`, moved into `test-tags`.
+`test/buildgates/coverage_legs_test.go`
 fails when a matrix is not its Makefile list, a coverage leg uploads no
 profile, or the merge job does not read every leg.
 
 Every job that runs a stage in an image (`lint`, `lint-gates`, `image`, the
-unit-suite jobs `coverage`, `test-clusterproof`, `coverage-fts`, `test-tags`
-and `test-sdk`, `fips`, the `integration-features` legs and `soak`) takes it
+unit-suite jobs `coverage`, `test-clusterproof`, `coverage-fts` and
+`test-tags`, `fips`, the `integration-features` legs and `soak`) takes it
 from `docker-build`, which builds each image once per run and uploads it as
 the artifact `toolchain-image` or `it-image` with its image ID as a job
 output. A consumer frees the runner's disk, downloads the artifact and loads
@@ -305,28 +307,25 @@ each to the load and every registry step to a push to `main`
 (engineering.md, "The CI image").
 
 `fips` needs `docker-build` alone and runs in the toolchain image: it builds
-every package with `GOFIPS140=latest` and runs `make test` and `make test-sdk`
-under `GODEBUG=fips140=only`, so a primitive outside the FIPS 140-3 boundary
-reached by any unit test fails it, and `ci-gate` fails with it
-([seal/fips140-mode.md](../seal/fips140-mode.md)). It reruns both unit suites
-under `-race`, which no pull request's one-hour budget holds, so it is a
-full-tier job.
+every package with `GOFIPS140=latest` and runs the tests of every package of
+both modules under `GODEBUG=fips140=only`, so a primitive outside the FIPS
+140-3 boundary reached by any test fails it, and `ci-gate` fails with it
+([seal/fips140-mode.md](../seal/fips140-mode.md)). The scope is the whole
+unit suite, without `-race` (ci-template v1.80: the coverage legs already run
+every package under race); it is sharded, never narrowed (Tenant 12:55Z
+review of #1902). It is a full-tier job.
 
-`fips` is a matrix of parallel legs, each under its own limit. One run of
-both suites took 69.9 minutes and set the time to a green main and to every
-tag (#1230). Each leg runs `make test-fips-leg FIPS_LEG=<leg>`, and the
-Makefile's `FIPS_LEGS` is the one list of them, the same `UNIT_LEGS` the
-coverage legs run. Named legs run the packages their `UNIT_LEG_<leg>`
-patterns match; the two remainder legs, `rest` (the root module, after
-`test-clusterproof`) and `sdk` (`sdk/go`), run every package no named leg of
-their module takes, so a new package always runs. The legs measured 7 to 14.3
-minutes on the fleet (run 76127), about 57 at four times, so each has a
-120-minute limit (docs/seal/fips140-mode.md, "The legs"); `pkg/tenant`,
-`pkg/seal` and `pkg/server` are each split by test name over two legs
-(#1234). `test/buildgates/fips_legs_test.go` fails when a package of either
-suite is in no leg or in two, when a leg is empty, when the matrix is not
-`FIPS_LEGS`, and when a leg lacks its own limit, exceeds 350 minutes, or has
-a per-package budget other than its limit less 5 minutes. `ci-gate` needs
+`fips` is a matrix of six parallel shards, each under a 120-minute limit.
+Each shard runs `make test-fips-leg FIPS_LEG=<shard>`; the Makefile's
+`FIPS_LEGS` (`shard-1` to `shard-6`) is the one list of them, and
+`make -s print-fips-packages` deals every package of `make test` and
+`make test-sdk` round-robin over them in a fixed sorted order
+(docs/seal/fips140-mode.md, "Scope").
+`test/buildgates/fips_legs_test.go` fails when the shards' union is not both
+suites or misses a unit leg's package, a package is in two shards, a shard is
+empty, the matrix is not `FIPS_LEGS`, the step runs `-race`, or a shard lacks
+its own limit, exceeds 350 minutes, or has a per-package budget other than its
+limit less 5 minutes. `ci-gate` needs
 `fips`, whose result is every leg's: one failed leg fails it.
 
 `make lint-gates` is its own `lint-gates` job, in
@@ -360,7 +359,7 @@ tracked tree, docs included, and skips its two code-only steps (the
 go-objstore import check and the compose-target check). Those jobs still
 succeed, so `ci-gate` needs no exception for them. Every job of the code tier
 (`image`, with the build-tag assertion and the builds, the unit-suite jobs
-`coverage`, `coverage-merge`, `test-clusterproof`, `coverage-fts`, `test-tags` and `test-sdk`,
+`coverage`, `coverage-merge`, `test-clusterproof`, `coverage-fts`, `test-tags`,
 and `integration-cluster`) carries exactly
 `if: needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.docker-build.outputs.it_image != ''`,
 needs `preflight` and `docker-build`, and is skipped; the web tier's
@@ -426,7 +425,7 @@ schedule, the lint sweeps; `lint-gates` the lint gates; `image` the server and
 headless CLI build and, in the full tier, the linux/arm64 release cross-build
 and security in its `toolchain`
 stage, then `trivy image` over its `integration` stage; `coverage`,
-`test-clusterproof`, `coverage-fts`, `test-tags` and `test-sdk` one unit
+`test-clusterproof`, `coverage-fts` and `test-tags` one unit
 suite each. Each stage container is bounded to the runner's CPUs
 and its memory less 2 GiB for the runner itself, with no swap
 (`scripts/in-toolchain-image.sh`); `GOMAXPROCS` and go's `-p` are derived
