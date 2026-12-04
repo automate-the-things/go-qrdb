@@ -200,8 +200,8 @@ Examples:
 // command. The flag set is identical across qrdb, xkmsd, quicbaasd and
 // platformctl.
 func registerInitFlags(cmd *cobra.Command, f *initFlags) {
-	bindPINInput(cmd, &f.soPin, "so-pin", "Security Officer PIN")
-	bindPINInput(cmd, &f.userPin, "user-pin", "User PIN")
+	bindPINInput(cmd, &f.soPin, "so-pin", PINNameSO)
+	bindPINInput(cmd, &f.userPin, "user-pin", PINNameUser)
 	cmd.Flags().StringVar(&f.barrierStrategy, "barrier-strategy", "passphrase",
 		"Barrier sealing strategy: passphrase | shamir | pkcs11 | tpm2 | awskms | gcpkms | azurekv | vault")
 	cmd.Flags().StringVar(&f.passphrase, "passphrase", "",
