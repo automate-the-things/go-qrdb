@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	objcommon "github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/stretchr/testify/assert"
@@ -167,6 +168,29 @@ func TestCheckProvider_ReadsNoFile(t *testing.T) {
 	// The open does read them, and refuses the missing file.
 	_, err := New(checkReadsBoth, map[string]string{}, WithCredentialFiles(files))
 	assert.True(t, isType[*CredentialFileError](err), "New on missing files: %v", err)
+
+	// A FIFO at each credential path: opening one for read blocks until a
+	// writer comes, so a check that opened it would never return.
+	t.Run("fifo does not block", func(t *testing.T) {
+		fifoDir := t.TempDir()
+		fifos := CredentialFiles{KeyFile: filepath.Join(fifoDir, "fifo-key"), SecretFile: filepath.Join(fifoDir, "fifo-secret")}
+		makeFIFO(t, fifos.KeyFile)
+		makeFIFO(t, fifos.SecretFile)
+
+		done := make(chan error, 1)
+		go func() {
+			done <- CheckProvider(checkReadsBoth, map[string]string{}, WithCredentialFiles(fifos))
+		}()
+		timer := time.NewTimer(5 * time.Second)
+		defer timer.Stop()
+		select {
+		case err := <-done:
+			require.NoError(t, err)
+		case <-timer.C:
+			t.Fatal("CheckProvider blocked on a FIFO credential path: it opened the file")
+		}
+		assert.Equal(t, before, calls(), "CheckProvider ran a creator")
+	})
 }
 
 func TestCheckProvider_RegisteredProvider(t *testing.T) {
