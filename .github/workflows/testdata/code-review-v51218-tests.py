@@ -109,8 +109,11 @@ def main():
     # v5.13.0: the review group gains a GitHub-only `gate-codex-` infix for a
     # labeled event that requests no review (code-review-v5130-tests.py);
     # every other event's group is v5.12.2's, still not cancelling.
+    # v5.15.2 (go-xkms PR #2518): a removal other than needs-owner takes the
+    # infix too (code-review-v5130-tests.py G1, code-review-v5152-tests.py).
     check("${{ format('code-review-{0}{1}-{2}',\n" in rv
-          and "&& !startsWith(github.event.label.name, 'effort:') && 'gate-codex-' || '',\n        github.event.pull_request.number, github.event.pull_request.head.sha) }}\n      cancel-in-progress: false" in rv,
+          and ("&& !startsWith(github.event.label.name, 'effort:') && 'gate-codex-' || '',\n        github.event.pull_request.number, github.event.pull_request.head.sha) }}\n      cancel-in-progress: false" in rv
+               or "|| (github.event.action == 'unlabeled' && github.event.label.name != 'needs-owner'))\n        && 'gate-codex-' || '',\n        github.event.pull_request.number, github.event.pull_request.head.sha) }}\n      cancel-in-progress: false" in rv),
           "J2 the review job's per-PR-and-head group, not cancelling, is unchanged")
     gt = job(text, "gate")
     check("format('code-review-gate-{0}-{1}', github.event.pull_request.number, github.event.pull_request.head.sha) }}\n      cancel-in-progress: true" in gt,
