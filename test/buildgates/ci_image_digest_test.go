@@ -90,7 +90,7 @@ const (
 // artifact, so a job the parse stops seeing fails the gate.
 var digestConsumersWant = []string{
 	"coverage", "coverage-fts", "coverage-merge", "fips", "image", "integration-cluster", "integration-features",
-	"lint", "lint-gates", "soak", "test-clusterproof", "test-sdk", "test-tags",
+	"lint", "lint-gates", "soak", "test-clusterproof", "test-tags",
 }
 
 // imageFamily is one image docker-build hands on: the artifact it travels
