@@ -1,0 +1,6 @@
+# gitleaks findings reviewed as false positives, one fingerprint per line
+# (commit:file:rule:line). Each entry names why it is not a secret.
+
+# generic-api-key on a test comparison, not a credential:
+# `if key == PlacementPrefix+"acme/"+id {` checks a placement table key.
+888950bc9b5e1ff2d554f09f16351d9c3a4ffcc8:pkg/placement/store_dbid_test.go:generic-api-key:50
