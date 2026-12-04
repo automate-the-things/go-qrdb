@@ -36,5 +36,5 @@ func testPINFile(t testing.TB, pin string) string {
 // holding pin, for tests that build a flags struct directly.
 func testPINInput(t testing.TB, flag, pin string) pinInput {
 	t.Helper()
-	return pinInput{flag: flag, label: flag, file: testPINFile(t, pin)}
+	return pinInput{flag: flag, label: PINName(flag), file: testPINFile(t, pin)}
 }

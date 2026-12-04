@@ -699,7 +699,7 @@ refused when the threshold would exceed the number of remaining holders.`,
 	cmd.Flags().StringVar(&username, "username", "", "Holder to revoke")
 	cmd.Flags().IntVar(&threshold, "threshold", 0, "Threshold of the remaining share set (0 keeps the current one)")
 	if kind.soPinGated() {
-		bindPINInput(cmd, &soPin, "so-pin", "Security Officer PIN")
+		bindPINInput(cmd, &soPin, "so-pin", PINNameSO)
 	}
 	_ = cmd.MarkFlagRequired("username")
 	return cmd
@@ -749,7 +749,7 @@ redistributed to every holder then enrolled at --threshold under --policy.`,
 	cmd.Flags().IntVar(&threshold, "threshold", 0, "Threshold of the new share set")
 	cmd.Flags().StringVar(&policy, "policy", "", "Factor policy: designated (default) or any-enrolled")
 	if kind.soPinGated() {
-		bindPINInput(cmd, &soPin, "so-pin", "Security Officer PIN")
+		bindPINInput(cmd, &soPin, "so-pin", PINNameSO)
 	}
 	_ = cmd.MarkFlagRequired("threshold")
 	return cmd

@@ -763,9 +763,7 @@ func TestWebTransport_PreSessionStreamFloodIsBounded(t *testing.T) {
 		link := simnet.NodeBiDiLinkSettings{Latency: time.Millisecond}
 		clientPC := n.NewEndpoint(&net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 9001}, link)
 		serverPC := n.NewEndpoint(&net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 9002}, link)
-		if err := n.Start(); err != nil {
-			t.Fatalf("simnet: %v", err)
-		}
+		// Since quic-go v0.66.0, NewEndpoint starts each link.
 		defer func() {
 			_ = clientPC.Close()
 			_ = serverPC.Close()
