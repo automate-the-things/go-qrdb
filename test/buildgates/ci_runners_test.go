@@ -123,7 +123,13 @@ const (
 	// download hosted-only) take preflight's balanced selection for a push to
 	// main and a same-repository head, and ubuntu-latest otherwise.
 	ruling862RunsOn = `${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}`
-	reviewRunsOn    = `${{ github.event.pull_request.head.repo.full_name == github.repository && fromJSON('["self-hosted","linux","x64","bigdisk"]') || 'ubuntu-latest' }}`
+	// templateHarnessRunsOn (ci-template v1.78, DS-11253): the
+	// template-harness job's runs-on, verbatim: template-harness-tests.py H0
+	// pins it. On github.com, the only forge ci.yml runs on, it is the hosted
+	// ubuntu-latest runner (owner ruling 999), which has python3.
+	templateHarnessJob    = "template-harness"
+	templateHarnessRunsOn = `${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'batch' }}`
+	reviewRunsOn          = `${{ github.event.pull_request.head.repo.full_name == github.repository && fromJSON('["self-hosted","linux","x64","bigdisk"]') || 'ubuntu-latest' }}`
 	// runnerSelectStep is preflight's step that writes runner and
 	// runner_docker; its env names github.server_url.
 	runnerSelectStep = "- name: Balanced runner pool (ruling 1137)\n"
@@ -152,6 +158,10 @@ var reviewRunnerLabels = map[string]string{"codex": reviewJob, "qwen": "review-o
 // the coverage, test-tags and fips legs, which gate sudo and the
 // cache to github-hosted runners and clean up on self-hosted ones (Infra
 // r2027, Tenant Agent 20:27Z 11-30: the hosted slots go to the reviews).
+// localWorkflowPrefix is the uses: of a job calling a reusable workflow of
+// this repository (ci-template v1.80: nightly.yml calls scans.yml).
+const localWorkflowPrefix = "./.github/workflows/"
+
 var ruling862Jobs = []string{"coverage-merge", "test-clusterproof", "coverage-fts", "coverage", "test-tags", "fips"}
 
 // releaseLabel is the release pool's runner label, which no job may name.
@@ -243,6 +253,7 @@ type runnerStep struct {
 }
 
 type runnerJob struct {
+	Uses      string    `yaml:"uses"`
 	RunsOn    yaml.Node `yaml:"runs-on"`
 	Container yaml.Node `yaml:"container"`
 	Services  yaml.Node `yaml:"services"`
@@ -304,6 +315,17 @@ func runnerProblems(file string, body []byte) (problems []string, jobs int) {
 	for _, name := range names {
 		job := wf.Jobs[name]
 		jobs++
+		if job.Uses != "" && job.RunsOn.Kind == 0 && len(job.Steps) == 0 {
+			// ci-template v1.80: a job that calls a reusable workflow
+			// (nightly.yml's security job calls scans.yml) takes no runs-on
+			// and no timeout-minutes; the called workflow's own jobs are
+			// held to these rules in their own file. Only a workflow of
+			// this repository may be called.
+			if !strings.HasPrefix(job.Uses, localWorkflowPrefix) {
+				add("job "+name+" calls ", job.Uses, ", not a workflow of this repository ("+localWorkflowPrefix+"...); its runners and timeouts would escape these rules")
+			}
+			continue
+		}
 		runsOn := ""
 		if job.RunsOn.Kind == yaml.ScalarNode {
 			runsOn = job.RunsOn.Value
@@ -317,6 +339,8 @@ func runnerProblems(file string, body []byte) (problems []string, jobs int) {
 		case file == ciFile && slices.Contains(ruling862Jobs, name) && runsOn == ruling862RunsOn:
 			// DS-10476 (ruling 862): the no-image legs on the pool for main
 			// and same-repository heads, hosted otherwise.
+		case file == ciFile && name == templateHarnessJob && runsOn == templateHarnessRunsOn:
+			// ci-template v1.78 (DS-11253): hosted ubuntu-latest on github.com.
 		case file == ciFile && name == "ci-gate" && runsOn == gateRunsOn,
 			file == reviewWorkflow && (name == "scope" || name == "gate") && runsOn == reviewRunsOn:
 			// DS-10437 (ruling 617): bigdisk for main and same-repository heads,
@@ -667,7 +691,9 @@ func TestCIServerURLAbsentFromCI(t *testing.T) {
 	// runner pool (ruling 1137), which selects no self-hosted runner off
 	// github.com. ci-template v1.67 names it in the env of the step Hold a
 	// pull request run (v1.67), which reads the live PR on github.com only.
-	// Those four are stripped; any other server_url fails.
+	// ci-template v1.78 names it in template-harness's runs-on
+	// (templateHarnessRunsOn, exact), which template-harness-tests.py pins.
+	// Those five are stripped; any other server_url fails.
 	body := readCIBody(t)
 	if i := strings.Index(body, runnerLabelsStep); i >= 0 {
 		if end := strings.Index(body[i:], "\n          PY\n"); end >= 0 {
@@ -675,6 +701,7 @@ func TestCIServerURLAbsentFromCI(t *testing.T) {
 		}
 	}
 	body = strings.Replace(body, "runs-on: "+preflightRunsOn, "", 1)
+	body = strings.Replace(body, "runs-on: "+templateHarnessRunsOn, "", 1)
 	for _, step := range []string{holdStep, runnerSelectStep} {
 		if i := strings.Index(body, step); i >= 0 {
 			if end := strings.Index(body[i:], "\n      - "); end >= 0 {
@@ -990,6 +1017,18 @@ func TestRunnerProblems_Exemptions(t *testing.T) {
 	}
 	if p, _ := runnerProblems(ciFile, []byte(label("ci-gate", gateRunsOn))); len(p) != 0 {
 		t.Errorf("ci.yml's ci-gate keeps its DS-10437 bigdisk route, got %v", p)
+	}
+	// ci-template v1.80: a job calling a workflow of this repository has no
+	// runs-on or timeout of its own; one calling another repository's is
+	// refused.
+	call := func(uses string) string {
+		return strings.Replace(runnerFixture, "jobs:\n", "jobs:\n  security:\n    uses: "+uses+"\n", 1)
+	}
+	if p, _ := runnerProblems("nightly.yml", []byte(call(localWorkflowPrefix+"scans.yml"))); len(p) != 0 {
+		t.Errorf("nightly.yml's call of scans.yml takes no runs-on or timeout, got %v", p)
+	}
+	if p, _ := runnerProblems("nightly.yml", []byte(call("other/repo/.github/workflows/scans.yml@0000000000000000000000000000000000000000"))); len(p) == 0 {
+		t.Error("a call of another repository's workflow passed")
 	}
 	if p, _ := runnerProblems(ciFile, []byte(label("build", "gpu  # self-hosted: hardware: a fixture reason"))); len(p) != 0 {
 		t.Errorf("a hardware waiver holds in any workflow, got %v", p)
