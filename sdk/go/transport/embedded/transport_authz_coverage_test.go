@@ -63,6 +63,7 @@ var targetResolvedOperations = map[string]struct{}{
 	"RemoveCertBinding":               {},
 	"UpdateUser":                      {},
 	"ActivatePending":                 {},
+	"RecordLogin":                     {},
 	"DeleteUser":                      {},
 	"ListUsers":                       {},
 	"EnableUser":                      {},
