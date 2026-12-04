@@ -106,6 +106,147 @@ func TestActivatePending_RefusesADisableCommittedBetweenReadAndWrite(t *testing.
 	}
 }
 
+// everyReadKVStore runs hook(n) after the n-th read (1-based) of watchKey made
+// by the code under test. Reads the hook itself makes are not counted, so a
+// hook that commits through the store sees the record without re-firing. The
+// hook runs after the read returns and before the caller's CAS, so whatever
+// it commits wins that CAS deterministically.
+type everyReadKVStore struct {
+	*memKVStore
+	watchKey string
+	reads    int
+	inHook   bool
+	hook     func(n int)
+}
+
+func (r *everyReadKVStore) Get(ctx context.Context, key string) ([]byte, error) {
+	v, err := r.memKVStore.Get(ctx, key)
+	if key == r.watchKey && !r.inHook && r.hook != nil {
+		r.reads++
+		r.inHook = true
+		r.hook(r.reads)
+		r.inHook = false
+	}
+	return v, err
+}
+
+// loseEveryActivationCAS builds a store whose every ActivatePending attempt
+// loses its CAS: each attempt's read is followed by a write that keeps the
+// account pending (a rename), except the read of the final attempt, which is
+// followed by last. It returns the store and the pending user.
+func loseEveryActivationCAS(t *testing.T, last func(s *kvUserStore, id uint64) error) (*kvUserStore, *everyReadKVStore, *User) {
+	t.Helper()
+	wrapped := &everyReadKVStore{memKVStore: newMemKVStore()}
+	s := &kvUserStore{store: wrapped, idgen: newTestIDGen(t)}
+	ctx := context.Background()
+	u, err := s.CreateUser(ctx, &CreateUserRequest{Username: "invitee", TenantID: "acme", WithoutEmailLoginKey: true, Pending: true})
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	names := []string{"Rename One", "Rename Two", "Rename Three"}
+	wrapped.watchKey = primaryKey(u.ID)
+	wrapped.hook = func(n int) {
+		switch {
+		case n < certBindingMutationAttempts:
+			if _, uerr := s.UpdateUser(ctx, &UpdateUserRequest{ID: u.ID, Name: names[n-1]}); uerr != nil {
+				t.Errorf("rename before attempt %d's CAS: %v", n, uerr)
+			}
+		case n == certBindingMutationAttempts:
+			if lerr := last(s, u.ID); lerr != nil {
+				t.Errorf("write before the final CAS: %v", lerr)
+			}
+		}
+	}
+	return s, wrapped, u
+}
+
+func TestActivatePending_TransitionWinningTheFinalCASRefusesAsNotPending(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name string
+		last func(s *kvUserStore, id uint64) error
+		want Lifecycle
+	}{
+		{
+			name: "disable",
+			last: func(s *kvUserStore, id uint64) error { return s.DisableUser(ctx, id) },
+			want: LifecycleDisabled,
+		},
+		{
+			name: "begin delete",
+			last: func(s *kvUserStore, id uint64) error {
+				_, err := s.UpdateUser(ctx, &UpdateUserRequest{ID: id, Lifecycle: LifecycleDeleting})
+				return err
+			},
+			want: LifecycleDeleting,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s, wrapped, u := loseEveryActivationCAS(t, tc.last)
+
+			_, err := s.ActivatePending(ctx, u.ID)
+			var np *AccountNotPendingError
+			if !errors.As(err, &np) {
+				t.Fatalf("err = %v, want *AccountNotPendingError", err)
+			}
+			if np.ID != u.ID || np.Lifecycle != string(tc.want) {
+				t.Fatalf("refusal = %+v, want id %d lifecycle %s", np, u.ID, tc.want)
+			}
+			var lost *ConcurrentUpdateError
+			if errors.As(err, &lost) {
+				t.Fatalf("err = %v also reads as ConcurrentUpdateError", err)
+			}
+			if wrapped.reads < certBindingMutationAttempts {
+				t.Fatalf("only %d attempts read the record; the final CAS was never raced", wrapped.reads)
+			}
+			stored, gerr := s.GetUser(ctx, u.ID)
+			if gerr != nil {
+				t.Fatalf("GetUser: %v", gerr)
+			}
+			if stored.Lifecycle != tc.want {
+				t.Fatalf("stored lifecycle = %s, want %s (no activation)", stored.Lifecycle, tc.want)
+			}
+		})
+	}
+}
+
+func TestActivatePending_DeleteWinningTheFinalCASRefusesAsNotFound(t *testing.T) {
+	ctx := context.Background()
+	s, _, u := loseEveryActivationCAS(t, func(s *kvUserStore, id uint64) error { return s.DeleteUser(ctx, id) })
+
+	_, err := s.ActivatePending(ctx, u.ID)
+	var nf *UserNotFoundError
+	if !errors.As(err, &nf) {
+		t.Fatalf("err = %v, want *UserNotFoundError", err)
+	}
+	var lost *ConcurrentUpdateError
+	if errors.As(err, &lost) {
+		t.Fatalf("err = %v also reads as ConcurrentUpdateError", err)
+	}
+}
+
+func TestActivatePending_StillPendingAfterTheBoundReportsTheConflict(t *testing.T) {
+	ctx := context.Background()
+	s, _, u := loseEveryActivationCAS(t, func(s *kvUserStore, id uint64) error {
+		_, err := s.UpdateUser(ctx, &UpdateUserRequest{ID: id, Name: "Rename Last"})
+		return err
+	})
+
+	_, err := s.ActivatePending(ctx, u.ID)
+	var lost *ConcurrentUpdateError
+	if !errors.As(err, &lost) {
+		t.Fatalf("err = %v, want *ConcurrentUpdateError", err)
+	}
+	stored, gerr := s.GetUser(ctx, u.ID)
+	if gerr != nil {
+		t.Fatalf("GetUser: %v", gerr)
+	}
+	if stored.Lifecycle != LifecyclePending {
+		t.Fatalf("stored lifecycle = %s, want pending (no activation)", stored.Lifecycle)
+	}
+}
+
 func TestActivatePending_ConcurrentCallsHaveOneWinner(t *testing.T) {
 	s := newActivationStore(t)
 	ctx := context.Background()
@@ -157,12 +298,12 @@ func TestActivatePending_RejectsZeroIDAndMissingUser(t *testing.T) {
 	}
 }
 
-// loseEveryActivationCAS makes every one of ActivatePending's conditional
+// loseEveryMemActivationCAS makes every one of ActivatePending's conditional
 // commits on u's primary record lose: right before each of them, it commits
 // a competing write through the real store. Writes the hook itself makes are
 // not interfered with. compete is called with the attempt number, starting
 // at 1. It returns the number of activation commits it interfered with.
-func loseEveryActivationCAS(t *testing.T, kv *memKVStore, s *kvUserStore, id uint64, compete func(attempt int) error) *int {
+func loseEveryMemActivationCAS(t *testing.T, kv *memKVStore, s *kvUserStore, id uint64, compete func(attempt int) error) *int {
 	t.Helper()
 	key := primaryKey(id)
 	attempts := 0
@@ -190,7 +331,7 @@ func TestActivatePending_LastLostCommitToADisableIsNotPending(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateUser: %v", err)
 	}
-	attempts := loseEveryActivationCAS(t, kv, s, u.ID, func(attempt int) error {
+	attempts := loseEveryMemActivationCAS(t, kv, s, u.ID, func(attempt int) error {
 		if attempt < certBindingMutationAttempts {
 			_, err := s.UpdateUser(ctx, &UpdateUserRequest{ID: u.ID, Name: fmt.Sprintf("invitee %d", attempt)})
 			return err
@@ -220,7 +361,7 @@ func TestActivatePending_LastLostCommitToAnActivationIsNotPending(t *testing.T) 
 	if err != nil {
 		t.Fatalf("CreateUser: %v", err)
 	}
-	loseEveryActivationCAS(t, kv, s, u.ID, func(attempt int) error {
+	loseEveryMemActivationCAS(t, kv, s, u.ID, func(attempt int) error {
 		if attempt < certBindingMutationAttempts {
 			_, err := s.UpdateUser(ctx, &UpdateUserRequest{ID: u.ID, Name: fmt.Sprintf("invitee %d", attempt)})
 			return err
@@ -248,7 +389,7 @@ func TestActivatePending_EveryCommitLostWhileStillPendingIsAConflict(t *testing.
 	if err != nil {
 		t.Fatalf("CreateUser: %v", err)
 	}
-	loseEveryActivationCAS(t, kv, s, u.ID, func(attempt int) error {
+	loseEveryMemActivationCAS(t, kv, s, u.ID, func(attempt int) error {
 		_, err := s.UpdateUser(ctx, &UpdateUserRequest{ID: u.ID, Name: fmt.Sprintf("invitee %d", attempt)})
 		return err
 	})

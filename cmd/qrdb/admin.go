@@ -473,6 +473,7 @@ func newAdminCapabilitiesCmd() *cobra.Command {
 				headers := []string{"FEATURE", "ENABLED"}
 				rows := [][]string{
 					{"mode", resp.Mode},
+					{"wireVersion", strconv.FormatUint(uint64(resp.WireVersion), 10)},
 					{"kv", strconv.FormatBool(resp.KV)},
 					{"mvcc", strconv.FormatBool(resp.MVCC)},
 					{"transaction", strconv.FormatBool(resp.Transaction)},

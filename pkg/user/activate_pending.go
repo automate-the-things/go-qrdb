@@ -25,9 +25,19 @@ func (s *kvUserStore) ActivatePending(ctx context.Context, userID uint64) (*User
 
 	var lastConflict error
 	for attempt := 0; attempt < certBindingMutationAttempts; attempt++ {
-		base, err := s.readPendingRecord(ctx, userID)
+		base, err := s.store.Get(ctx, primaryKey(userID))
 		if err != nil {
-			return nil, err
+			return nil, &StoreError{Op: "activate_pending", Detail: "primary lookup", Err: err}
+		}
+		if base == nil {
+			return nil, &UserNotFoundError{ID: userID}
+		}
+		existing := &User{}
+		if uerr := json.Unmarshal(base, existing); uerr != nil {
+			return nil, &StoreError{Op: "activate_pending", Detail: "unmarshal", Err: uerr}
+		}
+		if existing.Lifecycle != LifecyclePending {
+			return nil, &AccountNotPendingError{ID: existing.ID, Lifecycle: string(existing.Lifecycle)}
 		}
 
 		updated, uerr := s.updateUserAt(ctx, &UpdateUserRequest{
@@ -48,37 +58,25 @@ func (s *kvUserStore) ActivatePending(ctx context.Context, userID uint64) (*User
 		lastConflict = uerr
 	}
 
-	// Exhausted the bound. The write that won the last attempt may have taken
-	// the account out of pending (a disable, a competing activation): read
-	// the record once more and answer from it, so that caller learns the
-	// account is no longer pending. Only a record still pending is reported
-	// as the conflict, never a false activation.
-	if _, err := s.readPendingRecord(ctx, userID); err != nil {
-		return nil, err
-	}
-	return nil, lastConflict
-}
-
-// readPendingRecord reads userID's committed record and returns its bytes,
-// the version a conditional commit swaps against, when the account is
-// pending. Any other lifecycle is an AccountNotPendingError; a missing
-// record is a UserNotFoundError.
-func (s *kvUserStore) readPendingRecord(ctx context.Context, userID uint64) ([]byte, error) {
-	base, err := s.store.Get(ctx, primaryKey(userID))
+	// Exhausted the bound. The write that won the last CAS may have been a
+	// lifecycle transition (a disable or a delete): re-read once and refuse
+	// with the class the record now warrants. Only a record still pending
+	// reports the conflict. Never a false activation either way.
+	final, err := s.store.Get(ctx, primaryKey(userID))
 	if err != nil {
 		return nil, &StoreError{Op: "activate_pending", Detail: "primary lookup", Err: err}
 	}
-	if base == nil {
+	if final == nil {
 		return nil, &UserNotFoundError{ID: userID}
 	}
-	existing := &User{}
-	if uerr := json.Unmarshal(base, existing); uerr != nil {
+	current := &User{}
+	if uerr := json.Unmarshal(final, current); uerr != nil {
 		return nil, &StoreError{Op: "activate_pending", Detail: "unmarshal", Err: uerr}
 	}
-	if existing.Lifecycle != LifecyclePending {
-		return nil, &AccountNotPendingError{ID: existing.ID, Lifecycle: string(existing.Lifecycle)}
+	if current.Lifecycle != LifecyclePending {
+		return nil, &AccountNotPendingError{ID: current.ID, Lifecycle: string(current.Lifecycle)}
 	}
-	return base, nil
+	return nil, lastConflict
 }
 
 // ActivatePendingOn runs svc's ActivatePending: the entry every transport's
