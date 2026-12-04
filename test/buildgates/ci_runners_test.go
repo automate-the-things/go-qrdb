@@ -105,9 +105,13 @@ const (
 	// The three runs-on expressions of ci-template v1.53 (ruling 1087), the
 	// only "${{" runs-on ci.yml may carry, byte-exact. preflightRunsOn picks
 	// the bigdisk runner for this repository on github.com and ubuntu-latest
-	// otherwise (v1.52); the other two read preflight's selection (v1.48,
-	// ruling 1024; balanced since v1.54, ruling 1137).
-	preflightRunsOn    = `${{ github.server_url == 'https://github.com' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(vars.CI_PREFLIGHT_RUNS_ON || '["self-hosted","linux","x64","bigdisk"]') || 'ubuntu-latest' }}`
+	// otherwise (v1.52); since v1.66 a push to main with both main labels set
+	// takes ubuntu-latest (the label value is no longer read), and a
+	// merge_group run is placed like a same-repository pull request; the
+	// other two read
+	// preflight's selection (v1.48, ruling 1024; balanced since v1.54,
+	// ruling 1137).
+	preflightRunsOn    = `${{ vars.CI_RUNNER_POOL == 'balanced' && (github.server_url == 'https://github.com' && github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_MAIN_RUNNER_LABEL && vars.CI_MAIN_RUNNER_LABEL_DOCKER && 'ubuntu-latest' || github.server_url == 'https://github.com' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'merge_group') && fromJSON(vars.CI_PREFLIGHT_RUNS_ON || '["self-hosted","linux","x64","bigdisk"]') || 'ubuntu-latest') || 'ubuntu-latest' }}`
 	runnerDockerRunsOn = `${{ fromJSON(needs.preflight.outputs.runner_docker) }}`
 	runnerRunsOn       = `${{ fromJSON(needs.preflight.outputs.runner || '"ubuntu-latest"') }}`
 	// DS-10437 (Tenant 03:31Z 11-24, ruling 617): ci.yml's ci-gate and the
@@ -119,10 +123,20 @@ const (
 	// download hosted-only) take preflight's balanced selection for a push to
 	// main and a same-repository head, and ubuntu-latest otherwise.
 	ruling862RunsOn = `${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}`
-	reviewRunsOn    = `${{ github.event.pull_request.head.repo.full_name == github.repository && fromJSON('["self-hosted","linux","x64","bigdisk"]') || 'ubuntu-latest' }}`
+	// templateHarnessRunsOn (ci-template v1.78, DS-11253): the
+	// template-harness job's runs-on, verbatim: template-harness-tests.py H0
+	// pins it. On github.com, the only forge ci.yml runs on, it is the hosted
+	// ubuntu-latest runner (owner ruling 999), which has python3.
+	templateHarnessJob    = "template-harness"
+	templateHarnessRunsOn = `${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'batch' }}`
+	reviewRunsOn          = `${{ github.event.pull_request.head.repo.full_name == github.repository && fromJSON('["self-hosted","linux","x64","bigdisk"]') || 'ubuntu-latest' }}`
 	// runnerSelectStep is preflight's step that writes runner and
 	// runner_docker; its env names github.server_url.
 	runnerSelectStep = "- name: Balanced runner pool (ruling 1137)\n"
+	// holdStep is preflight's ci-template v1.67 step that holds a pull
+	// request run; its env names github.server_url (the live PR is read on
+	// github.com only). The strip ends at the next step, go-qrdb's guard.
+	holdStep = "- name: Hold a pull request run (v1.67)\n"
 	// selfHostedWaiver opens the waiver a self-hosted runs-on line carries:
 	// `# self-hosted: <category>: <reason>` (owner rulings 999 and 1006).
 	selfHostedWaiver = "# self-hosted: "
@@ -139,9 +153,16 @@ var waiverCategories = []string{"hardware", "oversize"}
 // carries the Codex reviewer, qwen the opencode reviewer's model.
 var reviewRunnerLabels = map[string]string{"codex": reviewJob, "qwen": "review-opencode"}
 
-// ruling862Jobs are ci.yml's ruling 862 legs that load no toolchain image on
-// the pool, the only jobs ruling862RunsOn may route (DS-10476).
-var ruling862Jobs = []string{"coverage-merge", "test-clusterproof", "coverage-fts"}
+// ruling862Jobs are the only ci.yml jobs ruling862RunsOn may route: the
+// ruling 862 legs that load no toolchain image on the pool (DS-10476), and
+// the coverage, test-tags, test-sdk and fips legs, which gate sudo and the
+// cache to github-hosted runners and clean up on self-hosted ones (Infra
+// r2027, Tenant Agent 20:27Z 11-30: the hosted slots go to the reviews).
+// localWorkflowPrefix is the uses: of a job calling a reusable workflow of
+// this repository (ci-template v1.80: nightly.yml calls scans.yml).
+const localWorkflowPrefix = "./.github/workflows/"
+
+var ruling862Jobs = []string{"coverage-merge", "test-clusterproof", "coverage-fts", "coverage", "test-tags", "test-sdk", "fips"}
 
 // releaseLabel is the release pool's runner label, which no job may name.
 const releaseLabel = "release"
@@ -157,6 +178,28 @@ var giteaOnlyJobs = map[string]map[string]bool{
 	"nightly.yml": {"signal": true},
 }
 
+// githubOnlyJobs keep a job if: that names github.server_url only in the
+// exact form pinned here. automerge v13.7's restart-held (ci-template v1.67's
+// held PR runs, v1.70's held gate; Tenant 22:36Z, DS-11080; Tenant 03:47Z)
+// re-runs a held CI run through the
+// GitHub Actions API, so the template keeps it off other forges. Any other
+// job, or another if: on this one, is refused.
+var githubOnlyJobs = map[string]map[string]string{
+	"automerge.yml": {"restart-held": restartHeldIf},
+}
+
+// restartHeldIf is automerge v13.7's restart-held if: (v13.6's), as the folded
+// scalar reads (its more-indented lines keep their line breaks): the
+// needs-owner unlabel, or (v13.6) a completed pull_request CI run, so a hold
+// cleared while its run was queued or running still restarts it.
+const restartHeldIf = "github.server_url == 'https://github.com' && ( " +
+	"(github.event_name == 'pull_request_target' && github.event.action == 'unlabeled' &&\n" +
+	" github.event.label.name == 'needs-owner'\n" +
+	") || (\n" +
+	" github.event_name == 'workflow_run' && github.event.workflow_run.name == 'CI' &&\n" +
+	" github.event.workflow_run.event == 'pull_request' &&\n" +
+	" (github.event.workflow_run.conclusion == 'success' || github.event.workflow_run.conclusion == 'failure')))"
+
 // serverURLExemptWorkflows keep their server_url splits for now: batch.yml's
 // failure-notification steps are its owner's to collapse.
 var serverURLExemptWorkflows = map[string]bool{"batch.yml": true}
@@ -165,10 +208,35 @@ var serverURLExemptWorkflows = map[string]bool{"batch.yml": true}
 // and to the persistent bigdisk pool elsewhere; no job may name it unwaived.
 const bigdiskFallback = "${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'bigdisk' }}"
 
+// serverURLRoute is code-review.yml v5.12.18's routing runs-on (#1818):
+// `${{ github.server_url == 'https://github.com' && '<A>' || '<B>' }}`,
+// with one quoted label on each side.
+var serverURLRoute = regexp.MustCompile(`^\$\{\{ github\.server_url == 'https://github\.com' && '([^']+)' \|\| '([^']+)' \}\}$`)
+
+// githubRunner returns the label a serverURLRoute runs-on resolves to on
+// github.com, where github.server_url is https://github.com and the
+// expression yields <A>. It reports false for any other runs-on.
+func githubRunner(runsOn string) (string, bool) {
+	m := serverURLRoute.FindStringSubmatch(runsOn)
+	if m == nil {
+		return "", false
+	}
+	return m[1], true
+}
+
+// resolvesHosted reports whether runsOn is a serverURLRoute that resolves
+// to the hosted runner on github.com.
+func resolvesHosted(runsOn string) bool {
+	label, ok := githubRunner(runsOn)
+	return ok && label == hostedRunner
+}
+
 // removedScripts are the scripts that implemented the self-hosted CI
-// DS-7377 removed.
+// DS-7377 removed. ci-image-cache.sh is off the list: ci-template v1.77
+// (DS-11163) brings it back as the ghcr.io toolchain image cache, tested by
+// .github/workflows/testdata/toolchain-image-tests.py.
 var removedScripts = []string{
-	"ci-registry.sh", "ci-image-cache.sh", "trim-ci-caches.sh",
+	"ci-registry.sh", "trim-ci-caches.sh",
 	"trim-ci-caches_test.sh", "reap-stale-ci-stacks.sh",
 }
 
@@ -185,6 +253,7 @@ type runnerStep struct {
 }
 
 type runnerJob struct {
+	Uses      string    `yaml:"uses"`
 	RunsOn    yaml.Node `yaml:"runs-on"`
 	Container yaml.Node `yaml:"container"`
 	Services  yaml.Node `yaml:"services"`
@@ -246,6 +315,17 @@ func runnerProblems(file string, body []byte) (problems []string, jobs int) {
 	for _, name := range names {
 		job := wf.Jobs[name]
 		jobs++
+		if job.Uses != "" && job.RunsOn.Kind == 0 && len(job.Steps) == 0 {
+			// ci-template v1.80: a job that calls a reusable workflow
+			// (nightly.yml's security job calls scans.yml) takes no runs-on
+			// and no timeout-minutes; the called workflow's own jobs are
+			// held to these rules in their own file. Only a workflow of
+			// this repository may be called.
+			if !strings.HasPrefix(job.Uses, localWorkflowPrefix) {
+				add("job "+name+" calls ", job.Uses, ", not a workflow of this repository ("+localWorkflowPrefix+"...); its runners and timeouts would escape these rules")
+			}
+			continue
+		}
 		runsOn := ""
 		if job.RunsOn.Kind == yaml.ScalarNode {
 			runsOn = job.RunsOn.Value
@@ -259,10 +339,16 @@ func runnerProblems(file string, body []byte) (problems []string, jobs int) {
 		case file == ciFile && slices.Contains(ruling862Jobs, name) && runsOn == ruling862RunsOn:
 			// DS-10476 (ruling 862): the no-image legs on the pool for main
 			// and same-repository heads, hosted otherwise.
+		case file == ciFile && name == templateHarnessJob && runsOn == templateHarnessRunsOn:
+			// ci-template v1.78 (DS-11253): hosted ubuntu-latest on github.com.
 		case file == ciFile && name == "ci-gate" && runsOn == gateRunsOn,
 			file == reviewWorkflow && (name == "scope" || name == "gate") && runsOn == reviewRunsOn:
 			// DS-10437 (ruling 617): bigdisk for main and same-repository heads,
 			// ubuntu-latest for a fork's.
+		case file == reviewWorkflow && name != reviewJob && resolvesHosted(runsOn):
+			// code-review.yml v5.12.18 (#1818): the routing runs-on is judged
+			// by what it resolves to on github.com, which must be the hosted
+			// runner (owner ruling 999).
 		case runsOn == "" || strings.Contains(runsOn, "${{"):
 			add("job "+name+" runs on ", nodeText(job.RunsOn), ", not the literal "+hostedRunner+" nor one self-hosted label (owner ruling 999)")
 		default:
@@ -296,7 +382,8 @@ func runnerProblems(file string, body []byte) (problems []string, jobs int) {
 		}
 		problems = append(problems, timeoutProblems(file, name, job)...)
 		if !serverURLExemptWorkflows[file] && !giteaOnlyJobs[file][name] {
-			if strings.Contains(job.If, "server_url") {
+			pinned, githubOnly := githubOnlyJobs[file][name]
+			if strings.Contains(job.If, "server_url") && (!githubOnly || job.If != pinned) {
 				add("job " + name + "'s if: splits on github.server_url; every job runs on github.com")
 			}
 			for _, s := range job.Steps {
@@ -602,7 +689,11 @@ func TestCIServerURLAbsentFromCI(t *testing.T) {
 	// ci-template v1.53 (ruling 1087) also names it in preflight's v1.52
 	// runs-on (preflightRunsOn, exact) and in the env of the step Balanced
 	// runner pool (ruling 1137), which selects no self-hosted runner off
-	// github.com. Those three are stripped; any other server_url fails.
+	// github.com. ci-template v1.67 names it in the env of the step Hold a
+	// pull request run (v1.67), which reads the live PR on github.com only.
+	// ci-template v1.78 names it in template-harness's runs-on
+	// (templateHarnessRunsOn, exact), which template-harness-tests.py pins.
+	// Those five are stripped; any other server_url fails.
 	body := readCIBody(t)
 	if i := strings.Index(body, runnerLabelsStep); i >= 0 {
 		if end := strings.Index(body[i:], "\n          PY\n"); end >= 0 {
@@ -610,9 +701,12 @@ func TestCIServerURLAbsentFromCI(t *testing.T) {
 		}
 	}
 	body = strings.Replace(body, "runs-on: "+preflightRunsOn, "", 1)
-	if i := strings.Index(body, runnerSelectStep); i >= 0 {
-		if end := strings.Index(body[i:], "\n      - "); end >= 0 {
-			body = body[:i] + body[i+end:]
+	body = strings.Replace(body, "runs-on: "+templateHarnessRunsOn, "", 1)
+	for _, step := range []string{holdStep, runnerSelectStep} {
+		if i := strings.Index(body, step); i >= 0 {
+			if end := strings.Index(body[i:], "\n      - "); end >= 0 {
+				body = body[:i] + body[i+end:]
+			}
 		}
 	}
 	if strings.Contains(body, "server_url") {
@@ -626,8 +720,9 @@ const runnerLabelsStep = "- name: Runner labels (ruling 633)\n"
 
 // runnerLabelsTestsStep runs the Python gate's own accepting and rejecting
 // cases before the gate, so CI goes red when the gate stops refusing
-// (go-qrdb #1642's Codex review).
-const runnerLabelsTestsStep = "- name: Runner labels tests (go-qrdb #1642)\n        run: python3 -I .github/workflows/testdata/runner-labels-tests.py\n"
+// (go-qrdb #1642's Codex review). This and the steps below carry ci-template
+// v1.67's held-run skip.
+const runnerLabelsTestsStep = "- name: Runner labels tests (go-qrdb #1642)\n        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67\n        run: python3 -I .github/workflows/testdata/runner-labels-tests.py\n"
 
 func TestCIRunnerLabelsStepPresent(t *testing.T) {
 	body := readCIBody(t)
@@ -657,13 +752,13 @@ func TestCIRunnerLabelsStepPresent(t *testing.T) {
 // expression evaluator from code-review-v51210-tests.py; supersedeTestsStep
 // runs the supersede job's cancel-step tests (#1708).
 const (
-	runnerSelectTestsStep     = "- name: Runner select tests (go-qrdb #1671)\n        run: python3 -I .github/workflows/testdata/runner-select-tests.py\n"
-	lanMaskTestsStep          = "- name: LAN mask tests (go-qrdb #1671)\n        run: python3 -I .github/workflows/testdata/ci-mask-lan-tests.py\n"
-	jobOutputHandoffTestsStep = "- name: Job output handoff tests (ci-template v1.54)\n        run: python3 -I .github/workflows/testdata/job-output-handoff-tests.py\n"
-	rowJobTestsStep           = "- name: Row job tests (ci-template v1.55)\n        run: python3 -I .github/workflows/testdata/row-job-tests.py\n"
-	specRoadmapCheckTestsStep = "- name: SPEC and ROADMAP check tests (ci-template v1.56)\n        run: python3 -I .github/workflows/testdata/spec-roadmap-check-tests.py\n"
-	codeReviewTestsStep       = "- name: Code review workflow tests (v5.12.11)\n        run: python3 -I .github/workflows/testdata/code-review-v51211-tests.py\n"
-	supersedeTestsStep        = "- name: Supersede job tests (#1708)\n        run: python3 -I .github/workflows/testdata/code-review-supersede-tests.py\n"
+	runnerSelectTestsStep     = "- name: Runner select tests (go-qrdb #1671)\n        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67\n        run: python3 -I .github/workflows/testdata/runner-select-tests.py\n"
+	lanMaskTestsStep          = "- name: LAN mask tests (go-qrdb #1671)\n        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67\n        run: python3 -I .github/workflows/testdata/ci-mask-lan-tests.py\n"
+	jobOutputHandoffTestsStep = "- name: Job output handoff tests (ci-template v1.54)\n        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67\n        run: python3 -I .github/workflows/testdata/job-output-handoff-tests.py\n"
+	rowJobTestsStep           = "- name: Row job tests (ci-template v1.55)\n        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67\n        run: python3 -I .github/workflows/testdata/row-job-tests.py\n"
+	specRoadmapCheckTestsStep = "- name: SPEC and ROADMAP check tests (ci-template v1.56)\n        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67\n        run: python3 -I .github/workflows/testdata/spec-roadmap-check-tests.py\n"
+	codeReviewTestsStep       = "- name: Code review workflow tests (v5.12.11)\n        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67\n        run: python3 -I .github/workflows/testdata/code-review-v51211-tests.py\n"
+	supersedeTestsStep        = "- name: Supersede job tests (#1708)\n        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67\n        run: python3 -I .github/workflows/testdata/code-review-supersede-tests.py\n"
 )
 
 func TestCIRunnerSelectAndMaskTestsPresent(t *testing.T) {
@@ -884,14 +979,17 @@ func TestRunnerProblems_Exemptions(t *testing.T) {
 		{reviewWorkflow, reviewJob, "codex"},
 		{reviewWorkflow, "build", credential},
 		{ciFile, reviewJob, credential},
-		// An unwaived bigdisk fallback is the persistent pool on Gitea,
-		// whichever job or workflow names it (owner ruling 999, #1642).
+		// The server_url route is judged by what it resolves to on
+		// github.com, in code-review.yml alone and off its review job
+		// (owner ruling 999, #1642, #1818).
 		{reviewWorkflow, reviewJob, bigdiskFallback},
-		{reviewWorkflow, "build", bigdiskFallback},
-		{reviewWorkflow, "scope", bigdiskFallback},
-		{reviewWorkflow, "gate", bigdiskFallback},
 		{ciFile, "gate", bigdiskFallback},
+		{hostedFile, "build", bigdiskFallback},
+		{reviewWorkflow, "gate", "${{ github.server_url == 'https://github.com' && 'bigdisk' || 'ubuntu-latest' }}"},
+		{reviewWorkflow, "gate", "${{ github.server_url == 'https://gitea.example' && 'ubuntu-latest' || 'bigdisk' }}"},
+		{reviewWorkflow, "gate", "${{ github.server_url == 'https://github.com' && fromJSON('[\"ubuntu-latest\"]') || 'bigdisk' }}"},
 		{reviewWorkflow, "gate", "bigdisk"},
+		{reviewWorkflow, "gate", "${{ matrix.runner }}"},
 		{reviewWorkflow, "gate", "${{ 'ubuntu-latest' }}"},
 		// DS-10437: the CI Gate's bigdisk route holds only for a push to main
 		// and a same-repository head; a route that also takes schedule,
@@ -899,13 +997,17 @@ func TestRunnerProblems_Exemptions(t *testing.T) {
 		// and so is the gate's route on any other job.
 		{ciFile, "ci-gate", "${{ (github.event_name != 'pull_request' && github.event_name != 'pull_request_target' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('[\"self-hosted\",\"linux\",\"x64\",\"bigdisk\"]') || 'ubuntu-latest' }}"},
 		{ciFile, "build", gateRunsOn},
-		// DS-10476: the ruling 862 route holds only on the no-image legs.
+		// DS-10476: the ruling 862 route holds only on ruling862Jobs.
 		{ciFile, "build", ruling862RunsOn},
-		{ciFile, "coverage", ruling862RunsOn},
 		{reviewWorkflow, "build", reviewRunsOn},
 	} {
 		if p, _ := runnerProblems(c.file, []byte(label(c.job, c.runsOn))); len(p) == 0 {
 			t.Errorf("%s job %s on %q passed", c.file, c.job, c.runsOn)
+		}
+	}
+	for _, job := range []string{"build", "scope", "gate", "supersede"} {
+		if p, _ := runnerProblems(reviewWorkflow, []byte(label(job, bigdiskFallback))); len(p) != 0 {
+			t.Errorf("code-review.yml's %s on the server_url route resolves to %s on github.com, got %v", job, hostedRunner, p)
 		}
 	}
 	for _, job := range ruling862Jobs {
@@ -915,6 +1017,18 @@ func TestRunnerProblems_Exemptions(t *testing.T) {
 	}
 	if p, _ := runnerProblems(ciFile, []byte(label("ci-gate", gateRunsOn))); len(p) != 0 {
 		t.Errorf("ci.yml's ci-gate keeps its DS-10437 bigdisk route, got %v", p)
+	}
+	// ci-template v1.80: a job calling a workflow of this repository has no
+	// runs-on or timeout of its own; one calling another repository's is
+	// refused.
+	call := func(uses string) string {
+		return strings.Replace(runnerFixture, "jobs:\n", "jobs:\n  security:\n    uses: "+uses+"\n", 1)
+	}
+	if p, _ := runnerProblems("nightly.yml", []byte(call(localWorkflowPrefix+"scans.yml"))); len(p) != 0 {
+		t.Errorf("nightly.yml's call of scans.yml takes no runs-on or timeout, got %v", p)
+	}
+	if p, _ := runnerProblems("nightly.yml", []byte(call("other/repo/.github/workflows/scans.yml@0000000000000000000000000000000000000000"))); len(p) == 0 {
+		t.Error("a call of another repository's workflow passed")
 	}
 	if p, _ := runnerProblems(ciFile, []byte(label("build", "gpu  # self-hosted: hardware: a fixture reason"))); len(p) != 0 {
 		t.Errorf("a hardware waiver holds in any workflow, got %v", p)
@@ -928,6 +1042,27 @@ func TestRunnerProblems_Exemptions(t *testing.T) {
 	}
 	if p, _ := runnerProblems("batch.yml", []byte(guarded)); len(p) != 0 {
 		t.Errorf("batch.yml keeps its splits for its owner, got %v", p)
+	}
+	// automerge v13.7's restart-held keeps its exact github.com guard
+	// (Tenant 22:36Z); the same if: on another job or workflow, and
+	// another if: on restart-held, are refused. A multi-line guard is
+	// written as the folded scalar automerge.yml carries.
+	held := func(job, cond string) string {
+		return strings.Replace(runnerFixture, "  build:\n    runs-on: ubuntu-latest", "  "+job+":\n    if: >-\n      "+strings.ReplaceAll(cond, "\n", "\n      ")+"\n    runs-on: ubuntu-latest", 1)
+	}
+	if p, _ := runnerProblems("automerge.yml", []byte(held("restart-held", restartHeldIf))); len(p) != 0 {
+		t.Errorf("automerge.yml's restart-held keeps its pinned guard, got %v", p)
+	}
+	for _, c := range []struct{ file, job, cond string }{
+		{"automerge.yml", "sweep", restartHeldIf},
+		{ciFile, "restart-held", restartHeldIf},
+		{"nightly.yml", "restart-held", restartHeldIf},
+		{"automerge.yml", "restart-held", "github.server_url == 'https://github.com'"},
+		{"automerge.yml", "restart-held", "github.server_url != 'https://github.com' && " + restartHeldIf},
+	} {
+		if p, _ := runnerProblems(c.file, []byte(held(c.job, c.cond))); len(p) == 0 {
+			t.Errorf("%s job %s with if: %q passed", c.file, c.job, c.cond)
+		}
 	}
 }
 

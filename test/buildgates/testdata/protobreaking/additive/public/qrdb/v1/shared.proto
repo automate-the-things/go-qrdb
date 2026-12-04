@@ -1,0 +1,9 @@
+// A public-root file, imported by internal/ as qrdb/v1/shared.proto.
+syntax = "proto3";
+
+package qrdb.v1;
+
+message Scope {
+  string tenant = 1;
+  string namespace = 2;
+}

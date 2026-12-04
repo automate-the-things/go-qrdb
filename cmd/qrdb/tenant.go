@@ -115,7 +115,7 @@ func newTenantCreateCmd() *cobra.Command {
 		soCSRFile         string
 		soCertFile        string
 		soChainFile       string
-		soPin             string
+		soPin             pinInput
 		outDir            string
 	)
 
@@ -132,14 +132,21 @@ must chain to one of the tenant's trust anchors (--trust-anchors). The admin's
 certificate is printed, or written to --out as admin-cert.pem.
 
 A tenant may be created with its security officer as well: --so-username,
---so-pin and exactly one of --so-csr and --so-cert, given together or not at
-all. The SO is enrolled with the tenant's so role, and its certificate is
+the SO PIN and exactly one of --so-csr and --so-cert, given together or not
+at all. The SO PIN never comes from argv: on a terminal it is prompted for
+without echo; otherwise pass --so-pin-file PATH (a regular file owned by you,
+mode 0600 or stricter) or --so-pin-stdin. The SO is enrolled with the tenant's so role, and its certificate is
 printed beside the admin's, or written to --out as so-cert.pem. Under strict
 separation of duties (auth.separation_of_duties, forced on by FIPS 140-3) the
 SO must differ from the admin by username and by key; otherwise the admin may
 be named the SO, by its username and key together.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			pin, err := readTenantSOPIN(cmd, soUsername, &soPin)
+			if err != nil {
+				return err
+			}
+			defer pin.Wipe()
 			req := &transport.CreateTenantRequest{
 				ID:                id,
 				Name:              name,
@@ -148,7 +155,7 @@ be named the SO, by its username and key together.`,
 				VolumePool:        volumePool,
 				AdminUsername:     adminUsername,
 				SOUsername:        soUsername,
-				SOPin:             soPin,
+				SOPin:             pin,
 			}
 			// A list, not a map keyed by path: one file may serve two
 			// flags, as when the admin is named the SO with its own CSR.
@@ -212,13 +219,27 @@ be named the SO, by its username and key together.`,
 	cmd.Flags().StringVar(&soCSRFile, "so-csr", "", "The SO's PEM certificate signing request")
 	cmd.Flags().StringVar(&soCertFile, "so-cert", "", "The SO's own PEM certificate (must chain to --trust-anchors)")
 	cmd.Flags().StringVar(&soChainFile, "so-chain", "", "Optional PEM intermediates for --so-cert")
-	cmd.Flags().StringVar(&soPin, "so-pin", "", "The SO's PIN, the second factor the SO gate asks for")
+	bindPINInput(cmd, &soPin, "so-pin", "SO PIN (the second factor the SO gate asks for)")
 	cmd.Flags().StringVar(&outDir, "out", "", "Also write the admin's certificate to this directory as admin-cert.pem, and the SO's as so-cert.pem")
 	cmd.MarkFlagsMutuallyExclusive("admin-csr", "admin-cert")
 	cmd.MarkFlagsOneRequired("admin-csr", "admin-cert")
 	cmd.MarkFlagsMutuallyExclusive("so-csr", "so-cert")
 
 	return cmd
+}
+
+// readTenantSOPIN reads the SO PIN of tenant create. With --so-username
+// the PIN is required (prompt on a terminal, else --so-pin-file or
+// --so-pin-stdin); without one it is read only from an explicit
+// source, so the server refuses a PIN given without its SO.
+func readTenantSOPIN(cmd *cobra.Command, soUsername string, p *pinInput) (transport.Secret, error) {
+	if soUsername != "" {
+		return readPIN(cmd, p, pinRequired)
+	}
+	if !p.explicit() {
+		return nil, nil
+	}
+	return readPIN(cmd, p, pinOptional)
 }
 
 // printCreatedTenant prints a created tenant, its first admin and its SO.
@@ -577,9 +598,8 @@ func newTenantBarrierInitCmd() *cobra.Command {
 				// deployment's -- is that node's, reached on --server's
 				// client over any transport, unix and embedded included.
 				if len(status.Nodes) > 1 {
-					return runOnServingNodes(cmd, status.Nodes, "the barrier init", func(ctx context.Context, tenants transport.TenantClient) error {
-						_, err := tenants.TenantBarrierInit(ctx, req)
-						return err
+					return runOnServingNodes(cmd, status.Nodes, "the barrier init", func(ctx context.Context, tenants transport.TenantClient) (*transport.TenantBarrierInitResponse, error) {
+						return tenants.TenantBarrierInit(ctx, req)
 					})
 				}
 			}
@@ -694,7 +714,9 @@ func parseTenantOfficerFlags(flag, role string, raw []string) ([]transport.Offic
 // (pre-parity-fix) CLI behavior and the REST/GUI contract
 // (pkg/api/rest/handlers_tenants.go handleTenantBarrierInit).
 func printTenantBarrierInitResponse(resp *transport.TenantBarrierInitResponse) error {
-	if resp == nil || resp.ShareCount == 0 {
+	// A non-Shamir init has no shares to print; it answers a plain OK unless
+	// its first admin is still pending, which the operator must see.
+	if resp == nil || (resp.ShareCount == 0 && !resp.AdminPending) {
 		printOK()
 		return nil
 	}
@@ -707,16 +729,31 @@ func printTenantBarrierInitResponse(resp *transport.TenantBarrierInitResponse) e
 	default:
 		_, _ = fmt.Fprintf(outputWriter, "TenantID:    %s\n", resp.TenantID)
 		_, _ = fmt.Fprintf(outputWriter, "Strategy:    %s\n", resp.Strategy)
-		_, _ = fmt.Fprintf(outputWriter, "Threshold:   %d\n", resp.Threshold)
-		_, _ = fmt.Fprintf(outputWriter, "TotalShares: %d\n", resp.TotalShares)
-		_, _ = fmt.Fprintf(outputWriter, "ShareCount:  %d\n", resp.ShareCount)
+		if resp.ShareCount > 0 {
+			_, _ = fmt.Fprintf(outputWriter, "Threshold:   %d\n", resp.Threshold)
+			_, _ = fmt.Fprintf(outputWriter, "TotalShares: %d\n", resp.TotalShares)
+			_, _ = fmt.Fprintf(outputWriter, "ShareCount:  %d\n", resp.ShareCount)
+		}
 		for _, h := range resp.Holders {
 			_, _ = fmt.Fprintf(outputWriter, "Holder:      %s (%s)\n", h.Username, h.Role)
 		}
-		if resp.AdminPending {
-			_, _ = fmt.Fprintln(outputWriter, "AdminPending: the first admin completes once holders unseal enough nodes for the tenant's home group to elect a leader")
+		if guidance := adminPendingGuidance(resp); guidance != "" {
+			_, _ = fmt.Fprintln(outputWriter, "AdminPending: "+guidance)
 		}
 		return nil
+	}
+}
+
+// adminPendingGuidance is what an operator does about an init whose first
+// admin is still pending, or "" when the admin is complete.
+func adminPendingGuidance(resp *transport.TenantBarrierInitResponse) string {
+	switch {
+	case resp == nil || !resp.AdminPending:
+		return ""
+	case resp.ShareCount > 0:
+		return "the first admin completes once holders unseal enough nodes for the tenant's home group to elect a leader"
+	default:
+		return "the first admin is still completing; the next unseal or status read finishes it"
 	}
 }
 

@@ -54,7 +54,10 @@ fixture() {
 		GOLANGCI_LINT_VERSION=v2.14.0
 		ACTIONLINT_VERSION=v1.7.12
 		GOSEC_VERSION=v2.29.0
+		XTOOLS_VERSION=v0.52.0
+		XNET_VERSION=v0.62.0
 		GOVULNCHECK_VERSION=v1.8.0
+		BUF_VERSION=v1.75.0
 		TRIVY_VERSION=v0.75.0
 		TRIVY_IMAGE=example.test/trivy:0.75.0@sha256:0123
 	EOF
@@ -80,13 +83,19 @@ fixture() {
 		FROM a AS dev
 		ARG GOLANGCI_LINT_VERSION=v2.14.0
 		ARG GOSEC_VERSION=v2.29.0
+		ARG XTOOLS_VERSION=v0.52.0
+		ARG XNET_VERSION=v0.62.0
 		ARG GOVULNCHECK_VERSION=v1.8.0
+		ARG BUF_VERSION=v1.75.0
 		ARG TRIVY_VERSION=v0.75.0
 		FROM dev AS dev-deps
 		FROM b AS gpu
 		ARG GOLANGCI_LINT_VERSION=v2.14.0
 		ARG GOSEC_VERSION=v2.29.0
+		ARG XTOOLS_VERSION=v0.52.0
+		ARG XNET_VERSION=v0.62.0
 		ARG GOVULNCHECK_VERSION=v1.8.0
+		ARG BUF_VERSION=v1.75.0
 	EOF
 
 	echo "${DIR}"
@@ -157,6 +166,16 @@ sed -i '/^FROM b AS gpu$/,$ s/ARG GOVULNCHECK_VERSION=v1.8.0/ARG GOVULNCHECK_VER
 assert "a gpu stage default off the pin file is rejected" 1 \
 	"GOVULNCHECK_VERSION is v1.6.0 in build/docker/devcontainer/Dockerfile stage gpu" "${DIR}"
 
+DIR=$(fixture buf-drift)
+sed -i '/^FROM a AS dev$/,/^FROM dev AS dev-deps$/ s/ARG BUF_VERSION=v1.75.0/ARG BUF_VERSION=v1.74.0/' "${DIR}/build/docker/devcontainer/Dockerfile"
+assert "a dev stage buf default off the pin file is rejected" 1 \
+	"BUF_VERSION is v1.74.0 in build/docker/devcontainer/Dockerfile stage dev" "${DIR}"
+
+DIR=$(fixture buf-pin-removed)
+sed -i '/^BUF_VERSION/d' "${DIR}/scripts/tool-pins.sh"
+assert "a buf pin that vanished from the pin file is a failure" 1 \
+	"no BUF_VERSION pin found in scripts/tool-pins.sh" "${DIR}"
+
 DIR=$(fixture trivy-drift)
 sed -i 's/ARG TRIVY_VERSION=v0.75.0/ARG TRIVY_VERSION=v0.60.0/' "${DIR}/build/docker/devcontainer/Dockerfile"
 assert "a trivy default off the pin file is rejected" 1 \
@@ -180,6 +199,14 @@ DIR=$(fixture pin-file-moved)
 sed -i 's/^GOSEC_VERSION=v2.29.0/GOSEC_VERSION=v2.30.0/' "${DIR}/scripts/tool-pins.sh"
 assert "a bump in the pin file alone names the copies left behind" 1 \
 	"GOSEC_VERSION is v2.29.0 in build/docker/devcontainer/Dockerfile stage gpu but v2.30.0" "${DIR}"
+
+# The x/net gosec is built against is held in both stages like the tool pins.
+DIR=$(fixture xnet-moved)
+sed -i 's/^XNET_VERSION=v0.62.0/XNET_VERSION=v0.63.0/' "${DIR}/scripts/tool-pins.sh"
+assert "an x/net bump in the pin file alone names the dev stage" 1 \
+	"XNET_VERSION is v0.62.0 in build/docker/devcontainer/Dockerfile stage dev but v0.63.0" "${DIR}"
+assert "an x/net bump in the pin file alone names the gpu stage" 1 \
+	"XNET_VERSION is v0.62.0 in build/docker/devcontainer/Dockerfile stage gpu but v0.63.0" "${DIR}"
 
 # ---------------------------------------------------------------------------
 # One pin file: the Makefile reads it and does not copy it.

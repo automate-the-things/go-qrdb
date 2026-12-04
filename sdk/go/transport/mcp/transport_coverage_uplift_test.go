@@ -45,6 +45,7 @@ import (
 	mcpserver "github.com/mark3labs/mcp-go/server"
 
 	mcpapi "github.com/jeremyhahn/go-qrdb/pkg/api/mcp"
+	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -700,6 +701,9 @@ func TestCapabilities_FullDecode(t *testing.T) {
 	// The mock admin service reports KV=true, MVCC=true, etc.
 	if !caps.KV || !caps.MVCC || !caps.Watch {
 		t.Errorf("expected core capabilities reported true, got %+v", caps)
+	}
+	if caps.WireVersion != capabilities.WireVersion {
+		t.Errorf("WireVersion = %d, want %d", caps.WireVersion, capabilities.WireVersion)
 	}
 }
 

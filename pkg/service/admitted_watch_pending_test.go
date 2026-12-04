@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/clock"
 	"github.com/jeremyhahn/go-qrdb/pkg/clock/clocktest"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
 )
@@ -57,14 +58,45 @@ func awaitAdmissions(t *testing.T, a *signalAdmitter, n int) {
 	}
 }
 
-// lapseAdmission waits for the relay's lapse timer to be armed and moves
-// the clock past it.
-func lapseAdmission(t *testing.T, clk *clocktest.Fake) {
+// resetClock is a fake clock that signals each completed timer Reset. The
+// relay re-arms its lapse timer only after the admission it times has
+// returned, so an admission's own signal does not mean the timer carries
+// that admission's deadline: advancing the clock before the re-arm fires a
+// stale deadline that the re-arm then drains, and the lapse is lost.
+type resetClock struct {
+	*clocktest.Fake
+	resets chan struct{}
+}
+
+func newResetClock() *resetClock {
+	return &resetClock{Fake: clocktest.New(), resets: make(chan struct{}, admittedBacklog+8)}
+}
+
+func (c *resetClock) NewTimer(d time.Duration) clock.Timer {
+	return &resetTimer{Timer: c.Fake.NewTimer(d), resets: c.resets}
+}
+
+type resetTimer struct {
+	clock.Timer
+	resets chan<- struct{}
+}
+
+func (t *resetTimer) Reset(d time.Duration) bool {
+	active := t.Timer.Reset(d)
+	t.resets <- struct{}{}
+	return active
+}
+
+// lapseAdmission waits until the relay has re-armed its lapse timer for
+// each of the n admissions so far, then moves the clock past it.
+func lapseAdmission(t *testing.T, clk *resetClock, n int) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := clk.BlockUntil(ctx, 1); err != nil {
-		t.Fatalf("lapse timer never armed: %v", err)
+	for i := 0; i < n; i++ {
+		select {
+		case <-clk.resets:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("lapse timer re-armed %d of %d times", i, n)
+		}
 	}
 	clk.Advance(testStatusTTL)
 }
@@ -84,7 +116,7 @@ var keyWatchOpeners = []struct {
 func TestAdmittedWatch_SuspendedWhileBlockedEndsTheWatch(t *testing.T) {
 	for _, open := range keyWatchOpeners {
 		t.Run(open.name, func(t *testing.T) {
-			clk := clocktest.New()
+			clk := newResetClock()
 			inner := newAdmitTestWatcher()
 			admitter := newSignalAdmitter()
 			ctx, _ := acmeIdentityCtx()
@@ -98,7 +130,7 @@ func TestAdmittedWatch_SuspendedWhileBlockedEndsTheWatch(t *testing.T) {
 			awaitAdmissions(t, admitter, 1)
 			refusal := &tenantRefusedError{tenantID: "acme"}
 			admitter.set(refusal)
-			lapseAdmission(t, clk)
+			lapseAdmission(t, clk, 1)
 			awaitAdmissions(t, admitter, 1)
 
 			if resp, ok := <-w.Events(); ok {
@@ -158,7 +190,7 @@ func TestAdmittedWatch_InnerEndWhileBlockedEndsTheWatch(t *testing.T) {
 func TestAdmittedWatch_ActiveBlockedDeliversInOrder(t *testing.T) {
 	for _, open := range keyWatchOpeners {
 		t.Run(open.name, func(t *testing.T) {
-			clk := clocktest.New()
+			clk := newResetClock()
 			inner := newAdmitTestWatcher()
 			admitter := newSignalAdmitter()
 			ctx, _ := acmeIdentityCtx()
@@ -172,7 +204,7 @@ func TestAdmittedWatch_ActiveBlockedDeliversInOrder(t *testing.T) {
 				inner.events <- watch.WatchResponse{Revision: rev}
 			}
 			awaitAdmissions(t, admitter, 3)
-			lapseAdmission(t, clk)
+			lapseAdmission(t, clk, 3)
 			awaitAdmissions(t, admitter, 1)
 			for rev := int64(1); rev <= 3; rev++ {
 				if resp, ok := <-w.Events(); !ok || resp.Revision != rev {
@@ -207,7 +239,7 @@ func (s *entityCtxService) WatchEntityType(ctx context.Context, _ *WatchEntityTy
 func TestAdmittedWatch_EntitySuspendedWhileBlockedDeliversTheRefusal(t *testing.T) {
 	for _, open := range entityWatchOpeners {
 		t.Run(open.name, func(t *testing.T) {
-			clk := clocktest.New()
+			clk := newResetClock()
 			in := make(chan WatchEntityEvent, 1)
 			admitter := newSignalAdmitter()
 			ctx, _ := acmeIdentityCtx()
@@ -220,7 +252,7 @@ func TestAdmittedWatch_EntitySuspendedWhileBlockedDeliversTheRefusal(t *testing.
 			awaitAdmissions(t, admitter, 1)
 			refusal := &tenantRefusedError{tenantID: "acme"}
 			admitter.set(refusal)
-			lapseAdmission(t, clk)
+			lapseAdmission(t, clk, 1)
 			awaitAdmissions(t, admitter, 1)
 
 			ev, ok := <-out
@@ -341,7 +373,7 @@ func TestAdmittedWatch_EntityInnerEndWhileBlockedEndsTheWatch(t *testing.T) {
 func TestAdmittedWatch_EntityActiveBlockedDeliversInOrder(t *testing.T) {
 	for _, open := range entityWatchOpeners {
 		t.Run(open.name, func(t *testing.T) {
-			clk := clocktest.New()
+			clk := newResetClock()
 			in := make(chan WatchEntityEvent, 3)
 			admitter := newSignalAdmitter()
 			ctx, cancel := context.WithCancel(context.Background())
@@ -357,7 +389,7 @@ func TestAdmittedWatch_EntityActiveBlockedDeliversInOrder(t *testing.T) {
 				in <- WatchEntityEvent{EntityType: admitTestEntity, ID: id}
 			}
 			awaitAdmissions(t, admitter, len(ids))
-			lapseAdmission(t, clk)
+			lapseAdmission(t, clk, len(ids))
 			awaitAdmissions(t, admitter, 1)
 			for _, id := range ids {
 				if ev, ok := <-out; !ok || ev.ID != id {
