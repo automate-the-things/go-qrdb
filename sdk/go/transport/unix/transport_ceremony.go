@@ -37,6 +37,9 @@ func (t *Transport) CeremonyInitialize(ctx context.Context, req *transport.Cerem
 	if t.closed.Load() {
 		return nil, &transport.ClosedError{}
 	}
+	if err := transport.RefuseConsumedPINs("CeremonyInitialize", req); err != nil {
+		return nil, err
+	}
 	if err := t.requireTLS(req); err != nil {
 		return nil, err
 	}
@@ -80,6 +83,9 @@ func (t *Transport) CeremonySignCSR(ctx context.Context, req *transport.SignCSRI
 	defer req.WipePINs()
 	if t.closed.Load() {
 		return nil, &transport.ClosedError{}
+	}
+	if err := transport.RefuseConsumedPINs("CeremonySignCSR", req); err != nil {
+		return nil, err
 	}
 	if err := t.requireTLS(req); err != nil {
 		return nil, err
