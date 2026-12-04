@@ -19,6 +19,7 @@ import (
 	"errors"
 	"sort"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
@@ -171,10 +172,17 @@ func ReconcileAllTenants(ctx context.Context, roles RoleServicer, tenants Tenant
 			continue
 		}
 		tctx, gerr := gate(ctx, info.ID)
-		if gerr != nil {
+		switch {
+		case errors.Is(gerr, auth.ErrUnauthorized):
+			// A policy refusal: the tenant is out of the operator's reach.
 			report.Skipped = append(report.Skipped, SkippedTenant{
 				TenantID: info.ID, Reason: SkipReasonOperatorAccessRefused, Detail: gerr.Error(),
 			})
+			continue
+		case gerr != nil:
+			// The decision itself failed (policy read, audit write): the
+			// tenant was not reconciled and the pass must not read as done.
+			report.Failed = append(report.Failed, FailedTenant{TenantID: info.ID, Error: gerr.Error()})
 			continue
 		}
 		tr, rerr := roles.ReconcileBuiltInRoles(tenant.WithTenantID(tctx, info.ID), info.ID)
