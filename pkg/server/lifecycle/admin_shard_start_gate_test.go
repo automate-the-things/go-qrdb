@@ -33,7 +33,8 @@ type sealingPauser struct{ asked int }
 
 var errStartSealed = errors.New("node sealing")
 
-func (p *sealingPauser) PauseShards(context.Context) error { return nil }
+func (p *sealingPauser) PauseShards(context.Context) (uint64, error) { return 0, nil }
+func (p *sealingPauser) AbortPause(context.Context, uint64)          {}
 
 func (p *sealingPauser) BeginShardStart() (func(), error) {
 	p.asked++

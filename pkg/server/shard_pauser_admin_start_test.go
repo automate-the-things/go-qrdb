@@ -82,7 +82,7 @@ func TestShardPauser_NoAdminShardStartsBetweenThePauseAndTheWipe(t *testing.T) {
 	ctx := context.Background()
 	req := &service.StartShardRequest{ShardID: 7, ReplicaID: 1, Members: map[uint64]string{1: "127.0.0.1:9100"}}
 
-	if err := p.PauseShards(ctx); err != nil {
+	if _, err := p.PauseShards(ctx); err != nil {
 		t.Fatalf("PauseShards: %v", err)
 	}
 	if err := svc.StartShard(ctx, req); !errors.Is(err, seal.ErrSealed) {

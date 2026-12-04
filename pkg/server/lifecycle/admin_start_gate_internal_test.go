@@ -27,8 +27,9 @@ import (
 
 type openGate struct{}
 
-func (openGate) PauseShards(context.Context) error         { return nil }
-func (openGate) BeginShardStart() (done func(), err error) { return func() {}, nil }
+func (openGate) PauseShards(context.Context) (uint64, error) { return 0, nil }
+func (openGate) AbortPause(context.Context, uint64)          {}
+func (openGate) BeginShardStart() (done func(), err error)   { return func() {}, nil }
 
 // hashingHost is an AdminHost that hashes its state machines and admits
 // replicas, the optional interfaces the admin service reads off its host.
@@ -74,7 +75,8 @@ func TestSealGatedAdminHost_NoGateKeepsTheHost(t *testing.T) {
 // pauseOnlyPauser is a service.ShardPauser with no start gate.
 type pauseOnlyPauser struct{}
 
-func (pauseOnlyPauser) PauseShards(context.Context) error { return nil }
+func (pauseOnlyPauser) PauseShards(context.Context) (uint64, error) { return 0, nil }
+func (pauseOnlyPauser) AbortPause(context.Context, uint64)          {}
 
 // startRecordingHost is a hashingHost that records its StartShard calls.
 type startRecordingHost struct {
