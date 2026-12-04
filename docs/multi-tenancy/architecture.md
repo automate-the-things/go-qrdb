@@ -1565,7 +1565,11 @@ feature judged cluster-wide. It adds no Raft command.
   background until then (a floor that already holds the value needs no
   write). Activation is permanent, so once both are active no guard is
   dropped again. The FIPS-140 start path, which tightens the floor to
-  `strict` before a FIPS node serves, does not wait (an open owner question).
+  `strict` before a FIPS node serves, waits for the same check, bounded at
+  30 seconds (polling every 250 ms); a floor already `strict` is only read.
+  If either feature is still inactive at the bound, the start is refused
+  with an error naming the inactive feature, so an activation
+  delay shows as a refused FIPS start, not a hang.
 - **Active:** once every member advertises both features, as above; a
   standalone node gates nothing.
 - **Not gated:** keying placements and key-delivery envelopes by the opaque
