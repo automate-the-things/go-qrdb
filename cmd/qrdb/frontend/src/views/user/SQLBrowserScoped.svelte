@@ -19,6 +19,10 @@
   import { Play, Clock, RotateCcw } from "@lucide/svelte";
   import { showToast } from "$stores/toast.svelte.ts";
   import PageHeader from "../../components/PageHeader.svelte";
+  import { Tabs } from "../../components/ui/index.ts";
+  import SQLSchemaPanel from "./SQLSchemaPanel.svelte";
+  import SQLPrivilegesPanel from "./SQLPrivilegesPanel.svelte";
+  import { sqlCell } from "@qrdb/sdk";
 
   let { client, database }: { client: Client; database: DatabaseInfo } = $props();
 
@@ -33,6 +37,12 @@
   let queryError: string | null = $state(null);
   let executing: boolean = $state(false);
   let queryHistory: string[] = $state([]);
+  let section = $state("query");
+  const sections = [
+    { value: "query", label: "Query" },
+    { value: "schema", label: "Schema" },
+    { value: "privileges", label: "Privileges" },
+  ];
 
   // ---------------------------------------------------------------------------
   // Reset state when the database changes
@@ -104,6 +114,14 @@
   {/snippet}
 </PageHeader>
 
+<Tabs label="SQL sections" tabs={sections} bind:value={section}>
+  {#snippet panel(id)}
+    {#if id === "schema"}
+      <div class="pt-4"><SQLSchemaPanel {client} database={database.name} /></div>
+    {:else if id === "privileges"}
+      <div class="pt-4"><SQLPrivilegesPanel {client} database={database.name} /></div>
+    {:else}
+<div class="pt-4">
 <!-- Query Editor -->
 <div class="card bg-base-200 mb-6">
   <div class="card-body p-5">
@@ -179,7 +197,7 @@
               {#each result.rows as row, ri (ri)}
                 <tr class="hover">
                   {#each result.columns as col, ci (ci)}
-                    <td class="font-mono text-sm">{row[col] ?? ""}</td>
+                    <td class="font-mono text-sm">{String(sqlCell(row, col) ?? "")}</td>
                   {/each}
                 </tr>
               {/each}
@@ -216,3 +234,7 @@
     </div>
   </div>
 {/if}
+</div>
+    {/if}
+  {/snippet}
+</Tabs>
