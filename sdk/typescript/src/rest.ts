@@ -45,6 +45,7 @@ import type {
     AdminClient,
     AuditQueryClient,
     VlogClient,
+    EmbeddingClient,
     VlogCreateRequest,
     VlogCreateResult,
     VlogListResult,
@@ -308,6 +309,11 @@ import type {
     TenantRekeyStartRequest,
     CredentialVersionInfo,
     CredentialRotateResult,
+    EmbedRequest,
+    EmbedResponse,
+    BatchEmbedRequest,
+    BatchEmbedResponse,
+    ListEmbeddingModelsResponse,
 } from './types.js';
 import {
     ConfigError,
@@ -3400,6 +3406,25 @@ export class RestClient implements Client {
             signHead: (log: string) => post<VlogSignHeadResult>('/vlog/head/sign', { log }),
             rotateKey: (req: VlogRotateKeyRequest) => post<VlogRotateKeyResult>('/vlog/key/rotate', req),
             expireBodies: (req: VlogExpireRequest) => post<VlogExpireResult>('/vlog/expire', req),
+        };
+    }
+
+    // ── Embedding (node-wide, no database scope) ────────────────
+
+    get embedding(): EmbeddingClient {
+        const post = async <T>(path: string, body: unknown): Promise<T> => {
+            this.ensureConnected();
+            return this.fetchJSON<T>(path, { method: 'POST', ...jsonBody(body) });
+        };
+        return {
+            embed: (req: EmbedRequest) => post<EmbedResponse>('/v1/embeddings', req),
+            batchEmbed: (req: BatchEmbedRequest) => post<BatchEmbedResponse>('/v1/embeddings/batch', req),
+            listModels: async (provider?: string) => {
+                this.ensureConnected();
+                return this.fetchJSON<ListEmbeddingModelsResponse>(
+                    `/v1/embedding/models${buildQuery({ provider })}`,
+                );
+            },
         };
     }
 
