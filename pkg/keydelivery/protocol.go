@@ -58,6 +58,15 @@ func Negotiated(proto string) bool {
 // once, an active one after its request, and a connection handed over once
 // the shutdown has begun is closed unserved.
 func ServeProtocols(srv *http.Server) {
+	ServeHTTP1Protocols(srv, Protocols...)
+}
+
+// ServeHTTP1Protocols makes srv serve a TLS connection that negotiated one
+// of protos, ALPN identifiers of a node-to-node channel framed as HTTP/1.1
+// (Protocols, and the cluster-enrolment ones of pkg/clusterenroll), as
+// HTTP/1.1 with srv's handler, exactly as ServeProtocols describes. The
+// REST listener calls it once with every such protocol it offers.
+func ServeHTTP1Protocols(srv *http.Server, protos ...string) {
 	if srv.Protocols == nil && srv.TLSNextProto == nil {
 		var p http.Protocols
 		p.SetHTTP1(true)
@@ -69,7 +78,7 @@ func ServeProtocols(srv *http.Server) {
 	}
 	inner := &innerServers{live: make(map[*http.Server]struct{})}
 	srv.RegisterOnShutdown(inner.shutdown)
-	for _, proto := range Protocols {
+	for _, proto := range protos {
 		srv.TLSNextProto[proto] = inner.serveHTTP1
 	}
 }

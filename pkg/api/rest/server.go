@@ -57,6 +57,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/clientlimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/clienttrust"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterenroll"
+	"github.com/jeremyhahn/go-qrdb/pkg/clusterkeys"
 	"github.com/jeremyhahn/go-qrdb/pkg/clustertls"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/group"
@@ -64,6 +65,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
+	"github.com/jeremyhahn/go-qrdb/pkg/release"
 	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -523,18 +525,41 @@ func WithTLS(cfg *tls.Config) ServerOption {
 // does, so a connection that takes the Key B GetConfigForClient path offers
 // the same protocols.
 func keyDeliveryTLS(base *tls.Config) *tls.Config {
+	return clusterProtocolsTLS(base, keydelivery.Protocols)
+}
+
+// clusterProtocolsTLS returns base offering protos, ALPN identifiers of the
+// node-to-node channels this listener serves as HTTP/1.1 (key delivery,
+// cluster enrolment), after its own entries, exactly as keyDeliveryTLS
+// describes for the key-delivery ones.
+func clusterProtocolsTLS(base *tls.Config, protos []string) *tls.Config {
 	return clienttrust.ReassertListenerTLS(base, func(c *tls.Config) {
-		protos := slices.Clone(c.NextProtos)
-		if len(protos) == 0 {
-			protos = []string{"http/1.1"}
+		offered := slices.Clone(c.NextProtos)
+		if len(offered) == 0 {
+			offered = []string{"http/1.1"}
 		}
-		for _, p := range keydelivery.Protocols {
-			if !slices.Contains(protos, p) {
-				protos = append(protos, p)
+		for _, p := range protos {
+			if !slices.Contains(offered, p) {
+				offered = append(offered, p)
 			}
 		}
-		c.NextProtos = protos
+		c.NextProtos = offered
 	})
+}
+
+// clusterProtocols lists the ALPN identifiers of the node-to-node channels
+// this server serves: the key-delivery ones when it receives cluster keys
+// (WithClusterKeyReceiver), the enrolment ones when it signs joiners' CSRs
+// (WithClusterJoin). Empty when it serves neither.
+func (s *Server) clusterProtocols() []string {
+	var protos []string
+	if s.clusterKeyReceiver != nil {
+		protos = append(protos, keydelivery.Protocols...)
+	}
+	if s.clusterJoinProvider != nil {
+		protos = append(protos, clusterenroll.Protocols...)
+	}
+	return protos
 }
 
 // WithCACertPool sets the CA certificate pool used by the forwarding
@@ -1389,10 +1414,11 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 		WriteTimeout: serverWriteTimeout,
 		IdleTimeout:  serverIdleTimeout,
 	}
-	if s.clusterKeyReceiver != nil {
-		// The listener offers the key-delivery protocols (keyDeliveryTLS);
-		// serve a connection that negotiated one as HTTP/1.1.
-		keydelivery.ServeProtocols(s.server)
+	if protos := s.clusterProtocols(); len(protos) > 0 {
+		// The listener offers the key-delivery and enrolment protocols
+		// (clusterProtocolsTLS); serve a connection that negotiated one as
+		// HTTP/1.1.
+		keydelivery.ServeHTTP1Protocols(s.server, protos...)
 	}
 
 	return s
@@ -1491,10 +1517,11 @@ func (s *Server) Start() error {
 
 	// Wrap listener with TLS (always configured; guarded above). A node
 	// that receives cluster keys also offers the key-delivery ALPN
-	// protocols, its wire-version negotiation.
+	// protocols, and one that signs joiners' CSRs the enrolment ones: their
+	// wire-version negotiation.
 	listenerTLS := s.tlsConfig
-	if s.clusterKeyReceiver != nil {
-		listenerTLS = keyDeliveryTLS(listenerTLS)
+	if protos := s.clusterProtocols(); len(protos) > 0 {
+		listenerTLS = clusterProtocolsTLS(listenerTLS, protos)
 	}
 	ln = tls.NewListener(ln, listenerTLS)
 	s.listener = ln
@@ -2765,6 +2792,33 @@ func (s *Server) handleClusterJoin(w http.ResponseWriter, r *http.Request) {
 		// Unreachable through the router (the route is registered only
 		// when configured), but a direct call must not dereference nil.
 		http.Error(w, "cluster join not configured", http.StatusServiceUnavailable)
+		return
+	}
+
+	// A connection that negotiated no enrolment wire version (no TLS, no
+	// ALPN, or h2/http/1.1) speaks none this member knows: refuse it
+	// before reading the CSR. There is no fallback for a joiner without
+	// ALPN (ruling 1354).
+	if r.TLS == nil || !clusterenroll.Negotiated(r.TLS.NegotiatedProtocol) {
+		negotiated := ""
+		if r.TLS != nil {
+			negotiated = r.TLS.NegotiatedProtocol
+		}
+		werr := &clusterkeys.WireVersionError{
+			Channel: clusterenroll.ProtocolChannel,
+			Local:   release.Version(),
+			Offered: slices.Clone(clusterenroll.Protocols),
+		}
+		slog.Warn("rest: cluster join refused: no enrolment wire version negotiated",
+			slog.String("negotiated", negotiated), slog.Any("error", werr))
+		w.Header().Set("Upgrade", strings.Join(clusterenroll.Protocols, ", "))
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUpgradeRequired)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"error":           werr.Error(),
+			"protocols":       werr.Offered,
+			"release_version": werr.Local,
+		})
 		return
 	}
 
