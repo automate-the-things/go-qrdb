@@ -452,15 +452,14 @@ func (e *ShardSnapshotTimeoutError) Error() string {
 		" timed out after " + e.Timeout.String() + " waiting for a concurrently requested snapshot to become available"
 }
 
-// OnlineRestoreSystemShardError is returned by RestoreShardOnline when the
-// target shard hosts the system tenant. Stopping the system shard while the
-// server is serving requests would take down the auth data plane, including
-// the admin call that would restart it, so online restore is refused
-// unconditionally for this shard in favor of the offline boot-time flow.
 // StaleSnapshotImportError is returned by RestoreShardOnline when the
 // snapshot being imported is older than the state the target shard already
-// holds. The shard is restarted unchanged; the restore is refused rather
-// than reported as a silent no-op.
+// holds (its applied index). The shard is restarted unchanged; the restore is
+// refused rather than reported as a silent no-op. It comes from the Raft
+// host's snapshot import (logdb.ErrSnapshotOutOfDate), so it is returned
+// wherever a shard is restored through that import: a raft-mode shard
+// restore, and the shard part of a standalone tenant unit, whose tenant host
+// is a single-replica Raft host.
 type StaleSnapshotImportError struct {
 	ShardID uint64
 }
@@ -473,6 +472,11 @@ func (e *StaleSnapshotImportError) Error() string {
 // Unwrap returns logdb.ErrSnapshotOutOfDate so errors.Is still matches it.
 func (e *StaleSnapshotImportError) Unwrap() error { return logdb.ErrSnapshotOutOfDate }
 
+// OnlineRestoreSystemShardError is returned by RestoreShardOnline when the
+// target shard hosts the system tenant. Stopping the system shard while the
+// server is serving requests would take down the auth data plane, including
+// the admin call that would restart it, so online restore is refused
+// unconditionally for this shard in favor of the offline boot-time flow.
 type OnlineRestoreSystemShardError struct {
 	ShardID uint64
 }
