@@ -328,22 +328,28 @@ func listVectorNamespaces(stg storage.Storage) (map[string]vector.NamespaceRecor
 
 	out := make(map[string]vector.NamespaceRecord)
 	for it.SeekToFirst(); it.Valid(); it.Next() {
-		// A seal landing between Valid and the copy makes Key or Value
-		// return nil and records the seal on the iterator: report that,
-		// never a partial map or a decode error.
+		// A seal landing between Valid and a copy makes Key or Value return
+		// nil and records the seal on the iterator: report that, never a
+		// partial map or a decode error. The key is valid only until the
+		// iterator moves or reads again, so the namespace is copied out
+		// before Value, and the record decoded before Next.
 		k := it.Key()
-		v := it.Value()
 		if err := it.Error(); err != nil {
 			return nil, err
 		}
 		if len(k) < len(prefix) {
 			return nil, errVectorNamespaceKey
 		}
+		ns := string(k[len(prefix):])
+		v := it.Value()
+		if err := it.Error(); err != nil {
+			return nil, err
+		}
 		rec, err := vector.DecodeNamespaceRecord(v)
 		if err != nil {
 			return nil, err
 		}
-		out[string(k[len(prefix):])] = rec
+		out[ns] = rec
 	}
 	if err := it.Error(); err != nil {
 		return nil, err
@@ -365,11 +371,22 @@ func rebuildIndexFromStore(stg storage.Storage, namespace string, live vector.Li
 	defer func() { _ = it.Close() }()
 
 	for it.SeekToFirst(); it.Valid(); it.Next() {
-		id, err := parseVectorID(it.Key())
+		// A seal landing between Valid and a copy makes Key or Value return
+		// nil and records the seal on the iterator: report the seal, never
+		// a malformed-record error for the nil it left.
+		k := it.Key()
+		if err := it.Error(); err != nil {
+			return err
+		}
+		id, err := parseVectorID(k)
 		if err != nil {
 			return err
 		}
-		rec, err := vector.DecodeVectorRecord(it.Value())
+		v := it.Value()
+		if err := it.Error(); err != nil {
+			return err
+		}
+		rec, err := vector.DecodeVectorRecord(v)
 		if err != nil {
 			return err
 		}
