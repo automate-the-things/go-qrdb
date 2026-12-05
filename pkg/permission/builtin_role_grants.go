@@ -89,7 +89,7 @@ func registerSOGrants() {
 		// (registerAdminGrants). Only under strict separation does the
 		// authorizer extend it to the SO (StrictSOGrants).
 		// User management
-		UsersCreate, UsersRead, UsersUpdate,
+		UsersCreate, UsersRead, UsersUpdate, UsersRecordLogin,
 		UsersDelete, UsersList, UsersEnable,
 		UsersDisable, UsersSuspend, UsersUnsuspend, UsersInvite,
 		// Tenant management
@@ -221,7 +221,7 @@ func registerAdminGrants() {
 		// except key custody, so it may bind a key to an account too; the
 		// certificate target guard still refuses Security Officer and (for
 		// a non-Owner) Owner targets, as it does for certs:issue.
-		UsersCreate, UsersRead, UsersUpdate,
+		UsersCreate, UsersRead, UsersUpdate, UsersRecordLogin,
 		UsersDelete, UsersList, UsersEnable,
 		UsersDisable, UsersSuspend, UsersUnsuspend,
 		UsersAddCertBinding, UsersInvite,
@@ -306,6 +306,9 @@ func registerAdminGrants() {
 		// Cross-scope tenant management — only effective for system-tenant Admin.
 		TenantsListCross, TenantsCreateCross, TenantsApprove,
 		TenantsReadCross, TenantsDeleteCross, TenantsUpdateCross,
+		// Cross-scope read of another tenant's roles and users (#1768) —
+		// read and list only, like the tenants:*:cross reads above.
+		RolesReadCross, RolesListCross, UsersReadCross, UsersListCross,
 		// Tenant provisioning — creating a tenant and setting its plan (quotas,
 		// entitlements, isolation tier). Platform-operator operations,
 		// ScopeCross (tenant_provisioning_scope.go): only effective for

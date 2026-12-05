@@ -21,6 +21,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/shard"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/volume"
@@ -146,7 +147,13 @@ func WireTenantMoves(cfg TenantMoveConfig) (*TenantMoveWorker, error) {
 		placements: cfg.Placements,
 		local:      cfg.NodeID,
 	}
-	opts := []volume.MoveReconcilerOption{volume.WithMoveReconcilerLogger(logger), volume.WithMoveNodeSource(nodes)}
+	opts := []volume.MoveReconcilerOption{
+		volume.WithMoveReconcilerLogger(logger),
+		volume.WithMoveNodeSource(nodes),
+		// A settle failing while the tenant's shards re-elect after a
+		// replica restart waits uncounted for a bounded window (#1932).
+		volume.WithMoveSettleTransient(service.LeadershipTransient, 0),
+	}
 	if cfg.Transitions != nil {
 		opts = append(opts, volume.WithMoveTransitionRecorder(cfg.Transitions))
 	}
