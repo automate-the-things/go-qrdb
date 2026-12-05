@@ -70,6 +70,34 @@ func sqliteTransportAllowed() error {
 	return nil
 }
 
+// sqliteMemoryName is the filename SQLite reserves for a private in-memory
+// database: opened as "file::memory:" it never reaches the qrdb VFS, so every
+// write would vanish when the command exits.
+const sqliteMemoryName = ":memory:"
+
+// validateSQLiteCLIName checks a database name for a persistent CLI database:
+// the store's name rules, and no name SQLite would open in memory.
+func validateSQLiteCLIName(db string) error {
+	if err := sqlitevfs.ValidateDatabaseName(db); err != nil {
+		return err
+	}
+	if db == sqliteMemoryName {
+		return &SQLiteMemoryNameError{DB: db}
+	}
+	return nil
+}
+
+// SQLiteMemoryNameError refuses a database name SQLite reserves for a
+// private in-memory database.
+type SQLiteMemoryNameError struct {
+	DB string
+}
+
+// Error implements error.
+func (e *SQLiteMemoryNameError) Error() string {
+	return fmt.Sprintf("sqlite: %q is SQLite's in-memory database name, not a stored database; choose another name", e.DB)
+}
+
 // registerSQLiteVFS registers VFS qrdb once per process, over an Opener
 // that opens each database in the connected server's page store.
 func registerSQLiteVFS() error {
@@ -131,7 +159,7 @@ func (f *sqliteOpenFlags) register(cmd *cobra.Command) {
 
 // open opens database db through VFS qrdb.
 func (f *sqliteOpenFlags) open(db string) (*sql.DB, error) {
-	if err := sqlitevfs.ValidateDatabaseName(db); err != nil {
+	if err := validateSQLiteCLIName(db); err != nil {
 		return nil, err
 	}
 	switch f.concurrency {
@@ -362,7 +390,7 @@ command exits non-zero.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			db := args[0]
-			if err := sqlitevfs.ValidateDatabaseName(db); err != nil {
+			if err := validateSQLiteCLIName(db); err != nil {
 				return err
 			}
 			if err := sqliteTransportAllowed(); err != nil {
