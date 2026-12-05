@@ -282,3 +282,58 @@ func TestNodeStoreMigration_MovesFileStores(t *testing.T) {
 		})
 	}
 }
+
+// TestNodeStoreMigration_RefusesExistingStagingPath: a directory that already
+// sits where the migration stages a store (its .keyed copy or .premigrate
+// backup), such as an operator's directory beside an adopted database root,
+// is refused before anything is removed: it and the live store are intact,
+// and no migration journal is left behind.
+func TestNodeStoreMigration_RefusesExistingStagingPath(t *testing.T) {
+	for _, suffix := range []string{keyedSuffix, backupSuffix} {
+		t.Run(suffix, func(t *testing.T) {
+			ctx := context.Background()
+			const passphrase = "file-node-pass"
+			sealBackend := seal.NewMemoryBackend()
+			source := initNoneBarrier(t, sealBackend, "root-key")
+			target := initKeyedBarrier(t, sealBackend, "root-key.migrating", passphrase)
+
+			root := t.TempDir()
+			fileDir := filepath.Join(root, "file")
+			filePairs := fileStorePairs(4)
+			writeFileStore(t, fileDir, atrest.New(source), filePairs)
+			foreign := filepath.Join(fileDir+suffix, "operator-backup.tar")
+			if err := os.MkdirAll(filepath.Dir(foreign), 0o750); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(foreign, []byte("not the migration's"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			mig := &NodeStoreMigration{
+				Source:        source,
+				Target:        target,
+				FileStoreDirs: []string{fileDir},
+				Logger:        reencTestLogger(),
+			}
+			err := mig.Run(ctx, seal.MigrationOptions{
+				TargetStrategy: seal.StrategyPassphrase,
+				Mechanism:      seal.MechanismSwap,
+				Availability:   seal.AvailabilityQuiesced,
+				Credentials:    seal.MustCredentials(ctx, []byte(passphrase)),
+			})
+			var ce *MigrationStagingCollisionError
+			if !errors.As(err, &ce) || ce.Path != fileDir+suffix {
+				t.Fatalf("Run err = %v (%T), want *MigrationStagingCollisionError for %s", err, err, fileDir+suffix)
+			}
+			if got, rerr := os.ReadFile(foreign); rerr != nil || string(got) != "not the migration's" { //nolint:gosec // test-owned temp dir
+				t.Fatalf("foreign file after the refusal = %q, %v; want it intact", got, rerr)
+			}
+			if j, lerr := source.LoadMigrationJournal(ctx); lerr != nil || j != nil {
+				t.Fatalf("journal after the refusal = %v, %v; want none", j, lerr)
+			}
+			if err := CheckStoreStagingPaths([]string{fileDir}); !errors.As(err, &ce) {
+				t.Fatalf("CheckStoreStagingPaths = %v, want the collision", err)
+			}
+		})
+	}
+}

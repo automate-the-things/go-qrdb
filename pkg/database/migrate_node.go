@@ -52,6 +52,41 @@ func (e *MigrateStoreDirError) Error() string {
 
 func (e *MigrateStoreDirError) Unwrap() error { return e.Err }
 
+// MigrationStagingCollisionError refuses a node encryption migration because a
+// path the migration stages through -- a store directory's keyed copy
+// (dir+".keyed") or its pre-migration backup (dir+".premigrate") -- already
+// exists. The migration removes, renames and restores those paths as its own,
+// so an existing one (an operator's directory beside an adopted database root)
+// is refused before anything is torn down rather than overwritten.
+type MigrationStagingCollisionError struct {
+	Dir  string
+	Path string
+}
+
+func (e *MigrationStagingCollisionError) Error() string {
+	return "database: migrate node encryption: store " + e.Dir + ": staging path " + e.Path +
+		" already exists and is not the migration's; move it aside and retry"
+}
+
+// CheckStoreStagingPaths refuses a migration of dirs when any staging path of
+// one of them (its keyed copy or pre-migration backup) already exists. It
+// reads only; callers run it before quiescing the data plane, and Run runs it
+// again before its journal begins.
+func CheckStoreStagingPaths(dirs []string) error {
+	for _, dir := range dirs {
+		for _, p := range []string{dir + keyedSuffix, dir + backupSuffix} {
+			_, err := os.Lstat(p)
+			if err == nil {
+				return &MigrationStagingCollisionError{Dir: dir, Path: p}
+			}
+			if !errors.Is(err, fs.ErrNotExist) {
+				return &MigrateStoreDirError{Dir: dir, Err: err}
+			}
+		}
+	}
+	return nil
+}
+
 // storeRecodeFunc re-encrypts the store at srcDir, readable under srcEnc, into
 // dstDir under dstEnc, returning the units it processed.
 type storeRecodeFunc func(ctx context.Context, srcDir string, srcEnc *atrest.Encryptor, dstDir string, dstEnc *atrest.Encryptor) (int64, error)
@@ -175,6 +210,14 @@ func (m *NodeStoreMigration) Run(ctx context.Context, opts seal.MigrationOptions
 	stores := m.stores(recode)
 	src := atrest.New(m.Source)
 	dst := atrest.New(m.Target)
+
+	// Every staging path is the migration's own from here on (the copy
+	// clears a keyed path, the swap and the recovery rename and restore the
+	// backup): one that already exists is refused before the journal
+	// begins, so neither a rollback nor a recovery ever touches it.
+	if cerr := CheckStoreStagingPaths(m.dirs()); cerr != nil {
+		return cerr
+	}
 
 	j, err := m.journalStore().BeginMigration(ctx, opts)
 	if err != nil {

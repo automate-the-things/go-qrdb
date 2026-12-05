@@ -241,6 +241,11 @@ func (s *EncryptionMigrationService) run(ctx context.Context, scope BarrierScope
 		defer stores.ReleaseCreates()
 	}
 	dirs := stores.Dirs()
+	// A staging path that already exists beside a store is refused before
+	// the target is minted or the stores are quiesced.
+	if cerr := database.CheckStoreStagingPaths(dirs); cerr != nil {
+		return cerr
+	}
 	target, err := s.provider.MintKeyedTarget(ctx, scope, opts)
 	if err != nil {
 		return err
