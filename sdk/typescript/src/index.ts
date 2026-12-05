@@ -62,6 +62,7 @@ export type {
     BackupClient,
     RebalanceClient,
     CredentialClient,
+    DEKClient,
     AuditQueryClient,
     VlogClient,
     VlogSignatureType,
@@ -444,6 +445,10 @@ export type {
     TenantAdminCredential,
     TrustAnchor,
     TrustAnchorList,
+    TenantDEKVersion,
+    TenantDEKStatus,
+    TenantDEKRewrapRequest,
+    TenantDEKRewrapResult,
 
     // Server config
     ConfigInitializedResponse,
