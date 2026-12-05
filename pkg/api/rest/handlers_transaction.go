@@ -91,7 +91,7 @@ func (s *Server) handleTransaction(w http.ResponseWriter, r *http.Request) {
 
 	compares := make([]service.Compare, len(req.Compares))
 	for i, c := range req.Compares {
-		target, result, err := parseCompareGuard(c.Target, c.Result)
+		target, result, err := parseTxCompare(c.Target, c.Result)
 		if err != nil {
 			writeErrorJSON(w, mapHTTPError(err), err)
 			return
@@ -218,6 +218,29 @@ func parseCompareGuard(target, result string) (service.CompareTarget, service.Co
 		return 0, 0, err
 	}
 	return t, r, nil
+}
+
+// txDefaultCompareTarget and txDefaultCompareResult are what a POST /tx
+// compare that leaves out "target" or "result" reads as, the same fields a
+// gRPC compare reads when it leaves the enum unset (docs/transactions/api.md).
+const (
+	txDefaultCompareTarget = "version"
+	txDefaultCompareResult = "equal"
+)
+
+// parseTxCompare converts a POST /tx compare's target and result strings. An
+// empty target is a version compare and an empty result is equal, as
+// documented; a non-empty string that names no compare is still refused
+// (UnknownCompareTargetError, UnknownCompareResultError: 400), never read as
+// the default.
+func parseTxCompare(target, result string) (service.CompareTarget, service.CompareResult, error) {
+	if target == "" {
+		target = txDefaultCompareTarget
+	}
+	if result == "" {
+		result = txDefaultCompareResult
+	}
+	return parseCompareGuard(target, result)
 }
 
 // parseOpType converts a JSON string to an OpType constant, refusing a string
