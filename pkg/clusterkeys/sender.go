@@ -283,7 +283,10 @@ func deliveryConflict(body io.Reader) error {
 	})
 }
 
+<<<<<<< b63e62aa9c810c689e6af3d3dbbddba6fcfe05fc
 <<<<<<< 3e80dc23484baa4aed46153843a029d878cf741c
+=======
+>>>>>>> 3ae242534c0aa1f37469f1346f974a9f6704e129
 // WireVersionError refuses a node-to-node channel on which the two nodes
 // share no wire version (SPEC row rolling-upgrades, clauses (2) and (3)). It
 // is not a release gap: the two releases may be adjacent while the channel
@@ -308,6 +311,7 @@ type WireVersionError struct {
 	Offered []string
 	// PeerProtocols lists the channel's wire versions the peer speaks;
 	// empty when it named none.
+<<<<<<< b63e62aa9c810c689e6af3d3dbbddba6fcfe05fc
 =======
 // WireVersionError refuses a key delivery whose connection negotiated no
 // key-delivery wire version the recipient speaks (SPEC row rolling-upgrades,
@@ -326,6 +330,8 @@ type WireVersionError struct {
 	// PeerProtocols lists the key-delivery wire versions the recipient
 	// speaks; empty when it named none.
 >>>>>>> 1f904356efc2b1ccde63e3c83199cacb2bc6f5f1
+=======
+>>>>>>> 3ae242534c0aa1f37469f1346f974a9f6704e129
 	PeerProtocols []string
 }
 
@@ -340,11 +346,15 @@ func (e *WireVersionError) Error() string {
 		peerProtocols = "unknown"
 	}
 	return "clusterkeys: " + e.Channel + ": no common wire version: this node (release " + e.Local +
+<<<<<<< b63e62aa9c810c689e6af3d3dbbddba6fcfe05fc
 <<<<<<< 3e80dc23484baa4aed46153843a029d878cf741c
 		") speaks [" + strings.Join(e.Offered, ", ") + "], the peer (release " + peer +
 =======
 		") speaks [" + strings.Join(e.Offered, ", ") + "], the recipient (release " + peer +
 >>>>>>> 1f904356efc2b1ccde63e3c83199cacb2bc6f5f1
+=======
+		") speaks [" + strings.Join(e.Offered, ", ") + "], the peer (release " + peer +
+>>>>>>> 3ae242534c0aa1f37469f1346f974a9f6704e129
 		") speaks [" + peerProtocols + "]"
 }
 
@@ -395,6 +405,7 @@ func (s *Sender) wireVersionRefusal(nodeID string, body io.Reader) error {
 		slog.String("target", nodeID),
 		slog.String("error", werr.Error()))
 	return errors.Join(ErrDelivery, werr)
+<<<<<<< b63e62aa9c810c689e6af3d3dbbddba6fcfe05fc
 }
 
 // wireVersionRefusal maps a 426 answer to a delivery (the connection
@@ -418,6 +429,8 @@ func (s *Sender) wireVersionRefusal(nodeID string, body io.Reader) error {
 		slog.String("target", nodeID),
 		slog.String("error", werr.Error()))
 	return errors.Join(ErrDelivery, werr)
+=======
+>>>>>>> 3ae242534c0aa1f37469f1346f974a9f6704e129
 }
 
 // noApplicationProtocol reports whether err is a TLS handshake the

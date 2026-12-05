@@ -178,6 +178,7 @@ func TestGRPCOnBehalf_UnknownOrMissingWireVersionRefused(t *testing.T) {
 			if ran || ierr == nil {
 				t.Fatalf("interceptor ran the handler (%v) or admitted (%v) a forward with no common wire version", ran, ierr)
 			}
+<<<<<<< b63e62aa9c810c689e6af3d3dbbddba6fcfe05fc
 			// FAILED_PRECONDITION with the WireVersionError text, never
 			// UNAUTHENTICATED: the caller's credentials are not at fault.
 			st, ok := status.FromError(ierr)
@@ -187,6 +188,8 @@ func TestGRPCOnBehalf_UnknownOrMissingWireVersionRefused(t *testing.T) {
 			if !strings.Contains(st.Message(), "replica-forwarding") || !strings.Contains(st.Message(), forward.WireVersion) {
 				t.Fatalf("status message = %q; want the WireVersionError naming the channel and versions", st.Message())
 			}
+=======
+>>>>>>> 3ae242534c0aa1f37469f1346f974a9f6704e129
 
 			m := newTestMiddleware(&capturingAuthorizer{}, WithUserService(&mockUserServicer{}))
 			_, id, aerr := m.authenticateGRPCOnBehalf(ctx, grpcOBMethod, req, ab, sb)
