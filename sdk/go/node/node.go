@@ -102,6 +102,7 @@ import (
 	quicraftconfig "github.com/jeremyhahn/go-quicraft/pkg/config"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
+	"github.com/jeremyhahn/go-qrdb/internal/nodestore"
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
@@ -1743,7 +1744,8 @@ func (n *Node) Unseal(ctx context.Context, creds seal.Credentials) error {
 	}
 
 	// Attempt to unseal the barrier if it is still sealed.
-	if barrier.IsSealed() {
+	unsealedHere := barrier.IsSealed()
+	if unsealedHere {
 		if initErr := barrier.Initialize(ctx, creds); initErr != nil {
 			if !errors.Is(initErr, seal.ErrAlreadyInitialized) {
 				return &UnsealError{Err: initErr}
@@ -1761,7 +1763,19 @@ func (n *Node) Unseal(ctx context.Context, creds seal.Credentials) error {
 		return &UnsealError{Err: seal.ErrSealed}
 	}
 
-	return n.completeBoot(ctx)
+	if err := n.completeBoot(ctx); err != nil {
+		// A boot that is refused leaves the node as this call found it: the
+		// barrier this call unsealed is sealed again, so the keys are not
+		// left in memory with no data plane, and a retry must present
+		// credentials again (wrong ones are refused).
+		if unsealedHere {
+			if serr := barrier.Seal(); serr != nil {
+				return errors.Join(err, serr)
+			}
+		}
+		return err
+	}
+	return nil
 }
 
 // ChangePassphrase replaces the passphrase sealing the system barrier's
@@ -1835,7 +1849,8 @@ func (n *Node) completeStandaloneBoot(ctx context.Context, pending *pendingStand
 
 	// createNodeStorage refuses a data directory that holds another
 	// backend's node store before anything is created, a composer's
-	// StorageFactory included (lifecycle.OpenNodeStore).
+	// StorageFactory included; a factory store of another backend is
+	// refused and what it created put back.
 	stg, err := createNodeStorage(server.ResolveCryptoOptions(pending.serverOpts...).StorageFactory, pending.backendType, pending.dataDir, encryptor, pending.cfg.Storage)
 	if err != nil {
 		return &StorageCreateError{Backend: string(pending.backendType), Err: err}
@@ -3370,8 +3385,7 @@ func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts [
 
 	// Seal disabled: build storage + engine + services immediately. A data
 	// directory that holds another backend's node store is refused before
-	// anything is created, whatever opens the store (createNodeStorage,
-	// lifecycle.OpenNodeStore).
+	// anything is created, whatever opens the store (createNodeStorage).
 	stg, err := createNodeStorage(server.ResolveCryptoOptions(serverOpts...).StorageFactory, backendType, dataDir, nil, cfg.Storage)
 	if err != nil {
 		return nil, &StorageCreateError{Backend: string(backendType), Err: err}
@@ -5407,28 +5421,62 @@ func effectiveNodeBackend(backendType database.BackendType) database.BackendType
 // composition in pkg/server/lifecycle, shared with the daemon's
 // mode:standalone branch and the embedded transport. backendType is the one
 // resolveBackend derived from storage.backend; an unrecognized type opens
-// pebble (effectiveNodeBackend).
+// pebble (effectiveNodeBackend). A composer's factory serves that backend: a
+// store of another one is refused and the data directory put back.
 func createNodeStorage(factory server.StorageFactory, backendType database.BackendType, dataDir string, enc *atrest.Encryptor, storageCfg qrdbconfig.StorageConfig) (storage.Storage, error) {
-	if factory != nil {
-		// A composer's storage writes its files through the barrier's
-		// encrypting file system whatever the backend type names.
-		var dataPlaneFS filesys.FS
-		if enc.Enabled() {
-			dataPlaneFS = enc.FS()
-		}
-		// The factory opens under the same data-directory lock and
-		// store-root check as a built-in backend, and the store it returns
-		// is checked by its own backend: a factory that opens a fresh store
-		// over another backend's data is refused (lifecycle.OpenNodeStore).
-		return lifecycle.OpenNodeStore(dataDir, effectiveNodeBackend(backendType), func() (storage.Storage, error) {
-			stg, err := factory(dataDir, dataPlaneFS)
-			if err != nil {
-				return nil, &lifecycle.LocalStorageError{Backend: backendType, Err: err}
-			}
-			return stg, nil
-		})
+	configured := effectiveNodeBackend(backendType)
+	if factory == nil {
+		return lifecycle.NewLocalStorage(configured, dataDir, enc, storageCfg)
 	}
-	return lifecycle.NewLocalStorage(effectiveNodeBackend(backendType), dataDir, enc, storageCfg)
+	// A composer's storage writes its files through the barrier's
+	// encrypting file system whatever the backend type names.
+	var dataPlaneFS filesys.FS
+	if enc.Enabled() {
+		dataPlaneFS = enc.FS()
+	}
+	// The factory serves storage.backend. It runs without the
+	// data-directory lock, so a factory that delegates to
+	// lifecycle.NewLocalStorage takes that lock itself. The store roots are
+	// checked read-only before it runs; a store whose type names another
+	// backend than the configured one (a memory store while storage.backend
+	// is pebble, which would move durable credentials into memory) is
+	// refused before any service binds to it, and what the factory created
+	// under the data directory is put back.
+	if err := lifecycle.CheckNodeStoreBackend(dataDir, configured); err != nil {
+		return nil, err
+	}
+	snap, err := nodestore.Take(dataDir)
+	if err != nil {
+		return nil, &lifecycle.LocalStorageError{Backend: configured, Err: err}
+	}
+	refuse := func(stg storage.Storage, err error) (storage.Storage, error) {
+		if stg != nil {
+			_ = stg.Close()
+		}
+		if rerr := snap.Restore(); rerr != nil {
+			return nil, errors.Join(err, rerr)
+		}
+		return nil, err
+	}
+	stg, err := factory(dataDir, dataPlaneFS)
+	if err != nil {
+		return refuse(nil, &lifecycle.LocalStorageError{Backend: configured, Err: err})
+	}
+	if opened, ok := nodestore.BackendOf(stg); ok && opened != configured {
+		// The data directory already holding a configured-backend store
+		// reads as the mismatch a built-in open reports.
+		if merr := lifecycle.CheckNodeStoreBackend(dataDir, opened); merr != nil {
+			return refuse(stg, merr)
+		}
+		return refuse(stg, &lifecycle.LocalStorageError{Backend: configured,
+			Err: &nodestore.FactoryBackendError{Opened: opened, Configured: configured}})
+	}
+	// A factory that wrote another backend's root (an opaque store over
+	// <dataDir>/file while storage.backend is pebble) is refused the same way.
+	if err := lifecycle.CheckNodeStoreBackend(dataDir, configured); err != nil {
+		return refuse(stg, err)
+	}
+	return stg, nil
 }
 
 // createNodeEngine creates the appropriate store engine via the canonical

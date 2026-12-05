@@ -629,8 +629,10 @@ func TestNode_Unseal_Idempotent(t *testing.T) {
 func TestNode_Unseal_NoSeal_IsNoop(t *testing.T) {
 	cfg := qrdbconfig.DefaultConfig()
 	cfg.Raft.DataDir = t.TempDir()
-	// In-memory primary storage, but vector storage still requires a disk
-	// directory. t.TempDir() above satisfies that requirement.
+	// In-memory node store (storage.backend) and database, but vector
+	// storage still requires a disk directory. t.TempDir() above satisfies
+	// that requirement.
+	cfg.Storage.Backend = string(database.BackendMemory)
 	cfg.Databases = []qrdbconfig.DatabaseConfig{
 		{Name: "default", Backend: string(database.BackendMemory)},
 	}
