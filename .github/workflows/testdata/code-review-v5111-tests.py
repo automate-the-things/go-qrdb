@@ -127,11 +127,14 @@ def main():
     # with it not run or refused.
     def exempt(files, scope="true"):
         live = '{"user": {"login": "o-agent[bot]"}, "head": {"repo": {"full_name": "o/r"}}, "base": {"repo": {"full_name": "o/r"}}}'
-        script = ("set -euo pipefail\nexempt=0 nocode=0\nfiles=$1\nget() { printf '%s' '" + live + "'; }\n"
+        script = ("set -euo pipefail\nexempt=0 nocode=0 rnote=''\nfiles=$1\nfail() { echo \"fail: $*\" >&2; exit 3; }\nget() { printf '%s' '" + live + "'; }\n"
                   "n=$(jq 'length' <<<\"$files\")\n" + pipe + "\necho \"$exempt\"\n")
         out = subprocess.run(["bash", "-c", script, "x", json.dumps(files)],
                              capture_output=True, text=True, check=False,
                              env={"PATH": "/usr/bin:/bin", "PR_NUM": "7", "NON_CODE_PATHS": rx,
+                                  # v5.14.7: the paths never read as no-code.
+                                  "REVIEWED_PATHS": once(r"\n  REVIEWED_PATHS: '([^']*)'\n", src, "REVIEWED_PATHS"),
+                                  "CONFIG_ONLY_EXCLUDE": once(r"\n  CONFIG_ONLY_EXCLUDE: '([^']*)'\n", src, "CONFIG_ONLY_EXCLUDE"),
                                   "TRUSTED_AUTHORS": once(r"\n  TRUSTED_AUTHORS: '([^']*)'\n", src, "TRUSTED_AUTHORS"),
                                   "TRUSTED_PR": once(r"\n  TRUSTED_PR: '([^']*)'\n", src, "TRUSTED_PR")})
         if out.returncode != 0:
@@ -139,7 +142,9 @@ def main():
         return out.stdout.strip().splitlines()[-1] == "1"
 
     f = lambda *ps: [{"filename": p} for p in ps]
-    check(exempt(f("docs/a.md", ".github/workflows/ci.yml")), "C1 docs and CI only: exempt")
+    check(exempt(f("docs/a.md", ".github/actionlint.yaml")), "C1 docs and CI config only: exempt")
+    # v5.14.7: a workflow file is never no-code (REVIEWED_PATHS).
+    check(not exempt(f("docs/a.md", ".github/workflows/ci.yml")), "C1b docs and a workflow: not exempt (v5.14.7)")
     check(not exempt(f("docs/a.md", "pkg/cors/cors.go")), "C2 one code file: not exempt")
     check(not exempt([]), "C3 no files read: not exempt")
     check(not exempt(f(*[f"docs/{i}.md" for i in range(300)])), "C4 300 files: not exempt")
