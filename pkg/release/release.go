@@ -25,10 +25,11 @@ import (
 	"runtime/debug"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	"golang.org/x/mod/module"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/release/internal/overridestore"
 )
 
 // Dev is the release of a development build: a binary with no version stamp
@@ -48,9 +49,10 @@ const modulePath = "github.com/jeremyhahn/go-qrdb"
 // by the Makefile and the Dockerfile from the repository's VERSION file.
 var version = Dev
 
-// override is the release SetForTesting installed, or nil. It is atomic so a
-// test may change the release while a node's handshakes read Version.
-var override atomic.Pointer[string]
+// override is the release a test installed (releasetest.Set or
+// SetForTesting), or nil: the storage both share, which only release and
+// releasetest can import.
+var override = &overridestore.Release
 
 // isTestBinary is testing.Testing, replaced by the test of SetForTesting's
 // refusal outside a test binary.
@@ -123,6 +125,10 @@ func moduleRelease(m *debug.Module) (string, bool) {
 // release (a go test binary is unstamped, so it is Dev). Outside a go test
 // binary it panics, so no production binary can change its own release; it
 // is safe for concurrent use with Version.
+//
+// New tests use releasetest.Set, which keeps the setter out of the package
+// a production binary links; SetForTesting is removed once its last callers
+// move there. Both install the same release.
 func SetForTesting(v string) (restore func()) {
 	if !isTestBinary() {
 		panic("release: SetForTesting called outside a test binary")
