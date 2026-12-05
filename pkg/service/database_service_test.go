@@ -52,6 +52,13 @@ func testDBConfig(name string) database.DatabaseConfig {
 	}
 }
 
+// raftDefaultDBConfig is a create request that names no backend, so a
+// raft-isolated tenant's database takes the tenant's isolation default, a
+// dedicated Raft group. A request naming a backend keeps it.
+func raftDefaultDBConfig(name string) database.DatabaseConfig {
+	return database.DatabaseConfig{Name: name}
+}
+
 // testRaftDBConfig returns a raft-backend database configuration: only a
 // raft-backend database takes a Raft configuration update.
 func testRaftDBConfig(name string) database.DatabaseConfig {
