@@ -22,6 +22,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/backend"
@@ -35,6 +36,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 	pebbleStorage "github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
 	"github.com/jeremyhahn/go-qrdb/pkg/timeseries"
+	"github.com/jeremyhahn/go-qrdb/pkg/util/filelock"
 	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
 )
@@ -66,9 +68,34 @@ import (
 // *StoreBackendMismatchError when dataDir already holds a node store of
 // another backend (CheckNodeStoreBackend).
 func NewLocalStorage(backendType database.BackendType, dataDir string, enc *atrest.Encryptor, storageCfg qrdbconfig.StorageConfig) (storage.Storage, error) {
-	if err := CheckNodeStoreBackend(dataDir, backendType); err != nil {
-		return nil, err
+	if backendType == database.BackendPebble {
+		if err := checkWALDirOverlap(dataDir, storageCfg.WALDir); err != nil {
+			return nil, err
+		}
 	}
+	return OpenNodeStore(dataDir, backendType, func() (storage.Storage, error) {
+		return openLocalBackend(backendType, dataDir, enc, storageCfg)
+	})
+}
+
+// CheckNodeStore runs, read-only, the checks NewLocalStorage runs before it
+// opens backend's node store under dataDir: a pebble storage.wal_dir inside
+// another backend's store root (*WALDirOverlapError) and a store of another
+// backend in the data directory (*StoreBackendMismatchError). It creates and
+// writes nothing, so a daemon calls it before it writes any boot state;
+// NewLocalStorage checks again, under the data-directory lock, at the open.
+func CheckNodeStore(dataDir string, backend database.BackendType, storageCfg qrdbconfig.StorageConfig) error {
+	if backend == database.BackendPebble {
+		if err := checkWALDirOverlap(dataDir, storageCfg.WALDir); err != nil {
+			return err
+		}
+	}
+	return CheckNodeStoreBackend(dataDir, backend)
+}
+
+// openLocalBackend opens backendType's node store under dataDir. Only
+// OpenNodeStore calls it, under the data directory's node store lock.
+func openLocalBackend(backendType database.BackendType, dataDir string, enc *atrest.Encryptor, storageCfg qrdbconfig.StorageConfig) (storage.Storage, error) {
 	switch backendType {
 	case database.BackendMemory:
 		return memory.NewStorage(), nil
@@ -98,6 +125,123 @@ func NewLocalStorage(backendType database.BackendType, dataDir string, enc *atre
 	default:
 		return nil, &UnsupportedLocalBackendError{Backend: backendType}
 	}
+}
+
+// nodeStoreLockName names the lock file in a node's data directory that
+// serializes the store-root scan with the open of the node store, for every
+// backend and for a composer's StorageFactory alike: the backends' own locks
+// cover their own roots only, so two first opens of different backends would
+// otherwise both scan an empty directory and both create a store. The file
+// holds no data and names no backend, so it is not a store marker; it is never
+// removed (see filelock.Open).
+const nodeStoreLockName = ".qrdb-node-store.lock"
+
+// OpenNodeStore opens a standalone node's store through open, refusing a data
+// directory that holds another backend's node store (CheckNodeStoreBackend).
+// configured is the backend open is expected to open.
+//
+// The scan and the open run under one lock on the data directory
+// (nodeStoreLockName), so of two concurrent first opens of different backends
+// exactly one creates its store and the other is refused. After open returns,
+// the store it opened is checked again by its own backend, when it is one of
+// the built-in stores: a composer's StorageFactory may open another backend
+// than the configured one (a fresh memory store, say), and a store of that
+// backend over another backend's data is refused and closed. A store of a type
+// this package does not know is taken to be the configured backend's.
+//
+// A persistent backend needs a data directory: with an empty dataDir only the
+// memory backend opens, and every other backend is refused with a
+// *NodeStoreDataDirError rather than opened relative to the working directory.
+func OpenNodeStore(dataDir string, configured database.BackendType, open func() (storage.Storage, error)) (storage.Storage, error) {
+	if dataDir == "" {
+		if configured != database.BackendMemory {
+			return nil, &NodeStoreDataDirError{Backend: configured}
+		}
+		stg, err := open()
+		if err != nil {
+			return nil, err
+		}
+		if opened, known := nodeStoreBackendOf(stg); known && opened != database.BackendMemory {
+			_ = stg.Close()
+			return nil, &NodeStoreDataDirError{Backend: opened}
+		}
+		return stg, nil
+	}
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		return nil, &LocalStorageError{Backend: configured, Err: err}
+	}
+	lock, err := filelock.Open(filepath.Join(dataDir, nodeStoreLockName))
+	if err != nil {
+		return nil, &LocalStorageError{Backend: configured, Err: err}
+	}
+	defer func() { _ = lock.Close() }()
+	if err := lock.Lock(); err != nil {
+		return nil, &LocalStorageError{Backend: configured, Err: err}
+	}
+	if err := CheckNodeStoreBackend(dataDir, configured); err != nil {
+		return nil, err
+	}
+	stg, err := open()
+	if err != nil {
+		return nil, err
+	}
+	if opened, known := nodeStoreBackendOf(stg); known && opened != configured {
+		if err := CheckNodeStoreBackend(dataDir, opened); err != nil {
+			_ = stg.Close()
+			return nil, err
+		}
+	}
+	return stg, nil
+}
+
+// nodeStoreBackendOf names the backend of a built-in node store, and reports
+// false for a store type this package does not know.
+func nodeStoreBackendOf(stg storage.Storage) (database.BackendType, bool) {
+	switch stg.(type) {
+	case *memory.MemoryStorage:
+		return database.BackendMemory, true
+	case *file.Engine:
+		return database.BackendFile, true
+	case *pebbleStorage.PebbleStorage:
+		return database.BackendPebble, true
+	case *objstoreLSMStorage:
+		return database.BackendObjstore, true
+	default:
+		return "", false
+	}
+}
+
+// checkWALDirOverlap refuses a pebble WAL directory that is, or lies inside,
+// the root of another backend's node store under dataDir: the WAL's files
+// would make that root look like a store of the other backend, and the node
+// would refuse its own store on the next boot (CheckNodeStoreBackend). It runs
+// before anything is opened, so it is also the diagnostic for a data directory
+// laid out that way by an earlier version.
+func checkWALDirOverlap(dataDir, walDir string) error {
+	if dataDir == "" || walDir == "" {
+		return nil
+	}
+	wal, err := filepath.Abs(walDir)
+	if err != nil {
+		return &LocalStorageError{Backend: database.BackendPebble, Err: err}
+	}
+	for _, root := range nodeStoreRoots {
+		if root.backend == database.BackendPebble {
+			continue
+		}
+		dir, err := filepath.Abs(filepath.Join(dataDir, root.dir))
+		if err != nil {
+			return &LocalStorageError{Backend: database.BackendPebble, Err: err}
+		}
+		rel, err := filepath.Rel(dir, wal)
+		if err != nil {
+			continue
+		}
+		if rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))) {
+			return &WALDirOverlapError{WALDir: walDir, Root: filepath.Join(dataDir, root.dir), Backend: root.backend}
+		}
+	}
+	return nil
 }
 
 // nodeStoreRoots lists, in a fixed order, the directories under a data
