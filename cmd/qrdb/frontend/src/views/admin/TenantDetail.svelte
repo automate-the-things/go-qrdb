@@ -87,6 +87,58 @@
   let editName: string = $state("");
   let editIsolationType: TenantIsolationType = $state("prefix");
 
+  /** One row of the metadata editor. */
+  interface MetadataRow {
+    key: string;
+    value: string;
+  }
+
+  /** Description and metadata edit fields. */
+  let editDescription: string = $state("");
+  let editMetadata: MetadataRow[] = $state([]);
+
+  /**
+   * The edited metadata as the map Save sends, and the rows that keep Save
+   * disabled. A row with neither key nor value is dropped; a row with a value
+   * and no key, or a key another row already has, is an error. This is form
+   * hygiene only: the server owns the size bounds.
+   */
+  const metadataEdit = $derived.by(
+    (): { map: Record<string, string>; errors: Record<number, string> } => {
+      const map: Record<string, string> = {};
+      const errors: Record<number, string> = {};
+      editMetadata.forEach((row, i) => {
+        const key = row.key.trim();
+        if (key === "") {
+          if (row.value !== "") errors[i] = "Enter a key for this value.";
+          return;
+        }
+        if (Object.hasOwn(map, key)) {
+          errors[i] = `Key "${key}" is already used.`;
+          return;
+        }
+        map[key] = row.value;
+      });
+      return { map, errors };
+    },
+  );
+  const metadataInvalid = $derived(Object.keys(metadataEdit.errors).length > 0);
+
+  /** A metadata map's entries sorted by key; absent and empty are the same. */
+  function sortedEntries(md: Readonly<Record<string, string>> | undefined): [string, string][] {
+    return Object.entries(md ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  }
+
+  /** Whether two metadata maps hold the same entries. */
+  function sameMetadata(
+    a: Readonly<Record<string, string>>,
+    b: Readonly<Record<string, string>>,
+  ): boolean {
+    const ak = Object.keys(a);
+    if (ak.length !== Object.keys(b).length) return false;
+    return ak.every((k) => Object.hasOwn(b, k) && b[k] === a[k]);
+  }
+
   // Quota form fields — initialized to 0 (system default) until tenant loads.
   let maxDatabases: number = $state(0);
   let maxRaftGroups: number = $state(0);
@@ -143,6 +195,7 @@
       editIsolationType = response.tenant.isolationType ?? "prefix";
       populateQuotas(response.tenant.quotas);
       populateEntitlements(response.tenant.entitlements);
+      populateDescriptive(response.tenant);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Failed to load tenant";
       showToast("error", msg);
@@ -151,18 +204,30 @@
     }
   }
 
-  /** Submits the tenant info form (name + isolation type). */
+  /**
+   * Submits the tenant info form (name, isolation type, description,
+   * metadata). Description and metadata are sent only when the operator
+   * changed them against the loaded tenant, so a rename does not rewrite
+   * descriptive fields another admin changed meanwhile. "" and {} clear.
+   */
   async function handleSaveInfo(): Promise<void> {
+    if (metadataInvalid) return;
     try {
       savingInfo = true;
       const trimmed = editName.trim();
-      const req: UpdateTenantRequest = trimmed
-        ? { name: trimmed, isolationType: editIsolationType }
-        : { isolationType: editIsolationType };
+      const description = editDescription.trim();
+      const metadata = metadataEdit.map;
+      const req: UpdateTenantRequest = {
+        ...(trimmed ? { name: trimmed } : {}),
+        isolationType: editIsolationType,
+        ...(description !== (tenant?.description ?? "") ? { description } : {}),
+        ...(!sameMetadata(metadata, tenant?.metadata ?? {}) ? { metadata } : {}),
+      };
       const response = await client.tenants.update(tenantId, req);
       tenant = response.tenant;
       editName = response.tenant.name;
       editIsolationType = response.tenant.isolationType ?? "prefix";
+      populateDescriptive(response.tenant);
       showToast("success", `Tenant "${tenantId}" updated.`);
     } catch (err: unknown) {
       if (err instanceof TransportError && err.statusCode === 409) {
@@ -206,6 +271,22 @@
       ...((entitlements?.allowedIsolationModes ?? []) as TenantIsolationType[]),
     ];
     allowedBarrierModes = (entitlements?.allowedBarrierModes ?? []).join(", ");
+  }
+
+  /** Copies the server's description and metadata into the edit fields. */
+  function populateDescriptive(t: TenantInfo): void {
+    editDescription = t.description ?? "";
+    editMetadata = sortedEntries(t.metadata).map(([key, value]) => ({ key, value }));
+  }
+
+  /** Adds an empty row to the metadata editor. */
+  function addMetadataRow(): void {
+    editMetadata = [...editMetadata, { key: "", value: "" }];
+  }
+
+  /** Removes one row from the metadata editor. */
+  function removeMetadataRow(index: number): void {
+    editMetadata = editMetadata.filter((_, i) => i !== index);
   }
 
   /** Toggles an isolation mode in the allowed-modes multiselect. */
@@ -399,6 +480,34 @@
             <p class="font-mono">{tenant.updatedAt}</p>
           </div>
         </div>
+        <div class="mt-2 text-xs">
+          <span class="text-base-content/60 font-semibold">Description</span>
+          {#if (tenant.description ?? "") !== ""}
+            <p class="whitespace-pre-wrap" data-testid="tenant-description">{tenant.description}</p>
+          {:else}
+            <p class="text-base-content/50 italic" data-testid="tenant-description">No description</p>
+          {/if}
+        </div>
+        <div class="mt-2 text-xs">
+          <span class="text-base-content/60 font-semibold">Metadata</span>
+          {#if sortedEntries(tenant.metadata).length > 0}
+            <table class="table table-xs mt-1" data-testid="tenant-metadata-table">
+              <thead>
+                <tr><th>Key</th><th>Value</th></tr>
+              </thead>
+              <tbody>
+                {#each sortedEntries(tenant.metadata) as [key, value] (key)}
+                  <tr>
+                    <td class="font-mono">{key}</td>
+                    <td>{value}</td>
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
+          {:else}
+            <p class="text-base-content/50 italic" data-testid="tenant-metadata-empty">No metadata</p>
+          {/if}
+        </div>
       </div>
     </div>
 
@@ -454,11 +563,74 @@
           </label>
         </div>
 
+        <label class="form-control w-full">
+          <div class="label">
+            <span class="label-text font-semibold">Description</span>
+          </div>
+          <textarea
+            class="textarea textarea-bordered textarea-sm w-full"
+            rows="2"
+            data-testid="tenant-description-input"
+            bind:value={editDescription}
+          ></textarea>
+        </label>
+
+        <fieldset class="flex flex-col gap-2">
+          <legend class="label-text mb-1 font-semibold">Metadata</legend>
+          {#each editMetadata as row, i (i)}
+            <div class="flex flex-col gap-1" data-testid={`tenant-metadata-row-${i}`}>
+              <div class="flex items-center gap-2">
+                <input
+                  type="text"
+                  class="input input-bordered input-sm w-1/3 font-mono"
+                  placeholder="key"
+                  aria-label={`Metadata key ${i + 1}`}
+                  data-testid={`tenant-metadata-key-${i}`}
+                  bind:value={row.key}
+                />
+                <input
+                  type="text"
+                  class="input input-bordered input-sm flex-1"
+                  placeholder="value"
+                  aria-label={`Metadata value ${i + 1}`}
+                  data-testid={`tenant-metadata-value-${i}`}
+                  bind:value={row.value}
+                />
+                <button
+                  type="button"
+                  class="btn btn-ghost btn-sm text-error"
+                  aria-label={`Remove entry ${i + 1}`}
+                  data-testid={`tenant-metadata-remove-${i}`}
+                  onclick={() => removeMetadataRow(i)}
+                >
+                  <Trash2 class="h-4 w-4" />
+                </button>
+              </div>
+              {#if metadataEdit.errors[i] !== undefined}
+                <span class="text-error text-xs" data-testid="tenant-metadata-error">
+                  {metadataEdit.errors[i]}
+                </span>
+              {/if}
+            </div>
+          {/each}
+          <div>
+            <button
+              type="button"
+              class="btn btn-outline btn-xs"
+              data-testid="tenant-metadata-add"
+              onclick={addMetadataRow}
+            >
+              Add entry
+            </button>
+          </div>
+        </fieldset>
+
         <div class="flex gap-2">
           <button
             class="btn btn-primary btn-sm"
+            data-testid="tenant-info-save"
             onclick={() => void handleSaveInfo()}
-            disabled={savingInfo}
+            disabled={savingInfo || metadataInvalid}
           >
             {#if savingInfo}
               <span class="loading loading-spinner loading-xs"></span>
