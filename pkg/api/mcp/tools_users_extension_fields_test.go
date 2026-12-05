@@ -389,7 +389,7 @@ func TestUserListTool_ProjectsFactorsMetadataOnly(t *testing.T) {
 	factorSvc := &testFactorLister{factors: []*auth.AuthFactor{
 		{ID: "f1", Type: "fido2", Credential: []byte("do-not-leak")},
 	}}
-	handler := handleUserList(svc, factorSvc)
+	handler := handleUserList(svc, factorSvc, nil)
 
 	result, err := handler(context.Background(), makeReq(map[string]any{}))
 	if err != nil {
