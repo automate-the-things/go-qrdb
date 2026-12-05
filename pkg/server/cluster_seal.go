@@ -88,12 +88,22 @@ func (p nodeSealProbe) IsSealed() bool {
 // the node, is sealed; a node cut off from the seal records, or not yet
 // confirmed, is unconfirmed.
 func (p nodeSealProbe) SealState() (sealed, unconfirmed bool) {
-	if p.barrier.IsSealed() {
+	// The barrier's own reason is carried through: a barrier closed only
+	// because the node cannot confirm its state (release admission pending)
+	// stays unconfirmed, unless the cluster seal names a real seal.
+	barrierSealed, barrierUnconfirmed := sealedwindow.Sample(p.barrier)
+	if barrierSealed && !barrierUnconfirmed {
 		return true, false
 	}
 	err := clusterSealNodeRefusal(p.seal)
-	_, unconfirmed = errors.AsType[*clusterseal.SealStateUnconfirmedError](err)
-	return err != nil, unconfirmed
+	_, sealUnconfirmed := errors.AsType[*clusterseal.SealStateUnconfirmedError](err)
+	if err != nil && !sealUnconfirmed {
+		return true, false
+	}
+	if barrierSealed || err != nil {
+		return true, true
+	}
+	return false, false
 }
 
 var _ sealedwindow.StateProbe = nodeSealProbe{}
