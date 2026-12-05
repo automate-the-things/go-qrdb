@@ -67,15 +67,17 @@ func (m *mockTenantOnboarding) OnboardTenant(ctx context.Context, req *service.O
 // mockTenantService implements tenant.TenantServicer with configurable
 // function fields for per-test behavior injection.
 type mockTenantService struct {
-	createFn        func(ctx context.Context, id, name string, isolationType tenant.IsolationType) (*tenant.TenantInfo, error)
-	getFn           func(ctx context.Context, tenantID string) (*tenant.TenantInfo, error)
-	listFn          func(ctx context.Context) ([]tenant.TenantInfo, error)
-	deleteFn        func(ctx context.Context, tenantID string) error
-	updateFn        func(ctx context.Context, tenantID string, patch tenant.TenantPatch) (*tenant.TenantInfo, error)
-	barrierInitFn   func(ctx context.Context, tenantID string, passphrase []byte, threshold, shares int) error
-	barrierUnsealFn func(ctx context.Context, tenantID string, key []byte) error
-	barrierStatusFn func(ctx context.Context, tenantID string) (*tenant.TenantBarrierStatus, error)
-	barrierSealFn   func(ctx context.Context, tenantID string) error
+	createFn      func(ctx context.Context, id, name string, isolationType tenant.IsolationType) (*tenant.TenantInfo, error)
+	getFn         func(ctx context.Context, tenantID string) (*tenant.TenantInfo, error)
+	listFn        func(ctx context.Context) ([]tenant.TenantInfo, error)
+	deleteFn      func(ctx context.Context, tenantID string) error
+	updateFn      func(ctx context.Context, tenantID string, patch tenant.TenantPatch) (*tenant.TenantInfo, error)
+	barrierInitFn func(ctx context.Context, tenantID string, passphrase []byte, threshold, shares int) error
+	// barrierInitResult is what an accepted TenantBarrierInit answers.
+	barrierInitResult *tenant.TenantBarrierInitResult
+	barrierUnsealFn   func(ctx context.Context, tenantID string, key []byte) error
+	barrierStatusFn   func(ctx context.Context, tenantID string) (*tenant.TenantBarrierStatus, error)
+	barrierSealFn     func(ctx context.Context, tenantID string) error
 
 	listDeletedFn      func(ctx context.Context, pageToken string, pageSize int) (*tenant.DeletedTenantsPage, error)
 	reconcileDeletedFn func(ctx context.Context) (*tenant.ReconcileReport, error)
@@ -159,9 +161,11 @@ func (m *mockTenantService) DeleteTenant(ctx context.Context, tenantID string) e
 
 func (m *mockTenantService) TenantBarrierInit(ctx context.Context, tenantID string, passphrase []byte, threshold, shares int) (*tenant.TenantBarrierInitResult, error) {
 	if m.barrierInitFn != nil {
-		return nil, m.barrierInitFn(ctx, tenantID, passphrase, threshold, shares)
+		if err := m.barrierInitFn(ctx, tenantID, passphrase, threshold, shares); err != nil {
+			return nil, err
+		}
 	}
-	return nil, nil
+	return m.barrierInitResult, nil
 }
 
 func (m *mockTenantService) TenantBarrierInitWithStrategy(ctx context.Context, tenantID string, passphrase []byte, threshold, shares int, _ seal.StrategyID, _ *tenant.TenantBarrierShamirRoster, _ ...tenant.TenantBarrierInitOption) (*tenant.TenantBarrierInitResult, error) {

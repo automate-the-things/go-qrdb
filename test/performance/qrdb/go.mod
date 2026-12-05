@@ -16,7 +16,7 @@ require (
 	// go-quicraft/test/performance: the newest tag, in lockstep with the root
 	// module's go-quicraft (#944).
 	github.com/jeremyhahn/go-quicraft/test/performance v0.24.3-alpha
-	github.com/quic-go/quic-go v0.65.0
+	github.com/quic-go/quic-go v0.66.0
 	google.golang.org/grpc v1.85.0
 )
 

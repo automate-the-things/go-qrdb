@@ -367,6 +367,106 @@ func (r *CreateTenantRequest) barrierSecret() BarrierSecretKind {
 	return secretIf(len(r.SOPin) != 0, soPINSecret)
 }
 
+// The request types below carry consumable PINs; RefuseConsumedPINs reads
+// them through consumedPIN.
+var (
+	_ consumedPINCarrier = (*BarrierInitializeRequest)(nil)
+	_ consumedPINCarrier = (*BarrierSealRequest)(nil)
+	_ consumedPINCarrier = (*BarrierInitializeShamirRequest)(nil)
+	_ consumedPINCarrier = (*BarrierGenerateRecoveryKeysRequest)(nil)
+	_ consumedPINCarrier = (*RekeyStartRequest)(nil)
+	_ consumedPINCarrier = (*OfficerRevokeRequest)(nil)
+	_ consumedPINCarrier = (*CeremonyInitializeRequest)(nil)
+	_ consumedPINCarrier = (*SignCSRInitRequest)(nil)
+	_ consumedPINCarrier = (*CreateTenantRequest)(nil)
+)
+
+// Field names a ConsumedPINError reports.
+const (
+	consumedSOPIN   = "SO PIN"
+	consumedUserPIN = "user PIN"
+)
+
+func consumedSO(so Secret) string {
+	if so.consumed() {
+		return consumedSOPIN
+	}
+	return ""
+}
+
+func consumedSOUser(so, user Secret) string {
+	if field := consumedSO(so); field != "" {
+		return field
+	}
+	if user.consumed() {
+		return consumedUserPIN
+	}
+	return ""
+}
+
+func (r *BarrierInitializeRequest) consumedPIN() string {
+	if r == nil {
+		return ""
+	}
+	return consumedSOUser(r.SOPin, r.UserPin)
+}
+
+func (r *BarrierSealRequest) consumedPIN() string {
+	if r == nil {
+		return ""
+	}
+	return consumedSO(r.SOPin)
+}
+
+func (r *BarrierInitializeShamirRequest) consumedPIN() string {
+	if r == nil {
+		return ""
+	}
+	return consumedSOUser(r.SOPin, r.UserPin)
+}
+
+func (r *BarrierGenerateRecoveryKeysRequest) consumedPIN() string {
+	if r == nil {
+		return ""
+	}
+	return consumedSO(r.SOPin)
+}
+
+func (r *RekeyStartRequest) consumedPIN() string {
+	if r == nil {
+		return ""
+	}
+	return consumedSO(r.SOPin)
+}
+
+func (r *OfficerRevokeRequest) consumedPIN() string {
+	if r == nil {
+		return ""
+	}
+	return consumedSO(r.SOPin)
+}
+
+func (r *CeremonyInitializeRequest) consumedPIN() string {
+	if r == nil {
+		return ""
+	}
+	return consumedSOUser(r.SOPin, r.UserPin)
+}
+
+func (r *SignCSRInitRequest) consumedPIN() string {
+	if r == nil {
+		return ""
+	}
+	return consumedSO(r.SOPin)
+}
+
+func (r *CreateTenantRequest) consumedPIN() string {
+	if r == nil {
+		return ""
+	}
+	return consumedSO(r.SOPin)
+}
+
 // barrierSecret is declared rather than promoted from QuorumSubmitRequest: the
 // promoted method dereferences a nil request.
 func (r *DatabaseQuorumSubmitRequest) barrierSecret() BarrierSecretKind {

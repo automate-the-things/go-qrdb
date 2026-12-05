@@ -308,7 +308,7 @@ func TestBarrierClusterUnseal_CLI_PerProtocol(t *testing.T) {
 			// Seal through a follower, over REST: any node may receive it,
 			// and this is setup, not the behavior under test.
 			followerIdx := (leaderIdx + 1) % len(h.nodes)
-			sealOut, err := runCLIProto(t, h.nodes[followerIdx].multiProtoNode, restProto, "barrier", "seal", "--assume-yes", "--so-pin", harnessSOPIN)
+			sealOut, err := runCLIProto(t, h.nodes[followerIdx].multiProtoNode, restProto, "barrier", "seal", "--assume-yes", "--so-pin-file", pinFile(t, harnessSOPIN))
 			if err != nil {
 				t.Fatalf("barrier seal (node %d): %v\noutput: %s", followerIdx+1, err, sealOut)
 			}
