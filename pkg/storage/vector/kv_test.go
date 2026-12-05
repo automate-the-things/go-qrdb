@@ -128,6 +128,45 @@ func TestKVVectorStorage_NamespaceLifecycle(t *testing.T) {
 	}
 }
 
+// TestKVVectorStorage_ListNamespacesCountsStoredVectors checks ListNamespaces
+// reports each namespace's vector count and size as stored when it is read,
+// the same figures GetNamespaceInfo reports, not the count the namespace
+// record was created with.
+func TestKVVectorStorage_ListNamespacesCountsStoredVectors(t *testing.T) {
+	ctx := context.Background()
+	s := newKVStorage(t, kvstoretest.NewGuardedMemoryStore())
+	for _, name := range []string{"full", "empty"} {
+		if err := s.CreateNamespace(ctx, &NamespaceInfo{Name: name, Dimension: 2}); err != nil {
+			t.Fatalf("CreateNamespace %s: %v", name, err)
+		}
+	}
+	if err := s.BatchUpsertVectors(ctx, "full", []*VectorValue{kvVec(1, nil), kvVec(2, nil), kvVec(3, nil)}); err != nil {
+		t.Fatalf("BatchUpsertVectors: %v", err)
+	}
+	if err := s.DeleteVector(ctx, "full", 2); err != nil {
+		t.Fatalf("DeleteVector: %v", err)
+	}
+
+	list, err := s.ListNamespaces(ctx)
+	if err != nil || len(list) != 2 {
+		t.Fatalf("ListNamespaces = %v, %v; want 2", list, err)
+	}
+	for _, ns := range list {
+		want, err := s.GetNamespaceInfo(ctx, ns.Name)
+		if err != nil {
+			t.Fatalf("GetNamespaceInfo %s: %v", ns.Name, err)
+		}
+		if ns.VectorCount != want.VectorCount || ns.StorageBytes != want.StorageBytes {
+			t.Fatalf("ListNamespaces %s count/bytes = %d/%d, want the stored %d/%d", ns.Name, ns.VectorCount, ns.StorageBytes, want.VectorCount, want.StorageBytes)
+		}
+	}
+	for _, ns := range list {
+		if ns.Name == "full" && ns.VectorCount != 2 {
+			t.Fatalf("ListNamespaces full count = %d, want 2", ns.VectorCount)
+		}
+	}
+}
+
 func TestKVVectorStorage_VectorCRUDAndScans(t *testing.T) {
 	ctx := context.Background()
 	s := newKVStorage(t, kvstoretest.NewGuardedMemoryStore())

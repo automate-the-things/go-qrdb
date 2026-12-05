@@ -19,6 +19,7 @@ import (
 	"errors"
 	"log/slog"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -967,6 +968,11 @@ func TestScaleForTenant_NotLeader_LocalNodeNotMember(t *testing.T) {
 	}
 	if nle.LeaderAddress != "node1:1" {
 		t.Errorf("nle.LeaderAddress = %q, want %q", nle.LeaderAddress, "node1:1")
+	}
+	// The answer names the member the request is redirected to, never
+	// "leader unknown" while it carries that address.
+	if msg := err.Error(); !strings.Contains(msg, "redirect to node1:1") || strings.Contains(msg, "leader unknown") {
+		t.Errorf("ScaleForTenant error = %q, want it to name the redirect to node1:1", msg)
 	}
 
 	// Neither raftHost nor quota/placement must have been touched.
