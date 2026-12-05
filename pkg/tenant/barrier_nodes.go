@@ -26,6 +26,9 @@ import (
 type BarrierNode struct {
 	Node      string            `json:"node"`
 	Endpoints map[string]string `json:"endpoints,omitempty"`
+	// Local is set on the node that answered the status: a client that
+	// reaches only that node (unix, embedded) unseals it there.
+	Local bool `json:"local,omitempty"`
 }
 
 // BarrierNodeSource lists the nodes serving a tenant's barrier, for a client

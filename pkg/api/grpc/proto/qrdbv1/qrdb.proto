@@ -6694,10 +6694,13 @@ message TenantBarrierStatusResponse {
 
 // TenantBarrierNode is one node serving a tenant barrier: its Raft address
 // and the address it serves each client API protocol on ("rest", "grpc",
-// "quic", "mcp").
+// "quic", "mcp"). local is set on the node that answered the status, so a
+// client reaching only that node (unix, embedded) knows it is the one
+// serving the barrier.
 message TenantBarrierNode {
     string              node      = 1;
     map<string, string> endpoints = 2;
+    bool                local     = 3;
 }
 
 // TenantBarrierOfficerRegisterRequest enrolls a Security Officer for a

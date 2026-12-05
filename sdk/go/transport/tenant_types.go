@@ -695,4 +695,7 @@ type TenantBarrierStatusResponse struct {
 type TenantBarrierNode struct {
 	Node      string            `json:"node"`
 	Endpoints map[string]string `json:"endpoints,omitempty"`
+	// Local is set on the node that answered the status: a client that
+	// reaches only that node (unix, embedded) unseals it there.
+	Local bool `json:"local,omitempty"`
 }
