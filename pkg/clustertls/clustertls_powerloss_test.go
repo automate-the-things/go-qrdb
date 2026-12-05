@@ -124,6 +124,11 @@ func TestPersistMaterial_PowerLoss_LeavesNoneOrAll(t *testing.T) {
 						if diff := sameMaterial(got, m); diff != "" {
 							t.Fatalf("boot after the cut: %s", diff)
 						}
+						// A committed set keeps no marker, so a later loss
+						// of ca.pem is refused as corruption, not discarded.
+						if _, err := os.Lstat(filepath.Join(dataDir, clustertls.PendingMaterialFile)); !os.IsNotExist(err) {
+							t.Fatalf("boot after the cut: %s left beside a committed set (%v)", clustertls.PendingMaterialFile, err)
+						}
 						return
 					}
 
