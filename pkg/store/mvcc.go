@@ -886,20 +886,6 @@ func (s *MVCCStateMachine) RecoverFromSnapshot(_ context.Context, r io.Reader, s
 		}
 	}()
 
-	// No watch replays history while the recovery runs: the engine it
-	// builds reads through the admission, and a replay through it would
-	// read past a closed gate. The history comes back when the admission
-	// is done -- the new engine's on success, the old one's otherwise.
-	recovered := false
-	if s.hub != nil {
-		s.hub.SetHistory(nil)
-		defer func() {
-			if !recovered && s.engine != nil {
-				s.engine.AttachHistory()
-			}
-		}()
-	}
-
 	// Clear all existing data.
 	if err := s.clearAll(); err != nil {
 		return &SnapshotError{Op: "recover", Err: err}
