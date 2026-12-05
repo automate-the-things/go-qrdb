@@ -168,6 +168,29 @@ func TestRESTServiceRegistry_RaftDatabaseWithoutFactoryIsRefusedNotShared(t *tes
 	}
 }
 
+// TestRaftBackendFactory_PrefixTenantDedicatedWALIsRefusedNotShared: a prefix
+// tenant's group runs under the node barrier, so a database that asked for a
+// dedicated, tenant-keyed WAL cannot have one. The real factory refuses to
+// start the shard with the typed error instead of moving its log onto the
+// shared, node-keyed WAL.
+func TestRaftBackendFactory_PrefixTenantDedicatedWALIsRefusedNotShared(t *testing.T) {
+	_, f, _ := raftGroupRegistry(t, "pfx", tenant.IsolationPrefix, "", false)
+	src := f.dbInfo.(*fakeRaftInfoSource)
+	src.dedicated[raftShardKey{tenantID: "pfx", database: "app"}] = true
+
+	_, err := f.Services(context.Background(), "pfx", "app")
+	var unavailable *database.TenantWALUnavailableError
+	if !errors.As(err, &unavailable) || !errors.Is(err, database.ErrDedicatedWALNoTenantKey) {
+		t.Fatalf("Services = %v; want *database.TenantWALUnavailableError caused by ErrDedicatedWALNoTenantKey", err)
+	}
+	if unavailable.TenantID != "pfx" || unavailable.ShardID != 1100 {
+		t.Fatalf("TenantWALUnavailableError = %+v", unavailable)
+	}
+	if f.HostsShard("pfx", "app") {
+		t.Fatal("the shard started on the shared WAL")
+	}
+}
+
 func TestRESTServiceRegistry_BarrierTenantRaftDatabaseUsesItsOwnGroup(t *testing.T) {
 	root := t.TempDir()
 	rr, f, shared := raftGroupRegistry(t, "bar", tenant.IsolationBarrier, root, true)
