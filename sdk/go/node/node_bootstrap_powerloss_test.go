@@ -176,6 +176,14 @@ func bootPowerLossSyncCount(t *testing.T, mode, addr string) int {
 // marker, and the node must boot again in its mode and refuse the other.
 // A node that never synced the parent of a store directory it created
 // (pebble/, vector/) or of its data directory loses all of it.
+//
+// The node seals with strategy "none", so its data stores are opened through
+// the at-rest encrypting file system (localPebbleConfig: WrapVFS(nil,
+// enc.Wrap)). Their WAL syncs reach the recorder only because a nil base
+// resolves the default Pebble file system the recorder installs
+// (pebble.SetDefaultVFSForTest); a store that bypassed it would cross no
+// boundary on a Put, and the cut after the last Put (cut 0) would lose the
+// acknowledged keys.
 func TestNodeBootstrap_PowerLoss_KeepsStoresAndRunMode(t *testing.T) {
 	if testing.Short() {
 		t.Skip("re-execs one node per boot sync boundary")
