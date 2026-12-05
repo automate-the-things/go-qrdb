@@ -3191,14 +3191,16 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
             if (req?.status !== undefined) {
               // pkg/tenant/status.go: active->suspended|disabled,
               // suspended->active|disabled, disabled->active.
-              const from = t.status ?? "active";
+              // A record with no (or an unknown) status may move to any
+              // known one, so an administrator can repair it.
+              const from: string = t.status ?? "";
               const allowed: Record<string, string[]> = {
                 active: ["suspended", "disabled"],
                 suspended: ["active", "disabled"],
                 disabled: ["active"],
               };
               if (req.status !== from) {
-                if (!allowed[from]?.includes(req.status)) {
+                if (from in allowed && !allowed[from]?.includes(req.status)) {
                   throw new Error(
                     `tenant: cannot transition tenant ${tenantId} from "${from}" to "${req.status}"`,
                   );
