@@ -2365,7 +2365,9 @@ func (s *PebbleStateMachine) pebbleHandleAuditAppend(_ *PebbleStateMachine, batc
 // beneath what this update has staged. Classification -- refusal versus halt
 // -- is statemachine.ApplyVerifiableLog's, shared with the MVCC engine.
 func (s *PebbleStateMachine) pebbleHandleVerifiableLog(_ *PebbleStateMachine, batch *pebble.Batch, payload []byte) (sm.Result, []pebbleNotification, error) {
-	res, err := statemachine.ApplyVerifiableLog(s.logs, pebbleStorage.NewFromDB(s.db, true, pebbleStorage.WithSealWatch(s.seals)), pebbleAuditWriter{batch: batch}, payload)
+	// The log's reads go through the reader Update admitted, so a gate
+	// close after the update was admitted cannot refuse them mid-update.
+	res, err := statemachine.ApplyVerifiableLog(s.logs, s.applyReader(), pebbleAuditWriter{batch: batch}, payload)
 	return res, nil, err
 }
 
