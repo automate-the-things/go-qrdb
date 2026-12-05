@@ -584,8 +584,14 @@ func (s *PebbleStorage) Snapshot() (storage.Snapshot, error) {
 	if s.closed.Load() {
 		return nil, &storage.ClosedError{}
 	}
-	if err := s.readable(); err != nil {
-		return nil, err
+	// Taking a snapshot serves no data, and every read through it is
+	// refused from the moment the gate closes, so a seal's drain lets work
+	// that publishes a read view after its commit take one; a sealed
+	// barrier refuses it.
+	if s.seals != nil {
+		if err := s.seals.Check(); err != nil {
+			return nil, err
+		}
 	}
 	return newSnapshot(s, s.db.NewSnapshot()), nil
 }

@@ -140,12 +140,36 @@ func TestPebbleStorage_ReadsRefusedFromTheMomentTheGateCloses(t *testing.T) {
 		t.Fatalf("iterator before the drain: %v", open.Error())
 	}
 
-	// The seal's drain: the gate is closed, the barrier not yet sealed.
+	// Work admitted before the close finishes its own reads in the drain.
+	if err := s.seals.Admit(); err != nil {
+		t.Fatalf("Admit: %v", err)
+	}
 	gate.Close()
+	if _, err := s.Get([]byte("k/1")); err != nil {
+		t.Errorf("a read of work admitted before the close = %v", err)
+	}
+	s.seals.Done()
+
+	// The seal's drain with no admitted work left: the gate is closed, the
+	// barrier not yet sealed.
 	for op, err := range readEntryPoints(t, s) {
+		if op == "Snapshot" {
+			// Taking a snapshot serves nothing; its reads are refused.
+			continue
+		}
 		wantSealed(t, "during the drain "+op, err)
 	}
-	_, err := s.Batch().Get([]byte("k/1"))
+	snap, err := s.Snapshot()
+	if err != nil {
+		t.Fatalf("Snapshot during the drain: %v", err)
+	}
+	v, err := snap.Get([]byte("k/1"))
+	if v != nil {
+		t.Errorf("a snapshot taken during the drain served %q", v)
+	}
+	wantSealed(t, "during the drain snapshot Get", err)
+	_ = snap.Close()
+	_, err = s.Batch().Get([]byte("k/1"))
 	wantSealed(t, "during the drain batch Get", err)
 	wantIteratorSealed(t, "iterator during the drain", open)
 	if err := s.Set([]byte("k/2"), []byte("v")); err == nil {

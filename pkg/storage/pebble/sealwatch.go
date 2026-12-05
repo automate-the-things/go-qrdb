@@ -77,6 +77,10 @@ type SealWatch struct {
 	// cause mirrors the current episode's sealed error, nil while no
 	// episode runs, so a read checks it with one atomic load.
 	cause atomic.Pointer[SealedError]
+	// admitted counts this store's operations Admit holds the lease for. A
+	// seal's drain waits for them, and their own reads (a state machine's
+	// publish, a recovery's revision load) must finish with them.
+	admitted atomic.Int64
 
 	mu         sync.Mutex
 	episode    *sealEpisode // the current episode, or the next one to begin
@@ -193,9 +197,12 @@ func (w *SealWatch) Check() error {
 
 // Readable returns a *SealedError when a read must be refused: while a
 // sealed episode lasts, from the moment the barrier's quiesce gate closes
-// (the moment Admit refuses writes, so a read is not served during the
-// seal's drain), and while the filesystem reports its barrier sealed. It
-// takes no lock. A nil *SealWatch admits every read.
+// (the moment Admit refuses writes), and while the filesystem reports its
+// barrier sealed. While the gate is closed, reads are served only as long as
+// work this store admitted before the close is still in flight, so that work
+// (a state machine's publish, a recovery's revision load) can finish and
+// release the drain; the last Done ends them. It takes no lock. A nil
+// *SealWatch admits every read.
 func (w *SealWatch) Readable() error {
 	if w == nil {
 		return nil
@@ -203,7 +210,7 @@ func (w *SealWatch) Readable() error {
 	if e := w.cause.Load(); e != nil {
 		return e
 	}
-	if w.gate != nil && w.gate.Closed() {
+	if w.gate != nil && w.gate.Closed() && w.admitted.Load() <= 0 {
 		return &SealedError{Err: ErrBarrierSealed}
 	}
 	if w.barrierSealed != nil && w.barrierSealed() {
@@ -225,11 +232,13 @@ func (w *SealWatch) Admit() error {
 		w.lease.Release()
 		return err
 	}
+	w.admitted.Add(1)
 	return nil
 }
 
 // Done ends an operation Admit admitted.
 func (w *SealWatch) Done() {
+	w.admitted.Add(-1)
 	w.lease.Release()
 }
 
