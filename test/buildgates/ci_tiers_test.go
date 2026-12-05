@@ -214,10 +214,23 @@ const (
 	// 255(10)/(11)(c)), so a repository has one schedule run at a time.
 	mainKeyedGroup = "${{ github.workflow }}-${{ github.event_name == 'schedule' && format('schedule-{0}', github.repository) || github.ref == 'refs/heads/main' && github.event_name == 'push' && format('main-push-{0}', github.sha) || github.ref == 'refs/heads/main' && format('main-{0}', github.event_name) || github.ref }}"
 
-	// cancelLiteral is ci-template v1.23's cancel-in-progress. Gitea 1.27.1
-	// never released go-qrdb main runs 57063 and 57200 while it was an
-	// expression, so no expression reaches it.
-	cancelLiteral = "true"
+	// cancelPROnly is ci-template v1.81's cancel-in-progress: true on a pull
+	// request only, false on a push, merge_group and schedule, so none of
+	// those is ever cancelled (a cancelled schedule run would open no failure
+	// issue). It replaces v1.23's literal `true`, kept only for Gitea 1.27.1,
+	// which never released go-qrdb main runs 57063 and 57200 under an
+	// expression; Gitea is retired (ruling 688).
+	cancelPROnly = "${{ github.event_name != 'push' && github.event_name != 'merge_group' && github.event_name != 'schedule' }}"
+
+	// failureIssueJob is ci-template v1.81's failure-issue job: it calls
+	// failure-issue.yml after CI Gate, outside it, on a schedule run only.
+	failureIssueJob = "failure-issue"
+
+	// failureIssueIf is that job's `if:`, verbatim from the handbook
+	// template: always() so it sees a failed run, github.com only, and the
+	// schedule event alone (never pull_request, merge_group, push or
+	// dispatch).
+	failureIssueIf = "${{ always() && github.server_url == 'https://github.com' && github.event_name == 'schedule' }}"
 )
 
 // outsideGate names the ci.yml jobs ci-gate does not require, each with
@@ -226,8 +239,13 @@ const (
 // main. It cannot be a nightly-tier job: that tier also runs on
 // workflow_dispatch, and deps-bump.yml dispatches ci.yml on row/1708-maintenance,
 // so the two would dispatch each other.
+//
+// failure-issue (ci-template v1.81) needs every job, CI Gate included, and
+// only reports a failed schedule run as an issue; it gates nothing, and a
+// job that needs ci-gate cannot be in ci-gate's needs.
 var outsideGate = map[string]string{
 	"deps-bump-dispatch": depsBumpDispatchIf,
+	failureIssueJob:      failureIssueIf,
 }
 
 // scheduleAllowed names the workflows allowed a `schedule:`. ci.yml carries
@@ -1546,12 +1564,13 @@ func workflowTriggerProblems(name string, wf workflowFile) []string {
 			}
 		}
 	}
-	// ci.yml takes ci-template v1.25's pair (Company Agent m701, m857); the other
+	// ci.yml takes ci-template v1.25's group (Company Agent m701, m857) with
+	// v1.81's pull-request-only cancel; the other
 	// pull_request workflows keep v1.22.1's: a PR ref's newer run cancels
 	// the older, and a run on main is never cancelled.
 	wantGroup, wantCancel := refKeyedGroup, cancelOffMain
 	if name == ciWorkflowName {
-		wantGroup, wantCancel = mainKeyedGroup, cancelLiteral
+		wantGroup, wantCancel = mainKeyedGroup, cancelPROnly
 	}
 	if group != wantGroup {
 		problems = append(problems, name+" runs on pull_request but its concurrency group is "+
@@ -1706,7 +1725,7 @@ func TestWorkflowTriggerProblems_CanFail(t *testing.T) {
 	if p := workflowTriggerProblems("x.yml", parse(good)); len(p) != 0 {
 		t.Fatalf("the valid fixture must have no problems, got %v", p)
 	}
-	const ciGood = "on:\n  pull_request:\n  workflow_dispatch:\nconcurrency:\n  group: " + mainKeyedGroup + "\n  cancel-in-progress: " + cancelLiteral + "\n"
+	const ciGood = "on:\n  pull_request:\n  workflow_dispatch:\nconcurrency:\n  group: " + mainKeyedGroup + "\n  cancel-in-progress: " + cancelPROnly + "\n"
 	if p := workflowTriggerProblems(ciWorkflowName, parse(ciGood)); len(p) != 0 {
 		t.Fatalf("the valid %s fixture must have no problems, got %v", ciWorkflowName, p)
 	}
@@ -1742,9 +1761,9 @@ func TestWorkflowTriggerProblems_CanFail(t *testing.T) {
 		"cancel-in-progress off":  {"x.yml", strings.Replace(good, cancelOffMain, "false", 1)},
 		"cancels on main too":     {"x.yml", strings.Replace(good, cancelOffMain, "true", 1)},
 		"cancel-in-progress gone": {"x.yml", strings.Replace(good, "  cancel-in-progress: "+cancelOffMain+"\n", "", 1)},
-		"other workflow on v1.23": {"x.yml", ciGood},
-		"ci.yml cancel expression": {ciWorkflowName,
-			strings.Replace(ciGood, "cancel-in-progress: "+cancelLiteral, "cancel-in-progress: "+cancelOffMain, 1)},
+		"other workflow on v1.81": {"x.yml", ciGood},
+		"ci.yml v1.22.1 cancel": {ciWorkflowName,
+			strings.Replace(ciGood, "cancel-in-progress: "+cancelPROnly, "cancel-in-progress: "+cancelOffMain, 1)},
 		"ci.yml main group per sha": {ciWorkflowName,
 			strings.Replace(ciGood, "format('main-{0}', github.event_name)", "format('main-{0}-{1}', github.event_name, github.sha)", 1)},
 		"ci.yml schedule group per sha": {ciWorkflowName,
@@ -1752,7 +1771,7 @@ func TestWorkflowTriggerProblems_CanFail(t *testing.T) {
 		"ci.yml v1.22.1 group":  {ciWorkflowName, strings.Replace(ciGood, mainKeyedGroup, refKeyedGroup, 1)},
 		"ci.yml v1.22.1 block":  {ciWorkflowName, good},
 		"ci.yml no concurrency": {ciWorkflowName, "on:\n  pull_request:\n"},
-		"ci.yml cancel false":   {ciWorkflowName, strings.Replace(ciGood, "cancel-in-progress: "+cancelLiteral, "cancel-in-progress: false", 1)},
+		"ci.yml cancel false":   {ciWorkflowName, strings.Replace(ciGood, "cancel-in-progress: "+cancelPROnly, "cancel-in-progress: false", 1)},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
