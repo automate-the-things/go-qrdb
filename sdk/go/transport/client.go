@@ -364,6 +364,15 @@ type TransactionClient interface {
 	ExecuteTransaction(ctx context.Context, req *TransactionRequest, opts ...WriteOption) (*TransactionResponse, error)
 }
 
+// TransactionServiceReporter is implemented by a TransactionClient that may
+// be built without its server-side transaction service: it reports whether
+// ExecuteTransaction can apply a transaction at all. Having the
+// ExecuteTransaction method is not the capability; a client that implements
+// this interface and reports false refuses every transaction.
+type TransactionServiceReporter interface {
+	HasTransactionService() bool
+}
+
 // ---------------------------------------------------------------------------
 // Batch operations
 // ---------------------------------------------------------------------------

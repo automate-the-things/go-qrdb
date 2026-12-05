@@ -1,6 +1,97 @@
-# Nightly: the long-horizon jobs, off the push path.
-
-# Scheduled and manual runs only.
+# nightly-template: v1.14 — the known-red and long-horizon jobs, off the push path.
+# v1.14 (2026-12-04, Tenant Agent order 12:40Z, ci-template v1.81): a
+# failed job is never silent. The new `failure-issue` job needs every other
+# job and, on every schedule or dispatch run on main on github.com, calls
+# failure-issue.yml v1: a failed run opens or updates the workflow's ONE
+# issue, listing the failed jobs, labelled `main-fix` and `task:ready`, on
+# the milestone "Dev complete"; the next green run closes it. `scans`
+# (scans.yml's deps bump and security scan) passes the scan and `security`
+# issues it wrote as its output `issue` (scans.yml v1.1.1), and the failure
+# issue links them instead of opening a second one. `issues: write` is on
+# that job only. nightly.yml has no concurrency group, so nothing cancels a
+# nightly run.
+# v1.13 (2026-12-03, Tenant Agent order 15:33Z, ci-template v1.80): a `scans`
+# job calls the reusable scans.yml (v1.1.0) on the schedule and on
+# workflow_dispatch, on `main` only, on github.com only. scans.yml has no cron
+# of its own, so the bump and the nightly security scan (`make security` and
+# `trivy image`, moved off the pull request pipeline in ci.yml v1.80) run once
+# a night from here. The job grants the union of the permissions scans.yml's
+# jobs request; a called workflow cannot raise them. The trivy job below is
+# unchanged.
+# v1.12 (2026-11-13): a timeout-minutes on the trivy job (ruling 580), so a hung run ends itself.
+# v1.11 (2026-11-08, Tenant Agent m2226 item 2, ci-template v1.34.1): the
+# GO_BUILD_PROXY chain has no trailing `direct` (dependency-resolution.md,
+# "No direct fetch, anywhere").
+# v1.10 (2026-11-08, Tenant Agent m2101 item 2): CI_IMAGE_NAMESPACE is the
+# repository Actions variable of that name; no namespace is written here.
+# v1.9 (2026-10-31, Tenant Agent m1804, ci-template v1.30 fix 2): a
+# `lint-sweeps` job runs the repository's `make -k lint-sweeps` in its
+# toolchain image, nightly and on dispatch only, when the Makefile (or a
+# tracked *.mk) defines the target; without one it prints OK and passes. A
+# repository's lint sweeps never run in ci.yml: go-qrdb's ran in its PR lint
+# job at a 72-hour p95 of 87 minutes. It runs on bigdisk and needs the
+# scripts ci.yml ships (in-toolchain-image.sh, ci-image-cache.sh,
+# trim-ci-caches.sh). timeout-minutes is CUSTOMIZE, ceil(1.5 x the 72-hour p95).
+# v1.8 (2026-10-21): GO_VERSION 1.27.1 -> 1.27.3 for GO-2026-6809 (crypto/x509,
+# fixed in go1.27.3), with the portfolio-wide toolchain bump.
+# v1.7 (handbook#44): third-party actions pinned by commit (devops.md §9).
+# v1.6 (2026-09-27, automatethethings#189): GO_VERSION 1.26.7 -> 1.27.1, in
+# lockstep with ci-template v1.13.
+# v1.5 (2026-08-28, go-blockstore #22 round 2): the "Resolve pinned trivy version"
+# step reads .trivy-version as ONE bare token via awk and FAILS on a malformed
+# file, matching the Makefile parser and install-trivy.sh. The old
+# `tr -d ' \t\n\r'` scrubbed whitespace, so `0.74 .0` silently normalised to a
+# version nobody pinned and fed it to the trivy-action `version:` inputs. Ships
+# with the refreshed install-trivy.sh (idempotency fast-path removed — an
+# existing binary is no longer trusted on its own `--version` string).
+# v1.4: pin aquasecurity/trivy-action to a commit SHA (it was `@master`, twice —
+# a mutable third-party ref executing on a runner that holds security-events:
+# write) and wire its `version:` input from .trivy-version.
+# v1.4: replace `curl .../contrib/install.sh | sh` on the Gitea path with
+# scripts/install-trivy.sh — a pinned, checksum-verified installer that ships
+# with this template and is the SAME script `make install-tools` runs.
+# v1.4: run the misconfiguration scan on BOTH hosts. v1.3 conditioned it on
+# Gitea only while the two trivy-action steps scan vuln,secret, so on the GitHub
+# mirror the "portfolio-wide" misconfig scan (devops.md §8) ran nowhere.
+# All three found 2026-08-27, go-blockstore #7 Codex review.
+# v1.3: declare `permissions: security-events: write` (plus contents: read).
+# v1.2 uploaded SARIF via codeql-action/upload-sarif with no permissions
+# block, so under read-only default token permissions on the GitHub mirror
+# the upload fails with an authorization error — only on the side nobody
+# watches (found 2026-08-27, go-blockstore #6 Codex review).
+# v1.2: declare the workflow-level env block. v1.1 referenced
+# ${{ env.GO_VERSION }} in the fips job's setup-go step without ever declaring
+# it, so setup-go received an empty version (found 2026-08-27 wiring
+# go-blockstore #6). Repos that copied v1.1 have the same latent defect.
+# v1.1: .trivyignore now SHIPS WITH this template (same directory) and MUST be
+# copied to the repo root with it — trivy treats a missing ignore file as a
+# FATAL flag error and never scans (measured go-enclave 2026-08-26, 10 HIGH
+# CVEs hidden behind the FATAL; go-enclave PR #5).
+#
+# Owner ruling 2026-08-20 (fail-fast pipeline for iteration speed): jobs that
+# are known-red with tracked issues, or that verify a slow-moving property,
+# do NOT run per push — a known-red job burning 60-90 runner-minutes per push
+# produces information we already have. They run here nightly, plus on demand
+# via workflow_dispatch, and are NOT in any merge gate. When their tracked
+# issues land (FIPS: the repo's fips140=only issues; Trivy: the install/log
+# diagnosis), a job may move back to ci.yml — that move is deliberate, not
+# automatic.
+#
+# THREE FILES SHIP WITH THIS ONE and must be copied with it (v1.4):
+#   .trivyignore     → repo root   — a missing ignore file is a FATAL trivy flag
+#                                    error, not a warning (see v1.1 above)
+#   .trivy-version   → repo root   — the ONE declaration of the pinned trivy
+#                                    version, read by the workflow, the
+#                                    installer and the Makefile
+#   install-trivy.sh → scripts/    — chmod +x; also what `make install-tools`
+#                                    runs, so CI's trivy and a developer's
+#                                    cannot drift
+# A repo that copies this workflow without them has a Trivy job that either
+# never scans or installs an unverified scanner.
+#
+# CUSTOMIZE per repo: the fips job needs the repo's build deps; trivy needs
+# the repo's .trivyignore and skip-dirs. Both jobs are copied verbatim from
+# ci-template v1.8 (they are unchanged by the move).
 
 name: Nightly
 
@@ -112,3 +203,16 @@ jobs:
             -self signal \
             -job "trivy=Trivy=${RESULT_TRIVY}" \
             -job "security=Security scans=${RESULT_SECURITY}"
+
+  # v1.14 (ci-template v1.81): the workflow's ONE failure issue, listing the
+  # failed jobs, opened or updated by a failed run and closed by a green one;
+  # never on a pull request.
+  failure-issue:
+    name: Failure issue
+    needs: [trivy, security, signal]
+    if: ${{ always() && github.server_url == 'https://github.com' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+    permissions:
+      issues: write
+    uses: ./.github/workflows/failure-issue.yml
+    with:
+      needs: ${{ toJSON(needs) }}

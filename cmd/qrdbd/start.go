@@ -415,6 +415,13 @@ type startFlags struct {
 	// service layer.
 	createFn sm.CreateFunc
 
+	// adminCreateFn is the factory the admin service starts additional
+	// shards with (see buildAdminShardCreateFunc). Every additional shard
+	// gets its own lessor and watch hub, never the system shard's
+	// lr/watchHub that createFn shares; a restart of the system shard
+	// itself goes to createFn.
+	adminCreateFn sm.CreateFunc
+
 	// walSystemBarrier is the system seal barrier the Raft WAL is written
 	// under (see database.NewRaftWAL). It is nil when seal is disabled and is
 	// set only after the barrier is unsealed, before the Host is constructed.
@@ -1780,6 +1787,11 @@ func runStart(f *startFlags) (err error) {
 					return err
 				}
 				f.createFn = createFn
+				adminCreateFn, err := buildAdminShardCreateFunc(f, enc, watchHubOpts, buildShardConfig(f).ShardID, f.createFn)
+				if err != nil {
+					return err
+				}
+				f.adminCreateFn = adminCreateFn
 			}
 
 			// The ceremony CA signs Security Officer client-certificate CSRs so
@@ -2063,11 +2075,14 @@ func runStart(f *startFlags) (err error) {
 				sealPauser = shardPauser
 			}
 
+			adminSMFactory, adminShardCfg := adminShardDefaults(f)
 			svcNode, err := lifecycle.BuildServices(sigCtx, lifecycle.Infra{
 				ClusterSealer:        clusterSeal,
 				ShardPauser:          sealPauser,
 				AuthMethodVocabulary: authMethods.IsAuthMethod,
 				Host:                 svcHost,
+				StateMachineFactory:  adminSMFactory,
+				DefaultShardConfig:   adminShardCfg,
 				// The raft system shard runs --sm; a type without MVCC revision
 				// history (the default pebble) is declared so, rather than
 				// discovered from a failed read.
@@ -4049,6 +4064,50 @@ func buildSMCreateFunc(f *startFlags, enc *atrest.Encryptor, lr *lease.Lessor, h
 	}
 }
 
+// buildAdminShardCreateFunc returns the factory the admin service starts
+// shards with (lifecycle.Infra.StateMachineFactory). Every additional shard's
+// state machine gets its own lease.Lessor and watch.Hub (and, through
+// buildSMCreateFunc, its own vlog.Chain), never the system shard's: opening
+// an on-disk state machine calls Lessor.Restore, which replaces the whole
+// lease table, its key bindings and the lease ID sequence, so a shared
+// lessor would let a new shard's open wipe the system shard's leases. This
+// mirrors the data-plane shard factory (server.raftBackendFactory), which
+// gives each shard lease.NewLessor() and watch.NewHub(...).
+//
+// The daemon's own system shard (systemShardID) is the exception: a
+// request for it, as when an admin StopShard is followed by StartShard,
+// goes to systemCreateFn, the system shard's factory over the node's shared
+// lessor and watch hub. A fresh lessor and hub there would leave the
+// restarted system shard writing to a hub the running WatchService no
+// longer reads and granting leases the expiry loop never sweeps.
+//
+// The build is probed once here so a refusal (an unknown --sm, a type that
+// cannot carry leases) surfaces at startup; the per-shard build then cannot
+// fail for the same flags.
+func buildAdminShardCreateFunc(f *startFlags, enc *atrest.Encryptor, hubOpts []watch.HubOption, systemShardID uint64, systemCreateFn sm.CreateFunc) (sm.CreateFunc, error) {
+	if systemCreateFn == nil {
+		return nil, fmt.Errorf("admin shard factory: the system shard %d has no state machine factory", systemShardID)
+	}
+	probeHub := watch.NewHub(hubOpts...)
+	_, err := buildSMCreateFunc(f, enc, lease.NewLessor(), probeHub)
+	probeHub.Close()
+	if err != nil {
+		return nil, err
+	}
+	return func(shardID, replicaID uint64) interface{} {
+		if shardID == systemShardID {
+			return systemCreateFn(shardID, replicaID)
+		}
+		createFn, err := buildSMCreateFunc(f, enc, lease.NewLessor(), watch.NewHub(hubOpts...))
+		if err != nil {
+			// Unreachable after the probe above; a nil machine makes the
+			// engine refuse StartShard rather than crash the node.
+			return nil
+		}
+		return createFn(shardID, replicaID)
+	}, nil
+}
+
 // resolveCreateFunc looks up the state machine factory by type and optional
 // backend in the centralized statemachine.Registry, building a
 // storage-generic state machine over sc (the data dir and --sm-storage), and
@@ -4143,6 +4202,25 @@ func buildShardConfig(f *startFlags) quicraftconfig.Config {
 		cluster.ApplyTransportlessShardTuning(&cfg)
 	}
 	return cfg
+}
+
+// adminShardDefaults returns the state machine factory and base shard
+// configuration the admin service starts a shard with on request
+// (lifecycle.Infra.StateMachineFactory / DefaultShardConfig): on a raft node
+// f.adminCreateFn and buildShardConfig(f), whose ShardID, ReplicaID and
+// MemberIdentities AdminService.StartShard overwrites per request. Every
+// additional shard the factory opens gets its own lessor and watch hub,
+// because Lessor.Restore replaces the whole lease table, so a shared lessor
+// would let a new shard's open wipe the system shard's leases; a restart of
+// the system shard itself (f.shardID) goes to the system shard's f.createFn,
+// so it keeps the node's shared lessor and watch hub (see
+// buildAdminShardCreateFunc). A standalone node
+// gets neither: its LocalBackend refuses StartShard itself.
+func adminShardDefaults(f *startFlags) (sm.CreateFunc, quicraftconfig.Config) {
+	if f.mode == capabilities.ModeStandalone || f.adminCreateFn == nil {
+		return nil, quicraftconfig.Config{}
+	}
+	return f.adminCreateFn, buildShardConfig(f)
 }
 
 // startShard starts the Raft shard using the configured discovery method.
