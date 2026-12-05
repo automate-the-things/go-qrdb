@@ -83,8 +83,14 @@ func (m *mockKVService) CompareAndDelete(_ context.Context, key string, expected
 }
 
 // CompareAndSwap satisfies the guarded-swap half of the interface (go-qrdb#56).
-func (*mockKVService) CompareAndSwap(_ context.Context, _ string, _, _ []byte) (bool, error) {
-	return false, nil
+// It swaps only a present key whose value equals expected.
+func (m *mockKVService) CompareAndSwap(_ context.Context, key string, expected, next []byte) (bool, error) {
+	cur, ok := m.store[key]
+	if !ok || string(cur) != string(expected) {
+		return false, nil
+	}
+	m.store[key] = next
+	return true, nil
 }
 
 func (m *mockKVService) Get(_ context.Context, key string) ([]byte, error) {

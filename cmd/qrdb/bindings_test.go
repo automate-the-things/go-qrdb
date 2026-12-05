@@ -281,6 +281,84 @@ func TestKVBinding_Get_Success(t *testing.T) {
 	}
 }
 
+func TestKVBinding_PutWithMode_StoresAndRefusesUnknownMode(t *testing.T) {
+	kvSvc := newMockKVService()
+	b := NewKVBinding(testLogger(t), newTestConnectionBinding(t, kvSvc, newMockAdminService()))
+
+	for _, mode := range []string{"sync", "wal_durable", "batched"} {
+		if err := b.PutWithMode("", "k-"+mode, "v", mode); err != nil {
+			t.Fatalf("PutWithMode(%q): %v", mode, err)
+		}
+		if got := string(kvSvc.store["k-"+mode]); got != "v" {
+			t.Fatalf("PutWithMode(%q) stored %q, want \"v\"", mode, got)
+		}
+	}
+	if err := b.PutWithMode("", "bad", "v", "fast"); err == nil {
+		t.Fatal("PutWithMode with an unknown mode: want error, got nil")
+	}
+	if _, ok := kvSvc.store["bad"]; ok {
+		t.Fatal("PutWithMode with an unknown mode wrote the key")
+	}
+}
+
+func TestKVBinding_GetWithConsistency_ReadsAndRefusesUnknownLevel(t *testing.T) {
+	kvSvc := newMockKVService()
+	kvSvc.store["greet"] = []byte("hi")
+	b := NewKVBinding(testLogger(t), newTestConnectionBinding(t, kvSvc, newMockAdminService()))
+
+	for _, level := range []string{"strong", "linearizable", "eventual"} {
+		val, err := b.GetWithConsistency("", "greet", level)
+		if err != nil {
+			t.Fatalf("GetWithConsistency(%q): %v", level, err)
+		}
+		if val != "hi" {
+			t.Fatalf("GetWithConsistency(%q) = %q, want \"hi\"", level, val)
+		}
+	}
+	if _, err := b.GetWithConsistency("", "greet", "sometimes"); err == nil {
+		t.Fatal("GetWithConsistency with an unknown level: want error, got nil")
+	}
+}
+
+func TestKVBinding_PutIfAbsent_StoresOnlyAbsentKey(t *testing.T) {
+	kvSvc := newMockKVService()
+	b := NewKVBinding(testLogger(t), newTestConnectionBinding(t, kvSvc, newMockAdminService()))
+
+	stored, err := b.PutIfAbsent("", "lock", "a")
+	if err != nil || !stored {
+		t.Fatalf("first PutIfAbsent = (%v, %v), want (true, nil)", stored, err)
+	}
+	stored, err = b.PutIfAbsent("", "lock", "b")
+	if err != nil || stored {
+		t.Fatalf("second PutIfAbsent = (%v, %v), want (false, nil)", stored, err)
+	}
+	if got := string(kvSvc.store["lock"]); got != "a" {
+		t.Fatalf("value after refused PutIfAbsent = %q, want \"a\"", got)
+	}
+}
+
+func TestKVBinding_CompareAndSwap_SwapsOnlyOnMatch(t *testing.T) {
+	kvSvc := newMockKVService()
+	kvSvc.store["ver"] = []byte("1")
+	b := NewKVBinding(testLogger(t), newTestConnectionBinding(t, kvSvc, newMockAdminService()))
+
+	swapped, err := b.CompareAndSwap("", "ver", "0", "2")
+	if err != nil || swapped {
+		t.Fatalf("mismatched CompareAndSwap = (%v, %v), want (false, nil)", swapped, err)
+	}
+	swapped, err = b.CompareAndSwap("", "ver", "1", "2")
+	if err != nil || !swapped {
+		t.Fatalf("matching CompareAndSwap = (%v, %v), want (true, nil)", swapped, err)
+	}
+	if got := string(kvSvc.store["ver"]); got != "2" {
+		t.Fatalf("value after CompareAndSwap = %q, want \"2\"", got)
+	}
+	swapped, err = b.CompareAndSwap("", "absent", "", "x")
+	if err != nil || swapped {
+		t.Fatalf("CompareAndSwap on an absent key = (%v, %v), want (false, nil)", swapped, err)
+	}
+}
+
 func TestKVBinding_Get_NotConnected(t *testing.T) {
 	conn := NewConnectionBinding(testLogger(t))
 	b := NewKVBinding(testLogger(t), conn)
