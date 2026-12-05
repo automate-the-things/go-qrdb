@@ -11,8 +11,8 @@
   import type { Client, TenantInfo, TenantStatus } from "@qrdb/sdk";
   import { Ban, CirclePause, CirclePlay, Lock } from "@lucide/svelte";
   import { showToast } from "$stores/toast.svelte.ts";
-  import { Button, ConfirmDialog, StatusDot, Table } from "../../components/ui/index.ts";
-  import type { Column, IconComponent, Tone } from "../../components/ui/index.ts";
+  import { Button, ConfirmDialog, StatusDot } from "../../components/ui/index.ts";
+  import type { IconComponent, Tone } from "../../components/ui/index.ts";
   import { errorText } from "./tenantDefault.ts";
 
   let {
@@ -58,13 +58,6 @@
     suspended: { act: "Suspend", done: "suspended", icon: CirclePause },
     disabled: { act: "Disable", done: "disabled", icon: Ban },
   };
-
-  const columns: Column<TenantInfo>[] = [
-    { id: "id", label: "Tenant", mono: true, sortable: true },
-    { id: "name", label: "Name", sortable: true },
-    { id: "status", label: "Status", sortable: true, value: (t) => t.status ?? "active" },
-    { id: "actions", label: "Actions", value: () => "" },
-  ];
 
   let pending = $state<Action | null>(null);
   let confirmOpen = $state(false);
@@ -153,24 +146,15 @@
     </p>
   {/if}
 
-  <Table
-    {columns}
-    rows={tenants}
-    rowkey={(t) => t.id}
-    caption="Tenant status"
-    data-testid="tenant-lifecycle-table"
-  >
-    {#snippet cell(t, col)}
-      {#if col.id === "id"}
-        <span class="font-mono">{t.id}</span>
-      {:else if col.id === "name"}
-        {t.name}
-      {:else if col.id === "status"}
+  <!-- A list, not a second table: the tenant table above stays the page's one list of tenants. -->
+  <ul aria-label="Tenant status" class="flex flex-col divide-y divide-pewter" data-testid="tenant-lifecycle-list">
+    {#each tenants as t (t.id)}
+      <li class="flex flex-wrap items-center gap-3 py-2" data-testid="tenant-lifecycle-row-{t.id}">
+        <span class="min-w-32 font-mono text-sm">{t.id}</span>
         <span data-testid="tenant-status-{t.id}">
           <StatusDot tone={statusTone[statusOf(t)]} label={statusLabel[statusOf(t)]} />
         </span>
-      {:else}
-        <div class="flex flex-wrap gap-2">
+        <div class="ml-auto flex flex-wrap gap-2">
           {#each transitions[statusOf(t)] as to (to)}
             <Button
               size="sm"
@@ -190,10 +174,9 @@
             data-testid="tenant-seal-btn-{t.id}">Seal barrier</Button
           >
         </div>
-      {/if}
-    {/snippet}
-    {#snippet empty()}No tenants yet. Create a tenant first.{/snippet}
-  </Table>
+      </li>
+    {/each}
+  </ul>
 </section>
 
 <ConfirmDialog
