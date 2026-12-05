@@ -4694,7 +4694,16 @@ func (n *Node) wireClientAndServer(ctx context.Context, svcNode *lifecycle.Node,
 
 	// Build multi-protocol server.
 	serverCfg := buildNodeServerConfig(cfg)
-	allOpts := buildServerOpts(svcNode, ceremonySvc, n.dbManager, callerOpts, standalone)
+	// The quarantine refusal holds on every network listener (REST, gRPC,
+	// QUIC, unix, MCP), seal enabled or not: the listeners read the
+	// refusal-wrapped barrier, a nil inner probe on a seal-disabled node.
+	// applyClusterSeal wraps the probe with the cluster seal afterwards.
+	// It is a default placed before the caller's options: an embedder that
+	// passes its own server.WithSealedWindowProbe decides the sealed window
+	// itself, and the SDK never overwrites it.
+	listenerProbe := server.WithSealedWindowProbe(n.listenerSealProbe(barrier))
+	allOpts := buildServerOpts(svcNode, ceremonySvc, n.dbManager,
+		append([]server.ServerOption{listenerProbe}, callerOpts...), standalone)
 	fwdOpt, fwdErr := n.replicaForwardingOption(cfg, standalone, placementChangesOf(svcNode), featureClient)
 	if fwdErr != nil {
 		_ = client.Close()
@@ -4717,11 +4726,6 @@ func (n *Node) wireClientAndServer(ctx context.Context, svcNode *lifecycle.Node,
 	if awaitingAdminCredentialProbe != nil {
 		allOpts = append(allOpts, server.WithAwaitingAdminCredentialProbe(awaitingAdminCredentialProbe))
 	}
-	// The quarantine refusal holds on every network listener (REST, gRPC,
-	// QUIC, unix, MCP), seal enabled or not: the listeners read the
-	// refusal-wrapped barrier, a nil inner probe on a seal-disabled node.
-	// applyClusterSeal wraps this probe with the cluster seal afterwards.
-	allOpts = append(allOpts, server.WithSealedWindowProbe(n.listenerSealProbe(barrier)))
 	if n.clusterSeal != nil {
 		allOpts = append(allOpts, server.WithClusterSeal(n.clusterSeal))
 	}

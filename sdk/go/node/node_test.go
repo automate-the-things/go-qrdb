@@ -19,8 +19,12 @@ package node
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
+	"io"
 	"log/slog"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1158,4 +1162,45 @@ func TestBackgroundWork_NothingToRun(t *testing.T) {
 	if n.bgCtx != nil {
 		t.Fatal("no background context may be created when there is nothing to run")
 	}
+}
+
+// sealedCallerProbe is an embedder's own sealed-window probe that reports
+// the node sealed.
+type sealedCallerProbe struct{}
+
+func (sealedCallerProbe) IsSealed() bool { return true }
+
+// TestNode_CallerSealedWindowProbeWins: a sealed-window probe the embedder
+// passes in its server options is the one the network listeners read. The
+// node's own default probe (open on this seal-disabled node) must not
+// replace it, so a REST data-plane call is refused as sealed.
+func TestNode_CallerSealedWindowProbeWins(t *testing.T) {
+	tlsCfg, pool := preboundServerTLS(t)
+	restLn, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+
+	cfg := sealedStandaloneConfig(t, t.TempDir())
+	cfg.Seal.Enabled = false
+	cfg.Seal.Strategy = "none"
+	cfg.Server.Host = "127.0.0.1"
+	cfg.Protocols.REST = true
+	cfg.Auth = qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)}
+	n, err := NewStandaloneNode(context.Background(), cfg, []server.ServerOption{
+		server.WithTLS(tlsCfg), server.WithRESTListener(restLn),
+		server.WithSealedWindowProbe(sealedCallerProbe{}),
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = n.Close() })
+
+	client := &http.Client{
+		Timeout:   10 * time.Second,
+		Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS13}},
+	}
+	defer client.CloseIdleConnections()
+	resp, err := client.Get("https://" + n.Server().RESTAddr() + "/v1/kv/foo")
+	require.NoError(t, err)
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode, "body: %s", body)
+	require.Contains(t, string(body), "SEALED", "the embedder's probe must decide the sealed window")
 }
