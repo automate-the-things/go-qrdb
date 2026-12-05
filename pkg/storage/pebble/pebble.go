@@ -344,7 +344,7 @@ func NewFromDB(db *pebble.DB, syncWrites bool, opts ...Option) *PebbleStorage {
 // admitted view), whose reads are refused once the gate closes, since the
 // drain does not wait for a lease held on another store.
 func (s *PebbleStorage) Admitted(a *Admission) *PebbleStorage {
-	if a == nil || s.seals == nil || a.w != s.seals {
+	if a == nil || s.seals == nil || a.watch() != s.seals {
 		if s.adm != nil {
 			return &PebbleStorage{pebbleCore: s.pebbleCore}
 		}
@@ -520,7 +520,7 @@ func unboundedRangeEnd(r pebble.Reader, start []byte) (end []byte, err error) {
 // gives.
 // A view Admitted made checks its admission instead (see Admission.Readable).
 func (s *PebbleStorage) readable() error {
-	if s.adm != nil && s.adm.w == s.seals {
+	if s.adm != nil && s.adm.watch() == s.seals {
 		return s.adm.Readable()
 	}
 	return s.seals.Readable()

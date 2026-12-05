@@ -283,7 +283,7 @@ func TestPebbleStorage_AdmissionOfAnotherStoreAdmitsNothing(t *testing.T) {
 	}
 
 	// readable is bound to the issuing watch even for a view built by hand.
-	forged := &PebbleStorage{pebbleCore: b.pebbleCore, adm: &Admission{w: a.seals}}
+	forged := &PebbleStorage{pebbleCore: b.pebbleCore, adm: newAdmission(a.seals)}
 	if _, err := forged.Get([]byte("k/1")); !errors.Is(err, ErrBarrierSealed) {
 		t.Errorf("a view of B holding A's admission Get = %v; want B's refusal", err)
 	}

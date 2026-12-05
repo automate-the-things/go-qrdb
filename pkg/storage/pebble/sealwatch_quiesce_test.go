@@ -288,6 +288,36 @@ func TestSealWatch_DoneTwiceReleasesOnce(t *testing.T) {
 	}
 }
 
+// TestSealWatch_CopiesOfAnAdmissionShareOneRelease: a copy of an Admission
+// value and the original release the lease once between them, and the
+// original sees the copy's Done.
+func TestSealWatch_CopiesOfAnAdmissionShareOneRelease(t *testing.T) {
+	var gate quiesce.Gate
+	_, w := openQuiesced(t, &gate)
+	first, err := w.Admit()
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := w.Admit()
+	if err != nil {
+		t.Fatal(err)
+	}
+	copied := *first
+	gate.Close()
+	copied.Done()
+	if err := first.Readable(); !errors.Is(err, ErrBarrierSealed) {
+		t.Fatalf("original Readable after its copy's Done = %v; want the public refusal", err)
+	}
+	first.Done()
+	if got := heldBy(&gate); len(got) != 1 {
+		t.Fatalf("held = %v after Done on a copy and its original; want the second admission's hold only", got)
+	}
+	second.Done()
+	if err := gate.Drain(-1); err != nil {
+		t.Fatalf("Drain after every Done = %v", err)
+	}
+}
+
 func TestSealWatch_PublicReadsRefuseOnceTheGateCloses(t *testing.T) {
 	var gate quiesce.Gate
 	_, w := openQuiesced(t, &gate)
