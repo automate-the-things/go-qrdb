@@ -559,12 +559,16 @@ func (m *Manager) create(ctx context.Context, cfg DatabaseConfig, creds seal.Cre
 		return nil, &OpenError{Name: cfg.Name, Err: err}
 	}
 	// An explicit data directory that already exists is adopted, not owned:
-	// what it holds now is noted, so Drop removes only what the store puts
-	// there (removeStoreRoot).
+	// the store goes in an entry of its own inside it, recorded as the
+	// database's data directory, so Drop removes that entry and nothing
+	// else of the adopted directory (adoptedStoreRoot).
 	if cfg.DataDir != "" && !cfg.DataDirDefault {
-		if err := m.noteAdoptedRoot(dbDir, dataDir); err != nil {
+		storeRoot, err := adoptedStoreRoot(dataDir, incarnation)
+		if err != nil {
 			return nil, undo.run(ctx, &OpenError{Name: cfg.Name, Err: err})
 		}
+		dataDir = storeRoot
+		cfg.DataDir = storeRoot
 	}
 	if err := undo.mkdirAll(dataDir); err != nil {
 		return nil, undo.run(ctx, &OpenError{Name: cfg.Name, Err: err})
@@ -1225,11 +1229,9 @@ func (m *Manager) drop(ctx context.Context, key dbKey, db *Database) error {
 	//    Invariant D2 (docs/plans/923.md): a restart, from any point below,
 	//    completes the drop or leaves the database whole, and never removes
 	//    a file the database did not create. Two rules keep it:
-	//    - The record of what an adopted root held before the create
-	//      (adoptedRootsFile in dbDir) is the last thing removed, after the
-	//      catalog record: while the catalog still holds the database, a
-	//      retry reads it and removes only the store's own entries. Removed
-	//      earlier, a retry would find no record and remove the whole root.
+	//    - The store root is the database's alone: a create that adopted an
+	//      existing directory put its store in an entry of its own there
+	//      (adoptedStoreRoot), and only that entry is removed.
 	//    - Every removal is made durable (its parent directory fsynced)
 	//      before the next step, so a power loss cannot bring back a step
 	//      that a later, durable step relied on.
@@ -1244,9 +1246,9 @@ func (m *Manager) drop(ctx context.Context, key dbKey, db *Database) error {
 			if err := m.removableRoot(key.tenant, name, root); err != nil {
 				return &DropError{Name: name, Err: err}
 			}
-			// Only the store's own entries: an explicit directory the
-			// create adopted keeps what it held before (removeStoreRoot).
-			if err := removeStoreRoot(dbDir, root); err != nil {
+			// The store's own root: an explicit directory the create
+			// adopted holds it as one entry and keeps the rest.
+			if err := removeStoreRoot(root); err != nil {
 				return &DropError{Name: name, Err: err}
 			}
 		}
@@ -1274,7 +1276,7 @@ func (m *Manager) drop(ctx context.Context, key dbKey, db *Database) error {
 	}
 	dropStep(dropStepExternalDirs)
 	//    The catalog directory's own files (metadata, a barrier's keys),
-	//    all but the adopted-roots record, before the catalog record: a
+	//    before the catalog record: a
 	//    retry finds them gone, and nothing of this incarnation is left for
 	//    a later create of the name to pick up.
 	if err := clearDBDir(dbDir); err != nil {
@@ -1290,10 +1292,9 @@ func (m *Manager) drop(ctx context.Context, key dbKey, db *Database) error {
 		return &DropSupersededError{Name: name, TenantID: db.TenantID()}
 	}
 	dropStep(dropStepCatalogDeleted)
-	//    The record goes last. A crash before this removal leaves a catalog
-	//    directory holding only the record, of a database the catalog no
-	//    longer has; a create of the name merges into it (noteAdoptedRoot),
-	//    so it can only keep more, never remove more.
+	//    The emptied catalog directory goes last. A crash before this
+	//    removal leaves an empty directory of a database the catalog no
+	//    longer has; a create of the name reuses it.
 	if err := removeDurably(dbDir); err != nil {
 		return &DropError{Name: name, Err: err}
 	}
@@ -2319,8 +2320,8 @@ func (m *Manager) recordBindingDirs(undo *createUndo, cfg DatabaseConfig) error 
 // newDropRemnant stands in for the store of a database a drop fenced whose
 // store no longer opens -- the drop crashed part way through removing it. The
 // remnant names the store root and external directories the factory resolves
-// for the record, so the retried drop removes what is left of them (honouring
-// an adopted root's foreign entries); it serves no reads or writes. A factory
+// for the record, so the retried drop removes what is left of them; it serves
+// no reads or writes. A factory
 // that resolves no root for the record leaves the remnant root in place: it is
 // reported, never guessed at.
 func (m *Manager) newDropRemnant(cfg DatabaseConfig, openErr error) (Backend, error) {

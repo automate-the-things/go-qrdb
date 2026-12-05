@@ -28,9 +28,11 @@ func TestManager_ConfigUpdateKeepsTheDataDirectory(t *testing.T) {
 	dataDir := t.TempDir()
 	mgr := newCatalogManager(nil, dataDir)
 	cfg := validDedicatedMemoryConfig(t, "dedicated")
-	if _, err := mgr.Create(cfg); err != nil {
+	created, err := mgr.Create(cfg)
+	if err != nil {
 		t.Fatal(err)
 	}
+	createdDir := created.Config().DataDir
 	if err := mgr.UpdateProtocol("dedicated", ProtocolConfig{MySQL: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -44,8 +46,8 @@ func TestManager_ConfigUpdateKeepsTheDataDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := db.Config().DataDir; got != cfg.DataDir {
-		t.Fatalf("reopened DataDir = %q, want %q", got, cfg.DataDir)
+	if got := db.Config().DataDir; got != createdDir {
+		t.Fatalf("reopened DataDir = %q, want %q", got, createdDir)
 	}
 	if !db.Config().Protocol.MySQL {
 		t.Fatal("the update itself was not kept")
