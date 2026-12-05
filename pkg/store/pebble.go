@@ -711,7 +711,7 @@ func (s *PebbleStateMachine) Lookup(_ context.Context, query interface{}) (inter
 	if lookupAdmittedHook != nil {
 		lookupAdmittedHook()
 	}
-	// The audit and verifiable-log branches read through the lookup's
+	// The audit, verifiable-log and time-series branches read through the lookup's
 	// admission, so a gate close during their scan lets the admitted lookup
 	// finish in the drain instead of refusing it.
 	rd := pebbleStorage.NewFromDB(s.db, true, pebbleStorage.WithSealWatch(s.seals)).Admitted(adm)
@@ -827,31 +827,31 @@ func (s *PebbleStateMachine) Lookup(_ context.Context, query interface{}) (inter
 		if s.ts == nil {
 			return nil, &InvalidQueryError{Reason: "time-series storage not configured"}
 		}
-		return s.ts.Query(q.Metric, q.Start, q.End, q.Opts...)
+		return s.ts.View(rd).Query(q.Metric, q.Start, q.End, q.Opts...)
 
 	case timeseries.TSAggregateRequest:
 		if s.ts == nil {
 			return nil, &InvalidQueryError{Reason: "time-series storage not configured"}
 		}
-		return s.ts.Aggregate(q.Metric, q.Start, q.End, q.Func, q.Interval)
+		return s.ts.View(rd).Aggregate(q.Metric, q.Start, q.End, q.Func, q.Interval)
 
 	case timeseries.TSRichQueryRequest:
 		if s.ts == nil {
 			return nil, &InvalidQueryError{Reason: "time-series storage not configured"}
 		}
-		return s.ts.QueryRich(q.Request)
+		return s.ts.View(rd).QueryRich(q.Request)
 
 	case timeseries.TSGetRetentionRequest:
 		if s.ts == nil {
 			return nil, &InvalidQueryError{Reason: "time-series storage not configured"}
 		}
-		return s.ts.GetRetentionPolicy(q.Metric)
+		return s.ts.View(rd).GetRetentionPolicy(q.Metric)
 
 	case timeseries.TSListMetricsRequest:
 		if s.ts == nil {
 			return nil, &InvalidQueryError{Reason: "time-series storage not configured"}
 		}
-		return s.ts.ListMetrics(q.Prefix, q.Limit)
+		return s.ts.View(rd).ListMetrics(q.Prefix, q.Limit)
 
 	case *statemachine.PrefixQuery:
 		return s.scanPrefix(q)
