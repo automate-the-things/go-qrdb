@@ -2255,7 +2255,6 @@ jobs:
         if: runner.environment == 'github-hosted'
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          docker image prune -af >/dev/null
           df -h /
 
       # v1.29 (ruling 220(5)): the Alpine package index checksum joins the
@@ -2563,7 +2562,6 @@ jobs:
         if: runner.environment == 'github-hosted'
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          docker image prune -af >/dev/null
           df -h /
 
       # #1593: the LAN CI registry first, the artifact when the pull fails.
@@ -2742,7 +2740,6 @@ jobs:
         if: ${{ runner.environment == 'github-hosted' && steps.probe.outputs.has_target == 'true' }}
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          docker image prune -af >/dev/null
           df -h /
 
       # #1593: the LAN CI registry first, the artifact when the pull fails.
@@ -2873,7 +2870,6 @@ jobs:
         if: runner.environment == 'github-hosted'
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          docker image prune -af >/dev/null
           df -h /
 
       # #1593: the LAN CI registry first, the artifact when the pull fails.
@@ -3089,7 +3085,6 @@ jobs:
         if: runner.environment == 'github-hosted'
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          docker image prune -af >/dev/null
           df -h /
 
       # #1593: the LAN CI registry first, the artifact when the pull fails.
@@ -3236,7 +3231,6 @@ jobs:
         if: runner.environment == 'github-hosted'
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          docker image prune -af >/dev/null
           df -h /
 
       - name: Download the toolchain image
@@ -3323,7 +3317,6 @@ jobs:
         if: runner.environment == 'github-hosted'
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          docker image prune -af >/dev/null
           df -h /
 
       - name: Download the toolchain image
@@ -3403,7 +3396,6 @@ jobs:
         if: runner.environment == 'github-hosted'
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          docker image prune -af >/dev/null
           df -h /
 
       - name: Download the toolchain image
@@ -3471,7 +3463,6 @@ jobs:
         if: runner.environment == 'github-hosted'
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          docker image prune -af >/dev/null
           df -h /
 
       # #1593: the LAN CI registry first, the artifact when the pull fails.
@@ -3660,7 +3651,6 @@ jobs:
         if: runner.environment == 'github-hosted'
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          docker image prune -af >/dev/null
           df -h /
 
       # #1593: the LAN CI registry first, the artifact when the pull fails.
@@ -3768,7 +3758,6 @@ jobs:
         if: runner.environment == 'github-hosted'
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          docker image prune -af >/dev/null
           df -h /
 
       # #1593: the LAN CI registry first, the artifact when the pull fails.
@@ -3869,7 +3858,6 @@ jobs:
         if: runner.environment == 'github-hosted'
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          docker image prune -af >/dev/null
           df -h /
 
       - name: Integration tests (standalone stack)
@@ -3970,7 +3958,6 @@ jobs:
         if: runner.environment == 'github-hosted'
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          docker image prune -af >/dev/null
           df -h /
 
       # #1593: the LAN CI registry first, the artifact when the pull fails.
@@ -4191,7 +4178,6 @@ jobs:
         if: runner.environment == 'github-hosted'
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          docker image prune -af >/dev/null
           df -h /
 
       # #1593: the LAN CI registry first, the artifact when the pull fails.
@@ -4319,7 +4305,6 @@ jobs:
         if: runner.environment == 'github-hosted'
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          docker image prune -af >/dev/null
           df -h /
 
       # The soak runner and BOOT-01 run on the runner beside the containers
