@@ -328,10 +328,12 @@ func (p *nodeMigrationProvider) StoreDirs(ctx context.Context, scope service.Bar
 	stores := service.MigrationStores{
 		Pebble: existingDirs(pebbleDir, filepath.Join(dataDir, "vector")),
 		File:   existingDirs(filepath.Join(dataDir, "file")),
-		// The seal store keeps its secrets as records in the system
-		// barrier's own backend, so they are re-encrypted with the stores
-		// and their plaintext history retired once they commit.
-		Records: []seal.StagedRecords{sealretire.StagedRecords()},
+		// The seal store's secrets and every reserved system record the
+		// system barrier wrote (the credential layout's source marker among
+		// them) are records in the barrier's own backend, so they are
+		// re-encrypted with the stores and their plaintext history retired
+		// once they commit (invariant M3).
+		Records: sealretire.MigratedRecords(),
 	}
 	if n.sealRetirer != nil {
 		stores.RetireRecords = n.sealRetirer.Retire
