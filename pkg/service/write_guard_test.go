@@ -56,6 +56,42 @@ func mustDropFenceGuard(t *testing.T, tenantID, db string) WriteGuard {
 	return g
 }
 
+// guardsHold returns a SyncRead that answers each of guards' compare keys
+// with the value the compare expects, so the preflight read before a
+// guarded proposal (preflightGuard) finds every guard holding.
+func guardsHold(t *testing.T, guards ...WriteGuard) func(context.Context, uint64, interface{}) (interface{}, error) {
+	t.Helper()
+	values := map[string][]byte{}
+	for _, g := range guards {
+		for _, frame := range g.compares {
+			compares, _, err := protocol.DecodeGuarded(mustWrapFrame(t, frame)[1:])
+			if err != nil {
+				t.Fatalf("DecodeGuarded: %v", err)
+			}
+			for _, c := range compares {
+				values[string(c.Key)] = c.Value
+			}
+		}
+	}
+	return func(_ context.Context, _ uint64, query interface{}) (interface{}, error) {
+		key, _ := query.([]byte)
+		if v, ok := values[string(key)]; ok {
+			return v, nil
+		}
+		return nil, nil
+	}
+}
+
+// mustWrapFrame wraps one encoded compare around a placeholder command.
+func mustWrapFrame(t *testing.T, frame []byte) []byte {
+	t.Helper()
+	cmd, err := WriteGuard{compares: [][]byte{frame}}.wrap([]byte{kv.OpPut, 0, 0})
+	if err != nil {
+		t.Fatalf("wrap: %v", err)
+	}
+	return cmd
+}
+
 // The backward-compatibility half of the wire format: a write proposed
 // under a context with no guard is byte-for-byte the command it always was.
 func TestPropose_WithoutAGuardProposesTheCommandUnchanged(t *testing.T) {
@@ -78,6 +114,7 @@ func TestPropose_WithoutAGuardProposesTheCommandUnchanged(t *testing.T) {
 // command is exactly the unguarded one.
 func TestPropose_WithAGuardWrapsTheCommand(t *testing.T) {
 	host, cmds := recordingHost(sm.Result{})
+	host.syncReadFn = guardsHold(t, mustDropFenceGuard(t, "acme", "orders"))
 	svc := NewKVService(host, 1)
 	ctx := WithWriteGuard(context.Background(), mustDropFenceGuard(t, "acme", "orders"))
 
@@ -289,6 +326,7 @@ func TestGuardCommand_GuardedWriteCheckMergesItsGuard(t *testing.T) {
 		return nil
 	})
 	refusedHost, _ := recordingHost(sm.Result{Data: protocol.EncodeGuardRefusal([]byte("__sys:isolation-epoch/acme"))})
+	refusedHost.syncReadFn = guardsHold(t, fence, epoch)
 	if _, err := propose(mapped, refusedHost, 1, cmd); !errors.Is(err, strict) || !errors.Is(err, ErrNotStored) {
 		t.Fatalf("refused epoch guard: error = %v, want the mapped error marked not stored", err)
 	}
@@ -296,8 +334,67 @@ func TestGuardCommand_GuardedWriteCheckMergesItsGuard(t *testing.T) {
 		t.Fatalf("proposeWithMode, refused epoch guard: error = %v, want the mapped error", err)
 	}
 	otherHost, _ := recordingHost(sm.Result{Data: protocol.EncodeGuardRefusal([]byte("other"))})
+	otherHost.syncReadFn = guardsHold(t, fence, epoch)
 	if res, err := propose(mapped, otherHost, 1, cmd); err != nil || !errors.As(checkResultError(res), new(*WriteGuardRefusedError)) {
 		t.Fatalf("refusal of another key: (%v, %v), want the refusal reported as before", res, err)
+	}
+}
+
+// TestPropose_StaleGuardIsRefusedBeforeThePayloadIsProposed covers #1576
+// round 20 (write_guard.go:336): a guarded write whose guard already fails
+// at the group's committed state -- a tightening's epoch committed after
+// the write read the old one -- is refused before its payload is proposed,
+// so the payload never reaches the shared group's log. A guard that holds
+// is proposed as before.
+func TestPropose_StaleGuardIsRefusedBeforeThePayloadIsProposed(t *testing.T) {
+	const epochKey = "__sys:isolation-epoch/acme"
+	epoch, err := NewWriteGuard(Compare{Key: []byte(epochKey), Target: CompareValue, Result: CompareEqual, Value: []byte("e1")})
+	if err != nil {
+		t.Fatalf("NewWriteGuard: %v", err)
+	}
+	strict := errors.New("tenant is strict")
+	ctx := WithGuardRefusal(
+		WithGuardedWriteCheck(context.Background(), func(context.Context) (WriteGuard, error) { return epoch, nil }),
+		func(_ context.Context, e *WriteGuardRefusedError) error {
+			if e.Key == epochKey {
+				return strict
+			}
+			return nil
+		})
+
+	for _, committed := range []string{"e1", "e2"} {
+		host, cmds := recordingHost(sm.Result{})
+		var reads []string
+		host.syncReadFn = func(_ context.Context, _ uint64, query interface{}) (interface{}, error) {
+			key, _ := query.([]byte)
+			reads = append(reads, string(key))
+			return []byte(committed), nil
+		}
+		svc := NewKVService(host, 1)
+		err := svc.Put(ctx, "k", []byte("tenant-data"))
+		errMode := svc.PutWithMode(ctx, "k", []byte("tenant-data"), writemode.Sync)
+		if len(reads) == 0 || reads[0] != epochKey {
+			t.Fatalf("committed %s: guard keys read = %q, want the epoch key read before proposing", committed, reads)
+		}
+		if committed == "e1" {
+			if err != nil || errMode != nil || len(*cmds) != 2 {
+				t.Fatalf("guard holds: (%v, %v), %d proposals, want both writes proposed", err, errMode, len(*cmds))
+			}
+			continue
+		}
+		if !errors.Is(err, strict) || !errors.Is(errMode, strict) {
+			t.Fatalf("stale guard: errors (%v, %v), want the mapped refusal", err, errMode)
+		}
+		if len(*cmds) != 0 {
+			t.Fatalf("stale guard: %d commands proposed, want the payload never proposed", len(*cmds))
+		}
+	}
+
+	failing := errors.New("read index lost")
+	host, cmds := recordingHost(sm.Result{})
+	host.syncReadFn = func(context.Context, uint64, interface{}) (interface{}, error) { return nil, failing }
+	if _, err := propose(ctx, host, 1, []byte{kv.OpPut, 0, 0}); !errors.Is(err, failing) || len(*cmds) != 0 {
+		t.Fatalf("unreadable guard key: error = %v, %d proposals, want the read error and nothing proposed", err, len(*cmds))
 	}
 }
 
