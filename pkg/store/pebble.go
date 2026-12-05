@@ -347,7 +347,7 @@ func (s *PebbleStateMachine) SetTimeSeries(ts *timeseries.Storage) {
 // never applied. A failure that is a refusal on the request's merits, with
 // nothing staged, is returned as is; a storage failure, or any failure after
 // part of the mutation was staged (staged writes cannot be withdrawn from the
-// shared batch), is returned as a *tsApplyFault, which the handler turns
+// shared batch), is returned as a *tsApplyFaultError, which the handler turns
 // into an apply error that discards the whole update.
 func (s *PebbleStateMachine) tsStage(batch *pebble.Batch, fn func(storage.Batch) error) error {
 	staged := s.applyReader().Stage(batch)
@@ -358,21 +358,21 @@ func (s *PebbleStateMachine) tsStage(batch *pebble.Batch, fn func(storage.Batch)
 		return nil
 	}
 	if batch.Count() != before || tsStorageFailure(err) {
-		return &tsApplyFault{Err: err}
+		return &tsApplyFaultError{Err: err}
 	}
 	return err
 }
 
-// tsApplyFault is a time-series mutation failure tsStage cannot answer as a
+// tsApplyFaultError is a time-series mutation failure tsStage cannot answer as a
 // result: a storage failure, or a failure after part of the mutation was
 // staged into the update's batch.
-type tsApplyFault struct {
+type tsApplyFaultError struct {
 	Err error
 }
 
-func (e *tsApplyFault) Error() string { return "time-series apply: " + e.Err.Error() }
+func (e *tsApplyFaultError) Error() string { return "time-series apply: " + e.Err.Error() }
 
-func (e *tsApplyFault) Unwrap() error { return e.Err }
+func (e *tsApplyFaultError) Unwrap() error { return e.Err }
 
 // tsStorageFailure reports whether err, a time-series mutation's failure,
 // came from storage (a read or write of the batch, or the barrier's seal)
@@ -477,7 +477,7 @@ var recoverClearedHook func()
 
 // tsRefusalResult answers a time-series write that tsStage refused: a
 // metric-cap refusal carries its typed encoding, any other refusal the
-// generic one, and a *tsApplyFault is an apply error (tsFailure).
+// generic one, and a *tsApplyFaultError is an apply error (tsFailure).
 func tsRefusalResult(err error) (sm.Result, []pebbleNotification, error) {
 	return tsFailure(err, func(err error) sm.Result {
 		if refusal, ok := engine.MetricLimitResult(err); ok {
@@ -488,11 +488,11 @@ func tsRefusalResult(err error) (sm.Result, []pebbleNotification, error) {
 }
 
 // tsFailure answers a time-series mutation's failure from tsStage: a
-// *tsApplyFault is an apply error that discards the update, so lastApplied
+// *tsApplyFaultError is an apply error that discards the update, so lastApplied
 // never passes a mutation that was not applied; any other failure is the
 // refusal result refuse encodes.
 func tsFailure(err error, refuse func(error) sm.Result) (sm.Result, []pebbleNotification, error) {
-	var fault *tsApplyFault
+	var fault *tsApplyFaultError
 	if errors.As(err, &fault) {
 		return sm.Result{}, nil, &WriteError{Err: fault.Err}
 	}
