@@ -73,8 +73,11 @@ func assertSnapshotUnchanged(t *testing.T, step string, before, after map[string
 // TestLocalHomes_WithHomeAdmission_RegisterEntityIndexesNeedsNoAdmission)
 // and writes nothing; the test below shows it leaves the store unchanged.
 // Namespace is the namespaced wrapper's accessor for its key prefix, a
-// constant that reads and writes no record.
-var homeStoreMethodsExempt = map[string]bool{"RegisterEntityIndexes": true, "Namespace": true}
+// constant that reads and writes no record. HasGuardedBatch reports whether
+// the tenant barrier applies a guarded batch atomically
+// (kvstore.GuardedBatchReporter), a capability of the store, not a record;
+// the test below shows it leaves the store unchanged.
+var homeStoreMethodsExempt = map[string]bool{"RegisterEntityIndexes": true, "Namespace": true, "HasGuardedBatch": true}
 
 // Invariant H1 (docs/plans/923.md, Tests > Group 2): a home whose admission
 // refuses fails with the typed refusal on every method and writes nothing;
@@ -135,6 +138,8 @@ func TestAdmittedHomeStore_RefusedHomeFailsClosedOnEveryMethod(t *testing.T) {
 		t.Error("RegisterEntityIndexes on a barrier home store = nil, want the barrier's refusal of indexes")
 	}
 	assertSnapshotUnchanged(t, "RegisterEntityIndexes on a refused home", before, tenantBarrierSnapshot(t, f, "vault"))
+	_ = kvstore.HasGuardedBatch(store)
+	assertSnapshotUnchanged(t, "HasGuardedBatch on a refused home", before, tenantBarrierSnapshot(t, f, "vault"))
 
 	admission.refuse.Store(false)
 	for k, want := range seed {
