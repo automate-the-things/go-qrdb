@@ -94,15 +94,17 @@ func CountDatabases(ctx context.Context, b Backend) (int64, error) {
 	return n, nil
 }
 
-// isMetaKey reports whether key is sqlite/<db>/meta for a name db with no
-// '/'.
+// isMetaKey reports whether key is MetaKey(db) for a database db that
+// DatabaseOfKey names: the predicate admission uses, so CountDatabases
+// counts exactly the databases admission would see (never ".", "..", an
+// over-long name or one with a control byte).
 func isMetaKey(key []byte) bool {
-	if len(key) <= len(keyRoot)+len(metaSuffix) ||
-		!bytes.HasPrefix(key, []byte(keyRoot)) || !bytes.HasSuffix(key, []byte(metaSuffix)) {
+	db, ok := DatabaseOfKey(key)
+	if !ok {
 		return false
 	}
-	name := key[len(keyRoot) : len(key)-len(metaSuffix)]
-	return len(name) > 0 && bytes.IndexByte(name, '/') < 0
+	meta, err := MetaKey(db)
+	return err == nil && bytes.Equal(key, meta)
 }
 
 // DatabaseOfKey returns the name of the database a key of the package's
