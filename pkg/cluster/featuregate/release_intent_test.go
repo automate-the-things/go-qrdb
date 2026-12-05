@@ -16,6 +16,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/release"
+	"github.com/jeremyhahn/go-qrdb/pkg/release/releasetest"
 )
 
 // intentBarrierKV holds each of the first two intent writes until both
@@ -60,7 +61,7 @@ func intentsOf(t *testing.T, kv ActivationKV, addr string) []string {
 // 0.60 advertised, and returns each gate's binding for its candidate.
 func twoLeaders(t *testing.T, kv ActivationKV) (a, b *Gate, bindA, bindB ConfigBinding) {
 	t.Helper()
-	t.Cleanup(release.SetForTesting("0.59.0-alpha"))
+	t.Cleanup(releasetest.Set("0.59.0-alpha"))
 	store := newLeaseStore()
 	for id, addr := range map[uint64]string{1: "n1:7000", 2: "n2:7000", 3: "n3:7000"} {
 		store.advertiseRelease(t, id, addr, "0.59.0-alpha")
@@ -141,7 +142,7 @@ func TestProposeBound_SequentialLeadersRefuseOnALiveIntent(t *testing.T) {
 	// claim from here on.
 	joined := threeNodes()
 	joined.set(systemShard, 4, map[uint64]string{1: "n1:7000", 2: "n2:7000", 3: "n3:7000", 4: "n4:7000"})
-	t.Cleanup(release.SetForTesting("0.58.0-alpha"))
+	t.Cleanup(releasetest.Set("0.58.0-alpha"))
 	n4, err := New(Config{Self: Self{ReplicaID: 4}, SystemShardID: systemShard, Members: joined, RefreshInterval: time.Hour})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = n4.Close() })
@@ -347,7 +348,7 @@ func TestEnforceRelease_RefusesARestartAcrossAClaimedCandidate(t *testing.T) {
 	allOnRelease(t, kv, "0.59.0-alpha")
 	_, err := kv.PutIfAbsent(context.Background(), ReleaseIntentPrefix+"n5:7000/0.60.0-alpha/2/3", []byte("n5:7000"))
 	require.NoError(t, err)
-	t.Cleanup(release.SetForTesting("0.58.0-alpha"))
+	t.Cleanup(releasetest.Set("0.58.0-alpha"))
 	g := newGate(t, threeNodes())
 
 	var gap *release.GapError
@@ -372,7 +373,7 @@ func TestStart_RetiresOwnAbandonedIntentBeforeTheRestartCheck(t *testing.T) {
 	for name, start := range starts {
 		t.Run(name, func(t *testing.T) {
 			t.Run("own abandoned intent is retired", func(t *testing.T) {
-				t.Cleanup(release.SetForTesting("0.60.0-alpha"))
+				t.Cleanup(releasetest.Set("0.60.0-alpha"))
 				kv := newMemKV()
 				allOnRelease(t, kv, "0.59.0-alpha")
 				own := ReleaseIntentPrefix + "n4:7000/0.58.0-alpha/1/1"
@@ -384,7 +385,7 @@ func TestStart_RetiresOwnAbandonedIntentBeforeTheRestartCheck(t *testing.T) {
 				assert.True(t, kv.has(ReleasePrefix+"1/0.60.0-alpha"), "the adjacent restart did not record its release")
 			})
 			t.Run("another claimant's intent still refuses", func(t *testing.T) {
-				t.Cleanup(release.SetForTesting("0.60.0-alpha"))
+				t.Cleanup(releasetest.Set("0.60.0-alpha"))
 				kv := newMemKV()
 				allOnRelease(t, kv, "0.59.0-alpha")
 				other := ReleaseIntentPrefix + "n4:7000/0.58.0-alpha/3/1"
@@ -398,7 +399,7 @@ func TestStart_RetiresOwnAbandonedIntentBeforeTheRestartCheck(t *testing.T) {
 				assert.False(t, kv.has(ReleasePrefix+"1/0.60.0-alpha"), "a refused restart left its record")
 			})
 			t.Run("own intent for a committed member is kept", func(t *testing.T) {
-				t.Cleanup(release.SetForTesting("0.60.0-alpha"))
+				t.Cleanup(releasetest.Set("0.60.0-alpha"))
 				kv, store := newMemKV(), newLeaseStore()
 				for id, addr := range map[uint64]string{1: "n1:7000", 3: "n3:7000"} {
 					_, err := kv.PutIfAbsent(context.Background(), ReleasePrefix+strconv.FormatUint(id, 10)+"/0.59.0-alpha", []byte(addr))
@@ -422,7 +423,7 @@ func TestStart_RetiresOwnAbandonedIntentBeforeTheRestartCheck(t *testing.T) {
 // admission and its recheck; the claim then finds the 0.58 record and
 // refuses the add.
 func TestProposeBound_RefusesAnAddAcrossARecordedRestart(t *testing.T) {
-	t.Cleanup(release.SetForTesting("0.59.0-alpha"))
+	t.Cleanup(releasetest.Set("0.59.0-alpha"))
 	kv, store := newMemKV(), newLeaseStore()
 	allOnRelease(t, kv, "0.59.0-alpha")
 	for id, addr := range map[uint64]string{1: "n1:7000", 2: "n2:7000", 3: "n3:7000"} {
@@ -436,7 +437,7 @@ func TestProposeBound_RefusesAnAddAcrossARecordedRestart(t *testing.T) {
 	binding, err := leader.AdmitReplicaAt(systemShard, "n5:7000")
 	require.NoError(t, err)
 
-	restore := release.SetForTesting("0.58.0-alpha")
+	restore := releasetest.Set("0.58.0-alpha")
 	require.NoError(t, newGate(t, threeNodes()).EnforceRelease(context.Background(), kv), "no intent is claimed yet")
 	restore()
 	require.True(t, kv.has(ReleasePrefix+"1/0.58.0-alpha"))
@@ -454,7 +455,7 @@ func TestProposeBound_RefusesAnAddAcrossARecordedRestart(t *testing.T) {
 // the current configuration, can still commit: the intent stays and keeps
 // refusing a restart across it.
 func TestRecordRelease_KeepsAnUnresolvedAddsIntentAfterItsClaimantLapses(t *testing.T) {
-	t.Cleanup(release.SetForTesting("0.59.0-alpha"))
+	t.Cleanup(releasetest.Set("0.59.0-alpha"))
 	kv, store := newMemKV(), newLeaseStore()
 	allOnRelease(t, kv, "0.59.0-alpha")
 	for id, addr := range map[uint64]string{1: "n1:7000", 2: "n2:7000", 3: "n3:7000"} {
@@ -471,7 +472,7 @@ func TestRecordRelease_KeepsAnUnresolvedAddsIntentAfterItsClaimantLapses(t *test
 	require.NoError(t, member.recordRelease(context.Background(), kv))
 	assert.True(t, kv.has(pending), "the intent of an add that can still commit was retired")
 
-	t.Cleanup(release.SetForTesting("0.60.0-alpha"))
+	t.Cleanup(releasetest.Set("0.60.0-alpha"))
 	var gap *release.GapError
 	require.ErrorAs(t, newGate(t, threeNodes()).EnforceRelease(context.Background(), kv), &gap)
 	assert.Equal(t, release.GapError{Channel: "raft-membership", Local: "0.60.0-alpha", Peer: "0.58.0-alpha"}, *gap)
@@ -480,7 +481,7 @@ func TestRecordRelease_KeepsAnUnresolvedAddsIntentAfterItsClaimantLapses(t *test
 // TestRecordRelease_KeepsAnotherClaimantsIntentAfterItsConfigurationMoved
 // covers an intent another node claimed whose bound configuration is past.
 func TestRecordRelease_KeepsAnotherClaimantsIntentAfterItsConfigurationMoved(t *testing.T) {
-	t.Cleanup(release.SetForTesting("0.59.0-alpha"))
+	t.Cleanup(releasetest.Set("0.59.0-alpha"))
 	kv := newMemKV()
 	allOnRelease(t, kv, "0.59.0-alpha")
 	orphan := ReleaseIntentPrefix + "n4:7000/0.58.0-alpha/3/2"
@@ -493,7 +494,7 @@ func TestRecordRelease_KeepsAnotherClaimantsIntentAfterItsConfigurationMoved(t *
 	require.NoError(t, newGate(t, threeNodes()).recordRelease(context.Background(), kv))
 	assert.True(t, kv.has(orphan), "another claimant's intent was retired because the configuration moved")
 
-	t.Cleanup(release.SetForTesting("0.60.0-alpha"))
+	t.Cleanup(releasetest.Set("0.60.0-alpha"))
 	var gap *release.GapError
 	require.ErrorAs(t, newGate(t, threeNodes()).EnforceRelease(context.Background(), kv), &gap)
 }
@@ -502,7 +503,7 @@ func TestRecordRelease_KeepsAnotherClaimantsIntentAfterItsConfigurationMoved(t *
 // bound to configuration change 0, which Raft never compares: only its
 // claimant or its candidate's record retires it.
 func TestRecordRelease_KeepsAZeroBoundIntentOfAnotherClaimant(t *testing.T) {
-	t.Cleanup(release.SetForTesting("0.59.0-alpha"))
+	t.Cleanup(releasetest.Set("0.59.0-alpha"))
 	kv := newMemKV()
 	allOnRelease(t, kv, "0.59.0-alpha")
 	unbound := ReleaseIntentPrefix + "n4:7000/0.58.0-alpha/3/0"
@@ -519,7 +520,7 @@ func TestRecordRelease_KeepsAZeroBoundIntentOfAnotherClaimant(t *testing.T) {
 // Another claimant's intent is kept: an unstarted gate cannot tell whether
 // that claimant is live.
 func TestRecordRelease_RetiresOwnIntentWhenNoAddIsInFlight(t *testing.T) {
-	t.Cleanup(release.SetForTesting("0.59.0-alpha"))
+	t.Cleanup(releasetest.Set("0.59.0-alpha"))
 	kv := newMemKV()
 	allOnRelease(t, kv, "0.59.0-alpha")
 	own := ReleaseIntentPrefix + "n4:7000/0.58.0-alpha/1/3"
@@ -565,7 +566,7 @@ func TestRecordRelease_KeepsAnIntentWhileItsAddIsInFlight(t *testing.T) {
 // once its removal commits, any node retires the intent, and a later
 // non-adjacent admission is decided on the surviving releases alone.
 func TestRetireIntents_PermanentlyRemovedClaimantsIntentIsRetired(t *testing.T) {
-	t.Cleanup(release.SetForTesting("0.59.0-alpha"))
+	t.Cleanup(releasetest.Set("0.59.0-alpha"))
 	kv, store := newMemKV(), newLeaseStore()
 	members := threeNodes()
 	for id, addr := range map[uint64]string{1: "n1:7000", 2: "n2:7000", 3: "n3:7000", 6: "n6:7000"} {
@@ -619,7 +620,7 @@ func TestRetireIntents_PermanentlyRemovedClaimantsIntentIsRetired(t *testing.T) 
 // removed after the gate started, and the replacement add is decided on the
 // surviving releases without a restart.
 func TestStartAdmission_RetiresAClaimantRemovedAfterStart(t *testing.T) {
-	t.Cleanup(release.SetForTesting("0.59.0-alpha"))
+	t.Cleanup(releasetest.Set("0.59.0-alpha"))
 	kv, store := newMemKV(), newLeaseStore()
 	members := threeNodes()
 	for id, addr := range map[uint64]string{1: "n1:7000", 2: "n2:7000", 3: "n3:7000", 6: "n6:7000"} {
