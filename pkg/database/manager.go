@@ -33,6 +33,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/file"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
+	"github.com/jeremyhahn/go-qrdb/pkg/util/fsync"
 )
 
 const (
@@ -818,10 +819,21 @@ func (m *Manager) openMeta(key dbKey, meta DatabaseMeta) (*Database, error) {
 		return nil, err
 	}
 
-	// Open storage backend via factory.
+	// Open storage backend via factory. A record a drop fenced may hold a
+	// store the drop had started removing, which no longer opens: it opens
+	// as a remnant (dropRemnant) that serves nothing, so the drop can be
+	// retried to completion (invariant D2, docs/plans/923.md).
 	backend, err := m.factory.Create(cfg, dataDir)
+	remnant := false
 	if err != nil {
-		return nil, err
+		if !meta.Dropping {
+			return nil, err
+		}
+		backend, err = m.newDropRemnant(cfg, err)
+		if err != nil {
+			return nil, err
+		}
+		remnant = true
 	}
 	if err := m.backendRootConflict(key, name, backend); err != nil {
 		return nil, errors.Join(err, backend.Close())
@@ -835,7 +847,7 @@ func (m *Manager) openMeta(key dbKey, meta DatabaseMeta) (*Database, error) {
 	// bootstrap metadata lives in a separate dedicated backend.
 	dataBackend := backend
 	var barrierMetaBackend Backend
-	if meta.Barrier != nil && meta.Barrier.Enabled && m.barrierMgr != nil {
+	if !remnant && meta.Barrier != nil && meta.Barrier.Enabled && m.barrierMgr != nil {
 		barrierMetaBackend, err = m.openBarrierMetaBackend(dbDir, name)
 		if err != nil {
 			_ = backend.Close()
@@ -862,9 +874,13 @@ func (m *Manager) openMeta(key dbKey, meta DatabaseMeta) (*Database, error) {
 	}
 
 	// Mark barrier-enabled databases as sealed until explicitly unsealed.
-	if meta.Barrier != nil && meta.Barrier.Enabled && m.barrierMgr != nil {
+	if !remnant && meta.Barrier != nil && meta.Barrier.Enabled && m.barrierMgr != nil {
 		db.SetBarrierEnabled(true)
 		db.SetStatus(StatusSealed)
+	}
+	// A remnant has no open store: the drop's retry has nothing to close.
+	if remnant {
+		db.SetStatus(StatusClosed)
 	}
 
 	// A node that opens a record with a Drop's fence still set
@@ -1115,6 +1131,7 @@ func (m *Manager) drop(ctx context.Context, key dbKey, db *Database) error {
 		db.SetDropping(false)
 		return &LocalFenceError{Name: name, Err: err}
 	}
+	dropStep(dropStepFenced)
 
 	// 1. The data the database owns in a store it shares with others. The
 	//    store fence goes in first, in the same Raft group as that data, so
@@ -1204,6 +1221,19 @@ func (m *Manager) drop(ctx context.Context, key dbKey, db *Database) error {
 	//    and its entry goes with it.
 	//    A backend that owns a store directory of its own (a materialized
 	//    binding's root) has it removed too, so a recreate starts empty.
+	//
+	//    Invariant D2 (docs/plans/923.md): a restart, from any point below,
+	//    completes the drop or leaves the database whole, and never removes
+	//    a file the database did not create. Two rules keep it:
+	//    - The record of what an adopted root held before the create
+	//      (adoptedRootsFile in dbDir) is the last thing removed, after the
+	//      catalog record: while the catalog still holds the database, a
+	//      retry reads it and removes only the store's own entries. Removed
+	//      earlier, a retry would find no record and remove the whole root.
+	//    - Every removal is made durable (its parent directory fsynced)
+	//      before the next step, so a power loss cannot bring back a step
+	//      that a later, durable step relied on.
+	dbDir := m.dbDir(key.tenant, name)
 	if owner, ok := db.rawBackend.(DataRootOwner); ok {
 		if root := owner.DataRoot(); root != "" {
 			// Re-checked here, at the removal: a record created since the
@@ -1216,11 +1246,12 @@ func (m *Manager) drop(ctx context.Context, key dbKey, db *Database) error {
 			}
 			// Only the store's own entries: an explicit directory the
 			// create adopted keeps what it held before (removeStoreRoot).
-			if err := removeStoreRoot(m.dbDir(key.tenant, name), root); err != nil {
+			if err := removeStoreRoot(dbDir, root); err != nil {
 				return &DropError{Name: name, Err: err}
 			}
 		}
 	}
+	dropStep(dropStepStoreRoot)
 	//    A store's own files outside its root (an external write-ahead
 	//    log) go after the root: a crash in between leaves a log with no
 	//    store, which the binding discards when it opens again.
@@ -1236,14 +1267,20 @@ func (m *Manager) drop(ctx context.Context, key dbKey, db *Database) error {
 			if err := m.tenantHomeConflict(key.tenant, name, dir, resolvedDir); err != nil {
 				return &DropError{Name: name, Err: err}
 			}
-			if err := os.RemoveAll(dir); err != nil {
+			if err := removeDurably(dir); err != nil {
 				return &DropError{Name: name, Err: err}
 			}
 		}
 	}
-	if err := os.RemoveAll(m.dbDir(key.tenant, name)); err != nil {
+	dropStep(dropStepExternalDirs)
+	//    The catalog directory's own files (metadata, a barrier's keys),
+	//    all but the adopted-roots record, before the catalog record: a
+	//    retry finds them gone, and nothing of this incarnation is left for
+	//    a later create of the name to pick up.
+	if err := clearDBDir(dbDir); err != nil {
 		return &DropError{Name: name, Err: err}
 	}
+	dropStep(dropStepDBDirCleared)
 	if err := cat.Delete(ctx, db.TenantID(), name, db.Incarnation(), claim); err != nil {
 		var notFound *NotFoundError
 		if !errors.As(err, &notFound) {
@@ -1251,6 +1288,14 @@ func (m *Manager) drop(ctx context.Context, key dbKey, db *Database) error {
 		}
 		m.databases.CompareAndDelete(key, db)
 		return &DropSupersededError{Name: name, TenantID: db.TenantID()}
+	}
+	dropStep(dropStepCatalogDeleted)
+	//    The record goes last. A crash before this removal leaves a catalog
+	//    directory holding only the record, of a database the catalog no
+	//    longer has; a create of the name merges into it (noteAdoptedRoot),
+	//    so it can only keep more, never remove more.
+	if err := removeDurably(dbDir); err != nil {
+		return &DropError{Name: name, Err: err}
 	}
 
 	// 5. The in-memory mirror of the record removed in step 4. Last, and
@@ -2271,6 +2316,66 @@ func (m *Manager) recordBindingDirs(undo *createUndo, cfg DatabaseConfig) error 
 	return nil
 }
 
+// newDropRemnant stands in for the store of a database a drop fenced whose
+// store no longer opens -- the drop crashed part way through removing it. The
+// remnant names the store root and external directories the factory resolves
+// for the record, so the retried drop removes what is left of them (honouring
+// an adopted root's foreign entries); it serves no reads or writes. A factory
+// that resolves no root for the record leaves the remnant root in place: it is
+// reported, never guessed at.
+func (m *Manager) newDropRemnant(cfg DatabaseConfig, openErr error) (Backend, error) {
+	r := &dropRemnant{name: cfg.Name, tenantID: cfg.TenantID}
+	if rr, ok := m.factory.(RecordRootResolver); ok {
+		root, err := rr.RecordRoot(cfg)
+		if err != nil {
+			return nil, errors.Join(openErr, err)
+		}
+		r.root = root
+	}
+	if br, ok := m.factory.(RecordBindingResolver); ok {
+		b, err := br.RecordBinding(cfg)
+		if err != nil {
+			return nil, errors.Join(openErr, err)
+		}
+		if wr, ok := m.factory.(BindingWALDirResolver); ok && b != nil {
+			if walDir := wr.BindingWALDir(b); walDir != "" {
+				r.external = []string{walDir}
+			}
+		}
+	}
+	m.logger.Warn("database: a dropped database's store does not open; it opens fenced so the drop can be retried",
+		"database", cfg.Name, "tenant", cfg.TenantID, "root", r.root, "error", openErr)
+	return r, nil
+}
+
+// dropRemnant is the Backend of a fenced database whose store no longer
+// opens (newDropRemnant). Every operation fails with DroppingError.
+type dropRemnant struct {
+	name, tenantID string
+	root           string
+	external       []string
+}
+
+func (r *dropRemnant) fenced() error { return &DroppingError{Name: r.name, TenantID: r.tenantID} }
+
+func (r *dropRemnant) Get(context.Context, []byte) ([]byte, error)       { return nil, r.fenced() }
+func (r *dropRemnant) Put(context.Context, []byte, []byte) error         { return r.fenced() }
+func (r *dropRemnant) Delete(context.Context, []byte) error              { return r.fenced() }
+func (r *dropRemnant) DeleteRange(context.Context, []byte, []byte) error { return r.fenced() }
+func (r *dropRemnant) List(context.Context, string) ([]string, error)    { return nil, r.fenced() }
+func (r *dropRemnant) Range(context.Context, []byte, []byte, int) ([]KeyValue, error) {
+	return nil, r.fenced()
+}
+func (r *dropRemnant) Batch(context.Context, []BatchOp) error { return r.fenced() }
+func (r *dropRemnant) Close() error                           { return nil }
+
+// DataRoot reports the store root the drop removes (DataRootOwner).
+func (r *dropRemnant) DataRoot() string { return r.root }
+
+// ExternalDirs reports the store's directories outside its root
+// (ExternalDirOwner).
+func (r *dropRemnant) ExternalDirs() []string { return r.external }
+
 // BindingDescriber is implemented by a BackendFactory that can say what
 // ResolveBinding decides for any database cfg describes, whether the
 // factory materializes it in a store of its own or serves it from the
@@ -2880,17 +2985,11 @@ func writeFileAtomic(dir, name string, data []byte) error {
 	if err := tmp.Close(); err != nil {
 		return &MetaWriteError{Path: path, Err: err}
 	}
-	if err := os.Rename(tmpPath, path); err != nil {
+	// The rename is the commit point, and it is durable only once dir is
+	// fsynced: a write a caller acts on (an adopted root's record that a
+	// drop later relies on) must not come back missing after a power loss.
+	if err := fsync.Rename(tmpPath, path); err != nil {
 		return &MetaWriteError{Path: path, Err: err}
-	}
-
-	// Best-effort: the rename above already made the write durable and
-	// visible under its final name, so a platform where the directory
-	// entry itself cannot be fsynced (or dir cannot even be reopened) still
-	// has a fully-written, correctly-named file.
-	if d, derr := os.Open(dir); derr == nil {
-		_ = d.Sync()
-		_ = d.Close()
 	}
 	return nil
 }
