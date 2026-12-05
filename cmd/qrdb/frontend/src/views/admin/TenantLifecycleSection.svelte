@@ -1,0 +1,209 @@
+<!--
+  Copyright 2026 Jeremy Hahn
+  SPDX-License-Identifier: Apache-2.0
+
+  Tenant lifecycle section of the Tenants page: each tenant's status
+  (active, suspended, disabled) with the moves pkg/tenant allows from it, and
+  sealing its encryption barrier. Every action asks first, names what happens,
+  and says what came of it.
+-->
+<script lang="ts">
+  import type { Client, TenantInfo, TenantStatus } from "@qrdb/sdk";
+  import { Ban, CirclePause, CirclePlay, Lock } from "@lucide/svelte";
+  import { showToast } from "$stores/toast.svelte.ts";
+  import { Button, ConfirmDialog, StatusDot, Table } from "../../components/ui/index.ts";
+  import type { Column, IconComponent, Tone } from "../../components/ui/index.ts";
+  import { errorText } from "./tenantDefault.ts";
+
+  let {
+    client,
+    tenants,
+    onchanged,
+  }: {
+    client: Client;
+    tenants: readonly TenantInfo[];
+    /** Re-reads the tenant list after a status change. */
+    onchanged: () => Promise<void>;
+  } = $props();
+
+  /** One action a person can take on a tenant. */
+  interface Action {
+    kind: "seal" | TenantStatus;
+    tenant: TenantInfo;
+  }
+
+  /** The status moves pkg/tenant/status.go allows, in button order. */
+  const transitions: Record<TenantStatus, readonly TenantStatus[]> = {
+    active: ["suspended", "disabled"],
+    suspended: ["active", "disabled"],
+    disabled: ["active"],
+  };
+
+  const statusTone: Record<TenantStatus, Tone> = {
+    active: "ok",
+    suspended: "warn",
+    disabled: "danger",
+  };
+
+  const statusLabel: Record<TenantStatus, string> = {
+    active: "Active",
+    suspended: "Suspended",
+    disabled: "Disabled",
+  };
+
+  /** Button text: the action ("Suspend"), and the outcome's verb ("Suspended"). */
+  const verbs: Record<Action["kind"], { act: string; done: string; icon: IconComponent }> = {
+    seal: { act: "Seal barrier", done: "barrier sealed", icon: Lock },
+    active: { act: "Activate", done: "activated", icon: CirclePlay },
+    suspended: { act: "Suspend", done: "suspended", icon: CirclePause },
+    disabled: { act: "Disable", done: "disabled", icon: Ban },
+  };
+
+  const columns: Column<TenantInfo>[] = [
+    { id: "id", label: "Tenant", mono: true, sortable: true },
+    { id: "name", label: "Name", sortable: true },
+    { id: "status", label: "Status", sortable: true, value: (t) => t.status ?? "active" },
+    { id: "actions", label: "Actions", value: () => "" },
+  ];
+
+  let pending = $state<Action | null>(null);
+  let confirmOpen = $state(false);
+  let busy = $state(false);
+  /** The last action's outcome, kept on the page after the toast fades. */
+  let outcome = $state<{ ok: boolean; text: string } | null>(null);
+
+  function statusOf(t: TenantInfo): TenantStatus {
+    return t.status ?? "active";
+  }
+
+  function ask(kind: Action["kind"], tenant: TenantInfo): void {
+    pending = { kind, tenant };
+    confirmOpen = true;
+  }
+
+  /** What the confirmation says will happen. */
+  function consequence(a: Action): string {
+    const id = a.tenant.id;
+    switch (a.kind) {
+      case "seal":
+        return `Seal tenant ${id}'s encryption barrier. Its data cannot be read until its barrier is unsealed again, with its passphrase or by a quorum of its share holders.`;
+      case "suspended":
+        return `Suspend tenant ${id}. It is taken out of service until an administrator activates it again.`;
+      case "disabled":
+        return `Disable tenant ${id}. It is taken out of service until a system administrator activates it again.`;
+      case "active":
+        return `Activate tenant ${id}. It returns to normal service.`;
+    }
+  }
+
+  /** How to fix a refused action, after the server's reason. */
+  function remedy(a: Action): string {
+    if (a.kind === "seal") {
+      return "A barrier must be initialized before it can be sealed: initialize it under Barrier management, check that you may seal tenant barriers, then retry";
+    }
+    return `Check that you may set tenant status and that ${a.tenant.id} can move from ${statusOf(a.tenant)} to ${a.kind}, then retry`;
+  }
+
+  async function run(): Promise<void> {
+    const a = pending;
+    if (a === null) return;
+    const id = a.tenant.id;
+    busy = true;
+    try {
+      if (a.kind === "seal") {
+        await client.tenants.barrierSeal(id);
+      } else {
+        await client.tenants.update(id, { status: a.kind });
+      }
+      const text = `Tenant "${id}" ${verbs[a.kind].done}`;
+      outcome = { ok: true, text };
+      showToast("success", text);
+      if (a.kind !== "seal") await onchanged();
+    } catch (err: unknown) {
+      const text = `Could not ${verbs[a.kind].act.toLowerCase()} for tenant "${id}": ${errorText(err, "the server refused")}. ${remedy(a)}.`;
+      outcome = { ok: false, text };
+      showToast("error", text);
+    } finally {
+      busy = false;
+      confirmOpen = false;
+      pending = null;
+    }
+  }
+</script>
+
+<section
+  aria-labelledby="tenant-lifecycle-title"
+  class="flex flex-col gap-3 rounded-lg border border-pewter bg-felt px-4 py-4"
+  data-testid="tenant-lifecycle"
+>
+  <div>
+    <h2 id="tenant-lifecycle-title" class="text-base font-medium">Status and seal</h2>
+    <p class="text-sm text-lichen">
+      Suspend, disable or activate a tenant, or seal its encryption barrier.
+    </p>
+  </div>
+
+  {#if outcome !== null}
+    <p
+      role={outcome.ok ? "status" : "alert"}
+      class={outcome.ok ? "text-sm text-bone" : "text-sm text-wax"}
+      data-testid="tenant-lifecycle-outcome"
+    >
+      {outcome.text}
+    </p>
+  {/if}
+
+  <Table
+    {columns}
+    rows={tenants}
+    rowkey={(t) => t.id}
+    caption="Tenant status"
+    data-testid="tenant-lifecycle-table"
+  >
+    {#snippet cell(t, col)}
+      {#if col.id === "id"}
+        <span class="font-mono">{t.id}</span>
+      {:else if col.id === "name"}
+        {t.name}
+      {:else if col.id === "status"}
+        <span data-testid="tenant-status-{t.id}">
+          <StatusDot tone={statusTone[statusOf(t)]} label={statusLabel[statusOf(t)]} />
+        </span>
+      {:else}
+        <div class="flex flex-wrap gap-2">
+          {#each transitions[statusOf(t)] as to (to)}
+            <Button
+              size="sm"
+              variant={to === "active" ? "secondary" : "ghost"}
+              icon={verbs[to].icon}
+              aria-label="{verbs[to].act} tenant {t.id}"
+              onclick={() => ask(to, t)}
+              data-testid="tenant-status-{to}-{t.id}">{verbs[to].act}</Button
+            >
+          {/each}
+          <Button
+            size="sm"
+            variant="ghost"
+            icon={Lock}
+            aria-label="Seal tenant {t.id}'s barrier"
+            onclick={() => ask("seal", t)}
+            data-testid="tenant-seal-btn-{t.id}">Seal barrier</Button
+          >
+        </div>
+      {/if}
+    {/snippet}
+    {#snippet empty()}No tenants yet. Create a tenant first.{/snippet}
+  </Table>
+</section>
+
+<ConfirmDialog
+  bind:open={confirmOpen}
+  title={pending === null ? "" : `${verbs[pending.kind].act}: ${pending.tenant.id}`}
+  message={pending === null ? "" : consequence(pending)}
+  confirmLabel={pending === null ? "Confirm" : verbs[pending.kind].act}
+  danger={pending !== null && pending.kind !== "active"}
+  {busy}
+  onconfirm={run}
+  oncancel={() => (pending = null)}
+  data-testid="tenant-lifecycle-confirm"
+/>
