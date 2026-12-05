@@ -20,8 +20,9 @@ import (
 	"context"
 	"testing"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/credentials"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/credentials"
 )
 
 // A credential store over a node client's KVStore constructs: the SDK
