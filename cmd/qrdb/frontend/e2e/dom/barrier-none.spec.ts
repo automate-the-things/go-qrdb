@@ -68,7 +68,7 @@ test("no barrier: footer status badge reads 'Not encrypted'", async ({ page }) =
 
   // The persistent footer must not claim the server is "Unsealed" (which
   // implies an active, open encryption barrier) when no barrier is configured.
-  const footer = page.locator("footer");
+  const footer = page.getByTestId("context-seal");
   await expect(footer.getByText("Not encrypted")).toBeVisible({ timeout: 15_000 });
   await expect(footer.getByText("Unsealed")).toHaveCount(0);
 });

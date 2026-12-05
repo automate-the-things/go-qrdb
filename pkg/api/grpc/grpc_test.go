@@ -227,6 +227,7 @@ func newMockAdminService() *mockAdminService {
 			},
 		},
 		capsResult: &capabilities.Capabilities{
+			WireVersion: capabilities.WireVersion,
 			KV:          true,
 			MVCC:        true,
 			Transaction: true,
@@ -1020,6 +1021,9 @@ func TestGRPC_Capabilities(t *testing.T) {
 	}
 	if !resp.GetKv() {
 		t.Fatal("expected KV=true")
+	}
+	if got := resp.GetWireVersion(); got != capabilities.WireVersion {
+		t.Fatalf("wire_version = %d, want %d", got, capabilities.WireVersion)
 	}
 	if !resp.GetMvcc() {
 		t.Fatal("expected MVCC=true")

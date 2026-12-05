@@ -42,7 +42,7 @@ function pemArmour(blockType: string, body: string): string {
 async function navigateToCerts(page: Page): Promise<void> {
   await page.goto("/");
   await expect(
-    page.locator(".breadcrumbs").getByText("Dashboard"),
+    page.locator(".breadcrumbs").getByText("Home"),
   ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
 
