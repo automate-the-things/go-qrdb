@@ -206,6 +206,12 @@ func (s *Server) handleListRoles(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), apiRequestTimeout)
 	defer cancel()
 
+	// Another tenant's roles need roles:list:cross (#1768).
+	ctx, cerr := s.authMW.AuthorizeCrossTenantRead(ctx, listReq.TenantID, permission.RolesList)
+	if cerr != nil {
+		writeAuthzErrorJSON(w, cerr)
+		return
+	}
 	resp, err := s.roleSvc.ListRoles(ctx, listReq)
 	if err != nil {
 		writeErrorJSON(w, mapHTTPError(err), err)
@@ -475,6 +481,12 @@ func (s *Server) handleGetRoleByName(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), apiRequestTimeout)
 	defer cancel()
 
+	// A name in another tenant needs roles:read:cross (#1768).
+	ctx, cerr := s.authMW.AuthorizeCrossTenantRead(ctx, q.Get("tenant_id"), permission.RolesRead)
+	if cerr != nil {
+		writeAuthzErrorJSON(w, cerr)
+		return
+	}
 	rl, err := s.roleSvc.GetRoleByName(ctx, q.Get("tenant_id"), name)
 	if err != nil {
 		writeErrorJSON(w, mapHTTPError(err), err)
