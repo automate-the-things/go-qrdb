@@ -16,7 +16,9 @@ package tenant
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 )
 
 // ---------------------------------------------------------------------------
@@ -100,12 +102,14 @@ func (p TenantIsolationPolicy) Valid() bool {
 
 // EffectiveIsolationPolicy is strict whenever either the cluster floor or the
 // tenant's own policy is strict (architecture.md: "The effective policy is
-// strict when either setting is strict").
+// strict when either setting is strict"). It fails closed: a value this
+// package does not recognize, on either side, is strict, never access.
 func EffectiveIsolationPolicy(floor ClusterIsolationPolicy, tenantPolicy TenantIsolationPolicy) ClusterIsolationPolicy {
-	if floor == ClusterIsolationPolicyStrict || tenantPolicy == TenantIsolationPolicyStrict {
-		return ClusterIsolationPolicyStrict
+	floorOpen := floor == ClusterIsolationPolicyOperatorAccess || floor == ClusterIsolationPolicyUnset
+	if floorOpen && tenantPolicy == TenantIsolationPolicyInherit {
+		return ClusterIsolationPolicyOperatorAccess
 	}
-	return ClusterIsolationPolicyOperatorAccess
+	return ClusterIsolationPolicyStrict
 }
 
 // clusterIsolationTransitionAllowed reports whether the cluster floor may
@@ -167,10 +171,16 @@ func getRawClusterIsolationPolicy(ctx context.Context, backend clusterPolicyGett
 		}
 		return "", &StoreError{Op: "cluster-isolation-policy-get", Err: err}
 	}
-	if data == nil {
+	if len(data) == 0 {
 		return ClusterIsolationPolicyUnset, nil
 	}
-	return ClusterIsolationPolicy(data), nil
+	// A stored floor this package does not recognize is refused, never
+	// read as operator-access: every read of the floor fails closed on it.
+	policy := ClusterIsolationPolicy(data)
+	if !policy.Valid() {
+		return "", &StoreError{Op: "cluster-isolation-policy-get", Err: &InvalidIsolationPolicyError{Value: string(policy)}}
+	}
+	return policy, nil
 }
 
 // setClusterIsolationPolicy writes next to the cluster floor, refusing any
@@ -279,7 +289,7 @@ func (s *TenantService) SetClusterIsolationPolicy(ctx context.Context, next Clus
 	if current == next {
 		return setClusterIsolationPolicy(ctx, backend, next)
 	}
-	return s.guardedFloor(ctx, s.store, next, s.ListTenants, func(ctx context.Context) error {
+	return s.guardedFloor(ctx, s.store, next, s.floorTenants, func(ctx context.Context) error {
 		return setClusterIsolationPolicy(ctx, backend, next)
 	})
 }
@@ -310,7 +320,56 @@ func (s *kvTenantService) SetClusterIsolationPolicy(ctx context.Context, next Cl
 	if current == next {
 		return setClusterIsolationPolicy(ctx, backend, next)
 	}
-	return s.guardedFloor(ctx, s.store, next, s.ListTenants, func(ctx context.Context) error {
+	return s.guardedFloor(ctx, s.store, next, s.floorTenants, func(ctx context.Context) error {
 		return setClusterIsolationPolicy(ctx, backend, next)
 	})
+}
+
+// tenantRegistryLister is the read side of the tenant registry a strict floor
+// lists: both seal.StorageBackend and kvstore.KVStore satisfy it.
+type tenantRegistryLister interface {
+	List(ctx context.Context, prefix string) ([]string, error)
+	Get(ctx context.Context, key string) ([]byte, error)
+}
+
+// floorTenants is the tenant list a strict cluster floor checks.
+func (s *TenantService) floorTenants(ctx context.Context) ([]TenantInfo, error) {
+	return listEveryTenant(ctx, s.store)
+}
+
+// floorTenants is the tenant list a strict cluster floor checks.
+func (s *kvTenantService) floorTenants(ctx context.Context) ([]TenantInfo, error) {
+	return listEveryTenant(ctx, s.store)
+}
+
+// listEveryTenant reads every tenant record, or refuses. ListTenants skips
+// a record it cannot decode, so one bad record does not take a listing
+// down; a strict floor cannot: a tenant it did not read is a tenant whose
+// data it did not check, so a partial list would let the floor go strict
+// over an unchecked tenant. Only a record deleted between the list and the
+// read is passed over: a deleted tenant has nothing left to check.
+func listEveryTenant(ctx context.Context, store tenantRegistryLister) ([]TenantInfo, error) {
+	keys, err := store.List(ctx, metadataPrefix)
+	if err != nil {
+		return nil, &StoreError{Op: "isolation-floor-list", Err: err}
+	}
+	tenants := make([]TenantInfo, 0, len(keys))
+	for _, key := range keys {
+		data, err := store.Get(ctx, key)
+		if err != nil {
+			if isAbsent(err) {
+				continue
+			}
+			return nil, &StoreError{Op: "isolation-floor-get", Err: err}
+		}
+		if data == nil {
+			continue
+		}
+		var info TenantInfo
+		if err := json.Unmarshal(data, &info); err != nil {
+			return nil, &StoreError{Op: "isolation-floor-get", Err: fmt.Errorf("tenant record %q is unreadable: %w", key, err)}
+		}
+		tenants = append(tenants, info)
+	}
+	return tenants, nil
 }
