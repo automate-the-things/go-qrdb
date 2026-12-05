@@ -501,18 +501,32 @@ func (s *Store) Begin(ctx context.Context) (*Txn, error) {
 	if err != nil {
 		return nil, fmt.Errorf("sqlitevfs: begin %q: %w", s.db, err)
 	}
-	return s.BeginAt(ctx, rev)
+	return s.beginAt(ctx, rev)
 }
 
 // BeginAt is Begin with the snapshot pinned at revision rev instead of the
 // backend's current one: a caller that just committed at rev reads its own
-// commit's snapshot, whatever committed since. rev must not be ahead of the
-// backend's revision (the backend refuses a read there); the generation
-// check is Begin's.
+// commit's snapshot, whatever committed since. A rev ahead of the
+// backend's revision is refused: a snapshot there would read pages that
+// later commits have not written yet, and could not stay one snapshot.
+// The generation check is Begin's.
 func (s *Store) BeginAt(ctx context.Context, rev int64) (*Txn, error) {
 	if rev < 0 {
 		return nil, fmt.Errorf("sqlitevfs: begin %q at negative revision %d", s.db, rev)
 	}
+	current, err := s.backend.Revision(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("sqlitevfs: begin %q: %w", s.db, err)
+	}
+	if rev > current {
+		return nil, fmt.Errorf("sqlitevfs: begin %q at revision %d, ahead of the backend's revision %d", s.db, rev, current)
+	}
+	return s.beginAt(ctx, rev)
+}
+
+// beginAt pins a snapshot at rev, which is not ahead of the backend's
+// revision.
+func (s *Store) beginAt(ctx context.Context, rev int64) (*Txn, error) {
 	meta, found, err := s.readMeta(ctx, rev)
 	if err != nil {
 		return nil, err
