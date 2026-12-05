@@ -89,6 +89,30 @@ func TestQUICOnBehalf_ReleaseGapIsTypedRefusal(t *testing.T) {
 	}
 }
 
+// TestQUICOnBehalf_UnknownOrMissingWireVersionRefused pins rolling-upgrades
+// clauses (2) and (3) on QUIC replica forwarding: an assertion naming a
+// forwarding wire version this node does not speak, or none, is refused
+// with the typed wire-version refusal and admits no identity.
+func TestQUICOnBehalf_UnknownOrMissingWireVersionRefused(t *testing.T) {
+	t.Cleanup(release.SetForTesting("0.59.0"))
+	cert, key := obNodeCert(t, obNodeID)
+	payload := []byte("kv put payload")
+	for _, wire := range []string{"", "qrdb-forward/0-test"} {
+		t.Run("wire="+wire, func(t *testing.T) {
+			a := forward.RPCBinding("quic", "kv.Put", payload).Assertion(obAliceSubject, "acme", obNodeID, time.Now())
+			ab, sb := signWithWireVersion(t, a, key, wire)
+			state := &tls.ConnectionState{PeerCertificates: []*x509.Certificate{cert}, VerifiedChains: [][]*x509.Certificate{{cert}}}
+			ctx := auth.WithTLSState(context.Background(), state)
+
+			got, err := quicOBMiddleware().AuthenticateQUICOnBehalf(ctx, "kv.Put", payload, ab, sb)
+			assertWireVersionRefusal(t, err, wire)
+			if id := auth.IdentityFromContext(got); id != nil {
+				t.Fatalf("identity %+v admitted without a common wire version", id)
+			}
+		})
+	}
+}
+
 func TestQUICOnBehalf_RefusesEveryTamperAndANonClusterPeer(t *testing.T) {
 	cert, key := obNodeCert(t, obNodeID)
 	userCert, userKey := obUserCert(t)
