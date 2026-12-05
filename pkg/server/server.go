@@ -760,6 +760,26 @@ func WithSealedWindowProbe(probe SealedWindowProbe) ServerOption {
 	}
 }
 
+// ResolveSealedWindowProbe applies the given ServerOptions to a throwaway
+// option set and returns the sealed-window probe a WithSealedWindowProbe
+// among them installs, or nil when none does. An embedder of the node SDK
+// passes its own probe; the node reads it back here and composes it behind
+// its release quarantine, so the embedder's probe never displaces the
+// node's refusal. The ServerOption setters are pure field assignments, so
+// applying the full set has no side effects.
+func ResolveSealedWindowProbe(opts ...ServerOption) SealedWindowProbe {
+	o := &serverOptions{}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(o)
+		}
+	}
+	if o.sealedWindowListener {
+		return nil
+	}
+	return o.sealedWindowProbe
+}
+
 // WithAwaitingAdminCredentialProbe installs the awaiting-admin-credential
 // gate on REST, gRPC, native QUIC, MCP and the Unix socket transport
 // (go-qrdb#548 review item 3). While probe.AwaitingAdminCredential()
