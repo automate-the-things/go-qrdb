@@ -10,6 +10,7 @@
 -->
 <script lang="ts">
   import type { Client, DeletedTenant, ReconcileDeletedTenantsResponse } from "@qrdb/sdk";
+  import { TransportError } from "@qrdb/sdk";
   import { onMount } from "svelte";
   import { ChevronRight, RefreshCw, Trash2 } from "@lucide/svelte";
   import { showToast } from "$stores/toast.svelte.ts";
@@ -49,6 +50,13 @@
       listError = "";
     } catch (err: unknown) {
       if (!more) tombstones = [];
+      // A server without the tenant service (404/501/503) has no deleted
+      // tenants to list: the empty state says so, as the tenant list does.
+      if (err instanceof TransportError && (err.statusCode === 404 || err.statusCode === 501 || err.statusCode === 503)) {
+        nextPageToken = "";
+        listError = "";
+        return;
+      }
       listError = `Could not list deleted tenants: ${errorText(err, "the server refused")}. Check that you may list tenants and that the node is reachable, then select Refresh.`;
     } finally {
       loading = false;

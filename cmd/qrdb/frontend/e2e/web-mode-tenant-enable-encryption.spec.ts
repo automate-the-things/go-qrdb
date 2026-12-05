@@ -43,6 +43,10 @@ const tenantRecord = {
 
 /** Installs the tenant list route. */
 async function installTenantList(page: Page): Promise<void> {
+  // The Tenants page also reads the deleted-tenants list (#1891).
+  await page.route("**/v1/tenants/deleted/list**", (route) =>
+    route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ tombstones: [] }) }),
+  );
   await page.route("**/v1/tenants/list", (route) => {
     void route.fulfill({
       status: 200,
