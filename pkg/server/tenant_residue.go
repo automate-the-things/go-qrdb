@@ -48,7 +48,10 @@ func NewTenantRuntimeCloser(hosts *TenantHostRegistry, raft *RaftBackendFactory)
 // started here. A tenant with nothing running is the success case.
 func (c *tenantRuntimeCloser) CloseTenantRuntime(ctx context.Context, tenantID string) error {
 	if c.hosts != nil {
-		if err := c.hosts.Close(tenantID); err != nil {
+		// Fenced: between this close and the barrier's destruction (or
+		// for good when that fails) a request must not rebuild the Host
+		// of a tenant being torn down (#1912).
+		if err := c.hosts.CloseFenced(tenantID); err != nil {
 			return err
 		}
 	}
