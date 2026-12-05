@@ -150,6 +150,47 @@ func TestOwnerResolver_TenantScope_UnresolvedNameFailsClosed(t *testing.T) {
 	}
 }
 
+// TestOwnerResolver_TenantScope_DroppedNameFailsClosed: a database whose
+// only placement entry is fenced (Dropping, or drop-committed) is being
+// dropped. Its replicas are not owners to migrate and it is not a
+// meta-managed local database either: Owners fails closed, never returning
+// the dropped entry's replicas or falling back to the local node.
+func TestOwnerResolver_TenantScope_DroppedNameFailsClosed(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		dropCommitted bool
+	}{
+		{name: "dropping"},
+		{name: "drop-committed", dropCommitted: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			store, err := placement.NewStore(newMemKV())
+			if err != nil {
+				t.Fatalf("placement.NewStore: %v", err)
+			}
+			if perr := store.Put(ctx, &placement.Placement{
+				TenantID: "acme", DatabaseID: "db-01", Database: "appdata", ShardID: 42,
+				Dropping: true, DropCommitted: tc.dropCommitted,
+				Replicas: []placement.Replica{
+					{ReplicaID: 1, NodeID: "n1"}, {ReplicaID: 2, NodeID: "n2"}, {ReplicaID: 3, NodeID: "n3"},
+				},
+			}); perr != nil {
+				t.Fatalf("placement.Put: %v", perr)
+			}
+			r := newClusterOwnerResolver(store, nil, ownerSystemShard, "n1")
+			shard, owners, err := r.Owners(ctx, "acme", "appdata")
+			if !errors.Is(err, placement.ErrPlacementDropping) || owners != nil || shard != 0 {
+				t.Fatalf("Owners(dropped name) = (%d, %v, %v), want ErrPlacementDropping and no owners", shard, owners, err)
+			}
+			var oerr *OwnerResolveError
+			if !errors.As(err, &oerr) || oerr.TenantID != "acme" || oerr.Database != "appdata" {
+				t.Fatalf("Owners(dropped name) err = %#v, want *OwnerResolveError for acme/appdata", err)
+			}
+		})
+	}
+}
+
 // TestOwnerResolver_WholeTenantScope unions replicas across all the tenant's
 // databases (empty database = tenant-barrier migration covers every db).
 func TestOwnerResolver_WholeTenantScope(t *testing.T) {
