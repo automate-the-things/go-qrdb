@@ -166,6 +166,80 @@ func TestRenameAndRemoveWithoutDirSyncAreUndone(t *testing.T) {
 	wantContent(t, root, "gone", "kept")
 }
 
+// TestRecorder_KeepRemoves_AppliesUnsyncedRemove cuts a "drop" that writes
+// its fence without syncing it and then removes the store through
+// fsync.RemoveAll. Each removal is a cut point. At the cut after the second
+// removal, the DropUnsynced image holds the store whole and no fence: a drop
+// that removes before its fence is durable looks fine there. The
+// DropUnsyncedKeepRemoves image applies both issued removals, so the store
+// is missing entries and has no fence: the state that fails such a drop.
+func TestRecorder_KeepRemoves_AppliesUnsyncedRemove(t *testing.T) {
+	root, image := dirs(t)
+	store := filepath.Join(root, "store")
+	if err := os.MkdirAll(filepath.Join(store, "sub"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, store, "a", "A", false)
+	writeFile(t, filepath.Join(store, "sub"), "b", "B", false)
+	writeFile(t, root, "keep", "K", false)
+	r := powerloss.New(t, root, image)
+
+	writeFile(t, root, "fence", "dropping", false) // never synced: no boundary
+	cut := 0
+	r.CutAfter(2, func() { cut++ })
+	if err := fsync.RemoveAll(store); err != nil {
+		t.Fatalf("RemoveAll: %v", err)
+	}
+	// store/a, store/sub/b, store/sub, store, then the sync of root.
+	if cut != 1 || r.Syncs() != 5 {
+		t.Fatalf("cut fn called %d times, Syncs = %d; want 1 and 5 (four removals and one dir sync)", cut, r.Syncs())
+	}
+
+	powerloss.Restore(t, root, image)
+	wantContent(t, root, "store/a", "A")
+	wantContent(t, root, "store/sub/b", "B")
+	wantContent(t, root, "keep", "K")
+	wantMissing(t, root, "fence")
+
+	powerloss.RestoreImage(t, root, image, powerloss.DropUnsyncedKeepRemoves)
+	wantMissing(t, root, "store/a")
+	wantMissing(t, root, "store/sub/b")
+	if fi, err := os.Stat(filepath.Join(root, "store", "sub")); err != nil || !fi.IsDir() {
+		t.Fatalf("store/sub: %v; its removal came after the cut and must be undone", err)
+	}
+	wantContent(t, root, "keep", "K")
+	wantMissing(t, root, "fence")
+}
+
+// A removal made durable by RemoveAll's parent sync is in both images, and
+// an entry made again under a removed name, then synced, is a new file the
+// keep-removes image keeps.
+func TestRecorder_KeepRemoves_SyncedRemoveAndRecreatedName(t *testing.T) {
+	root, image := dirs(t)
+	store := filepath.Join(root, "store")
+	if err := os.Mkdir(store, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, store, "a", "old", false)
+	writeFile(t, root, "x", "old x", false)
+	powerloss.New(t, root, image)
+
+	if err := fsync.RemoveAll(store); err != nil {
+		t.Fatalf("RemoveAll: %v", err)
+	}
+	if err := fsync.RemoveAll(filepath.Join(root, "x")); err != nil {
+		t.Fatalf("RemoveAll x: %v", err)
+	}
+	writeFile(t, root, "x", "new x", true)
+	mustDir(t, root)
+
+	for _, img := range []powerloss.Image{powerloss.DropUnsynced, powerloss.DropUnsyncedKeepRemoves} {
+		powerloss.RestoreImage(t, root, image, img)
+		wantMissing(t, root, "store")
+		wantContent(t, root, "x", "new x")
+	}
+}
+
 func TestRenameAndRemoveWithDirSyncAreKept(t *testing.T) {
 	root, image := dirs(t)
 	writeFile(t, root, "old", "v1", false)
