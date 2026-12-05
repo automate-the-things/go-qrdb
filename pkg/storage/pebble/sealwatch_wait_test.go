@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/quiesce"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 )
 
 // sealer seals a store one way: through the barrier's sealed state, or by
@@ -180,6 +181,52 @@ func TestPebbleStorage_ReadStraddlingASealReturnsNothing(t *testing.T) {
 					t.Errorf("%s straddling the seal served %q", route.name, v)
 				}
 				wantSealed(t, route.name+" straddling the seal", err)
+			})
+		}
+	}
+}
+
+// TestPebbleStorage_IteratorReadStraddlingASealReturnsNothing: an iterator
+// opened before the seal whose Key or Value copy straddles the seal serves
+// nothing, records the sealed error and is no longer valid.
+func TestPebbleStorage_IteratorReadStraddlingASealReturnsNothing(t *testing.T) {
+	routes := []struct {
+		name string
+		read func(storage.Iterator) []byte
+	}{
+		{"Iterator.Key", func(it storage.Iterator) []byte { return it.Key() }},
+		{"Iterator.Value", func(it storage.Iterator) []byte { return it.Value() }},
+	}
+	for _, sl := range sealers {
+		for _, route := range routes {
+			t.Run(sl.name+"/"+route.name, func(t *testing.T) {
+				s, seal := sl.open(t)
+				_ = newTestBatch(t, s)
+
+				it := s.NewIterator(nil)
+				t.Cleanup(func() { _ = it.Close() })
+				it.SeekToFirst()
+				if !it.Valid() {
+					t.Fatalf("iterator before the seal is not valid: %v", it.Error())
+				}
+
+				var sealed bool
+				s.readHooks = &readHooks{done: func() {
+					sealed = true
+					seal()
+				}}
+
+				v := route.read(it)
+				if !sealed {
+					t.Fatalf("%s did not reach the done hook", route.name)
+				}
+				if v != nil {
+					t.Errorf("%s straddling the seal served %q", route.name, v)
+				}
+				wantSealed(t, route.name+" straddling the seal", it.Error())
+				if it.Valid() {
+					t.Errorf("%s: iterator still valid after a read straddled the seal", route.name)
+				}
 			})
 		}
 	}
