@@ -79,11 +79,14 @@ type mvccHandler func(s *mvcc.Store, lr *lease.Lessor, batch storage.Batch, payl
 // maps -- indexes, indexFields and indexScopes -- are therefore guarded by
 // indexMu (single-writer/multi-reader).
 type MVCCEngine struct {
-	store       *mvcc.Store
-	stg         storage.Storage
-	indexMu     sync.RWMutex
-	indexes     map[string]index.Index
-	indexFields map[string]string
+	store *mvcc.Store
+	stg   storage.Storage
+	// deferHistory leaves the watch hub without a history replayer until
+	// AttachHistory; see WithMVCCDeferredHistory.
+	deferHistory bool
+	indexMu      sync.RWMutex
+	indexes      map[string]index.Index
+	indexFields  map[string]string
 
 	// indexScopes holds the key scope of each index by name: the byte prefix
 	// every key it indexes must carry (see ComposeIndexScope). A nil entry is
@@ -163,6 +166,27 @@ func WithMVCCWatchHub(hub *watch.Hub) MVCCOption {
 	}
 }
 
+// WithMVCCDeferredHistory builds the engine without attaching its history
+// replayer to the watch hub; the caller attaches it with AttachHistory. A
+// snapshot recovery builds the engine over an admitted reader, and a watch
+// replaying history through that reader before the recovery ends would read
+// past a closed quiesce gate.
+func WithMVCCDeferredHistory() MVCCOption {
+	return func(e *MVCCEngine) {
+		e.deferHistory = true
+	}
+}
+
+// AttachHistory attaches the engine's revision-index replayer to its watch
+// hub, so watches created with a start revision replay durable history
+// before switching to live delivery. NewMVCCEngine does this itself unless
+// built WithMVCCDeferredHistory.
+func (e *MVCCEngine) AttachHistory() {
+	if e.hub != nil {
+		e.hub.SetHistory(newMVCCHistoryAdapter(e.store))
+	}
+}
+
 // WithMVCCTimeSeries attaches a time-series storage engine.
 func WithMVCCTimeSeries(ts *timeseries.Storage) MVCCOption {
 	return func(e *MVCCEngine) {
@@ -239,10 +263,8 @@ func NewMVCCEngine(stg storage.Storage, opts ...MVCCOption) (*MVCCEngine, error)
 	if err := e.restoreIndexes(); err != nil {
 		return nil, err
 	}
-	// Attach the revision-index replayer so watches created with a start
-	// revision replay durable history before switching to live delivery.
-	if e.hub != nil {
-		e.hub.SetHistory(newMVCCHistoryAdapter(e.store))
+	if !e.deferHistory {
+		e.AttachHistory()
 	}
 	e.updateHandlers = e.buildUpdateHandlers()
 	return e, nil
