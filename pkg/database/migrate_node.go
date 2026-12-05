@@ -404,19 +404,6 @@ func syncFile(path string) error {
 	return err
 }
 
-// removeDurably removes path and everything under it, then fsyncs its
-// parent, so the removal survives a power loss. A missing path is nothing to
-// remove.
-func removeDurably(path string) error {
-	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err := os.RemoveAll(path); err != nil {
-		return err
-	}
-	return fsync.Dir(filepath.Dir(path))
-}
-
 // DiscardStoreBackup durably removes the pre-migration backup a committed
 // swap of dir left behind. It runs only once the adopted root key is
 // durable, and before the journal is cleared: a backup a power loss brings
