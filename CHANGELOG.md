@@ -19,6 +19,8 @@ are not reconstructed here — their history is in the git log.
 
 ### Changed
 
+- **The Users page's find-user form has an explicit Username / Email selector (#1892).** It no longer guesses from an "@" in the query, so a username that holds an "@" opens its own account, not the one whose email matches it.
+
 - The desktop app adds observers, transfers shard leadership, starts and stops shards and reads replica state hashes (#1839). `AdminBinding` gains `AddObserver`, `TransferLeadership`, `StartShard`, `StopShard` and `StateHashes` on the active connection, embedded or remote, so the cluster Members and Topology views work as they do in the browser; a transport without the capability is refused with `CapabilityUnsupportedError`.
 - **The system admin reads another tenant's roles and users (#1768).** The read-only `roles:read:cross`, `roles:list:cross`, `users:read:cross` and `users:list:cross`, granted to the system admin only, list and get an `operator-access` tenant's roles and users on every transport; a strict tenant (the default on every FIPS node) is refused with `CrossTenantIsolationError`. Each cross read is recorded in the platform trail with the principal and the target tenant, and an admitted read whose record cannot be written is refused. There is no cross-tenant role or user write.
 - The Go SDK re-exports `AccountNotPendingError` (`user.AccountNotPendingError`) and `ErrActivationUnsupported` (`user.ErrActivationUnsupported`, same sentinel) beside `InvalidLifecycleError` and `LifecycleTransitionError`, so a consumer matches activation refusals with `errors.As`/`errors.Is` without importing `pkg/user` (#1822).

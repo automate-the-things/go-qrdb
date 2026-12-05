@@ -68,7 +68,8 @@ async function openUsersView(page: Page): Promise<void> {
 }
 
 /** Looks a user up through the UserManager username/email form. */
-async function lookUp(page: Page, query: string): Promise<void> {
+async function lookUp(page: Page, query: string, by: "username" | "email" = "username"): Promise<void> {
+  await page.getByTestId("user-lookup-by").selectOption(by);
   await page.getByTestId("user-lookup-input").fill(query);
   await page.getByTestId("user-lookup-submit").click();
 }
@@ -109,7 +110,7 @@ test("lookup by username/email, activate, suspend and unsuspend round-trip (UI â
   );
 
   // By email: opens the user.
-  await lookUp(page, EMAIL);
+  await lookUp(page, EMAIL, "email");
   await expect(page.getByRole("heading", { name: "Edit User" })).toBeVisible({ timeout: LOAD_TIMEOUT });
   await expect(page.getByTestId("user-lifecycle-badge")).toContainText(/pending/i);
   await page.getByRole("button", { name: "Cancel", exact: true }).click();
@@ -151,4 +152,45 @@ test("lookup by username/email, activate, suspend and unsuspend round-trip (UI â
   await expect(badge).toContainText(/active/i);
   expect(await serverLifecycle(request, adminUrl, id)).toBe("active");
   await expect(page.getByTestId("user-unsuspend")).toHaveCount(0);
+});
+
+test("lookup of an email-shaped username finds that account, not the one whose email it is (UI â†” live daemon)", async ({
+  page,
+  request,
+}) => {
+  const adminUrl = daemon!.adminUrl;
+  // The account store takes usernames holding an "@" independently of the
+  // email: this one's username looks like another account's email.
+  const shaped = { username: "carol@example.com", email: "carol.real@example.org" };
+  const other = { username: "carol-other", email: "carol@example.com" };
+  for (const u of [shaped, other]) {
+    const resp = await request.post(`${adminUrl}/users`, {
+      data: { ...u, tenant_id: "default", role_ids: [], lifecycle: "active" },
+      headers: { "Content-Type": "application/json" },
+    });
+    expect(resp.ok(), `POST /users ${u.username}: ${resp.status()} ${await resp.text()}`).toBeTruthy();
+  }
+
+  await openUsersView(page);
+
+  // By username: the email-shaped username opens its own account.
+  await lookUp(page, shaped.username, "username");
+  await expect(page.getByRole("heading", { name: "Edit User" })).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.getByTestId("user-email")).toHaveValue(shaped.email);
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Create User" })).toBeVisible({ timeout: LOAD_TIMEOUT });
+
+  // By email: the same text opens the account whose email it is.
+  await lookUp(page, other.email, "email");
+  await expect(page.getByRole("heading", { name: "Edit User" })).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.getByTestId("user-email")).toHaveValue(other.email);
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Create User" })).toBeVisible({ timeout: LOAD_TIMEOUT });
+
+  // By email, a username that is not an email on file: not found, and the
+  // message names the index searched.
+  await lookUp(page, shaped.username.replace("carol@", "nobody@"), "email");
+  await expect(page.getByTestId("user-lookup-not-found")).toContainText('No user with email "nobody@example.com"', {
+    timeout: LOAD_TIMEOUT,
+  });
 });
