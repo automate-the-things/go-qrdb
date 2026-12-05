@@ -412,6 +412,12 @@ func (b *EmbeddedServerBinding) StartEmbedded(cfg *EmbeddedConfig) error {
 	if trail != nil {
 		opts = append(opts, embedded.WithAuditLogger(trail))
 	}
+	// The cluster-wide, per-tenant opt-in replicated audit logger the node
+	// builds, so the desktop's replicated-chain verification and replicated
+	// queries reach it; its own entitlement check gates each tenant.
+	if svcNode.ReplicatedAudit != nil {
+		opts = append(opts, embedded.WithReplicatedAuditLogger(svcNode.ReplicatedAudit))
+	}
 	// The seal store (named secrets sealed under the embedded barrier) is
 	// embedded-only (ruling 1234): no network transport serves its data, so
 	// the desktop build's binding wires it here, as sdk/go/node does for its
