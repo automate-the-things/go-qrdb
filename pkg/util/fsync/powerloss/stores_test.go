@@ -18,13 +18,17 @@ package powerloss_test
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"math"
+	"path/filepath"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicraft/pkg/logdb"
 	"github.com/jeremyhahn/go-quicraft/pkg/logdb/waldb"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	pebblestore "github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
 	"github.com/jeremyhahn/go-qrdb/pkg/util/fsync/powerloss"
 )
@@ -171,6 +175,87 @@ func TestWALDBSurvivesACutAtEverySyncBoundary(t *testing.T) {
 		got, err := db.GetEntries(walShard, walReplica, 1, storeWrites+2, math.MaxUint64)
 		if err != nil {
 			t.Fatalf("get entries: %v", err)
+		}
+		if len(got) < acked || len(got) > written {
+			t.Fatalf("%d entries after the cut, want between the %d acknowledged and the %d written", len(got), acked, written)
+		}
+		for k, e := range got {
+			i := uint64(k) + 1
+			if e.Index != i || e.Term != 1 || !bytes.Equal(e.Cmd, walCmd(i)) {
+				t.Errorf("entry %d = {Index %d, Term %d, Cmd %q}, want {%d, 1, %q}", k, e.Index, e.Term, e.Cmd, i, walCmd(i))
+			}
+		}
+	}
+	cutAtEveryBoundary(t, w, check)
+}
+
+// newSystemBarrier returns an initialized system barrier, as qrdbd and the
+// SDK node unseal before they open the raft WAL. It lives in memory, so the
+// reopen after a cut reads the WAL through the same one.
+func newSystemBarrier(t *testing.T) *seal.EpochBarrier {
+	t.Helper()
+	b, err := seal.NewEpochBarrier(seal.DefaultEpochBarrierConfig(1))
+	if err != nil {
+		t.Fatalf("new epoch barrier: %v", err)
+	}
+	if err := b.Initialize(context.Background(), seal.NewNoneStrategy(), seal.Credentials{}); err != nil {
+		t.Fatalf("initialize epoch barrier: %v", err)
+	}
+	return b
+}
+
+// TestRaftWALSurvivesACutAtEverySyncBoundary opens the raft WAL the way the
+// node does, through database.NewRaftWAL with a system barrier, so the
+// shared WAL under the multiplex is the one go-qrdb opens itself. Its syncs
+// reach the recorder only through the WAL file-system seam powerloss.New
+// installs (database.SetDefaultWALFSForTest); without it the recorder never
+// sees the WAL and a power loss takes every acknowledged entry with it.
+func TestRaftWALSurvivesACutAtEverySyncBoundary(t *testing.T) {
+	barrier := newSystemBarrier(t)
+	open := func(t *testing.T, root string) *database.RaftWAL {
+		t.Helper()
+		rw, err := database.NewRaftWAL(database.RaftWALConfig{Dir: filepath.Join(root, "wal"), SystemBarrier: barrier})
+		if err != nil {
+			t.Fatalf("NewRaftWAL: %v", err)
+		}
+		if rw.Multiplex == nil {
+			t.Fatal("NewRaftWAL with a system barrier returned no multiplex LogDB")
+		}
+		return rw
+	}
+	w := func(t *testing.T, r *powerloss.Recorder, root string) (written, acked int) {
+		rw := open(t, root)
+		for i := uint64(1); i <= storeWrites; i++ {
+			err := rw.Multiplex.SaveState([]logdb.Update{{
+				ShardID:   walShard,
+				ReplicaID: walReplica,
+				State:     logdb.State{Term: 1, Commit: i},
+				Entries:   []logdb.Entry{{Index: i, Term: 1, Cmd: walCmd(i)}},
+			}})
+			if err != nil {
+				t.Fatalf("save entry %d: %v", i, err)
+			}
+			written++
+			if !r.Cut() {
+				acked++
+			}
+		}
+		if err := rw.Close(); err != nil {
+			t.Fatalf("close raft WAL: %v", err)
+		}
+		return written, acked
+	}
+	check := func(t *testing.T, root string, written, acked int) {
+		t.Helper()
+		rw := open(t, root)
+		defer func() {
+			if err := rw.Close(); err != nil {
+				t.Errorf("close reopened raft WAL: %v", err)
+			}
+		}()
+		got, _, err := rw.Multiplex.IterateEntries(nil, 0, walShard, walReplica, 1, storeWrites+1, math.MaxUint64)
+		if err != nil && acked > 0 {
+			t.Fatalf("iterate entries: %v", err)
 		}
 		if len(got) < acked || len(got) > written {
 			t.Fatalf("%d entries after the cut, want between the %d acknowledged and the %d written", len(got), acked, written)
