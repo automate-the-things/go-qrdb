@@ -227,6 +227,12 @@ func (b *pebbleBatch) DeleteRange(start, end []byte) error {
 		if end, err = unboundedRangeEnd(b.batch, start); err != nil {
 			return &storage.BatchError{Op: "delete_range", Err: err}
 		}
+		// The barrier may have sealed while the bound was read: refuse
+		// before the bound is used or the batch is touched, empty range
+		// or not.
+		if err := b.store.admittedAfterRead(adm); err != nil {
+			return &storage.BatchError{Op: "delete_range", Err: err}
+		}
 		if end == nil {
 			return nil
 		}
