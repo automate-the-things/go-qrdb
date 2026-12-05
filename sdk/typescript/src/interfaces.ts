@@ -144,6 +144,7 @@ import type {
     ListRolesRequest,
     ListRolesResponse,
     ListPermissionsResponse,
+    PermissionInfo,
 
     // Cert
     IssueCertRequest,
@@ -1385,6 +1386,16 @@ export interface RoleClient {
      * @returns Permission categories grouped by logical area.
      */
     listPermissions(): Promise<ListPermissionsResponse>;
+
+    /**
+     * Returns the authenticated caller's own effective permissions,
+     * wildcards expanded, each with its tenancy scope, sorted by name (Go
+     * RBACClient.ListOwnPermissions). Any authenticated caller may read its
+     * own grants; no permission beyond authentication is needed.
+     *
+     * @returns The caller's permissions; empty when it holds none.
+     */
+    listOwnPermissions(): Promise<PermissionInfo[]>;
 }
 
 // ---------------------------------------------------------------------------
