@@ -550,12 +550,20 @@ func recodeSystemBarrier(ctx context.Context, source *seal.StorageBarrier, store
 			err = fmt.Errorf("re-encrypt store %q: %w", dir, cerr)
 			return err
 		}
+		if serr := database.SyncStoreTree(keyed); serr != nil {
+			err = fmt.Errorf("sync re-encrypted store %q: %w", dir, serr)
+			return err
+		}
 	}
 	for _, dir := range stores.File {
 		keyed := dir + database.KeyedDirSuffix
 		_ = os.RemoveAll(keyed)
 		if _, cerr := database.ReencryptFileStore(ctx, dir, srcEnc, keyed, dstEnc); cerr != nil {
 			err = fmt.Errorf("re-encrypt file store %q: %w", dir, cerr)
+			return err
+		}
+		if serr := database.SyncStoreTree(keyed); serr != nil {
+			err = fmt.Errorf("sync re-encrypted file store %q: %w", dir, serr)
 			return err
 		}
 	}
@@ -584,6 +592,12 @@ func recodeSystemBarrier(ctx context.Context, source *seal.StorageBarrier, store
 	_, staged, cerr := database.ReencryptWALStore(walDir, source, walKeyed, target, snapDest)
 	if cerr != nil {
 		err = fmt.Errorf("re-encrypt write-ahead log: %w", cerr)
+		return err
+	}
+	// The keyed copies are durable before the journal's commit checkpoint
+	// makes the swaps below the recovery's only way forward.
+	if serr := database.SyncStoreTree(walKeyed); serr != nil {
+		err = fmt.Errorf("sync re-encrypted write-ahead log: %w", serr)
 		return err
 	}
 	for _, s := range staged {
@@ -684,10 +698,6 @@ func recodeSystemBarrier(ctx context.Context, source *seal.StorageBarrier, store
 		err = aerr
 		return err
 	}
-	for _, dir := range storeDirs {
-		database.RemoveStoreBackup(dir)
-	}
-	database.RemoveStoreBackup(walDir)
 	// Past the point of no return: copy each staged seal-store record over its
 	// live none-format record. A failure here (or a crash) returns with the
 	// committed journal still in place, so the next boot's
@@ -711,10 +721,26 @@ func recodeSystemBarrier(ctx context.Context, source *seal.StorageBarrier, store
 			return err
 		}
 	}
+	// Remove the pre-migration backups durably, still under the committed
+	// journal: a failure (or a crash) leaves the journal for the next boot's
+	// recovery to finish the removal, and a backup a power loss brings back
+	// once the journal is gone would be a copy under the retired key.
+	for _, dir := range j.StoreDirs {
+		if derr := database.DiscardStoreBackup(dir); derr != nil {
+			err = fmt.Errorf("remove pre-migration backup: %w", derr)
+			return err
+		}
+	}
 
 	j.Phase = seal.PhaseComplete
-	_ = source.CheckpointMigration(ctx, j)
-	_ = source.FinishMigration(ctx)
+	if cerr := source.CheckpointMigration(ctx, j); cerr != nil {
+		err = fmt.Errorf("checkpoint the completed migration journal: %w", cerr)
+		return err
+	}
+	if ferr := source.FinishMigration(ctx); ferr != nil {
+		err = fmt.Errorf("finish the migration journal: %w", ferr)
+		return err
+	}
 	return nil
 }
 
