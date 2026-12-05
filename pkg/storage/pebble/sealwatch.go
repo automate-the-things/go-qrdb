@@ -240,6 +240,12 @@ type Admission struct {
 type admissionState struct {
 	w    *SealWatch
 	done atomic.Bool
+	// ep is the watch's episode when Admit admitted the operation, which
+	// had not begun then: once it begins the barrier has sealed under the
+	// operation, and writes through the admission are refused for good,
+	// even after a resume ends the episode. Nil only for an admission not
+	// made by Admit, whose writes are refused.
+	ep *sealEpisode
 }
 
 // newAdmission returns an admission of w sharing one release flag.
@@ -274,11 +280,26 @@ func (w *SealWatch) Admit() (*Admission, error) {
 	if err := w.lease.Acquire(); err != nil {
 		return nil, &SealedError{Err: ErrBarrierSealed}
 	}
+	// A sealed episode refuses here without the lock, which observe holds
+	// while it logs the episode's first error.
 	if err := w.Check(); err != nil {
 		w.lease.Release()
 		return nil, err
 	}
-	return newAdmission(w), nil
+	// Bind the admission to the current episode, then check again: an
+	// episode that begins after the capture refuses the admission's writes,
+	// and one that began and ended before it is no concern of this
+	// operation.
+	w.mu.Lock()
+	ep := w.episode
+	w.mu.Unlock()
+	if err := w.Check(); err != nil {
+		w.lease.Release()
+		return nil, err
+	}
+	a := newAdmission(w)
+	a.st.ep = ep
+	return a, nil
 }
 
 // Done ends the admitted operation and releases its lease. A second Done
@@ -308,6 +329,31 @@ func (a *Admission) Readable() error {
 // live reports whether a is an admission whose Done has not run.
 func (a *Admission) live() bool {
 	return a != nil && a.st != nil && !a.st.done.Load()
+}
+
+// writable is the seal check a write made for the admitted operation
+// passes: Readable's, and the episode the operation was admitted in must not
+// have begun. A sealed episode that began after Admit, even one a resume has
+// since ended, refuses every later write of the operation with its cause:
+// the barrier sealed under the operation, so the drain no longer covers its
+// writes. A nil *Admission refuses nothing.
+func (a *Admission) writable() error {
+	if a == nil || a.st == nil {
+		return nil
+	}
+	if err := a.Readable(); err != nil {
+		return err
+	}
+	ep := a.st.ep
+	if ep == nil {
+		return &SealedError{Err: ErrBarrierSealed}
+	}
+	select {
+	case <-ep.c:
+		return ep.err()
+	default:
+		return nil
+	}
 }
 
 // Close removes the store's lease from the barrier's quiesce gate; call it

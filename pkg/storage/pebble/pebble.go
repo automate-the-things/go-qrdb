@@ -146,13 +146,13 @@ func (s *PebbleStorage) sealedAfterRead(values ...[]byte) error {
 
 // admittedAfterRead is sealedAfterRead for a write that read under its own
 // admission (a compare-and-swap, an unbounded range delete): the drain waits
-// on adm, so only a sealed barrier refuses, and the write after the read is
-// refused with it.
+// on adm, so only a sealed barrier (or a sealed episode that began since
+// adm was admitted) refuses, and the write after the read is refused with it.
 func (s *PebbleStorage) admittedAfterRead(adm *Admission) error {
 	if s.readHooks != nil && s.readHooks.done != nil {
 		s.readHooks.done()
 	}
-	return adm.Readable()
+	return adm.writable()
 }
 
 // errWALDisabled is the message Pebble's commit path returns, before it
@@ -203,9 +203,11 @@ func (s *PebbleStorage) apply(opts []Option) *PebbleStorage {
 // until it returns, so a Seal waits for it before the key leaves memory.
 func (s *PebbleStorage) durably(synced bool, write func(*pebble.WriteOptions) error) error {
 	// An admitted view writes under the admission it was opened with while
-	// that admission is live: its owner already holds the drain.
+	// that admission is live, its owner holding the drain, and only while
+	// the episode it was admitted in has not begun: a seal under the
+	// admission refuses its writes even once a resume ends the episode.
 	if a := s.adm; a.live() && a.watch() == s.seals {
-		if err := a.Readable(); err != nil {
+		if err := a.writable(); err != nil {
 			return err
 		}
 		return s.writeAdmitted(synced, write)
