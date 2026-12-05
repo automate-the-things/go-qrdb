@@ -507,7 +507,12 @@ func HostMembership(h ShardMembershipReader) MembershipSource
   recorded release (`__sys:cluster/features/releases/`), read afresh from the
   stores, not the caches. A candidate with no live advertisement is refused
   (`UnannouncedCandidateError`); a candidate or member whose live record
-  carries no release is refused with the release gap (`*release.GapError`). The returned `ConfigBinding` (`ConfigChangeID`,
+  carries no release is refused with the release gap (`*release.GapError`).
+  On a data shard, a candidate that announces no release live is judged by
+  features alone only when it is a committed system-shard member (replica or
+  witness), whose release is on record; any other address is refused with
+  `UnannouncedCandidateError` before its features are judged, so a node that
+  never enrolled cannot join a data shard unannounced. The returned `ConfigBinding` (`ConfigChangeID`,
   `Required`, `Candidate`, `ReleaseDigest`) is passed by
   `AdminService.AddMember`/`AddObserverMember` as the add's
   `configChangeIndex` and run through `Gate.ProposeBound`, which holds one

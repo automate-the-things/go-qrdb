@@ -34,6 +34,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/release"
+	"github.com/jeremyhahn/go-qrdb/pkg/release/releasetest"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/shard"
@@ -190,7 +191,7 @@ func TestStartFeatureGate_DegradesWhenLeaseIsUnavailable(t *testing.T) {
 // shard add on a state machine without leases: the joiner's unleased record
 // announces its release, and the gate admits it.
 func TestStartFeatureGate_LeaselessNodeAdmitsAnAnnouncedMember(t *testing.T) {
-	t.Cleanup(release.SetForTesting("0.59.0-alpha"))
+	t.Cleanup(releasetest.Set("0.59.0-alpha"))
 	joiner, err := json.Marshal(cluster.Member{NodeID: 2, Address: "127.0.0.1:63101", Features: featuregate.SupportedNames(), ReleaseVersion: "0.59.0-alpha"})
 	require.NoError(t, err)
 	store := map[string][]byte{featuregate.AdvertisementPrefix + "2": joiner}
@@ -215,7 +216,7 @@ func TestStartFeatureGate_LeaselessNodeAdmitsAnAnnouncedMember(t *testing.T) {
 // release gap it is refused, and on an adjacent release its release is
 // recorded.
 func TestStartFeatureGate_LeaselessNodeEnforcesTheReleaseGap(t *testing.T) {
-	t.Cleanup(release.SetForTesting("0.60.0-alpha"))
+	t.Cleanup(releasetest.Set("0.60.0-alpha"))
 	for name, tc := range map[string]struct {
 		last    string
 		refused bool

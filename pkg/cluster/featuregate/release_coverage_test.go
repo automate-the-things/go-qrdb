@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
-	"github.com/jeremyhahn/go-qrdb/pkg/release"
+	"github.com/jeremyhahn/go-qrdb/pkg/release/releasetest"
 )
 
 // prefixFaultKV fails ListAll and ListStale for one exact prefix, PutIfAbsent and Delete for
@@ -123,7 +123,7 @@ func TestReleaseParseIntents_SkipsMalformedKeys(t *testing.T) {
 }
 
 func TestReleaseCheckRestartRelease_Failures(t *testing.T) {
-	t.Cleanup(release.SetForTesting("0.60.0-alpha"))
+	t.Cleanup(releasetest.Set("0.60.0-alpha"))
 	ctx := context.Background()
 
 	t.Run("not a member", func(t *testing.T) {
@@ -156,7 +156,7 @@ func TestReleaseCheckRestartRelease_Failures(t *testing.T) {
 }
 
 func TestReleaseRecordRelease_Failures(t *testing.T) {
-	t.Cleanup(release.SetForTesting("0.60.0-alpha"))
+	t.Cleanup(releasetest.Set("0.60.0-alpha"))
 	ctx := context.Background()
 
 	t.Run("membership unreadable", func(t *testing.T) {
@@ -195,7 +195,7 @@ func TestReleaseRecordRelease_Failures(t *testing.T) {
 }
 
 func TestReleaseStartAdmission_Failures(t *testing.T) {
-	t.Cleanup(release.SetForTesting("0.60.0-alpha"))
+	t.Cleanup(releasetest.Set("0.60.0-alpha"))
 	ctx := context.Background()
 
 	t.Run("nil store", func(t *testing.T) {
@@ -225,7 +225,7 @@ func TestReleaseStartAdmission_Failures(t *testing.T) {
 }
 
 func TestReleaseCheckConfigBinding_UnreadableStores(t *testing.T) {
-	t.Cleanup(release.SetForTesting("0.60.0-alpha"))
+	t.Cleanup(releasetest.Set("0.60.0-alpha"))
 	members := threeNodes()
 	sys, err := members.GroupMembership(systemShard)
 	require.NoError(t, err)
@@ -248,7 +248,7 @@ func TestReleaseCheckConfigBinding_UnreadableStores(t *testing.T) {
 }
 
 func TestReleaseAdmitReplicaAt_UnleasedChecksCandidateFeatures(t *testing.T) {
-	t.Cleanup(release.SetForTesting("0.59.0-alpha"))
+	t.Cleanup(releasetest.Set("0.59.0-alpha"))
 	ctx := context.Background()
 	kv, store := newMemKV(), newLeaseStore()
 	allOnRelease(t, kv, "0.59.0-alpha")
