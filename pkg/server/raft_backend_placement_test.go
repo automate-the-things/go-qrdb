@@ -123,7 +123,7 @@ func TestPlacementInfoSource_LocalReplicaWins(t *testing.T) {
 	store := newPlacementStore(t)
 	ctx := context.Background()
 	if err := store.Put(ctx, &placement.Placement{
-		TenantID: "rt", Database: "orders", ShardID: 7777, RF: 2, LeaderReplicaID: 1,
+		TenantID: "rt", DatabaseID: "orders", Database: "orders", ShardID: 7777, RF: 2, LeaderReplicaID: 1,
 		Replicas: []placement.Replica{
 			{ReplicaID: 1, NodeID: "local:1", RaftAddr: "local:1"},
 			{ReplicaID: 2, NodeID: "other:1", RaftAddr: "other:1"},
@@ -156,7 +156,7 @@ func TestPlacementInfoSource_RefusesAReplicaPath(t *testing.T) {
 	store := newPlacementStore(t)
 	ctx := context.Background()
 	if err := store.Put(ctx, &placement.Placement{
-		TenantID: "rt", Database: "orders", ShardID: 7777, RF: 1, LeaderReplicaID: 1,
+		TenantID: "rt", DatabaseID: "orders", Database: "orders", ShardID: 7777, RF: 1, LeaderReplicaID: 1,
 		Replicas: []placement.Replica{
 			{ReplicaID: 1, NodeID: "local:1", RaftAddr: "local:1", DataRoot: "/another-node/rt/databases/orders"},
 		},
@@ -202,6 +202,56 @@ func TestPlacementInfoSource_NoEntryFallsBack(t *testing.T) {
 	}
 }
 
+// unreadableCatalogNames is a placement.NameResolver whose catalog listing
+// fails: it resolves nothing.
+type unreadableCatalogNames struct{}
+
+func (unreadableCatalogNames) DatabaseNames(context.Context, string) map[string]string { return nil }
+
+// TestPlacementInfoSource_UnresolvedNameNeverFallsBack: with a cold name cache
+// and a failing catalog listing, the database's placement entry reads with
+// no name. That miss is not absence: resolution must refuse, never fall back
+// to the meta source and start a one-node shard without the placement's
+// replicas and fence -- here on a node the placement does not name
+// (#1576 Codex P1).
+func TestPlacementInfoSource_UnresolvedNameNeverFallsBack(t *testing.T) {
+	ctx := context.Background()
+	kv := newMemKV()
+	writer, err := placement.NewStore(kv)
+	if err != nil {
+		t.Fatalf("placement.NewStore: %v", err)
+	}
+	if err := writer.Put(ctx, &placement.Placement{
+		TenantID: "rt", DatabaseID: "db-7", Database: "orders", ShardID: 7777, RF: 2, LeaderReplicaID: 1,
+		Replicas: []placement.Replica{
+			{ReplicaID: 1, NodeID: "other:1", RaftAddr: "other:1"},
+			{ReplicaID: 2, NodeID: "other:2", RaftAddr: "other:2"},
+		},
+	}); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	// A restarted node: a fresh store over the replicated table, its name
+	// cache cold, its catalog listing failing.
+	store, err := placement.NewStore(kv)
+	if err != nil {
+		t.Fatalf("placement.NewStore: %v", err)
+	}
+	store.SetNameResolver(unreadableCatalogNames{})
+
+	fallback := newFakeRaftInfoSource()
+	fallback.add("rt", "orders", 1234, "/meta/root")
+	src := &placementRaftInfoSource{store: store, localNodeID: "local:1", fallback: fallback,
+		timeout: placementResolveTimeout, localRootResolver: poolRootResolver,
+		logger: slog.New(slog.NewTextHandler(&lockedBuffer{}, nil))}
+
+	if _, _, _, ok, err := src.databaseAndPlacementInfo("rt", "orders"); ok || !errors.Is(err, placement.ErrPlacementNameUnresolved) {
+		t.Fatalf("databaseAndPlacementInfo = ok %v, %v; want ErrPlacementNameUnresolved", ok, err)
+	}
+	if shardID, dataDir, ok := src.databaseInfo("rt", "orders", false); ok {
+		t.Fatalf("databaseInfo fell back to a local-only start (shard %d at %q) for an unresolved placement", shardID, dataDir)
+	}
+}
+
 // TestPlacementInfoSource_NoLocalReplicaIsRefused verifies a placement entry
 // that assigns no replica to the local node is refused with
 // *placement.NotAReplicaError carrying the replica set -- never resolved
@@ -212,7 +262,7 @@ func TestPlacementInfoSource_NoLocalReplicaIsRefused(t *testing.T) {
 	store := newPlacementStore(t)
 	ctx := context.Background()
 	if err := store.Put(ctx, &placement.Placement{
-		TenantID: "rt", Database: "orders", ShardID: 7777, RF: 1, LeaderReplicaID: 1,
+		TenantID: "rt", DatabaseID: "orders", Database: "orders", ShardID: 7777, RF: 1, LeaderReplicaID: 1,
 		Replicas: []placement.Replica{
 			{ReplicaID: 1, NodeID: "remote:1", RaftAddr: "remote:1"},
 		},
@@ -277,7 +327,7 @@ func TestPlacementInfoSource_EmptyDataRootResolvesLocally(t *testing.T) {
 	store := newPlacementStore(t)
 	ctx := context.Background()
 	if err := store.Put(ctx, &placement.Placement{
-		TenantID: "follower", Database: "orders", ShardID: 9001, RF: 3,
+		TenantID: "follower", DatabaseID: "orders", Database: "orders", ShardID: 9001, RF: 3,
 		LeaderReplicaID: 1,
 		Replicas: []placement.Replica{
 			{ReplicaID: 1, NodeID: "leader:1", RaftAddr: "leader:1"},
@@ -326,7 +376,7 @@ func TestPlacementInfoSource_EmptyDataRootNoResolverFallsBack(t *testing.T) {
 	store := newPlacementStore(t)
 	ctx := context.Background()
 	if err := store.Put(ctx, &placement.Placement{
-		TenantID: "follower", Database: "orders", ShardID: 9001, RF: 2,
+		TenantID: "follower", DatabaseID: "orders", Database: "orders", ShardID: 9001, RF: 2,
 		LeaderReplicaID: 1,
 		Replicas: []placement.Replica{
 			{ReplicaID: 1, NodeID: "leader:1", RaftAddr: "leader:1"},
@@ -370,7 +420,7 @@ func TestPlacementInfoSource_PlacementInfoDelegatesToDatabaseAndPlacement(t *tes
 	store := newPlacementStore(t)
 	ctx := context.Background()
 	p := &placement.Placement{
-		TenantID: "rt", Database: "db", ShardID: 5555, RF: 1, LeaderReplicaID: 1,
+		TenantID: "rt", DatabaseID: "db", Database: "db", ShardID: 5555, RF: 1, LeaderReplicaID: 1,
 		Replicas: []placement.Replica{
 			{ReplicaID: 1, NodeID: "local:1", RaftAddr: "local:1"},
 		},
@@ -417,7 +467,7 @@ func TestServices_PlacementMemberStart(t *testing.T) {
 
 	store := newPlacementStore(t)
 	if err := store.Put(ctx, &placement.Placement{
-		TenantID: "pm", Database: "db", ShardID: 1000, RF: 1, LeaderReplicaID: sharedHostReplicaID,
+		TenantID: "pm", DatabaseID: "db", Database: "db", ShardID: 1000, RF: 1, LeaderReplicaID: sharedHostReplicaID,
 		Replicas: []placement.Replica{
 			{
 				ReplicaID: sharedHostReplicaID,
@@ -496,7 +546,7 @@ func TestServices_PlacementMemberStart_JoinFlagFromReplicaState(t *testing.T) {
 
 			store := newPlacementStore(t)
 			if err := store.Put(ctx, &placement.Placement{
-				TenantID: tenantID, Database: "db", ShardID: shardID, RF: 1, LeaderReplicaID: sharedHostReplicaID,
+				TenantID: tenantID, DatabaseID: "db", Database: "db", ShardID: shardID, RF: 1, LeaderReplicaID: sharedHostReplicaID,
 				Replicas: []placement.Replica{
 					{
 						ReplicaID: sharedHostReplicaID,
@@ -532,7 +582,7 @@ func TestPlacementInfoSource_DedicatedWAL(t *testing.T) {
 	store := newPlacementStore(t)
 	ctx := context.Background()
 	if err := store.Put(ctx, &placement.Placement{
-		TenantID: "rt", Database: "orders", ShardID: 7777, RF: 1, LeaderReplicaID: 1,
+		TenantID: "rt", DatabaseID: "orders", Database: "orders", ShardID: 7777, RF: 1, LeaderReplicaID: 1,
 		Replicas: []placement.Replica{
 			{ReplicaID: 1, NodeID: "local:1", RaftAddr: "local:1"},
 		},
@@ -610,7 +660,7 @@ func TestRaftBackendFactory_Services_RefusesCachedShardWhenPlacementDropping(t *
 	ctx := context.Background()
 
 	if err := store.Put(ctx, &placement.Placement{
-		TenantID: "rt", Database: "orders", ShardID: 5001, RF: 1, LeaderReplicaID: 1,
+		TenantID: "rt", DatabaseID: "orders", Database: "orders", ShardID: 5001, RF: 1, LeaderReplicaID: 1,
 		Replicas: []placement.Replica{
 			{ReplicaID: 1, NodeID: "node-a", RaftAddr: sharedHostRaftAddr},
 		},
@@ -653,7 +703,7 @@ func TestRaftBackendFactory_Services_RefusesCachedShardWhenPlacementDeleted(t *t
 	ctx := context.Background()
 
 	if err := store.Put(ctx, &placement.Placement{
-		TenantID: "rt", Database: "orders", ShardID: 5005, RF: 1, LeaderReplicaID: 1,
+		TenantID: "rt", DatabaseID: "orders", Database: "orders", ShardID: 5005, RF: 1, LeaderReplicaID: 1,
 		Replicas: []placement.Replica{
 			{ReplicaID: 1, NodeID: sharedHostRaftAddr, RaftAddr: sharedHostRaftAddr},
 		},
@@ -729,7 +779,7 @@ func TestRaftBackendFactory_RefuseIfDropping_RefusesAfterCachedShardIsFenced(t *
 	ctx := context.Background()
 
 	if err := store.Put(ctx, &placement.Placement{
-		TenantID: "rt", Database: "orders", ShardID: 5010, RF: 1, LeaderReplicaID: 1,
+		TenantID: "rt", DatabaseID: "orders", Database: "orders", ShardID: 5010, RF: 1, LeaderReplicaID: 1,
 		Replicas: []placement.Replica{
 			{ReplicaID: 1, NodeID: sharedHostRaftAddr, RaftAddr: sharedHostRaftAddr},
 		},
@@ -809,7 +859,7 @@ func TestRaftBackendFactory_Services_RefusesFreshResolutionWhenPlacementDropping
 	ctx := context.Background()
 
 	if err := store.Put(ctx, &placement.Placement{
-		TenantID: "rt", Database: "orders", ShardID: 5002, RF: 1, LeaderReplicaID: 1,
+		TenantID: "rt", DatabaseID: "orders", Database: "orders", ShardID: 5002, RF: 1, LeaderReplicaID: 1,
 		Replicas: []placement.Replica{
 			{ReplicaID: 1, NodeID: "node-a", RaftAddr: sharedHostRaftAddr},
 		},
@@ -864,7 +914,7 @@ func TestRaftBackendFactory_FenceServicesResolvesADroppingDatabase(t *testing.T)
 	ctx := context.Background()
 
 	if err := store.Put(ctx, &placement.Placement{
-		TenantID: "rt", Database: "orders", ShardID: 5020, RF: 1, LeaderReplicaID: 1,
+		TenantID: "rt", DatabaseID: "orders", Database: "orders", ShardID: 5020, RF: 1, LeaderReplicaID: 1,
 		Replicas: []placement.Replica{
 			{ReplicaID: 1, NodeID: sharedHostRaftAddr, RaftAddr: sharedHostRaftAddr},
 		},
@@ -915,7 +965,7 @@ func TestRaftBackendFactory_FenceServicesRefusesAnotherIncarnationsShard(t *test
 	ctx := context.Background()
 
 	if err := store.Put(ctx, &placement.Placement{
-		TenantID: "rt", Database: "orders", ShardID: 5021, RF: 1, LeaderReplicaID: 1,
+		TenantID: "rt", DatabaseID: "orders", Database: "orders", ShardID: 5021, RF: 1, LeaderReplicaID: 1,
 		Replicas: []placement.Replica{
 			{ReplicaID: 1, NodeID: sharedHostRaftAddr, RaftAddr: sharedHostRaftAddr},
 		},
@@ -963,7 +1013,7 @@ func TestRaftBackendFactory_CachedShardOfADroppedIncarnation(t *testing.T) {
 	place := func(shardID uint64) {
 		t.Helper()
 		if err := store.Put(ctx, &placement.Placement{
-			TenantID: "rt", Database: "orders", ShardID: shardID, RF: 1, LeaderReplicaID: 1,
+			TenantID: "rt", DatabaseID: "orders", Database: "orders", ShardID: shardID, RF: 1, LeaderReplicaID: 1,
 			Replicas: []placement.Replica{
 				{ReplicaID: 1, NodeID: sharedHostRaftAddr, RaftAddr: sharedHostRaftAddr},
 			},
@@ -998,5 +1048,198 @@ func TestRaftBackendFactory_CachedShardOfADroppedIncarnation(t *testing.T) {
 	f.mu.Unlock()
 	if rs == nil || rs.shardID != 5031 {
 		t.Fatalf("cached shard = %+v, want the new incarnation's shard 5031", rs)
+	}
+}
+
+// TestRaftBackendFactory_FenceServicesBindsTheCatalogDatabaseID is the
+// recreate-after-a-failed-drop case: a drop whose placement delete failed
+// leaves its entry marked dropping, the name is created again, and the
+// successor is dropped in turn. Two dropping entries then share the name, and
+// GetByName returns whichever it lists first -- the predecessor's -- so a
+// fence resolved by name retired the successor's cached shard and fenced the
+// predecessor's. The fence is pinned to the catalog record's database id: it
+// targets the successor's shard, and the predecessor's shard and data are
+// left alone. An entry under the id that names another database is refused
+// with *placement.IdentityMismatchError and the cached shard is kept.
+func TestRaftBackendFactory_FenceServicesBindsTheCatalogDatabaseID(t *testing.T) {
+	store := newPlacementStore(t)
+	reg := newVolumePooledRegistry(t)
+	registerVolumeTenant(t, reg, "rt")
+	ctx := context.Background()
+	key := raftShardKey{tenantID: "rt", database: "orders"}
+	place := func(databaseID, name string, shardID uint64) {
+		t.Helper()
+		if err := store.Put(ctx, &placement.Placement{
+			TenantID: "rt", DatabaseID: databaseID, Database: name, ShardID: shardID, RF: 1, LeaderReplicaID: 1,
+			Replicas: []placement.Replica{
+				{ReplicaID: 1, NodeID: sharedHostRaftAddr, RaftAddr: sharedHostRaftAddr},
+			},
+		}); err != nil {
+			t.Fatalf("Put(%s): %v", databaseID, err)
+		}
+	}
+	f := newPlacementRaftFactory(t, store, sharedHostRaftAddr, reg)
+	catalog := f.dbInfo.(*placementRaftInfoSource).fallback.(*fakeRaftInfoSource)
+	catalog.dropped = map[raftShardKey]bool{}
+	record := func(databaseID, incarnation string) {
+		catalog.databaseIDs = map[raftShardKey]string{key: databaseID}
+		catalog.incarnations = map[raftShardKey]string{key: incarnation}
+	}
+	read := func(svcs *DatabaseServices) string {
+		t.Helper()
+		got, err := svcs.KV.Get(ctx, "who")
+		if err != nil {
+			t.Fatalf("KV.Get: %v", err)
+		}
+		return string(got)
+	}
+	cached := func() *raftShard {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return f.shards[key]
+	}
+
+	// The predecessor: created, written, then dropped with its placement
+	// delete failing, so its entry stays marked dropping.
+	place("orders-1", "orders", 5040)
+	record("orders-1", "first")
+	svcs, err := f.Services(ctx, "rt", "orders")
+	if err != nil {
+		t.Fatalf("Services() for the predecessor: %v", err)
+	}
+	if err := svcs.KV.Put(ctx, "who", []byte("predecessor")); err != nil {
+		t.Fatalf("KV.Put into the predecessor: %v", err)
+	}
+	if err := store.SetDropping(ctx, "rt", "orders-1", true); err != nil {
+		t.Fatalf("SetDropping(orders-1): %v", err)
+	}
+	if svcs, err := f.FenceServices(ctx, "rt", "orders", "first"); err != nil || read(svcs) != "predecessor" {
+		t.Fatalf("FenceServices() for the predecessor's drop = %v, want its shard", err)
+	}
+	if err := f.Close("rt", "orders"); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	// The successor: the same name, a new id and shard, written and dropped.
+	place("orders-2", "orders", 5041)
+	record("orders-2", "second")
+	svcs, err = f.Services(ctx, "rt", "orders")
+	if err != nil {
+		t.Fatalf("Services() for the successor: %v", err)
+	}
+	if err := svcs.KV.Put(ctx, "who", []byte("successor")); err != nil {
+		t.Fatalf("KV.Put into the successor: %v", err)
+	}
+	successor := cached()
+	if err := store.SetDropping(ctx, "rt", "orders-2", true); err != nil {
+		t.Fatalf("SetDropping(orders-2): %v", err)
+	}
+	fenced, err := f.FenceServices(ctx, "rt", "orders", "second")
+	if err != nil {
+		t.Fatalf("FenceServices() for the successor's drop: %v", err)
+	}
+	if got := read(fenced); got != "successor" {
+		t.Fatalf("the successor's fence reached the store holding %q, want the successor's", got)
+	}
+	if rs := cached(); rs != successor || rs.shardID != 5041 {
+		t.Fatalf("cached shard after the fence = %+v, want the successor's shard 5041 kept", rs)
+	}
+
+	// An entry under the recorded id that names another database: refused,
+	// and the cached shard is neither retired nor replaced.
+	place("orders-3", "other", 5042)
+	record("orders-3", "third")
+	var mismatch *placement.IdentityMismatchError
+	if _, err := f.FenceServices(ctx, "rt", "orders", "third"); !errors.As(err, &mismatch) {
+		t.Fatalf("FenceServices() over another database's entry = %v, want *placement.IdentityMismatchError", err)
+	}
+	if rs := cached(); rs != successor {
+		t.Fatalf("cached shard after the refused fence = %+v, want the successor's kept", rs)
+	}
+
+	// The predecessor's shard was never touched: fenced by its own id, it
+	// still holds its own data.
+	record("orders-1", "first")
+	prior, err := f.FenceServices(ctx, "rt", "orders", "first")
+	if err != nil {
+		t.Fatalf("FenceServices() for the predecessor: %v", err)
+	}
+	if got := read(prior); got != "predecessor" {
+		t.Fatalf("the predecessor's shard holds %q, want its own data", got)
+	}
+}
+
+// TestRaftBackendFactory_StalePinnedFenceKeepsTheSuccessorsShard: a drop
+// whose fence read the catalog record, then lost the race to another drop
+// that finished it and created the name again, must not retire the
+// successor's live shard on the word of its own outlived placement entry.
+// The fence is refused with *database.DropSupersededError and the
+// successor's shard stays cached, holding its data.
+func TestRaftBackendFactory_StalePinnedFenceKeepsTheSuccessorsShard(t *testing.T) {
+	store := newPlacementStore(t)
+	reg := newVolumePooledRegistry(t)
+	registerVolumeTenant(t, reg, "rt")
+	ctx := context.Background()
+	key := raftShardKey{tenantID: "rt", database: "orders"}
+	place := func(databaseID string, shardID uint64) {
+		t.Helper()
+		if err := store.Put(ctx, &placement.Placement{
+			TenantID: "rt", DatabaseID: databaseID, Database: "orders", ShardID: shardID, RF: 1, LeaderReplicaID: 1,
+			Replicas: []placement.Replica{
+				{ReplicaID: 1, NodeID: sharedHostRaftAddr, RaftAddr: sharedHostRaftAddr},
+			},
+		}); err != nil {
+			t.Fatalf("Put(%s): %v", databaseID, err)
+		}
+	}
+	f := newPlacementRaftFactory(t, store, sharedHostRaftAddr, reg)
+	catalog := f.dbInfo.(*placementRaftInfoSource).fallback.(*fakeRaftInfoSource)
+	catalog.dropped = map[raftShardKey]bool{}
+	record := func(databaseID, incarnation string) {
+		catalog.databaseIDs = map[raftShardKey]string{key: databaseID}
+		catalog.incarnations = map[raftShardKey]string{key: incarnation}
+	}
+	cached := func() *raftShard {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return f.shards[key]
+	}
+
+	// The predecessor's placement entry outlived its drop's failed delete.
+	place("orders-1", 6040)
+	if err := store.SetDropping(ctx, "rt", "orders-1", true); err != nil {
+		t.Fatalf("SetDropping(orders-1): %v", err)
+	}
+	// The successor is live and cached under the name.
+	place("orders-2", 6041)
+	record("orders-2", "second")
+	svcs, err := f.Services(ctx, "rt", "orders")
+	if err != nil {
+		t.Fatalf("Services() for the successor: %v", err)
+	}
+	if err := svcs.KV.Put(ctx, "who", []byte("successor")); err != nil {
+		t.Fatalf("KV.Put into the successor: %v", err)
+	}
+	successor := cached()
+
+	// The predecessor's resumed drop reads its own record, then the
+	// successor's record replaces it before the shard is resolved.
+	record("orders-1", "first")
+	f.fenceResolveHook = func() { record("orders-2", "second") }
+	var superseded *database.DropSupersededError
+	if _, err := f.FenceServices(ctx, "rt", "orders", "first"); !errors.As(err, &superseded) {
+		t.Fatalf("FenceServices() for the superseded drop = %v, want *database.DropSupersededError", err)
+	}
+	f.fenceResolveHook = nil
+	if rs := cached(); rs != successor {
+		t.Fatalf("cached shard after the stale fence = %+v, want the successor's shard kept", rs)
+	}
+	svcs, err = f.Services(ctx, "rt", "orders")
+	if err != nil {
+		t.Fatalf("Services() for the successor after the stale fence: %v", err)
+	}
+	got, err := svcs.KV.Get(ctx, "who")
+	if err != nil || string(got) != "successor" {
+		t.Fatalf("successor KV.Get = %q, %v; want its own data", got, err)
 	}
 }

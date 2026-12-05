@@ -32,6 +32,9 @@ import (
 type barrierNodes struct {
 	placements tenantPlacements
 	members    service.KVServicer
+	// self is this node's Raft address, its identity in placements: the
+	// replica at it is reported Local.
+	self string
 }
 
 var _ tenant.BarrierNodeSource = barrierNodes{}
@@ -65,7 +68,7 @@ func (b barrierNodes) BarrierNodes(ctx context.Context, tenantID string) ([]tena
 	slices.Sort(addrs)
 	out := make([]tenant.BarrierNode, 0, len(addrs))
 	for _, addr := range addrs {
-		out = append(out, tenant.BarrierNode{Node: addr, Endpoints: endpoints[addr]})
+		out = append(out, tenant.BarrierNode{Node: addr, Endpoints: endpoints[addr], Local: b.self != "" && addr == b.self})
 	}
 	return out, nil
 }
@@ -95,12 +98,13 @@ func (b barrierNodes) endpoints(ctx context.Context) (map[string]map[string]stri
 
 // wireBarrierNodes gives the tenant service the nodes serving each barrier,
 // for TenantBarrierStatus to report to a client fanning a barrier init out.
-// Without the placement table no tenant group exists to serve one.
-func wireBarrierNodes(n *Node) {
+// Without the placement table no tenant group exists to serve one. self is
+// this node's Raft address, so the status marks the replica on this node.
+func wireBarrierNodes(n *Node, self string) {
 	if n.PlacementStore == nil || n.KV == nil {
 		return
 	}
 	if wiring, ok := n.Tenant.(tenant.BarrierNodeWiring); ok {
-		wiring.SetBarrierNodeSource(barrierNodes{placements: n.PlacementStore, members: n.KV})
+		wiring.SetBarrierNodeSource(barrierNodes{placements: n.PlacementStore, members: n.KV, self: self})
 	}
 }

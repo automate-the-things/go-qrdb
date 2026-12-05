@@ -51,15 +51,17 @@ import (
 // behind the transport's tenants:update entry check (AuthorizeTenantTarget)
 // and charge no further rate-limit token.
 func (m *AuthMiddleware) AuthorizeTenantUpdate(ctx context.Context, tenantID string, patch tenant.TenantPatch) error {
-	// tenants:update gates the display name (and a no-op/empty patch, as a
-	// baseline). A pure isolation-type change needs tenants:set_isolation
+	// tenants:update gates the display name, the description, the metadata
+	// and the isolation policy (and a no-op/empty patch, as a baseline). A
+	// policy change takes this check whatever else the patch carries: a
+	// status or isolation type alongside it must not lift the gate. A pure isolation-type change needs tenants:set_isolation
 	// ONLY, and a pure status change tenants:set_status ONLY: the
 	// system-tenant lift tenants:update relied on for these cases was removed
 	// (owner ruling, 2026-10-01), and both are platform-operator, ScopeCross
 	// permissions that decide on their own without needing the self-scope
 	// permission alongside them. A tenant admin holds tenants:update on its
 	// own tenant, so neither may ride the baseline.
-	if patch.Name != "" || patch.Description != nil || patch.Metadata != nil || (patch.IsolationType == "" && patch.Status == nil) {
+	if patch.Name != "" || patch.Description != nil || patch.Metadata != nil || patch.IsolationPolicy != "" || (patch.IsolationType == "" && patch.Status == nil) {
 		if err := m.AuthorizeTenantTarget(ctx, tenantID, permission.TenantsUpdate); err != nil {
 			return err
 		}
@@ -283,7 +285,7 @@ func (m *AuthMiddleware) checkCrossReadIsolation(ctx context.Context, identity *
 			Err:              err,
 		}
 	}
-	if m.isolation == nil {
+	if m.isolationPolicy == nil {
 		return refuse("", errIsolationReaderUnwired)
 	}
 	// Tenant ids are SPIFFE trust domains: no case or whitespace variant of
@@ -298,11 +300,11 @@ func (m *AuthMiddleware) checkCrossReadIsolation(ctx context.Context, identity *
 	if err := tenant.ValidateTenantIDShape(target); err != nil {
 		return refuse("", err)
 	}
-	floor, err := m.isolation.ClusterIsolationPolicy(ctx)
+	floor, err := m.isolationPolicy.ClusterIsolationPolicy(ctx)
 	if err != nil {
 		return refuse("", err)
 	}
-	info, err := m.isolation.GetTenant(tenant.WithTenantID(ctx, tenantid.System), target)
+	info, err := m.isolationPolicy.GetTenant(tenant.WithTenantID(ctx, tenantid.System), target)
 	if err != nil {
 		return refuse("", err)
 	}
@@ -314,23 +316,6 @@ func (m *AuthMiddleware) checkCrossReadIsolation(ctx context.Context, identity *
 		return refuse(effective, nil)
 	}
 	return nil
-}
-
-// IsolationPolicyReader is what AuthorizeCrossTenantRead resolves a target
-// tenant's effective isolation policy from: the tenant record (its own
-// policy) and the cluster floor. TenantService and the no-seal tenant service
-// both satisfy it.
-type IsolationPolicyReader interface {
-	TenantStatusReader
-	tenant.ClusterIsolationPolicyReader
-}
-
-// WithIsolationPolicyReader gives AuthorizeCrossTenantRead the reader it
-// decides a target tenant's isolation policy against. Pass the tenant
-// service itself, not a cache. Without one every cross-tenant read is
-// refused.
-func WithIsolationPolicyReader(r IsolationPolicyReader) Option {
-	return func(m *AuthMiddleware) { m.isolation = r }
 }
 
 var (

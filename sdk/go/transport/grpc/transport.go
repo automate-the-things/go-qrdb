@@ -903,6 +903,7 @@ func (t *Transport) buildDialOptions() ([]grpc.DialOption, error) {
 	// refused with *transport.SOPINRequiresTLSError and never sent.
 	opts = append(opts,
 		grpc.WithChainUnaryInterceptor(transport.SOPINUnaryClientInterceptor("grpc", t.secretTLS())),
+		grpc.WithChainUnaryInterceptor(transport.TenantUnaryClientInterceptor()),
 		grpc.WithChainStreamInterceptor(transport.SOPINStreamClientInterceptor("grpc", t.secretTLS())),
 	)
 

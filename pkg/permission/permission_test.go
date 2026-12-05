@@ -620,15 +620,17 @@ func TestAll_TotalCount(t *testing.T) {
 	//   device:share, device:sync; ScopeSelf) + 1 passwords:override_ownership
 	//   (ScopeSelf, Admin and Security Officer) + 7 IAM groups perms
 	//   (groups:create/read/update/delete/list/add_member/remove_member;
-	//   ScopeSelf, granted like their roles:* counterparts)
-	// + 1 volume_pools:move, starting and cancelling a tenant's move
-	//   between volume pools (ScopeCross) = 425 total.
+	//   ScopeSelf, granted like their roles:* counterparts) + 4 users:read:tenant,
+	//   users:write:tenant, roles:read:tenant, roles:write:tenant, the
+	//   operator's tenant-qualified access to a tenant's identity records
+	//   (ScopeCross) + 1 volume_pools:move, starting and cancelling a tenant's
+	//   move between volume pools (ScopeCross) = 429 total.
 	// + 1 users:record_login, the LastAuth-only write of RecordLogin, apart
-	//   from users:update (ScopeSelf) = 426 total.
+	//   from users:update (ScopeSelf) = 430 total.
 	// + 4 roles:read:cross, roles:list:cross, users:read:cross,
 	//   users:list:cross, the system admin's cross-tenant IAM reads
-	//   (ScopeCross, #1768) = 430 total.
-	const expectedTotal = 430
+	//   (ScopeCross, #1768) = 434 total.
+	const expectedTotal = 434
 	all := All()
 	if len(all) != expectedTotal {
 		t.Fatalf("All() count: got %d, want %d", len(all), expectedTotal)

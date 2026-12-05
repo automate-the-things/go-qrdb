@@ -268,6 +268,8 @@ var expectedMethods = []string{
 	"tenant.Get",
 	"tenant.List",
 	"tenant.Update",
+	"cluster.IsolationPolicyGet",
+	"cluster.IsolationPolicySet",
 	"tenant.Delete",
 	"tenant.UpdateQuotas",
 	"tenant.UpdateEntitlements",
@@ -302,6 +304,10 @@ func TestBuildHandlers_RegistersAllMethods(t *testing.T) {
 func TestBuildHandlers_MethodCount(t *testing.T) {
 	srv := newTestServer(&mockKVService{}, &mockAdminService{})
 
+	// 221 = 218 + volumepool.MoveTenant, volumepool.GetMove and
+	// volumepool.CancelMove, the tenant-move verbs (docs/volume-pools/api.md).
+	// 218 = 216 + cluster.IsolationPolicyGet and cluster.IsolationPolicySet, the
+	// cluster isolation floor (tenants:read, tenants:update:cross).
 	// 216 = 207 + the nine group.* IAM group methods (go-qrdb#1651).
 	// 207 = 206 + role.ListPermissionCatalog (docs/18 V12).
 	// 206 = 203 + cert.DelegationPolicyPut, cert.DelegationPolicyList and
@@ -348,7 +354,7 @@ func TestBuildHandlers_MethodCount(t *testing.T) {
 	// part 2)
 	// + the 9 volumepool.* verbs (docs/volume-pools/api.md): List, Get,
 	// Create, Update, Delete, ListTenants, and the tenant-move verbs
-	// MoveTenant, GetMove, CancelMove (219 = 207 + the nine group.* methods + those 3).
+	// MoveTenant, GetMove, CancelMove.
 	// cert.Export is retired entirely: encoding a PKCS#12 archive needs
 	// the private key, and no private key may reach a node (go-qrdb
 	// security review). The archive is now built LOCALLY, in the CLI and the
@@ -389,7 +395,9 @@ func TestBuildHandlers_MethodCount(t *testing.T) {
 	// The 2 watch methods remain on the streaming path, not the unary table.
 	// 220 = 219 + user.ActivateWithCertBinding (go-qrdb#1764), and 221 = 220
 	// + user.ActivatePending (go-qrdb#1765).
-	const wantCount = 221
+	// 223 = 221 + cluster.IsolationPolicyGet and cluster.IsolationPolicySet
+	// (the 218 = 216 + 2 step above, counted on the strict-isolation row).
+	const wantCount = 223
 	if got := len(srv.handlers); got != wantCount {
 		t.Fatalf("handler count = %d, want %d", got, wantCount)
 	}

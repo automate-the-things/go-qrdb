@@ -19,7 +19,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -28,7 +30,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/interfaces"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/vector"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/pkg/vector/hnsw"
 )
@@ -72,6 +77,7 @@ func newBasicVecSvc(t *testing.T) (VectorService, *vecMockStorage) {
 	logger := newVecTestLogger()
 	svc, err := NewVectorService(storage, logger)
 	require.NoError(t, err)
+	attachPrefixHomes(t, svc)
 	return svc, storage
 }
 
@@ -131,8 +137,8 @@ func (m *vecMockStorage) ScanNamespace(ctx context.Context, namespace string, op
 	return nil, nil
 }
 
-func (m *vecMockStorage) UpdateNamespace(ctx context.Context, namespace string, update *vector.NamespaceUpdate) error {
-	return nil
+func (m *vecMockStorage) UpdateNamespace(ctx context.Context, namespace string, update *vector.NamespaceUpdate) (bool, error) {
+	return false, nil
 }
 
 func (m *vecMockStorage) CreateNamespace(ctx context.Context, info *vector.NamespaceInfo) error {
@@ -881,6 +887,138 @@ func TestCompactionJobState_Fields(t *testing.T) {
 	assert.False(t, state.InProgress)
 	assert.Equal(t, int64(1024), state.BytesCompacted)
 	assert.Error(t, state.Error)
+}
+
+// prefixOnlyHomes places every tenant in the node-wide store, the placement
+// of a node whose tenants are all prefix tenants.
+type prefixOnlyHomes struct{}
+
+func (prefixOnlyHomes) InHome(context.Context, string) (bool, error) { return false, nil }
+
+func (prefixOnlyHomes) Resolve(context.Context, string) (kvstore.KVStore, error) {
+	return nil, errors.New("prefix tenants have no home store")
+}
+
+// attachPrefixHomes attaches prefixOnlyHomes to svc.
+func attachPrefixHomes(t testing.TB, svc VectorService) {
+	t.Helper()
+	homed, ok := svc.(interface{ SetTenantHomeResolver(TenantHomeResolver) })
+	require.True(t, ok, "vector service takes a tenant home resolver")
+	homed.SetTenantHomeResolver(prefixOnlyHomes{})
+}
+
+// fakeVectorHomes keeps "acme" in a home store and every other tenant
+// prefix-scoped; resolveErr, when set, is the error Resolve returns.
+type fakeVectorHomes struct {
+	mu         sync.Mutex
+	homes      map[string]*kvstoretest.GuardedMemoryStore
+	resolveErr error
+}
+
+func newFakeVectorHomes() *fakeVectorHomes {
+	return &fakeVectorHomes{homes: map[string]*kvstoretest.GuardedMemoryStore{}}
+}
+
+func (f *fakeVectorHomes) InHome(_ context.Context, tenantID string) (bool, error) {
+	return tenantID == "acme", nil
+}
+
+func (f *fakeVectorHomes) Resolve(_ context.Context, tenantID string) (kvstore.KVStore, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.resolveErr != nil {
+		return nil, f.resolveErr
+	}
+	home, ok := f.homes[tenantID]
+	if !ok {
+		home = kvstoretest.NewGuardedMemoryStore()
+		f.homes[tenantID] = home
+	}
+	return home, nil
+}
+
+func (f *fakeVectorHomes) home(tenantID string) *kvstoretest.GuardedMemoryStore {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.homes[tenantID]
+}
+
+func newHomedVectorService(t *testing.T, homes TenantHomeResolver) (VectorService, *vector.MemoryVectorStorage) {
+	t.Helper()
+	nodeWide := vector.NewMemoryVectorStorage()
+	svc, err := NewVectorService(nodeWide, newVecTestLogger())
+	require.NoError(t, err)
+	if homes != nil {
+		svc.(interface{ SetTenantHomeResolver(TenantHomeResolver) }).SetTenantHomeResolver(homes)
+	}
+	return svc, nodeWide
+}
+
+// exerciseVectorNamespace creates "docs", upserts, gets, searches and lists
+// it as the tenant in ctx.
+func vectorHomeKeys(t *testing.T, home kvstore.KVStore) []string {
+	t.Helper()
+	keys, err := home.List(context.Background(), tenantVectorHomePrefix)
+	require.NoError(t, err)
+	return keys
+}
+
+// requireVectorHomeRefusal asserts every read and write of tenant in ctx is
+// refused with *TenantVectorHomeError, and returns the last refusal.
+func requireVectorHomeRefusal(t *testing.T, ctx context.Context, svc VectorService) *TenantVectorHomeError {
+	t.Helper()
+	var last *TenantVectorHomeError
+	check := func(op string, err error) {
+		t.Helper()
+		homeErr, ok := errors.AsType[*TenantVectorHomeError](err)
+		require.True(t, ok, "%s: got %v, want *TenantVectorHomeError", op, err)
+		last = homeErr
+	}
+	_, err := svc.CreateNamespace(ctx, &CreateNamespaceRequest{Namespace: "docs", Dimension: 2, DistanceMetric: "cosine"})
+	check("create", err)
+	_, err = svc.UpsertVector(ctx, &UpsertVectorRequest{Namespace: "docs", ID: 1, Vector: []float32{1, 0}})
+	check("upsert", err)
+	_, err = svc.GetVector(ctx, &GetVectorRequest{Namespace: "docs", ID: 1})
+	check("get", err)
+	_, err = svc.SearchSimilar(ctx, &SearchSimilarRequest{Namespace: "docs", QueryVector: []float32{1, 0}, K: 1})
+	check("search", err)
+	_, err = svc.ListNamespaces(ctx, &ListNamespacesRequest{})
+	check("list", err)
+	_, err = svc.DeleteVector(ctx, &DeleteVectorRequest{Namespace: "docs", ID: 1})
+	check("delete vector", err)
+	_, err = svc.DeleteNamespace(ctx, &DeleteNamespaceRequest{Namespace: "docs"})
+	check("delete namespace", err)
+	return last
+}
+
+func TestVectorService_IsolatedTenantFailsClosedWithoutHome(t *testing.T) {
+	homes := newFakeVectorHomes()
+	homes.resolveErr = tenant.ErrTenantSealed
+	svc, nodeWide := newHomedVectorService(t, homes)
+	ctx := tenant.WithTenantID(context.Background(), "acme")
+
+	refusal := requireVectorHomeRefusal(t, ctx, svc)
+	require.Equal(t, "acme", refusal.TenantID)
+	require.ErrorIs(t, refusal, tenant.ErrTenantSealed)
+
+	nodeNS, err := nodeWide.ListNamespaces(context.Background())
+	require.NoError(t, err)
+	require.Empty(t, nodeNS, "a refused tenant never reaches the node-wide store")
+	vecs, err := nodeWide.ScanNamespace(context.Background(), scopedNamespace("acme", "docs"), nil)
+	require.NoError(t, err)
+	require.Empty(t, vecs)
+}
+
+func TestVectorService_IsolatedTenantRefusedWithoutResolver(t *testing.T) {
+	svc, nodeWide := newHomedVectorService(t, nil)
+	ctx := tenant.WithTenantID(context.Background(), "acme")
+
+	refusal := requireVectorHomeRefusal(t, ctx, svc)
+	require.Equal(t, "acme", refusal.TenantID)
+
+	nodeNS, err := nodeWide.ListNamespaces(context.Background())
+	require.NoError(t, err)
+	require.Empty(t, nodeNS, "without a resolver no tenant reaches the node-wide store")
 }
 
 // Copyright 2026 Jeremy Hahn
@@ -1845,6 +1983,7 @@ func newCoverageVecSvc(t *testing.T, namespace string, dimension uint32, storage
 
 	// Cast to concrete type for internal field access
 	concrete := svc.(*vectorService)
+	attachPrefixHomes(t, concrete)
 	return concrete, storage
 }
 
@@ -1880,5 +2019,318 @@ func TestVectorSearchQueryAndHit_FieldsRoundTrip(t *testing.T) {
 	h := VectorSearchHit{ID: 7, Distance: 0.5}
 	if h.ID != 7 || h.Distance != 0.5 {
 		t.Fatalf("VectorSearchHit = %+v, fields did not round-trip", h)
+	}
+}
+
+var errHomeFault = errors.New("injected home fault")
+
+// routedHomes is a TenantHomeResolver whose answers each test sets.
+type routedHomes struct {
+	inHome     bool
+	inHomeErr  error
+	resolveErr error
+	store      kvstore.KVStore
+}
+
+func (h *routedHomes) InHome(context.Context, string) (bool, error) {
+	return h.inHome, h.inHomeErr
+}
+
+func (h *routedHomes) Resolve(context.Context, string) (kvstore.KVStore, error) {
+	return h.store, h.resolveErr
+}
+
+func newRoutedStorage(t *testing.T, homes TenantHomeResolver) (*tenantRoutedVectorStorage, *vectorService) {
+	t.Helper()
+	svc, err := NewVectorService(vector.NewMemoryVectorStorage(), newVecTestLogger())
+	require.NoError(t, err)
+	vs, ok := svc.(*vectorService)
+	require.True(t, ok)
+	if homes != nil {
+		vs.SetTenantHomeResolver(homes)
+	}
+	return &tenantRoutedVectorStorage{v: vs}, vs
+}
+
+// TestTenantRoutedVectorStorage_HomeRoundTrip drives every routed method
+// against a tenant's home store.
+func TestTenantRoutedVectorStorage_HomeRoundTrip(t *testing.T) {
+	homeKV := kvstoretest.NewGuardedMemoryStore()
+	r, vs := newRoutedStorage(t, &routedHomes{inHome: true, store: homeKV})
+	ctx := context.Background()
+	ns := scopedNamespace("acme", "docs")
+
+	require.NoError(t, r.CreateNamespace(ctx, &vector.NamespaceInfo{Name: ns, Dimension: 2, DistanceMetric: "cosine"}))
+	require.NoError(t, r.UpsertVector(ctx, ns, &vector.VectorValue{ID: 1, Embedding: []float32{1, 0}, Metadata: map[string]string{"k": "v"}}))
+	require.NoError(t, r.BatchUpsertVectors(ctx, ns, []*vector.VectorValue{
+		{ID: 2, Embedding: []float32{0, 1}, Metadata: map[string]string{"k": "w"}},
+		{ID: 3, Embedding: []float32{1, 1}},
+	}))
+	got, err := r.GetVector(ctx, ns, 1)
+	require.NoError(t, err)
+	require.Equal(t, uint64(1), got.ID)
+
+	_, err = r.ScanByMetadata(ctx, ns, "k", "v", nil)
+	require.NoError(t, err)
+	_, err = r.ScanByMultipleFilters(ctx, ns, []vector.MetadataFilter{{Field: "k", Value: "w"}}, nil)
+	require.NoError(t, err)
+	all, err := r.ScanNamespace(ctx, ns, nil)
+	require.NoError(t, err)
+	require.Len(t, all, 3)
+
+	_, err = r.UpdateNamespace(ctx, ns, &vector.NamespaceUpdate{Metadata: map[string]string{"m": "1"}})
+	require.NoError(t, err)
+	info, err := r.GetNamespaceInfo(ctx, ns)
+	require.NoError(t, err)
+	require.Equal(t, ns, info.Name)
+	_, err = r.GetStats(ctx, ns)
+	require.NoError(t, err)
+	_, err = r.ListNamespaces(ctx)
+	require.NoError(t, err)
+
+	_, err = r.NextID(ns)
+	require.NoError(t, err)
+	ids, err := r.BatchAllocateIDs(ns, 2)
+	require.NoError(t, err)
+	require.Len(t, ids, 2)
+
+	vs.noteHomeWrite(ctx, mustStorageFor(t, vs, "acme"), ns, nil, nil)
+	require.NoError(t, r.DeleteVector(ctx, ns, 1))
+	require.NoError(t, r.BatchDeleteVectors(ctx, ns, []uint64{2}))
+	require.NoError(t, r.Compact(ctx, ns))
+	require.NoError(t, r.CleanupTombstones(ctx, time.Hour))
+	require.NoError(t, r.DeleteNamespace(ctx, ns))
+
+	nodeNS, err := vs.storage.ListNamespaces(ctx)
+	require.NoError(t, err)
+	require.Empty(t, nodeNS, "home writes never reach the node-wide store")
+	require.NoError(t, r.Close())
+}
+
+func mustStorageFor(t *testing.T, vs *vectorService, tenantID string) vector.Storage {
+	t.Helper()
+	st, err := vs.storageFor(context.Background(), tenantID)
+	require.NoError(t, err)
+	return st
+}
+
+// TestTenantRoutedVectorStorage_RefusesEveryMethod checks each routed method
+// fails closed with a TenantVectorHomeError when the home cannot be reached.
+func TestTenantRoutedVectorStorage_RefusesEveryMethod(t *testing.T) {
+	ns := scopedNamespace("acme", "docs")
+	calls := map[string]func(context.Context, *tenantRoutedVectorStorage) error{
+		"upsert": func(ctx context.Context, r *tenantRoutedVectorStorage) error {
+			return r.UpsertVector(ctx, ns, &vector.VectorValue{ID: 1, Embedding: []float32{1, 0}})
+		},
+		"get": func(ctx context.Context, r *tenantRoutedVectorStorage) error {
+			_, err := r.GetVector(ctx, ns, 1)
+			return err
+		},
+		"delete": func(ctx context.Context, r *tenantRoutedVectorStorage) error { return r.DeleteVector(ctx, ns, 1) },
+		"batch upsert": func(ctx context.Context, r *tenantRoutedVectorStorage) error {
+			return r.BatchUpsertVectors(ctx, ns, []*vector.VectorValue{{ID: 1, Embedding: []float32{1, 0}}})
+		},
+		"batch delete": func(ctx context.Context, r *tenantRoutedVectorStorage) error {
+			return r.BatchDeleteVectors(ctx, ns, []uint64{1})
+		},
+		"scan metadata": func(ctx context.Context, r *tenantRoutedVectorStorage) error {
+			_, err := r.ScanByMetadata(ctx, ns, "k", "v", nil)
+			return err
+		},
+		"scan filters": func(ctx context.Context, r *tenantRoutedVectorStorage) error {
+			_, err := r.ScanByMultipleFilters(ctx, ns, nil, nil)
+			return err
+		},
+		"scan namespace": func(ctx context.Context, r *tenantRoutedVectorStorage) error {
+			_, err := r.ScanNamespace(ctx, ns, nil)
+			return err
+		},
+		"create": func(ctx context.Context, r *tenantRoutedVectorStorage) error {
+			return r.CreateNamespace(ctx, &vector.NamespaceInfo{Name: ns, Dimension: 2})
+		},
+		"update": func(ctx context.Context, r *tenantRoutedVectorStorage) error {
+			_, err := r.UpdateNamespace(ctx, ns, &vector.NamespaceUpdate{})
+			return err
+		},
+		"delete namespace": func(ctx context.Context, r *tenantRoutedVectorStorage) error { return r.DeleteNamespace(ctx, ns) },
+		"info": func(ctx context.Context, r *tenantRoutedVectorStorage) error {
+			_, err := r.GetNamespaceInfo(ctx, ns)
+			return err
+		},
+		"stats": func(ctx context.Context, r *tenantRoutedVectorStorage) error {
+			_, err := r.GetStats(ctx, ns)
+			return err
+		},
+		"next id": func(_ context.Context, r *tenantRoutedVectorStorage) error {
+			_, err := r.NextID(ns)
+			return err
+		},
+		"batch ids": func(_ context.Context, r *tenantRoutedVectorStorage) error {
+			_, err := r.BatchAllocateIDs(ns, 2)
+			return err
+		},
+		"compact": func(ctx context.Context, r *tenantRoutedVectorStorage) error { return r.Compact(ctx, ns) },
+	}
+	homes := map[string]TenantHomeResolver{
+		"no resolver":   nil,
+		"in-home fault": &routedHomes{inHomeErr: errHomeFault},
+		"resolve fault": &routedHomes{inHome: true, resolveErr: errHomeFault},
+		"nil store":     &routedHomes{inHome: true},
+	}
+	for homeName, h := range homes {
+		for callName, call := range calls {
+			t.Run(homeName+"/"+callName, func(t *testing.T) {
+				r, _ := newRoutedStorage(t, h)
+				err := call(context.Background(), r)
+				homeErr, ok := errors.AsType[*TenantVectorHomeError](err)
+				require.True(t, ok, "got %v", err)
+				require.Equal(t, "acme", homeErr.TenantID)
+			})
+		}
+	}
+}
+
+// TestVectorService_StorageForRoutesAndCaches covers the node-wide fallback,
+// the home cache and resolver replacement.
+func TestVectorService_StorageForRoutesAndCaches(t *testing.T) {
+	ctx := context.Background()
+	homes := &routedHomes{}
+	_, vs := newRoutedStorage(t, homes)
+
+	st, err := vs.storageFor(ctx, "acme")
+	require.NoError(t, err)
+	require.Same(t, vs.storage, st, "a tenant outside its home uses the node-wide store")
+
+	homes.inHome = true
+	homes.store = kvstoretest.NewGuardedMemoryStore()
+	first := mustStorageFor(t, vs, "acme")
+	require.NotSame(t, vs.storage, first)
+	require.Same(t, first, mustStorageFor(t, vs, "acme"), "the same home store is cached")
+
+	homes.store = kvstoretest.NewGuardedMemoryStore()
+	require.NotSame(t, first, mustStorageFor(t, vs, "acme"), "a replaced home store is rebuilt")
+
+	vs.SetTenantHomeResolver(nil)
+	_, err = vs.storageFor(ctx, "acme")
+	_, ok := errors.AsType[*TenantVectorHomeError](err)
+	require.True(t, ok, "got %v", err)
+
+	// noteHomeWrite ignores the node-wide store.
+	vs.noteHomeWrite(ctx, vs.storage, scopedNamespace("acme", "docs"), nil, nil)
+}
+
+// TestVectorService_RaftWritesStayOutOfTheSharedShardForIsolatedTenants: a
+// service built WithRaftNode proposes every write to the fixed vector
+// shard, on the shared node-keyed WAL. For a tenant whose vectors live in
+// an isolated home it refuses the write before proposing; a home lookup
+// that fails refuses the create too (standalone and raft); a prefix-only
+// tenant still proposes.
+func TestVectorService_RaftWritesStayOutOfTheSharedShardForIsolatedTenants(t *testing.T) {
+	ctx := tenant.WithTenantID(context.Background(), "acme")
+	newSvc := func(t *testing.T, raft bool, homes TenantHomeResolver) (*vectorService, *int) {
+		t.Helper()
+		proposals := 0
+		opts := []VectorServiceOption{WithNodeID("node-1")}
+		if raft {
+			opts = append(opts, WithRaftNode(&mockRaftNode{syncProposeFn: func(context.Context, uint64, []byte) error {
+				proposals++
+				return nil
+			}}))
+		}
+		svc, err := NewVectorService(vector.NewMemoryVectorStorage(), newVecTestLogger(), opts...)
+		require.NoError(t, err)
+		vs := svc.(*vectorService)
+		vs.SetTenantHomeResolver(homes)
+		return vs, &proposals
+	}
+
+	t.Run("raft_isolated_home_refused", func(t *testing.T) {
+		vs, proposals := newSvc(t, true, &routedHomes{inHome: true, store: kvstoretest.NewGuardedMemoryStore()})
+		_, err := vs.CreateNamespace(ctx, &CreateNamespaceRequest{Namespace: "docs", Dimension: 2})
+		var refused *RaftVectorIsolatedHomeError
+		require.ErrorAs(t, err, &refused)
+		require.Equal(t, "acme", refused.TenantID)
+		_, err = vs.DeleteNamespace(ctx, &DeleteNamespaceRequest{Namespace: "docs"})
+		require.ErrorAs(t, err, &refused)
+		require.Zero(t, *proposals, "an isolated tenant's write was proposed to the shared vector shard")
+	})
+
+	for _, raft := range []bool{false, true} {
+		name := "standalone"
+		if raft {
+			name = "raft"
+		}
+		t.Run(name+"_home_lookup_failure_refuses_create", func(t *testing.T) {
+			vs, proposals := newSvc(t, raft, &routedHomes{inHomeErr: errHomeFault})
+			_, err := vs.CreateNamespace(ctx, &CreateNamespaceRequest{Namespace: "docs", Dimension: 2})
+			var home *TenantVectorHomeError
+			require.ErrorAs(t, err, &home)
+			require.ErrorIs(t, err, errHomeFault)
+			require.Zero(t, *proposals)
+			_, err = vs.storage.GetNamespaceInfo(ctx, scopedFromContext(ctx, "docs"))
+			require.ErrorIs(t, err, vector.ErrNamespaceNotFound, "the create reached the shared store")
+		})
+	}
+
+	t.Run("raft_prefix_tenant_proposes", func(t *testing.T) {
+		vs, proposals := newSvc(t, true, &routedHomes{inHome: false})
+		_, err := vs.CreateNamespace(ctx, &CreateNamespaceRequest{Namespace: "docs", Dimension: 2})
+		var refused *RaftVectorIsolatedHomeError
+		require.False(t, errors.As(err, &refused), "a prefix tenant's raft create was refused: %v", err)
+		require.Equal(t, 1, *proposals)
+	})
+}
+
+// priorContractKVStore is a KV store implementing the atomic contract as it
+// stood before CompareAndSwap: Get, PutIfAbsent and CompareAndDelete over a
+// real in-memory store. Embedding the kvstore.KVStore INTERFACE promotes only
+// its methods, so the in-memory store's CompareAndSwap stays withheld.
+type priorContractKVStore struct {
+	kvstore.KVStore
+	mem *kvstore.MemoryKVStore
+}
+
+func (s priorContractKVStore) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	return s.mem.PutIfAbsent(ctx, key, value)
+}
+
+func (s priorContractKVStore) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	return s.mem.CompareAndDelete(ctx, key, expected)
+}
+
+// TestCreateNamespace_PriorContractStrictFloorRefusesSystemCreate pins that
+// a strict cluster floor written to a store without CompareAndSwap (the
+// pre-upgrade contract) still refuses a system-context namespace create.
+func TestCreateNamespace_PriorContractStrictFloorRefusesSystemCreate(t *testing.T) {
+	ctx := context.Background()
+	// The seeder writes the strict floor through the fenced multi-guard
+	// batch, so it runs over the guarded in-memory store; the prior-contract
+	// view shares its underlying memory store.
+	guarded := kvstoretest.NewGuardedMemoryStore()
+	mem := guarded.MemoryKVStore
+	store := priorContractKVStore{KVStore: mem, mem: mem}
+	tenants, err := tenant.NewKVTenantService(store, slog.Default())
+	if err != nil {
+		t.Fatalf("NewKVTenantService: %v", err)
+	}
+	// The floor's storage key is pkg/tenant's, so tighten it through a
+	// service over the full in-memory store; the record is the same bytes a
+	// cluster on the prior contract persisted before the upgrade.
+	seeder, err := tenant.NewKVTenantService(guarded, slog.Default())
+	if err != nil {
+		t.Fatalf("NewKVTenantService(seeder): %v", err)
+	}
+	if err := seeder.SetClusterIsolationPolicy(ctx, tenant.ClusterIsolationPolicyStrict); err != nil {
+		t.Fatalf("seed strict floor: %v", err)
+	}
+
+	svc, err := NewVectorService(newVecMockStorage(), newVecTestLogger(), WithClusterIsolationPolicyReader(tenants))
+	if err != nil {
+		t.Fatalf("NewVectorService: %v", err)
+	}
+	_, err = svc.CreateNamespace(ctx, &CreateNamespaceRequest{Namespace: "test-ns", Dimension: 128})
+	var required *TenantRequiredError
+	if !errors.As(err, &required) {
+		t.Fatalf("CreateNamespace under a stored strict floor = %v, want *TenantRequiredError", err)
 	}
 }

@@ -170,6 +170,9 @@ var dominantRules = []rule{
 	// A placement record names a path for a replica: refused, never opened;
 	// the database must be dropped and re-created.
 	as(&placement.ReplicaDataRootError{}, FailedPrecondition),
+	// The placement entry a catalog record's database id keys names another
+	// database: a drop refuses to fence it.
+	as(&placement.IdentityMismatchError{}, FailedPrecondition),
 
 	// Cluster sealing. Dominant, because the tenant and database services
 	// wrap them in their own barrier errors: a seal or clear record whose
@@ -307,6 +310,7 @@ var dataPlaneRules = []rule{
 	// audit-append on every replica of the tenant's shard yet: retry once it
 	// has, the same instruction NotLeaderError gives for a different cause.
 	as(&service.AuditFeatureNotActiveError{}, Unavailable),
+	as(&service.AuditHomeNotActiveError{}, Unavailable),
 	// A dedicated-isolation (volume/raft) tenant's audit trail is not yet
 	// routable: a healthy node declining a capability it does not implement
 	// for this tenant class, the same shape as CapabilityUnsupportedError.
@@ -556,6 +560,14 @@ var databaseRules = []rule{
 	// caller can restore.
 	as(&database.SharedStoreBarrierUnsupportedError{}, Unprocessable),
 	as(&database.BarrierOffDataPathError{}, Unprocessable),
+	as(&database.DedicatedWALOffDataPathError{}, Unprocessable),
+	// A strict tenant's database created without a dedicated WAL (phase 5
+	// G1) is refused by the tenant's isolation policy, not by the request's
+	// shape: the same request succeeds for an operator-access tenant.
+	as(&database.StrictTenantDedicatedWALRequiredError{}, FailedPrecondition),
+	// A strict tenant's request that resolves to the shared node-keyed
+	// store is refused by the same policy (G1).
+	as(&service.StrictTenantSharedStoreError{}, FailedPrecondition),
 	as(&database.InvalidConcurrencyError{}, InvalidArgument),
 	// A database configuration that fails validation is the caller's error,
 	// not the server's: each of these used to reach REST as a 500.
@@ -661,6 +673,12 @@ var placementRules = []rule{
 	// Within quota, but the cluster has no free node: retryable once capacity
 	// changes, which a quota refusal is not.
 	as(&placement.InsufficientNodesError{}, Unavailable),
+	// An isolated tenant's group needs a node outside its serving set: the
+	// serving set must grow first; a retry alone never succeeds.
+	as(&placement.ServingSetError{}, FailedPrecondition),
+	// A tenant's home group spans the cluster and a rebalance never moves
+	// it; a retry of the same move never succeeds.
+	as(&service.HomeGroupMoveError{}, FailedPrecondition),
 	as(&service.ReplicaFloorError{}, InvalidArgument),
 	as(&service.NotDedicatedRaftDatabaseError{}, InvalidArgument),
 	// The dedicated shard's leader was not stable within the wait bound.
@@ -1172,6 +1190,9 @@ var tenantRules = []rule{
 	// the compare-and-set to one that moved the policy first, leaves the
 	// store unchanged, and the caller re-reads before deciding anything.
 	as(&tenant.IsolationPolicyChangeError{}, FailedPrecondition),
+	// An isolation policy value outside the enum is the caller's input
+	// error: nothing was read or written.
+	as(&tenant.InvalidIsolationPolicyError{}, InvalidArgument),
 	// UpdateTenant lost its compare-and-swap on every attempt: other writers
 	// kept committing the record, and the caller may retry the update.
 	as(&tenant.ConcurrentUpdateError{}, Aborted),
@@ -1219,6 +1240,21 @@ var tenantRules = []rule{
 	// No data probe is wired to confirm the tenant is empty: the isolation
 	// change fails closed.
 	is(tenant.ErrTenantDataUnverifiable, Unavailable),
+	// Satisfiable by moving the databases the error names onto dedicated
+	// WALs (or dropping them) before tightening to strict.
+	as(&tenant.NodeKeyLogsError{}, FailedPrecondition),
+	// No probe is wired to list the databases on the node-keyed WAL: the
+	// tightening to strict fails closed.
+	is(tenant.ErrNodeKeyLogsUnverifiable, Unavailable),
+	// The tenant's audit chain is on the system shard, under the node key:
+	// a strict tightening, or a strict tenant's append there, is refused.
+	as(&tenant.SystemAuditRouteError{}, FailedPrecondition),
+	// No probe is wired to read the tenant's audit route: the tightening
+	// to strict fails closed.
+	is(tenant.ErrAuditRouteUnverifiable, Unavailable),
+	// A shared-store write raced a tightening to strict still in flight:
+	// retryable once the tightening commits or is abandoned.
+	is(tenant.ErrIsolationTighteningInFlight, Unavailable),
 	is(tenant.ErrTenantNotFound, NotFound),
 	as(&tenant.InvalidTenantIDError{}, InvalidArgument),
 	// A tenant ID no SPIFFE ID could carry as its trust domain.

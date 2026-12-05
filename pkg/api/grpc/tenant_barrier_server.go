@@ -382,6 +382,7 @@ func (s *tenantBarrierServer) Status(ctx context.Context, req *pb.TenantBarrierS
 		ClusterSeal:     ClusterSealToProto(st.ClusterSeal),
 		KeyFingerprint:  st.KeyFingerprint,
 		Nodes:           tenantBarrierNodesToProto(st.Nodes),
+		NodesUnreadable: st.NodesUnreadable,
 	}, nil
 }
 
@@ -393,7 +394,7 @@ func tenantBarrierNodesToProto(nodes []tenantpkg.BarrierNode) []*pb.TenantBarrie
 	}
 	out := make([]*pb.TenantBarrierNode, len(nodes))
 	for i, n := range nodes {
-		out[i] = &pb.TenantBarrierNode{Node: n.Node, Endpoints: n.Endpoints}
+		out[i] = &pb.TenantBarrierNode{Node: n.Node, Endpoints: n.Endpoints, Local: n.Local}
 	}
 	return out
 }
