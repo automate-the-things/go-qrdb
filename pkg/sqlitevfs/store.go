@@ -663,6 +663,16 @@ func (s *Store) RestoreToRevisionFrom(ctx context.Context, rev, observed int64) 
 // restoreOnce is one attempt of RestoreToRevision. A non-negative observed
 // pins the transaction's snapshot there instead of at the current revision.
 func (s *Store) restoreOnce(ctx context.Context, rev, observed int64) (int64, error) {
+	// A backend answers a read past its head with the last version at or
+	// before it, so a future target would restore whatever is current and
+	// report success; refuse it before reading, as BeginAt does.
+	current, err := s.backend.Revision(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("sqlitevfs: restore %q: %w", s.db, err)
+	}
+	if rev > current {
+		return 0, fmt.Errorf("sqlitevfs: restore %q to revision %d, ahead of the backend's revision %d", s.db, rev, current)
+	}
 	target, targetFound, err := s.readMeta(ctx, rev)
 	if err != nil {
 		return 0, err
