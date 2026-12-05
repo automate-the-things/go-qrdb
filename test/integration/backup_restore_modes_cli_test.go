@@ -22,6 +22,7 @@ func TestBackupRestore_CLI_StandaloneAndRaft(t *testing.T) {
 	backupDir := t.TempDir()
 
 	// --- raft: write, back up, refusals -------------------------------------
+<<<<<<< 8e1bd909d4e6fe49caa98ddbc4a76e7baf65fcc9
 <<<<<<< 2bef4eb6967db857ae6ee14744f35156181e5211
 	raft := startMultiProtocolNodeWithConfig(t, "mvcc", standaloneBarrierTenantYAML(t.TempDir()), "--backup-dir", backupDir)
 	raftKey := writeIntegrationKeyFile(t, raft.backupKeyDir, 0x21)
@@ -35,6 +36,11 @@ func TestBackupRestore_CLI_StandaloneAndRaft(t *testing.T) {
 	// configured "default" pool before the tenant is created.
 	createVolumePoolCLI(t, raft.cli, raft.cliArgsFor(multiProtocols[0]), "default")
 >>>>>>> b3e3766a2c34dd6034bb0963d7a20aa853d45616
+=======
+	raft := startMultiProtocolNodeWithConfig(t, "mvcc", standaloneBarrierTenantYAML(t.TempDir()), "--backup-dir", backupDir)
+	raftKey := writeIntegrationKeyFile(t, raft.backupKeyDir, 0x21)
+	raftSeed := seedEveryProto(t, raft, "raft-")
+>>>>>>> c13a78021afa1d5c20ff5dabf3b43c0a2e62f5d1
 	raftTenant := seedBarrierTenant(t, raft, multiProtocols[0], "bkr-raft")
 	var raftID string
 	for _, proto := range multiProtocols {
@@ -51,6 +57,7 @@ func TestBackupRestore_CLI_StandaloneAndRaft(t *testing.T) {
 	raft.stop(t)
 
 	// --- standalone: write, back up, refusals -------------------------------
+<<<<<<< 8e1bd909d4e6fe49caa98ddbc4a76e7baf65fcc9
 <<<<<<< 2bef4eb6967db857ae6ee14744f35156181e5211
 	sa := startStandaloneModeNodeWithConfig(t, "pebble", standaloneBarrierTenantYAML(t.TempDir()),
 		"--backup-dir", backupDir, "--backup-key-dir", raft.backupKeyDir)
@@ -61,6 +68,11 @@ func TestBackupRestore_CLI_StandaloneAndRaft(t *testing.T) {
 	saSeed := seedEveryProto(t, sa, "standalone-")
 	createVolumePoolCLI(t, sa.cli, sa.cliArgsFor(multiProtocols[0]), "default")
 >>>>>>> b3e3766a2c34dd6034bb0963d7a20aa853d45616
+=======
+	sa := startStandaloneModeNodeWithConfig(t, "pebble", standaloneBarrierTenantYAML(t.TempDir()),
+		"--backup-dir", backupDir, "--backup-key-dir", raft.backupKeyDir)
+	saSeed := seedEveryProto(t, sa, "standalone-")
+>>>>>>> c13a78021afa1d5c20ff5dabf3b43c0a2e62f5d1
 	saTenant := seedBarrierTenant(t, sa, multiProtocols[0], "bkr-standalone")
 	var saID string
 	for _, proto := range multiProtocols {
@@ -84,7 +96,10 @@ func TestBackupRestore_CLI_StandaloneAndRaft(t *testing.T) {
 	sa.stop(t)
 	assertBackupHasNoPlaintext(t, backupDir, raftTenant.value)
 	assertBackupHasNoPlaintext(t, backupDir, saTenant.value)
+<<<<<<< 8e1bd909d4e6fe49caa98ddbc4a76e7baf65fcc9
 <<<<<<< 2bef4eb6967db857ae6ee14744f35156181e5211
+=======
+>>>>>>> c13a78021afa1d5c20ff5dabf3b43c0a2e62f5d1
 	bootRestoreEmptied(t, sa, saID, false)
 	assertSeedEveryProto(t, sa, saSeed)
 	for _, proto := range multiProtocols {
