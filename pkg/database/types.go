@@ -556,6 +556,18 @@ type DatabaseObjstoreConfig struct {
 	SecretFile string `yaml:"secret_file,omitempty" json:"secret_file,omitempty"`
 }
 
+// Clone returns a deep copy (nil for nil): a database keeps its own provider
+// block, so a caller that reuses or mutates its config cannot redirect the
+// namespace a live database reclaims and releases.
+func (c *DatabaseObjstoreConfig) Clone() *DatabaseObjstoreConfig {
+	if c == nil {
+		return nil
+	}
+	out := *c
+	out.Settings = maps.Clone(c.Settings)
+	return &out
+}
+
 // Directory names a volume-isolated tenant's own Raft host keeps under
 // {DataRoot}/databases, beside that tenant's per-database directories
 // ({DataRoot}/databases/<name>). They are the single source for both the host

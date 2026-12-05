@@ -114,6 +114,7 @@ func NewDatabase(config DatabaseConfig, backend Backend, dataDir string) *Databa
 		dataDir:    dataDir,
 	}
 	db.activeBackend.Store(&backendHolder{backend: backend})
+	config.Objstore = config.Objstore.Clone()
 	db.config.Store(&config)
 	db.status.Store(StatusOpen)
 	open := make(chan struct{})
@@ -148,7 +149,9 @@ func (d *Database) BackendType() BackendType {
 
 // Config returns a copy of the database configuration.
 func (d *Database) Config() DatabaseConfig {
-	return *d.config.Load()
+	config := *d.config.Load()
+	config.Objstore = config.Objstore.Clone()
+	return config
 }
 
 // Backend returns the database backend actually used for data operations.
