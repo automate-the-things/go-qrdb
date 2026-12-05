@@ -284,7 +284,9 @@ func registerAdminGrants() {
 		// tenant's data. It stays ScopeSelf, so a tenant Admin restores only
 		// their own tenant's keys.
 		MVCCRestore,
-		MVCCMovePrefix,
+		// No mvcc:move_prefix: a move carries extra puts and deletes on
+		// caller-chosen keys, a write an Admin without kv:put and
+		// transaction:execute is not granted (docs/auth/roles.md).
 		// Database lifecycle in the Admin's own tenant (ScopeSelf;
 		// databases:barrier_status is ScopeSelfStrict). An Admin answers for
 		// its tenant's data, and under the grant rule (go-qrdb#1278) a role
