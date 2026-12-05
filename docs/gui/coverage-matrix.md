@@ -34,7 +34,13 @@ The UI reaches the backend only through the TypeScript SDK (`@qrdb/sdk`, `sdk/ty
 | AuditQuery | `query` | views/ops/AuditPage.svelte (#/ops/audit-log: filters, Load more, ?sheet=audit-<n>) | admin-audit.spec.ts dom/audit-log-roundtrip.spec.ts | *verified* |
 | AuditQuery | `verifyChain` | views/ops/AuditPage.svelte ("Verify audit chain"; desktop binding not implemented) | audit-verify-web.spec.ts sdk rest-contract.test.ts | *verified* |
 | AuditQuery | `verifyReplicatedChain` | views/ops/AuditPage.svelte ("Verify replicated chain", scoped to the tenant filter; desktop binding not implemented) | audit-verify-web.spec.ts sdk rest-contract.test.ts | *verified* |
+| SQL | `listTables` | views/user/SQLSchemaPanel.svelte views/user/SQLPrivilegesPanel.svelte (SQL Browser, Schema tab; the grant form's table list) | dom/sql-schema-privileges.spec.ts sdk sql-schema-contract.test.ts | *verified*; `SHOW FULL TABLES` over `/sql/query` (no schema route) |
+| SQL | `describeTable` | views/user/SQLSchemaPanel.svelte (pick a table: columns and indexes) | dom/sql-schema-privileges.spec.ts sdk sql-schema-contract.test.ts | *verified*; `SHOW COLUMNS` + `SHOW INDEX` over `/sql/query` |
+| SQL | `showGrants` | views/user/SQLPrivilegesPanel.svelte (Privileges tab, "Show grants") | dom/sql-schema-privileges.spec.ts sdk sql-schema-contract.test.ts | *verified*; needs raft.sm_type mvcc |
+| SQL | `grant` | views/user/SQLPrivilegesPanel.svelte (grant form, behind a ConfirmDialog naming the default-deny switch) | dom/sql-schema-privileges.spec.ts sdk sql-schema-contract.test.ts | *verified*; needs raft.sm_type mvcc |
+| SQL | `revoke` | none (the UI revokes a shown grant with `revokeGrant`) | sdk sql-schema-contract.test.ts | SDK only: the UI revokes by grant line |
+| SQL | `revokeGrant` | views/user/SQLPrivilegesPanel.svelte (Revoke per grant, behind a ConfirmDialog) | dom/sql-schema-privileges.spec.ts sdk sql-schema-contract.test.ts | *verified*; needs raft.sm_type mvcc |
 
-Rows: 26 operations, 21 *verified*, 3 by name match only (`capabilities`, `getTopology`, `health`), 2 REST only (`approveJoinRequest`, `rejectJoinRequest`: proved by the SDK contract test, since the mocked tier's desktop binding has no join-request call).
+Rows: 32 operations, 26 *verified*, 3 by name match only (`capabilities`, `getTopology`, `health`), 2 REST only (`approveJoinRequest`, `rejectJoinRequest`: proved by the SDK contract test, since the mocked tier's desktop binding has no join-request call), 1 SDK only (`revoke`: the UI revokes a shown grant with `revokeGrant`; proved by the SDK contract test).
 
-Operations not in UI: 1 (`database.updateBarrier`: the server refuses barrier changes after creation, so the settings form shows the barrier read-only). In UI without e2e: 0. Displays not in UI: 0. Displays with a partial field gap: 0.
+Operations not in UI: 2 (`database.updateBarrier`: the server refuses barrier changes after creation, so the settings form shows the barrier read-only; `sql.revoke`: the UI revokes a shown grant with `sql.revokeGrant`). In UI without e2e: 0. Displays not in UI: 0. Displays with a partial field gap: 0.
