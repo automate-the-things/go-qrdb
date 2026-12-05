@@ -144,6 +144,27 @@ Status is one of **shipped** (on main and documented), **in progress** (an open 
 |---|---|---|---|
 | desktop-gui | in progress | The Wails desktop application, under build tag `desktop`. | [desktop-gui/](desktop-gui/), [gui/README.md](gui/README.md), #1839 |
 | typescript-sdk | shipped | The `@qrdb/sdk` TypeScript client: REST and Wails transports, typed errors, contract tests. | [typescript-sdk/](typescript-sdk/) |
+| webui-data-workspace | in progress | The data workspace and databases pages (keys, collections, leases, locks, watch, transactions, indexes, SQL browser, database settings) run on the shared design system, in the browser and on the desktop. | [gui/coverage-matrix.md](gui/coverage-matrix.md), #1792 |
+| webui-kv-options | in progress | The data tab sets consistency level and write mode, put-if-absent and CAS, in the browser and on the desktop, for the shipped row key-value. | [gui/coverage-matrix.md](gui/coverage-matrix.md), #1880 |
+| webui-batch-revision | in progress | The batch tab shows the committed revision, in the browser and on the desktop, for the shipped row batch-revision. | [gui/coverage-matrix.md](gui/coverage-matrix.md), #1881 |
+| webui-index-case-insensitive | in progress | The index manager creates case-insensitive indexes, in the browser and on the desktop, for the shipped row secondary-indexes. | [gui/coverage-matrix.md](gui/coverage-matrix.md), #1882 |
+| webui-sql-schema-privileges | in progress | The SQL tab browses the schema and manages privileges, in the browser and on the desktop, for the shipped row sql. | [gui/coverage-matrix.md](gui/coverage-matrix.md), #1883 |
+| webui-embeddings | in progress | The embeddings page embeds text and lists models, in the browser and on the desktop, for the shipped row embeddings. | [gui/coverage-matrix.md](gui/coverage-matrix.md), #1884 |
+| webui-rag | in progress | The RAG page ingests documents and runs semantic queries, in the browser and on the desktop, for the shipped row rag. | [gui/coverage-matrix.md](gui/coverage-matrix.md), #1885 |
+| webui-etcd-endpoint | in progress | The database wizard enables etcd and the detail page shows its endpoint, in the browser and on the desktop, for the shipped row etcd-compatibility. | [gui/coverage-matrix.md](gui/coverage-matrix.md), #1886 |
+| webui-database-seal | in progress | Database detail seals and unseals a database, in the browser and on the desktop, for the shipped row databases. | [gui/coverage-matrix.md](gui/coverage-matrix.md), #1887 |
+| webui-desktop-metrics | in progress | The metrics page charts on the desktop, in the browser and on the desktop, for the shipped row storage-latency-observability. | [gui/coverage-matrix.md](gui/coverage-matrix.md), #1888 |
+| webui-desktop-audit-verify | in progress | The audit page verifies the chain on the desktop, in the browser and on the desktop, for the shipped row audit. | [gui/coverage-matrix.md](gui/coverage-matrix.md), #1889 |
+| webui-tenant-metadata | in progress | Tenant detail shows and edits description and metadata, in the browser and on the desktop, for the shipped row tenant-metadata-description. | [gui/coverage-matrix.md](gui/coverage-matrix.md), #1890 |
+| webui-tenant-barrier-status | in progress | The tenants page seals tenant barriers, shows status and lists deleted tenants, in the browser and on the desktop, for the shipped row multi-tenancy. | [gui/coverage-matrix.md](gui/coverage-matrix.md), #1891 |
+| webui-user-lifecycle | in progress | The users page activates, suspends and looks up accounts, in the browser and on the desktop, for the shipped row identity-rbac. | [gui/coverage-matrix.md](gui/coverage-matrix.md), #1892 |
+| webui-role-reconcile | in progress | The roles page reconciles built-in roles, in the browser and on the desktop, for the shipped row identity-rbac. | [gui/coverage-matrix.md](gui/coverage-matrix.md), #1893 |
+| webui-own-permissions | in progress | A my-permissions page lists the caller's effective permissions, in the browser and on the desktop, for the shipped row rbac-list-own-permissions. | [gui/coverage-matrix.md](gui/coverage-matrix.md), #1894 |
+| webui-abac-policies | in progress | The policies page manages ABAC policies, in the browser and on the desktop, for the shipped row iam-policy-enabled-presence. | [gui/coverage-matrix.md](gui/coverage-matrix.md), #1895 |
+| webui-delegation-policies | in progress | Tenant detail manages delegation policies, in the browser and on the desktop, for the shipped row tenant-delegation. | [gui/coverage-matrix.md](gui/coverage-matrix.md), #1896 |
+| webui-auth-factors | in progress | The auth factors page enrols and manages factors, in the browser and on the desktop, for the shipped row auth-factors. | [gui/coverage-matrix.md](gui/coverage-matrix.md), #1897 |
+| webui-recovery-keys | in progress | The seal manager generates and deletes recovery keys, in the browser and on the desktop, for the shipped row shamir-custody. | [gui/coverage-matrix.md](gui/coverage-matrix.md), #1898 |
+| webui-tenant-dek | in progress | The tenant keys page shows and rotates the DEK, in the browser and on the desktop, for the shipped row tenant-dek. | [gui/coverage-matrix.md](gui/coverage-matrix.md), #1899 |
 
 ### Remaining work
 
