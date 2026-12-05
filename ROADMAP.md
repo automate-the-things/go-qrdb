@@ -146,6 +146,8 @@ The cluster engine and database system for every project in the stack: embedded,
 - **maintenance** — the standing maintenance row: dependency updates and CI configuration, worked on `row/1708-maintenance` (owner ruling 1234); it never gates a release — [#1708](../../issues/1708) — in progress
 - **seal-store-transports** — seal store data and management verbs are embedded-only and every remote transport refuses them; seal and unseal stay on every transport; permissions on all six transports (owner ruling 1234) — [#1647](../../issues/1647), PR [#1687](../../pulls/1687), [docs/barrier-seal/](docs/barrier-seal/) — in progress
 - **credentials** — named credentials, versioned rotation; scheduled rotation policies, their transport and CLI verbs, whole-store moves; consumer go-quicbaas — [#1201](../../issues/1201), [#1185](../../issues/1185), [docs/credentials/](docs/credentials/) — in progress
+- **tenant-first-admin** — a tenant exists only with its first Admin bound: every path that creates a tenant binds its first Admin in the same atomic step or creates nothing, so no tenant is left with nobody who can grant a role in it (go-quicbaas #2963) — [#1876](../../issues/1876), [docs/identity-rbac/](docs/identity-rbac/) — in progress
+- **tenant-agent-role** — a built-in, tenant-scoped `tenant-agent` role for a Tenant Agent principal with least-privilege grants within its one tenant (go-quicbaas #2462) — [#1877](../../issues/1877), [docs/identity-rbac/](docs/identity-rbac/) — in progress
 
 ## Next
 
