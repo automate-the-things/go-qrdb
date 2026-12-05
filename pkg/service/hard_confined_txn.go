@@ -74,17 +74,17 @@ func entityTxnTouchesHardConfined(req *TransactionEntityRequest) bool {
 		return false
 	}
 	for _, c := range req.Compares {
-		if isHardConfinedKey(entityKey(c.EntityType, c.ID)) {
+		if isHardConfinedKey(EntityKey(c.EntityType, c.ID)) {
 			return true
 		}
 	}
 	for _, op := range req.Success {
-		if isHardConfinedKey(entityKey(op.EntityType, op.ID)) {
+		if isHardConfinedKey(EntityKey(op.EntityType, op.ID)) {
 			return true
 		}
 	}
 	for _, op := range req.Failure {
-		if isHardConfinedKey(entityKey(op.EntityType, op.ID)) {
+		if isHardConfinedKey(EntityKey(op.EntityType, op.ID)) {
 			return true
 		}
 	}
@@ -238,7 +238,7 @@ func (h *hardConfinedBatch) ExecuteWithMode(ctx context.Context, ops []Op, mode 
 func (h *hardConfinedBatch) ExecuteEntity(ctx context.Context, req *BatchEntityRequest) (*BatchEntityResponse, error) {
 	if req != nil {
 		for _, op := range req.Ops {
-			if key := entityKey(op.EntityType, op.ID); isHardConfinedKey(key) {
+			if key := EntityKey(op.EntityType, op.ID); isHardConfinedKey(key) {
 				return nil, &HardConfinedKeyError{Key: key}
 			}
 		}

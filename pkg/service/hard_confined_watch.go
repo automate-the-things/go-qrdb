@@ -161,7 +161,7 @@ func (w *hardConfinedFilteredWatcher) Err() error { return w.inner.Err() }
 
 func (h *hardConfinedWatch) WatchEntity(ctx context.Context, req *WatchEntityRequest) (<-chan WatchEntityEvent, error) {
 	if req != nil {
-		if key := entityKey(req.EntityType, req.ID); isHardConfinedKey(key) {
+		if key := EntityKey(req.EntityType, req.ID); isHardConfinedKey(key) {
 			return nil, &HardConfinedKeyError{Key: key}
 		}
 	}
@@ -211,7 +211,7 @@ func newHardConfinedFilteredEntityEvents(ctx context.Context, inner <-chan Watch
 				if !ok {
 					return
 				}
-				if isHardConfinedKey(entityKey(ev.EntityType, ev.ID)) {
+				if isHardConfinedKey(EntityKey(ev.EntityType, ev.ID)) {
 					continue
 				}
 				select {

@@ -232,7 +232,9 @@ func (s *TransactionService) refuseInactiveReads(successOps, failureOps []Op) er
 		return nil
 	}
 	if gated, ok := s.host.(FeatureGatedHost); ok && !gated.FeatureEnabled(s.shardID, featuregate.TransactionReads) {
-		return &feature.NotActiveError{Feature: featuregate.TransactionReads, ShardID: s.shardID}
+		// Refused before anything is proposed: nothing was stored, so a
+		// quota wrapper gives back the bytes it reserved for the writes.
+		return markNotStored(&feature.NotActiveError{Feature: featuregate.TransactionReads, ShardID: s.shardID})
 	}
 	return nil
 }
@@ -254,7 +256,7 @@ func (s *TransactionService) ExecuteEntity(ctx context.Context, req *Transaction
 		if c.ID == "" {
 			return nil, &EntityEmptyIDError{EntityType: c.EntityType}
 		}
-		key := []byte(entityKey(c.EntityType, c.ID))
+		key := []byte(EntityKey(c.EntityType, c.ID))
 		encodedCompare, err := protocol.EncodeCompare(
 			key,
 			byte(c.Target),
@@ -339,7 +341,7 @@ func encodeEntityOps(ops []TransactionEntityOp) ([][]byte, error) {
 			return nil, &InvalidEntityOpTypeError{OpType: op.Type}
 		}
 
-		key := []byte(entityKey(op.EntityType, op.ID))
+		key := []byte(EntityKey(op.EntityType, op.ID))
 		encodedOp, err := protocol.EncodeOp(protocolOp, key, op.Data, nil, 0)
 		if err != nil {
 			return nil, err

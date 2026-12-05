@@ -422,6 +422,11 @@ type HardConfinedKeyError struct {
 	Key string
 }
 
+// Is reports a confinement refusal as ErrNotStored: every decorator returns
+// it before the request reaches the inner service, so nothing was proposed
+// and a quota wrapper gives back what it reserved for the write.
+func (e *HardConfinedKeyError) Is(target error) bool { return target == ErrNotStored }
+
 // Error returns a human-readable description. A key under
 // hardConfinedWholePrefixes is reported as its confined namespace only:
 // a delegation policy's key names a tenant and a principal, which the
