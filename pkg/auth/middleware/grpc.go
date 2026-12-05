@@ -30,6 +30,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/forward"
+	"github.com/jeremyhahn/go-qrdb/pkg/clusterkeys"
 	"github.com/jeremyhahn/go-qrdb/pkg/release"
 )
 
@@ -424,6 +425,14 @@ func mapGRPCAuthError(err error) error {
 	var gap *release.GapError
 	if errors.As(err, &gap) {
 		return status.Error(codes.FailedPrecondition, gap.Error())
+	}
+	// A forward whose signed assertion names a forwarding wire version this
+	// node does not speak (or none) is a precondition too: the two nodes
+	// share no wire format on the channel, the caller's credentials are not
+	// at fault.
+	var wire *clusterkeys.WireVersionError
+	if errors.As(err, &wire) {
+		return status.Error(codes.FailedPrecondition, wire.Error())
 	}
 	return GRPCError(err, codes.Unauthenticated)
 }

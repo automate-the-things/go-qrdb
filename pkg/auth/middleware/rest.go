@@ -26,6 +26,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/internal/publicpath"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/forward"
+	"github.com/jeremyhahn/go-qrdb/pkg/clusterkeys"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/release"
 )
@@ -148,6 +149,16 @@ func (m *AuthMiddleware) RESTMiddleware(routes *RESTRouteRegistry, next http.Han
 			var gap *release.GapError
 			if errors.As(authnErr, &gap) {
 				WriteJSONError(w, http.StatusConflict, gap.Error())
+				return
+			}
+			// A forward whose signed assertion names a forwarding wire
+			// version this node does not speak (or none) is refused with
+			// 426 Upgrade Required naming the channel and both sides'
+			// versions -- never the module fallback, never the opaque 401
+			// that would blame the caller's credentials.
+			var wire *clusterkeys.WireVersionError
+			if errors.As(authnErr, &wire) {
+				WriteJSONError(w, http.StatusUpgradeRequired, wire.Error())
 				return
 			}
 			// qrdb's own authenticators produced no identity. If the matched

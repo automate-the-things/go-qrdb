@@ -23,6 +23,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"errors"
 	"io"
 	"math/big"
@@ -392,8 +393,20 @@ func TestOnBehalf_UnknownOrMissingWireVersionRefused(t *testing.T) {
 			if ran {
 				t.Fatal("handler ran for a forward with no common wire version")
 			}
-			if restRec.Code < 400 || restRec.Code == http.StatusConflict {
-				t.Fatalf("status = %d (%s); want a refusal that is not the release-gap 409", restRec.Code, restRec.Body.String())
+			// 426 Upgrade Required naming the channel and the versions --
+			// never the opaque 401 that blames the caller's credentials,
+			// never the release-gap 409.
+			if restRec.Code != http.StatusUpgradeRequired {
+				t.Fatalf("status = %d (%s); want 426 Upgrade Required", restRec.Code, restRec.Body.String())
+			}
+			var restBody struct {
+				Error string `json:"error"`
+			}
+			if jerr := json.Unmarshal(restRec.Body.Bytes(), &restBody); jerr != nil {
+				t.Fatalf("body %q: %v", restRec.Body.String(), jerr)
+			}
+			if restBody.Error != err.Error() {
+				t.Fatalf("426 body = %q; want the WireVersionError naming the channel and versions %q", restBody.Error, err.Error())
 			}
 		})
 	}
