@@ -40,19 +40,39 @@ type wtSession struct {
 	subject, tenantID string
 }
 
-// wtRecorder is a WebTransportHandler that counts and records its sessions.
+// wtRecorder is a WebTransportHandler that counts and records its sessions,
+// then closes each one.
+//
+// A recorder from newHoldingWTRecorder holds each session open until the test
+// closes hold (or the session ends) before it closes it. The session close
+// may reset the CONNECT stream with WT_SESSION_GONE, and a reset discards the
+// server's 200 HEADERS frame if it is still unsent, so a test that asserts the
+// client reads the 200 holds the session until it has read it.
 type wtRecorder struct {
 	calls    atomic.Int32
 	sessions chan wtSession
+	hold     chan struct{}
 }
 
 func newWTRecorder() *wtRecorder {
 	return &wtRecorder{sessions: make(chan wtSession, 4)}
 }
 
+// newHoldingWTRecorder returns a wtRecorder that keeps each session open
+// until the test closes its hold channel.
+func newHoldingWTRecorder() *wtRecorder {
+	return &wtRecorder{sessions: make(chan wtSession, 4), hold: make(chan struct{})}
+}
+
 func (h *wtRecorder) handle(sess *WebTransportSession, caller *auth.Identity, tenantID string) {
 	h.calls.Add(1)
 	h.sessions <- wtSession{subject: caller.Subject, tenantID: tenantID}
+	if h.hold != nil {
+		select {
+		case <-h.hold:
+		case <-sess.Context().Done():
+		}
+	}
 	_ = sess.CloseWithError(0, "")
 }
 
@@ -111,7 +131,7 @@ func dialWTHeader(t *testing.T, srv *Server, pool *x509.CertPool, path string, h
 }
 
 func TestWebTransport_AuthenticatedSessionReachesTheHandler(t *testing.T) {
-	h := newWTRecorder()
+	h := newHoldingWTRecorder()
 	srv, pool := startWTServer(t, WithWebTransportHandler(wtTestPath, h.handle))
 	status, _, err := dialWT(t, srv, pool, wtTestPath, "Bearer good")
 	if err != nil {
@@ -120,6 +140,7 @@ func TestWebTransport_AuthenticatedSessionReachesTheHandler(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("status %d, want 200", status)
 	}
+	close(h.hold)
 	select {
 	case got := <-h.sessions:
 		if got.subject != "alice" || got.tenantID != "t1" {
@@ -742,9 +763,7 @@ func TestWebTransport_PreSessionStreamFloodIsBounded(t *testing.T) {
 		link := simnet.NodeBiDiLinkSettings{Latency: time.Millisecond}
 		clientPC := n.NewEndpoint(&net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 9001}, link)
 		serverPC := n.NewEndpoint(&net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 9002}, link)
-		if err := n.Start(); err != nil {
-			t.Fatalf("simnet: %v", err)
-		}
+		// Since quic-go v0.66.0, NewEndpoint starts each link.
 		defer func() {
 			_ = clientPC.Close()
 			_ = serverPC.Close()
@@ -876,7 +895,7 @@ func TestNewWebTransportServer_ChainsConnContext(t *testing.T) {
 // refusal is the middleware's exact match, not a prefix: a path under /health
 // is authenticated, so it upgrades.
 func TestWebTransport_PathBesidePublicOneServesSessions(t *testing.T) {
-	h := newWTRecorder()
+	h := newHoldingWTRecorder()
 	srv, pool := startWTServer(t, WithWebTransportHandler("/health/wt", h.handle))
 	status, _, err := dialWT(t, srv, pool, "/health/wt", "Bearer good")
 	if err != nil {
@@ -885,6 +904,7 @@ func TestWebTransport_PathBesidePublicOneServesSessions(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("status %d, want 200", status)
 	}
+	close(h.hold)
 	select {
 	case got := <-h.sessions:
 		if got.subject != "alice" {
@@ -958,7 +978,7 @@ func rawWTConnect(t *testing.T, srv *Server, pool *x509.CertPool, hs wtHandshake
 // is reset with H3_MESSAGE_ERROR; SETTINGS_H3_DATAGRAM without
 // max_datagram_frame_size closes the connection with H3_SETTINGS_ERROR.
 func TestWebTransport_NegotiationFailureOpensNoSession(t *testing.T) {
-	h := newWTRecorder()
+	h := newHoldingWTRecorder()
 	srv, pool := startWTServer(t, WithWebTransportHandler(wtTestPath, h.handle))
 
 	// The baseline: the valid handshake opens a session, so each case below
@@ -971,6 +991,7 @@ func TestWebTransport_NegotiationFailureOpensNoSession(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the valid handshake's session never reached the handler")
 	}
+	close(h.hold)
 
 	broken := func(f func(*wtHandshake)) wtHandshake {
 		hs := validWTHandshake

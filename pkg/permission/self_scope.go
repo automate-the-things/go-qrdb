@@ -390,6 +390,7 @@ func selfScopedPermissions() []Permission {
 		UsersEnable,
 		UsersGetByCertThumbprint,
 		UsersList,
+		UsersRecordLogin,
 		UsersRead,
 		UsersSuspend,
 		UsersUnsuspend,

@@ -16,6 +16,7 @@ package errclass_test
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"testing"
 
@@ -36,6 +37,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/group"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/user"
 )
 
 // wrapped hides a sample behind one layer of wrapping, as every handler does,
@@ -271,5 +273,24 @@ func TestShardPausedIsUnavailableOnEveryTransport(t *testing.T) {
 		if got := answer(wrapped{err}); got != want {
 			t.Errorf("%s: answered %+v, want %+v", name, got, want)
 		}
+	}
+}
+
+// TestAccountNotActiveIsFailedPreconditionOnEveryTransport pins the refusal a
+// LastAuth-only UpdateUser returns for an account that cannot authenticate:
+// every transport answers it as FailedPrecondition, the same as the other
+// account-state refusals, never as Internal (go-qrdb#1775).
+func TestAccountNotActiveIsFailedPreconditionOnEveryTransport(t *testing.T) {
+	want := answer(wrapped{&user.UserDisabledError{ID: 1}})
+	if want.grpc != codes.FailedPrecondition {
+		t.Fatalf("reference refusal answered %+v, want gRPC FailedPrecondition", want)
+	}
+	for _, lc := range []user.Lifecycle{user.LifecyclePending, user.LifecycleSuspended, user.LifecycleLocked, user.LifecycleDisabled} {
+		err := fmt.Errorf("update user: %w", &user.AccountNotActiveError{ID: 7, Lifecycle: lc})
+		got := answer(wrapped{err})
+		if got != want {
+			t.Errorf("%s: answered %+v, want %+v", lc, got, want)
+		}
+		assertAgree(t, "AccountNotActiveError/"+string(lc), got)
 	}
 }

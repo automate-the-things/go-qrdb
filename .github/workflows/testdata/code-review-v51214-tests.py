@@ -280,6 +280,10 @@ class Expr:
 
     def call(self, name, args):
         n = name.lower()
+        # v5.13.0: the codex job's `if:` reads !cancelled(); no simulated run is cancelled.
+        if n == "cancelled":
+            self.used_status = True
+            return False
         if n == "always":
             self.used_status = True
             return True
@@ -354,10 +358,28 @@ def context(action, labels, code, row, label=None, draft=False, trusted="true"):
                       "review": {"outputs": {"agent": ""}}}}
 
 
+def guard_if(review):
+    """v5.13.0: the guard step's `if:` (v5.9.4's job conditions), or None."""
+    m = re.search(r"\n      - name: Check the container, the request, the head and any standing verdict\n"
+                  r"(?:        [^\n]*\n|\s*\n)*?        if: >-\n((?:          [^\n]*\n)+)", review)
+    return " ".join(line.strip() for line in m.group(1).splitlines()) if m else None
+
+
 def review_runs(src, ctx):
-    cond = key(job(src, "review"), "if")
-    v, _ = evaluate(cond, ctx)
-    return truthy(v)
+    review = job(src, "review")
+    v, _ = evaluate(key(review, "if"), ctx)
+    if not truthy(v):
+        return False
+    # v5.13.0: on GitHub the job runs on every non-draft event of a head in
+    # this repository (it is the gate too); the review itself is the guard
+    # step, whose `if:` reads this job's scope steps, else the scope job's
+    # outputs. The scope steps' outputs are the scope job's here.
+    cond = guard_if(review)
+    if cond is None:
+        return True
+    outs = ((ctx.get("needs") or {}).get("scope") or {}).get("outputs") or {}
+    gctx = dict(ctx, env={"FORGE": "github"}, steps={"code": {"outputs": outs}, "scope": {"outputs": outs}})
+    return truthy(evaluate(cond, gctx)[0])
 
 
 def gate_routes(names, labels, verdict, author=TRUSTED, fork=False):
@@ -380,7 +402,8 @@ def main():
     src = WORKFLOW.read_text()
     non_code = env_value(src, "NON_CODE_PATHS")
     row_branch = env_value(src, "ROW_BRANCH")
-    base_env = {"NON_CODE_PATHS": non_code, "ROW_BRANCH": row_branch,
+    base_env = {"NON_CODE_PATHS": non_code, "ROW_BRANCH": row_branch, "REVIEWED_PATHS": env_value(src, "REVIEWED_PATHS"),
+                "CONFIG_ONLY_EXCLUDE": env_value(src, "CONFIG_ONLY_EXCLUDE"),
                 "TRUSTED_AUTHORS": env_value(src, "TRUSTED_AUTHORS"), "TRUSTED_PR": env_value(src, "TRUSTED_PR")}
 
     # P
@@ -456,7 +479,9 @@ def main():
         rc, out, _, o = run_fake(pre + snippet + "echo WENT_ON\n", [], dict(base_env, CODE=code))
         went = "WENT_ON" in out
         check(rc == 0 and o == want and went == (not nocode), f"R2 CODE={code!r} author {author} fork={fork}: no-code approval={nocode} (got {o}, {went})")
-    env_ok = "          CODE: ${{ needs.scope.outputs.code }}\n" in review
+    # v5.13.0: on GitHub the codex job's own scope step answers first.
+    env_ok = ("          CODE: ${{ needs.scope.outputs.code }}\n" in review
+              or "          CODE: ${{ steps.code.outputs.code || needs.scope.outputs.code }}\n" in review)
     check(env_ok, "R3 the guard reads the scope job's code output")
 
     # B
@@ -476,9 +501,12 @@ def main():
     gate = run_script(step(job(src, "gate"), "Require a Codex approval of the head, or a no-review change"))
     genv = dict(base_env, REVIEWER=REVIEWER, EVENT_SHA=HEAD, BASE_SHA=BASE, BASE_REF="main", GITHUB_RUN_ID="77",
                 SCOPE_RESULT="success", REVIEW_RESULT="skipped")
-    for names in (["docs/a.md", ".github/workflows/ci.yml", "go.yaml"], ["LICENSE"]):
+    for names in (["docs/a.md", ".github/actionlint.yaml", "go.yaml"], ["LICENSE"]):
         rc, out, _, _ = run_fake(gate, gate_routes(names, (), None), dict(genv, HEAD_REF="feature/x"))
         check(rc == 0 and "no code changed" in out, f"G1 non-code {names}: the gate passes without a review (rc={rc})")
+    # v5.14.7: a workflow file is never no-code (REVIEWED_PATHS).
+    rc, out, _, _ = run_fake(gate, gate_routes(["docs/a.md", ".github/workflows/ci.yml"], (), None), dict(genv, HEAD_REF="feature/x"))
+    check(rc == 3 and "no code changed" not in out, f"G1b docs and a workflow: not exempt, fails without a review (rc={rc})")
     rc, out, _, _ = run_fake(gate, gate_routes(["main.go"], ("code-review", "task:ready"), "APPROVED"), dict(genv, HEAD_REF="feature/x"))
     check(rc == 3 and "not a SPEC row PR" in out, f"G2 code off a row branch: the gate fails and says why (rc={rc})")
     rc, out, _, _ = run_fake(gate, gate_routes(["main.go"], ("main-fix",), "APPROVED"), dict(genv, HEAD_REF="feature/x"))

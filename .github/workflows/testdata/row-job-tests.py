@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """ci.yml v1.55: the Row job (one SPEC row per pull request).
 
 The Tenant Agent's 12:47Z order (2026-11-22, ruling 1136): a pull request
@@ -68,8 +67,9 @@ def script(job):
 
 
 def shape(text, job):
-    check("if: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft }}" in job,
-          "R0 the job runs on a ready pull request only")
+    # v1.67: and never on a held run.
+    check("if: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft && needs.preflight.outputs.verdict != 'held' }}" in job,
+          "R0 the job runs on a ready pull request only, never on a held run")
     check("fromJSON(needs.preflight.outputs.runner || '\"ubuntu-latest\"')" in job and "needs: [preflight]" in job,
           "R0 the job runs on CI Gate's selected runner (hosted for a fork's head)")
     check("ref: ${{ github.event.pull_request.base.sha }}" in job and "persist-credentials: false" in job,

@@ -454,7 +454,7 @@ services and to the server, which wraps the node's sealed-window probe with
 - **Storage wrapping is conditional on `base`.** With a base backend set, the
   barrier transparently encrypts `Put` and decrypts `Get`; with `base` nil it is
   pure crypto (the go-quicraft shape used for the Raft WAL).
-- **PIN dual control**: `--so-pin` requires `--user-pin` and vice versa
+- **PIN dual control**: an SO PIN source requires a User PIN source and vice versa
   (FIPS 140-3 / PCI-DSS v4). PINs are rejected entirely under
   `--barrier-strategy=none` with a typed `PINsNotAllowedError`.
 - **Per-node key independence holds for the node barrier only.** Each node
@@ -1395,7 +1395,7 @@ key.
 | In-flight store work outlives `seal.drain_timeout` | the barrier seals anyway; `Seal` returns `*quiesce.DrainTimeoutError{Stores, Timeout}`, audited (phase `drain`) and logged at Error; a database seal still marks the database sealed and ends its streams. The admitted work is not cancelled and can still race the key wipe (see `SealWatch`) | **key: yes; in-flight work: no** |
 | Several strategies registered, none named | `ErrNoStrategySpecified` | **yes** |
 | Unknown strategy name | registry lookup error | **yes** |
-| `--so-pin` without `--user-pin` (or vice versa) | refused — dual control | **yes** |
+| an SO PIN source without a User PIN source (or vice versa) | refused — dual control | **yes** |
 | Any PIN with `--barrier-strategy=none` | `PINsNotAllowedError` | **yes** |
 | CA operation while sealed | `CAKeyNotAvailableError` | **yes** |
 | `enable-encryption` on a tenant using the shared system barrier | rejected | **yes** |
