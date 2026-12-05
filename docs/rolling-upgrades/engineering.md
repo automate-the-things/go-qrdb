@@ -149,7 +149,11 @@ code that exists only for an earlier alpha release. Q1 and Q2 are settled by con
    [Adjacent releases](#adjacent-releases).
 2. **Rollback.** Adopted: N+1 back to N is supported only while no
    feature that N+1 introduced has been activated. After activation, the N
-   binary refuses to start (`UnsupportedFeatureError`). Tested by T3 and T4.
+   binary refuses to start (`UnsupportedFeatureError`), before any Raft
+   shard starts, from the activation ledger in its data directory
+   (`featuregate.LedgerFile`, written by the N+1 gate before it enables a
+   feature), so it applies none of the feature's log entries. Tested by T3
+   and T4.
 3. **The go-quicraft seam.** Open; go-quicraft decides, with the owner. The
    Raft wire version is pinned at 1 for pre-release. Recommendation: a seam
    issue in go-quicraft lifts the pin and bumps `WireVersion` per release that

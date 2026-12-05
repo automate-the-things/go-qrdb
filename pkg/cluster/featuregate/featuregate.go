@@ -438,6 +438,11 @@ type Config struct {
 
 	// Logger overrides slog.Default.
 	Logger *slog.Logger
+
+	// LedgerDir is the node's data directory, which holds the activation
+	// ledger (LedgerFile). The gate records a feature there before it
+	// enables it; empty records nothing (a gate with no data directory).
+	LedgerDir string
 }
 
 // viewKey identifies one advertisement: the store it came from and the node
@@ -460,6 +465,12 @@ type Gate struct {
 	// activated holds one flag per supported feature; a feature this binary
 	// does not implement has no flag and is never enabled.
 	activated map[feature.Feature]*atomic.Bool
+
+	// ledgerDir holds the activation ledger; ledgerMu serialises its
+	// writes. A flag in activated is set only after its feature is in the
+	// ledger (recordLedger).
+	ledgerDir string
+	ledgerMu  sync.Mutex
 
 	// view is the current advertisement snapshot across every store the
 	// gate follows, replaced whole.
@@ -578,6 +589,7 @@ func New(cfg Config) (*Gate, error) {
 		members:     cfg.Members,
 		refresh:     cfg.RefreshInterval,
 		logger:      cfg.Logger,
+		ledgerDir:   cfg.LedgerDir,
 		activated:   make(map[feature.Feature]*atomic.Bool, len(supported)),
 		fenceStop:   make(chan struct{}),
 		proposeMu:   newCtxLock(),
@@ -1815,7 +1827,9 @@ func (g *Gate) adoptApplied(ctx context.Context, kv ActivationKV) {
 // not implement. It logs each feature it is first to enable, so every node
 // logs each activation exactly once whichever path learns of it: activate,
 // a linearizable refresh, or a replica's applied record read while its
-// leader is unreachable.
+// leader is unreachable. A feature is recorded in the activation ledger
+// before it is enabled; a ledger that cannot be written leaves it disabled
+// and returns the *LedgerError, and the next refresh tries again.
 func (g *Gate) adopt(features []feature.Feature) error {
 	for _, f := range features {
 		flag, ok := g.activated[f]
@@ -1824,11 +1838,28 @@ func (g *Gate) adopt(features []feature.Feature) error {
 			g.refusal.Store(refusal)
 			return refusal
 		}
+		if flag.Load() {
+			continue
+		}
+		if err := g.recordLedger(f); err != nil {
+			return err
+		}
 		if flag.CompareAndSwap(false, true) {
 			g.logger.Info("feature gate: feature activation observed", "feature", string(f))
 		}
 	}
 	return nil
+}
+
+// recordLedger records f in the activation ledger under the gate's
+// LedgerDir; see LedgerFile. A gate without one records nothing.
+func (g *Gate) recordLedger(f feature.Feature) error {
+	if g.ledgerDir == "" {
+		return nil
+	}
+	g.ledgerMu.Lock()
+	defer g.ledgerMu.Unlock()
+	return RecordActivated(g.ledgerDir, f)
 }
 
 // ActivationsLoaded reports whether CheckActivated has read the cluster's
@@ -2282,6 +2313,12 @@ func (g *Gate) activate(ctx context.Context, kv ActivationKV) {
 		stored, err := kv.PutIfAbsent(ctx, ActivationPrefix+string(f), value)
 		if err != nil {
 			g.logger.Warn("feature gate: activation not recorded; retrying on refresh",
+				"feature", string(f), "error", err)
+			continue
+		}
+		if err := g.recordLedger(f); err != nil {
+			g.logger.Error("feature gate: activation not recorded in the ledger; "+
+				"the feature stays disabled on this node until a refresh records it",
 				"feature", string(f), "error", err)
 			continue
 		}

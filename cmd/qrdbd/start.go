@@ -1877,7 +1877,7 @@ func runStart(f *startFlags) (err error) {
 					return err
 				}
 				host = h
-				gate, gerr := raftbackend.NewFeatureGate(host, f.replicaID, shard.ShardKV)
+				gate, gerr := raftbackend.NewFeatureGate(host, f.replicaID, shard.ShardKV, f.dataDir)
 				if gerr != nil {
 					_ = shutdownNode(host)
 					return gerr
@@ -3628,6 +3628,14 @@ func initializeNode(ctx context.Context, f *startFlags, bundle *TLSBundle, compl
 		"sm_backend", f.smBackend,
 		"discovery", f.discoveryMethod,
 	)
+
+	// A binary that lacks a feature this node has seen activated refuses
+	// here, before any shard starts: its state machine would refuse that
+	// feature's log entries as an absent capability and advance past them,
+	// and the replica would diverge (featuregate.LedgerFile).
+	if err := featuregate.CheckLedger(f.dataDir); err != nil {
+		return nil, err
+	}
 
 	// Resolve the state machine factory. Use the pre-built factory if
 	// one was injected (e.g. with subsystem options), otherwise look

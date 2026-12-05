@@ -90,8 +90,9 @@ func WithFeatureGate(gate *featuregate.Gate) Option {
 // NewFeatureGate returns the feature gate for the groups of host, whose
 // system-shard replica is replicaID on systemShardID -- or nil when host has
 // no transport: its groups hold only this process, so every replica runs
-// this binary and needs no gate.
-func NewFeatureGate(host *quicraft.Host, replicaID, systemShardID uint64) (*featuregate.Gate, error) {
+// this binary and needs no gate. dataDir is the node's data directory, where
+// the gate keeps its activation ledger (featuregate.LedgerFile).
+func NewFeatureGate(host *quicraft.Host, replicaID, systemShardID uint64, dataDir string) (*featuregate.Gate, error) {
 	if host.NodeIdentity() == "" {
 		return nil, nil
 	}
@@ -99,6 +100,7 @@ func NewFeatureGate(host *quicraft.Host, replicaID, systemShardID uint64) (*feat
 		Self:          featuregate.Self{ReplicaID: replicaID},
 		SystemShardID: systemShardID,
 		Members:       featuregate.HostMembership(host),
+		LedgerDir:     dataDir,
 	})
 }
 

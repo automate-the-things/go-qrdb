@@ -2477,7 +2477,7 @@ func (n *Node) completeClusteredBoot(ctx context.Context, pending *pendingCluste
 		database.WithDefaults(clusteredDatabaseDefaults(pending.cfg)))
 	n.dbManager = dbManager
 
-	gate, err := raftbackend.NewFeatureGate(host, pending.cfg.Raft.ReplicaID, shard.ShardKV)
+	gate, err := raftbackend.NewFeatureGate(host, pending.cfg.Raft.ReplicaID, shard.ShardKV, pending.cfg.Raft.DataDir)
 	if err != nil {
 		_ = host.Close()
 		_ = dbManager.Close()
@@ -3641,7 +3641,7 @@ func NewClusteredNode(ctx context.Context, cfg *qrdbconfig.Config, members map[u
 	}
 	n.host = host
 
-	gate, err := raftbackend.NewFeatureGate(host, cfg.Raft.ReplicaID, shard.ShardKV)
+	gate, err := raftbackend.NewFeatureGate(host, cfg.Raft.ReplicaID, shard.ShardKV, cfg.Raft.DataDir)
 	if err != nil {
 		_ = host.Close()
 		return nil, &HostCreateError{Err: err}
@@ -5454,6 +5454,14 @@ func buildClusteredHost(
 	}
 	if events != nil {
 		hostCfg.EventListener = events.Listener()
+	}
+
+	// A binary that lacks a feature this node has seen activated refuses
+	// before the shard starts: its state machine would refuse that
+	// feature's log entries as an absent capability and advance past them,
+	// and the replica would diverge (featuregate.LedgerFile).
+	if err := featuregate.CheckLedger(cfg.Raft.DataDir); err != nil {
+		return nil, nil, err
 	}
 
 	// A caller that has given up gets its cancellation, not a host: building
