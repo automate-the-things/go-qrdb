@@ -25,6 +25,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
+	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
 )
 
@@ -202,6 +203,138 @@ func TestAdminShardDefaults_SystemShardKeepsSharedLessorAndHub(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestAdminShardDefaults_SystemShardRestartAfterAdminShard: an admin
+// StartShard of shard 7 followed by an admin StopShard plus StartShard of
+// the system shard goes through one admin factory. The invariant: the
+// admin-started shard never shares or restores over the system shard's
+// lessor or hub, and the restarted system shard comes back on its own
+// (the node's) lessor and hub, with the leases and bindings it had.
+func TestAdminShardDefaults_SystemShardRestartAfterAdminShard(t *testing.T) {
+	const sysTTL, adminTTL = 30, 77
+	for _, smType := range []string{"pebble", "mvcc"} {
+		t.Run(smType, func(t *testing.T) {
+			lr := lease.NewLessor()
+			hub := watch.NewHub()
+			t.Cleanup(hub.Close)
+			f := newAdminShardFlagsWithHub(t, smType, lr, hub)
+			createFn, _ := adminShardDefaults(f)
+			sysDir := t.TempDir()
+
+			// The running system shard holds a lease with key k bound to it,
+			// written through its own state machine to its own directory.
+			first, ok := createFn(adminTestSystemShardID, 1).(adminShardMachine)
+			if !ok {
+				t.Fatal("the admin factory built no on-disk system shard with a lessor")
+			}
+			if _, err := first.Open(context.Background(), sysDir, make(chan struct{})); err != nil {
+				t.Fatalf("system shard: open: %v", err)
+			}
+			sysLease := applyAdminShardCmd(t, first, 1, mustAdminCmd(t)(protocol.EncodeLeaseGrant(sysTTL))).Value
+			applyAdminShardCmd(t, first, 2, mustAdminCmd(t)(protocol.EncodeMVCCPut([]byte("k"), []byte("v"), int64(sysLease))))
+			if got := lr.LeaseOf([]byte("k")); got != int64(sysLease) {
+				t.Fatalf("system shard: key k on lease %d, want %d", got, sysLease)
+			}
+
+			// Admin StartShard of shard 7, which grants a lease of its own.
+			admin := openAdminShard(t, f, 7)
+			if admin.Lessor() == nil || admin.Lessor() == lr {
+				t.Fatal("admin shard 7 shares the system shard's lessor, or has none")
+			}
+			applyAdminShardCmd(t, admin, 1, mustAdminCmd(t)(protocol.EncodeLeaseGrant(adminTTL)))
+
+			// Admin StopShard plus StartShard of the system shard.
+			if err := first.Close(context.Background()); err != nil {
+				t.Fatalf("system shard: close: %v", err)
+			}
+			sys, ok := createFn(adminTestSystemShardID, 1).(adminShardMachine)
+			if !ok {
+				t.Fatal("the admin factory built no on-disk system shard on restart")
+			}
+			if _, err := sys.Open(context.Background(), sysDir, make(chan struct{})); err != nil {
+				t.Fatalf("system shard: reopen: %v", err)
+			}
+			t.Cleanup(func() { _ = sys.Close(context.Background()) })
+
+			if sys.Lessor() != lr {
+				t.Fatal("the system shard restarted after admin shard 7 has a lessor other than the node's")
+			}
+			if admin.Lessor() == lr {
+				t.Fatal("restarting the system shard put admin shard 7 on the node lessor")
+			}
+			if got := lr.LeaseOf([]byte("k")); got != int64(sysLease) {
+				t.Fatalf("the system shard restart lost its binding: key k on lease %d, want %d", got, sysLease)
+			}
+			sysLeases := adminShardLeases(t, sys)
+			if len(sysLeases) != 1 || sysLeases[0].ID != int64(sysLease) || sysLeases[0].GrantedTTL != sysTTL {
+				t.Fatalf("the restarted system shard lists %+v; want only its own lease %d (ttl %d), none of shard 7's", sysLeases, sysLease, sysTTL)
+			}
+			adminLeases := adminShardLeases(t, admin)
+			if len(adminLeases) != 1 || adminLeases[0].GrantedTTL != adminTTL {
+				t.Fatalf("admin shard 7 lists %+v after the system shard restart; want only its own lease (ttl %d)", adminLeases, adminTTL)
+			}
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			w, err := hub.Watch(ctx, "sys-key")
+			if err != nil {
+				t.Fatalf("Watch: %v", err)
+			}
+			defer func() { _ = w.Close() }()
+			putCmd, err := kv.EncodePut([]byte("sys-key"), []byte("v"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			results := make([]sm.Result, 1)
+			if err := sys.Update(ctx, []sm.Entry{{Index: 3, Cmd: putCmd}}, results); err != nil {
+				t.Fatalf("Update: %v", err)
+			}
+			select {
+			case resp := <-w.Events():
+				if len(resp.Events) != 1 || string(resp.Events[0].Kv.Key) != "sys-key" {
+					t.Fatalf("watch on the node hub got %+v; want one put of sys-key", resp.Events)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("a write on the restarted system shard never reached the node watch hub")
+			}
+		})
+	}
+}
+
+// mustAdminCmd fails the test when encoding a command fails.
+func mustAdminCmd(t *testing.T) func([]byte, error) []byte {
+	return func(cmd []byte, err error) []byte {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cmd
+	}
+}
+
+// applyAdminShardCmd applies one command at index on machine and fails the
+// test on an apply error or an error result.
+func applyAdminShardCmd(t *testing.T, machine adminShardMachine, index uint64, cmd []byte) sm.Result {
+	t.Helper()
+	results := make([]sm.Result, 1)
+	if err := machine.Update(context.Background(), []sm.Entry{{Index: index, Cmd: cmd}}, results); err != nil {
+		t.Fatalf("Update(%d): %v", index, err)
+	}
+	if len(results[0].Data) != 0 {
+		t.Fatalf("Update(%d): error result %q", index, results[0].Data)
+	}
+	return results[0]
+}
+
+// adminShardLeases lists the leases machine's state machine reads.
+func adminShardLeases(t *testing.T, machine adminShardMachine) []*lease.Lease {
+	t.Helper()
+	got, err := machine.Lookup(context.Background(), lease.LeasesQuery{})
+	if err != nil {
+		t.Fatalf("Lookup(leases): %v", err)
+	}
+	return got.([]*lease.Lease)
 }
 
 // TestBuildAdminShardCreateFunc_RequiresSystemFactory: without the system

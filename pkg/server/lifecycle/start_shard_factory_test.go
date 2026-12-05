@@ -92,6 +92,46 @@ func TestBuildServices_StartShardWithFactory(t *testing.T) {
 	}
 }
 
+// TestBuildServices_SystemShardRestartsAfterAdminShard runs the admin
+// sequence the qrdbd factory guards (cmd/qrdbd
+// TestAdminShardDefaults_SystemShardRestartAfterAdminShard proves the
+// lessor and hub split): AdminService StartShard of a shard, then
+// StopShard plus StartShard of the system shard through the same
+// configured factory. The system shard comes back readable on its own and
+// the admin-started shard keeps serving.
+func TestBuildServices_SystemShardRestartsAfterAdminShard(t *testing.T) {
+	n, c := raftAdminNode(t, true)
+	ctx := context.Background()
+	const id = shard.SystemMin + 9
+	members := map[uint64]string{1: c.Addrs[0]}
+
+	if err := n.Admin.StartShard(ctx, &service.StartShardRequest{ShardID: id, ReplicaID: 1, Members: members}); err != nil {
+		t.Fatalf("StartShard(%d): %v", id, err)
+	}
+	c.WaitReadable(t, id, c.Hosts[0])
+
+	if err := n.Admin.StopShard(ctx, shard.ShardKV); err != nil {
+		t.Fatalf("StopShard(system %d): %v", shard.ShardKV, err)
+	}
+	if err := n.Admin.StartShard(ctx, &service.StartShardRequest{ShardID: shard.ShardKV, ReplicaID: 1, Members: members}); err != nil {
+		t.Fatalf("StartShard(system %d) after admin shard %d: %v", shard.ShardKV, id, err)
+	}
+	c.WaitReadable(t, shard.ShardKV, c.Hosts[0])
+	c.WaitReadable(t, id, c.Hosts[0])
+
+	topo, err := n.Admin.GetTopology(ctx)
+	if err != nil {
+		t.Fatalf("GetTopology: %v", err)
+	}
+	seen := map[uint64]bool{}
+	for _, s := range topo.Shards {
+		seen[s.ShardID] = true
+	}
+	if !seen[shard.ShardKV] || !seen[id] {
+		t.Fatalf("topology %+v after the system shard restart; want system shard %d and admin shard %d", topo.Shards, shard.ShardKV, id)
+	}
+}
+
 // TestBuildServices_StartShardWithoutFactory: a composer that passes no
 // factory (a standalone composer's shape) leaves StartShard refusing with
 // NoStateMachineFactoryError.
