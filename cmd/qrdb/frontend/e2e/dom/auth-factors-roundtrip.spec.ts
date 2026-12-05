@@ -109,7 +109,7 @@ test("auth factors enrol, relabel, rotate and revoke round-trip (UI ↔ live dae
   page.on("pageerror", (err) => errors.push(err.message));
 
   const created = await request.post(`${adminUrl}/users`, {
-    data: { username: USERNAME, tenant_id: "system", role_ids: [] },
+    data: { username: USERNAME, email: `${USERNAME}@example.test`, tenant_id: "system", role_ids: [] },
   });
   const createdText = await created.text();
   expect(created.ok(), `POST /users: ${created.status()} ${createdText}`).toBeTruthy();
