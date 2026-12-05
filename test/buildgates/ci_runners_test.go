@@ -155,14 +155,14 @@ var reviewRunnerLabels = map[string]string{"codex": reviewJob, "qwen": "review-o
 
 // ruling862Jobs are the only ci.yml jobs ruling862RunsOn may route: the
 // ruling 862 legs that load no toolchain image on the pool (DS-10476), and
-// the coverage, test-tags, test-sdk and fips legs, which gate sudo and the
+// the coverage, test-tags and fips legs, which gate sudo and the
 // cache to github-hosted runners and clean up on self-hosted ones (Infra
 // r2027, Tenant Agent 20:27Z 11-30: the hosted slots go to the reviews).
 // localWorkflowPrefix is the uses: of a job calling a reusable workflow of
 // this repository (ci-template v1.80: nightly.yml calls scans.yml).
 const localWorkflowPrefix = "./.github/workflows/"
 
-var ruling862Jobs = []string{"coverage-merge", "test-clusterproof", "coverage-fts", "coverage", "test-tags", "test-sdk", "fips"}
+var ruling862Jobs = []string{"coverage-merge", "test-clusterproof", "coverage-fts", "coverage", "test-tags", "fips"}
 
 // releaseLabel is the release pool's runner label, which no job may name.
 const releaseLabel = "release"
@@ -184,9 +184,26 @@ var giteaOnlyJobs = map[string]map[string]bool{
 // re-runs a held CI run through the
 // GitHub Actions API, so the template keeps it off other forges. Any other
 // job, or another if: on this one, is refused.
+//
+// ci-template v1.81 adds two more, verbatim from the handbook template:
+// failure-issue.yml v1's issue job files the failed-run issue through the
+// GitHub issues API, and pr-closed.yml v1's cancel job cancels a closed pull
+// request's runs through the GitHub Actions API. Both keep the github.com
+// guard of the template.
 var githubOnlyJobs = map[string]map[string]string{
-	"automerge.yml": {"restart-held": restartHeldIf},
+	"automerge.yml":     {"restart-held": restartHeldIf},
+	"failure-issue.yml": {"issue": failureIssueWorkflowIf},
+	"pr-closed.yml":     {"cancel": prClosedCancelIf},
 }
+
+// failureIssueWorkflowIf is failure-issue.yml v1's issue job if:
+// (ci-template v1.81): github.com only, and never on a pull_request,
+// pull_request_target or merge_group run.
+const failureIssueWorkflowIf = "${{ github.server_url == 'https://github.com' && github.event_name != 'pull_request' && " +
+	"github.event_name != 'pull_request_target' && github.event_name != 'merge_group' }}"
+
+// prClosedCancelIf is pr-closed.yml v1's cancel job if: (ci-template v1.81).
+const prClosedCancelIf = "${{ github.server_url == 'https://github.com' }}"
 
 // restartHeldIf is automerge v13.7's restart-held if: (v13.6's), as the folded
 // scalar reads (its more-indented lines keep their line breaks): the
@@ -693,7 +710,9 @@ func TestCIServerURLAbsentFromCI(t *testing.T) {
 	// pull request run (v1.67), which reads the live PR on github.com only.
 	// ci-template v1.78 names it in template-harness's runs-on
 	// (templateHarnessRunsOn, exact), which template-harness-tests.py pins.
-	// Those five are stripped; any other server_url fails.
+	// ci-template v1.81 names it in the failure-issue job's `if:`
+	// (failureIssueIf, exact), which keeps the issue filing on github.com.
+	// Those six are stripped; any other server_url fails.
 	body := readCIBody(t)
 	if i := strings.Index(body, runnerLabelsStep); i >= 0 {
 		if end := strings.Index(body[i:], "\n          PY\n"); end >= 0 {
@@ -702,6 +721,7 @@ func TestCIServerURLAbsentFromCI(t *testing.T) {
 	}
 	body = strings.Replace(body, "runs-on: "+preflightRunsOn, "", 1)
 	body = strings.Replace(body, "runs-on: "+templateHarnessRunsOn, "", 1)
+	body = strings.Replace(body, "\n    if: "+failureIssueIf+"\n", "\n", 1)
 	for _, step := range []string{holdStep, runnerSelectStep} {
 		if i := strings.Index(body, step); i >= 0 {
 			if end := strings.Index(body[i:], "\n      - "); end >= 0 {
@@ -1053,12 +1073,23 @@ func TestRunnerProblems_Exemptions(t *testing.T) {
 	if p, _ := runnerProblems("automerge.yml", []byte(held("restart-held", restartHeldIf))); len(p) != 0 {
 		t.Errorf("automerge.yml's restart-held keeps its pinned guard, got %v", p)
 	}
+	if p, _ := runnerProblems("pr-closed.yml", []byte(held("cancel", prClosedCancelIf))); len(p) != 0 {
+		t.Errorf("pr-closed.yml's cancel keeps its pinned guard (ci-template v1.81), got %v", p)
+	}
+	if p, _ := runnerProblems("failure-issue.yml", []byte(held("issue", failureIssueWorkflowIf))); len(p) != 0 {
+		t.Errorf("failure-issue.yml's issue keeps its pinned guard (ci-template v1.81), got %v", p)
+	}
 	for _, c := range []struct{ file, job, cond string }{
 		{"automerge.yml", "sweep", restartHeldIf},
 		{ciFile, "restart-held", restartHeldIf},
 		{"nightly.yml", "restart-held", restartHeldIf},
 		{"automerge.yml", "restart-held", "github.server_url == 'https://github.com'"},
 		{"automerge.yml", "restart-held", "github.server_url != 'https://github.com' && " + restartHeldIf},
+		// ci-template v1.81's pins hold only on their own workflow and job.
+		{"pr-closed.yml", "sweep", prClosedCancelIf},
+		{ciFile, "cancel", prClosedCancelIf},
+		{"failure-issue.yml", "cancel", failureIssueWorkflowIf},
+		{"failure-issue.yml", "issue", prClosedCancelIf},
 	} {
 		if p, _ := runnerProblems(c.file, []byte(held(c.job, c.cond))); len(p) == 0 {
 			t.Errorf("%s job %s with if: %q passed", c.file, c.job, c.cond)

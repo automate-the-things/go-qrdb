@@ -71,6 +71,16 @@ func TestCIDraftSkip_EveryJobButGateSkipsOnDraft(t *testing.T) {
 			}
 			continue
 		}
+		if name == failureIssueJob {
+			// ci-template v1.81: failure-issue runs only on a schedule run
+			// (the handbook template's if: carries no draft clause), so a
+			// pull_request run, draft or not, never runs it. Its if: is
+			// pinned verbatim, which holds the schedule-only term.
+			if job.If != failureIssueIf || !strings.Contains(job.If, "github.event_name == 'schedule'") {
+				t.Errorf("job %s: if: %q; want %q, schedule runs only (ci-template v1.81, ruling 214)", name, job.If, failureIssueIf)
+			}
+			continue
+		}
 		if !strings.Contains(job.If, draftSkipCondition) {
 			t.Errorf("job %s: if: %q lacks %q (ruling 214)", name, job.If, draftSkipCondition)
 		}

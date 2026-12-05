@@ -422,6 +422,11 @@ var commitStagedHook func() error
 
 var updateUnlockedHook func(*MVCCStateMachine)
 
+// mvccUpdateAdmittedHook is a test seam, nil in production: it runs in
+// Update once the seal watch has admitted the update, before any entry is
+// applied, so a test can close the seal gate between admission and apply.
+var mvccUpdateAdmittedHook func()
+
 // commitAdmitted commits the batch unless its admission was refused, which
 // is the batch's write failure.
 func (s *MVCCStateMachine) commitAdmitted(entries []sm.Entry, results []sm.Result, adm *pebbleStorage.Admission, admErr error) (committedBatch, error) {
@@ -581,14 +586,13 @@ func (s *MVCCStateMachine) publish(b committedBatch, adm *pebbleStorage.Admissio
 // reading.
 func (s *MVCCStateMachine) commit(entries []sm.Entry, results []sm.Result, adm *pebbleStorage.Admission) (committedBatch, error) {
 	// The batch stages, reads and commits under the update's admission.
+	// The engine's committed-state reads (a verifiable-log checkpoint's
+	// table lookup) go through the same admitted view (#1804).
 	view := admittedView(s.storage, adm)
 	batch := view.Batch()
 	defer func() { _ = batch.Close() }()
 
-	// The handlers' committed reads (the verifiable log's tree) go through
-	// the same admitted view, not the engine's public store: a gate closing
-	// mid-update would refuse those and halt apply (go-qrdb#1804).
-	notifications, vectorEffects, err := s.engine.UpdateEntriesAdmitted(batch, view, entries, results)
+	notifications, vectorEffects, err := s.engine.UpdateEntriesWith(view, batch, entries, results)
 	if err != nil {
 		return committedBatch{}, err
 	}
@@ -683,11 +687,6 @@ func (s *MVCCStateMachine) Lookup(ctx context.Context, query interface{}) (inter
 // mvccLookupAdmittedHook, when set by a test, runs in Lookup once the lookup
 // is admitted and before it reads.
 var mvccLookupAdmittedHook func()
-
-// mvccUpdateAdmittedHook, when set by a test, runs in MVCCStateMachine.Update
-// once the update is admitted and before it stages anything. Nil in
-// production.
-var mvccUpdateAdmittedHook func()
 
 // beginScan acquires the current view for a full-state scan and joins scans,
 // so Close waits for the scan before it closes the database. The caller holds

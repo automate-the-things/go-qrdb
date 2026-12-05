@@ -240,6 +240,16 @@ type Admission struct {
 type admissionState struct {
 	w    *SealWatch
 	done atomic.Bool
+	// ep is the watch's episode when Admit admitted the operation, which
+	// had not begun then: once it begins the barrier has sealed under the
+	// operation, and writes through the admission are refused for good,
+	// even after a resume ends the episode. Nil only for an admission not
+	// made by Admit, whose writes are refused.
+	ep *sealEpisode
+	// commit is set once a view of the admission has opened the admitted
+	// operation's batch: the one batch whose commit the admission covers
+	// (see claimCommit).
+	commit atomic.Bool
 }
 
 // newAdmission returns an admission of w sharing one release flag.
@@ -274,11 +284,26 @@ func (w *SealWatch) Admit() (*Admission, error) {
 	if err := w.lease.Acquire(); err != nil {
 		return nil, &SealedError{Err: ErrBarrierSealed}
 	}
+	// A sealed episode refuses here without the lock, which observe holds
+	// while it logs the episode's first error.
 	if err := w.Check(); err != nil {
 		w.lease.Release()
 		return nil, err
 	}
-	return newAdmission(w), nil
+	// Bind the admission to the current episode, then check again: an
+	// episode that begins after the capture refuses the admission's writes,
+	// and one that began and ended before it is no concern of this
+	// operation.
+	w.mu.Lock()
+	ep := w.episode
+	w.mu.Unlock()
+	if err := w.Check(); err != nil {
+		w.lease.Release()
+		return nil, err
+	}
+	a := newAdmission(w)
+	a.st.ep = ep
+	return a, nil
 }
 
 // Done ends the admitted operation and releases its lease. A second Done
@@ -308,6 +333,41 @@ func (a *Admission) Readable() error {
 // live reports whether a is an admission whose Done has not run.
 func (a *Admission) live() bool {
 	return a != nil && a.st != nil && !a.st.done.Load()
+}
+
+// writable is the seal check a write made for the admitted operation
+// passes: Readable's, and the episode the operation was admitted in must not
+// have begun. A sealed episode that began after Admit, even one a resume has
+// since ended, refuses every later write of the operation with its cause:
+// the barrier sealed under the operation, so the drain no longer covers its
+// writes. A nil *Admission refuses nothing.
+func (a *Admission) writable() error {
+	if a == nil || a.st == nil {
+		return nil
+	}
+	if err := a.Readable(); err != nil {
+		return err
+	}
+	ep := a.st.ep
+	if ep == nil {
+		return &SealedError{Err: ErrBarrierSealed}
+	}
+	select {
+	case <-ep.c:
+		return ep.err()
+	default:
+		return nil
+	}
+}
+
+// claimCommit reports whether the batch being opened through a view of a is
+// the admitted operation's own commit: the first batch any view of the live
+// admission opens, which is the update the admission was taken for (an
+// Update's apply batch, opened before anything else writes under it). Every
+// later batch, and every write outside a batch, is not that commit, and is
+// admitted as a public write is. A nil or ended admission claims nothing.
+func (a *Admission) claimCommit() bool {
+	return a.live() && a.st.commit.CompareAndSwap(false, true)
 }
 
 // Close removes the store's lease from the barrier's quiesce gate; call it
@@ -395,13 +455,15 @@ func (w *SealWatch) observe(err error) bool {
 		w.suppressed++
 		return true
 	}
-	// Publish the cause before logging, so a read refuses at once even
-	// while a slow logger blocks; wake waiters only after the log line, so
-	// a Flush the announcement wakes returns with the episode logged.
+	// Publish the cause and begin the episode together, before logging: a
+	// read refuses and a Flush waiting on the episode returns its cause at
+	// once, even while a slow logger blocks. A waiter woken by the close
+	// reads the cause written just before it, so none runs ahead of the
+	// cause, and none waits behind the log line.
 	w.episode.cause = err
 	w.cause.Store(&SealedError{Err: err})
-	w.logger.Errorf("background error: %s; flushes and compactions stop until the barrier is unsealed", err)
 	close(w.episode.c)
+	w.logger.Errorf("background error: %s; flushes and compactions stop until the barrier is unsealed", err)
 	return true
 }
 

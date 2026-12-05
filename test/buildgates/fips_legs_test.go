@@ -1,15 +1,19 @@
 // fips_legs_test.go is the gate over CI's FIPS 140-3 legs (#1230).
 //
 // ci.yml's `fips` job runs the two unit suites, `make test` and `make
-// test-sdk`, under GODEBUG=fips140=only as parallel matrix legs, one per name
-// in the Makefile's FIPS_LEGS, each `make test-fips-leg FIPS_LEG=<leg>`. The
-// job is the evidence the product is FIPS-clean only while the legs together
-// are exactly both suites, so this gate fails when:
+// test-sdk`, under GODEBUG=fips140=only as parallel matrix shards, one per
+// name in the Makefile's FIPS_LEGS, each `make test-fips-leg FIPS_LEG=<shard>`
+// running its share of `make -s print-fips-packages`, each package whole.
+// The job is the evidence the product is FIPS-clean only while the shards
+// together are exactly both suites (sharded, not narrowed: Tenant 12:55Z
+// review of #1902), so this gate fails when:
 //
-//   - a package of either suite is in no leg, or in two;
-//   - a leg runs no package, or a package outside both suites;
+//   - a package of either suite, or of any unit leg, is in no shard;
+//   - a package is in two shards, or a shard runs none or a package outside
+//     both suites, or in the other module's directory;
+//   - the shards' package counts differ by more than one (the round-robin);
 //   - ci.yml's matrix is not FIPS_LEGS, lets one leg's failure cancel the
-//     others, or its test step does not run the matrix's leg;
+//     others, or its test step runs -race or does not run the matrix's leg;
 //   - a leg has no time limit of its own, one over the hosted runner's
 //     ceiling (jobMinutesCeiling), or a go test per-package budget not 5
 //     minutes inside it.
@@ -37,7 +41,7 @@ const (
 	fipsLegTarget  = "make test-fips-leg FIPS_LEG="
 	fipsLegKey     = "leg"
 	fipsLegEnv     = "${{ matrix.leg }}"
-	fipsLegFix     = "put it in one UNIT_LEG_<leg> list in the Makefile, or let the remainder leg run it"
+	fipsLegFix     = "print-fips-packages must list every package of `make test` and `make test-sdk`"
 	fipsMinutesKey = "minutes"
 	fipsMinutesEnv = "${{ matrix.minutes }}"
 	// fipsBudget is the step's go test per-package budget: the leg's limit
@@ -49,11 +53,15 @@ const (
 	// fipsLegCeiling is the most minutes any leg may run: a hosted job's.
 	fipsLegCeiling = jobMinutesCeiling
 
-	// Floors, well under today's counts (12 legs, 191 root and 53 SDK
+	// Floors, well under today's counts (6 shards, 210 root and 53 SDK
 	// packages), so a broken listing fails rather than checks nothing.
-	fipsLegFloor     = 5
+	fipsLegFloor     = 4
 	fipsRootPkgFloor = 150
 	fipsSDKPkgFloor  = 40
+
+	// fipsSDKDir is the SDK module's directory, as print-fips-packages
+	// prints it; the root module's is ".".
+	fipsSDKDir = "sdk/go"
 )
 
 // fipsWorkflow is the slice of ci.yml the gate reads.
@@ -186,36 +194,45 @@ func fipsEntryProblems(e *yaml.Node) (string, []string) {
 	return leg, problems
 }
 
-// fipsPartitionProblems checks the legs' packages are the suite's, each once.
-func fipsPartitionProblems(legs []string, legPkgs map[string][]string, split map[string]bool, suite []string) []string {
+// fipsPartitionProblems checks every leg runs a package, each package runs
+// in one leg, and inSet holds each of them.
+// fipsPartitionProblems checks the shards' packages are the suite's, each
+// in exactly one shard, and the shards' sizes differ by at most one.
+func fipsPartitionProblems(legs []string, legPkgs map[string][]string, suite []string) []string {
 	var problems []string
 	legOf := map[string]string{}
+	low, high := -1, 0
 	for _, l := range legs {
-		if len(legPkgs[l]) == 0 {
-			problems = append(problems, "FIPS leg "+strconv.Quote(l)+" runs no package; fix: delete it "+
-				"from UNIT_LEGS or correct its UNIT_LEG_"+l+" patterns")
+		n := len(legPkgs[l])
+		if n == 0 {
+			problems = append(problems, "FIPS shard "+strconv.Quote(l)+" runs no package; fix: delete it "+
+				"from FIPS_LEGS, or correct print-fips-leg-packages")
 		}
+		if low < 0 || n < low {
+			low = n
+		}
+		high = max(high, n)
 		for _, p := range legPkgs[l] {
 			if prev, dup := legOf[p]; dup {
-				// A package split by test name is in each of its legs;
-				// fipsSplitProblems checks each of its tests is in one.
-				if !split[prev] || !split[l] {
-					problems = append(problems, p+" runs in FIPS leg "+prev+" and again in leg "+l+
-						"; fix: delete it from one leg's UNIT_LEG_<leg> patterns, or split it by test name in both")
-				}
+				problems = append(problems, p+" runs in FIPS shard "+prev+" and again in shard "+l+
+					"; fix: print-fips-packages must list each package once")
 				continue
 			}
 			legOf[p] = l
 			if !slices.Contains(suite, p) {
-				problems = append(problems, "FIPS leg "+l+" runs "+p+", which neither `make test` nor "+
-					"`make test-sdk` runs; fix: delete it from UNIT_LEG_"+l)
+				problems = append(problems, "FIPS shard "+l+" runs "+p+", which neither `make test` nor "+
+					"`make test-sdk` runs; fix: correct print-fips-packages")
 			}
 		}
 	}
 	for _, p := range suite {
 		if _, ok := legOf[p]; !ok {
-			problems = append(problems, p+" is in no FIPS leg; fix: "+fipsLegFix)
+			problems = append(problems, p+" is in no FIPS shard; fix: "+fipsLegFix)
 		}
+	}
+	if high-low > 1 {
+		problems = append(problems, "the FIPS shards run "+strconv.Itoa(low)+" to "+strconv.Itoa(high)+
+			" packages; a round-robin deals them within one of each other")
 	}
 	return problems
 }
@@ -305,7 +322,7 @@ func TestFIPSLegs_ListPackagesListsAPackage(t *testing.T) {
 	}
 }
 
-func TestFIPSLegs_PartitionTheSuites(t *testing.T) {
+func TestFIPSLegs_ShardsPartitionTheSuites(t *testing.T) {
 	root := repoRoot(t)
 	legs := strings.Fields(makeOutput(t, root, "print-fips-legs"))
 	if len(legs) < fipsLegFloor {
@@ -314,20 +331,40 @@ func TestFIPSLegs_PartitionTheSuites(t *testing.T) {
 
 	tags := makeOutput(t, root, "print-build-tags")
 	rootPkgs := goList(t, root, tags, strings.Fields(makeOutput(t, root, "print-test-pkgs"))...)
-	sdkPkgs := goList(t, filepath.Join(root, "sdk", "go"), tags, "./...")
+	sdkPkgs := goList(t, filepath.Join(root, fipsSDKDir), tags, "./...")
 	if len(rootPkgs) < fipsRootPkgFloor || len(sdkPkgs) < fipsSDKPkgFloor {
 		t.Fatalf("listed %d root and %d SDK packages, below the floors of %d and %d",
 			len(rootPkgs), len(sdkPkgs), fipsRootPkgFloor, fipsSDKPkgFloor)
 	}
+	suite := append(slices.Clone(rootPkgs), sdkPkgs...)
 
 	legPkgs := make(map[string][]string, len(legs))
-	split := make(map[string]bool, len(legs))
 	for _, l := range legs {
-		legPkgs[l] = strings.Fields(makeOutput(t, root, "print-unit-leg-packages", "UNIT_LEG="+l))
-		split[l] = fipsLegFilter(t, root, l).split()
+		for line := range strings.Lines(makeOutput(t, root, "print-fips-leg-packages", "FIPS_LEG="+l)) {
+			dir, p, ok := strings.Cut(strings.TrimSpace(line), " ")
+			want := rootPkgs
+			if dir == fipsSDKDir {
+				want = sdkPkgs
+			}
+			if !ok || (dir != "." && dir != fipsSDKDir) || !slices.Contains(want, p) {
+				t.Errorf("FIPS shard %s lists %q; want `<module dir> <import path>` with dir . for a root "+
+					"package and %s for an SDK one", l, line, fipsSDKDir)
+			}
+			legPkgs[l] = append(legPkgs[l], p)
+		}
 	}
-	for _, p := range fipsPartitionProblems(legs, legPkgs, split, append(rootPkgs, sdkPkgs...)) {
+	for _, p := range fipsPartitionProblems(legs, legPkgs, suite) {
 		t.Error(p)
+	}
+
+	// Every package a unit leg runs is in the suites, so it is in a shard:
+	// the FIPS run covers what the unit legs cover.
+	for _, l := range strings.Fields(makeOutput(t, root, "print-coverage-legs")) {
+		for _, p := range strings.Fields(makeOutput(t, root, "print-unit-leg-packages", "UNIT_LEG="+l)) {
+			if !slices.Contains(suite, p) {
+				t.Errorf("unit leg %s runs %s, which no FIPS shard runs; fix: %s", l, p, fipsLegFix)
+			}
+		}
 	}
 
 	body, err := os.ReadFile(filepath.Join(root, ".github", "workflows", "ci.yml"))
@@ -340,25 +377,23 @@ func TestFIPSLegs_PartitionTheSuites(t *testing.T) {
 }
 
 func TestFIPSLegs_PartitionProblems(t *testing.T) {
-	legs := []string{"a", "rest"}
+	legs := []string{"a", "b"}
 	suite := []string{"p1", "p2", "p3"}
 	cases := []struct {
 		name    string
 		legPkgs map[string][]string
-		split   map[string]bool
 		want    string
 	}{
-		{"valid", map[string][]string{"a": {"p1"}, "rest": {"p2", "p3"}}, nil, ""},
-		{"missing", map[string][]string{"a": {"p1"}, "rest": {"p2"}}, nil, "p3 is in no FIPS leg"},
-		{"duplicate", map[string][]string{"a": {"p1", "p2"}, "rest": {"p2", "p3"}}, nil, "p2 runs in FIPS leg a and again in leg rest"},
-		{"split in both", map[string][]string{"a": {"p1"}, "rest": {"p1", "p2", "p3"}}, map[string]bool{"a": true, "rest": true}, ""},
-		{"split in one", map[string][]string{"a": {"p1"}, "rest": {"p1", "p2", "p3"}}, map[string]bool{"a": true}, "p1 runs in FIPS leg a and again in leg rest"},
-		{"empty leg", map[string][]string{"a": nil, "rest": {"p1", "p2", "p3"}}, nil, `FIPS leg "a" runs no package`},
-		{"outside the suites", map[string][]string{"a": {"p1", "x"}, "rest": {"p2", "p3"}}, nil, "FIPS leg a runs x"},
+		{"valid", map[string][]string{"a": {"p1", "p3"}, "b": {"p2"}}, ""},
+		{"missing", map[string][]string{"a": {"p1"}, "b": {"p2"}}, "p3 is in no FIPS shard"},
+		{"duplicate", map[string][]string{"a": {"p1", "p2"}, "b": {"p2", "p3"}}, "p2 runs in FIPS shard a and again in shard b"},
+		{"empty shard", map[string][]string{"a": nil, "b": {"p1", "p2", "p3"}}, `FIPS shard "a" runs no package`},
+		{"outside the suites", map[string][]string{"a": {"p1", "x"}, "b": {"p2", "p3"}}, "FIPS shard a runs x"},
+		{"unbalanced", map[string][]string{"a": {"p1", "p2", "p3"}, "b": {"p1"}}, "within one of each other"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			p := fipsPartitionProblems(legs, c.legPkgs, c.split, suite)
+			p := fipsPartitionProblems(legs, c.legPkgs, suite)
 			if c.want == "" {
 				if len(p) != 0 {
 					t.Fatalf("want no problems, got %q", p)
@@ -384,7 +419,7 @@ const fipsJobFixture = `jobs:
             minutes: 30
     timeout-minutes: ${{ matrix.minutes }}
     steps:
-      - name: Unit tests
+      - name: Unit tests (FIPS 140-only)
         env:
           FIPS_LEG: ${{ matrix.leg }}
           FIPS_LEG_MINUTES: ${{ matrix.minutes }}

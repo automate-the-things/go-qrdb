@@ -50,7 +50,10 @@ func rawLastApplied(t *testing.T, s *PebbleStateMachine) uint64 {
 // close after Update admitted cannot turn the entry's time-series write
 // into a refusal result while lastApplied moves past it: the write is staged
 // in the update's batch under its admission, so it is applied with the
-// entry (or the update fails and lastApplied stays put).
+// entry: the update succeeds, lastApplied covers it and the point is
+// readable after the gate reopens. The failure side (a commit that fails
+// leaves lastApplied and the point absent) is
+// TestPebbleStateMachine_TSWriteCommitFailureRollsBack.
 func TestPebbleStateMachine_TSWriteAcrossGateCloseAfterUpdateAdmits(t *testing.T) {
 	at := time.Unix(0, 1_700_000_000_000_000_000)
 	writes := []struct {
@@ -86,11 +89,10 @@ func TestPebbleStateMachine_TSWriteAcrossGateCloseAfterUpdateAdmits(t *testing.T
 				t.Fatal("Update never reached the admitted hook")
 			}
 			applied := rawLastApplied(t, s)
+			// The update was admitted before the gate closed, so the seal's
+			// drain waits for it: it must apply, not fail on its own reads.
 			if err != nil {
-				if applied != 0 {
-					t.Fatalf("Update failed (%v) yet lastApplied = %d", err, applied)
-				}
-				return
+				t.Fatalf("Update across a gate close after admission = %v (lastApplied %d); want it applied", err, applied)
 			}
 			if applied != 1 {
 				t.Fatalf("lastApplied = %d after a successful Update; want 1", applied)

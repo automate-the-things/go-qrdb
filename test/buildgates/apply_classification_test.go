@@ -80,10 +80,8 @@ var exemptSeams = map[string]string{
 	"pkg/statemachine.KVStateMachine.Update": "delegates to KVStateMachine.applyEntries, which classifies " +
 		"(go-qrdb#584 B1: DiskAdapter.Update calls applyEntries directly too, under its own per-entry batch " +
 		"lock, instead of calling this Update once per entry)",
-	"pkg/engine.MVCCEngine.Update":      "delegates to MVCCEngine.UpdateEntries, which classifies",
-	"pkg/store.MVCCStateMachine.Update": "delegates to MVCCEngine.UpdateEntries, which classifies",
-	"pkg/engine.MVCCEngine.UpdateEntries": "delegates to MVCCEngine.UpdateEntriesAdmitted, which resolves " +
-		"every handler error",
+	"pkg/engine.MVCCEngine.Update":            "delegates to MVCCEngine.UpdateEntries, which classifies",
+	"pkg/store.MVCCStateMachine.Update":       "delegates to MVCCEngine.UpdateEntries, which classifies",
 	"pkg/statemachine.HighPerfAdapter.Update": "delegates to the embedded FastStateMachine, which classifies",
 	"pkg/statemachine.StandardAdapter.Update": "delegates to the embedded KVStateMachine, which classifies",
 	"pkg/statemachine.ConcurrentAdapter.Update": "delegates to the embedded ConcurrentStateMachine, which " +

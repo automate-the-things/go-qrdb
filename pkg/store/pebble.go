@@ -799,19 +799,25 @@ func (s *PebbleStateMachine) Lookup(_ context.Context, query interface{}) (inter
 
 	// The state digest scans a snapshot rather than the live database, so it
 	// holds the lock only to open one; the admission above spans its scan.
+	// The snapshot is the admitted reader's, so its scan checks the lookup's
+	// admission and a sealed barrier refuses it (#1804).
 	if _, ok := query.(statedigest.Query); ok {
-		snap := s.db.NewSnapshot()
+		snap, err := rd.Snapshot()
+		if err != nil {
+			s.mu.RUnlock()
+			return nil, err
+		}
 		s.saves.Add(1)
 		s.mu.RUnlock()
 		defer s.saves.Done()
 		defer func() { _ = snap.Close() }()
-		return pebbleStateDigest(snap)
+		return readerStateDigest(snap)
 	}
 	defer s.mu.RUnlock()
 
 	switch q := query.(type) {
 	case kv.ListQuery:
-		return s.listKeys(q.Prefix)
+		return listKeysIn(rd, q.Prefix)
 
 	case lease.LeaseTimeToLiveQuery:
 		if s.lessor == nil {
@@ -935,7 +941,7 @@ func (s *PebbleStateMachine) Lookup(_ context.Context, query interface{}) (inter
 		return s.ts.View(rd).ListMetrics(q.Prefix, q.Limit)
 
 	case *statemachine.PrefixQuery:
-		return s.scanPrefix(q)
+		return scanPrefixIn(rd, q)
 
 	case service.ImportStageMetaQuery:
 		return s.getStagedKey(rd, importstage.MetaKey(q.SessionID))
@@ -944,7 +950,7 @@ func (s *PebbleStateMachine) Lookup(_ context.Context, query interface{}) (inter
 		return s.getStagedKey(rd, importstage.ChunkKey(q.SessionID, q.Seq))
 
 	case service.ImportStageOpenSessionsQuery:
-		return countOpenImportSessions(s.db, q.TenantID)
+		return countOpenImportSessionsIn(rd, q.TenantID)
 
 	case []byte:
 		return s.getClientKey(rd, q)
@@ -960,20 +966,22 @@ func (s *PebbleStateMachine) Lookup(_ context.Context, query interface{}) (inter
 // listKeys returns sorted keys matching the given prefix using a native PebbleDB
 // prefix iterator. The metadata key is excluded from results.
 func (s *PebbleStateMachine) listKeys(prefix string) ([]string, error) {
-	iterOpts := &pebble.IterOptions{}
+	return listKeysIn(s.reader, prefix)
+}
+
+// listKeysIn lists the client keys under prefix that rd holds. Lookup passes
+// its admitted reader, so the scan is refused by a sealed barrier exactly as
+// a key read is, never served from the raw database past the seal gate
+// (#1804).
+func listKeysIn(rd storage.Reader, prefix string) ([]string, error) {
+	iterOpts := &storage.IteratorOptions{OnlyKeys: true}
 	if prefix != "" {
 		lower := []byte(prefix)
-		upper := prefixUpperBound(lower)
 		iterOpts.LowerBound = lower
-		if upper != nil {
-			iterOpts.UpperBound = upper
-		}
+		iterOpts.UpperBound = prefixUpperBound(lower)
 	}
 
-	iter, err := s.db.NewIter(iterOpts)
-	if err != nil {
-		return nil, &ReadError{Key: prefix, Err: err}
-	}
+	iter := rd.NewIterator(iterOpts)
 	defer func() { _ = iter.Close() }()
 
 	// When the prefix itself lies inside a reserved namespace whose owner
@@ -983,7 +991,7 @@ func (s *PebbleStateMachine) listKeys(prefix string) ([]string, error) {
 	skipFilter := skipInternalKeyFilter(prefix)
 
 	var keys []string
-	for iter.First(); iter.Valid(); iter.Next() {
+	for iter.SeekToFirst(); iter.Valid(); iter.Next() {
 		k := string(iter.Key())
 		// Exclude internal metadata keys (prefixed with \x00) and
 		// system keys used for roles, users, and indexes.
@@ -1011,26 +1019,27 @@ func (s *PebbleStateMachine) listKeys(prefix string) ([]string, error) {
 // scanPrefix performs a prefix scan returning a map of key→value pairs.
 // If limit > 0, at most that many entries are returned.
 func (s *PebbleStateMachine) scanPrefix(pq *statemachine.PrefixQuery) (map[string][]byte, error) {
+	return scanPrefixIn(s.reader, pq)
+}
+
+// scanPrefixIn returns the client records under pq.Prefix that rd holds.
+// Lookup passes its admitted reader, so a sealed barrier refuses the scan
+// rather than the raw database serving it past the seal gate (#1804).
+func scanPrefixIn(rd storage.Reader, pq *statemachine.PrefixQuery) (map[string][]byte, error) {
 	prefix := string(pq.Prefix)
-	iterOpts := &pebble.IterOptions{}
+	iterOpts := &storage.IteratorOptions{}
 	if len(pq.Prefix) > 0 {
-		upper := prefixUpperBound(pq.Prefix)
 		iterOpts.LowerBound = pq.Prefix
-		if upper != nil {
-			iterOpts.UpperBound = upper
-		}
+		iterOpts.UpperBound = prefixUpperBound(pq.Prefix)
 	}
 
-	iter, err := s.db.NewIter(iterOpts)
-	if err != nil {
-		return nil, &ReadError{Key: prefix, Err: err}
-	}
+	iter := rd.NewIterator(iterOpts)
 	defer func() { _ = iter.Close() }()
 
 	skipFilter := skipInternalKeyFilter(prefix)
 
 	result := make(map[string][]byte)
-	for iter.First(); iter.Valid(); iter.Next() {
+	for iter.SeekToFirst(); iter.Valid(); iter.Next() {
 		k := string(iter.Key())
 		if len(k) > 0 && k[0] == '\x00' {
 			continue
@@ -1039,8 +1048,8 @@ func (s *PebbleStateMachine) scanPrefix(pq *statemachine.PrefixQuery) (map[strin
 			continue
 		}
 		if prefix == "" || strings.HasPrefix(k, prefix) {
-			val, err := iter.ValueAndErr()
-			if err != nil {
+			val := iter.Value()
+			if err := iter.Error(); err != nil {
 				return nil, &ReadError{Key: k, Err: err}
 			}
 			cp := make([]byte, len(val))
@@ -1114,11 +1123,10 @@ func (s *PebbleStateMachine) getStagedKey(rd storage.Reader, key []byte) ([]byte
 // getKey retrieves a single key's value, returning a defensive copy.
 func (s *PebbleStateMachine) getKey(rd storage.Reader, key []byte) ([]byte, error) {
 	// A put may store a record under the zero-length key, which the storage
-	// reader refuses as a key. Every caller holds s.mu and the seal admission
-	// rd was opened with, so the drain waits for this read too: it is served
-	// from the database directly (#1804).
+	// reader refuses as a Get key: it is read through rd's iterator instead,
+	// so the read keeps rd's seal check (#1804).
 	if len(key) == 0 {
-		return s.getEmptyKey()
+		return getEmptyKeyIn(rd)
 	}
 	val, err := rd.Get(key)
 	if err != nil {
@@ -1130,21 +1138,29 @@ func (s *PebbleStateMachine) getKey(rd storage.Reader, key []byte) ([]byte, erro
 	return val, nil
 }
 
-// getEmptyKey reads the record stored under the zero-length key. The caller
-// holds s.mu (read) and a seal admission on s.seals.
-func (s *PebbleStateMachine) getEmptyKey() ([]byte, error) {
-	val, closer, err := s.db.Get([]byte{})
-	if err != nil {
-		if errors.Is(err, pebble.ErrNotFound) {
-			return nil, &kv.KeyNotFoundError{}
-		}
+// getEmptyKeyIn reads the record stored under the zero-length key through
+// rd, the reader the caller's seal admission opened.
+func getEmptyKeyIn(rd storage.Reader) ([]byte, error) {
+	// The range below "\x00" holds the zero-length key alone, and rd's
+	// iterator reads it under rd's seal check: a barrier that seals while
+	// the read is in flight wipes the value and refuses the read, as rd.Get
+	// does for every other key (Codex round 10 finding 8, #1804).
+	iter := rd.NewIterator(&storage.IteratorOptions{UpperBound: []byte{0x00}})
+	defer func() { _ = iter.Close() }()
+	found := iter.SeekToFirst()
+	var out []byte
+	if found {
+		out = iter.Value()
+	}
+	if err := iter.Error(); err != nil {
 		return nil, &ReadError{Err: err}
 	}
-	out := bytes.Clone(val)
+	if !found {
+		return nil, &kv.KeyNotFoundError{}
+	}
 	if out == nil {
 		out = []byte{}
 	}
-	_ = closer.Close()
 	return out, nil
 }
 
@@ -2500,8 +2516,7 @@ func pebbleHandleImportStage(s *PebbleStateMachine, batch *pebble.Batch, payload
 // to ~1 GiB per call at default limits). r is batch during
 // pebbleHandleImportStage's own apply (an indexed *pebble.Batch, whose
 // NewIter merges the batch's uncommitted writes over s.db -- see
-// getKeyInBatch) or s.db for a Lookup query; *pebble.Batch and *pebble.DB
-// both satisfy pebble.Reader.
+// getKeyInBatch); a Lookup counts with countOpenImportSessionsIn instead.
 func countOpenImportSessions(r pebble.Reader, tenantID string) (int, error) {
 	prefix := importstage.TenantIndexScanPrefix(tenantID)
 	iter, err := r.NewIter(&pebble.IterOptions{LowerBound: prefix, UpperBound: prefixUpperBound(prefix)})
@@ -2512,6 +2527,25 @@ func countOpenImportSessions(r pebble.Reader, tenantID string) (int, error) {
 
 	count := 0
 	for iter.First(); iter.Valid(); iter.Next() {
+		count++
+	}
+	if err := iter.Error(); err != nil {
+		return 0, &ReadError{Key: string(prefix), Err: err}
+	}
+	return count, nil
+}
+
+// countOpenImportSessionsIn is countOpenImportSessions for a Lookup: it
+// counts through the lookup's admitted reader, so a sealed barrier refuses
+// the count instead of the raw database answering it past the seal gate
+// (#1804).
+func countOpenImportSessionsIn(rd storage.Reader, tenantID string) (int, error) {
+	prefix := importstage.TenantIndexScanPrefix(tenantID)
+	iter := rd.NewIterator(&storage.IteratorOptions{LowerBound: prefix, UpperBound: prefixUpperBound(prefix), OnlyKeys: true})
+	defer func() { _ = iter.Close() }()
+
+	count := 0
+	for iter.SeekToFirst(); iter.Valid(); iter.Next() {
 		count++
 	}
 	if err := iter.Error(); err != nil {

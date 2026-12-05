@@ -117,14 +117,11 @@ type MVCCEngine struct {
 
 	lessor *lease.Lessor
 	logs   *vlog.Chain
-	// applying is the reader the update in progress reads committed state
-	// through, set by UpdateEntriesAdmitted for the length of the update
-	// and nil otherwise (see applyReader). The state machine passes the
-	// view its update admitted, so a gate closing mid-update cannot refuse
-	// the update's own reads (go-qrdb#1804); PebbleStateMachine.applying is
-	// the same seam on the Pebble state machine. Update calls are
-	// serialised by the state machine contract, so no lock guards it.
-	applying   storage.Reader
+	// applyRd is the committed-state reader of the update UpdateEntriesWith
+	// is applying, nil outside one: the update's admitted view, so a seal
+	// gate closing after the update was admitted cannot refuse its reads
+	// mid-apply (#1804). Updates apply one at a time.
+	applyRd    storage.Reader
 	auditChain *audit.Chain
 	hub        *watch.Hub
 	ts         *timeseries.Storage
@@ -453,26 +450,32 @@ func (e *MVCCEngine) restoreIndexes() error {
 	return closeErr
 }
 
-// UpdateEntries dispatches entries to their handlers using the provided batch,
-// without committing the batch. Returns the accumulated notifications for
-// delivery after the caller commits the batch. This method is used by
-// MVCCStateMachine which needs to inject Raft metadata (lastApplied) into the
-// same batch before committing.
-func (e *MVCCEngine) UpdateEntries(batch storage.Batch, entries []sm.Entry, results []sm.Result) ([]Notification, []vector.IndexEffect, error) {
-	return e.UpdateEntriesAdmitted(batch, nil, entries, results)
+// UpdateEntriesWith is UpdateEntries for an update whose committed-state
+// reads go through rd rather than the engine's store: MVCCStateMachine passes
+// the update's admitted view, as PebbleStateMachine's apply reads through the
+// reader its Update admitted, so a seal gate closing after the update was
+// admitted cannot refuse a read the update needs (#1804).
+func (e *MVCCEngine) UpdateEntriesWith(rd storage.Reader, batch storage.Batch, entries []sm.Entry, results []sm.Result) ([]Notification, []vector.IndexEffect, error) {
+	e.applyRd = rd
+	defer func() { e.applyRd = nil }()
+	return e.UpdateEntries(batch, entries, results)
 }
 
-// UpdateEntriesAdmitted is UpdateEntries with the reader the update reads
-// committed state through beneath its batch: the view the caller's update
-// admitted (store.MVCCStateMachine passes its admitted view of the store).
-// A gate that closes after the update was admitted then cannot refuse the
-// update's own reads -- the verifiable log's tree reads above all, whose
-// refusal is a log table fault that halts apply while the drain waits on
-// this very update (go-qrdb#1804). A nil reader reads the engine's storage.
-func (e *MVCCEngine) UpdateEntriesAdmitted(batch storage.Batch, reader storage.Reader, entries []sm.Entry, results []sm.Result) ([]Notification, []vector.IndexEffect, error) {
-	e.applying = reader
-	defer func() { e.applying = nil }()
+// applyReader is the committed-state reader of the update being applied:
+// the one UpdateEntriesWith was given, else the engine's store.
+func (e *MVCCEngine) applyReader() storage.Reader {
+	if e.applyRd != nil {
+		return e.applyRd
+	}
+	return e.stg
+}
 
+// UpdateEntries dispatches entries to their handlers using the provided batch,
+// without committing the batch. Returns the accumulated notifications for
+// delivery after the caller commits the batch. MVCCStateMachine, which needs
+// to inject Raft metadata (lastApplied) into the same batch before
+// committing, calls it through UpdateEntriesWith.
+func (e *MVCCEngine) UpdateEntries(batch storage.Batch, entries []sm.Entry, results []sm.Result) ([]Notification, []vector.IndexEffect, error) {
 	var notifications []Notification
 	var vectorEffects []vector.IndexEffect
 
@@ -2582,20 +2585,8 @@ func (e *MVCCEngine) handleAuditAppend(_ *mvcc.Store, _ *lease.Lessor, batch sto
 // registry. Classification -- refusal versus halt -- is
 // statemachine.ApplyVerifiableLog's, shared with the pebble state machine.
 func (e *MVCCEngine) handleVerifiableLog(_ *mvcc.Store, _ *lease.Lessor, batch storage.Batch, payload []byte) (sm.Result, []Notification, error) {
-	// The log's reads go through the reader the update admitted, so a gate
-	// close after the update was admitted cannot refuse them mid-update.
 	res, err := statemachine.ApplyVerifiableLog(e.logs, e.applyReader(), batch, payload)
 	return res, nil, err
-}
-
-// applyReader is the reader an update handler reads committed state through:
-// the reader UpdateEntriesAdmitted was given while an update runs, else the
-// engine's storage.
-func (e *MVCCEngine) applyReader() storage.Reader {
-	if e.applying != nil {
-		return e.applying
-	}
-	return e.stg
 }
 
 // ---------------------------------------------------------------------------

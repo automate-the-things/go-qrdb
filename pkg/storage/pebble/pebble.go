@@ -68,6 +68,9 @@ type PebbleStorage struct {
 	// view's reads are made for: they pass its seal check rather than the
 	// store's public one. Nil on the store itself.
 	adm *Admission
+	// commits marks the view Batch made for adm's own commit (see
+	// Admission.claimCommit): only its writes skip a fresh admission.
+	commits bool
 }
 
 // pebbleCore is the state a PebbleStorage and every view Admitted makes of
@@ -146,13 +149,13 @@ func (s *PebbleStorage) sealedAfterRead(values ...[]byte) error {
 
 // admittedAfterRead is sealedAfterRead for a write that read under its own
 // admission (a compare-and-swap, an unbounded range delete): the drain waits
-// on adm, so only a sealed barrier refuses, and the write after the read is
-// refused with it.
+// on adm, so only a sealed barrier (or a sealed episode that began since
+// adm was admitted) refuses, and the write after the read is refused with it.
 func (s *PebbleStorage) admittedAfterRead(adm *Admission) error {
 	if s.readHooks != nil && s.readHooks.done != nil {
 		s.readHooks.done()
 	}
-	return adm.Readable()
+	return adm.writable()
 }
 
 // errWALDisabled is the message Pebble's commit path returns, before it
@@ -202,13 +205,22 @@ func (s *PebbleStorage) apply(opts []Option) *PebbleStorage {
 // full memtable rotates to. An admitted write holds the store's quiesce lease
 // until it returns, so a Seal waits for it before the key leaves memory.
 func (s *PebbleStorage) durably(synced bool, write func(*pebble.WriteOptions) error) error {
-	// An admitted view writes under the admission it was opened with while
-	// that admission is live: its owner already holds the drain.
 	if a := s.adm; a.live() && a.watch() == s.seals {
-		if err := a.Readable(); err != nil {
+		// No write of the admitted operation lands once the episode it was
+		// admitted in has begun: a seal under the admission refuses its
+		// writes even once a resume ends the episode.
+		if err := a.writable(); err != nil {
 			return err
 		}
-		return s.writeAdmitted(synced, write)
+		// The admission covers one write, the operation's own commit: the
+		// batch its first view opened, whose owner holds the drain until
+		// it commits. That commit goes ahead after the gate closes.
+		if s.commits {
+			return s.writeAdmitted(synced, write)
+		}
+		// Any other write through the view (a Set, a Delete, another
+		// batch's commit) is admitted as a public write is, below, and so
+		// refused once the gate closes.
 	}
 	adm, err := s.seals.Admit()
 	if err != nil {
@@ -345,8 +357,14 @@ func NewFromDB(db *pebble.DB, syncWrites bool, opts ...Option) *PebbleStorage {
 // served after the seal's gate closes while a holds the drain open, and
 // every other reader of s is refused. Once a is done the view's reads are
 // s's public reads again, so a component the work built over the view (an
-// engine a recovery re-creates) may keep it. Writes through the view admit
-// as s's do. An admission only admits reads of the store whose watch
+// engine a recovery re-creates) may keep it. Of the writes through the view,
+// a's admission covers only the admitted operation's own commit: the first
+// batch any view of a opens (Batch), which commits after the gate closes
+// while a is live, the drain waiting for it. Every other write through the
+// view (a Set, a Delete, a DeleteRange, a compare-and-swap, a Sync, another
+// batch's commit) takes its own admission as s's writes do, so it is
+// refused once the gate closes. No write of a lands once a sealed episode
+// has begun since a was admitted, even after a resume. An admission only admits reads of the store whose watch
 // issued it: a nil a, or one another store's watch issued, returns the
 // store's public view (s itself, or a fresh unadmitted view when s is an
 // admitted view), whose reads are refused once the gate closes, since the
@@ -732,6 +750,13 @@ func (s *PebbleStorage) Batch() storage.Batch {
 	defer s.gate.RUnlock()
 	if s.closed.Load() {
 		return storage.NewClosedBatch()
+	}
+	// The first batch a view of a live admission opens is the admitted
+	// operation's own commit, which the admission covers past a gate close;
+	// it writes through a view marked so. Every other batch commits as a
+	// public write does.
+	if a := s.adm; a.watch() == s.seals && a.claimCommit() {
+		return newBatch(&PebbleStorage{pebbleCore: s.pebbleCore, adm: a, commits: true})
 	}
 	return newBatch(s)
 }
