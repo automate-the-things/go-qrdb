@@ -422,42 +422,6 @@ func (e *StoreBackendMismatchError) Error() string {
 		"; set storage.backend to " + strconv.Quote(string(e.Found)) + " to serve it"
 }
 
-// NodeStoreDataDirError is returned by OpenNodeStore (and so by
-// NewLocalStorage) when a persistent node store is asked for with no data
-// directory: opening it would create the store relative to the working
-// directory, beside whatever store is there. Only the memory backend opens
-// without a data directory.
-type NodeStoreDataDirError struct {
-	// Backend is the persistent backend that was asked for.
-	Backend database.BackendType
-}
-
-// Error returns a human-readable description.
-func (e *NodeStoreDataDirError) Error() string {
-	return "lifecycle: a " + string(e.Backend) + " node store needs a data directory; only storage.backend \"memory\" opens without one"
-}
-
-// WALDirOverlapError is returned by NewLocalStorage when storage.wal_dir is,
-// or lies inside, the root of another backend's node store under the data
-// directory. The WAL's files would make that root look like a node store of
-// Backend, and the node would refuse its own store on the next boot. Move the
-// WAL directory out of Root (and, for a directory an earlier version laid out
-// this way, move the WAL files with it) before starting the node.
-type WALDirOverlapError struct {
-	// WALDir is the configured storage.wal_dir.
-	WALDir string
-	// Root is the node store root it overlaps.
-	Root string
-	// Backend is the backend whose node store root Root is.
-	Backend database.BackendType
-}
-
-// Error returns a human-readable description naming storage.wal_dir.
-func (e *WALDirOverlapError) Error() string {
-	return "lifecycle: storage.wal_dir " + strconv.Quote(e.WALDir) + " lies in " + strconv.Quote(e.Root) +
-		", the " + string(e.Backend) + " node store root; move storage.wal_dir out of it"
-}
-
 // LocalEngineError is returned when NewLocalEngine fails to construct the
 // store engine for a raft-free composition.
 type LocalEngineError struct {

@@ -4,14 +4,15 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/internal/nodestore"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
-	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 )
 
 // TestNewLocalStorage_ConcurrentFirstOpens_OneBackendWins: two first opens of
@@ -78,9 +79,9 @@ func TestNewLocalStorage_EmptyDataDir_RefusesPersistentBackends(t *testing.T) {
 		if stg != nil {
 			_ = stg.Close()
 		}
-		var de *lifecycle.NodeStoreDataDirError
+		var de *nodestore.NoDataDirError
 		if !errors.As(err, &de) || de.Backend != backend {
-			t.Fatalf("NewLocalStorage(%s, \"\") err = %v (%T), want *lifecycle.NodeStoreDataDirError{%s}", backend, err, err, backend)
+			t.Fatalf("NewLocalStorage(%s, \"\") err = %v (%T), want *nodestore.NoDataDirError{%s}", backend, err, err, backend)
 		}
 	}
 	entries, err := os.ReadDir(wd)
@@ -97,56 +98,160 @@ func TestNewLocalStorage_EmptyDataDir_RefusesPersistentBackends(t *testing.T) {
 	_ = stg.Close()
 }
 
-// TestNewLocalStorage_PebbleWALInOtherBackendRoot_Refused: a pebble WAL
-// directory inside another backend's node store root would make that root look
-// like a store, and the node would refuse its own store on restart. It is
-// refused before anything is opened; a WAL directory outside every other root
-// opens and reopens.
-func TestNewLocalStorage_PebbleWALInOtherBackendRoot_Refused(t *testing.T) {
-	for _, sub := range []string{"file", filepath.Join("file", "wal"), "objstore-lsm", "objstore"} {
-		dataDir := t.TempDir()
-		walDir := filepath.Join(dataDir, sub)
-		stg, err := lifecycle.NewLocalStorage(database.BackendPebble, dataDir, nil, qrdbconfig.StorageConfig{WALDir: walDir})
-		if stg != nil {
-			_ = stg.Close()
+// dirEntries lists the names under dir, recursively, relative to it.
+func dirEntries(t *testing.T, dir string) []string {
+	t.Helper()
+	var names []string
+	err := filepath.WalkDir(dir, func(p string, _ os.DirEntry, err error) error {
+		if err != nil {
+			return err
 		}
-		var oe *lifecycle.WALDirOverlapError
-		if !errors.As(err, &oe) || oe.WALDir != walDir {
-			t.Fatalf("wal_dir %s: err = %v (%T), want *lifecycle.WALDirOverlapError", sub, err, err)
+		rel, err := filepath.Rel(dir, p)
+		if err != nil {
+			return err
 		}
-		if _, statErr := os.Stat(filepath.Join(dataDir, "pebble")); !errors.Is(statErr, os.ErrNotExist) {
-			t.Fatalf("wal_dir %s: pebble root after the refusal: stat err = %v, want not exist", sub, statErr)
+		names = append(names, rel)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return names
+}
+
+// TestNewLocalStorage_StorePathInOtherBackendRoot_Refused: a path the
+// configured backend writes outside its own root (pebble's or objstore's
+// storage.wal_dir, the local objstore provider's settings.path) that is, or
+// lies inside, another backend's store root would make that root look like a
+// store, and the next boot with the same configuration would refuse its own
+// store. It is refused before anything is created, a path reached through a
+// symlink into the root (dangling or not) included; paths outside every other
+// root open and reopen.
+func TestNewLocalStorage_StorePathInOtherBackendRoot_Refused(t *testing.T) {
+	type tc struct {
+		name    string
+		backend database.BackendType
+		setting string
+		cfg     func(dataDir string) (qrdbconfig.StorageConfig, string)
+		prepare func(t *testing.T, dataDir string)
+	}
+	wal := func(sub string) func(string) (qrdbconfig.StorageConfig, string) {
+		return func(dataDir string) (qrdbconfig.StorageConfig, string) {
+			p := filepath.Join(dataDir, sub)
+			return qrdbconfig.StorageConfig{WALDir: p}, p
 		}
 	}
-
-	dataDir := t.TempDir()
-	cfg := qrdbconfig.StorageConfig{WALDir: filepath.Join(dataDir, "pebble-wal")}
-	for i := 0; i < 2; i++ {
-		stg, err := lifecycle.NewLocalStorage(database.BackendPebble, dataDir, nil, cfg)
-		if err != nil {
-			t.Fatalf("open %d with wal_dir outside the other roots: %v", i, err)
+	bucket := func(sub string) func(string) (qrdbconfig.StorageConfig, string) {
+		return func(dataDir string) (qrdbconfig.StorageConfig, string) {
+			p := filepath.Join(dataDir, sub)
+			return qrdbconfig.StorageConfig{Objstore: qrdbconfig.ObjstoreConfig{Provider: "local", Settings: map[string]string{"path": p}}}, p
 		}
-		if err := stg.Set([]byte("k"), []byte("v")); err != nil {
+	}
+	linkToFileRoot := func(t *testing.T, dataDir string) {
+		t.Helper()
+		if err := os.Mkdir(filepath.Join(dataDir, "file"), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		_ = stg.Close()
+		if err := os.Symlink(filepath.Join(dataDir, "file"), filepath.Join(dataDir, "link")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	danglingLinkToFileRoot := func(t *testing.T, dataDir string) {
+		t.Helper()
+		if err := os.Symlink("file", filepath.Join(dataDir, "link")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const walSetting, pathSetting = "storage.wal_dir", "storage.objstore.settings.path"
+	cases := []tc{
+		{name: "pebble_wal_file", backend: database.BackendPebble, setting: walSetting, cfg: wal("file")},
+		{name: "pebble_wal_file_sub", backend: database.BackendPebble, setting: walSetting, cfg: wal(filepath.Join("file", "wal"))},
+		{name: "pebble_wal_objstore_lsm", backend: database.BackendPebble, setting: walSetting, cfg: wal("objstore-lsm")},
+		{name: "pebble_wal_objstore", backend: database.BackendPebble, setting: walSetting, cfg: wal("objstore")},
+		{name: "pebble_wal_through_symlink", backend: database.BackendPebble, setting: walSetting, cfg: wal(filepath.Join("link", "wal")), prepare: linkToFileRoot},
+		{name: "pebble_wal_through_dangling_symlink", backend: database.BackendPebble, setting: walSetting, cfg: wal(filepath.Join("link", "wal")), prepare: danglingLinkToFileRoot},
+		{name: "objstore_wal_file", backend: database.BackendObjstore, setting: walSetting, cfg: wal(filepath.Join("file", "wal"))},
+		{name: "objstore_wal_pebble", backend: database.BackendObjstore, setting: walSetting, cfg: wal("pebble")},
+		{name: "objstore_wal_through_symlink", backend: database.BackendObjstore, setting: walSetting, cfg: wal(filepath.Join("link", "wal")), prepare: linkToFileRoot},
+		{name: "objstore_bucket_file", backend: database.BackendObjstore, setting: pathSetting, cfg: bucket(filepath.Join("file", "bucket"))},
+		{name: "objstore_bucket_pebble", backend: database.BackendObjstore, setting: pathSetting, cfg: bucket("pebble")},
+		{name: "objstore_bucket_through_symlink", backend: database.BackendObjstore, setting: pathSetting, cfg: bucket(filepath.Join("link", "bucket")), prepare: linkToFileRoot},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			dataDir := t.TempDir()
+			if c.prepare != nil {
+				c.prepare(t, dataDir)
+			}
+			before := dirEntries(t, dataDir)
+			cfg, path := c.cfg(dataDir)
+			stg, err := lifecycle.NewLocalStorage(c.backend, dataDir, nil, cfg)
+			if stg != nil {
+				_ = stg.Close()
+			}
+			var oe *nodestore.PathOverlapError
+			if !errors.As(err, &oe) || oe.Path != path || oe.Setting != c.setting {
+				t.Fatalf("err = %v (%T), want *nodestore.PathOverlapError{%s %s}", err, err, c.setting, path)
+			}
+			if after := dirEntries(t, dataDir); !slices.Equal(before, after) {
+				t.Fatalf("data directory after the refusal = %v, want %v", after, before)
+			}
+		})
+	}
+
+	for _, backend := range []database.BackendType{database.BackendPebble, database.BackendObjstore} {
+		t.Run(string(backend)+"_outside_other_roots_reopens", func(t *testing.T) {
+			dataDir := t.TempDir()
+			cfg := qrdbconfig.StorageConfig{WALDir: filepath.Join(dataDir, "store-wal")}
+			if backend == database.BackendObjstore {
+				cfg.Objstore = qrdbconfig.ObjstoreConfig{Provider: "local", Settings: map[string]string{"path": filepath.Join(dataDir, "bucket")}}
+			}
+			for i := 0; i < 2; i++ {
+				stg, err := lifecycle.NewLocalStorage(backend, dataDir, nil, cfg)
+				if err != nil {
+					t.Fatalf("open %d with paths outside the other roots: %v", i, err)
+				}
+				if err := stg.Set([]byte("k"), []byte("v")); err != nil {
+					t.Fatal(err)
+				}
+				_ = stg.Close()
+			}
+		})
 	}
 }
 
-// TestOpenNodeStore_OpenedStoreCheckedByItsBackend: an opener (a composer's
-// StorageFactory) that returns a fresh memory store over an existing pebble
-// store, with pebble configured, is refused and its store closed: the check
-// follows the store that was opened, not the configured backend.
-func TestOpenNodeStore_OpenedStoreCheckedByItsBackend(t *testing.T) {
+// TestNewLocalStorage_MismatchRefusalCreatesNothing: the store scan runs
+// read-only before the data-directory lock is created, so a refused open
+// leaves an existing directory as it was (no lock file), and a directory the
+// node may read but not write is refused with the typed mismatch, not with a
+// lock-creation error.
+func TestNewLocalStorage_MismatchRefusalCreatesNothing(t *testing.T) {
 	dataDir := t.TempDir()
-	writeNodeStore(t, database.BackendPebble, dataDir, []byte("k"), []byte("v"))
+	writeNodeStore(t, database.BackendFile, dataDir, []byte("k"), []byte("v"))
+	if err := os.Remove(filepath.Join(dataDir, nodestore.LockName)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	before := dirEntries(t, dataDir)
 
-	opened := memory.NewStorage()
-	stg, err := lifecycle.OpenNodeStore(dataDir, database.BackendPebble, func() (storage.Storage, error) {
-		return opened, nil
-	})
+	stg, err := lifecycle.NewLocalStorage(database.BackendPebble, dataDir, nil, qrdbconfig.StorageConfig{})
 	if stg != nil {
 		_ = stg.Close()
 	}
-	wantMismatch(t, err, dataDir, database.BackendPebble, database.BackendMemory)
+	wantMismatch(t, err, dataDir, database.BackendFile, database.BackendPebble)
+	if after := dirEntries(t, dataDir); !slices.Equal(before, after) {
+		t.Fatalf("data directory after the refusal = %v, want %v", after, before)
+	}
+
+	if os.Geteuid() == 0 {
+		return // root writes through the mode bits
+	}
+	if err := os.Chmod(dataDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dataDir, 0o700) })
+	stg, err = lifecycle.NewLocalStorage(database.BackendPebble, dataDir, nil, qrdbconfig.StorageConfig{})
+	if stg != nil {
+		_ = stg.Close()
+	}
+	wantMismatch(t, err, dataDir, database.BackendFile, database.BackendPebble)
 }
