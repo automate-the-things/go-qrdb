@@ -16,6 +16,7 @@ package grpc
 
 import (
 	"context"
+	"strconv"
 
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -31,7 +32,11 @@ func (t *Transport) MovePrefix(ctx context.Context, req *transport.MovePrefixReq
 	if req == nil {
 		return 0, &transport.RequestError{Method: "MovePrefix", Err: &transport.NilRequestError{}}
 	}
-	resp, err := t.client.MovePrefix(ctx, movePrefixToProto(req))
+	pbReq, err := movePrefixToProto(req)
+	if err != nil {
+		return 0, &transport.RequestError{Method: "MovePrefix", Err: err}
+	}
+	resp, err := t.client.MovePrefix(ctx, pbReq)
 	if err != nil {
 		return 0, mapGRPCError("MovePrefix", err)
 	}
@@ -40,13 +45,22 @@ func (t *Transport) MovePrefix(ctx context.Context, req *transport.MovePrefixReq
 
 // movePrefixToProto converts with the transaction converters, so an op or
 // compare means what it means in a transaction.
-func movePrefixToProto(req *transport.MovePrefixRequest) *pb.MovePrefixRequest {
+func movePrefixToProto(req *transport.MovePrefixRequest) (*pb.MovePrefixRequest, error) {
 	ops := make([]*pb.Op, len(req.Ops))
 	for i, op := range req.Ops {
+		if _, ok := sdkOpTypeToProto[op.Type]; !ok {
+			return nil, &transport.UnknownEnumError{Field: "ops[" + strconv.Itoa(i) + "].type", Value: int(op.Type)}
+		}
 		ops[i] = sdkOpToProto(op)
 	}
 	compares := make([]*pb.Compare, len(req.Compares))
 	for i, c := range req.Compares {
+		if _, ok := sdkCompareTargetToProto[c.Target]; !ok {
+			return nil, &transport.UnknownEnumError{Field: "compares[" + strconv.Itoa(i) + "].target", Value: int(c.Target)}
+		}
+		if _, ok := sdkCompareResultToProto[c.Result]; !ok {
+			return nil, &transport.UnknownEnumError{Field: "compares[" + strconv.Itoa(i) + "].result", Value: int(c.Result)}
+		}
 		compares[i] = sdkCompareToProto(c)
 	}
 	return &pb.MovePrefixRequest{
@@ -55,5 +69,5 @@ func movePrefixToProto(req *transport.MovePrefixRequest) *pb.MovePrefixRequest {
 		ExpectedKeys: req.ExpectedKeys,
 		Ops:          ops,
 		Compares:     compares,
-	}
+	}, nil
 }
