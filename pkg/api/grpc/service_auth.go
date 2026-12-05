@@ -194,6 +194,13 @@ func (s *qrdbServiceServer) ActivateWithCertBinding(ctx context.Context, req *pb
 		return nil, mapServiceError(&ServiceNotConfiguredError{Service: "user"})
 	}
 
+	// A qualified activation acts in the named tenant, admitted as the
+	// platform operator's access to that tenant's identity records.
+	ctx, oerr := s.operatorTenantContext(ctx, req.GetTenantId(), permission.UsersWriteTenant)
+	if oerr != nil {
+		return nil, oerr
+	}
+
 	if err := s.authMW.AuthorizeCertBindingTarget(ctx, s.userSvc, req.GetUserId()); err != nil {
 		return nil, mapServiceError(err)
 	}
@@ -365,6 +372,11 @@ func (s *qrdbServiceServer) EnableUser(ctx context.Context, req *pb.EnableUserRe
 func (s *qrdbServiceServer) ActivatePending(ctx context.Context, req *pb.ActivatePendingRequest) (*pb.UserResponse, error) {
 	if s.userSvc == nil {
 		return nil, mapServiceError(&ServiceNotConfiguredError{Service: "user"})
+	}
+
+	ctx, oerr := s.operatorTenantContext(ctx, req.GetTenantId(), permission.UsersWriteTenant)
+	if oerr != nil {
+		return nil, oerr
 	}
 
 	u, err := user.ActivatePendingOn(ctx, s.userSvc, req.GetUserId())

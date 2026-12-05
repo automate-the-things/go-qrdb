@@ -2750,6 +2750,15 @@ const (
 	// defaultScaleLeaderWaitInterval is the default poll interval used by
 	// waitForShardLeaderKnown. Overridable via WithScaleLeaderWaitInterval.
 	defaultScaleLeaderWaitInterval = 250 * time.Millisecond
+
+	// MembershipLeaderWait is how long a membership change (database
+	// scale, admin add/remove, rebalance move) may wait on the node that
+	// serves it for the dedicated shard to elect before it answers
+	// ShardLeaderTimeoutError. A node that forwards such a request to the
+	// group's leader must allow at least this long on top of its own
+	// forward bound, or it gives up while the leader is still waiting for
+	// an election that would have let it answer.
+	MembershipLeaderWait = defaultScaleLeaderWaitTimeout
 )
 
 // shardLeaderResolver is the one question waitForShardLeaderKnown asks of a

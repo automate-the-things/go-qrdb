@@ -202,6 +202,31 @@ func TestTenantUnaryClientInterceptor_QualifiesCertBindings(t *testing.T) {
 	}
 }
 
+// TestTenantUnaryClientInterceptor_QualifiesActivations pins that a
+// tenant-qualified ActivatePending and ActivateWithCertBinding carry the
+// tenant on the wire, so the server acts in it and not in the caller's
+// tenant (#1576 round 20).
+func TestTenantUnaryClientInterceptor_QualifiesActivations(t *testing.T) {
+	icpt := TenantUnaryClientInterceptor()
+	ctx := WithTenantQualifier(context.Background(), "acme")
+	invoke := func(context.Context, string, any, any, *grpc.ClientConn, ...grpc.CallOption) error { return nil }
+
+	pending := &pb.ActivatePendingRequest{UserId: 7}
+	if err := icpt(ctx, pb.QRDBService_ActivatePending_FullMethodName, pending, nil, nil, invoke); err != nil {
+		t.Fatal(err)
+	}
+	if pending.GetTenantId() != "acme" {
+		t.Fatalf("ActivatePending tenant_id = %q, want acme", pending.GetTenantId())
+	}
+	withCert := &pb.ActivateWithCertBindingRequest{UserId: 7, Thumbprint: "ab"}
+	if err := icpt(ctx, pb.QRDBService_ActivateWithCertBinding_FullMethodName, withCert, nil, nil, invoke); err != nil {
+		t.Fatal(err)
+	}
+	if withCert.GetTenantId() != "acme" {
+		t.Fatalf("ActivateWithCertBinding tenant_id = %q, want acme", withCert.GetTenantId())
+	}
+}
+
 // TestTenantUnaryClientInterceptor_LeavesSystemBarrierCallsUnqualified
 // proves a barrier call, whose empty tenant_id names the system barrier,
 // is sent with the tenant its caller set, while a role call on the same
