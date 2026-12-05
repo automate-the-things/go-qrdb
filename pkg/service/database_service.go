@@ -1726,6 +1726,12 @@ func (s *DatabaseService) createForTenantWithCredentials(ctx context.Context, cf
 		if servedBy, offPath := isolationBarrierDataPath[info.EffectiveIsolationType()]; offPath && cfg.Barrier != nil && cfg.Barrier.Enabled {
 			return nil, &database.BarrierOffDataPathError{Name: cfg.Name, ServedBy: servedBy}
 		}
+		// OD-7: a backend that names its data outside the tenant root
+		// (objstore) breaks volume and raft isolation. Refused before any
+		// quota reservation or provider I/O.
+		if err := database.RefuseIsolationConflict(cfg.Name, s.manager.ResolveDefaults(cfg).Backend, info.EffectiveIsolationType()); err != nil {
+			return nil, err
+		}
 		switch info.IsolationType {
 		case tenant.IsolationVolume:
 			if s.entitlementChecker != nil {

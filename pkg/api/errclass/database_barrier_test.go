@@ -48,6 +48,7 @@ func TestClassify_DatabaseBarrierRequestRefusals(t *testing.T) {
 		{&database.SealedNodeBackendError{Name: "blobs", Backend: database.BackendObjstore}, FailedPrecondition},
 		{&database.SingleWriterBackendError{Name: "blobs", Backend: database.BackendObjstore}, FailedPrecondition},
 		{fmt.Errorf("open: %w", &database.SingleWriterBackendError{Name: "blobs", Backend: database.BackendObjstore}), FailedPrecondition},
+		{&database.BackendIsolationConflictError{Name: "blobs", Backend: database.BackendObjstore, Isolation: "volume"}, FailedPrecondition},
 	}
 	for _, tc := range cases {
 		if got := Classify(tc.err); got != tc.want {

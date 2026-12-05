@@ -309,11 +309,21 @@ func (r *restServiceRegistry) resolve(tenantID, db string) (*DatabaseServices, e
 		return nil, err
 	}
 
-	// A `backend: objstore` database is served from its own store whatever
-	// the tenant's isolation (servesFromNodeLocalStore): its data is the
-	// provider's. Resolving it first keeps the volume branch below from
-	// serving it from the tenant's shard, where its writes would land in the
-	// tenant's Host while the database reports objstore.
+	// OD-7: a `backend: objstore` database names its data outside the tenant
+	// root, so a volume- or raft-isolated tenant cannot serve it. Refused
+	// before any provider I/O; the record stays in the catalog, listed and
+	// droppable (drop does not resolve through here).
+	if managed.db != nil {
+		if err := database.RefuseIsolationConflict(db, managed.db.Config().Backend, isolation); err != nil {
+			return nil, err
+		}
+	}
+
+	// A `backend: objstore` database under shared or dedicated isolation is
+	// served from its own store: its data is the provider's. Resolving it
+	// first keeps the branches below from serving it from a shared or
+	// per-tenant store, where its writes would land while the database
+	// reports objstore.
 	if svcs, ok := r.resolveObjstoreDatabase(managed.db, tenantID, info); ok {
 		return svcs, nil
 	}
