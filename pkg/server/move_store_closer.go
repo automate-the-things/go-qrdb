@@ -55,6 +55,45 @@ type MoveTenantHosts interface {
 	Close(tenantID string) error
 }
 
+// fencedCloser is the part of TenantHostRegistry that closes a Host and
+// fences its tenant until the next Attach (#1912).
+type fencedCloser interface {
+	CloseFenced(tenantID string) error
+}
+
+// fenceLifter is the part of TenantHostRegistry that lifts a CloseFenced
+// fence without building the Host.
+type fenceLifter interface {
+	Unfence(tenantID string)
+}
+
+// closeMoveSourceHost closes the move source's Host, fenced when hosts can
+// fence: the key stays in memory until the barrier close, and the fence keeps
+// a request from rebuilding the Host on the source directory until the
+// reopen's Attach. A close that fails is undone by reattachMoveSourceHost.
+func closeMoveSourceHost(hosts MoveTenantHosts, tenantID string) error {
+	if f, ok := hosts.(fencedCloser); ok {
+		return f.CloseFenced(tenantID)
+	}
+	return hosts.Close(tenantID)
+}
+
+// reattachMoveSourceHost undoes closeMoveSourceHost after the move-source
+// close failed: the move ends without handing the tenant over, so the tenant
+// serves on this node again. Attach rebuilds the Host and lifts the fence; if
+// it fails, the fence is lifted anyway, so the next request rebuilds the Host
+// instead of the tenant staying fenced until a restart.
+func reattachMoveSourceHost(ctx context.Context, hosts MoveTenantHosts, tenantID string) error {
+	err := hosts.Attach(ctx, tenantID)
+	if err != nil {
+		if u, ok := hosts.(fenceLifter); ok {
+			u.Unfence(tenantID)
+		}
+		return fmt.Errorf("move: re-attach the host of tenant %s after a failed close: %w", tenantID, err)
+	}
+	return nil
+}
+
 // ReplicaCaughtUp reports whether this node's replica of (tenantID, db)
 // has caught up with its raft group.
 type ReplicaCaughtUp func(ctx context.Context, tenantID, db string) (bool, error)
@@ -204,8 +243,25 @@ func NewMoveStoreCloser(shards MoveShardLifecycle, barriers MoveBarriers, caught
 // lookup error fails the close.
 func (c *MoveStoreCloser) CloseTenantStores(ctx context.Context, tenantID string) (err error) {
 	c.hold(tenantID)
+	hostClosed := false
 	defer func() {
 		if err != nil {
+			// A close that failed after the Host closed (the Host close
+			// itself, or the barrier close after it) hands nothing over:
+			// the barrier is still registered, so the uncopied abort sees
+			// the tenant open and skips its reopen, and the fence
+			// CloseFenced set would outlive the move until a restart.
+			// Re-attach the Host on the root it served from, before the
+			// hold is released (#1921).
+			if hostClosed {
+				if rerr := reattachMoveSourceHost(ctx, c.hosts, tenantID); rerr != nil {
+					err = errors.Join(err, rerr)
+				} else {
+					c.mu.Lock()
+					delete(c.closedHost, tenantID)
+					c.mu.Unlock()
+				}
+			}
 			// A failed close leaves the tenant to the reconciler again.
 			c.release(tenantID)
 		}
@@ -245,7 +301,8 @@ func (c *MoveStoreCloser) CloseTenantStores(ctx context.Context, tenantID string
 	sort.Strings(dbs)
 	c.closed[tenantID] = dbs
 	if c.hosts != nil && c.hosts.Started(tenantID) {
-		if err := c.hosts.Close(tenantID); err != nil {
+		hostClosed = true
+		if err := closeMoveSourceHost(c.hosts, tenantID); err != nil {
 			return err
 		}
 		c.closedHost[tenantID] = true
