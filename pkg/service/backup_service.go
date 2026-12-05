@@ -438,7 +438,7 @@ type BackupService struct {
 
 	// strictShards names the strict tenants' shards CreateBackup never
 	// reads (WithStrictShardResolver, or SetStrictShardResolver under mu).
-	// Nil: no tenant is strict on this node's composition.
+	// Nil: every platform backup is refused (StrictShardResolverMissingError).
 	strictShards StrictShardResolver
 }
 
@@ -534,21 +534,34 @@ func (s *BackupService) SetStrictShardResolver(r StrictShardResolver) {
 	s.mu.Unlock()
 }
 
+// StrictShardResolverMissingError refuses a platform backup on a
+// BackupService that has no StrictShardResolver: it cannot tell a strict
+// tenant's shards from the others, so it reads none (DS-11434, #1576).
+type StrictShardResolverMissingError struct{}
+
+// Error returns a human-readable description.
+func (e *StrictShardResolverMissingError) Error() string {
+	return "service: backup service has no strict shard resolver; a platform backup is refused"
+}
+
 // platformShards returns the shards a platform backup reads: requested, or
 // every shard the provider lists when none is named. A strict tenant's shard
 // is never among them (DS-11434): listed, it is left out; named, the backup
 // is refused with *StrictTenantShardBackupError. The strict set is read
-// before any shard is, and a failure to read it refuses the backup.
+// before any shard is, and a failure to read it refuses the backup. A
+// service with no resolver cannot tell which shards are strict, so it
+// refuses every platform backup (*StrictShardResolverMissingError): fail
+// closed, never an unfiltered read.
 func (s *BackupService) platformShards(ctx context.Context, requested []uint64) ([]uint64, error) {
-	var strict map[uint64]string
 	s.mu.RLock()
 	resolver := s.strictShards
 	s.mu.RUnlock()
-	if resolver != nil {
-		var err error
-		if strict, err = resolver.StrictTenantShards(ctx); err != nil {
-			return nil, err
-		}
+	if resolver == nil {
+		return nil, &StrictShardResolverMissingError{}
+	}
+	strict, err := resolver.StrictTenantShards(ctx)
+	if err != nil {
+		return nil, err
 	}
 	if len(requested) > 0 {
 		for _, shardID := range requested {
