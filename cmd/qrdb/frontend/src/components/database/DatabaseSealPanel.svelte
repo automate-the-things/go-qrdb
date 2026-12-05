@@ -22,8 +22,17 @@
   touches this database only: the node and every other database stay as
   they are.
 
-  A Shamir database is unsealed by a quorum of its share holders, not by a
-  secret typed here, so it offers Seal only and says so.
+  A Shamir database is sealed and unseals through a quorum of its share
+  holders (quorum submission with op seal or unseal), never by one caller:
+  the service refuses a single caller's seal of a Shamir barrier
+  (seal.ErrShamirBarrierRequiresQuorum), so the panel offers no Seal or
+  Unseal action for it and says what the holders do instead.
+
+  After every seal or unseal attempt, failed ones included, the panel reads
+  the barrier state again and calls onchange, so the database detail
+  refreshes its status too: a seal can fail after the barrier sealed (the
+  drain timeout), and the state shown must be the database's, not the
+  panel's guess.
 -->
 <script lang="ts">
   import type { Client, DatabaseBarrierStatus } from "@qrdb/sdk";
@@ -34,9 +43,12 @@
   let {
     client,
     database,
+    onchange,
   }: {
     client: Client;
     database: string;
+    /** Called after each seal or unseal attempt, once the state is re-read. */
+    onchange?: () => void | Promise<void>;
   } = $props();
 
   let status = $state<DatabaseBarrierStatus | null>(null);
@@ -70,6 +82,16 @@
     }
   }
 
+  /** Re-reads the barrier state and tells the parent the database changed. */
+  async function refresh(): Promise<void> {
+    try {
+      status = await client.database.barrierStatus(database);
+    } catch (err: unknown) {
+      loadError = message(err);
+    }
+    await onchange?.();
+  }
+
   async function seal(): Promise<void> {
     sealing = true;
     actionError = "";
@@ -77,12 +99,12 @@
       await client.database.seal(database);
       confirmSeal = false;
       showToast("success", `Sealed database "${database}"`);
-      await load();
     } catch (err: unknown) {
       actionError = `Seal failed: ${message(err)}`;
     } finally {
       sealing = false;
     }
+    await refresh();
   }
 
   async function unseal(): Promise<void> {
@@ -92,12 +114,12 @@
       await client.database.unseal(database, secret);
       secret = "";
       showToast("success", `Unsealed database "${database}"`);
-      await load();
     } catch (err: unknown) {
       actionError = `Unseal failed: ${message(err)}. Check the passphrase and try again.`;
     } finally {
       unsealing = false;
     }
+    await refresh();
   }
 
   onMount(() => {
@@ -144,12 +166,18 @@
         </div>
       {/if}
 
-      {#if !status.sealed}
+      {#if !secretUnseal}
+        <p class="text-sm" data-testid="db-seal-shamir">
+          A Shamir database is {status.sealed ? "unsealed" : "sealed"} by a quorum of its share holders, not
+          from this panel: each holder submits their share to the database's barrier quorum with op
+          <span class="font-mono">{status.sealed ? "unseal" : "seal"}</span>.
+        </p>
+      {:else if !status.sealed}
         {#if confirmSeal}
           <div class="flex items-center justify-between gap-4" data-testid="db-seal-confirm">
             <span class="text-sm">
               Seal database <strong class="font-mono">"{database}"</strong>? Reads and writes are refused until
-              it is unsealed{secretUnseal && needsSecret ? " with its passphrase" : ""}.
+              it is unsealed{needsSecret ? " with its passphrase" : ""}.
             </span>
             <div class="flex gap-2">
               <button
@@ -186,7 +214,7 @@
             Seal database
           </button>
         {/if}
-      {:else if secretUnseal}
+      {:else}
         <form
           class="flex items-end gap-3 pt-2"
           onsubmit={(e: SubmitEvent) => {
@@ -221,10 +249,6 @@
             Unseal
           </button>
         </form>
-      {:else}
-        <p class="text-sm" data-testid="db-unseal-shamir">
-          A Shamir database is unsealed by a quorum of its share holders, not with a passphrase.
-        </p>
       {/if}
     {/if}
   </div>
