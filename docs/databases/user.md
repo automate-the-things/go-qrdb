@@ -275,7 +275,35 @@ every such file, rather than starting with those databases missing from every
 listing. Move the data out with the release that wrote it, remove the old
 database directories, start the node, and create the databases again.
 
+## Upgrading a standalone node: `storage.backend` picks its store
+
+A standalone node's own store (the one that holds the system tenant's catalog,
+users and the default data) is chosen by `storage.backend` in the node's
+configuration, `pebble` when it is empty. The first `databases:` entry's
+`backend` no longer chooses it. A configuration that named its store only
+there, for example `databases: [{name: default, backend: file}]` with no
+`storage:` section, now opens `pebble`.
+
+Before you upgrade, add the backend the node runs on:
+
+```yaml
+storage:
+  backend: "file"   # the backend this node's data directory holds
+```
+
+A node does not open a fresh store over an existing one: if its data
+directory holds a store of another backend, it refuses to start with
+`StoreBackendMismatchError`, naming the directory, the backend it found and the
+one configured, and leaves the store untouched. Set `storage.backend` to the
+backend it found and start again. A `databases:` entry with `backend: raft` is
+refused on a standalone node.
+
 ## Troubleshooting
+
+**The node refuses to start with `StoreBackendMismatchError`.** Its data
+directory holds a store of another backend than `storage.backend`. Set
+`storage.backend` to the backend the error says it found (see "Upgrading a
+standalone node" above). Nothing was created or changed.
 
 **`--barrier-enabled` was rejected.** The database would be served from a store
 the barrier does not wrap, and the error names it: the shared default store,
