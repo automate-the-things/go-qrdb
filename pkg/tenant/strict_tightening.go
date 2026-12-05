@@ -420,17 +420,29 @@ func governedByStrict(kind IsolationType) bool {
 	return kind == IsolationRaft || kind == IsolationBarrier
 }
 
-// tightensToStrict reports whether patch tightens info's own policy to
-// strict for a tenant whose databases can be raft groups on the shared WAL.
+// tightensToStrict reports whether patch moves info into strict enforcement
+// by its own policy: after the patch the tenant is strict and of a kind
+// whose databases can be raft groups on the shared WAL, where before it was
+// not both. A type change into a governed kind tightens a tenant already
+// strict by policy exactly as a policy change does.
 func tightensToStrict(info *TenantInfo, patch TenantPatch) bool {
-	if patch.IsolationPolicy != TenantIsolationPolicyStrict || info.IsolationPolicy == TenantIsolationPolicyStrict {
-		return false
+	return tightensUnderFloor(ClusterIsolationPolicyOperatorAccess, info, patch)
+}
+
+// tightensUnderFloor is tightensToStrict with the cluster floor known: under
+// a strict floor every tenant of a governed kind is strict, so a type change
+// into a governed kind tightens it with no policy change at all.
+func tightensUnderFloor(floor ClusterIsolationPolicy, info *TenantInfo, patch TenantPatch) bool {
+	policy, kind := info.IsolationPolicy, info.EffectiveIsolationType()
+	before := governedByStrict(kind) && EffectiveIsolationPolicy(floor, policy) == ClusterIsolationPolicyStrict
+	if patch.IsolationPolicy != "" {
+		policy = patch.IsolationPolicy
 	}
-	kind := info.EffectiveIsolationType()
 	if patch.IsolationType != "" {
 		kind = patch.IsolationType
 	}
-	return governedByStrict(kind)
+	after := governedByStrict(kind) && EffectiveIsolationPolicy(floor, policy) == ClusterIsolationPolicyStrict
+	return after && !before
 }
 
 // raftTenantsUnderFloor lists the raft and barrier tenants a strict floor
@@ -519,7 +531,13 @@ func (g *isolationChangeGuard) guardedUpdate(ctx context.Context, store markerSt
 			return []string{id}, nil
 		}, update)
 	}
-	if tightensToStrict(info, patch) {
+	// The floor is read, not assumed: under a strict floor a type change
+	// into a governed kind makes the tenant strict, and runs the same checks.
+	floor, err := getClusterIsolationPolicy(ctx, store)
+	if err != nil {
+		return err
+	}
+	if tightensToStrict(info, patch) || tightensUnderFloor(floor, info, patch) {
 		return tighten()
 	}
 	// The initial record looked exempt, but the swap rereads the record and
