@@ -875,6 +875,50 @@ func TestHandler_ReleaseGapRefusedBeforeOpen(t *testing.T) {
 	}
 }
 
+// TestHandler_EnvelopeWithoutReleaseRefused pins ruling 1354 on the
+// key-delivery channel: an envelope that announces no release, as one from a
+// sender built before the rolling-upgrades row carries none, is refused with
+// 409 naming the receiver's release before the placement gate and Open. No
+// fallback serves it, even though the receiver is adjacent to the release
+// the envelope was sealed under, and nothing is imported.
+func TestHandler_EnvelopeWithoutReleaseRefused(t *testing.T) {
+	f := newReleaseGapFixture(t)
+	t.Cleanup(release.SetForTesting("0.59.0-alpha"))
+	sealed := f.seal(t)
+
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(sealed, &fields); err != nil {
+		t.Fatalf("Unmarshal: %v", err)
+	}
+	if _, ok := fields["release_version"]; !ok {
+		t.Fatalf("sealed envelope %s carries no release_version", sealed)
+	}
+	delete(fields, "release_version")
+	body, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+
+	code, out := f.post(t, body)
+	if code != http.StatusConflict {
+		t.Fatalf("delivery without a sender release: status %d, want 409", code)
+	}
+	if out["release_version"] != "0.59.0-alpha" {
+		t.Fatalf("refusal release_version = %q, want 0.59.0-alpha", out["release_version"])
+	}
+	if f.imported() {
+		t.Fatal("a refused delivery must not import the tenant barrier")
+	}
+
+	// The same receiver accepts the envelope as sealed, release included.
+	if code, _ := f.post(t, sealed); code != http.StatusOK {
+		t.Fatalf("the sealed envelope: status %d, want 200", code)
+	}
+	if !f.imported() {
+		t.Fatal("the accepted delivery must import the tenant barrier")
+	}
+}
+
 // TestHandler_AdjacentReleaseAccepted pins that a sender one minor release
 // behind the receiver delivers.
 func TestHandler_AdjacentReleaseAccepted(t *testing.T) {
