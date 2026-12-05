@@ -67,7 +67,7 @@ func withDeleteReads(ops []service.Op) ([]service.Op, []int) {
 	read := make(map[string]bool)
 	for i, op := range ops {
 		key := string(op.Key)
-		if op.Type == service.OpDelete && op.RangeEnd == nil && !put[key] && !read[key] {
+		if op.Type == service.OpDelete && len(op.RangeEnd) == 0 && !put[key] && !read[key] {
 			if out == nil {
 				out = append(make([]service.Op, 0, len(ops)+1), ops[:i]...)
 			}

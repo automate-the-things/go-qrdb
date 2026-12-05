@@ -105,6 +105,25 @@ func hasGet(ops ...[]service.Op) bool {
 	return false
 }
 
+// TestWithDeleteReads_RESTSingleKeyDeleteIsPriced pins that a single-key
+// delete as the REST decoder builds it -- an omitted range_end becomes an
+// empty, non-nil RangeEnd (pkg/api/rest jsonToOps) -- gets its pricing read,
+// so its storage credit is not skipped. A real range delete gets none.
+func TestWithDeleteReads_RESTSingleKeyDeleteIsPriced(t *testing.T) {
+	ops, reads := withDeleteReads([]service.Op{
+		{Type: service.OpDelete, Key: []byte("k"), RangeEnd: []byte("")},
+	})
+	if len(reads) != 1 || !hasGet(ops) {
+		t.Fatalf("REST single-key delete: reads=%v ops=%v, want one pricing get", reads, ops)
+	}
+	ops, reads = withDeleteReads([]service.Op{
+		{Type: service.OpDelete, Key: []byte("a"), RangeEnd: []byte("b")},
+	})
+	if len(reads) != 0 || hasGet(ops) {
+		t.Fatalf("range delete: reads=%v ops=%v, want no pricing get", reads, ops)
+	}
+}
+
 func (r readsRefusingTxn) Execute(ctx context.Context, compares []service.Compare, successOps, failureOps []service.Op) (*service.TransactionResponse, error) {
 	if hasGet(successOps, failureOps) {
 		return r.refused.Execute(ctx, compares, successOps, failureOps)
