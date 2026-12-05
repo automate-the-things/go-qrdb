@@ -26,7 +26,7 @@ func setMembersErr(m *fakeMembers, err error) {
 func adjacentCluster(t *testing.T, members *fakeMembers, n5Release string) *Gate {
 	t.Helper()
 	t.Cleanup(release.SetForTesting("0.59.0-alpha"))
-	store, kv := newLeaseStore(), newMemKV()
+	store, kv := newLeaseStore(), peersRecordedKV(t)
 	store.advertiseRelease(t, 2, "n2:7000", "0.59.0-alpha")
 	store.advertiseRelease(t, 3, "n3:7000", "0.59.0-alpha")
 	store.advertiseRelease(t, 4, "n4:7000", "0.59.1-alpha")
@@ -386,7 +386,7 @@ func TestAdmitReplicaAt_InitialConfigurationIsRequired(t *testing.T) {
 func TestAdmitReplicaAt_RefusalsCarryNoBinding(t *testing.T) {
 	t.Run("self release gap", func(t *testing.T) {
 		t.Cleanup(release.SetForTesting("0.58.0-alpha"))
-		store, kv := newLeaseStore(), newMemKV()
+		store, kv := newLeaseStore(), peersRecordedKV(t)
 		store.advertiseRelease(t, 4, "n4:7000", "0.60.0-alpha")
 		g := newGate(t, threeNodes())
 		require.NoError(t, g.Start(context.Background(), kv, store))
@@ -397,7 +397,7 @@ func TestAdmitReplicaAt_RefusalsCarryNoBinding(t *testing.T) {
 	})
 	t.Run("member release gap", func(t *testing.T) {
 		t.Cleanup(release.SetForTesting("0.59.0-alpha"))
-		store, kv := newLeaseStore(), newMemKV()
+		store, kv := newLeaseStore(), peersRecordedKV(t)
 		store.advertiseRelease(t, 2, "n2:7000", "0.58.0-alpha")
 		store.advertiseRelease(t, 4, "n4:7000", "0.60.0-alpha")
 		g := newGate(t, threeNodes())
@@ -424,7 +424,7 @@ func TestAdmitReplicaAt_RefusalsCarryNoBinding(t *testing.T) {
 // its 0.59 must make the binding stale, for the caller to admit again.
 func TestCheckConfigBinding_MemberReleaseChangeAfterAdmissionIsStale(t *testing.T) {
 	t.Cleanup(release.SetForTesting("0.59.0-alpha"))
-	store, kv := newLeaseStore(), newMemKV()
+	store, kv := newLeaseStore(), peersRecordedKV(t)
 	store.advertiseRelease(t, 2, "n2:7000", "0.59.0-alpha")
 	store.advertiseRelease(t, 3, "n3:7000", "0.59.0-alpha")
 	store.advertiseRelease(t, 4, "n4:7000", "0.60.0-alpha")
