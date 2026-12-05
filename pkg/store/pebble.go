@@ -126,6 +126,9 @@ type PebbleStateMachine struct {
 
 	// ts is the time-series storage engine. Nil if not configured.
 	ts *timeseries.Storage
+	// reader is the database's storage view, built once by Open and
+	// cleared by Close; reads take its Admitted view under their admission.
+	reader *pebbleStorage.PebbleStorage
 
 	// enableTimeSeries indicates that a time-series storage engine
 	// should be created in Open() using the same PebbleDB instance.
@@ -462,6 +465,10 @@ func (s *PebbleStateMachine) Open(_ context.Context, initialDir string, _ <-chan
 	s.db = db
 	s.seals = seals
 	s.dir = initialDir
+	// One reader serves every admitted read of this database: Lookup and
+	// the restores take their admitted view of it rather than wrapping the
+	// database afresh for each read.
+	s.reader = pebbleStorage.NewFromDB(db, true, pebbleStorage.WithSealWatch(seals))
 
 	// Create time-series storage if enabled. Uses the same PebbleDB
 	// instance so that TS data shares the same durability guarantees.
@@ -471,6 +478,7 @@ func (s *PebbleStateMachine) Open(_ context.Context, initialDir string, _ <-chan
 			seals.Close()
 			_ = db.Close()
 			s.db = nil
+			s.reader = nil
 			return 0, &OpenError{Dir: initialDir, Err: tsErr}
 		}
 		s.ts = ts
@@ -482,6 +490,7 @@ func (s *PebbleStateMachine) Open(_ context.Context, initialDir string, _ <-chan
 		_ = s.db.Close()
 		s.db = nil
 		s.ts = nil
+		s.reader = nil
 		return 0, &ReadError{Key: metaKeyLastApplied, Err: err}
 	}
 
@@ -493,6 +502,7 @@ func (s *PebbleStateMachine) Open(_ context.Context, initialDir string, _ <-chan
 		_ = s.db.Close()
 		s.db = nil
 		s.ts = nil
+		s.reader = nil
 		return 0, &OpenError{Dir: initialDir, Err: err}
 	}
 
@@ -504,6 +514,7 @@ func (s *PebbleStateMachine) Open(_ context.Context, initialDir string, _ <-chan
 		_ = s.db.Close()
 		s.db = nil
 		s.ts = nil
+		s.reader = nil
 		return 0, &OpenError{Dir: initialDir, Err: err}
 	}
 
@@ -518,7 +529,7 @@ func (s *PebbleStateMachine) restoreLessor(adm *pebbleStorage.Admission) error {
 	if s.lessor == nil {
 		return nil
 	}
-	return s.lessor.Restore(pebbleStorage.NewFromDB(s.db, true, pebbleStorage.WithSealWatch(s.seals)).Admitted(adm))
+	return s.lessor.Restore(s.reader.Admitted(adm))
 }
 
 // restoreAuditChain rebuilds the attached replicated audit Chain, if any,
@@ -528,7 +539,7 @@ func (s *PebbleStateMachine) restoreAuditChain(adm *pebbleStorage.Admission) err
 	if s.auditChain == nil {
 		return nil
 	}
-	return s.auditChain.Restore(pebbleStorage.NewFromDB(s.db, true, pebbleStorage.WithSealWatch(s.seals)).Admitted(adm))
+	return s.auditChain.Restore(s.reader.Admitted(adm))
 }
 
 // readLastApplied reads the persisted last applied index from the metadata key.
@@ -714,7 +725,7 @@ func (s *PebbleStateMachine) Lookup(_ context.Context, query interface{}) (inter
 	// The audit, verifiable-log and time-series branches read through the lookup's
 	// admission, so a gate close during their scan lets the admitted lookup
 	// finish in the drain instead of refusing it.
-	rd := pebbleStorage.NewFromDB(s.db, true, pebbleStorage.WithSealWatch(s.seals)).Admitted(adm)
+	rd := s.reader.Admitted(adm)
 
 	// The state digest scans a snapshot rather than the live database, so it
 	// holds the lock only to open one; the admission above spans its scan.
@@ -857,19 +868,19 @@ func (s *PebbleStateMachine) Lookup(_ context.Context, query interface{}) (inter
 		return s.scanPrefix(q)
 
 	case service.ImportStageMetaQuery:
-		return s.getStagedKey(importstage.MetaKey(q.SessionID))
+		return s.getStagedKey(rd, importstage.MetaKey(q.SessionID))
 
 	case service.ImportStageChunkQuery:
-		return s.getStagedKey(importstage.ChunkKey(q.SessionID, q.Seq))
+		return s.getStagedKey(rd, importstage.ChunkKey(q.SessionID, q.Seq))
 
 	case service.ImportStageOpenSessionsQuery:
 		return countOpenImportSessions(s.db, q.TenantID)
 
 	case []byte:
-		return s.getClientKey(q)
+		return s.getClientKey(rd, q)
 
 	case string:
-		return s.getClientKey([]byte(q))
+		return s.getClientKey(rd, []byte(q))
 
 	default:
 		return nil, &InvalidQueryError{Reason: "unsupported query type"}
@@ -1004,11 +1015,11 @@ func prefixUpperBound(prefix []byte) []byte {
 // getKey alone does not provide (go-qrdb#576's security review: a plain Get
 // of an import session's literal key answered with its data on sm_type
 // pebble, the daemon's default).
-func (s *PebbleStateMachine) getClientKey(key []byte) ([]byte, error) {
+func (s *PebbleStateMachine) getClientKey(rd storage.Reader, key []byte) ([]byte, error) {
 	if len(key) > 0 && key[0] == 0x00 {
 		return nil, &kv.KeyNotFoundError{Key: string(key)}
 	}
-	return s.getKey(key)
+	return s.getKey(rd, key)
 }
 
 // getStagedKey reads an import-staging record (pkg/importstage) by its
@@ -1018,8 +1029,8 @@ func (s *PebbleStateMachine) getClientKey(key []byte) ([]byte, error) {
 // Unlike getClientKey it is reached only from the two ImportStage* query
 // types above, never from a client-named raw key, so it does not refuse the
 // reserved namespace itself.
-func (s *PebbleStateMachine) getStagedKey(key []byte) ([]byte, error) {
-	v, err := s.getKey(key)
+func (s *PebbleStateMachine) getStagedKey(rd storage.Reader, key []byte) ([]byte, error) {
+	v, err := s.getKey(rd, key)
 	if err != nil {
 		var notFound *kv.KeyNotFoundError
 		if errors.As(err, &notFound) {
@@ -1031,19 +1042,20 @@ func (s *PebbleStateMachine) getStagedKey(key []byte) ([]byte, error) {
 }
 
 // getKey retrieves a single key's value, returning a defensive copy.
-func (s *PebbleStateMachine) getKey(key []byte) ([]byte, error) {
-	val, closer, err := s.db.Get(key)
+func (s *PebbleStateMachine) getKey(rd storage.Reader, key []byte) ([]byte, error) {
+	// The empty key is never stored; the storage refuses it as a key, so
+	// it is answered as absent here, as every other unwritten key is.
+	if len(key) == 0 {
+		return nil, &kv.KeyNotFoundError{Key: string(key)}
+	}
+	val, err := rd.Get(key)
 	if err != nil {
-		if errors.Is(err, pebble.ErrNotFound) {
-			return nil, &kv.KeyNotFoundError{Key: string(key)}
-		}
 		return nil, &ReadError{Key: string(key), Err: err}
 	}
-	defer func() { _ = closer.Close() }()
-
-	cp := make([]byte, len(val))
-	copy(cp, val)
-	return cp, nil
+	if val == nil {
+		return nil, &kv.KeyNotFoundError{Key: string(key)}
+	}
+	return val, nil
 }
 
 // BytesLookup performs a zero-allocation byte-slice lookup for the NALookup
@@ -1055,17 +1067,17 @@ func (s *PebbleStateMachine) BytesLookup(key []byte) ([]byte, error) {
 	if s.db == nil {
 		return nil, &NotOpenError{}
 	}
-	release, err := admit(s.seals)
+	adm, err := s.seals.Admit()
 	if err != nil {
 		return nil, err
 	}
-	defer release()
+	defer adm.Done()
 
 	// go-quicraft's rsm routes a []byte query here rather than to Lookup,
 	// so the reserved namespace must be refused here too -- see
 	// getClientKey, the identical guard Lookup's own []byte/string cases
 	// use.
-	return s.getClientKey(key)
+	return s.getClientKey(s.reader.Admitted(adm), key)
 }
 
 // Sync flushes all pending writes to durable storage. Called before snapshot
@@ -1311,6 +1323,7 @@ func (s *PebbleStateMachine) Close(_ context.Context) error {
 	s.seals.Close()
 	err := s.db.Close()
 	s.db = nil
+	s.reader = nil
 	return err
 }
 
