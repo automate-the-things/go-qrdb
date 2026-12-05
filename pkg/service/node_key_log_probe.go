@@ -16,6 +16,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
@@ -161,10 +162,22 @@ type SharedVectorNamespaces interface {
 // stores: a tenant holds data in a database's shared namespace when any key
 // sits under one of the namespace's physical prefixes (NamespacedKeyPrefixes)
 // or, with WithSharedVectorNamespaces, any vector namespace begins with the
-// composite namespace (the prefix keyspace reclamation deletes by).
+// composite namespace (the prefix keyspace reclamation deletes by), or any
+// index of the shard is named under the composite namespace.
 type KVSharedNamespaceReader struct {
 	kv     SharedNamespaceKV
 	vector SharedVectorNamespaces
+	index  SharedIndexNames
+}
+
+// SharedIndexNames is the part of the system shard's index service a
+// KVSharedNamespaceReader needs: the shard's index names. Index definitions
+// and entries live in the shard's index manager, not under KV keys, so a
+// tenant holding only an index in a shared database has no key under the
+// database's KV prefixes. A namespaced registry names each index under the
+// database's composite namespace, and its entries exist only while it does.
+type SharedIndexNames interface {
+	ListIndexes(ctx context.Context) ([]string, error)
 }
 
 var _ SharedNamespaceReader = (*KVSharedNamespaceReader)(nil)
@@ -183,9 +196,16 @@ func WithSharedVectorNamespaces(vec SharedVectorNamespaces) KVSharedNamespaceRea
 }
 
 // NewKVSharedNamespaceReader returns a reader over kv, typically the node's
-// system-shard KV service.
+// system-shard KV service. Given a *KVService, the reader also lists the
+// indexes of the same shard (NewIndexService over its host and shard), so an
+// index-only database counts as data.
 func NewKVSharedNamespaceReader(kv SharedNamespaceKV, opts ...KVSharedNamespaceReaderOption) *KVSharedNamespaceReader {
 	r := &KVSharedNamespaceReader{kv: kv}
+	if svc, ok := kv.(*KVService); ok && svc != nil {
+		if idx, ok := NewIndexService(svc.host, svc.shardID).(SharedIndexNames); ok {
+			r.index = idx
+		}
+	}
 	for _, opt := range opts {
 		opt(r)
 	}
@@ -198,7 +218,39 @@ func (r *KVSharedNamespaceReader) HasTenantData(ctx context.Context, tenantID, d
 	if err != nil || has {
 		return has, err
 	}
-	return r.hasVectors(ctx, tenantID, db)
+	has, err = r.hasVectors(ctx, tenantID, db)
+	if err != nil || has {
+		return has, err
+	}
+	return r.hasIndexes(ctx, tenantID, db)
+}
+
+// hasIndexes reports whether any index of the shared shard is named under
+// the tenant's composite namespace for db. A shard built without the index
+// subsystem holds no index data; any other list error fails the read, so
+// the tightening fails closed.
+func (r *KVSharedNamespaceReader) hasIndexes(ctx context.Context, tenantID, db string) (bool, error) {
+	if r.index == nil {
+		return false, nil
+	}
+	ns := tenant.ComposeNamespace(tenantID, db)
+	if ns == "" {
+		return false, nil
+	}
+	names, err := r.index.ListIndexes(ctx)
+	if err != nil {
+		var snc *SubsystemNotConfiguredError
+		if errors.As(err, &snc) {
+			return false, nil
+		}
+		return false, err
+	}
+	for _, name := range names {
+		if strings.HasPrefix(name, ns) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // hasVectors reports whether any vector namespace of the shared vector store
