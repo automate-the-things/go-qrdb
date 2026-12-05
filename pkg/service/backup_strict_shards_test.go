@@ -207,6 +207,22 @@ func TestCreateBackup_PlacementOfUnknownTenantExcluded(t *testing.T) {
 	}
 }
 
+func TestBackupService_SetStrictShardResolverAfterConstruction(t *testing.T) {
+	provider, store, tenants := strictShardFixture(t)
+	svc, err := NewBackupService(provider)
+	if err != nil {
+		t.Fatalf("NewBackupService: %v", err)
+	}
+	svc.(*BackupService).SetStrictShardResolver(NewPlacementStrictShards(store, tenants, nil))
+
+	if _, err := svc.CreateBackup(context.Background(), plaintextPlatformBackup()); err != nil {
+		t.Fatalf("CreateBackup: %v", err)
+	}
+	if got, want := provider.reads(), []uint64{1, 4}; !equalShards(got, want) {
+		t.Fatalf("platform backup read %v, want %v", got, want)
+	}
+}
+
 func TestNewPlacementStrictShards_Unwired(t *testing.T) {
 	_, err := NewPlacementStrictShards(nil, nil, nil).StrictTenantShards(context.Background())
 	var unwired *StrictShardResolverUnwiredError
