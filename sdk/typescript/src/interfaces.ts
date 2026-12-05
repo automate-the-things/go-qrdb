@@ -1555,6 +1555,24 @@ export interface DatabaseClient {
     barrierStatus(name: string): Promise<DatabaseBarrierStatus>;
 
     /**
+     * Seals one database's barrier (`POST /v1/databases/{name}/seal`): its
+     * data stays on disk but is unreadable until it is unsealed. The node
+     * and every other database are unaffected.
+     *
+     * @param name - Database name.
+     */
+    seal(name: string): Promise<void>;
+
+    /**
+     * Unseals one database's barrier (`POST /v1/databases/{name}/unseal`).
+     *
+     * @param name - Database name.
+     * @param secret - The database's passphrase; empty for a strategy that
+     *   takes no secret.
+     */
+    unseal(name: string, secret: string): Promise<void>;
+
+    /**
      * Updates the remote connection configuration for a database.
      *
      * @param name - Database name.
