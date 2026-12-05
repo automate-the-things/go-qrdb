@@ -16,7 +16,9 @@
 // E2E: per-database seal and unseal in the database detail view
 // (DatabaseSealPanel) over the desktop DatabaseBinding mock: Seal confirms
 // first, Unseal takes the passphrase and refuses a wrong one, a Shamir
-// database offers Seal only, and a database with no barrier shows no panel.
+// database offers neither (its holders' quorum seals and unseals it), a seal
+// that fails after sealing shows the database sealed, the Database Info
+// status follows the panel, and a database with no barrier shows no panel.
 
 import { test, expect, secondLaunchEmbeddedState, injectError, clearError } from "./fixtures/wails-mock.ts";
 import type { MockState } from "./fixtures/wails-mock.ts";
@@ -36,9 +38,21 @@ function database(name: string, mode: "passphrase" | "shamir" | null, status = "
 
 const state: MockState = {
   ...secondLaunchEmbeddedState,
-  databases: [database("ledger", "passphrase"), database("vault", "shamir"), database("plain", null)],
-  databaseBarrierInitializedAt: { ledger: "2026-01-01T00:00:00Z", vault: "2026-01-01T00:00:00Z" },
+  databases: [
+    database("ledger", "passphrase"),
+    database("vault", "shamir"),
+    database("vault-sealed", "shamir", "sealed"),
+    database("drain", "passphrase"),
+    database("plain", null),
+  ],
+  databaseBarrierInitializedAt: {
+    ledger: "2026-01-01T00:00:00Z",
+    vault: "2026-01-01T00:00:00Z",
+    "vault-sealed": "2026-01-01T00:00:00Z",
+    drain: "2026-01-01T00:00:00Z",
+  },
   databasePassphrases: { ledger: "correct horse battery" },
+  databaseSealDrainTimeout: ["drain"],
 };
 
 async function openDatabase(page: Page, name: string): Promise<void> {
@@ -110,15 +124,73 @@ test.describe("Admin - Database seal and unseal (desktop)", () => {
     await clearError(page, "DatabaseBinding.Seal");
   });
 
-  test("a sealed Shamir database offers no passphrase unseal", async ({ page }) => {
+  test("a Shamir database offers no single-caller Seal or Unseal and names the holder quorum", async ({ page }) => {
     await openDatabase(page, "vault");
+    const panel = page.getByTestId("db-seal-panel");
+    await expect(panel.getByTestId("db-seal-state")).toContainText("unsealed", { timeout: LOAD_TIMEOUT });
+    await expect(panel.getByTestId("db-seal-shamir")).toContainText("quorum of its share holders");
+    await expect(panel.getByTestId("db-seal-shamir")).toContainText("op seal");
+    await expect(panel.getByTestId("db-seal-btn")).toHaveCount(0);
+    await expect(panel.getByTestId("db-unseal-secret")).toHaveCount(0);
+  });
+
+  test("a sealed Shamir database offers no passphrase unseal", async ({ page }) => {
+    await openDatabase(page, "vault-sealed");
+    const panel = page.getByTestId("db-seal-panel");
+    await expect(panel.getByTestId("db-seal-state")).toContainText("sealed", { timeout: LOAD_TIMEOUT });
+    await expect(panel.getByTestId("db-seal-shamir")).toContainText("op unseal");
+    await expect(panel.getByTestId("db-unseal-secret")).toHaveCount(0);
+    await expect(panel.getByTestId("db-unseal-btn")).toHaveCount(0);
+  });
+
+  test("the desktop binding refuses a single caller's Shamir seal and unseal", async ({ page }) => {
+    await openDatabase(page, "vault");
+    const refused = await page.evaluate(async () => {
+      const binding = (
+        window as unknown as {
+          go: { main: { DatabaseBinding: { Seal: (n: string) => Promise<void>; Unseal: (n: string, s: string) => Promise<void> } } };
+        }
+      ).go.main.DatabaseBinding;
+      const out: string[] = [];
+      for (const call of [() => binding.Seal("vault"), () => binding.Unseal("vault-sealed", "x")]) {
+        try {
+          await call();
+          out.push("accepted");
+        } catch (err: unknown) {
+          out.push(err instanceof Error ? err.message : String(err));
+        }
+      }
+      return out;
+    });
+    expect(refused[0]).toContain("shamir barrier requires a seal quorum of share holders");
+    expect(refused[1]).toContain("quorum of its share holders");
+    await expect(page.getByTestId("db-seal-state")).toContainText("unsealed");
+  });
+
+  test("a seal that fails after the barrier sealed shows the database sealed", async ({ page }) => {
+    await openDatabase(page, "drain");
     const panel = page.getByTestId("db-seal-panel");
     await panel.getByTestId("db-seal-btn").click({ timeout: LOAD_TIMEOUT });
     await panel.getByTestId("db-seal-confirm-btn").click();
-    await expect(panel.getByTestId("db-unseal-shamir")).toContainText("quorum of its share holders", {
+    await expect(panel.getByTestId("db-seal-error")).toContainText("Seal failed: qrdb/seal/quiesce", {
       timeout: LOAD_TIMEOUT,
     });
-    await expect(panel.getByTestId("db-unseal-secret")).toHaveCount(0);
+    await expect(panel.getByTestId("db-seal-state")).not.toContainText("unsealed");
+    await expect(panel.getByTestId("db-seal-btn")).toHaveCount(0);
+    await expect(panel.getByTestId("db-unseal-btn")).toBeVisible();
+    await expect(page.getByTestId("db-info-status")).toContainText("sealed");
+  });
+
+  test("seal and unseal keep the Database Info status in step with the panel", async ({ page }) => {
+    await openDatabase(page, "ledger");
+    const panel = page.getByTestId("db-seal-panel");
+    await expect(page.getByTestId("db-info-status")).toContainText("open", { timeout: LOAD_TIMEOUT });
+    await panel.getByTestId("db-seal-btn").click();
+    await panel.getByTestId("db-seal-confirm-btn").click();
+    await expect(page.getByTestId("db-info-status")).toContainText("sealed", { timeout: LOAD_TIMEOUT });
+    await panel.getByTestId("db-unseal-secret").fill("correct horse battery");
+    await panel.getByTestId("db-unseal-btn").click();
+    await expect(page.getByTestId("db-info-status")).toContainText("open", { timeout: LOAD_TIMEOUT });
   });
 
   test("a database with no barrier shows no seal panel", async ({ page }) => {

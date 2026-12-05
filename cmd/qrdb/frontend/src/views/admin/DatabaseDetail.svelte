@@ -155,6 +155,22 @@
     }
   }
 
+  /**
+   * Re-reads the database after a seal or unseal attempt, without the
+   * full-page spinner, so the Database Info status agrees with the seal panel.
+   */
+  async function refreshDb(): Promise<void> {
+    if (existingDb === null) return;
+    try {
+      const db = await client.database.get(existingDb.name);
+      existingDb = db;
+      updateDatabase(db);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Failed to reload database";
+      showToast("error", msg);
+    }
+  }
+
   // ---------------------------------------------------------------------------
   // Actions
   // ---------------------------------------------------------------------------
@@ -401,7 +417,7 @@
           </div>
           <div>
             <span class="text-base-content/60 text-xs font-semibold">Status</span>
-            <p>
+            <p data-testid="db-info-status">
               <StatusBadge
                 label={existingDb.status}
                 variant={statusVariant(existingDb.status)}
@@ -437,7 +453,7 @@
     </div>
 
     {#if existingDb.barrier?.enabled}
-      <DatabaseSealPanel {client} database={existingDb.name} />
+      <DatabaseSealPanel {client} database={existingDb.name} onchange={refreshDb} />
     {/if}
 
     {#if existingDb.barrier?.enabled && existingDb.barrier.mode === "shamir"}
