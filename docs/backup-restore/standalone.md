@@ -134,6 +134,11 @@ The target is a **fresh** standalone node.
   audit logger opens, the system unit after unseal, the tenant units once
   their barriers and hosts exist, all before any listener opens. A failure
   in any part stops the boot with its error.
+- A boot that stops before the restore completes takes back the audit
+  trail it imported: removed if it was absent, emptied if it was an empty
+  file. A trail that held records before is never touched. If the boot
+  stopped after it opened the data stores, they stay, so empty them before
+  you run the same command again.
 - A target unit that holds any record refuses with `*RestoreTargetNotEmptyError`.
 - Tenants are re-created on the target under the target's own barriers, and
   the data is re-encrypted there.
