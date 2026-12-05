@@ -47,7 +47,7 @@ func roleTools(roleSvc role.RoleServicer, userSvc user.UserServicer, authMW *aut
 		{
 			Tool:    toolRoleGetByName(),
 			Perm:    permission.RolesRead,
-			Handler: handleRoleGetByName(roleSvc),
+			Handler: handleRoleGetByName(roleSvc, authMW),
 		},
 		{
 			Tool:    toolRoleUpdate(),
@@ -62,7 +62,7 @@ func roleTools(roleSvc role.RoleServicer, userSvc user.UserServicer, authMW *aut
 		{
 			Tool:    toolRoleList(),
 			Perm:    permission.RolesList,
-			Handler: handleRoleList(roleSvc),
+			Handler: handleRoleList(roleSvc, authMW),
 		},
 		{
 			Tool:    toolRoleAssign(),
@@ -303,14 +303,20 @@ func toolRoleGetByName() mcp.Tool {
 
 // handleRoleGetByName returns a tool handler that delegates to
 // roleSvc.GetRoleByName.
-func handleRoleGetByName(roleSvc role.RoleServicer) mcpserver.ToolHandlerFunc {
+func handleRoleGetByName(roleSvc role.RoleServicer, authMW *authmw.AuthMiddleware) mcpserver.ToolHandlerFunc {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		name := mcp.ParseString(req, "name", "")
 		if name == "" {
 			return mcp.NewToolResultError("name is required"), nil
 		}
 
-		r, err := roleSvc.GetRoleByName(ctx, mcp.ParseString(req, "tenant_id", ""), name)
+		tenantID := mcp.ParseString(req, "tenant_id", "")
+		// A name in another tenant needs roles:read:cross (#1768).
+		ctx, cerr := authMW.AuthorizeCrossTenantRead(ctx, tenantID, permission.RolesRead)
+		if cerr != nil {
+			return authzToolError(cerr), nil
+		}
+		r, err := roleSvc.GetRoleByName(ctx, tenantID, name)
 		if err != nil {
 			return nil, &ToolError{Tool: "qrdb_role_get_by_name", Err: err}
 		}
@@ -423,10 +429,16 @@ func toolRoleList() mcp.Tool {
 }
 
 // handleRoleList returns a tool handler that delegates to roleSvc.ListRoles.
-func handleRoleList(roleSvc role.RoleServicer) mcpserver.ToolHandlerFunc {
+func handleRoleList(roleSvc role.RoleServicer, authMW *authmw.AuthMiddleware) mcpserver.ToolHandlerFunc {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		tenantID := mcp.ParseString(req, "tenant_id", "")
+		// Another tenant's roles need roles:list:cross (#1768).
+		ctx, cerr := authMW.AuthorizeCrossTenantRead(ctx, tenantID, permission.RolesList)
+		if cerr != nil {
+			return authzToolError(cerr), nil
+		}
 		resp, err := roleSvc.ListRoles(ctx, &role.ListRolesRequest{
-			TenantID: mcp.ParseString(req, "tenant_id", ""),
+			TenantID: tenantID,
 			Page:     mcp.ParseInt(req, "page", 0),
 			PageSize: mcp.ParseInt(req, "page_size", 0),
 		})
