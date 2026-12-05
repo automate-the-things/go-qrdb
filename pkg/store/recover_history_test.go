@@ -63,8 +63,9 @@ func TestRecoverFromSnapshot_NoHistoryReplayDuringRecovery(t *testing.T) {
 	}
 }
 
-// TestRecoverFromSnapshot_FailedRecoveryReattachesHistory checks a recovery
-// that fails gives the hub its history back once its admission is done.
+// TestRecoverFromSnapshot_FailedRecoveryKeepsHistoryUnavailable checks a
+// recovery that fails leaves the hub without history, so a start-revision
+// watch fails closed instead of replaying over a cleared store.
 func TestRecoverFromSnapshot_FailedRecoveryKeepsHistoryUnavailable(t *testing.T) {
 	hub := watch.NewHub()
 	dst := openMVCCWithHub(t, hub, "old")
