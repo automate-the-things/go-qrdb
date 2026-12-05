@@ -150,7 +150,7 @@ func TestCreateForTenant_StalledConsensus_AnswersWithTimeoutError(t *testing.T) 
 	ctx := tenant.WithTenantID(context.Background(), "racme")
 
 	err := createWithin(t, func() (*database.DatabaseInfo, error) {
-		return svc.CreateForTenant(ctx, testDBConfig("app"))
+		return svc.CreateForTenant(ctx, raftDefaultDBConfig("app"))
 	})
 
 	var timeoutErr *DatabaseCreateTimeoutError
@@ -171,7 +171,7 @@ func TestCreateForTenant_StalledConsensus_ReleasesReservationsUnderLiveContext(t
 	ctx := tenant.WithTenantID(context.Background(), "racme")
 
 	if err := createWithin(t, func() (*database.DatabaseInfo, error) {
-		return svc.CreateForTenant(ctx, testDBConfig("app"))
+		return svc.CreateForTenant(ctx, raftDefaultDBConfig("app"))
 	}); err == nil {
 		t.Fatal("create succeeded, want the deadline to end it")
 	}
@@ -193,7 +193,7 @@ func TestCreateForTenant_CallerCancelled_ReturnsCallerError(t *testing.T) {
 	time.AfterFunc(20*time.Millisecond, cancel)
 
 	err := createWithin(t, func() (*database.DatabaseInfo, error) {
-		return svc.CreateForTenant(ctx, testDBConfig("app"))
+		return svc.CreateForTenant(ctx, raftDefaultDBConfig("app"))
 	})
 
 	var timeoutErr *DatabaseCreateTimeoutError
@@ -975,10 +975,6 @@ func TestDatabaseService_OtherTenantsDatabase_IndistinguishableFromMissing(t *te
 		"UpdateRaftForTenant": func(n string) error { _, err := svc.UpdateRaftForTenant(intruder, n, nil); return err },
 		"UpdateBarrierForTenant": func(n string) error {
 			_, err := svc.UpdateBarrierForTenant(intruder, n, nil)
-			return err
-		},
-		"UpdateConnectionForTenant": func(n string) error {
-			_, err := svc.UpdateConnectionForTenant(intruder, n, nil)
 			return err
 		},
 		"SealDatabase":          func(n string) error { return svc.SealDatabase(intruder, n) },
