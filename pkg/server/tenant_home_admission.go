@@ -85,15 +85,25 @@ func (r *TenantHostRegistry) AdmitHome(tenantID string) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
+	written, ok := r.writes.admit()
+	if !ok {
+		return nil, &TenantHostError{TenantID: tenantID, Op: "home", Err: ErrTenantBackupInProgress}
+	}
 	g.mu.Lock()
 	if _, fenced := r.migrating.Load(tenantID); fenced {
 		g.mu.Unlock()
+		written()
 		return nil, &TenantHostError{TenantID: tenantID, Op: "home", Err: ErrTenantMigrationInProgress}
 	}
 	g.inflight++
 	g.mu.Unlock()
 	var once sync.Once
-	return func() { once.Do(g.release) }, nil
+	return func() {
+		once.Do(func() {
+			g.release()
+			written()
+		})
+	}, nil
 }
 
 // drainHomeOps waits until no home-store operation of tenantID is in flight.

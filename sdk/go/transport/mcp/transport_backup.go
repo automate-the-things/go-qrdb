@@ -81,6 +81,12 @@ func (t *Transport) CreateBackup(ctx context.Context, req *transport.BackupReque
 	if len(req.ShardIDs) > 0 {
 		args["shard_ids"] = req.ShardIDs
 	}
+	if len(req.Tenants) > 0 {
+		args["tenants"] = req.Tenants
+	}
+	if len(req.Databases) > 0 {
+		args["databases"] = req.Databases
+	}
 
 	text, err := t.callTool(ctx, "qrdb_backup_create", args)
 	if err != nil {
@@ -136,6 +142,12 @@ func (t *Transport) RestoreBackup(ctx context.Context, req *transport.RestoreReq
 	args := map[string]any{"backup_id": req.BackupID}
 	if len(req.TargetShards) > 0 {
 		args["target_shards"] = req.TargetShards
+	}
+	if len(req.Tenants) > 0 {
+		args["tenants"] = req.Tenants
+	}
+	if len(req.Databases) > 0 {
+		args["databases"] = req.Databases
 	}
 	if req.ValidateFirst {
 		args["validate_first"] = true

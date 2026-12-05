@@ -79,6 +79,8 @@ func newBackupCreateCmd() *cobra.Command {
 		encryption       string
 		encryptionKeyRef string
 		keyProvider      string
+		tenants          []string
+		databases        []string
 	)
 
 	cmd := &cobra.Command{
@@ -106,6 +108,8 @@ func newBackupCreateCmd() *cobra.Command {
 				Encryption:    enc,
 				KeyProviderID: keyProvider,
 				KeyRef:        encryptionKeyRef,
+				Tenants:       tenants,
+				Databases:     databases,
 			}
 
 			bc, err := backupClient(client)
@@ -127,6 +131,8 @@ func newBackupCreateCmd() *cobra.Command {
 	cmd.Flags().StringVar(&encryption, "encryption", "", "Encryption algorithm: aes256 (default; requires --encryption-key-file), or none to explicitly write the backup in plaintext")
 	cmd.Flags().StringVar(&encryptionKeyRef, "encryption-key-file", "", "Name of the 32-byte key file, inside the server's configured key directory, the key-wrap provider resolves (required unless --encryption is none; a bare file name, never a path -- the server never reads a path a client supplies)")
 	cmd.Flags().StringVar(&keyProvider, "key-provider", "", "The registered keywrap.Provider to wrap this backup's DEK with (default: software)")
+	cmd.Flags().StringSliceVar(&tenants, "tenant", nil, "Standalone node only: back up this tenant's unit (repeatable or comma-separated; default: every unit)")
+	cmd.Flags().StringSliceVar(&databases, "database", nil, "Standalone node only: back up this database (repeatable or comma-separated; default: every database)")
 
 	return cmd
 }
@@ -229,6 +235,8 @@ func newBackupRestoreCmd() *cobra.Command {
 		decryptionKeyRef string
 		targetShards     string
 		allowPlaintext   bool
+		tenants          []string
+		databases        []string
 	)
 
 	cmd := &cobra.Command{
@@ -241,6 +249,8 @@ func newBackupRestoreCmd() *cobra.Command {
 				ValidateFirst:    validate,
 				DecryptionKeyRef: decryptionKeyRef,
 				AllowPlaintext:   allowPlaintext,
+				Tenants:          tenants,
+				Databases:        databases,
 			}
 
 			if targetShards != "" {
@@ -279,6 +289,8 @@ func newBackupRestoreCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&validate, "validate", false, "Run integrity verification before restoring")
 	cmd.Flags().StringVar(&decryptionKeyRef, "decryption-key-file", "", "Name of a key file, inside the server's configured key directory, that overrides the key reference stored in the backup's own envelope (e.g. the key file moved, or restore runs on a different node); left unset, the stored reference is used. A bare file name, never a path.")
 	cmd.Flags().StringVar(&targetShards, "shards", "", "Comma-separated shard IDs to restore (default: all shards)")
+	cmd.Flags().StringSliceVar(&tenants, "tenant", nil, "Standalone node only: restore this tenant's unit (repeatable or comma-separated; default: every captured unit)")
+	cmd.Flags().StringSliceVar(&databases, "database", nil, "Standalone node only: restore this database (repeatable or comma-separated; default: every captured database)")
 	cmd.Flags().BoolVar(&allowPlaintext, "allow-plaintext", false, "Explicit opt-in required to restore a backup whose stored state is plaintext; refused with a typed error otherwise")
 
 	return cmd

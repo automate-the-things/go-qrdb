@@ -303,27 +303,30 @@ func TestBackupDestination_GCS_NodeWritesAndSecondNodeReads(t *testing.T) {
 	stub, srv := newGCSStub(t, "qrdb-backups")
 	t.Setenv("STORAGE_EMULATOR_HOST", srv.URL)
 
+	// A standalone backup is always encrypted.
+	serverOpts := standaloneBackupKey(t)
 	cfg := newTenantIsolationConfig(t)
 	cfg.Backup.Destination = gcsDestination()
-	first, err := NewStandaloneNode(ctx, cfg, nil)
+	first, err := NewStandaloneNode(ctx, cfg, serverOpts)
 	require.NoError(t, err)
 	info, err := first.Services().Backup.CreateBackup(ctx, service.BackupOptions{
 		Destination: "backup-destination-gcs",
 		Compression: service.CompressionNone,
-		Encryption:  service.EncryptionNone,
+		KeyRef:      standaloneBackupKeyRef,
 	})
 	if err != nil {
 		_ = first.Close()
 		t.Fatalf("CreateBackup over a gcs backup.destination: %v", err)
 	}
 	require.NoError(t, first.Close())
-	// A standalone node's backup holds no shard; the raft round trip proves a payload.
-	require.Zero(t, info.ShardCount)
+	// A standalone backup holds one artifact per captured unit, the
+	// system unit at least.
+	require.Positive(t, info.ShardCount)
 	require.NotEmpty(t, stub.names(), "the gcs bucket holds no objects after the backup")
 
 	cfg2 := newTenantIsolationConfig(t)
 	cfg2.Backup.Destination = gcsDestination()
-	second, err := NewStandaloneNode(ctx, cfg2, nil)
+	second, err := NewStandaloneNode(ctx, cfg2, serverOpts)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = second.Close() })
 
@@ -350,14 +353,16 @@ func TestBackupDestination_GCS_RaftNodeRoundTrip(t *testing.T) {
 	testRaftBackupDestinationRoundTrip(t, gcsDestination, stub.names)
 }
 
-func TestBackupDestination_GCS_PlaintextDeleteRemovesEveryObject(t *testing.T) {
+func TestBackupDestination_GCS_DeleteRemovesEveryObject(t *testing.T) {
 	ctx := context.Background()
 	stub, srv := newGCSStub(t, "qrdb-backups")
 	t.Setenv("STORAGE_EMULATOR_HOST", srv.URL)
 
+	// A standalone backup is always encrypted.
+	serverOpts := standaloneBackupKey(t)
 	cfg := newTenantIsolationConfig(t)
 	cfg.Backup.Destination = gcsDestination()
-	n, err := NewStandaloneNode(ctx, cfg, nil)
+	n, err := NewStandaloneNode(ctx, cfg, serverOpts)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = n.Close() })
 
@@ -365,7 +370,7 @@ func TestBackupDestination_GCS_PlaintextDeleteRemovesEveryObject(t *testing.T) {
 	info, err := n.Services().Backup.CreateBackup(ctx, service.BackupOptions{
 		Destination: "backup-destination-gcs",
 		Compression: service.CompressionNone,
-		Encryption:  service.EncryptionNone,
+		KeyRef:      standaloneBackupKeyRef,
 	})
 	require.NoError(t, err)
 	require.NotEqual(t, before, stub.names(), "the backup wrote no objects")

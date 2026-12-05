@@ -42,6 +42,8 @@ func (t *Transport) CreateBackup(ctx context.Context, req *transport.BackupReque
 		KeyRef:        req.KeyRef,
 		Metadata:      req.Metadata,
 		ShardIds:      req.ShardIDs,
+		Tenants:       req.Tenants,
+		Databases:     req.Databases,
 	})
 	if err != nil {
 		return nil, mapGRPCError("CreateBackup", err)
@@ -106,6 +108,8 @@ func (t *Transport) RestoreBackup(ctx context.Context, req *transport.RestoreReq
 	resp, err := t.client.BackupRestore(ctx, &pb.BackupRestoreRequest{
 		BackupId:         req.BackupID,
 		TargetShards:     req.TargetShards,
+		Tenants:          req.Tenants,
+		Databases:        req.Databases,
 		ValidateFirst:    req.ValidateFirst,
 		DecryptionKeyRef: req.DecryptionKeyRef,
 		AllowPlaintext:   req.AllowPlaintext,

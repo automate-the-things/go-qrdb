@@ -201,6 +201,58 @@ func MetaUpperBound() []byte {
 	return []byte{prefixRevision}
 }
 
+// StoredUserKey returns the user key a stored record belongs to: the key of
+// a data revision, of a meta record or of a revision-index entry. Records
+// of no single key (the revision counter, compaction floors) and keys that
+// do not decode report false. A user-key prefix has no byte-prefix form in
+// this keyspace (the key length precedes the key), so a selection by user
+// key prefix decodes each stored key through this.
+func StoredUserKey(stored []byte) ([]byte, bool) {
+	if len(stored) == 0 {
+		return nil, false
+	}
+	var (
+		key []byte
+		err error
+	)
+	switch stored[0] {
+	case prefixData:
+		key, _, err = DecodeDataKey(stored)
+	case prefixMeta:
+		key, err = DecodeMetaKey(stored)
+	case prefixRevIndex:
+		_, key, err = DecodeRevIndexKey(stored)
+	default:
+		return nil, false
+	}
+	if err != nil {
+		return nil, false
+	}
+	return key, true
+}
+
+// StoredSelectionKey returns the key a database selection tests for a record
+// of a store beneath the MVCC engine. An MVCC data, meta or revision-index
+// record answers its logical key (StoredUserKey). The engine's own counters
+// (revision, compaction floors) belong to no database and answer false.
+// Every other record is written raw beside the engine -- time-series points,
+// metric indexes and retention policies, secondary-index entries and the
+// index catalog -- and its stored key is its own key, which carries the
+// database's namespace.
+func StoredSelectionKey(stored []byte) ([]byte, bool) {
+	if len(stored) == 0 {
+		return nil, false
+	}
+	switch stored[0] {
+	case prefixData, prefixMeta, prefixRevIndex:
+		return StoredUserKey(stored)
+	case prefixRevision, prefixCompact, prefixNodeComp:
+		return nil, false
+	default:
+		return stored, true
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Revision key encoding
 // ---------------------------------------------------------------------------
@@ -400,6 +452,41 @@ func DecodeMeta(data []byte) (*KeyMeta, error) {
 		//nolint:gosec // G115: uint64 to int64 conversion from storage - original values were int64
 		LeaseID: int64(binary.BigEndian.Uint64(data[24:32])),
 	}, nil
+}
+
+// RebindStoredLease returns value, a stored record's value under its stored
+// key, with the lease id it carries mapped through rebind: a key's metadata
+// and its revision-index change records name the lease the key was written
+// under, and a client reads that id back (and revokes it). Records of every
+// other kind carry no lease id and are returned unchanged.
+func RebindStoredLease(stored, value []byte, rebind func(old int64) int64) ([]byte, error) {
+	if len(stored) == 0 {
+		return value, nil
+	}
+	switch stored[0] {
+	case prefixMeta:
+		m, err := DecodeMeta(value)
+		if err != nil {
+			return nil, err
+		}
+		if m.LeaseID == 0 {
+			return value, nil
+		}
+		m.LeaseID = rebind(m.LeaseID)
+		return EncodeMeta(m), nil
+	case prefixRevIndex:
+		r, err := DecodeChangeRecord(value)
+		if err != nil {
+			return nil, err
+		}
+		if r.LeaseID == 0 {
+			return value, nil
+		}
+		r.LeaseID = rebind(r.LeaseID)
+		return EncodeChangeRecord(r), nil
+	default:
+		return value, nil
+	}
 }
 
 // ---------------------------------------------------------------------------

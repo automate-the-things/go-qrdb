@@ -34,12 +34,12 @@ func TestTenantHost_CloseDoesNotSealSharedBarrier(t *testing.T) {
 	dstRoot := t.TempDir()
 	ctx := context.Background()
 
-	src, err := newTenantHost(ctx, "mv", srcRoot, tb, qrdbconfig.ImportSessionConfig{}, qrdbconfig.IndexConfig{}, qrdbconfig.TimeSeriesConfig{}, nil, volTestLogger())
+	src, err := newTenantHost(ctx, "mv", srcRoot, tb, qrdbconfig.ImportSessionConfig{}, qrdbconfig.IndexConfig{}, qrdbconfig.TimeSeriesConfig{}, nil, nil, volTestLogger())
 	if err != nil {
 		t.Fatalf("newTenantHost(src): %v", err)
 	}
 	t.Cleanup(func() { _ = src.Close() })
-	dst, err := newTenantHost(ctx, "mv", dstRoot, tb, qrdbconfig.ImportSessionConfig{}, qrdbconfig.IndexConfig{}, qrdbconfig.TimeSeriesConfig{}, nil, volTestLogger())
+	dst, err := newTenantHost(ctx, "mv", dstRoot, tb, qrdbconfig.ImportSessionConfig{}, qrdbconfig.IndexConfig{}, qrdbconfig.TimeSeriesConfig{}, nil, nil, volTestLogger())
 	if err != nil {
 		t.Fatalf("newTenantHost(dst): %v", err)
 	}

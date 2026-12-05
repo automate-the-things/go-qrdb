@@ -1459,6 +1459,15 @@ authorization does not consult the effective policy.
 - **Not built.** The `backup:*` permissions are cluster-administration
   permissions (`pkg/permission/cluster_admin_scope.go`); there is no
   tenant-only backup permission.
+- **Built for standalone: the archive half only** (owner decision DS-11434).
+  A standalone backup holds a strict tenant's unit under the tenant's own
+  barrier key, never the operator's `keywrap` key, and refuses every
+  plaintext request that covers it
+  ([backup-restore/standalone.md](../backup-restore/standalone.md#encryption)).
+  The rule is still not met in full: the node reads the unit through the
+  unsealed tenant barrier while it captures it, and the barrier key is per
+  node, so the archive opens only on a node that holds that tenant's
+  barrier key, not by the tenant's credential anywhere.
 
 ### Interaction with cluster-wide sealing
 

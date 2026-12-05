@@ -19,6 +19,7 @@ import (
 	"errors"
 	"log/slog"
 	"path/filepath"
+	"sync/atomic"
 	"time"
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
@@ -65,6 +66,16 @@ type tenantHost struct {
 	services *DatabaseServices
 	cancel   context.CancelFunc
 	logger   *slog.Logger
+
+	// The shard's start inputs, kept so a snapshot import can stop the
+	// shard and start it again exactly as newTenantHost did.
+	members  map[uint64]string
+	createFn sm.CreateFunc
+	shardCfg quicraftconfig.Config
+
+	// machine is the shard's running state machine, which createFn records
+	// each time it builds one.
+	machine *atomic.Pointer[store.MVCCStateMachine]
 }
 
 // buildTenantRaftConfigs builds the Raft host and shard configuration for a
@@ -129,7 +140,7 @@ func (*ownerSealedBarrier) Seal() error { return nil }
 // opens the encrypted Pebble immediately and a sealed barrier would fail every
 // file open with seal.ErrSealed. The caller (TenantHostRegistry) drives the
 // barrier through Initialize (create) or Unseal (boot re-attach) first.
-func newTenantHost(ctx context.Context, tenantID, dataRoot string, tb *seal.TenantBarrier, importSessionCfg qrdbconfig.ImportSessionConfig, indexCfg qrdbconfig.IndexConfig, tsCfg qrdbconfig.TimeSeriesConfig, watchHubOpts []watch.HubOption, logger *slog.Logger) (*tenantHost, error) {
+func newTenantHost(ctx context.Context, tenantID, dataRoot string, tb *seal.TenantBarrier, importSessionCfg qrdbconfig.ImportSessionConfig, indexCfg qrdbconfig.IndexConfig, tsCfg qrdbconfig.TimeSeriesConfig, watchHubOpts []watch.HubOption, writes *tenantWriteFence, logger *slog.Logger) (*tenantHost, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -177,7 +188,11 @@ func newTenantHost(ctx context.Context, tenantID, dataRoot string, tb *seal.Tena
 	// tenant DEK.
 	lessor := lease.NewLessor()
 	hub := watch.NewHub(watchHubOpts...)
-	createFn := newDataPlaneCreateFunc(tb, lessor, hub)
+	// The shard's state machine, kept so a backup of a database selection
+	// reads and writes its records as stored (machine is set again each
+	// time the shard is started).
+	machine := new(atomic.Pointer[store.MVCCStateMachine])
+	createFn := newDataPlaneCreateFunc(tb, lessor, hub, func(s *store.MVCCStateMachine) { machine.Store(s) })
 
 	members := map[uint64]string{1: hostCfg.RaftAddress}
 	if err := host.StartShard(members, false, createFn, shardCfg); err != nil {
@@ -209,7 +224,11 @@ func newTenantHost(ctx context.Context, tenantID, dataRoot string, tb *seal.Tena
 		lessor:   lessor,
 		cancel:   cancel,
 		logger:   logger,
-		services: buildDataPlaneServices(adapter, tenantHostShardID, hub, importSessionCfg, indexCfg, tsCfg),
+		members:  members,
+		createFn: createFn,
+		shardCfg: shardCfg,
+		machine:  machine,
+		services: buildDataPlaneServices(fencedHost{HostAdapter: adapter, tenantID: tenantID, fence: writes}, tenantHostShardID, hub, importSessionCfg, indexCfg, tsCfg),
 	}
 
 	// Leader-side lease-expiry sweeper. The tenant host is a single-node
@@ -592,16 +611,19 @@ func pollShard(ctx context.Context, clock shardLeaderClock, what string, shardID
 // and watches are isolated from the system shard and from other tenants. It is
 // shared by the IsolationVolume per-tenant Host (tenant_host.go) and the
 // IsolationRaft dedicated shards on the shared host (raft_backend_factory.go).
-func newDataPlaneCreateFunc(tb *seal.TenantBarrier, lessor *lease.Lessor, hub *watch.Hub) sm.CreateFunc {
+func newDataPlaneCreateFunc(tb *seal.TenantBarrier, lessor *lease.Lessor, hub *watch.Hub, extra ...store.MVCCOption) sm.CreateFunc {
 	enc := atrest.New(tb.Barrier())
-	return store.NewMVCCCreateFuncWith(
-		[]store.Option{store.WithEncryptor(enc)},
+	opts := []store.MVCCOption{
 		store.WithLessor(lessor),
 		// A registry of its own per state machine, so the many tenant and
 		// database groups on a node never share heads.
 		store.WithLogs(),
 		store.WithWatchHub(hub),
 		store.WithTimeSeriesEnabled(),
+	}
+	return store.NewMVCCCreateFuncWith(
+		[]store.Option{store.WithEncryptor(enc)},
+		append(opts, extra...)...,
 	)
 }
 

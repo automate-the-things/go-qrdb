@@ -5854,6 +5854,11 @@ message BackupCreateRequest {
     // bare NAME of a key file inside the server's configured key
     // directory for "software", never a path.
     string              key_ref         = 8;
+    // tenants and databases select a standalone node's units by name;
+    // empty selects every unit. Refused on a raft node, as shard_ids is on
+    // a standalone one.
+    repeated string     tenants         = 9;
+    repeated string     databases       = 10;
 }
 
 // BackupInfo is the metadata describing a stored backup artifact.
@@ -5916,6 +5921,11 @@ message BackupRestoreRequest {
     // metadata, which an attacker who also deletes the backup's
     // envelope can make internally consistent.
     bool            allow_plaintext    = 6;
+    // tenants and databases select the standalone units a selective
+    // restore imports; empty imports every unit. Refused on a raft node,
+    // as target_shards is on a standalone one.
+    repeated string tenants            = 7;
+    repeated string databases          = 8;
 }
 
 // ShardError reports a per-shard failure during restore.
