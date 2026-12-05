@@ -32,12 +32,12 @@ import (
 //	KVBinding, AdminBinding, MVCCBinding, TransactionBinding,
 //	BatchBinding, WatchBinding, LeaseBinding, IndexBinding,
 //	TimeSeriesBinding, VectorBinding, UserBinding, InvitationBinding,
-//	RoleBinding, GroupBinding, CertBinding, DatabaseBinding, CollectionBinding,
+//	RoleBinding, GroupBinding, ABACPolicyBinding, CertBinding, DatabaseBinding, CollectionBinding,
 //	SQLBinding,
 //	SealBinding, ConfigBinding, TenantBinding, BackupBinding,
 //	OfficerBinding, CeremonyBinding, RebalanceBinding, LockBinding,
 //	CredentialBinding, AuditBinding, VolumePoolBinding, VlogBinding, DaemonBinding
-const expectedBindingCount = 34
+const expectedBindingCount = 35
 
 // TestGUIBindings_AllBindingsPresent verifies that bindList returns the
 // expected number of non-nil binding instances. A nil entry means a binding

@@ -65,6 +65,7 @@ import type {
     UserClient,
     VectorClient,
     VolumePoolClient,
+    ABACPolicyClient,
     VolumePoolMove,
     WatchClient,
     WatchHandle,
@@ -231,6 +232,7 @@ import type {
     UpdateTenantEntitlementsRequest,
     UpdateTenantEntitlementsResponse,
     VolumePool,
+    ABACPolicy,
     VolumePoolDetail,
     ListVolumePoolsResponse,
     ListVolumePoolTenantsResponse,
@@ -370,6 +372,26 @@ function wrapBindings(
 }
 
 /**
+ * Like wrapBindings, but passes results through verbatim: for documents
+ * whose keys are the wire format itself (ABAC policies carry apiVersion
+ * and user-keyed label, variable and match maps). Errors still normalise.
+ */
+function wrapBindingsVerbatim(
+    b: Record<string, (...args: unknown[]) => Promise<unknown>>,
+): Record<string, (...args: unknown[]) => Promise<unknown>> {
+    return new Proxy(b, {
+        get(target, prop: string) {
+            const fn = target[prop];
+            if (typeof fn !== 'function') return fn;
+            return (...args: unknown[]) =>
+                fn.apply(target, args).catch((err: unknown) => {
+                    throw toError(err);
+                });
+        },
+    });
+}
+
+/**
  * Prepends the database scope to every call of a binding whose Go methods
  * take the target database as their first argument (VectorBinding): the
  * Go side resolves the connection's client through Client.DatabaseScoped,
@@ -428,6 +450,7 @@ interface WailsBindings {
         UserBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
         InvitationBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
         RoleBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
+        ABACPolicyBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
         GroupBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
         CertBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
         CollectionBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
@@ -1708,6 +1731,28 @@ export class WailsClient implements Client {
      * wrapBindings, which turns the tenant page's `next_page_token` into
      * `nextPageToken`.
      */
+    get abacPolicies(): ABACPolicyClient {
+        const b = wrapBindingsVerbatim(getBindings().main.ABACPolicyBinding);
+        return {
+            create: async (policy: ABACPolicy): Promise<ABACPolicy> => {
+                return b.Create(policy) as Promise<ABACPolicy>;
+            },
+            get: async (name: string, tenantId?: string): Promise<ABACPolicy> => {
+                return b.Get(tenantId ?? '', name) as Promise<ABACPolicy>;
+            },
+            list: async (tenantId?: string): Promise<ABACPolicy[]> => {
+                const resp = (await b.List(tenantId ?? '')) as { policies?: ABACPolicy[] | null } | null;
+                return resp?.policies ?? [];
+            },
+            update: async (policy: ABACPolicy): Promise<ABACPolicy> => {
+                return b.Update(policy) as Promise<ABACPolicy>;
+            },
+            delete: async (name: string, tenantId?: string): Promise<void> => {
+                await b.Delete(tenantId ?? '', name);
+            },
+        };
+    }
+
     get volumePools(): VolumePoolClient {
         const b = wrapBindings(getBindings().main.VolumePoolBinding);
         return {
