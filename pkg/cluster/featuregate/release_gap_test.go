@@ -42,7 +42,7 @@ func (s *leaseStore) advertiseRelease(t *testing.T, id uint64, addr, rel string)
 
 func TestAdmitReplica_RefusesVersionGap(t *testing.T) {
 	t.Cleanup(release.SetForTesting("0.58.0-alpha"))
-	store, kv := newLeaseStore(), newMemKV()
+	store, kv := newLeaseStore(), peersRecordedKV(t)
 	store.advertiseRelease(t, 2, "n2:7000", "0.59.0-alpha")
 	store.advertiseRelease(t, 3, "n3:7000", "0.59.0-alpha")
 	store.advertiseRelease(t, 4, "n4:7000", "0.60.0-alpha")
@@ -60,7 +60,7 @@ func TestAdmitReplica_RefusesVersionGap(t *testing.T) {
 
 func TestAdmitReplica_AcceptsAdjacentRefusesUnannounced(t *testing.T) {
 	t.Cleanup(release.SetForTesting("0.59.0-alpha"))
-	store, kv := newLeaseStore(), newMemKV()
+	store, kv := newLeaseStore(), peersRecordedKV(t)
 	store.advertiseRelease(t, 2, "n2:7000", "0.58.3-alpha")
 	store.advertiseRelease(t, 3, "n3:7000", "0.59.0-alpha")
 	store.advertiseRelease(t, 4, "n4:7000", "") // carries no release
@@ -83,7 +83,7 @@ func TestAdmitReplica_AcceptsAdjacentRefusesUnannounced(t *testing.T) {
 // 0.59 candidate.
 func TestAdmitReplica_RefusesGapToAnyMember(t *testing.T) {
 	t.Cleanup(release.SetForTesting("0.59.0-alpha"))
-	store, kv := newLeaseStore(), newMemKV()
+	store, kv := newLeaseStore(), peersRecordedKV(t)
 	store.advertiseRelease(t, 2, "n2:7000", "0.58.0-alpha")
 	store.advertiseRelease(t, 3, "n3:7000", "0.60.0-alpha")
 	store.advertiseRelease(t, 4, "n4:7000", "0.59.1-alpha")
@@ -102,7 +102,7 @@ func TestAdmitReplica_RefusesGapToAnyMember(t *testing.T) {
 // member recorded in the replicated KV.
 func TestAdmitReplica_OfflineMemberReleaseIsKept(t *testing.T) {
 	t.Cleanup(release.SetForTesting("0.59.0-alpha"))
-	store, kv := newLeaseStore(), newMemKV()
+	store, kv := newLeaseStore(), peersRecordedKV(t)
 	store.advertiseRelease(t, 2, "n2:7000", "0.58.0-alpha")
 	store.advertiseRelease(t, 3, "n3:7000", "0.59.0-alpha")
 	_, err := kv.PutIfAbsent(context.Background(), ReleasePrefix+"2/0.58.0-alpha", []byte("n2:7000"))
@@ -126,7 +126,7 @@ func TestAdmitReplica_OfflineMemberReleaseIsKept(t *testing.T) {
 // member, the gate cannot establish adjacency and refuses.
 func TestAdmitReplica_UnknownMemberReleaseRefuses(t *testing.T) {
 	t.Cleanup(release.SetForTesting("0.59.0-alpha"))
-	store, kv := newLeaseStore(), newMemKV()
+	store, kv := newLeaseStore(), peersRecordedKV(t)
 	store.advertiseRelease(t, 2, "n2:7000", "0.58.0-alpha")
 	store.advertiseRelease(t, 3, "n3:7000", "0.59.0-alpha")
 	g := newGate(t, threeNodes())
@@ -145,7 +145,7 @@ func TestAdmitReplica_UnknownMemberReleaseRefuses(t *testing.T) {
 // one another do not block each other.
 func TestAdmitReplica_PreMembershipCandidatesDoNotBlockEachOther(t *testing.T) {
 	t.Cleanup(release.SetForTesting("0.59.0-alpha"))
-	store, kv := newLeaseStore(), newMemKV()
+	store, kv := newLeaseStore(), peersRecordedKV(t)
 	store.advertiseRelease(t, 2, "n2:7000", "0.59.0-alpha")
 	store.advertiseRelease(t, 3, "n3:7000", "0.59.0-alpha")
 	store.advertiseRelease(t, 4, "n4:7000", "0.58.0-alpha")
@@ -161,7 +161,7 @@ func TestAdmitReplica_PreMembershipCandidatesDoNotBlockEachOther(t *testing.T) {
 // one left by an earlier binary.
 func TestGate_RecordsOwnRelease(t *testing.T) {
 	t.Cleanup(release.SetForTesting("0.59.0-alpha"))
-	store, kv := newLeaseStore(), newMemKV()
+	store, kv := newLeaseStore(), peersRecordedKV(t)
 	_, err := kv.PutIfAbsent(context.Background(), ReleasePrefix+"1/0.58.0-alpha", []byte("n1:7000"))
 	require.NoError(t, err)
 	g := newGate(t, threeNodes())
@@ -181,7 +181,7 @@ func TestStart_RefusesExistingMemberRestartAcrossAGap(t *testing.T) {
 	t.Cleanup(release.SetForTesting("0.60.0-alpha"))
 	for name, live := range map[string]bool{"live advertisement": true, "recorded release": false} {
 		t.Run(name, func(t *testing.T) {
-			store, kv := newLeaseStore(), newMemKV()
+			store, kv := newLeaseStore(), peersRecordedKV(t)
 			for id, addr := range map[uint64]string{1: "n1:7000", 2: "n2:7000", 3: "n3:7000"} {
 				rel := "0.59.0-alpha"
 				if id == 1 {
@@ -206,7 +206,7 @@ func TestStart_RefusesExistingMemberRestartAcrossAGap(t *testing.T) {
 
 func TestStart_RefusesRestartBesideAMemberWithoutARelease(t *testing.T) {
 	t.Cleanup(release.SetForTesting("0.59.0-alpha"))
-	store, kv := newLeaseStore(), newMemKV()
+	store, kv := newLeaseStore(), peersRecordedKV(t)
 	store.advertiseRelease(t, 2, "n2:7000", "") // carries no release
 	store.advertiseRelease(t, 3, "n3:7000", "0.59.0-alpha")
 	g := newGate(t, threeNodes())
@@ -375,7 +375,7 @@ func TestStart_UnreadableMembershipRefusesRestart(t *testing.T) {
 // replaces its recorded release.
 func TestStart_AcceptsExistingMemberRestartOnTheNextRelease(t *testing.T) {
 	t.Cleanup(release.SetForTesting("0.59.0-alpha"))
-	store, kv := newLeaseStore(), newMemKV()
+	store, kv := newLeaseStore(), peersRecordedKV(t)
 	for id, addr := range map[uint64]string{1: "n1:7000", 2: "n2:7000", 3: "n3:7000"} {
 		_, err := kv.PutIfAbsent(context.Background(), ReleasePrefix+strconv.FormatUint(id, 10)+"/0.58.0-alpha", []byte(addr))
 		require.NoError(t, err)
@@ -692,7 +692,7 @@ func TestEnforceRelease_PassedCheckLeavesOneAcceptedRecord(t *testing.T) {
 
 func TestAdmitReplica_MemberProvisionalReleaseIsItsRelease(t *testing.T) {
 	t.Cleanup(release.SetForTesting("0.59.0-alpha"))
-	store, kv := newLeaseStore(), newMemKV()
+	store, kv := newLeaseStore(), peersRecordedKV(t)
 	store.advertiseRelease(t, 2, "n2:7000", "0.58.0-alpha")
 	store.advertiseRelease(t, 3, "n3:7000", "0.59.0-alpha")
 	_, err := kv.PutIfAbsent(context.Background(), ReleasePrefix+"2/0.58.0-alpha"+releasePendingSuffix, []byte("n2:7000"))

@@ -349,6 +349,14 @@ const (
 	// ActivationPrefix is where activated features are recorded, one
 	// permanent key per feature: "__sys:cluster/features/activated/{feature}".
 	ActivationPrefix = "__sys:cluster/features/activated/"
+	// RecordedPrefix is where each member announces that its activation
+	// ledger records a feature, before the cluster may activate it:
+	// "__sys:cluster/features/recorded/{feature}/{replicaID}". A gate
+	// writes the feature to its ledger (synced) first and the key second,
+	// and writes the activation only once every committed system-shard
+	// member's key exists, so no member can hold an entry that needs the
+	// feature without a ledger that refuses an older binary.
+	RecordedPrefix = "__sys:cluster/features/recorded/"
 
 	// ReleasePrefix is the reserved key prefix of recorded releases: one
 	// replicated key "{ReleasePrefix}{replicaID}/{release}" per system-shard
@@ -1221,6 +1229,17 @@ func (g *Gate) admitRelease(shardID uint64, raftAddr string) (ConfigBinding, err
 	}
 	candidates := candidateReleases(view, raftAddr)
 	if len(candidates) == 0 {
+		// Nothing live announces a release: only a committed system-shard
+		// member (whose release is on record) may be judged by features
+		// alone. Any other address is unannounced, and refused.
+		system, err := g.members.GroupMembership(g.systemShard)
+		if err != nil {
+			return ConfigBinding{}, err
+		}
+		if !slices.Contains(slices.Collect(maps.Values(system.Replicas)), raftAddr) &&
+			!slices.Contains(slices.Collect(maps.Values(system.Witnesses)), raftAddr) {
+			return refuse(&UnannouncedCandidateError{ShardID: shardID, Address: raftAddr}, "", "self", release.Version())
+		}
 		return ConfigBinding{}, nil
 	}
 	for _, candidate := range candidates {
@@ -1906,6 +1925,11 @@ func activationFeatures(keys []string) []feature.Feature {
 	return features
 }
 
+// recordedKey is member id's announcement that its ledger records f.
+func recordedKey(f feature.Feature, id uint64) string {
+	return RecordedPrefix + string(f) + "/" + strconv.FormatUint(id, 10)
+}
+
 // CheckActivated refuses with *UnsupportedFeatureError when the cluster
 // has activated a feature this binary does not implement. It is the check
 // a node that runs no Gate -- one whose groups cannot hold another binary --
@@ -2306,6 +2330,27 @@ func (g *Gate) activate(ctx context.Context, kv ActivationKV) {
 		if g.activated[f].Load() || !g.decide(g.systemShard, f, true) {
 			continue
 		}
+		// Record before activate: this node's ledger records f (synced)
+		// before it announces so under RecordedPrefix, and the cluster
+		// activation is written only once every committed system-shard
+		// member has announced. A member that crashes after the
+		// activation, before its gate observes it, has already recorded
+		// f, so CheckLedger refuses an older binary before its replica
+		// replays an entry that needs f.
+		if err := g.recordLedger(f); err != nil {
+			g.logger.Error("feature gate: feature not recorded in the ledger; "+
+				"the cluster cannot activate it until this node records it",
+				"feature", string(f), "error", err)
+			continue
+		}
+		if _, err := kv.PutIfAbsent(ctx, recordedKey(f, g.self.ReplicaID), nil); err != nil {
+			g.logger.Warn("feature gate: ledger record not announced; retrying on refresh",
+				"feature", string(f), "error", err)
+			continue
+		}
+		if !g.allRecorded(ctx, kv, f) {
+			continue
+		}
 		value, err := json.Marshal(activationRecord{Feature: f, ReplicaID: g.self.ReplicaID})
 		if err != nil {
 			continue
@@ -2313,12 +2358,6 @@ func (g *Gate) activate(ctx context.Context, kv ActivationKV) {
 		stored, err := kv.PutIfAbsent(ctx, ActivationPrefix+string(f), value)
 		if err != nil {
 			g.logger.Warn("feature gate: activation not recorded; retrying on refresh",
-				"feature", string(f), "error", err)
-			continue
-		}
-		if err := g.recordLedger(f); err != nil {
-			g.logger.Error("feature gate: activation not recorded in the ledger; "+
-				"the feature stays disabled on this node until a refresh records it",
 				"feature", string(f), "error", err)
 			continue
 		}
@@ -2331,4 +2370,30 @@ func (g *Gate) activate(ctx context.Context, kv ActivationKV) {
 			g.logger.Info("feature gate: feature activation observed", "feature", string(f))
 		}
 	}
+}
+
+// allRecorded reports whether every committed system-shard member, replica
+// or witness, has announced under RecordedPrefix that its ledger records f.
+// A membership or store read that fails reports false: the activation waits.
+func (g *Gate) allRecorded(ctx context.Context, kv ActivationKV, f feature.Feature) bool {
+	system, err := g.members.GroupMembership(g.systemShard)
+	if err != nil {
+		return false
+	}
+	members := committedMembers(system)
+	if len(members) == 0 {
+		return false
+	}
+	keys, err := kv.ListAll(ctx, RecordedPrefix+string(f)+"/")
+	if err != nil {
+		g.logger.Debug("feature gate: ledger records unreadable; retrying on refresh",
+			"feature", string(f), "error", err)
+		return false
+	}
+	for _, m := range members {
+		if !slices.Contains(keys, recordedKey(f, m.id)) {
+			return false
+		}
+	}
+	return true
 }
