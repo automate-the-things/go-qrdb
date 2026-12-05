@@ -549,6 +549,10 @@ var databaseRules = []rule{
 	as(&database.InvalidNameError{}, InvalidArgument),
 	as(&database.ReservedNameError{}, InvalidArgument),
 	as(&database.InvalidBackendError{}, InvalidArgument),
+	// An object-storage database asked of a seal-enabled node: this node's
+	// configuration refuses the backend for as long as it is seal-enabled,
+	// which the caller cannot change -- not a fault of the server.
+	as(&database.SealedNodeBackendError{}, FailedPrecondition),
 	// A per-database barrier requested where it would not wrap the store the
 	// database is served from. The caller cannot change a database's backend
 	// or data_dir, so this is the configuration refusing the feature, as

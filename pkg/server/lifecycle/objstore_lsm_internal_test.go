@@ -28,6 +28,7 @@ import (
 	"testing"
 
 	"github.com/cockroachdb/pebble/v2/objstorage/remote"
+	objcommon "github.com/jeremyhahn/go-objstore/pkg/common"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
@@ -273,5 +274,134 @@ func TestObjstoreLSM_PebbleOpenFailureReleasesTheCache(t *testing.T) {
 	}
 	if err := cache.Close(); err != nil {
 		t.Fatalf("cache Close: %v", err)
+	}
+}
+
+// TestObjstoreLSM_NodeStoreRefusesADatabaseOpen pins the node's owner claim
+// on its segment-layout store: a database engine opened onto the node
+// store's path is refused while the node holds it, and the claim is released
+// on Close so the node store reopens.
+func TestObjstoreLSM_NodeStoreRefusesADatabaseOpen(t *testing.T) {
+	dataDir := t.TempDir()
+	stg, err := newObjstoreLSMStorage(dataDir, atrest.New(nil), qrdbconfig.StorageConfig{})
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	provider, settings := resolveObjstoreSettings(qrdbconfig.StorageConfig{}.Objstore, dataDir)
+	db, err := objstore.New(provider, settings, objstore.WithOwner("database"))
+	var inUse *objstore.NamespaceInUseError
+	if !errors.As(err, &inUse) {
+		if db != nil {
+			_ = db.Close()
+		}
+		t.Fatalf("database open on the node store = %v, want *objstore.NamespaceInUseError", err)
+	}
+	if inUse.Held != objstore.NodeStoreOwner {
+		t.Fatalf("held by %q, want %q", inUse.Held, objstore.NodeStoreOwner)
+	}
+	if err := stg.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	reopened, err := newObjstoreLSMStorage(dataDir, atrest.New(nil), qrdbconfig.StorageConfig{})
+	if err != nil {
+		t.Fatalf("reopen after Close: %v", err)
+	}
+	if err := reopened.Close(); err != nil {
+		t.Fatalf("Close reopened: %v", err)
+	}
+}
+
+// closeCountingStore is a go-objstore store that counts its Close calls and
+// passes each to the store it wraps.
+type closeCountingStore struct {
+	objcommon.Storage
+	closes int
+}
+
+func (s *closeCountingStore) Close() error {
+	s.closes++
+	return objstore.CloseStore(s.Storage)
+}
+
+// TestObjstoreLSM_ClaimFailureClosesTheStore: a node open on a store in the
+// LSM format whose owner marker names another owner fails on the namespace
+// claim, and closes the store it opened, once.
+func TestObjstoreLSM_ClaimFailureClosesTheStore(t *testing.T) {
+	dataDir := t.TempDir()
+	first, err := newObjstoreLSMStorage(dataDir, atrest.New(nil), qrdbconfig.StorageConfig{})
+	if err != nil {
+		t.Fatalf("first open: %v", err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatalf("Close first: %v", err)
+	}
+	provider, settings := resolveObjstoreSettings(qrdbconfig.StorageConfig{}.Objstore, dataDir)
+	raw, err := objstore.OpenStore(provider, settings)
+	if err != nil {
+		t.Fatalf("raw open: %v", err)
+	}
+	if err := raw.Put("qrdb-objstore-owner", strings.NewReader("database")); err != nil {
+		t.Fatalf("write owner marker: %v", err)
+	}
+	if err := objstore.CloseStore(raw); err != nil {
+		t.Fatalf("Close raw: %v", err)
+	}
+	var opened *closeCountingStore
+	openStore := openObjstoreStore
+	openObjstoreStore = func(provider string, settings map[string]string, opts ...objstore.Option) (objcommon.Storage, error) {
+		store, err := openStore(provider, settings, opts...)
+		if err != nil {
+			return nil, err
+		}
+		opened = &closeCountingStore{Storage: store}
+		return opened, nil
+	}
+	t.Cleanup(func() { openObjstoreStore = openStore })
+
+	second, err := newObjstoreLSMStorage(dataDir, atrest.New(nil), qrdbconfig.StorageConfig{})
+	var owned *objstore.NamespaceOwnedError
+	if !errors.As(err, &owned) {
+		if second != nil {
+			_ = second.Close()
+		}
+		t.Fatalf("second open = %v, want *objstore.NamespaceOwnedError", err)
+	}
+	if opened == nil {
+		t.Fatal("second open did not open a store")
+	}
+	if opened.closes != 1 {
+		t.Fatalf("store closed %d times, want 1", opened.closes)
+	}
+}
+
+// TestObjstoreLSM_ConcurrentCloseReleasesOnce closes one node store from two
+// goroutines: the namespace claim is released exactly once, without a race,
+// and the namespace reopens afterwards.
+func TestObjstoreLSM_ConcurrentCloseReleasesOnce(t *testing.T) {
+	dataDir := t.TempDir()
+	stg, err := newObjstoreLSMStorage(dataDir, atrest.New(nil), qrdbconfig.StorageConfig{})
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	start := make(chan struct{})
+	errs := make(chan error, 2)
+	for range 2 {
+		go func() {
+			<-start
+			errs <- stg.Close()
+		}()
+	}
+	close(start)
+	for range 2 {
+		if err := <-errs; err != nil {
+			t.Fatalf("concurrent Close: %v", err)
+		}
+	}
+	reopened, err := newObjstoreLSMStorage(dataDir, atrest.New(nil), qrdbconfig.StorageConfig{})
+	if err != nil {
+		t.Fatalf("reopen after concurrent Close: %v", err)
+	}
+	if err := reopened.Close(); err != nil {
+		t.Fatalf("Close reopened: %v", err)
 	}
 }
