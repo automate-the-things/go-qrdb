@@ -47,6 +47,7 @@ are not reconstructed here — their history is in the git log.
 
 ### Changed
 
+- **The system admin reads another tenant's roles and users (#1768).** The read-only `roles:read:cross`, `roles:list:cross`, `users:read:cross` and `users:list:cross`, granted to the system admin only, list and get an `operator-access` tenant's roles and users on every transport; a strict tenant (the default on every FIPS node) is refused with `CrossTenantIsolationError`. Each cross read is recorded in the platform trail with the principal and the target tenant, and an admitted read whose record cannot be written is refused. There is no cross-tenant role or user write.
 - The SDK refuses a request whose SO or user PIN was consumed (wiped to all
   zero bytes by an earlier call) client-side, before any I/O, with the typed
   `sdk.ConsumedPINError` naming the method and which PIN, on every transport
