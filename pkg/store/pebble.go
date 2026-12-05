@@ -364,6 +364,10 @@ func leased(w *pebbleStorage.SealWatch, commit func() error) error {
 	return commit()
 }
 
+// lookupAdmittedHook, when set by a test, runs in PebbleStateMachine.Lookup
+// right after the lookup is admitted and before it reads. Nil in production.
+var lookupAdmittedHook func()
+
 // admit takes w's quiesce lease and returns its release; a nil watch admits
 // unconditionally. A caller that holds the lease across several writes, as
 // snapshot recovery does from its delete through its replacement commit,
@@ -698,12 +702,19 @@ func (s *PebbleStateMachine) Lookup(_ context.Context, query interface{}) (inter
 		s.mu.RUnlock()
 		return nil, &NotOpenError{}
 	}
-	release, err := admit(s.seals)
+	adm, err := s.seals.Admit()
 	if err != nil {
 		s.mu.RUnlock()
 		return nil, err
 	}
-	defer release()
+	defer adm.Done()
+	if lookupAdmittedHook != nil {
+		lookupAdmittedHook()
+	}
+	// The audit and verifiable-log branches read through the lookup's
+	// admission, so a gate close during their scan lets the admitted lookup
+	// finish in the drain instead of refusing it.
+	rd := pebbleStorage.NewFromDB(s.db, true, pebbleStorage.WithSealWatch(s.seals)).Admitted(adm)
 
 	// The state digest scans a snapshot rather than the live database, so it
 	// holds the lock only to open one; the admission above spans its scan.
@@ -777,19 +788,19 @@ func (s *PebbleStateMachine) Lookup(_ context.Context, query interface{}) (inter
 		if s.auditChain == nil {
 			return nil, &InvalidQueryError{Reason: "audit chain not configured"}
 		}
-		return s.auditChain.Query(pebbleStorage.NewFromDB(s.db, true, pebbleStorage.WithSealWatch(s.seals)), q.TenantID, q.Filter)
+		return s.auditChain.Query(rd, q.TenantID, q.Filter)
 
 	case audit.VerifyRequest:
 		if s.auditChain == nil {
 			return nil, &InvalidQueryError{Reason: "audit chain not configured"}
 		}
-		return s.auditChain.Verify(pebbleStorage.NewFromDB(s.db, true, pebbleStorage.WithSealWatch(s.seals)), q.TenantID)
+		return s.auditChain.Verify(rd, q.TenantID)
 
 	case vlog.Request:
 		if s.logs == nil {
 			return nil, &InvalidQueryError{Reason: "log registry not configured"}
 		}
-		return vlog.ReadSnapshot(pebbleStorage.NewFromDB(s.db, true, pebbleStorage.WithSealWatch(s.seals)), q)
+		return vlog.ReadSnapshot(rd, q)
 
 	case index.IndexQueryRequest:
 		idx, ok := s.indexes[q.IndexName]
