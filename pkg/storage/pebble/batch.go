@@ -199,7 +199,14 @@ func (b *pebbleBatch) DeleteRange(start, end []byte) error {
 	defer b.mu.Unlock()
 
 	if len(end) == 0 {
-		var err error
+		// The bounding read sees the store through the batch: the seal
+		// lease comes before it, so a sealed store refuses alike whether
+		// or not the range holds keys.
+		done, err := b.store.admit()
+		if err != nil {
+			return &storage.BatchError{Op: "delete_range", Err: err}
+		}
+		defer done()
 		if end, err = unboundedRangeEnd(b.batch, start); err != nil {
 			return &storage.BatchError{Op: "delete_range", Err: err}
 		}
