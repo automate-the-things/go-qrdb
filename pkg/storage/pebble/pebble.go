@@ -327,9 +327,12 @@ func NewFromDB(db *pebble.DB, syncWrites bool, opts ...Option) *PebbleStorage {
 // every other reader of s is refused. Once a is done the view's reads are
 // s's public reads again, so a component the work built over the view (an
 // engine a recovery re-creates) may keep it. Writes through the view admit
-// as s's do. A nil a returns s.
+// as s's do. An admission only admits reads of the store whose watch
+// issued it: a nil a, or one another store's watch issued, returns s, whose
+// reads are refused once s's gate closes, since s's drain does not wait
+// for a lease held on another store.
 func (s *PebbleStorage) Admitted(a *Admission) *PebbleStorage {
-	if a == nil {
+	if a == nil || s.seals == nil || a.w != s.seals {
 		return s
 	}
 	return &PebbleStorage{pebbleCore: s.pebbleCore, adm: a}
@@ -497,7 +500,7 @@ func unboundedRangeEnd(r pebble.Reader, start []byte) (end []byte, err error) {
 // gives.
 // A view Admitted made checks its admission instead (see Admission.Readable).
 func (s *PebbleStorage) readable() error {
-	if s.adm != nil {
+	if s.adm != nil && s.adm.w == s.seals {
 		return s.adm.Readable()
 	}
 	return s.seals.Readable()
