@@ -16,6 +16,7 @@ package quic
 
 import (
 	"context"
+	"errors"
 
 	quicgo "github.com/quic-go/quic-go"
 
@@ -23,7 +24,9 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/api/quic/wire"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
+	"github.com/jeremyhahn/go-qrdb/pkg/clusterkeys"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
+	"github.com/jeremyhahn/go-qrdb/pkg/release"
 )
 
 // withConnectionState injects the QUIC connection's TLS state into the
@@ -162,6 +165,13 @@ func (e *AuthorizationError) Unwrap() error { return e.Err }
 // changes touched different files, so nothing forced a reader to revisit this
 // clause -- it would have kept mapping quota to Unavailable, correct-looking
 // and wrong, with its own comment explaining why.
+// statusWireVersion answers a forward refused because the two nodes share no
+// wire version on its channel (*clusterkeys.WireVersionError). The QUIC wire
+// has no Upgrade Required code; like gRPC it is FAILED_PRECONDITION, and the
+// error frame carries the WireVersionError text naming the channel and the
+// versions each side speaks.
+const statusWireVersion = wire.StatusFailedPrecondition
+
 var quicStatusByClass = map[authmw.AuthFailureClass]uint16{
 	authmw.AuthFailureUnauthenticated:  wire.StatusUnauthenticated,
 	authmw.AuthFailureUnauthorized:     wire.StatusPermissionDenied,
@@ -200,6 +210,21 @@ func authzStatus(err error) uint16 {
 // chain did identify, and a store it could not reach is a fault to retry --
 // so QUIC tells the caller what REST, gRPC and MCP tell it.
 func authnStatus(err error) uint16 {
+	// A forward from a node across a release gap is a precondition the
+	// cluster does not meet, not a failed authentication: the typed
+	// *release.GapError answers FAILED_PRECONDITION, as on gRPC.
+	var gap *release.GapError
+	if errors.As(err, &gap) {
+		return wire.StatusFailedPrecondition
+	}
+	// A forward whose signed assertion names a forwarding wire version this
+	// node does not speak, or none, answers the wire-version status with the
+	// *clusterkeys.WireVersionError text naming the channel and versions,
+	// never StatusUnauthenticated.
+	var werr *clusterkeys.WireVersionError
+	if errors.As(err, &werr) {
+		return statusWireVersion
+	}
 	if st, ok := quicStatusByClass[authmw.ClassifyAuthError(err)]; ok {
 		return st
 	}

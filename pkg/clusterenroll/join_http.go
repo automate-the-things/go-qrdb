@@ -17,12 +17,19 @@ package clusterenroll
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
+	"slices"
+	"strings"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/clusterkeys"
 	"github.com/jeremyhahn/go-truststrap/pkg/spkipin"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/clusterkeys"
 )
 
 // JoinHTTPPath is the REST path of the SPKI/Direct member-side CSR-sign
@@ -91,7 +98,7 @@ func JoinCSRHTTP(ctx context.Context, opts *JoinHTTPClientOptions, csrDER []byte
 	}
 	defer client.CloseIdleConnections()
 
-	req := JoinRequest{Token: opts.Token, CSRDER: csrDER, NodeURI: nodeURI, ReplicaID: opts.ReplicaID, Features: opts.Features}
+	req := JoinRequest{Token: opts.Token, CSRDER: csrDER, NodeURI: nodeURI, ReplicaID: opts.ReplicaID, Features: opts.Features, ReleaseVersion: joinerRelease()}
 	body, err := json.Marshal(req)
 	if err != nil {
 		return nil, &FetchError{Method: "join-http", Err: err}
@@ -105,9 +112,15 @@ func JoinCSRHTTP(ctx context.Context, opts *JoinHTTPClientOptions, csrDER []byte
 
 	resp, err := client.Do(httpReq) // #nosec G704 -- ServerURL is operator-configured, not user input
 	if err != nil {
+		if werr := joinWireVersionError(err, nil); werr != nil {
+			return nil, &FetchError{Method: "join-http", Err: werr}
+		}
 		return nil, &FetchError{Method: "join-http", Err: err}
 	}
 	defer resp.Body.Close()
+	if werr := joinWireVersionError(nil, resp); werr != nil {
+		return nil, &FetchError{Method: "join-http", Err: werr}
+	}
 
 	respBody, err := io.ReadAll(io.LimitReader(resp.Body, joinHTTPMaxResponseSize))
 	if err != nil {
@@ -119,7 +132,7 @@ func JoinCSRHTTP(ctx context.Context, opts *JoinHTTPClientOptions, csrDER []byte
 		return nil, &FetchError{Method: "join-http", Err: err}
 	}
 	if jr.Error != "" {
-		return nil, &JoinRefusedError{Reason: jr.Error}
+		return nil, joinRefusal(&jr)
 	}
 	if jr.Pending {
 		return nil, &JoinPendingError{RequestID: jr.RequestID}
@@ -131,15 +144,56 @@ func JoinCSRHTTP(ctx context.Context, opts *JoinHTTPClientOptions, csrDER []byte
 // as the matching anchor-fetch method would: SPKI-pinned when opts.SPKIPin
 // is set, the system trust store (Direct) otherwise.
 func buildJoinHTTPClient(opts *JoinHTTPClientOptions) (*http.Client, error) {
-	if opts.SPKIPin == "" {
-		return &http.Client{Timeout: opts.timeout()}, nil
+	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12}
+	proxy := http.ProxyFromEnvironment
+	if opts.SPKIPin != "" {
+		pinned, err := spkipin.NewPinnedTLSConfig(opts.SPKIPin)
+		if err != nil {
+			return nil, &FetchError{Method: "join-http", Err: err}
+		}
+		tlsConfig, proxy = pinned, nil
 	}
-	tlsConfig, err := spkipin.NewPinnedTLSConfig(opts.SPKIPin)
-	if err != nil {
-		return nil, &FetchError{Method: "join-http", Err: err}
-	}
+	// The joiner offers the enrolment wire versions only (Protocols): a
+	// member that speaks none of them refuses the handshake, and no
+	// h2/http/1.1 fallback is offered (ruling 1354). A transport with its
+	// own TLSClientConfig adds no h2 of its own.
+	tlsConfig.NextProtos = joinNextProtos()
 	return &http.Client{
 		Timeout:   opts.timeout(),
-		Transport: &http.Transport{TLSClientConfig: tlsConfig},
+		Transport: &http.Transport{TLSClientConfig: tlsConfig, Proxy: proxy},
 	}, nil
+}
+
+// joinWireVersionError returns the typed refusal of a join exchange that
+// shares no enrolment wire version with the member: err is the transport
+// error of a handshake the member ended with the no_application_protocol
+// alert (120), or resp is the member's 426 naming its own wire versions and
+// release. It returns nil for any other outcome.
+func joinWireVersionError(err error, resp *http.Response) error {
+	werr := &clusterkeys.WireVersionError{
+		Channel: ProtocolChannel,
+		Local:   joinerRelease(),
+		Offered: slices.Clone(Protocols),
+	}
+	switch {
+	case err != nil:
+		// crypto/tls reports a received alert by its message, not as a
+		// tls.AlertError (that type is QUIC's).
+		var alert tls.AlertError
+		if (errors.As(err, &alert) && alert == tls.AlertError(120)) ||
+			strings.Contains(err.Error(), "no application protocol") {
+			return werr
+		}
+		return nil
+	case resp != nil && resp.StatusCode == http.StatusUpgradeRequired:
+		var refusal struct {
+			Protocols      []string `json:"protocols"`
+			ReleaseVersion string   `json:"release_version"`
+		}
+		_ = json.NewDecoder(io.LimitReader(resp.Body, joinHTTPMaxResponseSize)).Decode(&refusal)
+		werr.Peer = refusal.ReleaseVersion
+		werr.PeerProtocols = refusal.Protocols
+		return werr
+	}
+	return nil
 }

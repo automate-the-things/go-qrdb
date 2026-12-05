@@ -40,6 +40,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/cakey"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterca"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/release"
 	"github.com/jeremyhahn/go-qrdb/pkg/util/securefile"
 )
 
@@ -191,6 +192,13 @@ type JoinRequest struct {
 	// names its own binary knows before publishing anything -- an unknown
 	// name is never trusted onto the wire of the advertisement record.
 	Features []string `json:"features,omitempty"`
+
+	// ReleaseVersion is the joiner's release (pkg/release.Version). The
+	// signing member refuses a release that is not adjacent to its own
+	// before anything else, the token included, is looked at; every joiner
+	// from the release that introduced the field on sends it, so an empty
+	// one is refused too.
+	ReleaseVersion string `json:"release_version,omitempty"`
 }
 
 // JoinResponse is the join-admission response payload, over either
@@ -207,7 +215,47 @@ type JoinResponse struct {
 	// remember or supply it.
 	Pending   bool   `json:"pending,omitempty"`
 	RequestID string `json:"request_id,omitempty"`
+
+	// ReleaseVersion is the signing member's release, set only when it
+	// refuses the joiner's release as not adjacent (pkg/release.Check), so
+	// the joiner can report the gap as a typed *release.GapError naming
+	// both versions.
+	ReleaseVersion string `json:"release_version,omitempty"`
 }
+
+// enrollmentChannel names the cluster-enrolment channel in a
+// *release.GapError.
+const enrollmentChannel = "enrollment"
+
+// checkJoinerRelease refuses a joiner whose announced release is not
+// adjacent to this member's, logging both versions. It returns nil when the
+// joiner may proceed.
+func checkJoinerRelease(ctx context.Context, req *JoinRequest) *JoinResponse {
+	err := release.Check(enrollmentChannel, req.ReleaseVersion)
+	if err == nil {
+		return nil
+	}
+	slog.WarnContext(ctx, "member-side CSR join: refusing a joiner on a release gap",
+		"local_release", release.Version(),
+		"peer_release", req.ReleaseVersion,
+		"node_uri", req.NodeURI)
+	return &JoinResponse{Error: err.Error(), ReleaseVersion: release.Version()}
+}
+
+// joinRefusal turns a refused JoinResponse into the joiner's error: a
+// *release.GapError when the member refused on a release gap (it carries
+// its ReleaseVersion only then), else a *JoinRefusedError.
+func joinRefusal(resp *JoinResponse) error {
+	if resp.ReleaseVersion != "" {
+		return &release.GapError{Channel: enrollmentChannel, Local: joinerRelease(), Peer: resp.ReleaseVersion}
+	}
+	return &JoinRefusedError{Reason: resp.Error}
+}
+
+// joinerRelease is the release a joiner announces. It is release.Version;
+// a test points it elsewhere to play a joiner of another release against an
+// in-process member.
+var joinerRelease = release.Version
 
 // FeatureAdvertiser publishes a lease-backed feature advertisement for a
 // node that is not a cluster member yet, under the SAME record
@@ -227,7 +275,7 @@ type FeatureAdvertiser interface {
 	// Implementations filter features to names they know before writing
 	// anything -- an unknown name is never trusted onto the wire of the
 	// advertisement record -- and bound how many they accept.
-	AdvertiseJoiner(ctx context.Context, replicaID uint64, raftAddress string, features []string) error
+	AdvertiseJoiner(ctx context.Context, replicaID uint64, raftAddress string, features []string, releaseVersion string) error
 }
 
 // HandleJoinRequest is the transport-agnostic core of member-side CSR
@@ -290,6 +338,13 @@ type FeatureAdvertiser interface {
 // still good, and the operator's member add simply surfaces the same
 // refusal it would have without this parameter at all.
 func HandleJoinRequest(ctx context.Context, provider cakey.Provider, store kvstore.AtomicKVStore, trustDomain string, req *JoinRequest, advertiser FeatureAdvertiser) *JoinResponse {
+	// The release gap is checked FIRST, before the token is consumed: it is
+	// a property of the joiner's binary, says nothing about the token, and
+	// a refused joiner keeps its single-use token for the release it
+	// should have run (SPEC row rolling-upgrades, clause 3).
+	if refused := checkJoinerRelease(ctx, req); refused != nil {
+		return refused
+	}
 	// Checked BEFORE the token is consumed, and on failure reported with
 	// the SAME generic message the infrastructure-failure branch below
 	// uses: a sealed node (or any other reason provider cannot currently
@@ -349,7 +404,7 @@ func HandleJoinRequest(ctx context.Context, provider cakey.Provider, store kvsto
 		return &JoinResponse{Error: "join request could not be processed"}
 	}
 
-	return issueAndAdmit(ctx, provider, store, boundNodeURI, csr, req.ReplicaID, req.Features, advertiser)
+	return issueAndAdmit(ctx, provider, store, boundNodeURI, csr, req.ReplicaID, req.Features, req.ReleaseVersion, advertiser)
 }
 
 // issueAndAdmit runs the reserve -> sign -> promote -> advertise sequence
@@ -359,7 +414,7 @@ func HandleJoinRequest(ctx context.Context, provider cakey.Provider, store kvsto
 // See ReserveJoinIdentity, PromoteJoinIdentityAdmitted and
 // ReleaseJoinIdentityReservation's own doc comments for why each step runs
 // in this exact order.
-func issueAndAdmit(ctx context.Context, provider cakey.Provider, store kvstore.AtomicKVStore, boundNodeURI string, csr *x509.CertificateRequest, replicaID uint64, features []string, advertiser FeatureAdvertiser) *JoinResponse {
+func issueAndAdmit(ctx context.Context, provider cakey.Provider, store kvstore.AtomicKVStore, boundNodeURI string, csr *x509.CertificateRequest, replicaID uint64, features []string, releaseVersion string, advertiser FeatureAdvertiser) *JoinResponse {
 	reserved, pending, err := ReserveJoinIdentity(ctx, store, boundNodeURI, 0)
 	if err != nil {
 		return &JoinResponse{Error: "join request could not be processed"}
@@ -415,12 +470,82 @@ func issueAndAdmit(ctx context.Context, provider cakey.Provider, store kvstore.A
 				raftAddress = identity.NodeID
 			}
 		}
-		if aerr := advertiser.AdvertiseJoiner(ctx, replicaID, raftAddress, features); aerr != nil {
-			slog.ErrorContext(ctx, "member-side CSR join: signed and admitted the leaf, but could not publish its pre-membership feature advertisement; member add will refuse it until it advertises on its own",
-				"node_uri", boundNodeURI, "replica_id", replicaID, "error", aerr)
+		if aerr := advertiseJoinerWithRetry(ctx, advertiser, replicaID, raftAddress, features, releaseVersion); aerr != nil {
+			// A joiner handed its leaf without its advertisement is enrolled
+			// but can never be added: member add refuses an unadvertised
+			// candidate and nothing re-publishes the record for it. Roll the
+			// admission back and withhold the leaf instead, so the identity
+			// stays retryable (a new token, or the approved request's next
+			// poll) and the daemon is never enrolled and unadvertised.
+			if deleted, rbErr := rollbackJoinIdentityAdmission(ctx, store, boundNodeURI, leafNotAfter, leafSerial); rbErr != nil || !deleted {
+				slog.ErrorContext(ctx, "member-side CSR join: could not publish the joiner's feature advertisement, and the admission could not be rolled back; the leaf is withheld",
+					"node_uri", boundNodeURI, "replica_id", replicaID, "advertise_error", aerr, "rollback_error", rbErr)
+			} else {
+				slog.ErrorContext(ctx, "member-side CSR join: could not publish the joiner's feature advertisement; admission rolled back and the leaf withheld",
+					"node_uri", boundNodeURI, "replica_id", replicaID, "error", aerr)
+			}
+			return &JoinResponse{Error: "join request could not be processed"}
 		}
 	}
 	return &JoinResponse{CertPEM: certPEM}
+}
+
+// joinAdvertiseAttempts bounds how many times issueAndAdmit tries to
+// publish a joiner's advertisement before it rolls the admission back.
+const joinAdvertiseAttempts = 3
+
+// joinAdvertiseBackoff is the wait before the second attempt; it doubles
+// before each later one.
+var joinAdvertiseBackoff = 100 * time.Millisecond
+
+// advertiseJoinerWithRetry calls AdvertiseJoiner up to joinAdvertiseAttempts
+// times and returns the last error, or ctx's error if ctx ends while it
+// waits between attempts.
+func advertiseJoinerWithRetry(ctx context.Context, advertiser FeatureAdvertiser, replicaID uint64, raftAddress string, features []string, releaseVersion string) error {
+	wait := joinAdvertiseBackoff
+	var err error
+	for attempt := 1; ; attempt++ {
+		if err = advertiser.AdvertiseJoiner(ctx, replicaID, raftAddress, features, releaseVersion); err == nil {
+			return nil
+		}
+		if attempt == joinAdvertiseAttempts {
+			return err
+		}
+		slog.WarnContext(ctx, "member-side CSR join: feature advertisement failed; retrying",
+			"replica_id", replicaID, "attempt", attempt, "error", err)
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return errors.Join(err, ctx.Err())
+		case <-timer.C:
+		}
+		wait *= 2
+	}
+}
+
+// rollbackJoinIdentityAdmission deletes nodeURI's admitted record if it is
+// still the one PromoteJoinIdentityAdmitted wrote for this leaf, leaving
+// the identity free for a later join. It reports whether it deleted it.
+func rollbackJoinIdentityAdmission(ctx context.Context, store kvstore.AtomicKVStore, nodeURI string, notAfter time.Time, serial string) (bool, error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), promoteReleaseTimeout)
+	defer cancel()
+	identityKey := joinIdentityPrefix + nodeURI
+	current, err := store.Get(ctx, identityKey)
+	if err != nil {
+		return false, &JoinTokenStoreError{Op: "get", Detail: identityKey, Err: err}
+	}
+	// The record carries its own admission time, so match it by the leaf it
+	// names: a different serial is a later admission this call must not undo.
+	rec, ok := parseAdmitted(current)
+	if !ok || rec.Serial != serial || !rec.NotAfter.Equal(notAfter.UTC()) {
+		return false, nil
+	}
+	deleted, err := store.CompareAndDelete(ctx, identityKey, current)
+	if err != nil {
+		return false, &JoinTokenStoreError{Op: "compareanddelete", Detail: identityKey, Err: err}
+	}
+	return deleted, nil
 }
 
 // validateJoinCSRIdentity requires csr to carry the claimed node identity
@@ -1064,7 +1189,7 @@ func joinClientExchangeP256(conn net.Conn, serverKey []byte, timeout time.Durati
 // channel and decodes the member's answer. It is the suite-independent half of
 // the initiator exchange.
 func joinClientRequest(conn net.Conn, ch joinChannel, deadline time.Time, token string, csrDER []byte, nodeURI string, replicaID uint64, features []string) ([]byte, error) {
-	req := JoinRequest{Token: token, CSRDER: csrDER, NodeURI: nodeURI, ReplicaID: replicaID, Features: features}
+	req := JoinRequest{Token: token, CSRDER: csrDER, NodeURI: nodeURI, ReplicaID: replicaID, Features: features, ReleaseVersion: joinerRelease()}
 	reqData, err := json.Marshal(req)
 	if err != nil {
 		return nil, &FetchError{Method: "join", Err: err}
@@ -1091,7 +1216,7 @@ func joinClientRequest(conn net.Conn, ch joinChannel, deadline time.Time, token 
 		return nil, &FetchError{Method: "join", Err: err}
 	}
 	if resp.Error != "" {
-		return nil, &JoinRefusedError{Reason: resp.Error}
+		return nil, joinRefusal(&resp)
 	}
 	if resp.Pending {
 		return nil, &JoinPendingError{RequestID: resp.RequestID}

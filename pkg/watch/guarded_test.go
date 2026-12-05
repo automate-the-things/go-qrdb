@@ -85,6 +85,36 @@ func TestGuarded_ForwardsUntilEnded(t *testing.T) {
 	}
 }
 
+// readyWatcher is an inner watcher whose event is already queued, so an event
+// and the end can both be ready when the Guarded selects.
+type readyWatcher struct{ events chan WatchResponse }
+
+func (r *readyWatcher) Events() <-chan WatchResponse { return r.events }
+func (r *readyWatcher) WatchID() int64               { return 1 }
+func (r *readyWatcher) Close() error                 { return nil }
+func (r *readyWatcher) Err() error                   { return nil }
+
+// An event the inner watcher queues after the end must never be forwarded:
+// a stream ended by a seal or a quarantine delivers nothing written after it.
+// Both are ready at once on every iteration, so a select that does not give
+// the end priority forwards the event about half of the time.
+func TestGuarded_EndedWinsOverAQueuedEvent(t *testing.T) {
+	cause := errors.New("quarantined")
+	for i := 0; i < 500; i++ {
+		ended := make(chan struct{})
+		close(ended)
+		inner := &readyWatcher{events: make(chan WatchResponse, 1)}
+		inner.events <- WatchResponse{Events: []*Event{{}}}
+		g := NewGuarded(inner, ended, func() error { return cause })
+		for resp := range g.Events() {
+			t.Fatalf("iteration %d: forwarded %d events after the end", i, len(resp.Events))
+		}
+		if err := g.Err(); !errors.Is(err, cause) {
+			t.Fatalf("iteration %d: Err = %v, want the cause", i, err)
+		}
+	}
+}
+
 // TestGuarded_CloseEndsWithoutTheCause: closing the guarded watcher ends the
 // stream and the inner watcher, and Err never reports a cause that did not
 // happen.
