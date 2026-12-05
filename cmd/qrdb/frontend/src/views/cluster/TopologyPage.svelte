@@ -9,7 +9,6 @@
 -->
 <script lang="ts">
   import type { Client, ReplicaStateHash, TopologyResponse } from "@qrdb/sdk";
-  import { NotImplementedError } from "@qrdb/sdk";
   import { onMount } from "svelte";
   import { CircleAlert, Play, RefreshCw, Square } from "@lucide/svelte";
   import { showToast } from "$stores/toast.svelte.ts";
@@ -72,10 +71,7 @@
       hashesNote = "";
     } catch (err: unknown) {
       if (gen !== hashGen) return;
-      hashesNote =
-        err instanceof NotImplementedError
-          ? "This connection cannot read state hashes."
-          : `The node did not return state hashes: ${errorText(err)}.`;
+      hashesNote = `The node did not return state hashes: ${errorText(err)}.`;
     }
   }
 
@@ -106,7 +102,9 @@
     event.preventDefault();
     const shardId = parseId(startShardId);
     const replicaId = parseId(startReplicaId);
-    const members = startJoin ? {} : parseMembers(startMembers);
+    // A join forwards its anchors: a host with a Raft transport refuses a
+    // join that names no existing member to take its identity from.
+    const members = parseMembers(startMembers);
     if (shardId === null || replicaId === null || members === null) {
       startError = "Enter shard and replica ids of 1 or more, and members as replica=address.";
       return;
@@ -382,22 +380,22 @@
     <Toggle
       bind:checked={startJoin}
       label="Join an existing shard"
-      hint="Off starts a new shard with the members below."
+      hint="Off starts a new shard with the members below; on joins through the anchor members below."
       data-testid="topology-start-join"
     />
-    {#if !startJoin}
-      <Field
-        label="Initial members"
-        hint="Comma-separated replica=address, for example 1=node-1:7000, 2=node-2:7000."
-      >
-        {#snippet control(c)}<TextInput
-            {...c}
-            mono
-            bind:value={startMembers}
-            data-testid="topology-start-members"
-          />{/snippet}
-      </Field>
-    {/if}
+    <Field
+      label={startJoin ? "Anchor members" : "Initial members"}
+      hint={startJoin
+        ? "Existing members the new replica joins through, as replica=address, for example 1=node-1:7000. A node with a Raft transport needs at least one."
+        : "Comma-separated replica=address, for example 1=node-1:7000, 2=node-2:7000."}
+    >
+      {#snippet control(c)}<TextInput
+          {...c}
+          mono
+          bind:value={startMembers}
+          data-testid="topology-start-members"
+        />{/snippet}
+    </Field>
   </form>
   {#snippet footer()}
     <Button
