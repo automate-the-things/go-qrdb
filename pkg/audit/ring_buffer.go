@@ -57,6 +57,14 @@ func (r *RingBuffer) Emit(_ context.Context, ev AuditEvent) error {
 		ev.Timestamp = time.Now().UTC()
 	}
 	r.mu.Lock()
+	r.appendLocked(ev)
+	r.mu.Unlock()
+	return nil
+}
+
+// appendLocked appends ev, overwriting the oldest event when full. Must be
+// called with r.mu held.
+func (r *RingBuffer) appendLocked(ev AuditEvent) {
 	if r.count < r.capacity {
 		r.buf[(r.head+r.count)%r.capacity] = ev
 		r.count++
@@ -65,8 +73,6 @@ func (r *RingBuffer) Emit(_ context.Context, ev AuditEvent) error {
 		r.buf[r.head] = ev
 		r.head = (r.head + 1) % r.capacity
 	}
-	r.mu.Unlock()
-	return nil
 }
 
 // Query returns a paginated Page of events matching f from the ring buffer

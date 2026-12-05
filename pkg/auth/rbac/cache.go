@@ -108,6 +108,17 @@ func (c *permissionCache) invalidate(tenantID, subject string) {
 }
 
 // invalidateAll clears all cached permission entries.
+// invalidateTenant drops every entry of tenantID, whatever its subject.
+func (c *permissionCache) invalidateTenant(tenantID string) {
+	prefix := tenantID + ":"
+	c.entries.Range(func(key, _ any) bool {
+		if k, ok := key.(string); ok && strings.HasPrefix(k, prefix) {
+			c.entries.Delete(key)
+		}
+		return true
+	})
+}
+
 func (c *permissionCache) invalidateAll() {
 	c.entries.Range(func(key, _ any) bool {
 		c.entries.Delete(key)

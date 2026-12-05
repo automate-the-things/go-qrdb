@@ -52,6 +52,14 @@ var (
 	// committed a live record for a permanently retired id.
 	ErrTenantStoreNotAtomic = errors.New("tenant: metadata store cannot commit a create atomically against the tombstone")
 
+	// ErrTombstoneStoreNotAtomic is returned by DeleteTenant, before
+	// anything is written, when the metadata store offers neither a
+	// put-if-absent nor a compare-and-swap. A delete's tombstone and its
+	// deletion record are written once and their tenant_deleted delivery is
+	// claimed per trail on the tombstone, which needs both; a plain put
+	// would let one pass overwrite another's record (go-qrdb#1783).
+	ErrTombstoneStoreNotAtomic = errors.New("tenant: metadata store cannot write a deletion tombstone atomically")
+
 	// ErrTenantUpdateNotAtomic is returned by UpdateTenant when the tenant
 	// metadata store cannot commit a record conditioned on it still being the
 	// record that was read (a compare-and-swap). A blind write in its place
