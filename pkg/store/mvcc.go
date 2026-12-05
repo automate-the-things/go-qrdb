@@ -650,13 +650,32 @@ func (s *MVCCStateMachine) Lookup(ctx context.Context, query interface{}) (inter
 	if s.db == nil {
 		return nil, &NotOpenError{}
 	}
+	// Every query kind is admitted before it is answered, the in-memory
+	// ones (revision, leases, index names, vector search) included: a
+	// sealed or sealing barrier refuses it with the store path's error, as
+	// PebbleStateMachine.Lookup does (#1804).
+	adm, err := s.seals.Admit()
+	if err != nil {
+		return nil, err
+	}
+	defer adm.Done()
+	if mvccLookupAdmittedHook != nil {
+		mvccLookupAdmittedHook()
+	}
 	v := s.acquireView()
 	if v == nil {
 		return nil, &NotOpenError{}
 	}
 	defer v.release()
-	return s.engine.LookupAt(ctx, v.snap, v.rev, query)
+	// Every storage-backed answer, the verifiable-log reads included, reads
+	// the view through the lookup's admission, not the public store: a gate
+	// that closes after the admission lets the lookup finish in the drain.
+	return s.engine.LookupAt(ctx, admittedSnapshot(v.snap, adm), v.rev, query)
 }
+
+// mvccLookupAdmittedHook, when set by a test, runs in Lookup once the lookup
+// is admitted and before it reads.
+var mvccLookupAdmittedHook func()
 
 // beginScan acquires the current view for a full-state scan and joins scans,
 // so Close waits for the scan before it closes the database. The caller holds
