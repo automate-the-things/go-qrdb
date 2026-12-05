@@ -48,14 +48,16 @@ func StagedRecords() seal.StagedRecords {
 // StagingPrefix, so no keyspace's staged set counts another's.
 var SystemStagingPrefix = strings.TrimSuffix(kvstore.ReservedPrefixSystem, ":") + ".migrating/"
 
-// SystemStagedRecords is the reserved system keyspace (__sys:) of the
-// system barrier's backend as an enable-encryption migration journals,
-// stages and commits it. Subsystems bound to the system barrier write their
-// records there through it, encrypted under its key: the credential service
-// (its records when the data plane does not encrypt at rest, and its layout
-// move's source marker, __sys:credential-layout-source/ and
-// __sys:credential-layout-moved/, when it does) and the tenant service
-// among them. The barrier's own records (the root key, its wrapped copies,
+// SystemStagedRecords is the credential keyspace under the reserved system
+// prefix (__sys:) of the system barrier's backend, as an enable-encryption
+// migration journals, stages and commits it. The credential service writes
+// its records there through the system barrier, encrypted under its key:
+// its records when the data plane does not encrypt at rest, and its layout
+// move's source marker (__sys:credential-layout-source/ and
+// __sys:credential-layout-moved/) when it does. The tenant service is not
+// among them: it writes its metadata (__sys:tenants/, -deleted/,
+// -undone-ack/) through the data plane KV, and its sealed-window instance
+// over the seal store serves no tenant CRUD. The barrier's own records (the root key, its wrapped copies,
 // metadata and migration journal under the root key path), the PIN records
 // and the retirement markers lie outside __sys: and are not barrier
 // ciphertext, so they are not staged.
