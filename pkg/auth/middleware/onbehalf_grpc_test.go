@@ -150,6 +150,45 @@ func TestGRPCOnBehalf_ReleaseGapIsTypedRefusal(t *testing.T) {
 	}
 }
 
+// TestGRPCOnBehalf_UnknownOrMissingWireVersionRefused pins rolling-upgrades
+// clauses (2) and (3) on gRPC replica forwarding: an assertion naming a
+// forwarding wire version this node does not speak, or none, is refused
+// with the typed wire-version refusal before the handler, between adjacent
+// releases too.
+func TestGRPCOnBehalf_UnknownOrMissingWireVersionRefused(t *testing.T) {
+	t.Cleanup(release.SetForTesting("0.59.0"))
+	cert, key := obNodeCert(t, obNodeID)
+	req := wrapperspb.String("payload")
+	payload, err := proto.MarshalOptions{Deterministic: true}.Marshal(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, wire := range []string{"", "qrdb-forward/0-test"} {
+		t.Run("wire="+wire, func(t *testing.T) {
+			a := forward.RPCBinding("grpc", grpcOBMethod, payload).Assertion(obAliceSubject, "acme", obNodeID, time.Now())
+			ab, sb := signWithWireVersion(t, a, key, wire)
+			md := metadata.MD{}
+			md.Set(forward.MetadataAssertion, ab)
+			md.Set(forward.MetadataSignature, sb)
+			ctx := metadata.NewIncomingContext(context.Background(), md)
+			state := tls.ConnectionState{VerifiedChains: [][]*x509.Certificate{{cert}}}
+			ctx = peer.NewContext(ctx, &peer.Peer{Addr: &net.TCPAddr{}, AuthInfo: credentials.TLSInfo{State: state}})
+
+			ran, _, ierr := runGRPCOnBehalf(t, ctx, req, nil, nil)
+			if ran || ierr == nil {
+				t.Fatalf("interceptor ran the handler (%v) or admitted (%v) a forward with no common wire version", ran, ierr)
+			}
+
+			m := newTestMiddleware(&capturingAuthorizer{}, WithUserService(&mockUserServicer{}))
+			_, id, aerr := m.authenticateGRPCOnBehalf(ctx, grpcOBMethod, req, ab, sb)
+			if id != nil {
+				t.Fatalf("identity %+v admitted without a common wire version", id)
+			}
+			assertWireVersionRefusal(t, aerr, wire)
+		})
+	}
+}
+
 // TestGRPCOnBehalf_AdjacentReleaseAccepted proves a forward from the next or
 // the previous minor release is served as before.
 func TestGRPCOnBehalf_AdjacentReleaseAccepted(t *testing.T) {
