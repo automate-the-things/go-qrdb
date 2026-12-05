@@ -1460,6 +1460,12 @@ export class WailsClient implements Client {
             barrierStatus: async (name: string): Promise<DatabaseBarrierStatus> => {
                 return normalizeDatabaseBarrierStatus(await b.BarrierStatus(name) as DatabaseBarrierStatus);
             },
+            seal: async (name: string): Promise<void> => {
+                await b.Seal(name);
+            },
+            unseal: async (name: string, secret: string): Promise<void> => {
+                await b.Unseal(name, secret);
+            },
             updateConnection: async (name: string, connection: DatabaseConnectionConfig): Promise<DatabaseInfo> => {
                 return b.UpdateConnection(name, { connection }) as Promise<DatabaseInfo>;
             },

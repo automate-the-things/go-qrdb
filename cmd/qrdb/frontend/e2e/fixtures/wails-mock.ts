@@ -176,6 +176,12 @@ export interface MockState {
    */
   databaseBarrierInitializedAt?: Record<string, string>;
   /**
+   * The passphrase of each passphrase-barrier database, keyed by database:
+   * DatabaseBinding.Unseal refuses any other secret. A database absent here
+   * unseals with any secret.
+   */
+  databasePassphrases?: Record<string, string>;
+  /**
    * Per-tenant barrier state keyed by tenant ID (for the per-tenant unseal
    * tests). Tenants without an entry report "barrier not initialized" from
    * BarrierStatus / BarrierUnseal.
@@ -2730,6 +2736,33 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
               hardware_backed: false,
               initialized_at: s.databaseBarrierInitializedAt?.[name] ?? "0001-01-01T00:00:00Z",
             };
+          },
+          // Seal / Unseal mirror DatabaseBinding.Seal and .Unseal: a database
+          // with no barrier is refused, a sealed database reports status
+          // "sealed", and a passphrase database unseals only with the
+          // passphrase recorded in databasePassphrases (any secret when none
+          // is recorded).
+          Seal: async (name: string) => {
+            maybeReject("DatabaseBinding.Seal");
+            const s = getState();
+            const db = s.databases.find((d: { name: string }) => d.name === name) as
+              | (Record<string, unknown> & { status?: string; barrier?: { enabled?: boolean } })
+              | undefined;
+            if (!db) throw new Error(`database "${name}" not found`);
+            if (db.barrier?.enabled !== true) throw new Error("qrdb/seal: tenant not found");
+            db.status = "sealed";
+          },
+          Unseal: async (name: string, secret: string) => {
+            maybeReject("DatabaseBinding.Unseal");
+            const s = getState();
+            const db = s.databases.find((d: { name: string }) => d.name === name) as
+              | (Record<string, unknown> & { status?: string; barrier?: { enabled?: boolean } })
+              | undefined;
+            if (!db) throw new Error(`database "${name}" not found`);
+            if (db.barrier?.enabled !== true) throw new Error("qrdb/seal: tenant not found");
+            const want = s.databasePassphrases?.[name];
+            if (want !== undefined && secret !== want) throw new Error("seal: invalid passphrase");
+            db.status = "open";
           },
           List: async () => {
             maybeReject("DatabaseBinding.List");

@@ -230,3 +230,24 @@ func TestDatabaseBinding_BarrierStatusRefusals(t *testing.T) {
 		t.Fatal("BarrierStatus of a missing database succeeded")
 	}
 }
+
+// Seal and Unseal report the binding's connection failure and the service's
+// refusal of a database it does not hold.
+func TestDatabaseBinding_SealUnsealRefusals(t *testing.T) {
+	notConnected := NewDatabaseBinding(testLogger(t), NewConnectionBinding(testLogger(t)))
+	if err := notConnected.Seal("vault"); err == nil {
+		t.Fatal("Seal without a connection succeeded")
+	}
+	if err := notConnected.Unseal("vault", "pw"); err == nil {
+		t.Fatal("Unseal without a connection succeeded")
+	}
+	fx := servicetest.NewShamirDatabase(t, "vault", 2, 2)
+	b := NewDatabaseBinding(testLogger(t), newTestConnectionBinding(t, newMockKVService(), newMockAdminService(),
+		embedded.WithDatabaseService(fx.Service)))
+	if err := b.Seal("missing"); err == nil {
+		t.Fatal("Seal of a missing database succeeded")
+	}
+	if err := b.Unseal("missing", "pw"); err == nil {
+		t.Fatal("Unseal of a missing database succeeded")
+	}
+}

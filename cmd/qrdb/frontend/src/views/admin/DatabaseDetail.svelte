@@ -23,6 +23,7 @@
   import StatusBadge from "../../components/StatusBadge.svelte";
   import DatabaseHoldersPanel from "../../components/DatabaseHoldersPanel.svelte";
   import DatabaseSettingsForms from "../../components/database/DatabaseSettingsForms.svelte";
+  import DatabaseSealPanel from "../../components/database/DatabaseSealPanel.svelte";
 
   let {
     client,
@@ -434,6 +435,10 @@
         </div>
       </div>
     </div>
+
+    {#if existingDb.barrier?.enabled}
+      <DatabaseSealPanel {client} database={existingDb.name} />
+    {/if}
 
     {#if existingDb.barrier?.enabled && existingDb.barrier.mode === "shamir"}
       <DatabaseHoldersPanel
