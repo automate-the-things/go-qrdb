@@ -113,7 +113,7 @@ func TestNewFeatureGate_TransportlessHostNeedsNone(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = host.Close() })
 
-	gate, err := NewFeatureGate(host, 1, 1)
+	gate, err := NewFeatureGate(host, 1, 1, t.TempDir())
 	require.NoError(t, err)
 	assert.Nil(t, gate)
 	a := New(host, WithFeatureGate(gate))
