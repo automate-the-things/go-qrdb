@@ -106,6 +106,10 @@ func (s *qrdbServiceServer) GetUserByUsername(ctx context.Context, req *pb.GetUs
 		return nil, oerr
 	}
 
+	ctx, cerr := s.crossTenantRead(ctx, req.GetTenantId(), permission.UsersRead)
+	if cerr != nil {
+		return nil, cerr
+	}
 	u, err := s.userSvc.GetUserByUsername(ctx, req.GetTenantId(), req.GetUsername())
 	if err != nil {
 		return nil, mapServiceError(err)
@@ -127,6 +131,10 @@ func (s *qrdbServiceServer) GetUserByEmail(ctx context.Context, req *pb.GetUserB
 		return nil, oerr
 	}
 
+	ctx, cerr := s.crossTenantRead(ctx, req.GetTenantId(), permission.UsersRead)
+	if cerr != nil {
+		return nil, cerr
+	}
 	u, err := s.userSvc.GetUserByEmail(ctx, req.GetTenantId(), req.GetEmail())
 	if err != nil {
 		return nil, mapServiceError(err)
@@ -304,6 +312,10 @@ func (s *qrdbServiceServer) ListUsers(ctx context.Context, req *pb.ListUsersRequ
 	ctx, err := s.operatorTenantContext(ctx, req.GetTenantId(), permission.UsersReadTenant)
 	if err != nil {
 		return nil, err
+	}
+	ctx, cerr := s.crossTenantRead(ctx, req.GetTenantId(), permission.UsersList)
+	if cerr != nil {
+		return nil, cerr
 	}
 	resp, err := s.userSvc.ListUsers(ctx, &user.ListUsersRequest{
 		TenantID: req.GetTenantId(),
@@ -484,6 +496,10 @@ func (s *qrdbServiceServer) GetRoleByName(ctx context.Context, req *pb.GetRoleBy
 		return nil, oerr
 	}
 
+	ctx, cerr := s.crossTenantRead(ctx, req.GetTenantId(), permission.RolesRead)
+	if cerr != nil {
+		return nil, cerr
+	}
 	r, err := s.roleSvc.GetRoleByName(ctx, req.GetTenantId(), req.GetName())
 	if err != nil {
 		return nil, mapServiceError(err)
@@ -551,6 +567,10 @@ func (s *qrdbServiceServer) ListRoles(ctx context.Context, req *pb.ListRolesRequ
 	if err != nil {
 		return nil, err
 	}
+	ctx, cerr := s.crossTenantRead(ctx, req.GetTenantId(), permission.RolesList)
+	if cerr != nil {
+		return nil, cerr
+	}
 	resp, err := s.roleSvc.ListRoles(ctx, &role.ListRolesRequest{
 		TenantID: req.GetTenantId(),
 		Page:     int(req.GetPage()),
@@ -570,6 +590,18 @@ func (s *qrdbServiceServer) ListRoles(ctx context.Context, req *pb.ListRolesRequ
 		Total:   int32(resp.Total),
 		HasMore: resp.HasMore,
 	}, nil
+}
+
+// crossTenantRead admits a role or user read or list that names tenantID
+// (authmw.AuthorizeCrossTenantRead, #1768): the caller's own tenant passes
+// unchanged; another tenant needs perm's :cross sibling, and the returned
+// context then carries that tenant so the routed service reads its store.
+func (s *qrdbServiceServer) crossTenantRead(ctx context.Context, tenantID string, perm permission.Permission) (context.Context, error) {
+	out, err := s.authMW.AuthorizeCrossTenantRead(ctx, tenantID, perm)
+	if err != nil {
+		return nil, authmw.GRPCError(err, codes.PermissionDenied)
+	}
+	return out, nil
 }
 
 // AssignRole assigns a role to a user. The handler validates that the

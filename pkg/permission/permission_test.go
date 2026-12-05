@@ -627,7 +627,10 @@ func TestAll_TotalCount(t *testing.T) {
 	//   move between volume pools (ScopeCross) = 429 total.
 	// + 1 users:record_login, the LastAuth-only write of RecordLogin, apart
 	//   from users:update (ScopeSelf) = 430 total.
-	const expectedTotal = 430
+	// + 4 roles:read:cross, roles:list:cross, users:read:cross,
+	//   users:list:cross, the system admin's cross-tenant IAM reads
+	//   (ScopeCross, #1768) = 434 total.
+	const expectedTotal = 434
 	all := All()
 	if len(all) != expectedTotal {
 		t.Fatalf("All() count: got %d, want %d", len(all), expectedTotal)

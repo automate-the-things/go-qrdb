@@ -309,6 +309,9 @@ func registerAdminGrants() {
 		// Tenant-qualified operator access to another tenant's identity
 		// records (tenant_identity.go), gated by that tenant's policy.
 		UsersReadTenant, UsersWriteTenant, RolesReadTenant, RolesWriteTenant,
+		// Cross-scope read of another tenant's roles and users (#1768) —
+		// read and list only, like the tenants:*:cross reads above.
+		RolesReadCross, RolesListCross, UsersReadCross, UsersListCross,
 		// Tenant provisioning — creating a tenant and setting its plan (quotas,
 		// entitlements, isolation tier). Platform-operator operations,
 		// ScopeCross (tenant_provisioning_scope.go): only effective for
