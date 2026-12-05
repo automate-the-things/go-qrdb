@@ -1029,6 +1029,9 @@ func withCryptoInfra(infra lifecycle.Infra, cfg *qrdbconfig.Config, serverOpts [
 		// in the sealed window's graph too, where the first-boot ceremony
 		// issues the holder and admin certificates.
 		infra.ClusterTrustDomain = cfg.Auth.EffectiveClusterTrustDomain()
+		// The embedding providers (embedding.providers), as qrdbd reads them:
+		// with none configured the node serves no embedding or RAG calls.
+		infra.EmbeddingConfig = cfg.Embedding
 	}
 	return infra, nil
 }
