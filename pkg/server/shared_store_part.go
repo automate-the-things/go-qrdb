@@ -71,7 +71,11 @@ var errSharedStoreRecord = errors.New("shared store part: truncated record")
 
 // ExportSnapshot returns every record of the tenant in the shared store.
 func (p sharedStorePart) ExportSnapshot(ctx context.Context) ([]byte, error) {
-	kvs, err := p.ReadPrefixes(ctx, TenantStorePrefixes(p.tenantID))
+	return p.exportFrom(ctx, p.store)
+}
+
+func (p sharedStorePart) exportFrom(ctx context.Context, r storage.Reader) ([]byte, error) {
+	kvs, err := p.readFrom(ctx, r, TenantStorePrefixes(p.tenantID))
 	if err != nil {
 		return nil, err
 	}
@@ -103,8 +107,44 @@ func (p sharedStorePart) ImportSnapshot(ctx context.Context, data []byte) error 
 // ReadPrefixes returns every record of the shared store whose logical key
 // sits under one of prefixes, restricted to the tenant's own prefixes.
 func (p sharedStorePart) ReadPrefixes(ctx context.Context, prefixes [][]byte) ([]service.ShardKeyValue, error) {
+	return p.readFrom(ctx, p.store, prefixes)
+}
+
+// PinExport takes the shared store's snapshot: inside a capture's write
+// fence only that point is fixed, and the tenant's records are read from
+// it once the fence is released (#1777). The shared store has no Raft
+// snapshot of its own, so snapshot changes nothing.
+func (p sharedStorePart) PinExport(_ context.Context, _ bool) (service.StandaloneShardPin, error) {
+	sn, err := p.store.Snapshot()
+	if err != nil {
+		return nil, err
+	}
+	return &sharedStorePin{sharedStorePart: p, snap: sn}, nil
+}
+
+// sharedStorePin is a sharedStorePart pinned by PinExport: its export and
+// reads see the shared store at the pin.
+type sharedStorePin struct {
+	sharedStorePart
+	snap storage.Snapshot
+}
+
+// ExportSnapshot returns the tenant's records at the pin.
+func (p *sharedStorePin) ExportSnapshot(ctx context.Context) ([]byte, error) {
+	return p.exportFrom(ctx, p.snap)
+}
+
+// ReadPrefixes reads the tenant's records at the pin.
+func (p *sharedStorePin) ReadPrefixes(ctx context.Context, prefixes [][]byte) ([]service.ShardKeyValue, error) {
+	return p.readFrom(ctx, p.snap, prefixes)
+}
+
+// Close releases the pinned snapshot.
+func (p *sharedStorePin) Close() error { return p.snap.Close() }
+
+func (p sharedStorePart) readFrom(ctx context.Context, r storage.Reader, prefixes [][]byte) ([]service.ShardKeyValue, error) {
 	own := TenantStorePrefixes(p.tenantID)
-	it := p.store.NewIterator(&storage.IteratorOptions{})
+	it := r.NewIterator(&storage.IteratorOptions{})
 	defer func() { _ = it.Close() }()
 	var out []service.ShardKeyValue
 	for ok := it.SeekToFirst(); ok && it.Valid(); ok = it.Next() {

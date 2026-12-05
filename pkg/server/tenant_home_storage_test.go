@@ -57,10 +57,34 @@ func (k *mapHomeKV) PutAllIfAllUnchanged(_ context.Context, _ []kvstore.Guard, w
 	}
 	k.commits++
 	for _, w := range writes {
+		if w.Delete {
+			delete(k.m, w.Key)
+			continue
+		}
 		k.m[w.Key] = w.Value
 	}
 	return true, nil
 }
+
+// ScanStored reads the map in key order; the map stores plaintext, so
+// Decrypt returns what it is given.
+func (k *mapHomeKV) ScanStored(_ context.Context, prefix string, fn func(key string, stored []byte) error) error {
+	keys := make([]string, 0, len(k.m))
+	for key := range k.m {
+		if strings.HasPrefix(key, prefix) {
+			keys = append(keys, key)
+		}
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		if err := fn(key, k.m[key]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (k *mapHomeKV) Decrypt(stored []byte) ([]byte, error) { return stored, nil }
 
 func TestHomeStorage_ViewSkipsBarrierKeysAndBatchCommitsOnce(t *testing.T) {
 	kv := &mapHomeKV{m: map[string][]byte{"tenant/acme/root-key": []byte("wrapped"), "users/a": []byte("1")}}

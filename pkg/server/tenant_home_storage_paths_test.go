@@ -12,7 +12,21 @@ import (
 // failingHomeKV is a mapHomeKV whose listing, reads or deletes fail.
 type failingHomeKV struct {
 	mapHomeKV
-	listErr, getErr, delErr, putAllErr error
+	listErr, getErr, delErr, putAllErr, decErr error
+}
+
+func (k *failingHomeKV) ScanStored(ctx context.Context, prefix string, fn func(key string, stored []byte) error) error {
+	if k.listErr != nil {
+		return k.listErr
+	}
+	return k.mapHomeKV.ScanStored(ctx, prefix, fn)
+}
+
+func (k *failingHomeKV) Decrypt(stored []byte) ([]byte, error) {
+	if k.decErr != nil {
+		return nil, k.decErr
+	}
+	return k.mapHomeKV.Decrypt(stored)
 }
 
 func (k *failingHomeKV) List(ctx context.Context, prefix string) ([]string, error) {
@@ -135,16 +149,35 @@ func TestHomeStorage_FailingBarrierSurfacesItsError(t *testing.T) {
 	if err := delFails.DeleteRange([]byte("a"), []byte("z")); !errors.Is(err, boom) {
 		t.Fatalf("DeleteRange = %v; want %v", err, boom)
 	}
-	b := delFails.Batch()
+
+	// A batch's deletes go in its one barrier write, so a delete-only
+	// batch fails with that write.
+	putFails := newHomeStorage("acme", &failingHomeKV{mapHomeKV: base(), putAllErr: boom})
+	b := putFails.Batch()
 	_ = b.Delete([]byte("users/a"))
 	if err := b.Commit(); !errors.Is(err, boom) {
-		t.Fatalf("Commit = %v; want %v", err, boom)
+		t.Fatalf("delete-only Commit = %v; want %v", err, boom)
 	}
-
-	putFails := newHomeStorage("acme", &failingHomeKV{mapHomeKV: base(), putAllErr: boom})
 	pb := putFails.Batch()
 	_ = pb.Set([]byte("k"), []byte("v"))
 	if err := pb.Commit(); !errors.Is(err, boom) {
 		t.Fatalf("Commit = %v; want %v", err, boom)
+	}
+
+	// The pinned snapshot decrypts on its first read, and a failed
+	// decryption surfaces there.
+	decFails := newHomeStorage("acme", &failingHomeKV{mapHomeKV: base(), decErr: boom})
+	snap, err := decFails.Snapshot()
+	if err != nil {
+		t.Fatalf("Snapshot pins without decrypting: %v", err)
+	}
+	if _, err := snap.Get([]byte("users/a")); !errors.Is(err, boom) {
+		t.Fatalf("snapshot Get = %v; want %v", err, boom)
+	}
+	if it := snap.NewIterator(nil); !errors.Is(it.Error(), boom) {
+		t.Fatalf("snapshot iterator error = %v; want %v", it.Error(), boom)
+	}
+	if err := snap.Close(); err != nil {
+		t.Fatalf("snapshot Close: %v", err)
 	}
 }
