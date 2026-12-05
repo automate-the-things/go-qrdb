@@ -1823,6 +1823,12 @@ func (n *Node) completeStandaloneBoot(ctx context.Context, pending *pendingStand
 		encryptor = atrest.New(barrier)
 	}
 
+	// Refuse a data directory that holds another backend's node store
+	// before anything is created or opened (lifecycle.CheckNodeStoreBackend):
+	// a composer's StorageFactory never reaches NewLocalStorage's own check.
+	if err := lifecycle.CheckNodeStoreBackend(pending.dataDir, effectiveNodeBackend(pending.backendType)); err != nil {
+		return &StorageCreateError{Backend: string(pending.backendType), Err: err}
+	}
 	stg, err := createNodeStorage(server.ResolveCryptoOptions(pending.serverOpts...).StorageFactory, pending.backendType, pending.dataDir, encryptor, pending.cfg.Storage)
 	if err != nil {
 		return &StorageCreateError{Backend: string(pending.backendType), Err: err}
@@ -3195,9 +3201,13 @@ func closePreboundOnError(errp *error, serverOpts []server.ServerOption) {
 
 // NewStandaloneNode builds a fully initialised standalone QRDB node backed
 // by a LocalBackend (engine-direct, no Raft state machine). The storage
-// backend is selected from cfg.Raft.DataDir and cfg.Databases; a memory
-// backend is used when DataDir is empty or the first database is configured
-// as BackendMemory.
+// backend is selected from cfg.Storage.Backend (pebble when empty; see
+// resolveBackend): storage.backend "memory" opts into an ephemeral store,
+// and every other backend requires cfg.Raft.DataDir. A cfg.Databases
+// entry's backend records that database only and never picks the node store.
+// A data directory that holds a node store of another backend is refused
+// with a *lifecycle.StoreBackendMismatchError (wrapped; match it with
+// errors.As) before the store is created or opened.
 //
 // Seal lifecycle (when cfg.Seal.Enabled is true):
 //  1. The seal subsystem (barrier, credential service, barrier registry) is
@@ -3351,7 +3361,12 @@ func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts [
 		return n, nil
 	}
 
-	// Seal disabled: build storage + engine + services immediately.
+	// Seal disabled: build storage + engine + services immediately. A data
+	// directory that holds another backend's node store is refused first
+	// (lifecycle.CheckNodeStoreBackend), whatever opens the store.
+	if err := lifecycle.CheckNodeStoreBackend(dataDir, effectiveNodeBackend(backendType)); err != nil {
+		return nil, &StorageCreateError{Backend: string(backendType), Err: err}
+	}
 	stg, err := createNodeStorage(server.ResolveCryptoOptions(serverOpts...).StorageFactory, backendType, dataDir, nil, cfg.Storage)
 	if err != nil {
 		return nil, &StorageCreateError{Backend: string(backendType), Err: err}
@@ -5344,37 +5359,50 @@ func (o soPINOptionOnboarding) OnboardTenant(ctx context.Context, req *service.O
 	return res, err
 }
 
-// resolveBackend returns the storage backend type and data directory derived
-// from the config. An explicitly configured backend (databases[0].backend)
-// always wins; otherwise persistence defaults to PebbleDB. An in-memory store
-// is never selected implicitly — callers must opt in via
-// databases[0].backend="memory". Any persistent backend requires a data
-// directory; its absence is a misconfiguration rather than a silent fallback
-// to an ephemeral in-memory store.
+// resolveBackend returns the node store's backend type and data directory
+// derived from the config. storage.backend (cfg.Storage.Backend) selects the
+// node store; empty means PebbleDB. A cfg.Databases entry's backend records
+// that database only and never selects the node store. An in-memory store is
+// never selected implicitly: callers opt in with storage.backend="memory".
+// Any persistent backend requires a data directory; its absence is a
+// misconfiguration rather than a silent fallback to an ephemeral store.
 func resolveBackend(cfg *qrdbconfig.Config) (database.BackendType, string, error) {
 	dataDir := cfg.Raft.DataDir
 
 	bt := database.BackendPebble
-	if len(cfg.Databases) > 0 {
-		if explicit := database.BackendType(cfg.Databases[0].Backend); explicit != "" {
-			bt = explicit
-		}
+	if explicit := database.BackendType(cfg.Storage.Backend); explicit != "" {
+		bt = explicit
 	}
 
 	if bt != database.BackendMemory && dataDir == "" {
 		return "", "", &ConfigError{
 			Field:   "raft.data_dir",
-			Message: `data directory is required for persistent storage; set databases[0].backend="memory" to opt into an ephemeral in-memory store`,
+			Message: `data directory is required for persistent storage; set storage.backend="memory" to opt into an ephemeral in-memory store`,
 		}
 	}
 	return bt, dataDir, nil
 }
 
-// createNodeStorage creates the appropriate storage backend via the
-// canonical raft-free composition in pkg/server/lifecycle, shared with the
-// daemon's mode:standalone branch and the embedded transport. An
-// unrecognized backend type falls back to pebble for backward
-// compatibility with this constructor's historical behavior.
+// effectiveNodeBackend returns the backend createNodeStorage opens for the
+// backend type resolveBackend (storage.backend) names: memory, file and
+// objstore as named, and pebble for any other type, the fallback this
+// constructor has always had. NewStandaloneNode and completeStandaloneBoot
+// pass it to lifecycle.CheckNodeStoreBackend before createNodeStorage, so the
+// store-mismatch refusal judges the store that would actually be opened.
+func effectiveNodeBackend(backendType database.BackendType) database.BackendType {
+	switch backendType {
+	case database.BackendMemory, database.BackendFile, database.BackendObjstore:
+		return backendType
+	default:
+		return database.BackendPebble
+	}
+}
+
+// createNodeStorage creates the node store via the canonical raft-free
+// composition in pkg/server/lifecycle, shared with the daemon's
+// mode:standalone branch and the embedded transport. backendType is the one
+// resolveBackend derived from storage.backend; an unrecognized type opens
+// pebble (effectiveNodeBackend).
 func createNodeStorage(factory server.StorageFactory, backendType database.BackendType, dataDir string, enc *atrest.Encryptor, storageCfg qrdbconfig.StorageConfig) (storage.Storage, error) {
 	if factory != nil {
 		// A composer's storage writes its files through the barrier's
@@ -5389,12 +5417,7 @@ func createNodeStorage(factory server.StorageFactory, backendType database.Backe
 		}
 		return stg, nil
 	}
-	switch backendType {
-	case database.BackendMemory, database.BackendFile, database.BackendObjstore:
-	default:
-		backendType = database.BackendPebble
-	}
-	return lifecycle.NewLocalStorage(backendType, dataDir, enc, storageCfg)
+	return lifecycle.NewLocalStorage(effectiveNodeBackend(backendType), dataDir, enc, storageCfg)
 }
 
 // createNodeEngine creates the appropriate store engine via the canonical

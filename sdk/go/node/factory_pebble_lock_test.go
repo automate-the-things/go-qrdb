@@ -18,6 +18,8 @@ package node
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -29,6 +31,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/filesys"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/sealtest"
+	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	pebbleStorage "github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
 )
@@ -75,6 +78,32 @@ func TestCreateNodeStorage_PebbleFactoryUnderBarrier(t *testing.T) {
 	s, err := createNodeStorage(openPebbleOver, database.BackendPebble, dir, enc, qrdbconfig.StorageConfig{})
 	require.NoError(t, err, "a Pebble-backed factory must take its database lock through the barrier's file system")
 	requirePebbleUnderBarrier(t, s, dir)
+}
+
+// TestNewStandaloneNode_StorageFactory_RefusesOtherBackendStore pins S1 on
+// a composer's storage factory: a data directory holding a file node store
+// is refused for storage.backend pebble before the factory is called.
+func TestNewStandaloneNode_StorageFactory_RefusesOtherBackendStore(t *testing.T) {
+	dataDir := t.TempDir()
+	writeFileNodeStore(t, dataDir)
+
+	called := false
+	factory := func(dir string, dataPlaneFS filesys.FS) (storage.Storage, error) {
+		called = true
+		return openPebbleOver(dir, dataPlaneFS)
+	}
+	n, err := NewStandaloneNode(context.Background(),
+		unsealedStandaloneConfig(dataDir, string(database.BackendPebble)), nil,
+		WithStorageFactory(factory))
+	if n != nil {
+		_ = n.Close()
+	}
+	var mm *lifecycle.StoreBackendMismatchError
+	require.True(t, errors.As(err, &mm), "err = %v (%T), want *lifecycle.StoreBackendMismatchError", err, err)
+	require.Equal(t, dataDir, mm.DataDir)
+	require.Equal(t, database.BackendFile, mm.Found)
+	require.Equal(t, database.BackendPebble, mm.Configured)
+	require.False(t, called, "the storage factory must not be called over another backend's store")
 }
 
 func TestCreateNodeStorage_PebbleFactoryHoldsTheLock(t *testing.T) {
