@@ -470,12 +470,82 @@ func issueAndAdmit(ctx context.Context, provider cakey.Provider, store kvstore.A
 				raftAddress = identity.NodeID
 			}
 		}
-		if aerr := advertiser.AdvertiseJoiner(ctx, replicaID, raftAddress, features, releaseVersion); aerr != nil {
-			slog.ErrorContext(ctx, "member-side CSR join: signed and admitted the leaf, but could not publish its pre-membership feature advertisement; member add will refuse it until it advertises on its own",
-				"node_uri", boundNodeURI, "replica_id", replicaID, "error", aerr)
+		if aerr := advertiseJoinerWithRetry(ctx, advertiser, replicaID, raftAddress, features, releaseVersion); aerr != nil {
+			// A joiner handed its leaf without its advertisement is enrolled
+			// but can never be added: member add refuses an unadvertised
+			// candidate and nothing re-publishes the record for it. Roll the
+			// admission back and withhold the leaf instead, so the identity
+			// stays retryable (a new token, or the approved request's next
+			// poll) and the daemon is never enrolled and unadvertised.
+			if deleted, rbErr := rollbackJoinIdentityAdmission(ctx, store, boundNodeURI, leafNotAfter, leafSerial); rbErr != nil || !deleted {
+				slog.ErrorContext(ctx, "member-side CSR join: could not publish the joiner's feature advertisement, and the admission could not be rolled back; the leaf is withheld",
+					"node_uri", boundNodeURI, "replica_id", replicaID, "advertise_error", aerr, "rollback_error", rbErr)
+			} else {
+				slog.ErrorContext(ctx, "member-side CSR join: could not publish the joiner's feature advertisement; admission rolled back and the leaf withheld",
+					"node_uri", boundNodeURI, "replica_id", replicaID, "error", aerr)
+			}
+			return &JoinResponse{Error: "join request could not be processed"}
 		}
 	}
 	return &JoinResponse{CertPEM: certPEM}
+}
+
+// joinAdvertiseAttempts bounds how many times issueAndAdmit tries to
+// publish a joiner's advertisement before it rolls the admission back.
+const joinAdvertiseAttempts = 3
+
+// joinAdvertiseBackoff is the wait before the second attempt; it doubles
+// before each later one.
+var joinAdvertiseBackoff = 100 * time.Millisecond
+
+// advertiseJoinerWithRetry calls AdvertiseJoiner up to joinAdvertiseAttempts
+// times and returns the last error, or ctx's error if ctx ends while it
+// waits between attempts.
+func advertiseJoinerWithRetry(ctx context.Context, advertiser FeatureAdvertiser, replicaID uint64, raftAddress string, features []string, releaseVersion string) error {
+	wait := joinAdvertiseBackoff
+	var err error
+	for attempt := 1; ; attempt++ {
+		if err = advertiser.AdvertiseJoiner(ctx, replicaID, raftAddress, features, releaseVersion); err == nil {
+			return nil
+		}
+		if attempt == joinAdvertiseAttempts {
+			return err
+		}
+		slog.WarnContext(ctx, "member-side CSR join: feature advertisement failed; retrying",
+			"replica_id", replicaID, "attempt", attempt, "error", err)
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return errors.Join(err, ctx.Err())
+		case <-timer.C:
+		}
+		wait *= 2
+	}
+}
+
+// rollbackJoinIdentityAdmission deletes nodeURI's admitted record if it is
+// still the one PromoteJoinIdentityAdmitted wrote for this leaf, leaving
+// the identity free for a later join. It reports whether it deleted it.
+func rollbackJoinIdentityAdmission(ctx context.Context, store kvstore.AtomicKVStore, nodeURI string, notAfter time.Time, serial string) (bool, error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), promoteReleaseTimeout)
+	defer cancel()
+	identityKey := joinIdentityPrefix + nodeURI
+	current, err := store.Get(ctx, identityKey)
+	if err != nil {
+		return false, &JoinTokenStoreError{Op: "get", Detail: identityKey, Err: err}
+	}
+	// The record carries its own admission time, so match it by the leaf it
+	// names: a different serial is a later admission this call must not undo.
+	rec, ok := parseAdmitted(current)
+	if !ok || rec.Serial != serial || !rec.NotAfter.Equal(notAfter.UTC()) {
+		return false, nil
+	}
+	deleted, err := store.CompareAndDelete(ctx, identityKey, current)
+	if err != nil {
+		return false, &JoinTokenStoreError{Op: "compareanddelete", Detail: identityKey, Err: err}
+	}
+	return deleted, nil
 }
 
 // validateJoinCSRIdentity requires csr to carry the claimed node identity
