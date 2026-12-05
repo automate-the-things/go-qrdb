@@ -1849,12 +1849,24 @@ func runStart(f *startFlags) (err error) {
 			// already correct there.
 			localBackend := database.BackendPebble
 			if standalone {
-				if len(f.databases) > 0 && f.databases[0].Backend != "" {
-					localBackend = database.BackendType(f.databases[0].Backend)
+				// storage.backend alone selects the standalone node
+				// store (empty = pebble); a databases[] entry's backend
+				// records that database only and never picks the store.
+				if f.storageConfig.Backend != "" {
+					localBackend = database.BackendType(f.storageConfig.Backend)
 				}
 				if localBackend == database.BackendRaft {
 					return &StandaloneRaftBackendError{}
 				}
+				for _, db := range f.databases {
+					if database.BackendType(db.Backend) == database.BackendRaft {
+						return &StandaloneRaftBackendError{Database: db.Name}
+					}
+				}
+				// NewLocalStorage refuses a data directory holding another
+				// backend's node store (*StoreBackendMismatchError) before
+				// it creates anything; runStart returns it, so the process
+				// exits non-zero.
 				stg, lerr := lifecycle.NewLocalStorage(localBackend, f.dataDir, enc, f.storageConfig)
 				if lerr != nil {
 					return lerr
