@@ -693,3 +693,815 @@ func TestCollectionService_DeleteDocument_IfRevision(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, out.Deleted)
 }
+
+// Copyright 2026 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// ---------------------------------------------------------------------------
+// Fault injection for the collection lifecycle.
+//
+// Every guarded write the lifecycle performs has three outcomes -- stored,
+// refused, unknown -- and each is handled differently. These tests reach the
+// refused and unknown branches the happy-path tests cannot.
+// ---------------------------------------------------------------------------
+
+// errStorage is the fault these tests inject.
+var errStorage = errors.New("storage unavailable")
+
+// faultingKVSvc is the faithful in-memory KV with per-operation fault hooks.
+// A hook returning (handled=true) replaces the operation's result; otherwise
+// the real operation runs.
+type faultingKVSvc struct {
+	*memoryKVSvc
+	onCAS func(key string) (handled, swapped bool, err error)
+	onCAD func(key string) (handled, deleted bool, err error)
+	onPIA func(key string) (handled, stored bool, err error)
+	onGet func(key string) (handled bool, value []byte, err error)
+	onDel func(key string) error
+}
+
+var _ kvService = (*faultingKVSvc)(nil)
+
+func newFaultingKVSvc() *faultingKVSvc {
+	return &faultingKVSvc{memoryKVSvc: newResolvedKVSvc()}
+}
+
+func (f *faultingKVSvc) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	if f.onCAS != nil {
+		if handled, swapped, err := f.onCAS(key); handled {
+			return swapped, err
+		}
+	}
+	return f.memoryKVSvc.CompareAndSwap(ctx, key, expected, next)
+}
+
+func (f *faultingKVSvc) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	if f.onCAD != nil {
+		if handled, deleted, err := f.onCAD(key); handled {
+			return deleted, err
+		}
+	}
+	return f.memoryKVSvc.CompareAndDelete(ctx, key, expected)
+}
+
+func (f *faultingKVSvc) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	if f.onPIA != nil {
+		if handled, stored, err := f.onPIA(key); handled {
+			return stored, err
+		}
+	}
+	return f.memoryKVSvc.PutIfAbsent(ctx, key, value)
+}
+
+func (f *faultingKVSvc) Get(ctx context.Context, key string) ([]byte, error) {
+	if f.onGet != nil {
+		if handled, value, err := f.onGet(key); handled {
+			return value, err
+		}
+	}
+	return f.memoryKVSvc.Get(ctx, key)
+}
+
+func (f *faultingKVSvc) Delete(ctx context.Context, key string) error {
+	if f.onDel != nil {
+		if err := f.onDel(key); err != nil {
+			return err
+		}
+	}
+	return f.memoryKVSvc.Delete(ctx, key)
+}
+
+func isMeta(key string) bool { return strings.HasPrefix(key, collectionMetadataPrefix) }
+func isDoc(key string) bool  { return strings.HasPrefix(key, collectionDataPrefix) }
+
+func metadataOp(t *testing.T, err error) string {
+	t.Helper()
+	var meta *CollectionMetadataError
+	require.ErrorAs(t, err, &meta)
+	return meta.Op
+}
+
+// failingSecondIndex builds a service whose index service fails its second
+// create, over kv.
+func failingSecondIndex(kv kvService) (*CollectionService, *nthCreateFailIndexSvc) {
+	idx := &nthCreateFailIndexSvc{memoryIndexSvc: newMemoryIndexSvc(), failOn: 2, err: errors.New("boom")}
+	return NewCollectionServiceWithIndex(kv, idx), idx
+}
+
+var twoIndexes = &CreateCollectionRequest{
+	Name: "users", Database: "mydb", Indexes: []IndexDefinition{{FieldName: "a"}, {FieldName: "b"}},
+}
+
+func TestCreateCollection_UnwindFaults(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("mark fails: the collection is left to the sweeper", func(t *testing.T) {
+		kv := newFaultingKVSvc()
+		kv.onCAS = func(key string) (bool, bool, error) { return isMeta(key), false, errStorage }
+		svc, _ := failingSecondIndex(kv)
+		_, err := svc.CreateCollection(ctx, twoIndexes)
+		assert.Equal(t, "create-index", metadataOp(t, err))
+		assert.ErrorIs(t, err, errStorage, "the unwind's failure is joined to the cause")
+		info, gerr := svc.GetCollectionInfo(ctx, "mydb", "users")
+		require.NoError(t, gerr)
+		assert.Equal(t, CollectionStateCreating, info.State)
+	})
+
+	t.Run("record already moved on: this incarnation removes its own indexes", func(t *testing.T) {
+		kv := newFaultingKVSvc()
+		kv.onCAS = func(key string) (bool, bool, error) { return isMeta(key), false, nil }
+		svc, idx := failingSecondIndex(kv)
+		_, err := svc.CreateCollection(ctx, twoIndexes)
+		assert.Equal(t, "create-index", metadataOp(t, err))
+		assert.NotErrorIs(t, err, errStorage)
+		// Index "a" was built before "b" failed. Whoever moved the record on
+		// may have torn down before "a" existed, so the create removes it.
+		_, exists := idx.ownerOf("mydb.users.a")
+		assert.False(t, exists, "the index this create built must not survive it")
+		ledger, lerr := kv.memoryKVSvc.Scan(ctx, collectionIndexLedgerPrefix)
+		require.NoError(t, lerr)
+		assert.Empty(t, ledger, "its index ledger entry goes with the indexes")
+	})
+
+	t.Run("record already moved on and the index drop fails: joined", func(t *testing.T) {
+		kv := newFaultingKVSvc()
+		kv.onCAS = func(key string) (bool, bool, error) { return isMeta(key), false, nil }
+		idx := &nthCreateFailIndexSvc{memoryIndexSvc: newMemoryIndexSvc(), failOn: 2, err: errors.New("boom")}
+		svc := NewCollectionServiceWithIndex(kv, &dropFailIndexSvc{nthCreateFailIndexSvc: idx})
+		_, err := svc.CreateCollection(ctx, twoIndexes)
+		assert.Equal(t, "create-index", metadataOp(t, err))
+		assert.ErrorIs(t, err, errStorage)
+	})
+
+	t.Run("teardown fails: joined and left dropping", func(t *testing.T) {
+		kv := newFaultingKVSvc()
+		kv.onCAD = func(key string) (bool, bool, error) { return isMeta(key), false, errStorage }
+		svc, _ := failingSecondIndex(kv)
+		_, err := svc.CreateCollection(ctx, twoIndexes)
+		assert.ErrorIs(t, err, errStorage)
+		info, gerr := svc.GetCollectionInfo(ctx, "mydb", "users")
+		require.NoError(t, gerr)
+		assert.Equal(t, CollectionStateDropping, info.State)
+	})
+}
+
+func TestCreateCollection_WriteFaults(t *testing.T) {
+	ctx := context.Background()
+
+	kv := newFaultingKVSvc()
+	kv.onPIA = func(key string) (bool, bool, error) { return isMeta(key), false, errStorage }
+	_, err := NewCollectionService(kv).CreateCollection(ctx, &CreateCollectionRequest{Name: "c", Database: "db"})
+	assert.Equal(t, "save", metadataOp(t, err))
+
+	kv = newFaultingKVSvc()
+	kv.onCAS = func(key string) (bool, bool, error) { return isMeta(key), false, errStorage }
+	_, err = NewCollectionService(kv).CreateCollection(ctx, &CreateCollectionRequest{Name: "c", Database: "db"})
+	assert.Equal(t, "activate", metadataOp(t, err))
+}
+
+func TestDropCollection_MarkFaults(t *testing.T) {
+	ctx := context.Background()
+
+	kv := newFaultingKVSvc()
+	svc := NewCollectionService(kv)
+	_, err := svc.CreateCollection(ctx, &CreateCollectionRequest{Name: "c", Database: "db"})
+	require.NoError(t, err)
+
+	kv.onCAS = func(key string) (bool, bool, error) { return isMeta(key), false, errStorage }
+	assert.Equal(t, "mark-dropping", metadataOp(t, svc.DropCollection(ctx, &DropCollectionRequest{Name: "c", Database: "db"})))
+
+	// A mark that loses every swap is a conflict, reported, not looped on.
+	kv.onCAS = func(key string) (bool, bool, error) { return isMeta(key), false, nil }
+	var conflict *CollectionStateConflictError
+	require.ErrorAs(t, svc.DropCollection(ctx, &DropCollectionRequest{Name: "c", Database: "db"}), &conflict)
+	assert.Equal(t, "mark-dropping", conflict.Op)
+}
+
+func TestSweepStuckCollections_Faults(t *testing.T) {
+	ctx := context.Background()
+	kv := newFaultingKVSvc()
+	svc := NewCollectionService(kv)
+	putMetadata(t, kv, &CollectionInfo{Name: "stuck", Database: "db", State: CollectionStateCreating, StateSince: time.Now().Add(-time.Hour)})
+	require.NoError(t, kv.Put(ctx, collectionMetadataKey("db", "garbled"), []byte("{not json")))
+
+	// The mark that unwinds a stuck create fails: reported, the pass continues.
+	kv.onCAS = func(key string) (bool, bool, error) { return isMeta(key), false, errStorage }
+	res, err := svc.SweepStuckCollections(ctx, "db", time.Minute)
+	assert.Equal(t, 0, res.Swept)
+	assert.Equal(t, "mark-dropping", metadataOp(t, err))
+
+	// The record moved on since the scan: skipped, no failure.
+	kv.onCAS = func(key string) (bool, bool, error) { return isMeta(key), false, nil }
+	res, err = svc.SweepStuckCollections(ctx, "db", time.Minute)
+	assert.Equal(t, 0, res.Swept)
+	assert.NoError(t, err)
+
+	// The scan itself fails.
+	scanFail := &scanFailKV{memoryKVSvc: newResolvedKVSvc()}
+	_, err = NewCollectionService(scanFail).SweepStuckCollections(ctx, "db", time.Minute)
+	assert.Equal(t, "list", metadataOp(t, err))
+}
+
+// scanFailKV fails every Scan.
+type scanFailKV struct{ *memoryKVSvc }
+
+func (s *scanFailKV) Scan(context.Context, string) (map[string][]byte, error) {
+	return nil, errStorage
+}
+
+func TestUpsertDocument_Faults(t *testing.T) {
+	ctx := context.Background()
+	setup := func() (*faultingKVSvc, *CollectionService) {
+		kv := newFaultingKVSvc()
+		svc := NewCollectionService(kv)
+		_, err := svc.CreateCollection(ctx, &CreateCollectionRequest{Name: "c", Database: "db"})
+		require.NoError(t, err)
+		return kv, svc
+	}
+	req := func() *UpsertDocumentRequest {
+		return &UpsertDocumentRequest{Database: "db", Collection: "c", ID: 9, Document: map[string]interface{}{"v": "x"}}
+	}
+
+	kv, svc := setup()
+	kv.onGet = func(key string) (bool, []byte, error) { return isDoc(key), nil, errStorage }
+	_, err := svc.UpsertDocument(ctx, req())
+	assert.Equal(t, "check-document", metadataOp(t, err))
+
+	kv, svc = setup()
+	kv.onPIA = func(key string) (bool, bool, error) { return isDoc(key), false, errStorage }
+	_, err = svc.UpsertDocument(ctx, req())
+	assert.Equal(t, "upsert-document", metadataOp(t, err))
+
+	// A PutIfAbsent that always loses, with nothing ever readable, runs out.
+	kv, svc = setup()
+	kv.onPIA = func(key string) (bool, bool, error) { return isDoc(key), false, nil }
+	var conflict *CollectionDocumentConflictError
+	_, err = svc.UpsertDocument(ctx, req())
+	require.ErrorAs(t, err, &conflict)
+
+	kv, svc = setup()
+	_, err = svc.UpsertDocument(ctx, req())
+	require.NoError(t, err)
+	kv.onCAS = func(key string) (bool, bool, error) { return isDoc(key), false, errStorage }
+	_, err = svc.UpsertDocument(ctx, req())
+	assert.Equal(t, "upsert-document", metadataOp(t, err))
+
+	// A guarded replace whose swap loses is a conflict at once, not a retry.
+	got, err := svc.GetDocument(ctx, &GetDocumentRequest{Database: "db", Collection: "c", ID: 9})
+	require.NoError(t, err)
+	kv.onCAS = func(key string) (bool, bool, error) { return isDoc(key), false, nil }
+	guarded := req()
+	guarded.IfRevision = got.Revision
+	_, err = svc.UpsertDocument(ctx, guarded)
+	require.ErrorAs(t, err, &conflict)
+
+	// An unguarded one whose swap keeps losing runs out.
+	_, err = svc.UpsertDocument(ctx, req())
+	require.ErrorAs(t, err, &conflict)
+
+	// A stored document the collection's codec cannot decode is reported.
+	kv.onCAS = nil
+	require.NoError(t, kv.memoryKVSvc.Put(ctx, docKeyForTest(t, svc, "db", "c", 9), []byte("{not json")))
+	_, err = svc.UpsertDocument(ctx, req())
+	assert.Equal(t, "unmarshal-document", metadataOp(t, err))
+}
+
+func TestDeleteDocument_GuardFaults(t *testing.T) {
+	ctx := context.Background()
+	kv := newFaultingKVSvc()
+	svc := NewCollectionService(kv)
+	_, err := svc.CreateCollection(ctx, &CreateCollectionRequest{Name: "c", Database: "db"})
+	require.NoError(t, err)
+	ins, err := svc.InsertDocument(ctx, &InsertDocumentRequest{Database: "db", Collection: "c", Document: map[string]interface{}{"v": 1.0}})
+	require.NoError(t, err)
+	req := &DeleteDocumentRequest{Database: "db", Collection: "c", ID: ins.ID, IfRevision: ins.Revision}
+
+	kv.onCAD = func(key string) (bool, bool, error) { return isDoc(key), false, errStorage }
+	_, err = svc.DeleteDocument(ctx, req)
+	assert.Equal(t, "delete-document", metadataOp(t, err))
+
+	kv.onCAD = func(key string) (bool, bool, error) { return isDoc(key), false, nil }
+	var conflict *CollectionDocumentConflictError
+	_, err = svc.DeleteDocument(ctx, req)
+	require.ErrorAs(t, err, &conflict)
+}
+
+func TestFenceWrite_Faults(t *testing.T) {
+	ctx := context.Background()
+
+	// The re-read fails for a reason other than absence: the write stands and
+	// the failure is reported.
+	kv := newFaultingKVSvc()
+	svc := NewCollectionService(kv)
+	_, err := svc.CreateCollection(ctx, &CreateCollectionRequest{Name: "c", Database: "db"})
+	require.NoError(t, err)
+	reads := 0
+	kv.onGet = func(key string) (bool, []byte, error) {
+		if !isMeta(key) {
+			return false, nil, nil
+		}
+		reads++
+		if reads == 2 {
+			return true, nil, errStorage
+		}
+		return false, nil, nil
+	}
+	_, err = svc.InsertDocument(ctx, &InsertDocumentRequest{Database: "db", Collection: "c", Document: map[string]interface{}{"_id": 5.0, "v": 1.0}})
+	assert.Equal(t, "fence", metadataOp(t, err))
+	_, gerr := kv.memoryKVSvc.Get(ctx, docKeyForTest(t, svc, "db", "c", 5))
+	assert.NoError(t, gerr, "an unknown answer must not retract a write into a live collection")
+
+	// The retraction itself fails: reported with the refusal.
+	kv2 := newHookKVSvc()
+	svc2 := NewCollectionService(&retractFailKV{hookKVSvc: kv2})
+	_, err = svc2.CreateCollection(ctx, &CreateCollectionRequest{Name: "c", Database: "db"})
+	require.NoError(t, err)
+	kv2.afterDocWrite = func(string) { markStored(t, kv2, "db", "c", CollectionStateDropping) }
+	_, err = svc2.InsertDocument(ctx, &InsertDocumentRequest{Database: "db", Collection: "c", Document: map[string]interface{}{"v": 1.0}})
+	assert.Equal(t, "retract-write", metadataOp(t, err))
+	var notActive *CollectionNotActiveError
+	assert.ErrorAs(t, err, &notActive, "the refusal travels with the retraction failure")
+}
+
+// retractFailKV fails every compare-and-delete.
+type retractFailKV struct{ *hookKVSvc }
+
+func (r *retractFailKV) CompareAndDelete(context.Context, string, []byte) (bool, error) {
+	return false, errStorage
+}
+
+func TestLoadCollectionRecord_Answers(t *testing.T) {
+	ctx := context.Background()
+	kv := newFaultingKVSvc()
+	svc := NewCollectionService(kv)
+
+	kv.onGet = func(key string) (bool, []byte, error) { return true, nil, nil }
+	var notFound *CollectionNotFoundError
+	_, err := svc.GetCollectionInfo(ctx, "db", "c")
+	require.ErrorAs(t, err, &notFound, "an absent value with no error is absence")
+
+	kv.onGet = func(key string) (bool, []byte, error) { return true, nil, errStorage }
+	_, err = svc.GetCollectionInfo(ctx, "db", "c")
+	assert.Equal(t, "load-metadata", metadataOp(t, err), "a failed read is not reported as absence")
+}
+
+func TestUpdateSchema_RereadsALostSwap(t *testing.T) {
+	ctx := context.Background()
+	kv := newFaultingKVSvc()
+	svc := NewCollectionService(kv)
+	_, err := svc.CreateCollection(ctx, &CreateCollectionRequest{Name: "c", Database: "db"})
+	require.NoError(t, err)
+
+	// The first schema swap loses to a concurrent merge; the re-read and
+	// re-merge land both fields.
+	lost := false
+	kv.onCAS = func(key string) (bool, bool, error) {
+		if !isMeta(key) || lost {
+			return false, false, nil
+		}
+		lost = true
+		info, _, lerr := svc.loadCollectionRecord(ctx, "db", "c")
+		require.NoError(t, lerr)
+		info.Schema = map[string]string{"concurrent": "VARCHAR"}
+		putMetadata(t, kv, info)
+		return true, false, nil
+	}
+	_, err = svc.InsertDocument(ctx, &InsertDocumentRequest{Database: "db", Collection: "c", Document: map[string]interface{}{"mine": "x"}})
+	require.NoError(t, err)
+	info, err := svc.GetCollectionInfo(ctx, "db", "c")
+	require.NoError(t, err)
+	assert.Contains(t, info.Schema, "mine")
+	assert.Contains(t, info.Schema, "concurrent")
+
+	// A swap that errors gives up quietly: the schema is best effort.
+	kv.onCAS = func(key string) (bool, bool, error) { return isMeta(key), false, errStorage }
+	_, err = svc.InsertDocument(ctx, &InsertDocumentRequest{Database: "db", Collection: "c", Document: map[string]interface{}{"other": "x"}})
+	require.NoError(t, err)
+}
+
+func TestCollectionService_ClockDefaultsToWallTime(t *testing.T) {
+	svc := &CollectionService{}
+	assert.WithinDuration(t, time.Now(), svc.clock(), time.Minute)
+}
+
+// TestUpdateDocument_RefusedOnADroppingCollection: every document verb,
+// delete included, refuses a collection being dropped. The teardown removes
+// every document itself, counting exactly the ones it removed.
+func TestUpdateDocument_RefusedOnADroppingCollection(t *testing.T) {
+	ctx := context.Background()
+	kv := newResolvedKVSvc()
+	svc := NewCollectionService(kv)
+	_, err := svc.CreateCollection(ctx, &CreateCollectionRequest{Name: "c", Database: "db"})
+	require.NoError(t, err)
+	ins, err := svc.InsertDocument(ctx, &InsertDocumentRequest{Database: "db", Collection: "c", Document: map[string]interface{}{"v": 1.0}})
+	require.NoError(t, err)
+	markStored(t, kv, "db", "c", CollectionStateDropping)
+
+	var notActive *CollectionNotActiveError
+	_, err = svc.UpdateDocument(ctx, &UpdateDocumentRequest{Database: "db", Collection: "c", ID: ins.ID, Document: map[string]interface{}{"v": 2.0}})
+	require.ErrorAs(t, err, &notActive)
+	_, err = svc.DeleteDocument(ctx, &DeleteDocumentRequest{Database: "db", Collection: "c", ID: ins.ID})
+	require.ErrorAs(t, err, &notActive)
+	_, err = kv.Get(ctx, docKeyForTest(t, svc, "db", "c", ins.ID))
+	require.NoError(t, err, "a refused delete removes nothing")
+}
+
+// dropFailIndexSvc fails every owner-checked drop.
+type dropFailIndexSvc struct {
+	*nthCreateFailIndexSvc
+}
+
+func (d *dropFailIndexSvc) DropOwnedIndex(context.Context, string, string) error {
+	return errStorage
+}
+
+// Copyright 2026 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// ---------------------------------------------------------------------------
+// Incarnation-scoped keyspaces.
+//
+// Every piece of a collection's per-incarnation state -- its documents, its
+// ID sequence, its indexes -- lives in a keyspace named by the incarnation,
+// so nothing still working on a dead incarnation can reach a live one. Each
+// test below was written against the shared-keyspace implementation and
+// failed there; see the report for the recorded red runs.
+// ---------------------------------------------------------------------------
+
+// keyspaceKV is the faithful in-memory KV with one-shot hooks at moments a
+// stale operation is exposed: just after the creating record is claimed, and
+// just before the first document key is deleted.
+type keyspaceKV struct {
+	*memoryKVSvc
+	mu              sync.Mutex
+	afterMetaClaim  func()
+	beforeDocDelete func()
+	afterMetaGet    func()
+}
+
+var _ kvService = (*keyspaceKV)(nil)
+
+func (k *keyspaceKV) take(h *func()) func() {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	hook := *h
+	*h = nil
+	return hook
+}
+
+func (k *keyspaceKV) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	stored, err := k.memoryKVSvc.PutIfAbsent(ctx, key, value)
+	if stored && strings.HasPrefix(key, collectionMetadataPrefix) {
+		if hook := k.take(&k.afterMetaClaim); hook != nil {
+			hook()
+		}
+	}
+	return stored, err
+}
+
+func (k *keyspaceKV) Delete(ctx context.Context, key string) error {
+	if strings.HasPrefix(key, collectionDataPrefix) {
+		if hook := k.take(&k.beforeDocDelete); hook != nil {
+			hook()
+		}
+	}
+	return k.memoryKVSvc.Delete(ctx, key)
+}
+
+func (k *keyspaceKV) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	if strings.HasPrefix(key, collectionDataPrefix) {
+		if hook := k.take(&k.beforeDocDelete); hook != nil {
+			hook()
+		}
+	}
+	return k.memoryKVSvc.CompareAndDelete(ctx, key, expected)
+}
+
+func (k *keyspaceKV) Get(ctx context.Context, key string) ([]byte, error) {
+	out, err := k.memoryKVSvc.Get(ctx, key)
+	if strings.HasPrefix(key, collectionMetadataPrefix) {
+		if hook := k.take(&k.afterMetaGet); hook != nil {
+			hook()
+		}
+	}
+	return out, err
+}
+
+func keyspaceHarness(t *testing.T, strategy, fieldHash string) (*keyspaceKV, *CollectionService, *SequenceService) {
+	t.Helper()
+	kv := &keyspaceKV{memoryKVSvc: newResolvedKVSvc()}
+	seqStore := newFakeCatalogStore()
+	seq := NewSequenceService(seqStore, seqStore)
+	svc := NewCollectionService(kv).WithSequenceService(seq)
+	_, err := svc.CreateCollection(context.Background(), &CreateCollectionRequest{Database: "db", Name: "c", IDStrategy: strategy, FieldHash: fieldHash})
+	require.NoError(t, err)
+	return kv, svc, seq
+}
+
+// dropAndRecreate drops c to completion, creates it again with the same
+// strategy and writes the given document into the new incarnation.
+func dropAndRecreate(t *testing.T, svc *CollectionService, strategy, fieldHash string, doc map[string]interface{}) {
+	t.Helper()
+	ctx := context.Background()
+	require.NoError(t, svc.DropCollection(ctx, &DropCollectionRequest{Database: "db", Name: "c"}))
+	_, err := svc.CreateCollection(ctx, &CreateCollectionRequest{Database: "db", Name: "c", IDStrategy: strategy, FieldHash: fieldHash})
+	require.NoError(t, err)
+	_, err = svc.InsertDocument(ctx, &InsertDocumentRequest{Database: "db", Collection: "c", Document: doc})
+	require.NoError(t, err)
+}
+
+func liveDoc(t *testing.T, svc *CollectionService, id uint64) map[string]interface{} {
+	t.Helper()
+	got, err := svc.GetDocument(context.Background(), &GetDocumentRequest{Database: "db", Collection: "c", ID: id})
+	require.NoError(t, err, "the new incarnation's document %d must survive", id)
+	return got.Document
+}
+
+// TestKeyspace_StaleUpdateCannotTouchTheNewIncarnation: an update decided
+// against incarnation 1 lands after the name was dropped and created again.
+// With a shared keyspace it overwrote incarnation 2's document 1 and its
+// fence's retraction then deleted it.
+func TestKeyspace_StaleUpdateCannotTouchTheNewIncarnation(t *testing.T) {
+	kv, svc, _ := keyspaceHarness(t, IDStrategyIncrement, "")
+	_, err := svc.InsertDocument(context.Background(), &InsertDocumentRequest{Database: "db", Collection: "c", Document: map[string]interface{}{"_id": 1.0, "k": "old"}})
+	require.NoError(t, err)
+	kv.afterMetaGet = func() {
+		dropAndRecreate(t, svc, IDStrategyIncrement, "", map[string]interface{}{"_id": 1.0, "k": "live"})
+	}
+
+	_, err = svc.UpdateDocument(context.Background(), &UpdateDocumentRequest{Database: "db", Collection: "c", ID: 1, Document: map[string]interface{}{"k": "stale"}})
+	require.Error(t, err, "a write decided against a dead incarnation is refused")
+	assert.Equal(t, "live", liveDoc(t, svc, 1)["k"])
+}
+
+// TestKeyspace_StaleUpsertCannotTouchTheNewIncarnation is the same for the
+// guarded upsert.
+func TestKeyspace_StaleUpsertCannotTouchTheNewIncarnation(t *testing.T) {
+	kv, svc, _ := keyspaceHarness(t, IDStrategyIncrement, "")
+	kv.afterMetaGet = func() {
+		dropAndRecreate(t, svc, IDStrategyIncrement, "", map[string]interface{}{"_id": 1.0, "k": "live"})
+	}
+
+	_, err := svc.UpsertDocument(context.Background(), &UpsertDocumentRequest{Database: "db", Collection: "c", ID: 1, Document: map[string]interface{}{"k": "stale"}})
+	require.Error(t, err)
+	assert.Equal(t, "live", liveDoc(t, svc, 1)["k"])
+}
+
+// TestKeyspace_StaleFieldHashInsertCannotTouchTheNewIncarnation: a
+// field_hash insert is an overwrite of the natural key's document, and a
+// stale one used to overwrite -- then retract -- the new incarnation's.
+func TestKeyspace_StaleFieldHashInsertCannotTouchTheNewIncarnation(t *testing.T) {
+	kv, svc, _ := keyspaceHarness(t, IDStrategyFieldHash, "email")
+	doc := map[string]interface{}{"email": "a@example.com", "k": "live"}
+	kv.afterMetaGet = func() { dropAndRecreate(t, svc, IDStrategyFieldHash, "email", doc) }
+
+	resp, err := svc.InsertDocument(context.Background(), &InsertDocumentRequest{Database: "db", Collection: "c", Document: map[string]interface{}{"email": "a@example.com", "k": "stale"}})
+	require.Error(t, err)
+	_ = resp
+	list, err := svc.ListDocuments(context.Background(), &ListDocumentsRequest{Database: "db", Collection: "c"})
+	require.NoError(t, err)
+	require.Len(t, list.Documents, 1, "the new incarnation's document must survive")
+	assert.Equal(t, "live", list.Documents[0].Document["k"])
+}
+
+// TestKeyspace_StaleCreateCannotTouchTheNewIncarnation: a create whose name
+// is dropped and created again -- and written to -- just after it claimed the
+// name. The stale create used to purge the prefix both incarnations shared.
+func TestKeyspace_StaleCreateCannotTouchTheNewIncarnation(t *testing.T) {
+	kv := &keyspaceKV{memoryKVSvc: newResolvedKVSvc()}
+	svc := NewCollectionService(kv)
+	ctx := context.Background()
+	kv.afterMetaClaim = func() {
+		require.NoError(t, svc.DropCollection(ctx, &DropCollectionRequest{Database: "db", Name: "c"}))
+		_, err := svc.CreateCollection(ctx, &CreateCollectionRequest{Database: "db", Name: "c"})
+		require.NoError(t, err)
+		_, err = svc.InsertDocument(ctx, &InsertDocumentRequest{Database: "db", Collection: "c", Document: map[string]interface{}{"_id": 5.0, "k": "live"}})
+		require.NoError(t, err)
+	}
+	_, err := svc.CreateCollection(ctx, &CreateCollectionRequest{Database: "db", Name: "c"})
+	require.Error(t, err, "the stale create loses its activation")
+	assert.Equal(t, "live", liveDoc(t, svc, 5)["k"])
+}
+
+// TestKeyspace_ResumedTeardownCannotTouchTheNewIncarnation is N1: a teardown
+// paused between its last check and its next document delete while the name
+// is dropped, created again and written with a byte-identical document. A
+// shared keyspace let the compare-and-delete match the new document's bytes.
+func TestKeyspace_ResumedTeardownCannotTouchTheNewIncarnation(t *testing.T) {
+	kv, svc, seq := keyspaceHarness(t, IDStrategyIncrement, "")
+	ctx := context.Background()
+	same := map[string]interface{}{"_id": 1.0, "k": "v"}
+	_, err := svc.InsertDocument(ctx, &InsertDocumentRequest{Database: "db", Collection: "c", Document: same})
+	require.NoError(t, err)
+	staleDropping(t, kv, "db", "c")
+	kv.beforeDocDelete = func() {
+		info, raw, lerr := svc.loadCollectionRecord(ctx, "db", "c")
+		require.NoError(t, lerr)
+		// Finish the drop out from under the sweep, then create the name
+		// again with the byte-identical document and one generated one.
+		require.NoError(t, deleteMetadataForTest(ctx, kv, info, raw))
+		_, cerr := svc.CreateCollection(ctx, &CreateCollectionRequest{Database: "db", Name: "c", IDStrategy: IDStrategyIncrement})
+		require.NoError(t, cerr)
+		_, ierr := svc.InsertDocument(ctx, &InsertDocumentRequest{Database: "db", Collection: "c", Document: same})
+		require.NoError(t, ierr)
+		_, ierr = svc.InsertDocument(ctx, &InsertDocumentRequest{Database: "db", Collection: "c", Document: map[string]interface{}{"k": "gen"}})
+		require.NoError(t, ierr)
+	}
+
+	_, _ = svc.SweepStuckCollections(ctx, "db", time.Minute)
+	assert.Equal(t, "v", liveDoc(t, svc, 1)["k"])
+	assert.Equal(t, "gen", liveDoc(t, svc, 2)["k"])
+	info, err := svc.GetCollectionInfo(ctx, "db", "c")
+	require.NoError(t, err)
+	assert.Equal(t, CollectionStateActive, info.State)
+	next, err := svc.InsertDocument(ctx, &InsertDocumentRequest{Database: "db", Collection: "c", Document: map[string]interface{}{"k": "next"}})
+	require.NoError(t, err)
+	assert.Equal(t, uint64(3), next.ID, "the new incarnation's counter must not be reset")
+	_ = seq
+}
+
+// deleteMetadataForTest removes a collection's metadata record, the last
+// step of a drop some other actor finished.
+func deleteMetadataForTest(ctx context.Context, kv kvService, info *CollectionInfo, raw []byte) error {
+	_, err := kv.CompareAndDelete(ctx, collectionMetadataKey(info.Database, info.Name), raw)
+	return err
+}
+
+// TestKeyspace_LegacyTeardownDropsIndexesAsTheExplicitOwner is N3: metadata
+// written before ownership names indexes that were created ownerless; its
+// teardown drops them claiming the explicit owner, so an index a collection
+// now owns under the same name survives.
+func TestKeyspace_LegacyTeardownDropsIndexesAsTheExplicitOwner(t *testing.T) {
+	ctx := context.Background()
+	kv := newResolvedKVSvc()
+	idx := newMemoryIndexSvc()
+	svc := NewCollectionServiceWithIndex(kv, idx)
+	putMetadata(t, kv, &CollectionInfo{
+		Name: "old", Database: "db", IDStrategy: IDStrategyUnixNano,
+		Indexes: []IndexDefinition{{FieldName: "a"}, {FieldName: "b"}},
+	})
+	require.NoError(t, idx.CreateIndex(ctx, "db.old.a", "a", index.IndexConfig{}))
+	owner := index.CollectionOwner("db", "old", "newer")
+	require.NoError(t, idx.CreateIndex(ctx, "db.old.b", "b", index.IndexConfig{Owner: owner}))
+
+	require.NoError(t, svc.DropCollection(ctx, &DropCollectionRequest{Database: "db", Name: "old"}))
+	_, exists := idx.ownerOf("db.old.a")
+	assert.False(t, exists, "the legacy collection's own ownerless index is dropped")
+	got, exists := idx.ownerOf("db.old.b")
+	require.True(t, exists, "an index a collection owns under the legacy name survives")
+	assert.Equal(t, owner, got)
+}
+
+// TestKeyspace_SweeperRefusesAnInconsistentRecord is N5: a DROPPING record
+// whose index owner does not derive from its own (database, name,
+// incarnation) is not torn down on the sweeper's authority.
+func TestKeyspace_SweeperRefusesAnInconsistentRecord(t *testing.T) {
+	ctx := context.Background()
+	kv := newResolvedKVSvc()
+	idx := newMemoryIndexSvc()
+	svc := NewCollectionServiceWithIndex(kv, idx)
+	foreign := index.CollectionOwner("db", "other", "x")
+	require.NoError(t, idx.CreateIndex(ctx, "db.c.f", "f", index.IndexConfig{Owner: foreign}))
+	putMetadata(t, kv, &CollectionInfo{
+		Name: "c", Database: "db", State: CollectionStateDropping, StateSince: time.Now().Add(-time.Hour),
+		Incarnation: "mine", IndexOwner: foreign, Indexes: []IndexDefinition{{FieldName: "f"}},
+	})
+	_, err := svc.SweepStuckCollections(ctx, "db", time.Minute)
+	require.Error(t, err, "an inconsistent record is reported, not torn down")
+	_, exists := idx.ownerOf("db.c.f")
+	assert.True(t, exists)
+	_, gerr := svc.GetCollectionInfo(ctx, "db", "c")
+	assert.NoError(t, gerr, "the record is left for an operator")
+}
+
+// TestKeyspace_SweeperRefusesAnInconsistentLedgerEntry is N5 for the index
+// ledger: an entry whose owner or index names do not derive from its own
+// (database, name, incarnation) drops nothing.
+func TestKeyspace_SweeperRefusesAnInconsistentLedgerEntry(t *testing.T) {
+	ctx := context.Background()
+	kv := newResolvedKVSvc()
+	idx := newMemoryIndexSvc()
+	svc := NewCollectionServiceWithIndex(kv, idx)
+	victimOwner := index.CollectionOwner("db", "victim", "live")
+	require.NoError(t, idx.CreateIndex(ctx, "db.victim.f", "f", index.IndexConfig{Owner: victimOwner}))
+	entry, err := json.Marshal(&collectionIndexLedger{
+		Database: "db", Name: "gone", Incarnation: "dead", Owner: victimOwner,
+		Indexes: []string{"db.victim.f"}, CreatedAt: time.Now().Add(-time.Hour),
+	})
+	require.NoError(t, err)
+	require.NoError(t, kv.Put(ctx, collectionIndexLedgerKey("db", "dead"), entry))
+
+	_, err = svc.SweepStuckCollections(ctx, "db", time.Minute)
+	require.Error(t, err)
+	_, exists := idx.ownerOf("db.victim.f")
+	assert.True(t, exists, "an index the entry does not derive may not be dropped on its word")
+}
+
+// Copyright 2026 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// A stored document is a flat object whose "id" key is the document's own
+// identity, and an object whose only other key is a "fields" object is read as
+// the legacy {"id", "fields"} wrapper. A document field named "id", or a lone
+// object-valued "fields", would therefore be stored and read back as something
+// else -- the "id" silently dropped, the "fields" object unwrapped into the
+// document -- while the caller was told the write succeeded and charged for
+// what it sent. Each such document is refused before anything is stored.
+
+// reservedFieldCases are documents whose fields the storage layout cannot
+// hold as sent.
+var reservedFieldCases = map[string]map[string]interface{}{
+	"id field":          {"id": "shadow", "k": "v"},
+	"numeric id field":  {"id": 7.0},
+	"lone fields map":   {"fields": map[string]interface{}{"a": 1.0}},
+	"lone fields empty": {"fields": map[string]interface{}{}},
+}
+
+// TestInsertDocument_RefusesAFieldTheLayoutCannotHold covers every document
+// verb that stores a body.
+func TestInsertDocument_RefusesAFieldTheLayoutCannotHold(t *testing.T) {
+	for name, doc := range reservedFieldCases {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			kv := newResolvedKVSvc()
+			svc := NewCollectionService(kv)
+			createCollection(t, svc, "db", "c", IDStrategyIncrement, "")
+			ins, err := svc.InsertDocument(ctx, &InsertDocumentRequest{Database: "db", Collection: "c", Document: map[string]interface{}{"k": "v"}})
+			require.NoError(t, err)
+			prefix := docPrefixForTest(t, svc, "db", "c")
+
+			_, err = svc.InsertDocument(ctx, &InsertDocumentRequest{Database: "db", Collection: "c", Document: doc})
+			assertReservedField(t, err)
+			_, err = svc.UpdateDocument(ctx, &UpdateDocumentRequest{Database: "db", Collection: "c", ID: ins.ID, Document: doc})
+			assertReservedField(t, err)
+			_, err = svc.UpsertDocument(ctx, &UpsertDocumentRequest{Database: "db", Collection: "c", ID: ins.ID + 1, Document: doc})
+			assertReservedField(t, err)
+
+			assert.Len(t, kv.listAll(prefix), 1, "a refused document stores nothing")
+			got, err := svc.GetDocument(ctx, &GetDocumentRequest{Database: "db", Collection: "c", ID: ins.ID})
+			require.NoError(t, err)
+			assert.Equal(t, map[string]interface{}{"k": "v"}, got.Document, "a refused update changes nothing")
+		})
+	}
+}
+
+// TestInsertDocument_StoresWhatTheLayoutCanHold: "fields" beside other
+// fields, or holding a non-object, round-trips unchanged, and so does "_id",
+// which names the identity rather than a field.
+func TestInsertDocument_StoresWhatTheLayoutCanHold(t *testing.T) {
+	ctx := context.Background()
+	svc := NewCollectionService(newResolvedKVSvc())
+	createCollection(t, svc, "db", "c", IDStrategyIncrement, "")
+	for _, doc := range []map[string]interface{}{
+		{"fields": map[string]interface{}{"a": 1.0}, "other": "x"},
+		{"fields": "text"},
+		{"identity": "x", "ID": "upper"},
+	} {
+		ins, err := svc.InsertDocument(ctx, &InsertDocumentRequest{Database: "db", Collection: "c", Document: doc})
+		require.NoError(t, err)
+		got, err := svc.GetDocument(ctx, &GetDocumentRequest{Database: "db", Collection: "c", ID: ins.ID})
+		require.NoError(t, err)
+		assert.Equal(t, doc, got.Document)
+	}
+}
+
+func assertReservedField(t *testing.T, err error) {
+	t.Helper()
+	var reserved *CollectionReservedFieldError
+	require.ErrorAs(t, err, &reserved)
+	assert.NotEmpty(t, reserved.Field)
+	assert.Contains(t, reserved.Error(), reserved.Field)
+}

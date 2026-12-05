@@ -40,7 +40,7 @@ func TestHandleUserGetByUsername(t *testing.T) {
 			return &user.User{ID: 7, Username: username, TenantID: tenantID, Lifecycle: user.LifecycleActive}, nil
 		},
 	}
-	handler := handleUserGetByUsername(svc, nil)
+	handler := handleUserGetByUsername(svc, nil, nil)
 
 	result, err := handler(context.Background(), buildCallToolRequest(t, "qrdb_user_get_by_username", map[string]any{
 		"tenant_id": "acme", "username": "alice",
@@ -85,7 +85,7 @@ func TestHandleUserGetByEmail(t *testing.T) {
 			return &user.User{ID: 7, Username: "alice", Email: email, TenantID: tenantID, Lifecycle: user.LifecycleActive}, nil
 		},
 	}
-	handler := handleUserGetByEmail(svc, nil)
+	handler := handleUserGetByEmail(svc, nil, nil)
 
 	result, err := handler(context.Background(), buildCallToolRequest(t, "qrdb_user_get_by_email", map[string]any{
 		"tenant_id": "acme", "email": "alice@example.com",

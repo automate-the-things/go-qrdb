@@ -224,6 +224,11 @@ func (s *Server) handleGetRoleByName(ctx context.Context, payload []byte) ([]byt
 		return nil, &UnmarshalError{Err: err}
 	}
 
+	// A name in another tenant needs roles:read:cross (#1768).
+	ctx, cerr := s.authMW.AuthorizeCrossTenantRead(ctx, req.TenantID, permission.RolesRead)
+	if cerr != nil {
+		return nil, cerr
+	}
 	rl, err := s.roleSvc.GetRoleByName(ctx, req.TenantID, req.Name)
 	if err != nil {
 		return nil, err
@@ -528,6 +533,11 @@ func (s *Server) handleListRoles(ctx context.Context, payload []byte) ([]byte, e
 		return nil, &UnmarshalError{Err: err}
 	}
 
+	// Another tenant's roles need roles:list:cross (#1768).
+	ctx, cerr := s.authMW.AuthorizeCrossTenantRead(ctx, req.TenantID, permission.RolesList)
+	if cerr != nil {
+		return nil, cerr
+	}
 	resp, err := s.roleSvc.ListRoles(ctx, &role.ListRolesRequest{
 		TenantID: req.TenantID,
 		Page:     req.Page,
