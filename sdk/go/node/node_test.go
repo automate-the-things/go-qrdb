@@ -36,14 +36,19 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/credentials"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/keydelivery"
+	"github.com/jeremyhahn/go-qrdb/pkg/release"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/sealtest"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
+	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	pebbleStorage "github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded"
 )
 
 // ---------------------------------------------------------------------------
@@ -1203,4 +1208,53 @@ func TestNode_CallerSealedWindowProbeWins(t *testing.T) {
 	_ = resp.Body.Close()
 	require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode, "body: %s", body)
 	require.Contains(t, string(body), "SEALED", "the embedder's probe must decide the sealed window")
+}
+
+// TestNode_DataPlaneAccessorsClosedUntilReleaseAdmission (SPEC rolling
+// upgrades clause (3)): Services, KVService and AdminService hand an
+// embedder the raw service graph, which no seal probe guards, so on a
+// clustered node they return nil until the restart release check admits
+// the node, and stay nil when the check refuses it (quarantine).
+func TestNode_DataPlaneAccessorsClosedUntilReleaseAdmission(t *testing.T) {
+	t.Cleanup(release.SetForTesting("0.60.0-alpha"))
+	cases := []struct {
+		name     string
+		last     string
+		admitted bool
+	}{
+		{name: "same release admitted", last: "0.60.0-alpha", admitted: true},
+		{name: "gap refused", last: "0.58.0-alpha"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			kv := &releaseHistoryKV{keys: map[string]bool{featuregate.ReleasePrefix + "1/" + tc.last: true}}
+			n := gatedNode(t, kv, embedded.WithLeaseService(noLeases{}))
+			n.svcNode.Store(&lifecycle.Node{KV: kv, Admin: struct{ service.AdminServicer }{}})
+			l := &closingLeader{}
+			n.startFeatureGate(l, kv)
+			t.Cleanup(func() {
+				n.bgCancel()
+				require.NoError(t, n.stopFeatureGate())
+			})
+			require.Eventually(t, func() bool { return l.asked.Load() > 0 }, 2*time.Second, 5*time.Millisecond)
+
+			assert.Nil(t, n.Services(), "Services before release admission")
+			assert.Nil(t, n.KVService(), "KVService before release admission")
+			assert.Nil(t, n.AdminService(), "AdminService before release admission")
+
+			l.known.Store(true)
+			n.featureWG.Wait()
+			if tc.admitted {
+				require.NoError(t, n.Refusal())
+				assert.NotNil(t, n.Services(), "an admitted node hands out its services")
+				assert.NotNil(t, n.KVService())
+				assert.NotNil(t, n.AdminService())
+				return
+			}
+			require.Error(t, n.Refusal(), "a gap restart is quarantined")
+			assert.Nil(t, n.Services(), "a quarantined node hands out no services")
+			assert.Nil(t, n.KVService())
+			assert.Nil(t, n.AdminService())
+		})
+	}
 }
