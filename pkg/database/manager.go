@@ -738,6 +738,9 @@ func (m *Manager) openMeta(key dbKey, meta DatabaseMeta) (*Database, error) {
 	// Open storage backend via factory.
 	backend, err := m.factory.Create(cfg, dataDir)
 	if err != nil {
+		if meta.Dropping && cfg.Backend == BackendObjstore {
+			return m.registerUnopenedDrop(key, cfg, dataDir, meta, err), nil
+		}
 		return nil, err
 	}
 
@@ -810,6 +813,52 @@ func (m *Manager) openMeta(key dbKey, meta DatabaseMeta) (*Database, error) {
 
 	return db, nil
 }
+
+// registerUnopenedDrop registers a record a Drop fenced (meta.Dropping) whose
+// object-storage namespace does not open now -- its provider does not answer
+// (go-qrdb#1599). Refusing the open would leave the record off this node, so
+// the drop that fenced it could not be retried here until the provider came
+// back and the node restarted. The database is registered fenced and closed,
+// with its incarnation and owner node and no backend: every data call is
+// refused (unopenedBackend), Close at shutdown and a lookup's release leave a
+// closed database alone, and a retried drop reclaims the namespace by
+// reopening it through the factory (reclaimDatabaseObjects), as it does for
+// any closed object-storage database. No barrier is registered: there is no
+// backend for it to wrap.
+func (m *Manager) registerUnopenedDrop(key dbKey, cfg DatabaseConfig, dataDir string, meta DatabaseMeta, openErr error) *Database {
+	db := NewDatabase(cfg, unopenedBackend{name: key.name}, dataDir)
+	db.SetStatus(StatusClosed)
+	db.SetDropping(true)
+	db.incarnation = meta.Incarnation
+	db.ownerNode = meta.OwnerNode
+	if actual, loaded := m.databases.LoadOrStore(key, db); loaded {
+		return actual.(*Database) //nolint:errcheck // type assertion on a value this container only ever holds
+	}
+	m.logger.Warn("fenced database registered without its object storage, which did not open; a retried drop reopens it",
+		slog.String("name", key.name),
+		slog.String("error", openErr.Error()))
+	return db
+}
+
+// unopenedBackend is the backend of a database registered without one
+// (registerUnopenedDrop): every call is refused with *NotOpenError, and Close
+// has nothing to release.
+type unopenedBackend struct{ name string }
+
+func (b unopenedBackend) refuse() error { return &NotOpenError{Name: b.name} }
+
+func (b unopenedBackend) Get(context.Context, []byte) ([]byte, error) { return nil, b.refuse() }
+func (b unopenedBackend) Put(context.Context, []byte, []byte) error   { return b.refuse() }
+func (b unopenedBackend) Delete(context.Context, []byte) error        { return b.refuse() }
+func (b unopenedBackend) DeleteRange(context.Context, []byte, []byte) error {
+	return b.refuse()
+}
+func (b unopenedBackend) List(context.Context, string) ([]string, error) { return nil, b.refuse() }
+func (b unopenedBackend) Range(context.Context, []byte, []byte, int) ([]KeyValue, error) {
+	return nil, b.refuse()
+}
+func (b unopenedBackend) Batch(context.Context, []BatchOp) error { return b.refuse() }
+func (b unopenedBackend) Close() error                           { return nil }
 
 // loadDatabase returns the open database named name (see lookupName),
 // refusing with DroppingError while Manager.Drop is fencing it (see
@@ -1096,6 +1145,19 @@ func (m *Manager) drop(ctx context.Context, key dbKey, db *Database) error {
 	if err != nil {
 		return &DropError{Name: name, Err: err}
 	}
+	// A resumed drop of an object-storage database -- its record already
+	// fenced by an earlier attempt, on this node or another -- may have begun
+	// reclaiming the namespace's objects in step 2, which no rollback can
+	// restore. A failure in step 1 keeps it fenced (RolledBack false), so
+	// only a retry, never a write, follows it (go-qrdb#1599). A first drop
+	// has reclaimed nothing before step 2 and rolls the fence back.
+	keepFence := db.Dropping() && db.Config().Backend == BackendObjstore
+	rollback := func() bool {
+		if keepFence {
+			return false
+		}
+		return m.rollbackDropFence(ctx, name, db, claim)
+	}
 	db.SetDropping(true)
 	if err := m.claimDrop(ctx, db, claim); err != nil {
 		db.SetDropping(false)
@@ -1117,17 +1179,17 @@ func (m *Manager) drop(ctx context.Context, key dbKey, db *Database) error {
 	//    successor's (go-qrdb#893).
 	if m.reclaimer != nil {
 		if err := m.reclaimer.FenceDatabaseKeyspace(ctx, db.TenantID(), name, db.Incarnation(), claim); err != nil {
-			rolledBack := m.rollbackDropFence(ctx, name, db, claim)
+			rolledBack := rollback()
 			return &KeyspaceFenceError{Name: name, TenantID: db.TenantID(), Err: err, RolledBack: rolledBack}
 		}
 		// The store now holds this name's tombstone; remember that here,
 		// where a later create of the name with no reclaimer consults it.
 		if err := m.recordDrop(key.tenant, key.name); err != nil {
-			rolledBack := m.rollbackDropFence(ctx, name, db, claim)
+			rolledBack := rollback()
 			return &KeyspaceFenceError{Name: name, TenantID: db.TenantID(), Err: err, RolledBack: rolledBack}
 		}
 		if err := m.reclaimer.ReclaimDatabaseKeyspace(ctx, db.TenantID(), name, db.Incarnation(), claim); err != nil {
-			rolledBack := m.rollbackDropFence(ctx, name, db, claim)
+			rolledBack := rollback()
 			return &KeyspaceReclaimError{Name: name, TenantID: db.TenantID(), Err: err, RolledBack: rolledBack}
 		}
 	}
@@ -1200,7 +1262,12 @@ func (m *Manager) drop(ctx context.Context, key dbKey, db *Database) error {
 	//    and its entry goes with it. An object-storage database's namespace
 	//    release is recorded first (releasingDir), so a release that fails
 	//    in step 6, or never runs because the node stops after the delete,
-	//    is retried (retryNamespaceReleases).
+	//    is retried (retryNamespaceReleases). The invariant: no catalog
+	//    delete of an object-storage database without a durable release
+	//    entry before it (recordRelease, its directories synced by
+	//    syncLedgerDir), and no entry removed (forgetRelease, step 6) before
+	//    ReleaseOwner has succeeded -- so a namespace is always named by the
+	//    record, by an entry, or by neither only once it is released.
 	releaseFile := ""
 	if db.Config().Backend == BackendObjstore {
 		var err error
