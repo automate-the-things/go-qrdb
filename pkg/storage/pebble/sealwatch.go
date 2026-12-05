@@ -225,7 +225,9 @@ func (w *SealWatch) sealedOrEpisode() error {
 // lease until Done, so a seal's drain waits for it. Work that must read
 // before it ends (a recovery's reload of what it restored) reads through
 // it, with PebbleStorage.Admitted: those reads are served after the gate
-// closes, while every other reader is refused. A nil *Admission is the one
+// closes, while every other reader is refused. An admission only admits
+// reads of the store whose watch issued it: Admitted on another store
+// returns that store unchanged. A nil *Admission is the one
 // a store without a seal watch admits; its methods do nothing and refuse
 // nothing.
 type Admission struct {
