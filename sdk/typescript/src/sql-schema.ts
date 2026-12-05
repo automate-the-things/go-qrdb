@@ -189,7 +189,12 @@ function privilegeTarget(database: string, req: SQLGrantRequest): string {
     for (const p of req.privileges) {
         if (!SQL_PRIVILEGES.includes(p)) throw new SQLGrantRequestError(`unknown privilege ${String(p)}`);
     }
-    const columns = req.columns?.filter((c) => c.trim() !== '') ?? [];
+    // A blank column entry is refused, never dropped: dropping it would turn
+    // a column-scoped request into a table- or database-wide grant.
+    const columns = req.columns ?? [];
+    for (const c of columns) {
+        if (c.trim() === '') throw new SQLGrantRequestError('column names must not be blank');
+    }
     if (columns.length > 0 && !req.table) {
         throw new SQLGrantRequestError('column privileges need a table');
     }
