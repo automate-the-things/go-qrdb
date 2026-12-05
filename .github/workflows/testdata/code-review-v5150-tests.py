@@ -112,7 +112,8 @@ def ctx(server=GH, fork=False, result="success", agent="codex", ran="true", unav
           "head": {"repo": {"full_name": "fork/r" if fork else REPO}, "sha": "a" * 40}, "base": {"ref": "main"}}
     return {"github": {"server_url": server, "repository": REPO,
                        "event": {"action": "synchronize", "pull_request": pr}},
-            "vars": {"CODEX_REVIEWER": "review-codex[bot]", "OLLAMA_URL": "http://ollama.example:11434"},
+            "vars": {"CODEX_REVIEWER": "review-codex[bot]", "OLLAMA_URL": "http://ollama.example:11434",
+                     "REVIEW_GPU": "on"},  # v5.16.2: the switch on
             "needs": {"review": {"result": result, "outputs": {
                 "agent": agent, "model": "m", "codex_ran": ran, "codex_unavailable": unavailable, "round": "1"}}}}
 
@@ -361,8 +362,8 @@ def section_z(src):
     ff = fn(oc, "fallback_fits")
     lim_d = int(once(r"\n      FALLBACK_MAX_DIFF_BYTES: ([0-9]+)\n", "\n" + oc, "FALLBACK_MAX_DIFF_BYTES"))
     lim_f = int(once(r"\n      FALLBACK_MAX_FILES_BYTES: ([0-9]+)\n", "\n" + oc, "FALLBACK_MAX_FILES_BYTES"))
-    check(0 < lim_d <= 128 * 1024 and 0 < lim_f <= lim_d,
-          f"Z0 the limits are set and leave the 64k-token context room for the prompt ({lim_d}, {lim_f})")
+    check(0 < lim_d <= 192 * 1024 and 0 < lim_f <= lim_d,
+          f"Z0 the limits are set and leave a model slot room for the prompt ({lim_d}, {lim_f}; v5.16.1: 192 KiB at most)")
     prep = step(oc, "Prepare the reviewer's config, the change and the prompt")
     i, j = prep.find('fallback_fits "$OC_DATA/change.diff" "$OC_DATA/files.txt"'), prep.find("nonce=$(od")
     check(0 < i < j and 'if [ "$MODE" = fallback ]; then' in prep[i - 80:i],
