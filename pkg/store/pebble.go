@@ -1123,11 +1123,10 @@ func (s *PebbleStateMachine) getStagedKey(rd storage.Reader, key []byte) ([]byte
 // getKey retrieves a single key's value, returning a defensive copy.
 func (s *PebbleStateMachine) getKey(rd storage.Reader, key []byte) ([]byte, error) {
 	// A put may store a record under the zero-length key, which the storage
-	// reader refuses as a key. Every caller holds s.mu and the seal admission
-	// rd was opened with, so the drain waits for this read too: it is served
-	// from the database directly (#1804).
+	// reader refuses as a Get key: it is read through rd's iterator instead,
+	// so the read keeps rd's seal check (#1804).
 	if len(key) == 0 {
-		return s.getEmptyKey()
+		return getEmptyKeyIn(rd)
 	}
 	val, err := rd.Get(key)
 	if err != nil {
@@ -1139,21 +1138,29 @@ func (s *PebbleStateMachine) getKey(rd storage.Reader, key []byte) ([]byte, erro
 	return val, nil
 }
 
-// getEmptyKey reads the record stored under the zero-length key. The caller
-// holds s.mu (read) and a seal admission on s.seals.
-func (s *PebbleStateMachine) getEmptyKey() ([]byte, error) {
-	val, closer, err := s.db.Get([]byte{})
-	if err != nil {
-		if errors.Is(err, pebble.ErrNotFound) {
-			return nil, &kv.KeyNotFoundError{}
-		}
+// getEmptyKeyIn reads the record stored under the zero-length key through
+// rd, the reader the caller's seal admission opened.
+func getEmptyKeyIn(rd storage.Reader) ([]byte, error) {
+	// The range below "\x00" holds the zero-length key alone, and rd's
+	// iterator reads it under rd's seal check: a barrier that seals while
+	// the read is in flight wipes the value and refuses the read, as rd.Get
+	// does for every other key (Codex round 10 finding 8, #1804).
+	iter := rd.NewIterator(&storage.IteratorOptions{UpperBound: []byte{0x00}})
+	defer func() { _ = iter.Close() }()
+	found := iter.SeekToFirst()
+	var out []byte
+	if found {
+		out = iter.Value()
+	}
+	if err := iter.Error(); err != nil {
 		return nil, &ReadError{Err: err}
 	}
-	out := bytes.Clone(val)
+	if !found {
+		return nil, &kv.KeyNotFoundError{}
+	}
 	if out == nil {
 		out = []byte{}
 	}
-	_ = closer.Close()
 	return out, nil
 }
 
