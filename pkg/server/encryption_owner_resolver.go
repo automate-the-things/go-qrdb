@@ -112,6 +112,12 @@ func (r *clusterOwnerResolver) Owners(ctx context.Context, tenantID, database st
 		if errors.Is(err, placement.ErrPlacementNameUnresolved) {
 			return 0, nil, &OwnerResolveError{TenantID: tenantID, Database: database, Err: err}
 		}
+		// A database being dropped is neither live nor a meta-managed
+		// local one: its fenced entry's replicas are not owners to migrate
+		// (GetByName never returns it as live). Fail closed.
+		if errors.Is(err, placement.ErrPlacementDropping) {
+			return 0, nil, &OwnerResolveError{TenantID: tenantID, Database: database, Err: err}
+		}
 		if errors.Is(err, placement.ErrPlacementNotFound) {
 			return 0, r.localOnly(), nil
 		}

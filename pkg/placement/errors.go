@@ -68,6 +68,13 @@ var (
 	// set and fence -- a local-only shard start above all.
 	ErrPlacementNameUnresolved = errors.New("placement: a placement of the tenant has an unresolved database name; absence cannot be proven")
 
+	// ErrPlacementDropping is returned (wrapped in *DroppingPlacementError)
+	// by Store.GetByName when the only entry under the name is fenced
+	// (Dropping or DropCommitted): the database is being dropped, so it is
+	// neither live nor absent. A caller that must act on the fenced entry
+	// (resuming the drop) takes it from the error with errors.As.
+	ErrPlacementDropping = errors.New("placement: the database is being dropped")
+
 	// ErrWatchUnsupported is returned by Store.Watch when the backing KV does
 	// not implement Watcher.
 	ErrWatchUnsupported = errors.New("placement: watch not supported by kv backend")
@@ -145,6 +152,30 @@ func (e *StoreError) Error() string {
 
 // Unwrap returns the underlying error for errors.Is/As.
 func (e *StoreError) Unwrap() error { return e.Err }
+
+// DroppingPlacementError is Store.GetByName's refusal of a name whose only
+// entry is fenced (Placement.Dropping or Placement.DropCommitted). It
+// matches ErrPlacementDropping, never ErrPlacementNotFound: a database being
+// dropped is not live, and it is not absent either. Placement is the fenced
+// entry, for the callers that finish or refuse around the drop.
+type DroppingPlacementError struct {
+	// TenantID owns the placement entry.
+	TenantID string
+
+	// Database is the database name looked up.
+	Database string
+
+	// Placement is the fenced entry.
+	Placement *Placement
+}
+
+// Error implements the error interface.
+func (e *DroppingPlacementError) Error() string {
+	return "placement: get " + e.TenantID + "/" + e.Database + ": " + ErrPlacementDropping.Error()
+}
+
+// Unwrap returns ErrPlacementDropping for errors.Is.
+func (e *DroppingPlacementError) Unwrap() error { return ErrPlacementDropping }
 
 // ReplicaDataRootError refuses a placement record whose replica names a
 // filesystem path. The placement table is replicated and a path names the
