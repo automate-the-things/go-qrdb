@@ -155,14 +155,14 @@ var reviewRunnerLabels = map[string]string{"codex": reviewJob, "qwen": "review-o
 
 // ruling862Jobs are the only ci.yml jobs ruling862RunsOn may route: the
 // ruling 862 legs that load no toolchain image on the pool (DS-10476), and
-// the coverage, test-tags, test-sdk and fips legs, which gate sudo and the
+// the coverage, test-tags and fips legs, which gate sudo and the
 // cache to github-hosted runners and clean up on self-hosted ones (Infra
 // r2027, Tenant Agent 20:27Z 11-30: the hosted slots go to the reviews).
 // localWorkflowPrefix is the uses: of a job calling a reusable workflow of
 // this repository (ci-template v1.80: nightly.yml calls scans.yml).
 const localWorkflowPrefix = "./.github/workflows/"
 
-var ruling862Jobs = []string{"coverage-merge", "test-clusterproof", "coverage-fts", "coverage", "test-tags", "test-sdk", "fips"}
+var ruling862Jobs = []string{"coverage-merge", "test-clusterproof", "coverage-fts", "coverage", "test-tags", "fips"}
 
 // releaseLabel is the release pool's runner label, which no job may name.
 const releaseLabel = "release"
