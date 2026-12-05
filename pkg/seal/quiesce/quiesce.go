@@ -39,6 +39,12 @@ import (
 // ErrSealing is the refusal of new work once the gate is closed.
 var ErrSealing = errors.New("qrdb/seal/quiesce: the at-rest barrier is sealing")
 
+// ErrSealed is the sentinel of a sealed barrier, exported as seal.ErrSealed
+// and encfs.ErrSealed. It lives here, beneath both, so that the stores
+// pkg/seal's tests open (pkg/storage/file) can name it without importing
+// pkg/seal.
+var ErrSealed = errors.New("qrdb/seal: barrier is sealed")
+
 // ErrDrainTimeout is wrapped by DrainTimeoutError.
 var ErrDrainTimeout = errors.New("qrdb/seal/quiesce: in-flight work did not drain before the barrier sealed")
 

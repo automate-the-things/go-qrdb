@@ -38,7 +38,7 @@ import (
 	"sync/atomic"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/filesys"
-	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal/encfs"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/quiesce"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/syncwatch"
@@ -188,7 +188,7 @@ func errSealing() error {
 
 // readable gates every read of an encrypted store: while the barrier is
 // sealed, or its quiesce gate is closed for a seal, a read fails with a
-// *SealedError (wrapping seal.ErrSealed, or quiesce.ErrSealing mid-seal)
+// *SealedError (wrapping encfs.ErrSealed, which is seal.ErrSealed, or quiesce.ErrSealing mid-seal)
 // before it touches the disk. Without it a read of an absent key answers
 // "not found" (a missing record file opens without the barrier) and a
 // snapshot answers from plaintext it decrypted before the seal (E1). A
@@ -198,7 +198,7 @@ func (e *Engine) readable() error {
 		return nil
 	}
 	if p, ok := e.fs.(interface{ BarrierSealed() bool }); ok && p.BarrierSealed() {
-		return &SealedError{Err: seal.ErrSealed}
+		return &SealedError{Err: encfs.ErrSealed}
 	}
 	if g := quiesceGate(e.fs); g != nil && g.Closed() {
 		return errSealing()

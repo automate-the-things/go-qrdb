@@ -72,8 +72,9 @@ func TestFS_SealedBarrierRefusesCreate(t *testing.T) {
 	kek := &sealableKEK{}
 	kek.sealedState.Store(true)
 	fs := encfs.New(pebblestore.FromVFS(vfs.NewMem()), kek)
-	if _, err := fs.Create("000002.log"); !errors.Is(err, errKEKSealed) {
-		t.Fatalf("Create under a sealed barrier = %v; want the barrier's error", err)
+	var sealed *encfs.SealedError
+	if _, err := fs.Create("000002.log"); !errors.As(err, &sealed) {
+		t.Fatalf("Create under a sealed barrier = %v; want *encfs.SealedError", err)
 	}
 }
 
