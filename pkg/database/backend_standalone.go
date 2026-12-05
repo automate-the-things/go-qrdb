@@ -261,6 +261,14 @@ func (b *StandaloneBackend) HasGuardedBatch() bool {
 // no commit can fail and leave a new commit pending between the settle and
 // batch.Commit. A settle that fails returns its error with the store
 // untouched.
+//
+// A crash is all-or-nothing too. The writes reach the engine only as the one
+// batch commit, never key by key, so a process that stops at any point in the
+// call, before, during or after the commit, leaves a store that, reopened on
+// the same directory, holds every write of the batch or none of them, never
+// part of it. Once the call returns applied=true the batch is durable: the
+// engine has synced its commit (the Pebble store syncs its WAL before it
+// acknowledges a write), so a reopen after a crash holds every write.
 func (b *StandaloneBackend) PutAllIfAllUnchanged(_ context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
 	if !b.HasGuardedBatch() {
 		return false, &kvstore.GuardedBatchUnsupportedError{Err: seal.ErrGuardedBatchUnsupported}
