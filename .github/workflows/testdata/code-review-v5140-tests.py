@@ -147,7 +147,7 @@ def main():
     check(not gate_bad, "E5 a fork head's non-draft pull request still runs the gate as Code Review (codex)")
 
     # Q
-    step = "      - name: Require a Codex approval of the queued PR's head\n        run: |\n"
+    step = "      - name: Require an allowlisted approval of the queued PR's head\n        run: |\n"
     if q.count(step) != 1:
         fatal("the queue step is not in the queue job exactly once")
     lines = []
@@ -164,7 +164,9 @@ def main():
     qref = f"refs/heads/gh-readonly-queue/main/pr-7-{QS}"
 
     def pr(**kw):
-        d = {"state": "open", "draft": False, "base": {"ref": "main"}, "head": {"sha": H}, "labels": [{"name": "task:ready"}]}
+        # v5.16.0: the queue job reads the PR's author (approval_of), so the PR names one.
+        d = {"state": "open", "draft": False, "base": {"ref": "main"}, "head": {"sha": H}, "labels": [{"name": "task:ready"}],
+             "user": {"login": "lane-author"}}
         d.update(kw)
         return d
 
