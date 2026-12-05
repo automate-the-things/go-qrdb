@@ -1455,7 +1455,7 @@ func runStart(f *startFlags) (err error) {
 	// A standalone node refuses a raft entry, or a data directory holding
 	// another backend's node store, before it claims the run mode, resolves
 	// TLS, opens the audit trail or waits for unseal: the preflight reads the
-	// store roots and writes nothing (lifecycle.CheckNodeStore), so a refused
+	// store roots and writes nothing (lifecycle.CheckNodeStoreBackend), so a refused
 	// daemon neither leaves files behind nor waits for an operator.
 	// NewLocalStorage checks again, under the data-directory lock, at the open.
 	if f.mode == capabilities.ModeStandalone {
@@ -1463,7 +1463,7 @@ func runStart(f *startFlags) (err error) {
 		if perr != nil {
 			return perr
 		}
-		if perr := lifecycle.CheckNodeStore(f.dataDir, backend, f.storageConfig); perr != nil {
+		if perr := lifecycle.CheckNodeStoreBackend(f.dataDir, backend); perr != nil {
 			return perr
 		}
 	}
