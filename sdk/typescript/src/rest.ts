@@ -561,6 +561,7 @@ const DATA_PLANE_PREFIXES: readonly string[] = [
     '/ts',
     '/vector',
     '/vlog',
+    '/v1/rag',
 ];
 
 /**
