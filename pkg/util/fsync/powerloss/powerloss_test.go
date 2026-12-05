@@ -18,9 +18,11 @@ package powerloss_test
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/filesys"
@@ -491,3 +493,114 @@ func (f *fatalTB) Fatalf(string, ...any) {
 }
 
 func (f *fatalTB) Helper() {}
+
+// errTB records an Errorf instead of failing the test, so a test can assert
+// the recorder reported a problem.
+type errTB struct {
+	testing.TB
+	errs []string
+}
+
+func (e *errTB) Errorf(format string, args ...any) {
+	e.errs = append(e.errs, fmt.Sprintf(format, args...))
+}
+
+func (e *errTB) Helper() {}
+
+// fatalCalled runs fn with a fatalTB and reports whether it called Fatalf.
+func fatalCalled(t *testing.T, fn func(tb testing.TB)) bool {
+	t.Helper()
+	ft := &fatalTB{TB: t}
+	func() {
+		defer func() { _ = recover() }()
+		fn(ft)
+	}()
+	return ft.failed
+}
+
+func TestNewRefusesUnusableDirs(t *testing.T) {
+	base := t.TempDir()
+	file := filepath.Join(base, "file")
+	writeFile(t, base, "file", "not a dir", false)
+	root, image := dirsIn(t, base)
+
+	if !fatalCalled(t, func(tb testing.TB) { powerloss.New(tb, file, image) }) {
+		t.Error("New accepted a regular file as root")
+	}
+	if !fatalCalled(t, func(tb testing.TB) { powerloss.New(tb, root, file) }) {
+		t.Error("New accepted a regular file as image dir")
+	}
+}
+
+func TestRestoreImageRefusesUnknownImageAndMissingRoot(t *testing.T) {
+	root, image := dirs(t)
+	writeFile(t, root, "a", "A", true)
+	powerloss.New(t, root, image)
+	mustDir(t, root)
+
+	if !fatalCalled(t, func(tb testing.TB) { powerloss.RestoreImage(tb, root, image, powerloss.Image(99)) }) {
+		t.Error("RestoreImage accepted an unknown image")
+	}
+	missing := filepath.Join(t.TempDir(), "missing")
+	if !fatalCalled(t, func(tb testing.TB) { powerloss.RestoreImage(tb, missing, image, powerloss.DropUnsynced) }) {
+		t.Error("RestoreImage accepted a missing root")
+	}
+	// The known image still restores after the refusals.
+	powerloss.Restore(t, root, image)
+	wantContent(t, root, "a", "A")
+}
+
+func TestRemovedOutsideRootOrMissingParent(t *testing.T) {
+	root, image := dirs(t)
+	et := &errTB{TB: t}
+	r := powerloss.New(et, root, image)
+
+	other := t.TempDir()
+	writeFile(t, other, "x", "x", false)
+	r.Removed(filepath.Join(other, "x"))
+	if r.Syncs() != 0 || len(et.errs) != 0 {
+		t.Fatalf("removal outside root: Syncs = %d, errors %q; want 0 and none", r.Syncs(), et.errs)
+	}
+
+	r.Removed(filepath.Join(root, "no-such-dir", "x"))
+	if r.Syncs() != 0 {
+		t.Fatalf("Syncs = %d after a removal under a missing dir, want 0", r.Syncs())
+	}
+	if len(et.errs) != 1 || !strings.Contains(et.errs[0], "removed") {
+		t.Fatalf("errors = %q, want one removal error", et.errs)
+	}
+}
+
+func TestManifestWriteFailureIsReported(t *testing.T) {
+	root, image := dirs(t)
+	et := &errTB{TB: t}
+	r := powerloss.New(et, root, image)
+	if err := os.RemoveAll(image); err != nil {
+		t.Fatal(err)
+	}
+	mustDir(t, root)
+	if r.Syncs() != 1 {
+		t.Fatalf("Syncs = %d, want 1", r.Syncs())
+	}
+	if len(et.errs) != 1 || !strings.Contains(et.errs[0], "boundary 1") {
+		t.Fatalf("errors = %q, want the boundary 1 manifest error", et.errs)
+	}
+}
+
+func TestDirSyncSkipsNonRegularEntries(t *testing.T) {
+	root, image := dirs(t)
+	writeFile(t, root, "a", "A", true)
+	r := powerloss.New(t, root, image)
+	if err := os.Symlink("a", filepath.Join(root, "link")); err != nil {
+		t.Fatal(err)
+	}
+	mustDir(t, root)
+	if r.Syncs() != 1 {
+		t.Fatalf("Syncs = %d, want 1", r.Syncs())
+	}
+	powerloss.Restore(t, root, image)
+	wantContent(t, root, "a", "A")
+	if _, err := os.Lstat(filepath.Join(root, "link")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("symlink came back from the image: %v", err)
+	}
+}
