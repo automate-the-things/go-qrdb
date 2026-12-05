@@ -16,6 +16,7 @@ package database
 
 import (
 	"errors"
+	"os"
 	"strconv"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -1178,6 +1179,21 @@ type CatalogGenerationCorruptError struct {
 func (e *CatalogGenerationCorruptError) Error() string {
 	return "database: generation counter " + strconv.Quote(e.Key) + " holds " + strconv.Itoa(e.Size) +
 		" bytes, want 8"
+}
+
+// StoreRootSwappedError is returned by a drop when the store root it would
+// remove is no longer a directory of its own: it was replaced by a symlink
+// or another kind of file since the create recorded it. Nothing under the
+// root, or under a symlink's target, is removed (invariant D4,
+// docs/plans/923.md); the database stays fenced for an operator to resolve.
+type StoreRootSwappedError struct {
+	Root string
+	Mode os.FileMode
+}
+
+func (e *StoreRootSwappedError) Error() string {
+	return "database: store root " + strconv.Quote(e.Root) + " is no longer a directory (mode " +
+		e.Mode.Type().String() + "); refusing to remove through it"
 }
 
 // Error returns a human-readable description of the refused factory change.
