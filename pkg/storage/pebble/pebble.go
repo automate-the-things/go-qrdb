@@ -144,6 +144,17 @@ func (s *PebbleStorage) sealedAfterRead(values ...[]byte) error {
 	return nil
 }
 
+// admittedAfterRead is sealedAfterRead for a write that read under its own
+// admission (a compare-and-swap, an unbounded range delete): the drain waits
+// on adm, so only a sealed barrier refuses, and the write after the read is
+// refused with it.
+func (s *PebbleStorage) admittedAfterRead(adm *Admission) error {
+	if s.readHooks != nil && s.readHooks.done != nil {
+		s.readHooks.done()
+	}
+	return adm.Readable()
+}
+
 // errWALDisabled is the message Pebble's commit path returns, before it
 // touches the WAL or the memtable, for a synced write on a database opened
 // with DisableWAL. Pebble does not export it as a sentinel.
@@ -328,11 +339,15 @@ func NewFromDB(db *pebble.DB, syncWrites bool, opts ...Option) *PebbleStorage {
 // s's public reads again, so a component the work built over the view (an
 // engine a recovery re-creates) may keep it. Writes through the view admit
 // as s's do. An admission only admits reads of the store whose watch
-// issued it: a nil a, or one another store's watch issued, returns s, whose
-// reads are refused once s's gate closes, since s's drain does not wait
-// for a lease held on another store.
+// issued it: a nil a, or one another store's watch issued, returns the
+// store's public view (s itself, or a fresh unadmitted view when s is an
+// admitted view), whose reads are refused once the gate closes, since the
+// drain does not wait for a lease held on another store.
 func (s *PebbleStorage) Admitted(a *Admission) *PebbleStorage {
 	if a == nil || s.seals == nil || a.w != s.seals {
+		if s.adm != nil {
+			return &PebbleStorage{pebbleCore: s.pebbleCore}
+		}
 		return s
 	}
 	return &PebbleStorage{pebbleCore: s.pebbleCore, adm: a}
@@ -464,6 +479,11 @@ func (s *PebbleStorage) DeleteRange(start, end []byte) error {
 		if end == nil {
 			return nil
 		}
+		// The barrier may have sealed while the bound was read: the
+		// delete admitted before that read must not land past the seal.
+		if err := s.admittedAfterRead(adm); err != nil {
+			return &storage.OpError{Op: "delete_range", Err: err}
+		}
 	}
 	if err := s.writeAdmitted(s.config.SyncWrites, func(o *pebble.WriteOptions) error {
 		return s.db.DeleteRange(start, end, o)
@@ -549,15 +569,25 @@ func (s *PebbleStorage) CompareAndSwap(ctx context.Context, key, expected, next 
 	defer adm.Done()
 
 	value, closer, err := s.db.Get(key)
+	var matches bool
+	var closeErr error
+	if err == nil {
+		matches = bytes.Equal(value, expected)
+		closeErr = closer.Close()
+	}
+	// The barrier may have sealed while the read ran: neither the compare's
+	// outcome nor a write admitted before the read goes past the seal.
+	if sealErr := s.admittedAfterRead(adm); sealErr != nil {
+		return false, sealErr
+	}
 	if err != nil {
 		if errors.Is(err, pebble.ErrNotFound) {
 			return false, nil
 		}
 		return false, &storage.OpError{Op: "compare-and-swap", Err: err}
 	}
-	matches := bytes.Equal(value, expected)
-	if err := closer.Close(); err != nil {
-		return false, &storage.OpError{Op: "compare-and-swap", Err: err}
+	if closeErr != nil {
+		return false, &storage.OpError{Op: "compare-and-swap", Err: closeErr}
 	}
 	if !matches {
 		return false, nil
@@ -723,10 +753,8 @@ func (s *PebbleStorage) Snapshot() (storage.Snapshot, error) {
 	// refused from the moment the gate closes, so a seal's drain lets work
 	// that publishes a read view after its commit take one; a sealed
 	// barrier refuses it.
-	if s.seals != nil {
-		if err := s.seals.Check(); err != nil {
-			return nil, err
-		}
+	if err := s.readable(); err != nil {
+		return nil, err
 	}
 	return newSnapshot(s, s.db.NewSnapshot()), nil
 }
