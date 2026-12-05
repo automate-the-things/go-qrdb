@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -21,9 +22,10 @@ func TestBackupRestore_CLI_StandaloneAndRaft(t *testing.T) {
 	backupDir := t.TempDir()
 
 	// --- raft: write, back up, refusals -------------------------------------
-	raft := startMultiProtocolNodeWithArgs(t, "mvcc", "--backup-dir", backupDir)
+	raft := startMultiProtocolNodeWithConfig(t, "mvcc", standaloneBarrierTenantYAML(t.TempDir()), "--backup-dir", backupDir)
 	raftKey := writeIntegrationKeyFile(t, raft.backupKeyDir, 0x21)
 	raftSeed := seedEveryProto(t, raft, "raft-")
+	raftTenant := seedBarrierTenant(t, raft, multiProtocols[0], "bkr-raft")
 	var raftID string
 	for _, proto := range multiProtocols {
 		raftID = backupCreateEncrypted(t, raft, proto, raftKey)
@@ -39,9 +41,10 @@ func TestBackupRestore_CLI_StandaloneAndRaft(t *testing.T) {
 	raft.stop(t)
 
 	// --- standalone: write, back up, refusals -------------------------------
-	sa := startStandaloneModeNodeWithConfig(t, "pebble", "",
+	sa := startStandaloneModeNodeWithConfig(t, "pebble", standaloneBarrierTenantYAML(t.TempDir()),
 		"--backup-dir", backupDir, "--backup-key-dir", raft.backupKeyDir)
 	saSeed := seedEveryProto(t, sa, "standalone-")
+	saTenant := seedBarrierTenant(t, sa, multiProtocols[0], "bkr-standalone")
 	var saID string
 	for _, proto := range multiProtocols {
 		saID = backupCreateEncrypted(t, sa, proto, raftKey)
@@ -62,13 +65,21 @@ func TestBackupRestore_CLI_StandaloneAndRaft(t *testing.T) {
 
 	// --- standalone: boot restore onto an emptied node ----------------------
 	sa.stop(t)
+	assertBackupHasNoPlaintext(t, backupDir, raftTenant.value)
+	assertBackupHasNoPlaintext(t, backupDir, saTenant.value)
 	bootRestoreEmptied(t, sa, saID, false)
 	assertSeedEveryProto(t, sa, saSeed)
+	for _, proto := range multiProtocols {
+		assertTenantReadback(t, sa, proto, saTenant)
+	}
 	sa.stop(t)
 
 	// --- raft: boot restore onto an emptied node, cross-mode refusal --------
 	bootRestoreEmptied(t, raft, raftID, true)
 	assertSeedEveryProto(t, raft, raftSeed)
+	for _, proto := range multiProtocols {
+		assertTenantReadback(t, raft, proto, raftTenant)
+	}
 	for _, proto := range multiProtocols {
 		out, err := runCLIProto(t, raft, proto, "backup", "restore", "--id", saID)
 		expectRefused(t, proto, "raft restore of a standalone backup", out, err, "cannot be restored on a node in mode")
@@ -87,8 +98,11 @@ func TestBackupRestore_CLI_StandaloneTenantsAndDatabases(t *testing.T) {
 	backupDir := t.TempDir()
 	keyDir := t.TempDir()
 	key := writeIntegrationKeyFile(t, keyDir, 0x31)
+	// dst trusts the same CA as src, so the tenant identity src issued
+	// authenticates on dst once the restore has carried its account.
+	ca := generateTestCA(t)
 	start := func() *multiProtoNode {
-		n := startStandaloneModeNodeWithConfig(t, "pebble", standaloneBarrierTenantYAML(t.TempDir()),
+		n := startStandaloneModeNodeWithCA(t, ca, "pebble", standaloneBarrierTenantYAML(t.TempDir()),
 			"--backup-dir", backupDir, "--backup-key-dir", keyDir)
 		createVolumePoolCLI(t, n.cli, n.cliArgsFor(multiProtocols[0]), "default")
 		return n
@@ -100,36 +114,25 @@ func TestBackupRestore_CLI_StandaloneTenantsAndDatabases(t *testing.T) {
 		tenantID := "bkt-" + proto.name
 		dbName := "sales_" + proto.name
 
-		// A barrier-isolated tenant with data in its own store.
-		cert, keyPath := createTenantWithAdminCert(t, src, proto, tenantID, "Backup Tenant", "barrier", true, tenantID+"-admin")
-		// The admin's account (and its mTLS binding) completes after the
-		// create answers: wait for it, as the other tenant CLI tests do,
-		// before the tenant's first write.
-		awaitTenantAdminID(t, src.restPort, tenantID, mtlsHTTPClientFromFiles(t, src.ca, cert, keyPath, 15*time.Second))
-		// The admin holds the tenant's administrative grants, not kv:
-		// the data goes in through a tenant identity granted kv, as the
-		// other barrier tenant CLI tests write theirs.
-		dataCert, dataKey := src.ca.generateClientCertForTenant(t, tenantID)
-		provisionTenantIdentityFor(t, src, tenantID, "bk-data-"+proto.name, []string{"kv:put", "kv:get"}, dataCert)
-		tconn := tenantCLIArgsForProto(src, proto, dataCert, dataKey)
-		if out, err := runCLI(t, src.cli, append(tconn, "kv", "put", "tenant-key", "tenant-value")...); err != nil {
-			t.Fatalf("[%s] tenant kv put: %v\noutput: %s", proto.name, err, out)
-		}
+		// A barrier-isolated tenant with data in its own store, written
+		// through a tenant identity granted kv.
+		seed := seedBarrierTenant(t, src, proto, tenantID)
 
 		// A second system database, written right before the backup: the
 		// acknowledged writes are in the capture.
 		if out, err := runCLIProto(t, src, proto, "database", "create", dbName, "--backend", "pebble"); err != nil {
 			t.Fatalf("[%s] database create %s: %v\noutput: %s", proto.name, dbName, err, out)
 		}
-		seed := map[string]string{}
+		dbSeed := map[string]string{}
 		for i := 0; i < 5; i++ {
 			k, v := fmt.Sprintf("db-key-%d", i), fmt.Sprintf("db-value-%d", i)
 			if out, err := runCLIProto(t, src, proto, "--database", dbName, "kv", "put", k, v); err != nil {
 				t.Fatalf("[%s] kv put %s in %s: %v\noutput: %s", proto.name, k, dbName, err, out)
 			}
-			seed[k] = v
+			dbSeed[k] = v
 		}
 		id := backupCreateEncrypted(t, src, proto, key)
+		assertBackupHasNoPlaintext(t, backupDir, seed.value)
 
 		// Online restore of the tenant onto the empty node.
 		if out, err := runCLIProto(t, dst, proto, "backup", "restore", "--id", id, "--tenant", tenantID); err != nil {
@@ -138,6 +141,9 @@ func TestBackupRestore_CLI_StandaloneTenantsAndDatabases(t *testing.T) {
 		if out, err := runCLIProto(t, dst, proto, "tenant", "get", tenantID); err != nil || !strings.Contains(out, tenantID) {
 			t.Fatalf("[%s] tenant get %s after the restore: %v\noutput: %s", proto.name, tenantID, err, out)
 		}
+		// The tenant's value came back, readable by the tenant's own
+		// identity and not by dst's operator.
+		assertTenantReadback(t, dst, proto, seed)
 		out, err := runCLIProto(t, dst, proto, "backup", "restore", "--id", id, "--tenant", tenantID)
 		expectRefused(t, proto, "second restore of the restored tenant", out, err, "is not empty")
 
@@ -145,7 +151,7 @@ func TestBackupRestore_CLI_StandaloneTenantsAndDatabases(t *testing.T) {
 		if out, err := runCLIProto(t, dst, proto, "backup", "restore", "--id", id, "--database", dbName); err != nil {
 			t.Fatalf("[%s] online restore --database %s: %v\noutput: %s", proto.name, dbName, err, out)
 		}
-		for k, v := range seed {
+		for k, v := range dbSeed {
 			out, err := runCLIProto(t, dst, proto, "--database", dbName, "kv", "get", k)
 			if err != nil || strings.TrimSpace(out) != v {
 				t.Fatalf("[%s] kv get %s in %s after the restore = %q (err=%v), want %q", proto.name, k, dbName, out, err, v)
@@ -232,4 +238,131 @@ func bootRestoreEmptied(t *testing.T, n *multiProtoNode, backupID string, raft b
 	for _, proto := range multiProtocols {
 		waitForCLIProtoReady(t, n, proto, 60*time.Second)
 	}
+}
+
+// tenantSeed is one value a tenant identity wrote before a backup.
+type tenantSeed struct {
+	tenantID, key, value string
+	cert, certKey        string
+}
+
+// seedBarrierTenant creates the barrier-isolated tenant tenantID on n,
+// provisions an identity of it granted kv, and writes one key through that
+// identity. The value names the tenant, so a scan for it is specific.
+func seedBarrierTenant(t *testing.T, n *multiProtoNode, proto multiProtocol, tenantID string) tenantSeed {
+	t.Helper()
+	cert, keyPath := createTenantWithAdminCert(t, n, proto, tenantID, "Backup Tenant", "barrier", true, tenantID+"-admin")
+	// The admin's account (and its mTLS binding) completes after the
+	// create answers: wait for it before the tenant's first write.
+	awaitTenantAdminID(t, n.restPort, tenantID, mtlsHTTPClientFromFiles(t, n.ca, cert, keyPath, 15*time.Second))
+	// The admin holds the tenant's administrative grants, not kv: the data
+	// goes in through a tenant identity granted kv.
+	s := tenantSeed{tenantID: tenantID, key: "tenant-key", value: "tenant-value-of-" + tenantID}
+	s.cert, s.certKey = n.ca.generateClientCertForTenant(t, tenantID)
+	provisionTenantIdentityFor(t, n, tenantID, "bk-data-"+tenantID, []string{"kv:put", "kv:get"}, s.cert)
+	tconn := tenantCLIArgsForProto(n, proto, s.cert, s.certKey)
+	if out, err := runCLI(t, n.cli, append(tconn, "kv", "put", s.key, s.value)...); err != nil {
+		t.Fatalf("[%s] tenant %s kv put: %v\noutput: %s", proto.name, tenantID, err, out)
+	}
+	return s
+}
+
+// assertTenantReadback reads the seed back on n over proto: the tenant's own
+// identity gets the value, and n's operator identity does not.
+func assertTenantReadback(t *testing.T, n *multiProtoNode, proto multiProtocol, s tenantSeed) {
+	t.Helper()
+	tconn := tenantCLIArgsForProto(n, proto, s.cert, s.certKey)
+	out, err := runCLI(t, n.cli, append(tconn, "kv", "get", s.key)...)
+	if err != nil || strings.TrimSpace(out) != s.value {
+		t.Fatalf("[%s] tenant %s kv get %s after the restore = %q (err=%v), want %q", proto.name, s.tenantID, s.key, out, err, s.value)
+	}
+	out, err = runCLIProto(t, n, proto, "kv", "get", s.key)
+	if err == nil || strings.Contains(out, s.value) {
+		t.Fatalf("[%s] operator kv get %s after the restore of tenant %s = %q (err=%v), want a refusal without the tenant's value", proto.name, s.key, s.tenantID, out, err)
+	}
+}
+
+// assertBackupHasNoPlaintext checks that dir holds backup artifacts and that
+// none of them carries plaintext in the clear.
+func assertBackupHasNoPlaintext(t *testing.T, dir, plaintext string) {
+	t.Helper()
+	files := 0
+	if err := filepath.WalkDir(dir, func(_ string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			files++
+		}
+		return err
+	}); err != nil {
+		t.Fatalf("walk %s: %v", dir, err)
+	}
+	if files == 0 {
+		t.Fatalf("backup dir %s holds no artifact to scan", dir)
+	}
+	assertBackupDirHasNoPlaintext(t, dir, plaintext)
+}
+
+// startStandaloneModeNodeWithCA starts a standalone node as
+// startStandaloneModeNodeWithConfig does, but under the given CA, so two
+// nodes trust the same client certificates.
+func startStandaloneModeNodeWithCA(t *testing.T, ca *testCA, backend, extraYAML string, extraArgs ...string) *multiProtoNode {
+	t.Helper()
+	bin := buildBinary(t)
+	cli := buildCLIBinary(t)
+	dataDir := t.TempDir()
+	cfgPath := writeStandaloneModeConfig(t, backend, extraYAML)
+
+	sockDir, err := os.MkdirTemp("", "qrdb-sa-")
+	if err != nil {
+		t.Fatalf("startStandaloneModeNodeWithCA: socket dir: %v", err)
+	}
+	t.Cleanup(func() { os.RemoveAll(sockDir) })
+	unixSocket := filepath.Join(sockDir, "qrdbd.sock")
+	quicPort := allocatePorts(t, 1)[0]
+	tcpPorts := allocateTCPPorts(t, 3) // admin (REST), grpc, mcp
+	restPort, grpcPort, mcpPort := tcpPorts[0], tcpPorts[1], tcpPorts[2]
+	const passphrase = "standalone-mode-harness-passphrase"
+
+	args := []string{
+		"start",
+		"--config", cfgPath,
+		"--mode", "standalone",
+		"--data-dir", dataDir,
+		"--admin-port", fmt.Sprintf("%d", restPort),
+		"--grpc-port", fmt.Sprintf("%d", grpcPort),
+		"--auth-enabled",
+		"--enable-rest",
+		"--enable-grpc",
+		"--enable-quic", "--quic-port", fmt.Sprintf("%d", quicPort),
+		"--enable-mcp", "--mcp-port", fmt.Sprintf("%d", mcpPort),
+		"--enable-unix", "--unix-socket-path", unixSocket,
+	}
+	args = append(args, extraArgs...)
+	args = append(args, ca.tlsFlags(t)...)
+	proc := startNode(t, bin, args, fmt.Sprintf("[standalone backend=%s] ", backend))
+
+	waitForBarrierStatusReachable(t, ca, restPort, 90*time.Second)
+	initAndUnsealBarrier(t, ca, restPort, passphrase)
+	waitForAdmin(t, ca.Pool, restPort, 90*time.Second)
+	clientCert, clientKey := ca.boundAdminCert(t, dataDir)
+
+	n := &multiProtoNode{
+		cli:        cli,
+		ca:         ca,
+		dataDir:    dataDir,
+		clientCert: clientCert,
+		clientKey:  clientKey,
+		unixSocket: unixSocket,
+		restPort:   restPort,
+		grpcPort:   grpcPort,
+		mcpPort:    mcpPort,
+		quicPort:   quicPort,
+		passphrase: passphrase,
+		bin:        bin,
+		startArgs:  args,
+		proc:       proc,
+	}
+	for _, proto := range multiProtocols {
+		waitForCLIProtoReady(t, n, proto, 60*time.Second)
+	}
+	return n
 }
