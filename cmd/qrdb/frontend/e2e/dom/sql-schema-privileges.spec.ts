@@ -72,10 +72,31 @@ test("Privileges grants, shows and revokes an account's grant, each after a conf
 
   await form.getByLabel("SELECT", { exact: true }).check();
   await form.getByLabel("Table", { exact: true }).selectOption("kv");
+<<<<<<< 5e898c4a1536fdec9c79f340f88bc45f6e8be7da
   await form.getByRole("button", { name: "Grant" }).click();
 
   const grantConfirm = page.getByTestId("sql-grant-confirm");
   await expect(grantConfirm.getByText(/default-deny/)).toBeVisible({ timeout: LOAD_TIMEOUT });
+=======
+
+  // A blank column entry is refused, never dropped: dropping it would widen
+  // the column grant to the whole table.
+  const columnsInput = form.getByRole("textbox", { name: "Columns" });
+  for (const blank of [",", " , ", "value,"]) {
+    await columnsInput.fill(blank);
+    await form.getByRole("button", { name: "Grant" }).click();
+    await expect(page.getByTestId("sql-grant-error")).toHaveText(/Columns has an empty entry/);
+    await expect(page.getByTestId("sql-grant-confirm")).toBeHidden();
+  }
+  await columnsInput.fill("");
+  await form.getByRole("button", { name: "Grant" }).click();
+
+  // The first grant arms default-deny for good: the confirm says so, and that
+  // REVOKE does not undo it.
+  const grantConfirm = page.getByTestId("sql-grant-confirm");
+  await expect(grantConfirm.getByText(/default-deny/)).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(grantConfirm.getByText(/This change is permanent: REVOKE does not undo it/)).toBeVisible();
+>>>>>>> aabcabefa036e2e5cd047fb5742071692c491895
   await grantConfirm.getByRole("button", { name: "Grant" }).click();
   await expect(page.getByText("Granted SELECT to alice").first()).toBeVisible({ timeout: LOAD_TIMEOUT });
 
