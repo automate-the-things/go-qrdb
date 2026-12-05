@@ -58,6 +58,32 @@ func TestExemplarConfigsLoadAndValidate(t *testing.T) {
 	}
 }
 
+// TestExemplarStandaloneConfigsSelectNodeStore pins the engine each shipped
+// standalone exemplar boots on (#923): the standalone node store follows
+// storage.backend, never a databases entry, so an exemplar that named its
+// engine only under databases would silently boot on the pebble default
+// (the memory config would persist, the file config open a pebble store).
+func TestExemplarStandaloneConfigsSelectNodeStore(t *testing.T) {
+	for name, want := range map[string]string{
+		"qrdb-standalone-memory.yaml": "memory",
+		"qrdb-standalone-file.yaml":   "file",
+		"qrdb-standalone-pebble.yaml": "pebble",
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, err := config.Load(filepath.Join("..", "..", "configs", name))
+			if err != nil {
+				t.Fatalf("load: %v", err)
+			}
+			if cfg.Mode != "standalone" {
+				t.Fatalf("mode = %q, want standalone", cfg.Mode)
+			}
+			if cfg.Storage.Backend != want {
+				t.Fatalf("storage.backend = %q, want %q (the standalone node store's engine)", cfg.Storage.Backend, want)
+			}
+		})
+	}
+}
+
 // TestExemplarClusterConfigsAgreeOnMembership verifies the 3-node cluster
 // exemplars declare the identical founding member set with distinct replica
 // IDs — the property the per-file comments promise and a copy-paste
