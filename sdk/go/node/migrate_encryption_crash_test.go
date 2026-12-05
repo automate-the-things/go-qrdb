@@ -124,7 +124,7 @@ func TestHelperProcess_MigrateEncryptionCrash(t *testing.T) {
 	if err := n.EnableEncryption(ctx, service.BarrierScope{Kind: service.ScopeSystem}, migrateCrashOptions()); err != nil {
 		t.Fatalf("helper: EnableEncryption: %v", err)
 	}
-	fmt.Printf("%s%d\n", migrateCrashSyncsLine, r.Syncs()-before)
+	fmt.Fprintf(os.Stdout, "%s%d\n", migrateCrashSyncsLine, r.Syncs()-before)
 	_ = n.Close()
 }
 

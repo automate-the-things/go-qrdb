@@ -113,15 +113,15 @@ func TestHelperProcess_NodeBootstrapPowerLoss(t *testing.T) {
 	if err != nil {
 		t.Fatalf("helper: boot: %v", err)
 	}
-	fmt.Println(bootPowerLossBooted)
+	fmt.Fprintln(os.Stdout, bootPowerLossBooted)
 	for i := 0; i < bootPowerLossKeys; i++ {
 		k, v := bootPowerLossKV(i)
 		if err := n.KVService().Put(ctx, k, []byte(v)); err != nil {
 			t.Fatalf("helper: Put(%s): %v", k, err)
 		}
-		fmt.Printf("%s%d\n", bootPowerLossAcked, i)
+		fmt.Fprintf(os.Stdout, "%s%d\n", bootPowerLossAcked, i)
 	}
-	fmt.Printf("%s%d\n", bootPowerLossSyncs, r.Syncs())
+	fmt.Fprintf(os.Stdout, "%s%d\n", bootPowerLossSyncs, r.Syncs())
 	// No Close: the state under test is the one the last Put left.
 	_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
 	select {}
