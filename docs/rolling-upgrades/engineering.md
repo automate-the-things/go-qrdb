@@ -55,8 +55,9 @@ may run in one cluster, when they are:
    major boundary is refused.
 
 Anything else is a gap, and so is a release that does not parse (an empty
-announcement included). `release.Check(channel, peer)` admits `dev` on either
-side (a test build) and an adjacent peer, and otherwise returns a
+announcement included). `release.Check(channel, peer)` admits any peer when the
+local build is `dev` (a test build) and an adjacent peer otherwise; a released
+node refuses a `dev` peer, since `dev` does not parse. Any other peer gets a
 `*release.GapError` naming the channel and both releases, for example
 `release: enrollment: peer release "0.58.0-alpha" is not adjacent to local
 release "0.60.0-alpha"`. The error class table maps it to
