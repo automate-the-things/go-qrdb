@@ -16,6 +16,7 @@ package pebble
 
 import (
 	"errors"
+	"sync"
 	"sync/atomic"
 
 	"github.com/cockroachdb/pebble/v2"
@@ -36,6 +37,18 @@ type pebbleSnapshot struct {
 	// parent is the snapshot an admitted view (Admitted) shares its Pebble
 	// snapshot with; nil for a snapshot that owns snap.
 	parent *pebbleSnapshot
+	// life is the Pebble snapshot's lifetime, shared by the owner and every
+	// view of it: a read holds it shared from its closed check through its
+	// use of snap, and the owner's Close holds it exclusively, so the owner
+	// never closes snap under a view's Get or NewIterator.
+	life *snapLife
+}
+
+// snapLife serializes the close of a Pebble snapshot against the reads of
+// every view that shares it.
+type snapLife struct {
+	mu     sync.RWMutex
+	closed bool
 }
 
 // Admitted returns a view of s for the operation a admitted: it reads the
@@ -47,7 +60,7 @@ type pebbleSnapshot struct {
 // Pebble snapshot: its Close only closes the view, and its reads are
 // refused once s is closed. A nil a returns a view with s's public reads.
 func (s *pebbleSnapshot) Admitted(a *Admission) storage.Snapshot {
-	return &pebbleSnapshot{store: s.store.Admitted(a), snap: s.snap, parent: s}
+	return &pebbleSnapshot{store: s.store.Admitted(a), snap: s.snap, parent: s, life: s.life}
 }
 
 // isClosed reports whether the snapshot, or the snapshot an admitted view
@@ -55,17 +68,20 @@ func (s *pebbleSnapshot) Admitted(a *Admission) storage.Snapshot {
 func (s *pebbleSnapshot) isClosed() bool {
 	// Walk the whole chain: a view of a view shares the owner's Pebble
 	// snapshot, so closing the owner or any view between refuses it too.
-	return s.closed.Load() || (s.parent != nil && s.parent.isClosed())
+	// The caller holds s.life.mu, so the owner's close is seen here.
+	return s.closed.Load() || s.life.closed || (s.parent != nil && s.parent.isClosed())
 }
 
 // newSnapshot wraps a PebbleDB snapshot taken from s.
 func newSnapshot(s *PebbleStorage, snap *pebble.Snapshot) storage.Snapshot {
-	return &pebbleSnapshot{store: s, snap: snap}
+	return &pebbleSnapshot{store: s, snap: snap, life: &snapLife{}}
 }
 
 // Get retrieves the value for the given key from the snapshot. Returns a
 // defensive copy. Returns nil, nil when the key does not exist.
 func (s *pebbleSnapshot) Get(key []byte) ([]byte, error) {
+	s.life.mu.RLock()
+	defer s.life.mu.RUnlock()
 	if s.isClosed() {
 		return nil, &storage.SnapshotError{Op: "get", Err: &storage.ClosedError{}}
 	}
@@ -107,6 +123,8 @@ func (s *pebbleSnapshot) Get(key []byte) ([]byte, error) {
 // NewIterator creates an iterator over the snapshot. A nil opts creates
 // an unbounded forward iterator.
 func (s *pebbleSnapshot) NewIterator(opts *storage.IteratorOptions) storage.Iterator {
+	s.life.mu.RLock()
+	defer s.life.mu.RUnlock()
 	if s.isClosed() {
 		return storage.NewClosedIterator()
 	}
@@ -134,6 +152,11 @@ func (s *pebbleSnapshot) Close() error {
 		// An admitted view never closes the Pebble snapshot it shares.
 		return nil
 	}
+
+	// No view's read is between its closed check and its use of snap.
+	s.life.mu.Lock()
+	defer s.life.mu.Unlock()
+	s.life.closed = true
 
 	s.store.gate.RLock()
 	defer s.store.gate.RUnlock()
