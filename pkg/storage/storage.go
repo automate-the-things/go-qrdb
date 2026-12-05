@@ -103,6 +103,19 @@ type GuardedStorage interface {
 	CompareAndSwap(ctx context.Context, key, expected, next []byte) (swapped bool, err error)
 }
 
+// PendingSettler is optionally implemented by a Storage whose failed batch
+// commit can leave a durable commit pending (the object-store engine's
+// journal). It settles that commit on demand, so a caller that reads before
+// it writes (a guard check) decides against the state its own commit will
+// land on, not against the state before the pending commit. A nil error means
+// nothing is pending afterwards; an error means the commit is still pending,
+// and the caller must refuse its write. Assert for it the same way as for
+// Syncer.
+type PendingSettler interface {
+	// SettlePending applies any durable commit a failed batch left pending.
+	SettlePending() error
+}
+
 // Batch groups multiple writes into an atomic operation.
 //
 // A Batch is also a Reader, and it reads its own writes: Get and NewIterator

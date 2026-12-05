@@ -143,7 +143,7 @@ func TestPebbleStorage_AdmittedWritesRefusedAfterDrainTimeoutSeal(t *testing.T) 
 	}
 
 	var refused *pebblestore.SealedError
-	if err := adm.Commit(batch); !errors.As(err, &refused) {
+	if err := batch.Commit(); !errors.As(err, &refused) {
 		t.Fatalf("admitted Commit on a sealed barrier = %v; want a *SealedError", err)
 	}
 	if err := view.Set([]byte("viewed"), []byte("1")); !errors.As(err, &refused) {

@@ -259,8 +259,8 @@ func TestSealWatch_AdmitOnANilWatchIsANilAdmission(t *testing.T) {
 	if err != nil || adm != nil {
 		t.Fatalf("Admit on a nil watch = %v, %v; want nil, nil", adm, err)
 	}
-	if err := (&PebbleStorage{pebbleCore: &pebbleCore{}}).Admitted(adm).readable(); err != nil {
-		t.Fatalf("a nil admission's view readable = %v", err)
+	if err := adm.Readable(); err != nil {
+		t.Fatalf("a nil admission's Readable = %v", err)
 	}
 	adm.Done()
 }
@@ -288,38 +288,67 @@ func TestSealWatch_DoneTwiceReleasesOnce(t *testing.T) {
 	}
 }
 
+// TestSealWatch_CopiesOfAnAdmissionShareOneRelease: a copy of an Admission
+// value and the original release the lease once between them, and the
+// original sees the copy's Done.
+func TestSealWatch_CopiesOfAnAdmissionShareOneRelease(t *testing.T) {
+	var gate quiesce.Gate
+	_, w := openQuiesced(t, &gate)
+	first, err := w.Admit()
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := w.Admit()
+	if err != nil {
+		t.Fatal(err)
+	}
+	copied := *first
+	gate.Close()
+	copied.Done()
+	if err := first.Readable(); !errors.Is(err, ErrBarrierSealed) {
+		t.Fatalf("original Readable after its copy's Done = %v; want the public refusal", err)
+	}
+	first.Done()
+	if got := heldBy(&gate); len(got) != 1 {
+		t.Fatalf("held = %v after Done on a copy and its original; want the second admission's hold only", got)
+	}
+	second.Done()
+	if err := gate.Drain(-1); err != nil {
+		t.Fatalf("Drain after every Done = %v", err)
+	}
+}
+
 func TestSealWatch_PublicReadsRefuseOnceTheGateCloses(t *testing.T) {
 	var gate quiesce.Gate
-	db, w := openQuiesced(t, &gate)
+	_, w := openQuiesced(t, &gate)
 	adm, err := w.Admit()
 	if err != nil {
 		t.Fatal(err)
 	}
-	view := NewFromDB(db, false, WithSealWatch(w)).Admitted(adm)
 	gate.Close()
 	var sealed *SealedError
 	if err := w.Readable(); !errors.As(err, &sealed) || !errors.Is(err, ErrBarrierSealed) {
 		t.Fatalf("public Readable with the gate closed = %v; want a *SealedError", err)
 	}
-	if err := view.readable(); err != nil {
+	if err := adm.Readable(); err != nil {
 		t.Fatalf("an admission's Readable with the gate closed = %v", err)
 	}
 	adm.Done()
-	if err := view.readable(); !errors.Is(err, ErrBarrierSealed) {
+	if err := adm.Readable(); !errors.Is(err, ErrBarrierSealed) {
 		t.Fatalf("an admission's Readable after Done = %v; want the public refusal", err)
 	}
 }
 
 func TestSealWatch_AdmissionRefusesUnderASealedBarrier(t *testing.T) {
 	var gate quiesce.Gate
-	db, w := openQuiesced(t, &gate)
+	_, w := openQuiesced(t, &gate)
 	adm, err := w.Admit()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer adm.Done()
 	w.barrierSealed = func() bool { return true }
-	if err := NewFromDB(db, false, WithSealWatch(w)).Admitted(adm).readable(); !errors.Is(err, ErrBarrierSealed) {
+	if err := adm.Readable(); !errors.Is(err, ErrBarrierSealed) {
 		t.Fatalf("an admission's Readable under a sealed barrier = %v", err)
 	}
 }

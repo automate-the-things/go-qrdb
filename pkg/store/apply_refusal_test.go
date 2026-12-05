@@ -15,6 +15,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"strings"
 	"testing"
@@ -103,6 +104,55 @@ func TestPebbleStateMachineKeepsServingAfterARefusal(t *testing.T) {
 	if b, ok := got.([]byte); !ok || string(b) != "value" {
 		t.Fatalf("Lookup after a refused entry = %v, want \"value\"", got)
 	}
+}
+
+// TestPebbleStateMachineEmptyKeyRoundTrip pins that a record stored under the
+// zero-length key reads back through Lookup and BytesLookup, and survives a
+// snapshot round trip (Codex round 9 finding 11, #1804).
+func TestPebbleStateMachineEmptyKeyRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	s := openStore(t)
+	put, err := kv.EncodePut([]byte{}, []byte("empty-key-value"))
+	if err != nil {
+		t.Fatalf("EncodePut: %v", err)
+	}
+	results := make([]sm.Result, 1)
+	if err := s.Update(ctx, []sm.Entry{{Index: 1, Cmd: put}}, results); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+
+	check := func(t *testing.T, st *PebbleStateMachine, label string) {
+		t.Helper()
+		got, err := st.Lookup(ctx, []byte{})
+		if err != nil {
+			t.Fatalf("%s Lookup(empty key): %v", label, err)
+		}
+		if b, ok := got.([]byte); !ok || string(b) != "empty-key-value" {
+			t.Fatalf("%s Lookup(empty key) = %v, want \"empty-key-value\"", label, got)
+		}
+		b, err := st.BytesLookup([]byte{})
+		if err != nil {
+			t.Fatalf("%s BytesLookup(empty key): %v", label, err)
+		}
+		if string(b) != "empty-key-value" {
+			t.Fatalf("%s BytesLookup(empty key) = %q, want \"empty-key-value\"", label, b)
+		}
+	}
+	check(t, s, "source")
+
+	snapCtx, err := s.PrepareSnapshot()
+	if err != nil {
+		t.Fatalf("PrepareSnapshot: %v", err)
+	}
+	var buf bytes.Buffer
+	if err := s.SaveSnapshot(ctx, snapCtx, &buf, nil); err != nil {
+		t.Fatalf("SaveSnapshot: %v", err)
+	}
+	dst := openStore(t)
+	if err := dst.RecoverFromSnapshot(ctx, &buf, nil); err != nil {
+		t.Fatalf("RecoverFromSnapshot: %v", err)
+	}
+	check(t, dst, "recovered")
 }
 
 // TestPebbleStateMachineStillHaltsOnAFault is the half of the contract that
