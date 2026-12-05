@@ -295,3 +295,105 @@ func TestFile_RealFilesystem(t *testing.T) {
 		t.Fatalf("File: %v", err)
 	}
 }
+
+// removingObserver records every boundary and every single removal, in order.
+type removingObserver struct{ recordingObserver }
+
+func (o *removingObserver) Removed(path string) { o.events = append(o.events, "remove "+path) }
+
+func TestRemoveAll_RealDirectory_ChildrenFirstThenParentSynced(t *testing.T) {
+	root := t.TempDir()
+	tree := filepath.Join(root, "tree")
+	sub := filepath.Join(tree, "sub")
+	if err := os.MkdirAll(sub, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{filepath.Join(tree, "a"), filepath.Join(sub, "b")} {
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(root, "outside"), filepath.Join(tree, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "outside"), []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	obs := &removingObserver{}
+	defer ObserveForTest(obs)()
+
+	if err := RemoveAll(tree); err != nil {
+		t.Fatalf("RemoveAll: %v", err)
+	}
+	want := []string{
+		"remove " + filepath.Join(tree, "a"),
+		"remove " + filepath.Join(tree, "link"),
+		"remove " + filepath.Join(sub, "b"),
+		"remove " + sub,
+		"remove " + tree,
+		"dir " + root,
+	}
+	if len(obs.events) != len(want) {
+		t.Fatalf("events = %q, want %q", obs.events, want)
+	}
+	for i := range want {
+		if obs.events[i] != want[i] {
+			t.Fatalf("events = %q, want %q", obs.events, want)
+		}
+	}
+	if _, err := os.Lstat(tree); !os.IsNotExist(err) {
+		t.Fatalf("tree still present: %v", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(root, "outside")); err != nil || string(data) != "keep" {
+		t.Fatalf("symlink target = %q, %v; RemoveAll followed the link", data, err)
+	}
+}
+
+func TestRemoveAll_MissingPathSyncsParent(t *testing.T) {
+	root := t.TempDir()
+	seen := recorder(t, nil)
+	if err := RemoveAll(filepath.Join(root, "absent")); err != nil {
+		t.Fatalf("RemoveAll: %v", err)
+	}
+	if len(*seen) != 1 || (*seen)[0] != root {
+		t.Fatalf("synced %q, want [%s]", *seen, root)
+	}
+	if err := RemoveAll(filepath.Join(root, "no", "such")); err != nil {
+		t.Fatalf("RemoveAll under a missing parent: %v", err)
+	}
+}
+
+func TestRemoveAll_FailedRemoveStopsAndSkipsTheSync(t *testing.T) {
+	root := t.TempDir()
+	tree := filepath.Join(root, "tree")
+	if err := os.Mkdir(tree, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tree, "a"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	boom := errors.New("boom")
+	defer SetRemoveForTest(func(string) error { return boom })()
+	seen := recorder(t, nil)
+	if err := RemoveAll(tree); !errors.Is(err, boom) {
+		t.Fatalf("RemoveAll = %v, want %v", err, boom)
+	}
+	if len(*seen) != 0 {
+		t.Fatalf("synced %q after a failed removal", *seen)
+	}
+	if _, err := os.Stat(filepath.Join(tree, "a")); err != nil {
+		t.Fatalf("entry gone after a failed removal: %v", err)
+	}
+}
+
+func TestRemoveAll_SyncFailureIsReturned(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "a"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	boom := errors.New("sync failed")
+	recorder(t, boom)
+	if err := RemoveAll(filepath.Join(root, "a")); !errors.Is(err, boom) {
+		t.Fatalf("RemoveAll = %v, want %v", err, boom)
+	}
+}
