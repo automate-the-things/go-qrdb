@@ -1620,6 +1620,7 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	if err := attachVectorTenantHomes(n); err != nil {
 		return nil, err
 	}
+	wireBackupStrictShards(n)
 
 	// infra.SealEnabled is the composer's own seal.enabled config decision,
 	// read BEFORE it attempted to build a barrier -- NOT an inference from
@@ -1786,6 +1787,30 @@ func wireTenantLogsCloser(svc tenant.TenantServicer, logs service.LogService) {
 		return
 	}
 	w.SetTenantRuntimeCloser(&tenantLogsCloser{prior: g.TenantRuntimeCloser(), logs: forgetter})
+}
+
+// wireBackupStrictShards gives the platform backup service the resolver
+// naming the strict tenants' home shards (DS-11434, #1576): a platform
+// (operator-keyed) backup leaves them out when it lists shards and refuses
+// a request that names one. It runs once n.PlacementStore and n.Tenant are
+// final. A node missing either still gets the resolver, which then refuses
+// every platform backup (StrictShardResolverUnwiredError): without the
+// placement table or the tenant service the node cannot tell which shards
+// are strict, so it reads none.
+func wireBackupStrictShards(n *Node) {
+	b, ok := n.Backup.(*service.BackupService)
+	if !ok {
+		return
+	}
+	var tenants service.TenantInfoLookup
+	var floor tenant.ClusterIsolationPolicyReader
+	if n.Tenant != nil {
+		tenants = n.Tenant
+		if r, ok := n.Tenant.(tenant.ClusterIsolationPolicyReader); ok {
+			floor = r
+		}
+	}
+	b.SetStrictShardResolver(service.NewPlacementStrictShards(n.PlacementStore, tenants, floor))
 }
 
 func buildDEKService(provider dek.Provider, resolver tenant.StoreResolver, keyWrapRegistry keywrap.Registry, keyWrapProvider keywrap.Provider, keyDir string) (service.DEKServicer, error) {
