@@ -20,6 +20,7 @@ import (
 	"time"
 
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
+	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
@@ -303,6 +304,11 @@ func (s *Server) handleGetUserByUsername(ctx context.Context, payload []byte) ([
 		return nil, &UnmarshalError{Err: err}
 	}
 
+	// A user in another tenant needs users:read:cross (#1768).
+	ctx, cerr := s.authMW.AuthorizeCrossTenantRead(ctx, req.TenantID, permission.UsersRead)
+	if cerr != nil {
+		return nil, cerr
+	}
 	u, err := s.userSvc.GetUserByUsername(ctx, req.TenantID, req.Username)
 	if err != nil {
 		return nil, err
@@ -323,6 +329,11 @@ func (s *Server) handleGetUserByEmail(ctx context.Context, payload []byte) ([]by
 		return nil, &UnmarshalError{Err: err}
 	}
 
+	// A user in another tenant needs users:read:cross (#1768).
+	ctx, cerr := s.authMW.AuthorizeCrossTenantRead(ctx, req.TenantID, permission.UsersRead)
+	if cerr != nil {
+		return nil, cerr
+	}
 	u, err := s.userSvc.GetUserByEmail(ctx, req.TenantID, req.Email)
 	if err != nil {
 		return nil, err
@@ -508,6 +519,11 @@ func (s *Server) handleListUsers(ctx context.Context, payload []byte) ([]byte, e
 		return nil, &UnmarshalError{Err: err}
 	}
 
+	// Another tenant's users need users:list:cross (#1768).
+	ctx, cerr := s.authMW.AuthorizeCrossTenantRead(ctx, req.TenantID, permission.UsersList)
+	if cerr != nil {
+		return nil, cerr
+	}
 	resp, err := s.userSvc.ListUsers(ctx, &user.ListUsersRequest{
 		TenantID: req.TenantID,
 		Page:     req.Page,

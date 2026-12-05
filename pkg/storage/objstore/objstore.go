@@ -46,7 +46,10 @@ import (
 )
 
 // Compile-time interface check.
-var _ storage.Storage = (*Engine)(nil)
+var (
+	_ storage.Storage        = (*Engine)(nil)
+	_ storage.PendingSettler = (*Engine)(nil)
+)
 
 // Engine is a key-value storage engine backed by a go-objstore Storage.
 type Engine struct {
