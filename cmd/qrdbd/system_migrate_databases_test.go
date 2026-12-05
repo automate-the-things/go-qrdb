@@ -14,6 +14,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/shard"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
@@ -157,17 +158,31 @@ func TestHandleSystemMigration_RefusesWhileMemoryDatabasesLive(t *testing.T) {
 	// The memory database lives on a standalone node and on a raft-mode
 	// node alike (ruling 1350): the refusal must name it on both, before
 	// anything is torn down.
+	memoryCache := database.DatabaseConfig{TenantID: "acme", Name: "cache", Backend: database.BackendMemory}
+	// A raft group whose state storage is memory holds this node's replica
+	// in this process only, exactly like a memory database.
+	raftGroupCache := database.DatabaseConfig{TenantID: "acme", Name: "cache", Backend: database.BackendRaft,
+		Raft: &database.DatabaseRaftConfig{StateStorage: database.BackendMemory}}
 	for _, tc := range []struct {
 		name     string
 		raftMode bool
+		cfg      database.DatabaseConfig
 	}{
-		{name: "standalone", raftMode: false},
-		{name: "raft", raftMode: true},
+		{name: "standalone", raftMode: false, cfg: memoryCache},
+		{name: "raft", raftMode: true, cfg: memoryCache},
+		{name: "raft group", raftMode: true, cfg: raftGroupCache},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dataDir := t.TempDir()
 			m, closes := newMigrationDatabase(t, dataDir, tc.raftMode)
-			mem, err := m.Create(database.DatabaseConfig{TenantID: "acme", Name: "cache", Backend: database.BackendMemory})
+			if tc.cfg.Backend == database.BackendRaft {
+				claimer, err := shard.NewClaimer(kvstore.NewMemoryKVStore())
+				if err != nil {
+					t.Fatalf("shard.NewClaimer: %v", err)
+				}
+				m.SetShardIDClaimer(claimer)
+			}
+			mem, err := m.Create(tc.cfg)
 			if err != nil {
 				t.Fatalf("Create memory database: %v", err)
 			}

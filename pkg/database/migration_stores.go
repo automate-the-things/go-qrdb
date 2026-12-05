@@ -41,7 +41,8 @@ func NodeEncryptedStoreDirs(ctx context.Context, m *Manager, walDir string) (peb
 }
 
 // NodeMemoryDatabases names, as "<tenant>/<name>" and sorted, every database
-// this node holds in a memory store: its data lives only in this process, so
+// this node holds in a memory store, including a raft group whose state
+// storage is memory: its data lives only in this process, so
 // anything that closes the database manager erases it. Its catalog record is
 // read the way NodeEncryptedStoreDirs reads it (a database pinned to another
 // node is that node's), and a record naming the memory backend counts even
@@ -64,7 +65,7 @@ func NodeMemoryDatabases(ctx context.Context, m *Manager) ([]string, error) {
 		}
 	}
 	for _, b := range bindings {
-		if b.Backend == BackendMemory {
+		if b.Backend == BackendMemory || (b.Raft != nil && b.Raft.StateStorage == BackendMemory) {
 			add(b.TenantID, b.Database)
 		}
 	}
@@ -74,7 +75,9 @@ func NodeMemoryDatabases(ctx context.Context, m *Manager) ([]string, error) {
 	}
 	local := m.LocalNode()
 	for _, meta := range metas {
-		if meta.Backend != BackendMemory || (meta.OwnerNode != "" && local != "" && meta.OwnerNode != local) {
+		inMemory := meta.Backend == BackendMemory ||
+			(meta.Backend == BackendRaft && meta.Raft != nil && meta.Raft.StateStorage == BackendMemory)
+		if !inMemory || (meta.OwnerNode != "" && local != "" && meta.OwnerNode != local) {
 			continue
 		}
 		add(meta.TenantID, meta.Name)
