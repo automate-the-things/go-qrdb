@@ -17,7 +17,7 @@ package main
 import (
 	"testing"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/auth/abac"
+	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 )
 
 // Every ABACPolicyBinding method refuses with the not-connected error
@@ -25,7 +25,7 @@ import (
 func TestABACPolicyBinding_NotConnected(t *testing.T) {
 	b := NewABACPolicyBinding(testLogger(t), NewConnectionBinding(testLogger(t)))
 
-	_, err := b.Create(&abac.Policy{})
+	_, err := b.Create(&sdk.ABACPolicy{})
 	assertNotConnected(t, err)
 
 	_, err = b.Get("", "p")
@@ -34,7 +34,7 @@ func TestABACPolicyBinding_NotConnected(t *testing.T) {
 	_, err = b.List("")
 	assertNotConnected(t, err)
 
-	_, err = b.Update(&abac.Policy{})
+	_, err = b.Update(&sdk.ABACPolicy{})
 	assertNotConnected(t, err)
 
 	assertNotConnected(t, b.Delete("", "p"))

@@ -17,7 +17,6 @@ package main
 import (
 	"context"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/auth/abac"
 	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
@@ -39,7 +38,7 @@ func NewABACPolicyBinding(log *sdk.ConcreteLogger, conn *ConnectionBinding) *ABA
 }
 
 // Create validates and stores a new policy and returns the stored document.
-func (b *ABACPolicyBinding) Create(policy *abac.Policy) (*abac.Policy, error) {
+func (b *ABACPolicyBinding) Create(policy *sdk.ABACPolicy) (*sdk.ABACPolicy, error) {
 	cl, err := b.conn.loadClient()
 	if err != nil {
 		b.logger.Error("Create failed", "error", err)
@@ -54,7 +53,7 @@ func (b *ABACPolicyBinding) Create(policy *abac.Policy) (*abac.Policy, error) {
 }
 
 // Get returns one stored policy.
-func (b *ABACPolicyBinding) Get(tenantID, name string) (*abac.Policy, error) {
+func (b *ABACPolicyBinding) Get(tenantID, name string) (*sdk.ABACPolicy, error) {
 	cl, err := b.conn.loadClient()
 	if err != nil {
 		b.logger.Error("Get failed", "error", err)
@@ -86,7 +85,7 @@ func (b *ABACPolicyBinding) List(tenantID string) (*transport.ABACPolicyListResp
 }
 
 // Update replaces an existing policy's document and returns the stored one.
-func (b *ABACPolicyBinding) Update(policy *abac.Policy) (*abac.Policy, error) {
+func (b *ABACPolicyBinding) Update(policy *sdk.ABACPolicy) (*sdk.ABACPolicy, error) {
 	cl, err := b.conn.loadClient()
 	if err != nil {
 		b.logger.Error("Update failed", "error", err)
