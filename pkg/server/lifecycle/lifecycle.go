@@ -31,6 +31,7 @@ import (
 	"log/slog"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"sync/atomic"
 	"time"
 
@@ -712,6 +713,9 @@ type Node struct {
 	// nodeLocalAudit is the node-local audit trail alone, before
 	// BuildServices joins it with ReplicatedAudit.
 	nodeLocalAudit audit.AuditLogger
+	// onboardingAudit is the tenant onboarding service's audit wiring
+	// (buildOnboardingAudit).
+	onboardingAudit onboardingAuditWiring
 
 	// Invitations is the invitation self-enrolment service every transport's
 	// users:invite and (unauthenticated) redemption verbs delegate to. Nil
@@ -2336,33 +2340,25 @@ func (n *Node) buildEnrollmentServices(infra Infra, log *slog.Logger) {
 	}
 	n.CertEnrollment = service.NewCertEnrollmentService(n.CertProv, n.User, n.TrustAnchors, enrollmentOpts...)
 	onboardingDeps := service.TenantOnboardingDeps{
-		Tenants:      n.Tenant,
-		Users:        n.User,
-		Roles:        n.Role,
-		Certs:        n.CertProv,
-		Anchors:      n.TrustAnchors,
-		Pending:      n.PendingAdmins,
-		PendingSOs:   n.PendingSOs,
-		PendingAudit: tenantadmin.NewAuditKVStore(certStore),
-		TrustDomain:  infra.ClusterTrustDomain,
-		Logger:       log,
-		Audit:        infra.AuditLogger,
-		AuditPolicy:  infra.AuditFailurePolicy,
-		ClientTrust:  service.ClientTrustRefresherFunc(n.RefreshClientTrust),
+		Tenants:     n.Tenant,
+		Users:       n.User,
+		Roles:       n.Role,
+		Certs:       n.CertProv,
+		Anchors:     n.TrustAnchors,
+		Pending:     n.PendingAdmins,
+		PendingSOs:  n.PendingSOs,
+		TrustDomain: infra.ClusterTrustDomain,
+		Logger:      log,
+		AuditPolicy: infra.AuditFailurePolicy,
+		ClientTrust: service.ClientTrustRefresherFunc(n.RefreshClientTrust),
 
 		SeparationOfDuties: infra.SeparationOfDuties,
 	}
-	// infra.AuditLogger is the node-local trail and the replicated logger
-	// together (BuildServices). The node-local trail takes the onboarding
-	// record at the first attempt, so a retry goes to the replicated logger
-	// alone. A composition with no audit logger has no retry sink either.
-	// The node-local trail goes in on its own as well, so the first attempt
-	// writes each trail separately and a node-local write failure does not
-	// keep a pending record the replicated logger has already taken.
-	if infra.AuditLogger != nil && n.ReplicatedAudit != nil {
-		onboardingDeps.TenantTrail = n.ReplicatedAudit
-		onboardingDeps.LocalTrail = n.nodeLocalAudit
-	}
+	n.onboardingAudit = n.buildOnboardingAudit(infra, certStore)
+	onboardingDeps.PendingAudit = n.onboardingAudit.PendingAudit
+	onboardingDeps.Audit = n.onboardingAudit.Audit
+	onboardingDeps.TenantTrail = n.onboardingAudit.TenantTrail
+	onboardingDeps.LocalTrail = n.onboardingAudit.LocalTrail
 	// The anchor every node verifies a tenant barrier's epoch-1 init statement
 	// against is the first admin onboarding records.
 	if n.BarrierInit != nil {
@@ -2439,6 +2435,201 @@ func (n *Node) buildEnrollmentServices(infra Infra, log *slog.Logger) {
 			})
 		}
 	}
+}
+
+// onboardingAuditWiring is where the tenant onboarding service files its
+// audit records (service.TenantOnboardingDeps).
+type onboardingAuditWiring struct {
+	PendingAudit tenantadmin.AuditStore
+	Audit        audit.AuditLogger
+	TenantTrail  audit.AuditLogger
+	LocalTrail   audit.AuditLogger
+}
+
+// buildOnboardingAudit builds the onboarding service's audit wiring.
+func (n *Node) buildOnboardingAudit(infra Infra, certStore kvstore.KVStore) onboardingAuditWiring {
+	route := onboardingAuditRoute{node: n}
+	w := onboardingAuditWiring{
+		// A strict tenant's pending record names its first admin: it is kept
+		// in the tenant's own home store, never platform storage.
+		PendingAudit: &onboardingPendingStore{
+			route:    route,
+			platform: tenantadmin.NewAuditKVStore(certStore),
+		},
+	}
+	if infra.AuditLogger != nil {
+		// A strict tenant's event never reaches the platform sink (the
+		// node-local trail aggregated with the opt-in replicated trail); it
+		// goes to the tenant's own trail only.
+		w.Audit = &onboardingTrail{route: route, strict: n.TenantTrail, other: infra.AuditLogger}
+	}
+	if infra.AuditLogger != nil && n.ReplicatedAudit != nil {
+		// A strict tenant's event is written to its own trail whether or not
+		// replicated audit is enabled for it (the opt-in gate would drop
+		// it), and never to the node-local trail.
+		w.TenantTrail = &onboardingTrail{route: route, strict: n.TenantTrail, other: n.ReplicatedAudit}
+		w.LocalTrail = &onboardingTrail{route: route, strict: nil, other: n.nodeLocalAudit}
+	}
+	return w
+}
+
+// onboardingAuditRoute decides which tenants' onboarding audit stays inside
+// the tenant: a strict tenant (its own policy or the cluster floor), by the
+// same decision the audit resolver routes by. A tenant whose policy cannot
+// be read is treated as strict, so an unreadable policy never sends an
+// identifying record to platform storage.
+type onboardingAuditRoute struct {
+	node *Node
+}
+
+func (r onboardingAuditRoute) strict(ctx context.Context, tenantID string) bool {
+	if tenantid.IsSystem(tenantID) {
+		return false
+	}
+	lookup := &nodeAuditIsolationLookup{node: r.node}
+	info, err := lookup.GetTenant(ctx, tenantID)
+	if err != nil || info == nil {
+		return true
+	}
+	floor, err := lookup.ClusterIsolationPolicy(ctx)
+	if err != nil {
+		return true
+	}
+	return tenant.EffectiveIsolationPolicy(floor, info.IsolationPolicy) == tenant.ClusterIsolationPolicyStrict
+}
+
+// StrictTenantOnboardingAuditError is returned when a strict tenant's pending
+// onboarding audit record cannot be kept in the tenant's home store (no home,
+// or the home is sealed). The record is refused rather than written to
+// platform storage.
+type StrictTenantOnboardingAuditError struct {
+	TenantID string
+	Err      error
+}
+
+func (e *StrictTenantOnboardingAuditError) Error() string {
+	return "lifecycle: strict tenant " + strconv.Quote(e.TenantID) +
+		"'s onboarding audit record has no home store: " + e.Err.Error()
+}
+
+func (e *StrictTenantOnboardingAuditError) Unwrap() error { return e.Err }
+
+// errNoTenantHome is the cause when a strict tenant does not resolve to a
+// home store.
+var errNoTenantHome = errors.New("the tenant does not resolve to a home store")
+
+// onboardingPendingStore keeps a strict tenant's pending onboarding record in
+// the tenant's home store and every other tenant's on platform storage.
+type onboardingPendingStore struct {
+	route    onboardingAuditRoute
+	platform tenantadmin.AuditStore
+}
+
+var _ tenantadmin.AuditStore = (*onboardingPendingStore)(nil)
+
+func (s *onboardingPendingStore) store(ctx context.Context, tenantID string) (tenantadmin.AuditStore, error) {
+	if !s.route.strict(ctx, tenantID) {
+		return s.platform, nil
+	}
+	resolver := s.route.node.StoreResolver
+	locator, ok := resolver.(tenant.HomeLocator)
+	if !ok || resolver == nil {
+		return nil, &StrictTenantOnboardingAuditError{TenantID: tenantID, Err: errNoTenantHome}
+	}
+	inHome, err := locator.InHome(ctx, tenantID)
+	if err != nil {
+		return nil, &StrictTenantOnboardingAuditError{TenantID: tenantID, Err: err}
+	}
+	if !inHome {
+		return nil, &StrictTenantOnboardingAuditError{TenantID: tenantID, Err: errNoTenantHome}
+	}
+	home, err := resolver.Resolve(ctx, tenantID)
+	if err != nil {
+		return nil, &StrictTenantOnboardingAuditError{TenantID: tenantID, Err: err}
+	}
+	return tenantadmin.NewAuditKVStore(home), nil
+}
+
+func (s *onboardingPendingStore) Create(ctx context.Context, tenantID string, record []byte) error {
+	st, err := s.store(ctx, tenantID)
+	if err != nil {
+		return err
+	}
+	return st.Create(ctx, tenantID, record)
+}
+
+func (s *onboardingPendingStore) Get(ctx context.Context, tenantID string) ([]byte, error) {
+	st, err := s.store(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	return st.Get(ctx, tenantID)
+}
+
+func (s *onboardingPendingStore) Delete(ctx context.Context, tenantID string, read []byte) (bool, error) {
+	st, err := s.store(ctx, tenantID)
+	if err != nil {
+		return false, err
+	}
+	return st.Delete(ctx, tenantID, read)
+}
+
+func (s *onboardingPendingStore) Replace(ctx context.Context, tenantID string, read, next []byte) (bool, error) {
+	st, err := s.store(ctx, tenantID)
+	if err != nil {
+		return false, err
+	}
+	return st.Replace(ctx, tenantID, read, next)
+}
+
+// onboardingTrail routes an onboarding audit event by its tenant: a strict
+// tenant's to strict, every other tenant's to other. A nil sink records
+// nothing for its tenants and reports no trail on Query.
+type onboardingTrail struct {
+	route  onboardingAuditRoute
+	strict audit.AuditLogger
+	other  audit.AuditLogger
+}
+
+var _ audit.AuditLogger = (*onboardingTrail)(nil)
+
+func (t *onboardingTrail) sink(ctx context.Context, tenantID string) audit.AuditLogger {
+	if t.route.strict(ctx, tenantID) {
+		return t.strict
+	}
+	return t.other
+}
+
+func (t *onboardingTrail) Emit(ctx context.Context, ev audit.AuditEvent) error {
+	sink := t.sink(ctx, ev.TenantID)
+	if sink == nil {
+		return nil
+	}
+	return sink.Emit(ctx, ev)
+}
+
+func (t *onboardingTrail) Query(ctx context.Context, f audit.Filter) (*audit.Page, error) {
+	sink := t.sink(ctx, f.TenantID)
+	if sink == nil {
+		return &audit.Page{Total: -1}, nil
+	}
+	return sink.Query(ctx, f)
+}
+
+// Close closes nothing: the sinks are the node's and close with it.
+func (t *onboardingTrail) Close() error { return nil }
+
+// AppendOnceEnabled forwards the onboarding service's append-once question to
+// the sink the tenant's events go to; a sink that does not answer it is
+// treated as append-once.
+func (t *onboardingTrail) AppendOnceEnabled(ctx context.Context, tenantID string) (bool, error) {
+	reporter, ok := t.sink(ctx, tenantID).(interface {
+		AppendOnceEnabled(ctx context.Context, tenantID string) (bool, error)
+	})
+	if !ok {
+		return true, nil
+	}
+	return reporter.AppendOnceEnabled(ctx, tenantID)
 }
 
 // BuildSealServicesOnly constructs the subset of seal-gated services that
