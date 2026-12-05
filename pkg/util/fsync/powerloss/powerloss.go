@@ -649,8 +649,6 @@ func readHandle(h *os.File) ([]byte, error) {
 }
 
 // pageCacheClean reports whether none of h's cached pages is dirty or under
-// writeback.
-// pageCacheClean reports whether none of h's cached pages is dirty or under
 // writeback. known is false when h has no page in this file's cache at all,
 // which is what an overlayfs file shows (its pages are the backing file's),
 // and what a non-empty file whose pages were all evicted shows: either way
