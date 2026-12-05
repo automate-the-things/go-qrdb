@@ -1633,7 +1633,17 @@ func runStart(f *startFlags) (err error) {
 	// it and appends its own (#1777). The data units follow after unseal.
 	bootRestore := f.mode == capabilities.ModeStandalone && f.restoreBackupID != ""
 	units := server.NewStandaloneUnits(nil)
+	var restoreTrail *bootRestoreTrail
 	if bootRestore {
+		// A boot restore that does not complete takes back the trail it
+		// imported, so the same command can be retried. Deferred before
+		// the trail's Close, so it runs after it.
+		trail, err := beginBootRestoreTrail(complianceAuditPath(f.dataDir))
+		if err != nil {
+			return err
+		}
+		restoreTrail = trail
+		defer restoreTrail.undo()
 		if err := bootRestoreAudit(sigCtx, f, units, auditPolicy); err != nil {
 			return err
 		}
@@ -1643,6 +1653,11 @@ func runStart(f *startFlags) (err error) {
 		return err
 	}
 	defer func() { _ = complianceAudit.Close() }()
+	if bootRestore && bootRestoreFault != nil {
+		if err := bootRestoreFault(); err != nil {
+			return err
+		}
+	}
 
 	// System-scope enable-encryption recycles the data plane IN-PROCESS: the
 	// migration handler enqueues onto migrateCh and the boot loop below tears the
@@ -2651,8 +2666,9 @@ func runStart(f *startFlags) (err error) {
 					return err
 				}
 				// The restore ran; an in-process recycle of this body does
-				// not repeat it.
+				// not repeat it, and the trail it imported stays.
 				bootRestore = false
+				restoreTrail.complete()
 			}
 			shardPauser.SetTenants(raftBackendReg, tenantHostReg)
 			// Security review item 4(a): publish the just-built registry to
