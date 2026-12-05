@@ -284,6 +284,16 @@ func (m *Manager) UpdateRaftForTenant(ctx context.Context, name string, raft *Da
 	return m.updateRaft(db, raft)
 }
 
+// UpdateConnectionForTenant updates connection config after verifying tenant
+// ownership. Kept for its caller in pkg/service; unit 2c/7 of #923 removes both.
+func (m *Manager) UpdateConnectionForTenant(ctx context.Context, name string, conn *DatabaseConnectionConfig) error {
+	db, err := m.GetOwned(name, tenant.FromContext(ctx))
+	if err != nil {
+		return err
+	}
+	return m.updateConnection(db, conn)
+}
+
 // UpdateBarrierForTenant updates barrier config after verifying tenant ownership.
 func (m *Manager) UpdateBarrierForTenant(ctx context.Context, name string, barrier *DatabaseBarrierConfig) error {
 	db, err := m.GetOwned(name, tenant.FromContext(ctx))

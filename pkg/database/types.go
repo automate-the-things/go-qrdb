@@ -88,6 +88,11 @@ type DatabaseMode string
 const (
 	// ModeEmbedded runs storage in-process using a local backend.
 	ModeEmbedded DatabaseMode = "embedded"
+
+	// ModeRemote names the remote mode this package no longer accepts
+	// (Validate refuses it). Kept for sdk/go, which re-exports it; unit 7f
+	// of #923 removes it together with that caller.
+	ModeRemote DatabaseMode = "remote"
 )
 
 // validModes is the set of recognized database modes, used for O(1) lookup.
@@ -354,6 +359,25 @@ func (b *DatabaseBarrierConfig) Validate() error {
 	return nil
 }
 
+// DatabaseConnectionConfig holds connection settings for a remote database.
+// Kept for its callers in pkg/service and pkg/api/dbwire; unit 2c/7 of #923
+// removes it together with them (docs/plans/923.md "### Sub-units").
+type DatabaseConnectionConfig struct {
+	Transport string `yaml:"transport" json:"transport"` // "unix", "grpc", "rest", "quic"
+	Address   string `yaml:"address"   json:"address"`
+	CAFile    string `yaml:"caFile"    json:"caFile,omitempty"`
+	CertFile  string `yaml:"certFile"  json:"certFile,omitempty"`
+	KeyFile   string `yaml:"keyFile"   json:"keyFile,omitempty"`
+}
+
+// Validate checks that connection config has required fields.
+func (c *DatabaseConnectionConfig) Validate() error {
+	if strings.TrimSpace(c.Transport) == "" || strings.TrimSpace(c.Address) == "" {
+		return &ConnectionRequiredError{}
+	}
+	return nil
+}
+
 // ---------------------------------------------------------------------------
 // Status types
 // ---------------------------------------------------------------------------
@@ -508,7 +532,10 @@ type DatabaseConfig struct {
 	DedicatedWAL bool                   `yaml:"dedicated_wal,omitempty" json:"dedicated_wal,omitempty"`
 	Raft         *DatabaseRaftConfig    `yaml:"raft"                    json:"raft,omitempty"`
 	Barrier      *DatabaseBarrierConfig `yaml:"barrier"                 json:"barrier,omitempty"`
-	SQL          *SQLConfig             `yaml:"sql"                     json:"sql,omitempty"`
+	// Connection is kept for UpdateConnection's callers; unit 2c/7 of #923
+	// removes it together with them.
+	Connection *DatabaseConnectionConfig `yaml:"connection"              json:"connection,omitempty"`
+	SQL        *SQLConfig                `yaml:"sql"                     json:"sql,omitempty"`
 }
 
 // Directory names a volume-isolated tenant's own Raft host keeps under
@@ -679,7 +706,10 @@ type DatabaseMeta struct {
 	DedicatedWAL   bool                   `json:"dedicated_wal,omitempty"`
 	Raft           *DatabaseRaftConfig    `json:"raft,omitempty"`
 	Barrier        *DatabaseBarrierConfig `json:"barrier,omitempty"`
-	SQL            *SQLConfig             `json:"sql,omitempty"`
+	// Connection is kept for UpdateConnection's callers; unit 2c/7 of #923
+	// removes it together with them.
+	Connection *DatabaseConnectionConfig `json:"connection,omitempty"`
+	SQL        *SQLConfig                `json:"sql,omitempty"`
 
 	// Dropping is true from the moment Manager.Drop fences this database
 	// (step 0, before it reclaims the keyspace) until the drop finishes and
@@ -742,8 +772,11 @@ type DatabaseInfo struct {
 	DedicatedWAL bool                   `json:"dedicated_wal,omitempty"` // only raft mode
 	Raft         *DatabaseRaftConfig    `json:"raft,omitempty"`
 	Barrier      *DatabaseBarrierConfig `json:"barrier,omitempty"`
-	SQL          *SQLConfig             `json:"sql,omitempty"`
-	Compaction   *compaction.Policy     `json:"compaction,omitempty"`
+	// Connection is kept for pkg/api/dbwire, which reads it; unit 2c/7 of
+	// #923 removes it together with that reader.
+	Connection *DatabaseConnectionConfig `json:"connection,omitempty"`
+	SQL        *SQLConfig                `json:"sql,omitempty"`
+	Compaction *compaction.Policy        `json:"compaction,omitempty"`
 	// CompactionUnavailable reports that the database's store could not be
 	// read for its scheduled-compaction policy, so Compaction is unknown --
 	// not off. The rest of the information stands.
