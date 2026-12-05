@@ -6,7 +6,7 @@
   revoking one grant, and granting privileges (GRANT), all through the SQL
   engine's privilege catalog (docs/sql/user.md). Revoking and granting both
   confirm first: the first privilege statement on a database switches it to
-  default-deny for tenant accounts.
+  default-deny for tenant accounts, permanently (REVOKE never undoes it).
 -->
 <script lang="ts">
   import type { Client, SQLGrantRequest, SQLPrivilege, SQLTableInfo } from "@qrdb/sdk";
@@ -76,10 +76,9 @@
     const req: SQLGrantRequest = {
       grantee: formGrantee.trim(),
       privileges: picked,
-      columns: columnsText
-        .split(",")
-        .map((c) => c.trim())
-        .filter((c) => c !== ""),
+      // Blank entries are kept, not dropped, so askGrant refuses them: a
+      // dropped entry would widen a column grant to the table or database.
+      columns: columnsText.trim() === "" ? [] : columnsText.split(",").map((c) => c.trim()),
       withGrantOption,
     };
     return table ? { ...req, table } : req;
@@ -143,6 +142,10 @@
     }
     if (req.privileges.length === 0) {
       formError = "Pick at least one privilege.";
+      return;
+    }
+    if (req.columns?.some((c) => c === "")) {
+      formError = "Columns has an empty entry: name each column, separated by commas, or clear the field.";
       return;
     }
     if ((req.columns?.length ?? 0) > 0 && !req.table) {
@@ -289,7 +292,7 @@
 <ConfirmDialog
   bind:open={grantOpen}
   title="Grant privileges"
-  message={`Run ${preview}. If this is the first privilege statement on ${database}, the database switches to default-deny: tenant accounts with no grant lose access to it.`}
+  message={`Run ${preview}. If this is the first privilege statement on ${database}, the database switches to default-deny for good: tenant accounts with no grant lose access to it. This change is permanent: REVOKE does not undo it, and nothing returns the database to unrestricted.`}
   confirmLabel="Grant"
   busy={grantBusy}
   onconfirm={confirmGrant}
