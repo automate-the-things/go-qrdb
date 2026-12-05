@@ -60,17 +60,24 @@ func (s *pebbleSnapshot) Get(key []byte) ([]byte, error) {
 		return nil, &storage.SnapshotError{Op: "get", Err: err}
 	}
 
+	var result []byte
 	value, closer, err := s.snap.Get(key)
+	if err == nil {
+		result = make([]byte, len(value))
+		copy(result, value)
+		_ = closer.Close()
+	}
+	// A read that straddles the seal returns neither its value nor whether
+	// the key was found.
+	if sealErr := s.store.sealedAfterRead(result); sealErr != nil {
+		return nil, &storage.SnapshotError{Op: "get", Err: sealErr}
+	}
 	if err != nil {
 		if errors.Is(err, pebble.ErrNotFound) {
 			return nil, nil
 		}
 		return nil, &storage.SnapshotError{Op: "get", Err: err}
 	}
-	defer func() { _ = closer.Close() }()
-
-	result := make([]byte, len(value))
-	copy(result, value)
 	return result, nil
 }
 
