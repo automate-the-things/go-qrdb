@@ -276,6 +276,16 @@ type StandaloneShardDatabases interface {
 // keys a database's prefixes apply to: SelectionKey maps a stored key to
 // its logical key (false for a record of no single key), so a restore that
 // names databases keeps the records it selects.
+// StandaloneShardFloors is a shard part over an MVCC store whose database
+// selection carries the compaction floors covering the selected prefixes.
+// FloorPrefix reports whether a record the part returned is such a floor,
+// and the prefix it covers: a database-selective restore keeps a floor
+// whose prefix sits under the restored selection, and the part's WriteKeys
+// stages it never below the target's own floor.
+type StandaloneShardFloors interface {
+	FloorPrefix(stored []byte) ([]byte, bool)
+}
+
 type StandaloneShardKeys interface {
 	SelectionKey(stored []byte) ([]byte, bool)
 }
@@ -931,6 +941,16 @@ func writeShardRecords(ctx context.Context, src StandaloneUnitSource, records []
 			// the selected keys and their leases are kept below.
 			table = append(table, lease.Record{Key: k, Value: v})
 			continue
+		}
+		if fl, ok := src.Shard.(StandaloneShardFloors); ok && prefixes != nil {
+			// A compaction floor names no database: it travels when the
+			// prefix it covers sits under the selection.
+			if covered, isFloor := fl.FloorPrefix(k); isFloor {
+				if hasAnyKeyPrefix(covered, prefixes) {
+					kvs = append(kvs, ShardKeyValue{Key: k, Value: v})
+				}
+				continue
+			}
 		}
 		if prefixes != nil {
 			key, ok := k, true

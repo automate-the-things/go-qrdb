@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/mvcc"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
@@ -144,15 +145,21 @@ func (p *sharedStorePin) Close() error { return p.snap.Close() }
 
 func (p sharedStorePart) readFrom(ctx context.Context, r storage.Reader, prefixes [][]byte) ([]service.ShardKeyValue, error) {
 	own := TenantStorePrefixes(p.tenantID)
+	selects := func(key []byte) bool { return hasPrefix(key, own) && hasPrefix(key, prefixes) }
 	it := r.NewIterator(&storage.IteratorOptions{})
 	defer func() { _ = it.Close() }()
 	var out []service.ShardKeyValue
+	var table []lease.Record
 	for ok := it.SeekToFirst(); ok && it.Valid(); ok = it.Next() {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
+		if lease.IsTableKey(it.Key()) {
+			table = append(table, lease.Record{Key: bytes.Clone(it.Key()), Value: bytes.Clone(it.Value())})
+			continue
+		}
 		key, sel := mvcc.StoredSelectionKey(it.Key())
-		if !sel || !hasPrefix(key, own) || !hasPrefix(key, prefixes) {
+		if !sel || !selects(key) {
 			continue
 		}
 		out = append(out, service.ShardKeyValue{
@@ -163,35 +170,101 @@ func (p sharedStorePart) readFrom(ctx context.Context, r storage.Reader, prefixe
 	if err := it.Error(); err != nil {
 		return nil, err
 	}
+	// The node's lease table and compaction floors name no tenant: the
+	// bindings of the tenant's selected keys and the leases they name, and
+	// the floors covering its selected prefixes, travel with its records,
+	// so a restore holds and expires those leases and refuses a read below
+	// those floors as the source does.
+	for _, rec := range lease.SelectRecords(table, selects) {
+		out = append(out, service.ShardKeyValue{Key: rec.Key, Value: rec.Value})
+	}
+	if p.watermark != nil && p.watermark.Floors != nil {
+		var covered [][]byte
+		for _, sel := range prefixes {
+			if hasPrefix(sel, own) {
+				covered = append(covered, sel)
+			}
+		}
+		emit := func(key, value []byte) {
+			out = append(out, service.ShardKeyValue{Key: bytes.Clone(key), Value: bytes.Clone(value)})
+		}
+		if err := p.watermark.Floors(r, covered, emit); err != nil {
+			return nil, err
+		}
+	}
 	return out, nil
 }
 
 // WriteKeys writes kvs into the shared store in one batch, refusing a
 // record outside the tenant's prefixes, and raises the engine's revision
-// counter over them.
+// counter over them. Lease-table records join the node's lease table under
+// new ids (every record's lease reference follows its lease), and a
+// compaction floor is staged never below the floor the node holds; the
+// running engine takes both up on reload.
 func (p sharedStorePart) WriteKeys(ctx context.Context, kvs []service.ShardKeyValue) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	own := TenantStorePrefixes(p.tenantID)
+	outside := fmt.Errorf("shared store part of tenant %s: record outside the tenant's namespace", p.tenantID)
 	batch := p.store.Batch()
 	defer func() { _ = batch.Close() }()
-	var highest int64
+	var table []lease.Record
 	for _, kv := range kvs {
+		if lease.IsTableKey(kv.Key) {
+			table = append(table, lease.Record{Key: kv.Key, Value: kv.Value})
+		}
+	}
+	// Only the bindings of the tenant's keys and the leases they name are
+	// the tenant's to restore.
+	selected := lease.SelectRecords(table, func(key []byte) bool { return hasPrefix(key, own) })
+	if len(selected) != len(table) {
+		_ = batch.Rollback()
+		return outside
+	}
+	remap, err := lease.StageSelectedIDs(p.store, batch, selected)
+	if err != nil {
+		_ = batch.Rollback()
+		return err
+	}
+	rebind := lease.Rebind(remap)
+	var highest int64
+	var written [][]byte
+	for _, kv := range kvs {
+		if lease.IsTableKey(kv.Key) {
+			continue
+		}
+		if prefix, ok := floorPrefix(kv.Key); ok {
+			if !hasPrefix(prefix, own) || p.watermark == nil || p.watermark.StageFloor == nil {
+				_ = batch.Rollback()
+				return outside
+			}
+			if _, err := p.watermark.StageFloor(p.store, batch, kv.Key, kv.Value); err != nil {
+				_ = batch.Rollback()
+				return err
+			}
+			continue
+		}
 		key, sel := mvcc.StoredSelectionKey(kv.Key)
 		if !sel || !hasPrefix(key, own) {
 			_ = batch.Rollback()
-			return fmt.Errorf("shared store part of tenant %s: record outside the tenant's namespace", p.tenantID)
+			return outside
 		}
 		if p.watermark != nil && p.watermark.Of != nil {
 			if rev, ok := p.watermark.Of(kv.Key, kv.Value); ok && rev > highest {
 				highest = rev
 			}
 		}
-		if err := batch.Set(kv.Key, kv.Value); err != nil {
+		val, err := mvcc.RebindStoredLease(kv.Key, kv.Value, rebind)
+		if err != nil {
 			_ = batch.Rollback()
 			return err
 		}
+		if err := batch.Set(kv.Key, val); err != nil {
+			_ = batch.Rollback()
+			return err
+		}
+		written = append(written, append([]byte(nil), kv.Key...))
 	}
 	if p.watermark != nil && p.watermark.Stage != nil {
 		if err := p.watermark.Stage(p.store, batch, highest); err != nil {
@@ -203,14 +276,17 @@ func (p sharedStorePart) WriteKeys(ctx context.Context, kvs []service.ShardKeyVa
 		return err
 	}
 	if p.written != nil {
-		for _, kv := range kvs {
-			*p.written = append(*p.written, append([]byte(nil), kv.Key...))
-		}
+		*p.written = append(*p.written, written...)
 	}
 	if p.watermark != nil && p.watermark.Reload != nil {
 		return p.watermark.Reload()
 	}
 	return nil
+}
+
+// FloorPrefix implements service.StandaloneShardFloors.
+func (p sharedStorePart) FloorPrefix(stored []byte) ([]byte, bool) {
+	return floorPrefix(stored)
 }
 
 // SelectionKey implements service.StandaloneShardKeys.
