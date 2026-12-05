@@ -468,6 +468,10 @@ webTest.describe("Admin form error regression — web mode REST 409", () => {
       });
 
       // Seed the list endpoint so the page loads cleanly.
+      // The Tenants page also reads the deleted-tenants list (#1891).
+      await page.route("**/v1/tenants/deleted/list**", (route) =>
+        route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ tombstones: [] }) }),
+      );
       await page.route("**/v1/tenants/list", (route) => {
         void route.fulfill({
           status: 200,
