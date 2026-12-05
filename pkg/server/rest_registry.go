@@ -623,11 +623,9 @@ func (r *restServiceRegistry) applyQuota(svcs *DatabaseServices, tenantID string
 	}
 	if out.Transaction != nil {
 		tx := newQuotaTransactionService(out.Transaction, r.accountant, tenantID, limit)
-		if svcs.KV != nil {
-			// The pre-quota KV reads a transactional delete's prior value,
-			// so the delete credits its bytes back.
-			tx.prior = svcs.KV
-		}
+		// A transactional delete credits the bytes it removed, read in
+		// the same transaction.
+		tx.credit = true
 		out.Transaction = tx
 	}
 	// TimeSeries and Vector engines write independent tenant payload (data
