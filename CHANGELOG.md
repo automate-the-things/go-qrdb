@@ -13,9 +13,14 @@ are not reconstructed here — their history is in the git log.
 
 ## [Unreleased]
 
+### Security
+
+- **A closed volume tenant Host stays closed until an explicit re-attach (#1912).** Since #1906 a Host close leaves the tenant key in memory, so the pool-seal store close, the tenant teardown runtime close and the move-source close now fence the tenant while its barrier is unsealed: a request gets the typed `ErrTenantFenced` in place of a rebuilt Host on a pool being locked, a tenant being torn down or a move's source directory. The move's reopen (`Attach`) lifts the fence; a sealed barrier is not fenced, its unseal re-opens it as before.
+
 ### Changed
 
 - The desktop app adds observers, transfers shard leadership, starts and stops shards and reads replica state hashes (#1839). `AdminBinding` gains `AddObserver`, `TransferLeadership`, `StartShard`, `StopShard` and `StateHashes` on the active connection, embedded or remote, so the cluster Members and Topology views work as they do in the browser; a transport without the capability is refused with `CapabilityUnsupportedError`.
+- **The system admin reads another tenant's roles and users (#1768).** The read-only `roles:read:cross`, `roles:list:cross`, `users:read:cross` and `users:list:cross`, granted to the system admin only, list and get an `operator-access` tenant's roles and users on every transport; a strict tenant (the default on every FIPS node) is refused with `CrossTenantIsolationError`. Each cross read is recorded in the platform trail with the principal and the target tenant, and an admitted read whose record cannot be written is refused. There is no cross-tenant role or user write.
 - The SDK refuses a request whose SO or user PIN was consumed (wiped to all
   zero bytes by an earlier call) client-side, before any I/O, with the typed
   `sdk.ConsumedPINError` naming the method and which PIN, on every transport
