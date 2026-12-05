@@ -100,6 +100,45 @@ func TestClusterSeal_LapsedLeaseIsUnconfirmedNotSealed(t *testing.T) {
 	}
 }
 
+// TestNodeSealProbe_CarriesBarrierUnconfirmed: on a clustered node the
+// sealed-window probe is the barrier's probe wrapped by NodeSealProbe. A
+// barrier that reports closed only because the node cannot confirm its state
+// (the release admission still pending) stays unconfirmed through the wrap, so
+// every listener refuses with the retryable "not yet confirmed" refusal, not
+// "sealed". A barrier that is really sealed still reads sealed, and a cluster
+// seal that cannot confirm its state does not turn it into unconfirmed.
+func TestNodeSealProbe_CarriesBarrierUnconfirmed(t *testing.T) {
+	m, clock := newLapsingMonitor(t)
+
+	pending := NodeSealProbe(&stateProbe{sealed: true, unconfirmed: true}, m)
+	if sealed, unconfirmed := sealedwindow.Sample(pending); !sealed || !unconfirmed {
+		t.Fatalf("release pending: SealState = (%v, %v), want closed and unconfirmed", sealed, unconfirmed)
+	}
+	srv := &Server{opts: serverOptions{clusterSeal: m, sealedWindowProbe: pending}}
+	err := srv.nodeRefusal()
+	if _, ok := errors.AsType[*clusterseal.SealStateUnconfirmedError](err); !ok {
+		t.Fatalf("release pending: nodeRefusal = %v, want *clusterseal.SealStateUnconfirmedError", err)
+	}
+
+	sealedBarrier := NodeSealProbe(&stateProbe{sealed: true}, m)
+	if sealed, unconfirmed := sealedwindow.Sample(sealedBarrier); !sealed || unconfirmed {
+		t.Fatalf("sealed barrier: SealState = (%v, %v), want sealed", sealed, unconfirmed)
+	}
+
+	open := NodeSealProbe(&stateProbe{}, m)
+	if sealed, unconfirmed := sealedwindow.Sample(open); sealed || unconfirmed {
+		t.Fatalf("open barrier: SealState = (%v, %v), want serving", sealed, unconfirmed)
+	}
+
+	clock.advance(lapseLease + time.Second)
+	if sealed, unconfirmed := sealedwindow.Sample(sealedBarrier); !sealed || unconfirmed {
+		t.Fatalf("sealed barrier, lapsed lease: SealState = (%v, %v), want sealed", sealed, unconfirmed)
+	}
+	if sealed, unconfirmed := sealedwindow.Sample(pending); !sealed || !unconfirmed {
+		t.Fatalf("release pending, lapsed lease: SealState = (%v, %v), want closed and unconfirmed", sealed, unconfirmed)
+	}
+}
+
 // TestClusterSeal_LapsedLeaseOverSealedBarrierIsSealed: a sealed node
 // barrier is SEALED whatever the lease says; the unconfirmed state never
 // hides a seal the node can see.
