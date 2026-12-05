@@ -105,11 +105,19 @@ describe('WailsClient recovery keys', () => {
         await expect(new WailsClient().seal.recoveryStatus()).resolves.toEqual({ hasKeys: false });
     });
 
-    it('calls DeleteRecoveryKeys', async () => {
+    it('passes the SO PIN to DeleteRecoveryKeys', async () => {
+        const del = vi.fn<BindingFn>(async () => undefined);
+        installSealBinding({ DeleteRecoveryKeys: del });
+
+        await new WailsClient().seal.deleteRecoveryKeys('SO123');
+        expect(del).toHaveBeenCalledWith('SO123');
+    });
+
+    it('passes an empty PIN to DeleteRecoveryKeys when none is given', async () => {
         const del = vi.fn<BindingFn>(async () => undefined);
         installSealBinding({ DeleteRecoveryKeys: del });
 
         await new WailsClient().seal.deleteRecoveryKeys();
-        expect(del).toHaveBeenCalledWith();
+        expect(del).toHaveBeenCalledWith('');
     });
 });

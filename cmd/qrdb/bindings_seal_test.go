@@ -439,6 +439,57 @@ func TestSealBinding_ChangePassphrase_RequiresSOPIN(t *testing.T) {
 	}
 }
 
+// TestSealBinding_GenerateRecoveryKeys_BindsSOPIN proves the generation PIN
+// reaches the call context, where the REST and MCP transports read the
+// X-QRDB-SO-PIN header their authorization gate checks; the request field
+// alone leaves a remote SO-dual-factor server refusing the call.
+func TestSealBinding_GenerateRecoveryKeys_BindsSOPIN(t *testing.T) {
+	var gotPIN string
+	var bound bool
+	svc := &mockBarrierService{
+		genRecoveryKeysFn: func(ctx context.Context, threshold int, _ seal.FactorPolicy) (*service.RecoveryKeysInfo, error) {
+			soPIN, ok, err := transport.SOPINFromContext(ctx)
+			gotPIN, bound = string(soPIN), ok
+			return &service.RecoveryKeysInfo{ShareCount: 3, Threshold: threshold, Total: 3}, err
+		},
+	}
+	b := newSealTestBinding(t, svc, embedded.WithPINBackend(pintest.NewSOPINBackend(t)))
+
+	res, err := b.GenerateRecoveryKeys(2, "", pintest.ThrottledSOPIN)
+	if err != nil {
+		t.Fatalf("GenerateRecoveryKeys: %v", err)
+	}
+	if !bound || gotPIN != pintest.ThrottledSOPIN {
+		t.Fatalf("context SO PIN = %q (bound %v), want the SO PIN", gotPIN, bound)
+	}
+	if res.Threshold != 2 || res.Total != 3 {
+		t.Fatalf("result = %d of %d, want 2 of 3", res.Threshold, res.Total)
+	}
+}
+
+// TestSealBinding_DeleteRecoveryKeys_BindsSOPIN proves the deletion PIN
+// reaches the call context: DELETE /v1/barrier/recovery is
+// SealGenerateRecovery, so the SO dual factor gates it as it gates generation.
+func TestSealBinding_DeleteRecoveryKeys_BindsSOPIN(t *testing.T) {
+	var gotPIN string
+	var bound bool
+	svc := &mockBarrierService{
+		deleteRecoveryFn: func(ctx context.Context) error {
+			soPIN, ok, err := transport.SOPINFromContext(ctx)
+			gotPIN, bound = string(soPIN), ok
+			return err
+		},
+	}
+	b := newSealTestBinding(t, svc)
+
+	if err := b.DeleteRecoveryKeys(pintest.ThrottledSOPIN); err != nil {
+		t.Fatalf("DeleteRecoveryKeys: %v", err)
+	}
+	if !bound || gotPIN != pintest.ThrottledSOPIN {
+		t.Fatalf("context SO PIN = %q (bound %v), want the SO PIN", gotPIN, bound)
+	}
+}
+
 func TestSealBinding_ChangePassphrase_ServiceError(t *testing.T) {
 	svc := &mockBarrierService{
 		changePassphraseFn: func(context.Context, []byte, []byte) error { return errBarrierTest },

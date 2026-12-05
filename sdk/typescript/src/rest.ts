@@ -2692,23 +2692,42 @@ export class RestClient implements Client {
                 this.ensureConnected();
                 // The handler reads threshold, policy and so_pin from the
                 // body; an empty policy or PIN is omitted, as the Go client's
-                // omitempty does. The response is share-free.
+                // omitempty does. The PIN goes twice, as the Go REST client
+                // sends it: the SO middleware reads X-QRDB-SO-PIN, the
+                // handler's own SO gate the body's so_pin. The response is
+                // share-free.
                 const payload: Record<string, unknown> = { threshold: req.threshold };
                 if (req.policy) payload.policy = req.policy;
-                if (req.soPin) payload.so_pin = req.soPin;
-                return this.fetchSecretJSON<RecoveryKeysInfo>('/v1/barrier/recovery/generate',
-                    { method: 'POST', ...jsonBody(payload) },
-                    Boolean(req.soPin),
-                );
+                if (!req.soPin) {
+                    return this.fetchJSON<RecoveryKeysInfo>('/v1/barrier/recovery/generate',
+                        { method: 'POST', ...jsonBody(payload) });
+                }
+                payload.so_pin = req.soPin;
+                const body = jsonBody(payload);
+                return this.fetchSecretJSON<RecoveryKeysInfo>('/v1/barrier/recovery/generate', {
+                    method: 'POST',
+                    ...body,
+                    headers: { ...(body.headers as Record<string, string>), 'X-QRDB-SO-PIN': req.soPin },
+                });
             },
             recoveryStatus: async (): Promise<RecoveryKeyStatus> => {
                 this.ensureConnected();
                 const resp = await this.fetchJSON<{ readonly hasKeys?: boolean }>('/v1/barrier/recovery/status');
                 return { hasKeys: resp.hasKeys === true };
             },
-            deleteRecoveryKeys: async (): Promise<void> => {
+            deleteRecoveryKeys: async (soPin?: string): Promise<void> => {
                 this.ensureConnected();
-                await this.fetchVoid('/v1/barrier/recovery', { method: 'DELETE' });
+                // Deletion is seal:generate_recovery, so the SO middleware
+                // gates it on X-QRDB-SO-PIN as it gates generation; the PIN
+                // goes only over https and never follows a redirect.
+                if (soPin === undefined || soPin === '') {
+                    await this.fetchVoid('/v1/barrier/recovery', { method: 'DELETE' });
+                    return;
+                }
+                await this.fetchSecretVoid('/v1/barrier/recovery', {
+                    method: 'DELETE',
+                    headers: { 'X-QRDB-SO-PIN': soPin },
+                });
             },
         };
     }

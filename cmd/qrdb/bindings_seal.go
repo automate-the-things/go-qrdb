@@ -231,12 +231,21 @@ func (b *SealBinding) GenerateRecoveryKeys(threshold int, policy, soPin string) 
 		b.logger.Error("GenerateRecoveryKeys failed", "error", err)
 		return nil, err
 	}
+	// The PIN goes in both carriers: bound to the context, where the network
+	// transports read the SO factor their authorization gate checks, and in
+	// the request, where the handler's own SO gate reads it.
+	ctx, release, err := transport.WithSOPIN(context.Background(), []byte(soPin))
+	if err != nil {
+		b.logger.Error("GenerateRecoveryKeys failed", "error", err)
+		return nil, err
+	}
+	defer release()
 	req := &transport.BarrierGenerateRecoveryKeysRequest{
 		Threshold: threshold,
 		Policy:    policy,
 		SOPin:     transport.Secret(soPin),
 	}
-	res, err := cl.Barrier().BarrierGenerateRecoveryKeys(context.Background(), req)
+	res, err := cl.Barrier().BarrierGenerateRecoveryKeys(ctx, req)
 	if err != nil {
 		b.logger.Error("GenerateRecoveryKeys failed", "error", err)
 		return nil, err
@@ -262,15 +271,24 @@ func (b *SealBinding) RecoveryStatus() (*transport.BarrierHasRecoveryKeysRespons
 }
 
 // DeleteRecoveryKeys deletes the system barrier's recovery key; the
-// recovery holders' shares stop working.
-func (b *SealBinding) DeleteRecoveryKeys() error {
+// recovery holders' shares stop working. soPin is the Security Officer PIN
+// the SO dual factor requires of the deletion.
+func (b *SealBinding) DeleteRecoveryKeys(soPin string) error {
 	b.logger.Debug("DeleteRecoveryKeys called")
 	cl, err := b.conn.loadClient()
 	if err != nil {
 		b.logger.Error("DeleteRecoveryKeys failed", "error", err)
 		return err
 	}
-	if err := cl.Barrier().BarrierDeleteRecoveryKeys(context.Background()); err != nil {
+	// Deletion is SealGenerateRecovery too: the transport carries the bound
+	// PIN as the SO factor its authorization gate checks.
+	ctx, release, err := transport.WithSOPIN(context.Background(), []byte(soPin))
+	if err != nil {
+		b.logger.Error("DeleteRecoveryKeys failed", "error", err)
+		return err
+	}
+	defer release()
+	if err := cl.Barrier().BarrierDeleteRecoveryKeys(ctx); err != nil {
 		b.logger.Error("DeleteRecoveryKeys failed", "error", err)
 		return err
 	}
