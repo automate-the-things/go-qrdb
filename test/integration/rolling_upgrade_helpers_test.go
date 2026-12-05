@@ -296,8 +296,20 @@ func probeKeyMatches(applied, want string) bool {
 // applied as OpUpgradeProbe: the gated command replicated to every member.
 func awaitProbeApplied(t *testing.T, c *upgradeCluster, keys []string) {
 	t.Helper()
+	members := make([]int, len(c.logs))
+	for i := range members {
+		members[i] = i
+	}
+	awaitProbeAppliedOn(t, c, members, keys)
+}
+
+// awaitProbeAppliedOn waits until each listed member's log shows every key
+// applied as OpUpgradeProbe, for a write made while another member is down.
+func awaitProbeAppliedOn(t *testing.T, c *upgradeCluster, members []int, keys []string) {
+	t.Helper()
 	deadline := time.Now().Add(60 * time.Second)
-	for i, l := range c.logs {
+	for _, i := range members {
+		l := c.logs[i]
 		var missing []string
 		if !pollUntil(time.Until(deadline), 200*time.Millisecond, func() bool {
 			applied := probeAppliedKeys(l.String())
