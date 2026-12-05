@@ -214,3 +214,14 @@ func validateDeletableTenantID(id string) error {
 	}
 	return reservedTenantIDReason(id)
 }
+
+// ValidateTenantID refuses an id a caller outside this package may not act
+// inside: an unusable shape (ValidateTenantIDShape) or a reserved id
+// (system, default, a holder profile, a leading "_" or any ":"), with NO
+// internal-call bypass. It is the DELETE policy's check, exported for
+// callers that mint tenant-bound authority (sdk/go/node TenantServiceContext).
+// Returns a *InvalidTenantIDError, *InvalidTenantIDCharError or
+// *ReservedTenantIDError.
+func ValidateTenantID(id string) error {
+	return validateDeletableTenantID(id)
+}

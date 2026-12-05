@@ -14,6 +14,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"syscall"
+	"time"
 )
 
 // MoveReconciler advances every tenant move's journal one node step at a
@@ -28,6 +29,14 @@ type MoveReconciler struct {
 	logger      *slog.Logger
 	transitions MoveTransitionRecorder
 	nodes       MoveNodeSource
+	// transient classifies a settle error as its shard electing a leader
+	// or its leader moving (WithMoveSettleTransient); nil counts every
+	// settle error.
+	transient func(error) bool
+	// transientBudget bounds how long a settle that keeps failing on
+	// leadership-transient errors waits uncounted (#1932).
+	transientBudget time.Duration
+	now             func() time.Time
 }
 
 // MoveNodeSource lists the move node IDs of a tenant's current replicas.
@@ -59,6 +68,28 @@ func WithMoveStepAttempts(n int) MoveReconcilerOption {
 	}
 }
 
+// DefaultMoveSettleTransientBudget is how long a settle that keeps failing
+// on leadership-transient errors waits, uncounted, before its next such
+// error counts against the step's attempts (#1932). A replica restart
+// re-elects the tenant's shards within seconds; each window that runs out
+// counts one attempt, so a settle that never finishes still aborts after
+// about maxAttempts windows.
+const DefaultMoveSettleTransientBudget = 30 * time.Second
+
+// WithMoveSettleTransient sets the classifier of leadership-transient
+// settle errors (the caller passes service.LeadershipTransient, which this
+// package cannot import) and the window such errors wait uncounted; a
+// budget <= 0 keeps DefaultMoveSettleTransientBudget. Without it every
+// settle error counts against the step's attempts.
+func WithMoveSettleTransient(classify func(error) bool, budget time.Duration) MoveReconcilerOption {
+	return func(r *MoveReconciler) {
+		r.transient = classify
+		if budget > 0 {
+			r.transientBudget = budget
+		}
+	}
+}
+
 // WithMoveReconcilerLogger sets the reconciler's logger. A nil logger is
 // ignored.
 func WithMoveReconcilerLogger(l *slog.Logger) MoveReconcilerOption {
@@ -80,10 +111,12 @@ func NewMoveReconciler(cat *Catalog, runner MoveStepRunner, opts ...MoveReconcil
 		return nil, &InvalidCatalogDependencyError{Reason: "nil MoveStepRunner"}
 	}
 	r := &MoveReconciler{
-		cat:         cat,
-		runner:      runner,
-		maxAttempts: DefaultMoveStepAttempts,
-		logger:      cat.logger,
+		cat:             cat,
+		runner:          runner,
+		maxAttempts:     DefaultMoveStepAttempts,
+		logger:          cat.logger,
+		transientBudget: DefaultMoveSettleTransientBudget,
+		now:             time.Now,
 	}
 	for _, opt := range opts {
 		opt(r)
@@ -429,6 +462,11 @@ func (r *MoveReconciler) settleAndRelease(ctx context.Context, settler MoveStepS
 					slog.String("phase", step.Phase), slog.String("reason", reason))
 				return nil
 			}
+			if waits, waitErr := r.settleWaitsOnLeadership(ctx, step, err); waitErr != nil {
+				return errors.Join(err, waitErr)
+			} else if waits {
+				return nil
+			}
 			r.logger.Warn("volume: settling the move step failed; it stays granted and is retried",
 				slog.String("tenant", step.TenantID), slog.String("node", step.NodeID),
 				slog.String("phase", step.Phase), slog.Int("attempt", step.Attempt),
@@ -449,6 +487,38 @@ func (r *MoveReconciler) settleAndRelease(ctx context.Context, settler MoveStepS
 	}
 	_, err := r.cat.ReleaseMoveStep(ctx, step.TenantID, step.NodeID)
 	return err
+}
+
+// settleWaitsOnLeadership reports whether a settle that failed with err
+// waits, uncounted, for its shard's leader: err is leadership-transient (a
+// shard still electing after a replica restart, #1932) and the step has
+// waited less than transientBudget. The wait is recorded in the journal
+// under one fixed reason, so the journal's UpdatedAt marks when it began
+// and the window survives this node's restart; once the window has run out
+// the error counts as usual, and the next transient error opens a new one.
+// It also reports true when recording the wait found the step cancelled:
+// the step has left this node, as on the sealed path.
+func (r *MoveReconciler) settleWaitsOnLeadership(ctx context.Context, step MoveStep, err error) (bool, error) {
+	if r.transient == nil || !r.transient(err) {
+		return false, nil
+	}
+	reason := "move " + step.Phase + " step waiting: shard leader election"
+	m, waitErr := r.cat.WaitSettleStep(ctx, step.TenantID, step.NodeID, reason)
+	if waitErr != nil {
+		return false, waitErr
+	}
+	if m == nil || !m.StepSettling || m.StepNode != step.NodeID {
+		return true, nil
+	}
+	waited := r.now().Sub(m.UpdatedAt)
+	if m.Error == reason && waited < r.transientBudget {
+		r.logger.Info("volume: move step settle waits for its shard's leader",
+			slog.String("tenant", step.TenantID), slog.String("node", step.NodeID),
+			slog.String("phase", step.Phase), slog.Duration("waited", waited),
+			slog.String("error", err.Error()))
+		return true, nil
+	}
+	return false, nil
 }
 
 // stepRecorded reports whether the journal holds nodeID's step as recorded

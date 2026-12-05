@@ -253,6 +253,14 @@ func TestClientWaitForSettingsTimeout(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("timeout waiting for connection")
 	}
+	// Since quic-go v0.66.0, Accept can return before the handshake is
+	// complete. The client's control stream arrives only after its
+	// handshake completed, so once it is here the dial is waiting for
+	// SETTINGS when its context is cancelled.
+	acceptCtx, acceptCancel := context.WithTimeout(context.Background(), time.Second)
+	defer acceptCancel()
+	_, err = serverConn.AcceptUniStream(acceptCtx)
+	require.NoError(t, err)
 
 	cancel(assert.AnError)
 
