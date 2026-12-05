@@ -143,6 +143,16 @@ func (s *MVCCStateMachine) ImportStoredRecords(ctx context.Context, records []St
 		if lease.IsTableKey(r.Key) {
 			continue
 		}
+		// A compaction floor the records carry is staged never below the
+		// floor this store holds for that prefix, so an import cannot reopen
+		// history compacted here; ReloadRevision takes it up.
+		handled, err := mvcc.StageCompactionFloor(s.storage, batch, r.Key, r.Value)
+		if err != nil {
+			return &WriteError{Err: err}
+		}
+		if handled {
+			continue
+		}
 		if rev, ok := mvcc.StoredRevision(r.Key, r.Value); ok && rev > highest {
 			highest = rev
 		}

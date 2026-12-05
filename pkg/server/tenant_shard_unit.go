@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -68,6 +69,66 @@ func selectLeaseRecords(recs []store.StoredRecord, selects func(key []byte) bool
 		out = append(out, store.StoredRecord{Key: r.Key, Value: r.Value})
 	}
 	return out
+}
+
+// isFloorKey reports whether stored is a compaction floor record's key.
+func isFloorKey(stored []byte) bool {
+	_, err := mvcc.DecodeCompactionFloorKey(stored)
+	return err == nil
+}
+
+// selectFloorRecords keeps recs' records that are no compaction floor and,
+// of the floors, those covering prefixes, as mvcc.SelectionFloors selects
+// them from a store: a floor under a selected prefix as it is, and a floor
+// over one as a floor of that prefix.
+func selectFloorRecords(recs []store.StoredRecord, prefixes [][]byte) ([]store.StoredRecord, error) {
+	floors := make(map[string]int64)
+	raise := func(prefix []byte, rev int64) {
+		if rev > floors[string(prefix)] {
+			floors[string(prefix)] = rev
+		}
+	}
+	out := recs[:0]
+	for _, r := range recs {
+		prefix, err := mvcc.DecodeCompactionFloorKey(r.Key)
+		if err != nil {
+			out = append(out, r)
+			continue
+		}
+		rev, err := mvcc.DecodeRevision(r.Value)
+		if err != nil {
+			return nil, err
+		}
+		for _, sel := range prefixes {
+			switch {
+			case bytes.HasPrefix(prefix, sel):
+				raise(prefix, rev)
+			case bytes.HasPrefix(sel, prefix):
+				raise(sel, rev)
+			}
+		}
+	}
+	keys := make([]string, 0, len(floors))
+	for p := range floors {
+		keys = append(keys, p)
+	}
+	sort.Strings(keys)
+	for _, p := range keys {
+		out = append(out, store.StoredRecord{Key: mvcc.CompactionFloorKey([]byte(p)), Value: mvcc.EncodeRevision(floors[p])})
+	}
+	return out, nil
+}
+
+// floorPrefix is service.StandaloneShardFloors for a part over an MVCC
+// store: the prefix a compaction floor record covers.
+func floorPrefix(stored []byte) ([]byte, bool) {
+	prefix, err := mvcc.DecodeCompactionFloorKey(stored)
+	return prefix, err == nil
+}
+
+// FloorPrefix implements service.StandaloneShardFloors.
+func (u *TenantShardUnit) FloorPrefix(stored []byte) ([]byte, bool) {
+	return floorPrefix(stored)
 }
 
 // PinExport pins the tenant shard's state for a capture: its stored
@@ -202,7 +263,7 @@ func (u *TenantShardUnit) readPrefixes(ctx context.Context, prefixes [][]byte, r
 		}
 	}
 	recs, err := read(ctx, func(stored []byte) bool {
-		if lease.IsTableKey(stored) {
+		if lease.IsTableKey(stored) || isFloorKey(stored) {
 			return true
 		}
 		key, ok := mvcc.StoredSelectionKey(stored)
@@ -214,6 +275,13 @@ func (u *TenantShardUnit) readPrefixes(ctx context.Context, prefixes [][]byte, r
 	// The lease table names no database: only the bindings of the
 	// selected keys and the leases they name travel with them.
 	recs = selectLeaseRecords(recs, func(key []byte) bool { return hasPrefix(key, prefixes) })
+	// Nor does a compaction floor: the floors covering the selected
+	// prefixes travel, so a restore refuses a read below them as the
+	// source does.
+	recs, err = selectFloorRecords(recs, prefixes)
+	if err != nil {
+		return nil, &TenantHostError{TenantID: u.tenantID, Op: "read databases", Err: err}
+	}
 	out := make([]service.ShardKeyValue, len(recs))
 	for i, r := range recs {
 		out[i] = service.ShardKeyValue{Key: r.Key, Value: r.Value}
