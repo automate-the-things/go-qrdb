@@ -393,18 +393,6 @@ func TestTenantBarrierUnseal_SeveralNodesFanOut(t *testing.T) {
 	}
 }
 
-func TestTenantBarrierUnseal_OneNodeUnsealsServerNode(t *testing.T) {
-	r := newUnsealRecorder([]tenant.BarrierNode{unreachableOnEvery("n1:7000")}, nil)
-	out, err := runCLI(tenantRootOver(r.svc)(), context.Background(),
-		"tenant", "barrier-unseal", "--id", "acme", "--key", base64.StdEncoding.EncodeToString([]byte("credential")))
-	if err != nil {
-		t.Fatalf("barrier-unseal: %v", err)
-	}
-	if r.statuses != 1 || len(r.unseals) != 1 || string(r.unseals[0]) != "credential" || !strings.Contains(out, "OK") {
-		t.Fatalf("%d statuses, unseals %q, output %q; want --server's node unsealed", r.statuses, r.unseals, out)
-	}
-}
-
 // TestTenantBarrierUnseal_UnreadableNodesRefuses pins that a status whose
 // serving set could not be read makes barrier-unseal and barrier-init fail
 // without sending to any node: an empty, unreadable list is not a

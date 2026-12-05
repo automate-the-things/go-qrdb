@@ -799,8 +799,9 @@ func newTenantBarrierUnsealCmd() *cobra.Command {
 			"A barrier served by several nodes holds its own key on each. The unseal reads\n" +
 			"the nodes from --server's barrier status and is sent to every one of them,\n" +
 			"over --server's transport (rest, grpc, quic or mcp) at the endpoint each node\n" +
-			"publishes, with one result printed per node. A barrier served by one node is\n" +
-			"unsealed on --server's node.",
+			"publishes, with one result printed per node, even when one node serves it:\n" +
+			"that node need not be --server's. A standalone node's barrier is unsealed on\n" +
+			"--server's node over any transport.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if keyFlag == "" {
@@ -827,7 +828,22 @@ func newTenantBarrierUnsealCmd() *cobra.Command {
 			if status.NodesUnreadable {
 				return &TenantServingNodesUnknownError{Command: "barrier-unseal", TenantID: tenantID}
 			}
-			if len(status.Nodes) > 1 {
+			// A serving set of one is not --server's node by default: a
+			// node that does not host the tenant answers the status with
+			// the one that does, and unsealing --server's node would leave
+			// that one sealed. The member is reached at the endpoint it
+			// publishes, as each member of a larger set is.
+			if len(status.Nodes) == 1 {
+				if t := serverTransport(cmd); servingAddresses[t] == nil {
+					return &InvalidArgError{
+						Arg: "--transport",
+						Reason: "a barrier served by cluster node " + status.Nodes[0].Node +
+							" is unsealed at the endpoint that node publishes, over rest, grpc, quic or mcp; " +
+							t + " reaches only the local node",
+					}
+				}
+			}
+			if len(status.Nodes) > 0 {
 				return runOnServingNodes(cmd, status.Nodes, "the barrier unseal", sendToServingNodes, barrierUnseal(req))
 			}
 
