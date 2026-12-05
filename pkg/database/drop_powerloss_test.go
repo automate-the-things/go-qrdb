@@ -17,9 +17,11 @@ import (
 // under root, which the recorder images.
 type dropPowerLossLayout struct {
 	root, node, catalog, app, other string
+	// backend is the store backend of both databases.
+	backend database.BackendType
 }
 
-func newDropPowerLossLayout(t *testing.T) dropPowerLossLayout {
+func newDropPowerLossLayout(t *testing.T, backend database.BackendType) dropPowerLossLayout {
 	root := filepath.Join(t.TempDir(), "root")
 	return dropPowerLossLayout{
 		root:    root,
@@ -27,6 +29,7 @@ func newDropPowerLossLayout(t *testing.T) dropPowerLossLayout {
 		catalog: filepath.Join(root, "catalog.json"),
 		app:     filepath.Join(root, "app-data"),
 		other:   filepath.Join(root, "other-data"),
+		backend: backend,
 	}
 }
 
@@ -51,12 +54,15 @@ func (l dropPowerLossLayout) seed(t *testing.T) {
 }
 
 func (l dropPowerLossLayout) appConfig() database.DatabaseConfig {
-	return database.DropCrashConfigForTest(l.app, false)
+	cfg := database.DropCrashConfigForTest(l.app, false)
+	cfg.Backend = l.backend
+	return cfg
 }
 
 func (l dropPowerLossLayout) otherConfig() database.DatabaseConfig {
 	cfg := database.DropCrashConfigForTest(l.other, false)
 	cfg.Name = "other"
+	cfg.Backend = l.backend
 	return cfg
 }
 
@@ -109,9 +115,19 @@ func storeEntries(t *testing.T, dir string) []string {
 // restarted: an image that lost any entry of the dropped store holds its
 // record fenced or deleted, a restart then completes the drop, and an image
 // that holds the record unfenced holds the store whole with its acknowledged
-// key. The database beside it keeps its key in every image.
+// key. The database beside it keeps its key in every image. It runs on the
+// pebble and the file backend: the file store syncs through filesys.Default,
+// which the recorder replaces, so its writes and removals are cut points too.
 func TestDrop_PowerLoss_FenceDurableBeforeFirstRemove(t *testing.T) {
-	base := newDropPowerLossLayout(t)
+	for _, backend := range []database.BackendType{database.BackendPebble, database.BackendFile} {
+		t.Run(string(backend), func(t *testing.T) {
+			testDropPowerLossFenceDurable(t, backend)
+		})
+	}
+}
+
+func testDropPowerLossFenceDurable(t *testing.T, backend database.BackendType) {
+	base := newDropPowerLossLayout(t, backend)
 	base.seed(t)
 	whole := storeEntries(t, base.app)
 	before, total, _ := base.dropUnderRecorder(t, filepath.Join(t.TempDir(), "image"), 0)
@@ -129,7 +145,7 @@ func TestDrop_PowerLoss_FenceDurableBeforeFirstRemove(t *testing.T) {
 	for cut := before + 1; cut <= total; cut++ {
 		for _, image := range images {
 			t.Run(fmt.Sprintf("cut-%d/%s", cut, image.name), func(t *testing.T) {
-				l := newDropPowerLossLayout(t)
+				l := newDropPowerLossLayout(t, backend)
 				l.seed(t)
 				imageDir := filepath.Join(t.TempDir(), "image")
 				_, _, atDrop := l.dropUnderRecorder(t, imageDir, cut)
