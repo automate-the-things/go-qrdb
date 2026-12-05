@@ -151,7 +151,7 @@ func newTenantHost(ctx context.Context, tenantID, dataRoot string, tb *seal.Tena
 	// when it is routed through the very barrier the Host was given, matched
 	// by pointer identity, so both get this one pointer.
 	barrier := &ownerSealedBarrier{tb.Barrier().EpochBarrier()}
-	walDB, err := waldb.Open(hostCfg.WALDir, waldb.WithBarrier(barrier), waldb.WithMetrics(database.NewRaftMetrics(
+	walDB, err := database.OpenWAL(hostCfg.WALDir, waldb.WithBarrier(barrier), waldb.WithMetrics(database.NewRaftMetrics(
 		syncwatch.WithLogger(logger),
 		syncwatch.WithAttrs(slog.String("tenant", tenantID), slog.String("wal_dir", hostCfg.WALDir)),
 	)))
