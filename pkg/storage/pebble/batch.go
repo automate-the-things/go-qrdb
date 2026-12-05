@@ -16,6 +16,7 @@ package pebble
 
 import (
 	"errors"
+	"reflect"
 	"sync"
 	"sync/atomic"
 
@@ -82,9 +83,70 @@ var ErrBorrowedBatch = errors.New("pebble: staged batch is committed by its owne
 // ErrBorrowedBatch, and Close leaves b open. A caller holding one admission
 // across its whole effect stages every write under it this way, so a gate
 // close cannot split the effect into a committed part and a refused part.
+// A batch over another database (or one whose database cannot be told) is
+// refused: every method of the returned batch fails with ErrForeignBatch.
 func (s *PebbleStorage) Stage(b *pebble.Batch) storage.Batch {
+	if !s.owns(b) {
+		return foreignBatch{}
+	}
 	return &pebbleBatch{store: s, batch: b, borrowed: true}
 }
+
+// ErrForeignBatch is the refusal of a batch Stage was handed that is not
+// over the staging store's database: its reads would see another database's
+// data past this store's seal check, and its writes would land there.
+var ErrForeignBatch = errors.New("pebble: staged batch belongs to another database")
+
+// owns reports whether b is a batch over s's database. Pebble keeps a
+// batch's database in an unexported field, so the binding is read through
+// reflection; a batch whose database cannot be read (nil, a zero Batch, a
+// Pebble whose Batch no longer carries the field) is not s's, so Stage
+// refuses it rather than trust it.
+func (s *PebbleStorage) owns(b *pebble.Batch) bool {
+	if b == nil || s.db == nil {
+		return false
+	}
+	f := reflect.ValueOf(b).Elem().FieldByName("db")
+	if !f.IsValid() || f.Kind() != reflect.Pointer || f.IsNil() {
+		return false
+	}
+	return f.Pointer() == reflect.ValueOf(s.db).Pointer()
+}
+
+// foreignBatch is the batch Stage returns for a batch over another
+// database: every method refuses with ErrForeignBatch, and Close leaves the
+// caller's batch alone.
+type foreignBatch struct{}
+
+var _ storage.Batch = foreignBatch{}
+
+func foreignErr(op string) error { return &storage.BatchError{Op: op, Err: ErrForeignBatch} }
+
+// Get refuses.
+func (foreignBatch) Get([]byte) ([]byte, error) { return nil, foreignErr("get") }
+
+// NewIterator returns an invalid iterator reporting the refusal.
+func (foreignBatch) NewIterator(*storage.IteratorOptions) storage.Iterator {
+	return &pebbleIterator{err: foreignErr("iterate")}
+}
+
+// Set refuses.
+func (foreignBatch) Set(_, _ []byte) error { return foreignErr("set") }
+
+// Delete refuses.
+func (foreignBatch) Delete([]byte) error { return foreignErr("delete") }
+
+// DeleteRange refuses.
+func (foreignBatch) DeleteRange(_, _ []byte) error { return foreignErr("delete_range") }
+
+// Commit refuses.
+func (foreignBatch) Commit() error { return foreignErr("commit") }
+
+// Rollback refuses.
+func (foreignBatch) Rollback() error { return foreignErr("rollback") }
+
+// Close does nothing: the caller owns the batch it handed Stage.
+func (foreignBatch) Close() error { return nil }
 
 // storeClosed reports whether the parent store has been closed. It is only
 // reached from a batch that is itself still open, and every such batch came
