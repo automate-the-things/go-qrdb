@@ -86,7 +86,13 @@ func admittedHomeFixture(t *testing.T, admission HomeAdmission) (*homeFixture, k
 // namespaced store above delegates them rather than refusing them itself.
 func homeStoreOps(t *testing.T, store kvstore.KVStore) map[string]func() error {
 	t.Helper()
-	ctx := context.Background()
+	return homeStoreOpsWithContext(context.Background(), t, store)
+}
+
+// homeStoreOpsWithContext is homeStoreOps with every operation made under
+// ctx, so a ContextHomeAdmission can be shown the operation's own context.
+func homeStoreOpsWithContext(ctx context.Context, t *testing.T, store kvstore.KVStore) map[string]func() error {
+	t.Helper()
 	atomicStore, ok := store.(kvstore.AtomicKVStore)
 	if !ok {
 		t.Fatal("an admitted home store must keep the barrier's atomic capability")
