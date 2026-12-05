@@ -216,7 +216,6 @@ func parseLogPrefix(k []byte) (id LogID, prefix []byte, ok bool) {
 	return id, k[:len(LogTablePrefix)+off], true
 }
 
-// descriptorKey returns the key of id's descriptor record.
 // onceKey returns the key of id's once-marker for key: AppendAuditOnce
 // records it in the same batch as the event it guards, so a later command
 // carrying the same key appends nothing.
@@ -224,6 +223,7 @@ func onceKey(id LogID, key string) []byte {
 	return append(append(logPrefix(id), 'o', '/'), key...)
 }
 
+// descriptorKey returns the key of id's descriptor record.
 func descriptorKey(id LogID) []byte {
 	return append(logPrefix(id), 'd')
 }
