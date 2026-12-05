@@ -1386,12 +1386,11 @@ export class WailsClient implements Client {
         };
     }
 
-    /**
-     * A user's authentication factors through the desktop AuthFactorBinding,
-     * which speaks the Go transport auth-factor JSON with user_id tagged
-     * `,string` so a Snowflake above 2^53 keeps every digit. Get, Rotate and
-     * Relabel resolve to the record itself.
-     */
+    // A user's authentication factors through the desktop AuthFactorBinding,
+    // which speaks the Go transport auth-factor JSON with user_id tagged
+    // `,string` so a Snowflake above 2^53 keeps every digit. Get, Rotate and
+    // Relabel resolve to the record itself.
+    /** @inheritdoc */
     get authFactors(): UserAuthFactorClient {
         const b = wrapBindings(getBindings().main.AuthFactorBinding);
         return {
