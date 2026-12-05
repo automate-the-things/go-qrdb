@@ -299,13 +299,16 @@ func TestHandleJoinRequest_ZeroReplicaIDSkipsAdvertising(t *testing.T) {
 // already signed and admitted is still returned, since the operator's
 // member add simply surfaces the same refusal it always would with no
 // advertiser configured at all.
-func TestHandleJoinRequest_AdvertiserFailureDoesNotRefuseTheJoin(t *testing.T) {
+func TestHandleJoinRequest_AdvertiserFailureWithholdsTheLeaf(t *testing.T) {
+	t.Cleanup(func(b time.Duration) func() { return func() { joinAdvertiseBackoff = b } }(joinAdvertiseBackoff))
+	joinAdvertiseBackoff = time.Millisecond
+
 	provider := newTestClusterCAProvider(t)
 	store := kvstore.NewMemoryKVStore()
 	nodeURI := spiffe.NodeURI(testTrustDomain, "10.0.0.7:63001")
 	token := mintTestJoinToken(t, store, "10.0.0.7:63001")
 
-	_, csrDER := buildMatchingJoinCSR(t, nodeURI)
+	nodeKey, csrDER := buildMatchingJoinCSR(t, nodeURI)
 
 	adv := &fakeFeatureAdvertiser{err: errors.New("advertisement store unavailable")}
 	resp := HandleJoinRequest(context.Background(), provider, store, testTrustDomain, &JoinRequest{
@@ -314,14 +317,113 @@ func TestHandleJoinRequest_AdvertiserFailureDoesNotRefuseTheJoin(t *testing.T) {
 		NodeURI:   nodeURI,
 		ReplicaID: 7,
 	}, adv)
-	if resp.Error != "" {
-		t.Fatalf("HandleJoinRequest refused: %s", resp.Error)
+	if resp.Error != "join request could not be processed" || len(resp.CertPEM) != 0 {
+		t.Fatalf("response = %+v; want the generic refusal and no certificate (an enrolled joiner with no advertisement can never be added)", resp)
 	}
-	if len(resp.CertPEM) == 0 {
-		t.Fatal("expected a certificate despite the advertiser failing")
+	if adv.callCount() != joinAdvertiseAttempts {
+		t.Fatalf("AdvertiseJoiner calls = %d, want %d (retried before rolling back)", adv.callCount(), joinAdvertiseAttempts)
+	}
+
+	// The admission was rolled back: a new token for the same identity
+	// joins, and this time is advertised.
+	retryToken := mintTestJoinToken(t, store, "10.0.0.7:63001")
+	retryCSRDER, err := buildJoinCSR(nodeKey, nodeURI)
+	if err != nil {
+		t.Fatalf("buildJoinCSR (retry): %v", err)
+	}
+	good := &fakeFeatureAdvertiser{}
+	resp2 := HandleJoinRequest(context.Background(), provider, store, testTrustDomain, &JoinRequest{
+		Token:     retryToken,
+		CSRDER:    retryCSRDER,
+		NodeURI:   nodeURI,
+		ReplicaID: 7,
+	}, good)
+	if resp2.Error != "" || len(resp2.CertPEM) == 0 {
+		t.Fatalf("retry after the rolled-back admission = %+v; want a leaf", resp2)
+	}
+	if good.callCount() != 1 {
+		t.Fatalf("retry AdvertiseJoiner calls = %d, want 1", good.callCount())
+	}
+}
+
+// flakyFeatureAdvertiser fails its first failures calls, then succeeds.
+type flakyFeatureAdvertiser struct {
+	mu       sync.Mutex
+	calls    int
+	failures int
+}
+
+func (f *flakyFeatureAdvertiser) AdvertiseJoiner(context.Context, uint64, string, []string, string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	if f.calls <= f.failures {
+		return errors.New("transient advertisement failure")
+	}
+	return nil
+}
+
+func TestHandleJoinRequest_TransientAdvertiserFailureIsRetried(t *testing.T) {
+	t.Cleanup(func(b time.Duration) func() { return func() { joinAdvertiseBackoff = b } }(joinAdvertiseBackoff))
+	joinAdvertiseBackoff = time.Millisecond
+
+	provider := newTestClusterCAProvider(t)
+	store := kvstore.NewMemoryKVStore()
+	nodeURI := spiffe.NodeURI(testTrustDomain, "10.0.0.8:63001")
+	token := mintTestJoinToken(t, store, "10.0.0.8:63001")
+	_, csrDER := buildMatchingJoinCSR(t, nodeURI)
+
+	adv := &flakyFeatureAdvertiser{failures: joinAdvertiseAttempts - 1}
+	resp := HandleJoinRequest(context.Background(), provider, store, testTrustDomain, &JoinRequest{
+		Token:     token,
+		CSRDER:    csrDER,
+		NodeURI:   nodeURI,
+		ReplicaID: 8,
+	}, adv)
+	if resp.Error != "" || len(resp.CertPEM) == 0 {
+		t.Fatalf("response = %+v; want a leaf once the advertisement lands", resp)
+	}
+	if adv.calls != joinAdvertiseAttempts {
+		t.Fatalf("AdvertiseJoiner calls = %d, want %d", adv.calls, joinAdvertiseAttempts)
+	}
+}
+
+func TestAdvertiseJoinerWithRetry_StopsWhenTheContextEnds(t *testing.T) {
+	t.Cleanup(func(b time.Duration) func() { return func() { joinAdvertiseBackoff = b } }(joinAdvertiseBackoff))
+	joinAdvertiseBackoff = time.Hour
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	adv := &fakeFeatureAdvertiser{err: errors.New("down")}
+	err := advertiseJoinerWithRetry(ctx, adv, 9, "10.0.0.9:63001", nil, "")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v; want it to carry context.Canceled", err)
 	}
 	if adv.callCount() != 1 {
-		t.Fatalf("AdvertiseJoiner calls = %d, want 1", adv.callCount())
+		t.Fatalf("calls = %d, want 1", adv.callCount())
+	}
+}
+
+func TestRollbackJoinIdentityAdmission_LeavesAnotherLeafsAdmission(t *testing.T) {
+	ctx := context.Background()
+	store := kvstore.NewMemoryKVStore()
+	nodeURI := spiffe.NodeURI(testTrustDomain, "node-rollback")
+	reserved, pending, err := ReserveJoinIdentity(ctx, store, nodeURI, 0)
+	if err != nil || !reserved {
+		t.Fatalf("ReserveJoinIdentity = %v, %v", reserved, err)
+	}
+	notAfter := time.Now().Add(time.Hour).Truncate(time.Second)
+	if err := PromoteJoinIdentityAdmitted(ctx, store, nodeURI, pending, notAfter, "serial-a"); err != nil {
+		t.Fatalf("PromoteJoinIdentityAdmitted: %v", err)
+	}
+
+	deleted, err := rollbackJoinIdentityAdmission(ctx, store, nodeURI, notAfter, "serial-b")
+	if err != nil || deleted {
+		t.Fatalf("rollback of another leaf = %v, %v; want false, nil", deleted, err)
+	}
+	deleted, err = rollbackJoinIdentityAdmission(ctx, store, nodeURI, notAfter, "serial-a")
+	if err != nil || !deleted {
+		t.Fatalf("rollback of its own leaf = %v, %v; want true, nil", deleted, err)
 	}
 }
 
