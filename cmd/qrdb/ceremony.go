@@ -71,7 +71,7 @@ func newCeremonyStatusCmd() *cobra.Command {
 func newCeremonySignCSRCmd() *cobra.Command {
 	var (
 		username string
-		soPin    string
+		soPin    pinInput
 		csrFile  string
 		role     string
 	)
@@ -79,17 +79,26 @@ func newCeremonySignCSRCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "sign-csr",
 		Short: "Sign a certificate signing request",
-		Long:  "Submit a CSR file for signing during or after the ceremony.",
-		Args:  cobra.NoArgs,
+		Long: `Submit a CSR file for signing during or after the ceremony.
+
+The Security Officer PIN is required and never comes from argv: on a
+terminal it is prompted for without echo; otherwise pass --so-pin-file PATH
+(a regular file owned by you, mode 0600 or stricter) or --so-pin-stdin.`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			csrData, err := os.ReadFile(csrFile)
 			if err != nil {
 				return &FileReadError{Path: csrFile, Err: err}
 			}
+			pin, err := readPIN(cmd, &soPin, pinRequired)
+			if err != nil {
+				return err
+			}
+			defer pin.Wipe()
 
 			resp, err := client.Ceremony().CeremonySignCSR(cmd.Context(), &transport.SignCSRInitRequest{
 				Username: username,
-				SOPin:    transport.Secret(soPin),
+				SOPin:    pin,
 				CSRPEM:   string(csrData),
 				Role:     role,
 			})
@@ -110,11 +119,10 @@ func newCeremonySignCSRCmd() *cobra.Command {
 	}
 
 	cmd.Flags().StringVar(&username, "username", "", "Officer username")
-	cmd.Flags().StringVar(&soPin, "so-pin", "", "Security officer PIN")
+	bindPINInput(cmd, &soPin, "so-pin", PINNameSO)
 	cmd.Flags().StringVar(&csrFile, "csr-file", "", "Path to the CSR PEM file")
 	cmd.Flags().StringVar(&role, "role", "", "Role for the signed certificate")
 	_ = cmd.MarkFlagRequired("username")
-	_ = cmd.MarkFlagRequired("so-pin")
 	_ = cmd.MarkFlagRequired("csr-file")
 	_ = cmd.MarkFlagRequired("role")
 

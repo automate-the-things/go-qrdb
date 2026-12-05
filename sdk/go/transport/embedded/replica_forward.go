@@ -85,9 +85,15 @@ type forwardingScope struct {
 // carries its certificate (forward.CallerAssertion.Carry), and the receiving
 // node verifies it again -- chain, lifetime, revocation, principal -- and
 // attributes the request to it, never to the configured caller. Every other
-// call is forwarded as the configured caller, as before.
+// call is forwarded as the configured caller, except a tenant service
+// ceremony (auth.IsTenantServiceCeremony): it is never forwarded, so a
+// follower cannot hand its call to the leader under the configured caller (or
+// the system principal); it is refused with *auth.CeremonyOperationRefusedError.
 func (f *replicaForwarding) callerFor(ctx context.Context) (*auth.Identity, error) {
 	if id := auth.IdentityFromContext(ctx); id != nil {
+		if auth.IsTenantServiceCeremony(id) {
+			return nil, &auth.CeremonyOperationRefusedError{Method: "forward to the leader"}
+		}
 		if _, delegated := auth.DelegationOf(id); delegated {
 			return id, nil
 		}

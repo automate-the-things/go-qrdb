@@ -130,7 +130,7 @@ func testOperatorTLSHolderOverProtocol(t *testing.T, node *multiProtoNode, proto
 	// therefore answers, ahead of ErrCANotInitialized, on every transport.
 	csrSvc, _ := generateOfficerCSR(t, workDir, "svc-"+proto.name)
 	out, err = runCLIProto(t, node, proto, "ceremony", "sign-csr", "--username", "svc-"+proto.name,
-		"--so-pin", harnessSOPIN, "--csr-file", csrSvc, "--role", "custodian")
+		"--so-pin-file", pinFile(t, harnessSOPIN), "--csr-file", csrSvc, "--role", "custodian")
 	if err == nil || !strings.Contains(out, "sign-csr requires the enrolling state") {
 		t.Fatalf("[%s] ceremony sign-csr: err = %v, want the enrolling-state refusal\noutput: %s", proto.name, err, out)
 	}
