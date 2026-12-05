@@ -240,7 +240,8 @@ func (f *ReplicaForwarder) forwardAdminWrite(ctx context.Context, fullMethod str
 	// The deadline covers the leader lookup too: it reads the member
 	// records from the system shard, and a read that does not complete
 	// would otherwise hold this call open for as long as the caller waits.
-	fctx, cancel := context.WithTimeout(ctx, f.cfg.ForwardTimeout())
+	// It allows the leader's own wait for the shard to elect.
+	fctx, cancel := context.WithTimeout(ctx, f.cfg.LeaderForwardTimeout())
 	defer cancel()
 	member, found, err := f.cfg.Locator.MemberByAddress(fctx, leaderAddr)
 	if err != nil || !found {

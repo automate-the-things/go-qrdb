@@ -220,8 +220,8 @@ func (f *FrameForwarder) ForwardToLeader(ctx context.Context, caller *auth.Ident
 	// The deadline covers the leader lookup too: it reads the member
 	// records from the system shard, and a read that does not complete
 	// would otherwise hold this handler -- and the caller -- open with no
-	// bound at all.
-	fctx, cancel := context.WithTimeout(ctx, f.cfg.ForwardTimeout())
+	// bound at all. It allows the leader's own wait for the shard to elect.
+	fctx, cancel := context.WithTimeout(ctx, f.cfg.LeaderForwardTimeout())
 	defer cancel()
 	member, found, err := f.cfg.Locator.MemberByAddress(fctx, leaderAddr)
 	if err != nil || !found {

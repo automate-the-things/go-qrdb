@@ -241,7 +241,8 @@ func (f *replicaForwarder) forwardToLeader(ctx context.Context, req mcpgo.CallTo
 	// The deadline covers the leader lookup too: it reads the member
 	// records from the system shard, and a read that does not complete
 	// would otherwise hold this call open for as long as the caller waits.
-	ctx, cancel := context.WithTimeout(ctx, f.cfg.ForwardTimeout())
+	// It allows the leader's own wait for the shard to elect.
+	ctx, cancel := context.WithTimeout(ctx, f.cfg.LeaderForwardTimeout())
 	defer cancel()
 	member, found, merr := f.cfg.Locator.MemberByAddress(ctx, leaderAddr)
 	if merr != nil || !found {
