@@ -721,15 +721,16 @@ func (m *Manager) openMeta(key dbKey, meta DatabaseMeta) (*Database, error) {
 			slog.String("name", name),
 			slog.String("backend", string(cfg.Backend)))
 	}
+	if err := m.validateDataDir(key.tenant, name, meta.DataDir); err != nil {
+		return nil, err
+	}
 	// A sealed node refuses a store outside the seal barrier when it reopens
 	// a record as when it creates one (create): a record written before the
 	// node was sealed, or by another node, must not open an unencrypted-at-
-	// rest store here. OpenAll logs the refusal and opens the rest.
+	// rest store here. It is registered refused, not skipped, so it is
+	// listed and droppable like any record this node does not serve.
 	if m.sealedNode && cfg.Backend == BackendObjstore {
-		return nil, &SealedNodeBackendError{Name: name, Backend: cfg.Backend}
-	}
-	if err := m.validateDataDir(key.tenant, name, meta.DataDir); err != nil {
-		return nil, err
+		return m.registerRefused(key, cfg, dataDir, meta, &SealedNodeBackendError{Name: name, Backend: cfg.Backend}), nil
 	}
 	// A record this node does not serve -- an object-storage database with
 	// no owning node, on a clustered node -- is registered without opening
