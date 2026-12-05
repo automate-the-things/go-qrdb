@@ -48,7 +48,10 @@ func TestHandleJoinRequest_RefusesVersionGapBeforeTokenConsumed(t *testing.T) {
 		t.Fatalf("buildJoinCSR: %v", err)
 	}
 
-	for _, peer := range []string{"0.60.0-alpha", ""} {
+	// A gap, an empty announcement and a development joiner: the Dev
+	// exemption is the local binary's only, so a released member refuses
+	// a dev joiner like any other non-adjacent release.
+	for _, peer := range []string{"0.60.0-alpha", "", release.Dev} {
 		resp := HandleJoinRequest(context.Background(), provider, store, testTrustDomain, &JoinRequest{
 			Token: token, CSRDER: csrDER, ReleaseVersion: peer,
 		}, nil)
