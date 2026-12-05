@@ -3,6 +3,7 @@ package featuregate
 import (
 	"context"
 	"errors"
+	"strconv"
 	"testing"
 	"time"
 
@@ -210,8 +211,13 @@ func TestProposeBound_AmbiguousAddStaysFenced(t *testing.T) {
 		t.Fatal("a closed Gate proposed a bound add")
 		return never, ambiguous
 	}), &closedErr)
+	assert.Equal(t, uint64(systemShard), closedErr.ShardID)
+	assert.Contains(t, closedErr.Error(), "gate closed", "the refusal does not say the gate is closed")
+	assert.Contains(t, closedErr.Error(), strconv.FormatUint(systemShard, 10), "the refusal does not name the shard")
 	require.True(t, g.proposeMu.TryLock(), "a closed Gate kept the proposal lock")
 	g.proposeMu.Unlock()
+	require.PanicsWithValue(t, "featuregate: unlock of unlocked proposal lock", g.proposeMu.Unlock,
+		"unlocking a free proposal lock did not panic")
 }
 
 // TestProposeBound_WaiterObservesItsContext: while an ambiguous add holds
@@ -298,6 +304,30 @@ func TestProposeBound_PassesTheGateStop(t *testing.T) {
 	default:
 		t.Fatal("an unfenced proposal's stop was open")
 	}
+}
+
+// An unbound proposal whose caller has already given up is not proposed: the
+// context's error is returned and the proposal function is never called, on
+// the system shard and on a dedicated one alike.
+func TestProposeBound_UnboundProposalObservesACancelledContext(t *testing.T) {
+	g := newGate(t, threeNodes())
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, shard := range []uint64{systemShard, dedicatedShard} {
+		err := g.ProposeBound(ctx, shard, ConfigBinding{}, func(<-chan struct{}) (<-chan struct{}, error) {
+			t.Fatalf("shard %d: a cancelled unbound add was proposed", shard)
+			return nil, nil
+		})
+		require.ErrorIs(t, err, context.Canceled, "shard %d", shard)
+	}
+}
+
+// A Gate configured without a refresh interval refreshes at the default one
+// rather than spinning or never refreshing.
+func TestNew_DefaultsTheRefreshInterval(t *testing.T) {
+	g, err := New(Config{Self: Self{ReplicaID: 1}, SystemShardID: systemShard, Members: threeNodes()})
+	require.NoError(t, err)
+	assert.Equal(t, DefaultRefreshInterval, g.refresh)
 }
 
 func TestAdmitReplicaAt_BindsTheSystemShardConfiguration(t *testing.T) {

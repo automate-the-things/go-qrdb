@@ -18,9 +18,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -207,5 +209,185 @@ func TestLedger_RecordMergesAndRejectsCorruption(t *testing.T) {
 	var ledgerErr *LedgerError
 	if err := CheckLedger(dir); !errors.As(err, &ledgerErr) {
 		t.Fatalf("CheckLedger on a corrupt ledger = %v, want *LedgerError", err)
+	}
+}
+
+// requireLedgerError asserts err is a *LedgerError for op on dir's ledger
+// that names both and unwraps to its cause.
+func requireLedgerError(t *testing.T, err error, op, dir string) *LedgerError {
+	t.Helper()
+	var ledgerErr *LedgerError
+	if !errors.As(err, &ledgerErr) {
+		t.Fatalf("err = %v, want *LedgerError", err)
+	}
+	path := filepath.Join(dir, LedgerFile)
+	if ledgerErr.Op != op || ledgerErr.Path != path {
+		t.Fatalf("LedgerError op %q path %q, want %q %q", ledgerErr.Op, ledgerErr.Path, op, path)
+	}
+	if errors.Unwrap(ledgerErr) == nil || errors.Unwrap(ledgerErr) != ledgerErr.Err {
+		t.Fatalf("LedgerError does not unwrap to its cause %v", ledgerErr.Err)
+	}
+	msg := ledgerErr.Error()
+	if !strings.Contains(msg, op+" activation ledger "+path) || !strings.Contains(msg, ledgerErr.Err.Error()) {
+		t.Fatalf("LedgerError message %q does not name the operation, the ledger and the cause", msg)
+	}
+	return ledgerErr
+}
+
+// Every step of a ledger write that fails is reported as a *LedgerError
+// naming the step, the ledger keeps its previous content, and no temporary
+// file is left in the data directory.
+func TestLedger_WriteFailuresAreLedgerErrors(t *testing.T) {
+	t.Run("data directory under a file", func(t *testing.T) {
+		file := filepath.Join(t.TempDir(), "file")
+		if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		dir := filepath.Join(file, "data")
+		requireLedgerError(t, writeLedger(dir, []byte(`{"activated":["a"]}`)), "create directory for", dir)
+	})
+
+	t.Run("read-only data directory", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.Chmod(dir, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+		if probe, err := os.CreateTemp(dir, "probe-*"); err == nil {
+			_ = probe.Close()
+			_ = os.Remove(probe.Name())
+			t.Skip("the directory is writable despite its mode (running with CAP_DAC_OVERRIDE)")
+		}
+		ledgerErr := requireLedgerError(t, RecordActivated(dir, "a"), "create", dir)
+		if !errors.Is(ledgerErr, fs.ErrPermission) {
+			t.Fatalf("cause %v, want a permission error", ledgerErr.Err)
+		}
+		if got, err := ReadLedger(dir); err != nil || len(got) != 0 {
+			t.Fatalf("after a failed record the ledger reads %v, %v; want empty", got, err)
+		}
+	})
+
+	t.Run("ledger path is a directory", func(t *testing.T) {
+		dir := t.TempDir()
+		blocker := filepath.Join(dir, LedgerFile)
+		if err := os.Mkdir(blocker, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(blocker, "keep"), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		requireLedgerError(t, writeLedger(dir, []byte(`{"activated":["a"]}`)), "replace", dir)
+		requireLedgerError(t, RecordActivated(dir, "a"), "read", dir)
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 1 || entries[0].Name() != LedgerFile {
+			t.Fatalf("data directory holds %v after a failed write, want only %s", entries, LedgerFile)
+		}
+	})
+
+	t.Run("corrupt ledger", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, LedgerFile)
+		if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		requireLedgerError(t, RecordActivated(dir, "a"), "decode", dir)
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(data) != "{" {
+			t.Fatalf("a record over a corrupt ledger rewrote it to %q", data)
+		}
+	})
+}
+
+// The package-level check a node runs before it opens its log refuses an
+// activated feature this binary does not implement.
+func TestCheckActivated_RefusesAnUnimplementedActivation(t *testing.T) {
+	f := supported[len(supported)-1]
+	kv := newMemKV()
+	activateInKV(t, kv, f)
+	if err := CheckActivated(context.Background(), kv); err != nil {
+		t.Fatalf("CheckActivated on a binary that implements %s: %v", f, err)
+	}
+	withoutSupported(t, f)
+	var refused *UnsupportedFeatureError
+	if err := CheckActivated(context.Background(), kv); !errors.As(err, &refused) || refused.Feature != f {
+		t.Fatalf("CheckActivated = %v, want *UnsupportedFeatureError naming %s", err, f)
+	}
+
+	// An activation store that cannot be read refuses too: the node cannot
+	// know it implements what the cluster activated.
+	kv.listErr = errors.New("unavailable")
+	var storeErr *StoreError
+	if err := CheckActivated(context.Background(), kv); !errors.As(err, &storeErr) || !errors.Is(err, kv.listErr) {
+		t.Fatalf("CheckActivated on an unreadable store = %v, want *StoreError wrapping its cause", err)
+	}
+}
+
+// Recording features the ledger already holds leaves the file untouched.
+func TestLedger_RecordOfKnownFeaturesDoesNotRewrite(t *testing.T) {
+	dir := t.TempDir()
+	if err := RecordActivated(dir, "a", "b"); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, LedgerFile)
+	old := time.Unix(1, 0)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := RecordActivated(dir, "b", "a"); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.ModTime().Equal(old) {
+		t.Fatal("recording features the ledger already holds rewrote it")
+	}
+	if got, err := ReadLedger(dir); err != nil || !slices.Equal(got, []feature.Feature{"a", "b"}) {
+		t.Fatalf("ledger = %v, %v; want [a b]", got, err)
+	}
+}
+
+// A feature the cluster activates but this node cannot record in its ledger
+// stays disabled here: enabling it would let an N binary replay its entries
+// after a rollback.
+func TestLedger_UnrecordableActivationStaysDisabled(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	if probe, err := os.CreateTemp(dir, "probe-*"); err == nil {
+		_ = probe.Close()
+		_ = os.Remove(probe.Name())
+		t.Skip("the directory is writable despite its mode (running with CAP_DAC_OVERRIDE)")
+	}
+	store, kv := newLeaseStore(), newMemKV()
+	store.advertise(t, 2, "n2:7000", SupportedNames()...)
+	store.advertise(t, 3, "n3:7000", SupportedNames()...)
+	g, err := New(Config{Self: Self{ReplicaID: 1, Address: "n1:7000"}, SystemShardID: systemShard,
+		Members: threeNodes(), RefreshInterval: time.Hour, LedgerDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Start(context.Background(), kv, store); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, func() bool { return kv.has(ActivationPrefix + string(GuardedWrites)) },
+		"the activation was not recorded in the cluster once every node advertised it")
+	if err := g.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if g.Activated(GuardedWrites) {
+		t.Fatal("GuardedWrites enabled though the ledger could not record it")
+	}
+	if recorded, err := ReadLedger(dir); err != nil || len(recorded) != 0 {
+		t.Fatalf("ledger = %v, %v; want empty", recorded, err)
 	}
 }
