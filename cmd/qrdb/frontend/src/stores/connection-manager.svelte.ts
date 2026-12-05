@@ -476,6 +476,7 @@ function adminViewProbes(client: Client): Array<[string, () => Promise<unknown>]
         ['volume-pools', () => client.volumePools.list()],
         ['certificates', () => client.certs.list('')],
         ['credentials', () => client.credentials.list()],
+        ['tenant-keys', () => client.dek.status()],
         ['databases', () => client.database.list()],
         ['backups', () => client.backups.list()],
         ['audit-log', () => client.audit.query({})],
@@ -502,6 +503,7 @@ const DELEGATED_ADMIN_VIEWS: readonly string[] = [
     'volume-pools',
     'certificates',
     'credentials',
+    'tenant-keys',
     'backups',
     'audit-log',
 ];

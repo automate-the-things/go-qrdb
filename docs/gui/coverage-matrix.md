@@ -34,7 +34,11 @@ The UI reaches the backend only through the TypeScript SDK (`@qrdb/sdk`, `sdk/ty
 | AuditQuery | `query` | views/ops/AuditPage.svelte (#/ops/audit-log: filters, Load more, ?sheet=audit-<n>) | admin-audit.spec.ts dom/audit-log-roundtrip.spec.ts | *verified* |
 | AuditQuery | `verifyChain` | views/ops/AuditPage.svelte ("Verify audit chain"; desktop binding not implemented) | audit-verify-web.spec.ts sdk rest-contract.test.ts | *verified* |
 | AuditQuery | `verifyReplicatedChain` | views/ops/AuditPage.svelte ("Verify replicated chain", scoped to the tenant filter; desktop binding not implemented) | audit-verify-web.spec.ts sdk rest-contract.test.ts | *verified* |
+| DEK | `status` | views/keys/TenantKeysPage.svelte (#/keys/tenant: tenant, algorithm, current version, versions table with current/active/retired) stores/connection-manager.svelte.ts (probe: hidden on 403) | dom/tenant-keys-roundtrip.spec.ts sdk dek-contract.test.ts | *verified* |
+| DEK | `rotate` | views/keys/TenantKeysPage.svelte ("Rotate key"; 501 without `--dek-key-dir` names the fix) | dom/tenant-keys-roundtrip.spec.ts sdk dek-contract.test.ts | *verified* |
+| DEK | `retire` | views/keys/TenantKeysPage.svelte (Retire on an active version, behind a ConfirmDialog; 409 on the current version) | dom/tenant-keys-roundtrip.spec.ts sdk dek-contract.test.ts | *verified* |
+| DEK | `rewrap` | views/keys/TenantKeysPage.svelte (rewrap form: ciphertext + AAD, shows from → to and the new ciphertext; 409 once the version is retired) | dom/tenant-keys-roundtrip.spec.ts sdk dek-contract.test.ts | *verified* |
 
-Rows: 26 operations, 21 *verified*, 3 by name match only (`capabilities`, `getTopology`, `health`), 2 REST only (`approveJoinRequest`, `rejectJoinRequest`: proved by the SDK contract test, since the mocked tier's desktop binding has no join-request call).
+Rows: 30 operations, 25 *verified*, 3 by name match only (`capabilities`, `getTopology`, `health`), 2 REST only (`approveJoinRequest`, `rejectJoinRequest`: proved by the SDK contract test, since the mocked tier's desktop binding has no join-request call).
 
 Operations not in UI: 1 (`database.updateBarrier`: the server refuses barrier changes after creation, so the settings form shows the barrier read-only). In UI without e2e: 0. Displays not in UI: 0. Displays with a partial field gap: 0.
