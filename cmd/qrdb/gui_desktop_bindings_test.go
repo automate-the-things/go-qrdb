@@ -36,8 +36,9 @@ import (
 //	SQLBinding,
 //	SealBinding, ConfigBinding, TenantBinding, BackupBinding,
 //	OfficerBinding, CeremonyBinding, RebalanceBinding, LockBinding,
-//	CredentialBinding, AuditBinding, VolumePoolBinding, VlogBinding, DaemonBinding
-const expectedBindingCount = 34
+//	CredentialBinding, AuditBinding, VolumePoolBinding, VlogBinding, EmbeddingBinding,
+//	DaemonBinding
+const expectedBindingCount = 35
 
 // TestGUIBindings_AllBindingsPresent verifies that bindList returns the
 // expected number of non-nil binding instances. A nil entry means a binding

@@ -64,6 +64,7 @@ type guiBindings struct {
 	audit       *AuditBinding
 	volumePool  *VolumePoolBinding
 	vlog        *VlogBinding
+	embedding   *EmbeddingBinding
 	daemon      *DaemonBinding
 }
 
@@ -115,6 +116,7 @@ func createGUIBindings(log *sdk.ConcreteLogger, logFile string) *guiBindings {
 		audit:       NewAuditBinding(log, conn),
 		volumePool:  NewVolumePoolBinding(log, conn),
 		vlog:        NewVlogBinding(log, conn),
+		embedding:   NewEmbeddingBinding(log, conn),
 		daemon:      NewDaemonBinding(log, logFile),
 	}
 }
@@ -157,6 +159,7 @@ func (b *guiBindings) bindList() []interface{} {
 		b.audit,
 		b.volumePool,
 		b.vlog,
+		b.embedding,
 		b.daemon,
 	}
 }
