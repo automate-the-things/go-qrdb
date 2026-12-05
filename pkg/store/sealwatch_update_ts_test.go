@@ -86,11 +86,10 @@ func TestPebbleStateMachine_TSWriteAcrossGateCloseAfterUpdateAdmits(t *testing.T
 				t.Fatal("Update never reached the admitted hook")
 			}
 			applied := rawLastApplied(t, s)
+			// The update was admitted before the gate closed, so the seal's
+			// drain waits for it: it must apply, not fail on its own reads.
 			if err != nil {
-				if applied != 0 {
-					t.Fatalf("Update failed (%v) yet lastApplied = %d", err, applied)
-				}
-				return
+				t.Fatalf("Update across a gate close after admission = %v (lastApplied %d); want it applied", err, applied)
 			}
 			if applied != 1 {
 				t.Fatalf("lastApplied = %d after a successful Update; want 1", applied)
