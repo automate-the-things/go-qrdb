@@ -35,6 +35,8 @@ import (
 	"time"
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
+	quicraftconfig "github.com/jeremyhahn/go-quicraft/pkg/config"
+	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
@@ -89,6 +91,26 @@ type Infra struct {
 	// host and its Raft-admin host: the node composes the admin, rebalance
 	// and snapshot services over it as well as the data services. Required.
 	Host service.AdminHost
+
+	// StateMachineFactory creates the state machine of a shard the admin
+	// service starts on request (AdminService.StartShard, through
+	// service.WithStateMachineFactory). A raft composer passes a factory of
+	// the type its system shard runs. The factory must not share per-shard
+	// subsystems (lessor, watch hub, log chain) with a running shard: the
+	// admin service opens new shards with it, and opening a state machine
+	// restores those subsystems from that shard's storage, replacing what a
+	// running shard holds. Without it StartShard refuses with
+	// *service.NoStateMachineFactoryError on every transport. A standalone
+	// (LocalBackend) node leaves it unset: its backend refuses StartShard
+	// itself.
+	StateMachineFactory sm.CreateFunc
+
+	// DefaultShardConfig is the base Raft configuration of a shard the admin
+	// service starts on request (service.WithDefaultShardConfig).
+	// AdminService.StartShard overwrites its ShardID, ReplicaID and
+	// MemberIdentities per request. Applied only with StateMachineFactory;
+	// a standalone (LocalBackend) node leaves it unset.
+	DefaultShardConfig quicraftconfig.Config
 
 	// NoRevisionHistory declares that the system shard's state machine keeps
 	// no MVCC revision history (see StateMachineKeepsRevisionHistory). The
@@ -883,7 +905,14 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	if table, ok := n.MVCC.(service.CompactionStateStore); ok && !infra.NoRevisionHistory {
 		adminOpts = append(adminOpts, service.WithNodeCompaction(table))
 	}
-	n.Admin = service.NewAdminService(infra.Host, adminOpts...)
+	if infra.StateMachineFactory != nil {
+		adminOpts = append(adminOpts,
+			service.WithStateMachineFactory(infra.StateMachineFactory),
+			service.WithDefaultShardConfig(infra.DefaultShardConfig))
+	}
+	// An admin shard start passes the same seal gate as every other start
+	// on the node, so a node seal's pause never misses the shard.
+	n.Admin = service.NewAdminService(sealGatedAdminHost(infra.Host, infra.ShardPauser), adminOpts...)
 	n.Batch = service.NewBatchService(infra.Host, shard.ShardKV, service.WithImportSessionLimits(
 		infra.ImportSession.ResolvedMaxSessionBytes(),
 		infra.ImportSession.ResolvedMaxChunksPerSession(),
@@ -1897,6 +1926,12 @@ func (s sealGatedStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvsto
 		return false, err
 	}
 	return s.Store.PutAllIfAllUnchanged(ctx, guards, writes)
+}
+
+// HasGuardedBatch reports what the credential store under the seal gate
+// reports (kvstore.GuardedBatchReporter).
+func (s sealGatedStore) HasGuardedBatch() bool {
+	return kvstore.HasGuardedBatch(s.Store)
 }
 
 // buildSealServices constructs the security services that depend on the
