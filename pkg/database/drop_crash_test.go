@@ -190,6 +190,12 @@ func requireForeign(t *testing.T, when, dir string, files []string, want []strin
 	}
 }
 
+// statErr is the error of os.Stat(path).
+func statErr(path string) error {
+	_, err := os.Stat(path)
+	return err
+}
+
 func TestDrop_KillMidRemoval_RestartCompletesOrKeeps(t *testing.T) {
 	if os.Getenv(dropCrashChildEnv) == "1" {
 		runDropCrashChild(t)
@@ -245,8 +251,17 @@ func killDropAt(t *testing.T, raft bool, killAt int) (string, bool) {
 	writeForeign(t, appDir, foreign...)
 
 	m := newDropCrashManager(t, node, catalogPath, raft)
-	if _, err := m.Create(dropCrashConfig(appDir, raft)); err != nil {
+	db, err := m.Create(dropCrashConfig(appDir, raft))
+	if err != nil {
 		t.Fatalf("Create: %v", err)
+	}
+	acked := map[string]string{}
+	for i := range 8 {
+		k, v := fmt.Sprintf("acked-%d", i), fmt.Sprintf("value-%d", i)
+		if err := db.Backend().Put(context.Background(), []byte(k), []byte(v)); err != nil {
+			t.Fatalf("Put %s: %v", k, err)
+		}
+		acked[k] = v
 	}
 	if err := m.Close(); err != nil {
 		t.Fatalf("Close before the child: %v", err)
@@ -311,10 +326,20 @@ func killDropAt(t *testing.T, raft bool, killAt int) (string, bool) {
 			t.Fatalf("%s: foreign %s after the restart: %v, want it kept", when, name, err)
 		}
 	}
-	_, getErr := restarted.GetIgnoringFence(dropCrashName)
+	kept, getErr := restarted.GetIgnoringFence(dropCrashName)
 	var notFound *NotFoundError
 	switch {
 	case getErr == nil:
+		// Killed before the drop removed any store entry, the database is
+		// kept whole: it serves every acknowledged key after the restart.
+		if !done && step == string(dropStepFenced) {
+			for k, want := range acked {
+				got, err := kept.Backend().Get(context.Background(), []byte(k))
+				if err != nil || string(got) != want {
+					t.Fatalf("%s: kept database's acknowledged %s = %q, %v; want %q", when, k, got, err, want)
+				}
+			}
+		}
 		if err := restarted.Drop(context.Background(), dropCrashName); err != nil {
 			t.Fatalf("%s: retried Drop: %v", when, err)
 		}
@@ -328,7 +353,17 @@ func killDropAt(t *testing.T, raft bool, killAt int) (string, bool) {
 	if _, err := restarted.GetIgnoringFence(dropCrashName); !errors.As(err, &notFound) {
 		t.Fatalf("%s: database after the retried drop: %v, want NotFound", when, err)
 	}
+	// The completed drop leaves no store entry of the database: its data
+	// directory holds only the foreign files, and its catalog directory is
+	// gone, or, killed between the catalog delete and the directory's
+	// removal, holds only the adopted-roots record a later create merges.
 	requireForeign(t, when+", after the retried drop", appDir, foreign, foreignTop)
+	if dbDir := restarted.dbDir("", dropCrashName); !errors.Is(statErr(dbDir), os.ErrNotExist) {
+		left := entryNames(t, dbDir)
+		if done || step != string(dropStepCatalogDeleted) || !equalStrings(left, []string{adoptedRootsFile}) {
+			t.Fatalf("%s: catalog directory after the completed drop holds %v, want it removed", when, left)
+		}
+	}
 
 	// A create of the name over the same directory, which has gained a
 	// foreign file since, and its drop: whatever the crash left of the
