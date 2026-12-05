@@ -397,3 +397,78 @@ func TestRemoveAll_SyncFailureIsReturned(t *testing.T) {
 		t.Fatalf("RemoveAll = %v, want %v", err, boom)
 	}
 }
+
+// A path under a regular file cannot be inspected (ENOTDIR): that is not
+// "already gone", so RemoveAll reports it and syncs nothing.
+func TestRemoveAll_UninspectablePathIsReturned(t *testing.T) {
+	root := t.TempDir()
+	file := filepath.Join(root, "file")
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	seen := recorder(t, nil)
+	err := RemoveAll(filepath.Join(file, "child"))
+	if err == nil || errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("RemoveAll under a file = %v, want a non-ErrNotExist error", err)
+	}
+	if len(*seen) != 0 {
+		t.Fatalf("synced %q after a failed inspection", *seen)
+	}
+}
+
+// A directory whose entries cannot be listed stops the removal before it
+// removes anything.
+func TestRemoveAll_UnreadableDirectoryIsReturned(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a mode-0 directory")
+	}
+	root := t.TempDir()
+	tree := filepath.Join(root, "tree")
+	if err := os.Mkdir(tree, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tree, "a"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(tree, 0o300); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(tree, 0o750) })
+	seen := recorder(t, nil)
+	if err := RemoveAll(tree); !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("RemoveAll of an unreadable directory = %v, want ErrPermission", err)
+	}
+	if len(*seen) != 0 {
+		t.Fatalf("synced %q after a failed listing", *seen)
+	}
+	if _, err := os.Lstat(tree); err != nil {
+		t.Fatalf("directory gone after a failed listing: %v", err)
+	}
+}
+
+// An entry that vanishes between the listing and its removal (a concurrent
+// remover) counts as removed: RemoveAll succeeds, reports no removal for it,
+// and still syncs the parent.
+func TestRemoveAll_EntryGoneBeforeRemovalIsNotAnError(t *testing.T) {
+	root := t.TempDir()
+	file := filepath.Join(root, "file")
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	defer SetRemoveForTest(func(p string) error {
+		if err := os.Remove(p); err != nil {
+			return err
+		}
+		return os.ErrNotExist
+	})()
+	seen := recorder(t, nil)
+	if err := RemoveAll(file); err != nil {
+		t.Fatalf("RemoveAll = %v, want nil when the entry is already gone", err)
+	}
+	if _, err := os.Lstat(file); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("file still present: %v", err)
+	}
+	if len(*seen) != 1 || (*seen)[0] != root {
+		t.Fatalf("synced %q, want [%q]", *seen, root)
+	}
+}
