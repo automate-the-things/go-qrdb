@@ -34,6 +34,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/release"
+	"github.com/jeremyhahn/go-qrdb/pkg/release/releasetest"
 )
 
 const (
@@ -266,7 +267,7 @@ func newGate(t *testing.T, members MembershipSource) *Gate {
 // and an unleased store, with every member recorded at 0.59.
 func startAdmissionGate(t *testing.T) (*Gate, *memKV, *leaseStore) {
 	t.Helper()
-	t.Cleanup(release.SetForTesting("0.59.0-alpha"))
+	t.Cleanup(releasetest.Set("0.59.0-alpha"))
 	kv, store := newMemKV(), newLeaseStore()
 	allOnRelease(t, kv, "0.59.0-alpha")
 	joiner := AdvertisementPrefix + "1"
