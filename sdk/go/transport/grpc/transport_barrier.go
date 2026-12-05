@@ -38,6 +38,9 @@ func (t *Transport) BarrierInitialize(ctx context.Context, req *transport.Barrie
 	if t.closed.Load() {
 		return &transport.ClosedError{}
 	}
+	if err := transport.RefuseConsumedPINs("BarrierInitialize", req); err != nil {
+		return err
+	}
 	if err := t.requireTLS(req); err != nil {
 		return err
 	}
@@ -161,6 +164,9 @@ func (t *Transport) BarrierInitializeShamir(ctx context.Context, req *transport.
 	if t.closed.Load() {
 		return nil, &transport.ClosedError{}
 	}
+	if err := transport.RefuseConsumedPINs("BarrierInitializeShamir", req); err != nil {
+		return nil, err
+	}
 	if err := t.requireTLS(req); err != nil {
 		return nil, err
 	}
@@ -223,6 +229,9 @@ func (t *Transport) BarrierGenerateRecoveryKeys(ctx context.Context, req *transp
 	defer req.WipePINs()
 	if t.closed.Load() {
 		return nil, &transport.ClosedError{}
+	}
+	if err := transport.RefuseConsumedPINs("BarrierGenerateRecoveryKeys", req); err != nil {
+		return nil, err
 	}
 	if err := t.requireTLS(req); err != nil {
 		return nil, err
@@ -425,6 +434,9 @@ func (t *Transport) BarrierRekeyStart(ctx context.Context, req *transport.RekeyS
 	if t.closed.Load() {
 		return nil, &transport.ClosedError{}
 	}
+	if err := transport.RefuseConsumedPINs("BarrierRekeyStart", req); err != nil {
+		return nil, err
+	}
 	if err := t.requireTLS(req); err != nil {
 		return nil, err
 	}
@@ -449,6 +461,9 @@ func (t *Transport) BarrierOfficerRevoke(ctx context.Context, req *transport.Off
 	defer req.WipePINs()
 	if t.closed.Load() {
 		return nil, &transport.ClosedError{}
+	}
+	if err := transport.RefuseConsumedPINs("BarrierOfficerRevoke", req); err != nil {
+		return nil, err
 	}
 	if err := t.requireTLS(req); err != nil {
 		return nil, err
