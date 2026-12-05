@@ -98,6 +98,13 @@ export interface StartDaemonOptions {
    */
   sm?: "mvcc";
   /**
+   * Run mode passed as --mode=<value>. Defaults to the daemon's default,
+   * "raft" (a single-node Raft group). "standalone" runs the raft-free data
+   * plane on one node, so a spec can prove a feature in both modes
+   * (ruling 1350).
+   */
+  mode?: "raft" | "standalone";
+  /**
    * Volume pool names to map to local "dir" mounts (storage.volume_pools).
    * Each pool gets a directory at <dataDir>-pools/<name>: config validation
    * refuses a pool path inside the node's data directory. The pools are
@@ -471,6 +478,7 @@ export async function startDaemon(opts: StartDaemonOptions): Promise<DomDaemon> 
     "--enable-quic=false",
     "--enable-mcp=false",
     ...(opts.sm !== undefined ? ["--sm", opts.sm] : []),
+    ...(opts.mode !== undefined ? ["--mode", opts.mode] : []),
   ];
 
   const proc = spawn(qrdbdBin(), args, {
