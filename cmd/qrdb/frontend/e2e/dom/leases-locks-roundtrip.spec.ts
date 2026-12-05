@@ -41,7 +41,7 @@ async function openTool(page: Page, tool: "Leases" | "Locks"): Promise<void> {
   await expect(page.getByText("Seal Manager")).toBeVisible({ timeout: LOAD_TIMEOUT });
   // The fresh daemon ships a single kv-engine database named "system".
   await page.locator("aside").getByText("system", { exact: true }).first().click();
-  await expect(page.getByRole("heading", { name: "KV Store" })).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.getByRole("heading", { name: "Keys", exact: true })).toBeVisible({ timeout: LOAD_TIMEOUT });
   await page.getByRole("tab", { name: tool, exact: true }).or(
     page.getByRole("button", { name: tool, exact: true }),
   ).first().click();
@@ -65,8 +65,8 @@ test("lease grant, keep-alive, revoke round-trip (UI ↔ live daemon)", async ({
 
   // --- Grant ---------------------------------------------------------------------
   await openTool(page, "Leases");
-  await page.getByRole("button", { name: "Grant Lease" }).click();
-  await page.getByPlaceholder("60").fill("300");
+  await page.getByRole("button", { name: "Grant lease" }).first().click();
+  await page.getByLabel("Time to live, in seconds").fill("300");
   await page.getByRole("button", { name: "Grant", exact: true }).click();
   const granted = await expectToast(page, /Lease granted with ID \S+, TTL 300s\./);
   const leaseId = /ID (\S+),/.exec(granted)?.[1] ?? "";
@@ -77,12 +77,13 @@ test("lease grant, keep-alive, revoke round-trip (UI ↔ live daemon)", async ({
   const row = page.getByRole("cell", { name: leaseId, exact: true });
   await expect(row.first()).toBeVisible({ timeout: LOAD_TIMEOUT });
   await row.first().click();
-  const detail = page.locator(".card", { has: page.getByRole("heading", { name: "Lease Detail" }) });
-  await expect(detail.getByRole("cell", { name: leaseId, exact: true })).toBeVisible({ timeout: LOAD_TIMEOUT });
-  await expect(detail.getByRole("row", { name: /Granted TTL/ })).toContainText("300s");
+  const detail = page.getByTestId("lease-sheet");
+  await expect(detail.getByRole("heading", { name: `Lease ${leaseId}` })).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(detail.getByText("Granted")).toBeVisible();
+  await expect(detail.getByText("300s").first()).toBeVisible({ timeout: LOAD_TIMEOUT });
 
   // --- Keep-alive ----------------------------------------------------------------
-  await detail.getByRole("button", { name: "KeepAlive" }).click();
+  await detail.getByRole("button", { name: "Keep alive" }).click();
   await expectToast(page, `Lease ${leaseId} keep-alive sent.`);
 
   // --- Revoke --------------------------------------------------------------------
@@ -90,7 +91,7 @@ test("lease grant, keep-alive, revoke round-trip (UI ↔ live daemon)", async ({
   await expectToast(page, `Lease ${leaseId} revoked.`);
 
   await openTool(page, "Leases");
-  await expect(page.getByText("No active leases.")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.getByText("No active leases")).toBeVisible({ timeout: LOAD_TIMEOUT });
   await expect(page.getByRole("cell", { name: leaseId, exact: true })).toHaveCount(0);
 });
 
@@ -99,10 +100,11 @@ test("lock acquire, release round-trip (UI ↔ live daemon)", async ({ page }) =
 
   // --- Acquire -------------------------------------------------------------------
   await openTool(page, "Locks");
-  await page.getByRole("button", { name: "Acquire Lock" }).click();
-  await page.getByPlaceholder("resource key").fill(LOCK_KEY);
-  await page.getByPlaceholder("60").fill("300");
-  await page.getByRole("button", { name: "Acquire", exact: true }).click();
+  await page.getByRole("button", { name: "Acquire lock" }).first().click();
+  const acquire = page.getByTestId("acquire-lock-sheet");
+  await acquire.getByLabel("Key").fill(LOCK_KEY);
+  await acquire.getByLabel("Time to live, in seconds").fill("300");
+  await acquire.getByRole("button", { name: "Acquire", exact: true }).click();
   await expectToast(page, `Lock "${LOCK_KEY}" acquired`);
 
   // Listed after a reload; the detail shows the key.
@@ -110,14 +112,14 @@ test("lock acquire, release round-trip (UI ↔ live daemon)", async ({ page }) =
   const row = page.getByRole("cell", { name: LOCK_KEY, exact: true });
   await expect(row.first()).toBeVisible({ timeout: LOAD_TIMEOUT });
   await row.first().click();
-  const detail = page.locator(".card", { has: page.getByRole("heading", { name: "Lock Detail" }) });
-  await expect(detail.getByRole("cell", { name: LOCK_KEY, exact: true })).toBeVisible({ timeout: LOAD_TIMEOUT });
+  const detail = page.getByTestId("lock-sheet");
+  await expect(detail.getByRole("heading", { name: `Lock ${LOCK_KEY}` })).toBeVisible({ timeout: LOAD_TIMEOUT });
 
   // --- Release -------------------------------------------------------------------
   await detail.getByRole("button", { name: "Release" }).click();
   await expectToast(page, `Lock "${LOCK_KEY}" released.`);
 
   await openTool(page, "Locks");
-  await expect(page.getByText("No active locks.")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.getByText("No active locks")).toBeVisible({ timeout: LOAD_TIMEOUT });
   await expect(page.getByRole("cell", { name: LOCK_KEY, exact: true })).toHaveCount(0);
 });

@@ -15,6 +15,7 @@
   limitations under the License.
 -->
 <script lang="ts">
+  import { Button, Field, StatusDot, TextInput } from "../../ui/index.ts";
   import { dbWizardStore } from "$stores/database-wizard.svelte.ts";
   import type { StorageBackend } from "$stores/database-wizard.svelte.ts";
 
@@ -63,45 +64,33 @@
 
 <div class="flex flex-col items-center gap-6">
   <div class="text-center">
-    <h2 class="text-2xl font-bold">Storage Backend</h2>
-    <p class="text-base-content/70 mt-2">
-      Select the storage engine for your embedded database.
-    </p>
+    <h2 class="text-2xl font-semibold text-bone">Storage backend</h2>
+    <p class="mt-2 text-lichen">Select the storage engine for your embedded database.</p>
   </div>
 
   <div class="grid w-full max-w-2xl grid-cols-1 gap-3">
     {#each backends as option (option.id)}
       <label
-        class="card bg-base-200 hover:bg-base-300 cursor-pointer border-2 shadow transition-all"
-        class:border-primary={dbWizardStore.backend === option.id}
-        class:border-transparent={dbWizardStore.backend !== option.id}
+        class="flex cursor-pointer items-center gap-4 rounded-lg border-2 bg-felt px-4 py-4 transition-colors hover:bg-basalt"
+        class:border-verdigris={dbWizardStore.backend === option.id}
+        class:border-pewter={dbWizardStore.backend !== option.id}
       >
-        <div class="card-body flex-row items-center gap-4 py-4">
-          <input
-            type="radio"
-            name="db-storage-backend"
-            class="radio radio-primary"
-            value={option.id}
-            checked={dbWizardStore.backend === option.id}
-            onchange={() => selectBackend(option.id)}
-          />
-          <div class="flex-1">
-            <div class="flex items-center gap-2">
-              <span class="font-semibold">{option.label}</span>
-              {#if option.badge !== null}
-                <span
-                  class="badge badge-sm"
-                  class:badge-success={option.badge === "Recommended"}
-                  class:badge-warning={option.badge === "Testing"}
-                >
-                  {option.badge}
-                </span>
-              {/if}
-            </div>
-            <p class="text-base-content/60 mt-1 text-sm">
-              {option.description}
-            </p>
+        <input
+          type="radio"
+          name="db-storage-backend"
+          class="size-4 accent-verdigris"
+          value={option.id}
+          checked={dbWizardStore.backend === option.id}
+          onchange={() => selectBackend(option.id)}
+        />
+        <div class="flex-1">
+          <div class="flex items-center gap-2">
+            <span class="font-semibold text-bone">{option.label}</span>
+            {#if option.badge !== null}
+              <StatusDot tone={option.badge === "Recommended" ? "ok" : "warn"} label={option.badge} />
+            {/if}
           </div>
+          <p class="mt-1 text-sm text-lichen">{option.description}</p>
         </div>
       </label>
     {/each}
@@ -110,26 +99,14 @@
   <!-- Data directory (file / pebble only) -->
   {#if dbWizardStore.backend !== "memory"}
     <div class="w-full max-w-2xl">
-      <label class="label" for="data-dir-input">
-        <span class="label-text font-semibold">Data Directory</span>
-      </label>
-      <input
-        id="data-dir-input"
-        type="text"
-        class="input input-bordered w-full"
-        placeholder="~/.config/qrdb/data"
-        bind:value={dbWizardStore.dataDir}
-      />
-      <label class="label" for="data-dir-input">
-        <span class="label-text-alt text-base-content/50">
-          Leave empty for default location
-        </span>
-      </label>
+      <Field label="Data directory" id="data-dir-input" hint="Leave empty for the default location.">
+        {#snippet control(a)}<TextInput {...a} mono placeholder="~/.config/qrdb/data" bind:value={dbWizardStore.dataDir} />{/snippet}
+      </Field>
     </div>
   {/if}
 
   <div class="flex w-full max-w-2xl justify-between">
-    <button class="btn btn-ghost" onclick={onBack}>Back</button>
-    <button class="btn btn-primary" onclick={handleNext}>Next</button>
+    <Button variant="ghost" onclick={onBack}>Back</Button>
+    <Button variant="primary" onclick={handleNext}>Next</Button>
   </div>
 </div>

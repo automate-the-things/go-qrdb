@@ -29,6 +29,7 @@ import {
   type MockState,
 } from "./fixtures/wails-mock.ts";
 import type { Page } from "@playwright/test";
+import { walkDatabaseWizard } from "./fixtures/database-wizard-walk.ts";
 
 const LOAD_TIMEOUT = 10_000;
 
@@ -470,22 +471,14 @@ test.describe("Full Admin - Databases", () => {
     await navigateTo(page, "Databases");
 
     const main = page.locator("main");
-    await main.getByRole("button", { name: "Create Database" }).click();
+    // The database wizard is the one way to create a database.
+    await expect(main.getByRole("button", { name: "Create database" }).first()).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await walkDatabaseWizard(page, "new-admin-db");
+    await expect(page.getByTestId("database-wizard")).toHaveCount(0, { timeout: LOAD_TIMEOUT });
 
-    await expect(
-      page.getByRole("heading", { name: "Create Database" }),
-    ).toBeVisible({ timeout: LOAD_TIMEOUT });
-
-    // Fill in the database name (placeholder "e.g. my-database")
-    await page.locator("input[placeholder='e.g. my-database']").fill("new-admin-db");
-
-    // Submit the form
-    await page.getByRole("button", { name: "Create Database" }).last().click();
-
-    // After creation, a success toast confirms the database was created.
-    await expect(
-      page.getByText('Database "new-admin-db" created').first(),
-    ).toBeVisible({ timeout: LOAD_TIMEOUT });
+    // The new database is in the list.
+    await navigateTo(page, "Databases");
+    await expect(main.getByText("new-admin-db").first()).toBeVisible({ timeout: LOAD_TIMEOUT });
   });
 });
 

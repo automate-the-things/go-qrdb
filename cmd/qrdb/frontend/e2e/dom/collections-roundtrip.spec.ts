@@ -33,11 +33,11 @@ async function openCollections(page: import("@playwright/test").Page): Promise<v
   await page.goto(UI_BASE_URL);
   await expect(page.getByText("Seal Manager")).toBeVisible({ timeout: LOAD_TIMEOUT });
   await page.locator("aside").getByText("system", { exact: true }).first().click();
-  await expect(page.getByRole("heading", { name: "KV Store" })).toBeVisible({
+  await expect(page.getByRole("heading", { name: "Keys", exact: true })).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
-  await page.locator("main nav").getByText("Collections", { exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Collections" })).toBeVisible({
+  await page.getByRole("tablist", { name: "Database tools" }).getByText("Collections", { exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Collections", exact: true, level: 1 })).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
 }
@@ -48,8 +48,8 @@ test("collection document round-trips create -> insert -> read -> delete against
   await openCollections(page);
 
   // --- Create a collection through the real REST path. -------------------
-  await page.getByRole("button", { name: "Create", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Create Collection" })).toBeVisible({
+  await page.getByRole("button", { name: "Create collection" }).click();
+  await expect(page.getByRole("heading", { name: "Create collection" })).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
   await page.locator("input[placeholder='Enter collection name']").fill("customers");
@@ -60,7 +60,7 @@ test("collection document round-trips create -> insert -> read -> delete against
 
   // Select it in the left panel.
   await page.getByRole("button", { name: /customers/ }).first().click();
-  await expect(page.locator("h3").filter({ hasText: "customers" })).toBeVisible({
+  await expect(page.getByTestId("collection-detail").getByRole("heading", { name: "customers" })).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
 
@@ -70,9 +70,9 @@ test("collection document round-trips create -> insert -> read -> delete against
   await expect(insertBtn).toBeVisible({ timeout: LOAD_TIMEOUT });
   await insertBtn.click();
 
-  const modal = page.locator(".modal");
+  const modal = page.getByRole("dialog");
   await expect(modal).toBeVisible({ timeout: LOAD_TIMEOUT });
-  await modal.getByRole("button", { name: "JSON", exact: true }).click();
+  await modal.getByRole("radio", { name: "JSON", exact: true }).click();
   await modal.locator("textarea").fill('{"name": "Ada Lovelace", "email": "ada@example.com"}');
   await modal.getByRole("button", { name: "Insert", exact: true }).click();
   await expect(page.getByText("Document inserted.").first()).toBeVisible({
@@ -86,28 +86,23 @@ test("collection document round-trips create -> insert -> read -> delete against
 
   // A reload-from-server (Refresh via tab re-entry) must still show it —
   // proving persistence, not just optimistic local state.
-  await page.getByRole("tab", { name: /Secondary indexes/ }).click();
+  await page.getByRole("tab", { name: "Indexes", exact: true }).last().click();
   await page.getByRole("tab", { name: "Documents" }).click();
   await expect(page.getByText("Ada Lovelace").first()).toBeVisible({ timeout: LOAD_TIMEOUT });
 
   // --- Delete the document and prove it is gone server-side. -------------
-  // CrudTable deletion is checkbox-selection + toolbar Delete (no per-row
-  // delete button). Hard assertions — unlike the mocked-tier sibling, this
+  // The document table deletes by checkbox selection + the bulk Delete and
+  // its confirm. Hard assertions — unlike the mocked-tier sibling, this
   // must fail loudly if the deletion surface changes.
-  await page.locator("table tbody tr input[type='checkbox']").first().check();
-  await page.locator(".btn-error").filter({ hasText: /Delete/i }).first().click();
-  await page
-    .locator(".modal, .modal-box")
-    .locator("button")
-    .filter({ hasText: /Delete|Confirm/i })
-    .last()
-    .click();
+  await page.getByTestId("document-table").locator("tbody").getByRole("checkbox").first().check();
+  await page.getByRole("button", { name: "Delete 1 selected" }).click();
+  await page.getByTestId("document-bulk-delete-confirm-confirm").click();
   await expect(page.locator("table").getByText("Ada Lovelace")).toHaveCount(0, {
     timeout: LOAD_TIMEOUT,
   });
 
   // Re-enter the tab: still gone after a fresh server read.
-  await page.getByRole("tab", { name: /Secondary indexes/ }).click();
+  await page.getByRole("tab", { name: "Indexes", exact: true }).last().click();
   await page.getByRole("tab", { name: "Documents" }).click();
   await expect(page.locator("table").getByText("Ada Lovelace")).toHaveCount(0, {
     timeout: LOAD_TIMEOUT,

@@ -52,7 +52,7 @@ async function navigateToBatch(page: Page): Promise<void> {
     page.locator(".breadcrumbs").getByText("batch-ops-db", { exact: false }),
   ).toBeVisible({ timeout: LOAD_TIMEOUT });
   await page
-    .locator("main nav").getByText("Batch", { exact: true })
+    .getByRole("tablist", { name: "Database tools" }).getByText("Batch", { exact: true })
     .click();
 }
 
@@ -71,10 +71,10 @@ async function addOperation(
   value?: string,
   index: number = 0,
 ): Promise<void> {
-  await page.getByRole("button", { name: "Add Operation" }).click();
+  await page.getByRole("button", { name: "Add operation" }).click();
 
   // The select uses numeric values (0=put, 1=get, 2=delete, 3=delete_range)
-  const typeSelects = page.locator("select");
+  const typeSelects = page.getByTestId("batch-op-type");
   await typeSelects.nth(index).selectOption({ value: opTypeValue[type] });
 
   const keyInputs = page.locator("input[placeholder='Key']");
@@ -100,16 +100,16 @@ test.describe("Batch Operations", () => {
   test("shows empty state with no operations defined", async ({ page }) => {
     await navigateToBatch(page);
     await expect(page.getByText("No operations defined")).toBeVisible();
-    await expect(page.getByText("Batch Operations (0)")).toBeVisible();
+    await expect(page.getByText("Batch operations (0)")).toBeVisible();
   });
 
   test("shows Add Operation and Execute Batch buttons", async ({ page }) => {
     await navigateToBatch(page);
     await expect(
-      page.getByRole("button", { name: "Add Operation" }),
+      page.getByRole("button", { name: "Add operation" }),
     ).toBeVisible();
     await expect(
-      page.getByRole("button", { name: "Execute Batch" }),
+      page.getByRole("button", { name: "Execute batch" }),
     ).toBeVisible();
   });
 
@@ -119,10 +119,10 @@ test.describe("Batch Operations", () => {
 
   test("adds a PUT operation and shows form fields", async ({ page }) => {
     await navigateToBatch(page);
-    await page.getByRole("button", { name: "Add Operation" }).click();
+    await page.getByRole("button", { name: "Add operation" }).click();
 
-    await expect(page.getByText("Batch Operations (1)")).toBeVisible();
-    await expect(page.locator("select").first()).toBeVisible();
+    await expect(page.getByText("Batch operations (1)")).toBeVisible();
+    await expect(page.getByTestId("batch-op-type").first()).toBeVisible();
     await expect(page.locator("input[placeholder='Key']").first()).toBeVisible();
     await expect(
       page.locator("input[placeholder='Value']").first(),
@@ -133,20 +133,20 @@ test.describe("Batch Operations", () => {
     page,
   }) => {
     await navigateToBatch(page);
-    await page.getByRole("button", { name: "Add Operation" }).click();
-    await expect(page.getByText("Batch Operations (1)")).toBeVisible();
+    await page.getByRole("button", { name: "Add operation" }).click();
+    await expect(page.getByText("Batch operations (1)")).toBeVisible();
 
-    await page.getByRole("button", { name: "Add Operation" }).click();
-    await expect(page.getByText("Batch Operations (2)")).toBeVisible();
+    await page.getByRole("button", { name: "Add operation" }).click();
+    await expect(page.getByText("Batch operations (2)")).toBeVisible();
 
-    await page.getByRole("button", { name: "Add Operation" }).click();
-    await expect(page.getByText("Batch Operations (3)")).toBeVisible();
+    await page.getByRole("button", { name: "Add operation" }).click();
+    await expect(page.getByText("Batch operations (3)")).toBeVisible();
   });
 
   test("removes an operation and updates the count", async ({ page }) => {
     await navigateToBatch(page);
-    await page.getByRole("button", { name: "Add Operation" }).click();
-    await expect(page.getByText("Batch Operations (1)")).toBeVisible();
+    await page.getByRole("button", { name: "Add operation" }).click();
+    await expect(page.getByText("Batch operations (1)")).toBeVisible();
 
     // Remove the operation
     const removeBtn = page
@@ -154,7 +154,7 @@ test.describe("Batch Operations", () => {
       .first();
     if (await removeBtn.isVisible({ timeout: 3_000 })) {
       await removeBtn.click();
-      await expect(page.getByText("Batch Operations (0)")).toBeVisible();
+      await expect(page.getByText("Batch operations (0)")).toBeVisible();
     }
   });
 
@@ -167,13 +167,13 @@ test.describe("Batch Operations", () => {
   }) => {
     await navigateToBatch(page);
     await addOperation(page, "PUT", "batch-key-1", "batch-value-1");
-    await expect(page.getByText("Batch Operations (1)")).toBeVisible();
+    await expect(page.getByText("Batch operations (1)")).toBeVisible();
 
-    await page.getByRole("button", { name: "Execute Batch" }).click();
+    await page.getByRole("button", { name: "Execute batch" }).click();
     await expect(
       page.getByText("Batch executed successfully").first(),
     ).toBeVisible({ timeout: 5_000 });
-    await expect(page.getByText("Batch Results")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Batch results" })).toBeVisible();
   });
 
   test("executes a batch with mixed PUT and GET operations", async ({
@@ -183,7 +183,7 @@ test.describe("Batch Operations", () => {
 
     // First PUT a value
     await addOperation(page, "PUT", "shared-key", "hello", 0);
-    await page.getByRole("button", { name: "Execute Batch" }).click();
+    await page.getByRole("button", { name: "Execute batch" }).click();
     await expect(
       page.getByText("Batch executed successfully").first(),
     ).toBeVisible({ timeout: 5_000 });
@@ -198,7 +198,7 @@ test.describe("Batch Operations", () => {
     }
 
     await addOperation(page, "GET", "shared-key", undefined, 0);
-    await page.getByRole("button", { name: "Execute Batch" }).click();
+    await page.getByRole("button", { name: "Execute batch" }).click();
     await expect(
       page.getByText("Batch executed successfully").first(),
     ).toBeVisible({ timeout: 5_000 });
@@ -207,9 +207,9 @@ test.describe("Batch Operations", () => {
   test("executes a batch with a DELETE operation", async ({ page }) => {
     await navigateToBatch(page);
     await addOperation(page, "DELETE", "to-delete-key", undefined, 0);
-    await expect(page.getByText("Batch Operations (1)")).toBeVisible();
+    await expect(page.getByText("Batch operations (1)")).toBeVisible();
 
-    await page.getByRole("button", { name: "Execute Batch" }).click();
+    await page.getByRole("button", { name: "Execute batch" }).click();
     await expect(
       page.getByText("Batch executed successfully").first(),
     ).toBeVisible({ timeout: 5_000 });
@@ -217,7 +217,7 @@ test.describe("Batch Operations", () => {
 
   test("shows warning when executing with no operations", async ({ page }) => {
     await navigateToBatch(page);
-    await page.getByRole("button", { name: "Execute Batch" }).click();
+    await page.getByRole("button", { name: "Execute batch" }).click();
     // Should show some warning or stay on empty state — use .first() to avoid
     // strict mode violation when both the empty-state paragraph and toast match.
     const warnVisible = await page
@@ -225,7 +225,7 @@ test.describe("Batch Operations", () => {
       .first()
       .isVisible({ timeout: 3_000 });
     const stillEmpty = await page
-      .getByText("Batch Operations (0)")
+      .getByText("Batch operations (0)")
       .isVisible();
     expect(warnVisible || stillEmpty).toBeTruthy();
   });
@@ -239,7 +239,7 @@ test.describe("Batch Operations", () => {
     await injectError(page, "BatchBinding.Execute", "backend write error");
 
     await addOperation(page, "PUT", "err-key", "err-val");
-    await page.getByRole("button", { name: "Execute Batch" }).click();
+    await page.getByRole("button", { name: "Execute batch" }).click();
 
     await expect(page.getByText("backend write error")).toBeVisible({
       timeout: 5_000,
@@ -252,7 +252,7 @@ test.describe("Batch Operations", () => {
   }) => {
     await navigateToBatch(page);
     await addOperation(page, "PUT", "result-key", "result-val", 0);
-    await page.getByRole("button", { name: "Execute Batch" }).click();
+    await page.getByRole("button", { name: "Execute batch" }).click();
     await expect(
       page.getByText("Batch executed successfully"),
     ).toBeVisible({ timeout: 5_000 });

@@ -72,8 +72,8 @@ test("vector round-trips through a wizard-created vector database against the li
     .getByRole("button", { name: /Create Namespace|New Namespace/i })
     .first()
     .click();
-  const modal = page.locator(".modal");
-  await expect(modal.getByRole("heading", { name: "Create Namespace" })).toBeVisible({
+  const modal = page.getByRole("dialog", { name: "Create namespace" });
+  await expect(modal.getByRole("heading", { name: "Create namespace" })).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
   await modal.locator("input[placeholder='Namespace name']").fill("docs");
@@ -84,38 +84,37 @@ test("vector round-trips through a wizard-created vector database against the li
   });
 
   // --- Upsert a vector and read it back from the live index. -------------
-  await page.locator("select").first().selectOption("docs");
-  await expect(page.locator("select").first()).toHaveValue("docs", { timeout: LOAD_TIMEOUT });
+  const nsSelect = page.getByTestId("vector-namespace-select");
+  await nsSelect.selectOption("docs");
+  await expect(nsSelect).toHaveValue("docs", { timeout: LOAD_TIMEOUT });
 
   // Vector IDs are uint64 across the whole stack (proto string IDs are
   // parsed with strconv.ParseUint; REST/transport structs use uint64), so
   // the round-trip must use a numeric ID.
-  await expect(page.getByRole("button", { name: "Upsert Vector" })).toBeVisible({
-    timeout: LOAD_TIMEOUT,
-  });
-  await page.getByRole("button", { name: "Upsert Vector" }).click();
-  await expect(page.getByText("New Vector")).toBeVisible({ timeout: LOAD_TIMEOUT });
-  await page.locator("input[placeholder='Unique ID']").fill("41");
-  await page.locator("textarea[placeholder='0.1, 0.5, -0.3, 0.8, ...']").fill("0.1, 0.2, 0.3, 0.4");
-  await page.getByRole("button", { name: "Upsert", exact: true }).click();
+  const upsert = page.getByTestId("vector-selection").getByRole("button", { name: "Upsert vector" });
+  await expect(upsert).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await upsert.click();
+  const sheet = page.getByTestId("vec-upsert-sheet");
+  await expect(sheet).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await page.getByTestId("vec-upsert-id").fill("41");
+  await page.getByTestId("vec-upsert-values").fill("0.1, 0.2, 0.3, 0.4");
+  await sheet.getByRole("button", { name: "Upsert", exact: true }).click();
   await expect(
     page.getByText('Vector "41" upserted in namespace "docs".'),
   ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
   // The vectors table lists the REAL stored vector.
-  await expect(page.locator("table").getByText("41", { exact: true }).first()).toBeVisible({
+  await expect(page.getByTestId("vector-table").getByText("41", { exact: true }).first()).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
 
   // --- Search by ID via the Search tab: the live index must return it. ---
-  await page.getByRole("tab", { name: "Search" }).click();
-  // The search form keeps its own namespace selector, separate from the
-  // shared selector above the tabs.
-  await page.locator(".surface-panel select").first().selectOption("docs");
-  await page.getByRole("tab", { name: "By ID" }).click();
-  await page.locator("input[placeholder='Enter vector ID...']").fill("41");
-  await page.getByRole("button", { name: "Search", exact: true }).click();
+  await page.keyboard.press("Escape");
+  await page.getByRole("tab", { name: "Search", exact: true }).click();
+  await page.getByTestId("vector-search-method").getByRole("radio", { name: "By ID" }).click();
+  await page.getByTestId("vector-search-id").fill("41");
+  await page.getByTestId("vector-search-card").getByRole("button", { name: "Search", exact: true }).click();
   await expect(
-    page.locator("table").getByText("41", { exact: true }).first(),
+    page.getByTestId("vector-search-results").getByText("41", { exact: true }).first(),
   ).toBeVisible({ timeout: LOAD_TIMEOUT });
 });

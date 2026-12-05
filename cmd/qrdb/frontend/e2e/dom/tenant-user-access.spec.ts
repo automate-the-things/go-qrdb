@@ -79,10 +79,10 @@ test("a plain tenant user sees no server admin views and works in its database",
 
   // The tenant database opens and a key written in the KV explorer reads back.
   await aside.getByText(DB, { exact: true }).first().click();
-  await expect(page.getByRole("heading", { name: "KV Store" })).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.getByRole("heading", { name: "Keys", exact: true })).toBeVisible({ timeout: LOAD_TIMEOUT });
   const key = "tenant-user/written-in-ui";
   const value = "hello from acme";
-  await page.getByRole("button", { name: "Create", exact: true }).first().click();
+  await page.getByRole("button", { name: "Create entry" }).click();
   await page.locator("input[placeholder='Enter key']").fill(key);
   await page.locator("textarea[placeholder='Enter value (supports JSON)']").fill(value);
   await page.getByRole("button", { name: "Create", exact: true }).last().click();

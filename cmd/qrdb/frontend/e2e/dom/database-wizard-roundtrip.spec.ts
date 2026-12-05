@@ -103,8 +103,8 @@ async function expectOpens(page: Page, name: string): Promise<void> {
   await openApp(page);
   await page.getByRole("button", { name, exact: true }).first().click();
   await expectWorkspace(page, name);
-  await expect(page.getByRole("heading", { name: "Key-Value Entries" })).toBeVisible({ timeout: LOAD_TIMEOUT });
-  await expect(page.getByText("No data available")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.getByRole("heading", { name: "Keys", exact: true })).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.getByRole("heading", { name: "No keys" })).toBeVisible({ timeout: LOAD_TIMEOUT });
   const errors = await page.locator(".toast .alert-error").allInnerTexts();
   expect(errors, "error toasts after opening the database").toEqual([]);
 }
@@ -249,7 +249,7 @@ test("a memory database asks for its revision once across three opens", async ({
     await expectWorkspace(page, "system");
     await aside.getByRole("button", { name, exact: true }).first().click();
     await expectWorkspace(page, name);
-    await expect(page.getByText("No data available")).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(page.getByRole("heading", { name: "No keys" })).toBeVisible({ timeout: LOAD_TIMEOUT });
   }
 
   expect(probes.length, `revision requests for ${name}: ${JSON.stringify(probes)}`).toBeLessThanOrEqual(1);

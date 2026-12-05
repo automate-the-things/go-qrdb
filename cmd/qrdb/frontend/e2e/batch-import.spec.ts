@@ -24,119 +24,119 @@ async function navigateToImport(page: import("@playwright/test").Page): Promise<
   await expect(page.locator(".breadcrumbs").getByText("batch-db", { exact: false })).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
-  await page.locator("main nav").getByText("Batch", { exact: true }).click();
-  // Click the inner Import tab
-  await page.locator("[role='tablist']").getByRole("tab", { name: "Import" }).click();
+  await page.getByRole("tablist", { name: "Database tools" }).getByText("Batch", { exact: true }).click();
+  // Open the import wizard (?sheet=import).
+  await page.getByRole("button", { name: "Import data" }).click();
+  await expect(page.getByTestId("batch-import-sheet")).toBeVisible();
 }
 
-test.describe("Batch Import Tab", () => {
+function sheet(page: import("@playwright/test").Page) {
+  return page.getByTestId("batch-import-sheet");
+}
+
+/** Fills the source step and moves to the mapping step. */
+async function toMapping(page: import("@playwright/test").Page, path: string): Promise<void> {
+  await page.locator("#import-file-path").fill(path);
+  await page.getByTestId("import-next").click();
+  await expect(page.getByTestId("import-step-mapping")).toBeVisible();
+}
+
+/** Fills the mapping step and moves to the target step. */
+async function toTarget(page: import("@playwright/test").Page, path: string, key: string): Promise<void> {
+  await toMapping(page, path);
+  await page.locator("#import-key-field").fill(key);
+  await page.getByTestId("import-next").click();
+  await expect(page.getByTestId("import-step-target")).toBeVisible();
+}
+
+test.describe("Batch import wizard", () => {
   test.use({ mockState: batchState });
 
-  test("Import tab renders all form elements", async ({ page }) => {
+  test("the wizard has a deep link and walks source, mapping and target", async ({ page }) => {
     await navigateToImport(page);
+    await expect(page).toHaveURL(/sheet=import/);
 
-    // File path input
     await expect(page.locator("#import-file-path")).toBeVisible();
-
-    // Format select
     await expect(page.locator("#import-format")).toBeVisible();
 
-    // Key Field input
+    await toMapping(page, "/data/records.csv");
     await expect(page.locator("#import-key-field")).toBeVisible();
+    await expect(sheet(page).getByRole("radio", { name: "Entire row" })).toBeVisible();
+    await expect(sheet(page).getByRole("radio", { name: "Specific field" })).toBeVisible();
 
-    // Value Mode radios
-    await expect(page.getByText("Entire Row")).toBeVisible();
-    await expect(page.getByText("Specific Field")).toBeVisible();
+    await page.locator("#import-key-field").fill("id");
+    await page.getByTestId("import-next").click();
+    await expect(sheet(page).getByRole("radio", { name: "Raw KV" })).toBeVisible();
+    await expect(sheet(page).getByRole("radio", { name: "Collection", exact: true })).toBeVisible();
+    await expect(page.getByTestId("import-skip-header")).toBeVisible();
+    await expect(page.getByTestId("import-transactional")).toBeVisible();
+    await expect(page.getByTestId("import-run")).toBeEnabled();
 
-    // Target radios
-    await expect(page.getByText("Raw KV")).toBeVisible();
-    await expect(page.getByText("Collection", { exact: true })).toBeVisible();
+    await sheet(page).getByRole("button", { name: "Back" }).click();
+    await expect(page.locator("#import-key-field")).toHaveValue("id");
+  });
 
-    // Skip Header checkbox (checked by default)
-    await expect(page.getByText("Skip Header")).toBeVisible();
-
-    // Transactional checkbox (unchecked by default)
-    await expect(page.getByText("Transactional")).toBeVisible();
-
-    // Import button
-    await expect(page.getByRole("button", { name: "Import" })).toBeVisible();
+  test("a deep link opens the wizard", async ({ page }) => {
+    await navigateToImport(page);
+    await page.reload();
+    await expect(sheet(page)).toBeVisible({ timeout: LOAD_TIMEOUT });
   });
 
   test("format dropdown is populated from availableImportFormats", async ({ page }) => {
     await navigateToImport(page);
-
     const formatSelect = page.locator("#import-format");
     await expect(formatSelect).toBeVisible({ timeout: LOAD_TIMEOUT });
-
-    // All mock formats should appear as options
     for (const fmt of ["auto", "csv", "json", "ndjson", "yaml", "archive"]) {
       await expect(formatSelect.locator(`option[value="${fmt}"]`)).toBeAttached();
     }
   });
 
-  test("Import button is disabled when file path is empty", async ({ page }) => {
+  test("Next refuses an empty file path", async ({ page }) => {
     await navigateToImport(page);
-
-    const importBtn = page.getByRole("button", { name: "Import" });
-    await expect(importBtn).toBeDisabled();
+    await page.getByTestId("import-next").click();
+    await expect(page.getByText("Enter a file path to import.")).toBeVisible({ timeout: 5_000 });
+    await expect(page.getByTestId("import-step-source")).toBeVisible();
   });
 
-  test("Import button becomes enabled when file path is filled", async ({ page }) => {
+  test("empty key field shows warning and stays on the mapping", async ({ page }) => {
     await navigateToImport(page);
-
-    await page.locator("#import-file-path").fill("/data/records.csv");
-    // Key field is also required for a real import, but the button enables as soon as path is non-empty
-    await expect(page.getByRole("button", { name: "Import" })).toBeEnabled();
+    await toMapping(page, "/data/records.csv");
+    await page.getByTestId("import-next").click();
+    await expect(page.getByText("Key field is required.")).toBeVisible({ timeout: 5_000 });
+    await expect(page.getByTestId("import-step-mapping")).toBeVisible();
   });
 
-  test("Value Field input is hidden when Value Mode is Entire Row", async ({ page }) => {
+  test("Value field appears only for a specific field", async ({ page }) => {
     await navigateToImport(page);
-
-    // "row" is the default
-    await expect(page.locator("#import-value-field")).not.toBeVisible();
-  });
-
-  test("Value Field input appears when Value Mode is Specific Field", async ({ page }) => {
-    await navigateToImport(page);
-
-    await page.getByLabel("Specific Field").check();
+    await toMapping(page, "/data/records.csv");
+    await expect(page.locator("#import-value-field")).toHaveCount(0);
+    await sheet(page).getByRole("radio", { name: "Specific field" }).click();
     await expect(page.locator("#import-value-field")).toBeVisible();
   });
 
-  test("Collection fields appear when Collection target is selected", async ({ page }) => {
+  test("Collection fields appear when the collection target is selected", async ({ page }) => {
     await navigateToImport(page);
-
-    // Initially hidden
-    await expect(page.locator("#import-database")).not.toBeVisible();
-    await expect(page.locator("#import-collection")).not.toBeVisible();
-
-    // Select collection target
-    await page.getByLabel("Collection").check();
-
+    await toTarget(page, "/data/records.csv", "id");
+    await expect(page.locator("#import-database")).toHaveCount(0);
+    await sheet(page).getByRole("radio", { name: "Collection", exact: true }).click();
     await expect(page.locator("#import-database")).toBeVisible();
     await expect(page.locator("#import-collection")).toBeVisible();
   });
 
   test("successful import shows result summary with zero failures", async ({ page }) => {
     await navigateToImport(page);
+    await toTarget(page, "/data/records.json", "id");
+    await page.getByTestId("import-run").click();
 
-    await page.locator("#import-file-path").fill("/data/records.json");
-    await page.locator("#import-key-field").fill("id");
-
-    await page.getByRole("button", { name: "Import" }).click();
-
-    // Success toast
     await expect(page.locator('[role="alert"]').getByText(/Imported 3 of 3/)).toBeVisible({ timeout: 5_000 });
-
-    // Results panel
-    await expect(page.getByText("Import Results")).toBeVisible();
-    await expect(page.getByText(/Imported.*3.*of.*3/).first()).toBeVisible();
+    await expect(sheet(page).getByRole("heading", { name: "Import results" })).toBeVisible();
+    await expect(page.getByTestId("import-result-summary")).toHaveText(/Imported\s+3\s+of\s+3\s+records/);
+    await expect(page.getByTestId("import-error-table")).toHaveCount(0);
   });
 
-  test("import with failures shows error table", async ({ page, context: _ }) => {
+  test("import with failures shows error table", async ({ page }) => {
     await navigateToImport(page);
 
-    // Override mock to return failures
     await page.evaluate(() => {
       const w = window as unknown as Record<string, unknown>;
       const go = w.go as {
@@ -155,64 +155,47 @@ test.describe("Batch Import Tab", () => {
       });
     });
 
-    await page.locator("#import-file-path").fill("/data/records.csv");
-    await page.locator("#import-key-field").fill("id");
+    await toTarget(page, "/data/records.csv", "id");
+    await page.getByTestId("import-run").click();
 
-    await page.getByRole("button", { name: "Import" }).click();
-
-    // Warning toast (partial success)
     await expect(page.locator('[role="alert"]').getByText(/3 of 5/)).toBeVisible({ timeout: 5_000 });
-
-    // Error table visible
-    await expect(page.getByText("Import Errors")).toBeVisible();
-    await expect(page.getByText("duplicate key")).toBeVisible();
-    await expect(page.getByText("value too large")).toBeVisible();
-  });
-
-  test("empty key field shows warning without calling import", async ({ page }) => {
-    await navigateToImport(page);
-
-    await page.locator("#import-file-path").fill("/data/records.csv");
-    // Leave key field empty
-
-    await page.getByRole("button", { name: "Import" }).click();
-
-    await expect(page.getByText("Key Field is required")).toBeVisible({ timeout: 5_000 });
+    await expect(sheet(page).getByRole("heading", { name: "Import errors" })).toBeVisible();
+    const table = page.getByTestId("import-error-table");
+    await expect(table.getByText("duplicate key")).toBeVisible();
+    await expect(table.getByText("value too large")).toBeVisible();
   });
 
   test("empty collection name shows warning without calling import", async ({ page }) => {
     await navigateToImport(page);
-
-    await page.locator("#import-file-path").fill("/data/records.csv");
-    await page.locator("#import-key-field").fill("id");
-    await page.getByLabel("Collection").check();
+    await toTarget(page, "/data/records.csv", "id");
+    await sheet(page).getByRole("radio", { name: "Collection", exact: true }).click();
     await expect(page.locator("#import-collection")).toHaveValue("");
 
-    await page.getByRole("button", { name: "Import" }).click();
+    await page.getByTestId("import-run").click();
 
-    await expect(page.getByText("Collection is required for a Collection import.")).toBeVisible({ timeout: 5_000 });
-    await expect(page.getByText("Import Results")).toHaveCount(0);
+    await expect(page.getByText("Collection is required for a collection import.")).toBeVisible({ timeout: 5_000 });
+    await expect(page.getByTestId("import-result")).toHaveCount(0);
   });
 
-  test("Reset button clears the form", async ({ page }) => {
+  test("Reset clears the wizard back to the source step", async ({ page }) => {
     await navigateToImport(page);
-
-    await page.locator("#import-file-path").fill("/data/records.json");
+    await toMapping(page, "/data/records.json");
     await page.locator("#import-key-field").fill("id");
 
-    await page.getByRole("button", { name: "Reset" }).click();
+    await sheet(page).getByRole("button", { name: "Reset" }).click();
 
     await expect(page.locator("#import-file-path")).toHaveValue("");
+    await page.locator("#import-file-path").fill("/data/x.json");
+    await page.getByTestId("import-next").click();
     await expect(page.locator("#import-key-field")).toHaveValue("");
   });
 
-  test("switching back to Operations tab shows operations builder", async ({ page }) => {
+  test("closing the wizard returns to the operations builder", async ({ page }) => {
     await navigateToImport(page);
-
-    // Switch back to Operations
-    await page.locator("[role='tablist']").getByRole("tab", { name: "Operations" }).click();
-
-    await expect(page.getByText("Batch Operations (0)")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(sheet(page)).toBeHidden();
+    await expect(page).not.toHaveURL(/sheet=import/);
+    await expect(page.getByText("Batch operations (0)")).toBeVisible();
     await expect(page.getByText("No operations defined")).toBeVisible();
   });
 });

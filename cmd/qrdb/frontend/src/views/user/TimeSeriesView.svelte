@@ -13,1366 +13,452 @@
   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
   See the License for the specific language governing permissions and
   limitations under the License.
+
+  Time series: the database's metrics, then one metric's points over a time
+  range with its aggregate, rich query and retention sections. The metric
+  is at ?sheet=ts-metric-<metric>, a point at ?sheet=ts-point-<metric>/<ns>
+  and the write sheet at ?sheet=ts-write.
 -->
 <script lang="ts">
-  import { onMount } from "svelte";
-  import type { Component } from "svelte";
-  import type {
-    AggFunc,
-    Client,
-    TSDataPoint,
-    TSTag,
-  } from "@qrdb/sdk";
-  import type { Column, RowClickEvent } from "../../components/core/DataTable/types.ts";
-  import { showToast } from "../../stores/toast.svelte.ts";
-  import PageHeader from "../../components/PageHeader.svelte";
-  import EmptyState from "../../components/EmptyState.svelte";
-  import ConfirmModal from "../../components/ConfirmModal.svelte";
-  import { CrudTable } from "../../components/core/CrudTable";
-  import SlidePanel from "../../components/core/SlidePanel.svelte";
-  import TimeSeriesChart from "../../components/core/TimeSeriesChart.svelte";
+  import type { Client } from "@qrdb/sdk";
+  import { untrack } from "svelte";
+  import { AreaChart, ArrowLeft, LineChart, Plus, RefreshCw, ScatterChart, Trash2, TrendingUp } from "@lucide/svelte";
   import {
-    Plus,
-    Trash2,
-    RefreshCw,
-    Search,
-    TrendingUp,
-    LineChart,
-    AreaChart,
-    ScatterChart as ScatterChartIcon,
-  } from "@lucide/svelte";
+    Button,
+    ConfirmDialog,
+    EmptyState,
+    Field,
+    IconButton,
+    Sheet,
+    Table,
+    TextInput,
+    Toggle,
+  } from "../../components/ui/index.ts";
+  import type { Column } from "../../components/ui/index.ts";
+  import { closeSheet, openSheet, routerStore } from "../../lib/router/index.ts";
+  import { showToast } from "../../stores/toast.svelte.ts";
+  import TimeSeriesChart from "../../components/timeseries/TimeSeriesChart.svelte";
+  import TimeSeriesAggregateSection from "../../components/timeseries/TimeSeriesAggregateSection.svelte";
+  import TimeSeriesRichQuerySection from "../../components/timeseries/TimeSeriesRichQuerySection.svelte";
+  import TimeSeriesRetentionSection from "../../components/timeseries/TimeSeriesRetentionSection.svelte";
+  import TimeSeriesWriteSheet from "../../components/timeseries/TimeSeriesWriteSheet.svelte";
+  import {
+    METRIC_SHEET,
+    POINT_SHEET,
+    WRITE_SHEET,
+    errMessage,
+    formatTags,
+    formatTimestamp,
+    fromDateTimeLocal,
+    toDateTimeLocal,
+    type TimeSeriesRow,
+  } from "../../components/timeseries/ts.ts";
 
   let { client }: { client: Client } = $props();
 
-  // ---------------------------------------------------------------------------
-  // Types
-  // ---------------------------------------------------------------------------
+  const timeSeries = $derived(client.timeSeries);
 
-  interface TimeSeriesRow {
-    metric: string;
-    timestampNs: number;
-    value: number;
-    tags: readonly TSTag[];
-  }
-
-  // ---------------------------------------------------------------------------
-  // State
-  // ---------------------------------------------------------------------------
-
-  let metrics: string[] = $state([]);
-  let loading: boolean = $state(false);
-  let prefixFilter: string = $state("");
-
-  // Selected metric and its data points
-  let selectedMetric: string | null = $state(null);
-  let dataPoints: TimeSeriesRow[] = $state([]);
-  let pointsLoading: boolean = $state(false);
-
-  // Date range state (milliseconds)
-  let rangeStartMs: number = $state(Date.now() - 3600_000);
-  let rangeEndMs: number = $state(Date.now());
-  let rangeStartInput: string = $state(toDateTimeLocal(Date.now() - 3600_000));
-  let rangeEndInput: string = $state(toDateTimeLocal(Date.now()));
-
-  // Chart controls
-  let showChart: boolean = $state(true);
-  let chartType: "line" | "area" | "scatter" = $state("line");
-
-  // Write SlidePanel
-  let showWritePanel: boolean = $state(false);
-  let writeMetric: string = $state("");
-  let writeValue: string = $state("");
-  let writeTimestamp: string = $state("");
-  let writeTags: string = $state("");
-  let writeLoading: boolean = $state(false);
-  let writeMode: "single" | "batch" = $state("single");
-  let writeBatchText: string = $state("");
-
-  // Delete confirmation
-  let deleteTarget: string | null = $state(null);
-
-  // Detail panel for a single data point
-  let selectedPoint: TimeSeriesRow | null = $state(null);
-
-  // AggFunc names, indexed by their numeric value (SDK AggFunc 0..8).
-  const AGG_FUNC_NAMES = [
-    "None",
-    "Avg",
-    "Sum",
-    "Min",
-    "Max",
-    "Count",
-    "Percentile",
-    "First",
-    "Last",
+  const PRESETS = [
+    { label: "1h", ms: 3_600_000 },
+    { label: "6h", ms: 21_600_000 },
+    { label: "24h", ms: 86_400_000 },
+    { label: "7d", ms: 604_800_000 },
+    { label: "30d", ms: 2_592_000_000 },
+  ];
+  const CHART_TYPES = [
+    { value: "line", label: "Line chart", icon: LineChart },
+    { value: "area", label: "Area chart", icon: AreaChart },
+    { value: "scatter", label: "Scatter chart", icon: ScatterChart },
   ] as const;
 
-  // The AggFunc values every transport accepts: the REST handler's aggFuncMap
-  // (pkg/api/rest/handlers_timeseries.go) knows avg, sum, min, max, count and
-  // percentile only, so the menus offer those (First and Last would be a 400).
-  const SUPPORTED_AGG_FUNCS: readonly number[] = [1, 2, 3, 4, 5, 6];
-  // Rich query and retention may also run without an aggregation (0, "None",
-  // which the request omits); the aggregate card always needs one.
-  const OPTIONAL_AGG_FUNCS: readonly number[] = [0, ...SUPPORTED_AGG_FUNCS];
-
-  // Aggregate card
-  let aggFunction: number = $state(1);
-  let aggInterval: string = $state("1m");
-  let aggResults: { timestampNs: number; value: number; count: number }[] = $state([]);
-  let aggLoading: boolean = $state(false);
-  let aggRan: boolean = $state(false);
-
-  // Rich query card
-  interface RichGroup {
-    tags: readonly TSTag[];
-    points: readonly TSDataPoint[];
-    aggregatedValue?: number;
+  interface MetricRow {
+    name: string;
   }
-  interface RichResult {
-    points: readonly TSDataPoint[];
-    aggregatedValue?: number;
-    groupedResults: RichGroup[];
-  }
-  let rqTags: string = $state("");
-  let rqAggregation: number = $state(0);
-  let rqInterval: string = $state("");
-  let rqGroupBy: string = $state("");
-  let rqLimit: string = $state("");
-  let rqPercentile: string = $state("95");
-  let rqResult: RichResult | null = $state(null);
-  let rqLoading: boolean = $state(false);
 
-  // Retention card
-  interface RetentionView {
-    durationNs: number;
-    resolutionNs?: number;
-    aggregation?: number;
-  }
-  let retention: RetentionView | null = $state(null);
-  let retentionLoaded: boolean = $state(false);
-  let retentionLoading: boolean = $state(false);
-  // The last retention lookup's failure; "" once one succeeds. Distinct from
-  // retention === null, which means the server has no policy.
-  let retentionError: string = $state("");
-  // Bumped whenever the detail view changes metric (open or back): a
-  // response, error or loading update from a request started under an older
-  // generation belongs to a metric no longer shown and is dropped.
-  let metricGen = 0;
-  let retDuration: string = $state("7d");
-  let retResolution: string = $state("");
-  let retAggregation: number = $state(0);
+  let metrics: string[] = $state([]);
+  let loading = $state(false);
+  let prefix = $state("");
 
-  const aggChartData = $derived(
-    aggResults.map((b) => ({
-      timestamp: Math.round(b.timestampNs / 1_000_000),
-      value: b.value,
-      metric: `${selectedMetric ?? ""} ${AGG_FUNC_NAMES[aggFunction] ?? ""}`,
-    }))
+  let selected: string | null = $state(null);
+  let points: TimeSeriesRow[] = $state([]);
+  let pointsLoading = $state(false);
+  let pointsGen = 0;
+
+  let rangeStartMs = $state(Date.now() - 3_600_000);
+  let rangeEndMs = $state(Date.now());
+  let rangeStartInput = $state("");
+  let rangeEndInput = $state("");
+
+  let showChart = $state(true);
+  let chartType: "line" | "area" | "scatter" = $state("line");
+
+  let deleteTarget: string | null = $state(null);
+
+  const metricRows = $derived(metrics.map((name): MetricRow => ({ name })));
+  const chartData = $derived(points.map((p) => ({ timestamp: Math.round(p.timestampNs / 1_000_000), value: p.value })));
+  const startNs = $derived(rangeStartMs * 1_000_000);
+  const endNs = $derived(rangeEndMs * 1_000_000);
+
+  // The point sheet names its metric and timestamp: ts-point-<metric>/<ns>.
+  const pointRef = $derived.by((): { metric: string; ns: number } | null => {
+    const s = routerStore.sheet;
+    if (!s.startsWith(POINT_SHEET)) return null;
+    const rest = s.slice(POINT_SHEET.length);
+    const at = rest.lastIndexOf("/");
+    if (at <= 0) return null;
+    const ns = Number(rest.slice(at + 1));
+    // Nanosecond timestamps pass 2^53, so not isSafeInteger: the sheet holds
+    // the same double's decimal form, which reads back to that double.
+    return Number.isInteger(ns) ? { metric: rest.slice(0, at), ns } : null;
+  });
+  const selectedPoint = $derived(
+    pointRef === null ? null : (points.find((p) => p.metric === pointRef.metric && p.timestampNs === pointRef.ns) ?? null),
   );
 
-  // ---------------------------------------------------------------------------
-  // Column Definitions
-  // ---------------------------------------------------------------------------
-
+  const metricColumns: Column<MetricRow>[] = [
+    { id: "name", label: "Metric", sortable: true, mono: true, value: (r) => r.name },
+    { id: "actions", label: "Actions", width: "w-16" },
+  ];
   const pointColumns: Column<TimeSeriesRow>[] = [
-    {
-      id: "metric",
-      header: "Metric",
-      accessor: "metric",
-      sortable: true,
-      filterable: true,
-      filterType: "text",
-      width: "25%",
-    },
-    {
-      id: "timestamp",
-      header: "Timestamp",
-      accessor: (row) => formatTimestamp(row.timestampNs / 1_000_000),
-      sortable: true,
-      width: "30%",
-    },
-    {
-      id: "value",
-      header: "Value",
-      accessor: "value",
-      sortable: true,
-      align: "right",
-      width: "20%",
-    },
-    {
-      id: "tags",
-      header: "Tags",
-      accessor: (row) => formatTags(row.tags),
-      sortable: false,
-      width: "25%",
-    },
+    { id: "metric", label: "Metric", sortable: true, mono: true, value: (r) => r.metric },
+    { id: "timestamp", label: "Timestamp", sortable: true, value: (r) => r.timestampNs },
+    { id: "value", label: "Value", sortable: true, numeric: true, mono: true, value: (r) => r.value },
+    { id: "tags", label: "Tags", mono: true, value: (r) => formatTags(r.tags) },
   ];
 
-  // ---------------------------------------------------------------------------
-  // Derived
-  // ---------------------------------------------------------------------------
-
-  const chartData = $derived(
-    dataPoints.map((dp) => ({
-      timestamp: Math.round(dp.timestampNs / 1_000_000),
-      value: dp.value,
-      metric: dp.metric,
-    }))
-  );
-
-  // ---------------------------------------------------------------------------
-  // Helpers
-  // ---------------------------------------------------------------------------
-
-  function formatTimestamp(ms: number): string {
-    return new Date(ms).toLocaleString();
-  }
-
-  function formatTags(tags: readonly TSTag[]): string {
-    if (!tags || tags.length === 0) return "";
-    return tags.map((t) => `${t.key}=${t.value}`).join(", ");
-  }
-
-  function toDateTimeLocal(ms: number): string {
-    const d = new Date(ms);
-    const pad = (n: number) => String(n).padStart(2, "0");
-    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-  }
-
-  function fromDateTimeLocal(s: string): number {
-    return new Date(s).getTime();
-  }
-
-  function setPresetRange(durationMs: number): void {
-    const now = Date.now();
-    rangeStartMs = now - durationMs;
-    rangeEndMs = now;
-    rangeStartInput = toDateTimeLocal(rangeStartMs);
-    rangeEndInput = toDateTimeLocal(rangeEndMs);
-    if (selectedMetric !== null) {
-      loadDataPoints(selectedMetric);
-    }
-  }
-
-  function applyCustomRange(): void {
-    rangeStartMs = fromDateTimeLocal(rangeStartInput);
-    rangeEndMs = fromDateTimeLocal(rangeEndInput);
-    if (selectedMetric !== null) {
-      loadDataPoints(selectedMetric);
-    }
-  }
-
-  function parseTags(raw: string): TSTag[] {
-    const tags: TSTag[] = [];
-    if (raw.trim() === "") return tags;
-    const pairs = raw.split(",");
-    for (const pair of pairs) {
-      const idx = pair.indexOf("=");
-      if (idx > 0) {
-        const k = pair.substring(0, idx).trim();
-        const v = pair.substring(idx + 1).trim();
-        if (k !== "") {
-          tags.push({ key: k, value: v });
-        }
-      }
-    }
-    return tags;
-  }
-
-  const DURATION_UNITS: { suffix: string; label: string; ns: number }[] = [
-    { suffix: "d", label: "days", ns: 86_400_000_000_000 },
-    { suffix: "h", label: "hours", ns: 3_600_000_000_000 },
-    { suffix: "m", label: "minutes", ns: 60_000_000_000 },
-    { suffix: "s", label: "seconds", ns: 1_000_000_000 },
-    { suffix: "ms", label: "milliseconds", ns: 1_000_000 },
-  ];
-
-  /**
-   * Parses a duration such as "90s", "5m", "2h", "7d", "250ms" or a bare
-   * number of nanoseconds. Returns null when empty or invalid.
-   */
-  function parseDurationNs(raw: string): number | null {
-    const s = raw.trim();
-    if (s === "") return null;
-    const m = /^(\d+(?:\.\d+)?)\s*(ns|ms|s|m|h|d)?$/.exec(s);
-    if (m === null) return null;
-    const n = parseFloat(m[1] ?? "");
-    const unit = m[2] ?? "ns";
-    if (unit === "ns") return Math.round(n);
-    const u = DURATION_UNITS.find((d) => d.suffix === unit);
-    return u ? Math.round(n * u.ns) : null;
-  }
-
-  /** Renders nanoseconds in the largest whole human unit ("2 hours"). */
-  function formatDurationNs(ns: number): string {
-    if (ns <= 0) return "0";
-    for (const u of DURATION_UNITS) {
-      if (ns >= u.ns) {
-        const v = ns / u.ns;
-        const shown = Number.isInteger(v) ? String(v) : v.toFixed(2);
-        return `${shown} ${v === 1 ? u.label.slice(0, -1) : u.label}`;
-      }
-    }
-    return `${ns} ns`;
-  }
-
-  function errMessage(err: unknown): string {
-    return err instanceof Error ? err.message : String(err);
-  }
-
-  // ---------------------------------------------------------------------------
-  // Actions
-  // ---------------------------------------------------------------------------
-
-  async function loadRetention(metric: string): Promise<void> {
-    const gen = metricGen;
-    retentionLoading = true;
-    retentionLoaded = false;
-    retentionError = "";
-    try {
-      const resp = await client.timeSeries!.getRetention({ metric });
-      if (gen !== metricGen) return;
-      // The engine answers an unset policy with an empty one (duration 0),
-      // which the embedded transport and the Wails binding pass through; REST
-      // already reports none. A zero or absent duration is no policy.
-      const raw = resp?.policy ?? null;
-      const p = raw !== null && (raw.durationNs ?? 0) > 0 ? raw : null;
-      retention = p === null
-        ? null
-        : {
-            durationNs: p.durationNs,
-            ...(p.resolutionNs !== undefined ? { resolutionNs: p.resolutionNs } : {}),
-            ...(p.aggregation !== undefined ? { aggregation: p.aggregation as number } : {}),
-          };
-      retentionLoaded = true;
-    } catch (err: unknown) {
-      if (gen !== metricGen) return;
-      // Not "no policy": the server may well have one the client could not
-      // read. The card shows the failure with a retry until a lookup succeeds.
-      showToast("error", errMessage(err));
-      retention = null;
-      retentionError = errMessage(err);
-    } finally {
-      if (gen === metricGen) retentionLoading = false;
-    }
-  }
-
-  async function saveRetention(): Promise<void> {
-    if (selectedMetric === null) return;
-    const durationNs = parseDurationNs(retDuration);
-    if (durationNs === null || durationNs <= 0) {
-      showToast("warning", "Duration must be a positive duration like 12h or 30d.");
-      return;
-    }
-    const resolutionNs = parseDurationNs(retResolution);
-    if (retResolution.trim() !== "" && resolutionNs === null) {
-      showToast("warning", "Resolution must be a duration like 1m or 1h.");
-      return;
-    }
-    const metric = selectedMetric;
-    const gen = metricGen;
-    retentionLoading = true;
-    try {
-      await client.timeSeries!.setRetention({
-        metric,
-        policy: {
-          durationNs,
-          ...(resolutionNs !== null ? { resolutionNs } : {}),
-          ...(retAggregation !== 0 ? { aggregation: retAggregation as AggFunc } : {}),
-        },
-      });
-      showToast("success", `Retention set for "${metric}".`);
-    } catch (err: unknown) {
-      showToast("error", errMessage(err));
-      if (gen === metricGen) retentionLoading = false;
-      return;
-    }
-    if (gen !== metricGen) return;
-    await loadRetention(metric);
-  }
-
-  /** Clears the per-metric cards and invalidates every pending request. */
-  function resetMetricCards(): void {
-    metricGen++;
-    aggResults = [];
-    aggRan = false;
-    aggLoading = false;
-    rqResult = null;
-    rqLoading = false;
-    retention = null;
-    retentionLoaded = false;
-    retentionLoading = false;
-    retentionError = "";
-  }
-
-  async function runRichQuery(): Promise<void> {
-    if (selectedMetric === null) return;
-    const intervalNs = parseDurationNs(rqInterval);
-    if (rqInterval.trim() !== "" && intervalNs === null) {
-      showToast("warning", "Interval must be a duration like 30s, 5m, 1h or 1d.");
-      return;
-    }
-    const limit = rqLimit.trim() === "" ? null : parseInt(rqLimit, 10);
-    if (limit !== null && (Number.isNaN(limit) || limit < 0)) {
-      showToast("warning", "Limit must be a non-negative integer.");
-      return;
-    }
-    const percentile = rqAggregation === 6 ? parseFloat(rqPercentile) : null;
-    if (percentile !== null && (Number.isNaN(percentile) || percentile < 0 || percentile > 100)) {
-      showToast("warning", "Percentile must be between 0 and 100.");
-      return;
-    }
-    const tags = parseTags(rqTags);
-    const groupBy = rqGroupBy.split(",").map((s) => s.trim()).filter((s) => s !== "");
-    const gen = metricGen;
-    rqLoading = true;
-    try {
-      const resp = await client.timeSeries!.richQuery({
-        metric: selectedMetric,
-        startNs: rangeStartMs * 1_000_000,
-        endNs: rangeEndMs * 1_000_000,
-        ...(tags.length > 0 ? { tags } : {}),
-        ...(rqAggregation !== 0 ? { aggregation: rqAggregation as AggFunc } : {}),
-        ...(intervalNs !== null ? { intervalNs } : {}),
-        ...(groupBy.length > 0 ? { groupBy } : {}),
-        ...(limit !== null ? { limit } : {}),
-        ...(percentile !== null ? { percentile } : {}),
-      });
-      if (gen !== metricGen) return;
-      rqResult = {
-        points: resp?.points ?? [],
-        ...(resp?.aggregatedValue !== undefined ? { aggregatedValue: resp.aggregatedValue } : {}),
-        groupedResults: (resp?.groupedResults ?? []).map((g) => ({
-          tags: g.tags ?? [],
-          points: g.points ?? [],
-          ...(g.aggregatedValue !== undefined ? { aggregatedValue: g.aggregatedValue } : {}),
-        })),
-      };
-    } catch (err: unknown) {
-      if (gen !== metricGen) return;
-      showToast("error", errMessage(err));
-      rqResult = null;
-    } finally {
-      if (gen === metricGen) rqLoading = false;
-    }
-  }
-
-  async function runAggregate(): Promise<void> {
-    if (selectedMetric === null) return;
-    const intervalNs = parseDurationNs(aggInterval);
-    if (aggInterval.trim() !== "" && intervalNs === null) {
-      showToast("warning", "Interval must be a duration like 30s, 5m, 1h or 1d.");
-      return;
-    }
-    const gen = metricGen;
-    aggLoading = true;
-    try {
-      const resp = await client.timeSeries!.aggregate({
-        metric: selectedMetric,
-        startNs: rangeStartMs * 1_000_000,
-        endNs: rangeEndMs * 1_000_000,
-        function: aggFunction as AggFunc,
-        ...(intervalNs !== null ? { intervalNs } : {}),
-      });
-      if (gen !== metricGen) return;
-      aggResults = (resp?.results ?? []).map((r) => ({
-        timestampNs: r.timestampNs,
-        value: r.value,
-        count: r.count,
-      }));
-      aggRan = true;
-    } catch (err: unknown) {
-      if (gen !== metricGen) return;
-      showToast("error", errMessage(err));
-      aggResults = [];
-    } finally {
-      if (gen === metricGen) aggLoading = false;
-    }
+  function metricSheet(metric: string): string {
+    return `${METRIC_SHEET}${metric}`;
   }
 
   async function loadMetrics(): Promise<void> {
-
+    const ts = timeSeries;
+    if (ts === null) return;
     loading = true;
     try {
-      const resp = await client.timeSeries!.listMetrics({ prefix: prefixFilter });
+      const resp = await ts.listMetrics({ prefix });
       metrics = resp?.metrics ? [...resp.metrics] : [];
     } catch (err: unknown) {
-      showToast("error", err instanceof Error ? err.message : String(err));
+      showToast("error", errMessage(err));
       metrics = [];
     } finally {
       loading = false;
     }
   }
 
-  async function selectMetric(metric: string): Promise<void> {
-    const now = Date.now();
-    rangeStartMs = now - 3600_000;
-    rangeEndMs = now;
-    rangeStartInput = toDateTimeLocal(rangeStartMs);
-    rangeEndInput = toDateTimeLocal(rangeEndMs);
-    // Switch to the detail view first, then load data. This ensures the
-    // view transitions immediately on click rather than waiting for the
-    // async query to complete.
-    selectedMetric = metric;
-    resetMetricCards();
-    await Promise.all([loadDataPoints(metric), loadRetention(metric)]);
-  }
-
-  async function loadDataPoints(metric: string): Promise<void> {
-    const gen = metricGen;
+  async function loadPoints(metric: string): Promise<void> {
+    const ts = timeSeries;
+    if (ts === null) return;
+    const gen = ++pointsGen;
     pointsLoading = true;
     try {
-      const resp = await client.timeSeries!.query({
-        metric,
-        startNs: rangeStartMs * 1_000_000,
-        endNs: rangeEndMs * 1_000_000,
-      });
-      if (gen !== metricGen) return;
-      const points = resp?.points ?? [];
-      dataPoints = points.map((dp) => ({
-        metric: dp.metric,
-        timestampNs: dp.timestampNs,
-        value: dp.value,
-        tags: dp.tags ?? [],
+      const resp = await ts.query({ metric, startNs, endNs });
+      if (gen !== pointsGen) return;
+      points = (resp?.points ?? []).map((p) => ({
+        metric: p.metric,
+        timestampNs: p.timestampNs,
+        value: p.value,
+        tags: p.tags ?? [],
       }));
     } catch (err: unknown) {
-      if (gen !== metricGen) return;
-      showToast("error", err instanceof Error ? err.message : String(err));
-      dataPoints = [];
-    } finally {
-      if (gen === metricGen) pointsLoading = false;
-    }
-  }
-
-  function backToMetrics(): void {
-    selectedMetric = null;
-    dataPoints = [];
-    selectedPoint = null;
-    pointsLoading = false;
-    resetMetricCards();
-  }
-
-  function openWritePanel(): void {
-    writeMetric = "";
-    writeValue = "";
-    writeTimestamp = "";
-    writeTags = "";
-    writeMode = "single";
-    writeBatchText = "";
-    showWritePanel = true;
-  }
-
-  const INT64_MAX = BigInt("9223372036854775807");
-
-  /**
-   * Parses batch lines of the form `timestamp,value[,k=v;k=v]`. Returns the
-   * points or an error message naming the first bad line.
-   */
-  function parseBatch(metric: string, raw: string): TSDataPoint[] | string {
-    const points: TSDataPoint[] = [];
-    const lines = raw.split("\n");
-    for (let i = 0; i < lines.length; i++) {
-      const line = (lines[i] ?? "").trim();
-      if (line === "") continue;
-      const parts = line.split(",");
-      if (parts.length < 2 || parts.length > 3) {
-        return `Line ${i + 1}: expected timestamp,value[,k=v;k=v].`;
-      }
-      const tsRaw = (parts[0] ?? "").trim();
-      if (!/^\d+$/.test(tsRaw)) return `Line ${i + 1}: timestamp must be Unix nanoseconds.`;
-      // The binding sends a JavaScript number as JSON, exact only to 2^53:
-      // adjacent nanoseconds can round to one value and overwrite each other
-      // in storage, and a value exact in binary (1700000000000000256) can
-      // still serialize to another decimal (1700000000000000300). Compare
-      // the decimal the wire carries with the input and reject any change.
-      const exactNs = BigInt(tsRaw);
-      if (exactNs > INT64_MAX) return `Line ${i + 1}: timestamp is out of range.`;
-      const timestampNs = Number(tsRaw);
-      const wireNs = JSON.stringify(timestampNs);
-      if (wireNs !== exactNs.toString()) {
-        return `Line ${i + 1}: timestamp ${exactNs} cannot be represented exactly (nearest is ${wireNs}).`;
-      }
-      // The whole field must be a finite number: parseFloat would take the
-      // prefix of "12oops", and "1e309" overflows to Infinity, which JSON
-      // sends as null (stored as 0).
-      const valueRaw = (parts[1] ?? "").trim();
-      const value = valueRaw === "" ? NaN : Number(valueRaw);
-      if (!Number.isFinite(value)) return `Line ${i + 1}: value must be a valid number.`;
-      const tags = parts.length === 3 ? parseTags((parts[2] ?? "").replaceAll(";", ",")) : [];
-      points.push({
-        metric,
-        value,
-        timestampNs,
-        ...(tags.length > 0 ? { tags } : {}),
-      });
-    }
-    if (points.length === 0) return "Enter at least one line.";
-    return points;
-  }
-
-  async function handleWriteBatch(): Promise<void> {
-    if (writeMetric.trim() === "") {
-      showToast("warning", "Metric is required.");
-      return;
-    }
-    const parsed = parseBatch(writeMetric.trim(), writeBatchText);
-    if (typeof parsed === "string") {
-      showToast("warning", parsed);
-      return;
-    }
-    writeLoading = true;
-    try {
-      await client.timeSeries!.writeBatch(parsed);
-      showToast("success", `${parsed.length} data points written for "${writeMetric}".`);
-      showWritePanel = false;
-      await loadMetrics();
-      if (selectedMetric !== null) {
-        await loadDataPoints(selectedMetric);
-      }
-    } catch (err: unknown) {
+      if (gen !== pointsGen) return;
       showToast("error", errMessage(err));
+      points = [];
     } finally {
-      writeLoading = false;
+      if (gen === pointsGen) pointsLoading = false;
     }
   }
 
-  async function handleWrite(): Promise<void> {
+  function setRange(startMs: number, endMs: number): void {
+    rangeStartMs = startMs;
+    rangeEndMs = endMs;
+    rangeStartInput = toDateTimeLocal(startMs);
+    rangeEndInput = toDateTimeLocal(endMs);
+  }
 
-    if (writeMetric.trim() === "" || writeValue.trim() === "") {
-      showToast("warning", "Metric and value are required.");
+  function setPreset(ms: number): void {
+    const now = Date.now();
+    setRange(now - ms, now);
+    if (selected !== null) void loadPoints(selected);
+  }
+
+  function applyCustomRange(): void {
+    setRange(fromDateTimeLocal(rangeStartInput), fromDateTimeLocal(rangeEndInput));
+    if (selected !== null) void loadPoints(selected);
+  }
+
+  // Show a metric: the last hour of its points.
+  function show(metric: string): void {
+    selected = metric;
+    points = [];
+    const now = Date.now();
+    setRange(now - 3_600_000, now);
+    void loadPoints(metric);
+  }
+
+  function clearSelection(): void {
+    selected = null;
+    points = [];
+    pointsGen++;
+    pointsLoading = false;
+  }
+
+  // The route says which metric is shown: a metric or point sheet names
+  // it, no sheet is the list, and the write sheet keeps what is shown.
+  function followSheet(sheet: string): void {
+    if (sheet === WRITE_SHEET) return;
+    let metric: string | null = null;
+    if (sheet.startsWith(METRIC_SHEET)) metric = sheet.slice(METRIC_SHEET.length);
+    else if (sheet.startsWith(POINT_SHEET)) metric = pointRef?.metric ?? null;
+    if (metric === null || metric === "") {
+      if (selected !== null) clearSelection();
       return;
     }
-    const val = parseFloat(writeValue);
-    if (Number.isNaN(val)) {
-      showToast("warning", "Value must be a valid number.");
-      return;
-    }
-
-    writeLoading = true;
-    try {
-      const ts = writeTimestamp.trim() !== ""
-        ? parseInt(writeTimestamp, 10)
-        : Date.now() * 1_000_000;
-      const tags = parseTags(writeTags);
-      const point: TSDataPoint = {
-        metric: writeMetric,
-        value: val,
-        timestampNs: ts,
-        ...(tags.length > 0 ? { tags } : {}),
-      };
-      await client.timeSeries!.writePoint(point);
-      showToast("success", `Data point written for "${writeMetric}".`);
-      showWritePanel = false;
-
-      // Refresh: reload metrics list and current metric data
-      await loadMetrics();
-      if (selectedMetric !== null) {
-        await loadDataPoints(selectedMetric);
-      }
-    } catch (err: unknown) {
-      showToast("error", err instanceof Error ? err.message : String(err));
-    } finally {
-      writeLoading = false;
-    }
+    if (metric !== selected) show(metric);
   }
 
-  function requestDeleteMetric(metric: string): void {
-    deleteTarget = metric;
+  async function refresh(): Promise<void> {
+    await loadMetrics();
+    if (selected !== null) await loadPoints(selected);
   }
 
-  async function confirmDeleteMetric(): Promise<void> {
-    if (deleteTarget === null || client.timeSeries === null) return;
+  async function written(metric: string): Promise<void> {
+    if (selected !== null) openSheet(metricSheet(selected));
+    else closeSheet();
+    await loadMetrics();
+    if (selected === metric) await loadPoints(metric);
+  }
+
+  async function confirmDelete(): Promise<void> {
+    const ts = timeSeries;
+    if (deleteTarget === null || ts === null) return;
     const metric = deleteTarget;
     deleteTarget = null;
     loading = true;
     try {
-      await client.timeSeries!.deleteSeries({ metric });
+      await ts.deleteSeries({ metric });
       showToast("success", `Deleted metric "${metric}"`);
-      if (selectedMetric === metric) {
-        backToMetrics();
-      }
+      if (selected === metric) closeSheet();
       await loadMetrics();
     } catch (err: unknown) {
-      showToast("error", err instanceof Error ? err.message : String(err));
+      showToast("error", errMessage(err));
     } finally {
       loading = false;
     }
   }
 
-  function handlePointClick(event: RowClickEvent<TimeSeriesRow>): void {
-    selectedPoint = event.row;
-  }
+  $effect(() => {
+    void client;
+    untrack(() => void loadMetrics());
+  });
 
-  async function handleRefresh(): Promise<void> {
-    await loadMetrics();
-    if (selectedMetric !== null) {
-      await loadDataPoints(selectedMetric);
-    }
-  }
-
-  // ---------------------------------------------------------------------------
-  // Lifecycle
-  // ---------------------------------------------------------------------------
-
-  onMount(() => {
-    loadMetrics();
+  $effect(() => {
+    const sheet = routerStore.sheet;
+    untrack(() => followSheet(sheet));
   });
 </script>
 
-<PageHeader
-    title="TimeSeries"
-    description={selectedMetric !== null
-      ? `Browsing data points for "${selectedMetric}"`
-      : "Browse, write, and manage time series data"}
-    accentColor="#22d3ee"
-  >
-    {#snippet actions()}
-      <div class="flex items-center gap-2">
-        {#if selectedMetric !== null}
-          <button class="btn btn-ghost btn-sm" onclick={backToMetrics}>
-            Back to Metrics
-          </button>
-        {/if}
-        <button class="btn btn-ghost btn-sm" onclick={handleRefresh} disabled={loading || pointsLoading}>
-          {#if loading || pointsLoading}
-            <span class="loading loading-spinner loading-xs"></span>
-          {:else}
-            <RefreshCw class="h-4 w-4" />
-          {/if}
-          Refresh
-        </button>
-        <button class="btn btn-primary btn-sm" onclick={openWritePanel}>
-          <Plus class="h-4 w-4" />
-          Write
-        </button>
-      </div>
-    {/snippet}
-  </PageHeader>
-
-  {#if selectedMetric === null}
-    <!-- ===== Metrics Browser ===== -->
-
-    <!-- Search/Filter Bar -->
-    <div class="surface-panel mb-4 rounded-xl p-4">
-      <div class="flex items-center gap-3">
-        <div class="flex-1">
-          <div class="join w-full max-w-md">
-            <input
-              type="text"
-              class="input join-item input-bordered input-sm w-full font-mono"
-              placeholder="Filter by metric prefix..."
-              bind:value={prefixFilter}
-              onkeydown={(e) => e.key === "Enter" && loadMetrics()}
-            />
-            <button class="btn btn-sm join-item" onclick={loadMetrics} disabled={loading} aria-label="Search">
-              <Search class="h-4 w-4" />
-            </button>
-          </div>
-        </div>
-        <div class="text-sm text-base-content/60">
-          {metrics.length} metrics
-        </div>
-      </div>
+<div class="flex flex-col gap-6">
+  <header class="flex flex-wrap items-start justify-between gap-4">
+    <div>
+      <h1 class="text-2xl font-semibold text-bone">Time series</h1>
+      <p class="mt-1 text-sm text-lichen">
+        {selected !== null ? `Browsing data points for "${selected}".` : "Browse, write and manage time series data."}
+      </p>
     </div>
-
-    <!-- Metrics List -->
-    <div class="surface-panel rounded-xl overflow-hidden">
-      {#if metrics.length === 0 && !loading}
-        <div class="p-8">
-          <EmptyState
-            icon={TrendingUp as unknown as Component}
-            title="No metrics found"
-            description="Write your first data point to get started."
-          />
-        </div>
-      {:else}
-        <div class="divide-y divide-base-content/5">
-          {#each metrics as metric (metric)}
-            <div
-              class="flex items-center justify-between px-4 py-3 hover:bg-base-content/3 cursor-pointer transition-colors"
-              role="button"
-              tabindex="0"
-              onclick={() => selectMetric(metric)}
-              onkeydown={(e) => e.key === "Enter" && selectMetric(metric)}
-            >
-              <div class="flex items-center gap-3">
-                <TrendingUp class="h-4 w-4 text-base-content/40" />
-                <span class="font-mono text-sm">{metric}</span>
-              </div>
-              <div class="flex items-center gap-2">
-                <button
-                  class="btn btn-ghost btn-xs btn-square opacity-0 group-hover:opacity-100"
-                  onclick={(e: MouseEvent) => { e.stopPropagation(); requestDeleteMetric(metric); }}
-                  aria-label="Delete metric"
-                >
-                  <Trash2 class="h-3.5 w-3.5 text-error" />
-                </button>
-              </div>
-            </div>
-          {/each}
-        </div>
+    <div class="flex items-center gap-2">
+      {#if selected !== null}
+        <Button variant="ghost" icon={ArrowLeft} onclick={closeSheet}>Back to metrics</Button>
       {/if}
+      <Button icon={RefreshCw} busy={loading || pointsLoading} onclick={() => void refresh()}>Refresh</Button>
+      <Button variant="primary" icon={Plus} disabled={timeSeries === null} onclick={() => openSheet(WRITE_SHEET)}>Write</Button>
     </div>
+  </header>
 
+  {#if timeSeries === null}
+    <EmptyState icon={TrendingUp} title="No time series API" description="This connection's SDK has no time series client." />
+  {:else if selected === null}
+    <form
+      class="flex flex-wrap items-end gap-3"
+      onsubmit={(e) => {
+        e.preventDefault();
+        void loadMetrics();
+      }}
+    >
+      <div class="w-full max-w-md">
+        <Field label="Metric prefix">
+          {#snippet control(a)}<TextInput {...a} mono placeholder="Filter by metric prefix" bind:value={prefix} />{/snippet}
+        </Field>
+      </div>
+      <Button type="submit" busy={loading}>Search</Button>
+      <span class="ml-auto text-sm text-lichen tabular-nums">{metrics.length} metrics</span>
+    </form>
+
+    <Table
+      caption="Metrics"
+      columns={metricColumns}
+      rows={metricRows}
+      rowkey={(r) => r.name}
+      pageSize={25}
+      onrowclick={(r) => openSheet(metricSheet(r.name))}
+      data-testid="ts-metrics"
+    >
+      {#snippet cell(r, col)}
+        {#if col.id === "actions"}
+          <IconButton
+            icon={Trash2}
+            size="sm"
+            variant="danger"
+            label="Delete metric {r.name}"
+            onclick={(e: MouseEvent) => {
+              e.stopPropagation();
+              deleteTarget = r.name;
+            }}
+          />
+        {:else}
+          {r.name}
+        {/if}
+      {/snippet}
+      {#snippet empty()}
+        <EmptyState
+          icon={TrendingUp}
+          title="No metrics found"
+          description="Write your first data point to get started."
+          actionLabel="Write"
+          onaction={() => openSheet(WRITE_SHEET)}
+        />
+      {/snippet}
+    </Table>
   {:else}
-    <!-- ===== Data Points Browser for Selected Metric ===== -->
-
-    <!-- Date Range Controls -->
-    <div class="surface-panel mb-4 rounded-xl p-4">
-      <div class="flex flex-wrap items-center gap-3">
-        <!-- Preset buttons -->
-        <div class="flex items-center gap-1">
-          <span class="text-sm text-base-content/60 mr-1">Range:</span>
-          {#each [
-            { label: "1h", ms: 3600_000 },
-            { label: "6h", ms: 21600_000 },
-            { label: "24h", ms: 86400_000 },
-            { label: "7d", ms: 604800_000 },
-            { label: "30d", ms: 2592000_000 },
-          ] as preset (preset.label)}
-            <button
-              class="btn btn-xs {rangeEndMs - rangeStartMs === preset.ms ? 'btn-primary' : 'btn-ghost'}"
-              onclick={() => setPresetRange(preset.ms)}
-            >
-              {preset.label}
-            </button>
-          {/each}
-        </div>
-
-        <div class="divider divider-horizontal mx-0"></div>
-
-        <!-- Custom date range inputs -->
-        <div class="flex items-center gap-2">
-          <input
-            type="datetime-local"
-            class="input input-bordered input-sm font-mono text-xs"
-            bind:value={rangeStartInput}
-          />
-          <span class="text-base-content/40">to</span>
-          <input
-            type="datetime-local"
-            class="input input-bordered input-sm font-mono text-xs"
-            bind:value={rangeEndInput}
-          />
-          <button
-            class="btn btn-sm btn-primary"
-            onclick={applyCustomRange}
-            disabled={pointsLoading}
+    <section class="flex flex-wrap items-end gap-3 rounded-lg border border-pewter bg-felt p-4" aria-label="Time range">
+      <div class="flex items-center gap-1" role="group" aria-label="Range presets">
+        {#each PRESETS as preset (preset.label)}
+          <Button
+            size="sm"
+            variant={rangeEndMs - rangeStartMs === preset.ms ? "primary" : "ghost"}
+            onclick={() => setPreset(preset.ms)}>{preset.label}</Button
           >
-            <Search class="h-3.5 w-3.5" />
-            Query
-          </button>
-        </div>
+        {/each}
       </div>
-    </div>
-
-    <!-- Chart / Table Toggle -->
-    {#if dataPoints.length > 0}
-      <div class="mb-4 flex items-center justify-between">
-        <div class="flex items-center gap-2">
-          <button
-            class="btn btn-sm {showChart ? 'btn-active' : 'btn-ghost'}"
-            onclick={() => (showChart = !showChart)}
-          >
-            <TrendingUp class="h-4 w-4" />
-            Chart
-          </button>
-          {#if showChart}
-            <div class="join ml-2">
-              <button
-                class="join-item btn btn-sm btn-square {chartType === 'line' ? 'btn-active' : ''}"
-                onclick={() => (chartType = "line")}
-                aria-label="Line chart"
-              >
-                <LineChart class="h-4 w-4" />
-              </button>
-              <button
-                class="join-item btn btn-sm btn-square {chartType === 'area' ? 'btn-active' : ''}"
-                onclick={() => (chartType = "area")}
-                aria-label="Area chart"
-              >
-                <AreaChart class="h-4 w-4" />
-              </button>
-              <button
-                class="join-item btn btn-sm btn-square {chartType === 'scatter' ? 'btn-active' : ''}"
-                onclick={() => (chartType = "scatter")}
-                aria-label="Scatter chart"
-              >
-                <ScatterChartIcon class="h-4 w-4" />
-              </button>
-            </div>
-          {/if}
-        </div>
-        <div class="text-sm text-base-content/60">
-          {dataPoints.length} data points
-        </div>
-      </div>
-    {/if}
-
-    <!-- Chart -->
-    {#if showChart && dataPoints.length > 0}
-      <div class="surface-panel mb-4 rounded-xl p-5">
-        <TimeSeriesChart
-          data={chartData}
-          {chartType}
-          height={280}
-          loading={pointsLoading}
-          accentColor="#22d3ee"
-        />
-      </div>
-    {/if}
-
-    <!-- Data Points Table -->
-    <CrudTable
-      title="Data Points"
-      data={dataPoints}
-      columns={pointColumns}
-      loading={pointsLoading}
-      showCreate={false}
-      showDelete={false}
-      onrowclick={handlePointClick}
-      rowKey={(row) => `${row.metric}-${row.timestampNs}`}
-      pageSize={10}
-      emptyMessage="No data points found"
-    />
-
-    <!-- Aggregate -->
-    <div class="surface-panel mt-4 rounded-xl p-5" data-testid="ts-aggregate-card">
-      <h3 class="mb-3 text-sm font-semibold">Aggregate</h3>
-      <div class="flex flex-wrap items-end gap-3">
-        <label class="form-control">
-          <div class="label"><span class="label-text">Function</span></div>
-          <select
-            class="select select-bordered select-sm"
-            bind:value={aggFunction}
-            data-testid="ts-agg-function"
-          >
-            {#each SUPPORTED_AGG_FUNCS as fn (fn)}
-              <option value={fn}>{AGG_FUNC_NAMES[fn]}</option>
-            {/each}
-          </select>
-        </label>
-        <label class="form-control">
-          <div class="label"><span class="label-text">Interval</span></div>
-          <input
-            type="text"
-            class="input input-bordered input-sm w-28 font-mono"
-            placeholder="1m"
-            bind:value={aggInterval}
-            data-testid="ts-agg-interval"
-          />
-        </label>
-        <button
-          class="btn btn-sm btn-primary"
-          onclick={runAggregate}
-          disabled={aggLoading}
-          data-testid="ts-agg-run"
-        >
-          {#if aggLoading}<span class="loading loading-spinner loading-xs"></span>{/if}
-          Aggregate
-        </button>
-        {#if parseDurationNs(aggInterval) !== null}
-          <div class="text-xs text-base-content/50">
-            <span>{formatDurationNs(parseDurationNs(aggInterval) ?? 0)}</span>
-            <div class="font-mono">{parseDurationNs(aggInterval)} ns</div>
-          </div>
-        {/if}
-      </div>
-      <p class="mt-2 text-xs text-base-content/50">Uses the selected time range.</p>
-
-      {#if aggRan}
-        {#if aggResults.length === 0}
-          <p class="mt-3 text-sm text-base-content/60" data-testid="ts-agg-empty">No buckets.</p>
-        {:else}
-          <div class="mt-4">
-            <TimeSeriesChart data={aggChartData} chartType="line" height={200} accentColor="#a78bfa" />
-          </div>
-          <table class="table table-sm mt-3" data-testid="ts-agg-results">
-            <thead>
-              <tr><th>Bucket</th><th class="text-right">Value</th><th class="text-right">Count</th></tr>
-            </thead>
-            <tbody>
-              {#each aggResults as b (b.timestampNs)}
-                <tr>
-                  <td class="font-mono text-xs">
-                    {formatTimestamp(b.timestampNs / 1_000_000)}
-                    <div class="text-base-content/40">{b.timestampNs} ns</div>
-                  </td>
-                  <td class="text-right font-mono" data-testid="ts-agg-value">{b.value}</td>
-                  <td class="text-right font-mono">{b.count}</td>
-                </tr>
-              {/each}
-            </tbody>
-          </table>
-        {/if}
-      {/if}
-    </div>
-
-    <!-- Rich query -->
-    <div class="surface-panel mt-4 rounded-xl p-5" data-testid="ts-rich-card">
-      <h3 class="mb-3 text-sm font-semibold">Rich query</h3>
-      <div class="grid grid-cols-1 gap-3 md:grid-cols-3">
-        <label class="form-control">
-          <div class="label"><span class="label-text">Tag filters</span></div>
-          <input
-            type="text"
-            class="input input-bordered input-sm font-mono"
-            placeholder="host=node1,region=us-east"
-            bind:value={rqTags}
-            data-testid="ts-rich-tags"
-          />
-        </label>
-        <label class="form-control">
-          <div class="label"><span class="label-text">Aggregation</span></div>
-          <select
-            class="select select-bordered select-sm"
-            bind:value={rqAggregation}
-            data-testid="ts-rich-aggregation"
-          >
-            {#each OPTIONAL_AGG_FUNCS as fn (fn)}
-              <option value={fn}>{AGG_FUNC_NAMES[fn]}</option>
-            {/each}
-          </select>
-        </label>
-        <label class="form-control">
-          <div class="label"><span class="label-text">Interval</span></div>
-          <input
-            type="text"
-            class="input input-bordered input-sm font-mono"
-            placeholder="e.g. 5m"
-            bind:value={rqInterval}
-            data-testid="ts-rich-interval"
-          />
-        </label>
-        <label class="form-control">
-          <div class="label"><span class="label-text">Group by tags</span></div>
-          <input
-            type="text"
-            class="input input-bordered input-sm font-mono"
-            placeholder="host,region"
-            bind:value={rqGroupBy}
-            data-testid="ts-rich-groupby"
-          />
-        </label>
-        <label class="form-control">
-          <div class="label"><span class="label-text">Limit</span></div>
-          <input
-            type="text"
-            class="input input-bordered input-sm font-mono"
-            placeholder="no limit"
-            bind:value={rqLimit}
-            data-testid="ts-rich-limit"
-          />
-        </label>
-        {#if rqAggregation === 6}
-          <label class="form-control">
-            <div class="label"><span class="label-text">Percentile</span></div>
-            <input
-              type="text"
-              class="input input-bordered input-sm font-mono"
-              placeholder="95"
-              bind:value={rqPercentile}
-              data-testid="ts-rich-percentile"
-            />
-          </label>
-        {/if}
-      </div>
-      <div class="mt-3 flex items-center gap-3">
-        <button
-          class="btn btn-sm btn-primary"
-          onclick={runRichQuery}
-          disabled={rqLoading}
-          data-testid="ts-rich-run"
-        >
-          {#if rqLoading}<span class="loading loading-spinner loading-xs"></span>{/if}
-          Run rich query
-        </button>
-        <span class="text-xs text-base-content/50">Uses the selected time range.</span>
-      </div>
-
-      {#if rqResult}
-        <div class="mt-4 space-y-3" data-testid="ts-rich-result">
-          {#if rqResult.aggregatedValue !== undefined}
-            <div class="text-sm">
-              Aggregated value:
-              <span class="font-mono" data-testid="ts-rich-aggregated">{rqResult.aggregatedValue}</span>
-            </div>
-          {/if}
-          <div class="text-sm" data-testid="ts-rich-point-count">{rqResult.points.length} points</div>
-          {#if rqResult.points.length > 0}
-            <table class="table table-sm" data-testid="ts-rich-points">
-              <thead><tr><th>Timestamp</th><th class="text-right">Value</th><th>Tags</th></tr></thead>
-              <tbody>
-                {#each rqResult.points as p, i (`${p.timestampNs}-${i}`)}
-                  <tr>
-                    <td class="font-mono text-xs">{p.timestampNs}</td>
-                    <td class="text-right font-mono">{p.value}</td>
-                    <td class="font-mono text-xs">{formatTags(p.tags ?? [])}</td>
-                  </tr>
-                {/each}
-              </tbody>
-            </table>
-          {/if}
-          {#if rqResult.groupedResults.length > 0}
-            <table class="table table-sm" data-testid="ts-rich-groups">
-              <thead>
-                <tr><th>Group</th><th class="text-right">Points</th><th class="text-right">Aggregated</th></tr>
-              </thead>
-              <tbody>
-                {#each rqResult.groupedResults as g, i (i)}
-                  <tr data-testid="ts-rich-group-row">
-                    <td class="font-mono text-xs">{formatTags(g.tags)}</td>
-                    <td class="text-right font-mono">{g.points.length}</td>
-                    <td class="text-right font-mono">{g.aggregatedValue ?? ""}</td>
-                  </tr>
-                {/each}
-              </tbody>
-            </table>
-          {/if}
-        </div>
-      {/if}
-    </div>
-
-    <!-- Retention -->
-    <div class="surface-panel mt-4 rounded-xl p-5" data-testid="ts-retention-card">
-      <h3 class="mb-3 text-sm font-semibold">Retention</h3>
-      <div class="mb-3 text-sm" data-testid="ts-retention-current">
-        {#if retentionLoading && !retentionLoaded}
-          <span class="loading loading-spinner loading-xs"></span>
-        {:else if retentionError !== ""}
-          <div class="flex items-center gap-2 text-error" data-testid="ts-retention-error">
-            <span>Current policy unavailable: {retentionError}</span>
-            <button
-              class="btn btn-ghost btn-xs"
-              data-testid="ts-retention-retry"
-              onclick={() => { if (selectedMetric !== null) void loadRetention(selectedMetric); }}
-            >
-              Retry
-            </button>
-          </div>
-        {:else if retention === null}
-          <span data-testid="ts-retention-none">Current policy: none</span>
-        {:else}
-          <div>
-            Duration:
-            <span data-testid="ts-retention-duration">{formatDurationNs(retention.durationNs)}</span>
-            <span class="font-mono text-xs text-base-content/40">{retention.durationNs} ns</span>
-          </div>
-          {#if retention.resolutionNs !== undefined && retention.resolutionNs > 0}
-            <div>
-              Resolution:
-              <span data-testid="ts-retention-resolution">{formatDurationNs(retention.resolutionNs)}</span>
-              <span class="font-mono text-xs text-base-content/40">{retention.resolutionNs} ns</span>
-            </div>
-          {/if}
-          {#if retention.aggregation !== undefined && retention.aggregation !== 0}
-            <div>
-              Downsample aggregation:
-              <span data-testid="ts-retention-aggregation">{AGG_FUNC_NAMES[retention.aggregation] ?? retention.aggregation}</span>
-            </div>
-          {/if}
-        {/if}
-      </div>
-      <div class="flex flex-wrap items-end gap-3">
-        <label class="form-control">
-          <div class="label"><span class="label-text">Duration</span></div>
-          <input
-            type="text"
-            class="input input-bordered input-sm w-28 font-mono"
-            placeholder="7d"
-            bind:value={retDuration}
-            data-testid="ts-retention-duration-input"
-          />
-        </label>
-        <label class="form-control">
-          <div class="label"><span class="label-text">Resolution</span></div>
-          <input
-            type="text"
-            class="input input-bordered input-sm w-28 font-mono"
-            placeholder="optional, e.g. 1h"
-            bind:value={retResolution}
-            data-testid="ts-retention-resolution-input"
-          />
-        </label>
-        <label class="form-control">
-          <div class="label"><span class="label-text">Aggregation</span></div>
-          <select
-            class="select select-bordered select-sm"
-            bind:value={retAggregation}
-            data-testid="ts-retention-aggregation-input"
-          >
-            {#each OPTIONAL_AGG_FUNCS as fn (fn)}
-              <option value={fn}>{AGG_FUNC_NAMES[fn]}</option>
-            {/each}
-          </select>
-        </label>
-        <button
-          class="btn btn-sm btn-primary"
-          onclick={saveRetention}
-          disabled={retentionLoading}
-          data-testid="ts-retention-save"
-        >
-          Set retention
-        </button>
-      </div>
-      {#if parseDurationNs(retDuration) !== null}
-        <p class="mt-2 text-xs text-base-content/50">
-          {formatDurationNs(parseDurationNs(retDuration) ?? 0)}
-          <span class="font-mono">({parseDurationNs(retDuration)} ns)</span>
-        </p>
-      {/if}
-    </div>
-  {/if}
-
-<!-- Data Point Detail SlidePanel -->
-<SlidePanel
-  open={selectedPoint !== null}
-  title="Data Point"
-  onclose={() => (selectedPoint = null)}
->
-    {#if selectedPoint}
-      <div class="space-y-5">
-        <div>
-          <span class="text-sm font-medium text-base-content/70 block mb-1">Metric</span>
-          <div class="font-mono text-sm bg-base-200 rounded px-3 py-2">{selectedPoint.metric}</div>
-        </div>
-        <div>
-          <span class="text-sm font-medium text-base-content/70 block mb-1">Value</span>
-          <div class="font-mono text-sm bg-base-200 rounded px-3 py-2">{selectedPoint.value}</div>
-        </div>
-        <div>
-          <span class="text-sm font-medium text-base-content/70 block mb-1">Timestamp</span>
-          <div class="font-mono text-sm bg-base-200 rounded px-3 py-2">
-            {formatTimestamp(selectedPoint.timestampNs / 1_000_000)}
-          </div>
-          <div class="text-xs text-base-content/40 mt-1">{selectedPoint.timestampNs} ns</div>
-        </div>
-        {#if selectedPoint.tags.length > 0}
-          <div>
-            <span class="text-sm font-medium text-base-content/70 block mb-1">Tags</span>
-            <div class="flex flex-wrap gap-1">
-              {#each selectedPoint.tags as tag, ti (ti)}
-                <span class="badge badge-sm badge-outline font-mono">
-                  {tag.key}={tag.value}
-                </span>
-              {/each}
-            </div>
-          </div>
-        {/if}
-      </div>
-    {/if}
-</SlidePanel>
-
-<!-- Write Data Point SlidePanel -->
-<SlidePanel
-  open={showWritePanel}
-  title="Write Data Point"
-  onclose={() => (showWritePanel = false)}
->
-    <div class="space-y-5">
-      <div class="join" role="tablist">
-        <button
-          class="join-item btn btn-sm {writeMode === 'single' ? 'btn-active' : ''}"
-          onclick={() => (writeMode = "single")}
-          data-testid="ts-write-mode-single"
-        >
-          Single
-        </button>
-        <button
-          class="join-item btn btn-sm {writeMode === 'batch' ? 'btn-active' : ''}"
-          onclick={() => (writeMode = "batch")}
-          data-testid="ts-write-mode-batch"
-        >
-          Batch
-        </button>
-      </div>
-      <label class="form-control w-full">
-        <div class="label"><span class="label-text">Metric</span></div>
-        <input
-          type="text"
-          class="input input-bordered w-full font-mono"
-          placeholder="cpu.usage"
-          bind:value={writeMetric}
-        />
-      </label>
-      {#if writeMode === "single"}
-      <label class="form-control w-full">
-        <div class="label"><span class="label-text">Value</span></div>
-        <input
-          type="text"
-          class="input input-bordered w-full font-mono"
-          placeholder="42.5"
-          bind:value={writeValue}
-        />
-      </label>
-      <label class="form-control w-full">
-        <div class="label"><span class="label-text">Timestamp (ns)</span></div>
-        <input
-          type="text"
-          class="input input-bordered w-full font-mono"
-          placeholder="Leave empty for now"
-          bind:value={writeTimestamp}
-        />
-        <div class="label">
-          <span class="label-text-alt text-base-content/50">Unix nanoseconds. Empty uses current time.</span>
-        </div>
-      </label>
-      <label class="form-control w-full">
-        <div class="label"><span class="label-text">Tags</span></div>
-        <input
-          type="text"
-          class="input input-bordered w-full font-mono"
-          placeholder="host=node1,region=us-east"
-          bind:value={writeTags}
-        />
-        <div class="label">
-          <span class="label-text-alt text-base-content/50">Comma-separated key=value pairs.</span>
-        </div>
-      </label>
-      {:else}
-        <label class="form-control w-full">
-          <div class="label"><span class="label-text">Points</span></div>
-          <textarea
-            class="textarea textarea-bordered w-full font-mono text-xs"
-            rows="8"
-            placeholder={"1700000000000000000,42.5,host=node1;region=us\n1700000060000000000,43"}
-            bind:value={writeBatchText}
-            data-testid="ts-write-batch"
-          ></textarea>
-          <div class="label">
-            <span class="label-text-alt text-base-content/50">
-              One point per line: timestamp_ns,value[,k=v;k=v].
-            </span>
-          </div>
-        </label>
-      {/if}
-    </div>
-  {#snippet footer()}
-    <div class="flex justify-end gap-2">
-      <button class="btn btn-ghost" onclick={() => (showWritePanel = false)} disabled={writeLoading}>
-        Cancel
-      </button>
-      <button
-        class="btn btn-primary"
-        onclick={writeMode === "batch" ? handleWriteBatch : handleWrite}
-        disabled={writeLoading}
+      <form
+        class="flex flex-wrap items-end gap-2"
+        onsubmit={(e) => {
+          e.preventDefault();
+          applyCustomRange();
+        }}
       >
-        {#if writeLoading}
-          <span class="loading loading-spinner loading-sm"></span>
-        {/if}
-        Write
-      </button>
-    </div>
-  {/snippet}
-</SlidePanel>
+        <Field label="From">
+          {#snippet control(a)}<TextInput {...a} type="datetime-local" mono size="sm" bind:value={rangeStartInput} />{/snippet}
+        </Field>
+        <Field label="To">
+          {#snippet control(a)}<TextInput {...a} type="datetime-local" mono size="sm" bind:value={rangeEndInput} />{/snippet}
+        </Field>
+        <Button type="submit" variant="primary" size="sm" busy={pointsLoading}>Query</Button>
+      </form>
+    </section>
 
-<!-- Delete confirmation modal -->
-<ConfirmModal
+    {#if points.length > 0}
+      <div class="flex flex-wrap items-center gap-3">
+        <Toggle label="Chart" bind:checked={showChart} />
+        {#if showChart}
+          <div class="flex items-center gap-1" role="group" aria-label="Chart type">
+            {#each CHART_TYPES as t (t.value)}
+              <IconButton icon={t.icon} label={t.label} pressed={chartType === t.value} onclick={() => (chartType = t.value)} />
+            {/each}
+          </div>
+        {/if}
+        <span class="ml-auto text-sm text-lichen tabular-nums">{points.length} data points</span>
+      </div>
+      {#if showChart}
+        <div class="rounded-lg border border-pewter bg-felt p-4">
+          <TimeSeriesChart data={chartData} {chartType} loading={pointsLoading} label="{selected} over the time range" />
+        </div>
+      {/if}
+    {/if}
+
+    <Table
+      caption="Data points"
+      columns={pointColumns}
+      rows={points}
+      rowkey={(r) => `${r.metric}-${r.timestampNs}`}
+      pageSize={10}
+      onrowclick={(r) => openSheet(`${POINT_SHEET}${r.metric}/${r.timestampNs}`)}
+      data-testid="ts-points"
+    >
+      {#snippet cell(r, col)}
+        {#if col.id === "timestamp"}
+          {formatTimestamp(r.timestampNs / 1_000_000)}
+        {:else if col.id === "metric"}
+          {r.metric}
+        {:else if col.id === "value"}
+          {r.value}
+        {:else}
+          {formatTags(r.tags)}
+        {/if}
+      {/snippet}
+      {#snippet empty()}
+        <EmptyState icon={TrendingUp} title="No data points found" description="Nothing in this time range. Widen it or write a point." />
+      {/snippet}
+    </Table>
+
+    {#key selected}
+      <TimeSeriesAggregateSection {timeSeries} metric={selected} {startNs} {endNs} />
+      <TimeSeriesRichQuerySection {timeSeries} metric={selected} {startNs} {endNs} />
+      <TimeSeriesRetentionSection {timeSeries} metric={selected} />
+    {/key}
+  {/if}
+</div>
+
+{#if timeSeries !== null}
+  <TimeSeriesWriteSheet
+    open={routerStore.sheet === WRITE_SHEET}
+    {timeSeries}
+    onclose={() => (selected !== null ? openSheet(metricSheet(selected)) : closeSheet())}
+    onwritten={(m) => void written(m)}
+  />
+{/if}
+
+<Sheet
+  open={pointRef !== null}
+  title="Data point"
+  onclose={() => (pointRef !== null ? openSheet(metricSheet(pointRef.metric)) : closeSheet())}
+  data-testid="ts-point-sheet"
+>
+  {#if selectedPoint !== null}
+    <dl class="grid grid-cols-[auto_1fr] gap-x-6 gap-y-3 text-sm">
+      <dt class="text-lichen">Metric</dt>
+      <dd class="font-mono text-bone">{selectedPoint.metric}</dd>
+      <dt class="text-lichen">Value</dt>
+      <dd class="font-mono text-bone tabular-nums">{selectedPoint.value}</dd>
+      <dt class="text-lichen">Timestamp</dt>
+      <dd class="text-bone">
+        {formatTimestamp(selectedPoint.timestampNs / 1_000_000)}
+        <span class="block font-mono text-xs text-lichen">{selectedPoint.timestampNs} ns</span>
+      </dd>
+      {#if selectedPoint.tags.length > 0}
+        <dt class="text-lichen">Tags</dt>
+        <dd>
+          <ul class="flex flex-wrap gap-1">
+            {#each selectedPoint.tags as tag, i (i)}
+              <li class="rounded-sm border border-outline px-1.5 font-mono text-xs text-bone">{tag.key}={tag.value}</li>
+            {/each}
+          </ul>
+        </dd>
+      {/if}
+    </dl>
+  {:else if pointsLoading}
+    <p class="text-sm text-lichen">Reading the point…</p>
+  {:else}
+    <p class="text-sm text-lichen">This point is not in the selected time range.</p>
+  {/if}
+</Sheet>
+
+<ConfirmDialog
   open={deleteTarget !== null}
-  title="Delete Metric"
-  message={`Are you sure you want to delete all data for "${deleteTarget ?? ""}"? This action cannot be undone.`}
+  title="Delete metric"
+  message={`Delete all data for "${deleteTarget ?? ""}"? This cannot be undone.`}
   confirmLabel="Delete"
-  variant="error"
-  onconfirm={confirmDeleteMetric}
+  danger
+  onconfirm={confirmDelete}
   oncancel={() => (deleteTarget = null)}
+  data-testid="ts-delete-confirm"
 />

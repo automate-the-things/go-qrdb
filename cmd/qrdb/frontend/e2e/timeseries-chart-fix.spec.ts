@@ -215,7 +215,7 @@ async function navigateToTimeSeries(
   await expect(page.locator(".breadcrumbs").getByText("test-ts", { exact: false })).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
-  await page.getByRole("tab", { name: "Time Series", exact: true }).click();
+  await page.getByRole("tab", { name: "Time series", exact: true }).click();
 }
 
 /** Write a data point via the UI slide panel, clearing the metric field first. */
@@ -226,9 +226,9 @@ async function writePointViaUI(
   opts?: { timestamp?: string; tags?: string },
 ): Promise<void> {
   await page.getByRole("button", { name: "Write", exact: true }).first().click();
-  await expect(page.getByRole("dialog", { name: "Write Data Point" })).toBeVisible();
+  await expect(page.getByRole("dialog", { name: "Write data point" })).toBeVisible();
 
-  const writePanel = page.getByRole("dialog", { name: "Write Data Point" });
+  const writePanel = page.getByRole("dialog", { name: "Write data point" });
 
   // Clear the metric field before filling to prevent placeholder concatenation.
   const metricInput = writePanel.locator("input[placeholder='cpu.usage']");
@@ -263,11 +263,11 @@ test.describe("TimeSeries Chart & Data Table - Regression (timestampNs fix)", ()
     });
 
     // Click the metric row to open the detail view.
-    await page.locator("[role='button']", { hasText: "cpu.usage" }).first().click();
+    await page.getByTestId("ts-metrics-row").filter({ hasText: "cpu.usage" }).first().click();
 
-    // Detail view must render — the "Back to Metrics" button is the sentinel.
+    // Detail view must render — the "Back to metrics" button is the sentinel.
     await expect(
-      page.getByRole("button", { name: "Back to Metrics" }),
+      page.getByRole("button", { name: "Back to metrics" }),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     // A chart canvas must be present (ECharts renders into a <canvas>).
@@ -283,9 +283,9 @@ test.describe("TimeSeries Chart & Data Table - Regression (timestampNs fix)", ()
       timeout: 5_000,
     });
 
-    await page.locator("[role='button']", { hasText: "mem.usage" }).first().click();
+    await page.getByTestId("ts-metrics-row").filter({ hasText: "mem.usage" }).first().click();
     await expect(
-      page.getByRole("button", { name: "Back to Metrics" }),
+      page.getByRole("button", { name: "Back to metrics" }),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     // At least one data row must be visible — not just the skeleton/empty state.
@@ -313,9 +313,9 @@ test.describe("TimeSeries Chart & Data Table - Regression (timestampNs fix)", ()
       timeout: 5_000,
     });
 
-    await page.locator("[role='button']", { hasText: "disk.io" }).first().click();
+    await page.getByTestId("ts-metrics-row").filter({ hasText: "disk.io" }).first().click();
     await expect(
-      page.getByRole("button", { name: "Back to Metrics" }),
+      page.getByRole("button", { name: "Back to metrics" }),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     // The count badge must say "3 data points".
@@ -335,9 +335,9 @@ test.describe("TimeSeries Chart & Data Table - Regression (timestampNs fix)", ()
       timeout: 5_000,
     });
 
-    await page.locator("[role='button']", { hasText: "net.rx" }).first().click();
+    await page.getByTestId("ts-metrics-row").filter({ hasText: "net.rx" }).first().click();
     await expect(
-      page.getByRole("button", { name: "Back to Metrics" }),
+      page.getByRole("button", { name: "Back to metrics" }),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     // The value "1024.5" must appear in the data table.
@@ -353,9 +353,9 @@ test.describe("TimeSeries Chart & Data Table - Regression (timestampNs fix)", ()
     await navigateToTimeSeries(page);
 
     await page.getByRole("button", { name: "Write", exact: true }).first().click();
-    await expect(page.getByRole("dialog", { name: "Write Data Point" })).toBeVisible();
+    await expect(page.getByRole("dialog", { name: "Write data point" })).toBeVisible();
 
-    const writePanel = page.getByRole("dialog", { name: "Write Data Point" });
+    const writePanel = page.getByRole("dialog", { name: "Write data point" });
     const metricInput = writePanel.locator("input[placeholder='cpu.usage']");
 
     // The field must have no pre-filled value — only the placeholder attribute.
@@ -398,9 +398,9 @@ test.describe("TimeSeries Chart & Data Table - Regression (timestampNs fix)", ()
       timeout: 5_000,
     });
 
-    await page.locator("[role='button']", { hasText: "cpu.temp" }).first().click();
+    await page.getByTestId("ts-metrics-row").filter({ hasText: "cpu.temp" }).first().click();
     await expect(
-      page.getByRole("button", { name: "Back to Metrics" }),
+      page.getByRole("button", { name: "Back to metrics" }),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     // ECharts renders into a <canvas>. Verify it has positive dimensions,
@@ -424,9 +424,9 @@ test.describe("TimeSeries Chart & Data Table - Regression (timestampNs fix)", ()
       timeout: 5_000,
     });
 
-    await page.locator("[role='button']", { hasText: "cpu.load" }).first().click();
+    await page.getByTestId("ts-metrics-row").filter({ hasText: "cpu.load" }).first().click();
     await expect(
-      page.getByRole("button", { name: "Back to Metrics" }),
+      page.getByRole("button", { name: "Back to metrics" }),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     // Verify the chart wrapper element exists. The cyan colour (#22d3ee) is
@@ -463,9 +463,9 @@ test.describe("TimeSeries Chart & Data Table - Regression (timestampNs fix)", ()
     });
 
     // Navigate straight to detail — no intermediate refresh step.
-    await page.locator("[role='button']", { hasText: "instant.view" }).first().click();
+    await page.getByTestId("ts-metrics-row").filter({ hasText: "instant.view" }).first().click();
     await expect(
-      page.getByRole("button", { name: "Back to Metrics" }),
+      page.getByRole("button", { name: "Back to metrics" }),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     // Data row must be present on first render (validates $effect.pre timing fix).

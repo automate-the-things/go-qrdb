@@ -2670,8 +2670,7 @@ export interface DatabaseProtocolConfig {
  * `EtcdProtocolConfig`. */
 /** Wire protocols a database serves, as set at create. Unlike
  * {@link DatabaseProtocolConfig} (what `updateProtocol` changes), it can
- * also enable the etcd v3 listener, which is fixed for the database's
- * lifetime. */
+ * also enable the etcd v3 listener, which `updateEtcd` changes later. */
 export interface DatabaseCreateProtocolConfig extends DatabaseProtocolConfig {
     /** etcd v3 wire protocol listener; absent means off. */
     readonly etcd?: DatabaseEtcdProtocolInfo;

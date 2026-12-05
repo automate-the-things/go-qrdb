@@ -26,23 +26,22 @@ async function navigateToLocks(page: import("@playwright/test").Page): Promise<v
   await expect(page.locator(".breadcrumbs").getByText("lock-db", { exact: false })).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
-  await page.locator("main nav").getByText("Locks", { exact: true }).click();
+  await page.getByRole("tablist", { name: "Database tools" }).getByText("Locks", { exact: true }).click();
 }
 
-/** Acquires (or tries to acquire) a lock via the modal. */
+/** Acquires (or tries to acquire) a lock through the sheet. */
 async function acquireLock(
   page: import("@playwright/test").Page,
   key: string,
   ttl: string,
   opts: { tryLock?: boolean } = {},
 ): Promise<void> {
-  const buttonName = opts.tryLock ? "Try Lock" : "Acquire Lock";
-  await page.getByRole("button", { name: buttonName }).click();
-  await expect(page.locator(".modal").getByText(opts.tryLock ? "Try Lock" : "Acquire Lock").first()).toBeVisible();
-  await page.locator(".modal input[type='text']").first().fill(key);
-  const ttlInput = page.locator(".modal input[type='number']");
-  await ttlInput.fill(ttl);
-  await page.locator(".modal").getByRole("button", { name: opts.tryLock ? "Try Lock" : "Acquire" }).click();
+  await page.getByRole("button", { name: opts.tryLock ? "Try lock" : "Acquire lock" }).first().click();
+  const sheet = page.getByTestId("acquire-lock-sheet");
+  await expect(sheet.getByRole("heading", { name: opts.tryLock ? "Try lock" : "Acquire lock" })).toBeVisible();
+  await sheet.getByLabel("Key").fill(key);
+  await sheet.getByLabel("Time to live, in seconds").fill(ttl);
+  await sheet.getByRole("button", { name: opts.tryLock ? "Try lock" : "Acquire", exact: true }).click();
 }
 
 test.describe("Lock Manager", () => {
@@ -51,15 +50,14 @@ test.describe("Lock Manager", () => {
   test("shows empty state when no locks exist", async ({ page }) => {
     await navigateToLocks(page);
 
-    await expect(page.getByRole("heading", { name: "Active Locks" })).toBeVisible();
-    await expect(page.getByText("No active locks.")).toBeVisible();
+    await expect(page.getByRole("table", { name: "Active locks" })).toBeVisible();
+    await expect(page.getByText("No active locks")).toBeVisible();
   });
 
-  test("shows lock detail placeholder when no lock is selected", async ({ page }) => {
+  test("no lock sheet is open when no lock is selected", async ({ page }) => {
     await navigateToLocks(page);
 
-    await expect(page.getByText("Lock Detail")).toBeVisible();
-    await expect(page.getByText("Select a lock to view details.")).toBeVisible();
+    await expect(page.getByTestId("lock-sheet")).toBeHidden();
   });
 
   test("acquire a lock with valid key and TTL", async ({ page }) => {
@@ -98,8 +96,9 @@ test.describe("Lock Manager", () => {
 
     await page.locator("table tbody tr").first().locator("td").first().click();
 
-    const detailCard = page.locator(".card", { hasText: "Lock Detail" });
-    await expect(detailCard.getByText("Fencing Token", { exact: false })).toBeVisible();
+    const sheet = page.getByTestId("lock-sheet");
+    await expect(sheet.getByRole("heading", { name: "Lock resource-d" })).toBeVisible();
+    await expect(sheet.getByText("Fencing token")).toBeVisible();
     await expect(page.getByRole("button", { name: "Extend" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Release" })).toBeVisible();
   });
@@ -126,7 +125,7 @@ test.describe("Lock Manager", () => {
     await page.getByRole("button", { name: "Release" }).click();
 
     await expect(page.getByText(/Lock "resource-f" released/)).toBeVisible({ timeout: 5_000 });
-    await expect(page.getByText("No active locks.")).toBeVisible();
+    await expect(page.getByText("No active locks")).toBeVisible();
   });
 
   test("filter by key prefix narrows the list", async ({ page }) => {
@@ -173,10 +172,12 @@ test.describe("Lock Manager", () => {
   test("cancel acquire modal does not create a lock", async ({ page }) => {
     await navigateToLocks(page);
 
-    await page.getByRole("button", { name: "Acquire Lock" }).click();
-    await expect(page.locator(".modal").getByText("Acquire Lock").first()).toBeVisible();
-    await page.locator(".modal").getByRole("button", { name: "Cancel" }).click();
+    await page.getByRole("button", { name: "Acquire lock" }).first().click();
+    const sheet = page.getByTestId("acquire-lock-sheet");
+    await expect(sheet.getByRole("heading", { name: "Acquire lock" })).toBeVisible();
+    await sheet.getByRole("button", { name: "Cancel" }).click();
+    await expect(sheet).toBeHidden();
 
-    await expect(page.getByText("No active locks.")).toBeVisible();
+    await expect(page.getByText("No active locks")).toBeVisible();
   });
 });

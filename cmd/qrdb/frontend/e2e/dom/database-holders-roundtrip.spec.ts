@@ -238,7 +238,7 @@ test("holders enrol, list, unenrol, initialize, rekey round-trip (UI ↔ live da
   const indices = (await serverHolders(d)).map((h) => h.share_index ?? h.shareIndex ?? 0).sort();
   expect(indices).toEqual([1, 2]);
   for (const idx of indices) {
-    await expect(table.locator("td.text-center").filter({ hasText: String(idx) })).toHaveCount(1);
+    await expect(table.getByRole("cell", { name: String(idx), exact: true })).toHaveCount(1);
   }
 
   // --- Start a rekey round ------------------------------------------------------

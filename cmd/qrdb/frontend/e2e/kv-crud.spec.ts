@@ -44,8 +44,8 @@ test.describe("KV Explorer CRUD", () => {
     await navigateToKV(page);
 
     // Open create panel via toolbar Create button
-    await page.getByRole("button", { name: "Create", exact: true }).first().click();
-    await expect(page.getByText("Create Entry")).toBeVisible();
+    await page.getByRole("button", { name: "Create entry" }).click();
+    await expect(page.getByRole("heading", { name: "Create entry" })).toBeVisible();
 
     // Fill key and value
     await page.locator("input[placeholder='Enter key']").fill("greeting");
@@ -66,7 +66,7 @@ test.describe("KV Explorer CRUD", () => {
     await navigateToKV(page);
 
     // Create an entry first
-    await page.getByRole("button", { name: "Create", exact: true }).first().click();
+    await page.getByRole("button", { name: "Create entry" }).click();
     await page.locator("input[placeholder='Enter key']").fill("mykey");
     await page.locator("textarea[placeholder='Enter value (supports JSON)']").fill("myvalue");
     await page.getByRole("button", { name: "Create", exact: true }).last().click();
@@ -85,7 +85,7 @@ test.describe("KV Explorer CRUD", () => {
     await navigateToKV(page);
 
     // Create entry
-    await page.getByRole("button", { name: "Create", exact: true }).first().click();
+    await page.getByRole("button", { name: "Create entry" }).click();
     await page.locator("input[placeholder='Enter key']").fill("editable");
     await page.locator("textarea[placeholder='Enter value (supports JSON)']").fill("original");
     await page.getByRole("button", { name: "Create", exact: true }).last().click();
@@ -98,7 +98,7 @@ test.describe("KV Explorer CRUD", () => {
     await page.getByRole("button", { name: "Edit" }).click();
 
     // Verify edit mode
-    await expect(page.getByText("Edit Entry")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Edit entry" })).toBeVisible();
 
     // Key should be disabled in edit mode
     const keyInput = page.locator("input[placeholder='Enter key']");
@@ -119,7 +119,7 @@ test.describe("KV Explorer CRUD", () => {
     await navigateToKV(page);
 
     // Create entry
-    await page.getByRole("button", { name: "Create", exact: true }).first().click();
+    await page.getByRole("button", { name: "Create entry" }).click();
     await page.locator("input[placeholder='Enter key']").fill("to-delete");
     await page.locator("textarea[placeholder='Enter value (supports JSON)']").fill("temp");
     await page.getByRole("button", { name: "Create", exact: true }).last().click();
@@ -133,8 +133,8 @@ test.describe("KV Explorer CRUD", () => {
     await detailPanel.getByRole("button", { name: "Delete" }).click();
 
     // Confirm in modal
-    await expect(page.getByText("Delete Entry")).toBeVisible();
-    await page.locator(".modal").getByRole("button", { name: "Delete" }).click();
+    await expect(page.getByTestId("kv-delete-confirm")).toBeVisible();
+    await page.getByTestId("kv-delete-confirm-confirm").click();
 
     // Verify success toast
     await expect(page.getByText('Deleted "to-delete"')).toBeVisible({ timeout: 5_000 });
@@ -148,7 +148,7 @@ test.describe("KV Explorer CRUD", () => {
 
     // Create entries with different prefixes
     for (const [key, value] of [["app/config", "v1"], ["app/name", "test"], ["user/id", "123"]]) {
-      await page.getByRole("button", { name: "Create", exact: true }).first().click();
+      await page.getByRole("button", { name: "Create entry" }).click();
       await page.locator("input[placeholder='Enter key']").fill(key);
       await page.locator("textarea[placeholder='Enter value (supports JSON)']").fill(value);
       await page.getByRole("button", { name: "Create", exact: true }).last().click();
@@ -160,7 +160,7 @@ test.describe("KV Explorer CRUD", () => {
 
     // Filter by prefix
     await page.locator("input[placeholder='Filter by key prefix...']").fill("app/");
-    await page.locator("[aria-label='Search']").click();
+    await page.getByRole("button", { name: "Search", exact: true }).click();
 
     // Verify filtered results
     await expect(page.getByText("2 entries")).toBeVisible();
@@ -169,7 +169,7 @@ test.describe("KV Explorer CRUD", () => {
   test("create entry with empty key shows warning", async ({ page }) => {
     await navigateToKV(page);
 
-    await page.getByRole("button", { name: "Create", exact: true }).first().click();
+    await page.getByRole("button", { name: "Create entry" }).click();
     // Leave key empty, fill value
     await page.locator("textarea[placeholder='Enter value (supports JSON)']").fill("some value");
     await page.getByRole("button", { name: "Create", exact: true }).last().click();
@@ -180,7 +180,7 @@ test.describe("KV Explorer CRUD", () => {
   test("create entry with empty value shows warning", async ({ page }) => {
     await navigateToKV(page);
 
-    await page.getByRole("button", { name: "Create", exact: true }).first().click();
+    await page.getByRole("button", { name: "Create entry" }).click();
     await page.locator("input[placeholder='Enter key']").fill("novalue");
     // Leave value empty
     await page.getByRole("button", { name: "Create", exact: true }).last().click();
@@ -194,7 +194,7 @@ test.describe("KV Explorer CRUD", () => {
     // Inject error
     await injectError(page, "KVBinding.Put", "storage write error");
 
-    await page.getByRole("button", { name: "Create", exact: true }).first().click();
+    await page.getByRole("button", { name: "Create entry" }).click();
     await page.locator("input[placeholder='Enter key']").fill("fail-key");
     await page.locator("textarea[placeholder='Enter value (supports JSON)']").fill("fail-value");
     await page.getByRole("button", { name: "Create", exact: true }).last().click();
@@ -208,7 +208,7 @@ test.describe("KV Explorer CRUD", () => {
     await navigateToKV(page);
 
     // Create an entry
-    await page.getByRole("button", { name: "Create", exact: true }).first().click();
+    await page.getByRole("button", { name: "Create entry" }).click();
     await page.locator("input[placeholder='Enter key']").fill("refresh-test");
     await page.locator("textarea[placeholder='Enter value (supports JSON)']").fill("data");
     await page.getByRole("button", { name: "Create", exact: true }).last().click();

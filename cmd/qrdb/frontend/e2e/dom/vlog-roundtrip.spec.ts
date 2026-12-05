@@ -35,9 +35,9 @@ async function openVlog(page: Page): Promise<void> {
   await expect(page.getByText("Seal Manager")).toBeVisible({ timeout: LOAD_TIMEOUT });
   // The fresh daemon ships a single kv-engine database named "system".
   await page.locator("aside").getByText("system", { exact: true }).first().click();
-  await expect(page.getByRole("heading", { name: "KV Store" })).toBeVisible({ timeout: LOAD_TIMEOUT });
-  await page.getByRole("tab", { name: "Verifiable Logs", exact: true }).click();
-  await expect(page.getByTestId("vlog-create-submit")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.getByRole("heading", { name: "Keys", exact: true })).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await page.getByRole("tab", { name: "Verifiable logs", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Create log" }).first()).toBeVisible({ timeout: LOAD_TIMEOUT });
 }
 
 /** Runs one assertion; on failure, reports the toasts shown so a daemon error reads in the failure. */
@@ -66,16 +66,17 @@ test("verifiable log: create, append, get, prove, sign, rotate and expire round-
   await openVlog(page);
 
   // Create: a log with a head-signing key that allows expiring bodies.
-  await page.getByLabel("Log name").fill(name);
-  await page.getByLabel("Origin").fill(origin);
-  await page.getByLabel("Allow expiring bodies").check();
+  await page.getByRole("button", { name: "Create log" }).first().click();
+  const createSheet = page.getByTestId("vlog-create-sheet");
+  await createSheet.getByLabel("Log name").fill(name);
+  await createSheet.getByLabel("Origin").fill(origin);
+  await createSheet.getByLabel("Allow expiring bodies").check();
   await page.getByTestId("vlog-create-submit").click();
-  const entry = page.getByTestId("vlog-list").getByRole("button", { name, exact: true });
-  await expectStep(page, "create", () => expect(entry).toBeVisible({ timeout: LOAD_TIMEOUT }));
+  // The new log's sheet opens on its own.
+  await expectStep(page, "create", () => expect(page.getByTestId("vlog-sheet")).toBeVisible({ timeout: LOAD_TIMEOUT }));
   await expectStep(page, "created key", () =>
     expect(page.getByTestId("vlog-created-key")).toContainText("Key version", { timeout: LOAD_TIMEOUT }));
   const createdVersion = await keyVersion(page, "vlog-created-key");
-  await entry.click();
   await expectStep(page, "head", () =>
     expect(page.getByTestId("vlog-head")).toContainText("Size", { timeout: LOAD_TIMEOUT }));
 
@@ -83,7 +84,7 @@ test("verifiable log: create, append, get, prove, sign, rotate and expire round-
   await page.getByLabel("Entries to append").fill(lines.join("\n"));
   await page.getByTestId("vlog-append-submit").click();
   await expectStep(page, "append", () =>
-    expect(page.getByTestId("vlog-head").locator("tr").filter({ hasText: /^\s*Size\s*\d/ }).locator("td"))
+    expect(page.getByTestId("vlog-head-size"))
       .toHaveText("3", { timeout: LOAD_TIMEOUT }));
   await page.getByLabel("From", { exact: true }).fill("0");
   await page.getByLabel("Limit", { exact: true }).fill("3");
@@ -125,9 +126,8 @@ test("verifiable log: create, append, get, prove, sign, rotate and expire round-
   // Expire the bodies before index 2, confirming the dialog.
   await page.getByLabel("Cutoff index").fill("2");
   await page.getByTestId("vlog-expire-submit").click();
-  const modal = page.locator(".modal").filter({ hasText: "Expire Bodies" });
-  await expect(modal).toBeVisible({ timeout: LOAD_TIMEOUT });
-  await modal.getByRole("button", { name: "Expire", exact: true }).click();
+  await expect(page.getByTestId("vlog-expire-confirm")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await page.getByTestId("vlog-expire-confirm-confirm").click();
   await expectStep(page, "expire", () =>
     expect(page.getByText("Expired 2 bodies")).toBeVisible({ timeout: LOAD_TIMEOUT }));
 });

@@ -142,7 +142,7 @@ test.describe("Database Detail - replica scaling", () => {
       await expect(main.getByText("localdb")).toBeVisible({ timeout: LOAD_TIMEOUT });
       await main.getByText("localdb").click();
 
-      await expect(main.getByRole("button", { name: "Back" })).toBeVisible({ timeout: LOAD_TIMEOUT });
+      await expect(main.getByTestId("database-info")).toBeVisible({ timeout: LOAD_TIMEOUT });
       await expect(main.getByRole("heading", { name: "Replication" })).not.toBeVisible();
     });
   });

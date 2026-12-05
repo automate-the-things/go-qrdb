@@ -29,7 +29,7 @@ async function openKvWithEntry(page: Page, key: string, value: string): Promise<
     page.locator(".breadcrumbs").getByText("copy-kv", { exact: false }),
   ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
-  await page.getByRole("button", { name: "Create", exact: true }).first().click();
+  await page.getByRole("button", { name: "Create entry" }).click();
   await page.locator("input[placeholder='Enter key']").fill(key);
   await page.locator("textarea[placeholder='Enter value (supports JSON)']").fill(value);
   await page.getByRole("button", { name: "Create", exact: true }).last().click();
@@ -48,7 +48,7 @@ function detailsPanel(page: Page): Locator {
   return page.getByRole("dialog", { name: "Details" });
 }
 
-test.describe("DataTable cell copy button", () => {
+test.describe("KV table row activation", () => {
   test.use({ mockState: copyKvState });
 
   test.beforeEach(async ({ context }) => {
@@ -62,39 +62,8 @@ test.describe("DataTable cell copy button", () => {
     await expect(detailsPanel(page)).toBeVisible();
   });
 
-  test("the copy button copies the value and does not open the row", async ({ page }) => {
-    await openKvWithEntry(page, "copy/b", "val-b");
-    const cell = keyCell(page, "copy/b");
-    const copy = cell.getByTestId("cell-copy");
-
-    // The button is hidden and takes no clicks until the cell is hovered.
-    await expect(copy).toHaveCSS("opacity", "0");
-    await expect(copy).toHaveCSS("pointer-events", "none");
-
-    await cell.hover();
-    await expect(copy).toHaveCSS("pointer-events", "auto");
-
-    // Its hit area sits beside the text, never over it.
-    const textBox = await cell.getByText("copy/b", { exact: true }).boundingBox();
-    const copyBox = await copy.boundingBox();
-    expect(textBox).not.toBeNull();
-    expect(copyBox).not.toBeNull();
-    expect(copyBox!.x).toBeGreaterThanOrEqual(textBox!.x + textBox!.width);
-
-    await copy.click();
-    await expect(page.getByText("Copied to clipboard").last()).toBeVisible();
-    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("copy/b");
-    await expect(detailsPanel(page)).not.toBeVisible();
-  });
-
-  test("Enter on a focused row opens it; Enter on the copy button only copies", async ({ page }) => {
+  test("Enter on a focused row opens it", async ({ page }) => {
     await openKvWithEntry(page, "copy/c", "val-c");
-
-    const copy = keyCell(page, "copy/c").getByTestId("cell-copy");
-    await copy.focus();
-    await page.keyboard.press("Enter");
-    await expect(page.getByText("Copied to clipboard").last()).toBeVisible();
-    await expect(detailsPanel(page)).not.toBeVisible();
 
     const row = page.locator("table tbody tr").filter({ hasText: "copy/c" }).first();
     await row.focus();

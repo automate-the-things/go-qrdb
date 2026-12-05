@@ -32,7 +32,7 @@ async function openWorkspace(page: Page): Promise<void> {
   await page.goto(UI_BASE_URL);
   await expect(page.getByText("Seal Manager")).toBeVisible({ timeout: LOAD_TIMEOUT });
   await page.locator("aside").getByText("system", { exact: true }).first().click();
-  await expect(page.getByRole("heading", { name: "KV Store" })).toBeVisible({
+  await expect(page.getByRole("heading", { name: "Keys", exact: true })).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
 }
@@ -46,15 +46,15 @@ test("a prefix watch streams an event for a key written through the API", async 
   await expect(page.getByRole("heading", { name: "Watch", exact: true })).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
-  await expect(page.getByText("Waiting for events...")).toBeVisible();
+  await expect(page.getByText("Waiting for events")).toBeVisible();
 
   // --- Open a prefix watch. ----------------------------------------------
-  const prefixToggle = page.getByRole("checkbox");
-  if (!(await prefixToggle.isChecked())) {
-    await prefixToggle.check();
+  const prefixToggle = page.getByRole("switch", { name: "Prefix" });
+  if ((await prefixToggle.getAttribute("aria-checked")) !== "true") {
+    await prefixToggle.click();
   }
   await page.locator("input[placeholder='Key prefix...']").fill(PREFIX);
-  await page.getByRole("button", { name: "Start Watch" }).click();
+  await page.getByRole("button", { name: "Start watch" }).click();
   await expect(page.getByText("Watch started successfully.").last()).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
@@ -73,6 +73,6 @@ test("a prefix watch streams an event for a key written through the API", async 
 
   // --- The event streams into the Events table. ---------------------------
   await expect(page.getByText(`${PREFIX}k1`).first()).toBeVisible({ timeout: LOAD_TIMEOUT });
-  await expect(page.getByText("Waiting for events...")).toHaveCount(0);
+  await expect(page.getByText("Waiting for events")).toHaveCount(0);
   await expect(page.getByText("unwatched/key")).toHaveCount(0);
 });

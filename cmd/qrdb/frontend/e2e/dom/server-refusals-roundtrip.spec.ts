@@ -17,6 +17,7 @@
 
 import { test, expect, type APIRequestContext, type Page } from "@playwright/test";
 import { startDaemon, stopDaemon, UI_BASE_URL, type DomDaemon } from "./fixtures/dom-daemon.ts";
+import { walkDatabaseWizard } from "../fixtures/database-wizard-walk.ts";
 
 const LOAD_TIMEOUT = 15_000;
 
@@ -79,11 +80,9 @@ async function refusal(
   return { status: res.status(), message: errorMessage(JSON.parse(text)) };
 }
 
-/** Submits the Create Database form with name. */
+/** Walks the database wizard to its create with name. */
 async function submitCreate(page: Page, name: string): Promise<void> {
-  await page.getByRole("button", { name: "Create Database" }).click();
-  await page.getByPlaceholder("e.g. my-database").fill(name);
-  await page.locator("form").getByRole("button", { name: "Create Database" }).click();
+  await walkDatabaseWizard(page, name);
 }
 
 test("the UI shows the server's refusal message (UI ↔ live daemon)", async ({ page, request }) => {
@@ -111,18 +110,18 @@ test("the UI shows the server's refusal message (UI ↔ live daemon)", async ({ 
   // pkg/database), so the name the server refuses never leaves the UI: the
   // form shows its inline error and the submit stays disabled.
   await openDatabases(page);
-  await page.getByRole("button", { name: "Create Database" }).click();
-  await page.getByPlaceholder("e.g. my-database").fill(badName);
-  await expect(page.getByText("Only letters, numbers, hyphens, and underscores are allowed.")).toBeVisible();
-  await expect(page.locator("form").getByRole("button", { name: "Create Database" })).toBeDisabled();
+  await page.locator("main").getByRole("button", { name: "Create database" }).first().click();
+  await page.locator("#db-name").fill(badName);
+  await expect(page.getByText(/Name must be lowercase alphanumeric/)).toBeVisible();
+  await expect(page.locator("main").getByRole("button", { name: "Next" })).toBeDisabled();
 
   // --- 3. Drop the system database: refused --------------------------------------
   const sys = await refusal(request, "DELETE", "/v1/databases/system");
 
   await openDatabases(page);
   await page.getByRole("cell", { name: "system", exact: true }).first().click();
-  await expect(page.getByRole("heading", { name: "Database Info" })).toBeVisible({ timeout: LOAD_TIMEOUT });
-  await page.getByRole("button", { name: "Drop Database" }).click();
-  await page.getByRole("button", { name: "Confirm Drop" }).click();
+  await expect(page.getByRole("heading", { name: "Database info" })).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await page.getByTestId("database-drop").click();
+  await page.getByTestId("database-drop-confirm-confirm").click();
   await expectError(page, sys.message);
 });
