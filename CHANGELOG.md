@@ -20,6 +20,10 @@ are not reconstructed here — their history is in the git log.
 - **Rolling-upgrade matrix, mixed clusters (#1628).** CLI e2e tests over every transport: clusters of two N and one N+1, and one N and two N+1, serve every node and forward writes in both directions across a leadership transfer; the probe's gated put takes the N path until activation; after activation the N binary refuses to start with `UnsupportedFeatureError` and the node rejoins on N+1; raft-tenant barrier keys reach every node with the leader on either release.
 - **Rolling-upgrade matrix, first slice (#1628).** A test-only `qrdb_upgrade_probe` build is the synthetic N+1 (feature `upgrade-probe`, opcode `0xF0`, proposed only once every member supports it); CLI e2e tests over every transport roll a three-node cluster from N to N+1 under writes, and roll one node back before activation, with no acknowledged write lost. The clusterproof inventory takes a per-node `image`, and `Cluster.Replace` moves one node to another image on its data.
 
+### Security
+
+- **A closed volume tenant Host stays closed until an explicit re-attach (#1912).** Since #1906 a Host close leaves the tenant key in memory, so the pool-seal store close, the tenant teardown runtime close and the move-source close now fence the tenant while its barrier is unsealed: a request gets the typed `ErrTenantFenced` in place of a rebuilt Host on a pool being locked, a tenant being torn down or a move's source directory. The move's reopen (`Attach`) lifts the fence; a sealed barrier is not fenced, its unseal re-opens it as before.
+
 ### Changed
 
 - The SDK refuses a request whose SO or user PIN was consumed (wiped to all

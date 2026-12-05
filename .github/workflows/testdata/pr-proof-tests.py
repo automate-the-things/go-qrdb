@@ -74,8 +74,7 @@ head -1 "$f" | tr -d '\n'; tail -n +2 "$f" > "${out:-/dev/null}"
 FAST = ["Preflight", "Devcontainer images", "Devcontainer image [lint]", "Lint Gates [toolchain image]",
         "Devcontainer image [build]"] + [f"Unit [make coverage-leg {l}]" for l in ("tenant", "sdk")] + [
         "Unit [make coverage-merge]", "Unit [make test-clusterproof]", "Unit [make coverage-fts]",
-        "Unit [make test-tags]"] + [f"Unit [make test-sdk-leg {l}]" for l in ("sdk-transport", "sdk")] + [
-        "Test (TypeScript SDK + desktop frontend)", "Integration (cluster)",
+        "Unit [make test-tags]", "Test (TypeScript SDK + desktop frontend)", "Integration (cluster)",
         "Template Harness [hosted, python3]", "Signatures", "CI Gate"]
 GREEN = [(n, "success") for n in FAST]
 
