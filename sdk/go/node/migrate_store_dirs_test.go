@@ -51,9 +51,17 @@ func TestNodeMigrationProvider_StoreDirs_ClassifiesPebbleAndFileStores(t *testin
 	got.ReleaseCreates()
 	got.ReleaseCreates = nil
 	require.Equal(t, service.MigrationStores{
-		Pebble:  []string{filepath.Join(dataDir, "pebble")},
-		File:    []string{filepath.Join(dataDir, "file")},
-		Records: []seal.StagedRecords{{Prefix: "sealstore/", StagingPrefix: "sealstore.migrating/"}},
+		Pebble: []string{filepath.Join(dataDir, "pebble")},
+		File:   []string{filepath.Join(dataDir, "file")},
+		// The system barrier's backend holds two record keyspaces the
+		// migration re-encrypts with the stores (sealretire.MigratedRecords,
+		// plan 923 invariant M3): the seal store's secrets and the
+		// credential service's reserved system records (__sys:credential*),
+		// each staged under its own prefix outside both live keyspaces.
+		Records: []seal.StagedRecords{
+			{Prefix: "sealstore/", StagingPrefix: "sealstore.migrating/"},
+			{Prefix: kvstore.ReservedPrefixSystem + "credential", StagingPrefix: "__sys.migrating/"},
+		},
 	}, got)
 }
 
