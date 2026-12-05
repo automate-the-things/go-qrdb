@@ -245,6 +245,19 @@ func TestPreflight_KeyWithoutSecret(t *testing.T) {
 	assert.ErrorIs(t, err, ErrCredentialKeyWithoutSecret)
 	_, err = OpenStore(checkReadsBoth, map[string]string{}, WithCredentialFiles(files))
 	assert.ErrorIs(t, err, ErrCredentialKeyWithoutSecret)
+
+	// The refusal lives in preflight on purpose, not in openCredentials:
+	// preflight refuses before any credential file is read, so a key file
+	// without a secret file is never opened. openCredentials only reads the
+	// files it is given; called directly on a key alone it reads the key and
+	// does not refuse. Every caller (New, OpenStore, CheckProvider) runs
+	// preflight first, which the assertions above pin.
+	creds, release, err := openCredentials(files)
+	require.NoError(t, err)
+	assert.False(t, errors.Is(err, ErrCredentialKeyWithoutSecret))
+	assert.NotNil(t, creds.Key, "openCredentials reads the key it is given")
+	assert.Nil(t, creds.Secret)
+	release()
 }
 
 func TestNew_DeliversCredentialHandlesToTheProvider(t *testing.T) {
