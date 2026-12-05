@@ -25,6 +25,8 @@ import (
 	"runtime/debug"
 	"strconv"
 	"strings"
+	"sync/atomic"
+	"testing"
 
 	"golang.org/x/mod/module"
 )
@@ -46,8 +48,13 @@ const modulePath = "github.com/jeremyhahn/go-qrdb"
 // by the Makefile and the Dockerfile from the repository's VERSION file.
 var version = Dev
 
-// forced is set by SetForTesting: version is then returned as is.
-var forced bool
+// override is the release SetForTesting installed, or nil. It is atomic so a
+// test may change the release while a node's handshakes read Version.
+var override atomic.Pointer[string]
+
+// isTestBinary is testing.Testing, replaced by the test of SetForTesting's
+// refusal outside a test binary.
+var isTestBinary = testing.Testing
 
 // readBuildInfo is debug.ReadBuildInfo, replaced by tests.
 var readBuildInfo = debug.ReadBuildInfo
@@ -60,7 +67,10 @@ var readBuildInfo = debug.ReadBuildInfo
 // else Dev. A local-path replacement, a (devel) version, a pseudo-version
 // and a +dirty build name no release and stay Dev.
 func Version() string {
-	if version != Dev || forced {
+	if v := override.Load(); v != nil {
+		return *v
+	}
+	if version != Dev {
 		return version
 	}
 	if v, ok := moduleVersion(); ok {
@@ -110,12 +120,15 @@ func moduleRelease(m *debug.Module) (string, bool) {
 
 // SetForTesting makes Version return v until the returned restore function
 // runs. It exists for tests in other packages that exercise a stamped
-// release (a go test binary is unstamped, so it is Dev); production code
-// never calls it. It is not safe for concurrent use with Version.
+// release (a go test binary is unstamped, so it is Dev). Outside a go test
+// binary it panics, so no production binary can change its own release; it
+// is safe for concurrent use with Version.
 func SetForTesting(v string) (restore func()) {
-	old, oldForced := version, forced
-	version, forced = v, true
-	return func() { version, forced = old, oldForced }
+	if !isTestBinary() {
+		panic("release: SetForTesting called outside a test binary")
+	}
+	old := override.Swap(&v)
+	return func() { override.Store(old) }
 }
 
 // semver is the major.minor.patch core of a Semantic Versioning 2.0.0

@@ -18,6 +18,7 @@ import (
 	"errors"
 	"runtime/debug"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -87,6 +88,18 @@ func withVersion(t *testing.T, v string) {
 	t.Cleanup(SetForTesting(v))
 }
 
+// unstamped makes this binary an unstamped, un-overridden one for the test
+// (the subtests then set the link stamp directly) and restores both after.
+func unstamped(t *testing.T) {
+	t.Helper()
+	oldVersion, oldOverride := version, override.Swap(nil)
+	version = Dev
+	t.Cleanup(func() {
+		version = oldVersion
+		override.Store(oldOverride)
+	})
+}
+
 func TestCheck_DevAccepts(t *testing.T) {
 	withVersion(t, Dev)
 	for _, peer := range []string{"9.9.9", "0.58.0-alpha", Dev, "", "garbage"} {
@@ -118,16 +131,12 @@ func TestCheck_ReleasedNodeRefusesADevPeer(t *testing.T) {
 
 func withBuildInfo(t *testing.T, deps ...*debug.Module) {
 	t.Helper()
-	restore := SetForTesting(Dev)
-	forced = false
+	unstamped(t)
 	old := readBuildInfo
 	readBuildInfo = func() (*debug.BuildInfo, bool) {
 		return &debug.BuildInfo{Main: debug.Module{Path: "example.com/embedder", Version: "(devel)"}, Deps: deps}, true
 	}
-	t.Cleanup(func() {
-		readBuildInfo = old
-		restore()
-	})
+	t.Cleanup(func() { readBuildInfo = old })
 }
 
 // TestVersion_EmbeddedNodeFromModuleBuildInfo: an unstamped binary embedding
@@ -178,8 +187,7 @@ func TestVersion_EmbeddedNodeFromModuleBuildInfo(t *testing.T) {
 // version v, as for a qrdbd built with go install <module>/cmd/qrdbd@v.
 func withMainBuildInfo(t *testing.T, v string) {
 	t.Helper()
-	restore := SetForTesting(Dev)
-	forced = false
+	unstamped(t)
 	old := readBuildInfo
 	readBuildInfo = func() (*debug.BuildInfo, bool) {
 		return &debug.BuildInfo{
@@ -187,10 +195,7 @@ func withMainBuildInfo(t *testing.T, v string) {
 			Deps: []*debug.Module{{Path: "example.com/other", Version: "v1.2.3"}},
 		}, true
 	}
-	t.Cleanup(func() {
-		readBuildInfo = old
-		restore()
-	})
+	t.Cleanup(func() { readBuildInfo = old })
 }
 
 func TestVersion_InstalledDaemonFromMainModule(t *testing.T) {
@@ -272,6 +277,65 @@ func TestSetForTesting_SetsAndRestores(t *testing.T) {
 	if got := Version(); got != before {
 		t.Fatalf("Version() = %q after restore, want %q", got, before)
 	}
+}
+
+// TestSetForTesting_ConcurrentWithVersion runs SetForTesting and its restore
+// while other goroutines read Version, as a node's handshakes do while a test
+// changes the release: under -race this must report no data race.
+func TestSetForTesting_ConcurrentWithVersion(t *testing.T) {
+	const readers = 4
+	stop := make(chan struct{})
+	var started, wg sync.WaitGroup
+	started.Add(readers)
+	for range readers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_ = Version()
+			started.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					_ = Version()
+					_ = Check("enrollment", "0.59.0-alpha")
+				}
+			}
+		}()
+	}
+	started.Wait()
+	defer func() {
+		close(stop)
+		wg.Wait()
+	}()
+	for range 2000 {
+		restore := SetForTesting("0.59.0-alpha")
+		if got := Version(); got != "0.59.0-alpha" {
+			t.Fatalf("Version() = %q after SetForTesting, want 0.59.0-alpha", got)
+		}
+		restore()
+	}
+}
+
+// TestSetForTesting_RefusesOutsideATestBinary: a production binary can never
+// change the release it announces; SetForTesting panics there and leaves
+// Version unchanged.
+func TestSetForTesting_RefusesOutsideATestBinary(t *testing.T) {
+	before := Version()
+	old := isTestBinary
+	isTestBinary = func() bool { return false }
+	t.Cleanup(func() { isTestBinary = old })
+
+	defer func() {
+		if recover() == nil {
+			t.Fatal("SetForTesting outside a test binary did not panic")
+		}
+		if got := Version(); got != before {
+			t.Fatalf("Version() = %q after the refused SetForTesting, want %q", got, before)
+		}
+	}()
+	SetForTesting("0.59.0-alpha")
 }
 
 func TestParse(t *testing.T) {
