@@ -1446,8 +1446,11 @@ func TestStore_NameNeverInSystemKV(t *testing.T) {
 	if names.calls != 1 {
 		t.Fatalf("resolver calls = %d, want 1 per tenant per read", names.calls)
 	}
-	if got, err := reader.GetByName(ctx, "acme", secret); err != nil || got.DatabaseID != "db-1" {
-		t.Fatalf("GetByName = %+v, %v", got, err)
+	// db-1 is fenced: GetByName finds it by its resolved name and refuses
+	// it as live, carrying the entry.
+	var dpe *DroppingPlacementError
+	if got, err := reader.GetByName(ctx, "acme", secret); got != nil || !errors.As(err, &dpe) || dpe.Placement.DatabaseID != "db-1" {
+		t.Fatalf("GetByName = %+v, %v; want *DroppingPlacementError for db-1", got, err)
 	}
 	reader.SetNameResolver(nil)
 	if got, err := reader.Get(ctx, "acme", "db-1"); err != nil || got.Database != secret {

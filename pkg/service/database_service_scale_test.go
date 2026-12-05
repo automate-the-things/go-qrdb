@@ -602,12 +602,14 @@ func TestScaleForTenant_RejectsDroppingPlacement(t *testing.T) {
 	if f.incTotal != incTotalBefore {
 		t.Errorf("quota reservation attempted (incTotal %d -> %d), want untouched", incTotalBefore, f.incTotal)
 	}
-	p, gerr := store.GetByName(scaleCtx(), scaleTenantID, "db1")
-	if gerr != nil {
-		t.Fatalf("placement Get: %v", gerr)
+	// The entry is fenced: GetByName refuses it as live and carries it.
+	_, gerr := store.GetByName(scaleCtx(), scaleTenantID, "db1")
+	var dpe *placement.DroppingPlacementError
+	if !errors.As(gerr, &dpe) {
+		t.Fatalf("placement GetByName: %v, want *placement.DroppingPlacementError", gerr)
 	}
-	if p.RF != 2 {
-		t.Errorf("placement RF = %d, want 2 (unchanged)", p.RF)
+	if dpe.Placement.RF != 2 {
+		t.Errorf("placement RF = %d, want 2 (unchanged)", dpe.Placement.RF)
 	}
 }
 

@@ -173,6 +173,19 @@ func healthyNodes(ids ...string) []placement.NodeLoad {
 	return out
 }
 
+// placementEntryByName reads the tenant's entry for name whether it is live
+// or fenced: GetByName refuses a fenced entry as live and carries it in its
+// *placement.DroppingPlacementError, which a test asserting on the fence
+// state of a dropped database reads it from.
+func placementEntryByName(ctx context.Context, store *placement.Store, tenantID, name string) (*placement.Placement, error) {
+	p, err := store.GetByName(ctx, tenantID, name)
+	var dpe *placement.DroppingPlacementError
+	if errors.As(err, &dpe) {
+		return dpe.Placement, nil
+	}
+	return p, err
+}
+
 // TestCreateForTenant_PersistsPlacement verifies a dedicated-raft database's
 // placement is computed and persisted on create.
 func TestCreateForTenant_PersistsPlacement(t *testing.T) {
@@ -478,7 +491,7 @@ func TestDropForTenant_PlacementDeletionFailureLeavesDatabaseFenced(t *testing.T
 	// delete. This is the "fenced, not writable" state: still there,
 	// still marked dropping, so every node's own placement-based
 	// resolution keeps refusing new operations against it.
-	p, err := store.GetByName(ctx, "rt", "orders")
+	p, err := placementEntryByName(ctx, store, "rt", "orders")
 	if err != nil {
 		t.Fatalf("placement entry should survive a failed delete, got: %v", err)
 	}
@@ -610,7 +623,7 @@ func TestDropRaftPlacement_ConcurrentCallsOnlyOneOwnsTheFence(t *testing.T) {
 		svc.clearRaftPlacementFence(ctx, "rt", info.ID)
 	}
 
-	p, err := store.GetByName(ctx, "rt", "orders")
+	p, err := placementEntryByName(ctx, store, "rt", "orders")
 	if err != nil {
 		t.Fatalf("store.Get: %v", err)
 	}
@@ -675,7 +688,7 @@ func TestDropForTenant_NonCreatorReplica_NeverFinishesTeardownWithoutCommitting(
 	// actually reclaimed or released, and the fence was never claimed in
 	// the first place, so silently fencing (let alone deleting) it here
 	// would misrepresent a drop that never happened.
-	p, gerr := store.GetByName(ctx, "rt", "orders")
+	p, gerr := placementEntryByName(ctx, store, "rt", "orders")
 	if gerr != nil {
 		t.Fatalf("placement entry should survive: %v", gerr)
 	}
@@ -781,7 +794,7 @@ func TestDrop_ReclaimFailureClearsTheReplicatedFence(t *testing.T) {
 		t.Fatal("Drop with a failing reclaimer = nil error, want the reclaim failure")
 	}
 
-	p, err := store.GetByName(ctx, "rt", "orders")
+	p, err := placementEntryByName(ctx, store, "rt", "orders")
 	if err != nil {
 		t.Fatalf("placement entry should survive a reclaim failure: %v", err)
 	}
@@ -966,7 +979,7 @@ func TestDrop_MarkDropCommittedFailureFailsTheDrop(t *testing.T) {
 
 	// The placement entry must survive, still fenced and NOT DropCommitted:
 	// finishRaftPlacementTeardown must never have run.
-	p, gerr := store.GetByName(ctx, "rt", "orders")
+	p, gerr := placementEntryByName(ctx, store, "rt", "orders")
 	if gerr != nil {
 		t.Fatalf("placement entry should survive: %v", gerr)
 	}
@@ -1042,7 +1055,7 @@ func TestClearRaftPlacementFence_RunsAfterTheRequestIsCancelled(t *testing.T) {
 	cancel()
 	svc.clearRaftPlacementFence(cancelled, "rt", "orders")
 
-	p, err := store.GetByName(ctx, "rt", "orders")
+	p, err := placementEntryByName(ctx, store, "rt", "orders")
 	if err != nil {
 		t.Fatalf("Get: %v", err)
 	}
@@ -1074,7 +1087,7 @@ func TestDrop_UnclearedStoreFenceKeepsThePlacementFence(t *testing.T) {
 	if err := svc.DropForTenant(ctx, "orders"); err == nil {
 		t.Fatal("DropForTenant with a failing reclaimer = nil error, want the reclaim failure")
 	}
-	p, err := store.GetByName(ctx, "rt", "orders")
+	p, err := placementEntryByName(ctx, store, "rt", "orders")
 	if err != nil {
 		t.Fatalf("placement entry should survive a failed drop: %v", err)
 	}
@@ -1104,7 +1117,7 @@ func TestDrop_LocalFenceWriteFailureRollsBackThePlacementFence(t *testing.T) {
 	if err := svc.DropForTenant(ctx, "orders"); err == nil {
 		t.Fatal("DropForTenant = nil error, want the local fence write failure")
 	}
-	p, err := store.GetByName(ctx, "rt", "orders")
+	p, err := placementEntryByName(ctx, store, "rt", "orders")
 	if err != nil {
 		t.Fatalf("placement entry should survive a failed drop: %v", err)
 	}
