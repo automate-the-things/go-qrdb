@@ -53,6 +53,13 @@ async function createEntry(page: Page, key: string, value: string): Promise<void
   await expect(page.getByText(`Created "${key}"`)).toBeVisible({ timeout: TOAST_TIMEOUT });
 }
 
+// selectKey opens a key's details from the entries table. An unscoped
+// substring match would hit the sidebar instead ("ver" is in "Servers",
+// "lock" in "Locks").
+async function selectKey(page: Page, key: string): Promise<void> {
+  await page.locator("table").getByText(key, { exact: true }).first().click();
+}
+
 test.describe("KV Explorer consistency, write mode and guarded writes (#1880)", () => {
   test.use({ mockState: kvState });
 
@@ -61,7 +68,7 @@ test.describe("KV Explorer consistency, write mode and guarded writes (#1880)", 
     await createEntry(page, "conf", "v1");
 
     await page.getByTestId("kv-read-consistency").selectOption("eventual");
-    await page.getByText("conf").first().click();
+    await selectKey(page, "conf");
     const detail = page.getByLabel("Details");
     await expect(detail.getByText("v1")).toBeVisible();
 
@@ -75,7 +82,7 @@ test.describe("KV Explorer consistency, write mode and guarded writes (#1880)", 
     await navigateToKV(page);
     await createEntry(page, "conf", "v1");
     await page.getByTestId("kv-read-consistency").selectOption("strong");
-    await page.getByText("conf").first().click();
+    await selectKey(page, "conf");
     await expect(page.getByLabel("Details").getByText("v1")).toBeVisible();
 
     await injectError(page, "KVBinding.GetWithConsistency", "not the leader");
@@ -130,14 +137,14 @@ test.describe("KV Explorer consistency, write mode and guarded writes (#1880)", 
     await expect(page.getByText("Create Entry")).toBeVisible();
 
     await page.getByRole("button", { name: "Cancel" }).last().click();
-    await page.getByText("lock").first().click();
+    await selectKey(page, "lock");
     await expect(page.getByLabel("Details").getByText("owner-1")).toBeVisible();
   });
 
   test("compare-and-swap replaces a matching value", async ({ page }) => {
     await navigateToKV(page);
     await createEntry(page, "ver", "1");
-    await page.getByText("ver").first().click();
+    await selectKey(page, "ver");
 
     await page.getByTestId("kv-cas-open").click();
     const form = page.getByTestId("kv-cas-form");
@@ -156,7 +163,7 @@ test.describe("KV Explorer consistency, write mode and guarded writes (#1880)", 
   }) => {
     await navigateToKV(page);
     await createEntry(page, "ver", "1");
-    await page.getByText("ver").first().click();
+    await selectKey(page, "ver");
 
     await page.getByTestId("kv-cas-open").click();
     const form = page.getByTestId("kv-cas-form");
@@ -175,7 +182,7 @@ test.describe("KV Explorer consistency, write mode and guarded writes (#1880)", 
   test("a compare-and-swap refusal names the operation and the reason", async ({ page }) => {
     await navigateToKV(page);
     await createEntry(page, "ver", "1");
-    await page.getByText("ver").first().click();
+    await selectKey(page, "ver");
 
     await injectError(page, "KVBinding.CompareAndSwap", "permission denied: kv write on ver");
     await page.getByTestId("kv-cas-open").click();
@@ -190,7 +197,7 @@ test.describe("KV Explorer consistency, write mode and guarded writes (#1880)", 
   test("an empty new value is refused before anything is sent", async ({ page }) => {
     await navigateToKV(page);
     await createEntry(page, "ver", "1");
-    await page.getByText("ver").first().click();
+    await selectKey(page, "ver");
     await page.getByTestId("kv-cas-open").click();
     await page.getByRole("button", { name: "Swap", exact: true }).click();
     await expect(page.getByText("New value is required.")).toBeVisible({ timeout: TOAST_TIMEOUT });
