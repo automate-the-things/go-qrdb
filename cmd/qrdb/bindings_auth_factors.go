@@ -136,8 +136,8 @@ func (b *AuthFactorBinding) Add(req *DesktopAuthFactorAdd) (*DesktopAuthFactorAd
 		req = &DesktopAuthFactorAdd{}
 	}
 	resp, err := fc.AddAuthFactor(context.Background(), req.request())
-	if err = b.done("Add", err); err != nil {
-		return nil, err
+	if doneErr := b.done("Add", err); doneErr != nil {
+		return nil, doneErr
 	}
 	return &DesktopAuthFactorAddResult{Factor: desktopAuthFactor(resp.Factor), FactorSetVersion: resp.FactorSetVersion}, nil
 }
@@ -155,8 +155,8 @@ func (b *AuthFactorBinding) List(userID string) (*DesktopAuthFactorList, error) 
 		return nil, b.done("List", err)
 	}
 	resp, err := fc.ListAuthFactors(context.Background(), &transport.AuthFactorListRequest{UserID: uid})
-	if err = b.done("List", err); err != nil {
-		return nil, err
+	if doneErr := b.done("List", err); doneErr != nil {
+		return nil, doneErr
 	}
 	out := &DesktopAuthFactorList{Factors: make([]DesktopAuthFactor, 0, len(resp.Factors)), Total: resp.Total, FactorSetVersion: resp.FactorSetVersion}
 	for _, f := range resp.Factors {
@@ -172,8 +172,8 @@ func (b *AuthFactorBinding) Get(factorID string) (*DesktopAuthFactor, error) {
 		return nil, err
 	}
 	resp, err := fc.GetAuthFactor(context.Background(), &transport.AuthFactorGetRequest{FactorID: factorID})
-	if err = b.done("Get", err); err != nil {
-		return nil, err
+	if doneErr := b.done("Get", err); doneErr != nil {
+		return nil, doneErr
 	}
 	f := desktopAuthFactor(resp.Factor)
 	return &f, nil
@@ -204,8 +204,8 @@ func (b *AuthFactorBinding) Rotate(req *DesktopAuthFactorRotate) (*DesktopAuthFa
 		OldFactorID: req.OldFactorID,
 		NewFactor:   *req.NewFactor.request(),
 	})
-	if err = b.done("Rotate", err); err != nil {
-		return nil, err
+	if doneErr := b.done("Rotate", err); doneErr != nil {
+		return nil, doneErr
 	}
 	f := desktopAuthFactor(resp.NewFactor)
 	return &f, nil
@@ -218,8 +218,8 @@ func (b *AuthFactorBinding) Relabel(factorID, label string) (*DesktopAuthFactor,
 		return nil, err
 	}
 	resp, err := fc.RelabelAuthFactor(context.Background(), &transport.AuthFactorRelabelRequest{FactorID: factorID, Label: label})
-	if err = b.done("Relabel", err); err != nil {
-		return nil, err
+	if doneErr := b.done("Relabel", err); doneErr != nil {
+		return nil, doneErr
 	}
 	f := desktopAuthFactor(resp.Factor)
 	return &f, nil
