@@ -800,8 +800,8 @@ func newTenantBarrierUnsealCmd() *cobra.Command {
 			"the nodes from --server's barrier status and is sent to every one of them,\n" +
 			"over --server's transport (rest, grpc, quic or mcp) at the endpoint each node\n" +
 			"publishes, with one result printed per node, even when one node serves it:\n" +
-			"that node need not be --server's. A standalone node's barrier is unsealed on\n" +
-			"--server's node over any transport.",
+			"that node need not be --server's. A barrier served by --server's node alone,\n" +
+			"or a standalone node's, is unsealed on --server's node over any transport.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if keyFlag == "" {
@@ -820,8 +820,9 @@ func newTenantBarrierUnsealCmd() *cobra.Command {
 			}
 			// Every node serving the barrier holds its own key sealed
 			// under the same credential, so each one is unsealed. A
-			// barrier served by one node is unsealed on --server's client
-			// over any transport, unix and embedded included.
+			// standalone barrier, or one served by --server's node alone,
+			// is unsealed on --server's client over any transport, unix
+			// and embedded included.
 			// An unreadable serving set is not a standalone barrier:
 			// unsealing --server's node alone could leave the others
 			// sealed while reporting success.
@@ -832,8 +833,11 @@ func newTenantBarrierUnsealCmd() *cobra.Command {
 			// node that does not host the tenant answers the status with
 			// the one that does, and unsealing --server's node would leave
 			// that one sealed. The member is reached at the endpoint it
-			// publishes, as each member of a larger set is.
-			if len(status.Nodes) == 1 {
+			// publishes, as each member of a larger set is. When the one
+			// member is the node that answered (Local), --server's node is
+			// the one serving the barrier and is unsealed on its client
+			// over any transport, as a standalone node is.
+			if len(status.Nodes) == 1 && !status.Nodes[0].Local {
 				if t := serverTransport(cmd); servingAddresses[t] == nil {
 					return &InvalidArgError{
 						Arg: "--transport",
@@ -843,7 +847,7 @@ func newTenantBarrierUnsealCmd() *cobra.Command {
 					}
 				}
 			}
-			if len(status.Nodes) > 0 {
+			if len(status.Nodes) > 1 || (len(status.Nodes) == 1 && !status.Nodes[0].Local) {
 				return runOnServingNodes(cmd, status.Nodes, "the barrier unseal", sendToServingNodes, barrierUnseal(req))
 			}
 

@@ -231,7 +231,7 @@ func ComposeRaftTenantCluster(c RaftTenantClusterConfig) *RaftTenantCluster {
 	if c.Services == nil {
 		return out
 	}
-	wireBarrierNodes(c.Services)
+	wireBarrierNodes(c.Services, c.RaftAddr)
 	if c.Host != nil {
 		wirePlatformInit(c.Services, c.CACertPool, c.Identity)
 	}

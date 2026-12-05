@@ -84,7 +84,7 @@ func barrierNodesFromTenant(nodes []tenant.BarrierNode) []transport.TenantBarrie
 	}
 	out := make([]transport.TenantBarrierNode, len(nodes))
 	for i, n := range nodes {
-		out[i] = transport.TenantBarrierNode{Node: n.Node, Endpoints: n.Endpoints}
+		out[i] = transport.TenantBarrierNode{Node: n.Node, Endpoints: n.Endpoints, Local: n.Local}
 	}
 	return out
 }

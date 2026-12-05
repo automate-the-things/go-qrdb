@@ -540,3 +540,19 @@ func TestTenantBarrierSignedInitCompleteToPB_NoPassphrase(t *testing.T) {
 		t.Fatalf("TenantBarrierSignedInitCompleteToPB = %+v", got)
 	}
 }
+
+// TestTenantBarrierNodesFromPB carries each serving node's address, its
+// endpoints and whether it is the node that answered (local).
+func TestTenantBarrierNodesFromPB(t *testing.T) {
+	if got := TenantBarrierNodesFromPB(nil); got != nil {
+		t.Fatalf("nil nodes = %v, want nil", got)
+	}
+	got := TenantBarrierNodesFromPB([]*pb.TenantBarrierNode{
+		{Node: "n1:7000", Endpoints: map[string]string{"grpc": "n1:9443"}},
+		{Node: "n2:7000", Local: true},
+	})
+	if len(got) != 2 || got[0].Node != "n1:7000" || got[0].Endpoints["grpc"] != "n1:9443" || got[0].Local ||
+		got[1].Node != "n2:7000" || !got[1].Local {
+		t.Fatalf("nodes = %+v, want n1:7000 with its endpoint and n2:7000 local", got)
+	}
+}

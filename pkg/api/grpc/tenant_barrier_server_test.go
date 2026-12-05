@@ -388,16 +388,16 @@ func TestTenantBarrier_Status_ServingNodes(t *testing.T) {
 
 	nodes = []tenantpkg.BarrierNode{
 		{Node: "n1:7000", Endpoints: map[string]string{"rest": "n1:8443", "grpc": "n1:9443"}},
-		{Node: "n2:7000"},
+		{Node: "n2:7000", Local: true},
 	}
 	resp, err := client.Status(context.Background(), &pb.TenantBarrierStatusRequest{TenantId: "acme"})
 	if err != nil {
 		t.Fatalf("Status: %v", err)
 	}
 	got := resp.GetNodes()
-	if len(got) != 2 || got[0].GetNode() != "n1:7000" || got[0].GetEndpoints()["grpc"] != "n1:9443" ||
-		got[1].GetNode() != "n2:7000" || len(got[1].GetEndpoints()) != 0 {
-		t.Fatalf("nodes = %v, want n1:7000 with its endpoints and n2:7000 with none", got)
+	if len(got) != 2 || got[0].GetNode() != "n1:7000" || got[0].GetEndpoints()["grpc"] != "n1:9443" || got[0].GetLocal() ||
+		got[1].GetNode() != "n2:7000" || len(got[1].GetEndpoints()) != 0 || !got[1].GetLocal() {
+		t.Fatalf("nodes = %v, want n1:7000 with its endpoints and n2:7000, the local node, with none", got)
 	}
 
 	nodes = nil

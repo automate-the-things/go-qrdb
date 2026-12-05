@@ -33957,11 +33957,14 @@ func (x *TenantBarrierStatusResponse) GetNodesUnreadable() bool {
 
 // TenantBarrierNode is one node serving a tenant barrier: its Raft address
 // and the address it serves each client API protocol on ("rest", "grpc",
-// "quic", "mcp").
+// "quic", "mcp"). local is set on the node that answered the status, so a
+// client reaching only that node (unix, embedded) knows it is the one
+// serving the barrier.
 type TenantBarrierNode struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Node          string                 `protobuf:"bytes,1,opt,name=node,proto3" json:"node,omitempty"`
 	Endpoints     map[string]string      `protobuf:"bytes,2,rep,name=endpoints,proto3" json:"endpoints,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	Local         bool                   `protobuf:"varint,3,opt,name=local,proto3" json:"local,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -34008,6 +34011,13 @@ func (x *TenantBarrierNode) GetEndpoints() map[string]string {
 		return x.Endpoints
 	}
 	return nil
+}
+
+func (x *TenantBarrierNode) GetLocal() bool {
+	if x != nil {
+		return x.Local
+	}
+	return false
 }
 
 // TenantBarrierOfficerRegisterRequest enrolls a Security Officer for a
@@ -39791,10 +39801,11 @@ const file_pkg_api_grpc_proto_qrdbv1_qrdb_proto_rawDesc = "" +
 	"\x0fkey_fingerprint\x18\t \x01(\tR\x0ekeyFingerprint\x120\n" +
 	"\x05nodes\x18\n" +
 	" \x03(\v2\x1a.qrdb.v1.TenantBarrierNodeR\x05nodes\x12)\n" +
-	"\x10nodes_unreadable\x18\v \x01(\bR\x0fnodesUnreadable\"\xae\x01\n" +
+	"\x10nodes_unreadable\x18\v \x01(\bR\x0fnodesUnreadable\"\xc4\x01\n" +
 	"\x11TenantBarrierNode\x12\x12\n" +
 	"\x04node\x18\x01 \x01(\tR\x04node\x12G\n" +
-	"\tendpoints\x18\x02 \x03(\v2).qrdb.v1.TenantBarrierNode.EndpointsEntryR\tendpoints\x1a<\n" +
+	"\tendpoints\x18\x02 \x03(\v2).qrdb.v1.TenantBarrierNode.EndpointsEntryR\tendpoints\x12\x14\n" +
+	"\x05local\x18\x03 \x01(\bR\x05local\x1a<\n" +
 	"\x0eEndpointsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xcd\x02\n" +

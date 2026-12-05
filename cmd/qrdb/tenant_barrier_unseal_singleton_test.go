@@ -64,6 +64,44 @@ func TestTenantBarrierUnseal_OneNodeNeedsANetworkTransport(t *testing.T) {
 	}
 }
 
+// TestTenantBarrierUnseal_LocalOneNodeUnsealsServerNode: the one node serving
+// the barrier is the node that answered the status (Local), so --server's
+// node is unsealed on its own client over any transport, unix and embedded
+// included; its published endpoints (unreachable here) are not dialed.
+func TestTenantBarrierUnseal_LocalOneNodeUnsealsServerNode(t *testing.T) {
+	key := base64.StdEncoding.EncodeToString([]byte("credential"))
+	for _, transportType := range []string{transportUnix, transportEmbedded, transportREST, transportGRPC, transportQUIC, transportMCP} {
+		t.Run(transportType, func(t *testing.T) {
+			local := unreachableOnEvery("n1:7000")
+			local.Local = true
+			r := newUnsealRecorder([]tenant.BarrierNode{local}, nil)
+			out, err := runCLI(tenantRootOver(r.svc)(), context.Background(), "--transport", transportType, "--timeout", "2s",
+				"tenant", "barrier-unseal", "--id", "acme", "--key", key)
+			if err != nil {
+				t.Fatalf("barrier-unseal: %v, output %q", err, out)
+			}
+			if r.statuses != 1 || len(r.unseals) != 1 || string(r.unseals[0]) != "credential" || !strings.Contains(out, "OK") {
+				t.Fatalf("%d statuses, unseals %q, output %q; want --server's node unsealed", r.statuses, r.unseals, out)
+			}
+		})
+	}
+}
+
+// TestTenantBarrierUnseal_RemoteOneNodeRefusedOverUnix: over unix the one
+// serving node, not the node that answered, is refused before any unseal.
+func TestTenantBarrierUnseal_RemoteOneNodeRefusedOverUnix(t *testing.T) {
+	r := newUnsealRecorder([]tenant.BarrierNode{unreachableOnEvery("n1:7000")}, nil)
+	_, err := runCLI(tenantRootOver(r.svc)(), context.Background(), "--transport", transportUnix,
+		"tenant", "barrier-unseal", "--id", "acme", "--key", base64.StdEncoding.EncodeToString([]byte("credential")))
+	var invalid *InvalidArgError
+	if !errors.As(err, &invalid) || invalid.Arg != "--transport" || !strings.Contains(invalid.Reason, "unix reaches only the local node") {
+		t.Fatalf("err = %v; want *InvalidArgError on --transport for unix", err)
+	}
+	if len(r.unseals) != 0 {
+		t.Fatalf("%d unseals; want none", len(r.unseals))
+	}
+}
+
 // TestTenantBarrierUnseal_StandaloneUnsealsServerNode: a standalone node
 // reports no serving set; its barrier is unsealed on --server's node over
 // any transport.
