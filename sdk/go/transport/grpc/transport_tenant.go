@@ -16,6 +16,7 @@ package grpc
 
 import (
 	"context"
+	"strconv"
 	"time"
 
 	"google.golang.org/grpc"
@@ -223,7 +224,38 @@ func (t *Transport) UpdateTenantQuotas(ctx context.Context, req *transport.Updat
 		return nil, mapGRPCError("UpdateTenantQuotas", err)
 	}
 
-	return &transport.UpdateTenantQuotasResponse{Tenant: tenantconv.ToTenantInfo(resp)}, nil
+	info := tenantconv.ToTenantInfo(resp)
+	if err := sqliteQuotaApplied(req.Quotas, info.Quotas); err != nil {
+		return nil, err
+	}
+	return &transport.UpdateTenantQuotasResponse{Tenant: info}, nil
+}
+
+// sqliteQuotaApplied refuses a quota update whose max_sqlite_databases the
+// server did not store. A server without the sqlite-vfs row drops the field
+// as unknown and answers the tenant without it, so its reply is the only
+// capability signal: the update succeeding is not.
+func sqliteQuotaApplied(want transport.TenantQuotas, got *transport.TenantQuotas) error {
+	if want.MaxSQLiteDatabases == 0 || (got != nil && got.MaxSQLiteDatabases == want.MaxSQLiteDatabases) {
+		return nil
+	}
+	return &transport.CapabilityUnsupportedError{
+		Message: "server ignored max_sqlite_databases " + strconv.FormatInt(want.MaxSQLiteDatabases, 10) +
+			": it has no sqlite-vfs quota, and the rest of the update may have applied; upgrade the server",
+	}
+}
+
+// sqliteEntitlementApplied refuses an entitlement update whose
+// allow_sqlite_vfs grant the server did not store, for the reason
+// sqliteQuotaApplied gives.
+func sqliteEntitlementApplied(want transport.TenantEntitlements, got *transport.TenantEntitlements) error {
+	if !want.AllowSQLiteVFS || (got != nil && got.AllowSQLiteVFS) {
+		return nil
+	}
+	return &transport.CapabilityUnsupportedError{
+		Message: "server ignored allow_sqlite_vfs: it has no sqlite-vfs entitlement, " +
+			"and the rest of the update may have applied; upgrade the server",
+	}
 }
 
 // UpdateTenantEntitlements sets the feature entitlements for a tenant via the
@@ -253,7 +285,11 @@ func (t *Transport) UpdateTenantEntitlements(ctx context.Context, req *transport
 		return nil, mapGRPCError("UpdateTenantEntitlements", err)
 	}
 
-	return &transport.UpdateTenantEntitlementsResponse{Tenant: tenantconv.ToTenantInfo(resp)}, nil
+	info := tenantconv.ToTenantInfo(resp)
+	if err := sqliteEntitlementApplied(req.Entitlements, info.Entitlements); err != nil {
+		return nil, err
+	}
+	return &transport.UpdateTenantEntitlementsResponse{Tenant: info}, nil
 }
 
 // ---------------------------------------------------------------------------

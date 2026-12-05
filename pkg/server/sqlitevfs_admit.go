@@ -112,6 +112,12 @@ type sqliteAdmitGate struct {
 }
 
 // metaDatabase returns the database whose meta record key is, if it is one.
+// errSQLiteMetaLease refuses a put of a database's meta record that carries
+// a lease. The lease's expiry would delete the record past the drop
+// accounting (sqliteDropRelease, the gate's settle), leaving the database's
+// slot counted with no database behind it.
+var errSQLiteMetaLease = &service.CommandRejectedError{Message: "sqlitevfs admission: a database's meta record cannot carry a lease"}
+
 func metaDatabase(key []byte) (string, bool) {
 	db, ok := sqlitevfs.DatabaseOfKey(key)
 	if !ok {
@@ -144,6 +150,12 @@ func (g *sqliteAdmitGate) admit(ctx context.Context, opSets ...[]service.Op) (ma
 			db, ok := metaDatabase(op.Key)
 			if !ok {
 				continue
+			}
+			if op.Type == service.OpPut && op.LeaseID != 0 {
+				// A lease's expiry deletes the meta record outside every
+				// gated path, so the drop is never counted and the
+				// database's slot is never released.
+				return nil, nil, errSQLiteMetaLease
 			}
 			if live == nil {
 				live = make(map[string]bool)
@@ -407,12 +419,15 @@ func (g *sqliteAdmitGate) run(ctx context.Context, compares []service.Compare, s
 		if len(failureOps) == 0 {
 			return g.settle(ctx, live, reserved, resp, nil, successOps, nil)
 		}
-		// The failure branch runs without the fence, so every put that
-		// was waived admission passes the entitlement check instead: a
-		// database deleted meanwhile is re-created only by an entitled
-		// tenant.
-		if err := g.entitled(ctx); err != nil {
-			return nil, errors.Join(refusedBeforeWrite(err), g.unreserve(ctx, reserved))
+		// The failure branch runs without the fence, so a meta put in it
+		// that was waived admission passes the entitlement check instead:
+		// a database deleted meanwhile is re-created only by an entitled
+		// tenant. A failure branch that puts no meta record creates no
+		// database and needs no entitlement.
+		if putsMeta(failureOps) {
+			if err := g.entitled(ctx); err != nil {
+				return nil, errors.Join(refusedBeforeWrite(err), g.unreserve(ctx, reserved))
+			}
 		}
 		resp, err = exec(compares, failureOps)
 		return g.settle(ctx, live, reserved, resp, err, successOps, failureOps)
@@ -488,6 +503,20 @@ func countCreates(live map[string]bool, ops []service.Op) int64 {
 		seen[db] = struct{}{}
 	}
 	return int64(len(seen))
+}
+
+// putsMeta reports whether ops puts a database's meta record: only such a
+// put can create a database.
+func putsMeta(ops []service.Op) bool {
+	for _, op := range ops {
+		if op.Type != service.OpPut {
+			continue
+		}
+		if _, ok := metaDatabase(op.Key); ok {
+			return true
+		}
+	}
+	return false
 }
 
 // sqliteCommittedUsageError is a failure to settle the sqlite_databases
