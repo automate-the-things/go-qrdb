@@ -167,14 +167,25 @@ func setIsolationFloor(ctx context.Context, setter clusterIsolationFloor, want t
 // current, is a final refusal of the requested floor rather than a lost race
 // or a transient failure to write it. A refused transition is final only
 // once the floor is strict, the terminal value; before that it is a race a
-// retry resolves.
+// retry resolves. A refusal on a tenant's data (NodeKeyLogsError,
+// SystemAuditRouteError) is final for this start.
 func isolationFloorRefused(err error, current tenant.ClusterIsolationPolicy) bool {
 	var (
-		change  *tenant.IsolationPolicyChangeError
-		invalid *tenant.InvalidIsolationPolicyError
+		change   *tenant.IsolationPolicyChangeError
+		invalid  *tenant.InvalidIsolationPolicyError
+		nodeLogs *tenant.NodeKeyLogsError
+		sysAudit *tenant.SystemAuditRouteError
 	)
 	if errors.As(err, &change) {
 		return current == tenant.ClusterIsolationPolicyStrict
+	}
+	// A tenant's data on a node-keyed log, or its audit chain on the
+	// system shard, refuses a strict floor until an operator moves the
+	// data: the same attempt again meets the same data. Retrying would
+	// only write another tightening marker and isolation epoch each time,
+	// fencing the tenant's valid shared-store writes for nothing.
+	if errors.As(err, &nodeLogs) || errors.As(err, &sysAudit) {
+		return true
 	}
 	return errors.As(err, &invalid)
 }
