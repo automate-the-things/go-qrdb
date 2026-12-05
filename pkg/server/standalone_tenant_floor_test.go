@@ -123,9 +123,13 @@ func TestStandaloneBackup_TenantUnitFloorsHoldDuringExport(t *testing.T) {
 			func(ctx context.Context, create []service.BackupUnit) ([]service.StandaloneUnitSource, error) {
 				return TenantShardSources(ctx, hostReg, []string{"acme"}, create, hooks)
 			}, "")
+<<<<<<< 2bef4eb6967db857ae6ee14744f35156181e5211
 		// A database selection: the unit reads its records by prefix, so the
 		// floor travels only if the selection carries it.
 		unit := service.BackupUnit{Kind: service.BackupUnitTenant, TenantID: "acme", Databases: []string{"default"}}
+=======
+		unit := service.BackupUnit{Kind: service.BackupUnitTenant, TenantID: "acme"}
+>>>>>>> b3e3766a2c34dd6034bb0963d7a20aa853d45616
 		capture, err := provider.Capture(ctx, []service.BackupUnit{unit})
 		if err != nil {
 			t.Fatalf("Capture: %v", err)
