@@ -30,9 +30,11 @@ import (
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/filesys"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/sealtest"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 	pebbleStorage "github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
 )
 
@@ -104,6 +106,66 @@ func TestNewStandaloneNode_StorageFactory_RefusesOtherBackendStore(t *testing.T)
 	require.Equal(t, database.BackendFile, mm.Found)
 	require.Equal(t, database.BackendPebble, mm.Configured)
 	require.False(t, called, "the storage factory must not be called over another backend's store")
+}
+
+// writePebbleNodeStore leaves a pebble node store holding one key in dataDir,
+// the way a node with the default storage.backend does.
+func writePebbleNodeStore(t *testing.T, dataDir string) {
+	t.Helper()
+	stg, err := lifecycle.NewLocalStorage(database.BackendPebble, dataDir, nil, qrdbconfig.StorageConfig{})
+	require.NoError(t, err)
+	require.NoError(t, stg.Set([]byte("s1-key"), []byte("s1-value")))
+	require.NoError(t, stg.Close())
+}
+
+// TestNewStandaloneNode_StorageFactory_FreshStoreOverExistingStore_Refused:
+// the configured backend (pebble) matches the store the directory holds, but
+// the composer's factory opens a fresh memory store. The check follows the
+// store the factory opened, so the unsealed boot refuses rather than serving an
+// empty store with the persisted keys absent.
+func TestNewStandaloneNode_StorageFactory_FreshStoreOverExistingStore_Refused(t *testing.T) {
+	dataDir := t.TempDir()
+	writePebbleNodeStore(t, dataDir)
+
+	n, err := NewStandaloneNode(context.Background(),
+		unsealedStandaloneConfig(dataDir, string(database.BackendPebble)), nil,
+		WithStorageFactory(func(string, filesys.FS) (storage.Storage, error) { return memory.NewStorage(), nil }))
+	if n != nil {
+		_ = n.Close()
+	}
+	var mm *lifecycle.StoreBackendMismatchError
+	require.True(t, errors.As(err, &mm), "err = %v (%T), want *lifecycle.StoreBackendMismatchError", err, err)
+	require.Equal(t, dataDir, mm.DataDir)
+	require.Equal(t, database.BackendPebble, mm.Found)
+	require.Equal(t, database.BackendMemory, mm.Configured)
+}
+
+// TestNewStandaloneNode_SealedBoot_StorageFactory_FreshStoreOverExistingStore_Refused:
+// the same on the boot after Unseal, which opens the store through the same
+// factory: it refuses, and a retried Unseal refuses again.
+func TestNewStandaloneNode_SealedBoot_StorageFactory_FreshStoreOverExistingStore_Refused(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	cfg := sealedStandaloneConfig(t, dataDir)
+	cfg.Storage.Backend = string(database.BackendPebble)
+	n1, err := NewStandaloneNode(ctx, cfg, nil, WithSealPassphrase([]byte("s1-passphrase")))
+	require.NoError(t, err)
+	require.NoError(t, n1.KVService().Put(ctx, "s1-key", []byte("s1-value")))
+	require.NoError(t, n1.Close())
+
+	n2, err := NewStandaloneNode(ctx, cfg, nil,
+		WithStorageFactory(func(string, filesys.FS) (storage.Storage, error) { return memory.NewStorage(), nil }))
+	require.NoError(t, err)
+	defer func() { _ = n2.Close() }()
+	require.True(t, n2.IsSealed())
+	for attempt := 1; attempt <= 2; attempt++ {
+		err = n2.Unseal(ctx, seal.MustCredentials(ctx, []byte("s1-passphrase")))
+		var mm *lifecycle.StoreBackendMismatchError
+		require.True(t, errors.As(err, &mm), "Unseal %d err = %v (%T), want *lifecycle.StoreBackendMismatchError", attempt, err, err)
+		require.Equal(t, database.BackendPebble, mm.Found)
+		require.Equal(t, database.BackendMemory, mm.Configured)
+		require.Nil(t, n2.Client())
+	}
 }
 
 func TestCreateNodeStorage_PebbleFactoryHoldsTheLock(t *testing.T) {
