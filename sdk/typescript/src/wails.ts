@@ -46,6 +46,7 @@ import type {
     DatabaseClient,
     EmbeddedServerClient,
     GroupClient,
+    UserAuthFactorClient,
     IndexClient,
     InvitationClient,
     KVClient,
@@ -116,6 +117,11 @@ import type {
     CreateGroupRequest,
     Group,
     GroupMember,
+    AddUserAuthFactorRequest,
+    AddUserAuthFactorResult,
+    RotateUserAuthFactorRequest,
+    UserAuthFactor,
+    UserAuthFactorList,
     ListGroupsRequest,
     ListGroupsResponse,
     UpdateGroupRequest,
@@ -284,6 +290,16 @@ import {
     type GroupWire,
     type ListGroupsWire,
 } from './group-wire.js';
+import {
+    addUserAuthFactorResultFromWire,
+    addUserAuthFactorWire,
+    rotateUserAuthFactorWire,
+    userAuthFactorFromWire,
+    userAuthFactorListFromWire,
+    type AddUserAuthFactorWireResult,
+    type UserAuthFactorListWire,
+    type UserAuthFactorWire,
+} from './user-factor-wire.js';
 
 import {
     ceremonyOfficerWire,
@@ -429,6 +445,7 @@ interface WailsBindings {
         InvitationBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
         RoleBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
         GroupBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
+        AuthFactorBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
         CertBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
         CollectionBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
         DatabaseBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
@@ -1365,6 +1382,36 @@ export class WailsClient implements Client {
             members: async (groupId: string): Promise<readonly GroupMember[]> => {
                 const resp = await b.Members(groupId) as { members?: readonly GroupMemberWire[] | null };
                 return (resp?.members ?? []).map(groupMemberFromWire);
+            },
+        };
+    }
+
+    /**
+     * A user's authentication factors through the desktop AuthFactorBinding,
+     * which speaks the Go transport auth-factor JSON with user_id tagged
+     * `,string` so a Snowflake above 2^53 keeps every digit. Get, Rotate and
+     * Relabel resolve to the record itself.
+     */
+    get authFactors(): UserAuthFactorClient {
+        const b = wrapBindings(getBindings().main.AuthFactorBinding);
+        return {
+            add: async (req: AddUserAuthFactorRequest): Promise<AddUserAuthFactorResult> => {
+                return addUserAuthFactorResultFromWire(await b.Add(addUserAuthFactorWire(req)) as AddUserAuthFactorWireResult);
+            },
+            list: async (userId: string): Promise<UserAuthFactorList> => {
+                return userAuthFactorListFromWire(await b.List(userId) as UserAuthFactorListWire);
+            },
+            get: async (factorId: string): Promise<UserAuthFactor> => {
+                return userAuthFactorFromWire(await b.Get(factorId) as UserAuthFactorWire);
+            },
+            remove: async (factorId: string, opts?: { readonly force?: boolean }): Promise<void> => {
+                await b.Remove(factorId, opts?.force === true);
+            },
+            rotate: async (req: RotateUserAuthFactorRequest): Promise<UserAuthFactor> => {
+                return userAuthFactorFromWire(await b.Rotate(rotateUserAuthFactorWire(req)) as UserAuthFactorWire);
+            },
+            relabel: async (factorId: string, label: string): Promise<UserAuthFactor> => {
+                return userAuthFactorFromWire(await b.Relabel(factorId, label) as UserAuthFactorWire);
             },
         };
     }
