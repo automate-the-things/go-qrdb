@@ -140,7 +140,7 @@ var goldenAdminPermissions = []permission.Permission{
 	// system-tenant Admin (owner ruling, 2026-10-06 -- see
 	// pkg/permission/cluster_join_token_scope.go).
 	permission.ClusterJoinToken,
-	permission.MVCCRestore, permission.MVCCMovePrefix,
+	permission.MVCCRestore,
 	// Database lifecycle, seal and unseal included, own tenant only
 	// (go-qrdb#1278). Key custody -- rekey, initialize_shamir, officer_* --
 	// stays out.

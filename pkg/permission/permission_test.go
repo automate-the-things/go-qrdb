@@ -621,8 +621,8 @@ func TestAll_TotalCount(t *testing.T) {
 	//   (ScopeSelf, Admin and Security Officer) + 7 IAM groups perms
 	//   (groups:create/read/update/delete/list/add_member/remove_member;
 	//   ScopeSelf, granted like their roles:* counterparts) = 424 total.
-	// + 1 mvcc:move_prefix, the atomic prefix move (ScopeSelf, Admin and
-	//   Operator; go-qrdb#926)
+	// + 1 mvcc:move_prefix, the atomic prefix move (ScopeSelf, Operator;
+	//   go-qrdb#926)
 	// + 1 volume_pools:move, starting and cancelling a tenant's move
 	//   between volume pools (ScopeCross) = 426 total.
 	// + 1 users:record_login, the LastAuth-only write of RecordLogin, apart
