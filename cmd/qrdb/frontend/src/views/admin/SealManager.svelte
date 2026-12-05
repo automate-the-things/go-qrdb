@@ -23,6 +23,7 @@
   import { showToast } from "$stores/toast.svelte.ts";
   import PageHeader from "../../components/PageHeader.svelte";
   import HolderRekeyPanel from "../../components/HolderRekeyPanel.svelte";
+  import RecoveryKeyPanel from "../../components/RecoveryKeyPanel.svelte";
   import HolderEnrolmentForms from "../../components/wizard/HolderEnrolmentForms.svelte";
 
   let { client, onReconfigure, onClusterReleased }: {
@@ -1734,6 +1735,9 @@
           </div>
         {/if}
 
+        {#if !sealStore.sealed}
+          <RecoveryKeyPanel {client} />
+        {/if}
       </div>
     </div>
   {/if}

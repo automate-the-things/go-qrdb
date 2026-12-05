@@ -220,3 +220,75 @@ test("shamir: after init, Seal Manager shows the Share Holders panel and the hol
   await expect(note).toContainText("qrdb barrier quorum submit --op seal");
   await expect(page.getByTestId("seal-vote-input")).toHaveCount(0);
 });
+
+test("shamir: Seal Manager generates, reports and deletes the recovery key", async ({ page }) => {
+  await initializeShamir(page);
+
+  const openBtn = page.getByTestId("open-database-btn");
+  await expect(openBtn).toBeEnabled();
+  await waitForHealthy(daemon!);
+  await openBtn.click();
+
+  await expect(page.getByText("Seal Manager")).toBeVisible({ timeout: 20_000 });
+  await page.getByText("Seal Manager").first().click();
+  await expect(page.getByRole("heading", { name: "Seal Manager" })).toBeVisible();
+
+  // No recovery key yet: the panel says so and offers to generate one.
+  const status = page.getByTestId("recovery-key-status");
+  await expect(status).toContainText("No recovery key", { timeout: 20_000 });
+
+  // Generating with no recovery holders enrolled is refused, and the page
+  // says what failed.
+  await page.getByTestId("recovery-key-threshold-input").fill("2");
+  await page.getByTestId("recovery-key-so-pin-input").fill(SO_PIN);
+  await page.getByTestId("recovery-key-generate-btn").click();
+  await expect(page.getByTestId("recovery-key-generate-error")).toContainText("Generating the recovery key failed");
+
+  // Enrol two recovery holders through the page.
+  const keyDirs: string[] = [];
+  try {
+    for (const name of ["rec-holder-a", "rec-holder-b"]) {
+      const { csrPem, keyDir } = generateCSR(name);
+      keyDirs.push(keyDir);
+      if (!(await page.getByTestId("ro-username-input").isVisible())) {
+        await page.getByTestId("toggle-register-recovery-officer-btn").click();
+      }
+      await page.getByTestId("ro-username-input").fill(name);
+      await page.getByTestId("ro-role-select").selectOption("custodian");
+      await page.getByTestId("ro-csr-input").fill(csrPem);
+      await page.getByTestId("ro-register-btn").click();
+      await expect(page.getByTestId("ro-reg-cert-output")).toHaveValue(/BEGIN CERTIFICATE/);
+    }
+  } finally {
+    for (const d of keyDirs) rmSync(d, { recursive: true, force: true });
+  }
+
+  // Generate at 2 of 2: the result is share-free and points to the CLI claim.
+  await page.getByTestId("recovery-key-threshold-input").fill("2");
+  await page.getByTestId("recovery-key-so-pin-input").fill(SO_PIN);
+  await page.getByTestId("recovery-key-generate-btn").click();
+  const result = page.getByTestId("recovery-key-result");
+  await expect(result).toContainText("2 of 2 recovery holders");
+  await expect(result).toContainText("qrdb barrier officer claim --domain recovery");
+  await expect(status).toContainText("A recovery key exists");
+  await expect(page.getByTestId("recovery-key-generate-form")).toHaveCount(0);
+
+  // A refresh reads the same state back from the server.
+  await page.getByTestId("recovery-key-refresh-btn").click();
+  await expect(status).toContainText("A recovery key exists");
+
+  // Delete asks first; cancelling keeps the key.
+  await page.getByTestId("recovery-key-delete-btn").click();
+  const modal = page.getByRole("dialog");
+  await expect(modal).toContainText("Delete the recovery key?");
+  await modal.getByRole("button", { name: "Cancel" }).click();
+  await expect(status).toContainText("A recovery key exists");
+
+  // Confirming deletes it.
+  await page.getByTestId("recovery-key-delete-btn").click();
+  await page.getByRole("dialog").getByRole("button", { name: "Delete Recovery Key" }).click();
+  await expect(status).toContainText("No recovery key");
+  await page.getByTestId("recovery-key-refresh-btn").click();
+  await expect(status).toContainText("No recovery key");
+  await expect(page.getByTestId("recovery-key-generate-form")).toBeVisible();
+});
