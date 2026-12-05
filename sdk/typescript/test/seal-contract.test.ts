@@ -510,7 +510,53 @@ describe('seal client – recovery keys', () => {
         const gen = calls.find((c) => c.path === '/v1/barrier/recovery/generate');
         expect(gen?.method).toBe('POST');
         expect(gen?.body).toEqual({ threshold: 2, policy: 'any-enrolled', so_pin: 'SO123' });
+        expect(gen?.headers['x-qrdb-so-pin']).toBe('SO123');
         expect(res).toEqual({ threshold: 2, total: 3, shareCount: 3 });
+    });
+
+    // Models auth.so_dual_factor with an SO authenticator wired: SOMiddleware
+    // gates both recovery routes (seal:generate_recovery) on X-QRDB-SO-PIN
+    // alone, before the handler reads any body; a missing or wrong header is
+    // a 401.
+    function installSOMiddlewareServer(pin: string): void {
+        vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+            const url = typeof input === 'string' ? input : (input as URL).toString();
+            const path = new URL(url).pathname;
+            if (path !== '/v1/barrier/recovery/generate' && path !== '/v1/barrier/recovery') {
+                return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+            }
+            if (new Headers(init?.headers).get('X-QRDB-SO-PIN') !== pin) {
+                return new Response(JSON.stringify({ error: 'pin: SO PIN required' }), {
+                    status: 401,
+                    headers: { 'Content-Type': 'application/json' },
+                });
+            }
+            if (path === '/v1/barrier/recovery') {
+                return new Response(null, { status: 204 });
+            }
+            return new Response(JSON.stringify({ threshold: 2, total: 3, share_count: 3 }), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' },
+            });
+        });
+    }
+
+    it('passes the SO middleware gate on generation with the correct PIN', async () => {
+        const client = await connectedClient();
+        installSOMiddlewareServer('SO123');
+
+        await expect(client.seal.generateRecoveryKeys({ threshold: 2, soPin: 'SO123' }))
+            .resolves.toEqual({ threshold: 2, total: 3, shareCount: 3 });
+        await expect(client.seal.generateRecoveryKeys({ threshold: 2, soPin: 'wrong' })).rejects.toThrow();
+    });
+
+    it('passes the SO middleware gate on deletion with the correct PIN', async () => {
+        const client = await connectedClient();
+        installSOMiddlewareServer('SO123');
+
+        await expect(client.seal.deleteRecoveryKeys('SO123')).resolves.toBeUndefined();
+        await expect(client.seal.deleteRecoveryKeys('wrong')).rejects.toThrow();
+        await expect(client.seal.deleteRecoveryKeys()).rejects.toThrow();
     });
 
     it('omits an empty policy and PIN from the generate body', async () => {
@@ -523,6 +569,7 @@ describe('seal client – recovery keys', () => {
 
         const gen = calls.find((c) => c.path === '/v1/barrier/recovery/generate');
         expect(gen?.body).toEqual({ threshold: 2 });
+        expect(gen?.headers['x-qrdb-so-pin']).toBeUndefined();
     });
 
     it('rejects when the server refuses the generation', async () => {
@@ -557,5 +604,17 @@ describe('seal client – recovery keys', () => {
 
         const del = calls.find((c) => c.path === '/v1/barrier/recovery');
         expect(del?.method).toBe('DELETE');
+        expect(del?.headers['x-qrdb-so-pin']).toBeUndefined();
+    });
+
+    it('carries the deletion SO PIN in X-QRDB-SO-PIN', async () => {
+        const client = await connectedClient();
+        const { calls } = installRouter({ 'DELETE /v1/barrier/recovery': { status: 204 } });
+
+        await client.seal.deleteRecoveryKeys('SO123');
+
+        const del = calls.find((c) => c.path === '/v1/barrier/recovery');
+        expect(del?.method).toBe('DELETE');
+        expect(del?.headers['x-qrdb-so-pin']).toBe('SO123');
     });
 });

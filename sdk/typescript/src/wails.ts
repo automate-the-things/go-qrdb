@@ -1583,8 +1583,9 @@ export class WailsClient implements Client {
                 const resp = (await b.RecoveryStatus()) as { readonly hasKeys?: boolean } | null;
                 return { hasKeys: resp?.hasKeys === true };
             },
-            deleteRecoveryKeys: async (): Promise<void> => {
-                await b.DeleteRecoveryKeys();
+            deleteRecoveryKeys: async (soPin?: string): Promise<void> => {
+                // SealBinding.DeleteRecoveryKeys(soPin): an empty PIN binds none.
+                await b.DeleteRecoveryKeys(soPin ?? '');
             },
         };
     }

@@ -284,7 +284,8 @@ test("shamir: Seal Manager generates, reports and deletes the recovery key", asy
   await modal.getByRole("button", { name: "Cancel" }).click();
   await expect(status).toContainText("A recovery key exists");
 
-  // Confirming deletes it.
+  // Confirming deletes it, with the SO PIN deletion requires.
+  await page.getByTestId("recovery-key-delete-so-pin-input").fill(SO_PIN);
   await page.getByTestId("recovery-key-delete-btn").click();
   await page.getByRole("dialog").getByRole("button", { name: "Delete Recovery Key" }).click();
   await expect(status).toContainText("No recovery key");

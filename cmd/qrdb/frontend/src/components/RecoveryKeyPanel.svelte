@@ -58,6 +58,8 @@
 
   let confirmDelete = $state(false);
   let deleting = $state(false);
+  // Deletion is seal:generate_recovery: the SO dual factor wants the PIN.
+  let deletePin = $state("");
   let deleteError = $state("");
 
   async function refresh() {
@@ -102,7 +104,8 @@
     deleting = true;
     deleteError = "";
     try {
-      await client.seal.deleteRecoveryKeys();
+      await client.seal.deleteRecoveryKeys(deletePin);
+      deletePin = "";
       hasKeys = false;
       generated = null;
       showToast("success", "Recovery key deleted: recovery holders can no longer unseal");
@@ -211,6 +214,16 @@
 
   {#if hasKeys === true}
     <div class="flex items-center gap-3">
+      <label class="form-control">
+        <span class="label-text text-sm">Security Officer PIN</span>
+        <input
+          type="password"
+          autocomplete="off"
+          class="input input-bordered input-sm"
+          bind:value={deletePin}
+          data-testid="recovery-key-delete-so-pin-input"
+        />
+      </label>
       <button
         type="button"
         class="btn btn-error btn-sm"

@@ -1731,9 +1731,12 @@ export interface SealClient {
     /**
      * Deletes the system barrier's recovery key: the recovery holders' shares
      * stop working, and the barrier can no longer be recovered until a new
-     * key is generated. Requires `seal:generate_recovery`.
+     * key is generated. Requires `seal:generate_recovery` and, where the SO
+     * dual factor is enforced, the SO PIN.
+     *
+     * @param soPin - The Security Officer PIN; omitted or empty sends none.
      */
-    deleteRecoveryKeys(): Promise<void>;
+    deleteRecoveryKeys(soPin?: string): Promise<void>;
 }
 
 // ---------------------------------------------------------------------------

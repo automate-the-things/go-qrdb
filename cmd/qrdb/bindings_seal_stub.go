@@ -84,6 +84,6 @@ func (b *SealBinding) RecoveryStatus() (*transport.BarrierHasRecoveryKeysRespons
 }
 
 // DeleteRecoveryKeys is a stub that returns FeatureDisabledError.
-func (b *SealBinding) DeleteRecoveryKeys() error {
+func (b *SealBinding) DeleteRecoveryKeys(_ string) error {
 	return &FeatureDisabledError{Feature: "embedded"}
 }
