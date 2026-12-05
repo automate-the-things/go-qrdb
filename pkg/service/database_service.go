@@ -1280,6 +1280,12 @@ func (s *DatabaseService) placementID(ctx context.Context, tenantID, name, known
 	}
 	p, err := s.placementStore.GetByName(ctx, tenantID, name)
 	if err != nil {
+		// A resumed drop finds its own fenced entry: GetByName refuses it
+		// as live and carries it in the error.
+		var dpe *placement.DroppingPlacementError
+		if errors.As(err, &dpe) && dpe.Placement != nil {
+			return dpe.Placement.DatabaseID, nil
+		}
 		if errors.Is(err, placement.ErrPlacementNotFound) {
 			return "", nil
 		}
@@ -2832,12 +2838,17 @@ func (s *DatabaseService) ScaleForTenant(ctx context.Context, name string, targe
 	// tenant ownership -- no separate manager-based ownership check is needed.
 	p, err := s.placementStore.GetByName(ctx, tenantID, name)
 	if err != nil {
+		// GetByName never returns a fenced entry as live: a database
+		// being dropped is refused, not scaled (go-qrdb#482 round 3).
+		if errors.Is(err, placement.ErrPlacementDropping) {
+			return nil, &database.DroppingError{Name: name, TenantID: tenantID}
+		}
 		if errors.Is(err, placement.ErrPlacementNotFound) {
 			return nil, &NotDedicatedRaftDatabaseError{Database: name}
 		}
 		return nil, err
 	}
-	if p.Dropping {
+	if p.Dropping || p.DropCommitted {
 		// A snapshot read after the fence was set must never proceed: a
 		// scale that mutates quota and Raft membership while the database
 		// is being torn down would leave the drop with a moving RF to
