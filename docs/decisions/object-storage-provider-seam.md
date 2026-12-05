@@ -1,10 +1,12 @@
 # What go-qrdb's side of the object-storage provider seam still lacks
 
-> **Status: OPEN — questions for the owner** · Scope: go-qrdb
-> Last verified: 2026-11-12
+> **Status: OPEN — Q1 and Q3 decided by ruling 1835 (Tenant 04:20Z,
+> 2026-12-05); Q9 open with the owner** · Scope: go-qrdb
+> Last verified: 2026-11-12; decisions recorded 2026-12-05
 > SPEC row `object-storage-provider-seam` (planned). This record lists what
 > go-qrdb's storage API offers the consumer today and lays each missing piece
-> out as a question with options and a recommendation. Nothing here is built.
+> out as a question with options and a recommendation. Nothing here is built. The row's plan is
+> [../plans/1863.md](../plans/1863.md).
 
 ## Problem
 
@@ -25,7 +27,7 @@ operator who picks one backend in YAML; it does not yet serve a consumer that
 configures a provider per backend.
 
 Every option below builds against the lower releases already in `go.mod`
-(go-objstore v0.9.1-alpha, go-enclave v0.11.1-alpha). No option needs an API a
+(go-objstore v0.9.1-alpha, go-enclave v0.12.0-alpha). No option needs an API a
 lower project lacks; where an option rests on a go-objstore API, the API is
 named.
 
@@ -45,9 +47,9 @@ go-qrdb's storage API offers it today.
 | 3 | Refuse a credential carried in settings | Yes | `pkg/storage/objstore/credentials.go` `RejectCredentialSettings` (go-objstore `common.RejectCredentialSettings`) |
 | 4 | Hand the backend its credential | Files only | `credentials.go` `WithCredentialFiles`, `CredentialFiles`; a handle-level route is row `object-storage-credential-handle` (#1404), not this record |
 | 5 | Register a backend go-objstore does not ship | Yes, in process | `register.go` `RegisterProvider(name, ProviderCredentials, objfactory.StorageCreator)` |
-| 6 | Ask which providers this binary can open | **No** | go-objstore has `factory.ListStorageBackends`; go-qrdb's own registry (`registeredProviders`) is private |
+| 6 | Ask which providers this binary can open | **No** | go-objstore has `factory.ListStorageBackends`; go-qrdb's own registry (`registeredProviders`) is private; Q3 decided A: go-qrdb exports the catalog |
 | 7 | Read back which provider an open engine runs on | Yes | `objstore.go` `(*Engine).Provider` |
-| 8 | Reach the seam from the consumer's process | In process only | importing `pkg/storage/objstore`; no wire operation carries a provider choice (Q1) |
+| 8 | Reach the seam from the consumer's process | In process only | importing `pkg/storage/objstore`; no wire operation carries a provider choice; Q1 decided A: in process through `sdk/go/storage` only, no wire operation |
 | 9 | Choose a provider per database or tenant, several backends on one node | **No** | one `storage.objstore` section per node (`lifecycle.NewLocalStorage`); `pkg/volume` providers are path-shaped (`Volume.Root`) (Q2) |
 | 10 | Spread a store across several backends (a pool) | **No** | go-objstore `pool.Manager` is not used (Q4) |
 | 11 | Open an archive-only backend (Glacier, Azure Archive) | **No**, refused | `RegisterProvider` refuses archiver names; go-objstore `factory.NewArchiver` (Q5) |
@@ -67,10 +69,15 @@ go-qrdb's storage API offers it today.
   is row `object-storage-credential-handle`'s open question.
 - **C. Both.** A first, B later.
 
-**Recommendation: A.** It is what exists, it is the pattern go-xkms already
-follows (so `pkg/storage/objstore` becomes a cross-repo contract like
-`storage.Storage`), and it puts no credential on any wire. B cannot be decided
-before #1404 is ruled.
+**Decided: A**, by ruling 1835 (Tenant 04:20Z, 2026-12-05). go-quicbaas
+reaches the seam in process through `sdk/go/storage` only, the SDK's
+re-exports of `pkg/storage/objstore`. There is no wire operation: no admin
+operation, SDK transport call or CLI command carries a provider, its settings
+or a credential reference. B and C are not built.
+
+The recommendation was A: it is what exists, it is the pattern go-xkms already
+follows (so the storage API becomes a cross-repo contract like
+`storage.Storage`), and it puts no credential on any wire.
 
 ### Q2. Provider per database instead of per node
 
@@ -104,7 +111,11 @@ backend" on a shared node.
   `factory.ListStorageBackends` itself. Dependency: same API, called by the
   consumer.
 
-**Recommendation: A.** B misses every provider registered through
+**Decided: A**, by ruling 1835 (Tenant 04:20Z, 2026-12-05). go-qrdb exports
+the provider catalog: `objstore.Providers` and its SDK re-export
+`ObjStoreProviders`. The consumer does not ask go-objstore.
+
+The recommendation was A: B misses every provider registered through
 `RegisterProvider`, which lives only in go-qrdb's registry, and couples the
 consumer to go-objstore directly when the ruling puts go-qrdb's API between
 them.
@@ -161,14 +172,35 @@ a concurrency surface on every read and write for a rare operation. How a
 rotated credential reaches go-qrdb is row `object-storage-credential-handle`'s
 question.
 
+### Q9. What the consumer's open returns
+
+Open, with the owner (item 423). go-quicbaas's backup code is blob-shaped
+today (go-objstore `common.Storage`); `NewObjStoreStorage` in
+`sdk/go/storage` returns the key-value `Storage`, and row
+`object-storage-lsm` plans to stop exporting the flat engine behind it.
+
+- **A. The key-value `Storage`.** The seam's open is `NewObjStoreStorage`,
+  returning `sdk/go` `Storage` (the handbook's V26 remedy), and row
+  `object-storage-lsm` keeps an SDK opener that returns `Storage` on a named
+  provider. Dependency: none.
+- **B. A blob interface from go-objstore.** `sdk/go/storage` re-exports
+  `OpenStore` and go-objstore's blob interface. Dependency: go-objstore
+  v0.9.1-alpha `common.Storage`.
+- **C. A go-qrdb-owned blob interface.** Dependency: none.
+
+**Recommendation: A.** B gives the consumer go-objstore types; C is a storage
+API of go-qrdb's own design. Not decided: the plan's consumer-open slice and
+contract documents wait for the owner's answer.
+
 ## Recommendation summary
 
-| Q | Recommendation | Lower-project dependency |
-|---|---|---|
-| Q1 reach | A, in process | none |
-| Q2 per database | B, object-storage volume provider | go-objstore v0.9.1-alpha `factory.NewStorage` |
-| Q3 discovery | A, `objstore.Providers()` | go-objstore v0.9.1-alpha `factory.ListStorageBackends` |
-| Q4 pools | A, none at the seam | none |
-| Q5 archive | A, refuse | none |
-| Q6 buckets | A, consumer provisions | none |
-| Q7 live change | A, reopen | none |
+| Q | Status | Decision or recommendation | Lower-project dependency |
+|---|---|---|---|
+| Q1 reach | decided, ruling 1835 | A, in process through `sdk/go/storage`, no wire operation | none |
+| Q2 per database | open | recommendation B, object-storage volume provider | go-objstore v0.9.1-alpha `factory.NewStorage` |
+| Q3 discovery | decided, ruling 1835 | A, go-qrdb exports `objstore.Providers` and `ObjStoreProviders` | go-objstore v0.9.1-alpha `factory.ListStorageBackends` |
+| Q4 pools | open | recommendation A, none at the seam | none |
+| Q5 archive | open | recommendation A, refuse | none |
+| Q6 buckets | open | recommendation A, consumer provisions | none |
+| Q7 live change | open | recommendation A, reopen | none |
+| Q9 open returns | open, with the owner | recommendation A, key-value `Storage` | none |
