@@ -60,12 +60,21 @@ func (e *b2Env) key(t *testing.T, name string, fill byte) {
 
 func (e *b2Env) svc(t *testing.T, p service.ShardSnapshotProvider, opts ...service.BackupServiceOption) service.BackupServicer {
 	t.Helper()
-	all := append([]service.BackupServiceOption{service.WithBackupSink(e.sink), service.WithKeyDir(e.keyDir)}, opts...)
+	all := append([]service.BackupServiceOption{service.WithBackupSink(e.sink), service.WithKeyDir(e.keyDir), service.WithStrictShardResolver(noStrictShards{})}, opts...)
 	s, err := service.NewBackupService(p, all...)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return s
+}
+
+// noStrictShards is a service.StrictShardResolver for a composition with no
+// strict tenant: it names no shard. A BackupService without a resolver
+// refuses every platform backup, so the tests here wire this one.
+type noStrictShards struct{}
+
+func (noStrictShards) StrictTenantShards(context.Context) (map[uint64]string, error) {
+	return map[uint64]string{}, nil
 }
 
 // TestBackupSink_B2DowngradeThroughFreshService proves the downgrade
