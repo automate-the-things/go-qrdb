@@ -861,9 +861,11 @@ func (s *Store) ListForTenant(ctx context.Context, tenantID string) ([]*Placemen
 // A drop removes the catalog record before it deletes the placement entry,
 // and that delete can fail, so a fenced (Dropping) entry can outlive its
 // database and share its name with a re-created one. GetByName therefore
-// prefers the live (not Dropping) entry; it returns a Dropping entry only
-// when no live one names the database, so a resumed drop still finds its
-// own entry. More than one live entry naming the database fails closed with
+// returns only a live (neither Dropping nor DropCommitted) entry. When the
+// one entry naming the database is fenced it fails with
+// *DroppingPlacementError (ErrPlacementDropping, never ErrPlacementNotFound),
+// which carries the entry, so a resumed drop still finds its own entry and
+// no other caller takes a dropped database as live. More than one live entry naming the database fails closed with
 // ErrAmbiguousPlacement rather than picking one by scan order.
 func (s *Store) GetByName(ctx context.Context, tenantID, name string) (*Placement, error) {
 	if name == "" {
@@ -891,7 +893,7 @@ func (s *Store) GetByName(ctx context.Context, tenantID, name string) (*Placemen
 		if p.Database != name {
 			continue
 		}
-		if p.Dropping {
+		if p.Dropping || p.DropCommitted {
 			fenced++
 			if dropping == nil {
 				dropping = p
@@ -912,8 +914,13 @@ func (s *Store) GetByName(ctx context.Context, tenantID, name string) (*Placemen
 	if fenced > 1 {
 		return nil, &StoreError{TenantID: tenantID, DatabaseID: name, Op: "get", Err: ErrAmbiguousPlacement}
 	}
+	// The one entry under the name is fenced: the database is being dropped.
+	// It is never returned as live -- a caller that reads the entry without
+	// checking the fence would act on a dropped database -- and it is not
+	// absence either: the caller that resumes or refuses around the drop
+	// takes the entry from the error.
 	if dropping != nil {
-		return dropping, nil
+		return nil, &DroppingPlacementError{TenantID: tenantID, Database: name, Placement: dropping}
 	}
 	// An entry whose name the catalog could not resolve may be this
 	// database's: the miss is not absence, and a caller that read it as

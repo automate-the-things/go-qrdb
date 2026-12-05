@@ -85,7 +85,7 @@ var ErrShardMigrationInProgress = errors.New("server: tenant raft shard encrypti
 // database's own local database.Manager fence (see Manager.Get) already
 // covers it.
 func refusalFromPlacement(db string, p *placement.Placement) error {
-	if p != nil && p.Dropping {
+	if p != nil && (p.Dropping || p.DropCommitted) {
 		return &database.DroppingError{Name: db}
 	}
 	return nil
@@ -2116,6 +2116,15 @@ func (s *placementRaftInfoSource) databaseAndPlacementInfo(tenantID, db string) 
 	// A follower holds no catalog record for db, so it has no id to key by:
 	// the entry is the tenant's one that names the database.
 	p, err = s.store.GetByName(ctx, tenantID, db)
+	// GetByName refuses a fenced entry as live and carries it in the error.
+	// It is resolved here as the entry it is, Dropping set, so the callers'
+	// fence checks (refusalFromPlacement, refusalForCached) refuse to start
+	// or serve a shard for the database being dropped, and FenceServices --
+	// the drop itself -- still finds the shard to fence.
+	var dpe *placement.DroppingPlacementError
+	if errors.As(err, &dpe) && dpe.Placement != nil {
+		p, err = dpe.Placement, nil
+	}
 	return s.localPlacementInfo(tenantID, db, p, err)
 }
 

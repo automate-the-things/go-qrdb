@@ -162,19 +162,46 @@ func TestStore_GetByNamePrefersTheLiveEntry(t *testing.T) {
 // TestStore_GetByNameFindsAFencedEntryAlone proves a resumed drop still
 // finds its own entry: when only a Dropping entry names the database, the
 // lookup returns it.
-func TestStore_GetByNameFindsAFencedEntryAlone(t *testing.T) {
-	s, err := NewStore(newFakeKV())
-	if err != nil {
-		t.Fatalf("NewStore: %v", err)
-	}
+func TestStore_GetByNameNeverReturnsAFencedEntryAsLive(t *testing.T) {
 	const id = "0f4d9c2b7a6e5d4c3b2a19f8e7d6c5b4"
-	putNamed(t, s, id, 1000, true)
-	got, err := s.GetByName(context.Background(), "acme", "orders")
-	if err != nil {
-		t.Fatalf("GetByName: %v", err)
-	}
-	if got.DatabaseID != id || !got.Dropping {
-		t.Fatalf("GetByName = id %s dropping=%v; want the fenced entry %s", got.DatabaseID, got.Dropping, id)
+	for _, tc := range []struct {
+		name                    string
+		dropping, dropCommitted bool
+	}{
+		{name: "dropping", dropping: true},
+		{name: "drop-committed", dropping: true, dropCommitted: true},
+		{name: "drop-committed-only", dropCommitted: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, err := NewStore(newFakeKV())
+			if err != nil {
+				t.Fatalf("NewStore: %v", err)
+			}
+			p := samplePlacement("acme", "orders", 1000)
+			p.DatabaseID = id
+			p.Dropping = tc.dropping
+			p.DropCommitted = tc.dropCommitted
+			if err := s.Put(context.Background(), p); err != nil {
+				t.Fatalf("Put: %v", err)
+			}
+			got, err := s.GetByName(context.Background(), "acme", "orders")
+			if got != nil {
+				t.Fatalf("GetByName returned the fenced entry %s as live (err %v)", got.DatabaseID, err)
+			}
+			if !errors.Is(err, ErrPlacementDropping) {
+				t.Fatalf("GetByName err = %v; want ErrPlacementDropping", err)
+			}
+			if errors.Is(err, ErrPlacementNotFound) {
+				t.Fatalf("GetByName err = %v matches ErrPlacementNotFound; a database being dropped is not absent", err)
+			}
+			var dpe *DroppingPlacementError
+			if !errors.As(err, &dpe) || dpe.Placement == nil || dpe.Placement.DatabaseID != id {
+				t.Fatalf("GetByName err = %#v; want *DroppingPlacementError carrying the fenced entry %s", err, id)
+			}
+			if dpe.TenantID != "acme" || dpe.Database != "orders" {
+				t.Fatalf("DroppingPlacementError = %s/%s; want acme/orders", dpe.TenantID, dpe.Database)
+			}
+		})
 	}
 }
 
