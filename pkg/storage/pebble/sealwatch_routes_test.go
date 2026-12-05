@@ -198,6 +198,74 @@ func TestPebbleStorage_ReadsRefusedFromTheMomentTheGateCloses(t *testing.T) {
 	}
 }
 
+// The admitted view's batches, snapshots and iterators serve the admitted
+// work in the drain, and every one of them is refused once the barrier is
+// sealed, the admission still held (#1804).
+func TestPebbleStorage_AdmittedViewDerivedReadsServeTheDrainAndRefuseOnceSealed(t *testing.T) {
+	var sealed atomic.Bool
+	s := sealReadsStore(t, &sealed)
+	var gate quiesce.Gate
+	s.seals.gate = &gate
+	s.seals.lease = gate.Register("reads")
+	adm, err := s.seals.Admit()
+	if err != nil {
+		t.Fatalf("Admit: %v", err)
+	}
+	defer adm.Done()
+	view := s.Admitted(adm)
+	gate.Close()
+
+	b := view.Batch()
+	defer func() { _ = b.Close() }()
+	if v, err := b.Get([]byte("k/1")); err != nil || string(v) != "marker" {
+		t.Fatalf("admitted batch Get in the drain = %q, %v; want the marker", v, err)
+	}
+	bit := b.NewIterator(nil)
+	defer func() { _ = bit.Close() }()
+	if !bit.SeekToFirst() || string(bit.Value()) != "marker" {
+		t.Fatalf("admitted batch iterator in the drain: %v", bit.Error())
+	}
+	snap, err := view.Snapshot()
+	if err != nil {
+		t.Fatalf("admitted Snapshot in the drain: %v", err)
+	}
+	defer func() { _ = snap.Close() }()
+	if v, err := snap.Get([]byte("k/1")); err != nil || string(v) != "marker" {
+		t.Fatalf("admitted snapshot Get in the drain = %q, %v; want the marker", v, err)
+	}
+	sit := snap.NewIterator(nil)
+	defer func() { _ = sit.Close() }()
+	if !sit.SeekToFirst() || string(sit.Value()) != "marker" {
+		t.Fatalf("admitted snapshot iterator in the drain: %v", sit.Error())
+	}
+	it := view.NewIterator(nil)
+	defer func() { _ = it.Close() }()
+	if !it.SeekToFirst() || string(it.Value()) != "marker" {
+		t.Fatalf("admitted iterator in the drain: %v", it.Error())
+	}
+
+	sealed.Store(true)
+	for op, err := range readEntryPoints(t, view) {
+		if op == "Snapshot" {
+			continue
+		}
+		wantSealed(t, "admitted "+op+" under a sealed barrier", err)
+	}
+	v, err := b.Get([]byte("k/1"))
+	if v != nil {
+		t.Errorf("admitted batch Get under a sealed barrier served %q", v)
+	}
+	wantSealed(t, "admitted batch Get under a sealed barrier", err)
+	v, err = snap.Get([]byte("k/1"))
+	if v != nil {
+		t.Errorf("admitted snapshot Get under a sealed barrier served %q", v)
+	}
+	wantSealed(t, "admitted snapshot Get under a sealed barrier", err)
+	wantIteratorSealed(t, "admitted batch iterator under a sealed barrier", bit)
+	wantIteratorSealed(t, "admitted snapshot iterator under a sealed barrier", sit)
+	wantIteratorSealed(t, "admitted iterator under a sealed barrier", it)
+}
+
 // gateOnlyFS is a filesystem over a barrier with a quiesce gate that cannot
 // report whether the barrier is sealed.
 type gateOnlyFS struct {
