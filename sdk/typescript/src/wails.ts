@@ -16,6 +16,7 @@ import type {
     AdminClient,
     AuditQueryClient,
     VlogClient,
+    EmbeddingClient,
     VlogCreateRequest,
     VlogCreateResult,
     VlogListResult,
@@ -1907,6 +1908,11 @@ export class WailsClient implements Client {
             expireBodies: async (req: VlogExpireRequest) =>
                 b.ExpireBodies(toSnake(req)) as Promise<VlogExpireResult>,
         };
+    }
+
+    /** @inheritdoc */
+    get embedding(): EmbeddingClient {
+        throw new NotImplementedError('embedding');
     }
 
     // -----------------------------------------------------------------------

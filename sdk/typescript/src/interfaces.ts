@@ -264,6 +264,11 @@ import type {
     // Credentials
     CredentialVersionInfo,
     CredentialRotateResult,
+    EmbedRequest,
+    EmbedResponse,
+    BatchEmbedRequest,
+    BatchEmbedResponse,
+    ListEmbeddingModelsResponse,
 } from './types.js';
 import type { AuditFilter, AuditPage, AuditVerifyResult, ChainContinuityResult } from './audit.js';
 
@@ -2780,6 +2785,30 @@ export interface VlogClient {
 }
 
 // ---------------------------------------------------------------------------
+// Embedding operations
+// ---------------------------------------------------------------------------
+
+/**
+ * EmbeddingClient turns text into vectors through the server's configured
+ * embedding providers (docs/embeddings/user.md). The service is node-wide: it
+ * takes no database scope. A server with no provider configured does not serve
+ * it (REST answers 404 on every path).
+ */
+export interface EmbeddingClient {
+    /** Embeds the texts in one provider call (permission `embedding:embed`). */
+    embed(req: EmbedRequest): Promise<EmbedResponse>;
+
+    /** Embeds the texts in provider-sized batches (permission `embedding:embed`). */
+    batchEmbed(req: BatchEmbedRequest): Promise<BatchEmbedResponse>;
+
+    /**
+     * Lists the models a provider offers; with no provider, the default
+     * provider's (permission `embedding:list_models`).
+     */
+    listModels(provider?: string): Promise<ListEmbeddingModelsResponse>;
+}
+
+// ---------------------------------------------------------------------------
 // Connection manager operations
 // ---------------------------------------------------------------------------
 
@@ -2944,6 +2973,9 @@ export interface Client {
 
     /** Verifiable (RFC 9162 transparency) logs of the database. */
     readonly vlog: VlogClient;
+
+    /** Text embedding through the server's providers (node-wide). */
+    readonly embedding: EmbeddingClient;
 
     /** Server configuration queries. */
     readonly config: ServerConfigClient;
