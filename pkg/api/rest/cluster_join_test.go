@@ -20,10 +20,12 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -106,8 +108,16 @@ func newTestJoinCSR(t *testing.T, nodeURI string) []byte {
 func postClusterJoin(srv *Server, req clusterenroll.JoinRequest) *httptest.ResponseRecorder {
 	body, _ := json.Marshal(req)
 	rec := httptest.NewRecorder()
-	srv.dispatch(rec, httptest.NewRequest(http.MethodPost, clusterenroll.JoinHTTPPath, bytes.NewReader(body)))
+	srv.dispatch(rec, enrolRequest(bytes.NewReader(body)))
 	return rec
+}
+
+// enrolRequest is a join POST carrying body on a TLS connection that
+// negotiated the enrolment protocol, as a joiner's connection does.
+func enrolRequest(body io.Reader) *http.Request {
+	r := httptest.NewRequest(http.MethodPost, clusterenroll.JoinHTTPPath, body)
+	r.TLS = &tls.ConnectionState{NegotiatedProtocol: clusterenroll.ProtocolV1}
+	return r
 }
 
 func TestClusterJoin_SignsAValidCSR(t *testing.T) {
@@ -184,7 +194,7 @@ func TestClusterJoin_MalformedBody(t *testing.T) {
 		WithClusterJoin(provider, store, clusterJoinTestTrustDomain))
 
 	rec := httptest.NewRecorder()
-	srv.dispatch(rec, httptest.NewRequest(http.MethodPost, clusterenroll.JoinHTTPPath, bytes.NewReader([]byte("not json"))))
+	srv.dispatch(rec, enrolRequest(bytes.NewReader([]byte("not json"))))
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status %d, want 400: %s", rec.Code, rec.Body.String())
 	}
