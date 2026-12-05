@@ -246,6 +246,10 @@ type admissionState struct {
 	// even after a resume ends the episode. Nil only for an admission not
 	// made by Admit, whose writes are refused.
 	ep *sealEpisode
+	// commit is set once a view of the admission has opened the admitted
+	// operation's batch: the one batch whose commit the admission covers
+	// (see claimCommit).
+	commit atomic.Bool
 }
 
 // newAdmission returns an admission of w sharing one release flag.
@@ -354,6 +358,16 @@ func (a *Admission) writable() error {
 	default:
 		return nil
 	}
+}
+
+// claimCommit reports whether the batch being opened through a view of a is
+// the admitted operation's own commit: the first batch any view of the live
+// admission opens, which is the update the admission was taken for (an
+// Update's apply batch, opened before anything else writes under it). Every
+// later batch, and every write outside a batch, is not that commit, and is
+// admitted as a public write is. A nil or ended admission claims nothing.
+func (a *Admission) claimCommit() bool {
+	return a.live() && a.st.commit.CompareAndSwap(false, true)
 }
 
 // Close removes the store's lease from the barrier's quiesce gate; call it
