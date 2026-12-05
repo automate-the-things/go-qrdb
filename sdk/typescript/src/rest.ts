@@ -296,6 +296,9 @@ import type {
     OfficerRevokeRequest,
     QuorumRound,
     RekeyStartRequest,
+    RecoveryKeysGenerateRequest,
+    RecoveryKeysInfo,
+    RecoveryKeyStatus,
     ShamirInitializeRequest,
     TenantOfficerRegisterRequest,
     TenantOfficerRevokeRequest,
@@ -2684,6 +2687,28 @@ export class RestClient implements Client {
                     { method: 'POST', ...jsonBody(payload) },
                     Boolean(req.passphrase),
                 );
+            },
+            generateRecoveryKeys: async (req: RecoveryKeysGenerateRequest): Promise<RecoveryKeysInfo> => {
+                this.ensureConnected();
+                // The handler reads threshold, policy and so_pin from the
+                // body; an empty policy or PIN is omitted, as the Go client's
+                // omitempty does. The response is share-free.
+                const payload: Record<string, unknown> = { threshold: req.threshold };
+                if (req.policy) payload.policy = req.policy;
+                if (req.soPin) payload.so_pin = req.soPin;
+                return this.fetchSecretJSON<RecoveryKeysInfo>('/v1/barrier/recovery/generate',
+                    { method: 'POST', ...jsonBody(payload) },
+                    Boolean(req.soPin),
+                );
+            },
+            recoveryStatus: async (): Promise<RecoveryKeyStatus> => {
+                this.ensureConnected();
+                const resp = await this.fetchJSON<{ readonly hasKeys?: boolean }>('/v1/barrier/recovery/status');
+                return { hasKeys: resp.hasKeys === true };
+            },
+            deleteRecoveryKeys: async (): Promise<void> => {
+                this.ensureConnected();
+                await this.fetchVoid('/v1/barrier/recovery', { method: 'DELETE' });
             },
         };
     }

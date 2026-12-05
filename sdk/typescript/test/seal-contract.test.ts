@@ -495,3 +495,67 @@ describe('seal client – secret-bearing fields are base64 on the wire', () => {
         expect(calls.some((c) => c.path.endsWith('/init/complete'))).toBe(false);
     });
 });
+
+describe('seal client – recovery keys', () => {
+    beforeEach(() => vi.unstubAllGlobals());
+
+    it('POSTs threshold, policy and so_pin to /v1/barrier/recovery/generate and maps the share-free result', async () => {
+        const client = await connectedClient();
+        const { calls } = installRouter({
+            'POST /v1/barrier/recovery/generate': { body: { threshold: 2, total: 3, share_count: 3 } },
+        });
+
+        const res = await client.seal.generateRecoveryKeys({ threshold: 2, policy: 'any-enrolled', soPin: 'SO123' });
+
+        const gen = calls.find((c) => c.path === '/v1/barrier/recovery/generate');
+        expect(gen?.method).toBe('POST');
+        expect(gen?.body).toEqual({ threshold: 2, policy: 'any-enrolled', so_pin: 'SO123' });
+        expect(res).toEqual({ threshold: 2, total: 3, shareCount: 3 });
+    });
+
+    it('omits an empty policy and PIN from the generate body', async () => {
+        const client = await connectedClient();
+        const { calls } = installRouter({
+            'POST /v1/barrier/recovery/generate': { body: { threshold: 2, total: 2, share_count: 2 } },
+        });
+
+        await client.seal.generateRecoveryKeys({ threshold: 2 });
+
+        const gen = calls.find((c) => c.path === '/v1/barrier/recovery/generate');
+        expect(gen?.body).toEqual({ threshold: 2 });
+    });
+
+    it('rejects when the server refuses the generation', async () => {
+        const client = await connectedClient();
+        installRouter({
+            'POST /v1/barrier/recovery/generate': { status: 403, body: { error: 'pin: invalid PIN' } },
+        });
+
+        await expect(client.seal.generateRecoveryKeys({ threshold: 2, soPin: 'wrong' })).rejects.toThrow();
+    });
+
+    it('reads has_keys from GET /v1/barrier/recovery/status', async () => {
+        const client = await connectedClient();
+        const { calls } = installRouter({ 'GET /v1/barrier/recovery/status': { body: { has_keys: true } } });
+
+        await expect(client.seal.recoveryStatus()).resolves.toEqual({ hasKeys: true });
+        expect(calls.find((c) => c.path === '/v1/barrier/recovery/status')?.method).toBe('GET');
+    });
+
+    it('reports no recovery key when has_keys is false', async () => {
+        const client = await connectedClient();
+        installRouter({ 'GET /v1/barrier/recovery/status': { body: { has_keys: false } } });
+
+        await expect(client.seal.recoveryStatus()).resolves.toEqual({ hasKeys: false });
+    });
+
+    it('DELETEs /v1/barrier/recovery', async () => {
+        const client = await connectedClient();
+        const { calls } = installRouter({ 'DELETE /v1/barrier/recovery': { status: 204 } });
+
+        await client.seal.deleteRecoveryKeys();
+
+        const del = calls.find((c) => c.path === '/v1/barrier/recovery');
+        expect(del?.method).toBe('DELETE');
+    });
+});
