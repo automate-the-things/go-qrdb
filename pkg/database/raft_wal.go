@@ -169,7 +169,7 @@ func NewRaftWAL(cfg RaftWALConfig) (*RaftWAL, error) {
 
 	// quicraft threads the collector only into a WAL it opens itself, so the
 	// shared WAL under the multiplex is handed it here.
-	shared, err := waldb.Open(cfg.Dir, waldb.WithBarrier(cfg.SystemBarrier), waldb.WithMetrics(collector))
+	shared, err := OpenWAL(cfg.Dir, waldb.WithBarrier(cfg.SystemBarrier), waldb.WithMetrics(collector))
 	if err != nil {
 		return nil, err
 	}

@@ -1946,7 +1946,7 @@ func (f *RaftBackendFactory) openAndRegisterDedicatedWAL(
 		syncwatch.WithLogger(f.logger),
 		syncwatch.WithAttrs(slog.Uint64("shard_id", shardID), slog.String("database", db), slog.String("wal_dir", walDir)),
 	)
-	dedDB, err := waldb.Open(walDir, waldb.WithBarrier(barrier), waldb.WithMetrics(collector))
+	dedDB, err := database.OpenWAL(walDir, waldb.WithBarrier(barrier), waldb.WithMetrics(collector))
 	if err != nil {
 		return unavailable(err)
 	}

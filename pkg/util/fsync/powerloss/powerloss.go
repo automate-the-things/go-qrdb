@@ -33,6 +33,7 @@ import (
 	"github.com/cockroachdb/pebble/v2/vfs"
 	"golang.org/x/sys/unix"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/filesys"
 	pebblestore "github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
 	"github.com/jeremyhahn/go-qrdb/pkg/util/fsync"
@@ -116,7 +117,9 @@ func New(t testing.TB, root, imageDir string) *Recorder {
 	restoreObserver := fsync.ObserveForTest(r)
 	restoreDefault := filesys.SetDefaultForTest(r.FS(filesys.Default))
 	restoreVFS := pebblestore.SetDefaultVFSForTest(r.PebbleVFS(vfs.Default))
+	restoreWALFS := database.SetDefaultWALFSForTest(r.WALFS())
 	t.Cleanup(func() {
+		restoreWALFS()
 		restoreVFS()
 		restoreDefault()
 		restoreObserver()
