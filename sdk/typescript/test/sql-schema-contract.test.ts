@@ -181,6 +181,20 @@ describe.each(clients)('%s sql schema and privileges', (_name, make) => {
         expect(sent).toEqual([]);
     });
 
+    it('grant and revoke refuse a blank column instead of widening to the table or database', async () => {
+        const sent: Sent[] = [];
+        const sql = await make(sent);
+        await expect(sql.grant('shop', { grantee: 'alice', privileges: ['SELECT'], columns: [' '] }))
+            .rejects.toThrow('column names must not be blank');
+        await expect(sql.grant('shop', {
+            grantee: 'alice', privileges: ['SELECT'], table: 'orders', columns: ['id', ''],
+        })).rejects.toThrow(SQLGrantRequestError);
+        await expect(sql.revoke('shop', {
+            grantee: 'alice', privileges: ['SELECT'], table: 'orders', columns: ['\t'],
+        })).rejects.toThrow('column names must not be blank');
+        expect(sent).toEqual([]);
+    });
+
     it('revokeGrant turns a SHOW GRANTS line into its REVOKE', async () => {
         const sent: Sent[] = [];
         const sql = await make(sent);
