@@ -348,21 +348,9 @@ func (s *PebbleStateMachine) tsAutoCommit(fn func(storage.Batch) error) error {
 	return batch.Commit()
 }
 
-// leased runs commit inside w's quiesce lease, so a seal drains it before
-// the key leaves memory. A refused Admit is the typed sealed error, as a
-// PebbleStorage write returns it; a nil watch runs commit unleased. A caller
-// that holds the lease across several writes and reads, as snapshot
-// recovery does from its delete through its reload, admits once itself and
-// reads through PebbleStorage.Admitted rather than through leased, which
-// would admit again.
-func leased(w *pebbleStorage.SealWatch, commit func() error) error {
-	adm, err := w.Admit()
-	if err != nil {
-		return err
-	}
-	defer adm.Done()
-	return commit()
-}
+// commitPebbleBatch commits an Update's batch. It is a variable so a test
+// can fail a commit made after the gate has closed.
+var commitPebbleBatch = func(b *pebble.Batch) error { return b.Commit(pebble.Sync) }
 
 // lookupAdmittedHook, when set by a test, runs in PebbleStateMachine.Lookup
 // right after the lookup is admitted and before it reads. Nil in production.
@@ -567,8 +555,8 @@ func (s *PebbleStateMachine) readLastApplied() (uint64, error) {
 // already advanced the registry's in-memory head, and a head for entries no
 // replica holds must not outlive the failure. When the registry cannot be
 // rebuilt either, it returns a *LogsResyncError carrying both errors.
-func (s *PebbleStateMachine) resyncLogs(applyErr error) error {
-	if err := s.restoreAuditChain(nil); err != nil {
+func (s *PebbleStateMachine) resyncLogs(applyErr error, adm *pebbleStorage.Admission) error {
+	if err := s.restoreAuditChain(adm); err != nil {
 		return &LogsResyncError{ApplyErr: applyErr, RestoreErr: err}
 	}
 	return applyErr
@@ -590,9 +578,18 @@ func (s *PebbleStateMachine) Update(_ context.Context, entries []sm.Entry, resul
 	if s.db == nil {
 		return &NotOpenError{}
 	}
+	// One admission spans the update, from staging through the commit and
+	// a failed commit's resync: a seal refuses the update before anything
+	// is staged, or drains until the update has finished, so the resync
+	// reads committed storage even after the gate has closed.
+	adm, admErr := s.seals.Admit()
+	if admErr != nil {
+		return &WriteError{Err: admErr}
+	}
+	defer adm.Done()
 	defer func() {
 		if err != nil {
-			err = s.resyncLogs(err)
+			err = s.resyncLogs(err, adm)
 		}
 	}()
 
@@ -656,7 +653,10 @@ func (s *PebbleStateMachine) Update(_ context.Context, entries []sm.Entry, resul
 		}
 	}
 
-	if err := leased(s.seals, func() error { return batch.Commit(pebble.Sync) }); err != nil {
+	if err := s.seals.Check(); err != nil {
+		return &WriteError{Err: err}
+	}
+	if err := commitPebbleBatch(batch); err != nil {
 		return &WriteError{Err: err}
 	}
 
