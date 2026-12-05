@@ -18,11 +18,15 @@
   let loading = $state(false);
   let error = $state("");
 
+  // Every scope but cross confines a grant to a tenant, never to records:
+  // the RBAC check compares the caller's tenant with the target tenant and
+  // makes no record-ownership check (pkg/auth/rbac/rbac.go). self-strict
+  // confines every caller, the system tenant included, to its own tenant.
   const SCOPE_LABELS: Readonly<Record<PermissionScope, string>> = {
     self: "Own tenant",
     cross: "All tenants",
     "tenant-only": "Own tenant (strict)",
-    "self-strict": "Own records only",
+    "self-strict": "Own tenant only",
   };
 
   function scopeLabel(scope: string): string {
@@ -59,10 +63,15 @@
   <header class="flex items-start justify-between gap-4">
     <div>
       <h1 class="text-2xl font-semibold">My permissions</h1>
-      <p class="text-sm text-lichen">What you may do, and in which tenants, as the server resolves your roles.</p>
+      <p class="text-sm text-lichen">
+        What you may do, and in which tenants, as the server resolves your roles.
+      </p>
     </div>
-    <Button icon={RefreshCw} busy={loading} onclick={() => void refresh()} data-testid="my-permissions-refresh"
-      >Refresh</Button
+    <Button
+      icon={RefreshCw}
+      busy={loading}
+      onclick={() => void refresh()}
+      data-testid="my-permissions-refresh">Refresh</Button
     >
   </header>
 
