@@ -85,7 +85,7 @@ Split the unseal key to the enrolled unseal-domain holders.
 | `--threshold` | int | M |
 | `--total` | int | N; must equal the number of enrolled holders |
 | `--policy` | string | `designated` (default) or `any-enrolled` |
-| `--so-pin`, `--user-pin` | string | optional PIN pair; each requires the other |
+| `--so-pin-file`, `--user-pin-file` | string | optional PIN pair; each requires the other |
 
 ```bash
 qrdb barrier init-shamir --threshold 3 --total 5
@@ -101,10 +101,10 @@ PIN once one is provisioned.
 |---|---|
 | `--threshold` | int |
 | `--policy` | string |
-| `--so-pin` | string |
+| `--so-pin-file` | string |
 
 ```bash
-qrdb barrier recovery generate --threshold 2 --policy any-enrolled --so-pin "$SO_PIN"
+qrdb barrier recovery generate --threshold 2 --policy any-enrolled --so-pin-file "$SO_PIN_FILE"
 ```
 
 `recovery status` and `recovery delete` report and remove the recovery key.
@@ -203,10 +203,10 @@ moment — which is how a holder is added.
 | `--domain` | string | `unseal` (default) or `recovery` |
 | `--threshold` | int | M of the new share set |
 | `--policy` | string | `designated` or `any-enrolled` |
-| `--so-pin` | string | Security Officer PIN |
+| `--so-pin-file` | string | Security Officer PIN |
 
 ```bash
-qrdb barrier rekey --threshold 3 --policy designated --so-pin "$SO_PIN"
+qrdb barrier rekey --threshold 3 --policy designated --so-pin-file "$SO_PIN_FILE"
 # then M current holders:
 qrdb barrier quorum submit --op rekey --username alice --envelope alice.env --key alice.key
 ```
@@ -220,10 +220,10 @@ remaining holders and refused when M would exceed N−1.
 |---|---|---|
 | `--username` | string | the holder to revoke |
 | `--threshold` | int | M of the remaining share set; 0 keeps the current one |
-| `--so-pin` | string | Security Officer PIN |
+| `--so-pin-file` | string | Security Officer PIN |
 
 ```bash
-qrdb barrier officer revoke --username dave --so-pin "$SO_PIN"
+qrdb barrier officer revoke --username dave --so-pin-file "$SO_PIN_FILE"
 ```
 
 Every remaining holder claims a new envelope once the round completes.
@@ -233,7 +233,7 @@ Every remaining holder claims a new envelope once the round completes.
 `qrdb tenant barrier-officer register|list|claim|claim-begin|claim-complete|revoke`,
 `qrdb tenant barrier-quorum begin|submit` and `qrdb tenant barrier-rekey`
 take `--tenant-id` and otherwise the same flags, without `--domain` and
-without `--so-pin` (tenant rekey and revocation are authorized by RBAC).
+without `--so-pin-file` (tenant rekey and revocation are authorized by RBAC).
 
 ```bash
 qrdb tenant barrier-officer register --tenant-id acme --username alice --csr-file alice.csr
@@ -246,7 +246,7 @@ qrdb tenant barrier-quorum submit --tenant-id acme --op unseal --username alice 
 `qrdb database barrier-officer register|list|claim|claim-begin|claim-complete|revoke|unenrol`,
 `qrdb database barrier-quorum begin|submit`, `qrdb database barrier-rekey` and
 `qrdb database barrier-init-shamir` take `--database` and otherwise the same
-flags, without `--domain` and `--so-pin`. `barrier-init-shamir` takes only
+flags, without `--domain` and `--so-pin-file`. `barrier-init-shamir` takes only
 `--policy`: the M-of-N was fixed when the database was created. `unenrol`
 removes a holder before initialization only. See
 [../databases/cli.md](../databases/cli.md#share-holder-verbs-shamir-database-barrier).

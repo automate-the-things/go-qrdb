@@ -92,8 +92,9 @@ def main():
           "T1 line 1 is v5.14.0 or later")
     on = SRC.split("\non:\n", 1)[1].split("\n\n", 1)[0]
     check("\n  merge_group:\n    types: [checks_requested]" in "\n" + on, "T2 on: takes merge_group (checks_requested)")
-    check("pull_request_target:\n    types: [opened, reopened, synchronize, labeled, ready_for_review]" in on,
-          "T3 pull_request_target is unchanged")
+    # v5.14.7: `unlabeled` too (code-review-v5147-tests.py).
+    check(re.search(r"pull_request_target:\n    types: \[opened, reopened, synchronize, labeled, (unlabeled, )?ready_for_review\]", on) is not None,
+          "T3 pull_request_target is unchanged (v5.14.7: unlabeled added)")
     m = re.search(r"\nconcurrency:\n  group: \$\{\{ (.*) \}\}\n", SRC)
     check(m is not None and "github.event_name != 'merge_group'" in m.group(1), "T4 the workflow group keeps merge_group out of the PR group")
     if m:
@@ -146,7 +147,7 @@ def main():
     check(not gate_bad, "E5 a fork head's non-draft pull request still runs the gate as Code Review (codex)")
 
     # Q
-    step = "      - name: Require a Codex approval of the queued PR's head\n        run: |\n"
+    step = "      - name: Require an allowlisted approval of the queued PR's head\n        run: |\n"
     if q.count(step) != 1:
         fatal("the queue step is not in the queue job exactly once")
     lines = []
@@ -163,7 +164,9 @@ def main():
     qref = f"refs/heads/gh-readonly-queue/main/pr-7-{QS}"
 
     def pr(**kw):
-        d = {"state": "open", "draft": False, "base": {"ref": "main"}, "head": {"sha": H}, "labels": [{"name": "task:ready"}]}
+        # v5.16.0: the queue job reads the PR's author (approval_of), so the PR names one.
+        d = {"state": "open", "draft": False, "base": {"ref": "main"}, "head": {"sha": H}, "labels": [{"name": "task:ready"}],
+             "user": {"login": "lane-author"}}
         d.update(kw)
         return d
 
@@ -223,7 +226,7 @@ def main():
     case("Q8 a draft flag unread: fail", table({k: v for k, v in pr().items() if k != "draft"}, A), False, ["draft"])
     case("Q9 another base: fail", table(pr(base={"ref": "dev"}), A), False, ["not the queue base"])
     case("Q10 needs-owner: fail", table(pr(labels=[{"name": "needs-owner"}]), A), False, ["on hold (needs-owner)"])
-    case("Q11 needs-coordinator: fail", table(pr(labels=[{"name": "needs-coordinator"}]), A), False, ["on hold (needs-coordinator)"])
+    case("Q11 needs-coordinator: no hold since v5.14.4, pass", table(pr(labels=[{"name": "needs-coordinator"}]), A), True)
     case("Q12 labels unread: fail", table(pr(labels=None), A), False, ["cannot read the labels"])
     case("Q13 an approval of an older head only: fail", table(pr(), [rv(1, "APPROVED", sha=OLD)]), False, ["no codex-bot approval"])
     case("Q14 an approval, then changes requested on the head: fail",

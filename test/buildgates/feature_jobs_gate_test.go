@@ -14,47 +14,49 @@
 
 package buildgates
 
-// CI runs the self-spawned integration suites (test/integration) as a few
-// shards of features: ci.yml's integration-features job is a matrix whose
-// include entries each name a shard and its feature list, and each shard runs
-// `make integration-test-features IT_FEATURES_IN=image` over that list --
-// `make integration-test IT_FEATURE=<feature>` per feature, the selection
-// `make integration-test-<feature>` runs on a host, in the integration image,
-// going on past a failing one -- under its own limit, in parallel (owner
-// ruling 10, 2026-10-14; sharded so the per-job setup is paid once per shard).
-// The shards together must run every feature test/integration/features.mk
+// CI runs the self-spawned integration suites (test/integration) one feature
+// per job: ci.yml's integration-features job is a matrix whose include
+// entries each name one feature, and each job runs
+// `make integration-test-features IT_FEATURES_IN=image` over that one feature
+// -- `make integration-test IT_FEATURE=<feature>`, the selection
+// `make integration-test-<feature>` runs on a host, in the integration image
+// -- under its own limit, in parallel (owner ruling 10, 2026-10-14; one
+// feature per job since the Tenant 15:39Z order, 2026-12-02, so the run takes
+// as long as its longest feature, not its longest shard).
+// The jobs together must run every feature test/integration/features.mk
 // maps at least one file to, each exactly once;
 // `make -s print-integration-features` prints them.
 //
-// The lists are literal in ci.yml (handbook devops.md §1), so each shard's
-// features read in the workflow itself, and this gate is what keeps their
+// The features are literal in ci.yml (handbook devops.md §1), so each job's
+// feature reads in the workflow itself, and this gate is what keeps their
 // union equal to the Makefile's. Each property below is one edit from going
 // false without anything else noticing:
 //
-//   - a feature mapped in features.mk but in no shard: its tests never run
+//   - a feature mapped in features.mk but in no job: its tests never run
 //     in CI, and feature_integration_coverage_test.go still passes, because
 //     it checks the mapping, not the jobs;
-//   - a feature in two shards, which runs twice, or a listed name whose
-//     features.mk entry is empty or absent, which runs zero tests;
+//   - a feature in two jobs, which runs twice, a job that runs more than one
+//     feature, or a listed name whose features.mk entry is empty or absent,
+//     which runs zero tests;
 //   - a limit above featureJobLimit minutes, or none at all (GitHub's default is 360);
-//   - fail-fast left at its default, true, so one red shard cancels the
+//   - fail-fast left at its default, true, so one red job cancels the
 //     others and hides whether they would have passed;
-//   - a shard that runs something other than the multi-feature target, or a job
+//   - a job that runs something other than the multi-feature target, or a job
 //     that leaves the full tier or stops running on push;
-//   - a shard with no always() teardown, so a cancelled shard leaves its compose
+//   - a job with no always() teardown, so a cancelled job leaves its compose
 //     project on the runner;
-//   - a shard whose project name another shard or run shares;
-//   - a shard that runs any image but the one docker-build built (#813,
-//     DS-3516, DS-7377): every shard of a run downloads docker-build's
+//   - a job whose project name another job or run shares;
+//   - a job that runs any image but the one docker-build built (#813,
+//     DS-3516, DS-7377): every job of a run downloads docker-build's
 //     it-image artifact, loads it against docker-build's it_id, and runs the
 //     tests with IT_PREBUILT=1, so make refuses to build an image of its own.
 //     ci_image_digest_test.go holds every consumer to the hand-off; this gate
-//     holds the shard's steps to it exactly.
+//     holds the job's steps to it exactly.
 //
-// That a shard fails when one of its features fails is the Makefile's
-// integration-test-features; that the gate goes red when one shard fails is
+// That a job fails when its feature fails is the Makefile's
+// integration-test-features; that the gate goes red when one job fails is
 // ci_tiers_test.go's TestCIGateScriptHonoursTheTiers: a matrix is one needs
-// entry, and its result is failure when any shard fails.
+// entry, and its result is failure when any of its jobs fails.
 
 import (
 	"bytes"
@@ -71,36 +73,36 @@ import (
 )
 
 const (
-	// featureJob is ci.yml's sharded per-feature integration job.
+	// featureJob is ci.yml's per-feature integration job, one feature per
+	// matrix entry.
 	featureJob = "integration-features"
 
 	// featureClusterJob is ci.yml's one-leg code-tier job for the multi-node
 	// suites (#1749): a pull request must form a Raft cluster before it
-	// merges, so these features run there and in no shard of featureJob.
+	// merges, so these features run there and in no job of featureJob.
 	featureClusterJob = "integration-cluster"
 
 	// featureClusterProjectSuffix ends featureClusterJob's compose project,
-	// so it shares no stack with a shard of the same run.
+	// so it shares no stack with a feature job of the same run.
 	featureClusterProjectSuffix = "-cluster"
 
-	// featureJobLimit is each shard's timeout-minutes ceiling. Hosted
+	// featureJobLimit is each job's timeout-minutes ceiling. Hosted
 	// runners have 4 vCPUs (DS-7377), and every CI estimate is planned at a 4x
-	// slowdown over the measured self-hosted time: the longest shard measured
-	// 21.2 minutes (run 76127), 85 at 4x, and the limit leaves room above it
-	// while staying far under the hosted runner's 360.
+	// slowdown over the measured self-hosted time: the longest feature,
+	// barrier-seal, measures about 580 s, under 40 minutes at 4x, and the
+	// limit leaves room above it while staying far under the hosted
+	// runner's 360.
 	featureJobLimit = 120
 
-	// featureShardKey and featureListKey are the two keys of each of the
-	// matrix's include entries: the shard's name and its space-separated
-	// feature list.
-	featureShardKey = "shard"
-	featureListKey  = "features"
+	// featureKey is the one key of each of the matrix's include entries:
+	// the one feature the job runs, which also names the job.
+	featureKey = "feature"
 
-	// featureListEnv is the job env entry that hands the shard's list to
+	// featureListEnv is the job env entry that hands the job's feature to
 	// featureStep through the shell, never a ${{ }} spliced into the command.
-	featureListEnv = "${{ matrix." + featureListKey + " }}"
+	featureListEnv = "${{ matrix." + featureKey + " }}"
 
-	// featureProjectPrefix is the name prefix every shard's compose project
+	// featureProjectPrefix is the name prefix every job's compose project
 	// carries.
 	featureProjectPrefix = "qrdb-ci-"
 
@@ -115,22 +117,22 @@ const (
 	lanMaskStepName = "Mask the LAN addresses"
 	lanMaskRun      = "scripts/ci-mask-lan.sh"
 
-	// featureLoad is each shard's first step after the artifact download: it
+	// featureLoad is each job's first step after the artifact download: it
 	// loads docker-build's integration image, checks it against
 	// docker-build's image ID, and hands that verified ID, never the shared
 	// content-hash tag another run on the daemon can move, to the tests as
 	// IT_IMAGE.
 	featureLoad = "[ \"$PULLED\" = true ] || scripts/ci-image.sh load \"$RUNNER_TEMP/it-image\" \"$IMAGE\" \"$ID\"\necho \"IT_IMAGE=$ID\" >> \"$GITHUB_ENV\""
 
-	// featureStep is the one test command each shard runs: every feature in
+	// featureStep is the one test command each job runs: every feature in
 	// its list, each the feature's features.mk selection in the integration
-	// image, under the shard's project, past a failing one. The image is the
+	// image, under the job's project, past a failing one. The image is the
 	// job's IT_IMAGE, which the load step set; IT_PREBUILT=1 makes the
 	// Makefile refuse to build one in its place.
 	featureStep = `make integration-test-features IT_FEATURES="$IT_FEATURES" IT_FEATURES_IN=image IT_PROJECT="$IT_PROJECT" IT_PREBUILT=1`
 
-	// featureTeardown is the shard's last step, run under always(): it removes
-	// the compose project featureStep ran under, so a cancelled shard's
+	// featureTeardown is the job's last step, run under always(): it removes
+	// the compose project featureStep ran under, so a cancelled job's
 	// containers stop before the runner is recycled.
 	featureTeardown = `make docker-down-it IT_PROJECT="$IT_PROJECT"`
 
@@ -139,7 +141,7 @@ const (
 	featureImageRepo = "qrdb-ci-it"
 
 	// featureLoadImage and featureLoadID are the load step's env:
-	// docker-build's integration image and its ID, one image for every shard
+	// docker-build's integration image and its ID, one image for every job
 	// of the run.
 	featureLoadImage = "${{ needs.docker-build.outputs.it_image }}"
 	featureLoadID    = "${{ needs.docker-build.outputs.it_id }}"
@@ -156,7 +158,7 @@ type featureWorkflow struct {
 }
 
 // featureJobSpec is the part of a ci.yml job the feature gate reads: the
-// sharded integration-features job and the one-leg integration-cluster job.
+// per-feature integration-features job and the one-leg integration-cluster job.
 type featureJobSpec struct {
 	If             string            `yaml:"if"`
 	Needs          []string          `yaml:"needs"`
@@ -176,7 +178,7 @@ type featureJobSpec struct {
 	} `yaml:"steps"`
 }
 
-// featureLimitInRange reports whether a shard's timeout-minutes is a literal
+// featureLimitInRange reports whether a job's timeout-minutes is a literal
 // whole number in 1..featureJobLimit. The field is read as a string because
 // another job's limit may be an expression (the fips legs' is
 // `${{ matrix.minutes }}`), which would fail an int decode of the whole file.
@@ -185,13 +187,13 @@ func featureLimitInRange(tm string) bool {
 	return err == nil && n > 0 && n <= featureJobLimit
 }
 
-// featureShardFix is the fix the gate prints for a feature no shard runs.
-const featureShardFix = "add it to the " + featureListKey + ": of the shard with the least expected time " +
-	"(docs/release/engineering.md, \"Per-feature integration jobs\")"
+// featureMatrixFix is the fix the gate prints for a feature no job runs.
+const featureMatrixFix = "add an include entry `- " + featureKey + ": <feature>` to the matrix of " + featureJob +
+	" (docs/release/engineering.md, \"Per-feature integration jobs\")"
 
 // featureJobProblems checks ci.yml's integration-features and
 // integration-cluster jobs against want, the features that must each run in
-// exactly one leg across the shards and the cluster job.
+// exactly one leg across the feature jobs and the cluster job.
 func featureJobProblems(body []byte, want []string) []string {
 	var wf featureWorkflow
 	if err := yaml.Unmarshal(body, &wf); err != nil {
@@ -208,19 +210,19 @@ func featureJobProblems(body []byte, want []string) []string {
 	if !ok {
 		return append(problems, "ci.yml has no "+featureJob+" job: no feature's integration tests run in CI")
 	}
-	if strings.TrimSpace(withoutDraftSkip(job.If)) != fullTierIf {
+	if strings.TrimSpace(withoutDraftSkip(job.If)) != integrationTierIf {
 		problems = append(problems, featureJob+"'s if: is "+strconv.Quote(withoutDraftSkip(job.If))+"; want the full-tier condition")
 	}
 	if ff := job.Strategy.FailFast; ff == nil || *ff {
-		problems = append(problems, featureJob+" does not set fail-fast: false: one red shard would cancel the rest")
+		problems = append(problems, featureJob+" does not set fail-fast: false: one red job would cancel the rest")
 	}
-	shardProblems, legOf, listed := featureShardProblems(job.Strategy.Matrix, want)
-	problems = append(problems, shardProblems...)
+	matrixProblems, legOf, listed := featureMatrixProblems(job.Strategy.Matrix, want)
+	problems = append(problems, matrixProblems...)
 	if v := job.Env["IT_FEATURES"]; v != featureListEnv {
 		problems = append(problems, featureJob+"'s IT_FEATURES is "+strconv.Quote(v)+
 			"; want "+strconv.Quote(featureListEnv)+", the list featureStep runs")
 	}
-	problems = append(problems, featureLegProblems(featureJob, job, "${{ matrix."+featureShardKey+" }}")...)
+	problems = append(problems, featureLegProblems(featureJob, job, featureListEnv)...)
 
 	// #1749: the multi-node suites run on every pull request, in one
 	// code-tier leg of their own, and still once per run.
@@ -231,13 +233,13 @@ func featureJobProblems(body []byte, want []string) []string {
 	} else {
 		problems = append(problems, featureClusterProblems(cluster, want, legOf)...)
 	}
-	// A matrix this gate cannot read lists no shard; the problem says so
+	// A matrix this gate cannot read lists no job; the problem says so
 	// once, not once per feature.
 	if listed {
 		for _, f := range want {
 			if _, ok := legOf[f]; !ok {
-				problems = append(problems, featureJob+" runs no shard for "+f+
-					", which `make -s print-integration-features` prints; fix: "+featureShardFix)
+				problems = append(problems, featureJob+" runs no job for "+f+
+					", which `make -s print-integration-features` prints; fix: "+featureMatrixFix)
 			}
 		}
 	}
@@ -246,17 +248,19 @@ func featureJobProblems(body []byte, want []string) []string {
 
 // featureClusterFeatures is exactly the feature set featureClusterJob runs
 // (#1752): the suites that form a multi-node Raft cluster. Any other
-// feature belongs in a shard of featureJob, and each of these in none.
+// feature belongs in a job of featureJob, and each of these in none.
 var featureClusterFeatures = []string{"clustering", "cluster-verification"}
 
 // featureClusterProblems checks the one-leg integration-cluster job: the
 // code tier, a literal feature list that is exactly featureClusterFeatures,
-// each a mapped feature that no shard of integration-features also runs, and
-// the shard's step layout, image hand-off, teardown and project-name rules.
+// each a mapped feature that no job of integration-features also runs, and
+// the job's step layout, image hand-off, teardown and project-name rules.
 // It records each feature it runs in legOf.
 func featureClusterProblems(job featureJobSpec, want []string, legOf map[string]string) []string {
 	var problems []string
-	if got := strings.TrimSpace(withoutDraftSkip(job.If)); got != codeTierIf {
+	// tierCondition also strips ci-template v1.80's pr-proven skip, which
+	// ci_tiers_test.go holds to the jobs ci-gate excuses by name.
+	if got := strings.TrimSpace(tierCondition(job.If)); got != codeTierIf {
 		problems = append(problems, featureClusterJob+"'s if: is "+strconv.Quote(got)+
 			"; want the code-tier condition "+strconv.Quote(codeTierIf)+": the cluster suites gate every pull request")
 	}
@@ -273,8 +277,8 @@ func featureClusterProblems(job featureJobSpec, want []string, legOf map[string]
 			if prev == featureClusterJob {
 				problems = append(problems, featureClusterJob+" lists "+f+" twice; fix: delete one")
 			} else {
-				problems = append(problems, featureJob+" runs "+f+" in shard "+prev+" and again in "+featureClusterJob+
-					"; fix: delete it from shard "+prev)
+				problems = append(problems, featureJob+" runs "+f+" in its own job and again in "+featureClusterJob+
+					"; fix: delete its entry from "+featureJob)
 			}
 			continue
 		}
@@ -285,13 +289,13 @@ func featureClusterProblems(job featureJobSpec, want []string, legOf map[string]
 				", which `make -s print-integration-features` does not print; fix: delete it from "+featureClusterJob)
 		case !slices.Contains(featureClusterFeatures, f):
 			problems = append(problems, featureClusterJob+" runs "+f+", which is not a cluster feature (want exactly "+
-				strings.Join(featureClusterFeatures, " ")+"); fix: move it to a shard of "+featureJob)
+				strings.Join(featureClusterFeatures, " ")+"); fix: move it to its own entry of "+featureJob)
 		}
 	}
 	for _, f := range featureClusterFeatures {
 		if !slices.Contains(strings.Fields(list), f) {
 			problems = append(problems, featureClusterJob+" does not run the cluster feature "+f+
-				"; fix: add it to "+featureClusterJob+"'s IT_FEATURES and delete it from any shard of "+featureJob)
+				"; fix: add it to "+featureClusterJob+"'s IT_FEATURES and delete its entry from "+featureJob)
 		}
 	}
 	return append(problems, featureLegProblems(featureClusterJob, job, featureClusterProjectSuffix)...)
@@ -308,7 +312,7 @@ func featureLegProblems(name string, job featureJobSpec, legPart string) []strin
 		problems = append(problems, name+" has no timeout-minutes: a leg would get the runner's default, not its own limit")
 	case !featureLimitInRange(*tm):
 		problems = append(problems, name+"'s timeout-minutes is "+*tm+
-			"; want 1.."+strconv.Itoa(featureJobLimit)+": the shard ceiling, derived in featureJobLimit's comment")
+			"; want 1.."+strconv.Itoa(featureJobLimit)+": the per-job ceiling, derived in featureJobLimit's comment")
 	}
 	var runs, conds []string
 	var downloaded bool
@@ -392,25 +396,24 @@ func featureLegProblems(name string, job featureJobSpec, legPart string) []strin
 	return problems
 }
 
-// featureShardProblems checks that the matrix is an include list of shards,
-// each a name and a feature list, and that no list names a feature twice or
-// one not in want; each problem prints its fix. It returns the shard of each
-// listed feature, and whether it found a shard list at all, for
-// featureJobProblems to check every feature in want runs in one leg.
-func featureShardProblems(m yaml.Node, want []string) ([]string, map[string]string, bool) {
-	shardOf := map[string]string{}
+// featureMatrixProblems checks that the matrix is an include list of jobs,
+// each naming exactly one feature, with no feature named twice and none
+// not in want; each problem prints its fix. It returns the leg of each
+// listed feature, and whether it found a job list at all, for
+// featureJobProblems to report the features no job runs.
+func featureMatrixProblems(m yaml.Node, want []string) ([]string, map[string]string, bool) {
+	legOf := map[string]string{}
 	if m.Kind != yaml.MappingNode {
 		return []string{featureJob + " has no matrix mapping; want an include: list of " +
-			featureShardKey + " and " + featureListKey + " entries"}, shardOf, false
+			featureKey + " entries"}, legOf, false
 	}
 	var problems []string
-	var shards []string
 	found := false
 	for i := 0; i+1 < len(m.Content); i += 2 {
 		key, val := m.Content[i].Value, m.Content[i+1]
 		if key != "include" {
 			problems = append(problems, featureJob+"'s matrix has key "+strconv.Quote(key)+
-				"; want only include: any axis multiplies or edits the shards")
+				"; want only include: any axis multiplies or edits the jobs")
 			continue
 		}
 		found = true
@@ -419,63 +422,56 @@ func featureShardProblems(m yaml.Node, want []string) ([]string, map[string]stri
 			continue
 		}
 		for _, e := range val.Content {
-			name, list, p := featureShardEntry(e)
+			f, p := featureMatrixEntry(e)
 			if p != "" {
 				problems = append(problems, p)
 				continue
 			}
-			if slices.Contains(shards, name) {
-				problems = append(problems, featureJob+" has two shards named "+strconv.Quote(name)+
-					"; fix: rename one: the shard name is part of its compose project")
+			if _, dup := legOf[f]; dup {
+				problems = append(problems, featureJob+" runs "+f+" in two jobs"+
+					"; fix: delete one of its entries: the feature names the job and its compose project")
 				continue
 			}
-			shards = append(shards, name)
-			for _, f := range strings.Fields(list) {
-				if prev, dup := shardOf[f]; dup {
-					problems = append(problems, featureJob+" runs "+f+" in shard "+prev+" and again in shard "+name+
-						"; fix: delete it from shard "+name)
-					continue
-				}
-				shardOf[f] = name
-				if !slices.Contains(want, f) {
-					problems = append(problems, featureJob+"'s shard "+name+" lists "+strconv.Quote(f)+
-						", which `make -s print-integration-features` does not print; fix: delete it from shard "+
-						name+" (features.mk maps no test file to it)")
-				}
+			legOf[f] = featureJob
+			if !slices.Contains(want, f) {
+				problems = append(problems, featureJob+" lists "+strconv.Quote(f)+
+					", which `make -s print-integration-features` does not print; fix: delete its entry"+
+					" (features.mk maps no test file to it)")
 			}
 		}
 	}
 	if !found {
-		return append(problems, featureJob+"'s matrix has no include: list of shards"), shardOf, false
+		return append(problems, featureJob+"'s matrix has no include: list of jobs"), legOf, false
 	}
-	return problems, shardOf, true
+	return problems, legOf, true
 }
 
-// featureShardEntry reads one include entry: exactly a literal shard name and
-// a literal, non-empty feature list.
-func featureShardEntry(e *yaml.Node) (name, list, problem string) {
+// featureMatrixEntry reads one include entry: exactly one key, featureKey,
+// whose literal value is one feature name.
+func featureMatrixEntry(e *yaml.Node) (feature, problem string) {
 	if e.Kind != yaml.MappingNode {
-		return "", "", featureJob + "'s matrix include has an entry that is not a mapping"
+		return "", featureJob + "'s matrix include has an entry that is not a mapping"
 	}
-	got := map[string]*yaml.Node{}
+	var val *yaml.Node
 	for i := 0; i+1 < len(e.Content); i += 2 {
 		k := e.Content[i].Value
-		if k != featureShardKey && k != featureListKey {
-			return "", "", featureJob + "'s shard entry has key " + strconv.Quote(k) +
-				"; want only " + featureShardKey + " and " + featureListKey
+		if k != featureKey {
+			return "", featureJob + "'s matrix entry has key " + strconv.Quote(k) + "; want only " + featureKey
 		}
-		got[k] = e.Content[i+1]
+		val = e.Content[i+1]
 	}
-	for _, k := range []string{featureShardKey, featureListKey} {
-		if n := got[k]; n == nil || n.Kind != yaml.ScalarNode || strings.TrimSpace(n.Value) == "" {
-			return "", "", featureJob + "'s shard entry has no literal " + k
-		}
+	if val == nil || val.Kind != yaml.ScalarNode || strings.TrimSpace(val.Value) == "" {
+		return "", featureJob + "'s matrix entry has no literal " + featureKey
 	}
-	return got[featureShardKey].Value, got[featureListKey].Value, ""
+	if fs := strings.Fields(val.Value); len(fs) != 1 || strings.Contains(val.Value, "${{") {
+		return "", featureJob + "'s matrix entry " + strconv.Quote(val.Value) +
+			" is not one feature name; fix: give each feature its own entry, one feature per job"
+	}
+	return strings.TrimSpace(val.Value), ""
 }
 
 // makefileFeatures returns `make -s print-integration-features`, the one
-// source of the features the shards must run.
+// source of the features the jobs must run.
 func makefileFeatures(t *testing.T, root string) []string {
 	t.Helper()
 	cmd := exec.Command("make", "-s", "print-integration-features")
@@ -489,7 +485,7 @@ func makefileFeatures(t *testing.T, root string) []string {
 	return strings.Fields(out.String())
 }
 
-func TestIntegrationFeatureCoverage_EveryFeatureInOneShard(t *testing.T) {
+func TestIntegrationFeatureCoverage_EveryFeatureInOneJob(t *testing.T) {
 	root := repoRoot(t)
 	want := makefileFeatures(t, root)
 
@@ -553,13 +549,13 @@ func TestIntegrationFeatureCoverage_ImageIsContentAddressed(t *testing.T) {
 	}
 }
 
-// docker-down-it removes a shard's stack and never the shared image: a shard that
+// docker-down-it removes a job's stack and never the shared image: a job that
 // removed it would make every later leg on the runner rebuild it.
 func TestIntegrationFeatureCoverage_DownKeepsTheImage(t *testing.T) {
 	root := repoRoot(t)
 	recipe := makeOutput(t, root, "-n", "docker-down-it", "IT_PROJECT=qrdb-ci-x")
 	if !strings.Contains(recipe, "-p 'qrdb-ci-x'") || !strings.Contains(recipe, "down --volumes") {
-		t.Fatalf("make -n docker-down-it = %q; want the shard's compose project downed", recipe)
+		t.Fatalf("make -n docker-down-it = %q; want the job's compose project downed", recipe)
 	}
 	if strings.Contains(recipe, "image rm") || strings.Contains(recipe, "rmi") {
 		t.Fatalf("make -n docker-down-it = %q; want no image removal: the legs share the image", recipe)
@@ -642,21 +638,20 @@ const featureJobFixture = `on:
     types: [opened, synchronize, reopened]
 jobs:
   integration-features:
-    name: Integration (shard ${{ matrix.shard }})
-    if: (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && needs.preflight.outputs.docs_only != 'true' && needs.docker-build.outputs.it_image != ''
+    name: Integration (${{ matrix.feature }})
+    if: (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.integration_paths != 'false' && needs.docker-build.outputs.it_image != ''
     needs: [docker-build, preflight]
     timeout-minutes: 120
     env:
-      IT_PROJECT: qrdb-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}
-      IT_FEATURES: ${{ matrix.features }}
+      IT_PROJECT: qrdb-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.feature }}
+      IT_FEATURES: ${{ matrix.feature }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - shard: 1
-            features: audit sql
-          - shard: 2
-            features: key-value
+          - feature: audit
+          - feature: sql
+          - feature: key-value
     steps:
       - uses: actions/checkout@0000000000000000000000000000000000000000 # v6
       - name: Mask the forge credentials
@@ -677,14 +672,14 @@ jobs:
         run: |
           [ "$PULLED" = true ] || scripts/ci-image.sh load "$RUNNER_TEMP/it-image" "$IMAGE" "$ID"
           echo "IT_IMAGE=$ID" >> "$GITHUB_ENV"
-      - name: Integration tests (shard ${{ matrix.shard }})
+      - name: Integration tests (${{ matrix.feature }})
         run: make integration-test-features IT_FEATURES="$IT_FEATURES" IT_FEATURES_IN=image IT_PROJECT="$IT_PROJECT" IT_PREBUILT=1
-      - name: Tear down (shard ${{ matrix.shard }})
+      - name: Tear down (${{ matrix.feature }})
         if: always()
         run: make docker-down-it IT_PROJECT="$IT_PROJECT"
   integration-cluster:
     name: Integration (cluster)
-    if: needs.preflight.outputs.docs_only != 'true' && needs.docker-build.outputs.it_image != ''
+    if: needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.docker-build.outputs.it_image != ''
     needs: [docker-build, preflight]
     timeout-minutes: 120
     env:
@@ -723,21 +718,21 @@ func TestIntegrationFeatureCoverage_JobProblemsValidFixture(t *testing.T) {
 	}
 }
 
-// TestIntegrationFeatureCoverage_ShardProblemsPrintTheFix proves each way the
-// shard lists can drift from `make -s print-integration-features` names the
+// TestIntegrationFeatureCoverage_MatrixProblemsPrintTheFix proves each way the
+// job entries can drift from `make -s print-integration-features` names the
 // feature and the edit that fixes it.
-func TestIntegrationFeatureCoverage_ShardProblemsPrintTheFix(t *testing.T) {
+func TestIntegrationFeatureCoverage_MatrixProblemsPrintTheFix(t *testing.T) {
 	cases := []struct {
 		name, old, new string
 		want           []string
 	}{
-		{"missing", "features: audit sql", "features: audit", []string{"runs no shard for sql", "fix: add it to the features:"}},
-		{"duplicate", "features: key-value", "features: key-value sql", []string{"runs sql in shard 1 and again in shard 2", "fix: delete it from shard 2"}},
-		{"duplicate in one shard", "features: audit sql", "features: audit sql audit", []string{"runs audit in shard 1 and again in shard 1"}},
-		{"unknown", "features: key-value", "features: key-value rate-limit", []string{`lists "rate-limit"`, "fix: delete it from shard 2"}},
-		{"in a shard and the cluster job", "features: key-value", "features: key-value clustering",
-			[]string{"runs clustering in shard 2 and again in integration-cluster", "fix: delete it from shard 2"}},
-		{"missing from the cluster job", "IT_FEATURES: clustering", "IT_FEATURES: sql", []string{"runs no shard for clustering"}},
+		{"missing", "          - feature: sql\n", "", []string{"runs no job for sql", "fix: add an include entry `- feature: <feature>`"}},
+		{"duplicate", "- feature: key-value", "- feature: sql", []string{"runs sql in two jobs", "fix: delete one of its entries"}},
+		{"two features in one job", "- feature: audit\n", "- feature: audit sql\n", []string{`entry "audit sql" is not one feature name`, "one feature per job"}},
+		{"unknown", "- feature: key-value\n", "- feature: key-value\n          - feature: rate-limit\n", []string{`lists "rate-limit"`, "fix: delete its entry"}},
+		{"in a job and the cluster job", "- feature: key-value\n", "- feature: key-value\n          - feature: clustering\n",
+			[]string{"runs clustering in its own job and again in integration-cluster", "fix: delete its entry from integration-features"}},
+		{"missing from the cluster job", "IT_FEATURES: clustering", "IT_FEATURES: sql", []string{"runs no job for clustering"}},
 		{"unknown in the cluster job", "IT_FEATURES: clustering", "IT_FEATURES: clustering soak",
 			[]string{`integration-cluster lists "soak"`, "fix: delete it from integration-cluster"}},
 	}
@@ -768,18 +763,18 @@ func TestIntegrationFeatureCoverage_JobProblemsCanFail(t *testing.T) {
 		text []string
 	}{
 		{name: "job missing", old: "  integration-features:\n", new: "  integration-other:\n"},
-		{name: "a mapped feature in no shard", old: "features: audit sql", new: "features: audit"},
-		{name: "a listed name with no mapped feature", old: "features: key-value", new: "features: key-value rate-limit"},
-		{name: "a feature in two shards", old: "features: key-value", new: "features: key-value audit"},
-		{name: "a feature twice in one shard", old: "features: key-value", new: "features: key-value key-value"},
-		{name: "two shards of one name", old: "- shard: 2", new: "- shard: 1"},
-		{name: "an empty shard", old: "features: key-value", new: "features: \"\""},
-		{name: "a shard with no list", old: "\n            features: key-value", new: ""},
-		{name: "a shard with no name", old: "- shard: 2\n            features", new: "- features"},
-		{name: "a shard with another key", old: "features: key-value\n", new: "features: key-value\n            os: a\n"},
-		{name: "a list that is an expression", old: "features: key-value", new: "features: ${{ fromJSON(needs.list.outputs.features) }}"},
-		{name: "a shard that is not a mapping", old: "          - shard: 2\n            features: key-value\n", new: "          - key-value\n"},
-		{name: "include is not a list", old: "        include:\n          - shard: 1\n", new: "        include: x\n        y:\n          - shard: 1\n"},
+		{name: "a mapped feature in no job", old: "          - feature: sql\n", new: ""},
+		{name: "a listed name with no mapped feature", old: "- feature: key-value\n", new: "- feature: key-value\n          - feature: rate-limit\n"},
+		{name: "a feature in two jobs", old: "- feature: key-value", new: "- feature: audit"},
+		{name: "two features in one job", old: "- feature: key-value", new: "- feature: key-value audit"},
+		{name: "a feature twice in one job", old: "- feature: key-value", new: "- feature: key-value key-value"},
+		{name: "an empty entry", old: "- feature: key-value", new: "- feature: \"\""},
+		{name: "an entry with no feature", old: "- feature: key-value", new: "- {}"},
+		{name: "an entry under another key", old: "- feature: key-value", new: "- features: key-value"},
+		{name: "an entry with another key", old: "- feature: key-value\n", new: "- feature: key-value\n            os: a\n"},
+		{name: "a feature that is an expression", old: "feature: key-value", new: "feature: ${{ fromJSON(needs.list.outputs.features) }}"},
+		{name: "an entry that is not a mapping", old: "          - feature: key-value\n", new: "          - key-value\n"},
+		{name: "include is not a list", old: "        include:\n          - feature: audit\n", new: "        include: x\n        y:\n          - feature: audit\n"},
 		{name: "a matrix axis", old: "        include:\n", new: "        feature: [audit]\n        include:\n"},
 		{name: "no include", old: "        include:\n", new: "        shards:\n"},
 		{name: "no matrix", old: "      matrix:\n        include:\n", new: "      other:\n        include:\n"},
@@ -790,21 +785,21 @@ func TestIntegrationFeatureCoverage_JobProblemsCanFail(t *testing.T) {
 		{name: "fail-fast true", old: "fail-fast: false", new: "fail-fast: true"},
 		{name: "left the full tier", old: "    if: (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && ", new: "    if: "},
 		{name: "a fixed list", old: `IT_FEATURES="$IT_FEATURES"`, new: `IT_FEATURES="cluster"`},
-		{name: "the list spliced in", old: "      IT_FEATURES: ${{ matrix.features }}\n", new: ""},
-		{name: "the list from elsewhere", old: "IT_FEATURES: ${{ matrix.features }}", new: "IT_FEATURES: audit"},
+		{name: "the list spliced in", old: "      IT_FEATURES: ${{ matrix.feature }}\n", new: ""},
+		{name: "the list from elsewhere", old: "IT_FEATURES: ${{ matrix.feature }}", new: "IT_FEATURES: audit"},
 		{name: "on the host", old: " IT_FEATURES_IN=image", new: ""},
 		{name: "one feature", old: `make integration-test-features IT_FEATURES="$IT_FEATURES" IT_FEATURES_IN=image`, new: "make integration-test IT_FEATURE=audit"},
 		{name: "a second run step", old: "IT_PROJECT=\"$IT_PROJECT\" IT_PREBUILT=1\n", new: "IT_PROJECT=\"$IT_PROJECT\" IT_PREBUILT=1\n      - run: make integration-test-auth\n"},
 		{name: "a make run named as the mask", old: "run: echo \"::add-mask::$GIT_CONFIG_VALUE_0\"", new: "run: make integration-test-auth"},
 		{name: "a make run named as the LAN mask", old: "run: scripts/ci-mask-lan.sh", new: "run: make integration-test-auth"},
-		{name: "no teardown", old: "      - name: Tear down (shard ${{ matrix.shard }})\n        if: always()\n        run: make docker-down-it IT_PROJECT=\"$IT_PROJECT\"\n", new: ""},
+		{name: "no teardown", old: "      - name: Tear down (${{ matrix.feature }})\n        if: always()\n        run: make docker-down-it IT_PROJECT=\"$IT_PROJECT\"\n", new: ""},
 		{name: "teardown not always", old: "        if: always()\n", new: ""},
 		{name: "teardown on success only", old: "if: always()", new: "if: success()"},
 		{name: "teardown of the default names", old: "run: make docker-down-it IT_PROJECT=\"$IT_PROJECT\"", new: "run: make docker-down-it"},
-		{name: "tests made conditional", old: "      - name: Integration tests (shard ${{ matrix.shard }})\n", new: "      - name: Integration tests (shard ${{ matrix.shard }})\n        if: always()\n"},
-		{name: "project shared by every shard", old: "      IT_PROJECT: qrdb-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}\n", new: "      IT_PROJECT: qrdb-ci-${{ github.run_id }}-${{ github.run_attempt }}\n"},
-		{name: "a per-shard image tag", old: "      IT_PROJECT: qrdb-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}\n", new: "      IT_PROJECT: qrdb-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}\n      IT_IMAGE: qrdb-ci-it:${{ github.run_id }}-${{ matrix.shard }}\n"},
-		{name: "a job-level IT_IMAGE", old: "matrix.features }}\n    strategy:", new: "matrix.features }}\n      IT_IMAGE: ${{ needs.docker-build.outputs.it_image }}\n    strategy:"},
+		{name: "tests made conditional", old: "      - name: Integration tests (${{ matrix.feature }})\n", new: "      - name: Integration tests (${{ matrix.feature }})\n        if: always()\n"},
+		{name: "project shared by every job", old: "      IT_PROJECT: qrdb-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.feature }}\n", new: "      IT_PROJECT: qrdb-ci-${{ github.run_id }}-${{ github.run_attempt }}\n"},
+		{name: "a per-job image tag", old: "      IT_PROJECT: qrdb-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.feature }}\n", new: "      IT_PROJECT: qrdb-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.feature }}\n      IT_IMAGE: qrdb-ci-it:${{ github.run_id }}-${{ matrix.feature }}\n"},
+		{name: "a job-level IT_IMAGE", old: "matrix.feature }}\n    strategy:", new: "matrix.feature }}\n      IT_IMAGE: ${{ needs.docker-build.outputs.it_image }}\n    strategy:"},
 		{name: "docker-build not needed", old: "needs: [docker-build, preflight]", new: "needs: [preflight]"},
 		{name: "no download", old: "      - name: Download the integration image\n        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0\n        with:\n          name: it-image\n          path: ${{ runner.temp }}/it-image\n", new: ""},
 		{name: "the toolchain artifact", old: "          name: it-image\n", new: "          name: toolchain-image\n"},
@@ -814,7 +809,7 @@ func TestIntegrationFeatureCoverage_JobProblemsCanFail(t *testing.T) {
 		{name: "a load with no ID check", old: "load \"$RUNNER_TEMP/it-image\" \"$IMAGE\" \"$ID\"", new: "load \"$RUNNER_TEMP/it-image\" \"$IMAGE\""},
 		{name: "the retaggable tag handed on", old: "echo \"IT_IMAGE=$ID\"", new: "echo \"IT_IMAGE=$IMAGE\""},
 		{name: "loaded image not handed on", old: "          echo \"IT_IMAGE=$ID\" >> \"$GITHUB_ENV\"\n", new: ""},
-		{name: "a per-shard image", old: "IMAGE: ${{ needs.docker-build.outputs.it_image }}", new: "IMAGE: qrdb-ci-it:${{ github.run_id }}-${{ matrix.shard }}"},
+		{name: "a per-job image", old: "IMAGE: ${{ needs.docker-build.outputs.it_image }}", new: "IMAGE: qrdb-ci-it:${{ github.run_id }}-${{ matrix.feature }}"},
 		{name: "the toolchain image", old: "outputs.it_image }}", new: "outputs.toolchain_image }}"},
 		{name: "the toolchain ID", old: "outputs.it_id }}", new: "outputs.toolchain_id }}"},
 		{name: "load made conditional", old: "      - name: Load the integration image\n", new: "      - name: Load the integration image\n        if: ${{ env.CI_PUBLISH == 'true' }}\n"},
@@ -822,29 +817,29 @@ func TestIntegrationFeatureCoverage_JobProblemsCanFail(t *testing.T) {
 		{name: "a make run named as the disk cleanup", old: "run: sudo rm -rf /usr/share/dotnet", new: "run: make integration-test-auth"},
 		{name: "project outside the prefix", old: "      IT_PROJECT: qrdb-ci-", new: "      IT_PROJECT: qrdb-it-"},
 		{name: "project shared by every attempt", old: "qrdb-ci-${{ github.run_id }}-${{ github.run_attempt }}-", new: "qrdb-ci-${{ github.run_id }}-"},
-		{name: "no names", old: "      IT_PROJECT: qrdb-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}\n", new: ""},
+		{name: "no names", old: "      IT_PROJECT: qrdb-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.feature }}\n", new: ""},
 		{name: "no push trigger", old: "  push:\n    branches: [main]\n", new: ""},
 		{name: "no pull_request trigger", old: "  pull_request:\n    types: [opened, synchronize, reopened]\n", new: ""},
 		{name: "want grew", want: []string{"audit", "cluster-verification", "clustering", "key-value", "sql", "watch"}},
 		// #1749: the one-leg cluster job.
 		{name: "cluster job missing", old: "  integration-cluster:\n", new: "  integration-other:\n"},
-		{name: "a feature in a shard and the cluster job", old: "features: key-value", new: "features: key-value clustering"},
+		{name: "a feature in a job and the cluster job", old: "- feature: key-value\n", new: "- feature: key-value\n          - feature: clustering\n"},
 		{name: "a feature twice in the cluster job", old: "IT_FEATURES: clustering", new: "IT_FEATURES: clustering clustering"},
 		{name: "an empty cluster list", old: "      IT_FEATURES: clustering cluster-verification\n", new: ""},
 		// #1752: the cluster job runs exactly the cluster features.
-		{name: "a cluster feature swapped for a shard feature",
-			old: "features: key-value", new: "features: cluster-verification",
+		{name: "a cluster feature swapped for a job feature",
+			old: "- feature: key-value", new: "- feature: cluster-verification",
 			then: [2]string{"IT_FEATURES: clustering cluster-verification", "IT_FEATURES: clustering key-value"},
 			text: []string{
-				"integration-cluster runs key-value, which is not a cluster feature (want exactly clustering cluster-verification); fix: move it to a shard of integration-features",
-				"integration-cluster does not run the cluster feature cluster-verification; fix: add it to integration-cluster's IT_FEATURES and delete it from any shard of integration-features",
+				"integration-cluster runs key-value, which is not a cluster feature (want exactly clustering cluster-verification); fix: move it to its own entry of integration-features",
+				"integration-cluster does not run the cluster feature cluster-verification; fix: add it to integration-cluster's IT_FEATURES and delete its entry from integration-features",
 			}},
 		{name: "a cluster feature dropped", old: "IT_FEATURES: clustering cluster-verification", new: "IT_FEATURES: clustering",
 			text: []string{"integration-cluster does not run the cluster feature cluster-verification"}},
 		{name: "a cluster list that is an expression", old: "IT_FEATURES: clustering", new: "IT_FEATURES: ${{ vars.CLUSTER }}"},
 		{name: "cluster job in the full tier", old: "    name: Integration (cluster)\n    if: ", new: "    name: Integration (cluster)\n    if: (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && "},
 		{name: "cluster job sharded", old: "      IT_FEATURES: clustering cluster-verification\n    steps:", new: "      IT_FEATURES: clustering cluster-verification\n    strategy:\n      matrix:\n        include:\n          - shard: c\n    steps:"},
-		{name: "cluster project shared with a shard", old: "github.run_attempt }}-cluster", new: "github.run_attempt }}"},
+		{name: "cluster project shared with a job", old: "github.run_attempt }}-cluster", new: "github.run_attempt }}"},
 		{name: "cluster job without a limit", old: "    timeout-minutes: 120\n    env:\n      IT_PROJECT: qrdb-ci-${{ github.run_id }}-${{ github.run_attempt }}-cluster", new: "    env:\n      IT_PROJECT: qrdb-ci-${{ github.run_id }}-${{ github.run_attempt }}-cluster"},
 		{name: "cluster job with no teardown", old: "      - name: Tear down (cluster)\n        if: always()\n", new: "      - name: Tear down (cluster)\n"},
 		{name: "cluster job with a fixed list", old: "      - name: Integration tests (cluster)\n        run: make integration-test-features IT_FEATURES=\"$IT_FEATURES\"", new: "      - name: Integration tests (cluster)\n        run: make integration-test-features IT_FEATURES=\"clustering\""},

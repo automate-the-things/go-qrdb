@@ -46,8 +46,8 @@ type holderTarget interface {
 	claimComplete(ctx context.Context, username, nonceHex string, signature []byte) (*transport.ShareClaimCompleteResponse, error)
 	quorumBegin(ctx context.Context, op, username, factor string) (*transport.QuorumChallenge, error)
 	quorumSubmit(ctx context.Context, req *transport.QuorumSubmitRequest) (*transport.QuorumOutcome, error)
-	rekey(ctx context.Context, threshold int, policy, soPin string) (*transport.QuorumRound, error)
-	revoke(ctx context.Context, username string, threshold int, soPin string) (*transport.QuorumRound, error)
+	rekey(ctx context.Context, threshold int, policy string, soPin transport.Secret) (*transport.QuorumRound, error)
+	revoke(ctx context.Context, username string, threshold int, soPin transport.Secret) (*transport.QuorumRound, error)
 	// claimLabel is the scope label the holder's claim signature binds
 	// (ceremony.ShareClaimMessage).
 	claimLabel() string
@@ -98,12 +98,12 @@ func (s systemHolders) quorumSubmit(ctx context.Context, req *transport.QuorumSu
 	return s.cl.Barrier().BarrierQuorumSubmit(ctx, req)
 }
 
-func (s systemHolders) rekey(ctx context.Context, threshold int, policy, soPin string) (*transport.QuorumRound, error) {
-	return s.cl.Barrier().BarrierRekeyStart(ctx, &transport.RekeyStartRequest{Domain: s.domain, Threshold: threshold, Policy: policy, SOPin: transport.Secret(soPin)})
+func (s systemHolders) rekey(ctx context.Context, threshold int, policy string, soPin transport.Secret) (*transport.QuorumRound, error) {
+	return s.cl.Barrier().BarrierRekeyStart(ctx, &transport.RekeyStartRequest{Domain: s.domain, Threshold: threshold, Policy: policy, SOPin: soPin})
 }
 
-func (s systemHolders) revoke(ctx context.Context, username string, threshold int, soPin string) (*transport.QuorumRound, error) {
-	return s.cl.Barrier().BarrierOfficerRevoke(ctx, &transport.OfficerRevokeRequest{Domain: s.domain, Username: username, Threshold: threshold, SOPin: transport.Secret(soPin)})
+func (s systemHolders) revoke(ctx context.Context, username string, threshold int, soPin transport.Secret) (*transport.QuorumRound, error) {
+	return s.cl.Barrier().BarrierOfficerRevoke(ctx, &transport.OfficerRevokeRequest{Domain: s.domain, Username: username, Threshold: threshold, SOPin: soPin})
 }
 
 func (s systemHolders) claimLabel() string {
@@ -164,13 +164,13 @@ func (s tenantHolders) quorumSubmit(ctx context.Context, req *transport.QuorumSu
 	})
 }
 
-func (s tenantHolders) rekey(ctx context.Context, threshold int, policy, _ string) (*transport.QuorumRound, error) {
+func (s tenantHolders) rekey(ctx context.Context, threshold int, policy string, _ transport.Secret) (*transport.QuorumRound, error) {
 	return s.cl.Tenants().TenantBarrierRekeyStart(ctx, &transport.TenantRekeyStartRequest{TenantID: s.tenantID, Threshold: threshold, Policy: policy})
 }
 
 func (s tenantHolders) claimLabel() string { return sdk.TenantClaimLabel(s.tenantID) }
 
-func (s tenantHolders) revoke(ctx context.Context, username string, threshold int, _ string) (*transport.QuorumRound, error) {
+func (s tenantHolders) revoke(ctx context.Context, username string, threshold int, _ transport.Secret) (*transport.QuorumRound, error) {
 	return s.cl.Tenants().TenantBarrierOfficerRevoke(ctx, &transport.TenantOfficerRevokeRequest{TenantID: s.tenantID, Username: username, Threshold: threshold})
 }
 
@@ -213,13 +213,13 @@ func (s databaseHolders) quorumSubmit(ctx context.Context, req *transport.Quorum
 	return s.cl.Database().DatabaseBarrierQuorumSubmit(ctx, &transport.DatabaseQuorumSubmitRequest{Database: s.database, QuorumSubmitRequest: *req})
 }
 
-func (s databaseHolders) rekey(ctx context.Context, threshold int, policy, _ string) (*transport.QuorumRound, error) {
+func (s databaseHolders) rekey(ctx context.Context, threshold int, policy string, _ transport.Secret) (*transport.QuorumRound, error) {
 	return s.cl.Database().DatabaseBarrierRekeyStart(ctx, &transport.DatabaseRekeyStartRequest{Database: s.database, Threshold: threshold, Policy: policy})
 }
 
 func (s databaseHolders) claimLabel() string { return sdk.DatabaseClaimLabel(s.database) }
 
-func (s databaseHolders) revoke(ctx context.Context, username string, threshold int, _ string) (*transport.QuorumRound, error) {
+func (s databaseHolders) revoke(ctx context.Context, username string, threshold int, _ transport.Secret) (*transport.QuorumRound, error) {
 	return s.cl.Database().DatabaseBarrierOfficerRevoke(ctx, &transport.DatabaseOfficerRevokeRequest{Database: s.database, Username: username, Threshold: threshold})
 }
 
@@ -667,7 +667,8 @@ func newHolderClaimCompleteCmd(kind holderKind) *cobra.Command {
 // newHolderRevokeCmd returns `revoke`.
 func newHolderRevokeCmd(kind holderKind) *cobra.Command {
 	scope := &holderScope{kind: kind}
-	var username, soPin string
+	var username string
+	var soPin pinInput
 	var threshold int
 	cmd := &cobra.Command{
 		Use:   "revoke",
@@ -682,7 +683,12 @@ refused when the threshold would exceed the number of remaining holders.`,
 			if err != nil {
 				return err
 			}
-			round, err := target.revoke(cmd.Context(), username, threshold, soPin)
+			pin, err := readHolderSOPIN(cmd, kind, &soPin)
+			if err != nil {
+				return err
+			}
+			defer pin.Wipe()
+			round, err := target.revoke(cmd.Context(), username, threshold, pin)
 			if err != nil {
 				return err
 			}
@@ -693,16 +699,27 @@ refused when the threshold would exceed the number of remaining holders.`,
 	cmd.Flags().StringVar(&username, "username", "", "Holder to revoke")
 	cmd.Flags().IntVar(&threshold, "threshold", 0, "Threshold of the remaining share set (0 keeps the current one)")
 	if kind.soPinGated() {
-		cmd.Flags().StringVar(&soPin, "so-pin", "", "Security Officer PIN")
+		bindPINInput(cmd, &soPin, "so-pin", PINNameSO)
 	}
 	_ = cmd.MarkFlagRequired("username")
 	return cmd
 }
 
+// readHolderSOPIN reads the optional SO PIN of an SO-PIN-gated holder
+// kind (prompt on a terminal, --so-pin-file or --so-pin-stdin); other
+// kinds take no PIN and read nothing.
+func readHolderSOPIN(cmd *cobra.Command, kind holderKind, p *pinInput) (transport.Secret, error) {
+	if !kind.soPinGated() {
+		return nil, nil
+	}
+	return readPIN(cmd, p, pinOptional)
+}
+
 // newHolderRekeyCmd returns the rekey verb.
 func newHolderRekeyCmd(use string, kind holderKind) *cobra.Command {
 	scope := &holderScope{kind: kind}
-	var policy, soPin string
+	var policy string
+	var soPin pinInput
 	var threshold int
 	cmd := &cobra.Command{
 		Use:   use,
@@ -716,7 +733,12 @@ redistributed to every holder then enrolled at --threshold under --policy.`,
 			if err != nil {
 				return err
 			}
-			round, err := target.rekey(cmd.Context(), threshold, policy, soPin)
+			pin, err := readHolderSOPIN(cmd, kind, &soPin)
+			if err != nil {
+				return err
+			}
+			defer pin.Wipe()
+			round, err := target.rekey(cmd.Context(), threshold, policy, pin)
 			if err != nil {
 				return err
 			}
@@ -727,7 +749,7 @@ redistributed to every holder then enrolled at --threshold under --policy.`,
 	cmd.Flags().IntVar(&threshold, "threshold", 0, "Threshold of the new share set")
 	cmd.Flags().StringVar(&policy, "policy", "", "Factor policy: designated (default) or any-enrolled")
 	if kind.soPinGated() {
-		cmd.Flags().StringVar(&soPin, "so-pin", "", "Security Officer PIN")
+		bindPINInput(cmd, &soPin, "so-pin", PINNameSO)
 	}
 	_ = cmd.MarkFlagRequired("threshold")
 	return cmd

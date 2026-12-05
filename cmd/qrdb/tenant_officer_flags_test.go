@@ -217,6 +217,47 @@ func TestPrintTenantBarrierInitResponse_JSONCarriesAdminPending(t *testing.T) {
 	}
 }
 
+// A non-Shamir init has no shares; its pending first admin still prints,
+// in every output format, instead of a bare OK.
+func TestPrintTenantBarrierInitResponse_NonShamirAdminPending(t *testing.T) {
+	resp := &transport.TenantBarrierInitResponse{TenantID: "tenant-1", Strategy: "passphrase", AdminPending: true}
+
+	out, err := executePrintTenantBarrierInitResponse(t, "table", resp)
+	if err != nil {
+		t.Fatalf("printTenantBarrierInitResponse table: %v", err)
+	}
+	for _, want := range []string{"TenantID:    tenant-1", "Strategy:    passphrase", "AdminPending:"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output missing %q, got: %q", want, out)
+		}
+	}
+	for _, unwanted := range []string{"ShareCount", "holders unseal"} {
+		if strings.Contains(out, unwanted) {
+			t.Errorf("non-Shamir output carries %q: %q", unwanted, out)
+		}
+	}
+
+	out, err = executePrintTenantBarrierInitResponse(t, "json", resp)
+	if err != nil {
+		t.Fatalf("printTenantBarrierInitResponse json: %v", err)
+	}
+	if !strings.Contains(out, `"admin_pending": true`) {
+		t.Errorf("json output = %q, want admin_pending true", out)
+	}
+}
+
+// A non-Shamir init whose admin completed prints the plain OK, as before.
+func TestPrintTenantBarrierInitResponse_NonShamirCompletePrintsOK(t *testing.T) {
+	resp := &transport.TenantBarrierInitResponse{TenantID: "tenant-1", Strategy: "passphrase"}
+	out, err := executePrintTenantBarrierInitResponse(t, "table", resp)
+	if err != nil {
+		t.Fatalf("printTenantBarrierInitResponse table: %v", err)
+	}
+	if strings.Contains(out, "AdminPending") || strings.Contains(out, "TenantID") {
+		t.Errorf("a completed non-Shamir init printed details: %q", out)
+	}
+}
+
 func TestPrintTenantBarrierInitResponse_JSON(t *testing.T) {
 	resp := &transport.TenantBarrierInitResponse{TenantID: "tenant-1", Strategy: "shamir", ShareCount: 1}
 	out, err := executePrintTenantBarrierInitResponse(t, "json", resp)
