@@ -77,6 +77,7 @@
   // Admin views
   import HomePage from "./home/HomePage.svelte";
   import MetricsPage from "./ops/MetricsPage.svelte";
+  import EmbeddingsPage from "./ops/EmbeddingsPage.svelte";
   import Cluster from "./cluster/ClusterPage.svelte";
   import Topology from "./cluster/TopologyPage.svelte";
   import SealManager from "./admin/SealManager.svelte";
@@ -595,6 +596,8 @@
             <HomePage {client} />
           {:else if navStore.context.view === 'metrics'}
             <MetricsPage {client} />
+          {:else if navStore.context.view === 'embeddings'}
+            <EmbeddingsPage {client} />
           {:else if navStore.context.view === 'cluster'}
             <Cluster {client} />
           {:else if navStore.context.view === 'topology'}
