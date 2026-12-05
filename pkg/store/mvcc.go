@@ -555,7 +555,7 @@ func (s *MVCCStateMachine) Lookup(ctx context.Context, query interface{}) (inter
 
 	if _, ok := query.(statedigest.Query); ok {
 		// A full scan must not hold s.mu: Update's publish waits for it.
-		v, release, err := s.beginScan()
+		v, snap, release, err := s.beginScan()
 		s.mu.RUnlock()
 		if err != nil {
 			return nil, err
@@ -563,7 +563,7 @@ func (s *MVCCStateMachine) Lookup(ctx context.Context, query interface{}) (inter
 		defer release()
 		defer s.endScan(v)
 		s.scanning(v)
-		return readerStateDigest(v.snap)
+		return readerStateDigest(snap)
 	}
 
 	defer s.mu.RUnlock()
@@ -581,25 +581,29 @@ func (s *MVCCStateMachine) Lookup(ctx context.Context, query interface{}) (inter
 // beginScan acquires the current view for a full-state scan and joins scans,
 // so Close waits for the scan before it closes the database. The caller holds
 // s.mu for reading and may release it once beginScan returns; it ends the scan
-// with endScan.
-func (s *MVCCStateMachine) beginScan() (*readView, func(), error) {
+// with endScan. The scan reads the returned snapshot: the view's, admitted
+// by the scan's seal admission, which release (adm.Done) ends.
+func (s *MVCCStateMachine) beginScan() (*readView, storage.Snapshot, func(), error) {
 	if s.db == nil {
-		return nil, nil, &NotOpenError{}
+		return nil, nil, nil, &NotOpenError{}
 	}
 	// The scan reads the store, so it holds the seal drain for its whole
 	// read: a sealed or sealing barrier refuses it before Pebble reads. The
 	// watch is read under s.mu with the view it guards (#1798).
-	release, err := admit(s.seals)
+	adm, err := s.seals.Admit()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	v := s.acquireView()
 	if v == nil {
-		release()
-		return nil, nil, &NotOpenError{}
+		adm.Done()
+		return nil, nil, nil, &NotOpenError{}
 	}
 	s.scans.Add(1)
-	return v, release, nil
+	// The view's snapshot reads through the public store, refused once the
+	// gate closes; the scan reads it admitted, so a scan that holds the
+	// drain finishes in it.
+	return v, admittedSnapshot(v.snap, adm), adm.Done, nil
 }
 
 // endScan releases a scan's view, closing its snapshot if it was the last
@@ -799,6 +803,19 @@ func admittedView(stg storage.Storage, adm *pebbleStorage.Admission) storage.Sto
 	return stg
 }
 
+// admittedSnapshot returns a view of snap whose reads adm admits: the same
+// point-in-time contents, served after the seal's gate closes while adm
+// holds the drain open. The view does not own snap; the readView that took
+// it still closes it. A snapshot that cannot be admitted is returned as is.
+func admittedSnapshot(snap storage.Snapshot, adm *pebbleStorage.Admission) storage.Snapshot {
+	if p, ok := snap.(interface {
+		Admitted(*pebbleStorage.Admission) storage.Snapshot
+	}); ok {
+		return p.Admitted(adm)
+	}
+	return snap
+}
+
 func (s *MVCCStateMachine) RecoverFromSnapshot(_ context.Context, r io.Reader, stopper <-chan struct{}) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -972,7 +989,7 @@ func (s *MVCCStateMachine) Close(ctx context.Context) error {
 func (s *MVCCStateMachine) GetHash() (uint64, error) {
 	// A full scan must not hold s.mu: Update's publish waits for it.
 	s.mu.RLock()
-	v, release, err := s.beginScan()
+	v, snap, release, err := s.beginScan()
 	s.mu.RUnlock()
 	if err != nil {
 		return 0, err
@@ -983,7 +1000,7 @@ func (s *MVCCStateMachine) GetHash() (uint64, error) {
 
 	h := xxhash.New()
 
-	iter := v.snap.NewIterator(nil)
+	iter := snap.NewIterator(nil)
 	defer func() { _ = iter.Close() }()
 
 	for iter.SeekToFirst(); iter.Valid(); iter.Next() {

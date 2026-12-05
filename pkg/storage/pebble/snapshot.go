@@ -33,6 +33,27 @@ type pebbleSnapshot struct {
 	store  *PebbleStorage
 	snap   *pebble.Snapshot
 	closed atomic.Bool
+	// parent is the snapshot an admitted view (Admitted) shares its Pebble
+	// snapshot with; nil for a snapshot that owns snap.
+	parent *pebbleSnapshot
+}
+
+// Admitted returns a view of s for the operation a admitted: it reads the
+// same Pebble snapshot (the same point-in-time contents), but through
+// s's store admitted by a (PebbleStorage.Admitted), so its reads, and the
+// reads of its iterators, are served after the seal's gate closes while a
+// holds the drain open, and refused once the barrier seals. An admission
+// another store's watch issued admits nothing. The view does not own the
+// Pebble snapshot: its Close only closes the view, and its reads are
+// refused once s is closed. A nil a returns a view with s's public reads.
+func (s *pebbleSnapshot) Admitted(a *Admission) storage.Snapshot {
+	return &pebbleSnapshot{store: s.store.Admitted(a), snap: s.snap, parent: s}
+}
+
+// isClosed reports whether the snapshot, or the snapshot an admitted view
+// shares its Pebble snapshot with, is closed.
+func (s *pebbleSnapshot) isClosed() bool {
+	return s.closed.Load() || (s.parent != nil && s.parent.closed.Load())
 }
 
 // newSnapshot wraps a PebbleDB snapshot taken from s.
@@ -43,7 +64,7 @@ func newSnapshot(s *PebbleStorage, snap *pebble.Snapshot) storage.Snapshot {
 // Get retrieves the value for the given key from the snapshot. Returns a
 // defensive copy. Returns nil, nil when the key does not exist.
 func (s *pebbleSnapshot) Get(key []byte) ([]byte, error) {
-	if s.closed.Load() {
+	if s.isClosed() {
 		return nil, &storage.SnapshotError{Op: "get", Err: &storage.ClosedError{}}
 	}
 	if len(key) == 0 {
@@ -84,7 +105,7 @@ func (s *pebbleSnapshot) Get(key []byte) ([]byte, error) {
 // NewIterator creates an iterator over the snapshot. A nil opts creates
 // an unbounded forward iterator.
 func (s *pebbleSnapshot) NewIterator(opts *storage.IteratorOptions) storage.Iterator {
-	if s.closed.Load() {
+	if s.isClosed() {
 		return storage.NewClosedIterator()
 	}
 
@@ -105,6 +126,10 @@ func (s *pebbleSnapshot) NewIterator(opts *storage.IteratorOptions) storage.Iter
 // nothing left to release.
 func (s *pebbleSnapshot) Close() error {
 	if !s.closed.CompareAndSwap(false, true) {
+		return nil
+	}
+	if s.parent != nil {
+		// An admitted view never closes the Pebble snapshot it shares.
 		return nil
 	}
 

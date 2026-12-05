@@ -309,6 +309,82 @@ func TestPebbleStorage_AdmissionOfAnotherStoreAdmitsNothing(t *testing.T) {
 	}
 }
 
+// A snapshot taken through the public store and then admitted reads the same
+// Pebble snapshot through the admission: its reads serve the drain after the
+// gate closes and refuse once the barrier seals, while the original snapshot
+// is refused from the close. Closing the view leaves the original open;
+// closing the original closes the view's reads.
+func TestPebbleSnapshot_AdmittedViewServesTheDrainAndRefusesOnceSealed(t *testing.T) {
+	var sealed atomic.Bool
+	s := sealReadsStore(t, &sealed)
+	var gate quiesce.Gate
+	s.seals.gate = &gate
+	s.seals.lease = gate.Register("reads")
+	snap, err := s.Snapshot()
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	defer func() { _ = snap.Close() }()
+	adm, err := s.seals.Admit()
+	if err != nil {
+		t.Fatalf("Admit: %v", err)
+	}
+	defer adm.Done()
+	view := snap.(*pebbleSnapshot).Admitted(adm)
+	// A write after the snapshot is not in the view's point-in-time contents.
+	if err := s.Set([]byte("k/2"), []byte("later")); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+	gate.Close()
+
+	if v, err := view.Get([]byte("k/1")); err != nil || string(v) != "marker" {
+		t.Fatalf("admitted snapshot Get in the drain = %q, %v; want the marker", v, err)
+	}
+	if v, err := view.Get([]byte("k/2")); err != nil || v != nil {
+		t.Fatalf("admitted snapshot Get of a later write = %q, %v; want not found", v, err)
+	}
+	it := view.NewIterator(nil)
+	if !it.SeekToFirst() || string(it.Value()) != "marker" {
+		t.Fatalf("admitted snapshot iterator in the drain: %v", it.Error())
+	}
+	_ = it.Close()
+	v, err := snap.Get([]byte("k/1"))
+	if v != nil {
+		t.Errorf("the public snapshot served %q in the drain", v)
+	}
+	wantSealed(t, "public snapshot Get in the drain", err)
+	wantIteratorSealed(t, "public snapshot iterator in the drain", snap.NewIterator(nil))
+
+	sealed.Store(true)
+	v, err = view.Get([]byte("k/1"))
+	if v != nil {
+		t.Errorf("admitted snapshot Get under a sealed barrier served %q", v)
+	}
+	wantSealed(t, "admitted snapshot Get under a sealed barrier", err)
+	wantIteratorSealed(t, "admitted snapshot iterator under a sealed barrier", view.NewIterator(nil))
+
+	// The view does not own the Pebble snapshot.
+	sealed.Store(false)
+	gate.Reopen()
+	if err := view.Close(); err != nil {
+		t.Fatalf("view Close: %v", err)
+	}
+	if v, err := snap.Get([]byte("k/1")); err != nil || string(v) != "marker" {
+		t.Fatalf("snapshot Get after its view closed = %q, %v; want the marker", v, err)
+	}
+	view2 := snap.(*pebbleSnapshot).Admitted(nil)
+	if err := snap.Close(); err != nil {
+		t.Fatalf("snapshot Close: %v", err)
+	}
+	var closed *storage.ClosedError
+	if _, err := view2.Get([]byte("k/1")); !errors.As(err, &closed) {
+		t.Errorf("view Get after its snapshot closed = %v; want the closed error", err)
+	}
+	if it := view2.NewIterator(nil); it.Valid() || it.SeekToFirst() {
+		t.Error("view iterator after its snapshot closed is not closed")
+	}
+}
+
 // gateOnlyFS is a filesystem over a barrier with a quiesce gate that cannot
 // report whether the barrier is sealed.
 type gateOnlyFS struct {
