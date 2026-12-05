@@ -258,7 +258,9 @@ var featureClusterFeatures = []string{"clustering", "cluster-verification"}
 // It records each feature it runs in legOf.
 func featureClusterProblems(job featureJobSpec, want []string, legOf map[string]string) []string {
 	var problems []string
-	if got := strings.TrimSpace(withoutDraftSkip(job.If)); got != codeTierIf {
+	// tierCondition also strips ci-template v1.80's pr-proven skip, which
+	// ci_tiers_test.go holds to the jobs ci-gate excuses by name.
+	if got := strings.TrimSpace(tierCondition(job.If)); got != codeTierIf {
 		problems = append(problems, featureClusterJob+"'s if: is "+strconv.Quote(got)+
 			"; want the code-tier condition "+strconv.Quote(codeTierIf)+": the cluster suites gate every pull request")
 	}
