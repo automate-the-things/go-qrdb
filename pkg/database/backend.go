@@ -136,5 +136,12 @@ type GuardedBatchBackend interface {
 	// PutAllIfAllUnchanged reports applied=false with a nil error when a
 	// guard did not hold, in which case nothing was written. A non-nil error
 	// means the outcome is unknown.
+	//
+	// The batch is all-or-nothing across a crash as well: a process that
+	// stops at any point in the call leaves a store that, reopened, holds
+	// every write of the batch or none of them, never part of it. A call that
+	// returned applied=true is durable, so a reopen holds every write. A
+	// backend that cannot keep this promise does not implement the method or
+	// reports no guarded batch (HasGuardedBatch) and refuses the call.
 	PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (applied bool, err error)
 }
