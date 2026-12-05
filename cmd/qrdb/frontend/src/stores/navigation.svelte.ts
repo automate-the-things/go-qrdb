@@ -48,7 +48,8 @@ export type AdminView =
     | 'audit-log'
     | 'metrics'
     | 'daemon'
-    | 'settings';
+    | 'settings'
+    | 'my-permissions';
 
 /**
  * The set of per-database tool views.
@@ -106,6 +107,7 @@ export const ADMIN_VIEW_LABELS: Readonly<Record<AdminView, string>> = {
     'audit-log': 'Audit Log',
     'metrics': 'Metrics',
     'daemon': 'Daemon',
+    'my-permissions': 'My permissions',
     'settings': 'Settings',
 } as const;
 
