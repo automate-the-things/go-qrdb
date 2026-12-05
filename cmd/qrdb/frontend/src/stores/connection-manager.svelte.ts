@@ -27,6 +27,7 @@
 
 import type { Client } from "@qrdb/sdk";
 import { isDesktop, TransportError } from "@qrdb/sdk";
+import { isEmbeddingServiceAbsent } from "../lib/embeddingService.ts";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -437,7 +438,12 @@ async function detectWebServerMode(
     const refusedViews = settled.then((results) => {
         const refused: string[] = [];
         results.forEach((r, i) => {
-            if (r.status === 'rejected' && isRefused(r.reason)) refused.push(probes[i]![0]);
+            if (r.status !== 'rejected') return;
+            const view = probes[i]![0];
+            if (isRefused(r.reason)) refused.push(view);
+            // An absent embedding service keeps its page (which says so) but
+            // grants nothing: see hasAdminViews.
+            else if (view === 'embeddings' && isEmbeddingServiceAbsent(r.reason)) refused.push(absentView(view));
         });
         return refused;
     });
@@ -479,6 +485,8 @@ function adminViewProbes(client: Client): Array<[string, () => Promise<unknown>]
         ['databases', () => client.database.list()],
         ['backups', () => client.backups.list()],
         ['audit-log', () => client.audit.query({})],
+        // No provider names, so only an absent service answers 404 here.
+        ['embeddings', () => client.embedding.listModels()],
     ];
 }
 
@@ -504,7 +512,18 @@ const DELEGATED_ADMIN_VIEWS: readonly string[] = [
     'credentials',
     'backups',
     'audit-log',
+    'embeddings',
 ];
+
+/**
+ * The marker a view probe records when the view's service is absent from the
+ * server (no embedding provider configured, say). The view stays offered, so
+ * its page can say what is missing, but the absence is no grant: a caller
+ * refused everything else is still a plain user.
+ */
+function absentView(view: string): string {
+    return `${view}:absent`;
+}
 
 /**
  * Whether the caller administers anything on this server: a server
@@ -521,7 +540,7 @@ export function hasAdminViews(profileId: string): boolean {
     return !(
         refused.includes('topology') &&
         refused.includes('tenants') &&
-        DELEGATED_ADMIN_VIEWS.every((view) => refused.includes(view))
+        DELEGATED_ADMIN_VIEWS.every((view) => refused.includes(view) || refused.includes(absentView(view)))
     );
 }
 
