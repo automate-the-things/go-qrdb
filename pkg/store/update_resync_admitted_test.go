@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/cockroachdb/pebble/v2"
 	"github.com/cockroachdb/pebble/v2/vfs"
@@ -156,4 +157,80 @@ func TestPebbleUpdate_VerifiableLogCheckpointAcrossGateCloseAfterAdmit(t *testin
 		t.Fatalf("checkpoint admitted before the gate closed = %v; want it applied", err)
 	}
 	requireNoRefusal(t, res)
+}
+
+// TestMVCCUpdate_VerifiableLogCheckpointAcrossGateCloseAfterAdmit is the
+// MVCC state machine's half of the test above, on the real
+// MVCCStateMachine.Update (go-qrdb#1804, Tenant review round 2): a
+// checkpoint reads the log table through the engine's update handlers, and
+// those reads must go through the view the update admitted, not the public
+// store. Were they the public store's, a gate closing after the update was
+// admitted would refuse them with a *SealedError, the vlog apply would see a
+// log table fault and halt apply, while the drain waits on this very update.
+func TestMVCCUpdate_VerifiableLogCheckpointAcrossGateCloseAfterAdmit(t *testing.T) {
+	var gate quiesce.Gate
+	defer gate.Reopen()
+	s := NewMVCCStateMachine(&pebble.Options{FS: &heldWALFS{FS: vfs.NewMem(), gate: &gate}})
+	s.SetLogs(vlog.NewChain())
+	if _, err := s.Open(context.Background(), "sm", nil); err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close(context.Background()) })
+	index := uint64(0)
+	update := func(cmd []byte) ([]sm.Result, error) {
+		index++
+		results := make([]sm.Result, 1)
+		return results, s.Update(context.Background(), []sm.Entry{{Index: index, Cmd: cmd}}, results)
+	}
+	requireApplied := func(what string, res []sm.Result, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%s: Update = %v; want it applied", what, err)
+		}
+		if msg, ok := protocol.DecodeAppError(res[0].Data); ok {
+			t.Fatalf("%s refused: %s", what, msg)
+		}
+	}
+	for _, cmd := range [][]byte{
+		mustEncode(protocol.EncodeVerifiableLogCreate(storeLog, storeLogDescriptor())),
+		mustEncode(protocol.EncodeVerifiableLogAppend(storeLog, [][]byte{[]byte("a")})),
+	} {
+		res, err := update(cmd)
+		requireApplied("setup", res, err)
+	}
+	raw, err := s.Lookup(context.Background(), vlog.HeadRequest{ID: storeLog})
+	if err != nil {
+		t.Fatalf("head Lookup: %v", err)
+	}
+	head, ok := raw.(*vlog.Head)
+	if !ok {
+		t.Fatalf("head Lookup result = %T, want *vlog.Head", raw)
+	}
+
+	// A checkpoint reads the log table for one already recorded at its size.
+	var closed bool
+	mvccUpdateAdmittedHook = func() {
+		closed = true
+		gate.Close()
+	}
+	defer func() { mvccUpdateAdmittedHook = nil }()
+	res, err := update(mustEncode(protocol.EncodeVerifiableLogCheckpoint(storeLog, 1, head.Root, []byte("signed-1"))))
+	mvccUpdateAdmittedHook = nil
+	if !closed {
+		t.Fatal("Update never reached the admitted hook")
+	}
+	requireApplied("checkpoint admitted before the gate closed", res, err)
+	if err := gate.Drain(10 * time.Second); err != nil {
+		t.Fatalf("Drain after the admitted checkpoint finished: %v", err)
+	}
+	gate.Reopen()
+
+	// The checkpoint is recorded: the head now carries it.
+	raw, err = s.Lookup(context.Background(), vlog.HeadRequest{ID: storeLog})
+	if err != nil {
+		t.Fatalf("head Lookup after reopen: %v", err)
+	}
+	if head, ok = raw.(*vlog.Head); !ok || head.Size != 1 {
+		t.Fatalf("head after the checkpoint = %+v; want size 1", raw)
+	}
 }
