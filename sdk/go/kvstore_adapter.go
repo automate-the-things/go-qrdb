@@ -94,6 +94,24 @@ type kvStoreAdapter struct {
 var _ kvstore.KVStore = (*kvStoreAdapter)(nil)
 var _ kvstore.AtomicKVStore = (*kvStoreAdapter)(nil)
 var _ kvstore.MultiGuardedBatchKVStore = (*kvStoreAdapter)(nil)
+var _ kvstore.GuardedBatchReporter = (*kvStoreAdapter)(nil)
+
+// HasGuardedBatch reports whether the transport behind the adapter runs
+// a guarded batch as one transaction: the adapter offers the batch by
+// type, and PutAllIfAllUnchanged refuses it when the transport is not a
+// transport.TransactionClient. Having ExecuteTransaction is not the
+// capability: a transport that also implements
+// transport.TransactionServiceReporter (an embedded transport built without
+// a transaction service) has the batch only when it reports true.
+func (a *kvStoreAdapter) HasGuardedBatch() bool {
+	if _, ok := a.kv.(transport.TransactionClient); !ok {
+		return false
+	}
+	if r, ok := a.kv.(transport.TransactionServiceReporter); ok {
+		return r.HasTransactionService()
+	}
+	return true
+}
 
 // Put stores a key-value pair by delegating to the transport's KVClient.
 func (a *kvStoreAdapter) Put(ctx context.Context, key string, value []byte) error {
