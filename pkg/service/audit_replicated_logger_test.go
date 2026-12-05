@@ -451,6 +451,20 @@ func newGuardedSystemShard(kv map[string][]byte) *guardedSystemShard {
 		})
 		return s.apply(cmd)
 	}
+	// A guard key's Get, as preflightGuard reads it before proposing.
+	chainRead := s.host.syncReadFn
+	s.host.syncReadFn = func(ctx context.Context, shardID uint64, query interface{}) (interface{}, error) {
+		key, ok := query.([]byte)
+		if !ok {
+			if chainRead == nil {
+				return nil, nil
+			}
+			return chainRead(ctx, shardID, query)
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.value(string(key)), nil
+	}
 	return s
 }
 
