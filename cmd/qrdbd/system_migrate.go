@@ -613,29 +613,34 @@ func recodeSystemBarrier(ctx context.Context, source *seal.StorageBarrier, store
 		err = cerr
 		return err
 	}
-	// The seal store keeps its secrets as records in the system barrier's own
-	// backend, so they are re-encrypted too: each record is staged under the
-	// keyed root key beside the live none-format record, which stays readable
-	// until the commit. The journal names the seal-store keyspace BEFORE the
-	// first record is staged, so every later checkpoint (the committing one
-	// included) carries it: a crash before the commit point rolls the staged
-	// set back at boot, a crash past it rolls the set forward
-	// (database.RecoverInterruptedMigration), which also adopts the staged
-	// keyed root key, a Shamir target's wrapped root key before its envelope.
-	sealRec := sealretire.StagedRecords()
-	j.StagedRecords = append(j.StagedRecords, sealRec)
+	// The seal store's secrets and every reserved system record the system
+	// barrier wrote (the credential layout's source marker among them) are
+	// records in the barrier's own backend, so they are re-encrypted too:
+	// each record is staged under the keyed root key beside the live
+	// none-format record, which stays readable until the commit. The journal
+	// names every keyspace BEFORE the first record is staged, so every later
+	// checkpoint (the committing one included) carries them all: a crash
+	// before the commit point rolls the staged sets back at boot, a crash
+	// past it rolls them forward together (database.RecoverInterruptedMigration),
+	// which also adopts the staged keyed root key, a Shamir target's wrapped
+	// root key before its envelope. No record is left under the retired key
+	// (invariant M3).
+	recs := sealretire.MigratedRecords()
+	j.StagedRecords = append(j.StagedRecords, recs...)
 	if cerr := source.CheckpointMigration(ctx, j); cerr != nil {
 		err = cerr
 		return err
 	}
 	defer func() {
 		if err != nil && !j.Committed() {
-			_ = source.RollbackStagedRecords(ctx, []seal.StagedRecords{sealRec})
+			_ = source.RollbackStagedRecords(ctx, recs)
 		}
 	}()
-	if _, cerr := source.StageMigratedRecords(ctx, target, sealRec); cerr != nil {
-		err = fmt.Errorf("re-encrypt seal store: %w", cerr)
-		return err
+	for _, rec := range recs {
+		if _, cerr := source.StageMigratedRecords(ctx, target, rec); cerr != nil {
+			err = fmt.Errorf("re-encrypt system barrier records %q: %w", rec.Prefix, cerr)
+			return err
+		}
 	}
 
 	// Verify each store round-trip (no data loss). The WAL is verified
@@ -658,9 +663,11 @@ func recodeSystemBarrier(ctx context.Context, source *seal.StorageBarrier, store
 			return err
 		}
 	}
-	if verr := source.VerifyMigratedRecords(ctx, target, sealRec); verr != nil {
-		err = fmt.Errorf("verify re-encrypted seal store: %w", verr)
-		return err
+	for _, rec := range recs {
+		if verr := source.VerifyMigratedRecords(ctx, target, rec); verr != nil {
+			err = fmt.Errorf("verify re-encrypted system barrier records %q: %w", rec.Prefix, verr)
+			return err
+		}
 	}
 
 	// Commit (point of no return): swap dirs, commit the staged snapshots,
@@ -698,8 +705,8 @@ func recodeSystemBarrier(ctx context.Context, source *seal.StorageBarrier, store
 		err = aerr
 		return err
 	}
-	// Past the point of no return: copy each staged seal-store record over its
-	// live none-format record. A failure here (or a crash) returns with the
+	// Past the point of no return: copy each staged seal-store and system
+	// record over its live none-format record. A failure here (or a crash) returns with the
 	// committed journal still in place, so the next boot's
 	// RecoverInterruptedMigration rolls the records forward from it.
 	if sealStoreCommitFault != nil {
@@ -709,7 +716,7 @@ func recodeSystemBarrier(ctx context.Context, source *seal.StorageBarrier, store
 		}
 	}
 	if cerr := source.CommitStagedRecords(ctx, j.StagedRecords); cerr != nil {
-		err = fmt.Errorf("commit re-encrypted seal store: %w", cerr)
+		err = fmt.Errorf("commit re-encrypted system barrier records: %w", cerr)
 		return err
 	}
 	// Retire the plaintext history the replaced records leave in the seal
