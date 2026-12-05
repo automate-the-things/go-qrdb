@@ -20,6 +20,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -239,5 +240,37 @@ func TestHandler_RealTLS_ProtocolNotNegotiatedRefusedBeforeDecode(t *testing.T) 
 				t.Fatalf("Upgrade = %q, want %q", got, keydelivery.ProtocolV1)
 			}
 		})
+	}
+}
+
+// TestSender_RealTLS_ProtocolNotNegotiatedIsWireVersionError: a delivery
+// over a connection that negotiated no key-delivery wire version is answered
+// 426 by the real receiver, and the sender surfaces it as a
+// *clusterkeys.WireVersionError naming the wire versions on both sides and
+// the recipient's release, never as a *release.GapError: the two releases
+// may be adjacent, the channel simply negotiated no common wire version.
+func TestSender_RealTLS_ProtocolNotNegotiatedIsWireVersionError(t *testing.T) {
+	t.Cleanup(release.SetForTesting("0.58.0-alpha"))
+	f := newRealTLSFixture(t)
+	sender := f.sender(t, f.nodeClient(t, nil, false))
+	replica := placement.Replica{ReplicaID: 2, NodeID: "follower-node-1", RaftAddr: "follower-node-1:9000"}
+
+	err := sender.Deliver(context.Background(), replica, followerMeta(), []byte("key"))
+	if !errors.Is(err, clusterkeys.ErrDelivery) {
+		t.Fatalf("Deliver = %v, want ErrDelivery", err)
+	}
+	var gap *release.GapError
+	if errors.As(err, &gap) {
+		t.Fatalf("Deliver = %v, want no *release.GapError for an unnegotiated wire version", err)
+	}
+	var wv *clusterkeys.WireVersionError
+	if !errors.As(err, &wv) {
+		t.Fatalf("Deliver = %v, want *clusterkeys.WireVersionError", err)
+	}
+	if wv.Channel != "key-delivery" || wv.Local != "0.58.0-alpha" || wv.Peer != "0.58.0-alpha" {
+		t.Fatalf("WireVersionError = %+v, want channel key-delivery, both releases 0.58.0-alpha", wv)
+	}
+	if !slices.Equal(wv.Offered, keydelivery.Protocols) || !slices.Equal(wv.PeerProtocols, keydelivery.Protocols) {
+		t.Fatalf("WireVersionError = %+v, want offered and peer protocols %v", wv, keydelivery.Protocols)
 	}
 }
