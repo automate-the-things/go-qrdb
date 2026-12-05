@@ -392,7 +392,11 @@ func (l *ChainFileLogger) Emit(_ context.Context, ev AuditEvent) error {
 
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	return l.emitLocked(ev)
+}
 
+// emitLocked is Emit's append. Must be called with l.mu held.
+func (l *ChainFileLogger) emitLocked(ev AuditEvent) error {
 	// Restore a handle a failed rotation could not reopen, before anything
 	// else touches the file. Cheap: one nil check on every healthy write.
 	if err := l.ensureOpen(); err != nil {

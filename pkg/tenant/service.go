@@ -1712,7 +1712,13 @@ func (s *TenantService) deleteTenant(ctx context.Context, tenantID string, mint 
 
 	// 2 and 3. The fence. Nothing here destroys anything, so a failure
 	//          leaves the tenant intact and the error says only that.
-	if err := s.fence(ctx, tenantID, mint(info, time.Now().UTC())); err != nil {
+	//          The tombstone carries the deletion record, counted while the
+	//          tenant's own store still exists.
+	ts, err := s.stampDeletion(ctx, tenantID, mint(info, time.Now().UTC()))
+	if err != nil {
+		return err
+	}
+	if err := s.fence(ctx, tenantID, ts); err != nil {
 		return err
 	}
 
@@ -1751,12 +1757,15 @@ func (s *TenantService) fenceMoves(ctx context.Context, tenantID string) error {
 // with the tenant exactly as it was -- which is what lets the errors it
 // returns say "nothing changed" truthfully.
 //
-// A retirement is written unconditionally rather than only when absent. A
-// re-issued delete that reaches here refreshes DeletedAt, which is the
-// honest reading -- the retirement that stuck is the one being completed --
-// and it keeps this a plain write rather than a read-modify-write over a
-// store several nodes share. An undone tombstone is the exception: it is a
-// conditional write that never replaces a retirement; see putTombstone.
+// A retirement that carries a deletion record is written once, with a
+// conditional write (see putDeletionTombstone): over no tombstone or an
+// undone one it is put, and over a retirement that already carries a
+// record it is not written at all. A re-issued or overlapping delete that
+// reaches here therefore keeps the first pass's record, its DeletedAt,
+// deletion id, actor and counts, so every pass completes, and audits, the
+// one deletion. A store without the conditional writes is refused. An undone
+// tombstone is also a conditional write that never replaces a retirement;
+// see putTombstone.
 // The id is taken as its own argument rather than read off info, because the
 // key the fence writes must be the one the caller asked about even when the
 // record it decoded disagrees.
@@ -1784,6 +1793,14 @@ func (s *TenantService) finishTeardown(ctx context.Context, tenantID string) err
 	// Under deleteTenant's hold: void every acknowledgement given before it,
 	// and destroy nothing once the id was released. See guardTeardown.
 	if destroy, err := guardTeardown(ctx, s.store, s.logger, tenantID); !destroy {
+		return err
+	}
+
+	// 3a. Revoke the tenant's credentials (go-qrdb#1788) before anything is
+	//     destroyed or released: drop what the auth chain caches about the
+	//     tenant so its sessions and bearers are refused at once, not after
+	//     a cache TTL. Fail closed; a re-issued delete runs it again.
+	if err := s.revokeCredentials(ctx, tenantID); err != nil {
 		return err
 	}
 
@@ -1824,12 +1841,25 @@ func (s *TenantService) finishTeardown(ctx context.Context, tenantID string) err
 		return &TeardownError{TenantID: tenantID, Err: err}
 	}
 
-	// 6. Last: an undone id's teardown is complete. Nothing acknowledges
-	//    the undo before this commits.
+	// 5a. Release the tenant's identity-index claims. The index lives in
+	//     the system namespace, outside the prefix step 5 reclaims, and a
+	//     claim left behind keeps routing a by-id read of the deleted
+	//     tenant's users and roles (go-qrdb#1783).
+	if _, err := s.releaseIdentities(ctx, tenantID); err != nil {
+		return &TeardownError{TenantID: tenantID, Err: err}
+	}
+
+	// 6. An undone id's teardown is complete. Nothing acknowledges the
+	//    undo before this commits.
 	if err := markTornDown(ctx, s.store, tenantID); err != nil {
 		return &TeardownError{TenantID: tenantID, Err: err}
 	}
 
+	// 7. Last: the tenant_deleted event, from the tombstone's deletion
+	//    record, once; an undone create has no record.
+	if err := s.auditDeleted(ctx, s.store, tenantID); err != nil {
+		return &TeardownError{TenantID: tenantID, Err: err}
+	}
 	s.logger.Info("tenant deleted", slog.String("tenant_id", tenantID))
 	return nil
 }
