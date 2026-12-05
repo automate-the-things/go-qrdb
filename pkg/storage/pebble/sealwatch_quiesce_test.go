@@ -39,6 +39,10 @@ type quiesceFS struct {
 
 func (fs quiesceFS) Quiesce() *quiesce.Gate { return fs.gate }
 
+// BarrierSealed reports the double's barrier unsealed: a barrier with a gate
+// that cannot report its state fails closed (sealwatch_read_test.go).
+func (fs quiesceFS) BarrierSealed() bool { return false }
+
 // openQuiesced opens a database under a watch over a gated file system.
 func openQuiesced(t *testing.T, gate *quiesce.Gate) (*pebble.DB, *SealWatch) {
 	t.Helper()
@@ -85,10 +89,11 @@ func TestOpen_RegistersTheStoreUnderItsDirectory(t *testing.T) {
 	if w.lease.Name() != "db" {
 		t.Fatalf("lease name = %q; want db", w.lease.Name())
 	}
-	if err := w.Admit(); err != nil {
+	adm, err := w.Admit()
+	if err != nil {
 		t.Fatal(err)
 	}
-	defer w.Done()
+	defer adm.Done()
 	if got := heldBy(&gate); !slices.Equal(got, []string{"db"}) {
 		t.Fatalf("held = %v; want [db]", got)
 	}
@@ -187,23 +192,25 @@ func TestOpen_WithoutAGateRegistersNothing(t *testing.T) {
 	if w.lease != nil {
 		t.Fatal("a store with no gate holds a lease")
 	}
-	if err := w.Admit(); err != nil {
+	adm, err := w.Admit()
+	if err != nil {
 		t.Fatalf("Admit without a gate = %v", err)
 	}
-	w.Done()
+	adm.Done()
 }
 
 func TestSealWatch_AdmitHoldsTheLeaseUntilDone(t *testing.T) {
 	var gate quiesce.Gate
 	_, w := openQuiesced(t, &gate)
-	if err := w.Admit(); err != nil {
+	adm, err := w.Admit()
+	if err != nil {
 		t.Fatal(err)
 	}
 	gate.Close()
 	if got := heldBy(&gate); len(got) != 1 {
 		t.Fatalf("held = %v while admitted", got)
 	}
-	w.Done()
+	adm.Done()
 	if err := gate.Drain(-1); err != nil {
 		t.Fatalf("Drain after Done = %v", err)
 	}
@@ -214,7 +221,7 @@ func TestSealWatch_AdmitRefusesWithTheSealedErrorWhileSealing(t *testing.T) {
 	_, w := openQuiesced(t, &gate)
 	gate.Close()
 	var sealed *SealedError
-	if err := w.Admit(); !errors.As(err, &sealed) || !errors.Is(err, ErrBarrierSealed) {
+	if _, err := w.Admit(); !errors.As(err, &sealed) || !errors.Is(err, ErrBarrierSealed) {
 		t.Fatalf("Admit while sealing = %v; want a *SealedError", err)
 	}
 	if got := heldBy(&gate); len(got) != 0 {
@@ -226,7 +233,7 @@ func TestSealWatch_AdmitReleasesWhenTheBarrierIsSealed(t *testing.T) {
 	var gate quiesce.Gate
 	_, w := openQuiesced(t, &gate)
 	w.barrierSealed = func() bool { return true }
-	if err := w.Admit(); !errors.Is(err, ErrBarrierSealed) {
+	if _, err := w.Admit(); !errors.Is(err, ErrBarrierSealed) {
 		t.Fatalf("Admit under a sealed barrier = %v", err)
 	}
 	if got := heldBy(&gate); len(got) != 0 {
@@ -235,24 +242,99 @@ func TestSealWatch_AdmitReleasesWhenTheBarrierIsSealed(t *testing.T) {
 }
 
 func TestSealWatch_DoneWithoutALeaseIsSafe(t *testing.T) {
+	var none *Admission
+	none.Done()
 	w := NewSealWatch(NewLogger(nil), nil)
-	w.Done()
-	if err := w.Admit(); err != nil {
+	adm, err := w.Admit()
+	if err != nil {
 		t.Fatal(err)
 	}
-	w.Done()
+	adm.Done()
+	adm.Done()
+}
+
+func TestSealWatch_AdmitOnANilWatchIsANilAdmission(t *testing.T) {
+	var w *SealWatch
+	adm, err := w.Admit()
+	if err != nil || adm != nil {
+		t.Fatalf("Admit on a nil watch = %v, %v; want nil, nil", adm, err)
+	}
+	if err := (&PebbleStorage{pebbleCore: &pebbleCore{}}).Admitted(adm).readable(); err != nil {
+		t.Fatalf("a nil admission's view readable = %v", err)
+	}
+	adm.Done()
+}
+
+func TestSealWatch_DoneTwiceReleasesOnce(t *testing.T) {
+	var gate quiesce.Gate
+	_, w := openQuiesced(t, &gate)
+	first, err := w.Admit()
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := w.Admit()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gate.Close()
+	first.Done()
+	first.Done()
+	if got := heldBy(&gate); len(got) != 1 {
+		t.Fatalf("held = %v after a double Done with a second admission; want one hold", got)
+	}
+	second.Done()
+	if err := gate.Drain(-1); err != nil {
+		t.Fatalf("Drain after both Done = %v", err)
+	}
+}
+
+func TestSealWatch_PublicReadsRefuseOnceTheGateCloses(t *testing.T) {
+	var gate quiesce.Gate
+	db, w := openQuiesced(t, &gate)
+	adm, err := w.Admit()
+	if err != nil {
+		t.Fatal(err)
+	}
+	view := NewFromDB(db, false, WithSealWatch(w)).Admitted(adm)
+	gate.Close()
+	var sealed *SealedError
+	if err := w.Readable(); !errors.As(err, &sealed) || !errors.Is(err, ErrBarrierSealed) {
+		t.Fatalf("public Readable with the gate closed = %v; want a *SealedError", err)
+	}
+	if err := view.readable(); err != nil {
+		t.Fatalf("an admission's Readable with the gate closed = %v", err)
+	}
+	adm.Done()
+	if err := view.readable(); !errors.Is(err, ErrBarrierSealed) {
+		t.Fatalf("an admission's Readable after Done = %v; want the public refusal", err)
+	}
+}
+
+func TestSealWatch_AdmissionRefusesUnderASealedBarrier(t *testing.T) {
+	var gate quiesce.Gate
+	db, w := openQuiesced(t, &gate)
+	adm, err := w.Admit()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer adm.Done()
+	w.barrierSealed = func() bool { return true }
+	if err := NewFromDB(db, false, WithSealWatch(w)).Admitted(adm).readable(); !errors.Is(err, ErrBarrierSealed) {
+		t.Fatalf("an admission's Readable under a sealed barrier = %v", err)
+	}
 }
 
 func TestSealWatch_DoneWakesADrain(t *testing.T) {
 	var gate quiesce.Gate
 	_, w := openQuiesced(t, &gate)
-	if err := w.Admit(); err != nil {
+	adm, err := w.Admit()
+	if err != nil {
 		t.Fatal(err)
 	}
 	gate.Close()
 	drained := make(chan error, 1)
 	go func() { drained <- gate.Drain(drainForever) }()
-	w.Done()
+	adm.Done()
 	if err := <-drained; err != nil {
 		t.Fatalf("Drain = %v", err)
 	}
@@ -265,7 +347,8 @@ func TestSealWatch_CloseKeepsInFlightWorkInTheDrainUntilDone(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = db.Close() }()
-	if err := w.Admit(); err != nil {
+	adm, err := w.Admit()
+	if err != nil {
 		t.Fatal(err)
 	}
 	w.Close()
@@ -273,10 +356,10 @@ func TestSealWatch_CloseKeepsInFlightWorkInTheDrainUntilDone(t *testing.T) {
 		t.Fatalf("held = %v after Close with an operation in flight; want [db]", got)
 	}
 	var sealed *SealedError
-	if err := w.Admit(); !errors.As(err, &sealed) {
+	if _, err := w.Admit(); !errors.As(err, &sealed) {
 		t.Fatalf("Admit after Close = %v; want a *SealedError", err)
 	}
-	w.Done()
+	adm.Done()
 	if got := heldBy(&gate); len(got) != 0 {
 		t.Fatalf("held = %v after the in-flight operation's Done", got)
 	}

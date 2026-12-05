@@ -90,21 +90,38 @@ func (b *pebbleBatch) Get(key []byte) ([]byte, error) {
 	if b.storeClosed() {
 		return nil, &storage.BatchError{Op: "get", Err: &storage.ClosedError{}}
 	}
+	// An indexed batch reads through to the committed data, so a sealed
+	// barrier refuses its reads as it refuses the store's.
+	if err := b.store.readable(); err != nil {
+		return nil, &storage.BatchError{Op: "get", Err: err}
+	}
 
+	b.store.beforeReadWait()
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	// The seal may have closed while the read waited for the batch.
+	if err := b.store.readable(); err != nil {
+		return nil, &storage.BatchError{Op: "get", Err: err}
+	}
 
+	var result []byte
 	value, closer, err := b.batch.Get(key)
+	if err == nil {
+		result = make([]byte, len(value))
+		copy(result, value)
+		_ = closer.Close()
+	}
+	// A read that straddles the seal returns neither its value nor whether
+	// the key was found.
+	if sealErr := b.store.sealedAfterRead(result); sealErr != nil {
+		return nil, &storage.BatchError{Op: "get", Err: sealErr}
+	}
 	if err != nil {
 		if errors.Is(err, pebble.ErrNotFound) {
 			return nil, nil
 		}
 		return nil, &storage.BatchError{Op: "get", Err: err}
 	}
-	defer func() { _ = closer.Close() }()
-
-	result := make([]byte, len(value))
-	copy(result, value)
 	return result, nil
 }
 
@@ -120,15 +137,23 @@ func (b *pebbleBatch) NewIterator(opts *storage.IteratorOptions) storage.Iterato
 	if b.storeClosed() {
 		return &pebbleIterator{err: &storage.BatchError{Op: "iterate", Err: &storage.ClosedError{}}}
 	}
+	if err := b.store.readable(); err != nil {
+		return &pebbleIterator{sealed: err}
+	}
 
+	b.store.beforeReadWait()
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	// The seal may have closed while the iterator waited for the batch.
+	if err := b.store.readable(); err != nil {
+		return &pebbleIterator{sealed: err}
+	}
 
 	iter, err := b.batch.NewIter(buildIterOptions(opts))
 	if err != nil {
 		return &pebbleIterator{err: err}
 	}
-	return &pebbleIterator{iter: iter}
+	return &pebbleIterator{iter: iter, store: b.store}
 }
 
 // Set adds a key-value pair to the batch.
@@ -191,7 +216,14 @@ func (b *pebbleBatch) DeleteRange(start, end []byte) error {
 	defer b.mu.Unlock()
 
 	if len(end) == 0 {
-		var err error
+		// The bounding read sees the store through the batch: the seal
+		// lease comes before it, so a sealed store refuses alike whether
+		// or not the range holds keys.
+		_, release, err := b.store.lease()
+		if err != nil {
+			return &storage.BatchError{Op: "delete_range", Err: err}
+		}
+		defer release()
 		if end, err = unboundedRangeEnd(b.batch, start); err != nil {
 			return &storage.BatchError{Op: "delete_range", Err: err}
 		}
@@ -208,6 +240,12 @@ func (b *pebbleBatch) DeleteRange(start, end []byte) error {
 // Commit atomically applies all batched operations. The batch is
 // considered closed after a successful commit.
 func (b *pebbleBatch) Commit() error {
+	return b.commit(nil)
+}
+
+// commit is Commit; admitted says the caller already holds the store's seal
+// lease (see Admission), so the commit takes none of its own.
+func (b *pebbleBatch) commit(adm *Admission) error {
 	if b.closed.Load() {
 		return &storage.BatchError{Op: "commit", Err: &storage.ClosedError{}}
 	}
@@ -224,7 +262,13 @@ func (b *pebbleBatch) Commit() error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	if err := b.store.durably(b.syncWrites, b.batch.Commit); err != nil {
+	var err error
+	if adm == nil {
+		err = b.store.durably(b.syncWrites, b.batch.Commit)
+	} else {
+		err = b.store.writeAdmitted(adm, b.syncWrites, b.batch.Commit)
+	}
+	if err != nil {
 		return &storage.BatchError{Op: "commit", Err: err}
 	}
 	b.closed.Store(true)
