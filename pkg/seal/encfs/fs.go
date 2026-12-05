@@ -12,6 +12,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -52,6 +53,9 @@ func New(base filesys.FS, barrier barrierKEK) filesys.FS {
 // Create creates a new encrypted file at the given path. If a file
 // already exists at the path it is replaced.
 func (fs *FS) Create(name string) (filesys.File, error) {
+	if err := fs.refuseSealed("create", name); err != nil {
+		return nil, err
+	}
 	h, err := fs.newFileHeader(name)
 	if err != nil {
 		return nil, err
@@ -92,6 +96,9 @@ func isAppendLogName(name string) bool {
 // non-content files that may not have been written through the
 // encrypting FS.
 func (fs *FS) Open(name string) (filesys.File, error) {
+	if err := fs.refuseSealed("open", name); err != nil {
+		return nil, err
+	}
 	base, err := fs.base.Open(name)
 	if err != nil {
 		return nil, err
@@ -112,6 +119,9 @@ func (fs *FS) Open(name string) (filesys.File, error) {
 // rewrites return ErrWriteAtUnsupported. If Pebble's I/O patterns
 // require mid-file WriteAt this will be lifted in a follow-up.
 func (fs *FS) OpenReadWrite(name string) (filesys.File, error) {
+	if err := fs.refuseSealed("open read-write", name); err != nil {
+		return nil, err
+	}
 	base, err := fs.base.OpenReadWrite(name)
 	if err != nil {
 		return nil, err
@@ -431,21 +441,79 @@ func (r *offsetReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// OpenDir, Link, Remove, RemoveAll, Rename, MkdirAll, List, Lock and
-// DiskUsage are simple passthroughs: they operate on filenames or
-// directory entries, not file contents.
+// SealedError is returned by Create, Open, OpenReadWrite, Link, Remove,
+// RemoveAll, Rename, MkdirAll and List while the FS's barrier reports itself
+// sealed: none of them touches the base file system then, so a sealed store
+// neither reads, writes, names nor lists a file (E2).
+type SealedError struct {
+	Op   string
+	Name string
+}
+
+// ErrSealed is the sentinel of a sealed barrier: quiesce.ErrSealed, which
+// pkg/seal exports as seal.ErrSealed.
+var ErrSealed = quiesce.ErrSealed
+
+func (e *SealedError) Error() string {
+	return fmt.Sprintf("qrdb/seal/encfs: %s %s: the barrier is sealed", e.Op, e.Name)
+}
+
+// Unwrap makes errors.Is(err, ErrSealed) hold.
+func (e *SealedError) Unwrap() error { return ErrSealed }
+
+// refuseSealed returns a *SealedError for op on name when the barrier
+// reports itself sealed. A barrier that cannot report its state is refused
+// by Create and Open through its own Encrypt and Decrypt instead; every
+// barrier a store runs on (seal.StorageBarrier, the tenant and database
+// barriers, go-quicraft's EpochBarrier) reports it.
+func (fs *FS) refuseSealed(op, name string) error {
+	if b, ok := fs.barrier.(interface{ IsSealed() bool }); ok && b.IsSealed() {
+		return &SealedError{Op: op, Name: name}
+	}
+	return nil
+}
+
+// OpenDir, Lock and DiskUsage are passthroughs. Link, Remove, RemoveAll,
+// Rename, MkdirAll and List operate on filenames or directory entries, not
+// file contents, and pass through unless the barrier is sealed.
 
 func (fs *FS) OpenDir(name string) (filesys.File, error) { return fs.base.OpenDir(name) }
-func (fs *FS) Link(oldname, newname string) error        { return fs.base.Link(oldname, newname) }
-func (fs *FS) Remove(name string) error                  { return fs.base.Remove(name) }
-func (fs *FS) RemoveAll(name string) error               { return fs.base.RemoveAll(name) }
+func (fs *FS) Link(oldname, newname string) error {
+	if err := fs.refuseSealed("link", oldname); err != nil {
+		return err
+	}
+	return fs.base.Link(oldname, newname)
+}
+func (fs *FS) Remove(name string) error {
+	if err := fs.refuseSealed("remove", name); err != nil {
+		return err
+	}
+	return fs.base.Remove(name)
+}
+func (fs *FS) RemoveAll(name string) error {
+	if err := fs.refuseSealed("remove all", name); err != nil {
+		return err
+	}
+	return fs.base.RemoveAll(name)
+}
 func (fs *FS) Rename(oldname, newname string) error {
+	if err := fs.refuseSealed("rename", oldname); err != nil {
+		return err
+	}
 	return fs.base.Rename(oldname, newname)
 }
 func (fs *FS) MkdirAll(dir string, perm os.FileMode) error {
+	if err := fs.refuseSealed("mkdir", dir); err != nil {
+		return err
+	}
 	return fs.base.MkdirAll(dir, perm)
 }
-func (fs *FS) List(dir string) ([]string, error) { return fs.base.List(dir) }
+func (fs *FS) List(dir string) ([]string, error) {
+	if err := fs.refuseSealed("list", dir); err != nil {
+		return nil, err
+	}
+	return fs.base.List(dir)
+}
 
 // Lock locks name through the base FS, or reports an UnsupportedError
 // when the base cannot lock.

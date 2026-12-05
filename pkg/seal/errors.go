@@ -13,11 +13,16 @@ import (
 	"fmt"
 
 	quicraftseal "github.com/jeremyhahn/go-quicraft/pkg/seal"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/seal/quiesce"
 )
 
 var (
 	// ErrSealed is returned when an operation is attempted on a sealed barrier.
-	ErrSealed = errors.New("qrdb/seal: barrier is sealed")
+	// It is quiesce.ErrSealed, declared there so that the stores this
+	// package's tests open (pkg/storage/file) can name it without importing
+	// pkg/seal.
+	ErrSealed = quiesce.ErrSealed
 
 	// ErrBarrierSealed is go-quicraft's sentinel for a data-path read or
 	// write that met its sealed EpochBarrier. A node re-sealed at runtime

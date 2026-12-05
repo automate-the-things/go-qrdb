@@ -29,6 +29,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal/encfs"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/quiesce"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/file"
@@ -311,32 +312,53 @@ func TestEncrypted_SealedBarrierFailsClosed(t *testing.T) {
 	if _, err := file.New(dir, file.WithEncryptor(atrest.New(barrier))); !errors.Is(err, quiesce.ErrSealing) {
 		t.Fatalf("New after the seal = %v, want quiesce.ErrSealing", err)
 	}
-	// A barrier sealed since boot has never closed its gate. The plaintext
-	// format marker lets a node open its store then, before unsealing;
-	// nothing in it is readable until then.
+	// A barrier sealed since boot has never closed its gate. Its encfs.FS
+	// still refuses every file operation (docs/plans/923.md, E2): the store
+	// does not open until the barrier is unsealed, and the attempt writes
+	// nothing.
 	barrier.Quiesce().Reopen()
-	e = openEncrypted(t, dir, barrier)
-	defer e.Close()
-	reopened := map[string]func() error{
-		"Get": func() error {
-			_, err := e.Get([]byte("customer/0001/ssn"))
-			return err
-		},
-		// A record's name needs the store's record-name key, which is read
-		// through the barrier: neither presence nor removal is answered.
-		"Exists": func() error {
-			_, err := e.Exists([]byte("customer/0001/ssn"))
-			return err
-		},
-		"Delete": func() error {
-			return e.Delete([]byte("customer/0001/ssn"))
-		},
-	}
-	for name, op := range reopened {
-		if err := op(); !errors.Is(err, seal.ErrSealed) {
-			t.Errorf("%s on a store reopened while sealed = %v, want seal.ErrSealed", name, err)
+	before := memdirImage(t, dir)
+	if reopened, err := file.New(dir, file.WithEncryptor(atrest.New(barrier))); !errors.Is(err, seal.ErrSealed) {
+		if reopened != nil {
+			_ = reopened.Close()
 		}
+		t.Fatalf("New under a barrier sealed since boot = %v, want seal.ErrSealed", err)
 	}
+	var refusedOpen *encfs.SealedError
+	if _, err := file.New(dir, file.WithEncryptor(atrest.New(barrier))); !errors.As(err, &refusedOpen) {
+		t.Fatalf("New under a barrier sealed since boot = %v, want a *encfs.SealedError", err)
+	}
+	if after := memdirImage(t, dir); !bytes.Equal(before, after) {
+		t.Fatalf("New under the seal changed the store's directory")
+	}
+}
+
+// memdirImage renders every entry under root with its mode and raw bytes.
+func memdirImage(t *testing.T, root string) []byte {
+	t.Helper()
+	var out bytes.Buffer
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		out.WriteString(p + " " + info.Mode().String() + "\n")
+		if info.Mode().IsRegular() {
+			b, err := os.ReadFile(p) // #nosec G304 -- test temp dir
+			if err != nil {
+				return err
+			}
+			out.Write(b)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk %s: %v", root, err)
+	}
+	return out.Bytes()
 }
 
 // TestEncrypted_RecordNamesRevealNoKey writes the same records into two
