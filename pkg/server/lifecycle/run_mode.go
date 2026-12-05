@@ -68,8 +68,8 @@ func ClaimRunMode(dataDir, mode string) error {
 // after the rename. The lock file stays in the directory: removing it would
 // let a later claimant lock a fresh inode while another holds the old one.
 func writeRunMode(dataDir, marker, mode string) (err error) {
-	if err := os.MkdirAll(dataDir, 0o700); err != nil {
-		return &RunModeMarkerError{Path: dataDir, Err: err}
+	if err := mkdirDurable(dataDir); err != nil {
+		return err
 	}
 	// Two first starts can both find no marker. The exclusive lock makes the
 	// re-read and the write one step, so the second start sees the first
@@ -109,7 +109,7 @@ func writeRunMode(dataDir, marker, mode string) (err error) {
 		_ = f.Close()
 		return &RunModeMarkerError{Path: tmp, Err: err}
 	}
-	if err := f.Sync(); err != nil {
+	if err := fsync.File(f); err != nil {
 		_ = f.Close()
 		return &RunModeMarkerError{Path: tmp, Err: err}
 	}
@@ -118,6 +118,34 @@ func writeRunMode(dataDir, marker, mode string) (err error) {
 	}
 	if err := fsync.Rename(tmp, marker); err != nil {
 		return &RunModeMarkerError{Path: marker, Err: err}
+	}
+	return nil
+}
+
+// mkdirDurable creates dataDir and any missing directory above it, and
+// syncs the parent of each one it created, so the data directory (and the
+// marker in it) is still there after a power loss.
+func mkdirDurable(dataDir string) error {
+	var created []string
+	for d := filepath.Clean(dataDir); ; {
+		if _, err := os.Stat(d); !errors.Is(err, os.ErrNotExist) {
+			break
+		}
+		created = append(created, d)
+		parent := filepath.Dir(d)
+		if parent == d {
+			break
+		}
+		d = parent
+	}
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		return &RunModeMarkerError{Path: dataDir, Err: err}
+	}
+	for _, d := range created {
+		parent := filepath.Dir(d)
+		if err := fsync.Dir(parent); err != nil {
+			return &RunModeMarkerError{Path: parent, Err: err}
+		}
 	}
 	return nil
 }

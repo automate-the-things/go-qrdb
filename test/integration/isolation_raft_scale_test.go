@@ -215,7 +215,7 @@ func TestIsolationRaft_Scale_Foundation(t *testing.T) {
 		fmt.Sprintf("https://127.0.0.1:%d/v1/databases", leaderPort),
 		map[string]interface{}{
 			"name":     scaleFoundationDBName,
-			"backend":  "pebble",
+			"backend":  "raft",
 			"replicas": 1,
 		},
 	)
@@ -791,7 +791,7 @@ func TestIsolationRaft_Scale_RestartSurvival(t *testing.T) {
 	dbBody, dbStatus := iraftAPIPost(t, tenantClient,
 		fmt.Sprintf("https://127.0.0.1:%d/v1/databases", leaderPort),
 		map[string]interface{}{
-			"name": restartSurvivalDBName, "backend": "pebble", "replicas": 1,
+			"name": restartSurvivalDBName, "backend": "raft", "replicas": 1,
 		})
 	if dbStatus != http.StatusCreated && dbStatus != http.StatusOK {
 		t.Fatalf("create database: status %d, body: %s", dbStatus, dbBody)

@@ -52,6 +52,13 @@ func testDBConfig(name string) database.DatabaseConfig {
 	}
 }
 
+// raftDefaultDBConfig is a create request that names no backend, so a
+// raft-isolated tenant's database takes the tenant's isolation default, a
+// dedicated Raft group. A request naming a backend keeps it.
+func raftDefaultDBConfig(name string) database.DatabaseConfig {
+	return database.DatabaseConfig{Name: name}
+}
+
 // testRaftDBConfig returns a raft-backend database configuration: only a
 // raft-backend database takes a Raft configuration update.
 func testRaftDBConfig(name string) database.DatabaseConfig {
@@ -483,103 +490,6 @@ func TestDatabaseService_UpdateBarrier_NotFound(t *testing.T) {
 	}
 	if notFoundErr.Name != "nonexistent-barrier-db" {
 		t.Errorf("NotFoundError.Name = %q, want %q", notFoundErr.Name, "nonexistent-barrier-db")
-	}
-}
-
-// ---------------------------------------------------------------------------
-// UpdateConnection tests
-// ---------------------------------------------------------------------------
-
-func TestDatabaseService_UpdateConnection_Success(t *testing.T) {
-	svc := newTestDatabaseService(t)
-
-	// Create a database first.
-	cfg := testDBConfig("conn-db")
-	if _, err := svc.Create(cfg); err != nil {
-		t.Fatalf("Create() returned unexpected error: %v", err)
-	}
-
-	// Update connection config via service.
-	connCfg := &database.DatabaseConnectionConfig{
-		Transport: "grpc",
-		Address:   "localhost:9090",
-		CAFile:    "/etc/certs/ca.pem",
-	}
-	info, err := svc.UpdateConnection("conn-db", connCfg)
-	if err != nil {
-		t.Fatalf("UpdateConnection() returned unexpected error: %v", err)
-	}
-
-	if info.Name != "conn-db" {
-		t.Errorf("UpdateConnection().Name = %q, want %q", info.Name, "conn-db")
-	}
-	if info.Connection == nil {
-		t.Fatal("UpdateConnection().Connection is nil, want non-nil")
-	}
-	if info.Connection.Transport != "grpc" {
-		t.Errorf("UpdateConnection().Connection.Transport = %q, want %q", info.Connection.Transport, "grpc")
-	}
-	if info.Connection.Address != "localhost:9090" {
-		t.Errorf("UpdateConnection().Connection.Address = %q, want %q", info.Connection.Address, "localhost:9090")
-	}
-	if info.Connection.CAFile != "/etc/certs/ca.pem" {
-		t.Errorf("UpdateConnection().Connection.CAFile = %q, want %q", info.Connection.CAFile, "/etc/certs/ca.pem")
-	}
-
-	// Verify Get also reflects the update.
-	got, err := svc.Get("conn-db")
-	if err != nil {
-		t.Fatalf("Get() returned unexpected error: %v", err)
-	}
-	if got.Connection == nil {
-		t.Fatal("Get().Connection is nil after UpdateConnection, want non-nil")
-	}
-	if got.Connection.Transport != "grpc" {
-		t.Errorf("Get().Connection.Transport = %q after UpdateConnection, want %q", got.Connection.Transport, "grpc")
-	}
-}
-
-func TestDatabaseService_UpdateConnection_NotFound(t *testing.T) {
-	svc := newTestDatabaseService(t)
-
-	connCfg := &database.DatabaseConnectionConfig{
-		Transport: "grpc",
-		Address:   "localhost:9090",
-	}
-	_, err := svc.UpdateConnection("nonexistent-conn-db", connCfg)
-	if err == nil {
-		t.Fatal("UpdateConnection() returned nil, want *database.NotFoundError")
-	}
-	var notFoundErr *database.NotFoundError
-	if !errors.As(err, &notFoundErr) {
-		t.Fatalf("UpdateConnection() error type = %T, want *database.NotFoundError", err)
-	}
-	if notFoundErr.Name != "nonexistent-conn-db" {
-		t.Errorf("NotFoundError.Name = %q, want %q", notFoundErr.Name, "nonexistent-conn-db")
-	}
-}
-
-func TestDatabaseService_UpdateConnection_InvalidMissingFields(t *testing.T) {
-	svc := newTestDatabaseService(t)
-
-	// Create a database first.
-	cfg := testDBConfig("conn-invalid-db")
-	if _, err := svc.Create(cfg); err != nil {
-		t.Fatalf("Create() returned unexpected error: %v", err)
-	}
-
-	// Attempt to update with missing required fields.
-	connCfg := &database.DatabaseConnectionConfig{
-		Transport: "",
-		Address:   "",
-	}
-	_, err := svc.UpdateConnection("conn-invalid-db", connCfg)
-	if err == nil {
-		t.Fatal("UpdateConnection() returned nil, want *database.ConnectionRequiredError")
-	}
-	var connErr *database.ConnectionRequiredError
-	if !errors.As(err, &connErr) {
-		t.Fatalf("UpdateConnection() error type = %T, want *database.ConnectionRequiredError", err)
 	}
 }
 
@@ -1205,10 +1115,6 @@ func databaseVerbs(svc *DatabaseService) map[string]func(ctx context.Context, na
 		},
 		"update barrier": func(ctx context.Context, name string) error {
 			_, err := svc.UpdateBarrierForTenant(ctx, name, &database.DatabaseBarrierConfig{})
-			return err
-		},
-		"update connection": func(ctx context.Context, name string) error {
-			_, err := svc.UpdateConnectionForTenant(ctx, name, &database.DatabaseConnectionConfig{})
 			return err
 		},
 		"update sql": func(ctx context.Context, name string) error {

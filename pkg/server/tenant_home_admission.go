@@ -32,9 +32,33 @@ import (
 
 // Compile-time interface checks.
 var (
-	_ tenant.HomeAdmission = (*TenantHostRegistry)(nil)
-	_ tenant.HomeAdmission = (*TenantHostRegistryHolder)(nil)
+	_ tenant.ContextHomeAdmission = (*TenantHostRegistry)(nil)
+	_ tenant.ContextHomeAdmission = (*TenantHostRegistryHolder)(nil)
 )
+
+// migrationFence is the value MigrateEncryption stores in the migrating
+// guard for the tenant it migrates: one per migration, so a context marked
+// with it (withMigrationFence) is admitted past that migration's fence and
+// no other.
+type migrationFence struct {
+	tenantID string
+}
+
+// migrationFenceKey is the context key withMigrationFence sets.
+type migrationFenceKey struct{}
+
+// withMigrationFence marks ctx as the migration that holds fence: home-store
+// operations made under it are admitted while fence is the tenant's guard.
+func withMigrationFence(ctx context.Context, fence *migrationFence) context.Context {
+	return context.WithValue(ctx, migrationFenceKey{}, fence)
+}
+
+// holdsFence reports whether ctx carries guard, the value the migrating
+// guard holds for a tenant.
+func holdsFence(ctx context.Context, guard any) bool {
+	fence, ok := ctx.Value(migrationFenceKey{}).(*migrationFence)
+	return ok && fence != nil && any(fence) == guard
+}
 
 // homeOpGate counts one tenant's admitted home-store operations.
 type homeOpGate struct {
@@ -78,6 +102,15 @@ func (r *TenantHostRegistry) homeOpGate(tenantID, op string) (*homeOpGate, error
 // release. It refuses with ErrHomeOpGateInvalid when the tenant's gate
 // cannot be read. A nil registry admits every operation.
 func (r *TenantHostRegistry) AdmitHome(tenantID string) (func(), error) {
+	return r.AdmitHomeContext(context.Background(), tenantID)
+}
+
+// AdmitHomeContext implements tenant.ContextHomeAdmission: it admits as
+// AdmitHome does, except that an operation made under the context of the
+// migration that holds tenantID's fence (withMigrationFence) is admitted
+// while that fence stands. The migration's own catalog read then runs after
+// the fence is set, so no database created meanwhile escapes it.
+func (r *TenantHostRegistry) AdmitHomeContext(ctx context.Context, tenantID string) (func(), error) {
 	if r == nil {
 		return func() {}, nil
 	}
@@ -86,7 +119,7 @@ func (r *TenantHostRegistry) AdmitHome(tenantID string) (func(), error) {
 		return nil, err
 	}
 	g.mu.Lock()
-	if _, fenced := r.migrating.Load(tenantID); fenced {
+	if guard, fenced := r.migrating.Load(tenantID); fenced && !holdsFence(ctx, guard) {
 		g.mu.Unlock()
 		return nil, &TenantHostError{TenantID: tenantID, Op: "home", Err: ErrTenantMigrationInProgress}
 	}
@@ -133,4 +166,10 @@ func (r *TenantHostRegistry) drainHomeOps(ctx context.Context, tenantID string) 
 // run, so every operation is admitted.
 func (h *TenantHostRegistryHolder) AdmitHome(tenantID string) (func(), error) {
 	return h.Load().AdmitHome(tenantID)
+}
+
+// AdmitHomeContext implements tenant.ContextHomeAdmission over the registry
+// h holds when the operation is admitted.
+func (h *TenantHostRegistryHolder) AdmitHomeContext(ctx context.Context, tenantID string) (func(), error) {
+	return h.Load().AdmitHomeContext(ctx, tenantID)
 }

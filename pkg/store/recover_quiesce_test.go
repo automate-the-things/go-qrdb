@@ -27,9 +27,12 @@ import (
 	"github.com/cockroachdb/pebble/v2/vfs"
 	sm "github.com/jeremyhahn/go-quicraft/pkg/sm"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/audit"
+	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/quiesce"
 	pebbleStorage "github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
+	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
 )
 
 type recoverer interface {
@@ -133,6 +136,125 @@ func TestRecoverFromSnapshot_HoldsTheSealDrain(t *testing.T) {
 				t.Fatalf("recovered snapshot differs from its source: %d bytes, want %d", len(got), len(want))
 			}
 		})
+	}
+}
+
+// A Pebble recovery reloads its lessor and its audit chain from the restored
+// data while the seal's gate is closed: both reloads read through the
+// recovery's admission, so the recovery completes and both in-memory
+// registries hold the snapshot's leases and audit records. A reload that read
+// without the admission would be refused by the closed gate and fail the
+// recovery.
+func TestRecoverFromSnapshot_RestoresLessorAndAuditUnderTheSealDrain(t *testing.T) {
+	ctx := context.Background()
+	open := func(o *pebble.Options) (*PebbleStateMachine, *lease.Lessor) {
+		t.Helper()
+		lr := lease.NewLessor()
+		s := NewPebbleStateMachine(o)
+		s.SetLessor(lr)
+		s.SetLogs(vlog.NewChain())
+		if _, err := s.Open(ctx, "sm", nil); err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		t.Cleanup(func() { _ = s.Close(ctx) })
+		return s, lr
+	}
+	var index uint64
+	must := func(cmd []byte, err error) []byte {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cmd
+	}
+	apply := func(s *PebbleStateMachine, cmd []byte) sm.Result {
+		t.Helper()
+		index++
+		results := make([]sm.Result, 1)
+		if err := s.Update(ctx, []sm.Entry{{Index: index, Cmd: cmd}}, results); err != nil {
+			t.Fatalf("Update %d: %v", index, err)
+		}
+		return results[0]
+	}
+
+	src, _ := open(&pebble.Options{FS: vfs.NewMem()})
+	id := int64(apply(src, must(protocol.EncodeLeaseGrant(45))).Value)
+	if id == 0 {
+		t.Fatal("lease grant returned no lease ID")
+	}
+	apply(src, must(protocol.EncodeMVCCPut([]byte("svc/registration"), []byte("a"), id)))
+	apply(src, must(protocol.EncodeAuditAppend("acme", fixedAuditEvent("acme"))))
+	apply(src, must(protocol.EncodeAuditAppend("acme", fixedAuditEvent("acme"))))
+	wantEvents, err := src.AuditChain().Query(pebbleStorage.NewFromDB(src.db, true), "acme", audit.Filter{Limit: 100})
+	if err != nil || len(wantEvents.Events) != 2 {
+		t.Fatalf("source audit query = %d events, %v; want 2", len(wantEvents.Events), err)
+	}
+	want := snapshotOf(t, src)
+
+	var gate quiesce.Gate
+	dst, dstLessor := open(&pebble.Options{FS: &heldWALFS{FS: vfs.NewMem(), gate: &gate}})
+	if dstLessor.Has(id) {
+		t.Fatalf("the destination holds lease %d before recovery: the restore check below would be vacuous", id)
+	}
+
+	cleared := make(chan struct{})
+	resume := make(chan struct{})
+	recoverClearedHook = func() {
+		cleared <- struct{}{}
+		<-resume
+	}
+	defer func() { recoverClearedHook = nil }()
+
+	recovered := make(chan error, 1)
+	go func() {
+		recovered <- dst.RecoverFromSnapshot(ctx, bytes.NewReader(want), nil)
+	}()
+	select {
+	case <-cleared:
+	case err := <-recovered:
+		t.Fatalf("RecoverFromSnapshot returned %v without clearing the old data", err)
+	}
+
+	gate.Close()
+	var timeout *quiesce.DrainTimeoutError
+	if err := gate.Drain(time.Millisecond); !errors.As(err, &timeout) {
+		t.Fatalf("Drain mid-recovery = %v; want a DrainTimeoutError", err)
+	}
+	drained := make(chan error, 1)
+	go func() { drained <- gate.Drain(time.Minute) }()
+	close(resume)
+	if err := <-recovered; err != nil {
+		t.Fatalf("RecoverFromSnapshot under a closed gate: %v", err)
+	}
+	if err := <-drained; err != nil {
+		t.Fatalf("Drain after recovery = %v", err)
+	}
+	gate.Reopen()
+
+	got := dstLessor.Lookup(id)
+	if got == nil || got.GrantedTTL != 45 {
+		t.Fatalf("lease %d after recovery = %+v; want the snapshot's lease with granted TTL 45", id, got)
+	}
+	if bound := dstLessor.LeaseOf([]byte("svc/registration")); bound != id {
+		t.Fatalf("svc/registration bound to lease %d after recovery; want %d", bound, id)
+	}
+	page, err := dst.AuditChain().Query(pebbleStorage.NewFromDB(dst.db, true), "acme", audit.Filter{Limit: 100})
+	if err != nil {
+		t.Fatalf("audit query after recovery: %v", err)
+	}
+	if len(page.Events) != len(wantEvents.Events) {
+		t.Fatalf("audit events after recovery = %d; want %d from the snapshot", len(page.Events), len(wantEvents.Events))
+	}
+	for i := range page.Events {
+		if page.Events[i].PrevHash != wantEvents.Events[i].PrevHash {
+			t.Fatalf("audit event %d PrevHash = %q after recovery; want %q", i, page.Events[i].PrevHash, wantEvents.Events[i].PrevHash)
+		}
+	}
+	// The restored chain takes the next append after the snapshot's records.
+	apply(dst, must(protocol.EncodeAuditAppend("acme", fixedAuditEvent("acme"))))
+	next, err := dst.AuditChain().Query(pebbleStorage.NewFromDB(dst.db, true), "acme", audit.Filter{Limit: 100})
+	if err != nil || len(next.Events) != 3 {
+		t.Fatalf("audit query after a post-recovery append = %d events, %v; want 3", len(next.Events), err)
 	}
 }
 
