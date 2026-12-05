@@ -273,6 +273,7 @@ import type {
 } from './types.js';
 import type { AuditFilter, AuditPage, AuditVerifyResult, ChainContinuityResult } from './audit.js';
 import { NotImplementedError } from './errors.js';
+import { sqlSchemaMethods } from './sql-schema.js';
 import {
     createGroupWire,
     groupFromWire,
@@ -1523,11 +1524,10 @@ export class WailsClient implements Client {
     /** @inheritdoc */
     get sql(): SQLClient {
         const b = wrapBindings(getBindings().main.SQLBinding);
-        return {
-            query: async (query: string, database: string): Promise<SQLQueryResult> => {
-                return b.Execute(query, database) as Promise<SQLQueryResult>;
-            },
+        const query = async (query: string, database: string): Promise<SQLQueryResult> => {
+            return b.Execute(query, database) as Promise<SQLQueryResult>;
         };
+        return { query, ...sqlSchemaMethods(query) };
     }
 
     // -----------------------------------------------------------------------
