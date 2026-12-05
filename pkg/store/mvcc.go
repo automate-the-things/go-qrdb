@@ -377,14 +377,14 @@ func (s *MVCCStateMachine) Update(_ context.Context, entries []sm.Entry, results
 			return &NotOpenError{}
 		}
 		seq := s.applySeq.Add(1)
-		staged, applyErr := s.commitAdmitted(entries, results, admErr)
+		staged, applyErr := s.commitAdmitted(entries, results, adm, admErr)
 		if updateCommittedHook != nil {
 			updateCommittedHook()
 		}
 		return s.finishUpdate(seq, staged, applyErr, adm)
 	}
 	seq := s.applySeq.Add(1)
-	staged, applyErr := s.commitAdmitted(entries, results, admErr)
+	staged, applyErr := s.commitAdmitted(entries, results, adm, admErr)
 	s.mu.RUnlock()
 	if updateCommittedHook != nil {
 		updateCommittedHook()
@@ -405,11 +405,11 @@ var updateUnlockedHook func(*MVCCStateMachine)
 
 // commitAdmitted commits the batch unless its admission was refused, which
 // is the batch's write failure.
-func (s *MVCCStateMachine) commitAdmitted(entries []sm.Entry, results []sm.Result, admErr error) (committedBatch, error) {
+func (s *MVCCStateMachine) commitAdmitted(entries []sm.Entry, results []sm.Result, adm *pebbleStorage.Admission, admErr error) (committedBatch, error) {
 	if admErr != nil {
 		return committedBatch{}, &WriteError{Err: admErr}
 	}
-	return s.commit(entries, results)
+	return s.commit(entries, results, adm)
 }
 
 // closeSeals closes the seal watch of an Open that fails, unregistering its
@@ -553,8 +553,9 @@ func (s *MVCCStateMachine) publish(b committedBatch, adm *pebbleStorage.Admissio
 
 // commit applies entries in one batch and commits it; Update holds s.mu for
 // reading.
-func (s *MVCCStateMachine) commit(entries []sm.Entry, results []sm.Result) (committedBatch, error) {
-	batch := s.storage.Batch()
+func (s *MVCCStateMachine) commit(entries []sm.Entry, results []sm.Result, adm *pebbleStorage.Admission) (committedBatch, error) {
+	// The batch stages, reads and commits under the update's admission.
+	batch := admittedView(s.storage, adm).Batch()
 	defer func() { _ = batch.Close() }()
 
 	notifications, vectorEffects, err := s.engine.UpdateEntries(batch, entries, results)

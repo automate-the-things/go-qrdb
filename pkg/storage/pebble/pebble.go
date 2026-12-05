@@ -202,6 +202,14 @@ func (s *PebbleStorage) apply(opts []Option) *PebbleStorage {
 // full memtable rotates to. An admitted write holds the store's quiesce lease
 // until it returns, so a Seal waits for it before the key leaves memory.
 func (s *PebbleStorage) durably(synced bool, write func(*pebble.WriteOptions) error) error {
+	// An admitted view writes under the admission it was opened with while
+	// that admission is live: its owner already holds the drain.
+	if a := s.adm; a.live() && a.watch() == s.seals {
+		if err := a.Readable(); err != nil {
+			return err
+		}
+		return s.writeAdmitted(synced, write)
+	}
 	adm, err := s.seals.Admit()
 	if err != nil {
 		return err
