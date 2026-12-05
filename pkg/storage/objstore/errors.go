@@ -42,6 +42,20 @@ func (e *InvalidRemoteError) Error() string {
 	return "objstore: invalid remote storage (" + e.Reason + "): prefix " + strconv.Quote(e.Prefix)
 }
 
+// MissingRootSettingError refuses a filesystem provider configuration that
+// names no root path: an empty root would resolve to the working directory.
+type MissingRootSettingError struct {
+	// Provider is the filesystem provider, e.g. "local".
+	Provider string
+	// Setting is the settings key that must name the root.
+	Setting string
+}
+
+func (e *MissingRootSettingError) Error() string {
+	return "objstore: provider " + strconv.Quote(e.Provider) + " needs a non-empty " +
+		strconv.Quote(e.Setting) + " setting"
+}
+
 // InvalidCachedRemoteError indicates NewCachedRemote was given a nil inner
 // storage or an empty cache directory.
 type InvalidCachedRemoteError struct {

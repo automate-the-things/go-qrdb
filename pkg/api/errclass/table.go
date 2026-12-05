@@ -553,6 +553,9 @@ var databaseRules = []rule{
 	// configuration refuses the backend for as long as it is seal-enabled,
 	// which the caller cannot change -- not a fault of the server.
 	as(&database.SealedNodeBackendError{}, FailedPrecondition),
+	// A database on a single-writer backend (objstore) that this node is not
+	// the writer for: a deployment precondition, not a server fault.
+	as(&database.SingleWriterBackendError{}, FailedPrecondition),
 	// A per-database barrier requested where it would not wrap the store the
 	// database is served from. The caller cannot change a database's backend
 	// or data_dir, so this is the configuration refusing the feature, as
