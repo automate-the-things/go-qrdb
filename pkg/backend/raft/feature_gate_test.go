@@ -217,14 +217,23 @@ func TestHostAdapter_AdmitReplica(t *testing.T) {
 	assert.NoError(t, ungated.AdmitReplica(7, "old:1"))
 
 	gate := gateOver(t, groups{
-		1: {ConfigChangeID: 1, Replicas: map[uint64]string{1: "n1"}},
+		1: {ConfigChangeID: 1, Replicas: map[uint64]string{1: "n1", 2: "old:2"}},
 		7: {ConfigChangeID: 1, Replicas: map[uint64]string{9: "n1"}},
 	})
 	a := NewWithInner(nil, &mockQuicraftHost{})
 	WithFeatureGate(gate)(a)
+
+	// A non-member that announces no release is refused before its
+	// features are judged.
+	var unannounced *featuregate.UnannouncedCandidateError
+	require.ErrorAs(t, a.AdmitReplica(7, "old:1"), &unannounced)
+	assert.Equal(t, featuregate.UnannouncedCandidateError{ShardID: 7, Address: "old:1"}, *unannounced)
+
+	// A committed system-shard member with nothing live is judged by
+	// features alone, and refused for one the group uses.
 	var refused *featuregate.UnsupportedReplicaError
-	require.ErrorAs(t, a.AdmitReplica(7, "old:1"), &refused)
-	assert.Equal(t, "old:1", refused.Address)
+	require.ErrorAs(t, a.AdmitReplica(7, "old:2"), &refused)
+	assert.Equal(t, "old:2", refused.Address)
 	assert.NoError(t, a.AdmitReplica(7, "n1"))
 }
 
@@ -235,7 +244,7 @@ func TestHostAdapter_AdmitReplicaAt(t *testing.T) {
 	assert.Zero(t, id)
 
 	gate := gateOver(t, groups{
-		1: {ConfigChangeID: 1, Replicas: map[uint64]string{1: "n1"}},
+		1: {ConfigChangeID: 1, Replicas: map[uint64]string{1: "n1", 2: "old:2"}},
 		7: {ConfigChangeID: 1, Replicas: map[uint64]string{9: "n1"}},
 	})
 	a := NewWithInner(nil, &mockQuicraftHost{})
@@ -249,10 +258,16 @@ func TestHostAdapter_AdmitReplicaAt(t *testing.T) {
 		assert.Equal(t, wantID, id, "shard %d", shard)
 	}
 
-	var refused *featuregate.UnsupportedReplicaError
+	var unannounced *featuregate.UnannouncedCandidateError
 	id, err = a.AdmitReplicaAt(7, "old:1")
+	require.ErrorAs(t, err, &unannounced)
+	assert.Equal(t, "old:1", unannounced.Address)
+	assert.Zero(t, id)
+
+	var refused *featuregate.UnsupportedReplicaError
+	id, err = a.AdmitReplicaAt(7, "old:2")
 	require.ErrorAs(t, err, &refused)
-	assert.Equal(t, "old:1", refused.Address)
+	assert.Equal(t, "old:2", refused.Address)
 	assert.Zero(t, id)
 
 	// CheckConfigBinding delegates to the gate; an ungated adapter binds
