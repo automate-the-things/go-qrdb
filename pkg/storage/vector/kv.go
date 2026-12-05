@@ -879,6 +879,17 @@ func (s *KVVectorStorage) ListNamespaces(ctx context.Context) ([]NamespaceInfo, 
 	if err != nil {
 		return nil, err
 	}
+	// The record holds the count it was created with; each entry reports
+	// the vectors stored when it is read, as GetNamespaceInfo does. The
+	// stats are read after the scan, never inside its callback.
+	for i := range results {
+		stats, err := s.stats(ctx, results[i].Name)
+		if err != nil {
+			return nil, err
+		}
+		results[i].VectorCount = stats.Count
+		results[i].StorageBytes = int64(stats.SizeBytes) //nolint:gosec // G115: size bounded by the store
+	}
 	return results, nil
 }
 
