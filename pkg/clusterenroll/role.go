@@ -210,7 +210,11 @@ func (e *IncompleteFirstNodeMaterialError) Error() string {
 // BootstrapWriteError is an alias of clustertls.WriteError and stopped
 // matching (caught by TestRunStart_CACertMkdirAllError).
 func persistRole(dataDir string, r Role) error {
-	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+	// securefile.MkdirAll, NOT os.MkdirAll: on a first boot persistRole
+	// creates the data dir, and a directory never synced into its parent can
+	// vanish in a power loss with the role file the rename below made durable
+	// inside it.
+	if err := securefile.MkdirAll(dataDir, 0o700); err != nil {
 		return &clustertls.WriteError{Path: dataDir, Err: err}
 	}
 	// securefile.WriteFileAtomic, NOT os.WriteFile. os.WriteFile opens with
