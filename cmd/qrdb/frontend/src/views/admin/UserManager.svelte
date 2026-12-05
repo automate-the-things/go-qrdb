@@ -45,6 +45,9 @@
   let searching: boolean = $state(false);
   let thumbprintNotFound: boolean = $state(false);
   let lookupQuery: string = $state("");
+  /** Which index the lookup searches. Chosen explicitly: a username may
+   * itself contain an "@" and differ from the account's email. */
+  let lookupBy: "username" | "email" = $state("username");
   let lookingUp: boolean = $state(false);
   /** The not-found message for the last username/email lookup, or "". */
   let lookupNotFound: string = $state("");
@@ -169,14 +172,14 @@
     }
   }
 
-  /** Looks a user up by username, or by email when the query holds an "@",
-   * within the tenant filter (empty = the server's default tenant), and
-   * opens it. */
+  /** Looks a user up by username or by email, as the "Find by" selector
+   * says, within the tenant filter (empty = the server's default tenant),
+   * and opens it. */
   async function handleUserLookup(event: SubmitEvent): Promise<void> {
     event.preventDefault();
     const query = lookupQuery.trim();
     if (query === "") return;
-    const byEmail = query.includes("@");
+    const byEmail = lookupBy === "email";
     const tenant = filterTenantId || undefined;
     try {
       lookingUp = true;
@@ -253,6 +256,19 @@
       data-testid="user-lookup"
       onsubmit={(e) => void handleUserLookup(e)}
     >
+      <label class="form-control w-40" for="user-lookup-by">
+        <div class="label"><span class="label-text font-semibold">Find by</span></div>
+        <select
+          id="user-lookup-by"
+          class="select select-bordered select-sm w-full"
+          data-testid="user-lookup-by"
+          bind:value={lookupBy}
+          onchange={() => (lookupNotFound = "")}
+        >
+          <option value="username">Username</option>
+          <option value="email">Email</option>
+        </select>
+      </label>
       <label class="form-control grow">
         <div class="label">
           <span class="label-text font-semibold">Find user by username or email</span>
@@ -260,7 +276,7 @@
         <input
           type="text"
           class="input input-bordered input-sm w-full"
-          placeholder="Username, or an email address"
+          placeholder={lookupBy === "email" ? "Email address" : "Username"}
           data-testid="user-lookup-input"
           bind:value={lookupQuery}
           oninput={() => (lookupNotFound = "")}
