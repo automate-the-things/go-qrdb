@@ -73,8 +73,9 @@ var goTestsReadingTypeScript = map[string][]string{
 		"sdk/typescript/src/rest.ts",
 		"cmd/qrdb/frontend/e2e/fixtures/wails-mock.ts",
 	},
-	"cmd/qrdb/bindings_users_test.go":  {"sdk/typescript/src/wails.ts"},
-	"cmd/qrdb/bindings_groups_test.go": {"sdk/typescript/src/wails.ts"},
+	"cmd/qrdb/bindings_users_test.go":        {"sdk/typescript/src/wails.ts"},
+	"cmd/qrdb/bindings_groups_test.go":       {"sdk/typescript/src/wails.ts"},
+	"cmd/qrdb/bindings_auth_factors_test.go": {"sdk/typescript/src/wails.ts"},
 	"pkg/api/rest/database_info_wire_contract_test.go": {
 		"sdk/typescript/test/fixtures/rest-database-info.json",
 	},
