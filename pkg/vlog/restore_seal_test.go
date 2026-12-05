@@ -67,3 +67,62 @@ func TestRestoreLogs_SealAcrossKeyCopyIsAReadFailure(t *testing.T) {
 		t.Fatalf("restoreLogs error = %v, want *TableReadError wrapping the seal", err)
 	}
 }
+
+// scribblingReader hands out iterators that hold the storage.Iterator
+// contract to its letter: Key and Value return slices the iterator reuses, so
+// Value overwrites the last key it returned and Error the last value.
+type scribblingReader struct {
+	storage.Storage
+}
+
+func (r scribblingReader) NewIterator(opts *storage.IteratorOptions) storage.Iterator {
+	return &scribblingIterator{Iterator: r.Storage.NewIterator(opts)}
+}
+
+type scribblingIterator struct {
+	storage.Iterator
+	key, val []byte
+}
+
+func (it *scribblingIterator) Key() []byte {
+	it.key = append(it.key[:0], it.Iterator.Key()...)
+	return it.key
+}
+
+func (it *scribblingIterator) Value() []byte {
+	for i := range it.key {
+		it.key[i] = 0xFF
+	}
+	it.val = append(it.val[:0], it.Iterator.Value()...)
+	return it.val
+}
+
+func (it *scribblingIterator) Error() error {
+	for i := range it.val {
+		it.val[i] = 0xFF
+	}
+	return it.Iterator.Error()
+}
+
+// Restore copies a head's key before it reads the value, and the value before
+// any later iterator call, so an iterator that reuses its slices restores the
+// same heads (Codex round 9 finding 13, #1804).
+func TestChain_Restore_CopiesKeyAndValueBeforeLaterIteratorCalls(t *testing.T) {
+	store := memory.NewStorage()
+	if _, err := NewChain().Append(store, "acme", fixedRecord(0)); err != nil {
+		t.Fatalf("Append: %v", err)
+	}
+	want := NewChain()
+	if err := want.Restore(store); err != nil {
+		t.Fatalf("Restore: %v", err)
+	}
+	got := NewChain()
+	if err := got.Restore(scribblingReader{store}); err != nil {
+		t.Fatalf("Restore through a slice-reusing iterator: %v", err)
+	}
+	ws, wl, wd := want.Head("acme")
+	gs, gl, gd := got.Head("acme")
+	if ws != gs || wl != gl || wd != gd || ws == 0 {
+		t.Fatalf("Head(acme) = %d/%d/%x, want %d/%d/%x", gs, gl, gd, ws, wl, wd)
+	}
+}
