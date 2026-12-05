@@ -395,13 +395,15 @@ func (w *SealWatch) observe(err error) bool {
 		w.suppressed++
 		return true
 	}
-	// Publish the cause before logging, so a read refuses at once even
-	// while a slow logger blocks; wake waiters only after the log line, so
-	// a Flush the announcement wakes returns with the episode logged.
+	// Publish the cause and begin the episode together, before logging: a
+	// read refuses and a Flush waiting on the episode returns its cause at
+	// once, even while a slow logger blocks. A waiter woken by the close
+	// reads the cause written just before it, so none runs ahead of the
+	// cause, and none waits behind the log line.
 	w.episode.cause = err
 	w.cause.Store(&SealedError{Err: err})
-	w.logger.Errorf("background error: %s; flushes and compactions stop until the barrier is unsealed", err)
 	close(w.episode.c)
+	w.logger.Errorf("background error: %s; flushes and compactions stop until the barrier is unsealed", err)
 	return true
 }
 
