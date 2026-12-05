@@ -3581,6 +3581,34 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
             return { events, total: events.length };
           },
         },
+        EmbeddingBinding: {
+          Embed: async (r: { texts: string[]; model?: string }) => {
+            maybeReject("EmbeddingBinding.Embed");
+            return {
+              embeddings: r.texts.map((t, i) => [t.length / 10, -0.5, i]),
+              model: r.model || "mock-embed-small",
+              cached: false,
+              usage: { prompt_tokens: r.texts.length, total_tokens: r.texts.length },
+            };
+          },
+          BatchEmbed: async (r: { texts: string[]; model?: string }) => {
+            maybeReject("EmbeddingBinding.BatchEmbed");
+            return {
+              embeddings: r.texts.map((t, i) => [t.length / 10, -0.5, i]),
+              model: r.model || "mock-embed-small",
+              usage: { prompt_tokens: r.texts.length, total_tokens: r.texts.length },
+            };
+          },
+          ListModels: async (_provider: string) => {
+            maybeReject("EmbeddingBinding.ListModels");
+            return {
+              models: [
+                { name: "mock-embed-small", dimensions: 3, max_tokens: 512 },
+                { name: "mock-embed-large", dimensions: 3, max_tokens: 2048 },
+              ],
+            };
+          },
+        },
         VlogBinding: (() => {
           // Every VlogBinding method takes the database first; logs are
           // kept per database, as the registry scopes them.

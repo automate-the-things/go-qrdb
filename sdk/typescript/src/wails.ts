@@ -271,6 +271,11 @@ import type {
     TenantRekeyStartRequest,
     CredentialVersionInfo,
     CredentialRotateResult,
+    EmbedRequest,
+    EmbedResponse,
+    BatchEmbedRequest,
+    BatchEmbedResponse,
+    ListEmbeddingModelsResponse,
 } from './types.js';
 import type { AuditFilter, AuditPage, AuditVerifyResult, ChainContinuityResult } from './audit.js';
 import { NotImplementedError } from './errors.js';
@@ -448,6 +453,7 @@ interface WailsBindings {
         AuditBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
         VolumePoolBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
         VlogBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
+            EmbeddingBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
         ConnectionManagerBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
     };
 }
@@ -1912,7 +1918,16 @@ export class WailsClient implements Client {
 
     /** @inheritdoc */
     get embedding(): EmbeddingClient {
-        throw new NotImplementedError('embedding');
+        // The embedding service is node-wide: no EmbeddingBinding method
+        // takes a database, so calls are not scoped to the active one.
+        const b = wrapBindings(getBindings().main.EmbeddingBinding);
+        return {
+            embed: async (req: EmbedRequest) => b.Embed(toSnake(req)) as Promise<EmbedResponse>,
+            batchEmbed: async (req: BatchEmbedRequest) =>
+                b.BatchEmbed(toSnake(req)) as Promise<BatchEmbedResponse>,
+            listModels: async (provider?: string) =>
+                b.ListModels(provider ?? '') as Promise<ListEmbeddingModelsResponse>,
+        };
     }
 
     // -----------------------------------------------------------------------
