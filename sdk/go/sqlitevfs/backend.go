@@ -23,16 +23,52 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/sqlitevfs"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest"
 )
 
 // NewBackend returns the SQLite page store's Backend over a Go SDK client's
 // MVCC and transaction services. A nil client is refused with
-// sqlitevfs.ErrNilBackend.
+// sqlitevfs.ErrNilBackend, and a REST or MCP client with
+// *UnsupportedTransportError.
 func NewBackend(mvcc transport.MVCCClient, txn transport.TransactionClient) (*sqlitevfs.ServiceBackend, error) {
 	if mvcc == nil || txn == nil {
 		return nil, sqlitevfs.ErrNilBackend
 	}
+	for _, c := range []any{mvcc, txn} {
+		if name := textTransport(c); name != "" {
+			return nil, &UnsupportedTransportError{Transport: name}
+		}
+	}
 	return sqlitevfs.NewServiceBackend(kvAdapter{c: mvcc}, txnAdapter{c: txn})
+}
+
+// UnsupportedTransportError is NewBackend's refusal of a client whose wire
+// cannot carry raw bytes. REST and MCP carry transaction keys, range bounds
+// and values as JSON text, which rewrites every byte sequence that is not
+// valid UTF-8, so a page written through them would read back different. The
+// refusal comes before any page I/O; use the gRPC, Unix, QUIC or embedded
+// transport.
+type UnsupportedTransportError struct {
+	// Transport names the refused transport: "rest" or "mcp".
+	Transport string
+}
+
+// Error implements error.
+func (e *UnsupportedTransportError) Error() string {
+	return "sqlitevfs: the " + e.Transport + " transport cannot carry raw page bytes; use grpc, unix, quic or embedded"
+}
+
+// textTransport names the transport c is when its wire carries bytes as
+// text, and returns "" for a transport that carries raw bytes.
+func textTransport(c any) string {
+	switch c.(type) {
+	case *rest.Transport:
+		return "rest"
+	case *mcp.Transport:
+		return "mcp"
+	}
+	return ""
 }
 
 // kvAdapter is a transport.MVCCClient as a sqlitevfs.ServiceKV.
