@@ -147,6 +147,49 @@ func TestClose_RefusesACallThatPassedTheClosedCheckBeforeClose(t *testing.T) {
 	assert.False(t, cs.usedAfterFree.Load(), "the read never reached the released provider")
 }
 
+// SettlePending takes the same lifetime lease as every other provider call:
+// a settle that passed the first closed check when Close runs is refused by
+// the recheck and never reads the journal of a released provider.
+func TestClose_SettlePendingHoldsTheLifetimeLease(t *testing.T) {
+	e, cs := newClosingEngine(t)
+	gap := make(chan struct{})
+	resume := make(chan struct{})
+	e.beforeEnter = func() {
+		close(gap)
+		<-resume
+	}
+
+	settled := make(chan error, 1)
+	go func() { settled <- e.SettlePending() }()
+	<-gap // the settle passed the first closed check and has not entered
+
+	require.NoError(t, e.Close())
+	assert.Equal(t, int32(1), cs.closes.Load())
+
+	close(resume)
+	var closedErr *storage.ClosedError
+	require.ErrorAs(t, <-settled, &closedErr, "the recheck refuses the settle")
+	assert.False(t, cs.usedAfterFree.Load(), "the settle never reached the released provider")
+}
+
+// The owner-only wrapper (WithOwnerOnlyTree) forwards Close to the provider
+// it wraps, so shutdown and a failed open release the local providers too.
+func TestClose_OwnerOnlyWrapperReleasesItsProvider(t *testing.T) {
+	data, journal := newClosingStore(), newClosingStore()
+	e := &Engine{
+		store:    &ownerOnlyStore{Storage: data, root: t.TempDir()},
+		journal:  &ownerOnlyStore{Storage: journal, root: t.TempDir()},
+		provider: "local",
+	}
+	require.NoError(t, e.Close())
+	assert.Equal(t, int32(1), data.closes.Load(), "the data provider is released")
+	assert.Equal(t, int32(1), journal.closes.Load(), "the journal provider is released")
+
+	other := newClosingStore()
+	require.NoError(t, closeStores(&ownerOnlyStore{Storage: other}))
+	assert.Equal(t, int32(1), other.closes.Load(), "closeStores reaches a wrapped provider")
+}
+
 func TestClose_EveryCallWaitsAndIsRefusedAfter(t *testing.T) {
 	e, cs := newClosingEngine(t)
 	require.NoError(t, e.Close())

@@ -100,6 +100,9 @@ func canonicalNamespace(provider string, settings map[string]string) (map[string
 	if !walked {
 		return settings, nil
 	}
+	if settings[rootSetting] == "" {
+		return nil, &MissingRootSettingError{Provider: provider, Setting: rootSetting}
+	}
 	abs, err := filepath.Abs(settings[rootSetting])
 	if err != nil {
 		return nil, err
@@ -366,9 +369,11 @@ func (e *Engine) settlePendingJournal() error {
 // guards next reads the state its own write will land on. Lock order is
 // journalMu then writeMu, as for every write.
 func (e *Engine) SettlePending() error {
-	if e.closed.Load() {
-		return &storage.ClosedError{}
+	leave, err := e.enter()
+	if err != nil {
+		return err
 	}
+	defer leave()
 	return e.settlePendingJournal()
 }
 
