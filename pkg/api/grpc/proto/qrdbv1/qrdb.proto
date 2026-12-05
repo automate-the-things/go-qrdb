@@ -3451,6 +3451,11 @@ message ActivateWithCertBindingRequest {
     uint64 user_id = 1;
     string thumbprint = 2;
     int64 not_after_unix = 3;
+    // tenant_id names the tenant whose record this is, for the platform
+    // operator's access to another tenant's identity records (admitted under
+    // that tenant's isolation policy, audited in both trails). Empty is the
+    // caller's own tenant.
+    string tenant_id = 4;
 }
 
 // UpdateUserProtoRequest applies partial updates to an existing user.
@@ -3537,6 +3542,11 @@ message EnableUserRequest {
 // ActivatePendingRequest activates a pending account.
 message ActivatePendingRequest {
     uint64 user_id = 1;
+    // tenant_id names the tenant whose record this is, for the platform
+    // operator's access to another tenant's identity records (admitted under
+    // that tenant's isolation policy, audited in both trails). Empty is the
+    // caller's own tenant.
+    string tenant_id = 2;
 }
 
 // DisableUserRequest deactivates a user account.

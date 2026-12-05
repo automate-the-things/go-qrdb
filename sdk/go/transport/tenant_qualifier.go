@@ -50,16 +50,16 @@ func TenantUnaryClientInterceptor() grpc.UnaryClientInterceptor {
 }
 
 // isIdentityMethod reports whether the gRPC full method name is a user,
-// role or certificate-binding operation, the only calls the tenant
-// qualifier targets (as on REST, QUIC and MCP). The certificate-binding
-// operations are matched by exact name: IssueCert, EnrollCert and the other
+// role, certificate-binding or account-activation operation, the only calls
+// the tenant qualifier targets (as on REST, QUIC and MCP). The
+// certificate-binding and activation operations are matched by exact name: IssueCert, EnrollCert and the other
 // certificate calls are not identity operations. Every other request with a
 // tenant_id field, such as a barrier call where an empty tenant_id names
 // the system barrier, keeps the tenant its caller set.
 func isIdentityMethod(fullMethod string) bool {
 	name := fullMethod[strings.LastIndex(fullMethod, "/")+1:]
 	switch name {
-	case "AddCertBinding", "RemoveCertBinding":
+	case "AddCertBinding", "RemoveCertBinding", "ActivatePending", "ActivateWithCertBinding":
 		return true
 	}
 	return strings.Contains(name, "User") || strings.Contains(name, "Role")
