@@ -21,7 +21,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
-	"github.com/jeremyhahn/go-qrdb/pkg/group"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 )
@@ -32,12 +31,6 @@ type teardownTenants struct{ revokerSink }
 
 func (*teardownTenants) GetTenant(context.Context, string) (*tenant.TenantInfo, error) {
 	return nil, tenant.ErrTenantNotFound
-}
-
-type noGroups struct{}
-
-func (noGroups) GetGroup(context.Context, string) (*group.Group, error) {
-	return nil, nil
 }
 
 // TestBuildAuthMiddleware_WiresCredentialTeardown proves the auth chain hands
