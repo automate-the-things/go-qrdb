@@ -302,6 +302,12 @@ func (r *restServiceRegistry) resolve(tenantID, db string) (*DatabaseServices, e
 	if err := r.refuseSealedRecord(managed.db, tenantID, db); err != nil {
 		return nil, err
 	}
+	// A record this node does not serve was registered without its store
+	// (database.Database.OpenRefusal): refused here, ahead of every store
+	// below, so no request reaches its provider.
+	if err := refuseUnservedDatabase(managed.db); err != nil {
+		return nil, err
+	}
 
 	// A `backend: objstore` database is served from its own store whatever
 	// the tenant's isolation (servesFromNodeLocalStore): its data is the
@@ -599,7 +605,27 @@ func (r *restServiceRegistry) StreamRefusal(tenantID, db string) error {
 			}
 		}
 	}
-	return r.refuseSealedDatabase(tenantID, db)
+	dbase, ok := r.ownedDatabase(tenantID, db)
+	if !ok {
+		return nil
+	}
+	if err := refuseUnservedDatabase(dbase); err != nil {
+		return err
+	}
+	return r.refuseSealedRecord(dbase, tenantID, db)
+}
+
+// refuseUnservedDatabase returns the refusal a database was registered with
+// instead of an open store (database.Database.OpenRefusal): a catalog record
+// whose backend this node does not serve. resolve checks it ahead of every
+// store, and StreamRefusal ahead of every stream, so a request or a stream to
+// such a database is refused before any store is resolved or opened. A nil
+// record (no manager, no such database) is not refused here.
+func refuseUnservedDatabase(dbase *database.Database) error {
+	if dbase == nil {
+		return nil
+	}
+	return dbase.OpenRefusal()
 }
 
 // refuseSealedDatabase returns a *service.BarrierSealedError naming db when

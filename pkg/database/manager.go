@@ -728,11 +728,16 @@ func (m *Manager) openMeta(key dbKey, meta DatabaseMeta) (*Database, error) {
 	if m.sealedNode && cfg.Backend == BackendObjstore {
 		return nil, &SealedNodeBackendError{Name: name, Backend: cfg.Backend}
 	}
-	if err := m.singleWriterRefusal(name, cfg.Backend, meta.OwnerNode); err != nil {
-		return nil, err
-	}
 	if err := m.validateDataDir(key.tenant, name, meta.DataDir); err != nil {
 		return nil, err
+	}
+	// A record this node does not serve -- an object-storage database with
+	// no owning node, on a clustered node -- is registered without opening
+	// its store, so it is listed and stays droppable, and every request to
+	// it is refused (registerRefused). Returning the refusal instead would
+	// leave a record no node lists or drops, and its objects with it.
+	if refusal := m.singleWriterRefusal(name, cfg.Backend, meta.OwnerNode); refusal != nil {
+		return m.registerRefused(key, cfg, dataDir, meta, refusal), nil
 	}
 
 	// Open storage backend via factory.
@@ -840,12 +845,50 @@ func (m *Manager) registerUnopenedDrop(key dbKey, cfg DatabaseConfig, dataDir st
 	return db
 }
 
-// unopenedBackend is the backend of a database registered without one
-// (registerUnopenedDrop): every call is refused with *NotOpenError, and Close
-// has nothing to release.
-type unopenedBackend struct{ name string }
+// registerRefused registers a catalog record whose backend this node does not
+// serve, with refusal, without opening its store: no provider or file of the
+// database is touched. The database is listed with StatusError and
+// Database.OpenRefusal, every call on its backend returns the refusal, and
+// the server's request resolver refuses it before any store is resolved. It
+// stays droppable: Drop reclaims its objects by opening the store through the
+// factory (reclaimDatabaseObjects), as for any object-storage database whose
+// backend is not open, and releases its namespace through the release ledger
+// (recordRelease, ReleaseOwner, forgetRelease). A record fenced by a drop
+// stays fenced, so only a retry of that drop follows it.
+func (m *Manager) registerRefused(key dbKey, cfg DatabaseConfig, dataDir string, meta DatabaseMeta, refusal error) *Database {
+	db := NewDatabase(cfg, unopenedBackend{name: key.name, refusal: refusal}, dataDir)
+	db.openRefusal = refusal
+	db.SetStatus(StatusError)
+	if meta.Dropping {
+		db.SetDropping(true)
+	}
+	db.incarnation = meta.Incarnation
+	db.ownerNode = meta.OwnerNode
+	if actual, loaded := m.databases.LoadOrStore(key, db); loaded {
+		return actual.(*Database) //nolint:errcheck // type assertion on a value this container only ever holds
+	}
+	m.logger.Warn("database registered without its store: this node does not serve its backend; requests are refused and it can be dropped",
+		slog.String("tenant", key.tenant),
+		slog.String("name", key.name),
+		slog.String("error", refusal.Error()))
+	return db
+}
 
-func (b unopenedBackend) refuse() error { return &NotOpenError{Name: b.name} }
+// unopenedBackend is the backend of a database registered without one
+// (registerUnopenedDrop, registerRefused): every call is refused -- with the
+// refusal the database was registered with, or *NotOpenError -- and Close has
+// nothing to release.
+type unopenedBackend struct {
+	name    string
+	refusal error
+}
+
+func (b unopenedBackend) refuse() error {
+	if b.refusal != nil {
+		return b.refusal
+	}
+	return &NotOpenError{Name: b.name}
+}
 
 func (b unopenedBackend) Get(context.Context, []byte) ([]byte, error) { return nil, b.refuse() }
 func (b unopenedBackend) Put(context.Context, []byte, []byte) error   { return b.refuse() }
