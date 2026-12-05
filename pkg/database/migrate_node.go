@@ -397,7 +397,9 @@ func syncFile(path string) error {
 	if err != nil {
 		return err
 	}
-	err = f.Sync()
+	// fsync.File, not f.Sync: the power-loss harness keeps only the bytes it
+	// sees synced, and a raw Sync would leave the swapped-in copy empty there.
+	err = fsync.File(f)
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}

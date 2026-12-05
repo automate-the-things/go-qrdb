@@ -96,6 +96,11 @@ func TestHelperProcess_MigrateEncryptionCrash(t *testing.T) {
 	if root == "" || err != nil {
 		t.Fatalf("helper: %s/%s not set", migrateCrashRootEnvVar, migrateCrashCutEnvVar)
 	}
+	// The data dir exists before the recorder starts, as a provisioned
+	// directory does: the test is about the stores the node creates in it.
+	if err := os.MkdirAll(filepath.Join(root, "data"), 0o700); err != nil {
+		t.Fatalf("helper: %v", err)
+	}
 	r := powerloss.New(t, root, os.Getenv(migrateCrashImageEnvVar))
 
 	n, err := NewStandaloneNode(ctx, migrateCrashConfig(filepath.Join(root, "data")), nil)
@@ -109,6 +114,14 @@ func TestHelperProcess_MigrateEncryptionCrash(t *testing.T) {
 		}
 	}
 
+	// Make the pre-migration state durable, as a node that has been running a
+	// while is: node bootstrap does not dir-sync the store directories it
+	// creates in the data dir (pebble/, vector/) nor fsync .qrdb-run-mode, so
+	// without this a power cut drops those stores whatever the migration does.
+	// That gap belongs to bootstrap, not to the migration under test here.
+	if err := database.SyncStoreTree(filepath.Join(root, "data")); err != nil {
+		t.Fatalf("helper: sync pre-migration state: %v", err)
+	}
 	before := r.Syncs()
 	if cut > 0 {
 		r.CutAfter(before+cut, func() {
