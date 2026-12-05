@@ -363,6 +363,12 @@ func (s *MVCCStateMachine) Update(_ context.Context, entries []sm.Entry, results
 	// refusing it and leaving a durable batch unpublished.
 	adm, admErr := s.seals.Admit()
 	defer adm.Done()
+	// Runs after the publication lock is released (defers unwind in reverse).
+	defer func() {
+		if updateUnlockedHook != nil {
+			updateUnlockedHook(s)
+		}
+	}()
 	if s.engine.RequiresExclusiveApply(entries) {
 		s.mu.RUnlock()
 		s.mu.Lock()
@@ -393,6 +399,10 @@ func (s *MVCCStateMachine) Update(_ context.Context, entries []sm.Entry, results
 // before its publication.
 var updateCommittedHook func()
 
+// updateUnlockedHook, when set by a test, runs after Update released its
+// publication lock and before it returns.
+var updateUnlockedHook func(*MVCCStateMachine)
+
 // commitAdmitted commits the batch unless its admission was refused, which
 // is the batch's write failure.
 func (s *MVCCStateMachine) commitAdmitted(entries []sm.Entry, results []sm.Result, admErr error) (committedBatch, error) {
@@ -414,6 +424,10 @@ var openPublishHook func()
 // finishUpdate publishes the batch numbered seq, which commit returned as
 // staged and applyErr. The caller holds s.mu exclusively.
 func (s *MVCCStateMachine) finishUpdate(seq uint64, staged committedBatch, applyErr error, adm *pebbleStorage.Admission) error {
+	// The admission ends under the publication lock: once a reader can take
+	// the view published here, its reads answer to the public seal check, not
+	// to the writer's admission.
+	defer adm.Done()
 	if seq != s.publishedSeq+1 {
 		return &ApplyOrderError{Seq: seq, Published: s.publishedSeq}
 	}
