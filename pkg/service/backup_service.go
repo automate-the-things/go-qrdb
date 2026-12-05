@@ -437,8 +437,8 @@ type BackupService struct {
 	softwareProviderErr error
 
 	// strictShards names the strict tenants' shards CreateBackup never
-	// reads (WithStrictShardResolver). Nil: no tenant is strict on this
-	// node's composition.
+	// reads (WithStrictShardResolver, or SetStrictShardResolver under mu).
+	// Nil: no tenant is strict on this node's composition.
 	strictShards StrictShardResolver
 }
 
@@ -525,6 +525,15 @@ func WithStrictShardResolver(r StrictShardResolver) BackupServiceOption {
 	}
 }
 
+// SetStrictShardResolver sets the strict-shard resolver after
+// construction, for a composer whose placement table and tenant service
+// are built after the backup service (lifecycle.BuildServices).
+func (s *BackupService) SetStrictShardResolver(r StrictShardResolver) {
+	s.mu.Lock()
+	s.strictShards = r
+	s.mu.Unlock()
+}
+
 // platformShards returns the shards a platform backup reads: requested, or
 // every shard the provider lists when none is named. A strict tenant's shard
 // is never among them (DS-11434): listed, it is left out; named, the backup
@@ -532,9 +541,12 @@ func WithStrictShardResolver(r StrictShardResolver) BackupServiceOption {
 // before any shard is, and a failure to read it refuses the backup.
 func (s *BackupService) platformShards(ctx context.Context, requested []uint64) ([]uint64, error) {
 	var strict map[uint64]string
-	if s.strictShards != nil {
+	s.mu.RLock()
+	resolver := s.strictShards
+	s.mu.RUnlock()
+	if resolver != nil {
 		var err error
-		if strict, err = s.strictShards.StrictTenantShards(ctx); err != nil {
+		if strict, err = resolver.StrictTenantShards(ctx); err != nil {
 			return nil, err
 		}
 	}
