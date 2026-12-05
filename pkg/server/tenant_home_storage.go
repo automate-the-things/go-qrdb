@@ -1,9 +1,11 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"strings"
+	"sync"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
@@ -21,6 +23,11 @@ type homeKV interface {
 	Exists(ctx context.Context, key string) (bool, error)
 	List(ctx context.Context, prefix string) ([]string, error)
 	PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error)
+	// ScanStored reads records as the barrier stores them, still encrypted
+	// under the tenant's key; Decrypt opens one. Snapshot pins with the
+	// first and decrypts with the second only once its pin is read.
+	ScanStored(ctx context.Context, prefix string, fn func(key string, stored []byte) error) error
+	Decrypt(stored []byte) ([]byte, error)
 }
 
 // ErrHomeBatchConflict is returned when a staged home-store batch could
@@ -44,8 +51,9 @@ func newHomeStorage(tenantID string, kv homeKV) *homeStorage {
 	return &homeStorage{kv: kv, reserved: "tenant/" + tenantID + "/"}
 }
 
-// view reads the whole logical store into an in-memory copy. A standalone
-// capture calls it inside the backup fence, so the copy is a consistent cut.
+// view reads the whole logical store, decrypted, into an in-memory copy.
+// A capture never calls it under its backup fence: Snapshot pins without
+// decrypting.
 func (h *homeStorage) view() (storage.Storage, error) {
 	ctx := context.Background()
 	// Enumerate keys first and skip the barrier's own records before any
@@ -150,19 +158,96 @@ func (h *homeStorage) Batch() storage.Batch {
 	return &homeBatch{store: h}
 }
 
+// Snapshot pins the store's point without decrypting it: it copies every
+// record as the barrier stores it, still under the tenant's key. A
+// standalone capture takes it inside its backup fence, so the fence covers
+// only that copy; the snapshot decrypts the copy on its first read, which
+// the capture makes once the fence is released (#1777).
 func (h *homeStorage) Snapshot() (storage.Snapshot, error) {
-	mem, err := h.view()
+	sealed := memory.NewStorage()
+	err := h.kv.ScanStored(context.Background(), "", func(key string, stored []byte) error {
+		// The barrier's own records under the reserved prefix are stored
+		// raw and are no part of the logical store.
+		if strings.HasPrefix(key, h.reserved) {
+			return nil
+		}
+		return sealed.Set([]byte(key), bytes.Clone(stored))
+	})
 	if err != nil {
+		_ = sealed.Close()
 		return nil, err
 	}
-	return &memSnapshot{Storage: mem}, nil
+	return &pinnedSnapshot{sealed: sealed, decrypt: h.kv.Decrypt}, nil
 }
 
 // Close does nothing: the barrier belongs to the registry.
 func (h *homeStorage) Close() error { return nil }
 
-// memSnapshot is a point-in-time copy of a home store.
-type memSnapshot struct{ storage.Storage }
+// pinnedSnapshot is a home store's records pinned at a point, still
+// encrypted under the tenant's key. Its first read decrypts them into a
+// plaintext copy, which every read then serves.
+type pinnedSnapshot struct {
+	sealed  storage.Storage
+	decrypt func(stored []byte) ([]byte, error)
+
+	once  sync.Once
+	plain storage.Storage
+	err   error
+}
+
+func (s *pinnedSnapshot) open() (storage.Storage, error) {
+	s.once.Do(func() {
+		plain := memory.NewStorage()
+		it := s.sealed.NewIterator(&storage.IteratorOptions{})
+		defer func() { _ = it.Close() }()
+		for ok := it.SeekToFirst(); ok && it.Valid(); ok = it.Next() {
+			value, err := s.decrypt(it.Value())
+			if err != nil {
+				err = &seal.GetError{Key: string(it.Key()), Err: err}
+			} else {
+				err = plain.Set(bytes.Clone(it.Key()), value)
+			}
+			if err != nil {
+				_ = plain.Close()
+				s.err = err
+				return
+			}
+		}
+		if err := it.Error(); err != nil {
+			_ = plain.Close()
+			s.err = err
+			return
+		}
+		s.plain = plain
+	})
+	return s.plain, s.err
+}
+
+func (s *pinnedSnapshot) Get(key []byte) ([]byte, error) {
+	plain, err := s.open()
+	if err != nil {
+		return nil, err
+	}
+	return plain.Get(key)
+}
+
+func (s *pinnedSnapshot) NewIterator(opts *storage.IteratorOptions) storage.Iterator {
+	plain, err := s.open()
+	if err != nil {
+		return &errIterator{err: err}
+	}
+	return plain.NewIterator(opts)
+}
+
+// Close drops both copies.
+func (s *pinnedSnapshot) Close() error {
+	s.once.Do(func() { s.err = storage.ErrStorageClosed })
+	errs := []error{s.sealed.Close()}
+	if s.plain != nil {
+		errs = append(errs, s.plain.Close())
+	}
+	return errors.Join(errs...)
+}
 
 // homeBatch stages a restore's writes and commits them as one atomic
 // barrier write, so a unit whose other part fails leaves none of them.
@@ -197,14 +282,23 @@ func (b *homeBatch) DeleteRange(start, end []byte) error {
 	return nil
 }
 
+// Commit writes the batch's deletes and puts as one barrier write, so a
+// crash leaves all of them or none. A key both deleted and set ends set,
+// as a delete staged before the put.
 func (b *homeBatch) Commit() error {
-	for _, k := range b.deletes {
-		if err := b.store.Delete(k); err != nil {
-			return err
+	if len(b.writes)+len(b.deletes) > 0 {
+		set := make(map[string]bool, len(b.writes))
+		for _, w := range b.writes {
+			set[w.Key] = true
 		}
-	}
-	if len(b.writes) > 0 {
-		ok, err := b.store.kv.PutAllIfAllUnchanged(context.Background(), nil, b.writes)
+		ops := make([]kvstore.KV, 0, len(b.deletes)+len(b.writes))
+		for _, k := range b.deletes {
+			if !set[string(k)] {
+				ops = append(ops, kvstore.KV{Key: string(k), Delete: true})
+			}
+		}
+		ops = append(ops, b.writes...)
+		ok, err := b.store.kv.PutAllIfAllUnchanged(context.Background(), nil, ops)
 		if err != nil {
 			return err
 		}
