@@ -318,6 +318,30 @@ func (m *AuthMiddleware) checkCrossReadIsolation(ctx context.Context, identity *
 	return nil
 }
 
+<<<<<<< 1b4c489ea350aa2e7a28ce1f2aaa9913e69ad38e
+=======
+// IsolationPolicyReader is what AuthorizeCrossTenantRead and
+// AuthorizeOperatorIdentityAccess resolve a target tenant's effective
+// isolation policy from: the tenant record (its isolation type and its own
+// policy) and the cluster floor. It is read uncached, per access: a tenant
+// that has just tightened to strict refuses the next one. TenantService and
+// the no-seal tenant service both satisfy it.
+type IsolationPolicyReader interface {
+	TenantStatusReader
+	tenant.ClusterIsolationPolicyReader
+}
+
+// WithIsolationPolicyReader gives AuthorizeCrossTenantRead and
+// AuthorizeOperatorIdentityAccess the reader they decide a target tenant's
+// isolation policy against. Pass the tenant service itself, not a cache.
+// Without one every cross-tenant read and every operator access to another
+// tenant's identity records is refused (the latter with
+// *OperatorAccessUnresolvedError).
+func WithIsolationPolicyReader(r IsolationPolicyReader) Option {
+	return func(m *AuthMiddleware) { m.isolation = r }
+}
+
+>>>>>>> 67b919c7867c5abaaace3a0d97a89e47783a96d8
 var (
 	errIsolationReaderUnwired = errors.New("no isolation policy reader is wired")
 	errCrossReadSystemTarget  = errors.New("the system tenant is not a cross-read target")

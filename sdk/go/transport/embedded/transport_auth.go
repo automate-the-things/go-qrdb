@@ -113,7 +113,11 @@ func (t *Transport) GetUserByUsername(ctx context.Context, tenantID, username st
 	if ctx, err = t.authorizeIdentityTenant(ctx, tenantID, permission.UsersRead); err != nil {
 		return nil, err
 	}
+<<<<<<< 1b4c489ea350aa2e7a28ce1f2aaa9913e69ad38e
 	if ctx, err = t.crossTenantRead(ctx, tenantID, permission.UsersRead); err != nil {
+=======
+	if ctx, err = t.crossTenantRead(ctx, qualifiedTenant(ctx, tenantID), permission.UsersRead); err != nil {
+>>>>>>> 67b919c7867c5abaaace3a0d97a89e47783a96d8
 		return nil, err
 	}
 	u, err := t.userSvc.GetUserByUsername(ctx, qualifiedTenant(ctx, tenantID), username)
@@ -135,7 +139,11 @@ func (t *Transport) GetUserByEmail(ctx context.Context, tenantID, email string) 
 	if ctx, err = t.authorizeIdentityTenant(ctx, tenantID, permission.UsersRead); err != nil {
 		return nil, err
 	}
+<<<<<<< 1b4c489ea350aa2e7a28ce1f2aaa9913e69ad38e
 	if ctx, err = t.crossTenantRead(ctx, tenantID, permission.UsersRead); err != nil {
+=======
+	if ctx, err = t.crossTenantRead(ctx, qualifiedTenant(ctx, tenantID), permission.UsersRead); err != nil {
+>>>>>>> 67b919c7867c5abaaace3a0d97a89e47783a96d8
 		return nil, err
 	}
 	u, err := t.userSvc.GetUserByEmail(ctx, qualifiedTenant(ctx, tenantID), email)
@@ -316,7 +324,7 @@ func (t *Transport) ListUsers(ctx context.Context, req *transport.ListUsersReque
 	if ctx, err = t.authorizeIdentityTenant(ctx, req.TenantID, permission.UsersList); err != nil {
 		return nil, err
 	}
-	if ctx, err = t.crossTenantRead(ctx, req.TenantID, permission.UsersList); err != nil {
+	if ctx, err = t.crossTenantRead(ctx, qualifiedTenant(ctx, req.TenantID), permission.UsersList); err != nil {
 		return nil, err
 	}
 	resp, err := t.userSvc.ListUsers(ctx, &user.ListUsersRequest{
@@ -591,7 +599,7 @@ func (t *Transport) ListRoles(ctx context.Context, req *transport.ListRolesReque
 	if ctx, err = t.authorizeIdentityTenant(ctx, req.TenantID, permission.RolesList); err != nil {
 		return nil, err
 	}
-	if ctx, err = t.crossTenantRead(ctx, req.TenantID, permission.RolesList); err != nil {
+	if ctx, err = t.crossTenantRead(ctx, qualifiedTenant(ctx, req.TenantID), permission.RolesList); err != nil {
 		return nil, err
 	}
 	resp, err := t.roleSvc.ListRoles(ctx, &role.ListRolesRequest{

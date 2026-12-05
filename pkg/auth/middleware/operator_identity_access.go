@@ -23,6 +23,7 @@ const OperatorIdentityAccessAction = "auth.operator_identity_access"
 // trail's record of an operator identity access.
 const OperatorAccessTargetMetadataKey = "target_tenant"
 
+<<<<<<< 1b4c489ea350aa2e7a28ce1f2aaa9913e69ad38e
 // IsolationPolicyReader is what AuthorizeOperatorIdentityAccess and
 // AuthorizeCrossTenantRead read a target tenant's isolation policy from: the
 // tenant record (its isolation type and its own policy) and the cluster
@@ -43,6 +44,8 @@ func WithIsolationPolicyReader(r IsolationPolicyReader) Option {
 	return func(m *AuthMiddleware) { m.isolationPolicy = r }
 }
 
+=======
+>>>>>>> 67b919c7867c5abaaace3a0d97a89e47783a96d8
 // tenantTrailRef holds the operator access tenant trail behind an atomic
 // pointer, so the daemon can bind it once the services that own it exist.
 type tenantTrailRef struct{ trail audit.AuditLogger }
@@ -235,10 +238,10 @@ func (m *AuthMiddleware) decideOperatorIdentityAccess(ctx context.Context, ident
 	if err := m.checkPeerAttestation(ctx, identity, perm); err != nil {
 		return err
 	}
-	if m.isolationPolicy == nil {
+	if m.isolation == nil {
 		return &OperatorAccessUnresolvedError{TenantID: target}
 	}
-	info, err := m.isolationPolicy.GetTenant(ctx, target)
+	info, err := m.isolation.GetTenant(ctx, target)
 	if err != nil {
 		return &OperatorAccessUnresolvedError{TenantID: target, Err: err}
 	}
@@ -250,7 +253,7 @@ func (m *AuthMiddleware) decideOperatorIdentityAccess(ctx context.Context, ident
 	if info.IsolationType == "" || info.IsolationType == tenant.IsolationPrefix {
 		return nil
 	}
-	floor, err := m.isolationPolicy.ClusterIsolationPolicy(ctx)
+	floor, err := m.isolation.ClusterIsolationPolicy(ctx)
 	if err != nil {
 		return &OperatorAccessUnresolvedError{TenantID: target, Err: err}
 	}

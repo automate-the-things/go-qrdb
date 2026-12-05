@@ -791,8 +791,13 @@ committed meanwhile is kept rather than refused.
   `CrossTenantIsolationError`, as it is when the policy cannot be resolved.
   Every cross read, admitted or refused, is recorded in the platform trail
   with the principal and the target tenant, and an admitted read whose record
-  cannot be written is refused. There is no cross-tenant create, update or
-  delete of a role or user.
+  cannot be written is refused. The `:cross` permissions grant no create,
+  update or delete of a role or user; an operator's write of a tenant's
+  identity records is the tenant-qualified `users:write:tenant` or
+  `roles:write:tenant` (operator identity access, below). The five reads
+  these permissions cover also pass the operator identity access gate
+  (`roles:read:tenant`, `users:read:tenant`) first, so each is recorded by
+  both gates.
 - **The home store, for every isolated tenant, in both modes.** Every
   `barrier`, `volume` and `raft` tenant has a home store, whatever its
   isolation policy: the policy decides what an operator may do, never where a
@@ -1478,7 +1483,9 @@ authorization does not consult the effective policy.
 - **The platform plane** stays the `ScopeCross` permissions, which act on
   system-tenant records (registry, placement, pools, membership, node
   barriers, the platform audit trail) and are unaffected by the policy. The
-  one exception is the system admin's read-only `roles:read:cross`,
+  exceptions are the operator's tenant-qualified identity access
+  (`users:read:tenant`, `users:write:tenant`, `roles:read:tenant`,
+  `roles:write:tenant`) and the system admin's read-only `roles:read:cross`,
   `roles:list:cross`, `users:read:cross` and `users:list:cross` (#1768),
   which reach an `operator-access` tenant's roles and users and never a
   strict tenant's (strict is the default on every FIPS node).

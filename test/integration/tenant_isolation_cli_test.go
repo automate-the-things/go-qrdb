@@ -629,9 +629,15 @@ func testCrossTenantIAMOverProtocol(t *testing.T, node *multiProtoNode, proto mu
 	// Direction 3 (operator access replaces the system lift): the ScopeSelf
 	// system-tenant lift was removed unconditionally (owner ruling,
 	// 2026-10-01: "strict tenant isolation"); what replaces it is the
+<<<<<<< 1b4c489ea350aa2e7a28ce1f2aaa9913e69ad38e
 	// tenant-qualified operator permissions roles:read:tenant and
 	// users:read:tenant, admitted under the operator-access isolation policy
 	// and audited in both trails, together with the system admin's
+=======
+	// tenant-qualified operator permission roles:read:tenant (and
+	// users:read:tenant), admitted under the operator-access isolation
+	// policy and audited in both trails, together with the system admin's
+>>>>>>> 67b919c7867c5abaaace3a0d97a89e47783a96d8
 	// roles/users :read:cross and :list:cross (#1768). Tenant B is a shared
 	// (prefix) tenant, which the policy never refuses, so the SAME list
 	// tenant A's admin was refused, and the named gets, succeed for the
@@ -647,10 +653,10 @@ func testCrossTenantIAMOverProtocol(t *testing.T, node *multiProtoNode, proto mu
 	} {
 		out, err := runQRDB(t, node.cli, sysConn, read.args...)
 		if err != nil {
-			t.Fatalf("%s: system admin cross-tenant read %v refused: %v\n%s", proto, read.args, err, out)
+			t.Fatalf("[%s] system operator cross-tenant read %v must succeed: %v\noutput: %s", proto.name, read.args, err, out)
 		}
 		if !strings.Contains(out, read.want) {
-			t.Fatalf("%s: system admin cross-tenant read %v: output lacks %q:\n%s", proto, read.args, read.want, out)
+			t.Fatalf("[%s] system operator cross-tenant read %v: output lacks %q\noutput: %s", proto.name, read.args, read.want, out)
 		}
 	}
 }
