@@ -627,6 +627,13 @@ func (r *restServiceRegistry) resolveRaftGroup(tenantID, db string, info *tenant
 // backend raft without a database barrier (that layering is 3b.5).
 func (r *restServiceRegistry) isRaftGroupDatabase(tenantID, db string, isolation tenant.IsolationType, managed managedRecord) (bool, error) {
 	if r.raftBackend == nil {
+		// Fail closed: a backend: raft database is served only from its own
+		// Raft group. With no raft backend factory wired into this server,
+		// answering false would send it down the shared-store path below and
+		// serve a different keyspace under the same name.
+		if managed.db != nil && managed.db.Config().Backend == database.BackendRaft {
+			return false, &rest.IsolationBackendUnavailableError{TenantID: tenantID, Isolation: string(database.BackendRaft)}
+		}
 		return false, nil
 	}
 	if managed.db != nil {

@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/api/rest"
+	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/sealtest"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -137,6 +139,33 @@ func TestRESTServiceRegistry_PrefixTenantRaftDatabaseUsesItsOwnGroup(t *testing.
 	rr, f, shared := raftGroupRegistry(t, "pfx", tenant.IsolationPrefix, root, false)
 	assertWriteLandsInOwnGroup(t, rr, f, shared, "pfx")
 	assertGroupStoreUnder(t, root)
+}
+
+// TestRESTServiceRegistry_RaftDatabaseWithoutFactoryIsRefusedNotShared: a
+// backend: raft database the manager holds, on a server with no raft backend
+// factory wired, is refused with the typed isolation error -- never served
+// from a namespace of the shared store.
+func TestRESTServiceRegistry_RaftDatabaseWithoutFactoryIsRefusedNotShared(t *testing.T) {
+	rr, _, shared := raftGroupRegistry(t, "pfx", tenant.IsolationPrefix, "", false)
+	rr.raftBackend = nil
+	mgr := claimingManager(t, nil, t.TempDir())
+	t.Cleanup(func() { _ = mgr.Close() })
+	if _, err := mgr.Create(database.DatabaseConfig{Name: "app", TenantID: "pfx", Backend: database.BackendRaft}); err != nil {
+		t.Fatalf("create raft database: %v", err)
+	}
+	rr.dbManager = mgr
+
+	kv, err := rr.KVService("pfx", "app")
+	var unavailable *rest.IsolationBackendUnavailableError
+	if !errors.As(err, &unavailable) {
+		t.Fatalf("KVService = %v, %v; want *rest.IsolationBackendUnavailableError", kv, err)
+	}
+	if unavailable.TenantID != "pfx" || unavailable.Isolation != string(database.BackendRaft) {
+		t.Fatalf("IsolationBackendUnavailableError = %+v", unavailable)
+	}
+	if kv != nil && kv == shared.Default().KV {
+		t.Fatal("a raft database was served from the shared store")
+	}
 }
 
 func TestRESTServiceRegistry_BarrierTenantRaftDatabaseUsesItsOwnGroup(t *testing.T) {
