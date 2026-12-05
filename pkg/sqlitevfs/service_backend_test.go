@@ -19,6 +19,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 
@@ -329,6 +330,45 @@ func TestServiceBackendKeysPages(t *testing.T) {
 	sb.keysPageSize = 5
 	if keys, err := sb.Keys(t.Context(), []byte("p/"), rev); err != nil || len(keys) != 5 {
 		t.Fatalf("Keys at a full page = %q, %v", keys, err)
+	}
+}
+
+// The MVCC range visits keys by length, then bytes: a page boundary after
+// p/y must not skip the shorter-in-bytes, longer-in-length p/aa, and
+// CountDatabases over such names counts every database.
+func TestServiceBackend_KeysMixedLengthAcrossPage(t *testing.T) {
+	sb, _ := newServiceBackend(t)
+	sb.keysPageSize = 2
+	want := []string{"p/aa", "p/ab", "p/b", "p/y", "p/z"}
+	puts := map[string][]byte{}
+	for _, key := range want {
+		puts[key] = []byte("v")
+	}
+	dbs := []string{"a", "bb", "c", "dd", "e"}
+	for _, db := range dbs {
+		puts[keyRoot+db+metaSuffix] = []byte("m")
+	}
+	rev, err := sb.Commit(t.Context(), nil, puts, nil)
+	if err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+	keys, err := sb.Keys(t.Context(), []byte("p/"), rev)
+	if err != nil {
+		t.Fatalf("Keys: %v", err)
+	}
+	got := make([]string, len(keys))
+	for i, key := range keys {
+		got[i] = string(key)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("Keys = %q, want %q", got, want)
+	}
+	n, err := CountDatabases(t.Context(), sb)
+	if err != nil {
+		t.Fatalf("CountDatabases: %v", err)
+	}
+	if n != int64(len(dbs)) {
+		t.Fatalf("CountDatabases = %d, want %d", n, len(dbs))
 	}
 }
 
