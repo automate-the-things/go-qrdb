@@ -16,6 +16,7 @@ package pebble
 
 import (
 	"errors"
+	"reflect"
 	"sync"
 	"sync/atomic"
 
@@ -47,6 +48,10 @@ type pebbleBatch struct {
 	mu         sync.Mutex
 	closed     atomic.Bool
 	syncWrites bool
+	// borrowed marks a batch Stage wrapped around a batch its caller owns:
+	// the caller commits or discards it, so Commit and Rollback refuse and
+	// Close leaves it open.
+	borrowed bool
 }
 
 // newBatch creates a new PebbleDB batch.
@@ -65,6 +70,83 @@ func newBatch(s *PebbleStorage) storage.Batch {
 		syncWrites: s.config.SyncWrites,
 	}
 }
+
+// ErrBorrowedBatch is the refusal of Commit or Rollback on a batch Stage
+// returned: the batch it stages into belongs to its caller, who commits or
+// discards it with the rest of its work.
+var ErrBorrowedBatch = errors.New("pebble: staged batch is committed by its owner")
+
+// Stage returns a storage.Batch that stages its writes into b, an indexed
+// batch over s's database that the caller owns and commits: its reads see
+// b's writes over the committed data and pass s's seal check (an admitted
+// view's reads pass its admission's), Commit and Rollback refuse with
+// ErrBorrowedBatch, and Close leaves b open. A caller holding one admission
+// across its whole effect stages every write under it this way, so a gate
+// close cannot split the effect into a committed part and a refused part.
+// A batch over another database (or one whose database cannot be told) is
+// refused: every method of the returned batch fails with ErrForeignBatch.
+func (s *PebbleStorage) Stage(b *pebble.Batch) storage.Batch {
+	if !s.owns(b) {
+		return foreignBatch{}
+	}
+	return &pebbleBatch{store: s, batch: b, borrowed: true}
+}
+
+// ErrForeignBatch is the refusal of a batch Stage was handed that is not
+// over the staging store's database: its reads would see another database's
+// data past this store's seal check, and its writes would land there.
+var ErrForeignBatch = errors.New("pebble: staged batch belongs to another database")
+
+// owns reports whether b is a batch over s's database. Pebble keeps a
+// batch's database in an unexported field, so the binding is read through
+// reflection; a batch whose database cannot be read (nil, a zero Batch, a
+// Pebble whose Batch no longer carries the field) is not s's, so Stage
+// refuses it rather than trust it.
+func (s *PebbleStorage) owns(b *pebble.Batch) bool {
+	if b == nil || s.db == nil {
+		return false
+	}
+	f := reflect.ValueOf(b).Elem().FieldByName("db")
+	if !f.IsValid() || f.Kind() != reflect.Pointer || f.IsNil() {
+		return false
+	}
+	return f.Pointer() == reflect.ValueOf(s.db).Pointer()
+}
+
+// foreignBatch is the batch Stage returns for a batch over another
+// database: every method refuses with ErrForeignBatch, and Close leaves the
+// caller's batch alone.
+type foreignBatch struct{}
+
+var _ storage.Batch = foreignBatch{}
+
+func foreignErr(op string) error { return &storage.BatchError{Op: op, Err: ErrForeignBatch} }
+
+// Get refuses.
+func (foreignBatch) Get([]byte) ([]byte, error) { return nil, foreignErr("get") }
+
+// NewIterator returns an invalid iterator reporting the refusal.
+func (foreignBatch) NewIterator(*storage.IteratorOptions) storage.Iterator {
+	return &pebbleIterator{err: foreignErr("iterate")}
+}
+
+// Set refuses.
+func (foreignBatch) Set(_, _ []byte) error { return foreignErr("set") }
+
+// Delete refuses.
+func (foreignBatch) Delete([]byte) error { return foreignErr("delete") }
+
+// DeleteRange refuses.
+func (foreignBatch) DeleteRange(_, _ []byte) error { return foreignErr("delete_range") }
+
+// Commit refuses.
+func (foreignBatch) Commit() error { return foreignErr("commit") }
+
+// Rollback refuses.
+func (foreignBatch) Rollback() error { return foreignErr("rollback") }
+
+// Close does nothing: the caller owns the batch it handed Stage.
+func (foreignBatch) Close() error { return nil }
 
 // storeClosed reports whether the parent store has been closed. It is only
 // reached from a batch that is itself still open, and every such batch came
@@ -219,12 +301,18 @@ func (b *pebbleBatch) DeleteRange(start, end []byte) error {
 		// The bounding read sees the store through the batch: the seal
 		// lease comes before it, so a sealed store refuses alike whether
 		// or not the range holds keys.
-		_, release, err := b.store.lease()
+		adm, err := b.store.admit()
 		if err != nil {
 			return &storage.BatchError{Op: "delete_range", Err: err}
 		}
-		defer release()
+		defer adm.Done()
 		if end, err = unboundedRangeEnd(b.batch, start); err != nil {
+			return &storage.BatchError{Op: "delete_range", Err: err}
+		}
+		// The barrier may have sealed while the bound was read: refuse
+		// before the bound is used or the batch is touched, empty range
+		// or not.
+		if err := b.store.admittedAfterRead(adm); err != nil {
 			return &storage.BatchError{Op: "delete_range", Err: err}
 		}
 		if end == nil {
@@ -240,14 +328,11 @@ func (b *pebbleBatch) DeleteRange(start, end []byte) error {
 // Commit atomically applies all batched operations. The batch is
 // considered closed after a successful commit.
 func (b *pebbleBatch) Commit() error {
-	return b.commit(nil)
-}
-
-// commit is Commit; admitted says the caller already holds the store's seal
-// lease (see Admission), so the commit takes none of its own.
-func (b *pebbleBatch) commit(adm *Admission) error {
 	if b.closed.Load() {
 		return &storage.BatchError{Op: "commit", Err: &storage.ClosedError{}}
+	}
+	if b.borrowed {
+		return &storage.BatchError{Op: "commit", Err: ErrBorrowedBatch}
 	}
 
 	b.store.gate.RLock()
@@ -262,13 +347,7 @@ func (b *pebbleBatch) commit(adm *Admission) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	var err error
-	if adm == nil {
-		err = b.store.durably(b.syncWrites, b.batch.Commit)
-	} else {
-		err = b.store.writeAdmitted(adm, b.syncWrites, b.batch.Commit)
-	}
-	if err != nil {
+	if err := b.store.durably(b.syncWrites, b.batch.Commit); err != nil {
 		return &storage.BatchError{Op: "commit", Err: err}
 	}
 	b.closed.Store(true)
@@ -280,6 +359,9 @@ func (b *pebbleBatch) commit(adm *Admission) error {
 func (b *pebbleBatch) Rollback() error {
 	if b.closed.Load() {
 		return &storage.BatchError{Op: "rollback", Err: &storage.ClosedError{}}
+	}
+	if b.borrowed {
+		return &storage.BatchError{Op: "rollback", Err: ErrBorrowedBatch}
 	}
 
 	b.mu.Lock()
@@ -297,6 +379,9 @@ func (b *pebbleBatch) Rollback() error {
 // Calling Close on an already-closed batch is a no-op.
 func (b *pebbleBatch) Close() error {
 	if !b.closed.CompareAndSwap(false, true) {
+		return nil
+	}
+	if b.borrowed {
 		return nil
 	}
 

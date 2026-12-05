@@ -74,7 +74,7 @@ func TestMVCCUpdate_AdmittedVlogRotationReadsThroughItsAdmission(t *testing.T) {
 	public := s.storage
 	drained := make(chan error, 1)
 	var publicAfterClose error
-	s.admittedHook = func() {
+	mvccUpdateAdmittedHook = func() {
 		// The seal begins once the Update holds its admission.
 		gate.Close()
 		_, publicAfterClose = public.Get([]byte("k"))
@@ -94,7 +94,7 @@ func TestMVCCUpdate_AdmittedVlogRotationReadsThroughItsAdmission(t *testing.T) {
 	if err := s.Update(context.Background(), []sm.Entry{{Index: 2, Cmd: rotate}}, results); err != nil {
 		t.Fatalf("rotation Update across a seal = %v; want it to complete", err)
 	}
-	s.admittedHook = nil
+	mvccUpdateAdmittedHook = nil
 	if _, ok := protocol.DecodeAppError(results[0].Data); ok {
 		t.Fatalf("rotation refused: %+v", results[0])
 	}
