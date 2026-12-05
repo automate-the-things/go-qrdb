@@ -114,14 +114,6 @@ func TestHelperProcess_MigrateEncryptionCrash(t *testing.T) {
 		}
 	}
 
-	// Make the pre-migration state durable, as a node that has been running a
-	// while is: node bootstrap does not dir-sync the store directories it
-	// creates in the data dir (pebble/, vector/) nor fsync .qrdb-run-mode, so
-	// without this a power cut drops those stores whatever the migration does.
-	// That gap belongs to bootstrap, not to the migration under test here.
-	if err := database.SyncStoreTree(filepath.Join(root, "data")); err != nil {
-		t.Fatalf("helper: sync pre-migration state: %v", err)
-	}
 	before := r.Syncs()
 	if cut > 0 {
 		r.CutAfter(before+cut, func() {

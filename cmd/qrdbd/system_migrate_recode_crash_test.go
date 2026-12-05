@@ -102,11 +102,6 @@ func TestHelperProcess_RecodeSystemCrash(t *testing.T) {
 	enc := atrest.New(source)
 	writeRecodePebbleStore(t, l.pebble, enc, map[string]string{"k": "pebble-v"})
 	writeRecodeFileStore(t, l.file, enc, map[string]string{"k": "file-v"})
-	// The pre-migration state is durable, as on a node that has run a while.
-	if err := database.SyncStoreTree(root); err != nil {
-		t.Fatalf("helper: sync the pre-migration state: %v", err)
-	}
-
 	before := r.Syncs()
 	if cut > 0 {
 		r.CutAfter(before+cut, func() {
