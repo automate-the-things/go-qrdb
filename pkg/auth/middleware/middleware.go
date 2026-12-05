@@ -116,7 +116,9 @@ type AuthMiddleware struct {
 
 	// isolationPolicy is the tenant records and cluster floor an operator's
 	// access to another tenant's identity records is decided against
-	// (AuthorizeOperatorIdentityAccess). Nil refuses every such access.
+	// (AuthorizeOperatorIdentityAccess), and a cross-tenant read too
+	// (AuthorizeCrossTenantRead), uncached: a cross read reaches only an
+	// operator-access tenant. Nil refuses every such access (fail closed).
 	isolationPolicy IsolationPolicyReader
 	// operatorTenantTrail is the tenant trail an operator identity access
 	// is recorded in (WithOperatorAccessTenantTrail,

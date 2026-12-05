@@ -568,8 +568,10 @@ func BuildAuthMiddleware(cfg AuthMiddlewareConfig) (*middleware.AuthMiddleware, 
 	if cfg.TenantStatusReader != nil {
 		opts = append(opts, middleware.WithTenantStatusReader(
 			middleware.NewTenantStatusCache(cfg.TenantStatusReader, middleware.TenantStatusTTL)))
-		// The operator-access gate reads the tenant's isolation policy
-		// uncached: a tenant that tightens to strict refuses the next access.
+		// The operator-access gate and a cross-tenant read decide against
+		// the tenant servicer itself, uncached: a tenant that tightens to
+		// strict refuses the next access, and a cross read reaches only an
+		// operator-access tenant. Without it every such access is refused.
 		if r, ok := cfg.TenantStatusReader.(middleware.IsolationPolicyReader); ok {
 			opts = append(opts, middleware.WithIsolationPolicyReader(r))
 		}

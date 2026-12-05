@@ -356,6 +356,11 @@ func (s *Server) handleGetUserByUsername(ctx context.Context, payload []byte) ([
 		return nil, oerr
 	}
 
+	// A user in another tenant needs users:read:cross (#1768).
+	ctx, cerr := s.authMW.AuthorizeCrossTenantRead(ctx, req.TenantID, permission.UsersRead)
+	if cerr != nil {
+		return nil, cerr
+	}
 	u, err := s.userSvc.GetUserByUsername(ctx, req.TenantID, req.Username)
 	if err != nil {
 		return nil, err
@@ -381,6 +386,11 @@ func (s *Server) handleGetUserByEmail(ctx context.Context, payload []byte) ([]by
 		return nil, oerr
 	}
 
+	// A user in another tenant needs users:read:cross (#1768).
+	ctx, cerr := s.authMW.AuthorizeCrossTenantRead(ctx, req.TenantID, permission.UsersRead)
+	if cerr != nil {
+		return nil, cerr
+	}
 	u, err := s.userSvc.GetUserByEmail(ctx, req.TenantID, req.Email)
 	if err != nil {
 		return nil, err
@@ -593,6 +603,11 @@ func (s *Server) handleListUsers(ctx context.Context, payload []byte) ([]byte, e
 	ctx, err := s.operatorTenantContext(ctx, req.TenantID, permission.UsersReadTenant)
 	if err != nil {
 		return nil, err
+	}
+	// Another tenant's users need users:list:cross (#1768).
+	ctx, cerr := s.authMW.AuthorizeCrossTenantRead(ctx, req.TenantID, permission.UsersList)
+	if cerr != nil {
+		return nil, cerr
 	}
 	resp, err := s.userSvc.ListUsers(ctx, &user.ListUsersRequest{
 		TenantID: req.TenantID,
