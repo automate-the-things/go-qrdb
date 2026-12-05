@@ -234,7 +234,7 @@ func TestKVEngine_ReadAfterSeal_FailsClosed(t *testing.T) {
 	runReadAfterSeal(t, engineKind{
 		open: func(_ *testing.T, stg storage.Storage) sealEngine { return engine.NewKVEngine(stg) },
 		put: func(t *testing.T, key, value string) []byte {
-			return encodeSealCmd(protocol.EncodeOp(protocol.OpFSMPut, []byte(key), []byte(value), nil, 0))
+			return encodeSealCmd(kv.EncodePut([]byte(key), []byte(value)))
 		},
 		get: func(ctx context.Context, e sealEngine, key string) ([]byte, bool, error) {
 			res, err := e.Lookup(ctx, []byte(key))
