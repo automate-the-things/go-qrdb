@@ -22,7 +22,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -30,8 +32,10 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/quic/wire"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
 // upgradeProbeALPN is the identifier the upgrade-probe (N+1) build prefers
@@ -348,6 +352,20 @@ func TestT9_PreActivationGating(t *testing.T) {
 // directory with featuregate.UnsupportedFeatureError while the two
 // surviving N+1 members keep serving writes on every transport; the node
 // starts again on N+1 and every key reads back on every member.
+//
+// The test also checks the two durability properties of the refusal. Probe
+// puts are committed while node 2 is down, so the N binary's replica is
+// handed OpUpgradeProbe entries it has no handler for. The N binary's log
+// shows its startup order: the shard's replica starts and catches up from
+// the leader, then the feature gate reads the activated set and refuses.
+// The assertions prove:
+//   - from the N binary's log, that its state machine applied nothing it
+//     cannot decode during that catch-up: no OpUpgradeProbe apply and no
+//     absent-capability or unknown-opcode refusal of an entry;
+//   - from `admin state-hash` on every member after node 2 rejoins on N+1,
+//     that every shard's replicas agree (same hash and record count) at
+//     one applied index, with node 2 at or past the index it stopped at,
+//     and that node 2's N+1 log shows it applied the pending probes itself.
 func TestRollingUpgrade_OldBinaryRefusedAfterActivation_CLI(t *testing.T) {
 	bins := buildUpgradeBinaries(t)
 	c := startUpgradeCluster(t, []string{bins.n, bins.n, bins.n})
@@ -356,7 +374,7 @@ func TestRollingUpgrade_OldBinaryRefusedAfterActivation_CLI(t *testing.T) {
 	}
 	awaitActivated(t, c.logs, upgradeProbeFeature)
 
-	want := make(map[string]string, 3*len(multiProtocols))
+	want := make(map[string]string, 4*len(multiProtocols))
 	probeKeys := make([]string, 0, len(multiProtocols))
 	for _, proto := range multiProtocols {
 		key := fmt.Sprintf("%sactivated/%s", upgradeProbeKeyPrefix, proto.name)
@@ -369,7 +387,29 @@ func TestRollingUpgrade_OldBinaryRefusedAfterActivation_CLI(t *testing.T) {
 	awaitProbeApplied(t, c, probeKeys)
 
 	const node = 1
+	// Every member agrees on every shard before node 2 stops; node 2's
+	// applied index there is the floor its rejoin must reach again.
+	before := awaitStateHashAgreement(t, c, nil, "before node 2 stops")
+	floor := make(map[replicaKey]uint64, len(before))
+	for key, set := range before {
+		floor[key] = set[node].AppliedIndex
+	}
+
 	stopNode(t, c.cmds[node], 10*time.Second)
+
+	// Probe puts committed while node 2 is down are OpUpgradeProbe entries
+	// in node 2's log past its applied index: the N binary's replica is
+	// handed them as soon as it rejoins.
+	pending := make([]string, 0, len(multiProtocols))
+	for _, proto := range multiProtocols {
+		key := fmt.Sprintf("%spending/%s", upgradeProbeKeyPrefix, proto.name)
+		value := "pending-" + proto.name
+		putAcked(t, c.nodes[0], proto, key, value)
+		want[key] = value
+		pending = append(pending, key)
+	}
+	awaitProbeAppliedOn(t, c, []int{0, 2}, pending)
+
 	oldLog := &nodeLog{}
 	c.cmds[node] = startNode(t, bins.n, c.args[node], fmt.Sprintf("[node%d-N] ", node+1), oldLog)
 	if err := awaitNodeExit(t, c.cmds[node], 2*time.Minute); err == nil {
@@ -380,6 +420,29 @@ func TestRollingUpgrade_OldBinaryRefusedAfterActivation_CLI(t *testing.T) {
 	refusal := (&featuregate.UnsupportedFeatureError{Feature: upgradeProbeFeature}).Error()
 	if !strings.Contains(oldLog.String(), refusal) {
 		t.Fatalf("the N binary's log on node %d does not hold the refusal %q", node+1, refusal)
+	}
+	// The N binary applied nothing it cannot decode: no OpUpgradeProbe
+	// apply, and no refusal of the opcode by its state machine. These
+	// report and go on, so a failing run also shows the rejoin below.
+	if applied := probeAppliedKeys(oldLog.String()); len(applied) != 0 {
+		t.Errorf("the N binary on node %d applied %v as OpUpgradeProbe", node+1, applied)
+	}
+	var undecodable []string
+	for _, refused := range []string{
+		"statemachine: absent capability",
+		(&protocol.UnknownOpError{Op: protocol.OpUpgradeProbe}).Error(),
+		fmt.Sprintf("invalid opcode: 0x%02x", protocol.OpUpgradeProbe),
+		fmt.Sprintf("unknown opcode: 0x%02X", protocol.OpUpgradeProbe),
+		fmt.Sprintf("statemachine: unknown opcode: %d", protocol.OpUpgradeProbe),
+	} {
+		for _, line := range oldLog.Lines(refused) {
+			if line = strings.TrimSpace(line); !slices.Contains(undecodable, line) {
+				undecodable = append(undecodable, line)
+			}
+		}
+	}
+	if len(undecodable) != 0 {
+		t.Errorf("the N binary on node %d applied entries it cannot decode:\n%s", node+1, strings.Join(undecodable, "\n"))
 	}
 
 	// The surviving N+1 members keep a quorum and serve every transport
@@ -393,8 +456,101 @@ func TestRollingUpgrade_OldBinaryRefusedAfterActivation_CLI(t *testing.T) {
 		}
 	}
 
+	rejoinFrom := len(c.logs[node].String())
 	c.roll(t, node, bins.next)
+
+	// Node 2 rejoins on N+1 at or past the index it stopped at, and every
+	// member holds the same state at one applied index per shard: the
+	// entries the N binary was handed were left for N+1 to apply. The
+	// digests come before the reads so a divergence is reported by index.
+	after := awaitStateHashAgreement(t, c, floor, "after node 2 rejoins on N+1")
 	c.requireReadsEverywhere(t, want)
+	for key, at := range floor {
+		if got := after[key][node].AppliedIndex; got < at {
+			t.Fatalf("node 2 rejoined %+v at applied index %d, before the %d it stopped at", key, got, at)
+		}
+	}
+	var missing []string
+	if !pollUntil(30*time.Second, 200*time.Millisecond, func() bool {
+		applied := probeAppliedKeys(c.logs[node].String()[rejoinFrom:])
+		missing = missing[:0]
+		for _, key := range pending {
+			if !slices.ContainsFunc(applied, func(a string) bool { return probeKeyMatches(a, key) }) {
+				missing = append(missing, key)
+			}
+		}
+		return len(missing) == 0
+	}) {
+		t.Fatalf("node 2 on N+1 never applied %v, the probes committed while it was down", missing)
+	}
+}
+
+// awaitStateHashAgreement polls `admin state-hash` on every member of c until
+// every shard's replicas have each been observed at one applied index at or
+// past floor[shard] (and every shard in floor is seen), and fails the test if
+// the replicas answer for that index with different state. Background writes
+// move the applied index, so each round asks all members at once and compares
+// at the highest index every member has been seen at. It returns each shard's
+// agreed digests, indexed by member.
+func awaitStateHashAgreement(t *testing.T, c *upgradeCluster, floor map[replicaKey]uint64, when string) map[replicaKey][]transport.ReplicaStateHash {
+	t.Helper()
+	proto := multiProtocols[0]
+	seen := make(map[replicaKey]stateHashObservations)
+	var agreed map[replicaKey][]transport.ReplicaStateHash
+	var lastErr error
+	if !pollUntil(2*time.Minute, 200*time.Millisecond, func() bool {
+		resps := make([]*transport.StateHashesResponse, len(c.nodes))
+		errs := make([]error, len(c.nodes))
+		var wg sync.WaitGroup
+		for i, n := range c.nodes {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				resps[i], errs[i] = fetchStateHashes(t, n, proto)
+			}()
+		}
+		wg.Wait()
+		for _, err := range errs {
+			if err != nil {
+				lastErr = err
+				return false
+			}
+		}
+		for i, resp := range resps {
+			for key, r := range byShard(resp) {
+				if r.AppliedIndex < floor[key] {
+					continue
+				}
+				if seen[key] == nil {
+					seen[key] = make(stateHashObservations)
+				}
+				seen[key].add(i, r)
+			}
+		}
+		if len(seen) == 0 {
+			return false
+		}
+		agreed = make(map[replicaKey][]transport.ReplicaStateHash, len(seen))
+		for key, obs := range seen {
+			set, ok := obs.common(len(c.nodes))
+			if !ok {
+				return false
+			}
+			if err := replicasAgree(set); err != nil {
+				t.Fatalf("%s: shard %+v: %v", when, key, err)
+			}
+			agreed[key] = set
+		}
+		for key := range floor {
+			if _, ok := agreed[key]; !ok {
+				return false
+			}
+		}
+		return true
+	}) {
+		t.Fatalf("%s: the replicas of every shard were never observed at one applied index (last error: %v): %+v", when, lastErr, seen)
+	}
+	return agreed
 }
 
 // TestRollingUpgrade_KeyDeliveryAcrossVersions_CLI (T7): in both mixed
