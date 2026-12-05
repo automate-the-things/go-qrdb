@@ -15,12 +15,20 @@
 package main
 
 import (
+	"crypto/tls"
 	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
@@ -211,6 +219,86 @@ func TestRunStart_Standalone_StoreFollowsStorageBackend(t *testing.T) {
 				t.Fatalf("node store roots held = %v, want %v", held, want)
 			}
 		})
+	}
+}
+
+// TestRunStart_Standalone_WriteSurvivesRestart: a value written through the
+// daemon's REST API is read back after a restart on the same data
+// directory, with storage.backend "file" and a memory databases[] entry:
+// the node store follows storage.backend, so the write lands in the durable
+// file store, not in memory.
+func TestRunStart_Standalone_WriteSurvivesRestart(t *testing.T) {
+	client := &http.Client{
+		Timeout: 10 * time.Second,
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // test client against a self-signed test daemon
+		},
+	}
+	dataDir := t.TempDir()
+	boot := func() (string, <-chan error) {
+		var base string
+		done := startDaemon(t, func(p daemonPorts) daemonLaunch {
+			f := &startFlags{
+				mode:          "standalone",
+				dataDir:       dataDir,
+				adminPort:     p.admin,
+				authEnabled:   false,
+				enableREST:    true,
+				storageConfig: qrdbconfig.StorageConfig{Backend: string(database.BackendFile)},
+				databases:     []qrdbconfig.DatabaseConfig{{Name: "default", Backend: string(database.BackendMemory)}},
+				host:          testBindHost,
+			}
+			base = fmt.Sprintf("https://%s", net.JoinHostPort(testBindHost, strconv.Itoa(p.admin)))
+			return runStartLaunch(t, f, func() bool {
+				resp, err := client.Get(base + "/health")
+				if err != nil {
+					return false
+				}
+				defer func() { _ = resp.Body.Close() }()
+				return resp.StatusCode == http.StatusOK
+			})
+		})
+		return base, done
+	}
+	stop := func(done <-chan error) {
+		t.Helper()
+		if err := signalUntilReturn(t, done, syscall.SIGTERM); err != nil {
+			t.Fatalf("runStart returned an error after a clean shutdown: %v", err)
+		}
+		resetSignalHandlers(syscall.SIGINT, syscall.SIGTERM)
+	}
+
+	base, done := boot()
+	req, err := http.NewRequest(http.MethodPut, base+"/kv/restart-key", strings.NewReader("restart-value"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		t.Fatalf("PUT /kv/restart-key = %d, want 2xx", resp.StatusCode)
+	}
+	stop(done)
+	if held := nodeStoreRootsHeld(t, dataDir); len(held) != 1 || !held["file"] {
+		t.Fatalf("node store roots held = %v, want only file", held)
+	}
+
+	base, done = boot()
+	defer stop(done)
+	resp, err = client.Get(base + "/kv/restart-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "restart-value") {
+		t.Fatalf("GET /kv/restart-key after restart = %d %q, want 200 with restart-value", resp.StatusCode, body)
 	}
 }
 
