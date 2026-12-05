@@ -103,7 +103,7 @@ test.describe("Admin - Cluster", () => {
     await clearError(page, "AdminBinding.AddMember");
   });
 
-  test("add observer opens its sheet; the desktop binding reports it unsupported", async ({ page }) => {
+  test("add observer opens its sheet and adds the observer", async ({ page }) => {
     await navigateToCluster(page);
     await page.getByTestId("cluster-add-observer").click();
     await expect(page).toHaveURL(/sheet=add-observer/);
@@ -113,7 +113,20 @@ test.describe("Admin - Cluster", () => {
     await sheet.getByLabel("Replica id").fill("4");
     await sheet.getByLabel("Raft address").fill("10.0.0.4:63001");
     await sheet.getByTestId("cluster-form-submit").click();
-    await expect(page.getByText(/admin\.addObserver/)).toBeVisible({ timeout: 5_000 });
+    await expect(page.getByText("Observer 4 added to shard 1")).toBeVisible({ timeout: 5_000 });
+  });
+
+  test("add observer error shows the node's message", async ({ page }) => {
+    await navigateToCluster(page);
+    await injectError(page, "AdminBinding.AddObserver", "add observer failed");
+    await page.getByTestId("cluster-add-observer").click();
+    const sheet = page.getByTestId("cluster-form-sheet");
+    await sheet.getByLabel("Shard id").fill("1");
+    await sheet.getByLabel("Replica id").fill("4");
+    await sheet.getByLabel("Raft address").fill("10.0.0.4:63001");
+    await sheet.getByTestId("cluster-form-submit").click();
+    await expect(page.getByText("add observer failed")).toBeVisible({ timeout: 5_000 });
+    await clearError(page, "AdminBinding.AddObserver");
   });
 
   test("request snapshot takes a shard id", async ({ page }) => {
@@ -151,6 +164,18 @@ test.describe("Admin - Cluster", () => {
     const sheet = page.getByTestId("cluster-member-sheet");
     await expect(sheet.getByTestId("cluster-member-promote")).toBeVisible();
     await expect(sheet.getByTestId("cluster-member-transfer")).toHaveCount(0);
+  });
+
+  test("a follower's sheet transfers leadership to it", async ({ page }) => {
+    await seedPeers(page);
+    await navigateToCluster(page);
+    await page.getByTestId("cluster-members").getByText("10.0.0.2:63001").click();
+    const sheet = page.getByTestId("cluster-member-sheet");
+    await expect(sheet).toContainText("Member 2 of shard 1");
+    await sheet.getByTestId("cluster-member-transfer").click();
+    await expect(page.getByText("Leadership of shard 1 transferred to member 2")).toBeVisible({
+      timeout: 5_000,
+    });
   });
 
   test("remove member error shows the node's message", async ({ page }) => {

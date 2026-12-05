@@ -23,6 +23,7 @@ import (
 	"time"
 
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
+	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
@@ -222,6 +223,12 @@ func (s *Server) handleListUsers(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), apiRequestTimeout)
 	defer cancel()
 
+	// Another tenant's users need users:list:cross (#1768).
+	ctx, cerr := s.authMW.AuthorizeCrossTenantRead(ctx, listReq.TenantID, permission.UsersList)
+	if cerr != nil {
+		writeAuthzErrorJSON(w, cerr)
+		return
+	}
 	resp, err := s.userSvc.ListUsers(ctx, listReq)
 	if err != nil {
 		writeErrorJSON(w, mapHTTPError(err), err)
@@ -470,6 +477,12 @@ func (s *Server) handleGetUserByUsername(w http.ResponseWriter, r *http.Request,
 
 	tenantID := r.URL.Query().Get("tenantID")
 
+	// A user in another tenant needs users:read:cross (#1768).
+	ctx, cerr := s.authMW.AuthorizeCrossTenantRead(ctx, tenantID, permission.UsersRead)
+	if cerr != nil {
+		writeAuthzErrorJSON(w, cerr)
+		return
+	}
 	u, err := s.userSvc.GetUserByUsername(ctx, tenantID, username)
 	if err != nil {
 		writeErrorJSON(w, mapHTTPError(err), err)
@@ -501,6 +514,12 @@ func (s *Server) handleLookupUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// A user in another tenant needs users:read:cross (#1768).
+	ctx, cerr := s.authMW.AuthorizeCrossTenantRead(ctx, req.TenantID, permission.UsersRead)
+	if cerr != nil {
+		writeAuthzErrorJSON(w, cerr)
+		return
+	}
 	u, err := s.userSvc.GetUserByEmail(ctx, req.TenantID, req.Email)
 	if err != nil {
 		writeErrorJSON(w, mapHTTPError(err), err)
