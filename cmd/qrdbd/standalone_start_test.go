@@ -18,6 +18,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"testing"
 
@@ -259,6 +260,57 @@ func TestRunStart_Standalone_RefusesOtherBackendStore(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestRunStart_Standalone_SealedRefusesOtherBackendStoreBeforeBootState: a
+// sealed (operator-unseal) standalone daemon on a data directory that holds
+// another backend's node store and no run-mode marker refuses at once, before
+// it claims the run mode, resolves TLS, opens the audit trail or serves the
+// sealed window, so it neither waits for an operator nor leaves files behind.
+func TestRunStart_Standalone_SealedRefusesOtherBackendStoreBeforeBootState(t *testing.T) {
+	p, err := drawDaemonPorts()
+	if err != nil {
+		t.Fatalf("draw ports: %v", err)
+	}
+	f := standaloneStartFlags(t.TempDir(), p, string(database.BackendFile))
+	f.sealConfig = qrdbconfig.SealConfig{Enabled: true, RootKeyPath: "__sys:seal/root_key"}
+	stg, err := lifecycle.NewLocalStorage(database.BackendPebble, f.dataDir, nil, qrdbconfig.StorageConfig{})
+	if err != nil {
+		t.Fatalf("NewLocalStorage(pebble): %v", err)
+	}
+	if err := stg.Set([]byte("s1-key"), []byte("s1-value")); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+	if err := stg.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	before, err := os.ReadDir(f.dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = runStartUntilExit(t, f)
+	var mm *StoreBackendMismatchError
+	if !errors.As(err, &mm) {
+		t.Fatalf("runStart = %v (%T), want *StoreBackendMismatchError", err, err)
+	}
+	if mm.Found != database.BackendPebble || mm.Configured != database.BackendFile {
+		t.Fatalf("mismatch = %+v, want {Found:pebble Configured:file}", mm)
+	}
+	after, err := os.ReadDir(f.dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := func(es []os.DirEntry) []string {
+		out := make([]string, 0, len(es))
+		for _, e := range es {
+			out = append(out, e.Name())
+		}
+		return out
+	}
+	if got, want := names(after), names(before); !slices.Equal(got, want) {
+		t.Fatalf("data directory after the refusal = %v, want it unchanged %v", got, want)
 	}
 }
 
