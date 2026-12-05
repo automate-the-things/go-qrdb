@@ -19,8 +19,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
+	"path/filepath"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
@@ -217,6 +219,12 @@ func (m *NodeStoreMigration) Run(ctx context.Context, opts seal.MigrationOptions
 			err = &MigrateStoreDirError{Dir: s.dir, Err: cerr}
 			return err
 		}
+		// The keyed copy is durable before the journal records it: the
+		// commit swaps it in on the journal's word alone.
+		if serr := SyncStoreTree(keyedDir); serr != nil {
+			err = &MigrateStoreDirError{Dir: s.dir, Err: serr}
+			return err
+		}
 		j.Stores[s.dir] = true
 		if err := m.journalStore().CheckpointMigration(ctx, j); err != nil {
 			return err
@@ -276,11 +284,7 @@ func (m *NodeStoreMigration) Run(ctx context.Context, opts seal.MigrationOptions
 	if err := m.journalStore().AdoptMigratedRootKey(ctx, m.Target); err != nil {
 		return err
 	}
-	// 3. Remove the pre-migration backups now that the commit is durable.
-	for _, dir := range j.StoreDirs {
-		_ = os.RemoveAll(dir + backupSuffix)
-	}
-	// 4. Copy each staged record over its live record, then retire the
+	// 3. Copy each staged record over its live record, then retire the
 	// plaintext history the replaced records leave behind. A failure (or a
 	// crash) returns with the committed journal still in place, so the next
 	// boot's RecoverInterruptedMigration rolls the records forward. A record
@@ -296,6 +300,12 @@ func (m *NodeStoreMigration) Run(ctx context.Context, opts seal.MigrationOptions
 		if rerr := m.RetireRecords(ctx); rerr != nil {
 			return fmt.Errorf("%w: retire the replaced records' plaintext history: %w", ErrMigrationRetirePending, rerr)
 		}
+	}
+	// 4. Remove the pre-migration backups, durably, now that the adopted root
+	// key and the records are committed: a backup a power loss brings back
+	// would leave a copy under the retired key beside the live store.
+	if derr := discardStoreBackups(j.StoreDirs); derr != nil {
+		return fmt.Errorf("%w: %w", ErrMigrationRetirePending, derr)
 	}
 
 	// --- Done. -----------------------------------------------------------
@@ -350,6 +360,71 @@ func swapDir(dir string) error {
 	if _, err := os.Stat(keyedDir); err == nil {
 		if rerr := fsync.Rename(keyedDir, dir); rerr != nil {
 			return rerr
+		}
+	}
+	return nil
+}
+
+// SyncStoreTree makes a recoded keyed copy durable before the journal names
+// it or the commit swaps it into place: every regular file and directory
+// under dir is fsynced, then dir's parent, so a power loss past the commit
+// can never serve a target whose files or directory entries were still only
+// in the page cache (plan 923, M4). A missing dir syncs nothing.
+func SyncStoreTree(dir string) error {
+	if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, werr error) error {
+		switch {
+		case werr != nil:
+			return werr
+		case d.IsDir():
+			return fsync.Dir(path)
+		case d.Type().IsRegular():
+			return syncFile(path)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	return fsync.Dir(filepath.Dir(dir))
+}
+
+// syncFile fsyncs the regular file at path.
+func syncFile(path string) error {
+	f, err := os.Open(path) // #nosec G304 -- a file under a store directory the migration owns
+	if err != nil {
+		return err
+	}
+	// fsync.File, not f.Sync: the power-loss harness keeps only the bytes it
+	// sees synced, and a raw Sync would leave the swapped-in copy empty there.
+	err = fsync.File(f)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
+}
+
+// DiscardStoreBackup durably removes the pre-migration backup a committed
+// swap of dir left behind. It runs only once the adopted root key is
+// durable, and before the journal is cleared: a backup a power loss brings
+// back after that is a copy under the retired key beside the live store,
+// which no recovery would remove, and which a later rollback would read as
+// a swap it began.
+func DiscardStoreBackup(dir string) error {
+	if err := removeDurably(dir + backupSuffix); err != nil {
+		return &MigrateStoreDirError{Dir: dir, Err: err}
+	}
+	return nil
+}
+
+// discardStoreBackups is DiscardStoreBackup over dirs, stopping at the first
+// error.
+func discardStoreBackups(dirs []string) error {
+	for _, dir := range dirs {
+		if err := DiscardStoreBackup(dir); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -426,8 +501,8 @@ func FinishCommittedMigration(ctx context.Context, b *seal.StorageBarrier, retir
 			return fmt.Errorf("%w: retire the replaced records' plaintext history: %w", ErrMigrationRetirePending, rerr)
 		}
 	}
-	for _, dir := range j.StoreDirs {
-		_ = os.RemoveAll(dir + backupSuffix)
+	if derr := discardStoreBackups(j.StoreDirs); derr != nil {
+		return fmt.Errorf("%w: %w", ErrMigrationRetirePending, derr)
 	}
 	j.Phase = seal.PhaseComplete
 	if err := b.CheckpointMigration(ctx, j); err != nil {
@@ -551,9 +626,12 @@ func RecoverInterruptedMigration(ctx context.Context, backend seal.StorageBacken
 				return perr
 			}
 		}
-		// Cleanup: drop backups + staging blobs + journal.
-		for _, dir := range dirs {
-			_ = os.RemoveAll(dir + backupSuffix)
+		// Cleanup: drop backups + staging blobs + journal. The backups go
+		// durably before the journal does: one a power loss brings back
+		// after the journal is gone is a copy under the retired key that no
+		// recovery would ever remove.
+		if derr := discardStoreBackups(dirs); derr != nil {
+			return derr
 		}
 		if j.StagingRootKeyPath != "" {
 			_ = backend.Delete(ctx, seal.WrappedRootKeyPath(j.StagingRootKeyPath))
@@ -569,14 +647,21 @@ func RecoverInterruptedMigration(ctx context.Context, backend seal.StorageBacken
 		return rerr
 	}
 	for _, dir := range dirs {
-		_ = os.RemoveAll(dir + keyedSuffix)
+		if rerr := removeDurably(dir + keyedSuffix); rerr != nil {
+			return &MigrateStoreDirError{Dir: dir, Err: rerr}
+		}
 		if _, berr := os.Stat(dir + backupSuffix); berr == nil {
-			// A backup exists (a swap began): restore it over any partial dir.
-			_ = os.RemoveAll(dir)
-			// Best-effort like the rest of this rollback, but durable when it
-			// does succeed: a restore whose directory entry is lost leaves the
-			// node with neither the original nor the backup.
-			_ = fsync.Rename(dir+backupSuffix, dir)
+			// A backup exists (a swap began): restore it over any partial
+			// dir. Each step is durable and its error stops the recovery
+			// with the journal kept: a cleared journal over a restore whose
+			// directory entry was lost leaves the node with neither the
+			// original nor the backup.
+			if rerr := os.RemoveAll(dir); rerr != nil {
+				return &MigrateStoreDirError{Dir: dir, Err: rerr}
+			}
+			if rerr := fsync.Rename(dir+backupSuffix, dir); rerr != nil {
+				return &MigrateStoreDirError{Dir: dir, Err: rerr}
+			}
 		}
 	}
 	if j.StagingRootKeyPath != "" {

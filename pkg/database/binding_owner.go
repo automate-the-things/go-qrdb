@@ -15,9 +15,11 @@
 package database
 
 import (
+	"fmt"
 	"strconv"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
 // SetLocalNode records the identity this node is known by in the cluster:
@@ -46,11 +48,33 @@ func (m *Manager) LocalNode() string {
 // ownerFor returns the node a database created here from cfg is recorded as
 // held by: this one, for a database that is not raft-placed. A raft-placed
 // database -- backend raft, or any backend with a Raft config, whose shard
-// stores in it -- has none, since its placement names its replicas; neither
-// has a provisioned one, which every node creates and holds for itself.
-func (m *Manager) ownerFor(cfg DatabaseConfig, provisioned bool) string {
-	if provisioned || cfg.Backend == BackendRaft || cfg.Raft != nil {
+// stores in it -- has none, since its placement names its replicas. A
+// provisioned database is no exception: the catalog is shared, so the first
+// node to provision it records itself as the owner and every other node
+// provisioning the same name finds that record held elsewhere
+// (*placement.NotAReplicaError), rather than each node holding its own
+// diverging copy.
+func (m *Manager) ownerFor(cfg DatabaseConfig) string {
+	if cfg.Backend == BackendRaft || cfg.Raft != nil {
 		return ""
+	}
+	// The system database lives on the replicated fallback store every node
+	// holds, whatever binding factory the node runs (one that is not a
+	// RecordBindingResolver says nothing about it): pinning it to the node
+	// that provisioned it first refuses it on every other node, which then
+	// cannot start.
+	if tenantid.IsSystem(cfg.TenantID) && cfg.Name == tenantid.System {
+		return ""
+	}
+	// A database the node's binding factory does not materialize in a store
+	// of its own (the system database, a tenant home, a database of a
+	// tenant the factory leaves to the fallback store) is served from the
+	// replicated fallback store, which every node holds: pinning it to the
+	// creating node would refuse it on every other replica.
+	if resolver, ok := m.factory.(RecordBindingResolver); ok {
+		if b, err := resolver.RecordBinding(cfg); err == nil && b == nil {
+			return ""
+		}
 	}
 	return m.LocalNode()
 }
@@ -74,6 +98,21 @@ func (m *Manager) ownerRefusal(key dbKey, meta DatabaseMeta) (*placement.NotARep
 
 // remoteInfo describes a database another node holds, from its catalog
 // record alone: a listing reports it without opening it here.
+// holdsInMemoryStore reports whether the node's binding factory materializes
+// cfg in a memory store of its own: the database's contents live only in
+// that open store, so it must not be closed to be reopened later.
+func (m *Manager) holdsInMemoryStore(cfg DatabaseConfig) (bool, error) {
+	resolver, ok := m.factory.(RecordBindingResolver)
+	if !ok {
+		return false, nil
+	}
+	b, err := resolver.RecordBinding(cfg)
+	if err != nil {
+		return false, fmt.Errorf("database %q: resolve its binding: %w", cfg.Name, err)
+	}
+	return b != nil && b.Backend == BackendMemory, nil
+}
+
 func remoteInfo(meta DatabaseMeta) DatabaseInfo {
 	status := StatusRemote
 	if meta.Dropping {
