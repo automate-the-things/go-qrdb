@@ -2151,6 +2151,40 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
             user.lifecycle = "active";
             user.updatedAt = new Date().toISOString();
           },
+          // ActivatePending moves only pending to active, as on the server.
+          ActivatePending: async (id: string) => {
+            maybeReject("UserBinding.ActivatePending");
+            const user = userStore.get(id);
+            if (!user) throw new Error(`user "${id}" not found`);
+            if (user.lifecycle !== "pending") {
+              throw new Error(`account is not pending (lifecycle "${user.lifecycle}")`);
+            }
+            user.lifecycle = "active";
+            user.updatedAt = new Date().toISOString();
+            return { ...user, roleIds: [...(user.roleIds ?? [])] };
+          },
+          // GetByUsername and GetByEmail take (tenantID, value); an empty
+          // tenant means the default tenant, as on the server.
+          GetByUsername: async (tenantID: string, username: string) => {
+            maybeReject("UserBinding.GetByUsername");
+            const tenant = tenantID || "default";
+            for (const user of userStore.values()) {
+              if (user.username === username && user.tenant === tenant) {
+                return { ...user, roleIds: [...(user.roleIds ?? [])] };
+              }
+            }
+            throw new Error(`user "${username}" not found`);
+          },
+          GetByEmail: async (tenantID: string, email: string) => {
+            maybeReject("UserBinding.GetByEmail");
+            const tenant = tenantID || "default";
+            for (const user of userStore.values()) {
+              if (user.email === email && user.tenant === tenant) {
+                return { ...user, roleIds: [...(user.roleIds ?? [])] };
+              }
+            }
+            throw new Error(`user with email "${email}" not found`);
+          },
           GetByCertThumbprint: async (thumbprint: string) => {
             maybeReject("UserBinding.GetByCertThumbprint");
             for (const user of userStore.values()) {

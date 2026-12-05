@@ -27,6 +27,7 @@
   import { ChevronLeft } from "@lucide/svelte";
   import { showToast } from "$stores/toast.svelte.ts";
   import TenantSelect from "../../components/admin/TenantSelect.svelte";
+  import { ConfirmDialog } from "../../components/ui/index.ts";
   import { defaultTenantId, errorText } from "./tenantDefault.ts";
 
   let {
@@ -259,6 +260,55 @@
       showToast("error", msg);
     } finally {
       busy = false;
+    }
+  }
+
+  /** Suspend confirmation: suspending ends the user's access until unsuspended. */
+  let confirmSuspendOpen: boolean = $state(false);
+
+  /** Activate a pending account: pending → active, the user can sign in. */
+  async function handleActivate(): Promise<void> {
+    try {
+      busy = true;
+      existingUser = await client.users.activatePending(userId!);
+      showToast("success", `User "${username}" activated: the account is active and can sign in`);
+    } catch (err: unknown) {
+      showToast(
+        "error",
+        `Could not activate "${username}": ${errorText(err, "the server refused the request")}. Only a pending account can be activated; reload the user to see its current state.`,
+      );
+    } finally {
+      busy = false;
+    }
+  }
+
+  /** Suspend (active → suspended) or unsuspend (suspended → active). */
+  async function handleSuspend(suspend: boolean): Promise<void> {
+    try {
+      busy = true;
+      if (suspend) {
+        await client.users.suspend(userId!);
+      } else {
+        await client.users.unsuspend(userId!);
+      }
+      existingUser = await client.users.get(userId!);
+      showToast(
+        "success",
+        suspend
+          ? `User "${username}" suspended: sign-in is refused until the user is unsuspended`
+          : `User "${username}" unsuspended: the account is active again`,
+      );
+    } catch (err: unknown) {
+      const cause = errorText(err, "the server refused the request");
+      showToast(
+        "error",
+        suspend
+          ? `Could not suspend "${username}": ${cause}. Only an active account can be suspended; reload the user to see its current state.`
+          : `Could not unsuspend "${username}": ${cause}. Only a suspended account can be unsuspended; reload the user to see its current state.`,
+      );
+    } finally {
+      busy = false;
+      confirmSuspendOpen = false;
     }
   }
 
@@ -605,6 +655,36 @@
         Cancel
       </button>
       {#if existingUser !== null && !existingUser.system}
+        {#if existingUser.lifecycle === "pending"}
+          <button
+            class="btn btn-outline btn-success btn-sm"
+            data-testid="user-activate"
+            disabled={busy}
+            onclick={() => void handleActivate()}
+          >
+            Activate
+          </button>
+        {/if}
+        {#if existingUser.lifecycle === "active"}
+          <button
+            class="btn btn-outline btn-warning btn-sm"
+            data-testid="user-suspend"
+            disabled={busy}
+            onclick={() => (confirmSuspendOpen = true)}
+          >
+            Suspend
+          </button>
+        {/if}
+        {#if existingUser.lifecycle === "suspended"}
+          <button
+            class="btn btn-outline btn-success btn-sm"
+            data-testid="user-unsuspend"
+            disabled={busy}
+            onclick={() => void handleSuspend(false)}
+          >
+            Unsuspend
+          </button>
+        {/if}
         {#if canEnable(existingUser.lifecycle)}
           <button
             class="btn btn-outline btn-success btn-sm"
@@ -635,5 +715,14 @@
         </button>
       {/if}
     </div>
+    <ConfirmDialog
+      bind:open={confirmSuspendOpen}
+      title="Suspend user"
+      message={`Suspend "${username}"? The account moves from active to suspended and every sign-in is refused until you unsuspend it. Its data, roles and certificate bindings are kept.`}
+      confirmLabel="Suspend"
+      {busy}
+      onconfirm={() => handleSuspend(true)}
+      data-testid="user-suspend-dialog"
+    />
   {/if}
 </div>
