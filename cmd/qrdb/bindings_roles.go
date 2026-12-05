@@ -174,3 +174,47 @@ func (b *RoleBinding) ListPermissions() (*transport.ListPermissionsResponse, err
 	b.logger.Debug("ListPermissions completed")
 	return resp, nil
 }
+
+// Reconcile converges the built-in roles of one tenant (req.TenantID; empty
+// means the caller's own tenant) with this build and returns what changed.
+// The server authorizes it (roles:create, and the strict posture's
+// SO-exclusive check); the binding decides nothing.
+func (b *RoleBinding) Reconcile(req *transport.ReconcileRolesRequest) (*transport.ReconcileRolesResponse, error) {
+	tenantID := ""
+	if req != nil {
+		tenantID = req.TenantID
+	}
+	b.logger.Debug("Reconcile called", "tenantID", tenantID)
+	cl, err := b.conn.loadClient()
+	if err != nil {
+		b.logger.Error("Reconcile failed", "error", err)
+		return nil, err
+	}
+	resp, err := cl.Roles().ReconcileBuiltInRoles(context.Background(), req)
+	if err != nil {
+		b.logger.Error("Reconcile failed", "tenantID", tenantID, "error", err)
+		return nil, err
+	}
+	b.logger.Debug("Reconcile completed", "tenantID", resp.TenantID, "changed", len(resp.Roles))
+	return resp, nil
+}
+
+// ReconcileAllTenants converges the built-in roles of every live tenant in
+// one pass (the platform operator's roles:reconcile_all). Sealed and refusing
+// tenants are skipped and a failed tenant is reported, not fatal.
+func (b *RoleBinding) ReconcileAllTenants() (*transport.ReconcileAllTenantsRolesResponse, error) {
+	b.logger.Debug("ReconcileAllTenants called")
+	cl, err := b.conn.loadClient()
+	if err != nil {
+		b.logger.Error("ReconcileAllTenants failed", "error", err)
+		return nil, err
+	}
+	resp, err := cl.Roles().ReconcileBuiltInRolesAllTenants(context.Background())
+	if err != nil {
+		b.logger.Error("ReconcileAllTenants failed", "error", err)
+		return nil, err
+	}
+	b.logger.Debug("ReconcileAllTenants completed",
+		"tenants", len(resp.Tenants), "skipped", len(resp.Skipped), "failed", len(resp.Failed))
+	return resp, nil
+}
