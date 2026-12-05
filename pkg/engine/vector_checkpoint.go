@@ -94,7 +94,7 @@ func decodeCheckpointBody(data []byte) (checkpointHeader, error) {
 	off++
 	seq := binary.BigEndian.Uint64(data[off:])
 	off += 8
-	indexType := data[off]
+	indexType := data[off] // #nosec G602 -- off is 9 and len(data) >= 18 is checked above
 	off++
 	generation := binary.BigEndian.Uint64(data[off:])
 	off += 8

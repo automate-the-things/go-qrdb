@@ -99,12 +99,12 @@ Release workflow's `publish` job uses the run's own token, scoped by its
 | `scripts/check-tag-lockstep_test.sh` (`make test-tag-lockstep`) | the audit refuses a skewed set, including one whose deepest module's tag sits on another commit |
 | `test/buildgates/release_workflow_test.go` | `release.yml`'s shape, with a mutation for each property: an added trigger, a widened tag pattern, a hand-written tag push, a call to `make release-alpha`, a lockstep audit with no retry or none at all, a skipped VERSION/CHANGELOG check, a gate job (`gate`, `gate-sweeps`, `gate-tags`, the `coverage` legs and `coverage-merge`) missing one of the matching ci.yml commands, `publish` losing its write permission or its dependency on `gate` or `coverage-merge`, a hardcoded `github.com` instead of `github.api_url`, a `RELEASE_BOT` reference, and a step that tolerates failure. It also scans every OTHER workflow file for the same tag-write and `release-alpha` violations |
 | `test/buildgates/action_pins_test.go` | every `uses:` is pinned to a 40-hex commit |
-| `test/buildgates/ci_tiers_test.go` | ci.yml's tiers (see architecture.md, "CI tiers"): every job is in `ci-gate`'s `needs` and has a `check` line tagged `pr`, `code`, `full` or `nightly`; a `code` job carries exactly `if: needs.preflight.outputs.docs_only != 'true'`, needs `preflight`, and `ci-gate`'s DOCS_ONLY is `${{ needs.preflight.outputs.docs_only }}`; a `full` job carries exactly the full-tier `if:`, ci.yml's `CI_FULL_TIER` is the same expression and `ci-gate`'s FULL_TIER is `${{ env.CI_FULL_TIER }}`; a `nightly` job carries exactly the schedule-or-dispatch `if:` and NIGHTLY is the same expression; a PR-tier job carries no `if:` and needs no code, full-tier or nightly job, and a code job needs no full-tier or nightly job; every `integration*` job (and a job named `trivy`) is `full`; the pull_request trigger lists `opened`, `synchronize` and `reopened` and not `labeled` (a label change starts no run). Every tier's jobs are pinned by name (`prTierJobs`: `preflight`, `lint`, `lint-gates`; `codeTierJobs`: `test-typescript`, `image`, `coverage`, `coverage-merge`, `test-clusterproof`, `coverage-fts`, `test-tags`, `test-sdk`; `fullTierJobs`: `integration-standalone`, `integration-features`, `fips`; `nightlyTierJobs`: `soak`, `clusterproof-soak`), each must be in ci.yml with its tag, and the tag counts carry discovery floors, so an empty parse cannot pass. It runs `ci-gate`'s real script under bash: a skip passes only for a `full` job outside a full-tier run, a `nightly` job outside a schedule or dispatch run or a `code` job when DOCS_ONLY is `true`, and `cancelled`, `failure`, an unreadable result, an unreadable FULL_TIER, NIGHTLY or DOCS_ONLY fail, including the `integration-features` matrix's aggregate result when one leg fails or is cancelled. It also scans every workflow: `ci.yml`'s group on `main` carries the event and the commit, a scheduled run's group is `schedule-<repository>`, with a literal `cancel-in-progress: true` (no `main` run cancels another; an expression, a `main` group that carries the event only, or a ref-keyed group reddens it); every other workflow on pull_request has the ref-keyed group with `cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}` (a push to `main` never cancels a `main` run; a literal `true` reddens it), and none but `ci.yml` has a `schedule:`; `ci.yml`'s is exactly one entry, cron `0 4 * * *`, 04:00 UTC every night, and a weekly cron, another hour or a second entry reddens it. Each rule has a fixture mutation that must redden it |
+| `test/buildgates/ci_tiers_test.go` | ci.yml's tiers (see architecture.md, "CI tiers"): every job is in `ci-gate`'s `needs` and has a `check` line tagged `pr`, `web`, `code`, `full` or `nightly`; a `web` job carries exactly the web-tier `if:`, needs `preflight` and `docker-build`, and `ci-gate`'s WEB_ONLY is `${{ needs.preflight.outputs.web_only }}`; a `code` job carries exactly `if: needs.preflight.outputs.docs_only != 'true'`, needs `preflight`, and `ci-gate`'s DOCS_ONLY is `${{ needs.preflight.outputs.docs_only }}`; a `full` job carries exactly the full-tier `if:`, ci.yml's `CI_FULL_TIER` is the same expression and `ci-gate`'s FULL_TIER is `${{ env.CI_FULL_TIER }}`; a `nightly` job carries exactly the schedule-or-dispatch `if:` and NIGHTLY is the same expression; a PR-tier job carries no `if:` and needs no code, full-tier or nightly job, and a code job needs no full-tier or nightly job; every `integration*` job (and a job named `trivy`) is `full`; the pull_request trigger lists `opened`, `synchronize` and `reopened` and not `labeled` (a label change starts no run). Every tier's jobs are pinned by name (`prTierJobs`: `preflight`, `lint`, `lint-gates`; `webTierJobs`: `test-typescript`; `codeTierJobs`: `image`, `coverage`, `coverage-merge`, `test-clusterproof`, `coverage-fts`, `test-tags`; `fullTierJobs`: `integration-standalone`, `integration-features`, `fips`; `nightlyTierJobs`: `soak`, `clusterproof-soak`), each must be in ci.yml with its tag, and the tag counts carry discovery floors, so an empty parse cannot pass. It runs `ci-gate`'s real script under bash: a skip passes only for a `full` job outside a full-tier run, a `nightly` job outside a schedule or dispatch run a `code` job when DOCS_ONLY or WEB_ONLY is `true` or a `web` job when DOCS_ONLY is `true`, and `cancelled`, `failure`, an unreadable result, an unreadable FULL_TIER, NIGHTLY, DOCS_ONLY or WEB_ONLY fail, including the `integration-features` matrix's aggregate result when one leg fails or is cancelled. It also scans every workflow: `ci.yml`'s group on `main` carries the event and the commit, a scheduled run's group is `schedule-<repository>`, with a literal `cancel-in-progress: true` (no `main` run cancels another; an expression, a `main` group that carries the event only, or a ref-keyed group reddens it); every other workflow on pull_request has the ref-keyed group with `cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}` (a push to `main` never cancels a `main` run; a literal `true` reddens it), and none but `ci.yml` has a `schedule:`; `ci.yml`'s is exactly one entry, cron `0 4 * * *`, 04:00 UTC every night, and a weekly cron, another hour or a second entry reddens it. Each rule has a fixture mutation that must redden it |
 | `test/buildgates/no_deprecated_test.go` (`TestNoLegacyOrDeprecatedAliasLanguage` alone is `make check-no-alias-language`, in `make lint-gates`) | no Go source, proto, CLI command or `docs/*.md` file carries a deprecated declaration, a redirect stub or legacy-alias language. The `docs/` scan is in `make lint-gates` as well as `make test` because a docs-only pull request runs lint and skips the unit suite |
-| `test/buildgates/ci_logs_test.go` | no CI log carries a forge credential: every ci.yml job is in `credentialJobs` or in `unmaskedJobs` (`ci-gate`, which prints only job results); in every job of `credentialJobs` (`docker-build`, `lint`, `lint-gates`, `image`, `coverage`, `coverage-merge`, `test-clusterproof`, `coverage-fts`, `test-tags`, `test-sdk`, `test-typescript`, `preflight`, `integration-standalone`, `integration-features`, `fips`, `soak`, `clusterproof-soak`) the first step after the checkout is "Mask the forge credentials", and it masks `GIT_CONFIG_KEY_0`, `GIT_CONFIG_VALUE_0` and the token inside a `*://*:*@*` URL with `::add-mask::`; no step in ci.yml runs `env`, `printenv`, `set -x` or `set -o xtrace`, or prints a `.env`, a `gomodauth` file or `MODULE_ENV_FILE`; ci.yml's `GO_BUILD_TAGS` is exactly, in order, the set `make -s print-build-tags` composes. Each rule has a fixture mutation that must redden it |
-| `test/buildgates/fips_legs_test.go` | the `fips` job's parallel legs are exactly `make test` and `make test-sdk` (#1230): every package `go list` finds under `make -s print-test-pkgs` and in `sdk/go` is printed by `make -s print-unit-leg-packages` for exactly one leg of `make -s print-fips-legs` (`UNIT_LEGS`), no leg is empty or runs a package outside both suites, and ci.yml's `fips` matrix is one literal `include:` list naming every leg once, each with its own `minutes` limit over 5 and at most 350, with `timeout-minutes: ${{ matrix.minutes }}`, `fail-fast: false` and one step running `make test-fips-leg FIPS_LEG='$FIPS_LEG'` from `${{ matrix.leg }}` with `GOTEST_TIMEOUT=$((FIPS_LEG_MINUTES - 5))m` from `${{ matrix.minutes }}`; a package may be in two legs only when both select tests by name; discovery floors on the leg and package counts, and a fixture mutation for each rule |
-| `test/buildgates/fips_split_test.go` | a package the `fips` job splits by test name (#1234) runs each of its top-level tests in exactly one of its legs: every `Test`, `Fuzz` and `Example` function `go list` and `go/parser` find in the package's test files under `make -s print-build-tags` is selected by the `-run` and `-skip` patterns `make -s print-fips-leg-filter` prints for exactly one leg, each split leg names one package, and every pattern compiles and holds no `/`, quote, comma or space; discovery floors on the split-package and test counts, and a case for each rule |
-| `test/buildgates/coverage_legs_test.go` | the sharded unit suites: `COVER_LEGS` and `FIPS_LEGS` are `UNIT_LEGS` and `TEST_SDK_LEGS` names only unit legs; ci.yml's and release.yml's `coverage` matrices are exactly `make -s print-coverage-legs`, and ci.yml's `test-sdk` matrix exactly `make -s print-test-sdk-legs`, each leg named once, no other axis, `fail-fast: false`, a literal `timeout-minutes` of at most 350 with go test's `GOTEST_TIMEOUT` that limit less 5 minutes, one step running the matrix's leg, and for a coverage leg the profile copied out of the stage (`IN_IMAGE_COPY_OUT`) and uploaded as `coverage-leg-<leg>`; each workflow's `coverage-merge` needs `coverage`, downloads every `coverage-leg-*` profile into `coverage/` and runs `make coverage-merge`. Discovery floors on the leg counts, and a fixture mutation for each rule |
+| `test/buildgates/ci_logs_test.go` | no CI log carries a forge credential: every ci.yml job is in `credentialJobs` or in `unmaskedJobs` (`ci-gate`, which prints only job results); in every job of `credentialJobs` (`docker-build`, `lint`, `lint-gates`, `image`, `coverage`, `coverage-merge`, `test-clusterproof`, `coverage-fts`, `test-tags`, `test-typescript`, `preflight`, `integration-standalone`, `integration-features`, `fips`, `soak`, `clusterproof-soak`) the first step after the checkout is "Mask the forge credentials", and it masks `GIT_CONFIG_KEY_0`, `GIT_CONFIG_VALUE_0` and the token inside a `*://*:*@*` URL with `::add-mask::`; no step in ci.yml runs `env`, `printenv`, `set -x` or `set -o xtrace`, or prints a `.env`, a `gomodauth` file or `MODULE_ENV_FILE`; ci.yml's `GO_BUILD_TAGS` is exactly, in order, the set `make -s print-build-tags` composes. Each rule has a fixture mutation that must redden it |
+| `test/buildgates/fips_legs_test.go` | the `fips` job's parallel shards run the whole unit suite, sharded and never narrowed (Tenant 12:55Z review of #1902): the union of `make -s print-fips-leg-packages FIPS_LEG=<shard>` over `make -s print-fips-legs` is exactly the packages of `make test` (`go list` of `make -s print-test-pkgs`) and `make test-sdk` (`go list ./...` in `sdk/go`), each listed in its own module's directory, and holds every package a unit leg runs (`make -s print-unit-leg-packages`); no shard is empty, no package is in two shards, the shards' counts differ by at most one, and ci.yml's `fips` matrix is one literal `include:` list naming every shard once, each with its own `minutes` limit over 5 and at most 350, with `timeout-minutes: ${{ matrix.minutes }}`, `fail-fast: false` and one step without `-race`, running `make test-fips-leg FIPS_LEG='$FIPS_LEG'` from `${{ matrix.leg }}` with `GOTEST_TIMEOUT=$((FIPS_LEG_MINUTES - 5))m` from `${{ matrix.minutes }}`; discovery floors on the shard and package counts, and a fixture mutation for each rule |
+| `test/buildgates/fips_split_test.go` | a package the unit (coverage) legs split by test name (#1234) runs each of its top-level tests in exactly one of its legs: every `Test`, `Fuzz` and `Example` function `go list` and `go/parser` find in the package's test files under `make -s print-build-tags` is selected by the `-run` and `-skip` patterns `make -s print-unit-leg-filter UNIT_LEG=<leg>` prints for exactly one leg, each split leg names one package, and every pattern compiles and holds no `/`, quote, comma or space; discovery floors on the split-package and test counts, and a case for each rule |
+| `test/buildgates/coverage_legs_test.go` | the sharded unit suites: ci.yml's and release.yml's `coverage` matrices are exactly `make -s print-coverage-legs`, each leg named once, no other axis, `fail-fast: false`, a literal `timeout-minutes` of at most 350 with go test's `GOTEST_TIMEOUT` that limit less 5 minutes, one step running the matrix's leg, and for a coverage leg the profile copied out of the stage (`IN_IMAGE_COPY_OUT`) and uploaded as `coverage-leg-<leg>`; each workflow's `coverage-merge` needs `coverage`, downloads every `coverage-leg-*` profile into `coverage/` and runs `make coverage-merge`. Discovery floors on the leg counts, and a fixture mutation for each rule |
 | `test/buildgates/ci_runners_test.go` | where the workflows run: every ci.yml job's `runs-on` is the literal `ubuntu-latest`, or, only with a `# self-hosted: <reason>` comment naming the hardware it needs or the measured hosted limit it exceeds, one of the two pool expressions (the `bigdisk-docker` pool for a job that needs Docker, the Docker-free `bigdisk` pool otherwise) for a push to `main` and a same-repository pull request, with `ubuntu-latest` for anything else; no job takes a pool today; ci.yml has no `pull_request_target` trigger and no step that wipes a hosted runner's disk (`sudo rm`, `docker prune`) without `runner.environment == 'github-hosted'`; every other workflow's `runs-on` is the literal `ubuntu-latest` but `code-review.yml`'s; `test-typescript` leaves no credential in its checkout and installs no apt package on the pool; no `if:` splits on `github.server_url` but in `nightly.yml`'s `signal`, which speaks the Gitea API, and in `batch.yml`; no workflow names the removed self-hosted machinery and no removed script is back in `scripts/`; every job has a `timeout-minutes` of at most 350; every `actions/cache` save is `actions/cache/save` under `env.CI_CACHE_SAVE == 'true'` (the nightly schedule on `main`) and `runner.environment == 'github-hosted'`, nothing ORed, never the combined action (#1597); no workflow writes a `GOMAXPROCS` or `go -p` count. Discovery floors on the workflow and job counts, and a fixture mutation for each rule |
 
 ## Test tooling this feature folder also owns
@@ -121,7 +121,7 @@ other whole-tree test/buildgates gates this file already tracks.
 | `scripts/touched-features.sh` (`make test-touched-features`) | `touched-features.sh <base> <tip>` (HEAD must be `<tip>`, else exit 2) or `--files` (paths on stdin) prints, sorted, the features whose `make integration-test-<feature>` the diff needs, read from `features.mk` only through `make -s print-integration-feature-map`; a mapped file also selects the features of every other mapped file that names one of its top-level identifiers (a helper it declares), and an unmapped file naming one prints `ALL`; a path outside every feature's file list (a Go package, `Makefile`, `features.mk`, `.github`, `scripts`, `go.mod`) prints `ALL`, and a docs-only diff (ci.yml's `DOCS_ONLY_PATTERN`) prints nothing. It selects targets only: the section 4 gate that every feature has a target is `make check-integration-feature-coverage`, below |
 | `scripts/touched-packages.sh` (`make test-touched-packages`) | same arguments; prints, as `./<dir>` for `make test-pkg PKG=`, the root-module packages the diff changed and their direct importers (`Imports`, `TestImports`, `XTestImports` read under `make -s print-build-tags` and under each `make -s print-optional-test-tags` tag, today `qrdb_fts`); a selected package with files behind such a tag also prints `./<dir> WITH_<FLAG>=1` (e.g. `./pkg/fts WITH_QRDB_FTS=1`), which `make test-pkg PKG=` compiles with the tag added to `BUILD_TAGS` (also when `GO_BUILD_TAGS` overrides the composed set); a renamed file counts at both ends (`git diff --no-renames`); a `.go` path whose directory holds no `.go` file (a deleted package), `go.mod`, `go.sum` or `Makefile` prints `ALL`, nested modules (`sdk/go` and the rest with their own `go.mod`; a `go.mod` under `testdata/` is a fixture and counts for its owning package) and docs-only paths print nothing; a `go list` that fails under any of those tag sets exits 2 and prints nothing |
 | `test/buildgates/feature_integration_coverage_test.go` (`make check-integration-feature-coverage`) | every `docs/*/architecture.md` folder has a `features.mk` entry, and every non-Docker integration `Test` function is named by some feature's file list |
-| `Makefile` — `INT_FEATURES`, `print-integration-features` | every feature whose `features.mk` entry maps at least one file, sorted: the features CI's `integration-features` shards run, each in one shard. `make -s print-integration-features` prints them |
+| `Makefile` — `INT_FEATURES`, `print-integration-features` | every feature whose `features.mk` entry maps at least one file, sorted: the features CI's `integration-features` legs run, one leg each, but for `integration-cluster`'s. `make -s print-integration-features` prints them |
 | `Makefile` — `print-integration-feature-map` | one line per feature in `INT_FEATURES`: the feature, then the `test/integration` files its `integration-test-<feature>` selects; `scripts/touched-features.sh` reads the table through it, never a copy |
 | `Makefile` — `integration-test-features` | runs each feature in `IT_FEATURES` past a failing one, prints a PASS/FAIL line with seconds per feature and a summary naming the failures, and fails if any failed; an unknown name is a FAIL. `IT_FEATURES_IN=host` (default) runs `integration-test-feature`, `image` runs `integration-test IT_FEATURE=<f>` |
 | `test/buildgates/feature_jobs_gate_test.go` (also run by `make check-integration-feature-coverage`) | ci.yml's `integration-features` matrix is only `include` entries, each exactly a literal `shard` name (unique) and a non-empty literal `features` list, and the lists together name every feature of `make -s print-integration-features` exactly once and nothing else (a missing, duplicated or unknown feature fails with the feature and its fix), and that list is exactly the `features.mk` entries that map a file; each shard needs `docker-build` and runs, after the checkout, the "Mask the forge credentials" step first and "Free the runner's disk" (neither runs `make`), the download of the `it-image` artifact to `$RUNNER_TEMP/it-image` (after the LAN CI registry pull `pull_it`, and skipped when it pulled), `scripts/ci-image.sh load` behind `[ "$PULLED" = true ] ||` with `IMAGE` and `ID` bound to `docker-build`'s `it_image` and `it_id` handing the verified image ID, never the tag, on as `IT_IMAGE`, `make integration-test-features IT_FEATURES="$IT_FEATURES" IT_FEATURES_IN=image IT_PROJECT="$IT_PROJECT" IT_PREBUILT=1` with `IT_FEATURES: ${{ matrix.features }}` in the job env, and `make docker-down-it` under `always()`, with an `IT_PROJECT` that starts `qrdb-ci-` and carries the run, the attempt and the shard, and no job-level `IT_IMAGE`; `make -s it-image` prints a stable `qrdb-ci-it:<16-hex hash>`, `make docker-down-it` removes no image, and a concurrent load of the image does not make `make docker-build-it` fail; `timeout-minutes` is 120; `fail-fast` is `false`; the job carries the full-tier `if:`; ci.yml runs on push and pull_request. Each rule has a fixture mutation that must redden it |
@@ -177,7 +177,7 @@ which source it used.
 **Every job that can print a forge credential masks it first.** The runner
 injects the credentials into every job, and the `docker-build`, `lint`,
 `lint-gates`, `image`, `coverage`, `coverage-merge`, `test-clusterproof`, `coverage-fts`,
-`test-tags`, `test-sdk`, `test-typescript`, `preflight`, `integration-cluster`,
+`test-tags`, `test-typescript`, `preflight`, `integration-cluster`,
 `integration-features`, `integration-standalone`, `fips` and `soak` jobs, each of which runs a make
 target, a script, npm or curl, open with "Mask the forge credentials", which
 registers each credential value with the runner's log masker before any other
@@ -306,12 +306,12 @@ ci-template v1.28.0, and, on the PR tier, `make gosec`; the sweeps,
 ci-template v1.30), `lint-gates`, in the PR tier (`make lint-gates`, its own
 job from ci-template v1.27.0), the unit-suite jobs, in the code tier, one
 suite each: the `coverage` legs and their `coverage-merge`,
-`test-clusterproof`, `coverage-fts`, `test-tags` and the `test-sdk` legs, and
+`test-clusterproof`, `coverage-fts` and `test-tags`, and
 the `fips` legs, which take the toolchain image; `image`, in the code tier
 (the build-tag assertion, the builds and, in the full tier, the linux/arm64
 release cross-build, security and the trivy image scan), which takes the
 toolchain image and, in the full tier, the integration image; the
-`integration-features` shards and, in the code tier, `integration-cluster`,
+`integration-features` legs and, in the code tier, `integration-cluster`,
 which take the integration image; and the soak. The ci-template runs the stages but lint-gates in one image job; this
 repository splits it because together the stages outlast one job's limit,
 and each job has a limit sized to its own stages (architecture.md, "CI
@@ -414,7 +414,7 @@ Last, in the full tier only,
 `make trivy-image TRIVY_IMAGE_INPUT=it-image.tar` scans the
 integration image the job loaded, saved to `it-image.tar` by the
 content-hash tag whose ID `scripts/ci-image.sh load` checked, so the scan
-reads the bytes the shards run, and fails on a fixable HIGH or CRITICAL
+reads the bytes the integration legs run, and fails on a fixable HIGH or CRITICAL
 finding; the job removes the tarball under `always()`.
 It takes the two image-only flags of handbook `devops.md` §8:
 `--ignore-unfixed`, because a base image carries advisories with no fixed
@@ -469,15 +469,15 @@ one machine still need distinct `INT_PROJECT` values.
 
 CI runs the self-spawned integration suites (`test/integration`, no
 Docker) as `integration-features` in
-`.github/workflows/ci.yml`: six matrix legs, the shards, each carrying a
-literal feature list (`features:` in its `include` entry, handed to the step
-as `IT_FEATURES`) and running
+`.github/workflows/ci.yml`: one matrix leg per feature, each carrying its
+literal feature (`feature:` in its `include` entry, which also names the job
+`Integration (<feature>)`, handed to the step as `IT_FEATURES`) and running
 `make integration-test-features IT_FEATURES="$IT_FEATURES" IT_FEATURES_IN=image IT_PROJECT="$IT_PROJECT" IT_PREBUILT=1`.
 That target runs `make integration-test IT_FEATURE=<feature>` for each feature
 in the list, one after another, with `make -k` semantics: a failing feature
 does not stop the rest, each prints `==> integration-test-features: PASS|FAIL
 <feature> <seconds>s` as it ends, a summary repeats every line and names the
-failing features, and the shard fails if any failed. A name that is not a
+failing features, and the leg fails if any failed. A name that is not a
 feature with integration tests is a FAIL, not a zero-test pass. On a host,
 `make integration-test-features IT_FEATURES="<feature> ..."` (the default
 `IT_FEATURES_IN=host`) runs the same loop over `make integration-test-<feature>`.
@@ -486,7 +486,7 @@ has no `make`; each feature is its own `compose run` in it.
 
 `make integration-test IT_FEATURE=<feature>` runs on the integration image
 (`build/docker/devcontainer/Dockerfile`, stage `integration`: base plus the
-source) that `docker-build` built and uploaded and the shard loaded from the
+source) that `docker-build` built and uploaded and the leg loaded from the
 `it-image` artifact, its ID checked ("The CI image", above). That target
 runs the feature's selection, the
 same one `make integration-test-<feature>` runs on a host, inside the hardened
@@ -502,64 +502,43 @@ one per transport: a single-node test whose daemon shares no port or path
 with another calls `t.Parallel()`, and a per-protocol test whose subtests
 each need a fresh daemon (an init, seal or drain is one-shot) runs those
 subtests in parallel, while a per-protocol test whose subtests are
-independent shares one daemon across every transport. The shards run in
+independent shares one daemon across every transport. The legs run in
 parallel, each under its own `timeout-minutes: 120`, and
-`feature_jobs_gate_test.go` refuses any other limit. The longest
-shard measured 21.2 minutes (run 76127) on the self-hosted runners; planned
-at a 4x slowdown on a 4-vCPU hosted runner that is about 85 minutes, inside
-the limit. `GOMAXPROCS` reaches `go test`, the harness's `go build` and every
+`feature_jobs_gate_test.go` refuses any other limit. The longest feature,
+`barrier-seal`, measures about 580 s on the self-hosted runners; planned at a
+4x slowdown on a 4-vCPU hosted runner that is under 40 minutes, inside the
+limit. `GOMAXPROCS` reaches `go test`, the harness's `go build` and every
 spawned qrdbd through the compose `integration` service, and the per-feature
-`go test` takes `-p 4` (the Makefile's `INT_PROCS`, #1286); a shard runs one
+`go test` takes `-p 4` (the Makefile's `INT_PROCS`, #1286); a leg runs one
 package, so `-p` bounds only its build. The selection's per-package budget is
 `GOTEST_TIMEOUT`, 30 minutes. A
-feature whose `features.mk` entry is empty is in no shard: it would run zero
-tests and pass. `fail-fast` is `false`, so one red shard does not cancel the
+feature whose `features.mk` entry is empty is in no leg: it would run zero
+tests and pass. `fail-fast` is `false`, so one red leg does not cancel the
 others.
 
-Sharding exists because each leg pays the checkout, the credential mask, the
-disk cleanup, the image download and load, and the teardown before and after
-its tests: with one leg per feature, a feature whose tests take a quarter of a
-minute held a runner for well over a minute. The lists are
-balanced longest-first by the per-feature job times of main run 65165, with
-setup assumed to be about 60 s of each leg (counted once per shard) and
-`barrier-seal` taken at its first-attempt 300 s rather than the 585 s its
-rerun recorded. `rate-limit`, added after that run, is counted at the 24 s its
-test took in a lane, in shard 5, then the shard with the least expected time:
+The job ran six shards of five to eight features each until the Tenant
+15:39Z order (2026-12-02): a shard paid each leg's setup (the checkout, the
+credential mask, the disk cleanup, the image download and load, and the
+teardown) once, but the run's wall time was its slowest shard, about nine and
+a half minutes plus setup. One leg per feature spends more runner slots on
+setup and makes the job as long as its slowest feature, `barrier-seal`.
 
-| Shard | Features | Expected (s) | Limit |
-|---|---|---|---|
-| 1 | audit databases distributed-locks multi-tenancy time-series | 552 | 120 min |
-| 2 | backup-restore capabilities ceremony firstboot tenant-dek | 551 | 120 min |
-| 3 | barrier-seal certificate-authority guarded-swap key-wrapping rag trust-anchors watch | 563 | 120 min |
-| 4 | api-server auth-factors replica-forwarding run-modes secondary-indexes storage-engines volume-pools | 551 | 120 min |
-| 5 | collections embeddings identity-rbac key-value rate-limit shamir-custody vectors | 574 | 120 min |
-
-`clustering` and `cluster-verification`, the multi-node suites, left shards 2
-and 5 for `integration-cluster` (#1749), one code-tier leg with the shards'
+`clustering` and `cluster-verification`, the multi-node suites, run in
+`integration-cluster` (#1749), one code-tier leg with the feature legs'
 steps, its own 120-minute limit and the `-cluster` compose project, so every
-pull request forms a Raft cluster before it merges. The Expected column above
-is the balance as measured, with those two suites still in it; rebalance from
-the next full-tier run's PASS lines.
-| 6 | coordination credentials etcd-compatibility leases row-locking sql transactions trust-bootstrap | 562 | 120 min |
+pull request forms a Raft cluster before it merges.
 
-That run's 40 feature legs held 5654 slot-seconds (1.57 slot-hours; 5369, or
-1.49, with `barrier-seal` at 300 s); the six shards are expected to hold 3353
-(0.93 slot-hours), with the wall time of the job going from its slowest leg
-to its slowest shard, about nine and a half minutes. A new feature goes in the
-`features:` of the shard with the least expected time; rebalance when a
-shard's measured time drifts well past the others.
-
-Each shard names its own compose project, `IT_PROJECT`, from the run, the
-attempt and the shard, under the `qrdb-ci-` prefix. The image is the
-opposite: every shard of a run runs the one image `docker-build` built,
+Each leg names its own compose project, `IT_PROJECT`, from the run, the
+attempt and the feature, under the `qrdb-ci-` prefix. The image is the
+opposite: every leg of a run runs the one image `docker-build` built,
 `qrdb-ci-it:<hash>` (`make -s it-image`), whose hash covers the build
 arguments that change the image and the build context (the commit's tree,
 plus, on a dirty checkout, the diff and the untracked files `.gitignore` does
 not exclude). With `IT_PREBUILT=1`, `make integration-test` builds nothing: it
 requires that tag on the daemon and fails, naming `scripts/ci-image.sh load`,
-when it is not there. So a shard never runs a tree it built itself.
+when it is not there. So a leg never runs a tree it built itself.
 
-Each shard runs, after the checkout, "Mask the forge credentials", which
+Each leg runs, after the checkout, "Mask the forge credentials", which
 registers every `GIT_CONFIG_*` value, and the token inside any URL among
 them, with `::add-mask::` before any step can print one; "Free the runner's
 disk"; the download of the `it-image` artifact to `$RUNNER_TEMP/it-image`;
@@ -567,9 +546,9 @@ disk"; the download of the `it-image` artifact to `$RUNNER_TEMP/it-image`;
 `IMAGE` and `ID` bound to `docker-build`'s `it_image` and `it_id`, which
 hands the verified image ID (never the tag, which another job on a shared
 daemon can retag) on as `IT_IMAGE`;
-`make integration-test-features ... IT_PREBUILT=1`, every feature of the
-shard; and, under `if: always()`, `make docker-down-it`, which removes the
-shard's project and never the image. No workflow runs `docker compose`
+`make integration-test-features ... IT_PREBUILT=1`, the leg's feature;
+and, under `if: always()`, `make docker-down-it`, which removes the
+leg's project and never the image. No workflow runs `docker compose`
 itself (`integration_image_tag_test.go`); `feature_jobs_gate_test.go`
 requires those steps in that order, the mask and the disk cleanup running no
 `make`, the toolchain artifact or image never standing in for the
@@ -582,14 +561,15 @@ as `integration-test-<feature>` does. On a host, `make integration-test-<feature
 and `make integration-down-<feature>` still run a feature without Docker;
 `integration_job_names_test.go` holds those two goals to one set of names.
 
-The union of the shard lists and `integration-cluster`'s `IT_FEATURES` is
+The union of the legs' features and `integration-cluster`'s `IT_FEATURES` is
 `make -s print-integration-features`, each feature in exactly one leg. The handbook's rule is to write matrices
 literally (devops.md §1, "Write matrices literally"), so a reviewer reads the
-shards in the diff, and ci.yml spells the lists out and `test/buildgates/feature_jobs_gate_test.go` fails on a feature
-no shard runs, a feature two shards (or one shard twice) run, and a listed
-name the Makefile does not print, naming the feature and the edit that fixes
-it. A new test needs no list edit; a new feature, or an entry that gains or
-loses its last file, needs one shard's `features:` changed.
+legs in the diff, and ci.yml spells the features out and `test/buildgates/feature_jobs_gate_test.go` fails on a feature
+no leg runs, a feature two legs run, a leg that runs more than one feature,
+and a listed name the Makefile does not print, naming the feature and the
+edit that fixes it. A new test needs no matrix edit; a new feature needs its
+own `- feature: <feature>` entry, and an entry that loses its last file is
+deleted.
 
 `make integration-test-<feature>` is the Makefile's `integration-test-%`
 pattern rule, and GNU make prefers an explicit rule to a pattern rule. An
@@ -610,9 +590,10 @@ tiers"): every leg shares its full-tier `if:`, so a docs-only pull request or a
 skip; a push to `main`, the nightly schedule, a dispatch on `main` and every
 non-draft pull request that is not docs-only run all of them (ci-template
 v1.41; `ci:full` selects no tier).
-No leg starts before `docker-build`, `test-typescript` and `preflight` have
-passed: the job needs those three, as does `integration-standalone`, and not
-`lint`, `lint-gates`, `image` or the unit-suite jobs, so the legs start once the images are built and run beside
+No leg starts before `docker-build` and `preflight` have passed: the job
+needs those two, as do `integration-standalone` and `integration-cluster`,
+and not `test-typescript` (Tenant 15:39Z order, 2026-12-02: that wait added
+about 13 minutes in series; `ci-gate` still needs it), `lint`, `lint-gates`, `image` or the unit-suite jobs, so the legs start once the images are built and run beside
 those jobs' checks; `ci-gate` still fails the run on any red check. The label goes on once, when the pull
 request is green on the PR tier and ready to merge (architecture.md, "CI
 tiers").
@@ -628,11 +609,11 @@ lands in SPEC through its own docs pull request first.
 `.github/workflows/testdata/row-job-tests.py`, run in preflight, holds the
 cases.
 
-Each shard runs on its own GitHub-hosted `ubuntu-latest` runner, as the
+Each leg runs on its own GitHub-hosted `ubuntu-latest` runner, as the
 image job and the standalone and soak jobs do.
 Load on a runner breaks a 3-node cluster's elections and a CLI call's
 10-second deadline first; a hosted runner VM runs one job, so the load there
-is the shard's own. The selection runs
+is the leg's own. The selection runs
 `go test -timeout=30m` per package, under the job's limit, so a hung test
 still dumps its goroutines.
 
@@ -643,29 +624,22 @@ profile.
 
 ### FIPS 140-3 legs
 
-The `fips` job's legs are `make -s print-fips-legs`, the
-Makefile's `FIPS_LEGS`, which is `UNIT_LEGS`, the one partition of the unit
-suites the `coverage` legs also run. On the self-hosted runners the legs
-measured 7 to 14.3 minutes (run 76127); planned at a 4x slowdown on a 4-vCPU
-hosted runner the slowest is about 57 minutes, so every leg's
-`timeout-minutes` is its matrix entry's `minutes`, 120, and go test's
-per-package budget is that less 5 minutes, so a runaway package is named
-before the leg is killed. The table with each leg's packages is
-docs/seal/fips140-mode.md, "The legs".
-No assignment of whole packages brought `pkg/tenant` and `pkg/seal` under 30
-minutes, and `pkg/server` left its leg no headroom, so each is split by test
-name over two legs (#1234): `tenant-lifecycle` and `tenant`, `seal-barrier`
-and `seal`, `server-raft` and `server`. The first leg of each selects tests
-with `go test -run` (the Makefile's `UNIT_RUN_<leg>`), the second skips what
-the first selects (`UNIT_SKIP_<leg>`, `-skip`), so a new test runs in the
-second until a pattern names it, and `test/buildgates/fips_split_test.go`
-fails when a top-level test of a split package runs in no leg or in two. The
-packages' tests run one after another and their cost is the FIPS KDF spread
-over hundreds of tests (6.0 and 7.0 minutes without FIPS mode for `pkg/seal`
-and `pkg/tenant`, 22 and 27.5 under it on one 80-core host), so a name split
-halves a leg's time; the one outlier, a 195-second race test on the
-production KDF, now uses the cheap test parameters. Rebalance from each leg's "Package results and slowest tests"
-step when a leg's measured time drifts toward its limit.
+The `fips` job's legs are `make -s print-fips-legs`, the Makefile's
+`FIPS_LEGS`: six shards, `shard-1` to `shard-6`, which together run every
+package of `make test` and `make test-sdk` once, whole, without `-race` (the
+`coverage` legs run every package under race). Sharded, never narrowed
+(Tenant 12:55Z review of #1902): `make -s print-fips-packages` lists the
+packages in a fixed order, the slowest (`FIPS_SHARD_FIRST`: `pkg/tenant`,
+`pkg/seal`, `pkg/server`) first and the rest sorted, and the shards take them
+round-robin. Every shard's `timeout-minutes` is its matrix entry's `minutes`,
+120, and go test's per-package budget is that less 5 minutes, so a runaway
+package is named before the shard is killed. docs/seal/fips140-mode.md,
+"Scope", has the split.
+The unit legs still split `pkg/tenant`, `pkg/seal` and `pkg/server` by test
+name over two legs (#1234): the first selects tests with `go test -run` (the
+Makefile's `UNIT_RUN_<leg>`), the second skips what the first selects
+(`UNIT_SKIP_<leg>`, `-skip`), and `test/buildgates/fips_split_test.go` fails
+when a top-level test of a split package runs in no unit leg or in two.
 
 ### linux/arm64 before the RC
 

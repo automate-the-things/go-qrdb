@@ -155,6 +155,118 @@ func (b *AdminBinding) PromoteMember(shardID, replicaID uint64) error {
 	return nil
 }
 
+// AddObserver adds replicaID to shardID as a non-voting observer at raftAddr
+// through the active connection (embedded or remote). identity is the
+// observer's certificate identity; "" leaves it unbound. A transport that
+// does not implement transport.ObserverMemberAdder yields a
+// *transport.CapabilityUnsupportedError.
+func (b *AdminBinding) AddObserver(shardID, replicaID uint64, raftAddr, identity string) error {
+	b.logger.Debug("AddObserver called", "shardID", shardID, "replicaID", replicaID, "raftAddr", raftAddr)
+	cl, err := b.conn.loadClient()
+	if err != nil {
+		b.logger.Error("AddObserver failed", "error", err)
+		return err
+	}
+	adder, ok := cl.Admin().(transport.ObserverMemberAdder)
+	if !ok {
+		err := &transport.CapabilityUnsupportedError{Message: "the connected transport cannot add observer members"}
+		b.logger.Error("AddObserver failed", "error", err)
+		return err
+	}
+	if err := adder.AddObserverMember(context.Background(), shardID, replicaID, raftAddr, identity); err != nil {
+		b.logger.Error("AddObserver failed", "error", err)
+		return err
+	}
+	b.logger.Debug("AddObserver completed")
+	return nil
+}
+
+// TransferLeadership hands shardID's leadership to replicaID through the
+// active connection. A transport that does not implement
+// transport.LeaderTransferrer yields a *transport.CapabilityUnsupportedError.
+func (b *AdminBinding) TransferLeadership(shardID, replicaID uint64) error {
+	b.logger.Debug("TransferLeadership called", "shardID", shardID, "replicaID", replicaID)
+	cl, err := b.conn.loadClient()
+	if err != nil {
+		b.logger.Error("TransferLeadership failed", "error", err)
+		return err
+	}
+	transferrer, ok := cl.Admin().(transport.LeaderTransferrer)
+	if !ok {
+		err := &transport.CapabilityUnsupportedError{Message: "the connected transport cannot transfer shard leadership"}
+		b.logger.Error("TransferLeadership failed", "error", err)
+		return err
+	}
+	if err := transferrer.TransferLeadership(context.Background(), shardID, replicaID); err != nil {
+		b.logger.Error("TransferLeadership failed", "error", err)
+		return err
+	}
+	b.logger.Debug("TransferLeadership completed")
+	return nil
+}
+
+// StartShard starts the shard req describes through the active connection.
+func (b *AdminBinding) StartShard(req *transport.StartShardRequest) error {
+	if req == nil {
+		req = &transport.StartShardRequest{}
+	}
+	b.logger.Debug("StartShard called", "shardID", req.ShardID, "replicaID", req.ReplicaID, "join", req.Join)
+	cl, err := b.conn.loadClient()
+	if err != nil {
+		b.logger.Error("StartShard failed", "error", err)
+		return err
+	}
+	if err := cl.Admin().StartShard(context.Background(), req); err != nil {
+		b.logger.Error("StartShard failed", "error", err)
+		return err
+	}
+	b.logger.Debug("StartShard completed")
+	return nil
+}
+
+// StopShard stops shardID on the connected node through the active
+// connection.
+func (b *AdminBinding) StopShard(shardID uint64) error {
+	b.logger.Debug("StopShard called", "shardID", shardID)
+	cl, err := b.conn.loadClient()
+	if err != nil {
+		b.logger.Error("StopShard failed", "error", err)
+		return err
+	}
+	if err := cl.Admin().StopShard(context.Background(), shardID); err != nil {
+		b.logger.Error("StopShard failed", "error", err)
+		return err
+	}
+	b.logger.Debug("StopShard completed")
+	return nil
+}
+
+// StateHashes reads the applied index and state digest of the connected
+// node's replicas of shardIDs (every local replica when empty) through the
+// active connection. A transport that does not implement
+// transport.ReplicaStateHasher yields a *transport.CapabilityUnsupportedError.
+func (b *AdminBinding) StateHashes(shardIDs []uint64) (*transport.StateHashesResponse, error) {
+	b.logger.Debug("StateHashes called", "shardIDs", shardIDs)
+	cl, err := b.conn.loadClient()
+	if err != nil {
+		b.logger.Error("StateHashes failed", "error", err)
+		return nil, err
+	}
+	hasher, ok := cl.Admin().(transport.ReplicaStateHasher)
+	if !ok {
+		err := &transport.CapabilityUnsupportedError{Message: "the connected transport cannot read replica state hashes"}
+		b.logger.Error("StateHashes failed", "error", err)
+		return nil, err
+	}
+	resp, err := hasher.StateHashes(context.Background(), shardIDs)
+	if err != nil {
+		b.logger.Error("StateHashes failed", "error", err)
+		return nil, err
+	}
+	b.logger.Debug("StateHashes completed")
+	return resp, nil
+}
+
 // RequestSnapshot triggers an asynchronous snapshot for the specified shard.
 func (b *AdminBinding) RequestSnapshot(shardID uint64) error {
 	b.logger.Debug("RequestSnapshot called", "shardID", shardID)

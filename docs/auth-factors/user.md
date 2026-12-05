@@ -112,14 +112,15 @@ PINs are set during initialization and used to authorize privileged barrier
 operations. There is no separate PIN command group.
 
 ```bash
-qrdb init --passphrase '<pp>' --so-pin SOPIN --user-pin USERPIN
-qrdb barrier seal --so-pin SO123 -y
-qrdb barrier rekey --threshold 3 --so-pin SO123
+qrdb init --passphrase '<pp>' --so-pin-file so.pin --user-pin-file user.pin
+qrdb barrier seal --so-pin-file so.pin -y
+qrdb barrier rekey --threshold 3 --so-pin-file so.pin
 ```
 
-`qrdb init` requires both `--so-pin` and `--user-pin`. `qrdb barrier init`
-takes **both PINs or neither**: supplying `--so-pin` requires `--user-pin` and
-vice versa. That pair is what satisfies FIPS 140-3 and PCI-DSS v4 dual
+`qrdb init` requires both PINs, each from a no-echo prompt, an owner-only file
+(`--so-pin-file`, `--user-pin-file`) or stdin (`--so-pin-stdin`,
+`--user-pin-stdin`). `qrdb barrier init` takes **both PINs or neither**: an SO
+PIN source requires a User PIN source and vice versa. That pair is what satisfies FIPS 140-3 and PCI-DSS v4 dual
 control. `qrdb barrier init` refuses any PIN with `--barrier-strategy=none`,
 because there is nothing to protect.
 
