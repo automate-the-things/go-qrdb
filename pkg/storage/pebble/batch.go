@@ -47,6 +47,10 @@ type pebbleBatch struct {
 	mu         sync.Mutex
 	closed     atomic.Bool
 	syncWrites bool
+	// borrowed marks a batch Stage wrapped around a batch its caller owns:
+	// the caller commits or discards it, so Commit and Rollback refuse and
+	// Close leaves it open.
+	borrowed bool
 }
 
 // newBatch creates a new PebbleDB batch.
@@ -64,6 +68,22 @@ func newBatch(s *PebbleStorage) storage.Batch {
 		batch:      s.db.NewIndexedBatch(),
 		syncWrites: s.config.SyncWrites,
 	}
+}
+
+// ErrBorrowedBatch is the refusal of Commit or Rollback on a batch Stage
+// returned: the batch it stages into belongs to its caller, who commits or
+// discards it with the rest of its work.
+var ErrBorrowedBatch = errors.New("pebble: staged batch is committed by its owner")
+
+// Stage returns a storage.Batch that stages its writes into b, an indexed
+// batch over s's database that the caller owns and commits: its reads see
+// b's writes over the committed data and pass s's seal check (an admitted
+// view's reads pass its admission's), Commit and Rollback refuse with
+// ErrBorrowedBatch, and Close leaves b open. A caller holding one admission
+// across its whole effect stages every write under it this way, so a gate
+// close cannot split the effect into a committed part and a refused part.
+func (s *PebbleStorage) Stage(b *pebble.Batch) storage.Batch {
+	return &pebbleBatch{store: s, batch: b, borrowed: true}
 }
 
 // storeClosed reports whether the parent store has been closed. It is only
@@ -249,6 +269,9 @@ func (b *pebbleBatch) Commit() error {
 	if b.closed.Load() {
 		return &storage.BatchError{Op: "commit", Err: &storage.ClosedError{}}
 	}
+	if b.borrowed {
+		return &storage.BatchError{Op: "commit", Err: ErrBorrowedBatch}
+	}
 
 	b.store.gate.RLock()
 	defer b.store.gate.RUnlock()
@@ -275,6 +298,9 @@ func (b *pebbleBatch) Rollback() error {
 	if b.closed.Load() {
 		return &storage.BatchError{Op: "rollback", Err: &storage.ClosedError{}}
 	}
+	if b.borrowed {
+		return &storage.BatchError{Op: "rollback", Err: ErrBorrowedBatch}
+	}
 
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -291,6 +317,9 @@ func (b *pebbleBatch) Rollback() error {
 // Calling Close on an already-closed batch is a no-op.
 func (b *pebbleBatch) Close() error {
 	if !b.closed.CompareAndSwap(false, true) {
+		return nil
+	}
+	if b.borrowed {
 		return nil
 	}
 
