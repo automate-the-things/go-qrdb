@@ -149,6 +149,12 @@ func (t *TenantBarrier) CompareAndSwap(ctx context.Context, key string, expected
 	return t.barrier.CompareAndSwap(ctx, key, expected, next)
 }
 
+// HasGuardedBatch reports whether the tenant's barrier can apply a guarded
+// batch over its backend.
+func (t *TenantBarrier) HasGuardedBatch() bool {
+	return t.barrier.HasGuardedBatch()
+}
+
 // PutAllIfAllUnchanged encrypts the writes with the tenant's DEK and applies
 // them atomically, only while every guard holds its expected plaintext. See
 // StorageBarrier.PutAllIfAllUnchanged.
@@ -241,6 +247,12 @@ func (n *NamespacedBackend) CompareAndSwap(ctx context.Context, key string, expe
 		return false, ErrGuardedSwapUnsupported
 	}
 	return guarded.CompareAndSwap(ctx, n.prefix+key, expected, next)
+}
+
+// HasGuardedBatch reports whether the backend under the namespace can apply
+// a guarded batch.
+func (n *NamespacedBackend) HasGuardedBatch() bool {
+	return HasGuardedBatch(n.base)
 }
 
 // PutAllIfAllUnchanged applies the writes under their namespaced keys, only

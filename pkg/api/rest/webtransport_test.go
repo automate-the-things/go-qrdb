@@ -763,9 +763,7 @@ func TestWebTransport_PreSessionStreamFloodIsBounded(t *testing.T) {
 		link := simnet.NodeBiDiLinkSettings{Latency: time.Millisecond}
 		clientPC := n.NewEndpoint(&net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 9001}, link)
 		serverPC := n.NewEndpoint(&net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 9002}, link)
-		if err := n.Start(); err != nil {
-			t.Fatalf("simnet: %v", err)
-		}
+		// Since quic-go v0.66.0, NewEndpoint starts each link.
 		defer func() {
 			_ = clientPC.Close()
 			_ = serverPC.Close()
@@ -933,7 +931,11 @@ var validWTHandshake = wtHandshake{protocol: "webtransport-h3", wtEnabled: true,
 // rawWTConnect sends one authenticated extended CONNECT to wtTestPath over a
 // bare HTTP/3 client connection that advertises what hs says, and returns the
 // status with the body of a refusal, or the error that ended the request
-// before a status arrived.
+// before a status arrived. When the server closes the whole QUIC connection
+// (H3_SETTINGS_ERROR), the request can fail in its header write before a
+// response is read: quic-go's http3 client then drops the write error and
+// returns its own ("ReadResponse before SendRequestHeader"), so wtConnErr
+// reports the connection's close cause instead.
 func rawWTConnect(t *testing.T, srv *Server, pool *x509.CertPool, hs wtHandshake) (int, string, error) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -959,7 +961,7 @@ func rawWTConnect(t *testing.T, srv *Server, pool *x509.CertPool, hs wtHandshake
 	req.Header.Set("Authorization", "Bearer good")
 	resp, err := cc.RoundTrip(req)
 	if err != nil {
-		return 0, "", err
+		return 0, "", wtConnErr(ctx, conn, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode == http.StatusOK {
@@ -967,7 +969,29 @@ func rawWTConnect(t *testing.T, srv *Server, pool *x509.CertPool, hs wtHandshake
 		return resp.StatusCode, "", nil
 	}
 	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		err = wtConnErr(ctx, conn, err)
+	}
 	return resp.StatusCode, string(body), err
+}
+
+// wtConnErr returns the close cause of conn in place of err when err did not
+// come from a reset of the request stream itself: a request that the
+// connection's close cut short reports the close, not whatever error quic-go's
+// http3 client raised in its place. quic-go fails the streams before it
+// cancels the connection's context, so this waits for that cancellation,
+// bounded by ctx. A stream reset (H3_MESSAGE_ERROR) leaves the connection
+// open and is returned as is.
+func wtConnErr(ctx context.Context, conn interface{ Context() context.Context }, err error) error {
+	if _, ok := errors.AsType[*quic.StreamError](err); ok {
+		return err
+	}
+	select {
+	case <-conn.Context().Done():
+		return context.Cause(conn.Context())
+	case <-ctx.Done():
+		return err
+	}
 }
 
 // TestWebTransport_NegotiationFailureOpensNoSession starts from a handshake
@@ -1045,6 +1069,36 @@ func TestWebTransport_NegotiationFailureOpensNoSession(t *testing.T) {
 	}
 	if n := h.calls.Load(); n != 1 {
 		t.Fatalf("handler ran %d times, want once, for the valid handshake alone", n)
+	}
+}
+
+// wtCtxConn stands in for a *quic.Conn in TestWTConnErr.
+type wtCtxConn struct{ ctx context.Context }
+
+func (c wtCtxConn) Context() context.Context { return c.ctx }
+
+// TestWTConnErr checks rawWTConnect's error mapping without the race that
+// makes it matter: a request error on a connection the server closed reports
+// the close, and a stream reset is reported as is.
+func TestWTConnErr(t *testing.T) {
+	closeErr := &quic.ApplicationError{Remote: true, ErrorCode: quic.ApplicationErrorCode(http3.ErrCodeSettingsError)}
+	closedCtx, cancelClosed := context.WithCancelCause(t.Context())
+	cancelClosed(closeErr)
+	closed := wtCtxConn{closedCtx}
+	open := wtCtxConn{t.Context()}
+	requestErr := errors.New("http3: invalid use of RequestStream.ReadResponse before SendRequestHeader")
+
+	if got := wtConnErr(t.Context(), closed, requestErr); got != error(closeErr) {
+		t.Fatalf("closed connection: got %v, want the close cause %v", got, closeErr)
+	}
+	resetErr := &quic.StreamError{Remote: true, ErrorCode: quic.StreamErrorCode(http3.ErrCodeMessageError)}
+	if got := wtConnErr(t.Context(), open, resetErr); got != error(resetErr) {
+		t.Fatalf("stream reset: got %v, want it unchanged", got)
+	}
+	expired, cancelExpired := context.WithCancel(t.Context())
+	cancelExpired()
+	if got := wtConnErr(expired, open, requestErr); got != requestErr {
+		t.Fatalf("open connection past ctx: got %v, want the request error", got)
 	}
 }
 

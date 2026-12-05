@@ -16,6 +16,7 @@ package main
 
 import (
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -97,8 +98,74 @@ func TestTheWorkflowsJobListCoversEveryJobItDeclares(t *testing.T) {
 	}
 	specs, self := jobFlagsFrom(t, string(raw))
 
-	if err := AssertCoverage(path, declared, specs, self); err != nil {
+	// ci-template v1.81: failure-issue starts after the signal job and is
+	// the one job it cannot watch. Pinned, so no other job escapes the
+	// -job list by needing the signal job.
+	after, err := JobsAfter(path, self)
+	if err != nil {
+		t.Fatalf("JobsAfter: %v", err)
+	}
+	if want := map[string]bool{"failure-issue": true}; !maps.Equal(after, want) {
+		t.Fatalf("jobs after %s in nightly.yml = %v, want %v alone (ci-template v1.81)", self, after, want)
+	}
+
+	if err := AssertCoverage(path, WatchedJobs(declared, after), specs, self); err != nil {
 		t.Fatalf("the -job list in nightly.yml does not cover its jobs: %v", err)
+	}
+}
+
+// JobsAfter finds every job that waits on the signal job, directly or
+// through another, in both spellings of `needs`, and nothing else.
+func TestJobsAfterFindsEveryJobThatWaitsOnTheSignalJob(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "nightly.yml")
+	content := twoJobFixture + `  report:
+    needs: signal
+  archive:
+    needs: [fips, report]
+  unrelated:
+    needs: [fips]
+`
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	after, err := JobsAfter(path, "signal")
+	if err != nil {
+		t.Fatalf("JobsAfter: %v", err)
+	}
+	if want := map[string]bool{"report": true, "archive": true}; !maps.Equal(after, want) {
+		t.Fatalf("JobsAfter = %v, want %v", after, want)
+	}
+	declared, err := DeclaredJobs(path)
+	if err != nil {
+		t.Fatalf("DeclaredJobs: %v", err)
+	}
+	var keys []string
+	for _, d := range WatchedJobs(declared, after) {
+		keys = append(keys, d.Key)
+	}
+	if want := []string{"fips", "trivy", "signal", "unrelated"}; !slices.Equal(keys, want) {
+		t.Fatalf("WatchedJobs = %v, want %v", keys, want)
+	}
+	// unrelated starts before the signal job finishes, so it is still
+	// watched: without its -job flag the coverage check refuses.
+	specs := []JobSpec{{Key: "fips", Name: "FIPS 140-3"}, {Key: "trivy", Name: "Trivy"}}
+	var cov *JobCoverageError
+	if err := AssertCoverage(path, WatchedJobs(declared, after), specs, "signal"); !errors.As(err, &cov) || !slices.Equal(cov.Missing, []string{"unrelated"}) {
+		t.Fatalf("AssertCoverage = %v, want unrelated missing", err)
+	}
+}
+
+func TestJobsAfterRefusesAMalformedNeeds(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "w.yml")
+	if err := os.WriteFile(path, []byte("jobs:\n  a:\n    needs: {x: y}\n"), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	var perr *WorkflowParseError
+	if _, err := JobsAfter(path, "signal"); !errors.As(err, &perr) {
+		t.Fatalf("JobsAfter = %v, want a *WorkflowParseError", err)
+	}
+	if _, err := JobsAfter(filepath.Join(t.TempDir(), "absent.yml"), "signal"); !errors.As(err, &perr) {
+		t.Fatalf("JobsAfter on an absent file = %v, want a *WorkflowParseError", err)
 	}
 }
 
