@@ -1705,6 +1705,30 @@ func (m *Manager) updateSQL(db *Database, sqlCfg *SQLConfig) error {
 	return nil
 }
 
+// UpdateConnection updates the remote connection configuration for a database.
+// It updates both the in-memory config and the catalog record. Kept for its
+// caller in pkg/service; unit 2c/7 of #923 removes both
+// (docs/plans/923.md "### Sub-units").
+func (m *Manager) UpdateConnection(name string, conn *DatabaseConnectionConfig) error {
+	db, err := m.loadDatabase(name)
+	if err != nil {
+		return err
+	}
+	return m.updateConnection(db, conn)
+}
+
+// updateConnection is UpdateConnection on a resolved database.
+func (m *Manager) updateConnection(db *Database, conn *DatabaseConnectionConfig) error {
+	if conn != nil {
+		if err := conn.Validate(); err != nil {
+			return err
+		}
+	}
+	db.updateConnection(conn)
+
+	return m.rewriteMeta(db, func(meta *DatabaseMeta) { meta.Connection = conn })
+}
+
 // metaFromConfig builds the DatabaseMeta the catalog records for cfg.
 // dropping is threaded through explicitly, rather than always false, so a
 // caller that rewrites the record for an unrelated reason (a configuration
@@ -1723,6 +1747,7 @@ func metaFromConfig(cfg DatabaseConfig, dropping bool, incarnation string) Datab
 		DedicatedWAL:   cfg.DedicatedWAL,
 		Raft:           cfg.Raft,
 		Barrier:        cfg.Barrier,
+		Connection:     cfg.Connection,
 		SQL:            cfg.SQL,
 		Dropping:       dropping,
 		Incarnation:    incarnation,
@@ -2526,6 +2551,7 @@ func configFromMeta(meta DatabaseMeta) DatabaseConfig {
 		DedicatedWAL:   meta.DedicatedWAL,
 		Raft:           meta.Raft,
 		Barrier:        meta.Barrier,
+		Connection:     meta.Connection,
 		SQL:            meta.SQL,
 	}
 }
