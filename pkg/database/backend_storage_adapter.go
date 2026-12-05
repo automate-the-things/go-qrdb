@@ -61,14 +61,24 @@ func (a *BackendStorageAdapter) Put(ctx context.Context, key string, data []byte
 }
 
 // PutIfAbsent atomically stores data under the given key only if the key does
-// not already exist. The check-then-write is serialized under putIfAbsentMu,
-// which provides genuine atomicity for the single-process backends this
-// adapter wraps. Backend.Get returns nil, nil for a missing key, so a nil
-// value is the absence signal.
+// not already exist.
+//
+// When the inner backend is an AtomicBackend the verb is its own: the inner
+// backend settles a commit a failed batch left pending before it reads, so
+// the check is made against the state the write lands on. Checking here with
+// Get and writing with Put would read the pre-batch value, and the Put would
+// replay the pending batch and then write over it (the same holds for
+// CompareAndDelete and CompareAndSwap). For any other inner backend the
+// check-then-write is serialized under writeMu, the whole of the atomicity
+// for the single-process backends this adapter wraps. Backend.Get returns
+// nil, nil for a missing key, so a nil value is the absence signal.
 func (a *BackendStorageAdapter) PutIfAbsent(ctx context.Context, key string, data []byte) (bool, error) {
 	a.writeMu.Lock()
 	defer a.writeMu.Unlock()
 
+	if ab, ok := a.inner.(AtomicBackend); ok {
+		return ab.PutIfAbsent(ctx, []byte(key), data)
+	}
 	v, err := a.inner.Get(ctx, []byte(key))
 	if err != nil {
 		return false, err
@@ -83,12 +93,16 @@ func (a *BackendStorageAdapter) PutIfAbsent(ctx context.Context, key string, dat
 }
 
 // CompareAndDelete removes key only when its stored value still equals
-// expected. The same mutex that makes PutIfAbsent indivisible makes the
+// expected. Like PutIfAbsent it is the inner AtomicBackend's verb when there
+// is one; otherwise the mutex that makes PutIfAbsent indivisible makes the
 // compare and the delete one operation here.
 func (a *BackendStorageAdapter) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
 	a.writeMu.Lock()
 	defer a.writeMu.Unlock()
 
+	if ab, ok := a.inner.(AtomicBackend); ok {
+		return ab.CompareAndDelete(ctx, []byte(key), expected)
+	}
 	v, err := a.inner.Get(ctx, []byte(key))
 	if err != nil {
 		return false, err
@@ -102,14 +116,17 @@ func (a *BackendStorageAdapter) CompareAndDelete(ctx context.Context, key string
 	return true, nil
 }
 
-// CompareAndSwap replaces the key's value only when it still equals expected,
-// under the same write mutex the guarded delete uses — that lock is what makes
-// the read-then-write atomic for this adapter. An absent key is left absent
-// (go-qrdb#56).
+// CompareAndSwap replaces the key's value only when it still equals expected.
+// Like PutIfAbsent it is the inner AtomicBackend's verb when there is one;
+// otherwise the write mutex the guarded delete uses makes the read-then-write
+// atomic for this adapter. An absent key is left absent (go-qrdb#56).
 func (a *BackendStorageAdapter) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
 	a.writeMu.Lock()
 	defer a.writeMu.Unlock()
 
+	if ab, ok := a.inner.(AtomicBackend); ok {
+		return ab.CompareAndSwap(ctx, []byte(key), expected, next)
+	}
 	v, err := a.inner.Get(ctx, []byte(key))
 	if err != nil {
 		return false, err
