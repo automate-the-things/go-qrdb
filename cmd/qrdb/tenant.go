@@ -18,15 +18,20 @@ import (
 	"context"
 	"crypto"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
+	grpccodes "google.golang.org/grpc/codes"
+	grpcstatus "google.golang.org/grpc/status"
 
+	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/secure"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
@@ -814,7 +819,20 @@ func newTenantBarrierUnsealCmd() *cobra.Command {
 			req := &transport.TenantBarrierUnsealRequest{TenantID: tenantID, Key: decoded}
 			defer secure.Wipe(req.Key)
 
+			// The serving nodes come from the barrier status, which needs
+			// tenant_barrier:status. A caller granted tenant_barrier:unseal
+			// alone is refused the status but may still unseal: its unseal
+			// goes to --server's node, and the notice says that the other
+			// serving nodes, if any, were not reached.
 			status, err := client.Tenants().TenantBarrierStatus(cmd.Context(), &transport.TenantBarrierStatusRequest{TenantID: tenantID})
+			if permissionRefused(err) {
+				if err := client.Tenants().TenantBarrierUnseal(cmd.Context(), req); err != nil {
+					return err
+				}
+				_, _ = fmt.Fprintln(cmd.ErrOrStderr(), unsealWithoutStatusNotice(tenantID))
+				printOK()
+				return nil
+			}
 			if err != nil {
 				return err
 			}
@@ -866,6 +884,41 @@ func newTenantBarrierUnsealCmd() *cobra.Command {
 
 	return cmd
 }
+
+// unsealWithoutStatusNotice is what barrier-unseal prints when the caller may
+// unseal the tenant's barrier but not read its status.
+func unsealWithoutStatusNotice(tenantID string) string {
+	return "barrier-unseal: the caller may not read tenant " + tenantID +
+		"'s barrier status (tenant_barrier:status), so its serving nodes are unknown;" +
+		" --server's node was unsealed and any other serving node was not"
+}
+
+// permissionRefused reports whether err is the server's permission refusal
+// of the request, in the form each transport delivers it: gRPC and the Unix
+// socket as a PermissionDenied status, REST as 403, MCP as its
+// permission-denied code and QUIC as its permission-denied status. An
+// authentication failure, a sealed barrier or a transport fault is not one.
+func permissionRefused(err error) bool {
+	var re *transport.RequestError
+	if !errors.As(err, &re) {
+		return false
+	}
+	if re.Err != nil {
+		if st, ok := grpcstatus.FromError(re.Err); ok {
+			return st.Code() == grpccodes.PermissionDenied
+		}
+	}
+	switch re.StatusCode {
+	case http.StatusForbidden, int(sdk.MCPCodePermissionDenied), quicStatusPermissionDenied:
+		return true
+	}
+	return false
+}
+
+// quicStatusPermissionDenied is the QUIC wire's permission-denied status
+// (pkg/api/quic/wire.StatusPermissionDenied, which the CLI may not import;
+// a test pins the two equal).
+const quicStatusPermissionDenied = 4
 
 // barrierUnseal returns the unseal sent to each node serving the barrier.
 func barrierUnseal(req *transport.TenantBarrierUnsealRequest) barrierInitOp {
