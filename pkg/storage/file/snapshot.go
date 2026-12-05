@@ -28,6 +28,10 @@ import (
 type fileSnapshot struct {
 	entries []fileEntry
 	closed  atomic.Bool
+	// eng is the engine the snapshot was taken from. Its entries are
+	// plaintext decrypted before any seal, so every read asks eng whether
+	// the barrier is sealed now and refuses with its *SealedError if so.
+	eng *Engine
 }
 
 // newSnapshot reads all entries from the engine into a point-in-time snapshot.
@@ -43,7 +47,7 @@ func newSnapshot(e *Engine) (*fileSnapshot, error) {
 	}
 	entries := make([]fileEntry, len(it.entries))
 	copy(entries, it.entries)
-	return &fileSnapshot{entries: entries}, nil
+	return &fileSnapshot{entries: entries, eng: e}, nil
 }
 
 // Get retrieves the value for the given key from the snapshot. Returns nil, nil
@@ -54,6 +58,9 @@ func (s *fileSnapshot) Get(key []byte) ([]byte, error) {
 	}
 	if len(key) == 0 {
 		return nil, &storage.SnapshotError{Op: "get", Err: storage.ErrEmptyKey}
+	}
+	if err := s.eng.readable(); err != nil {
+		return nil, &storage.SnapshotError{Op: "get", Err: err}
 	}
 
 	idx := sort.Search(len(s.entries), func(i int) bool {
@@ -71,6 +78,11 @@ func (s *fileSnapshot) Get(key []byte) ([]byte, error) {
 func (s *fileSnapshot) NewIterator(opts *storage.IteratorOptions) storage.Iterator {
 	if s.closed.Load() {
 		return newIteratorFromEntries(nil, opts)
+	}
+	if err := s.eng.readable(); err != nil {
+		it := newIteratorFromEntries(nil, opts)
+		it.err = err
+		return it
 	}
 	if opts == nil {
 		opts = &storage.IteratorOptions{}

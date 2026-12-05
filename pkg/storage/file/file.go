@@ -38,6 +38,7 @@ import (
 	"sync/atomic"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/filesys"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/quiesce"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/syncwatch"
@@ -183,6 +184,39 @@ func (e *SealedError) Unwrap() error { return e.Err }
 // has closed.
 func errSealing() error {
 	return &SealedError{Err: quiesce.ErrSealing}
+}
+
+// readable gates every read of an encrypted store: while the barrier is
+// sealed, or its quiesce gate is closed for a seal, a read fails with a
+// *SealedError (wrapping seal.ErrSealed, or quiesce.ErrSealing mid-seal)
+// before it touches the disk. Without it a read of an absent key answers
+// "not found" (a missing record file opens without the barrier) and a
+// snapshot answers from plaintext it decrypted before the seal (E1). A
+// plaintext store's file system has neither probe and is always readable.
+func (e *Engine) readable() error {
+	if e == nil {
+		return nil
+	}
+	if p, ok := e.fs.(interface{ BarrierSealed() bool }); ok && p.BarrierSealed() {
+		return &SealedError{Err: seal.ErrSealed}
+	}
+	if g := quiesceGate(e.fs); g != nil && g.Closed() {
+		return errSealing()
+	}
+	return nil
+}
+
+// sealedRead returns the store's *SealedError in place of a read's err when
+// the barrier sealed while the read ran, so the caller sees the typed cause
+// rather than the barrier's raw refusal.
+func (e *Engine) sealedRead(err error) error {
+	if err == nil {
+		return nil
+	}
+	if sealed := e.readable(); sealed != nil {
+		return sealed
+	}
+	return err
 }
 
 // timedSync runs one fsync through e's observer (observeSync).
@@ -753,23 +787,26 @@ func (e *Engine) get(key []byte) ([]byte, error) {
 	if err := checkKey(key); err != nil {
 		return nil, err
 	}
+	if err := e.readable(); err != nil {
+		return nil, err
+	}
 	_, path, err := e.recordPaths(key, false)
 	if err != nil {
 		if isNotExist(err) {
 			return nil, nil
 		}
-		return nil, err
+		return nil, e.sealedRead(err)
 	}
 	record, err := readFile(e.fs, path)
 	if err != nil {
 		if isNotExist(err) {
 			return nil, nil
 		}
-		return nil, err
+		return nil, e.sealedRead(err)
 	}
 	storedKey, value, err := decodeRecord(path, record)
 	if err != nil {
-		return nil, err
+		return nil, e.sealedRead(err)
 	}
 	if !bytes.Equal(storedKey, key) {
 		return nil, &KeyMismatchError{Path: path}
@@ -1017,6 +1054,9 @@ func (e *Engine) List(prefix []byte) ([][]byte, error) {
 	if e.closed.Load() {
 		return nil, &storage.ClosedError{}
 	}
+	if err := e.readable(); err != nil {
+		return nil, err
+	}
 	var keys [][]byte
 	err := e.walkShardDirs(func(path string, info os.FileInfo, err error) error {
 		if err != nil {
@@ -1054,7 +1094,7 @@ func (e *Engine) List(prefix []byte) ([][]byte, error) {
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, e.sealedRead(err)
 	}
 	sort.Slice(keys, func(i, j int) bool { return bytes.Compare(keys[i], keys[j]) < 0 })
 	return keys, nil
@@ -1076,6 +1116,9 @@ func (e *Engine) Exists(key []byte) (bool, error) {
 	if err := checkKey(key); err != nil {
 		return false, err
 	}
+	if err := e.readable(); err != nil {
+		return false, err
+	}
 	_, path, err := e.recordPaths(key, false)
 	if err == nil {
 		_, err = os.Stat(path)
@@ -1084,7 +1127,7 @@ func (e *Engine) Exists(key []byte) (bool, error) {
 		if isNotExist(err) {
 			return false, nil
 		}
-		return false, err
+		return false, e.sealedRead(err)
 	}
 	return true, nil
 }

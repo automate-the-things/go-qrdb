@@ -77,6 +77,10 @@ func newIteratorFromEntries(entries []fileEntry, opts *storage.IteratorOptions) 
 // corrupt record is a genuine fault (see RecordCorruptError), and a scan
 // that silently skipped a key would be a wrong answer instead of a loud one.
 func (it *fileIterator) load(e *Engine) {
+	if err := e.readable(); err != nil {
+		it.err = err
+		return
+	}
 	var entries []fileEntry
 	walkErr := e.walkShardDirs(func(path string, info os.FileInfo, err error) error { // #nosec G122 -- internal storage directory, no symlink risk
 		if err != nil {
@@ -129,7 +133,7 @@ func (it *fileIterator) load(e *Engine) {
 		return nil
 	})
 	if walkErr != nil {
-		it.err = walkErr
+		it.err = e.sealedRead(walkErr)
 	}
 
 	sort.Slice(entries, func(i, j int) bool {
