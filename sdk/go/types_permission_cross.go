@@ -42,6 +42,22 @@ const (
 	// registry record.
 	PermissionTenantsReadCross = permission.TenantsReadCross
 
+	// PermissionRolesReadCross ("roles:read:cross") reads a role of another
+	// tenant.
+	PermissionRolesReadCross = permission.RolesReadCross
+
+	// PermissionRolesListCross ("roles:list:cross") lists the roles of
+	// another tenant.
+	PermissionRolesListCross = permission.RolesListCross
+
+	// PermissionUsersReadCross ("users:read:cross") reads a user of another
+	// tenant.
+	PermissionUsersReadCross = permission.UsersReadCross
+
+	// PermissionUsersListCross ("users:list:cross") lists the users of
+	// another tenant.
+	PermissionUsersListCross = permission.UsersListCross
+
 	// PermissionTenantsDeleteCross ("tenants:delete:cross") deletes another
 	// tenant's registry record.
 	PermissionTenantsDeleteCross = permission.TenantsDeleteCross

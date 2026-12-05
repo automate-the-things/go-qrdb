@@ -69,7 +69,10 @@ def main():
     check(expr is not None, "G0 the workflow-level concurrency group is not found")
     if expr is None:
         return
-    check(cancel == "true", f"G0 cancel-in-progress is a literal true, got {cancel!r}")
+    # v5.14.9 (ci-template v1.81): false on merge_group, true on synchronize
+    # only (ci-v181-tests.py part K).
+    check(cancel == "${{ github.event_name != 'merge_group' && github.event.action == 'synchronize' }}",
+          f"G0 cancel-in-progress is v5.14.9's expression, got {cancel!r}")
 
     # G1: every head-changing event on GitHub is in the PR's group.
     for a in HEAD_EVENTS:
