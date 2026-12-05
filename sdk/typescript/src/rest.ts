@@ -2217,7 +2217,7 @@ export class RestClient implements Client {
             add: async (req: AddUserAuthFactorRequest): Promise<AddUserAuthFactorResult> => {
                 this.ensureConnected();
                 return addUserAuthFactorResultFromWire(parseUserIdAsString<AddUserAuthFactorWireResult>(
-                    await this.fetchText('/users/factors', {
+                    await this.fetchText('/v1/users/factors', {
                         method: 'POST',
                         ...jsonBody(addUserAuthFactorWire(req)),
                     }),
@@ -2226,26 +2226,26 @@ export class RestClient implements Client {
             list: async (userId: string): Promise<UserAuthFactorList> => {
                 this.ensureConnected();
                 return userAuthFactorListFromWire(parseUserIdAsString<UserAuthFactorListWire>(
-                    await this.fetchText(`/users/factors/list${buildQuery({ user_id: userId })}`),
+                    await this.fetchText(`/v1/users/factors/list${buildQuery({ user_id: userId })}`),
                 ));
             },
             get: async (factorId: string): Promise<UserAuthFactor> => {
                 this.ensureConnected();
                 return userAuthFactorFromWire(parseUserIdAsString<UserAuthFactorEnvelopeWire>(
-                    await this.fetchText(`/users/factors/${encodeURIComponent(factorId)}`),
+                    await this.fetchText(`/v1/users/factors/${encodeURIComponent(factorId)}`),
                 ).factor);
             },
             remove: async (factorId: string, opts?: { readonly force?: boolean }): Promise<void> => {
                 this.ensureConnected();
                 await this.fetchVoid(
-                    `/users/factors/${encodeURIComponent(factorId)}${buildQuery({ force: opts?.force ? true : undefined })}`,
+                    `/v1/users/factors/${encodeURIComponent(factorId)}${buildQuery({ force: opts?.force ? true : undefined })}`,
                     { method: 'DELETE' },
                 );
             },
             rotate: async (req: RotateUserAuthFactorRequest): Promise<UserAuthFactor> => {
                 this.ensureConnected();
                 return userAuthFactorFromWire(parseUserIdAsString<RotateUserAuthFactorWireResult>(
-                    await this.fetchText('/users/factors/rotate', {
+                    await this.fetchText('/v1/users/factors/rotate', {
                         method: 'POST',
                         ...jsonBody(rotateUserAuthFactorWire(req)),
                     }),
@@ -2254,7 +2254,7 @@ export class RestClient implements Client {
             relabel: async (factorId: string, label: string): Promise<UserAuthFactor> => {
                 this.ensureConnected();
                 return userAuthFactorFromWire(parseUserIdAsString<UserAuthFactorEnvelopeWire>(
-                    await this.fetchText(`/users/factors/${encodeURIComponent(factorId)}/label`, {
+                    await this.fetchText(`/v1/users/factors/${encodeURIComponent(factorId)}/label`, {
                         method: 'PUT',
                         ...jsonBody({ label }),
                     }),

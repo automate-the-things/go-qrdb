@@ -386,6 +386,27 @@ function wrapBindings(
 }
 
 /**
+ * Normalizes the rejections of a binding to Errors, like wrapBindings, but
+ * hands results back unchanged. For bindings that speak snake_case Go JSON
+ * mapped by a wire module (AuthFactorBinding): fromSnake would also rename
+ * free-form keys such as a factor's metadata.
+ */
+function wrapErrors(
+    b: Record<string, (...args: unknown[]) => Promise<unknown>>,
+): Record<string, (...args: unknown[]) => Promise<unknown>> {
+    return new Proxy(b, {
+        get(target, prop: string) {
+            const fn = target[prop];
+            if (typeof fn !== 'function') return fn;
+            return (...args: unknown[]) =>
+                fn.apply(target, args).catch((err: unknown) => {
+                    throw toError(err);
+                });
+        },
+    });
+}
+
+/**
  * Prepends the database scope to every call of a binding whose Go methods
  * take the target database as their first argument (VectorBinding): the
  * Go side resolves the connection's client through Client.DatabaseScoped,
@@ -1392,7 +1413,7 @@ export class WailsClient implements Client {
     // Relabel resolve to the record itself.
     /** @inheritdoc */
     get authFactors(): UserAuthFactorClient {
-        const b = wrapBindings(getBindings().main.AuthFactorBinding);
+        const b = wrapErrors(getBindings().main.AuthFactorBinding);
         return {
             add: async (req: AddUserAuthFactorRequest): Promise<AddUserAuthFactorResult> => {
                 return addUserAuthFactorResultFromWire(await b.Add(addUserAuthFactorWire(req)) as AddUserAuthFactorWireResult);
