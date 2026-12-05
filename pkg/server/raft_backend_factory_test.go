@@ -657,7 +657,7 @@ func TestRaftBackendFactory_OnlineBackupRestore_RF1Success(t *testing.T) {
 	}
 
 	providerDst := service.NewHostShardSnapshotProvider(raftbackend.New(fDst.host))
-	backupSvc, err := service.NewBackupService(providerDst)
+	backupSvc, err := service.NewBackupService(providerDst, service.WithStrictShardResolver(noStrictShards{}))
 	if err != nil {
 		t.Fatalf("NewBackupService: %v", err)
 	}
@@ -747,7 +747,7 @@ func TestRaftBackendFactory_OnlineBackupRestore_RF1_PostBackupWriteSurvivesIdemp
 
 	hostAdapter := raftbackend.New(f.host)
 	provider := service.NewHostShardSnapshotProvider(hostAdapter)
-	backupSvc, err := service.NewBackupService(provider)
+	backupSvc, err := service.NewBackupService(provider, service.WithStrictShardResolver(noStrictShards{}))
 	if err != nil {
 		t.Fatalf("NewBackupService: %v", err)
 	}
@@ -796,6 +796,15 @@ func TestRaftBackendFactory_OnlineBackupRestore_RF1_PostBackupWriteSurvivesIdemp
 	if string(got) != "after-backup" {
 		t.Fatalf("KV.Get after restore = %q, want after-backup (the post-backup write must survive the idempotent no-op restore)", got)
 	}
+}
+
+// noStrictShards is a service.StrictShardResolver for a composition with no
+// strict tenant: it names no shard. A BackupService without a resolver
+// refuses every platform backup, so the backup services here wire this one.
+type noStrictShards struct{}
+
+func (noStrictShards) StrictTenantShards(context.Context) (map[uint64]string, error) {
+	return map[uint64]string{}, nil
 }
 
 // TestRaftBackendFactory_OnlineBackupRestore_SystemShardRefused proves the
