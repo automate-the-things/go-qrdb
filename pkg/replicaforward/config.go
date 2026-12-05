@@ -64,7 +64,8 @@ func (c Config) ConnectTimeout() time.Duration {
 // dedicated shard elects before it answers, so the forward allows that
 // wait on top of ForwardTimeout: with ForwardTimeout alone the forwarding
 // node gave up first and relayed a transport failure, not the leader's
-// retryable answer.
+// retryable answer. The lookup of the leader's member record has no
+// election wait and stays bounded by ForwardTimeout.
 func (c Config) LeaderForwardTimeout() time.Duration {
 	return c.ForwardTimeout() + service.MembershipLeaderWait
 }
