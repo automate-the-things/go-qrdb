@@ -147,7 +147,7 @@ func TestLedger_UnwritableLedgerLeavesFeatureDisabled(t *testing.T) {
 // feature cluster-wide records it in its own ledger before enabling it.
 func TestLedger_ActivateRecordsBeforeEnabling(t *testing.T) {
 	dir := t.TempDir()
-	store, kv := newLeaseStore(), newMemKV()
+	store, kv := newLeaseStore(), peersRecordedKV(t)
 	store.advertise(t, 2, "n2:7000", SupportedNames()...)
 	store.advertise(t, 3, "n3:7000", SupportedNames()...)
 	g, err := New(Config{Self: Self{ReplicaID: 1, Address: "n1:7000"}, SystemShardID: systemShard,
@@ -368,7 +368,7 @@ func TestLedger_UnrecordableActivationStaysDisabled(t *testing.T) {
 		_ = os.Remove(probe.Name())
 		t.Skip("the directory is writable despite its mode (running with CAP_DAC_OVERRIDE)")
 	}
-	store, kv := newLeaseStore(), newMemKV()
+	store, kv := newLeaseStore(), peersRecordedKV(t)
 	store.advertise(t, 2, "n2:7000", SupportedNames()...)
 	store.advertise(t, 3, "n3:7000", SupportedNames()...)
 	g, err := New(Config{Self: Self{ReplicaID: 1, Address: "n1:7000"}, SystemShardID: systemShard,
@@ -379,8 +379,12 @@ func TestLedger_UnrecordableActivationStaysDisabled(t *testing.T) {
 	if err := g.Start(context.Background(), kv, store); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, func() bool { return kv.has(ActivationPrefix + string(GuardedWrites)) },
-		"the activation was not recorded in the cluster once every node advertised it")
+	g.activate(context.Background(), kv)
+	// Record before activate: a node that cannot record the feature holds
+	// the cluster activation back (TestActivate_UnwritableLedgerBlocksTheClusterActivation).
+	if kv.has(ActivationPrefix + string(GuardedWrites)) {
+		t.Fatal("the cluster activated GuardedWrites though node 1 could not record it")
+	}
 	if err := g.Close(); err != nil {
 		t.Fatal(err)
 	}
