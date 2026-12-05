@@ -24,6 +24,8 @@
   let nextPageToken = $state("");
   let loading = $state(false);
   let listError = $state("");
+  /** True once a first page has been read: only then may the list say it is empty. */
+  let listed = $state(false);
 
   let confirmReconcile = $state(false);
   let reconciling = $state(false);
@@ -38,7 +40,11 @@
     { id: "deletedAt", label: "Deleted", sortable: true },
   ];
 
-  /** Reads the first page (`more` false) or appends the next one. */
+  /**
+   * Reads the first page (`more` false) or appends the next one. Only a
+   * successful answer says what the list holds: a refusal keeps the pages
+   * already shown and the continuation token, so Show more can retry.
+   */
   async function load(more: boolean): Promise<void> {
     loading = true;
     try {
@@ -48,16 +54,25 @@
       tombstones = more ? [...tombstones, ...page.tombstones] : [...page.tombstones];
       nextPageToken = page.nextPageToken ?? "";
       listError = "";
+      listed = true;
     } catch (err: unknown) {
-      if (!more) tombstones = [];
-      // A server without the tenant service (404/501/503) has no deleted
+      // A server without the tenant service (404/501) has no deleted
       // tenants to list: the empty state says so, as the tenant list does.
-      if (err instanceof TransportError && (err.statusCode === 404 || err.statusCode === 501 || err.statusCode === 503)) {
+      if (!more && err instanceof TransportError && (err.statusCode === 404 || err.statusCode === 501)) {
+        tombstones = [];
         nextPageToken = "";
         listError = "";
+        listed = true;
         return;
       }
-      listError = `Could not list deleted tenants: ${errorText(err, "the server refused")}. Check that you may list tenants and that the node is reachable, then select Refresh.`;
+      if (!more) listed = false;
+      // 503 is the sealed window (SEALED, SEAL_STATE_UNCONFIRMED): the
+      // tombstones are there, the node will not read them yet.
+      if (err instanceof TransportError && err.statusCode === 503) {
+        listError = `Deleted tenants are unavailable: ${errorText(err, "the node is sealed")}. Unseal the node or wait until it has confirmed its seal state, then select ${more ? "Show more" : "Refresh"}.`;
+        return;
+      }
+      listError = `Could not list deleted tenants: ${errorText(err, "the server refused")}. Check that you may list tenants and that the node is reachable, then select ${more ? "Show more" : "Refresh"}.`;
     } finally {
       loading = false;
     }
@@ -131,7 +146,7 @@
     caption="Deleted tenants"
     data-testid="deleted-tenants-table"
   >
-    {#snippet empty()}No tenants have been deleted.{/snippet}
+    {#snippet empty()}{#if listed}No tenants have been deleted.{:else if listError !== ""}The deleted tenants could not be read.{:else}Reading deleted tenants…{/if}{/snippet}
   </Table>
 
   {#if nextPageToken !== ""}

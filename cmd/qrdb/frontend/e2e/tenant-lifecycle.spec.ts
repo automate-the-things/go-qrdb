@@ -149,6 +149,40 @@ test.describe("Admin - Tenant status and seal", () => {
   });
 });
 
+test.describe("Admin - Tenant with no status (desktop omits it)", () => {
+  // A legacy record whose stored status is empty: the desktop binding omits
+  // the field. pkg/tenant treats it as not active and lets an administrator
+  // set any known status to repair it.
+  test.use({
+    mockState: lifecycleState({
+      tenants: [
+        {
+          id: "default",
+          name: "Default Tenant",
+          quotas: null,
+          created_at: "2026-01-01T00:00:00Z",
+          updated_at: "2026-01-01T00:00:00Z",
+        },
+      ],
+    }),
+  });
+
+  test("shows no status, offers every repair move and activates", async ({ page }) => {
+    await openTenants(page);
+    await expect(page.getByTestId("tenant-status-default")).toContainText("No status");
+    await expect(page.getByTestId("tenant-status-default")).not.toContainText("Active");
+    await expect(page.getByTestId("tenant-status-active-default")).toBeVisible();
+    await expect(page.getByTestId("tenant-status-suspended-default")).toBeVisible();
+    await expect(page.getByTestId("tenant-status-disabled-default")).toBeVisible();
+
+    await page.getByTestId("tenant-status-active-default").click();
+    await page.getByTestId("tenant-lifecycle-confirm-confirm").click();
+    await expect(page.getByTestId("tenant-lifecycle-outcome")).toHaveText('Tenant "default" activated', { timeout: LOAD_TIMEOUT });
+    await expect(page.getByTestId("tenant-status-default")).toContainText("Active");
+    await expect(page.getByTestId("tenant-status-active-default")).toHaveCount(0);
+  });
+});
+
 test.describe("Admin - Deleted tenants (empty)", () => {
   test.use({ mockState: lifecycleState() });
 

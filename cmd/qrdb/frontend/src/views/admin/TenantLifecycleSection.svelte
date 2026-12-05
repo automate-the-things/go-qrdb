@@ -32,23 +32,37 @@
     tenant: TenantInfo;
   }
 
-  /** The status moves pkg/tenant/status.go allows, in button order. */
-  const transitions: Record<TenantStatus, readonly TenantStatus[]> = {
+  /**
+   * A tenant's status as the page shows it: a known status, or "unset" for a
+   * record whose stored status is empty or one pkg/tenant does not know
+   * (the desktop transport omits an empty status, REST sends ""). pkg/tenant
+   * treats such a record as not active.
+   */
+  type Shown = TenantStatus | "unset";
+
+  /**
+   * The status moves pkg/tenant/status.go allows, in button order. An unset
+   * status may move to any known one, so an administrator can repair it.
+   */
+  const transitions: Record<Shown, readonly TenantStatus[]> = {
     active: ["suspended", "disabled"],
     suspended: ["active", "disabled"],
     disabled: ["active"],
+    unset: ["active", "suspended", "disabled"],
   };
 
-  const statusTone: Record<TenantStatus, Tone> = {
+  const statusTone: Record<Shown, Tone> = {
     active: "ok",
     suspended: "warn",
     disabled: "danger",
+    unset: "danger",
   };
 
-  const statusLabel: Record<TenantStatus, string> = {
+  const statusLabel: Record<Shown, string> = {
     active: "Active",
     suspended: "Suspended",
     disabled: "Disabled",
+    unset: "No status (not in service)",
   };
 
   /** Button text: the action ("Suspend"), and the outcome's verb ("Suspended"). */
@@ -65,8 +79,11 @@
   /** The last action's outcome, kept on the page after the toast fades. */
   let outcome = $state<{ ok: boolean; text: string } | null>(null);
 
-  function statusOf(t: TenantInfo): TenantStatus {
-    return t.status ?? "active";
+  /** The status to show; anything but a known status is "unset". */
+  function statusOf(t: TenantInfo): Shown {
+    // The wire may carry no status, "" or an unknown value, whatever the type says.
+    const s: unknown = t.status;
+    return s === "active" || s === "suspended" || s === "disabled" ? s : "unset";
   }
 
   function ask(kind: Action["kind"], tenant: TenantInfo): void {
@@ -94,7 +111,7 @@
     if (a.kind === "seal") {
       return "A barrier must be initialized before it can be sealed: initialize it under Barrier management, check that you may seal tenant barriers, then retry";
     }
-    return `Check that you may set tenant status and that ${a.tenant.id} can move from ${statusOf(a.tenant)} to ${a.kind}, then retry`;
+    return `Check that you may set tenant status and that ${a.tenant.id} can move from ${statusOf(a.tenant) === "unset" ? "no status" : statusOf(a.tenant)} to ${a.kind}, then retry`;
   }
 
   async function run(): Promise<void> {
