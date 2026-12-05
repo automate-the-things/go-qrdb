@@ -58,14 +58,64 @@ func TestMain(m *testing.M) {
 // DEFAULT registry's lazily-constructed "software" provider).
 func mustNewBackupService(t *testing.T, provider ShardSnapshotProvider, opts ...BackupServiceOption) BackupServicer {
 	t.Helper()
-	allOpts := make([]BackupServiceOption, 0, len(opts)+1)
-	allOpts = append(allOpts, WithKeyDir(sharedKeyDir))
+	allOpts := make([]BackupServiceOption, 0, len(opts)+2)
+	allOpts = append(allOpts, WithKeyDir(sharedKeyDir), WithStrictShardResolver(noStrictShards{}))
 	allOpts = append(allOpts, opts...)
 	svc, err := NewBackupService(provider, allOpts...)
 	if err != nil {
 		t.Fatalf("NewBackupService: %v", err)
 	}
 	return svc
+}
+
+// noStrictShards is a StrictShardResolver for a composition with no strict
+// tenant: it names no shard. A BackupService without any resolver refuses
+// every platform backup, so tests that exercise the backup itself wire this.
+type noStrictShards struct{}
+
+func (noStrictShards) StrictTenantShards(context.Context) (map[uint64]string, error) {
+	return map[uint64]string{}, nil
+}
+
+// TestCreateBackup_NoStrictShardResolverRefuses proves a BackupService built
+// without a strict-shard resolver fails closed (#1576 round 20): a platform
+// backup, listed or naming shards, is refused before any shard is read, and
+// the same service backs up once a resolver is set.
+func TestCreateBackup_NoStrictShardResolverRefuses(t *testing.T) {
+	provider := newMockSnapshotProvider()
+	svc, err := NewBackupService(provider, WithKeyDir(sharedKeyDir))
+	if err != nil {
+		t.Fatalf("NewBackupService: %v", err)
+	}
+	ctx := context.Background()
+	for name, opts := range map[string]BackupOptions{
+		"listed": {Destination: "/backups/no-resolver", Encryption: EncryptionNone},
+		"named":  {Destination: "/backups/no-resolver-named", Encryption: EncryptionNone, ShardIDs: []uint64{1}},
+	} {
+		_, err := svc.CreateBackup(ctx, opts)
+		var missing *StrictShardResolverMissingError
+		if !errors.As(err, &missing) {
+			t.Fatalf("%s: err = %v, want *StrictShardResolverMissingError", name, err)
+		}
+	}
+	list, err := svc.ListBackups(ctx)
+	if err != nil {
+		t.Fatalf("ListBackups: %v", err)
+	}
+	for _, b := range list {
+		if b.Status != BackupStatusFailed || b.ShardCount != 0 || b.Size != 0 {
+			t.Fatalf("refused backup %s: status %s, %d shards, %d bytes; want failed and empty", b.ID, b.Status, b.ShardCount, b.Size)
+		}
+	}
+
+	svc.(*BackupService).SetStrictShardResolver(noStrictShards{})
+	info, err := svc.CreateBackup(ctx, BackupOptions{Destination: "/backups/with-resolver", Encryption: EncryptionNone})
+	if err != nil {
+		t.Fatalf("CreateBackup with resolver: %v", err)
+	}
+	if info.ShardCount != 3 {
+		t.Fatalf("ShardCount = %d, want 3", info.ShardCount)
+	}
 }
 
 // writeTestKeyFile writes a fresh 32-byte key file into sharedKeyDir and
