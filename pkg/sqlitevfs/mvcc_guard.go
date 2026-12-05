@@ -158,7 +158,9 @@ func (g *GuardedMVCC) Restore(ctx context.Context, req *service.RestoreRevisionR
 	if err != nil {
 		return nil, fmt.Errorf("sqlitevfs restore: writer lock: %w", err)
 	}
-	if err := g.restoreOtherKeys(ctx, req, plan.Changes, result); err != nil {
+	// changes, not plan.Changes: they hold the database changes as priced,
+	// so a partial failure names what the caller reserved for them.
+	if err := g.restoreOtherKeys(ctx, req, changes, result); err != nil {
 		return nil, err
 	}
 	conflicted := make(map[string]bool)
@@ -227,6 +229,15 @@ func (g *GuardedMVCC) restoreWithoutDatabases(ctx context.Context, req *service.
 // outside sqlite/ that the plan's changes name, and adds the outcome to
 // result. It never hands the inner restore a prefix: a prefix would be
 // planned afresh and could pick up SQLite keys written after the plan.
+//
+// The other keys are restored before any database, so a failure here
+// leaves every database change of changes unwritten. A failure the inner
+// restore reports as a *service.RestoreApplyError came after some of the
+// other keys committed, and which ones the error does not say: it returns
+// as a *service.RestorePartialError naming only the database changes
+// unwritten, so a quota wrapper keeps the charge of every other key and
+// never refunds bytes that committed. Any other inner error came before
+// the first write and returns unchanged.
 func (g *GuardedMVCC) restoreOtherKeys(ctx context.Context, req *service.RestoreRevisionRequest, changes []service.RestoreKeyChange, result *service.RestoreRevisionResult) error {
 	var keys []string
 	for _, c := range changes {
@@ -243,6 +254,13 @@ func (g *GuardedMVCC) restoreOtherKeys(ctx context.Context, req *service.Restore
 	keysReq.DryRun = false
 	other, err := g.MVCCKVServicer.RestoreToRevision(ctx, &keysReq)
 	if err != nil {
+		var apply *service.RestoreApplyError
+		if errors.As(err, &apply) {
+			return &service.RestorePartialError{
+				Err:       fmt.Errorf("sqlitevfs restore: restore keys outside sqlite/: %w", err),
+				Unwritten: unwrittenChanges(changes, restoredDatabases(changes), nil),
+			}
+		}
 		return err
 	}
 	if other != nil {
@@ -306,7 +324,13 @@ func unwrittenChanges(changes []service.RestoreKeyChange, notAttempted []string,
 }
 
 // imageChanges replaces the plan's per-key changes of each database in dbs
-// with that database's image at rev: a database is restored whole.
+// with what restoring that database whole to rev does, which its metadata
+// record at rev and now decides:
+//   - present at rev: every key of its image at rev is written, a revert
+//     when the database exists now and a recreate when it does not;
+//   - absent at rev, present now: the restore removes the database, one
+//     delete of its metadata record that writes no bytes;
+//   - absent at both: the restore writes nothing and lists no change.
 func (g *GuardedMVCC) imageChanges(ctx context.Context, changes []service.RestoreKeyChange, dbs []string, rev int64) ([]service.RestoreKeyChange, error) {
 	if g.kv == nil || g.txn == nil {
 		return nil, fmt.Errorf("sqlitevfs restore: database %q: %w", dbs[0], ErrRestoreUnsupported)
@@ -314,6 +338,10 @@ func (g *GuardedMVCC) imageChanges(ctx context.Context, changes []service.Restor
 	backend, err := NewServiceBackend(g.kv, g.txn)
 	if err != nil {
 		return nil, fmt.Errorf("sqlitevfs restore: %w", err)
+	}
+	now, err := backend.Revision(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("sqlitevfs restore: current revision: %w", err)
 	}
 	out := make([]service.RestoreKeyChange, 0, len(changes))
 	for _, c := range changes {
@@ -326,9 +354,29 @@ func (g *GuardedMVCC) imageChanges(ctx context.Context, changes []service.Restor
 		if err != nil {
 			return nil, fmt.Errorf("sqlitevfs restore: database %q: %w", db, err)
 		}
-		image, err := store.ImageAt(ctx, rev)
+		_, atTarget, err := backend.GetAt(ctx, store.metaKey, rev)
 		if err != nil {
-			return nil, fmt.Errorf("sqlitevfs restore: image of %q at revision %d: %w", db, rev, err)
+			return nil, fmt.Errorf("sqlitevfs restore: meta of %q at revision %d: %w", db, rev, err)
+		}
+		_, current, err := backend.GetAt(ctx, store.metaKey, now)
+		if err != nil {
+			return nil, fmt.Errorf("sqlitevfs restore: meta of %q at revision %d: %w", db, now, err)
+		}
+		var image []ImageKey
+		action := service.RestoreActionRevert
+		switch {
+		case !atTarget && !current:
+			continue
+		case !atTarget:
+			action = service.RestoreActionDelete
+			image = []ImageKey{{Key: string(store.metaKey)}}
+		default:
+			if !current {
+				action = service.RestoreActionRecreate
+			}
+			if image, err = store.ImageAt(ctx, rev); err != nil {
+				return nil, fmt.Errorf("sqlitevfs restore: image of %q at revision %d: %w", db, rev, err)
+			}
 		}
 		// Several databases, each under the cap, may not together exceed
 		// it: the whole plan is bounded before anything is committed or
@@ -337,7 +385,13 @@ func (g *GuardedMVCC) imageChanges(ctx context.Context, changes []service.Restor
 			return nil, &service.RestoreScopeTooLargeError{Limit: service.MaxRestoreKeys, Scope: "restore plan"}
 		}
 		for _, k := range image {
-			out = append(out, service.RestoreKeyChange{Key: k.Key, Action: service.RestoreActionRevert, ToRevision: rev, ValueBytes: k.Bytes})
+			c := service.RestoreKeyChange{Key: k.Key, Action: action, ToRevision: rev, ValueBytes: k.Bytes}
+			if action == service.RestoreActionDelete {
+				// A delete restores no version (and its image key
+				// carries no bytes: it writes none).
+				c.ToRevision = 0
+			}
+			out = append(out, c)
 		}
 	}
 	return out, nil
