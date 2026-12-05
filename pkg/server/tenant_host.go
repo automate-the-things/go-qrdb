@@ -100,14 +100,6 @@ func buildTenantRaftConfigs(dataRoot string) (quicraftconfig.HostConfig, quicraf
 	return hostCfg, shardCfg
 }
 
-// newTenantHost builds and starts a per-tenant Raft Host rooted at the tenant's
-// DataRoot, encrypting all on-disk state under the tenant barrier's DEK, and
-// returns the host wrapper with its bound data-plane services.
-//
-// The tenant barrier (tb) MUST be unsealed before this is called: StartShard
-// opens the encrypted Pebble immediately and a sealed barrier would fail every
-// file open with seal.ErrSealed. The caller (TenantHostRegistry) drives the
-// barrier through Initialize (create) or Unseal (boot re-attach) first.
 // ownerSealedBarrier is the view of a tenant's epoch barrier handed to a
 // per-tenant quicraft Host. It forwards every method to the barrier except
 // Seal, which is a no-op: quicraft's Host.Close seals the barriers it was given,
@@ -130,6 +122,14 @@ type ownerSealedBarrier struct {
 // Seal leaves the shared barrier unsealed; its owner seals it.
 func (*ownerSealedBarrier) Seal() error { return nil }
 
+// newTenantHost builds and starts a per-tenant Raft Host rooted at the tenant's
+// DataRoot, encrypting all on-disk state under the tenant barrier's DEK, and
+// returns the host wrapper with its bound data-plane services.
+//
+// The tenant barrier (tb) MUST be unsealed before this is called: StartShard
+// opens the encrypted Pebble immediately and a sealed barrier would fail every
+// file open with seal.ErrSealed. The caller (TenantHostRegistry) drives the
+// barrier through Initialize (create) or Unseal (boot re-attach) first.
 func newTenantHost(ctx context.Context, tenantID, dataRoot string, tb *seal.TenantBarrier, importSessionCfg qrdbconfig.ImportSessionConfig, indexCfg qrdbconfig.IndexConfig, tsCfg qrdbconfig.TimeSeriesConfig, watchHubOpts []watch.HubOption, logger *slog.Logger) (*tenantHost, error) {
 	if logger == nil {
 		logger = slog.Default()
