@@ -32,6 +32,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/release"
+	"github.com/jeremyhahn/go-qrdb/pkg/release/releasetest"
 )
 
 // groups is a MembershipSource over fixed groups.
@@ -200,7 +201,7 @@ func (noAdverts) ListMembers(context.Context) ([]cluster.Member, error) { return
 // last ran 0.58 restarted on 0.60 is refused by the gate's start, and the
 // adapter's health reports the refusal rather than an ok node.
 func TestHostAdapter_HealthIsDegradedAfterARestartReleaseGap(t *testing.T) {
-	t.Cleanup(release.SetForTesting("0.60.0-alpha"))
+	t.Cleanup(releasetest.Set("0.60.0-alpha"))
 	gate := gateOver(t, groups{1: {ConfigChangeID: 1, Replicas: map[uint64]string{1: "n1"}}})
 	var gap *release.GapError
 	require.ErrorAs(t, gate.Start(context.Background(), lastRanKV{rel: "0.58.0-alpha"}, noAdverts{}), &gap)
