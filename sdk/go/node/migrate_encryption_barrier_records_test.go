@@ -28,6 +28,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
 // lockedBuffer is a bytes.Buffer safe for the node's concurrent log writes.
@@ -99,16 +100,37 @@ func TestMigrateEncryption_ReencryptsEveryBarrierRecord(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = n.Close() })
 	require.NoError(t, n.credCoreSvc.StoreCredential(ctx, "before-migration", []byte("credential-one")))
+	// A live tenant (__sys:tenants/) and a deleted one (its tombstone,
+	// __sys:tenants-deleted/): whatever of the tenant service's records the
+	// system barrier's backend holds must read back under the new key too.
+	tenants := n.Services().Tenant
+	_, err = tenants.CreateTenant(ctx, "acme", "Acme Corp", tenant.IsolationPrefix)
+	require.NoError(t, err)
+	_, err = tenants.CreateTenant(ctx, "gone", "Gone Inc", tenant.IsolationPrefix)
+	require.NoError(t, err)
+	require.NoError(t, tenants.DeleteTenant(ctx, "gone"))
+	_, err = tenants.GetTenant(ctx, "acme")
+	require.NoError(t, err)
 
 	before := barrierRecords(ctx, t, n.barrier.Load())
-	var outside []string
+	var outside, tenantRecs []string
 	for _, k := range before {
 		if !strings.HasPrefix(k, seal.SealStoreDefaultPrefix) {
 			outside = append(outside, k)
 		}
+		if strings.Contains(k, "__sys:tenants") {
+			tenantRecs = append(tenantRecs, k)
+		}
 	}
 	require.NotEmpty(t, outside, "the system barrier holds records outside sealstore/ (keys: %v)", before)
 	t.Logf("barrier-written records outside sealstore/: %v", outside)
+	// The tenant service bound to the barrier writes its metadata through the
+	// data plane KV (BuildServices: kvSealBackend over n.KV), not into the
+	// system barrier's backend; the sealed-window instance over the seal
+	// store never serves tenant CRUD. Should that change, the records must
+	// be staged by the migration (sealretire.MigratedRecords): the loop
+	// after the migration reads every one of them under the new key.
+	t.Logf("tenant service records in the system barrier's backend: %v", tenantRecs)
 
 	opts := seal.MigrationOptions{
 		TargetStrategy: seal.StrategyPassphrase,
@@ -134,6 +156,10 @@ func TestMigrateEncryption_ReencryptsEveryBarrierRecord(t *testing.T) {
 	buf, err := n2.credCoreSvc.RetrieveCredentialBuffer(ctx, "before-migration")
 	require.NoError(t, err)
 	buf.Destroy()
+	_, err = n2.Services().Tenant.GetTenant(ctx, "acme")
+	require.NoError(t, err, "a tenant created before the migration is lost after it")
+	_, err = n2.Services().Tenant.GetTenant(ctx, "gone")
+	require.Error(t, err, "a tenant deleted before the migration is back after it")
 
 	require.NotContains(t, logs.String(), "did not finish", "a credential move or migration stopped after the system migration")
 }
