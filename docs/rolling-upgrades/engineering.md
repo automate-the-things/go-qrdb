@@ -73,7 +73,7 @@ release "0.60.0-alpha"`. The error class table maps it to
 | QUIC frame protocol (clients and replica forwarding) | TLS ALPN (RFC 7301) from `wire.Protocols`: the current identifier first and at most one previous; today `qrdb-quic/3` only | the TLS 1.3 handshake | alert 120 `no_application_protocol` (QUIC error `0x178`), never a decode failure; the Go SDK reports it as a typed, non-retryable refusal | `pkg/api/quic/wire`, `sdk/go/transport/quic` |
 | Raft transport | unchanged: ALPN `quicraft`, go-quicraft `WireVersion` / `WireWindow`, internal to go-quicraft | go-quicraft | go-quicraft `ErrUnsupportedVersion` | go-quicraft (seam Q3, clause (7), open) |
 | Raft command encoding | `[op:1][payload]`, no version; a new command is used only after its feature activates (clause (4)) | the feature gate, before proposing | `UnsupportedFeatureError` / the documented pre-activation fallback | `pkg/protocol`, `pkg/cluster/featuregate` |
-| SDK request fields | none: no capability bit; the server's `CreateUser` answer is checked | every Go SDK transport (REST, gRPC, QUIC, Unix, MCP), after a TTL-bearing `CreateUser` (`transport.EnforcePendingTTL`): an answer without `PendingExpiresAt` means the server dropped the TTL, so the account is deleted again; after a `status`-filtered tenant list (`transport.EnforceStatusFilter`, #1651): a returned tenant outside the filter means the server dropped it, so no tenants are returned | `*transport.CapabilityUnsupportedError`, never success | `sdk/go/transport`. Clause (5) is NOT met: its send-side refusal (no request the server would mis-handle is sent) is not implemented and waits on owner decision 224. `EnforcePendingTTL` is a post-response cleanup (the account is created, then deleted), so it does not satisfy clause (5). |
+| SDK request fields | none: no capability bit; the server's `CreateUser` answer is checked | every Go SDK transport (REST, gRPC, QUIC, Unix, MCP), after a TTL-bearing `CreateUser` (`transport.EnforcePendingTTL`): an answer without `PendingExpiresAt` means the server dropped the TTL, so the account is deleted again; after a `status`-filtered tenant list (`transport.EnforceStatusFilter`, #1651): a returned tenant outside the filter means the server dropped it, so no tenants are returned | `*transport.CapabilityUnsupportedError`, never success | `sdk/go/transport` (on main from #1587 and #1651; ruling 1354 removes nothing already on main). Under ruling 1354 an SDK has no capability probe and no send-side refusal: alpha releases carry no compatibility code, so the row adds nothing on this channel (Q5). |
 
 **Feature gate (clause (4)).** Each node advertises its features.
 `Gate.Enabled` is true only once a feature is activated cluster-wide (every
@@ -142,8 +142,8 @@ compatibility statement" (module tags; cluster adjacency is this document),
 ## Questions for review
 
 The owner ruled on Q4 (a) and approved the SPEC row text as written. Q5 is
-open on owner decision 224: the clause (5) send-side refusal is not
-implemented. Q1 and Q2 are settled by convention. Q3 stays open.
+answered by ruling 1354 (owner decision 224): no capability probe and no
+code that exists only for an earlier alpha release. Q1 and Q2 are settled by convention. Q3 stays open.
 
 1. **What "adjacent" means before 1.0.** Adopted; see
    [Adjacent releases](#adjacent-releases).
@@ -172,12 +172,17 @@ implemented. Q1 and Q2 are settled by convention. Q3 stays open.
    `*transport.CapabilityUnsupportedError` returned, never success. The
    tenant list `status` filter is checked the same way: the SDK checks the
    returned statuses (`transport.EnforceStatusFilter`).
-   This is incomplete. `EnforcePendingTTL` is a post-response cleanup: the
-   older server has already created the account when the SDK deletes it, so
-   it does not meet clause (5), which requires the SDK to refuse before it
-   sends a request the server would mis-handle. The send-side refusal is NOT
-   implemented and waits on owner decision 224. The acceptance condition
-   stays: an unsupported TTL request creates no account.
+   Answered by ruling 1354 (owner decision 224): alpha releases carry no
+   backward compatibility, so the SDK has no capability probe, no
+   request-feature bit and no send-side refusal for a server of an earlier
+   alpha release; the row's pending-user-ttl capability bit and SDK
+   pre-flight were removed from the row branch. `EnforcePendingTTL` and `EnforceStatusFilter`
+   came to main with #1587 and #1651 and stay, since the ruling removes
+   nothing already on main. A peer node of an earlier alpha release
+   announces no release and is refused on every node-to-node channel
+   ([Channels](#channels)), never served by a fallback. The permission a
+   TTL-bearing create needs is an owner question (owner-questions.md,
+   12-05) and is not changed here.
 
 ## Test plan
 
@@ -215,7 +220,7 @@ row. Each test states which pair of builds it runs on:
 | T5 | Version-gap refusal (N and N+2): enrolment returns the typed refusal naming both releases and the founders keep exactly their members on every transport; a QUIC client offering no protocol the node speaks ends in alert 120; a candidate with no announced release is refused. The Raft `WireWindow` leg waits on Q3. | `TestRollingUpgrade_VersionGapRefused_CLI`, `TestRollingUpgrade_UnannouncedCandidateRefused_CLI` |
 | T6 | Enrolment across versions: an N+1 node joins an N cluster, and an N node joins an N+1 cluster before activation. | `TestRollingUpgrade_EnrolmentAcrossVersions_CLI` |
 | T7 | Key delivery across versions, in both directions. | `TestRollingUpgrade_KeyDeliveryAcrossVersions_CLI` |
-| T8 | An SDK with the TTL field → a server that answers a TTL-bearing create without `PendingExpiresAt`: the account is deleted again and the create returns `*transport.CapabilityUnsupportedError` on every SDK transport, and a create without a TTL still succeeds (`EnforcePendingTTL`). This covers the post-response cleanup only. The clause (5) leg (an unsupported TTL request creates no account, refused before it is sent) is NOT implemented and waits on owner decision 224. | `TestRESTCreateUser_OlderServerRefusesPendingTTL`, `TestGRPCUser_CreateUser_OlderServerRefusesPendingTTL`, `TestE2E_CreateUser_OlderServerRefusesPendingTTL` (QUIC), `TestUnixRT_CreateUser_OlderServerRefusesPendingTTL`, `TestTransport_CreateUser_OlderServerRefusesPendingTTL` (MCP), `TestEnforcePendingTTL_*` |
+| T8 | An SDK with the TTL field → a server that answers a TTL-bearing create without `PendingExpiresAt`: the account is deleted again and the create returns `*transport.CapabilityUnsupportedError` on every SDK transport, and a create without a TTL still succeeds (`EnforcePendingTTL`). This is the post-response check on main (#1587); under ruling 1354 there is no send-side leg (Q5). | `TestRESTCreateUser_OlderServerRefusesPendingTTL`, `TestGRPCUser_CreateUser_OlderServerRefusesPendingTTL`, `TestE2E_CreateUser_OlderServerRefusesPendingTTL` (QUIC), `TestUnixRT_CreateUser_OlderServerRefusesPendingTTL`, `TestTransport_CreateUser_OlderServerRefusesPendingTTL` (MCP), `TestEnforcePendingTTL_*` |
 | T9 | Pre-activation gating. In both mixed configurations, the test-only gated operation invoked on an N+1 member is refused with the typed not-yet-active error (or takes the N path) on every transport, no member's Raft log carries the new command, and the N members keep applying. After every member runs N+1 and the feature activates, the same operation succeeds and replicates to every member. | `TestT9_PreActivationGating` |
 
 ## Delivery
