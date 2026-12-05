@@ -31,12 +31,11 @@ func (s *PebbleStorage) SSTables() ([][]pebble.SSTableInfo, error) {
 	if s.closed.Load() {
 		return nil, &storage.ClosedError{}
 	}
-	if s.seals != nil {
-		if err := s.seals.Admit(); err != nil {
-			return nil, &storage.OpError{Op: "sstables", Err: err}
-		}
-		defer s.seals.Done()
+	_, release, err := s.lease()
+	if err != nil {
+		return nil, &storage.OpError{Op: "sstables", Err: err}
 	}
+	defer release()
 	levels, err := s.db.SSTables()
 	if err != nil {
 		return nil, &storage.OpError{Op: "sstables", Err: err}

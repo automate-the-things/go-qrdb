@@ -350,13 +350,17 @@ func (s *PebbleStateMachine) tsAutoCommit(fn func(storage.Batch) error) error {
 
 // leased runs commit inside w's quiesce lease, so a seal drains it before
 // the key leaves memory. A refused Admit is the typed sealed error, as a
-// PebbleStorage write returns it; a nil watch runs commit unleased.
+// PebbleStorage write returns it; a nil watch runs commit unleased. A caller
+// that holds the lease across several writes and reads, as snapshot
+// recovery does from its delete through its reload, admits once itself and
+// reads through PebbleStorage.Admitted rather than through leased, which
+// would admit again.
 func leased(w *pebbleStorage.SealWatch, commit func() error) error {
-	release, err := admit(w)
+	adm, err := w.Admit()
 	if err != nil {
 		return err
 	}
-	defer release()
+	defer adm.Done()
 	return commit()
 }
 
@@ -369,10 +373,11 @@ func admit(w *pebbleStorage.SealWatch) (func(), error) {
 	if w == nil {
 		return func() {}, nil
 	}
-	if err := w.Admit(); err != nil {
+	adm, err := w.Admit()
+	if err != nil {
 		return nil, err
 	}
-	return w.Done, nil
+	return adm.Done, nil
 }
 
 // sealedSnapshot is the snapshot context PrepareSnapshot hands to
@@ -494,7 +499,7 @@ func (s *PebbleStateMachine) Open(_ context.Context, initialDir string, _ <-chan
 	// A disk state machine resumes from lastApplied rather than replaying the
 	// log, so the lessor's state has to come back from the lease table this
 	// database already holds.
-	if err := s.restoreLessor(); err != nil {
+	if err := s.restoreLessor(nil); err != nil {
 		s.seals.Close()
 		_ = s.db.Close()
 		s.db = nil
@@ -505,7 +510,7 @@ func (s *PebbleStateMachine) Open(_ context.Context, initialDir string, _ <-chan
 	// The replicated audit chain's head is kept in memory exactly like the
 	// lessor's state, and for the same reason: a disk state machine resumes
 	// from lastApplied rather than replaying the log.
-	if err := s.restoreAuditChain(); err != nil {
+	if err := s.restoreAuditChain(nil); err != nil {
 		s.seals.Close()
 		_ = s.db.Close()
 		s.db = nil
@@ -517,22 +522,24 @@ func (s *PebbleStateMachine) Open(_ context.Context, initialDir string, _ <-chan
 }
 
 // restoreLessor rebuilds the attached lessor, if any, from the lease table
-// persisted in the database. The CALLER MUST HOLD s.mu for writing.
-func (s *PebbleStateMachine) restoreLessor() error {
+// persisted in the database, reading for adm when it is not nil (a
+// recovery's reload, which a seal's drain waits for). The CALLER MUST HOLD
+// s.mu for writing.
+func (s *PebbleStateMachine) restoreLessor(adm *pebbleStorage.Admission) error {
 	if s.lessor == nil {
 		return nil
 	}
-	return s.lessor.Restore(pebbleStorage.NewFromDB(s.db, true, pebbleStorage.WithSealWatch(s.seals)))
+	return s.lessor.Restore(pebbleStorage.NewFromDB(s.db, true, pebbleStorage.WithSealWatch(s.seals)).Admitted(adm))
 }
 
 // restoreAuditChain rebuilds the attached replicated audit Chain, if any,
-// from the audit table persisted in the database. The CALLER MUST HOLD s.mu
-// for writing.
-func (s *PebbleStateMachine) restoreAuditChain() error {
+// from the audit table persisted in the database, reading for adm as
+// restoreLessor does. The CALLER MUST HOLD s.mu for writing.
+func (s *PebbleStateMachine) restoreAuditChain(adm *pebbleStorage.Admission) error {
 	if s.auditChain == nil {
 		return nil
 	}
-	return s.auditChain.Restore(pebbleStorage.NewFromDB(s.db, true, pebbleStorage.WithSealWatch(s.seals)))
+	return s.auditChain.Restore(pebbleStorage.NewFromDB(s.db, true, pebbleStorage.WithSealWatch(s.seals)).Admitted(adm))
 }
 
 // readLastApplied reads the persisted last applied index from the metadata key.
@@ -560,7 +567,7 @@ func (s *PebbleStateMachine) readLastApplied() (uint64, error) {
 // replica holds must not outlive the failure. When the registry cannot be
 // rebuilt either, it returns a *LogsResyncError carrying both errors.
 func (s *PebbleStateMachine) resyncLogs(applyErr error) error {
-	if err := s.restoreAuditChain(); err != nil {
+	if err := s.restoreAuditChain(nil); err != nil {
 		return &LogsResyncError{ApplyErr: applyErr, RestoreErr: err}
 	}
 	return applyErr
@@ -1175,11 +1182,14 @@ func (s *PebbleStateMachine) RecoverFromSnapshot(_ context.Context, r io.Reader,
 	// One quiesce lease spans the whole recovery, from the delete of the
 	// old data through the commit of its replacement: a seal either refuses
 	// recovery before anything is deleted or drains until it has finished.
-	release, err := admit(s.seals)
+	// The reload of the lessor and the audit chain after the commit reads
+	// through the admission: a seal that closed the gate meanwhile refuses
+	// every other reader, but drains this recovery to its end.
+	adm, err := s.seals.Admit()
 	if err != nil {
 		return &SnapshotError{Op: "recover", Err: err}
 	}
-	defer release()
+	defer adm.Done()
 
 	// Clear all existing data.
 	if err := s.clearAll(); err != nil {
@@ -1235,14 +1245,14 @@ func (s *PebbleStateMachine) RecoverFromSnapshot(_ context.Context, r io.Reader,
 
 	// The snapshot carried the lease table with the data it governs; the
 	// lessor must now reflect it rather than the state it held before.
-	if err := s.restoreLessor(); err != nil {
+	if err := s.restoreLessor(adm); err != nil {
 		return &SnapshotError{Op: "recover", Err: err}
 	}
 
 	// The snapshot carried the replicated audit table with the data it
 	// governs, for exactly the same reason: a recovering replica never saw
 	// the log that produced it.
-	if err := s.restoreAuditChain(); err != nil {
+	if err := s.restoreAuditChain(adm); err != nil {
 		return &SnapshotError{Op: "recover", Err: err}
 	}
 

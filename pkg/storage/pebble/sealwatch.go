@@ -17,7 +17,9 @@ package pebble
 import (
 	"errors"
 	"fmt"
+	"os"
 	"sync"
+	"sync/atomic"
 
 	"github.com/cockroachdb/pebble/v2"
 	"github.com/cockroachdb/pebble/v2/vfs"
@@ -39,6 +41,9 @@ type SealedError struct {
 }
 
 func (e *SealedError) Error() string {
+	if errors.Is(e.Err, ErrBarrierSealed) {
+		return e.Err.Error()
+	}
 	return fmt.Sprintf("qrdb/storage/pebble: at-rest barrier sealed: %v", e.Err)
 }
 
@@ -70,6 +75,9 @@ type SealWatch struct {
 	// dir is the directory Open registered lease under.
 	dir string
 
+	// cause mirrors the current episode's sealed error, nil while no
+	// episode runs, so a read checks it with one atomic load.
+	cause      atomic.Pointer[SealedError]
 	mu         sync.Mutex
 	episode    *sealEpisode // the current episode, or the next one to begin
 	suppressed uint64       // sealed errors not logged in the episode
@@ -130,6 +138,11 @@ func NewSealWatch(logger pebble.Logger, isSealed func(error) bool) *SealWatch {
 func (w *SealWatch) Attach(opts *pebble.Options) {
 	w.barrierSealed = barrierSealedProbe(opts.FS)
 	w.gate = quiesceGateProbe(opts.FS)
+	if w.gate != nil && w.barrierSealed == nil {
+		// A filesystem over a barrier that cannot report its state fails
+		// closed: an unreadable state is sealed, not unsealed.
+		w.barrierSealed = func() bool { return true }
+	}
 	var prev pebble.EventListener
 	if opts.EventListener != nil {
 		prev = *opts.EventListener
@@ -158,9 +171,10 @@ func (w *SealWatch) Attach(opts *pebble.Options) {
 
 // Err returns a *SealedError while the barrier is sealed, and nil otherwise.
 func (w *SealWatch) Err() error {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.episode.err()
+	if e := w.cause.Load(); e != nil {
+		return e
+	}
+	return nil
 }
 
 // Check returns a *SealedError while a sealed episode lasts or while the
@@ -177,25 +191,99 @@ func (w *SealWatch) Check() error {
 	return nil
 }
 
-// Admit checks the barrier as Check does and, when it admits, holds the
-// store's quiesce lease until Done, so a Seal waits for the operation before
-// the key leaves memory. Once the barrier is sealing it refuses with the same
-// *SealedError a sealed barrier gives. Every nil return is paired with one
-// Done.
-func (w *SealWatch) Admit() error {
-	if err := w.lease.Acquire(); err != nil {
+// Readable returns a *SealedError when a read must be refused: while a
+// sealed episode lasts, from the moment the barrier's quiesce gate closes
+// (the moment Admit refuses writes), and while the filesystem reports its
+// barrier sealed. It refuses from the close whether or not admitted work is
+// still draining: that work reads through its own Admission, never through
+// this check. It takes no lock. A nil *SealWatch admits every read.
+func (w *SealWatch) Readable() error {
+	if w == nil {
+		return nil
+	}
+	if w.gate != nil && w.gate.Closed() {
+		if e := w.cause.Load(); e != nil {
+			return e
+		}
 		return &SealedError{Err: ErrBarrierSealed}
 	}
-	if err := w.Check(); err != nil {
-		w.lease.Release()
-		return err
+	return w.sealedOrEpisode()
+}
+
+// sealedOrEpisode returns the current episode's *SealedError, or one for a
+// barrier the filesystem reports sealed, and nil otherwise.
+func (w *SealWatch) sealedOrEpisode() error {
+	if e := w.cause.Load(); e != nil {
+		return e
+	}
+	if w.barrierSealed != nil && w.barrierSealed() {
+		return &SealedError{Err: ErrBarrierSealed}
 	}
 	return nil
 }
 
-// Done ends an operation Admit admitted.
-func (w *SealWatch) Done() {
-	w.lease.Release()
+// Admission is one operation Admit admitted: it holds the store's quiesce
+// lease until Done, so a seal's drain waits for it. Work that must read
+// before it ends (a recovery's reload of what it restored, an MVCC apply)
+// reads through it, with PebbleStorage.Admitted: those reads are served
+// after the gate closes, while every other reader is refused. An admission
+// is bound to the watch that issued it, and to the store when
+// PebbleStorage.Admit issued it: a store refuses an admission it did not
+// issue, and one already Done, with an *AdmissionError (see
+// PebbleStorage.holds). A nil *Admission is the one a store without a
+// seal watch admits; its methods do nothing and refuse nothing.
+type Admission struct {
+	w    *SealWatch
+	done atomic.Bool
+	// core is the store PebbleStorage.Admit admitted on; nil for an
+	// admission SealWatch.Admit issued, which any store over the watch's
+	// database honours.
+	core *pebbleCore
+}
+
+// AdmissionError refuses an operation made under an Admission the store
+// cannot honour: one another store or another barrier's watch issued
+// (Foreign), or one already Done (Released). The read or write never
+// reaches Pebble.
+type AdmissionError struct {
+	Foreign  bool
+	Released bool
+}
+
+func (e *AdmissionError) Error() string {
+	if e.Foreign {
+		return "qrdb/storage/pebble: admission issued by another store"
+	}
+	return "qrdb/storage/pebble: admission already released"
+}
+
+// Admit checks the barrier as Check does and, when it admits, returns an
+// Admission that holds the store's quiesce lease until its Done, so a Seal
+// waits for the operation before the key leaves memory. Once the barrier is
+// sealing it refuses with the same *SealedError a sealed barrier gives.
+// Every nil error is paired with one Done. A nil *SealWatch admits with a
+// nil *Admission.
+func (w *SealWatch) Admit() (*Admission, error) {
+	if w == nil {
+		return nil, nil
+	}
+	if err := w.lease.Acquire(); err != nil {
+		return nil, &SealedError{Err: ErrBarrierSealed}
+	}
+	if err := w.Check(); err != nil {
+		w.lease.Release()
+		return nil, err
+	}
+	return &Admission{w: w}, nil
+}
+
+// Done ends the admitted operation and releases its lease. A second Done
+// does nothing.
+func (a *Admission) Done() {
+	if a == nil || !a.done.CompareAndSwap(false, true) {
+		return
+	}
+	a.w.lease.Release()
 }
 
 // Close removes the store's lease from the barrier's quiesce gate; call it
@@ -229,10 +317,11 @@ func unregisterLease(dir string, lease *quiesce.Lease) {
 // episode ended reports that episode's error even if the episode is over by
 // the time it returns.
 func (w *SealWatch) Flush(db *pebble.DB) error {
-	if err := w.Admit(); err != nil {
+	adm, err := w.Admit()
+	if err != nil {
 		return err
 	}
-	defer w.Done()
+	defer adm.Done()
 	w.mu.Lock()
 	ep := w.episode
 	w.mu.Unlock()
@@ -271,7 +360,7 @@ func (w *SealWatch) sealed(err error) bool {
 }
 
 // observe records err and reports whether it was a sealed error, logging only
-// the first of an episode.
+// the first of an episode, before the episode begins.
 func (w *SealWatch) observe(err error) bool {
 	if !w.sealed(err) {
 		return false
@@ -282,9 +371,12 @@ func (w *SealWatch) observe(err error) bool {
 		w.suppressed++
 		return true
 	}
-	w.episode.cause = err
-	close(w.episode.c)
+	// Log before announcing the episode: a Flush the announcement wakes
+	// returns at once, and the episode's line is logged by then.
 	w.logger.Errorf("background error: %s; flushes and compactions stop until the barrier is unsealed", err)
+	w.episode.cause = err
+	w.cause.Store(&SealedError{Err: err})
+	close(w.episode.c)
 	return true
 }
 
@@ -297,6 +389,7 @@ func (w *SealWatch) resume() {
 	}
 	w.logger.Infof("barrier unsealed: flushes and compactions resumed after %d further sealed errors", w.suppressed)
 	w.episode, w.suppressed = newSealEpisode(), 0
+	w.cause.Store(nil)
 }
 
 // err returns the episode's *SealedError once it has begun, and nil before.
@@ -344,6 +437,18 @@ func Open(dir string, opts *pebble.Options, isSealed func(error) bool) (*pebble.
 		unregisterLease(dir, lease)
 		return nil, nil, &SealedError{Err: ErrBarrierSealed}
 	}
+	if o.FS == nil {
+		// Pebble's own default: the directory syncs below go through the FS
+		// the store opens on.
+		o.FS = vfs.Default
+	}
+	var created []string
+	if !o.ReadOnly {
+		created = missingDirs(o.FS, dir)
+		if o.WALDir != "" && o.WALDir != dir {
+			created = append(created, missingDirs(o.FS, o.WALDir)...)
+		}
+	}
 	db, err := pebble.Open(dir, o)
 	lease.Release()
 	if err != nil {
@@ -355,7 +460,54 @@ func Open(dir string, opts *pebble.Options, isSealed func(error) bool) (*pebble.
 		unregisterLease(dir, lease)
 		return nil, nil, &FormatVersionError{Dir: dir, OnDisk: onDisk, Pinned: formatPin}
 	}
+	// pebble.Open creates dir (MkdirAll) and syncs it, but never syncs the
+	// parent of a directory it created: after a power loss the new store's
+	// directory, and every acknowledged write in it, is gone.
+	if err := syncParents(o.FS, created); err != nil {
+		_ = db.Close()
+		unregisterLease(dir, lease)
+		return nil, nil, err
+	}
 	seals.lease = lease
 	seals.dir = dir
 	return db, seals, nil
+}
+
+// missingDirs returns dir and each of its ancestors that does not exist on fs
+// yet, deepest first: the directories an open of a store in dir creates.
+// It stops at the first ancestor that exists, or that Stat cannot answer
+// for (the open then reports that error itself).
+func missingDirs(fs vfs.FS, dir string) []string {
+	var missing []string
+	for d := dir; ; {
+		if _, err := fs.Stat(d); !errors.Is(err, os.ErrNotExist) {
+			return missing
+		}
+		missing = append(missing, d)
+		parent := fs.PathDir(d)
+		if parent == d {
+			return missing
+		}
+		d = parent
+	}
+}
+
+// syncParents makes each directory in dirs durable in its parent: it syncs
+// every parent, through fs, so a recording FS sees each sync.
+func syncParents(fs vfs.FS, dirs []string) error {
+	for _, d := range dirs {
+		parent := fs.PathDir(d)
+		f, err := fs.OpenDir(parent)
+		if err != nil {
+			return err
+		}
+		err = f.Sync()
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
