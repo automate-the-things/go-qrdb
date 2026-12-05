@@ -1652,7 +1652,25 @@ func (n *Node) Client() *sdk.Client { return n.client.Load() }
 // protocol servers) use this accessor. When the node is in the sealed state
 // this returns a Node that has only the seal-layer services populated (Barrier,
 // Ceremony, Credential); data-plane services are nil.
-func (n *Node) Services() *lifecycle.Node { return n.svcNode.Load() }
+//
+// The returned services are the raw graph, guarded by no seal probe, so on
+// a clustered node Services returns nil until the restart release check
+// admits the node (SPEC rolling upgrades clause (3)), and keeps returning
+// nil once the node is quarantined (Refusal is non-nil). KVService and
+// AdminService follow the same rule.
+func (n *Node) Services() *lifecycle.Node { return n.admittedServices() }
+
+// admittedServices is the node's service graph when the node may serve
+// callers: nil while the restart release check is pending
+// (Node.releasePending) or after it refused the node (Node.Refusal).
+// Node-internal code that must reach the graph before admission (boot,
+// close, the release check itself) reads n.svcNode directly.
+func (n *Node) admittedServices() *lifecycle.Node {
+	if n.releasePending.Load() || n.Refusal() != nil {
+		return nil
+	}
+	return n.svcNode.Load()
+}
 
 // BarrierRegistry returns the per-tenant barrier registry built during the
 // seal subsystem phase. Embedders use it to reach a tenant's barrier.
@@ -4694,7 +4712,16 @@ func (n *Node) wireClientAndServer(ctx context.Context, svcNode *lifecycle.Node,
 
 	// Build multi-protocol server.
 	serverCfg := buildNodeServerConfig(cfg)
-	allOpts := buildServerOpts(svcNode, ceremonySvc, n.dbManager, callerOpts, standalone)
+	// The quarantine refusal holds on every network listener (REST, gRPC,
+	// QUIC, unix, MCP), seal enabled or not: the listeners read the
+	// refusal-wrapped barrier, a nil inner probe on a seal-disabled node.
+	// applyClusterSeal wraps the probe with the cluster seal afterwards.
+	// It is a default placed before the caller's options: an embedder that
+	// passes its own server.WithSealedWindowProbe decides the sealed window
+	// itself, and the SDK never overwrites it.
+	listenerProbe := server.WithSealedWindowProbe(n.listenerSealProbe(barrier))
+	allOpts := buildServerOpts(svcNode, ceremonySvc, n.dbManager,
+		append([]server.ServerOption{listenerProbe}, callerOpts...), standalone)
 	fwdOpt, fwdErr := n.replicaForwardingOption(cfg, standalone, placementChangesOf(svcNode), featureClient)
 	if fwdErr != nil {
 		_ = client.Close()
@@ -4717,11 +4744,6 @@ func (n *Node) wireClientAndServer(ctx context.Context, svcNode *lifecycle.Node,
 	if awaitingAdminCredentialProbe != nil {
 		allOpts = append(allOpts, server.WithAwaitingAdminCredentialProbe(awaitingAdminCredentialProbe))
 	}
-	// The quarantine refusal holds on every network listener (REST, gRPC,
-	// QUIC, unix, MCP), seal enabled or not: the listeners read the
-	// refusal-wrapped barrier, a nil inner probe on a seal-disabled node.
-	// applyClusterSeal wraps this probe with the cluster seal afterwards.
-	allOpts = append(allOpts, server.WithSealedWindowProbe(n.listenerSealProbe(barrier)))
 	if n.clusterSeal != nil {
 		allOpts = append(allOpts, server.WithClusterSeal(n.clusterSeal))
 	}
@@ -5726,18 +5748,20 @@ func (n *Node) closeSeal() {
 }
 
 // KVService returns the node's KVServicer. Convenience accessor so
-// embedders do not need to dig through Services().
+// embedders do not need to dig through Services(). Nil, like Services,
+// until release admission passes and after a refusal.
 func (n *Node) KVService() service.KVServicer {
-	svcNode := n.svcNode.Load()
+	svcNode := n.admittedServices()
 	if svcNode == nil {
 		return nil
 	}
 	return svcNode.KV
 }
 
-// AdminService returns the node's AdminServicer.
+// AdminService returns the node's AdminServicer. Nil, like Services,
+// until release admission passes and after a refusal.
 func (n *Node) AdminService() service.AdminServicer {
-	svcNode := n.svcNode.Load()
+	svcNode := n.admittedServices()
 	if svcNode == nil {
 		return nil
 	}

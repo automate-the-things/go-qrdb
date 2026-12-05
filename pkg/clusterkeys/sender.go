@@ -283,22 +283,30 @@ func deliveryConflict(body io.Reader) error {
 	})
 }
 
-// WireVersionError refuses a key delivery whose connection negotiated no
-// key-delivery wire version the recipient speaks (SPEC row rolling-upgrades,
-// clauses (2) and (3)): the recipient answered 426. It is not a release gap:
-// the two releases may be adjacent while the channel shares no wire version.
-// It names the wire versions on both sides and the recipient's release.
+// WireVersionError refuses a node-to-node channel on which the two nodes
+// share no wire version (SPEC row rolling-upgrades, clauses (2) and (3)). It
+// is not a release gap: the two releases may be adjacent while the channel
+// shares no wire version. It names the wire versions on both sides and the
+// peer's release.
+//
+// Key delivery (channel "key-delivery") returns it to the sender when the
+// recipient's handshake ends with the no_application_protocol alert or the
+// recipient answers 426. Replica forwarding (channel "replica-forwarding")
+// returns it on the receiving node when the signed on-behalf assertion names
+// a forwarding wire version this node does not speak, or none
+// (pkg/auth/middleware); there the peer is the forwarder.
 type WireVersionError struct {
-	// Channel is the refused node-to-node channel, "key-delivery".
+	// Channel is the refused node-to-node channel: "key-delivery" or
+	// "replica-forwarding".
 	Channel string
 	// Local is this node's release.
 	Local string
-	// Peer is the recipient's release; empty when it named none.
+	// Peer is the peer's release; empty when it named none.
 	Peer string
-	// Offered lists the key-delivery wire versions this node speaks.
+	// Offered lists the channel's wire versions this node speaks.
 	Offered []string
-	// PeerProtocols lists the key-delivery wire versions the recipient
-	// speaks; empty when it named none.
+	// PeerProtocols lists the channel's wire versions the peer speaks;
+	// empty when it named none.
 	PeerProtocols []string
 }
 
@@ -313,29 +321,34 @@ func (e *WireVersionError) Error() string {
 		peerProtocols = "unknown"
 	}
 	return "clusterkeys: " + e.Channel + ": no common wire version: this node (release " + e.Local +
-		") speaks [" + strings.Join(e.Offered, ", ") + "], the recipient (release " + peer +
+		") speaks [" + strings.Join(e.Offered, ", ") + "], the peer (release " + peer +
 		") speaks [" + peerProtocols + "]"
 }
 
 // protocolRefusal returns the typed key-delivery refusal when err is the
 // recipient's handshake ending with the no_application_protocol alert: the
 // recipient speaks none of the key-delivery wire versions this node offered
-// (keydelivery.Protocols), so it runs a release outside the adjacent range.
-// It is ErrDelivery joined with a *release.GapError for the key-delivery
-// channel; the handshake carries no release, so the peer's is unknown. Any
-// other err returns nil. The refusal is final: nothing retries it.
+// (keydelivery.Protocols). That is the condition a 426 reports after a
+// handshake that negotiated h2 or http/1.1, so it is the same refusal:
+// ErrDelivery joined with a *WireVersionError for the key-delivery channel,
+// not a release gap (the two releases may be adjacent). The alert carries
+// neither the recipient's release nor its wire versions, so both are
+// unknown. Any other err returns nil. The refusal is final: nothing retries
+// it.
 func (s *Sender) protocolRefusal(nodeID string, err error) error {
 	if !noApplicationProtocol(err) {
 		return nil
 	}
-	s.logger.Warn("clusterkeys: key delivery refused by the recipient's handshake: no common key-delivery protocol",
-		slog.String("target", nodeID),
-		slog.Any("offered", keydelivery.Protocols),
-		slog.String("error", err.Error()))
-	return errors.Join(ErrDelivery, &release.GapError{
+	werr := &WireVersionError{
 		Channel: keyDeliveryChannel,
 		Local:   release.Version(),
-	})
+		Offered: append([]string(nil), keydelivery.Protocols...),
+	}
+	s.logger.Warn("clusterkeys: key delivery refused by the recipient's handshake: no common key-delivery wire version",
+		slog.String("target", nodeID),
+		slog.String("error", werr.Error()),
+		slog.String("handshake_error", err.Error()))
+	return errors.Join(ErrDelivery, werr)
 }
 
 // wireVersionRefusal maps a 426 answer to a delivery (the connection

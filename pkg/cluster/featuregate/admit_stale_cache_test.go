@@ -11,6 +11,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/release"
+	"github.com/jeremyhahn/go-qrdb/pkg/release/releasetest"
 )
 
 // listFaultStore is an advertisement store without a watch whose listing
@@ -33,7 +34,7 @@ func (s *listFaultStore) ListMembers(ctx context.Context) ([]cluster.Member, err
 // advertisements afresh and refuse the 0.60 candidate across the gap to
 // node 2, which the restart did not signal through ConfigChangeID.
 func TestAdmitReplica_ReadsAdvertisementsAuthoritatively(t *testing.T) {
-	t.Cleanup(release.SetForTesting("0.59.0-alpha"))
+	t.Cleanup(releasetest.Set("0.59.0-alpha"))
 	ls, kv := newLeaseStore(), newMemKV()
 	ls.advertiseRelease(t, 2, "n2:7000", "0.59.0-alpha")
 	ls.advertiseRelease(t, 3, "n3:7000", "0.59.0-alpha")
@@ -58,7 +59,7 @@ func TestAdmitReplica_ReadsAdvertisementsAuthoritatively(t *testing.T) {
 // holds it is refused on the system shard, not judged on the stale
 // features, and a binding admitted before the expiry no longer holds.
 func TestAdmitReplica_AbsentCandidateAdvertisementRefuses(t *testing.T) {
-	t.Cleanup(release.SetForTesting("0.59.0-alpha"))
+	t.Cleanup(releasetest.Set("0.59.0-alpha"))
 	ls, kv := newLeaseStore(), newMemKV()
 	ls.advertiseRelease(t, 2, "n2:7000", "0.59.0-alpha")
 	ls.advertiseRelease(t, 3, "n3:7000", "0.59.0-alpha")
@@ -91,7 +92,7 @@ func TestAdmitReplica_AbsentCandidateAdvertisementRefuses(t *testing.T) {
 // is not in this node's cached records. Admission must read the records
 // afresh and refuse the 0.60 candidate.
 func TestAdmitReplica_ReadsReleaseRecordsAuthoritatively(t *testing.T) {
-	t.Cleanup(release.SetForTesting("0.59.0-alpha"))
+	t.Cleanup(releasetest.Set("0.59.0-alpha"))
 	ls, kv := newLeaseStore(), newMemKV()
 	ls.advertiseRelease(t, 2, "n2:7000", "0.59.0-alpha")
 	ls.advertiseRelease(t, 3, "n3:7000", "0.59.0-alpha")
@@ -115,7 +116,7 @@ func TestAdmitReplica_ReadsReleaseRecordsAuthoritatively(t *testing.T) {
 // advertisements or the release records refuses rather than falling back
 // to the cached view.
 func TestAdmitReplica_UnreadableStoresRefuse(t *testing.T) {
-	t.Cleanup(release.SetForTesting("0.59.0-alpha"))
+	t.Cleanup(releasetest.Set("0.59.0-alpha"))
 	ls := newLeaseStore()
 	ls.advertiseRelease(t, 2, "n2:7000", "0.59.0-alpha")
 	ls.advertiseRelease(t, 3, "n3:7000", "0.59.0-alpha")

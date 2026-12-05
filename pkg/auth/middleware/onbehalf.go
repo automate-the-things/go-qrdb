@@ -26,6 +26,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/forward"
+	"github.com/jeremyhahn/go-qrdb/pkg/clusterkeys"
 	"github.com/jeremyhahn/go-qrdb/pkg/holderprofile"
 	"github.com/jeremyhahn/go-qrdb/pkg/release"
 )
@@ -198,7 +199,31 @@ func (m *AuthMiddleware) authenticateOnBehalfBinding(ctx context.Context, peerCe
 	}
 
 	// Rolling-upgrades clauses (2) and (3) on the replica-forwarding channel:
-	// the forwarder announced its release inside the signed assertion, and a
+	// the forwarder negotiates its wire version inside the signed assertion
+	// (REST, gRPC and MCP listeners negotiate h2 / http/1.1 by ALPN, so the
+	// handshake cannot carry it). A wire version this node does not speak,
+	// or none, is refused with the same typed wire-version refusal key
+	// delivery returns, before the release check and before any handler:
+	// the two releases may be adjacent while the channel shares no wire
+	// version. Like the release check, it runs only after the signature,
+	// binding, peer and node-id checks passed.
+	if !forward.SpeaksWireVersion(assertion.WireVersion) {
+		werr := &clusterkeys.WireVersionError{
+			Channel: releaseChannelReplicaForwarding,
+			Local:   release.Version(),
+			Peer:    assertion.ReleaseVersion,
+			Offered: append([]string(nil), forward.WireVersions...),
+		}
+		if assertion.WireVersion != "" {
+			werr.PeerProtocols = []string{assertion.WireVersion}
+		}
+		slog.Warn("auth/middleware: refused a forward with no common wire version",
+			"error", werr.Error(),
+			"forwarder_node_id", assertion.ForwarderNodeID)
+		return ctx, nil, werr
+	}
+
+	// The forwarder announced its release inside the signed assertion, and a
 	// release that is not adjacent to this node's is refused with the typed
 	// gap rather than served. This runs only after the signature, binding,
 	// peer and node-id checks all passed, so naming both releases is no
