@@ -234,10 +234,12 @@ func adjacent(a, b string, last map[uint64]uint64) bool {
 }
 
 // Check decides whether this binary accepts a peer announcing release peer
-// on channel. It returns nil when the releases are Adjacent, or when either
-// side is Dev: an unstamped go test or go run build carries no release and
-// is not judged. Otherwise, including an empty or unparsable peer version,
-// it returns a *GapError naming the channel and both versions.
+// on channel. It returns nil when the releases are Adjacent, or when this
+// binary (the local side) is Dev: an unstamped go test or go run build
+// carries no release and judges no peer. The exemption is local only: a
+// released binary refuses a Dev, empty or unparsable peer version with a
+// *GapError naming the channel and both versions, as it refuses any peer
+// release that is not Adjacent.
 func Check(channel, peer string) error {
 	local := Version()
 	// Only a development build is exempt: a released node refuses a
