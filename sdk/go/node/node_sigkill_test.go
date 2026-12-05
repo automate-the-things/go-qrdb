@@ -21,10 +21,14 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 )
 
 // nodeSigkillHelperEnvVar gates TestHelperProcess_StandaloneNodeBoot1Kill so
@@ -145,5 +149,61 @@ func TestNewStandaloneNode_SurvivesSIGKILLRestart(t *testing.T) {
 		got, err := n2.KVService().Get(context.Background(), kv.key)
 		require.NoError(t, err, "restart: acknowledged key %q lost across SIGKILL", kv.key)
 		require.Equal(t, kv.value, string(got), "restart: acknowledged key %q value", kv.key)
+	}
+}
+
+// TestNewStandaloneNode_RefusesOtherBackendStoreAfterSIGKILL proves S1 on
+// the state a crash leaves: a helper subprocess boots a sealed pebble node,
+// acknowledges writes and dies by SIGKILL. A restart whose storage.backend
+// names file is refused with *lifecycle.StoreBackendMismatchError before a
+// file store is created, and a restart on pebble still reads every
+// acknowledged key.
+func TestNewStandaloneNode_RefusesOtherBackendStoreAfterSIGKILL(t *testing.T) {
+	dataDir := t.TempDir()
+
+	// #nosec G204,G702 -- re-exec of this test binary: argv[0] is os.Args[0], the path `go test` invoked, and every other argument is a compile-time literal. No shell is involved and nothing from outside the process reaches this argv.
+	cmd := exec.Command(os.Args[0], "-test.run=^TestHelperProcess_StandaloneNodeBoot1Kill$", "-test.v")
+	cmd.Env = append(os.Environ(),
+		nodeSigkillHelperEnvVar+"=1",
+		nodeSigkillRootEnvVar+"="+dataDir,
+	)
+	out, runErr := cmd.CombinedOutput()
+	t.Logf("helper process output:\n%s", out)
+	var exitErr *exec.ExitError
+	require.True(t, errors.As(runErr, &exitErr), "helper process did not exit as expected (err=%v)", runErr)
+	ws, ok := exitErr.Sys().(syscall.WaitStatus)
+	require.True(t, ok && ws.Signaled() && ws.Signal() == syscall.SIGKILL,
+		"helper process did not die by SIGKILL: err=%v sys=%v", exitErr, exitErr.Sys())
+
+	// --- Restart on another backend: refused ------------------------------
+	cfg := sealedStandaloneConfig(t, dataDir)
+	cfg.Storage.Backend = string(database.BackendFile)
+	n, err := NewStandaloneNode(
+		context.Background(), cfg, nil,
+		WithSealPassphrase([]byte("sigkill-test-passphrase")),
+	)
+	if n != nil {
+		_ = n.Close()
+	}
+	var mm *lifecycle.StoreBackendMismatchError
+	require.True(t, errors.As(err, &mm), "restart on file: err = %v (%T), want *lifecycle.StoreBackendMismatchError", err, err)
+	require.Equal(t, dataDir, mm.DataDir)
+	require.Equal(t, database.BackendPebble, mm.Found)
+	require.Equal(t, database.BackendFile, mm.Configured)
+	_, statErr := os.Stat(filepath.Join(dataDir, "file"))
+	require.True(t, errors.Is(statErr, os.ErrNotExist), "file root after the refusal: stat err = %v", statErr)
+
+	// --- Restart on the backend the directory holds: served --------------
+	cfg = sealedStandaloneConfig(t, dataDir)
+	n2, err := NewStandaloneNode(
+		context.Background(), cfg, nil,
+		WithSealPassphrase([]byte("sigkill-test-passphrase")),
+	)
+	require.NoError(t, err, "restart on pebble")
+	defer func() { _ = n2.Close() }()
+	for _, kv := range sigkillAckedKVs {
+		got, err := n2.KVService().Get(context.Background(), kv.key)
+		require.NoError(t, err, "restart on pebble: acknowledged key %q", kv.key)
+		require.Equal(t, kv.value, string(got), "restart on pebble: acknowledged key %q value", kv.key)
 	}
 }
