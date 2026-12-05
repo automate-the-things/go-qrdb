@@ -29,11 +29,13 @@ import (
 )
 
 // standaloneStartFlags is fullStartFlags in standalone mode: the raft-free
-// data plane over the local engine the first database declares.
+// data plane over the local engine storage.backend names; a non-empty
+// backend is set as storage.backend and as the one database's backend.
 func standaloneStartFlags(dir string, p daemonPorts, backend string) *startFlags {
 	f := fullStartFlags(dir, p)
 	f.mode = capabilities.ModeStandalone
 	if backend != "" {
+		f.storageConfig.Backend = backend
 		f.databases = []qrdbconfig.DatabaseConfig{{Name: "app", Backend: backend}}
 	}
 	return f
@@ -131,6 +133,132 @@ func TestRunStart_Standalone_RefusedBackends(t *testing.T) {
 			}
 			tt.check(t, runStartUntilExit(t, standaloneStartFlags(t.TempDir(), p, tt.backend)))
 		})
+	}
+
+	// A databases[] entry naming raft is refused in standalone whatever
+	// storage.backend says and wherever the entry sits, before the node
+	// store opens.
+	t.Run("raft database entry", func(t *testing.T) {
+		p, err := drawDaemonPorts()
+		if err != nil {
+			t.Fatalf("draw ports: %v", err)
+		}
+		f := standaloneStartFlags(t.TempDir(), p, "pebble")
+		f.databases = append(f.databases, qrdbconfig.DatabaseConfig{Name: "ledger", Backend: "raft"})
+		err = runStartUntilExit(t, f)
+		var target *StandaloneRaftBackendError
+		if !errors.As(err, &target) || target.Database != "ledger" {
+			t.Fatalf("runStart = %v (%T), want *StandaloneRaftBackendError naming %q", err, err, "ledger")
+		}
+		if _, statErr := os.Stat(filepath.Join(f.dataDir, "pebble")); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("pebble root after the refusal: stat err = %v, want not exist", statErr)
+		}
+	})
+}
+
+// nodeStoreRootsHeld reports which node store roots under dataDir exist
+// and are non-empty.
+func nodeStoreRootsHeld(t *testing.T, dataDir string) map[string]bool {
+	t.Helper()
+	held := map[string]bool{}
+	for _, root := range []string{"pebble", "file", "objstore-lsm", "objstore"} {
+		entries, err := os.ReadDir(filepath.Join(dataDir, root))
+		if err == nil && len(entries) > 0 {
+			held[root] = true
+		} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("ReadDir %s: %v", root, err)
+		}
+	}
+	return held
+}
+
+// TestRunStart_Standalone_StoreFollowsStorageBackend proves the standalone
+// node store is the backend storage.backend names, not the first database
+// entry's: each case sets the entry to a different backend and asserts the
+// only store root on disk after a clean serve and shutdown.
+func TestRunStart_Standalone_StoreFollowsStorageBackend(t *testing.T) {
+	tests := []struct {
+		storage, entry0 string
+		wantRoot        string // "" = no persistent store
+	}{
+		{storage: "", entry0: "file", wantRoot: "pebble"},
+		{storage: "pebble", entry0: "memory", wantRoot: "pebble"},
+		{storage: "file", entry0: "pebble", wantRoot: "file"},
+		{storage: "memory", entry0: "file", wantRoot: ""},
+	}
+	for _, tt := range tests {
+		t.Run("storage="+tt.storage+"/entry0="+tt.entry0, func(t *testing.T) {
+			var dataDir string
+			serving := servingHook(t)
+			done := startDaemon(t, func(p daemonPorts) daemonLaunch {
+				f := standaloneStartFlags(t.TempDir(), p, "")
+				f.storageConfig.Backend = tt.storage
+				f.databases = []qrdbconfig.DatabaseConfig{{Name: "app", Backend: tt.entry0}}
+				dataDir = f.dataDir
+				return runStartLaunch(t, f, hookFired(serving))
+			})
+			if err := signalUntilReturn(t, done, syscall.SIGTERM); err != nil {
+				t.Fatalf("runStart returned an error after a clean shutdown: %v", err)
+			}
+			resetSignalHandlers(syscall.SIGINT, syscall.SIGTERM)
+			held := nodeStoreRootsHeld(t, dataDir)
+			want := map[string]bool{}
+			if tt.wantRoot != "" {
+				want[tt.wantRoot] = true
+			}
+			if len(held) != len(want) || (tt.wantRoot != "" && !held[tt.wantRoot]) {
+				t.Fatalf("node store roots held = %v, want %v", held, want)
+			}
+		})
+	}
+}
+
+// TestRunStart_Standalone_RefusesOtherBackendStore proves S1 on the
+// daemon: a data directory holding one backend's node store is refused
+// for every other storage.backend with *StoreBackendMismatchError before
+// the other backend's root is created.
+func TestRunStart_Standalone_RefusesOtherBackendStore(t *testing.T) {
+	persistent := []database.BackendType{database.BackendPebble, database.BackendFile, database.BackendObjstore}
+	roots := map[database.BackendType]string{
+		database.BackendPebble: "pebble", database.BackendFile: "file", database.BackendObjstore: "objstore-lsm",
+	}
+	for _, held := range persistent {
+		for _, configured := range append([]database.BackendType{database.BackendMemory}, persistent...) {
+			if configured == held {
+				continue
+			}
+			t.Run(string(held)+"_then_"+string(configured), func(t *testing.T) {
+				p, err := drawDaemonPorts()
+				if err != nil {
+					t.Fatalf("draw ports: %v", err)
+				}
+				f := standaloneStartFlags(t.TempDir(), p, string(configured))
+				stg, err := lifecycle.NewLocalStorage(held, f.dataDir, nil, qrdbconfig.StorageConfig{})
+				if err != nil {
+					t.Fatalf("NewLocalStorage(%s): %v", held, err)
+				}
+				if err := stg.Set([]byte("s1-key"), []byte("s1-value")); err != nil {
+					t.Fatalf("Set: %v", err)
+				}
+				if err := stg.Close(); err != nil {
+					t.Fatalf("Close: %v", err)
+				}
+
+				err = runStartUntilExit(t, f)
+				var mm *StoreBackendMismatchError
+				if !errors.As(err, &mm) {
+					t.Fatalf("runStart = %v (%T), want *StoreBackendMismatchError", err, err)
+				}
+				if mm.DataDir != f.dataDir || mm.Found != held || mm.Configured != configured {
+					t.Fatalf("mismatch = %+v, want {DataDir:%s Found:%s Configured:%s}", mm, f.dataDir, held, configured)
+				}
+				if root, ok := roots[configured]; ok {
+					if _, statErr := os.Stat(filepath.Join(f.dataDir, root)); !errors.Is(statErr, os.ErrNotExist) {
+						t.Fatalf("%s root after the refusal: stat err = %v, want not exist", root, statErr)
+					}
+				}
+			})
+		}
 	}
 }
 
