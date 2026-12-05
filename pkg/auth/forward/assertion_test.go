@@ -336,6 +336,65 @@ func TestNewCallerAssertion_AnnouncesTheRelease(t *testing.T) {
 	}
 }
 
+// TestNewCallerAssertion_CarriesTheWireVersion pins rolling-upgrades clause
+// (2) on replica forwarding: every assertion a forwarder issues names this
+// build's forwarding wire version, it round-trips through Sign/Verify, and it
+// is covered by the signature, so a forwarder cannot claim another one.
+func TestNewCallerAssertion_CarriesTheWireVersion(t *testing.T) {
+	cert, key := nodeCert(t, tdom, nodeID)
+	now := time.Now()
+	body := []byte("hello")
+
+	a := NewCallerAssertion("alice", "acme", method, path, BodyDigest(body), nodeID, now, DefaultTTL)
+	if a.WireVersion != WireVersion {
+		t.Fatalf("NewCallerAssertion wire version = %q, want %q", a.WireVersion, WireVersion)
+	}
+	b := RPCBinding("quic", "kv.Put", body)
+	if got := b.Assertion("alice", "acme", nodeID, now).WireVersion; got != WireVersion {
+		t.Fatalf("Binding.Assertion wire version = %q, want %q", got, WireVersion)
+	}
+
+	ab, sb, err := Sign(a, key)
+	if err != nil {
+		t.Fatalf("sign: %v", err)
+	}
+	v, err := Verify(ab, sb, cert, tdom, now, method, path, BodyDigest(body))
+	if err != nil {
+		t.Fatalf("verify: %v", err)
+	}
+	if v.WireVersion != WireVersion {
+		t.Fatalf("Sign/Verify wire version = %q, want %q", v.WireVersion, WireVersion)
+	}
+
+	rewritten := a
+	rewritten.WireVersion = "qrdb-forward/0-test"
+	rab, _, err := Sign(rewritten, key)
+	if err != nil {
+		t.Fatalf("sign rewritten: %v", err)
+	}
+	_, verr := Verify(rab, sb, cert, tdom, now, method, path, BodyDigest(body))
+	var sErr *ForwardAssertionSignatureError
+	if !errors.As(verr, &sErr) {
+		t.Fatalf("rewritten wire_version: expected signature error, got %v", verr)
+	}
+}
+
+// TestSpeaksWireVersion: the receiver speaks exactly WireVersions; an empty
+// announcement (an assertion without the field) is refused, with no
+// compatibility path (ruling 1354).
+func TestSpeaksWireVersion(t *testing.T) {
+	for v, want := range map[string]bool{
+		WireVersion:           true,
+		"":                    false,
+		"qrdb-forward/0-test": false,
+		"qrdb-forward/2":      false,
+	} {
+		if got := SpeaksWireVersion(v); got != want {
+			t.Errorf("SpeaksWireVersion(%q) = %v, want %v", v, got, want)
+		}
+	}
+}
+
 // TestClusterPeer admits a node certificate and refuses a nil or non-node
 // certificate with the typed not-a-cluster-peer error.
 func TestClusterPeer(t *testing.T) {

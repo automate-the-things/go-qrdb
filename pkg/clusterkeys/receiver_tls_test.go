@@ -172,8 +172,9 @@ func (f *realTLSFixture) sender(t *testing.T, client *http.Client) *clusterkeys.
 // upgrades clauses (2) and (3) on key delivery: a peer offering only a
 // key-delivery wire version this node does not speak is refused by the TLS
 // handshake with the no_application_protocol alert (120), and the sender
-// surfaces that as the typed key-delivery refusal, never a transport or
-// decode error.
+// surfaces that as the same *clusterkeys.WireVersionError a 426 answer
+// yields (no common wire version, whatever the releases), never a release
+// gap, a transport or a decode error.
 func TestHandler_RealTLS_UnknownProtocolRefusedByHandshake(t *testing.T) {
 	f := newRealTLSFixture(t)
 	offered := []string{"qrdb-keydelivery/0-test"}
@@ -198,10 +199,19 @@ func TestHandler_RealTLS_UnknownProtocolRefusedByHandshake(t *testing.T) {
 	if !errors.Is(err, clusterkeys.ErrDelivery) {
 		t.Fatalf("Deliver = %v, want ErrDelivery", err)
 	}
+	var wv *clusterkeys.WireVersionError
+	if !errors.As(err, &wv) {
+		t.Fatalf("Deliver = %v, want *clusterkeys.WireVersionError", err)
+	}
 	var gap *release.GapError
-	want := release.GapError{Channel: "key-delivery", Local: "0.58.0-alpha"}
-	if !errors.As(err, &gap) || *gap != want {
-		t.Fatalf("Deliver = %v, want %+v", err, want)
+	if errors.As(err, &gap) {
+		t.Fatalf("Deliver = %v, want no *release.GapError for a wire-version refusal", err)
+	}
+	if wv.Channel != "key-delivery" || wv.Local != "0.58.0-alpha" || wv.Peer != "" || len(wv.PeerProtocols) != 0 {
+		t.Fatalf("WireVersionError = %+v, want channel key-delivery, local 0.58.0-alpha, peer release and protocols unknown", wv)
+	}
+	if !slices.Equal(wv.Offered, keydelivery.Protocols) {
+		t.Fatalf("WireVersionError.Offered = %v, want %v", wv.Offered, keydelivery.Protocols)
 	}
 }
 

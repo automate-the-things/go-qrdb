@@ -34,6 +34,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/release"
+	"github.com/jeremyhahn/go-qrdb/pkg/release/releasetest"
 )
 
 const (
@@ -266,7 +267,7 @@ func newGate(t *testing.T, members MembershipSource) *Gate {
 // and an unleased store, with every member recorded at 0.59.
 func startAdmissionGate(t *testing.T) (*Gate, *memKV, *leaseStore) {
 	t.Helper()
-	t.Cleanup(release.SetForTesting("0.59.0-alpha"))
+	t.Cleanup(releasetest.Set("0.59.0-alpha"))
 	kv, store := newMemKV(), newLeaseStore()
 	allOnRelease(t, kv, "0.59.0-alpha")
 	joiner := AdvertisementPrefix + "1"
@@ -312,7 +313,7 @@ func eventually(t *testing.T, cond func() bool, msg string) {
 // a node still on the previous release -- never has it enabled, and the
 // feature is not activated.
 func TestGate_MixedGroupIsNeverEnabled(t *testing.T) {
-	store, kv := newLeaseStore(), newMemKV()
+	store, kv := newLeaseStore(), peersRecordedKV(t)
 	store.advertise(t, 1, "n1:7000", SupportedNames()...)
 	store.advertise(t, 2, "n2:7000", SupportedNames()...)
 	store.advertise(t, 3, "n3:7000") // the previous release: nothing advertised
@@ -327,7 +328,7 @@ func TestGate_MixedGroupIsNeverEnabled(t *testing.T) {
 // Once every member advertises the feature it is enabled, activated, and
 // stays enabled -- activation is permanent -- even when a record lapses.
 func TestGate_EveryMemberAdvertisingActivates(t *testing.T) {
-	store, kv := newLeaseStore(), newMemKV()
+	store, kv := newLeaseStore(), peersRecordedKV(t)
 	store.advertise(t, 2, "n2:7000", SupportedNames()...)
 	g := newGate(t, threeNodes())
 	require.NoError(t, g.Start(context.Background(), kv, store))
@@ -357,9 +358,9 @@ func TestGate_EveryMemberAdvertisingActivates(t *testing.T) {
 // every current member supporting the feature, so the dedicated shard stops
 // requiring it of a new member at all -- the same probe now succeeds.
 func TestGate_RolledBackNodeStopsCountingWhenItsLeaseExpires(t *testing.T) {
-	store, kv := newLeaseStore(), newMemKV()
+	store, kv := newLeaseStore(), peersRecordedKV(t)
 	store.advertise(t, 2, "n2:7000", SupportedNames()...)
-	g := newGate(t, threeNodes())
+	g := newGate(t, withSystemMemberN4(threeNodes()))
 	require.NoError(t, g.Start(context.Background(), kv, store))
 
 	require.False(t, g.Enabled(dedicatedShard, GuardedWrites), "nothing is activated cluster-wide yet")
@@ -411,7 +412,7 @@ func TestGate_StartAdoptsAnActivatedFeature(t *testing.T) {
 // a replaced node's leftover, or another node reusing the address -- does
 // not.
 func TestGate_RecordMustMatchASystemMember(t *testing.T) {
-	store, kv := newLeaseStore(), newMemKV()
+	store, kv := newLeaseStore(), peersRecordedKV(t)
 	store.advertise(t, 2, "elsewhere:7000", SupportedNames()...)
 	store.advertise(t, 3, "n3:7000", SupportedNames()...)
 	g := newGate(t, threeNodes())
@@ -438,9 +439,9 @@ func TestGate_SingleNodeActivatesImmediately(t *testing.T) {
 // one that reads membership, and it reads it fresh on every call, so a
 // membership change reaches it immediately, with no refresh delay needed.
 func TestGate_AdmitReplicaReadsMembershipFresh(t *testing.T) {
-	store, kv := newLeaseStore(), newMemKV()
+	store, kv := newLeaseStore(), peersRecordedKV(t)
 	store.advertise(t, 2, "n2:7000", SupportedNames()...)
-	m := threeNodes()
+	m := withSystemMemberN4(threeNodes())
 	g := newGate(t, m)
 	require.NoError(t, g.Start(context.Background(), kv, store))
 	require.False(t, g.Enabled(dedicatedShard, GuardedWrites), "nothing is activated cluster-wide yet")
@@ -464,7 +465,7 @@ func TestGate_AdmitReplicaReadsMembershipFresh(t *testing.T) {
 // feature the group uses: before activation, what decide finds the group's
 // current members already supporting.
 func TestGate_AdmitReplicaRefusesANodeMissingAnEnabledFeature(t *testing.T) {
-	store, kv := newLeaseStore(), newMemKV()
+	store, kv := newLeaseStore(), peersRecordedKV(t)
 	store.advertise(t, 2, "n2:7000", SupportedNames()...)
 	store.advertise(t, 3, "n3:7000") // the previous release
 	g := newGate(t, threeNodes())
@@ -488,15 +489,15 @@ func TestGate_AdmitReplicaRefusesANodeMissingAnEnabledFeature(t *testing.T) {
 // only once its own lease-backed record -- written before it is a member --
 // advertises it.
 func TestGate_AdmitReplicaAfterActivationNeedsTheNodesOwnAdvertisement(t *testing.T) {
-	store, kv := newLeaseStore(), newMemKV()
+	store, kv := newLeaseStore(), peersRecordedKV(t)
 	store.advertise(t, 2, "n2:7000", SupportedNames()...)
 	store.advertise(t, 3, "n3:7000", SupportedNames()...)
 	g := newGate(t, threeNodes())
 	require.NoError(t, g.Start(context.Background(), kv, store))
 	eventually(t, func() bool { return g.Activated(GuardedWrites) }, "not activated")
 
-	var refused *UnsupportedReplicaError
-	require.ErrorAs(t, g.AdmitReplica(900, "n4:7000"), &refused, "a node that advertises nothing")
+	var unannounced *UnannouncedCandidateError
+	require.ErrorAs(t, g.AdmitReplica(900, "n4:7000"), &unannounced, "a node that advertises nothing")
 	require.False(t, g.Supports("n4:7000", GuardedWrites))
 
 	store.advertise(t, 4, "n4:7000", SupportedNames()...)
@@ -511,7 +512,7 @@ func TestGate_AdmitReplicaAfterActivationNeedsTheNodesOwnAdvertisement(t *testin
 // A member registration that carries features -- dynamic membership's --
 // admits the node as its feature advertisement would.
 func TestGate_MemberRegistrationsAdmitTheNodesTheyDescribe(t *testing.T) {
-	adverts, registrations, kv := newLeaseStore(), newLeaseStore(), newMemKV()
+	adverts, registrations, kv := newLeaseStore(), newLeaseStore(), peersRecordedKV(t)
 	adverts.advertise(t, 2, "n2:7000", SupportedNames()...)
 	adverts.advertise(t, 3, "n3:7000", SupportedNames()...)
 	g := newGate(t, threeNodes())
@@ -530,7 +531,7 @@ func TestGate_MemberRegistrationsAdmitTheNodesTheyDescribe(t *testing.T) {
 // Witnesses apply nothing, so they do not decide whether a group uses a
 // feature; activation enables it everywhere, so it waits for them too.
 func TestGate_ActivationCountsWitnesses(t *testing.T) {
-	store, kv := newLeaseStore(), newMemKV()
+	store, kv := newLeaseStore(), peersRecordedKV(t)
 	store.advertise(t, 2, "n2:7000", SupportedNames()...)
 	store.advertise(t, 3, "n3:7000", SupportedNames()...)
 	m := threeNodes()
@@ -791,7 +792,7 @@ func (noWatchStore) WatchMembers(context.Context) (<-chan cluster.MemberEvent, e
 // Without a watch the background refresh still follows advertisements, and
 // activation follows them.
 func TestGate_RefreshFollowsAdvertisementsWithoutAWatch(t *testing.T) {
-	store, kv := noWatchStore{newLeaseStore()}, newMemKV()
+	store, kv := noWatchStore{newLeaseStore()}, peersRecordedKV(t)
 	store.advertise(t, 2, "n2:7000", SupportedNames()...)
 	g, err := New(Config{
 		Self:            Self{ReplicaID: 1},
@@ -862,7 +863,7 @@ func TestGate_RefreshAdoptsAnAppliedActivationWithoutALeader(t *testing.T) {
 // An advertisement event adopts the applied activations too, without
 // waiting for the refresh.
 func TestGate_EventAdoptsAnAppliedActivation(t *testing.T) {
-	store, kv := newLeaseStore(), newMemKV()
+	store, kv := newLeaseStore(), peersRecordedKV(t)
 	g := newGate(t, threeNodes())
 	require.NoError(t, g.Start(context.Background(), kv, store))
 
@@ -894,7 +895,7 @@ func TestGate_RefreshRefusesAnAppliedUnknownActivation(t *testing.T) {
 // A replica whose applied state cannot be read -- a witness applies none --
 // still activates through the linearizable path.
 func TestGate_UnreadableAppliedStateStillActivates(t *testing.T) {
-	store, kv := newLeaseStore(), newMemKV()
+	store, kv := newLeaseStore(), peersRecordedKV(t)
 	kv.fail(nil, errors.New("witness"), nil)
 	store.advertise(t, 2, "n2:7000", SupportedNames()...)
 	g := newGate(t, threeNodes())
@@ -999,7 +1000,12 @@ func TestGate_StartFailsWhenAdvertisementsCannotBeRead(t *testing.T) {
 // finds the key already there.
 type laterActivationKV struct{ *memKV }
 
-func (laterActivationKV) ListAll(context.Context, string) ([]string, error) { return nil, nil }
+func (k laterActivationKV) ListAll(ctx context.Context, prefix string) ([]string, error) {
+	if prefix == ActivationPrefix {
+		return nil, nil
+	}
+	return k.memKV.ListAll(ctx, prefix)
+}
 
 // Only the node whose claim created the activation record reports the
 // activation; a node that finds it already there reports observing it.
