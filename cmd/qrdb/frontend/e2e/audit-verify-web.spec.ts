@@ -5,9 +5,9 @@
  * audit-verify-web.spec.ts (mocked tier, web/REST transport)
  *
  * The Audit page's "Verify audit chain" and "Verify replicated chain"
- * buttons. The desktop transport has no verify calls, so the working path is
- * driven over REST: GET /v1/audit/verify and GET /v1/audit/replicated/verify
- * (with ?tenant_id when the tenant filter is set), plus the failure path.
+ * buttons driven over REST: GET /v1/audit/verify and GET
+ * /v1/audit/replicated/verify (with ?tenant_id when the tenant filter is set),
+ * plus the failure path. The desktop path is audit-verify-desktop.spec.ts.
  */
 
 import { webTest as test, expect } from "./fixtures/web-mode-mock.ts";
