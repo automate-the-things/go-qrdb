@@ -369,7 +369,7 @@ func runDropCrashChild(t *testing.T) {
 		if reached != killAt {
 			return
 		}
-		fmt.Printf("kill %s\n", step)
+		fmt.Fprintf(os.Stdout, "kill %s\n", step)
 		_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
 		select {}
 	}
@@ -377,5 +377,5 @@ func runDropCrashChild(t *testing.T) {
 		t.Fatalf("child Drop: %v", err)
 	}
 	dropStepHook = nil
-	fmt.Println("dropped")
+	fmt.Fprintln(os.Stdout, "dropped")
 }
