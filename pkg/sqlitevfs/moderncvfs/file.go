@@ -450,6 +450,20 @@ func (f *dbFile) control(op int32, arg uintptr) int32 {
 			return sqlite3.SQLITE_ERROR
 		}
 		return sqlite3.SQLITE_NOTFOUND
+	case sqlite3.SQLITE_FCNTL_SYNC:
+		// SQLite names the super-journal here, just before the xSync
+		// that publishes this file's revision, when one transaction
+		// writes this database and another. Publishing would make the
+		// qrdb half durable while the other half can still roll back
+		// from its journal after a crash, so the commit is refused
+		// before anything is published: the qrdb pages are dropped and
+		// SQLite rolls the whole transaction back.
+		if arg == 0 || !f.dirty || f.txn == nil {
+			return sqlite3.SQLITE_NOTFOUND
+		}
+		f.release()
+		f.failed = sqlite3.SQLITE_ERROR
+		return f.failed
 	case sqlite3.SQLITE_FCNTL_BEGIN_ATOMIC_WRITE:
 		return sqlite3.SQLITE_OK
 	case sqlite3.SQLITE_FCNTL_COMMIT_ATOMIC_WRITE:
