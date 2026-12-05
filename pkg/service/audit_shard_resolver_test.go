@@ -1038,6 +1038,89 @@ func TestSystemShardAuditResolver_NoHomeGroupBarrierAppendIsUnguarded(t *testing
 	}
 }
 
+// TestReplicatedLogger_Emit_PrefixTenantSharedAppendAcrossFloorTightening
+// covers #1576 round 20 (audit_shard_resolver.go:386): a logical-prefix
+// tenant's append on the shared route (the system shard, under the node
+// key) that was pending across a tightening of the floor to strict is
+// refused, not appended; one whose epoch is already stale when it is
+// proposed is refused before its payload is proposed; and a fresh append
+// under the strict floor is refused at resolve time.
+func TestReplicatedLogger_Emit_PrefixTenantSharedAppendAcrossFloorTightening(t *testing.T) {
+	ctx := context.Background()
+	floorKey := tenant.IsolationEpochKeys("acme")[1]
+	event := audit.AuditEvent{TenantID: "acme", Action: "delete"}
+	setup := func() (*guardedSystemShard, *epochIsolationLookup, *ReplicatedLogger) {
+		system := newGuardedSystemShard(map[string][]byte{floorKey: []byte("floor-1")})
+		lookup := newEpochIsolationLookup(tenant.TenantIsolationPolicyInherit, tenant.ClusterIsolationPolicyOperatorAccess,
+			map[string][]byte{floorKey: []byte("floor-1")})
+		homes, _ := homeShard()
+		return system, lookup, NewReplicatedLogger(system.resolver(t, lookup, homes, ""))
+	}
+
+	t.Run("pending across the tightening", func(t *testing.T) {
+		system, lookup, logger := setup()
+		done := make(chan error, 1)
+		go func() { done <- logger.Emit(ctx, event) }()
+		<-system.proposing
+		// The floor's tightening writes its epoch, then commits strict.
+		system.set(floorKey, []byte("floor-2"))
+		lookup.setEpoch(floorKey, []byte("floor-2"))
+		lookup.floor = tenant.ClusterIsolationPolicyStrict
+		close(system.proceed)
+		var refused *tenant.SystemAuditRouteError
+		if err := <-done; !errors.As(err, &refused) || refused.TenantID != "acme" {
+			t.Fatalf("Emit = %v, want *tenant.SystemAuditRouteError for acme", err)
+		}
+		if got := system.appliedCount(); got != 0 {
+			t.Fatalf("applied %d audit commands on the shared route, want 0", got)
+		}
+	})
+
+	t.Run("stale epoch refused before proposing", func(t *testing.T) {
+		system, _, logger := setup()
+		// The tightening's epoch is committed on the system shard; the
+		// epoch this append read is the old one.
+		system.set(floorKey, []byte("floor-2"))
+		var refused *WriteGuardRefusedError
+		if err := logger.Emit(ctx, event); !errors.As(err, &refused) {
+			t.Fatalf("Emit = %v, want *WriteGuardRefusedError", err)
+		}
+		select {
+		case <-system.proposing:
+			t.Fatal("the stale append's payload was proposed to the shared route")
+		default:
+		}
+		if got := system.appliedCount(); got != 0 {
+			t.Fatalf("applied %d audit commands, want 0", got)
+		}
+	})
+
+	t.Run("fresh append under a strict floor", func(t *testing.T) {
+		system, lookup, logger := setup()
+		lookup.floor = tenant.ClusterIsolationPolicyStrict
+		var refused *tenant.SystemAuditRouteError
+		if err := logger.Emit(ctx, event); !errors.As(err, &refused) {
+			t.Fatalf("Emit = %v, want *tenant.SystemAuditRouteError", err)
+		}
+		select {
+		case <-system.proposing:
+			t.Fatal("a strict prefix tenant's append was proposed to the shared route")
+		default:
+		}
+	})
+
+	t.Run("no tightening", func(t *testing.T) {
+		system, _, logger := setup()
+		close(system.proceed)
+		if err := logger.Emit(ctx, event); err != nil {
+			t.Fatalf("Emit: %v", err)
+		}
+		if got := system.appliedCount(); got != 1 {
+			t.Fatalf("applied %d audit commands, want 1", got)
+		}
+	})
+}
+
 // TestSystemShardAuditResolver_StrictTenantAppendOnAHomeRouteSucceeds: a
 // strict barrier tenant with no chain on the system shard appends to its
 // home group.

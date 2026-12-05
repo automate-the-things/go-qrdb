@@ -327,11 +327,15 @@ func (s *KVService) GuardsEnforced() bool {
 
 // propose is the single path every synchronous Raft write in this package
 // takes: the command is wrapped with the context's WriteGuard, if any, and
-// proposed to shardID.
+// proposed to shardID. A guard that already fails is refused before the
+// command is proposed (preflightGuard).
 func propose(ctx context.Context, host Host, shardID uint64, cmd []byte) (sm.Result, error) {
-	guarded, err := guardCommand(ctx, host, shardID, cmd)
+	guarded, refusal, err := guardAndPreflight(ctx, host, shardID, cmd)
 	if err != nil {
 		return sm.Result{}, err
+	}
+	if refusal != nil {
+		return mapGuardRefusal(ctx, sm.Result{Data: refusal}, nil)
 	}
 	result, err := host.SyncPropose(ctx, shardID, guarded)
 	return mapGuardRefusal(ctx, result, err)
@@ -339,10 +343,76 @@ func propose(ctx context.Context, host Host, shardID uint64, cmd []byte) (sm.Res
 
 // proposeWithMode is propose for a write with an explicit durability mode.
 func proposeWithMode(ctx context.Context, host Host, shardID uint64, cmd []byte, mode writemode.Mode) (sm.Result, error) {
-	guarded, err := guardCommand(ctx, host, shardID, cmd)
+	guarded, refusal, err := guardAndPreflight(ctx, host, shardID, cmd)
 	if err != nil {
 		return sm.Result{}, err
 	}
+	if refusal != nil {
+		return mapGuardRefusal(ctx, sm.Result{Data: refusal}, nil)
+	}
 	result, err := host.ProposeWithMode(ctx, shardID, guarded, mode)
 	return mapGuardRefusal(ctx, result, err)
+}
+
+// guardAndPreflight wraps cmd with ctx's guard (guardCommand) and, when it
+// is wrapped, evaluates the guard before the command is proposed
+// (preflightGuard). It returns the command to propose, or the refusal the
+// state machine would have returned for it.
+func guardAndPreflight(ctx context.Context, host Host, shardID uint64, cmd []byte) (guarded, refusal []byte, err error) {
+	guarded, err = guardCommand(ctx, host, shardID, cmd)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(guarded) == 0 || guarded[0] != protocol.OpGuarded || bytes.Equal(guarded, cmd) {
+		return guarded, nil, nil
+	}
+	refusal, err = preflightGuard(ctx, host, shardID, guarded)
+	if err != nil {
+		return nil, nil, err
+	}
+	return guarded, refusal, nil
+}
+
+// errGuardKeyUnreadable refuses a guarded write whose group answers a guard
+// key's Get with something other than its value.
+var errGuardKeyUnreadable = errors.New("the state machine did not return a guard key's value")
+
+// preflightGuard evaluates a guarded command's compares against shardID's
+// committed state, read linearizably (Host.SyncRead of each key, the KV Get
+// every guarded state machine answers), and returns the refusal the state
+// machine would return for it, or nil when the guard holds.
+//
+// The apply-time check alone refuses a stale write on every replica, but
+// only after its payload is in the group's log: on a shared, node-keyed
+// group that is a strict tenant's data on the node-keyed WAL. A guard whose
+// compare already fails at the committed index -- a tightening whose epoch
+// is committed before the write is proposed -- is refused here, and the
+// payload is never proposed. The apply-time check stays: it decides a write
+// proposed concurrently with the change.
+func preflightGuard(ctx context.Context, host Host, shardID uint64, guarded []byte) ([]byte, error) {
+	var readErr error
+	read := func(key []byte) ([]byte, error) {
+		v, err := host.SyncRead(ctx, shardID, append([]byte(nil), key...))
+		if err != nil {
+			readErr = err
+			return nil, err
+		}
+		switch b := v.(type) {
+		case nil:
+			return nil, nil
+		case []byte:
+			return b, nil
+		default:
+			readErr = &WriteGuardError{Err: errGuardKeyUnreadable}
+			return nil, readErr
+		}
+	}
+	_, refusal, err := protocol.OpenGuarded(guarded[1:], read)
+	if readErr != nil {
+		return nil, readErr
+	}
+	if err != nil {
+		return nil, &WriteGuardError{Err: err}
+	}
+	return refusal, nil
 }

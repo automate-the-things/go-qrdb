@@ -384,7 +384,14 @@ func (r *SystemShardAuditResolver) HoldAuditAppend(ctx context.Context, tenantID
 		}
 		homes := r.homes.Load()
 		if route != AuditRouteSystem || homes == nil {
-			return host, shardID, func() {}, WriteGuard{}, nil
+			if route != "" || host != r.host || shardID != r.shardID || tenantid.IsSystem(routed) {
+				return host, shardID, func() {}, WriteGuard{}, nil
+			}
+			guard, err := r.sharedRouteAppend(ctx, routed, epochs, guarded)
+			if err != nil {
+				return nil, 0, nil, WriteGuard{}, err
+			}
+			return host, shardID, func() {}, guard, nil
 		}
 		release := r.holdSystemRoute(routed)
 		recorded, err := homes.routes.Get(ctx, AuditRouteKey(routed))
@@ -451,6 +458,58 @@ func systemRouteGuard(tenantID string, epochs map[string][]byte, guarded bool) (
 		}
 	}
 	return NewWriteGuard(compares...)
+}
+
+// sharedRouteGuard is the guard of an append to the shared route (the system
+// shard, with no route recorded): the tenant's and the floor's isolation
+// epochs, read before the strict check, so an append that applies after a
+// tightening wrote its epoch is refused on every replica. With no epoch
+// reader wired (guarded false) it is the zero guard.
+func sharedRouteGuard(tenantID string, epochs map[string][]byte, guarded bool) (WriteGuard, error) {
+	if !guarded {
+		return WriteGuard{}, nil
+	}
+	keys := tenant.IsolationEpochKeys(tenantID)
+	compares := make([]Compare, 0, len(keys))
+	for _, key := range keys {
+		compares = append(compares, Compare{
+			Key:    []byte(key),
+			Target: CompareValue,
+			Result: CompareEqual,
+			Value:  epochs[key],
+		})
+	}
+	return NewWriteGuard(compares...)
+}
+
+// sharedRouteAppend admits an append resolved to the shared route: the
+// system shard's chain, under the node key, serving a tenant with no home
+// route -- a logical-prefix tenant, or one without metadata, which its
+// floor governs. Such a tenant strict under its own policy or the floor,
+// or being tightened, gets no append there (*tenant.SystemAuditRouteError),
+// and an admitted append carries the isolation epochs read before this
+// check (sharedRouteGuard), so one that was pending across a tightening is
+// refused, before its payload is proposed or at apply time, once the
+// tightening wrote its epoch. A barrier tenant on a node without a home
+// group gets the zero guard: the tightening's probe (SystemAuditRoute)
+// always reports its route, so no tightening of it completes.
+func (r *SystemShardAuditResolver) sharedRouteAppend(ctx context.Context, tenantID string, epochs map[string][]byte, guarded bool) (WriteGuard, error) {
+	if r.isolation == nil {
+		// No tenant lookup wired: every tenant is served on the shared
+		// route and no tightening is read (resolveRoute).
+		return WriteGuard{}, nil
+	}
+	info, err := r.isolation.GetTenant(ctx, tenantID)
+	if err != nil && !errors.Is(err, tenant.ErrTenantNotFound) {
+		return WriteGuard{}, err
+	}
+	if err == nil && info.EffectiveIsolationType() == tenant.IsolationBarrier {
+		return WriteGuard{}, nil
+	}
+	if err := r.refuseStrictSystemAppend(ctx, tenantID); err != nil {
+		return WriteGuard{}, err
+	}
+	return sharedRouteGuard(tenantID, epochs, guarded)
 }
 
 // auditGuardRefusal names a system-routed append's refused epoch guard: the
@@ -549,6 +608,11 @@ func (r *SystemShardAuditResolver) refuseStrictSystemAppend(ctx context.Context,
 	// Fresh: a tightening that removed its marker after the read above
 	// committed strict before removing it.
 	info, err := r.isolation.GetTenant(ctx, tenantID)
+	if errors.Is(err, tenant.ErrTenantNotFound) {
+		// A tenant without metadata is served as a logical-prefix
+		// tenant: its own policy is unset and the floor governs it.
+		info, err = &tenant.TenantInfo{}, nil
+	}
 	if err != nil {
 		return err
 	}
