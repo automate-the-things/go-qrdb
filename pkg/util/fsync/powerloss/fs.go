@@ -29,14 +29,15 @@ import (
 )
 
 // FS returns base with every file and directory sync reported to r. A nil
-// base is filesys.Default as it stood before New.
+// base is filesys.Default as it stood before New: the one after is r's own,
+// and wrapping it again would record every sync twice.
 //
 // The recorder reads a synced file's bytes from the disk, not through base,
 // so base may be an encrypting FS: the image holds the ciphertext, as a disk
 // would.
 func (r *Recorder) FS(base filesys.FS) filesys.FS {
 	if base == nil {
-		base = filesys.Default
+		base = r.base
 	}
 	return &recFS{FS: base, r: r}
 }

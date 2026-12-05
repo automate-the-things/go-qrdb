@@ -78,6 +78,7 @@ type Recorder struct {
 	t        testing.TB
 	root     string
 	imageDir string
+	base     filesys.FS // filesys.Default before New installed the recorder
 
 	mu     sync.Mutex
 	m      manifest
@@ -115,7 +116,8 @@ func New(t testing.TB, root, imageDir string) *Recorder {
 	}
 
 	restoreObserver := fsync.ObserveForTest(r)
-	restoreDefault := filesys.SetDefaultForTest(r.FS(filesys.Default))
+	r.base = filesys.Default
+	restoreDefault := filesys.SetDefaultForTest(r.FS(r.base))
 	restoreVFS := pebblestore.SetDefaultVFSForTest(r.PebbleVFS(vfs.Default))
 	restoreWALFS := database.SetDefaultWALFSForTest(r.WALFS())
 	t.Cleanup(func() {
