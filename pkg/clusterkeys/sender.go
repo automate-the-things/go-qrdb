@@ -283,6 +283,7 @@ func deliveryConflict(body io.Reader) error {
 	})
 }
 
+<<<<<<< 3e80dc23484baa4aed46153843a029d878cf741c
 // WireVersionError refuses a node-to-node channel on which the two nodes
 // share no wire version (SPEC row rolling-upgrades, clauses (2) and (3)). It
 // is not a release gap: the two releases may be adjacent while the channel
@@ -307,6 +308,24 @@ type WireVersionError struct {
 	Offered []string
 	// PeerProtocols lists the channel's wire versions the peer speaks;
 	// empty when it named none.
+=======
+// WireVersionError refuses a key delivery whose connection negotiated no
+// key-delivery wire version the recipient speaks (SPEC row rolling-upgrades,
+// clauses (2) and (3)): the recipient answered 426. It is not a release gap:
+// the two releases may be adjacent while the channel shares no wire version.
+// It names the wire versions on both sides and the recipient's release.
+type WireVersionError struct {
+	// Channel is the refused node-to-node channel, "key-delivery".
+	Channel string
+	// Local is this node's release.
+	Local string
+	// Peer is the recipient's release; empty when it named none.
+	Peer string
+	// Offered lists the key-delivery wire versions this node speaks.
+	Offered []string
+	// PeerProtocols lists the key-delivery wire versions the recipient
+	// speaks; empty when it named none.
+>>>>>>> 1f904356efc2b1ccde63e3c83199cacb2bc6f5f1
 	PeerProtocols []string
 }
 
@@ -321,7 +340,11 @@ func (e *WireVersionError) Error() string {
 		peerProtocols = "unknown"
 	}
 	return "clusterkeys: " + e.Channel + ": no common wire version: this node (release " + e.Local +
+<<<<<<< 3e80dc23484baa4aed46153843a029d878cf741c
 		") speaks [" + strings.Join(e.Offered, ", ") + "], the peer (release " + peer +
+=======
+		") speaks [" + strings.Join(e.Offered, ", ") + "], the recipient (release " + peer +
+>>>>>>> 1f904356efc2b1ccde63e3c83199cacb2bc6f5f1
 		") speaks [" + peerProtocols + "]"
 }
 
@@ -348,6 +371,29 @@ func (s *Sender) protocolRefusal(nodeID string, err error) error {
 		slog.String("target", nodeID),
 		slog.String("error", werr.Error()),
 		slog.String("handshake_error", err.Error()))
+	return errors.Join(ErrDelivery, werr)
+}
+
+// wireVersionRefusal maps a 426 answer to a delivery (the connection
+// negotiated no key-delivery wire version) to ErrDelivery joined with a
+// *WireVersionError naming the wire versions and releases the recipient
+// reported. A body it cannot read still yields the typed refusal.
+func (s *Sender) wireVersionRefusal(nodeID string, body io.Reader) error {
+	var refusal struct {
+		Protocols      []string `json:"protocols"`
+		ReleaseVersion string   `json:"release_version"`
+	}
+	_ = json.NewDecoder(io.LimitReader(body, maxRefusalBytes)).Decode(&refusal)
+	werr := &WireVersionError{
+		Channel:       keyDeliveryChannel,
+		Local:         release.Version(),
+		Peer:          refusal.ReleaseVersion,
+		Offered:       append([]string(nil), keydelivery.Protocols...),
+		PeerProtocols: refusal.Protocols,
+	}
+	s.logger.Warn("clusterkeys: key delivery refused by the recipient: no common key-delivery wire version",
+		slog.String("target", nodeID),
+		slog.String("error", werr.Error()))
 	return errors.Join(ErrDelivery, werr)
 }
 
