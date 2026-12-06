@@ -42,6 +42,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/statemachine"
 )
 
 // DefaultTTL bounds how long a pre-membership feature advertisement stays
@@ -214,8 +215,16 @@ func (a *Advertiser) RecordTold(ctx context.Context, replicaID uint64, activated
 // refusedByStateMachine reports whether err is the state machine's refusal
 // of an operation it was not built for and a plain KV fallback is wired.
 func (a *Advertiser) refusedByStateMachine(err error) bool {
+	if a.kv == nil {
+		return false
+	}
+	// A write the state machine cannot apply comes back as a capability
+	// refusal; a read it cannot serve (the memory state machine has no MVCC
+	// store) comes back as the missing subsystem, in either layer's spelling.
 	var unsupported *service.CapabilityUnsupportedError
-	return a.kv != nil && errors.As(err, &unsupported)
+	var missing *statemachine.ServiceNotConfiguredError
+	var subsystem *service.SubsystemNotConfiguredError
+	return errors.As(err, &unsupported) || errors.As(err, &missing) || errors.As(err, &subsystem)
 }
 
 // putUnleased writes the record with a plain KV Put and no lease.

@@ -32,6 +32,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/statemachine"
 )
 
 // newTestServices builds a raft-free lease + MVCC service pair over an
@@ -399,17 +400,16 @@ type mvccNotConfigured struct {
 	service.MVCCKVServicer
 }
 
-func (mvccNotConfigured) refusal() error {
-	return fmt.Errorf("service: read failed: %w",
+// ListAll fails as a linearizable read on the memory state machine does:
+// the state machine's missing-subsystem error inside the service's ReadError.
+func (mvccNotConfigured) ListAll(context.Context, string) ([]string, error) {
+	return nil, &service.ReadError{Err: &statemachine.ServiceNotConfiguredError{Service: "mvcc"}}
+}
+
+// Put fails as a proposed MVCC write does: a capability refusal.
+func (mvccNotConfigured) Put(context.Context, string, []byte) error {
+	return fmt.Errorf("mvcc put: %w",
 		&service.CapabilityUnsupportedError{Message: "statemachine: mvcc not configured"})
-}
-
-func (m mvccNotConfigured) ListAll(context.Context, string) ([]string, error) {
-	return nil, m.refusal()
-}
-
-func (m mvccNotConfigured) Put(context.Context, string, []byte) error {
-	return m.refusal()
 }
 
 // TestActivatedFeatures_MVCCCapabilityRefusalReadsTheKV proves a member whose
