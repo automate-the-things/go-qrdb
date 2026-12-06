@@ -68,7 +68,7 @@ const (
 // defense-in-depth complement to -- not a substitute for -- the exhaustive
 // per-database collision check in validateDataDir, which is what actually
 // prevents one database's DataDir from being pointed at another's.
-var reservedDataSubdirs = []string{"seal", "wal", "snapshot", "snapshots", "system", "raft", "meta"}
+var reservedDataSubdirs = []string{"seal", "wal", "snapshot", "snapshots", "system", "raft", "meta", droppedDir, releasingDir}
 
 // Manager manages the lifecycle of all databases. It creates isolated
 // storage directories for each database and provides CRUD operations.

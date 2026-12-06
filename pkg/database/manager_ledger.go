@@ -28,6 +28,7 @@ import (
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/pkg/util/fsync"
 )
 
@@ -344,7 +345,7 @@ func (m *Manager) releaseEntries() ([]releaseEntry, error) {
 			return &MetaReadError{Path: filepath.Join(root, path), Err: err}
 		}
 		var entry releaseEntry
-		if err := json.Unmarshal(data, &entry); err != nil || entry.Name == "" {
+		if err := json.Unmarshal(data, &entry); err != nil || !m.validReleaseEntry(entry, filepath.Join(root, path), d.Name()) {
 			m.logger.Warn("skipping an unreadable object-storage namespace release entry", slog.String("path", filepath.Join(root, path)))
 			return nil
 		}
@@ -353,6 +354,32 @@ func (m *Manager) releaseEntries() ([]releaseEntry, error) {
 		return nil
 	})
 	return entries, err
+}
+
+// validReleaseEntry reports whether entry, read from path (file name file),
+// is a release entry recordRelease wrote: an object-storage entry whose
+// file sits at the canonical path its own tenant, name and incarnation
+// spell. Any other file under releasingDir is not a cleanup instruction
+// (Codex round 36 P1 #8): retrying it would release a namespace no drop
+// recorded, and forgetting it would remove a file the entry does not name.
+func (m *Manager) validReleaseEntry(entry releaseEntry, path, file string) bool {
+	if entry.Name == "" || entry.Backend != BackendObjstore || entry.Objstore == nil {
+		return false
+	}
+	if entry.Incarnation == "" {
+		token := strings.TrimPrefix(file, "-")
+		if token == file || token == "" {
+			return false
+		}
+		for _, c := range token {
+			if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+				return false
+			}
+		}
+	} else if want, err := releaseEntryFile(entry.Incarnation); err != nil || want != file {
+		return false
+	}
+	return filepath.Clean(path) == m.releaseEntryPath(tenantid.Normalize(entry.TenantID), entry.Name, file)
 }
 
 // releaseEntryPath is where tenantID's database name has its release entry.
