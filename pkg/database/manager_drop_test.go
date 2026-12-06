@@ -79,8 +79,53 @@ func TestManager_DropRemovesAdoptedEmptyDataDir(t *testing.T) {
 	if err := m.Drop(context.Background(), "app"); err != nil {
 		t.Fatalf("Drop: %v", err)
 	}
-	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("emptied data dir after the drop: stat err = %v, want it removed", err)
+	// The adopted directory existed before the create: it is kept, emptied
+	// of the store's entry.
+	if got := entryNames(t, dir); len(got) != 0 {
+		t.Fatalf("adopted data dir after the drop holds %v, want it kept and empty", got)
+	}
+}
+
+// TestManager_DropKeepsEntriesAddedToAdoptedDataDirAfterCreate: a file an
+// operator puts into an adopted data directory after the create (a backup,
+// notes) is not the database's, and the drop keeps it and the directory.
+func TestManager_DropKeepsEntriesAddedToAdoptedDataDirAfterCreate(t *testing.T) {
+	for _, backend := range []BackendType{BackendPebble, BackendFile} {
+		t.Run(string(backend), func(t *testing.T) {
+			m, _, _ := newRootedManager(t)
+			dir := filepath.Join(t.TempDir(), "app-data")
+			if err := os.MkdirAll(dir, 0o750); err != nil {
+				t.Fatal(err)
+			}
+			db, err := m.Create(DatabaseConfig{Name: "app", Backend: backend, DataDir: dir})
+			if err != nil {
+				t.Fatalf("Create: %v", err)
+			}
+			if err := db.Backend().Put(context.Background(), []byte("k"), []byte("v")); err != nil {
+				t.Fatalf("Set: %v", err)
+			}
+			later := map[string]string{
+				"backup-2026-12-05.tar": "an operator's backup",
+				"MANIFEST-000999":       "a file named like a store file",
+			}
+			for name, body := range later {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := m.Drop(context.Background(), "app"); err != nil {
+				t.Fatalf("Drop: %v", err)
+			}
+			for name, body := range later {
+				got, err := os.ReadFile(filepath.Join(dir, name)) //nolint:gosec // test-owned temp dir
+				if err != nil || string(got) != body {
+					t.Fatalf("%s after the drop = %q, %v; want it kept", name, got, err)
+				}
+			}
+			if got, want := entryNames(t, dir), []string{"MANIFEST-000999", "backup-2026-12-05.tar"}; !equalStrings(got, want) {
+				t.Fatalf("entries after the drop = %v, want only the operator's %v", got, want)
+			}
+		})
 	}
 }
 
