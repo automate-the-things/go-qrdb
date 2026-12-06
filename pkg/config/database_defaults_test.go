@@ -15,7 +15,11 @@ func TestDatabaseDefaultsValidate(t *testing.T) {
 	}{
 		{name: "empty", d: DatabaseDefaults{}},
 		{name: "all set", d: DatabaseDefaults{Backend: "raft", Replicas: 3,
-			Raft: DatabaseRaftDefaults{ClusterMode: "distributed", StateStorage: "file"}}},
+			Raft: DatabaseRaftDefaults{ClusterMode: "distributed", StateStorage: "memory"}}},
+		// No file-backed Raft state machine exists (OD-8): the node refuses
+		// the default at startup, as ResolveBinding refuses it at create.
+		{name: "file state storage", d: DatabaseDefaults{Raft: DatabaseRaftDefaults{StateStorage: "file"}},
+			wantField: "database_defaults.raft.state_storage"},
 		{name: "unknown backend", d: DatabaseDefaults{Backend: "rocks"}, wantField: "database_defaults.backend"},
 		{name: "negative replicas", d: DatabaseDefaults{Replicas: -1}, wantField: "database_defaults.replicas"},
 		{name: "unknown cluster mode", d: DatabaseDefaults{Raft: DatabaseRaftDefaults{ClusterMode: "global"}},
@@ -54,7 +58,7 @@ func TestConfigValidateRefusesBadDatabaseDefaults(t *testing.T) {
 
 func TestLoadDatabaseDefaults(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "qrdb.yaml")
-	body := "database_defaults:\n  backend: raft\n  replicas: 3\n  raft:\n    clusterMode: distributed\n    state_storage: file\n"
+	body := "database_defaults:\n  backend: raft\n  replicas: 3\n  raft:\n    clusterMode: distributed\n    state_storage: memory\n"
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +67,7 @@ func TestLoadDatabaseDefaults(t *testing.T) {
 		t.Fatalf("Load() = %v", err)
 	}
 	want := DatabaseDefaults{Backend: "raft", Replicas: 3,
-		Raft: DatabaseRaftDefaults{ClusterMode: "distributed", StateStorage: "file"}}
+		Raft: DatabaseRaftDefaults{ClusterMode: "distributed", StateStorage: "memory"}}
 	if cfg.DatabaseDefaults != want {
 		t.Fatalf("DatabaseDefaults = %+v, want %+v", cfg.DatabaseDefaults, want)
 	}
