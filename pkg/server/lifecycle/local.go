@@ -19,6 +19,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"syscall"
 
 	"github.com/jeremyhahn/go-qrdb/internal/nodestore"
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
@@ -34,6 +35,7 @@ import (
 	pebbleStorage "github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
 	"github.com/jeremyhahn/go-qrdb/pkg/timeseries"
 	"github.com/jeremyhahn/go-qrdb/pkg/util/filelock"
+	"github.com/jeremyhahn/go-qrdb/pkg/util/fsync"
 	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
 )
@@ -93,7 +95,7 @@ func NewLocalStorage(backendType database.BackendType, dataDir string, enc *atre
 	if err := CheckNodeStoreBackend(dataDir, backendType); err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+	if err := mkdirAllDurable(dataDir); err != nil {
 		return nil, &LocalStorageError{Backend: backendType, Err: err}
 	}
 	lock, err := filelock.Open(filepath.Join(dataDir, nodestore.LockName))
@@ -108,6 +110,37 @@ func NewLocalStorage(backendType database.BackendType, dataDir string, enc *atre
 		return nil, err
 	}
 	return openLocalBackend(backendType, dataDir, enc, storageCfg)
+}
+
+// mkdirAllDurable creates dir and every missing parent with mode 0o700 and
+// fsyncs the parent of each component it creates, so a data path created
+// by the first open survives a power loss once a write under it is
+// acknowledged. It keeps the file engine's mkdirAllDurable contract: the
+// engine stops recursing at an existing dataDir, so the ancestors this
+// call creates are durable only if this call syncs them. An existing dir
+// has its parent synced too, so a caller that lost the creation race
+// returns only once the entry is durable.
+func mkdirAllDurable(dir string) error {
+	dir = filepath.Clean(dir)
+	info, err := os.Stat(dir)
+	switch {
+	case err == nil:
+		if !info.IsDir() {
+			return &os.PathError{Op: "mkdir", Path: dir, Err: syscall.ENOTDIR}
+		}
+		return fsync.Dir(filepath.Dir(dir))
+	case !os.IsNotExist(err):
+		return err
+	}
+	if parent := filepath.Dir(dir); parent != dir {
+		if err := mkdirAllDurable(parent); err != nil {
+			return err
+		}
+	}
+	if err := os.Mkdir(dir, 0o700); err != nil && !os.IsExist(err) {
+		return err
+	}
+	return fsync.Dir(filepath.Dir(dir))
 }
 
 // localStorePath is a configured path a backend writes its files to.
