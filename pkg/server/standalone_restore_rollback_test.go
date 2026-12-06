@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"os"
 	"sync"
 	"testing"
 
@@ -136,6 +137,61 @@ func TestStandaloneRestore_BarrierTenantFailedOpenLeavesNoResidue(t *testing.T) 
 	}
 	if cat.has("acme") {
 		t.Fatal("the failed restore left the tenant's TenantInfo in the catalog")
+	}
+}
+
+// racingCatalog registers a tenant on the target the first time the
+// restore looks its id up in the catalog: a tenant created beside the
+// restore, after its claim check and before it provisions the barrier.
+type racingCatalog struct {
+	*memTenantCatalog
+	once sync.Once
+	race func()
+}
+
+func (c *racingCatalog) TenantRecord(ctx context.Context, id string) ([]byte, error) {
+	c.once.Do(c.race)
+	return c.memTenantCatalog.TenantRecord(ctx, id)
+}
+
+// An online restore never takes over a tenant created concurrently under
+// the id it is about to provision: it refuses, and the live tenant keeps
+// its registration and its data root.
+func TestStandaloneRestore_RefusesATenantCreatedBesideIt(t *testing.T) {
+	ctx := context.Background()
+	unit, _ := captureBarrierTenant(t, []string{"sales"})
+
+	dst, _, dstReg := barrierTenantNode(t)
+	var liveRoots []string
+	cat := &racingCatalog{memTenantCatalog: newMemTenantCatalog(), race: func() {
+		if _, err := dstReg.RegisterBarrierTenant(ctx, "acme", true); err != nil {
+			t.Errorf("concurrent RegisterBarrierTenant: %v", err)
+			return
+		}
+		if err := dstReg.InitializeTenant(ctx, "acme", seal.Credentials{}); err != nil {
+			t.Errorf("concurrent InitializeTenant: %v", err)
+		}
+		roots, err := dstReg.TenantDataRootCandidates(ctx, "acme")
+		if err != nil {
+			t.Errorf("TenantDataRootCandidates: %v", err)
+		}
+		liveRoots = roots
+	}}
+	dst.AttachCatalog(cat)
+	dst.AttachDatabases(func(context.Context, string) ([]string, error) { return nil, nil })
+	err := dst.Provider("").RestoreUnit(ctx, unit.Unit, unit.Data)
+	var notEmpty *service.RestoreTargetNotEmptyError
+	if !errors.As(err, &notEmpty) {
+		t.Fatalf("RestoreUnit beside a concurrent tenant creation = %v, want *service.RestoreTargetNotEmptyError", err)
+	}
+	tb, gerr := dstReg.GetTenant("acme")
+	if gerr != nil || tb.IsSealed() {
+		t.Fatalf("the concurrently created tenant after the refused restore = %v (err %v), want it registered and unsealed", tb, gerr)
+	}
+	for _, root := range liveRoots {
+		if _, serr := os.Stat(root); serr != nil {
+			t.Fatalf("the refused restore removed the live tenant's data root %s: %v", root, serr)
+		}
 	}
 }
 
