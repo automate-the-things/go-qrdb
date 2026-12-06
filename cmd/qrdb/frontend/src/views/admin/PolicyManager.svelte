@@ -45,6 +45,12 @@
   let priorityError = $state("");
   let actionsError = $state("");
   let resourcesError = $state("");
+  let rolesError = $state("");
+  let usersError = $state("");
+  let groupsError = $state("");
+
+  // Upper bound on the pages read when resolving subject names.
+  const MAX_PAGES = 100;
 
   let sheet = $derived(routerStore.sheet ?? "");
   let createOpen = $derived(sheet === "create-policy");
@@ -128,6 +134,9 @@
     priorityError = "";
     actionsError = "";
     resourcesError = "";
+    rolesError = "";
+    usersError = "";
+    groupsError = "";
     openSheet("create-policy");
   }
 
@@ -141,11 +150,105 @@
     priorityError = prio !== "" && !/^-?\d+$/.test(prio) ? "Enter a whole number, or leave it empty." : "";
     actionsError = actionList.length === 0 ? "Enter at least one action, for example read or *." : "";
     resourcesError = resourceList.length === 0 ? "Enter at least one resource pattern, for example /secrets/**." : "";
+    rolesError = "";
+    usersError = "";
+    groupsError = "";
     if (nameError || priorityError || actionsError || resourcesError) return;
 
-    const roleList = parseList(roles);
-    const userList = parseList(users);
-    const groupList = parseList(groups);
+    busy = true;
+    try {
+      await submitPolicy(policyName, prio, actionList, resourceList);
+    } finally {
+      busy = false;
+    }
+  }
+
+  /**
+   * Every item of a paged listing, page by page until the server reports no
+   * further page (bounded, so a server that never says so cannot spin).
+   */
+  async function allPages<T>(
+    fetchPage: (page: number) => Promise<{ items: readonly T[] | null | undefined; hasMore?: boolean }>,
+  ): Promise<T[]> {
+    const out: T[] = [];
+    for (let page = 1; page <= MAX_PAGES; page++) {
+      const { items, hasMore } = await fetchPage(page);
+      out.push(...(items ?? []));
+      if (!hasMore || (items ?? []).length === 0) break;
+    }
+    return out;
+  }
+
+  /** The IDs of the named entries, and the names no entry carries. */
+  function idsFor(names: string[], known: readonly { id: string; name: string }[]): { ids: string[]; missing: string[] } {
+    const byName = new Map(known.map((k) => [k.name, k.id]));
+    const ids: string[] = [];
+    const missing: string[] = [];
+    for (const n of names) {
+      const id = byName.get(n);
+      if (id === undefined) missing.push(n);
+      else if (!ids.includes(id)) ids.push(id);
+    }
+    return { ids, missing };
+  }
+
+  /**
+   * Resolves the role, user and group names the form takes to the IDs the
+   * evaluator matches (it compares a caller's subject, role and group IDs
+   * literally and never resolves a name), so a policy names its subjects by
+   * ID. Returns null after naming every unknown entry in its field.
+   */
+  async function resolveSubjects(
+    roleNames: string[],
+    userNames: string[],
+    groupNames: string[],
+  ): Promise<ABACPolicy["spec"]["subjects"] | null> {
+    const [knownRoles, knownUsers, knownGroups] = await Promise.all([
+      roleNames.length === 0
+        ? []
+        : allPages(async (page) => {
+            const r = await client.roles.list({ page });
+            return { items: r.roles, hasMore: r.hasMore };
+          }),
+      userNames.length === 0
+        ? []
+        : allPages(async (page) => {
+            const r = await client.users.list({ page });
+            return { items: r.users, hasMore: r.hasMore };
+          }),
+      groupNames.length === 0
+        ? []
+        : allPages(async (page) => {
+            const r = await client.groups.list({ page });
+            return { items: r.groups, hasMore: r.hasMore };
+          }),
+    ]);
+    const r = idsFor(roleNames, knownRoles);
+    const u = idsFor(
+      userNames,
+      knownUsers.map((x) => ({ id: x.id, name: x.username })),
+    );
+    const g = idsFor(groupNames, knownGroups);
+    rolesError = r.missing.length > 0 ? `No role named ${r.missing.join(", ")}. Enter role names as Access > Roles lists them.` : "";
+    usersError = u.missing.length > 0 ? `No user named ${u.missing.join(", ")}. Enter usernames as Access > Users lists them.` : "";
+    groupsError = g.missing.length > 0 ? `No group named ${g.missing.join(", ")}. Enter group names as Access > Groups lists them.` : "";
+    if (rolesError || usersError || groupsError) return null;
+    return {
+      ...(r.ids.length > 0 ? { roles: r.ids } : {}),
+      ...(u.ids.length > 0 ? { users: u.ids } : {}),
+      ...(g.ids.length > 0 ? { groups: g.ids } : {}),
+    };
+  }
+
+  async function submitPolicy(policyName: string, prio: string, actionList: string[], resourceList: string[]): Promise<void> {
+    let subjects: ABACPolicy["spec"]["subjects"] | null;
+    try {
+      subjects = await resolveSubjects(parseList(roles), parseList(users), parseList(groups));
+    } catch (err: unknown) {
+      showToast("error", `Policy ${policyName} was not created: its roles, users or groups were not looked up: ${errorText(err)}.`);
+      return;
+    }
+    if (subjects === null) return;
     const policy: ABACPolicy = {
       apiVersion: "abac.qrdb.io/v1",
       kind: "Policy",
@@ -156,11 +259,7 @@
       },
       spec: {
         ...(enabled ? {} : { enabled: false }),
-        subjects: {
-          ...(roleList.length > 0 ? { roles: roleList } : {}),
-          ...(userList.length > 0 ? { users: userList } : {}),
-          ...(groupList.length > 0 ? { groups: groupList } : {}),
-        },
+        subjects,
         rules: [
           {
             name: ruleName.trim() !== "" ? ruleName.trim() : policyName,
@@ -171,7 +270,6 @@
         ],
       },
     };
-    busy = true;
     try {
       const stored = await client.abacPolicies.create(policy);
       showToast("success", `Policy ${stored.metadata.name} created${isABACPolicyEnabled(stored) ? "" : " (disabled)"}`);
@@ -179,8 +277,6 @@
       await loadPolicies();
     } catch (err: unknown) {
       showToast("error", `Policy ${policyName} was not created: ${errorText(err)}.`);
-    } finally {
-      busy = false;
     }
   }
 
@@ -191,14 +287,18 @@
     const spec = { ...current.spec };
     if (on) delete spec.enabled;
     else spec.enabled = false;
+    // The list stays usable while the update is pending: once another policy
+    // is selected, this response must not land in its panel.
+    const request = detailRequest;
     busy = true;
     try {
-      detail = await client.abacPolicies.update({ ...current, spec });
+      const stored = await client.abacPolicies.update({ ...current, spec });
+      if (request === detailRequest) detail = stored;
       showToast("success", `Policy ${current.metadata.name} ${on ? "enabled" : "disabled"}`);
       await loadPolicies();
     } catch (err: unknown) {
       // Show the stored state again: the switch did not take.
-      detail = { ...current };
+      if (request === detailRequest) detail = { ...current };
       showToast("error", `Policy ${current.metadata.name} was not ${on ? "enabled" : "disabled"}: ${errorText(err)}.`);
     } finally {
       busy = false;
@@ -275,13 +375,13 @@
       {#snippet control(c)}<TextInput {...c} mono bind:value={priority} placeholder="0" data-testid="policy-priority" />{/snippet}
     </Field>
     <Toggle bind:checked={enabled} label="Enabled" hint="A disabled policy is stored but not evaluated." data-testid="policy-enabled" />
-    <Field label="Roles" hint="Role names separated by commas.">
+    <Field label="Roles" hint="Role names separated by commas; the policy stores each role's ID." error={rolesError}>
       {#snippet control(c)}<TextInput {...c} mono bind:value={roles} placeholder="auditor" data-testid="policy-roles" />{/snippet}
     </Field>
-    <Field label="Users" hint="Usernames separated by commas.">
+    <Field label="Users" hint="Usernames separated by commas; the policy stores each user's ID." error={usersError}>
       {#snippet control(c)}<TextInput {...c} mono bind:value={users} data-testid="policy-users" />{/snippet}
     </Field>
-    <Field label="Groups" hint="Group names separated by commas.">
+    <Field label="Groups" hint="Group names separated by commas; the policy stores each group's ID." error={groupsError}>
       {#snippet control(c)}<TextInput {...c} mono bind:value={groups} data-testid="policy-groups" />{/snippet}
     </Field>
     <Field label="Rule name" hint="Empty uses the policy name.">
@@ -329,9 +429,9 @@
         <div><dt class="text-lichen">Tenant</dt><dd class="break-all font-mono">{p.metadata.tenant ?? ""}</dd></div>
         <div><dt class="text-lichen">Description</dt><dd>{p.metadata.description ?? ""}</dd></div>
         <div><dt class="text-lichen">Priority</dt><dd class="font-mono">{p.metadata.priority ?? 0}</dd></div>
-        <div><dt class="text-lichen">Roles</dt><dd class="font-mono">{listText(p.spec.subjects?.roles)}</dd></div>
-        <div><dt class="text-lichen">Users</dt><dd class="font-mono">{listText(p.spec.subjects?.users)}</dd></div>
-        <div><dt class="text-lichen">Groups</dt><dd class="font-mono">{listText(p.spec.subjects?.groups)}</dd></div>
+        <div><dt class="text-lichen">Role IDs</dt><dd class="font-mono">{listText(p.spec.subjects?.roles)}</dd></div>
+        <div><dt class="text-lichen">User IDs</dt><dd class="font-mono">{listText(p.spec.subjects?.users)}</dd></div>
+        <div><dt class="text-lichen">Group IDs</dt><dd class="font-mono">{listText(p.spec.subjects?.groups)}</dd></div>
         <div><dt class="text-lichen">Created</dt><dd>{p.metadata.created ?? ""}</dd></div>
         <div><dt class="text-lichen">Updated</dt><dd>{p.metadata.updated ?? ""}</dd></div>
       </dl>

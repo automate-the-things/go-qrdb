@@ -2382,6 +2382,7 @@ const roleStore = new Map<string, {
             return structuredClone(p);
           },
           List: async (tenantId: string) => {
+            await maybeHold("ABACPolicyBinding.List");
             maybeReject("ABACPolicyBinding.List");
             const tenant = tenantId || "default";
             const policies = Array.from(abacPolicyStore.values())
@@ -2391,6 +2392,8 @@ const roleStore = new Map<string, {
             return { policies };
           },
           Update: async (policy: MockABACPolicy) => {
+            // A held update settles (or rejects) only when the spec releases it.
+            await maybeHold("ABACPolicyBinding.Update");
             maybeReject("ABACPolicyBinding.Update");
             const tenant = policy.metadata.tenant || "default";
             const key = abacPolicyKey(tenant, policy.metadata.name);
