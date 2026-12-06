@@ -103,6 +103,7 @@ import type {
     DatabaseConnectionConfig,
     DatabaseRaftConfig,
     DatabaseProtocolConfig,
+    DatabaseEtcdProtocolInfo,
     DatabaseSQLConfig,
     DatabaseCompactionConfig,
     UpdateDatabaseCompactionRequest,
@@ -1437,6 +1438,23 @@ export class WailsClient implements Client {
                     postgresql: protocol.postgresql ?? false,
                 };
                 return b.UpdateProtocol(name, req) as Promise<DatabaseInfo>;
+            },
+            updateEtcd: async (name: string, etcd: DatabaseEtcdProtocolInfo): Promise<DatabaseInfo> => {
+                // DatabaseBinding.UpdateEtcd takes the Go
+                // UpdateDatabaseEtcdRequest: {enabled, listenAddr, advertiseClientUrls}.
+                return b.UpdateEtcd(name, {
+                    enabled: etcd.enabled,
+                    listenAddr: etcd.listenAddr,
+                    ...(etcd.advertiseClientUrls === undefined || etcd.advertiseClientUrls.length === 0
+                        ? {}
+                        : { advertiseClientUrls: etcd.advertiseClientUrls }),
+                }) as Promise<DatabaseInfo>;
+            },
+            seal: async (name: string): Promise<void> => {
+                await b.Seal(name);
+            },
+            unseal: async (name: string, secret: string): Promise<void> => {
+                await b.Unseal(name, secret);
             },
             updateSQL: async (name: string, sql?: DatabaseSQLConfig): Promise<DatabaseInfo> => {
                 // DatabaseBinding.UpdateSQL takes the Go UpdateDatabaseSQLRequest,

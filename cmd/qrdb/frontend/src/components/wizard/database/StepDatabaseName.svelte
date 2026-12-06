@@ -15,6 +15,7 @@
   limitations under the License.
 -->
 <script lang="ts">
+  import { Button } from "../../ui/index.ts";
   import { dbWizardStore } from "$stores/database-wizard.svelte.ts";
   import type { EngineType } from "$stores/database-wizard.svelte.ts";
 
@@ -156,12 +157,10 @@
 
   <div class="flex w-full max-w-2xl justify-between">
     {#if onCancel}
-      <button class="btn btn-ghost" onclick={onCancel}>Cancel</button>
+      <Button variant="ghost" onclick={onCancel}>Cancel</Button>
     {:else}
       <div></div>
     {/if}
-    <button class="btn btn-primary" disabled={!nameValid} onclick={handleNext}>
-      Next
-    </button>
+    <Button variant="primary" disabled={!nameValid} onclick={handleNext}>Next</Button>
   </div>
 </div>

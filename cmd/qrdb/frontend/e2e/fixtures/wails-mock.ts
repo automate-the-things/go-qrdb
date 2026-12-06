@@ -10,7 +10,11 @@ export interface MockDatabaseInfo {
   backend: string;
   status: string;
   /** Wire protocol configuration — matches SDK DatabaseInfo.protocol field. */
-  protocol?: { mysql: boolean; postgresql: boolean };
+  protocol?: {
+    mysql: boolean;
+    postgresql: boolean;
+    etcd?: { enabled: boolean; listenAddr: string; advertiseClientUrls?: string[] };
+  };
   /** Replication factor of a dedicated-raft database. Absent/zero for non-raft. */
   replicas?: number;
   /** The database's dedicated store, which a barrier needs. */
@@ -175,6 +179,12 @@ export interface MockState {
    * DatabaseBinding.BarrierStatus reports the Go zero time for it.
    */
   databaseBarrierInitializedAt?: Record<string, string>;
+  /**
+   * Collections (and their documents, keyed by id) the mock starts with.
+   * The collection stores live in the page, so a spec that reloads seeds
+   * its data here: the seed is applied again on every load.
+   */
+  seedCollections?: { database: string; name: string; documents: Record<string, Record<string, unknown>> }[];
   /**
    * Per-tenant barrier state keyed by tenant ID (for the per-tenant unseal
    * tests). Tenants without an entry report "barrier not initialized" from
@@ -704,6 +714,18 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
       created_at: string;
     }>();
     const documentStore = new Map<string, Map<string, Record<string, unknown>>>();
+    for (const seed of getState().seedCollections ?? []) {
+      const key = `${seed.database}/${seed.name}`;
+      const docs = new Map(Object.entries(seed.documents).map(([id, doc]) => [id, { ...doc }]));
+      collectionStore.set(key, {
+        name: seed.name,
+        database: seed.database,
+        id_strategy: "unix_nano",
+        document_count: docs.size,
+        created_at: new Date(0).toISOString(),
+      });
+      documentStore.set(key, docs);
+    }
     // Use BigInt for document ID generation to avoid JavaScript precision loss
     // on unix_nano-style IDs (which exceed Number.MAX_SAFE_INTEGER).
     let nextDocId = BigInt("1773108930009562724");
@@ -2731,6 +2753,29 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
               initialized_at: s.databaseBarrierInitializedAt?.[name] ?? "0001-01-01T00:00:00Z",
             };
           },
+          // Seal and Unseal mirror DatabaseBinding.Seal/Unseal: they flip
+          // the database's barrier, which BarrierStatus then reports.
+          Seal: async (name: string) => {
+            maybeReject("DatabaseBinding.Seal");
+            const db = getState().databases.find((d: { name: string }) => d.name === name) as
+              | (Record<string, unknown> & { status?: string; barrier?: { enabled?: boolean } })
+              | undefined;
+            if (!db) throw new Error(`database "${name}" not found`);
+            if (db.barrier?.enabled !== true) throw new Error("qrdb/seal: tenant not found");
+            db.status = "sealed";
+            return null;
+          },
+          Unseal: async (name: string, secret: string) => {
+            maybeReject("DatabaseBinding.Unseal");
+            const db = getState().databases.find((d: { name: string }) => d.name === name) as
+              | (Record<string, unknown> & { status?: string; barrier?: { enabled?: boolean } })
+              | undefined;
+            if (!db) throw new Error(`database "${name}" not found`);
+            if (db.barrier?.enabled !== true) throw new Error("qrdb/seal: tenant not found");
+            if (secret === "") throw new Error("qrdb/seal: a secret is required");
+            db.status = "open";
+            return null;
+          },
           List: async () => {
             maybeReject("DatabaseBinding.List");
             return getState().databases;
@@ -2749,6 +2794,21 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
             if (!db) throw new Error(`database "${name}" not found`);
             // Store under `protocol` to match SDK DatabaseInfo.protocol field.
             db.protocol = { ...protocol };
+            return db;
+          },
+          // UpdateEtcd mirrors DatabaseBinding.UpdateEtcd: the Go
+          // UpdateDatabaseEtcdRequest {enabled, listenAddr, advertiseClientUrls}
+          // replaces the database's etcd listener; the SQL protocols stay.
+          UpdateEtcd: async (
+            name: string,
+            etcd: { enabled: boolean; listenAddr: string; advertiseClientUrls?: string[] },
+          ) => {
+            maybeReject("DatabaseBinding.UpdateEtcd");
+            const s = getState();
+            const db = s.databases.find((d: { name: string }) => d.name === name) as Record<string, unknown> | undefined;
+            if (!db) throw new Error(`database "${name}" not found`);
+            const current = (db.protocol ?? { mysql: false, postgresql: false }) as Record<string, unknown>;
+            db.protocol = { ...current, etcd: { ...etcd } };
             return db;
           },
           // UpdateSQL mirrors DatabaseBinding.UpdateSQL: the Go
