@@ -116,15 +116,7 @@ func holdsStore(dir string) (bool, error) {
 	for attempt := 0; attempt < rootOpenAttempts; attempt++ {
 		f, err := openRoot(dir)
 		if err == nil {
-			defer func() { _ = f.Close() }()
-			names, err := f.Readdirnames(1)
-			if err != nil {
-				if errors.Is(err, io.EOF) {
-					return false, nil
-				}
-				return false, err
-			}
-			return len(names) > 0, nil
+			return rootHasEntry(f)
 		}
 		if !errors.Is(err, fs.ErrNotExist) {
 			return false, err
@@ -149,6 +141,20 @@ func holdsStore(dir string) (bool, error) {
 		// its root. Open it again rather than call it unresolved.
 	}
 	return false, &UnresolvedRootError{Path: dir, Err: openErr}
+}
+
+// rootHasEntry reports whether the opened root f lists at least one entry,
+// and closes f before it returns.
+func rootHasEntry(f *os.File) (bool, error) {
+	defer func() { _ = f.Close() }()
+	names, err := f.Readdirnames(1)
+	if err != nil {
+		if errors.Is(err, io.EOF) {
+			return false, nil
+		}
+		return false, err
+	}
+	return len(names) > 0, nil
 }
 
 // UnresolvedRootError reports a store root entry that exists in the data
