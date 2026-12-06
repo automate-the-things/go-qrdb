@@ -232,8 +232,8 @@ type FactoryBackendError struct {
 
 // Error returns a human-readable description naming storage.backend.
 func (e *FactoryBackendError) Error() string {
-	return "nodestore: the storage factory opened a " + string(e.Opened) + " store, but storage.backend is " +
-		strconv.Quote(string(e.Configured)) + "; set storage.backend to the backend the factory opens"
+	return "nodestore: the storage factory opened a " + string(e.Opened) + " store while storage.backend is " +
+		strconv.Quote(string(e.Configured)) + "; the factory must open the backend storage.backend names"
 }
 
 // BackendReporter is implemented by a node store whose concrete type alone
