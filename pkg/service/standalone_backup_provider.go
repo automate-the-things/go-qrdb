@@ -711,6 +711,12 @@ func (p *LocalUnitProvider) RestoreUnit(ctx context.Context, unit BackupUnit, da
 	}
 	for _, src := range srcs {
 		if src.Unit.Name() == unit.Name() {
+			// A tenant already on the target keeps its own isolation: a
+			// unit captured from a tenant whose databases sat elsewhere
+			// (its own tenant host, or the shared store) does not fit it.
+			if unit.Kind == BackupUnitTenant && !src.Created && unit.SharedStore != src.Unit.SharedStore {
+				return &RestoreTargetNotEmptyError{Unit: unit.Name()}
+			}
 			return restoreSource(ctx, src, unit.Databases, data, p.fence)
 		}
 	}
@@ -1237,12 +1243,42 @@ func scopeEmpty(src StandaloneUnitSource) (bool, error) {
 	return true, nil
 }
 
+// StandaloneShardEmpty is implemented by a shard part that can tell
+// whether the tenant's logical restore scope in it holds any record, apart
+// from records the part keeps for itself.
+type StandaloneShardEmpty interface {
+	ScopeEmpty(ctx context.Context) (bool, error)
+}
+
 // unitEmpty reports whether a unit's restore scope holds no record. A
-// shard unit is empty only when this restore created it (see
-// StandaloneUnitSource.Created).
-func unitEmpty(_ context.Context, src StandaloneUnitSource) (bool, error) {
+// shard unit is empty when this restore created it (see
+// StandaloneUnitSource.Created), or when its shard part implements
+// StandaloneShardEmpty and its whole logical scope holds no record.
+func unitEmpty(ctx context.Context, src StandaloneUnitSource) (bool, error) {
 	if src.Shard != nil {
-		return src.Created, nil
+		if src.Created {
+			return true, nil
+		}
+		// A tenant already on the target -- a strict tenant must be, as
+		// its registered, unsealed barrier is the key that opens its
+		// unit -- is empty when its logical restore scope holds no
+		// record: no record of its own in its shard part and none in its
+		// home store's view (the barrier's own key records are not part
+		// of it). Only a whole-unit restore is checked this way; a part
+		// that cannot tell its scope apart from its own bootstrap records
+		// (a tenant host) leaves the existing tenant not empty.
+		se, ok := src.Shard.(StandaloneShardEmpty)
+		if !ok || len(src.Unit.Databases) > 0 {
+			return false, nil
+		}
+		empty, err := se.ScopeEmpty(ctx)
+		if err != nil || !empty {
+			return false, err
+		}
+		if src.Store == nil {
+			return true, nil
+		}
+		return scopeEmpty(src)
 	}
 	if src.Store == nil {
 		return true, nil
