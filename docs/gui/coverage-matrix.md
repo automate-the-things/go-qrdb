@@ -34,7 +34,11 @@ The UI reaches the backend only through the TypeScript SDK (`@qrdb/sdk`, `sdk/ty
 | AuditQuery | `query` | views/ops/AuditPage.svelte (#/ops/audit-log: filters, Load more, ?sheet=audit-<n>) | admin-audit.spec.ts dom/audit-log-roundtrip.spec.ts | *verified* |
 | AuditQuery | `verifyChain` | views/ops/AuditPage.svelte ("Verify audit chain"; desktop binding not implemented) | audit-verify-web.spec.ts sdk rest-contract.test.ts | *verified* |
 | AuditQuery | `verifyReplicatedChain` | views/ops/AuditPage.svelte ("Verify replicated chain", scoped to the tenant filter; desktop binding not implemented) | audit-verify-web.spec.ts sdk rest-contract.test.ts | *verified* |
+| KV | `get` (`consistency` option) | views/user/KVExplorer.svelte (toolbar "Read consistency": strong, linearizable, eventual; detail "Re-read") | kv-consistency-guarded.spec.ts sdk kv-options-guarded-contract.test.ts | follower reads not offered: the Go SDK REST transport sends `follower`, the server accepts `follower_read` |
+| KV | `put` (`writeMode` option) | views/user/KVExplorer.svelte (save form "Write mode": sync, wal_durable, batched) | kv-consistency-guarded.spec.ts sdk kv-options-guarded-contract.test.ts |  |
+| KV | `putIfAbsent` | views/user/KVExplorer.svelte (create form "Only if absent") | kv-consistency-guarded.spec.ts sdk kv-options-guarded-contract.test.ts |  |
+| KV | `compareAndSwap` | views/user/KVExplorer.svelte (detail "Compare & swap", Compare and Swap form) | kv-consistency-guarded.spec.ts sdk kv-options-guarded-contract.test.ts |  |
 
-Rows: 26 operations, 21 *verified*, 3 by name match only (`capabilities`, `getTopology`, `health`), 2 REST only (`approveJoinRequest`, `rejectJoinRequest`: proved by the SDK contract test, since the mocked tier's desktop binding has no join-request call).
+Rows: 30 operations, 21 *verified*, 7 by name match only (`capabilities`, `getTopology`, `health`, and the four KV rows from #1880), 2 REST only (`approveJoinRequest`, `rejectJoinRequest`: proved by the SDK contract test, since the mocked tier's desktop binding has no join-request call).
 
 Operations not in UI: 1 (`database.updateBarrier`: the server refuses barrier changes after creation, so the settings form shows the barrier read-only). In UI without e2e: 0. Displays not in UI: 0. Displays with a partial field gap: 0.

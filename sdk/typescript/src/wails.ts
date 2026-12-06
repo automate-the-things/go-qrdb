@@ -49,6 +49,8 @@ import type {
     IndexClient,
     InvitationClient,
     KVClient,
+    KVGetOptions,
+    KVPutOptions,
     LeaseClient,
     LockClient,
     MVCCClient,
@@ -562,11 +564,24 @@ export class WailsClient implements Client {
         // connection's default database.
         const database = this.activeDatabase;
         return {
-            put: async (key: string, value: string): Promise<void> => {
+            put: async (key: string, value: string, options?: KVPutOptions): Promise<void> => {
+                if (options?.writeMode !== undefined) {
+                    await b.PutWithMode(database, key, value, options.writeMode);
+                    return;
+                }
                 await b.Put(database, key, value);
             },
-            get: async (key: string): Promise<string> => {
+            get: async (key: string, options?: KVGetOptions): Promise<string> => {
+                if (options?.consistency !== undefined) {
+                    return b.GetWithConsistency(database, key, options.consistency) as Promise<string>;
+                }
                 return b.Get(database, key) as Promise<string>;
+            },
+            putIfAbsent: async (key: string, value: string): Promise<boolean> => {
+                return b.PutIfAbsent(database, key, value) as Promise<boolean>;
+            },
+            compareAndSwap: async (key: string, expected: string, next: string): Promise<boolean> => {
+                return b.CompareAndSwap(database, key, expected, next) as Promise<boolean>;
             },
             delete: async (key: string): Promise<void> => {
                 await b.Delete(database, key);
