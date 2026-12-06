@@ -13,7 +13,7 @@ are not reconstructed here — their history is in the git log.
 
 ## [Unreleased]
 
-- Fixed: standalone storage backend hardening (#923): a known Raft database fails closed when no Raft factory is wired; a vector search on a sealed binding store is refused; concurrent create fences are counted per holder; the system migration stops when databases fail to close; a failed Raft shard purge is kept on record and retried; a catalog record is published only under the generation its create reserved; a dedicated Raft group's collection work is settled against that group; a vector upsert's created flag comes from the replicated write; a host index rebuild proposes only its own index keys.
+- Fixed: standalone storage backend hardening (#923): a known Raft database fails closed when no Raft factory is wired; a vector search on a sealed binding store is refused; concurrent create fences are counted per holder; the system migration stops when databases fail to close; a failed Raft shard purge is kept on record and retried; a catalog record is published only under the generation its create reserved; a dedicated Raft group's collection work is settled against that group; a vector upsert's created flag comes from the replicated write; a host index rebuild proposes only its own index keys; the Pebble and raft WAL power-loss seam lookups live in their module-internal packages, with tests; a vector upsert, batch upsert or search reads the namespace record without counting its vectors, which only GetNamespaceInfo, GetStats and the namespace list count; the interface-sweep findings are regenerated at the row head.
 
 ### Security
 
