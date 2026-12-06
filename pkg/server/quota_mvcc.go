@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"sync"
 
@@ -228,7 +229,10 @@ func (s *quotaMVCCService) RestoreToRevision(ctx context.Context, req *service.R
 		return nil, err
 	}
 
-	price := s.priceRestore(ctx, plan)
+	price, err := s.priceRestore(ctx, plan)
+	if err != nil {
+		return nil, err
+	}
 	written := price.written()
 	if written > 0 {
 		if err := s.reserve(ctx, int(written)); err != nil {
@@ -319,7 +323,7 @@ func (p restorePrice) written() int64 {
 // priceRestore prices plan. A change outside the SQLite layout is charged the
 // bytes it writes, as the plan states them. The changes of each SQLite
 // database are priced together by priceDatabase.
-func (s *quotaMVCCService) priceRestore(ctx context.Context, plan *service.RestoreRevisionResult) restorePrice {
+func (s *quotaMVCCService) priceRestore(ctx context.Context, plan *service.RestoreRevisionResult) (restorePrice, error) {
 	price := restorePrice{charge: make(map[string]int64, len(plan.Changes)), freed: make(map[string]int64)}
 	var dbs []string
 	byDB := make(map[string][]service.RestoreKeyChange)
@@ -337,6 +341,10 @@ func (s *quotaMVCCService) priceRestore(ctx context.Context, plan *service.Resto
 	for _, db := range dbs {
 		changes := byDB[db]
 		charge, freed, err := s.priceDatabase(ctx, db, plan.Revision, changes)
+		var tooLarge *service.RestoreScopeTooLargeError
+		if errors.As(err, &tooLarge) {
+			return price, err
+		}
 		if err != nil {
 			// A database the pricing cannot read is charged its whole
 			// image and credited nothing: over-charging is the direction
@@ -351,7 +359,7 @@ func (s *quotaMVCCService) priceRestore(ctx context.Context, plan *service.Resto
 			price.freed[db] = freed
 		}
 	}
-	return price
+	return price, nil
 }
 
 // priceDatabase prices the restore of SQLite database db to revision rev,
@@ -379,6 +387,20 @@ func (s *quotaMVCCService) priceDatabase(ctx context.Context, db string, rev int
 	current, currentFound, err := s.restoreMeta(ctx, string(metaKey), 0)
 	if err != nil {
 		return nil, 0, err
+	}
+	// The apply refuses a database whose current metadata declares more
+	// keys than one restore may span; pricing refuses it first, before it
+	// reads a page, so a forged page count cannot make it walk billions.
+	for _, m := range []struct {
+		meta  sqlitevfs.Meta
+		found bool
+	}{{current, currentFound}, {target, targetFound}} {
+		if m.found && int64(m.meta.PageCount)+1 > int64(service.MaxRestoreKeys) {
+			return nil, 0, &service.RestoreScopeTooLargeError{
+				Limit: service.MaxRestoreKeys,
+				Scope: fmt.Sprintf("sqlite database %q", db),
+			}
+		}
 	}
 	charge := make(map[string]int64, len(changes))
 	if !targetFound && currentFound && removalPlan(changes) {
