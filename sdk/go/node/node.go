@@ -5519,6 +5519,13 @@ func createNodeStorage(factory server.StorageFactory, backendType database.Backe
 	if err := lifecycle.CheckNodeStoreBackend(dataDir, configured); err != nil {
 		return nil, false, err
 	}
+	// Whether the configured backend's root already holds a store, read
+	// before the factory runs: a store the factory itself creates there is
+	// not existing data.
+	existing, err := nodestore.Holds(dataDir, configured)
+	if err != nil {
+		return nil, false, &lifecycle.LocalStorageError{Backend: configured, Err: err}
+	}
 	refuse := func(stg storage.Storage, err error) (storage.Storage, bool, error) {
 		if stg != nil {
 			_ = stg.Close()
@@ -5540,6 +5547,13 @@ func createNodeStorage(factory server.StorageFactory, backendType database.Backe
 	// <dataDir>/file while storage.backend is pebble) is refused the same way.
 	if err := lifecycle.CheckNodeStoreBackend(dataDir, configured); err != nil {
 		return refuse(stg, err)
+	}
+	// A store nothing proves is never served over existing data: a wrapped
+	// memory store would show an empty catalog over the data directory's
+	// store and acknowledge writes a restart loses.
+	if !proven && existing {
+		return refuse(stg, &lifecycle.LocalStorageError{Backend: configured,
+			Err: &nodestore.UnprovenFactoryStoreError{DataDir: dataDir, Configured: configured}})
 	}
 	return stg, proven, nil
 }

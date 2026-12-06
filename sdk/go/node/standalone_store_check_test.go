@@ -27,6 +27,7 @@ import (
 	"github.com/cockroachdb/pebble/v2/vfs"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-qrdb/internal/nodestore"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/filesys"
@@ -198,12 +199,16 @@ func TestNewStandaloneNode_UnprovenFactoryStoreHoldingCredentials_KeepsTheBindin
 	ctx := context.Background()
 	cfg := sealedStandaloneConfig(t, t.TempDir())
 	cfg.Storage.Backend = string(database.BackendPebble)
+	// The factory keeps its store outside the data directory, where the
+	// node's root check cannot see it: an unproven store over the data
+	// directory's own store is refused instead.
+	storeDir := t.TempDir()
 	boot := func(wrap bool) *Node {
 		t.Helper()
 		n, err := NewStandaloneNode(ctx, cfg, nil,
 			WithSealPassphrase([]byte(passphrase)),
-			WithStorageFactory(func(dir string, _ filesys.FS) (storage.Storage, error) {
-				stg, err := lifecycle.NewLocalStorage(database.BackendPebble, dir, nil, qrdbconfig.StorageConfig{})
+			WithStorageFactory(func(string, filesys.FS) (storage.Storage, error) {
+				stg, err := lifecycle.NewLocalStorage(database.BackendPebble, storeDir, nil, qrdbconfig.StorageConfig{})
 				if err != nil || !wrap {
 					return stg, err
 				}
@@ -232,4 +237,45 @@ func TestNewStandaloneNode_UnprovenFactoryStoreHoldingCredentials_KeepsTheBindin
 	buf.Destroy()
 	require.NoError(t, n2.credCoreSvc.StoreCredential(ctx, "api-token", []byte("v1-token")))
 	require.False(t, inBarrier(n2, "api-token"), "a new credential went to the seal barrier, not the store holding the others")
+}
+
+// unwrapping is a factory store wrapper that names the store it wraps.
+type unwrapping struct{ storage.Storage }
+
+func (u unwrapping) Unwrap() storage.Storage { return u.Storage }
+
+// A storage factory's store whose backend nothing proves is refused over a
+// data directory that already holds a store of the configured backend; a
+// wrapper that names the store it wraps is proven through it (Codex P1 #3 on
+// #1980).
+func TestNewStandaloneNode_UnprovenFactoryStoreOverExistingStore_Refused(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	cfg := sealedStandaloneConfig(t, dataDir)
+	cfg.Storage.Backend = string(database.BackendPebble)
+	n1, err := NewStandaloneNode(ctx, cfg, nil, WithSealPassphrase([]byte("p1-3-passphrase")))
+	require.NoError(t, err)
+	require.NoError(t, n1.KVService().Put(ctx, "p1-3-key", []byte("p1-3-value")))
+	require.NoError(t, n1.Close())
+
+	t.Run("opaque wrapper is unproven", func(t *testing.T) {
+		n, err := NewStandaloneNode(ctx, cfg, nil, WithSealPassphrase([]byte("p1-3-passphrase")),
+			WithStorageFactory(func(string, filesys.FS) (storage.Storage, error) {
+				return &opaqueStorage{Storage: memory.NewStorage()}, nil
+			}))
+		var ue *nodestore.UnprovenFactoryStoreError
+		require.True(t, errors.As(err, &ue), "NewStandaloneNode = %v, %v (%T); want *nodestore.UnprovenFactoryStoreError", n, err, err)
+		require.Equal(t, database.BackendPebble, ue.Configured)
+		require.Nil(t, n)
+	})
+	t.Run("unwrapping wrapper is proven", func(t *testing.T) {
+		n, err := NewStandaloneNode(ctx, cfg, nil, WithSealPassphrase([]byte("p1-3-passphrase")),
+			WithStorageFactory(func(string, filesys.FS) (storage.Storage, error) {
+				return unwrapping{memory.NewStorage()}, nil
+			}))
+		var fe *nodestore.FactoryBackendError
+		require.True(t, errors.As(err, &fe), "NewStandaloneNode = %v, %v (%T); want *nodestore.FactoryBackendError", n, err, err)
+		require.Equal(t, database.BackendMemory, fe.Opened)
+		require.Nil(t, n)
+	})
 }

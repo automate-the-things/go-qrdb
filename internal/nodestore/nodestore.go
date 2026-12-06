@@ -84,6 +84,24 @@ func FindOther(dataDir string, configured database.BackendType) (database.Backen
 	return "", false, nil
 }
 
+// Holds reports whether any store root of backend under dataDir holds a
+// store: existing data a storage factory's store would be served over.
+func Holds(dataDir string, backend database.BackendType) (bool, error) {
+	if dataDir == "" {
+		return false, nil
+	}
+	for _, root := range Roots {
+		if root.Backend != backend {
+			continue
+		}
+		held, err := holdsStore(filepath.Join(dataDir, root.Dir))
+		if err != nil || held {
+			return held, err
+		}
+	}
+	return false, nil
+}
+
 // holdsStore reports whether dir exists and holds at least one entry.
 func holdsStore(dir string) (bool, error) {
 	f, err := os.Open(dir) //nolint:gosec // G304: dir is a fixed root under the node's configured data directory.
@@ -236,6 +254,23 @@ func (e *FactoryBackendError) Error() string {
 		strconv.Quote(string(e.Configured)) + "; the factory must open the backend storage.backend names"
 }
 
+// UnprovenFactoryStoreError refuses a storage factory's store whose backend
+// nothing proves (BackendOf) over a data directory that already holds a
+// store of the configured backend: a wrapped memory store would serve an
+// empty catalog over that data and acknowledge writes a restart loses.
+type UnprovenFactoryStoreError struct {
+	// DataDir is the node's data directory.
+	DataDir string
+	// Configured is the backend storage.backend selects.
+	Configured database.BackendType
+}
+
+func (e *UnprovenFactoryStoreError) Error() string {
+	return "nodestore: " + e.DataDir + " holds a " + string(e.Configured) +
+		" store and the storage factory returned a store whose backend cannot be proven; " +
+		"return the store the backend opened, a wrapper with Unwrap() storage.Storage, or one reporting NodeStoreBackend()"
+}
+
 // BackendReporter is implemented by a node store whose concrete type alone
 // does not name its backend.
 type BackendReporter interface {
@@ -257,6 +292,12 @@ func BackendOf(stg storage.Storage) (database.BackendType, bool) {
 		return database.BackendPebble, s.OnDisk()
 	case BackendReporter:
 		return s.NodeStoreBackend(), true
+	case interface{ Unwrap() storage.Storage }:
+		// A wrapper that names the store it wraps proves what that store does.
+		if inner := s.Unwrap(); inner != stg {
+			return BackendOf(inner)
+		}
+		return "", false
 	default:
 		return "", false
 	}
