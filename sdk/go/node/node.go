@@ -1850,7 +1850,7 @@ func (n *Node) completeStandaloneBoot(ctx context.Context, pending *pendingStand
 	// createNodeStorage refuses a data directory that holds another
 	// backend's node store before anything is created, a composer's
 	// StorageFactory included; a factory store of another backend is
-	// refused and what it created put back.
+	// closed and refused; nothing it created is removed.
 	stg, err := createNodeStorage(server.ResolveCryptoOptions(pending.serverOpts...).StorageFactory, pending.backendType, pending.dataDir, encryptor, pending.cfg.Storage)
 	if err != nil {
 		return &StorageCreateError{Backend: string(pending.backendType), Err: err}
@@ -5422,7 +5422,7 @@ func effectiveNodeBackend(backendType database.BackendType) database.BackendType
 // mode:standalone branch and the embedded transport. backendType is the one
 // resolveBackend derived from storage.backend; an unrecognized type opens
 // pebble (effectiveNodeBackend). A composer's factory serves that backend: a
-// store of another one is refused and the data directory put back.
+// store of another one is closed and refused, and nothing is removed.
 func createNodeStorage(factory server.StorageFactory, backendType database.BackendType, dataDir string, enc *atrest.Encryptor, storageCfg qrdbconfig.StorageConfig) (storage.Storage, error) {
 	configured := effectiveNodeBackend(backendType)
 	if factory == nil {
@@ -5440,27 +5440,23 @@ func createNodeStorage(factory server.StorageFactory, backendType database.Backe
 	// checked read-only before it runs; a store whose type names another
 	// backend than the configured one (a memory store while storage.backend
 	// is pebble, which would move durable credentials into memory) is
-	// refused before any service binds to it, and what the factory created
-	// under the data directory is put back.
+	// closed and refused before any service binds to it. Nothing under the
+	// data directory is removed: the factory ran without the lock, so a
+	// path it may have created can as well be another opener's live store
+	// or the lock file another process holds (docs/plans/923.md: the check
+	// deletes nothing).
 	if err := lifecycle.CheckNodeStoreBackend(dataDir, configured); err != nil {
 		return nil, err
-	}
-	snap, err := nodestore.Take(dataDir)
-	if err != nil {
-		return nil, &lifecycle.LocalStorageError{Backend: configured, Err: err}
 	}
 	refuse := func(stg storage.Storage, err error) (storage.Storage, error) {
 		if stg != nil {
 			_ = stg.Close()
 		}
-		if rerr := snap.Restore(); rerr != nil {
-			return nil, errors.Join(err, rerr)
-		}
 		return nil, err
 	}
 	stg, err := factory(dataDir, dataPlaneFS)
 	if err != nil {
-		return refuse(nil, &lifecycle.LocalStorageError{Backend: configured, Err: err})
+		return nil, &lifecycle.LocalStorageError{Backend: configured, Err: err}
 	}
 	if opened, ok := nodestore.BackendOf(stg); ok && opened != configured {
 		// The data directory already holding a configured-backend store

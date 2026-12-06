@@ -17,7 +17,6 @@ package node
 import (
 	"context"
 	"errors"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
@@ -111,7 +110,7 @@ type opaqueStorage struct{ storage.Storage }
 // whose store type names no backend, but which wrote into another backend's
 // root, is refused by the rescan after it ran; the root it created is
 // removed, so the configured store still opens with its data.
-func TestCreateNodeStorage_FactoryWritingOtherRoot_RefusedAndRestored(t *testing.T) {
+func TestCreateNodeStorage_FactoryWritingOtherRoot_Refused(t *testing.T) {
 	dataDir := t.TempDir()
 	writePebbleNodeStore(t, dataDir)
 	factory := func(dir string, _ filesys.FS) (storage.Storage, error) {
@@ -129,14 +128,57 @@ func TestCreateNodeStorage_FactoryWritingOtherRoot_RefusedAndRestored(t *testing
 	require.True(t, errors.As(err, &mm), "err = %v (%T), want *lifecycle.StoreBackendMismatchError", err, err)
 	require.Equal(t, database.BackendFile, mm.Found)
 	require.Equal(t, database.BackendPebble, mm.Configured)
-	_, statErr := os.Stat(filepath.Join(dataDir, "file"))
-	require.ErrorIs(t, statErr, fs.ErrNotExist, "the refused factory's file root was left behind")
+	// The refusal removes nothing: the factory ran without the lock, so
+	// what it wrote can as well be another opener's store.
+	_, statErr := os.Stat(filepath.Join(dataDir, "file", "segment"))
+	require.NoError(t, statErr, "the refusal removed a path under the data directory")
+	_, statErr = os.Stat(filepath.Join(dataDir, "pebble"))
+	require.NoError(t, statErr, "the refusal removed the pebble store")
+}
 
+// writePebbleNodeStore writes one key into a Pebble node store at dataDir.
+// It has no build constraint, so every tag set compiles the tests using it.
+func writePebbleNodeStore(t *testing.T, dataDir string) {
+	t.Helper()
+	stg, err := lifecycle.NewLocalStorage(database.BackendPebble, dataDir, nil, qrdbconfig.StorageConfig{})
+	require.NoError(t, err)
+	require.NoError(t, stg.Set([]byte("s1-key"), []byte("s1-value")))
+	require.NoError(t, stg.Close())
+}
+
+// A factory refused after it ran never deletes a store another opener
+// created meanwhile: the factory runs without the data-directory lock, so
+// a second opener can create and write the Pebble store while it is paused.
+func TestCreateNodeStorage_FailedFactory_KeepsAnotherOpenersStore(t *testing.T) {
+	dataDir := t.TempDir()
+	started := make(chan struct{})
+	release := make(chan struct{})
+	boom := errors.New("factory failed")
+	factory := func(string, filesys.FS) (storage.Storage, error) {
+		close(started)
+		<-release
+		return nil, boom
+	}
+	done := make(chan error, 1)
+	go func() {
+		stg, err := createNodeStorage(factory, database.BackendPebble, dataDir, nil, qrdbconfig.StorageConfig{})
+		if stg != nil {
+			_ = stg.Close()
+		}
+		done <- err
+	}()
+	<-started
+	writePebbleNodeStore(t, dataDir)
+	close(release)
+	require.ErrorIs(t, <-done, boom)
+
+	_, err := os.Stat(filepath.Join(dataDir, nodestore.LockName))
+	require.NoError(t, err, "the failed factory removed the lock file another opener holds")
 	reopened, err := lifecycle.NewLocalStorage(database.BackendPebble, dataDir, nil, qrdbconfig.StorageConfig{})
 	require.NoError(t, err)
 	defer func() { _ = reopened.Close() }()
 	got, err := reopened.Get([]byte("s1-key"))
-	require.NoError(t, err)
+	require.NoError(t, err, "the failed factory deleted another opener's write")
 	require.Equal(t, []byte("s1-value"), got)
 }
 

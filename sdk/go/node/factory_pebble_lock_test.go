@@ -110,14 +110,6 @@ func TestNewStandaloneNode_StorageFactory_RefusesOtherBackendStore(t *testing.T)
 
 // writePebbleNodeStore leaves a pebble node store holding one key in dataDir,
 // the way a node with the default storage.backend does.
-func writePebbleNodeStore(t *testing.T, dataDir string) {
-	t.Helper()
-	stg, err := lifecycle.NewLocalStorage(database.BackendPebble, dataDir, nil, qrdbconfig.StorageConfig{})
-	require.NoError(t, err)
-	require.NoError(t, stg.Set([]byte("s1-key"), []byte("s1-value")))
-	require.NoError(t, stg.Close())
-}
-
 // TestNewStandaloneNode_StorageFactory_FreshStoreOverExistingStore_Refused:
 // the configured backend (pebble) matches the store the directory holds, but
 // the composer's factory opens a fresh memory store. The check follows the
