@@ -171,6 +171,8 @@ func TestStandaloneNode_RAGOverRESTUsesTheScopedDatabase(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = n.Close() })
 
+	createDatabase(ctx, t, n, "raga")
+	createDatabase(ctx, t, n, "ragb")
 	requireRAGDatabaseIsolation(ctx, t, ragRESTClient(ctx, t, n, pool))
 }
 
@@ -185,5 +187,7 @@ func TestClusteredNode_RAGOverRESTUsesTheScopedDatabase(t *testing.T) {
 	t.Cleanup(func() { _ = n.Close() })
 	awaitWritable(ctx, t, n)
 
+	createDatabase(ctx, t, n, "raga")
+	createDatabase(ctx, t, n, "ragb")
 	requireRAGDatabaseIsolation(ctx, t, ragRESTClient(ctx, t, n, pool))
 }
