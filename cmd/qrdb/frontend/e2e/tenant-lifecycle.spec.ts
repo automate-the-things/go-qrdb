@@ -149,6 +149,44 @@ test.describe("Admin - Tenant status and seal", () => {
   });
 });
 
+test.describe("Admin - Seal a Shamir tenant barrier", () => {
+  test.use({
+    mockState: lifecycleState({
+      tenantBarriers: {
+        default: { sealed: false, initialized: true, strategy: "shamir", shamir_threshold: 2, shamir_total: 3 },
+      },
+    }),
+  });
+
+  test("seal gives the holder-quorum path instead of a refused single-admin seal", async ({ page }) => {
+    await openTenants(page);
+    await page.getByTestId("tenant-seal-btn-default").click();
+
+    const quorum = page.getByTestId("tenant-seal-quorum");
+    await expect(quorum).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(quorum).toContainText("2 of 3");
+    await expect(quorum).toContainText("qrdb tenant barrier-quorum submit --op seal --tenant-id default");
+    // No single-admin seal is offered: no confirmation, no refused outcome.
+    await expect(page.getByTestId("tenant-lifecycle-confirm")).not.toBeVisible();
+    await expect(page.getByTestId("tenant-lifecycle-outcome")).toHaveCount(0);
+
+    await page.getByTestId("tenant-seal-quorum-close").click();
+    await expect(quorum).toHaveCount(0);
+  });
+
+  test("an unreadable strategy falls back to the seal, whose refusal names the quorum", async ({ page }) => {
+    await openTenants(page);
+    await injectError(page, "TenantBinding.BarrierStatus", "status unavailable");
+    await page.getByTestId("tenant-seal-btn-default").click();
+    await page.getByTestId("tenant-lifecycle-confirm-confirm").click();
+    const outcome = page.getByTestId("tenant-lifecycle-outcome");
+    await expect(outcome).toHaveAttribute("role", "alert", { timeout: LOAD_TIMEOUT });
+    await expect(outcome).toContainText("requires a seal quorum of share holders");
+    await expect(outcome).toContainText("a quorum of them seals it");
+    await clearError(page, "TenantBinding.BarrierStatus");
+  });
+});
+
 test.describe("Admin - Tenant with no status (desktop omits it)", () => {
   // A legacy record whose stored status is empty: the desktop binding omits
   // the field. pkg/tenant treats it as not active and lets an administrator

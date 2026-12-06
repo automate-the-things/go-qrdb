@@ -3253,6 +3253,11 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
             const s = getState();
             const tb = s.tenantBarriers?.[tenantId];
             if (!tb) throw new Error(`tenant "${tenantId}" barrier not initialized`);
+            // TenantService.TenantBarrierSeal refuses a Shamir barrier: only a
+            // holder quorum with op=seal seals it.
+            if (tb.strategy === "shamir") {
+              throw new Error("seal: shamir barrier requires a seal quorum of share holders");
+            }
             tb.sealed = true;
           },
           // TenantBinding.ListDeleted(req): one page of retired tenant ids.
