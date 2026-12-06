@@ -133,6 +133,22 @@ func (e *NamespaceRetainedError) Error() string {
 		strconv.Itoa(e.Remaining) + " object(s) not written by this owner remain"
 }
 
+// ReclaimSupersededError is returned by Engine.Reclaim and
+// Engine.ReleaseOwner when the namespace's owner marker no longer names this
+// engine's owner part-way through the reclamation: another member took the
+// drop over and released the namespace, and a successor may already be
+// writing to it. The reclamation stops before its next provider delete, so
+// no object written after the takeover is deleted by name from this
+// engine's earlier listing. It names no object.
+type ReclaimSupersededError struct {
+	// Provider is the namespace's provider.
+	Provider string
+}
+
+func (e *ReclaimSupersededError) Error() string {
+	return "objstore: " + e.Provider + " reclamation superseded: the namespace's owner marker no longer names this owner"
+}
+
 // ClaimUndoError is returned by New when an open that wrote its owner marker
 // failed afterwards (Err) and giving that claim back failed too (Undo): the
 // namespace may stay reserved for an owner whose open never completed, so

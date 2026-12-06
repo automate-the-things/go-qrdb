@@ -1456,18 +1456,44 @@ func (e *Engine) reclaimLocked() error {
 		if _, direct := decodeDirectName(name); !direct && !isHashedName(name) {
 			continue
 		}
-		if err := e.store.Delete(name); err != nil && !missingIn(context.Background(), e.store, name, err) {
+		if err := e.reclaimDelete(e.store, name); err != nil {
 			return err
 		}
 	}
 	// A provider-native not-found answer (GCS, Azure) is not
 	// common.ErrKeyNotFound: missingIn probes the object, so a settled
 	// engine with no journal reclaims cleanly instead of staying fenced.
-	if err := e.journal.Delete(journalName); err != nil && !missingIn(context.Background(), e.journal, journalName, err) {
+	if err := e.reclaimDelete(e.journal, journalName); err != nil {
 		return err
 	}
 	e.journalPending.Store(false)
-	if err := e.store.Delete(formatMarkerName); err != nil && !missingIn(context.Background(), e.store, formatMarkerName, err) {
+	return e.reclaimDelete(e.store, formatMarkerName)
+}
+
+// reclaimDelete deletes name from store for a reclamation, fenced against a
+// takeover: an owned engine deletes only while the namespace's owner marker
+// still names its owner. The listing the reclamation deletes from may be
+// stale -- another member can take the drop over, finish it, release the
+// marker, and a successor can claim the namespace and write keys of the same
+// names -- so the marker is read again before each delete, and a marker that
+// names another owner, or none, stops the reclamation with
+// *ReclaimSupersededError. The check and the delete run under the namespace
+// lock that New's claim takes, so no claim in this process lands between
+// them. A missing object is a delete that is done.
+func (e *Engine) reclaimDelete(store objcommon.Storage, name string) error {
+	if e.owner != "" {
+		if e.namespace != "" {
+			defer lockNamespace(e.namespace)()
+		}
+		owned, err := ownerMarkerNames(e.store, e.owner)
+		if err != nil {
+			return err
+		}
+		if !owned {
+			return &ReclaimSupersededError{Provider: e.provider}
+		}
+	}
+	if err := store.Delete(name); err != nil && !missingIn(context.Background(), store, name, err) {
 		return err
 	}
 	return nil
@@ -1493,6 +1519,13 @@ func (e *Engine) ReleaseOwner() error {
 	e.writeMu.Lock()
 	defer e.writeMu.Unlock()
 	if err := e.reclaimLocked(); err != nil {
+		// A marker that no longer names this owner is a release another
+		// member finished: whatever the namespace now holds is not this
+		// owner's, so nothing more is deleted and the release is done.
+		var superseded *ReclaimSupersededError
+		if errors.As(err, &superseded) {
+			return nil
+		}
 		return err
 	}
 	if e.owner == "" {
