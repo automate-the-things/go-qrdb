@@ -396,6 +396,7 @@ var vectorRules = []rule{
 	as(&service.VectorMetricNotActiveError{}, FailedPrecondition),
 	as(&service.VectorIndexUntrainedError{}, FailedPrecondition),
 	as(&service.UnsupportedNamespaceGeometryError{}, FailedPrecondition),
+	as(&service.VectorCompactionUnsupportedError{}, Unimplemented),
 	as(&service.InvalidNamespaceNameError{}, InvalidArgument),
 	as(&service.VectorJobNotFoundError{}, NotFound),
 	as(&service.VectorServiceClosedError{}, Unavailable),

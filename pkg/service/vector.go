@@ -2984,6 +2984,12 @@ func (v *vectorService) CompactNamespace(ctx context.Context, req *CompactNamesp
 		}
 		return nil, vectorStorageError("find namespace", req.Namespace, 0, err)
 	}
+	if v.applyHost != nil {
+		// The namespace lives in the database's replicated store, which
+		// compacts itself: refuse, never record a job done that compacted
+		// nothing.
+		return nil, &VectorCompactionUnsupportedError{Namespace: req.Namespace}
+	}
 
 	operationID := uuid.New().String()
 
