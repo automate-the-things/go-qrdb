@@ -26,7 +26,7 @@ import type { Page } from "@playwright/test";
 
 const LOAD_TIMEOUT = 10_000;
 
-function database(name: string, mode: "passphrase" | "shamir" | null, status = "open"): MockState["databases"][number] {
+function database(name: string, mode: "passphrase" | "shamir" | "device-held" | null, status = "open"): MockState["databases"][number] {
   return {
     name,
     backend: "pebble",
@@ -44,14 +44,18 @@ const state: MockState = {
     database("vault-sealed", "shamir", "sealed"),
     database("drain", "passphrase"),
     database("plain", null),
+    database("hsm", "device-held"),
   ],
   databaseBarrierInitializedAt: {
     ledger: "2026-01-01T00:00:00Z",
     vault: "2026-01-01T00:00:00Z",
     "vault-sealed": "2026-01-01T00:00:00Z",
     drain: "2026-01-01T00:00:00Z",
+    hsm: "2026-01-01T00:00:00Z",
   },
-  databasePassphrases: { ledger: "correct horse battery" },
+  // hsm's registered device strategy holds its key: it unseals only with
+  // empty credentials, so any typed secret is refused.
+  databasePassphrases: { ledger: "correct horse battery", hsm: "" },
   databaseSealDrainTimeout: ["drain"],
 };
 
@@ -191,6 +195,27 @@ test.describe("Admin - Database seal and unseal (desktop)", () => {
     await panel.getByTestId("db-unseal-secret").fill("correct horse battery");
     await panel.getByTestId("db-unseal-btn").click();
     await expect(page.getByTestId("db-info-status")).toContainText("open", { timeout: LOAD_TIMEOUT });
+  });
+
+  test("a registered device strategy that needs no secret seals and unseals with empty credentials", async ({
+    page,
+  }) => {
+    await openDatabase(page, "hsm");
+    const panel = page.getByTestId("db-seal-panel");
+    await expect(panel.getByTestId("db-seal-state")).toContainText("unsealed", { timeout: LOAD_TIMEOUT });
+    await expect(panel).toContainText("device-held");
+    await panel.getByTestId("db-seal-btn").click();
+    await expect(panel.getByTestId("db-seal-confirm")).not.toContainText("passphrase");
+    await panel.getByTestId("db-seal-confirm-btn").click();
+    await expect(page.getByText('Sealed database "hsm"')).toBeVisible({ timeout: LOAD_TIMEOUT });
+
+    // No passphrase field, and Unseal is enabled with no secret typed.
+    await expect(panel.getByTestId("db-unseal-secret")).toHaveCount(0);
+    await expect(panel.getByTestId("db-unseal-btn")).toBeEnabled();
+    await panel.getByTestId("db-unseal-btn").click();
+    await expect(page.getByText('Unsealed database "hsm"')).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(panel.getByTestId("db-seal-state")).toContainText("unsealed");
+    await expect(page.getByTestId("db-info-status")).toContainText("open");
   });
 
   test("a database with no barrier shows no seal panel", async ({ page }) => {

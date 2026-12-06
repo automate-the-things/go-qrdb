@@ -18,7 +18,9 @@
   ========================
   One database's seal: its barrier state (database.barrierStatus), Seal
   (POST /v1/databases/{name}/seal) behind a confirmation, and Unseal
-  (POST /v1/databases/{name}/unseal) with the database's passphrase. Sealing
+  (POST /v1/databases/{name}/unseal) with the database's passphrase, or with
+  no secret for a strategy that holds none (none, or a registered
+  hardware/KMS strategy whose device holds the key). Sealing
   touches this database only: the node and every other database stay as
   they are.
 
@@ -63,8 +65,13 @@
 
   /** Strategies unsealed with one secret (or none) through this panel. */
   let secretUnseal = $derived(status !== null && status.strategy !== "shamir");
-  /** A none barrier holds no secret: it unseals with an empty one. */
-  let needsSecret = $derived(status?.strategy !== "none");
+  /**
+   * Only a passphrase barrier unseals with a secret the caller types. Every
+   * other single-caller strategy (none, or a registered hardware/KMS
+   * strategy, DatabaseBarrierManager's WithBarrierStrategyRegistry) unseals
+   * with empty credentials: its key material is held by the device.
+   */
+  let needsSecret = $derived(status?.strategy === "passphrase");
 
   function message(err: unknown): string {
     return err instanceof Error ? err.message : String(err);
@@ -111,11 +118,13 @@
     unsealing = true;
     actionError = "";
     try {
-      await client.database.unseal(database, secret);
+      await client.database.unseal(database, needsSecret ? secret : "");
       secret = "";
       showToast("success", `Unsealed database "${database}"`);
     } catch (err: unknown) {
-      actionError = `Unseal failed: ${message(err)}. Check the passphrase and try again.`;
+      actionError = needsSecret
+        ? `Unseal failed: ${message(err)}. Check the passphrase and try again.`
+        : `Unseal failed: ${message(err)}.`;
     } finally {
       unsealing = false;
     }
