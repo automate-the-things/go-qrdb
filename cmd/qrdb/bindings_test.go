@@ -1602,6 +1602,18 @@ func TestRoleBinding_ListPermissions_NotConnected(t *testing.T) {
 	assertNotConnected(t, err)
 }
 
+func TestRoleBinding_Reconcile_NotConnected(t *testing.T) {
+	b := NewRoleBinding(testLogger(t), NewConnectionBinding(testLogger(t)))
+	_, err := b.Reconcile(&transport.ReconcileRolesRequest{TenantID: "acme"})
+	assertNotConnected(t, err)
+}
+
+func TestRoleBinding_ReconcileAllTenants_NotConnected(t *testing.T) {
+	b := NewRoleBinding(testLogger(t), NewConnectionBinding(testLogger(t)))
+	_, err := b.ReconcileAllTenants()
+	assertNotConnected(t, err)
+}
+
 // ---------------------------------------------------------------------------
 // CertBinding not-connected tests
 // ---------------------------------------------------------------------------
