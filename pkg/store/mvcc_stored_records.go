@@ -7,6 +7,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/mvcc"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 )
 
 // StoredRecord is one record of an MVCC state machine's store exactly as it
@@ -46,6 +47,7 @@ func (s *MVCCStateMachine) StoredRecords(ctx context.Context, keep func(stored [
 type StoredRecordsPin struct {
 	s       *MVCCStateMachine
 	v       *readView
+	snap    storage.Snapshot // v's snapshot, read under the scan's admission
 	release func()
 	once    sync.Once
 }
@@ -57,18 +59,18 @@ func (s *MVCCStateMachine) PinStoredRecords(ctx context.Context) (*StoredRecords
 		return nil, &ReadError{Key: "", Err: err}
 	}
 	// A full scan must not hold s.mu: Update's publish waits for it.
-	v, release, err := s.beginScan()
+	v, snap, release, err := s.beginScan()
 	s.mu.RUnlock()
 	if err != nil {
 		return nil, err
 	}
-	return &StoredRecordsPin{s: s, v: v, release: release}, nil
+	return &StoredRecordsPin{s: s, v: v, snap: snap, release: release}, nil
 }
 
 // Records returns every pinned record keep accepts, as StoredRecords does.
 func (p *StoredRecordsPin) Records(ctx context.Context, keep func(stored []byte) bool) ([]StoredRecord, error) {
 	p.s.scanning(p.v)
-	iter := p.v.snap.NewIterator(nil)
+	iter := p.snap.NewIterator(nil)
 	defer func() { _ = iter.Close() }()
 	var out []StoredRecord
 	for iter.SeekToFirst(); iter.Valid(); iter.Next() {
@@ -117,8 +119,17 @@ func (s *MVCCStateMachine) ImportStoredRecords(ctx context.Context, records []St
 	if s.db == nil {
 		return &NotOpenError{}
 	}
+	// One admission spans the import's commit and its publication, as in
+	// Update: a sealed barrier refuses the import before it writes, and a
+	// gate closing after the commit waits for the view it publishes.
+	adm, err := s.seals.Admit()
+	if err != nil {
+		return err
+	}
+	defer adm.Done()
+	stg := admittedView(s.storage, adm)
 
-	batch := s.storage.Batch()
+	batch := stg.Batch()
 	defer func() { _ = batch.Close() }()
 	var leaseRecs []lease.Record
 	for _, r := range records {
@@ -133,7 +144,7 @@ func (s *MVCCStateMachine) ImportStoredRecords(ctx context.Context, records []St
 	// and every lease id a record names follows its lease to its new id (an
 	// id the records do not carry becomes no lease), so no imported key
 	// names a lease the store already holds for keys of its own.
-	remap, err := lease.StageSelectedIDs(s.storage, batch, leaseRecs)
+	remap, err := lease.StageSelectedIDs(stg, batch, leaseRecs)
 	if err != nil {
 		return &WriteError{Err: err}
 	}
@@ -146,7 +157,7 @@ func (s *MVCCStateMachine) ImportStoredRecords(ctx context.Context, records []St
 		// A compaction floor the records carry is staged never below the
 		// floor this store holds for that prefix, so an import cannot reopen
 		// history compacted here; ReloadRevision takes it up.
-		handled, err := mvcc.StageCompactionFloor(s.storage, batch, r.Key, r.Value)
+		handled, err := mvcc.StageCompactionFloor(stg, batch, r.Key, r.Value)
 		if err != nil {
 			return &WriteError{Err: err}
 		}
@@ -164,7 +175,7 @@ func (s *MVCCStateMachine) ImportStoredRecords(ctx context.Context, records []St
 			return &WriteError{Err: err}
 		}
 	}
-	if err := mvcc.StageRevisionWatermark(s.storage, batch, highest); err != nil {
+	if err := mvcc.StageRevisionWatermark(stg, batch, highest); err != nil {
 		return &WriteError{Err: err}
 	}
 	if err := batch.Commit(); err != nil {
@@ -181,5 +192,5 @@ func (s *MVCCStateMachine) ImportStoredRecords(ctx context.Context, records []St
 			return err
 		}
 	}
-	return s.publishView()
+	return s.publishView(adm)
 }
