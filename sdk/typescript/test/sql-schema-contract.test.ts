@@ -9,7 +9,7 @@
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { RestClient, SQL_PRIVILEGES, SQLGrantRequestError } from '../src/index.js';
+import { RestClient, SQL_PRIVILEGES, SQLGrantRequestError, revokeStatementForGrant } from '../src/index.js';
 import { WailsClient } from '../src/wails.js';
 import type { SQLClient, SQLQueryResult } from '../src/index.js';
 
@@ -184,6 +184,37 @@ describe.each(clients)('%s sql schema and privileges', (_name, make) => {
         ]);
     });
 
+    it('revoke sends ALL alone, then GRANT OPTION alone', async () => {
+        // The parser refuses "REVOKE ALL PRIVILEGES ON ..." and any list beside ALL.
+        const sent: Sent[] = [];
+        const sql = await make(sent);
+        await sql.revoke('shop', { grantee: 'alice', privileges: ['ALL PRIVILEGES'], withGrantOption: true });
+        await sql.revoke('shop', { grantee: 'alice', privileges: ['ALL PRIVILEGES', 'SELECT'], table: 'orders' });
+        await sql.revokeGrant('shop', 'GRANT ALL PRIVILEGES ON `shop`.* TO `carol`@`%` WITH GRANT OPTION');
+        expect(sent.map((s) => s.query)).toEqual([
+            "REVOKE ALL ON `shop`.* FROM 'alice'@'%'",
+            "REVOKE GRANT OPTION ON `shop`.* FROM 'alice'@'%'",
+            "REVOKE ALL ON `shop`.`orders` FROM 'alice'@'%'",
+            'REVOKE ALL ON `shop`.* FROM `carol`@`%`',
+            'REVOKE GRANT OPTION ON `shop`.* FROM `carol`@`%`',
+        ]);
+        expect(revokeStatementForGrant('GRANT ALL PRIVILEGES ON `shop`.* TO `carol`@`%` WITH GRANT OPTION')).toBe(
+            'REVOKE ALL ON `shop`.* FROM `carol`@`%`; REVOKE GRANT OPTION ON `shop`.* FROM `carol`@`%`',
+        );
+    });
+
+    it('grant sends GRANT OPTION in a list as WITH GRANT OPTION', async () => {
+        // The parser refuses "GRANT ALL PRIVILEGES, GRANT OPTION ON ...".
+        const sent: Sent[] = [];
+        const sql = await make(sent);
+        await sql.grant('shop', { grantee: 'alice', privileges: ['ALL PRIVILEGES', 'GRANT OPTION'] });
+        await sql.grant('shop', { grantee: 'alice', privileges: ['GRANT OPTION'] });
+        expect(sent.map((s) => s.query)).toEqual([
+            "GRANT ALL PRIVILEGES ON `shop`.* TO 'alice'@'%' WITH GRANT OPTION",
+            "GRANT GRANT OPTION ON `shop`.* TO 'alice'@'%'",
+        ]);
+    });
+
     it('revoke takes GRANT OPTION alone, keeping the data privileges', async () => {
         const sent: Sent[] = [];
         const sql = await make(sent);
@@ -247,7 +278,7 @@ describe.each(clients)('%s sql schema and privileges', (_name, make) => {
         await sql.revokeGrant('shop', 'GRANT ALL PRIVILEGES ON `shop`.* TO `carol`@`%`');
         expect(sent.map((s) => s.query)).toEqual([
             'REVOKE SELECT (`id`, `total`), GRANT OPTION ON `shop`.`orders` FROM `bob`@`%`',
-            'REVOKE ALL PRIVILEGES ON `shop`.* FROM `carol`@`%`',
+            'REVOKE ALL ON `shop`.* FROM `carol`@`%`',
         ]);
     });
 

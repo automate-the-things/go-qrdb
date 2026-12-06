@@ -212,8 +212,12 @@ function privilegeTarget(database: string, req: SQLGrantRequest): { privs: strin
 /** Builds a GRANT statement scoped to database (and optionally a table and columns). */
 export function grantStatement(database: string, req: SQLGrantRequest): string {
     const { privs, on } = privilegeTarget(database, req);
-    const option = req.withGrantOption ? ' WITH GRANT OPTION' : '';
-    return `GRANT ${privs.join(', ')} ON ${on} TO ${quoteAccount(req.grantee)}${option}`;
+    // The parser refuses GRANT OPTION listed beside ALL PRIVILEGES; beside
+    // data privileges it means WITH GRANT OPTION, so it is always sent as that.
+    const data = privs.filter((p) => p !== 'GRANT OPTION');
+    const option = req.withGrantOption || data.length < privs.length;
+    if (data.length === 0) return `GRANT GRANT OPTION ON ${on} TO ${quoteAccount(req.grantee)}`;
+    return `GRANT ${data.join(', ')} ON ${on} TO ${quoteAccount(req.grantee)}${option ? ' WITH GRANT OPTION' : ''}`;
 }
 
 /**
@@ -221,13 +225,40 @@ export function grantStatement(database: string, req: SQLGrantRequest): string {
  * columns). withGrantOption also revokes GRANT OPTION on the same target.
  */
 export function revokeStatement(database: string, req: SQLGrantRequest): string {
+    return revokeStatements(database, req).join('; ');
+}
+
+/**
+ * The REVOKE statements for req, in the order the SDK sends them. One
+ * statement, except ALL PRIVILEGES with GRANT OPTION: the parser refuses
+ * "REVOKE ALL PRIVILEGES ON ..." and any list beside ALL, so that is
+ * "REVOKE ALL ON ..." then "REVOKE GRANT OPTION ON ...".
+ */
+export function revokeStatements(database: string, req: SQLGrantRequest): string[] {
     // The privilege list and the target are built apart and joined once: the
     // composed text is never split again, so a quoted name holding " ON "
     // cannot move the target.
     const { privs, on } = privilegeTarget(database, req);
     // GRANT OPTION alone revokes delegation and keeps the data privileges.
-    if (req.withGrantOption && !req.privileges.includes('GRANT OPTION')) privs.push('GRANT OPTION');
-    return `REVOKE ${privs.join(', ')} ON ${on} FROM ${quoteAccount(req.grantee)}`;
+    const option = req.withGrantOption || privs.includes('GRANT OPTION');
+    const data = privs.filter((p) => p !== 'GRANT OPTION');
+    return splitRevoke(data, option, on, quoteAccount(req.grantee));
+}
+
+/**
+ * The REVOKE statements for data privileges plus, when option is set,
+ * GRANT OPTION: ALL PRIVILEGES and GRANT OPTION go in two statements, any
+ * other list takes GRANT OPTION as one more entry.
+ */
+function splitRevoke(data: string[], option: boolean, on: string, account: string): string[] {
+    const tail = ` ON ${on} FROM ${account}`;
+    if (data.length === 0) return [`REVOKE GRANT OPTION${tail}`];
+    if (data.includes('ALL PRIVILEGES')) {
+        // ALL covers every other data privilege in the list.
+        return option ? [`REVOKE ALL${tail}`, `REVOKE GRANT OPTION${tail}`] : [`REVOKE ALL${tail}`];
+    }
+    if (!option) return [`REVOKE ${data.join(', ')}${tail}`];
+    return [`REVOKE ${[...data, 'GRANT OPTION'].join(', ')}${tail}`];
 }
 
 /**
@@ -236,6 +267,11 @@ export function revokeStatement(database: string, req: SQLGrantRequest): string 
  * `GRANT USAGE ON *.*`, which only says the account exists).
  */
 export function revokeStatementForGrant(line: string): string | null {
+    return revokeStatementsForGrant(line)?.join('; ') ?? null;
+}
+
+/** The REVOKE statements that remove one SHOW GRANTS line, in send order; null when the line names nothing to revoke. */
+export function revokeStatementsForGrant(line: string): string[] | null {
     const text = line.trim();
     if (!text.startsWith('GRANT ')) return null;
     // The privilege list ends at the first ON outside a quoted identifier: a
@@ -248,10 +284,9 @@ export function revokeStatementForGrant(line: string): string | null {
     const m = GRANT_TAIL.exec(text.slice(at + ' ON '.length));
     if (!m) return null;
     const [, on, account, option] = m;
-    const privs = privsRaw === 'USAGE' ? [] : [privsRaw];
-    if (option) privs.push('GRANT OPTION');
-    if (privs.length === 0 || on === '*.*') return null;
-    return `REVOKE ${privs.join(', ')} ON ${on} FROM ${account}`;
+    const data = privsRaw === 'USAGE' ? [] : [privsRaw];
+    if ((data.length === 0 && !option) || on === '*.*') return null;
+    return splitRevoke(data, Boolean(option), on, account);
 }
 
 
@@ -292,12 +327,12 @@ export function sqlSchemaMethods(
             await query(grantStatement(database, req), database);
         },
         revoke: async (database, req) => {
-            await query(revokeStatement(database, req), database);
+            for (const stmt of revokeStatements(database, req)) await query(stmt, database);
         },
         revokeGrant: async (database, grantLine) => {
-            const stmt = revokeStatementForGrant(grantLine);
-            if (stmt === null) throw new SQLGrantRequestError(`nothing to revoke in "${grantLine}"`);
-            await query(stmt, database);
+            const stmts = revokeStatementsForGrant(grantLine);
+            if (stmts === null) throw new SQLGrantRequestError(`nothing to revoke in "${grantLine}"`);
+            for (const stmt of stmts) await query(stmt, database);
         },
     };
 }
