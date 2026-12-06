@@ -37,6 +37,9 @@
   let enrolLabel = $state("");
   let enrolCredential = $state("");
   let enrolError = $state("");
+  // Identity of the open enrol form: opening it or switching users starts a
+  // new one, and a submission from an older one is dropped.
+  let enrolSession = 0;
 
   let relabelValue = $state("");
   let relabelError = $state("");
@@ -163,6 +166,7 @@
   function selectUser(id: string): void {
     if (id === userId) return;
     userId = id;
+    enrolSession += 1;
     // The previous user's records leave the table at once, before the new
     // list arrives, so no row of theirs can be opened under this user.
     factors = [];
@@ -173,6 +177,7 @@
   }
 
   function openEnrol(): void {
+    enrolSession += 1;
     enrolType = "mtls";
     enrolLabel = "";
     enrolCredential = "";
@@ -191,33 +196,45 @@
 
   async function enrol(event: SubmitEvent): Promise<void> {
     event.preventDefault();
-    if (userId === "") {
+    // Everything the request sends is pinned here, before the PEM is hashed:
+    // the user selector stays usable while the digest runs, and a switch
+    // must never enrol this certificate for the account switched to.
+    const session = enrolSession;
+    const uid = userId;
+    const name = userName;
+    const type = enrolType;
+    const label = enrolLabel.trim();
+    const text = enrolCredential;
+    if (uid === "") {
       enrolError = "Choose the user to enrol the factor for.";
       return;
     }
-    const credential = await credentialFrom(enrolType, enrolCredential);
+    const credential = await credentialFrom(type, text);
+    // The account or the sheet changed while the certificate was hashed:
+    // this submission no longer describes what is on screen, so drop it.
+    if (session !== enrolSession || uid !== userId || !enrolOpen) return;
     if (credential === null) {
       enrolError =
-        enrolType === "mtls"
-          ? "Paste a PEM certificate, or the base64 SHA-256 of its DER."
-          : "Enter the credential in base64.";
+        type === "mtls" ? "Paste a PEM certificate, or the base64 SHA-256 of its DER." : "Enter the credential in base64.";
       return;
     }
     enrolError = "";
     busy = true;
     try {
       const result = await client.authFactors.add({
-        userId,
-        type: enrolType,
+        userId: uid,
+        type,
         credential,
         createdBy: "admin",
-        ...(enrolLabel.trim() !== "" ? { label: enrolLabel.trim() } : {}),
+        ...(label !== "" ? { label } : {}),
       });
-      showToast("success", `Factor ${factorName(result.factor)} enrolled for ${userName}`);
-      closeSheet();
+      showToast("success", `Factor ${factorName(result.factor)} enrolled for ${name}`);
+      if (session === enrolSession && uid === userId) closeSheet();
       await loadFactors();
     } catch (err: unknown) {
-      enrolError = `The factor was not enrolled: ${errorText(err)}. A credential already bound to another factor is refused; enrol a different one.`;
+      if (session === enrolSession) {
+        enrolError = `The factor was not enrolled: ${errorText(err)}. A credential already bound to another factor is refused; enrol a different one.`;
+      }
       showToast("error", `${errorText(err)}.`);
     } finally {
       busy = false;
@@ -251,10 +268,14 @@
     event.preventDefault();
     const f = detail;
     if (f === null) return;
-    const credential = await credentialFrom(rotateType, rotateCredential);
+    // Pinned before the PEM is hashed, as in enrol: a switch of user or
+    // factor while the digest runs drops this rotation.
+    const type = rotateType;
+    const credential = await credentialFrom(type, rotateCredential);
+    if (detail?.id !== f.id) return;
     if (credential === null) {
       rotateError =
-        rotateType === "mtls"
+        type === "mtls"
           ? "Paste the replacement PEM certificate, or the base64 SHA-256 of its DER."
           : "Enter the replacement credential in base64.";
       return;
@@ -264,7 +285,7 @@
     try {
       const replacement = await client.authFactors.rotate({
         oldFactorId: f.id,
-        newFactor: { type: rotateType, credential, createdBy: "admin", ...(f.label !== "" ? { label: f.label } : {}) },
+        newFactor: { type, credential, createdBy: "admin", ...(f.label !== "" ? { label: f.label } : {}) },
       });
       showToast("success", `Factor ${factorName(f)} rotated; ${replacement.id} replaces it`);
       closeSheet();
