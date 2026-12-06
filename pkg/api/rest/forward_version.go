@@ -86,11 +86,22 @@ func checkForwardVersions(r *http.Request) error {
 func writeForwardVersionRefusal(w http.ResponseWriter, err error) {
 	var wireErr *clusterkeys.WireVersionError
 	if errors.As(err, &wireErr) {
-		w.Header().Set("Upgrade", forward.WireVersion)
-		writeErrorJSON(w, http.StatusUpgradeRequired, err)
+		writeWireVersionRefusal(w, err)
 		return
 	}
-	writeErrorJSON(w, http.StatusConflict, err)
+	// Anything else, a *release.GapError among them, goes through
+	// pkg/api/errclass: a release gap is FailedPrecondition, 409.
+	writeErrorJSON(w, mapHTTPError(err), err)
+}
+
+// writeWireVersionRefusal answers a forward with no common wire version:
+// 426 Upgrade Required with the Upgrade header naming this node's
+// forwarding wire version, the replica-forwarding contract of
+// docs/rolling-upgrades/engineering.md. err carries the
+// *clusterkeys.WireVersionError; no errclass class answers 426.
+func writeWireVersionRefusal(w http.ResponseWriter, err error) {
+	w.Header().Set("Upgrade", forward.WireVersion)
+	writeErrorJSON(w, http.StatusUpgradeRequired, err)
 }
 
 // setForwardVersions stamps a forward with this node's release and wire
