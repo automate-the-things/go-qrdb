@@ -98,6 +98,35 @@ describe('RestClient authFactors', () => {
         expect(got).toEqual({ factor: sdkFactor, factorSetVersion: 4 });
     });
 
+    it('add() keeps a numeric-looking metadata user_id a string', async () => {
+        const client = await connectedRest();
+        const calls = installRawFetch(`{"factor":${restFactor},"factor_set_version":4}`);
+        await client.authFactors.add({
+            userId: BIG,
+            type: 'mtls',
+            credential: 'AQI=',
+            metadata: { user_id: '123', note: '"user_id":"9"' },
+        });
+        const body = calls[0]!.body!;
+        expect(body).toContain(`"user_id":${BIG}`);
+        expect(body).toContain('"metadata":{"user_id":"123"');
+        const parsed = JSON.parse(body) as { metadata: Record<string, unknown> };
+        expect(parsed.metadata).toEqual({ user_id: '123', note: '"user_id":"9"' });
+    });
+
+    it('rotate() keeps a numeric-looking metadata user_id a string', async () => {
+        const client = await connectedRest();
+        const calls = installRawFetch(`{"new_factor":${restFactor}}`);
+        await client.authFactors.rotate({
+            oldFactorId: 'f0',
+            newFactor: { userId: BIG, type: 'mtls', credential: 'AQI=', metadata: { user_id: '123' } },
+        });
+        const body = calls[0]!.body!;
+        expect(body).toContain(`"new_factor":{"user_id":${BIG},`);
+        expect(body).toContain('"metadata":{"user_id":"123"}');
+        expect(body).toContain('"old_factor_id":"f0"');
+    });
+
     it('list() sends the user id unrounded and keeps it a string in each factor', async () => {
         const client = await connectedRest();
         const calls = installRawFetch(`{"factors":[${restFactor}],"total":1,"factor_set_version":4}`);
