@@ -959,6 +959,16 @@ func (e *MVCCEngine) LookupAt(_ context.Context, r storage.Reader, rev int64, qu
 		if err != nil {
 			return nil, err
 		}
+		// The index is in memory, so the search reads nothing through r and
+		// a sealed store would not refuse it. Reading the namespace record
+		// through r after the search admits the answer through the store's
+		// seal gate: a barrier that sealed before or during the search
+		// refuses this read, and the hits are dropped, so a cached index
+		// never answers past the seal (a sealed encrypted store fails the
+		// decrypt; a tenant-barrier memory store's gate refuses the read).
+		if _, err := readNamespaceRecord(r, q.Namespace); err != nil {
+			return nil, err
+		}
 		results := make([]service.VectorSearchHit, len(hits))
 		for i, h := range hits {
 			results[i] = service.VectorSearchHit{ID: h.ID, Distance: h.Distance}

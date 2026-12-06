@@ -95,3 +95,67 @@ func TestLocalBindingFactory_BarrierTenantSealFailsCachedVectorSearch(t *testing
 		})
 	}
 }
+
+// TestLocalBindingFactory_SealBetweenNamespaceReadAndIndexSearch: the vector
+// service reads the namespace and then issues a separate VectorSearchQuery,
+// which a LocalBackend hands straight to the engine's in-memory index. A
+// barrier that seals between the two reads must refuse the second one: the
+// engine admits the index answer through the binding store's seal gate, so
+// no cached ID or distance is served past the seal (Codex round 9, P1
+// mvcc_engine.go:958).
+func TestLocalBindingFactory_SealBetweenNamespaceReadAndIndexSearch(t *testing.T) {
+	ctx := context.Background()
+	query := service.VectorSearchQuery{Namespace: "ns", Query: []float32{1, 0}, K: 2}
+	for _, b := range []database.BackendType{database.BackendFile, database.BackendMemory, database.BackendPebble} {
+		t.Run(string(b), func(t *testing.T) {
+			dir := t.TempDir()
+			reg, tb := newRegisteredTenantBarrier(t)
+			mgr := newBarrierTenantManager(t, dir, atrest.New(newUnsealedBarrier(t)),
+				lifecycle.TenantBarrierEncryptorLookup(func() *seal.BarrierRegistry { return reg }))
+			defer func() { _ = mgr.Close() }()
+			db, err := mgr.Create(database.DatabaseConfig{TenantID: bindingTenant, Name: "vault", Backend: b})
+			if err != nil {
+				t.Fatalf("Create: %v", err)
+			}
+			m := materialized(t, db)
+			vec := m.Vector()
+			if _, err := vec.CreateNamespace(ctx, &service.CreateNamespaceRequest{Namespace: "ns", Dimension: 2, DistanceMetric: "COSINE"}); err != nil {
+				t.Fatalf("CreateNamespace: %v", err)
+			}
+			if _, err := vec.UpsertVector(ctx, &service.UpsertVectorRequest{Namespace: "ns", ID: 1, Vector: []float32{1, 0}}); err != nil {
+				t.Fatalf("UpsertVector: %v", err)
+			}
+			host := m.Host()
+			// The engine stores the namespace under the service's host name
+			// for it; take that name from the engine's own list.
+			list, err := host.SyncRead(ctx, m.ShardID(), service.VectorNamespaceListQuery{})
+			if err != nil {
+				t.Fatalf("VectorNamespaceListQuery: %v", err)
+			}
+			names, _ := list.([]service.VectorNamespaceAnswer)
+			if len(names) != 1 {
+				t.Fatalf("VectorNamespaceListQuery = %+v, want one namespace", list)
+			}
+			query.Namespace = names[0].Namespace
+			got, err := host.SyncRead(ctx, m.ShardID(), query)
+			if err != nil {
+				t.Fatalf("VectorSearchQuery before the seal: %v", err)
+			}
+			if hits, _ := got.([]service.VectorSearchHit); len(hits) == 0 || hits[0].ID != 1 {
+				t.Fatalf("VectorSearchQuery before the seal = %+v, want id 1", got)
+			}
+
+			// The barrier seals between the namespace read and the index read.
+			if err := tb.Seal(); err != nil {
+				t.Fatalf("Seal: %v", err)
+			}
+			got, err = host.SyncRead(ctx, m.ShardID(), query)
+			if err == nil {
+				t.Fatalf("VectorSearchQuery after the seal = %+v, nil; want the seal's refusal", got)
+			}
+			if hits, _ := got.([]service.VectorSearchHit); len(hits) != 0 {
+				t.Fatalf("a sealed binding's index served vector IDs %+v", hits)
+			}
+		})
+	}
+}
