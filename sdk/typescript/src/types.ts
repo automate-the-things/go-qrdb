@@ -3150,6 +3150,84 @@ export interface SQLQueryResult {
     readonly duration: string;
 }
 
+/** One table or view of a database, from SHOW FULL TABLES. */
+export interface SQLTableInfo {
+    /** Table name. */
+    readonly name: string;
+    /** Table type as the engine reports it: "BASE TABLE" or "VIEW". */
+    readonly type: string;
+}
+
+/** One column of a table, from SHOW COLUMNS. */
+export interface SQLColumnInfo {
+    /** Column name. */
+    readonly name: string;
+    /** Declared SQL type, e.g. "varchar(255)". */
+    readonly type: string;
+    /** Whether the column accepts NULL. */
+    readonly nullable: boolean;
+    /** Key membership: "PRI", "UNI", "MUL" or "". */
+    readonly key: string;
+    /** Default value as text, or null when there is none. */
+    readonly default: string | null;
+    /** Extra attributes, e.g. "auto_increment". */
+    readonly extra: string;
+}
+
+/** One index of a table, from SHOW INDEX (one entry per index). */
+export interface SQLIndexInfo {
+    /** Index name ("PRIMARY" for the primary key). */
+    readonly name: string;
+    /** Whether the index enforces uniqueness. */
+    readonly unique: boolean;
+    /** Index type as the engine reports it, e.g. "BTREE". */
+    readonly type: string;
+    /** Indexed columns in key order. */
+    readonly columns: readonly string[];
+}
+
+/** A table's columns and indexes. */
+export interface SQLTableSchema {
+    /** Table name. */
+    readonly name: string;
+    /** Columns in declaration order. */
+    readonly columns: readonly SQLColumnInfo[];
+    /** Indexes, the primary key included. */
+    readonly indexes: readonly SQLIndexInfo[];
+}
+
+/** A privilege qrdb's SQL privilege catalog can store. */
+export type SQLPrivilege =
+    | 'SELECT'
+    | 'INSERT'
+    | 'UPDATE'
+    | 'DELETE'
+    | 'CREATE'
+    | 'DROP'
+    | 'ALTER'
+    | 'INDEX'
+    | 'REFERENCES'
+    | 'GRANT OPTION'
+    | 'ALL PRIVILEGES'
+    | 'USAGE';
+
+/**
+ * A GRANT or REVOKE on one database, one of its tables, or columns of a
+ * table. The grantee is a qrdb account name (accounts have no host).
+ */
+export interface SQLGrantRequest {
+    /** qrdb account name. */
+    readonly grantee: string;
+    /** Privileges to grant or revoke. */
+    readonly privileges: readonly SQLPrivilege[];
+    /** Table name; omitted for the whole database. */
+    readonly table?: string;
+    /** Columns for column-level privileges; needs a table. */
+    readonly columns?: readonly string[];
+    /** GRANT: add WITH GRANT OPTION. REVOKE: also revoke GRANT OPTION. */
+    readonly withGrantOption?: boolean;
+}
+
 // ---------------------------------------------------------------------------
 // Collection management types
 // ---------------------------------------------------------------------------

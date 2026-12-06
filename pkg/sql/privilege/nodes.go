@@ -290,7 +290,9 @@ func resolvePrivilegeService(ctx *sqle.Context, registry service.Registry, datab
 // granteeDisplay renders a canonical grantee in MySQL's quoted account
 // notation, which is the form SHOW GRANTS emits and GRANT accepts back.
 func granteeDisplay(grantee string) string {
-	return "`" + granteeName(grantee) + "`@`" + anyHost + "`"
+	// The name is quoted like any identifier: an embedded backtick is
+	// doubled, so a SHOW GRANTS line parsed back names this one account.
+	return quoteIdent(granteeName(grantee)) + "@" + quoteIdent(anyHost)
 }
 
 // renderGrants produces MySQL's SHOW GRANTS output for one record.
