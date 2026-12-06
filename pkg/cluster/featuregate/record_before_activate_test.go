@@ -158,6 +158,21 @@ func peersRecordedKV(t *testing.T) *memKV {
 	return kv
 }
 
+// markTold writes what a signing member records when its enrolment reply
+// tells the joiner id of the activated features fs (every supported
+// feature when fs is empty).
+func markTold(t *testing.T, kv ActivationKV, id uint64, fs ...feature.Feature) {
+	t.Helper()
+	if len(fs) == 0 {
+		fs = supported
+	}
+	for _, f := range fs {
+		if _, err := kv.PutIfAbsent(context.Background(), toldKey(f, id), nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // withSystemMemberN4 adds node 4 ("n4:7000") to m's system shard as a
 // committed replica, so a data-shard admission test can name a member that
 // advertises nothing (an unannounced non-member is refused outright).

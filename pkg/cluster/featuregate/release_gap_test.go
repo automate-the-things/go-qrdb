@@ -151,6 +151,7 @@ func TestAdmitReplica_PreMembershipCandidatesDoNotBlockEachOther(t *testing.T) {
 	store.advertiseRelease(t, 3, "n3:7000", "0.59.0-alpha")
 	store.advertiseRelease(t, 4, "n4:7000", "0.58.0-alpha")
 	store.advertiseRelease(t, 5, "n5:7000", "0.60.0-alpha")
+	markTold(t, kv, 5)
 	g := newGate(t, threeNodes())
 	require.NoError(t, g.Start(context.Background(), kv, store))
 

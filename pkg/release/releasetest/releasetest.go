@@ -39,6 +39,5 @@ func Set(v string) (restore func()) {
 	if !isTestBinary() {
 		panic("releasetest: Set called outside a test binary")
 	}
-	old := overridestore.Release.Swap(&v)
-	return func() { overridestore.Release.Store(old) }
+	return overridestore.Install(v)
 }

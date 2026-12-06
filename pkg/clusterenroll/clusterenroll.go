@@ -59,6 +59,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/spiffe"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/clustertls"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/util/securefile"
 )
 
@@ -817,6 +818,8 @@ func joinCSRWithApprovalRetry(ctx context.Context, opts *Options, csrDER []byte,
 				Token:         opts.Bootstrap.JoinToken,
 				ReplicaID:     opts.ReplicaID,
 				Features:      featuregate.SupportedNames(),
+
+				RecordActivated: func(activated []string) error { return recordJoinActivations(opts.DataDir, activated) },
 			}, csrDER, nodeURI)
 		} else {
 			logger.Info("joining existing cluster via member-side CSR (SPKI/Direct)",
@@ -827,6 +830,8 @@ func joinCSRWithApprovalRetry(ctx context.Context, opts *Options, csrDER []byte,
 				Token:     opts.Bootstrap.JoinToken,
 				ReplicaID: opts.ReplicaID,
 				Features:  featuregate.SupportedNames(),
+
+				RecordActivated: func(activated []string) error { return recordJoinActivations(opts.DataDir, activated) },
 			}, csrDER, nodeURI)
 		}
 		if err == nil {
@@ -845,6 +850,24 @@ func joinCSRWithApprovalRetry(ctx context.Context, opts *Options, csrDER []byte,
 		case <-time.After(opts.Bootstrap.joinApprovalPollInterval()):
 		}
 	}
+}
+
+// recordJoinActivations writes the features the signing member reported
+// activated (JoinResponse.Activated) to the joiner's activation ledger in
+// dataDir before Join persists any material. A node added after an
+// activation therefore never starts a shard -- and never replays an entry
+// that needs the feature -- without a ledger naming it, even if it crashes
+// before its feature gate first runs: featuregate.CheckLedger then refuses
+// a binary that lacks the feature before replay.
+func recordJoinActivations(dataDir string, activated []string) error {
+	if len(activated) == 0 {
+		return nil
+	}
+	features := make([]feature.Feature, 0, len(activated))
+	for _, name := range activated {
+		features = append(features, feature.Feature(name))
+	}
+	return featuregate.RecordActivated(dataDir, features...)
 }
 
 // verifyJoinedLeaf proves the leaf a signing member returned is the one

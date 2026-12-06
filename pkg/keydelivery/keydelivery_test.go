@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/release"
+	"github.com/jeremyhahn/go-qrdb/pkg/release/releasetest"
 )
 
 func mustP256(t *testing.T) *ecdsa.PrivateKey {
@@ -201,7 +202,7 @@ func TestOpen_TamperedIssuedAtWithinWindow(t *testing.T) {
 // sender's release (pkg/release.Version), the version the receiving
 // transport checks for adjacency (SPEC rolling upgrades, clause (2)).
 func TestSeal_AnnouncesTheRelease(t *testing.T) {
-	t.Cleanup(release.SetForTesting("0.59.0-alpha"))
+	t.Cleanup(releasetest.Set("0.59.0-alpha"))
 	recip := mustP256(t)
 	env, err := Seal(&recip.PublicKey, goodMeta(), []byte("secret-key-material-bytes-32byte"))
 	if err != nil {
@@ -215,7 +216,7 @@ func TestSeal_AnnouncesTheRelease(t *testing.T) {
 // TestOpen_RewrittenReleaseFailsDecrypt pins that the announced release is
 // bound into the HPKE info: a peer that rewrites it makes Open fail closed.
 func TestOpen_RewrittenReleaseFailsDecrypt(t *testing.T) {
-	t.Cleanup(release.SetForTesting("0.59.0-alpha"))
+	t.Cleanup(releasetest.Set("0.59.0-alpha"))
 	recip := mustP256(t)
 	meta := goodMeta()
 	env, err := Seal(&recip.PublicKey, meta, []byte("secret-key-material-bytes-32byte"))
