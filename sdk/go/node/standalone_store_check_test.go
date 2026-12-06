@@ -27,6 +27,7 @@ import (
 	"github.com/cockroachdb/pebble/v2/vfs"
 	"github.com/stretchr/testify/require"
 
+	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/filesys"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
@@ -185,4 +186,50 @@ func TestNewStandaloneNode_InMemoryPebbleFactory_CredentialSurvivesRestart(t *te
 	buf, err := n2.credCoreSvc.RetrieveCredentialBuffer(ctx, "db-password")
 	require.NoError(t, err, "the credential did not survive a restart over an in-memory Pebble factory store")
 	buf.Destroy()
+}
+
+// A sealed node whose factory store held its credentials, and whose factory
+// now wraps that same durable Pebble store in a type the node cannot name,
+// keeps the data plane as its credential store: the credentials it holds stay
+// visible and a new one lands beside them, not in the seal barrier (Codex P1
+// #2 on #1980).
+func TestNewStandaloneNode_UnprovenFactoryStoreHoldingCredentials_KeepsTheBinding(t *testing.T) {
+	const passphrase = "p1-2-passphrase"
+	ctx := context.Background()
+	cfg := sealedStandaloneConfig(t, t.TempDir())
+	cfg.Storage.Backend = string(database.BackendPebble)
+	boot := func(wrap bool) *Node {
+		t.Helper()
+		n, err := NewStandaloneNode(ctx, cfg, nil,
+			WithSealPassphrase([]byte(passphrase)),
+			WithStorageFactory(func(dir string, _ filesys.FS) (storage.Storage, error) {
+				stg, err := lifecycle.NewLocalStorage(database.BackendPebble, dir, nil, qrdbconfig.StorageConfig{})
+				if err != nil || !wrap {
+					return stg, err
+				}
+				return &opaqueStorage{Storage: stg}, nil
+			}))
+		require.NoError(t, err)
+		require.False(t, n.IsSealed(), "the test needs an auto-unsealed node")
+		return n
+	}
+	inBarrier := func(n *Node, name string) bool {
+		t.Helper()
+		keys, err := n.barrier.Load().List(ctx, "")
+		require.NoError(t, err)
+		return slices.ContainsFunc(keys, func(k string) bool { return strings.Contains(k, name) })
+	}
+
+	n1 := boot(false)
+	require.NoError(t, n1.credCoreSvc.StoreCredential(ctx, "db-password", []byte("v1-secret")))
+	require.False(t, inBarrier(n1, "db-password"), "a proven Pebble factory store holds the credentials")
+	require.NoError(t, n1.Close())
+
+	n2 := boot(true)
+	defer func() { _ = n2.Close() }()
+	buf, err := n2.credCoreSvc.RetrieveCredentialBuffer(ctx, "db-password")
+	require.NoError(t, err, "the credential the factory store holds is hidden once the factory wraps it")
+	buf.Destroy()
+	require.NoError(t, n2.credCoreSvc.StoreCredential(ctx, "api-token", []byte("v1-token")))
+	require.False(t, inBarrier(n2, "api-token"), "a new credential went to the seal barrier, not the store holding the others")
 }
