@@ -380,6 +380,21 @@ func TenantShardSources(ctx context.Context, reg *TenantHostRegistry, existing [
 			Shard:   NewTenantShardUnit(reg, id),
 			Created: created,
 		}
+		if hooks.PrefixTenant != nil && hooks.PrefixTenant(id) {
+			// No home store, tenant host or barrier: the unit is the
+			// tenant's records in the shared store and its catalog
+			// record, carried whole (no Databases, so a database
+			// selection of it is refused rather than partial).
+			if hooks.SharedStore == nil {
+				return src, &TenantHostError{TenantID: id, Op: "shared store", Err: ErrTenantHostUnavailable}
+			}
+			src.Unit.SharedStore = true
+			src.Shard = sharedStorePart{store: hooks.SharedStore, tenantID: id, watermark: hooks.SharedWatermark, written: new([][]byte), catalog: true}
+			if hooks.Records != nil {
+				src.Catalog = tenantUnitCatalog{records: hooks.Records, tenantID: id}
+			}
+			return src, nil
+		}
 		if shared {
 			src.Shard = sharedStorePart{store: hooks.SharedStore, tenantID: id, watermark: hooks.SharedWatermark, written: new([][]byte)}
 		}
@@ -427,7 +442,7 @@ func TenantShardSources(ctx context.Context, reg *TenantHostRegistry, existing [
 		// volume-isolated; a barrier-isolated tenant's live in the shared
 		// system store under its namespace prefixes.
 		shared := false
-		if hooks.SharedStore != nil {
+		if hooks.SharedStore != nil && (hooks.PrefixTenant == nil || !hooks.PrefixTenant(id)) {
 			volume, err := reg.HostsTenant(ctx, id)
 			if err != nil {
 				return nil, &TenantHostError{TenantID: id, Op: "isolation", Err: err}
@@ -557,6 +572,12 @@ type TenantUnitHooks struct {
 	// phase imported (the catalog lives in the system store). Nil outside
 	// a boot restore, so an online restore refuses any record it meets.
 	BootImported func(tenantID string) bool
+	// PrefixTenant reports whether tenantID is a prefix tenant: it has no
+	// barrier, home store or tenant host, so its unit is its records in
+	// SharedStore (its namespaces and its databases' catalog records) and
+	// its catalog record, captured and restored whole. Nil treats every
+	// tenant as isolated.
+	PrefixTenant func(tenantID string) bool
 }
 
 // HomeCatalogKey is the key a tenant database's catalog record is stored

@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"sort"
 	"sync"
@@ -57,6 +58,9 @@ type StandaloneUnits struct {
 	// isolation, when the catalog provides it, tells a strict-isolation
 	// tenant apart: its unit is held under its own barrier key (DS-11434).
 	isolation TenantIsolationLookup
+	// inventory, when the catalog provides it, is the durable tenant list
+	// a full backup covers (TenantCatalogInventory).
+	inventory TenantCatalogInventory
 	// restoring holds the tenants a boot restore brings back: absent from
 	// the node when the restore began, so each is a tenant the restore
 	// creates (and discards on failure) even when the restored system
@@ -202,6 +206,95 @@ func (u *StandaloneUnits) AttachCatalog(records TenantCatalogRecords) {
 	defer u.mu.Unlock()
 	u.records = records
 	u.isolation, _ = records.(TenantIsolationLookup)
+	u.inventory, _ = records.(TenantCatalogInventory)
+}
+
+// TenantCatalogInventory lists the durable tenant catalog: the inventory a
+// full backup covers. A prefix tenant has no barrier, and an isolated
+// tenant whose pool did not open this boot has no registered barrier, so
+// the barrier registry alone is not the node's tenant set (#1777).
+type TenantCatalogInventory interface {
+	ListTenants(ctx context.Context) ([]tenant.TenantInfo, error)
+}
+
+// The standalone tenant service is the catalog AttachCatalog takes; it must
+// stay a TenantCatalogInventory, or a full backup would miss tenants.
+var _ TenantCatalogInventory = (*tenant.TenantService)(nil)
+
+// tenantInventory is the node's tenant set for Sources: every registered
+// barrier tenant and every tenant in the durable catalog except those a
+// boot restore brings back (absent from preexisting), with the prefix
+// tenants among them, and the namespace prefixes of all of them, which
+// the system unit leaves to their units. A catalogued isolated tenant
+// whose barrier is not registered, or whose store this node refuses, is
+// an error: a backup without its data would not be a full one.
+func tenantInventory(ctx context.Context, barriers *seal.BarrierRegistry, inventory TenantCatalogInventory, preexisting map[string]bool, create []service.BackupUnit) (existing []string, prefix map[string]bool, exclude [][]byte, err error) {
+	prefix = map[string]bool{}
+	seen := map[string]bool{}
+	owned := map[string]bool{}
+	own := func(id string) {
+		if !owned[id] {
+			owned[id] = true
+			exclude = append(exclude, TenantStorePrefixes(id)...)
+		}
+	}
+	for _, id := range barriers.ListTenants() {
+		if id == tenantid.System {
+			continue
+		}
+		own(id)
+		if preexisting != nil && !preexisting[id] {
+			// Registered by the restored system unit's catalog during
+			// this boot restore: the restore creates it.
+			continue
+		}
+		seen[id] = true
+		existing = append(existing, id)
+	}
+	if inventory != nil {
+		infos, lerr := inventory.ListTenants(ctx)
+		if lerr != nil {
+			return nil, nil, nil, &TenantHostError{TenantID: tenantid.System, Op: "list tenants", Err: lerr}
+		}
+		for i := range infos {
+			info := &infos[i]
+			if info.ID == "" || info.ID == tenantid.System {
+				continue
+			}
+			isPrefix := info.EffectiveIsolationType() == tenant.IsolationPrefix
+			own(info.ID)
+			if isPrefix {
+				prefix[info.ID] = true
+				exclude = append(exclude, PrefixTenantCatalogPrefix(info.ID))
+			}
+			if seen[info.ID] || (preexisting != nil && !preexisting[info.ID]) {
+				continue
+			}
+			if info.Refusal != nil {
+				return nil, nil, nil, &TenantHostError{TenantID: info.ID, Op: "catalog", Err: info.Refusal}
+			}
+			if !isPrefix {
+				// Isolated, catalogued, and no barrier registered: its
+				// pool or barrier did not come up on this boot.
+				return nil, nil, nil, &TenantHostError{TenantID: info.ID, Op: "barrier", Err: ErrTenantHostUnavailable}
+			}
+			seen[info.ID] = true
+			existing = append(existing, info.ID)
+		}
+	}
+	// A tenant a restore creates takes the isolation its backed-up record
+	// names: a prefix tenant gets no barrier.
+	for _, c := range create {
+		if c.Kind != service.BackupUnitTenant || seen[c.TenantID] {
+			continue
+		}
+		var info tenant.TenantInfo
+		if json.Unmarshal(c.Record, &info) == nil && info.ID == c.TenantID && info.EffectiveIsolationType() == tenant.IsolationPrefix {
+			prefix[c.TenantID] = true
+		}
+	}
+	sort.Strings(existing)
+	return existing, prefix, exclude, nil
 }
 
 // TenantIsolationLookup resolves a tenant's effective isolation policy:
@@ -387,6 +480,7 @@ func systemWatermark(fencer BackupFencer) *service.StandaloneStoreWatermark {
 func (u *StandaloneUnits) Sources(ctx context.Context, create []service.BackupUnit) ([]service.StandaloneUnitSource, error) {
 	u.mu.RLock()
 	system, barriers, hosts, records := u.system, u.barriers, u.hosts, u.records
+	inventory := u.inventory
 	fencer := u.fencer
 	databases, list, dedicated := u.databases, u.listDatabases, u.listDedicated
 	vectors := u.listVectors
@@ -401,15 +495,19 @@ func (u *StandaloneUnits) Sources(ctx context.Context, create []service.BackupUn
 	u.mu.RUnlock()
 
 	var out []service.StandaloneUnitSource
-	// Every tenant registered on the node has a unit of its own, which
-	// carries whatever of it sits in the system store (a barrier-isolated
-	// tenant's databases), so the system unit leaves those prefixes out.
+	// Every tenant on the node -- each registered barrier tenant and each
+	// tenant in the durable catalog -- has a unit of its own, which carries
+	// whatever of it sits in the system store (a barrier-isolated tenant's
+	// databases, a prefix tenant's databases and their catalog records),
+	// so the system unit leaves those prefixes out.
 	var tenantPrefixes [][]byte
+	var existing []string
+	var prefix map[string]bool
 	if barriers != nil {
-		for _, id := range barriers.ListTenants() {
-			if id != tenantid.System {
-				tenantPrefixes = append(tenantPrefixes, TenantStorePrefixes(id)...)
-			}
+		var err error
+		existing, prefix, tenantPrefixes, err = tenantInventory(ctx, barriers, inventory, preexisting, create)
+		if err != nil {
+			return nil, err
 		}
 	}
 	if system != nil {
@@ -473,20 +571,17 @@ func (u *StandaloneUnits) Sources(ctx context.Context, create []service.BackupUn
 	if barriers == nil {
 		return out, nil
 	}
-	var existing []string
-	for _, id := range barriers.ListTenants() {
-		if id == tenantid.System {
-			continue
-		}
-		if preexisting != nil && !preexisting[id] {
-			// Registered by the restored system unit's catalog during
-			// this boot restore: the restore creates it.
-			continue
-		}
-		existing = append(existing, id)
-	}
-	sort.Strings(existing)
 	hooks := StandaloneTenantHooks(barriers, hosts)
+	hooks.PrefixTenant = func(id string) bool { return prefix[id] }
+	// A prefix tenant a restore creates is provisioned by nothing but its
+	// imported records and catalog record: there is no barrier to discard.
+	discard := hooks.Discard
+	hooks.Discard = func(ctx context.Context, id string) error {
+		if prefix[id] {
+			return nil
+		}
+		return discard(ctx, id)
+	}
 	hooks.Databases = list
 	hooks.Records = records
 	hooks.Open = open
@@ -501,6 +596,15 @@ func (u *StandaloneUnits) Sources(ctx context.Context, create []service.BackupUn
 	hooks.Create = func(ctx context.Context, u service.BackupUnit) error {
 		id := u.TenantID
 		refuse := &service.RestoreTargetNotEmptyError{Unit: service.BackupUnit{Kind: service.BackupUnitTenant, TenantID: id}.Name()}
+		if prefix[id] {
+			// A prefix tenant has no barrier to register: the id is
+			// unclaimed (tenantIDUnclaimed checked the catalog and the
+			// shared store), and the import writes its records.
+			if _, err := barriers.GetTenant(id); err == nil {
+				return refuse
+			}
+			return nil
+		}
 		if _, err := barriers.GetTenant(id); err == nil {
 			// Only a boot restore's own system phase registers a tenant
 			// the restore then creates (preexisting omits it). Any other
