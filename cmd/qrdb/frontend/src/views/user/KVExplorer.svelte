@@ -484,6 +484,12 @@
     } catch (err: unknown) {
       if (!isCurrentScope(gen)) return false;
       const msg = err instanceof Error ? err.message : String(err);
+      // REST raises KeyNotFoundError ("key not found"); the Wails runtime
+      // rejects with the Go error's string: both name a missing key.
+      if (/\bnot found\b/i.test(msg)) {
+        showToast("warning", `Key "${key}" does not exist.`);
+        return false;
+      }
       showToast("error", `Reading "${key}" (${readConsistency}) failed: ${msg}`);
       return false;
     }
@@ -496,25 +502,16 @@
     if (await openKey(key)) showToast("success", `Read "${key}" at ${readConsistency} consistency`);
   }
 
-  /** "Go to key": checks the key exists, then opens it. */
+  /**
+   * "Go to key": opens the key with one read at the chosen consistency. A
+   * missing key is reported from that read; there is no separate exists
+   * preflight, which would read at the default (linearizable) level and
+   * fail an eventual read whenever quorum is unavailable.
+   */
   async function goToKey(): Promise<void> {
     const key = gotoKeyInput.trim();
     if (key === "") {
       showToast("warning", "Enter a key.");
-      return;
-    }
-    const gen = scopeGeneration;
-    const readClient = client;
-    try {
-      const exists = await readClient.kv.exists(key);
-      if (!isCurrentScope(gen)) return;
-      if (!exists) {
-        showToast("warning", `Key "${key}" does not exist.`);
-        return;
-      }
-    } catch (err: unknown) {
-      if (!isCurrentScope(gen)) return;
-      showToast("error", err instanceof Error ? err.message : String(err));
       return;
     }
     await openKey(key);
@@ -821,8 +818,13 @@
     loading = false;
   }
 
+  /**
+   * Opens a clicked row. A live row is read again with kv.get at the chosen
+   * consistency (the listing's value may be stale, or read at another
+   * level); a historical row keeps the value of the revision it was listed at.
+   */
   function handleRowClick(event: RowClickEvent<KVEntry>): void {
-    if (keysOnly && !isHistorical) {
+    if (!isHistorical) {
       void openKey(event.row.key);
     } else {
       void selectEntry(event.row);
