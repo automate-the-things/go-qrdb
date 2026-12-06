@@ -793,6 +793,65 @@ func TestManager_FailedCreateReleaseClaimFailureIsRetried(t *testing.T) {
 	})
 }
 
+// TestManager_FailedCreateKeepsItsRecordWhenTheReleaseIsUnrecorded covers
+// Codex round 36 P1 #9: a failed create that can neither give its namespace
+// claim back nor record that release in the ledger keeps its catalog record
+// and reports the cleanup failure, so the owner marker never outlives every
+// record of its incarnation. Dropping the kept record releases the namespace.
+func TestManager_FailedCreateKeepsItsRecordWhenTheReleaseIsUnrecorded(t *testing.T) {
+	for _, mode := range []string{"standalone", "raft"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := context.Background()
+			var mgr *database.Manager
+			if mode == "standalone" {
+				mgr = newManager(t, t.TempDir())
+			} else {
+				mgr, _ = clusterManagers(t)
+			}
+			root := filepath.Join(t.TempDir(), "objects")
+			// A file where the release ledger's directory goes: recording
+			// the release fails.
+			ledger := filepath.Join(mgr.DataDir(), "releasing")
+			if err := os.WriteFile(ledger, nil, 0o600); err != nil {
+				t.Fatalf("WriteFile: %v", err)
+			}
+			t.Cleanup(func() { releaseFaultArmed.Store(false) })
+			mgr.SetKeyspaceReclaimer(failUnfenceReclaimer{})
+			releaseFaultArmed.Store(true)
+			_, err := mgr.Create(releaseFaultObjstore(t, "blobs", root))
+			var orphan *database.CatalogOrphanError
+			if !errors.As(err, &orphan) || orphan.Cleanup == nil || !errors.Is(err, errUnfenceFault) {
+				t.Fatalf("Create = %v, want *CatalogOrphanError carrying the cleanup failure", err)
+			}
+			if releaseFaultArmed.Load() {
+				t.Fatal("the claim give-back did not fail; the test fault did not hold")
+			}
+			if !hasOwnerMarker(t, root) {
+				t.Fatal("the failed give-back left no owner marker")
+			}
+			var exists *database.AlreadyExistsError
+			if _, err := mgr.Create(localObjstore("blobs", filepath.Join(t.TempDir(), "again"))); !errors.As(err, &exists) {
+				t.Fatalf("Create over the unreleased claim's name = %v, want *AlreadyExistsError: its record is kept", err)
+			}
+
+			if err := os.Remove(ledger); err != nil {
+				t.Fatalf("Remove: %v", err)
+			}
+			mgr.SetKeyspaceReclaimer(nil)
+			// The next open of the catalog registers the kept record.
+			if err := mgr.OpenAll(ctx); err != nil {
+				t.Fatalf("OpenAll: %v", err)
+			}
+			if err := mgr.Drop(ctx, "blobs"); err != nil {
+				t.Fatalf("Drop of the kept record: %v", err)
+			}
+			if hasOwnerMarker(t, root) {
+				t.Fatal("dropping the kept record left the owner marker")
+			}
+		})
+	}
+}
+
 // TestManager_ReleaseRetryKeepsEntryOfOwnIncarnation: a failed create whose
 // claim give-back and catalog delete both fail leaves its own record live,
 // of the entry's incarnation and not dropping. That record is not a
