@@ -286,6 +286,19 @@ test.describe("Access - Policies", () => {
     expect(after.spec.rules[0]!.name).toBe("read-audit");
   });
 
+  test("says stored policies are documents the server does not enforce", async ({ page }) => {
+    await navigateToPolicies(page);
+    await expect(page.getByTestId("policies-activation-note")).toContainText("Stored policies are not enforced.");
+    await expect(page.getByTestId("policies-activation-note")).toContainText("policy_dir");
+    await abac(page).create(SEED);
+    await page.getByTestId("policies-refresh").click();
+    await page.getByTestId("policies-table").getByText("audit-read").click();
+    await page.getByTestId("policy-delete").click();
+    const confirm = page.getByTestId("policy-delete-confirm");
+    await expect(confirm.getByText("Deleting it does not change enforcement", { exact: false })).toBeVisible();
+    await expect(confirm.getByText("stop applying", { exact: false })).toHaveCount(0);
+  });
+
   test("disables and re-enables a policy from its sheet", async ({ page }) => {
     await navigateToPolicies(page);
     await abac(page).create(SEED);
