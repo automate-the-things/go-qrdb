@@ -159,6 +159,10 @@ type createTenantConfig struct {
 	// default: the cluster floor alone decides the tenant's effective
 	// policy.
 	isolationPolicy TenantIsolationPolicy
+
+	// firstAdmin binds the new tenant's first Admin principal once the
+	// record has committed (WithFirstAdmin); nil binds nothing.
+	firstAdmin FirstAdminBinder
 }
 
 // WithIsolationPolicy opts the new tenant into TenantIsolationPolicyStrict
@@ -1149,6 +1153,17 @@ func (s *TenantService) CreateTenant(ctx context.Context, id, name string, isola
 			s.logger.Error("tenant created but seeding its built-in roles failed; retry with `roles reconcile`",
 				slog.String("tenant_id", id), slog.Any("error", seedErr))
 		}
+	}
+
+	// The create has committed: its hold on the id's acknowledgement is
+	// released before the first admin is bound, so an undo of this create
+	// below acknowledges its own cleanup at once.
+	if unhold != nil {
+		s.reconcileDeferred(ctx, id, unhold())
+		unhold = nil
+	}
+	if err := bindFirstAdmin(ctx, s.logger, cfg.firstAdmin, info, s.UndoCreateTenant); err != nil {
+		return nil, err
 	}
 
 	return info, nil

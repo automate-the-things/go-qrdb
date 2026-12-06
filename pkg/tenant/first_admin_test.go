@@ -1,0 +1,168 @@
+package tenant
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+)
+
+var errBindRefused = errors.New("first admin refused")
+
+// callerKey marks the caller's context, so a test can see the binder runs on
+// it and not on a fresh one.
+type callerKey struct{}
+
+// failingBinder fails to bind, after cancelling the caller's context: the
+// undo must not depend on the caller's deadline.
+func failingBinder(cancel context.CancelFunc, calls *int) FirstAdminBinder {
+	return FirstAdminBinderFunc(func(context.Context, *TenantInfo) error {
+		*calls++
+		if cancel != nil {
+			cancel()
+		}
+		return errBindRefused
+	})
+}
+
+func requireBindError(t *testing.T, err error, id string) {
+	t.Helper()
+	var bindErr *FirstAdminBindError
+	require.True(t, errors.As(err, &bindErr), "CreateTenant = %v, want *FirstAdminBindError", err)
+	assert.Equal(t, id, bindErr.TenantID)
+	assert.ErrorIs(t, err, errBindRefused)
+	assert.NoError(t, bindErr.UndoErr)
+}
+
+func TestCreateTenant_BinderRunsAfterCommitInTenantContext(t *testing.T) {
+	svc, _ := newTestService(t)
+	ctx := context.WithValue(WithTenantID(context.Background(), "caller"), callerKey{}, "the caller")
+
+	var bound *TenantInfo
+	binder := FirstAdminBinderFunc(func(bctx context.Context, info *TenantInfo) error {
+		assert.Equal(t, "acme", FromContext(bctx), "binder context is not re-bound to the new tenant")
+		assert.Equal(t, "the caller", bctx.Value(callerKey{}), "binder context is not the caller's")
+		committed, err := svc.GetTenant(bctx, "acme")
+		require.NoError(t, err, "the tenant record is not committed when the binder runs")
+		assert.Equal(t, "Acme", committed.Name)
+		bound = info
+		return nil
+	})
+
+	info, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, WithFirstAdmin(binder))
+	require.NoError(t, err)
+	require.NotNil(t, bound, "binder never ran")
+	assert.Same(t, info, bound, "binder got a record other than the one CreateTenant returns")
+	assert.Equal(t, "caller", FromContext(ctx), "caller's context changed")
+}
+
+func TestCreateTenant_BindFailureUndoesTheCreate(t *testing.T) {
+	for _, isolation := range []IsolationType{IsolationPrefix, IsolationBarrier} {
+		t.Run(string(isolation), func(t *testing.T) {
+			svc, reg := newTestService(t)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var calls int
+
+			_, err := svc.CreateTenant(ctx, "acme", "Acme", isolation, WithFirstAdmin(failingBinder(cancel, &calls)))
+			requireBindError(t, err, "acme")
+			assert.Equal(t, 1, calls)
+
+			_, err = svc.GetTenant(context.Background(), "acme")
+			assert.ErrorIs(t, err, ErrTenantNotFound, "GetTenant after an undone create")
+			_, err = reg.GetTenant("acme")
+			assert.ErrorIs(t, err, seal.ErrTenantNotFound, "registry GetTenant after an undone create")
+		})
+	}
+}
+
+func TestKVCreateTenant_BindFailureUndoesTheCreate(t *testing.T) {
+	store := kvstore.NewMemoryKVStore()
+	svc, err := NewKVTenantService(store, testLogger())
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var calls int
+
+	_, err = svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, WithFirstAdmin(failingBinder(cancel, &calls)))
+	requireBindError(t, err, "acme")
+	assert.Equal(t, 1, calls)
+	_, err = svc.GetTenant(context.Background(), "acme")
+	assert.ErrorIs(t, err, ErrTenantNotFound, "GetTenant after an undone create")
+
+	// The binder runs on a successful create too, in the new tenant.
+	var boundIn string
+	_, err = svc.CreateTenant(context.Background(), "beta", "Beta", IsolationPrefix,
+		WithFirstAdmin(FirstAdminBinderFunc(func(bctx context.Context, _ *TenantInfo) error {
+			boundIn = FromContext(bctx)
+			return nil
+		})))
+	require.NoError(t, err)
+	assert.Equal(t, "beta", boundIn)
+}
+
+func TestCreateTenant_Raft_BindFailureUndoesTheCreate(t *testing.T) {
+	svc, reg := newRaftService(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var calls int
+
+	_, err := svc.CreateTenant(ctx, "rtenant", "Raft Tenant", IsolationRaft, WithFirstAdmin(failingBinder(cancel, &calls)))
+	requireBindError(t, err, "rtenant")
+	assert.Equal(t, 1, calls)
+
+	_, err = svc.GetTenant(context.Background(), "rtenant")
+	assert.ErrorIs(t, err, ErrTenantNotFound, "GetTenant after an undone create")
+	_, err = reg.GetTenant("rtenant")
+	assert.ErrorIs(t, err, seal.ErrTenantNotFound, "registry GetTenant after an undone create")
+}
+
+func TestCreateTenant_BindFailureIdRetired(t *testing.T) {
+	t.Run("undo gate active", func(t *testing.T) {
+		store := seal.NewMemoryBackend()
+		svc := undoneService(t, store, "node-a")
+		WithUndoCleanupRoster(rosterOf("node-a", "node-b"))(svc)
+		ctx := context.Background()
+		var calls int
+
+		_, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, WithFirstAdmin(failingBinder(nil, &calls)))
+		requireBindError(t, err, "acme")
+		assert.True(t, mustReadTombstone(t, store.Get, "acme").Undone(), "the undone id carries no undone tombstone")
+
+		// Not reused until every node acknowledges the undo.
+		_, err = svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix)
+		var pending *TenantUndoPendingError
+		require.True(t, errors.As(err, &pending), "re-create before every ack = %v", err)
+		assert.Equal(t, []string{"node-b"}, pending.Pending)
+	})
+	t.Run("undo gate not active", func(t *testing.T) {
+		store := seal.NewMemoryBackend()
+		svc, _ := newTestServiceWithStore(t, store)
+		WithTenantUndoGate(func() error { return errUndoInactive })(svc)
+		ctx := context.Background()
+		var calls int
+
+		_, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, WithFirstAdmin(failingBinder(nil, &calls)))
+		requireBindError(t, err, "acme")
+		var deleted *TenantDeletedError
+		_, err = svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix)
+		assert.True(t, errors.As(err, &deleted), "re-create of the retired id = %v", err)
+	})
+	t.Run("kv", func(t *testing.T) {
+		store := kvstore.NewMemoryKVStore()
+		svcI, err := NewKVTenantService(store, testLogger())
+		require.NoError(t, err)
+		svcI.(interface{ SetTenantUndoGate(func() error) }).SetTenantUndoGate(undoActive)
+		ctx := context.Background()
+		var calls int
+
+		_, err = svcI.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, WithFirstAdmin(failingBinder(nil, &calls)))
+		requireBindError(t, err, "acme")
+		assert.True(t, mustReadTombstone(t, store.Get, "acme").Undone(), "the undone id carries no undone tombstone")
+	})
+}

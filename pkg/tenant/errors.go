@@ -795,3 +795,42 @@ func (e *TenantHomeUnavailableError) Error() string {
 func (e *TenantHomeUnavailableError) Unwrap() []error {
 	return []error{ErrTenantSealed, e.Err}
 }
+
+// FirstAdminRequiredError is returned by CreateTenant when the request names
+// no first admin (WithFirstAdmin) and is not exempt (FirstAdminExempt). It is
+// returned before anything is written.
+type FirstAdminRequiredError struct {
+	TenantID string
+}
+
+// Error implements error.
+func (e *FirstAdminRequiredError) Error() string {
+	return "tenant: creating tenant " + strconv.Quote(e.TenantID) + " requires its first admin"
+}
+
+// FirstAdminBindError is returned by CreateTenant when the tenant record
+// committed and binding its first admin failed. The create was undone: the
+// id is retired as for any undone create. Cause is the binder's error;
+// UndoErr is the undo's error, nil when the undo succeeded.
+type FirstAdminBindError struct {
+	TenantID string
+	Cause    error
+	UndoErr  error
+}
+
+// Error implements error.
+func (e *FirstAdminBindError) Error() string {
+	msg := "tenant: binding the first admin of tenant " + strconv.Quote(e.TenantID) + " failed and the create was undone: " + e.Cause.Error()
+	if e.UndoErr != nil {
+		msg += " (undo failed: " + e.UndoErr.Error() + ")"
+	}
+	return msg
+}
+
+// Unwrap returns the binder's error and the undo's error, when there is one.
+func (e *FirstAdminBindError) Unwrap() []error {
+	if e.UndoErr == nil {
+		return []error{e.Cause}
+	}
+	return []error{e.Cause, e.UndoErr}
+}
