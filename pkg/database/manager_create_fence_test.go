@@ -40,6 +40,31 @@ func TestManager_FenceCreatesRefusesCreatesUntilReleased(t *testing.T) {
 	}
 }
 
+// TestManager_FenceCreatesReleasingOneOfTwoHoldersKeepsTheFence: two
+// migrations (say of two Raft tenants) fence creates at once. The first to
+// finish releases its fence -- twice, as release is idempotent -- and a
+// create must still be refused while the second migration holds its fence,
+// or it could land after that migration enumerated the stores and stay
+// under the retired key (Codex round 9, P1 manager.go:194).
+func TestManager_FenceCreatesReleasingOneOfTwoHoldersKeepsTheFence(t *testing.T) {
+	m := newCatalogManager(slog.Default(), t.TempDir(), WithBackendFactory(NewEmbeddedBackendFactory()))
+	t.Cleanup(func() { _ = m.Close() })
+
+	first := m.FenceCreates()
+	second := m.FenceCreates()
+	first()
+	first()
+	_, err := m.Create(DatabaseConfig{Name: "billing", Backend: BackendMemory})
+	var fenced *CreatesFencedError
+	if !errors.As(err, &fenced) {
+		t.Fatalf("create while the second fence is held: err = %v, want *CreatesFencedError", err)
+	}
+	second()
+	if _, err := m.Create(DatabaseConfig{Name: "billing", Backend: BackendMemory}); err != nil {
+		t.Fatalf("create after both fences lifted: %v", err)
+	}
+}
+
 func TestManager_FenceCreatesWaitsForAnInFlightCreate(t *testing.T) {
 	f := &blockingBackendFactory{
 		BackendFactory: NewEmbeddedBackendFactory(),

@@ -168,30 +168,34 @@ type Manager struct {
 
 	// createFence is read-held by every create from its start to its
 	// return; FenceCreates write-locks it to wait out the creates in
-	// flight and set createsFenced, which refuses every later create until
-	// the fence is released. An encryption migration enumerates the
-	// database stores under the fence, so no store is created after the
-	// listing and left unmigrated. createsFenced is guarded by createFence.
-	createFence   sync.RWMutex
-	createsFenced bool
+	// flight and count itself in createFences, which refuses every later
+	// create while any fence is held. An encryption migration enumerates
+	// the database stores under the fence, so no store is created after
+	// the listing and left unmigrated. Migrations of different tenants can
+	// fence at once, so each holds its own count: releasing one fence
+	// leaves creates refused until the last is released. createFences is
+	// guarded by createFence.
+	createFence  sync.RWMutex
+	createFences int
 }
 
 // FenceCreates refuses every database create that starts after it returns
 // (*CreatesFencedError) until release is called, and returns only once
 // every create already in flight has finished, committed or rolled back.
+// Fences nest: creates stay refused until every holder has released.
 // release is idempotent. A nil manager fences nothing.
 func (m *Manager) FenceCreates() (release func()) {
 	if m == nil {
 		return func() {}
 	}
 	m.createFence.Lock()
-	m.createsFenced = true
+	m.createFences++
 	m.createFence.Unlock()
 	var once sync.Once
 	return func() {
 		once.Do(func() {
 			m.createFence.Lock()
-			m.createsFenced = false
+			m.createFences--
 			m.createFence.Unlock()
 		})
 	}
@@ -432,7 +436,7 @@ func (m *Manager) create(ctx context.Context, cfg DatabaseConfig, creds seal.Cre
 	// Held to the end of the create, so FenceCreates waits for it.
 	m.createFence.RLock()
 	defer m.createFence.RUnlock()
-	if m.createsFenced {
+	if m.createFences > 0 {
 		return nil, &CreatesFencedError{Name: cfg.Name, TenantID: cfg.TenantID}
 	}
 	// The node's defaults are filled in once, here, and recorded with the
