@@ -90,6 +90,16 @@ func captureBarrierTenant(t *testing.T, databases []string) (service.StandaloneU
 	return capture.Units[0], tenantKey
 }
 
+// acmeUnit is the restore unit for tenant "acme" carrying its catalog
+// record, with the barrier posture autoUnseal.
+func acmeUnit(autoUnseal bool) service.BackupUnit {
+	rec := `{"id":"acme"}`
+	if autoUnseal {
+		rec = `{"id":"acme","barrier_auto_unseal":true}`
+	}
+	return service.BackupUnit{Kind: service.BackupUnitTenant, TenantID: "acme", Record: []byte(rec)}
+}
+
 // TestStandaloneRestore_BarrierTenantFailedCatalogLeavesNoSharedStoreRecords
 // fails a barrier-isolated tenant's restore after its shared-store part
 // committed (the catalog record is refused): the shared system store holds
@@ -211,7 +221,7 @@ func TestStandaloneTenantHooks_DiscardReleasesTheTenantFully(t *testing.T) {
 	alloc := allocAny.(volume.Allocator)
 	hooks := StandaloneTenantHooks(reg, hosts)
 
-	if err := hooks.Create(ctx, "acme"); err != nil {
+	if err := hooks.Create(ctx, acmeUnit(true)); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
 	if _, err := alloc.Resolve(ctx, "acme"); err != nil {
@@ -228,7 +238,7 @@ func TestStandaloneTenantHooks_DiscardReleasesTheTenantFully(t *testing.T) {
 		t.Fatalf("Resolve after Discard = %v, want AssignmentNotFoundError (assignment and reservation released)", err)
 	}
 	// A tenant created again under the id starts clean.
-	if err := hooks.Create(ctx, "acme"); err != nil {
+	if err := hooks.Create(ctx, acmeUnit(true)); err != nil {
 		t.Fatalf("Create after Discard: %v", err)
 	}
 }

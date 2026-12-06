@@ -206,7 +206,7 @@ func TestTenantShardSources_CreatedOnlyForNewTenants(t *testing.T) {
 	homes := map[string]storage.Storage{"acme": memory.NewStorage(), "beta": memory.NewStorage()}
 	hooks := TenantUnitHooks{
 		Home:    func(_ context.Context, id string) (storage.Storage, error) { return homes[id], nil },
-		Create:  func(_ context.Context, id string) error { made = append(made, id); return nil },
+		Create:  func(_ context.Context, u service.BackupUnit) error { made = append(made, u.TenantID); return nil },
 		Discard: func(_ context.Context, id string) error { discarded = append(discarded, id); return nil },
 	}
 	create := []service.BackupUnit{
@@ -244,7 +244,7 @@ func TestTenantShardSources_CreatedOnlyForNewTenants(t *testing.T) {
 	}
 
 	boom := errors.New("boom")
-	_, err = TenantShardSources(ctx, nil, nil, create[:1], TenantUnitHooks{Create: func(context.Context, string) error { return boom }})
+	_, err = TenantShardSources(ctx, nil, nil, create[:1], TenantUnitHooks{Create: func(context.Context, service.BackupUnit) error { return boom }})
 	if !errors.Is(err, boom) {
 		t.Fatalf("TenantShardSources create failure = %v; want boom", err)
 	}
@@ -279,7 +279,7 @@ func TestTenantShardSources_CatalogFromRecords(t *testing.T) {
 	ctx := context.Background()
 	records := mapRecords{"acme": []byte(`{"id":"acme"}`)}
 	create := []service.BackupUnit{{Kind: service.BackupUnitTenant, TenantID: "beta"}}
-	hooks := TenantUnitHooks{Create: func(context.Context, string) error { return nil }, Records: records}
+	hooks := TenantUnitHooks{Create: func(context.Context, service.BackupUnit) error { return nil }, Records: records}
 	srcs, err := TenantShardSources(ctx, nil, []string{"acme"}, create, hooks)
 	if err != nil || len(srcs) != 2 {
 		t.Fatalf("TenantShardSources = %d sources, %v; want 2", len(srcs), err)
@@ -328,7 +328,7 @@ func TestTenantShardSources_RefusesLiveTenantIDBeforeCreate(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			created := 0
 			hooks := mk()
-			hooks.Create = func(context.Context, string) error { created++; return nil }
+			hooks.Create = func(context.Context, service.BackupUnit) error { created++; return nil }
 			_, err := TenantShardSources(ctx, nil, nil, []service.BackupUnit{unit}, hooks)
 			var notEmpty *service.RestoreTargetNotEmptyError
 			if !errors.As(err, &notEmpty) || created != 0 {
@@ -344,7 +344,7 @@ func TestTenantShardSources_RefusesLiveTenantIDBeforeCreate(t *testing.T) {
 	}
 	created := 0
 	hooks := TenantUnitHooks{Records: mapRecords{"beta": []byte(`{}`)}, SharedStore: shared,
-		Create: func(context.Context, string) error { created++; return nil }}
+		Create: func(context.Context, service.BackupUnit) error { created++; return nil }}
 	if _, err := TenantShardSources(ctx, nil, nil, []service.BackupUnit{unit}, hooks); err != nil || created != 1 {
 		t.Fatalf("TenantShardSources for an unclaimed id = %v, Create called %d times; want success and one Create", err, created)
 	}

@@ -454,7 +454,8 @@ func (u *StandaloneUnits) Sources(ctx context.Context, create []service.BackupUn
 		hooks.SharedWatermark = systemWatermark(fencer)
 	}
 	register := hooks.Create
-	hooks.Create = func(ctx context.Context, id string) error {
+	hooks.Create = func(ctx context.Context, u service.BackupUnit) error {
+		id := u.TenantID
 		refuse := &service.RestoreTargetNotEmptyError{Unit: service.BackupUnit{Kind: service.BackupUnitTenant, TenantID: id}.Name()}
 		if _, err := barriers.GetTenant(id); err == nil {
 			// Only a boot restore's own system phase registers a tenant
@@ -468,7 +469,7 @@ func (u *StandaloneUnits) Sources(ctx context.Context, create []service.BackupUn
 		}
 		// The registry refuses a second registration of an id: a tenant
 		// created between the check above and this call is not ours.
-		if err := register(ctx, id); err != nil {
+		if err := register(ctx, u); err != nil {
 			if errors.Is(err, seal.ErrTenantAlreadyExists) {
 				return errors.Join(refuse, err)
 			}

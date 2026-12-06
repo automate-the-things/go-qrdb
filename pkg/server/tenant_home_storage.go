@@ -3,14 +3,17 @@ package server
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
 // homeKV is the logical key-value surface of an isolated tenant's home
@@ -340,6 +343,28 @@ func (e *errIterator) Close() error      { return nil }
 // envelope key is resolved by the restore from the backup itself before
 // any import, so Create handles no key material.
 func StandaloneTenantHooks(barriers *seal.BarrierRegistry, hosts *TenantHostRegistry) TenantUnitHooks {
+	discard := func(ctx context.Context, tenantID string) error {
+		var errs []error
+		if hosts != nil {
+			errs = append(errs, hosts.Close(tenantID))
+		}
+		// Reverse the registration fully, as DestroyTenant does: the
+		// barrier and its per-tenant store close (ReleaseTenant), the
+		// data roots go, and last the records naming them -- the
+		// barrier posture, the volume assignment and its capacity
+		// reservation (DropTenantRecords) -- so a retry, or a tenant
+		// created later under the id, finds nothing of this one.
+		roots, rerr := barriers.TenantDataRootCandidates(ctx, tenantID)
+		errs = append(errs, rerr)
+		if err := barriers.ReleaseTenant(ctx, tenantID); err != nil && !errors.Is(err, seal.ErrTenantNotFound) {
+			errs = append(errs, err)
+		}
+		for _, root := range roots {
+			errs = append(errs, barriers.RemoveDataRoot(ctx, root))
+		}
+		errs = append(errs, barriers.DropTenantRecords(ctx, tenantID))
+		return errors.Join(errs...)
+	}
 	return TenantUnitHooks{
 		Home: func(_ context.Context, tenantID string) (storage.Storage, error) {
 			tb, err := barriers.GetTenant(tenantID)
@@ -348,40 +373,40 @@ func StandaloneTenantHooks(barriers *seal.BarrierRegistry, hosts *TenantHostRegi
 			}
 			return newHomeStorage(tenantID, tb), nil
 		},
-		Create: func(ctx context.Context, tenantID string) error {
-			if _, err := barriers.RegisterBarrierTenant(ctx, tenantID, true); err != nil {
+		Create: func(ctx context.Context, u service.BackupUnit) error {
+			// The barrier takes the posture the backed-up catalog record
+			// names: a self-managed barrier stays self-managed. Without an
+			// authenticated record for this tenant the posture cannot be
+			// reproduced, so the restore is refused.
+			var info tenant.TenantInfo
+			if len(u.Record) == 0 || json.Unmarshal(u.Record, &info) != nil || info.ID != u.TenantID {
+				return &TenantPostureUnknownError{TenantID: u.TenantID}
+			}
+			if _, err := barriers.RegisterBarrierTenant(ctx, u.TenantID, info.BarrierAutoUnseal); err != nil {
 				return err
 			}
 			// A fresh registration is neither initialized nor unsealed: the
-			// import needs an open barrier, so initialize it under its
-			// system-managed strategy now, as tenant creation does, and drop
-			// the registration if that fails.
-			if err := barriers.InitializeTenant(ctx, tenantID, seal.Credentials{}); err != nil {
-				return errors.Join(err, barriers.UnregisterTenant(tenantID))
+			// import needs an open barrier. A system-managed barrier
+			// initializes here, as tenant creation does; a self-managed one
+			// needs its admin's credentials, which a restore does not hold,
+			// so it fails here and the restore is refused. Either failure
+			// reverses the registration fully.
+			if err := barriers.InitializeTenant(ctx, u.TenantID, seal.Credentials{}); err != nil {
+				return errors.Join(err, discard(ctx, u.TenantID))
 			}
 			return nil
 		},
-		Discard: func(ctx context.Context, tenantID string) error {
-			var errs []error
-			if hosts != nil {
-				errs = append(errs, hosts.Close(tenantID))
-			}
-			// Reverse the registration fully, as DestroyTenant does: the
-			// barrier and its per-tenant store close (ReleaseTenant), the
-			// data roots go, and last the records naming them -- the
-			// barrier posture, the volume assignment and its capacity
-			// reservation (DropTenantRecords) -- so a retry, or a tenant
-			// created later under the id, finds nothing of this one.
-			roots, rerr := barriers.TenantDataRootCandidates(ctx, tenantID)
-			errs = append(errs, rerr)
-			if err := barriers.ReleaseTenant(ctx, tenantID); err != nil && !errors.Is(err, seal.ErrTenantNotFound) {
-				errs = append(errs, err)
-			}
-			for _, root := range roots {
-				errs = append(errs, barriers.RemoveDataRoot(ctx, root))
-			}
-			errs = append(errs, barriers.DropTenantRecords(ctx, tenantID))
-			return errors.Join(errs...)
-		},
+		Discard: discard,
 	}
+}
+
+// TenantPostureUnknownError refuses to create a restored tenant whose
+// backed-up catalog record is missing, unreadable or names another tenant:
+// the barrier posture it was captured under cannot be reproduced.
+type TenantPostureUnknownError struct {
+	TenantID string
+}
+
+func (e *TenantPostureUnknownError) Error() string {
+	return "restore: tenant " + e.TenantID + ": no catalog record names its barrier posture"
 }
