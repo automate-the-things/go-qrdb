@@ -49,6 +49,7 @@ func TestStandaloneTenantRestore_KeepsLeaseBindings(t *testing.T) {
 
 			hooks := StandaloneTenantHooks(reg, hostReg)
 			hooks.Databases = func(context.Context, string) ([]string, error) { return []string{"default"}, nil }
+			hooks.Records = mapRecords{"acme": []byte(`{"id":"acme","barrier_auto_unseal":true}`)}
 			provider := service.NewLocalUnitProvider(service.BackupFenceFunc(func(context.Context) (func(), error) { return func() {}, nil }),
 				func(ctx context.Context, create []service.BackupUnit) ([]service.StandaloneUnitSource, error) {
 					return TenantShardSources(ctx, hostReg, []string{"acme"}, create, hooks)
@@ -64,6 +65,7 @@ func TestStandaloneTenantRestore_KeepsLeaseBindings(t *testing.T) {
 			t.Cleanup(func() { _ = hostReg2.CloseAll() })
 			hooks2 := StandaloneTenantHooks(reg2, hostReg2)
 			hooks2.Databases = func(context.Context, string) ([]string, error) { return nil, nil }
+			hooks2.Records = mapRecords{}
 			target := service.NewLocalUnitProvider(service.BackupFenceFunc(func(context.Context) (func(), error) { return func() {}, nil }),
 				func(ctx context.Context, create []service.BackupUnit) ([]service.StandaloneUnitSource, error) {
 					return TenantShardSources(ctx, hostReg2, nil, create, hooks2)

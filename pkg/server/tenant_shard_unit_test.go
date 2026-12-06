@@ -80,7 +80,8 @@ func TestStandaloneTenantHooks_RestoreOntoFreshTenant(t *testing.T) {
 	}
 
 	hooks := StandaloneTenantHooks(reg, hostReg)
-	create := []service.BackupUnit{{Kind: service.BackupUnitTenant, TenantID: "fresh"}}
+	create := []service.BackupUnit{{Kind: service.BackupUnitTenant, TenantID: "fresh",
+		Record: []byte(`{"id":"fresh","barrier_auto_unseal":true}`)}}
 	srcs, err := TenantShardSources(ctx, hostReg, nil, create, hooks)
 	if err != nil {
 		t.Fatalf("TenantShardSources(create fresh): %v", err)
@@ -104,6 +105,61 @@ func TestStandaloneTenantHooks_RestoreOntoFreshTenant(t *testing.T) {
 	}
 	if got, err := getWhenReadable(ctx, t, dst.KV.Get, "k"); err != nil || string(got) != "v" {
 		t.Fatalf("fresh KV.Get after import = %q, %v; want v", got, err)
+	}
+}
+
+// TestStandaloneTenantHooks_CreateTakesBackedUpPosture proves a restore
+// provisions a tenant under the barrier posture its backed-up catalog
+// record names: a self-managed barrier is never turned into a system
+// auto-unseal one (the restore, lacking the admin's credentials, is
+// refused and leaves nothing behind), and a unit whose record is missing
+// or names another tenant is refused before any provisioning.
+func TestStandaloneTenantHooks_CreateTakesBackedUpPosture(t *testing.T) {
+	ctx := context.Background()
+	reg := newVolumePooledRegistry(t)
+	hostReg := NewTenantHostRegistry(reg, &lookupDataRootSource{registry: reg}, volTestLogger())
+	t.Cleanup(func() { _ = hostReg.CloseAll() })
+	hooks := StandaloneTenantHooks(reg, hostReg)
+
+	noResidue := func(t *testing.T, id string) {
+		t.Helper()
+		if _, err := reg.GetTenant(id); err == nil {
+			t.Fatalf("tenant %s is registered after a refused restore", id)
+		}
+		if roots, _ := reg.TenantDataRootCandidates(ctx, id); len(roots) != 0 {
+			t.Fatalf("tenant %s keeps data roots %v after a refused restore", id, roots)
+		}
+	}
+
+	self := service.BackupUnit{Kind: service.BackupUnitTenant, TenantID: "selfm", Record: []byte(`{"id":"selfm"}`)}
+	var selfErr *TenantPostureUnknownError
+	if _, err := TenantShardSources(ctx, hostReg, nil, []service.BackupUnit{self}, hooks); !errors.As(err, &selfErr) || !selfErr.SelfManaged {
+		t.Fatalf("restore of a self-managed tenant = %v; want refused as self-managed", err)
+	}
+	noResidue(t, "selfm")
+	if _, err := reg.RegisterBarrierTenant(ctx, "selfm", false); err != nil {
+		t.Fatalf("a tenant created after the refused restore under its id: %v", err)
+	}
+
+	for name, rec := range map[string][]byte{"no record": nil, "another tenant's record": []byte(`{"id":"other","barrier_auto_unseal":true}`)} {
+		t.Run(name, func(t *testing.T) {
+			u := service.BackupUnit{Kind: service.BackupUnitTenant, TenantID: "norec", Record: rec}
+			_, err := TenantShardSources(ctx, hostReg, nil, []service.BackupUnit{u}, hooks)
+			var unknown *TenantPostureUnknownError
+			if !errors.As(err, &unknown) {
+				t.Fatalf("restore without the tenant's record = %v; want TenantPostureUnknownError", err)
+			}
+			noResidue(t, "norec")
+		})
+	}
+
+	auto := service.BackupUnit{Kind: service.BackupUnitTenant, TenantID: "auto", Record: []byte(`{"id":"auto","barrier_auto_unseal":true}`)}
+	srcs, err := TenantShardSources(ctx, hostReg, nil, []service.BackupUnit{auto}, hooks)
+	if err != nil || len(srcs) != 1 || !srcs[0].Created {
+		t.Fatalf("restore of an auto-unseal tenant = %+v, %v; want it created", srcs, err)
+	}
+	if tb, err := reg.GetTenant("auto"); err != nil || tb.IsSealed() {
+		t.Fatalf("auto-unseal barrier = %v; want registered and unsealed", err)
 	}
 }
 
@@ -133,6 +189,7 @@ func TestTenantShardSources_DatabaseSelection(t *testing.T) {
 
 	hooks := StandaloneTenantHooks(reg, hostReg)
 	hooks.Databases = func(context.Context, string) ([]string, error) { return []string{"default", "other"}, nil }
+	hooks.Records = mapRecords{"acme": []byte(`{"id":"acme","barrier_auto_unseal":true}`)}
 	tenants := []string{"acme"}
 	provider := service.NewLocalUnitProvider(service.BackupFenceFunc(func(context.Context) (func(), error) { return func() {}, nil }),
 		func(ctx context.Context, create []service.BackupUnit) ([]service.StandaloneUnitSource, error) {
@@ -160,6 +217,7 @@ func TestTenantShardSources_DatabaseSelection(t *testing.T) {
 	t.Cleanup(func() { _ = hostReg2.CloseAll() })
 	hooks2 := StandaloneTenantHooks(reg2, hostReg2)
 	hooks2.Databases = func(context.Context, string) ([]string, error) { return nil, nil }
+	hooks2.Records = mapRecords{}
 	target := service.NewLocalUnitProvider(service.BackupFenceFunc(func(context.Context) (func(), error) { return func() {}, nil }),
 		func(ctx context.Context, create []service.BackupUnit) ([]service.StandaloneUnitSource, error) {
 			return TenantShardSources(ctx, hostReg2, nil, create, hooks2)
