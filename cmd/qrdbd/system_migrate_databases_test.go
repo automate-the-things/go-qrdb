@@ -120,6 +120,43 @@ func TestHandleSystemMigration_ReencryptsDatabaseStores(t *testing.T) {
 	}
 }
 
+// TestHandleSystemMigration_DatabaseCloseFailureStopsBeforeStaging: a
+// database close that fails during the quiesce leaves no verified,
+// quiescent source, so the migration returns the close error to the
+// request and the boot loop, and stages, re-encrypts and swaps nothing:
+// the database store still holds its data under the old (plaintext) key
+// (Codex round 9, P1 system_migrate.go:340).
+func TestHandleSystemMigration_DatabaseCloseFailureStopsBeforeStaging(t *testing.T) {
+	for _, raftMode := range []bool{true, false} {
+		t.Run(fmt.Sprintf("raftMode=%v", raftMode), func(t *testing.T) {
+			dataDir := t.TempDir()
+			if err := os.MkdirAll(filepath.Join(dataDir, "wal"), 0o700); err != nil {
+				t.Fatalf("MkdirAll: %v", err)
+			}
+			m, closes := newMigrationDatabase(t, dataDir, raftMode)
+			dbRoot := filepath.Join(dataDir, "tenants", "acme")
+			flushFailed := errors.New("flush failed")
+			closeDatabases := func() error { *closes++; return errors.Join(m.Close(), flushFailed) }
+
+			source := newRecodeSourceBarrier(t)
+			req := &systemMigrationRequest{opts: validSystemMigrateOpts(), done: make(chan error, 1)}
+			f := &startFlags{dataDir: dataDir, smType: "pebble"}
+			reboot, err := handleSystemMigration(req, f, nil, nil, nil, nil, nil, nil, nil,
+				&sealSubsystem{SealBarrier: source}, migrationDatabases{manager: m, close: closeDatabases})
+			var closeErr *SystemMigrationDatabaseCloseError
+			if reboot || !errors.As(err, &closeErr) || !errors.Is(err, flushFailed) {
+				t.Fatalf("handleSystemMigration = %v, %v; want no reboot and *SystemMigrationDatabaseCloseError", reboot, err)
+			}
+			if doneErr := <-req.done; !errors.As(doneErr, &closeErr) {
+				t.Fatalf("req.done = %v, want *SystemMigrationDatabaseCloseError", doneErr)
+			}
+			if hits := storesHoldingCanary(t, dbRoot); len(hits) == 0 {
+				t.Fatal("the migration re-encrypted a database store after its close failed")
+			}
+		})
+	}
+}
+
 // TestHandleSystemMigration_RefusesUnmovableDatabaseStore pins that a
 // database store the migration cannot move refuses it before the data plane
 // is torn down.

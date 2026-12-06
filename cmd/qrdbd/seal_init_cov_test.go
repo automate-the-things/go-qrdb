@@ -45,9 +45,11 @@ func TestHandleSystemMigration_TeardownCloseErrors(t *testing.T) {
 	dataDir := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(dataDir, "wal"), 0o700))
 	m, _ := newMigrationDatabase(t, dataDir, false)
+	// A member-record close error is logged and the teardown goes on; a
+	// database close error refuses the migration before staging
+	// (TestHandleSystemMigration_DatabaseCloseFailureStopsBeforeStaging).
 	closeDatabases := func() error {
-		require.NoError(t, m.Close())
-		return errors.New("database close failed")
+		return m.Close()
 	}
 	member := &failingMemberRecord{}
 	source := newRecodeSourceBarrier(t)
