@@ -205,6 +205,31 @@ func (r *restServiceRegistry) journaledCollectionService(tenantID, db string) (s
 // sweeper resolves journaled work through. restServiceRegistry implements it.
 type journaledCollectionResolver interface {
 	journaledCollectionService(tenantID, db string) (service.CollectionServicer, error)
+	raftGroupCollectionService(tenantID, db string) (service.CollectionServicer, error)
+}
+
+// raftGroupCollectionService is the collection service of the dedicated
+// Raft group that hosts (tenantID, db), fenced exactly as resolve serves
+// it, whatever the tenant's isolation: work journaled in a group's own
+// store is settled only against that group. A node with no Raft backend,
+// or a group it does not host, is refused, never answered from another
+// store.
+func (r *restServiceRegistry) raftGroupCollectionService(tenantID, db string) (service.CollectionServicer, error) {
+	if r.raftBackend == nil {
+		return nil, &CollectionWorkNotServedError{TenantID: tenantID, Database: db}
+	}
+	_, info, err := r.resolveTenant(tenantID)
+	if err != nil {
+		return nil, err
+	}
+	svcs, err := r.resolveRaftGroup(tenantID, db, info)
+	if err != nil {
+		return nil, err
+	}
+	if svcs.Collection == nil {
+		return nil, notImplemented("collection", "")
+	}
+	return svcs.Collection, nil
 }
 
 var _ journaledCollectionResolver = (*restServiceRegistry)(nil)

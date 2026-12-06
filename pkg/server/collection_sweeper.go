@@ -65,6 +65,12 @@ type collectionSweepTarget struct {
 	Database string
 	work     []collectionWorkItem
 	workKV   service.KVServicer
+	// raftGroup marks work journaled in a dedicated Raft group's own
+	// store: it is settled against that group's collection service, never
+	// one chosen again by the tenant's isolation, which would refuse a
+	// raft-isolated tenant and send a prefix tenant's entry to the shared
+	// store, whose not-found would settle work the shard still holds.
+	raftGroup bool
 }
 
 // journaled reports whether the target was found through the work journal.
@@ -195,6 +201,9 @@ func (s *collectionSweeper) resolve(t collectionSweepTarget) (service.Collection
 	if !ok {
 		return nil, &CollectionWorkNotServedError{TenantID: t.Tenant, Database: t.Database}
 	}
+	if t.raftGroup {
+		return resolver.raftGroupCollectionService(t.Tenant, t.Database)
+	}
 	return resolver.journaledCollectionService(t.Tenant, t.Database)
 }
 
@@ -316,6 +325,9 @@ func (s *Server) collectionSweepTargets(ctx context.Context) ([]collectionSweepT
 				targets, err := s.journaledTargets(ctx, svcs.KV, known)
 				if err != nil {
 					return nil, err
+				}
+				for i := range targets {
+					targets[i].raftGroup = true
 				}
 				out = append(out, targets...)
 			}
