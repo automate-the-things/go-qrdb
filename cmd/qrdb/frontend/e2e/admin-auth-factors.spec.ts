@@ -162,3 +162,37 @@ test.describe("Admin - Auth Factors", () => {
     });
   });
 });
+
+// Factor permissions do not include users:list: a caller refused the user
+// directory still lists and enrols factors by naming the account.
+test.describe("Admin - Auth Factors without the user directory", () => {
+  test.use({
+    mockState: { ...secondLaunchEmbeddedState, errors: { "UserBinding.List": "permission denied: users:list" } },
+  });
+
+  test("lists and enrols an account's factors by its ID", async ({ page }) => {
+    await openHome(page);
+    const [carol] = await seedUsers(page, ["af-nodir-carol"]);
+    await seedFactor(page, carol!, "carol-laptop");
+    await openAuthFactors(page);
+
+    const idInput = page.getByTestId("auth-factors-user-id");
+    await expect(idInput).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await idInput.fill(carol!);
+    await page.getByTestId("auth-factors-user-id-open").click();
+    const table = page.getByTestId("auth-factors-table");
+    await expect(table.getByText("carol-laptop")).toBeVisible({ timeout: LOAD_TIMEOUT });
+
+    await page.getByTestId("auth-factors-enrol").click();
+    await page.getByTestId("auth-factor-label").fill("carol-key");
+    await page.getByTestId("auth-factor-credential").fill("AQIDBA==");
+    await page.getByTestId("auth-factor-enrol-submit").click();
+    await expect(table.getByText("carol-key")).toBeVisible({ timeout: LOAD_TIMEOUT });
+
+    const labels = await page.evaluate(async (id: string) => {
+      const w = window as unknown as MockMain;
+      return (await w.go.main.AuthFactorBinding.List(id)).factors.map((f) => f.label).sort();
+    }, carol!);
+    expect(labels).toEqual(["carol-key", "carol-laptop"]);
+  });
+});
