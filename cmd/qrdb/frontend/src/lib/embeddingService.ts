@@ -28,6 +28,8 @@ const ABSENT_TEXT =
  * - by the SDK, NotImplementedError;
  * - by the desktop binding, the embedded NilServiceError ("... must not be
  *   nil") or the transport's "does not implement the embedding service";
+ *   over a REST profile, the Go RequestError text "... failed (status 404)
+ *   ...", whose status errorStatus reads back;
  * - over gRPC or QUIC, Unimplemented or "unknown method".
  *
  * A 404 on a call that names a provider means the provider is unknown, not
@@ -36,14 +38,21 @@ const ABSENT_TEXT =
  * leaves the service present, so the page can show it.
  */
 export function isEmbeddingServiceAbsent(err: unknown, namedProvider = false): boolean {
-  if (typeof err === "string") return ABSENT_TEXT.test(err);
-  if (typeof err !== "object" || err === null) return false;
-  const e = err as { name?: unknown; statusCode?: unknown; status?: unknown; message?: unknown };
-  if (e.name === "NotImplementedError" || e.name === "NilServiceError") return true;
-  const status = typeof e.statusCode === "number" ? e.statusCode : e.status;
+  let msg = "";
+  if (typeof err === "string") {
+    msg = err;
+  } else if (typeof err === "object" && err !== null) {
+    const e = err as { name?: unknown; message?: unknown };
+    if (e.name === "NotImplementedError" || e.name === "NilServiceError") return true;
+    if (typeof e.message === "string") msg = e.message;
+  } else {
+    return false;
+  }
+  // The desktop binding over a REST or QUIC profile rejects with the Go
+  // transport error's text, so errorStatus reads the status from it.
+  const status = errorStatus(err);
   if (status === 501) return true;
   if (status === 404) return !namedProvider;
-  const msg = typeof e.message === "string" ? e.message : "";
   return ABSENT_TEXT.test(msg);
 }
 
@@ -61,13 +70,32 @@ export async function probeEmbeddingService(client: Client): Promise<boolean> {
   }
 }
 
-/** The HTTP status an SDK error carries, or 0 when it carries none. */
+/**
+ * The status the Go transports write into an error's text: the REST
+ * transport's RequestError ("transport: request <Method> failed (status 404):
+ * ...") and the QUIC one ("quic transport: <Method> failed (status 404): ...").
+ * The desktop binding's rejection reaches the page as that text alone, with no
+ * numeric status field, so the status is read back from it.
+ */
+const TRANSPORT_STATUS = /\bfailed \(status (\d{3})\)/;
+
+/**
+ * The HTTP status an error carries, or 0 when it carries none: the SDK's
+ * numeric statusCode or status, else the status a Go transport error names in
+ * its text (see {@link TRANSPORT_STATUS}).
+ */
 export function errorStatus(err: unknown): number {
+  if (typeof err === "string") return statusInText(err);
   if (typeof err !== "object" || err === null) return 0;
-  const e = err as { statusCode?: unknown; status?: unknown };
+  const e = err as { statusCode?: unknown; status?: unknown; message?: unknown };
   if (typeof e.statusCode === "number") return e.statusCode;
   if (typeof e.status === "number") return e.status;
-  return 0;
+  return typeof e.message === "string" ? statusInText(e.message) : 0;
+}
+
+function statusInText(text: string): number {
+  const m = TRANSPORT_STATUS.exec(text);
+  return m ? Number(m[1]) : 0;
 }
 
 /**

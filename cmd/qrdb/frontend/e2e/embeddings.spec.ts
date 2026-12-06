@@ -109,6 +109,44 @@ test.describe("Embeddings page (desktop mode)", () => {
     await expect(page.getByTestId("embeddings-form")).toHaveCount(0);
   });
 
+  // A desktop external profile over REST against a server with no embedding
+  // provider: the route is not registered, so the Go RequestError says 404 in
+  // its text only, and the binding's rejection carries no numeric status.
+  test("a REST profile with no embedding service shows the empty state", async ({ page }) => {
+    await gotoEmbeddingsFailing(
+      page,
+      "EmbeddingBinding.ListModels",
+      "transport: request ListEmbeddingModels failed (status 404): 404 page not found",
+    );
+
+    await expect(page.getByTestId("embeddings-absent")).toContainText(
+      "No embedding provider is configured",
+      { timeout: LOAD_TIMEOUT },
+    );
+    await expect(page.getByTestId("embeddings-form")).toHaveCount(0);
+  });
+
+  // The same 404 text on a call that names a provider says that provider is
+  // unknown, not that the service is absent.
+  test("a REST profile's 404 for a named provider says the provider was not found", async ({ page }) => {
+    await gotoEmbeddings(page);
+    await injectError(
+      page,
+      "EmbeddingBinding.Embed",
+      "transport: request Embed failed (status 404): provider not found",
+    );
+    await page.getByTestId("embeddings-provider-input").fill("nosuch");
+    await page.getByTestId("embeddings-texts").fill("hello");
+    await page.getByTestId("embeddings-submit").click();
+
+    await expect(page.getByTestId("embeddings-error")).toContainText(
+      'Provider "nosuch" was not found on this server.',
+      { timeout: LOAD_TIMEOUT },
+    );
+    await expect(page.getByTestId("embeddings-absent")).toHaveCount(0);
+    await expect(page.getByTestId("embeddings-form")).toBeVisible();
+  });
+
   test("a refused embed shows the binding's error and keeps no result", async ({ page }) => {
     await gotoEmbeddingsFailing(page, "EmbeddingBinding.Embed", "permission denied: embedding:embed");
 
