@@ -1388,8 +1388,12 @@ func runStart(f *startFlags) (err error) {
 	// instead of exiting with a typed error. cluster.ValidateOptions
 	// performs the identical checks BuildDiscovery's own builders apply,
 	// without constructing anything or starting a side effect of its own.
-	if err := cluster.ValidateOptions(f.clusterOptions()); err != nil {
-		return err
+	// A standalone node has no raft and never builds a discovery, so its
+	// start reads no discovery or peer setting.
+	if f.mode != capabilities.ModeStandalone {
+		if err := cluster.ValidateOptions(f.clusterOptions()); err != nil {
+			return err
+		}
 	}
 
 	// Refuse a protocol the config enables but this binary was not built
