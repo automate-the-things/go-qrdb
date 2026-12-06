@@ -33,7 +33,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"net/http"
-	"net/http/httptest"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -90,6 +90,9 @@ func assertLeafChainsToCA(t *testing.T, provider *cakey.SoftwareProvider, certPE
 func joinHTTPServer(t *testing.T, provider *cakey.SoftwareProvider, store kvstore.AtomicKVStore) (serverURL, spkiPin string) {
 	t.Helper()
 	mux := http.NewServeMux()
+	mux.HandleFunc(JoinReleaseHTTPPath, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(MemberHello())
+	})
 	mux.HandleFunc(JoinHTTPPath, func(w http.ResponseWriter, r *http.Request) {
 		var req JoinRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -107,7 +110,7 @@ func joinHTTPServer(t *testing.T, provider *cakey.SoftwareProvider, store kvstor
 		}
 		_, _ = w.Write(respBody)
 	})
-	srv := httptest.NewTLSServer(mux)
+	srv := newEnrolTLSServer(mux)
 	t.Cleanup(srv.Close)
 	sum := sha256.Sum256(srv.Certificate().RawSubjectPublicKeyInfo)
 	return srv.URL, hex.EncodeToString(sum[:])
@@ -142,8 +145,18 @@ func TestBuildJoinHTTPClient_Direct(t *testing.T) {
 	if err != nil {
 		t.Fatalf("buildJoinHTTPClient (direct): %v", err)
 	}
-	if client.Transport != nil {
-		t.Fatal("direct mode must not install a custom Transport (relies on the system trust store)")
+	tr, ok := client.Transport.(*http.Transport)
+	if !ok || tr.TLSClientConfig == nil {
+		t.Fatalf("direct mode transport = %T, want an *http.Transport offering the enrolment protocols", client.Transport)
+	}
+	cfg := tr.TLSClientConfig
+	// Direct mode relies on the system trust store: no roots of its own,
+	// no verification override.
+	if cfg.RootCAs != nil || cfg.InsecureSkipVerify || cfg.VerifyPeerCertificate != nil {
+		t.Fatal("direct mode must verify the server against the system trust store")
+	}
+	if !slices.Equal(cfg.NextProtos, Protocols) {
+		t.Fatalf("direct mode offers %q, want %q", cfg.NextProtos, Protocols)
 	}
 }
 
@@ -209,7 +222,7 @@ func TestJoinCSRHTTP_MalformedResponseIsFetchError(t *testing.T) {
 	mux.HandleFunc(JoinHTTPPath, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("not json"))
 	})
-	srv := httptest.NewTLSServer(mux)
+	srv := newEnrolTLSServer(mux)
 	t.Cleanup(srv.Close)
 	sum := sha256.Sum256(srv.Certificate().RawSubjectPublicKeyInfo)
 	pin := hex.EncodeToString(sum[:])

@@ -27,7 +27,6 @@ import (
 	"errors"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -525,7 +524,7 @@ func TestJoin_RefusesLeafForWrongAnchor(t *testing.T) {
 		}
 		_, _ = w.Write(respBody)
 	})
-	srv := httptest.NewTLSServer(mux)
+	srv := newEnrolTLSServer(mux)
 	defer srv.Close()
 	sum := sha256.Sum256(srv.Certificate().RawSubjectPublicKeyInfo)
 	pin := hex.EncodeToString(sum[:])

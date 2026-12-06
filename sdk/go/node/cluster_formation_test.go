@@ -37,6 +37,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/joinadvertise"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
@@ -235,6 +236,12 @@ func agreedLeader(t testing.TB, nodes []*Node) (uint64, bool) {
 		}
 		id, known, err := host.LeaderID(shard.ShardKV)
 		if err != nil || !known || (leader != 0 && id != leader) {
+			return 0, false
+		}
+		// A node serves callers only once the restart release check has
+		// admitted it (Node.releasePending); until then every caller call is
+		// refused as unconfirmed, so the cluster is not yet usable.
+		if n.releasePending.Load() {
 			return 0, false
 		}
 		leader = id
@@ -572,27 +579,27 @@ func TestRunningCluster_AddReplica_Identity(t *testing.T) {
 	defer cancel()
 
 	// Every founder advertises guarded-writes, so once the leader's gate has
-	// seen their advertisements it refuses a replica on any node without a
-	// live advertisement of its own (featuregate.Gate.AdmitReplica). Each
-	// subtest runs against that settled contract, never against a race with
-	// the founders' advertisements.
+	// adopted the activation it judges every candidate by the features the
+	// group requires (featuregate.Gate.AdmitReplica). Each subtest runs
+	// against that settled contract, never against a race with the
+	// founders' advertisements.
 	//
-	// The refusal alone does not show the leader has seen every founder: the
-	// gate refuses as soon as it adopts an activation another founder
-	// committed, which can precede the founder advertisements in its own
-	// view. A subtest that names a founder's address (the identity conflict
-	// on replica 2) needs that founder admitted, so the wait observes both.
+	// On the system shard an address with no live advertisement is refused
+	// as unannounced from the start (featuregate.UnannouncedCandidateError),
+	// before and after the activation, so that refusal no longer shows the
+	// activation was seen: the wait checks the gate's activation directly.
+	// A subtest that names a founder's address (the identity conflict on
+	// replica 2) needs that founder admitted, so the wait observes both.
 	const unadvertised = "127.0.0.1:9"
 	gate := nodes[leader-1].featureGate
 	if gate == nil {
 		t.Fatal("the leader gates no features")
 	}
 	// unsettled reports what the leader's gate has yet to see, or "" once
-	// it refuses the unadvertised address and admits every founder.
+	// it has adopted the guarded-writes activation and admits every founder.
 	unsettled := func() string {
-		var unsupported *featuregate.UnsupportedReplicaError
-		if err := gate.AdmitReplica(shard.ShardKV, unadvertised); !errors.As(err, &unsupported) {
-			return "admitted a replica on " + unadvertised + ", which advertises nothing"
+		if !gate.Activated(featuregate.GuardedWrites) {
+			return "has not adopted the " + string(featuregate.GuardedWrites) + " activation"
 		}
 		for _, f := range founders {
 			if err := gate.AdmitReplica(shard.ShardKV, f.addr); err != nil {
@@ -615,15 +622,15 @@ func TestRunningCluster_AddReplica_Identity(t *testing.T) {
 		<-poll.C
 	}
 
-	t.Run("node without a feature advertisement is refused", func(t *testing.T) {
+	t.Run("node without any advertisement is refused", func(t *testing.T) {
 		identity, err := MemberIdentityFromPEM(replicas[3].cert.CertPEM)
 		if err != nil {
 			t.Fatalf("MemberIdentityFromPEM: %v", err)
 		}
 		err = admin.AddMember(ctx, shard.ShardKV, 9, unadvertised, identity)
-		var unsupported *featuregate.UnsupportedReplicaError
-		if !errors.As(err, &unsupported) || unsupported.ShardID != shard.ShardKV || unsupported.Address != unadvertised {
-			t.Fatalf("AddMember = %v, want *featuregate.UnsupportedReplicaError for shard %d on %s", err, shard.ShardKV, unadvertised)
+		var unannounced *featuregate.UnannouncedCandidateError
+		if !errors.As(err, &unannounced) || unannounced.ShardID != shard.ShardKV || unannounced.Address != unadvertised {
+			t.Fatalf("AddMember = %v, want *featuregate.UnannouncedCandidateError for shard %d on %s", err, shard.ShardKV, unadvertised)
 		}
 	})
 
@@ -639,7 +646,28 @@ func TestRunningCluster_AddReplica_Identity(t *testing.T) {
 		}
 	})
 
+	t.Run("advertised node never told of an activation is refused", func(t *testing.T) {
+		// An advertisement without the enrolling member's told record is
+		// an enrolment reply that predates the activation: the joiner's
+		// ledger lacks it, so member add refuses it.
+		ctx, cancel := context.WithTimeout(context.Background(), clusterFormationBudget)
+		defer cancel()
+		const untold = "127.0.0.1:8"
+		publishJoinerAdvertisement(ctx, t, nodes[leader-1], 8, untold)
+		identity, err := MemberIdentityFromPEM(replicas[3].cert.CertPEM)
+		if err != nil {
+			t.Fatalf("MemberIdentityFromPEM: %v", err)
+		}
+		err = admin.AddMember(ctx, shard.ShardKV, 8, untold, identity)
+		var refused *featuregate.UntoldCandidateError
+		if !errors.As(err, &refused) || refused.Address != untold {
+			t.Fatalf("AddMember = %v, want *featuregate.UntoldCandidateError on %s", err, untold)
+		}
+	})
+
 	t.Run("new node without an identity is refused", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), clusterFormationBudget)
+		defer cancel()
 		advertiseJoiner(ctx, t, nodes[leader-1], 9, unadvertised)
 		err := admin.AddMember(ctx, shard.ShardKV, 9, unadvertised, "")
 		var unknown *cluster.MemberIdentityUnknownError
@@ -652,12 +680,14 @@ func TestRunningCluster_AddReplica_Identity(t *testing.T) {
 	})
 
 	t.Run("fourth replica joins with an operator-supplied identity", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), clusterFormationBudget)
+		defer cancel()
 		fourth := replicas[3]
 		identity, err := MemberIdentityFromPEM(fourth.cert.CertPEM)
 		if err != nil {
 			t.Fatalf("MemberIdentityFromPEM: %v", err)
 		}
-		advertiseJoiner(ctx, t, nodes[leader-1], fourth.id, fourth.addr)
+		activated := advertiseJoiner(ctx, t, nodes[leader-1], fourth.id, fourth.addr)
 		if err := admin.AddMember(ctx, shard.ShardKV, fourth.id, fourth.addr, identity); err != nil {
 			t.Fatalf("AddMember(4) with its identity: %v", err)
 		}
@@ -666,6 +696,15 @@ func TestRunningCluster_AddReplica_Identity(t *testing.T) {
 		// bootstrap from.
 		cfg := formationConfig(t, fourth, peerIdentitySpecs(t, fourth.id, replicas))
 		cfg.Raft.Join = true
+		// The joiner's enrolment client writes the activations it was told
+		// to its ledger before it starts a shard.
+		told := make([]feature.Feature, 0, len(activated))
+		for _, name := range activated {
+			told = append(told, feature.Feature(name))
+		}
+		if err := featuregate.RecordActivated(cfg.Raft.DataDir, told...); err != nil {
+			t.Fatalf("RecordActivated: %v", err)
+		}
 		members := make(map[uint64]string, len(replicas))
 		for _, r := range replicas {
 			members[r.id] = r.addr
@@ -705,21 +744,28 @@ func TestRunningCluster_AddReplica_Identity(t *testing.T) {
 	})
 }
 
-// advertiseJoiner publishes, through leader, the feature advertisement a
-// joining node's enrollment publishes (clusterenroll.HandleJoinRequest with
-// joinadvertise.Advertiser, as pkg/server/lifecycle wires it), then waits
-// until the leader's gate admits a replica of the KV shard on addr. The
-// formation tests boot a joiner from operator-supplied mTLS material, not
-// through a join token, so nothing else advertises it before its add.
-func advertiseJoiner(ctx context.Context, t *testing.T, leader *Node, replicaID uint64, addr string) {
+// advertiseJoiner does, through leader, what the signing member of a
+// joining node's enrollment does before its reply (clusterenroll
+// HandleJoinRequest with joinadvertise.Advertiser, as pkg/server/lifecycle
+// wires it): publishes the joiner's feature advertisement and records that
+// it was told of the cluster's activations, which it returns for the
+// joiner's ledger. It then waits until the leader's gate admits a replica
+// of the KV shard on addr. The formation tests boot a joiner from
+// operator-supplied mTLS material, not through a join token, so nothing
+// else enrols it before its add.
+func advertiseJoiner(ctx context.Context, t *testing.T, leader *Node, replicaID uint64, addr string) []string {
 	t.Helper()
-	svc := leader.svcNode.Load()
-	advertiser := joinadvertise.New(svc.Lease, svc.MVCC)
-	if advertiser == nil {
-		t.Fatal("the leader has no lease or MVCC service to advertise through")
+	advertiser := publishJoinerAdvertisement(ctx, t, leader, replicaID, addr)
+	// The enrolling member's other half (clusterenroll issueAndAdmit): read
+	// the cluster's activations and record, before its reply, that the
+	// joiner was told of them. The caller hands the returned activations
+	// to the joiner's ledger, as the joiner's enrolment client does.
+	activated, err := advertiser.ActivatedFeatures(ctx)
+	if err != nil {
+		t.Fatalf("ActivatedFeatures: %v", err)
 	}
-	if err := advertiser.AdvertiseJoiner(ctx, replicaID, addr, featuregate.SupportedNames()); err != nil {
-		t.Fatalf("AdvertiseJoiner(%d, %s): %v", replicaID, addr, err)
+	if err := advertiser.RecordTold(ctx, replicaID, activated); err != nil {
+		t.Fatalf("RecordTold(%d, %v): %v", replicaID, activated, err)
 	}
 	deadline := time.Now().Add(clusterFormationBudget)
 	poll := time.NewTicker(clusterPollInterval)
@@ -727,13 +773,30 @@ func advertiseJoiner(ctx context.Context, t *testing.T, leader *Node, replicaID 
 	for {
 		err := leader.featureGate.AdmitReplica(shard.ShardKV, addr)
 		if err == nil {
-			return
+			return activated
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("the leader's gate never admitted %s after its advertisement: %v", addr, err)
+			t.Fatalf("the leader's gate never admitted %s after its enrolment: %v", addr, err)
 		}
 		<-poll.C
 	}
+}
+
+// publishJoinerAdvertisement publishes, through the leader, the
+// pre-membership advertisement a joiner's enrolment publishes for it
+// (clusterenroll issueAndAdmit), and nothing else: the joiner is not told
+// of the cluster's activations.
+func publishJoinerAdvertisement(ctx context.Context, t *testing.T, leader *Node, replicaID uint64, addr string) *joinadvertise.Advertiser {
+	t.Helper()
+	svc := leader.svcNode.Load()
+	advertiser := joinadvertise.New(svc.Lease, svc.MVCC, nil)
+	if advertiser == nil {
+		t.Fatal("the leader has no lease or MVCC service to advertise through")
+	}
+	if err := advertiser.AdvertiseJoiner(ctx, replicaID, addr, featuregate.SupportedNames(), ""); err != nil {
+		t.Fatalf("AdvertiseJoiner(%d, %s): %v", replicaID, addr, err)
+	}
+	return advertiser
 }
 
 // TestNewClusteredNode_ServesALinearizableReadOnReturn holds the clustered
@@ -867,6 +930,8 @@ func TestClusteredNode_UnsealRetriesAfterACancelledBoot(t *testing.T) {
 	if client == nil {
 		t.Fatal("the retried node reports unsealed but never finished booting: it has no client")
 	}
+	// The nodes serve only once the restart release check admits them.
+	awaitAgreedLeader(t, nodes)
 	putCtx, putCancel := context.WithTimeout(context.Background(), clusterFormationBudget)
 	defer putCancel()
 	if err := putUntilCommitted(putCtx, client.KV(), "retried", []byte("v")); err != nil {

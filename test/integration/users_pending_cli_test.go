@@ -168,3 +168,157 @@ func testUsersPendingTTLOverProtocol(t *testing.T, node *multiProtoNode, proto m
 		t.Fatalf("[%s] roles delete (fixture cleanup): %v\noutput: %s", proto.name, err, out)
 	}
 }
+
+// usersCreateOnlyPermissions is the whole permission set of the restricted
+// provisioner role: users:create, plus admin:health, which every gRPC, QUIC
+// and Unix connection needs to open at all (see iamPermissions). It holds no
+// admin:capabilities, so a TTL create that still depended on a capability
+// read would be refused for it.
+var usersCreateOnlyPermissions = []string{"users:create", "admin:health"}
+
+// TestUsers_CLI_PendingTTL_UsersCreateOnly_PerProtocol is the regression test
+// for the Codex P1 on #1638 (sdk/go/transport/auth_types.go:312): a TTL
+// pending-user create must need only the permission the operation itself
+// needs. A provisioner whose role grants users:create and no
+// admin:capabilities runs `qrdb users create --pending --pending-ttl` on
+// every transport and gets a pending account with an expiry; the same
+// identity's `qrdb admin capabilities` is refused, which proves the role
+// lacks the capability read. On 2d391c5c9e every SDK transport read
+// Capabilities before sending a positive TTL, so the create failed there;
+// ruling 1354 removed that pre-flight (f54b1b1f3).
+//
+// It runs on a single-node node and on a three-node Raft cluster (ruling
+// 1350), where each transport's requests go to a different member so a
+// follower forwards the create to the leader.
+func TestUsers_CLI_PendingTTL_UsersCreateOnly_PerProtocol(t *testing.T) {
+	t.Parallel()
+
+	t.Run("single-node", func(t *testing.T) {
+		t.Parallel()
+		node := startMultiProtocolNode(t)
+		for _, proto := range multiProtocols {
+			proto := proto
+			t.Run(proto.name, func(t *testing.T) {
+				testUsersCreateOnlyPendingTTL(t, node, node, proto)
+			})
+		}
+	})
+
+	t.Run("raft", func(t *testing.T) {
+		t.Parallel()
+		nodes, _ := startMultiProtocolCluster(t, 0)
+		for i, proto := range multiProtocols {
+			proto := proto
+			target := nodes[i%len(nodes)]
+			t.Run(proto.name, func(t *testing.T) {
+				testUsersCreateOnlyPendingTTL(t, nodes[0], target, proto)
+			})
+		}
+	})
+}
+
+// testUsersCreateOnlyPendingTTL provisions, through admin (as the system
+// admin), a system-tenant identity whose role holds only
+// usersCreateOnlyPermissions, then drives that identity's CLI against target
+// over proto.
+func testUsersCreateOnlyPendingTTL(t *testing.T, admin, target *multiProtoNode, proto multiProtocol) {
+	t.Helper()
+
+	base := fmt.Sprintf("ucreate-%s-%d", proto.name, time.Now().UnixNano())
+
+	// --- the restricted provisioner: role, user, client identity ------------
+	out, err := runCLIProto(t, admin, proto, "--output", "json", "roles", "create",
+		"--name", base+"-role",
+		"--permissions", strings.Join(usersCreateOnlyPermissions, ","),
+	)
+	if err != nil {
+		t.Fatalf("[%s] roles create (fixture): %v\noutput: %s", proto.name, err, out)
+	}
+	var role roleCLIJSON
+	if jerr := json.Unmarshal([]byte(out), &role); jerr != nil || role.ID == "" {
+		t.Fatalf("[%s] decode roles create JSON (fixture): %v\noutput: %s", proto.name, jerr, out)
+	}
+	if got := strings.Join(role.Permissions, ","); got != strings.Join(usersCreateOnlyPermissions, ",") {
+		t.Fatalf("[%s] role permissions = %q, want exactly %q", proto.name, got, usersCreateOnlyPermissions)
+	}
+
+	out, err = runCLIProto(t, admin, proto, "--output", "json", "users", "create",
+		"--username", base,
+		"--email", base+"@example.com",
+		"--roles", role.ID,
+	)
+	if err != nil {
+		t.Fatalf("[%s] users create (provisioner fixture): %v\noutput: %s", proto.name, err, out)
+	}
+	var provisioner pendingUserCLIJSON
+	if jerr := json.Unmarshal([]byte(out), &provisioner); jerr != nil || provisioner.ID == 0 {
+		t.Fatalf("[%s] decode users create JSON (provisioner fixture): %v\noutput: %s", proto.name, jerr, out)
+	}
+	adminHTTP := mtlsHTTPClient(t, admin.ca, 15*time.Second)
+	kp := admin.ca.issue(t, t.TempDir(), qrdbdharness.WithSubject(base, tenantid.System))
+	bindUserCert(t, adminHTTP, admin.restPort, provisioner.ID, kp.CertPath)
+	conn := tenantCLIArgsForProto(target, proto, kp.CertPath, kp.KeyPath)
+
+	// --- control: the identity cannot read capabilities ----------------------
+	// Polled, because on the Raft leg target may be a follower that has not
+	// yet applied the identity's user and binding; until it has, the request
+	// fails authentication, not authorization.
+	var capOut string
+	var capErr error
+	if !pollUntil(30*time.Second, 200*time.Millisecond, func() bool {
+		capOut, capErr = runQRDB(t, target.cli, conn, "--output", "json", "admin", "capabilities")
+		return capErr != nil && isPermissionRefusal(capOut)
+	}) {
+		t.Fatalf("[%s] admin capabilities as the users:create-only identity: want a permission refusal, got err=%v\noutput: %s",
+			proto.name, capErr, capOut)
+	}
+
+	// --- the regression: a TTL create under users:create alone --------------
+	pendingName := base + "-pending"
+	out, err = runQRDB(t, target.cli, conn, "--output", "json", "users", "create",
+		"--username", pendingName,
+		"--email", pendingName+"@example.com",
+		"--pending",
+		"--pending-ttl", "1h",
+	)
+	if err != nil {
+		t.Fatalf("[%s] users create --pending --pending-ttl 1h as the users:create-only identity: %v\noutput: %s",
+			proto.name, err, out)
+	}
+	var created pendingUserCLIJSON
+	if jerr := json.Unmarshal([]byte(out), &created); jerr != nil || created.ID == 0 {
+		t.Fatalf("[%s] decode users create JSON: %v\noutput: %s", proto.name, jerr, out)
+	}
+	if created.Lifecycle != "pending" {
+		t.Fatalf("[%s] created lifecycle = %q, want pending", proto.name, created.Lifecycle)
+	}
+	expires, perr := time.Parse(time.RFC3339, created.PendingExpiresAt)
+	if perr != nil {
+		t.Fatalf("[%s] pending_expires_at %q is not RFC 3339: %v", proto.name, created.PendingExpiresAt, perr)
+	}
+	if left := time.Until(expires); left <= 0 || left > time.Hour+time.Minute {
+		t.Fatalf("[%s] pending_expires_at %s is %v from now, want within the 1h TTL", proto.name, created.PendingExpiresAt, left)
+	}
+
+	for _, id := range []uint64{created.ID, provisioner.ID} {
+		if out, err := runCLIProto(t, admin, proto, "users", "delete", strconv.FormatUint(id, 10)); err != nil {
+			t.Fatalf("[%s] users delete %d (fixture cleanup): %v\noutput: %s", proto.name, id, err, out)
+		}
+	}
+	if out, err := runCLIProto(t, admin, proto, "roles", "delete", role.ID); err != nil {
+		t.Fatalf("[%s] roles delete (fixture cleanup): %v\noutput: %s", proto.name, err, out)
+	}
+}
+
+// isPermissionRefusal reports whether CLI output is an authorization
+// refusal (the caller is known but lacks the permission), as each transport
+// words it.
+func isPermissionRefusal(out string) bool {
+	lower := strings.ToLower(out)
+	for _, marker := range []string{"permission denied", "forbidden", "not permitted", "access denied", "insufficient permission"} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}

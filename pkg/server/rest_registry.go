@@ -109,6 +109,10 @@ type restServiceRegistry struct {
 	// sealed, and ends a watch when its barrier is sealed or this node is cut
 	// off. nil when the server enforces no cluster seals.
 	clusterSeal ClusterSeal
+	// nodeRefusal reports why this node refuses every request (its
+	// sealed-window probe sealed: a sealed node or a quarantined one), or
+	// nil. nil when the server has no sealed-window probe.
+	nodeRefusal func() error
 	// streamAdmitter re-admits a watch's identity before each event, so a
 	// stream opened before its tenant was suspended ends on its next
 	// event. nil when the server runs no auth middleware.
@@ -119,6 +123,13 @@ type restServiceRegistry struct {
 // WithClusterSeal.
 func withClusterSealRegistry(cs ClusterSeal) RESTRegistryOption {
 	return func(r *restServiceRegistry) { r.clusterSeal = cs }
+}
+
+// withNodeRefusal makes StreamRefusal ask the server's node refusal (the
+// sealed-window probe, which a quarantined node reports sealed), so a stream
+// that subscribes after a quarantine ended every open stream is refused.
+func withNodeRefusal(refusal func() error) RESTRegistryOption {
+	return func(r *restServiceRegistry) { r.nodeRefusal = refusal }
 }
 
 // withStreamAdmitter installs the admission check every watch the
@@ -533,6 +544,11 @@ func (r *restServiceRegistry) ownedDatabase(tenantID, db string) (*database.Data
 var _ service.StreamRefuser = (*restServiceRegistry)(nil)
 
 func (r *restServiceRegistry) StreamRefusal(tenantID, db string) error {
+	if r.nodeRefusal != nil {
+		if err := r.nodeRefusal(); err != nil {
+			return err
+		}
+	}
 	if err := clusterSealNodeRefusal(r.clusterSeal); err != nil {
 		return err
 	}

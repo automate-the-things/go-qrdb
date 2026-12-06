@@ -21,6 +21,8 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	"github.com/jeremyhahn/go-qrdb/pkg/release"
+	"github.com/jeremyhahn/go-qrdb/pkg/release/releasetest"
 )
 
 // activations is a featuregate.ActivationKV over a map.
@@ -46,6 +48,11 @@ func (a activations) ListAll(_ context.Context, prefix string) ([]string, error)
 
 func (a activations) ListStale(ctx context.Context, prefix string) ([]string, error) {
 	return a.ListAll(ctx, prefix)
+}
+
+func (a activations) Delete(_ context.Context, key string) error {
+	delete(a, key)
+	return nil
 }
 
 // members is a featuregate.MembershipSource over a fixed system shard.
@@ -102,6 +109,32 @@ func TestClient_StartFeatureGate_ReportsAFailedAdvertisement(t *testing.T) {
 	}
 	if gate.Activated(featuregate.GuardedWrites) {
 		t.Fatal("the gate was started although its advertisement failed")
+	}
+}
+
+// StartFeatureGate admits the node's release before it advertises: a
+// restart the release check refuses returns the gap refusal, and its
+// features never reach the advertisement store, where another node's gate
+// could count them toward a permanent activation. The test client has no
+// lease service, so an advertisement attempted first would fail with a
+// lease error instead of the gap.
+func TestClient_StartFeatureGate_AdmitsTheReleaseBeforeAdvertising(t *testing.T) {
+	t.Cleanup(releasetest.Set("0.60.0-alpha"))
+	client := newMembershipClient(t)
+	defer client.Close()
+	gate := newTestGate(t, members{1: "n1"})
+	kv := activations{featuregate.ReleasePrefix + "1/0.58.0-alpha": []byte("n1")}
+
+	_, err := client.StartFeatureGate(context.Background(), gate, kv)
+	var gap *release.GapError
+	if !errors.As(err, &gap) {
+		t.Fatalf("err = %v, want *release.GapError before any advertisement", err)
+	}
+	if _, ok := kv[featuregate.ReleasePrefix+"1/0.60.0-alpha"]; ok {
+		t.Fatal("a refused binary recorded its release")
+	}
+	if gate.Activated(featuregate.GuardedWrites) {
+		t.Fatal("the gate was started although the release check refused")
 	}
 }
 

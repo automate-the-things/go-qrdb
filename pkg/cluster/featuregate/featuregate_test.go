@@ -33,6 +33,8 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
+	"github.com/jeremyhahn/go-qrdb/pkg/release"
+	"github.com/jeremyhahn/go-qrdb/pkg/release/releasetest"
 )
 
 const (
@@ -150,7 +152,7 @@ func (s *leaseStore) ListMembers(context.Context) ([]cluster.Member, error) {
 // running node does.
 func (s *leaseStore) advertise(t *testing.T, id uint64, addr string, features ...string) {
 	t.Helper()
-	a, err := cluster.NewAdvertiser(s, cluster.Member{NodeID: id, Address: addr, Features: features}, cluster.AdvertiseConfig{})
+	a, err := cluster.NewAdvertiser(s, cluster.Member{NodeID: id, Address: addr, Features: features, ReleaseVersion: release.Version()}, cluster.AdvertiseConfig{})
 	require.NoError(t, err)
 	require.NoError(t, a.Register(context.Background()))
 }
@@ -197,6 +199,16 @@ func (k *memKV) ListStale(_ context.Context, prefix string) ([]string, error) {
 
 // listLocked lists the keys under prefix, or fails with err when it is set.
 // The caller holds k.mu.
+func (k *memKV) Delete(_ context.Context, key string) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.putErr != nil {
+		return k.putErr
+	}
+	delete(k.data, key)
+	return nil
+}
+
 func (k *memKV) listLocked(prefix string, err error) ([]string, error) {
 	if err != nil {
 		return nil, err
@@ -251,6 +263,46 @@ func newGate(t *testing.T, members MembershipSource) *Gate {
 	return g
 }
 
+// startAdmissionGate starts replica 1 for release admission alone over kv
+// and an unleased store, with every member recorded at 0.59.
+func startAdmissionGate(t *testing.T) (*Gate, *memKV, *leaseStore) {
+	t.Helper()
+	t.Cleanup(releasetest.Set("0.59.0-alpha"))
+	kv, store := newMemKV(), newLeaseStore()
+	allOnRelease(t, kv, "0.59.0-alpha")
+	joiner := AdvertisementPrefix + "1"
+	_, err := kv.PutIfAbsent(context.Background(), joiner, []byte(`{"node_id":1}`))
+	require.NoError(t, err)
+	g := newGate(t, threeNodes())
+	require.NoError(t, g.StartAdmission(context.Background(), kv, store))
+	assert.False(t, kv.has(joiner), "the member's own joiner record outlived its release record")
+	var cfg *ConfigError
+	require.ErrorAs(t, g.StartAdmission(context.Background(), kv, store), &cfg)
+	require.ErrorAs(t, g.Start(context.Background(), kv, store), &cfg)
+	return g, kv, store
+}
+
+func TestStartAdmission_AdmitsAnAnnouncedSameReleaseCandidate(t *testing.T) {
+	g, _, store := startAdmissionGate(t)
+	store.advertiseRelease(t, 4, "n4:7000", "0.59.0-alpha")
+	binding, err := g.AdmitReplicaAt(systemShard, "n4:7000")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"0.59.0-alpha"}, binding.CandidateReleases)
+	assert.False(t, g.Activated(GuardedWrites), "an admission-only gate activated a feature")
+}
+
+func TestStartAdmission_RefusesAReleaseGap(t *testing.T) {
+	g, _, store := startAdmissionGate(t)
+	store.advertiseRelease(t, 5, "n5:7000", "0.61.0-alpha")
+	_, err := g.AdmitReplicaAt(systemShard, "n5:7000")
+	var gap *release.GapError
+	require.ErrorAs(t, err, &gap)
+
+	_, err = g.AdmitReplicaAt(systemShard, "n6:7000")
+	var unannounced *UnannouncedCandidateError
+	require.ErrorAs(t, err, &unannounced)
+}
+
 // eventually polls cond for up to two seconds.
 func eventually(t *testing.T, cond func() bool, msg string) {
 	t.Helper()
@@ -261,7 +313,7 @@ func eventually(t *testing.T, cond func() bool, msg string) {
 // a node still on the previous release -- never has it enabled, and the
 // feature is not activated.
 func TestGate_MixedGroupIsNeverEnabled(t *testing.T) {
-	store, kv := newLeaseStore(), newMemKV()
+	store, kv := newLeaseStore(), peersRecordedKV(t)
 	store.advertise(t, 1, "n1:7000", SupportedNames()...)
 	store.advertise(t, 2, "n2:7000", SupportedNames()...)
 	store.advertise(t, 3, "n3:7000") // the previous release: nothing advertised
@@ -276,7 +328,7 @@ func TestGate_MixedGroupIsNeverEnabled(t *testing.T) {
 // Once every member advertises the feature it is enabled, activated, and
 // stays enabled -- activation is permanent -- even when a record lapses.
 func TestGate_EveryMemberAdvertisingActivates(t *testing.T) {
-	store, kv := newLeaseStore(), newMemKV()
+	store, kv := newLeaseStore(), peersRecordedKV(t)
 	store.advertise(t, 2, "n2:7000", SupportedNames()...)
 	g := newGate(t, threeNodes())
 	require.NoError(t, g.Start(context.Background(), kv, store))
@@ -306,9 +358,9 @@ func TestGate_EveryMemberAdvertisingActivates(t *testing.T) {
 // every current member supporting the feature, so the dedicated shard stops
 // requiring it of a new member at all -- the same probe now succeeds.
 func TestGate_RolledBackNodeStopsCountingWhenItsLeaseExpires(t *testing.T) {
-	store, kv := newLeaseStore(), newMemKV()
+	store, kv := newLeaseStore(), peersRecordedKV(t)
 	store.advertise(t, 2, "n2:7000", SupportedNames()...)
-	g := newGate(t, threeNodes())
+	g := newGate(t, withSystemMemberN4(threeNodes()))
 	require.NoError(t, g.Start(context.Background(), kv, store))
 
 	require.False(t, g.Enabled(dedicatedShard, GuardedWrites), "nothing is activated cluster-wide yet")
@@ -360,7 +412,7 @@ func TestGate_StartAdoptsAnActivatedFeature(t *testing.T) {
 // a replaced node's leftover, or another node reusing the address -- does
 // not.
 func TestGate_RecordMustMatchASystemMember(t *testing.T) {
-	store, kv := newLeaseStore(), newMemKV()
+	store, kv := newLeaseStore(), peersRecordedKV(t)
 	store.advertise(t, 2, "elsewhere:7000", SupportedNames()...)
 	store.advertise(t, 3, "n3:7000", SupportedNames()...)
 	g := newGate(t, threeNodes())
@@ -387,9 +439,9 @@ func TestGate_SingleNodeActivatesImmediately(t *testing.T) {
 // one that reads membership, and it reads it fresh on every call, so a
 // membership change reaches it immediately, with no refresh delay needed.
 func TestGate_AdmitReplicaReadsMembershipFresh(t *testing.T) {
-	store, kv := newLeaseStore(), newMemKV()
+	store, kv := newLeaseStore(), peersRecordedKV(t)
 	store.advertise(t, 2, "n2:7000", SupportedNames()...)
-	m := threeNodes()
+	m := withSystemMemberN4(threeNodes())
 	g := newGate(t, m)
 	require.NoError(t, g.Start(context.Background(), kv, store))
 	require.False(t, g.Enabled(dedicatedShard, GuardedWrites), "nothing is activated cluster-wide yet")
@@ -413,7 +465,7 @@ func TestGate_AdmitReplicaReadsMembershipFresh(t *testing.T) {
 // feature the group uses: before activation, what decide finds the group's
 // current members already supporting.
 func TestGate_AdmitReplicaRefusesANodeMissingAnEnabledFeature(t *testing.T) {
-	store, kv := newLeaseStore(), newMemKV()
+	store, kv := newLeaseStore(), peersRecordedKV(t)
 	store.advertise(t, 2, "n2:7000", SupportedNames()...)
 	store.advertise(t, 3, "n3:7000") // the previous release
 	g := newGate(t, threeNodes())
@@ -437,15 +489,15 @@ func TestGate_AdmitReplicaRefusesANodeMissingAnEnabledFeature(t *testing.T) {
 // only once its own lease-backed record -- written before it is a member --
 // advertises it.
 func TestGate_AdmitReplicaAfterActivationNeedsTheNodesOwnAdvertisement(t *testing.T) {
-	store, kv := newLeaseStore(), newMemKV()
+	store, kv := newLeaseStore(), peersRecordedKV(t)
 	store.advertise(t, 2, "n2:7000", SupportedNames()...)
 	store.advertise(t, 3, "n3:7000", SupportedNames()...)
 	g := newGate(t, threeNodes())
 	require.NoError(t, g.Start(context.Background(), kv, store))
 	eventually(t, func() bool { return g.Activated(GuardedWrites) }, "not activated")
 
-	var refused *UnsupportedReplicaError
-	require.ErrorAs(t, g.AdmitReplica(900, "n4:7000"), &refused, "a node that advertises nothing")
+	var unannounced *UnannouncedCandidateError
+	require.ErrorAs(t, g.AdmitReplica(900, "n4:7000"), &unannounced, "a node that advertises nothing")
 	require.False(t, g.Supports("n4:7000", GuardedWrites))
 
 	store.advertise(t, 4, "n4:7000", SupportedNames()...)
@@ -460,7 +512,7 @@ func TestGate_AdmitReplicaAfterActivationNeedsTheNodesOwnAdvertisement(t *testin
 // A member registration that carries features -- dynamic membership's --
 // admits the node as its feature advertisement would.
 func TestGate_MemberRegistrationsAdmitTheNodesTheyDescribe(t *testing.T) {
-	adverts, registrations, kv := newLeaseStore(), newLeaseStore(), newMemKV()
+	adverts, registrations, kv := newLeaseStore(), newLeaseStore(), peersRecordedKV(t)
 	adverts.advertise(t, 2, "n2:7000", SupportedNames()...)
 	adverts.advertise(t, 3, "n3:7000", SupportedNames()...)
 	g := newGate(t, threeNodes())
@@ -469,6 +521,7 @@ func TestGate_MemberRegistrationsAdmitTheNodesTheyDescribe(t *testing.T) {
 
 	registrations.advertise(t, 4, "n4:7000") // registered by an older binary: no features
 	registrations.advertise(t, 5, "n5:7000", SupportedNames()...)
+	markTold(t, kv, 5)
 	eventually(t, func() bool { return g.AdmitReplica(systemShard, "n5:7000") == nil },
 		"a registration carrying the features did not admit its node")
 	// The registrations watch delivers in order, so node 4's earlier
@@ -479,7 +532,7 @@ func TestGate_MemberRegistrationsAdmitTheNodesTheyDescribe(t *testing.T) {
 // Witnesses apply nothing, so they do not decide whether a group uses a
 // feature; activation enables it everywhere, so it waits for them too.
 func TestGate_ActivationCountsWitnesses(t *testing.T) {
-	store, kv := newLeaseStore(), newMemKV()
+	store, kv := newLeaseStore(), peersRecordedKV(t)
 	store.advertise(t, 2, "n2:7000", SupportedNames()...)
 	store.advertise(t, 3, "n3:7000", SupportedNames()...)
 	m := threeNodes()
@@ -511,6 +564,9 @@ func TestGate_ActivationWriteFailureIsNotActivation(t *testing.T) {
 	m := &fakeMembers{groups: map[uint64]GroupMembership{}}
 	m.set(systemShard, 1, map[uint64]string{1: "n1:7000"})
 	kv := newMemKV()
+	// The release is on record already, so only the activation write fails.
+	_, err := kv.PutIfAbsent(context.Background(), ReleasePrefix+"1/"+release.Version(), []byte("n1:7000"))
+	require.NoError(t, err)
 	kv.putErr = errors.New("not leader")
 	g := newGate(t, m)
 	require.NoError(t, g.Start(context.Background(), kv, newLeaseStore()))
@@ -547,9 +603,18 @@ func TestNew_Validates(t *testing.T) {
 }
 
 // The advertised names are exactly this binary's features.
+// testTaggedFeatures are the features a test-only build tag appends to
+// supported (upgrade_probe_test.go under qrdb_upgrade_probe).
+var testTaggedFeatures []feature.Feature
+
 func TestSupported(t *testing.T) {
-	assert.Equal(t, []feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog}, Supported())
-	assert.Equal(t, []string{string(GuardedWrites), string(ClusterShardIDs), string(PrefixCompaction), string(NodeCompaction), string(ClusterSeal), string(ImportStaging), string(RangeDelete), string(AuditAppend), string(VectorEngine), string(TimeSeriesRetention), string(LeaseCheckpoint), string(PerNodeBarrierKeys), string(VerifiableLog), string(RollingMigration), string(TenantUndo), string(VerifiableLogKeys), string(VectorManhattan), string(CommandCaps), string(LockCreateRevisionToken), string(TransactionReads), string(VerifiableLogAudit), string(PendingUserTTL), string(VerifiableLogDrop), string(VerifiableLogSealed), string(OrderedUniqueCheck), string(IndexRescope), string(IndexCatalog)}, SupportedNames())
+	want := append([]feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog}, testTaggedFeatures...)
+	wantNames := []string{string(GuardedWrites), string(ClusterShardIDs), string(PrefixCompaction), string(NodeCompaction), string(ClusterSeal), string(ImportStaging), string(RangeDelete), string(AuditAppend), string(VectorEngine), string(TimeSeriesRetention), string(LeaseCheckpoint), string(PerNodeBarrierKeys), string(VerifiableLog), string(RollingMigration), string(TenantUndo), string(VerifiableLogKeys), string(VectorManhattan), string(CommandCaps), string(LockCreateRevisionToken), string(TransactionReads), string(VerifiableLogAudit), string(PendingUserTTL), string(VerifiableLogDrop), string(VerifiableLogSealed), string(OrderedUniqueCheck), string(IndexRescope), string(IndexCatalog)}
+	for _, f := range testTaggedFeatures {
+		wantNames = append(wantNames, string(f))
+	}
+	assert.Equal(t, want, Supported())
+	assert.Equal(t, wantNames, SupportedNames())
 }
 
 // TestCheckActivated_AdoptsTenantUndoActivation pins that this binary
@@ -728,7 +793,7 @@ func (noWatchStore) WatchMembers(context.Context) (<-chan cluster.MemberEvent, e
 // Without a watch the background refresh still follows advertisements, and
 // activation follows them.
 func TestGate_RefreshFollowsAdvertisementsWithoutAWatch(t *testing.T) {
-	store, kv := noWatchStore{newLeaseStore()}, newMemKV()
+	store, kv := noWatchStore{newLeaseStore()}, peersRecordedKV(t)
 	store.advertise(t, 2, "n2:7000", SupportedNames()...)
 	g, err := New(Config{
 		Self:            Self{ReplicaID: 1},
@@ -799,7 +864,7 @@ func TestGate_RefreshAdoptsAnAppliedActivationWithoutALeader(t *testing.T) {
 // An advertisement event adopts the applied activations too, without
 // waiting for the refresh.
 func TestGate_EventAdoptsAnAppliedActivation(t *testing.T) {
-	store, kv := newLeaseStore(), newMemKV()
+	store, kv := newLeaseStore(), peersRecordedKV(t)
 	g := newGate(t, threeNodes())
 	require.NoError(t, g.Start(context.Background(), kv, store))
 
@@ -831,7 +896,7 @@ func TestGate_RefreshRefusesAnAppliedUnknownActivation(t *testing.T) {
 // A replica whose applied state cannot be read -- a witness applies none --
 // still activates through the linearizable path.
 func TestGate_UnreadableAppliedStateStillActivates(t *testing.T) {
-	store, kv := newLeaseStore(), newMemKV()
+	store, kv := newLeaseStore(), peersRecordedKV(t)
 	kv.fail(nil, errors.New("witness"), nil)
 	store.advertise(t, 2, "n2:7000", SupportedNames()...)
 	g := newGate(t, threeNodes())
@@ -936,7 +1001,12 @@ func TestGate_StartFailsWhenAdvertisementsCannotBeRead(t *testing.T) {
 // finds the key already there.
 type laterActivationKV struct{ *memKV }
 
-func (laterActivationKV) ListAll(context.Context, string) ([]string, error) { return nil, nil }
+func (k laterActivationKV) ListAll(ctx context.Context, prefix string) ([]string, error) {
+	if prefix == ActivationPrefix {
+		return nil, nil
+	}
+	return k.memKV.ListAll(ctx, prefix)
+}
 
 // Only the node whose claim created the activation record reports the
 // activation; a node that finds it already there reports observing it.
@@ -1073,17 +1143,22 @@ func (s failingRefreshStore) ListMembers(ctx context.Context) ([]cluster.Member,
 	return nil, errors.New("unavailable")
 }
 
-// onceReadableKV reads its activations for Start and fails every later read.
+// onceReadableKV serves Start's linearizable reads (the activations, and
+// the release intents retireIntents and the restart check list) and fails
+// every read after Start returned.
 type onceReadableKV struct {
 	*memKV
-	reads atomic.Int32
+	// unreadable is set once Start returned: Start's own reads (the
+	// release history and intents, read more than once) succeed, and
+	// every later read fails.
+	unreadable atomic.Bool
 }
 
 func (k *onceReadableKV) ListAll(ctx context.Context, prefix string) ([]string, error) {
-	if k.reads.Add(1) == 1 {
-		return k.memKV.ListAll(ctx, prefix)
+	if k.unreadable.Load() {
+		return nil, errors.New("not leader")
 	}
-	return nil, errors.New("not leader")
+	return k.memKV.ListAll(ctx, prefix)
 }
 
 // A refresh whose advertisement list and activation read both fail keeps the
@@ -1099,7 +1174,9 @@ func TestGate_RefreshSurvivesUnreadableStores(t *testing.T) {
 		RefreshInterval: time.Millisecond,
 	})
 	require.NoError(t, err)
-	require.NoError(t, g.Start(context.Background(), &onceReadableKV{memKV: newMemKV()}, store))
+	kv := &onceReadableKV{memKV: newMemKV()}
+	require.NoError(t, g.Start(context.Background(), kv, store))
+	kv.unreadable.Store(true)
 
 	store.lists.await(t, 3)
 	require.NoError(t, g.Close())
