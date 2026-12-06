@@ -17,6 +17,7 @@ package main
 import (
 	"context"
 	"errors"
+	"maps"
 	"testing"
 	"time"
 
@@ -488,6 +489,80 @@ func TestTenantBinding_Update_Success(t *testing.T) {
 		if resp == nil || resp.Tenant.ID != "tenant-001" || resp.Tenant.Name != "Renamed" {
 			t.Errorf("body id %q: response %+v, want tenant-001 named Renamed", bodyID, resp)
 		}
+	}
+}
+
+// TestTenantBinding_Update_PassesDescriptionAndMetadata proves the desktop
+// binding carries the descriptive fields through the Go SDK client to the
+// tenant service, and the service's answer back to the page.
+func TestTenantBinding_Update_PassesDescriptionAndMetadata(t *testing.T) {
+	var gotPatch tenant.TenantPatch
+	svc := &mockTenantService{
+		updateFn: func(_ context.Context, tenantID string, patch tenant.TenantPatch) (*tenant.TenantInfo, error) {
+			gotPatch = patch
+			now := time.Now()
+			info := &tenant.TenantInfo{ID: tenantID, Name: "T", Metadata: patch.Metadata, CreatedAt: now, UpdatedAt: now}
+			if patch.Description != nil {
+				info.Description = *patch.Description
+			}
+			return info, nil
+		},
+	}
+	b := newTestTenantBinding(t, svc)
+
+	desc := "Billing tenant"
+	md := map[string]string{"costCenter": "cc-1", "cost_center": "cc-2"}
+	resp, err := b.Update("tenant-001", &transport.UpdateTenantRequest{Description: &desc, Metadata: md})
+	if err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	if gotPatch.Description == nil || *gotPatch.Description != desc {
+		t.Errorf("patch description = %v, want %q", gotPatch.Description, desc)
+	}
+	if !maps.Equal(gotPatch.Metadata, md) {
+		t.Errorf("patch metadata = %v, want %v", gotPatch.Metadata, md)
+	}
+	if resp == nil || resp.Tenant.Description != desc || !maps.Equal(resp.Tenant.Metadata, md) {
+		t.Errorf("response = %+v, want description %q and metadata %v", resp, desc, md)
+	}
+}
+
+// TestTenantBinding_Update_ClearReachesService proves the clear values, a
+// pointer to "" and a non-nil empty map, reach the service as such and not
+// as nil (nil means "unchanged" to TenantPatch).
+func TestTenantBinding_Update_ClearReachesService(t *testing.T) {
+	var gotPatch tenant.TenantPatch
+	svc := &mockTenantService{
+		updateFn: func(_ context.Context, tenantID string, patch tenant.TenantPatch) (*tenant.TenantInfo, error) {
+			gotPatch = patch
+			now := time.Now()
+			return &tenant.TenantInfo{ID: tenantID, Name: "T", CreatedAt: now, UpdatedAt: now}, nil
+		},
+	}
+	b := newTestTenantBinding(t, svc)
+
+	empty := ""
+	if _, err := b.Update("tenant-001", &transport.UpdateTenantRequest{Description: &empty, Metadata: map[string]string{}}); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	if gotPatch.Description == nil {
+		t.Error("patch description is nil, want a pointer to \"\" (the clear)")
+	} else if *gotPatch.Description != "" {
+		t.Errorf("patch description = %q, want \"\"", *gotPatch.Description)
+	}
+	if gotPatch.Metadata == nil {
+		t.Error("patch metadata is nil, want a non-nil empty map (the clear)")
+	} else if len(gotPatch.Metadata) != 0 {
+		t.Errorf("patch metadata = %v, want empty", gotPatch.Metadata)
+	}
+
+	// And a request without either field leaves both unchanged (nil).
+	gotPatch = tenant.TenantPatch{}
+	if _, err := b.Update("tenant-001", &transport.UpdateTenantRequest{Name: "Renamed"}); err != nil {
+		t.Fatalf("Update rename: %v", err)
+	}
+	if gotPatch.Description != nil || gotPatch.Metadata != nil {
+		t.Errorf("rename patch carried description %v / metadata %v, want both nil", gotPatch.Description, gotPatch.Metadata)
 	}
 }
 

@@ -3190,8 +3190,15 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
             if (!t) throw new Error(`tenant "${tenantId}" not found`);
             if (req?.name) t.name = req.name;
             if (req?.isolation_type) t.isolation_type = req.isolation_type;
-            if (req?.description !== undefined && req.description !== null) t.description = req.description;
-            if (req?.metadata !== undefined) t.metadata = req.metadata;
+            // As the server: "" and {} clear, and a cleared field is absent.
+            if (req?.description !== undefined && req.description !== null) {
+              if (req.description === "") delete t.description;
+              else t.description = req.description;
+            }
+            if (req?.metadata !== undefined && req.metadata !== null) {
+              if (Object.keys(req.metadata).length === 0) delete t.metadata;
+              else t.metadata = { ...req.metadata };
+            }
             t.updated_at = new Date().toISOString();
             return { tenant: { ...t } };
           },
