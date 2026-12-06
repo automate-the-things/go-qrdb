@@ -208,7 +208,7 @@ func TestDrop_KillMidRemoval_RestartCompletesOrKeeps(t *testing.T) {
 					if len(reached) == 0 {
 						t.Fatal("the drop reached no kill point")
 					}
-					for _, want := range []dropStepName{dropStepFenced, dropStepStoreEntry, dropStepStoreRoot, dropStepDBDirCleared, dropStepCatalogDeleted} {
+					for _, want := range []dropStepName{dropStepFenced, dropStepStoreRoot, dropStepDBDirCleared, dropStepCatalogDeleted} {
 						if !containsString(reached, string(want)) {
 							t.Fatalf("kill points reached = %v, want %q among them", reached, want)
 						}
