@@ -298,12 +298,22 @@ type restoreLockKey struct {
 // built per resolve, so the lock cannot live on it: two restores priced
 // against the same state would each be credited the pages only one of them
 // removes.
-var tenantRestoreLocks sync.Map // restoreLockKey -> *sync.Mutex
+var tenantRestoreLocks = struct {
+	sync.Mutex
+	byTenant map[restoreLockKey]*sync.Mutex
+}{byTenant: make(map[restoreLockKey]*sync.Mutex)}
 
 // restoreLock returns the mutex that serialises the tenant's restores.
 func (s *quotaMVCCService) restoreLock() *sync.Mutex {
-	mu, _ := tenantRestoreLocks.LoadOrStore(restoreLockKey{acct: s.acct, tenantID: s.tenantID}, new(sync.Mutex))
-	return mu.(*sync.Mutex)
+	key := restoreLockKey{acct: s.acct, tenantID: s.tenantID}
+	tenantRestoreLocks.Lock()
+	defer tenantRestoreLocks.Unlock()
+	mu, ok := tenantRestoreLocks.byTenant[key]
+	if !ok {
+		mu = new(sync.Mutex)
+		tenantRestoreLocks.byTenant[key] = mu
+	}
+	return mu
 }
 
 type restorePrice struct {
