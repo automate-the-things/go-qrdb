@@ -48,11 +48,6 @@ const modulePath = "github.com/jeremyhahn/go-qrdb"
 // by the Makefile and the Dockerfile from the repository's VERSION file.
 var version = Dev
 
-// override is the release a test installed with releasetest.Set, or nil:
-// storage only release and releasetest can import, so the package a
-// production binary links exports no way to change its release.
-var override = &overridestore.Release
-
 // readBuildInfo is debug.ReadBuildInfo, replaced by tests.
 var readBuildInfo = debug.ReadBuildInfo
 
@@ -64,8 +59,11 @@ var readBuildInfo = debug.ReadBuildInfo
 // else Dev. A local-path replacement, a (devel) version, a pseudo-version
 // and a +dirty build name no release and stay Dev.
 func Version() string {
-	if v := override.Load(); v != nil {
-		return *v
+	// A release a test installed with releasetest.Set, held where only
+	// release and releasetest can reach it: the package a production
+	// binary links exports no way to change its release.
+	if v, ok := overridestore.Load(); ok {
+		return v
 	}
 	if version != Dev {
 		return version

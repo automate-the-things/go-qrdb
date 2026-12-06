@@ -24,6 +24,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/release/internal/overridestore"
 )
 
 func TestAdjacent(t *testing.T) {
@@ -89,19 +91,18 @@ func TestAdjacent_MajorBoundary(t *testing.T) {
 
 func withVersion(t *testing.T, v string) {
 	t.Helper()
-	old := override.Swap(&v)
-	t.Cleanup(func() { override.Store(old) })
+	t.Cleanup(overridestore.Install(v))
 }
 
 // unstamped makes this binary an unstamped, un-overridden one for the test
 // (the subtests then set the link stamp directly) and restores both after.
 func unstamped(t *testing.T) {
 	t.Helper()
-	oldVersion, oldOverride := version, override.Swap(nil)
+	oldVersion, restore := version, overridestore.Remove()
 	version = Dev
 	t.Cleanup(func() {
 		version = oldVersion
-		override.Store(oldOverride)
+		restore()
 	})
 }
 

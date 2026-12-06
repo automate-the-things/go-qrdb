@@ -20,6 +20,30 @@ package overridestore
 
 import "sync/atomic"
 
-// Release is the installed release, or nil. It is atomic so a test may
+// installed is the installed release, or nil. It is atomic so a test may
 // change the release while a node's handshakes read it.
-var Release atomic.Pointer[string]
+var installed atomic.Pointer[string]
+
+// Load returns the installed release and true, or "" and false when no
+// release is installed.
+func Load() (string, bool) {
+	v := installed.Load()
+	if v == nil {
+		return "", false
+	}
+	return *v, true
+}
+
+// Install installs v and returns the function that puts back whatever was
+// installed before, so nested installs unwind in reverse order.
+func Install(v string) (restore func()) {
+	old := installed.Swap(&v)
+	return func() { installed.Store(old) }
+}
+
+// Remove uninstalls any installed release and returns the function that puts
+// it back, so a test can run as the binary's own build.
+func Remove() (restore func()) {
+	old := installed.Swap(nil)
+	return func() { installed.Store(old) }
+}
