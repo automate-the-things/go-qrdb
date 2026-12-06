@@ -20,12 +20,16 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/filesys"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 )
 
 func dataDirNames(t *testing.T, dir string) []string {
@@ -88,4 +92,58 @@ func TestCheckStandaloneNodeStore_ConfigError(t *testing.T) {
 	var ce *ConfigError
 	require.ErrorAs(t, checkStandaloneNodeStore(cfg), &ce)
 	require.NoError(t, checkStandaloneNodeStore(unsealedStandaloneConfig("", string(database.BackendMemory))))
+}
+
+// P0 #2 at the node: a composer's storage factory that returns a wrapped
+// store the node cannot name (here a memory store behind a wrapper, while
+// storage.backend is pebble) proves no durability, so the booted node keeps
+// its credential records under the seal barrier and never moves them onto
+// that store. The control boot, a proven pebble store, puts them on the
+// data plane, so the assertion tells the two apart.
+func TestNewStandaloneNode_UnprovenFactoryStore_CredentialsStayUnderTheSealBarrier(t *testing.T) {
+	const passphrase = "p0-2-passphrase"
+	cases := []struct {
+		name          string
+		factory       bool
+		wantInBarrier bool
+	}{
+		{name: "wrapped factory store, backend unknown", factory: true, wantInBarrier: true},
+		{name: "proven pebble store", factory: false, wantInBarrier: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			cfg := sealedStandaloneConfig(t, t.TempDir())
+			cfg.Storage.Backend = string(database.BackendPebble)
+			opts := []NodeOption{WithSealPassphrase([]byte(passphrase))}
+			var wrapped *opaqueStorage
+			if tc.factory {
+				opts = append(opts, WithStorageFactory(func(string, filesys.FS) (storage.Storage, error) {
+					wrapped = &opaqueStorage{Storage: memory.NewStorage()}
+					return wrapped, nil
+				}))
+			}
+			n, err := NewStandaloneNode(ctx, cfg, nil, opts...)
+			require.NoError(t, err)
+			defer func() { _ = n.Close() }()
+			require.False(t, n.IsSealed(), "the test needs an auto-unsealed node")
+			if tc.factory {
+				require.NotNil(t, wrapped, "the storage factory was not called")
+			}
+			barrier := n.barrier.Load()
+			require.NotNil(t, barrier)
+			require.NotNil(t, n.credCoreSvc)
+
+			require.NoError(t, n.credCoreSvc.StoreCredential(ctx, "db-password", []byte("v1-secret")))
+
+			keys, err := barrier.List(ctx, "")
+			require.NoError(t, err)
+			inBarrier := slices.ContainsFunc(keys, func(k string) bool { return strings.Contains(k, "db-password") })
+			require.Equal(t, tc.wantInBarrier, inBarrier, "credential record in the seal barrier = %v; keys %v", inBarrier, keys)
+
+			buf, err := n.credCoreSvc.RetrieveCredentialBuffer(ctx, "db-password")
+			require.NoError(t, err)
+			buf.Destroy()
+		})
+	}
 }
