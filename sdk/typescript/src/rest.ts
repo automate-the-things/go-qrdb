@@ -2043,6 +2043,38 @@ export class RestClient implements Client {
                     { method: 'POST' },
                 );
             },
+            activatePending: async (id: string): Promise<User> => {
+                this.ensureConnected();
+                return this.fetchJSON<User>(`/users/${encodeURIComponent(id)}/activate`,
+                    { method: 'POST' },
+                );
+            },
+            suspend: async (id: string): Promise<void> => {
+                this.ensureConnected();
+                await this.fetchVoid(`/users/${encodeURIComponent(id)}/suspend`,
+                    { method: 'POST' },
+                );
+            },
+            unsuspend: async (id: string): Promise<void> => {
+                this.ensureConnected();
+                await this.fetchVoid(`/users/${encodeURIComponent(id)}/unsuspend`,
+                    { method: 'POST' },
+                );
+            },
+            getUserByUsername: async (username: string, tenantId?: string): Promise<User> => {
+                this.ensureConnected();
+                return this.fetchJSON<User>(`/users/by-username/${encodeURIComponent(username)}${buildQuery({
+                        tenantID: tenantId,
+                    })}`,
+                );
+            },
+            getUserByEmail: async (email: string, tenantId?: string): Promise<User> => {
+                this.ensureConnected();
+                return this.fetchJSON<User>('/users/lookup', {
+                    method: 'POST',
+                    ...jsonBody({ email, ...(tenantId ? { tenantId } : {}) }),
+                });
+            },
             getUserByCertThumbprint: async (thumbprint: string): Promise<User> => {
                 this.ensureConnected();
                 return this.fetchJSON<User>(`/users/by-cert-thumbprint/${encodeURIComponent(thumbprint)}`,
