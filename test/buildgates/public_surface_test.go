@@ -82,14 +82,16 @@ var restPublicCallPattern = regexp.MustCompile(`s\.public(?:If\([^,]+,\s*)?\(?ht
 
 // restPublicPathIdentifiers resolves a non-literal path argument a REST
 // public-route registration passes (an imported constant) to the literal
-// path it names. clusterenroll.JoinHTTPPath is the only one today:
+// path it names. clusterenroll.JoinHTTPPath and JoinReleaseHTTPPath (its
+// "/release" child, the joiner's release probe) are the only ones today:
 // pkg/clusterenroll/join_http.go documents it as "the SAME admin HTTPS
 // listener ... alongside /v1/ca/bootstrap" -- i.e. it is a public route on
 // this exact listener, just spelled as a shared constant rather than a
 // literal so the client package (pkg/clusterenroll) and the server
 // (pkg/api/rest) can never drift on the path string.
 var restPublicPathIdentifiers = map[string]string{
-	`clusterenroll.JoinHTTPPath`: "/v1/enroll/join",
+	`clusterenroll.JoinHTTPPath`:        "/v1/enroll/join",
+	`clusterenroll.JoinReleaseHTTPPath`: "/v1/enroll/join/release",
 }
 
 // restPublicCallPatternWithIdent additionally matches a call whose path
@@ -114,6 +116,7 @@ var restPublicAllowlist = map[string]struct{}{
 	"POST /invitations/redeem":     {}, // the one write any caller may make with no credential at all.
 	"GET /v1/ca/bootstrap":         {}, // joining nodes fetch the trust anchor before they hold credentials.
 	"POST /v1/enroll/join":         {}, // SPKI/Direct cluster join: the joiner has no credentials yet.
+	"GET /v1/enroll/join/release":  {}, // the joiner reads the member's release (read-only) before it posts its token.
 	"POST /v1/cluster/keydelivery": {}, // cluster peer plane: self-authorized by node cert + placement table.
 	"GET /v1/cluster/nodekey":      {}, // cluster peer plane: self-authorized by node cert + placement table.
 }

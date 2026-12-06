@@ -136,9 +136,23 @@ func TestWriteForwardVersionRefusal_WrappedWireVersionError(t *testing.T) {
 		t.Fatalf("Upgrade = %q, want %q", got, forward.WireVersion)
 	}
 
+	// A release gap, wrapped too, is classified by pkg/api/errclass:
+	// FailedPrecondition, 409, with no Upgrade header.
 	rec = httptest.NewRecorder()
-	writeForwardVersionRefusal(rec, errors.New("other refusal"))
+	gap := &release.GapError{Channel: "replica-forwarding", Local: "v1.4.0", Peer: "v1.2.0"}
+	writeForwardVersionRefusal(rec, fmt.Errorf("forward to leader: %w", gap))
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusConflict)
+	}
+	if got := rec.Header().Get("Upgrade"); got != "" {
+		t.Fatalf("Upgrade = %q on a release gap, want none", got)
+	}
+
+	// Any other error is not given a fixed status: errclass classifies it,
+	// and an unclassified error is a 500.
+	rec = httptest.NewRecorder()
+	writeForwardVersionRefusal(rec, errors.New("other refusal"))
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusInternalServerError)
 	}
 }
