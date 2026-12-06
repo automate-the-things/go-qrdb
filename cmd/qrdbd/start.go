@@ -2345,6 +2345,9 @@ func runStart(f *startFlags) (err error) {
 				units.AttachDedicated(server.DedicatedDatabaseLister(dbSvc))
 				units.AttachOpener(server.ManagerDatabaseOpener(dbManager))
 			}
+			if standalone && svcNode.Vector != nil {
+				units.AttachVectors(server.VectorNamespaceLister(svcNode.Vector))
+			}
 			vectorSvc := svcNode.Vector
 			barrierSvc := svcNode.Barrier
 			ceremonySvc := svcNode.Ceremony

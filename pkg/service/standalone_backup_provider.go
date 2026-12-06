@@ -133,6 +133,13 @@ type StandaloneUnitSource struct {
 	// so a capture or restore whose selection covers one is refused with
 	// BackupDedicatedStoreError rather than completing without its data.
 	Dedicated []string
+	// Vectors names vector namespaces the unit's tenant holds in the
+	// node's vector store, which sits beside Store and Shard in a store of
+	// its own. No part carries it and a vector namespace belongs to the
+	// tenant, not to one database, so a capture of the whole unit is
+	// refused with BackupVectorStoreError rather than completing without
+	// the tenant's acknowledged vectors.
+	Vectors []string
 	// Shard, when set, is the unit's second part: an isolated tenant's
 	// databases live on that tenant's own in-process Raft host, captured
 	// through its shard snapshot export and restored through its import. A
@@ -302,6 +309,12 @@ type StandaloneUnitCapture struct {
 	// Listed is the unit's databases at the capture's cut.
 	Listed []string
 	Data   []byte
+	// KeyAtCut reports that the provider resolved the tenant unit's key
+	// under the capture's write fence, with its data: Key is then the
+	// key the unit is held under (nil: the operator envelope), whatever
+	// the tenant's policy was before or after the cut.
+	KeyAtCut bool
+	Key      *TenantUnitKey
 }
 
 // StandaloneCapture is one consistent point across every captured unit.
@@ -510,6 +523,9 @@ func (p *LocalUnitProvider) capture(ctx context.Context, units []BackupUnit) (_ 
 		if err := refuseDedicated(src); err != nil {
 			return nil, false, err
 		}
+		if err := refuseVectors(src); err != nil {
+			return nil, false, err
+		}
 		selected = append(selected, src)
 	}
 
@@ -551,6 +567,30 @@ func (p *LocalUnitProvider) capture(ctx context.Context, units []BackupUnit) (_ 
 			release()
 			return nil, true, nil
 		}
+	}
+	// A tenant unit's key is resolved at the cut with its data: the fence
+	// holds every write that changes the tenant's isolation policy or the
+	// cluster floor, so a strict tenant's data is never sealed under the
+	// operator envelope by a policy read before or after it (DS-11434).
+	keys := make([]*TenantUnitKey, len(selected))
+	for i, src := range selected {
+		if src.Unit.Kind != BackupUnitTenant || p.tenantKeys == nil {
+			continue
+		}
+		key, keyErr := p.tenantKeys(ctx, src.Unit.TenantID)
+		if keyErr != nil {
+			release()
+			var unavailable *BackupTenantKeyUnavailableError
+			if !errors.As(keyErr, &unavailable) {
+				keyErr = &BackupTenantKeyUnavailableError{TenantID: src.Unit.TenantID, Err: keyErr}
+			}
+			return nil, false, keyErr
+		}
+		if key != nil && (key.Wrap == nil || key.Unwrap == nil) {
+			release()
+			return nil, false, &BackupTenantKeyUnavailableError{TenantID: src.Unit.TenantID}
+		}
+		keys[i] = key
 	}
 	snaps := make([]storage.Snapshot, 0, len(selected))
 	exported := make([][]byte, len(selected))
@@ -636,7 +676,8 @@ func (p *LocalUnitProvider) capture(ctx context.Context, units []BackupUnit) (_ 
 				return nil, false, dumpErr
 			}
 		}
-		out.Units = append(out.Units, StandaloneUnitCapture{Unit: src.Unit, Listed: listed[i], Data: encodeUnitParts(storePart, exported[i], catalogs[i])})
+		out.Units = append(out.Units, StandaloneUnitCapture{Unit: src.Unit, Listed: listed[i], Data: encodeUnitParts(storePart, exported[i], catalogs[i]),
+			KeyAtCut: src.Unit.Kind == BackupUnitTenant && p.tenantKeys != nil, Key: keys[i]})
 	}
 	if offset > 0 {
 		f, openErr := os.Open(p.auditPath)
@@ -1078,6 +1119,32 @@ func refuseDedicated(src StandaloneUnitSource) error {
 		}
 	}
 	return nil
+}
+
+// refuseVectors refuses a capture of a whole unit (one naming no
+// databases) whose tenant holds vector namespaces: the vector store is a
+// store of its own that no part carries, so the backup would report
+// success without the tenant's vectors.
+func refuseVectors(src StandaloneUnitSource) error {
+	if len(src.Vectors) == 0 || len(src.Unit.Databases) != 0 {
+		return nil
+	}
+	names := append([]string(nil), src.Vectors...)
+	sort.Strings(names)
+	return &BackupCreateError{Err: &BackupVectorStoreError{Unit: src.Unit.Name(), Namespace: names[0]}}
+}
+
+// BackupVectorStoreError refuses a capture covering a tenant's vector
+// namespaces, which sit in the node's vector store beside the unit's
+// stores: no unit carries that store yet, so the capture would complete
+// without them. It is wrapped in a BackupCreateError.
+type BackupVectorStoreError struct {
+	Unit      string
+	Namespace string
+}
+
+func (e *BackupVectorStoreError) Error() string {
+	return fmt.Sprintf("backup: unit %s holds vector namespace %q in the node's vector store, which a backup does not carry yet; back up its databases by name instead", e.Unit, e.Namespace)
 }
 
 // storeSelection is how a unit's Store is cut to its selected databases:
@@ -1629,9 +1696,12 @@ func (s *BackupService) createStandaloneBackup(ctx context.Context, opts BackupO
 			unitEnv[i] = envSetup
 			continue
 		}
-		key, known := tenantKeys[uc.Unit.TenantID]
+		// The key resolved at the capture's cut wins: the policy read
+		// before the capture only refused an unusable key early.
+		key, known := uc.Key, uc.KeyAtCut
 		if !known {
-			// A tenant a whole-node capture found at its fence.
+			// A provider that does not resolve keys at its cut: resolve
+			// now, after the capture, never from the read before it.
 			if key, err = s.tenantUnitKey(ctx, uc.Unit.TenantID); err != nil {
 				return fail(err)
 			}
