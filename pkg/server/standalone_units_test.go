@@ -12,6 +12,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/backend"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/engine"
+	qerrors "github.com/jeremyhahn/go-qrdb/pkg/errors"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/mvcc"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
@@ -507,6 +508,91 @@ func TestStandaloneUnits_BeginBootRestoreRecordsPresentTenants(t *testing.T) {
 	if units.restoring != nil {
 		t.Fatal("EndBootRestore kept the record")
 	}
+}
+
+// systemStoreCatalog keeps tenant records where a node's tenant catalog
+// does: under __sys:tenants/ in the system store, through its MVCC engine.
+type systemStoreCatalog struct {
+	t   *testing.T
+	stg storage.Storage
+}
+
+func (c systemStoreCatalog) TenantRecord(ctx context.Context, id string) ([]byte, error) {
+	got, err := kvOver(c.t, c.stg).Get(ctx, "__sys:tenants/"+id)
+	if err != nil {
+		if qerrors.IsNotFound(err) || errors.Is(err, storage.ErrKeyNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return got, nil
+}
+
+func (c systemStoreCatalog) RestoreTenantRecord(ctx context.Context, id string, record []byte) error {
+	if rec, err := c.TenantRecord(ctx, id); err != nil || rec != nil {
+		return err
+	}
+	return kvOver(c.t, c.stg).Put(ctx, "__sys:tenants/"+id, record)
+}
+
+// A full boot restore imports the system unit, which carries the tenant
+// catalog, before its tenant units: a tenant phase meeting the record its
+// own system phase brought back restores the tenant onto the empty target.
+// An online restore meeting the same record still refuses it.
+func TestStandaloneUnits_BootRestoreTakesTheCatalogItsSystemPhaseImported(t *testing.T) {
+	ctx := context.Background()
+	src, srcStore, srcReg := barrierTenantNode(t)
+	createAutoUnsealBarrierTenant(t, src, srcReg, "acme")
+	record, _ := json.Marshal(tenant.TenantInfo{ID: "acme", Name: "acme", IsolationType: tenant.IsolationBarrier, BarrierAutoUnseal: true})
+	if err := kvOver(t, srcStore).Put(ctx, "__sys:tenants/acme", record); err != nil {
+		t.Fatalf("Put tenant record: %v", err)
+	}
+	src.AttachCatalog(systemStoreCatalog{t: t, stg: srcStore})
+	tenantKey := tenant.ComposeNamespace("acme", "sales") + "k"
+	if err := kvOver(t, srcStore).Put(ctx, tenantKey, []byte("tenant-value")); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	capture, err := src.Provider("").Capture(ctx, []service.BackupUnit{
+		{Kind: service.BackupUnitSystem},
+		{Kind: service.BackupUnitTenant, TenantID: "acme"},
+	})
+	if err != nil {
+		t.Fatalf("Capture: %v", err)
+	}
+	system, acme := capture.Units[0], capture.Units[1]
+	if system.Unit.Kind != service.BackupUnitSystem {
+		system, acme = acme, system
+	}
+
+	restore := func(t *testing.T, boot bool) (storage.Storage, error) {
+		dst, dstStore, _ := barrierTenantNode(t)
+		dst.AttachCatalog(systemStoreCatalog{t: t, stg: dstStore})
+		if boot {
+			dst.BeginBootRestore(nil)
+			defer dst.EndBootRestore()
+		}
+		if err := dst.Provider("").RestoreUnit(ctx, system.Unit, system.Data); err != nil {
+			t.Fatalf("RestoreUnit system: %v", err)
+		}
+		return dstStore, dst.Provider("").RestoreUnit(ctx, acme.Unit, acme.Data)
+	}
+
+	t.Run("boot", func(t *testing.T) {
+		dstStore, err := restore(t, true)
+		if err != nil {
+			t.Fatalf("boot restore of the tenant unit after its system phase: %v", err)
+		}
+		if got, err := kvOver(t, dstStore).Get(ctx, tenantKey); err != nil || string(got) != "tenant-value" {
+			t.Fatalf("tenant key after the boot restore = %q, %v", got, err)
+		}
+	})
+	t.Run("online", func(t *testing.T) {
+		_, err := restore(t, false)
+		var notEmpty *service.RestoreTargetNotEmptyError
+		if !errors.As(err, &notEmpty) {
+			t.Fatalf("online restore over a catalogued tenant = %v; want RestoreTargetNotEmptyError", err)
+		}
+	})
 }
 
 // barrierTenantNode is a standalone node's units over a system store with
