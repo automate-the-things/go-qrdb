@@ -301,6 +301,10 @@ test.describe("Database Wizard - Cluster Mode selector (raft server)", () => {
       () => (window as unknown as { __dbCreateReq?: Record<string, unknown> }).__dbCreateReq,
     );
     expect(req).not.toHaveProperty("raft");
+    // The server refuses replicas on a local backend: a local create on a
+    // raft server carries neither replicas nor a dedicated WAL.
+    expect(req).not.toHaveProperty("replicas");
+    expect(req).not.toHaveProperty("dedicatedWal");
     expect(req?.backend).toBe("pebble");
   });
 });

@@ -143,10 +143,10 @@
       ...(dbWizardStore.backend !== "memory" && dbWizardStore.dataDir.trim() !== ""
         ? { dataDir: dbWizardStore.dataDir.trim() }
         : {}),
-      // Replication factor and dedicated WAL for a dedicated-raft database.
-      // Both are only meaningful on a Raft-mode server; the backend ignores
-      // them for non-raft databases.
-      ...(dbWizardStore.serverMode === "raft"
+      // Replication factor and dedicated WAL belong to a dedicated Raft group
+      // only: the server refuses replicas on a local backend, so a local
+      // create (cluster mode none) on a Raft-mode server carries neither.
+      ...(raftBacked
         ? {
             replicas: Math.max(1, dbWizardStore.replicas || 1),
             ...(dbWizardStore.dedicatedWal ? { dedicatedWal: true } : {}),
