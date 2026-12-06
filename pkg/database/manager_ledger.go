@@ -535,6 +535,10 @@ type createUndo struct {
 	// incarnation is the incarnation of the record this Create made: the
 	// undo removes that record and no other.
 	incarnation string
+
+	// unrecorded is a namespace claim release this Create could neither
+	// make nor record (unrecordedRelease): run keeps the catalog record.
+	unrecorded error
 }
 
 // mkdirAll creates path and remembers it when this call's own os.Mkdir made
@@ -573,12 +577,23 @@ func (u *createUndo) mkdirAll(path string) error {
 // recordClaimRelease records the release a failed claim give-back (undoErr)
 // could not make, for the incarnation this create opened as; claimOnly when
 // the namespace held data before the claim (releaseEntry.ClaimOnly). A
-// release that cannot be recorded is logged.
+// release that cannot be recorded leaves the catalog record as its only
+// durable trace (unrecordedRelease).
 func (u *createUndo) recordClaimRelease(claimOnly bool, undoErr error) {
 	if _, err := u.m.recordRelease(u.key, u.cfg, u.cfg.Incarnation, claimOnly); err != nil {
-		u.m.logger.Warn("failed to record the namespace release of a failed create",
-			slog.String("name", u.name), slog.Any("undo_error", undoErr), slog.Any("error", err))
+		u.unrecordedRelease(undoErr, err)
 	}
+}
+
+// unrecordedRelease notes a namespace claim this create could neither give
+// back (undoErr) nor record for a retry (ledgerErr). The owner marker still
+// reserves the namespace for this incarnation, so run keeps the catalog
+// record -- the one durable record naming it, released by its drop -- and
+// returns the cleanup failure rather than forgetting the incarnation.
+func (u *createUndo) unrecordedRelease(undoErr, ledgerErr error) {
+	u.m.logger.Warn("failed to record the namespace release of a failed create; its record is kept",
+		slog.String("name", u.name), slog.Any("undo_error", undoErr), slog.Any("error", ledgerErr))
+	u.unrecorded = errors.Join(u.unrecorded, undoErr, ledgerErr)
 }
 
 func (u *createUndo) run(ctx context.Context, cause error) error {
@@ -601,6 +616,11 @@ func (u *createUndo) run(ctx context.Context, cause error) error {
 	}
 	if u.barrier && u.m.barrierMgr != nil {
 		_ = u.m.barrierMgr.RemoveBarrier(u.name, u.tenantID)
+	}
+	if u.catalog != nil && u.unrecorded != nil {
+		// A claim neither given back nor recorded: the record stays, with
+		// the directories, until a drop releases the namespace.
+		return &CatalogOrphanError{Name: u.name, TenantID: u.tenantID, Err: cause, Cleanup: u.unrecorded}
 	}
 	if u.catalog != nil {
 		// The create may have failed because ctx ended; the record it made
