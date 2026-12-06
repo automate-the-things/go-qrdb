@@ -30,6 +30,12 @@
   (seal.ErrShamirBarrierRequiresQuorum), so the panel offers no Seal or
   Unseal action for it and says what the holders do instead.
 
+  A barrier never initialized (no strategy and no initialization time, as a
+  Shamir database left by the wizard's "Finish later") holds no root key:
+  StorageBarrier.Status reports an empty strategy for it, so the panel takes
+  the strategy from the database's configured barrier mode (the mode prop),
+  offers no Seal or Unseal, and says what initializes it.
+
   After every seal or unseal attempt, failed ones included, the panel reads
   the barrier state again and calls onchange, so the database detail
   refreshes its status too: a seal can fail after the barrier sealed (the
@@ -45,10 +51,18 @@
   let {
     client,
     database,
+    mode = "",
     onchange,
   }: {
     client: Client;
     database: string;
+    /**
+     * The database's configured barrier mode (barrier.mode: "passphrase",
+     * "shamir", ...). The barrier reports no strategy until it is
+     * initialized (StorageBarrier.Status), so this is what names the
+     * strategy of a barrier still pending, as after the wizard's "Finish later".
+     */
+    mode?: string;
     /** Called after each seal or unseal attempt, once the state is re-read. */
     onchange?: () => void | Promise<void>;
   } = $props();
@@ -63,15 +77,28 @@
   let secret: string = $state("");
   let actionError: string = $state("");
 
+  /**
+   * A barrier never initialized: no strategy and no initialization time.
+   * It holds no root key yet, so nothing seals or unseals it from here.
+   */
+  let uninitialized = $derived(status !== null && status.strategy === "" && status.initializedAt === undefined);
+  /**
+   * The strategy protecting this database: the barrier's own once it is
+   * initialized, the configured mode while it is pending, and "none" for an
+   * initialized barrier that reports no strategy.
+   */
+  let strategy = $derived(status === null ? "" : status.strategy !== "" ? status.strategy : uninitialized ? mode : "none");
+  /** Shamir custody: a quorum of share holders seals and unseals it. */
+  let quorum = $derived(strategy === "shamir");
   /** Strategies unsealed with one secret (or none) through this panel. */
-  let secretUnseal = $derived(status !== null && status.strategy !== "shamir");
+  let secretUnseal = $derived(status !== null && !uninitialized && !quorum);
   /**
    * Only a passphrase barrier unseals with a secret the caller types. Every
    * other single-caller strategy (none, or a registered hardware/KMS
    * strategy, DatabaseBarrierManager's WithBarrierStrategyRegistry) unseals
    * with empty credentials: its key material is held by the device.
    */
-  let needsSecret = $derived(status?.strategy === "passphrase");
+  let needsSecret = $derived(strategy === "passphrase");
 
   function message(err: unknown): string {
     return err instanceof Error ? err.message : String(err);
@@ -166,7 +193,7 @@
           Sealing refuses every read and write to this database until it is unsealed. The node and
           other databases are not affected.
         {/if}
-        Strategy: <span class="font-mono">{status.strategy || "none"}</span>.
+        Strategy: <span class="font-mono">{strategy || "not configured"}</span>.
       </p>
 
       {#if actionError !== ""}
@@ -175,7 +202,19 @@
         </div>
       {/if}
 
-      {#if !secretUnseal}
+      {#if uninitialized}
+        <p class="text-sm" data-testid="db-seal-uninitialized">
+          {#if quorum}
+            This Shamir database's custody is not initialized yet, so it holds no root key to seal or
+            unseal: it stays sealed until all its share holders are enrolled and custody is initialized
+            (Share holders, below). From then on a quorum of its share holders unseals and seals it, each
+            submitting their share to the database's barrier quorum.
+          {:else}
+            This database's barrier is not initialized yet, so it holds no root key to seal or unseal.
+            Initialize its barrier first.
+          {/if}
+        </p>
+      {:else if !secretUnseal}
         <p class="text-sm" data-testid="db-seal-shamir">
           A Shamir database is {status.sealed ? "unsealed" : "sealed"} by a quorum of its share holders, not
           from this panel: each holder submits their share to the database's barrier quorum with op
