@@ -20,6 +20,13 @@ const ABSENT_TEXT =
   /must not be nil|\b501\b|not implemented|\bunimplemented\b|unknown method|does not implement the embedding service/i;
 
 /**
+ * The text of the server's EmbeddingProviderNotFoundError
+ * (pkg/service/embedding_errors.go), which REST maps to 404: the route is
+ * registered, only the provider it resolved is missing.
+ */
+const PROVIDER_NOT_FOUND = /embedding provider not found/i;
+
+/**
  * Reports whether err says the server has no embedding service, as an answer
  * to a call that names no provider. The server registers the embedding routes
  * only when a provider is configured, so such a call is answered:
@@ -34,7 +41,11 @@ const ABSENT_TEXT =
  *
  * A 404 on a call that names a provider means the provider is unknown, not
  * that the service is absent, so the caller passes namedProvider and the 404
- * is then not absence. Any other failure (a refusal, an unreachable provider)
+ * is then not absence. A 404 on a provider-free call whose text is the
+ * server's EmbeddingProviderNotFoundError ("embedding provider not found")
+ * means the configured default provider is missing or was deregistered: the
+ * service is there and other named providers may still work, so that 404 is
+ * not absence either. Any other failure (a refusal, an unreachable provider)
  * leaves the service present, so the page can show it.
  */
 export function isEmbeddingServiceAbsent(err: unknown, namedProvider = false): boolean {
@@ -52,7 +63,7 @@ export function isEmbeddingServiceAbsent(err: unknown, namedProvider = false): b
   // transport error's text, so errorStatus reads the status from it.
   const status = errorStatus(err);
   if (status === 501) return true;
-  if (status === 404) return !namedProvider;
+  if (status === 404) return !namedProvider && !PROVIDER_NOT_FOUND.test(msg);
   return ABSENT_TEXT.test(msg);
 }
 

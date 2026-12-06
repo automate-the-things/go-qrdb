@@ -149,6 +149,35 @@ webTest.describe("Embeddings page (web mode)", () => {
     await expect(page.getByTestId("embeddings-form")).toHaveCount(0);
   });
 
+  webTest("a missing default provider keeps the form for a named provider", async ({ page }) => {
+    // The service is there but its default provider was deregistered: the
+    // provider-free call answers the server's EmbeddingProviderNotFoundError
+    // as 404. The page must not take that for an absent service.
+    await page.route(MODELS, (route) => {
+      const provider = new URL(route.request().url()).searchParams.get("provider") ?? "";
+      if (provider === "") {
+        return route.fulfill({
+          status: 404,
+          contentType: "application/json",
+          body: JSON.stringify({ error: "service: embedding provider not found: openai" }),
+        });
+      }
+      return route.fallback();
+    });
+    await gotoEmbeddings(page);
+
+    await expect(page.getByTestId("embeddings-models-error")).toContainText(
+      "embedding provider not found",
+      { timeout: LOAD_TIMEOUT },
+    );
+    await expect(page.getByTestId("embeddings-absent")).toHaveCount(0);
+    await expect(page.getByTestId("embeddings-form")).toBeVisible();
+
+    await page.getByTestId("embeddings-models-provider").fill("local");
+    await page.getByTestId("embeddings-models-refresh").click();
+    await expect(page.getByTestId("embeddings-model")).toHaveCount(2);
+  });
+
   webTest("a 404 for a named provider says the provider is unknown", async ({ page }) => {
     await gotoEmbeddings(page);
     await expect(page.getByTestId("embeddings-model")).toHaveCount(2, { timeout: LOAD_TIMEOUT });
