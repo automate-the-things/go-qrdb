@@ -3291,6 +3291,21 @@ func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts [
 		return nil, err
 	}
 
+	nOpts := &nodeOptions{}
+	for _, o := range nodeOpts {
+		o(nOpts)
+	}
+	// The node options are validated first: they touch nothing on disk, and
+	// a caller's unusable option is named whatever the data directory holds.
+	embeddedCaller, err := parseEmbeddedCaller(nOpts.embeddedCaller)
+	if err != nil {
+		return nil, err
+	}
+	servicePrincipal, err := parseServicePrincipal(nOpts.servicePrincipal)
+	if err != nil {
+		return nil, err
+	}
+
 	// Seal disabled: the store opens on this call, so a data directory that
 	// holds another backend's node store is refused, read-only, before the
 	// backup destination is opened or the run mode is claimed: a refused
@@ -3302,10 +3317,6 @@ func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts [
 		}
 	}
 
-	nOpts := &nodeOptions{}
-	for _, o := range nodeOpts {
-		o(nOpts)
-	}
 	// backup.destination becomes the backup sink seam; a failed constructor
 	// closes the store it opened, a built node closes it in Close.
 	backupStore, err := openNodeBackupDestination(cfg, nOpts, serverOpts)
@@ -3349,12 +3360,8 @@ func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts [
 		clusterCACertPEM:          nOpts.clusterCACertPEM,
 		clusterCAKeyPEM:           nOpts.clusterCAKeyPEM,
 		clock:                     server.ResolveCryptoOptions(serverOpts...).Clock,
-	}
-	if n.embeddedCaller, err = parseEmbeddedCaller(nOpts.embeddedCaller); err != nil {
-		return nil, err
-	}
-	if n.servicePrincipal, err = parseServicePrincipal(nOpts.servicePrincipal); err != nil {
-		return nil, err
+		embeddedCaller:            embeddedCaller,
+		servicePrincipal:          servicePrincipal,
 	}
 
 	backendType, dataDir, err := resolveBackend(cfg)

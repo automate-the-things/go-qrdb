@@ -155,10 +155,10 @@ func TestNewStandaloneNode_SealedBoot_StorageFactory_FreshStoreOverExistingStore
 	require.True(t, n2.IsSealed())
 	for attempt := 1; attempt <= 2; attempt++ {
 		err = n2.Unseal(ctx, seal.MustCredentials(ctx, []byte("s1-passphrase")))
-		var mm *lifecycle.StoreBackendMismatchError
-		require.True(t, errors.As(err, &mm), "Unseal %d err = %v (%T), want *lifecycle.StoreBackendMismatchError", attempt, err, err)
-		require.Equal(t, database.BackendPebble, mm.Found)
-		require.Equal(t, database.BackendMemory, mm.Configured)
+		var fe *nodestore.FactoryBackendError
+		require.True(t, errors.As(err, &fe), "Unseal %d err = %v (%T), want *nodestore.FactoryBackendError", attempt, err, err)
+		require.Equal(t, database.BackendMemory, fe.Opened)
+		require.Equal(t, database.BackendPebble, fe.Configured)
 		require.Nil(t, n2.Client())
 	}
 }
