@@ -626,14 +626,21 @@ func (r *restServiceRegistry) resolveRaftGroup(tenantID, db string, info *tenant
 // factory knows its shard, the open database (when this node has it) says
 // backend raft without a database barrier (that layering is 3b.5).
 func (r *restServiceRegistry) isRaftGroupDatabase(tenantID, db string, isolation tenant.IsolationType, managed managedRecord) (bool, error) {
-	if r.raftBackend == nil {
-		return false, nil
-	}
 	if managed.db != nil {
 		cfg := managed.db.Config()
 		if cfg.Backend != database.BackendRaft || (cfg.Barrier != nil && cfg.Barrier.Enabled) {
 			return false, nil
 		}
+		// The catalog names a dedicated Raft group: with no factory to
+		// reach its replicas, resolution fails closed. Falling through to
+		// the prefix or volume store would acknowledge writes the group's
+		// replicas never see (plan 923 R1).
+		if r.raftBackend == nil {
+			return false, &RaftBackendError{TenantID: tenantID, Database: db, Op: "resolve", Err: ErrRaftBackendUnavailable}
+		}
+	}
+	if r.raftBackend == nil {
+		return false, nil
 	}
 	// A placement naming only other nodes is returned as
 	// *placement.NotAReplicaError, which forwards the request to a replica;
