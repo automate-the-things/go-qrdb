@@ -96,7 +96,7 @@ INTTEST_clustering          := admin_test.go admin_cluster_cli_test.go admin_sta
 # cluster-verification: the in-CI leader SIGKILL-under-load, leader
 # partition and lease-read-after-leader-change tests. The soak itself
 # (`make cluster-proof`) is not this harness and is never selected here.
-INTTEST_cluster_verification := cluster_crash_test.go cluster_lease_test.go cluster_lease_bound_test.go cluster_partition_test.go cluster_ports_test.go
+INTTEST_cluster_verification := cluster_crash_test.go cluster_lease_test.go cluster_lease_bound_test.go cluster_partition_test.go cluster_ports_test.go upgrade_refuse_test.go
 INTTEST_collections         := collection_cli_test.go
 INTTEST_configuration       :=
 # coordination: SDK-only by design (see the note above); the per-transport
