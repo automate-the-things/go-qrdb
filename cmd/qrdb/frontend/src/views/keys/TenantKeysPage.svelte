@@ -63,6 +63,9 @@
       loadError = "";
     } catch (err: unknown) {
       loadError = `The keyring was not read. ${refusalText("status", err, tenantId)}`;
+      // A failed refresh must not leave the last read on screen as if current:
+      // drop it, so the page shows the error and offers no action on stale state.
+      status = null;
     } finally {
       loading = false;
     }
@@ -164,7 +167,7 @@
 
   <section aria-labelledby="tenant-keys-versions-title" class="flex flex-col gap-4" data-testid="tenant-keys-status">
     <h2 id="tenant-keys-versions-title" class="text-base font-medium">Versions</h2>
-    {#if loadError !== "" && status === null}
+    {#if loadError !== ""}
       <p role="alert" class="text-sm" data-testid="tenant-keys-error">{loadError}</p>
     {:else if status === null}
       <Skeleton lines={3} label="Loading the keyring" />
