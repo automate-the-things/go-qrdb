@@ -2527,7 +2527,17 @@ func (v *vectorService) performIndexRebuild(ctx context.Context, jobID, namespac
 // its own index under them; otherwise the rebuild is node-local on the
 // answering node.
 func (v *vectorService) rebuildHostIndex(ctx context.Context, namespace string, info *vector.NamespaceInfo, indexConfig map[string]string) error {
-	if update, changed := vector.MergeNamespaceUpdate(info, indexConfig, nil, time.Now().UnixNano()); changed {
+	now := time.Now().UnixNano()
+	if update, changed := vector.MergeNamespaceUpdate(info, indexConfig, nil, now); changed {
+		// Only the keys this rebuild sets are proposed, merged at apply
+		// time: a whole-record snapshot would overwrite a key another
+		// replica committed after info was read.
+		if patcher, ok := v.storage.(vectorNamespacePatcher); ok {
+			if err := patcher.PatchNamespace(ctx, namespace, indexConfig, nil, now); err != nil {
+				return vectorStorageError("reconfigure index", namespace, 0, err)
+			}
+			return nil
+		}
 		if err := v.storage.UpdateNamespace(ctx, namespace, update); err != nil {
 			return vectorStorageError("reconfigure index", namespace, 0, err)
 		}
