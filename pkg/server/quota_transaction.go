@@ -120,6 +120,13 @@ func readsInactive(err error) bool {
 	return errors.As(err, &inactive) && inactive.Feature == featuregate.TransactionReads
 }
 
+// readsTooLarge reports whether err refused a transaction whose reads would
+// answer more than one reply may carry.
+func readsTooLarge(err error) bool {
+	var tooLarge *service.TxnReadResultTooLargeError
+	return errors.As(err, &tooLarge)
+}
+
 // execute reserves the larger branch's put bytes, runs the transaction with
 // a get ahead of each credited delete, settles the reservation to the
 // branch that ran, and credits the bytes that branch's deletes removed.
@@ -135,11 +142,14 @@ func (s *quotaTransactionService) execute(ctx context.Context, successOps, failu
 		failure, failureReads = withDeleteReads(failureOps)
 	}
 	resp, err := run(success, failure)
-	if err != nil && (successReads != nil || failureReads != nil) && readsInactive(err) {
-		// The shard cannot answer a transaction read yet: send the
-		// transaction as written and leave its deletes uncredited, an
-		// over-count rather than a credit for bytes another transaction
-		// may have removed.
+	if err != nil && (successReads != nil || failureReads != nil) && (readsInactive(err) || readsTooLarge(err)) {
+		// The shard cannot answer a transaction read yet, or the values
+		// the credit reads would take the reply past its limit (a
+		// refused transaction applied nothing): send the transaction as
+		// written and leave its deletes uncredited, an over-count rather
+		// than a credit for bytes another transaction may have removed.
+		// The caller never asked for those values, so they must not fail
+		// its transaction.
 		successReads, failureReads = nil, nil
 		resp, err = run(successOps, failureOps)
 	}
