@@ -329,6 +329,15 @@ type RaftBackendFactory struct {
 	// the successor's files. Guarded by mu.
 	purging map[raftShardKey]chan struct{}
 
+	// failedPurges records, per key, the incarnation whose purge stopped
+	// and forgot its shard but failed to remove the replica's log or its
+	// data directory. The shard is no longer cached, so ListStarted and a
+	// repeated CloseAndPurge cannot find it: the record is what a retry
+	// (CloseAndPurge for the same shard ID, or RetryFailedPurges on the
+	// reconciler's next pass) completes, and it is dropped only once both
+	// removals have succeeded. Guarded by mu.
+	failedPurges map[raftShardKey]*failedPurge
+
 	// purgeHook, when non-nil, runs at the start of a purge, after the key
 	// is forgotten and reserved and before the shard stops. It is a
 	// TEST-ONLY seam, used to hold a purge open while a recreate starts.
@@ -2011,7 +2020,9 @@ func (f *RaftBackendFactory) CloseAndPurge(tenantID, db string, shardID uint64) 
 	f.forgetLocked(key)
 	if !ok {
 		f.mu.Unlock()
-		return nil
+		// A purge of this incarnation that stopped the shard but failed
+		// to remove its log or directory left only its record: finish it.
+		return f.retryFailedPurge(key, shardID)
 	}
 	release := f.reservePurgeLocked(key)
 	f.mu.Unlock()
@@ -2078,16 +2089,95 @@ func (f *RaftBackendFactory) awaitPurgeLocked(key raftShardKey) {
 	}
 }
 
-// purgeShard stops rs, already forgotten by the cache, and removes its data
-// directory.
+// failedPurge is a stopped, forgotten incarnation whose purge failed
+// (RaftBackendFactory.failedPurges). logRemoved records that the replica's
+// log is already gone, so a retry removes only the directory.
+type failedPurge struct {
+	rs         *raftShard
+	logRemoved bool
+}
+
+// purgeShard stops rs, already forgotten by the cache, and removes its log
+// and data directory. A removal that fails after the stop is recorded in
+// failedPurges for a retry.
 func (f *RaftBackendFactory) purgeShard(key raftShardKey, rs *raftShard) error {
-	tenantID, db := rs.tenantID, rs.database
 	if hook := f.purgeHook; hook != nil {
 		hook(key)
 	}
 	if err := f.stopShard(rs); err != nil {
 		return err
 	}
+	return f.cleanupRecorded(key, &failedPurge{rs: rs}, true)
+}
+
+// cleanupRecorded runs the removals of fp's stopped shard and keeps
+// f.failedPurges in step: the record is stored when a removal fails and
+// dropped once both have succeeded. removeDir false removes only the log
+// (and an explicit root's shard-own entries): a successor of the same key
+// now owns the shared directory. The caller holds the key's purge
+// reservation.
+func (f *RaftBackendFactory) cleanupRecorded(key raftShardKey, fp *failedPurge, removeDir bool) error {
+	err := f.cleanupShard(fp, removeDir)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err != nil {
+		if f.failedPurges == nil {
+			f.failedPurges = make(map[raftShardKey]*failedPurge)
+		}
+		f.failedPurges[key] = fp
+		return err
+	}
+	if f.failedPurges[key] == fp {
+		delete(f.failedPurges, key)
+	}
+	return nil
+}
+
+// RetryFailedPurges completes every recorded purge whose log or directory
+// removal failed (failedPurges). The reconciler calls it on each pass: the
+// failed shard is no longer started, so its listing cannot find it. Errors
+// are joined; a purge that fails again stays recorded.
+func (f *RaftBackendFactory) RetryFailedPurges() error {
+	f.mu.Lock()
+	keys := make([]raftShardKey, 0, len(f.failedPurges))
+	for k := range f.failedPurges {
+		keys = append(keys, k)
+	}
+	f.mu.Unlock()
+	var errs []error
+	for _, k := range keys {
+		if err := f.retryFailedPurge(k, 0); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// retryFailedPurge retries key's recorded purge, if any; shardID nonzero
+// limits it to that incarnation. A successor of the key started since then
+// keeps the shared directory: only the old replica's log (and an explicit
+// root's shard-own entries) is removed.
+func (f *RaftBackendFactory) retryFailedPurge(key raftShardKey, shardID uint64) error {
+	f.mu.Lock()
+	f.awaitStartsLocked(func(k raftShardKey, _ *startingShard) bool { return k == key })
+	f.awaitPurgeLocked(key)
+	fp := f.failedPurges[key]
+	if fp == nil || (shardID != 0 && fp.rs.shardID != shardID) {
+		f.mu.Unlock()
+		return nil
+	}
+	_, successor := f.shards[key]
+	release := f.reservePurgeLocked(key)
+	f.mu.Unlock()
+	defer release()
+	return f.cleanupRecorded(key, fp, !successor || fp.rs.explicitRoot)
+}
+
+// cleanupShard removes fp's stopped shard's log and, when removeDir, its
+// data directory.
+func (f *RaftBackendFactory) cleanupShard(fp *failedPurge, removeDir bool) error {
+	rs := fp.rs
+	tenantID, db := rs.tenantID, rs.database
 	// The replica's log entries, raft state and bootstrap record live in
 	// the host's LogDB, not under rs.dataDir: remove them, which also retires
 	// the replica ID (a re-added node rejoins under a new one, as Raft
@@ -2101,8 +2191,14 @@ func (f *RaftBackendFactory) purgeShard(key raftShardKey, rs *raftShard) error {
 	if err := f.requireShardPurgeable(rs); err != nil {
 		return &RaftBackendError{TenantID: tenantID, Database: db, Op: "purge-data-dir", Err: err}
 	}
-	if err := f.host.RemoveData(rs.shardID, rs.replicaID); err != nil {
-		return &RaftBackendError{TenantID: tenantID, Database: db, Op: "purge-log", Err: err}
+	if !fp.logRemoved {
+		if err := f.host.RemoveData(rs.shardID, rs.replicaID); err != nil {
+			return &RaftBackendError{TenantID: tenantID, Database: db, Op: "purge-log", Err: err}
+		}
+		fp.logRemoved = true
+	}
+	if !removeDir {
+		return nil
 	}
 	// An explicit data_dir is a path the catalog record names, not one this
 	// node reserved: remove only the shard's own entries in it.

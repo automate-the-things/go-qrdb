@@ -156,6 +156,81 @@ func TestRaftBackendFactory_PurgeRemovesTheReplicasLogData(t *testing.T) {
 	}
 }
 
+// A purge that stopped the shard and removed its log but failed to remove
+// its data directory keeps a record of the shard, so a later purge of the
+// same shard (a retried drop, or the reconciler's RetryFailedPurges)
+// finishes the cleanup instead of finding nothing cached and reporting
+// success over the leftover directory.
+func TestRaftBackendFactory_FailedPurgeIsRetried(t *testing.T) {
+	for _, viaReconciler := range []bool{false, true} {
+		name := "retried-drop"
+		if viaReconciler {
+			name = "reconciler"
+		}
+		t.Run(name, func(t *testing.T) {
+			const tenantID, db = "rl", "app"
+			const shardID = uint64(1194)
+			host, mux := newSharedTestHostWithMux(t)
+			reg := newVolumePooledRegistry(t)
+			src := newFakeRaftInfoSource()
+			f := NewRaftBackendFactory(host, sharedHostReplicaID, sharedHostRaftAddr, reg, src,
+				volTestLogger(), WithMultiplexLogDB(mux))
+			t.Cleanup(func() { _ = f.CloseAll() })
+
+			ctx := context.Background()
+			dataRoot, _ := registerVolumeTenant(t, reg, tenantID)
+			src.add(tenantID, db, shardID, dataRoot)
+			svcs, err := f.Services(ctx, tenantID, db)
+			if err != nil {
+				t.Fatalf("Services: %v", err)
+			}
+			if err := svcs.KV.Put(ctx, "k", []byte("v")); err != nil {
+				t.Fatalf("Put: %v", err)
+			}
+			f.mu.Lock()
+			rs := f.shards[raftShardKey{tenantID: tenantID, database: db}]
+			dir, replicaID := rs.dataDir, rs.replicaID
+			f.mu.Unlock()
+
+			parent := filepath.Dir(dir)
+			if err := os.Chmod(parent, 0o500); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(parent, 0o700) })
+			if err := f.CloseAndPurge(tenantID, db, shardID); err == nil {
+				t.Fatal("CloseAndPurge with an unremovable data dir: err = nil, want the failure")
+			}
+			if _, err := os.Stat(dir); err != nil {
+				t.Fatalf("precondition: the data dir after the failed purge: %v", err)
+			}
+			if _, ok, err := mux.GetBootstrap(shardID, replicaID); err == nil && ok {
+				t.Fatal("the failed purge did not remove the replica's log before the directory")
+			}
+			if err := os.Chmod(parent, 0o700); err != nil {
+				t.Fatal(err)
+			}
+
+			if viaReconciler {
+				err = f.RetryFailedPurges()
+			} else {
+				err = f.CloseAndPurge(tenantID, db, shardID)
+			}
+			if err != nil {
+				t.Fatalf("retried purge: %v", err)
+			}
+			if _, err := os.Stat(dir); !os.IsNotExist(err) {
+				t.Fatalf("the data dir after the retried purge: stat err = %v, want it removed", err)
+			}
+			f.mu.Lock()
+			left := len(f.failedPurges)
+			f.mu.Unlock()
+			if left != 0 {
+				t.Fatalf("%d failed purge records after a successful retry, want 0", left)
+			}
+		})
+	}
+}
+
 // TestRaftBackendFactory_PurgeExplicitDataDir pins that a shard running in
 // the explicit data_dir its catalog record names, outside the node group
 // root and the volume pools, is purged (directory and log), while a shard

@@ -81,6 +81,15 @@ type ShardLifecycle interface {
 // ReplicaStateObserverReady does NOT yet make the replica a voting member —
 // see Promoter for the ObserverReady -> Active (voter) transition, which
 // only the shard's current leader may perform.
+// failedPurgeRetrier is the optional ShardLifecycle capability of retrying
+// purges that stopped their shard but failed to remove its log or data
+// directory (RaftBackendFactory.RetryFailedPurges). Such a shard is no
+// longer listed by ListStarted, so ReconcileOnce retries it from the
+// factory's record on each pass.
+type failedPurgeRetrier interface {
+	RetryFailedPurges() error
+}
+
 type JoinObserver interface {
 	// IsShardJoining reports whether shardID is still in its join bootstrap
 	// window on this host: started locally with join=true and not yet given
@@ -359,6 +368,13 @@ func (r *TenantShardReconciler) ReconcileOnce(ctx context.Context) {
 		r.maybePromoteReadyObservers(ctx, p)
 	}
 
+	// A purge that stopped its shard but failed to remove the log or the
+	// directory is no longer listed below: retry it from its record.
+	if retrier, ok := r.factory.(failedPurgeRetrier); ok {
+		if err := retrier.RetryFailedPurges(); err != nil {
+			r.logger.Warn("placement reconciler: retrying a failed shard purge failed, will retry", slog.Any("error", err))
+		}
+	}
 	for _, s := range r.factory.ListStarted() {
 		key := raftShardKey{tenantID: s.TenantID, database: s.Database}
 		p, hasPlacement := allPlacements[key]
