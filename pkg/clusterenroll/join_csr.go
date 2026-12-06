@@ -221,6 +221,21 @@ type JoinResponse struct {
 	// the joiner can report the gap as a typed *release.GapError naming
 	// both versions.
 	ReleaseVersion string `json:"release_version,omitempty"`
+
+	// Activated names the features the cluster has activated, read by the
+	// signing member after it advertised the joiner. The joiner records
+	// them in its activation ledger (featuregate.RecordActivated) before it
+	// persists its material, so its first replay, on any binary, already
+	// meets a ledger that refuses one lacking them.
+	Activated []string `json:"activated,omitempty"`
+}
+
+// ActivationSource is implemented by a FeatureAdvertiser that can also
+// read the cluster's activated features. issueAndAdmit hands them to the
+// joiner with its leaf; a read that fails withholds the leaf, as a failed
+// advertisement does.
+type ActivationSource interface {
+	ActivatedFeatures(ctx context.Context) ([]string, error)
 }
 
 // enrollmentChannel names the cluster-enrolment channel in a
@@ -487,7 +502,26 @@ func issueAndAdmit(ctx context.Context, provider cakey.Provider, store kvstore.A
 			return &JoinResponse{Error: "join request could not be processed"}
 		}
 	}
-	return &JoinResponse{CertPEM: certPEM}
+	var activated []string
+	if src, ok := advertiser.(ActivationSource); ok {
+		var aerr error
+		activated, aerr = src.ActivatedFeatures(ctx)
+		if aerr != nil {
+			// Without the cluster's activations the joiner could replay an
+			// entry needing one before its gate records it: withhold the
+			// leaf and roll the admission back so the identity stays
+			// retryable.
+			if deleted, rbErr := rollbackJoinIdentityAdmission(ctx, store, boundNodeURI, leafNotAfter, leafSerial); rbErr != nil || !deleted {
+				slog.ErrorContext(ctx, "member-side CSR join: could not read the cluster's activations, and the admission could not be rolled back; the leaf is withheld",
+					"node_uri", boundNodeURI, "activation_error", aerr, "rollback_error", rbErr)
+			} else {
+				slog.ErrorContext(ctx, "member-side CSR join: could not read the cluster's activations; admission rolled back and the leaf withheld",
+					"node_uri", boundNodeURI, "error", aerr)
+			}
+			return &JoinResponse{Error: "join request could not be processed"}
+		}
+	}
+	return &JoinResponse{CertPEM: certPEM, Activated: activated}
 }
 
 // joinAdvertiseAttempts bounds how many times issueAndAdmit tries to
@@ -1029,6 +1063,12 @@ type JoinClientOptions struct {
 	// names it knows before advertising anything.
 	Features []string
 
+	// RecordActivated, when set, receives the cluster's activated features
+	// from a successful reply (JoinResponse.Activated) before the leaf is
+	// returned; an error it returns fails the join. Join records them in
+	// the joiner's activation ledger before it persists any material.
+	RecordActivated func(activated []string) error
+
 	// Timeout bounds the dial, handshake and exchange. Zero uses DefaultTimeout.
 	Timeout time.Duration
 }
@@ -1063,11 +1103,11 @@ func JoinCSR(ctx context.Context, opts *JoinClientOptions, csrDER []byte, nodeUR
 	}
 	defer conn.Close()
 
-	return joinClientSuites[suite](conn, serverKey, opts.timeout(), opts.Token, csrDER, nodeURI, opts.ReplicaID, opts.Features)
+	return joinClientSuites[suite](conn, serverKey, opts.timeout(), opts.Token, csrDER, nodeURI, opts.ReplicaID, opts.Features, opts.RecordActivated)
 }
 
 // joinClientSuites dispatches a selected suite to its initiator exchange.
-var joinClientSuites = map[byte]func(net.Conn, []byte, time.Duration, string, []byte, string, uint64, []string) ([]byte, error){
+var joinClientSuites = map[byte]func(net.Conn, []byte, time.Duration, string, []byte, string, uint64, []string, func([]string) error) ([]byte, error){
 	p256proto.SuiteNoiseNK:    joinClientExchange,
 	p256proto.SuiteP256AESGCM: joinClientExchangeP256,
 }
@@ -1109,7 +1149,7 @@ func selectJoinSuite(opts *JoinClientOptions) (byte, []byte, error) {
 // frame-failure branch. replicaID and features are carried to the signing
 // member so it can publish a pre-membership feature advertisement (see
 // FeatureAdvertiser); replicaID zero skips it.
-func joinClientExchange(conn net.Conn, serverKey []byte, timeout time.Duration, token string, csrDER []byte, nodeURI string, replicaID uint64, features []string) ([]byte, error) {
+func joinClientExchange(conn net.Conn, serverKey []byte, timeout time.Duration, token string, csrDER []byte, nodeURI string, replicaID uint64, features []string, recordActivated func([]string) error) ([]byte, error) {
 	deadline := time.Now().Add(timeout)
 
 	// The version||suite header is both the first bytes of the first frame and
@@ -1148,7 +1188,7 @@ func joinClientExchange(conn net.Conn, serverKey []byte, timeout time.Duration, 
 		return nil, &FetchError{Method: "join", Err: err}
 	}
 
-	return joinClientRequest(conn, sess, deadline, token, csrDER, nodeURI, replicaID, features)
+	return joinClientRequest(conn, sess, deadline, token, csrDER, nodeURI, replicaID, features, recordActivated)
 }
 
 // joinClientExchangeP256 drives the initiator side of one join exchange over an
@@ -1156,7 +1196,7 @@ func joinClientExchange(conn net.Conn, serverKey []byte, timeout time.Duration, 
 // (TSBOOT1_P256_AESGCM_SHA256), pinned to serverKey, the listener's
 // uncompressed P-256 public key. It has the same shape as joinClientExchange
 // so the two dispatch from one table.
-func joinClientExchangeP256(conn net.Conn, serverKey []byte, timeout time.Duration, token string, csrDER []byte, nodeURI string, replicaID uint64, features []string) ([]byte, error) {
+func joinClientExchangeP256(conn net.Conn, serverKey []byte, timeout time.Duration, token string, csrDER []byte, nodeURI string, replicaID uint64, features []string, recordActivated func([]string) error) ([]byte, error) {
 	deadline := time.Now().Add(timeout)
 
 	initiator, err := p256proto.NewInitiator(serverKey)
@@ -1182,13 +1222,13 @@ func joinClientExchangeP256(conn net.Conn, serverKey []byte, timeout time.Durati
 		return nil, &FetchError{Method: "join", Err: err}
 	}
 
-	return joinClientRequest(conn, &p256Channel{t: transport}, deadline, token, csrDER, nodeURI, replicaID, features)
+	return joinClientRequest(conn, &p256Channel{t: transport}, deadline, token, csrDER, nodeURI, replicaID, features, recordActivated)
 }
 
 // joinClientRequest sends the join request over a completed handshake's
 // channel and decodes the member's answer. It is the suite-independent half of
 // the initiator exchange.
-func joinClientRequest(conn net.Conn, ch joinChannel, deadline time.Time, token string, csrDER []byte, nodeURI string, replicaID uint64, features []string) ([]byte, error) {
+func joinClientRequest(conn net.Conn, ch joinChannel, deadline time.Time, token string, csrDER []byte, nodeURI string, replicaID uint64, features []string, recordActivated func([]string) error) ([]byte, error) {
 	req := JoinRequest{Token: token, CSRDER: csrDER, NodeURI: nodeURI, ReplicaID: replicaID, Features: features, ReleaseVersion: joinerRelease()}
 	reqData, err := json.Marshal(req)
 	if err != nil {
@@ -1220,6 +1260,11 @@ func joinClientRequest(conn net.Conn, ch joinChannel, deadline time.Time, token 
 	}
 	if resp.Pending {
 		return nil, &JoinPendingError{RequestID: resp.RequestID}
+	}
+	if recordActivated != nil {
+		if err := recordActivated(resp.Activated); err != nil {
+			return nil, err
+		}
 	}
 	return resp.CertPEM, nil
 }

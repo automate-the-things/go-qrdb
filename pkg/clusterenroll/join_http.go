@@ -72,6 +72,12 @@ type JoinHTTPClientOptions struct {
 	// names it knows before advertising anything.
 	Features []string
 
+	// RecordActivated, when set, receives the cluster's activated features
+	// from a successful reply (JoinResponse.Activated) before the leaf is
+	// returned; an error it returns fails the join. Join records them in
+	// the joiner's activation ledger before it persists any material.
+	RecordActivated func(activated []string) error
+
 	// Timeout bounds the request. Zero uses DefaultTimeout.
 	Timeout time.Duration
 }
@@ -135,6 +141,11 @@ func JoinCSRHTTP(ctx context.Context, opts *JoinHTTPClientOptions, csrDER []byte
 	}
 	if jr.Pending {
 		return nil, &JoinPendingError{RequestID: jr.RequestID}
+	}
+	if opts.RecordActivated != nil {
+		if err := opts.RecordActivated(jr.Activated); err != nil {
+			return nil, err
+		}
 	}
 	return jr.CertPEM, nil
 }

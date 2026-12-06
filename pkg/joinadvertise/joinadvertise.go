@@ -148,6 +148,34 @@ func (a *Advertiser) AdvertiseJoiner(ctx context.Context, replicaID uint64, raft
 	return nil
 }
 
+// ErrNoActivationReader reports an Advertiser whose store cannot list the
+// cluster's activations, so the enrolment it serves withholds the leaf.
+var ErrNoActivationReader = errors.New("joinadvertise: the store cannot list cluster activations")
+
+// ActivatedFeatures lists the features the cluster has activated, for the
+// enrolment reply (clusterenroll.ActivationSource): the joiner records them
+// in its activation ledger before its first replay.
+func (a *Advertiser) ActivatedFeatures(ctx context.Context) ([]string, error) {
+	var lister featuregate.ActivationLister
+	if a.mvcc != nil {
+		lister = a.mvcc
+	} else if l, ok := a.kv.(featuregate.ActivationLister); ok {
+		lister = l
+	}
+	if lister == nil {
+		return nil, ErrNoActivationReader
+	}
+	features, err := featuregate.ActivatedFeatures(ctx, lister)
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(features))
+	for _, f := range features {
+		names = append(names, string(f))
+	}
+	return names, nil
+}
+
 // refusedByStateMachine reports whether err is the state machine's refusal
 // of an operation it was not built for and a plain KV fallback is wired.
 func (a *Advertiser) refusedByStateMachine(err error) bool {

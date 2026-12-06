@@ -429,6 +429,12 @@ type ActivationKV interface {
 	Delete(ctx context.Context, key string) error
 }
 
+// ActivationLister is the read side ActivatedFeatures needs: a member that
+// enrols a joiner lists the activations with it (clusterenroll).
+type ActivationLister interface {
+	ListAll(ctx context.Context, prefix string) ([]string, error)
+}
+
 // Config configures a Gate.
 type Config struct {
 	// Self is the local node.
@@ -1906,7 +1912,7 @@ func (g *Gate) Refusal() error {
 }
 
 // ActivatedFeatures lists the features the cluster has activated.
-func ActivatedFeatures(ctx context.Context, kv ActivationKV) ([]feature.Feature, error) {
+func ActivatedFeatures(ctx context.Context, kv ActivationLister) ([]feature.Feature, error) {
 	keys, err := kv.ListAll(ctx, ActivationPrefix)
 	if err != nil {
 		return nil, &StoreError{Op: "list activations", Err: err}

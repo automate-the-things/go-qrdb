@@ -35,6 +35,7 @@ import (
 	"errors"
 	"io"
 	"net/url"
+	"slices"
 	"testing"
 	"time"
 
@@ -252,6 +253,11 @@ func TestAdmission_JoinerIsAdmittedWhileAFeatureGateIsActive(t *testing.T) {
 	}, advertiser)
 	if resp.Error != "" {
 		t.Fatalf("HandleJoinRequest refused: %s", resp.Error)
+	}
+	// The reply hands the joiner the cluster's activations, read from the
+	// replicated store, for its ledger before its first replay.
+	if !slices.Contains(resp.Activated, string(featuregate.GuardedWrites)) {
+		t.Fatalf("JoinResponse.Activated = %v, want it to name %q", resp.Activated, featuregate.GuardedWrites)
 	}
 	if len(resp.CertPEM) == 0 {
 		t.Fatal("expected a certificate")
