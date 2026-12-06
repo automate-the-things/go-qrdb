@@ -226,6 +226,45 @@ func TestDeleteTenant_UnlistableDatabasesAbortTheDelete(t *testing.T) {
 	}
 }
 
+// TestUndoCreateTenant_SealedCatalogDoesNotHoldTheUndo covers the #1576 CI
+// red: a strict tenant created with a pending admin keeps its barrier sealed
+// until that admin initializes it, so its catalog store cannot be resolved.
+// Undoing such a create (a later provisioning step failed) must not need the
+// sealed store -- no database can live in it -- while a DeleteTenant of a
+// sealed tenant, and an undo whose enumeration fails for any other reason,
+// are still refused.
+func TestUndoCreateTenant_SealedCatalogDoesNotHoldTheUndo(t *testing.T) {
+	ctx := context.Background()
+
+	svc, _ := newTestService(t)
+	svc.SetDatabaseLister(&listingLister{err: ErrTenantSealed})
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix); err != nil {
+		t.Fatalf("CreateTenant: %v", err)
+	}
+	var le *DatabaseListError
+	if err := svc.DeleteTenant(ctx, "acme"); !errors.As(err, &le) {
+		t.Fatalf("DeleteTenant of a sealed tenant = %v, want a DatabaseListError", err)
+	}
+	if err := svc.UndoCreateTenant(ctx, "acme"); err != nil {
+		t.Fatalf("UndoCreateTenant of a sealed tenant = %v, want nil", err)
+	}
+	if _, err := svc.GetTenant(ctx, "acme"); !errors.Is(err, ErrTenantNotFound) {
+		t.Fatalf("GetTenant after the undo = %v, want ErrTenantNotFound", err)
+	}
+
+	faulty, _ := newTestService(t)
+	faulty.SetDatabaseLister(&listingLister{err: errStoreFault})
+	if _, err := faulty.CreateTenant(ctx, "acme", "Acme", IsolationPrefix); err != nil {
+		t.Fatalf("CreateTenant: %v", err)
+	}
+	if err := faulty.UndoCreateTenant(ctx, "acme"); !errors.As(err, &le) {
+		t.Fatalf("UndoCreateTenant with a failing enumeration = %v, want a DatabaseListError", err)
+	}
+	if _, err := faulty.GetTenant(ctx, "acme"); err != nil {
+		t.Errorf("an aborted undo must leave the tenant: %v", err)
+	}
+}
+
 // TestDeleteTenant_AFailedFenceLeavesTheTenantIntact is the property the
 // reordering exists to provide, asserted on each half of the fence in turn.
 //
