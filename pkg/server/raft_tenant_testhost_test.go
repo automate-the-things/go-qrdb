@@ -15,6 +15,7 @@ import (
 
 	raftbackend "github.com/jeremyhahn/go-qrdb/pkg/backend/raft"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
@@ -85,9 +86,43 @@ func (r *raftTrio) members() map[uint64]string {
 
 // raftTrioHosts is one running incarnation of a raftTrio.
 type raftTrioHosts struct {
-	hosts  []*quicraft.Host
+	hosts []*quicraft.Host
+	// gates is each host's cluster feature gate, the one a node composes
+	// over a host with a transport (raftbackend.NewFeatureGate), with
+	// prefix compaction activated as the cluster records it.
+	gates  []*featuregate.Gate
 	closes []func()
 	once   sync.Once
+}
+
+// prefixCompactionActivated is an ActivationKV whose cluster has activated
+// prefix compaction and nothing else.
+type prefixCompactionActivated struct{}
+
+func (prefixCompactionActivated) PutIfAbsent(context.Context, string, []byte) (bool, error) {
+	return false, nil
+}
+
+func (prefixCompactionActivated) ListAll(context.Context, string) ([]string, error) {
+	return []string{featuregate.ActivationPrefix + string(featuregate.PrefixCompaction)}, nil
+}
+
+func (k prefixCompactionActivated) ListStale(ctx context.Context, prefix string) ([]string, error) {
+	return k.ListAll(ctx, prefix)
+}
+
+// activatedGate returns host's feature gate with prefix compaction
+// activated cluster-wide: every member of the trio runs this binary.
+func activatedGate(t *testing.T, host *quicraft.Host, replicaID uint64) *featuregate.Gate {
+	t.Helper()
+	gate, err := raftbackend.NewFeatureGate(host, replicaID, shard.ShardKV)
+	if err != nil || gate == nil {
+		t.Fatalf("NewFeatureGate(%d) = %v, %v; want a gate over a host with a transport", replicaID, gate, err)
+	}
+	if err := gate.CheckActivated(context.Background(), prefixCompactionActivated{}); err != nil {
+		t.Fatalf("CheckActivated(%d): %v", replicaID, err)
+	}
+	return gate
 }
 
 // start starts the trio's three hosts on fresh data directories with the
@@ -117,6 +152,7 @@ func (r *raftTrio) start(t *testing.T) *raftTrioHosts {
 		}
 		h.hosts = append(h.hosts, host)
 		h.closes = append(h.closes, func() { _ = host.Close() })
+		h.gates = append(h.gates, activatedGate(t, host, uint64(i+1)))
 		if err := host.StartShard(r.members(), false, createFn, quicraftconfig.Config{
 			ShardID: shard.ShardKV, ReplicaID: uint64(i + 1), MemberIdentities: r.identities,
 		}); err != nil {
@@ -206,7 +242,7 @@ func foundRaftVolumeTenant(t *testing.T, trio *raftTrio, hosts *raftTrioHosts, t
 		src := newFakeRaftInfoSource()
 		src.add(tenantID, db, shardID, dataRoot)
 		src.placements = map[raftShardKey]*placement.Placement{{tenantID: tenantID, database: db}: p}
-		f := NewRaftBackendFactory(host, uint64(i+1), trio.addrs[i], reg, src, volTestLogger())
+		f := NewRaftBackendFactory(host, uint64(i+1), trio.addrs[i], reg, src, volTestLogger(), WithFeatureGate(hosts.gates[i]))
 		vt.factories = append(vt.factories, f)
 		hosts.onClose(func() { _ = f.CloseAll() })
 	}
@@ -292,7 +328,7 @@ func (s *raftSharedStore) start(t *testing.T) {
 			return err
 		}
 		s.lessors[i] = lr
-		s.svcs[i] = buildDataPlaneServices(raftbackend.New(host), s.shardID, hub,
+		s.svcs[i] = buildDataPlaneServices(raftbackend.New(host, raftbackend.WithFeatureGate(s.hosts.gates[i])), s.shardID, hub,
 			qrdbconfig.ImportSessionConfig{}, qrdbconfig.IndexConfig{}, qrdbconfig.TimeSeriesConfig{})
 		return nil
 	}); err != nil {
