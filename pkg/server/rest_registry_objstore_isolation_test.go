@@ -124,6 +124,28 @@ func TestRESTServiceRegistry_ObjstoreDatabaseServedFromItsStoreUnderEveryIsolati
 					WithTenantServicer(tenants),
 				)
 
+				// OD-7: volume and raft isolation keep every database's
+				// data under the tenant root; an objstore database names
+				// its data elsewhere, so it is refused before provider I/O.
+				// The record stays droppable (below).
+				if mode == tenant.IsolationVolume || mode == tenant.IsolationRaft {
+					_, err := reg.KVService("acme", "blobs")
+					var conflict *database.BackendIsolationConflictError
+					if !errors.As(err, &conflict) {
+						t.Fatalf("KVService under %s isolation = %v, want *database.BackendIsolationConflictError", name, err)
+					}
+					if err := mgr.DropForTenant(tenant.WithTenantID(ctx, "acme"), "blobs"); err != nil {
+						t.Fatalf("Drop of the refused record: %v", err)
+					}
+					if left := providerFiles(t, root); len(left) != 0 {
+						t.Fatalf("Drop left provider objects: %v", left)
+					}
+					if _, err := mgr.GetOwned("blobs", "acme"); err == nil {
+						t.Fatal("the dropped record is still in the catalog")
+					}
+					return
+				}
+
 				kv, err := reg.KVService("acme", "blobs")
 				if err != nil {
 					t.Fatalf("KVService under %s isolation: %v", name, err)

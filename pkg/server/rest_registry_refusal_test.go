@@ -96,6 +96,7 @@ func TestRegistry_RefusesAnUnservedRecordBeforeTheObjstoreResolve(t *testing.T) 
 				database.WithObjectStorageValidator(objstoredb.ValidateSettings),
 				database.WithObjectStorageNamespace(objstoredb.Namespace),
 				database.WithObjectStorageMarkerRelease(objstoredb.ReleaseOwnerMarker),
+				database.WithObjectStorageMarkerCheck(objstoredb.OwnerMarkerHeld),
 			)
 			next := databasetest.NewManager(nil, dataDir, database.WithBackendFactory(factory))
 			t.Cleanup(func() { _ = next.Close() })

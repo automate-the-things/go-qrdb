@@ -86,13 +86,30 @@ func ReleaseOwnerMarker(cfg database.DatabaseConfig) error {
 		objstore.WithOwner(namespaceOwner(cfg)))
 }
 
+// OwnerMarkerHeld reports whether cfg's namespace owner marker names cfg's
+// incarnation, opening nothing that claims or reclaims: the
+// database.ObjectStorageMarkerCheck NewBackendFactory wires.
+func OwnerMarkerHeld(cfg database.DatabaseConfig) (bool, error) {
+	if cfg.Objstore == nil {
+		return false, errNoObjstoreConfig
+	}
+	oc := *cfg.Objstore
+	return objstore.OwnerMarkerHeldBy(oc.Provider, databaseSettings(cfg),
+		objstore.WithCredentialFiles(objstore.CredentialFiles{
+			KeyFile:    oc.KeyFile,
+			SecretFile: oc.SecretFile,
+		}),
+		objstore.WithOwner(namespaceOwner(cfg)))
+}
+
 // NewBackendFactory returns the embedded backend factory with object storage
 // wired in.
 func NewBackendFactory() *database.EmbeddedBackendFactory {
 	return database.NewEmbeddedBackendFactory(database.WithObjectStorage(Open),
 		database.WithObjectStorageValidator(ValidateSettings),
 		database.WithObjectStorageNamespace(Namespace),
-		database.WithObjectStorageMarkerRelease(ReleaseOwnerMarker))
+		database.WithObjectStorageMarkerRelease(ReleaseOwnerMarker),
+		database.WithObjectStorageMarkerCheck(OwnerMarkerHeld))
 }
 
 // errNoObjstoreConfig is Namespace's refusal of a configuration with no

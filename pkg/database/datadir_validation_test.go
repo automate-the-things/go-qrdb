@@ -68,7 +68,10 @@ func TestManager_Create_DataDir_ReservedSubdir(t *testing.T) {
 	mgr := newTestManager(t)
 	defer func() { _ = mgr.Close() }()
 
-	for _, sub := range []string{"seal", "wal", "snapshot"} {
+	// droppedDir and releasingDir are the node's drop and release ledgers
+	// (Codex round 36 P1 #8): a database's data in them would be read back
+	// as cleanup instructions.
+	for _, sub := range []string{"seal", "wal", "snapshot", droppedDir, releasingDir} {
 		t.Run(sub, func(t *testing.T) {
 			cfg := validMemoryConfig("reserved-" + sub + "-db")
 			cfg.DataDir = filepath.Join(mgr.DataDir(), sub, "nested")

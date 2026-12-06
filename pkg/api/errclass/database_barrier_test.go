@@ -46,14 +46,9 @@ func TestClassify_DatabaseBarrierRequestRefusals(t *testing.T) {
 		// An object-storage database on a seal-enabled node: the node's
 		// configuration refuses it, so neither a 500 nor gRPC Internal.
 		{&database.SealedNodeBackendError{Name: "blobs", Backend: database.BackendObjstore}, FailedPrecondition},
-<<<<<<< b005babfe658c98c8ec7ab20e1ac507af9b38f60
 		{&database.SingleWriterBackendError{Name: "blobs", Backend: database.BackendObjstore}, FailedPrecondition},
 		{fmt.Errorf("open: %w", &database.SingleWriterBackendError{Name: "blobs", Backend: database.BackendObjstore}), FailedPrecondition},
-=======
-		// An object-storage record this node does not serve (single
-		// writer): a deployment precondition, never Unclassified.
-		{&database.SingleWriterBackendError{Name: "blobs", Backend: database.BackendObjstore}, FailedPrecondition},
->>>>>>> 153417f3df2084eaf47b45cf2ae4e7ebccb0015c
+		{&database.BackendIsolationConflictError{Name: "blobs", Backend: database.BackendObjstore, Isolation: "volume"}, FailedPrecondition},
 	}
 	for _, tc := range cases {
 		if got := Classify(tc.err); got != tc.want {

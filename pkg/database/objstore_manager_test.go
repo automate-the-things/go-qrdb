@@ -793,6 +793,65 @@ func TestManager_FailedCreateReleaseClaimFailureIsRetried(t *testing.T) {
 	})
 }
 
+// TestManager_FailedCreateKeepsItsRecordWhenTheReleaseIsUnrecorded covers
+// Codex round 36 P1 #9: a failed create that can neither give its namespace
+// claim back nor record that release in the ledger keeps its catalog record
+// and reports the cleanup failure, so the owner marker never outlives every
+// record of its incarnation. Dropping the kept record releases the namespace.
+func TestManager_FailedCreateKeepsItsRecordWhenTheReleaseIsUnrecorded(t *testing.T) {
+	for _, mode := range []string{"standalone", "raft"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := context.Background()
+			var mgr *database.Manager
+			if mode == "standalone" {
+				mgr = newManager(t, t.TempDir())
+			} else {
+				mgr, _ = clusterManagers(t)
+			}
+			root := filepath.Join(t.TempDir(), "objects")
+			// A file where the release ledger's directory goes: recording
+			// the release fails.
+			ledger := filepath.Join(mgr.DataDir(), "releasing")
+			if err := os.WriteFile(ledger, nil, 0o600); err != nil {
+				t.Fatalf("WriteFile: %v", err)
+			}
+			t.Cleanup(func() { releaseFaultArmed.Store(false) })
+			mgr.SetKeyspaceReclaimer(failUnfenceReclaimer{})
+			releaseFaultArmed.Store(true)
+			_, err := mgr.Create(releaseFaultObjstore(t, "blobs", root))
+			var orphan *database.CatalogOrphanError
+			if !errors.As(err, &orphan) || orphan.Cleanup == nil || !errors.Is(err, errUnfenceFault) {
+				t.Fatalf("Create = %v, want *CatalogOrphanError carrying the cleanup failure", err)
+			}
+			if releaseFaultArmed.Load() {
+				t.Fatal("the claim give-back did not fail; the test fault did not hold")
+			}
+			if !hasOwnerMarker(t, root) {
+				t.Fatal("the failed give-back left no owner marker")
+			}
+			var exists *database.AlreadyExistsError
+			if _, err := mgr.Create(localObjstore("blobs", filepath.Join(t.TempDir(), "again"))); !errors.As(err, &exists) {
+				t.Fatalf("Create over the unreleased claim's name = %v, want *AlreadyExistsError: its record is kept", err)
+			}
+
+			if err := os.Remove(ledger); err != nil {
+				t.Fatalf("Remove: %v", err)
+			}
+			mgr.SetKeyspaceReclaimer(nil)
+			// The next open of the catalog registers the kept record.
+			if err := mgr.OpenAll(ctx); err != nil {
+				t.Fatalf("OpenAll: %v", err)
+			}
+			if err := mgr.Drop(ctx, "blobs"); err != nil {
+				t.Fatalf("Drop of the kept record: %v", err)
+			}
+			if hasOwnerMarker(t, root) {
+				t.Fatal("dropping the kept record left the owner marker")
+			}
+		})
+	}
+}
+
 // TestManager_ReleaseRetryKeepsEntryOfOwnIncarnation: a failed create whose
 // claim give-back and catalog delete both fail leaves its own record live,
 // of the entry's incarnation and not dropping. That record is not a
@@ -1198,6 +1257,64 @@ func TestManager_FailedReleaseRetriedAtOpenAll(t *testing.T) {
 	}
 }
 
+// TestManager_ReleaseRetryAfterMarkerGoneSparesAnUnownedStore: a release
+// entry left pending after its ReleaseOwner had removed the owner marker (a
+// crash before the entry was forgotten) completes at the retry without
+// opening the namespace, so an unowned flat store that reused it is neither
+// claimed nor reclaimed as the dropped incarnation.
+func TestManager_ReleaseRetryAfterMarkerGoneSparesAnUnownedStore(t *testing.T) {
+	ctx := context.Background()
+	root := filepath.Join(t.TempDir(), "objects")
+	dataDir := t.TempDir()
+	mgr := newManager(t, dataDir)
+	db, err := mgr.Create(releaseFaultObjstore(t, "blobs", root))
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if err := db.Backend().Put(ctx, []byte("key"), []byte("v")); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	// The marker delete fails, so the drop keeps its release entry.
+	releaseFaultArmed.Store(true)
+	t.Cleanup(func() { releaseFaultArmed.Store(false) })
+	if err := mgr.Drop(ctx, "blobs"); err != nil {
+		t.Fatalf("Drop: %v", err)
+	}
+	if len(releaseLedgerFiles(t, dataDir)) == 0 {
+		t.Fatal("the drop recorded no release entry")
+	}
+	if err := mgr.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	// The release completed (the marker is gone) and the namespace was
+	// reused by an unowned flat-store consumer.
+	marker := filepath.Join(root, "qrdb-objstore-owner")
+	if err := os.Remove(marker); err != nil {
+		t.Fatalf("remove the owner marker: %v", err)
+	}
+	foreign := filepath.Join(root, "backup", "0001")
+	if err := os.MkdirAll(filepath.Dir(foreign), 0o700); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	if err := os.WriteFile(foreign, []byte("not qrdb's"), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	next := newManager(t, dataDir)
+	if err := next.OpenAll(ctx); err != nil {
+		t.Fatalf("OpenAll: %v", err)
+	}
+	if got, err := os.ReadFile(foreign); err != nil || string(got) != "not qrdb's" {
+		t.Fatalf("the unowned store's object after the retry = %q, %v; want it untouched", got, err)
+	}
+	if _, err := os.Stat(marker); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the retry claimed the unowned namespace (marker stat err = %v)", err)
+	}
+	if left := releaseLedgerFiles(t, dataDir); len(left) != 0 {
+		t.Fatalf("the completed release kept its entry: %v", left)
+	}
+}
+
 // TestManager_ReleaseLedgerKeepsEveryIncarnation pins that the release
 // ledger holds one entry per database incarnation: a name dropped, re-created
 // on another namespace and dropped again, each release failing, leaves both
@@ -1506,6 +1623,48 @@ func TestManager_SecondDatabaseCannotReachAnothersNamespace(t *testing.T) {
 	var owned *objstore.NamespaceOwnedError
 	if !errors.As(err, &owned) {
 		t.Fatalf("Open of second's root by another incarnation after first's drop = %v; want *NamespaceOwnedError (second still owns it)", err)
+	}
+}
+
+// TestManager_ObjstoreLocalRootInsideAnotherDatabaseRefused: a local
+// provider's database-scoped root (and its journal tree) placed inside
+// another database's manager-owned directory is refused at create, before
+// the provider opens, so that database's drop cannot delete the live store.
+func TestManager_ObjstoreLocalRootInsideAnotherDatabaseRefused(t *testing.T) {
+	ctx := context.Background()
+	mgr := newManager(t, t.TempDir())
+	victim, err := mgr.Create(database.DatabaseConfig{Name: "victim", Backend: database.BackendFile})
+	if err != nil {
+		t.Fatalf("Create(victim): %v", err)
+	}
+	for name, path := range map[string]string{
+		"data dir":    victim.DataDir(),
+		"catalog dir": filepath.Dir(victim.DataDir()),
+	} {
+		_, err := mgr.Create(localObjstore("blobs", path))
+		var conflict *database.DataDirConflictError
+		var reserved *database.DataDirReservedPathError
+		if !errors.As(err, &conflict) && !errors.As(err, &reserved) {
+			t.Fatalf("Create(blobs) under victim's %s = %v; want a data-dir conflict", name, err)
+		}
+		if _, gerr := mgr.Get("blobs"); gerr == nil {
+			t.Fatalf("blobs registered under victim's %s", name)
+		}
+	}
+	// The other direction: a database whose DataDir lands in an objstore
+	// database's local root is refused too.
+	root := filepath.Join(t.TempDir(), "objects")
+	if _, err := mgr.Create(localObjstore("store", root)); err != nil {
+		t.Fatalf("Create(store): %v", err)
+	}
+	_, err = mgr.Create(database.DatabaseConfig{Name: "nested", Backend: database.BackendFile,
+		DataDir: filepath.Join(dbRoot(root, "store"), "nested")})
+	var conflict *database.DataDirConflictError
+	if !errors.As(err, &conflict) {
+		t.Fatalf("Create(nested) inside store's root = %v; want *DataDirConflictError", err)
+	}
+	if err := mgr.Drop(ctx, "victim"); err != nil {
+		t.Fatalf("Drop(victim): %v", err)
 	}
 }
 

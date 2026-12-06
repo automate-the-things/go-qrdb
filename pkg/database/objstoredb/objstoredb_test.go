@@ -289,3 +289,65 @@ func TestReleaseOwnerMarker_FreesTheNamespace(t *testing.T) {
 		t.Fatalf("Close second: %v", err)
 	}
 }
+
+// OwnerMarkerHeld reports the namespace's owner marker as this incarnation's
+// only while that incarnation holds it: never before the first open, never for
+// another incarnation of the same name, and never after the release.
+func TestOwnerMarkerHeld_TracksTheIncarnationsClaim(t *testing.T) {
+	settings := map[string]string{"path": filepath.Join(t.TempDir(), "objects")}
+	first := database.DatabaseConfig{Name: "blobs", Incarnation: "one", Backend: database.BackendObjstore,
+		Objstore: &database.DatabaseObjstoreConfig{Provider: "local", Settings: settings}}
+	second := first
+	second.Incarnation = "two"
+
+	held := func(cfg database.DatabaseConfig) bool {
+		t.Helper()
+		got, err := objstoredb.OwnerMarkerHeld(cfg)
+		if err != nil {
+			t.Fatalf("OwnerMarkerHeld(%s): %v", cfg.Incarnation, err)
+		}
+		return got
+	}
+
+	if held(first) {
+		t.Fatal("OwnerMarkerHeld before any open = true, want false")
+	}
+	store, err := objstoredb.Open(first)
+	if err != nil {
+		t.Fatalf("Open first: %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("Close first: %v", err)
+	}
+	if !held(first) {
+		t.Fatal("OwnerMarkerHeld(first) after its open = false, want true")
+	}
+	if held(second) {
+		t.Fatal("OwnerMarkerHeld(second) while first owns the namespace = true, want false")
+	}
+	if err := objstoredb.ReleaseOwnerMarker(first); err != nil {
+		t.Fatalf("ReleaseOwnerMarker: %v", err)
+	}
+	if held(first) {
+		t.Fatal("OwnerMarkerHeld(first) after its release = true, want false")
+	}
+}
+
+// OwnerMarkerHeld and Namespace refuse a record without an objstore block, and
+// an unknown provider, instead of guessing a namespace.
+func TestOwnerMarkerHeld_And_Namespace_RefuseUnusableConfig(t *testing.T) {
+	bare := database.DatabaseConfig{Name: "blobs", Backend: database.BackendObjstore}
+	if held, err := objstoredb.OwnerMarkerHeld(bare); err == nil || held {
+		t.Fatalf("OwnerMarkerHeld with no objstore config = %v, %v; want false and an error", held, err)
+	}
+	if ns, err := objstoredb.Namespace(bare); err == nil || ns != "" {
+		t.Fatalf("Namespace with no objstore config = %q, %v; want an error", ns, err)
+	}
+
+	unknown := database.DatabaseConfig{Name: "blobs", Incarnation: "one", Backend: database.BackendObjstore,
+		Objstore: &database.DatabaseObjstoreConfig{Provider: "no-such-provider",
+			Settings: map[string]string{"bucket": "b"}}}
+	if held, err := objstoredb.OwnerMarkerHeld(unknown); err == nil || held {
+		t.Fatalf("OwnerMarkerHeld with an unknown provider = %v, %v; want false and an error", held, err)
+	}
+}

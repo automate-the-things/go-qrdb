@@ -79,26 +79,16 @@ func TestNamespaceKey_RefusesInlineCredentials(t *testing.T) {
 	assert.False(t, strings.Contains(err.Error(), inlineCredentialValue), "the error echoes the credential value")
 }
 
-<<<<<<< b005babfe658c98c8ec7ab20e1ac507af9b38f60
 // A local provider with omitted settings or an empty path is a configuration
 // error, not a panic, and does not resolve to the working directory.
-=======
-// TestNamespaceKey_LocalWithoutPathIsAConfigError: a local provider whose path
-// setting is omitted -- nil or empty settings -- is a configuration error, never
-// a panic and never the working directory.
->>>>>>> 153417f3df2084eaf47b45cf2ae4e7ebccb0015c
 func TestNamespaceKey_LocalWithoutPathIsAConfigError(t *testing.T) {
 	for _, settings := range []map[string]string{nil, {}, {"path": ""}} {
 		var key string
 		var err error
 		require.NotPanics(t, func() { key, err = NamespaceKey("local", settings) })
-<<<<<<< b005babfe658c98c8ec7ab20e1ac507af9b38f60
 		var missing *MissingRootSettingError
 		require.ErrorAs(t, err, &missing, "settings %v", settings)
 		assert.Equal(t, "local", missing.Provider)
-=======
-		require.ErrorIs(t, err, ErrNamespaceRootUnset)
->>>>>>> 153417f3df2084eaf47b45cf2ae4e7ebccb0015c
 		assert.Empty(t, key)
 	}
 }
