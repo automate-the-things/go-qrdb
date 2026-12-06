@@ -1732,7 +1732,7 @@ func (s *TenantService) deleteTenant(ctx context.Context, tenantID string, mint 
 	//    DeleteTenant of a sealed tenant is still refused: there, "could not
 	//    find out" is not "none".
 	if err := s.refuseIfDatabasesRemain(ctx, tenantID); err != nil &&
-		!(undoingCreate && errors.Is(err, ErrTenantSealed)) {
+		(!undoingCreate || !errors.Is(err, ErrTenantSealed)) {
 		return err
 	}
 	// A tenant whose volume move is running is refused (decision Q10),

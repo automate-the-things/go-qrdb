@@ -754,22 +754,11 @@ func testCrossTenantIAMReadUnderPolicy(t *testing.T, node *multiProtoNode, stric
 			{victimEmail, []string{"users", "list", "--tenant-id", target}},
 		}
 		for _, read := range reads {
-			if strict {
-				out, err := runQRDB(t, node.cli, sysConn, read.args...)
-				if err == nil {
-					t.Fatalf("[%s] system admin read %v of a strict tenant admitted: %s", proto.name, read.args, out)
-				}
-				if !strings.Contains(out, "isolation policy is strict") {
-					t.Fatalf("[%s] system admin read %v must be refused for the strict policy, got: %s", proto.name, read.args, out)
-				}
-				if strings.Contains(out, victimRole) || strings.Contains(out, victimEmail) {
-					t.Fatalf("[%s] refused read %v leaked the strict tenant's records: %s", proto.name, read.args, out)
-				}
-				continue
-			}
+			// The isolation policy governs isolated tenants only: the
+			// prefix target is readable under either cluster floor.
 			out, err := runQRDB(t, node.cli, sysConn, read.args...)
 			if err != nil {
-				t.Fatalf("[%s] system admin read %v of an operator-access tenant refused: %v\n%s", proto.name, read.args, err, out)
+				t.Fatalf("[%s] system admin read %v of a prefix tenant refused: %v\n%s", proto.name, read.args, err, out)
 			}
 			if !strings.Contains(out, read.want) {
 				t.Fatalf("[%s] system admin read %v: output lacks %q:\n%s", proto.name, read.args, read.want, out)
@@ -810,15 +799,55 @@ func testCrossTenantIAMReadUnderPolicy(t *testing.T, node *multiProtoNode, stric
 		}
 	}
 	body, status := iraftAPIGet(t, sysClient, byUsername)
-	assertUserRead("system admin by username", body, status, !strict)
+	assertUserRead("system admin by username", body, status, true)
 	body, status = iraftAPIPost(t, sysClient, lookupURL, lookupBody)
-	assertUserRead("system admin by email", body, status, !strict)
+	assertUserRead("system admin by email", body, status, true)
 	for name, kp := range holders {
 		client := mtlsHTTPClientFromFiles(t, node.ca, kp.CertPath, kp.KeyPath, 15*time.Second)
 		body, status = iraftAPIGet(t, client, byUsername)
 		assertUserRead("system "+name+" by username", body, status, false)
 		body, status = iraftAPIPost(t, client, lookupURL, lookupBody)
 		assertUserRead("system "+name+" by email", body, status, false)
+	}
+	if strict {
+		testCrossTenantIAMReadOfStrictIsolatedTenantRefused(t, node, sysClient, suffix)
+	}
+}
+
+// testCrossTenantIAMReadOfStrictIsolatedTenantRefused pins that under the
+// strict cluster floor an isolated tenant is never read from outside: the
+// system admin's cross read of its roles and users is refused for the strict
+// policy, on every protocol and over REST, and leaks nothing.
+func testCrossTenantIAMReadOfStrictIsolatedTenantRefused(t *testing.T, node *multiProtoNode, sysClient *http.Client, suffix string) {
+	t.Helper()
+	target := "xs-" + suffix
+	createTenant(t, node, multiProtocols[0], target, "Cross Read Strict Target", "barrier", true)
+	adminName := target + "-admin"
+	for _, proto := range multiProtocols {
+		sysConn := node.cliArgsFor(proto)
+		for _, args := range [][]string{
+			{"roles", "list", "--tenant-id", target},
+			{"users", "list", "--tenant-id", target},
+		} {
+			out, err := runQRDB(t, node.cli, sysConn, args...)
+			if err == nil {
+				t.Fatalf("[%s] system admin read %v of a strict isolated tenant admitted: %s", proto.name, args, out)
+			}
+			if !strings.Contains(out, "isolation policy is strict") {
+				t.Fatalf("[%s] system admin read %v must be refused for the strict policy, got: %s", proto.name, args, out)
+			}
+			if strings.Contains(out, adminName) {
+				t.Fatalf("[%s] refused read %v leaked the strict tenant's records: %s", proto.name, args, out)
+			}
+		}
+	}
+	byUsername := fmt.Sprintf("https://127.0.0.1:%d/users/by-username/%s?tenantID=%s", node.restPort, adminName, target)
+	body, status := iraftAPIGet(t, sysClient, byUsername)
+	if status != http.StatusForbidden && status != http.StatusUnauthorized {
+		t.Fatalf("system admin read of a strict isolated tenant's user: status %d, want refused; body %s", status, body)
+	}
+	if strings.Contains(string(body), adminName+"\"") {
+		t.Fatalf("refused read leaked the strict tenant's user: %s", body)
 	}
 }
 
