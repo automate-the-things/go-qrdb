@@ -43,6 +43,9 @@ type StandaloneUnits struct {
 	// their own dedicated local store: no unit carries those stores, so a
 	// capture or restore covering one is refused by name.
 	listDedicated func(ctx context.Context, tenantID string) ([]string, error)
+	// listVectors, once attached, lists a tenant's namespaces in the
+	// node's vector store, which no unit carries.
+	listVectors func(ctx context.Context, tenantID string) ([]string, error)
 	// openDatabase, once attached, opens a database a database-selective
 	// restore wrote back, from its restored catalog record.
 	openDatabase func(ctx context.Context, tenantID, name string) error
@@ -113,6 +116,34 @@ func (u *StandaloneUnits) AttachDedicated(list func(ctx context.Context, tenantI
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	u.listDedicated = list
+}
+
+// AttachVectors attaches the lister of each tenant's namespaces in the
+// node's vector store (VectorNamespaceLister): the units do not carry
+// that store, so a capture of a whole unit holding one is refused.
+func (u *StandaloneUnits) AttachVectors(list func(ctx context.Context, tenantID string) ([]string, error)) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.listVectors = list
+}
+
+// VectorNamespaceLister lists a tenant's namespaces in the node's vector
+// store through svc, for AttachVectors. A nil svc lists none.
+func VectorNamespaceLister(svc service.VectorService) func(ctx context.Context, tenantID string) ([]string, error) {
+	return func(ctx context.Context, tenantID string) ([]string, error) {
+		if svc == nil {
+			return nil, nil
+		}
+		resp, err := svc.ListNamespaces(tenant.WithTenantID(ctx, tenantID), &service.ListNamespacesRequest{Limit: 1})
+		if err != nil {
+			return nil, err
+		}
+		names := make([]string, 0, len(resp.Namespaces))
+		for _, ns := range resp.Namespaces {
+			names = append(names, ns.Namespace)
+		}
+		return names, nil
+	}
 }
 
 // DedicatedDatabaseLister lists a tenant's databases served from their own
@@ -358,6 +389,7 @@ func (u *StandaloneUnits) Sources(ctx context.Context, create []service.BackupUn
 	system, barriers, hosts, records := u.system, u.barriers, u.hosts, u.records
 	fencer := u.fencer
 	databases, list, dedicated := u.databases, u.listDatabases, u.listDedicated
+	vectors := u.listVectors
 	open := u.openDatabase
 	var preexisting map[string]bool
 	if u.restoring != nil {
@@ -396,6 +428,14 @@ func (u *StandaloneUnits) Sources(ctx context.Context, create []service.BackupUn
 			}
 			onDedicated = listed
 		}
+		var systemVectors []string
+		if vectors != nil {
+			listed, err := vectors(ctx, tenantid.System)
+			if err != nil {
+				return nil, err
+			}
+			systemVectors = listed
+		}
 		var openSystem func(ctx context.Context, databases []string) error
 		if open != nil {
 			openSystem = openEach(tenantid.System, open)
@@ -403,6 +443,7 @@ func (u *StandaloneUnits) Sources(ctx context.Context, create []service.BackupUn
 		out = append(out, service.StandaloneUnitSource{
 			Unit:           service.BackupUnit{Kind: service.BackupUnitSystem, Databases: databases},
 			Dedicated:      onDedicated,
+			Vectors:        systemVectors,
 			Store:          system,
 			DatabasePrefix: SystemDatabasePrefix,
 			// A system database's catalog record sits in the system store
@@ -481,9 +522,9 @@ func (u *StandaloneUnits) Sources(ctx context.Context, create []service.BackupUn
 	if err != nil {
 		return nil, err
 	}
-	if dedicated != nil {
-		// Only a tenant present on the node has databases to list; one the
-		// restore creates has none yet.
+	if dedicated != nil || vectors != nil {
+		// Only a tenant present on the node has databases or vectors to
+		// list; one the restore creates has none yet.
 		present := make(map[string]bool, len(existing))
 		for _, id := range existing {
 			present[id] = true
@@ -491,6 +532,16 @@ func (u *StandaloneUnits) Sources(ctx context.Context, create []service.BackupUn
 		for i := range tenants {
 			id := tenants[i].Unit.TenantID
 			if tenants[i].Unit.Kind != service.BackupUnitTenant || !present[id] {
+				continue
+			}
+			if vectors != nil {
+				names, err := vectors(ctx, id)
+				if err != nil {
+					return nil, err
+				}
+				tenants[i].Vectors = names
+			}
+			if dedicated == nil {
 				continue
 			}
 			listed, err := dedicated(ctx, id)

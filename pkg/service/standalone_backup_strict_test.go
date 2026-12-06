@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"io"
+	"sync/atomic"
 	"testing"
 )
 
@@ -146,6 +147,59 @@ func TestStandaloneTenantBackup_StrictTenantStaysUnderTenantKey(t *testing.T) {
 		if len(dst.tenants) != 0 || len(dumpStore(t, dst.system)) != 0 {
 			t.Fatalf("%s: a refused restore imported a unit", name)
 		}
+	}
+}
+
+// TestStandaloneTenantBackup_PolicyTightenedBeforeTheCut proves a tenant
+// unit is sealed under the key its policy names at the capture's fenced
+// cut: a tenant made strict after the backup's first policy read, but
+// before its data is captured, is held under its own key, never under the
+// operator envelope a cached pre-capture read would pick (DS-11434).
+func TestStandaloneTenantBackup_PolicyTightenedBeforeTheCut(t *testing.T) {
+	ctx := context.Background()
+	src := newStandaloneNode(t, "acme")
+	src.put(t, "default/a1", "acme", src.tenants["acme"])
+	key := newTestTenantKey(t, "acme/shamir")
+	var strict atomic.Bool
+	fence := BackupFenceFunc(func(context.Context) (func(), error) {
+		// The policy write lands just before the fence holds writes.
+		strict.Store(true)
+		src.fence.Lock()
+		return src.fence.Unlock, nil
+	})
+	provider := NewLocalUnitProvider(fence, src.sources, src.audit).WithTenantKeys(func(_ context.Context, id string) (*TenantUnitKey, error) {
+		if id == "acme" && strict.Load() {
+			return key, nil
+		}
+		return nil, nil
+	})
+	sink := newMapSink()
+	svc := mustNewBackupService(t, nil, WithStandaloneUnits(provider), WithBackupSink(sink)).(*BackupService)
+	for name, opts := range map[string]BackupOptions{"whole": standaloneOpts(t), "tenant": func() BackupOptions {
+		o := standaloneOpts(t)
+		o.Tenants = []string{"acme"}
+		return o
+	}()} {
+		t.Run(name, func(t *testing.T) {
+			strict.Store(false)
+			info, err := svc.CreateBackup(ctx, opts)
+			if err != nil {
+				t.Fatalf("CreateBackup: %v", err)
+			}
+			entry, err := svc.loadEntry(ctx, info.ID)
+			if err != nil {
+				t.Fatalf("loadEntry: %v", err)
+			}
+			_, manifest, err := svc.resolveManifest(ctx, entry, "")
+			if err != nil {
+				t.Fatalf("resolveManifest: %v", err)
+			}
+			for _, mu := range manifest.Units {
+				if mu.TenantID == "acme" && (mu.KeyHolder != UnitKeyHolderTenant || mu.KeyID != "acme/shamir") {
+					t.Fatalf("acme unit key holder = %q/%q; want the tenant key its policy named at the cut", mu.KeyHolder, mu.KeyID)
+				}
+			}
+		})
 	}
 }
 
