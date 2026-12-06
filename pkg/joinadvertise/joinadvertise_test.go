@@ -504,6 +504,28 @@ func TestAdvertiseJoiner_OtherGrantErrorDoesNotFallBack(t *testing.T) {
 	}
 }
 
+// TestAdvertiser_NoLedgerReaderRefusesWithErrNoActivationReader: an
+// advertiser whose KV cannot list and which has no MVCC service cannot read
+// the activation ledger, and one with neither a KV nor an MVCC service cannot
+// write the told ledger; each answers ErrNoActivationReader instead of
+// guessing an empty ledger.
+func TestAdvertiser_NoLedgerReaderRefusesWithErrNoActivationReader(t *testing.T) {
+	a := joinadvertise.New(nil, nil, mapKV{})
+	if _, err := a.ActivatedFeatures(context.Background()); !errors.Is(err, joinadvertise.ErrNoActivationReader) {
+		t.Fatalf("ActivatedFeatures = %v, want ErrNoActivationReader without a listing KV or MVCC", err)
+	}
+	if _, err := a.RecordedFeatures(context.Background()); !errors.Is(err, joinadvertise.ErrNoActivationReader) {
+		t.Fatalf("RecordedFeatures = %v, want ErrNoActivationReader without a listing KV or MVCC", err)
+	}
+
+	var bare joinadvertise.Advertiser
+	err := bare.RecordTold(context.Background(), 4, []string{"tenant-undo"})
+	var writeErr *joinadvertise.WriteError
+	if !errors.As(err, &writeErr) || !errors.Is(err, joinadvertise.ErrNoActivationReader) {
+		t.Fatalf("RecordTold = %T (%v), want a *WriteError wrapping ErrNoActivationReader", err, err)
+	}
+}
+
 func TestErrorTypes_WrapAndDescribeTheUnderlyingCause(t *testing.T) {
 	cause := errors.New("underlying failure")
 
