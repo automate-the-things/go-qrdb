@@ -568,6 +568,19 @@ func (e *SystemMigrationDatabaseCloseError) Error() string {
 // Unwrap returns the close error.
 func (e *SystemMigrationDatabaseCloseError) Unwrap() error { return e.Err }
 
+// StandaloneRaftBackendError reports a databases[] entry that names the raft
+// backend on a standalone node. Startup returns it before the node store
+// opens, so no earlier entry is provisioned and then left behind.
+type StandaloneRaftBackendError struct {
+	Database string
+}
+
+// Error returns a human-readable description.
+func (e *StandaloneRaftBackendError) Error() string {
+	return "qrdbd: database " + strconv.Quote(e.Database) + ` names backend "raft", but this node runs standalone (no Raft): ` +
+		"set databases[].backend to pebble or memory, or start the node in a Raft mode"
+}
+
 type SystemMigrationMemoryDatabasesError struct {
 	Databases []string
 }
