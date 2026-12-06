@@ -83,6 +83,7 @@
   import UserManager from "./admin/UserManager.svelte";
   import RoleManager from "./admin/RoleManager.svelte";
   import GroupManager from "./admin/GroupManager.svelte";
+  import PolicyManager from "./admin/PolicyManager.svelte";
   import VolumePoolManager from "./admin/VolumePoolManager.svelte";
   import CertManager from "./admin/CertManager.svelte";
   import AuditLog from "./ops/AuditPage.svelte";
@@ -609,6 +610,8 @@
             <RoleManager {client} />
           {:else if navStore.context.view === 'groups'}
             <GroupManager {client} />
+          {:else if navStore.context.view === 'policies'}
+            <PolicyManager {client} />
           {:else if navStore.context.view === 'volume-pools'}
             <VolumePoolManager {client} />
           {:else if navStore.context.view === 'certificates'}
