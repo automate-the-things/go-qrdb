@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"testing"
 
@@ -168,6 +169,56 @@ func TestQuotaTransactionService_DeleteWithReadsInactive(t *testing.T) {
 			}
 			if got := acct.Usage(lockTenantA); got != 64 {
 				t.Fatalf("usage after an uncredited delete = %d, want 64 (kept charged)", got)
+			}
+		})
+	}
+}
+
+// A delete-only transaction of keys whose values together pass the
+// transaction reply limit succeeds: the values the credit reads are not the
+// caller's, so they must not fail it.
+func TestQuotaTransactionService_DeleteOfLargeValuesPastReplyLimit(t *testing.T) {
+	const (
+		keys      = 6
+		valueSize = 800 << 10 // six of them pass the 4 MiB reply limit
+	)
+	for name, build := range lockScenes {
+		t.Run(name, func(t *testing.T) {
+			reg := build(t).registry
+			txn, err := reg.TransactionService(lockTenantA, lockTestDB)
+			if err != nil {
+				t.Fatalf("TransactionService: %v", err)
+			}
+			mvcc, err := reg.MVCCService(lockTenantA, lockTestDB)
+			if err != nil {
+				t.Fatalf("MVCCService: %v", err)
+			}
+			acct, _ := newTestAccountant(t, nil)
+			q := newQuotaTransactionService(txn, acct, lockTenantA, 1<<30)
+			q.credit = true
+			ctx := t.Context()
+			var del []service.Op
+			for i := range keys {
+				key := []byte(fmt.Sprintf("large-delete-%d", i))
+				if _, err := q.Execute(ctx, nil, []service.Op{{Type: service.OpPut, Key: key, Value: make([]byte, valueSize)}}, nil); err != nil {
+					t.Fatalf("put %s: %v", key, err)
+				}
+				del = append(del, service.Op{Type: service.OpDelete, Key: key})
+			}
+			resp, err := q.Execute(ctx, nil, del, nil)
+			if err != nil {
+				t.Fatalf("delete-only transaction of %d large keys = %v, want success", keys, err)
+			}
+			if !resp.Succeeded || len(resp.Responses) != len(del) {
+				t.Fatalf("delete answered succeeded=%v with %d ops, want true with %d", resp.Succeeded, len(resp.Responses), len(del))
+			}
+			for _, op := range del {
+				if _, err := mvcc.GetRevision(ctx, string(op.Key)); err == nil {
+					t.Fatalf("%s is still stored after the delete", op.Key)
+				}
+			}
+			if got := acct.Usage(lockTenantA); got > keys*valueSize {
+				t.Fatalf("usage after the delete = %d, more than the %d bytes stored", got, keys*valueSize)
 			}
 		})
 	}
