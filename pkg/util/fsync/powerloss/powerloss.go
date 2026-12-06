@@ -33,10 +33,10 @@ import (
 	"github.com/cockroachdb/pebble/v2/vfs"
 	"golang.org/x/sys/unix"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/internal/fsseam"
+	"github.com/jeremyhahn/go-qrdb/internal/fsseam/pebblevfs"
+	"github.com/jeremyhahn/go-qrdb/internal/fsseam/walfs"
 	"github.com/jeremyhahn/go-qrdb/pkg/filesys"
-	pebblestore "github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
-	"github.com/jeremyhahn/go-qrdb/pkg/util/fsync"
 )
 
 const (
@@ -115,15 +115,19 @@ func New(t testing.TB, root, imageDir string) *Recorder {
 		t.Fatalf("powerloss: snapshot %s: %v", r.root, err)
 	}
 
-	restoreObserver := fsync.ObserveForTest(r)
+	// The sync observer and the Pebble and WAL file systems are module-
+	// internal slots (internal/fsseam): only this module can install them.
+	// filesys.Default is the package's existing exported variable; the
+	// recorder swaps it for the test and puts it back at cleanup.
+	restoreObserver := fsseam.Observer.Set(r)
 	r.base = filesys.Default
-	restoreDefault := filesys.SetDefaultForTest(r.FS(r.base))
-	restoreVFS := pebblestore.SetDefaultVFSForTest(r.PebbleVFS(vfs.Default))
-	restoreWALFS := database.SetDefaultWALFSForTest(r.WALFS())
+	filesys.Default = r.FS(r.base)
+	restoreVFS := pebblevfs.Default.Set(r.PebbleVFS(vfs.Default))
+	restoreWALFS := walfs.Default.Set(r.WALFS())
 	t.Cleanup(func() {
 		restoreWALFS()
 		restoreVFS()
-		restoreDefault()
+		filesys.Default = r.base
 		restoreObserver()
 	})
 	return r

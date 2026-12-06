@@ -49,7 +49,7 @@ func VFS(fsys filesys.FS) vfs.FS {
 // FromVFS presents fs to go-qrdb as a filesys.FS. A nil fs is the file
 // system a store opened with no FS of its own gets (Config.ToPebbleOptions):
 // vfs.Default in production, or the one a test installed with
-// SetDefaultVFSForTest. A store whose FS wraps a nil base (WrapVFS, at-rest
+// the internal pebblevfs slot. A store whose FS wraps a nil base (WrapVFS, at-rest
 // encryption) thus writes and syncs through the same file system as one
 // with no FS at all, and a power-loss recorder sees its syncs.
 // The result implements filesys.LockFS and filesys.DiskUsageFS, and its

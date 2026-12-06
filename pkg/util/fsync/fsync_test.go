@@ -22,6 +22,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/jeremyhahn/go-qrdb/internal/fsseam"
 )
 
 // recorder replaces the directory-sync step, recording every directory it is
@@ -208,7 +210,7 @@ func TestObserveForTest_SeesEveryBoundaryAfterItsSync(t *testing.T) {
 		t.Fatal(err)
 	}
 	obs := &recordingObserver{}
-	restore := ObserveForTest(obs)
+	restore := fsseam.Observer.Set(obs)
 	defer restore()
 
 	f, err := os.Create(filepath.Join(root, "a"))
@@ -241,7 +243,7 @@ func TestObserveForTest_SeesEveryBoundaryAfterItsSync(t *testing.T) {
 
 func TestObserveForTest_FailedSyncIsNoBoundary(t *testing.T) {
 	obs := &recordingObserver{}
-	defer ObserveForTest(obs)()
+	defer fsseam.Observer.Set(obs)()
 	sentinel := errors.New("sync failed")
 	defer SetForTest(func(string) error { return sentinel })()
 	if err := Dir(t.TempDir()); !errors.Is(err, sentinel) {
@@ -262,12 +264,12 @@ func TestObserveForTest_FailedSyncIsNoBoundary(t *testing.T) {
 
 func TestObserveForTest_RestoresAndNilRemoves(t *testing.T) {
 	first, second := &recordingObserver{}, &recordingObserver{}
-	restoreFirst := ObserveForTest(first)
-	restoreNil := ObserveForTest(nil)
+	restoreFirst := fsseam.Observer.Set(first)
+	restoreNil := fsseam.Observer.Set(nil)
 	if err := Dir(t.TempDir()); err != nil {
 		t.Fatal(err)
 	}
-	restoreSecond := ObserveForTest(second)
+	restoreSecond := fsseam.Observer.Set(second)
 	restoreSecond()
 	restoreNil()
 	if err := Dir(t.TempDir()); err != nil {

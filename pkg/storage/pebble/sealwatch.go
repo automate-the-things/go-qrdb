@@ -526,7 +526,7 @@ func Open(dir string, opts *pebble.Options, isSealed func(error) bool) (*pebble.
 		return nil, nil, &SealedError{Err: ErrBarrierSealed}
 	}
 	if o.FS == nil {
-		// The FS a test installed with SetDefaultVFSForTest, else Pebble's
+		// The FS a test installed with the internal pebblevfs slot, else Pebble's
 		// own default: the directory syncs below go through the FS the store
 		// opens on, so a recording FS sees them.
 		o.FS = defaultVFS()
