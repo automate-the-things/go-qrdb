@@ -212,4 +212,25 @@ describe.each(clients)('%s sql schema and privileges', (_name, make) => {
             .rejects.toThrow(SQLGrantRequestError);
         expect(sent).toEqual([]);
     });
+
+    it('revokeGrant replays an escaped grantee as that one account', async () => {
+        const sent: Sent[] = [];
+        // The server renders the grantee bob`@`%`, `eve with its backticks
+        // doubled; the REVOKE must name that single account.
+        await (await make(sent)).revokeGrant('shop', 'GRANT SELECT ON `shop`.* TO `bob``@``%``, ``eve`@`%`');
+        expect(sent.map((s) => s.query)).toEqual(['REVOKE SELECT ON `shop`.* FROM `bob``@``%``, ``eve`@`%`']);
+    });
+
+    it('revokeGrant refuses a line whose account text names several accounts', async () => {
+        const sent: Sent[] = [];
+        await expect((await make(sent)).revokeGrant('shop', 'GRANT SELECT ON `shop`.* TO `bob`@`%`, `eve`@`%`'))
+            .rejects.toThrow(SQLGrantRequestError);
+        expect(sent).toEqual([]);
+    });
+
+    it('revokeGrant splits at the ON outside a quoted column or table name', async () => {
+        const sent: Sent[] = [];
+        await (await make(sent)).revokeGrant('shop', 'GRANT SELECT (`a ON b`) ON `shop`.`sales ON hold` TO `bob`@`%`');
+        expect(sent.map((s) => s.query)).toEqual(['REVOKE SELECT (`a ON b`) ON `shop`.`sales ON hold` FROM `bob`@`%`']);
+    });
 });

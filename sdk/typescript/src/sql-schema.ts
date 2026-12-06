@@ -232,13 +232,41 @@ function splitOn(target: string): [string, string] {
  * `GRANT USAGE ON *.*`, which only says the account exists).
  */
 export function revokeStatementForGrant(line: string): string | null {
-    const m = /^GRANT (.+?) ON ((?:`(?:[^`]|``)*`|\*)\.(?:`(?:[^`]|``)*`|\*)) TO (.+?)( WITH GRANT OPTION)?$/.exec(line.trim());
+    const text = line.trim();
+    if (!text.startsWith('GRANT ')) return null;
+    // The privilege list ends at the first ON outside a quoted identifier: a
+    // column named `a ON b` must not move the split.
+    const at = indexOutsideBackticks(text, ' ON ', 'GRANT '.length);
+    if (at < 0) return null;
+    const privsRaw = text.slice('GRANT '.length, at);
+    // The account must be exactly one quoted name at host %: a line whose
+    // account text would name several accounts is refused, never replayed.
+    const m = GRANT_TAIL.exec(text.slice(at + ' ON '.length));
     if (!m) return null;
-    const [, privsRaw, on, account, option] = m;
+    const [, on, account, option] = m;
     const privs = privsRaw === 'USAGE' ? [] : [privsRaw];
     if (option) privs.push('GRANT OPTION');
     if (privs.length === 0 || on === '*.*') return null;
     return `REVOKE ${privs.join(', ')} ON ${on} FROM ${account}`;
+}
+
+
+const QUOTED_IDENT = '`(?:[^`]|``)*`';
+const GRANT_TAIL = new RegExp(
+    `^((?:${QUOTED_IDENT}|\\*)\\.(?:${QUOTED_IDENT}|\\*)) TO (${QUOTED_IDENT}@\`%\`)( WITH GRANT OPTION)?$`,
+);
+
+/** Index of needle in s at or after from, skipping backtick-quoted text. */
+function indexOutsideBackticks(s: string, needle: string, from: number): number {
+    let quoted = false;
+    for (let i = from; i < s.length; i++) {
+        if (s[i] === '`') {
+            quoted = !quoted;
+            continue;
+        }
+        if (!quoted && s.startsWith(needle, i)) return i;
+    }
+    return -1;
 }
 
 /** The schema and privilege helpers both clients mount on their SQLClient. */
