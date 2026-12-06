@@ -15,7 +15,10 @@
 package server
 
 import (
+	"context"
+	"errors"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/sqlitevfs"
@@ -151,6 +154,48 @@ func TestQuotaMVCCService_SQLiteRestoreBeforeCreationCreditsTheDatabase(t *testi
 			}
 			if got, want := q.acct.Usage(lockTenantA)-usageBefore, storedAfter-storedBefore; got != want {
 				t.Fatalf("removing the database moved usage by %d, want the net stored delta %d", got, want)
+			}
+		})
+	}
+}
+
+// A database whose current metadata declares more pages than one restore may
+// span is refused before pricing reads its pages: a forged page count does
+// not make the quota wrapper walk billions of keys.
+func TestQuotaMVCCService_SQLiteRestoreRefusesForgedCurrentPageCount(t *testing.T) {
+	for name, scene := range lockScenesWith {
+		t.Run(name, func(t *testing.T) {
+			q := newQuotaScene(t, scene)
+			a := q.store(t, lockTenantA, lockHolderA)
+			a.commitPages(t, 0x41, 0x42, 0x43, 0x44)
+			r := a.revision(t)
+			metaKey, err := sqlitevfs.MetaKey(wiringDB)
+			if err != nil {
+				t.Fatalf("MetaKey: %v", err)
+			}
+			forged, err := (&sqlitevfs.Meta{FormatVersion: sqlitevfs.FormatVersion, PageSize: wiringPageSize, PageCount: 0xffffffff}).MarshalBinary()
+			if err != nil {
+				t.Fatalf("MarshalBinary: %v", err)
+			}
+			w := newRestoreStore(t, q.registry, lockTenantA)
+			if _, err := w.backend.Commit(t.Context(), nil, map[string][]byte{string(metaKey): forged}, nil); err != nil {
+				t.Fatalf("Commit forged meta: %v", err)
+			}
+			mvccSvc, err := q.registry.MVCCService(lockTenantA, lockTestDB)
+			if err != nil {
+				t.Fatalf("MVCCService: %v", err)
+			}
+			usageBefore := q.acct.Usage(lockTenantA)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			req := &service.RestoreRevisionRequest{Revision: r, Keys: []string{string(metaKey)}, Force: true}
+			_, err = mvccSvc.RestoreToRevision(ctx, req)
+			var tooLarge *service.RestoreScopeTooLargeError
+			if !errors.As(err, &tooLarge) {
+				t.Fatalf("restore of a database with a forged current page count = %v, want *service.RestoreScopeTooLargeError", err)
+			}
+			if got := q.acct.Usage(lockTenantA); got != usageBefore {
+				t.Fatalf("a refused restore moved usage from %d to %d", usageBefore, got)
 			}
 		})
 	}
