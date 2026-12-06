@@ -62,6 +62,36 @@ func PrefixTenantCatalogPrefix(tenantID string) []byte {
 	return []byte(database.CatalogKey(tenantID, ""))
 }
 
+// ScopeEmpty implements service.StandaloneShardEmpty: it reports whether
+// the shared store holds no record whose logical key sits under the
+// tenant's own prefixes. Stored keys encode their logical key (MVCC data,
+// metadata and revision-index records), so the check maps each through
+// mvcc.StoredSelectionKey rather than seeking to the literal prefix.
+//
+// A prefix tenant's part (catalog) is never empty this way: an existing
+// prefix tenant holds no key for a strict unit, and a restore into it
+// could carry another isolation's records under its prefix record.
+func (p sharedStorePart) ScopeEmpty(ctx context.Context) (bool, error) {
+	if p.catalog {
+		return false, nil
+	}
+	own := p.ownPrefixes()
+	it := p.store.NewIterator(&storage.IteratorOptions{OnlyKeys: true})
+	defer func() { _ = it.Close() }()
+	for ok := it.SeekToFirst(); ok && it.Valid(); ok = it.Next() {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		if lease.IsTableKey(it.Key()) {
+			continue
+		}
+		if key, sel := mvcc.StoredSelectionKey(it.Key()); sel && hasPrefix(key, own) {
+			return false, nil
+		}
+	}
+	return true, it.Error()
+}
+
 // RevertImport deletes every record this part's imports wrote into the
 // shared store and has the running engine reload its index definitions, so
 // a restore that fails after its shared-store records committed leaves none
