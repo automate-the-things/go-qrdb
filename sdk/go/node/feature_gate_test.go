@@ -34,6 +34,7 @@ import (
 	qkv "github.com/jeremyhahn/go-qrdb/pkg/kv"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/release"
+	"github.com/jeremyhahn/go-qrdb/pkg/release/releasetest"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
@@ -162,7 +163,7 @@ func assertQuarantined(t *testing.T, n *Node, l *closingLeader, target any) {
 }
 
 func TestNode_RestartReleaseGapQuarantinesTheNode(t *testing.T) {
-	t.Cleanup(release.SetForTesting("0.60.0-alpha"))
+	t.Cleanup(releasetest.Set("0.60.0-alpha"))
 	kv := &releaseHistoryKV{keys: map[string]bool{featuregate.ReleasePrefix + "1/0.58.0-alpha": true}}
 	n := gatedNode(t, kv, embedded.WithLeaseService(noLeases{}))
 	require.NoError(t, n.Refusal(), "a node not yet checked is not refused")
@@ -185,7 +186,7 @@ func TestNode_RestartReleaseGapQuarantinesTheNode(t *testing.T) {
 // report the node sealed and unconfirmed (the retryable refusal) and a
 // caller's Get is refused; once the check admits the node both open.
 func TestNode_DataPlaneClosedUntilReleaseAdmission(t *testing.T) {
-	t.Cleanup(release.SetForTesting("0.60.0-alpha"))
+	t.Cleanup(releasetest.Set("0.60.0-alpha"))
 	kv := &releaseHistoryKV{keys: map[string]bool{featuregate.ReleasePrefix + "1/0.60.0-alpha": true}}
 	n := gatedNode(t, kv, embedded.WithLeaseService(noLeases{}))
 	require.Nil(t, n.barrier.Load(), "the node must be seal-disabled")
@@ -199,7 +200,7 @@ func TestNode_DataPlaneClosedUntilReleaseAdmission(t *testing.T) {
 
 	for name, probe := range map[string]quarantineProbe{
 		"embedded": n.embeddedSealProbe(nil),
-		"listener": n.listenerSealProbe(nil),
+		"listener": n.listenerSealProbe(nil, nil),
 	} {
 		sealed, unconfirmed := probe.SealState()
 		assert.True(t, sealed, "%s: a node the release check has not admitted must be closed", name)
@@ -218,7 +219,7 @@ func TestNode_DataPlaneClosedUntilReleaseAdmission(t *testing.T) {
 	require.NoError(t, n.Refusal(), "a same-release restart is admitted")
 	for name, probe := range map[string]quarantineProbe{
 		"embedded": n.embeddedSealProbe(nil),
-		"listener": n.listenerSealProbe(nil),
+		"listener": n.listenerSealProbe(nil, nil),
 	} {
 		sealed, unconfirmed := probe.SealState()
 		assert.False(t, sealed, "%s: an admitted node serves", name)
@@ -232,11 +233,11 @@ func TestNode_DataPlaneClosedUntilReleaseAdmission(t *testing.T) {
 // no barrier (seal disabled) and returns it quarantined.
 func quarantineSealDisabled(t *testing.T) *Node {
 	t.Helper()
-	t.Cleanup(release.SetForTesting("0.60.0-alpha"))
+	t.Cleanup(releasetest.Set("0.60.0-alpha"))
 	kv := &releaseHistoryKV{keys: map[string]bool{featuregate.ReleasePrefix + "1/0.58.0-alpha": true}}
 	n := gatedNode(t, kv, embedded.WithLeaseService(noLeases{}))
 	require.Nil(t, n.barrier.Load(), "the node must be seal-disabled")
-	for _, probe := range []quarantineProbe{n.embeddedSealProbe(nil), n.listenerSealProbe(nil)} {
+	for _, probe := range []quarantineProbe{n.embeddedSealProbe(nil), n.listenerSealProbe(nil, nil)} {
 		sealed, unconfirmed := probe.SealState()
 		assert.True(t, sealed && unconfirmed, "a node not yet checked is closed with the retryable refusal")
 	}
@@ -275,7 +276,7 @@ func TestNode_QuarantineRefusesSealDisabledEmbeddedClient(t *testing.T) {
 // The feature gate runs only on a clustered node (standalone has no release
 // check), so there is no standalone variant.
 func TestNode_QuarantineEndsOpenStreams(t *testing.T) {
-	t.Cleanup(release.SetForTesting("0.60.0-alpha"))
+	t.Cleanup(releasetest.Set("0.60.0-alpha"))
 	kv := &releaseHistoryKV{keys: map[string]bool{featuregate.ReleasePrefix + "1/0.58.0-alpha": true}}
 	n := gatedNode(t, kv, embedded.WithLeaseService(noLeases{}))
 	n.clusterSeal = clusterseal.NewDeferred()
@@ -354,7 +355,7 @@ func TestNode_QuarantineEndsOpenStreams(t *testing.T) {
 // enabled or not.
 func TestNode_QuarantineRefusesOnEveryListener(t *testing.T) {
 	n := quarantineSealDisabled(t)
-	probe := n.listenerSealProbe(nil)
+	probe := n.listenerSealProbe(nil, nil)
 	assert.True(t, probe.IsSealed(), "every listener must refuse a quarantined node's calls")
 	sealed, unconfirmed := probe.SealState()
 	assert.True(t, sealed)
@@ -450,7 +451,7 @@ func (noLeases) Grant(context.Context, int64) (*lease.Lease, error) {
 // release gap is a terminal refusal, and an adjacent restart records the
 // running release.
 func TestNode_StartFeatureGateWithoutLeasesEnforcesTheRelease(t *testing.T) {
-	t.Cleanup(release.SetForTesting("0.60.0-alpha"))
+	t.Cleanup(releasetest.Set("0.60.0-alpha"))
 	cases := []struct {
 		name    string
 		last    string
@@ -487,7 +488,7 @@ func TestNode_StartFeatureGateWithoutLeasesEnforcesTheRelease(t *testing.T) {
 
 // A node without leases admits a same-release joiner from its unleased record.
 func TestNode_StartFeatureGateWithoutLeasesAdmitsASameReleaseCandidate(t *testing.T) {
-	t.Cleanup(release.SetForTesting("0.60.0-alpha"))
+	t.Cleanup(releasetest.Set("0.60.0-alpha"))
 	joiner, err := json.Marshal(cluster.Member{
 		NodeID: 4, Address: "n4:7000", Features: featuregate.SupportedNames(), ReleaseVersion: "0.60.0-alpha",
 	})

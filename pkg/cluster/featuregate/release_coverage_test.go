@@ -259,6 +259,8 @@ func TestReleaseAdmitReplicaAt_UnleasedChecksCandidateFeatures(t *testing.T) {
 	require.True(t, g.Activated(TenantUndo))
 
 	store.advertiseRelease(t, 5, "n5:7000", "0.59.0-alpha")
+	markTold(t, kv, 5, TenantUndo)
+	markTold(t, kv, 6, TenantUndo)
 	_, err = g.AdmitReplicaAt(systemShard, "n5:7000")
 	require.NoError(t, err)
 

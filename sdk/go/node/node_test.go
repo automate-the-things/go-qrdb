@@ -41,13 +41,14 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/credentials"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/keydelivery"
-	"github.com/jeremyhahn/go-qrdb/pkg/release"
+	"github.com/jeremyhahn/go-qrdb/pkg/release/releasetest"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/sealtest"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	pebbleStorage "github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
+	"github.com/jeremyhahn/go-qrdb/pkg/user"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded"
 )
 
@@ -1216,7 +1217,7 @@ func TestNode_CallerSealedWindowProbeWins(t *testing.T) {
 // clustered node they return nil until the restart release check admits
 // the node, and stay nil when the check refuses it (quarantine).
 func TestNode_DataPlaneAccessorsClosedUntilReleaseAdmission(t *testing.T) {
-	t.Cleanup(release.SetForTesting("0.60.0-alpha"))
+	t.Cleanup(releasetest.Set("0.60.0-alpha"))
 	cases := []struct {
 		name     string
 		last     string
@@ -1229,7 +1230,12 @@ func TestNode_DataPlaneAccessorsClosedUntilReleaseAdmission(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			kv := &releaseHistoryKV{keys: map[string]bool{featuregate.ReleasePrefix + "1/" + tc.last: true}}
 			n := gatedNode(t, kv, embedded.WithLeaseService(noLeases{}))
-			n.svcNode.Store(&lifecycle.Node{KV: kv, Admin: struct{ service.AdminServicer }{}})
+			n.svcNode.Store(&lifecycle.Node{KV: kv, Admin: struct{ service.AdminServicer }{},
+				Rebalance: struct{ service.RebalanceServicer }{}, User: struct{ user.UserServicer }{}})
+			var factors service.AuthFactorServicer = struct{ service.AuthFactorServicer }{}
+			n.authFactorSvc.Store(&factors)
+			var login service.UserAuthFactorServicer = struct{ service.UserAuthFactorServicer }{}
+			n.loginFactorSvc.Store(&login)
 			l := &closingLeader{}
 			n.startFeatureGate(l, kv)
 			t.Cleanup(func() {
@@ -1241,6 +1247,12 @@ func TestNode_DataPlaneAccessorsClosedUntilReleaseAdmission(t *testing.T) {
 			assert.Nil(t, n.Services(), "Services before release admission")
 			assert.Nil(t, n.KVService(), "KVService before release admission")
 			assert.Nil(t, n.AdminService(), "AdminService before release admission")
+			// Codex round 30 P1 (node.go:5783): every public data-plane
+			// accessor, the factor services included, is closed alike.
+			assert.Nil(t, n.RebalanceService(), "RebalanceService before release admission")
+			assert.Nil(t, n.UserService(), "UserService before release admission")
+			assert.Nil(t, n.AuthFactorService(), "AuthFactorService before release admission")
+			assert.Nil(t, n.UserAuthFactorService(), "UserAuthFactorService before release admission")
 
 			l.known.Store(true)
 			n.featureWG.Wait()
@@ -1249,12 +1261,20 @@ func TestNode_DataPlaneAccessorsClosedUntilReleaseAdmission(t *testing.T) {
 				assert.NotNil(t, n.Services(), "an admitted node hands out its services")
 				assert.NotNil(t, n.KVService())
 				assert.NotNil(t, n.AdminService())
+				assert.NotNil(t, n.RebalanceService())
+				assert.NotNil(t, n.UserService())
+				assert.NotNil(t, n.AuthFactorService())
+				assert.NotNil(t, n.UserAuthFactorService())
 				return
 			}
 			require.Error(t, n.Refusal(), "a gap restart is quarantined")
 			assert.Nil(t, n.Services(), "a quarantined node hands out no services")
 			assert.Nil(t, n.KVService())
 			assert.Nil(t, n.AdminService())
+			assert.Nil(t, n.RebalanceService())
+			assert.Nil(t, n.UserService())
+			assert.Nil(t, n.AuthFactorService())
+			assert.Nil(t, n.UserAuthFactorService())
 		})
 	}
 }

@@ -521,6 +521,7 @@ func TestGate_MemberRegistrationsAdmitTheNodesTheyDescribe(t *testing.T) {
 
 	registrations.advertise(t, 4, "n4:7000") // registered by an older binary: no features
 	registrations.advertise(t, 5, "n5:7000", SupportedNames()...)
+	markTold(t, kv, 5)
 	eventually(t, func() bool { return g.AdmitReplica(systemShard, "n5:7000") == nil },
 		"a registration carrying the features did not admit its node")
 	// The registrations watch delivers in order, so node 4's earlier

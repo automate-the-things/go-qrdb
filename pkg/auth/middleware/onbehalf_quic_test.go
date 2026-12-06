@@ -26,6 +26,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/forward"
 	"github.com/jeremyhahn/go-qrdb/pkg/release"
+	"github.com/jeremyhahn/go-qrdb/pkg/release/releasetest"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 )
 
@@ -74,7 +75,7 @@ func TestQUICOnBehalf_ReleaseGapIsTypedRefusal(t *testing.T) {
 		ab, sb string
 	)
 	asRelease("0.61.0", func() struct{} { ctx, ab, sb = quicOnBehalf(t, cert, key, "kv.Put", payload); return struct{}{} })
-	t.Cleanup(release.SetForTesting("0.59.0"))
+	t.Cleanup(releasetest.Set("0.59.0"))
 
 	got, err := quicOBMiddleware().AuthenticateQUICOnBehalf(ctx, "kv.Put", payload, ab, sb)
 	var gap *release.GapError
@@ -94,7 +95,7 @@ func TestQUICOnBehalf_ReleaseGapIsTypedRefusal(t *testing.T) {
 // forwarding wire version this node does not speak, or none, is refused
 // with the typed wire-version refusal and admits no identity.
 func TestQUICOnBehalf_UnknownOrMissingWireVersionRefused(t *testing.T) {
-	t.Cleanup(release.SetForTesting("0.59.0"))
+	t.Cleanup(releasetest.Set("0.59.0"))
 	cert, key := obNodeCert(t, obNodeID)
 	payload := []byte("kv put payload")
 	for _, wire := range []string{"", "qrdb-forward/0-test"} {

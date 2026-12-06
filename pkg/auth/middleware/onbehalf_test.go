@@ -23,13 +23,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
-<<<<<<< 0c9dabb768e4132abc8ddfbff561985c1a3039a4
-<<<<<<< b63e62aa9c810c689e6af3d3dbbddba6fcfe05fc
 	"encoding/json"
-=======
->>>>>>> 3ae242534c0aa1f37469f1346f974a9f6704e129
-=======
->>>>>>> d98e15c0ee590a4ac72d9540ffdbc133300c4158
 	"errors"
 	"io"
 	"math/big"
@@ -44,6 +38,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/forward"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterkeys"
 	"github.com/jeremyhahn/go-qrdb/pkg/release"
+	"github.com/jeremyhahn/go-qrdb/pkg/release/releasetest"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 )
 
@@ -269,7 +264,7 @@ func TestOnBehalf_ForgedSignatureRejected(t *testing.T) {
 // a forwarding node announces in the assertion build signs -- and restores
 // the previous release before returning.
 func asRelease[T any](v string, build func() T) T {
-	restore := release.SetForTesting(v)
+	restore := releasetest.Set(v)
 	defer restore()
 	return build()
 }
@@ -303,7 +298,7 @@ func TestOnBehalf_ReleaseGapIsRefusedWith409(t *testing.T) {
 	r := asRelease("0.61.0", func() *http.Request {
 		return buildOnBehalfRequest(t, cert, key, obAliceSubject, "acme", obNodeID, time.Now(), body, http.MethodPut, "/kv/foo")
 	})
-	t.Cleanup(release.SetForTesting("0.59.0"))
+	t.Cleanup(releasetest.Set("0.59.0"))
 	assertRESTReleaseGap(t, r, "0.61.0")
 }
 
@@ -316,7 +311,7 @@ func TestOnBehalf_MissingReleaseIsAGap(t *testing.T) {
 	r := asRelease("", func() *http.Request {
 		return buildOnBehalfRequest(t, cert, key, obAliceSubject, "acme", obNodeID, time.Now(), body, http.MethodPut, "/kv/foo")
 	})
-	t.Cleanup(release.SetForTesting("0.59.0"))
+	t.Cleanup(releasetest.Set("0.59.0"))
 	assertRESTReleaseGap(t, r, "")
 }
 
@@ -368,7 +363,7 @@ func assertWireVersionRefusal(t *testing.T, err error, wire string) {
 // wire-version refusal before any handler runs, even between adjacent
 // releases.
 func TestOnBehalf_UnknownOrMissingWireVersionRefused(t *testing.T) {
-	t.Cleanup(release.SetForTesting("0.59.0"))
+	t.Cleanup(releasetest.Set("0.59.0"))
 	cert, key := obNodeCert(t, obNodeID)
 	body := []byte("x")
 	for _, wire := range []string{"", "qrdb-forward/0-test"} {
@@ -399,8 +394,6 @@ func TestOnBehalf_UnknownOrMissingWireVersionRefused(t *testing.T) {
 			if ran {
 				t.Fatal("handler ran for a forward with no common wire version")
 			}
-<<<<<<< 0c9dabb768e4132abc8ddfbff561985c1a3039a4
-<<<<<<< b63e62aa9c810c689e6af3d3dbbddba6fcfe05fc
 			// 426 Upgrade Required naming the channel and the versions --
 			// never the opaque 401 that blames the caller's credentials,
 			// never the release-gap 409.
@@ -415,14 +408,6 @@ func TestOnBehalf_UnknownOrMissingWireVersionRefused(t *testing.T) {
 			}
 			if restBody.Error != err.Error() {
 				t.Fatalf("426 body = %q; want the WireVersionError naming the channel and versions %q", restBody.Error, err.Error())
-=======
-			if restRec.Code < 400 || restRec.Code == http.StatusConflict {
-				t.Fatalf("status = %d (%s); want a refusal that is not the release-gap 409", restRec.Code, restRec.Body.String())
->>>>>>> 3ae242534c0aa1f37469f1346f974a9f6704e129
-=======
-			if restRec.Code < 400 || restRec.Code == http.StatusConflict {
-				t.Fatalf("status = %d (%s); want a refusal that is not the release-gap 409", restRec.Code, restRec.Body.String())
->>>>>>> d98e15c0ee590a4ac72d9540ffdbc133300c4158
 			}
 		})
 	}

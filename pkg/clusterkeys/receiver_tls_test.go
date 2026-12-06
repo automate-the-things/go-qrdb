@@ -28,6 +28,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/keydelivery"
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
 	"github.com/jeremyhahn/go-qrdb/pkg/release"
+	"github.com/jeremyhahn/go-qrdb/pkg/release/releasetest"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/sealtest"
 )
@@ -192,7 +193,7 @@ func TestHandler_RealTLS_UnknownProtocolRefusedByHandshake(t *testing.T) {
 		t.Fatalf("handshake error = %v, want the no_application_protocol alert", err)
 	}
 
-	t.Cleanup(release.SetForTesting("0.58.0-alpha"))
+	t.Cleanup(releasetest.Set("0.58.0-alpha"))
 	sender := f.sender(t, f.nodeClient(t, offered, false))
 	replica := placement.Replica{ReplicaID: 2, NodeID: "follower-node-1", RaftAddr: "follower-node-1:9000"}
 	err = sender.Deliver(context.Background(), replica, followerMeta(), []byte("key"))
@@ -260,7 +261,7 @@ func TestHandler_RealTLS_ProtocolNotNegotiatedRefusedBeforeDecode(t *testing.T) 
 // the recipient's release, never as a *release.GapError: the two releases
 // may be adjacent, the channel simply negotiated no common wire version.
 func TestSender_RealTLS_ProtocolNotNegotiatedIsWireVersionError(t *testing.T) {
-	t.Cleanup(release.SetForTesting("0.58.0-alpha"))
+	t.Cleanup(releasetest.Set("0.58.0-alpha"))
 	f := newRealTLSFixture(t)
 	sender := f.sender(t, f.nodeClient(t, nil, false))
 	replica := placement.Replica{ReplicaID: 2, NodeID: "follower-node-1", RaftAddr: "follower-node-1:9000"}

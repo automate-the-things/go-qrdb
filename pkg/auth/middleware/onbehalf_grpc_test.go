@@ -37,6 +37,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/forward"
 	"github.com/jeremyhahn/go-qrdb/pkg/release"
+	"github.com/jeremyhahn/go-qrdb/pkg/release/releasetest"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 )
 
@@ -124,7 +125,7 @@ func TestGRPCOnBehalf_ReleaseGapIsTypedRefusal(t *testing.T) {
 	cert, key := obNodeCert(t, obNodeID)
 	req := wrapperspb.String("payload")
 	ctx := asRelease("0.61.0", func() context.Context { return grpcOnBehalfCtx(t, cert, key, grpcOBMethod, req) })
-	t.Cleanup(release.SetForTesting("0.59.0"))
+	t.Cleanup(releasetest.Set("0.59.0"))
 
 	ran, _, err := runGRPCOnBehalf(t, ctx, req, nil, nil)
 	if ran {
@@ -156,7 +157,7 @@ func TestGRPCOnBehalf_ReleaseGapIsTypedRefusal(t *testing.T) {
 // with the typed wire-version refusal before the handler, between adjacent
 // releases too.
 func TestGRPCOnBehalf_UnknownOrMissingWireVersionRefused(t *testing.T) {
-	t.Cleanup(release.SetForTesting("0.59.0"))
+	t.Cleanup(releasetest.Set("0.59.0"))
 	cert, key := obNodeCert(t, obNodeID)
 	req := wrapperspb.String("payload")
 	payload, err := proto.MarshalOptions{Deterministic: true}.Marshal(req)
@@ -178,8 +179,6 @@ func TestGRPCOnBehalf_UnknownOrMissingWireVersionRefused(t *testing.T) {
 			if ran || ierr == nil {
 				t.Fatalf("interceptor ran the handler (%v) or admitted (%v) a forward with no common wire version", ran, ierr)
 			}
-<<<<<<< 0c9dabb768e4132abc8ddfbff561985c1a3039a4
-<<<<<<< b63e62aa9c810c689e6af3d3dbbddba6fcfe05fc
 			// FAILED_PRECONDITION with the WireVersionError text, never
 			// UNAUTHENTICATED: the caller's credentials are not at fault.
 			st, ok := status.FromError(ierr)
@@ -189,10 +188,6 @@ func TestGRPCOnBehalf_UnknownOrMissingWireVersionRefused(t *testing.T) {
 			if !strings.Contains(st.Message(), "replica-forwarding") || !strings.Contains(st.Message(), forward.WireVersion) {
 				t.Fatalf("status message = %q; want the WireVersionError naming the channel and versions", st.Message())
 			}
-=======
->>>>>>> 3ae242534c0aa1f37469f1346f974a9f6704e129
-=======
->>>>>>> d98e15c0ee590a4ac72d9540ffdbc133300c4158
 
 			m := newTestMiddleware(&capturingAuthorizer{}, WithUserService(&mockUserServicer{}))
 			_, id, aerr := m.authenticateGRPCOnBehalf(ctx, grpcOBMethod, req, ab, sb)
@@ -209,7 +204,7 @@ func TestGRPCOnBehalf_UnknownOrMissingWireVersionRefused(t *testing.T) {
 func TestGRPCOnBehalf_AdjacentReleaseAccepted(t *testing.T) {
 	cert, key := obNodeCert(t, obNodeID)
 	req := wrapperspb.String("payload")
-	t.Cleanup(release.SetForTesting("0.59.0"))
+	t.Cleanup(releasetest.Set("0.59.0"))
 	for _, sender := range []string{"0.60.0", "0.58.0"} {
 		ctx := asRelease(sender, func() context.Context { return grpcOnBehalfCtx(t, cert, key, grpcOBMethod, req) })
 		ran, seen, err := runGRPCOnBehalf(t, ctx, req, nil, nil)

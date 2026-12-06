@@ -27,7 +27,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
-	"github.com/jeremyhahn/go-qrdb/pkg/release"
+	"github.com/jeremyhahn/go-qrdb/pkg/release/releasetest"
 )
 
 // nodeCert builds a self-consistent ECDSA P-256 certificate carrying a
@@ -281,7 +281,7 @@ func TestSign_DeterministicAssertionBytes(t *testing.T) {
 // round-trips through Sign/Verify, and it is covered by the signature, so a
 // forwarder cannot claim another release after signing.
 func TestNewCallerAssertion_AnnouncesTheRelease(t *testing.T) {
-	restore := release.SetForTesting("0.59.0")
+	restore := releasetest.Set("0.59.0")
 	defer restore()
 
 	cert, key := nodeCert(t, tdom, nodeID)

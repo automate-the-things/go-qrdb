@@ -354,6 +354,36 @@ func TestLedger_RecordOfKnownFeaturesDoesNotRewrite(t *testing.T) {
 	}
 }
 
+// TestLedger_RetryAfterFailedDirSyncResyncs is Codex round 30 P1
+// (ledger.go:122): a write whose rename landed but whose directory sync
+// failed leaves the feature in the visible file; a retry must not
+// acknowledge it until the directory sync succeeds.
+func TestLedger_RetryAfterFailedDirSyncResyncs(t *testing.T) {
+	dir := t.TempDir()
+	syncErr := errors.New("injected directory sync failure")
+	syncs := 0
+	orig := syncLedgerDir
+	syncLedgerDir = func(string) error { syncs++; return syncErr }
+	t.Cleanup(func() { syncLedgerDir = orig })
+
+	if err := RecordActivated(dir, "a"); !errors.Is(err, syncErr) {
+		t.Fatalf("first record = %v; want the directory sync failure", err)
+	}
+	if got, err := ReadLedger(dir); err != nil || !slices.Equal(got, []feature.Feature{"a"}) {
+		t.Fatalf("ledger after the failed sync = %v, %v; want [a] visible", got, err)
+	}
+	if err := RecordActivated(dir, "a"); !errors.Is(err, syncErr) {
+		t.Fatalf("retry = %v; want the directory sync failure again, not an acknowledgement", err)
+	}
+	syncLedgerDir = orig
+	if err := RecordActivated(dir, "a"); err != nil {
+		t.Fatalf("retry with a working directory sync = %v; want nil", err)
+	}
+	if syncs != 2 {
+		t.Fatalf("injected sync ran %d times; want 2", syncs)
+	}
+}
+
 // A feature the cluster activates but this node cannot record in its ledger
 // stays disabled here: enabling it would let an N binary replay its entries
 // after a rollback.

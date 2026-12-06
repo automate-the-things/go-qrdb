@@ -28,6 +28,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/release"
+	"github.com/jeremyhahn/go-qrdb/pkg/release/releasetest"
 )
 
 const bindingSystemShard = 1
@@ -266,7 +267,7 @@ func newBindingHost(t *testing.T, candidates ...cluster.Member) *bindingHost {
 // change.
 func newBindingHostAt(t *testing.T, configChangeID uint64, candidates ...cluster.Member) *bindingHost {
 	t.Helper()
-	t.Cleanup(release.SetForTesting("0.59.0-alpha"))
+	t.Cleanup(releasetest.Set("0.59.0-alpha"))
 	h := &bindingHost{
 		mockHost:       &mockHost{},
 		members:        map[uint64]string{1: "n1:1", 2: "n2:1", 3: "n3:1"},

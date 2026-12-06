@@ -219,6 +219,29 @@ func TestAdvertiseJoiner_UnleasedWriteFailure(t *testing.T) {
 	}
 }
 
+// TestRecordTold_WritesAToldKeyPerActivation: the member's record that a
+// joiner was told of each activation lands under featuregate.ToldPrefix;
+// nothing activated writes nothing; a failed write is reported.
+func TestRecordTold_WritesAToldKeyPerActivation(t *testing.T) {
+	kv := mapKV{}
+	a := joinadvertise.New(nil, nil, kv)
+	if err := a.RecordTold(context.Background(), 4, nil); err != nil || len(kv) != 0 {
+		t.Fatalf("RecordTold(nothing activated) = %v with %d keys; want nil and none", err, len(kv))
+	}
+	if err := a.RecordTold(context.Background(), 4, []string{"tenant-undo"}); err != nil {
+		t.Fatalf("RecordTold: %v", err)
+	}
+	if _, ok := kv[featuregate.ToldPrefix+"tenant-undo/4"]; !ok || len(kv) != 1 {
+		t.Fatalf("keys = %v; want one told key for tenant-undo/4", kv)
+	}
+
+	sentinel := errors.New("store unavailable")
+	err := joinadvertise.New(nil, nil, failKV{err: sentinel}).RecordTold(context.Background(), 4, []string{"tenant-undo"})
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("RecordTold on a failing store = %v; want it to wrap the store's error", err)
+	}
+}
+
 // fakeLeaseServicer wraps a real LeaseServicer but fails every Grant, to
 // exercise AdvertiseJoiner's lease-failure path without needing a second
 // kind of real backend fault.

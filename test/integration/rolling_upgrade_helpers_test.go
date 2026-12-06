@@ -261,6 +261,10 @@ func activatedOn(logs []*nodeLog, f feature.Feature) []int {
 // travelled through the Raft log as the gated command, not as a plain put.
 const upgradeProbeAppliedLog = "upgrade-probe: applied OpUpgradeProbe"
 
+// upgradeProbeOp is the byte the probe build (qrdb_upgrade_probe) names
+// protocol.OpUpgradeProbe; the test binary is not built with that tag.
+const upgradeProbeOp byte = 0xF0
+
 // probeAppliedKeys returns the keys a node log shows applied as
 // OpUpgradeProbe, with any "<tenant>/<database>/" namespace kept.
 func probeAppliedKeys(log string) []string {

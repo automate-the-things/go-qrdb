@@ -12,21 +12,25 @@ import (
 )
 
 // TestUpgradeProbe_RefusedWithoutTag proves a binary without the
-// qrdb_upgrade_probe tag (the matrix's "N") refuses protocol.OpUpgradeProbe
+// qrdb_upgrade_probe tag (the matrix's "N") refuses upgradeProbeOpByte
 // as an unknown opcode -- an absent capability, encoded into the result so
 // consensus does not stall -- and stores nothing: the reason the command may
 // be proposed only once every member supports featuregate.UpgradeProbe.
+// upgradeProbeOpByte is the byte the qrdb_upgrade_probe build names
+// protocol.OpUpgradeProbe; an untagged build has no such constant.
+const upgradeProbeOpByte byte = 0xF0
+
 func TestUpgradeProbe_RefusedWithoutTag(t *testing.T) {
 	s := openExtendedStore(t)
 
 	cmd := mustEncode(protocol.EncodeMVCCPut([]byte("upgrade-probe/k"), []byte("v"), 0))
-	cmd[0] = protocol.OpUpgradeProbe
+	cmd[0] = upgradeProbeOpByte
 	results := make([]sm.Result, 1)
 	if err := s.Update(context.Background(), []sm.Entry{{Index: 1, Cmd: cmd}}, results); err != nil {
 		t.Fatalf("Update: %v", err)
 	}
 	msg, ok := protocol.DecodeAppError(results[0].Data)
-	want := (&protocol.UnknownOpError{Op: protocol.OpUpgradeProbe}).Error()
+	want := (&protocol.UnknownOpError{Op: upgradeProbeOpByte}).Error()
 	if !ok || msg != want {
 		t.Fatalf("result = %q (app error %v), want %q", msg, ok, want)
 	}

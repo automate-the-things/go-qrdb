@@ -22,6 +22,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/release"
+	"github.com/jeremyhahn/go-qrdb/pkg/release/releasetest"
 )
 
 // activations is a featuregate.ActivationKV over a map.
@@ -118,7 +119,7 @@ func TestClient_StartFeatureGate_ReportsAFailedAdvertisement(t *testing.T) {
 // lease service, so an advertisement attempted first would fail with a
 // lease error instead of the gap.
 func TestClient_StartFeatureGate_AdmitsTheReleaseBeforeAdvertising(t *testing.T) {
-	t.Cleanup(release.SetForTesting("0.60.0-alpha"))
+	t.Cleanup(releasetest.Set("0.60.0-alpha"))
 	client := newMembershipClient(t)
 	defer client.Close()
 	gate := newTestGate(t, members{1: "n1"})

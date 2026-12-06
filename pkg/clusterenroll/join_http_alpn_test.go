@@ -111,6 +111,36 @@ func TestJoinCSRHTTP_MemberWithoutEnrolmentProtocolIsWireVersionError(t *testing
 	}
 }
 
+// A member with ALPN disabled completes the handshake with no protocol
+// selected. The joiner refuses it in the handshake, so neither the CSR nor
+// the token reaches the member's handler (Codex round 30 P1 at
+// join_http.go:160).
+func TestJoinCSRHTTP_MemberWithoutALPNIsWireVersionError(t *testing.T) {
+	var reached atomic.Bool
+	mux := http.NewServeMux()
+	mux.HandleFunc(JoinHTTPPath, func(w http.ResponseWriter, _ *http.Request) {
+		reached.Store(true)
+		_ = json.NewEncoder(w).Encode(JoinResponse{CertPEM: []byte("leaf")})
+	})
+	srv := httptest.NewUnstartedServer(mux)
+	srv.TLS = &tls.Config{NextProtos: []string{}} // no ALPN extension at all
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+
+	_, csrDER := generateTestCSR(t)
+	_, err := JoinCSRHTTP(context.Background(), pinnedOptions(srv), csrDER, "")
+	var werr *clusterkeys.WireVersionError
+	if !errors.As(err, &werr) {
+		t.Fatalf("JoinCSRHTTP = %v, want *clusterkeys.WireVersionError", err)
+	}
+	if werr.Channel != ProtocolChannel {
+		t.Fatalf("WireVersionError = %+v, want channel %q", werr, ProtocolChannel)
+	}
+	if reached.Load() {
+		t.Fatal("the member's join handler was reached")
+	}
+}
+
 // TestJoinCSRHTTP_UpgradeRequiredIsWireVersionError proves a member's 426
 // refusal reaches the joiner as a *clusterkeys.WireVersionError naming the
 // member's wire versions and release.

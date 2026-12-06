@@ -26,7 +26,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/clusterkeys"
 	"github.com/jeremyhahn/go-truststrap/pkg/spkipin"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterkeys"
@@ -72,6 +71,12 @@ type JoinHTTPClientOptions struct {
 	// (featuregate.SupportedNames()). The signing member filters this to
 	// names it knows before advertising anything.
 	Features []string
+
+	// RecordActivated, when set, receives the cluster's activated features
+	// from a successful reply (JoinResponse.Activated) before the leaf is
+	// returned; an error it returns fails the join. Join records them in
+	// the joiner's activation ledger before it persists any material.
+	RecordActivated func(activated []string) error
 
 	// Timeout bounds the request. Zero uses DefaultTimeout.
 	Timeout time.Duration
@@ -137,6 +142,11 @@ func JoinCSRHTTP(ctx context.Context, opts *JoinHTTPClientOptions, csrDER []byte
 	if jr.Pending {
 		return nil, &JoinPendingError{RequestID: jr.RequestID}
 	}
+	if opts.RecordActivated != nil {
+		if err := opts.RecordActivated(jr.Activated); err != nil {
+			return nil, err
+		}
+	}
 	return jr.CertPEM, nil
 }
 
@@ -158,6 +168,23 @@ func buildJoinHTTPClient(opts *JoinHTTPClientOptions) (*http.Client, error) {
 	// h2/http/1.1 fallback is offered (ruling 1354). A transport with its
 	// own TLSClientConfig adds no h2 of its own.
 	tlsConfig.NextProtos = joinNextProtos()
+	// Offering is not enough: a member with ALPN disabled completes the
+	// handshake with no protocol selected, and its legacy route could
+	// consume the token. The handshake fails, before the CSR and token
+	// are sent, unless the member selected an enrolment protocol; any
+	// certificate or pin verification already configured still runs.
+	verify := tlsConfig.VerifyConnection
+	tlsConfig.VerifyConnection = func(cs tls.ConnectionState) error {
+		if verify != nil {
+			if err := verify(cs); err != nil {
+				return err
+			}
+		}
+		if !slices.Contains(Protocols, cs.NegotiatedProtocol) {
+			return errNoEnrolmentProtocol
+		}
+		return nil
+	}
 	return &http.Client{
 		Timeout:   opts.timeout(),
 		Transport: &http.Transport{TLSClientConfig: tlsConfig, Proxy: proxy},
@@ -169,6 +196,11 @@ func buildJoinHTTPClient(opts *JoinHTTPClientOptions) (*http.Client, error) {
 // error of a handshake the member ended with the no_application_protocol
 // alert (120), or resp is the member's 426 naming its own wire versions and
 // release. It returns nil for any other outcome.
+// errNoEnrolmentProtocol fails the joiner's handshake with a member that
+// selected none of Protocols; joinWireVersionError reports it as a
+// *clusterkeys.WireVersionError.
+var errNoEnrolmentProtocol = errors.New("clusterenroll: the member selected no enrolment protocol")
+
 func joinWireVersionError(err error, resp *http.Response) error {
 	werr := &clusterkeys.WireVersionError{
 		Channel: ProtocolChannel,
@@ -180,7 +212,8 @@ func joinWireVersionError(err error, resp *http.Response) error {
 		// crypto/tls reports a received alert by its message, not as a
 		// tls.AlertError (that type is QUIC's).
 		var alert tls.AlertError
-		if (errors.As(err, &alert) && alert == tls.AlertError(120)) ||
+		if errors.Is(err, errNoEnrolmentProtocol) ||
+			(errors.As(err, &alert) && alert == tls.AlertError(120)) ||
 			strings.Contains(err.Error(), "no application protocol") {
 			return werr
 		}

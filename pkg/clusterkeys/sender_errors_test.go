@@ -25,6 +25,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/keydelivery"
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
 	"github.com/jeremyhahn/go-qrdb/pkg/release"
+	"github.com/jeremyhahn/go-qrdb/pkg/release/releasetest"
 )
 
 // followerMeta is the delivery metadata addressed to the replica "follower".
@@ -151,7 +152,7 @@ func conflictReceiver(t *testing.T, body string) (*clusterkeys.Sender, placement
 // release) surfaces as a *release.GapError naming both releases, still
 // ErrDelivery.
 func TestSender_Deliver_ReleaseGapIsTyped(t *testing.T) {
-	t.Cleanup(release.SetForTesting("0.58.0-alpha"))
+	t.Cleanup(releasetest.Set("0.58.0-alpha"))
 	sender, replica := conflictReceiver(t, `{"error":"release gap","release_version":"0.60.0-alpha"}`)
 
 	err := sender.Deliver(context.Background(), replica, followerMeta(), []byte("key"))

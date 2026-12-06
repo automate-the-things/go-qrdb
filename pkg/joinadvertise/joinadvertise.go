@@ -40,6 +40,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
 
@@ -146,6 +147,58 @@ func (a *Advertiser) AdvertiseJoiner(ctx context.Context, replicaID uint64, raft
 		return &WriteError{Err: err}
 	}
 	return nil
+}
+
+// ErrNoActivationReader reports an Advertiser whose store cannot list the
+// cluster's activations, so the enrolment it serves withholds the leaf.
+var ErrNoActivationReader = errors.New("joinadvertise: the store cannot list cluster activations")
+
+// ActivatedFeatures lists the features the cluster has activated, for the
+// enrolment reply (clusterenroll.ActivationSource): the joiner records them
+// in its activation ledger before its first replay.
+func (a *Advertiser) ActivatedFeatures(ctx context.Context) ([]string, error) {
+	var lister featuregate.ActivationLister
+	if a.mvcc != nil {
+		lister = a.mvcc
+	} else if l, ok := a.kv.(featuregate.ActivationLister); ok {
+		lister = l
+	}
+	if lister == nil {
+		return nil, ErrNoActivationReader
+	}
+	features, err := featuregate.ActivatedFeatures(ctx, lister)
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(features))
+	for _, f := range features {
+		names = append(names, string(f))
+	}
+	return names, nil
+}
+
+// RecordTold records that the joiner with replicaID was told the cluster
+// had activated features (clusterenroll.ActivationSource): written before
+// the enrolment reply, so member add (featuregate.Gate.AdmitReplicaAt)
+// refuses a joiner whose reply predates an activation.
+func (a *Advertiser) RecordTold(ctx context.Context, replicaID uint64, activated []string) error {
+	if len(activated) == 0 {
+		return nil
+	}
+	var kv featuregate.TellKV
+	if a.mvcc != nil {
+		kv = a.mvcc
+	} else if a.kv != nil {
+		kv = a.kv
+	}
+	if kv == nil {
+		return &WriteError{Err: ErrNoActivationReader}
+	}
+	features := make([]feature.Feature, 0, len(activated))
+	for _, name := range activated {
+		features = append(features, feature.Feature(name))
+	}
+	return featuregate.RecordTold(ctx, kv, replicaID, features)
 }
 
 // refusedByStateMachine reports whether err is the state machine's refusal
