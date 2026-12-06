@@ -1854,6 +1854,20 @@ func credentialStoreOnDataPlane(infra Infra) bool {
 	}
 }
 
+// credentialStoreKeptOnUnprovenDataPlane reports whether the data plane
+// would hold the barrier credential strategy's records but for
+// StoreBackendUnproven: an encrypting node over a composer's factory store
+// whose backend nothing proves. buildSealServices then keeps the data plane
+// as the credential store only when it already holds credential records.
+func credentialStoreKeptOnUnprovenDataPlane(infra Infra) bool {
+	if !infra.StoreBackendUnproven || infra.SealBarrier == nil {
+		return false
+	}
+	proven := infra
+	proven.StoreBackendUnproven = false
+	return credentialStoreOnDataPlane(proven)
+}
+
 // sealGatedStore is the credential store bound on a data plane that
 // encrypts at rest: its records live on the node's KV, but every access
 // keeps the system seal barrier's own sealed-state check, exactly as
@@ -1968,8 +1982,21 @@ func (n *Node) buildSealServices(ctx context.Context, infra Infra, log *slog.Log
 		// starts on any backend.
 		if infra.CredentialCoreSvc.Strategy() == credentials.StrategyBarrier {
 			var credStore credentials.Store = kvSealBackend{KVStore: newKVStoreAdapter(n.KV, n.Index), tx: n.Transaction}
+			onDataPlane := credentialStoreOnDataPlane(infra)
+			if !onDataPlane && credentialStoreKeptOnUnprovenDataPlane(infra) {
+				// A factory store nothing proves durable never receives
+				// records moved off the barrier, but one an earlier build
+				// already bound as the credential store keeps that binding:
+				// switching to the barrier would hide the credentials and
+				// rotation policies it holds.
+				held, err := credentials.HoldsRecords(ctx, sealGatedStore{Store: credStore, barrier: infra.SealBarrier})
+				if err != nil {
+					return err
+				}
+				onDataPlane = held
+			}
 			switch {
-			case !credentialStoreOnDataPlane(infra):
+			case !onDataPlane:
 				if infra.SealBarrier == nil {
 					return &NilSealBarrierError{}
 				}
