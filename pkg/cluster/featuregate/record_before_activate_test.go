@@ -89,6 +89,51 @@ func TestActivate_EveryMemberRecordsBeforeTheClusterActivates(t *testing.T) {
 	}
 }
 
+// TestActivate_WaitsForAnEnrolledCandidateToBeTold proves an activation is
+// held while a node that enrolled (advertised) but is not yet a committed
+// member was neither told of the feature nor recorded it: member add would
+// refuse that candidate if the feature activated in between.
+func TestActivate_WaitsForAnEnrolledCandidateToBeTold(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		mark func(t *testing.T, kv *memKV, f feature.Feature)
+	}{
+		{name: "told at enrolment", mark: func(t *testing.T, kv *memKV, f feature.Feature) { markTold(t, kv, 5, f) }},
+		{name: "recorded since", mark: func(t *testing.T, kv *memKV, f feature.Feature) { markRecorded(t, kv, f, 5) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := GuardedWrites
+			store, kv := newLeaseStore(), newMemKV()
+			store.advertise(t, 2, "n2:7000", SupportedNames()...)
+			store.advertise(t, 3, "n3:7000", SupportedNames()...)
+			store.advertise(t, 5, "n5:7000", SupportedNames()...)
+			g, err := New(Config{Self: Self{ReplicaID: 1, Address: "n1:7000"}, SystemShardID: systemShard,
+				Members: threeNodes(), RefreshInterval: time.Hour, LedgerDir: t.TempDir()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = g.Close() })
+			ctx := context.Background()
+			if err := g.Start(ctx, kv, store); err != nil {
+				t.Fatal(err)
+			}
+
+			markRecorded(t, kv, f, 2)
+			markRecorded(t, kv, f, 3)
+			g.activate(ctx, kv)
+			if kv.has(ActivationPrefix + string(f)) {
+				t.Fatalf("%s activated while enrolled candidate 5 was neither told of it nor recorded it", f)
+			}
+
+			tc.mark(t, kv, f)
+			g.activate(ctx, kv)
+			if !kv.has(ActivationPrefix + string(f)) {
+				t.Fatalf("%s not activated once candidate 5 %s", f, tc.name)
+			}
+		})
+	}
+}
+
 // A member whose ledger cannot be written announces nothing, so the cluster
 // never activates the feature: no node can hold entries that need it.
 func TestActivate_UnwritableLedgerBlocksTheClusterActivation(t *testing.T) {
