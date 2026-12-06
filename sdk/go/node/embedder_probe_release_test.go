@@ -131,3 +131,29 @@ func TestNode_EmbedderProbeComposesWithReleaseGate(t *testing.T) {
 		require.Contains(t, body, "key not found", "the KV handler must answer the read")
 	})
 }
+
+// TestNode_EmbedderProbeComposesWithStorageBarrier pins that an embedder's
+// own sealed-window probe adds to the node's storage barrier and never
+// replaces it: the probe the node installs on its network listeners
+// (node.go, listenerSealProbe) reports sealed while the node's barrier is
+// sealed, whatever a caller probe reporting open says.
+func TestNode_EmbedderProbeComposesWithStorageBarrier(t *testing.T) {
+	barrier, closeBarrier := newTestBarrier(t)
+	defer closeBarrier()
+	require.True(t, barrier.IsSealed(), "precondition: the node's barrier is sealed")
+	n := &Node{}
+	n.barrier.Store(barrier)
+
+	caller := &switchableCallerProbe{}
+	sealed, unconfirmed := n.listenerSealProbe(barrier, caller).SealState()
+	require.True(t, sealed, "a sealed barrier must close the listener while the embedder's probe reports open")
+	require.False(t, unconfirmed)
+
+	caller.sealed.Store(true)
+	sealed, _ = n.listenerSealProbe(nil, caller).SealState()
+	require.True(t, sealed, "the embedder's probe still closes the listener on a seal-disabled node")
+
+	caller.sealed.Store(false)
+	sealed, _ = n.listenerSealProbe(nil, caller).SealState()
+	require.False(t, sealed, "an open probe on a seal-disabled, admitted node leaves the listener open")
+}

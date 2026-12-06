@@ -165,14 +165,20 @@ func (n *Node) Refusal() error {
 
 // refusalProbe wraps the node's seal probe so a quarantined node reports
 // itself sealed and the embedded transport refuses every data-plane call.
-func (n *Node) refusalProbe(inner embedded.SealProbe) quarantineProbe {
-	return quarantineProbe{n: n, inner: inner}
+func (n *Node) refusalProbe(inners ...embedded.SealProbe) quarantineProbe {
+	p := quarantineProbe{n: n}
+	for _, inner := range inners {
+		if inner != nil {
+			p.inners = append(p.inners, inner)
+		}
+	}
+	return p
 }
 
 // quarantineProbe is the seal probe returned by Node.refusalProbe.
 type quarantineProbe struct {
-	n     *Node
-	inner embedded.SealProbe
+	n      *Node
+	inners []embedded.SealProbe
 }
 
 // embeddedSealProbe is the seal probe the node's embedded client reads: the
@@ -202,12 +208,12 @@ func (n *Node) embeddedSealProbe(barrier *seal.StorageBarrier) quarantineProbe {
 // SealState). The server wraps it with the cluster seal afterwards. The
 // node's internal feature client carries no seal probe, so the check
 // itself still runs.
-func (n *Node) listenerSealProbe(barrier *seal.StorageBarrier) quarantineProbe {
-	var inner embedded.SealProbe
+func (n *Node) listenerSealProbe(barrier *seal.StorageBarrier, caller embedded.SealProbe) quarantineProbe {
+	var local embedded.SealProbe
 	if barrier != nil {
-		inner = barrier
+		local = barrier
 	}
-	return n.refusalProbe(inner)
+	return n.refusalProbe(local, caller)
 }
 
 // sealStateProbe is the two-valued seal sample the transport gates read
@@ -230,13 +236,22 @@ func (p quarantineProbe) SealState() (sealed, unconfirmed bool) {
 	if p.n.releasePending.Load() {
 		return true, true
 	}
-	if p.inner == nil {
-		return false, false
+	// Every inner probe (the node's storage barrier, an embedder's own
+	// probe) can close the window on its own: a confirmed seal from any
+	// wins over an unconfirmed one.
+	for _, inner := range p.inners {
+		s, u := inner.IsSealed(), false
+		if sp, ok := inner.(sealStateProbe); ok {
+			s, u = sp.SealState()
+		}
+		if s && !u {
+			return true, false
+		}
+		if s {
+			sealed, unconfirmed = true, true
+		}
 	}
-	if sp, ok := p.inner.(sealStateProbe); ok {
-		return sp.SealState()
-	}
-	return p.inner.IsSealed(), false
+	return sealed, unconfirmed
 }
 
 // IsSealed implements embedded.SealProbe.

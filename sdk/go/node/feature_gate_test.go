@@ -200,7 +200,7 @@ func TestNode_DataPlaneClosedUntilReleaseAdmission(t *testing.T) {
 
 	for name, probe := range map[string]quarantineProbe{
 		"embedded": n.embeddedSealProbe(nil),
-		"listener": n.listenerSealProbe(nil),
+		"listener": n.listenerSealProbe(nil, nil),
 	} {
 		sealed, unconfirmed := probe.SealState()
 		assert.True(t, sealed, "%s: a node the release check has not admitted must be closed", name)
@@ -219,7 +219,7 @@ func TestNode_DataPlaneClosedUntilReleaseAdmission(t *testing.T) {
 	require.NoError(t, n.Refusal(), "a same-release restart is admitted")
 	for name, probe := range map[string]quarantineProbe{
 		"embedded": n.embeddedSealProbe(nil),
-		"listener": n.listenerSealProbe(nil),
+		"listener": n.listenerSealProbe(nil, nil),
 	} {
 		sealed, unconfirmed := probe.SealState()
 		assert.False(t, sealed, "%s: an admitted node serves", name)
@@ -237,7 +237,7 @@ func quarantineSealDisabled(t *testing.T) *Node {
 	kv := &releaseHistoryKV{keys: map[string]bool{featuregate.ReleasePrefix + "1/0.58.0-alpha": true}}
 	n := gatedNode(t, kv, embedded.WithLeaseService(noLeases{}))
 	require.Nil(t, n.barrier.Load(), "the node must be seal-disabled")
-	for _, probe := range []quarantineProbe{n.embeddedSealProbe(nil), n.listenerSealProbe(nil)} {
+	for _, probe := range []quarantineProbe{n.embeddedSealProbe(nil), n.listenerSealProbe(nil, nil)} {
 		sealed, unconfirmed := probe.SealState()
 		assert.True(t, sealed && unconfirmed, "a node not yet checked is closed with the retryable refusal")
 	}
@@ -355,7 +355,7 @@ func TestNode_QuarantineEndsOpenStreams(t *testing.T) {
 // enabled or not.
 func TestNode_QuarantineRefusesOnEveryListener(t *testing.T) {
 	n := quarantineSealDisabled(t)
-	probe := n.listenerSealProbe(nil)
+	probe := n.listenerSealProbe(nil, nil)
 	assert.True(t, probe.IsSealed(), "every listener must refuse a quarantined node's calls")
 	sealed, unconfirmed := probe.SealState()
 	assert.True(t, sealed)

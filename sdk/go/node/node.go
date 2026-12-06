@@ -4716,18 +4716,13 @@ func (n *Node) wireClientAndServer(ctx context.Context, svcNode *lifecycle.Node,
 	// listener (REST, gRPC, QUIC, unix, MCP), seal enabled or not: the
 	// listeners read the refusal-wrapped barrier, a nil inner probe on a
 	// seal-disabled node. An embedder that passes its own
-	// server.WithSealedWindowProbe decides the sealed window itself, but
-	// never the release gate: its probe becomes the inner probe behind the
-	// same refusal, so the listeners refuse when either refuses. The
-	// composed probe is appended after the caller's options so it is the one
-	// the server keeps; applyClusterSeal wraps it with the cluster seal
-	// afterwards.
-	var listenerProbe quarantineProbe
-	if callerProbe := server.ResolveSealedWindowProbe(callerOpts...); callerProbe != nil {
-		listenerProbe = n.refusalProbe(callerProbe)
-	} else {
-		listenerProbe = n.listenerSealProbe(barrier)
-	}
+	// server.WithSealedWindowProbe adds to the sealed window, but never
+	// replaces the node's storage barrier or the release gate: the listener
+	// probe composes the barrier, the caller's probe and the refusal, so the
+	// listeners refuse when any of them refuses. The composed probe is
+	// appended after the caller's options so it is the one the server keeps;
+	// applyClusterSeal wraps it with the cluster seal afterwards.
+	listenerProbe := n.listenerSealProbe(barrier, server.ResolveSealedWindowProbe(callerOpts...))
 	allOpts := buildServerOpts(svcNode, ceremonySvc, n.dbManager, callerOpts, standalone)
 	allOpts = append(allOpts, server.WithSealedWindowProbe(listenerProbe))
 	fwdOpt, fwdErr := n.replicaForwardingOption(cfg, standalone, placementChangesOf(svcNode), featureClient)
