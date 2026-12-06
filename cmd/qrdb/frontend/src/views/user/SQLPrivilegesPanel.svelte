@@ -35,6 +35,9 @@
   // Grant form
   let tables: SQLTableInfo[] = $state([]);
   let formGrantee = $state("");
+  // GRANT OPTION is the "With grant option" box below, and USAGE grants
+  // nothing, so the checkboxes list the data privileges only.
+  const GRANTABLE = SQL_PRIVILEGES.filter((p) => p !== "GRANT OPTION" && p !== "USAGE");
   let picked: SQLPrivilege[] = $state([]);
   let table = $state("");
   let columnsText = $state("");
@@ -246,7 +249,7 @@
     <fieldset class="flex flex-col gap-1">
       <legend class="text-sm font-medium">Privileges</legend>
       <div class="flex flex-wrap gap-3">
-        {#each SQL_PRIVILEGES as p (p)}
+        {#each GRANTABLE as p (p)}
           <label class="flex items-center gap-1 text-sm">
             <input
               type="checkbox"

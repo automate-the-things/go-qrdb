@@ -9,7 +9,7 @@
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { RestClient, SQLGrantRequestError } from '../src/index.js';
+import { RestClient, SQL_PRIVILEGES, SQLGrantRequestError } from '../src/index.js';
 import { WailsClient } from '../src/wails.js';
 import type { SQLClient, SQLQueryResult } from '../src/index.js';
 
@@ -171,6 +171,51 @@ describe.each(clients)('%s sql schema and privileges', (_name, make) => {
         ]);
     });
 
+    it('revoke keeps a table name holding " ON " as the target', async () => {
+        const sent: Sent[] = [];
+        await (await make(sent)).revoke('shop', {
+            grantee: 'alice',
+            privileges: ['SELECT'],
+            table: 'sales ON hold',
+            withGrantOption: true,
+        });
+        expect(sent.map((s) => s.query)).toEqual([
+            "REVOKE SELECT, GRANT OPTION ON `shop`.`sales ON hold` FROM 'alice'@'%'",
+        ]);
+    });
+
+    it('revoke takes GRANT OPTION alone, keeping the data privileges', async () => {
+        const sent: Sent[] = [];
+        const sql = await make(sent);
+        await sql.revoke('shop', { grantee: 'alice', privileges: ['GRANT OPTION'] });
+        await sql.revoke('shop', { grantee: 'alice', privileges: ['GRANT OPTION'], table: 'orders', withGrantOption: true });
+        await sql.grant('shop', { grantee: 'bob', privileges: ['USAGE'] });
+        expect(sent.map((s) => s.query)).toEqual([
+            "REVOKE GRANT OPTION ON `shop`.* FROM 'alice'@'%'",
+            "REVOKE GRANT OPTION ON `shop`.`orders` FROM 'alice'@'%'",
+            "GRANT USAGE ON `shop`.* TO 'bob'@'%'",
+        ]);
+    });
+
+    it('SQL_PRIVILEGES holds the twelve privilege names', () => {
+        expect([...SQL_PRIVILEGES].sort()).toEqual([
+            'ALL PRIVILEGES', 'ALTER', 'CREATE', 'DELETE', 'DROP', 'GRANT OPTION',
+            'INDEX', 'INSERT', 'REFERENCES', 'SELECT', 'UPDATE', 'USAGE',
+        ]);
+    });
+
+    it('grant and revoke refuse a column list on GRANT OPTION or USAGE', async () => {
+        const sent: Sent[] = [];
+        const sql = await make(sent);
+        await expect(sql.revoke('shop', {
+            grantee: 'alice', privileges: ['GRANT OPTION'], table: 'orders', columns: ['id'],
+        })).rejects.toThrow('take no column list');
+        await expect(sql.grant('shop', {
+            grantee: 'alice', privileges: ['USAGE'], table: 'orders', columns: ['id'],
+        })).rejects.toThrow(SQLGrantRequestError);
+        expect(sent).toEqual([]);
+    });
+
     it('grant and revoke refuse an incomplete request before sending anything', async () => {
         const sent: Sent[] = [];
         const sql = await make(sent);
@@ -211,5 +256,26 @@ describe.each(clients)('%s sql schema and privileges', (_name, make) => {
         await expect((await make(sent)).revokeGrant('shop', 'GRANT USAGE ON *.* TO `bob`@`%`'))
             .rejects.toThrow(SQLGrantRequestError);
         expect(sent).toEqual([]);
+    });
+
+    it('revokeGrant replays an escaped grantee as that one account', async () => {
+        const sent: Sent[] = [];
+        // The server renders the grantee bob`@`%`, `eve with its backticks
+        // doubled; the REVOKE must name that single account.
+        await (await make(sent)).revokeGrant('shop', 'GRANT SELECT ON `shop`.* TO `bob``@``%``, ``eve`@`%`');
+        expect(sent.map((s) => s.query)).toEqual(['REVOKE SELECT ON `shop`.* FROM `bob``@``%``, ``eve`@`%`']);
+    });
+
+    it('revokeGrant refuses a line whose account text names several accounts', async () => {
+        const sent: Sent[] = [];
+        await expect((await make(sent)).revokeGrant('shop', 'GRANT SELECT ON `shop`.* TO `bob`@`%`, `eve`@`%`'))
+            .rejects.toThrow(SQLGrantRequestError);
+        expect(sent).toEqual([]);
+    });
+
+    it('revokeGrant splits at the ON outside a quoted column or table name', async () => {
+        const sent: Sent[] = [];
+        await (await make(sent)).revokeGrant('shop', 'GRANT SELECT (`a ON b`) ON `shop`.`sales ON hold` TO `bob`@`%`');
+        expect(sent.map((s) => s.query)).toEqual(['REVOKE SELECT (`a ON b`) ON `shop`.`sales ON hold` FROM `bob`@`%`']);
     });
 });

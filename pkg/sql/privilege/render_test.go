@@ -128,6 +128,27 @@ func TestRenderGrants_LinesAreValidGrantStatements(t *testing.T) {
 	}
 }
 
+// A grantee name may hold a backtick (ValidateGrantee permits it). Every
+// SHOW GRANTS line must still name exactly that one account when parsed
+// back, or a client replaying the line as a REVOKE would hit other accounts.
+func TestRenderGrants_BacktickGranteeRoundTrips(t *testing.T) {
+	set := buildSet(t,
+		service.PrivilegeGrant{Privileges: service.PrivilegeSelect},
+		service.PrivilegeGrant{Table: "orders", Privileges: service.PrivilegeInsert},
+	)
+
+	const grantee = "bob`@`%`, `eve"
+	for _, line := range renderGrants("shop", grantee+"@%", set) {
+		stmt, err := ast.Parse(line)
+		require.NoErrorf(t, err, "SHOW GRANTS emitted an unparseable line: %s", line)
+		grant, ok := stmt.(*ast.GrantPrivilege)
+		require.Truef(t, ok, "line did not parse as a GRANT: %s", line)
+		require.Lenf(t, grant.To, 1, "line names more than one account: %s", line)
+		assert.Equal(t, grantee, grant.To[0].Name)
+		assert.Equal(t, anyHost, grant.To[0].Host)
+	}
+}
+
 func TestQuoteIdent_EscapesBackticks(t *testing.T) {
 	assert.Equal(t, "`orders`", quoteIdent("orders"))
 	assert.Equal(t, "`we``ird`", quoteIdent("we`ird"))
@@ -137,6 +158,7 @@ func TestQuoteIdent_EscapesBackticks(t *testing.T) {
 func TestGranteeDisplay(t *testing.T) {
 	assert.Equal(t, "`alice`@`%`", granteeDisplay("alice@%"))
 	assert.Equal(t, "`alice`@`%`", granteeDisplay("alice"))
+	assert.Equal(t, "`bob``@``%``, ``eve`@`%`", granteeDisplay("bob`@`%`, `eve@%"))
 }
 
 func TestGrantOptionSuffix(t *testing.T) {
