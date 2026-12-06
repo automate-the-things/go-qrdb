@@ -170,7 +170,7 @@ func initSealSubsystem(f *startFlags, sigCtx context.Context, complianceAudit au
 	// recovery rolls the re-encrypted seal-store records forward; the
 	// plaintext versions they replace are then retired from the store's
 	// files under a durable marker (recoverSystemMigration).
-	if rerr := recoverSystemMigration(sigCtx, sealBackend, sealRetirer, barrierCfg.RootKeyPath, sysStoreDirs); rerr != nil {
+	if rerr := recoverSystemMigrationFn(sigCtx, sealBackend, sealRetirer, barrierCfg.RootKeyPath, sysStoreDirs); rerr != nil {
 		_ = sealStore.Close()
 		return nil, &SealBarrierError{Err: rerr}
 	}
@@ -193,7 +193,7 @@ func initSealSubsystem(f *startFlags, sigCtx context.Context, complianceAudit au
 	if configured == "" {
 		configured = seal.StrategyPassphrase
 	}
-	registry, strategyErr := seal.NewSystemStrategyRegistry(nil, f.sealConfig.ShamirThreshold, f.sealConfig.ShamirTotal)
+	registry, strategyErr := newSystemStrategyRegistryFn(nil, f.sealConfig.ShamirThreshold, f.sealConfig.ShamirTotal)
 	if strategyErr != nil {
 		_ = sealStore.Close()
 		return nil, &SealStrategyError{Strategy: string(configured), Err: strategyErr}
@@ -223,7 +223,7 @@ func initSealSubsystem(f *startFlags, sigCtx context.Context, complianceAudit au
 		barrierCfg.PreferenceOrder = append(barrierCfg.PreferenceOrder, s.ID())
 	}
 
-	sealBarrier, barrierErr := seal.NewStorageBarrier(
+	sealBarrier, barrierErr := newStorageBarrierFn(
 		slog.Default(), sealBackend, barrierCfg, strategies...)
 	if barrierErr != nil {
 		_ = sealStore.Close()
@@ -238,12 +238,12 @@ func initSealSubsystem(f *startFlags, sigCtx context.Context, complianceAudit au
 	// the sentinel is absent on a non-empty store. The seal sub-store
 	// is empty IFF it currently has no keys at all (the sentinel has
 	// not yet been written and no strategy has persisted blobs).
-	sentinelKeys, listErr := sealBackend.List(sigCtx, "")
+	sentinelKeys, listErr := listSealKeysFn(sigCtx, sealBackend, "")
 	if listErr != nil {
 		_ = sealStore.Close()
 		return nil, &SealBarrierError{Err: listErr}
 	}
-	if sentinelErr := seal.EnsureFormatSentinel(sigCtx, sealBackend, len(sentinelKeys) == 0); sentinelErr != nil {
+	if sentinelErr := ensureFormatSentinelFn(sigCtx, sealBackend, len(sentinelKeys) == 0); sentinelErr != nil {
 		_ = sealStore.Close()
 		// A legacy (pre-encfs) data dir is an operator-actionable refusal, not
 		// a generic barrier failure. There is no in-place upgrade path, so the
@@ -315,13 +315,13 @@ func initSealSubsystem(f *startFlags, sigCtx context.Context, complianceAudit au
 	// The system barrier is the root; tenant barriers are created on
 	// demand when tenants are provisioned via the TenantService API.
 	var regErr error
-	barrierRegistry, regErr = seal.NewBarrierRegistry(slog.Default(), sealBarrier, seal.WithAuditTrail(complianceAudit))
+	barrierRegistry, regErr = newBarrierRegistryFn(slog.Default(), sealBarrier, seal.WithAuditTrail(complianceAudit))
 	if regErr != nil {
 		_ = sealStore.Close()
 		return nil, &BarrierRegistryError{Err: regErr}
 	}
 
-	pinBackend, pinErr := lifecycle.NewSealStorePINBackend(sealBackend)
+	pinBackend, pinErr := newSealStorePINBackendFn(sealBackend)
 	if pinErr != nil {
 		_ = sealStore.Close()
 		return nil, &SealStorageError{Err: pinErr}
@@ -330,7 +330,7 @@ func initSealSubsystem(f *startFlags, sigCtx context.Context, complianceAudit au
 	// Unseal last, once VolumeLifecycle and BarrierRegistry have registered
 	// their OnUnsealed observers, so a boot-time unseal runs them in the same
 	// order an operator's unseal call does.
-	if err := unsealNoneBarrier(sigCtx, sealBarrier); err != nil {
+	if err := unsealNoneBarrierFn(sigCtx, sealBarrier); err != nil {
 		_ = sealStore.Close()
 		return nil, err
 	}
@@ -351,6 +351,22 @@ func initSealSubsystem(f *startFlags, sigCtx context.Context, complianceAudit au
 		SealDataDir:       sealDataDir,
 	}, nil
 }
+
+// Constructor seams for initSealSubsystem. Each defaults to the real call
+// and is reassigned only by tests, to drive the error branch that follows
+// it; production code never changes them.
+var (
+	recoverSystemMigrationFn    = recoverSystemMigration
+	newSystemStrategyRegistryFn = seal.NewSystemStrategyRegistry
+	newStorageBarrierFn         = seal.NewStorageBarrier
+	ensureFormatSentinelFn      = seal.EnsureFormatSentinel
+	newBarrierRegistryFn        = seal.NewBarrierRegistry
+	newSealStorePINBackendFn    = lifecycle.NewSealStorePINBackend
+	unsealNoneBarrierFn         = unsealNoneBarrier
+	listSealKeysFn              = func(ctx context.Context, b seal.StorageBackend, prefix string) ([]string, error) {
+		return b.List(ctx, prefix)
+	}
+)
 
 // recoverSystemMigration is the boot-time reconcile of a system-scope
 // enable-encryption interrupted by a crash (see initSealSubsystem). A

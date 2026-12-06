@@ -57,6 +57,11 @@ func (e *DedicatedWALError) Unwrap() error { return e.Err }
 // host carries no multiplex LogDB to register a dedicated WAL in.
 var ErrDedicatedWALNotWired = errors.New("database: no multiplex log DB is wired on this host")
 
+// ErrDedicatedWALNoTenantKey is the cause of a TenantWALUnavailableError when
+// a shard that asked for a dedicated, tenant-keyed WAL runs under the node
+// barrier (a prefix tenant's group): there is no tenant key to write it under.
+var ErrDedicatedWALNoTenantKey = errors.New("database: the tenant has no key of its own to write a dedicated WAL under")
+
 // TenantWALUnavailableError reports that a shard whose placement requires a
 // dedicated, tenant-keyed WAL was not started because that WAL could not be
 // opened or registered. The shard never falls back to the shared WAL: a

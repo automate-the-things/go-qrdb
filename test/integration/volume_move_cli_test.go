@@ -854,6 +854,7 @@ func TestVolumePool_CLI_MoveTenant_ThreeNode_ReplicaRestart(t *testing.T) {
 		volumeMoveClusterStartMove(t, nodes[0], proto, mt.tenantID)
 
 		nodes[2].restart(t, fmt.Sprintf("[vmove-cluster-node3-%s] ", strings.ToLower(proto.name)))
+		volumeMoveClusterWaitPoolsReady(t, nodes)
 
 		volumeMoveClusterWaitGone(t, nodes[0], proto, mt.tenantID)
 		for i, node := range nodes {
@@ -903,6 +904,7 @@ func TestVolumePool_CLI_MoveTenant_ThreeNode_CancelAfterAckedWrite(t *testing.T)
 			// The stopped node 3 holds the step with nothing copied: bring
 			// it back, let that move end, and retry on a fresh tenant.
 			nodes[2].startAgain(t, fmt.Sprintf("[vmove-cluster-node3-%s-retry%d] ", strings.ToLower(proto.name), attempt))
+			volumeMoveClusterWaitPoolsReady(t, nodes)
 			volumeMoveClusterWaitGone(t, nodes[0], proto, mt.tenantID)
 			t.Logf("[%s] attempt %d: the move of %s granted the stopped node 3 first; retrying on a fresh tenant", proto.name, attempt+1, mt.tenantID)
 		}
@@ -925,6 +927,7 @@ func TestVolumePool_CLI_MoveTenant_ThreeNode_CancelAfterAckedWrite(t *testing.T)
 		}
 
 		nodes[2].startAgain(t, fmt.Sprintf("[vmove-cluster-node3-%s] ", strings.ToLower(proto.name)))
+		volumeMoveClusterWaitPoolsReady(t, nodes)
 		volumeMoveClusterWaitGone(t, nodes[0], proto, mt.tenantID)
 		for i, node := range nodes {
 			if pool := volumeMoveTenantPool(t, node, proto, mt.tenantID); pool != "default" {
@@ -970,6 +973,7 @@ func TestVolumePool_CLI_MoveTenant_ThreeNode_RestartWhileSettling(t *testing.T) 
 
 			nodes[stepIdx].stop(t)
 			nodes[stepIdx].startAgain(t, fmt.Sprintf("[vmove-settle-node%d-%s] ", stepIdx+1, strings.ToLower(proto.name)))
+			volumeMoveClusterWaitPoolsReady(t, nodes)
 
 			volumeMoveClusterWaitGone(t, nodes[(stepIdx+1)%len(nodes)], proto, mt.tenantID)
 			for i, node := range nodes {
@@ -1286,6 +1290,19 @@ func volumeMoveClusterStartWith(t *testing.T, yaml func(i int, d volumeMovePoolD
 		createVolumePoolCLI(t, nodes[0].cli, nodes[0].cliArgsFor(multiProtocols[0]), pool)
 	}
 	return nodes, dirs
+}
+
+// volumeMoveClusterWaitPoolsReady waits, after a node restart, until every
+// node's report for both pools reads ready: placement admits a node for a
+// tenant on a pool only through that report (the volume pool health filter),
+// so a tenant create before the restarted node republishes it is placed on
+// fewer than three nodes. It is the readiness wait cluster start uses.
+func volumeMoveClusterWaitPoolsReady(t *testing.T, nodes [3]*multiProtoNode) {
+	t.Helper()
+	client := mtlsHTTPClientFromFiles(t, nodes[0].ca, nodes[0].clientCert, nodes[0].clientKey, 15*time.Second)
+	for _, pool := range []string{"default", "second"} {
+		waitForVolumePoolReady(t, client, nodes[0].restPort, pool, len(nodes), 60*time.Second)
+	}
 }
 
 // volumeMoveClusterUnreadySecondYAML is node i's config for the

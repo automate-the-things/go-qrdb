@@ -62,16 +62,6 @@ type MissingFlagError = cluster.MissingFlagError
 // discovery. Aliased from pkg/cluster.
 type NoPeersError = cluster.NoPeersError
 
-// StandaloneRaftBackendError is returned when mode "standalone" is
-// combined with a database whose backend is "raft" — the replicated data
-// plane structurally requires the consensus layer.
-type StandaloneRaftBackendError struct{}
-
-// Error returns a human-readable description.
-func (e *StandaloneRaftBackendError) Error() string {
-	return "cli: database backend \"raft\" requires mode: raft (standalone serves node-local backends only)"
-}
-
 // StandaloneMigrationError is returned when an in-process system
 // encryption migration is requested under mode "standalone". The
 // migration recycle path is raft-mode-only today.
@@ -553,6 +543,58 @@ type SystemMigrationSealDisabledError struct{}
 // Error returns a human-readable description.
 func (e *SystemMigrationSealDisabledError) Error() string {
 	return "qrdbd: cannot enable encryption: seal.enabled is false for this node"
+}
+
+// SystemMigrationMemoryDatabasesError refuses a system encryption migration
+// while this node holds memory databases: the migration closes the database
+// manager, which would erase them, and a memory store has nothing at rest to
+// re-encrypt or reopen. Databases names each as "<tenant>/<name>". Drop them,
+// or move their data to a persistent backend, and request the migration
+// again. Nothing was quiesced or closed.
+// SystemMigrationDatabaseCloseError refuses a system encryption migration
+// whose quiesce failed to close the databases: a flush or close error
+// leaves no verified, quiescent source to copy, so nothing is staged,
+// re-encrypted or swapped. The node's stores are left under the old key;
+// restart the daemon and request the migration again.
+type SystemMigrationDatabaseCloseError struct {
+	Err error
+}
+
+// Error returns a human-readable description.
+func (e *SystemMigrationDatabaseCloseError) Error() string {
+	return "qrdbd: cannot enable encryption: closing the databases for the migration failed: " + e.Err.Error()
+}
+
+// Unwrap returns the close error.
+func (e *SystemMigrationDatabaseCloseError) Unwrap() error { return e.Err }
+
+// StandaloneRaftBackendError reports a databases[] entry that names the raft
+// backend on a standalone node. Startup returns it before the node store
+// opens, so no earlier entry is provisioned and then left behind.
+type StandaloneRaftBackendError struct {
+	Database string
+}
+
+// Error returns a human-readable description.
+func (e *StandaloneRaftBackendError) Error() string {
+	return "qrdbd: database " + strconv.Quote(e.Database) + ` names backend "raft", but this node runs standalone (no Raft): ` +
+		"set databases[].backend to pebble or memory, or start the node in a Raft mode"
+}
+
+type SystemMigrationMemoryDatabasesError struct {
+	Databases []string
+}
+
+// Error returns a human-readable description.
+func (e *SystemMigrationMemoryDatabasesError) Error() string {
+	msg := "qrdbd: cannot enable encryption: the migration would erase the memory databases on this node: "
+	for i, d := range e.Databases {
+		if i > 0 {
+			msg += ", "
+		}
+		msg += d
+	}
+	return msg
 }
 
 // errSecureMemoryBudgetNegative is wrapped by SecureMemoryBudgetError when

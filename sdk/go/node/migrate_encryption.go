@@ -18,9 +18,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
@@ -144,6 +146,19 @@ func (n *Node) admitTenantMigration(_ context.Context) (func(), error) {
 // giving a caller checking for that sentinel through the embedded transport
 // the same answer it would get anywhere else, regardless of the Node-level
 // reason (seal not enabled vs. not yet unsealed).
+// MigrationMemoryDatabasesError refuses a system encryption migration while
+// the node holds a live memory database (or a Raft group whose state storage
+// is memory): the migration closes the database manager, and such a database
+// has only this process to live in, so it would reopen empty. Databases names
+// each one as "<tenant>/<name>". Nothing is torn down when this is returned.
+type MigrationMemoryDatabasesError struct {
+	Databases []string
+}
+
+func (e *MigrationMemoryDatabasesError) Error() string {
+	return "system encryption migration refused: memory databases would be erased: " + strings.Join(e.Databases, ", ")
+}
+
 type nodeEmbeddedMigrator struct {
 	node *Node
 }
@@ -299,7 +314,7 @@ type nodeMigrationProvider struct {
 // handled here; tenant scope is routed by the scoped router in Node.encMigrator
 // to TenantHostRegistry.MigrateEncryption before nodeMigrationProvider is
 // consulted, so the tenant branch below is defensive dead code.
-func (p *nodeMigrationProvider) StoreDirs(_ context.Context, scope service.BarrierScope) (service.MigrationStores, error) {
+func (p *nodeMigrationProvider) StoreDirs(ctx context.Context, scope service.BarrierScope) (service.MigrationStores, error) {
 	n := p.node
 	if scope.Kind != service.ScopeSystem {
 		return service.MigrationStores{}, &MigrationNotSupportedError{Reason: "tenant scope is handled by TenantHostRegistry via the scoped router; nodeMigrationProvider is system-only"}
@@ -328,15 +343,70 @@ func (p *nodeMigrationProvider) StoreDirs(_ context.Context, scope service.Barri
 	stores := service.MigrationStores{
 		Pebble: existingDirs(pebbleDir, filepath.Join(dataDir, "vector")),
 		File:   existingDirs(filepath.Join(dataDir, "file")),
-		// The seal store keeps its secrets as records in the system
-		// barrier's own backend, so they are re-encrypted with the stores
-		// and their plaintext history retired once they commit.
-		Records: []seal.StagedRecords{sealretire.StagedRecords()},
+		// The seal store's secrets and every reserved system record the
+		// system barrier wrote (the credential layout's source marker among
+		// them) are records in the barrier's own backend, so they are
+		// re-encrypted with the stores and their plaintext history retired
+		// once they commit (invariant M3).
+		Records: sealretire.MigratedRecords(),
 	}
 	if n.sealRetirer != nil {
 		stores.RetireRecords = n.sealRetirer.Retire
 	}
+	// Database creates are fenced before the listing and stay fenced until
+	// the migration ends (MigrationStores.ReleaseCreates): a database
+	// created after the listing would be closed by Quiesce but never
+	// re-encrypted.
+	release := n.dbManager.FenceCreates()
+	// Quiesce closes the whole database manager: a memory database would
+	// reopen empty while its catalog record survives. Refuse while any is
+	// held here, under the create fence so none is created behind the
+	// check (the daemon's preflightSystemMigration runs the same check).
+	memory, err := database.NodeMemoryDatabases(ctx, n.dbManager)
+	if err != nil {
+		release()
+		return service.MigrationStores{}, fmt.Errorf("system encryption migration: list memory databases: %w", err)
+	}
+	if len(memory) > 0 {
+		release()
+		return service.MigrationStores{}, &MigrationMemoryDatabasesError{Databases: memory}
+	}
+	pebbleRoots, fileRoots, err := p.databaseStoreDirs(ctx)
+	if err != nil {
+		release()
+		return service.MigrationStores{}, err
+	}
+	stores.Pebble = append(stores.Pebble, pebbleRoots...)
+	stores.File = append(stores.File, fileRoots...)
+	stores.ReleaseCreates = release
 	return stores, nil
+}
+
+// databaseStoreDirs lists the store directories of every database the
+// node barrier encrypts in a store of its own (a system or prefix-tenant
+// database the binding factory materializes, an explicit data_dir
+// included), opened on this node or not: the swap re-encrypts them with
+// the base store, so each reopens under the new barrier. A database with
+// its own barrier, or an isolated tenant's, is encrypted by another
+// barrier and left alone. An objstore database cannot be encrypted at
+// rest, and a Pebble database whose write-ahead log lives under
+// storage.wal_dir would lose its WAL-only records: both refuse the
+// migration before anything is minted or quiesced.
+func (p *nodeMigrationProvider) databaseStoreDirs(ctx context.Context) (pebbleDirs, fileDirs []string, err error) {
+	n := p.node
+	walDir := ""
+	if n.retainedStandalone.cfg != nil {
+		walDir = n.retainedStandalone.cfg.Storage.WALDir
+	}
+	pebbleDirs, fileDirs, err = database.NodeEncryptedStoreDirs(ctx, n.dbManager, walDir)
+	if err != nil {
+		var unsupported *database.StoreMigrationUnsupportedError
+		if errors.As(err, &unsupported) {
+			return nil, nil, &MigrationNotSupportedError{Reason: unsupported.Error()}
+		}
+		return nil, nil, &MigrationNotSupportedError{Reason: "the database catalog cannot be listed: " + err.Error()}
+	}
+	return pebbleDirs, fileDirs, nil
 }
 
 // existingDirs returns those of candidates that are existing directories.

@@ -1,0 +1,419 @@
+// Copyright 2026 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//go:build linux
+
+package powerloss_test
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/filesys"
+	"github.com/jeremyhahn/go-qrdb/pkg/util/fsync"
+	"github.com/jeremyhahn/go-qrdb/pkg/util/fsync/powerloss"
+)
+
+// dirs returns a fresh root and image directory, side by side.
+func dirs(t *testing.T) (root, image string) {
+	t.Helper()
+	return dirsIn(t, t.TempDir())
+}
+
+// dirsIn returns a fresh root, created, and image directory under base.
+func dirsIn(t *testing.T, base string) (root, image string) {
+	t.Helper()
+	root, image = filepath.Join(base, "root"), filepath.Join(base, "image")
+	if err := os.MkdirAll(root, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	return root, image
+}
+
+// writeFile creates name under dir with data, syncing the file through
+// fsync.File when sync is set. It does not sync dir.
+func writeFile(t *testing.T, dir, name, data string, sync bool) {
+	t.Helper()
+	f, err := os.Create(filepath.Join(dir, name)) // #nosec G304 -- test path
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(data); err != nil {
+		t.Fatal(err)
+	}
+	if sync {
+		if err := fsync.File(f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// appendFile appends data to name under dir without a sync.
+func appendFile(t *testing.T, dir, name, data string) {
+	t.Helper()
+	f, err := os.OpenFile(filepath.Join(dir, name), os.O_WRONLY|os.O_APPEND, 0) // #nosec G304 -- test path
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(data); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// content returns name's content under dir, and whether it exists.
+func content(t *testing.T, dir, name string) (string, bool) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(dir, name)) // #nosec G304 -- test path
+	if errors.Is(err, os.ErrNotExist) {
+		return "", false
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data), true
+}
+
+func mustDir(t *testing.T, dir string) {
+	t.Helper()
+	if err := fsync.Dir(dir); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func wantContent(t *testing.T, dir, name, want string) {
+	t.Helper()
+	got, ok := content(t, dir, name)
+	if !ok {
+		t.Fatalf("%s is missing after the power loss, want %q", name, want)
+	}
+	if got != want {
+		t.Fatalf("%s = %q after the power loss, want %q", name, got, want)
+	}
+}
+
+func wantMissing(t *testing.T, dir, name string) {
+	t.Helper()
+	if got, ok := content(t, dir, name); ok {
+		t.Fatalf("%s = %q after the power loss, want it gone", name, got)
+	}
+}
+
+func TestUnsyncedWriteIsLostSyncedWriteSurvives(t *testing.T) {
+	root, image := dirs(t)
+	r := powerloss.New(t, root, image)
+
+	writeFile(t, root, "synced", "durable", true)
+	writeFile(t, root, "unsynced", "volatile", false)
+	mustDir(t, root) // both names durable; only one content
+	appendFile(t, root, "synced", " and more")
+
+	powerloss.Restore(t, root, image)
+	wantContent(t, root, "synced", "durable")
+	wantContent(t, root, "unsynced", "")
+	if r.Syncs() != 2 {
+		t.Fatalf("Syncs = %d, want 2", r.Syncs())
+	}
+}
+
+func TestStateAtNewIsDurable(t *testing.T) {
+	root, image := dirs(t)
+	if err := os.MkdirAll(filepath.Join(root, "a", "b"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(root, "a", "b"), "f", "before", false)
+	powerloss.New(t, root, image)
+	appendFile(t, filepath.Join(root, "a", "b"), "f", " after")
+
+	powerloss.Restore(t, root, image)
+	wantContent(t, filepath.Join(root, "a", "b"), "f", "before")
+}
+
+func TestRenameAndRemoveWithoutDirSyncAreUndone(t *testing.T) {
+	root, image := dirs(t)
+	writeFile(t, root, "old", "v1", false)
+	writeFile(t, root, "gone", "kept", false)
+	powerloss.New(t, root, image)
+
+	if err := os.Rename(filepath.Join(root, "old"), filepath.Join(root, "new")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(root, "gone")); err != nil {
+		t.Fatal(err)
+	}
+	powerloss.Restore(t, root, image)
+	wantContent(t, root, "old", "v1")
+	wantMissing(t, root, "new")
+	wantContent(t, root, "gone", "kept")
+}
+
+func TestRenameAndRemoveWithDirSyncAreKept(t *testing.T) {
+	root, image := dirs(t)
+	writeFile(t, root, "old", "v1", false)
+	writeFile(t, root, "gone", "kept", false)
+	powerloss.New(t, root, image)
+
+	if err := fsync.Rename(filepath.Join(root, "old"), filepath.Join(root, "new")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(root, "gone")); err != nil {
+		t.Fatal(err)
+	}
+	mustDir(t, root)
+	powerloss.Restore(t, root, image)
+	wantMissing(t, root, "old")
+	wantContent(t, root, "new", "v1") // content follows the inode
+	wantMissing(t, root, "gone")
+}
+
+func TestNewDirectoryNeedsItsParentSynced(t *testing.T) {
+	root, image := dirs(t)
+	powerloss.New(t, root, image)
+	sub := filepath.Join(root, "sub")
+	if err := os.Mkdir(sub, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, sub, "f", "data", true)
+	mustDir(t, sub)
+
+	powerloss.Restore(t, root, image)
+	if _, err := os.Stat(sub); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a directory whose parent was never synced survived: %v", err)
+	}
+}
+
+func TestNewDirectoryWithItsChainSyncedSurvives(t *testing.T) {
+	root, image := dirs(t)
+	powerloss.New(t, root, image)
+	sub := filepath.Join(root, "sub")
+	if err := os.Mkdir(sub, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, sub, "f", "data", true)
+	mustDir(t, sub)
+	mustDir(t, root)
+
+	powerloss.Restore(t, root, image)
+	wantContent(t, sub, "f", "data")
+}
+
+func TestReusedInodeIsANewFile(t *testing.T) {
+	root, image := dirs(t)
+	powerloss.New(t, root, image)
+	writeFile(t, root, "a", "first", true)
+	mustDir(t, root)
+	// Remove a without a directory sync, so its name stays durable, then make
+	// files until one reuses its inode (or give up: the identity carries the
+	// birth time either way).
+	if err := os.Remove(filepath.Join(root, "a")); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, root, "b", "second", true)
+
+	powerloss.Restore(t, root, image)
+	wantContent(t, root, "a", "first")
+	wantMissing(t, root, "b")
+}
+
+func TestHardLinksShareOneFile(t *testing.T) {
+	root, image := dirs(t)
+	powerloss.New(t, root, image)
+	writeFile(t, root, "a", "shared", true)
+	if err := os.Link(filepath.Join(root, "a"), filepath.Join(root, "b")); err != nil {
+		t.Fatal(err)
+	}
+	mustDir(t, root)
+
+	powerloss.Restore(t, root, image)
+	wantContent(t, root, "b", "shared")
+	sa, err := os.Stat(filepath.Join(root, "a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sb, err := os.Stat(filepath.Join(root, "b"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(sa, sb) {
+		t.Fatal("hard links came back as two files")
+	}
+}
+
+func TestFilesysDefaultIsRecorded(t *testing.T) {
+	root, image := dirs(t)
+	r := powerloss.New(t, root, image)
+
+	f, err := filesys.Default.Create(filepath.Join(root, "f"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write([]byte("through filesys")); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write([]byte(" unsynced")); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	d, err := filesys.Default.OpenDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if r.Syncs() != 2 {
+		t.Fatalf("Syncs = %d, want 2 (file, directory)", r.Syncs())
+	}
+
+	powerloss.Restore(t, root, image)
+	wantContent(t, root, "f", "through filesys")
+}
+
+func TestSyncsOutsideRootAreIgnored(t *testing.T) {
+	root, image := dirs(t)
+	r := powerloss.New(t, root, image)
+	other := t.TempDir()
+	writeFile(t, other, "f", "x", true)
+	mustDir(t, other)
+	if r.Syncs() != 0 {
+		t.Fatalf("Syncs = %d, want 0 for syncs outside root", r.Syncs())
+	}
+}
+
+func TestCutAfterFreezesTheImage(t *testing.T) {
+	root, image := dirs(t)
+	r := powerloss.New(t, root, image)
+	called := 0
+	r.CutAfter(2, func() { called++ })
+
+	writeFile(t, root, "a", "one", true) // boundary 1
+	mustDir(t, root)                     // boundary 2: the cut
+	if !r.Cut() || called != 1 {
+		t.Fatalf("Cut = %v, fn called %d times; want a cut and one call", r.Cut(), called)
+	}
+	writeFile(t, root, "b", "two", true) // after the cut: not recorded
+	mustDir(t, root)
+	if r.Syncs() != 4 || called != 1 {
+		t.Fatalf("Syncs = %d, fn called %d times; want 4 counted and one call", r.Syncs(), called)
+	}
+	if n := powerloss.ImageSyncs(t, image); n != 2 {
+		t.Fatalf("ImageSyncs = %d, want the cut boundary 2", n)
+	}
+
+	powerloss.Restore(t, root, image)
+	wantContent(t, root, "a", "one")
+	wantMissing(t, root, "b")
+}
+
+func TestRawSyncIsReportedUnobserved(t *testing.T) {
+	// A container's /tmp is overlayfs, whose page cache cachestat cannot see;
+	// the package directory is then tried, which is on the host's disk.
+	local, err := os.MkdirTemp(".", ".powerloss-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(local) })
+	for _, base := range []string{t.TempDir(), local} {
+		if rawSyncScenario(t, base) {
+			return
+		}
+	}
+	t.Skip("cachestat cannot see the page cache on any candidate file system")
+}
+
+// rawSyncScenario syncs one file raw, leaves one dirty and routes one through
+// fsync.File, and checks that only the raw one is reported and that its bytes
+// are still dropped. It returns false when base's file system cannot tell.
+func rawSyncScenario(t *testing.T, base string) bool {
+	t.Helper()
+	root, image := dirsIn(t, base)
+	r := powerloss.New(t, root, image)
+
+	raw, err := os.Create(filepath.Join(root, "raw"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.WriteString("synced behind the harness's back"); err != nil {
+		t.Fatal(err)
+	}
+	if err := raw.Sync(); err != nil { // deliberately not fsync.File
+		t.Fatal(err)
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, root, "dirty", "never synced", false)
+	writeFile(t, root, "routed", "synced through fsync.File", true)
+	mustDir(t, root)
+
+	got, err := r.Unobserved()
+	if errors.Is(err, errors.ErrUnsupported) {
+		t.Logf("%s: %v", base, err)
+		return false
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{filepath.Join(r.Root(), "raw")}
+	if !slices.Equal(got, want) {
+		t.Fatalf("Unobserved = %q, want %q", got, want)
+	}
+
+	// Not trusted: the raw sync's bytes are dropped like any unsynced write.
+	powerloss.Restore(t, root, image)
+	wantContent(t, root, "raw", "")
+	wantContent(t, root, "routed", "synced through fsync.File")
+	return true
+}
+
+func TestImageDirInsideRootIsRefused(t *testing.T) {
+	root := t.TempDir()
+	ft := &fatalTB{TB: t}
+	func() {
+		defer func() { _ = recover() }()
+		powerloss.New(ft, root, filepath.Join(root, "image"))
+	}()
+	if !ft.failed {
+		t.Fatal("New accepted an image dir inside root")
+	}
+}
+
+// fatalTB records a Fatalf instead of ending the test, and panics to unwind.
+type fatalTB struct {
+	testing.TB
+	failed bool
+}
+
+func (f *fatalTB) Fatalf(string, ...any) {
+	f.failed = true
+	panic("fatal")
+}
+
+func (f *fatalTB) Helper() {}

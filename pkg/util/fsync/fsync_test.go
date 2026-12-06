@@ -22,6 +22,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/jeremyhahn/go-qrdb/internal/fsseam"
 )
 
 // recorder replaces the directory-sync step, recording every directory it is
@@ -192,5 +194,106 @@ func TestSetForTest_Restores(t *testing.T) {
 	restore()
 	if err := Dir(t.TempDir()); err != nil {
 		t.Errorf("after restore, Dir = %v; want the real sync to be back", err)
+	}
+}
+
+// recordingObserver records each boundary it is told about, in order.
+type recordingObserver struct{ events []string }
+
+func (o *recordingObserver) DirSynced(dir string)  { o.events = append(o.events, "dir "+dir) }
+func (o *recordingObserver) FileSynced(f *os.File) { o.events = append(o.events, "file "+f.Name()) }
+
+func TestObserveForTest_SeesEveryBoundaryAfterItsSync(t *testing.T) {
+	root := t.TempDir()
+	sub := filepath.Join(root, "sub")
+	if err := os.Mkdir(sub, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	obs := &recordingObserver{}
+	restore := fsseam.Observer.Set(obs)
+	defer restore()
+
+	f, err := os.Create(filepath.Join(root, "a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	if _, err := f.WriteString("x"); err != nil {
+		t.Fatal(err)
+	}
+	if err := File(f); err != nil {
+		t.Fatalf("File: %v", err)
+	}
+	if err := Dir(root); err != nil {
+		t.Fatalf("Dir: %v", err)
+	}
+	if err := Rename(filepath.Join(root, "a"), filepath.Join(sub, "a")); err != nil {
+		t.Fatalf("Rename: %v", err)
+	}
+	want := []string{"file " + f.Name(), "dir " + root, "dir " + sub, "dir " + root}
+	if len(obs.events) != len(want) {
+		t.Fatalf("events = %q, want %q", obs.events, want)
+	}
+	for i := range want {
+		if obs.events[i] != want[i] {
+			t.Fatalf("events = %q, want %q", obs.events, want)
+		}
+	}
+}
+
+func TestObserveForTest_FailedSyncIsNoBoundary(t *testing.T) {
+	obs := &recordingObserver{}
+	defer fsseam.Observer.Set(obs)()
+	sentinel := errors.New("sync failed")
+	defer SetForTest(func(string) error { return sentinel })()
+	if err := Dir(t.TempDir()); !errors.Is(err, sentinel) {
+		t.Fatalf("Dir = %v, want %v", err, sentinel)
+	}
+	f, err := os.Create(filepath.Join(t.TempDir(), "closed"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = f.Close()
+	if err := File(f); err == nil {
+		t.Fatal("File on a closed file succeeded")
+	}
+	if len(obs.events) != 0 {
+		t.Fatalf("failed syncs were reported as boundaries: %q", obs.events)
+	}
+}
+
+func TestObserveForTest_RestoresAndNilRemoves(t *testing.T) {
+	first, second := &recordingObserver{}, &recordingObserver{}
+	restoreFirst := fsseam.Observer.Set(first)
+	restoreNil := fsseam.Observer.Set(nil)
+	if err := Dir(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	restoreSecond := fsseam.Observer.Set(second)
+	restoreSecond()
+	restoreNil()
+	if err := Dir(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	restoreFirst()
+	if err := Dir(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	if len(first.events) != 1 || len(second.events) != 0 {
+		t.Fatalf("first saw %q, second saw %q; want one boundary for first only", first.events, second.events)
+	}
+}
+
+func TestFile_RealFilesystem(t *testing.T) {
+	f, err := os.Create(filepath.Join(t.TempDir(), "f"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	if _, err := f.WriteString("payload"); err != nil {
+		t.Fatal(err)
+	}
+	if err := File(f); err != nil {
+		t.Fatalf("File: %v", err)
 	}
 }

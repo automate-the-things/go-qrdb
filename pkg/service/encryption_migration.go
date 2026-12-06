@@ -109,6 +109,11 @@ type MigrationStores struct {
 	// RetireRecords retires the plaintext history the committed Records
 	// leave behind; nil means nothing to retire.
 	RetireRecords func(context.Context) error
+	// ReleaseCreates lifts the database-create fence StoreDirs raised before
+	// it listed the stores (database.Manager.FenceCreates), so no database
+	// is created between the listing and the migration and left
+	// unmigrated. The migration calls it once it ends; nil means no fence.
+	ReleaseCreates func()
 }
 
 // Dirs returns every directory in s.
@@ -230,7 +235,17 @@ func (s *EncryptionMigrationService) run(ctx context.Context, scope BarrierScope
 	if err != nil {
 		return err
 	}
+	// Registered before the Reopen defer, so creates resume only once the
+	// stores are reopened.
+	if stores.ReleaseCreates != nil {
+		defer stores.ReleaseCreates()
+	}
 	dirs := stores.Dirs()
+	// A staging path that already exists beside a store is refused before
+	// the target is minted or the stores are quiesced.
+	if cerr := database.CheckStoreStagingPaths(dirs); cerr != nil {
+		return cerr
+	}
 	target, err := s.provider.MintKeyedTarget(ctx, scope, opts)
 	if err != nil {
 		return err

@@ -93,7 +93,7 @@ func newScaleDatabaseService(
 // initial replica count, returning its DatabaseInfo.
 func createScaleDB(t *testing.T, svc *DatabaseService, name string, replicas int) *database.DatabaseInfo {
 	t.Helper()
-	cfg := testDBConfig(name)
+	cfg := raftDefaultDBConfig(name)
 	cfg.Replicas = replicas
 	info, err := svc.CreateForTenant(scaleCtx(), cfg)
 	if err != nil {
@@ -239,7 +239,7 @@ func TestScaleForTenant_PlacementSubsystemUnavailable(t *testing.T) {
 		// No WithPlacementStore / WithPlacementScheduler.
 	)
 
-	cfg := testDBConfig("db1")
+	cfg := raftDefaultDBConfig("db1")
 	if _, err := svc.CreateForTenant(scaleCtx(), cfg); err != nil {
 		t.Fatalf("CreateForTenant: %v", err)
 	}
@@ -480,7 +480,7 @@ func TestScaleForTenant_ScaleUp_PlacementThenKeyDeliveryThenAddNodeOrdering(t *t
 		WithRaftHost(host),
 	).(*DatabaseService)
 
-	cfg := testDBConfig("db1")
+	cfg := raftDefaultDBConfig("db1")
 	cfg.Replicas = 1
 	if _, err := svc.CreateForTenant(scaleCtx(), cfg); err != nil {
 		t.Fatalf("CreateForTenant: %v", err)

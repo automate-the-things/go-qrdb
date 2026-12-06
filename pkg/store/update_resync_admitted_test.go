@@ -90,6 +90,7 @@ func TestMVCCUpdate_FailedCommitAfterGateCloseResyncsLogs(t *testing.T) {
 	}
 
 	commitFailed := errors.New("commit failed after the gate closed")
+	t.Cleanup(func() { commitStagedHook = nil })
 	commitStagedHook = func() error {
 		gate.Close()
 		return commitFailed
@@ -148,6 +149,7 @@ func TestPebbleUpdate_VerifiableLogCheckpointAcrossGateCloseAfterAdmit(t *testin
 	head := n.lookup(t, vlog.HeadRequest{ID: storeLog}).(*vlog.Head)
 
 	// A checkpoint reads the log table for one already recorded at its size.
+	t.Cleanup(func() { updateAdmittedHook = nil })
 	updateAdmittedHook = gate.Close
 	res, err := n.update(p(protocol.EncodeVerifiableLogCheckpoint(storeLog, 1, head.Root, []byte("signed-1"))))
 	updateAdmittedHook = nil

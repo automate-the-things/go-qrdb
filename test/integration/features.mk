@@ -103,7 +103,7 @@ INTTEST_configuration       :=
 # conformance coverage also lives in sdk/go/conformance/coordination_parity_test.go.
 INTTEST_coordination        := coordination_sdk_test.go
 INTTEST_credentials         := credential_cli_test.go
-INTTEST_databases           := database_barrier_cli_test.go database_barrier_holders_cli_test.go database_catalog_cli_test.go database_defaults_sql_cli_test.go database_lifecycle_cli_test.go database_owner_forwarding_test.go multidb_scope_test.go dao_cluster_test.go vlog_barrier_tenant_cli_test.go vlog_cli_test.go vlog_tenant_confinement_cli_test.go
+INTTEST_databases           := database_barrier_cli_test.go database_barrier_holders_cli_test.go database_catalog_cli_test.go database_defaults_sql_cli_test.go database_lifecycle_cli_test.go database_owner_forwarding_test.go multidb_scope_test.go dao_cluster_test.go vlog_barrier_tenant_cli_test.go vlog_cli_test.go vlog_tenant_confinement_cli_test.go database_binding_cli_test.go database_binding_cluster_cli_test.go database_binding_pebble_seal_cli_test.go database_binding_vector_seal_cli_test.go database_remote_mode_removed_cli_test.go tenant_raft_requested_backend_cli_test.go
 INTTEST_deployment          :=
 INTTEST_desktop_gui         :=
 INTTEST_distributed_locks   := lock_cli_test.go
@@ -136,6 +136,6 @@ INTTEST_transactions        := sql_transaction_test.go tx_cli_test.go
 INTTEST_trust_anchors       := tenant_trust_anchors_cli_test.go
 INTTEST_trust_bootstrap     := bootstrap_cli_test.go
 INTTEST_typescript_sdk      :=
-INTTEST_vectors             := vector_cli_test.go vector_namespace_update_cli_test.go
+INTTEST_vectors             := vector_cli_test.go vector_namespace_update_cli_test.go vector_shard_id_removed_cli_test.go
 INTTEST_volume_pools        := volume_pool_cli_test.go volume_boot_cli_test.go volume_boot_degraded_cli_test.go volume_move_cli_test.go volume_move_shutdown_cli_test.go
 INTTEST_watch               := watch_cli_test.go

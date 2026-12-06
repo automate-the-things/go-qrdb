@@ -50,7 +50,7 @@ type recodeFunc func(ctx context.Context, srcDir string, srcEnc *atrest.Encrypto
 // shard opted into a per-tenant-KEY WAL, 4d Option C) its dedicated WAL dir.
 type shardMigrTarget struct {
 	key    raftShardKey
-	smDir  string // {dataDir}/shard-{shardID} — encfs Pebble under the tenant barrier
+	smDir  string // {dataDir}/shard-{shardID} — encfs Pebble under the tenant barrier, or "" for a memory state machine
 	walDir string // {dataDir}/wal — dedicated WAL, or "" for a shared-WAL (Route A) shard
 }
 
@@ -71,9 +71,11 @@ func (f *RaftBackendFactory) tenantStartedShards(tenantID string) []shardMigrTar
 		if k.tenantID != tenantID {
 			continue
 		}
-		t := shardMigrTarget{
-			key:   k,
-			smDir: filepath.Join(rs.dataDir, fmt.Sprintf("shard-%d", rs.shardID)),
+		t := shardMigrTarget{key: k}
+		// A memory state machine keeps no store on disk: only its WAL, and
+		// the snapshots the WAL references, are migrated.
+		if rs.stateStorage != database.BackendMemory {
+			t.smDir = filepath.Join(rs.dataDir, fmt.Sprintf("shard-%d", rs.shardID))
 		}
 		if rs.dedicatedWAL != nil {
 			t.walDir = filepath.Join(rs.dataDir, dedicatedWALSubdir)
@@ -130,7 +132,9 @@ func (r *tenantShardRecode) StoreDirs() []string {
 	}
 	var dirs []string
 	for _, s := range r.shards {
-		dirs = append(dirs, s.smDir)
+		if s.smDir != "" {
+			dirs = append(dirs, s.smDir)
+		}
 		if s.walDir != "" {
 			dirs = append(dirs, s.walDir)
 		}
@@ -169,10 +173,12 @@ func (r *tenantShardRecode) Copy(ctx context.Context, source, target *seal.Stora
 		return filepath.Join(snapDir, database.SnapshotDataFile) + database.SnapshotKeyedSuffix
 	}
 	for _, s := range r.shards {
-		smKeyed := s.smDir + database.KeyedDirSuffix
-		_ = os.RemoveAll(smKeyed)
-		if _, err := recode(ctx, s.smDir, srcEnc, smKeyed, dstEnc); err != nil {
-			return &RaftBackendError{TenantID: r.tenantID, Database: s.key.database, Op: "migrate-recode-sm", Err: err}
+		if s.smDir != "" {
+			smKeyed := s.smDir + database.KeyedDirSuffix
+			_ = os.RemoveAll(smKeyed)
+			if _, err := recode(ctx, s.smDir, srcEnc, smKeyed, dstEnc); err != nil {
+				return &RaftBackendError{TenantID: r.tenantID, Database: s.key.database, Op: "migrate-recode-sm", Err: err}
+			}
 		}
 		if s.walDir == "" {
 			continue
@@ -200,6 +206,9 @@ func (r *tenantShardRecode) Verify(ctx context.Context, source, target *seal.Sto
 	}
 	srcEnc, dstEnc := atrest.New(source), atrest.New(target)
 	for _, s := range r.shards {
+		if s.smDir == "" {
+			continue
+		}
 		if err := database.VerifyReencryptedStore(ctx, s.smDir, srcEnc, s.smDir+database.KeyedDirSuffix, dstEnc); err != nil {
 			return &RaftBackendError{TenantID: r.tenantID, Database: s.key.database, Op: "migrate-verify-sm", Err: err}
 		}

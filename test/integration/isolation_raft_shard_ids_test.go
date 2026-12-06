@@ -212,7 +212,7 @@ func (c *shardIDsCluster) createDatabase(t *testing.T, url, what, name string, r
 	var st int
 	if !pollUntil(60*time.Second, 500*time.Millisecond, func() bool {
 		body, st = iraftAPIPost(t, c.tenant, url, map[string]interface{}{
-			"name": name, "backend": "pebble", "replicas": replicas,
+			"name": name, "backend": "raft", "replicas": replicas,
 		})
 		if st != http.StatusCreated && st != http.StatusOK && st != http.StatusServiceUnavailable {
 			t.Fatalf("%s: status %d, body %s", what, st, body)

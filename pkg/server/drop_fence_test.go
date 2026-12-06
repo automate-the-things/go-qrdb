@@ -768,6 +768,74 @@ func TestGuardedCollectionService_ScopesOnlyWrites(t *testing.T) {
 	}
 }
 
+// meteringRecordingCollection is a ctxRecordingCollection whose drop is
+// metered and frees freed bytes.
+type meteringRecordingCollection struct {
+	ctxRecordingCollection
+	freed int64
+}
+
+func (c *meteringRecordingCollection) DropCollectionMetered(ctx context.Context, _ *service.DropCollectionRequest) (int64, error) {
+	c.last = ctx
+	return c.freed, nil
+}
+
+// TestGuardedCollectionService_DropCollectionMetered pins that the guarded
+// surface of a materialized database keeps its inner metered drop: the
+// call reaches the inner under the write guard and returns the bytes it
+// freed, and an inner without one is refused rather than dropped unmetered.
+func TestGuardedCollectionService_DropCollectionMetered(t *testing.T) {
+	guard, err := service.DropFenceGuard("rt", "orders", "")
+	if err != nil {
+		t.Fatalf("DropFenceGuard: %v", err)
+	}
+	ctx := context.Background()
+	inner := &meteringRecordingCollection{freed: 42}
+	svc := &guardedCollectionService{dbGuard: dbGuard{guard: guard}, inner: inner}
+	freed, err := svc.DropCollectionMetered(ctx, &service.DropCollectionRequest{Database: "orders", Name: "c"})
+	if err != nil || freed != 42 {
+		t.Fatalf("DropCollectionMetered = %d, %v; want 42, nil", freed, err)
+	}
+	if service.WriteGuardFrom(inner.last).IsZero() {
+		t.Fatal("the metered drop reached the collection service without the write guard")
+	}
+
+	plain := &guardedCollectionService{dbGuard: dbGuard{guard: guard}, inner: &ctxRecordingCollection{}}
+	if _, err := plain.DropCollectionMetered(ctx, &service.DropCollectionRequest{}); err == nil {
+		t.Fatal("DropCollectionMetered over an unmetered inner succeeded, want refused")
+	}
+}
+
+// TestQuotaCollection_DropsThroughGuardedCollectionService pins that a
+// tenant with a storage quota can drop a collection of a materialized
+// database, whose collection surface is guarded, and the drop releases the
+// bytes its documents held.
+func TestQuotaCollection_DropsThroughGuardedCollectionService(t *testing.T) {
+	guard, err := service.DropFenceGuard("rt", "db", "")
+	if err != nil {
+		t.Fatalf("DropFenceGuard: %v", err)
+	}
+	ctx := context.Background()
+	guarded := &guardedCollectionService{dbGuard: dbGuard{guard: guard}, inner: service.NewCollectionService(newMockKVService())}
+	acct, _ := newTestAccountant(t, nil)
+	q := newQuotaCollectionService(guarded, acct, "t1", 1<<20)
+	if _, err := q.CreateCollection(ctx, &service.CreateCollectionRequest{Database: "db", Name: "docs"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.InsertDocument(ctx, &service.InsertDocumentRequest{Database: "db", Collection: "docs", Document: map[string]interface{}{"v": "abcdefghij"}}); err != nil {
+		t.Fatal(err)
+	}
+	if acct.Usage("t1") == 0 {
+		t.Fatal("usage after the insert = 0, want the document charged")
+	}
+	if err := q.DropCollection(ctx, &service.DropCollectionRequest{Database: "db", Name: "docs"}); err != nil {
+		t.Fatalf("DropCollection through the guarded service: %v", err)
+	}
+	if got := acct.Usage("t1"); got != 0 {
+		t.Fatalf("usage after the drop = %d, want 0", got)
+	}
+}
+
 // ctxRecordingCollection records the context of the last call.
 type ctxRecordingCollection struct {
 	last context.Context

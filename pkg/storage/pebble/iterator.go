@@ -71,18 +71,17 @@ func (it *pebbleIterator) sealedAfterCopy(vals ...[]byte) error {
 	return it.store.sealedAfterRead(vals...)
 }
 
-// moved settles a move: a move that lands on an entry while the barrier
-// seals reports the seal instead, so whether the move found an entry (and
-// so whether a key lies in a range) is not revealed across the seal.
+// moved settles a move: a move the barrier seals under reports the seal
+// instead, whether or not it landed on an entry, so whether the move found
+// an entry (and so whether a key lies in a range) is not revealed across the
+// seal: a miss and a hit both leave the iterator invalid with the sealed
+// error.
 func (it *pebbleIterator) moved(ok bool) bool {
-	if !ok {
-		return false
-	}
 	if err := it.sealedAfterCopy(); err != nil {
 		it.sealed = err
 		return false
 	}
-	return true
+	return ok
 }
 
 func buildIterOptions(opts *storage.IteratorOptions) *pebble.IterOptions {

@@ -153,6 +153,21 @@ type UnsupportedNamespaceGeometryError struct {
 	Value string
 }
 
+// VectorCompactionUnsupportedError is returned by CompactNamespace and by
+// the apply-host vector storage's Compact when the namespace lives in a
+// database's replicated store (WithVectorApplyHost): that store compacts
+// itself, and no request reaches it from the vector service. The request is
+// refused rather than reported done without compacting anything.
+type VectorCompactionUnsupportedError struct {
+	// Namespace is the namespace whose compaction was requested.
+	Namespace string
+}
+
+func (e *VectorCompactionUnsupportedError) Error() string {
+	return "service: vector namespace " + strconv.Quote(e.Namespace) +
+		": explicit compaction is not supported on a replicated database store; the store compacts itself"
+}
+
 // Error names the namespace, the field and the stored value.
 func (e *UnsupportedNamespaceGeometryError) Error() string {
 	return "service: vector namespace " + strconv.Quote(e.Namespace) + " stores unsupported " +

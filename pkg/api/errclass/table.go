@@ -396,6 +396,7 @@ var vectorRules = []rule{
 	as(&service.VectorMetricNotActiveError{}, FailedPrecondition),
 	as(&service.VectorIndexUntrainedError{}, FailedPrecondition),
 	as(&service.UnsupportedNamespaceGeometryError{}, FailedPrecondition),
+	as(&service.VectorCompactionUnsupportedError{}, Unimplemented),
 	as(&service.InvalidNamespaceNameError{}, InvalidArgument),
 	as(&service.VectorJobNotFoundError{}, NotFound),
 	as(&service.VectorServiceClosedError{}, Unavailable),
@@ -549,6 +550,15 @@ var databaseRules = []rule{
 	as(&database.InvalidNameError{}, InvalidArgument),
 	as(&database.ReservedNameError{}, InvalidArgument),
 	as(&database.InvalidBackendError{}, InvalidArgument),
+	// ResolveBinding's refusals of a caller's backend choice (#923): a bad
+	// request, never an internal fault. A raft backend this node does not
+	// run is a precondition of the node, not of the request.
+	as(&database.EtcdRequiresRaftBackendError{}, InvalidArgument),
+	as(&database.RaftOptionsRequireRaftBackendError{}, InvalidArgument),
+	as(&database.BarrierRequiresPersistentBackendError{}, InvalidArgument),
+	as(&database.DataDirOutsideTenantRootError{}, InvalidArgument),
+	as(&database.BackendIsolationConflictError{}, InvalidArgument),
+	as(&database.RaftBackendUnavailableError{}, FailedPrecondition),
 	// A per-database barrier requested where it would not wrap the store the
 	// database is served from. The caller cannot change a database's backend
 	// or data_dir, so this is the configuration refusing the feature, as
@@ -560,7 +570,6 @@ var databaseRules = []rule{
 	// A database configuration that fails validation is the caller's error,
 	// not the server's: each of these used to reach REST as a 500.
 	as(&database.InvalidModeError{Mode: "x"}, InvalidArgument),
-	as(&database.ConnectionRequiredError{}, InvalidArgument),
 	as(&database.InvalidRaftClusterModeError{Mode: "x"}, InvalidArgument),
 	as(&database.InvalidRaftStateStorageError{StateStorage: "x"}, InvalidArgument),
 	as(&database.InvalidDiscoveryMethodError{Method: "x"}, InvalidArgument),
@@ -615,10 +624,6 @@ var databaseRules = []rule{
 	// The Raft state storage is recorded at create and fixed: an update
 	// naming another one is refused.
 	as(&database.StateStorageUpdateError{Name: "db", Recorded: database.BackendPebble, Requested: database.BackendMemory}, InvalidArgument),
-	// A raft-only option, or the etcd protocol, on a non-raft backend: refused
-	// at create by ResolveBinding and at update-raft / update-etcd.
-	as(&database.RaftOptionsRequireRaftBackendError{Name: "db", Backend: database.BackendMemory, Option: "raft"}, InvalidArgument),
-	as(&database.EtcdRequiresRaftBackendError{Name: "db", Backend: database.BackendMemory}, InvalidArgument),
 	// An admin start in the user range the cluster issues to databases.
 	as(&service.UserRangeShardError{ShardID: 1000}, InvalidArgument),
 	// A raft create on a node with no shard ID issuer: a composition fault.

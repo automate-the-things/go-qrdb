@@ -46,15 +46,14 @@ func writeObjstoreCredentialFile(t *testing.T, dir, name, value string, mode os.
 	return path
 }
 
-// writeObjstoreModeConfig writes a standalone configuration whose default
-// database is the objstore backend on the local provider; objstore is the
+// writeObjstoreModeConfig writes a standalone configuration whose node store
+// (storage.backend) is the objstore backend on the local provider; objstore is the
 // YAML appended under storage.objstore after its settings.
 func writeObjstoreModeConfig(t *testing.T, objstore string) string {
 	t.Helper()
 	dir := t.TempDir()
 	body := fmt.Sprintf("seal:\n  enabled: true\n  strategy: passphrase\n"+
-		"databases:\n  - name: \"default\"\n    backend: \"objstore\"\n"+
-		"storage:\n  objstore:\n    provider: local\n    settings:\n      path: %q\n%s",
+		"storage:\n  backend: \"objstore\"\n  objstore:\n    provider: local\n    settings:\n      path: %q\n%s",
 		filepath.Join(dir, "bucket"), objstore)
 	path := filepath.Join(dir, "qrdb.yaml")
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
@@ -164,8 +163,12 @@ type standaloneBackendSwitchNode struct {
 // backend as the default database's; objstoreYAML is appended verbatim.
 func writeStandaloneBackendConfig(t *testing.T, path, backend, objstoreYAML string) {
 	t.Helper()
+	// storage.backend picks the standalone node store (a databases entry's
+	// backend records that database only); an objstoreYAML that opens with
+	// its own storage section continues this one, as YAML refuses a
+	// repeated top-level key.
 	body := fmt.Sprintf("seal:\n  enabled: true\n  strategy: passphrase\n"+
-		"databases:\n  - name: \"default\"\n    backend: %q\n%s", backend, objstoreYAML)
+		"storage:\n  backend: %q\n%s", backend, strings.TrimPrefix(objstoreYAML, "storage:\n"))
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)
 	}
@@ -276,6 +279,12 @@ func (n *standaloneBackendSwitchNode) restartOnBackend(t *testing.T, backend str
 // objstore storage).
 func TestCredential_CLI_StoreMoveToDataPlane_PerProtocol(t *testing.T) {
 	node := startStandaloneBackendSwitchNode(t, "memory", "")
+	// The source must really be the memory engine: a pebble node store
+	// (<data-dir>/pebble) here would mean the config fell back to the
+	// default engine and the barrier-to-data-plane move goes untested.
+	if _, err := os.Stat(filepath.Join(node.dataDir, "pebble")); !os.IsNotExist(err) {
+		t.Fatalf("pebble store present under the data dir on the memory source (stat err %v), want the memory engine", err)
+	}
 
 	want := make(map[string]string, len(multiProtocols))
 	for _, proto := range multiProtocols {
@@ -312,6 +321,9 @@ func TestCredential_CLI_StoreMoveToDataPlane_PerProtocol(t *testing.T) {
 	}
 
 	node.restartOnBackend(t, "pebble")
+	if _, err := os.Stat(filepath.Join(node.dataDir, "pebble")); err != nil {
+		t.Fatalf("pebble store after the restart on pebble: %v (storage.backend pebble did not pick the node store)", err)
+	}
 	check("after the move to pebble")
 	node.restartOnBackend(t, "pebble")
 	check("after a second pebble restart")

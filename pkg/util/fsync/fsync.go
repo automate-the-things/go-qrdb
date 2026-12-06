@@ -40,6 +40,8 @@ package fsync
 import (
 	"os"
 	"path/filepath"
+
+	"github.com/jeremyhahn/go-qrdb/internal/fsseam"
 )
 
 // Dir fsyncs dir, so an entry created, renamed, or removed inside it survives
@@ -48,7 +50,24 @@ import (
 // It is the operation callers reach for after os.Remove as well as after
 // os.Rename: unlinking a name is a directory-metadata change like any other,
 // and a "deleted" file can come back if the directory is never synced.
-func Dir(dir string) error { return syncDirFn(dir) }
+func Dir(dir string) error { return syncDir(dir) }
+
+// File fsyncs f, so the bytes written to it survive a crash.
+//
+// It is f.Sync and nothing more in production; routing a file sync through
+// here rather than calling (*os.File).Sync directly is what lets a power-loss
+// test (pkg/util/fsync/powerloss) see the sync boundary and keep exactly the
+// bytes the file held at it. A file's NAME is a different matter: a newly
+// created or renamed file also needs Dir on its parent.
+func File(f *os.File) error {
+	if err := f.Sync(); err != nil {
+		return err
+	}
+	if o, ok := fsseam.Observer.Get(); ok {
+		o.FileSynced(f)
+	}
+	return nil
+}
 
 // Rename renames oldpath to newpath and then fsyncs the containing
 // directories, so both halves of the operation -- the new name appearing and
@@ -66,11 +85,27 @@ func Rename(oldpath, newpath string) error {
 		return err
 	}
 	newDir := filepath.Dir(newpath)
-	if err := syncDirFn(newDir); err != nil {
+	if err := syncDir(newDir); err != nil {
 		return err
 	}
 	if oldDir := filepath.Dir(oldpath); oldDir != newDir {
-		return syncDirFn(oldDir)
+		return syncDir(oldDir)
+	}
+	return nil
+}
+
+// The observer told about each sync boundary Dir, Rename and File cross is
+// the power-loss harness's, installed in the module-internal fsseam.Observer
+// slot; production installs none, and no code outside this module can.
+
+// syncDir runs the directory-fsync step and reports the boundary to the
+// observer when it succeeded.
+func syncDir(dir string) error {
+	if err := syncDirFn(dir); err != nil {
+		return err
+	}
+	if o, ok := fsseam.Observer.Get(); ok {
+		o.DirSynced(dir)
 	}
 	return nil
 }

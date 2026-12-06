@@ -66,7 +66,7 @@ func TestMVCCStateMachine_VlogLookupReadsAdmitted(t *testing.T) {
 		closed = true
 		gate.Close()
 	}
-	defer func() { mvccLookupAdmittedHook = nil }()
+	t.Cleanup(func() { mvccLookupAdmittedHook = nil })
 
 	res, err := s.Lookup(context.Background(), req)
 	if !closed {

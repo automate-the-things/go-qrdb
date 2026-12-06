@@ -17,6 +17,7 @@ package pebble
 import (
 	"errors"
 	"fmt"
+	"os"
 	"sync"
 	"sync/atomic"
 
@@ -524,6 +525,22 @@ func Open(dir string, opts *pebble.Options, isSealed func(error) bool) (*pebble.
 		unregisterLease(dir, lease)
 		return nil, nil, &SealedError{Err: ErrBarrierSealed}
 	}
+	if o.FS == nil {
+		// The FS a test installed with the internal pebblevfs slot, else Pebble's
+		// own default: the directory syncs below go through the FS the store
+		// opens on, so a recording FS sees them.
+		o.FS = defaultVFS()
+		if o.FS == nil {
+			o.FS = vfs.Default
+		}
+	}
+	var created []string
+	if !o.ReadOnly {
+		created = missingDirs(o.FS, dir)
+		if o.WALDir != "" && o.WALDir != dir {
+			created = append(created, missingDirs(o.FS, o.WALDir)...)
+		}
+	}
 	db, err := pebble.Open(dir, o)
 	lease.Release()
 	if err != nil {
@@ -535,7 +552,54 @@ func Open(dir string, opts *pebble.Options, isSealed func(error) bool) (*pebble.
 		unregisterLease(dir, lease)
 		return nil, nil, &FormatVersionError{Dir: dir, OnDisk: onDisk, Pinned: formatPin}
 	}
+	// pebble.Open creates dir (MkdirAll) and syncs it, but never syncs the
+	// parent of a directory it created: after a power loss the new store's
+	// directory, and every acknowledged write in it, is gone.
+	if err := syncParents(o.FS, created); err != nil {
+		_ = db.Close()
+		unregisterLease(dir, lease)
+		return nil, nil, err
+	}
 	seals.lease = lease
 	seals.dir = dir
 	return db, seals, nil
+}
+
+// missingDirs returns dir and each of its ancestors that does not exist on fs
+// yet, deepest first: the directories an open of a store in dir creates.
+// It stops at the first ancestor that exists, or that Stat cannot answer
+// for (the open then reports that error itself).
+func missingDirs(fs vfs.FS, dir string) []string {
+	var missing []string
+	for d := dir; ; {
+		if _, err := fs.Stat(d); !errors.Is(err, os.ErrNotExist) {
+			return missing
+		}
+		missing = append(missing, d)
+		parent := fs.PathDir(d)
+		if parent == d {
+			return missing
+		}
+		d = parent
+	}
+}
+
+// syncParents makes each directory in dirs durable in its parent: it syncs
+// every parent, through fs, so a recording FS sees each sync.
+func syncParents(fs vfs.FS, dirs []string) error {
+	for _, d := range dirs {
+		parent := fs.PathDir(d)
+		f, err := fs.OpenDir(parent)
+		if err != nil {
+			return err
+		}
+		err = f.Sync()
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }

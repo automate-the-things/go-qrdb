@@ -18,7 +18,9 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -87,6 +89,38 @@ type TenantServiceResolver interface {
 // It is the single composition point both deployment paths flow through
 // (server.New): the daemon wires only the tenant registry, the embedded node
 // wires only the system migrator, and either may wire both.
+// RaftTenantLocalStoresError refuses an IsolationRaft tenant's encryption
+// migration while the tenant has database stores of its own on this node
+// (a pebble or file binding under its tenant barrier). The raft migration's
+// journal re-encrypts the tenant's shards only; changing the barrier key
+// over those stores would leave them unreadable, so the migration is refused
+// before the key changes.
+type RaftTenantLocalStoresError struct {
+	TenantID string
+	Stores   []string
+}
+
+func (e *RaftTenantLocalStoresError) Error() string {
+	return fmt.Sprintf("tenant %q: encryption migration refused: the raft tenant migration re-encrypts its shards only, and the tenant has local database stores %v under its barrier",
+		e.TenantID, e.Stores)
+}
+
+// refuseRaftTenantLocalStores returns a *RaftTenantLocalStoresError when the
+// tenant has a tenant-encrypted local database store, or the listing error.
+func (m *scopedEncryptionMigrator) refuseRaftTenantLocalStores(ctx context.Context, tenantID string) error {
+	if m.tenants == nil {
+		return nil
+	}
+	pebbleDirs, fileDirs, err := database.TenantEncryptedStoreDirs(ctx, m.tenants.databases.Load(), tenantID)
+	if err != nil {
+		return &RaftBackendError{TenantID: tenantID, Op: "migrate-list-databases", Err: err}
+	}
+	if stores := append(pebbleDirs, fileDirs...); len(stores) > 0 {
+		return &RaftTenantLocalStoresError{TenantID: tenantID, Stores: stores}
+	}
+	return nil
+}
+
 type scopedEncryptionMigrator struct {
 	// admitTenant, when set, is consulted before a tenant-scope migration
 	// runs and its release after; see TenantMigrationAdmission.
@@ -196,6 +230,18 @@ func (m *scopedEncryptionMigrator) EnableEncryption(ctx context.Context, scope s
 		// dedicated raft shards on the shared host, recycled per-shard; every
 		// other dedicated-barrier tenant uses a per-tenant volume Host.
 		if m.raft != nil && m.isRaftTenant(ctx, scope.TenantID) {
+			// Creates are fenced from before the local stores are listed
+			// until the shards are recoded: a database created after the
+			// listing would hold a store under the old key that neither the
+			// refusal saw nor the migration recodes. Creates in flight finish
+			// first, so the listing holds every store they made.
+			if m.tenants != nil {
+				release := m.tenants.databases.Load().FenceCreates()
+				defer release()
+			}
+			if err := m.refuseRaftTenantLocalStores(ctx, scope.TenantID); err != nil {
+				return err
+			}
 			return m.raft.MigrateTenantEncryption(ctx, scope.TenantID, opts)
 		}
 		if m.tenants == nil {
