@@ -32,6 +32,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
@@ -48,6 +49,27 @@ func standaloneStartFlags(dir string, p daemonPorts, backend string) *startFlags
 		f.databases = []qrdbconfig.DatabaseConfig{{Name: "app", Backend: backend}}
 	}
 	return f
+}
+
+// TestRunStart_Standalone_RefusesAMalformedPeer: a standalone start that
+// supplies a static peer list is validated before anything is written, so a
+// malformed peer is a *cluster.PeerParseError on a fresh data directory, and
+// the enrollment resolver never persists a role or starts an advertiser.
+func TestRunStart_Standalone_RefusesAMalformedPeer(t *testing.T) {
+	dir := t.TempDir()
+	f := standaloneStartFlags(dir, daemonPorts{}, "")
+	f.peers = []string{"not-a-peer"}
+	var pe *cluster.PeerParseError
+	if err := runStart(f); !errors.As(err, &pe) {
+		t.Fatalf("runStart = %v; want a *cluster.PeerParseError", err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("a refused start wrote %d entries into the data directory (first %q)", len(entries), entries[0].Name())
+	}
 }
 
 // TestRunStart_Standalone_ServesThenShutsDown boots the standalone data

@@ -1388,9 +1388,11 @@ func runStart(f *startFlags) (err error) {
 	// instead of exiting with a typed error. cluster.ValidateOptions
 	// performs the identical checks BuildDiscovery's own builders apply,
 	// without constructing anything or starting a side effect of its own.
-	// A standalone node has no raft and never builds a discovery, so its
-	// start reads no discovery or peer setting.
-	if f.mode != capabilities.ModeStandalone {
+	// A standalone node has no raft and never builds a discovery, so a
+	// standalone start that names no discovery method and no peer skips the
+	// check; one that supplies either is validated like any other, before
+	// the enrollment resolver can read it and persist a role.
+	if f.mode != capabilities.ModeStandalone || f.discoveryMethod != "" || len(f.peers) > 0 {
 		if err := cluster.ValidateOptions(f.clusterOptions()); err != nil {
 			return err
 		}
