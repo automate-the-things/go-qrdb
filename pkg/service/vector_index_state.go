@@ -69,6 +69,22 @@ type VectorSearchHit struct {
 	Distance float32
 }
 
+// VectorIndexStatsQuery is an engine.Lookup query for the size of
+// Namespace's in-memory ANN index: the same index VectorSearchQuery
+// searches, which every replica updates as it applies each vector command.
+// It answers a VectorIndexStats, *vector.NamespaceNotFoundError when the
+// namespace does not exist, and *VectorIndexWarmingError while its index
+// is not yet ready.
+type VectorIndexStatsQuery struct {
+	Namespace string
+}
+
+// VectorIndexStats is the answer to a VectorIndexStatsQuery.
+type VectorIndexStats struct {
+	// Count is the number of vectors the engine index holds.
+	Count int64
+}
+
 // VectorNamespaceQuery asks the engine for one vector namespace's record.
 // The answer is a *VectorNamespaceAnswer, or an untyped nil when the
 // namespace does not exist.
