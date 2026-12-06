@@ -42,7 +42,6 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
-	"github.com/jeremyhahn/go-qrdb/pkg/statemachine"
 )
 
 // DefaultTTL bounds how long a pre-membership feature advertisement stays
@@ -158,30 +157,55 @@ var ErrNoActivationReader = errors.New("joinadvertise: the store cannot list clu
 // enrolment reply (clusterenroll.ActivationSource): the joiner records them
 // in its activation ledger before its first replay.
 func (a *Advertiser) ActivatedFeatures(ctx context.Context) ([]string, error) {
-	kvLister, _ := a.kv.(featuregate.ActivationLister)
-	var features []feature.Feature
-	var err error
-	switch {
-	case a.mvcc != nil:
-		features, err = featuregate.ActivatedFeatures(ctx, a.mvcc)
-		if err != nil && kvLister != nil && a.refusedByStateMachine(err) {
-			// A state machine without MVCC refuses the read; the
-			// activations live in the plain KV it serves.
-			features, err = featuregate.ActivatedFeatures(ctx, kvLister)
-		}
-	case kvLister != nil:
-		features, err = featuregate.ActivatedFeatures(ctx, kvLister)
-	default:
+	lister := a.ledgerLister()
+	if lister == nil {
 		return nil, ErrNoActivationReader
 	}
+	features, err := featuregate.ActivatedFeatures(ctx, lister)
 	if err != nil {
 		return nil, err
 	}
+	return featureNames(features), nil
+}
+
+// ledgerLister is the store the activation and ledger keys are read from:
+// the plain KV the feature gate itself writes them through (svc.KV, leased
+// or admission-only), so a member whose state machine has no MVCC store
+// still reads them. The MVCC service is used only where no listing KV was
+// wired.
+func (a *Advertiser) ledgerLister() featuregate.ActivationLister {
+	if l, ok := a.kv.(featuregate.ActivationLister); ok {
+		return l
+	}
+	if a.mvcc != nil {
+		return a.mvcc
+	}
+	return nil
+}
+
+func featureNames(features []feature.Feature) []string {
 	names := make([]string, 0, len(features))
 	for _, f := range features {
 		names = append(names, string(f))
 	}
-	return names, nil
+	return names
+}
+
+// RecordedFeatures returns the features any node has recorded in its ledger
+// ahead of their activation (featuregate.RecordedFeatures), read from the
+// same store ActivatedFeatures reads. The enrolling member tells a joiner
+// of those it supports, closing the window in which an activation decided
+// before the joiner's advertisement committed lands after its reply.
+func (a *Advertiser) RecordedFeatures(ctx context.Context) ([]string, error) {
+	lister := a.ledgerLister()
+	if lister == nil {
+		return nil, ErrNoActivationReader
+	}
+	features, err := featuregate.RecordedFeatures(ctx, lister)
+	if err != nil {
+		return nil, err
+	}
+	return featureNames(features), nil
 }
 
 // RecordTold records that the joiner with replicaID was told the cluster
@@ -196,35 +220,25 @@ func (a *Advertiser) RecordTold(ctx context.Context, replicaID uint64, activated
 	for _, name := range activated {
 		features = append(features, feature.Feature(name))
 	}
+	// The told ledger goes where member add reads it: the plain KV the
+	// feature gate uses (see ledgerLister).
+	var kv featuregate.TellKV
 	switch {
-	case a.mvcc != nil:
-		err := featuregate.RecordTold(ctx, a.mvcc, replicaID, features)
-		if err != nil && a.refusedByStateMachine(err) {
-			// A state machine without MVCC refuses the write; record in
-			// the plain KV the member reads the told ledger from.
-			return featuregate.RecordTold(ctx, a.kv, replicaID, features)
-		}
-		return err
 	case a.kv != nil:
-		return featuregate.RecordTold(ctx, a.kv, replicaID, features)
+		kv = a.kv
+	case a.mvcc != nil:
+		kv = a.mvcc
 	default:
 		return &WriteError{Err: ErrNoActivationReader}
 	}
+	return featuregate.RecordTold(ctx, kv, replicaID, features)
 }
 
 // refusedByStateMachine reports whether err is the state machine's refusal
 // of an operation it was not built for and a plain KV fallback is wired.
 func (a *Advertiser) refusedByStateMachine(err error) bool {
-	if a.kv == nil {
-		return false
-	}
-	// A write the state machine cannot apply comes back as a capability
-	// refusal; a read it cannot serve (the memory state machine has no MVCC
-	// store) comes back as the missing subsystem, in either layer's spelling.
 	var unsupported *service.CapabilityUnsupportedError
-	var missing *statemachine.ServiceNotConfiguredError
-	var subsystem *service.SubsystemNotConfiguredError
-	return errors.As(err, &unsupported) || errors.As(err, &missing) || errors.As(err, &subsystem)
+	return a.kv != nil && errors.As(err, &unsupported)
 }
 
 // putUnleased writes the record with a plain KV Put and no lease.
