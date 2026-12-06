@@ -2,7 +2,8 @@
   Copyright 2026 Jeremy Hahn
   SPDX-License-Identifier: Apache-2.0
 
-  Policies (Access > Policies): the tenant's ABAC policies, creating one
+  Policies (Access > Policies): the tenant's stored ABAC policy documents,
+  which the evaluator does not read (docs/auth/abac.md, Enabled), creating one
   (?sheet=create-policy), and a policy's detail with enable/disable and
   delete (?sheet=policy-<name>).
 -->
@@ -348,7 +349,12 @@
   <header class="flex flex-wrap items-start justify-between gap-3">
     <div>
       <h1 class="text-2xl font-semibold">Policies</h1>
-      <p class="text-sm text-lichen">Allow or deny actions on resources by role, user or group with ABAC policies.</p>
+      <p class="text-sm text-lichen">The tenant's stored ABAC policy documents: create, inspect, switch off and delete them.</p>
+      <p class="text-sm" data-testid="policies-activation-note">
+        Stored policies are not enforced. The server authorizes requests only with the policies in its policy_dir and those
+        set through the SDK, so creating, switching or deleting a policy here changes the stored document, not who may do
+        what.
+      </p>
     </div>
     <div class="flex flex-wrap gap-2">
       <Button icon={RefreshCw} busy={listBusy} onclick={() => void loadPolicies()} data-testid="policies-refresh">Refresh</Button>
@@ -368,14 +374,14 @@
     onrowclick={(p) => openSheet(`policy-${p.metadata.name}`)}
     data-testid="policies-table"
   >
-    {#snippet empty()}No policies yet. Create a policy to allow or deny access beyond the roles.{/snippet}
+    {#snippet empty()}No policies yet. Create a policy to store an ABAC policy document for this tenant.{/snippet}
   </Table>
 </div>
 
 <Sheet
   open={createOpen}
   title="Create policy"
-  description="A policy with one rule: who it applies to, what it allows or denies, and on which resources."
+  description="A stored policy document with one rule: who it names, what it allows or denies, and on which resources. Storing it does not enforce it."
   onclose={closeSheet}
   data-testid="policy-create-sheet"
 >
@@ -389,7 +395,7 @@
     <Field label="Priority" hint="Higher is evaluated first; empty is 0." error={priorityError}>
       {#snippet control(c)}<TextInput {...c} mono bind:value={priority} placeholder="0" data-testid="policy-priority" />{/snippet}
     </Field>
-    <Toggle bind:checked={enabled} label="Enabled" hint="A disabled policy is stored but not evaluated." data-testid="policy-enabled" />
+    <Toggle bind:checked={enabled} label="Enabled" hint="Sets the stored document's enabled field; like the rest of the document, it is not enforced." data-testid="policy-enabled" />
     <Field label="Roles" hint="Role names separated by commas; the policy stores each role's ID." error={rolesError}>
       {#snippet control(c)}<TextInput {...c} mono bind:value={roles} placeholder="auditor" data-testid="policy-roles" />{/snippet}
     </Field>
@@ -435,7 +441,7 @@
       <Toggle
         checked={isABACPolicyEnabled(p)}
         label="Enabled"
-        hint="A disabled policy is stored but not evaluated."
+        hint="Sets the stored document's enabled field; like the rest of the document, it is not enforced."
         disabled={busy}
         onchange={(on) => void setEnabled(on)}
         data-testid="policy-detail-enabled"
@@ -476,7 +482,7 @@
   title="Delete policy"
   message={detailName === null
     ? ""
-    : `Delete policy ${detailName}. Its rules stop applying at once and it cannot be recovered.`}
+    : `Delete policy ${detailName}. The stored document cannot be recovered. Deleting it does not change enforcement: the server authorizes only with its policy_dir and SDK policies.`}
   confirmLabel="Delete policy"
   {busy}
   onconfirm={remove}
