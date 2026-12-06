@@ -242,7 +242,7 @@ func TestProvisionTenant_ConcurrentCallersConverge(t *testing.T) {
 			// re-run is idempotent, and that is the contract a caller of a
 			// non-exclusive ProvisionTenant has on a leader change.
 			_, err := service.SettleLeadership(context.Background(), provisionSettle, func(ctx context.Context) (*bootstrap.TenantProvisionResult, error) {
-				return bootstrap.ProvisionTenant(ctx, bootstrap.TenantProvisionConfig{
+				return bootstrap.ProvisionTenant(ctx, bootstrap.TenantProvisionConfig{AdminUsername: "admin",
 					TenantID:    tenantID,
 					Isolation:   tenant.IsolationPrefix,
 					AdminCSRPEM: adminCSRPEM,

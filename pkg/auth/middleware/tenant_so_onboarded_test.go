@@ -115,7 +115,7 @@ func newOnboardedSOFixture(t *testing.T) *onboardedSOFixture {
 		soRealFixture: &soRealFixture{roles: roles, users: newRealUserStore(t), verifier: verifier},
 	}
 	ctx := tenant.WithTenantID(context.Background(), onboardedSOTenant)
-	f.result, err = bootstrap.ProvisionTenant(ctx, bootstrap.TenantProvisionConfig{
+	f.result, err = bootstrap.ProvisionTenant(ctx, bootstrap.TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    onboardedSOTenant,
 		Isolation:   tenant.IsolationPrefix,
 		AdminCSRPEM: newCSRPEM(t, "admin"),
