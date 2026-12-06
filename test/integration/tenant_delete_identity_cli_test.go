@@ -223,6 +223,10 @@ func TestTenantDelete_Embedded_RemovesUsersAndRoles(t *testing.T) {
 	cfg.Protocols.QUIC = false
 	cfg.Protocols.Unix = false
 	cfg.Protocols.MCP = false
+	// The system admin below reads the deleted tenant's records across
+	// tenants: pin the floor that lets a :cross holder reach them, so the
+	// answer comes from the identity stores and not from the isolation gate.
+	cfg.Tenant.IsolationPolicy = string(tenant.ClusterIsolationPolicyOperatorAccess)
 
 	n, err := node.NewStandaloneNode(context.Background(), cfg, nil)
 	if err != nil {
@@ -238,6 +242,9 @@ func TestTenantDelete_Embedded_RemovesUsersAndRoles(t *testing.T) {
 		Permissions: []permission.Permission{
 			permission.TenantsDelete, permission.TenantsDeleteCross, permission.TenantsRead,
 			permission.UsersRead, permission.UsersList, permission.RolesRead,
+			// A read naming another tenant needs the :cross grant (#1870);
+			// without it the read is refused before any lookup.
+			permission.UsersReadCross, permission.RolesReadCross,
 		},
 	})
 	if err != nil {
