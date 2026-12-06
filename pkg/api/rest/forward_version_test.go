@@ -2,6 +2,8 @@ package rest
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -9,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/forward"
+	"github.com/jeremyhahn/go-qrdb/pkg/clusterkeys"
 	"github.com/jeremyhahn/go-qrdb/pkg/release"
 	"github.com/jeremyhahn/go-qrdb/pkg/release/releasetest"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -111,5 +114,31 @@ func TestForwardToLeader_AuthDisabled_StampsVersions(t *testing.T) {
 	follower.dispatch(rec, req)
 	if puts.Load() != 1 {
 		t.Fatalf("forward not served by the leader: status %d, body %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestWriteForwardVersionRefusal_WrappedWireVersionError proves a wire
+// version refusal still answers 426 with the Upgrade header when the
+// forward path wraps it.
+func TestWriteForwardVersionRefusal_WrappedWireVersionError(t *testing.T) {
+	werr := &clusterkeys.WireVersionError{
+		Channel: "replica-forwarding",
+		Local:   "v1.0.0",
+		Peer:    "v2.0.0",
+		Offered: []string{forward.WireVersion},
+	}
+	rec := httptest.NewRecorder()
+	writeForwardVersionRefusal(rec, fmt.Errorf("forward to leader: %w", werr))
+	if rec.Code != http.StatusUpgradeRequired {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusUpgradeRequired)
+	}
+	if got := rec.Header().Get("Upgrade"); got != forward.WireVersion {
+		t.Fatalf("Upgrade = %q, want %q", got, forward.WireVersion)
+	}
+
+	rec = httptest.NewRecorder()
+	writeForwardVersionRefusal(rec, errors.New("other refusal"))
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusConflict)
 	}
 }
