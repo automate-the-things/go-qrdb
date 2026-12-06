@@ -18,8 +18,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"hash/crc32"
 	"io"
+	"io/fs"
 	"maps"
 	"path/filepath"
 
@@ -96,6 +98,13 @@ type keptStores struct {
 // provider addresses verbatim. Call it after the provider has created its
 // root, so the root resolves.
 func canonicalNamespace(provider string, settings map[string]string) (map[string]string, error) {
+	return resolveNamespace(provider, settings, filepath.EvalSymlinks)
+}
+
+// resolveNamespace is canonicalNamespace with the symlink resolution of the
+// root given: filepath.EvalSymlinks for a root that must exist, physicalPath
+// for one the provider may not have created yet.
+func resolveNamespace(provider string, settings map[string]string, resolve func(string) (string, error)) (map[string]string, error) {
 	rootSetting, walked := walkedRoots[provider]
 	if !walked {
 		return settings, nil
@@ -107,13 +116,33 @@ func canonicalNamespace(provider string, settings map[string]string) (map[string
 	if err != nil {
 		return nil, err
 	}
-	physical, err := filepath.EvalSymlinks(abs)
+	physical, err := resolve(abs)
 	if err != nil {
 		return nil, err
 	}
 	canonical := maps.Clone(settings)
 	canonical[rootSetting] = physical
 	return canonical, nil
+}
+
+// physicalPath resolves the symlinks of abs. A path that does not exist yet
+// (a local root the provider creates at its first open) resolves through
+// its deepest existing ancestor, the missing tail joined back, so the key
+// of a namespace is the same before its root is created and after.
+func physicalPath(abs string) (string, error) {
+	physical, err := filepath.EvalSymlinks(abs)
+	if err == nil || !errors.Is(err, fs.ErrNotExist) {
+		return physical, err
+	}
+	parent := filepath.Dir(abs)
+	if parent == abs {
+		return "", err
+	}
+	resolved, err := physicalPath(parent)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(resolved, filepath.Base(abs)), nil
 }
 
 // canonicalStore returns store reopened on its physical root, the root setting

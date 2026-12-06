@@ -489,6 +489,10 @@ func (m *Manager) retryNamespaceRelease(ctx context.Context, cat Catalog, entry 
 				warn("object-storage namespace release of a re-created name kept: owner marker not released", err)
 				return
 			}
+			if err := m.releaseNamespaceClaim(ctx, cat, entry.config()); err != nil {
+				warn("object-storage namespace release of a re-created name kept: claim not released", err)
+				return
+			}
 			if err := m.forgetRelease(key.tenant, key.name, entry.file); err != nil {
 				warn("failed to forget the namespace release entry of a re-created database", err)
 			}
@@ -503,6 +507,10 @@ func (m *Manager) retryNamespaceRelease(ctx context.Context, cat Catalog, entry 
 	}
 	if err := m.releaseDatabaseNamespace(key, entry.config(), entry.ClaimOnly); err != nil {
 		warn("object-storage namespace release retry failed", err)
+		return
+	}
+	if err := m.releaseNamespaceClaim(ctx, cat, entry.config()); err != nil {
+		warn("object-storage namespace claim release retry failed", err)
 		return
 	}
 	if err := m.forgetRelease(key.tenant, key.name, entry.file); err != nil {
@@ -566,6 +574,16 @@ type createUndo struct {
 	// unrecorded is a namespace claim release this Create could neither
 	// make nor record (unrecordedRelease): run keeps the catalog record.
 	unrecorded error
+
+	// nsClaim is the object-storage namespace claim this Create took in
+	// the catalog, or nil. run gives it back unless a provider release is
+	// left pending (releasePending): the release that completes it, a drop
+	// or retryNamespaceReleases, gives the claim back then.
+	nsClaim *NamespaceClaim
+
+	// releasePending reports a provider namespace release this Create
+	// could not make and left to the ledger.
+	releasePending bool
 }
 
 // mkdirAll creates path and remembers it when this call's own os.Mkdir made
@@ -636,6 +654,7 @@ func (u *createUndo) run(ctx context.Context, cause error) error {
 		// retryNamespaceReleases, claim-only unless the claim was fresh.
 		if r, ok := u.backends[i].(backendReleaser); ok {
 			if err := r.ReleaseClaim(); err != nil {
+				u.releasePending = true
 				u.recordClaimRelease(!r.FreshlyClaimed(), err)
 			}
 		}
@@ -643,6 +662,16 @@ func (u *createUndo) run(ctx context.Context, cause error) error {
 	}
 	if u.barrier && u.m.barrierMgr != nil {
 		_ = u.m.barrierMgr.RemoveBarrier(u.name, u.tenantID)
+	}
+	if u.nsClaim != nil && !u.releasePending {
+		// Given back before the record is removed, so the claim never
+		// outlives both; a claim left by a failure here is stale once the
+		// record is gone, and the next create on the namespace takes it.
+		undoCtx, cancel := DropRollbackContext(ctx)
+		if err := u.catalog.ReleaseNamespace(undoCtx, *u.nsClaim); err != nil {
+			u.m.warnNamespaceClaimKept(DatabaseConfig{TenantID: u.tenantID, Name: u.name}, err)
+		}
+		cancel()
 	}
 	if u.catalog != nil && u.unrecorded != nil {
 		// A claim neither given back nor recorded: the record stays, with

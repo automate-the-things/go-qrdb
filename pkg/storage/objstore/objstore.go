@@ -559,13 +559,15 @@ func lockNamespace(namespace string) func() {
 // NamespaceKey names the provider namespace provider and settings address:
 // two configurations with one key share one namespace (a symlinked local
 // root and its target, two spellings of one endpoint). Inline credentials
-// are refused as New refuses them, and a walked root that does not resolve
-// is an error.
+// are refused as New refuses them. A walked root not created yet resolves
+// through its deepest existing ancestor (physicalPath), so a create can
+// claim the namespace before the provider creates the root, under the key
+// it keeps after.
 func NamespaceKey(provider string, settings map[string]string) (string, error) {
 	if err := RejectCredentialSettings(settings); err != nil {
 		return "", err
 	}
-	canonical, err := canonicalNamespace(provider, settings)
+	canonical, err := resolveNamespace(provider, settings, physicalPath)
 	if err != nil {
 		return "", err
 	}
