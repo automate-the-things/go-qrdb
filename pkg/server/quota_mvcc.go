@@ -381,6 +381,24 @@ func (s *quotaMVCCService) priceDatabase(ctx context.Context, db string, rev int
 		return nil, 0, err
 	}
 	charge := make(map[string]int64, len(changes))
+	if !targetFound && currentFound && removalPlan(changes) {
+		// The database did not exist at rev: its restore deletes its
+		// metadata, which removes the database, and writes nothing. The
+		// plan is no image (it names no page and reverts to no
+		// revision), so this is decided before the image check.
+		for _, c := range changes {
+			charge[c.Key] = 0
+		}
+		meta, _, err := s.valueAt(ctx, string(metaKey), 0)
+		if err != nil {
+			return nil, 0, err
+		}
+		pages, err := s.pageBytes(ctx, db, 1, current.PageCount)
+		if err != nil {
+			return nil, 0, err
+		}
+		return charge, int64(len(meta)) + pages, nil
+	}
 	if !imagePlan(changes, rev, target.PageCount) {
 		// Not the image a database restore commits (the plan restores the
 		// database's keys one by one): each change is charged as stated
@@ -447,6 +465,20 @@ func (s *quotaMVCCService) priceDatabase(ctx context.Context, db string, rev int
 // imagePlan reports whether changes are the image of a database at rev
 // with pages pages, as a database restore plans it: the meta record and
 // one revert per page, every one to rev.
+// removalPlan reports whether changes only delete keys: the plan of a
+// database restored to a revision before it was created.
+func removalPlan(changes []service.RestoreKeyChange) bool {
+	if len(changes) == 0 {
+		return false
+	}
+	for _, c := range changes {
+		if c.Action != service.RestoreActionDelete {
+			return false
+		}
+	}
+	return true
+}
+
 func imagePlan(changes []service.RestoreKeyChange, rev int64, pages uint32) bool {
 	if int64(len(changes)) != int64(pages)+1 {
 		return false
@@ -537,8 +569,11 @@ func (s *quotaMVCCService) valueAt(ctx context.Context, key string, rev int64) (
 		kv, err = s.mvcc.GetRevision(ctx, key)
 	}
 	var notFound interface{ KeyNotFound() string }
+	// A key with no version at rev (one created after it) reads as a
+	// missing revision, not a missing key: both mean it is absent there.
+	var noRevision *service.RevisionNotFoundError
 	switch {
-	case errors.As(err, &notFound):
+	case errors.As(err, &notFound), errors.As(err, &noRevision):
 		return nil, false, nil
 	case err != nil:
 		return nil, false, err
