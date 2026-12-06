@@ -24,10 +24,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
+
+	pebblestore "github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
@@ -53,6 +57,11 @@ const (
 	recodeCrashSyncsLine    = "RECODE_SYNCS="
 	recodeCrashRootKey      = "system/root-key"
 	recodeCrashPass         = "daemon-migrate-pw"
+	// recodeCrashL0Never is an L0 file count the helper's seal store never
+	// reaches, so writes never stall with its automatic compactions off.
+	recodeCrashL0Never = 1 << 20
+	// recodeCrashWorkers bounds the cut helpers that run at once.
+	recodeCrashWorkers = 8
 )
 
 var recodeCrashSecrets = map[string]string{"alpha": "alpha-recode-crash", "beta": "beta-recode-crash"}
@@ -93,7 +102,20 @@ func TestHelperProcess_RecodeSystemCrash(t *testing.T) {
 	if err := os.MkdirAll(l.wal, 0o700); err != nil {
 		t.Fatalf("helper: %v", err)
 	}
-	store, retirer, err := sealretire.Open(l.seal, nil)
+	// The cut points are the syncs the recode makes, so the counting run and
+	// every cut run must cross the same ones. Pebble's automatic compactions
+	// (L0 and tombstone elision) run on background goroutines and race the
+	// recode's own flushes and compaction of the seal store: two such
+	// compactions share a directory sync or not, and the same migration
+	// crossed 176 to 178 boundaries, so a cut counted in one run never fired
+	// in the next. With them off the seal store's tables change only when
+	// the recode flushes or compacts it (sealretire.Compactor), the only
+	// compaction the migration depends on.
+	store, retirer, err := sealretire.OpenConfig(&pebblestore.Config{
+		DataDir:                     l.seal,
+		DisableAutomaticCompactions: true,
+		L0StopWritesThreshold:       recodeCrashL0Never,
+	}, nil)
 	if err != nil {
 		t.Fatalf("helper: open the seal store: %v", err)
 	}
@@ -118,6 +140,17 @@ func TestHelperProcess_RecodeSystemCrash(t *testing.T) {
 
 func runRecodeCrashChild(t *testing.T, root, image string, cut int) (string, bool) {
 	t.Helper()
+	out, killed, err := execRecodeCrashChild(root, image, cut)
+	if err != nil {
+		t.Fatalf("cut %d: helper failed: %v\n%s", cut, err, out)
+	}
+	return out, killed
+}
+
+// execRecodeCrashChild runs the helper for one cut. It reports whether
+// SIGKILL ended the helper, and an error for any other failure; it does not
+// touch t, so the cut runs can execute on worker goroutines.
+func execRecodeCrashChild(root, image string, cut int) (string, bool, error) {
 	// #nosec G204,G702 -- re-exec of this test binary: argv[0] is os.Args[0], the path `go test` invoked, and every other argument is a compile-time literal. No shell is involved and nothing from outside the process reaches this argv.
 	cmd := exec.Command(os.Args[0], "-test.run=^TestHelperProcess_RecodeSystemCrash$", "-test.v")
 	cmd.Env = append(os.Environ(),
@@ -128,16 +161,51 @@ func runRecodeCrashChild(t *testing.T, root, image string, cut int) (string, boo
 	)
 	out, err := cmd.CombinedOutput()
 	if err == nil {
-		return string(out), false
+		return string(out), false, nil
 	}
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
 		if ws, ok := exitErr.Sys().(syscall.WaitStatus); ok && ws.Signaled() && ws.Signal() == syscall.SIGKILL {
-			return string(out), true
+			return string(out), true, nil
 		}
 	}
-	t.Fatalf("cut %d: helper failed: %v\n%s", cut, err, out)
-	return "", false
+	return string(out), false, err
+}
+
+// recodeCrashCut is one cut run: its directories and what the helper did.
+type recodeCrashCut struct {
+	root, image string
+	out         string
+	killed      bool
+	err         error
+}
+
+// runRecodeCrashCuts runs the helper once per cut 1..total. The helpers are
+// separate processes on separate directories, so they run side by side on a
+// bounded pool; the caller checks each one afterwards on the test goroutine.
+func runRecodeCrashCuts(t *testing.T, total int) []recodeCrashCut {
+	t.Helper()
+	cuts := make([]recodeCrashCut, total)
+	for i := range cuts {
+		cuts[i].root, cuts[i].image = t.TempDir(), t.TempDir()
+	}
+	workers := min(runtime.GOMAXPROCS(0), recodeCrashWorkers)
+	next := make(chan int)
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Go(func() {
+			for i := range next {
+				c := &cuts[i]
+				c.out, c.killed, c.err = execRecodeCrashChild(c.root, c.image, i+1)
+			}
+		})
+	}
+	for i := range cuts {
+		next <- i
+	}
+	close(next)
+	wg.Wait()
+	return cuts
 }
 
 func recodeMigrationSyncs(t *testing.T) int {
@@ -257,16 +325,18 @@ func TestRecodeSystemBarrier_SIGKILLAndPowerLossMidMigration_ResumesOrRollsBack(
 	for _, mode := range []string{"sigkill", "powerloss"} {
 		t.Run(mode, func(t *testing.T) {
 			outcomes := map[seal.StrategyID]int{}
-			for cut := 1; cut <= total; cut++ {
-				root, image := t.TempDir(), t.TempDir()
-				out, killed := runRecodeCrashChild(t, root, image, cut)
-				if !killed {
-					t.Fatalf("cut %d of %d: helper finished without the cut:\n%s", cut, total, out)
+			for i, c := range runRecodeCrashCuts(t, total) {
+				cut := i + 1
+				if c.err != nil {
+					t.Fatalf("cut %d: helper failed: %v\n%s", cut, c.err, c.out)
+				}
+				if !c.killed {
+					t.Fatalf("cut %d of %d: helper finished without the cut:\n%s", cut, total, c.out)
 				}
 				if mode == "powerloss" {
-					powerloss.Restore(t, root, image)
+					powerloss.Restore(t, c.root, c.image)
 				}
-				outcomes[requireRecodeM3M4(t, root, cut)]++
+				outcomes[requireRecodeM3M4(t, c.root, cut)]++
 			}
 			t.Logf("outcomes: %v", outcomes)
 			if outcomes[seal.StrategyNone] == 0 || outcomes[seal.StrategyPassphrase] == 0 {
