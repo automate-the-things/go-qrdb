@@ -398,6 +398,58 @@ func TestPropose_StaleGuardIsRefusedBeforeThePayloadIsProposed(t *testing.T) {
 	}
 }
 
+// TestPropose_CreateIfAbsentGuardHoldsOnAKeyTheShardLacks covers the #1576
+// CI red after round 20: the pebble state machine answers a lookup of a key
+// it does not hold with *kv.KeyNotFoundError, and the preflight read must
+// take that as the key being absent -- a create-if-absent guard (Value nil)
+// holds and the write is proposed -- not as a failed read. A present key
+// still refuses the create before its payload is proposed, and any other
+// read error still fails the write.
+func TestPropose_CreateIfAbsentGuardHoldsOnAKeyTheShardLacks(t *testing.T) {
+	const key = "__sys:cluster/barrier/anchor/tenant/acme"
+	guard, err := NewWriteGuard(Compare{Key: []byte(key), Target: CompareValue, Result: CompareEqual, Value: nil})
+	if err != nil {
+		t.Fatalf("NewWriteGuard: %v", err)
+	}
+	ctx := WithWriteGuard(context.Background(), guard)
+
+	absent, cmds := recordingHost(sm.Result{})
+	absent.syncReadFn = func(_ context.Context, _ uint64, query interface{}) (interface{}, error) {
+		k, _ := query.([]byte)
+		return nil, &kv.KeyNotFoundError{Key: string(k)}
+	}
+	if err := NewKVService(absent, 1).Put(ctx, key, []byte("pin")); err != nil {
+		t.Fatalf("create-if-absent on a key the shard lacks: Put = %v, want nil", err)
+	}
+	if len(*cmds) != 1 {
+		t.Fatalf("create-if-absent on a key the shard lacks: %d proposals, want 1", len(*cmds))
+	}
+
+	present, presentCmds := recordingHost(sm.Result{})
+	present.syncReadFn = func(context.Context, uint64, interface{}) (interface{}, error) {
+		return []byte("other"), nil
+	}
+	var refused *WriteGuardRefusedError
+	if err := NewKVService(present, 1).Put(ctx, key, []byte("pin")); !errors.As(err, &refused) {
+		t.Fatalf("create-if-absent on a present key: Put = %v, want *WriteGuardRefusedError", err)
+	}
+	if len(*presentCmds) != 0 {
+		t.Fatalf("create-if-absent on a present key: %d proposals, want 0", len(*presentCmds))
+	}
+
+	broken, brokenCmds := recordingHost(sm.Result{})
+	readFailed := errors.New("shard unreachable")
+	broken.syncReadFn = func(context.Context, uint64, interface{}) (interface{}, error) {
+		return nil, readFailed
+	}
+	if err := NewKVService(broken, 1).Put(ctx, key, []byte("pin")); !errors.Is(err, readFailed) {
+		t.Fatalf("failed preflight read: Put = %v, want the read error", err)
+	}
+	if len(*brokenCmds) != 0 {
+		t.Fatalf("failed preflight read: %d proposals, want 0", len(*brokenCmds))
+	}
+}
+
 // The service-level fence verbs set the marker to the tombstone, to an
 // incarnation, or remove it, in the store the resolver names.
 func TestKeyspaceReclaimService_FenceAndUnfence(t *testing.T) {

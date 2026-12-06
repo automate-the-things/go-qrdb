@@ -20,6 +20,7 @@ import (
 	"errors"
 
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
+	"github.com/jeremyhahn/go-quicraft/pkg/sm/kv"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
@@ -393,6 +394,15 @@ func preflightGuard(ctx context.Context, host Host, shardID uint64, guarded []by
 	var readErr error
 	read := func(key []byte) ([]byte, error) {
 		v, err := host.SyncRead(ctx, shardID, append([]byte(nil), key...))
+		// A key the shard does not hold is absent, as the state machine
+		// sees it when it applies the guard: the pebble state machine
+		// answers its lookup with *kv.KeyNotFoundError, not a nil value
+		// (KVService.Get translates the same error), and a create-if-absent
+		// guard (Value nil) must hold for it.
+		var absent *kv.KeyNotFoundError
+		if errors.As(err, &absent) {
+			return nil, nil
+		}
 		if err != nil {
 			readErr = err
 			return nil, err
