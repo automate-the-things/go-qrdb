@@ -2629,6 +2629,7 @@ func (s *Server) registerRoutes() {
 	// see WithClusterJoin.
 	if s.clusterJoinProvider != nil {
 		s.public(http.MethodPost, clusterenroll.JoinHTTPPath, s.handleClusterJoin)
+		s.public(http.MethodGet, clusterenroll.JoinReleaseHTTPPath, s.handleClusterJoinRelease)
 	}
 
 	// Cluster peer key-transport endpoints. Both routes are pre-exempt from
@@ -2779,6 +2780,48 @@ func (s *Server) handleCABootstrap(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(bundle)
 }
 
+// refuseNoEnrolmentProtocol answers a connection that negotiated no
+// enrolment wire version with 426, naming this member's protocols and
+// release, and reports whether it did.
+func refuseNoEnrolmentProtocol(w http.ResponseWriter, r *http.Request) bool {
+	if r.TLS != nil && clusterenroll.Negotiated(r.TLS.NegotiatedProtocol) {
+		return false
+	}
+	negotiated := ""
+	if r.TLS != nil {
+		negotiated = r.TLS.NegotiatedProtocol
+	}
+	werr := &clusterkeys.WireVersionError{
+		Channel: clusterenroll.ProtocolChannel,
+		Local:   release.Version(),
+		Offered: slices.Clone(clusterenroll.Protocols),
+	}
+	slog.Warn("rest: cluster join refused: no enrolment wire version negotiated",
+		slog.String("negotiated", negotiated), slog.Any("error", werr))
+	w.Header().Set("Upgrade", strings.Join(clusterenroll.Protocols, ", "))
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusUpgradeRequired)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"error":           werr.Error(),
+		"protocols":       werr.Offered,
+		"release_version": werr.Local,
+	})
+	return true
+}
+
+// handleClusterJoinRelease answers the joiner's first request on the
+// SPKI/Direct enrolment transport with this member's release
+// (clusterenroll.JoinHello), so the joiner refuses a member outside its set
+// before it posts its token.
+func (s *Server) handleClusterJoinRelease(w http.ResponseWriter, r *http.Request) {
+	if refuseNoEnrolmentProtocol(w, r) {
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(clusterenroll.MemberHello())
+}
+
 // handleClusterJoin is the SPKI/Direct transport binding of member-side
 // CSR-sign join: it decodes the SAME clusterenroll.JoinRequest the Noise_NK
 // transport carries encrypted, and calls the SAME transport-agnostic core
@@ -2803,26 +2846,7 @@ func (s *Server) handleClusterJoin(w http.ResponseWriter, r *http.Request) {
 	// ALPN, or h2/http/1.1) speaks none this member knows: refuse it
 	// before reading the CSR. There is no fallback for a joiner without
 	// ALPN (ruling 1354).
-	if r.TLS == nil || !clusterenroll.Negotiated(r.TLS.NegotiatedProtocol) {
-		negotiated := ""
-		if r.TLS != nil {
-			negotiated = r.TLS.NegotiatedProtocol
-		}
-		werr := &clusterkeys.WireVersionError{
-			Channel: clusterenroll.ProtocolChannel,
-			Local:   release.Version(),
-			Offered: slices.Clone(clusterenroll.Protocols),
-		}
-		slog.Warn("rest: cluster join refused: no enrolment wire version negotiated",
-			slog.String("negotiated", negotiated), slog.Any("error", werr))
-		w.Header().Set("Upgrade", strings.Join(clusterenroll.Protocols, ", "))
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusUpgradeRequired)
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"error":           werr.Error(),
-			"protocols":       werr.Offered,
-			"release_version": werr.Local,
-		})
+	if refuseNoEnrolmentProtocol(w, r) {
 		return
 	}
 

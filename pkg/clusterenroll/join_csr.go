@@ -908,6 +908,17 @@ func (s *JoinServer) handle(conn net.Conn) {
 		s.logger.Debug("join: write handshake message 2 failed", "error", err)
 		return
 	}
+	// The member's release, before the joiner sends its token: a joiner
+	// that does not accept it closes the connection instead.
+	hello, err := ch.Encrypt(MemberHello())
+	if err != nil {
+		s.logger.Error("join: encrypt release hello failed", "error", err)
+		return
+	}
+	if err := noiseboot.WriteFrame(conn, hello, deadline); err != nil {
+		s.logger.Debug("join: write release hello failed", "error", err)
+		return
+	}
 
 	ciphertext, err := noiseboot.ReadFrame(conn, deadline)
 	if err != nil {
@@ -1236,6 +1247,20 @@ func joinClientExchangeP256(conn net.Conn, serverKey []byte, timeout time.Durati
 // channel and decodes the member's answer. It is the suite-independent half of
 // the initiator exchange.
 func joinClientRequest(conn net.Conn, ch joinChannel, deadline time.Time, token string, csrDER []byte, nodeURI string, replicaID uint64, features []string, recordActivated func([]string) error) ([]byte, error) {
+	// The member announces its release first; one outside the joiner's
+	// set is refused before the token leaves this node.
+	helloCiphertext, err := noiseboot.ReadFrame(conn, deadline)
+	if err != nil {
+		return nil, &FetchError{Method: "join", Err: err}
+	}
+	hello, err := ch.Decrypt(helloCiphertext)
+	if err != nil {
+		return nil, &FetchError{Method: "join", Err: err}
+	}
+	if err := checkMemberHello(hello); err != nil {
+		return nil, err
+	}
+
 	req := JoinRequest{Token: token, CSRDER: csrDER, NodeURI: nodeURI, ReplicaID: replicaID, Features: features, ReleaseVersion: joinerRelease()}
 	reqData, err := json.Marshal(req)
 	if err != nil {

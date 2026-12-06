@@ -103,6 +103,12 @@ func JoinCSRHTTP(ctx context.Context, opts *JoinHTTPClientOptions, csrDER []byte
 	}
 	defer client.CloseIdleConnections()
 
+	// The member's release first: a member outside the joiner's set never
+	// receives the token.
+	if err := checkMemberReleaseHTTP(ctx, client, opts.ServerURL); err != nil {
+		return nil, err
+	}
+
 	req := JoinRequest{Token: opts.Token, CSRDER: csrDER, NodeURI: nodeURI, ReplicaID: opts.ReplicaID, Features: opts.Features, ReleaseVersion: joinerRelease()}
 	body, err := json.Marshal(req)
 	if err != nil {
@@ -148,6 +154,37 @@ func JoinCSRHTTP(ctx context.Context, opts *JoinHTTPClientOptions, csrDER []byte
 		}
 	}
 	return jr.CertPEM, nil
+}
+
+// checkMemberReleaseHTTP reads the member's JoinHello from
+// JoinReleaseHTTPPath over the pinned enrolment client and checks it
+// (checkMemberRelease). A member that negotiates no enrolment protocol is
+// refused with the typed wire-version error; one that answers with no
+// release (any status but 200) announced none.
+func checkMemberReleaseHTTP(ctx context.Context, client *http.Client, serverURL string) error {
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, serverURL+JoinReleaseHTTPPath, nil)
+	if err != nil {
+		return &FetchError{Method: "join-http", Err: err}
+	}
+	resp, err := client.Do(httpReq) // #nosec G704 -- ServerURL is operator-configured, not user input
+	if err != nil {
+		if werr := joinWireVersionError(err, nil); werr != nil {
+			return &FetchError{Method: "join-http", Err: werr}
+		}
+		return &FetchError{Method: "join-http", Err: err}
+	}
+	defer resp.Body.Close()
+	if werr := joinWireVersionError(nil, resp); werr != nil {
+		return &FetchError{Method: "join-http", Err: werr}
+	}
+	if resp.StatusCode != http.StatusOK {
+		return checkMemberRelease("")
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, joinHTTPMaxResponseSize))
+	if err != nil {
+		return &FetchError{Method: "join-http", Err: err}
+	}
+	return checkMemberHello(body)
 }
 
 // buildJoinHTTPClient builds an *http.Client trusting opts.ServerURL exactly
