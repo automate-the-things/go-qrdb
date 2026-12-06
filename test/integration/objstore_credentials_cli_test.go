@@ -516,3 +516,84 @@ func TestObjstoreCredentials_S3ReceivesBothCredentialsAndNeverEchoesThem(t *test
 		t.Errorf("S3 stub refused or could not serve requests:\n%s\nnode output:\n%s", strings.Join(failures, "\n"), out)
 	}
 }
+
+// TestObjstoreCredentials_DatabaseCreateRefusesAnUnusableCredential proves
+// on the shipped binary that an objstore database whose provider cannot use
+// its credential reference is never created (#1566 slice 5). The qrdb
+// database create command names no provider or credential, so the database
+// is created the one way an objstore database with credential references
+// is: from a databases: entry at qrdbd start. The s3 provider reads both
+// credentials, and the secret file is world-readable, which the opener
+// refuses; the start fails with the typed message naming the file and
+// neither credential. A node started again on the same data directory,
+// without the entry, does not list the database.
+func TestObjstoreCredentials_DatabaseCreateRefusesAnUnusableCredential(t *testing.T) {
+	bin, err := qrdbdharness.BuildBinary(qrdbdharness.DaemonPackage,
+		qrdbdharness.WithBuildTags(qrdbdharness.DefaultBuildTags+" awss3"))
+	if err != nil {
+		t.Fatalf("build qrdbd with awss3: %v", err)
+	}
+	cli := buildCLIBinary(t)
+	const dbName = "unusable-blobs"
+	key := randomObjstoreCredential(t)
+	secret := randomObjstoreCredential(t)
+	secrets := t.TempDir()
+	keyFile := writeObjstoreCredentialFile(t, secrets, "access-key", key, 0o600)
+	// A secret any local user can read is a credential the opener refuses.
+	secretFile := writeObjstoreCredentialFile(t, secrets, "secret-key", secret, 0o644) // #nosec G302 -- the refused case under test
+	cfgDir := t.TempDir()
+	cfg := filepath.Join(cfgDir, "qrdb.yaml")
+	body := "seal:\n  enabled: false\nauth:\n  enabled: false\n" +
+		"databases:\n  - name: " + strconv.Quote(dbName) + "\n    backend: \"objstore\"\n    objstore:\n" +
+		"      provider: s3\n      settings:\n        bucket: \"qrdb-unusable\"\n        region: \"us-east-1\"\n" +
+		"        endpoint: \"http://s3.invalid\"\n" +
+		fmt.Sprintf("      credentials:\n        key_file: %q\n        secret_file: %q\n", keyFile, secretFile)
+	if err := os.WriteFile(cfg, []byte(body), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	dataDir := t.TempDir()
+
+	cmd, out := startObjstoreCredentialNode(t, bin, cfg, dataDir)
+	if err := awaitNodeExit(t, cmd, 60*time.Second); err == nil {
+		t.Fatalf("qrdbd created %q with a world-readable secret file:\n%s", dbName, out)
+	}
+	if !strings.Contains(out.String(), "secret file "+strconv.Quote(secretFile)) {
+		t.Fatalf("output does not refuse the secret file %q:\n%s", secretFile, out)
+	}
+	assertObjstoreCredentialsNotEchoed(t, map[string]string{"key": key, "secret": secret},
+		out.String(), []string{dataDir, cfgDir}, nil)
+
+	// The same data directory, without the entry: the refused database
+	// left nothing a node lists.
+	plain := filepath.Join(t.TempDir(), "qrdb.yaml")
+	if err := os.WriteFile(plain, []byte("seal:\n  enabled: false\nauth:\n  enabled: false\n"), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	ca := generateTestCA(t)
+	restPort := allocateTCPPorts(t, 1)[0]
+	args := append([]string{
+		"start",
+		"--config", plain,
+		"--mode", "standalone",
+		"--data-dir", dataDir,
+		"--admin-port", strconv.Itoa(restPort),
+		"--enable-rest",
+	}, ca.tlsFlags(t)...)
+	again := &watchOutputBuf{}
+	node := spawnNode(t, bin, args, again)
+	defer stopNode(t, node, 30*time.Second)
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("restarted node output:\n%s", again)
+		}
+	})
+	waitForAdmin(t, ca.Pool, restPort, 90*time.Second)
+
+	listing, err := runQRDB(t, cli, adminConnArgs(t, ca, restPort), "database", "list")
+	if err != nil {
+		t.Fatalf("database list: %v\noutput: %s", err, listing)
+	}
+	if strings.Contains(listing, dbName) {
+		t.Fatalf("database list shows %q, which its start refused:\n%s", dbName, listing)
+	}
+}
