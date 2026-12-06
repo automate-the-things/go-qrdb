@@ -1,0 +1,81 @@
+// Copyright 2026 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+import { test, expect, secondLaunchEmbeddedState, holdCall, releaseCall } from "./fixtures/wails-mock.ts";
+import type { Page } from "@playwright/test";
+
+const LOAD_TIMEOUT = 10_000;
+
+type MockMain = {
+  go: {
+    main: {
+      UserBinding: { Create: (req: { username: string }) => Promise<{ id: string }> };
+      AuthFactorBinding: { Add: (req: Record<string, unknown>) => Promise<unknown> };
+    };
+  };
+};
+
+/** Creates users through the mock binding, in order, and returns their ids. */
+async function seedUsers(page: Page, names: string[]): Promise<string[]> {
+  return page.evaluate(async (list: string[]) => {
+    const w = window as unknown as MockMain;
+    const ids: string[] = [];
+    for (const username of list) ids.push((await w.go.main.UserBinding.Create({ username })).id);
+    return ids;
+  }, names);
+}
+
+/** Enrols one mTLS factor for a user through the mock binding. */
+async function seedFactor(page: Page, userId: string, label: string): Promise<void> {
+  await page.evaluate(
+    ({ uid, l }: { uid: string; l: string }) => {
+      const w = window as unknown as MockMain;
+      return w.go.main.AuthFactorBinding.Add({ user_id: uid, type: "mtls", label: l, credential: "AQI=" });
+    },
+    { uid: userId, l: label },
+  );
+}
+
+async function openHome(page: Page): Promise<void> {
+  await page.goto("/");
+  await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({ timeout: LOAD_TIMEOUT });
+}
+
+async function openAuthFactors(page: Page): Promise<void> {
+  await page.locator("aside").getByText("Auth Factors").click();
+  await expect(page.getByTestId("auth-factors-page")).toBeVisible({ timeout: LOAD_TIMEOUT });
+}
+
+test.describe("Admin - Auth Factors", () => {
+  test.use({ mockState: secondLaunchEmbeddedState });
+
+  test("switching users drops the previous user's factors before the new list arrives", async ({ page }) => {
+    await openHome(page);
+    const [alice, bob] = await seedUsers(page, ["af-alice", "af-bob"]);
+    await seedFactor(page, alice!, "alice-laptop");
+    await openAuthFactors(page);
+
+    const table = page.getByTestId("auth-factors-table");
+    await expect(table.getByText("alice-laptop")).toBeVisible({ timeout: LOAD_TIMEOUT });
+
+    await holdCall(page, "AuthFactorBinding.List");
+    await page.getByTestId("auth-factors-user").selectOption(bob!);
+    // Bob's list is still in flight: none of Alice's rows may be shown,
+    // so none can be opened and revoked under Bob's name.
+    await expect(table.getByText("alice-laptop")).toHaveCount(0);
+    expect(await releaseCall(page, "AuthFactorBinding.List")).toBe(1);
+    await expect(table.getByText("af-bob has no auth factors yet.")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  });
+
+});

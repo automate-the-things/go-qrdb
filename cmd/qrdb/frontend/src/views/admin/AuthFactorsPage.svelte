@@ -47,7 +47,11 @@
   let sheet = $derived(routerStore.sheet ?? "");
   let enrolOpen = $derived(sheet === "enrol-factor");
   let detailId = $derived(sheet.startsWith("factor-") ? sheet.slice("factor-".length) : null);
-  let detail = $derived(detailId === null ? null : (factors.find((f) => f.id === detailId) ?? null));
+  // A factor is actionable only while it belongs to the selected user: a
+  // switch must never let a mutation reach the previous user's factor.
+  let detail = $derived(
+    detailId === null ? null : (factors.find((f) => f.id === detailId && f.userId === userId) ?? null),
+  );
   let activeCount = $derived(factors.filter((f) => f.revokedAt === undefined).length);
   let revokingLast = $derived(detail !== null && detail.revokedAt === undefined && activeCount === 1);
   let selectedUser = $derived(users.find((u) => u.id === userId) ?? null);
@@ -136,8 +140,8 @@
     listBusy = true;
     try {
       const list = await client.authFactors.list(uid);
-      if (request !== listRequest) return;
-      factors = [...list.factors];
+      if (request !== listRequest || uid !== userId) return;
+      factors = list.factors.filter((f) => f.userId === uid);
       listError = "";
     } catch (err: unknown) {
       if (request !== listRequest) return;
@@ -155,7 +159,13 @@
   }
 
   function selectUser(id: string): void {
+    if (id === userId) return;
     userId = id;
+    // The previous user's records leave the table at once, before the new
+    // list arrives, so no row of theirs can be opened under this user.
+    factors = [];
+    listError = "";
+    confirmRevoke = false;
     closeSheet();
     void loadFactors();
   }
