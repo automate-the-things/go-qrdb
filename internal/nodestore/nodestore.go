@@ -243,7 +243,8 @@ type BackendReporter interface {
 }
 
 // BackendOf reports the backend of a store the node opened, when its type
-// names one.
+// names one. A Pebble store is proven only when it is on disk
+// (PebbleStorage.OnDisk): one NewFromDB wrapped is Pebble but unproven.
 func BackendOf(stg storage.Storage) (database.BackendType, bool) {
 	switch s := stg.(type) {
 	case *memory.MemoryStorage:
@@ -251,7 +252,9 @@ func BackendOf(stg storage.Storage) (database.BackendType, bool) {
 	case *file.Engine:
 		return database.BackendFile, true
 	case *pebbleStorage.PebbleStorage:
-		return database.BackendPebble, true
+		// The type alone proves no durability: NewFromDB wraps a database
+		// that may live on pebble's in-memory file system.
+		return database.BackendPebble, s.OnDisk()
 	case BackendReporter:
 		return s.NodeStoreBackend(), true
 	default:

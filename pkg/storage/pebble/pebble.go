@@ -902,3 +902,16 @@ func (s *PebbleStorage) Metrics() *pebble.Metrics {
 	}
 	return s.db.Metrics()
 }
+
+// OnDisk reports whether this store is evidence of durable storage: it was
+// opened by New on a data directory over a file system that is not
+// pebble's in-memory one. A store wrapped by NewFromDB is not: the database
+// it wraps may live on vfs.NewMem, and nothing it holds survives a restart.
+// A nil store reports false.
+func (s *PebbleStorage) OnDisk() bool {
+	if s == nil || s.pebbleCore == nil || s.config == nil || s.config.DataDir == "" {
+		return false
+	}
+	_, inMemory := s.config.FS.(*vfs.MemFS)
+	return !inMemory
+}

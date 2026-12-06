@@ -14,7 +14,48 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/file"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 	pebbleStorage "github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
+
+	"github.com/cockroachdb/pebble/v2"
+	"github.com/cockroachdb/pebble/v2/vfs"
 )
+
+// onDiskPebble is a Pebble store New opened on a data directory.
+func onDiskPebble(t *testing.T) *pebbleStorage.PebbleStorage {
+	t.Helper()
+	s, err := pebbleStorage.New(pebbleStorage.DefaultConfig(t.TempDir()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	return s
+}
+
+// memFSPebble is a Pebble store New opened over pebble's in-memory file
+// system.
+func memFSPebble(t *testing.T) *pebbleStorage.PebbleStorage {
+	t.Helper()
+	cfg := pebbleStorage.DefaultConfig(t.TempDir())
+	cfg.FS = vfs.NewMem()
+	s, err := pebbleStorage.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	return s
+}
+
+// memPebble is a Pebble store NewFromDB wraps over pebble's in-memory file
+// system: its type names Pebble, but nothing it holds survives a restart.
+func memPebble(t *testing.T) *pebbleStorage.PebbleStorage {
+	t.Helper()
+	db, err := pebble.Open("", &pebble.Options{FS: vfs.NewMem()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := pebbleStorage.NewFromDB(db, true)
+	t.Cleanup(func() { _ = s.Close() })
+	return s
+}
 
 func mkStore(t *testing.T, dataDir, root string) {
 	t.Helper()
@@ -208,7 +249,10 @@ func TestBackendOf(t *testing.T) {
 	}{
 		{"memory", mem, database.BackendMemory, true},
 		{"file", (*file.Engine)(nil), database.BackendFile, true},
-		{"pebble", (*pebbleStorage.PebbleStorage)(nil), database.BackendPebble, true},
+		{"pebble nil", (*pebbleStorage.PebbleStorage)(nil), database.BackendPebble, false},
+		{"pebble on disk", onDiskPebble(t), database.BackendPebble, true},
+		{"pebble NewFromDB on vfs.NewMem", memPebble(t), database.BackendPebble, false},
+		{"pebble New on vfs.NewMem", memFSPebble(t), database.BackendPebble, false},
 		{"reporter", reporting{mem}, database.BackendObjstore, true},
 		{"opaque wrapper", opaque{mem}, "", false},
 		{"nil", nil, "", false},
