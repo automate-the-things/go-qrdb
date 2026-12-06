@@ -20,7 +20,15 @@
  * the named error when a call fails.
  */
 
-import { test, expect, secondLaunchEmbeddedState, injectError } from "./fixtures/wails-mock.ts";
+import {
+  test,
+  expect,
+  secondLaunchEmbeddedState,
+  injectError,
+  clearError,
+  holdCall,
+  releaseCall,
+} from "./fixtures/wails-mock.ts";
 import type { Page } from "@playwright/test";
 
 const LOAD_TIMEOUT = 10_000;
@@ -57,6 +65,40 @@ function abac(page: Page) {
       }, name),
   };
 }
+
+type Binding = Record<string, (...args: unknown[]) => Promise<{ id: string }>>;
+
+/** Creates an entity through a mock binding and returns its generated ID. */
+async function createVia(page: Page, binding: string, req: Record<string, string>): Promise<string> {
+  return page.evaluate(
+    async ({ b, r }: { b: string; r: Record<string, string> }) => {
+      const go = (window as unknown as { go: { main: Record<string, Binding> } }).go;
+      return (await go.main[b]!.Create!(r)).id;
+    },
+    { b: binding, r: req },
+  );
+}
+
+const createRole = (page: Page, name: string) => createVia(page, "RoleBinding", { name });
+const createUser = (page: Page, username: string) => createVia(page, "UserBinding", { username });
+const createGroup = (page: Page, name: string) => createVia(page, "GroupBinding", { name });
+
+/** Opens another sheet in the same document, as a click in the list does. */
+async function selectSheet(page: Page, sheet: string): Promise<void> {
+  await page.evaluate((s: string) => {
+    window.location.hash = `#/access/policies?sheet=${s}`;
+  }, sheet);
+}
+
+const OTHER: PolicyWire = {
+  apiVersion: "abac.qrdb.io/v1",
+  kind: "Policy",
+  metadata: { name: "write-logs" },
+  spec: {
+    subjects: { roles: ["writer"] },
+    rules: [{ name: "write-all", effect: "allow", actions: ["write"], resources: ["/logs/**"] }],
+  },
+};
 
 const SEED: PolicyWire = {
   apiVersion: "abac.qrdb.io/v1",
@@ -96,6 +138,12 @@ test.describe("Access - Policies", () => {
 
   test("creates a deny policy that travels verbatim to the binding", async ({ page }) => {
     await navigateToPolicies(page);
+    // The evaluator matches subject IDs, never names: the form takes names
+    // and the stored policy carries the IDs they resolve to.
+    const auditorId = await createRole(page, "auditor");
+    const viewerId = await createRole(page, "viewer");
+    const userId = await createUser(page, "policy-subject");
+    const groupId = await createGroup(page, "ops");
     await page.getByTestId("policies-create").click();
     const sheet = page.getByTestId("policy-create-sheet");
     await expect(sheet).toBeVisible();
@@ -110,6 +158,8 @@ test.describe("Access - Policies", () => {
     await page.getByTestId("policy-description").fill("auditors never read secrets");
     await page.getByTestId("policy-priority").fill("10");
     await page.getByTestId("policy-roles").fill("auditor, viewer");
+    await page.getByTestId("policy-users").fill("policy-subject");
+    await page.getByTestId("policy-groups").fill("ops");
     await page.getByTestId("policy-effect").selectOption("deny");
     await page.getByTestId("policy-actions").fill("read");
     await page.getByTestId("policy-resources").fill("/secrets/**");
@@ -124,10 +174,80 @@ test.describe("Access - Policies", () => {
     expect(stored!.metadata.description).toBe("auditors never read secrets");
     expect(stored!.metadata.priority).toBe(10);
     expect(stored!.spec.enabled).toBeUndefined();
-    expect(stored!.spec.subjects).toEqual({ roles: ["auditor", "viewer"] });
+    expect(stored!.spec.subjects).toEqual({ roles: [auditorId, viewerId], users: [userId], groups: [groupId] });
     expect(stored!.spec.rules).toEqual([
       { name: "deny-secrets", effect: "deny", actions: ["read"], resources: ["/secrets/**"] },
     ]);
+  });
+
+  test("refuses a subject name that resolves to no role, user or group", async ({ page }) => {
+    await navigateToPolicies(page);
+    await createRole(page, "auditor");
+    await page.getByTestId("policies-create").click();
+    const sheet = page.getByTestId("policy-create-sheet");
+    await page.getByTestId("policy-name").fill("deny-ghosts");
+    await page.getByTestId("policy-roles").fill("auditor, ghost-role");
+    await page.getByTestId("policy-users").fill("ghost-user");
+    await page.getByTestId("policy-groups").fill("ghost-group");
+    await page.getByTestId("policy-actions").fill("read");
+    await page.getByTestId("policy-resources").fill("/secrets/**");
+    await page.getByTestId("policy-create-submit").click();
+
+    await expect(sheet.getByText("No role named ghost-role.", { exact: false })).toBeVisible({ timeout: 5_000 });
+    await expect(sheet.getByText("No user named ghost-user.", { exact: false })).toBeVisible();
+    await expect(sheet.getByText("No group named ghost-group.", { exact: false })).toBeVisible();
+    expect(await abac(page).get("deny-ghosts")).toBeNull();
+  });
+
+  test("a delayed failed update does not replace the policy selected since", async ({ page }) => {
+    await navigateToPolicies(page);
+    await abac(page).create(SEED);
+    await abac(page).create(OTHER);
+    await page.goto("/#/access/policies?sheet=policy-audit-read");
+    const sheet = page.getByTestId("policy-detail-sheet");
+    await expect(sheet.getByTestId("policy-rule")).toContainText("read-logs", { timeout: LOAD_TIMEOUT });
+
+    await holdCall(page, "ABACPolicyBinding.Update");
+    await injectError(page, "ABACPolicyBinding.Update", "store unavailable");
+    await sheet.getByRole("switch", { name: "Enabled" }).click();
+    await selectSheet(page, "policy-write-logs");
+    await expect(sheet.getByText("Policy write-logs")).toBeVisible();
+    await expect(sheet.getByTestId("policy-rule")).toContainText("write-all");
+
+    expect(await releaseCall(page, "ABACPolicyBinding.Update")).toBe(1);
+    await expect(page.getByText("Policy audit-read was not disabled: store unavailable.")).toBeVisible({ timeout: 5_000 });
+    // The panel still shows the selected policy, and its switch acts on it.
+    await expect(sheet.getByTestId("policy-rule")).toContainText("write-all");
+    await clearError(page, "ABACPolicyBinding.Update");
+    await sheet.getByRole("switch", { name: "Enabled" }).click();
+    await expect(page.getByText("Policy write-logs disabled")).toBeVisible();
+    expect((await abac(page).get("write-logs"))!.spec.enabled).toBe(false);
+    expect((await abac(page).get("audit-read"))!.spec.enabled).toBeUndefined();
+  });
+
+  test("a delayed successful update does not replace the policy selected since", async ({ page }) => {
+    await navigateToPolicies(page);
+    await abac(page).create(SEED);
+    await abac(page).create(OTHER);
+    await page.goto("/#/access/policies?sheet=policy-audit-read");
+    const sheet = page.getByTestId("policy-detail-sheet");
+    await expect(sheet.getByTestId("policy-rule")).toContainText("read-logs", { timeout: LOAD_TIMEOUT });
+
+    await holdCall(page, "ABACPolicyBinding.Update");
+    await sheet.getByRole("switch", { name: "Enabled" }).click();
+    await selectSheet(page, "policy-write-logs");
+    await expect(sheet.getByTestId("policy-rule")).toContainText("write-all");
+
+    // Hold the list reload too, so only the update's own assignment could
+    // put audit-read back in the panel.
+    await holdCall(page, "ABACPolicyBinding.List");
+    expect(await releaseCall(page, "ABACPolicyBinding.Update")).toBe(1);
+    await expect(page.getByText("Policy audit-read disabled")).toBeVisible({ timeout: 5_000 });
+    await expect(sheet.getByTestId("policy-rule")).toContainText("write-all");
+    await expect(sheet.getByRole("switch", { name: "Enabled" })).toBeChecked();
+    await releaseCall(page, "ABACPolicyBinding.List");
+    expect((await abac(page).get("audit-read"))!.spec.enabled).toBe(false);
+    expect((await abac(page).get("write-logs"))!.spec.enabled).toBeUndefined();
   });
 
   test("disables and re-enables a policy from its sheet", async ({ page }) => {
