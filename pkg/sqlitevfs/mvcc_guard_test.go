@@ -807,7 +807,9 @@ func TestGuardedMVCCRestorePreviewActions(t *testing.T) {
 		}
 	})
 
-	t.Run("a database absent at the target and now lists nothing", func(t *testing.T) {
+	// A sqlite/ name with no meta at the target or now holds no database:
+	// its keys are ordinary keys and pass through as planned.
+	t.Run("keys of a name with no database at the target or now pass through", func(t *testing.T) {
 		_, d, target := restoreFixture(t)
 		plan := &service.RestoreRevisionResult{Revision: target, Changes: []service.RestoreKeyChange{
 			{Key: "app/k"},
@@ -818,7 +820,7 @@ func TestGuardedMVCCRestorePreviewActions(t *testing.T) {
 		if err != nil {
 			t.Fatalf("dry run: %v", err)
 		}
-		if want := []service.RestoreKeyChange{{Key: "app/k"}}; !slices.Equal(preview.Changes, want) {
+		if want := plan.Changes; !slices.Equal(preview.Changes, want) {
 			t.Fatalf("preview = %+v, want %+v", preview.Changes, want)
 		}
 	})
