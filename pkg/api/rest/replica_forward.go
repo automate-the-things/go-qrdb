@@ -71,6 +71,8 @@ var hopByHopHeaders = map[string]bool{
 	forward.HeaderSignature: true,
 	headerForwardedBy:       true,
 	headerForwardHops:       true,
+	headerForwardRelease:    true,
+	headerForwardWire:       true,
 	"Content-Length":        true,
 }
 
@@ -175,6 +177,7 @@ func (f *restReplicaForwarder) forward(w http.ResponseWriter, r *http.Request, p
 		}
 		req.Header.Set(forward.HeaderAssertion, assertion)
 		req.Header.Set(forward.HeaderSignature, sig)
+		setForwardVersions(req.Header)
 		return req, nil
 	}
 
