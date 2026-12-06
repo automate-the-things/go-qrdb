@@ -795,6 +795,21 @@ func (v *vectorService) namespaceSearch(ctx context.Context, namespace string) (
 	}, nil
 }
 
+// engineIndexCount reads the number of vectors held by the engine-owned
+// index of namespace on the replica the apply host reads: the index that
+// namespaceSearch searches.
+func (v *vectorService) engineIndexCount(ctx context.Context, namespace string) (int64, error) {
+	answer, err := v.applyHost.SyncRead(ctx, v.applyShardID, VectorIndexStatsQuery{Namespace: hostNamespace(namespace)})
+	if err != nil {
+		return 0, translateVectorSealed(err)
+	}
+	stats, ok := answer.(VectorIndexStats)
+	if !ok {
+		return 0, &HostVectorAnswerError{Query: "vector index stats", Got: fmt.Sprintf("%T", answer)}
+	}
+	return stats.Count, nil
+}
+
 // =============================================================================
 // Tenant Validation Helpers
 // =============================================================================
@@ -2579,13 +2594,32 @@ func (v *vectorService) GetIndexStats(ctx context.Context, req *GetIndexStatsReq
 		return nil, vectorStorageError("find namespace", req.Namespace, 0, err)
 	}
 
-	v.indexMu.RLock()
-	index, exists := v.hnswIndexes[scoped]
-	v.indexMu.RUnlock()
-
 	var indexCount int64
 	var indexSizeBytes uint64
 	var memoryUsageBytes uint64
+
+	var index interfaces.HNSWIndex
+	exists := false
+	if v.applyHost != nil {
+		// Searches on an apply host run on the engine's index, which every
+		// replica updates as it applies: report that index, never this
+		// service's local cache, which no other replica's write reaches.
+		n, err := v.engineIndexCount(ctx, scoped)
+		if err != nil {
+			return nil, err
+		}
+		indexCount = n
+		if n > 0 {
+			const baseNodeOverhead = 8 + 8 + 24 + 48                       // 88 bytes
+			perNode := uint64(baseNodeOverhead) + uint64(info.Dimension)*4 //nolint:gosec // G115: Dimension is validated positive
+			indexSizeBytes = uint64(n) * perNode                           // #nosec G115 -- n > 0
+			memoryUsageBytes = indexSizeBytes + (indexSizeBytes / 5)
+		}
+	} else {
+		v.indexMu.RLock()
+		index, exists = v.hnswIndexes[scoped]
+		v.indexMu.RUnlock()
+	}
 
 	if exists {
 		indexCount = index.Count()

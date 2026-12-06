@@ -322,6 +322,16 @@ func (e *KVEngine) Lookup(_ context.Context, query interface{}) (interface{}, er
 		}
 		return results, nil
 
+	case service.VectorIndexStatsQuery:
+		if e.indexMgr == nil {
+			return nil, &InvalidQueryError{Reason: "vector index not configured"}
+		}
+		n, err := e.indexMgr.Count(q.Namespace)
+		if err != nil {
+			return nil, err
+		}
+		return service.VectorIndexStats{Count: n}, nil
+
 	case service.VectorRebuildQuery:
 		if e.indexMgr == nil {
 			return nil, &InvalidQueryError{Reason: "vector index not configured"}

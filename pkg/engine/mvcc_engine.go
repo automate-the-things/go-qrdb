@@ -975,6 +975,21 @@ func (e *MVCCEngine) LookupAt(_ context.Context, r storage.Reader, rev int64, qu
 		}
 		return results, nil
 
+	case service.VectorIndexStatsQuery:
+		if e.indexMgr == nil {
+			return nil, &InvalidQueryError{Reason: "vector index not configured"}
+		}
+		n, err := e.indexMgr.Count(q.Namespace)
+		if err != nil {
+			return nil, err
+		}
+		// As for a search: admit the in-memory answer through the store's
+		// seal gate, so a sealed store never reports its cached index.
+		if _, err := readNamespaceRecord(r, q.Namespace); err != nil {
+			return nil, err
+		}
+		return service.VectorIndexStats{Count: n}, nil
+
 	case service.VectorRebuildQuery:
 		if e.indexMgr == nil {
 			return nil, &InvalidQueryError{Reason: "vector index not configured"}

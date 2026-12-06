@@ -287,6 +287,22 @@ func (m *VectorIndexManager) Search(namespace string, query []float32, k int) ([
 	return hits, nil
 }
 
+// Count returns the number of vectors namespace's index holds, under the
+// same readiness rules as Search: the index that answers searches is the
+// one whose size is reported.
+func (m *VectorIndexManager) Count(namespace string) (int64, error) {
+	ns := m.get(namespace)
+	if ns == nil {
+		return 0, &vector.NamespaceNotFoundError{Namespace: namespace}
+	}
+	ns.mu.RLock()
+	defer ns.mu.RUnlock()
+	if ns.state != vectorIndexReady || ns.live == nil {
+		return 0, &service.VectorIndexWarmingError{Namespace: namespace}
+	}
+	return ns.live.Count(), nil
+}
+
 // Warm populates the index manager from every namespace record in stg: for
 // each, it tries a checkpoint and falls back to a full rebuild from the
 // vector records (docs/vectors/engineering.md "Open"). Call once, before
