@@ -1162,28 +1162,6 @@ func TestSystemShardAuditResolver_NonStrictTenantAppendOnASystemRouteSucceeds(t 
 	}
 }
 
-// TestSystemShardAuditResolver_PrefixTenantAppendUnderAStrictFloorSucceeds
-// pins that the isolation policy governs isolated tenants only: a prefix
-// tenant (and a tenant without metadata, served as one) is never strict under
-// the cluster floor, so its audit record lands on the system shard's chain.
-func TestSystemShardAuditResolver_PrefixTenantAppendUnderAStrictFloorSucceeds(t *testing.T) {
-	ctx := context.Background()
-	for _, tenantID := range []string{"acme", "ghost"} {
-		t.Run(tenantID, func(t *testing.T) {
-			system := newChainShard(3, auditActive())
-			homes, homeCmds := homeShard()
-			r := NewSystemShardAuditResolver(system.host, 1, barrierTenantLookup("", tenant.ClusterIsolationPolicyStrict))
-			r.SetHomeGroupSource(homes, newMemRouteStore())
-			if err := NewReplicatedLogger(r).Emit(ctx, audit.AuditEvent{TenantID: tenantID, Action: "tenants:read:cross"}); err != nil {
-				t.Fatalf("Emit: %v", err)
-			}
-			if len(*system.cmds) != 1 || len(*homeCmds) != 0 {
-				t.Fatalf("proposals: system %d, home %d; want the event on the system shard's chain", len(*system.cmds), len(*homeCmds))
-			}
-		})
-	}
-}
-
 // Without a home group (standalone) a barrier tenant's appends can only go
 // to the system shard, under the node key: a strict one gets none there
 // (decision S9), whether or not its chain has records yet; reads stay

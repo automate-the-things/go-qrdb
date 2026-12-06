@@ -610,7 +610,7 @@ func (r *SystemShardAuditResolver) refuseStrictSystemAppend(ctx context.Context,
 	info, err := r.isolation.GetTenant(ctx, tenantID)
 	if errors.Is(err, tenant.ErrTenantNotFound) {
 		// A tenant without metadata is served as a logical-prefix
-		// tenant, which the isolation policy does not govern.
+		// tenant: its own policy is unset and the floor governs it.
 		info, err = &tenant.TenantInfo{}, nil
 	}
 	if err != nil {
@@ -771,14 +771,8 @@ func recordedAuditRoute(tenantID string, recorded []byte) (string, error) {
 
 // strictPolicy reports whether info's effective isolation policy is strict:
 // its own policy, or the cluster floor when the isolation lookup reads one
-// (tenant.ClusterIsolationPolicyReader). A prefix tenant is never strict.
+// (tenant.ClusterIsolationPolicyReader).
 func (r *SystemShardAuditResolver) strictPolicy(ctx context.Context, info *tenant.TenantInfo) (bool, error) {
-	// The policy governs isolated tenants only: a prefix tenant shares the
-	// system store and is never strict, whatever the floor, as the
-	// cross-tenant read check (decideOperatorIdentityAccess) also rules.
-	if info.EffectiveIsolationType() == tenant.IsolationPrefix {
-		return false, nil
-	}
 	var floor tenant.ClusterIsolationPolicy
 	if reader, ok := r.isolation.(tenant.ClusterIsolationPolicyReader); ok {
 		var err error
