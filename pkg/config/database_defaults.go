@@ -23,7 +23,7 @@ type DatabaseRaftDefaults struct {
 	// ClusterMode is the default cluster mode: none, local or distributed.
 	ClusterMode string `yaml:"clusterMode,omitempty" json:"clusterMode,omitempty"`
 	// StateStorage is the default state storage of the database's group:
-	// pebble, file or memory. Empty selects pebble.
+	// pebble or memory. Empty selects pebble.
 	StateStorage string `yaml:"state_storage,omitempty" json:"state_storage,omitempty"`
 }
 
@@ -49,10 +49,12 @@ var validDefaultClusterModes = map[string]struct{}{
 	"distributed": {},
 }
 
-// validDefaultStateStorages are the accepted database_defaults.raft.state_storage values.
+// validDefaultStateStorages are the accepted database_defaults.raft.state_storage
+// values: the stores a database Raft group's state machine runs over (OD-8,
+// ruled A). No file-backed data-plane state machine exists, so `file` is
+// refused when the node starts, as a create naming it is.
 var validDefaultStateStorages = map[string]struct{}{
 	"pebble": {},
-	"file":   {},
 	"memory": {},
 }
 
@@ -79,7 +81,7 @@ func (d DatabaseDefaults) Validate() error {
 	if d.Raft.StateStorage != "" {
 		if _, ok := validDefaultStateStorages[d.Raft.StateStorage]; !ok {
 			return &DatabaseDefaultsError{Field: "database_defaults.raft.state_storage", Value: d.Raft.StateStorage,
-				Message: "must be one of: pebble, file, memory"}
+				Message: "must be one of: pebble, memory"}
 		}
 	}
 	return nil

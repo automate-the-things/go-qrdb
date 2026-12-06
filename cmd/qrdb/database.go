@@ -96,7 +96,7 @@ func newDatabaseCreateCmd() *cobra.Command {
 	cmd.Flags().StringVar(&dataDir, "data-dir", "", "Dedicated data directory for this database (required for a real per-database encryption barrier)")
 	cmd.Flags().IntVar(&replicas, "replicas", 0, "Replication factor for a dedicated-raft database (raft backend only; defaults to 1)")
 	cmd.Flags().StringVar(&clusterMode, "cluster-mode", "", "Raft cluster topology for a dedicated-raft database (local, distributed; raft backend only, defaults to local)")
-	cmd.Flags().StringVar(&stateStorage, "state-storage", "", "Storage of the Raft group state (pebble, file, memory); defaults to the node's database_defaults, and create records the resolved value")
+	cmd.Flags().StringVar(&stateStorage, "state-storage", "", "Storage of the Raft group state (pebble, memory); defaults to the node's database_defaults, and create records the resolved value")
 	applyEtcd := addDatabaseCreateEtcdFlags(cmd)
 
 	cmd.Flags().BoolVar(&barrierEnabled, "barrier-enabled", false, "Enable a per-database encryption barrier (requires a dedicated store)")
