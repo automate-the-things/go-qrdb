@@ -242,7 +242,11 @@ func (s *MVCCStateMachine) Open(_ context.Context, initialDir string, _ <-chan s
 	// The engine attaches its history replayer to the hub when it is built;
 	// an Open that fails after that closes the database the replayer reads,
 	// so a failed Open leaves the hub without history (start-revision
-	// watches fail closed) rather than replaying over a closed store.
+	// watches fail closed) rather than replaying over a closed store. A
+	// failed Open closes the database through the storage, under its gate,
+	// so a replay already reading gets storage.ClosedError, not a panic
+	// (#2022); the storage's Close unregisters the seal watch's lease again,
+	// which is a no-op after closeSeals.
 	opened := false
 	defer func() {
 		if !opened && s.hub != nil {
@@ -282,7 +286,7 @@ func (s *MVCCStateMachine) Open(_ context.Context, initialDir string, _ <-chan s
 		ts, tsErr := timeseries.New(s.storage)
 		if tsErr != nil {
 			closeSeals(seals)
-			_ = db.Close()
+			_ = s.storage.Close()
 			s.db = nil
 			s.storage = nil
 			return 0, &OpenError{Dir: initialDir, Err: tsErr}
@@ -302,7 +306,7 @@ func (s *MVCCStateMachine) Open(_ context.Context, initialDir string, _ <-chan s
 	}
 	if err != nil {
 		closeSeals(seals)
-		_ = db.Close()
+		_ = s.storage.Close()
 		s.db = nil
 		s.storage = nil
 		return 0, &OpenError{Dir: initialDir, Err: err}
@@ -313,7 +317,7 @@ func (s *MVCCStateMachine) Open(_ context.Context, initialDir string, _ <-chan s
 	if err != nil {
 		_ = e.Close(context.Background())
 		closeSeals(seals)
-		_ = db.Close()
+		_ = s.storage.Close()
 		s.db = nil
 		s.storage = nil
 		s.engine = nil
@@ -326,7 +330,7 @@ func (s *MVCCStateMachine) Open(_ context.Context, initialDir string, _ <-chan s
 	if err := s.publishView(nil); err != nil {
 		_ = e.Close(context.Background())
 		closeSeals(seals)
-		_ = db.Close()
+		_ = s.storage.Close()
 		s.db = nil
 		s.storage = nil
 		s.engine = nil
@@ -1112,13 +1116,23 @@ func (s *MVCCStateMachine) Close(ctx context.Context) error {
 	}
 	s.scans.Wait()
 
+	// A start-revision watch opened from here on fails closed rather than
+	// replaying over a store being closed (#2022).
+	if s.hub != nil {
+		s.hub.SetHistory(nil)
+	}
+
 	if s.engine != nil {
 		_ = s.engine.Close(ctx)
 		s.engine = nil
 	}
 
-	s.seals.Close()
-	err := s.db.Close()
+	// A watch replay that loaded the history before the detach reads the
+	// revision index outside s.mu. The database closes through the storage,
+	// under its gate, so such a read waits for the close and then gets
+	// storage.ClosedError instead of reaching a closed Pebble (which panics).
+	// The storage's Close also closes the seal watch it was built with.
+	err := s.storage.Close()
 	s.db = nil
 	s.storage = nil
 	return err
