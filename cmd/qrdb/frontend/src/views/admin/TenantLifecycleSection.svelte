@@ -86,9 +86,43 @@
     return s === "active" || s === "suspended" || s === "disabled" ? s : "unset";
   }
 
+  /**
+   * A Shamir tenant barrier the page cannot seal: TenantService.TenantBarrierSeal
+   * refuses it (ErrShamirBarrierRequiresQuorum), and only a quorum of its share
+   * holders with op=seal seals it. The page says how, as the unseal flow does.
+   */
+  let quorum = $state<{ tenantId: string; threshold: number; total: number } | null>(null);
+  /** The tenant whose barrier strategy is being read before a seal. */
+  let checking = $state<string | null>(null);
+
   function ask(kind: Action["kind"], tenant: TenantInfo): void {
+    quorum = null;
     pending = { kind, tenant };
     confirmOpen = true;
+  }
+
+  /**
+   * Seal asks the barrier's strategy first: a Shamir barrier is sealed by its
+   * holders, so the page gives their instructions instead of offering an
+   * operation the server always refuses. If the strategy cannot be read the
+   * confirmation opens and the server's answer is shown.
+   */
+  async function askSeal(tenant: TenantInfo): Promise<void> {
+    quorum = null;
+    checking = tenant.id;
+    try {
+      const status = await client.tenants.barrierStatus(tenant.id);
+      if (status.strategy === "shamir") {
+        quorum = { tenantId: tenant.id, threshold: status.shamirThreshold ?? 0, total: status.shamirTotal ?? 0 };
+        outcome = null;
+        return;
+      }
+    } catch {
+      // Fall through: the seal's own refusal names the reason and the remedy.
+    } finally {
+      checking = null;
+    }
+    ask("seal", tenant);
   }
 
   /** What the confirmation says will happen. */
@@ -109,7 +143,7 @@
   /** How to fix a refused action, after the server's reason. */
   function remedy(a: Action): string {
     if (a.kind === "seal") {
-      return "A barrier must be initialized before it can be sealed: initialize it under Barrier management, check that you may seal tenant barriers, then retry";
+      return `If the barrier is not initialized, initialize it under Barrier management; if it is held by share holders, a quorum of them seals it (qrdb tenant barrier-quorum submit --op seal --tenant-id ${a.tenant.id}); otherwise check that you may seal tenant barriers, then retry`;
     }
     return `Check that you may set tenant status and that ${a.tenant.id} can move from ${statusOf(a.tenant) === "unset" ? "no status" : statusOf(a.tenant)} to ${a.kind}, then retry`;
   }
@@ -163,6 +197,23 @@
     </p>
   {/if}
 
+  {#if quorum !== null}
+    <!-- A Shamir barrier is sealed by a quorum of its holders; their keys never enter this page. -->
+    <div role="status" class="flex flex-col gap-2 text-sm text-bone" data-testid="tenant-seal-quorum">
+      <p>
+        Tenant {quorum.tenantId}'s barrier is held by its share holders: {quorum.threshold} of {quorum.total}
+        must submit to seal it. Each holder submits from the qrdb CLI
+        (<span class="font-mono">qrdb tenant barrier-quorum submit --op seal --tenant-id {quorum.tenantId}</span>)
+        or the desktop app.
+      </p>
+      <div>
+        <Button size="sm" variant="ghost" onclick={() => (quorum = null)} data-testid="tenant-seal-quorum-close"
+          >Close</Button
+        >
+      </div>
+    </div>
+  {/if}
+
   <!-- A list, not a second table: the tenant table above stays the page's one list of tenants. -->
   <ul aria-label="Tenant status" class="flex flex-col divide-y divide-pewter" data-testid="tenant-lifecycle-list">
     {#each tenants as t (t.id)}
@@ -187,7 +238,8 @@
             variant="ghost"
             icon={Lock}
             aria-label="Seal tenant {t.id}'s barrier"
-            onclick={() => ask("seal", t)}
+            disabled={checking === t.id}
+            onclick={() => void askSeal(t)}
             data-testid="tenant-seal-btn-{t.id}">Seal barrier</Button
           >
         </div>
