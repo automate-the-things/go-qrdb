@@ -335,10 +335,15 @@ func handleSystemMigration(
 			slog.Error("service node stop during migration failed", slog.Any("error", cerr))
 		}
 	}
-	// Close the databases to release the locks on their own stores.
+	// Close the databases to release the locks on their own stores. A close
+	// that fails leaves no verified, quiescent source: the teardown below
+	// still runs, but nothing is staged or swapped, and the error goes to
+	// the migration request.
+	var closeErr error
 	if databases.close != nil {
 		if cerr := databases.close(); cerr != nil {
 			slog.Error("database close during migration failed", slog.Any("error", cerr))
+			closeErr = &SystemMigrationDatabaseCloseError{Err: cerr}
 		}
 	}
 	// Release locks on the system host's stores: dedicated-db raft shards and
@@ -356,6 +361,13 @@ func handleSystemMigration(
 	}
 	if host != nil {
 		_ = shutdownNode(host)
+	}
+	if closeErr != nil {
+		seal.DestroyCredentials(req.opts.Credentials)
+		req.done <- closeErr
+		slog.Error("system encryption migration refused before staging; daemon will exit (restart to serve again)",
+			slog.Any("error", closeErr))
+		return false, closeErr
 	}
 
 	// The stores wrapped by the system barrier OUTSIDE the Raft WAL. Every one

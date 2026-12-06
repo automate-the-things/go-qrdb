@@ -551,6 +551,23 @@ func (e *SystemMigrationSealDisabledError) Error() string {
 // re-encrypt or reopen. Databases names each as "<tenant>/<name>". Drop them,
 // or move their data to a persistent backend, and request the migration
 // again. Nothing was quiesced or closed.
+// SystemMigrationDatabaseCloseError refuses a system encryption migration
+// whose quiesce failed to close the databases: a flush or close error
+// leaves no verified, quiescent source to copy, so nothing is staged,
+// re-encrypted or swapped. The node's stores are left under the old key;
+// restart the daemon and request the migration again.
+type SystemMigrationDatabaseCloseError struct {
+	Err error
+}
+
+// Error returns a human-readable description.
+func (e *SystemMigrationDatabaseCloseError) Error() string {
+	return "qrdbd: cannot enable encryption: closing the databases for the migration failed: " + e.Err.Error()
+}
+
+// Unwrap returns the close error.
+func (e *SystemMigrationDatabaseCloseError) Unwrap() error { return e.Err }
+
 type SystemMigrationMemoryDatabasesError struct {
 	Databases []string
 }
