@@ -62,8 +62,9 @@ func startStandaloneModeNode(t *testing.T, backend string) *multiProtoNode {
 
 // startStandaloneModeNodeWithConfig is startStandaloneModeNode with
 // extraYAML appended to the node's configuration file, for a test whose
-// subject is a top-level configuration section.
-func startStandaloneModeNodeWithConfig(t *testing.T, backend, extraYAML string) *multiProtoNode {
+// subject is a top-level configuration section, and extraArgs appended to
+// its start flags.
+func startStandaloneModeNodeWithConfig(t *testing.T, backend, extraYAML string, extraArgs ...string) *multiProtoNode {
 	t.Helper()
 
 	bin := buildBinary(t)
@@ -103,6 +104,7 @@ func startStandaloneModeNodeWithConfig(t *testing.T, backend, extraYAML string) 
 		"--enable-mcp", "--mcp-port", fmt.Sprintf("%d", mcpPort),
 		"--enable-unix", "--unix-socket-path", unixSocket,
 	}
+	args = append(args, extraArgs...)
 	args = append(args, ca.tlsFlags(t)...)
 
 	proc := startNode(t, bin, args, fmt.Sprintf("[standalone backend=%s] ", backend))
@@ -214,12 +216,14 @@ func TestStandaloneMode_StandardOpsAndRefusals_PerProtocol(t *testing.T) {
 				t.Error("core kv/batch/index must be true in standalone")
 			}
 			for name, v := range map[string]bool{
-				"cluster": caps.Cluster,
-				"backup":  caps.Backup, "rebalance": caps.Rebalance,
+				"cluster": caps.Cluster, "rebalance": caps.Rebalance,
 			} {
 				if v {
 					t.Errorf("capabilities %s = true, want false (raft-only)", name)
 				}
+			}
+			if !caps.Backup {
+				t.Error("capabilities backup = false, want true (a standalone node serves backup, go-qrdb#1777)")
 			}
 			for name, v := range map[string]bool{
 				"mvcc": caps.MVCC, "watch": caps.Watch, "lease": caps.Lease, "lock": caps.Lock,

@@ -55,6 +55,8 @@ func (t *Transport) CreateBackup(ctx context.Context, req *transport.BackupReque
 		KeyRef:        req.KeyRef,
 		Metadata:      req.Metadata,
 		ShardIDs:      req.ShardIDs,
+		Tenants:       req.Tenants,
+		Databases:     req.Databases,
 	}
 	info, err := t.backupSvc.CreateBackup(ctx, opts)
 	if err != nil {
@@ -146,6 +148,8 @@ func (t *Transport) RestoreBackup(ctx context.Context, req *transport.RestoreReq
 	opts := service.RestoreOptions{
 		BackupID:         req.BackupID,
 		TargetShards:     req.TargetShards,
+		Tenants:          req.Tenants,
+		Databases:        req.Databases,
 		ValidateFirst:    req.ValidateFirst,
 		DecryptionKeyRef: req.DecryptionKeyRef,
 		AllowPlaintext:   req.AllowPlaintext,

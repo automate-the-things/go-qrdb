@@ -1,0 +1,708 @@
+package server
+
+import (
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"sort"
+	"sync"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/index"
+	"github.com/jeremyhahn/go-qrdb/pkg/mvcc"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
+	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
+)
+
+// BackupFencer holds a store's writes for a backup cut: Fence drains the
+// in-flight writes and refuses new ones until the returned release runs.
+// backend.LocalBackend is one.
+type BackupFencer interface {
+	Fence(ctx context.Context) (func(), error)
+}
+
+// StandaloneUnits is a standalone node's backup units: the system store and
+// every tenant's home store, each attached once the boot has built it. Both
+// qrdbd and the embedded SDK node compose their backup service over its
+// Provider, so a standalone backup captures the same units either way. The
+// sources are resolved per backup and restore, so a unit attached after the
+// backup service was built is still captured.
+type StandaloneUnits struct {
+	mu        sync.RWMutex
+	system    storage.Storage
+	fencer    BackupFencer
+	databases []string
+	// listDatabases, once attached, is the system unit's live database
+	// list; until then the unit holds the databases it was built with.
+	listDatabases func(ctx context.Context, tenantID string) ([]string, error)
+	// listDedicated, once attached, lists a tenant's databases served from
+	// their own dedicated local store: no unit carries those stores, so a
+	// capture or restore covering one is refused by name.
+	listDedicated func(ctx context.Context, tenantID string) ([]string, error)
+	// listVectors, once attached, lists a tenant's namespaces in the
+	// node's vector store, which no unit carries.
+	listVectors func(ctx context.Context, tenantID string) ([]string, error)
+	// openDatabase, once attached, opens a database a database-selective
+	// restore wrote back, from its restored catalog record.
+	openDatabase func(ctx context.Context, tenantID, name string) error
+	barriers     *seal.BarrierRegistry
+	hosts        *TenantHostRegistry
+	// records is the tenant catalog each tenant unit carries its record
+	// from and restores it into; nil until AttachCatalog.
+	records TenantCatalogRecords
+	// isolation, when the catalog provides it, tells a strict-isolation
+	// tenant apart: its unit is held under its own barrier key (DS-11434).
+	isolation TenantIsolationLookup
+	// inventory, when the catalog provides it, is the durable tenant list
+	// a full backup covers (TenantCatalogInventory).
+	inventory TenantCatalogInventory
+	// restoring holds the tenants a boot restore brings back: absent from
+	// the node when the restore began, so each is a tenant the restore
+	// creates (and discards on failure) even when the restored system
+	// unit's catalog has re-registered its barrier since.
+	restoring map[string]bool
+	// serial is shared by every provider built over these units, so a
+	// capture and a restore never interleave whichever provider runs them.
+	serial sync.Mutex
+}
+
+// NewStandaloneUnits returns the units of a standalone node whose system
+// unit holds databases until AttachDatabases supplies the live list.
+func NewStandaloneUnits(databases []string) *StandaloneUnits {
+	return &StandaloneUnits{databases: append([]string(nil), databases...)}
+}
+
+// AttachSystem attaches the system store and the fence that holds its
+// writes for a backup cut. A data-plane recycle attaches the rebuilt store.
+func (u *StandaloneUnits) AttachSystem(stg storage.Storage, fencer BackupFencer) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.system, u.fencer = stg, fencer
+}
+
+// AttachDatabases attaches the live database list of every unit.
+func (u *StandaloneUnits) AttachDatabases(list func(ctx context.Context, tenantID string) ([]string, error)) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.listDatabases = list
+}
+
+// SystemDatabaseLister lists a tenant's databases from the database
+// service: the default database and every database the catalog records.
+func SystemDatabaseLister(dbs service.DatabaseServicer) func(ctx context.Context, tenantID string) ([]string, error) {
+	return func(ctx context.Context, tenantID string) ([]string, error) {
+		infos, err := dbs.ListForTenant(tenant.WithTenantID(ctx, tenantID))
+		if err != nil {
+			return nil, err
+		}
+		seen := map[string]bool{tenant.DefaultDatabase: true}
+		out := []string{tenant.DefaultDatabase}
+		for _, info := range infos {
+			if !seen[info.Name] {
+				seen[info.Name] = true
+				out = append(out, info.Name)
+			}
+		}
+		sort.Strings(out)
+		return out, nil
+	}
+}
+
+// AttachDedicated attaches the lister of each tenant's databases on
+// dedicated local stores (DedicatedDatabaseLister); the system and tenant
+// units refuse a capture or restore whose selection covers one.
+func (u *StandaloneUnits) AttachDedicated(list func(ctx context.Context, tenantID string) ([]string, error)) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.listDedicated = list
+}
+
+// AttachVectors attaches the lister of each tenant's namespaces in the
+// node's vector store (VectorNamespaceLister): the units do not carry
+// that store, so a capture of a whole unit holding one is refused.
+func (u *StandaloneUnits) AttachVectors(list func(ctx context.Context, tenantID string) ([]string, error)) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.listVectors = list
+}
+
+// VectorNamespaceLister lists a tenant's namespaces in the node's vector
+// store through svc, for AttachVectors. A nil svc lists none.
+func VectorNamespaceLister(svc service.VectorService) func(ctx context.Context, tenantID string) ([]string, error) {
+	return func(ctx context.Context, tenantID string) ([]string, error) {
+		if svc == nil {
+			return nil, nil
+		}
+		resp, err := svc.ListNamespaces(tenant.WithTenantID(ctx, tenantID), &service.ListNamespacesRequest{Limit: 1})
+		if err != nil {
+			return nil, err
+		}
+		names := make([]string, 0, len(resp.Namespaces))
+		for _, ns := range resp.Namespaces {
+			names = append(names, ns.Namespace)
+		}
+		return names, nil
+	}
+}
+
+// DedicatedDatabaseLister lists a tenant's databases served from their own
+// dedicated local store (barrier enabled, non-raft backend, data directory
+// set: the databases resolveDedicatedDatabaseBarrier serves), sorted.
+func DedicatedDatabaseLister(dbs service.DatabaseServicer) func(ctx context.Context, tenantID string) ([]string, error) {
+	return func(ctx context.Context, tenantID string) ([]string, error) {
+		infos, err := dbs.ListForTenant(tenant.WithTenantID(ctx, tenantID))
+		if err != nil {
+			return nil, err
+		}
+		var out []string
+		for _, info := range infos {
+			cfg := database.DatabaseConfig{Backend: info.Backend, DataDir: info.DataDir, Barrier: info.Barrier}
+			if servesFromNodeLocalStore(&cfg) {
+				out = append(out, info.Name)
+			}
+		}
+		sort.Strings(out)
+		return out, nil
+	}
+}
+
+// AttachOpener attaches what opens a database a database-selective restore
+// wrote back (ManagerDatabaseOpener), so the node serves it at once.
+func (u *StandaloneUnits) AttachOpener(open func(ctx context.Context, tenantID, name string) error) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.openDatabase = open
+}
+
+// ManagerDatabaseOpener is the opener AttachOpener takes over the node's
+// database manager: it opens a database from its catalog record, so the
+// node's resolvers serve a database a restore has just written back.
+func ManagerDatabaseOpener(m *database.Manager) func(ctx context.Context, tenantID, name string) error {
+	return func(ctx context.Context, tenantID, name string) error {
+		_, err := m.Open(ctx, tenantID, name)
+		return err
+	}
+}
+
+// AttachTenants attaches the tenant barriers and the tenant home hosts, so
+// every tenant is a unit.
+func (u *StandaloneUnits) AttachTenants(barriers *seal.BarrierRegistry, hosts *TenantHostRegistry) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.barriers, u.hosts = barriers, hosts
+}
+
+// AttachCatalog attaches the tenant catalog: from then on a tenant unit
+// captures its tenant's record and a restore of it puts the record back, so
+// a tenant restored onto a node that did not hold it is a tenant the node
+// serves, not only a home store (#1777).
+func (u *StandaloneUnits) AttachCatalog(records TenantCatalogRecords) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.records = records
+	u.isolation, _ = records.(TenantIsolationLookup)
+	u.inventory, _ = records.(TenantCatalogInventory)
+}
+
+// TenantCatalogInventory lists the durable tenant catalog: the inventory a
+// full backup covers. A prefix tenant has no barrier, and an isolated
+// tenant whose pool did not open this boot has no registered barrier, so
+// the barrier registry alone is not the node's tenant set (#1777).
+type TenantCatalogInventory interface {
+	ListTenants(ctx context.Context) ([]tenant.TenantInfo, error)
+}
+
+// The standalone tenant service is the catalog AttachCatalog takes; it must
+// stay a TenantCatalogInventory, or a full backup would miss tenants.
+var _ TenantCatalogInventory = (*tenant.TenantService)(nil)
+
+// tenantInventory is the node's tenant set for Sources: every registered
+// barrier tenant and every tenant in the durable catalog except those a
+// boot restore brings back (absent from preexisting), with the prefix
+// tenants among them, and the namespace prefixes of all of them, which
+// the system unit leaves to their units. A catalogued isolated tenant
+// whose barrier is not registered, or whose store this node refuses, is
+// an error: a backup without its data would not be a full one.
+func tenantInventory(ctx context.Context, barriers *seal.BarrierRegistry, inventory TenantCatalogInventory, preexisting map[string]bool, create []service.BackupUnit) (existing []string, prefix map[string]bool, exclude [][]byte, err error) {
+	prefix = map[string]bool{}
+	seen := map[string]bool{}
+	owned := map[string]bool{}
+	own := func(id string) {
+		if !owned[id] {
+			owned[id] = true
+			exclude = append(exclude, TenantStorePrefixes(id)...)
+		}
+	}
+	for _, id := range barriers.ListTenants() {
+		if id == tenantid.System {
+			continue
+		}
+		own(id)
+		if preexisting != nil && !preexisting[id] {
+			// Registered by the restored system unit's catalog during
+			// this boot restore: the restore creates it.
+			continue
+		}
+		seen[id] = true
+		existing = append(existing, id)
+	}
+	if inventory != nil {
+		infos, lerr := inventory.ListTenants(ctx)
+		if lerr != nil {
+			return nil, nil, nil, &TenantHostError{TenantID: tenantid.System, Op: "list tenants", Err: lerr}
+		}
+		for i := range infos {
+			info := &infos[i]
+			if info.ID == "" || info.ID == tenantid.System {
+				continue
+			}
+			isPrefix := info.EffectiveIsolationType() == tenant.IsolationPrefix
+			own(info.ID)
+			if isPrefix {
+				prefix[info.ID] = true
+				exclude = append(exclude, PrefixTenantCatalogPrefix(info.ID))
+			}
+			if seen[info.ID] || (preexisting != nil && !preexisting[info.ID]) {
+				continue
+			}
+			if info.Refusal != nil {
+				return nil, nil, nil, &TenantHostError{TenantID: info.ID, Op: "catalog", Err: info.Refusal}
+			}
+			if !isPrefix {
+				// Isolated, catalogued, and no barrier registered: its
+				// pool or barrier did not come up on this boot.
+				return nil, nil, nil, &TenantHostError{TenantID: info.ID, Op: "barrier", Err: ErrTenantHostUnavailable}
+			}
+			seen[info.ID] = true
+			existing = append(existing, info.ID)
+		}
+	}
+	// A tenant a restore creates takes the isolation its backed-up record
+	// names: a prefix tenant gets no barrier.
+	for _, c := range create {
+		if c.Kind != service.BackupUnitTenant || seen[c.TenantID] {
+			continue
+		}
+		var info tenant.TenantInfo
+		if json.Unmarshal(c.Record, &info) == nil && info.ID == c.TenantID && info.EffectiveIsolationType() == tenant.IsolationPrefix {
+			prefix[c.TenantID] = true
+		}
+	}
+	sort.Strings(existing)
+	return existing, prefix, exclude, nil
+}
+
+// TenantIsolationLookup resolves a tenant's effective isolation policy:
+// the tenant's own policy over the cluster floor. The standalone tenant
+// service implements it; AttachCatalog picks it up from the catalog.
+type TenantIsolationLookup interface {
+	GetTenant(ctx context.Context, tenantID string) (*tenant.TenantInfo, error)
+	ClusterIsolationPolicy(ctx context.Context) (tenant.ClusterIsolationPolicy, error)
+}
+
+// The standalone composition's tenant service must stay a
+// TenantIsolationLookup, or no tenant would be told apart as strict.
+var _ TenantIsolationLookup = (*tenant.TenantService)(nil)
+
+// TenantKey returns a strict-isolation tenant's backup unit key: its tenant
+// barrier, which wraps and unwraps a unit DEK so the operator's keywrap key
+// never holds it (DS-11434). A tenant that is not strict, or one this node
+// has no record of, has no key (nil). A strict tenant whose barrier is
+// absent or sealed is a *service.BackupTenantKeyUnavailableError: the tenant
+// unseals it first.
+func (u *StandaloneUnits) TenantKey(ctx context.Context, tenantID string) (*service.TenantUnitKey, error) {
+	u.mu.RLock()
+	iso, barriers := u.isolation, u.barriers
+	u.mu.RUnlock()
+	if iso == nil {
+		return nil, nil
+	}
+	info, err := iso.GetTenant(ctx, tenantID)
+	if errors.Is(err, tenant.ErrTenantNotFound) || (err == nil && info == nil) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	floor, err := iso.ClusterIsolationPolicy(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if tenant.EffectiveIsolationPolicy(floor, info.IsolationPolicy) != tenant.ClusterIsolationPolicyStrict {
+		return nil, nil
+	}
+	if barriers == nil {
+		return nil, &service.BackupTenantKeyUnavailableError{TenantID: tenantID, Err: errors.New("no tenant barrier registry")}
+	}
+	tb, err := barriers.Tenant(tenantID)
+	if err != nil {
+		return nil, &service.BackupTenantKeyUnavailableError{TenantID: tenantID, Err: err}
+	}
+	if tb.IsSealed() {
+		return nil, &service.BackupTenantKeyUnavailableError{TenantID: tenantID, Err: errors.New("the tenant's barrier is sealed")}
+	}
+	b := tb.Barrier()
+	return &service.TenantUnitKey{
+		KeyID:  tenantID + "/" + string(tb.Status().Strategy),
+		Wrap:   b.Encrypt,
+		Unwrap: b.Decrypt,
+	}, nil
+}
+
+// ClaimCheck refuses, with *service.RestoreTargetNotEmptyError, a tenant
+// unit a restore would create whose id the node already claims: a
+// registered barrier, a catalog record (other than the one a boot
+// restore's own system phase imported) or records in the shared store
+// under the tenant's namespace. A restore's preflight runs it for every
+// unit it would create, so a collision on the second unit refuses the
+// restore before the first is imported.
+func (u *StandaloneUnits) ClaimCheck(ctx context.Context, unit service.BackupUnit) error {
+	u.mu.RLock()
+	system, barriers, records := u.system, u.barriers, u.records
+	var preexisting map[string]bool
+	if u.restoring != nil {
+		preexisting = make(map[string]bool, len(u.restoring))
+		for id := range u.restoring {
+			preexisting[id] = true
+		}
+	}
+	u.mu.RUnlock()
+	hooks := TenantUnitHooks{Records: records}
+	if system != nil {
+		hooks.SharedStore = system
+	}
+	if preexisting != nil {
+		hooks.BootImported = func(id string) bool { return !preexisting[id] }
+	}
+	if barriers != nil {
+		if _, err := barriers.GetTenant(unit.TenantID); err == nil && (preexisting == nil || preexisting[unit.TenantID]) {
+			return &service.RestoreTargetNotEmptyError{Unit: unit.Name()}
+		}
+	}
+	return tenantIDUnclaimed(ctx, unit, hooks)
+}
+
+// BeginBootRestore records the tenants present when a boot restore begins;
+// every other tenant the restore meets is one it creates.
+func (u *StandaloneUnits) BeginBootRestore(present []string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.restoring = map[string]bool{}
+	for _, id := range present {
+		u.restoring[id] = false
+	}
+}
+
+// EndBootRestore ends the boot restore BeginBootRestore began.
+func (u *StandaloneUnits) EndBootRestore() {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.restoring = nil
+}
+
+// Fence holds every tenant writer, then the system store's writers, for a
+// backup cut; the release lets them all go.
+func (u *StandaloneUnits) Fence(ctx context.Context) (func(), error) {
+	u.mu.RLock()
+	f, hosts := u.fencer, u.hosts
+	u.mu.RUnlock()
+	releaseTenants, err := hosts.FenceWrites(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if f == nil {
+		return releaseTenants, nil
+	}
+	releaseSystem, err := f.Fence(ctx)
+	if err != nil {
+		releaseTenants()
+		return nil, err
+	}
+	return func() {
+		releaseSystem()
+		releaseTenants()
+	}, nil
+}
+
+// SystemDatabasePrefix is the logical key prefixes of database db in the
+// system unit; they apply to the logical key mvcc.StoredSelectionKey decodes
+// from each stored record.
+func SystemDatabasePrefix(db string) [][]byte {
+	return DatabaseSelectionPrefixes(tenant.ComposeNamespace(tenantid.System, db))
+}
+
+// secondaryIndexKeyPrefix is the key prefix of every secondary-index entry
+// (pkg/index/pebbleindex: "idx:" + index name + ":" + value + entity).
+const secondaryIndexKeyPrefix = "idx:"
+
+// DatabaseSelectionPrefixes returns every key prefix the records of the
+// database with namespace ns sit under: its KV keys, its time-series points,
+// metric index and retention policies (service.NamespacedKeyPrefixes), and
+// its secondary indexes -- the entries and the index catalog records, both
+// keyed by the index name, which a database's index service prefixes with
+// ns. A backup's database selection keeps exactly these.
+func DatabaseSelectionPrefixes(ns string) [][]byte {
+	ps := service.NamespacedKeyPrefixes(ns)
+	if len(ps) == 0 {
+		return nil
+	}
+	// The database's verifiable logs: the named logs' table keys each log
+	// under LogTablePrefix + tenant + "/" + database + "/" (ns), stored
+	// as is in a state machine's raw keyspace and, in a barrier tenant's
+	// barrier, under BarrierLogKeyspace in lower-case hex -- which keeps
+	// every prefix of the key a prefix of its stored form.
+	logs := vlog.LogTablePrefix + ns
+	ps = append(ps, secondaryIndexKeyPrefix+ns, index.CatalogPrefix+ns,
+		logs, service.BarrierLogKeyspace+"/"+hex.EncodeToString([]byte(logs)))
+	out := make([][]byte, 0, len(ps))
+	for _, p := range ps {
+		out = append(out, []byte(p))
+	}
+	return out
+}
+
+// systemWatermark is the system unit's revision bookkeeping: records are
+// the MVCC engine's, and a fencer that runs that engine (LocalBackend)
+// reloads its counter after an import. A boot restore attaches no fencer:
+// the engine is built after the import and reads the counter then.
+func systemWatermark(fencer BackupFencer) *service.StandaloneStoreWatermark {
+	w := &service.StandaloneStoreWatermark{
+		Of:         mvcc.StoredRevision,
+		Stage:      mvcc.StageRevisionWatermark,
+		Floors:     mvcc.SelectionFloors,
+		StageFloor: mvcc.StageCompactionFloor,
+	}
+	rev, hasRev := fencer.(interface{ ReloadRevision() error })
+	idx, hasIdx := fencer.(interface{ ReloadIndexes() error })
+	les, hasLes := fencer.(interface{ ReloadLeases() error })
+	if !hasRev && !hasIdx && !hasLes {
+		return w
+	}
+	// All run while the restore still holds the write fence: the counter
+	// first, then the index set, so the restored index definitions answer
+	// queries and enforce uniqueness before any held-back write applies,
+	// then the lessor, so a restored key's lease is held (and expires it)
+	// before any write the fence held back touches the key.
+	w.Reload = func() error {
+		if hasRev {
+			if err := rev.ReloadRevision(); err != nil {
+				return err
+			}
+		}
+		if hasIdx {
+			if err := idx.ReloadIndexes(); err != nil {
+				return err
+			}
+		}
+		if hasLes {
+			return les.ReloadLeases()
+		}
+		return nil
+	}
+	return w
+}
+
+// Sources is the node's unit sources: the system unit once attached, and
+// every tenant unit once the tenants are attached. create names the tenant
+// units a restore brings back that the node does not hold.
+func (u *StandaloneUnits) Sources(ctx context.Context, create []service.BackupUnit) ([]service.StandaloneUnitSource, error) {
+	u.mu.RLock()
+	system, barriers, hosts, records := u.system, u.barriers, u.hosts, u.records
+	inventory := u.inventory
+	fencer := u.fencer
+	databases, list, dedicated := u.databases, u.listDatabases, u.listDedicated
+	vectors := u.listVectors
+	open := u.openDatabase
+	var preexisting map[string]bool
+	if u.restoring != nil {
+		preexisting = make(map[string]bool, len(u.restoring))
+		for id := range u.restoring {
+			preexisting[id] = true
+		}
+	}
+	u.mu.RUnlock()
+
+	var out []service.StandaloneUnitSource
+	// Every tenant on the node -- each registered barrier tenant and each
+	// tenant in the durable catalog -- has a unit of its own, which carries
+	// whatever of it sits in the system store (a barrier-isolated tenant's
+	// databases, a prefix tenant's databases and their catalog records),
+	// so the system unit leaves those prefixes out.
+	var tenantPrefixes [][]byte
+	var existing []string
+	var prefix map[string]bool
+	if barriers != nil {
+		var err error
+		existing, prefix, tenantPrefixes, err = tenantInventory(ctx, barriers, inventory, preexisting, create)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if system != nil {
+		if list != nil {
+			listed, err := list(ctx, tenantid.System)
+			if err != nil {
+				return nil, err
+			}
+			databases = listed
+		}
+		var onDedicated []string
+		if dedicated != nil {
+			listed, err := dedicated(ctx, tenantid.System)
+			if err != nil {
+				return nil, err
+			}
+			onDedicated = listed
+		}
+		var systemVectors []string
+		if vectors != nil {
+			listed, err := vectors(ctx, tenantid.System)
+			if err != nil {
+				return nil, err
+			}
+			systemVectors = listed
+		}
+		var openSystem func(ctx context.Context, databases []string) error
+		if open != nil {
+			openSystem = openEach(tenantid.System, open)
+		}
+		out = append(out, service.StandaloneUnitSource{
+			Unit:           service.BackupUnit{Kind: service.BackupUnitSystem, Databases: databases},
+			Dedicated:      onDedicated,
+			Vectors:        systemVectors,
+			Store:          system,
+			DatabasePrefix: SystemDatabasePrefix,
+			// A system database's catalog record sits in the system store
+			// outside the database's namespace.
+			DatabaseKeys: func(db string) [][]byte {
+				return [][]byte{[]byte(database.CatalogKey(tenantid.System, db))}
+			},
+			OpenDatabases: openSystem,
+			// The system store is the raw storage beneath the node's MVCC
+			// engine: its MVCC records carry the logical key encoded, and
+			// the time-series and secondary-index records written beside
+			// the engine carry it as is.
+			StoreKey: mvcc.StoredSelectionKey,
+			Exclude:  tenantPrefixes,
+			// A database restore imports records beneath the running
+			// engine: the import's counter covers them, and the engine
+			// (when one runs over the store) takes it up.
+			Watermark: systemWatermark(fencer),
+			// The system store holds the node engine's lease table: a
+			// database selection carries its keys' leases.
+			LeaseTable: true,
+			// Its keys' metadata names their leases: a restore maps each to
+			// the new id its lease took.
+			LeaseRef: mvcc.RebindStoredLease,
+		})
+	}
+	if barriers == nil {
+		return out, nil
+	}
+	hooks := StandaloneTenantHooks(barriers, hosts)
+	hooks.PrefixTenant = func(id string) bool { return prefix[id] }
+	// A prefix tenant a restore creates is provisioned by nothing but its
+	// imported records and catalog record: there is no barrier to discard.
+	discard := hooks.Discard
+	hooks.Discard = func(ctx context.Context, id string) error {
+		if prefix[id] {
+			return nil
+		}
+		return discard(ctx, id)
+	}
+	hooks.Databases = list
+	hooks.Records = records
+	hooks.Open = open
+	if preexisting != nil {
+		hooks.BootImported = func(id string) bool { return !preexisting[id] }
+	}
+	if system != nil {
+		hooks.SharedStore = system
+		hooks.SharedWatermark = systemWatermark(fencer)
+	}
+	register := hooks.Create
+	hooks.Create = func(ctx context.Context, u service.BackupUnit) error {
+		id := u.TenantID
+		refuse := &service.RestoreTargetNotEmptyError{Unit: service.BackupUnit{Kind: service.BackupUnitTenant, TenantID: id}.Name()}
+		if prefix[id] {
+			// A prefix tenant has no barrier to register: the id is
+			// unclaimed (tenantIDUnclaimed checked the catalog and the
+			// shared store), and the import writes its records.
+			if _, err := barriers.GetTenant(id); err == nil {
+				return refuse
+			}
+			return nil
+		}
+		if _, err := barriers.GetTenant(id); err == nil {
+			// Only a boot restore's own system phase registers a tenant
+			// the restore then creates (preexisting omits it). Any other
+			// registration is a tenant created beside this restore: the
+			// restore never takes it over, and never discards its roots.
+			if preexisting != nil && !preexisting[id] {
+				return nil
+			}
+			return refuse
+		}
+		// The registry refuses a second registration of an id: a tenant
+		// created between the check above and this call is not ours.
+		if err := register(ctx, u); err != nil {
+			if errors.Is(err, seal.ErrTenantAlreadyExists) {
+				return errors.Join(refuse, err)
+			}
+			return err
+		}
+		return nil
+	}
+	tenants, err := TenantShardSources(ctx, hosts, existing, create, hooks)
+	if err != nil {
+		return nil, err
+	}
+	if dedicated != nil || vectors != nil {
+		// Only a tenant present on the node has databases or vectors to
+		// list; one the restore creates has none yet.
+		present := make(map[string]bool, len(existing))
+		for _, id := range existing {
+			present[id] = true
+		}
+		for i := range tenants {
+			id := tenants[i].Unit.TenantID
+			if tenants[i].Unit.Kind != service.BackupUnitTenant || !present[id] {
+				continue
+			}
+			if vectors != nil {
+				names, err := vectors(ctx, id)
+				if err != nil {
+					return nil, err
+				}
+				tenants[i].Vectors = names
+			}
+			if dedicated == nil {
+				continue
+			}
+			listed, err := dedicated(ctx, id)
+			if errors.Is(err, ErrTenantBackupInProgress) && tenants[i].Store != nil {
+				// A capture re-lists its sources under its own write
+				// fence, which refuses the database service's home
+				// admission; the home store's catalog is the same list.
+				listed, err = homeCatalogDedicated(tenants[i].Store, id)
+			}
+			if err != nil {
+				return nil, err
+			}
+			tenants[i].Dedicated = listed
+		}
+	}
+	return append(out, tenants...), nil
+}
+
+// Provider is the node's standalone unit provider over these units, with
+// the audit trail file at auditPath (empty when the node keeps no trail
+// file).
+func (u *StandaloneUnits) Provider(auditPath string) *service.LocalUnitProvider {
+	return service.NewLocalUnitProvider(service.BackupFenceFunc(u.Fence), u.Sources, auditPath).WithSerial(&u.serial).WithTenantKeys(u.TenantKey).WithClaimCheck(u.ClaimCheck)
+}

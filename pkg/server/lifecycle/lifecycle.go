@@ -436,6 +436,12 @@ type Infra struct {
 	// storage.Storage it wraps); BuildServices only reads from it.
 	BackupSink service.BackupSink
 
+	// StandaloneUnits, set on a standalone node, makes Backup capture and
+	// restore the node's logical units (system, isolated tenants, audit
+	// trail) in place of Raft shard snapshots, which a raft-free node has
+	// none of.
+	StandaloneUnits service.StandaloneUnitProvider
+
 	// DEKProvider, when non-nil, replaces the software dek.Keyring as the
 	// engine behind the tenant DEK service. It is the seam a composer fills
 	// with a device-backed implementation that holds each tenant's keys
@@ -956,6 +962,9 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	if infra.BackupSink != nil {
 		backupOpts = append(backupOpts, service.WithBackupSink(infra.BackupSink))
 	}
+	if infra.StandaloneUnits != nil {
+		backupOpts = append(backupOpts, service.WithStandaloneUnits(infra.StandaloneUnits))
+	}
 	if infra.KeyWrapRegistry != nil {
 		backupOpts = append(backupOpts, service.WithKeyWrapRegistry(infra.KeyWrapRegistry))
 	}
@@ -1221,7 +1230,7 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 			enc = atrest.New(infra.SealBarrier)
 		}
 
-		vectorDataDir := filepath.Join(infra.DataDir, "vector")
+		vectorDataDir := filepath.Join(infra.DataDir, VectorDir)
 		vectorCfg := vectorstorage.DefaultConfig(vectorDataDir)
 
 		vectorStorageOpts := []vectorstorage.StorageOption{

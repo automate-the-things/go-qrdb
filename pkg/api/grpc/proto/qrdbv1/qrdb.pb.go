@@ -29113,7 +29113,12 @@ type BackupCreateRequest struct {
 	// key_ref is the key reference the named provider resolves -- the
 	// bare NAME of a key file inside the server's configured key
 	// directory for "software", never a path.
-	KeyRef        string `protobuf:"bytes,8,opt,name=key_ref,json=keyRef,proto3" json:"key_ref,omitempty"`
+	KeyRef string `protobuf:"bytes,8,opt,name=key_ref,json=keyRef,proto3" json:"key_ref,omitempty"`
+	// tenants and databases select a standalone node's units by name;
+	// empty selects every unit. Refused on a raft node, as shard_ids is on
+	// a standalone one.
+	Tenants       []string `protobuf:"bytes,9,rep,name=tenants,proto3" json:"tenants,omitempty"`
+	Databases     []string `protobuf:"bytes,10,rep,name=databases,proto3" json:"databases,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -29195,6 +29200,20 @@ func (x *BackupCreateRequest) GetKeyRef() string {
 		return x.KeyRef
 	}
 	return ""
+}
+
+func (x *BackupCreateRequest) GetTenants() []string {
+	if x != nil {
+		return x.Tenants
+	}
+	return nil
+}
+
+func (x *BackupCreateRequest) GetDatabases() []string {
+	if x != nil {
+		return x.Databases
+	}
+	return nil
 }
 
 // BackupInfo is the metadata describing a stored backup artifact.
@@ -29500,8 +29519,13 @@ type BackupRestoreRequest struct {
 	// metadata, which an attacker who also deletes the backup's
 	// envelope can make internally consistent.
 	AllowPlaintext bool `protobuf:"varint,6,opt,name=allow_plaintext,json=allowPlaintext,proto3" json:"allow_plaintext,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// tenants and databases select the standalone units a selective
+	// restore imports; empty imports every unit. Refused on a raft node,
+	// as target_shards is on a standalone one.
+	Tenants       []string `protobuf:"bytes,7,rep,name=tenants,proto3" json:"tenants,omitempty"`
+	Databases     []string `protobuf:"bytes,8,rep,name=databases,proto3" json:"databases,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *BackupRestoreRequest) Reset() {
@@ -29567,6 +29591,20 @@ func (x *BackupRestoreRequest) GetAllowPlaintext() bool {
 		return x.AllowPlaintext
 	}
 	return false
+}
+
+func (x *BackupRestoreRequest) GetTenants() []string {
+	if x != nil {
+		return x.Tenants
+	}
+	return nil
+}
+
+func (x *BackupRestoreRequest) GetDatabases() []string {
+	if x != nil {
+		return x.Databases
+	}
+	return nil
 }
 
 // ShardError reports a per-shard failure during restore.
@@ -38954,7 +38992,7 @@ const file_pkg_api_grpc_proto_qrdbv1_qrdb_proto_rawDesc = "" +
 	"\x13CredentialGCRequest\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\".\n" +
 	"\x14CredentialGCResponse\x12\x16\n" +
-	"\x06reaped\x18\x01 \x01(\x05R\x06reaped\"\xf2\x02\n" +
+	"\x06reaped\x18\x01 \x01(\x05R\x06reaped\"\xaa\x03\n" +
 	"\x13BackupCreateRequest\x12 \n" +
 	"\vdestination\x18\x01 \x01(\tR\vdestination\x12 \n" +
 	"\vcompression\x18\x02 \x01(\tR\vcompression\x12\x1e\n" +
@@ -38964,7 +39002,10 @@ const file_pkg_api_grpc_proto_qrdbv1_qrdb_proto_rawDesc = "" +
 	"\bmetadata\x18\x05 \x03(\v2*.qrdb.v1.BackupCreateRequest.MetadataEntryR\bmetadata\x12\x1b\n" +
 	"\tshard_ids\x18\x06 \x03(\x04R\bshardIds\x12&\n" +
 	"\x0fkey_provider_id\x18\a \x01(\tR\rkeyProviderId\x12\x17\n" +
-	"\akey_ref\x18\b \x01(\tR\x06keyRef\x1a;\n" +
+	"\akey_ref\x18\b \x01(\tR\x06keyRef\x12\x18\n" +
+	"\atenants\x18\t \x03(\tR\atenants\x12\x1c\n" +
+	"\tdatabases\x18\n" +
+	" \x03(\tR\tdatabases\x1a;\n" +
 	"\rMetadataEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01J\x04\b\x04\x10\x05R\x0eencryption_key\"\xf6\x03\n" +
@@ -38996,13 +39037,15 @@ const file_pkg_api_grpc_proto_qrdbv1_qrdb_proto_rawDesc = "" +
 	"\x10BackupGetRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\"%\n" +
 	"\x13BackupDeleteRequest\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\tR\x02id\"\xec\x01\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\"\xa4\x02\n" +
 	"\x14BackupRestoreRequest\x12\x1b\n" +
 	"\tbackup_id\x18\x01 \x01(\tR\bbackupId\x12#\n" +
 	"\rtarget_shards\x18\x02 \x03(\x04R\ftargetShards\x12%\n" +
 	"\x0evalidate_first\x18\x03 \x01(\bR\rvalidateFirst\x12,\n" +
 	"\x12decryption_key_ref\x18\x05 \x01(\tR\x10decryptionKeyRef\x12'\n" +
-	"\x0fallow_plaintext\x18\x06 \x01(\bR\x0eallowPlaintextJ\x04\b\x04\x10\x05R\x0edecryption_key\"A\n" +
+	"\x0fallow_plaintext\x18\x06 \x01(\bR\x0eallowPlaintext\x12\x18\n" +
+	"\atenants\x18\a \x03(\tR\atenants\x12\x1c\n" +
+	"\tdatabases\x18\b \x03(\tR\tdatabasesJ\x04\b\x04\x10\x05R\x0edecryption_key\"A\n" +
 	"\n" +
 	"ShardError\x12\x19\n" +
 	"\bshard_id\x18\x01 \x01(\x04R\ashardId\x12\x18\n" +

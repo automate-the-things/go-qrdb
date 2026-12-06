@@ -299,3 +299,48 @@ func (b *LocalBackend) Close() error {
 	}
 	return b.sm.Close(context.Background())
 }
+
+// ReloadRevision has the engine re-read the revision counter persisted in
+// its storage, for records an online restore imported beneath it while the
+// caller held Fence. An engine that keeps no such counter has nothing to do.
+func (b *LocalBackend) ReloadRevision() error {
+	if r, ok := b.sm.(interface{ ReloadRevision() error }); ok {
+		return r.ReloadRevision()
+	}
+	return nil
+}
+
+// ReloadIndexes rebuilds the state machine's index set from its store's
+// index catalog (MVCCEngine.ReloadIndexes); a state machine without
+// indexes has nothing to reload.
+func (b *LocalBackend) ReloadIndexes() error {
+	if r, ok := b.sm.(interface{ ReloadIndexes() error }); ok {
+		return r.ReloadIndexes()
+	}
+	return nil
+}
+
+// ReloadLeases has the state machine's lessor rebuild from its lease table.
+func (b *LocalBackend) ReloadLeases() error {
+	if r, ok := b.sm.(interface{ ReloadLeases() error }); ok {
+		return r.ReloadLeases()
+	}
+	return nil
+}
+
+// Fence holds the apply token until the returned release is called: every
+// write waits (it is not refused) while the fence is held, so a backup reads
+// one consistent cut of the engine. It honours ctx while waiting for the
+// token and fails on a closed backend.
+func (b *LocalBackend) Fence(ctx context.Context) (func(), error) {
+	if b.closed.Load() {
+		return nil, &BackendClosedError{}
+	}
+	select {
+	case b.applier <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	var once sync.Once
+	return func() { once.Do(func() { <-b.applier }) }, nil
+}

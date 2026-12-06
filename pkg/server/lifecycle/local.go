@@ -57,13 +57,35 @@ import (
 // take their block cache size, WAL directory and open-file limit from
 // CacheSize, WALDir and MaxOpenFiles, a zero value keeping
 // pebbleStorage.DefaultConfig's.
+// The directories under a node's data dir its local stores live in.
+const (
+	// FileStoreDir holds the file backend's store.
+	FileStoreDir = "file"
+	// PebbleStoreDir holds the pebble backend's store.
+	PebbleStoreDir = "pebble"
+	// ObjstoreLocalDir is the local object store provider's default path,
+	// the remote the objstore backend's SSTables live in.
+	ObjstoreLocalDir = "objstore"
+	// VectorDir holds the vector store BuildServices opens beside the
+	// primary engine's store.
+	VectorDir = "vector"
+)
+
+// LocalStorageDirs returns the names of every directory under a node's data
+// dir a local store of this package writes: each backend's store (with the
+// objstore backend's local Pebble state and object cache), and the vector
+// store. A non-empty one means the data dir already holds node state.
+func LocalStorageDirs() []string {
+	return []string{PebbleStoreDir, FileStoreDir, ObjstoreLocalDir, objstoreLSMDir, objstoreLSMCacheDir, VectorDir}
+}
+
 func NewLocalStorage(backendType database.BackendType, dataDir string, enc *atrest.Encryptor, storageCfg qrdbconfig.StorageConfig) (storage.Storage, error) {
 	switch backendType {
 	case database.BackendMemory:
 		return memory.NewStorage(), nil
 
 	case database.BackendFile:
-		stg, err := file.New(filepath.Join(dataDir, "file"), file.WithEncryptor(enc))
+		stg, err := file.New(filepath.Join(dataDir, FileStoreDir), file.WithEncryptor(enc))
 		if err != nil {
 			return nil, &LocalStorageError{Backend: backendType, Err: err}
 		}
@@ -77,7 +99,7 @@ func NewLocalStorage(backendType database.BackendType, dataDir string, enc *atre
 		return stg, nil
 
 	case database.BackendPebble:
-		cfg := localPebbleConfig(filepath.Join(dataDir, "pebble"), enc, storageCfg)
+		cfg := localPebbleConfig(filepath.Join(dataDir, PebbleStoreDir), enc, storageCfg)
 		stg, err := pebbleStorage.New(cfg)
 		if err != nil {
 			return nil, &LocalStorageError{Backend: backendType, Err: err}
@@ -122,7 +144,7 @@ func resolveObjstoreSettings(objCfg qrdbconfig.ObjstoreConfig, dataDir string) (
 		settings[k] = v
 	}
 	if provider == "local" && settings["path"] == "" {
-		settings["path"] = filepath.Join(dataDir, "objstore")
+		settings["path"] = filepath.Join(dataDir, ObjstoreLocalDir)
 	}
 	return provider, settings
 }

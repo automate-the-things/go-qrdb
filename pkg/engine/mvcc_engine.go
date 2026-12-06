@@ -1064,6 +1064,41 @@ func (e *MVCCEngine) lookupPrefix(r storage.Reader, q *statemachine.PrefixQuery)
 // Close
 // ---------------------------------------------------------------------------
 
+// ReloadRevision raises the engine's revision and committed counters to the
+// counter persisted in its storage: an online restore imports records
+// beneath the running engine and advances that counter in the same batch,
+// and the engine re-reads it so its next revision is above every one of them.
+// It raises the in-memory compaction floors to those persisted too: the same
+// batch carries the floors of the restored records, and a read below one is
+// refused, not answered from the history the source compacted away.
+func (e *MVCCEngine) ReloadRevision() error {
+	if err := e.store.ReloadRevision(); err != nil {
+		return err
+	}
+	return e.store.ReloadFloors()
+}
+
+// ReloadIndexes rebuilds the engine's index set from the index catalog
+// records in its store, as opening the engine does: every open index is
+// closed and each catalogued definition is opened over the stored entries,
+// under indexMu held for writing. An online restore that imports index
+// definitions and entries beneath a running engine calls it (with writes
+// fenced) so the restored indexes answer queries and enforce uniqueness at
+// once, not only after a restart.
+func (e *MVCCEngine) ReloadIndexes() error {
+	return e.restoreIndexes()
+}
+
+// ReloadLeases rebuilds the lessor from the lease table in storage, so
+// leases a restore wrote beneath the running engine are held (and expire)
+// as those the engine granted. It is a no-op without a lessor.
+func (e *MVCCEngine) ReloadLeases() error {
+	if e.lessor == nil {
+		return nil
+	}
+	return e.lessor.Restore(e.stg)
+}
+
 // Close releases all resources held by the engine. All registered indexes
 // are closed. The underlying storage is not owned by the engine and must
 // be closed by the caller.

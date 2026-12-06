@@ -1635,11 +1635,36 @@ func runStart(f *startFlags) (err error) {
 	if err := os.MkdirAll(f.dataDir, 0o700); err != nil {
 		return &DataDirError{Path: f.dataDir, Err: err}
 	}
+	// A standalone boot restore brings the compliance trail back first: the
+	// trail file must hold the backup's records before this process opens
+	// it and appends its own (#1777). The data units follow after unseal.
+	bootRestore := f.mode == capabilities.ModeStandalone && f.restoreBackupID != ""
+	units := server.NewStandaloneUnits(nil)
+	var restoreTrail *bootRestoreTrail
+	if bootRestore {
+		// A boot restore that does not complete takes back the trail it
+		// imported, so the same command can be retried. Deferred before
+		// the trail's Close, so it runs after it.
+		trail, err := beginBootRestoreTrail(complianceAuditPath(f.dataDir))
+		if err != nil {
+			return err
+		}
+		restoreTrail = trail
+		defer restoreTrail.undo()
+		if err := bootRestoreAudit(sigCtx, f, units, auditPolicy); err != nil {
+			return err
+		}
+	}
 	complianceAudit, err := openComplianceAudit(sigCtx, f.dataDir, f.processHardening)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = complianceAudit.Close() }()
+	if bootRestore && bootRestoreFault != nil {
+		if err := bootRestoreFault(); err != nil {
+			return err
+		}
+	}
 
 	// System-scope enable-encryption recycles the data plane IN-PROCESS: the
 	// migration handler enqueues onto migrateCh and the boot loop below tears the
@@ -1871,12 +1896,26 @@ func runStart(f *startFlags) (err error) {
 				if lerr != nil {
 					return lerr
 				}
-				eng, lerr := lifecycle.NewLocalEngine(localBackend, stg, watchHub, lr)
+				var restoreSystem func() error
+				if bootRestore {
+					// Unsealed, and nothing has written the system store
+					// yet: import the system unit before the catalog,
+					// users and roles are read or bootstrapped (#1777).
+					restoreSystem = func() error {
+						var present []string
+						if sealSub != nil && sealSub.BarrierRegistry != nil {
+							present = sealSub.BarrierRegistry.ListTenants()
+						}
+						units.BeginBootRestore(present)
+						return restoreStandaloneFromBackup(sigCtx, f, units.Provider(complianceAuditPath(f.dataDir)),
+							service.RestorePartSystem, complianceAudit, auditPolicy)
+					}
+				}
+				local, lerr := composeStandaloneSystem(localBackend, stg, watchHub, lr, units, restoreSystem)
 				if lerr != nil {
 					_ = stg.Close()
 					return lerr
 				}
-				local := backend.NewLocalBackend(eng)
 				svcHost = local
 				rnode = local
 				nodeCloser = localDataPlaneCloser{local: local, storage: stg}
@@ -2075,8 +2114,15 @@ func runStart(f *startFlags) (err error) {
 				sealPauser = shardPauser
 			}
 
+			// A standalone node's backups are its units: the system store,
+			// each isolated tenant, the compliance trail (#1777).
+			var unitProvider service.StandaloneUnitProvider
+			if standalone {
+				unitProvider = units.Provider(complianceAuditPath(f.dataDir))
+			}
 			adminSMFactory, adminShardCfg := adminShardDefaults(f)
 			svcNode, err := lifecycle.BuildServices(sigCtx, lifecycle.Infra{
+				StandaloneUnits:      unitProvider,
 				ClusterSealer:        clusterSeal,
 				ShardPauser:          sealPauser,
 				AuthMethodVocabulary: authMethods.IsAuthMethod,
@@ -2294,6 +2340,14 @@ func runStart(f *startFlags) (err error) {
 			lockSvc := svcNode.Lock
 			collectionSvc := svcNode.Collection
 			dbSvc := svcNode.Database
+			if standalone && dbSvc != nil {
+				units.AttachDatabases(server.SystemDatabaseLister(dbSvc))
+				units.AttachDedicated(server.DedicatedDatabaseLister(dbSvc))
+				units.AttachOpener(server.ManagerDatabaseOpener(dbManager))
+			}
+			if standalone && svcNode.Vector != nil {
+				units.AttachVectors(server.VectorNamespaceLister(svcNode.Vector))
+			}
 			vectorSvc := svcNode.Vector
 			barrierSvc := svcNode.Barrier
 			ceremonySvc := svcNode.Ceremony
@@ -2612,6 +2666,27 @@ func runStart(f *startFlags) (err error) {
 			}
 			if !homesAttached && barrierRegistry != nil {
 				slog.Warn("isolated tenants' home stores are not available on this node; their requests fail closed")
+			}
+			if standalone && barrierRegistry != nil {
+				units.AttachTenants(barrierRegistry, tenantHostReg)
+				if records, ok := svcNode.Tenant.(server.TenantCatalogRecords); ok {
+					units.AttachCatalog(records)
+				}
+			}
+			if standalone && bootRestore {
+				// The tenant units import once their barriers and hosts
+				// exist and before any listener opens; a failure stops
+				// the boot with its error (#1777).
+				err := restoreStandaloneFromBackup(sigCtx, f, units.Provider(complianceAuditPath(f.dataDir)),
+					service.RestorePartTenants, complianceAudit, auditPolicy)
+				units.EndBootRestore()
+				if err != nil {
+					return err
+				}
+				// The restore ran; an in-process recycle of this body does
+				// not repeat it, and the trail it imported stays.
+				bootRestore = false
+				restoreTrail.complete()
 			}
 			shardPauser.SetTenants(raftBackendReg, tenantHostReg)
 			// Security review item 4(a): publish the just-built registry to
@@ -3144,7 +3219,7 @@ func runStart(f *startFlags) (err error) {
 				// bootstrapUserRoleStores). No additional CreateTenant call is
 				// needed here; first-boot is idempotent across daemon restarts.
 			}
-			if svcNode.Backup != nil && !standalone {
+			if svcNode.Backup != nil {
 				serverOpts = append(serverOpts, server.WithBackupService(svcNode.Backup))
 			}
 			if svcNode.Rebalance != nil && !standalone {
@@ -3990,6 +4065,30 @@ func newEmbeddedClient(
 // the LocalBackend first (stops accepting applies), then the storage it
 // wraps. It satisfies the io.Closer contract shutdownNode expects from the
 // raft host in raft mode.
+// composeStandaloneSystem builds the standalone node's system engine over
+// stg and attaches it to units as the system backup unit. restoreSystem,
+// when set, is the boot restore of the system unit: it runs against the raw
+// store before the engine is built, so the engine's revision counter,
+// lessor table and index catalog are rebuilt from the restored data rather
+// than from the empty store they were opened over (#1777). Nothing writes
+// through an engine during that import, so the unit needs no write fence.
+// The caller owns stg and closes it on error.
+func composeStandaloneSystem(kind database.BackendType, stg storage.Storage, hub *watch.Hub, lr *lease.Lessor, units *server.StandaloneUnits, restoreSystem func() error) (*backend.LocalBackend, error) {
+	if restoreSystem != nil {
+		units.AttachSystem(stg, nil)
+		if err := restoreSystem(); err != nil {
+			return nil, err
+		}
+	}
+	eng, err := lifecycle.NewLocalEngine(kind, stg, hub, lr)
+	if err != nil {
+		return nil, err
+	}
+	local := backend.NewLocalBackend(eng)
+	units.AttachSystem(stg, local)
+	return local, nil
+}
+
 type localDataPlaneCloser struct {
 	local   *backend.LocalBackend
 	storage storage.Storage

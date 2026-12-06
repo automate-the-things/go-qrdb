@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -352,6 +353,82 @@ func TestHostShardSnapshotProvider_SnapshotShard_ExportPollsUntilAvailable(t *te
 	}
 }
 
+// TestHostShardSnapshotProvider_FencedSnapshotWaitsOutAnOlderSnapshot
+// models quicraft's snapshot slot: an automatic snapshot prepared before the
+// caller's fence is still saving when the fenced capture requests its own.
+// The unfenced provider exports the older snapshot the concurrent request
+// saves; the fenced one retries until its own request saves the fenced
+// state and exports that.
+func TestHostShardSnapshotProvider_FencedSnapshotWaitsOutAnOlderSnapshot(t *testing.T) {
+	newHost := func() *mockSnapshotHost {
+		host := newMockSnapshotHost()
+		var mu sync.Mutex
+		saved := "auto@5" // already saved before the fence
+		inProgress := 2   // the auto snapshot of index 5 holds the slot this long
+		host.requestFn = func(_ context.Context, _ uint64, _ quicraft.SnapshotOption) (uint64, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			if inProgress > 0 {
+				inProgress--
+				return 0, quicraft.ErrSnapshotInProgress
+			}
+			saved = "fenced@9"
+			return 9, nil
+		}
+		host.exportFn = func(_ context.Context, _ uint64, w io.Writer) error {
+			mu.Lock()
+			defer mu.Unlock()
+			_, err := w.Write([]byte(saved))
+			return err
+		}
+		return host
+	}
+
+	unfenced, err := NewHostShardSnapshotProvider(newHost(),
+		WithSnapshotPollInterval(time.Millisecond), WithSnapshotPollTimeout(time.Second),
+	).SnapshotShard(context.Background(), 4)
+	if err != nil {
+		t.Fatalf("unfenced SnapshotShard: %v", err)
+	}
+	if string(unfenced) != "auto@5" {
+		t.Fatalf("unfenced provider exported %q; the model expects the older snapshot", unfenced)
+	}
+
+	host := newHost()
+	data, err := NewHostShardSnapshotProvider(host, WithFencedSnapshot(),
+		WithSnapshotPollInterval(time.Millisecond), WithSnapshotPollTimeout(time.Second),
+	).SnapshotShard(context.Background(), 4)
+	if err != nil {
+		t.Fatalf("fenced SnapshotShard: %v", err)
+	}
+	if string(data) != "fenced@9" {
+		t.Fatalf("fenced provider exported %q, want the snapshot of the fenced state", data)
+	}
+	if got := host.requestCalls.Load(); got != 3 {
+		t.Fatalf("fenced provider made %d snapshot requests, want 3", got)
+	}
+}
+
+// TestHostShardSnapshotProvider_FencedSnapshotTimesOut: a slot that stays
+// held past the poll timeout fails the fenced capture rather than exporting
+// a snapshot that may predate the fence.
+func TestHostShardSnapshotProvider_FencedSnapshotTimesOut(t *testing.T) {
+	host := newMockSnapshotHost()
+	host.requestFn = func(_ context.Context, _ uint64, _ quicraft.SnapshotOption) (uint64, error) {
+		return 0, quicraft.ErrSnapshotInProgress
+	}
+	_, err := NewHostShardSnapshotProvider(host, WithFencedSnapshot(),
+		WithSnapshotPollInterval(time.Millisecond), WithSnapshotPollTimeout(20*time.Millisecond),
+	).SnapshotShard(context.Background(), 4)
+	var timeout *ShardSnapshotTimeoutError
+	if !errors.As(err, &timeout) {
+		t.Fatalf("fenced SnapshotShard = %v, want ShardSnapshotTimeoutError", err)
+	}
+	if host.exportCalls.Load() != 0 {
+		t.Fatal("fenced SnapshotShard exported a snapshot after its own request never ran")
+	}
+}
+
 func TestHostShardSnapshotProvider_SnapshotShard_ExportTimesOut(t *testing.T) {
 	host := newMockSnapshotHost()
 	host.requestFn = func(_ context.Context, _ uint64, _ quicraft.SnapshotOption) (uint64, error) {
@@ -642,7 +719,7 @@ func TestHostShardSnapshotProvider_RestoreShardOnline_Success(t *testing.T) {
 	}
 }
 
-func TestHostShardSnapshotProvider_RestoreShardOnline_IdempotentOutOfDateStillRestarts(t *testing.T) {
+func TestHostShardSnapshotProvider_RestoreShardOnline_StaleSnapshotRefusedStillRestarts(t *testing.T) {
 	host := newMockSnapshotHost()
 	host.importFn = func(_ context.Context, _ uint64, _ io.Reader, _ ...quicraft.ImportOption) error {
 		return logdb.ErrSnapshotOutOfDate
@@ -651,14 +728,18 @@ func TestHostShardSnapshotProvider_RestoreShardOnline_IdempotentOutOfDateStillRe
 	provider := NewHostShardSnapshotProvider(host, WithShardRestarter(restarter))
 
 	err := provider.(OnlineShardRestorer).RestoreShardOnline(context.Background(), 1000, []byte("data"))
-	if err != nil {
-		t.Fatalf("expected logdb.ErrSnapshotOutOfDate to be tolerated as already-applied, got error: %v", err)
+	var stale *StaleSnapshotImportError
+	if !errors.As(err, &stale) || stale.ShardID != 1000 {
+		t.Fatalf("expected *StaleSnapshotImportError for shard 1000, got %v", err)
+	}
+	if !errors.Is(err, logdb.ErrSnapshotOutOfDate) {
+		t.Fatalf("expected the refusal to wrap logdb.ErrSnapshotOutOfDate, got %v", err)
 	}
 	if restarter.stopCalls.Load() != 1 {
 		t.Fatalf("expected StopForRestore called once, got %d", restarter.stopCalls.Load())
 	}
 	if restarter.restartCalls.Load() != 1 {
-		t.Fatalf("expected RestartAfterRestore called once even for the idempotent no-op, got %d", restarter.restartCalls.Load())
+		t.Fatalf("expected RestartAfterRestore called once even for a refused stale import, got %d", restarter.restartCalls.Load())
 	}
 }
 
