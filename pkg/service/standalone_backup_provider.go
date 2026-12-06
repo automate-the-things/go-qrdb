@@ -63,6 +63,12 @@ type BackupUnit struct {
 	// creates the tenant imports the unit's database part where it was
 	// captured from.
 	SharedStore bool
+	// Record is the tenant's catalog record as the unit's authenticated
+	// data carries it. A restore sets it before the target's units are
+	// listed, so a tenant the restore provisions takes the posture its
+	// record names (who may unseal its barrier), not a default. No
+	// manifest records it.
+	Record []byte
 }
 
 // Name is the unit's stable name: "system" or "tenant/<id>".
@@ -651,6 +657,13 @@ func (p *LocalUnitProvider) capture(ctx context.Context, units []BackupUnit) (_ 
 func (p *LocalUnitProvider) RestoreUnit(ctx context.Context, unit BackupUnit, data []byte) (err error) {
 	p.serial.Lock()
 	defer p.serial.Unlock()
+	if unit.Kind == BackupUnitTenant {
+		_, _, record, derr := decodeUnitParts(data)
+		if derr != nil {
+			return &BackupRestoreError{Err: fmt.Errorf("unit %s: %w", unit.Name(), derr)}
+		}
+		unit.Record = record
+	}
 	srcs, err := p.sources(ctx, []BackupUnit{unit})
 	if err != nil {
 		return err

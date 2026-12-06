@@ -454,7 +454,7 @@ func TenantShardSources(ctx context.Context, reg *TenantHostRegistry, existing [
 		if err := tenantIDUnclaimed(ctx, u, hooks); err != nil {
 			return nil, err
 		}
-		if err := hooks.Create(ctx, u.TenantID); err != nil {
+		if err := hooks.Create(ctx, u); err != nil {
 			return nil, &TenantHostError{TenantID: u.TenantID, Op: "create", Err: err}
 		}
 		have[u.TenantID] = true
@@ -518,8 +518,10 @@ type TenantUnitHooks struct {
 	// only, so a request naming databases of it is refused.
 	Databases func(ctx context.Context, tenantID string) ([]string, error)
 	// Create makes a tenant the target does not hold yet for a restore:
-	// its envelope key, its volume and barrier, and its tenant host.
-	Create func(ctx context.Context, tenantID string) error
+	// its envelope key, its volume and barrier, and its tenant host. The
+	// unit carries the backed-up catalog record (BackupUnit.Record), whose
+	// posture the created tenant takes.
+	Create func(ctx context.Context, u service.BackupUnit) error
 	// Discard removes a tenant Create made, so a unit whose parts do not
 	// all restore leaves nothing of that tenant behind.
 	Discard func(ctx context.Context, tenantID string) error
