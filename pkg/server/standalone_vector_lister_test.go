@@ -38,3 +38,11 @@ func TestVectorNamespaceLister_ReturnsTheListingError(t *testing.T) {
 		t.Fatalf("ListNamespaces called %d times, want 1", svc.calls)
 	}
 }
+
+func TestDatabaseSelectionPrefixes_EmptyNamespaceSelectsNothing(t *testing.T) {
+	// An empty namespace would prefix every key in the store; it must
+	// select nothing rather than the whole keyspace.
+	if ps := DatabaseSelectionPrefixes(""); ps != nil {
+		t.Fatalf("DatabaseSelectionPrefixes(\"\") = %q; want nil", ps)
+	}
+}
