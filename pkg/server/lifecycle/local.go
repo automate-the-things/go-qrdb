@@ -134,7 +134,10 @@ func mkdirAllDurable(dir string) error {
 		if !info.IsDir() {
 			return &os.PathError{Op: "mkdir", Path: dir, Err: syscall.ENOTDIR}
 		}
-		return fsync.Dir(filepath.Dir(dir))
+		// An existing directory's entry was synced when this function
+		// created it; syncing its parent again on every open would need
+		// read access to that parent, which a reopen never needed.
+		return nil
 	case !os.IsNotExist(err):
 		return err
 	}

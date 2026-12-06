@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -74,6 +75,40 @@ func TestNewLocalStorage_FirstOpenCreatesTheDataPathDurably(t *testing.T) {
 			} {
 				if parent := filepath.Dir(created); !slices.Contains(got, parent) {
 					t.Errorf("parent %s of created %s was not synced; synced %v", parent, created, got)
+				}
+			}
+		})
+	}
+}
+
+// TestNewLocalStorage_ReopenSyncsNothingAboveTheDataDir: reopening a store
+// whose data directory exists syncs no directory above it, so a service with
+// traverse-only permission on the parent reopens its own store. The data
+// directory's entry was synced when the first open created it. Standalone
+// only: a raft node opens its store through the state machine, not here.
+// Objstore is not covered: its local bucket syncs every ancestor of the
+// bucket root on open (objstore.ensureDurableRoot), which predates this row.
+func TestNewLocalStorage_ReopenSyncsNothingAboveTheDataDir(t *testing.T) {
+	for _, backend := range []database.BackendType{database.BackendFile, database.BackendPebble} {
+		t.Run(string(backend), func(t *testing.T) {
+			dataDir := filepath.Join(t.TempDir(), "data")
+			stg, err := NewLocalStorage(backend, dataDir, nil, qrdbconfig.StorageConfig{})
+			if err != nil {
+				t.Fatalf("first open: %v", err)
+			}
+			if err := stg.Close(); err != nil {
+				t.Fatalf("close: %v", err)
+			}
+
+			synced := recordDirSyncs(t)
+			again, err := NewLocalStorage(backend, dataDir, nil, qrdbconfig.StorageConfig{})
+			if err != nil {
+				t.Fatalf("reopen: %v", err)
+			}
+			t.Cleanup(func() { _ = again.Close() })
+			for _, dir := range synced() {
+				if rel, err := filepath.Rel(dataDir, dir); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+					t.Errorf("reopen synced %s, outside the data directory %s", dir, dataDir)
 				}
 			}
 		})
