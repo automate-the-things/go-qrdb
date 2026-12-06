@@ -2208,8 +2208,9 @@ export interface TenantClient {
  * ABACPolicyClient manages a tenant's ABAC policy documents
  * (`/v1/abac/policies`). Documents travel verbatim: the client converts
  * no keys, so `apiVersion` and the label, variable and match maps arrive
- * as written. An empty `tenantId` is the caller's own tenant; another
- * tenant is refused unless the caller is a platform operator.
+ * as written. Every caller manages only its own tenant's policies: an
+ * empty `tenantId` is the caller's tenant, and any other tenant, the
+ * system tenant's callers included, is refused with PermissionDenied.
  */
 export interface ABACPolicyClient {
     /**
