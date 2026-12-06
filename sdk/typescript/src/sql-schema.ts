@@ -183,7 +183,7 @@ export function parseGrants(result: SQLQueryResult): string[] {
     return result.rows.map((row) => cell(row, col)).filter((line) => line !== '');
 }
 
-function privilegeTarget(database: string, req: SQLGrantRequest): string {
+function privilegeTarget(database: string, req: SQLGrantRequest): { privs: string[]; on: string } {
     if (req.grantee.trim() === '') throw new SQLGrantRequestError('grantee is required');
     if (req.privileges.length === 0) throw new SQLGrantRequestError('at least one privilege is required');
     for (const p of req.privileges) {
@@ -199,15 +199,16 @@ function privilegeTarget(database: string, req: SQLGrantRequest): string {
         throw new SQLGrantRequestError('column privileges need a table');
     }
     const colList = columns.length > 0 ? ` (${columns.map(quoteIdent).join(', ')})` : '';
-    const privs = req.privileges.map((p) => p + colList).join(', ');
+    const privs = req.privileges.map((p) => p + colList);
     const on = req.table ? `${quoteIdent(database)}.${quoteIdent(req.table)}` : `${quoteIdent(database)}.*`;
-    return `${privs} ON ${on}`;
+    return { privs, on };
 }
 
 /** Builds a GRANT statement scoped to database (and optionally a table and columns). */
 export function grantStatement(database: string, req: SQLGrantRequest): string {
+    const { privs, on } = privilegeTarget(database, req);
     const option = req.withGrantOption ? ' WITH GRANT OPTION' : '';
-    return `GRANT ${privilegeTarget(database, req)} TO ${quoteAccount(req.grantee)}${option}`;
+    return `GRANT ${privs.join(', ')} ON ${on} TO ${quoteAccount(req.grantee)}${option}`;
 }
 
 /**
@@ -215,15 +216,12 @@ export function grantStatement(database: string, req: SQLGrantRequest): string {
  * columns). withGrantOption also revokes GRANT OPTION on the same target.
  */
 export function revokeStatement(database: string, req: SQLGrantRequest): string {
-    const target = privilegeTarget(database, req);
-    const [privs, on] = splitOn(target);
-    const option = req.withGrantOption ? ', GRANT OPTION' : '';
-    return `REVOKE ${privs}${option} ON ${on} FROM ${quoteAccount(req.grantee)}`;
-}
-
-function splitOn(target: string): [string, string] {
-    const at = target.lastIndexOf(' ON ');
-    return [target.slice(0, at), target.slice(at + 4)];
+    // The privilege list and the target are built apart and joined once: the
+    // composed text is never split again, so a quoted name holding " ON "
+    // cannot move the target.
+    const { privs, on } = privilegeTarget(database, req);
+    if (req.withGrantOption) privs.push('GRANT OPTION');
+    return `REVOKE ${privs.join(', ')} ON ${on} FROM ${quoteAccount(req.grantee)}`;
 }
 
 /**

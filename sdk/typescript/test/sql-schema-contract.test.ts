@@ -171,6 +171,19 @@ describe.each(clients)('%s sql schema and privileges', (_name, make) => {
         ]);
     });
 
+    it('revoke keeps a table name holding " ON " as the target', async () => {
+        const sent: Sent[] = [];
+        await (await make(sent)).revoke('shop', {
+            grantee: 'alice',
+            privileges: ['SELECT'],
+            table: 'sales ON hold',
+            withGrantOption: true,
+        });
+        expect(sent.map((s) => s.query)).toEqual([
+            "REVOKE SELECT, GRANT OPTION ON `shop`.`sales ON hold` FROM 'alice'@'%'",
+        ]);
+    });
+
     it('grant and revoke refuse an incomplete request before sending anything', async () => {
         const sent: Sent[] = [];
         const sql = await make(sent);
