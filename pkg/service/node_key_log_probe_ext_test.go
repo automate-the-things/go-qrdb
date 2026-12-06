@@ -19,6 +19,8 @@ import (
 	"reflect"
 	"testing"
 
+	quicraftconfig "github.com/jeremyhahn/go-quicraft/pkg/config"
+
 	"github.com/jeremyhahn/go-qrdb/pkg/backend"
 	raftbackend "github.com/jeremyhahn/go-qrdb/pkg/backend/raft"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
@@ -29,7 +31,6 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/store"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/testutil/raftharness"
-	quicraftconfig "github.com/jeremyhahn/go-quicraft/pkg/config"
 )
 
 // noCatalogRecords is a catalog without records: the databases the probe
