@@ -1,0 +1,109 @@
+// Copyright (c) 2026 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package lifecycle
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"sync"
+	"testing"
+
+	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
+	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/util/fsync"
+)
+
+// recordDirSyncs swaps the directory fsync for a recorder for the test.
+func recordDirSyncs(t *testing.T) func() []string {
+	t.Helper()
+	var (
+		mu     sync.Mutex
+		synced []string
+	)
+	restore := fsync.SetForTest(func(dir string) error {
+		mu.Lock()
+		defer mu.Unlock()
+		synced = append(synced, filepath.Clean(dir))
+		return nil
+	})
+	t.Cleanup(restore)
+	return func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(synced)
+	}
+}
+
+// A first open on a data path with several missing components fsyncs the
+// parent of every component it creates, so none of them can vanish after a
+// power loss once a write under the store is acknowledged.
+func TestNewLocalStorage_FirstOpenCreatesTheDataPathDurably(t *testing.T) {
+	for _, backend := range []database.BackendType{database.BackendFile, database.BackendPebble} {
+		t.Run(string(backend), func(t *testing.T) {
+			root := t.TempDir()
+			dataDir := filepath.Join(root, "a", "b", "data")
+			synced := recordDirSyncs(t)
+
+			stg, err := NewLocalStorage(backend, dataDir, nil, qrdbconfig.StorageConfig{})
+			if err != nil {
+				t.Fatalf("NewLocalStorage: %v", err)
+			}
+			t.Cleanup(func() { _ = stg.Close() })
+
+			got := synced()
+			for _, created := range []string{
+				filepath.Join(root, "a"),
+				filepath.Join(root, "a", "b"),
+				dataDir,
+			} {
+				if parent := filepath.Dir(created); !slices.Contains(got, parent) {
+					t.Errorf("parent %s of created %s was not synced; synced %v", parent, created, got)
+				}
+			}
+		})
+	}
+}
+
+// The durable creation refuses a data path whose component is a file.
+func TestMkdirAllDurable_RefusesAFileInThePath(t *testing.T) {
+	root := t.TempDir()
+	file := filepath.Join(root, "f")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := mkdirAllDurable(file); err == nil {
+		t.Fatal("mkdirAllDurable on a file: nil error")
+	}
+	if err := mkdirAllDurable(filepath.Join(file, "x")); err == nil {
+		t.Fatal("mkdirAllDurable under a file: nil error")
+	}
+}
+
+// A failed directory sync fails the open: the store is not opened on a
+// path whose creation is not durable.
+func TestNewLocalStorage_DirSyncFailureFailsTheOpen(t *testing.T) {
+	syncErr := errors.New("dir sync failed")
+	t.Cleanup(fsync.SetForTest(func(string) error { return syncErr }))
+	dataDir := filepath.Join(t.TempDir(), "data")
+	stg, err := NewLocalStorage(database.BackendFile, dataDir, nil, qrdbconfig.StorageConfig{})
+	if stg != nil {
+		_ = stg.Close()
+	}
+	if !errors.Is(err, syncErr) {
+		t.Fatalf("NewLocalStorage = %v, want the sync error", err)
+	}
+}
