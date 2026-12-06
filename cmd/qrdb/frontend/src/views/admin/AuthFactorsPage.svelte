@@ -131,8 +131,26 @@
       const first = users[0];
       if (userId === "" && first !== undefined) userId = first.id;
     } catch (err: unknown) {
-      usersError = `The node did not return its users: ${errorText(err)}. Check the connection, then refresh.`;
+      usersError = `The node did not return its users: ${errorText(err)}. Enter the account ID instead, or check the connection and your access, then refresh.`;
     }
+  }
+
+  // Factor permissions do not include the user directory (users:list): a
+  // caller without it names the account by ID, and the factor routes alone
+  // decide what it may see and change.
+  let directoryUnavailable = $derived(usersError !== "" && users.length === 0);
+  let accountIdText = $state("");
+  let accountIdError = $state("");
+
+  function openAccount(event: SubmitEvent): void {
+    event.preventDefault();
+    const id = accountIdText.trim();
+    if (!/^[1-9][0-9]*$/.test(id)) {
+      accountIdError = "Enter the account ID, a whole number such as 42.";
+      return;
+    }
+    accountIdError = "";
+    selectUser(id);
   }
 
   async function loadFactors(): Promise<void> {
@@ -344,7 +362,20 @@
     </div>
   </header>
 
-  <Field label="User" hint="The account whose factors are listed." error={usersError}>
+  {#if directoryUnavailable}
+    <form class="flex flex-wrap items-end gap-2" onsubmit={openAccount} novalidate data-testid="auth-factors-account-form">
+      <Field
+        label="Account ID"
+        hint="The user directory is not available to you; name the account whose factors to list."
+        required
+        error={accountIdError !== "" ? accountIdError : usersError}
+      >
+        {#snippet control(c)}<TextInput {...c} mono bind:value={accountIdText} data-testid="auth-factors-user-id" />{/snippet}
+      </Field>
+      <Button type="submit" data-testid="auth-factors-user-id-open">Show factors</Button>
+    </form>
+  {:else}
+    <Field label="User" hint="The account whose factors are listed." error={usersError}>
     {#snippet control(c)}
       <Select
         {...c}
@@ -355,7 +386,8 @@
         data-testid="auth-factors-user"
       />
     {/snippet}
-  </Field>
+    </Field>
+  {/if}
 
   {#if listError !== ""}
     <p role="alert" class="text-sm" data-testid="auth-factors-error">{listError}</p>
