@@ -2457,6 +2457,7 @@ let authFactorSetVersion = 0;
             return { factor: { ...factor }, factor_set_version: authFactorSetVersion };
           },
           List: async (userID: string) => {
+            await maybeHold("AuthFactorBinding.List");
             maybeReject("AuthFactorBinding.List");
             const factors = [...authFactorStore.values()].filter((f) => f.user_id === userID).map((f) => ({ ...f }));
             return { factors, total: factors.length, factor_set_version: authFactorSetVersion };
