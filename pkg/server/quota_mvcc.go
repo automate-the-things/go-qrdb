@@ -19,6 +19,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"sync"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/compaction"
 	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
@@ -215,6 +216,13 @@ func (s *quotaMVCCService) RestoreToRevision(ctx context.Context, req *service.R
 		return s.mvcc.RestoreToRevision(ctx, req)
 	}
 
+	// The plan, its apply and the credit run under one lock: a second
+	// restore priced before the first applied would be credited the same
+	// removed pages again.
+	mu := s.restoreLock()
+	mu.Lock()
+	defer mu.Unlock()
+
 	plan, err := s.mvcc.RestoreToRevision(ctx, restoreDryRunOf(req))
 	if err != nil {
 		return nil, err
@@ -276,6 +284,24 @@ func (s *quotaMVCCService) RestoreToRevision(ctx context.Context, req *service.R
 
 // restorePrice is what a restore plan costs: the bytes each change writes,
 // by key, and the bytes each SQLite database's restore removes, by database.
+// restoreLockKey names one tenant's restores under one accountant.
+type restoreLockKey struct {
+	acct     *quota.Accountant
+	tenantID string
+}
+
+// tenantRestoreLocks serialises a tenant's accounted restores. The quota wrapper is
+// built per resolve, so the lock cannot live on it: two restores priced
+// against the same state would each be credited the pages only one of them
+// removes.
+var tenantRestoreLocks sync.Map // restoreLockKey -> *sync.Mutex
+
+// restoreLock returns the mutex that serialises the tenant's restores.
+func (s *quotaMVCCService) restoreLock() *sync.Mutex {
+	mu, _ := tenantRestoreLocks.LoadOrStore(restoreLockKey{acct: s.acct, tenantID: s.tenantID}, new(sync.Mutex))
+	return mu.(*sync.Mutex)
+}
+
 type restorePrice struct {
 	charge map[string]int64
 	freed  map[string]int64
