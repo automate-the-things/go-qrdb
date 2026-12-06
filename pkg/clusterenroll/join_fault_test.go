@@ -204,14 +204,6 @@ func rawJoinClient(conn net.Conn, js *JoinServer, request []byte, stop rawClient
 	if err != nil {
 		return
 	}
-	// The member's release (JoinHello) is its first encrypted frame.
-	hello, err := noiseboot.ReadFrame(conn, deadline)
-	if err != nil {
-		return
-	}
-	if _, err := ch.Decrypt(hello); err != nil {
-		return
-	}
 	ciphertext, err := ch.Encrypt(request)
 	if err != nil {
 		return

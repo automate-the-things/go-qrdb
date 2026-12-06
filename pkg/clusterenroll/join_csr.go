@@ -199,6 +199,12 @@ type JoinRequest struct {
 	// from the release that introduced the field on sends it, so an empty
 	// one is refused too.
 	ReleaseVersion string `json:"release_version,omitempty"`
+
+	// ReleaseProbe asks the member for its release (a JoinHello) and nothing
+	// else. The joiner sends it on a connection of its own before the join
+	// that carries the token; the member ignores every other field of a
+	// probe and admits nothing.
+	ReleaseProbe bool `json:"release_probe,omitempty"`
 }
 
 // JoinResponse is the join-admission response payload, over either
@@ -908,18 +914,6 @@ func (s *JoinServer) handle(conn net.Conn) {
 		s.logger.Debug("join: write handshake message 2 failed", "error", err)
 		return
 	}
-	// The member's release, before the joiner sends its token: a joiner
-	// that does not accept it closes the connection instead.
-	hello, err := ch.Encrypt(MemberHello())
-	if err != nil {
-		s.logger.Error("join: encrypt release hello failed", "error", err)
-		return
-	}
-	if err := noiseboot.WriteFrame(conn, hello, deadline); err != nil {
-		s.logger.Debug("join: write release hello failed", "error", err)
-		return
-	}
-
 	ciphertext, err := noiseboot.ReadFrame(conn, deadline)
 	if err != nil {
 		s.logger.Debug("join: read request failed", "error", err)
@@ -932,22 +926,28 @@ func (s *JoinServer) handle(conn net.Conn) {
 	}
 
 	var req JoinRequest
-	resp := &JoinResponse{}
-	if err := json.Unmarshal(plaintext, &req); err != nil {
-		resp.Error = "invalid request"
+	var respData []byte
+	if uerr := json.Unmarshal(plaintext, &req); uerr == nil && req.ReleaseProbe {
+		// A release probe carries no token and admits nothing: the member
+		// answers with its release alone, and it is no join attempt.
+		respData = MemberHello()
 	} else {
-		resp = HandleJoinRequest(context.Background(), s.provider, s.store, s.trustDomain, &req, s.advertiser)
-	}
-	if resp.Error != "" {
-		RecordJoinAttemptFailure(source)
-	} else {
-		RecordJoinAttemptSuccess(source)
-	}
-
-	respData, err := json.Marshal(resp)
-	if err != nil {
-		s.logger.Error("join: marshal response failed", "error", err)
-		return
+		resp := &JoinResponse{}
+		if uerr != nil {
+			resp.Error = "invalid request"
+		} else {
+			resp = HandleJoinRequest(context.Background(), s.provider, s.store, s.trustDomain, &req, s.advertiser)
+		}
+		if resp.Error != "" {
+			RecordJoinAttemptFailure(source)
+		} else {
+			RecordJoinAttemptSuccess(source)
+		}
+		respData, err = json.Marshal(resp)
+		if err != nil {
+			s.logger.Error("join: marshal response failed", "error", err)
+			return
+		}
 	}
 	respCiphertext, err := ch.Encrypt(respData)
 	if err != nil {
@@ -1114,6 +1114,12 @@ func JoinCSR(ctx context.Context, opts *JoinClientOptions, csrDER []byte, nodeUR
 		return nil, err
 	}
 
+	// The member's release first, on its own connection: a member outside
+	// the joiner's set never receives the token.
+	if err := probeMemberRelease(ctx, opts, suite, serverKey); err != nil {
+		return nil, err
+	}
+
 	dialer := net.Dialer{Timeout: opts.timeout()}
 	conn, err := dialer.DialContext(ctx, "tcp", opts.ServerAddr)
 	if err != nil {
@@ -1169,7 +1175,25 @@ func selectJoinSuite(opts *JoinClientOptions) (byte, []byte, error) {
 // FeatureAdvertiser); replicaID zero skips it.
 func joinClientExchange(conn net.Conn, serverKey []byte, timeout time.Duration, token string, csrDER []byte, nodeURI string, replicaID uint64, features []string, recordActivated func([]string) error) ([]byte, error) {
 	deadline := time.Now().Add(timeout)
+	ch, destroy, err := joinClientHandshakeNoise(conn, serverKey, deadline)
+	if err != nil {
+		return nil, err
+	}
+	defer destroy()
+	return joinClientRequest(conn, ch, deadline, token, csrDER, nodeURI, replicaID, features, recordActivated)
+}
 
+// joinClientHandshakes dispatches a selected suite to its initiator
+// handshake, which returns the completed transport channel and the function
+// that releases it.
+var joinClientHandshakes = map[byte]func(net.Conn, []byte, time.Time) (joinChannel, func(), error){
+	p256proto.SuiteNoiseNK:    joinClientHandshakeNoise,
+	p256proto.SuiteP256AESGCM: joinClientHandshakeP256,
+}
+
+// joinClientHandshakeNoise runs the initiator side of the Noise_NK handshake
+// over conn against the member's static key.
+func joinClientHandshakeNoise(conn net.Conn, serverKey []byte, deadline time.Time) (joinChannel, func(), error) {
 	// The version||suite header is both the first bytes of the first frame and
 	// the Noise prologue, so a header altered in flight breaks the handshake.
 	header := noiseboot.NoiseSuiteHeader()
@@ -1180,33 +1204,66 @@ func joinClientExchange(conn net.Conn, serverKey []byte, timeout time.Duration, 
 		Prologue:      header,
 	})
 	if err != nil {
-		return nil, &FetchError{Method: "join", Err: err}
+		return nil, nil, &FetchError{Method: "join", Err: err}
 	}
-	defer sess.Destroy()
+	fail := func(err error) (joinChannel, func(), error) {
+		sess.Destroy()
+		return nil, nil, &FetchError{Method: "join", Err: err}
+	}
 	if err := sess.InitHandshake(); err != nil {
-		return nil, &FetchError{Method: "join", Err: err}
+		return fail(err)
 	}
 
 	msg1, _, err := sess.HandshakeMessage(nil)
 	if err != nil {
-		return nil, &FetchError{Method: "join", Err: err}
+		return fail(err)
 	}
 	if err := noiseboot.WriteFrame(conn, append(header, msg1...), deadline); err != nil {
-		return nil, &FetchError{Method: "join", Err: err}
+		return fail(err)
 	}
 
 	msg2, err := noiseboot.ReadFrame(conn, deadline)
 	if err != nil {
-		return nil, &FetchError{Method: "join", Err: err}
+		return fail(err)
 	}
 	if _, done, err := sess.HandshakeMessage(msg2); err != nil || !done {
 		if err == nil {
 			err = ErrHandshakeIncomplete
 		}
-		return nil, &FetchError{Method: "join", Err: err}
+		return fail(err)
+	}
+	return sess, sess.Destroy, nil
+}
+
+// joinClientHandshakeP256 runs the initiator side of the P-256 handshake over
+// conn against the member's uncompressed P-256 public key.
+func joinClientHandshakeP256(conn net.Conn, serverKey []byte, deadline time.Time) (joinChannel, func(), error) {
+	initiator, err := p256proto.NewInitiator(serverKey)
+	if err != nil {
+		return nil, nil, &FetchError{Method: "join", Err: err}
+	}
+	fail := func(err error) (joinChannel, func(), error) {
+		initiator.Destroy()
+		return nil, nil, &FetchError{Method: "join", Err: err}
 	}
 
-	return joinClientRequest(conn, sess, deadline, token, csrDER, nodeURI, replicaID, features, recordActivated)
+	msg1, err := initiator.WriteMessage1()
+	if err != nil {
+		return fail(err)
+	}
+	if err := noiseboot.WriteFrame(conn, msg1, deadline); err != nil {
+		return fail(err)
+	}
+
+	msg2, err := noiseboot.ReadFrame(conn, deadline)
+	if err != nil {
+		return fail(err)
+	}
+	transport, err := initiator.ReadMessage2(msg2)
+	if err != nil {
+		return fail(err)
+	}
+	return &p256Channel{t: transport}, initiator.Destroy, nil
 }
 
 // joinClientExchangeP256 drives the initiator side of one join exchange over an
@@ -1216,52 +1273,47 @@ func joinClientExchange(conn net.Conn, serverKey []byte, timeout time.Duration, 
 // so the two dispatch from one table.
 func joinClientExchangeP256(conn net.Conn, serverKey []byte, timeout time.Duration, token string, csrDER []byte, nodeURI string, replicaID uint64, features []string, recordActivated func([]string) error) ([]byte, error) {
 	deadline := time.Now().Add(timeout)
-
-	initiator, err := p256proto.NewInitiator(serverKey)
+	ch, destroy, err := joinClientHandshakeP256(conn, serverKey, deadline)
 	if err != nil {
-		return nil, &FetchError{Method: "join", Err: err}
+		return nil, err
 	}
-	defer initiator.Destroy()
-
-	msg1, err := initiator.WriteMessage1()
-	if err != nil {
-		return nil, &FetchError{Method: "join", Err: err}
-	}
-	if err := noiseboot.WriteFrame(conn, msg1, deadline); err != nil {
-		return nil, &FetchError{Method: "join", Err: err}
-	}
-
-	msg2, err := noiseboot.ReadFrame(conn, deadline)
-	if err != nil {
-		return nil, &FetchError{Method: "join", Err: err}
-	}
-	transport, err := initiator.ReadMessage2(msg2)
-	if err != nil {
-		return nil, &FetchError{Method: "join", Err: err}
-	}
-
-	return joinClientRequest(conn, &p256Channel{t: transport}, deadline, token, csrDER, nodeURI, replicaID, features, recordActivated)
+	defer destroy()
+	return joinClientRequest(conn, ch, deadline, token, csrDER, nodeURI, replicaID, features, recordActivated)
 }
 
 // joinClientRequest sends the join request over a completed handshake's
 // channel and decodes the member's answer. It is the suite-independent half of
 // the initiator exchange.
 func joinClientRequest(conn net.Conn, ch joinChannel, deadline time.Time, token string, csrDER []byte, nodeURI string, replicaID uint64, features []string, recordActivated func([]string) error) ([]byte, error) {
-	// The member announces its release first; one outside the joiner's
-	// set is refused before the token leaves this node.
-	helloCiphertext, err := noiseboot.ReadFrame(conn, deadline)
+	req := JoinRequest{Token: token, CSRDER: csrDER, NodeURI: nodeURI, ReplicaID: replicaID, Features: features, ReleaseVersion: joinerRelease()}
+	plaintext, err := joinClientRoundTrip(conn, ch, deadline, &req)
 	if err != nil {
-		return nil, &FetchError{Method: "join", Err: err}
-	}
-	hello, err := ch.Decrypt(helloCiphertext)
-	if err != nil {
-		return nil, &FetchError{Method: "join", Err: err}
-	}
-	if err := checkMemberHello(hello); err != nil {
 		return nil, err
 	}
 
-	req := JoinRequest{Token: token, CSRDER: csrDER, NodeURI: nodeURI, ReplicaID: replicaID, Features: features, ReleaseVersion: joinerRelease()}
+	var resp JoinResponse
+	if err := json.Unmarshal(plaintext, &resp); err != nil {
+		return nil, &FetchError{Method: "join", Err: err}
+	}
+	if resp.Error != "" {
+		return nil, joinRefusal(&resp)
+	}
+	if resp.Pending {
+		return nil, &JoinPendingError{RequestID: resp.RequestID}
+	}
+	if recordActivated != nil {
+		if err := recordActivated(resp.Activated); err != nil {
+			return nil, err
+		}
+	}
+	return resp.CertPEM, nil
+}
+
+// joinClientRoundTrip sends req as the one encrypted frame the initiator
+// writes over a completed handshake's channel and returns the member's one
+// encrypted answer, decrypted. Both suites' transports carry exactly one
+// frame each way, so a connection serves one request.
+func joinClientRoundTrip(conn net.Conn, ch joinChannel, deadline time.Time, req *JoinRequest) ([]byte, error) {
 	reqData, err := json.Marshal(req)
 	if err != nil {
 		return nil, &FetchError{Method: "join", Err: err}
@@ -1282,23 +1334,34 @@ func joinClientRequest(conn net.Conn, ch joinChannel, deadline time.Time, token 
 	if err != nil {
 		return nil, &FetchError{Method: "join", Err: err}
 	}
+	return plaintext, nil
+}
 
-	var resp JoinResponse
-	if err := json.Unmarshal(plaintext, &resp); err != nil {
-		return nil, &FetchError{Method: "join", Err: err}
+// probeMemberRelease asks the member for its release on a connection of its
+// own, through the same suite and key as the join, and refuses a member
+// outside the joiner's set (checkMemberHello) before the join that carries
+// the token is dialled. The probe carries no token and no CSR, so a member
+// that does not answer it with a JoinHello -- any JoinResponse decodes to an
+// empty release -- announced none and is refused.
+func probeMemberRelease(ctx context.Context, opts *JoinClientOptions, suite byte, serverKey []byte) error {
+	dialer := net.Dialer{Timeout: opts.timeout()}
+	conn, err := dialer.DialContext(ctx, "tcp", opts.ServerAddr)
+	if err != nil {
+		return &FetchError{Method: "join", Err: err}
 	}
-	if resp.Error != "" {
-		return nil, joinRefusal(&resp)
+	defer conn.Close()
+
+	deadline := time.Now().Add(opts.timeout())
+	ch, destroy, err := joinClientHandshakes[suite](conn, serverKey, deadline)
+	if err != nil {
+		return err
 	}
-	if resp.Pending {
-		return nil, &JoinPendingError{RequestID: resp.RequestID}
+	defer destroy()
+	hello, err := joinClientRoundTrip(conn, ch, deadline, &JoinRequest{ReleaseProbe: true, ReleaseVersion: joinerRelease()})
+	if err != nil {
+		return err
 	}
-	if recordActivated != nil {
-		if err := recordActivated(resp.Activated); err != nil {
-			return nil, err
-		}
-	}
-	return resp.CertPEM, nil
+	return checkMemberHello(hello)
 }
 
 // ErrHandshakeIncomplete is returned when a Noise_NK handshake's final
