@@ -299,10 +299,14 @@ backend it found and start again. A `databases:` entry with `backend: raft` is
 refused on a standalone node.
 
 The refusal looks only at the node store roots under the data directory
-(`pebble`, `file`, `objstore-lsm` and `objstore`). An objstore node store kept
-in a remote bucket, or at an explicit path outside the data directory, is not
-seen: if the configuration no longer names it, the node opens a fresh `pebble`
-store with no mismatch error. Before you upgrade an objstore node, keep its
+(`pebble`, `file`, `objstore-lsm` and `objstore`). An objstore node keeps its
+write-ahead log and manifest under `objstore-lsm/` in the data directory even
+when its bucket is remote or at an explicit path outside it, so while that
+local state is there a switch to `pebble` is refused. Only when the
+`objstore-lsm/` and `objstore/` roots are absent or empty (a new data
+directory, or one cleared by hand) is such a bucket not seen: if the
+configuration no longer names it, the node opens a fresh `pebble` store with
+no mismatch error. Before you upgrade an objstore node, keep its
 `storage.objstore` provider, bucket and path settings as well as
 `storage.backend`.
 
