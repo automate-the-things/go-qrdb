@@ -27,6 +27,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -246,6 +247,38 @@ type ActivationSource interface {
 	// activated, so member add refuses a joiner whose reply predates a
 	// later activation (featuregate.ToldPrefix).
 	RecordTold(ctx context.Context, replicaID uint64, activated []string) error
+}
+
+// PendingActivationSource is the optional half of an ActivationSource that
+// reads the features a member has recorded in its ledger ahead of their
+// activation (featuregate.RecordedFeatures). An activating gate writes that
+// record before it reads the advertised candidates, so a read made after
+// the joiner's advertisement committed sees every feature that could still
+// activate without the gate waiting for this joiner. Telling the joiner of
+// those it supports keeps its reply current through such an activation;
+// it records them in its ledger exactly as each member did before the
+// activation.
+type PendingActivationSource interface {
+	RecordedFeatures(ctx context.Context) ([]string, error)
+}
+
+// withPendingSupported adds to activated the recorded-ahead features the
+// joiner advertised support for. A feature the joiner does not support is
+// never told: recording it would make the joiner's own binary refuse its
+// data directory, and the activating gate waits for an untold candidate
+// instead.
+func withPendingSupported(ctx context.Context, src PendingActivationSource, activated, supported []string) ([]string, error) {
+	recorded, err := src.RecordedFeatures(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := slices.Clone(activated)
+	for _, f := range recorded {
+		if slices.Contains(supported, f) && !slices.Contains(out, f) {
+			out = append(out, f)
+		}
+	}
+	return out, nil
 }
 
 // enrollmentChannel names the cluster-enrolment channel in a
@@ -516,6 +549,9 @@ func issueAndAdmit(ctx context.Context, provider cakey.Provider, store kvstore.A
 	if src, ok := advertiser.(ActivationSource); ok {
 		var aerr error
 		activated, aerr = src.ActivatedFeatures(ctx)
+		if pending, ok := advertiser.(PendingActivationSource); ok && aerr == nil {
+			activated, aerr = withPendingSupported(ctx, pending, activated, features)
+		}
 		if aerr == nil {
 			aerr = src.RecordTold(ctx, replicaID, activated)
 		}

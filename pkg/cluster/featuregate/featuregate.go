@@ -1941,6 +1941,32 @@ func ActivatedFeatures(ctx context.Context, kv ActivationLister) ([]feature.Feat
 	return activationFeatures(keys), nil
 }
 
+// RecordedFeatures returns, sorted and without duplicates, the features any
+// node has recorded in its ledger ahead of their activation (RecordedPrefix).
+// A gate writes its own record before it reads the advertised candidates
+// for an activation, so an enrolling member that reads these after
+// committing a joiner's advertisement either sees every feature that could
+// still activate without waiting for that joiner, or the activating gate
+// sees the joiner and waits for it to be told (candidatesTold).
+func RecordedFeatures(ctx context.Context, kv ActivationLister) ([]feature.Feature, error) {
+	keys, err := kv.ListAll(ctx, RecordedPrefix)
+	if err != nil {
+		return nil, &StoreError{Op: "list ledger records", Err: err}
+	}
+	var out []feature.Feature
+	for _, k := range keys {
+		name, _, ok := strings.Cut(strings.TrimPrefix(k, RecordedPrefix), "/")
+		if !ok || name == "" {
+			continue
+		}
+		if f := feature.Feature(name); !slices.Contains(out, f) {
+			out = append(out, f)
+		}
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
 // activationFeatures returns the features named by activation record keys.
 func activationFeatures(keys []string) []feature.Feature {
 	features := make([]feature.Feature, 0, len(keys))
