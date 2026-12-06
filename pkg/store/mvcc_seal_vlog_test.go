@@ -74,6 +74,7 @@ func TestMVCCUpdate_AdmittedVlogRotationReadsThroughItsAdmission(t *testing.T) {
 	public := s.storage
 	drained := make(chan error, 1)
 	var publicAfterClose error
+	t.Cleanup(func() { mvccUpdateAdmittedHook = nil })
 	mvccUpdateAdmittedHook = func() {
 		// The seal begins once the Update holds its admission.
 		gate.Close()

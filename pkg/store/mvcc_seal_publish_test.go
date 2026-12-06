@@ -74,6 +74,7 @@ func TestMVCCUpdate_SealBetweenCommitAndPublish(t *testing.T) {
 
 	drained := make(chan error, 1)
 	var hookRan atomic.Bool
+	t.Cleanup(func() { updateCommittedHook = nil })
 	updateCommittedHook = func() {
 		hookRan.Store(true)
 		// The seal begins: its gate closes after the commit.
@@ -138,6 +139,7 @@ func TestMVCCOpen_PublishFailureUnregistersTheSealLease(t *testing.T) {
 	var gate quiesce.Gate
 	fs := &sealableFS{FS: vfs.NewMem(), gate: &gate}
 	s := NewMVCCStateMachine(&pebble.Options{FS: fs})
+	t.Cleanup(func() { openPublishHook = nil })
 	openPublishHook = func() { fs.sealed.Store(true) }
 	var openErr *OpenError
 	if _, err := s.Open(context.Background(), "sm", nil); !errors.As(err, &openErr) {
