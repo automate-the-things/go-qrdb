@@ -38,7 +38,10 @@ import (
 )
 
 // Compile-time interface check.
-var _ storage.Storage = (*Engine)(nil)
+var (
+	_ storage.Storage        = (*Engine)(nil)
+	_ storage.PendingSettler = (*Engine)(nil)
+)
 
 // Engine is a key-value storage engine backed by a go-objstore Storage.
 type Engine struct {
@@ -101,9 +104,6 @@ type Engine struct {
 var providerResolved = func(string) {}
 
 func New(provider string, settings map[string]string, opts ...Option) (*Engine, error) {
-	if provider == "" {
-		return nil, storage.ErrInvalidPath
-	}
 	var o options
 	for _, opt := range opts {
 		opt(&o)

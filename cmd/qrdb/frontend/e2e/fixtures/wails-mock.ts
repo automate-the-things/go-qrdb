@@ -1322,6 +1322,42 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
           PromoteMember: async () => {
             maybeReject("AdminBinding.PromoteMember");
           },
+          AddObserver: async () => {
+            maybeReject("AdminBinding.AddObserver");
+          },
+          TransferLeadership: async () => {
+            maybeReject("AdminBinding.TransferLeadership");
+          },
+          StartShard: async (req: unknown) => {
+            maybeReject("AdminBinding.StartShard");
+            // Tests read the request the page sent (its join anchors).
+            (window as unknown as Record<string, unknown>).__lastStartShard = req;
+          },
+          StopShard: async () => {
+            maybeReject("AdminBinding.StopShard");
+          },
+          StateHashes: async () => {
+            maybeReject("AdminBinding.StateHashes");
+            // A spec seeds hashes through __QRDB_MOCK_STATE_HASHES__ (snake_case,
+            // as the Go binding returns them); without it the node reports its
+            // replica of the mock topology's shard 1.
+            return (
+              (window as unknown as Record<string, unknown>).__QRDB_MOCK_STATE_HASHES__ ?? {
+                node_id: "node-1",
+                replicas: [
+                  {
+                    tenant_id: "",
+                    shard_id: 1,
+                    replica_id: 1,
+                    applied_index: 42,
+                    records: 3,
+                    hash: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+                    error: "",
+                  },
+                ],
+              }
+            );
+          },
           AddMember: async () => {
             maybeReject("AdminBinding.AddMember");
           },

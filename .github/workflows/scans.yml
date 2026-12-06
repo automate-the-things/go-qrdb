@@ -1,4 +1,4 @@
-# scans-template: v1.0.0 (customized) + ci-template v1.80 nightly security. The scans on main: deps-check, make security and trivy image.
+# scans-template: v1.0.0 (customized) + v1.1.1 issue output + ci-template v1.80 nightly security. The scans on main: deps-check, make security and trivy image.
 # v1.80 (CI pipeline time): every security scan runs here, nightly on main
 # (called by nightly.yml's schedule) or on dispatch,
 # and none in the PR pipeline. `make security` is gosec, gosec-sdk,
@@ -20,6 +20,11 @@ on:
   # existing schedules (rulings 135, 216(1) and 633). A called workflow sees
   # the caller's event, so the jobs below read `schedule` on the nightly run.
   workflow_call:
+    # v1.1.1: the issue this run wrote, for failure-issue.yml.
+    outputs:
+      issue:
+        description: 'the scan or security issue number this run wrote'
+        value: ${{ jobs.report.outputs.issue }}
   workflow_dispatch:
 
 permissions:
@@ -60,7 +65,6 @@ jobs:
       - name: Free the runner's disk
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          docker image prune -af >/dev/null
           df -h /
 
       - name: Build the devcontainer images
@@ -128,10 +132,13 @@ jobs:
     if: ${{ always() && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      issue: ${{ steps.security-issue.outputs.number }}   # v1.1.1
     permissions:
       issues: write   # the one issue for a finding
     steps:
       - name: Open or update the security issue
+        id: security-issue
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -167,3 +174,4 @@ jobs:
             jq -n --arg b "$body" '{body: $b}' | gh api "repos/$REPO/issues/$issue/comments" --input - >/dev/null
             echo "commented on #$issue"
           fi
+          echo "number=$issue" >> "$GITHUB_OUTPUT"   # v1.1.1
