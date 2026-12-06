@@ -316,20 +316,12 @@ func (c *ctxConn) QueryContext(ctx context.Context, query string, args []driver.
 	return wrapRows(q.QueryContext(ctx, query, args))(ctx, c.cc)
 }
 
-<<<<<<< fec644f6452a2ae8ee7b663d4534194e21d3e646
 // wrapRows returns a constructor of the ctxRows over rows, reading under
 // ctx on cc, or the error (or nil rows) as the inner query returned it.
 func wrapRows(rows driver.Rows, err error) func(context.Context, *connCtx) (driver.Rows, error) {
 	return func(ctx context.Context, cc *connCtx) (driver.Rows, error) {
 		if err != nil || rows == nil {
 			return rows, err
-=======
-// wrapRows returns a constructor of the ctxRows over rows, or the error.
-func wrapRows(rows driver.Rows, err error) func(context.Context, *connCtx) (driver.Rows, error) {
-	return func(ctx context.Context, cc *connCtx) (driver.Rows, error) {
-		if err != nil {
-			return nil, err
->>>>>>> 5df885a23fc3f2b5de4f49244f5d397e491b6dd1
 		}
 		return &ctxRows{inner: rows, cc: cc, ctx: ctx}, nil
 	}

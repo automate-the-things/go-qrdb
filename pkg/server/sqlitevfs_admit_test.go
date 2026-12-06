@@ -342,7 +342,7 @@ func TestSQLiteAdmit_UnknownCommitOutcomeKeepsTheReservation(t *testing.T) {
 					svcs := gatedServices(t, reg, lockTenantA, fakes)
 					gate := svcs.Transaction.(*sqliteAdmitTxn).gate
 					ops := []service.Op{{Type: service.OpPut, Key: metaKey, Value: []byte("m")}}
-					_, err := gate.run(t.Context(), nil, ops, nil, func([]service.Compare, []service.Op) (*service.TransactionResponse, error) {
+					_, err := gate.run(t.Context(), nil, ops, nil, func([]service.Compare, []service.Op, []service.Op) (*service.TransactionResponse, error) {
 						return nil, c.err
 					})
 					if !errors.Is(err, c.err) {
@@ -479,6 +479,55 @@ func TestSQLiteAdmitTxn_DropBetweenReadAndApplyIsAdmitted(t *testing.T) {
 				assertNoMeta(t, w)
 			})
 		}
+	}
+}
+
+// TestSQLiteAdmitTxn_ComparesTurningTrueOnRetryAreAdmittedAgain pins that the
+// unfenced retry of a transaction whose caller compares failed never runs its
+// success branch: when the database is dropped and the compares turn true
+// between the fence check and that retry, the success branch's meta put is
+// admitted again (and refused: the entitlement is off) instead of re-creating
+// the database with no admission.
+func TestSQLiteAdmitTxn_ComparesTurningTrueOnRetryAreAdmittedAgain(t *testing.T) {
+	for name, build := range lockScenes {
+		t.Run(name, func(t *testing.T) {
+			fakes := &admitFakes{allowed: true, max: 4}
+			svcs := gatedServices(t, build(t).registry, lockTenantA, fakes)
+			w := gatedStore(t, svcs)
+			if err := createDatabase(t, w, 0x11); err != nil {
+				t.Fatalf("create: %v", err)
+			}
+			fakes.mu.Lock()
+			fakes.allowed = false
+			fakes.mu.Unlock()
+			gated, ok := svcs.Transaction.(*sqliteAdmitTxn)
+			if !ok {
+				t.Fatalf("gated transaction %T is no *sqliteAdmitTxn", svcs.Transaction)
+			}
+			metaKey, err := sqlitevfs.MetaKey(wiringDB)
+			if err != nil {
+				t.Fatalf("MetaKey: %v", err)
+			}
+			flip := []byte("flip")
+			var once sync.Once
+			gated.gate.beforeRetry = func() {
+				once.Do(func() {
+					ops := []service.Op{{Type: service.OpDelete, Key: metaKey}, {Type: service.OpPut, Key: flip, Value: []byte("on")}}
+					if resp, err := gated.TransactionServicer.Execute(t.Context(), nil, ops, nil); err != nil || resp == nil || !resp.Succeeded {
+						t.Errorf("concurrent drop and flip: %+v, %v", resp, err)
+					}
+				})
+			}
+			compares := []service.Compare{{Key: flip, Target: service.CompareVersion, Result: service.CompareEqual, Version: 1}}
+			success := []service.Op{{Type: service.OpPut, Key: metaKey, Value: []byte("raw")}}
+			failure := []service.Op{{Type: service.OpPut, Key: []byte("other"), Value: []byte("v")}}
+			resp, err := svcs.Transaction.Execute(t.Context(), compares, success, failure)
+			var ent *quota.EntitlementError
+			if !errors.As(err, &ent) {
+				t.Fatalf("success branch after the compares turned true = %+v, %v; want quota.EntitlementError", resp, err)
+			}
+			assertNoMeta(t, w)
+		})
 	}
 }
 
@@ -665,7 +714,7 @@ func TestSQLiteAdmitTxn_ConcurrentDropsCountOnce(t *testing.T) {
 			gated := svcs.Transaction.(*sqliteAdmitTxn)
 			// The second drop's admission read sees a.db live; the first
 			// drop then commits before the second applies.
-			resp, err := gated.gate.run(t.Context(), nil, drop, nil, func([]service.Compare, []service.Op) (*service.TransactionResponse, error) {
+			resp, err := gated.gate.run(t.Context(), nil, drop, nil, func([]service.Compare, []service.Op, []service.Op) (*service.TransactionResponse, error) {
 				first, err := svcs.Transaction.Execute(t.Context(), nil, drop, nil)
 				if err != nil || first == nil || !first.Succeeded {
 					t.Fatalf("first drop: %+v, %v", first, err)
