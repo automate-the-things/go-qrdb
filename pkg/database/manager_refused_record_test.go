@@ -43,6 +43,7 @@ func countingObjstoreFactory(opens *atomic.Int32) database.BackendFactory {
 		database.WithObjectStorageValidator(objstoredb.ValidateSettings),
 		database.WithObjectStorageNamespace(objstoredb.Namespace),
 		database.WithObjectStorageMarkerRelease(objstoredb.ReleaseOwnerMarker),
+		database.WithObjectStorageMarkerCheck(objstoredb.OwnerMarkerHeld),
 	)
 }
 
