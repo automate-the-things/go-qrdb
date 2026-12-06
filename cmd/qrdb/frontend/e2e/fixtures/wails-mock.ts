@@ -2739,7 +2739,9 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
             if (db.barrier?.enabled !== true) throw new Error("qrdb/seal: tenant not found");
             return {
               sealed: db.status === "sealed",
-              strategy: db.barrier.mode === "shamir" ? "shamir" : "passphrase",
+              // The barrier's strategy ID: passphrase by default, shamir, or
+              // a registered device strategy (WithBarrierStrategyRegistry).
+              strategy: db.barrier.mode || "passphrase",
               hardware_backed: false,
               initialized_at: s.databaseBarrierInitializedAt?.[name] ?? "0001-01-01T00:00:00Z",
             };
