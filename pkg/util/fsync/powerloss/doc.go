@@ -30,10 +30,11 @@
 //     durable entries only.
 //
 // A Recorder watches every sync boundary under one root: fsync.Dir,
-// fsync.Rename and fsync.File (through fsync.ObserveForTest), every file and
-// directory synced through filesys.Default (through filesys.SetDefaultForTest),
-// every Pebble store opened with no FS of its own (through
-// pebble.SetDefaultVFSForTest), and whatever the test routes through
+// fsync.Rename and fsync.File (through the module-internal fsseam.Observer
+// slot), every file and directory synced through filesys.Default (which New
+// swaps for the test), every Pebble store opened with no FS of its own
+// (through the internal pebblevfs slot), every raft WAL database.OpenWAL
+// opens (through the internal walfs slot), and whatever the test routes through
 // Recorder.FS, Recorder.PebbleVFS or Recorder.WALFS. At each boundary it
 // updates a durable image kept under imageDir, outside root. Restore replaces
 // root with that image.

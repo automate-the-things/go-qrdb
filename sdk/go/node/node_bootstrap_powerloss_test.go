@@ -181,7 +181,7 @@ func bootPowerLossSyncCount(t *testing.T, mode, addr string) int {
 // the at-rest encrypting file system (localPebbleConfig: WrapVFS(nil,
 // enc.Wrap)). Their WAL syncs reach the recorder only because a nil base
 // resolves the default Pebble file system the recorder installs
-// (pebble.SetDefaultVFSForTest); a store that bypassed it would cross no
+// (pebble.the internal pebblevfs slot); a store that bypassed it would cross no
 // boundary on a Put, and the cut after the last Put (cut 0) would lose the
 // acknowledged keys.
 func TestNodeBootstrap_PowerLoss_KeepsStoresAndRunMode(t *testing.T) {

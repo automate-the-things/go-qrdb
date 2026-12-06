@@ -208,7 +208,7 @@ func newSystemBarrier(t *testing.T) *seal.EpochBarrier {
 // node does, through database.NewRaftWAL with a system barrier, so the
 // shared WAL under the multiplex is the one go-qrdb opens itself. Its syncs
 // reach the recorder only through the WAL file-system seam powerloss.New
-// installs (database.SetDefaultWALFSForTest); without it the recorder never
+// installs (the internal walfs slot); without it the recorder never
 // sees the WAL and a power loss takes every acknowledged entry with it.
 func TestRaftWALSurvivesACutAtEverySyncBoundary(t *testing.T) {
 	barrier := newSystemBarrier(t)

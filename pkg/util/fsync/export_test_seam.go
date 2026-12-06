@@ -38,25 +38,3 @@ func SetForTest(fn func(string) error) func() {
 	syncDirFn = fn
 	return func() { syncDirFn = prev }
 }
-
-// ObserveForTest installs obs to be told about every sync boundary Dir,
-// Rename and File cross, after the sync itself succeeded, and returns a
-// function restoring the previous observer. A nil obs removes the observer.
-//
-// It exists for the power-loss harness (pkg/util/fsync/powerloss): the bytes
-// and names on disk after a SIGKILL are the page cache's, not the disk's, so
-// a test that wants the state a power loss leaves has to know which of them
-// were synced, and when. The sync still runs; the observer only watches.
-//
-// Like SetForTest it is restore-only via the returned function, and it lives
-// in a non-test file because the packages that use it are not this one. The
-// observer is called on the syncing goroutine and must not call Dir, Rename
-// or File itself.
-func ObserveForTest(obs Observer) (restore func()) {
-	var p *Observer
-	if obs != nil {
-		p = &obs
-	}
-	prev := observer.Swap(p)
-	return func() { observer.Store(prev) }
-}

@@ -45,7 +45,7 @@ func NewNoRecycleFS(base filesys.FS) *NoRecycleFS {
 	if base != nil {
 		under = VFS(base)
 	} else if fs := defaultVFS(); fs != nil {
-		// A test that installed a recording FS (SetDefaultVFSForTest) must see
+		// A test that installed a recording FS (the internal pebblevfs slot) must see
 		// the seal store's writes and syncs too, not only the data stores'.
 		under = fs
 	}
