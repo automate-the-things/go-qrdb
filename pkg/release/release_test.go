@@ -16,9 +16,13 @@ package release
 
 import (
 	"errors"
+	"go/ast"
+	"go/build"
+	"go/parser"
+	"go/token"
 	"runtime/debug"
+	"slices"
 	"strings"
-	"sync"
 	"testing"
 )
 
@@ -85,7 +89,8 @@ func TestAdjacent_MajorBoundary(t *testing.T) {
 
 func withVersion(t *testing.T, v string) {
 	t.Helper()
-	t.Cleanup(SetForTesting(v))
+	old := override.Swap(&v)
+	t.Cleanup(func() { override.Store(old) })
 }
 
 // unstamped makes this binary an unstamped, un-overridden one for the test
@@ -267,75 +272,30 @@ func TestGapError_NamesBothVersions(t *testing.T) {
 	}
 }
 
-func TestSetForTesting_SetsAndRestores(t *testing.T) {
-	before := Version()
-	restore := SetForTesting("1.4.2")
-	if got := Version(); got != "1.4.2" {
-		t.Fatalf("Version() = %q after SetForTesting, want 1.4.2", got)
+// TestRelease_ExportsNoSetter is Codex round 30 P1 (release.go:132): the
+// package every production binary links exports no way to change the
+// release it announces and does not link package testing; tests install a
+// release through releasetest.Set.
+func TestRelease_ExportsNoSetter(t *testing.T) {
+	pkg, err := build.ImportDir(".", 0)
+	if err != nil {
+		t.Fatal(err)
 	}
-	restore()
-	if got := Version(); got != before {
-		t.Fatalf("Version() = %q after restore, want %q", got, before)
+	if slices.Contains(pkg.Imports, "testing") {
+		t.Fatal("package release imports testing outside its tests")
 	}
-}
-
-// TestSetForTesting_ConcurrentWithVersion runs SetForTesting and its restore
-// while other goroutines read Version, as a node's handshakes do while a test
-// changes the release: under -race this must report no data race.
-func TestSetForTesting_ConcurrentWithVersion(t *testing.T) {
-	const readers = 4
-	stop := make(chan struct{})
-	var started, wg sync.WaitGroup
-	started.Add(readers)
-	for range readers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			_ = Version()
-			started.Done()
-			for {
-				select {
-				case <-stop:
-					return
-				default:
-					_ = Version()
-					_ = Check("enrollment", "0.59.0-alpha")
-				}
+	fset := token.NewFileSet()
+	for _, name := range pkg.GoFiles {
+		file, err := parser.ParseFile(fset, name, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, decl := range file.Decls {
+			if fn, ok := decl.(*ast.FuncDecl); ok && fn.Recv == nil && fn.Name.IsExported() && strings.HasPrefix(fn.Name.Name, "Set") {
+				t.Errorf("%s exports %s; install a test release with releasetest.Set", name, fn.Name.Name)
 			}
-		}()
+		}
 	}
-	started.Wait()
-	defer func() {
-		close(stop)
-		wg.Wait()
-	}()
-	for range 2000 {
-		restore := SetForTesting("0.59.0-alpha")
-		if got := Version(); got != "0.59.0-alpha" {
-			t.Fatalf("Version() = %q after SetForTesting, want 0.59.0-alpha", got)
-		}
-		restore()
-	}
-}
-
-// TestSetForTesting_RefusesOutsideATestBinary: a production binary can never
-// change the release it announces; SetForTesting panics there and leaves
-// Version unchanged.
-func TestSetForTesting_RefusesOutsideATestBinary(t *testing.T) {
-	before := Version()
-	old := isTestBinary
-	isTestBinary = func() bool { return false }
-	t.Cleanup(func() { isTestBinary = old })
-
-	defer func() {
-		if recover() == nil {
-			t.Fatal("SetForTesting outside a test binary did not panic")
-		}
-		if got := Version(); got != before {
-			t.Fatalf("Version() = %q after the refused SetForTesting, want %q", got, before)
-		}
-	}()
-	SetForTesting("0.59.0-alpha")
 }
 
 func TestParse(t *testing.T) {

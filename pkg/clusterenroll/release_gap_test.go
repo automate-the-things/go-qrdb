@@ -25,20 +25,21 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/release"
+	"github.com/jeremyhahn/go-qrdb/pkg/release/releasetest"
 )
 
 // playJoinerRelease makes this process's member run release member and its
 // joiners announce release joiner, until the test ends.
 func playJoinerRelease(t *testing.T, member, joiner string) {
 	t.Helper()
-	t.Cleanup(release.SetForTesting(member))
+	t.Cleanup(releasetest.Set(member))
 	old := joinerRelease
 	joinerRelease = func() string { return joiner }
 	t.Cleanup(func() { joinerRelease = old })
 }
 
 func TestHandleJoinRequest_RefusesVersionGapBeforeTokenConsumed(t *testing.T) {
-	t.Cleanup(release.SetForTesting("0.58.0-alpha"))
+	t.Cleanup(releasetest.Set("0.58.0-alpha"))
 	provider := newTestClusterCAProvider(t)
 	store := kvstore.NewMemoryKVStore()
 	token := mintTestJoinToken(t, store, "127.0.0.1:9101")

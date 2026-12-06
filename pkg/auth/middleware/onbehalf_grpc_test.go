@@ -37,6 +37,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/forward"
 	"github.com/jeremyhahn/go-qrdb/pkg/release"
+	"github.com/jeremyhahn/go-qrdb/pkg/release/releasetest"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 )
 
@@ -124,7 +125,7 @@ func TestGRPCOnBehalf_ReleaseGapIsTypedRefusal(t *testing.T) {
 	cert, key := obNodeCert(t, obNodeID)
 	req := wrapperspb.String("payload")
 	ctx := asRelease("0.61.0", func() context.Context { return grpcOnBehalfCtx(t, cert, key, grpcOBMethod, req) })
-	t.Cleanup(release.SetForTesting("0.59.0"))
+	t.Cleanup(releasetest.Set("0.59.0"))
 
 	ran, _, err := runGRPCOnBehalf(t, ctx, req, nil, nil)
 	if ran {
@@ -156,7 +157,7 @@ func TestGRPCOnBehalf_ReleaseGapIsTypedRefusal(t *testing.T) {
 // with the typed wire-version refusal before the handler, between adjacent
 // releases too.
 func TestGRPCOnBehalf_UnknownOrMissingWireVersionRefused(t *testing.T) {
-	t.Cleanup(release.SetForTesting("0.59.0"))
+	t.Cleanup(releasetest.Set("0.59.0"))
 	cert, key := obNodeCert(t, obNodeID)
 	req := wrapperspb.String("payload")
 	payload, err := proto.MarshalOptions{Deterministic: true}.Marshal(req)
@@ -203,7 +204,7 @@ func TestGRPCOnBehalf_UnknownOrMissingWireVersionRefused(t *testing.T) {
 func TestGRPCOnBehalf_AdjacentReleaseAccepted(t *testing.T) {
 	cert, key := obNodeCert(t, obNodeID)
 	req := wrapperspb.String("payload")
-	t.Cleanup(release.SetForTesting("0.59.0"))
+	t.Cleanup(releasetest.Set("0.59.0"))
 	for _, sender := range []string{"0.60.0", "0.58.0"} {
 		ctx := asRelease(sender, func() context.Context { return grpcOnBehalfCtx(t, cert, key, grpcOBMethod, req) })
 		ran, seen, err := runGRPCOnBehalf(t, ctx, req, nil, nil)

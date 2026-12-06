@@ -30,7 +30,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/forward"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
-	"github.com/jeremyhahn/go-qrdb/pkg/release"
+	"github.com/jeremyhahn/go-qrdb/pkg/release/releasetest"
 	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward/replicaforwardtest"
 )
 
@@ -42,7 +42,7 @@ import (
 // (channel and both sides' versions) in the error frame -- not the
 // StatusUnauthenticated fallback -- and the inner method never runs.
 func TestQUICOnBehalf_UnknownOrMissingWireVersionIsWireVersionStatus(t *testing.T) {
-	t.Cleanup(release.SetForTesting("0.59.0"))
+	t.Cleanup(releasetest.Set("0.59.0"))
 	ca := replicaforwardtest.NewCA(t)
 
 	var puts atomic.Int32

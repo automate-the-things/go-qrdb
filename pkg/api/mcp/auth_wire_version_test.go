@@ -34,7 +34,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/forward"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
-	"github.com/jeremyhahn/go-qrdb/pkg/release"
+	"github.com/jeremyhahn/go-qrdb/pkg/release/releasetest"
 )
 
 // wireTestNodeID is the cluster node that forwards the MCP call.
@@ -72,7 +72,7 @@ func wireTestNodeCert(t *testing.T) (*x509.Certificate, *ecdsa.PrivateKey) {
 // that blames the caller's credentials, and not an anonymous admission of
 // the public tool the call names.
 func TestMCPOnBehalf_UnknownOrMissingWireVersionIs426(t *testing.T) {
-	t.Cleanup(release.SetForTesting("0.59.0"))
+	t.Cleanup(releasetest.Set("0.59.0"))
 	cert, key := wireTestNodeCert(t)
 	body := []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"qrdb_health"}}`)
 

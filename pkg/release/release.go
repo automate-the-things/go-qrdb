@@ -25,7 +25,6 @@ import (
 	"runtime/debug"
 	"strconv"
 	"strings"
-	"testing"
 
 	"golang.org/x/mod/module"
 
@@ -49,14 +48,10 @@ const modulePath = "github.com/jeremyhahn/go-qrdb"
 // by the Makefile and the Dockerfile from the repository's VERSION file.
 var version = Dev
 
-// override is the release a test installed (releasetest.Set or
-// SetForTesting), or nil: the storage both share, which only release and
-// releasetest can import.
+// override is the release a test installed with releasetest.Set, or nil:
+// storage only release and releasetest can import, so the package a
+// production binary links exports no way to change its release.
 var override = &overridestore.Release
-
-// isTestBinary is testing.Testing, replaced by the test of SetForTesting's
-// refusal outside a test binary.
-var isTestBinary = testing.Testing
 
 // readBuildInfo is debug.ReadBuildInfo, replaced by tests.
 var readBuildInfo = debug.ReadBuildInfo
@@ -118,23 +113,6 @@ func moduleRelease(m *debug.Module) (string, bool) {
 		return "", false
 	}
 	return strings.TrimPrefix(v, "v"), true
-}
-
-// SetForTesting makes Version return v until the returned restore function
-// runs. It exists for tests in other packages that exercise a stamped
-// release (a go test binary is unstamped, so it is Dev). Outside a go test
-// binary it panics, so no production binary can change its own release; it
-// is safe for concurrent use with Version.
-//
-// New tests use releasetest.Set, which keeps the setter out of the package
-// a production binary links; SetForTesting is removed once its last callers
-// move there. Both install the same release.
-func SetForTesting(v string) (restore func()) {
-	if !isTestBinary() {
-		panic("release: SetForTesting called outside a test binary")
-	}
-	old := override.Swap(&v)
-	return func() { override.Store(old) }
 }
 
 // semver is the major.minor.patch core of a Semantic Versioning 2.0.0

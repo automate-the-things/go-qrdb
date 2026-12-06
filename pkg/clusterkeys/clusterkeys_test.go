@@ -40,7 +40,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterkeys"
 	"github.com/jeremyhahn/go-qrdb/pkg/keydelivery"
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
-	"github.com/jeremyhahn/go-qrdb/pkg/release"
+	"github.com/jeremyhahn/go-qrdb/pkg/release/releasetest"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/sealtest"
 	"github.com/jeremyhahn/go-qrdb/pkg/volume"
@@ -851,10 +851,10 @@ func (f *releaseGapFixture) imported() bool {
 // adjacent).
 func TestHandler_ReleaseGapRefusedBeforeOpen(t *testing.T) {
 	f := newReleaseGapFixture(t)
-	t.Cleanup(release.SetForTesting("0.58.0-alpha"))
+	t.Cleanup(releasetest.Set("0.58.0-alpha"))
 	body := f.seal(t)
 
-	t.Cleanup(release.SetForTesting("0.60.0-alpha"))
+	t.Cleanup(releasetest.Set("0.60.0-alpha"))
 	code, out := f.post(t, body)
 	if code != http.StatusConflict {
 		t.Fatalf("delivery across a release gap: status %d, want 409", code)
@@ -866,7 +866,7 @@ func TestHandler_ReleaseGapRefusedBeforeOpen(t *testing.T) {
 		t.Fatal("a refused delivery must not import the tenant barrier")
 	}
 
-	t.Cleanup(release.SetForTesting("0.59.0-alpha"))
+	t.Cleanup(releasetest.Set("0.59.0-alpha"))
 	if code, _ := f.post(t, body); code != http.StatusOK {
 		t.Fatalf("same envelope to an adjacent receiver: status %d, want 200 (nonce must not be consumed by the refusal)", code)
 	}
@@ -883,7 +883,7 @@ func TestHandler_ReleaseGapRefusedBeforeOpen(t *testing.T) {
 // the envelope was sealed under, and nothing is imported.
 func TestHandler_EnvelopeWithoutReleaseRefused(t *testing.T) {
 	f := newReleaseGapFixture(t)
-	t.Cleanup(release.SetForTesting("0.59.0-alpha"))
+	t.Cleanup(releasetest.Set("0.59.0-alpha"))
 	sealed := f.seal(t)
 
 	var fields map[string]json.RawMessage
@@ -923,10 +923,10 @@ func TestHandler_EnvelopeWithoutReleaseRefused(t *testing.T) {
 // behind the receiver delivers.
 func TestHandler_AdjacentReleaseAccepted(t *testing.T) {
 	f := newReleaseGapFixture(t)
-	t.Cleanup(release.SetForTesting("0.59.0-alpha"))
+	t.Cleanup(releasetest.Set("0.59.0-alpha"))
 	body := f.seal(t)
 
-	t.Cleanup(release.SetForTesting("0.60.0-alpha"))
+	t.Cleanup(releasetest.Set("0.60.0-alpha"))
 	if code, out := f.post(t, body); code != http.StatusOK {
 		t.Fatalf("adjacent delivery: status %d (%v), want 200", code, out)
 	}
