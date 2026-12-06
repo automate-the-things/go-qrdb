@@ -47,7 +47,9 @@ export const SQL_PRIVILEGES: readonly SQLPrivilege[] = [
     'ALTER',
     'INDEX',
     'REFERENCES',
+    'GRANT OPTION',
     'ALL PRIVILEGES',
+    'USAGE',
 ];
 
 /** Thrown when a grant or revoke request cannot be turned into a statement. */
@@ -198,6 +200,9 @@ function privilegeTarget(database: string, req: SQLGrantRequest): { privs: strin
     if (columns.length > 0 && !req.table) {
         throw new SQLGrantRequestError('column privileges need a table');
     }
+    if (columns.length > 0 && req.privileges.some((p) => p === 'GRANT OPTION' || p === 'USAGE')) {
+        throw new SQLGrantRequestError('GRANT OPTION and USAGE take no column list');
+    }
     const colList = columns.length > 0 ? ` (${columns.map(quoteIdent).join(', ')})` : '';
     const privs = req.privileges.map((p) => p + colList);
     const on = req.table ? `${quoteIdent(database)}.${quoteIdent(req.table)}` : `${quoteIdent(database)}.*`;
@@ -220,7 +225,8 @@ export function revokeStatement(database: string, req: SQLGrantRequest): string 
     // composed text is never split again, so a quoted name holding " ON "
     // cannot move the target.
     const { privs, on } = privilegeTarget(database, req);
-    if (req.withGrantOption) privs.push('GRANT OPTION');
+    // GRANT OPTION alone revokes delegation and keeps the data privileges.
+    if (req.withGrantOption && !req.privileges.includes('GRANT OPTION')) privs.push('GRANT OPTION');
     return `REVOKE ${privs.join(', ')} ON ${on} FROM ${quoteAccount(req.grantee)}`;
 }
 
