@@ -53,6 +53,9 @@ type namespacedMVCCService struct {
 	// compactor is inner's per-prefix compaction, nil when inner has none;
 	// see Compact.
 	compactor service.PrefixCompactor
+	// mover is inner's server-side prefix move, nil when inner has none;
+	// see MovePrefix.
+	mover service.PrefixMover
 
 	// states is inner's replicated compaction table, nil when inner has
 	// none; history reports whether inner's state machine keeps MVCC
@@ -78,6 +81,7 @@ var (
 	_ service.MVCCKVServicer          = (*namespacedMVCCService)(nil)
 	_ service.CompactionPolicyHolder  = (*namespacedMVCCService)(nil)
 	_ service.RevisionHistoryReporter = (*namespacedMVCCService)(nil)
+	_ service.PrefixMover             = (*namespacedMVCCService)(nil)
 )
 
 // newNamespacedMVCCService creates an MVCCKVServicer that prefixes all keys
@@ -90,7 +94,9 @@ func newNamespacedMVCCService(inner service.MVCCKVServicer, prefix string, lease
 	compactor, _ := inner.(service.PrefixCompactor)
 	states, _ := inner.(service.CompactionStateStore)
 	history, _ := inner.(service.RevisionHistoryReporter)
+	mover, _ := inner.(service.PrefixMover)
 	return &namespacedMVCCService{
+		mover:               mover,
 		namespacedKVService: &namespacedKVService{inner: inner, prefix: prefix},
 		inner:               inner,
 		prefix:              prefix,
@@ -263,6 +269,48 @@ func (s *namespacedMVCCService) Compact(ctx context.Context, revision int64) err
 		return &service.CompactScopeRequiredError{}
 	}
 	return s.compactor.CompactPrefix(ctx, s.prefix, revision)
+}
+
+// MovePrefix rewrites a prefix move into this namespace -- the source, the
+// destination, every extra op's key and every read-set compare's key gain
+// the view's prefix, so a move
+// never reaches outside the database -- and forwards it to the inner
+// service's server-side move (*service.PrefixMoveUnsupportedError when it
+// has none). A dedicated-raft view, whose prefix is empty, forwards the
+// request unchanged. The caller's request is not modified.
+func (s *namespacedMVCCService) MovePrefix(ctx context.Context, req *service.MovePrefixRequest) (int64, error) {
+	if s.mover == nil {
+		return 0, &service.PrefixMoveUnsupportedError{}
+	}
+	if req != nil {
+		// Every lease an extra put names must be this namespace's, as for
+		// PutWithLease: the apply checks only that the lease exists.
+		for _, op := range req.Ops {
+			if err := s.requireOwnedLease(ctx, op.LeaseID); err != nil {
+				return 0, err
+			}
+		}
+	}
+	ctx = s.scope(ctx)
+	if req == nil || s.prefix == "" {
+		return s.mover.MovePrefix(ctx, req)
+	}
+	scoped := &service.MovePrefixRequest{
+		Src:          s.prefix + req.Src,
+		Dst:          s.prefix + req.Dst,
+		ExpectedKeys: req.ExpectedKeys,
+		Ops:          make([]service.Op, len(req.Ops)),
+		Compares:     make([]service.Compare, len(req.Compares)),
+	}
+	for i, op := range req.Ops {
+		op.Key = append([]byte(s.prefix), op.Key...)
+		scoped.Ops[i] = op
+	}
+	for i, c := range req.Compares {
+		c.Key = append([]byte(s.prefix), c.Key...)
+		scoped.Compares[i] = c
+	}
+	return s.mover.MovePrefix(ctx, scoped)
 }
 
 // CurrentRevision forwards unchanged: the latest committed revision is global
