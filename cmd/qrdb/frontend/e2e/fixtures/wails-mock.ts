@@ -2112,10 +2112,14 @@ let authFactorSetVersion = 0;
             maybeReject("UserBinding.Delete");
             userStore.delete(id);
           },
-          List: async () => {
+          List: async (req?: { page?: number; page_size?: number }) => {
             maybeReject("UserBinding.List");
-            const users = Array.from(userStore.values());
-            return { users, total: users.length };
+            // Pages like pkg/user/store.go: 100 users unless asked otherwise.
+            const all = Array.from(userStore.values());
+            const size = req?.page_size !== undefined && req.page_size > 0 ? req.page_size : 100;
+            const page = req?.page !== undefined && req.page > 0 ? req.page : 1;
+            const users = all.slice((page - 1) * size, page * size);
+            return { users, total: all.length, hasMore: page * size < all.length };
           },
           Enable: async (id: string) => {
             maybeReject("UserBinding.Enable");

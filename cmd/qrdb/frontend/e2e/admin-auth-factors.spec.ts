@@ -78,4 +78,19 @@ test.describe("Admin - Auth Factors", () => {
     await expect(table.getByText("af-bob has no auth factors yet.")).toBeVisible({ timeout: LOAD_TIMEOUT });
   });
 
+  test("offers accounts past the first page of users", async ({ page }) => {
+    await openHome(page);
+    const names = Array.from({ length: 101 }, (_, i) => `af-page-${String(i).padStart(3, "0")}`);
+    const ids = await seedUsers(page, names);
+    const last = ids[ids.length - 1]!;
+    await seedFactor(page, last, "last-user-key");
+    await openAuthFactors(page);
+
+    const select = page.getByTestId("auth-factors-user");
+    await expect(select.locator("option", { hasText: "af-page-100" })).toHaveCount(1, { timeout: LOAD_TIMEOUT });
+    await select.selectOption(last);
+    await expect(page.getByTestId("auth-factors-table").getByText("last-user-key")).toBeVisible({
+      timeout: LOAD_TIMEOUT,
+    });
+  });
 });
