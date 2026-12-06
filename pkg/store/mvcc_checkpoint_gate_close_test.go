@@ -80,6 +80,7 @@ func TestMVCCStateMachine_UpdateVerifiableLogCheckpointAcrossGateClose(t *testin
 	// The gate closes once the update holds its admission: before the
 	// checkpoint reads the log table and before its batch commits.
 	admitted, staged := false, false
+	t.Cleanup(func() { mvccUpdateAdmittedHook, commitStagedHook = nil, nil })
 	mvccUpdateAdmittedHook = func() {
 		admitted = true
 		gate.Close()

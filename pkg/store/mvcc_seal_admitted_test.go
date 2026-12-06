@@ -56,6 +56,7 @@ func TestMVCCUpdate_RealSealAfterAdmissionCompletesThePut(t *testing.T) {
 	s, b := openSealedMVCC(t)
 
 	var sealed <-chan error
+	t.Cleanup(func() { mvccUpdateAdmittedHook = nil })
 	mvccUpdateAdmittedHook = func() {
 		mvccUpdateAdmittedHook = nil
 		sealed = startSeal(b)
@@ -83,6 +84,7 @@ func TestMVCCUpdate_RealSealLookupQueuedBehindPublicationIsRefused(t *testing.T)
 
 	var sealed <-chan error
 	hooked := make(chan struct{})
+	t.Cleanup(func() { updateCommittedHook = nil })
 	updateCommittedHook = func() {
 		updateCommittedHook = nil
 		sealed = startSeal(b)
