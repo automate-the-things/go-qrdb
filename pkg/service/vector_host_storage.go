@@ -586,7 +586,9 @@ func (s *hostVectorStorage) BatchAllocateIDs(namespace string, _ int) ([]uint64,
 }
 
 // Compact is a no-op: the host's store compacts itself.
-func (s *hostVectorStorage) Compact(context.Context, string) error { return nil }
+func (s *hostVectorStorage) Compact(_ context.Context, namespace string) error {
+	return &VectorCompactionUnsupportedError{Namespace: namespace}
+}
 
 // CleanupTombstones is a no-op: engine deletes leave no tombstones here.
 func (s *hostVectorStorage) CleanupTombstones(context.Context, time.Duration) error { return nil }

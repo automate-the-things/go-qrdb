@@ -2,6 +2,7 @@ package service_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/backend"
@@ -73,6 +74,20 @@ func TestHostVectorStorage_IndexStatsReportTheSearchedIndex(t *testing.T) {
 			}
 			if stats.VectorCount != 2 {
 				t.Fatalf("stats after a delete on the other service = %d vectors; want 2", stats.VectorCount)
+			}
+
+			// Compaction of a namespace in the replicated store is refused
+			// with a typed error, synchronously and asynchronously, never
+			// reported done without compacting.
+			for _, async := range []bool{false, true} {
+				resp, err := reader.CompactNamespace(ctx, &service.CompactNamespaceRequest{Namespace: "ns", Async: async})
+				if _, ok := errors.AsType[*service.VectorCompactionUnsupportedError](err); !ok {
+					t.Fatalf("CompactNamespace(async=%v) = %+v, %v; want *VectorCompactionUnsupportedError", async, resp, err)
+				}
+			}
+			err = service.NewHostVectorStorage(host, shard.ShardKV).Compact(ctx, "ns")
+			if _, ok := errors.AsType[*service.VectorCompactionUnsupportedError](err); !ok {
+				t.Fatalf("host storage Compact = %v; want *VectorCompactionUnsupportedError", err)
 			}
 		})
 	}
