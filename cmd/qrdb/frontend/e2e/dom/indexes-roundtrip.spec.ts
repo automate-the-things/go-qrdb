@@ -118,3 +118,38 @@ test("secondary index round-trips create -> query -> drop against the live backe
   });
   await expect(page.locator("table").getByText(INDEX, { exact: true })).toHaveCount(0);
 });
+
+test("a case-insensitive index created in the Indexes view matches values regardless of case", async ({
+  page,
+}) => {
+  const ciIndex = "idx-email-ci";
+  await openWorkspace(page);
+  await openTab(page, "Indexes", "Indexes");
+
+  // --- Create the index with the Case-insensitive option. ----------------
+  await page.getByRole("button", { name: "Create Index", exact: true }).click();
+  const modal = page.locator(".modal").filter({ hasText: "Create Secondary Index" });
+  await expect(modal).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await modal.locator("input[placeholder='e.g. idx-email']").fill(ciIndex);
+  await modal.locator("input[placeholder='e.g. email']").fill("email");
+  await modal.getByTestId("index-create-case-insensitive").check();
+  await modal.getByRole("button", { name: "Create", exact: true }).click();
+  await expect(
+    page.getByText(`Index "${ciIndex}" created; lookups on it ignore case.`),
+  ).toBeVisible({ timeout: LOAD_TIMEOUT });
+
+  // --- Write mixed-case values. -------------------------------------------
+  await openTab(page, "Data", "KV Store");
+  await createEntry(page, "users/ada", '{"email": "Ada@Example.COM"}');
+  await createEntry(page, "users/bob", '{"email": "bob@example.com"}');
+
+  // --- A lower-case query finds the mixed-case value. ---------------------
+  await openTab(page, "Indexes", "Indexes");
+  await page.locator("table").getByText(ciIndex, { exact: true }).click();
+  await expect(page.getByText(`Selected: ${ciIndex}`)).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await page.locator("input[placeholder='exact value']").fill("ada@example.com");
+  await page.getByRole("button", { name: "Query", exact: true }).click();
+  await expect(page.getByText("1 key(s) matched")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.locator("li").filter({ hasText: "users/ada" })).toBeVisible();
+  await expect(page.locator("li").filter({ hasText: "users/bob" })).toHaveCount(0);
+});

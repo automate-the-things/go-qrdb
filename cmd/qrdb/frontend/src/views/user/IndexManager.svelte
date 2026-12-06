@@ -50,6 +50,7 @@
   let createUnique: boolean = $state(false);
   let createSparse: boolean = $state(false);
   let createNumeric: boolean = $state(false);
+  let createCaseInsensitive: boolean = $state(false);
 
   // Drop confirmation
   let dropTarget: string | null = $state(null);
@@ -114,8 +115,14 @@
         unique: createUnique,
         sparse: createSparse,
         numeric: createNumeric,
+        caseInsensitive: createCaseInsensitive,
       });
-      showToast("success", `Index "${name}" created.`);
+      showToast(
+        "success",
+        createCaseInsensitive
+          ? `Index "${name}" created; lookups on it ignore case.`
+          : `Index "${name}" created.`,
+      );
       showCreateModal = false;
       resetCreateForm();
       await loadIndexes();
@@ -132,6 +139,7 @@
     createUnique = false;
     createSparse = false;
     createNumeric = false;
+    createCaseInsensitive = false;
   }
 
   // ---------------------------------------------------------------------------
@@ -448,6 +456,15 @@
         <label class="label cursor-pointer justify-start gap-3">
           <input type="checkbox" class="checkbox checkbox-sm" bind:checked={createNumeric} />
           <span class="label-text">Numeric — fixed-width integer encoding</span>
+        </label>
+        <label class="label cursor-pointer justify-start gap-3">
+          <input
+            type="checkbox"
+            class="checkbox checkbox-sm"
+            data-testid="index-create-case-insensitive"
+            bind:checked={createCaseInsensitive}
+          />
+          <span class="label-text">Case-insensitive — match string values regardless of case</span>
         </label>
       </div>
     </div>
