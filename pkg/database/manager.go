@@ -1128,6 +1128,20 @@ func (m *Manager) releaseDatabaseNamespace(key dbKey, cfg DatabaseConfig, claimO
 		// A marker of another owner, or none, is a release that is done.
 		return releaseObjectStorageMarker(m.factory, cfg)
 	}
+	// Open only a namespace whose owner marker still names this
+	// incarnation. The open claims an unmarked namespace, so after a
+	// completed ReleaseOwner (a crash before the entry was forgotten) it
+	// would adopt whatever store now reuses the namespace -- an unowned
+	// flat store such as a backup destination -- and ReleaseOwner would
+	// delete its records. An absent marker, or another owner's, is a
+	// release that is done.
+	held, err := objectStorageMarkerHeld(m.factory, cfg)
+	if err != nil {
+		return err
+	}
+	if !held {
+		return nil
+	}
 	backend, err := m.factory.Create(cfg, m.dbDir(key.tenant, cfg.Name))
 	if err != nil {
 		// The namespace is owned by another incarnation -- a successor of

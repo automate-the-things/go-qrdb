@@ -349,6 +349,29 @@ func New(provider string, settings map[string]string, opts ...Option) (*Engine, 
 // An unowned call has no marker to release. The stores it opens are closed
 // before it returns.
 func ReleaseOwnerMarkerOf(provider string, settings map[string]string, opts ...Option) error {
+	return withOwnerMarkerStore(provider, settings, opts, releaseOwnerMarker)
+}
+
+// OwnerMarkerHeldBy reports whether the namespace's owner marker names the
+// WithOwner owner, without claiming, replaying or reclaiming anything: an
+// absent marker or another owner's is false. Release recovery checks it
+// before it opens a dropped incarnation's namespace, so an open never claims
+// a namespace the original release already gave back. Without WithOwner it
+// is false.
+func OwnerMarkerHeldBy(provider string, settings map[string]string, opts ...Option) (bool, error) {
+	var held bool
+	err := withOwnerMarkerStore(provider, settings, opts, func(store objcommon.Storage, owner string) error {
+		var err error
+		held, err = ownerMarkerNames(store, owner)
+		return err
+	})
+	return held, err
+}
+
+// withOwnerMarkerStore opens the provider's data store and runs fn on it
+// with the WithOwner owner under the namespace lock, then closes every store
+// it opened. Without an owner fn is not run.
+func withOwnerMarkerStore(provider string, settings map[string]string, opts []Option, fn func(objcommon.Storage, string) error) error {
 	if provider == "" {
 		return storage.ErrInvalidPath
 	}
@@ -381,9 +404,9 @@ func ReleaseOwnerMarkerOf(provider string, settings map[string]string, opts ...O
 		return errors.Join(err, closeStores(created...))
 	}
 	unlock := lockNamespace(namespaceKey(provider, canonical))
-	releaseErr := releaseOwnerMarker(kept.data, o.owner)
+	fnErr := fn(kept.data, o.owner)
 	unlock()
-	return errors.Join(releaseErr, closeStores(created...))
+	return errors.Join(fnErr, closeStores(created...))
 }
 
 // undoClaim gives back the namespace claim this open wrote (claimNamespace)

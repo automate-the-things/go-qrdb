@@ -1198,6 +1198,64 @@ func TestManager_FailedReleaseRetriedAtOpenAll(t *testing.T) {
 	}
 }
 
+// TestManager_ReleaseRetryAfterMarkerGoneSparesAnUnownedStore: a release
+// entry left pending after its ReleaseOwner had removed the owner marker (a
+// crash before the entry was forgotten) completes at the retry without
+// opening the namespace, so an unowned flat store that reused it is neither
+// claimed nor reclaimed as the dropped incarnation.
+func TestManager_ReleaseRetryAfterMarkerGoneSparesAnUnownedStore(t *testing.T) {
+	ctx := context.Background()
+	root := filepath.Join(t.TempDir(), "objects")
+	dataDir := t.TempDir()
+	mgr := newManager(t, dataDir)
+	db, err := mgr.Create(releaseFaultObjstore(t, "blobs", root))
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if err := db.Backend().Put(ctx, []byte("key"), []byte("v")); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	// The marker delete fails, so the drop keeps its release entry.
+	releaseFaultArmed.Store(true)
+	t.Cleanup(func() { releaseFaultArmed.Store(false) })
+	if err := mgr.Drop(ctx, "blobs"); err != nil {
+		t.Fatalf("Drop: %v", err)
+	}
+	if len(releaseLedgerFiles(t, dataDir)) == 0 {
+		t.Fatal("the drop recorded no release entry")
+	}
+	if err := mgr.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	// The release completed (the marker is gone) and the namespace was
+	// reused by an unowned flat-store consumer.
+	marker := filepath.Join(root, "qrdb-objstore-owner")
+	if err := os.Remove(marker); err != nil {
+		t.Fatalf("remove the owner marker: %v", err)
+	}
+	foreign := filepath.Join(root, "backup", "0001")
+	if err := os.MkdirAll(filepath.Dir(foreign), 0o700); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	if err := os.WriteFile(foreign, []byte("not qrdb's"), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	next := newManager(t, dataDir)
+	if err := next.OpenAll(ctx); err != nil {
+		t.Fatalf("OpenAll: %v", err)
+	}
+	if got, err := os.ReadFile(foreign); err != nil || string(got) != "not qrdb's" {
+		t.Fatalf("the unowned store's object after the retry = %q, %v; want it untouched", got, err)
+	}
+	if _, err := os.Stat(marker); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the retry claimed the unowned namespace (marker stat err = %v)", err)
+	}
+	if left := releaseLedgerFiles(t, dataDir); len(left) != 0 {
+		t.Fatalf("the completed release kept its entry: %v", left)
+	}
+}
+
 // TestManager_ReleaseLedgerKeepsEveryIncarnation pins that the release
 // ledger holds one entry per database incarnation: a name dropped, re-created
 // on another namespace and dropped again, each release failing, leaves both
