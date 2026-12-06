@@ -297,14 +297,14 @@ func allocateID(namespace string, nextID uint64, item protocol.VectorUpsertParam
 // item omits one. It does not persist rec; the caller does, once, after every
 // item in the command has staged successfully -- see applyVectorUpsert and
 // applyVectorBatchUpsert.
-func upsertOne(batch storage.Batch, namespace string, rec *vector.NamespaceRecord, item protocol.VectorUpsertParams, timestamp int64) error {
+func upsertOne(batch storage.Batch, namespace string, rec *vector.NamespaceRecord, item protocol.VectorUpsertParams, timestamp int64) (bool, error) {
 	if len(item.Embedding) != int(rec.Dimension) {
-		return &vector.DimensionMismatchError{Namespace: namespace, Got: len(item.Embedding), Want: rec.Dimension}
+		return false, &vector.DimensionMismatchError{Namespace: namespace, Got: len(item.Embedding), Want: rec.Dimension}
 	}
 
 	id, newNextID, err := allocateID(namespace, rec.NextID, item)
 	if err != nil {
-		return err
+		return false, err
 	}
 	rec.NextID = newNextID
 
@@ -312,12 +312,12 @@ func upsertOne(batch storage.Batch, namespace string, rec *vector.NamespaceRecor
 	createdAt := timestamp
 	existing, err := batch.Get(vector.VectorKey(namespace, id))
 	if err != nil {
-		return err
+		return false, err
 	}
 	if existing != nil {
 		old, err := vector.DecodeVectorRecord(existing)
 		if err != nil {
-			return err
+			return false, err
 		}
 		oldMeta = old.Metadata
 		createdAt = old.CreatedAtUnixNano
@@ -331,16 +331,21 @@ func upsertOne(batch storage.Batch, namespace string, rec *vector.NamespaceRecor
 	}
 	data, err := vector.EncodeVectorRecord(record)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if err := batch.Set(vector.VectorKey(namespace, id), data); err != nil {
-		return err
+		return false, err
 	}
 	if err := replaceMetadataIndex(batch, namespace, id, oldMeta, item.Metadata); err != nil {
-		return err
+		return false, err
 	}
-	return appendMutationLog(batch, namespace, rec, vector.MutationUpsert, id)
+	return existing == nil, appendMutationLog(batch, namespace, rec, vector.MutationUpsert, id)
 }
+
+// vectorUpsertCreatedData is the result data of an OpVectorUpsert apply that
+// created the vector (statemachine.UpsertCreated reads it); an upsert that
+// replaced one returns no data.
+var vectorUpsertCreatedData = []byte{1}
 
 // applyVectorUpsert applies protocol.OpVectorUpsert.
 func applyVectorUpsert(batch storage.Batch, payload []byte) (sm.Result, error) {
@@ -363,13 +368,21 @@ func applyVectorUpsert(batch storage.Batch, payload []byte) (sm.Result, error) {
 	if !item.HasID {
 		assignedID = rec.NextID
 	}
-	if err := upsertOne(batch, namespace, rec, item, timestamp); err != nil {
+	created, err := upsertOne(batch, namespace, rec, item, timestamp)
+	if err != nil {
 		return sm.Result{}, err
 	}
 	if err := putNamespaceRecord(batch, namespace, *rec); err != nil {
 		return sm.Result{}, err
 	}
-	return sm.Result{Value: assignedID}, nil
+	// Whether the vector was new is decided here, in the batch that writes
+	// it, so of two upserts of a missing ID through two replicas exactly
+	// one reports it created.
+	var data []byte
+	if created {
+		data = vectorUpsertCreatedData
+	}
+	return sm.Result{Value: assignedID, Data: data}, nil
 }
 
 // applyVectorBatchUpsert applies protocol.OpVectorBatchUpsert. Every item is
@@ -409,7 +422,7 @@ func applyVectorBatchUpsert(batch storage.Batch, payload []byte) (sm.Result, err
 	}
 
 	for _, item := range p.Vectors {
-		if err := upsertOne(batch, p.Name, rec, item, p.TimestampUnixNano); err != nil {
+		if _, err := upsertOne(batch, p.Name, rec, item, p.TimestampUnixNano); err != nil {
 			return sm.Result{}, err
 		}
 	}

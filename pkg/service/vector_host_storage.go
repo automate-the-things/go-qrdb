@@ -27,8 +27,10 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
+	"github.com/jeremyhahn/go-qrdb/pkg/statemachine"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/vector"
 	vectorindex "github.com/jeremyhahn/go-qrdb/pkg/vector"
+	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 )
 
 // Reserved IndexParams keys. The engine's namespace record has no name,
@@ -52,6 +54,12 @@ const (
 // (the database's own store, under __vec: keys), and whose every read is an
 // engine lookup (VectorNamespaceQuery, VectorGetQuery, ...) through the
 // same host. It keeps no state of its own.
+// createdReportingVectorStorage is vector storage whose upsert reports
+// whether the vector was new, as the write itself decided it.
+type createdReportingVectorStorage interface {
+	UpsertVectorCreated(ctx context.Context, namespace string, vec *vector.VectorValue) (bool, error)
+}
+
 type hostVectorStorage struct {
 	host    Host
 	shardID uint64
@@ -110,20 +118,26 @@ func (e *HostVectorAnswerError) Error() string {
 }
 
 func (s *hostVectorStorage) propose(ctx context.Context, cmd []byte, encErr error) error {
+	_, err := s.proposeResult(ctx, cmd, encErr)
+	return err
+}
+
+// proposeResult is propose that also returns the applied result.
+func (s *hostVectorStorage) proposeResult(ctx context.Context, cmd []byte, encErr error) (sm.Result, error) {
 	if encErr != nil {
-		return &EncodeRequestError{Err: encErr}
+		return sm.Result{}, &EncodeRequestError{Err: encErr}
 	}
 	// Every OpVector* command needs every replica of the group to apply the
 	// vector command set: refuse before proposing until the group has
 	// activated featuregate.VectorEngine.
 	if gated, ok := s.host.(FeatureGatedHost); ok && !gated.FeatureEnabled(s.shardID, featuregate.VectorEngine) {
-		return &feature.NotActiveError{Feature: featuregate.VectorEngine, ShardID: s.shardID}
+		return sm.Result{}, &feature.NotActiveError{Feature: featuregate.VectorEngine, ShardID: s.shardID}
 	}
 	res, err := propose(ctx, s.host, s.shardID, cmd)
 	if err != nil {
-		return translateProposeError(err)
+		return sm.Result{}, translateProposeError(err)
 	}
-	return checkResultError(res)
+	return res, checkResultError(res)
 }
 
 // hostIndexBytes resolves a namespace's metric and index type spellings to
@@ -346,11 +360,24 @@ func upsertParams(vec *vector.VectorValue) protocol.VectorUpsertParams {
 
 // UpsertVector proposes OpVectorUpsert at vec.ID.
 func (s *hostVectorStorage) UpsertVector(ctx context.Context, namespace string, vec *vector.VectorValue) error {
+	_, err := s.UpsertVectorCreated(ctx, namespace, vec)
+	return err
+}
+
+// UpsertVectorCreated writes vec and reports whether it was new, as the
+// state machine decided it in the batch that wrote it: two replicas that
+// upsert the same missing ID cannot both report it created, which a read
+// before the proposal cannot promise.
+func (s *hostVectorStorage) UpsertVectorCreated(ctx context.Context, namespace string, vec *vector.VectorValue) (bool, error) {
 	if vec == nil {
-		return vector.ErrInvalidVector
+		return false, vector.ErrInvalidVector
 	}
 	cmd, encErr := protocol.EncodeVectorUpsert(hostNamespace(namespace), vec.UpdatedAt, upsertParams(vec))
-	return s.propose(ctx, cmd, encErr)
+	res, err := s.proposeResult(ctx, cmd, encErr)
+	if err != nil {
+		return false, err
+	}
+	return statemachine.UpsertCreated(res.Data), nil
 }
 
 // UpdateVectorMetadata proposes OpVectorUpdateMetadata: the merge with the

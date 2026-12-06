@@ -1582,8 +1582,16 @@ func (v *vectorService) upsertVectorLocked(ctx context.Context, scoped string, r
 	// writeMu (held by the caller), so of two upserts of a missing ID exactly
 	// one reports created and a concurrent delete of the ID cannot land
 	// between write and index.
-	created := v.vectorIsNew(ctx, scoped, req.ID)
-	err = v.storage.UpsertVector(ctx, scoped, vecValue)
+	var created bool
+	if reporting, ok := v.storage.(createdReportingVectorStorage); ok {
+		// Storage that proposes to a replicated group decides whether the
+		// vector was new in the batch that writes it: writeMu serializes
+		// only this service, not the group's other replicas.
+		created, err = reporting.UpsertVectorCreated(ctx, scoped, vecValue)
+	} else {
+		created = v.vectorIsNew(ctx, scoped, req.ID)
+		err = v.storage.UpsertVector(ctx, scoped, vecValue)
+	}
 	if err != nil {
 		if v.metrics != nil {
 			v.metrics.operationErrors.With("upsert_vector", "storage_error").Inc()
