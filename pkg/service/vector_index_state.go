@@ -90,6 +90,11 @@ type VectorIndexStats struct {
 // namespace does not exist.
 type VectorNamespaceQuery struct {
 	Namespace string
+	// Count asks for the namespace's vector count, a keys-only scan of every
+	// vector in it. Only the reads that report the count set it; the
+	// write and search paths, which need the record alone, leave it false
+	// and the answer's Count is zero.
+	Count bool
 }
 
 // VectorNamespaceListQuery asks the engine for every vector namespace. The

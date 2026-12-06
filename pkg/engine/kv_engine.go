@@ -339,7 +339,7 @@ func (e *KVEngine) Lookup(_ context.Context, query interface{}) (interface{}, er
 		return nil, e.indexMgr.RebuildNamespace(e.stg, q.Namespace)
 
 	case service.VectorNamespaceQuery:
-		return lookupVectorNamespace(e.stg, q.Namespace)
+		return lookupVectorNamespace(e.stg, q.Namespace, q.Count)
 
 	case service.VectorNamespaceListQuery:
 		return lookupVectorNamespaces(e.stg)

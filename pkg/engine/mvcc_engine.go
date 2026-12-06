@@ -997,7 +997,7 @@ func (e *MVCCEngine) LookupAt(_ context.Context, r storage.Reader, rev int64, qu
 		return nil, e.indexMgr.RebuildNamespace(e.stg, q.Namespace)
 
 	case service.VectorNamespaceQuery:
-		return lookupVectorNamespace(r, q.Namespace)
+		return lookupVectorNamespace(r, q.Namespace, q.Count)
 
 	case service.VectorNamespaceListQuery:
 		return lookupVectorNamespaces(r)
