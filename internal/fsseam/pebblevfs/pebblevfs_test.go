@@ -39,7 +39,11 @@ func TestFS_InstallAndRestore(t *testing.T) {
 	}
 
 	// The installed file system is the one Pebble would write through.
-	f, err := FS().Create("probe", vfs.WriteCategoryUnspecified)
+	fs, ok := FS().(vfs.FS)
+	if !ok {
+		t.Fatalf("FS() = %T; want the installed vfs.FS", FS())
+	}
+	f, err := fs.Create("probe", vfs.WriteCategoryUnspecified)
 	if err != nil {
 		t.Fatalf("Create on the installed FS: %v", err)
 	}
