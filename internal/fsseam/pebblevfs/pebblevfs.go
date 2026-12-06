@@ -16,21 +16,26 @@
 // Package pebblevfs holds the file system a pkg/storage/pebble Config with
 // no FS opens on, when the power-loss harness installed one. It is a
 // separate package so the fsync seam carries no Pebble import.
+//
+// It imports no Pebble package either: a lean standalone embedder compiles
+// pkg/storage/pebble, and through it this package, so a Pebble import here
+// would be a new Pebble edge in that embedder's graph. The slot therefore
+// holds the installed vfs.FS untyped; pkg/storage/pebble, which imports
+// Pebble anyway, asserts the type where it reads the slot.
 package pebblevfs
 
 import (
-	"github.com/cockroachdb/pebble/v2/vfs"
-
 	"github.com/jeremyhahn/go-qrdb/internal/fsseam"
 )
 
-// Default is the installed file system, empty in production, which leaves
-// Pebble on vfs.Default.
-var Default fsseam.Slot[vfs.FS]
+// Default is the installed file system, a Pebble vfs.FS, empty in
+// production, which leaves Pebble on vfs.Default. Installing a value that
+// is not a vfs.FS is a harness bug: pkg/storage/pebble panics on reading it.
+var Default fsseam.Slot[any]
 
-// FS returns the installed file system, or nil when none is, which leaves
-// Pebble on vfs.Default.
-func FS() vfs.FS {
+// FS returns the installed value, or nil when none is, which leaves Pebble
+// on vfs.Default.
+func FS() any {
 	if fs, ok := Default.Get(); ok {
 		return fs
 	}

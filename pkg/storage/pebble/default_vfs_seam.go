@@ -16,6 +16,8 @@
 package pebble
 
 import (
+	"fmt"
+
 	"github.com/cockroachdb/pebble/v2/vfs"
 
 	"github.com/jeremyhahn/go-qrdb/internal/fsseam/pebblevfs"
@@ -23,7 +25,17 @@ import (
 
 // defaultVFS returns the file system the power-loss harness installed in
 // the module-internal pebblevfs slot, or nil when none is, which leaves
-// Pebble on vfs.Default. Only code in this module can install one.
+// Pebble on vfs.Default. Only code in this module can install one. The slot
+// is untyped so it carries no Pebble import into a lean embedder's graph; a
+// value that is not a vfs.FS is a harness bug and panics here.
 func defaultVFS() vfs.FS {
-	return pebblevfs.FS()
+	v := pebblevfs.FS()
+	if v == nil {
+		return nil
+	}
+	fs, ok := v.(vfs.FS)
+	if !ok {
+		panic(fmt.Sprintf("pebble: the pebblevfs slot holds %T, not a vfs.FS", v))
+	}
+	return fs
 }
