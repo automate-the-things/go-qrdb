@@ -93,7 +93,7 @@ func (g *GuardedMVCC) Restore(ctx context.Context, req *service.RestoreRevisionR
 		if len(dbs) == 0 {
 			return plan, nil
 		}
-		changes, err := g.imageChanges(ctx, plan.Changes, dbs, req.Revision)
+		changes, _, err := g.imageChanges(ctx, plan.Changes, dbs, req.Revision)
 		if err != nil {
 			return nil, err
 		}
@@ -121,16 +121,17 @@ func (g *GuardedMVCC) Restore(ctx context.Context, req *service.RestoreRevisionR
 		// inspected, so the inner restore never recomputes a plan that
 		// restores a database's pages key by key.
 		result := &service.RestoreRevisionResult{Revision: plan.Revision, Changes: plan.Changes, Skipped: plan.Skipped}
-		if err := g.restoreOtherKeys(ctx, req, plan.Changes, result); err != nil {
+		if err := g.restoreOtherKeys(ctx, req, plan.Changes, nil, result); err != nil {
 			return nil, err
 		}
 		result.Conflicted = len(result.Conflicts)
 		return result, nil
 	}
-	changes, err := g.imageChanges(ctx, plan.Changes, dbs, req.Revision)
+	changes, plain, err := g.imageChanges(ctx, plan.Changes, dbs, req.Revision)
 	if err != nil {
 		return nil, err
 	}
+	dbs = sqliteDatabases(changes, plain)
 	result := &service.RestoreRevisionResult{
 		Revision: plan.Revision,
 		Changes:  changes,
@@ -160,7 +161,7 @@ func (g *GuardedMVCC) Restore(ctx context.Context, req *service.RestoreRevisionR
 	}
 	// changes, not plan.Changes: they hold the database changes as priced,
 	// so a partial failure names what the caller reserved for them.
-	if err := g.restoreOtherKeys(ctx, req, changes, result); err != nil {
+	if err := g.restoreOtherKeys(ctx, req, changes, plain, result); err != nil {
 		return nil, err
 	}
 	conflicted := make(map[string]bool)
@@ -192,7 +193,7 @@ func (g *GuardedMVCC) Restore(ctx context.Context, req *service.RestoreRevisionR
 	for _, c := range changes {
 		db, ok := DatabaseOfKey([]byte(c.Key))
 		switch {
-		case !ok:
+		case !ok, plain[db]:
 		case conflicted[db]:
 			result.Conflicts = append(result.Conflicts, c)
 		default:
@@ -218,7 +219,7 @@ func (g *GuardedMVCC) restoreWithoutDatabases(ctx context.Context, req *service.
 		return nil, fmt.Errorf("sqlitevfs restore: database %q: %w", dbs[0], ErrRestoreUnsupported)
 	}
 	result := &service.RestoreRevisionResult{Revision: plan.Revision, Changes: plan.Changes, Skipped: plan.Skipped}
-	if err := g.restoreOtherKeys(ctx, req, plan.Changes, result); err != nil {
+	if err := g.restoreOtherKeys(ctx, req, plan.Changes, nil, result); err != nil {
 		return nil, err
 	}
 	result.Conflicted = len(result.Conflicts)
@@ -238,11 +239,13 @@ func (g *GuardedMVCC) restoreWithoutDatabases(ctx context.Context, req *service.
 // unwritten, so a quota wrapper keeps the charge of every other key and
 // never refunds bytes that committed. Any other inner error came before
 // the first write and returns unchanged.
-func (g *GuardedMVCC) restoreOtherKeys(ctx context.Context, req *service.RestoreRevisionRequest, changes []service.RestoreKeyChange, result *service.RestoreRevisionResult) error {
+func (g *GuardedMVCC) restoreOtherKeys(ctx context.Context, req *service.RestoreRevisionRequest, changes []service.RestoreKeyChange, plain map[string]bool, result *service.RestoreRevisionResult) error {
 	var other []service.RestoreKeyChange
 	var keys []string
 	for _, c := range changes {
-		if _, ok := DatabaseOfKey([]byte(c.Key)); !ok {
+		// Keys under a sqlite/ name with no database (plain) are
+		// ordinary keys.
+		if db, ok := DatabaseOfKey([]byte(c.Key)); !ok || plain[db] {
 			other = append(other, c)
 			keys = append(keys, c.Key)
 		}
@@ -251,7 +254,7 @@ func (g *GuardedMVCC) restoreOtherKeys(ctx context.Context, req *service.Restore
 		return nil
 	}
 	if !req.Force && g.kv != nil && g.txn != nil {
-		return g.casOtherKeys(ctx, req.Revision, changes, other, result)
+		return g.casOtherKeys(ctx, req.Revision, changes, other, plain, result)
 	}
 	keysReq := *req
 	keysReq.Prefix = ""
@@ -263,7 +266,7 @@ func (g *GuardedMVCC) restoreOtherKeys(ctx context.Context, req *service.Restore
 		if errors.As(err, &apply) {
 			return &service.RestorePartialError{
 				Err:       fmt.Errorf("sqlitevfs restore: restore keys outside sqlite/: %w", err),
-				Unwritten: unwrittenChanges(changes, restoredDatabases(changes), nil),
+				Unwritten: unwrittenChanges(changes, sqliteDatabases(changes, plain), nil),
 			}
 		}
 		return err
@@ -280,7 +283,7 @@ func (g *GuardedMVCC) restoreOtherKeys(ctx context.Context, req *service.Restore
 // compare-and-swap apply does: a key written since the plan is a conflict,
 // never overwritten. Delegating the keys to the inner service instead would
 // plan them again and swap against the newer revision.
-func (g *GuardedMVCC) casOtherKeys(ctx context.Context, rev int64, changes, other []service.RestoreKeyChange, result *service.RestoreRevisionResult) error {
+func (g *GuardedMVCC) casOtherKeys(ctx context.Context, rev int64, changes, other []service.RestoreKeyChange, plain map[string]bool, result *service.RestoreRevisionResult) error {
 	backend, err := NewServiceBackend(g.kv, g.txn)
 	if err != nil {
 		return fmt.Errorf("sqlitevfs restore: %w", err)
@@ -311,7 +314,7 @@ func (g *GuardedMVCC) casOtherKeys(ctx context.Context, rev int64, changes, othe
 			// database change are proven unwritten.
 			return &service.RestorePartialError{
 				Err:       fmt.Errorf("sqlitevfs restore: restore key %q: %w", c.Key, err),
-				Unwritten: append(append([]service.RestoreKeyChange(nil), other[i+1:]...), unwrittenChanges(changes, restoredDatabases(changes), nil)...),
+				Unwritten: append(append([]service.RestoreKeyChange(nil), other[i+1:]...), unwrittenChanges(changes, sqliteDatabases(changes, plain), nil)...),
 			}
 		}
 		if resp == nil || !resp.Succeeded {
@@ -355,6 +358,19 @@ func restoredDatabases(changes []service.RestoreKeyChange) []string {
 	return dbs
 }
 
+// sqliteDatabases lists the databases the changes restore, leaving out the
+// sqlite/ names that hold no database (plain): their keys are ordinary.
+func sqliteDatabases(changes []service.RestoreKeyChange, plain map[string]bool) []string {
+	dbs := restoredDatabases(changes)
+	out := dbs[:0]
+	for _, db := range dbs {
+		if !plain[db] {
+			out = append(out, db)
+		}
+	}
+	return out
+}
+
 // unwrittenChanges returns the SQLite changes of a restore plan that a
 // failed restore proved it never wrote: those of the databases it had not
 // yet attempted and of the databases it found conflicted. Non-SQLite keys,
@@ -384,18 +400,24 @@ func unwrittenChanges(changes []service.RestoreKeyChange, notAttempted []string,
 //   - absent at rev, present now: the restore removes the database, one
 //     delete of its metadata record that writes no bytes;
 //   - absent at both: the restore writes nothing and lists no change.
-func (g *GuardedMVCC) imageChanges(ctx context.Context, changes []service.RestoreKeyChange, dbs []string, rev int64) ([]service.RestoreKeyChange, error) {
+//
+// A name under sqlite/ whose meta key exists at neither revision is no
+// database: its keys were written as ordinary keys, so its changes pass
+// through as planned and its name is returned in plain, for the apply to
+// restore those keys as ordinary keys.
+func (g *GuardedMVCC) imageChanges(ctx context.Context, changes []service.RestoreKeyChange, dbs []string, rev int64) ([]service.RestoreKeyChange, map[string]bool, error) {
 	if g.kv == nil || g.txn == nil {
-		return nil, fmt.Errorf("sqlitevfs restore: database %q: %w", dbs[0], ErrRestoreUnsupported)
+		return nil, nil, fmt.Errorf("sqlitevfs restore: database %q: %w", dbs[0], ErrRestoreUnsupported)
 	}
 	backend, err := NewServiceBackend(g.kv, g.txn)
 	if err != nil {
-		return nil, fmt.Errorf("sqlitevfs restore: %w", err)
+		return nil, nil, fmt.Errorf("sqlitevfs restore: %w", err)
 	}
 	now, err := backend.Revision(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("sqlitevfs restore: current revision: %w", err)
+		return nil, nil, fmt.Errorf("sqlitevfs restore: current revision: %w", err)
 	}
+	plain := make(map[string]bool)
 	out := make([]service.RestoreKeyChange, 0, len(changes))
 	for _, c := range changes {
 		if _, ok := DatabaseOfKey([]byte(c.Key)); !ok {
@@ -405,20 +427,26 @@ func (g *GuardedMVCC) imageChanges(ctx context.Context, changes []service.Restor
 	for _, db := range dbs {
 		store, err := NewStore(backend, db)
 		if err != nil {
-			return nil, fmt.Errorf("sqlitevfs restore: database %q: %w", db, err)
+			return nil, nil, fmt.Errorf("sqlitevfs restore: database %q: %w", db, err)
 		}
 		_, atTarget, err := backend.GetAt(ctx, store.metaKey, rev)
 		if err != nil {
-			return nil, fmt.Errorf("sqlitevfs restore: meta of %q at revision %d: %w", db, rev, err)
+			return nil, nil, fmt.Errorf("sqlitevfs restore: meta of %q at revision %d: %w", db, rev, err)
 		}
 		_, current, err := backend.GetAt(ctx, store.metaKey, now)
 		if err != nil {
-			return nil, fmt.Errorf("sqlitevfs restore: meta of %q at revision %d: %w", db, now, err)
+			return nil, nil, fmt.Errorf("sqlitevfs restore: meta of %q at revision %d: %w", db, now, err)
 		}
 		var image []ImageKey
 		action := service.RestoreActionRevert
 		switch {
 		case !atTarget && !current:
+			plain[db] = true
+			for _, c := range changes {
+				if name, ok := DatabaseOfKey([]byte(c.Key)); ok && name == db {
+					out = append(out, c)
+				}
+			}
 			continue
 		case !atTarget:
 			action = service.RestoreActionDelete
@@ -428,14 +456,14 @@ func (g *GuardedMVCC) imageChanges(ctx context.Context, changes []service.Restor
 				action = service.RestoreActionRecreate
 			}
 			if image, err = store.ImageAt(ctx, rev); err != nil {
-				return nil, fmt.Errorf("sqlitevfs restore: image of %q at revision %d: %w", db, rev, err)
+				return nil, nil, fmt.Errorf("sqlitevfs restore: image of %q at revision %d: %w", db, rev, err)
 			}
 		}
 		// Several databases, each under the cap, may not together exceed
 		// it: the whole plan is bounded before anything is committed or
 		// reserved.
 		if len(out)+len(image) > service.MaxRestoreKeys {
-			return nil, &service.RestoreScopeTooLargeError{Limit: service.MaxRestoreKeys, Scope: "restore plan"}
+			return nil, nil, &service.RestoreScopeTooLargeError{Limit: service.MaxRestoreKeys, Scope: "restore plan"}
 		}
 		for _, k := range image {
 			c := service.RestoreKeyChange{Key: k.Key, Action: action, ToRevision: rev, ValueBytes: k.Bytes}
@@ -447,7 +475,7 @@ func (g *GuardedMVCC) imageChanges(ctx context.Context, changes []service.Restor
 			out = append(out, c)
 		}
 	}
-	return out, nil
+	return out, plain, nil
 }
 
 // MovePrefix forwards to the wrapped service's prefix move: a move is how a

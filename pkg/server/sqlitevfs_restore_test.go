@@ -647,6 +647,51 @@ func TestSQLiteVFSRestore_MixedKeysRestoresBoth(t *testing.T) {
 	}
 }
 
+// Ordinary keys under a sqlite/<name>/ prefix whose name never held a
+// database (no meta key at the target or now) are restored as ordinary keys,
+// beside a real database the same restore rewinds.
+func TestSQLiteVFSRestore_KeysUnderSQLitePrefixWithoutDatabaseRestored(t *testing.T) {
+	for name, build := range lockScenes {
+		t.Run(name, func(t *testing.T) {
+			reg := build(t).registry
+			mvccSvc, err := reg.MVCCService(lockTenantA, lockTestDB)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The VFS guard refuses a KV write under sqlite/, so the keys
+			// predate it: they are written under the guard, at the backend.
+			const key = "sqlite/notes/k"
+			a := newRestoreStore(t, reg, lockTenantA)
+			put := func(value string) {
+				t.Helper()
+				if _, err := a.backend.Commit(t.Context(), nil, map[string][]byte{key: []byte(value)}, nil); err != nil {
+					t.Fatalf("Commit %s: %v", key, err)
+				}
+			}
+			put("old")
+			r := a.restoreCommit(t, 0x11)
+			put("new")
+			a.restoreCommit(t, 0x22, 0x33)
+
+			result, err := restoreScope(t, reg, lockTenantA, "sqlite/", r, false)
+			if err != nil {
+				t.Fatalf("RestoreToRevision: %v", err)
+			}
+			var planned bool
+			for _, c := range result.Changes {
+				planned = planned || c.Key == key
+			}
+			if !planned || result.Applied != len(result.Changes) || result.Conflicted != 0 {
+				t.Fatalf("restore result = %+v, want %s and the database applied", result, key)
+			}
+			if got, err := mvccSvc.Get(t.Context(), key); err != nil || string(got) != "old" {
+				t.Fatalf("%s after the restore = %q, %v, want old", key, got, err)
+			}
+			newRestoreStore(t, reg, lockTenantA).assertPages(t, 0x11)
+		})
+	}
+}
+
 // TestSQLiteVFSRestore_PlainKeyWrittenAfterPlanIsConflict pins that a
 // restore without Force applies an ordinary key against the FromRevision its
 // plan observed: a write to the key after the plan is reported as a conflict
