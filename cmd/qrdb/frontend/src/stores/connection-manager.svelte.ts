@@ -331,6 +331,7 @@ async function loadDesktopProfiles(client: Client): Promise<void> {
             connManagerStore.activeServerMode = activeProfile.serverMode ?? '';
             connManagerStore.activeClusterNodeCount = activeProfile.clusterNodeCount ?? 0;
         }
+        if (stateMap.get(activeId)?.status === 'connected') applyDesktopViewProbes(client, activeId);
     }
 }
 
@@ -476,6 +477,7 @@ function adminViewProbes(client: Client): Array<[string, () => Promise<unknown>]
         ['volume-pools', () => client.volumePools.list()],
         ['certificates', () => client.certs.list('')],
         ['credentials', () => client.credentials.list()],
+        ['tenant-keys', () => client.dek.status()],
         ['databases', () => client.database.list()],
         ['backups', () => client.backups.list()],
         ['audit-log', () => client.audit.query({})],
@@ -502,6 +504,7 @@ const DELEGATED_ADMIN_VIEWS: readonly string[] = [
     'volume-pools',
     'certificates',
     'credentials',
+    'tenant-keys',
     'backups',
     'audit-log',
 ];
@@ -530,9 +533,17 @@ export function hasAdminViews(profileId: string): boolean {
  * reports the status in its error message ("... failed: 403 ...").
  */
 function isRefused(err: unknown): boolean {
-    if (isForbidden(err)) return true;
-    return err instanceof Error && /failed: 403\b/.test(err.message);
+    if (err instanceof TransportError && (err.statusCode === 401 || err.statusCode === 403)) return true;
+    if (!(err instanceof Error)) return false;
+    // A REST error without a status names it in its message; a desktop
+    // (Wails) error carries no status, only the Go client's refusal text:
+    // "unauthenticated: ..." for a refused credential, the server's
+    // "permission denied" (or the gRPC PermissionDenied code) for a role.
+    return /failed: 40[13]\b/.test(err.message) || DESKTOP_REFUSAL.test(err.message);
 }
+
+/** The refusal wording the desktop's Go transport clients give a 401 or 403. */
+const DESKTOP_REFUSAL = /^unauthenticated\b|permission denied|code = (?:PermissionDenied|Unauthenticated)\b/i;
 
 /** True when err is the server's refusal of the caller (HTTP 403). */
 export function isForbidden(err: unknown): boolean {
@@ -585,6 +596,31 @@ async function applyWebServerMode(client: Client, profileId: string): Promise<vo
     });
     await persistence.save(client, connManagerStore.profiles).catch(() => {
         // Persistence is best-effort; the in-memory mode is what the UI reads.
+    });
+}
+
+
+/**
+ * Desktop: probe each admin view's read route on the active connection and
+ * hide the views the caller is refused (401/403), as the web mode does. The
+ * Wails client always talks to the active profile's connection, so only the
+ * active profile is probed. The probes settle in the background; only the
+ * newest probe of a profile applies.
+ */
+function applyDesktopViewProbes(client: Client, profileId: string): void {
+    const generation = (viewProbeGeneration.get(profileId) ?? 0) + 1;
+    viewProbeGeneration.set(profileId, generation);
+    const probes = adminViewProbes(client);
+    void Promise.allSettled(probes.map(([, probe]) => Promise.resolve().then(probe))).then((results) => {
+        if (viewProbeGeneration.get(profileId) !== generation) return;
+        const refused: string[] = [];
+        results.forEach((r, i) => {
+            if (r.status === 'rejected' && isRefused(r.reason)) refused.push(probes[i]![0]);
+        });
+        connManagerStore.refusedAdminViews = {
+            ...connManagerStore.refusedAdminViews,
+            [profileId]: refused,
+        };
     });
 }
 
@@ -753,6 +789,9 @@ export async function connectProfile(
                 profileId,
                 state,
             );
+            if (state.status === 'connected' && connManagerStore.activeProfileId === profileId) {
+                applyDesktopViewProbes(client, profileId);
+            }
             return state;
         } catch (err: unknown) {
             // Clear the "connecting" placeholder so the sidebar spinner stops.
@@ -905,6 +944,7 @@ export async function setActiveProfile(
     if (isDesktop()) {
         await client.connectionManager.setActive(profileId);
         markProfileActive(profileId);
+        if (connManagerStore.states.get(profileId)?.status === 'connected') applyDesktopViewProbes(client, profileId);
         return;
     }
     // Activation retargets the REST client: reads and destructive operations

@@ -90,6 +90,7 @@
   import BackupManager from "./ops/BackupsPage.svelte";
   import RebalancePanel from "./cluster/RebalancePage.svelte";
   import CredentialManager from "./admin/CredentialManager.svelte";
+  import TenantKeysPage from "./keys/TenantKeysPage.svelte";
   import Settings from "./ops/SettingsPage.svelte";
   import DaemonPanel from "../components/admin/DaemonPanel.svelte";
   import TenantManager from "./admin/TenantManager.svelte";
@@ -621,6 +622,8 @@
             <RebalancePanel {client} />
           {:else if navStore.context.view === 'credentials'}
             <CredentialManager {client} />
+          {:else if navStore.context.view === 'tenant-keys'}
+            <TenantKeysPage {client} />
           {:else if navStore.context.view === 'audit-log'}
             <AuditLog {client} />
           {:else if navStore.context.view === 'daemon' && daemonAvailable}

@@ -71,6 +71,7 @@ import type {
     ConnectionClient,
     ConnectionManagerClient,
     CredentialClient,
+    DEKClient,
     DaemonClient,
     DatabaseClient,
     EmbeddedServerClient,
@@ -276,6 +277,9 @@ import type {
     ListVolumePoolTenantsResponse,
     TenantAdminCredential,
     TrustAnchorList,
+    TenantDEKStatus,
+    TenantDEKRewrapRequest,
+    TenantDEKRewrapResult,
     ConfigInitializedResponse,
     BackupRequest,
     BackupInfo,
@@ -3318,6 +3322,40 @@ export class RestClient implements Client {
                     { method: 'POST' },
                 );
                 return resp.reaped;
+            },
+        };
+    }
+
+    get dek(): DEKClient {
+        return {
+            status: async (tenantId?: string): Promise<TenantDEKStatus> => {
+                this.ensureConnected();
+                return this.fetchJSON<TenantDEKStatus>(`/v1/dek/status${buildQuery({ tenant_id: tenantId || undefined })}`);
+            },
+            rotate: async (tenantId?: string): Promise<TenantDEKStatus> => {
+                this.ensureConnected();
+                return this.fetchJSON<TenantDEKStatus>('/v1/dek/rotate', {
+                    method: 'POST',
+                    ...jsonBody({ tenantId: tenantId || undefined }),
+                });
+            },
+            retire: async (version: number, tenantId?: string): Promise<TenantDEKStatus> => {
+                this.ensureConnected();
+                return this.fetchJSON<TenantDEKStatus>('/v1/dek/retire', {
+                    method: 'POST',
+                    ...jsonBody({ tenantId: tenantId || undefined, version }),
+                });
+            },
+            rewrap: async (req: TenantDEKRewrapRequest): Promise<TenantDEKRewrapResult> => {
+                this.ensureConnected();
+                return this.fetchJSON<TenantDEKRewrapResult>('/v1/dek/rewrap', {
+                    method: 'POST',
+                    ...jsonBody({
+                        tenantId: req.tenantId || undefined,
+                        ciphertext: req.ciphertext,
+                        aad: req.aad || undefined,
+                    }),
+                });
             },
         };
     }

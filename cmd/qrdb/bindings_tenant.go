@@ -269,3 +269,86 @@ func (b *TenantBinding) RemoveTrustAnchor(tenantID, fingerprint string) error {
 	}
 	return nil
 }
+
+// DEKStatus returns the caller tenant's DEK keyring: its algorithm, current
+// version and every version's state. Never key material. An empty tenantID
+// means the caller's tenant; any other tenant is refused by the server.
+func (b *TenantBinding) DEKStatus(tenantID string) (*transport.TenantDEKStatusResponse, error) {
+	b.logger.Debug("DEKStatus called", "tenantID", tenantID)
+	cl, err := b.conn.loadClient()
+	if err != nil {
+		b.logger.Error("DEKStatus failed", "error", err)
+		return nil, err
+	}
+	st, err := cl.DEK().TenantDEKStatus(context.Background(), &transport.TenantDEKRequest{TenantID: tenantID})
+	if err != nil {
+		b.logger.Error("DEKStatus failed", "error", err)
+		return nil, err
+	}
+	return st, nil
+}
+
+// DEKRotate adds a key version to the caller tenant's keyring and makes it
+// current, returning the keyring as DEKStatus does.
+func (b *TenantBinding) DEKRotate(tenantID string) (*transport.TenantDEKStatusResponse, error) {
+	b.logger.Debug("DEKRotate called", "tenantID", tenantID)
+	cl, err := b.conn.loadClient()
+	if err != nil {
+		b.logger.Error("DEKRotate failed", "error", err)
+		return nil, err
+	}
+	st, err := cl.DEK().TenantDEKRotate(context.Background(), &transport.TenantDEKRequest{TenantID: tenantID})
+	if err != nil {
+		b.logger.Error("DEKRotate failed", "error", err)
+		return nil, err
+	}
+	return st, nil
+}
+
+// DEKRetire destroys an old version's key, irreversibly; the current
+// version is refused. Returns the keyring as DEKStatus does.
+func (b *TenantBinding) DEKRetire(tenantID string, version uint64) (*transport.TenantDEKStatusResponse, error) {
+	b.logger.Debug("DEKRetire called", "tenantID", tenantID, "version", version)
+	cl, err := b.conn.loadClient()
+	if err != nil {
+		b.logger.Error("DEKRetire failed", "error", err)
+		return nil, err
+	}
+	st, err := cl.DEK().TenantDEKRetire(context.Background(), &transport.TenantDEKRetireRequest{TenantID: tenantID, Version: version})
+	if err != nil {
+		b.logger.Error("DEKRetire failed", "error", err)
+		return nil, err
+	}
+	return st, nil
+}
+
+// DEKRewrap re-encrypts a base64 ciphertext under the current version
+// without revealing the plaintext. aadB64 must equal the AAD given at
+// encryption (empty for none). A value that is not base64 is refused before
+// any call, naming the field.
+func (b *TenantBinding) DEKRewrap(tenantID, ciphertextB64, aadB64 string) (*transport.TenantDEKRewrapResponse, error) {
+	b.logger.Debug("DEKRewrap called", "tenantID", tenantID)
+	ciphertext, err := decodeDEKArg("ciphertext", ciphertextB64)
+	if err != nil {
+		return nil, err
+	}
+	aad, err := decodeDEKArg("aad", aadB64)
+	if err != nil {
+		return nil, err
+	}
+	cl, err := b.conn.loadClient()
+	if err != nil {
+		b.logger.Error("DEKRewrap failed", "error", err)
+		return nil, err
+	}
+	rw, err := cl.DEK().TenantDEKRewrap(context.Background(), &transport.TenantDEKRewrapRequest{
+		TenantID:   tenantID,
+		Ciphertext: ciphertext,
+		AAD:        aad,
+	})
+	if err != nil {
+		b.logger.Error("DEKRewrap failed", "error", err)
+		return nil, err
+	}
+	return rw, nil
+}
