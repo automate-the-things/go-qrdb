@@ -108,4 +108,36 @@ test.describe("SQL schema and privileges (desktop)", () => {
     expect((await privilegeStatements(page))[1]).toBe("REVOKE SELECT ON `shop`.`kv` FROM `alice`@`%`");
     await expect(grants.getByText(SHOP_LINE, { exact: true })).toHaveCount(0, { timeout: LOAD_TIMEOUT });
   });
+
+  test("a grant lookup still pending when the database changes never lands under the new database", async ({ page }) => {
+    // alice holds a grant on shop, none on depot.
+    await page.evaluate(() => {
+      const go = (window as unknown as { go: { main: { SQLBinding: { Execute: (q: string, db: string) => Promise<unknown> } } } }).go;
+      return go.main.SQLBinding.Execute("GRANT SELECT ON `shop`.`kv` TO 'alice'@'%'", "shop");
+    });
+
+    await openSection(page, "shop", "Privileges");
+    await holdCall(page, "SQLBinding.Execute:SHOW GRANTS");
+    await page.getByTestId("sql-privileges").getByRole("textbox", { name: "Account" }).first().fill("alice");
+    await page.getByRole("button", { name: "Show grants" }).click();
+    await expect.poll(() => heldCallCount(page, "SQLBinding.Execute:SHOW GRANTS")).toBe(1);
+
+    // Move to depot while shop's lookup is pending, then let it complete.
+    await openSection(page, "depot", "Privileges");
+    await expect(page.getByRole("heading", { name: "Grants on depot" })).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await releaseCall(page, "SQLBinding.Execute:SHOW GRANTS");
+
+    // The released lookup completes in microtasks; one frame flushes them.
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => resolve(null))));
+    // shop's grant must not appear under depot, so nothing offers to revoke it.
+    await expect(page.getByText(SHOP_LINE, { exact: true })).toHaveCount(0);
+    await expect(page.getByTestId("sql-grants")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Revoke" })).toHaveCount(0);
+
+    // A lookup made on depot shows depot's (empty) grants.
+    await page.getByTestId("sql-privileges").getByRole("textbox", { name: "Account" }).first().fill("alice");
+    await page.getByRole("button", { name: "Show grants" }).click();
+    await expect(page.getByText("This account holds no grants.")).toBeVisible({ timeout: LOAD_TIMEOUT });
+    expect(await privilegeStatements(page)).toEqual(["GRANT SELECT ON `shop`.`kv` TO 'alice'@'%'"]);
+  });
 });

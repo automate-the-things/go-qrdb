@@ -95,20 +95,33 @@
     }
   });
 
+  // scope counts database changes. Every lookup and mutation captures it
+  // before its first await and drops its completion when the panel has moved
+  // to another database since: a stale SHOW GRANTS from database A must never
+  // land under B's heading, where Revoke would replay A's database-qualified
+  // target (the server resolves that explicit database, not the current one).
+  // Plain variable, not $state: the database effect below writes it and must
+  // not subscribe to it.
+  let scope = 0;
+
   async function showGrants(): Promise<void> {
+    const mine = scope;
+    const db = database;
     looking = true;
     lookupError = "";
     const who = grantee.trim();
     try {
-      const lines = await client.sql.showGrants(database, who || undefined);
+      const lines = await client.sql.showGrants(db, who || undefined);
+      if (mine !== scope) return;
       grants = lines.map((line) => ({ line, revoke: revokeStatementForGrant(line) }));
       shownFor = who || "your account";
     } catch (err: unknown) {
+      if (mine !== scope) return;
       grants = [];
       shownFor = "";
       lookupError = explain("show grants", err);
     } finally {
-      looking = false;
+      if (mine === scope) looking = false;
     }
   }
 
@@ -118,17 +131,20 @@
   }
 
   async function confirmRevoke(): Promise<void> {
-    if (!revoking) return;
+    const row = revoking;
+    if (!row) return;
+    const mine = scope;
     revokeBusy = true;
     try {
-      await client.sql.revokeGrant(database, revoking.line);
-      showToast("success", `Revoked: ${revoking.revoke ?? revoking.line}`);
+      await client.sql.revokeGrant(database, row.line);
+      showToast("success", `Revoked: ${row.revoke ?? row.line}`);
+      if (mine !== scope) return;
       revokeOpen = false;
       await showGrants();
     } catch (err: unknown) {
       showToast("error", explain("revoke", err));
     } finally {
-      revokeBusy = false;
+      if (mine === scope) revokeBusy = false;
     }
   }
 
@@ -159,32 +175,55 @@
   }
 
   async function confirmGrant(): Promise<void> {
+    const mine = scope;
     grantBusy = true;
     const req = request();
     try {
       await client.sql.grant(database, req);
       showToast("success", `Granted ${req.privileges.join(", ")} to ${req.grantee}`);
+      if (mine !== scope) return;
       grantOpen = false;
       grantee = req.grantee;
       await showGrants();
     } catch (err: unknown) {
+      if (mine !== scope) {
+        showToast("error", explain("grant", err));
+        return;
+      }
       grantOpen = false;
       formError = explain("grant", err);
       showToast("error", formError);
     } finally {
-      grantBusy = false;
+      if (mine === scope) grantBusy = false;
     }
   }
 
   $effect(() => {
-    void database;
+    const db = database;
+    // A new database invalidates every lookup and mutation in flight, and
+    // closes any confirm still naming the old database's grant.
+    scope += 1;
+    const mine = scope;
     grants = [];
     shownFor = "";
     lookupError = "";
+    looking = false;
+    revokeOpen = false;
+    revoking = null;
+    revokeBusy = false;
+    grantOpen = false;
+    grantBusy = false;
+    formError = "";
+    tables = [];
+    table = "";
     client.sql
-      .listTables(database)
-      .then((t) => (tables = t))
-      .catch(() => (tables = []));
+      .listTables(db)
+      .then((t) => {
+        if (mine === scope) tables = t;
+      })
+      .catch(() => {
+        if (mine === scope) tables = [];
+      });
   });
 </script>
 
