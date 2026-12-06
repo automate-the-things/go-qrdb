@@ -40,6 +40,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
 
@@ -174,6 +175,30 @@ func (a *Advertiser) ActivatedFeatures(ctx context.Context) ([]string, error) {
 		names = append(names, string(f))
 	}
 	return names, nil
+}
+
+// RecordTold records that the joiner with replicaID was told the cluster
+// had activated features (clusterenroll.ActivationSource): written before
+// the enrolment reply, so member add (featuregate.Gate.AdmitReplicaAt)
+// refuses a joiner whose reply predates an activation.
+func (a *Advertiser) RecordTold(ctx context.Context, replicaID uint64, activated []string) error {
+	if len(activated) == 0 {
+		return nil
+	}
+	var kv featuregate.TellKV
+	if a.mvcc != nil {
+		kv = a.mvcc
+	} else if a.kv != nil {
+		kv = a.kv
+	}
+	if kv == nil {
+		return &WriteError{Err: ErrNoActivationReader}
+	}
+	features := make([]feature.Feature, 0, len(activated))
+	for _, name := range activated {
+		features = append(features, feature.Feature(name))
+	}
+	return featuregate.RecordTold(ctx, kv, replicaID, features)
 }
 
 // refusedByStateMachine reports whether err is the state machine's refusal

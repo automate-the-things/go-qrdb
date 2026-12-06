@@ -236,6 +236,10 @@ type JoinResponse struct {
 // advertisement does.
 type ActivationSource interface {
 	ActivatedFeatures(ctx context.Context) ([]string, error)
+	// RecordTold records, before the reply, that the joiner was told of
+	// activated, so member add refuses a joiner whose reply predates a
+	// later activation (featuregate.ToldPrefix).
+	RecordTold(ctx context.Context, replicaID uint64, activated []string) error
 }
 
 // enrollmentChannel names the cluster-enrolment channel in a
@@ -506,6 +510,9 @@ func issueAndAdmit(ctx context.Context, provider cakey.Provider, store kvstore.A
 	if src, ok := advertiser.(ActivationSource); ok {
 		var aerr error
 		activated, aerr = src.ActivatedFeatures(ctx)
+		if aerr == nil {
+			aerr = src.RecordTold(ctx, replicaID, activated)
+		}
 		if aerr != nil {
 			// Without the cluster's activations the joiner could replay an
 			// entry needing one before its gate records it: withhold the

@@ -131,3 +131,21 @@ func (e *UnannouncedCandidateError) Error() string {
 	return "feature gate: no live advertisement from " + e.Address +
 		" announces its release; a joining node's advertisement is published by its enrollment -- enroll the node first"
 }
+
+// UntoldCandidateError is returned by AdmitReplicaAt when the cluster has
+// activated a feature and the candidate has neither recorded it in its
+// ledger nor been told of it by its enrolment reply: an activation that
+// committed after the reply. Admitted, the candidate could replay an entry
+// that needs the feature before its gate writes its ledger. Enrolling it
+// again tells it.
+type UntoldCandidateError struct {
+	ShardID uint64
+	Address string
+	Feature feature.Feature
+}
+
+// Error implements error.
+func (e *UntoldCandidateError) Error() string {
+	return "feature gate: candidate " + e.Address + " for shard " + strconv.FormatUint(e.ShardID, 10) +
+		" was not told at enrolment that the cluster activated " + strconv.Quote(string(e.Feature)) + "; enroll it again"
+}

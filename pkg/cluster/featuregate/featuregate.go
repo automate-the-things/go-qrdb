@@ -358,6 +358,17 @@ const (
 	// feature without a ledger that refuses an older binary.
 	RecordedPrefix = "__sys:cluster/features/recorded/"
 
+	// ToldPrefix is the reserved key prefix of the activations a joiner was
+	// told at enrolment: one replicated key "{ToldPrefix}{feature}/{replicaID}"
+	// per feature the signing member returned in the enrolment reply
+	// (RecordTold), written before the reply. The joiner writes those
+	// features to its ledger before it persists anything else, so a told
+	// key stands for the joiner's ledger until its own gate writes its
+	// RecordedPrefix key. AdmitReplicaAt refuses a candidate with neither
+	// key for an activated feature, and activate waits for both on every
+	// live pre-membership advertisement.
+	ToldPrefix = "__sys:cluster/features/told/"
+
 	// ReleasePrefix is the reserved key prefix of recorded releases: one
 	// replicated key "{ReleasePrefix}{replicaID}/{release}" per system-shard
 	// member, valued with its raft address. A member's gate writes its own
@@ -827,6 +838,13 @@ func (g *Gate) CheckConfigBinding(shardID uint64, b ConfigBinding) error {
 	if system.ConfigChangeID != b.ConfigChangeID {
 		return &StaleConfigurationError{ShardID: shardID, Admitted: b.ConfigChangeID, Current: system.ConfigChangeID}
 	}
+	// An activation that committed since admission must have been told to
+	// the candidate too: checked again here, just before the add proposes.
+	if b.Candidate != "" {
+		if err := g.checkTold(shardID, b.Candidate); err != nil {
+			return err
+		}
+	}
 	if b.ReleaseDigest == "" {
 		return nil
 	}
@@ -1150,6 +1168,9 @@ func parseIntents(keys []string) []releaseIntent {
 func (g *Gate) AdmitReplicaAt(shardID uint64, raftAddr string) (ConfigBinding, error) {
 	binding, err := g.admitRelease(shardID, raftAddr)
 	if err != nil {
+		return ConfigBinding{}, err
+	}
+	if err := g.checkTold(shardID, raftAddr); err != nil {
 		return ConfigBinding{}, err
 	}
 	supports := g.Supports
@@ -1934,6 +1955,120 @@ func activationFeatures(keys []string) []feature.Feature {
 // recordedKey is member id's announcement that its ledger records f.
 func recordedKey(f feature.Feature, id uint64) string {
 	return RecordedPrefix + string(f) + "/" + strconv.FormatUint(id, 10)
+}
+
+// toldKey is the key RecordTold writes for the joiner with replica id.
+func toldKey(f feature.Feature, id uint64) string {
+	return ToldPrefix + string(f) + "/" + strconv.FormatUint(id, 10)
+}
+
+// TellKV is the write side RecordTold needs.
+type TellKV interface {
+	Put(ctx context.Context, key string, value []byte) error
+}
+
+// RecordTold records that the joiner with replicaID was told, in its
+// enrolment reply, that the cluster had activated features. The signing
+// member writes it after it reads the activations and before it replies,
+// so a candidate whose reply predates an activation has no key for it and
+// AdmitReplicaAt refuses it.
+func RecordTold(ctx context.Context, kv TellKV, replicaID uint64, features []feature.Feature) error {
+	for _, f := range features {
+		if err := kv.Put(ctx, toldKey(f, replicaID), nil); err != nil {
+			return &StoreError{Op: "record told activation", Err: err}
+		}
+	}
+	return nil
+}
+
+// errNoAdmissionStore reports a gate asked to admit after an activation
+// before it was started with a store to read the candidate's records from.
+var errNoAdmissionStore = errors.New("feature gate: not started with an activation store")
+
+// candidateIDs lists the replica ids the live advertisements and the
+// system-shard membership give raftAddr.
+func candidateIDs(view map[viewKey]cluster.Member, system GroupMembership, raftAddr string) []uint64 {
+	var ids []uint64
+	for _, m := range view {
+		if m.Address == raftAddr && !slices.Contains(ids, m.NodeID) {
+			ids = append(ids, m.NodeID)
+		}
+	}
+	for _, set := range []map[uint64]string{system.Replicas, system.Witnesses} {
+		for id, addr := range set {
+			if addr == raftAddr && !slices.Contains(ids, id) {
+				ids = append(ids, id)
+			}
+		}
+	}
+	return ids
+}
+
+// hasLedgerRecord reports whether one of ids recorded f in its ledger (its
+// gate's RecordedPrefix key) or was told of it at enrolment (ToldPrefix).
+func hasLedgerRecord(ctx context.Context, kv ActivationKV, f feature.Feature, ids []uint64) (bool, error) {
+	recorded, err := kv.ListAll(ctx, RecordedPrefix+string(f)+"/")
+	if err != nil {
+		return false, &StoreError{Op: "list recorded activations", Err: err}
+	}
+	told, err := kv.ListAll(ctx, ToldPrefix+string(f)+"/")
+	if err != nil {
+		return false, &StoreError{Op: "list told activations", Err: err}
+	}
+	for _, id := range ids {
+		if slices.Contains(recorded, recordedKey(f, id)) || slices.Contains(told, toldKey(f, id)) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// checkTold refuses, with *UntoldCandidateError, a candidate that neither
+// recorded nor was told of a feature the cluster has activated: its
+// enrolment reply predates the activation, so it could replay an entry
+// that needs the feature before its gate writes its ledger. The
+// activations are read from the store, not the cache, so one that has
+// just committed is seen.
+func (g *Gate) checkTold(shardID uint64, raftAddr string) error {
+	if self, err := g.AdvertisedSelf(); err == nil && self.Address == raftAddr {
+		return nil
+	}
+	stores := g.stores.Load()
+	if stores == nil {
+		for _, f := range supported {
+			if g.Activated(f) {
+				return &StoreError{Op: "list told activations", Err: errNoAdmissionStore}
+			}
+		}
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), admitReadTimeout)
+	defer cancel()
+	activated, err := ActivatedFeatures(ctx, stores.kv)
+	if err != nil || len(activated) == 0 {
+		return err
+	}
+	view, err := g.admissionView(ctx)
+	if err != nil {
+		return err
+	}
+	system, err := g.members.GroupMembership(g.systemShard)
+	if err != nil {
+		return err
+	}
+	ids := candidateIDs(view, system, raftAddr)
+	for _, f := range activated {
+		ok, err := hasLedgerRecord(ctx, stores.kv, f, ids)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			g.logger.Warn("feature gate: refusing a candidate not told of an activation",
+				"address", raftAddr, "feature", string(f))
+			return &UntoldCandidateError{ShardID: shardID, Address: raftAddr, Feature: f}
+		}
+	}
+	return nil
 }
 
 // CheckActivated refuses with *UnsupportedFeatureError when the cluster

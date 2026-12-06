@@ -346,6 +346,79 @@ func TestHandleJoinRequest_AdvertiserFailureWithholdsTheLeaf(t *testing.T) {
 	}
 }
 
+// fakeActivationAdvertiser is a fakeFeatureAdvertiser that also reports
+// the cluster's activations and records who was told of them.
+type fakeActivationAdvertiser struct {
+	fakeFeatureAdvertiser
+	activated []string
+	tellErr   error
+	toldID    uint64
+	told      []string
+	tells     int
+}
+
+func (f *fakeActivationAdvertiser) ActivatedFeatures(context.Context) ([]string, error) {
+	return f.activated, nil
+}
+
+func (f *fakeActivationAdvertiser) RecordTold(_ context.Context, replicaID uint64, activated []string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.tells++
+	if f.tellErr != nil {
+		return f.tellErr
+	}
+	f.toldID, f.told = replicaID, append([]string(nil), activated...)
+	return nil
+}
+
+// TestHandleJoinRequest_RecordsTheJoinerToldBeforeReplying is Codex round
+// 30 P0 (cmd/qrdbd/start.go:3651): the member records which activations
+// the joiner was told before it replies, so member add can refuse a joiner
+// whose reply predates a later activation; a failed record withholds the
+// leaf and rolls the admission back.
+func TestHandleJoinRequest_RecordsTheJoinerToldBeforeReplying(t *testing.T) {
+	provider := newTestClusterCAProvider(t)
+	store := kvstore.NewMemoryKVStore()
+	nodeURI := spiffe.NodeURI(testTrustDomain, "10.0.0.8:63001")
+
+	nodeKey, csrDER := buildMatchingJoinCSR(t, nodeURI)
+	bad := &fakeActivationAdvertiser{activated: []string{"tenant-undo"}, tellErr: errors.New("told store unavailable")}
+	resp := HandleJoinRequest(context.Background(), provider, store, testTrustDomain, &JoinRequest{
+		Token:     mintTestJoinToken(t, store, "10.0.0.8:63001"),
+		CSRDER:    csrDER,
+		NodeURI:   nodeURI,
+		ReplicaID: 8,
+	}, bad)
+	if resp.Error == "" || len(resp.CertPEM) != 0 {
+		t.Fatalf("response = %+v; want a refusal and no certificate when the told record fails", resp)
+	}
+	if bad.tells != 1 {
+		t.Fatalf("RecordTold calls = %d, want 1", bad.tells)
+	}
+
+	retryCSRDER, err := buildJoinCSR(nodeKey, nodeURI)
+	if err != nil {
+		t.Fatalf("buildJoinCSR (retry): %v", err)
+	}
+	good := &fakeActivationAdvertiser{activated: []string{"tenant-undo"}}
+	resp2 := HandleJoinRequest(context.Background(), provider, store, testTrustDomain, &JoinRequest{
+		Token:     mintTestJoinToken(t, store, "10.0.0.8:63001"),
+		CSRDER:    retryCSRDER,
+		NodeURI:   nodeURI,
+		ReplicaID: 8,
+	}, good)
+	if resp2.Error != "" || len(resp2.CertPEM) == 0 {
+		t.Fatalf("retry after the rolled-back admission = %+v; want a leaf", resp2)
+	}
+	if good.toldID != 8 || len(good.told) != 1 || good.told[0] != "tenant-undo" {
+		t.Fatalf("RecordTold(%d, %v); want (8, [tenant-undo])", good.toldID, good.told)
+	}
+	if len(resp2.Activated) != 1 || resp2.Activated[0] != "tenant-undo" {
+		t.Fatalf("reply Activated = %v; want the told set [tenant-undo]", resp2.Activated)
+	}
+}
+
 // flakyFeatureAdvertiser fails its first failures calls, then succeeds.
 type flakyFeatureAdvertiser struct {
 	mu       sync.Mutex
