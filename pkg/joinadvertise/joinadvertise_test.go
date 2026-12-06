@@ -18,6 +18,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/backend"
@@ -369,6 +372,94 @@ func TestAdvertiseJoiner_PutWithLeaseCapabilityRefusalFallsBackToKV(t *testing.T
 		t.Errorf("Leases() = %v, want none (the refused write's lease should have been revoked)", leases)
 	}
 }
+
+// listingKV is a plain KV that also lists keys, as the store a member
+// without MVCC serves activations and the told ledger from.
+type listingKV map[string][]byte
+
+func (m listingKV) Put(_ context.Context, key string, value []byte) error {
+	m[key] = value
+	return nil
+}
+
+func (m listingKV) ListAll(_ context.Context, prefix string) ([]string, error) {
+	var keys []string
+	for k := range m {
+		if strings.HasPrefix(k, prefix) {
+			keys = append(keys, k)
+		}
+	}
+	slices.Sort(keys)
+	return keys, nil
+}
+
+// mvccNotConfigured refuses every read and write the way a state machine
+// without MVCC does (the memory store).
+type mvccNotConfigured struct {
+	service.MVCCKVServicer
+}
+
+func (mvccNotConfigured) refusal() error {
+	return fmt.Errorf("service: read failed: %w",
+		&service.CapabilityUnsupportedError{Message: "statemachine: mvcc not configured"})
+}
+
+func (m mvccNotConfigured) ListAll(context.Context, string) ([]string, error) {
+	return nil, m.refusal()
+}
+
+func (m mvccNotConfigured) Put(context.Context, string, []byte) error {
+	return m.refusal()
+}
+
+// TestActivatedFeatures_MVCCCapabilityRefusalReadsTheKV proves a member whose
+// state machine has no MVCC still reads the cluster's activations, and
+// records what it told a joiner, in the plain KV instead of refusing the
+// enrolment.
+func TestActivatedFeatures_MVCCCapabilityRefusalReadsTheKV(t *testing.T) {
+	ctx := context.Background()
+	leaseSvc, _ := newTestServices(t)
+	kv := listingKV{featuregate.ActivationPrefix + "tenant-undo": nil}
+	a := joinadvertise.New(leaseSvc, mvccNotConfigured{}, kv)
+
+	got, err := a.ActivatedFeatures(ctx)
+	if err != nil {
+		t.Fatalf("ActivatedFeatures: %v, want the plain-KV read to succeed", err)
+	}
+	if !slices.Equal(got, []string{"tenant-undo"}) {
+		t.Fatalf("ActivatedFeatures = %v, want [tenant-undo]", got)
+	}
+
+	if err := a.RecordTold(ctx, 4, got); err != nil {
+		t.Fatalf("RecordTold: %v, want the plain-KV write to succeed", err)
+	}
+	if _, ok := kv[featuregate.ToldPrefix+"tenant-undo/4"]; !ok {
+		t.Fatalf("keys = %v; want the told key for tenant-undo/4 in the plain KV", kv)
+	}
+}
+
+// TestActivatedFeatures_OtherMVCCErrorDoesNotFallBack proves only the
+// capability refusal falls back; any other MVCC failure is returned.
+func TestActivatedFeatures_OtherMVCCErrorDoesNotFallBack(t *testing.T) {
+	leaseSvc, _ := newTestServices(t)
+	sentinel := errors.New("store unavailable")
+	a := joinadvertise.New(leaseSvc, failingMVCC{err: sentinel}, listingKV{})
+	if _, err := a.ActivatedFeatures(context.Background()); !errors.Is(err, sentinel) {
+		t.Fatalf("ActivatedFeatures = %v; want the MVCC error", err)
+	}
+	if err := a.RecordTold(context.Background(), 4, []string{"tenant-undo"}); !errors.Is(err, sentinel) {
+		t.Fatalf("RecordTold = %v; want the MVCC error", err)
+	}
+}
+
+type failingMVCC struct {
+	service.MVCCKVServicer
+	err error
+}
+
+func (m failingMVCC) ListAll(context.Context, string) ([]string, error) { return nil, m.err }
+
+func (m failingMVCC) Put(context.Context, string, []byte) error { return m.err }
 
 // TestAdvertiseJoiner_OtherGrantErrorDoesNotFallBack: a grant failure that
 // is not a capability refusal stays a *LeaseError and writes nothing.
