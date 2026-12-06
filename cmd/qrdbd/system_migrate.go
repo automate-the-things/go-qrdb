@@ -705,13 +705,8 @@ func recodeSystemBarrier(ctx context.Context, source *seal.StorageBarrier, store
 		err = aerr
 		return err
 	}
-<<<<<<< fba094efdb1cd3bf68d99f7b9778e396bfc119e2
 	// Past the point of no return: copy each staged seal-store and system
 	// record over its live none-format record. A failure here (or a crash) returns with the
-=======
-	// Past the point of no return: copy each staged seal-store record over its
-	// live none-format record. A failure here (or a crash) returns with the
->>>>>>> e829e09e8c871c9cf6510ec26eb6e29b3b89e009
 	// committed journal still in place, so the next boot's
 	// RecoverInterruptedMigration rolls the records forward from it.
 	if sealStoreCommitFault != nil {

@@ -440,35 +440,15 @@ func syncFile(path string) error {
 	if err != nil {
 		return err
 	}
-<<<<<<< fba094efdb1cd3bf68d99f7b9778e396bfc119e2
 	// fsync.File, not f.Sync: the power-loss harness keeps only the bytes it
 	// sees synced, and a raw Sync would leave the swapped-in copy empty there.
 	err = fsync.File(f)
-=======
-	err = f.Sync()
->>>>>>> e829e09e8c871c9cf6510ec26eb6e29b3b89e009
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
 	return err
 }
 
-<<<<<<< fba094efdb1cd3bf68d99f7b9778e396bfc119e2
-=======
-// removeDurably removes path and everything under it, then fsyncs its
-// parent, so the removal survives a power loss. A missing path is nothing to
-// remove.
-func removeDurably(path string) error {
-	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err := os.RemoveAll(path); err != nil {
-		return err
-	}
-	return fsync.Dir(filepath.Dir(path))
-}
-
->>>>>>> e829e09e8c871c9cf6510ec26eb6e29b3b89e009
 // DiscardStoreBackup durably removes the pre-migration backup a committed
 // swap of dir left behind. It runs only once the adopted root key is
 // durable, and before the journal is cleared: a backup a power loss brings
