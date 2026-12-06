@@ -30,6 +30,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -416,6 +417,49 @@ func TestHandleJoinRequest_RecordsTheJoinerToldBeforeReplying(t *testing.T) {
 	}
 	if len(resp2.Activated) != 1 || resp2.Activated[0] != "tenant-undo" {
 		t.Fatalf("reply Activated = %v; want the told set [tenant-undo]", resp2.Activated)
+	}
+}
+
+// fakePendingAdvertiser also reports the features nodes recorded ahead of
+// their activation.
+type fakePendingAdvertiser struct {
+	fakeActivationAdvertiser
+	recorded []string
+}
+
+func (f *fakePendingAdvertiser) RecordedFeatures(context.Context) ([]string, error) {
+	return f.recorded, nil
+}
+
+// An activation decided before the joiner's advertisement committed can land
+// after the member read the activations; the member therefore also tells
+// the joiner of every feature recorded ahead of activation that the joiner
+// supports, and never of one it does not.
+func TestHandleJoinRequest_TellsTheJoinerOfSupportedRecordedFeatures(t *testing.T) {
+	provider := newTestClusterCAProvider(t)
+	store := kvstore.NewMemoryKVStore()
+	nodeURI := spiffe.NodeURI(testTrustDomain, "10.0.0.8:63001")
+	_, csrDER := buildMatchingJoinCSR(t, nodeURI)
+	adv := &fakePendingAdvertiser{
+		fakeActivationAdvertiser: fakeActivationAdvertiser{activated: []string{"tenant-undo"}},
+		recorded:                 []string{"command-caps", "index-rescope", "tenant-undo"},
+	}
+	resp := HandleJoinRequest(context.Background(), provider, store, testTrustDomain, &JoinRequest{
+		Token:     mintTestJoinToken(t, store, "10.0.0.8:63001"),
+		CSRDER:    csrDER,
+		NodeURI:   nodeURI,
+		ReplicaID: 8,
+		Features:  []string{"tenant-undo", "command-caps"},
+	}, adv)
+	if resp.Error != "" || len(resp.CertPEM) == 0 {
+		t.Fatalf("response = %+v; want a leaf", resp)
+	}
+	want := []string{"tenant-undo", "command-caps"}
+	if adv.toldID != 8 || !slices.Equal(adv.told, want) {
+		t.Fatalf("RecordTold(%d, %v); want (8, %v)", adv.toldID, adv.told, want)
+	}
+	if !slices.Equal(resp.Activated, want) {
+		t.Fatalf("reply Activated = %v; want the told set %v", resp.Activated, want)
 	}
 }
 
