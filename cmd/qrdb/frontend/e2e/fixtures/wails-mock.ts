@@ -720,6 +720,15 @@ let authFactorSetVersion = 0;
       return `00000000-0000-4000-8000-${hex}`;
     }
 
+    // The server keys users by a uint64 and sends the ID as a decimal string
+    // (pkg/api/rest handlers parse it with strconv.ParseUint), so the mock
+    // mints decimal IDs for users, not UUIDs.
+    let userIdCounter = 0;
+    function nextUserId(): string {
+      userIdCounter++;
+      return String(userIdCounter);
+    }
+
     // Watch ID counter for multiple concurrent watches
     let nextWatchId = 0;
 
@@ -2073,7 +2082,7 @@ let authFactorSetVersion = 0;
             if (!["pending", "active", "disabled"].includes(initial)) {
               throw new Error(`cannot create a user in lifecycle "${initial}"`);
             }
-            const id = fakeUUID();
+            const id = nextUserId();
             const now = new Date().toISOString();
             const user = {
               id,
