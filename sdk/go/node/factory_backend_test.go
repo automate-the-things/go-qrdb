@@ -50,7 +50,7 @@ func TestCreateNodeStorage_FactoryDelegatingToNewLocalStorage_Opens(t *testing.T
 	}
 	done := make(chan result, 1)
 	go func() {
-		stg, err := createNodeStorage(factory, database.BackendPebble, dataDir, nil, qrdbconfig.StorageConfig{})
+		stg, _, err := createNodeStorage(factory, database.BackendPebble, dataDir, nil, qrdbconfig.StorageConfig{})
 		done <- result{stg, err}
 	}()
 	select {
@@ -70,7 +70,7 @@ func TestCreateNodeStorage_FactoryDelegatingToNewLocalStorage_Opens(t *testing.T
 func TestCreateNodeStorage_MemoryFactoryWithDurableBackend_Refused(t *testing.T) {
 	for _, configured := range []database.BackendType{"", database.BackendPebble, database.BackendFile, database.BackendObjstore} {
 		dataDir := t.TempDir()
-		stg, err := createNodeStorage(memoryFactory, configured, dataDir, nil, qrdbconfig.StorageConfig{})
+		stg, _, err := createNodeStorage(memoryFactory, configured, dataDir, nil, qrdbconfig.StorageConfig{})
 		require.Nil(t, stg)
 		var fe *nodestore.FactoryBackendError
 		require.True(t, errors.As(err, &fe), "backend %q: err = %v (%T), want *nodestore.FactoryBackendError", configured, err, err)
@@ -82,7 +82,7 @@ func TestCreateNodeStorage_MemoryFactoryWithDurableBackend_Refused(t *testing.T)
 	}
 
 	// A memory factory under storage.backend "memory" opens.
-	stg, err := createNodeStorage(memoryFactory, database.BackendMemory, t.TempDir(), nil, qrdbconfig.StorageConfig{})
+	stg, _, err := createNodeStorage(memoryFactory, database.BackendMemory, t.TempDir(), nil, qrdbconfig.StorageConfig{})
 	require.NoError(t, err)
 	require.NoError(t, stg.Close())
 }
@@ -122,7 +122,7 @@ func TestCreateNodeStorage_FactoryWritingOtherRoot_Refused(t *testing.T) {
 		}
 		return opaqueStorage{memory.NewStorage()}, nil
 	}
-	stg, err := createNodeStorage(factory, database.BackendPebble, dataDir, nil, qrdbconfig.StorageConfig{})
+	stg, _, err := createNodeStorage(factory, database.BackendPebble, dataDir, nil, qrdbconfig.StorageConfig{})
 	require.Nil(t, stg)
 	var mm *lifecycle.StoreBackendMismatchError
 	require.True(t, errors.As(err, &mm), "err = %v (%T), want *lifecycle.StoreBackendMismatchError", err, err)
@@ -161,7 +161,7 @@ func TestCreateNodeStorage_FailedFactory_KeepsAnotherOpenersStore(t *testing.T) 
 	}
 	done := make(chan error, 1)
 	go func() {
-		stg, err := createNodeStorage(factory, database.BackendPebble, dataDir, nil, qrdbconfig.StorageConfig{})
+		stg, _, err := createNodeStorage(factory, database.BackendPebble, dataDir, nil, qrdbconfig.StorageConfig{})
 		if stg != nil {
 			_ = stg.Close()
 		}

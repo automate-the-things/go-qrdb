@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"github.com/jeremyhahn/go-qrdb/internal/nodestore"
 	"os"
 	"path/filepath"
 	"testing"
@@ -77,7 +78,7 @@ func requirePebbleUnderBarrier(t *testing.T, s storage.Storage, dir string) {
 func TestCreateNodeStorage_PebbleFactoryUnderBarrier(t *testing.T) {
 	enc := atrest.New(sealtest.UnsealedBarrier(t))
 	dir := t.TempDir()
-	s, err := createNodeStorage(openPebbleOver, database.BackendPebble, dir, enc, qrdbconfig.StorageConfig{})
+	s, _, err := createNodeStorage(openPebbleOver, database.BackendPebble, dir, enc, qrdbconfig.StorageConfig{})
 	require.NoError(t, err, "a Pebble-backed factory must take its database lock through the barrier's file system")
 	requirePebbleUnderBarrier(t, s, dir)
 }
@@ -125,11 +126,13 @@ func TestNewStandaloneNode_StorageFactory_FreshStoreOverExistingStore_Refused(t 
 	if n != nil {
 		_ = n.Close()
 	}
-	var mm *lifecycle.StoreBackendMismatchError
-	require.True(t, errors.As(err, &mm), "err = %v (%T), want *lifecycle.StoreBackendMismatchError", err, err)
-	require.Equal(t, dataDir, mm.DataDir)
-	require.Equal(t, database.BackendPebble, mm.Found)
-	require.Equal(t, database.BackendMemory, mm.Configured)
+	// The diagnostic keeps storage.backend as configured and names the
+	// factory as the source of the mismatch.
+	var fe *nodestore.FactoryBackendError
+	require.True(t, errors.As(err, &fe), "err = %v (%T), want *nodestore.FactoryBackendError", err, err)
+	require.Equal(t, database.BackendMemory, fe.Opened)
+	require.Equal(t, database.BackendPebble, fe.Configured)
+	require.Contains(t, err.Error(), `storage.backend is "pebble"`)
 }
 
 // TestNewStandaloneNode_SealedBoot_StorageFactory_FreshStoreOverExistingStore_Refused:
@@ -163,11 +166,11 @@ func TestNewStandaloneNode_SealedBoot_StorageFactory_FreshStoreOverExistingStore
 func TestCreateNodeStorage_PebbleFactoryHoldsTheLock(t *testing.T) {
 	enc := atrest.New(sealtest.UnsealedBarrier(t))
 	dir := t.TempDir()
-	s, err := createNodeStorage(openPebbleOver, database.BackendPebble, dir, enc, qrdbconfig.StorageConfig{})
+	s, _, err := createNodeStorage(openPebbleOver, database.BackendPebble, dir, enc, qrdbconfig.StorageConfig{})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = s.Close() })
 
-	_, err = createNodeStorage(openPebbleOver, database.BackendPebble, dir, enc, qrdbconfig.StorageConfig{})
+	_, _, err = createNodeStorage(openPebbleOver, database.BackendPebble, dir, enc, qrdbconfig.StorageConfig{})
 	require.Error(t, err, "a second open of a held data directory must fail on its lock")
 }
 

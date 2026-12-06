@@ -141,6 +141,13 @@ type Infra struct {
 	// EXPLICIT database.BackendMemory opts into the in-memory vector path;
 	// leaving DataDir empty is not, on its own, a declaration of intent.
 	Backend database.BackendType
+	// StoreBackendUnproven is set when the data plane is a composer's
+	// storage-factory store whose backend nothing proves (a wrapper the
+	// node cannot name, nodestore.BackendOf): Backend is then only what
+	// storage.backend says, not evidence the store is durable. The barrier
+	// credential strategy keeps its records under the system seal barrier
+	// and never moves them onto such a store (credentialStoreOnDataPlane).
+	StoreBackendUnproven bool
 
 	// DatabaseManager is an already-open database manager. When non-nil it
 	// is used directly; when nil BuildServices creates a new manager rooted
@@ -1836,7 +1843,7 @@ func credentialServiceOptions(infra Infra) []service.CredentialServiceOption {
 // or the credential itself (legacy migration deletes the barrier originals
 // once copied).
 func credentialStoreOnDataPlane(infra Infra) bool {
-	if !infra.Encryptor.Enabled() {
+	if !infra.Encryptor.Enabled() || infra.StoreBackendUnproven {
 		return false
 	}
 	switch infra.Backend {
