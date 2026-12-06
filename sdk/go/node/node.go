@@ -3291,6 +3291,17 @@ func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts [
 		return nil, err
 	}
 
+	// Seal disabled: the store opens on this call, so a data directory that
+	// holds another backend's node store is refused, read-only, before the
+	// backup destination is opened or the run mode is claimed: a refused
+	// upgrade touches neither (docs/plans/923.md). createNodeStorage keeps
+	// the check at the actual open.
+	if !cfg.Seal.Enabled {
+		if err := checkStandaloneNodeStore(cfg); err != nil {
+			return nil, err
+		}
+	}
+
 	nOpts := &nodeOptions{}
 	for _, o := range nodeOpts {
 		o(nOpts)
@@ -5429,6 +5440,22 @@ func resolveBackend(cfg *qrdbconfig.Config) (database.BackendType, string, error
 		}
 	}
 	return bt, dataDir, nil
+}
+
+// checkStandaloneNodeStore is the read-only backend check a seal-disabled
+// standalone boot runs before its first side effect (the backup
+// destination, the run-mode claim): a data directory holding another
+// backend's node store is refused with the error createNodeStorage
+// returns at the open, and nothing is created or opened.
+func checkStandaloneNodeStore(cfg *qrdbconfig.Config) error {
+	backendType, dataDir, err := resolveBackend(cfg)
+	if err != nil || dataDir == "" {
+		return err
+	}
+	if err := lifecycle.CheckNodeStoreBackend(dataDir, effectiveNodeBackend(backendType)); err != nil {
+		return &StorageCreateError{Backend: string(backendType), Err: err}
+	}
+	return nil
 }
 
 // effectiveNodeBackend returns the backend createNodeStorage opens for the
