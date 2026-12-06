@@ -23,6 +23,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cockroachdb/pebble/v2"
+	"github.com/cockroachdb/pebble/v2/vfs"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
@@ -30,6 +32,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
+	pebbleStorage "github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
 )
 
 func dataDirNames(t *testing.T, dir string) []string {
@@ -146,4 +149,40 @@ func TestNewStandaloneNode_UnprovenFactoryStore_CredentialsStayUnderTheSealBarri
 			buf.Destroy()
 		})
 	}
+}
+
+// A factory's Pebble store that NewFromDB wraps over pebble's in-memory file
+// system is Pebble by type only: a credential the node stores survives a
+// restart, because it is never moved off the seal barrier into the volatile
+// database (Codex P0 on #1980).
+func TestNewStandaloneNode_InMemoryPebbleFactory_CredentialSurvivesRestart(t *testing.T) {
+	const passphrase = "p0-mem-pebble-passphrase"
+	ctx := context.Background()
+	cfg := sealedStandaloneConfig(t, t.TempDir())
+	cfg.Storage.Backend = string(database.BackendPebble)
+	boot := func() *Node {
+		t.Helper()
+		n, err := NewStandaloneNode(ctx, cfg, nil,
+			WithSealPassphrase([]byte(passphrase)),
+			WithStorageFactory(func(string, filesys.FS) (storage.Storage, error) {
+				db, err := pebble.Open("", &pebble.Options{FS: vfs.NewMem()})
+				if err != nil {
+					return nil, err
+				}
+				return pebbleStorage.NewFromDB(db, true), nil
+			}))
+		require.NoError(t, err)
+		require.False(t, n.IsSealed(), "the test needs an auto-unsealed node")
+		return n
+	}
+
+	n1 := boot()
+	require.NoError(t, n1.credCoreSvc.StoreCredential(ctx, "db-password", []byte("v1-secret")))
+	require.NoError(t, n1.Close())
+
+	n2 := boot()
+	defer func() { _ = n2.Close() }()
+	buf, err := n2.credCoreSvc.RetrieveCredentialBuffer(ctx, "db-password")
+	require.NoError(t, err, "the credential did not survive a restart over an in-memory Pebble factory store")
+	buf.Destroy()
 }
