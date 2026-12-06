@@ -28,6 +28,7 @@ import (
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 	quicraftconfig "github.com/jeremyhahn/go-quicraft/pkg/config"
+	quicraftsm "github.com/jeremyhahn/go-quicraft/pkg/sm"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/wiring"
@@ -235,13 +236,19 @@ func (b *EmbeddedServerBinding) StartEmbedded(cfg *EmbeddedConfig) error {
 	hub := watch.NewHub(server.WatchHubOptions(embeddedWatchConfig(cfg.Watch))...)
 
 	var svcHost service.AdminHost
+	// smFactory and shardCfg let the admin service start further shards
+	// (AdminService.StartShard) on a raft node. A standalone node leaves
+	// them unset: its LocalBackend refuses StartShard itself.
+	var smFactory quicraftsm.CreateFunc
+	var shardCfg quicraftconfig.Config
 
 	if cfg.RaftEnabled {
-		host, err := b.startRaftNode(cfg)
+		host, createFn, baseShardCfg, err := b.startRaftNode(cfg)
 		if err != nil {
 			hub.Close()
 			return &EmbeddedServerError{Op: "start", Err: err}
 		}
+		smFactory, shardCfg = createFn, baseShardCfg
 		svcHost = &hostAdapter{Host: host}
 		b.host = host
 	} else {
@@ -293,8 +300,21 @@ func (b *EmbeddedServerBinding) StartEmbedded(cfg *EmbeddedConfig) error {
 	// it must not also surface as lifecycle.BuildServices' "seal disabled"
 	// warning, which is reserved for an actual operator decision to run
 	// without a barrier at all (go-qrdb#550 review).
+	// A raft node's seal pauses every shard it hosts and refuses shard
+	// starts (the admin service's included) while sealed, as on qrdbd: a
+	// replica started behind the seal would run unpaused with the keys gone.
+	// A standalone node has no Raft shards and leaves it nil.
+	var sealPauser service.ShardPauser
+	if b.host != nil && cfg.RaftEnabled {
+		if p := server.NewShardPauser(b.host, embeddedRegistry, slog.Default()); p != nil {
+			sealPauser = p
+		}
+	}
 	svcNode, svcErr := lifecycle.BuildServices(context.Background(), lifecycle.Infra{
 		Host:                   svcHost,
+		ShardPauser:            sealPauser,
+		StateMachineFactory:    smFactory,
+		DefaultShardConfig:     shardCfg,
 		WatchHub:               hub,
 		DataDir:                dataDir,
 		DatabaseManager:        dbManager,
@@ -843,18 +863,21 @@ func (b *EmbeddedServerBinding) createStorage(cfg *EmbeddedConfig, dataDir strin
 }
 
 // startRaftNode creates a single-node Raft host, starts a shard, and
-// waits for leader election to complete.
-func (b *EmbeddedServerBinding) startRaftNode(cfg *EmbeddedConfig) (*quicraft.Host, error) {
+// waits for leader election to complete. It also returns the state machine
+// factory and the base shard configuration the node's shard was started
+// with, which the admin service starts further shards with
+// (lifecycle.Infra.StateMachineFactory / DefaultShardConfig).
+func (b *EmbeddedServerBinding) startRaftNode(cfg *EmbeddedConfig) (*quicraft.Host, quicraftsm.CreateFunc, quicraftconfig.Config, error) {
 	// Resolve state machine type from the storage backend name.
 	smType := resolveStorageSM(cfg.StorageBackend)
 	createFn, err := statemachine.Resolve(smType)
 	if err != nil {
-		return nil, &SMResolveError{Name: smType, Err: err}
+		return nil, nil, quicraftconfig.Config{}, &SMResolveError{Name: smType, Err: err}
 	}
 
 	dataDir, err := b.resolveDataDir(cfg)
 	if err != nil {
-		return nil, err
+		return nil, nil, quicraftconfig.Config{}, err
 	}
 
 	// Determine shard and replica IDs.
@@ -880,14 +903,14 @@ func (b *EmbeddedServerBinding) startRaftNode(cfg *EmbeddedConfig) (*quicraft.Ho
 	// transport since all communication is in-process.
 	host, err := quicraft.NewHost(hostCfg, quicraft.WithoutTransport(), quicraft.WithoutEncryption())
 	if err != nil {
-		return nil, &HostCreateError{Err: err}
+		return nil, nil, quicraftconfig.Config{}, &HostCreateError{Err: err}
 	}
 
 	// Start the shard with a single-node initial member map.
 	members := map[uint64]string{replicaID: raftAddr}
 	if err := host.StartShard(members, false, createFn, shardCfg); err != nil {
 		_ = host.Close()
-		return nil, &ShardStartError{ShardID: shardID, Err: err}
+		return nil, nil, quicraftconfig.Config{}, &ShardStartError{ShardID: shardID, Err: err}
 	}
 
 	// Wait until the shard can serve a linearizable read before returning:
@@ -897,10 +920,10 @@ func (b *EmbeddedServerBinding) startRaftNode(cfg *EmbeddedConfig) (*quicraft.Ho
 	// shares (server.WaitForShardServing).
 	if err := server.WaitForShardServing(context.Background(), host, shardID); err != nil {
 		_ = host.Close()
-		return nil, &ShardStartError{ShardID: shardID, Err: err}
+		return nil, nil, quicraftconfig.Config{}, &ShardStartError{ShardID: shardID, Err: err}
 	}
 
-	return host, nil
+	return host, createFn, shardCfg, nil
 }
 
 // resolveDataDir determines and creates the data directory.

@@ -19,6 +19,7 @@
 package vlog
 
 import (
+	"bytes"
 	"errors"
 	"strings"
 	"sync"
@@ -145,13 +146,20 @@ func (c *Chain) Restore(r storage.Reader) error {
 		UpperBound: prefixEnd([]byte(headPrefix)),
 	})
 	for ok := it.SeekToFirst(); ok && it.Valid(); ok = it.Next() {
-		// key is captured before any possible it.Close() below: a
-		// storage.Iterator may invalidate the slice Key() returns once
-		// closed (the in-memory backend does), so reading it again inside
-		// the error path below would silently report an empty Key.
-		key := it.Key()
+		// The slice Key() returns is only valid until the next iterator
+		// call, Value included, and Value's until the next one after it
+		// (Error, Close): each is copied before the next call, so neither
+		// is read after the iterator may have reused it.
+		key := bytes.Clone(it.Key())
+		value := bytes.Clone(it.Value())
+		// A seal landing between Valid and the copy leaves Key and Value
+		// nil with the seal on Error: report it, never slice a nil key.
+		if err := it.Error(); err != nil {
+			_ = it.Close()
+			return &TableReadError{Err: err}
+		}
 		tenantID := string(key[len(headPrefix):])
-		seq, lo, digest, decOK := decodeHead(it.Value())
+		seq, lo, digest, decOK := decodeHead(value)
 		if !decOK {
 			_ = it.Close()
 			return &CorruptTableError{Key: string(key), Reason: "malformed head record"}

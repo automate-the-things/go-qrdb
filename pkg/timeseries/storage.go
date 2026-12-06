@@ -196,7 +196,13 @@ func (s *Storage) Query(metric string, start, end time.Time, opts ...TSQueryOpti
 	var results []DataPoint
 
 	for ok := iter.SeekToFirst(); ok && iter.Valid(); ok = iter.Next() {
-		dp, err := decodeDataPoint(iter.Value())
+		// A seal during the copy leaves Value nil with the seal on Error:
+		// that is a retryable read failure, not a corrupt point.
+		raw := iter.Value()
+		if err := iter.Error(); err != nil {
+			return nil, &ReadError{Err: err}
+		}
+		dp, err := decodeDataPoint(raw)
 		if err != nil {
 			return nil, err
 		}
@@ -250,7 +256,13 @@ func (s *Storage) QueryRich(req *QueryRequest) (*QueryResult, error) {
 
 	points := make([]*DataPoint, 0)
 	for ok := iter.SeekToFirst(); ok && iter.Valid(); ok = iter.Next() {
-		dp, err := decodeDataPoint(iter.Value())
+		// A seal during the copy leaves Value nil with the seal on Error:
+		// that is a retryable read failure, not a corrupt point.
+		raw := iter.Value()
+		if err := iter.Error(); err != nil {
+			return nil, &ReadError{Err: err}
+		}
+		dp, err := decodeDataPoint(raw)
 		if err != nil {
 			return nil, err
 		}
@@ -320,7 +332,11 @@ func (s *Storage) DeleteSeries(batch storage.Batch, req *DeleteRequest) error {
 	var toDelete [][]byte
 	for ok := iter.SeekToFirst(); ok && iter.Valid(); ok = iter.Next() {
 		if len(req.Tags) > 0 {
-			dp, err := decodeDataPoint(iter.Value())
+			raw := iter.Value()
+			if err := iter.Error(); err != nil {
+				return &ReadError{Err: err}
+			}
+			dp, err := decodeDataPoint(raw)
 			if err != nil {
 				return err
 			}
@@ -517,7 +533,13 @@ func (s *Storage) Aggregate(metric string, start, end time.Time, fn AggFunc, int
 	intervalNanos := int64(interval)
 
 	for ok := iter.SeekToFirst(); ok && iter.Valid(); ok = iter.Next() {
-		dp, err := decodeDataPoint(iter.Value())
+		// A seal during the copy leaves Value nil with the seal on Error:
+		// that is a retryable read failure, not a corrupt point.
+		raw := iter.Value()
+		if err := iter.Error(); err != nil {
+			return nil, &ReadError{Err: err}
+		}
+		dp, err := decodeDataPoint(raw)
 		if err != nil {
 			return nil, err
 		}

@@ -273,8 +273,14 @@ func (c *Chain) Query(r storage.Reader, tenantID string, f Filter) (*Page, error
 	events := make([]AuditEvent, 0, limit)
 	var next string
 	for ok := it.SeekToFirst(); ok && it.Valid(); ok = it.Next() {
+		// A seal during the copy leaves Value nil with the seal on Error:
+		// that is a retryable read failure, not a corrupt record.
+		val := it.Value()
+		if err := it.Error(); err != nil {
+			return nil, &vlog.TableReadError{Err: err}
+		}
 		var ev AuditEvent
-		if err := json.Unmarshal(it.Value(), &ev); err != nil {
+		if err := json.Unmarshal(val, &ev); err != nil {
 			return nil, &vlog.CorruptTableError{Key: string(it.Key()), Reason: "malformed event record"}
 		}
 		// The existing file-sink matchesFilter(ev, f) already implements the
@@ -288,7 +294,11 @@ func (c *Chain) Query(r storage.Reader, tenantID string, f Filter) (*Page, error
 			continue
 		}
 		if len(events) == limit {
-			seq, seqOK := vlog.EventSeq(it.Key(), tenantID)
+			key := it.Key()
+			if err := it.Error(); err != nil {
+				return nil, &vlog.TableReadError{Err: err}
+			}
+			seq, seqOK := vlog.EventSeq(key, tenantID)
 			if !seqOK {
 				return nil, &vlog.CorruptTableError{Key: string(it.Key()), Reason: "malformed event key"}
 			}
@@ -369,9 +379,15 @@ func (c *Chain) Verify(r storage.Reader, tenantID string) (*ChainContinuityRepor
 	seen := uint64(0)
 	expectedSeq := head.lo
 	for ok := it.SeekToFirst(); ok && it.Valid(); ok = it.Next() {
-		seq, seqOK := vlog.EventSeq(it.Key(), tenantID)
+		// A seal during a copy leaves Key or Value nil with the seal on
+		// Error: that is a retryable read failure, not a corrupt table.
+		key := it.Key()
+		if err := it.Error(); err != nil {
+			return nil, &vlog.TableReadError{Err: err}
+		}
+		seq, seqOK := vlog.EventSeq(key, tenantID)
 		if !seqOK {
-			return nil, &vlog.CorruptTableError{Key: string(it.Key()), Reason: "malformed event key"}
+			return nil, &vlog.CorruptTableError{Key: string(key), Reason: "malformed event key"}
 		}
 		if seq != expectedSeq {
 			return &ChainContinuityReport{
@@ -385,9 +401,12 @@ func (c *Chain) Verify(r storage.Reader, tenantID string) (*ChainContinuityRepor
 		}
 
 		body := it.Value()
+		if err := it.Error(); err != nil {
+			return nil, &vlog.TableReadError{Err: err}
+		}
 		var ev AuditEvent
 		if err := json.Unmarshal(body, &ev); err != nil {
-			return nil, &vlog.CorruptTableError{Key: string(it.Key()), Reason: "malformed event record"}
+			return nil, &vlog.CorruptTableError{Key: string(key), Reason: "malformed event record"}
 		}
 
 		if seq == head.lo {
