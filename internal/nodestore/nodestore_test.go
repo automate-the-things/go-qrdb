@@ -238,6 +238,29 @@ func (reporting) NodeStoreBackend() database.BackendType { return database.Backe
 
 type opaque struct{ storage.Storage }
 
+type unwrapping struct{ storage.Storage }
+
+func (u unwrapping) Unwrap() storage.Storage { return u.Storage }
+
+func TestHolds(t *testing.T) {
+	dataDir := t.TempDir()
+	for _, b := range []database.BackendType{database.BackendPebble, database.BackendFile, database.BackendObjstore, database.BackendMemory} {
+		if held, err := Holds(dataDir, b); err != nil || held {
+			t.Fatalf("Holds(empty, %s) = %v, %v", b, held, err)
+		}
+	}
+	if held, err := Holds("", database.BackendPebble); err != nil || held {
+		t.Fatalf("Holds(\"\") = %v, %v", held, err)
+	}
+	mkStore(t, dataDir, "pebble")
+	if held, err := Holds(dataDir, database.BackendPebble); err != nil || !held {
+		t.Fatalf("Holds(pebble root) = %v, %v; want true", held, err)
+	}
+	if held, err := Holds(dataDir, database.BackendFile); err != nil || held {
+		t.Fatalf("Holds(file) over a pebble root = %v, %v; want false", held, err)
+	}
+}
+
 func TestBackendOf(t *testing.T) {
 	mem := memory.NewStorage()
 	t.Cleanup(func() { _ = mem.Close() })
@@ -253,6 +276,9 @@ func TestBackendOf(t *testing.T) {
 		{"pebble on disk", onDiskPebble(t), database.BackendPebble, true},
 		{"pebble NewFromDB on vfs.NewMem", memPebble(t), database.BackendPebble, false},
 		{"pebble New on vfs.NewMem", memFSPebble(t), database.BackendPebble, false},
+		{"unwrapping memory", unwrapping{mem}, database.BackendMemory, true},
+		{"unwrapping on-disk pebble", unwrapping{onDiskPebble(t)}, database.BackendPebble, true},
+		{"unwrapping opaque", unwrapping{opaque{mem}}, "", false},
 		{"reporter", reporting{mem}, database.BackendObjstore, true},
 		{"opaque wrapper", opaque{mem}, "", false},
 		{"nil", nil, "", false},
