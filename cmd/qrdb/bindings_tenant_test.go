@@ -82,9 +82,6 @@ type mockTenantService struct {
 	listDeletedFn      func(ctx context.Context, pageToken string, pageSize int) (*tenant.DeletedTenantsPage, error)
 	reconcileDeletedFn func(ctx context.Context) (*tenant.ReconcileReport, error)
 
-	listDeletedFn      func(ctx context.Context, pageToken string, pageSize int) (*tenant.DeletedTenantsPage, error)
-	reconcileDeletedFn func(ctx context.Context) (*tenant.ReconcileReport, error)
-
 	officerRegisterFn    func(ctx context.Context, tenantID string, req *ceremony.RegisterOfficerRequest) (*ceremony.RegisterOfficerResult, error)
 	officerListFn        func(ctx context.Context, tenantID string) ([]*ceremony.OfficerStatus, error)
 	shareClaimBeginFn    func(ctx context.Context, tenantID, username, thumbprint string) (*ceremony.ChallengeResponse, error)
