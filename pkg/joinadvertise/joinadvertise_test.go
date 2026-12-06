@@ -412,11 +412,11 @@ func (mvccNotConfigured) Put(context.Context, string, []byte) error {
 		&service.CapabilityUnsupportedError{Message: "statemachine: mvcc not configured"})
 }
 
-// TestActivatedFeatures_MVCCCapabilityRefusalReadsTheKV proves a member whose
+// TestActivatedFeatures_ReadsTheGatesKVWithoutMVCC proves a member whose
 // state machine has no MVCC still reads the cluster's activations, and
 // records what it told a joiner, in the plain KV instead of refusing the
 // enrolment.
-func TestActivatedFeatures_MVCCCapabilityRefusalReadsTheKV(t *testing.T) {
+func TestActivatedFeatures_ReadsTheGatesKVWithoutMVCC(t *testing.T) {
 	ctx := context.Background()
 	leaseSvc, _ := newTestServices(t)
 	kv := listingKV{featuregate.ActivationPrefix + "tenant-undo": nil}
@@ -438,17 +438,43 @@ func TestActivatedFeatures_MVCCCapabilityRefusalReadsTheKV(t *testing.T) {
 	}
 }
 
-// TestActivatedFeatures_OtherMVCCErrorDoesNotFallBack proves only the
-// capability refusal falls back; any other MVCC failure is returned.
-func TestActivatedFeatures_OtherMVCCErrorDoesNotFallBack(t *testing.T) {
+// TestActivatedFeatures_MVCCOnlyWithoutAListingKV proves the MVCC service
+// is the ledger store only where no listing KV was wired, and its failure
+// is returned.
+func TestActivatedFeatures_MVCCOnlyWithoutAListingKV(t *testing.T) {
 	leaseSvc, _ := newTestServices(t)
 	sentinel := errors.New("store unavailable")
-	a := joinadvertise.New(leaseSvc, failingMVCC{err: sentinel}, listingKV{})
+	a := joinadvertise.New(leaseSvc, failingMVCC{err: sentinel}, mapKV{})
 	if _, err := a.ActivatedFeatures(context.Background()); !errors.Is(err, sentinel) {
-		t.Fatalf("ActivatedFeatures = %v; want the MVCC error", err)
+		t.Fatalf("ActivatedFeatures = %v; want the MVCC read when the KV cannot list", err)
 	}
-	if err := a.RecordTold(context.Background(), 4, []string{"tenant-undo"}); !errors.Is(err, sentinel) {
-		t.Fatalf("RecordTold = %v; want the MVCC error", err)
+	if _, err := a.RecordedFeatures(context.Background()); !errors.Is(err, sentinel) {
+		t.Fatalf("RecordedFeatures = %v; want the MVCC read when the KV cannot list", err)
+	}
+	b := joinadvertise.New(leaseSvc, failingMVCC{err: sentinel}, nil)
+	if err := b.RecordTold(context.Background(), 4, []string{"tenant-undo"}); !errors.Is(err, sentinel) {
+		t.Fatalf("RecordTold = %v; want the MVCC write when no KV is wired", err)
+	}
+}
+
+// TestRecordedFeatures_ListsEachRecordedFeatureOnce proves the enrolling
+// member reads the features nodes recorded ahead of activation, once each,
+// from the gate's KV.
+func TestRecordedFeatures_ListsEachRecordedFeatureOnce(t *testing.T) {
+	leaseSvc, _ := newTestServices(t)
+	kv := listingKV{
+		featuregate.RecordedPrefix + "tenant-undo/1":    nil,
+		featuregate.RecordedPrefix + "tenant-undo/2":    nil,
+		featuregate.RecordedPrefix + "command-caps/1":   nil,
+		featuregate.ActivationPrefix + "guarded-writes": nil,
+	}
+	a := joinadvertise.New(leaseSvc, mvccNotConfigured{}, kv)
+	got, err := a.RecordedFeatures(context.Background())
+	if err != nil {
+		t.Fatalf("RecordedFeatures: %v", err)
+	}
+	if !slices.Equal(got, []string{"command-caps", "tenant-undo"}) {
+		t.Fatalf("RecordedFeatures = %v, want [command-caps tenant-undo]", got)
 	}
 }
 
