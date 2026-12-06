@@ -52,6 +52,8 @@ const ADMIN_PATHS: Readonly<Record<AdminView, string>> = {
   metrics: "/ops/metrics",
   settings: "/ops/settings",
   daemon: "/ops/daemon",
+  // Identity-gated: every authenticated caller may read its own grants.
+  "my-permissions": "/me/permissions",
 };
 
 const VIEW_BY_PATH: ReadonlyMap<string, AdminView> = new Map(

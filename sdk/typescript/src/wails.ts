@@ -159,6 +159,7 @@ import type {
     ListNamespacesRequest,
     ListNamespacesResponse,
     ListPermissionsResponse,
+    PermissionInfo,
     ListRolesRequest,
     ListRolesResponse,
     ListUsersRequest,
@@ -1320,6 +1321,10 @@ export class WailsClient implements Client {
             },
             listPermissions: async (): Promise<ListPermissionsResponse> => {
                 return b.ListPermissions() as Promise<ListPermissionsResponse>;
+            },
+            listOwnPermissions: async (): Promise<PermissionInfo[]> => {
+                const perms = (await b.ListOwnPermissions()) as PermissionInfo[] | null;
+                return perms ?? [];
             },
         };
     }
