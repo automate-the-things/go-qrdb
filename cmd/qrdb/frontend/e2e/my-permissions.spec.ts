@@ -19,7 +19,9 @@ const LOAD_TIMEOUT = 10_000;
 /** Waits for the app shell, then opens My permissions from the rail. */
 async function openMyPermissions(page: Page, beforeClick?: () => Promise<void>): Promise<void> {
   await page.goto("/");
-  await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({
+    timeout: LOAD_TIMEOUT,
+  });
   if (beforeClick !== undefined) await beforeClick();
   await page.locator("aside").getByText("My permissions").click();
   await expect(page.getByTestId("my-permissions-page")).toBeVisible({ timeout: LOAD_TIMEOUT });
@@ -32,8 +34,14 @@ test.describe("My permissions (desktop)", () => {
         ...secondLaunchEmbeddedState,
         ownPermissions: [
           { name: "kv:get", resource: "kv", action: "get", scope: "self" },
-          { name: "permissions:resolve", resource: "permissions", action: "resolve", scope: "tenant-only" },
+          {
+            name: "permissions:resolve",
+            resource: "permissions",
+            action: "resolve",
+            scope: "tenant-only",
+          },
           { name: "tenants:list", resource: "tenants", action: "list", scope: "cross" },
+          { name: "secrets:read", resource: "secrets", action: "read", scope: "self-strict" },
         ],
       },
     });
@@ -46,9 +54,14 @@ test.describe("My permissions (desktop)", () => {
       await expect(table.getByText("kv:get")).toBeVisible();
       await expect(table.getByText("permissions:resolve")).toBeVisible();
       await expect(table.getByText("tenants:list")).toBeVisible();
-      await expect(table.getByText("Own tenant (strict)")).toBeVisible();
-      await expect(table.getByText("All tenants")).toBeVisible();
-      await expect(page.getByTestId("my-permissions-scope")).toHaveCount(3);
+      await expect(table.getByText("secrets:read")).toBeVisible();
+      await expect(table.getByText("Own tenant (strict)", { exact: true })).toBeVisible();
+      await expect(table.getByText("All tenants", { exact: true })).toBeVisible();
+      // self-strict confines a grant to the caller's tenant, not to records
+      // the caller owns: the label names the tenant, never "records".
+      await expect(table.getByText("Own tenant only", { exact: true })).toBeVisible();
+      await expect(table.getByText(/records/i)).toHaveCount(0);
+      await expect(page.getByTestId("my-permissions-scope")).toHaveCount(4);
     });
 
     test("shows the binding error, then recovers on refresh", async ({ page }) => {
@@ -98,7 +111,7 @@ webTest.describe("My permissions (web mode)", () => {
 
     const table = page.getByTestId("my-permissions-table");
     await expect(table.getByText("kv:get")).toBeVisible();
-    await expect(table.getByText("Own tenant")).toBeVisible();
+    await expect(table.getByText("Own tenant", { exact: true })).toBeVisible();
     expect(calls).toBeGreaterThan(0);
   });
 
