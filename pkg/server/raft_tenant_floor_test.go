@@ -54,25 +54,28 @@ func raftCheckFloorRestored(ctx context.Context, t *testing.T, svcs []*DatabaseS
 	t.Helper()
 	for i, s := range svcs {
 		one := []*DatabaseServices{s}
-		onAnyReplica(t, fmt.Sprintf("replica %d: read below the restored floor at %d", i+1, revs[0]), one, func(s *DatabaseServices) error {
-			if _, err := s.MVCC.GetAtRevision(ctx, key, revs[0]); !compacted(err) {
-				return fmt.Errorf("= %v, want a compacted-revision error", err)
-			}
-			return nil
-		})
-		for j, want := range []string{"v2", "v3"} {
-			rev := revs[j+1]
-			onAnyReplica(t, fmt.Sprintf("replica %d: read at %d", i+1, rev), one, func(s *DatabaseServices) error {
-				got, err := s.MVCC.GetAtRevision(ctx, key, rev)
-				if err != nil {
-					return err
-				}
-				if string(got.Value) != want {
-					return fmt.Errorf("= %q, want %q", got.Value, want)
+		// A floor discards history at and below it: the floor pinned at
+		// export is revs[1], so revs[0] and revs[1] are gone...
+		for _, rev := range revs[:2] {
+			onAnyReplica(t, fmt.Sprintf("replica %d: read at or below the restored floor at %d", i+1, rev), one, func(s *DatabaseServices) error {
+				if _, err := s.MVCC.GetAtRevision(ctx, key, rev); !compacted(err) {
+					return fmt.Errorf("= %v, want a compacted-revision error", err)
 				}
 				return nil
 			})
 		}
+		// ...and revs[2], compacted on the source only after the export,
+		// is still readable on the target.
+		onAnyReplica(t, fmt.Sprintf("replica %d: read at %d", i+1, revs[2]), one, func(s *DatabaseServices) error {
+			got, err := s.MVCC.GetAtRevision(ctx, key, revs[2])
+			if err != nil {
+				return err
+			}
+			if string(got.Value) != "v3" {
+				return fmt.Errorf("= %q, want %q", got.Value, "v3")
+			}
+			return nil
+		})
 	}
 }
 
@@ -110,8 +113,10 @@ func TestRaftBackup_TenantUnitFloorsHoldDuringExport(t *testing.T) {
 		trio := newRaftTrio(t)
 		srcHosts := trio.start(t)
 		src := foundRaftVolumeTenant(t, trio, srcHosts, "acme", "sales", raftTenantStoreShard)
-		const prefix = "orders/"
-		key := prefix + "k"
+		// A volume tenant's dedicated group holds exactly one database,
+		// so that database's keyspace is the empty prefix.
+		const prefix = ""
+		key := "orders/k"
 		revs := raftWriteAndCompact(ctx, t, src.svcs, prefix, key)
 
 		data := snapshotShard(t, srcHosts, src.shardID)
