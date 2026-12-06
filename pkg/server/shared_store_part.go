@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/mvcc"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -39,6 +40,26 @@ type sharedStorePart struct {
 	// into the shared store, so RevertImport can take a failed restore's
 	// records back out (#1777).
 	written *[][]byte
+	// catalog marks a prefix tenant's part: such a tenant has no home
+	// store, so its databases' catalog records sit in the shared store
+	// too (database.CatalogKey) and the part carries them with its data.
+	catalog bool
+}
+
+// ownPrefixes is every logical key prefix the part carries.
+func (p sharedStorePart) ownPrefixes() [][]byte {
+	own := TenantStorePrefixes(p.tenantID)
+	if p.catalog {
+		own = append(own, PrefixTenantCatalogPrefix(p.tenantID))
+	}
+	return own
+}
+
+// PrefixTenantCatalogPrefix is the logical key prefix of a prefix tenant's
+// database catalog records in the system store: with no home store, they
+// belong to the tenant's unit, not the system unit.
+func PrefixTenantCatalogPrefix(tenantID string) []byte {
+	return []byte(database.CatalogKey(tenantID, ""))
 }
 
 // RevertImport deletes every record this part's imports wrote into the
@@ -76,7 +97,7 @@ func (p sharedStorePart) ExportSnapshot(ctx context.Context) ([]byte, error) {
 }
 
 func (p sharedStorePart) exportFrom(ctx context.Context, r storage.Reader) ([]byte, error) {
-	kvs, err := p.readFrom(ctx, r, TenantStorePrefixes(p.tenantID))
+	kvs, err := p.readFrom(ctx, r, p.ownPrefixes())
 	if err != nil {
 		return nil, err
 	}
@@ -144,7 +165,7 @@ func (p *sharedStorePin) ReadPrefixes(ctx context.Context, prefixes [][]byte) ([
 func (p *sharedStorePin) Close() error { return p.snap.Close() }
 
 func (p sharedStorePart) readFrom(ctx context.Context, r storage.Reader, prefixes [][]byte) ([]service.ShardKeyValue, error) {
-	own := TenantStorePrefixes(p.tenantID)
+	own := p.ownPrefixes()
 	selects := func(key []byte) bool { return hasPrefix(key, own) && hasPrefix(key, prefixes) }
 	it := r.NewIterator(&storage.IteratorOptions{})
 	defer func() { _ = it.Close() }()
@@ -205,7 +226,7 @@ func (p sharedStorePart) WriteKeys(ctx context.Context, kvs []service.ShardKeyVa
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	own := TenantStorePrefixes(p.tenantID)
+	own := p.ownPrefixes()
 	outside := fmt.Errorf("shared store part of tenant %s: record outside the tenant's namespace", p.tenantID)
 	batch := p.store.Batch()
 	defer func() { _ = batch.Close() }()

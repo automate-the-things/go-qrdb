@@ -520,7 +520,8 @@ type systemStoreCatalog struct {
 func (c systemStoreCatalog) TenantRecord(ctx context.Context, id string) ([]byte, error) {
 	got, err := kvOver(c.t, c.stg).Get(ctx, "__sys:tenants/"+id)
 	if err != nil {
-		if qerrors.IsNotFound(err) || errors.Is(err, storage.ErrKeyNotFound) {
+		var missing *service.KeyNotFoundError
+		if qerrors.IsNotFound(err) || errors.Is(err, storage.ErrKeyNotFound) || errors.As(err, &missing) {
 			return nil, nil
 		}
 		return nil, err
