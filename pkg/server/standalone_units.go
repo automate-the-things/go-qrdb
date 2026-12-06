@@ -490,6 +490,9 @@ func (u *StandaloneUnits) Sources(ctx context.Context, create []service.BackupUn
 	hooks.Databases = list
 	hooks.Records = records
 	hooks.Open = open
+	if preexisting != nil {
+		hooks.BootImported = func(id string) bool { return !preexisting[id] }
+	}
 	if system != nil {
 		hooks.SharedStore = system
 		hooks.SharedWatermark = systemWatermark(fencer)

@@ -484,7 +484,13 @@ func tenantIDUnclaimed(ctx context.Context, u service.BackupUnit, hooks TenantUn
 		if err != nil {
 			return &TenantHostError{TenantID: u.TenantID, Op: "catalog", Err: err}
 		}
-		if rec != nil {
+		// A full boot restore imports the system unit first, and the
+		// tenant catalog with it: the record of a tenant absent when the
+		// restore began, identical to the one its unit carries, is the
+		// restore's own, not a tenant already on the target.
+		imported := hooks.BootImported != nil && hooks.BootImported(u.TenantID) &&
+			len(u.Record) > 0 && bytes.Equal(rec, u.Record)
+		if rec != nil && !imported {
 			return refuse
 		}
 	}
@@ -545,6 +551,12 @@ type TenantUnitHooks struct {
 	// SharedStore ahead of the records a restore writes into it, and has
 	// the running engine take the counter and index definitions up.
 	SharedWatermark *service.StandaloneStoreWatermark
+	// BootImported, during a full boot restore, reports whether tenantID
+	// was absent from the node when the restore began: its catalog record,
+	// if the catalog holds one now, is the one the restore's own system
+	// phase imported (the catalog lives in the system store). Nil outside
+	// a boot restore, so an online restore refuses any record it meets.
+	BootImported func(tenantID string) bool
 }
 
 // HomeCatalogKey is the key a tenant database's catalog record is stored
