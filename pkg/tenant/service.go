@@ -1679,13 +1679,17 @@ func (s *TenantService) checkLocalResolution(ctx context.Context, info *TenantIn
 // record. That is strictly less work than DROP DATABASE already performs
 // synchronously on the same key-at-a-time path.
 func (s *TenantService) DeleteTenant(ctx context.Context, tenantID string) error {
-	return s.deleteTenant(ctx, tenantID, newTombstone)
+	return s.deleteTenant(ctx, tenantID, newTombstone, false)
 }
 
 // deleteTenant is DeleteTenant with the tombstone its fence writes built by
 // mint: newTombstone for a deletion, newUndoneTombstone for an undone create
 // (see UndoCreateTenant). Every other step is the same for both.
-func (s *TenantService) deleteTenant(ctx context.Context, tenantID string, mint tombstoneMinter) error {
+//
+// undoingCreate is true when the teardown undoes a create that failed
+// part-way (UndoCreateTenant). Such a tenant's sealed barrier does not hold
+// the teardown up at step 1; see the comment there.
+func (s *TenantService) deleteTenant(ctx context.Context, tenantID string, mint tombstoneMinter, undoingCreate bool) error {
 	if tenantID == "" {
 		return ErrEmptyTenantID
 	}
@@ -1718,8 +1722,17 @@ func (s *TenantService) deleteTenant(ctx context.Context, tenantID string, mint 
 		return err
 	}
 
-	// 1. Bottom-up refusal.
-	if err := s.refuseIfDatabasesRemain(ctx, tenantID); err != nil {
+	// 1. Bottom-up refusal. An undone create of a barrier tenant whose
+	//    barrier is still sealed is not refused on the sealed catalog: a
+	//    database's catalog lives in the tenant's barrier store, so no
+	//    database can have been created in a tenant whose barrier was never
+	//    unsealed -- a strict tenant's barrier is initialized by its pending
+	//    admin, after the create -- and the teardown reclaims that store
+	//    with the rest of the tenant. Nothing is read from inside it. A
+	//    DeleteTenant of a sealed tenant is still refused: there, "could not
+	//    find out" is not "none".
+	if err := s.refuseIfDatabasesRemain(ctx, tenantID); err != nil &&
+		!(undoingCreate && errors.Is(err, ErrTenantSealed)) {
 		return err
 	}
 	// A tenant whose volume move is running is refused (decision Q10),
