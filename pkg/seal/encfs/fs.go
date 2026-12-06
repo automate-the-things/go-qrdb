@@ -524,13 +524,14 @@ func (fs *FS) Stat(name string) (os.FileInfo, error) {
 }
 
 // BarrierSealed reports whether the barrier keying this file system is
-// sealed now, when the barrier can say (both go-qrdb's StorageBarrier and
-// go-quicraft's EpochBarrier can). A sealed barrier refuses every Create,
-// and Pebble panics when it cannot create its next WAL, so a store asks
-// before any call that rotates one.
+// sealed now (both go-qrdb's StorageBarrier and go-quicraft's EpochBarrier
+// can say). A sealed barrier refuses every Create, and Pebble panics when it
+// cannot create its next WAL, so a store asks before any call that rotates
+// one. A barrier that cannot report its state counts as sealed: an
+// unreadable state fails closed.
 func (fs *FS) BarrierSealed() bool {
 	b, ok := fs.barrier.(interface{ IsSealed() bool })
-	return ok && b.IsSealed()
+	return !ok || b.IsSealed()
 }
 
 // Quiesce returns the quiesce gate of the barrier keying this file system,

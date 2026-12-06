@@ -1,27 +1,74 @@
-# ci-template: v1.80 scans to nightly + one run per test + merge_group PR-tree proof + v1.79 two-way runner overflow + v1.78 template harness job + v1.77 toolchain image cache on ghcr.io + v1.76 INTEGRATION_PATTERN and hosted preflight + v1.73 draft gate skip under the merge queue + v1.72 merge_group main proof + v1.70 held gate only under the merge queue + v1.69 needs-owner the only hold label + v1.68 queue runner label on merge_group only + v1.67 held PR runs + fast PR tier + v1.66 balanced merge_group + hosted main preflight + v1.65 balanced preflight + v1.64 merge queue + hosted by default + v1.63 main-only runners + v1.62 pool overflow + v1.61 main-push group on v1.56 + v1.59 runner selection + go-qrdb CUSTOMIZE blocks — canonical CI for all first-party Go repos.
-# v1.80 (2026-12-03, Tenant Agent order 15:33Z; handbook ci-template v1.80):
-# (1) security scans leave the PR pipeline: `make gosec gosec-sdk` leaves the
-# lint job (renamed `Devcontainer image [lint]`), and gosec leaves
-# .golangci.yml's linters. scans.yml (called by nightly.yml's schedule) runs
-# deps-check, gosec, gosec-sdk, govulncheck, mod-verify, trivy fs and trivy
-# image on main, fails on a finding and opens or comments on one issue
-# labelled `security`. toolchain-image.yml keeps its trivy gate. (2) The job
-# `gitleaks` scans the pull request's diff (the commits it adds; on a
-# merge_group run the queue's base to head) with gitleaks v8.30.1, its
-# SHA-256 checked; CI Gate requires it (pr tier: on every other event it
-# scans nothing and passes). (3) One run per test: the FIPS 140-3 legs run
-# without -race (the coverage legs already run every package under -race;
-# every package still runs under GOFIPS140=latest GODEBUG=fips140=only once
-# per change). go-qrdb drops test-sdk (#1902, below); fips keeps every
-# package, sharded. (4) Merge queue same-tree skip: a
-# pull_request run records the tree it tests (`::notice title=tested-tree::`
-# on Preflight). A merge_group run whose commit has that tree, for the queued
-# PR's newest successful pull_request run with a green CI Gate and every
-# fast-tier job, takes the preflight verdict `pr-proven`: the fast tier skips
-# and CI Gate excuses it by name (PR_PROVEN_JOBS); docker-build, gitleaks and
-# the full tier (integration-standalone, integration-features, FIPS) still
-# run. A different tree (main moved, a group of two or more PRs) or a proof
-# that cannot be read runs everything.
+# ci-template: v1.81.1 — canonical CI for all first-party Go repos.
+# v1.81.1 (2026-12-04, Tenant Agent order 19:35Z, defect fix found on
+# trusted-firmware #1388, #1400 and #1402): ci.yml's pull_request trigger
+# never takes `labeled` or `unlabeled`, and CI Gate's `name:` is the literal
+# `CI Gate`, never an expression. trusted-firmware kept v1.70's `unlabeled`
+# customization (the type, an `unlabeled` clause in the preflight,
+# Signatures and CI Gate `if:`s and the concurrency group, and the gate
+# named `CI Gate` or `CI Gate (not run)` by an expression). Removing any
+# label but needs-owner started a run that skipped every job; a skipped job
+# never evaluates its name expression, so the newest run on the head carried
+# no `CI Gate` check and the merge queue said "Required status check CI Gate
+# is expected". A held run restarts by a re-run (v1.67 (1)). The template's
+# workflow text is unchanged; testdata/ci-trigger-gate-name-tests.py now
+# refuses either form, in the template and, given a path, in a
+# repository's own ci.yml.
+# v1.81 (2026-12-04, Tenant Agent order 12:40Z): (1) govulncheck returns to
+# the lint job on a pull request whose diff changes a go.mod or go.sum (the
+# v1.74 step, restored): step `govulncheck (go.mod or go.sum changed,
+# v1.81)`, on a pull_request run when preflight's `gomod` is true (a diff
+# that cannot be read counts as a change), with the network
+# (IN_IMAGE_NETWORK=bridge) for the vulnerability database. A finding exits
+# non-zero and fails the lint job, so CI Gate. Every other pull request
+# skips it and stays hermetic; the nightly scans.yml still covers main.
+# (2) A failed scheduled run is never silent: the new job `failure-issue`
+# (after CI Gate, not in it; it needs every job, `if: always()`) calls
+# failure-issue.yml v1 (ships beside this file) on every schedule run on
+# github.com. A failed run opens or updates the workflow's ONE issue,
+# `[failure-issue] CI failed on main`, listing the failed jobs, labelled
+# `main-fix` and `task:ready`, on the milestone "Dev complete" (without it,
+# and saying so, where it does not exist); the next green schedule run
+# closes it. It uses this run's GITHUB_TOKEN (`issues: write` on that job
+# only). nightly.yml v1.14, fuzz.yml v3, codeql.yml v1.1 and
+# toolchain-image.yml v2 take the same job. It never runs on pull_request
+# or merge_group.
+# (3) cancel-in-progress is an expression, true on a pull request only:
+# false on a push, on merge_group and on schedule. A superseded pull
+# request run is still cancelled (its group is its ref, refs/pull/<n>/merge);
+# a push to main, a queue run or a schedule run is never cancelled even if a
+# second run joins its group (a cancelled schedule run would open no failure
+# issue). code-review.yml v5.14.9 and signatures.yml v2 do the same;
+# docs-ci.yml v7 gets a group; the new pr-closed.yml v1 cancels a closed
+# pull request's queued and running pull_request runs and code-review runs
+# of that pull request only. testdata/ci-v181-tests.py holds the cases.
+# v1.80 (2026-12-03, Tenant Agent order 15:33Z): security scanning leaves
+# the pull request pipeline, and the merge queue stops repeating it.
+# (1) The lint job no longer runs `make gosec` (v1.42) or the v1.74
+# govulncheck step; it is `Lint [lint, build tags]`. gosec, govulncheck,
+# go mod verify, trivy fs and trivy image run nightly on main in
+# scans.yml (scans-template v1.1, called by nightly.yml v1.13), which fails
+# on a finding and opens or comments on one issue labelled `security`. trivy and CodeQL were already
+# off the PR (nightly.yml, codeql.yml); the toolchain image publish keeps
+# its trivy gate. preflight still exports `gomod` for a repository's own use.
+# (2) The new job `gitleaks` scans the pull request's diff only (the commits
+# it adds; on a merge_group run the queue's base to head) with a pinned
+# gitleaks release whose SHA-256 is checked, on a hosted runner. CI Gate
+# requires it on pull_request and merge_group (check class `diff`).
+# (3) Merge queue proof: on a pull_request run preflight records the tree
+# it tests (`::notice title=tested-tree::`). On a merge_group run whose
+# head ref names one pull request, preflight reads that PR's successful
+# pull_request runs of this workflow and, when one recorded this very tree
+# and has a green CI Gate, lists in `mq_skip` each of lint, image,
+# lint-gates, template-harness, integration and gitleaks that succeeded
+# there. Those jobs skip and CI Gate passes them on that run's result
+# (`mq_proof`). The tree holds the workflow too, so the proving run ran the
+# same jobs on the same files. A different tree (main moved, a group of two
+# or more PRs) or any read that fails leaves `mq_skip` empty: every job runs.
+# Integration, which a PR run skips unless labelled ci:full, still runs in
+# the queue. preflight gets `checks: read` to read the annotation.
+# (4) Unit, race and coverage stay one run: `make coverage` (-race and the
+# threshold, v1.23). A repository's CUSTOMIZE unit, race or coverage jobs
+# fold into it when they cover the same packages and tags.
 # v1.79 (2026-12-03, Tenant Agent order 05:45Z, owner: both pools full):
 # two-way overflow in `Balanced runner pool (ruling 1137)`, ahead of every
 # other choice, for a public repository on a pull request, a push to main
@@ -349,6 +396,12 @@
 # exempts first-party modules from proxy and sumdb; the blanket override
 # disables checksum-database verification for every third-party dependency.
 name: CI
+# v1.81 (Tenant Agent review 2026-12-04 15:00Z): a pull_request run's
+# run-name names its PR number, base and head, so pr-closed.yml cancels only
+# that PR's runs. A run's `pull_requests` list holds every open PR on its
+# head, so one branch with PRs into two bases would let closing one cancel the
+# other's CI. Every other event keeps a plain title: event and ref.
+run-name: "${{ github.event_name == 'pull_request' && format('CI: PR #{0} into {1} at {2}', github.event.pull_request.number, github.event.pull_request.base.ref, github.event.pull_request.head.sha) || format('CI: {0} on {1}', github.event_name, github.ref_name) }}"
 
 on:
   push:
@@ -392,11 +445,17 @@ on:
 # v1.64: a merge_group run falls to the last branch, github.ref, which is its
 # queue ref (gh-readonly-queue/main/pr-<n>-<sha>): one group per queue entry,
 # so no queue run cancels another; the queue itself removes entries.
-# v1.61 (adopted with v1.62, Tenant Agent order 2026-11-27 18:13Z): a push to
-# main is grouped by its sha, `main-push-{sha}`, and is never cancelled.
+# v1.81 (Tenant Agent order 2026-12-04 12:40Z; schedule added on review of
+# the template): cancel-in-progress is false on a push, on merge_group and
+# on schedule, so none is ever cancelled, and true on every other event (a
+# pull request's newer head cancels the older run). A schedule run keeps
+# `schedule-{repository}`: a second one waits for the first (ruling 255)
+# instead of cancelling it. Gitea 1.27.1, which never released a run
+# under v1.22.1's expression, is retired (ruling 688); a repository still
+# running on Gitea Actions keeps v1.80's literal `true`.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && format('schedule-{0}', github.repository) || github.ref == 'refs/heads/main' && github.event_name == 'push' && format('main-push-{0}', github.sha) || github.ref == 'refs/heads/main' && format('main-{0}', github.event_name) || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name != 'push' && github.event_name != 'merge_group' && github.event_name != 'schedule' }}
 
 permissions:
   contents: read
@@ -579,6 +638,7 @@ jobs:
       checks: read            # v1.80: the merge queue proof reads a PR run's tested-tree annotation
     outputs:
       docs_only: ${{ steps.diff.outputs.docs_only }}
+      gomod: ${{ steps.diff.outputs.gomod }}             # v1.74: the PR changes a go.mod or go.sum
       web_only: ${{ steps.diff.outputs.web_only }}
       clusterproof: ${{ steps.diff.outputs.clusterproof }}
       integration_paths: ${{ steps.diff.outputs.integration_paths }}   # v1.76
@@ -1283,6 +1343,9 @@ jobs:
       - name: Code review workflow tests (v5.16.0)
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-v5160-tests.py .github/workflows/code-review.yml
+      - name: Code review workflow tests (v5.16.1)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/code-review-v5161-tests.py .github/workflows/code-review.yml
       # v1.70 / automerge v13.7: the hold step, the guard, CI Gate's held step
       # and automerge's restart of a held run (and go-qrdb's Signatures job).
       - name: Hold tests (v1.70)
@@ -1308,6 +1371,14 @@ jobs:
       - name: PR proof tests (v1.80)
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/pr-proof-tests.py
+      # The CI Gate name and the trigger list (ci-template v1.81.1).
+      - name: CI trigger and gate name tests
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/ci-trigger-gate-name-tests.py .github/workflows/ci.yml
+      # A task:ready removal starts no review (code-review v5.15.2).
+      - name: Code review label-removal tests (v5.15.2)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/code-review-v5152-tests.py .github/workflows/code-review.yml
       # v1.63 (Tenant Agent order): preflight's runs-on, when it reads
       # vars.CI_MAIN_RUNNER_LABEL, is also checked with both main-only labels
       # set; [self-hosted, linux, x64, <CI_MAIN_RUNNER_LABEL>] passes there on
@@ -2016,6 +2087,18 @@ jobs:
           fi
           echo "docs only: $docs_only"
           echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
+          # v1.74: gomod is true on a PR whose diff changes a go.mod or go.sum,
+          # ci:full or not, and on a PR whose diff cannot be read.
+          gomod=false
+          if [ "$EVENT" = pull_request ]; then
+            if ! names=$(git diff --name-only --no-renames "$BASE...$HEAD"); then
+              gomod=true
+            elif printf '%s\n' "$names" | grep -qE '(^|/)go\.(mod|sum)$'; then
+              gomod=true
+            fi
+          fi
+          echo "go.mod or go.sum changed: $gomod"
+          echo "gomod=$gomod" >> "$GITHUB_OUTPUT"
           echo "integration paths: $integration_paths"
           echo "integration_paths=$integration_paths" >> "$GITHUB_OUTPUT"
           echo "web only: $web_only"
@@ -2175,7 +2258,6 @@ jobs:
         if: runner.environment == 'github-hosted'
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          docker image prune -af >/dev/null
           df -h /
 
       # v1.29 (ruling 220(5)): the Alpine package index checksum joins the
@@ -2483,7 +2565,6 @@ jobs:
         if: runner.environment == 'github-hosted'
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          docker image prune -af >/dev/null
           df -h /
 
       # #1593: the LAN CI registry first, the artifact when the pull fails.
@@ -2571,6 +2652,21 @@ jobs:
           IN_IMAGE_NETWORK: bridge
         run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make -k lint-sweeps GO_BUILD_TAGS='$GO_BUILD_TAGS'"
 
+      # v1.81 (Tenant Agent order 2026-12-04 12:40Z): the v1.74 step is back.
+      # govulncheck runs on a pull request only when its diff changes a go.mod
+      # or go.sum (preflight output `gomod`, true too when the diff cannot be
+      # read), so a requirement change is checked before it merges; a finding
+      # exits non-zero and fails this job. It reads the vulnerability
+      # database, so the stage gets the network. The tag list takes commas
+      # (devops.md §8).
+      - name: govulncheck (go.mod or go.sum changed, v1.81)
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && github.event_name == 'pull_request' && needs.preflight.outputs.gomod == 'true' }}
+        env:
+          IN_IMAGE_NETWORK: bridge
+        run: |
+          tags=$(printf '%s' "$GO_BUILD_TAGS" | tr -s ' ' ',')
+          scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "govulncheck -tags '$tags' ./..."
+
       - name: Save the Go caches (main)
         if: ${{ !cancelled() && env.CI_CACHE_SAVE == 'true' && runner.environment == 'github-hosted' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -2647,7 +2743,6 @@ jobs:
         if: ${{ runner.environment == 'github-hosted' && steps.probe.outputs.has_target == 'true' }}
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          docker image prune -af >/dev/null
           df -h /
 
       # #1593: the LAN CI registry first, the artifact when the pull fails.
@@ -2778,7 +2873,6 @@ jobs:
         if: runner.environment == 'github-hosted'
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          docker image prune -af >/dev/null
           df -h /
 
       # #1593: the LAN CI registry first, the artifact when the pull fails.
@@ -2994,7 +3088,6 @@ jobs:
         if: runner.environment == 'github-hosted'
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          docker image prune -af >/dev/null
           df -h /
 
       # #1593: the LAN CI registry first, the artifact when the pull fails.
@@ -3141,7 +3234,6 @@ jobs:
         if: runner.environment == 'github-hosted'
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          docker image prune -af >/dev/null
           df -h /
 
       - name: Download the toolchain image
@@ -3228,7 +3320,6 @@ jobs:
         if: runner.environment == 'github-hosted'
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          docker image prune -af >/dev/null
           df -h /
 
       - name: Download the toolchain image
@@ -3308,7 +3399,6 @@ jobs:
         if: runner.environment == 'github-hosted'
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          docker image prune -af >/dev/null
           df -h /
 
       - name: Download the toolchain image
@@ -3376,7 +3466,6 @@ jobs:
         if: runner.environment == 'github-hosted'
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          docker image prune -af >/dev/null
           df -h /
 
       # #1593: the LAN CI registry first, the artifact when the pull fails.
@@ -3565,7 +3654,6 @@ jobs:
         if: runner.environment == 'github-hosted'
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          docker image prune -af >/dev/null
           df -h /
 
       # #1593: the LAN CI registry first, the artifact when the pull fails.
@@ -3673,7 +3761,6 @@ jobs:
         if: runner.environment == 'github-hosted'
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          docker image prune -af >/dev/null
           df -h /
 
       # #1593: the LAN CI registry first, the artifact when the pull fails.
@@ -3774,7 +3861,6 @@ jobs:
         if: runner.environment == 'github-hosted'
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          docker image prune -af >/dev/null
           df -h /
 
       - name: Integration tests (standalone stack)
@@ -3875,7 +3961,6 @@ jobs:
         if: runner.environment == 'github-hosted'
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          docker image prune -af >/dev/null
           df -h /
 
       # #1593: the LAN CI registry first, the artifact when the pull fails.
@@ -4096,7 +4181,6 @@ jobs:
         if: runner.environment == 'github-hosted'
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          docker image prune -af >/dev/null
           df -h /
 
       # #1593: the LAN CI registry first, the artifact when the pull fails.
@@ -4224,7 +4308,6 @@ jobs:
         if: runner.environment == 'github-hosted'
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          docker image prune -af >/dev/null
           df -h /
 
       # The soak runner and BOOT-01 run on the runner beside the containers
@@ -4932,3 +5015,22 @@ jobs:
           check template-harness "$RESULT_TEMPLATE_HARNESS" code   # v1.78
           check gitleaks "$RESULT_GITLEAKS" pr   # v1.80: scans on pull_request and merge_group, passes elsewhere
           exit $BAD
+
+  # v1.81 (Tenant Agent order 2026-12-04 12:40Z): a failed nightly run is
+  # never silent. On every schedule run on github.com this job calls
+  # failure-issue.yml v1: a failed run opens or updates the workflow's ONE
+  # issue listing the failed jobs (CI Gate only when no other job failed),
+  # labelled `main-fix` and `task:ready`, on the milestone "Dev complete";
+  # a green schedule run closes it. It is not in CI Gate's needs and is not
+  # a required check; it never runs on a pull_request, merge_group, push or
+  # dispatch run. CUSTOMIZE: needs lists every job above.
+  failure-issue:
+    name: Failure issue (schedule, v1.81)
+    needs: [preflight, docker-build, lint, lint-gates, image, coverage, coverage-merge, test-clusterproof, coverage-fts, test-tags, integration-features, integration-cluster, integration-standalone, fips, test-typescript, soak, clusterproof-soak, deps-bump-dispatch, template-harness, gitleaks, signatures, row, ci-gate]
+    if: ${{ always() && github.server_url == 'https://github.com' && github.event_name == 'schedule' }}
+    permissions:
+      issues: write
+    uses: ./.github/workflows/failure-issue.yml
+    with:
+      needs: ${{ toJSON(needs) }}
+      gate-job: ci-gate
