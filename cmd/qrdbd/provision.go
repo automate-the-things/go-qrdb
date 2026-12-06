@@ -21,6 +21,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
@@ -291,6 +292,12 @@ func validateConfiguredDatabases(f *startFlags) error {
 		}
 		if err := service.RefuseEtcdNotCompiled(cfg.Protocol.Etcd); err != nil {
 			return err
+		}
+		// A standalone node has no Raft to place the database on. Every
+		// entry is checked here, before the node store opens, so a later
+		// raft entry never leaves the earlier ones provisioned.
+		if f.mode == capabilities.ModeStandalone && cfg.Backend == database.BackendRaft {
+			return &StandaloneRaftBackendError{Database: cfg.Name}
 		}
 	}
 	return nil
