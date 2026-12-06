@@ -157,16 +157,22 @@ var ErrNoActivationReader = errors.New("joinadvertise: the store cannot list clu
 // enrolment reply (clusterenroll.ActivationSource): the joiner records them
 // in its activation ledger before its first replay.
 func (a *Advertiser) ActivatedFeatures(ctx context.Context) ([]string, error) {
-	var lister featuregate.ActivationLister
-	if a.mvcc != nil {
-		lister = a.mvcc
-	} else if l, ok := a.kv.(featuregate.ActivationLister); ok {
-		lister = l
-	}
-	if lister == nil {
+	kvLister, _ := a.kv.(featuregate.ActivationLister)
+	var features []feature.Feature
+	var err error
+	switch {
+	case a.mvcc != nil:
+		features, err = featuregate.ActivatedFeatures(ctx, a.mvcc)
+		if err != nil && kvLister != nil && a.refusedByStateMachine(err) {
+			// A state machine without MVCC refuses the read; the
+			// activations live in the plain KV it serves.
+			features, err = featuregate.ActivatedFeatures(ctx, kvLister)
+		}
+	case kvLister != nil:
+		features, err = featuregate.ActivatedFeatures(ctx, kvLister)
+	default:
 		return nil, ErrNoActivationReader
 	}
-	features, err := featuregate.ActivatedFeatures(ctx, lister)
 	if err != nil {
 		return nil, err
 	}
@@ -185,20 +191,24 @@ func (a *Advertiser) RecordTold(ctx context.Context, replicaID uint64, activated
 	if len(activated) == 0 {
 		return nil
 	}
-	var kv featuregate.TellKV
-	if a.mvcc != nil {
-		kv = a.mvcc
-	} else if a.kv != nil {
-		kv = a.kv
-	}
-	if kv == nil {
-		return &WriteError{Err: ErrNoActivationReader}
-	}
 	features := make([]feature.Feature, 0, len(activated))
 	for _, name := range activated {
 		features = append(features, feature.Feature(name))
 	}
-	return featuregate.RecordTold(ctx, kv, replicaID, features)
+	switch {
+	case a.mvcc != nil:
+		err := featuregate.RecordTold(ctx, a.mvcc, replicaID, features)
+		if err != nil && a.refusedByStateMachine(err) {
+			// A state machine without MVCC refuses the write; record in
+			// the plain KV the member reads the told ledger from.
+			return featuregate.RecordTold(ctx, a.kv, replicaID, features)
+		}
+		return err
+	case a.kv != nil:
+		return featuregate.RecordTold(ctx, a.kv, replicaID, features)
+	default:
+		return &WriteError{Err: ErrNoActivationReader}
+	}
 }
 
 // refusedByStateMachine reports whether err is the state machine's refusal
