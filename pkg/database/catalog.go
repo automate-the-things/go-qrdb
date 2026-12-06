@@ -80,6 +80,59 @@ func nextGeneration(ctx context.Context, store kvstore.AtomicKVStore, key string
 	}
 }
 
+// publishRecord numbers a create of meta's name and writes its record at
+// key when the name is vacant. It reports stored=false, with a nil error,
+// when a record already holds the name, and returns the bytes it wrote.
+//
+// The record is published only while the name's counter still holds the
+// generation this create reserved, in one atomic guarded batch: otherwise a
+// create that reserved a generation and paused could publish it after a
+// later create of the name, with a higher generation, had come and gone,
+// and a client would see the name's generation go backwards. A create
+// whose reservation was overtaken numbers itself again. A store with no
+// multi-key guard cannot order the two, so the record is written when the
+// name is vacant (a single-process test store).
+func publishRecord(ctx context.Context, store kvstore.AtomicKVStore, key string, meta DatabaseMeta) (bool, []byte, error) {
+	generationKey := catalogGenerationKey(meta.TenantID, meta.Name)
+	guarded, _ := store.(kvstore.MultiGuardedBatchKVStore)
+	for {
+		// Number this create first: the name's counter advances whether or
+		// not the record write succeeds, so generations are monotonic, not
+		// dense, and no two creates of a name ever share one.
+		generation, err := nextGeneration(ctx, store, generationKey)
+		if err != nil {
+			return false, nil, err
+		}
+		meta.Generation = generation
+		data, err := json.Marshal(meta)
+		if err != nil {
+			return false, nil, err
+		}
+		if guarded == nil {
+			stored, err := store.PutIfAbsent(ctx, key, data)
+			return stored, data, err
+		}
+		reserved := make([]byte, 8)
+		binary.BigEndian.PutUint64(reserved, generation)
+		applied, err := guarded.PutAllIfAllUnchanged(ctx,
+			[]kvstore.Guard{{Key: key}, {Key: generationKey, Value: reserved}},
+			[]kvstore.KV{{Key: key, Value: data}})
+		if err != nil || applied {
+			return applied, data, err
+		}
+		existing, err := store.Get(ctx, key)
+		if err != nil {
+			return false, nil, err
+		}
+		if existing != nil {
+			return false, data, nil
+		}
+		if err := ctx.Err(); err != nil {
+			return false, nil, err
+		}
+	}
+}
+
 // RootClaimKeyPrefix is the system-store key prefix of the root claims of
 // databases whose records live in an isolated tenant's home store. A claim
 // holds only a record's placement (tenant, name, incarnation, backend,
@@ -503,18 +556,6 @@ func (c *KVCatalog) Create(ctx context.Context, meta DatabaseMeta) error {
 	if err != nil {
 		return err
 	}
-	// Number this create first: the name's counter advances whether or not
-	// the record write below succeeds, so generations are monotonic, not
-	// dense, and no two creates of a name ever share one.
-	generation, err := nextGeneration(ctx, store, catalogGenerationKey(meta.TenantID, meta.Name))
-	if err != nil {
-		return &CatalogWriteError{Key: key, Err: err}
-	}
-	meta.Generation = generation
-	data, err := json.Marshal(meta)
-	if err != nil {
-		return &CatalogWriteError{Key: key, Err: err}
-	}
 	// A record in an isolated tenant's home is claimed in the system store
 	// first, so no instant exists in which the record holds a root that a
 	// sealed-tenant root listing cannot see. A failed record write releases
@@ -545,7 +586,7 @@ func (c *KVCatalog) Create(ctx context.Context, meta DatabaseMeta) error {
 		}
 		claimValue = pending
 	}
-	stored, err := store.PutIfAbsent(ctx, key, data)
+	stored, data, err := publishRecord(ctx, store, key, meta)
 	if err != nil {
 		writeErr := &CatalogWriteError{Key: key, Err: err}
 		// A write that may have committed keeps its claim: the record
