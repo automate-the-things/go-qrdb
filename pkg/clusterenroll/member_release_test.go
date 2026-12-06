@@ -55,33 +55,46 @@ func assertMemberRefused(t *testing.T, err error, store kvstore.AtomicKVStore, t
 	}
 }
 
-// TestJoinCSR_JoinerRefusesMemberRelease drives the Noise enrolment path: the
-// member announces its release after the handshake and the joiner refuses one
-// outside its set before it sends the token.
+// TestJoinCSR_JoinerRefusesMemberRelease drives the Noise and P-256
+// enrolment paths: the joiner probes the member's release on a connection of
+// its own and refuses one outside its set before it sends the token.
 func TestJoinCSR_JoinerRefusesMemberRelease(t *testing.T) {
-	for _, tc := range memberReleaseCases {
-		t.Run(tc.name, func(t *testing.T) {
-			playJoinerRelease(t, tc.member, tc.joiner)
-			provider := newTestClusterCAProvider(t)
-			store := kvstore.NewMemoryKVStore()
-			js, err := StartJoinServer(provider, JoinServerOptions{
-				Host: testBindHost, Port: freePort(t), Store: store, TrustDomain: testTrustDomain,
-			}, t.TempDir(), discardLogger())
-			if err != nil {
-				t.Fatalf("StartJoinServer: %v", err)
-			}
-			t.Cleanup(js.Stop)
-			token := mintTestJoinToken(t, store, "127.0.0.1:9101")
-			nodeKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-			csrDER, err := buildJoinCSR(nodeKey, "")
-			if err != nil {
-				t.Fatalf("buildJoinCSR: %v", err)
-			}
-			_, err = JoinCSR(context.Background(), &JoinClientOptions{
-				ServerAddr: js.Addr(), ServerKey: js.PublicKey(), ServerP256Key: js.P256PublicKey(), Token: token,
-			}, csrDER, "")
-			assertMemberRefused(t, err, store, token, tc.member, tc.joiner)
-		})
+	suites := []struct {
+		name string
+		opts func(js *JoinServer) JoinClientOptions
+	}{
+		{"noise", func(js *JoinServer) JoinClientOptions {
+			return JoinClientOptions{ServerKey: js.PublicKey(), ServerP256Key: js.P256PublicKey()}
+		}},
+		{"p256", func(js *JoinServer) JoinClientOptions {
+			return JoinClientOptions{ServerP256Key: js.P256PublicKey()}
+		}},
+	}
+	for _, suite := range suites {
+		for _, tc := range memberReleaseCases {
+			t.Run(suite.name+"/"+tc.name, func(t *testing.T) {
+				playJoinerRelease(t, tc.member, tc.joiner)
+				provider := newTestClusterCAProvider(t)
+				store := kvstore.NewMemoryKVStore()
+				js, err := StartJoinServer(provider, JoinServerOptions{
+					Host: testBindHost, Port: freePort(t), Store: store, TrustDomain: testTrustDomain,
+				}, t.TempDir(), discardLogger())
+				if err != nil {
+					t.Fatalf("StartJoinServer: %v", err)
+				}
+				t.Cleanup(js.Stop)
+				token := mintTestJoinToken(t, store, "127.0.0.1:9101")
+				nodeKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+				csrDER, err := buildJoinCSR(nodeKey, "")
+				if err != nil {
+					t.Fatalf("buildJoinCSR: %v", err)
+				}
+				opts := suite.opts(js)
+				opts.ServerAddr, opts.Token = js.Addr(), token
+				_, err = JoinCSR(context.Background(), &opts, csrDER, "")
+				assertMemberRefused(t, err, store, token, tc.member, tc.joiner)
+			})
+		}
 	}
 }
 

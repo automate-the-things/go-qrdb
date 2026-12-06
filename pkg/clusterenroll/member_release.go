@@ -25,11 +25,12 @@ import (
 // JoinHTTPPath.
 const JoinReleaseHTTPPath = JoinHTTPPath + "/release"
 
-// JoinHello is the member's first message on an enrolment channel: its
-// release (rolling-upgrades clauses (1) and (3)). On the Noise and P-256
-// carriers it is the first encrypted frame after the handshake; on HTTPS it
-// is the answer to JoinReleaseHTTPPath. The joiner checks it before it sends
-// its token, so a member outside the joiner's set never sees the token and
+// JoinHello is the member's release (rolling-upgrades clauses (1) and (3)),
+// which the joiner reads before it sends its token. On the Noise and P-256
+// carriers it is the member's answer to a JoinRequest with ReleaseProbe set,
+// on a connection of its own (each suite's transport carries one frame each
+// way); on HTTPS it is the answer to JoinReleaseHTTPPath. The joiner checks
+// it first, so a member outside the joiner's set never sees the token and
 // never signs a leaf the joiner would then refuse.
 type JoinHello struct {
 	ReleaseVersion string `json:"release_version"`
