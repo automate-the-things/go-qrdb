@@ -614,6 +614,102 @@ func TestManager_Drop_ResumedDropThatFailsAtTheStoreFenceStaysFenced(t *testing.
 	}
 }
 
+// failUpdateCatalog fails every Update while armed: the durable drop claim
+// cannot be written.
+type failUpdateCatalog struct {
+	database.Catalog
+	armed atomic.Bool
+}
+
+var errCatalogUpdateFault = errors.New("injected catalog update fault")
+
+func (c *failUpdateCatalog) Update(ctx context.Context, tenantID, name, incarnation string, mutate func(*database.DatabaseMeta) error) error {
+	if c.armed.Load() {
+		return errCatalogUpdateFault
+	}
+	return c.Catalog.Update(ctx, tenantID, name, incarnation, mutate)
+}
+
+// TestManager_Drop_ResumedDropThatFailsAtTheCatalogClaimStaysFenced: a retry
+// of a partly reclaimed drop whose catalog claim fails keeps the database
+// fenced in memory, so a resolved handle never reads the incomplete data.
+func TestManager_Drop_ResumedDropThatFailsAtTheCatalogClaimStaysFenced(t *testing.T) {
+	for _, mode := range objstoreDropModes(true) {
+		t.Run(mode.name, func(t *testing.T) {
+			ctx := context.Background()
+			r := newDropRig(t, mode)
+			mgr := r.manager()
+			r.create(mgr)
+			r.failMidReclaim(mgr)
+			r.providerUp()
+
+			cat := &failUpdateCatalog{Catalog: databasetest.Catalog(r.dataDir)}
+			cat.armed.Store(true)
+			mgr.SetCatalog(cat)
+			var fenceErr *database.LocalFenceError
+			if err := mgr.Drop(ctx, "blobs"); !errors.As(err, &fenceErr) || !errors.Is(err, errCatalogUpdateFault) {
+				t.Fatalf("resumed Drop with the catalog claim failing = %v, want *LocalFenceError", err)
+			}
+			r.requireFenced(mgr)
+
+			cat.armed.Store(false)
+			if err := mgr.Drop(ctx, "blobs"); err != nil {
+				t.Fatalf("Drop after the catalog recovered: %v", err)
+			}
+			r.requireReleased()
+		})
+	}
+}
+
+// fenceAfterFirstGetCatalog answers its first Get with the record as read,
+// then fences the record in the catalog (Dropping, same incarnation), as a
+// drop on another member does between an open's catalog read and its claim.
+type fenceAfterFirstGetCatalog struct {
+	database.Catalog
+	fenced atomic.Bool
+}
+
+func (c *fenceAfterFirstGetCatalog) Get(ctx context.Context, tenantID, name string) (database.DatabaseMeta, error) {
+	meta, err := c.Catalog.Get(ctx, tenantID, name)
+	if err == nil && c.fenced.CompareAndSwap(false, true) {
+		if uerr := c.Catalog.Update(ctx, tenantID, name, meta.Incarnation, func(m *database.DatabaseMeta) error {
+			m.Dropping = true
+			return nil
+		}); uerr != nil {
+			return database.DatabaseMeta{}, uerr
+		}
+	}
+	return meta, err
+}
+
+// TestManager_OpenAppliesTheRecordReadUnderTheClaim: a record fenced between
+// Open's first catalog read and its claim opens fenced, never served.
+func TestManager_OpenAppliesTheRecordReadUnderTheClaim(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	mgr := databasetest.NewManager(nil, dataDir)
+	if _, err := mgr.Create(database.DatabaseConfig{Name: "blobs", Backend: database.BackendFile}); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if err := mgr.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	next := databasetest.NewManager(nil, dataDir)
+	t.Cleanup(func() { _ = next.Close() })
+	next.SetCatalog(&fenceAfterFirstGetCatalog{Catalog: databasetest.Catalog(dataDir)})
+	db, err := next.Open(ctx, "", "blobs")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if !db.Dropping() {
+		t.Fatal("the database opened without the fence its current record carries")
+	}
+	if _, err := next.Get("blobs"); err == nil {
+		t.Fatal("Get served a database whose record is fenced")
+	}
+}
+
 // A first drop of a live database that fails at the store fence or the
 // keyspace reclaim still rolls its fence back: the database serves reads and
 // writes again (G2 does not widen).

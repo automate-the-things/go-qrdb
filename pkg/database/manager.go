@@ -500,8 +500,7 @@ func (m *Manager) create(ctx context.Context, cfg DatabaseConfig, creds seal.Cre
 		var unreleased claimUndoFailed
 		if errors.As(err, &unreleased) && unreleased.NamespaceClaimUndoFailed() {
 			if _, lerr := m.recordRelease(key, cfg, incarnation, !unreleased.NamespaceClaimFresh()); lerr != nil {
-				m.logger.Warn("failed to record the namespace release of a failed create",
-					slog.String("name", cfg.Name), slog.Any("error", lerr))
+				undo.unrecordedRelease(err, lerr)
 			}
 		}
 		return nil, undo.run(ctx, err)
@@ -631,29 +630,36 @@ func (m *Manager) openRecord(key dbKey, meta DatabaseMeta) (*Database, error) {
 	// on object storage, write an owner marker no record holds, refusing
 	// every later create on that namespace. Under the claim no drop of
 	// this name can finish, so the catalog read here is current.
-	if err := m.requireRecord(key, meta); err != nil {
+	// The record read here is the one opened: a drop may have fenced it
+	// (Dropping) without changing its incarnation since meta was read, and
+	// the database must carry that fence and its current ownership.
+	current, err := m.currentRecord(key, meta)
+	if err != nil {
 		return nil, err
 	}
-	return m.openMeta(key, meta)
+	if refusal, held := m.ownerRefusal(key, current); held {
+		return nil, refusal
+	}
+	return m.openMeta(key, current)
 }
 
-// requireRecord returns *NotFoundError unless the catalog still records
-// meta's incarnation under key. The caller holds key's claim.
-func (m *Manager) requireRecord(key dbKey, meta DatabaseMeta) error {
+// currentRecord returns the catalog's record under key, or *NotFoundError
+// unless it is still meta's incarnation. The caller holds key's claim.
+func (m *Manager) currentRecord(key dbKey, meta DatabaseMeta) (DatabaseMeta, error) {
 	cat, err := m.catalog("open database")
 	if err != nil {
-		return err
+		return DatabaseMeta{}, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), catalogTimeout)
 	defer cancel()
 	current, err := cat.Get(ctx, meta.TenantID, meta.Name)
 	if err != nil {
-		return err
+		return DatabaseMeta{}, err
 	}
 	if current.Incarnation != meta.Incarnation {
-		return &NotFoundError{Name: key.name}
+		return DatabaseMeta{}, &NotFoundError{Name: key.name}
 	}
-	return nil
+	return current, nil
 }
 
 // loadOpen returns the entry this node holds open for key, and whether it
@@ -1222,9 +1228,13 @@ func (m *Manager) drop(ctx context.Context, key dbKey, db *Database) error {
 		}
 		return m.rollbackDropFence(ctx, name, db, claim)
 	}
+	// A failed claim restores the fence as it was: a retry of a drop that
+	// already fenced (and may have partly reclaimed) the database keeps a
+	// resolved handle refused, never reading incomplete data.
+	wasDropping := db.Dropping()
 	db.SetDropping(true)
 	if err := m.claimDrop(ctx, db, claim); err != nil {
-		db.SetDropping(false)
+		db.SetDropping(wasDropping)
 		return &LocalFenceError{Name: name, Err: err}
 	}
 
