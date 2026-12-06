@@ -170,7 +170,7 @@
     { value: "eventual", label: "Eventual (may be stale)" },
   ];
 
-  // "Go to key" (kv.exists then kv.get) and the keys-only listing (kv.list).
+  // "Go to key" (one kv.get at the chosen consistency) and the keys-only listing (kv.list).
   let gotoKeyInput: string = $state("");
   let keysOnly: boolean = $state(false);
 
