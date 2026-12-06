@@ -18,6 +18,7 @@
   import type { Column } from "../../components/ui/index.ts";
   import { closeSheet, openSheet, routerStore } from "../../lib/router/index.ts";
   import { errorText } from "../cluster/cluster-form.ts";
+  import { listAllUsers } from "../home/homeData.ts";
 
   let { client }: { client: Client } = $props();
 
@@ -121,7 +122,8 @@
 
   async function loadUsers(): Promise<void> {
     try {
-      users = [...(await client.users.list({})).users];
+      // Every page: an account past the first must still be selectable.
+      users = await listAllUsers(client);
       usersError = "";
       const first = users[0];
       if (userId === "" && first !== undefined) userId = first.id;
