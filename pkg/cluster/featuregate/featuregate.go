@@ -2536,5 +2536,47 @@ func (g *Gate) allRecorded(ctx context.Context, kv ActivationKV, f feature.Featu
 			return false
 		}
 	}
+	return g.candidatesTold(ctx, kv, f, members, keys)
+}
+
+// candidatesTold reports whether every enrolled candidate -- a node with a
+// feature advertisement that is not a committed system-shard member yet --
+// was told of f at enrolment or has recorded it since. The enrolling member
+// advertises a joiner and then tells it the activations it reads
+// (RecordTold); member add refuses a candidate enrolled before an
+// activation (checkTold). Holding f's activation until such a candidate is
+// admitted, when its own gate records f as a member, or until its
+// advertisement lapses, keeps an enrolment that raced the activation valid.
+func (g *Gate) candidatesTold(ctx context.Context, kv ActivationKV, f feature.Feature, members []committedMember, recorded []string) bool {
+	view, err := g.admissionView(ctx)
+	if err != nil {
+		g.logger.Debug("feature gate: advertisements unreadable; retrying on refresh",
+			"feature", string(f), "error", err)
+		return false
+	}
+	var told []string
+	toldRead := false
+	for k, rec := range view {
+		if slices.ContainsFunc(members, func(m committedMember) bool { return m.id == k.nodeID }) {
+			continue
+		}
+		if slices.Contains(recorded, recordedKey(f, k.nodeID)) {
+			continue
+		}
+		if !toldRead {
+			if told, err = kv.ListAll(ctx, ToldPrefix+string(f)+"/"); err != nil {
+				g.logger.Debug("feature gate: told records unreadable; retrying on refresh",
+					"feature", string(f), "error", err)
+				return false
+			}
+			toldRead = true
+		}
+		if slices.Contains(told, toldKey(f, k.nodeID)) {
+			continue
+		}
+		g.logger.Debug("feature gate: activation waits for an enrolled candidate",
+			"feature", string(f), "replica_id", k.nodeID, "address", rec.Address)
+		return false
+	}
 	return true
 }
