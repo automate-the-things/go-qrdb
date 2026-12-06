@@ -150,6 +150,38 @@ func TestSQLiteDropRelease_DroppedDatabaseGivesBackItsSlots(t *testing.T) {
 	}
 }
 
+// TestSQLiteDropRelease_FailedFencedCountUsesPreFenceCount proves a fenced
+// count that fails (here a cancelled context) does not strand the slots: the
+// count taken before the fence stands in, and the release gives them back.
+func TestSQLiteDropRelease_FailedFencedCountUsesPreFenceCount(t *testing.T) {
+	const capN = 3
+	for name, build := range lockScenes {
+		t.Run(name, func(t *testing.T) {
+			fakes := &admitFakes{allowed: true, max: capN}
+			svcs := gatedServices(t, build(t).registry, lockTenantA, fakes)
+			fillSQLiteQuota(t, svcs, "first", capN)
+
+			hook := sqliteDropRelease{adm: fakes.admission(), mvcc: func(string, string) (service.MVCCKVServicer, error) {
+				return svcs.MVCC, nil
+			}}
+			step := hook.PrepareDrop(t.Context(), lockTenantA, lockTestDB)
+			if step == nil {
+				t.Fatal("PrepareDrop of a database holding SQLite databases returned no step")
+			}
+			cancelled, cancel := context.WithCancel(t.Context())
+			cancel()
+			release := step(cancelled)
+			if release == nil {
+				t.Fatal("a failed fenced count returned no release: the slots stay charged")
+			}
+			release(t.Context())
+			if usage, _ := fakes.counts(); usage != 0 {
+				t.Fatalf("usage after the drop = %d, want 0", usage)
+			}
+		})
+	}
+}
+
 // TestSQLiteDropRelease_NoReleaseWithoutSQLite: a database that holds no
 // SQLite database, cannot be resolved, or belongs to the system tenant
 // releases nothing.
