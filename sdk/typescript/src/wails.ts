@@ -258,6 +258,9 @@ import type {
     OfficerRevokeRequest,
     QuorumRound,
     RekeyStartRequest,
+    RecoveryKeysGenerateRequest,
+    RecoveryKeysInfo,
+    RecoveryKeyStatus,
     ShamirInitializeRequest,
     TenantOfficerRegisterRequest,
     TenantOfficerRevokeRequest,
@@ -1569,6 +1572,20 @@ export class WailsClient implements Client {
                 // The desktop Go SealBinding exposes a matching EnableEncryption
                 // method that delegates to the SDK seal client.
                 return b.EnableEncryption(toSnake(req)) as Promise<EnableEncryptionResponse>;
+            },
+            generateRecoveryKeys: async (req: RecoveryKeysGenerateRequest): Promise<RecoveryKeysInfo> => {
+                // SealBinding.GenerateRecoveryKeys(threshold, policy, soPin):
+                // an empty policy takes the server default, an empty PIN binds
+                // none.
+                return b.GenerateRecoveryKeys(req.threshold, req.policy ?? '', req.soPin ?? '') as Promise<RecoveryKeysInfo>;
+            },
+            recoveryStatus: async (): Promise<RecoveryKeyStatus> => {
+                const resp = (await b.RecoveryStatus()) as { readonly hasKeys?: boolean } | null;
+                return { hasKeys: resp?.hasKeys === true };
+            },
+            deleteRecoveryKeys: async (soPin?: string): Promise<void> => {
+                // SealBinding.DeleteRecoveryKeys(soPin): an empty PIN binds none.
+                await b.DeleteRecoveryKeys(soPin ?? '');
             },
         };
     }

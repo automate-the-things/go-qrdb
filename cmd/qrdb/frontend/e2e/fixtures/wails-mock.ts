@@ -109,6 +109,12 @@ export interface MockState {
    * appends to it, so a test can assert the PIN the Seal Manager sent.
    */
   sealSoPins?: string[];
+  /**
+   * Whether a barrier recovery key exists. SealBinding.GenerateRecoveryKeys
+   * sets it and DeleteRecoveryKeys clears it; the real server refuses a
+   * second generation while a key exists.
+   */
+  recoveryKeys?: boolean;
   sealStatus: {
     sealed: boolean;
     initialized: boolean;
@@ -853,6 +859,34 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
               };
             }
             return { ...st };
+          },
+          // SealBinding.GenerateRecoveryKeys(threshold, policy, soPin): seals
+          // one envelope to each enrolled recovery holder; share-free result.
+          GenerateRecoveryKeys: async (threshold: number, _policy: string, _soPin: string) => {
+            maybeReject("SealBinding.GenerateRecoveryKeys");
+            const s = getState();
+            if (s.recoveryKeys) {
+              throw new Error("qrdb/seal: recovery keys already exist; rekey the recovery domain to replace them");
+            }
+            // The split goes to every enrolled recovery holder, as the real
+            // service distributes it; fewer holders than M is refused.
+            const holders = (s.recoveryOfficers ?? []).length;
+            if (threshold < 2) {
+              throw new Error("qrdb/seal: invalid Shamir threshold");
+            }
+            if (holders < threshold) {
+              throw new Error(`qrdb/seal: ${holders} recovery holders enrolled, threshold ${threshold} needs at least that many`);
+            }
+            s.recoveryKeys = true;
+            return { threshold, total: holders, share_count: holders };
+          },
+          RecoveryStatus: async () => {
+            maybeReject("SealBinding.RecoveryStatus");
+            return { has_keys: getState().recoveryKeys === true };
+          },
+          DeleteRecoveryKeys: async () => {
+            maybeReject("SealBinding.DeleteRecoveryKeys");
+            getState().recoveryKeys = false;
           },
           // SealBinding.ClusterUnseal(): clears the replicated cluster seal
           // record, written through this node by the caller, and returns it.
