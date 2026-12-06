@@ -1509,6 +1509,48 @@ func TestManager_SecondDatabaseCannotReachAnothersNamespace(t *testing.T) {
 	}
 }
 
+// TestManager_ObjstoreLocalRootInsideAnotherDatabaseRefused: a local
+// provider's database-scoped root (and its journal tree) placed inside
+// another database's manager-owned directory is refused at create, before
+// the provider opens, so that database's drop cannot delete the live store.
+func TestManager_ObjstoreLocalRootInsideAnotherDatabaseRefused(t *testing.T) {
+	ctx := context.Background()
+	mgr := newManager(t, t.TempDir())
+	victim, err := mgr.Create(database.DatabaseConfig{Name: "victim", Backend: database.BackendFile})
+	if err != nil {
+		t.Fatalf("Create(victim): %v", err)
+	}
+	for name, path := range map[string]string{
+		"data dir":    victim.DataDir(),
+		"catalog dir": filepath.Dir(victim.DataDir()),
+	} {
+		_, err := mgr.Create(localObjstore("blobs", path))
+		var conflict *database.DataDirConflictError
+		var reserved *database.DataDirReservedPathError
+		if !errors.As(err, &conflict) && !errors.As(err, &reserved) {
+			t.Fatalf("Create(blobs) under victim's %s = %v; want a data-dir conflict", name, err)
+		}
+		if _, gerr := mgr.Get("blobs"); gerr == nil {
+			t.Fatalf("blobs registered under victim's %s", name)
+		}
+	}
+	// The other direction: a database whose DataDir lands in an objstore
+	// database's local root is refused too.
+	root := filepath.Join(t.TempDir(), "objects")
+	if _, err := mgr.Create(localObjstore("store", root)); err != nil {
+		t.Fatalf("Create(store): %v", err)
+	}
+	_, err = mgr.Create(database.DatabaseConfig{Name: "nested", Backend: database.BackendFile,
+		DataDir: filepath.Join(dbRoot(root, "store"), "nested")})
+	var conflict *database.DataDirConflictError
+	if !errors.As(err, &conflict) {
+		t.Fatalf("Create(nested) inside store's root = %v; want *DataDirConflictError", err)
+	}
+	if err := mgr.Drop(ctx, "victim"); err != nil {
+		t.Fatalf("Drop(victim): %v", err)
+	}
+}
+
 // listThenCatalog runs then once, after a tenant listing has read the
 // catalog and before the listing opens what it read.
 type listThenCatalog struct {

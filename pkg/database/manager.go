@@ -355,6 +355,9 @@ func (m *Manager) create(ctx context.Context, cfg DatabaseConfig, creds seal.Cre
 	if err := m.validateDataDir(cfg.TenantID, cfg.Name, cfg.DataDir); err != nil {
 		return nil, err
 	}
+	if err := m.validateObjstoreRoots(cfg.TenantID, cfg.Name, cfg.Objstore); err != nil {
+		return nil, err
+	}
 	if cfg.Barrier != nil && cfg.Barrier.Enabled {
 		if err := barrierDataPathError(cfg); err != nil {
 			return nil, err
@@ -722,6 +725,9 @@ func (m *Manager) openMeta(key dbKey, meta DatabaseMeta) (*Database, error) {
 			slog.String("backend", string(cfg.Backend)))
 	}
 	if err := m.validateDataDir(key.tenant, name, meta.DataDir); err != nil {
+		return nil, err
+	}
+	if err := m.validateObjstoreRoots(key.tenant, name, meta.Objstore); err != nil {
 		return nil, err
 	}
 	// A sealed node refuses a store outside the seal barrier when it reopens
@@ -2293,6 +2299,15 @@ func (m *Manager) validateDataDir(tenantID, name, dataDir string) error {
 			if pathContains(resolved, otherDataDir) || pathContains(otherDataDir, resolved) {
 				conflict = &DataDirConflictError{Name: name, DataDir: dataDir, With: otherName}
 				return false
+			}
+		}
+		// Nor with the trees another database's local object store occupies.
+		for _, otherRoot := range objstoreLocalRoots(db.Config().Objstore, other.tenant, otherName) {
+			if r, derr := resolveDataDir(otherRoot); derr == nil {
+				if pathContains(resolved, r) || pathContains(r, resolved) {
+					conflict = &DataDirConflictError{Name: name, DataDir: dataDir, With: otherName}
+					return false
+				}
 			}
 		}
 		return true

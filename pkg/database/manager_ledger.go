@@ -173,6 +173,40 @@ func DatabaseScopedPath(root, tenantID, name string) string {
 	return tenantScopedPath(root, tenantID, name)
 }
 
+// objstoreJournalSuffix names a local provider's sibling journal tree: the
+// objstore engine keeps a walked root's commit journal at root + ".journal"
+// (pkg/storage/objstore journalTreeSuffix).
+const objstoreJournalSuffix = ".journal"
+
+// objstoreLocalRoots returns the filesystem trees a local-provider objstore
+// database's store occupies: its database-scoped data root and the sibling
+// journal tree. Any other provider, or a local provider without a path,
+// occupies none on this node.
+func objstoreLocalRoots(oc *DatabaseObjstoreConfig, tenantID, name string) []string {
+	if oc == nil || oc.Provider != "local" || oc.Settings["path"] == "" {
+		return nil
+	}
+	root := filepath.Clean(DatabaseScopedPath(oc.Settings["path"], tenantID, name))
+	return []string{root, root + objstoreJournalSuffix}
+}
+
+// validateObjstoreRoots runs validateDataDir over the trees a local-provider
+// objstore database's store occupies. objstoredb derives them from the
+// provider path, so cfg.DataDir does not name them, and a tree placed inside
+// another database's directory would be deleted with that database's drop.
+func (m *Manager) validateObjstoreRoots(tenantID, name string, oc *DatabaseObjstoreConfig) error {
+	for _, root := range objstoreLocalRoots(oc, tenantID, name) {
+		// A root that does not resolve (a path component is a file, the
+		// provider is down) holds no tree to collide with; the provider's
+		// open reports it, and the record stays droppable.
+		var invalid *InvalidDataDirError
+		if err := m.validateDataDir(tenantID, name, root); err != nil && !errors.As(err, &invalid) {
+			return err
+		}
+	}
+	return nil
+}
+
 // WasDropped reports whether tenantID's database name was dropped on this
 // node and not created again since: its store holds the dropped tombstone. A
 // resolution that finds no catalog record uses it to tell "never a database
