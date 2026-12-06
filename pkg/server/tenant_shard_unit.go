@@ -447,6 +447,13 @@ func TenantShardSources(ctx context.Context, reg *TenantHostRegistry, existing [
 		if hooks.Create == nil {
 			return nil, &TenantHostError{TenantID: u.TenantID, Op: "create", Err: ErrTenantHostUnavailable}
 		}
+		// A tenant without a barrier here may still be live: a prefix
+		// tenant holds a catalog record and data in the shared store
+		// under its namespace, but no barrier of its own. Provisioning
+		// one under its id would let the import write into that tenant.
+		if err := tenantIDUnclaimed(ctx, u, hooks); err != nil {
+			return nil, err
+		}
 		if err := hooks.Create(ctx, u.TenantID); err != nil {
 			return nil, &TenantHostError{TenantID: u.TenantID, Op: "create", Err: err}
 		}
@@ -463,6 +470,40 @@ func TenantShardSources(ctx context.Context, reg *TenantHostRegistry, existing [
 		out = append(out, src)
 	}
 	return out, nil
+}
+
+// tenantIDUnclaimed refuses a restore that would create tenant u.TenantID
+// when the target already holds that id: a record of it in the tenant
+// catalog, or data under its namespace in the shared store (a prefix
+// tenant has both and no barrier). Either is a RestoreTargetNotEmptyError,
+// returned before anything is provisioned.
+func tenantIDUnclaimed(ctx context.Context, u service.BackupUnit, hooks TenantUnitHooks) error {
+	refuse := &service.RestoreTargetNotEmptyError{Unit: u.Name()}
+	if hooks.Records != nil {
+		rec, err := hooks.Records.TenantRecord(ctx, u.TenantID)
+		if err != nil {
+			return &TenantHostError{TenantID: u.TenantID, Op: "catalog", Err: err}
+		}
+		if rec != nil {
+			return refuse
+		}
+	}
+	if hooks.SharedStore == nil {
+		return nil
+	}
+	for _, prefix := range TenantStorePrefixes(u.TenantID) {
+		it := hooks.SharedStore.NewIterator(&storage.IteratorOptions{LowerBound: prefix, OnlyKeys: true})
+		held := it.SeekToFirst() && it.Valid() && bytes.HasPrefix(it.Key(), prefix)
+		err := it.Error()
+		_ = it.Close()
+		if err != nil {
+			return &TenantHostError{TenantID: u.TenantID, Op: "shared store", Err: err}
+		}
+		if held {
+			return refuse
+		}
+	}
+	return nil
 }
 
 // TenantUnitHooks supply the parts of an isolated tenant's backup unit that
