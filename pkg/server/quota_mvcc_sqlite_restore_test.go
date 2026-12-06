@@ -111,3 +111,47 @@ func TestQuotaMVCCService_SQLiteRestoreChargesNetDelta(t *testing.T) {
 		})
 	}
 }
+
+// A database restored to a revision before it was created is removed, and
+// the tenant's usage gives back every byte it stored.
+func TestQuotaMVCCService_SQLiteRestoreBeforeCreationCreditsTheDatabase(t *testing.T) {
+	for name, scene := range lockScenesWith {
+		t.Run(name, func(t *testing.T) {
+			q := newQuotaScene(t, scene)
+			a := q.store(t, lockTenantA, lockHolderA)
+			mvccSvc, err := q.registry.MVCCService(lockTenantA, lockTestDB)
+			if err != nil {
+				t.Fatalf("MVCCService: %v", err)
+			}
+			// A key outside the database gives the store a revision the
+			// database postdates.
+			if err := mvccSvc.Put(t.Context(), "other/k", []byte("v")); err != nil {
+				t.Fatalf("Put: %v", err)
+			}
+			r := a.revision(t)
+			a.commitPages(t, 0x41, 0x42, 0x43, 0x44)
+
+			metaKey, err := sqlitevfs.MetaKey(wiringDB)
+			if err != nil {
+				t.Fatalf("MetaKey: %v", err)
+			}
+			storedBefore := sqliteStoredBytes(t, mvccSvc, wiringDB)
+			if storedBefore == 0 {
+				t.Fatal("the database stores no bytes before the restore")
+			}
+			usageBefore := q.acct.Usage(lockTenantA)
+
+			req := &service.RestoreRevisionRequest{Revision: r, Keys: []string{string(metaKey)}, Force: true}
+			if _, err := mvccSvc.RestoreToRevision(t.Context(), req); err != nil {
+				t.Fatalf("restore to before the database existed = %v", err)
+			}
+			storedAfter := sqliteStoredBytes(t, mvccSvc, wiringDB)
+			if storedAfter != 0 {
+				t.Fatalf("the removed database still stores %d bytes", storedAfter)
+			}
+			if got, want := q.acct.Usage(lockTenantA)-usageBefore, storedAfter-storedBefore; got != want {
+				t.Fatalf("removing the database moved usage by %d, want the net stored delta %d", got, want)
+			}
+		})
+	}
+}
