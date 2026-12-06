@@ -24,13 +24,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jeremyhahn/go-quicraft/pkg/sm"
+
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/statemachine"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/vector"
 	vectorindex "github.com/jeremyhahn/go-qrdb/pkg/vector"
-	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 )
 
 // Reserved IndexParams keys. The engine's namespace record has no name,

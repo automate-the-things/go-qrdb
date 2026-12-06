@@ -92,26 +92,6 @@ func clearDBDir(dbDir string) error {
 	return fsync.Dir(dbDir)
 }
 
-// syncAncestors fsyncs the parent of dir and each directory above it up to
-// and including top, so a dir that MkdirAll just made, with any parent it
-// made, survives a power loss. A dir outside top has only its parent synced.
-func syncAncestors(dir, top string) error {
-	dir, top = filepath.Clean(dir), filepath.Clean(top)
-	for {
-		parent := filepath.Dir(dir)
-		if err := fsync.Dir(parent); err != nil {
-			return err
-		}
-		if parent == top || parent == dir {
-			return nil
-		}
-		if rel, err := filepath.Rel(top, parent); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			return nil
-		}
-		dir = parent
-	}
-}
-
 // dropStepName names a point in Drop between two of its removal steps.
 type dropStepName string
 
