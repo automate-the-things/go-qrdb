@@ -19,7 +19,9 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
 	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded"
@@ -285,12 +287,27 @@ func TestKVBinding_PutWithMode_StoresAndRefusesUnknownMode(t *testing.T) {
 	kvSvc := newMockKVService()
 	b := NewKVBinding(testLogger(t), newTestConnectionBinding(t, kvSvc, newMockAdminService()))
 
-	for _, mode := range []string{"sync", "wal_durable", "batched"} {
+	modes := []string{"sync", "wal_durable", "batched"}
+	for _, mode := range modes {
 		if err := b.PutWithMode("", "k-"+mode, "v", mode); err != nil {
 			t.Fatalf("PutWithMode(%q): %v", mode, err)
 		}
 		if got := string(kvSvc.store["k-"+mode]); got != "v" {
 			t.Fatalf("PutWithMode(%q) stored %q, want \"v\"", mode, got)
+		}
+	}
+	// The selected mode reaches the service: a binding that dropped
+	// transport.WithWriteMode would call Put, not PutWithMode.
+	if len(kvSvc.writeModes) != len(modes) {
+		t.Fatalf("service saw %d PutWithMode calls, want %d", len(kvSvc.writeModes), len(modes))
+	}
+	for i, mode := range modes {
+		want, err := writemode.FromString(mode)
+		if err != nil {
+			t.Fatalf("writemode.FromString(%q): %v", mode, err)
+		}
+		if kvSvc.writeModes[i] != want {
+			t.Fatalf("PutWithMode(%q) reached the service as %v, want %v", mode, kvSvc.writeModes[i], want)
 		}
 	}
 	if err := b.PutWithMode("", "bad", "v", "fast"); err == nil {
@@ -306,13 +323,28 @@ func TestKVBinding_GetWithConsistency_ReadsAndRefusesUnknownLevel(t *testing.T) 
 	kvSvc.store["greet"] = []byte("hi")
 	b := NewKVBinding(testLogger(t), newTestConnectionBinding(t, kvSvc, newMockAdminService()))
 
-	for _, level := range []string{"strong", "linearizable", "eventual"} {
+	levels := []string{"strong", "linearizable", "eventual"}
+	for _, level := range levels {
 		val, err := b.GetWithConsistency("", "greet", level)
 		if err != nil {
 			t.Fatalf("GetWithConsistency(%q): %v", level, err)
 		}
 		if val != "hi" {
 			t.Fatalf("GetWithConsistency(%q) = %q, want \"hi\"", level, val)
+		}
+	}
+	// The selected level reaches the service: a binding that dropped
+	// transport.WithConsistency would call Get, not GetWithConsistency.
+	if len(kvSvc.readOptions) != len(levels) {
+		t.Fatalf("service saw %d GetWithConsistency calls, want %d", len(kvSvc.readOptions), len(levels))
+	}
+	for i, level := range levels {
+		want, err := consistency.ParseLevel(level)
+		if err != nil {
+			t.Fatalf("consistency.ParseLevel(%q): %v", level, err)
+		}
+		if got := kvSvc.readOptions[i].Consistency; got != want {
+			t.Fatalf("GetWithConsistency(%q) reached the service as %v, want %v", level, got, want)
 		}
 	}
 	if _, err := b.GetWithConsistency("", "greet", "sometimes"); err == nil {
