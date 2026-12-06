@@ -159,7 +159,7 @@ func (u *TenantShardUnit) PinExport(ctx context.Context, snapshot bool) (service
 	pin.cancel, pin.done = cancel, make(chan struct{})
 	go func() {
 		defer close(pin.done)
-		pin.snapshot, pin.err = service.NewHostShardSnapshotProvider(th.adapter).SnapshotShard(exportCtx, tenantHostShardID)
+		pin.snapshot, pin.err = service.NewHostShardSnapshotProvider(th.adapter, service.WithFencedSnapshot()).SnapshotShard(exportCtx, tenantHostShardID)
 	}()
 	select {
 	case <-prepared:
@@ -218,7 +218,7 @@ func (u *TenantShardUnit) ExportSnapshot(ctx context.Context) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return service.NewHostShardSnapshotProvider(th.adapter).SnapshotShard(ctx, tenantHostShardID)
+	return service.NewHostShardSnapshotProvider(th.adapter, service.WithFencedSnapshot()).SnapshotShard(ctx, tenantHostShardID)
 }
 
 // ImportSnapshot loads data into the tenant host shard: stop, import,

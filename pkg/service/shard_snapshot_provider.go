@@ -139,6 +139,13 @@ type hostShardSnapshotProvider struct {
 	// no system tenant, so its shard ShardKV may be restored online.
 	tenantHost bool
 
+	// fenced marks a caller that holds the shard's write fence and needs
+	// the exported snapshot to be the fenced state: a concurrent snapshot
+	// (ErrSnapshotInProgress) may have been prepared before the fence, so
+	// the request is retried until the provider's own request saves the
+	// current state or reports it already saved (ErrSnapshotOutOfDate).
+	fenced bool
+
 	// mu guards restarter, which may be wired in after construction (see
 	// SetShardRestarter) once the caller's IsolationRaft infrastructure
 	// exists.
@@ -166,6 +173,15 @@ func WithSnapshotPollInterval(d time.Duration) HostShardSnapshotProviderOption {
 // poll timeout.
 func WithSnapshotPollTimeout(d time.Duration) HostShardSnapshotProviderOption {
 	return func(p *hostShardSnapshotProvider) { p.pollTimeout = d }
+}
+
+// WithFencedSnapshot makes SnapshotShard export a snapshot of the shard's
+// current state, for a caller that holds the shard's write fence: a
+// request refused with ErrSnapshotInProgress is retried, every poll
+// interval until the poll timeout, instead of exporting whatever snapshot
+// the concurrent request saves, which may predate the fence.
+func WithFencedSnapshot() HostShardSnapshotProviderOption {
+	return func(p *hostShardSnapshotProvider) { p.fenced = true }
 }
 
 // WithShardRestarter wires a ShardRestarter at construction time, enabling
@@ -248,11 +264,29 @@ func (p *hostShardSnapshotProvider) SnapshotShard(ctx context.Context, shardID u
 //     call, e.g. a back-to-back backup with no writes in between) is still
 //     current and exportable as-is.
 func (p *hostShardSnapshotProvider) ensureSnapshot(ctx context.Context, exporter snapshotExporter, shardID uint64) error {
-	_, err := exporter.SyncRequestSnapshot(ctx, shardID, quicraft.SnapshotOption{})
-	if err == nil || errors.Is(err, quicraft.ErrSnapshotInProgress) || errors.Is(err, logdb.ErrSnapshotOutOfDate) {
-		return nil
+	deadline := time.Now().Add(p.pollTimeout)
+	for {
+		_, err := exporter.SyncRequestSnapshot(ctx, shardID, quicraft.SnapshotOption{})
+		if err == nil || errors.Is(err, logdb.ErrSnapshotOutOfDate) {
+			return nil
+		}
+		if !errors.Is(err, quicraft.ErrSnapshotInProgress) {
+			return &ShardSnapshotError{Op: "request", ShardID: shardID, Err: err}
+		}
+		if !p.fenced {
+			return nil
+		}
+		// A fenced capture needs its own request to run: the concurrent
+		// snapshot may have pinned a state older than the fence.
+		if !time.Now().Before(deadline) {
+			return &ShardSnapshotTimeoutError{ShardID: shardID, Timeout: p.pollTimeout}
+		}
+		select {
+		case <-ctx.Done():
+			return &ShardSnapshotError{Op: "request", ShardID: shardID, Err: ctx.Err()}
+		case <-time.After(p.pollInterval):
+		}
 	}
-	return &ShardSnapshotError{Op: "request", ShardID: shardID, Err: err}
 }
 
 // exportSavedSnapshot exports shardID's most recently saved snapshot,
