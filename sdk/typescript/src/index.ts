@@ -49,6 +49,7 @@ export type {
     RedeemInvitationOptions,
     RoleClient,
     GroupClient,
+    UserAuthFactorClient,
     CertClient,
     DatabaseClient,
     CollectionClient,
@@ -302,6 +303,15 @@ export type {
     ListGroupsRequest,
     ListGroupsResponse,
     GroupMember,
+    // User authentication factors
+    UserAuthFactor,
+    UserAuthFactorType,
+    UserAuthFactorCreatedBy,
+    AddUserAuthFactorRequest,
+    AddUserAuthFactorResult,
+    UserAuthFactorList,
+    RotateUserAuthFactorNew,
+    RotateUserAuthFactorRequest,
     // Role management
     Role,
     CreateRoleRequest,

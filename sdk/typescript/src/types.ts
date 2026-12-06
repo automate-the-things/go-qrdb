@@ -1759,6 +1759,98 @@ export interface GroupMember {
     readonly tenantId: string;
 }
 
+// ---------------------------------------------------------------------------
+// User authentication factors (/v1/users/factors)
+// ---------------------------------------------------------------------------
+
+/** The kind of a user's authentication factor, as the server names it. */
+export type UserAuthFactorType = 'mtls' | 'fido2' | 'piv' | 'pkcs11';
+
+/** Who enrolled a factor. */
+export type UserAuthFactorCreatedBy = 'self' | 'admin' | 'ceremony';
+
+/**
+ * One authentication factor a user holds: a client certificate, a FIDO2
+ * token, a PIV card or a PKCS#11 token. Removing a factor revokes it: it
+ * stays listed with `revokedAt` set.
+ */
+export interface UserAuthFactor {
+    /** Stable factor identifier. */
+    readonly id: string;
+    /** Owning user ID (decimal string; user IDs exceed 2^53). */
+    readonly userId: string;
+    /** Factor kind. */
+    readonly type: UserAuthFactorType;
+    /** User-supplied display name (empty when unset). */
+    readonly label: string;
+    /** Canonical lookup-key bytes, base64 (mtls/piv: SHA-256 of the certificate DER). */
+    readonly credential: string;
+    /** Renewal-stable SHA-256 of the certificate's SPKI, base64; absent for fido2. */
+    readonly spkiCredential?: string;
+    /** Type-specific data, keys as the server wrote them. */
+    readonly metadata: Readonly<Record<string, string>>;
+    /** ISO 8601 enrolment time. */
+    readonly registeredAt: string;
+    /** ISO 8601 time of the last successful login, when there was one. */
+    readonly lastUsedAt?: string;
+    /** ISO 8601 revocation time, when the factor was removed. */
+    readonly revokedAt?: string;
+    /** Provenance, when recorded. */
+    readonly createdBy?: UserAuthFactorCreatedBy;
+}
+
+/** Enrol a factor for a user. */
+export interface AddUserAuthFactorRequest {
+    /** Owning user ID (decimal string). */
+    readonly userId: string;
+    readonly type: UserAuthFactorType;
+    readonly label?: string;
+    /** Canonical lookup-key bytes, base64. */
+    readonly credential: string;
+    /** SHA-256 of the certificate's SPKI, base64 (mtls/piv). */
+    readonly spkiCredential?: string;
+    /** Type-specific data; keys beginning `attest_` are refused. */
+    readonly metadata?: Readonly<Record<string, string>>;
+    readonly createdBy?: UserAuthFactorCreatedBy;
+    /** Refuse the add when the user already holds an active factor of `type`. */
+    readonly ifNoActiveType?: boolean;
+    /** Refuse the add unless the user's factor-set version still equals this. */
+    readonly expectedFactorSetVersion?: number;
+}
+
+/** The result of an add. */
+export interface AddUserAuthFactorResult {
+    readonly factor: UserAuthFactor;
+    /** Factor-set version a conditional add committed; absent for an unconditional add. */
+    readonly factorSetVersion?: number;
+}
+
+/** Every factor of a user, active and revoked. */
+export interface UserAuthFactorList {
+    readonly factors: readonly UserAuthFactor[];
+    readonly total: number;
+    /** The value `expectedFactorSetVersion` compares against. */
+    readonly factorSetVersion: number;
+}
+
+/** The replacement factor of a rotate: an add without its conditions. */
+export interface RotateUserAuthFactorNew {
+    /** Owning user ID; inherited from the old factor when omitted. */
+    readonly userId?: string;
+    readonly type: UserAuthFactorType;
+    readonly label?: string;
+    readonly credential: string;
+    readonly spkiCredential?: string;
+    readonly metadata?: Readonly<Record<string, string>>;
+    readonly createdBy?: UserAuthFactorCreatedBy;
+}
+
+/** Revoke one factor and enrol its replacement. */
+export interface RotateUserAuthFactorRequest {
+    readonly oldFactorId: string;
+    readonly newFactor: RotateUserAuthFactorNew;
+}
+
 /**
  * An RBAC role entity. Roles aggregate fine-grained permissions and can
  * be assigned to users.

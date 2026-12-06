@@ -576,6 +576,10 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
     }>();
     // Group id -> member user ids.
     const groupMembers = new Map<string, string[]>();
+// authFactorStore holds AuthFactorBinding records (wire shape, user_id a
+// decimal string) by factor id.
+const authFactorStore = new Map<string, Record<string, unknown>>();
+let authFactorSetVersion = 0;
 
     // Volume pool catalog store (VolumePoolBinding). Assignments are the
     // tenants placed on each pool; tests seed them through
@@ -714,6 +718,15 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
       uuidCounter++;
       const hex = uuidCounter.toString(16).padStart(12, "0");
       return `00000000-0000-4000-8000-${hex}`;
+    }
+
+    // The server keys users by a uint64 and sends the ID as a decimal string
+    // (pkg/api/rest handlers parse it with strconv.ParseUint), so the mock
+    // mints decimal IDs for users, not UUIDs.
+    let userIdCounter = 0;
+    function nextUserId(): string {
+      userIdCounter++;
+      return String(userIdCounter);
     }
 
     // Watch ID counter for multiple concurrent watches
@@ -2069,7 +2082,7 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
             if (!["pending", "active", "disabled"].includes(initial)) {
               throw new Error(`cannot create a user in lifecycle "${initial}"`);
             }
-            const id = fakeUUID();
+            const id = nextUserId();
             const now = new Date().toISOString();
             const user = {
               id,
@@ -2108,10 +2121,14 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
             maybeReject("UserBinding.Delete");
             userStore.delete(id);
           },
-          List: async () => {
+          List: async (req?: { page?: number; page_size?: number }) => {
             maybeReject("UserBinding.List");
-            const users = Array.from(userStore.values());
-            return { users, total: users.length };
+            // Pages like pkg/user/store.go: 100 users unless asked otherwise.
+            const all = Array.from(userStore.values());
+            const size = req?.page_size !== undefined && req.page_size > 0 ? req.page_size : 100;
+            const page = req?.page !== undefined && req.page > 0 ? req.page : 1;
+            const users = all.slice((page - 1) * size, page * size);
+            return { users, total: all.length, hasMore: page * size < all.length };
           },
           Enable: async (id: string) => {
             maybeReject("UserBinding.Enable");
@@ -2432,6 +2449,76 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
               tenantID: group.tenantID,
             }));
             return { members };
+          },
+        },
+        AuthFactorBinding: {
+          Add: async (req: Record<string, unknown>) => {
+            maybeReject("AuthFactorBinding.Add");
+            const id = fakeUUID();
+            const factor = {
+              id,
+              user_id: String(req.user_id ?? ""),
+              type: req.type,
+              label: req.label ?? "",
+              credential: req.credential ?? "",
+              metadata: req.metadata ?? {},
+              registered_at: new Date().toISOString(),
+              created_by: req.created_by ?? "admin",
+            };
+            authFactorStore.set(id, factor);
+            authFactorSetVersion += 1;
+            return { factor: { ...factor }, factor_set_version: authFactorSetVersion };
+          },
+          List: async (userID: string) => {
+            await maybeHold("AuthFactorBinding.List");
+            maybeReject("AuthFactorBinding.List");
+            const factors = [...authFactorStore.values()].filter((f) => f.user_id === userID).map((f) => ({ ...f }));
+            return { factors, total: factors.length, factor_set_version: authFactorSetVersion };
+          },
+          Get: async (factorID: string) => {
+            maybeReject("AuthFactorBinding.Get");
+            const factor = authFactorStore.get(factorID);
+            if (!factor) throw new Error(`auth factor "${factorID}" not found`);
+            return { ...factor };
+          },
+          Remove: async (factorID: string, force: boolean) => {
+            maybeReject("AuthFactorBinding.Remove");
+            const factor = authFactorStore.get(factorID);
+            if (!factor) throw new Error(`auth factor "${factorID}" not found`);
+            const active = [...authFactorStore.values()].filter((f) => f.user_id === factor.user_id && !f.revoked_at);
+            if (!force && active.length === 1 && active[0].id === factorID) {
+              throw new Error("refusing to remove the user's last active factor without force");
+            }
+            authFactorStore.set(factorID, { ...factor, revoked_at: new Date().toISOString() });
+            authFactorSetVersion += 1;
+          },
+          Rotate: async (req: { old_factor_id: string; new_factor: Record<string, unknown> }) => {
+            maybeReject("AuthFactorBinding.Rotate");
+            const old = authFactorStore.get(req.old_factor_id);
+            if (!old) throw new Error(`auth factor "${req.old_factor_id}" not found`);
+            authFactorStore.set(req.old_factor_id, { ...old, revoked_at: new Date().toISOString() });
+            const id = fakeUUID();
+            const factor = {
+              id,
+              user_id: old.user_id,
+              type: req.new_factor.type,
+              label: req.new_factor.label ?? "",
+              credential: req.new_factor.credential ?? "",
+              metadata: req.new_factor.metadata ?? {},
+              registered_at: new Date().toISOString(),
+              created_by: req.new_factor.created_by ?? "admin",
+            };
+            authFactorStore.set(id, factor);
+            authFactorSetVersion += 1;
+            return { ...factor };
+          },
+          Relabel: async (factorID: string, label: string) => {
+            maybeReject("AuthFactorBinding.Relabel");
+            const factor = authFactorStore.get(factorID);
+            if (!factor) throw new Error(`auth factor "${factorID}" not found`);
+            const next = { ...factor, label };
+            authFactorStore.set(factorID, next);
+            return { ...next };
           },
         },
         CertBinding: {
