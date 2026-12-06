@@ -1096,6 +1096,10 @@ func (s *Server) forwardToLeader(w http.ResponseWriter, r *http.Request, adminUR
 	}
 	fwdReq.Header.Set(headerForwardedBy, forwardedBy)
 	fwdReq.Header.Set(headerForwardHops, strconv.Itoa(hops+1))
+	// The forward marker: this node's release and forwarding wire version,
+	// which the leader checks (forwardVersionGate) whether or not an
+	// on-behalf assertion follows -- with authentication disabled none does.
+	setForwardVersions(fwdReq.Header)
 
 	// Attach a signed on-behalf-of assertion carrying the ORIGINAL caller's
 	// identity so the leader re-authorizes as the caller rather than as this

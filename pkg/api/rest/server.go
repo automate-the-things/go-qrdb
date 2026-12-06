@@ -1336,6 +1336,10 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 	if s.authMW != nil {
 		handler = s.authMW.RESTMiddleware(s.routePerms, handler)
 	}
+	// A forward from a node outside the supported release or wire-version
+	// set is refused before authentication, so the check holds with
+	// authentication disabled (rolling-upgrades clauses (2) and (3)).
+	handler = forwardVersionGate(handler)
 	if s.sealedWindowProbe != nil {
 		handler = sealedWindowGate(s.sealedWindowProbe, nil, s.sealedWindowListener)(handler)
 	}
