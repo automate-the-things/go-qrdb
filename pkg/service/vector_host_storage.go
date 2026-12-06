@@ -231,8 +231,8 @@ func infoFromAnswer(a VectorNamespaceAnswer) *vector.NamespaceInfo {
 	return info
 }
 
-func (s *hostVectorStorage) namespaceAnswer(ctx context.Context, namespace string) (*VectorNamespaceAnswer, error) {
-	got, err := s.host.SyncRead(ctx, s.shardID, VectorNamespaceQuery{Namespace: hostNamespace(namespace)})
+func (s *hostVectorStorage) namespaceAnswer(ctx context.Context, namespace string, count bool) (*VectorNamespaceAnswer, error) {
+	got, err := s.host.SyncRead(ctx, s.shardID, VectorNamespaceQuery{Namespace: hostNamespace(namespace), Count: count})
 	if err != nil {
 		return nil, err
 	}
@@ -304,7 +304,7 @@ func (s *hostVectorStorage) PatchNamespace(ctx context.Context, namespace string
 	if gated, ok := s.host.(FeatureGatedHost); ok && !gated.FeatureEnabled(s.shardID, featuregate.VectorMetadataMerge) {
 		return &feature.NotActiveError{Feature: featuregate.VectorMetadataMerge, ShardID: s.shardID}
 	}
-	a, err := s.namespaceAnswer(ctx, namespace)
+	a, err := s.namespaceAnswer(ctx, namespace, false)
 	if err != nil {
 		return err
 	}
@@ -348,7 +348,18 @@ func (s *hostVectorStorage) ListNamespaces(ctx context.Context) ([]vector.Namesp
 
 // GetNamespaceInfo reads one namespace through the host.
 func (s *hostVectorStorage) GetNamespaceInfo(ctx context.Context, namespace string) (*vector.NamespaceInfo, error) {
-	a, err := s.namespaceAnswer(ctx, namespace)
+	a, err := s.namespaceAnswer(ctx, namespace, true)
+	if err != nil {
+		return nil, err
+	}
+	return infoFromAnswer(*a), nil
+}
+
+// NamespaceRecord reads one namespace's record through the host without
+// counting its vectors: the returned VectorCount is zero. The write and
+// search paths, which need the geometry alone, read it this way.
+func (s *hostVectorStorage) NamespaceRecord(ctx context.Context, namespace string) (*vector.NamespaceInfo, error) {
+	a, err := s.namespaceAnswer(ctx, namespace, false)
 	if err != nil {
 		return nil, err
 	}
@@ -567,7 +578,7 @@ func (s *hostVectorStorage) ScanByMultipleFilters(ctx context.Context, namespace
 
 // GetStats reports the namespace's vector count.
 func (s *hostVectorStorage) GetStats(ctx context.Context, namespace string) (*vector.NamespaceStats, error) {
-	a, err := s.namespaceAnswer(ctx, namespace)
+	a, err := s.namespaceAnswer(ctx, namespace, true)
 	if err != nil {
 		return nil, err
 	}

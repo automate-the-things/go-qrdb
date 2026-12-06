@@ -519,10 +519,26 @@ func (v *vectorService) admitIndexRead(ctx context.Context, namespace string) er
 	if v.applyHost == nil {
 		return nil
 	}
-	if _, err := v.storage.GetNamespaceInfo(ctx, namespace); err != nil {
+	if _, err := v.namespaceRecord(ctx, namespace); err != nil {
 		return translateVectorSealed(err)
 	}
 	return nil
+}
+
+// namespaceRecordReader is a vector storage that can read a namespace's
+// record without counting its vectors; the host-backed storage is one.
+type namespaceRecordReader interface {
+	NamespaceRecord(ctx context.Context, namespace string) (*vector.NamespaceInfo, error)
+}
+
+// namespaceRecord reads namespace's record for a caller that does not
+// report the vector count: the write, search and existence-check paths.
+// On a storage that counts only on request its VectorCount is zero.
+func (v *vectorService) namespaceRecord(ctx context.Context, namespace string) (*vector.NamespaceInfo, error) {
+	if r, ok := v.storage.(namespaceRecordReader); ok {
+		return r.NamespaceRecord(ctx, namespace)
+	}
+	return v.storage.GetNamespaceInfo(ctx, namespace)
 }
 
 // translateVectorSealed maps a sealed-barrier refusal of the store under a
@@ -705,7 +721,7 @@ func (v *vectorService) ensureHNSWIndex(ctx context.Context, namespace string) (
 	}
 
 	// Index doesn't exist, check if namespace exists in storage
-	info, err := v.storage.GetNamespaceInfo(ctx, namespace)
+	info, err := v.namespaceRecord(ctx, namespace)
 	if err != nil {
 		return nil, translateVectorSealed(err)
 	}
@@ -770,7 +786,7 @@ func (v *vectorService) namespaceSearch(ctx context.Context, namespace string) (
 		}
 		return index.Search, nil
 	}
-	info, err := v.storage.GetNamespaceInfo(ctx, namespace)
+	info, err := v.namespaceRecord(ctx, namespace)
 	if err != nil {
 		return nil, translateVectorSealed(err)
 	}
@@ -1017,7 +1033,7 @@ func (v *vectorService) CreateNamespace(ctx context.Context, req *CreateNamespac
 	}
 
 	// Check if namespace already exists under this tenant's scoped key.
-	existingInfo, err := v.storage.GetNamespaceInfo(ctx, scoped)
+	existingInfo, err := v.namespaceRecord(ctx, scoped)
 	if err == nil && existingInfo != nil {
 		if v.metrics != nil {
 			v.metrics.operationErrors.With("create_namespace", "already_exists").Inc()
@@ -1189,7 +1205,7 @@ func (v *vectorService) UpdateNamespace(ctx context.Context, req *UpdateNamespac
 		return nil, &VectorServiceClosedError{}
 	}
 
-	info, err := v.storage.GetNamespaceInfo(ctx, scoped)
+	info, err := v.namespaceRecord(ctx, scoped)
 	if err != nil {
 		if v.metrics != nil {
 			v.metrics.operationErrors.With("update_namespace", "not_found").Inc()
@@ -1515,7 +1531,7 @@ func (v *vectorService) UpsertVector(ctx context.Context, req *UpsertVectorReque
 // and v.writeMu and has validated req, so a read-modify-write such as
 // UpdateMetadata runs its read and this write as one step.
 func (v *vectorService) upsertVectorLocked(ctx context.Context, scoped string, req *UpsertVectorRequest) (*UpsertVectorResponse, error) {
-	nsInfo, err := v.storage.GetNamespaceInfo(ctx, scoped)
+	nsInfo, err := v.namespaceRecord(ctx, scoped)
 	if err != nil {
 		if v.metrics != nil {
 			v.metrics.operationErrors.With("upsert_vector", "namespace_not_found").Inc()
@@ -1845,7 +1861,7 @@ func (v *vectorService) BatchUpsert(ctx context.Context, req *BatchUpsertRequest
 	// checked against, so a batch is never written without it: an
 	// unreadable namespace would otherwise validate any internally
 	// consistent batch of the wrong length.
-	info, err := v.storage.GetNamespaceInfo(ctx, scoped)
+	info, err := v.namespaceRecord(ctx, scoped)
 	if err != nil {
 		if v.metrics != nil {
 			v.metrics.operationErrors.With("batch_upsert", "namespace_not_found").Inc()
@@ -2589,7 +2605,7 @@ func (v *vectorService) GetIndexStats(ctx context.Context, req *GetIndexStatsReq
 
 	scoped := scopedFromContext(ctx, req.Namespace)
 
-	info, err := v.storage.GetNamespaceInfo(ctx, scoped)
+	info, err := v.namespaceRecord(ctx, scoped)
 	if err != nil {
 		return nil, vectorStorageError("find namespace", req.Namespace, 0, err)
 	}
@@ -2977,7 +2993,7 @@ func (v *vectorService) CompactNamespace(ctx context.Context, req *CompactNamesp
 	}
 	v.mu.RUnlock()
 
-	info, err := v.storage.GetNamespaceInfo(ctx, scoped)
+	info, err := v.namespaceRecord(ctx, scoped)
 	if err != nil {
 		if v.metrics != nil {
 			v.metrics.operationErrors.With("compact_namespace", "not_found").Inc()
