@@ -28,6 +28,10 @@
   let detail = $state<ABACPolicy | null>(null);
   let detailError = $state("");
   let confirmDelete = $state(false);
+  // The detail switch. A click flips it at once; every new detail document,
+  // the stored one reloaded after a refused update included, sets it back to
+  // what that document says, even when the value is the same as before.
+  let detailEnabled = $derived(detail !== null && isABACPolicyEnabled(detail));
   // Identity of the latest detail lookup; a newer one or closing drops it.
   let detailRequest = 0;
 
@@ -439,7 +443,7 @@
     {@const p = detail}
     <div class="flex flex-col gap-4" data-testid="policy-detail">
       <Toggle
-        checked={isABACPolicyEnabled(p)}
+        bind:checked={detailEnabled}
         label="Enabled"
         hint="Sets the stored document's enabled field; like the rest of the document, it is not enforced."
         disabled={busy}
