@@ -15,14 +15,24 @@
 package main
 
 import (
+	"crypto/tls"
 	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
@@ -39,6 +49,27 @@ func standaloneStartFlags(dir string, p daemonPorts, backend string) *startFlags
 		f.databases = []qrdbconfig.DatabaseConfig{{Name: "app", Backend: backend}}
 	}
 	return f
+}
+
+// TestRunStart_Standalone_RefusesAMalformedPeer: a standalone start that
+// supplies a static peer list is validated before anything is written, so a
+// malformed peer is a *cluster.PeerParseError on a fresh data directory, and
+// the enrollment resolver never persists a role or starts an advertiser.
+func TestRunStart_Standalone_RefusesAMalformedPeer(t *testing.T) {
+	dir := t.TempDir()
+	f := standaloneStartFlags(dir, daemonPorts{}, "")
+	f.peers = []string{"not-a-peer"}
+	var pe *cluster.PeerParseError
+	if err := runStart(f); !errors.As(err, &pe) {
+		t.Fatalf("runStart = %v; want a *cluster.PeerParseError", err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("a refused start wrote %d entries into the data directory (first %q)", len(entries), entries[0].Name())
+	}
 }
 
 // TestRunStart_Standalone_ServesThenShutsDown boots the standalone data
@@ -213,6 +244,86 @@ func TestRunStart_Standalone_StoreFollowsStorageBackend(t *testing.T) {
 	}
 }
 
+// TestRunStart_Standalone_WriteSurvivesRestart: a value written through the
+// daemon's REST API is read back after a restart on the same data
+// directory, with storage.backend "file" and a memory databases[] entry:
+// the node store follows storage.backend, so the write lands in the durable
+// file store, not in memory.
+func TestRunStart_Standalone_WriteSurvivesRestart(t *testing.T) {
+	client := &http.Client{
+		Timeout: 10 * time.Second,
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // test client against a self-signed test daemon
+		},
+	}
+	dataDir := t.TempDir()
+	boot := func() (string, <-chan error) {
+		var base string
+		done := startDaemon(t, func(p daemonPorts) daemonLaunch {
+			f := &startFlags{
+				mode:          "standalone",
+				dataDir:       dataDir,
+				adminPort:     p.admin,
+				authEnabled:   false,
+				enableREST:    true,
+				storageConfig: qrdbconfig.StorageConfig{Backend: string(database.BackendFile)},
+				databases:     []qrdbconfig.DatabaseConfig{{Name: "default", Backend: string(database.BackendMemory)}},
+				host:          testBindHost,
+			}
+			base = fmt.Sprintf("https://%s", net.JoinHostPort(testBindHost, strconv.Itoa(p.admin)))
+			return runStartLaunch(t, f, func() bool {
+				resp, err := client.Get(base + "/health")
+				if err != nil {
+					return false
+				}
+				defer func() { _ = resp.Body.Close() }()
+				return resp.StatusCode == http.StatusOK
+			})
+		})
+		return base, done
+	}
+	stop := func(done <-chan error) {
+		t.Helper()
+		if err := signalUntilReturn(t, done, syscall.SIGTERM); err != nil {
+			t.Fatalf("runStart returned an error after a clean shutdown: %v", err)
+		}
+		resetSignalHandlers(syscall.SIGINT, syscall.SIGTERM)
+	}
+
+	base, done := boot()
+	req, err := http.NewRequest(http.MethodPut, base+"/kv/restart-key", strings.NewReader("restart-value"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		t.Fatalf("PUT /kv/restart-key = %d, want 2xx", resp.StatusCode)
+	}
+	stop(done)
+	if held := nodeStoreRootsHeld(t, dataDir); len(held) != 1 || !held["file"] {
+		t.Fatalf("node store roots held = %v, want only file", held)
+	}
+
+	base, done = boot()
+	defer stop(done)
+	resp, err = client.Get(base + "/kv/restart-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "restart-value") {
+		t.Fatalf("GET /kv/restart-key after restart = %d %q, want 200 with restart-value", resp.StatusCode, body)
+	}
+}
+
 // TestRunStart_Standalone_RefusesOtherBackendStore proves S1 on the
 // daemon: a data directory holding one backend's node store is refused
 // for every other storage.backend with *StoreBackendMismatchError before
@@ -259,6 +370,57 @@ func TestRunStart_Standalone_RefusesOtherBackendStore(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestRunStart_Standalone_SealedRefusesOtherBackendStoreBeforeBootState: a
+// sealed (operator-unseal) standalone daemon on a data directory that holds
+// another backend's node store and no run-mode marker refuses at once, before
+// it claims the run mode, resolves TLS, opens the audit trail or serves the
+// sealed window, so it neither waits for an operator nor leaves files behind.
+func TestRunStart_Standalone_SealedRefusesOtherBackendStoreBeforeBootState(t *testing.T) {
+	p, err := drawDaemonPorts()
+	if err != nil {
+		t.Fatalf("draw ports: %v", err)
+	}
+	f := standaloneStartFlags(t.TempDir(), p, string(database.BackendFile))
+	f.sealConfig = qrdbconfig.SealConfig{Enabled: true, RootKeyPath: "__sys:seal/root_key"}
+	stg, err := lifecycle.NewLocalStorage(database.BackendPebble, f.dataDir, nil, qrdbconfig.StorageConfig{})
+	if err != nil {
+		t.Fatalf("NewLocalStorage(pebble): %v", err)
+	}
+	if err := stg.Set([]byte("s1-key"), []byte("s1-value")); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+	if err := stg.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	before, err := os.ReadDir(f.dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = runStartUntilExit(t, f)
+	var mm *StoreBackendMismatchError
+	if !errors.As(err, &mm) {
+		t.Fatalf("runStart = %v (%T), want *StoreBackendMismatchError", err, err)
+	}
+	if mm.Found != database.BackendPebble || mm.Configured != database.BackendFile {
+		t.Fatalf("mismatch = %+v, want {Found:pebble Configured:file}", mm)
+	}
+	after, err := os.ReadDir(f.dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := func(es []os.DirEntry) []string {
+		out := make([]string, 0, len(es))
+		for _, e := range es {
+			out = append(out, e.Name())
+		}
+		return out
+	}
+	if got, want := names(after), names(before); !slices.Equal(got, want) {
+		t.Fatalf("data directory after the refusal = %v, want it unchanged %v", got, want)
 	}
 }
 
