@@ -55,6 +55,60 @@ func TestHolds_UnresolvedRoot(t *testing.T) {
 	}
 }
 
+// TestFindOther_RootCreatedDuringScan places a concurrent opener's creation
+// of its root between the scan's open of that root and its Lstat: the root is
+// read as the store it is, not as a root that exists but cannot be resolved.
+func TestFindOther_RootCreatedDuringScan(t *testing.T) {
+	dataDir := t.TempDir()
+	root := filepath.Join(dataDir, rootDir(t, database.BackendPebble))
+	opens := 0
+	openRoot = func(name string) (*os.File, error) {
+		f, err := os.Open(name) //nolint:gosec // G304: test path under t.TempDir.
+		if name == root && opens == 0 {
+			opens++
+			if err := os.MkdirAll(root, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(root, "MANIFEST"), []byte("m"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return f, err
+	}
+	t.Cleanup(func() { openRoot = os.Open })
+	found, held, err := FindOther(dataDir, database.BackendFile)
+	if err != nil || !held || found != database.BackendPebble {
+		t.Fatalf("FindOther(root created during scan) = %q, %v, %v; want pebble, true, nil", found, held, err)
+	}
+	if opens != 1 {
+		t.Fatalf("the creation ran %d times, want 1", opens)
+	}
+}
+
+// TestHolds_DirectoryNeverOpens bounds the reopen of a root directory whose
+// open keeps reporting it absent: it is refused as unresolved.
+func TestHolds_DirectoryNeverOpens(t *testing.T) {
+	dataDir := t.TempDir()
+	root := filepath.Join(dataDir, rootDir(t, database.BackendPebble))
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	opens := 0
+	openRoot = func(name string) (*os.File, error) {
+		opens++
+		return nil, &os.PathError{Op: "open", Path: name, Err: os.ErrNotExist}
+	}
+	t.Cleanup(func() { openRoot = os.Open })
+	held, err := Holds(dataDir, database.BackendPebble)
+	var ure *UnresolvedRootError
+	if held || !errors.As(err, &ure) || ure.Path != root {
+		t.Fatalf("Holds(directory never opens) = %v, %v; want UnresolvedRootError for %s", held, err, root)
+	}
+	if opens != rootOpenAttempts {
+		t.Fatalf("opened %d times, want %d", opens, rootOpenAttempts)
+	}
+}
+
 // A path behind more symlinks than the kernel follows is refused, not
 // resolved: CheckPath returns the error for the path and for a root.
 func TestCheckPath_TooManyLinks(t *testing.T) {

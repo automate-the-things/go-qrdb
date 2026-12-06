@@ -102,33 +102,53 @@ func Holds(dataDir string, backend database.BackendType) (bool, error) {
 	return false, nil
 }
 
+// rootOpenAttempts bounds how often holdsStore opens a root that is a
+// directory when its open reported it absent.
+const rootOpenAttempts = 3
+
+// openRoot opens a store root; tests replace it to place an open between a
+// concurrent creation of the root.
+var openRoot = os.Open
+
 // holdsStore reports whether dir exists and holds at least one entry.
 func holdsStore(dir string) (bool, error) {
-	f, err := os.Open(dir) //nolint:gosec // G304: dir is a fixed root under the node's configured data directory.
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			// os.Open reports ENOENT both for an absent root and for a root
-			// entry (a symlink) whose target is unavailable, such as an
-			// unmounted volume. Only an absent entry is an absent store: a
-			// root that is there but cannot be resolved may hold one.
-			if _, lerr := os.Lstat(dir); lerr == nil {
-				return false, &UnresolvedRootError{Path: dir, Err: err}
-			} else if !errors.Is(lerr, fs.ErrNotExist) {
-				return false, lerr
+	var openErr error
+	for attempt := 0; attempt < rootOpenAttempts; attempt++ {
+		f, err := openRoot(dir)
+		if err == nil {
+			defer func() { _ = f.Close() }()
+			names, err := f.Readdirnames(1)
+			if err != nil {
+				if errors.Is(err, io.EOF) {
+					return false, nil
+				}
+				return false, err
 			}
+			return len(names) > 0, nil
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return false, err
+		}
+		// os.Open reports ENOENT both for an absent root and for a root
+		// entry (a symlink) whose target is unavailable, such as an
+		// unmounted volume. Only an absent entry is an absent store: a
+		// root that is there but cannot be resolved may hold one.
+		info, lerr := os.Lstat(dir)
+		if errors.Is(lerr, fs.ErrNotExist) {
 			return false, nil
 		}
-		return false, err
-	}
-	defer func() { _ = f.Close() }()
-	names, err := f.Readdirnames(1)
-	if err != nil {
-		if errors.Is(err, io.EOF) {
-			return false, nil
+		if lerr != nil {
+			return false, lerr
 		}
-		return false, err
+		openErr = err
+		if !info.IsDir() {
+			break
+		}
+		// A plain directory opens unless it was created between the open
+		// and the Lstat: a concurrent opener of another backend is making
+		// its root. Open it again rather than call it unresolved.
 	}
-	return len(names) > 0, nil
+	return false, &UnresolvedRootError{Path: dir, Err: openErr}
 }
 
 // UnresolvedRootError reports a store root entry that exists in the data
