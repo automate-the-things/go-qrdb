@@ -424,7 +424,7 @@ func TestTenantDelete_VolumeIdIsRetiredAndTheDataRootIsGone(t *testing.T) {
 	t.Cleanup(func() { _ = hostReg.CloseAll() })
 
 	if _, err := svc.CreateTenant(ctx, "acme", "Acme", tenant.IsolationVolume,
-		tenant.WithBarrierAutoUnseal(true)); err != nil {
+		tenant.WithBarrierAutoUnseal(true), tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	dataRoot, err := breg.LocalTenantDataRoot(ctx, "acme")
@@ -452,7 +452,7 @@ func TestTenantDelete_VolumeIdIsRetiredAndTheDataRootIsGone(t *testing.T) {
 
 	var deleted *tenant.TenantDeletedError
 	if _, err := svc.CreateTenant(ctx, "acme", "Acme Two", tenant.IsolationVolume,
-		tenant.WithBarrierAutoUnseal(true)); !errors.As(err, &deleted) {
+		tenant.WithBarrierAutoUnseal(true), tenanttest.FirstAdmin()); !errors.As(err, &deleted) {
 		t.Fatalf("re-creating a deleted volume tenant id must be refused, got %v", err)
 	}
 }
@@ -497,7 +497,7 @@ func TestTenantDelete_RaftIdIsRetiredAndTheDataRootIsGone(t *testing.T) {
 	svc, breg := newAllIsolationTenantService(t)
 
 	if _, err := svc.CreateTenant(ctx, "acme", "Acme", tenant.IsolationRaft,
-		tenant.WithBarrierAutoUnseal(true)); err != nil {
+		tenant.WithBarrierAutoUnseal(true), tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	dataRoot, err := breg.LocalTenantDataRoot(ctx, "acme")
@@ -513,7 +513,7 @@ func TestTenantDelete_RaftIdIsRetiredAndTheDataRootIsGone(t *testing.T) {
 
 	var deleted *tenant.TenantDeletedError
 	if _, err := svc.CreateTenant(ctx, "acme", "Acme Two", tenant.IsolationRaft,
-		tenant.WithBarrierAutoUnseal(true)); !errors.As(err, &deleted) {
+		tenant.WithBarrierAutoUnseal(true), tenanttest.FirstAdmin()); !errors.As(err, &deleted) {
 		t.Fatalf("re-creating a deleted raft tenant id must be refused, got %v", err)
 	}
 }
@@ -531,7 +531,7 @@ func TestTenantDelete_DeletedVolumeTenantDoesNotComeBackAtBoot(t *testing.T) {
 	svc, breg := newAllIsolationTenantService(t)
 
 	if _, err := svc.CreateTenant(ctx, "acme", "Acme", tenant.IsolationVolume,
-		tenant.WithBarrierAutoUnseal(true)); err != nil {
+		tenant.WithBarrierAutoUnseal(true), tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if err := svc.DeleteTenant(ctx, "acme"); err != nil {

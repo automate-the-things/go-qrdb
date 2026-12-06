@@ -928,7 +928,7 @@ func TestClusteredNode_UnsealRetriesAfterACancelledBoot_TenantBarriersSealed(t *
 	for i := 0; i < tenantCount; i++ {
 		id := fmt.Sprintf("tenant-%02d", i)
 		if _, err := n1.Services().Tenant.CreateTenant(ctx, id, id,
-			tenant.IsolationVolume, tenant.WithBarrierAutoUnseal(true)); err != nil {
+			tenant.IsolationVolume, tenant.WithBarrierAutoUnseal(true), tenanttest.FirstAdmin()); err != nil {
 			t.Fatalf("CreateTenant(%s): %v", id, err)
 		}
 	}

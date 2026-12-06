@@ -146,7 +146,7 @@ func TestReattachVolumeTenants_AttachError(t *testing.T) {
 
 	// Create a system-managed (auto-unseal) volume tenant.
 	if _, err := svc.CreateTenant(ctx, "vattach-err", "AttachErr",
-		tenant.IsolationVolume, tenant.WithBarrierAutoUnseal(true)); err != nil {
+		tenant.IsolationVolume, tenant.WithBarrierAutoUnseal(true), tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant(vattach-err): %v", err)
 	}
 

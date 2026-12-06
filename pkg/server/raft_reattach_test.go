@@ -185,7 +185,7 @@ func TestReattachRaftTenants_AttachError(t *testing.T) {
 
 	// Create a system-managed (auto-unseal) raft tenant.
 	info, err := svc.CreateTenant(ctx, "rattach-err", "AttachErr",
-		tenant.IsolationRaft, tenant.WithBarrierAutoUnseal(true))
+		tenant.IsolationRaft, tenant.WithBarrierAutoUnseal(true), tenanttest.FirstAdmin())
 	if err != nil {
 		t.Fatalf("CreateTenant(rattach-err): %v", err)
 	}
