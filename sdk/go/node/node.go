@@ -5779,8 +5779,10 @@ func (n *Node) AdminService() service.AdminServicer {
 // RebalanceService returns the node's RebalanceServicer (shard stats, plan,
 // execute, imbalance report), or nil if the node has no service layer. It pairs
 // with AdminService for composers that host qrdb's control plane directly.
+//
+// Nil, like Services, until release admission passes and after a refusal.
 func (n *Node) RebalanceService() service.RebalanceServicer {
-	svcNode := n.svcNode.Load()
+	svcNode := n.admittedServices()
 	if svcNode == nil {
 		return nil
 	}
@@ -5796,7 +5798,12 @@ func (n *Node) RebalanceService() service.RebalanceServicer {
 // Returns nil when the node was built without a User service (the login
 // ceremony is only wired when svcNode.User != nil) or before Unseal has
 // completed the boot.
+//
+// Nil, like Services, until release admission passes and after a refusal.
 func (n *Node) UserAuthFactorService() service.UserAuthFactorServicer {
+	if !n.releaseAdmitted() {
+		return nil
+	}
 	if p := n.loginFactorSvc.Load(); p != nil {
 		return *p
 	}
@@ -5813,7 +5820,12 @@ func (n *Node) UserAuthFactorService() service.UserAuthFactorServicer {
 // Returns nil when the node was constructed without a FactorRegistry or
 // explicit WithAuthFactorService option, or before wireClientAndServer
 // completes (sealed state).
+//
+// Nil, like Services, until release admission passes and after a refusal.
 func (n *Node) AuthFactorService() service.AuthFactorServicer {
+	if !n.releaseAdmitted() {
+		return nil
+	}
 	if p := n.authFactorSvc.Load(); p != nil {
 		return *p
 	}
@@ -5824,12 +5836,31 @@ func (n *Node) AuthFactorService() service.AuthFactorServicer {
 // pairs with UserAuthFactorService so composers can resolve a subject
 // (tenant + username) to a uint64 user id against the same user store the
 // login ceremony uses.
+//
+// Nil, like Services, until release admission passes and after a refusal.
 func (n *Node) UserService() user.UserServicer {
+	svcNode := n.admittedServices()
+	if svcNode == nil {
+		return nil
+	}
+	return svcNode.User
+}
+
+// bootUserService is the node's UserServicer for node-internal boot code
+// (first boot), which runs before release admission as the daemon's own
+// bootstrap does; callers outside the node use UserService.
+func (n *Node) bootUserService() user.UserServicer {
 	svcNode := n.svcNode.Load()
 	if svcNode == nil {
 		return nil
 	}
 	return svcNode.User
+}
+
+// releaseAdmitted reports whether the node may serve callers: the restart
+// release check has passed and has not refused the node (admittedServices).
+func (n *Node) releaseAdmitted() bool {
+	return !n.releasePending.Load() && n.Refusal() == nil
 }
 
 // newHolderActLimit returns the embedded transport's throttle for anonymous
