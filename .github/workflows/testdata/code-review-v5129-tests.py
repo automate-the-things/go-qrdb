@@ -271,7 +271,8 @@ def context(action, draft, labels, label=None, server=GH, state="open", agent=""
     event = {"action": action, "pull_request": pr}
     if label is not None:
         event["label"] = {"name": label}
-    return {"github": {"server_url": server, "repository": REPO, "event": event},
+    # v5.16.2: these cases test the local-model review with its switch on (REVIEW_GPU).
+    return {"github": {"server_url": server, "repository": REPO, "event": event}, "vars": {"REVIEW_GPU": "on"},
             "needs": {"scope": {"outputs": {"skip": "false", "code": "true", "row": "true"}}, "review": {"outputs": {"agent": agent}}}}
 
 
@@ -376,8 +377,9 @@ def main():
                  "github.event.pull_request.head.repo.full_name == github.repository",
                  "needs.scope.outputs.skip != 'true'"):
         check(kept in rv, f"S7 the review keeps `{kept}`")
-    check("&& needs.review.outputs.agent == 'opencode' && github.server_url != 'https://github.com'"
-          in block(texts["review-opencode"], "if"), "S8 review-opencode keeps its route and forge conditions")
+    # v5.15.0 lifted the forge fence: review-opencode runs on GitHub too.
+    check("needs.review.outputs.agent == 'opencode'" in block(texts["review-opencode"], "if"),
+          "S8 review-opencode keeps its route condition")
     check("github.event.pull_request.draft != true" in block(texts["supersede"], "if"), "S9 supersede has the draft clause")
     check("\n# v5.12.9 (2026-11-21" in src and "Code Review (not requested)" in src.split("\njobs:\n")[0].replace("\n# ", " "),
           "S10 the header has the v5.12.9 entry and names the skipped gate's name")

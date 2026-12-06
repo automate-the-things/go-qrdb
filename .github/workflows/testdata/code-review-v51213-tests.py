@@ -240,7 +240,8 @@ def context(action, draft, labels, label=None, server=GH, agent=""):
     event = {"action": action, "pull_request": pr}
     if label is not None:
         event["label"] = {"name": label}
-    return {"github": {"server_url": server, "repository": REPO, "event": event},
+    # v5.16.2: these cases test the local-model review with its switch on (REVIEW_GPU).
+    return {"github": {"server_url": server, "repository": REPO, "event": event}, "vars": {"REVIEW_GPU": "on"},
             "needs": {"scope": {"outputs": {"skip": "false", "code": "true", "row": "true"}}, "review": {"outputs": {"agent": agent}}}}
 
 
@@ -338,8 +339,9 @@ SITES = (
      'if [ "$(jq -r \'.base.ref // empty\' <<<"$pr")" != "$BASE_REF" ]', None),
     ("review-opencode", 'echo "skip=closed" >> "$GITHUB_OUTPUT"; exit 0\n          fi\n',
      'if [ "$head" != "$EVENT_SHA" ]', "skip=draft"),
+    # v5.15.0: the post step branches on MODE right after its draft check.
     ("review-opencode", 'posting nothing."; touch "$WORK/verdict"; exit 0\n          fi\n',
-     'jq -n --rawfile b "$WORK/body.md"', None),
+     'if [ "$MODE" = prereview ]; then', None),
 )
 
 

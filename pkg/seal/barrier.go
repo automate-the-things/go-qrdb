@@ -1387,6 +1387,28 @@ type guardedBatchBackend interface {
 // writing reopens the window they exist to close.
 var ErrGuardedBatchUnsupported = errors.New("seal: storage backend has no guarded batch")
 
+// GuardedBatchReporter is a store or backend that reports whether it can
+// apply a guarded batch. Offering PutAllIfAllUnchanged by type is not enough:
+// a barrier always has the method and forwards it to its backend, which may
+// have none. Every layer between the caller and the engine reports what the
+// layer under it can do, so a consumer that needs the batch (credentials'
+// NewKVStore) refuses at construction rather than failing its first write.
+type GuardedBatchReporter = kvstore.GuardedBatchReporter
+
+// HasGuardedBatch reports whether s can apply PutAllIfAllUnchanged. A
+// GuardedBatchReporter answers for itself; any other s answers by offering
+// the method.
+func HasGuardedBatch(s any) bool {
+	return kvstore.HasGuardedBatch(s)
+}
+
+// HasGuardedBatch reports whether the barrier's backend can apply a guarded
+// batch: PutAllIfAllUnchanged refuses with ErrGuardedBatchUnsupported when it
+// cannot.
+func (b *StorageBarrier) HasGuardedBatch() bool {
+	return HasGuardedBatch(b.base)
+}
+
 // storedEquals reports whether the ciphertext stored at key decrypts to
 // expected. The decrypted copy is only compared: it is wiped before
 // storedEquals returns, whichever way the comparison goes, so a guarded
@@ -1680,6 +1702,9 @@ func (m *MemoryBackend) CompareAndSwap(_ context.Context, key string, expected, 
 	m.data[key] = stored
 	return true, nil
 }
+
+// HasGuardedBatch reports true: the backend applies its batch under one lock.
+func (m *MemoryBackend) HasGuardedBatch() bool { return true }
 
 // PutAllIfAllUnchanged applies every write only while every guard holds — a
 // nil Guard.Value requires the key to be absent, any other value requires it
