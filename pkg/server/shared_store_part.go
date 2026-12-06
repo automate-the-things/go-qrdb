@@ -75,6 +75,14 @@ func (p sharedStorePart) ScopeEmpty(ctx context.Context) (bool, error) {
 	if p.catalog {
 		return false, nil
 	}
+	held, err := p.holdsRecord(ctx)
+	return !held, err
+}
+
+// holdsRecord reports whether the shared store holds a record whose
+// logical key sits under the part's own prefixes (a prefix tenant's
+// database catalog records among them when catalog is set).
+func (p sharedStorePart) holdsRecord(ctx context.Context) (bool, error) {
 	own := p.ownPrefixes()
 	it := p.store.NewIterator(&storage.IteratorOptions{OnlyKeys: true})
 	defer func() { _ = it.Close() }()
@@ -86,10 +94,10 @@ func (p sharedStorePart) ScopeEmpty(ctx context.Context) (bool, error) {
 			continue
 		}
 		if key, sel := mvcc.StoredSelectionKey(it.Key()); sel && hasPrefix(key, own) {
-			return false, nil
+			return true, nil
 		}
 	}
-	return true, it.Error()
+	return false, it.Error()
 }
 
 // RevertImport deletes every record this part's imports wrote into the

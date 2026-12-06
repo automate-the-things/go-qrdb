@@ -512,17 +512,16 @@ func tenantIDUnclaimed(ctx context.Context, u service.BackupUnit, hooks TenantUn
 	if hooks.SharedStore == nil {
 		return nil
 	}
-	for _, prefix := range TenantStorePrefixes(u.TenantID) {
-		it := hooks.SharedStore.NewIterator(&storage.IteratorOptions{LowerBound: prefix, OnlyKeys: true})
-		held := it.SeekToFirst() && it.Valid() && bytes.HasPrefix(it.Key(), prefix)
-		err := it.Error()
-		_ = it.Close()
-		if err != nil {
-			return &TenantHostError{TenantID: u.TenantID, Op: "shared store", Err: err}
-		}
-		if held {
-			return refuse
-		}
+	// Stored keys encode their logical key (MVCC data, metadata and
+	// revision-index records), so the namespace is checked through
+	// mvcc.StoredSelectionKey, a prefix tenant's database catalog records
+	// with it, not by seeking to the literal prefix.
+	held, err := sharedStorePart{store: hooks.SharedStore, tenantID: u.TenantID, catalog: true}.holdsRecord(ctx)
+	if err != nil {
+		return &TenantHostError{TenantID: u.TenantID, Op: "shared store", Err: err}
+	}
+	if held {
+		return refuse
 	}
 	return nil
 }

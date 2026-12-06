@@ -354,6 +354,39 @@ func (u *StandaloneUnits) TenantKey(ctx context.Context, tenantID string) (*serv
 	}, nil
 }
 
+// ClaimCheck refuses, with *service.RestoreTargetNotEmptyError, a tenant
+// unit a restore would create whose id the node already claims: a
+// registered barrier, a catalog record (other than the one a boot
+// restore's own system phase imported) or records in the shared store
+// under the tenant's namespace. A restore's preflight runs it for every
+// unit it would create, so a collision on the second unit refuses the
+// restore before the first is imported.
+func (u *StandaloneUnits) ClaimCheck(ctx context.Context, unit service.BackupUnit) error {
+	u.mu.RLock()
+	system, barriers, records := u.system, u.barriers, u.records
+	var preexisting map[string]bool
+	if u.restoring != nil {
+		preexisting = make(map[string]bool, len(u.restoring))
+		for id := range u.restoring {
+			preexisting[id] = true
+		}
+	}
+	u.mu.RUnlock()
+	hooks := TenantUnitHooks{Records: records}
+	if system != nil {
+		hooks.SharedStore = system
+	}
+	if preexisting != nil {
+		hooks.BootImported = func(id string) bool { return !preexisting[id] }
+	}
+	if barriers != nil {
+		if _, err := barriers.GetTenant(unit.TenantID); err == nil && (preexisting == nil || preexisting[unit.TenantID]) {
+			return &service.RestoreTargetNotEmptyError{Unit: unit.Name()}
+		}
+	}
+	return tenantIDUnclaimed(ctx, unit, hooks)
+}
+
 // BeginBootRestore records the tenants present when a boot restore begins;
 // every other tenant the restore meets is one it creates.
 func (u *StandaloneUnits) BeginBootRestore(present []string) {
@@ -671,5 +704,5 @@ func (u *StandaloneUnits) Sources(ctx context.Context, create []service.BackupUn
 // the audit trail file at auditPath (empty when the node keeps no trail
 // file).
 func (u *StandaloneUnits) Provider(auditPath string) *service.LocalUnitProvider {
-	return service.NewLocalUnitProvider(service.BackupFenceFunc(u.Fence), u.Sources, auditPath).WithSerial(&u.serial).WithTenantKeys(u.TenantKey)
+	return service.NewLocalUnitProvider(service.BackupFenceFunc(u.Fence), u.Sources, auditPath).WithSerial(&u.serial).WithTenantKeys(u.TenantKey).WithClaimCheck(u.ClaimCheck)
 }

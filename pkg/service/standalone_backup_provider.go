@@ -362,6 +362,18 @@ type LocalUnitProvider struct {
 	// tenantKeys resolves a strict tenant's unit key; nil holds every
 	// tenant unit under the operator envelope.
 	tenantKeys TenantUnitKeyFunc
+	// claims, when set, refuses a tenant unit the node has no unit for
+	// whose id is claimed on it all the same (a catalog record or records
+	// in the shared store), so a multi-unit restore's preflight finds the
+	// collision before it imports any unit.
+	claims func(ctx context.Context, unit BackupUnit) error
+}
+
+// WithClaimCheck has CheckRestoreTargets refuse, through claims, a tenant
+// unit the node would create for the restore whose id is already claimed.
+func (p *LocalUnitProvider) WithClaimCheck(claims func(ctx context.Context, unit BackupUnit) error) *LocalUnitProvider {
+	p.claims = claims
+	return p
 }
 
 // NewLocalUnitProvider builds the provider over a node-wide write fence, the
@@ -839,6 +851,14 @@ func (p *LocalUnitProvider) CheckRestoreTargets(ctx context.Context, units []Bac
 	for _, u := range units {
 		src, ok := byName[u.Name()]
 		if !ok {
+			// A unit the restore creates: its id must be free on the
+			// node, checked here with every other unit's, before the
+			// first import.
+			if u.Kind == BackupUnitTenant && p.claims != nil {
+				if err := p.claims(ctx, u); err != nil {
+					return err
+				}
+			}
 			continue
 		}
 		src.Unit.Databases = u.Databases
@@ -1979,7 +1999,17 @@ func (s *BackupService) restoreStandaloneBackup(ctx context.Context, opts Restor
 	}
 
 	// Every target unit is checked before the first import, so a refusal
-	// leaves the node exactly as it was.
+	// leaves the node exactly as it was. A tenant unit carries its
+	// backed-up catalog record, which a boot restore's check compares with
+	// the record its own system phase imported.
+	for i := range selected {
+		if selected[i].Kind != BackupUnitTenant {
+			continue
+		}
+		if _, _, record, derr := decodeUnitParts(plaintexts[i]); derr == nil {
+			selected[i].Record = record
+		}
+	}
 	if err := s.units.CheckRestoreTargets(ctx, selected, auditData != nil); err != nil {
 		return nil, err
 	}
