@@ -53,12 +53,21 @@ func TestVectorReads_NamespaceQueriesAnswerFromTheEngineStore(t *testing.T) {
 	forEachVectorEngine(t, func(t *testing.T, eng Engine, _ storage.Storage) {
 		seedVectorReads(t, eng)
 
-		a, ok := lookupVectorQuery(t, eng, service.VectorNamespaceQuery{Namespace: "ns"}).(*service.VectorNamespaceAnswer)
+		a, ok := lookupVectorQuery(t, eng, service.VectorNamespaceQuery{Namespace: "ns", Count: true}).(*service.VectorNamespaceAnswer)
 		if !ok || a == nil {
 			t.Fatalf("namespace answer is not a *VectorNamespaceAnswer")
 		}
 		if a.Namespace != "ns" || a.Count != 2 || a.Record.Dimension != 2 || a.Record.NextID != 5 {
 			t.Fatalf("namespace answer = %+v, want ns with 2 vectors, dimension 2, NextID 5", a)
+		}
+
+		// A lookup that does not ask for the count reads the record alone.
+		rec, ok := lookupVectorQuery(t, eng, service.VectorNamespaceQuery{Namespace: "ns"}).(*service.VectorNamespaceAnswer)
+		if !ok || rec == nil {
+			t.Fatalf("uncounted namespace answer is not a *VectorNamespaceAnswer")
+		}
+		if rec.Namespace != "ns" || rec.Count != 0 || rec.Record.Dimension != 2 || rec.Record.NextID != 5 {
+			t.Fatalf("uncounted namespace answer = %+v, want ns, no count, dimension 2, NextID 5", rec)
 		}
 
 		list, ok := lookupVectorQuery(t, eng, service.VectorNamespaceListQuery{}).([]service.VectorNamespaceAnswer)

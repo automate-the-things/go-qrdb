@@ -32,16 +32,20 @@ import (
 
 // lookupVectorNamespace answers service.VectorNamespaceQuery: a
 // *service.VectorNamespaceAnswer, or an untyped nil when ns does not exist.
-func lookupVectorNamespace(r storage.Reader, ns string) (interface{}, error) {
+// It scans ns's vectors for the answer's Count only when count is set.
+func lookupVectorNamespace(r storage.Reader, ns string, count bool) (interface{}, error) {
 	rec, err := readNamespaceRecord(r, ns)
 	if err != nil || rec == nil {
 		return nil, err
 	}
-	n, err := countVectors(r, ns)
-	if err != nil {
+	ans := &service.VectorNamespaceAnswer{Namespace: ns, Record: *rec}
+	if !count {
+		return ans, nil
+	}
+	if ans.Count, err = countVectors(r, ns); err != nil {
 		return nil, err
 	}
-	return &service.VectorNamespaceAnswer{Namespace: ns, Record: *rec, Count: n}, nil
+	return ans, nil
 }
 
 // lookupVectorNamespaces answers service.VectorNamespaceListQuery: every
@@ -71,7 +75,7 @@ func lookupVectorNamespaces(r storage.Reader) ([]service.VectorNamespaceAnswer, 
 	}
 	out := make([]service.VectorNamespaceAnswer, 0, len(names))
 	for _, name := range names {
-		a, err := lookupVectorNamespace(r, name)
+		a, err := lookupVectorNamespace(r, name, true)
 		if err != nil {
 			return nil, err
 		}
