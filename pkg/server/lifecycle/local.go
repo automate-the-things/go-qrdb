@@ -16,7 +16,10 @@ package lifecycle
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"log/slog"
+	"os"
 	"path/filepath"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
@@ -57,7 +60,50 @@ import (
 // take their block cache size, WAL directory and open-file limit from
 // CacheSize, WALDir and MaxOpenFiles, a zero value keeping
 // pebbleStorage.DefaultConfig's.
+// nodeStoreRoots lists, in a fixed order, the node store roots under a data
+// directory and the backend each one means. "objstore" is the local
+// provider's default bucket when storage.objstore names no path.
+var nodeStoreRoots = []struct {
+	dir     string
+	backend database.BackendType
+}{
+	{"pebble", database.BackendPebble},
+	{"file", database.BackendFile},
+	{objstoreLSMDir, database.BackendObjstore},
+	{"objstore", database.BackendObjstore},
+}
+
+// CheckNodeStoreBackend refuses with *StoreBackendMismatchError when a node
+// store root of a backend other than configured holds a store under dataDir
+// (invariant S1). A root that exists and is not empty is a store; an absent
+// or empty root is not. A memory node store is a fresh store, so any store
+// found refuses it. It creates, migrates and deletes nothing.
+func CheckNodeStoreBackend(dataDir string, configured database.BackendType) error {
+	if dataDir == "" {
+		return nil
+	}
+	for _, root := range nodeStoreRoots {
+		if root.backend == configured {
+			continue
+		}
+		entries, err := os.ReadDir(filepath.Join(dataDir, root.dir))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return &LocalStorageError{Backend: configured, Err: err}
+		}
+		if len(entries) > 0 {
+			return &StoreBackendMismatchError{DataDir: dataDir, Found: root.backend, Configured: configured}
+		}
+	}
+	return nil
+}
+
 func NewLocalStorage(backendType database.BackendType, dataDir string, enc *atrest.Encryptor, storageCfg qrdbconfig.StorageConfig) (storage.Storage, error) {
+	if err := CheckNodeStoreBackend(dataDir, backendType); err != nil {
+		return nil, err
+	}
 	switch backendType {
 	case database.BackendMemory:
 		return memory.NewStorage(), nil

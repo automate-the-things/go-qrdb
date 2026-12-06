@@ -28,6 +28,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
 
@@ -351,4 +352,44 @@ func TestNode_EnableEncryption_SystemNoneToPassphrase_FileBackend(t *testing.T) 
 		require.NoErrorf(t, gerr, "Get(%q) after restart", k)
 		require.Equal(t, v, string(got))
 	}
+}
+
+// TestNewStandaloneNode_RefusesStoreOfOtherBackend: a node whose file store
+// holds data, reopened by a config that omits storage.backend (pebble by
+// default), is refused with *lifecycle.StoreBackendMismatchError before an
+// empty pebble store is created beside it; reopened as file it keeps its
+// data (invariant S1).
+func TestNewStandaloneNode_RefusesStoreOfOtherBackend(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	newConfig := func(backend string) *qrdbconfig.Config {
+		cfg := qrdbconfig.DefaultConfig()
+		cfg.Auth.Enabled = qrdbconfig.BoolPtr(false) // not an authorization test; see testhelpers_test.go
+		cfg.Raft.DataDir = dataDir
+		cfg.Storage.Backend = backend
+		cfg.Protocols.REST = false
+		cfg.Protocols.GRPC = false
+		cfg.Protocols.QUIC = false
+		cfg.Protocols.Unix = false
+		cfg.Protocols.MCP = false
+		return cfg
+	}
+	n, err := NewStandaloneNode(ctx, newConfig(string(database.BackendFile)), nil)
+	require.NoError(t, err)
+	require.NoError(t, n.KVService().Put(ctx, "k", []byte("v")))
+	require.NoError(t, n.Close())
+
+	_, err = NewStandaloneNode(ctx, newConfig(""), nil)
+	var mismatch *lifecycle.StoreBackendMismatchError
+	require.ErrorAs(t, err, &mismatch)
+	require.Equal(t, database.BackendFile, mismatch.Found)
+	require.Equal(t, database.BackendPebble, mismatch.Configured)
+	require.NoDirExists(t, filepath.Join(dataDir, "pebble"))
+
+	n2, err := NewStandaloneNode(ctx, newConfig(string(database.BackendFile)), nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = n2.Close() })
+	got, err := n2.KVService().Get(ctx, "k")
+	require.NoError(t, err)
+	require.Equal(t, "v", string(got))
 }

@@ -5437,6 +5437,13 @@ func resolveBackend(cfg *qrdbconfig.Config) (database.BackendType, string, error
 // unrecognized backend type falls back to pebble for backward
 // compatibility with this constructor's historical behavior.
 func createNodeStorage(factory server.StorageFactory, backendType database.BackendType, dataDir string, enc *atrest.Encryptor, storageCfg qrdbconfig.StorageConfig) (storage.Storage, error) {
+	backendType = effectiveNodeBackend(backendType)
+	// A composer's StorageFactory never reaches NewLocalStorage, which runs
+	// this check itself: refuse a store of another backend here too, before
+	// anything is created or opened (invariant S1).
+	if err := lifecycle.CheckNodeStoreBackend(dataDir, backendType); err != nil {
+		return nil, err
+	}
 	if factory != nil {
 		// A composer's storage writes its files through the barrier's
 		// encrypting file system whatever the backend type names.
@@ -5450,12 +5457,19 @@ func createNodeStorage(factory server.StorageFactory, backendType database.Backe
 		}
 		return stg, nil
 	}
+	return lifecycle.NewLocalStorage(backendType, dataDir, enc, storageCfg)
+}
+
+// effectiveNodeBackend is the node store backend createNodeStorage opens
+// for a configured backend: memory, file and objstore as named, pebble for
+// anything else.
+func effectiveNodeBackend(backendType database.BackendType) database.BackendType {
 	switch backendType {
 	case database.BackendMemory, database.BackendFile, database.BackendObjstore:
+		return backendType
 	default:
-		backendType = database.BackendPebble
+		return database.BackendPebble
 	}
-	return lifecycle.NewLocalStorage(backendType, dataDir, enc, storageCfg)
 }
 
 // createNodeEngine creates the appropriate store engine via the canonical
