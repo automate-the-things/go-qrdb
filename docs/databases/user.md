@@ -298,6 +298,14 @@ one configured, and leaves the store untouched. Set `storage.backend` to the
 backend it found and start again. A `databases:` entry with `backend: raft` is
 refused on a standalone node.
 
+The refusal looks only at the node store roots under the data directory
+(`pebble`, `file`, `objstore-lsm` and `objstore`). An objstore node store kept
+in a remote bucket, or at an explicit path outside the data directory, is not
+seen: if the configuration no longer names it, the node opens a fresh `pebble`
+store with no mismatch error. Before you upgrade an objstore node, keep its
+`storage.objstore` provider, bucket and path settings as well as
+`storage.backend`.
+
 ## Troubleshooting
 
 **The node refuses to start with `StoreBackendMismatchError`.** Its data
