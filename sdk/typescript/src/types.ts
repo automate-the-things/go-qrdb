@@ -1859,7 +1859,11 @@ export interface ListPermissionsResponse {
  * The tenancy reach of a permission the caller holds (Go
  * transport.PermissionScope): `self` in the caller's own tenant, `cross`
  * across tenants, `tenant-only` in the caller's tenant under strict
- * separation, `self-strict` on the caller's own records only.
+ * separation (the system tenant is denied), `self-strict` confined to the
+ * caller's own tenant for every caller, the system tenant included. No
+ * scope checks record ownership: a `self-strict` grant such as
+ * `certs:list` covers every record of the caller's tenant, other users'
+ * included.
  */
 export type PermissionScope = 'self' | 'cross' | 'tenant-only' | 'self-strict';
 
