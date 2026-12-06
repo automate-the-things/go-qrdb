@@ -3207,7 +3207,9 @@ export type SQLPrivilege =
     | 'ALTER'
     | 'INDEX'
     | 'REFERENCES'
-    | 'ALL PRIVILEGES';
+    | 'GRANT OPTION'
+    | 'ALL PRIVILEGES'
+    | 'USAGE';
 
 /**
  * A GRANT or REVOKE on one database, one of its tables, or columns of a

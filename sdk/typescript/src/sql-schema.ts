@@ -47,7 +47,9 @@ export const SQL_PRIVILEGES: readonly SQLPrivilege[] = [
     'ALTER',
     'INDEX',
     'REFERENCES',
+    'GRANT OPTION',
     'ALL PRIVILEGES',
+    'USAGE',
 ];
 
 /** Thrown when a grant or revoke request cannot be turned into a statement. */
@@ -183,7 +185,7 @@ export function parseGrants(result: SQLQueryResult): string[] {
     return result.rows.map((row) => cell(row, col)).filter((line) => line !== '');
 }
 
-function privilegeTarget(database: string, req: SQLGrantRequest): string {
+function privilegeTarget(database: string, req: SQLGrantRequest): { privs: string[]; on: string } {
     if (req.grantee.trim() === '') throw new SQLGrantRequestError('grantee is required');
     if (req.privileges.length === 0) throw new SQLGrantRequestError('at least one privilege is required');
     for (const p of req.privileges) {
@@ -198,16 +200,20 @@ function privilegeTarget(database: string, req: SQLGrantRequest): string {
     if (columns.length > 0 && !req.table) {
         throw new SQLGrantRequestError('column privileges need a table');
     }
+    if (columns.length > 0 && req.privileges.some((p) => p === 'GRANT OPTION' || p === 'USAGE')) {
+        throw new SQLGrantRequestError('GRANT OPTION and USAGE take no column list');
+    }
     const colList = columns.length > 0 ? ` (${columns.map(quoteIdent).join(', ')})` : '';
-    const privs = req.privileges.map((p) => p + colList).join(', ');
+    const privs = req.privileges.map((p) => p + colList);
     const on = req.table ? `${quoteIdent(database)}.${quoteIdent(req.table)}` : `${quoteIdent(database)}.*`;
-    return `${privs} ON ${on}`;
+    return { privs, on };
 }
 
 /** Builds a GRANT statement scoped to database (and optionally a table and columns). */
 export function grantStatement(database: string, req: SQLGrantRequest): string {
+    const { privs, on } = privilegeTarget(database, req);
     const option = req.withGrantOption ? ' WITH GRANT OPTION' : '';
-    return `GRANT ${privilegeTarget(database, req)} TO ${quoteAccount(req.grantee)}${option}`;
+    return `GRANT ${privs.join(', ')} ON ${on} TO ${quoteAccount(req.grantee)}${option}`;
 }
 
 /**
@@ -215,15 +221,13 @@ export function grantStatement(database: string, req: SQLGrantRequest): string {
  * columns). withGrantOption also revokes GRANT OPTION on the same target.
  */
 export function revokeStatement(database: string, req: SQLGrantRequest): string {
-    const target = privilegeTarget(database, req);
-    const [privs, on] = splitOn(target);
-    const option = req.withGrantOption ? ', GRANT OPTION' : '';
-    return `REVOKE ${privs}${option} ON ${on} FROM ${quoteAccount(req.grantee)}`;
-}
-
-function splitOn(target: string): [string, string] {
-    const at = target.lastIndexOf(' ON ');
-    return [target.slice(0, at), target.slice(at + 4)];
+    // The privilege list and the target are built apart and joined once: the
+    // composed text is never split again, so a quoted name holding " ON "
+    // cannot move the target.
+    const { privs, on } = privilegeTarget(database, req);
+    // GRANT OPTION alone revokes delegation and keeps the data privileges.
+    if (req.withGrantOption && !req.privileges.includes('GRANT OPTION')) privs.push('GRANT OPTION');
+    return `REVOKE ${privs.join(', ')} ON ${on} FROM ${quoteAccount(req.grantee)}`;
 }
 
 /**
@@ -232,13 +236,41 @@ function splitOn(target: string): [string, string] {
  * `GRANT USAGE ON *.*`, which only says the account exists).
  */
 export function revokeStatementForGrant(line: string): string | null {
-    const m = /^GRANT (.+?) ON ((?:`(?:[^`]|``)*`|\*)\.(?:`(?:[^`]|``)*`|\*)) TO (.+?)( WITH GRANT OPTION)?$/.exec(line.trim());
+    const text = line.trim();
+    if (!text.startsWith('GRANT ')) return null;
+    // The privilege list ends at the first ON outside a quoted identifier: a
+    // column named `a ON b` must not move the split.
+    const at = indexOutsideBackticks(text, ' ON ', 'GRANT '.length);
+    if (at < 0) return null;
+    const privsRaw = text.slice('GRANT '.length, at);
+    // The account must be exactly one quoted name at host %: a line whose
+    // account text would name several accounts is refused, never replayed.
+    const m = GRANT_TAIL.exec(text.slice(at + ' ON '.length));
     if (!m) return null;
-    const [, privsRaw, on, account, option] = m;
+    const [, on, account, option] = m;
     const privs = privsRaw === 'USAGE' ? [] : [privsRaw];
     if (option) privs.push('GRANT OPTION');
     if (privs.length === 0 || on === '*.*') return null;
     return `REVOKE ${privs.join(', ')} ON ${on} FROM ${account}`;
+}
+
+
+const QUOTED_IDENT = '`(?:[^`]|``)*`';
+const GRANT_TAIL = new RegExp(
+    `^((?:${QUOTED_IDENT}|\\*)\\.(?:${QUOTED_IDENT}|\\*)) TO (${QUOTED_IDENT}@\`%\`)( WITH GRANT OPTION)?$`,
+);
+
+/** Index of needle in s at or after from, skipping backtick-quoted text. */
+function indexOutsideBackticks(s: string, needle: string, from: number): number {
+    let quoted = false;
+    for (let i = from; i < s.length; i++) {
+        if (s[i] === '`') {
+            quoted = !quoted;
+            continue;
+        }
+        if (!quoted && s.startsWith(needle, i)) return i;
+    }
+    return -1;
 }
 
 /** The schema and privilege helpers both clients mount on their SQLClient. */
