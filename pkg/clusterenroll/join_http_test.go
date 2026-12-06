@@ -90,6 +90,9 @@ func assertLeafChainsToCA(t *testing.T, provider *cakey.SoftwareProvider, certPE
 func joinHTTPServer(t *testing.T, provider *cakey.SoftwareProvider, store kvstore.AtomicKVStore) (serverURL, spkiPin string) {
 	t.Helper()
 	mux := http.NewServeMux()
+	mux.HandleFunc(JoinReleaseHTTPPath, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(MemberHello())
+	})
 	mux.HandleFunc(JoinHTTPPath, func(w http.ResponseWriter, r *http.Request) {
 		var req JoinRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
