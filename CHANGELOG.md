@@ -13,6 +13,8 @@ are not reconstructed here — their history is in the git log.
 
 ## [Unreleased]
 
+- Fixed: standalone storage backend hardening (#923): a known Raft database fails closed when no Raft factory is wired; a vector search on a sealed binding store is refused; concurrent create fences are counted per holder; the system migration stops when databases fail to close; a failed Raft shard purge is kept on record and retried; a catalog record is published only under the generation its create reserved; a dedicated Raft group's collection work is settled against that group; a vector upsert's created flag comes from the replicated write; a host index rebuild proposes only its own index keys.
+
 ### Security
 
 - **A closed volume tenant Host stays closed until an explicit re-attach (#1912).** Since #1906 a Host close leaves the tenant key in memory, so the pool-seal store close, the tenant teardown runtime close and the move-source close now fence the tenant while its barrier is unsealed: a request gets the typed `ErrTenantFenced` in place of a rebuilt Host on a pool being locked, a tenant being torn down or a move's source directory. The move's reopen (`Attach`) lifts the fence; a sealed barrier is not fenced, its unseal re-opens it as before.
