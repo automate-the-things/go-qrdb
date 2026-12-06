@@ -28,6 +28,7 @@ import (
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/pkg/util/fsync"
 )
 
@@ -173,6 +174,40 @@ func DatabaseScopedPath(root, tenantID, name string) string {
 	return tenantScopedPath(root, tenantID, name)
 }
 
+// objstoreJournalSuffix names a local provider's sibling journal tree: the
+// objstore engine keeps a walked root's commit journal at root + ".journal"
+// (pkg/storage/objstore journalTreeSuffix).
+const objstoreJournalSuffix = ".journal"
+
+// objstoreLocalRoots returns the filesystem trees a local-provider objstore
+// database's store occupies: its database-scoped data root and the sibling
+// journal tree. Any other provider, or a local provider without a path,
+// occupies none on this node.
+func objstoreLocalRoots(oc *DatabaseObjstoreConfig, tenantID, name string) []string {
+	if oc == nil || oc.Provider != "local" || oc.Settings["path"] == "" {
+		return nil
+	}
+	root := filepath.Clean(DatabaseScopedPath(oc.Settings["path"], tenantID, name))
+	return []string{root, root + objstoreJournalSuffix}
+}
+
+// validateObjstoreRoots runs validateDataDir over the trees a local-provider
+// objstore database's store occupies. objstoredb derives them from the
+// provider path, so cfg.DataDir does not name them, and a tree placed inside
+// another database's directory would be deleted with that database's drop.
+func (m *Manager) validateObjstoreRoots(tenantID, name string, oc *DatabaseObjstoreConfig) error {
+	for _, root := range objstoreLocalRoots(oc, tenantID, name) {
+		// A root that does not resolve (a path component is a file, the
+		// provider is down) holds no tree to collide with; the provider's
+		// open reports it, and the record stays droppable.
+		var invalid *InvalidDataDirError
+		if err := m.validateDataDir(tenantID, name, root); err != nil && !errors.As(err, &invalid) {
+			return err
+		}
+	}
+	return nil
+}
+
 // WasDropped reports whether tenantID's database name was dropped on this
 // node and not created again since: its store holds the dropped tombstone. A
 // resolution that finds no catalog record uses it to tell "never a database
@@ -310,7 +345,7 @@ func (m *Manager) releaseEntries() ([]releaseEntry, error) {
 			return &MetaReadError{Path: filepath.Join(root, path), Err: err}
 		}
 		var entry releaseEntry
-		if err := json.Unmarshal(data, &entry); err != nil || entry.Name == "" {
+		if err := json.Unmarshal(data, &entry); err != nil || !m.validReleaseEntry(entry, filepath.Join(root, path), d.Name()) {
 			m.logger.Warn("skipping an unreadable object-storage namespace release entry", slog.String("path", filepath.Join(root, path)))
 			return nil
 		}
@@ -319,6 +354,32 @@ func (m *Manager) releaseEntries() ([]releaseEntry, error) {
 		return nil
 	})
 	return entries, err
+}
+
+// validReleaseEntry reports whether entry, read from path (file name file),
+// is a release entry recordRelease wrote: an object-storage entry whose
+// file sits at the canonical path its own tenant, name and incarnation
+// spell. Any other file under releasingDir is not a cleanup instruction
+// (Codex round 36 P1 #8): retrying it would release a namespace no drop
+// recorded, and forgetting it would remove a file the entry does not name.
+func (m *Manager) validReleaseEntry(entry releaseEntry, path, file string) bool {
+	if entry.Name == "" || entry.Backend != BackendObjstore || entry.Objstore == nil {
+		return false
+	}
+	if entry.Incarnation == "" {
+		token := strings.TrimPrefix(file, "-")
+		if token == file || token == "" {
+			return false
+		}
+		for _, c := range token {
+			if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+				return false
+			}
+		}
+	} else if want, err := releaseEntryFile(entry.Incarnation); err != nil || want != file {
+		return false
+	}
+	return filepath.Clean(path) == m.releaseEntryPath(tenantid.Normalize(entry.TenantID), entry.Name, file)
 }
 
 // releaseEntryPath is where tenantID's database name has its release entry.
@@ -501,6 +562,10 @@ type createUndo struct {
 	// incarnation is the incarnation of the record this Create made: the
 	// undo removes that record and no other.
 	incarnation string
+
+	// unrecorded is a namespace claim release this Create could neither
+	// make nor record (unrecordedRelease): run keeps the catalog record.
+	unrecorded error
 }
 
 // mkdirAll creates path and remembers it when this call's own os.Mkdir made
@@ -539,12 +604,23 @@ func (u *createUndo) mkdirAll(path string) error {
 // recordClaimRelease records the release a failed claim give-back (undoErr)
 // could not make, for the incarnation this create opened as; claimOnly when
 // the namespace held data before the claim (releaseEntry.ClaimOnly). A
-// release that cannot be recorded is logged.
+// release that cannot be recorded leaves the catalog record as its only
+// durable trace (unrecordedRelease).
 func (u *createUndo) recordClaimRelease(claimOnly bool, undoErr error) {
 	if _, err := u.m.recordRelease(u.key, u.cfg, u.cfg.Incarnation, claimOnly); err != nil {
-		u.m.logger.Warn("failed to record the namespace release of a failed create",
-			slog.String("name", u.name), slog.Any("undo_error", undoErr), slog.Any("error", err))
+		u.unrecordedRelease(undoErr, err)
 	}
+}
+
+// unrecordedRelease notes a namespace claim this create could neither give
+// back (undoErr) nor record for a retry (ledgerErr). The owner marker still
+// reserves the namespace for this incarnation, so run keeps the catalog
+// record -- the one durable record naming it, released by its drop -- and
+// returns the cleanup failure rather than forgetting the incarnation.
+func (u *createUndo) unrecordedRelease(undoErr, ledgerErr error) {
+	u.m.logger.Warn("failed to record the namespace release of a failed create; its record is kept",
+		slog.String("name", u.name), slog.Any("undo_error", undoErr), slog.Any("error", ledgerErr))
+	u.unrecorded = errors.Join(u.unrecorded, undoErr, ledgerErr)
 }
 
 func (u *createUndo) run(ctx context.Context, cause error) error {
@@ -567,6 +643,11 @@ func (u *createUndo) run(ctx context.Context, cause error) error {
 	}
 	if u.barrier && u.m.barrierMgr != nil {
 		_ = u.m.barrierMgr.RemoveBarrier(u.name, u.tenantID)
+	}
+	if u.catalog != nil && u.unrecorded != nil {
+		// A claim neither given back nor recorded: the record stays, with
+		// the directories, until a drop releases the namespace.
+		return &CatalogOrphanError{Name: u.name, TenantID: u.tenantID, Err: cause, Cleanup: u.unrecorded}
 	}
 	if u.catalog != nil {
 		// The create may have failed because ctx ended; the record it made

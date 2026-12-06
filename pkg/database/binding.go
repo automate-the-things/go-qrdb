@@ -335,6 +335,16 @@ func refuseNameVisible(name string, backend BackendType, isolation tenant.Isolat
 	return nil
 }
 
+// RefuseIsolationConflict is the OD-7 refusal for callers that know the
+// owning tenant's isolation: a backend that names its data outside the
+// tenant root (objstore) cannot be placed under a volume- or raft-isolated
+// tenant. It is checked before any provider I/O at create and at serve, so
+// such a database is never opened there; an existing record stays in the
+// catalog, listed and droppable.
+func RefuseIsolationConflict(name string, backend BackendType, isolation tenant.IsolationType) error {
+	return refuseNameVisible(name, backend, isolation)
+}
+
 // bindingRoot computes the directory of a database's store: its explicit
 // data_dir, held under the tenant's root where the tenant has one, or the
 // isolation mode's default.

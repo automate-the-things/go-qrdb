@@ -284,16 +284,24 @@ func TestReleaseOwner_Rules(t *testing.T) {
 		e, store, _ := newReclaimEngine(t)
 		e.owner = "db-a"
 		require.NoError(t, store.Storage.Put(ownerMarkerName, strings.NewReader("db-b")))
-		require.NoError(t, store.Storage.Put("foreign/x", strings.NewReader("x")))
+		before := names(t, store)
 		require.NoError(t, e.ReleaseOwner())
-		assert.ElementsMatch(t, []string{"foreign/x", ownerMarkerName}, names(t, store))
+		assert.ElementsMatch(t, before, names(t, store))
 	})
-	t.Run("another owner's marker stays", func(t *testing.T) {
-		e, store, _ := newReclaimEngine(t)
+	// Under another owner's marker the records are that owner's, even
+	// where their names are ones this engine wrote: the release is done
+	// and deletes nothing.
+	t.Run("another owner's marker stays with its records", func(t *testing.T) {
+		e, store, journal := newReclaimEngine(t)
 		e.owner = "db-a"
 		require.NoError(t, store.Storage.Put(ownerMarkerName, strings.NewReader("db-b")))
+		before, journalBefore := names(t, store), names(t, journal)
 		require.NoError(t, e.ReleaseOwner())
-		require.Equal(t, []string{ownerMarkerName}, names(t, store))
+		require.ElementsMatch(t, before, names(t, store))
+		require.ElementsMatch(t, journalBefore, names(t, journal))
+		var superseded *ReclaimSupersededError
+		require.ErrorAs(t, e.Reclaim(), &superseded)
+		require.ElementsMatch(t, before, names(t, store))
 	})
 	t.Run("unowned engine leaves the marker", func(t *testing.T) {
 		e, store, _ := newReclaimEngine(t)
@@ -301,6 +309,76 @@ func TestReleaseOwner_Rules(t *testing.T) {
 		require.NoError(t, e.ReleaseOwner())
 		require.Equal(t, []string{ownerMarkerName}, names(t, store))
 	})
+}
+
+// pausedListStore runs paused once, after a listing and before the caller
+// acts on it: the window in which a member's reclamation holds a list of
+// names and has deleted none of them yet.
+type pausedListStore struct {
+	objcommon.Storage
+	paused func()
+}
+
+func (p *pausedListStore) List(prefix string) ([]string, error) {
+	got, err := p.Storage.List(prefix)
+	if hook := p.paused; hook != nil {
+		p.paused = nil
+		hook()
+	}
+	return got, err
+}
+
+// TestReclaim_SupersededDropLeavesTheSuccessorsObjects is Codex round 36
+// P0 #4: two members drop one incarnation of a database on a shared bucket.
+// Member A lists the namespace and pauses; member B takes the drop over,
+// reclaims, and releases the namespace; a successor incarnation claims the
+// namespace and writes keys of the names A listed. A resumes: it must stop
+// at the takeover and delete none of the successor's objects.
+//
+// Each member is an engine over the same provider objects without the
+// process-wide namespace registry, as two processes are: in one process the
+// registry already refuses the successor's open while A's engine is open.
+// The reclamation is the same code standalone and under Raft: the provider
+// namespace is the database's, not the shard's.
+func TestReclaim_SupersededDropLeavesTheSuccessorsObjects(t *testing.T) {
+	const incarnation, successor = "db#one", "db#two"
+	const namespace = "memory\x00test-bucket"
+	shared, journal := newReclaimStore(t), newReclaimStore(t)
+
+	first := &Engine{store: shared, journal: journal, provider: "memory", namespace: namespace, owner: incarnation}
+	require.NoError(t, first.claimNamespace(incarnation))
+	require.NoError(t, first.Set([]byte("a"), []byte("1")))
+	require.NoError(t, first.Set([]byte("b"), []byte("2")))
+
+	paused := &pausedListStore{Storage: shared}
+	memberA := &Engine{store: paused, journal: journal, provider: "memory", namespace: namespace, owner: incarnation}
+	memberB := &Engine{store: shared, journal: journal, provider: "memory", namespace: namespace, owner: incarnation}
+	var next *Engine
+	paused.paused = func() {
+		require.NoError(t, memberB.ReleaseOwner(), "member B's takeover drop")
+		require.Empty(t, names(t, shared), "member B released the namespace")
+		next = &Engine{store: shared, journal: journal, provider: "memory", namespace: namespace, owner: successor}
+		require.NoError(t, next.claimNamespace(successor))
+		require.NoError(t, next.Set([]byte("a"), []byte("successor-a")))
+		require.NoError(t, next.Set([]byte("b"), []byte("successor-b")))
+	}
+
+	var superseded *ReclaimSupersededError
+	require.ErrorAs(t, memberA.Reclaim(), &superseded)
+	require.NotNil(t, next, "the takeover never ran inside member A's reclamation")
+	for key, want := range map[string]string{"a": "successor-a", "b": "successor-b"} {
+		got, err := next.Get([]byte(key))
+		require.NoError(t, err, "the successor's %q", key)
+		assert.Equal(t, want, string(got))
+	}
+	held, err := ownerMarkerNames(shared, successor)
+	require.NoError(t, err)
+	assert.True(t, held, "the successor keeps its owner marker")
+
+	// The superseded member's release is done and deletes nothing either.
+	before := names(t, shared)
+	require.NoError(t, memberA.ReleaseOwner())
+	assert.ElementsMatch(t, before, names(t, shared))
 }
 
 func contains(list []string, want string) bool {

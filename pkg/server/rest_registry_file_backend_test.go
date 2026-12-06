@@ -260,10 +260,13 @@ func TestRESTServiceRegistry_ObjstoreCatalogFailureAfterLookupNeverFallsBackToSh
 // store, not to the tenant's per-tenant Host: the volume branch of resolve
 // would otherwise serve it from the tenant's shard (or, with no Host registry,
 // refuse it) while the database reports objstore.
-func TestRESTServiceRegistry_VolumeTenantObjstoreDatabaseServedFromItsProvider(t *testing.T) {
+func TestRESTServiceRegistry_VolumeTenantObjstoreDatabaseRefused(t *testing.T) {
+	// Codex round 36 P0 #2 (OD-7): an object-storage database of a
+	// volume-isolated tenant is refused before its provider is reached: its
+	// key names would sit outside the tenant's volume root and DEK.
 	mgr := databasetest.NewManager(nil, t.TempDir(), database.WithBackendFactory(objstoredb.NewBackendFactory()))
 	t.Cleanup(func() { _ = mgr.Close() })
-	db, err := mgr.Create(database.DatabaseConfig{
+	if _, err := mgr.Create(database.DatabaseConfig{
 		TenantID: "acme",
 		Name:     "blobs",
 		Backend:  database.BackendObjstore,
@@ -271,8 +274,7 @@ func TestRESTServiceRegistry_VolumeTenantObjstoreDatabaseServedFromItsProvider(t
 			Provider: "local",
 			Settings: map[string]string{"path": filepath.Join(t.TempDir(), "objects")},
 		},
-	})
-	if err != nil {
+	}); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
 	reg := NewRESTServiceRegistry(newFilledRegistry(), nil, tenantid.System,
@@ -280,16 +282,9 @@ func TestRESTServiceRegistry_VolumeTenantObjstoreDatabaseServedFromItsProvider(t
 		WithTenantServicer(&isolationTenantServicer{isolation: tenant.IsolationVolume}),
 	)
 
-	kv, err := reg.KVService("acme", "blobs")
-	if err != nil {
-		t.Fatalf("KVService for a volume tenant's objstore database: %v", err)
-	}
-	ctx := context.Background()
-	if err := kv.Put(ctx, "k", []byte("v")); err != nil {
-		t.Fatalf("Put: %v", err)
-	}
-	if got, err := db.Backend().Get(ctx, []byte("k")); err != nil || string(got) != "v" {
-		t.Fatalf("the write is not in the database's own store: %q, %v", got, err)
+	var conflict *database.BackendIsolationConflictError
+	if _, err := reg.KVService("acme", "blobs"); !errors.As(err, &conflict) {
+		t.Fatalf("KVService for a volume tenant's objstore database = %v, want *database.BackendIsolationConflictError", err)
 	}
 
 	// Another tenant does not reach it, and the tenant's other databases

@@ -44,6 +44,7 @@ type EmbeddedBackendFactory struct {
 	objectStorageValidate  ObjectStorageSettingsValidator
 	objectStorageNamespace ObjectStorageNamespacer
 	objectStorageRelease   ObjectStorageMarkerReleaser
+	objectStorageCheck     ObjectStorageMarkerCheck
 }
 
 // ObjectStorageSettingsValidator checks a database's Objstore provider
@@ -207,6 +208,52 @@ func releaseObjectStorageMarker(factory BackendFactory, cfg DatabaseConfig) erro
 		return ErrObjectStorageMarkerReleaseUnknown
 	}
 	return r.ReleaseObjectStorageMarker(cfg)
+}
+
+// ObjectStorageMarkerCheck reports whether the owner marker of an
+// object-storage database's namespace names cfg's incarnation, without
+// opening the engine: no claim, no journal replay, no reclaim. Release
+// recovery checks it before opening a dropped incarnation's namespace, so a
+// completed release is never re-claimed and an unowned store reusing the
+// namespace is never reclaimed as the dropped incarnation. A seam, as
+// ObjectStorageMarkerReleaser is.
+type ObjectStorageMarkerCheck func(cfg DatabaseConfig) (bool, error)
+
+// ErrObjectStorageMarkerCheckUnknown is returned when no
+// ObjectStorageMarkerCheck is wired: the release cannot be shown safe to
+// open, so its entry stays.
+var ErrObjectStorageMarkerCheckUnknown = errors.New("database: object-storage owner marker check unknown: no checker is wired")
+
+// WithObjectStorageMarkerCheck wires the owner-marker check release recovery
+// runs before it opens a dropped incarnation's namespace.
+func WithObjectStorageMarkerCheck(c ObjectStorageMarkerCheck) EmbeddedBackendFactoryOption {
+	return func(f *EmbeddedBackendFactory) {
+		f.objectStorageCheck = c
+	}
+}
+
+// ObjectStorageMarkerHeld runs the wired ObjectStorageMarkerCheck, or
+// returns ErrObjectStorageMarkerCheckUnknown.
+func (f *EmbeddedBackendFactory) ObjectStorageMarkerHeld(cfg DatabaseConfig) (bool, error) {
+	if f.objectStorageCheck == nil {
+		return false, ErrObjectStorageMarkerCheckUnknown
+	}
+	return f.objectStorageCheck(cfg)
+}
+
+// objectStorageMarkerChecking is the marker-check side of a BackendFactory.
+type objectStorageMarkerChecking interface {
+	ObjectStorageMarkerHeld(cfg DatabaseConfig) (bool, error)
+}
+
+// objectStorageMarkerHeld checks cfg's owner marker through factory, or
+// returns ErrObjectStorageMarkerCheckUnknown when factory has no checker.
+func objectStorageMarkerHeld(factory BackendFactory, cfg DatabaseConfig) (bool, error) {
+	c, ok := factory.(objectStorageMarkerChecking)
+	if !ok {
+		return false, ErrObjectStorageMarkerCheckUnknown
+	}
+	return c.ObjectStorageMarkerHeld(cfg)
 }
 
 // NewEmbeddedBackendFactory creates a new EmbeddedBackendFactory.

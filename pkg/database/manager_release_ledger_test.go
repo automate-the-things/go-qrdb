@@ -101,6 +101,51 @@ func TestReleaseEntries_SkipsUnreadableAndHidden(t *testing.T) {
 	}
 }
 
+// TestReleaseEntries_SkipsEntriesOffTheirCanonicalPath covers Codex round 36
+// P1 #8: a file under the release ledger is a cleanup instruction only when
+// it is an object-storage entry at the path its own tenant, name and
+// incarnation spell. A copy elsewhere, a non-object-storage entry, or one
+// filed under another incarnation is skipped, so its retry can neither
+// release a namespace no drop recorded nor forget the real entry.
+func TestReleaseEntries_SkipsEntriesOffTheirCanonicalPath(t *testing.T) {
+	m := newTestManager(t)
+	key := dbKey{tenant: "", name: "blobs"}
+	file, err := m.recordRelease(key, ledgerConfig("blobs"), "0a1b", false)
+	if err != nil {
+		t.Fatalf("recordRelease = %v", err)
+	}
+	canonical := m.releaseEntryPath(key.tenant, key.name, file)
+	data, err := os.ReadFile(canonical)
+	if err != nil {
+		t.Fatalf("ReadFile = %v", err)
+	}
+	notObjstore := strings.Replace(string(data), `"backend":"objstore"`, `"backend":"memory"`, 1)
+	for path, body := range map[string]string{
+		// The same entry under another name's directory.
+		m.releaseEntryPath("", "other", file): string(data),
+		// The same entry filed under another incarnation's file name.
+		filepath.Join(filepath.Dir(canonical), "0c0d"): string(data),
+		// The same entry one directory deeper.
+		filepath.Join(filepath.Dir(canonical), "nested", file): string(data),
+		// A well-placed entry that is not object storage.
+		m.releaseEntryPath("", "mem", "0a1b"): strings.Replace(notObjstore, `"name":"blobs"`, `"name":"mem"`, 1),
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatalf("MkdirAll = %v", err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatalf("WriteFile %s = %v", path, err)
+		}
+	}
+	entries, err := m.releaseEntries()
+	if err != nil {
+		t.Fatalf("releaseEntries = %v", err)
+	}
+	if len(entries) != 1 || entries[0].file != file || entries[0].Name != "blobs" {
+		t.Fatalf("releaseEntries = %+v, want only the canonical entry", entries)
+	}
+}
+
 func TestForgetRelease_Rules(t *testing.T) {
 	m := newTestManager(t)
 	if err := m.forgetRelease("", "blobs", ""); err != nil {

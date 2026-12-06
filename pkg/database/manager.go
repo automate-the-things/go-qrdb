@@ -68,7 +68,7 @@ const (
 // defense-in-depth complement to -- not a substitute for -- the exhaustive
 // per-database collision check in validateDataDir, which is what actually
 // prevents one database's DataDir from being pointed at another's.
-var reservedDataSubdirs = []string{"seal", "wal", "snapshot", "snapshots", "system", "raft", "meta"}
+var reservedDataSubdirs = []string{"seal", "wal", "snapshot", "snapshots", "system", "raft", "meta", droppedDir, releasingDir}
 
 // Manager manages the lifecycle of all databases. It creates isolated
 // storage directories for each database and provides CRUD operations.
@@ -355,6 +355,9 @@ func (m *Manager) create(ctx context.Context, cfg DatabaseConfig, creds seal.Cre
 	if err := m.validateDataDir(cfg.TenantID, cfg.Name, cfg.DataDir); err != nil {
 		return nil, err
 	}
+	if err := m.validateObjstoreRoots(cfg.TenantID, cfg.Name, cfg.Objstore); err != nil {
+		return nil, err
+	}
 	if cfg.Barrier != nil && cfg.Barrier.Enabled {
 		if err := barrierDataPathError(cfg); err != nil {
 			return nil, err
@@ -497,8 +500,7 @@ func (m *Manager) create(ctx context.Context, cfg DatabaseConfig, creds seal.Cre
 		var unreleased claimUndoFailed
 		if errors.As(err, &unreleased) && unreleased.NamespaceClaimUndoFailed() {
 			if _, lerr := m.recordRelease(key, cfg, incarnation, !unreleased.NamespaceClaimFresh()); lerr != nil {
-				m.logger.Warn("failed to record the namespace release of a failed create",
-					slog.String("name", cfg.Name), slog.Any("error", lerr))
+				undo.unrecordedRelease(err, lerr)
 			}
 		}
 		return nil, undo.run(ctx, err)
@@ -628,29 +630,36 @@ func (m *Manager) openRecord(key dbKey, meta DatabaseMeta) (*Database, error) {
 	// on object storage, write an owner marker no record holds, refusing
 	// every later create on that namespace. Under the claim no drop of
 	// this name can finish, so the catalog read here is current.
-	if err := m.requireRecord(key, meta); err != nil {
+	// The record read here is the one opened: a drop may have fenced it
+	// (Dropping) without changing its incarnation since meta was read, and
+	// the database must carry that fence and its current ownership.
+	current, err := m.currentRecord(key, meta)
+	if err != nil {
 		return nil, err
 	}
-	return m.openMeta(key, meta)
+	if refusal, held := m.ownerRefusal(key, current); held {
+		return nil, refusal
+	}
+	return m.openMeta(key, current)
 }
 
-// requireRecord returns *NotFoundError unless the catalog still records
-// meta's incarnation under key. The caller holds key's claim.
-func (m *Manager) requireRecord(key dbKey, meta DatabaseMeta) error {
+// currentRecord returns the catalog's record under key, or *NotFoundError
+// unless it is still meta's incarnation. The caller holds key's claim.
+func (m *Manager) currentRecord(key dbKey, meta DatabaseMeta) (DatabaseMeta, error) {
 	cat, err := m.catalog("open database")
 	if err != nil {
-		return err
+		return DatabaseMeta{}, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), catalogTimeout)
 	defer cancel()
 	current, err := cat.Get(ctx, meta.TenantID, meta.Name)
 	if err != nil {
-		return err
+		return DatabaseMeta{}, err
 	}
 	if current.Incarnation != meta.Incarnation {
-		return &NotFoundError{Name: key.name}
+		return DatabaseMeta{}, &NotFoundError{Name: key.name}
 	}
-	return nil
+	return current, nil
 }
 
 // loadOpen returns the entry this node holds open for key, and whether it
@@ -721,15 +730,19 @@ func (m *Manager) openMeta(key dbKey, meta DatabaseMeta) (*Database, error) {
 			slog.String("name", name),
 			slog.String("backend", string(cfg.Backend)))
 	}
+	if err := m.validateDataDir(key.tenant, name, meta.DataDir); err != nil {
+		return nil, err
+	}
+	if err := m.validateObjstoreRoots(key.tenant, name, meta.Objstore); err != nil {
+		return nil, err
+	}
 	// A sealed node refuses a store outside the seal barrier when it reopens
 	// a record as when it creates one (create): a record written before the
 	// node was sealed, or by another node, must not open an unencrypted-at-
-	// rest store here. OpenAll logs the refusal and opens the rest.
+	// rest store here. It is registered refused, not skipped, so it is
+	// listed and droppable like any record this node does not serve.
 	if m.sealedNode && cfg.Backend == BackendObjstore {
-		return nil, &SealedNodeBackendError{Name: name, Backend: cfg.Backend}
-	}
-	if err := m.validateDataDir(key.tenant, name, meta.DataDir); err != nil {
-		return nil, err
+		return m.registerRefused(key, cfg, dataDir, meta, &SealedNodeBackendError{Name: name, Backend: cfg.Backend}), nil
 	}
 	// A record this node does not serve -- an object-storage database with
 	// no owning node, on a clustered node -- is registered without opening
@@ -1121,6 +1134,20 @@ func (m *Manager) releaseDatabaseNamespace(key dbKey, cfg DatabaseConfig, claimO
 		// A marker of another owner, or none, is a release that is done.
 		return releaseObjectStorageMarker(m.factory, cfg)
 	}
+	// Open only a namespace whose owner marker still names this
+	// incarnation. The open claims an unmarked namespace, so after a
+	// completed ReleaseOwner (a crash before the entry was forgotten) it
+	// would adopt whatever store now reuses the namespace -- an unowned
+	// flat store such as a backup destination -- and ReleaseOwner would
+	// delete its records. An absent marker, or another owner's, is a
+	// release that is done.
+	held, err := objectStorageMarkerHeld(m.factory, cfg)
+	if err != nil {
+		return err
+	}
+	if !held {
+		return nil
+	}
 	backend, err := m.factory.Create(cfg, m.dbDir(key.tenant, cfg.Name))
 	if err != nil {
 		// The namespace is owned by another incarnation -- a successor of
@@ -1201,9 +1228,13 @@ func (m *Manager) drop(ctx context.Context, key dbKey, db *Database) error {
 		}
 		return m.rollbackDropFence(ctx, name, db, claim)
 	}
+	// A failed claim restores the fence as it was: a retry of a drop that
+	// already fenced (and may have partly reclaimed) the database keeps a
+	// resolved handle refused, never reading incomplete data.
+	wasDropping := db.Dropping()
 	db.SetDropping(true)
 	if err := m.claimDrop(ctx, db, claim); err != nil {
-		db.SetDropping(false)
+		db.SetDropping(wasDropping)
 		return &LocalFenceError{Name: name, Err: err}
 	}
 
@@ -2292,6 +2323,15 @@ func (m *Manager) validateDataDir(tenantID, name, dataDir string) error {
 			if pathContains(resolved, otherDataDir) || pathContains(otherDataDir, resolved) {
 				conflict = &DataDirConflictError{Name: name, DataDir: dataDir, With: otherName}
 				return false
+			}
+		}
+		// Nor with the trees another database's local object store occupies.
+		for _, otherRoot := range objstoreLocalRoots(db.Config().Objstore, other.tenant, otherName) {
+			if r, derr := resolveDataDir(otherRoot); derr == nil {
+				if pathContains(resolved, r) || pathContains(r, resolved) {
+					conflict = &DataDirConflictError{Name: name, DataDir: dataDir, With: otherName}
+					return false
+				}
 			}
 		}
 		return true

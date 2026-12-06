@@ -766,8 +766,14 @@ func TestManager_SealedNodeRefusesToReopenObjstoreRecord(t *testing.T) {
 	if err := sealed.OpenAll(ctx); err != nil {
 		t.Fatalf("OpenAll: %v", err)
 	}
-	if _, err := sealed.Get("blobs"); err == nil {
-		t.Fatal("the sealed node reopened the objstore record")
+	// The record is registered refused: listed and droppable, never opened.
+	rec, err := sealed.Get("blobs")
+	if err != nil {
+		t.Fatalf("Get(blobs) on the sealed node = %v, want the refused record", err)
+	}
+	var refusedRec *SealedNodeBackendError
+	if !errors.As(rec.OpenRefusal(), &refusedRec) {
+		t.Fatalf("OpenRefusal = %v, want *SealedNodeBackendError", rec.OpenRefusal())
 	}
 	if len(opener.got) != opened {
 		t.Fatal("the sealed node's reopen reached the opener")
@@ -776,8 +782,11 @@ func TestManager_SealedNodeRefusesToReopenObjstoreRecord(t *testing.T) {
 		t.Fatalf("Get(kv) on the sealed node: %v", err)
 	}
 	var refused *SealedNodeBackendError
-	if _, err := sealed.Open(ctx, "", "blobs"); !errors.As(err, &refused) {
-		t.Fatalf("sealed Open(objstore) = %v, want *SealedNodeBackendError", err)
+	if again, err := sealed.Open(ctx, "", "blobs"); err != nil || !errors.As(again.OpenRefusal(), &refused) {
+		t.Fatalf("sealed Open(objstore) = %v, want the refused record", err)
+	}
+	if len(opener.got) != opened {
+		t.Fatal("a second Open on the sealed node reached the opener")
 	}
 }
 

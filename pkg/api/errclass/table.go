@@ -553,15 +553,12 @@ var databaseRules = []rule{
 	// configuration refuses the backend for as long as it is seal-enabled,
 	// which the caller cannot change -- not a fault of the server.
 	as(&database.SealedNodeBackendError{}, FailedPrecondition),
-<<<<<<< b005babfe658c98c8ec7ab20e1ac507af9b38f60
 	// A database on a single-writer backend (objstore) that this node is not
 	// the writer for: a deployment precondition, not a server fault.
-=======
-	// A single-writer backend asked of a node that does not serve the
-	// record: the deployment's writer placement refuses it -- a
-	// precondition the caller cannot change, not a fault of the server.
->>>>>>> 153417f3df2084eaf47b45cf2ae4e7ebccb0015c
 	as(&database.SingleWriterBackendError{}, FailedPrecondition),
+	// OD-7: a backend that names its data outside the tenant root under a
+	// volume- or raft-isolated tenant; a placement precondition.
+	as(&database.BackendIsolationConflictError{}, FailedPrecondition),
 	// A per-database barrier requested where it would not wrap the store the
 	// database is served from. The caller cannot change a database's backend
 	// or data_dir, so this is the configuration refusing the feature, as

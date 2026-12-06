@@ -18,8 +18,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
-	"errors"
-	"fmt"
 	"hash/crc32"
 	"io"
 	"maps"
@@ -39,11 +37,6 @@ import (
 // in a sibling tree (rootSetting + journalTreeSuffix) no listing visits;
 // every other provider keeps it beside the data.
 var walkedRoots = map[string]string{"local": "path"}
-
-// ErrNamespaceRootUnset is the configuration error of a provider whose
-// namespace is a filesystem root when that root setting is absent: the
-// namespace is never resolved against the working directory.
-var ErrNamespaceRootUnset = errors.New("objstore: the provider's root setting is empty")
 
 // journalTreeSuffix is appended to a walked provider's root to name the
 // sibling tree that holds its commit journal.
@@ -108,11 +101,7 @@ func canonicalNamespace(provider string, settings map[string]string) (map[string
 		return settings, nil
 	}
 	if settings[rootSetting] == "" {
-<<<<<<< b005babfe658c98c8ec7ab20e1ac507af9b38f60
 		return nil, &MissingRootSettingError{Provider: provider, Setting: rootSetting}
-=======
-		return nil, fmt.Errorf("%w: provider %q needs setting %q", ErrNamespaceRootUnset, provider, rootSetting)
->>>>>>> 153417f3df2084eaf47b45cf2ae4e7ebccb0015c
 	}
 	abs, err := filepath.Abs(settings[rootSetting])
 	if err != nil {
