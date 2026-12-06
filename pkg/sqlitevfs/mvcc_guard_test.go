@@ -475,7 +475,7 @@ func TestGuardedMVCCRestoreDatabases(t *testing.T) {
 	ctx := t.Context()
 	twoKeyPlan := func(t *testing.T, rev int64) *service.RestoreRevisionResult {
 		return &service.RestoreRevisionResult{Revision: rev, Changes: []service.RestoreKeyChange{
-			{Key: "app/k"},
+			{Key: "app/k", Action: service.RestoreActionDelete},
 			{Key: mustPageKey(t, "app.db", 3), Action: service.RestoreActionRevert},
 		}}
 	}
@@ -495,9 +495,10 @@ func TestGuardedMVCCRestoreDatabases(t *testing.T) {
 		if got := readAll(t, begin(t, newTestStore(t, sb, "app.db"))); !bytes.Equal(got, pagesOf(0x01, 0x02)) {
 			t.Fatal("the restored database does not read back the target image")
 		}
-		applied := f.applied()
-		if len(applied) != 1 || !slices.Equal(applied[0].Keys, []string{"app/k"}) {
-			t.Fatalf("delegated apply = %+v, want only the other key", applied)
+		// Without Force the other key is swapped against the plan's
+		// FromRevision here, never planned again by the inner service.
+		if applied := f.applied(); len(applied) != 0 {
+			t.Fatalf("delegated apply = %+v, want none", applied)
 		}
 	})
 
@@ -557,12 +558,12 @@ func TestGuardedMVCCRestoreDatabases(t *testing.T) {
 		_, d, target := restoreFixture(t)
 		f := &fakeMVCC{plan: &service.RestoreRevisionResult{Revision: target, Changes: []service.RestoreKeyChange{{Key: "app/k"}}}}
 		g := NewGuardedMVCC(f, d, d, nil)
-		res, err := g.RestoreToRevision(ctx, &service.RestoreRevisionRequest{Revision: target, Prefix: "app"})
+		res, err := g.RestoreToRevision(ctx, &service.RestoreRevisionRequest{Revision: target, Prefix: "app", Force: true})
 		if err != nil || res.Applied != 1 {
 			t.Fatalf("restore = %+v, %v, want 1 applied", res, err)
 		}
 		f.applyErr = errInjected
-		if _, err := g.RestoreToRevision(ctx, &service.RestoreRevisionRequest{Revision: target, Prefix: "app"}); !errors.Is(err, errInjected) {
+		if _, err := g.RestoreToRevision(ctx, &service.RestoreRevisionRequest{Revision: target, Prefix: "app", Force: true}); !errors.Is(err, errInjected) {
 			t.Fatalf("restore = %v, want the apply error", err)
 		}
 	})
@@ -595,9 +596,11 @@ func TestGuardedMVCCRestoreDatabases(t *testing.T) {
 			locks: locksOf(nil),
 		},
 		{
-			name: "an other-key apply error",
+			name: "an other key with no value at the target",
 			f: func(t *testing.T, rev int64) *fakeMVCC {
-				return &fakeMVCC{plan: twoKeyPlan(t, rev), applyErr: errInjected}
+				plan := twoKeyPlan(t, rev)
+				plan.Changes[0].Action = service.RestoreActionRevert
+				return &fakeMVCC{plan: plan}
 			},
 			locks: locksOf(svcLocker{l: newMemLocker()}),
 		},
@@ -716,7 +719,9 @@ func TestGuardedMVCCRestoreOtherKeysPartialKeepsCharge(t *testing.T) {
 			service.RestoreKeyChange{Key: mustPageKey(t, "app.db", 3), Action: service.RestoreActionRevert})}
 		g := NewGuardedMVCC(&fakeMVCC{plan: plan, applyErr: applyErr()}, d, d, locksOf(kvLocker{b: d.b}))
 		before := revOf(t, sb)
-		check(t, g, service.RestoreRevisionRequest{Revision: target, Prefix: "app"},
+		// Force: a restore without it applies the other keys itself, with
+		// the plan's FromRevision, and never reaches the inner apply.
+		check(t, g, service.RestoreRevisionRequest{Revision: target, Prefix: "app", Force: true},
 			[]string{mustMetaKey(t, "app.db"), mustPageKey(t, "app.db", 1), mustPageKey(t, "app.db", 2)})
 		if revOf(t, sb) != before {
 			t.Fatal("a database was written after the other keys failed")
@@ -727,7 +732,7 @@ func TestGuardedMVCCRestoreOtherKeysPartialKeepsCharge(t *testing.T) {
 		_, d, target := restoreFixture(t)
 		plan := &service.RestoreRevisionResult{Revision: target, Changes: otherKeys()}
 		g := NewGuardedMVCC(&fakeMVCC{plan: plan, applyErr: applyErr()}, d, d, nil)
-		check(t, g, service.RestoreRevisionRequest{Revision: target, Prefix: "app"}, nil)
+		check(t, g, service.RestoreRevisionRequest{Revision: target, Prefix: "app", Force: true}, nil)
 	})
 
 	t.Run("without services, nothing is unwritten", func(t *testing.T) {

@@ -109,6 +109,9 @@ type sqliteAdmitGate struct {
 	kv sqlitevfs.ServiceKV
 	// beforeApply, when set (tests), runs between admission and apply.
 	beforeApply func()
+	// beforeRetry, when set (tests), runs after a fenced attempt failed
+	// with the fence held and before the unfenced failure-branch attempt.
+	beforeRetry func()
 }
 
 // metaDatabase returns the database whose meta record key is, if it is one.
@@ -367,7 +370,7 @@ func (g *sqliteAdmitGate) unreserve(ctx context.Context, reserved int64) error {
 // creations, runs exec and settles the reservation against the applied
 // branch. A request the transaction service refuses before proposing (an
 // empty compare key) is refused here first, so it never holds a slot.
-func (g *sqliteAdmitGate) run(ctx context.Context, compares []service.Compare, successOps, failureOps []service.Op, exec func(compares []service.Compare, failureOps []service.Op) (*service.TransactionResponse, error)) (*service.TransactionResponse, error) {
+func (g *sqliteAdmitGate) run(ctx context.Context, compares []service.Compare, successOps, failureOps []service.Op, exec func(compares []service.Compare, successOps, failureOps []service.Op) (*service.TransactionResponse, error)) (*service.TransactionResponse, error) {
 	for _, c := range compares {
 		if len(c.Key) == 0 {
 			return nil, refusedBeforeWrite(ErrEmptyCompareKey)
@@ -386,7 +389,7 @@ func (g *sqliteAdmitGate) run(ctx context.Context, compares []service.Compare, s
 			g.beforeApply()
 		}
 		if len(fence) == 0 {
-			resp, err := exec(compares, failureOps)
+			resp, err := exec(compares, successOps, failureOps)
 			return g.settle(ctx, live, reserved, resp, err, successOps, failureOps)
 		}
 		// The success branch carries the fence. The failure branch cannot:
@@ -394,7 +397,7 @@ func (g *sqliteAdmitGate) run(ctx context.Context, compares []service.Compare, s
 		// So this first attempt has none, and writes nothing unless the
 		// caller's compares and the fence all hold.
 		fenced := append(append(make([]service.Compare, 0, len(compares)+len(fence)), compares...), fence...)
-		resp, err := exec(fenced, nil)
+		resp, err := exec(fenced, successOps, nil)
 		if err != nil || resp == nil || resp.Succeeded {
 			return g.settle(ctx, live, reserved, resp, err, successOps, nil)
 		}
@@ -429,7 +432,24 @@ func (g *sqliteAdmitGate) run(ctx context.Context, compares []service.Compare, s
 				return nil, errors.Join(refusedBeforeWrite(err), g.unreserve(ctx, reserved))
 			}
 		}
-		resp, err = exec(compares, failureOps)
+		if g.beforeRetry != nil {
+			g.beforeRetry()
+		}
+		// This attempt writes no success branch: the fence is not in it,
+		// so the caller's compares turning true since would run the
+		// success branch unfenced. A success here wrote nothing, and the
+		// write is admitted again against what is there now.
+		resp, err = exec(compares, nil, failureOps)
+		if err == nil && resp != nil && resp.Succeeded {
+			if err := g.unreserve(ctx, reserved); err != nil {
+				return nil, err
+			}
+			if attempt >= sqliteAdmitAttempts {
+				return nil, refusedBeforeWrite(&service.CommandConflictError{Message: fmt.Sprintf(
+					"sqlitevfs admission: the transaction's compares changed during each of %d attempts", attempt)})
+			}
+			continue
+		}
 		return g.settle(ctx, live, reserved, resp, err, successOps, failureOps)
 	}
 }
@@ -573,14 +593,14 @@ func (t *sqliteAdmitTxn) Unwrap() service.TransactionServicer {
 
 // Execute gates the creating write of a SQLite database, then forwards.
 func (s *sqliteAdmitTxn) Execute(ctx context.Context, compares []service.Compare, successOps, failureOps []service.Op) (*service.TransactionResponse, error) {
-	return s.gate.run(ctx, compares, successOps, failureOps, func(compares []service.Compare, failureOps []service.Op) (*service.TransactionResponse, error) {
+	return s.gate.run(ctx, compares, successOps, failureOps, func(compares []service.Compare, successOps, failureOps []service.Op) (*service.TransactionResponse, error) {
 		return s.TransactionServicer.Execute(ctx, compares, successOps, failureOps)
 	})
 }
 
 // ExecuteWithMode is Execute with a write durability.
 func (s *sqliteAdmitTxn) ExecuteWithMode(ctx context.Context, compares []service.Compare, successOps, failureOps []service.Op, mode writemode.Mode) (*service.TransactionResponse, error) {
-	return s.gate.run(ctx, compares, successOps, failureOps, func(compares []service.Compare, failureOps []service.Op) (*service.TransactionResponse, error) {
+	return s.gate.run(ctx, compares, successOps, failureOps, func(compares []service.Compare, successOps, failureOps []service.Op) (*service.TransactionResponse, error) {
 		return s.TransactionServicer.ExecuteWithMode(ctx, compares, successOps, failureOps, mode)
 	})
 }
@@ -606,7 +626,7 @@ type sqliteGatedServiceTxn struct {
 // Execute admits the transaction's meta-record writes, runs it and records
 // the databases the applied branch created or deleted.
 func (s sqliteGatedServiceTxn) Execute(ctx context.Context, compares []service.Compare, successOps, failureOps []service.Op) (*service.TransactionResponse, error) {
-	return s.gate.run(ctx, compares, successOps, failureOps, func(compares []service.Compare, failureOps []service.Op) (*service.TransactionResponse, error) {
+	return s.gate.run(ctx, compares, successOps, failureOps, func(compares []service.Compare, successOps, failureOps []service.Op) (*service.TransactionResponse, error) {
 		return s.inner.Execute(ctx, compares, successOps, failureOps)
 	})
 }

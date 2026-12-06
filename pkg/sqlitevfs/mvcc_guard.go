@@ -239,20 +239,25 @@ func (g *GuardedMVCC) restoreWithoutDatabases(ctx context.Context, req *service.
 // never refunds bytes that committed. Any other inner error came before
 // the first write and returns unchanged.
 func (g *GuardedMVCC) restoreOtherKeys(ctx context.Context, req *service.RestoreRevisionRequest, changes []service.RestoreKeyChange, result *service.RestoreRevisionResult) error {
+	var other []service.RestoreKeyChange
 	var keys []string
 	for _, c := range changes {
 		if _, ok := DatabaseOfKey([]byte(c.Key)); !ok {
+			other = append(other, c)
 			keys = append(keys, c.Key)
 		}
 	}
 	if len(keys) == 0 {
 		return nil
 	}
+	if !req.Force && g.kv != nil && g.txn != nil {
+		return g.casOtherKeys(ctx, req.Revision, changes, other, result)
+	}
 	keysReq := *req
 	keysReq.Prefix = ""
 	keysReq.Keys = keys
 	keysReq.DryRun = false
-	other, err := g.MVCCKVServicer.RestoreToRevision(ctx, &keysReq)
+	applied, err := g.MVCCKVServicer.RestoreToRevision(ctx, &keysReq)
 	if err != nil {
 		var apply *service.RestoreApplyError
 		if errors.As(err, &apply) {
@@ -263,9 +268,57 @@ func (g *GuardedMVCC) restoreOtherKeys(ctx context.Context, req *service.Restore
 		}
 		return err
 	}
-	if other != nil {
-		result.Applied += other.Applied
-		result.Conflicts = append(result.Conflicts, other.Conflicts...)
+	if applied != nil {
+		result.Applied += applied.Applied
+		result.Conflicts = append(result.Conflicts, applied.Conflicts...)
+	}
+	return nil
+}
+
+// casOtherKeys applies each change to a key outside the page-store layout
+// against the FromRevision the restore plan observed, as the inner service's
+// compare-and-swap apply does: a key written since the plan is a conflict,
+// never overwritten. Delegating the keys to the inner service instead would
+// plan them again and swap against the newer revision.
+func (g *GuardedMVCC) casOtherKeys(ctx context.Context, rev int64, changes, other []service.RestoreKeyChange, result *service.RestoreRevisionResult) error {
+	backend, err := NewServiceBackend(g.kv, g.txn)
+	if err != nil {
+		return fmt.Errorf("sqlitevfs restore: %w", err)
+	}
+	// Every value is read before the first write: a read failure returns
+	// with nothing written.
+	ops := make([]service.Op, len(other))
+	for i, c := range other {
+		key := []byte(c.Key)
+		if c.Action == service.RestoreActionDelete {
+			ops[i] = service.Op{Type: service.OpDelete, Key: key}
+			continue
+		}
+		value, found, err := backend.GetAt(ctx, key, rev)
+		if err != nil {
+			return fmt.Errorf("sqlitevfs restore: key %q at revision %d: %w", c.Key, rev, err)
+		}
+		if !found {
+			return fmt.Errorf("sqlitevfs restore: key %q has no value at revision %d", c.Key, rev)
+		}
+		ops[i] = service.Op{Type: service.OpPut, Key: key, Value: value}
+	}
+	for i, c := range other {
+		guard := service.Compare{Key: []byte(c.Key), Target: service.CompareModRevision, Result: service.CompareEqual, ModRevision: c.FromRevision}
+		resp, err := g.txn.Execute(ctx, []service.Compare{guard}, []service.Op{ops[i]}, nil)
+		if err != nil {
+			// This key's outcome is unknown; the keys after it and every
+			// database change are proven unwritten.
+			return &service.RestorePartialError{
+				Err:       fmt.Errorf("sqlitevfs restore: restore key %q: %w", c.Key, err),
+				Unwritten: append(append([]service.RestoreKeyChange(nil), other[i+1:]...), unwrittenChanges(changes, restoredDatabases(changes), nil)...),
+			}
+		}
+		if resp == nil || !resp.Succeeded {
+			result.Conflicts = append(result.Conflicts, c)
+			continue
+		}
+		result.Applied++
 	}
 	return nil
 }

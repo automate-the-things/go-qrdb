@@ -105,7 +105,6 @@ func hasGet(ops ...[]service.Op) bool {
 	return false
 }
 
-<<<<<<< fec644f6452a2ae8ee7b663d4534194e21d3e646
 // TestWithDeleteReads_RESTSingleKeyDeleteIsPriced pins that a single-key
 // delete as the REST decoder builds it -- an omitted range_end becomes an
 // empty, non-nil RangeEnd (pkg/api/rest jsonToOps) -- gets its pricing read,
@@ -125,8 +124,6 @@ func TestWithDeleteReads_RESTSingleKeyDeleteIsPriced(t *testing.T) {
 	}
 }
 
-=======
->>>>>>> 5df885a23fc3f2b5de4f49244f5d397e491b6dd1
 func (r readsRefusingTxn) Execute(ctx context.Context, compares []service.Compare, successOps, failureOps []service.Op) (*service.TransactionResponse, error) {
 	if hasGet(successOps, failureOps) {
 		return r.refused.Execute(ctx, compares, successOps, failureOps)
