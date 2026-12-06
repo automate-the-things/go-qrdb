@@ -23,29 +23,6 @@ const OperatorIdentityAccessAction = "auth.operator_identity_access"
 // trail's record of an operator identity access.
 const OperatorAccessTargetMetadataKey = "target_tenant"
 
-<<<<<<< 1b4c489ea350aa2e7a28ce1f2aaa9913e69ad38e
-// IsolationPolicyReader is what AuthorizeOperatorIdentityAccess and
-// AuthorizeCrossTenantRead read a target tenant's isolation policy from: the
-// tenant record (its isolation type and its own policy) and the cluster
-// floor. It is read uncached, per access: a tenant that has just tightened to
-// strict refuses the next one. TenantService and the no-seal tenant service
-// both satisfy it; pass the tenant service itself, not a cache.
-type IsolationPolicyReader interface {
-	GetTenant(ctx context.Context, tenantID string) (*tenant.TenantInfo, error)
-	ClusterIsolationPolicy(ctx context.Context) (tenant.ClusterIsolationPolicy, error)
-}
-
-// WithIsolationPolicyReader gives the middleware the isolation policy
-// AuthorizeOperatorIdentityAccess and AuthorizeCrossTenantRead decide
-// against. Without one every operator access to another tenant's identity
-// records is refused (*OperatorAccessUnresolvedError), and so is every
-// cross-tenant read.
-func WithIsolationPolicyReader(r IsolationPolicyReader) Option {
-	return func(m *AuthMiddleware) { m.isolationPolicy = r }
-}
-
-=======
->>>>>>> 67b919c7867c5abaaace3a0d97a89e47783a96d8
 // tenantTrailRef holds the operator access tenant trail behind an atomic
 // pointer, so the daemon can bind it once the services that own it exist.
 type tenantTrailRef struct{ trail audit.AuditLogger }

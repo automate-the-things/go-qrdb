@@ -578,10 +578,6 @@ func (s *Server) handleListRoles(ctx context.Context, payload []byte) ([]byte, e
 	if err != nil {
 		return nil, err
 	}
-<<<<<<< 1b4c489ea350aa2e7a28ce1f2aaa9913e69ad38e
-=======
-
->>>>>>> 67b919c7867c5abaaace3a0d97a89e47783a96d8
 	// Another tenant's roles need roles:list:cross (#1768).
 	ctx, cerr := s.authMW.AuthorizeCrossTenantRead(ctx, req.TenantID, permission.RolesList)
 	if cerr != nil {

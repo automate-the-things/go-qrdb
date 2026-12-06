@@ -320,10 +320,6 @@ func (s *qrdbServiceServer) ListUsers(ctx context.Context, req *pb.ListUsersRequ
 	if err != nil {
 		return nil, err
 	}
-<<<<<<< 1b4c489ea350aa2e7a28ce1f2aaa9913e69ad38e
-=======
-
->>>>>>> 67b919c7867c5abaaace3a0d97a89e47783a96d8
 	ctx, cerr := s.crossTenantRead(ctx, req.GetTenantId(), permission.UsersList)
 	if cerr != nil {
 		return nil, cerr
@@ -583,10 +579,6 @@ func (s *qrdbServiceServer) ListRoles(ctx context.Context, req *pb.ListRolesRequ
 	if err != nil {
 		return nil, err
 	}
-<<<<<<< 1b4c489ea350aa2e7a28ce1f2aaa9913e69ad38e
-=======
-
->>>>>>> 67b919c7867c5abaaace3a0d97a89e47783a96d8
 	ctx, cerr := s.crossTenantRead(ctx, req.GetTenantId(), permission.RolesList)
 	if cerr != nil {
 		return nil, cerr

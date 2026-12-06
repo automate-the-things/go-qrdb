@@ -285,7 +285,7 @@ func (m *AuthMiddleware) checkCrossReadIsolation(ctx context.Context, identity *
 			Err:              err,
 		}
 	}
-	if m.isolationPolicy == nil {
+	if m.isolation == nil {
 		return refuse("", errIsolationReaderUnwired)
 	}
 	// Tenant ids are SPIFFE trust domains: no case or whitespace variant of
@@ -300,11 +300,11 @@ func (m *AuthMiddleware) checkCrossReadIsolation(ctx context.Context, identity *
 	if err := tenant.ValidateTenantIDShape(target); err != nil {
 		return refuse("", err)
 	}
-	floor, err := m.isolationPolicy.ClusterIsolationPolicy(ctx)
+	floor, err := m.isolation.ClusterIsolationPolicy(ctx)
 	if err != nil {
 		return refuse("", err)
 	}
-	info, err := m.isolationPolicy.GetTenant(tenant.WithTenantID(ctx, tenantid.System), target)
+	info, err := m.isolation.GetTenant(tenant.WithTenantID(ctx, tenantid.System), target)
 	if err != nil {
 		return refuse("", err)
 	}
@@ -318,8 +318,6 @@ func (m *AuthMiddleware) checkCrossReadIsolation(ctx context.Context, identity *
 	return nil
 }
 
-<<<<<<< 1b4c489ea350aa2e7a28ce1f2aaa9913e69ad38e
-=======
 // IsolationPolicyReader is what AuthorizeCrossTenantRead and
 // AuthorizeOperatorIdentityAccess resolve a target tenant's effective
 // isolation policy from: the tenant record (its isolation type and its own
@@ -341,7 +339,6 @@ func WithIsolationPolicyReader(r IsolationPolicyReader) Option {
 	return func(m *AuthMiddleware) { m.isolation = r }
 }
 
->>>>>>> 67b919c7867c5abaaace3a0d97a89e47783a96d8
 var (
 	errIsolationReaderUnwired = errors.New("no isolation policy reader is wired")
 	errCrossReadSystemTarget  = errors.New("the system tenant is not a cross-read target")

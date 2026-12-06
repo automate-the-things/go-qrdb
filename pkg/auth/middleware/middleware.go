@@ -114,14 +114,6 @@ type AuthMiddleware struct {
 	// tenant status.
 	tenants TenantStatusReader
 
-<<<<<<< 1b4c489ea350aa2e7a28ce1f2aaa9913e69ad38e
-	// isolationPolicy is the tenant records and cluster floor an operator's
-	// access to another tenant's identity records is decided against
-	// (AuthorizeOperatorIdentityAccess), and a cross-tenant read too
-	// (AuthorizeCrossTenantRead), uncached: a cross read reaches only an
-	// operator-access tenant. Nil refuses every such access (fail closed).
-	isolationPolicy IsolationPolicyReader
-=======
 	// isolation is the tenant records and cluster floor a target tenant's
 	// effective isolation policy is resolved from, uncached, by the
 	// operator's access to another tenant's identity records
@@ -129,7 +121,6 @@ type AuthMiddleware struct {
 	// (AuthorizeCrossTenantRead): either reaches only an operator-access
 	// tenant. Nil refuses every such access (fail closed).
 	isolation IsolationPolicyReader
->>>>>>> 67b919c7867c5abaaace3a0d97a89e47783a96d8
 	// operatorTenantTrail is the tenant trail an operator identity access
 	// is recorded in (WithOperatorAccessTenantTrail,
 	// BindOperatorAccessTenantTrail): the target tenant's own replicated

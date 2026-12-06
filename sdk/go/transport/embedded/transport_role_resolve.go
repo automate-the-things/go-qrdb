@@ -33,11 +33,7 @@ func (t *Transport) GetRoleByName(ctx context.Context, req *transport.GetRoleByN
 	if ctx, err = t.authorizeIdentityTenant(ctx, req.TenantID, permission.RolesRead); err != nil {
 		return nil, err
 	}
-<<<<<<< 1b4c489ea350aa2e7a28ce1f2aaa9913e69ad38e
-	if ctx, err = t.crossTenantRead(ctx, req.TenantID, permission.RolesRead); err != nil {
-=======
 	if ctx, err = t.crossTenantRead(ctx, qualifiedTenant(ctx, req.TenantID), permission.RolesRead); err != nil {
->>>>>>> 67b919c7867c5abaaace3a0d97a89e47783a96d8
 		return nil, err
 	}
 	rl, err := t.roleSvc.GetRoleByName(ctx, qualifiedTenant(ctx, req.TenantID), req.Name)

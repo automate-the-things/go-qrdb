@@ -113,11 +113,7 @@ func (t *Transport) GetUserByUsername(ctx context.Context, tenantID, username st
 	if ctx, err = t.authorizeIdentityTenant(ctx, tenantID, permission.UsersRead); err != nil {
 		return nil, err
 	}
-<<<<<<< 1b4c489ea350aa2e7a28ce1f2aaa9913e69ad38e
-	if ctx, err = t.crossTenantRead(ctx, tenantID, permission.UsersRead); err != nil {
-=======
 	if ctx, err = t.crossTenantRead(ctx, qualifiedTenant(ctx, tenantID), permission.UsersRead); err != nil {
->>>>>>> 67b919c7867c5abaaace3a0d97a89e47783a96d8
 		return nil, err
 	}
 	u, err := t.userSvc.GetUserByUsername(ctx, qualifiedTenant(ctx, tenantID), username)
@@ -139,11 +135,7 @@ func (t *Transport) GetUserByEmail(ctx context.Context, tenantID, email string) 
 	if ctx, err = t.authorizeIdentityTenant(ctx, tenantID, permission.UsersRead); err != nil {
 		return nil, err
 	}
-<<<<<<< 1b4c489ea350aa2e7a28ce1f2aaa9913e69ad38e
-	if ctx, err = t.crossTenantRead(ctx, tenantID, permission.UsersRead); err != nil {
-=======
 	if ctx, err = t.crossTenantRead(ctx, qualifiedTenant(ctx, tenantID), permission.UsersRead); err != nil {
->>>>>>> 67b919c7867c5abaaace3a0d97a89e47783a96d8
 		return nil, err
 	}
 	u, err := t.userSvc.GetUserByEmail(ctx, qualifiedTenant(ctx, tenantID), email)
