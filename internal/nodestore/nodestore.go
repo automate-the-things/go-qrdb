@@ -107,6 +107,15 @@ func holdsStore(dir string) (bool, error) {
 	f, err := os.Open(dir) //nolint:gosec // G304: dir is a fixed root under the node's configured data directory.
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
+			// os.Open reports ENOENT both for an absent root and for a root
+			// entry (a symlink) whose target is unavailable, such as an
+			// unmounted volume. Only an absent entry is an absent store: a
+			// root that is there but cannot be resolved may hold one.
+			if _, lerr := os.Lstat(dir); lerr == nil {
+				return false, &UnresolvedRootError{Path: dir, Err: err}
+			} else if !errors.Is(lerr, fs.ErrNotExist) {
+				return false, lerr
+			}
 			return false, nil
 		}
 		return false, err
@@ -120,6 +129,20 @@ func holdsStore(dir string) (bool, error) {
 		return false, err
 	}
 	return len(names) > 0, nil
+}
+
+// UnresolvedRootError reports a store root entry that exists in the data
+// directory but cannot be opened, such as a symlink to an unmounted volume:
+// it may hold a store, so no other backend is opened beside it.
+type UnresolvedRootError struct {
+	// Path is the store root.
+	Path string
+	// Err is the error opening it.
+	Err error
+}
+
+func (e *UnresolvedRootError) Error() string {
+	return "nodestore: store root " + e.Path + " exists but cannot be resolved (is its volume mounted?): " + e.Err.Error()
 }
 
 // PathOverlapError is returned when a configured path is, or lies inside,
