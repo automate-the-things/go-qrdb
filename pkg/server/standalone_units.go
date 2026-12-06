@@ -455,10 +455,26 @@ func (u *StandaloneUnits) Sources(ctx context.Context, create []service.BackupUn
 	}
 	register := hooks.Create
 	hooks.Create = func(ctx context.Context, id string) error {
+		refuse := &service.RestoreTargetNotEmptyError{Unit: service.BackupUnit{Kind: service.BackupUnitTenant, TenantID: id}.Name()}
 		if _, err := barriers.GetTenant(id); err == nil {
-			return nil
+			// Only a boot restore's own system phase registers a tenant
+			// the restore then creates (preexisting omits it). Any other
+			// registration is a tenant created beside this restore: the
+			// restore never takes it over, and never discards its roots.
+			if preexisting != nil && !preexisting[id] {
+				return nil
+			}
+			return refuse
 		}
-		return register(ctx, id)
+		// The registry refuses a second registration of an id: a tenant
+		// created between the check above and this call is not ours.
+		if err := register(ctx, id); err != nil {
+			if errors.Is(err, seal.ErrTenantAlreadyExists) {
+				return errors.Join(refuse, err)
+			}
+			return err
+		}
+		return nil
 	}
 	tenants, err := TenantShardSources(ctx, hosts, existing, create, hooks)
 	if err != nil {
