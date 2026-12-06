@@ -32,7 +32,7 @@ import { tmpdir } from "os";
 import { dirname, extname, join, normalize } from "path";
 import { fileURLToPath } from "url";
 import { isApiPath } from "../../api-routes.ts";
-import { spawnDaemon, stopDaemon, type RunningDaemon } from "./fixtures/daemon.ts";
+import { findFreePort, spawnDaemon, stopDaemon, type RunningDaemon } from "./fixtures/daemon.ts";
 import {
   FAKE_MODEL,
   fakeVector,
@@ -101,10 +101,17 @@ for (const mode of ["standalone", "raft"] as const) {
     let without: RunningDaemon;
 
     test.beforeAll(async () => {
-      test.skip(!existsSync(join(DIST, "index.html")), "dist/ is not built; run npm run build first");
+      // A missing bundle fails setup: a skip would drop every real-backend
+      // assertion here without a sign. make _test-e2e-real builds it.
+      if (!existsSync(join(DIST, "index.html"))) {
+        throw new Error(`${DIST}/index.html is missing; run npm run build (make build-frontend) first`);
+      }
       fake = await startFakeEmbeddingProvider();
       configDir = mkdtempSync(join(tmpdir(), "qrdb-e2e-embedding-"));
       const configPath = join(configDir, "qrdbd.yaml");
+      // Both daemons start at once; each would bind the Noise bootstrap
+      // server on the fixed default 63006, so this one takes its own port.
+      const noisePort = await findFreePort();
       writeFileSync(
         configPath,
         [
@@ -114,8 +121,13 @@ for (const mode of ["standalone", "raft"] as const) {
           "  enabled: false",
           "seal:",
           "  enabled: false",
+          "bootstrap:",
+          `  noise_port: ${noisePort}`,
           "embedding:",
           "  default_provider: fake",
+          // The cache is off at the default capacity 0; the cache-hit test
+          // needs it on.
+          "  cache_capacity: 64",
           "  providers:",
           "    - name: fake",
           `      base_url: ${fake.baseUrl}`,
