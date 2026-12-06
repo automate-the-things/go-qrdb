@@ -302,3 +302,50 @@ func TestTenantShardSources_CatalogFromRecords(t *testing.T) {
 		t.Fatalf("without records: %+v, %v; want one unit, no catalog", srcs, err)
 	}
 }
+
+// TestTenantShardSources_RefusesLiveTenantIDBeforeCreate: a restore that
+// would create a tenant whose id the target already holds -- a catalog
+// record of it, or data under its namespace in the shared store, as a
+// prefix tenant has without a barrier -- is refused as non-empty before
+// Create provisions anything; an unrelated tenant's data does not count.
+func TestTenantShardSources_RefusesLiveTenantIDBeforeCreate(t *testing.T) {
+	ctx := context.Background()
+	unit := service.BackupUnit{Kind: service.BackupUnitTenant, TenantID: "acme"}
+	cases := map[string]func() TenantUnitHooks{
+		"catalog record": func() TenantUnitHooks {
+			return TenantUnitHooks{Records: mapRecords{"acme": []byte(`{"id":"acme"}`)}}
+		},
+		"shared-store namespace": func() TenantUnitHooks {
+			shared := memory.NewStorage()
+			key := append(append([]byte{}, TenantStorePrefixes("acme")[0]...), 'k')
+			if err := shared.Set(key, []byte("v")); err != nil {
+				t.Fatalf("seed: %v", err)
+			}
+			return TenantUnitHooks{Records: mapRecords{}, SharedStore: shared}
+		},
+	}
+	for name, mk := range cases {
+		t.Run(name, func(t *testing.T) {
+			created := 0
+			hooks := mk()
+			hooks.Create = func(context.Context, string) error { created++; return nil }
+			_, err := TenantShardSources(ctx, nil, nil, []service.BackupUnit{unit}, hooks)
+			var notEmpty *service.RestoreTargetNotEmptyError
+			if !errors.As(err, &notEmpty) || created != 0 {
+				t.Fatalf("TenantShardSources = %v, Create called %d times; want RestoreTargetNotEmptyError and no Create", err, created)
+			}
+		})
+	}
+
+	shared := memory.NewStorage()
+	other := append(append([]byte{}, TenantStorePrefixes("beta")[0]...), 'k')
+	if err := shared.Set(other, []byte("v")); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	created := 0
+	hooks := TenantUnitHooks{Records: mapRecords{"beta": []byte(`{}`)}, SharedStore: shared,
+		Create: func(context.Context, string) error { created++; return nil }}
+	if _, err := TenantShardSources(ctx, nil, nil, []service.BackupUnit{unit}, hooks); err != nil || created != 1 {
+		t.Fatalf("TenantShardSources for an unclaimed id = %v, Create called %d times; want success and one Create", err, created)
+	}
+}
