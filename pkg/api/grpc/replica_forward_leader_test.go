@@ -16,6 +16,7 @@ package grpc
 
 import (
 	"context"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -55,6 +56,13 @@ func (f *followerService) RemoveMember(context.Context, *pb.RemoveMemberRequest)
 // member it can resolve. It returns a client of the follower.
 func newFollowerIngress(t *testing.T, ca *replicaforwardtest.CA, leader *fakeTarget, leaderAddr string) (pb.QRDBServiceClient, *followerService) {
 	t.Helper()
+	return newFollowerIngressWithTimeout(t, ca, leader, leaderAddr, 5*time.Second)
+}
+
+// newFollowerIngressWithTimeout is newFollowerIngress with the forward
+// bound (replicaforward.Config.Timeout) set to timeout.
+func newFollowerIngressWithTimeout(t *testing.T, ca *replicaforwardtest.CA, leader *fakeTarget, leaderAddr string, timeout time.Duration) (pb.QRDBServiceClient, *followerService) {
+	t.Helper()
 	members := replicaforwardtest.Members{
 		{NodeID: 3, Address: leader.raftAddr, APIEndpoints: map[cluster.APIProtocol]string{cluster.APIProtocolGRPC: leader.addr}},
 	}
@@ -62,7 +70,7 @@ func newFollowerIngress(t *testing.T, ca *replicaforwardtest.CA, leader *fakeTar
 	fwd := NewReplicaForwarder(replicaforward.Config{
 		Locator: replicaforward.NewLocator(members, replicaforward.NewLeaderCache(), "raft-a", nil),
 		RootCAs: ca.Pool,
-		Timeout: 5 * time.Second,
+		Timeout: timeout,
 	}, ingressTLS)
 	t.Cleanup(fwd.Close)
 	authn := func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, h grpc.UnaryHandler) (any, error) {
@@ -106,6 +114,31 @@ func TestReplicaForwardGRPC_NotLeaderRelaysTheLeadersOwnError(t *testing.T) {
 	_, err := client.RemoveMember(context.Background(), &pb.RemoveMemberRequest{ShardId: 1, ReplicaId: 7})
 	if status.Code(err) != codes.FailedPrecondition {
 		t.Fatalf("RemoveMember on a follower = %v; want the leader's FailedPrecondition relayed", err)
+	}
+}
+
+// A leader may hold a membership change for up to
+// service.MembershipLeaderWait while its shard elects, then answer the
+// retryable "no raft leader known". The forward allows that wait on top of
+// its own bound, so the follower relays the leader's answer instead of
+// giving up at the forward bound and answering with its own refusal.
+func TestReplicaForwardGRPC_NotLeaderWaitsOutTheLeadersElectionWait(t *testing.T) {
+	const forwardBound = 300 * time.Millisecond
+	ca := replicaforwardtest.NewCA(t)
+	leader := startTarget(t, ca, "node-3", "raft-leader")
+	leader.setAnswer(func(ctx context.Context) error {
+		select {
+		case <-time.After(3 * forwardBound):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		return status.Error(codes.Unavailable, "service: shard 9: no raft leader known after 10s")
+	})
+	client, _ := newFollowerIngressWithTimeout(t, ca, leader, "raft-leader", forwardBound)
+
+	_, err := client.RemoveMember(context.Background(), &pb.RemoveMemberRequest{ShardId: 9, ReplicaId: 7})
+	if status.Code(err) != codes.Unavailable || !strings.Contains(status.Convert(err).Message(), "no raft leader known") {
+		t.Fatalf("RemoveMember on a follower = %v; want the leader's retryable Unavailable relayed after its election wait", err)
 	}
 }
 

@@ -22,6 +22,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm/kv"
+	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
@@ -55,6 +56,42 @@ func mustDropFenceGuard(t *testing.T, tenantID, db string) WriteGuard {
 	return g
 }
 
+// guardsHold returns a SyncRead that answers each of guards' compare keys
+// with the value the compare expects, so the preflight read before a
+// guarded proposal (preflightGuard) finds every guard holding.
+func guardsHold(t *testing.T, guards ...WriteGuard) func(context.Context, uint64, interface{}) (interface{}, error) {
+	t.Helper()
+	values := map[string][]byte{}
+	for _, g := range guards {
+		for _, frame := range g.compares {
+			compares, _, err := protocol.DecodeGuarded(mustWrapFrame(t, frame)[1:])
+			if err != nil {
+				t.Fatalf("DecodeGuarded: %v", err)
+			}
+			for _, c := range compares {
+				values[string(c.Key)] = c.Value
+			}
+		}
+	}
+	return func(_ context.Context, _ uint64, query interface{}) (interface{}, error) {
+		key, _ := query.([]byte)
+		if v, ok := values[string(key)]; ok {
+			return v, nil
+		}
+		return nil, nil
+	}
+}
+
+// mustWrapFrame wraps one encoded compare around a placeholder command.
+func mustWrapFrame(t *testing.T, frame []byte) []byte {
+	t.Helper()
+	cmd, err := WriteGuard{compares: [][]byte{frame}}.wrap([]byte{kv.OpPut, 0, 0})
+	if err != nil {
+		t.Fatalf("wrap: %v", err)
+	}
+	return cmd
+}
+
 // The backward-compatibility half of the wire format: a write proposed
 // under a context with no guard is byte-for-byte the command it always was.
 func TestPropose_WithoutAGuardProposesTheCommandUnchanged(t *testing.T) {
@@ -77,6 +114,7 @@ func TestPropose_WithoutAGuardProposesTheCommandUnchanged(t *testing.T) {
 // command is exactly the unguarded one.
 func TestPropose_WithAGuardWrapsTheCommand(t *testing.T) {
 	host, cmds := recordingHost(sm.Result{})
+	host.syncReadFn = guardsHold(t, mustDropFenceGuard(t, "acme", "orders"))
 	svc := NewKVService(host, 1)
 	ctx := WithWriteGuard(context.Background(), mustDropFenceGuard(t, "acme", "orders"))
 
@@ -235,6 +273,180 @@ func TestGuardCommand_RefusesWhatCannotBeWrapped(t *testing.T) {
 	}
 	if len(*cmds) != 0 {
 		t.Fatal("nothing may be proposed when the guard cannot be applied: that would be a fail-open")
+	}
+}
+
+// TestGuardCommand_GuardedWriteCheckMergesItsGuard: a guarded write check
+// runs before the proposal; its error refuses the write, and the guard it
+// returns is wrapped beside the context's own. With guarded writes off the
+// command goes unguarded. A refusal of its guard is reported as the error
+// the refusal mapper names.
+func TestGuardCommand_GuardedWriteCheckMergesItsGuard(t *testing.T) {
+	cmd := []byte{kv.OpPut, 0, 0}
+	fence := mustDropFenceGuard(t, "acme", "orders")
+	epoch, err := NewWriteGuard(Compare{Key: []byte("__sys:isolation-epoch/acme"), Target: CompareValue, Result: CompareEqual, Value: []byte("e1")})
+	if err != nil {
+		t.Fatalf("NewWriteGuard: %v", err)
+	}
+	base := WithWriteGuard(context.Background(), fence)
+
+	refusal := errors.New("isolation policy unreadable")
+	refused := WithGuardedWriteCheck(base, func(context.Context) (WriteGuard, error) { return WriteGuard{}, refusal })
+	host, cmds := recordingHost(sm.Result{})
+	if _, err := propose(refused, host, 1, cmd); !errors.Is(err, refusal) {
+		t.Fatalf("propose with a failing guarded check: error = %v, want %v", err, refusal)
+	}
+	if len(*cmds) != 0 {
+		t.Fatal("a write whose guarded check failed was proposed")
+	}
+
+	ctx := WithGuardedWriteCheck(base, func(context.Context) (WriteGuard, error) { return epoch, nil })
+	got, err := guardCommand(ctx, nil, 1, cmd)
+	if err != nil {
+		t.Fatalf("guardCommand: %v", err)
+	}
+	want, err := fence.merge(epoch).wrap(cmd)
+	if err != nil {
+		t.Fatalf("wrap: %v", err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatal("the guarded check's guard was not wrapped beside the context guard")
+	}
+
+	off := &gatedHost{mockHost: &mockHost{}, enabled: map[uint64]bool{}}
+	if got, err := guardCommand(ctx, off, 1, cmd); err != nil || !bytes.Equal(got, cmd) {
+		t.Fatalf("guarded writes off: guardCommand = (%x, %v), want the command unguarded", got, err)
+	}
+
+	strict := errors.New("tenant is strict")
+	mapped := WithGuardRefusal(ctx, func(_ context.Context, e *WriteGuardRefusedError) error {
+		if e.Key == "__sys:isolation-epoch/acme" {
+			return strict
+		}
+		return nil
+	})
+	refusedHost, _ := recordingHost(sm.Result{Data: protocol.EncodeGuardRefusal([]byte("__sys:isolation-epoch/acme"))})
+	refusedHost.syncReadFn = guardsHold(t, fence, epoch)
+	if _, err := propose(mapped, refusedHost, 1, cmd); !errors.Is(err, strict) || !errors.Is(err, ErrNotStored) {
+		t.Fatalf("refused epoch guard: error = %v, want the mapped error marked not stored", err)
+	}
+	if _, err := proposeWithMode(mapped, refusedHost, 1, cmd, writemode.Sync); !errors.Is(err, strict) {
+		t.Fatalf("proposeWithMode, refused epoch guard: error = %v, want the mapped error", err)
+	}
+	otherHost, _ := recordingHost(sm.Result{Data: protocol.EncodeGuardRefusal([]byte("other"))})
+	otherHost.syncReadFn = guardsHold(t, fence, epoch)
+	if res, err := propose(mapped, otherHost, 1, cmd); err != nil || !errors.As(checkResultError(res), new(*WriteGuardRefusedError)) {
+		t.Fatalf("refusal of another key: (%v, %v), want the refusal reported as before", res, err)
+	}
+}
+
+// TestPropose_StaleGuardIsRefusedBeforeThePayloadIsProposed covers #1576
+// round 20 (write_guard.go:336): a guarded write whose guard already fails
+// at the group's committed state -- a tightening's epoch committed after
+// the write read the old one -- is refused before its payload is proposed,
+// so the payload never reaches the shared group's log. A guard that holds
+// is proposed as before.
+func TestPropose_StaleGuardIsRefusedBeforeThePayloadIsProposed(t *testing.T) {
+	const epochKey = "__sys:isolation-epoch/acme"
+	epoch, err := NewWriteGuard(Compare{Key: []byte(epochKey), Target: CompareValue, Result: CompareEqual, Value: []byte("e1")})
+	if err != nil {
+		t.Fatalf("NewWriteGuard: %v", err)
+	}
+	strict := errors.New("tenant is strict")
+	ctx := WithGuardRefusal(
+		WithGuardedWriteCheck(context.Background(), func(context.Context) (WriteGuard, error) { return epoch, nil }),
+		func(_ context.Context, e *WriteGuardRefusedError) error {
+			if e.Key == epochKey {
+				return strict
+			}
+			return nil
+		})
+
+	for _, committed := range []string{"e1", "e2"} {
+		host, cmds := recordingHost(sm.Result{})
+		var reads []string
+		host.syncReadFn = func(_ context.Context, _ uint64, query interface{}) (interface{}, error) {
+			key, _ := query.([]byte)
+			reads = append(reads, string(key))
+			return []byte(committed), nil
+		}
+		svc := NewKVService(host, 1)
+		err := svc.Put(ctx, "k", []byte("tenant-data"))
+		errMode := svc.PutWithMode(ctx, "k", []byte("tenant-data"), writemode.Sync)
+		if len(reads) == 0 || reads[0] != epochKey {
+			t.Fatalf("committed %s: guard keys read = %q, want the epoch key read before proposing", committed, reads)
+		}
+		if committed == "e1" {
+			if err != nil || errMode != nil || len(*cmds) != 2 {
+				t.Fatalf("guard holds: (%v, %v), %d proposals, want both writes proposed", err, errMode, len(*cmds))
+			}
+			continue
+		}
+		if !errors.Is(err, strict) || !errors.Is(errMode, strict) {
+			t.Fatalf("stale guard: errors (%v, %v), want the mapped refusal", err, errMode)
+		}
+		if len(*cmds) != 0 {
+			t.Fatalf("stale guard: %d commands proposed, want the payload never proposed", len(*cmds))
+		}
+	}
+
+	failing := errors.New("read index lost")
+	host, cmds := recordingHost(sm.Result{})
+	host.syncReadFn = func(context.Context, uint64, interface{}) (interface{}, error) { return nil, failing }
+	if _, err := propose(ctx, host, 1, []byte{kv.OpPut, 0, 0}); !errors.Is(err, failing) || len(*cmds) != 0 {
+		t.Fatalf("unreadable guard key: error = %v, %d proposals, want the read error and nothing proposed", err, len(*cmds))
+	}
+}
+
+// TestPropose_CreateIfAbsentGuardHoldsOnAKeyTheShardLacks covers the #1576
+// CI red after round 20: the pebble state machine answers a lookup of a key
+// it does not hold with *kv.KeyNotFoundError, and the preflight read must
+// take that as the key being absent -- a create-if-absent guard (Value nil)
+// holds and the write is proposed -- not as a failed read. A present key
+// still refuses the create before its payload is proposed, and any other
+// read error still fails the write.
+func TestPropose_CreateIfAbsentGuardHoldsOnAKeyTheShardLacks(t *testing.T) {
+	const key = "__sys:cluster/barrier/anchor/tenant/acme"
+	guard, err := NewWriteGuard(Compare{Key: []byte(key), Target: CompareValue, Result: CompareEqual, Value: nil})
+	if err != nil {
+		t.Fatalf("NewWriteGuard: %v", err)
+	}
+	ctx := WithWriteGuard(context.Background(), guard)
+
+	absent, cmds := recordingHost(sm.Result{})
+	absent.syncReadFn = func(_ context.Context, _ uint64, query interface{}) (interface{}, error) {
+		k, _ := query.([]byte)
+		return nil, &kv.KeyNotFoundError{Key: string(k)}
+	}
+	if err := NewKVService(absent, 1).Put(ctx, key, []byte("pin")); err != nil {
+		t.Fatalf("create-if-absent on a key the shard lacks: Put = %v, want nil", err)
+	}
+	if len(*cmds) != 1 {
+		t.Fatalf("create-if-absent on a key the shard lacks: %d proposals, want 1", len(*cmds))
+	}
+
+	present, presentCmds := recordingHost(sm.Result{})
+	present.syncReadFn = func(context.Context, uint64, interface{}) (interface{}, error) {
+		return []byte("other"), nil
+	}
+	var refused *WriteGuardRefusedError
+	if err := NewKVService(present, 1).Put(ctx, key, []byte("pin")); !errors.As(err, &refused) {
+		t.Fatalf("create-if-absent on a present key: Put = %v, want *WriteGuardRefusedError", err)
+	}
+	if len(*presentCmds) != 0 {
+		t.Fatalf("create-if-absent on a present key: %d proposals, want 0", len(*presentCmds))
+	}
+
+	broken, brokenCmds := recordingHost(sm.Result{})
+	readFailed := errors.New("shard unreachable")
+	broken.syncReadFn = func(context.Context, uint64, interface{}) (interface{}, error) {
+		return nil, readFailed
+	}
+	if err := NewKVService(broken, 1).Put(ctx, key, []byte("pin")); !errors.Is(err, readFailed) {
+		t.Fatalf("failed preflight read: Put = %v, want the read error", err)
+	}
+	if len(*brokenCmds) != 0 {
+		t.Fatalf("failed preflight read: %d proposals, want 0", len(*brokenCmds))
 	}
 }
 
@@ -448,4 +660,52 @@ func TestKeyspaceReclaimService_UnfenceNeverOverwritesALiveIncarnation(t *testin
 	if err := svc.UnfenceDatabaseKeyspace(ctx, "acme", "orders", "node-b-incarnation", ""); err != nil {
 		t.Fatalf("a create over the dropped tombstone must succeed: %v", err)
 	}
+}
+
+// TestWriteCheck_RunsChecksInOrderAndStopsAtTheFirstRefusal covers the
+// context-carried write checks.
+func TestWriteCheck_RunsChecksInOrderAndStopsAtTheFirstRefusal(t *testing.T) {
+	ctx := context.Background()
+	require.NoError(t, CheckWrite(ctx), "no checks admit the write")
+	require.Equal(t, ctx, WithWriteCheck(ctx, nil), "a nil check leaves the context alone")
+
+	var ran []string
+	ctx = WithWriteCheck(ctx, func(context.Context) error { ran = append(ran, "first"); return nil })
+	ctx = WithWriteCheck(ctx, func(context.Context) error { ran = append(ran, "second"); return errHomeFault })
+	ctx = WithWriteCheck(ctx, func(context.Context) error { ran = append(ran, "third"); return nil })
+	require.ErrorIs(t, CheckWrite(ctx), errHomeFault)
+	require.Equal(t, []string{"first", "second"}, ran)
+}
+
+// TestWriteGuard_EqualComparesEveryFrame covers WriteGuard.Equal.
+func TestWriteGuard_EqualComparesEveryFrame(t *testing.T) {
+	a := WriteGuard{compares: [][]byte{[]byte("x"), []byte("y")}}
+	require.True(t, a.Equal(WriteGuard{compares: [][]byte{[]byte("x"), []byte("y")}}))
+	require.False(t, a.Equal(WriteGuard{compares: [][]byte{[]byte("x")}}))
+	require.False(t, a.Equal(WriteGuard{compares: [][]byte{[]byte("x"), []byte("z")}}))
+	require.True(t, WriteGuard{}.Equal(WriteGuard{}))
+}
+
+// TestServiceErrors_MessagesNameTheirSubject covers the error messages of
+// the tenant home, strict-isolation and log refusals.
+func TestServiceErrors_MessagesNameTheirSubject(t *testing.T) {
+	cases := map[string]struct {
+		err  error
+		want string
+	}{
+		"audit home":          {&AuditHomeNotActiveError{TenantID: "acme"}, `"acme"`},
+		"key not found":       {&KeyNotFoundError{Key: "k1"}, "k1"},
+		"txn result":          {&TransactionResultError{Err: errHomeFault}, errHomeFault.Error()},
+		"strict shared store": {&StrictTenantSharedStoreError{TenantID: "acme", Database: "orders"}, "orders"},
+		"factor set sealed":   {&FactorSetSealedError{UserID: 42}, "42"},
+		"vector home":         {&TenantVectorHomeError{TenantID: "acme"}, "no tenant home resolver"},
+		"vector home cause":   {&TenantVectorHomeError{TenantID: "acme", Err: errHomeFault}, errHomeFault.Error()},
+		"database logs exist": {&DatabaseLogsExistError{TenantID: "acme", Database: "orders", Logs: 3}, "3 verifiable"},
+		"reserved key":        {&ReservedKeyError{Key: "k"}, "reserved verifiable-log keyspace"},
+		"reserved key range":  {&ReservedKeyError{Key: "k", Range: true}, "delete range"},
+	}
+	for name, tc := range cases {
+		require.Contains(t, tc.err.Error(), tc.want, name)
+	}
+	require.Equal(t, "k1", (&KeyNotFoundError{Key: "k1"}).KeyNotFound())
 }

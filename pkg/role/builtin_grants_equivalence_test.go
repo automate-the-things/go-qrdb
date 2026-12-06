@@ -156,6 +156,9 @@ var goldenAdminPermissions = []permission.Permission{
 	permission.AuditRead, permission.AuditQuery, permission.AuditDelete,
 	permission.TenantsListCross, permission.TenantsCreateCross, permission.TenantsApprove,
 	permission.TenantsReadCross, permission.TenantsDeleteCross, permission.TenantsUpdateCross,
+	// Tenant-qualified operator access to a tenant's identity records.
+	permission.UsersReadTenant, permission.UsersWriteTenant,
+	permission.RolesReadTenant, permission.RolesWriteTenant,
 	// Cross-scope reads of another tenant's roles and users, row #1768; effective only for system-tenant Admin.
 	permission.RolesReadCross, permission.RolesListCross, permission.UsersReadCross, permission.UsersListCross,
 	// Tenant provisioning, ScopeCross: effective only for system-tenant Admin.

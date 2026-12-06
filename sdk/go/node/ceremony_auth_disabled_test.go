@@ -28,6 +28,9 @@ type authDisabledCeremonyUsers interface {
 // prefix tenant, or clustered with a raft tenant (ruling 1350).
 func authDisabledCeremonyNode(t *testing.T, prefix string, raft bool) *Node {
 	t.Helper()
+	// The ceremony context acts only in a non-strict tenant (owner ruling
+	// 1807 item 1), which a FIPS-140 build's strict floor never leaves.
+	withoutFIPSFloor(t)
 	ctx := context.Background()
 	principal := prefix + "-standalone"
 	if raft {

@@ -39,6 +39,10 @@ var (
 	// ErrEmptyDatabase is returned when a database name is empty.
 	ErrEmptyDatabase = errors.New("placement: database name must not be empty")
 
+	// ErrEmptyDatabaseID is returned when a placement entry names no
+	// database id: the table is keyed by the id, never by the name.
+	ErrEmptyDatabaseID = errors.New("placement: database id must not be empty")
+
 	// ErrZeroShard is returned by Place when the requested shard ID is zero.
 	ErrZeroShard = errors.New("placement: shard id must not be zero")
 
@@ -49,6 +53,27 @@ var (
 	// ErrPlacementNotFound is returned by Store.Get when no placement exists
 	// for the requested (tenant, database).
 	ErrPlacementNotFound = errors.New("placement: placement not found")
+
+	// ErrAmbiguousPlacement is returned by Store.GetByName when more than one
+	// live (not Dropping) placement entry names the same database: the name
+	// no longer identifies one database, so the lookup fails closed rather
+	// than pick one.
+	ErrAmbiguousPlacement = errors.New("placement: more than one live placement names the database")
+
+	// ErrPlacementNameUnresolved is returned by Store.GetByName when no entry
+	// matched the name but an entry of the tenant reads with no name: its
+	// catalog could not be read (sealed, home not open, a failed listing),
+	// so the miss proves nothing. The entry may be the database's own, and a
+	// caller that took the miss for absence would act without its replica
+	// set and fence -- a local-only shard start above all.
+	ErrPlacementNameUnresolved = errors.New("placement: a placement of the tenant has an unresolved database name; absence cannot be proven")
+
+	// ErrPlacementDropping is returned (wrapped in *DroppingPlacementError)
+	// by Store.GetByName when the only entry under the name is fenced
+	// (Dropping or DropCommitted): the database is being dropped, so it is
+	// neither live nor absent. A caller that must act on the fenced entry
+	// (resuming the drop) takes it from the error with errors.As.
+	ErrPlacementDropping = errors.New("placement: the database is being dropped")
 
 	// ErrWatchUnsupported is returned by Store.Watch when the backing KV does
 	// not implement Watcher.
@@ -106,8 +131,8 @@ type StoreError struct {
 	// TenantID owns the placement entry.
 	TenantID string
 
-	// Database is the database name.
-	Database string
+	// DatabaseID is the database name.
+	DatabaseID string
 
 	// Op is the failing operation (e.g. "put", "get", "delete", "list").
 	Op string
@@ -118,8 +143,8 @@ type StoreError struct {
 
 // Error implements the error interface.
 func (e *StoreError) Error() string {
-	target := e.TenantID + "/" + e.Database
-	if e.Database == "" {
+	target := e.TenantID + "/" + e.DatabaseID
+	if e.DatabaseID == "" {
 		target = e.TenantID
 	}
 	return "placement: " + e.Op + " " + target + ": " + e.Err.Error()
@@ -127,6 +152,30 @@ func (e *StoreError) Error() string {
 
 // Unwrap returns the underlying error for errors.Is/As.
 func (e *StoreError) Unwrap() error { return e.Err }
+
+// DroppingPlacementError is Store.GetByName's refusal of a name whose only
+// entry is fenced (Placement.Dropping or Placement.DropCommitted). It
+// matches ErrPlacementDropping, never ErrPlacementNotFound: a database being
+// dropped is not live, and it is not absent either. Placement is the fenced
+// entry, for the callers that finish or refuse around the drop.
+type DroppingPlacementError struct {
+	// TenantID owns the placement entry.
+	TenantID string
+
+	// Database is the database name looked up.
+	Database string
+
+	// Placement is the fenced entry.
+	Placement *Placement
+}
+
+// Error implements the error interface.
+func (e *DroppingPlacementError) Error() string {
+	return "placement: get " + e.TenantID + "/" + e.Database + ": " + ErrPlacementDropping.Error()
+}
+
+// Unwrap returns ErrPlacementDropping for errors.Is.
+func (e *DroppingPlacementError) Unwrap() error { return ErrPlacementDropping }
 
 // ReplicaDataRootError refuses a placement record whose replica names a
 // filesystem path. The placement table is replicated and a path names the
@@ -146,6 +195,27 @@ func (e *ReplicaDataRootError) Error() string {
 	return "placement: replica " + e.NodeID + " of " + e.TenantID + "/" + e.Database + " names the path " + e.DataRoot +
 		"; a replica's directory is resolved on each node from the tenant's volume pool, so the record is refused" +
 		" -- drop and re-create the database"
+}
+
+// IdentityMismatchError reports that the placement entry stored under a
+// catalog record's database id does not name that database: its recorded
+// database id or name differs. A drop fences only the entry the catalog
+// record names, so it is refused rather than acting on another database's
+// shard -- a dropped predecessor of the same name above all.
+type IdentityMismatchError struct {
+	TenantID string
+	Database string
+	// DatabaseID is the id the catalog record holds; GotDatabaseID and
+	// GotDatabase are what the placement entry under it records.
+	DatabaseID    string
+	GotDatabaseID string
+	GotDatabase   string
+}
+
+// Error implements the error interface.
+func (e *IdentityMismatchError) Error() string {
+	return "placement: the entry under database id " + e.DatabaseID + " of " + e.TenantID + "/" + e.Database +
+		" records database " + e.GotDatabase + " (id " + e.GotDatabaseID + "); refusing to act on another database's shard"
 }
 
 // NotAReplicaError refuses serving a dedicated-raft database on a node its

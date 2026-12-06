@@ -20,7 +20,11 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
+	"sort"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -28,7 +32,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/vector"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
@@ -81,18 +88,19 @@ func newMockVectorStorage() *mockVectorStorage {
 	}
 }
 
-func (m *mockVectorStorage) UpdateNamespace(ctx context.Context, namespace string, update *vector.NamespaceUpdate) error {
+func (m *mockVectorStorage) UpdateNamespace(ctx context.Context, namespace string, update *vector.NamespaceUpdate) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	data, exists := m.namespaces[namespace]
 	if !exists {
-		return vector.ErrNamespaceNotFound
+		return false, vector.ErrNamespaceNotFound
 	}
-	data.info.IndexConfig = update.IndexConfig
-	data.info.Metadata = update.Metadata
-	data.info.UpdatedAt = update.UpdatedAt
-	return nil
+	merged, requiresRebuild := vector.ApplyNamespaceUpdate(data.info, update)
+	data.info.IndexConfig = merged.IndexConfig
+	data.info.Metadata = merged.Metadata
+	data.info.UpdatedAt = merged.UpdatedAt
+	return requiresRebuild, nil
 }
 
 func (m *mockVectorStorage) CreateNamespace(ctx context.Context, info *vector.NamespaceInfo) error {
@@ -185,8 +193,10 @@ func (m *mockVectorStorage) UpsertVector(ctx context.Context, namespace string, 
 		return vector.ErrNamespaceNotFound
 	}
 
+	if _, stored := m.vectors[namespace][vec.ID]; !stored {
+		m.namespaces[namespace].vectorCount++
+	}
 	m.vectors[namespace][vec.ID] = vec
-	m.namespaces[namespace].vectorCount++
 	m.namespaces[namespace].totalInserts++
 
 	return nil
@@ -247,8 +257,10 @@ func (m *mockVectorStorage) BatchUpsertVectors(ctx context.Context, namespace st
 	}
 
 	for _, vec := range vecs {
+		if _, stored := m.vectors[namespace][vec.ID]; !stored {
+			m.namespaces[namespace].vectorCount++
+		}
 		m.vectors[namespace][vec.ID] = vec
-		m.namespaces[namespace].vectorCount++
 		m.namespaces[namespace].totalInserts++
 	}
 
@@ -2434,4 +2446,794 @@ func TestVectorService_CompactNamespace_MultipleOperations(t *testing.T) {
 	resp, err := svc.GetCompactionProgress(ctx, req)
 	require.NoError(t, err)
 	assert.Equal(t, operationIDs[2], resp.OperationID)
+}
+
+// These tests create namespaces and store vectors, which needs the vector
+// engine; without the qrdb_vector tag the engine stubs refuse with "vector
+// support not compiled". The home fakes they use live in vector_home_test.go,
+// which builds in every tag set.
+
+func exerciseVectorNamespace(t *testing.T, ctx context.Context, svc VectorService) {
+	t.Helper()
+	_, err := svc.CreateNamespace(ctx, &CreateNamespaceRequest{Namespace: "docs", Dimension: 2, DistanceMetric: "cosine"})
+	require.NoError(t, err)
+	_, err = svc.UpsertVector(ctx, &UpsertVectorRequest{Namespace: "docs", ID: 1, Vector: []float32{1, 0}})
+	require.NoError(t, err)
+	_, err = svc.UpsertVector(ctx, &UpsertVectorRequest{Namespace: "docs", ID: 2, Vector: []float32{0, 1}})
+	require.NoError(t, err)
+
+	got, err := svc.GetVector(ctx, &GetVectorRequest{Namespace: "docs", ID: 1, IncludeVector: true, IncludeMetadata: true})
+	require.NoError(t, err)
+	require.True(t, got.Found)
+
+	res, err := svc.SearchSimilar(ctx, &SearchSimilarRequest{Namespace: "docs", QueryVector: []float32{1, 0}, K: 1})
+	require.NoError(t, err)
+	require.Len(t, res.Results, 1)
+	require.Equal(t, uint64(1), res.Results[0].ID)
+
+	list, err := svc.ListNamespaces(ctx, &ListNamespacesRequest{})
+	require.NoError(t, err)
+	require.Len(t, list.Namespaces, 1)
+	require.Equal(t, "docs", list.Namespaces[0].Namespace)
+}
+
+func TestVectorService_IsolatedTenantVectorsLiveInHomeStore(t *testing.T) {
+	homes := newFakeVectorHomes()
+	svc, nodeWide := newHomedVectorService(t, homes)
+	ctx := tenant.WithTenantID(context.Background(), "acme")
+
+	exerciseVectorNamespace(t, ctx, svc)
+
+	home := homes.home("acme")
+	require.NotNil(t, home, "acme's home store was resolved")
+	keys := vectorHomeKeys(t, home)
+	require.NotEmpty(t, keys)
+	for _, k := range keys {
+		require.True(t, strings.HasPrefix(k, tenantVectorHomePrefix), "key %q outside the vector keyspace", k)
+	}
+	nodeNS, err := nodeWide.ListNamespaces(context.Background())
+	require.NoError(t, err)
+	require.Empty(t, nodeNS, "the node-wide store holds no namespace of an isolated tenant")
+
+	_, err = svc.DeleteVector(ctx, &DeleteVectorRequest{Namespace: "docs", ID: 2})
+	require.NoError(t, err)
+	_, err = svc.DeleteNamespace(ctx, &DeleteNamespaceRequest{Namespace: "docs"})
+	require.NoError(t, err)
+	require.Empty(t, vectorHomeKeys(t, home), "deleting the namespace leaves no vector key in the home store")
+}
+
+// TestVectorService_CachedSearchRunsTheHomeCheck: once a namespace's index is
+// cached, a search for a tenant its home refuses is refused, as the first
+// search would be.
+func TestVectorService_CachedSearchRunsTheHomeCheck(t *testing.T) {
+	homes := newFakeVectorHomes()
+	svc, _ := newHomedVectorService(t, homes)
+	ctx := tenant.WithTenantID(context.Background(), "acme")
+
+	exerciseVectorNamespace(t, ctx, svc)
+
+	homes.mu.Lock()
+	homes.resolveErr = errors.New("home unavailable")
+	homes.mu.Unlock()
+	search := &SearchSimilarRequest{Namespace: "docs", QueryVector: []float32{1, 0}, K: 1}
+	_, err := svc.SearchSimilar(ctx, search)
+	var homeErr *TenantVectorHomeError
+	require.ErrorAs(t, err, &homeErr, "a cached search for a refused tenant")
+	_, err = svc.SearchByID(ctx, &SearchByIDRequest{Namespace: "docs", ID: 1, K: 1})
+	require.ErrorAs(t, err, &homeErr, "a cached search by ID for a refused tenant")
+}
+
+// TestVectorHome_ReplicaSearchSeesWritesFromAnotherNode: two nodes serve one
+// replicated home; a search on one node, after it cached the namespace's
+// index, sees the vectors the other node wrote and not those it deleted.
+func TestVectorHome_ReplicaSearchSeesWritesFromAnotherNode(t *testing.T) {
+	homes := newFakeVectorHomes()
+	nodeA, _ := newHomedVectorService(t, homes)
+	nodeB, _ := newHomedVectorService(t, homes)
+	ctx := tenant.WithTenantID(context.Background(), "acme")
+
+	_, err := nodeA.CreateNamespace(ctx, &CreateNamespaceRequest{Namespace: "docs", Dimension: 2, DistanceMetric: "cosine"})
+	require.NoError(t, err)
+	_, err = nodeA.UpsertVector(ctx, &UpsertVectorRequest{Namespace: "docs", ID: 1, Vector: []float32{0, 1}})
+	require.NoError(t, err)
+
+	search := &SearchSimilarRequest{Namespace: "docs", QueryVector: []float32{1, 0}, K: 1}
+	res, err := nodeB.SearchSimilar(ctx, search)
+	require.NoError(t, err)
+	require.Len(t, res.Results, 1)
+	require.Equal(t, uint64(1), res.Results[0].ID)
+
+	_, err = nodeA.UpsertVector(ctx, &UpsertVectorRequest{Namespace: "docs", ID: 2, Vector: []float32{1, 0}})
+	require.NoError(t, err)
+	res, err = nodeB.SearchSimilar(ctx, search)
+	require.NoError(t, err)
+	require.Len(t, res.Results, 1)
+	require.Equal(t, uint64(2), res.Results[0].ID, "node B sees the vector node A wrote")
+
+	_, err = nodeA.DeleteVector(ctx, &DeleteVectorRequest{Namespace: "docs", ID: 2})
+	require.NoError(t, err)
+	res, err = nodeB.SearchSimilar(ctx, search)
+	require.NoError(t, err)
+	require.Len(t, res.Results, 1)
+	require.Equal(t, uint64(1), res.Results[0].ID, "node B no longer finds the vector node A deleted")
+
+	_, err = nodeB.UpsertVector(ctx, &UpsertVectorRequest{Namespace: "docs", ID: 3, Vector: []float32{1, 0.1}})
+	require.NoError(t, err)
+	res, err = nodeB.SearchSimilar(ctx, search)
+	require.NoError(t, err)
+	require.Len(t, res.Results, 1)
+	require.Equal(t, uint64(3), res.Results[0].ID, "a node sees its own write")
+	res, err = nodeA.SearchSimilar(ctx, search)
+	require.NoError(t, err)
+	require.Len(t, res.Results, 1)
+	require.Equal(t, uint64(3), res.Results[0].ID, "node A sees the vector node B wrote")
+}
+
+// sharedHome places every tenant in one home store, kv: two services on
+// one sharedHome are two replicas of that tenant's home.
+type sharedHome struct{ kv kvstore.KVStore }
+
+func (h sharedHome) InHome(context.Context, string) (bool, error) { return true, nil }
+
+func (h sharedHome) Resolve(context.Context, string) (kvstore.KVStore, error) { return h.kv, nil }
+
+// vectorReadHookKV runs onVectorRead once, at the first read of a stored
+// vector key of the home's vector view.
+type vectorReadHookKV struct {
+	*kvstoretest.GuardedMemoryStore
+	onVectorRead func()
+}
+
+func (k *vectorReadHookKV) Get(ctx context.Context, key string) ([]byte, error) {
+	if hook := k.onVectorRead; hook != nil && strings.HasPrefix(key, tenantVectorHomePrefix+"v/") {
+		k.onVectorRead = nil
+		hook()
+	}
+	return k.GuardedMemoryStore.Get(ctx, key)
+}
+
+// TestVectorHome_ConcurrentMetadataMergesAcrossReplicasAllSurvive is the
+// Codex P1 at vector.go:3623: merges of one vector's metadata on two
+// replicas of a home store, at once, each keep the other's keys.
+func TestVectorHome_ConcurrentMetadataMergesAcrossReplicasAllSurvive(t *testing.T) {
+	home := sharedHome{kv: kvstoretest.NewGuardedMemoryStore()}
+	nodeA, _ := newHomedVectorService(t, home)
+	nodeB, _ := newHomedVectorService(t, home)
+	ctx := tenant.WithTenantID(context.Background(), "acme")
+
+	_, err := nodeA.CreateNamespace(ctx, &CreateNamespaceRequest{Namespace: "docs", Dimension: 2, DistanceMetric: "cosine"})
+	require.NoError(t, err)
+	_, err = nodeA.UpsertVector(ctx, &UpsertVectorRequest{Namespace: "docs", ID: 1, Vector: []float32{0, 1}, Metadata: map[string]interface{}{"base": "0", "drop": "x"}})
+	require.NoError(t, err)
+
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		node := nodeA
+		if i%2 == 1 {
+			node = nodeB
+		}
+		wg.Add(1)
+		go func(node VectorService, key string) {
+			defer wg.Done()
+			_, err := node.UpdateMetadata(ctx, &UpdateVectorMetadataRequest{
+				Namespace: "docs", ID: 1, MergeMetadata: true,
+				Metadata: map[string]interface{}{key: "1"}, DeleteKeys: []string{"drop"},
+			})
+			assert.NoError(t, err)
+		}(node, fmt.Sprintf("k%d", i))
+	}
+	wg.Wait()
+
+	got, err := nodeB.GetVector(ctx, &GetVectorRequest{Namespace: "docs", ID: 1, IncludeVector: true, IncludeMetadata: true})
+	require.NoError(t, err)
+	require.Len(t, got.Metadata, 17, "base and k0..k15, drop deleted: %v", got.Metadata)
+	require.Equal(t, "0", got.Metadata["base"])
+	for i := 0; i < 16; i++ {
+		require.Equal(t, "1", got.Metadata[fmt.Sprintf("k%d", i)])
+	}
+	require.Equal(t, []float32{0, 1}, got.Vector, "a metadata update keeps the embedding")
+
+	// A replace (no merge) leaves only the request's metadata.
+	_, err = nodeA.UpdateMetadata(ctx, &UpdateVectorMetadataRequest{Namespace: "docs", ID: 1, Metadata: map[string]interface{}{"only": "y"}})
+	require.NoError(t, err)
+	got, err = nodeB.GetVector(ctx, &GetVectorRequest{Namespace: "docs", ID: 1, IncludeVector: true, IncludeMetadata: true})
+	require.NoError(t, err)
+	require.Equal(t, map[string]interface{}{"only": "y"}, got.Metadata)
+
+	_, err = nodeB.UpdateMetadata(ctx, &UpdateVectorMetadataRequest{Namespace: "docs", ID: 9, Metadata: map[string]interface{}{"a": "b"}})
+	require.Error(t, err, "an update of a missing vector is refused")
+}
+
+// TestVectorHome_ConcurrentNamespacePatchesAcrossReplicasAllSurvive proves
+// two services sharing one home that patch disjoint namespace metadata keys
+// at once both keep their key: each CAS attempt merges the patch against
+// the record it guards, not against a copy read before the write.
+func TestVectorHome_ConcurrentNamespacePatchesAcrossReplicasAllSurvive(t *testing.T) {
+	home := sharedHome{kv: kvstoretest.NewGuardedMemoryStore()}
+	nodeA, _ := newHomedVectorService(t, home)
+	nodeB, _ := newHomedVectorService(t, home)
+	ctx := tenant.WithTenantID(context.Background(), "acme")
+
+	_, err := nodeA.CreateNamespace(ctx, &CreateNamespaceRequest{Namespace: "docs", Dimension: 2, DistanceMetric: "cosine"})
+	require.NoError(t, err)
+	_, err = nodeA.UpdateNamespace(ctx, &UpdateNamespaceRequest{Namespace: "docs", Metadata: map[string]interface{}{"base": "0"}})
+	require.NoError(t, err)
+
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		node := nodeA
+		if i%2 == 1 {
+			node = nodeB
+		}
+		wg.Add(1)
+		go func(node VectorService, key string) {
+			defer wg.Done()
+			_, err := node.UpdateNamespace(ctx, &UpdateNamespaceRequest{Namespace: "docs", Metadata: map[string]interface{}{key: "1"}})
+			assert.NoError(t, err)
+		}(node, fmt.Sprintf("k%d", i))
+	}
+	wg.Wait()
+
+	got, err := nodeB.GetNamespaceInfo(ctx, &GetNamespaceInfoRequest{Namespace: "docs"})
+	require.NoError(t, err)
+	require.Len(t, got.Metadata, 17, "base and k0..k15: %v", got.Metadata)
+	require.Equal(t, "0", got.Metadata["base"])
+	for i := 0; i < 16; i++ {
+		require.Equal(t, "1", got.Metadata[fmt.Sprintf("k%d", i)])
+	}
+}
+
+// TestVectorHome_UpsertRacingRecreateIsRefused is the Codex P1 at
+// storage/vector/kv.go:228: node B validates a 2-dimension namespace,
+// node A deletes and re-creates it with 3 dimensions before B commits, and
+// B's 2-dimension vector must not land in the new namespace.
+func TestVectorHome_UpsertRacingRecreateIsRefused(t *testing.T) {
+	mem := kvstoretest.NewGuardedMemoryStore()
+	hook := &vectorReadHookKV{GuardedMemoryStore: mem}
+	nodeA, _ := newHomedVectorService(t, sharedHome{kv: mem})
+	nodeB, _ := newHomedVectorService(t, sharedHome{kv: hook})
+	ctx := tenant.WithTenantID(context.Background(), "acme")
+
+	_, err := nodeA.CreateNamespace(ctx, &CreateNamespaceRequest{Namespace: "docs", Dimension: 2, DistanceMetric: "cosine"})
+	require.NoError(t, err)
+	hook.onVectorRead = func() {
+		_, err := nodeA.DeleteNamespace(ctx, &DeleteNamespaceRequest{Namespace: "docs"})
+		require.NoError(t, err)
+		_, err = nodeA.CreateNamespace(ctx, &CreateNamespaceRequest{Namespace: "docs", Dimension: 3, DistanceMetric: "cosine"})
+		require.NoError(t, err)
+	}
+	_, err = nodeB.UpsertVector(ctx, &UpsertVectorRequest{Namespace: "docs", ID: 1, Vector: []float32{0, 1}})
+	var mismatch *DimensionMismatchError
+	require.ErrorAs(t, err, &mismatch, "the write validated the old incarnation")
+	require.Nil(t, hook.onVectorRead, "the recreate ran between validation and commit")
+
+	_, err = nodeA.GetVector(ctx, &GetVectorRequest{Namespace: "docs", ID: 1, IncludeVector: true, IncludeMetadata: true})
+	require.Error(t, err, "the recreated namespace holds no vector of the old dimension")
+	_, err = nodeB.UpsertVector(ctx, &UpsertVectorRequest{Namespace: "docs", ID: 1, Vector: []float32{0, 1, 2}})
+	require.NoError(t, err, "a write validated against the new incarnation lands")
+}
+
+// TestVectorHome_BatchUpsertRacingRecreateIsRefused is the Codex P1 at
+// kv.go:452: a batch validated against one incarnation of a home-backed
+// namespace must not land in a namespace recreated with another dimension
+// between that validation and the commit.
+func TestVectorHome_BatchUpsertRacingRecreateIsRefused(t *testing.T) {
+	mem := kvstoretest.NewGuardedMemoryStore()
+	hook := &vectorReadHookKV{GuardedMemoryStore: mem}
+	nodeA, _ := newHomedVectorService(t, sharedHome{kv: mem})
+	nodeB, _ := newHomedVectorService(t, sharedHome{kv: hook})
+	ctx := tenant.WithTenantID(context.Background(), "acme")
+
+	_, err := nodeA.CreateNamespace(ctx, &CreateNamespaceRequest{Namespace: "docs", Dimension: 2, DistanceMetric: "cosine"})
+	require.NoError(t, err)
+	hook.onVectorRead = func() {
+		_, err := nodeA.DeleteNamespace(ctx, &DeleteNamespaceRequest{Namespace: "docs"})
+		require.NoError(t, err)
+		_, err = nodeA.CreateNamespace(ctx, &CreateNamespaceRequest{Namespace: "docs", Dimension: 3, DistanceMetric: "cosine"})
+		require.NoError(t, err)
+	}
+	_, err = nodeB.BatchUpsert(ctx, &BatchUpsertRequest{Namespace: "docs", Vectors: []*VectorData{
+		{ID: 1, Vector: []float32{0, 1}},
+		{ID: 2, Vector: []float32{1, 0}},
+	}})
+	var mismatch *DimensionMismatchError
+	require.ErrorAs(t, err, &mismatch, "the batch validated the old incarnation")
+	require.Nil(t, hook.onVectorRead, "the recreate ran between validation and commit")
+
+	for _, id := range []uint64{1, 2} {
+		_, err = nodeA.GetVector(ctx, &GetVectorRequest{Namespace: "docs", ID: id, IncludeVector: true})
+		require.Error(t, err, "the recreated namespace holds no vector of the old dimension")
+	}
+	_, err = nodeB.BatchUpsert(ctx, &BatchUpsertRequest{Namespace: "docs", Vectors: []*VectorData{
+		{ID: 1, Vector: []float32{0, 1, 2}},
+	}})
+	require.NoError(t, err, "a batch validated against the new incarnation lands")
+}
+
+func TestVectorService_PrefixTenantStaysNodeWide(t *testing.T) {
+	homes := newFakeVectorHomes()
+	svc, nodeWide := newHomedVectorService(t, homes)
+
+	exerciseVectorNamespace(t, tenant.WithTenantID(context.Background(), "beta"), svc)
+	exerciseVectorNamespace(t, tenant.WithTenantID(context.Background(), tenantid.System), svc)
+
+	nodeNS, err := nodeWide.ListNamespaces(context.Background())
+	require.NoError(t, err)
+	names := map[string]bool{}
+	for _, ns := range nodeNS {
+		names[ns.Name] = true
+	}
+	require.True(t, names[scopedNamespace("beta", "docs")], "beta keeps its prefix-scoped namespace node-wide")
+	require.True(t, names[scopedNamespace(tenantid.System, "docs")], "the system tenant stays node-wide")
+	require.Nil(t, homes.home("beta"), "a prefix tenant's home is never resolved")
+}
+
+func TestKeyspaceReclaim_IsolatedTenantDropLeavesNoHomeVectorKey(t *testing.T) {
+	homes := newFakeVectorHomes()
+	vecSvc, nodeWide := newHomedVectorService(t, homes)
+	ctx := tenant.WithTenantID(context.Background(), "acme")
+	dropped := tenant.ComposeNamespace("acme", "reports")
+	kept := tenant.ComposeNamespace("acme", "ledger") + "docs"
+	for _, name := range []string{dropped + "docs", dropped + "images", kept} {
+		_, err := vecSvc.CreateNamespace(ctx, &CreateNamespaceRequest{Namespace: name, Dimension: 2, DistanceMetric: "cosine"})
+		require.NoError(t, err)
+		_, err = vecSvc.UpsertVector(ctx, &UpsertVectorRequest{Namespace: name, ID: 1, Vector: []float32{1, 0}})
+		require.NoError(t, err)
+	}
+	svc := NewKeyspaceReclaimService(ReclaimTarget{KV: newMemoryKVSvc(), Vector: vecSvc})
+
+	require.NoError(t, fenceThenReclaim(ctx, svc, "acme", "reports", ""))
+
+	for _, k := range vectorHomeKeys(t, homes.home("acme")) {
+		assert.NotContains(t, k, dropped, "the dropped database left vector key %q in the home store", k)
+	}
+	list, err := vecSvc.ListNamespaces(ctx, &ListNamespacesRequest{})
+	require.NoError(t, err)
+	require.Len(t, list.Namespaces, 1)
+	assert.Equal(t, kept, list.Namespaces[0].Namespace)
+	nodeNS, err := nodeWide.ListNamespaces(context.Background())
+	require.NoError(t, err)
+	assert.Empty(t, nodeNS, "the node-wide store never held the tenant's vectors")
+}
+
+// homeSearchIDs searches namespace docs through svc and returns the result
+// IDs in ascending order.
+func homeSearchIDs(t *testing.T, svc *vectorService, ctx context.Context) []uint64 {
+	t.Helper()
+	res, err := svc.SearchSimilar(ctx, &SearchSimilarRequest{Namespace: "docs", QueryVector: []float32{1, 1}, K: 10})
+	require.NoError(t, err)
+	ids := make([]uint64, 0, len(res.Results))
+	for _, r := range res.Results {
+		ids = append(ids, r.ID)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	return ids
+}
+
+func upsertHomeIDs(t *testing.T, svc *vectorService, ctx context.Context, ids ...uint64) {
+	t.Helper()
+	for _, id := range ids {
+		_, err := svc.UpsertVector(ctx, &UpsertVectorRequest{Namespace: "docs", ID: id, Vector: []float32{float32(id), 1}})
+		require.NoError(t, err)
+	}
+}
+
+// TestVectorService_ReplicaSeesRecreatedHomeNamespace runs two services --
+// two replicas -- over one tenant home store. Replica B caches its index of
+// docs; replica A then deletes docs, recreates it and fills it with other
+// IDs. B must search the new incarnation, not its cached index, whether the
+// recreated namespace's generation count equals the cached one or is lower.
+func TestVectorService_ReplicaSeesRecreatedHomeNamespace(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		before []uint64
+		after  []uint64
+	}{
+		{name: "equal generation", before: []uint64{1, 2}, after: []uint64{10, 11}},
+		{name: "lower generation", before: []uint64{1, 2, 3}, after: []uint64{10}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			homes := &routedHomes{inHome: true, store: kvstoretest.NewGuardedMemoryStore()}
+			_, a := newRoutedStorage(t, homes)
+			_, b := newRoutedStorage(t, homes)
+			ctx := tenant.WithTenantID(context.Background(), "acme")
+
+			_, err := a.CreateNamespace(ctx, &CreateNamespaceRequest{Namespace: "docs", Dimension: 2})
+			require.NoError(t, err)
+			upsertHomeIDs(t, a, ctx, tc.before...)
+			require.Equal(t, tc.before, homeSearchIDs(t, b, ctx), "replica B indexes the first incarnation")
+
+			_, err = a.DeleteNamespace(ctx, &DeleteNamespaceRequest{Namespace: "docs"})
+			require.NoError(t, err)
+			_, err = a.CreateNamespace(ctx, &CreateNamespaceRequest{Namespace: "docs", Dimension: 2})
+			require.NoError(t, err)
+			upsertHomeIDs(t, a, ctx, tc.after...)
+
+			require.Equal(t, tc.after, homeSearchIDs(t, b, ctx),
+				"replica B searches the recreated namespace, not its cached index of the deleted one")
+			require.Equal(t, tc.after, homeSearchIDs(t, a, ctx))
+		})
+	}
+}
+
+var errHomeRead = errors.New("home store read failed")
+
+// failingHome is a guarded home store that fails, while armed, only the Get
+// of a key or the Scan of a prefix containing the named segment; every other
+// call, and every call while disarmed, is the real store's.
+type failingHome struct {
+	*kvstoretest.GuardedMemoryStore
+	mu       sync.Mutex
+	failGet  string
+	failScan string
+}
+
+func (f *failingHome) arm(get, scan string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.failGet, f.failScan = get, scan
+}
+
+func (f *failingHome) Get(ctx context.Context, key string) ([]byte, error) {
+	f.mu.Lock()
+	fail := f.failGet != "" && strings.Contains(key, f.failGet)
+	f.mu.Unlock()
+	if fail {
+		return nil, errHomeRead
+	}
+	return f.GuardedMemoryStore.Get(ctx, key)
+}
+
+func (f *failingHome) Scan(ctx context.Context, prefix string, fn func(key string, value []byte) error) error {
+	f.mu.Lock()
+	fail := f.failScan != "" && strings.Contains(prefix, f.failScan)
+	f.mu.Unlock()
+	if fail {
+		return errHomeRead
+	}
+	return f.GuardedMemoryStore.Scan(ctx, prefix, fn)
+}
+
+func requireHomeReadError(t *testing.T, svc *vectorService, ctx context.Context) {
+	t.Helper()
+	res, err := svc.SearchSimilar(ctx, &SearchSimilarRequest{Namespace: "docs", QueryVector: []float32{1, 1}, K: 10})
+	require.Nil(t, res, "a failed home read is not an empty result")
+	homeErr, ok := errors.AsType[*TenantVectorHomeError](err)
+	require.True(t, ok, "got %v", err)
+	require.Equal(t, "acme", homeErr.TenantID)
+	require.ErrorIs(t, err, errHomeRead)
+}
+
+// TestVectorService_HomeReadFailureFailsTheSearch: a search whose home store
+// read fails after the home resolved -- the generation read, cold or over a
+// cached index, or the vector scan of a rebuild -- returns the tenant's
+// TenantVectorHomeError instead of an empty result, and the same search
+// answers once the store reads again.
+func TestVectorService_HomeReadFailureFailsTheSearch(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		warm      bool
+		get, scan string
+	}{
+		{name: "generation read, cold", get: "/gen/"},
+		{name: "generation read, cached index", warm: true, get: "/gen/"},
+		{name: "vector scan during rebuild", scan: "/v/"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &failingHome{GuardedMemoryStore: kvstoretest.NewGuardedMemoryStore()}
+			homes := &routedHomes{inHome: true, store: store}
+			_, svc := newRoutedStorage(t, homes)
+			ctx := tenant.WithTenantID(context.Background(), "acme")
+			_, err := svc.CreateNamespace(ctx, &CreateNamespaceRequest{Namespace: "docs", Dimension: 2})
+			require.NoError(t, err)
+			upsertHomeIDs(t, svc, ctx, 1, 2)
+			if tc.warm {
+				require.Equal(t, []uint64{1, 2}, homeSearchIDs(t, svc, ctx))
+			} else {
+				_, svc = newRoutedStorage(t, homes)
+			}
+
+			store.arm(tc.get, tc.scan)
+			requireHomeReadError(t, svc, ctx)
+
+			store.arm("", "")
+			require.Equal(t, []uint64{1, 2}, homeSearchIDs(t, svc, ctx), "the healthy home answers")
+		})
+	}
+}
+
+// TestVectorHome_DeleteRacingRebuildKeepsReinsertedVector pauses node A's
+// delete between its storage write and its index step. While it is paused,
+// node B re-inserts the id and node A rebuilds its cached index from the
+// home (which holds the re-inserted vector). The late index step must not
+// remove the re-inserted vector from A's index: A's next search still finds
+// it.
+func TestVectorHome_DeleteRacingRebuildKeepsReinsertedVector(t *testing.T) {
+	homes := newFakeVectorHomes()
+	nodeA, _ := newHomedVectorService(t, homes)
+	nodeB, _ := newHomedVectorService(t, homes)
+	ctx := tenant.WithTenantID(context.Background(), "acme")
+
+	_, err := nodeA.CreateNamespace(ctx, &CreateNamespaceRequest{Namespace: "docs", Dimension: 2, DistanceMetric: "cosine"})
+	require.NoError(t, err)
+	_, err = nodeA.UpsertVector(ctx, &UpsertVectorRequest{Namespace: "docs", ID: 1, Vector: []float32{1, 0}})
+	require.NoError(t, err)
+	_, err = nodeA.UpsertVector(ctx, &UpsertVectorRequest{Namespace: "docs", ID: 2, Vector: []float32{0, 1}})
+	require.NoError(t, err)
+
+	search := &SearchSimilarRequest{Namespace: "docs", QueryVector: []float32{1, 0}, K: 1}
+	res, err := nodeA.SearchSimilar(ctx, search)
+	require.NoError(t, err)
+	require.Len(t, res.Results, 1)
+	require.Equal(t, uint64(1), res.Results[0].ID)
+
+	paused := make(chan struct{})
+	release := make(chan struct{})
+	first := true
+	nodeA.(*vectorService).homeWriteHook = func(string) {
+		if !first {
+			return
+		}
+		first = false
+		close(paused)
+		<-release
+	}
+
+	deleted := make(chan error, 1)
+	go func() {
+		_, derr := nodeA.DeleteVector(ctx, &DeleteVectorRequest{Namespace: "docs", ID: 1})
+		deleted <- derr
+	}()
+	<-paused
+
+	_, err = nodeB.UpsertVector(ctx, &UpsertVectorRequest{Namespace: "docs", ID: 1, Vector: []float32{1, 0}})
+	require.NoError(t, err)
+	res, err = nodeA.SearchSimilar(ctx, search)
+	require.NoError(t, err)
+	require.Len(t, res.Results, 1)
+	require.Equal(t, uint64(1), res.Results[0].ID, "node A's rebuild sees node B's re-insert")
+
+	close(release)
+	require.NoError(t, <-deleted)
+
+	res, err = nodeA.SearchSimilar(ctx, search)
+	require.NoError(t, err)
+	require.Len(t, res.Results, 1)
+	require.Equal(t, uint64(1), res.Results[0].ID, "the late delete step must not drop the re-inserted vector from node A's index")
+}
+
+// TestVectorHome_UpsertRacingRebuildAndRemoteWriteKeepsRemoteVector: node A
+// commits an upsert at generation n+1 and pauses before settling its cached
+// index; a search on A rebuilds at n+1; node B commits another ID at n+2.
+// A's late step must settle at the generation its own write committed
+// (n+1), which the rebuilt index already holds, never at n+2 read later:
+// marking the index n+2 would hide B's vector from every later search.
+func TestVectorHome_UpsertRacingRebuildAndRemoteWriteKeepsRemoteVector(t *testing.T) {
+	homes := newFakeVectorHomes()
+	nodeA, _ := newHomedVectorService(t, homes)
+	nodeB, _ := newHomedVectorService(t, homes)
+	ctx := tenant.WithTenantID(context.Background(), "acme")
+
+	_, err := nodeA.CreateNamespace(ctx, &CreateNamespaceRequest{Namespace: "docs", Dimension: 2, DistanceMetric: "cosine", IndexType: "FLAT"})
+	require.NoError(t, err)
+	_, err = nodeA.UpsertVector(ctx, &UpsertVectorRequest{Namespace: "docs", ID: 1, Vector: []float32{1, 0}})
+	require.NoError(t, err)
+	_, err = nodeA.SearchSimilar(ctx, &SearchSimilarRequest{Namespace: "docs", QueryVector: []float32{1, 0}, K: 1})
+	require.NoError(t, err)
+
+	paused := make(chan struct{})
+	release := make(chan struct{})
+	first := true
+	nodeA.(*vectorService).homeWriteHook = func(string) {
+		if !first {
+			return
+		}
+		first = false
+		close(paused)
+		<-release
+	}
+
+	upserted := make(chan error, 1)
+	go func() {
+		_, uerr := nodeA.UpsertVector(ctx, &UpsertVectorRequest{Namespace: "docs", ID: 2, Vector: []float32{0, 1}})
+		upserted <- uerr
+	}()
+	<-paused
+
+	_, err = nodeA.SearchSimilar(ctx, &SearchSimilarRequest{Namespace: "docs", QueryVector: []float32{0, 1}, K: 1})
+	require.NoError(t, err)
+	_, err = nodeB.UpsertVector(ctx, &UpsertVectorRequest{Namespace: "docs", ID: 3, Vector: []float32{-1, 0}})
+	require.NoError(t, err)
+
+	close(release)
+	require.NoError(t, <-upserted)
+
+	res, err := nodeA.SearchSimilar(ctx, &SearchSimilarRequest{Namespace: "docs", QueryVector: []float32{-1, 0}, K: 1})
+	require.NoError(t, err)
+	require.Len(t, res.Results, 1)
+	require.Equal(t, uint64(3), res.Results[0].ID, "node A's late upsert step must not hide node B's vector from its index")
+}
+
+// commitPauseHomes resolves every tenant through fakeVectorHomes but hands
+// out a store whose first guarded commit pauses until released: the window
+// in which another node sharing the home store writes the same ID.
+type commitPauseHomes struct {
+	*fakeVectorHomes
+	paused  chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (h *commitPauseHomes) Resolve(ctx context.Context, tenantID string) (kvstore.KVStore, error) {
+	kv, err := h.fakeVectorHomes.Resolve(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	return &commitPauseKV{GuardedMemoryStore: kv.(*kvstoretest.GuardedMemoryStore), h: h}, nil
+}
+
+type commitPauseKV struct {
+	*kvstoretest.GuardedMemoryStore
+	h *commitPauseHomes
+}
+
+func (k *commitPauseKV) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+	if k.h.release != nil {
+		k.h.once.Do(func() {
+			close(k.h.paused)
+			<-k.h.release
+		})
+	}
+	return k.GuardedMemoryStore.PutAllIfAllUnchanged(ctx, guards, writes)
+}
+
+// TestUpsertVector_HomeReplicasReportCreatedOnce: node A has read ID 9 as
+// missing and pauses before its guarded commit; node B, sharing the home
+// store, creates 9. A's commit then lands on a stored vector, so A must
+// report a replace: of two replicas' upserts of one new ID exactly one
+// reports Created.
+func TestUpsertVector_HomeReplicasReportCreatedOnce(t *testing.T) {
+	shared := newFakeVectorHomes()
+	homesA := &commitPauseHomes{fakeVectorHomes: shared}
+	nodeA, _ := newHomedVectorService(t, homesA)
+	nodeB, _ := newHomedVectorService(t, shared)
+	ctx := tenant.WithTenantID(context.Background(), "acme")
+
+	_, err := nodeB.CreateNamespace(ctx, &CreateNamespaceRequest{Namespace: "docs", Dimension: 2, DistanceMetric: "cosine", IndexType: "FLAT"})
+	require.NoError(t, err)
+
+	homesA.paused = make(chan struct{})
+	homesA.release = make(chan struct{})
+	type result struct {
+		res *UpsertVectorResponse
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		res, uerr := nodeA.UpsertVector(ctx, &UpsertVectorRequest{Namespace: "docs", ID: 9, Vector: []float32{1, 0}})
+		done <- result{res, uerr}
+	}()
+	<-homesA.paused
+
+	resB, err := nodeB.UpsertVector(ctx, &UpsertVectorRequest{Namespace: "docs", ID: 9, Vector: []float32{0, 1}})
+	require.NoError(t, err)
+	require.True(t, resB.Created, "node B's upsert of the missing ID creates it")
+
+	close(homesA.release)
+	a := <-done
+	require.NoError(t, a.err)
+	require.False(t, a.res.Created, "node A's upsert commits over node B's vector and must report a replace")
+}
+
+// TestUpdateNamespace_HomeReplicaRecreatedAtOtherDimensionIsRefused: node A
+// checks a dimension-2 update against the dimension-2 namespace and pauses
+// before its guarded commit; node B, sharing the home store, deletes the
+// namespace and re-creates it at dimension 3. A's update must be refused
+// with a dimension mismatch, not patch the replacement.
+func TestUpdateNamespace_HomeReplicaRecreatedAtOtherDimensionIsRefused(t *testing.T) {
+	shared := newFakeVectorHomes()
+	homesA := &commitPauseHomes{fakeVectorHomes: shared}
+	nodeA, _ := newHomedVectorService(t, homesA)
+	nodeB, _ := newHomedVectorService(t, shared)
+	ctx := tenant.WithTenantID(context.Background(), "acme")
+
+	_, err := nodeB.CreateNamespace(ctx, &CreateNamespaceRequest{Namespace: "docs", Dimension: 2, DistanceMetric: "cosine", IndexType: "FLAT"})
+	require.NoError(t, err)
+
+	homesA.paused = make(chan struct{})
+	homesA.release = make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		_, uerr := nodeA.UpdateNamespace(ctx, &UpdateNamespaceRequest{
+			Namespace: "docs",
+			Dimension: 2,
+			Metadata:  map[string]interface{}{"owner": "a"},
+		})
+		done <- uerr
+	}()
+	<-homesA.paused
+
+	_, err = nodeB.DeleteNamespace(ctx, &DeleteNamespaceRequest{Namespace: "docs"})
+	require.NoError(t, err)
+	_, err = nodeB.CreateNamespace(ctx, &CreateNamespaceRequest{Namespace: "docs", Dimension: 3, DistanceMetric: "cosine", IndexType: "FLAT"})
+	require.NoError(t, err)
+
+	close(homesA.release)
+	uerr := <-done
+	var mismatch *DimensionMismatchError
+	require.ErrorAs(t, uerr, &mismatch, "the dimension-2 update must not patch the dimension-3 replacement")
+	require.Equal(t, 3, mismatch.Expected)
+	require.Equal(t, 2, mismatch.Actual)
+
+	info, err := nodeB.GetNamespaceInfo(ctx, &GetNamespaceInfoRequest{Namespace: "docs"})
+	require.NoError(t, err)
+	require.NotContains(t, info.Metadata, "owner", "the refused update left the replacement untouched")
+}
+
+// failDeleteHomes resolves every tenant through fakeVectorHomes but fails
+// the home store's single-key deletes while failing is set, as a sweep that
+// times out part-way does.
+type failDeleteHomes struct {
+	*fakeVectorHomes
+	failing atomic.Bool
+}
+
+func (h *failDeleteHomes) Resolve(ctx context.Context, tenantID string) (kvstore.KVStore, error) {
+	kv, err := h.fakeVectorHomes.Resolve(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	return &failDeleteKV{GuardedMemoryStore: kv.(*kvstoretest.GuardedMemoryStore), h: h}, nil
+}
+
+type failDeleteKV struct {
+	*kvstoretest.GuardedMemoryStore
+	h *failDeleteHomes
+}
+
+func (k *failDeleteKV) Delete(ctx context.Context, key string) error {
+	if k.h.failing.Load() {
+		return context.DeadlineExceeded
+	}
+	return k.GuardedMemoryStore.Delete(ctx, key)
+}
+
+// TestReclaimVectorNamespaces_RetriedDropFinishesAFailedHomeSweep: a DROP
+// retires a home-backed namespace but its vector sweep fails, so the
+// namespace leaves the registry with its vectors still stored. The
+// reclaimer's retry must finish the sweep: ListNamespaces no longer lists
+// the namespace, and a retry that only walked the listing would succeed
+// with the embeddings and the retired record left in the tenant home.
+func TestReclaimVectorNamespaces_RetriedDropFinishesAFailedHomeSweep(t *testing.T) {
+	shared := newFakeVectorHomes()
+	homes := &failDeleteHomes{fakeVectorHomes: shared}
+	svc, _ := newHomedVectorService(t, homes)
+	ctx := tenant.WithTenantID(context.Background(), "acme")
+	dbNS := tenant.ComposeNamespace("acme", "reports")
+	name := dbNS + "docs"
+
+	_, err := svc.CreateNamespace(ctx, &CreateNamespaceRequest{Namespace: name, Dimension: 2, DistanceMetric: "cosine", IndexType: "FLAT"})
+	require.NoError(t, err)
+	for id := uint64(1); id <= 3; id++ {
+		_, err = svc.UpsertVector(ctx, &UpsertVectorRequest{Namespace: name, ID: id, Vector: []float32{1, float32(id)}})
+		require.NoError(t, err)
+	}
+	home := shared.home("acme")
+	before, err := home.List(ctx, "")
+	require.NoError(t, err)
+	require.NotEmpty(t, before)
+
+	homes.failing.Store(true)
+	err = reclaimVectorNamespaces(ctx, svc, dbNS, nil)
+	require.Error(t, err, "the first drop's sweep fails part-way")
+	homes.failing.Store(false)
+
+	listed, err := svc.ListNamespaces(ctx, &ListNamespacesRequest{})
+	require.NoError(t, err)
+	require.Empty(t, listed.Namespaces, "the retired namespace is no longer listed")
+
+	require.NoError(t, reclaimVectorNamespaces(ctx, svc, dbNS, nil), "the retried drop")
+	left, err := home.List(ctx, "")
+	require.NoError(t, err)
+	require.Empty(t, left, "the retried drop leaves no vector, record or retired marker in the home")
 }

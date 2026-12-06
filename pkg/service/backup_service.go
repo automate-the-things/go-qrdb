@@ -435,6 +435,11 @@ type BackupService struct {
 	softwareProviderMu  sync.Mutex
 	softwareProvider    *keywrap.SoftwareProvider
 	softwareProviderErr error
+
+	// strictShards names the strict tenants' shards CreateBackup never
+	// reads (WithStrictShardResolver, or SetStrictShardResolver under mu).
+	// Nil: every platform backup is refused (StrictShardResolverMissingError).
+	strictShards StrictShardResolver
 }
 
 // Compile-time interface assertion.
@@ -507,6 +512,76 @@ func WithKeyDir(dir string) BackupServiceOption {
 	return func(s *BackupService) {
 		s.keyDir = dir
 	}
+}
+
+// WithStrictShardResolver sets the resolver naming the strict tenants'
+// shards: CreateBackup leaves them out of a platform backup, and refuses one
+// that names them, because a strict tenant's data is backed up only under
+// the tenant's own key (DS-11434). Production composes
+// NewPlacementStrictShards.
+func WithStrictShardResolver(r StrictShardResolver) BackupServiceOption {
+	return func(s *BackupService) {
+		s.strictShards = r
+	}
+}
+
+// SetStrictShardResolver sets the strict-shard resolver after
+// construction, for a composer whose placement table and tenant service
+// are built after the backup service (lifecycle.BuildServices).
+func (s *BackupService) SetStrictShardResolver(r StrictShardResolver) {
+	s.mu.Lock()
+	s.strictShards = r
+	s.mu.Unlock()
+}
+
+// StrictShardResolverMissingError refuses a platform backup on a
+// BackupService that has no StrictShardResolver: it cannot tell a strict
+// tenant's shards from the others, so it reads none (DS-11434, #1576).
+type StrictShardResolverMissingError struct{}
+
+// Error returns a human-readable description.
+func (e *StrictShardResolverMissingError) Error() string {
+	return "service: backup service has no strict shard resolver; a platform backup is refused"
+}
+
+// platformShards returns the shards a platform backup reads: requested, or
+// every shard the provider lists when none is named. A strict tenant's shard
+// is never among them (DS-11434): listed, it is left out; named, the backup
+// is refused with *StrictTenantShardBackupError. The strict set is read
+// before any shard is, and a failure to read it refuses the backup. A
+// service with no resolver cannot tell which shards are strict, so it
+// refuses every platform backup (*StrictShardResolverMissingError): fail
+// closed, never an unfiltered read.
+func (s *BackupService) platformShards(ctx context.Context, requested []uint64) ([]uint64, error) {
+	s.mu.RLock()
+	resolver := s.strictShards
+	s.mu.RUnlock()
+	if resolver == nil {
+		return nil, &StrictShardResolverMissingError{}
+	}
+	strict, err := resolver.StrictTenantShards(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(requested) > 0 {
+		for _, shardID := range requested {
+			if owner, ok := strict[shardID]; ok {
+				return nil, &StrictTenantShardBackupError{ShardID: shardID, Tenant: owner}
+			}
+		}
+		return append([]uint64(nil), requested...), nil
+	}
+	available, err := s.provider.AvailableShards(ctx)
+	if err != nil {
+		return nil, err
+	}
+	shardIDs := make([]uint64, 0, len(available))
+	for _, shardID := range available {
+		if _, ok := strict[shardID]; !ok {
+			shardIDs = append(shardIDs, shardID)
+		}
+	}
+	return shardIDs, nil
 }
 
 // SetAuditLogger attaches (or replaces) the compliance audit logger after
@@ -1088,17 +1163,13 @@ func (s *BackupService) CreateBackup(ctx context.Context, opts BackupOptions) (r
 	}
 
 	// Determine which shards to back up.
-	shardIDs := opts.ShardIDs
-	if len(shardIDs) == 0 {
-		available, err := s.provider.AvailableShards(ctx)
-		if err != nil {
-			info.Status = BackupStatusFailed
-			info.ErrorMessage = err.Error()
-			info.Duration = time.Since(start)
-			s.storeBackup(id, &backupEntry{info: info})
-			return &info, &BackupCreateError{Err: err}
-		}
-		shardIDs = available
+	shardIDs, err := s.platformShards(ctx, opts.ShardIDs)
+	if err != nil {
+		info.Status = BackupStatusFailed
+		info.ErrorMessage = err.Error()
+		info.Duration = time.Since(start)
+		s.storeBackup(id, &backupEntry{info: info})
+		return &info, &BackupCreateError{Err: err}
 	}
 
 	// Sort shard IDs for deterministic checksum computation.
