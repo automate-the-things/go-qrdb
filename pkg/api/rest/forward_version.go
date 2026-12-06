@@ -1,6 +1,7 @@
 package rest
 
 import (
+	"errors"
 	"log/slog"
 	"net/http"
 
@@ -83,7 +84,8 @@ func checkForwardVersions(r *http.Request) error {
 // writeForwardVersionRefusal answers a refused forward: 426 for a wire
 // version, 409 for a release gap.
 func writeForwardVersionRefusal(w http.ResponseWriter, err error) {
-	if _, ok := err.(*clusterkeys.WireVersionError); ok {
+	var wireErr *clusterkeys.WireVersionError
+	if errors.As(err, &wireErr) {
 		w.Header().Set("Upgrade", forward.WireVersion)
 		writeErrorJSON(w, http.StatusUpgradeRequired, err)
 		return
