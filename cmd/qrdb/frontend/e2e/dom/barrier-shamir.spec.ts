@@ -291,12 +291,38 @@ test("shamir: Seal Manager generates, reports and deletes the recovery key", asy
   expect(deletes).toHaveLength(0);
   await expect(status).toContainText("A recovery key exists");
 
+  // A status read still in flight when the deletion starts must not undo
+  // it: hold a refresh's (has_keys=true) answer until the delete is done.
+  let release!: () => void;
+  const held = new Promise<void>((r) => (release = r));
+  let fetched!: () => void;
+  const staleFetched = new Promise<void>((r) => (fetched = r));
+  await page.route(
+    `**${RECOVERY_PATH}/status`,
+    async (route) => {
+      const stale = await route.fetch();
+      fetched();
+      await held;
+      await route.fulfill({ response: stale });
+    },
+    { times: 1 },
+  );
+  const staleResp = page.waitForResponse(isRecoveryStatusGET);
+  await page.getByTestId("recovery-key-refresh-btn").click();
+  await staleFetched;
+
   // Confirming deletes it, with the SO PIN deletion requires.
   await page.getByTestId("recovery-key-delete-so-pin-input").fill(SO_PIN);
   await page.getByTestId("recovery-key-delete-btn").click();
   const deleted = page.waitForResponse((r) => r.request().method() === "DELETE" && r.url().endsWith(RECOVERY_PATH));
   await page.getByRole("dialog").getByRole("button", { name: "Delete Recovery Key" }).click();
   expect((await deleted).ok()).toBe(true);
+  await expect(status).toContainText("No recovery key");
+
+  release();
+  expect(((await (await staleResp).json()) as { has_keys: boolean }).has_keys).toBe(true);
+  // Give the page time to (wrongly) apply the stale answer, then check it did not.
+  await page.waitForTimeout(500);
   await expect(status).toContainText("No recovery key");
 
   // The server no longer holds the key, and the page agrees.

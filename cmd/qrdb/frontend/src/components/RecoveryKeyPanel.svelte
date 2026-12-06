@@ -62,16 +62,32 @@
   let deletePin = $state("");
   let deleteError = $state("");
 
+  // statusSeq numbers status reads. A mutation bumps it when it starts, so a
+  // read that was in flight then cannot overwrite what the mutation set: an
+  // old "has keys" answer must never undo a deletion (or a generation).
+  let statusSeq = 0;
+  const mutating = $derived(generating || deleting);
+
+  function invalidateStatusReads() {
+    statusSeq++;
+    loading = false;
+  }
+
   async function refresh() {
+    if (mutating) return;
+    const seq = ++statusSeq;
     loading = true;
     statusError = "";
     try {
-      hasKeys = (await client.seal.recoveryStatus()).hasKeys;
+      const status = await client.seal.recoveryStatus();
+      if (seq !== statusSeq) return;
+      hasKeys = status.hasKeys;
     } catch (err) {
+      if (seq !== statusSeq) return;
       hasKeys = null;
       statusError = recoveryErrorMessage("Reading the recovery key status", err);
     } finally {
-      loading = false;
+      if (seq === statusSeq) loading = false;
     }
   }
 
@@ -83,6 +99,7 @@
       return;
     }
     generating = true;
+    invalidateStatusReads();
     try {
       generated = await client.seal.generateRecoveryKeys({
         threshold,
@@ -102,6 +119,7 @@
   async function doDelete() {
     confirmDelete = false;
     deleting = true;
+    invalidateStatusReads();
     deleteError = "";
     try {
       await client.seal.deleteRecoveryKeys(deletePin);
@@ -129,7 +147,7 @@
       type="button"
       class="btn btn-ghost btn-xs"
       onclick={refresh}
-      disabled={loading}
+      disabled={loading || mutating}
       data-testid="recovery-key-refresh-btn"
       aria-label="Refresh recovery key status"
     >
