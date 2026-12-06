@@ -1207,7 +1207,18 @@ func selection(src StandaloneUnitSource, withKeys bool) (scan [][]byte, keep fun
 		if src.StoreKey != nil {
 			key, ok = src.StoreKey(stored)
 		}
-		return !ok || !hasAnyKeyPrefix(key, src.Exclude)
+		if !ok {
+			return true
+		}
+		// A lease binding's table key carries the key it binds: one bound
+		// to a key another unit carries is that unit's, so its key name
+		// never sits under this unit's envelope (a strict tenant's own).
+		if src.LeaseTable {
+			if bound, isBinding := lease.BoundKey(key); isBinding {
+				key = bound
+			}
+		}
+		return !hasAnyKeyPrefix(key, src.Exclude)
 	}
 }
 

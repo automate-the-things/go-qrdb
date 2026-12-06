@@ -123,6 +123,15 @@ func bindingKey(key []byte) []byte {
 	return append(k, key...)
 }
 
+// BoundKey returns the key a binding record's table key k binds, and false
+// for any other key.
+func BoundKey(k []byte) ([]byte, bool) {
+	if !bytes.HasPrefix(k, []byte(bindingPrefix)) {
+		return nil, false
+	}
+	return k[len(bindingPrefix):], true
+}
+
 // encodeInt64 encodes v as 8 big-endian bytes.
 func encodeInt64(v int64) []byte {
 	return binary.BigEndian.AppendUint64(make([]byte, 0, int64Size), uint64(v))
