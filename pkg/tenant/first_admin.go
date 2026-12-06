@@ -63,10 +63,21 @@ func FirstAdminExempt(ctx context.Context, id string) bool {
 	return isInternalCall(ctx) && reservedTenantIDReason(id) != nil
 }
 
+// requireFirstAdmin refuses a create of id that names no first-admin binder,
+// unless FirstAdminExempt holds. It runs before the reserved-id check, the
+// undo gate and any provisioning, so a refused create writes nothing.
+func requireFirstAdmin(ctx context.Context, id string, binder FirstAdminBinder) error {
+	if binder != nil || FirstAdminExempt(ctx, id) {
+		return nil
+	}
+	return &FirstAdminRequiredError{TenantID: id}
+}
+
 // bindFirstAdmin runs binder for the committed tenant info. On a binder
 // error it undoes the create through undo, on a context detached from the
 // caller's deadline and bounded by firstAdminUndoTimeout, and returns a
-// *FirstAdminBindError carrying both errors. A nil binder binds nothing.
+// *FirstAdminBindError carrying both errors. A nil binder binds nothing:
+// requireFirstAdmin already refused the create unless it is exempt.
 func bindFirstAdmin(ctx context.Context, logger *slog.Logger, binder FirstAdminBinder, info *TenantInfo, undo func(context.Context, string) error) error {
 	if binder == nil {
 		return nil

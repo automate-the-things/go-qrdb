@@ -161,7 +161,8 @@ type createTenantConfig struct {
 	isolationPolicy TenantIsolationPolicy
 
 	// firstAdmin binds the new tenant's first Admin principal once the
-	// record has committed (WithFirstAdmin); nil binds nothing.
+	// record has committed (WithFirstAdmin). CreateTenant refuses a create
+	// with none unless FirstAdminExempt holds (requireFirstAdmin).
 	firstAdmin FirstAdminBinder
 }
 
@@ -937,6 +938,9 @@ func (s *TenantService) CreateTenant(ctx context.Context, id, name string, isola
 	}
 	if name == "" {
 		return nil, ErrEmptyTenantName
+	}
+	if err := requireFirstAdmin(ctx, id, cfg.firstAdmin); err != nil {
+		return nil, err
 	}
 	if err := validateReservedTenantID(ctx, id); err != nil {
 		return nil, err

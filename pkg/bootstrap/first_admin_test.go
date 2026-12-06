@@ -9,6 +9,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantadmin"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 )
@@ -282,5 +283,52 @@ func TestProvisionTenant_ExistingTenantConverges(t *testing.T) {
 	}
 	if _, err := tenants.GetTenant(ctx, "acme"); err != nil {
 		t.Errorf("GetTenant after the refused exclusive run: %v", err)
+	}
+}
+
+// binderIgnoringTenants commits the record and never runs the binder its
+// caller passed: a Dependencies.Tenants that does not honour
+// tenant.WithFirstAdmin.
+type binderIgnoringTenants struct {
+	*watchedTenants
+}
+
+func (b *binderIgnoringTenants) CreateTenant(ctx context.Context, id, name string, isolation tenant.IsolationType, _ ...tenant.CreateTenantOption) (*tenant.TenantInfo, error) {
+	return b.watchedTenants.CreateTenant(ctx, id, name, isolation, tenanttest.FirstAdmin())
+}
+
+// TestProvisionTenant_TenantsIgnoringBinderRefusedAndUndone proves there is
+// no path that binds the admin after the create: a Tenants that commits the
+// record without running the binder is refused, and the record is undone.
+func TestProvisionTenant_TenantsIgnoringBinderRefusedAndUndone(t *testing.T) {
+	ctx := context.Background()
+	tenants := &binderIgnoringTenants{watchedTenants: newWatchedTenants(t)}
+	users := &fakeUsers{}
+
+	_, err := ProvisionTenant(ctx, TenantProvisionConfig{AdminUsername: "admin",
+		TenantID:    "acme",
+		Isolation:   tenant.IsolationPrefix,
+		AdminCSRPEM: validAdminCSR(t),
+	}, Dependencies{
+		Tenants: tenants, Users: users, Roles: &fakeRoles{},
+		Signer: &fakeSigner{cert: realCertPEM(t)}, Binder: &fakeBinder{},
+		Logger: discardLogger(), TrustDomain: onboardingTrustDomain,
+	})
+	var undone *ProvisioningUndoneError
+	if !errors.As(err, &undone) {
+		t.Fatalf("ProvisionTenant = %v, want *ProvisioningUndoneError", err)
+	}
+	var seam *MissingProvisioningSeamError
+	if !errors.As(err, &seam) {
+		t.Errorf("ProvisionTenant = %v, want it to wrap *MissingProvisioningSeamError", err)
+	}
+	if len(undone.UndoFailures) != 0 {
+		t.Errorf("UndoFailures = %v, want none", undone.UndoFailures)
+	}
+	if len(users.createCalls) != 0 {
+		t.Errorf("users created = %d, want none: the admin is never bound after the create", len(users.createCalls))
+	}
+	if _, err := tenants.GetTenant(ctx, "acme"); !errors.Is(err, tenant.ErrTenantNotFound) {
+		t.Errorf("GetTenant after the refused provisioning = %v, want ErrTenantNotFound", err)
 	}
 }

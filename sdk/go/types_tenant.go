@@ -103,6 +103,31 @@ const (
 // option type without importing pkg/tenant directly.
 type CreateTenantOption = tenant.CreateTenantOption
 
+// FirstAdminBinder binds a new tenant's first admin inside CreateTenant:
+// CreateTenant runs it after the commit and undoes the create when it
+// fails. (Aliases pkg/tenant.FirstAdminBinder.)
+type FirstAdminBinder = tenant.FirstAdminBinder
+
+// FirstAdminBinderFunc adapts a function to FirstAdminBinder. (Aliases
+// pkg/tenant.FirstAdminBinderFunc.)
+type FirstAdminBinderFunc = tenant.FirstAdminBinderFunc
+
+// FirstAdminRequiredError is CreateTenant's refusal of a create that names
+// no first admin. (Aliases pkg/tenant.FirstAdminRequiredError.)
+type FirstAdminRequiredError = tenant.FirstAdminRequiredError
+
+// FirstAdminBindError is CreateTenant's error when the first-admin binder
+// failed; the create was undone. (Aliases pkg/tenant.FirstAdminBindError.)
+type FirstAdminBindError = tenant.FirstAdminBindError
+
+// WithFirstAdmin names the binder CreateTenant runs to bind the new
+// tenant's first admin. Every CreateTenant needs one, except the internal
+// create of a reserved tenant (the system tenant at first boot). (Wraps
+// pkg/tenant.WithFirstAdmin.)
+func WithFirstAdmin(b FirstAdminBinder) CreateTenantOption {
+	return tenant.WithFirstAdmin(b)
+}
+
 // TenantIsolationBarrier is the per-tenant barrier isolation mode. (Aliases
 // pkg/tenant.IsolationBarrier.)
 const TenantIsolationBarrier = tenant.IsolationBarrier

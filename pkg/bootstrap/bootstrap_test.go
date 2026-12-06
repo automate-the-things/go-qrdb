@@ -42,6 +42,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	pebblestore "github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantadmin"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
@@ -173,7 +174,7 @@ type createTenantCall struct {
 	isolationType tenant.IsolationType
 }
 
-func (f *fakeTenants) CreateTenant(_ context.Context, id, name string, isolationType tenant.IsolationType, _ ...tenant.CreateTenantOption) (*tenant.TenantInfo, error) {
+func (f *fakeTenants) CreateTenant(ctx context.Context, id, name string, isolationType tenant.IsolationType, opts ...tenant.CreateTenantOption) (*tenant.TenantInfo, error) {
 	f.createCalls = append(f.createCalls, createTenantCall{id: id, name: name, isolationType: isolationType})
 	if f.createAlreadyErr {
 		return nil, tenant.ErrTenantAlreadyExists
@@ -181,7 +182,8 @@ func (f *fakeTenants) CreateTenant(_ context.Context, id, name string, isolation
 	if f.createErr != nil {
 		return nil, f.createErr
 	}
-	return &tenant.TenantInfo{ID: id, Name: name, IsolationType: isolationType, BarrierAutoUnseal: f.autoUnseal}, nil
+	info := &tenant.TenantInfo{ID: id, Name: name, IsolationType: isolationType, BarrierAutoUnseal: f.autoUnseal}
+	return tenanttest.Bind(ctx, info, f.UndoCreateTenant, opts...)
 }
 
 type fakeUsers struct {

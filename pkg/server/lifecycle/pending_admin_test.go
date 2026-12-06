@@ -36,6 +36,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/sealtest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantadmin"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 )
@@ -372,7 +373,7 @@ func tenantServiceWithHook(t *testing.T, n *Node, tenantID string) *tenant.Tenan
 	if err != nil {
 		t.Fatalf("NewTenantService: %v", err)
 	}
-	if _, err := svc.CreateTenant(ctx, tenantID, tenantID, ""); err != nil {
+	if _, err := svc.CreateTenant(ctx, tenantID, tenantID, "", tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	return svc

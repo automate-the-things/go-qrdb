@@ -27,6 +27,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/sealtest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 )
 
 // reattachTestLogger returns a logger that discards all output, used to keep
@@ -91,10 +92,10 @@ func TestReattachVolumeTenants_AutoBuildsHost_SelfStaysSealed(t *testing.T) {
 	svc, reg := newReattachFixture(t)
 	ctx := context.Background()
 
-	if _, err := svc.CreateTenant(ctx, "vauto", "Auto", tenant.IsolationVolume, tenant.WithBarrierAutoUnseal(true)); err != nil {
+	if _, err := svc.CreateTenant(ctx, "vauto", "Auto", tenant.IsolationVolume, tenant.WithBarrierAutoUnseal(true), tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant(auto): %v", err)
 	}
-	if _, err := svc.CreateTenant(ctx, "vself", "Self", tenant.IsolationVolume); err != nil {
+	if _, err := svc.CreateTenant(ctx, "vself", "Self", tenant.IsolationVolume, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant(self): %v", err)
 	}
 

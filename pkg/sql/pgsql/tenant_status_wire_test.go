@@ -31,6 +31,7 @@ import (
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 )
 
 // A PostgreSQL connection opened while its tenant was active is refused on
@@ -112,7 +113,7 @@ func pgTenantServer(t *testing.T) (tenant.TenantServicer, func() (*pgx.Conn, con
 	if err != nil {
 		t.Fatalf("NewKVTenantService: %v", err)
 	}
-	if _, err := tenants.CreateTenant(context.Background(), "acme", "acme", tenant.IsolationPrefix); err != nil {
+	if _, err := tenants.CreateTenant(context.Background(), "acme", "acme", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	serverTLS, clientTLS := pgMTLS(t)

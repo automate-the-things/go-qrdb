@@ -112,6 +112,13 @@ already holds the key for:
 The response carries the admin's certificate and its SPKI thumbprint — never a
 private key, because none was ever made on the server.
 
+The rule holds below the API too. `TenantServicer.CreateTenant` takes the
+admin steps as a first-admin binder (`tenant.WithFirstAdmin`), runs it once
+the record commits, and undoes the create if it fails. A create that names no
+binder is refused with `FirstAdminRequiredError` before anything is written,
+on every isolation, standalone and raft. The one exempt create is the
+node's internal create of a reserved tenant: the system tenant at first boot.
+
 What happens next depends on where the tenant keeps its identity records
 (`tenant.IAMBehindTenantBarrier`):
 

@@ -767,19 +767,12 @@ func ProvisionTenant(ctx context.Context, cfg TenantProvisionConfig, deps Depend
 			return nil, &MissingProvisioningSeamError{Seam: "Dependencies.Users with DeleteUser, to undo an exclusive provisioning"}
 		}
 	}
-	// binding is set while the admin steps run as the first-admin binder of
-	// a fresh create: a failure is then returned as is, and the binder
-	// undoes the credentials before CreateTenant undoes the record.
-	var binding bool
+	// A step failure is returned as is. On a fresh create the steps run as
+	// the first-admin binder, which undoes the credentials before
+	// CreateTenant undoes the record; on an existing tenant (never
+	// exclusive) the steps converge on a re-run and nothing is undone.
 	fail := func(cause error) (*TenantProvisionResult, error) {
-		if binding || !cfg.Exclusive || len(undo.steps) == 0 {
-			return nil, cause
-		}
-		return nil, &ProvisioningUndoneError{
-			TenantID:     cfg.TenantID,
-			Cause:        cause,
-			UndoFailures: undo.run(ctx, deps.Logger, cfg.TenantID),
-		}
+		return nil, cause
 	}
 
 	// Steps 1a to 5 bind the tenant's first admin. On a fresh create they run
@@ -787,7 +780,6 @@ func ProvisionTenant(ctx context.Context, cfg TenantProvisionConfig, deps Depend
 	// undoes the credentials and then the record. On an existing tenant
 	// they run directly and converge.
 	steps := func(ctx context.Context, createdInfo *tenant.TenantInfo) (*TenantProvisionResult, error) {
-
 		// Step 1a: an isolated tenant's home store, before the first record that
 		// lives in it. EnsureHome is idempotent, so a re-run against an existing
 		// tenant converges rather than failing.
@@ -944,9 +936,7 @@ func ProvisionTenant(ctx context.Context, cfg TenantProvisionConfig, deps Depend
 		deps.Logger.Info("bootstrap: tenant record created",
 			slog.String("tenant", cfg.TenantID),
 			slog.String("isolation", string(isolation)))
-		binding = true
 		result, err := steps(ctx, info)
-		binding = false
 		if err != nil {
 			// The credentials go first: CreateTenant undoes the record
 			// once this returns.
@@ -958,7 +948,7 @@ func ProvisionTenant(ctx context.Context, cfg TenantProvisionConfig, deps Depend
 		return nil
 	})
 	createOpts := append(slices.Clip(cfg.CreateOptions), tenant.WithFirstAdmin(binder))
-	info, err := deps.Tenants.CreateTenant(ctx, cfg.TenantID, displayName, isolation, createOpts...)
+	_, err = deps.Tenants.CreateTenant(ctx, cfg.TenantID, displayName, isolation, createOpts...)
 	var bindErr *tenant.FirstAdminBindError
 	switch {
 	case errors.As(err, &bindErr):
@@ -979,22 +969,26 @@ func ProvisionTenant(ctx context.Context, cfg TenantProvisionConfig, deps Depend
 	}
 
 	// Tenants committed the record without running the binder: it does not
-	// honour tenant.WithFirstAdmin. The steps run after the create, and an
-	// exclusive provisioning undoes the record itself on a failure.
-	deps.Logger.Info("bootstrap: tenant record created",
-		slog.String("tenant", cfg.TenantID),
-		slog.String("isolation", string(isolation)))
-	undo.push("undo tenant create", func(ctx context.Context) error {
-		// The seam was required up front when Exclusive; this is the same
-		// check, not a new one.
-		u, ok := deps.Tenants.(tenantUndoer)
-		if !ok {
-			return &MissingProvisioningSeamError{Seam: "Tenants.UndoCreateTenant"}
+	// honour tenant.WithFirstAdmin, and the tenant has no admin. The record
+	// is undone and the seam refused; there is no path that binds the admin
+	// after the create.
+	cause := &MissingProvisioningSeamError{Seam: "Dependencies.Tenants that runs the tenant.WithFirstAdmin binder"}
+	var undoFailures []error
+	if u, ok := deps.Tenants.(tenantUndoer); ok {
+		undoCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), unboundCreateUndoTimeout)
+		defer cancel()
+		if err := u.UndoCreateTenant(undoCtx, cfg.TenantID); err != nil {
+			undoFailures = append(undoFailures, &UndoStepError{Step: "undo tenant create", Cause: err})
 		}
-		return u.UndoCreateTenant(ctx, cfg.TenantID)
-	})
-	return steps(ctx, info)
+	} else {
+		undoFailures = append(undoFailures, &UndoStepError{Step: "undo tenant create", Cause: &MissingProvisioningSeamError{Seam: "Tenants.UndoCreateTenant"}})
+	}
+	return nil, &ProvisioningUndoneError{TenantID: cfg.TenantID, Cause: cause, UndoFailures: undoFailures}
 }
+
+// unboundCreateUndoTimeout bounds the undo of a tenant record a
+// Dependencies.Tenants committed without running the first-admin binder.
+const unboundCreateUndoTimeout = 30 * time.Second
 
 // provisionPendingAdmin finishes cert-mode provisioning of a tenant whose
 // identity records are behind its own barrier: the admin's certificate is

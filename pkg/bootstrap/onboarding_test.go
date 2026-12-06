@@ -44,6 +44,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantadmin"
 	"github.com/jeremyhahn/go-qrdb/pkg/trustanchor"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
@@ -234,9 +235,9 @@ type tenantCreatorOnly struct {
 	createCalls []createTenantCall
 }
 
-func (t *tenantCreatorOnly) CreateTenant(_ context.Context, id, name string, isolationType tenant.IsolationType, _ ...tenant.CreateTenantOption) (*tenant.TenantInfo, error) {
+func (t *tenantCreatorOnly) CreateTenant(ctx context.Context, id, name string, isolationType tenant.IsolationType, opts ...tenant.CreateTenantOption) (*tenant.TenantInfo, error) {
 	t.createCalls = append(t.createCalls, createTenantCall{id: id, name: name, isolationType: isolationType})
-	return &tenant.TenantInfo{ID: id, Name: name, IsolationType: isolationType}, nil
+	return tenanttest.Bind(ctx, &tenant.TenantInfo{ID: id, Name: name, IsolationType: isolationType}, nil, opts...)
 }
 
 // userCreatorOnly is a firstboot.UserCreator with no delete capability, for

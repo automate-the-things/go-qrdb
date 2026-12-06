@@ -122,7 +122,7 @@ func TestRecordWrites_StoreWithoutSwapRefused(t *testing.T) {
 	ctx := context.Background()
 	unguarded := unguardedSealStore{seal.NewMemoryBackend()}
 	unguardedSvc, _ := newTestServiceWithStore(t, unguarded)
-	if _, err := unguardedSvc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix); err != nil {
+	if _, err := unguardedSvc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	kvInner := newMemKVStore()
@@ -130,7 +130,7 @@ func TestRecordWrites_StoreWithoutSwapRefused(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewKVTenantService: %v", err)
 	}
-	if _, err := kvSvc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix); err != nil {
+	if _, err := kvSvc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	services := map[string]TenantServicer{

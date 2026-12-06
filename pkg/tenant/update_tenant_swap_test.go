@@ -96,7 +96,7 @@ func racedServices(t *testing.T) map[string]racedService {
 		svc  TenantServicer
 		race *recordRace
 	}{"barrier": {barrierSvc, &sealStore.race}, "kv": {kvSvc, &kvStore.race}} {
-		if _, err := c.svc.CreateTenant(context.Background(), "acme", "Acme", IsolationPrefix); err != nil {
+		if _, err := c.svc.CreateTenant(context.Background(), "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
 			t.Fatalf("%s CreateTenant: %v", name, err)
 		}
 		a := &fakeStatusAuditor{}
@@ -212,7 +212,7 @@ func TestUpdateTenant_ContentionBeyondTheBoundIsConcurrentUpdate(t *testing.T) {
 	for name, svc := range map[string]TenantServicer{"barrier": barrierSvc, "kv": kvSvc} {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
-			if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix); err != nil {
+			if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
 				t.Fatalf("CreateTenant: %v", err)
 			}
 			_, err := svc.UpdateTenant(ctx, "acme", TenantPatch{Name: "Acme Corp"})
@@ -258,7 +258,7 @@ func TestUpdateTenant_RetriesThenCommits(t *testing.T) {
 	ctx := context.Background()
 	store := &contendedSealStore{MemoryBackend: seal.NewMemoryBackend()}
 	svc, _ := newTestServiceWithStore(t, store)
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	a := &fakeStatusAuditor{}
@@ -293,7 +293,7 @@ func TestUpdateTenant_ContextEndsTheRetry(t *testing.T) {
 	defer cancel()
 	store := &contendedSealStore{MemoryBackend: seal.NewMemoryBackend()}
 	svc, _ := newTestServiceWithStore(t, store)
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	store.lose, store.swaps, store.onLoss = maxTenantUpdateAttempts, 0, cancel
@@ -319,7 +319,7 @@ func (faultingSwapStore) CompareAndSwap(context.Context, string, []byte, []byte)
 func TestUpdateTenant_SwapFailureIsStoreError(t *testing.T) {
 	ctx := context.Background()
 	svc, _ := newTestServiceWithStore(t, faultingSwapStore{seal.NewMemoryBackend()})
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	a := &fakeStatusAuditor{}
@@ -354,7 +354,7 @@ func TestUpdateTenant_StoreWithoutSwapRefused(t *testing.T) {
 	ctx := context.Background()
 	unguarded := unguardedSealStore{seal.NewMemoryBackend()}
 	unguardedSvc, _ := newTestServiceWithStore(t, unguarded)
-	if _, err := unguardedSvc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix); err != nil {
+	if _, err := unguardedSvc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	plainSvc := &TenantService{store: plainSealView{unguarded}, logger: slog.Default()}
@@ -363,7 +363,7 @@ func TestUpdateTenant_StoreWithoutSwapRefused(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewKVTenantService: %v", err)
 	}
-	if _, err := kvSvc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix); err != nil {
+	if _, err := kvSvc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	plainKV := &kvTenantService{store: plainKVStoreView{kvInner}, logger: slog.Default()}

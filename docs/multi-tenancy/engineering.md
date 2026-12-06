@@ -1470,6 +1470,16 @@ Store key:
     built-in roles and creates its first admin. It is reached only through
     the `ScopeCross` `tenants:create` gate. The identity in the context is a
     separate key and is untouched, so audit records name the real caller.
+  - `ProvisionTenant` passes those steps to `CreateTenant` as the
+    `tenant.WithFirstAdmin` binder, so they run inside the create, after the
+    record commits, and a failure undoes the create. `CreateTenant` refuses a
+    create with no binder (`tenant.FirstAdminRequiredError`) unless
+    `tenant.FirstAdminExempt` holds: an internal call creating a reserved
+    tenant. A `Dependencies.Tenants` that commits without running the binder
+    is refused and its record undone (`ProvisioningUndoneError` wrapping
+    `MissingProvisioningSeamError`). A test that is not about the first admin
+    passes `tenanttest.FirstAdmin()`; a `CreateTenant` double ends with
+    `tenanttest.Bind` (`pkg/tenant/tenanttest`).
   - `AuthMiddleware.finalizeIdentity` binds the context to the authenticating
     identity's tenant before `lookupUser` runs, because the routed user
     lookup requires the binding.

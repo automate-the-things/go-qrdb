@@ -52,6 +52,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/testutil/raftharness"
 )
@@ -132,17 +133,18 @@ type concurrentFakeTenants struct {
 	created map[string]bool
 }
 
-func (f *concurrentFakeTenants) CreateTenant(_ context.Context, id, name string, isolationType tenant.IsolationType, _ ...tenant.CreateTenantOption) (*tenant.TenantInfo, error) {
+func (f *concurrentFakeTenants) CreateTenant(ctx context.Context, id, name string, isolationType tenant.IsolationType, opts ...tenant.CreateTenantOption) (*tenant.TenantInfo, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	if f.created == nil {
 		f.created = map[string]bool{}
 	}
 	if f.created[id] {
+		f.mu.Unlock()
 		return nil, tenant.ErrTenantAlreadyExists
 	}
 	f.created[id] = true
-	return &tenant.TenantInfo{ID: id, Name: name, IsolationType: isolationType}, nil
+	f.mu.Unlock()
+	return tenanttest.Bind(ctx, &tenant.TenantInfo{ID: id, Name: name, IsolationType: isolationType}, nil, opts...)
 }
 
 // concurrentFakeUsers is fakeUsers made safe for concurrent callers: the
