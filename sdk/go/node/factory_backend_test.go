@@ -215,3 +215,33 @@ func TestUnseal_RefusedBoot_ResealsBarrier(t *testing.T) {
 	require.True(t, n2.IsSealed())
 	require.Nil(t, n2.Client())
 }
+
+// A standalone boot that fails after its services were built leaves the node
+// sealed and hands out the sealed-window services again, not the stopped ones.
+func TestUnseal_LateBootFailure_RestoresSealedWindowServices(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	cfg := sealedStandaloneConfig(t, dataDir)
+	n1, err := NewStandaloneNode(ctx, cfg, nil, WithSealPassphrase([]byte("s1-passphrase")))
+	require.NoError(t, err)
+	require.NoError(t, n1.Close())
+
+	// Parsed only when the client and server are wired, after the services
+	// are built and stored.
+	cfg.Auth.RevocationCacheTTL = "not-a-duration"
+	n2, err := NewStandaloneNode(ctx, cfg, nil)
+	require.NoError(t, err)
+	defer func() { _ = n2.Close() }()
+	require.True(t, n2.IsSealed())
+	sealedWindow := n2.Services()
+	require.NotNil(t, sealedWindow)
+
+	for range 2 {
+		err = n2.Unseal(ctx, seal.MustCredentials(ctx, []byte("s1-passphrase")))
+		var we *AuthMiddlewareWiringError
+		require.True(t, errors.As(err, &we), "Unseal err = %v (%T), want *AuthMiddlewareWiringError", err, err)
+		require.True(t, n2.IsSealed(), "a failed boot left the node unsealed")
+		require.Same(t, sealedWindow, n2.Services(), "a failed boot left its stopped services published")
+		require.Nil(t, n2.Client())
+	}
+}
