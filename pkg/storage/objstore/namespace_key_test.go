@@ -67,8 +67,11 @@ func TestNamespaceKey_SymlinkAliasIsOneNamespace(t *testing.T) {
 	}
 	assert.Equal(t, key(target), key(alias), "a symlink alias and its target name two namespaces")
 	assert.NotEqual(t, key(target), key(other), "two distinct roots name one namespace")
-	_, err := NamespaceKey("local", map[string]string{"path": filepath.Join(base, "missing")})
-	assert.Error(t, err, "a root that does not resolve has no namespace key")
+	missing := filepath.Join(alias, "missing")
+	before := key(missing)
+	require.NoError(t, os.Mkdir(missing, 0o750))
+	assert.Equal(t, before, key(missing), "a root names another namespace once it is created")
+	assert.Equal(t, key(filepath.Join(target, "missing")), before, "a missing root under a symlink alias names another namespace")
 }
 
 // TestNamespaceKey_RefusesInlineCredentials pins that NamespaceKey refuses

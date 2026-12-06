@@ -489,6 +489,17 @@ func (m *Manager) create(ctx context.Context, cfg DatabaseConfig, creds seal.Cre
 	}
 	undo.catalog, undo.incarnation = cat, incarnation
 
+	// An object-storage database claims its namespace cluster-wide before
+	// its provider is opened: the provider's owner marker is a check and a
+	// write with no conditional put, so two members creating databases on
+	// one bucket could both find it unowned. The claim is taken after the
+	// record, so a claim whose holder has no record is a stale one.
+	nsClaim, err := m.claimNamespace(ctx, cat, cfg, incarnation)
+	if err != nil {
+		return nil, undo.run(ctx, err)
+	}
+	undo.nsClaim = nsClaim
+
 	// Open storage backend via factory, as the new incarnation.
 	cfg.Incarnation = incarnation
 	backend, err := m.factory.Create(cfg, dataDir)
@@ -499,6 +510,7 @@ func (m *Manager) create(ctx context.Context, cfg DatabaseConfig, creds seal.Cre
 		// to release, so the release is recorded for retryNamespaceReleases.
 		var unreleased claimUndoFailed
 		if errors.As(err, &unreleased) && unreleased.NamespaceClaimUndoFailed() {
+			undo.releasePending = true
 			if _, lerr := m.recordRelease(key, cfg, incarnation, !unreleased.NamespaceClaimFresh()); lerr != nil {
 				undo.unrecordedRelease(err, lerr)
 			}
@@ -1376,6 +1388,9 @@ func (m *Manager) drop(ctx context.Context, key dbKey, db *Database) error {
 	if err := m.releaseDatabaseNamespace(key, db.Config(), false); err != nil {
 		m.logger.Warn("database dropped; object-storage namespace not released",
 			slog.String("name", name), slog.String("error", err.Error()))
+	} else if err := m.releaseNamespaceClaim(ctx, cat, db.Config()); err != nil {
+		// The ledger entry stays, so the claim is given back at the retry.
+		m.warnNamespaceClaimKept(db.Config(), err)
 	} else if err := m.forgetRelease(key.tenant, key.name, releaseFile); err != nil {
 		m.logger.Warn("database dropped; failed to forget its namespace release entry",
 			slog.String("name", name), slog.String("error", err.Error()))

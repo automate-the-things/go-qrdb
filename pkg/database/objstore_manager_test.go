@@ -1479,8 +1479,9 @@ func TestManager_RecreatedNameOnTheSameNamespaceKeepsIt(t *testing.T) {
 	next := reopenAndGetBlobs(t, dataDir)
 	var owned *objstore.NamespaceOwnedError
 	var inUse *objstore.NamespaceInUseError
-	if _, err := next.Create(releaseFaultObjstore(t, "other", rootA)); !errors.As(err, &owned) && !errors.As(err, &inUse) {
-		t.Fatalf("Create on the live namespace = %v, want an objstore owner refusal", err)
+	var claimed *database.NamespaceClaimedError
+	if _, err := next.Create(releaseFaultObjstore(t, "other", rootA)); !errors.As(err, &claimed) && !errors.As(err, &owned) && !errors.As(err, &inUse) {
+		t.Fatalf("Create on the live namespace = %v, want the namespace claim or an objstore owner refusal", err)
 	}
 	if left := releaseLedgerFiles(t, dataDir); len(left) != 0 {
 		t.Fatalf("release ledger still holds %v, want no entry", left)

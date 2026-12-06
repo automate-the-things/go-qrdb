@@ -544,6 +544,12 @@ var databaseRules = []rule{
 	// rather than serve the tenant from the shared store.
 	as(&service.IsolationBackendUnavailableError{}, Unavailable),
 	as(&database.AlreadyExistsError{}, AlreadyExists),
+	// The object-storage namespace is claimed by another database: the
+	// bucket is taken, as a name is; retried once the holder is dropped.
+	as(&database.NamespaceClaimedError{}, AlreadyExists),
+	// No namespace to claim: the node has no namespacer wired, or the
+	// settings name none. Not retryable as sent.
+	as(&database.NamespaceClaimUnknownError{}, FailedPrecondition),
 	as(&database.NotFoundError{}, NotFound),
 	as(&database.AmbiguousNameError{}, FailedPrecondition),
 	as(&database.InvalidNameError{}, InvalidArgument),
