@@ -34,7 +34,9 @@ export {
     quoteAccount,
     grantStatement,
     revokeStatement,
+    revokeStatements,
     revokeStatementForGrant,
+    revokeStatementsForGrant,
     sqlCell,
 } from './sql-schema.js';
 
