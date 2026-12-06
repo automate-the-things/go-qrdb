@@ -18,9 +18,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
@@ -144,6 +146,19 @@ func (n *Node) admitTenantMigration(_ context.Context) (func(), error) {
 // giving a caller checking for that sentinel through the embedded transport
 // the same answer it would get anywhere else, regardless of the Node-level
 // reason (seal not enabled vs. not yet unsealed).
+// MigrationMemoryDatabasesError refuses a system encryption migration while
+// the node holds a live memory database (or a Raft group whose state storage
+// is memory): the migration closes the database manager, and such a database
+// has only this process to live in, so it would reopen empty. Databases names
+// each one as "<tenant>/<name>". Nothing is torn down when this is returned.
+type MigrationMemoryDatabasesError struct {
+	Databases []string
+}
+
+func (e *MigrationMemoryDatabasesError) Error() string {
+	return "system encryption migration refused: memory databases would be erased: " + strings.Join(e.Databases, ", ")
+}
+
 type nodeEmbeddedMigrator struct {
 	node *Node
 }
@@ -343,6 +358,19 @@ func (p *nodeMigrationProvider) StoreDirs(ctx context.Context, scope service.Bar
 	// created after the listing would be closed by Quiesce but never
 	// re-encrypted.
 	release := n.dbManager.FenceCreates()
+	// Quiesce closes the whole database manager: a memory database would
+	// reopen empty while its catalog record survives. Refuse while any is
+	// held here, under the create fence so none is created behind the
+	// check (the daemon's preflightSystemMigration runs the same check).
+	memory, err := database.NodeMemoryDatabases(ctx, n.dbManager)
+	if err != nil {
+		release()
+		return service.MigrationStores{}, fmt.Errorf("system encryption migration: list memory databases: %w", err)
+	}
+	if len(memory) > 0 {
+		release()
+		return service.MigrationStores{}, &MigrationMemoryDatabasesError{Databases: memory}
+	}
 	pebbleRoots, fileRoots, err := p.databaseStoreDirs(ctx)
 	if err != nil {
 		release()

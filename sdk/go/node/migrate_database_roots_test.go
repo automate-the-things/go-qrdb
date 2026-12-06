@@ -85,3 +85,49 @@ func TestNode_EnableEncryption_ReencryptsMaterializedDatabases(t *testing.T) {
 		require.Equalf(t, name+"-value", string(got), "database %s", name)
 	}
 }
+
+// TestNode_EnableEncryption_RefusesWhileMemoryDatabaseLive drives the SDK's
+// system migration on a persistent standalone node holding a named memory
+// database: Quiesce would close the manager and the database would reopen
+// empty under its surviving catalog record, so the migration is refused with
+// a typed error naming it before anything is torn down, and the database
+// keeps its data (go-qrdb#923 r9 P0).
+func TestNode_EnableEncryption_RefusesWhileMemoryDatabaseLive(t *testing.T) {
+	ctx := context.Background()
+	cfg := qrdbconfig.DefaultConfig()
+	cfg.Auth.Enabled = qrdbconfig.BoolPtr(false) // not an authorization test; see testhelpers_test.go
+	cfg.Raft.DataDir = t.TempDir()
+	cfg.Seal.Enabled = true
+	cfg.Seal.Strategy = "none"
+	cfg.Protocols.REST = false
+	cfg.Protocols.GRPC = false
+	cfg.Protocols.QUIC = false
+	cfg.Protocols.Unix = false
+	cfg.Protocols.MCP = false
+
+	n, err := NewStandaloneNode(ctx, cfg, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = n.Close() })
+	sysCtx := tenant.WithTenantID(ctx, tenantid.System)
+	_, err = n.Services().Database.CreateForTenant(sysCtx, database.DatabaseConfig{Name: "cache", Backend: database.BackendMemory})
+	require.NoError(t, err)
+	require.NoError(t, materializedTarget(t, ctx, n, "cache").put(ctx, "k", []byte("cached")))
+
+	err = n.EnableEncryption(ctx, service.BarrierScope{Kind: service.ScopeSystem}, seal.MigrationOptions{
+		TargetStrategy: seal.StrategyPassphrase,
+		Mechanism:      seal.MechanismSwap,
+		Availability:   seal.AvailabilityQuiesced,
+		Credentials:    seal.MustCredentials(ctx, []byte("memory-refusal-pass")),
+	})
+	var memErr *MigrationMemoryDatabasesError
+	require.ErrorAs(t, err, &memErr)
+	require.Equal(t, []string{tenantid.System + "/cache"}, memErr.Databases)
+
+	require.False(t, n.IsSealed())
+	got, err := materializedTarget(t, ctx, n, "cache").mvcc.Get(ctx, "k")
+	require.NoError(t, err, "the memory database survives the refused migration")
+	require.Equal(t, "cached", string(got))
+	// The create fence is lifted: the node keeps creating databases.
+	_, err = n.Services().Database.CreateForTenant(sysCtx, database.DatabaseConfig{Name: "after", Backend: database.BackendPebble})
+	require.NoError(t, err)
+}
