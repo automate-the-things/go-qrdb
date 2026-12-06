@@ -78,7 +78,9 @@ test.describe("KV Explorer consistency, write mode and guarded writes (#1880)", 
     });
   });
 
-  test("a non-default level reads through GetWithConsistency and names a failure", async ({ page }) => {
+  test("a non-default level reads through GetWithConsistency and names a failure", async ({
+    page,
+  }) => {
     await navigateToKV(page);
     await createEntry(page, "conf", "v1");
     await page.getByTestId("kv-read-consistency").selectOption("strong");
@@ -91,6 +93,54 @@ test.describe("KV Explorer consistency, write mode and guarded writes (#1880)", 
       timeout: TOAST_TIMEOUT,
     });
     await clearError(page, "KVBinding.GetWithConsistency");
+  });
+
+  test("opening a live table row reads it at the chosen level, not the listing's value", async ({
+    page,
+  }) => {
+    await navigateToKV(page);
+    await createEntry(page, "conf", "v1");
+    await page.getByTestId("kv-read-consistency").selectOption("strong");
+
+    // The row open must reach GetWithConsistency: a failure there reaches
+    // the screen only if the view read the key instead of reusing the scan.
+    await injectError(page, "KVBinding.GetWithConsistency", "not the leader");
+    await selectKey(page, "conf");
+    await expect(page.getByText('Reading "conf" (strong) failed: not the leader')).toBeVisible({
+      timeout: TOAST_TIMEOUT,
+    });
+    await clearError(page, "KVBinding.GetWithConsistency");
+
+    await selectKey(page, "conf");
+    await expect(page.getByLabel("Details").getByText("v1")).toBeVisible();
+  });
+
+  test("go to key reads once at an eventual level, with no linearizable exists preflight", async ({
+    page,
+  }) => {
+    await navigateToKV(page);
+    await createEntry(page, "conf", "v1");
+    await page.getByTestId("kv-read-consistency").selectOption("eventual");
+
+    // Quorum is lost: the default-level Exists and Get fail, the eventual
+    // read still answers.
+    await injectError(page, "KVBinding.Exists", "no quorum");
+    await injectError(page, "KVBinding.Get", "no quorum");
+    await page.getByLabel("Go to key").fill("conf");
+    await page.getByRole("button", { name: "Go", exact: true }).click();
+    await expect(page.getByLabel("Details").getByText("v1")).toBeVisible({
+      timeout: TOAST_TIMEOUT,
+    });
+    await expect(page.getByText("no quorum")).toHaveCount(0);
+
+    // A missing key is reported from that same read.
+    await page.getByLabel("Go to key").fill("missing/key");
+    await page.getByRole("button", { name: "Go", exact: true }).click();
+    await expect(page.getByText('Key "missing/key" does not exist.')).toBeVisible({
+      timeout: TOAST_TIMEOUT,
+    });
+    await clearError(page, "KVBinding.Exists");
+    await clearError(page, "KVBinding.Get");
   });
 
   test("creates with a chosen write mode and states the mode", async ({ page }) => {
@@ -106,7 +156,11 @@ test.describe("KV Explorer consistency, write mode and guarded writes (#1880)", 
 
   test("a write mode reaches PutWithMode and its refusal is shown", async ({ page }) => {
     await navigateToKV(page);
-    await injectError(page, "KVBinding.PutWithMode", "write mode batched is not enabled on this node");
+    await injectError(
+      page,
+      "KVBinding.PutWithMode",
+      "write mode batched is not enabled on this node",
+    );
     await openCreate(page, "fast", "x");
     await page.getByTestId("kv-write-mode").selectOption("batched");
     await submitCreate(page);
@@ -131,7 +185,9 @@ test.describe("KV Explorer consistency, write mode and guarded writes (#1880)", 
     await page.getByTestId("kv-if-absent").check();
     await submitCreate(page);
     await expect(
-      page.getByText('Key "lock" already exists; nothing was written. Untick "Only if absent" to overwrite it.'),
+      page.getByText(
+        'Key "lock" already exists; nothing was written. Untick "Only if absent" to overwrite it.',
+      ),
     ).toBeVisible({ timeout: TOAST_TIMEOUT });
     // The form stays open so the user can change the key or untick.
     await expect(page.getByText("Create Entry")).toBeVisible();
@@ -152,7 +208,9 @@ test.describe("KV Explorer consistency, write mode and guarded writes (#1880)", 
     await form.getByLabel("New value").fill("2");
     await page.getByRole("button", { name: "Swap", exact: true }).click();
 
-    await expect(page.getByText('Swapped "ver": the expected value matched and was replaced.')).toBeVisible({
+    await expect(
+      page.getByText('Swapped "ver": the expected value matched and was replaced.'),
+    ).toBeVisible({
       timeout: TOAST_TIMEOUT,
     });
     await expect(page.getByLabel("Details").getByText("2", { exact: true })).toBeVisible();
