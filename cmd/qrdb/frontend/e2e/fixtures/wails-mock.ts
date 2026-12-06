@@ -2399,9 +2399,15 @@ const roleStore = new Map<string, {
             const key = abacPolicyKey(tenant, policy.metadata.name);
             const prev = abacPolicyStore.get(key);
             if (!prev) throw new Error(`policy "${policy.metadata.name}" not found`);
+            // As PolicyService.UpdatePolicy: a document carrying metadata.updated
+            // replaces only that version, and every write moves the version on.
+            if (policy.metadata.updated && policy.metadata.updated !== prev.metadata.updated) {
+              throw new Error(`service: abac policy "${policy.metadata.name}" in tenant "${tenant}" changed concurrently`);
+            }
+            const updated = new Date(Math.max(Date.now(), Date.parse(prev.metadata.updated ?? "") + 1 || 0)).toISOString();
             const stored = structuredClone({
               ...policy,
-              metadata: { ...policy.metadata, tenant, created: prev.metadata.created, updated: new Date().toISOString() },
+              metadata: { ...policy.metadata, tenant, created: prev.metadata.created, updated },
             });
             abacPolicyStore.set(key, stored);
             return structuredClone(stored);

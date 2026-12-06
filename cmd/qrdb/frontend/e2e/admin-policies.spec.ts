@@ -36,7 +36,7 @@ const LOAD_TIMEOUT = 10_000;
 interface PolicyWire {
   apiVersion: string;
   kind: string;
-  metadata: { name: string; tenant?: string; description?: string; priority?: number };
+  metadata: { name: string; tenant?: string; description?: string; priority?: number; updated?: string };
   spec: {
     enabled?: boolean;
     subjects: { roles?: string[]; users?: string[]; groups?: string[] };
@@ -63,6 +63,11 @@ function abac(page: Page) {
         const go = (window as unknown as { go: { main: { ABACPolicyBinding: { Get: (t: string, n: string) => Promise<PolicyWire> } } } }).go;
         return go.main.ABACPolicyBinding.Get("", n).catch(() => null);
       }, name),
+    update: (p: PolicyWire) =>
+      page.evaluate((policy: PolicyWire) => {
+        const go = (window as unknown as { go: { main: { ABACPolicyBinding: { Update: (p: PolicyWire) => Promise<PolicyWire> } } } }).go;
+        return go.main.ABACPolicyBinding.Update(policy);
+      }, p),
   };
 }
 
@@ -248,6 +253,37 @@ test.describe("Access - Policies", () => {
     await releaseCall(page, "ABACPolicyBinding.List");
     expect((await abac(page).get("audit-read"))!.spec.enabled).toBe(false);
     expect((await abac(page).get("write-logs"))!.spec.enabled).toBeUndefined();
+  });
+
+  test("the switch never puts back rules another administrator changed since the panel opened", async ({ page }) => {
+    await navigateToPolicies(page);
+    await abac(page).create(SEED);
+    await page.goto("/#/access/policies?sheet=policy-audit-read");
+    const sheet = page.getByTestId("policy-detail-sheet");
+    await expect(sheet.getByTestId("policy-rule")).toContainText("read-logs", { timeout: LOAD_TIMEOUT });
+
+    // Another administrator edits the rules of the version this panel shows.
+    const current = (await abac(page).get("audit-read"))!;
+    await abac(page).update({
+      ...current,
+      spec: { ...current.spec, rules: [{ name: "read-audit", effect: "allow", actions: ["read"], resources: ["/audit/**"] }] },
+    });
+
+    await sheet.getByRole("switch", { name: "Enabled" }).click();
+    await expect(page.getByText("Policy audit-read was not disabled:", { exact: false })).toBeVisible({ timeout: 5_000 });
+    await expect(page.getByText("changed concurrently", { exact: false })).toBeVisible();
+    const stored = (await abac(page).get("audit-read"))!;
+    expect(stored.spec.rules).toEqual([{ name: "read-audit", effect: "allow", actions: ["read"], resources: ["/audit/**"] }]);
+    expect(stored.spec.enabled).toBeUndefined();
+
+    // The panel now shows the stored version, and switching that one takes.
+    await expect(sheet.getByTestId("policy-rule")).toContainText("read-audit");
+    await expect(sheet.getByRole("switch", { name: "Enabled" })).toBeChecked();
+    await sheet.getByRole("switch", { name: "Enabled" }).click();
+    await expect(page.getByText("Policy audit-read disabled")).toBeVisible();
+    const after = (await abac(page).get("audit-read"))!;
+    expect(after.spec.enabled).toBe(false);
+    expect(after.spec.rules[0]!.name).toBe("read-audit");
   });
 
   test("disables and re-enables a policy from its sheet", async ({ page }) => {

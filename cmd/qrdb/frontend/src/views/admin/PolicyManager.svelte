@@ -280,6 +280,13 @@
     }
   }
 
+  /**
+   * Switches the policy shown on or off. The document sent is the one the
+   * panel shows, metadata.updated included: the server replaces only that
+   * version, so an edit another administrator made since is refused rather
+   * than overwritten with this older copy, and the panel then shows the
+   * stored policy again.
+   */
   async function setEnabled(on: boolean): Promise<void> {
     if (detail === null) return;
     // A plain copy: the document goes to the client verbatim, not as reactive state.
@@ -297,9 +304,17 @@
       showToast("success", `Policy ${current.metadata.name} ${on ? "enabled" : "disabled"}`);
       await loadPolicies();
     } catch (err: unknown) {
-      // Show the stored state again: the switch did not take.
-      if (request === detailRequest) detail = { ...current };
-      showToast("error", `Policy ${current.metadata.name} was not ${on ? "enabled" : "disabled"}: ${errorText(err)}.`);
+      showToast(
+        "error",
+        `Policy ${current.metadata.name} was not ${on ? "enabled" : "disabled"}: ${errorText(err)}. The panel shows the stored policy again.`,
+      );
+      // The switch did not take: show what the server stores now, which may
+      // be another administrator's newer version.
+      if (request === detailRequest) {
+        detail = { ...current };
+        await loadPolicies();
+        if (request === detailRequest) await loadDetail(current.metadata.name);
+      }
     } finally {
       busy = false;
     }
