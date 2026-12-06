@@ -25,8 +25,5 @@ import (
 // the module-internal pebblevfs slot, or nil when none is, which leaves
 // Pebble on vfs.Default. Only code in this module can install one.
 func defaultVFS() vfs.FS {
-	if fs, ok := pebblevfs.Default.Get(); ok {
-		return fs
-	}
-	return nil
+	return pebblevfs.FS()
 }

@@ -27,3 +27,12 @@ import (
 // Default is the installed file system, empty in production, which leaves
 // Pebble on vfs.Default.
 var Default fsseam.Slot[vfs.FS]
+
+// FS returns the installed file system, or nil when none is, which leaves
+// Pebble on vfs.Default.
+func FS() vfs.FS {
+	if fs, ok := Default.Get(); ok {
+		return fs
+	}
+	return nil
+}
