@@ -133,6 +133,11 @@ test.describe("KV Explorer consistency, write mode and guarded writes (#1880)", 
     });
     await expect(page.getByText("no quorum")).toHaveCount(0);
 
+    // The details panel is modal: close it, as a user would, before the
+    // next Go to key.
+    await page.getByLabel("Details").getByRole("button", { name: "Close", exact: true }).click();
+    await expect(page.getByRole("dialog", { name: "Details" })).toHaveCount(0);
+
     // A missing key is reported from that same read.
     await page.getByLabel("Go to key").fill("missing/key");
     await page.getByRole("button", { name: "Go", exact: true }).click();
