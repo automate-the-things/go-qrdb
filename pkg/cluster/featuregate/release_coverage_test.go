@@ -104,6 +104,115 @@ func TestReleaseErrors_Messages(t *testing.T) {
 	assert.Contains(t, moved.Error(), "admitted at change 3, now 5")
 }
 
+// TestRecordedFeatures_ListsEachRecordedFeatureOnceSorted: the ledger keeps
+// one record per member and feature; RecordedFeatures names each feature
+// once, sorted, skips keys that do not name a feature and a member, ignores
+// activation keys, and wraps a listing failure in a *StoreError.
+func TestRecordedFeatures_ListsEachRecordedFeatureOnceSorted(t *testing.T) {
+	ctx := context.Background()
+	kv := newPrefixFaultKV()
+	for _, k := range []string{
+		RecordedPrefix + "tenant-undo/2",
+		RecordedPrefix + "tenant-undo/1",
+		RecordedPrefix + "command-caps/3",
+		RecordedPrefix + "no-member",
+		RecordedPrefix + "/4",
+		ActivationPrefix + "guarded-writes",
+	} {
+		_, err := kv.PutIfAbsent(ctx, k, []byte(`{}`))
+		require.NoError(t, err)
+	}
+
+	got, err := RecordedFeatures(ctx, kv)
+	require.NoError(t, err)
+	require.Len(t, got, 2)
+	assert.EqualValues(t, "command-caps", got[0])
+	assert.EqualValues(t, "tenant-undo", got[1])
+
+	empty, err := RecordedFeatures(ctx, newMemKV())
+	require.NoError(t, err)
+	assert.Empty(t, empty)
+
+	kv.set(RecordedPrefix, "", "")
+	_, err = RecordedFeatures(ctx, kv)
+	var storeErr *StoreError
+	require.ErrorAs(t, err, &storeErr)
+	assert.Equal(t, "list ledger records", storeErr.Op)
+	assert.ErrorIs(t, err, errPrefixFault)
+}
+
+// TestHasLedgerRecord_RecordedToldAndUnreadable: a candidate counts as told
+// of an activation when any of its replica IDs has a ledger record or a told
+// record; an unreadable ledger or told prefix is a *StoreError naming the
+// list that failed, never a silent "not told".
+func TestHasLedgerRecord_RecordedToldAndUnreadable(t *testing.T) {
+	ctx := context.Background()
+	kv := newPrefixFaultKV()
+	_, err := kv.PutIfAbsent(ctx, recordedKey(TenantUndo, 4), []byte(`{}`))
+	require.NoError(t, err)
+	_, err = kv.PutIfAbsent(ctx, toldKey(TenantUndo, 5), []byte(`{}`))
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		ids  []uint64
+		want bool
+	}{
+		{ids: []uint64{9, 4}, want: true},
+		{ids: []uint64{5}, want: true},
+		{ids: []uint64{6, 7}, want: false},
+		{ids: nil, want: false},
+	} {
+		ok, err := hasLedgerRecord(ctx, kv, TenantUndo, tc.ids)
+		require.NoError(t, err)
+		assert.Equal(t, tc.want, ok, "ids %v", tc.ids)
+	}
+
+	for prefix, op := range map[string]string{
+		RecordedPrefix + string(TenantUndo) + "/": "list recorded activations",
+		ToldPrefix + string(TenantUndo) + "/":     "list told activations",
+	} {
+		kv.set(prefix, "", "")
+		ok, err := hasLedgerRecord(ctx, kv, TenantUndo, []uint64{4, 5})
+		assert.False(t, ok)
+		var storeErr *StoreError
+		require.ErrorAs(t, err, &storeErr)
+		assert.Equal(t, op, storeErr.Op)
+		assert.ErrorIs(t, err, errPrefixFault)
+	}
+}
+
+// TestAllRecorded_UnreadableOrEmptyMembershipWaits: activation waits (the
+// gate reports "not all recorded") while the system shard's membership is
+// unreadable or has no committed member, and while the ledger records cannot
+// be listed; a later refresh retries.
+func TestAllRecorded_UnreadableOrEmptyMembershipWaits(t *testing.T) {
+	ctx := context.Background()
+	kv := newPrefixFaultKV()
+	for _, id := range []uint64{1, 2, 3} {
+		_, err := kv.PutIfAbsent(ctx, recordedKey(TenantUndo, id), []byte(`{}`))
+		require.NoError(t, err)
+	}
+
+	t.Run("membership unreadable", func(t *testing.T) {
+		members := threeNodes()
+		g := newGate(t, members)
+		setMembersErr(members, errors.New("membership unavailable"))
+		assert.False(t, g.allRecorded(ctx, kv, TenantUndo))
+	})
+	t.Run("no committed member", func(t *testing.T) {
+		members := &fakeMembers{groups: map[uint64]GroupMembership{}}
+		members.set(systemShard, 1, map[uint64]string{})
+		g := newGate(t, members)
+		assert.False(t, g.allRecorded(ctx, kv, TenantUndo))
+	})
+	t.Run("ledger unreadable", func(t *testing.T) {
+		g := newGate(t, threeNodes())
+		faulty := newPrefixFaultKV()
+		faulty.set(RecordedPrefix+string(TenantUndo)+"/", "", "")
+		assert.False(t, g.allRecorded(ctx, faulty, TenantUndo))
+	})
+}
+
 func TestReleaseParseIntents_SkipsMalformedKeys(t *testing.T) {
 	valid := ReleaseIntentPrefix + "n1:7000/0.60.0-alpha/2/5"
 	got := parseIntents([]string{
