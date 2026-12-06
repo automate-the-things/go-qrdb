@@ -109,6 +109,9 @@ func CheckLedger(dir string) error {
 // synced, renamed over the ledger and the directory synced. Callers
 // serialise their calls on one dir.
 func RecordActivated(dir string, features ...feature.Feature) error {
+	if len(features) == 0 {
+		return nil
+	}
 	have, err := ReadLedger(dir)
 	if err != nil {
 		return err
@@ -120,7 +123,10 @@ func RecordActivated(dir string, features ...feature.Feature) error {
 		}
 	}
 	if len(merged) == len(have) {
-		return nil
+		// Every feature is in the visible file, but an earlier call may
+		// have renamed it into place and then failed to sync the
+		// directory: acknowledge only once the rename is durable.
+		return syncLedgerDir(dir)
 	}
 	slices.Sort(merged)
 	data, err := json.Marshal(ledger{Activated: merged})
@@ -157,13 +163,20 @@ func writeLedger(dir string, data []byte) error {
 	if err := os.Rename(tmpName, path); err != nil {
 		return fail("replace", err)
 	}
+	return syncLedgerDir(dir)
+}
+
+// syncLedgerDir makes the ledger's rename in dir durable. It is a variable so
+// a test can fail the directory sync on the real write and retry paths.
+var syncLedgerDir = func(dir string) error {
+	path := filepath.Join(dir, LedgerFile)
 	d, err := os.Open(dir) // #nosec G304 -- the node's own data directory
 	if err != nil {
-		return fail("open directory of", err)
+		return &LedgerError{Op: "open directory of", Path: path, Err: err}
 	}
 	defer func() { _ = d.Close() }()
 	if err := d.Sync(); err != nil {
-		return fail("sync directory of", err)
+		return &LedgerError{Op: "sync directory of", Path: path, Err: err}
 	}
 	return nil
 }
