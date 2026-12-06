@@ -121,10 +121,33 @@ The cluster engine and database system for every project in the stack: embedded,
 - **arm64-release** — linux-arm64 and arm64-fips release artifacts; the integration suite once on arm64 before the RC — [#702](../../issues/702), [docs/release/](docs/release/) — in progress
 - **separation-of-duties** — SO separation of duties is enforced in compliance mode only; the optional SO holds in both postures — [#1128](../../issues/1128), [#1042](../../issues/1042), [docs/identity-rbac/](docs/identity-rbac/) — in progress
 - **desktop-gui** — the Wails desktop application — [docs/desktop-gui/](docs/desktop-gui/) — in progress
+- **webui-data-workspace** — the data workspace and databases pages run on the shared design system, in the browser and on the desktop — [#1792](../../issues/1792), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
+- **webui-kv-options** — the data tab sets consistency level and write mode, put-if-absent and CAS — [#1880](../../issues/1880), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
+- **webui-batch-revision** — the batch tab shows the committed revision — [#1881](../../issues/1881), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
+- **webui-index-case-insensitive** — the index manager creates case-insensitive indexes — [#1882](../../issues/1882), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
+- **webui-sql-schema-privileges** — the SQL tab browses the schema and manages privileges — [#1883](../../issues/1883), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
+- **webui-embeddings** — the embeddings page embeds text and lists models — [#1884](../../issues/1884), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
+- **webui-rag** — the RAG page ingests documents and runs semantic queries — [#1885](../../issues/1885), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
+- **webui-etcd-endpoint** — the database wizard enables etcd and the detail page shows its endpoint — [#1886](../../issues/1886), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
+- **webui-database-seal** — database detail seals and unseals a database — [#1887](../../issues/1887), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
+- **webui-desktop-metrics** — the metrics page charts on the desktop — [#1888](../../issues/1888), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
+- **webui-desktop-audit-verify** — the audit page verifies the chain on the desktop — [#1889](../../issues/1889), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
+- **webui-tenant-metadata** — tenant detail shows and edits description and metadata — [#1890](../../issues/1890), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
+- **webui-tenant-barrier-status** — the tenants page seals tenant barriers, shows status and lists deleted tenants — [#1891](../../issues/1891), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
+- **webui-user-lifecycle** — the users page activates, suspends and looks up accounts — [#1892](../../issues/1892), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
+- **webui-role-reconcile** — the roles page reconciles built-in roles — [#1893](../../issues/1893), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
+- **webui-own-permissions** — a my-permissions page lists the caller's effective permissions — [#1894](../../issues/1894), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
+- **webui-abac-policies** — the policies page manages ABAC policies — [#1895](../../issues/1895), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
+- **webui-delegation-policies** — tenant detail manages delegation policies — [#1896](../../issues/1896), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
+- **webui-auth-factors** — the auth factors page enrols and manages factors — [#1897](../../issues/1897), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
+- **webui-recovery-keys** — the seal manager generates and deletes recovery keys — [#1898](../../issues/1898), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
+- **webui-tenant-dek** — the tenant keys page shows and rotates the DEK — [#1899](../../issues/1899), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
 - **webtransport-session** — WebTransport sessions (draft-ietf-webtrans-http3-16) on the REST HTTP/3 listener behind an authenticated, tenant-bound CONNECT route — [#1244](../../issues/1244), [docs/api-server/](docs/api-server/) — in progress
 - **maintenance** — the standing maintenance row: dependency updates and CI configuration, worked on `row/1708-maintenance` (owner ruling 1234); it never gates a release — [#1708](../../issues/1708) — in progress
 - **seal-store-transports** — seal store data and management verbs are embedded-only and every remote transport refuses them; seal and unseal stay on every transport; permissions on all six transports (owner ruling 1234) — [#1647](../../issues/1647), PR [#1687](../../pulls/1687), [docs/barrier-seal/](docs/barrier-seal/) — in progress
 - **credentials** — named credentials, versioned rotation; scheduled rotation policies, their transport and CLI verbs, whole-store moves; consumer go-quicbaas — [#1201](../../issues/1201), [#1185](../../issues/1185), [docs/credentials/](docs/credentials/) — in progress
+- **tenant-first-admin** — a tenant exists only with its first Admin bound: every path that creates a tenant binds its first Admin in the same atomic step or creates nothing, so no tenant is left with nobody who can grant a role in it (go-quicbaas #2963) — [#1876](../../issues/1876), [docs/identity-rbac/](docs/identity-rbac/) — in progress
+- **tenant-agent-role** — a built-in, tenant-scoped `tenant-agent` role for a Tenant Agent principal with least-privilege grants within its one tenant (go-quicbaas #2462) — [#1877](../../issues/1877), [docs/identity-rbac/](docs/identity-rbac/) — in progress
 
 ## Next
 
