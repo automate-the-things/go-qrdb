@@ -21,7 +21,10 @@ type MockMain = {
   go: {
     main: {
       UserBinding: { Create: (req: { username: string }) => Promise<{ id: string }> };
-      AuthFactorBinding: { Add: (req: Record<string, unknown>) => Promise<unknown> };
+      AuthFactorBinding: {
+        Add: (req: Record<string, unknown>) => Promise<unknown>;
+        List: (userID: string) => Promise<{ factors: { label: string }[] }>;
+      };
     };
   };
 };
@@ -90,6 +93,71 @@ test.describe("Admin - Auth Factors", () => {
     await expect(select.locator("option", { hasText: "af-page-100" })).toHaveCount(1, { timeout: LOAD_TIMEOUT });
     await select.selectOption(last);
     await expect(page.getByTestId("auth-factors-table").getByText("last-user-key")).toBeVisible({
+      timeout: LOAD_TIMEOUT,
+    });
+  });
+
+  test("a user switch while a certificate is hashed enrols it for nobody", async ({ page }) => {
+    await openHome(page);
+    const [alice, bob] = await seedUsers(page, ["af-hash-alice", "af-hash-bob"]);
+    await openAuthFactors(page);
+    const select = page.getByTestId("auth-factors-user");
+    await expect(select.locator("option", { hasText: "af-hash-bob" })).toHaveCount(1, { timeout: LOAD_TIMEOUT });
+    await select.selectOption(alice!);
+
+    // The certificate digest stays in flight until the test releases it.
+    await page.evaluate(() => {
+      const w = window as unknown as { __digest?: { calls: number; done: number; open: () => void } };
+      const subtle = crypto.subtle;
+      const real = subtle.digest.bind(subtle);
+      let open = (): void => {};
+      const gate = new Promise<void>((resolve) => {
+        open = resolve;
+      });
+      const state = { calls: 0, done: 0, open };
+      w.__digest = state;
+      Object.defineProperty(subtle, "digest", {
+        configurable: true,
+        value: async (...args: Parameters<SubtleCrypto["digest"]>): Promise<ArrayBuffer> => {
+          state.calls += 1;
+          await gate;
+          const out = await real(...args);
+          state.done += 1;
+          return out;
+        },
+      });
+    });
+    const digest = (key: "calls" | "done"): Promise<number> =>
+      page.evaluate((k) => (window as unknown as { __digest: Record<string, number> }).__digest[k]!, key);
+
+    await page.getByTestId("auth-factors-enrol").click();
+    await page.getByTestId("auth-factor-label").fill("alice-cert");
+    await page
+      .getByTestId("auth-factor-credential")
+      .fill("-----BEGIN CERTIFICATE-----AQIDBA==-----END CERTIFICATE-----");
+    await page.getByTestId("auth-factor-enrol-submit").click();
+    await expect.poll(() => digest("calls"), { timeout: LOAD_TIMEOUT }).toBe(1);
+
+    // Alice's certificate is still being hashed when the operator switches to Bob.
+    await select.selectOption(bob!);
+    await page.evaluate(() => (window as unknown as { __digest: { open: () => void } }).__digest.open());
+    await expect.poll(() => digest("done"), { timeout: LOAD_TIMEOUT }).toBe(1);
+    // Give an abandoned continuation time to reach the binding, were it to.
+    await page.waitForTimeout(300);
+
+    const labels = await page.evaluate(
+      async (ids: string[]) => {
+        const w = window as unknown as MockMain;
+        const out: string[] = [];
+        for (const id of ids) {
+          for (const f of (await w.go.main.AuthFactorBinding.List(id)).factors) out.push(`${id}:${f.label}`);
+        }
+        return out;
+      },
+      [alice!, bob!],
+    );
+    expect(labels).toEqual([]);
+    await expect(page.getByTestId("auth-factors-table").getByText("af-hash-bob has no auth factors yet.")).toBeVisible({
       timeout: LOAD_TIMEOUT,
     });
   });
