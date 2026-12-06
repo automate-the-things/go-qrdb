@@ -18,9 +18,16 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+
+	objcommon "github.com/jeremyhahn/go-objstore/pkg/common"
+	objmemory "github.com/jeremyhahn/go-objstore/pkg/memory"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/database/databasetest"
@@ -29,6 +36,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/shard"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage/objstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
@@ -214,4 +222,186 @@ func providerFiles(t *testing.T, root string) []string {
 		t.Fatalf("walk %s: %v", root, err)
 	}
 	return files
+}
+
+var objstoreCredRecorderSeq atomic.Uint64
+
+// objstoreCredRecorder is a provider added through objstore.RegisterProvider
+// that serves one in-memory store per "bucket" setting and records, for every
+// open, the bucket and the key and secret its handles held while the provider
+// configured, together with the handles themselves.
+type objstoreCredRecorder struct {
+	name string
+
+	mu         sync.Mutex
+	stores     map[string]objcommon.Storage
+	deliveries []objstoreCredDelivery
+}
+
+type objstoreCredDelivery struct {
+	bucket, key, secret string
+	creds               objcommon.Credentials
+}
+
+func newObjstoreCredRecorder(t *testing.T) *objstoreCredRecorder {
+	t.Helper()
+	r := &objstoreCredRecorder{
+		name:   "qrdb-server-cred-recorder-" + strconv.FormatUint(objstoreCredRecorderSeq.Add(1), 10),
+		stores: map[string]objcommon.Storage{},
+	}
+	if err := objstore.RegisterProvider(r.name, objstore.ProviderCredentials{Key: true, Secret: true}, r.open); err != nil {
+		t.Fatalf("RegisterProvider: %v", err)
+	}
+	return r
+}
+
+func (r *objstoreCredRecorder) open(settings map[string]string, creds objcommon.Credentials) (objcommon.Storage, error) {
+	d := objstoreCredDelivery{bucket: settings["bucket"], creds: creds}
+	if creds.Key != nil && creds.Secret != nil && creds.Key.IsAlive() && creds.Secret.IsAlive() {
+		if err := creds.Open(func(key, secret []byte) error {
+			d.key, d.secret = string(key), string(secret)
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.deliveries = append(r.deliveries, d)
+	store, ok := r.stores[d.bucket]
+	if !ok {
+		store = objmemory.New()
+		r.stores[d.bucket] = store
+	}
+	if err := store.Configure(settings, creds); err != nil {
+		return nil, err
+	}
+	return store, nil
+}
+
+func (r *objstoreCredRecorder) snapshot() []objstoreCredDelivery {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]objstoreCredDelivery(nil), r.deliveries...)
+}
+
+func writeObjstoreCredFile(t *testing.T, name, value string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(path, []byte(value+"\n"), 0o600); err != nil {
+		t.Fatalf("write %s: %v", name, err)
+	}
+	return path
+}
+
+// Slice 5 test 7 of docs/plans/1566.md, the ruling 1350 proof for the
+// per-database opener: two tenants each own an objstore database named
+// "blobs" on the same provider, each with its own credential files and
+// bucket. Served through the REST registry (resolveObjstoreDatabase) under
+// every isolation the head serves an objstore database in (volume and raft
+// isolation refuse it, OD-7), on a standalone node and on raft, every open of
+// a tenant's bucket is given that tenant's handles and never another
+// tenant's, every handle is destroyed after its open, and each tenant's
+// writes land in its own bucket only.
+func TestRESTServiceRegistry_ObjstoreDatabaseOpenDeliversCredentialHandles(t *testing.T) {
+	modes := []tenant.IsolationType{"", tenant.IsolationPrefix, tenant.IsolationBarrier}
+	clusters := []struct {
+		name string
+		raft *database.DatabaseRaftConfig
+	}{
+		{"standalone", nil},
+		{"raft", &database.DatabaseRaftConfig{ClusterMode: database.RaftLocal}},
+	}
+	type tenantCreds struct{ id, key, secret string }
+	tenants := []tenantCreds{
+		{"acme", "AKIA-acme-key", "acme-secret-value"},
+		{"globex", "AKIA-globex-key", "globex-secret-value"},
+	}
+	for _, cluster := range clusters {
+		for _, mode := range modes {
+			name := string(mode)
+			if name == "" {
+				name = "unset"
+			}
+			t.Run(cluster.name+"/"+name, func(t *testing.T) {
+				ctx := context.Background()
+				rec := newObjstoreCredRecorder(t)
+				mgr := databasetest.NewManager(nil, t.TempDir(), database.WithBackendFactory(objstoredb.NewBackendFactory()))
+				t.Cleanup(func() { _ = mgr.Close() })
+				if cluster.raft != nil {
+					claimer, err := shard.NewClaimer(kvstore.NewMemoryKVStore())
+					if err != nil {
+						t.Fatalf("shard.NewClaimer: %v", err)
+					}
+					mgr.SetShardIDClaimer(claimer)
+				}
+				for _, tc := range tenants {
+					cfg := database.DatabaseConfig{
+						TenantID: tc.id,
+						Name:     "blobs",
+						Backend:  database.BackendObjstore,
+						Objstore: &database.DatabaseObjstoreConfig{
+							Provider:   rec.name,
+							Settings:   map[string]string{"bucket": tc.id + "-bucket"},
+							KeyFile:    writeObjstoreCredFile(t, "key", tc.key),
+							SecretFile: writeObjstoreCredFile(t, "secret", tc.secret),
+						},
+					}
+					if cluster.raft != nil {
+						r := *cluster.raft
+						cfg.Raft = &r
+					}
+					if _, err := mgr.Create(cfg); err != nil {
+						t.Fatalf("Create %s/blobs: %v", tc.id, err)
+					}
+				}
+				reg := NewRESTServiceRegistry(newFilledRegistry(), nil, tenantid.System,
+					WithRegistryDatabaseManager(mgr),
+					WithTenantServicer(&isolationTenantServicer{isolation: mode}),
+				)
+				for _, tc := range tenants {
+					kv, err := reg.KVService(tc.id, "blobs")
+					if err != nil {
+						t.Fatalf("KVService(%s, blobs) under %s isolation: %v", tc.id, name, err)
+					}
+					if err := kv.Put(ctx, "k", []byte(tc.id)); err != nil {
+						t.Fatalf("Put as %s: %v", tc.id, err)
+					}
+				}
+				for _, tc := range tenants {
+					kv, err := reg.KVService(tc.id, "blobs")
+					if err != nil {
+						t.Fatalf("KVService(%s, blobs): %v", tc.id, err)
+					}
+					if got, err := kv.Get(ctx, "k"); err != nil || string(got) != tc.id {
+						t.Fatalf("Get as %s = %q, %v; want its own write", tc.id, got, err)
+					}
+				}
+
+				byBucket := map[string]tenantCreds{}
+				for _, tc := range tenants {
+					byBucket[tc.id+"-bucket"] = tc
+				}
+				opened := map[string]bool{}
+				for i, d := range rec.snapshot() {
+					owner, ok := byBucket[d.bucket]
+					if !ok {
+						t.Fatalf("open %d: bucket %q belongs to no tenant", i+1, d.bucket)
+					}
+					if d.key != owner.key || d.secret != owner.secret {
+						t.Fatalf("open %d of %s's bucket was given key %q (want %s's own handles)", i+1, owner.id, d.key, owner.id)
+					}
+					if d.creds.Key == nil || d.creds.Key.IsAlive() || d.creds.Secret == nil || d.creds.Secret.IsAlive() {
+						t.Fatalf("open %d of %s's bucket: a handle is missing or still alive after the open", i+1, owner.id)
+					}
+					opened[owner.id] = true
+				}
+				for _, tc := range tenants {
+					if !opened[tc.id] {
+						t.Fatalf("%s's database never opened its provider", tc.id)
+					}
+				}
+			})
+		}
+	}
 }
