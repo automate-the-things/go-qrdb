@@ -22,6 +22,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/internal/nodestore"
+	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/util/fsync"
@@ -105,5 +107,52 @@ func TestNewLocalStorage_DirSyncFailureFailsTheOpen(t *testing.T) {
 	}
 	if !errors.Is(err, syncErr) {
 		t.Fatalf("NewLocalStorage = %v, want the sync error", err)
+	}
+}
+
+func wantObjstoreSealed(t *testing.T, err error) {
+	t.Helper()
+	var sealed *ObjstoreBarrierSealedError
+	if !errors.As(err, &sealed) {
+		t.Fatalf("NewLocalStorage = %v, want ObjstoreBarrierSealedError", err)
+	}
+}
+
+// A sealed objstore open through the public entry point refuses before it
+// creates the data directory or the node-store lock.
+func TestNewLocalStorage_SealedObjstore_FreshPathCreatesNothing(t *testing.T) {
+	enc := atrest.New(newObjstoreLSMBarrier(t, true))
+	dataDir := filepath.Join(t.TempDir(), "fresh", "data")
+
+	stg, err := NewLocalStorage(database.BackendObjstore, dataDir, enc, qrdbconfig.StorageConfig{})
+	if stg != nil {
+		_ = stg.Close()
+	}
+	wantObjstoreSealed(t, err)
+	if _, statErr := os.Stat(filepath.Dir(dataDir)); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("stat %s after the refusal = %v, want not exist", filepath.Dir(dataDir), statErr)
+	}
+}
+
+// On a read-only data directory a sealed objstore open reports the sealed
+// barrier, not a lock-creation error, and leaves no lock behind.
+func TestNewLocalStorage_SealedObjstore_ReadOnlyPathReportsSealed(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes through the mode bits")
+	}
+	enc := atrest.New(newObjstoreLSMBarrier(t, true))
+	dataDir := t.TempDir()
+	if err := os.Chmod(dataDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dataDir, 0o700) })
+
+	stg, err := NewLocalStorage(database.BackendObjstore, dataDir, enc, qrdbconfig.StorageConfig{})
+	if stg != nil {
+		_ = stg.Close()
+	}
+	wantObjstoreSealed(t, err)
+	if _, statErr := os.Stat(filepath.Join(dataDir, nodestore.LockName)); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("lock after the refusal: stat = %v, want not exist", statErr)
 	}
 }

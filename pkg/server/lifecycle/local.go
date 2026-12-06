@@ -95,6 +95,12 @@ func NewLocalStorage(backendType database.BackendType, dataDir string, enc *atre
 	if err := CheckNodeStoreBackend(dataDir, backendType); err != nil {
 		return nil, err
 	}
+	// A sealed objstore open is refused before anything is created: the
+	// refusal leaves a fresh path absent and reports the sealed barrier,
+	// not a lock-creation error, on a read-only path.
+	if backendType == database.BackendObjstore && enc.Enabled() && enc.Barrier().IsSealed() {
+		return nil, &LocalStorageError{Backend: backendType, Err: &ObjstoreBarrierSealedError{}}
+	}
 	if err := mkdirAllDurable(dataDir); err != nil {
 		return nil, &LocalStorageError{Backend: backendType, Err: err}
 	}
