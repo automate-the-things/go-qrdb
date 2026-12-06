@@ -1768,7 +1768,8 @@ func (n *Node) Unseal(ctx context.Context, creds seal.Credentials) error {
 		// barrier this call unsealed is sealed again, so the keys are not
 		// left in memory with no data plane, and a retry must present
 		// credentials again (wrong ones are refused).
-		if unsealedHere {
+		// A failed boot may have sealed the whole node already.
+		if unsealedHere && !barrier.IsSealed() {
 			if serr := barrier.Seal(); serr != nil {
 				return errors.Join(err, serr)
 			}
@@ -1823,11 +1824,33 @@ func (n *Node) completeStandaloneBoot(ctx context.Context, pending *pendingStand
 	// A boot that fails keeps the pending boot it consumed, so a retried
 	// Unseal boots again (and refuses again while the cause remains) rather
 	// than finding nothing pending and reporting success with no data plane.
+	//
+	// It also leaves the node SEALED, as completeClusteredBoot does: an
+	// auto-unseal tenant barrier BuildTenantInfra opened is sealed with the
+	// system one (service.SealWholeNode), and the services this attempt
+	// built and stopped are no longer handed out -- Services() returns the
+	// sealed-window node it returned before the attempt.
 	if n.pendingStandalone == pending {
+		preBootSvcNode := n.svcNode.Load()
 		defer func() {
-			if err != nil {
-				n.pendingStandalone = pending
+			if err == nil {
+				return
 			}
+			if serr := service.SealWholeNode(context.Background(), nil, n.barrierRegistry.Load(), n.barrier.Load(), n.wholeNodeDatabases()); serr != nil {
+				n.logger.Error("node: failed to seal every barrier after a failed standalone boot",
+					slog.Any("error", serr))
+			}
+			n.pendingStandalone = pending
+			n.svcNode.Store(preBootSvcNode)
+			n.retractDataPlaneServices()
+			n.encMigrator.Store(nil)
+			n.authMethods.Bind(nil)
+			if n.bgCancel != nil {
+				n.bgCancel()
+				n.bgCancel = nil
+			}
+			n.bgWG.Wait()
+			n.bgCtx = nil
 		}()
 	}
 	n.pendingStandalone = nil
