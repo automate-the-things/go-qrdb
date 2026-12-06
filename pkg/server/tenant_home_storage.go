@@ -382,15 +382,20 @@ func StandaloneTenantHooks(barriers *seal.BarrierRegistry, hosts *TenantHostRegi
 			if len(u.Record) == 0 || json.Unmarshal(u.Record, &info) != nil || info.ID != u.TenantID {
 				return &TenantPostureUnknownError{TenantID: u.TenantID}
 			}
-			if _, err := barriers.RegisterBarrierTenant(ctx, u.TenantID, info.BarrierAutoUnseal); err != nil {
+			// A self-managed barrier initializes under its administrator's
+			// credentials, which a restore does not hold: initializing it
+			// here would seal the tenant's data under an empty passphrase
+			// the restore chose. Refuse before anything is provisioned.
+			if !info.BarrierAutoUnseal {
+				return &TenantPostureUnknownError{TenantID: u.TenantID, SelfManaged: true}
+			}
+			if _, err := barriers.RegisterBarrierTenant(ctx, u.TenantID, true); err != nil {
 				return err
 			}
 			// A fresh registration is neither initialized nor unsealed: the
-			// import needs an open barrier. A system-managed barrier
-			// initializes here, as tenant creation does; a self-managed one
-			// needs its admin's credentials, which a restore does not hold,
-			// so it fails here and the restore is refused. Either failure
-			// reverses the registration fully.
+			// import needs an open barrier, so initialize it under its
+			// system-managed strategy now, as tenant creation does, and
+			// reverse the registration fully if that fails.
 			if err := barriers.InitializeTenant(ctx, u.TenantID, seal.Credentials{}); err != nil {
 				return errors.Join(err, discard(ctx, u.TenantID))
 			}
@@ -401,12 +406,18 @@ func StandaloneTenantHooks(barriers *seal.BarrierRegistry, hosts *TenantHostRegi
 }
 
 // TenantPostureUnknownError refuses to create a restored tenant whose
-// backed-up catalog record is missing, unreadable or names another tenant:
-// the barrier posture it was captured under cannot be reproduced.
+// barrier posture the restore cannot reproduce: its backed-up catalog
+// record is missing, unreadable or names another tenant, or it names a
+// self-managed barrier (SelfManaged), whose administrator's credentials a
+// restore does not hold.
 type TenantPostureUnknownError struct {
-	TenantID string
+	TenantID    string
+	SelfManaged bool
 }
 
 func (e *TenantPostureUnknownError) Error() string {
+	if e.SelfManaged {
+		return "restore: tenant " + e.TenantID + ": its barrier is self-managed; a restore cannot initialize it without its administrator's credentials"
+	}
 	return "restore: tenant " + e.TenantID + ": no catalog record names its barrier posture"
 }
