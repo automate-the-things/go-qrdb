@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"sort"
 	"sync"
@@ -522,6 +523,34 @@ func barrierTenantNode(t *testing.T) (*StandaloneUnits, storage.Storage, *seal.B
 	return units, stg, reg
 }
 
+// createAutoUnsealBarrierTenant provisions barrier tenant id on a node the
+// way a system-managed tenant create does: its barrier registered and
+// initialized under the system key, and its catalog record (the TenantInfo
+// a create stores) naming its auto-unseal posture.
+func createAutoUnsealBarrierTenant(t *testing.T, units *StandaloneUnits, reg *seal.BarrierRegistry, id string) *memTenantCatalog {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := reg.RegisterBarrierTenant(ctx, id, true); err != nil {
+		t.Fatalf("RegisterBarrierTenant: %v", err)
+	}
+	if err := reg.InitializeTenant(ctx, id, seal.Credentials{}); err != nil {
+		t.Fatalf("InitializeTenant: %v", err)
+	}
+	record, err := json.Marshal(tenant.TenantInfo{
+		ID:                id,
+		Name:              id,
+		IsolationType:     tenant.IsolationBarrier,
+		BarrierAutoUnseal: true,
+	})
+	if err != nil {
+		t.Fatalf("marshal tenant record: %v", err)
+	}
+	cat := newMemTenantCatalog()
+	cat.records[id] = record
+	units.AttachCatalog(cat)
+	return cat
+}
+
 // TestStandaloneUnits_BarrierTenantDatabasesTravelWithTheTenantUnit: a
 // barrier-isolated tenant's databases live in the shared system store under
 // its namespace prefixes. Its tenant unit captures them from there and a
@@ -531,12 +560,7 @@ func barrierTenantNode(t *testing.T) (*StandaloneUnits, storage.Storage, *seal.B
 func TestStandaloneUnits_BarrierTenantDatabasesTravelWithTheTenantUnit(t *testing.T) {
 	ctx := context.Background()
 	src, srcStore, srcReg := barrierTenantNode(t)
-	if _, err := srcReg.RegisterBarrierTenant(ctx, "acme", true); err != nil {
-		t.Fatalf("RegisterBarrierTenant: %v", err)
-	}
-	if err := srcReg.InitializeTenant(ctx, "acme", seal.Credentials{}); err != nil {
-		t.Fatalf("InitializeTenant: %v", err)
-	}
+	createAutoUnsealBarrierTenant(t, src, srcReg, "acme")
 	tenantKey := tenant.ComposeNamespace("acme", "sales") + "k"
 	systemKey := string(SystemDatabasePrefix("db1")[0]) + "s"
 	kv := kvOver(t, srcStore)

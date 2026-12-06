@@ -64,15 +64,7 @@ func captureBarrierTenant(t *testing.T, databases []string) (service.StandaloneU
 	t.Helper()
 	ctx := context.Background()
 	src, srcStore, srcReg := barrierTenantNode(t)
-	if _, err := srcReg.RegisterBarrierTenant(ctx, "acme", true); err != nil {
-		t.Fatalf("RegisterBarrierTenant: %v", err)
-	}
-	if err := srcReg.InitializeTenant(ctx, "acme", seal.Credentials{}); err != nil {
-		t.Fatalf("InitializeTenant: %v", err)
-	}
-	cat := newMemTenantCatalog()
-	cat.records["acme"] = []byte(`{"id":"acme"}`)
-	src.AttachCatalog(cat)
+	createAutoUnsealBarrierTenant(t, src, srcReg, "acme")
 	src.AttachDatabases(func(context.Context, string) ([]string, error) { return []string{"sales"}, nil })
 	tenantKey := tenant.ComposeNamespace("acme", "sales") + "k"
 	if err := kvOver(t, srcStore).Put(ctx, tenantKey, []byte("tenant-value")); err != nil {
@@ -117,6 +109,9 @@ func TestStandaloneRestore_BarrierTenantFailedCatalogLeavesNoSharedStoreRecords(
 	if err == nil {
 		t.Fatal("RestoreUnit succeeded with a refusing catalog")
 	}
+	if posture := (*TenantPostureUnknownError)(nil); errors.As(err, &posture) {
+		t.Fatalf("RestoreUnit refused the tenant's posture (%v) before reaching the failing step", err)
+	}
 	if got, gerr := kvOver(t, dstStore).Get(ctx, tenantKey); gerr == nil {
 		t.Fatalf("the failed restore left shared-store record %q = %q", tenantKey, got)
 	}
@@ -141,6 +136,9 @@ func TestStandaloneRestore_BarrierTenantFailedOpenLeavesNoResidue(t *testing.T) 
 	err := dst.Provider("").RestoreUnit(ctx, unit.Unit, unit.Data)
 	if err == nil {
 		t.Fatal("RestoreUnit succeeded with a refusing opener")
+	}
+	if posture := (*TenantPostureUnknownError)(nil); errors.As(err, &posture) {
+		t.Fatalf("RestoreUnit refused the tenant's posture (%v) before reaching the failing step", err)
 	}
 	if got, gerr := kvOver(t, dstStore).Get(ctx, tenantKey); gerr == nil {
 		t.Fatalf("the failed restore left shared-store record %q = %q", tenantKey, got)

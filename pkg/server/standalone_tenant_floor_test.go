@@ -7,7 +7,6 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/backend"
 	"github.com/jeremyhahn/go-qrdb/pkg/engine"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
-	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -75,12 +74,7 @@ func TestStandaloneBackup_TenantUnitFloorsHoldDuringExport(t *testing.T) {
 
 	t.Run("barrier", func(t *testing.T) {
 		src, srcStore, srcReg := barrierTenantNode(t)
-		if _, err := srcReg.RegisterBarrierTenant(ctx, "acme", true); err != nil {
-			t.Fatalf("RegisterBarrierTenant: %v", err)
-		}
-		if err := srcReg.InitializeTenant(ctx, "acme", seal.Credentials{}); err != nil {
-			t.Fatalf("InitializeTenant: %v", err)
-		}
+		createAutoUnsealBarrierTenant(t, src, srcReg, "acme")
 		ns := tenant.ComposeNamespace("acme", "sales")
 		key := ns + "k"
 		kv, _, _ := leasedOver(t, srcStore)
@@ -165,12 +159,7 @@ func TestStandaloneBackup_TenantUnitFloorsHoldDuringExport(t *testing.T) {
 func TestStandaloneBackup_BarrierTenantLessorGrantsAndRevokes(t *testing.T) {
 	ctx := context.Background()
 	src, srcStore, srcReg := barrierTenantNode(t)
-	if _, err := srcReg.RegisterBarrierTenant(ctx, "acme", true); err != nil {
-		t.Fatalf("RegisterBarrierTenant: %v", err)
-	}
-	if err := srcReg.InitializeTenant(ctx, "acme", seal.Credentials{}); err != nil {
-		t.Fatalf("InitializeTenant: %v", err)
-	}
+	createAutoUnsealBarrierTenant(t, src, srcReg, "acme")
 	key := tenant.ComposeNamespace("acme", "sales") + "k"
 	kv, leases, _ := leasedOver(t, srcStore)
 	l, err := leases.Grant(ctx, 600)
