@@ -208,3 +208,112 @@ func TestSharedStorePart_CancelledReadsAndCatalogScope(t *testing.T) {
 		t.Fatalf("catalog part ScopeEmpty = %v, %v; want false", empty, err)
 	}
 }
+
+// exportedRecords reads t1's records out of a fresh store seeded with one key.
+func exportedRecords(t *testing.T) []service.ShardKeyValue {
+	t.Helper()
+	src := memory.NewStorage()
+	seedSharedStore(t, src, sharedTenantKey("t1", "a"))
+	kvs, err := sharedStorePart{store: src, tenantID: "t1"}.ReadPrefixes(context.Background(), TenantStorePrefixes("t1"))
+	if err != nil || len(kvs) == 0 {
+		t.Fatalf("ReadPrefixes of the source = %d records, %v", len(kvs), err)
+	}
+	return kvs
+}
+
+func TestSharedStorePart_WriteKeysWatermarkHooks(t *testing.T) {
+	ctx := context.Background()
+	kvs := exportedRecords(t)
+	stageErr := errors.New("stage refused")
+	reloadErr := errors.New("reload refused")
+
+	// A Stage failure rolls the batch back: nothing is written.
+	dst := memory.NewStorage()
+	written := new([][]byte)
+	part := sharedStorePart{store: dst, tenantID: "t1", written: written, watermark: &service.StandaloneStoreWatermark{
+		Of:    func([]byte, []byte) (int64, bool) { return 7, true },
+		Stage: func(storage.Storage, storage.Batch, int64) error { return stageErr },
+	}}
+	if err := part.WriteKeys(ctx, kvs); !errors.Is(err, stageErr) {
+		t.Fatalf("WriteKeys with a failing Stage = %v; want %v", err, stageErr)
+	}
+	if empty, err := part.ScopeEmpty(ctx); err != nil || !empty || len(*written) != 0 {
+		t.Fatalf("after a failed Stage: ScopeEmpty = %v, %v, written %d; want an empty scope", empty, err, len(*written))
+	}
+
+	// Stage sees the highest revision Of reports; a Reload failure after
+	// the commit is returned, and the revert's Reload runs too.
+	var staged int64
+	reloads := 0
+	part.watermark = &service.StandaloneStoreWatermark{
+		Of:     func([]byte, []byte) (int64, bool) { return 7, true },
+		Stage:  func(_ storage.Storage, _ storage.Batch, highest int64) error { staged = highest; return nil },
+		Reload: func() error { reloads++; return reloadErr },
+	}
+	if err := part.WriteKeys(ctx, kvs); !errors.Is(err, reloadErr) {
+		t.Fatalf("WriteKeys with a failing Reload = %v; want %v", err, reloadErr)
+	}
+	if staged != 7 {
+		t.Fatalf("Stage saw highest revision %d, want 7", staged)
+	}
+	if empty, err := part.ScopeEmpty(ctx); err != nil || empty || len(*written) == 0 {
+		t.Fatalf("after the commit: ScopeEmpty = %v, %v, written %d; want records", empty, err, len(*written))
+	}
+	if err := part.RevertImport(ctx); !errors.Is(err, reloadErr) || reloads != 2 {
+		t.Fatalf("RevertImport = %v after %d reloads; want %v after 2", err, reloads, reloadErr)
+	}
+	if empty, err := part.ScopeEmpty(ctx); err != nil || !empty {
+		t.Fatalf("after the revert: ScopeEmpty = %v, %v; want empty", empty, err)
+	}
+}
+
+func TestSharedStorePart_FloorRecordsGoThroughStageFloor(t *testing.T) {
+	ctx := context.Background()
+	own := TenantStorePrefixes("t1")[0]
+	floorKey := mvcc.CompactionFloorKey(own)
+	floorErr := errors.New("floor refused")
+	var stagedFloors [][]byte
+	part := sharedStorePart{store: memory.NewStorage(), tenantID: "t1", watermark: &service.StandaloneStoreWatermark{
+		StageFloor: func(_ storage.Storage, _ storage.Batch, key, _ []byte) (bool, error) {
+			stagedFloors = append(stagedFloors, key)
+			return true, nil
+		},
+	}}
+	if err := part.WriteKeys(ctx, []service.ShardKeyValue{{Key: floorKey, Value: []byte("5")}}); err != nil {
+		t.Fatalf("WriteKeys of the tenant's own floor: %v", err)
+	}
+	if len(stagedFloors) != 1 || !bytes.Equal(stagedFloors[0], floorKey) {
+		t.Fatalf("StageFloor saw %q; want the one floor key", stagedFloors)
+	}
+	part.watermark.StageFloor = func(storage.Storage, storage.Batch, []byte, []byte) (bool, error) { return false, floorErr }
+	if err := part.WriteKeys(ctx, []service.ShardKeyValue{{Key: floorKey, Value: []byte("5")}}); !errors.Is(err, floorErr) {
+		t.Fatalf("WriteKeys with a failing StageFloor = %v; want %v", err, floorErr)
+	}
+
+	// Floors reports the floors covering the tenant's own selected
+	// prefixes only; its failure fails the read.
+	src := memory.NewStorage()
+	seedSharedStore(t, src, sharedTenantKey("t1", "a"))
+	var covered [][]byte
+	reader := sharedStorePart{store: src, tenantID: "t1", watermark: &service.StandaloneStoreWatermark{
+		Floors: func(_ storage.Reader, prefixes [][]byte, emit func(key, value []byte)) error {
+			covered = prefixes
+			emit(floorKey, []byte("5"))
+			return nil
+		},
+	}}
+	kvs, err := reader.ReadPrefixes(ctx, [][]byte{own, TenantStorePrefixes("t2")[0]})
+	if err != nil {
+		t.Fatalf("ReadPrefixes with Floors: %v", err)
+	}
+	if len(covered) != 1 || !bytes.Equal(covered[0], own) {
+		t.Fatalf("Floors covered %q; want the tenant's own prefix only", covered)
+	}
+	if last := kvs[len(kvs)-1]; !bytes.Equal(last.Key, floorKey) {
+		t.Fatalf("the emitted floor record is missing from the read: last key %q", last.Key)
+	}
+	reader.watermark.Floors = func(storage.Reader, [][]byte, func(key, value []byte)) error { return floorErr }
+	if _, err := reader.ReadPrefixes(ctx, [][]byte{own}); !errors.Is(err, floorErr) {
+		t.Fatalf("ReadPrefixes with a failing Floors = %v; want %v", err, floorErr)
+	}
+}
