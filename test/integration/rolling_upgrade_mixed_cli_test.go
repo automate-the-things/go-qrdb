@@ -430,10 +430,10 @@ func TestRollingUpgrade_OldBinaryRefusedAfterActivation_CLI(t *testing.T) {
 	var undecodable []string
 	for _, refused := range []string{
 		"statemachine: absent capability",
-		(&protocol.UnknownOpError{Op: protocol.OpUpgradeProbe}).Error(),
-		fmt.Sprintf("invalid opcode: 0x%02x", protocol.OpUpgradeProbe),
-		fmt.Sprintf("unknown opcode: 0x%02X", protocol.OpUpgradeProbe),
-		fmt.Sprintf("statemachine: unknown opcode: %d", protocol.OpUpgradeProbe),
+		(&protocol.UnknownOpError{Op: upgradeProbeOp}).Error(),
+		fmt.Sprintf("invalid opcode: 0x%02x", upgradeProbeOp),
+		fmt.Sprintf("unknown opcode: 0x%02X", upgradeProbeOp),
+		fmt.Sprintf("statemachine: unknown opcode: %d", upgradeProbeOp),
 	} {
 		for _, line := range oldLog.Lines(refused) {
 			if line = strings.TrimSpace(line); !slices.Contains(undecodable, line) {
