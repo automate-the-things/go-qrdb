@@ -27,3 +27,13 @@ import (
 // Default is the installed file system, empty in production, which leaves
 // the WAL on waldb.DefaultFS().
 var Default fsseam.Slot[waldb.FS]
+
+// Options returns opts with waldb.WithFS for the installed file system
+// appended, or opts unchanged when none is installed. It never writes into
+// the caller's backing array.
+func Options(opts []waldb.Option) []waldb.Option {
+	if fs, ok := Default.Get(); ok {
+		return append(opts[:len(opts):len(opts)], waldb.WithFS(fs))
+	}
+	return opts
+}

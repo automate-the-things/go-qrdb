@@ -26,8 +26,5 @@ import (
 // module-internal walfs slot, and nothing otherwise, so production opens on
 // waldb.DefaultFS().
 func OpenWAL(dir string, opts ...waldb.Option) (*waldb.DB, error) {
-	if fs, ok := walfs.Default.Get(); ok {
-		opts = append(opts[:len(opts):len(opts)], waldb.WithFS(fs))
-	}
-	return waldb.Open(dir, opts...)
+	return waldb.Open(dir, walfs.Options(opts)...)
 }
