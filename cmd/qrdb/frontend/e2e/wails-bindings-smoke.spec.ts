@@ -199,7 +199,7 @@ test.describe("Wails Binding Registration — method presence", () => {
       "RetrieveVersion",
       "GCExpired",
     ],
-    AuditBinding: ["Query"],
+    AuditBinding: ["Query", "VerifyChain", "VerifyReplicatedChain"],
     VolumePoolBinding: ["List", "Get", "Create", "Update", "Delete", "ListTenants"],
     VlogBinding: [
       "Create",
