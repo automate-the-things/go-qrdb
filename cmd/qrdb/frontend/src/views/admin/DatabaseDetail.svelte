@@ -453,7 +453,12 @@
     </div>
 
     {#if existingDb.barrier?.enabled}
-      <DatabaseSealPanel {client} database={existingDb.name} onchange={refreshDb} />
+      <DatabaseSealPanel
+        {client}
+        database={existingDb.name}
+        mode={existingDb.barrier.mode ?? ""}
+        onchange={refreshDb}
+      />
     {/if}
 
     {#if existingDb.barrier?.enabled && existingDb.barrier.mode === "shamir"}

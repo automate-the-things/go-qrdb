@@ -45,6 +45,11 @@ const state: MockState = {
     database("drain", "passphrase"),
     database("plain", null),
     database("hsm", "device-held"),
+    // Left pending by the wizard's "Finish later": sealed, and never
+    // initialized (no entry in databaseBarrierInitializedAt), so its barrier
+    // reports an empty strategy and no initialization time.
+    database("pending-vault", "shamir", "sealed"),
+    database("pending-ledger", "passphrase", "sealed"),
   ],
   databaseBarrierInitializedAt: {
     ledger: "2026-01-01T00:00:00Z",
@@ -216,6 +221,30 @@ test.describe("Admin - Database seal and unseal (desktop)", () => {
     await expect(page.getByText('Unsealed database "hsm"')).toBeVisible({ timeout: LOAD_TIMEOUT });
     await expect(panel.getByTestId("db-seal-state")).toContainText("unsealed");
     await expect(page.getByTestId("db-info-status")).toContainText("open");
+  });
+
+  test("an uninitialized Shamir database shows custody guidance, not a credential-free unseal", async ({ page }) => {
+    await openDatabase(page, "pending-vault");
+    const panel = page.getByTestId("db-seal-panel");
+    await expect(panel.getByTestId("db-seal-state")).toContainText("sealed", { timeout: LOAD_TIMEOUT });
+    await expect(panel).toContainText("Strategy: shamir");
+    await expect(panel).not.toContainText("Strategy: none");
+    await expect(panel.getByTestId("db-seal-uninitialized")).toContainText("custody is not initialized");
+    await expect(panel.getByTestId("db-seal-uninitialized")).toContainText("share holders");
+    await expect(panel.getByTestId("db-unseal-btn")).toHaveCount(0);
+    await expect(panel.getByTestId("db-unseal-secret")).toHaveCount(0);
+    await expect(panel.getByTestId("db-seal-btn")).toHaveCount(0);
+  });
+
+  test("an uninitialized passphrase database offers no seal or unseal", async ({ page }) => {
+    await openDatabase(page, "pending-ledger");
+    const panel = page.getByTestId("db-seal-panel");
+    await expect(panel.getByTestId("db-seal-uninitialized")).toContainText("not initialized", {
+      timeout: LOAD_TIMEOUT,
+    });
+    await expect(panel).toContainText("Strategy: passphrase");
+    await expect(panel.getByTestId("db-unseal-btn")).toHaveCount(0);
+    await expect(panel.getByTestId("db-seal-btn")).toHaveCount(0);
   });
 
   test("a database with no barrier shows no seal panel", async ({ page }) => {
