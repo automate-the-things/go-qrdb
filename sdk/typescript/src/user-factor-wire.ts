@@ -142,12 +142,28 @@ export function rotateUserAuthFactorWire(req: RotateUserAuthFactorRequest): Reco
 
 /**
  * Serialise a wire request for the REST handlers, which read user_id as a
- * bare JSON number. Only a `"user_id":"<digits>"` key/value pair is rewritten;
- * the same text inside a string value is escaped (`\"user_id\"`) and cannot
- * match.
+ * bare JSON number. Only the owning user_id is written raw: the request's
+ * top-level user_id (add) and new_factor.user_id (rotate). Metadata, a
+ * map[string]string on the server, keeps a user_id key as a string.
  */
 export function userIdToWireNumber(wire: Record<string, unknown>): string {
-    return JSON.stringify(wire).replace(/"user_id":"(\d+)"/g, '"user_id":$1');
+    const { new_factor: newFactor, ...rest } = wire;
+    if (newFactor === null || typeof newFactor !== 'object') return objectWithRawUserId(wire);
+    const nested = objectWithRawUserId(newFactor as Record<string, unknown>);
+    const outer = objectWithRawUserId(rest);
+    return outer === '{}' ? `{"new_factor":${nested}}` : `${outer.slice(0, -1)},"new_factor":${nested}}`;
+}
+
+/**
+ * Serialises one object with its own top-level user_id, when it is a
+ * decimal string, as a bare JSON number. Nothing below the top level is
+ * touched, so free-form metadata keeps its strings verbatim.
+ */
+function objectWithRawUserId(obj: Record<string, unknown>): string {
+    const { user_id: userId, ...rest } = obj;
+    if (typeof userId !== 'string' || !/^\d+$/.test(userId)) return JSON.stringify(obj);
+    const restJSON = JSON.stringify(rest);
+    return restJSON === '{}' ? `{"user_id":${userId}}` : `{"user_id":${userId},${restJSON.slice(1)}`;
 }
 
 /**
