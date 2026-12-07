@@ -78,3 +78,14 @@ func (t *Transport) authorizeIdentityTenant(ctx context.Context, tenantID string
 	}
 	return t.authMW.AuthorizeTenant(ctx, tenant.FromContext(ctx), perm)
 }
+
+// crossTenantRead admits a role or user read or list that names tenantID
+// and returns the context the service call runs under: unchanged for the
+// caller's own tenant (or none named), retargeted to tenantID for a holder
+// of perm's :cross sibling, refused otherwise (#1768).
+func (t *Transport) crossTenantRead(ctx context.Context, tenantID string, perm permission.Permission) (context.Context, error) {
+	if t.authMW == nil {
+		return ctx, nil
+	}
+	return t.authMW.AuthorizeCrossTenantRead(ctx, tenantID, perm)
+}

@@ -1594,6 +1594,15 @@ func (t *Transport) RestoreToRevision(ctx context.Context, req *transport.Restor
 // TransactionClient implementation
 // ---------------------------------------------------------------------------
 
+var _ transport.TransactionServiceReporter = (*Transport)(nil)
+
+// HasTransactionService reports whether the transport was built with a
+// transaction service (WithTransactionService). Without one,
+// ExecuteTransaction refuses every transaction with a NilServiceError.
+func (t *Transport) HasTransactionService() bool {
+	return t.txSvc != nil
+}
+
 // ExecuteTransaction atomically evaluates compares and executes the
 // corresponding operation set through the embedded transaction service.
 // Optional WriteOption controls the durability guarantee.

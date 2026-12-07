@@ -113,6 +113,9 @@ func (t *Transport) GetUserByUsername(ctx context.Context, tenantID, username st
 	if err := t.authorizeIdentityTenant(ctx, tenantID, permission.UsersRead); err != nil {
 		return nil, err
 	}
+	if ctx, err = t.crossTenantRead(ctx, tenantID, permission.UsersRead); err != nil {
+		return nil, err
+	}
 	u, err := t.userSvc.GetUserByUsername(ctx, tenantID, username)
 	if err != nil {
 		return nil, err
@@ -130,6 +133,9 @@ func (t *Transport) GetUserByEmail(ctx context.Context, tenantID, email string) 
 		return nil, &transport.NotImplementedError{Method: "GetUserByEmail"}
 	}
 	if err := t.authorizeIdentityTenant(ctx, tenantID, permission.UsersRead); err != nil {
+		return nil, err
+	}
+	if ctx, err = t.crossTenantRead(ctx, tenantID, permission.UsersRead); err != nil {
 		return nil, err
 	}
 	u, err := t.userSvc.GetUserByEmail(ctx, tenantID, email)
@@ -302,6 +308,9 @@ func (t *Transport) ListUsers(ctx context.Context, req *transport.ListUsersReque
 		return nil, nilRequestError("ListUsers")
 	}
 	if err := t.authorizeIdentityTenant(ctx, req.TenantID, permission.UsersList); err != nil {
+		return nil, err
+	}
+	if ctx, err = t.crossTenantRead(ctx, req.TenantID, permission.UsersList); err != nil {
 		return nil, err
 	}
 	resp, err := t.userSvc.ListUsers(ctx, &user.ListUsersRequest{
@@ -574,6 +583,9 @@ func (t *Transport) ListRoles(ctx context.Context, req *transport.ListRolesReque
 		return nil, nilRequestError("ListRoles")
 	}
 	if err := t.authorizeIdentityTenant(ctx, req.TenantID, permission.RolesList); err != nil {
+		return nil, err
+	}
+	if ctx, err = t.crossTenantRead(ctx, req.TenantID, permission.RolesList); err != nil {
 		return nil, err
 	}
 	resp, err := t.roleSvc.ListRoles(ctx, &role.ListRolesRequest{

@@ -75,6 +75,11 @@ func NewEmbeddedKVStore(stg storage.Storage) (KVStore, error) {
 
 // embeddedKVStore is the KVStore NewEmbeddedKVStore returns.
 var _ kvstore.MultiGuardedBatchKVStore = (*embeddedKVStore)(nil)
+var _ kvstore.GuardedBatchReporter = (*embeddedKVStore)(nil)
+
+// HasGuardedBatch reports true: PutAllIfAllUnchanged runs the guards and
+// the writes in one storage transaction.
+func (s *embeddedKVStore) HasGuardedBatch() bool { return true }
 
 type embeddedKVStore struct {
 	stg storage.Storage
