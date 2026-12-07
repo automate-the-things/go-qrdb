@@ -145,6 +145,10 @@ func (p sharedStorePart) RevertImport(context.Context) error {
 
 var errSharedStoreRecord = errors.New("shared store part: truncated record")
 
+// sharedStorePartFormat is the first byte of every exported shared store
+// part, ahead of its key-value records.
+const sharedStorePartFormat byte = 1
+
 // ExportSnapshot returns every record of the tenant in the shared store.
 func (p sharedStorePart) ExportSnapshot(ctx context.Context) ([]byte, error) {
 	return p.exportFrom(ctx, p.store)
@@ -155,16 +159,23 @@ func (p sharedStorePart) exportFrom(ctx context.Context, r storage.Reader) ([]by
 	if err != nil {
 		return nil, err
 	}
-	var buf bytes.Buffer
+	// The part opens with its format byte, so a tenant that holds no
+	// records (one whose data is all vectors, or none) still exports a
+	// part the unit carries, not the empty bytes of a unit with no shard.
+	buf := bytes.NewBuffer([]byte{sharedStorePartFormat})
 	for _, kv := range kvs {
-		putUvarintBytes(&buf, kv.Key)
-		putUvarintBytes(&buf, kv.Value)
+		putUvarintBytes(buf, kv.Key)
+		putUvarintBytes(buf, kv.Value)
 	}
 	return buf.Bytes(), nil
 }
 
 // ImportSnapshot writes the records ExportSnapshot returned.
 func (p sharedStorePart) ImportSnapshot(ctx context.Context, data []byte) error {
+	if len(data) == 0 || data[0] != sharedStorePartFormat {
+		return fmt.Errorf("%w: not a shared store part", errSharedStoreRecord)
+	}
+	data = data[1:]
 	var kvs []service.ShardKeyValue
 	for len(data) > 0 {
 		var k, v []byte

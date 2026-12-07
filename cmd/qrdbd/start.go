@@ -2736,6 +2736,9 @@ func runStart(f *startFlags) (err error) {
 				// not repeat it, and the trail it imported stays.
 				bootRestore = false
 				restoreTrail.complete()
+				if bootRestoreDone != nil {
+					bootRestoreDone()
+				}
 			}
 			shardPauser.SetTenants(raftBackendReg, tenantHostReg)
 			// Security review item 4(a): publish the just-built registry to
