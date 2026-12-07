@@ -38,15 +38,23 @@ func StartThreeNodeTestGate(t *testing.T, self uint64, dir string, kv Activation
 			store.advertise(t, id, fmt.Sprintf("n%d:7000", id), SupportedNames()...)
 		}
 	}
+	g := NewThreeNodeTestGate(t, self, dir)
+	if err := g.Start(context.Background(), kv, store); err != nil {
+		t.Fatal(err)
+	}
+	return g
+}
+
+// NewThreeNodeTestGate is the gate of member self of that system shard,
+// not started.
+func NewThreeNodeTestGate(t *testing.T, self uint64, dir string) *Gate {
+	t.Helper()
 	g, err := New(Config{Self: Self{ReplicaID: self, Address: fmt.Sprintf("n%d:7000", self)},
 		SystemShardID: systemShard, Members: threeNodes(), RefreshInterval: time.Hour, LedgerDir: dir})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = g.Close() })
-	if err := g.Start(context.Background(), kv, store); err != nil {
-		t.Fatal(err)
-	}
 	return g
 }
 
@@ -66,3 +74,7 @@ func RecordedKey(f feature.Feature, id uint64) string { return recordedKey(f, id
 
 // DecisionKey is the decision record key of f.
 func DecisionKey(f feature.Feature) string { return decisionKey(f) }
+
+// AsBinaryWithout makes this binary, for the rest of the test, an N binary
+// that does not implement f.
+func AsBinaryWithout(t *testing.T, f feature.Feature) { withoutSupported(t, f) }
