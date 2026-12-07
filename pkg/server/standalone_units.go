@@ -152,7 +152,10 @@ func VectorNamespaceLister(svc service.VectorService) func(ctx context.Context, 
 
 // DedicatedDatabaseLister lists a tenant's databases served from their own
 // dedicated local store (barrier enabled, non-raft backend, data directory
-// set: the databases resolveDedicatedDatabaseBarrier serves), sorted.
+// set: the databases resolveDedicatedDatabaseBarrier serves), sorted. It
+// lists through the database service, which leaves out a database that
+// does not open: a node with the database manager at hand lists from the
+// durable catalog instead (CatalogDedicatedDatabaseLister).
 func DedicatedDatabaseLister(dbs service.DatabaseServicer) func(ctx context.Context, tenantID string) ([]string, error) {
 	return func(ctx context.Context, tenantID string) ([]string, error) {
 		infos, err := dbs.ListForTenant(tenant.WithTenantID(ctx, tenantID))
@@ -164,6 +167,36 @@ func DedicatedDatabaseLister(dbs service.DatabaseServicer) func(ctx context.Cont
 			cfg := database.DatabaseConfig{Backend: info.Backend, DataDir: info.DataDir, Barrier: info.Barrier}
 			if servesFromNodeLocalStore(&cfg) {
 				out = append(out, info.Name)
+			}
+		}
+		sort.Strings(out)
+		return out, nil
+	}
+}
+
+// DatabaseCatalogRecords is the durable database catalog
+// (database.Manager.TenantRecords): every record of a tenant's databases,
+// whether or not the database opens on this node.
+type DatabaseCatalogRecords interface {
+	TenantRecords(ctx context.Context, tenantID string) ([]database.DatabaseMeta, error)
+}
+
+// CatalogDedicatedDatabaseLister lists, sorted, tenantID's databases served
+// from their own dedicated local store, from the durable catalog: a database
+// whose store cannot be opened is listed from its record all the same, so a
+// capture or restore covering it is refused by name rather than run without
+// it. A catalog that cannot be read fails the listing.
+func CatalogDedicatedDatabaseLister(records DatabaseCatalogRecords) func(ctx context.Context, tenantID string) ([]string, error) {
+	return func(ctx context.Context, tenantID string) ([]string, error) {
+		metas, err := records.TenantRecords(tenant.WithTenantID(ctx, tenantID), tenantID)
+		if err != nil {
+			return nil, err
+		}
+		var out []string
+		for i := range metas {
+			cfg := database.DatabaseConfig{Backend: metas[i].Backend, DataDir: metas[i].DataDir, Barrier: metas[i].Barrier}
+			if servesFromNodeLocalStore(&cfg) {
+				out = append(out, metas[i].Name)
 			}
 		}
 		sort.Strings(out)
@@ -228,14 +261,16 @@ var _ TenantCatalogInventory = (*tenant.TenantService)(nil)
 // the system unit leaves to their units. A catalogued isolated tenant
 // whose barrier is not registered, or whose store this node refuses, is
 // an error: a backup without its data would not be a full one.
-func tenantInventory(ctx context.Context, barriers *seal.BarrierRegistry, inventory TenantCatalogInventory, preexisting map[string]bool, create []service.BackupUnit) (existing []string, prefix map[string]bool, exclude [][]byte, err error) {
-	prefix = map[string]bool{}
+func tenantInventory(ctx context.Context, barriers *seal.BarrierRegistry, inventory TenantCatalogInventory, preexisting map[string]bool, create []service.BackupUnit, scope *unitScope) (inv tenantInventoryResult, err error) {
+	inv.prefix = map[string]bool{}
 	seen := map[string]bool{}
 	owned := map[string]bool{}
+	// Every tenant's prefixes stay out of the system unit, in scope or not:
+	// ownership is read from the barrier registry and the catalog alone.
 	own := func(id string) {
 		if !owned[id] {
 			owned[id] = true
-			exclude = append(exclude, TenantStorePrefixes(id)...)
+			inv.exclude = append(inv.exclude, TenantStorePrefixes(id)...)
 		}
 	}
 	for _, id := range barriers.ListTenants() {
@@ -249,12 +284,14 @@ func tenantInventory(ctx context.Context, barriers *seal.BarrierRegistry, invent
 			continue
 		}
 		seen[id] = true
-		existing = append(existing, id)
+		if scope.tenant(id) {
+			inv.existing = append(inv.existing, id)
+		}
 	}
 	if inventory != nil {
 		infos, lerr := inventory.ListTenants(ctx)
 		if lerr != nil {
-			return nil, nil, nil, &TenantHostError{TenantID: tenantid.System, Op: "list tenants", Err: lerr}
+			return tenantInventoryResult{}, &TenantHostError{TenantID: tenantid.System, Op: "list tenants", Err: lerr}
 		}
 		for i := range infos {
 			info := &infos[i]
@@ -264,22 +301,37 @@ func tenantInventory(ctx context.Context, barriers *seal.BarrierRegistry, invent
 			isPrefix := info.EffectiveIsolationType() == tenant.IsolationPrefix
 			own(info.ID)
 			if isPrefix {
-				prefix[info.ID] = true
-				exclude = append(exclude, PrefixTenantCatalogPrefix(info.ID))
+				inv.prefix[info.ID] = true
+				inv.exclude = append(inv.exclude, PrefixTenantCatalogPrefix(info.ID))
 			}
 			if seen[info.ID] || (preexisting != nil && !preexisting[info.ID]) {
 				continue
 			}
-			if info.Refusal != nil {
-				return nil, nil, nil, &TenantHostError{TenantID: info.ID, Op: "catalog", Err: info.Refusal}
+			seen[info.ID] = true
+			if !scope.tenant(info.ID) {
+				// Out of the call's scope: its state blocks nothing the
+				// call does.
+				continue
 			}
-			if !isPrefix {
+			var refusal error
+			switch {
+			case info.Refusal != nil:
+				refusal = &TenantHostError{TenantID: info.ID, Op: "catalog", Err: info.Refusal}
+			case !isPrefix:
 				// Isolated, catalogued, and no barrier registered: its
 				// pool or barrier did not come up on this boot.
-				return nil, nil, nil, &TenantHostError{TenantID: info.ID, Op: "barrier", Err: ErrTenantHostUnavailable}
+				refusal = &TenantHostError{TenantID: info.ID, Op: "barrier", Err: ErrTenantHostUnavailable}
 			}
-			seen[info.ID] = true
-			existing = append(existing, info.ID)
+			if refusal != nil {
+				if scope.listingOnly() {
+					// A listing names it; the capture or restore that
+					// selects it resolves it and fails closed.
+					inv.unresolved = append(inv.unresolved, info.ID)
+					continue
+				}
+				return tenantInventoryResult{}, refusal
+			}
+			inv.existing = append(inv.existing, info.ID)
 		}
 	}
 	// A tenant a restore creates takes the isolation its backed-up record
@@ -290,11 +342,114 @@ func tenantInventory(ctx context.Context, barriers *seal.BarrierRegistry, invent
 		}
 		var info tenant.TenantInfo
 		if json.Unmarshal(c.Record, &info) == nil && info.ID == c.TenantID && info.EffectiveIsolationType() == tenant.IsolationPrefix {
-			prefix[c.TenantID] = true
+			inv.prefix[c.TenantID] = true
 		}
 	}
-	sort.Strings(existing)
-	return existing, prefix, exclude, nil
+	sort.Strings(inv.existing)
+	sort.Strings(inv.unresolved)
+	return inv, nil
+}
+
+// tenantInventoryResult is tenantInventory's answer: existing, the tenants
+// in scope the node holds; unresolved, those a listing names that cannot be
+// resolved; prefix, the prefix-isolated tenants; exclude, every tenant's
+// prefixes in the system store.
+type tenantInventoryResult struct {
+	existing   []string
+	unresolved []string
+	prefix     map[string]bool
+	exclude    [][]byte
+}
+
+// unitScopeKey carries, in a provider call's context, the units the call
+// works on, so Sources resolves those units and no others: a sealed or
+// degraded tenant outside the call's scope blocks nothing it does, and one
+// inside it fails the call closed.
+type unitScopeKey struct{}
+
+// unitScope is the units one provider call works on. A nil *unitScope (no
+// scope in the context) is the whole node: every unit is resolved, and any
+// that cannot be fails the call.
+type unitScope struct {
+	// listing is a Units call: every unit is named, and a tenant unit that
+	// cannot be resolved is named alone, with nothing resolved for it.
+	listing bool
+	system  bool
+	tenants map[string]bool
+}
+
+// withUnitScope returns ctx carrying scope.
+func withUnitScope(ctx context.Context, scope *unitScope) context.Context {
+	return context.WithValue(ctx, unitScopeKey{}, scope)
+}
+
+// unitScopeFrom returns the scope ctx carries, or nil (the whole node).
+func unitScopeFrom(ctx context.Context) *unitScope {
+	scope, _ := ctx.Value(unitScopeKey{}).(*unitScope)
+	return scope
+}
+
+// scopeOfUnits is the scope of a call on units; nil units is the whole node.
+func scopeOfUnits(units []service.BackupUnit) *unitScope {
+	if units == nil {
+		return nil
+	}
+	scope := &unitScope{tenants: make(map[string]bool, len(units))}
+	for _, u := range units {
+		switch u.Kind {
+		case service.BackupUnitSystem:
+			scope.system = true
+		case service.BackupUnitTenant:
+			scope.tenants[u.TenantID] = true
+		}
+	}
+	return scope
+}
+
+// listingOnly reports a Units call's scope.
+func (s *unitScope) listingOnly() bool { return s != nil && s.listing }
+
+// whole reports a scope that resolves every unit: the whole node or a
+// listing.
+func (s *unitScope) whole() bool { return s == nil || s.listing }
+
+// systemUnit reports whether the system unit is in scope.
+func (s *unitScope) systemUnit() bool { return s.whole() || s.system }
+
+// tenant reports whether tenant id's unit is in scope.
+func (s *unitScope) tenant(id string) bool { return s.whole() || s.tenants[id] }
+
+// ScopedUnitProvider is the provider StandaloneUnits.Provider returns: each
+// call carries the units it works on to Sources (unitScope), so a capture
+// or restore resolves only the units it selects.
+type ScopedUnitProvider struct {
+	*service.LocalUnitProvider
+}
+
+// Units lists every unit the node holds, naming a tenant unit that cannot
+// be resolved without failing the listing: a capture or restore that
+// selects it fails closed.
+func (p *ScopedUnitProvider) Units(ctx context.Context) ([]service.BackupUnit, error) {
+	return p.LocalUnitProvider.Units(withUnitScope(ctx, &unitScope{listing: true}))
+}
+
+// Capture captures units (nil: the whole node), resolving only those.
+func (p *ScopedUnitProvider) Capture(ctx context.Context, units []service.BackupUnit) (*service.StandaloneCapture, error) {
+	return p.LocalUnitProvider.Capture(withUnitScope(ctx, scopeOfUnits(units)), units)
+}
+
+// RestoreUnit restores unit, resolving only it.
+func (p *ScopedUnitProvider) RestoreUnit(ctx context.Context, unit service.BackupUnit, data []byte) error {
+	return p.LocalUnitProvider.RestoreUnit(withUnitScope(ctx, scopeOfUnits([]service.BackupUnit{unit})), unit, data)
+}
+
+// CheckRestoreTargets checks units' targets, resolving only those units.
+func (p *ScopedUnitProvider) CheckRestoreTargets(ctx context.Context, units []service.BackupUnit, audit bool) error {
+	scope := scopeOfUnits(units)
+	if scope == nil {
+		scope = &unitScope{tenants: map[string]bool{}}
+	}
+	return p.LocalUnitProvider.CheckRestoreTargets(withUnitScope(ctx, scope), units, audit)
 }
 
 // TenantIsolationLookup resolves a tenant's effective isolation policy:
@@ -509,7 +664,9 @@ func systemWatermark(fencer BackupFencer) *service.StandaloneStoreWatermark {
 
 // Sources is the node's unit sources: the system unit once attached, and
 // every tenant unit once the tenants are attached. create names the tenant
-// units a restore brings back that the node does not hold.
+// units a restore brings back that the node does not hold. When ctx carries
+// a provider call's scope (ScopedUnitProvider), only the units in it are
+// resolved.
 func (u *StandaloneUnits) Sources(ctx context.Context, create []service.BackupUnit) ([]service.StandaloneUnitSource, error) {
 	u.mu.RLock()
 	system, barriers, hosts, records := u.system, u.barriers, u.hosts, u.records
@@ -528,22 +685,30 @@ func (u *StandaloneUnits) Sources(ctx context.Context, create []service.BackupUn
 	u.mu.RUnlock()
 
 	var out []service.StandaloneUnitSource
+	// The call's scope (unitScope): only the units it selects are resolved,
+	// so a sealed or degraded tenant outside it blocks nothing; none in the
+	// context is the whole node.
+	scope := unitScopeFrom(ctx)
 	// Every tenant on the node -- each registered barrier tenant and each
 	// tenant in the durable catalog -- has a unit of its own, which carries
 	// whatever of it sits in the system store (a barrier-isolated tenant's
 	// databases, a prefix tenant's databases and their catalog records),
 	// so the system unit leaves those prefixes out.
-	var tenantPrefixes [][]byte
-	var existing []string
-	var prefix map[string]bool
+	var inv tenantInventoryResult
 	if barriers != nil {
 		var err error
-		existing, prefix, tenantPrefixes, err = tenantInventory(ctx, barriers, inventory, preexisting, create)
+		inv, err = tenantInventory(ctx, barriers, inventory, preexisting, create, scope)
 		if err != nil {
 			return nil, err
 		}
 	}
-	if system != nil {
+	existing, prefix, tenantPrefixes := inv.existing, inv.prefix, inv.exclude
+	if scope.listingOnly() {
+		// A listing names units: what a capture refuses (dedicated
+		// stores, vector namespaces) is resolved by the capture.
+		dedicated, vectors = nil, nil
+	}
+	if system != nil && scope.systemUnit() {
 		if list != nil {
 			listed, err := list(ctx, tenantid.System)
 			if err != nil {
@@ -658,9 +823,26 @@ func (u *StandaloneUnits) Sources(ctx context.Context, create []service.BackupUn
 		}
 		return nil
 	}
-	tenants, err := TenantShardSources(ctx, hosts, existing, create, hooks)
-	if err != nil {
-		return nil, err
+	var tenants []service.StandaloneUnitSource
+	if scope.listingOnly() {
+		// A listing resolves each tenant on its own and names one it
+		// cannot resolve: the capture or restore that selects it fails
+		// closed on it, and one that does not is not blocked by it.
+		for _, id := range existing {
+			srcs, err := TenantShardSources(ctx, hosts, []string{id}, nil, hooks)
+			if err != nil {
+				srcs = []service.StandaloneUnitSource{{Unit: service.BackupUnit{Kind: service.BackupUnitTenant, TenantID: id}}}
+			}
+			tenants = append(tenants, srcs...)
+		}
+		for _, id := range inv.unresolved {
+			tenants = append(tenants, service.StandaloneUnitSource{Unit: service.BackupUnit{Kind: service.BackupUnitTenant, TenantID: id}})
+		}
+	} else {
+		var err error
+		if tenants, err = TenantShardSources(ctx, hosts, existing, create, hooks); err != nil {
+			return nil, err
+		}
 	}
 	if dedicated != nil || vectors != nil {
 		// Only a tenant present on the node has databases or vectors to
@@ -703,6 +885,6 @@ func (u *StandaloneUnits) Sources(ctx context.Context, create []service.BackupUn
 // Provider is the node's standalone unit provider over these units, with
 // the audit trail file at auditPath (empty when the node keeps no trail
 // file).
-func (u *StandaloneUnits) Provider(auditPath string) *service.LocalUnitProvider {
-	return service.NewLocalUnitProvider(service.BackupFenceFunc(u.Fence), u.Sources, auditPath).WithSerial(&u.serial).WithTenantKeys(u.TenantKey).WithClaimCheck(u.ClaimCheck)
+func (u *StandaloneUnits) Provider(auditPath string) *ScopedUnitProvider {
+	return &ScopedUnitProvider{LocalUnitProvider: service.NewLocalUnitProvider(service.BackupFenceFunc(u.Fence), u.Sources, auditPath).WithSerial(&u.serial).WithTenantKeys(u.TenantKey).WithClaimCheck(u.ClaimCheck)}
 }
