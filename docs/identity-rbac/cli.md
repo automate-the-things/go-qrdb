@@ -637,7 +637,13 @@ Each verb needs its `abac_policies:*` permission (`create`, `read`, `list`,
 
 Five roles exist from bootstrap and **cannot be deleted**: `so` (Security
 Officer), `admin`, `operator`, `user` and `auditor`; `get-by-name` takes these
-names. Their identifiers are deterministic,
+names. Every tenant other than `system` also has a sixth, `tenant-agent`,
+which reads the tenant's users, roles, permissions and audit and reads and
+writes its data, and assigns no role; `qrdb roles assign` of the `system`
+tenant's `tenant-agent` id is refused with "the tenant-agent role is
+assignable only within a non-system tenant" (see
+[../auth/roles.md](../auth/roles.md#the-tenant-agent-role-not-a-fips-role)).
+Their identifiers are deterministic,
 so they are the same on every node. Their permissions are fixed too — the one
 supported way to change them is `qrdb roles reconcile`, which converges them
 onto the build's own definitions rather than onto anything a caller supplies.

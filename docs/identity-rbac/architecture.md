@@ -626,6 +626,20 @@ the permission matrix. The load-bearing one is the **Security Officer's explicit
 denial of crypto operations**: governance and key use are different people, and
 that is the FIPS 140-3 AS10.03 separation-of-duties control.
 
+Every tenant other than `system` also carries a sixth built-in, `tenant-agent`
+(row #1877), which is not a FIPS role: `BuiltInRoles(tenantID)` appends it
+when `!tenantid.IsSystem(tenantID)`, so it is seeded at tenant create and
+reconciled like the five. Its grant set (`registerTenantAgentGrants`) reads
+the tenant's users, roles, permissions and audit and reads and writes its KV
+data; every grant is one the tenant's Admin or Operator holds, and none is a
+role write, so under [the grant rule](#the-grant-rule) a holder can grant
+nothing. Its name is reserved in every tenant, `system` included
+(`systemRoleNames`). `validateAssignable` refuses the system tenant's
+would-be id, `SystemRoleID(tenantid.System, "tenant-agent")`, before it
+resolves the role, with `*role.TenantAgentScopeError`; the tenant's own copy
+named from another tenant does not resolve there and is a
+`*role.ReferenceError`. See [../auth/roles.md](../auth/roles.md#the-tenant-agent-role-not-a-fips-role).
+
 ### Reconciliation: the one sanctioned writer
 
 A built-in role is immutable — `UpdateRole` refuses to replace its permission

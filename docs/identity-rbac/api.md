@@ -196,6 +196,10 @@ IDs. `sdk.SystemRoleID(tenantID, name)` returns one role's ID, and
 `sdk.SystemRoleID(tenantID, name)`. Each role has exactly one canonical
 (UUIDv8) ID; there is no legacy UUIDv5 alias. An empty tenant ID means the
 system tenant, and each call returns a fresh map the caller may change.
+Every tenant other than `system` has the built-in `tenant-agent` role
+(`sdk.RoleNameTenantAgent`); the `system` tenant has none, and assigning
+`sdk.SystemRoleID("system", sdk.RoleNameTenantAgent)` returns
+`*sdk.RoleTenantAgentScopeError` (`InvalidArgument` on every transport).
 
 ## Capability matrix — IAM groups
 

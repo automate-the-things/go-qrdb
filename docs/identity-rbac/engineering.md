@@ -1195,7 +1195,9 @@ The gate's refusals are typed, and every transport renders them through the
 one classification table (`pkg/api/errclass`), not a mapper of its own. A role
 that does not exist is `*role.ReferenceError` (it wraps the lookup's
 `*role.RoleNotFoundError`) and a role that may not be granted where it is
-being granted is `*role.NotAssignableError`; both are `InvalidArgument` (400),
+being granted is `*role.NotAssignableError`; the `system` tenant's
+`tenant-agent` id, which names no role, is refused before it is resolved with
+`*role.TenantAgentScopeError` (row #1877). All three are `InvalidArgument` (400),
 DELIBERATELY not the `NotFound` a missing user gets: `UpdateUser` is a
 single-subject method whose id names the USER, and the SDK's not-found
 reconstruction rebuilds `transport.UserNotFoundError` from that id whenever
