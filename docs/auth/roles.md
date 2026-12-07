@@ -431,6 +431,16 @@ outright, so without the Admin grant no identity could mint a join token under
 a FIPS build. See
 [../seal/fips140-mode.md](../seal/fips140-mode.md#strict-separation-of-duties-and-clusterjoin_token-under-fips).
 
+### The tenant-agent role (not a FIPS role)
+
+Every tenant other than `system` carries a sixth built-in role, `tenant-agent` (`permission.RoleTenantAgent`, `role.RoleNameTenantAgent`, `sdk.RoleNameTenantAgent`), for a Tenant Agent principal that acts inside one tenant. It is not one of the five FIPS roles: it maps to no PKCS#11 role and takes no part in the separation of duties above. Like the five, it is seeded and reconciled from `BuiltInRoles`, its id is `SystemRoleID(tenant, "tenant-agent")`, its grants are fixed, its name is reserved in every tenant (`system` included), and it cannot be updated or deleted.
+
+Its grants are least privilege: read the tenant's users, roles and permissions (`users:read`, `users:list`, `roles:read`, `roles:list`, `permissions:list`), read its audit (`audit:read`, `audit:query`), and read and write its data (`kv:put`, `kv:get`, `kv:delete`, `kv:list`, `kv:exists`, `kv:range`, the MVCC reads `mvcc:get_revision`, `mvcc:get_at_revision`, `mvcc:range` and `mvcc:current_revision`, `transaction:execute`, `batch:execute`, and `databases:read` and `databases:list` to name the database). Every grant is one the tenant's Admin or Operator already holds. It holds no cross-scope, seal, tenant-barrier, volume-pool, cluster, tenant-provisioning, ceremony, key or crypto-use permission, so it can never release or change a tenant key, and a strict tenant's data stays under the tenant key. It holds no role-write permission either: it cannot assign or unassign roles, nor create, update or delete them. Role assignment by the agent is a later slice of row #1877.
+
+The `system` tenant has no `tenant-agent` role: an assignment of `SystemRoleID("system", "tenant-agent")` is refused with `*role.TenantAgentScopeError` (`InvalidArgument`) on every transport, whoever the caller. A tenant's `tenant-agent` role named from another tenant is an unknown role there (`*role.ReferenceError`, `InvalidArgument`), as for any other role of another tenant.
+
+A tenant created before this role existed gains it from `qrdb roles reconcile-all` (or `qrdb roles reconcile` in that tenant); until then an assignment of its id is a `*role.ReferenceError`. Run the reconcile after upgrading.
+
 ## Bootstrap and Role Lifecycle
 
 ### Role Bootstrap (Deterministic)
