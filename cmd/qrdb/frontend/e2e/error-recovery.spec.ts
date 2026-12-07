@@ -74,8 +74,8 @@ test.describe("Error Recovery", () => {
     await injectError(page, "KVBinding.Put", "storage write error");
 
     // Attempt to create an entry — this will fail.
-    await page.getByRole("button", { name: "Create", exact: true }).first().click();
-    await expect(page.getByText("Create Entry")).toBeVisible();
+    await page.getByRole("button", { name: "Create entry" }).click();
+    await expect(page.getByRole("heading", { name: "Create entry" })).toBeVisible();
     await page.locator("input[placeholder='Enter key']").fill("retry-key");
     await page.locator("textarea[placeholder='Enter value (supports JSON)']").fill("retry-value");
     await page.getByRole("button", { name: "Create", exact: true }).last().click();
@@ -131,7 +131,7 @@ test.describe("Error Recovery", () => {
 
     // Wait for the CrudTable columns to render — this confirms the view loaded.
     await expect(
-      main.locator("th", { hasText: "Name" }),
+      main.getByRole("grid", { name: "Data table" }).locator("th", { hasText: "Name" }),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     // The toolbar Create Tenant button should now be visible.

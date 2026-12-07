@@ -13,257 +13,237 @@
   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
   See the License for the specific language governing permissions and
   limitations under the License.
+
+  Leases: the active leases, a detail sheet per lease (?sheet=lease-<id>)
+  and the grant sheet (?sheet=grant-lease).
 -->
 <script lang="ts">
   import type { Client, LeaseInfo } from "@qrdb/sdk";
-  import type { Column, RowClickEvent } from "../../components/core/DataTable/types.ts";
-  import { CrudTable } from "../../components/core/CrudTable";
-  import FormModal from "../../components/FormModal.svelte";
-  import PageHeader from "../../components/PageHeader.svelte";
+  import { Plus, RefreshCw, Timer } from "@lucide/svelte";
+  import { Button, EmptyState, Field, Sheet, Table, TextInput, Toggle } from "../../components/ui/index.ts";
+  import type { Column } from "../../components/ui/index.ts";
+  import { closeSheet, openSheet, routerStore } from "../../lib/router/index.ts";
   import { showToast } from "../../stores/toast.svelte.ts";
 
   let { client }: { client: Client } = $props();
 
-  // ---------------------------------------------------------------------------
-  // State
-  // ---------------------------------------------------------------------------
+  const GRANT_SHEET = "grant-lease";
+  const LEASE_SHEET = "lease-";
 
-  // Grant form
-  let grantTtl: string = $state("60");
-  let showGrantModal: boolean = $state(false);
-  let grantLoading: boolean = $state(false);
-
-  // Lease list
+  let grantTtl = $state("60");
+  let grantError = $state("");
+  let grantLoading = $state(false);
   let leases: LeaseInfo[] = $state([]);
-  let selectedLease: LeaseInfo | null = $state(null);
-  let ttlRemaining: number | null = $state(null);
+  let selected: LeaseInfo | null = $state(null);
+  let autoRefresh = $state(false);
+  let loading = $state(false);
 
-  // Auto-refresh
-  let autoRefresh: boolean = $state(false);
-  let refreshTimer: ReturnType<typeof setInterval> | null = null;
+  const grantOpen = $derived(routerStore.sheet === GRANT_SHEET);
+  const selectedId = $derived.by((): number | null => {
+    const s = routerStore.sheet;
+    if (!s.startsWith(LEASE_SHEET)) return null;
+    const id = Number(s.slice(LEASE_SHEET.length));
+    return Number.isSafeInteger(id) ? id : null;
+  });
 
-  // Shared
-  let loading: boolean = $state(false);
-
-  // ---------------------------------------------------------------------------
-  // Column definitions
-  // ---------------------------------------------------------------------------
-
-  const leaseColumns: Column<LeaseInfo>[] = [
-    { id: "id", header: "ID", accessor: "id", sortable: true },
-    { id: "ttl", header: "TTL", accessor: (row: LeaseInfo) => `${row.ttl}s`, sortable: true },
-    { id: "grantedTtl", header: "Granted TTL", accessor: (row: LeaseInfo) => `${row.grantedTtl}s`, sortable: true },
-    { id: "remaining", header: "Remaining", accessor: (row: LeaseInfo) => `${Math.round(ttlPercentage(row))}%`, sortable: true },
+  const columns: Column<LeaseInfo>[] = [
+    { id: "id", label: "Lease", sortable: true, mono: true, value: (r) => r.id },
+    { id: "ttl", label: "Time to live", sortable: true, numeric: true, value: (r) => `${r.ttl}s` },
+    { id: "grantedTtl", label: "Granted", sortable: true, numeric: true, value: (r) => `${r.grantedTtl}s` },
+    { id: "remaining", label: "Remaining", sortable: true, numeric: true, value: (r) => `${Math.round(ttlPercentage(r))}%` },
   ];
-
-  // ---------------------------------------------------------------------------
-  // Helpers
-  // ---------------------------------------------------------------------------
 
   function ttlPercentage(lease: LeaseInfo): number {
     if (lease.grantedTtl <= 0) return 0;
     return Math.max(0, Math.min(100, (lease.ttl / lease.grantedTtl) * 100));
   }
 
-  function ttlColor(pct: number): string {
-    if (pct > 60) return "progress-success";
-    if (pct > 30) return "progress-warning";
-    return "progress-error";
+  function message(err: unknown): string {
+    return err instanceof Error ? err.message : String(err);
   }
-
-  // ---------------------------------------------------------------------------
-  // Actions
-  // ---------------------------------------------------------------------------
 
   async function loadLeases(): Promise<void> {
     loading = true;
     try {
-      const result = await client.lease.list();
-      leases = [...result];
+      leases = [...(await client.lease.list())];
     } catch (err: unknown) {
-      showToast("error", err instanceof Error ? err.message : String(err));
+      showToast("error", message(err));
     } finally {
       loading = false;
     }
   }
 
-  async function handleGrant(): Promise<void> {
-    const ttl = parseInt(grantTtl, 10);
-    if (Number.isNaN(ttl) || ttl <= 0) {
-      showToast("warning", "TTL must be a positive integer (seconds).");
+  async function grant(): Promise<void> {
+    const ttl = Number(grantTtl);
+    if (!Number.isInteger(ttl) || ttl <= 0) {
+      grantError = "Enter a whole number of seconds, 1 or more.";
       return;
     }
+    grantError = "";
     grantLoading = true;
     try {
       const lease = await client.lease.grant(ttl);
       showToast("success", `Lease granted with ID ${lease.id}, TTL ${lease.ttl}s.`);
-      showGrantModal = false;
+      closeSheet();
       grantTtl = "60";
       await loadLeases();
     } catch (err: unknown) {
-      showToast("error", err instanceof Error ? err.message : String(err));
+      showToast("error", message(err));
     } finally {
       grantLoading = false;
     }
   }
 
-  async function handleRevoke(id: number): Promise<void> {
-    loading = true;
+  async function revoke(id: number): Promise<void> {
     try {
       await client.lease.revoke(id);
-      if (selectedLease !== null && selectedLease.id === id) {
-        selectedLease = null;
-        ttlRemaining = null;
-      }
       showToast("success", `Lease ${id} revoked.`);
+      closeSheet();
       await loadLeases();
     } catch (err: unknown) {
-      showToast("error", err instanceof Error ? err.message : String(err));
-    } finally {
-      loading = false;
+      showToast("error", message(err));
     }
   }
 
-  async function handleKeepAlive(id: number): Promise<void> {
+  async function keepAlive(id: number): Promise<void> {
     try {
       await client.lease.keepAlive(id);
       showToast("success", `Lease ${id} keep-alive sent.`);
       await loadLeases();
     } catch (err: unknown) {
-      showToast("error", err instanceof Error ? err.message : String(err));
+      showToast("error", message(err));
     }
   }
 
-  async function handleTimeToLive(lease: LeaseInfo): Promise<void> {
-    try {
-      const info = await client.lease.timeToLive(lease.id);
-      selectedLease = info;
-      ttlRemaining = info.ttl;
-    } catch (err: unknown) {
-      showToast("error", err instanceof Error ? err.message : String(err));
-    }
-  }
-
-  function handleRowClick(event: RowClickEvent<LeaseInfo>): void {
-    void handleTimeToLive(event.row);
-  }
-
-  // ---------------------------------------------------------------------------
-  // Auto-refresh lifecycle
-  // ---------------------------------------------------------------------------
+  // The detail sheet follows the route: a deep link to ?sheet=lease-<id>
+  // reads the lease's time to live.
+  $effect(() => {
+    const id = selectedId;
+    selected = null;
+    if (id === null) return;
+    let live = true;
+    client.lease.timeToLive(id).then(
+      (info) => {
+        if (live) selected = info;
+      },
+      (err: unknown) => {
+        if (!live) return;
+        showToast("error", message(err));
+        closeSheet();
+      },
+    );
+    return () => {
+      live = false;
+    };
+  });
 
   $effect(() => {
-    loadLeases();
-
-    if (autoRefresh) {
-      refreshTimer = setInterval(() => {
-        loadLeases();
-      }, 3000);
-    }
-
-    return () => {
-      if (refreshTimer !== null) {
-        clearInterval(refreshTimer);
-        refreshTimer = null;
-      }
-    };
+    void loadLeases();
+    if (!autoRefresh) return;
+    const timer = setInterval(() => void loadLeases(), 3000);
+    return () => clearInterval(timer);
   });
 </script>
 
 <div class="flex flex-col gap-6">
-  <PageHeader title="Leases" description="Manage TTL-bound keys with lease renewals">
-    {#snippet actions()}
-      <label class="label cursor-pointer gap-2">
-        <span class="label-text text-xs">Auto-refresh</span>
-        <input type="checkbox" class="toggle toggle-primary toggle-xs" bind:checked={autoRefresh} />
-      </label>
-      <button class="btn btn-outline btn-sm" onclick={loadLeases}>Refresh</button>
-      <button class="btn btn-primary btn-sm" onclick={() => (showGrantModal = true)}>Grant Lease</button>
-    {/snippet}
-  </PageHeader>
+  <header class="flex flex-wrap items-start justify-between gap-4">
+    <div>
+      <h1 class="text-2xl font-semibold text-bone">Leases</h1>
+      <p class="mt-1 text-sm text-lichen">Grant time-bound leases, keep them alive or revoke them.</p>
+    </div>
+    <div class="flex items-center gap-3">
+      <Toggle label="Auto-refresh" bind:checked={autoRefresh} data-testid="lease-auto-refresh" />
+      <Button icon={RefreshCw} busy={loading} onclick={() => void loadLeases()}>Refresh</Button>
+      <Button variant="primary" icon={Plus} onclick={() => openSheet(GRANT_SHEET)}>Grant lease</Button>
+    </div>
+  </header>
 
-  <div class="flex gap-6">
-    <!-- Active leases CrudTable -->
-    <div class="flex-1">
-      <CrudTable
-        title="Active Leases"
-        data={leases}
-        columns={leaseColumns}
-        {loading}
-        showCreate={false}
-        showDelete={false}
-        onrowclick={handleRowClick}
-        pageSize={10}
-        emptyMessage="No active leases."
+  <Table
+    caption="Active leases"
+    {columns}
+    rows={leases}
+    rowkey={(r) => String(r.id)}
+    pageSize={10}
+    onrowclick={(r) => openSheet(`${LEASE_SHEET}${r.id}`)}
+    data-testid="lease-table"
+  >
+    {#snippet empty()}
+      <EmptyState
+        icon={Timer}
+        title="No active leases"
+        description="Grant a lease to bind keys to a time to live."
+        actionLabel="Grant lease"
+        onaction={() => openSheet(GRANT_SHEET)}
       />
-    </div>
-
-    <!-- Selected lease detail -->
-    <div class="card bg-base-200 shadow-sm w-80">
-      <div class="card-body p-5">
-        <h3 class="card-title text-base font-semibold">Lease Detail</h3>
-        {#if selectedLease !== null}
-          {@const pct = ttlPercentage(selectedLease)}
-          <div class="flex flex-col gap-3">
-            <div class="bg-base-300 rounded p-3">
-              <table class="table table-sm">
-                <tbody>
-                  <tr><th class="w-28">ID</th><td class="font-mono text-xs">{selectedLease.id}</td></tr>
-                  <tr><th>TTL</th><td>{selectedLease.ttl}s</td></tr>
-                  <tr><th>Granted TTL</th><td>{selectedLease.grantedTtl}s</td></tr>
-                </tbody>
-              </table>
-            </div>
-            <div>
-              <span class="text-sm font-medium text-base-content/70">Time Remaining</span>
-              <div class="flex items-center gap-2 mt-1">
-                <progress
-                  class="progress flex-1 {ttlColor(pct)}"
-                  value={pct}
-                  max="100"
-                ></progress>
-                <span class="font-mono text-xs w-12 text-right">{Math.round(pct)}%</span>
-              </div>
-              {#if ttlRemaining !== null}
-                <p class="text-xs text-base-content/50 mt-1">{ttlRemaining}s remaining of {selectedLease.grantedTtl}s</p>
-              {/if}
-            </div>
-            <div class="flex gap-1">
-              <button class="btn btn-outline btn-xs flex-1" onclick={() => handleKeepAlive(selectedLease!.id)}>
-                KeepAlive
-              </button>
-              <button class="btn btn-error btn-xs flex-1" onclick={() => handleRevoke(selectedLease!.id)}>
-                Revoke
-              </button>
-            </div>
-          </div>
-        {:else}
-          <p class="text-base-content/50 text-sm">Select a lease to view details.</p>
-        {/if}
-      </div>
-    </div>
-  </div>
+    {/snippet}
+  </Table>
 </div>
 
-<!-- Grant Lease modal -->
-<FormModal
-  open={showGrantModal}
-  title="Grant Lease"
-  submitLabel="Grant"
-  loading={grantLoading}
-  onsubmit={() => void handleGrant()}
-  oncancel={() => (showGrantModal = false)}
+<Sheet
+  open={grantOpen}
+  title="Grant lease"
+  description="Keys put with this lease are deleted when it expires."
+  onclose={closeSheet}
+  data-testid="grant-lease-sheet"
 >
-  {#snippet body()}
-    <label class="form-control w-full">
-      <div class="label"><span class="label-text">TTL (seconds)</span></div>
-      <input
-        type="number"
-        class="input input-bordered w-full"
-        placeholder="60"
-        min="1"
-        bind:value={grantTtl}
-      />
-    </label>
+  <form
+    id="grant-lease-form"
+    onsubmit={(e) => {
+      e.preventDefault();
+      void grant();
+    }}
+  >
+    <Field label="Time to live, in seconds" error={grantError} required>
+      {#snippet control(a)}<TextInput {...a} type="number" min="1" bind:value={grantTtl} />{/snippet}
+    </Field>
+  </form>
+  {#snippet footer()}
+    <Button onclick={closeSheet}>Cancel</Button>
+    <Button variant="primary" type="submit" form="grant-lease-form" busy={grantLoading}>Grant</Button>
   {/snippet}
-</FormModal>
+</Sheet>
+
+<Sheet
+  open={selectedId !== null}
+  title={selectedId !== null ? `Lease ${selectedId}` : "Lease"}
+  onclose={closeSheet}
+  data-testid="lease-sheet"
+>
+  {#if selected !== null}
+    {@const pct = ttlPercentage(selected)}
+    <dl class="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-sm tabular-nums">
+      <dt class="text-lichen">Lease</dt>
+      <dd class="font-mono text-bone">{selected.id}</dd>
+      <dt class="text-lichen">Time to live</dt>
+      <dd class="text-bone">{selected.ttl}s</dd>
+      <dt class="text-lichen">Granted</dt>
+      <dd class="text-bone">{selected.grantedTtl}s</dd>
+    </dl>
+    <div class="mt-6">
+      <p class="text-sm font-medium text-bone">Time remaining</p>
+      <div class="mt-2 flex items-center gap-3">
+        <meter
+          class="h-2 flex-1"
+          min="0"
+          max="100"
+          low="30"
+          high="60"
+          optimum="100"
+          value={pct}
+          aria-label="Time remaining"
+        ></meter>
+        <span class="w-12 text-right text-sm tabular-nums" data-testid="lease-remaining-pct">{Math.round(pct)}%</span>
+      </div>
+      <p class="mt-1 text-sm text-lichen">{selected.ttl}s remaining of {selected.grantedTtl}s</p>
+    </div>
+  {:else}
+    <p class="text-sm text-lichen">Reading the lease…</p>
+  {/if}
+  {#snippet footer()}
+    {#if selected !== null}
+      {@const id = selected.id}
+      <Button onclick={() => void keepAlive(id)}>Keep alive</Button>
+      <Button variant="danger" onclick={() => void revoke(id)}>Revoke</Button>
+    {/if}
+  {/snippet}
+</Sheet>
