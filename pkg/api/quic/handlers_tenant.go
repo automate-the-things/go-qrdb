@@ -307,7 +307,7 @@ func (s *Server) handleClusterIsolationPolicySet(ctx context.Context, payload []
 	if err := proto.Unmarshal(payload, &req); err != nil {
 		return nil, &UnmarshalError{Err: err}
 	}
-	if err := s.tenantSvc.SetClusterIsolationPolicy(ctx, tenant.ClusterIsolationPolicy(req.GetPolicy())); err != nil {
+	if err := tenant.SetClusterIsolationPolicyVerb(ctx, s.tenantSvc, tenant.ClusterIsolationPolicy(req.GetPolicy())); err != nil {
 		return nil, err
 	}
 	return s.handleClusterIsolationPolicyGet(ctx, nil)

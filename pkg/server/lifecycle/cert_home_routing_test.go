@@ -52,6 +52,8 @@ func buildStrictCANode(t *testing.T) *lifecycle.Node {
 	registry := newPooledRegistry(t, barrier)
 
 	node, err := lifecycle.BuildServices(context.Background(), lifecycle.Infra{
+		// Strict tenants need authentication enabled on the node.
+		AuthEnabled: true,
 		Host:               host,
 		WatchHub:           hub,
 		DataDir:            t.TempDir(),

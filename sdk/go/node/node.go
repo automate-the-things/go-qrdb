@@ -1048,6 +1048,7 @@ func (n *Node) buildServices(ctx context.Context, infra lifecycle.Infra, cfg *qr
 	if infra.SharedDatabaseNames == nil {
 		infra.SharedDatabaseNames = n.sharedDatabaseNames(cfg)
 	}
+	infra.AuthEnabled = cfg != nil && cfg.Auth.IsEnabled()
 	return lifecycle.BuildServices(ctx, infra)
 }
 
@@ -1084,6 +1085,7 @@ func (n *Node) buildSealServices(ctx context.Context, infra lifecycle.Infra, cfg
 		configured = cfg.Auth.SeparationOfDuties
 	}
 	infra.SeparationOfDuties = infra.SeparationOfDuties || wiring.ResolveStrictSeparation(configured)
+	infra.AuthEnabled = cfg != nil && cfg.Auth.IsEnabled()
 	return lifecycle.BuildSealServicesOnly(ctx, infra)
 }
 
@@ -3526,6 +3528,7 @@ func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts [
 		return nil, err
 	}
 
+	infra.AuthEnabled = cfg != nil && cfg.Auth.IsEnabled()
 	svcNode, err := lifecycle.BuildServices(ctx, infra)
 	if err != nil {
 		_ = localHost.Close()
@@ -3792,6 +3795,7 @@ func NewClusteredNode(ctx context.Context, cfg *qrdbconfig.Config, members map[u
 		return nil, err
 	}
 
+	infra.AuthEnabled = cfg != nil && cfg.Auth.IsEnabled()
 	svcNode, err := lifecycle.BuildServices(ctx, infra)
 	if err != nil {
 		_ = host.Close()
@@ -4971,6 +4975,9 @@ func (n *Node) wireClientAndServer(ctx context.Context, svcNode *lifecycle.Node,
 func (n *Node) applyIsolationFloor(ctx context.Context, svcNode *lifecycle.Node, cfg *qrdbconfig.Config) error {
 	if svcNode == nil {
 		return nil
+	}
+	if err := lifecycle.RefuseStrictTenantsWithoutAuth(ctx, svcNode.Tenant); err != nil {
+		return &IsolationFloorError{Err: err}
 	}
 	if err := lifecycle.ApplyFIPSIsolationFloor(ctx, fipsEnabled(), svcNode.Tenant); err != nil {
 		return &IsolationFloorError{Err: err}

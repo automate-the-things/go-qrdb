@@ -2128,6 +2128,7 @@ func runStart(f *startFlags) (err error) {
 			sharedDatabaseNames := lifecycle.SharedNames(f.sqlDatabase, registryNames(&sharedRegistry))
 			adminSMFactory, adminShardCfg := adminShardDefaults(f)
 			svcNode, err := lifecycle.BuildServices(sigCtx, lifecycle.Infra{
+				AuthEnabled:          f.authEnabled,
 				SharedDatabaseNames:  sharedDatabaseNames,
 				ClusterSealer:        clusterSeal,
 				ShardPauser:          sealPauser,
@@ -2648,6 +2649,12 @@ func runStart(f *startFlags) (err error) {
 			// node-key log probe resolves each isolated tenant's catalog
 			// through its home store, so the floor is applied once the home
 			// stores are attached and before the node serves.
+			if err := lifecycle.RefuseStrictTenantsWithoutAuth(sigCtx, svcNode.Tenant); err != nil {
+				// A node with authentication disabled binds every caller
+				// to the tenant it names; it never serves a strict tenant.
+				_ = shutdownNode(nodeCloser)
+				return err
+			}
 			homesAttached, err := lifecycle.AttachTenantHomesThenApplyFIPSFloor(sigCtx, fips140.Enabled(), func() bool {
 				switch {
 				case standalone && barrierRegistry != nil:

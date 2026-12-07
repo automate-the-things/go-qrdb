@@ -300,7 +300,7 @@ func (s *qrdbServiceServer) SetClusterIsolationPolicy(ctx context.Context, req *
 	if err := tenant.RequireStrictIsolation(s.tenantSvc); err != nil {
 		return nil, mapServiceError(err)
 	}
-	if err := s.tenantSvc.SetClusterIsolationPolicy(ctx, tenant.ClusterIsolationPolicy(req.GetPolicy())); err != nil {
+	if err := tenant.SetClusterIsolationPolicyVerb(ctx, s.tenantSvc, tenant.ClusterIsolationPolicy(req.GetPolicy())); err != nil {
 		return nil, mapServiceError(err)
 	}
 	return s.GetClusterIsolationPolicy(ctx, nil)

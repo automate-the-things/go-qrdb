@@ -780,7 +780,7 @@ func (s *Server) handleSetClusterIsolationPolicy(w http.ResponseWriter, r *http.
 		return
 	}
 	ctx := r.Context()
-	if err := s.tenantSvc.SetClusterIsolationPolicy(ctx, req.Policy); err != nil {
+	if err := tenant.SetClusterIsolationPolicyVerb(ctx, s.tenantSvc, req.Policy); err != nil {
 		writeErrorJSON(w, mapHTTPError(err), err)
 		return
 	}

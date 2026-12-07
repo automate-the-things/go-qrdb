@@ -69,6 +69,9 @@ type kvTenantService struct {
 	// strictIsolationGate refuses the isolation-policy verbs until
 	// strict-isolation is active; see SetStrictIsolationGate.
 	strictIsolationGate
+	// authPosture refuses an explicit strict policy on a node with
+	// authentication disabled; see WithAuthenticationDisabled.
+	authPosture
 
 	// undoNode is this node's identity in its undo cleanup acknowledgements;
 	// see SetUndoCleanupRoster.
@@ -190,6 +193,11 @@ func (s *kvTenantService) UpdateTenant(ctx context.Context, tenantID string, pat
 		return nil, ErrBarrierIsolationUnavailable
 	}
 	if err := validateDescriptive(patch); err != nil {
+		return nil, err
+	}
+	// Before any tightening probe: a node with authentication disabled holds
+	// no strict tenant (see StrictIsolationAuthDisabledError).
+	if err := s.refuseStrictPolicyWithoutAuth("update", tenantID, patch.IsolationPolicy); err != nil {
 		return nil, err
 	}
 
