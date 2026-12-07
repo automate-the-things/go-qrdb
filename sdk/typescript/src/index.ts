@@ -64,6 +64,7 @@ export type {
     InvitationClient,
     RedeemInvitationOptions,
     RoleClient,
+    ABACPolicyClient,
     GroupClient,
     UserAuthFactorClient,
     CertClient,
@@ -538,6 +539,16 @@ export type {
 } from './types.js';
 
 // Audit event retrieval (Phase 6 compliance)
+export { isABACPolicyEnabled } from './types.js';
+export type {
+    ABACPolicy,
+    ABACPolicyMetadata,
+    ABACPolicySpec,
+    ABACSubjectSelector,
+    ABACRule,
+    ABACCondition,
+    ABACEffect,
+} from './types.js';
 export { AuditClient } from './audit.js';
 export type {
     AuditEvent,
