@@ -16,6 +16,7 @@ package database
 
 import (
 	"errors"
+	"os"
 	"strconv"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -475,6 +476,20 @@ func (e *ReclaimerRequiredError) Error() string {
 		" was dropped on this node; creating it again requires the data plane to be attached"
 }
 
+// CreatesFencedError refuses a database create while an encryption
+// migration runs (Manager.FenceCreates): the migration enumerated the
+// database stores before it, and a store created now would not be migrated.
+// The create succeeds once the migration ends.
+type CreatesFencedError struct {
+	Name     string
+	TenantID string
+}
+
+// Error returns a human-readable description of the refusal.
+func (e *CreatesFencedError) Error() string {
+	return "database " + strconv.Quote(e.Name) + ": creates are fenced while an encryption migration runs"
+}
+
 // UnmigratedDatabasesError is returned when a node opens its databases and
 // finds database records written before the catalog became the record of
 // databases: a meta.json in a database's directory. This version reads no
@@ -705,7 +720,8 @@ func (e *InvalidModeError) Error() string {
 }
 
 // ConnectionRequiredError is returned when a remote-mode database is missing
-// its connection configuration.
+// its connection configuration. Kept with DatabaseConnectionConfig; unit
+// 2c/7 of #923 removes both.
 type ConnectionRequiredError struct{}
 
 // Error returns a human-readable description of the missing connection config.
@@ -1161,6 +1177,51 @@ type InvalidRaftStateStorageError struct {
 
 // Error returns a human-readable description of the refused state storage.
 func (e *InvalidRaftStateStorageError) Error() string {
-	return "database: raft state storage " + strconv.Quote(string(e.StateStorage)) + " of database " +
-		strconv.Quote(e.Name) + " is not one of pebble, file, memory"
+	of := ""
+	if e.Name != "" {
+		of = " of database " + strconv.Quote(e.Name)
+	}
+	return "database: raft state storage " + strconv.Quote(string(e.StateStorage)) + of +
+		" is not one of pebble, memory"
+}
+
+// BackendFactoryInUseError is returned by Manager.SetBackendFactory while
+// the Manager holds open databases: the factory may change only before any
+// database is opened through it.
+type BackendFactoryInUseError struct {
+	Open int
+}
+
+// CatalogGenerationCorruptError is returned by a catalog create when the
+// name's generation counter holds a value that is not eight bytes: the
+// generations already issued cannot be known, so none is issued.
+type CatalogGenerationCorruptError struct {
+	Key  string
+	Size int
+}
+
+// Error returns a human-readable description of the corrupt counter.
+func (e *CatalogGenerationCorruptError) Error() string {
+	return "database: generation counter " + strconv.Quote(e.Key) + " holds " + strconv.Itoa(e.Size) +
+		" bytes, want 8"
+}
+
+// StoreRootSwappedError is returned by a drop when the store root it would
+// remove is no longer a directory of its own: it was replaced by a symlink
+// or another kind of file since the create recorded it. Nothing under the
+// root, or under a symlink's target, is removed (invariant D4,
+// docs/plans/923.md); the database stays fenced for an operator to resolve.
+type StoreRootSwappedError struct {
+	Root string
+	Mode os.FileMode
+}
+
+func (e *StoreRootSwappedError) Error() string {
+	return "database: store root " + strconv.Quote(e.Root) + " is no longer a directory (mode " +
+		e.Mode.Type().String() + "); refusing to remove through it"
+}
+
+// Error returns a human-readable description of the refused factory change.
+func (e *BackendFactoryInUseError) Error() string {
+	return "database: backend factory cannot change with " + strconv.Itoa(e.Open) + " databases open"
 }
