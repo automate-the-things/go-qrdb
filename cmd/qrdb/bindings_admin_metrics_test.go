@@ -1,0 +1,205 @@
+//go:build qrdb_embedded
+
+// Copyright 2026 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package main
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/prometheus/common/expfmt"
+	"github.com/prometheus/common/model"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest"
+)
+
+// managerAdmin returns an AdminBinding whose connection manager's active
+// profile is mc.
+func managerAdmin(t *testing.T, mc *managedConnection) *AdminBinding {
+	t.Helper()
+	m := newTestConnectionManager(t)
+	m.connections.Store(mc.profile.ID, mc)
+	m.activeID.Store(mc.profile.ID)
+	conn := NewConnectionBinding(testLogger(t))
+	conn.SetManager(m)
+	return NewAdminBinding(testLogger(t), conn)
+}
+
+// embeddedMetricsAdmin starts an embedded server and returns an AdminBinding
+// whose active profile is that embedded server, as connectEmbedded sets it.
+func embeddedMetricsAdmin(t *testing.T, backend string, raftEnabled bool) *AdminBinding {
+	t.Helper()
+	esb, conn := startEmbeddedWithMode(t, backend, raftEnabled)
+	t.Cleanup(func() { _ = esb.StopEmbedded() })
+	cl, err := conn.loadClient()
+	if err != nil {
+		t.Fatalf("loadClient: %v", err)
+	}
+	return managerAdmin(t, &managedConnection{
+		profile: ConnectionProfile{ID: "embedded-1", Type: connectionTypeEmbedded},
+		client:  cl,
+		server:  esb,
+	})
+}
+
+// parseMetricFamilies parses text as the Prometheus text exposition.
+func parseMetricFamilies(t *testing.T, text string) map[string]bool {
+	t.Helper()
+	parser := expfmt.NewTextParser(model.UTF8Validation)
+	families, err := parser.TextToMetricFamilies(strings.NewReader(text))
+	if err != nil {
+		t.Fatalf("Metrics() text does not parse: %v", err)
+	}
+	names := make(map[string]bool, len(families))
+	for name := range families {
+		names[name] = true
+	}
+	return names
+}
+
+func TestAdminBinding_MetricsEmbedded(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		backend string
+		raft    bool
+	}{
+		{name: "standalone", backend: "memory", raft: false},
+		{name: "raft", backend: "pebble", raft: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			admin := embeddedMetricsAdmin(t, tc.backend, tc.raft)
+			text, err := admin.Metrics()
+			if err != nil {
+				t.Fatalf("Metrics: %v", err)
+			}
+			names := parseMetricFamilies(t, text)
+			if !names["go_goroutines"] {
+				t.Fatalf("Metrics() lacks the process registry's go_goroutines family")
+			}
+			// Every family the shared Raft registry holds is served too.
+			raftFamilies, err := database.SharedRaftMetrics().Registry.Gather()
+			if err != nil {
+				t.Fatalf("gather raft registry: %v", err)
+			}
+			for _, mf := range raftFamilies {
+				if !names[mf.GetName()] {
+					t.Fatalf("Metrics() lacks the raft registry's %s family", mf.GetName())
+				}
+			}
+		})
+	}
+}
+
+func TestEmbeddedServerBinding_MetricsTextNotRunning(t *testing.T) {
+	log := testLogger(t)
+	conn := NewConnectionBinding(log)
+	esb := NewEmbeddedServerBinding(log, conn, NewSQLBinding(log, conn))
+
+	text, err := esb.metricsText()
+	var serverErr *EmbeddedServerError
+	if !errors.As(err, &serverErr) || serverErr.Op != "metrics" {
+		t.Fatalf("metricsText on a server never started = %q, %v; want *EmbeddedServerError{Op: metrics}", text, err)
+	}
+	var notRunning *NotRunningError
+	if !errors.As(err, &notRunning) {
+		t.Fatalf("metricsText on a server never started = %v; want it to wrap *NotRunningError", err)
+	}
+}
+
+func TestAdminBinding_MetricsNotConnected(t *testing.T) {
+	withManager := NewConnectionBinding(testLogger(t))
+	withManager.SetManager(newTestConnectionManager(t))
+	for name, conn := range map[string]*ConnectionBinding{
+		"manager":    withManager,
+		"no manager": NewConnectionBinding(testLogger(t)),
+	} {
+		_, err := NewAdminBinding(testLogger(t), conn).Metrics()
+		var notConnected *NotConnectedError
+		if !errors.As(err, &notConnected) {
+			t.Fatalf("%s: Metrics with no active connection = %v; want *NotConnectedError", name, err)
+		}
+	}
+}
+
+func TestAdminBinding_MetricsTransportWithoutReader(t *testing.T) {
+	cl, err := newTestConnectionBinding(t, newMockKVService(), newMockAdminService()).loadClient()
+	if err != nil {
+		t.Fatalf("loadClient: %v", err)
+	}
+	if _, ok := cl.Admin().(transport.MetricsReader); ok {
+		t.Fatal("the test transport implements MetricsReader; the case needs one that does not")
+	}
+	admin := managerAdmin(t, &managedConnection{
+		profile: ConnectionProfile{ID: "remote-1", Type: connectionTypeExternal},
+		client:  cl,
+	})
+	_, err = admin.Metrics()
+	var unsupported *transport.CapabilityUnsupportedError
+	if !errors.As(err, &unsupported) {
+		t.Fatalf("Metrics over a transport without MetricsReader = %v; want *transport.CapabilityUnsupportedError", err)
+	}
+}
+
+func TestAdminBinding_MetricsRemoteREST(t *testing.T) {
+	const exposition = "# HELP lane_up Up.\n# TYPE lane_up gauge\nlane_up 1\n"
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/health":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(transport.HealthResponse{Status: "ok"})
+		case "/metrics":
+			_, _ = w.Write([]byte(exposition))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(ts.Close)
+	pool := x509.NewCertPool()
+	pool.AddCert(ts.Certificate())
+	tr, err := rest.New(transport.WithAddress(ts.URL), transport.WithTLSConfig(&tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS13}))
+	if err != nil {
+		t.Fatalf("rest.New: %v", err)
+	}
+	if err := tr.Connect(context.Background()); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	t.Cleanup(func() { _ = tr.Close() })
+	cl, err := sdk.NewClient(tr)
+	if err != nil {
+		t.Fatalf("sdk.NewClient: %v", err)
+	}
+	admin := managerAdmin(t, &managedConnection{
+		profile: ConnectionProfile{ID: "remote-rest", Type: connectionTypeExternal, External: &ConnectionConfig{}},
+		client:  cl,
+	})
+	text, err := admin.Metrics()
+	if err != nil {
+		t.Fatalf("Metrics over REST: %v", err)
+	}
+	if text != exposition {
+		t.Fatalf("Metrics over REST = %q; want the served exposition %q", text, exposition)
+	}
+}

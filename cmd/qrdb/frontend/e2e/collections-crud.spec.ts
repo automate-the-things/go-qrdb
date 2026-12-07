@@ -48,10 +48,10 @@ async function navigateToCollections(page: Page): Promise<void> {
     timeout: LOAD_TIMEOUT,
   });
   await page
-    .locator("main nav").getByText("Collections", { exact: true })
+    .getByRole("tablist", { name: "Database tools" }).getByText("Collections", { exact: true })
     .click();
   await expect(
-    page.locator("main nav").getByText("Collections", { exact: true }),
+    page.getByRole("tablist", { name: "Database tools" }).getByText("Collections", { exact: true }),
   ).toBeVisible();
 }
 
@@ -61,9 +61,9 @@ async function createCollection(
   name: string,
   idStrategy: string = "unix_nano",
 ): Promise<void> {
-  await page.getByRole("button", { name: "Create", exact: true }).click();
+  await page.getByRole("button", { name: "Create collection" }).click();
   await expect(
-    page.getByRole("heading", { name: "Create Collection" }),
+    page.getByRole("heading", { name: "Create collection" }),
   ).toBeVisible({ timeout: LOAD_TIMEOUT });
   await page
     .locator("input[placeholder='Enter collection name']")
@@ -83,7 +83,7 @@ async function createCollection(
 /** Select a collection from the panel. */
 async function selectCollection(page: Page, name: string): Promise<void> {
   await page.getByRole("button", { name: new RegExp(name) }).first().click();
-  await expect(page.locator("h3").filter({ hasText: name })).toBeVisible({
+  await expect(page.getByTestId("collection-detail").getByRole("heading", { name: name })).toBeVisible({
     timeout: 5_000,
   });
 }
@@ -97,9 +97,9 @@ async function insertDocument(page: Page, json: string): Promise<void> {
   await expect(insertBtn).toBeVisible({ timeout: 5_000 });
   await insertBtn.click();
 
-  const modal = page.locator(".modal");
+  const modal = page.getByRole("dialog");
   await expect(modal).toBeVisible({ timeout: 5_000 });
-  await modal.getByRole("button", { name: "JSON", exact: true }).click();
+  await modal.getByRole("radio", { name: "JSON", exact: true }).click();
   await modal.locator("textarea").fill(json);
   await modal.getByRole("button", { name: "Insert", exact: true }).click();
   await expect(page.getByText("Document inserted.").first()).toBeVisible({
@@ -110,6 +110,54 @@ async function insertDocument(page: Page, json: string): Promise<void> {
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
+
+test.describe("Collections CRUD - edit link", () => {
+  // Seeded: the mock's collection stores are rebuilt on every load.
+  test.use({
+    mockState: {
+      ...collectionCrudState,
+      seedCollections: [{ database: "crud-db", name: "seeded", documents: { "42": { label: "seeded-doc" } } }],
+    },
+  });
+
+  test("a document's edit link, opened directly and reloaded, edits that document and Save updates it", async ({ page }) => {
+    await navigateToCollections(page);
+    await selectCollection(page, "seeded");
+    await page.getByTestId("document-table").getByText("seeded-doc").first().click();
+    await page.getByRole("button", { name: "Edit", exact: true }).click();
+    await expect(page).toHaveURL(/sheet=coll-doc-edit-seeded/);
+    const editUrl = page.url();
+
+    // Open the edit link from a fresh page, then reload it.
+    await page.goto("/");
+    await page.goto(editUrl);
+    await page.reload();
+
+    const form = page.getByTestId("document-form-sheet");
+    const editId = form.locator("#document-edit-id");
+    await expect(editId).toHaveValue("42", { timeout: LOAD_TIMEOUT });
+    await form.getByRole("radio", { name: "JSON", exact: true }).click();
+    await expect(form.locator("textarea")).toHaveValue(/seeded-doc/);
+
+    await page.evaluate(() => {
+      const w = window as unknown as Record<string, unknown>;
+      const go = w.go as Record<string, Record<string, Record<string, (...a: unknown[]) => Promise<unknown>>>>;
+      const binding = go.main.CollectionBinding;
+      const calls: string[] = [];
+      w.__docCalls = calls;
+      for (const name of ["InsertDocument", "UpdateDocument"]) {
+        const real = binding[name];
+        binding[name] = (...a: unknown[]) => {
+          calls.push(name);
+          return real(...a);
+        };
+      }
+    });
+    await form.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(page.getByText("Document 42 updated.").first()).toBeVisible({ timeout: LOAD_TIMEOUT });
+    expect(await page.evaluate(() => (window as unknown as Record<string, unknown>).__docCalls)).toEqual(["UpdateDocument"]);
+  });
+});
 
 test.describe("Collections CRUD", () => {
   test.use({ mockState: collectionCrudState });
@@ -144,7 +192,7 @@ test.describe("Collections CRUD", () => {
 
     // Try to create again with the same name
     await injectError(page, "CollectionBinding.Create", "collection already exists");
-    await page.getByRole("button", { name: "Create", exact: true }).click();
+    await page.getByRole("button", { name: "Create collection" }).click();
     await page
       .locator("input[placeholder='Enter collection name']")
       .fill("items");
@@ -206,29 +254,70 @@ test.describe("Collections CRUD", () => {
     // The document row should be visible
     await expect(page.getByText("to-delete").first()).toBeVisible();
 
-    // Select the document row checkbox and click the toolbar Delete button.
-    // CrudTable uses checkbox selection for deletion (no per-row delete button).
-    const rowCheckbox = page.locator("table tbody tr input[type='checkbox']").first();
-    if (await rowCheckbox.isVisible({ timeout: 3_000 })) {
-      await rowCheckbox.click();
-      // Click the Delete button in the table toolbar
-      const deleteBtn = page
-        .locator(".btn-error")
-        .filter({ hasText: /Delete/i })
-        .first();
-      if (await deleteBtn.isVisible({ timeout: 3_000 })) {
-        await deleteBtn.click();
-        // Confirm deletion in the confirm modal
-        const confirmBtn = page.locator("button").filter({ hasText: /Delete|Confirm/i }).last();
-        if (await confirmBtn.isVisible({ timeout: 2_000 })) {
-          await confirmBtn.click();
-        }
-      }
-    }
+    // Select the row, then delete it through the bulk action and its confirm.
+    await page.getByTestId("document-table").locator("tbody").getByRole("checkbox").first().check();
+    await page.getByRole("button", { name: "Delete 1 selected" }).click();
+    await page.getByTestId("document-bulk-delete-confirm-confirm").click();
 
     await expect(page.getByText("to-delete")).not.toBeVisible({
       timeout: 5_000,
     });
+  });
+
+  test("Back and Forward to a document's edit sheet edit that document and Save updates it", async ({ page }) => {
+    await navigateToCollections(page);
+    await createCollection(page, "edit-docs");
+    await selectCollection(page, "edit-docs");
+    await insertDocument(page, JSON.stringify({ label: "to-edit" }));
+
+    // Record which document binding a save reaches.
+    await page.evaluate(() => {
+      const w = window as unknown as Record<string, unknown>;
+      const go = w.go as Record<string, Record<string, Record<string, (...a: unknown[]) => Promise<unknown>>>>;
+      const binding = go.main.CollectionBinding;
+      const calls: string[] = [];
+      w.__docCalls = calls;
+      for (const name of ["InsertDocument", "UpdateDocument"]) {
+        const real = binding[name];
+        binding[name] = (...a: unknown[]) => {
+          calls.push(name);
+          return real(...a);
+        };
+      }
+    });
+    const docCalls = (): Promise<unknown> =>
+      page.evaluate(() => (window as unknown as Record<string, unknown>).__docCalls);
+
+    // Open the document, Edit, close the sheet.
+    await page.getByTestId("document-table").getByText("to-edit").first().click();
+    await expect(page).toHaveURL(/sheet=coll-document-/);
+    await page.getByRole("button", { name: "Edit", exact: true }).click();
+    const form = page.getByTestId("document-form-sheet");
+    const editId = form.locator("#document-edit-id");
+    await expect(editId).toBeVisible({ timeout: 5_000 });
+    const id = await editId.inputValue();
+    await expect(page).toHaveURL(/sheet=coll-doc-edit-/);
+    await page.keyboard.press("Escape");
+    await expect(form).toBeHidden();
+
+    // Back returns to the edit form of that document, loaded.
+    await page.goBack();
+    await expect(page).toHaveURL(/sheet=coll-doc-edit-/);
+    await expect(editId).toHaveValue(id, { timeout: 5_000 });
+    await form.getByRole("radio", { name: "JSON", exact: true }).click();
+    await expect(form.locator("textarea")).toHaveValue(/to-edit/);
+
+    // Back to the document, Forward to its edit form again.
+    await page.goBack();
+    await expect(page).toHaveURL(/sheet=coll-document-/);
+    await page.goForward();
+    await expect(page).toHaveURL(/sheet=coll-doc-edit-/);
+    await expect(editId).toHaveValue(id, { timeout: 5_000 });
+
+    // Save updates the document; it never inserts.
+    await form.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(page.getByText(`Document ${id} updated.`).first()).toBeVisible({ timeout: 5_000 });
+    expect(await docCalls()).toEqual(["UpdateDocument"]);
   });
 
   test("shows error when document deletion fails", async ({ page }) => {
@@ -243,27 +332,11 @@ test.describe("Collections CRUD", () => {
       "delete failed",
     );
 
-    // Use the checkbox-based bulk delete approach (CrudTable pattern).
-    // The component swallows individual errors and shows a partial failure warning.
-    const rowCheckbox = page.locator("table tbody tr input[type='checkbox']").first();
-    if (await rowCheckbox.isVisible({ timeout: 3_000 })) {
-      await rowCheckbox.click();
-      const deleteBtn = page
-        .locator(".btn-error")
-        .filter({ hasText: /Delete/i })
-        .first();
-      if (await deleteBtn.isVisible({ timeout: 3_000 })) {
-        await deleteBtn.click();
-        const confirmBtn = page.locator("button").filter({ hasText: /Delete|Confirm/i }).last();
-        if (await confirmBtn.isVisible({ timeout: 2_000 })) {
-          await confirmBtn.click();
-        }
-        // The component shows a partial failure toast: "Deleted N, failed N."
-        await expect(
-          page.getByText(/failed/i).first(),
-        ).toBeVisible({ timeout: 5_000 });
-      }
-    }
+    // The bulk delete reports a partial failure: "Deleted N, failed N."
+    await page.getByTestId("document-table").locator("tbody").getByRole("checkbox").first().check();
+    await page.getByRole("button", { name: "Delete 1 selected" }).click();
+    await page.getByTestId("document-bulk-delete-confirm-confirm").click();
+    await expect(page.getByText("Deleted 0, failed 1.")).toBeVisible({ timeout: 5_000 });
 
     await clearError(page, "CollectionBinding.DeleteDocument");
   });
@@ -317,7 +390,7 @@ test.describe("Collections CRUD", () => {
       "CollectionBinding.Create",
       "storage unavailable",
     );
-    await page.getByRole("button", { name: "Create", exact: true }).click();
+    await page.getByRole("button", { name: "Create collection" }).click();
     await page
       .locator("input[placeholder='Enter collection name']")
       .fill("fail-coll");

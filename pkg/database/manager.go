@@ -83,14 +83,20 @@ var reservedDataSubdirs = []string{"seal", "wal", "snapshot", "snapshots", "syst
 // A database's DatabaseMeta is its record in the replicated Catalog, not a
 // file under its directory.
 type Manager struct {
-	logger     *slog.Logger
-	dataDir    string
-	databases  sync.Map // dbKey -> *Database
-	factory    BackendFactory
+	logger    *slog.Logger
+	dataDir   string
+	databases sync.Map // dbKey -> *Database
+	factory   BackendFactory
+	// objstore opens and reclaims the stores of databases with backend
+	// "objstore" (WithObjstoreOpener); nil refuses them.
+	objstore   ObjstoreOpener
 	barrierMgr *DatabaseBarrierManager
 	claimer    atomic.Pointer[claimerRef]
 	catalogRef atomic.Pointer[catalogRef]
 	reclaimer  KeyspaceReclaimer
+	// dropFenced runs inside a drop once no write can land in the
+	// database and before its data is reclaimed (see SetDropFencedHook).
+	dropFenced atomic.Pointer[DropFencedHook]
 	// logReclaimer deletes a dropped database's verifiable logs inside the
 	// fenced teardown (see SetLogReclaimer); nil reclaims none.
 	logReclaimer atomic.Pointer[logReclaimerRef]
@@ -147,7 +153,7 @@ func NewManager(logger *slog.Logger, dataDir string, opts ...ManagerOption) *Man
 		opt(m)
 	}
 	if m.factory == nil {
-		m.factory = NewEmbeddedBackendFactory()
+		m.factory = newEmbeddedBackendFactoryWith(m.objstore)
 	}
 	return m
 }
@@ -321,6 +327,11 @@ func (m *Manager) create(ctx context.Context, cfg DatabaseConfig, creds seal.Cre
 	if err := m.validateDataDir(cfg.TenantID, cfg.Name, cfg.DataDir); err != nil {
 		return nil, err
 	}
+	// An objstore database needs the node's opener; without one it is
+	// refused here, before the catalog or a directory is written.
+	if cfg.Backend == BackendObjstore && m.objstore == nil {
+		return nil, &ObjstoreOpenerRequiredError{Name: cfg.Name}
+	}
 	if cfg.Barrier != nil && cfg.Barrier.Enabled {
 		if err := barrierDataPathError(cfg); err != nil {
 			return nil, err
@@ -448,6 +459,12 @@ func (m *Manager) create(ctx context.Context, cfg DatabaseConfig, creds seal.Cre
 		return nil, undo.run(ctx, err)
 	}
 	undo.backends = append(undo.backends, backend)
+	if cfg.Backend == BackendObjstore && m.objstore != nil {
+		// The store's bucket objects outlive its directory: a later
+		// failure destroys them after the backend is closed.
+		store := objstoreStoreFor(cfg, dataDir)
+		undo.objstore = &store
+	}
 
 	// Register a dedicated per-database barrier when enabled, and wrap the
 	// data-plane backend so every value it stores is encrypted under the
@@ -943,10 +960,15 @@ func (m *Manager) drop(ctx context.Context, key dbKey, db *Database) error {
 			rolledBack := m.rollbackDropFence(ctx, name, db, claim)
 			return &KeyspaceFenceError{Name: name, TenantID: db.TenantID(), Err: err, RolledBack: rolledBack}
 		}
+		m.runDropFenced(ctx, db.TenantID(), name)
 		if err := m.reclaimer.ReclaimDatabaseKeyspace(ctx, db.TenantID(), name, db.Incarnation(), claim); err != nil {
 			rolledBack := m.rollbackDropFence(ctx, name, db, claim)
 			return &KeyspaceReclaimError{Name: name, TenantID: db.TenantID(), Err: err, RolledBack: rolledBack}
 		}
+	} else {
+		// No shared store: the database's data is its own, and the
+		// in-memory and catalog fences above are all there is.
+		m.runDropFenced(ctx, db.TenantID(), name)
 	}
 
 	// 1b. The steps below act on this node by name, where no Raft guard
@@ -991,6 +1013,15 @@ func (m *Manager) drop(ctx context.Context, key dbKey, db *Database) error {
 		}
 	}
 
+	// 2b. An objstore database's bucket objects and local state, once its
+	//     store is closed and before its directory and record go: they are
+	//     not under the directory step 4 removes. A failure leaves the
+	//     database fenced and its record in place, so a retry destroys
+	//     again (Destroy is idempotent) rather than orphaning objects.
+	if err := m.destroyObjstore(ctx, db); err != nil {
+		return &DropError{Name: name, Err: err}
+	}
+
 	// 3. Remove barrier if it was enabled.
 	if db.BarrierEnabled() && m.barrierMgr != nil {
 		_ = m.barrierMgr.RemoveBarrier(name, db.TenantID())
@@ -1024,6 +1055,21 @@ func (m *Manager) drop(ctx context.Context, key dbKey, db *Database) error {
 
 	m.logger.Info("database dropped", slog.String("name", name))
 	return nil
+}
+
+// destroyObjstore deletes the store of db when its backend is "objstore":
+// its bucket objects and its local state. The store must already be closed.
+// A node with no opener refuses rather than dropping the record and
+// orphaning the objects.
+func (m *Manager) destroyObjstore(ctx context.Context, db *Database) error {
+	cfg := db.Config()
+	if cfg.Backend != BackendObjstore {
+		return nil
+	}
+	if m.objstore == nil {
+		return &ObjstoreOpenerRequiredError{Name: cfg.Name}
+	}
+	return m.objstore.Destroy(ctx, objstoreStoreFor(cfg, db.DataDir()))
 }
 
 // rollbackDropFence clears the fences a failed drop set, so the database it
