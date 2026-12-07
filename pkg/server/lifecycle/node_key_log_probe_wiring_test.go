@@ -44,7 +44,7 @@ func TestBuildServices_TenantServiceHasTheNodeKeyLogProbe(t *testing.T) {
 
 	node, err := lifecycle.BuildServices(ctx, lifecycle.Infra{
 		// Strict tenants need authentication enabled on the node.
-		AuthEnabled: true,
+		AuthEnabled:       true,
 		Host:              host,
 		WatchHub:          hub,
 		DataDir:           t.TempDir(),
@@ -98,7 +98,7 @@ func TestBuildServices_NodeKeyLogProbeReadsSharedDatabaseNames(t *testing.T) {
 
 	node, err := lifecycle.BuildServices(ctx, lifecycle.Infra{
 		// Strict tenants need authentication enabled on the node.
-		AuthEnabled: true,
+		AuthEnabled:         true,
 		Host:                host,
 		WatchHub:            hub,
 		DataDir:             t.TempDir(),

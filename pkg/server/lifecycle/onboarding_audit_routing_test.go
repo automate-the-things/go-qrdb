@@ -57,7 +57,7 @@ func buildOnboardingAuditNode(t *testing.T) (*lifecycle.Node, audit.AuditLogger)
 
 	node, err := lifecycle.BuildServices(context.Background(), lifecycle.Infra{
 		// Strict tenants need authentication enabled on the node.
-		AuthEnabled: true,
+		AuthEnabled:        true,
 		Host:               host,
 		WatchHub:           hub,
 		DataDir:            t.TempDir(),
