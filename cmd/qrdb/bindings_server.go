@@ -26,6 +26,9 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/common/expfmt"
+
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 	quicraftconfig "github.com/jeremyhahn/go-quicraft/pkg/config"
 	quicraftsm "github.com/jeremyhahn/go-quicraft/pkg/sm"
@@ -52,6 +55,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/store"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/pkg/trustanchor"
+	"github.com/jeremyhahn/go-qrdb/pkg/util/metrics"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
 	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded"
@@ -581,6 +585,30 @@ func (b *EmbeddedServerBinding) openEmbeddedAudit(cfg *EmbeddedConfig) (audit.Au
 		return nil, &EmbeddedAuditError{Path: filepath.Join(dataDir, rel), Err: err}
 	}
 	return trail, nil
+}
+
+// metricsText gathers the process's Prometheus registries, the pair a node
+// serves on /metrics (pkg/server metricsGatherer): the process registry and
+// the shared Raft registry. It returns them in the text exposition format.
+// It does not take b.mu: running is atomic and both registries are
+// process-wide and outlive the server, so a scrape never waits on a start or
+// stop and a scrape racing StopEmbedded returns either the text or the
+// not-running error. Unexported, so Wails binds no second metrics method.
+func (b *EmbeddedServerBinding) metricsText() (string, error) {
+	if !b.running.Load() {
+		return "", &EmbeddedServerError{Op: "metrics", Err: &NotRunningError{}}
+	}
+	families, err := prometheus.Gatherers{metrics.Registry(), database.SharedRaftMetrics().Registry}.Gather()
+	if err != nil {
+		return "", &EmbeddedServerError{Op: "metrics", Err: err}
+	}
+	var out strings.Builder
+	for _, mf := range families {
+		if _, err := expfmt.MetricFamilyToText(&out, mf); err != nil {
+			return "", &EmbeddedServerError{Op: "metrics", Err: err}
+		}
+	}
+	return out.String(), nil
 }
 
 // StopEmbedded shuts down the embedded host or local backend, cancels

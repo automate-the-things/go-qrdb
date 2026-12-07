@@ -1435,6 +1435,27 @@ let authFactorSetVersion = 0;
           StopShard: async () => {
             maybeReject("AdminBinding.StopShard");
           },
+          Metrics: async () => {
+            maybeReject("AdminBinding.Metrics");
+            // The Prometheus text exposition the embedded server's
+            // registries answer: a counter, a histogram and a gauge.
+            return [
+              "# HELP qrdb_raft_proposals_total Raft proposals.",
+              "# TYPE qrdb_raft_proposals_total counter",
+              'qrdb_raft_proposals_total{shard="1"} 12',
+              'qrdb_raft_proposals_total{shard="2"} 7',
+              "# HELP qrdb_request_seconds Request latency.",
+              "# TYPE qrdb_request_seconds histogram",
+              'qrdb_request_seconds_bucket{le="0.1"} 5',
+              'qrdb_request_seconds_bucket{le="+Inf"} 7',
+              "qrdb_request_seconds_sum 0.25",
+              "qrdb_request_seconds_count 7",
+              "# HELP go_goroutines Number of goroutines that currently exist.",
+              "# TYPE go_goroutines gauge",
+              "go_goroutines 42",
+              "",
+            ].join("\n");
+          },
           StateHashes: async () => {
             maybeReject("AdminBinding.StateHashes");
             // A spec seeds hashes through __QRDB_MOCK_STATE_HASHES__ (snake_case,
