@@ -30,6 +30,11 @@ protocols:
 raft:
   data_dir: "./data"
 
+# storage.backend selects the standalone node store's engine; the databases
+# entry's backend records the default database only and never picks it.
+storage:
+  backend: "file"
+
 databases:
   - name: "default"
     backend: "file"

@@ -13,6 +13,11 @@
 // limitations under the License.
 
 import type {
+    AddUserAuthFactorRequest,
+    AddUserAuthFactorResult,
+    RotateUserAuthFactorRequest,
+    UserAuthFactor,
+    UserAuthFactorList,
     // Admin / health
     HealthResponse,
     StatusResponse,
@@ -161,6 +166,7 @@ import type {
     DatabaseInfo,
     CreateDatabaseRequest,
     DatabaseProtocolConfig,
+    DatabaseEtcdProtocolInfo,
     DatabaseSQLConfig,
     DatabaseCompactionConfig,
     DatabaseRaftConfig,
@@ -222,6 +228,9 @@ import type {
     GetTenantResponse,
     ListTenantsResponse,
     UpdateTenantRequest,
+    ListDeletedTenantsRequest,
+    ListDeletedTenantsResponse,
+    ReconcileDeletedTenantsResponse,
     UpdateTenantResponse,
     TenantBarrierInitRequest,
     TenantBarrierInitResponse,
@@ -505,8 +514,9 @@ export interface AdminClient {
 
     /**
      * Returns the node's Prometheus metrics, parsed from the text
-     * exposition format into metric families. Maps to GET /metrics. The
-     * desktop (Wails) binding rejects with NotImplementedError.
+     * exposition format into metric families. Maps to GET /metrics; on the
+     * desktop (Wails) to AdminBinding.Metrics, which reads the embedded
+     * server's registries or a remote REST profile's /metrics.
      */
     metrics(): Promise<MetricFamily[]>;
 }
@@ -1373,6 +1383,29 @@ export interface GroupClient {
 }
 
 /**
+ * A user's authentication factors (/v1/users/factors). RestClient and
+ * WailsClient (the desktop AuthFactorBinding) both implement it. PINs have no
+ * wire capability here: they are set by the ceremony and the barrier lifecycle.
+ */
+export interface UserAuthFactorClient {
+    /** Enrol a factor. A conditional add that is refused enrols nothing. */
+    add(req: AddUserAuthFactorRequest): Promise<AddUserAuthFactorResult>;
+    /** Every factor of a user, active and revoked, with the factor-set version. */
+    list(userId: string): Promise<UserAuthFactorList>;
+    /** One factor by ID. */
+    get(factorId: string): Promise<UserAuthFactor>;
+    /**
+     * Revoke a factor. The server refuses the user's last active factor
+     * unless `force` is set.
+     */
+    remove(factorId: string, opts?: { readonly force?: boolean }): Promise<void>;
+    /** Revoke a factor and enrol its replacement; resolves to the replacement. */
+    rotate(req: RotateUserAuthFactorRequest): Promise<UserAuthFactor>;
+    /** Rename a factor; resolves to the updated record. */
+    relabel(factorId: string, label: string): Promise<UserAuthFactor>;
+}
+
+/**
  * RoleClient provides role management operations. Roles aggregate
  * fine-grained permissions and can be assigned to users.
  */
@@ -1560,6 +1593,37 @@ export interface DatabaseClient {
     updateProtocol(name: string, protocol: DatabaseProtocolConfig): Promise<DatabaseInfo>;
 
     /**
+     * Turns a database's etcd v3 wire protocol listener on or off and sets
+     * the address it binds (PATCH /v1/databases/{name}/etcd).
+     *
+     * @param name - Database name.
+     * @param etcd - Whether the listener serves, its bind address and the
+     *   client URLs it advertises.
+     * @returns The updated database information.
+     */
+    updateEtcd(name: string, etcd: DatabaseEtcdProtocolInfo): Promise<DatabaseInfo>;
+
+    /**
+     * Seals a database's encryption barrier (POST /v1/databases/{name}/seal):
+     * its data stays on disk but is unreadable until the database is
+     * unsealed. The node and every other database are unaffected.
+     *
+     * @param name - Database name.
+     */
+    seal(name: string): Promise<void>;
+
+    /**
+     * Unseals a passphrase-sealed database barrier with its passphrase
+     * (POST /v1/databases/{name}/unseal). A Shamir database barrier is
+     * unsealed by a quorum of its holders from the qrdb CLI.
+     *
+     * @param name - Database name.
+     * @param secret - The database barrier passphrase; empty for a strategy
+     *   that takes no secret.
+     */
+    unseal(name: string, secret: string): Promise<void>;
+
+    /**
      * Updates a database's SQL settings: its default concurrency mode.
      * Omitting `sql` clears the settings, restoring the defaults.
      *
@@ -1607,24 +1671,6 @@ export interface DatabaseClient {
      * @returns The barrier's status.
      */
     barrierStatus(name: string): Promise<DatabaseBarrierStatus>;
-
-    /**
-     * Seals one database's barrier (`POST /v1/databases/{name}/seal`): its
-     * data stays on disk but is unreadable until it is unsealed. The node
-     * and every other database are unaffected.
-     *
-     * @param name - Database name.
-     */
-    seal(name: string): Promise<void>;
-
-    /**
-     * Unseals one database's barrier (`POST /v1/databases/{name}/unseal`).
-     *
-     * @param name - Database name.
-     * @param secret - The database's passphrase; empty for a strategy that
-     *   takes no secret.
-     */
-    unseal(name: string, secret: string): Promise<void>;
 
     /**
      * Updates the remote connection configuration for a database.
@@ -2251,6 +2297,33 @@ export interface TenantClient {
      * @returns The tenant barrier status.
      */
     barrierStatus(tenantId: string): Promise<TenantBarrierStatusResponse>;
+
+    /**
+     * Seals a tenant's encryption barrier (POST /v1/tenants/{id}/barrier/seal):
+     * the tenant's data is unreadable until the barrier is unsealed again.
+     *
+     * @param tenantId - Tenant identifier.
+     */
+    barrierSeal(tenantId: string): Promise<void>;
+
+    /**
+     * Returns one page of retired tenant ids (GET /v1/tenants/deleted/list):
+     * ids of deleted tenants, which can never be used again.
+     *
+     * @param req - Optional page size and page token.
+     * @returns The page and the token for the next one.
+     */
+    listDeleted(req?: ListDeletedTenantsRequest): Promise<ListDeletedTenantsResponse>;
+
+    /**
+     * Reclaims, on the node the client is connected to, the directories of
+     * retired tenant ids (POST /v1/tenants/deleted/reconcile). A directory a
+     * live tenant claims is never removed. A pass that failed for some ids
+     * still resolves with its report; `failed` names them.
+     *
+     * @returns The pass's report.
+     */
+    reconcileDeleted(): Promise<ReconcileDeletedTenantsResponse>;
 
     /**
      * Updates the resource quotas for a tenant.
@@ -3016,6 +3089,9 @@ export interface Client {
 
     /** IAM group management. */
     readonly groups: GroupClient;
+
+    /** A user's authentication factors (mTLS, FIDO2, PIV, PKCS#11). */
+    readonly authFactors: UserAuthFactorClient;
 
     /** Certificate management. */
     readonly certs: CertClient;

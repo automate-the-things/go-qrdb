@@ -96,8 +96,8 @@ test.describe("Database Switching", () => {
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     // Open the create entry panel.
-    await page.getByRole("button", { name: "Create", exact: true }).first().click();
-    await expect(page.getByText("Create Entry")).toBeVisible();
+    await page.getByRole("button", { name: "Create entry" }).click();
+    await expect(page.getByRole("heading", { name: "Create entry" })).toBeVisible();
 
     // Fill in key and value.
     await page.locator("input[placeholder='Enter key']").fill("switch-test-key");
