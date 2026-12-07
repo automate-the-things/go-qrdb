@@ -378,7 +378,9 @@ def main():
                  "needs.scope.outputs.skip != 'true'"):
         check(kept in rv, f"S7 the review keeps `{kept}`")
     # v5.15.0 lifted the forge fence: review-opencode runs on GitHub too.
-    check("needs.review.outputs.agent == 'opencode'" in block(texts["review-opencode"], "if"),
+    # v5.17.0: the GPU review runs first, on every route (code-review-v5170-tests.py).
+    check(re.search(r"^# code-review-template: v5\.(1[7-9]|[2-9]\d)\.\d+\b", src, re.M) is not None or
+          "needs.review.outputs.agent == 'opencode'" in block(texts["review-opencode"], "if"),
           "S8 review-opencode keeps its route condition")
     check("github.event.pull_request.draft != true" in block(texts["supersede"], "if"), "S9 supersede has the draft clause")
     check("\n# v5.12.9 (2026-11-21" in src and "Code Review (not requested)" in src.split("\njobs:\n")[0].replace("\n# ", " "),

@@ -38,7 +38,10 @@ The UI reaches the backend only through the TypeScript SDK (`@qrdb/sdk`, `sdk/ty
 | DEK | `rotate` | views/keys/TenantKeysPage.svelte ("Rotate key"; 501 without `--dek-key-dir` names the fix) | dom/tenant-keys-roundtrip.spec.ts sdk dek-contract.test.ts | *verified* |
 | DEK | `retire` | views/keys/TenantKeysPage.svelte (Retire on an active version, behind a ConfirmDialog; 409 on the current version) | dom/tenant-keys-roundtrip.spec.ts sdk dek-contract.test.ts | *verified* |
 | DEK | `rewrap` | views/keys/TenantKeysPage.svelte (rewrap form: ciphertext + AAD, shows from → to and the new ciphertext; 409 once the version is retired) | dom/tenant-keys-roundtrip.spec.ts sdk dek-contract.test.ts | *verified* |
+| Seal | `generateRecoveryKeys` | components/RecoveryKeyPanel.svelte (Seal Manager, Recovery Holders card, unsealed only; share-free result, holders claim with the CLI or desktop app) | dom/barrier-shamir.spec.ts sdk seal-contract.test.ts wails-seal-contract.test.ts | *verified* |
+| Seal | `recoveryStatus` | components/RecoveryKeyPanel.svelte (status line and refresh) | dom/barrier-shamir.spec.ts sdk seal-contract.test.ts wails-seal-contract.test.ts | *verified* |
+| Seal | `deleteRecoveryKeys` | components/RecoveryKeyPanel.svelte (behind a ConfirmModal naming the consequence) | dom/barrier-shamir.spec.ts sdk seal-contract.test.ts wails-seal-contract.test.ts | *verified* |
 
-Rows: 30 operations, 25 *verified*, 3 by name match only (`capabilities`, `getTopology`, `health`), 2 REST only (`approveJoinRequest`, `rejectJoinRequest`: proved by the SDK contract test, since the mocked tier's desktop binding has no join-request call).
+Rows: 33 operations, 28 *verified*, 3 by name match only (`capabilities`, `getTopology`, `health`), 2 REST only (`approveJoinRequest`, `rejectJoinRequest`: proved by the SDK contract test, since the mocked tier's desktop binding has no join-request call).
 
 Operations not in UI: 1 (`database.updateBarrier`: the server refuses barrier changes after creation, so the settings form shows the barrier read-only). In UI without e2e: 0. Displays not in UI: 0. Displays with a partial field gap: 0.

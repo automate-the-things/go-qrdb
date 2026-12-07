@@ -51,6 +51,7 @@ const ADMIN_PATHS: Readonly<Record<AdminView, string>> = {
   backups: "/ops/backups",
   "audit-log": "/ops/audit",
   metrics: "/ops/metrics",
+  embeddings: "/ops/embeddings",
   settings: "/ops/settings",
   daemon: "/ops/daemon",
 };
