@@ -127,8 +127,7 @@ INTTEST_run_modes           := run_modes_standalone_cli_test.go run_modes_guard_
 INTTEST_secondary_indexes   := index_cli_test.go dao_cluster_test.go
 INTTEST_shamir_custody      := barrier_cli_test.go tenant_barrier_officer_cli_test.go tenant_barrier_shamir_cluster_cli_test.go operator_tls_holder_cli_test.go
 INTTEST_sql                 := sql_alter_rewrite_test.go sql_autoincrement_test.go sql_catalog_enumeration_test.go sql_ddl_test.go sql_engine_tables_cli_test.go sql_pgsql_literals_test.go sql_query_cli_test.go sql_query_tenant_scope_test.go sql_readonly_ddl_test.go sql_test.go entity_bridge_test.go
-# sqlite-vfs: a future feature, not implemented; nothing to select yet.
-INTTEST_sqlite_vfs          :=
+INTTEST_sqlite_vfs          := sqlite_vfs_cli_test.go
 INTTEST_storage_engines     := admin_node_compaction_cli_test.go objstore_credentials_cli_test.go sm_storage_file_test.go storage_tuning_cli_test.go
 INTTEST_tenant_dek          := dek_test.go dek_cli_test.go
 INTTEST_time_series         := ts_cli_test.go
