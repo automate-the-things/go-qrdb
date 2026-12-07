@@ -278,7 +278,7 @@ test.describe("Admin Views - Tenants", () => {
 
     const main = page.locator("main");
 
-    await expect(main.locator("th", { hasText: "Name" })).toBeVisible({
+    await expect(main.getByRole("grid", { name: "Data table" }).locator("th", { hasText: "Name" })).toBeVisible({
       timeout: LOAD_TIMEOUT,
     });
     // CrudTable renders the createLabel prop as the button text ("Create Tenant").

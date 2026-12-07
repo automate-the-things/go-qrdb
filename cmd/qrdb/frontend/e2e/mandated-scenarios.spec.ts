@@ -30,6 +30,7 @@ import {
   createServer,
 } from "./fixtures/embedded-wizard-steps.ts";
 import type { Page } from "@playwright/test";
+import { walkDatabaseWizard } from "./fixtures/database-wizard-walk.ts";
 
 const TIMEOUT = 10_000;
 
@@ -160,17 +161,6 @@ test.describe("Scenario A - duplicate data directory rejection", () => {
 test.describe("Scenario B - duplicate database name rejected", () => {
   test.use({ mockState: secondLaunchEmbeddedState });
 
-  /** Opens the Create Database form from the DatabaseManager list view. */
-  async function openCreateDbForm(page: Page): Promise<void> {
-    // The CrudTable toolbar "Create Database" button is in main content area
-    await page.locator("main").getByRole("button", { name: "Create Database" }).click();
-    await expect(page.getByPlaceholder("e.g. my-database")).toBeVisible({ timeout: TIMEOUT });
-  }
-
-  /** Submits the create form. The submit button is type="submit" labeled "Create Database". */
-  async function submitCreateDb(page: Page): Promise<void> {
-    await page.locator('button[type="submit"]').filter({ hasText: "Create Database" }).click();
-  }
 
   test("creating a database with an existing name is rejected", async ({
     page,
@@ -199,48 +189,31 @@ test.describe("Scenario B - duplicate database name rejected", () => {
       };
     });
 
-    // Create the first database
-    await openCreateDbForm(page);
-    await page.getByPlaceholder("e.g. my-database").fill("my-unique-db");
-    await submitCreateDb(page);
+    // Create the first database through the wizard.
+    await walkDatabaseWizard(page, "my-unique-db");
+    await expect(page.getByTestId("database-wizard")).toHaveCount(0, { timeout: TIMEOUT });
 
-    // Success toast
-    const successAlert = page.locator('[role="alert"]');
-    await expect(successAlert).toBeVisible({ timeout: TIMEOUT });
-
-    // Navigate back and try to create the same database again
+    // Go back and try to create the same database again.
     await page.locator("aside").getByTitle("Databases").click();
-    await openCreateDbForm(page);
-    await page.getByPlaceholder("e.g. my-database").fill("my-unique-db");
-    await submitCreateDb(page);
+    await walkDatabaseWizard(page, "my-unique-db");
 
-    // Error toast must appear with a meaningful message
-    const errorAlert = page.locator('[role="alert"]').filter({ hasText: /already exists/i });
-    await expect(errorAlert).toBeVisible({ timeout: TIMEOUT });
+    // The wizard shows the server's message.
+    await expect(page.getByText(/already exists/i).first()).toBeVisible({ timeout: TIMEOUT });
   });
 
   test("creating a database with a unique name succeeds", async ({ page }) => {
     await navigateToDatabases(page);
-
-    await openCreateDbForm(page);
-    await page.getByPlaceholder("e.g. my-database").fill("fresh-unique-db");
-    await submitCreateDb(page);
-
-    // Should show success
-    const alert = page.locator('[role="alert"]');
-    await expect(alert).toBeVisible({ timeout: TIMEOUT });
-    await expect(alert).toContainText(/created|success/i);
+    await walkDatabaseWizard(page, "fresh-unique-db");
+    await expect(page.getByTestId("database-wizard")).toHaveCount(0, { timeout: TIMEOUT });
+    await page.locator("aside").getByTitle("Databases").click();
+    await expect(page.locator("main").getByText("fresh-unique-db").first()).toBeVisible({ timeout: TIMEOUT });
   });
 
-  test("empty name keeps Create Database submit button disabled", async ({ page }) => {
+  test("an empty name keeps the wizard's Next disabled", async ({ page }) => {
     await navigateToDatabases(page);
-
-    await openCreateDbForm(page);
-
-    // Submit button must be disabled when name is empty
-    await expect(
-      page.locator('button[type="submit"]').filter({ hasText: "Create Database" }),
-    ).toBeDisabled();
+    await page.locator("main").getByRole("button", { name: "Create database" }).first().click();
+    await expect(page.locator("#db-name")).toBeVisible({ timeout: TIMEOUT });
+    await expect(page.locator("main").getByRole("button", { name: "Next" })).toBeDisabled();
   });
 });
 
@@ -251,138 +224,57 @@ test.describe("Scenario B - duplicate database name rejected", () => {
 test.describe("Scenario C - SQL protocol toggles persist", () => {
   test.use({ mockState: secondLaunchEmbeddedState });
 
-  test("creating a database with both protocols enabled shows them as on in detail view", async ({
-    page,
-  }) => {
-    await navigateToDatabases(page);
+  /** Opens one database's page from the databases list. */
+  async function openDatabase(page: Page, name: string): Promise<void> {
+    await expect(page.locator("main").getByText(name, { exact: true })).toBeVisible({ timeout: TIMEOUT });
+    await page.locator("main").getByText(name, { exact: true }).click();
+    await expect(page.getByTestId("database-detail").locator("h1")).toHaveText(name, { timeout: TIMEOUT });
+  }
 
-    // Create a new database with both SQL protocols enabled
-    await page.locator("main").getByRole("button", { name: "Create Database" }).click();
-    await expect(page.getByPlaceholder("e.g. my-database")).toBeVisible({ timeout: TIMEOUT });
-    await page.getByPlaceholder("e.g. my-database").fill("sql-proto-db");
-
-    // Enable MySQL checkbox
-    const mysqlCheckbox = page.locator("label").filter({ hasText: "MySQL" }).locator('input[type="checkbox"]').first();
-    await mysqlCheckbox.check();
-
-    // Enable PostgreSQL checkbox
-    const pgCheckbox = page.locator("label").filter({ hasText: "PostgreSQL" }).locator('input[type="checkbox"]').first();
-    await pgCheckbox.check();
-
-    await page.locator('button[type="submit"]').filter({ hasText: "Create Database" }).click();
-
-    // Success toast
-    await expect(page.locator('[role="alert"]')).toBeVisible({ timeout: TIMEOUT });
-
-    // Navigate back to database list
-    await page.locator("aside").getByTitle("Databases").click();
-
-    // The database should now appear in the list (use exact to avoid matching toast text)
-    await expect(page.getByText("sql-proto-db", { exact: true })).toBeVisible({ timeout: TIMEOUT });
-
-    // Ensure mock state reflects the protocol field (as stored by DatabaseBinding.Create)
-    await page.evaluate(() => {
+  /** Seeds a database with both SQL protocols on into the mock state. */
+  async function seedBothOn(page: Page, name: string): Promise<void> {
+    await page.evaluate((dbName) => {
       const w = window as unknown as Record<string, unknown>;
-      const s = w.__QRDB_MOCK_STATE__ as {
-        databases: Array<Record<string, unknown>>;
-      };
-      const db = s.databases.find((d) => (d as { name: string }).name === "sql-proto-db");
-      if (db && !db.protocol) {
-        db.protocol = { mysql: true, postgresql: true };
-      }
-    });
+      const s = w.__QRDB_MOCK_STATE__ as { databases: Array<Record<string, unknown>> };
+      s.databases.push({ name: dbName, backend: "pebble", status: "open", protocol: { mysql: true, postgresql: true } });
+    }, name);
+  }
 
-    // Navigate to detail view (DatabaseManager uses inline state, not nav)
-    // Use exact match to avoid clicking the toast notification
-    await page.getByText("sql-proto-db", { exact: true }).click();
-    await expect(
-      page.locator("h2").filter({ hasText: "sql-proto-db" }),
-    ).toBeVisible({ timeout: TIMEOUT });
+  test("creating a database with both protocols enabled shows them as on in detail view", async ({ page }) => {
+    await navigateToDatabases(page);
+    await walkDatabaseWizard(page, "sql-proto-db", { mysql: true, postgresql: true });
+    await expect(page.getByTestId("database-wizard")).toHaveCount(0, { timeout: TIMEOUT });
 
-    // Both protocol badges must show "on"
-    await expect(page.getByText("MySQL on")).toBeVisible({ timeout: TIMEOUT });
-    await expect(page.getByText("PostgreSQL on")).toBeVisible({ timeout: TIMEOUT });
+    await page.locator("aside").getByTitle("Databases").click();
+    await openDatabase(page, "sql-proto-db");
+    await expect(page.getByTestId("database-protocols")).toHaveText(/MySQL on, PostgreSQL on/, { timeout: TIMEOUT });
   });
 
-  test("protocol toggle persists after page navigation (refresh simulation)", async ({
-    page,
-  }) => {
+  test("protocol toggle persists after page navigation (refresh simulation)", async ({ page }) => {
     await navigateToDatabases(page);
+    await seedBothOn(page, "persist-proto-db");
 
-    // Seed a database with both protocols enabled
-    await page.evaluate(() => {
-      const w = window as unknown as Record<string, unknown>;
-      const s = w.__QRDB_MOCK_STATE__ as {
-        databases: Array<Record<string, unknown>>;
-      };
-      s.databases.push({
-        name: "persist-proto-db",
-        backend: "pebble",
-        status: "open",
-        protocol: { mysql: true, postgresql: true },
-      });
-    });
-
-    // Navigate away then back
+    // Navigate away then back.
     await page.locator("aside").getByRole("button", { name: "Home" }).click();
     await waitForDashboard(page);
-
-    // Navigate to databases
     await page.locator("aside").getByTitle("Databases").click();
-    await expect(page.getByText("persist-proto-db")).toBeVisible({ timeout: TIMEOUT });
 
-    // Open the database detail (DatabaseManager uses inline state)
-    await page.getByText("persist-proto-db").click();
-    await expect(
-      page.locator("h2").filter({ hasText: "persist-proto-db" }),
-    ).toBeVisible({ timeout: TIMEOUT });
-
-    // Both protocol badges must still show "on" after navigation
-    await expect(page.getByText("MySQL on")).toBeVisible({ timeout: TIMEOUT });
-    await expect(page.getByText("PostgreSQL on")).toBeVisible({ timeout: TIMEOUT });
+    await openDatabase(page, "persist-proto-db");
+    await expect(page.getByTestId("database-protocols")).toHaveText(/MySQL on, PostgreSQL on/, { timeout: TIMEOUT });
   });
 
   test("disabling a protocol updates the badge to off", async ({ page }) => {
-    // Seed the database BEFORE navigating so it appears in the initial list
+    // Seed the database before navigating so it appears in the initial list.
     await page.goto("/");
     await waitForDashboard(page);
-    await page.evaluate(() => {
-      const w = window as unknown as Record<string, unknown>;
-      const s = w.__QRDB_MOCK_STATE__ as {
-        databases: Array<Record<string, unknown>>;
-      };
-      s.databases.push({
-        name: "disable-proto-db",
-        backend: "pebble",
-        status: "open",
-        protocol: { mysql: true, postgresql: true },
-      });
-    });
+    await seedBothOn(page, "disable-proto-db");
 
-    // Navigate to databases — list will fetch and show the seeded database
     await page.locator("aside").getByTitle("Databases").click();
-    await expect(
-      page.locator(".breadcrumbs").getByText("Databases"),
-    ).toBeVisible({ timeout: TIMEOUT });
-    await expect(page.getByText("disable-proto-db")).toBeVisible({ timeout: TIMEOUT });
+    await openDatabase(page, "disable-proto-db");
 
-    await page.getByText("disable-proto-db").click();
-    // DatabaseDetail shows name as h2, not in breadcrumb
-    await expect(
-      page.locator("h2").filter({ hasText: "disable-proto-db" }),
-    ).toBeVisible({ timeout: TIMEOUT });
-
-    // Disable MySQL toggle
-    const mysqlToggle = page.locator("label").filter({ hasText: "MySQL" }).locator('input[type="checkbox"]').last();
-    await mysqlToggle.click();
-
-    // Success toast
-    await expect(page.locator('[role="alert"]')).toBeVisible({ timeout: TIMEOUT });
-
-    // MySQL badge should now show "off"
-    await expect(page.getByText("MySQL off")).toBeVisible({ timeout: TIMEOUT });
-    // PostgreSQL should still show "on"
-    await expect(page.getByText("PostgreSQL on")).toBeVisible({ timeout: TIMEOUT });
+    await page.getByTestId("database-sql-mysql").click();
+    await expect(page.locator('[role="alert"]').filter({ hasText: "MySQL disabled" })).toBeVisible({ timeout: TIMEOUT });
+    await expect(page.getByTestId("database-protocols")).toHaveText(/MySQL off, PostgreSQL on/, { timeout: TIMEOUT });
   });
 });
 
