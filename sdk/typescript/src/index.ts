@@ -360,6 +360,7 @@ export type {
     CreateDatabaseRequest,
     DatabaseProtocolConfig,
     DatabaseCreateProtocolConfig,
+    DatabaseEtcdProtocolInfo,
     DatabaseSQLConfig,
     CompactionMode,
     DatabaseCompactionConfig,

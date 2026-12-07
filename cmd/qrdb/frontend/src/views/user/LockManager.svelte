@@ -13,59 +13,61 @@
   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
   See the License for the specific language governing permissions and
   limitations under the License.
+
+  Locks: the active locks, a detail sheet per lock (?sheet=lock-<key>) and
+  the acquire and try-lock sheets (?sheet=acquire-lock, ?sheet=try-lock).
 -->
 <script lang="ts">
   import type { Client, LockInfo } from "@qrdb/sdk";
-  import type { Column, RowClickEvent } from "../../components/core/DataTable/types.ts";
-  import { CrudTable } from "../../components/core/CrudTable";
-  import FormModal from "../../components/FormModal.svelte";
-  import PageHeader from "../../components/PageHeader.svelte";
+  import { Lock, Plus, RefreshCw } from "@lucide/svelte";
+  import { Button, EmptyState, Field, Sheet, Table, TextInput, Toggle } from "../../components/ui/index.ts";
+  import type { Column } from "../../components/ui/index.ts";
+  import { closeSheet, openSheet, routerStore } from "../../lib/router/index.ts";
   import { showToast } from "../../stores/toast.svelte.ts";
 
   let { client }: { client: Client } = $props();
 
-  // ---------------------------------------------------------------------------
-  // State
-  // ---------------------------------------------------------------------------
+  const ACQUIRE_SHEET = "acquire-lock";
+  const TRY_SHEET = "try-lock";
+  const LOCK_SHEET = "lock-";
 
-  // Acquire form
-  let acquireKey: string = $state("");
-  let acquireTtl: string = $state("60");
-  let acquireHolderId: string = $state("");
-  let acquireReentrant: boolean = $state(false);
-  let showAcquireModal: boolean = $state(false);
-  let acquireLoading: boolean = $state(false);
-  /** When true, submitting the modal calls tryLock() instead of acquire(). */
-  let acquireNonBlocking: boolean = $state(false);
+  let acquireKey = $state("");
+  let acquireTtl = $state("60");
+  let acquireHolderId = $state("");
+  let acquireReentrant = $state(false);
+  let keyError = $state("");
+  let ttlError = $state("");
+  let acquireLoading = $state(false);
 
-  // Lock list
   let locks: LockInfo[] = $state([]);
-  let selectedLock: LockInfo | null = $state(null);
-  let filterPrefix: string = $state("");
+  let selected: LockInfo | null = $state(null);
+  let filterPrefix = $state("");
+  let autoRefresh = $state(false);
+  let loading = $state(false);
 
-  // Auto-refresh
-  let autoRefresh: boolean = $state(false);
-  let refreshTimer: ReturnType<typeof setInterval> | null = null;
+  const formMode = $derived.by((): "acquire" | "try" | null => {
+    if (routerStore.sheet === ACQUIRE_SHEET) return "acquire";
+    if (routerStore.sheet === TRY_SHEET) return "try";
+    return null;
+  });
+  const selectedKey = $derived.by((): string | null => {
+    const s = routerStore.sheet;
+    if (!s.startsWith(LOCK_SHEET) || s.length === LOCK_SHEET.length) return null;
+    return s.slice(LOCK_SHEET.length);
+  });
 
-  // Shared
-  let loading: boolean = $state(false);
-
-  // ---------------------------------------------------------------------------
-  // Column definitions
-  // ---------------------------------------------------------------------------
-
-  const lockColumns: Column<LockInfo>[] = [
-    { id: "key", header: "Key", accessor: "key", sortable: true, filterable: true, filterType: "text" },
-    { id: "holderId", header: "Holder", accessor: "holderId", sortable: true },
-    { id: "fencingToken", header: "Fencing Token", accessor: "fencingToken", sortable: true },
-    { id: "ttl", header: "TTL", accessor: (row: LockInfo) => `${row.ttl}s`, sortable: true },
-    { id: "reentrant", header: "Reentrant", accessor: (row: LockInfo) => (row.reentrant ? "yes" : "no") },
-    { id: "acquireCount", header: "Acquire Count", accessor: "acquireCount", sortable: true },
+  const columns: Column<LockInfo>[] = [
+    { id: "key", label: "Key", sortable: true, mono: true, value: (r) => r.key },
+    { id: "holderId", label: "Holder", sortable: true, mono: true, value: (r) => r.holderId },
+    { id: "fencingToken", label: "Fencing token", sortable: true, numeric: true, value: (r) => r.fencingToken },
+    { id: "ttl", label: "Time to live", sortable: true, numeric: true, value: (r) => `${r.ttl}s` },
+    { id: "reentrant", label: "Reentrant", value: (r) => (r.reentrant ? "Yes" : "No") },
+    { id: "acquireCount", label: "Acquire count", sortable: true, numeric: true, value: (r) => r.acquireCount },
   ];
 
-  // ---------------------------------------------------------------------------
-  // Actions
-  // ---------------------------------------------------------------------------
+  function message(err: unknown): string {
+    return err instanceof Error ? err.message : String(err);
+  }
 
   async function loadLocks(): Promise<void> {
     loading = true;
@@ -73,30 +75,28 @@
       const result = await client.lock.list(filterPrefix.trim() || undefined);
       locks = [...result.locks];
     } catch (err: unknown) {
-      showToast("error", err instanceof Error ? err.message : String(err));
+      showToast("error", message(err));
     } finally {
       loading = false;
     }
   }
 
-  function resetAcquireForm(): void {
+  function openForm(sheet: string): void {
     acquireKey = "";
     acquireTtl = "60";
     acquireHolderId = "";
     acquireReentrant = false;
+    keyError = "";
+    ttlError = "";
+    openSheet(sheet);
   }
 
-  async function handleAcquireSubmit(): Promise<void> {
+  async function submitAcquire(): Promise<void> {
     const key = acquireKey.trim();
-    if (key === "") {
-      showToast("warning", "Key is required.");
-      return;
-    }
-    const ttl = parseInt(acquireTtl, 10);
-    if (Number.isNaN(ttl) || ttl <= 0) {
-      showToast("warning", "TTL must be a positive integer (seconds).");
-      return;
-    }
+    const ttl = Number(acquireTtl);
+    keyError = key === "" ? "Enter the key to lock." : "";
+    ttlError = !Number.isInteger(ttl) || ttl <= 0 ? "Enter a whole number of seconds, 1 or more." : "";
+    if (keyError !== "" || ttlError !== "") return;
     acquireLoading = true;
     try {
       const req = {
@@ -105,224 +105,190 @@
         reentrant: acquireReentrant,
         ...(acquireHolderId.trim() !== "" ? { holder_id: acquireHolderId.trim() } : {}),
       };
-      const info = acquireNonBlocking
-        ? await client.lock.tryLock(req)
-        : await client.lock.acquire(req);
+      const info = formMode === "try" ? await client.lock.tryLock(req) : await client.lock.acquire(req);
       showToast("success", `Lock "${info.key}" acquired (fencing token ${info.fencingToken}).`);
-      showAcquireModal = false;
-      resetAcquireForm();
+      closeSheet();
       await loadLocks();
     } catch (err: unknown) {
-      showToast("error", err instanceof Error ? err.message : String(err));
+      showToast("error", message(err));
     } finally {
       acquireLoading = false;
     }
   }
 
-  async function handleRelease(lock: LockInfo): Promise<void> {
-    loading = true;
+  async function release(lock: LockInfo): Promise<void> {
     try {
       await client.lock.release({ key: lock.key, fencing_token: lock.fencingToken });
-      if (selectedLock !== null && selectedLock.key === lock.key) {
-        selectedLock = null;
-      }
       showToast("success", `Lock "${lock.key}" released.`);
+      closeSheet();
       await loadLocks();
     } catch (err: unknown) {
-      showToast("error", err instanceof Error ? err.message : String(err));
-    } finally {
-      loading = false;
+      showToast("error", message(err));
     }
   }
 
-  async function handleExtend(lock: LockInfo): Promise<void> {
+  async function extend(lock: LockInfo): Promise<void> {
     try {
-      const info = await client.lock.extend({ key: lock.key, fencing_token: lock.fencingToken });
+      selected = await client.lock.extend({ key: lock.key, fencing_token: lock.fencingToken });
       showToast("success", `Lock "${lock.key}" extended.`);
-      selectedLock = info;
       await loadLocks();
     } catch (err: unknown) {
-      showToast("error", err instanceof Error ? err.message : String(err));
+      showToast("error", message(err));
     }
   }
 
-  async function handleStatus(lock: LockInfo): Promise<void> {
-    try {
-      const info = await client.lock.status(lock.key);
-      selectedLock = info;
-    } catch (err: unknown) {
-      showToast("error", err instanceof Error ? err.message : String(err));
-    }
-  }
-
-  function handleRowClick(event: RowClickEvent<LockInfo>): void {
-    void handleStatus(event.row);
-  }
-
-  // ---------------------------------------------------------------------------
-  // Auto-refresh lifecycle
-  // ---------------------------------------------------------------------------
+  // The detail sheet follows the route: a deep link to ?sheet=lock-<key>
+  // reads the lock's status.
+  $effect(() => {
+    const key = selectedKey;
+    selected = null;
+    if (key === null) return;
+    let live = true;
+    client.lock.status(key).then(
+      (info) => {
+        if (live) selected = info;
+      },
+      (err: unknown) => {
+        if (!live) return;
+        showToast("error", message(err));
+        closeSheet();
+      },
+    );
+    return () => {
+      live = false;
+    };
+  });
 
   $effect(() => {
-    loadLocks();
-
-    if (autoRefresh) {
-      refreshTimer = setInterval(() => {
-        loadLocks();
-      }, 3000);
-    }
-
-    return () => {
-      if (refreshTimer !== null) {
-        clearInterval(refreshTimer);
-        refreshTimer = null;
-      }
-    };
+    void loadLocks();
+    if (!autoRefresh) return;
+    const timer = setInterval(() => void loadLocks(), 3000);
+    return () => clearInterval(timer);
   });
 </script>
 
 <div class="flex flex-col gap-6">
-  <PageHeader title="Locks" description="Distributed lock management with fencing tokens">
-    {#snippet actions()}
-      <label class="label cursor-pointer gap-2">
-        <span class="label-text text-xs">Auto-refresh</span>
-        <input type="checkbox" class="toggle toggle-primary toggle-xs" bind:checked={autoRefresh} />
-      </label>
-      <button class="btn btn-outline btn-sm" onclick={loadLocks}>Refresh</button>
-      <button
-        class="btn btn-primary btn-sm"
-        onclick={() => {
-          resetAcquireForm();
-          acquireNonBlocking = false;
-          showAcquireModal = true;
-        }}
-      >
-        Acquire Lock
-      </button>
-      <button
-        class="btn btn-outline btn-sm"
-        onclick={() => {
-          resetAcquireForm();
-          acquireNonBlocking = true;
-          showAcquireModal = true;
-        }}
-      >
-        Try Lock
-      </button>
+  <header class="flex flex-wrap items-start justify-between gap-4">
+    <div>
+      <h1 class="text-2xl font-semibold text-bone">Locks</h1>
+      <p class="mt-1 text-sm text-lichen">Hold distributed locks with fencing tokens, extend them or release them.</p>
+    </div>
+    <div class="flex items-center gap-3">
+      <Toggle label="Auto-refresh" bind:checked={autoRefresh} data-testid="lock-auto-refresh" />
+      <Button icon={RefreshCw} busy={loading} onclick={() => void loadLocks()}>Refresh</Button>
+      <Button onclick={() => openForm(TRY_SHEET)}>Try lock</Button>
+      <Button variant="primary" icon={Plus} onclick={() => openForm(ACQUIRE_SHEET)}>Acquire lock</Button>
+    </div>
+  </header>
+
+  <form
+    class="flex items-end gap-3"
+    onsubmit={(e) => {
+      e.preventDefault();
+      void loadLocks();
+    }}
+  >
+    <div class="w-full max-w-xs">
+      <Field label="Filter by key prefix">
+        {#snippet control(a)}<TextInput {...a} mono placeholder="e.g. jobs/" bind:value={filterPrefix} />{/snippet}
+      </Field>
+    </div>
+    <Button type="submit">Filter</Button>
+    <Button
+      variant="ghost"
+      onclick={() => {
+        filterPrefix = "";
+        void loadLocks();
+      }}>Clear</Button
+    >
+  </form>
+
+  <Table
+    caption="Active locks"
+    {columns}
+    rows={locks}
+    rowkey={(r) => r.key}
+    pageSize={10}
+    onrowclick={(r) => openSheet(`${LOCK_SHEET}${r.key}`)}
+    data-testid="lock-table"
+  >
+    {#snippet empty()}
+      <EmptyState
+        icon={Lock}
+        title="No active locks"
+        description="Acquire a lock to guard a resource with a fencing token."
+        actionLabel="Acquire lock"
+        onaction={() => openForm(ACQUIRE_SHEET)}
+      />
     {/snippet}
-  </PageHeader>
-
-  <div class="flex items-end gap-3">
-    <label class="form-control w-full max-w-xs">
-      <div class="label"><span class="label-text text-xs">Filter by key prefix</span></div>
-      <input
-        type="text"
-        class="input input-bordered input-sm w-full"
-        placeholder="e.g. jobs/"
-        bind:value={filterPrefix}
-        onkeydown={(e) => { if (e.key === "Enter") void loadLocks(); }}
-      />
-    </label>
-    <button class="btn btn-ghost btn-sm" onclick={() => { filterPrefix = ""; void loadLocks(); }}>
-      Clear
-    </button>
-  </div>
-
-  <div class="flex gap-6">
-    <!-- Active locks CrudTable -->
-    <div class="flex-1">
-      <CrudTable
-        title="Active Locks"
-        data={locks}
-        columns={lockColumns}
-        {loading}
-        showCreate={false}
-        showDelete={false}
-        onrowclick={handleRowClick}
-        pageSize={10}
-        emptyMessage="No active locks."
-        rowKey="key"
-      />
-    </div>
-
-    <!-- Selected lock detail -->
-    <div class="card bg-base-200 shadow-sm w-80">
-      <div class="card-body p-5">
-        <h3 class="card-title text-base font-semibold">Lock Detail</h3>
-        {#if selectedLock !== null}
-          <div class="flex flex-col gap-3">
-            <div class="bg-base-300 rounded p-3">
-              <table class="table table-sm">
-                <tbody>
-                  <tr><th class="w-32">Key</th><td class="font-mono text-xs break-all">{selectedLock.key}</td></tr>
-                  <tr><th>Holder</th><td class="font-mono text-xs break-all">{selectedLock.holderId}</td></tr>
-                  <tr><th>Fencing Token</th><td>{selectedLock.fencingToken}</td></tr>
-                  <tr><th>TTL</th><td>{selectedLock.ttl}s</td></tr>
-                  <tr><th>Reentrant</th><td>{selectedLock.reentrant ? "yes" : "no"}</td></tr>
-                  <tr><th>Acquire Count</th><td>{selectedLock.acquireCount}</td></tr>
-                </tbody>
-              </table>
-            </div>
-            <div class="flex gap-1">
-              <button class="btn btn-outline btn-xs flex-1" onclick={() => handleExtend(selectedLock!)}>
-                Extend
-              </button>
-              <button class="btn btn-error btn-xs flex-1" onclick={() => handleRelease(selectedLock!)}>
-                Release
-              </button>
-            </div>
-          </div>
-        {:else}
-          <p class="text-base-content/50 text-sm">Select a lock to view details.</p>
-        {/if}
-      </div>
-    </div>
-  </div>
+  </Table>
 </div>
 
-<!-- Acquire / Try Lock modal -->
-<FormModal
-  open={showAcquireModal}
-  title={acquireNonBlocking ? "Try Lock" : "Acquire Lock"}
-  submitLabel={acquireNonBlocking ? "Try Lock" : "Acquire"}
-  loading={acquireLoading}
-  onsubmit={() => void handleAcquireSubmit()}
-  oncancel={() => (showAcquireModal = false)}
+<Sheet
+  open={formMode !== null}
+  title={formMode === "try" ? "Try lock" : "Acquire lock"}
+  description={formMode === "try"
+    ? "Takes the lock only if it is free, without waiting."
+    : "Waits until the lock is free, then takes it."}
+  onclose={closeSheet}
+  data-testid="acquire-lock-sheet"
 >
-  {#snippet body()}
-    <div class="flex flex-col gap-4">
-      <label class="form-control w-full">
-        <div class="label"><span class="label-text">Key</span></div>
-        <input
-          type="text"
-          class="input input-bordered w-full"
-          placeholder="resource key"
-          bind:value={acquireKey}
-        />
-      </label>
-      <label class="form-control w-full">
-        <div class="label"><span class="label-text">TTL (seconds)</span></div>
-        <input
-          type="number"
-          class="input input-bordered w-full"
-          placeholder="60"
-          min="1"
-          bind:value={acquireTtl}
-        />
-      </label>
-      <label class="form-control w-full">
-        <div class="label"><span class="label-text">Holder ID (optional)</span></div>
-        <input
-          type="text"
-          class="input input-bordered w-full"
-          placeholder="auto-generated when empty"
-          bind:value={acquireHolderId}
-        />
-      </label>
-      <label class="label cursor-pointer justify-start gap-2">
-        <input type="checkbox" class="checkbox checkbox-sm" bind:checked={acquireReentrant} />
-        <span class="label-text">Allow re-acquisition by the same holder (reentrant)</span>
-      </label>
-    </div>
+  <form
+    id="acquire-lock-form"
+    class="flex flex-col gap-4"
+    onsubmit={(e) => {
+      e.preventDefault();
+      void submitAcquire();
+    }}
+  >
+    <Field label="Key" error={keyError} required>
+      {#snippet control(a)}<TextInput {...a} mono placeholder="resource key" bind:value={acquireKey} />{/snippet}
+    </Field>
+    <Field label="Time to live, in seconds" error={ttlError} required>
+      {#snippet control(a)}<TextInput {...a} type="number" min="1" bind:value={acquireTtl} />{/snippet}
+    </Field>
+    <Field label="Holder" hint="Leave empty to generate one.">
+      {#snippet control(a)}<TextInput {...a} mono bind:value={acquireHolderId} />{/snippet}
+    </Field>
+    <Toggle label="Reentrant" hint="The same holder may acquire it again." bind:checked={acquireReentrant} />
+  </form>
+  {#snippet footer()}
+    <Button onclick={closeSheet}>Cancel</Button>
+    <Button variant="primary" type="submit" form="acquire-lock-form" busy={acquireLoading}>
+      {formMode === "try" ? "Try lock" : "Acquire"}
+    </Button>
   {/snippet}
-</FormModal>
+</Sheet>
+
+<Sheet
+  open={selectedKey !== null}
+  title={selectedKey !== null ? `Lock ${selectedKey}` : "Lock"}
+  onclose={closeSheet}
+  data-testid="lock-sheet"
+>
+  {#if selected !== null}
+    <dl class="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-sm tabular-nums">
+      <dt class="text-lichen">Key</dt>
+      <dd class="break-all font-mono text-bone">{selected.key}</dd>
+      <dt class="text-lichen">Holder</dt>
+      <dd class="break-all font-mono text-bone">{selected.holderId}</dd>
+      <dt class="text-lichen">Fencing token</dt>
+      <dd class="font-mono text-bone">{selected.fencingToken}</dd>
+      <dt class="text-lichen">Time to live</dt>
+      <dd class="text-bone">{selected.ttl}s</dd>
+      <dt class="text-lichen">Reentrant</dt>
+      <dd class="text-bone">{selected.reentrant ? "Yes" : "No"}</dd>
+      <dt class="text-lichen">Acquire count</dt>
+      <dd class="text-bone">{selected.acquireCount}</dd>
+    </dl>
+  {:else}
+    <p class="text-sm text-lichen">Reading the lock…</p>
+  {/if}
+  {#snippet footer()}
+    {#if selected !== null}
+      {@const lock = selected}
+      <Button onclick={() => void extend(lock)}>Extend</Button>
+      <Button variant="danger" onclick={() => void release(lock)}>Release</Button>
+    {/if}
+  {/snippet}
+</Sheet>
