@@ -18,6 +18,7 @@ import {
   injectError,
   clearError,
   secondLaunchEmbeddedState,
+  raftClusterState,
   type MockState,
 } from "./fixtures/wails-mock.ts";
 import { webTest } from "./fixtures/web-mode-mock.ts";
@@ -32,6 +33,13 @@ const etcdState: MockState = {
   ],
 };
 
+// The etcd controls show only on a raft server for a raft-backend database
+// (row #1886), so the etcd cases run there.
+const etcdRaftState: MockState = {
+  ...raftClusterState,
+  databases: [{ name: "etcddb", backend: "raft", status: "open", protocol: { mysql: false, postgresql: false } }],
+};
+
 async function openDatabase(page: Page, name: string): Promise<void> {
   await gotoAndWaitForApp(page);
   await page.goto(`/#/databases?sheet=database-${name}`);
@@ -39,7 +47,7 @@ async function openDatabase(page: Page, name: string): Promise<void> {
 }
 
 test.describe("Database page - etcd listener", () => {
-  test.use({ mockState: etcdState });
+  test.use({ mockState: etcdRaftState });
 
   test("turning the listener on saves the listen address and advertised URLs", async ({ page }) => {
     await openDatabase(page, "etcddb");
