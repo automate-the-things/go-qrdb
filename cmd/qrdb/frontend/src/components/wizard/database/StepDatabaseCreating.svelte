@@ -130,7 +130,8 @@
       // The storage step offers a data directory in every mode; it is a path
       // on the server, and an explicit one gives the database a dedicated
       // store (which a per-database barrier requires).
-      ...(dbWizardStore.backend !== "memory" && dbWizardStore.dataDir.trim() !== ""
+      ...((dbWizardStore.backend === "file" || dbWizardStore.backend === "pebble") &&
+      dbWizardStore.dataDir.trim() !== ""
         ? { dataDir: dbWizardStore.dataDir.trim() }
         : {}),
       // Replication factor and dedicated WAL for a dedicated-raft database.
@@ -164,11 +165,25 @@
             },
           }
         : {}),
-      ...(dbWizardStore.sqlMySQL || dbWizardStore.sqlPostgreSQL
+      // The etcd listener rides in the create request (protocol.etcd, the
+      // same camelCase keys on REST and the desktop binding); the server
+      // records it with the database.
+      ...(dbWizardStore.sqlMySQL || dbWizardStore.sqlPostgreSQL || dbWizardStore.etcdEnabled
         ? {
             protocol: {
               mysql: dbWizardStore.sqlMySQL,
               postgresql: dbWizardStore.sqlPostgreSQL,
+              ...(dbWizardStore.etcdEnabled
+                ? {
+                    etcd: {
+                      enabled: true,
+                      listenAddr: dbWizardStore.etcdListenAddr.trim(),
+                      ...(dbWizardStore.etcdAdvertiseUrls.length > 0
+                        ? { advertiseClientUrls: [...dbWizardStore.etcdAdvertiseUrls] }
+                        : {}),
+                    },
+                  }
+                : {}),
             },
           }
         : {}),

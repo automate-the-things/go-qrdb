@@ -169,6 +169,12 @@ export interface CapabilitiesResponse {
     readonly timeSeries: boolean;
     /** Whether vector database operations are available. */
     readonly vector: boolean;
+    /**
+     * Whether this server's binary has the etcd v3 protocol compiled in
+     * (build tag `qrdb_etcd`); without it the server refuses a database's
+     * `protocol.etcd`.
+     */
+    readonly etcd: boolean;
 }
 
 /** Simple success response. */

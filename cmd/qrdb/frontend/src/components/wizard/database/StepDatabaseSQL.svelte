@@ -15,23 +15,52 @@
   limitations under the License.
 -->
 <script lang="ts">
-  import { Button } from "../../ui/index.ts";
+  import { onMount } from "svelte";
+  import type { Client } from "@qrdb/sdk";
+  import { Button, Field, TextInput } from "../../ui/index.ts";
   import { dbWizardStore } from "$stores/database-wizard.svelte.ts";
   import { isMultiNodeServer } from "$stores/connection-manager.svelte.ts";
+  import { splitList } from "../../database/settings-validation.ts";
 
-  let { onNext, onBack }: { onNext: () => void; onBack: () => void } =
+  let { client, onNext, onBack }: { client: Client; onNext: () => void; onBack: () => void } =
     $props();
 
   let sqlMySQL: boolean = $state(dbWizardStore.sqlMySQL);
   let sqlPostgreSQL: boolean = $state(dbWizardStore.sqlPostgreSQL);
   let etcdEnabled: boolean = $state(dbWizardStore.etcdEnabled);
+  let etcdListenAddr: string = $state(dbWizardStore.etcdListenAddr);
+  let etcdAdvertise: string = $state(dbWizardStore.etcdAdvertiseUrls.join(", "));
 
   let isRaft = $derived(isMultiNodeServer() || dbWizardStore.serverMode === "raft");
+
+  // Whether the server's binary has etcd compiled in, from its capabilities.
+  // Null until the answer arrives. A refused or failed call counts as yes:
+  // the control shows and the server's own refusal, if any, is displayed.
+  let etcdCompiled: boolean | null = $state(null);
+
+  onMount(() => {
+    client.admin
+      .capabilities()
+      .then((caps) => {
+        etcdCompiled = caps.etcd === true;
+      })
+      .catch(() => {
+        etcdCompiled = true;
+      });
+  });
+
+  // The etcd control shows only where the server can serve it: a raft
+  // server, a database on the raft backend, and a binary built with etcd.
+  let etcdOffered = $derived(isRaft && dbWizardStore.backend === "raft" && etcdCompiled === true);
+
+  let etcdAddrMissing = $derived(etcdOffered && etcdEnabled && etcdListenAddr.trim() === "");
 
   function handleNext(): void {
     dbWizardStore.sqlMySQL = sqlMySQL;
     dbWizardStore.sqlPostgreSQL = sqlPostgreSQL;
-    dbWizardStore.etcdEnabled = isRaft ? etcdEnabled : false;
+    dbWizardStore.etcdEnabled = etcdOffered ? etcdEnabled : false;
+    dbWizardStore.etcdListenAddr = etcdListenAddr.trim();
+    dbWizardStore.etcdAdvertiseUrls = splitList(etcdAdvertise);
     onNext();
   }
 </script>
@@ -85,13 +114,15 @@
           </div>
         </label>
 
-        {#if isRaft}
+        {#if etcdOffered}
           <div class="divider my-0"></div>
 
           <label class="flex items-center gap-4 cursor-pointer">
             <input
               type="checkbox"
               class="checkbox checkbox-primary"
+              data-testid="db-wizard-etcd-enabled"
+              aria-label="etcd"
               bind:checked={etcdEnabled}
             />
             <div>
@@ -103,11 +134,22 @@
               </p>
             </div>
           </label>
+
+          {#if etcdEnabled}
+            <div class="grid grid-cols-1 gap-3 pl-9 md:grid-cols-2" data-testid="db-wizard-etcd-fields">
+              <Field label="etcd listen address" error={etcdAddrMissing ? "A listen address is required." : ""}>
+                {#snippet control(a)}<TextInput {...a} size="sm" mono placeholder="localhost:2379" bind:value={etcdListenAddr} />{/snippet}
+              </Field>
+              <Field label="Advertised client URLs" hint="Comma-separated; optional.">
+                {#snippet control(a)}<TextInput {...a} size="sm" mono placeholder="https://db.example.com:2379" bind:value={etcdAdvertise} />{/snippet}
+              </Field>
+            </div>
+          {/if}
         {/if}
       </div>
     </div>
 
-    {#if !sqlMySQL && !sqlPostgreSQL && (!isRaft || !etcdEnabled)}
+    {#if !sqlMySQL && !sqlPostgreSQL && (!etcdOffered || !etcdEnabled)}
       <div class="alert alert-info">
         <svg
           xmlns="http://www.w3.org/2000/svg"
@@ -133,6 +175,6 @@
 
   <div class="flex w-full max-w-2xl justify-between">
     <Button variant="ghost" onclick={onBack}>Back</Button>
-    <Button variant="primary" onclick={handleNext}>Next</Button>
+    <Button variant="primary" onclick={handleNext} disabled={etcdAddrMissing}>Next</Button>
   </div>
 </div>
