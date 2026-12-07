@@ -71,6 +71,7 @@ var wailsBindingTypes = map[string]reflect.Type{
 	"AuditBinding":             reflect.TypeOf((*AuditBinding)(nil)),
 	"VolumePoolBinding":        reflect.TypeOf((*VolumePoolBinding)(nil)),
 	"VlogBinding":              reflect.TypeOf((*VlogBinding)(nil)),
+	"EmbeddingBinding":         reflect.TypeOf((*EmbeddingBinding)(nil)),
 	"DaemonBinding":            reflect.TypeOf((*DaemonBinding)(nil)),
 }
 
