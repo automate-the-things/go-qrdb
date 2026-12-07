@@ -70,6 +70,12 @@ func IsBuiltIn(r *Role) bool {
 }
 
 func validateAssignable(ctx context.Context, svc RoleServicer, authz auth.Authorizer, roleID, tenantID string, self bool) error {
+	// The tenant-agent role exists only in non-system tenants (row #1877).
+	// Its system-tenant id is refused before it is resolved, so the refusal
+	// is the same typed error whether or not a record of that id exists.
+	if roleID == SystemRoleID(tenantid.System, RoleNameTenantAgent) {
+		return &TenantAgentScopeError{RoleID: roleID, TenantID: tenantID}
+	}
 	r, err := svc.GetRole(ctx, roleID)
 	var notFound *RoleNotFoundError
 	if errors.As(err, &notFound) {

@@ -985,6 +985,7 @@ var identityRules = []rule{
 	// RoleNotFoundError, so it must precede that row.
 	as(&role.ReferenceError{}, InvalidArgument),
 	as(&role.NotAssignableError{}, InvalidArgument),
+	as(&role.TenantAgentScopeError{}, InvalidArgument),
 	// The role exists but its delete has begun: it can no longer be granted.
 	as(&role.RoleDeletingError{}, InvalidArgument),
 	// A role-assignment write named a role and the node has no role service

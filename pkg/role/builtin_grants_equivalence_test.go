@@ -411,6 +411,32 @@ func TestBuiltinRoleGrants_AuditorMatchesGoldenSet(t *testing.T) {
 	assertSameSet(t, "auditor", permission.RolePermissions(permission.RoleAuditor), goldenAuditorPermissions)
 }
 
+// goldenTenantAgentPermissions is the tenant-agent grant set of row #1877
+// slice 1: read the tenant's users, roles, permissions and audit; read and
+// write its data. No role-write permission.
+var goldenTenantAgentPermissions = []permission.Permission{
+	permission.UsersRead, permission.UsersList,
+	permission.RolesRead, permission.RolesList, permission.PermissionsList,
+	permission.AuditRead, permission.AuditQuery,
+	permission.KVPut, permission.KVGet, permission.KVDelete,
+	permission.KVList, permission.KVExists, permission.KVRange,
+	permission.MVCCGetRevision, permission.MVCCGetAtRevision,
+	permission.MVCCRange, permission.MVCCCurrentRevision,
+	permission.TransactionExecute, permission.BatchExecute,
+	permission.DatabasesRead, permission.DatabasesList,
+}
+
+func TestBuiltinRoleGrants_TenantAgentMatchesGoldenSet(t *testing.T) {
+	assertSameSet(t, "tenant-agent", permission.RolePermissions(permission.RoleTenantAgent), goldenTenantAgentPermissions)
+	for _, r := range BuiltInRoles("acme") {
+		if r.Name == RoleNameTenantAgent {
+			assertSameSet(t, "tenant-agent record", r.Permissions, goldenTenantAgentPermissions)
+			return
+		}
+	}
+	t.Fatal("BuiltInRoles(acme) has no tenant-agent record")
+}
+
 // TestBuiltInRoles_LateRegistrationLandsInDeclaredRole is the ordering-hazard
 // proof required alongside the registry inversion: BuiltInRoles must
 // materialize permission.RolePermissions lazily, at role-seed time, not

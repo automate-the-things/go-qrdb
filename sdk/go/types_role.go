@@ -134,6 +134,11 @@ type SystemRoleImmutableError = role.SystemRoleImmutableError
 // other than the one the assignment targets.
 type RoleNotAssignableError = role.NotAssignableError
 
+// RoleTenantAgentScopeError is returned when a role assignment names the
+// system tenant's tenant-agent role id: the tenant-agent role is assignable
+// only within a non-system tenant.
+type RoleTenantAgentScopeError = role.TenantAgentScopeError
+
 // RoleServiceRequiredError is returned when a role-assignment write names a
 // role but the node has no role service to validate it against. It is a
 // composition fault, never an authorization decision: the write is refused
@@ -204,6 +209,9 @@ const (
 	RoleNameAuditor = role.RoleNameAuditor
 	// RoleNameOwner is the standard-posture superuser role name.
 	RoleNameOwner = role.RoleNameOwner
+	// RoleNameTenantAgent is the Tenant Agent role name, built into every
+	// non-system tenant.
+	RoleNameTenantAgent = role.RoleNameTenantAgent
 )
 
 // BuiltInRoles returns the canonical system roles, with their canonical
