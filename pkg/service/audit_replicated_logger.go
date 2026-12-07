@@ -18,12 +18,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sync"
 	"time"
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
@@ -135,6 +137,93 @@ func (l *ReplicatedLogger) Emit(ctx context.Context, ev audit.AuditEvent) error 
 	return nil
 }
 
+// EmitOnce implements audit.OnceEmitter. On a replicated group it proposes
+// protocol.VerifiableLogSubtypeAuditAppendOnce: the state machine appends ev
+// to the tenant's audit instance unless the instance already records the
+// same keyed event, so two proposals of one tenant_deleted -- a claim holder
+// that stalled past its lease and the pass that took the claim over -- apply
+// once whichever commits first (go-qrdb#1783). appended reports whether this
+// call's proposal was the one that appended. Until every replica of the
+// group can apply the sub-type it refuses with *AuditFeatureNotActiveError,
+// so the caller retries rather than appending without the state machine's
+// check. A single-binary host that writes OpAuditAppend has one writer, this
+// process, and decides under onceMu instead.
+func (l *ReplicatedLogger) EmitOnce(ctx context.Context, ev audit.AuditEvent, attr string) (bool, error) {
+	if v, _ := ev.Attributes[attr].(string); attr == "" || v == "" {
+		return false, &audit.MissingOnceKeyError{Attr: attr}
+	}
+	target := routingTenant(ev.TenantID)
+	host, shardID, err := l.resolver.ResolveAuditShard(ctx, target)
+	if err != nil {
+		return false, err
+	}
+	gated, isGated := host.(FeatureGatedHost)
+	if isGated {
+		for _, f := range []feature.Feature{featuregate.AuditAppend, featuregate.VerifiableLogAudit, featuregate.VerifiableLogAuditOnce} {
+			if !gated.FeatureEnabled(shardID, f) {
+				return false, &AuditFeatureNotActiveError{TenantID: target, ShardID: shardID}
+			}
+		}
+	} else if !ungatedHostAppliesAuditInstance {
+		return l.emitOnceSingleWriter(ctx, ev, attr)
+	}
+	if ev.Timestamp.IsZero() {
+		ev.Timestamp = time.Now().UTC()
+	}
+	body, err := json.Marshal(ev)
+	if err != nil {
+		return false, &EncodeRequestError{Err: err}
+	}
+	cmd, err := protocol.EncodeVerifiableLogAuditAppendOnce(vlog.AuditLogID(target), attr, body)
+	if err != nil {
+		return false, &EncodeRequestError{Err: err}
+	}
+	result, err := propose(ctx, host, shardID, cmd)
+	if err != nil {
+		return false, translateProposeError(err)
+	}
+	if _, _, msg, refused := protocol.DecodeLogRefusal(result.Data); refused {
+		return false, &ProposeError{Err: &AuditInstanceRefusedError{TenantID: target, Reason: msg}}
+	}
+	if resultErr := checkResultError(result); resultErr != nil {
+		return false, &ProposeError{Err: resultErr}
+	}
+	return result.Value != 0, nil
+}
+
+// onceMu serializes emitOnceSingleWriter's check and append across every
+// ReplicatedLogger of this process.
+var onceMu sync.Mutex
+
+// emitOnceSingleWriter is EmitOnce on a single-binary host that writes
+// OpAuditAppend: every replica is this process, so a check of the trail and
+// the append under one process-wide lock leave one keyed event.
+func (l *ReplicatedLogger) emitOnceSingleWriter(ctx context.Context, ev audit.AuditEvent, attr string) (bool, error) {
+	onceMu.Lock()
+	defer onceMu.Unlock()
+	f := audit.Filter{TenantID: ev.TenantID, Resource: ev.Resource, Action: ev.Action}
+	want := audit.OnceKey(ev, attr)
+	for {
+		page, err := l.Query(ctx, f)
+		if err != nil {
+			return false, err
+		}
+		for _, have := range page.Events {
+			if have.TenantID == ev.TenantID && audit.OnceKey(have, attr) == want {
+				return false, nil
+			}
+		}
+		if page.Next == "" {
+			break
+		}
+		f.Cursor = page.Next
+	}
+	if err := l.Emit(ctx, ev); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // Query implements audit.AuditLogger. The caller is responsible for
 // confinement (tenant.ConfineAuditFilter) before this is reached; Query
 // resolves and reads exactly the tenant f names.
@@ -179,6 +268,10 @@ func (l *ReplicatedLogger) VerifyTenantChain(ctx context.Context, tenantID strin
 // Close implements audit.AuditLogger. ReplicatedLogger owns no resource of
 // its own -- the Host it proposes through is owned by whoever built it.
 func (l *ReplicatedLogger) Close() error { return nil }
+
+// DestinationID names the replicated trail: one cluster-wide destination,
+// the same on every node (audit.IdentifiedDestination).
+func (l *ReplicatedLogger) DestinationID() string { return "replicated" }
 
 // translateReadError mirrors LeaseService's: a not-leader read is reported
 // as the typed *NotLeaderError every transport already classifies, and
