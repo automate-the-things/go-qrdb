@@ -36,9 +36,9 @@ require (
 	github.com/jeremyhahn/go-codec v1.5.1-alpha
 	// go-enclave: v0.12.0-alpha (#1654); go-quicraft v0.24.3-alpha (built
 	// on go-enclave v0.10.0-alpha), go-truststrap v0.7.1-alpha and
-	// go-objstore v0.9.1-alpha resolve to it by minimum version selection.
+	// go-objstore v0.9.2-alpha resolve to it by minimum version selection.
 	github.com/jeremyhahn/go-enclave v0.12.0-alpha
-	github.com/jeremyhahn/go-objstore v0.9.1-alpha.0.20261111054905-aed613658de5
+	github.com/jeremyhahn/go-objstore v0.9.2-alpha
 	github.com/jeremyhahn/go-qrdb/sdk/go v0.58.5-alpha
 	// go-quicraft: the newest tag (#944), built on go-enclave v0.10.0-alpha.
 	github.com/jeremyhahn/go-quicraft v0.24.3-alpha
