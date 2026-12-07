@@ -202,6 +202,9 @@ import type {
     OfficerRevokeRequest,
     QuorumRound,
     RekeyStartRequest,
+    RecoveryKeysGenerateRequest,
+    RecoveryKeysInfo,
+    RecoveryKeyStatus,
     ShamirInitializeRequest,
     TenantOfficerRegisterRequest,
     TenantOfficerRevokeRequest,
@@ -264,6 +267,11 @@ import type {
     // Credentials
     CredentialVersionInfo,
     CredentialRotateResult,
+    EmbedRequest,
+    EmbedResponse,
+    BatchEmbedRequest,
+    BatchEmbedResponse,
+    ListEmbeddingModelsResponse,
 } from './types.js';
 import type { AuditFilter, AuditPage, AuditVerifyResult, ChainContinuityResult } from './audit.js';
 
@@ -1183,6 +1191,52 @@ export interface UserClient {
     disable(id: string): Promise<void>;
 
     /**
+     * Activates a pending account (POST /users/{id}/activate). Only a
+     * pending account activates; the server refuses any other lifecycle and
+     * a pending account whose activation window has expired.
+     *
+     * @param id - User identifier.
+     * @returns The activated user.
+     */
+    activatePending(id: string): Promise<User>;
+
+    /**
+     * Puts an active account on hold (POST /users/{id}/suspend). Only an
+     * active account suspends.
+     *
+     * @param id - User identifier.
+     */
+    suspend(id: string): Promise<void>;
+
+    /**
+     * Returns a suspended account to active (POST /users/{id}/unsuspend).
+     * Only a suspended account unsuspends.
+     *
+     * @param id - User identifier.
+     */
+    unsuspend(id: string): Promise<void>;
+
+    /**
+     * Looks a user up by username (GET /users/by-username/{username}).
+     *
+     * @param username - The username to look up.
+     * @param tenantId - Tenant to look in; omitted means the caller's tenant.
+     *   Another tenant needs users:read:cross.
+     * @returns The user entity.
+     */
+    getUserByUsername(username: string, tenantId?: string): Promise<User>;
+
+    /**
+     * Looks a user up by email login key (POST /users/lookup).
+     *
+     * @param email - The email address to look up.
+     * @param tenantId - Tenant to look in; omitted means the caller's tenant.
+     *   Another tenant needs users:read:cross.
+     * @returns The user entity.
+     */
+    getUserByEmail(email: string, tenantId?: string): Promise<User>;
+
+    /**
      * Resolves a user by an mTLS certificate's SPKI thumbprint via the
      * secondary index (the mTLS-auth hot path).
      *
@@ -1722,6 +1776,36 @@ export interface SealClient {
      *   501 (migration provider unavailable).
      */
     enableEncryption(req: EnableEncryptionRequest): Promise<EnableEncryptionResponse>;
+
+    /**
+     * Generates the system barrier's recovery key and splits it to every
+     * enrolled recovery-domain holder (OfficerClient.registerRecoveryOfficer).
+     * Each share is sealed to its holder, who claims it from the CLI or the
+     * desktop app; no share is returned. Requires `seal:generate_recovery`
+     * and the SO PIN.
+     *
+     * @param req - Threshold, factor policy and the SO PIN.
+     * @returns The share-free split.
+     */
+    generateRecoveryKeys(req: RecoveryKeysGenerateRequest): Promise<RecoveryKeysInfo>;
+
+    /**
+     * Reports whether the system barrier has a recovery key. Requires
+     * `seal:status`.
+     *
+     * @returns The recovery key status.
+     */
+    recoveryStatus(): Promise<RecoveryKeyStatus>;
+
+    /**
+     * Deletes the system barrier's recovery key: the recovery holders' shares
+     * stop working, and the barrier can no longer be recovered until a new
+     * key is generated. Requires `seal:generate_recovery` and, where the SO
+     * dual factor is enforced, the SO PIN.
+     *
+     * @param soPin - The Security Officer PIN; omitted or empty sends none.
+     */
+    deleteRecoveryKeys(soPin?: string): Promise<void>;
 }
 
 // ---------------------------------------------------------------------------
@@ -2798,6 +2882,30 @@ export interface VlogClient {
 }
 
 // ---------------------------------------------------------------------------
+// Embedding operations
+// ---------------------------------------------------------------------------
+
+/**
+ * EmbeddingClient turns text into vectors through the server's configured
+ * embedding providers (docs/embeddings/user.md). The service is node-wide: it
+ * takes no database scope. A server with no provider configured does not serve
+ * it (REST answers 404 on every path).
+ */
+export interface EmbeddingClient {
+    /** Embeds the texts in one provider call (permission `embedding:embed`). */
+    embed(req: EmbedRequest): Promise<EmbedResponse>;
+
+    /** Embeds the texts in provider-sized batches (permission `embedding:embed`). */
+    batchEmbed(req: BatchEmbedRequest): Promise<BatchEmbedResponse>;
+
+    /**
+     * Lists the models a provider offers; with no provider, the default
+     * provider's (permission `embedding:list_models`).
+     */
+    listModels(provider?: string): Promise<ListEmbeddingModelsResponse>;
+}
+
+// ---------------------------------------------------------------------------
 // Connection manager operations
 // ---------------------------------------------------------------------------
 
@@ -2962,6 +3070,9 @@ export interface Client {
 
     /** Verifiable (RFC 9162 transparency) logs of the database. */
     readonly vlog: VlogClient;
+
+    /** Text embedding through the server's providers (node-wide). */
+    readonly embedding: EmbeddingClient;
 
     /** Server configuration queries. */
     readonly config: ServerConfigClient;
