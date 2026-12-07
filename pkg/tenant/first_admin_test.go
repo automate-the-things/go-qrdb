@@ -106,6 +106,33 @@ func TestKVCreateTenant_BindFailureUndoesTheCreate(t *testing.T) {
 	assert.Equal(t, "beta", boundIn)
 }
 
+// TestBindFirstAdmin_CancelledCallerUndoesOnLiveContext cancels the caller's
+// context inside the binder, before the undo runs, and asserts the record's
+// undo still gets a live context: detached from the caller, with its own
+// deadline. It fails when the undo runs on the caller's context.
+func TestBindFirstAdmin_CancelledCallerUndoesOnLiveContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var calls int
+	var undoneID string
+	var undoCtxErr error
+	var undoHasDeadline bool
+
+	err := bindFirstAdmin(ctx, testLogger(), failingBinder(cancel, &calls), &TenantInfo{ID: "acme"},
+		func(uctx context.Context, id string) error {
+			undoneID = id
+			undoCtxErr = uctx.Err()
+			_, undoHasDeadline = uctx.Deadline()
+			return nil
+		})
+	requireBindError(t, err, "acme")
+	require.Error(t, ctx.Err(), "the caller's context is live; the test does not exercise a cancelled request")
+	assert.Equal(t, 1, calls)
+	assert.Equal(t, "acme", undoneID)
+	assert.NoError(t, undoCtxErr, "the undo ran on the caller's cancelled context")
+	assert.True(t, undoHasDeadline, "the undo context is not bounded on its own")
+}
+
 func TestCreateTenant_Raft_BindFailureUndoesTheCreate(t *testing.T) {
 	svc, reg := newRaftService(t)
 	ctx, cancel := context.WithCancel(context.Background())
