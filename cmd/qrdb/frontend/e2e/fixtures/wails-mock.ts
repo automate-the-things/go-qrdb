@@ -108,6 +108,11 @@ export const GO_ZERO_TIME = "0001-01-01T00:00:00Z";
 /** Mock state that controls binding responses. */
 export interface MockState {
   isFirstRun: boolean;
+  /**
+   * The caller's own effective permissions RoleBinding.ListOwnPermissions
+   * returns (the my-permissions page); absent, a default admin's set.
+   */
+  ownPermissions?: Array<{ name: string; resource: string; action: string; scope: string }>;
   wizardState: Record<string, unknown> | null;
   configInitialized: boolean;
   /**
@@ -2492,6 +2497,16 @@ let authFactorSetVersion = 0;
           ListPermissions: async () => {
             maybeReject("RoleBinding.ListPermissions");
             return { categories: [] };
+          },
+          ListOwnPermissions: async () => {
+            maybeReject("RoleBinding.ListOwnPermissions");
+            return (
+              getState().ownPermissions ?? [
+                { name: "kv:get", resource: "kv", action: "get", scope: "self" },
+                { name: "kv:put", resource: "kv", action: "put", scope: "self" },
+                { name: "tenants:list", resource: "tenants", action: "list", scope: "cross" },
+              ]
+            );
           },
         },
         // GroupBinding speaks the Go transport group types: requests and
