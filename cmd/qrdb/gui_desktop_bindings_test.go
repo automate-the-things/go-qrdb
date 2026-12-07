@@ -26,7 +26,7 @@ import (
 // whenever a binding is added or removed; the mismatch will be caught here
 // before a blank-screen runtime error reaches users.
 //
-// Current manifest (35 bindings):
+// Current manifest (36 bindings):
 //
 //	ConnectionBinding, ConnectionManagerBinding, EmbeddedServerBinding,
 //	KVBinding, AdminBinding, MVCCBinding, TransactionBinding,
@@ -36,8 +36,9 @@ import (
 //	SQLBinding,
 //	SealBinding, ConfigBinding, TenantBinding, BackupBinding,
 //	OfficerBinding, CeremonyBinding, RebalanceBinding, LockBinding,
-//	CredentialBinding, AuditBinding, VolumePoolBinding, VlogBinding, DaemonBinding
-const expectedBindingCount = 35
+//	CredentialBinding, AuditBinding, VolumePoolBinding, VlogBinding, EmbeddingBinding,
+//	DaemonBinding
+const expectedBindingCount = 36
 
 // TestGUIBindings_AllBindingsPresent verifies that bindList returns the
 // expected number of non-nil binding instances. A nil entry means a binding
