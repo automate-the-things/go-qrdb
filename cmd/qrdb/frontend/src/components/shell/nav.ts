@@ -22,6 +22,7 @@ import {
   Layers,
   LayoutDashboard,
   Lock,
+  MailPlus,
   Scale,
   Server,
   Settings as SettingsIcon,
@@ -83,6 +84,7 @@ export function railGroups(
       items: [
         { view: "tenants", label: "Tenants", icon: Building2 },
         { view: "users", label: "Users", icon: Users },
+        { view: "invitations", label: "Invitations", icon: MailPlus },
         { view: "roles", label: "Roles", icon: Shield },
         { view: "groups", label: "Groups", icon: UsersRound },
         { view: "auth-factors", label: "Auth Factors", icon: Fingerprint },

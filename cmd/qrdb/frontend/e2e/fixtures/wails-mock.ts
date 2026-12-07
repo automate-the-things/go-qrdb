@@ -1345,10 +1345,15 @@ let authFactorSetVersion = 0;
             return result;
           },
         },
-        // InvitationBinding mirrors cmd/qrdb/bindings_invitations.go. Invite
-        // issues a single-use token; Redeem (unauthenticated, dials its own
-        // server) exchanges an issued token plus a CSR for a certificate and
-        // consumes the token, so an unknown or reused token rejects.
+        // InvitationBinding mirrors cmd/qrdb/bindings_invitations.go and
+        // pkg/service/invitation.go. Invite with a new username creates a
+        // pending account (in the UserBinding state) and issues its token; a
+        // bare username naming a pending account with no cert bindings
+        // re-invites it (created: false) and supersedes every earlier token;
+        // any other existing account is refused. Redeem (unauthenticated,
+        // dials its own server) exchanges an issued token plus a CSR for a
+        // certificate, consumes the token and activates the account, so an
+        // unknown, superseded or reused token rejects.
         InvitationBinding: (() => {
           const issued = new Map<
             string,
@@ -1359,15 +1364,51 @@ let authFactorSetVersion = 0;
             Invite: async (req: { username: string; email?: string; name?: string; roleIDs?: string[] }) => {
               maybeReject("InvitationBinding.Invite");
               if (!req || !req.username) throw new Error("username is required");
+              const tenantID = "default";
+              const existing = Array.from(userStore.values()).find(
+                (u) => u.username === req.username && u.tenant === tenantID,
+              );
+              if (existing) {
+                if (req.email || req.name || (req.roleIDs ?? []).length > 0) {
+                  throw new Error(
+                    "invalid username: names an existing account; re-inviting it takes no email, name or roles",
+                  );
+                }
+                if (existing.lifecycle !== "pending" || (existing.certBindings ?? []).length > 0) {
+                  throw new Error(`service: account ${existing.username} is not awaiting its first credential`);
+                }
+                for (const [t, inv] of issued) {
+                  if (inv.userID === existing.id) issued.delete(t);
+                }
+              }
               seq += 1;
               const token = `inv-token-${seq}-${req.username}`;
-              const userID = `user-inv-${seq}`;
-              issued.set(token, { userID, username: req.username, tenantID: "default" });
+              let userID: string;
+              if (existing) {
+                userID = existing.id;
+              } else {
+                userID = `user-inv-${seq}`;
+                const now = new Date().toISOString();
+                userStore.set(userID, {
+                  id: userID,
+                  username: req.username,
+                  ...(req.email ? { email: req.email } : {}),
+                  ...(req.name ? { name: req.name } : {}),
+                  tenant: tenantID,
+                  lifecycle: "pending",
+                  createdAt: now,
+                  updatedAt: now,
+                  ...(req.roleIDs && req.roleIDs.length > 0 ? { roleIds: [...req.roleIDs] } : {}),
+                });
+              }
+              issued.set(token, { userID, username: req.username, tenantID });
               return {
                 id: `invitation-${seq}`,
                 token,
                 userID,
                 username: req.username,
+                tenantID,
+                created: !existing,
                 expiresAt: new Date(Date.now() + 24 * 3600 * 1000).toISOString(),
               };
             },
@@ -1386,6 +1427,13 @@ let authFactorSetVersion = 0;
                 throw new Error("csrPEM must be a PEM certificate request");
               }
               issued.delete(req.token);
+              // Redemption activates the account with its first binding.
+              const account = userStore.get(inv.userID);
+              if (account) {
+                account.lifecycle = "active";
+                account.certBindings = [{ thumbprint: `mock-spki-${inv.userID}`, kind: "mtls" }];
+                account.updatedAt = new Date().toISOString();
+              }
               return {
                 userID: inv.userID,
                 username: inv.username,
