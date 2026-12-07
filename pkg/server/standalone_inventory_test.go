@@ -108,8 +108,16 @@ func TestStandaloneUnits_CataloguedTenantWithoutBarrierFailsTheBackup(t *testing
 		t.Fatalf("Put tenant record: %v", err)
 	}
 	src.AttachCatalog(inventoryCatalog{systemStoreCatalog: systemStoreCatalog{t: t, stg: srcStore}, ids: []string{"iso"}})
-	_, err := src.Provider("").Capture(ctx, []service.BackupUnit{{Kind: service.BackupUnitSystem}})
-	if !errors.Is(err, ErrTenantHostUnavailable) {
-		t.Fatalf("Capture with an unregistered catalogued tenant = %v; want ErrTenantHostUnavailable", err)
+	p := src.Provider("")
+	// A backup that covers the tenant fails closed on it.
+	if _, err := p.Capture(ctx, []service.BackupUnit{{Kind: service.BackupUnitTenant, TenantID: "iso"}}); !errors.Is(err, ErrTenantHostUnavailable) {
+		t.Fatalf("Capture(tenant iso) with an unregistered catalogued tenant = %v; want ErrTenantHostUnavailable", err)
+	}
+	if _, err := p.Capture(ctx, nil); !errors.Is(err, ErrTenantHostUnavailable) {
+		t.Fatalf("whole-node Capture with an unregistered catalogued tenant = %v; want ErrTenantHostUnavailable", err)
+	}
+	// A system-only backup leaves the tenant out, and is not blocked by it.
+	if _, err := p.Capture(ctx, []service.BackupUnit{{Kind: service.BackupUnitSystem}}); err != nil {
+		t.Fatalf("Capture(system) beside an unregistered catalogued tenant = %v; want success", err)
 	}
 }
