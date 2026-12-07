@@ -2568,6 +2568,19 @@ export class RestClient implements Client {
                     `/v1/databases/${encodeURIComponent(name)}/barrier/status`,
                 ));
             },
+            seal: async (name: string): Promise<void> => {
+                this.ensureConnected();
+                await this.fetchVoid(`/v1/databases/${encodeURIComponent(name)}/seal`, { method: 'POST' });
+            },
+            unseal: async (name: string, secret: string): Promise<void> => {
+                this.ensureConnected();
+                // The server takes `secret` as a JSON string, the passphrase as
+                // typed (not base64, unlike /v1/barrier/unseal); 204 No Content.
+                await this.fetchSecretVoid(`/v1/databases/${encodeURIComponent(name)}/unseal`,
+                    { method: 'POST', ...jsonBody({ secret }) },
+                    secret !== '',
+                );
+            },
             updateConnection: async (name: string, connection: DatabaseConnectionConfig): Promise<DatabaseInfo> => {
                 this.ensureConnected();
                 return this.fetchJSON<DatabaseInfo>(`/v1/databases/${encodeURIComponent(name)}/connection`,
