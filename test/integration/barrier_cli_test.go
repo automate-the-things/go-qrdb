@@ -715,7 +715,7 @@ func TestBarrierCLI_RestartPersistence(t *testing.T) {
 		t.Fatal("expected an initialized barrier to report InitializedAt")
 	}
 
-	if _, stderr, err := runCLISplit(t, cli, append(append([]string{}, flags...), "barrier", "seal", "-y", "--so-pin", sealNodeSOPIN)...); err != nil {
+	if _, stderr, err := runCLISplit(t, cli, append(append([]string{}, flags...), "barrier", "seal", "-y", "--so-pin-file", pinFile(t, sealNodeSOPIN))...); err != nil {
 		t.Fatalf("barrier seal: %v\nstderr: %s", err, stderr)
 	}
 	status := barrierStatus(t, cli, flags)
@@ -782,7 +782,7 @@ func TestBarrierCLI_NoneRestartUnsealsItself(t *testing.T) {
 		t.Fatalf("kv put: %v\nstderr: %s", err, stderr)
 	}
 
-	if _, stderr, err := runCLISplit(t, cli, append(append([]string{}, flags...), "barrier", "seal", "-y", "--so-pin", sealNodeSOPIN)...); err != nil {
+	if _, stderr, err := runCLISplit(t, cli, append(append([]string{}, flags...), "barrier", "seal", "-y", "--so-pin-file", pinFile(t, sealNodeSOPIN))...); err != nil {
 		t.Fatalf("barrier seal: %v\nstderr: %s", err, stderr)
 	}
 	if !barrierStatus(t, cli, flags).Sealed {
@@ -958,6 +958,30 @@ func (n *sealNodeAllTransports) waitForFullBoot(t *testing.T) {
 	waitForLeaderViaAdmin(t, n.ca, []int{n.adminPort}, 60*time.Second)
 }
 
+// waitForProtocolServing waits until the full server answers on proto's
+// endpoint: an SDK client of that protocol connects (the transports' dial
+// runs a Health check). waitForFullBoot polls only the admin REST port, and
+// after the unseal the other endpoints can still be on the sealed-window
+// listener, which answers Health Unavailable, or rebinding (#1916). Each
+// attempt uses a fresh client so a failed dial leaves no state behind.
+func (n *sealNodeAllTransports) waitForProtocolServing(t *testing.T, proto multiProtocol, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	var lastErr error
+	for time.Now().Before(deadline) {
+		client := sealNodeAdminClient(t, n, proto)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		lastErr = client.Connect(ctx)
+		cancel()
+		client.Close()
+		if lastErr == nil {
+			return
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	t.Fatalf("[%s] full server not serving within %v: %v", proto.name, timeout, lastErr)
+}
+
 func (n *sealNodeAllTransports) endpointFor(proto multiProtocol) endpoint {
 	return endpoint{serverURL: n.serverURLFor(proto), caFile: n.caFile}
 }
@@ -1017,7 +1041,7 @@ func testBarrierOfficerRevokeOverProtocol(t *testing.T, proto multiProtocol) {
 	preRevokeCarol := *carol
 
 	if _, stderr, err := runCLISplit(t, cli, append(append([]string{}, flags...),
-		"barrier", "officer", "revoke", "--username", "carol", "--threshold", strconv.Itoa(threshold), "--so-pin", sealNodeSOPIN)...); err != nil {
+		"barrier", "officer", "revoke", "--username", "carol", "--threshold", strconv.Itoa(threshold), "--so-pin-file", pinFile(t, sealNodeSOPIN))...); err != nil {
 		t.Fatalf("barrier officer revoke carol: %v\nstderr: %s", err, stderr)
 	}
 	if out := quorumAll(t, cli, ep, scope, "rekey", alice, bob); !out.Complete {
@@ -1039,7 +1063,7 @@ func testBarrierOfficerRevokeOverProtocol(t *testing.T, proto multiProtocol) {
 	}
 
 	if _, _, err := runCLISplit(t, cli, append(append([]string{}, flags...),
-		"barrier", "officer", "revoke", "--username", "never-enrolled", "--threshold", strconv.Itoa(threshold), "--so-pin", sealNodeSOPIN)...); err == nil {
+		"barrier", "officer", "revoke", "--username", "never-enrolled", "--threshold", strconv.Itoa(threshold), "--so-pin-file", pinFile(t, sealNodeSOPIN))...); err == nil {
 		t.Fatal("revoking a never-enrolled holder succeeded, want error")
 	}
 }
@@ -1275,7 +1299,7 @@ func testBarrierPassphraseLifecycleOverProtocol(t *testing.T, proto multiProtoco
 		t.Fatalf("[%s] kv get: expected value in output, got: %s", proto.name, stdout)
 	}
 
-	if _, stderr, err := runCLISplit(t, cli, append(append([]string{}, flags...), "barrier", "seal", "-y", "--so-pin", sealNodeSOPIN)...); err != nil {
+	if _, stderr, err := runCLISplit(t, cli, append(append([]string{}, flags...), "barrier", "seal", "-y", "--so-pin-file", pinFile(t, sealNodeSOPIN))...); err != nil {
 		t.Fatalf("[%s] barrier seal: %v\nstderr: %s", proto.name, err, stderr)
 	}
 	status = barrierStatus(t, cli, flags)
@@ -1430,7 +1454,7 @@ func testBarrierShamirLifecycleOverProtocol(t *testing.T, proto multiProtocol) {
 	}
 
 	if _, stderr, err := runCLISplit(t, cli, append(append([]string{}, flags...),
-		"barrier", "rekey", "--threshold", strconv.Itoa(threshold), "--so-pin", sealNodeSOPIN)...); err != nil {
+		"barrier", "rekey", "--threshold", strconv.Itoa(threshold), "--so-pin-file", pinFile(t, sealNodeSOPIN))...); err != nil {
 		t.Fatalf("[%s] barrier rekey: %v\nstderr: %s", proto.name, err, stderr)
 	}
 	if out = quorumAll(t, cli, ep, unsealScope, "rekey", alice, bob); !out.Complete {
@@ -1470,7 +1494,7 @@ func testBarrierShamirLifecycleOverProtocol(t *testing.T, proto multiProtocol) {
 	}
 
 	if _, stderr, err := runCLISplit(t, cli, append(append([]string{}, flags...),
-		"barrier", "recovery", "generate", "--threshold", "2", "--so-pin", sealNodeSOPIN)...); err != nil {
+		"barrier", "recovery", "generate", "--threshold", "2", "--so-pin-file", pinFile(t, sealNodeSOPIN))...); err != nil {
 		t.Fatalf("[%s] barrier recovery generate: %v\nstderr: %s", proto.name, err, stderr)
 	}
 	if !barrierHasRecoveryKeys(t, cli, flags) {

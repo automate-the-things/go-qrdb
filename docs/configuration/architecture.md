@@ -161,8 +161,7 @@ create --etcd` uses `localhost:2379`).
   a restart.
 - **No environment-variable configuration without a config file.** The
   `QRDB_`-prefixed overlay is part of `config.Load`, which runs only for
-  `--config`. The command-scoped bindings (`QRDB_SO_PIN`, `QRDB_USER_PIN`,
-  `QRDB_BARRIER_STRATEGY`, `QRDB_PASSPHRASE`, `QRDB_SHARES`, `QRDB_THRESHOLD`, `QRDB_HOSTNAME`,
+  `--config`. The command-scoped bindings (`QRDB_BARRIER_STRATEGY`, `QRDB_PASSPHRASE`, `QRDB_SHARES`, `QRDB_THRESHOLD`, `QRDB_HOSTNAME`,
   `QRDB_SANS`) are bound separately by their own commands and are unaffected.
 - **No separate bind host per protocol.** All API listeners share
   `server.host`. The two Noise NK listeners are the exceptions

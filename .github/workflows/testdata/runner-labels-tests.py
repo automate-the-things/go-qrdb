@@ -74,7 +74,7 @@ def script():
     if text.count("- name: Runner labels (ruling 633)\n") != 1:
         fatal("the step `Runner labels (ruling 633)` is not in ci.yml exactly once")
     found = re.findall(
-        r"- name: Runner labels \(ruling 633\)\n        run: \|\n          python3 -I - <<'PY'\n(.*?)\n          PY\n",
+        r"- name: Runner labels \(ruling 633\)\n(?:        if: [^\n]*\n)?        run: \|\n          python3 -I - <<'PY'\n(.*?)\n          PY\n",
         text, re.S)
     if len(found) != 1:
         fatal("the step's python heredoc is not found exactly once")

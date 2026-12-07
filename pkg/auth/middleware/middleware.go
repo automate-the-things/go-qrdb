@@ -114,6 +114,11 @@ type AuthMiddleware struct {
 	// tenant status.
 	tenants TenantStatusReader
 
+	// isolation resolves a target tenant's effective isolation policy for
+	// AuthorizeCrossTenantRead, uncached: a cross read reaches only an
+	// operator-access tenant. Nil refuses every cross read (fail closed).
+	isolation IsolationPolicyReader
+
 	// initChallenges holds the tenant barrier init nonces this node issued
 	// and has not yet seen completed (BeginTenantBarrierInit). New supplies
 	// one on the real clock when WithInitChallengeBook did not.
@@ -160,8 +165,9 @@ type AuthMiddleware struct {
 	// stays lock-free.
 	publicGRPCMethods atomic.Pointer[map[string]struct{}]
 
-	// lookupSettle is how lookupUser waits out an election of the user
-	// store's shard. A zero field reads as service.DefaultSettlePolicy's.
+	// lookupSettle is how lookupUser and tenantOwner wait out an election
+	// of the user and role stores' shard. A zero field reads as
+	// service.DefaultSettlePolicy's.
 	lookupSettle service.SettlePolicy
 }
 
@@ -843,7 +849,22 @@ func (m *AuthMiddleware) decideTenantOwner(ctx context.Context, identity *auth.I
 // it a draining node, which rejects linearizable reads, could not admit the
 // operator who drains it. A sealed tenant is authoritative and never retried.
 // For every other tenant the primary's error stands.
+//
+// An attempt that fails because the role store's shard is electing a leader
+// or moving it (service.LeadershipTransient) is retried until a leader
+// answers, ctx ends, or the settle budget passes; its error then stands. The
+// user lookup in front of it (lookupUser) and the RBAC resolve behind it wait
+// out the same election, so without this a request authenticated through
+// them would be refused here with a 503 on the first ReadIndex timeout.
 func (m *AuthMiddleware) tenantOwner(ctx context.Context, identity *auth.Identity) (bool, error) {
+	return service.SettleLeadership(ctx, m.lookupSettle, func(attemptCtx context.Context) (bool, error) {
+		return m.tenantOwnerOnce(attemptCtx, identity)
+	})
+}
+
+// tenantOwnerOnce is one attempt of tenantOwner: the role store, then, for
+// the system tenant only, its fallback.
+func (m *AuthMiddleware) tenantOwnerOnce(ctx context.Context, identity *auth.Identity) (bool, error) {
 	if m.roles == nil || m.rolesFallback == nil || !tenantid.IsSystem(identity.TenantID) {
 		return role.IsTenantOwner(ctx, m.roles, identity)
 	}
@@ -1256,10 +1277,17 @@ func (m *AuthMiddleware) auditDecision(ctx context.Context, identity *auth.Ident
 	// when there is no logger to record it, or when the record cannot be
 	// written. FailOpen is an operator's choice about the operator's own
 	// trail; it does not extend to acting on a tenant's behalf unrecorded.
+	// A tenant service ceremony is held to the same rule: the node acts
+	// inside a tenant on the tenant's users, so its decisions are never
+	// made unrecorded either.
 	delegationMeta, delegated := delegationAuditMetadata(identity)
+	ceremony := auth.IsTenantServiceCeremony(identity)
 	if m.audit == nil {
 		if delegated {
 			return &audit.GateError{Component: authorizeComponent, Err: &DelegationUnauditedError{}}
+		}
+		if ceremony {
+			return &audit.GateError{Component: authorizeComponent, Err: &CeremonyUnauditedError{}}
 		}
 		return nil
 	}
@@ -1293,6 +1321,15 @@ func (m *AuthMiddleware) auditDecision(ctx context.Context, identity *auth.Ident
 		result = audit.ResultDenied
 	}
 
+	// A tenant service ceremony decision is marked as one, so the trail tells
+	// it apart from a delegated or system decision by the same principal.
+	if ceremony {
+		if delegationMeta == nil {
+			delegationMeta = make(map[string]string, 1)
+		}
+		delegationMeta[auth.PrincipalKindMetadataKey] = auth.TenantServiceCeremonyKind
+	}
+
 	entry := &audit.Entry{
 		Timestamp: time.Now().UTC(),
 		Subject:   subject,
@@ -1309,7 +1346,7 @@ func (m *AuthMiddleware) auditDecision(ctx context.Context, identity *auth.Ident
 	}
 
 	policy := m.auditFailure
-	if delegated {
+	if delegated || ceremony {
 		policy = audit.FailClosed
 	}
 	auditWriteFailures().With(auditFailureOutcomes[policy]).Inc()
@@ -1325,6 +1362,56 @@ func (m *AuthMiddleware) auditDecision(ctx context.Context, identity *auth.Ident
 	if policy == audit.FailOpen {
 		return nil
 	}
+	return &audit.GateError{Component: authorizeComponent, Err: auditErr}
+}
+
+// AuditCeremonyRefusal records the refusal of method to a tenant service
+// ceremony identity before the call reached authorization: a method outside
+// the ceremony set, a grant the identity does not hold, a context past its
+// lifetime, a tenant no longer active, or a tenant overridden after mint.
+// The entry carries the ceremony marker (principal_kind
+// tenant-service-ceremony), the method and the refusal's reason.
+//
+// It returns nil when the record was written, and otherwise the reason it
+// was not (no audit logger: *CeremonyUnauditedError; a failed write: the
+// write's error), each wrapped in an *audit.GateError. The call is refused
+// either way; the caller joins this error to its refusal so an unrecorded
+// refusal is visible.
+func (m *AuthMiddleware) AuditCeremonyRefusal(ctx context.Context, identity *auth.Identity, method string, refusal error) error {
+	if m == nil || m.audit == nil {
+		return &audit.GateError{Component: authorizeComponent, Err: &CeremonyUnauditedError{}}
+	}
+	subject, tenantID := anonymousActor, ""
+	if identity != nil {
+		subject, tenantID = identity.Subject, identity.TenantID
+	}
+	meta := map[string]string{
+		auth.PrincipalKindMetadataKey: auth.TenantServiceCeremonyKind,
+		"method":                      method,
+	}
+	if refusal != nil {
+		meta["reason"] = refusal.Error()
+	}
+	entry := &audit.Entry{
+		Timestamp: time.Now().UTC(),
+		Subject:   subject,
+		TenantID:  tenantID,
+		Action:    "auth.ceremony",
+		Resource:  method,
+		Result:    audit.ResultDenied,
+		Metadata:  meta,
+	}
+	auditErr := m.audit.Log(ctx, entry)
+	if auditErr == nil {
+		return nil
+	}
+	auditWriteFailures().With(auditFailureOutcomes[audit.FailClosed]).Inc()
+	slog.Error("auth/middleware: audit log of a ceremony refusal failed",
+		"error", auditErr,
+		"subject", subject,
+		"tenant", tenantID,
+		"method", method,
+	)
 	return &audit.GateError{Component: authorizeComponent, Err: auditErr}
 }
 

@@ -47,7 +47,7 @@ import (
 // credentials: a make target, a script, npm or curl. The runner injects the
 // credentials into every job (dependency-resolution.md §6), so each of these
 // masks them in its first step after the checkout.
-var credentialJobs = []string{"docker-build", "lint", "lint-gates", "image", "coverage", "coverage-merge", "test-clusterproof", "coverage-fts", "test-tags", "test-sdk", "test-typescript", "preflight", "integration-standalone", "integration-cluster", "integration-features", "fips", "soak", "clusterproof-soak"}
+var credentialJobs = []string{"docker-build", "lint", "lint-gates", "image", "coverage", "coverage-merge", "test-clusterproof", "coverage-fts", "test-tags", "test-typescript", "preflight", "integration-standalone", "integration-cluster", "integration-features", "fips", "soak", "clusterproof-soak", "template-harness", "gitleaks"}
 
 // unmaskedJobs are the jobs that hold the credentials but run only inline
 // steps that cannot print them, each with the reason. Every job in ci.yml is
@@ -56,7 +56,8 @@ var unmaskedJobs = map[string]string{
 	"ci-gate":            "prints only the jobs' results",
 	"deps-bump-dispatch": "no checkout and no forge credential; dispatches deps-bump.yml with github.token",
 	"signatures":         "uses only the read-only github.token to read commit metadata; prints signers and shas, no credential",
-	"row":                "ci-template v1.55: checks out the base with no persisted credential and reads the labels with the read-only github.token; prints the head branch, labels and base sha, no credential",
+	"failure-issue":      "ci-template v1.81: calls failure-issue.yml, which checks nothing out, runs no make target or script, and uses only the job's github.token (issues: write) to file the failed-run issue",
+	"row":                "ci-template v1.55:checks out the base with no persisted credential and reads the labels with the read-only github.token; prints the head branch, labels and base sha, no credential",
 }
 
 const maskStepName = "Mask the forge credentials"
@@ -64,11 +65,21 @@ const maskStepName = "Mask the forge credentials"
 // runnerSelectStepName is preflight's first step since ci-template v1.48
 // (ruling 1024; v1.54's balanced selection, ruling 1137): it runs before the
 // checkout, builds nothing and reads only the Actions API with the job
-// token, so the mask check skips it.
+// token, so the mask check skips it. ci-template v1.67's hold step,
+// holdStepName, and go-qrdb's guard step, guardStepName, come before it: the
+// first reads only the pull request from the API with the job token, the
+// second only the first's output; neither checks anything out or runs
+// repository code.
 const (
 	runnerSelectJob      = "preflight"
 	runnerSelectStepName = "Balanced runner pool (ruling 1137)"
+	holdStepName         = "Hold a pull request run (v1.67)"
+	guardStepName        = "Is this pull request run held? (v1.67)"
 )
+
+// preCheckoutSteps are the steps preflight may run, in this order, before
+// its checkout and the mask step.
+var preCheckoutSteps = []string{holdStepName, guardStepName, runnerSelectStepName}
 
 // envPrint matches a step line that prints the job environment or an env file.
 var envPrint = regexp.MustCompile(`(?m)\bprintenv\b|\bset -x\b|\bset -o xtrace\b|(^|[;&|(]\s*)env\s*($|[|;&>)])|\b(cat|head|tail|less|more)\s+\S*(\.env|gomodauth\S*|MODULE_ENV_FILE)\b`)
@@ -120,8 +131,12 @@ func maskProblems(wf ciLogWorkflow) []string {
 			continue
 		}
 		i := 0
-		if name == runnerSelectJob && len(job.Steps) > 0 && job.Steps[0].Name == runnerSelectStepName {
-			i++
+		if name == runnerSelectJob {
+			for _, pre := range preCheckoutSteps {
+				if i < len(job.Steps) && job.Steps[i].Name == pre {
+					i++
+				}
+			}
 		}
 		for i < len(job.Steps) && strings.HasPrefix(job.Steps[i].Uses, "actions/checkout@") {
 			i++

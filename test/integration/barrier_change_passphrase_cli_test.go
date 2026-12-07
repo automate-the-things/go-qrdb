@@ -93,7 +93,7 @@ func testBarrierChangePassphraseOverProtocol(t *testing.T, proto multiProtocol) 
 
 	// A wrong current passphrase is refused, typed, and changes nothing.
 	_, stderr, err = run("barrier", "change-passphrase",
-		"--current", "definitely-the-wrong-passphrase", "--next", newPassphrase, "--so-pin", sealNodeSOPIN)
+		"--current", "definitely-the-wrong-passphrase", "--next", newPassphrase, "--so-pin-file", pinFile(t, sealNodeSOPIN))
 	if err == nil {
 		t.Fatalf("[%s] change-passphrase with a wrong current passphrase must fail", proto.name)
 	}
@@ -102,14 +102,14 @@ func testBarrierChangePassphraseOverProtocol(t *testing.T, proto multiProtocol) 
 	}
 
 	if _, stderr, err := run("barrier", "change-passphrase",
-		"--current", oldPassphrase, "--next", newPassphrase, "--so-pin", sealNodeSOPIN); err != nil {
+		"--current", oldPassphrase, "--next", newPassphrase, "--so-pin-file", pinFile(t, sealNodeSOPIN)); err != nil {
 		t.Fatalf("[%s] barrier change-passphrase: %v\nstderr: %s", proto.name, err, stderr)
 	}
 	if status := barrierStatus(t, cli, flags); status.Sealed {
 		t.Fatalf("[%s] a passphrase change must leave the barrier unsealed", proto.name)
 	}
 
-	if _, stderr, err := run("barrier", "seal", "-y", "--so-pin", sealNodeSOPIN); err != nil {
+	if _, stderr, err := run("barrier", "seal", "-y", "--so-pin-file", pinFile(t, sealNodeSOPIN)); err != nil {
 		t.Fatalf("[%s] barrier seal: %v\nstderr: %s", proto.name, err, stderr)
 	}
 

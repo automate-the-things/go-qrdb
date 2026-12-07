@@ -635,7 +635,7 @@ func (o *openerStore) open(cfg DatabaseConfig) (storage.Storage, error) {
 func TestOpenStorage_ObjstoreUsesTheOpener(t *testing.T) {
 	opener := &openerStore{store: memory.NewStorage()}
 	cfg := DatabaseConfig{Name: "blobs", Backend: BackendObjstore, Objstore: &DatabaseObjstoreConfig{Provider: "s3"}}
-	store, err := openStorage(cfg, "", opener.open)
+	store, err := openObjectStorage(cfg, opener.open)
 	if err != nil {
 		t.Fatalf("openStorage objstore: unexpected error: %v", err)
 	}
@@ -651,7 +651,7 @@ func TestOpenStorage_ObjstoreOpenerErrorWrapped(t *testing.T) {
 	cause := errors.New("provider refused")
 	opener := &openerStore{err: cause}
 	cfg := DatabaseConfig{Name: "blobs", Backend: BackendObjstore}
-	store, err := openStorage(cfg, "", opener.open)
+	store, err := openObjectStorage(cfg, opener.open)
 	if store != nil {
 		t.Fatal("openStorage objstore: got a store from a failed opener")
 	}
@@ -665,16 +665,17 @@ func TestOpenStorage_ObjstoreOpenerErrorWrapped(t *testing.T) {
 }
 
 // A factory built without WithObjectStorage (a lean embedder) refuses an
-// objstore database with *ObjectStorageNotWiredError.
+// objstore database with *ObjstoreOpenerRequiredError, as a Manager without
+// WithObjstoreOpener does.
 func TestEmbeddedBackendFactory_ObjstoreNotWired(t *testing.T) {
 	cfg := DatabaseConfig{Name: "blobs", Backend: BackendObjstore, Objstore: &DatabaseObjstoreConfig{Provider: "s3"}}
 	backend, err := NewEmbeddedBackendFactory().Create(cfg, "")
 	if backend != nil {
 		t.Fatal("Create objstore without an opener returned a backend")
 	}
-	var notWired *ObjectStorageNotWiredError
+	var notWired *ObjstoreOpenerRequiredError
 	if !errors.As(err, &notWired) || notWired.Name != "blobs" {
-		t.Fatalf("Create objstore = %v, want *ObjectStorageNotWiredError", err)
+		t.Fatalf("Create objstore = %v, want *ObjstoreOpenerRequiredError", err)
 	}
 }
 

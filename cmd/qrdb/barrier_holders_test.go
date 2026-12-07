@@ -356,7 +356,7 @@ func TestHolderCLI_Lifecycle(t *testing.T) {
 	}
 
 	// A rekey needs a fresh quorum; the new split must be claimed again.
-	if out := mustCLI(t, context.Background(), root, "barrier", "rekey", "--threshold", "2", "--so-pin", cliSOPIN); !strings.Contains(out, "Round:") {
+	if out := mustCLI(t, context.Background(), root, "barrier", "rekey", "--threshold", "2", "--so-pin-file", testPINFile(t, cliSOPIN)); !strings.Contains(out, "Round:") {
 		t.Fatalf("rekey start = %q", out)
 	}
 	mustCLI(t, context.Background(), root, append([]string{"barrier", "quorum", "submit"}, alice.submitArgs(transport.OpRekey)...)...)
@@ -366,7 +366,7 @@ func TestHolderCLI_Lifecycle(t *testing.T) {
 	claimAll()
 
 	// Revoking erin is a quorum-gated rekey of the remaining holders.
-	if out := mustCLI(t, context.Background(), root, "barrier", "officer", "revoke", "--username", "erin", "--threshold", "2", "--so-pin", cliSOPIN); !strings.Contains(out, "Removing:   erin") {
+	if out := mustCLI(t, context.Background(), root, "barrier", "officer", "revoke", "--username", "erin", "--threshold", "2", "--so-pin-file", testPINFile(t, cliSOPIN)); !strings.Contains(out, "Removing:   erin") {
 		t.Fatalf("revoke = %q", out)
 	}
 	mustCLI(t, context.Background(), root, append([]string{"barrier", "quorum", "submit"}, alice.submitArgs(transport.OpRekey)...)...)
@@ -655,8 +655,8 @@ func TestHolderCLI_ServerRefusalsReachTheCaller(t *testing.T) {
 		"begin by a stranger":   {alice.ctx(), []string{"barrier", "officer", "claim-begin", "--username", "mallory"}},
 		"complete by stranger":  {alice.ctx(), []string{"barrier", "officer", "claim-complete", "--username", "mallory", "--nonce-hex", "ab", "--sig-file", sig, "--out", alice.envFile}},
 		"quorum before custody": {context.Background(), []string{"barrier", "quorum", "begin", "--op", "unseal", "--username", "alice"}},
-		"rekey before custody":  {context.Background(), []string{"barrier", "rekey", "--threshold", "2", "--so-pin", cliSOPIN}},
-		"revoke before custody": {context.Background(), []string{"barrier", "officer", "revoke", "--username", "alice", "--threshold", "2", "--so-pin", cliSOPIN}},
+		"rekey before custody":  {context.Background(), []string{"barrier", "rekey", "--threshold", "2", "--so-pin-file", testPINFile(t, cliSOPIN)}},
+		"revoke before custody": {context.Background(), []string{"barrier", "officer", "revoke", "--username", "alice", "--threshold", "2", "--so-pin-file", testPINFile(t, cliSOPIN)}},
 		"submit, no challenge":  {context.Background(), []string{"barrier", "quorum", "submit", "--op", "unseal", "--username", "alice", "--envelope", alice.csrFile, "--key", alice.keyFile}},
 		"submit, bad envelope": {context.Background(), []string{"barrier", "quorum", "submit", "--op", "unseal", "--username", "alice", "--envelope", alice.csrFile,
 			"--challenge-id", "c1", "--factor", cliFIDO, "--response-file", response}},

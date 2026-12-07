@@ -17,6 +17,10 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,6 +29,8 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/interfaces"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/vector"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
+	"github.com/jeremyhahn/go-qrdb/pkg/vector/hnsw"
 )
 
 // =============================================================================
@@ -875,4 +881,1004 @@ func TestCompactionJobState_Fields(t *testing.T) {
 	assert.False(t, state.InProgress)
 	assert.Equal(t, int64(1024), state.BytesCompacted)
 	assert.Error(t, state.Error)
+}
+
+// Copyright 2026 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+func TestParseIndexType_AcceptsEveryWireName(t *testing.T) {
+	cases := map[string]string{
+		"":         "HNSW",
+		"HNSW":     "HNSW",
+		"hnsw":     "HNSW",
+		"FLAT":     "FLAT",
+		"flat":     "FLAT",
+		"IVF":      "IVF",
+		"ivf_flat": "IVF",
+		"IVF_FLAT": "IVF",
+	}
+	for name, want := range cases {
+		got, err := parseIndexType(name)
+		require.NoError(t, err, "index type %q", name)
+		assert.Equal(t, want, got, "index type %q", name)
+	}
+}
+
+func TestParseIndexType_RefusesUnknownType(t *testing.T) {
+	for _, name := range []string{"LSH", "ivf-flat", " FLAT", "PQ"} {
+		_, err := parseIndexType(name)
+		typeErr := requireErrorAs[*UnknownIndexTypeError](t, err)
+		assert.Equal(t, name, typeErr.IndexType)
+	}
+}
+
+func TestReportedIndexType_CanonicalWhenKnown(t *testing.T) {
+	assert.Equal(t, "HNSW", reportedIndexType(""))
+	assert.Equal(t, "IVF", reportedIndexType("ivf_flat"))
+	assert.Equal(t, "FLAT", reportedIndexType("flat"))
+}
+
+func TestReportedIndexType_StoredValueWhenUnknown(t *testing.T) {
+	assert.Equal(t, "LSH", reportedIndexType("LSH"))
+}
+
+func TestReportedDistanceMetric_StoredName(t *testing.T) {
+	for _, name := range []string{"COSINE", "dot_product", "MANHATTAN"} {
+		assert.Equal(t, name, reportedDistanceMetric(name))
+	}
+}
+
+func TestReportedDistanceMetric_L2WhenUnrecorded(t *testing.T) {
+	assert.Equal(t, "L2", reportedDistanceMetric(""))
+}
+
+func TestGetIndexStats_ReportsTheNamespaceMetric(t *testing.T) {
+	for _, tt := range []struct{ stored, indexType, want string }{
+		{"DOT_PRODUCT", "FLAT", "DOT_PRODUCT"},
+		{"cosine", "IVF", "cosine"},
+		{"", "IVF", "L2"},
+	} {
+		svc, storage := newBasicVecSvc(t)
+		storage.getNamespaceInfoFn = func(_ context.Context, ns string) (*vector.NamespaceInfo, error) {
+			return &vector.NamespaceInfo{Name: ns, Dimension: 2, DistanceMetric: tt.stored, IndexType: tt.indexType}, nil
+		}
+		stats, err := svc.GetIndexStats(context.Background(), &GetIndexStatsRequest{Namespace: "ns"})
+		require.NoError(t, err)
+		assert.Equal(t, tt.want, stats.DistanceMetric, "stored %q", tt.stored)
+		assert.Equal(t, tt.indexType, stats.IndexType, "stored %q", tt.stored)
+	}
+}
+
+func TestParseNamespaceGeometry_ResolvesMetricAndType(t *testing.T) {
+	metric, indexType, err := parseNamespaceGeometry("cosine", "ivf_flat")
+	require.NoError(t, err)
+	assert.Equal(t, hnsw.CosineDistance, metric)
+	assert.Equal(t, "IVF", indexType)
+
+	metric, indexType, err = parseNamespaceGeometry("MANHATTAN", "")
+	require.NoError(t, err, "HNSW implements Manhattan")
+	assert.Equal(t, hnsw.ManhattanDistance, metric)
+	assert.Equal(t, "HNSW", indexType)
+}
+
+func TestParseNamespaceGeometry_RefusesUnknownNames(t *testing.T) {
+	_, _, err := parseNamespaceGeometry("HAMMING", "FLAT")
+	requireErrorAs[*UnknownDistanceMetricError](t, err)
+	_, _, err = parseNamespaceGeometry("L2", "LSH")
+	requireErrorAs[*UnknownIndexTypeError](t, err)
+}
+
+func TestParseNamespaceGeometry_ManhattanOnEveryIndexType(t *testing.T) {
+	for _, indexType := range []string{"HNSW", "FLAT", "IVF", "IVF_FLAT"} {
+		metric, _, err := parseNamespaceGeometry("manhattan", indexType)
+		require.NoError(t, err, indexType)
+		assert.Equal(t, hnsw.ManhattanDistance, metric, indexType)
+	}
+}
+
+func TestVectorIndexErrors_NameTheirSubject(t *testing.T) {
+	assert.Contains(t, (&UnknownIndexTypeError{IndexType: "LSH"}).Error(), `"LSH"`)
+	assert.Contains(t, (&VectorIndexUntrainedError{Namespace: "docs"}).Error(), `"docs"`)
+}
+
+func TestNewLiveNamespaceIndex_CarriesNamespaceAndDimension(t *testing.T) {
+	idx, err := newLiveNamespaceIndex(&vector.NamespaceInfo{Name: "ns", Dimension: 3}, liveIndexTypes["IVF"], hnsw.CosineDistance, nil)
+	require.NoError(t, err)
+	adapter := idx.(*liveIndexAdapter)
+	assert.Equal(t, "ns", adapter.namespace)
+	assert.Equal(t, uint32(3), adapter.dimension)
+	assert.Equal(t, 3, idx.GetStats().Dimensions)
+}
+
+func TestValidateCreateNamespaceRequest_IndexType(t *testing.T) {
+	vs := &vectorService{}
+	require.NoError(t, vs.validateCreateNamespaceRequest(&CreateNamespaceRequest{
+		Namespace: "ns", Dimension: 4, IndexType: "ivf_flat",
+	}))
+	err := vs.validateCreateNamespaceRequest(&CreateNamespaceRequest{
+		Namespace: "ns", Dimension: 4, IndexType: "LSH",
+	})
+	requireErrorAs[*UnknownIndexTypeError](t, err)
+	err = vs.validateCreateNamespaceRequest(&CreateNamespaceRequest{
+		Namespace: "ns", Dimension: 4, IndexType: "FLAT", DistanceMetric: "MANHATTAN",
+	})
+	require.NoError(t, err, "FLAT implements Manhattan")
+}
+
+// createIndexedNamespace creates a namespace of the given index type through
+// the service and upserts vectors, ids from 1, in order.
+func createIndexedNamespace(t *testing.T, svc VectorService, name, indexType string, config map[string]string, vectors ...[]float32) {
+	t.Helper()
+	ctx := context.Background()
+	_, err := svc.CreateNamespace(ctx, &CreateNamespaceRequest{
+		Namespace: name, Dimension: 2, IndexType: indexType, IndexConfig: config, ShardID: 1,
+	})
+	require.NoError(t, err)
+	for i, vec := range vectors {
+		_, err = svc.UpsertVector(ctx, &UpsertVectorRequest{Namespace: name, ID: uint64(i + 1), Vector: vec, ShardID: 1})
+		require.NoError(t, err)
+	}
+}
+
+func TestVecSearchSimilar_UntrainedIVFRefused(t *testing.T) {
+	svc, err := NewVectorService(vector.NewMemoryVectorStorage(), newVecTestLogger())
+	require.NoError(t, err)
+	createIndexedNamespace(t, svc, "ns", "IVF", nil, []float32{1, 1})
+
+	resp, err := svc.SearchSimilar(context.Background(), &SearchSimilarRequest{
+		Namespace: "ns", QueryVector: []float32{1, 1}, K: 1, ShardID: 1,
+	})
+	assert.Nil(t, resp)
+	untrained := requireErrorAs[*VectorIndexUntrainedError](t, err)
+	assert.Equal(t, "ns", untrained.Namespace)
+}
+
+func TestVecCreateNamespace_UnknownIndexTypeRefusedBeforeStorage(t *testing.T) {
+	svc, storage := newBasicVecSvc(t)
+	stored := false
+	storage.createNamespaceFn = func(ctx context.Context, info *vector.NamespaceInfo) error {
+		stored = true
+		return nil
+	}
+
+	resp, err := svc.CreateNamespace(context.Background(), &CreateNamespaceRequest{
+		Namespace: "lsh-ns", Dimension: 4, IndexType: "LSH",
+	})
+
+	assert.Nil(t, resp)
+	requireErrorAs[*UnknownIndexTypeError](t, err)
+	assert.False(t, stored, "a refused namespace must not reach storage")
+}
+
+// Copyright 2026 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// closeGuard stands in for the storage owner's Close: once closed is set,
+// any storage call the service makes is the #1171 defect, a background job
+// touching storage its owner has closed.
+type closeGuard struct {
+	closed  atomic.Bool
+	touched atomic.Bool
+}
+
+func (g *closeGuard) touch() {
+	if g.closed.Load() {
+		g.touched.Store(true)
+	}
+}
+
+// TestVectorClose_WaitsForAsyncCompaction holds an async compaction inside
+// storage.Compact until its context ends, closes the service, and asserts
+// Close cancelled it and returned only after the job had finished.
+func TestVectorClose_WaitsForAsyncCompaction(t *testing.T) {
+	svc, storage := newCoverageVecSvc(t, "close-ns", 3, 4096)
+	guard := &closeGuard{}
+	entered := make(chan struct{})
+	var returned atomic.Bool
+
+	storage.getStatsFn = func(ctx context.Context, namespace string) (*vector.NamespaceStats, error) {
+		guard.touch()
+		return &vector.NamespaceStats{SizeBytes: 4096}, nil
+	}
+	storage.compactFn = func(ctx context.Context, namespace string) error {
+		guard.touch()
+		close(entered)
+		<-ctx.Done()
+		returned.Store(true)
+		return ctx.Err()
+	}
+
+	resp, err := svc.CompactNamespace(context.Background(), &CompactNamespaceRequest{
+		Namespace: "close-ns",
+		Async:     true,
+	})
+	require.NoError(t, err)
+	require.NotEmpty(t, resp.OperationID)
+	<-entered
+
+	require.NoError(t, svc.Close())
+	assert.True(t, returned.Load(), "Close returned before the async compaction stopped")
+
+	svc.jobMu.RLock()
+	job := svc.compactionJobs[resp.OperationID]
+	svc.jobMu.RUnlock()
+	require.NotNil(t, job)
+	job.mu.RLock()
+	inProgress, jobErr := job.InProgress, job.Error
+	job.mu.RUnlock()
+	assert.False(t, inProgress)
+	assert.ErrorIs(t, jobErr, context.Canceled)
+
+	guard.closed.Store(true)
+	require.NoError(t, storage.Close())
+	assert.False(t, guard.touched.Load(), "a compaction touched storage after Close")
+}
+
+// TestVectorClose_RefusesAsyncJobsAfterClose asserts a compaction or a
+// rebuild requested after Close is refused with the typed closed error,
+// registers no job and never reaches storage.
+func TestVectorClose_RefusesAsyncJobsAfterClose(t *testing.T) {
+	svc, storage := newCoverageVecSvc(t, "after-close-ns", 3, 4096)
+	var reached atomic.Bool
+	storage.compactFn = func(ctx context.Context, namespace string) error {
+		reached.Store(true)
+		return nil
+	}
+	storage.scanNamespaceFn = func(ctx context.Context, namespace string, opts *vector.ScanOptions) ([]*vector.VectorValue, error) {
+		reached.Store(true)
+		return nil, nil
+	}
+
+	require.NoError(t, svc.Close())
+
+	for _, async := range []bool{true, false} {
+		_, err := svc.CompactNamespace(context.Background(), &CompactNamespaceRequest{
+			Namespace: "after-close-ns",
+			Async:     async,
+		})
+		requireErrorAs[*VectorServiceClosedError](t, err)
+
+		_, err = svc.RebuildIndex(context.Background(), &RebuildIndexRequest{
+			Namespace: "after-close-ns",
+			Async:     async,
+		})
+		requireErrorAs[*VectorServiceClosedError](t, err)
+	}
+
+	assert.False(t, reached.Load())
+	svc.jobMu.RLock()
+	defer svc.jobMu.RUnlock()
+	assert.Empty(t, svc.compactionJobs)
+	assert.Empty(t, svc.rebuildJobs)
+}
+
+// TestVectorStartBackground_RefusesAfterClose covers the refusal inside
+// startBackground itself, which a request reaching it after its own closed
+// check -- Close landing between the two -- meets, and the job-map cleanup
+// each async path does on that refusal.
+func TestVectorStartBackground_RefusesAfterClose(t *testing.T) {
+	svc, _ := newCoverageVecSvc(t, "", 3, 0)
+	require.NoError(t, svc.Close())
+
+	ran := false
+	err := svc.startBackground(func(context.Context) { ran = true })
+	requireErrorAs[*VectorServiceClosedError](t, err)
+	assert.False(t, ran)
+}
+
+// TestVectorStartBackground_RunsOnBackgroundContext asserts a job started
+// before Close runs on the service's context, live until Close cancels it.
+func TestVectorStartBackground_RunsOnBackgroundContext(t *testing.T) {
+	svc, _ := newCoverageVecSvc(t, "", 3, 0)
+	got := make(chan context.Context, 1)
+	require.NoError(t, svc.startBackground(func(ctx context.Context) { got <- ctx }))
+
+	ctx := <-got
+	require.NoError(t, svc.Close())
+	assert.ErrorIs(t, ctx.Err(), context.Canceled)
+}
+
+// TestVectorClose_Idempotent asserts a second Close is a no-op, and that the
+// service is the io.Closer the lifecycle's assertion relies on.
+func TestVectorClose_Idempotent(t *testing.T) {
+	svc, _ := newCoverageVecSvc(t, "", 3, 0)
+	var closer io.Closer = svc
+	require.NoError(t, closer.Close())
+	require.NoError(t, closer.Close())
+}
+
+// TestVectorPerformCompaction_CancelledBeforeStart asserts a compaction whose
+// context Close has already cancelled records the cancellation and does not
+// reach storage.
+func TestVectorPerformCompaction_CancelledBeforeStart(t *testing.T) {
+	svc, storage := newCoverageVecSvc(t, "cancel-ns", 3, 4096)
+	var reached atomic.Bool
+	storage.getStatsFn = func(ctx context.Context, namespace string) (*vector.NamespaceStats, error) {
+		reached.Store(true)
+		return nil, nil
+	}
+	storage.compactFn = func(ctx context.Context, namespace string) error {
+		reached.Store(true)
+		return nil
+	}
+
+	job := &CompactionJobState{OperationID: "op-cancel", InProgress: true}
+	svc.compactionJobs["op-cancel"] = job
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := svc.performCompaction(ctx, "op-cancel", "cancel-ns")
+	opErr := requireErrorAs[*VectorOperationError](t, err)
+	assert.ErrorIs(t, opErr, context.Canceled)
+	assert.False(t, reached.Load())
+	assert.ErrorIs(t, job.Error, context.Canceled)
+	assert.False(t, job.InProgress)
+}
+
+// Copyright 2026 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// TestVectorClose_ConcurrentCallersWaitForJobs holds a background job past
+// cancellation and closes the service twice concurrently: the second Close,
+// begun after the first has already set closed, must not return until the
+// held job has stopped either.
+func TestVectorClose_ConcurrentCallersWaitForJobs(t *testing.T) {
+	svc, _ := newCoverageVecSvc(t, "close-ns", 3, 4096)
+	cancelled := make(chan struct{})
+	release := make(chan struct{})
+	var finished atomic.Bool
+
+	require.NoError(t, svc.startBackground(func(ctx context.Context) {
+		<-ctx.Done()
+		close(cancelled)
+		<-release
+		finished.Store(true)
+	}))
+
+	firstDone := make(chan error, 1)
+	go func() { firstDone <- svc.Close() }()
+	// The job observed cancellation, so the first Close has set closed.
+	<-cancelled
+
+	go close(release)
+	require.NoError(t, svc.Close())
+	assert.True(t, finished.Load(), "second Close returned before the held job stopped")
+
+	require.NoError(t, <-firstDone)
+	assert.True(t, finished.Load(), "first Close returned before the held job stopped")
+}
+
+// TestVectorClose_TwoClosersAfterJobsDrain closes an idle service from two
+// goroutines; both return nil and the service stays closed.
+func TestVectorClose_TwoClosersAfterJobsDrain(t *testing.T) {
+	svc, _ := newCoverageVecSvc(t, "close-ns", 3, 4096)
+	done := make(chan error, 2)
+	go func() { done <- svc.Close() }()
+	go func() { done <- svc.Close() }()
+	require.NoError(t, <-done)
+	require.NoError(t, <-done)
+
+	err := svc.startBackground(func(context.Context) {})
+	var closedErr *VectorServiceClosedError
+	assert.ErrorAs(t, err, &closedErr)
+}
+
+// newTouchTrackingVecSvc returns a closed service over storage that is still
+// open and records any access to it, so a test can tell an entry point that
+// refused a request from one that reached storage after Close.
+func newTouchTrackingVecSvc(t *testing.T) (*vectorService, *atomic.Bool) {
+	t.Helper()
+	svc, storage := newCoverageVecSvc(t, "close-ns", 3, 4096)
+	var touched atomic.Bool
+	vec := &vector.VectorValue{ID: 1, Embedding: []float32{1, 2, 3}}
+	storage.getVectorFn = func(context.Context, string, uint64) (*vector.VectorValue, error) {
+		touched.Store(true)
+		return vec, nil
+	}
+	storage.batchDeleteVectorsFn = func(context.Context, string, []uint64) error {
+		touched.Store(true)
+		return nil
+	}
+	storage.deleteVectorFn = func(context.Context, string, uint64) error {
+		touched.Store(true)
+		return nil
+	}
+	storage.scanNamespaceFn = func(context.Context, string, *vector.ScanOptions) ([]*vector.VectorValue, error) {
+		touched.Store(true)
+		return []*vector.VectorValue{vec}, nil
+	}
+	info := storage.getNamespaceInfoFn
+	storage.getNamespaceInfoFn = func(ctx context.Context, ns string) (*vector.NamespaceInfo, error) {
+		touched.Store(true)
+		return info(ctx, ns)
+	}
+	require.NoError(t, svc.Close())
+	return svc, &touched
+}
+
+// TestVectorEntryPoints_RefuseAfterClose drives every entry point that used
+// to reach storage before a guarded method after Close, with storage still
+// open: each must refuse with VectorServiceClosedError and touch nothing.
+func TestVectorEntryPoints_RefuseAfterClose(t *testing.T) {
+	calls := map[string]func(*vectorService) error{
+		"BatchDeleteVectors": func(svc *vectorService) error {
+			_, err := svc.BatchDeleteVectors(context.Background(), &BatchDeleteVectorsRequest{
+				Namespace: "close-ns", IDs: []uint64{1, 2},
+			})
+			return err
+		},
+		"ListVectors": func(svc *vectorService) error {
+			_, err := svc.ListVectors(context.Background(), &ListVectorsRequest{Namespace: "close-ns"})
+			return err
+		},
+		"UpdateMetadata": func(svc *vectorService) error {
+			_, err := svc.UpdateMetadata(context.Background(), &UpdateVectorMetadataRequest{
+				Namespace: "close-ns", ID: 1, Metadata: map[string]interface{}{"k": "v"},
+			})
+			return err
+		},
+		"SearchByID": func(svc *vectorService) error {
+			_, err := svc.SearchByID(context.Background(), &SearchByIDRequest{
+				Namespace: "close-ns", ID: 1, K: 1,
+			})
+			return err
+		},
+	}
+	for name, call := range calls {
+		t.Run(name, func(t *testing.T) {
+			svc, touched := newTouchTrackingVecSvc(t)
+			err := call(svc)
+			var closedErr *VectorServiceClosedError
+			require.ErrorAs(t, err, &closedErr)
+			assert.False(t, touched.Load(), "%s reached storage after Close", name)
+		})
+	}
+}
+
+// TestVectorAdmit_RunsAccessWhileOpen checks admit's open path: the access
+// runs and its error is returned unchanged.
+func TestVectorAdmit_RunsAccessWhileOpen(t *testing.T) {
+	svc, _ := newCoverageVecSvc(t, "close-ns", 3, 4096)
+	ran := false
+	require.NoError(t, svc.admit(func() error {
+		ran = true
+		return nil
+	}))
+	assert.True(t, ran)
+
+	assert.ErrorIs(t, svc.admit(func() error { return vector.ErrVectorNotFound }), vector.ErrVectorNotFound)
+}
+
+// TestVectorAdmit_RefusesAfterClose checks admit's closed path: the access
+// never runs.
+func TestVectorAdmit_RefusesAfterClose(t *testing.T) {
+	svc, _ := newCoverageVecSvc(t, "close-ns", 3, 4096)
+	require.NoError(t, svc.Close())
+	ran := false
+	err := svc.admit(func() error {
+		ran = true
+		return nil
+	})
+	var closedErr *VectorServiceClosedError
+	require.ErrorAs(t, err, &closedErr)
+	assert.False(t, ran)
+}
+
+// Copyright 2026 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+func TestVectorNotFoundError(t *testing.T) {
+	err := &VectorNotFoundError{Namespace: "embeddings", ID: "vec-42"}
+	expected := "service: vector not found: embeddings/vec-42"
+	if err.Error() != expected {
+		t.Errorf("Error() = %q, want %q", err.Error(), expected)
+	}
+}
+
+func TestVectorNotFoundErrorEmptyFields(t *testing.T) {
+	err := &VectorNotFoundError{}
+	expected := "service: vector not found: /"
+	if err.Error() != expected {
+		t.Errorf("Error() = %q, want %q", err.Error(), expected)
+	}
+}
+
+func TestNamespaceNotFoundError(t *testing.T) {
+	err := &NamespaceNotFoundError{Namespace: "documents"}
+	expected := "service: namespace not found: documents"
+	if err.Error() != expected {
+		t.Errorf("Error() = %q, want %q", err.Error(), expected)
+	}
+}
+
+func TestNamespaceNotFoundErrorEmptyNamespace(t *testing.T) {
+	err := &NamespaceNotFoundError{}
+	expected := "service: namespace not found: "
+	if err.Error() != expected {
+		t.Errorf("Error() = %q, want %q", err.Error(), expected)
+	}
+}
+
+func TestNamespaceExistsError(t *testing.T) {
+	err := &NamespaceExistsError{Namespace: "images"}
+	expected := "service: namespace already exists: images"
+	if err.Error() != expected {
+		t.Errorf("Error() = %q, want %q", err.Error(), expected)
+	}
+}
+
+func TestNamespaceExistsErrorEmptyNamespace(t *testing.T) {
+	err := &NamespaceExistsError{}
+	expected := "service: namespace already exists: "
+	if err.Error() != expected {
+		t.Errorf("Error() = %q, want %q", err.Error(), expected)
+	}
+}
+
+func TestDimensionMismatchError(t *testing.T) {
+	err := &DimensionMismatchError{Expected: 384, Actual: 768}
+	expected := "service: dimension mismatch: expected 384, got 768"
+	if err.Error() != expected {
+		t.Errorf("Error() = %q, want %q", err.Error(), expected)
+	}
+}
+
+func TestDimensionMismatchErrorZeroDimensions(t *testing.T) {
+	err := &DimensionMismatchError{Expected: 0, Actual: 0}
+	expected := "service: dimension mismatch: expected 0, got 0"
+	if err.Error() != expected {
+		t.Errorf("Error() = %q, want %q", err.Error(), expected)
+	}
+}
+
+func TestInvalidVectorError(t *testing.T) {
+	err := &InvalidVectorError{Reason: "contains NaN values"}
+	expected := "service: invalid vector: contains NaN values"
+	if err.Error() != expected {
+		t.Errorf("Error() = %q, want %q", err.Error(), expected)
+	}
+}
+
+func TestInvalidVectorErrorEmptyReason(t *testing.T) {
+	err := &InvalidVectorError{}
+	expected := "service: invalid vector: "
+	if err.Error() != expected {
+		t.Errorf("Error() = %q, want %q", err.Error(), expected)
+	}
+}
+
+func TestInvalidNamespaceNameError(t *testing.T) {
+	err := &InvalidNamespaceNameError{Name: "bad\x1fname", Reason: "contains illegal control character 0x1f"}
+	got := err.Error()
+	if got == "" {
+		t.Error("Error() must return non-empty string")
+	}
+}
+
+// ---------------------------------------------------------------------------
+// validateNamespaceName tests
+// ---------------------------------------------------------------------------
+
+func TestValidateNamespaceName_ValidNames(t *testing.T) {
+	valid := []string{
+		"docs",
+		"my-vectors",
+		"namespace_with_underscore",
+		"ns123",
+		"a",
+		"UPPERCASE",
+		"with spaces", // spaces (0x20) are allowed
+		"unicode-αβγ", // multi-byte UTF-8 is fine
+	}
+	for _, name := range valid {
+		t.Run(name, func(t *testing.T) {
+			if err := validateNamespaceName(name); err != nil {
+				t.Errorf("validateNamespaceName(%q) = %v, want nil", name, err)
+			}
+		})
+	}
+}
+
+func TestValidateNamespaceName_RejectsEmpty(t *testing.T) {
+	err := validateNamespaceName("")
+	if err == nil {
+		t.Fatal("expected error for empty name, got nil")
+	}
+	var target *InvalidNamespaceNameError
+	if !errors.As(err, &target) {
+		t.Fatalf("expected InvalidNamespaceNameError, got %T: %v", err, err)
+	}
+}
+
+func TestValidateNamespaceName_RejectsControlBytes(t *testing.T) {
+	controls := []struct {
+		name string
+		b    byte
+	}{
+		{"null byte", 0x00},
+		{"unit separator (namespaceSep)", 0x1f},
+		{"tab", 0x09},
+		{"newline", 0x0a},
+		{"carriage return", 0x0d},
+		{"escape", 0x1b},
+	}
+	for _, tc := range controls {
+		t.Run(tc.name, func(t *testing.T) {
+			name := "valid" + string([]byte{tc.b}) + "suffix"
+			err := validateNamespaceName(name)
+			if err == nil {
+				t.Fatalf("validateNamespaceName(%q) = nil, want error for control byte 0x%02x", name, tc.b)
+			}
+			var target *InvalidNamespaceNameError
+			if !errors.As(err, &target) {
+				t.Fatalf("expected InvalidNamespaceNameError, got %T: %v", err, err)
+			}
+		})
+	}
+}
+
+func TestValidateNamespaceName_RejectsTooLong(t *testing.T) {
+	name := ""
+	for i := 0; i <= maxNamespaceNameLen; i++ {
+		name += "a"
+	}
+	err := validateNamespaceName(name)
+	if err == nil {
+		t.Fatal("validateNamespaceName: expected error for name exceeding max length, got nil")
+	}
+	var target *InvalidNamespaceNameError
+	if !errors.As(err, &target) {
+		t.Fatalf("expected InvalidNamespaceNameError, got %T: %v", err, err)
+	}
+}
+
+func TestValidateNamespaceName_MaxLengthExactlyAccepted(t *testing.T) {
+	name := ""
+	for i := 0; i < maxNamespaceNameLen; i++ {
+		name += "a"
+	}
+	if err := validateNamespaceName(name); err != nil {
+		t.Errorf("validateNamespaceName: expected nil for exactly-max-length name, got %v", err)
+	}
+}
+
+// Copyright 2026 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+func TestVectorServiceClosedError(t *testing.T) {
+	var err error = &VectorServiceClosedError{}
+	assert.Equal(t, "service: vector service is closed", err.Error())
+	requireErrorAs[*VectorServiceClosedError](t, fmt.Errorf("wrapped: %w", err))
+}
+
+func TestVectorJobNotFoundError(t *testing.T) {
+	assert.Equal(t, "service: vector rebuild job not found: job-1",
+		(&VectorJobNotFoundError{Job: "rebuild", ID: "job-1"}).Error())
+	assert.Equal(t, "service: vector compaction job not found: ns",
+		(&VectorJobNotFoundError{Job: "compaction", ID: "ns"}).Error())
+}
+
+func TestVectorOperationError(t *testing.T) {
+	cause := errors.New("disk full")
+	err := &VectorOperationError{Op: "upsert vector", Err: cause}
+	assert.Equal(t, "service: vector upsert vector failed: disk full", err.Error())
+	assert.ErrorIs(t, err, cause, "Unwrap must expose the cause")
+
+	bare := &VectorOperationError{Op: "raft proposal"}
+	assert.Equal(t, "service: vector raft proposal failed", bare.Error())
+	assert.NoError(t, bare.Unwrap())
+}
+
+// TestVectorStorageError_TranslatesEverySentinel pins go-qrdb#331's
+// translation: each storage sentinel becomes the typed error the transports
+// classify, wrapped or not, and names the LOGICAL namespace.
+func TestVectorStorageError_TranslatesEverySentinel(t *testing.T) {
+	for _, tc := range []struct {
+		sentinel error
+		check    func(t *testing.T, err error)
+	}{
+		{vector.ErrNamespaceNotFound, func(t *testing.T, err error) {
+			assert.Equal(t, "docs", requireErrorAs[*NamespaceNotFoundError](t, err).Namespace)
+		}},
+		{vector.ErrNamespaceExists, func(t *testing.T, err error) {
+			assert.Equal(t, "docs", requireErrorAs[*NamespaceExistsError](t, err).Namespace)
+		}},
+		{vector.ErrVectorNotFound, func(t *testing.T, err error) {
+			got := requireErrorAs[*VectorNotFoundError](t, err)
+			assert.Equal(t, "docs", got.Namespace)
+			assert.Equal(t, "42", got.ID)
+		}},
+		{vector.ErrStorageClosed, func(t *testing.T, err error) {
+			requireErrorAs[*VectorServiceClosedError](t, err)
+		}},
+		{vector.ErrInvalidNamespace, func(t *testing.T, err error) { requireErrorAs[*InvalidVectorError](t, err) }},
+		{vector.ErrInvalidID, func(t *testing.T, err error) { requireErrorAs[*InvalidVectorError](t, err) }},
+		{vector.ErrInvalidVector, func(t *testing.T, err error) { requireErrorAs[*InvalidVectorError](t, err) }},
+		{vector.ErrEmptyBatch, func(t *testing.T, err error) { requireErrorAs[*InvalidVectorError](t, err) }},
+		{vector.ErrBatchTooLarge, func(t *testing.T, err error) { requireErrorAs[*InvalidVectorError](t, err) }},
+	} {
+		t.Run(tc.sentinel.Error(), func(t *testing.T) {
+			tc.check(t, vectorStorageError("op", "docs", 42, tc.sentinel))
+			tc.check(t, vectorStorageError("op", "docs", 42, fmt.Errorf("pebble: %w", tc.sentinel)))
+		})
+	}
+	if len(vectorStorageErrors) != 9 {
+		t.Errorf("vectorStorageErrors has %d rows; this test covers 9 — add the new sentinel here", len(vectorStorageErrors))
+	}
+}
+
+// TestVectorStorageError_ClosedStoreWinsOverWhatItWraps: an error carrying
+// both a closed store and an absence is reported as the closed store — the
+// ordered table's point, which a map could not guarantee.
+func TestVectorStorageError_ClosedStoreWinsOverWhatItWraps(t *testing.T) {
+	both := errors.Join(vector.ErrNamespaceNotFound, vector.ErrStorageClosed)
+	for i := 0; i < 20; i++ {
+		requireErrorAs[*VectorServiceClosedError](t, vectorStorageError("op", "docs", 0, both))
+	}
+}
+
+// TestVectorStorageError_UnknownIsAServerFault: anything the storage layer
+// does not name is the server's, not the caller's.
+func TestVectorStorageError_UnknownIsAServerFault(t *testing.T) {
+	cause := errors.New("io error")
+	got := requireErrorAs[*VectorOperationError](t, vectorStorageError("upsert vector", "docs", 1, cause))
+	assert.Equal(t, "upsert vector", got.Op)
+	assert.ErrorIs(t, got, cause)
+}
+
+// Copyright 2026 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// TestVecBatchUpsert_IVFRefusesWrongDimensionBeforeWriting drives the
+// case where one wrong-length vector in a batch, once stored, would sit in
+// the IVF index's pending set and keep every later training attempt from
+// succeeding: the batch is refused whole, nothing is written, and the
+// namespace keeps training and searching.
+// infoFailingStorage is a vector.Storage whose namespace metadata cannot be
+// read while every other operation, batch writes included, succeeds.
+type infoFailingStorage struct {
+	vector.Storage
+	err error
+}
+
+func (s *infoFailingStorage) GetNamespaceInfo(context.Context, string) (*vector.NamespaceInfo, error) {
+	return nil, s.err
+}
+
+// TestVecBatchUpsert_RefusesWhenNamespaceInfoUnreadable pins that a batch
+// whose namespace dimension cannot be read is not written: without the
+// dimension, a batch of the wrong length validates against itself.
+func TestVecBatchUpsert_RefusesWhenNamespaceInfoUnreadable(t *testing.T) {
+	ctx := context.Background()
+	backing := vector.NewMemoryVectorStorage()
+	setup, err := NewVectorService(backing, newVecTestLogger())
+	require.NoError(t, err)
+	createIndexedNamespace(t, setup, "ns", "flat", nil, []float32{0, 0})
+
+	storage := &infoFailingStorage{Storage: backing, err: vector.ErrNamespaceNotFound}
+	svc, err := NewVectorService(storage, newVecTestLogger())
+	require.NoError(t, err)
+
+	resp, err := svc.BatchUpsert(ctx, &BatchUpsertRequest{Namespace: "ns", Vectors: []*VectorData{
+		{ID: 2, Vector: []float32{1, 2, 3}},
+		{ID: 3, Vector: []float32{4, 5, 6}},
+	}})
+	assert.Nil(t, resp)
+	notFound := requireErrorAs[*NamespaceNotFoundError](t, err)
+	assert.Equal(t, "ns", notFound.Namespace)
+
+	_, err = backing.GetVector(ctx, "ns", 2)
+	assert.Error(t, err, "no vector of a refused batch is written")
+}
+
+// TestVecBatchUpsert_RefusesUnknownNamespace pins the same refusal through
+// a real storage: a batch into a namespace that does not exist is an error.
+func TestVecBatchUpsert_RefusesUnknownNamespace(t *testing.T) {
+	svc, err := NewVectorService(vector.NewMemoryVectorStorage(), newVecTestLogger())
+	require.NoError(t, err)
+
+	resp, err := svc.BatchUpsert(context.Background(), &BatchUpsertRequest{Namespace: "missing", Vectors: []*VectorData{
+		{ID: 1, Vector: []float32{1, 2}},
+	}})
+	assert.Nil(t, resp)
+	requireErrorAs[*NamespaceNotFoundError](t, err)
+}
+
+func TestValidateBatchDimensions_NamespaceDimension(t *testing.T) {
+	require.NoError(t, validateBatchDimensions([]*VectorData{
+		{ID: 1, Vector: []float32{1, 2}}, {ID: 2, Vector: []float32{3, 4}},
+	}, 2))
+
+	mismatch := requireErrorAs[*DimensionMismatchError](t, validateBatchDimensions([]*VectorData{
+		{ID: 1, Vector: []float32{1, 2, 3}},
+	}, 2))
+	assert.Equal(t, 2, mismatch.Expected)
+	assert.Equal(t, 3, mismatch.Actual)
+}
+
+func TestValidateBatchDimensions_BatchAgreesWithItself(t *testing.T) {
+	require.NoError(t, validateBatchDimensions([]*VectorData{
+		{ID: 1, Vector: []float32{1, 2, 3}}, {ID: 2, Vector: []float32{4, 5, 6}},
+	}, 0))
+
+	mismatch := requireErrorAs[*DimensionMismatchError](t, validateBatchDimensions([]*VectorData{
+		{ID: 1, Vector: []float32{1, 2, 3}}, {ID: 2, Vector: []float32{4, 5}},
+	}, 0))
+	assert.Equal(t, 3, mismatch.Expected)
+	assert.Equal(t, 2, mismatch.Actual)
+}
+
+func TestValidateBatchDimensions_RefusesNilEntry(t *testing.T) {
+	requireErrorAs[*InvalidVectorError](t, validateBatchDimensions([]*VectorData{
+		{ID: 1, Vector: []float32{1, 2}}, nil,
+	}, 2))
+}
+
+// Copyright 2026 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// newCoverageVecSvc builds a vector service over a vecMockStorage that
+// reports one system-tenant namespace, or none when namespace is empty.
+// Untagged, because callers in the qrdb_vector build and in every build
+// (vector_close_test.go) use it.
+func newCoverageVecSvc(t *testing.T, namespace string, dimension uint32, storageBytes int64) (*vectorService, *vecMockStorage) {
+	t.Helper()
+	storage := newVecMockStorage()
+	logger := newVecTestLogger()
+
+	// The scoped name used for system-tenant requests (no ctx tenant set).
+	scoped := scopedNamespace(tenantid.System, namespace)
+
+	storage.listNamespacesFn = func(ctx context.Context) ([]vector.NamespaceInfo, error) {
+		if namespace == "" {
+			return []vector.NamespaceInfo{}, nil
+		}
+		return []vector.NamespaceInfo{
+			{
+				Name:           scoped,
+				Dimension:      dimension,
+				VectorCount:    0,
+				DistanceMetric: "L2",
+				IndexType:      "HNSW",
+				StorageBytes:   storageBytes,
+				CreatedAt:      time.Now().UnixNano(),
+				UpdatedAt:      time.Now().UnixNano(),
+			},
+		}, nil
+	}
+
+	storage.getNamespaceInfoFn = func(ctx context.Context, ns string) (*vector.NamespaceInfo, error) {
+		if ns == scoped {
+			return &vector.NamespaceInfo{
+				Name:           scoped,
+				Dimension:      dimension,
+				VectorCount:    5,
+				DistanceMetric: "L2",
+				IndexType:      "HNSW",
+				StorageBytes:   storageBytes,
+				CreatedAt:      time.Now().UnixNano(),
+				UpdatedAt:      time.Now().UnixNano(),
+			}, nil
+		}
+		return nil, vector.ErrNamespaceNotFound
+	}
+
+	svc, err := NewVectorService(storage, logger)
+	require.NoError(t, err)
+
+	// Cast to concrete type for internal field access
+	concrete := svc.(*vectorService)
+	return concrete, storage
+}
+
+// Copyright 2026 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+func TestVectorIndexWarmingError_ErrorAndRetryable(t *testing.T) {
+	err := &VectorIndexWarmingError{Namespace: "docs"}
+	if !strings.Contains(err.Error(), "docs") {
+		t.Fatalf("Error() = %q, want it to name the namespace", err.Error())
+	}
+	if !err.IsRetryable() {
+		t.Fatal("IsRetryable() = false, want true: a warming index resolves on its own")
+	}
+}
+
+func TestVectorSearchQueryAndHit_FieldsRoundTrip(t *testing.T) {
+	q := VectorSearchQuery{Namespace: "docs", Query: []float32{1, 2}, K: 5}
+	if q.Namespace != "docs" || len(q.Query) != 2 || q.K != 5 {
+		t.Fatalf("VectorSearchQuery = %+v, fields did not round-trip", q)
+	}
+	h := VectorSearchHit{ID: 7, Distance: 0.5}
+	if h.ID != 7 || h.Distance != 0.5 {
+		t.Fatalf("VectorSearchHit = %+v, fields did not round-trip", h)
+	}
 }

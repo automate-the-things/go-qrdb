@@ -14,16 +14,17 @@ reaches the network.
      outputs skip; the review job needs it and does not run when skip is
      true; the gate needs it; no other job carries the guard.
   G. THE GATE (ruling 443; no approval reused on a failure or a hold), run
-     end to end: docs only is exempt; CI config is exempt only when the scope
-     job passed; otherwise an approval of the head is needed, and it is not
-     reused when this run's review job failed or the PR carries needs-owner or
-     needs-coordinator.
+     end to end: docs only is exempt; CI config is exempt, a workflow file
+     never (v5.14.7); otherwise an approval of the head is needed, and it is not
+     reused when this run's review job failed or the PR carries needs-owner
+     (v5.14.4: needs-coordinator is no hold).
   R. THE RESUME (ruling 799). The guard's resume block, run under bash: a
-     fresh owner-resume restarts the count with needs-coordinator on or off;
-     without one, needs-coordinator keeps the count; a person's removal of
-     needs-owner resumes only with needs-coordinator off.
-  P. THE POSTING STEP takes owner-resume and needs-coordinator off when it
-     files a resumed round's verdict, and neither otherwise.
+     fresh owner-resume restarts the count, with a leftover needs-coordinator
+     on or off; without one the count stands; a person's removal of
+     needs-owner resumes, and since v5.14.5 a leftover needs-coordinator no
+     longer blocks it.
+  P. THE POSTING STEP takes owner-resume off when it files a resumed round's
+     verdict, and nothing otherwise (v5.14.5: never needs-coordinator).
   M. THE RE-ARM STEP (v5.12.0), run end to end: it arms auto-merge pinned to
      the approved head; on GitHub's "clean status" refusal it squash-merges
      pinned to that head (v5.14.1: after reading that the base branch has
@@ -46,6 +47,8 @@ HERE = pathlib.Path(__file__).resolve().parent
 WORKFLOW = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else HERE.parent / "code-review.yml"
 _ENV = WORKFLOW.read_text()
 NON_CODE = re.search(r"\n  NON_CODE_PATHS: '([^']*)'\n", _ENV).group(1)
+# v5.14.7: the paths never read as no-code, which the code step and the gates read with NON_CODE_PATHS.
+REVIEWED_ENV = {k: re.search(r"\n  " + k + r": '([^']*)'\n", _ENV).group(1) for k in ("REVIEWED_PATHS", "CONFIG_ONLY_EXCLUDE")}
 ROW_BRANCH = re.search(r"\n  ROW_BRANCH: '([^']*)'\n", _ENV).group(1)
 TRUSTED_AUTHORS = re.search(r"\n  TRUSTED_AUTHORS: '([^']*)'\n", _ENV).group(1)
 TRUSTED_PR = re.search(r"\n  TRUSTED_PR: '([^']*)'\n", _ENV).group(1)
@@ -187,7 +190,7 @@ def run_gate(src, files, scope_skip="", result="success", labels=(), approved=Tr
             "FORGE": "github", "REVIEWER": REVIEWER, "REPO_API": api, "PR_NUM": "7",
             "EVENT_SHA": HEAD, "BASE_SHA": BASE, "BASE_REF": "main", "GITHUB_RUN_ID": "77",
             "GH_API_TOKEN": "<REDACTED>",
-            "NON_CODE_PATHS": NON_CODE, "ROW_BRANCH": ROW_BRANCH, "HEAD_REF": "row/1-x", "TRUSTED_AUTHORS": TRUSTED_AUTHORS, "TRUSTED_PR": TRUSTED_PR,
+            "NON_CODE_PATHS": NON_CODE, **REVIEWED_ENV, "ROW_BRANCH": ROW_BRANCH, "HEAD_REF": "row/1-x", "TRUSTED_AUTHORS": TRUSTED_AUTHORS, "TRUSTED_PR": TRUSTED_PR,
             "SCOPE_SKIP": scope_skip, "SCOPE_RESULT": scope_result, "REVIEW_RESULT": result})
         out = subprocess.run(["bash", "-c", gate_script], cwd=tmp, env=env,
                              capture_output=True, text=True, check=False, timeout=60)
@@ -209,7 +212,8 @@ def main():
     check(all(m in scope for m in ("Y-10", "PROTECTED = [", "CI_FILE = ", "GATE_JOB = ", "GUARD_PY")),
           "S2 the guard is InfoSec's (Y-1 to Y-10, PROTECTED, CI_FILE, GATE_JOB)")
     check("skip: ${{ steps.scope.outputs.skip }}" in scope, "S3 the scope job outputs skip")
-    check(re.search(r"\n    needs: scope\n", review) is not None
+    # v5.17.0: after the GPU review too (needs: [scope, review-opencode]).
+    check(re.search(r"\n    needs: (scope|\[scope, review-opencode\])\n", review) is not None
           and "&& needs.scope.outputs.skip != 'true'" in review,
           "S4 the review job needs scope and does not run when the guard passed")
     check(re.search(r"\n    needs: \[scope, review\]\n", gate) is not None, "S5 the gate needs scope")
@@ -223,13 +227,18 @@ def main():
     def gate_run(files, **kw):
         return run_gate(src, files, **kw)
 
+    # v5.14.7: a workflow file is never no-code (REVIEWED_PATHS); CI
+    # configuration that is not a workflow still is.
     wf = ".github/workflows/lint.yml"
-    ok, log = gate_run([wf], scope_skip="true", approved=False)
+    cfg = ".github/actionlint.yaml"
+    ok, log = gate_run([cfg], scope_skip="true", approved=False)
     check(ok, "G1 CI config, guard passed, no approval: exempt")
-    ok, log = gate_run([wf], scope_skip="", approved=False)
+    ok, log = gate_run([wf], scope_skip="true", approved=False)
+    check(not ok, "G1b a workflow, guard passed, no approval: not exempt (v5.14.7)")
+    ok, log = gate_run([cfg], scope_skip="", approved=False)
     check(ok, "G2 CI config, scope job not run, no approval: no code, passes")
     ok, log = gate_run([".github/workflows/release.yml"], scope_skip="false", approved=False)
-    check(ok, "G3 a workflow the guard refused, no approval: no code, passes")
+    check(not ok, "G3 a workflow the guard refused, no approval: not exempt (v5.14.7)")
     ok, log = gate_run([wf], scope_skip="false", approved=True)
     check(ok, "G4 CI config the guard refused, approved: passes")
     ok, log = gate_run(["docs/a.md", "README.md"], scope_skip="", approved=False)
@@ -241,7 +250,7 @@ def main():
     ok, log = gate_run(["pkg/x.go"], result="failure", approved=True)
     check(not ok and "review job failed" in log, "G8 code, approved, this run's review failed: fails")
     ok, log = gate_run(["pkg/x.go"], labels=("code-review", "needs-coordinator"), approved=True)
-    check(not ok and "needs-coordinator" in log, "G9 code, approved, needs-coordinator: fails")
+    check(ok, "G9 code, approved, needs-coordinator: passes (v5.14.4: no hold)")
     ok, log = gate_run(["pkg/x.go"], labels=("needs-owner",), approved=True)
     check(not ok and "needs-owner" in log, "G10 code, approved, needs-owner: fails")
     ok, log = gate_run(["pkg/x.go"], approved=False)
@@ -249,9 +258,9 @@ def main():
 
     # R
     guard = step(review, "Check the container, the request, the head and any standing verdict")
-    m = re.search(r"\n((?:          # v5\.12\.1 \(ruling 799\)[^\n]*\n(?:          #[^\n]*\n)*          coordinator=0\n.*?)?"
-                  r"          if \[ \"\$done_rounds\" -ge \"\$last_round\" \].*?\n          fi\n)"
-                  r"          if \[ \"\$done_rounds\" -ge \"\$limit\" \]", guard, re.S)
+    m = re.search(r"\n(          if \[ \"\$done_rounds\" -ge \"\$limit\" \] && \[ \"\$latest\" != APPROVED \]; then\n.*?\n          fi\n)"
+                  r"          if \[ \"\$done_rounds\" -ge \"\$limit\" \] && \[ \"\$latest\" != APPROVED \] && \[ \"\$head_moved\"",
+                  guard, re.S)
     if not m:
         fatal("the guard's resume block")
     resume_block = "\n".join(line[10:] for line in m.group(1).split("\n")) + "\n"
@@ -268,7 +277,7 @@ def main():
                       "die() { echo \"die: $*\" >&2; exit 4; }\n"
                       f"labels='{json.dumps(list(labels))}'\n"
                       f"resume_id='{resume_id}'\n"
-                      "done_rounds=5; last_round=5; latest=REQUEST_CHANGES\n"
+                      "done_rounds=5; limit=5; latest=REQUEST_CHANGES\n"
                       "hist='[{\"at\":\"2026-11-17T01:00:00Z\"}]'\n"
                       + resume_block + "echo \"DONE=$done_rounds\"\n")
             out = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False,
@@ -281,13 +290,13 @@ def main():
 
     done, out = resume(["code-review", "needs-coordinator", "owner-resume"], resume_id="901")
     check(done == "0" and "owner_resume=label" in out and "owner_resume_id=901" in out,
-          "R1 a fresh owner-resume with needs-coordinator on restarts the count (ruling 799)")
+          "R1 a fresh owner-resume with a leftover needs-coordinator restarts the count (ruling 799)")
     done, out = resume(["code-review", "owner-resume"], resume_id="902")
-    check(done == "0" and "owner_resume=label" in out, "R2 a fresh owner-resume with needs-coordinator off restarts it")
+    check(done == "0" and "owner_resume=label" in out, "R2 a fresh owner-resume restarts it")
     done, out = resume(["code-review", "needs-coordinator"])
-    check(done == "5" and "owner_resume" not in out, "R3 needs-coordinator and no resume: the count stands")
+    check(done == "5" and "owner_resume" not in out, "R3 a leftover needs-coordinator and no resume: the count stands")
     done, out = resume(["code-review", "needs-coordinator"], person=True)
-    check(done == "5", "R4 a person's needs-owner removal does not resume with needs-coordinator on")
+    check(done == "0", "R4 a person's needs-owner removal resumes with a leftover needs-coordinator on (v5.14.5)")
     done, out = resume(["code-review"], person=True)
     check(done == "0" and "owner_resume" not in out, "R5 a person's needs-owner removal resumes with it off")
 
@@ -306,8 +315,8 @@ def main():
             fatal(f"posting block exit {out.returncode}: {out.stderr.strip()}")
         return re.findall(r"drop=\[([^\]]*)\]", out.stdout)
 
-    check(sorted(posting("label")) == ["needs-coordinator", "owner-resume"],
-          "P1 a resumed round's verdict takes owner-resume and needs-coordinator off")
+    check(posting("label") == ["owner-resume"],
+          "P1 a resumed round's verdict takes owner-resume off, and no other label (v5.14.5)")
     check(posting("") == [], "P2 any other verdict takes neither off")
 
     # M

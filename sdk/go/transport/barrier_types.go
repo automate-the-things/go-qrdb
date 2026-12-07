@@ -22,8 +22,8 @@ import "time"
 //
 //	barrier init --barrier-strategy <none|passphrase>
 //	             --passphrase <passphrase> (required for passphrase)
-//	             --so-pin <pin>            (optional)
-//	             --user-pin <pin>          (required if --so-pin set)
+//	             --so-pin-file <path> | --so-pin-stdin     (optional)
+//	             --user-pin-file <path> | --user-pin-stdin (required if an SO PIN source is set)
 //
 // A Shamir barrier is never initialized from a secret: see
 // BarrierInitializeShamirRequest. The server refuses one with

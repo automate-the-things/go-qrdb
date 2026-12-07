@@ -52,6 +52,9 @@ func (t *Transport) CeremonyInitialize(ctx context.Context, req *transport.Cerem
 	if err != nil {
 		return nil, err
 	}
+	if err := transport.RefuseConsumedPINs("CeremonyInitialize", req); err != nil {
+		return nil, err
+	}
 	// CeremonyInitialize is a sealed-window verb (pkg/api/sealedwindow.VerbCeremonyInitialize): public
 	// on every transport's boot-time sealed listener, because an embedded node
 	// has no IAM store to authenticate against while sealed. It is gated by
@@ -182,6 +185,9 @@ func (t *Transport) CeremonySignCSR(ctx context.Context, req *transport.SignCSRI
 	defer req.WipePINs()
 	ctx, err := t.admit(ctx, "CeremonySignCSR")
 	if err != nil {
+		return nil, err
+	}
+	if err := transport.RefuseConsumedPINs("CeremonySignCSR", req); err != nil {
 		return nil, err
 	}
 	// CeremonySignCSR is a sealed-window verb (pkg/api/sealedwindow.VerbCeremonySignCSR): public

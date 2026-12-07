@@ -36,8 +36,10 @@ var canonicalRootSubcommands = []string{
 // canonicalInitFlags lists the canonical root-level init flag set
 // (distinct from `barrier init`; the root verb runs the full ceremony).
 var canonicalInitFlags = []string{
-	"--so-pin",
-	"--user-pin",
+	"--so-pin-file",
+	"--so-pin-stdin",
+	"--user-pin-file",
+	"--user-pin-stdin",
 	"--barrier-strategy",
 	"--shares",
 	"--threshold",
@@ -127,7 +129,7 @@ func TestCanonicalSurface_BarrierInitIsRealVerb(t *testing.T) {
 	if cmd.RunE == nil {
 		t.Fatal("barrier init has no RunE; must be a real verb")
 	}
-	for _, name := range []string{"barrier-strategy", "passphrase", "so-pin", "user-pin"} {
+	for _, name := range []string{"barrier-strategy", "passphrase", "so-pin-file", "so-pin-stdin", "user-pin-file", "user-pin-stdin"} {
 		if cmd.Flags().Lookup(name) == nil {
 			t.Errorf("barrier init missing --%s flag", name)
 		}

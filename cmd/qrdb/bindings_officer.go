@@ -202,7 +202,7 @@ func (b *OfficerBinding) StartRekey(req *HolderRekeyParams) (*transport.QuorumRo
 		if err != nil {
 			return nil, err
 		}
-		return target.rekey(context.Background(), req.Threshold, req.Policy, req.SOPin)
+		return target.rekey(context.Background(), req.Threshold, req.Policy, transport.Secret(req.SOPin))
 	})
 }
 
@@ -225,7 +225,7 @@ func (b *OfficerBinding) RevokeHolder(req *HolderRekeyParams) (*transport.Quorum
 		if err != nil {
 			return nil, err
 		}
-		return target.revoke(context.Background(), req.Username, req.Threshold, req.SOPin)
+		return target.revoke(context.Background(), req.Username, req.Threshold, transport.Secret(req.SOPin))
 	})
 }
 

@@ -33,7 +33,7 @@
 // officer revocation are authorized by RBAC alone (holderKind.soPinGated
 // is false for holderDatabase; see cmd/qrdb/barrier_holders.go and
 // docs/shamir-custody/cli.md), so there is no SO-PIN provisioning step
-// here: a --so-pin flag is not even registered on `database barrier-rekey`
+// here: no SO PIN flag (--so-pin-file/--so-pin-stdin) is even registered on `database barrier-rekey`
 // / `database barrier-officer revoke`.
 package integration_test
 

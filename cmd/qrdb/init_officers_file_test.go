@@ -195,7 +195,7 @@ func TestInitCmd_ShamirWithOfficersFile_Success(t *testing.T) {
 	root := newTestRootCmdInitOfficers(svc)
 
 	out, err := executeCommand(root, "init",
-		"--so-pin", "sopin", "--user-pin", "userpin",
+		"--so-pin-file", testPINFile(t, "sopin"), "--user-pin-file", testPINFile(t, "userpin"),
 		"--barrier-strategy", "shamir", "--shares", "2", "--threshold", "2",
 		"--admin-generate",
 		"--officers-file", officersPath,
@@ -231,7 +231,7 @@ func TestInitCmd_OfficersFileMalformed_LocalError(t *testing.T) {
 	root := newTestRootCmdInitOfficers(svc)
 
 	_, err := executeCommand(root, "init",
-		"--so-pin", "sopin", "--user-pin", "userpin",
+		"--so-pin-file", testPINFile(t, "sopin"), "--user-pin-file", testPINFile(t, "userpin"),
 		"--barrier-strategy", "none",
 		"--admin-generate",
 		"--officers-file", path,
@@ -259,7 +259,7 @@ func TestInitCmd_OfficersFileAndOfficersFlag_MutuallyExclusive(t *testing.T) {
 	root := newTestRootCmdInitOfficers(svc)
 
 	_, err := executeCommand(root, "init",
-		"--so-pin", "sopin", "--user-pin", "userpin",
+		"--so-pin-file", testPINFile(t, "sopin"), "--user-pin-file", testPINFile(t, "userpin"),
 		"--barrier-strategy", "none",
 		"--admin-generate",
 		"--officers-file", officersPath,

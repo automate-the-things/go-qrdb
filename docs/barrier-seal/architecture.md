@@ -1667,7 +1667,7 @@ memory. They convert after the interface ships, not before:
   through ptrace, `/proc/<pid>/mem` or a core file. The environment opt-out for
   debugging logs a warning; see
   [../deployment/architecture.md](../deployment/architecture.md#process-inspection-hardening).
-- **PINs follow dual control**: supplying `--so-pin` requires `--user-pin` and
+- **PINs follow dual control**: an SO PIN source (`--so-pin-file`/`--so-pin-stdin`) requires a User PIN source and
   vice versa, so the resulting pair satisfies FIPS 140-3 and PCI-DSS v4 dual
   control. PINs are rejected outright with `--barrier-strategy=none`.
 

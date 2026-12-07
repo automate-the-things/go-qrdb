@@ -680,7 +680,7 @@ func decodeRecord(path string, record []byte) (key, value []byte, err error) {
 	if uint64(keyHeaderLen)+uint64(keyLen) > uint64(len(record)) {
 		return nil, nil, &RecordCorruptError{Path: path, Reason: "declared key length exceeds the record's size"}
 	}
-	key = record[keyHeaderLen : keyHeaderLen+keyLen]
+	key = record[keyHeaderLen : keyHeaderLen+keyLen] // #nosec G602 -- keyHeaderLen+keyLen <= len(record) is checked above
 	value = record[keyHeaderLen+keyLen:]
 	return key, value, nil
 }

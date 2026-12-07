@@ -181,12 +181,11 @@ func (s *PebbleVectorStorage) durably(write func(*pebble.WriteOptions) error) er
 // reaches Pebble; an admitted write holds the lease until it returns, so a
 // Seal waits for it before the key leaves memory.
 func (s *PebbleVectorStorage) leased(write func() error) error {
-	if s.seals != nil {
-		if err := s.seals.Admit(); err != nil {
-			return err
-		}
-		defer s.seals.Done()
+	adm, err := s.seals.Admit()
+	if err != nil {
+		return err
 	}
+	defer adm.Done()
 	if leasedWriteHook != nil {
 		leasedWriteHook()
 	}
@@ -759,7 +758,7 @@ func (s *PebbleVectorStorage) ScanByMultipleFilters(ctx context.Context, namespa
 
 	// For simplicity, scan by first filter and then filter in memory
 	// A production implementation would use a more sophisticated approach
-	firstFilter := filters[0]
+	firstFilter := filters[0] // #nosec G602 -- len(filters) == 0 returned above
 	candidates, err := s.scanByMetadata(namespace, firstFilter.Field, firstFilter.Value, nil)
 	if err != nil {
 		return nil, err

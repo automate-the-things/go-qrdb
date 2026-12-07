@@ -40,7 +40,7 @@ import (
 
 const (
 	// keyPrefixPrimary is the prefix for user primary records keyed by ID.
-	keyPrefixPrimary = "__sys:users/id/"
+	keyPrefixPrimary = tenant.UserRecordPrefix
 
 	// keyPrefixTenant is the prefix for the tenant-to-user index.
 	keyPrefixTenant = "__sys:users/tenant/"
@@ -2833,6 +2833,13 @@ func (s *kvUserStore) mergeLastAuth(ctx context.Context, id uint64, at time.Time
 				From: existing.Lifecycle,
 				To:   existing.Lifecycle,
 			}
+		}
+		// Only an account that can authenticate has a login to record. The
+		// check reads the record this attempt swaps against, so a suspend or
+		// disable that commits after a caller's own lifecycle read, and
+		// before this write, refuses the write instead of stamping it.
+		if !existing.Lifecycle.CanAuthenticate() {
+			return nil, &AccountNotActiveError{ID: existing.ID, Lifecycle: existing.Lifecycle}
 		}
 
 		// Already at or past the mark: nothing to commit, and therefore no race

@@ -381,7 +381,7 @@ func TestBarrierPermutations_MCPPassphraseBytesAreLossless(t *testing.T) {
 			node.waitForFullBoot(t)
 			restFlags := node.flagsFor(restProto)
 
-			if _, stderr, err := runCLISplit(t, node.cli, append(append([]string{}, restFlags...), "barrier", "seal", "-y", "--so-pin", sealNodeSOPIN)...); err != nil {
+			if _, stderr, err := runCLISplit(t, node.cli, append(append([]string{}, restFlags...), "barrier", "seal", "-y", "--so-pin-file", pinFile(t, sealNodeSOPIN))...); err != nil {
 				t.Fatalf("barrier seal: %v\nstderr: %s", err, stderr)
 			}
 			if _, stderr, err := runCLISplit(t, node.cli, append(append([]string{}, restFlags...),
@@ -394,7 +394,7 @@ func TestBarrierPermutations_MCPPassphraseBytesAreLossless(t *testing.T) {
 
 			// And back over MCP: seal there, unseal there with the same bytes.
 			mcpFlags := node.flagsFor(mcpProto)
-			if _, stderr, err := runCLISplit(t, node.cli, append(append([]string{}, mcpFlags...), "barrier", "seal", "-y", "--so-pin", sealNodeSOPIN)...); err != nil {
+			if _, stderr, err := runCLISplit(t, node.cli, append(append([]string{}, mcpFlags...), "barrier", "seal", "-y", "--so-pin-file", pinFile(t, sealNodeSOPIN))...); err != nil {
 				t.Fatalf("MCP barrier seal: %v\nstderr: %s", err, stderr)
 			}
 			if _, stderr, err := runCLISplit(t, node.cli, append(append([]string{}, mcpFlags...),
@@ -458,7 +458,7 @@ func TestBarrierPermutations_PreInitStatus_PerProtocol(t *testing.T) {
 			node.initSystem(t, proto, "--barrier-strategy", "passphrase", "--passphrase", passphrase)
 			node.waitForFullBoot(t)
 			flags := node.flagsFor(proto)
-			if _, stderr, err := runCLISplit(t, node.cli, append(append([]string{}, flags...), "barrier", "seal", "-y", "--so-pin", sealNodeSOPIN)...); err != nil {
+			if _, stderr, err := runCLISplit(t, node.cli, append(append([]string{}, flags...), "barrier", "seal", "-y", "--so-pin-file", pinFile(t, sealNodeSOPIN))...); err != nil {
 				t.Fatalf("[%s] barrier seal: %v\nstderr: %s", proto.name, err, stderr)
 			}
 

@@ -179,11 +179,12 @@ type standaloneBackendSwitchNode struct {
 }
 
 // writeStandaloneBackendConfig writes the standalone configuration naming
-// backend as the default database's; objstoreYAML is appended verbatim.
+// backend in storage.backend (the node store) and as the default database's;
+// objstoreYAML is appended verbatim.
 func writeStandaloneBackendConfig(t *testing.T, path, backend, objstoreYAML string) {
 	t.Helper()
-	body := fmt.Sprintf("seal:\n  enabled: true\n  strategy: passphrase\n"+
-		"databases:\n  - name: \"default\"\n    backend: %q\n%s", backend, objstoreYAML)
+	body := withStorageBackend(backend, fmt.Sprintf("seal:\n  enabled: true\n  strategy: passphrase\n"+
+		"databases:\n  - name: \"default\"\n    backend: %q\n%s", backend, objstoreYAML))
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)
 	}

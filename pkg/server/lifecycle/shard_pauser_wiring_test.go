@@ -34,10 +34,12 @@ type keyCheckingPauser struct {
 
 var _ service.ShardPauser = (*keyCheckingPauser)(nil)
 
-func (p *keyCheckingPauser) PauseShards(context.Context) error {
+func (p *keyCheckingPauser) AbortPause(context.Context, uint64) {}
+
+func (p *keyCheckingPauser) PauseShards(context.Context) (uint64, error) {
 	p.calls++
 	p.keyHeld = !p.barrier.IsSealed()
-	return nil
+	return uint64(p.calls), nil
 }
 
 // buildBarrierNode builds the node's services over a fresh barrier, with

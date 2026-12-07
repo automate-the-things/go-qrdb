@@ -30,7 +30,7 @@
 // holders + envelope-claim + quorum end-to-end flow
 // (TestCLI_Init_ShamirWithOfficers_EndToEnd), and four local flag-validation
 // cases (TestCLI_Init_LocalFlagValidation: shamir without --shares, --shares
-// without shamir, missing --so-pin, invalid --barrier-strategy). This file's
+// without shamir, missing --so-pin-file, invalid --barrier-strategy). This file's
 // value-add is therefore twofold and deliberately does NOT re-test those
 // exact cases:
 //
@@ -40,11 +40,11 @@
 //     pkg/api/sealedwindow.Table's VerbCeremonyInitialize entry (REST +
 //     GRPC + QUIC + MCP; Unix rides the gRPC service over UDS).
 //  2. Additional local flag-validation permutations REST coverage does not
-//     already exercise: missing --user-pin, threshold/shares boundary
+//     already exercise: missing --user-pin-file, threshold/shares boundary
 //     violations (threshold<2, threshold>shares, shares<=1), malformed
-//     --officers entries, a missing CSR file, and the QRDB_SO_PIN/
-//     QRDB_USER_PIN environment-variable bindings documented in the
-//     command's own --help text.
+//     --officers entries, a missing CSR file, and the PIN sources (an owner-only
+//     file or stdin; the QRDB_SO_PIN/QRDB_USER_PIN environment variables
+//     are not a source).
 //
 // Because `qrdb init` is a one-shot, sealed-window, pre-host ceremony
 // operation exactly like `barrier init` (both are gated by
@@ -87,7 +87,7 @@ import (
 // combinations that fail cmd/qrdb/init.go's local validation before any
 // network call is made, beyond the four cases officer_ceremony_cli_test.go's
 // TestCLI_Init_LocalFlagValidation already proves (shamir without --shares,
-// --shares without shamir, missing --so-pin, invalid --barrier-strategy).
+// --shares without shamir, missing --so-pin-file, invalid --barrier-strategy).
 func TestInit_CLI_LocalFlagValidation_Permutations(t *testing.T) {
 	t.Parallel()
 	node := startMultiProtocolNode(t)
@@ -105,37 +105,37 @@ func TestInit_CLI_LocalFlagValidation_Permutations(t *testing.T) {
 	}{
 		{
 			name:    "missing user-pin",
-			args:    []string{"init", "--so-pin", "a"},
-			wantErr: "--user-pin",
+			args:    []string{"init", "--so-pin-file", pinFile(t, "a"), "--barrier-strategy", "none", "--admin-generate"},
+			wantErr: pinSourceMissing("User PIN", "user-pin"),
 		},
 		{
 			name:    "shamir threshold below minimum",
-			args:    []string{"init", "--so-pin", "a", "--user-pin", "b", "--barrier-strategy", "shamir", "--shares", "3", "--threshold", "1"},
+			args:    []string{"init", "--so-pin-file", pinFile(t, "a"), "--user-pin-file", pinFile(t, "b"), "--barrier-strategy", "shamir", "--shares", "3", "--threshold", "1"},
 			wantErr: "--threshold",
 		},
 		{
 			name:    "shamir threshold exceeds shares",
-			args:    []string{"init", "--so-pin", "a", "--user-pin", "b", "--barrier-strategy", "shamir", "--shares", "3", "--threshold", "5"},
+			args:    []string{"init", "--so-pin-file", pinFile(t, "a"), "--user-pin-file", pinFile(t, "b"), "--barrier-strategy", "shamir", "--shares", "3", "--threshold", "5"},
 			wantErr: "--threshold",
 		},
 		{
 			name:    "shamir shares below minimum",
-			args:    []string{"init", "--so-pin", "a", "--user-pin", "b", "--barrier-strategy", "shamir", "--shares", "1", "--threshold", "1"},
+			args:    []string{"init", "--so-pin-file", pinFile(t, "a"), "--user-pin-file", pinFile(t, "b"), "--barrier-strategy", "shamir", "--shares", "1", "--threshold", "1"},
 			wantErr: "--shares",
 		},
 		{
 			name:    "officers entry missing '=' separator",
-			args:    []string{"init", "--so-pin", "a", "--user-pin", "b", "--barrier-strategy", "shamir", "--shares", "2", "--threshold", "2", "--officers", "malformed-entry-no-equals", "--admin-generate"},
+			args:    []string{"init", "--so-pin-file", pinFile(t, "a"), "--user-pin-file", pinFile(t, "b"), "--barrier-strategy", "shamir", "--shares", "2", "--threshold", "2", "--officers", "malformed-entry-no-equals", "--admin-generate"},
 			wantErr: "--officers",
 		},
 		{
 			name:    "officers entry with empty username",
-			args:    []string{"init", "--so-pin", "a", "--user-pin", "b", "--barrier-strategy", "shamir", "--shares", "2", "--threshold", "2", "--officers", "=" + presentCSR, "--admin-generate"},
+			args:    []string{"init", "--so-pin-file", pinFile(t, "a"), "--user-pin-file", pinFile(t, "b"), "--barrier-strategy", "shamir", "--shares", "2", "--threshold", "2", "--officers", "=" + presentCSR, "--admin-generate"},
 			wantErr: "--officers",
 		},
 		{
 			name:    "officers CSR file does not exist",
-			args:    []string{"init", "--so-pin", "a", "--user-pin", "b", "--barrier-strategy", "shamir", "--shares", "2", "--threshold", "2", "--officers", "alice=" + missingCSR, "--admin-generate"},
+			args:    []string{"init", "--so-pin-file", pinFile(t, "a"), "--user-pin-file", pinFile(t, "b"), "--barrier-strategy", "shamir", "--shares", "2", "--threshold", "2", "--officers", "alice=" + missingCSR, "--admin-generate"},
 			wantErr: "failed to read file",
 		},
 	}
@@ -153,27 +153,42 @@ func TestInit_CLI_LocalFlagValidation_Permutations(t *testing.T) {
 	}
 }
 
-// TestInit_CLI_EnvVarBinding_PerProtocol proves the QRDB_SO_PIN /
-// QRDB_USER_PIN environment-variable fallbacks documented in `qrdb init
-// --help` actually satisfy the required --so-pin/--user-pin flags, using
-// REST as the representative protocol -- the binding logic in
-// resolveAndValidateInitFlags is entirely transport-independent (it runs
-// before any RPC), so this is not repeated across every protocol. `qrdb
-// init` is the only system bootstrap, so the call under test is the one that
-// brings the fresh node up, over the sealed-window listener.
-func TestInit_CLI_EnvVarBinding_PerProtocol(t *testing.T) {
+// TestInit_CLI_PINSources proves `qrdb init` takes its PINs only from an
+// owner-only file or stdin (#1808): the QRDB_SO_PIN / QRDB_USER_PIN
+// environment variables are no PIN source and leave init refused with the
+// typed missing-source error, and --so-pin-file with --user-pin-stdin
+// bootstraps the node. REST is the representative protocol -- PIN input is
+// entirely transport-independent (it runs before any RPC), so this is not
+// repeated across every protocol. `qrdb init` is the only system bootstrap,
+// so the call under test is the one that brings the fresh node up, over the
+// sealed-window listener.
+func TestInit_CLI_PINSources(t *testing.T) {
 	node := startFreshSealedNode(t, "none", 0, 0)
 	proto := multiProtocol{name: "rest", scheme: "https"}
 	noAuth := node.noAuthFlagsFor(proto)
 	waitForBarrierReachable(t, node.cli, noAuth, 60*time.Second)
+	initArgs := append(append([]string{}, noAuth...),
+		"init", "--barrier-strategy", "none", "--admin-cert", node.adminCert)
 
+	// The environment is not a PIN source: with QRDB_SO_PIN/QRDB_USER_PIN
+	// set and no file or stdin source, init refuses with the typed
+	// missing-source error before any call, naming the SO PIN first.
 	t.Setenv("QRDB_SO_PIN", "ENV-SOPIN-1")
 	t.Setenv("QRDB_USER_PIN", "ENV-USERPIN-1")
+	out, err := runCLI(t, node.cli, initArgs...)
+	if err == nil {
+		t.Fatalf("qrdb init with env-var PINs only must be refused; output: %s", out)
+	}
+	if want := pinSourceMissing("Security Officer PIN", "so-pin"); !strings.Contains(out, want) {
+		t.Fatalf("qrdb init with env-var PINs only: want %q, got: %s", want, out)
+	}
 
-	out, err := runCLI(t, node.cli, append(append([]string{}, noAuth...),
-		"init", "--barrier-strategy", "none", "--admin-cert", node.adminCert)...)
+	// The file and stdin sources bootstrap the node: SO PIN from an
+	// owner-only file, User PIN as one line on stdin.
+	out, err = runCLIStdin(t, node.cli, "STDIN-USERPIN-1\n",
+		append(append([]string{}, initArgs...), "--so-pin-file", pinFile(t, "FILE-SOPIN-1"), "--user-pin-stdin")...)
 	if err != nil {
-		t.Fatalf("qrdb init with env-var PINs: %v\noutput: %s", err, out)
+		t.Fatalf("qrdb init with file and stdin PINs: %v\noutput: %s", err, out)
 	}
 	if !strings.Contains(out, "State:") {
 		t.Errorf("expected init output to report the ceremony state, got: %s", out)
@@ -221,7 +236,7 @@ func TestInit_CLI_EnvVarBinding_PerProtocol(t *testing.T) {
 var ceremonyInitProtocols = multiProtocols
 
 // TestInit_CLI_SingleAdmin_PerProtocol drives the full single-admin `qrdb
-// init` happy path -- `qrdb init --so-pin --user-pin` bootstrapping a fresh
+// init` happy path -- `qrdb init --so-pin-file --user-pin-file` bootstrapping a fresh
 // node (strategy none, binding the operator's own certificate), a second
 // `qrdb init` proving a retry is refused, and a KV round trip proving the
 // node is fully operational -- over every
@@ -242,7 +257,7 @@ func TestInit_CLI_SingleAdmin_PerProtocol(t *testing.T) {
 
 			stdout, stderr, err := runCLISplit(t, node.cli, append(append([]string{}, noAuth...),
 				"--output", "json",
-				"init", "--so-pin", "SOPIN-"+proto.name, "--user-pin", "USERPIN-"+proto.name,
+				"init", "--so-pin-file", pinFile(t, "SOPIN-"+proto.name), "--user-pin-file", pinFile(t, "USERPIN-"+proto.name),
 				"--barrier-strategy", "none", "--admin-cert", node.adminCert)...)
 			if err != nil {
 				t.Fatalf("[%s] qrdb init: %v\nstderr: %s", proto.name, err, stderr)
@@ -272,7 +287,7 @@ func TestInit_CLI_SingleAdmin_PerProtocol(t *testing.T) {
 			// wrong PIN here would be refused for THAT reason instead of
 			// the one this test means to exercise.
 			out, err := runCLI(t, node.cli, append(append([]string{}, flags...),
-				"init", "--so-pin", "SOPIN-"+proto.name, "--user-pin", "USERPIN-"+proto.name, "--barrier-strategy", "none",
+				"init", "--so-pin-file", pinFile(t, "SOPIN-"+proto.name), "--user-pin-file", pinFile(t, "USERPIN-"+proto.name), "--barrier-strategy", "none",
 				"--admin-generate")...)
 			if err == nil {
 				t.Fatalf("[%s] second qrdb init should have failed; output: %s", proto.name, out)
@@ -319,7 +334,7 @@ func TestInit_CLI_BYOCForeignTenantSPIFFEID_RefusedBeforeInit_PerProtocol(t *tes
 			initArgs := func(adminCert string) []string {
 				return append(append([]string{}, noAuth...),
 					"--output", "json",
-					"init", "--so-pin", "SOPIN-"+proto.name, "--user-pin", "USERPIN-"+proto.name,
+					"init", "--so-pin-file", pinFile(t, "SOPIN-"+proto.name), "--user-pin-file", pinFile(t, "USERPIN-"+proto.name),
 					"--barrier-strategy", "none", "--admin-cert", adminCert)
 			}
 
@@ -362,7 +377,7 @@ func TestInit_CLI_HostnameSANs(t *testing.T) {
 	const wantHostname = "qrdb-init-hostname-test.example"
 	stdout, stderr, err := runCLISplit(t, node.cli, append(append([]string{}, noAuth...),
 		"--output", "json",
-		"init", "--so-pin", "SOPIN1", "--user-pin", "USRPIN1",
+		"init", "--so-pin-file", pinFile(t, "SOPIN1"), "--user-pin-file", pinFile(t, "USRPIN1"),
 		"--barrier-strategy", "none", "--admin-cert", node.adminCert,
 		"--hostname", wantHostname,
 		"--sans", "extra-san.example,127.0.0.1")...)
@@ -428,7 +443,7 @@ func TestInit_CLI_ShamirWithOfficers_PerProtocol(t *testing.T) {
 
 			stdout, stderr, err := runCLISplit(t, node.cli, append(append([]string{}, noAuth...),
 				"--output", "json",
-				"init", "--so-pin", "SOPIN1", "--user-pin", "USRPIN1",
+				"init", "--so-pin-file", pinFile(t, "SOPIN1"), "--user-pin-file", pinFile(t, "USRPIN1"),
 				"--barrier-strategy", "shamir", "--shares", "2", "--threshold", "2",
 				"--admin-cert", node.adminCert,
 				"--officers", "alice="+aliceCSR, "--custodians", "bob="+bobCSR)...)
@@ -515,7 +530,7 @@ func TestCLI_Init_RetryOnAnyNodeIsAnsweredByLeader(t *testing.T) {
 		// reissue path verifies the SO PIN before anything else, including
 		// whether the admin is already bound.
 		out, err := runQRDB(t, cli, adminConnArgs(t, ca, port),
-			"init", "--so-pin", harnessSOPIN, "--user-pin", harnessUserPIN, "--barrier-strategy", "none",
+			"init", "--so-pin-file", pinFile(t, harnessSOPIN), "--user-pin-file", pinFile(t, harnessUserPIN), "--barrier-strategy", "none",
 			"--admin-generate")
 		if err == nil {
 			t.Fatalf("retry qrdb init on port %d should have been refused; output: %s", port, out)

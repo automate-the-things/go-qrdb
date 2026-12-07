@@ -65,7 +65,7 @@ func digestTargets() map[string]digestTarget {
 			open: func(t *testing.T) digestSM { return newTestMVCCStateMachine(t) },
 			db:   func(s digestSM) *pebble.DB { return s.(*MVCCStateMachine).db },
 			publish: func(t *testing.T, s digestSM) {
-				if err := s.(*MVCCStateMachine).publishView(); err != nil {
+				if err := s.(*MVCCStateMachine).publishView(nil); err != nil {
 					t.Fatalf("publishView: %v", err)
 				}
 			},

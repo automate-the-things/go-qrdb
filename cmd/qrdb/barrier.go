@@ -22,19 +22,19 @@
 //	barrier status                                       (read-only)
 //	barrier init           --barrier-strategy <none|passphrase|shamir>
 //	                       [--passphrase <passphrase>]  (required for passphrase/shamir)
-//	                       [--so-pin <pin>]             (requires --user-pin; rejected when strategy=none)
-//	                       [--user-pin <pin>]           (requires --so-pin; rejected when strategy=none)
+//	                       [--so-pin-file PATH|--so-pin-stdin]     (requires a user PIN source; rejected when strategy=none)
+//	                       [--user-pin-file PATH|--user-pin-stdin] (requires an SO PIN source; rejected when strategy=none)
 //	barrier init-shamir    --passphrase <passphrase>
 //	                       --threshold N
 //	                       --total M
-//	                       [--so-pin] [--user-pin]
+//	                       [--so-pin-file|--so-pin-stdin] [--user-pin-file|--user-pin-stdin]
 //	barrier unseal         --passphrase <passphrase>    (strategy passphrase replay)
 //	barrier unseal-shares  --share <s1> [--share <s2> ...]   (repeatable)
 //	                       | --shares-file <path>
-//	barrier seal           [--so-pin <pin>] [-y|--assume-yes]
-//	barrier rekey          [--so-pin <pin>]
+//	barrier seal           [--so-pin-file PATH|--so-pin-stdin] [-y|--assume-yes]
+//	barrier rekey          [--so-pin-file PATH|--so-pin-stdin]
 //	                       [--threshold N --total M]    (paired; no secret on the wire)
-//	barrier recovery generate   --threshold N --total M [--so-pin <pin>]
+//	barrier recovery generate   --threshold N --total M [--so-pin-file PATH|--so-pin-stdin]
 //	barrier recovery recover    --share <s1> [--share <s2> ...]
 //
 // Operational sub-trees that are not part of the canonical seven verbs
@@ -167,8 +167,8 @@ func renderBarrierStatus(resp *transport.BarrierStatusResponse) error {
 type barrierInitFlags struct {
 	strategy   string
 	passphrase string
-	soPin      string
-	userPin    string
+	soPin      pinInput
+	userPin    pinInput
 }
 
 // newBarrierInitCmd returns the canonical `barrier init` subcommand.
@@ -212,27 +212,37 @@ Shamir M-of-N custody is initialized over the enrolled share holders with
 'barrier init-shamir', never from a passphrase.
 
 --passphrase is required when --barrier-strategy is passphrase and
-rejected when --barrier-strategy is none. PINs are optional but
-follow the dual-control rule: supplying --so-pin requires --user-pin
-(and vice versa) so the resulting PIN pair satisfies FIPS 140-3 /
-PCI-DSS v4 dual-control. PINs are rejected entirely when
---barrier-strategy=none (typed error PINsNotAllowedError).
+rejected when --barrier-strategy is none. PINs never come from argv: on a
+terminal each is prompted for without echo (empty for none); otherwise it
+is read from --so-pin-file/--user-pin-file PATH (a regular file owned by
+you, mode 0600 or stricter) or one line of stdin (--so-pin-stdin or
+--user-pin-stdin, at most one per command). PINs are optional but follow
+the dual-control rule: a source for the SO PIN requires one for the user
+PIN (and vice versa) so the PIN pair satisfies FIPS 140-3 / PCI-DSS v4
+dual-control. Any PIN source is rejected when --barrier-strategy=none
+(typed error PINsNotAllowedError).
 
 Examples:
   qrdb barrier init --barrier-strategy passphrase --passphrase '<passphrase>'
   qrdb barrier init --barrier-strategy none
   qrdb barrier init --barrier-strategy passphrase --passphrase '<pp>' \
-                    --so-pin SO123 --user-pin USR123`,
+                    --so-pin-file ~/.qrdb/so.pin --user-pin-file ~/.qrdb/user.pin`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if err := validateBarrierInitFlags(f); err != nil {
 				return err
 			}
+			soPin, userPin, err := readPINPair(cmd, &f.soPin, &f.userPin, f.strategy, "init")
+			if err != nil {
+				return err
+			}
+			defer soPin.Wipe()
+			defer userPin.Wipe()
 			req := &transport.BarrierInitializeRequest{
 				Secret:          secretBytes(f.passphrase),
 				BarrierStrategy: f.strategy,
-				SOPin:           transport.Secret(f.soPin),
-				UserPin:         transport.Secret(f.userPin),
+				SOPin:           soPin,
+				UserPin:         userPin,
 			}
 			defer secure.Wipe(req.Secret)
 			if err := client.Barrier().BarrierInitialize(cmd.Context(), req); err != nil {
@@ -247,10 +257,8 @@ Examples:
 		"Barrier strategy: none | passphrase (use init-shamir for shamir)")
 	cmd.Flags().StringVar(&f.passphrase, "passphrase", "",
 		"Master passphrase (required for passphrase)")
-	cmd.Flags().StringVar(&f.soPin, "so-pin", "",
-		"Security Officer PIN (optional; requires --user-pin)")
-	cmd.Flags().StringVar(&f.userPin, "user-pin", "",
-		"User PIN (optional; requires --so-pin)")
+	bindPINInput(cmd, &f.soPin, "so-pin", PINNameSO)
+	bindPINInput(cmd, &f.userPin, "user-pin", PINNameUser)
 
 	return cmd
 }
@@ -280,22 +288,13 @@ func validateBarrierInitFlags(f *barrierInitFlags) error {
 			Reason: "not allowed when --barrier-strategy=none",
 		}
 	}
-	if f.strategy == "none" && (f.soPin != "" || f.userPin != "") {
+	if f.strategy == "none" && (f.soPin.explicit() || f.userPin.explicit()) {
 		return &PINsNotAllowedError{Strategy: "none", Op: "init"}
 	}
-	if f.userPin != "" && f.soPin == "" {
-		return &InvalidArgError{
-			Arg:    "--user-pin",
-			Reason: "requires --so-pin",
-		}
+	if err := checkPINPairSources(&f.soPin, &f.userPin); err != nil {
+		return err
 	}
-	if f.soPin != "" && f.userPin == "" {
-		return &InvalidArgError{
-			Arg:    "--so-pin",
-			Reason: "requires --user-pin (FIPS 140-3 / PCI-DSS v4 dual-control)",
-		}
-	}
-	return nil
+	return checkPINStdin(&f.soPin, &f.userPin)
 }
 
 // ---------------------------------------------------------------------------
@@ -307,8 +306,8 @@ type barrierInitShamirFlags struct {
 	threshold int
 	total     int
 	policy    string
-	soPin     string
-	userPin   string
+	soPin     pinInput
+	userPin   pinInput
 }
 
 // newBarrierInitShamirCmd returns the canonical `barrier init-shamir`
@@ -325,9 +324,11 @@ func newBarrierInitShamirCmd() *cobra.Command {
 
 The server generates the root key and an independent unseal key, and splits
 the unseal key --total ways (which must equal the number of holders enrolled
-with 'barrier officer register'), --threshold of which unseal. PIN flags are
-optional but follow the same dual-control rule as 'barrier init' --
-supplying --so-pin requires --user-pin.
+with 'barrier officer register'), --threshold of which unseal. PINs are
+optional, never come from argv (no-echo prompt on a terminal, or
+--so-pin-file/--user-pin-file PATH, or --so-pin-stdin/--user-pin-stdin) and
+follow the same dual-control rule as 'barrier init' -- a source for the SO
+PIN requires one for the user PIN.
 
 The response is share-free: one HPKE-sealed envelope is held for each
 holder, who claims it once with 'barrier officer claim'.
@@ -339,12 +340,18 @@ Example:
 			if err := validateBarrierInitShamirFlags(f); err != nil {
 				return err
 			}
+			soPin, userPin, err := readPINPair(cmd, &f.soPin, &f.userPin, "shamir", "init-shamir")
+			if err != nil {
+				return err
+			}
+			defer soPin.Wipe()
+			defer userPin.Wipe()
 			req := &transport.BarrierInitializeShamirRequest{
 				Threshold:   f.threshold,
 				TotalShares: f.total,
 				Policy:      f.policy,
-				SOPin:       transport.Secret(f.soPin),
-				UserPin:     transport.Secret(f.userPin),
+				SOPin:       soPin,
+				UserPin:     userPin,
 			}
 			resp, err := client.Barrier().BarrierInitializeShamir(cmd.Context(), req)
 			if err != nil {
@@ -357,8 +364,8 @@ Example:
 	cmd.Flags().IntVar(&f.threshold, "threshold", 0, "Minimum holders required to unseal (M)")
 	cmd.Flags().IntVar(&f.total, "total", 0, "Number of shares (N, the enrolled holder count)")
 	cmd.Flags().StringVar(&f.policy, "policy", "", "Factor policy: designated (default) or any-enrolled")
-	cmd.Flags().StringVar(&f.soPin, "so-pin", "", "Security Officer PIN (optional; requires --user-pin)")
-	cmd.Flags().StringVar(&f.userPin, "user-pin", "", "User PIN (optional; requires --so-pin)")
+	bindPINInput(cmd, &f.soPin, "so-pin", PINNameSO)
+	bindPINInput(cmd, &f.userPin, "user-pin", PINNameUser)
 	_ = cmd.MarkFlagRequired("threshold")
 	_ = cmd.MarkFlagRequired("total")
 
@@ -373,16 +380,10 @@ func validateBarrierInitShamirFlags(f *barrierInitShamirFlags) error {
 	if f.total < f.threshold {
 		return &InvalidArgError{Arg: "--total", Reason: "must be >= --threshold"}
 	}
-	if f.userPin != "" && f.soPin == "" {
-		return &InvalidArgError{Arg: "--user-pin", Reason: "requires --so-pin"}
+	if err := checkPINPairSources(&f.soPin, &f.userPin); err != nil {
+		return err
 	}
-	if f.soPin != "" && f.userPin == "" {
-		return &InvalidArgError{
-			Arg:    "--so-pin",
-			Reason: "requires --user-pin (FIPS 140-3 / PCI-DSS v4 dual-control)",
-		}
-	}
-	return nil
+	return checkPINStdin(&f.soPin, &f.userPin)
 }
 
 // renderShamirInit prints a BarrierInitializeShamirResponse in the
@@ -446,7 +447,8 @@ Examples:
 }
 
 func newBarrierChangePassphraseCmd() *cobra.Command {
-	var current, next, soPin string
+	var current, next string
+	var soPin pinInput
 
 	cmd := &cobra.Command{
 		Use:   "change-passphrase",
@@ -461,16 +463,19 @@ passphrase and the old one is refused.
 
 Requires seal:rekey and the Security Officer PIN, verified on every transport
 before the barrier is reached, as for seal and rekey: once an SO PIN is
-provisioned --so-pin MUST carry it, and a missing or wrong one is refused. A
-node with no PIN backend refuses the change outright.
+provisioned the command MUST carry it, and a missing or wrong one is refused.
+The PIN never comes from argv: on a terminal it is prompted for without echo;
+otherwise pass --so-pin-file PATH (a regular file owned by you, mode 0600 or
+stricter) or --so-pin-stdin. A node with no PIN backend refuses the change
+outright.
 
 Example:
-  qrdb barrier change-passphrase --current '<current>' --next '<next>' --so-pin '<so-pin>'`,
+  qrdb barrier change-passphrase --current '<current>' --next '<next>' --so-pin-file ~/.qrdb/so.pin`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			// Every network transport reads the SO PIN from the context
-			// (transport.WithSOPIN). An empty --so-pin binds nothing.
-			ctx, release, err := transport.WithSOPIN(cmd.Context(), []byte(soPin))
+			// (transport.WithSOPIN). No SO PIN binds nothing.
+			ctx, release, err := withSOPINInput(cmd, &soPin)
 			if err != nil {
 				return err
 			}
@@ -491,8 +496,7 @@ Example:
 
 	cmd.Flags().StringVar(&current, "current", "", "Current passphrase")
 	cmd.Flags().StringVar(&next, "next", "", "New passphrase")
-	cmd.Flags().StringVar(&soPin, "so-pin", "",
-		"Security Officer PIN (required once an SO PIN is provisioned)")
+	bindPINInput(cmd, &soPin, "so-pin", PINNameSO)
 	_ = cmd.MarkFlagRequired("current")
 	_ = cmd.MarkFlagRequired("next")
 
@@ -505,7 +509,7 @@ Example:
 
 // barrierSealFlags holds the flag set for `barrier seal`.
 type barrierSealFlags struct {
-	soPin     string
+	soPin     pinInput
 	assumeYes bool
 }
 
@@ -521,15 +525,24 @@ func newBarrierSealCmd() *cobra.Command {
 		Long: `Seal the barrier. Once sealed, the data path returns ErrBarrierSealed
 for every read and write until the barrier is unsealed again.
 
-Operators with a PINBackend configured MUST supply --so-pin. The command
-prompts for confirmation on a TTY; pass -y / --assume-yes from scripts
-or non-interactive contexts.
+Operators with a PINBackend configured MUST supply the SO PIN. It never
+comes from argv: on a terminal it is prompted for without echo (empty for
+none); otherwise pass --so-pin-file PATH (a regular file owned by you, mode
+0600 or stricter) or --so-pin-stdin (one line; requires -y, since the
+confirmation would read stdin too). The command prompts for confirmation on
+a TTY; pass -y / --assume-yes from scripts or non-interactive contexts.
 
 Examples:
   qrdb barrier seal -y
-  qrdb barrier seal --so-pin SO123 --assume-yes`,
+  qrdb barrier seal --so-pin-file ~/.qrdb/so.pin --assume-yes`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if f.soPin.stdin && !f.assumeYes {
+				return &InvalidArgError{
+					Arg:    "--so-pin-stdin",
+					Reason: "requires -y / --assume-yes: the confirmation prompt reads stdin too",
+				}
+			}
 			if !f.assumeYes {
 				if err := confirmDestructive(cmd, "Seal the barrier? This blocks I/O until the next unseal."); err != nil {
 					return err
@@ -538,9 +551,9 @@ Examples:
 			// BarrierSeal takes no request of its own: every network
 			// transport reads the SO PIN from the context
 			// (transport.WithSOPIN) and sends it in the request's so_pin
-			// field and the transport's PIN header or metadata. An empty
-			// --so-pin binds nothing.
-			ctx, release, err := transport.WithSOPIN(cmd.Context(), []byte(f.soPin))
+			// field and the transport's PIN header or metadata. No SO PIN
+			// binds nothing.
+			ctx, release, err := withSOPINInput(cmd, &f.soPin)
 			if err != nil {
 				return err
 			}
@@ -553,8 +566,7 @@ Examples:
 		},
 	}
 
-	cmd.Flags().StringVar(&f.soPin, "so-pin", "",
-		"Security Officer PIN (required once an SO PIN is provisioned)")
+	bindPINInput(cmd, &f.soPin, "so-pin", PINNameSO)
 	cmd.Flags().BoolVarP(&f.assumeYes, "assume-yes", "y", false,
 		"Skip the interactive confirmation prompt")
 
@@ -714,7 +726,7 @@ Operational verbs (not part of the canonical surface):
 type barrierRecoveryGenerateFlags struct {
 	threshold int
 	policy    string
-	soPin     string
+	soPin     pinInput
 }
 
 // newBarrierRecoveryGenerateCmd returns the canonical
@@ -730,19 +742,26 @@ func newBarrierRecoveryGenerateCmd() *cobra.Command {
 The recovery key is an unseal key independent of the unseal domain's, with
 its own wrapped root-key blob. It is split --threshold-of-N to the N holders
 enrolled in the recovery domain, each of whom claims a sealed envelope.
-Generation requires the Security Officer PIN.
+Generation requires the Security Officer PIN. It never comes from argv: on a
+terminal it is prompted for without echo; otherwise pass --so-pin-file PATH
+(a regular file owned by you, mode 0600 or stricter) or --so-pin-stdin.
 
 Example:
-  qrdb barrier recovery generate --threshold 3 --so-pin SO123`,
+  qrdb barrier recovery generate --threshold 3 --so-pin-file ~/.qrdb/so.pin`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if f.threshold < 2 {
 				return &InvalidArgError{Arg: "--threshold", Reason: "must be >= 2"}
 			}
+			soPin, err := readPIN(cmd, &f.soPin, pinOptional)
+			if err != nil {
+				return err
+			}
+			defer soPin.Wipe()
 			req := &transport.BarrierGenerateRecoveryKeysRequest{
 				Threshold: f.threshold,
 				Policy:    f.policy,
-				SOPin:     transport.Secret(f.soPin),
+				SOPin:     soPin,
 			}
 			resp, err := client.Barrier().BarrierGenerateRecoveryKeys(cmd.Context(), req)
 			if err != nil {
@@ -754,8 +773,7 @@ Example:
 
 	cmd.Flags().IntVar(&f.threshold, "threshold", 0, "Minimum keys required for recovery (M)")
 	cmd.Flags().StringVar(&f.policy, "policy", "", "Factor policy: designated (default) or any-enrolled")
-	cmd.Flags().StringVar(&f.soPin, "so-pin", "",
-		"Security Officer PIN (required once an SO PIN is provisioned)")
+	bindPINInput(cmd, &f.soPin, "so-pin", PINNameSO)
 	_ = cmd.MarkFlagRequired("threshold")
 
 	return cmd

@@ -263,7 +263,7 @@ func (osFS) Stat(name string) (fs.FileInfo, error) { return os.Stat(name) }
 // openOSFile opens name with flag, returning a nil File (not a nil
 // *os.File in a non-nil interface) on error.
 func openOSFile(name string, flag int) (File, error) {
-	f, err := os.OpenFile(name, flag, filePerm) // #nosec G304 -- the caller names its own file
+	f, err := os.OpenFile(name, flag, filePerm) // #nosec G304 G302 -- the caller names its own file; 0o666 before the umask is os.Create's mode, which this mirrors
 	if err != nil {
 		return nil, err
 	}

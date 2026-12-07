@@ -746,6 +746,21 @@ func (e *StorageCreateError) Unwrap() error {
 	return e.Err
 }
 
+// ObjstoreOpenerRequiredError is returned when a database with backend
+// "objstore" is created or opened by a Manager that has no ObjstoreOpener
+// (WithObjstoreOpener). pkg/database carries no object-storage engine of its
+// own: the node that serves objstore databases supplies the opener. A create
+// is refused with it before the catalog or any directory is written.
+type ObjstoreOpenerRequiredError struct {
+	Name string
+}
+
+// Error implements the error interface.
+func (e *ObjstoreOpenerRequiredError) Error() string {
+	return "database: database " + strconv.Quote(e.Name) +
+		" uses backend \"objstore\", and this node has no object storage opener configured"
+}
+
 // InvalidModeError is returned when an unrecognized database mode is specified.
 type InvalidModeError struct {
 	Mode string

@@ -16,7 +16,7 @@
 //go:build integration
 
 // tenant_so_cli_test.go drives `qrdb tenant create --so-username --so-csr
-// --so-pin` through the real client CLI on every transport (go-qrdb#1042): the
+// --so-pin-file` through the real client CLI on every transport (go-qrdb#1042): the
 // tenant's security officer is enrolled with the so role at create, and it --
 // not the tenant's Admin -- grants that role.
 package integration_test
@@ -66,7 +66,7 @@ func testTenantSOCreateOverProtocol(t *testing.T, node *multiProtoNode, proto mu
 	if out, err := runCLIProto(t, node, proto, "tenant", "create",
 		"--id", tenantID+"-same", "--name", tenantID+"-same", "--isolation-type", "prefix",
 		"--admin-username", tenantID+"-admin", "--admin-csr", filepath.Join(adminCSR, "csr.pem"),
-		"--so-username", tenantID+"-admin", "--so-csr", filepath.Join(adminCSR, "csr.pem"), "--so-pin", "so-pin-1234",
+		"--so-username", tenantID+"-admin", "--so-csr", filepath.Join(adminCSR, "csr.pem"), "--so-pin-file", pinFile(t, "so-pin-1234"),
 		"--out", t.TempDir(),
 	); err == nil {
 		t.Fatalf("[%s] strict separation: tenant create accepted the admin as its SO: %s", proto.name, out)
@@ -74,7 +74,7 @@ func testTenantSOCreateOverProtocol(t *testing.T, node *multiProtoNode, proto mu
 	if out, err := runCLIProto(t, node, proto, "tenant", "create",
 		"--id", tenantID, "--name", tenantID, "--isolation-type", "prefix",
 		"--admin-username", tenantID+"-admin", "--admin-csr", filepath.Join(adminCSR, "csr.pem"),
-		"--so-username", tenantID+"-so", "--so-csr", filepath.Join(soCSR, "csr.pem"), "--so-pin", "so-pin-1234",
+		"--so-username", tenantID+"-so", "--so-csr", filepath.Join(soCSR, "csr.pem"), "--so-pin-file", pinFile(t, "so-pin-1234"),
 		"--out", outDir,
 	); err != nil {
 		t.Fatalf("[%s] tenant create with an SO: %v\noutput: %s", proto.name, err, out)
@@ -122,7 +122,7 @@ func TestTenantSO_CLI_StandardPostureAdminIsTheSO(t *testing.T) {
 	if out, err := runCLIProto(t, node, proto, "tenant", "create",
 		"--id", tenantID, "--name", tenantID, "--isolation-type", "prefix",
 		"--admin-username", tenantID+"-admin", "--admin-csr", filepath.Join(adminCSR, "csr.pem"),
-		"--so-username", tenantID+"-admin", "--so-csr", filepath.Join(adminCSR, "csr.pem"), "--so-pin", "so-pin-1234",
+		"--so-username", tenantID+"-admin", "--so-csr", filepath.Join(adminCSR, "csr.pem"), "--so-pin-file", pinFile(t, "so-pin-1234"),
 		"--out", outDir,
 	); err != nil {
 		t.Fatalf("[%s] tenant create with the admin as its SO: %v\noutput: %s", proto.name, err, out)

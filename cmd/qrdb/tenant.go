@@ -115,7 +115,7 @@ func newTenantCreateCmd() *cobra.Command {
 		soCSRFile         string
 		soCertFile        string
 		soChainFile       string
-		soPin             string
+		soPin             pinInput
 		outDir            string
 	)
 
@@ -132,14 +132,21 @@ must chain to one of the tenant's trust anchors (--trust-anchors). The admin's
 certificate is printed, or written to --out as admin-cert.pem.
 
 A tenant may be created with its security officer as well: --so-username,
---so-pin and exactly one of --so-csr and --so-cert, given together or not at
-all. The SO is enrolled with the tenant's so role, and its certificate is
+the SO PIN and exactly one of --so-csr and --so-cert, given together or not
+at all. The SO PIN never comes from argv: on a terminal it is prompted for
+without echo; otherwise pass --so-pin-file PATH (a regular file owned by you,
+mode 0600 or stricter) or --so-pin-stdin. The SO is enrolled with the tenant's so role, and its certificate is
 printed beside the admin's, or written to --out as so-cert.pem. Under strict
 separation of duties (auth.separation_of_duties, forced on by FIPS 140-3) the
 SO must differ from the admin by username and by key; otherwise the admin may
 be named the SO, by its username and key together.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			pin, err := readTenantSOPIN(cmd, soUsername, &soPin)
+			if err != nil {
+				return err
+			}
+			defer pin.Wipe()
 			req := &transport.CreateTenantRequest{
 				ID:                id,
 				Name:              name,
@@ -148,7 +155,7 @@ be named the SO, by its username and key together.`,
 				VolumePool:        volumePool,
 				AdminUsername:     adminUsername,
 				SOUsername:        soUsername,
-				SOPin:             transport.Secret(soPin),
+				SOPin:             pin,
 			}
 			// A list, not a map keyed by path: one file may serve two
 			// flags, as when the admin is named the SO with its own CSR.
@@ -212,13 +219,27 @@ be named the SO, by its username and key together.`,
 	cmd.Flags().StringVar(&soCSRFile, "so-csr", "", "The SO's PEM certificate signing request")
 	cmd.Flags().StringVar(&soCertFile, "so-cert", "", "The SO's own PEM certificate (must chain to --trust-anchors)")
 	cmd.Flags().StringVar(&soChainFile, "so-chain", "", "Optional PEM intermediates for --so-cert")
-	cmd.Flags().StringVar(&soPin, "so-pin", "", "The SO's PIN, the second factor the SO gate asks for")
+	bindPINInput(cmd, &soPin, "so-pin", PINNameTenantSO)
 	cmd.Flags().StringVar(&outDir, "out", "", "Also write the admin's certificate to this directory as admin-cert.pem, and the SO's as so-cert.pem")
 	cmd.MarkFlagsMutuallyExclusive("admin-csr", "admin-cert")
 	cmd.MarkFlagsOneRequired("admin-csr", "admin-cert")
 	cmd.MarkFlagsMutuallyExclusive("so-csr", "so-cert")
 
 	return cmd
+}
+
+// readTenantSOPIN reads the SO PIN of tenant create. With --so-username
+// the PIN is required (prompt on a terminal, else --so-pin-file or
+// --so-pin-stdin); without one it is read only from an explicit
+// source, so the server refuses a PIN given without its SO.
+func readTenantSOPIN(cmd *cobra.Command, soUsername string, p *pinInput) (transport.Secret, error) {
+	if soUsername != "" {
+		return readPIN(cmd, p, pinRequired)
+	}
+	if !p.explicit() {
+		return nil, nil
+	}
+	return readPIN(cmd, p, pinOptional)
 }
 
 // printCreatedTenant prints a created tenant, its first admin and its SO.
@@ -388,6 +409,7 @@ func newTenantUpdateQuotasCmd() *cobra.Command {
 		maxVectorDims        int64
 		maxTSMetrics         int64
 		systemBarrierQuota   int64
+		maxSQLiteDatabases   int64
 	)
 
 	cmd := &cobra.Command{
@@ -413,6 +435,7 @@ func newTenantUpdateQuotasCmd() *cobra.Command {
 					MaxVectorDims:        maxVectorDims,
 					MaxTSMetrics:         maxTSMetrics,
 					SystemBarrierQuota:   systemBarrierQuota,
+					MaxSQLiteDatabases:   maxSQLiteDatabases,
 				},
 			}
 
@@ -440,6 +463,7 @@ func newTenantUpdateQuotasCmd() *cobra.Command {
 	cmd.Flags().Int64Var(&maxVectorDims, "max-vector-dims", 0, "Maximum vector dimensions")
 	cmd.Flags().Int64Var(&maxTSMetrics, "max-ts-metrics", 0, "Maximum number of time-series metrics")
 	cmd.Flags().Int64Var(&systemBarrierQuota, "system-barrier-quota", 0, "Bytes an isolated tenant may consume via the shared system barrier (0 = option unavailable, -1 = unlimited)")
+	cmd.Flags().Int64Var(&maxSQLiteDatabases, "max-sqlite-databases", 0, "Maximum number of SQLite databases in the sqlite-vfs page store (0 or -1 = unlimited)")
 
 	return cmd
 }
@@ -455,6 +479,7 @@ func newTenantSetEntitlementCmd() *cobra.Command {
 		allowSystemManagedBarrier bool
 		allowedBarrierModes       []string
 		allowedVolumePools        []string
+		allowSQLiteVFS            bool
 	)
 
 	cmd := &cobra.Command{
@@ -472,6 +497,7 @@ func newTenantSetEntitlementCmd() *cobra.Command {
 					AllowSystemManagedBarrier: allowSystemManagedBarrier,
 					AllowedBarrierModes:       allowedBarrierModes,
 					AllowedVolumePools:        allowedVolumePools,
+					AllowSQLiteVFS:            allowSQLiteVFS,
 				},
 			}
 
@@ -490,6 +516,7 @@ func newTenantSetEntitlementCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&allowSystemManagedBarrier, "allow-system-managed-barrier", false, "Permit opting a dedicated-isolation tenant into system-managed barrier auto-unseal")
 	cmd.Flags().StringSliceVar(&allowedBarrierModes, "allowed-barrier-modes", nil, "Comma-separated dedicated-barrier sealing strategies the tenant may select (e.g. none,passphrase,shamir or an xkms hardware id); empty = software defaults")
 	cmd.Flags().StringSliceVar(&allowedVolumePools, "allowed-volume-pools", nil, "Comma-separated named volume pools the tenant may be placed on; the first is its default. Empty = no pool, fail-closed.")
+	cmd.Flags().BoolVar(&allowSQLiteVFS, "allow-sqlite-vfs", false, "Permit creating SQLite databases in the sqlite-vfs page store")
 
 	return cmd
 }

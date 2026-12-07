@@ -39,7 +39,8 @@ import (
 
 func TestRunInit_ViaRootCmd_MissingFlags(t *testing.T) {
 	root := newTestRootCmd(newMockKVService(), newMockAdminService())
-	// Missing --so-pin and --user-pin; the command fails before RunE.
+	// A bare `init` lacks a required flag; the command fails before RunE,
+	// before any PIN is read.
 	_, err := executeCommand(root, "init")
 	var ma *MissingArgError
 	if !errors.As(err, &ma) {
@@ -50,8 +51,8 @@ func TestRunInit_ViaRootCmd_MissingFlags(t *testing.T) {
 func TestRunInit_ViaRootCmd_Shamir(t *testing.T) {
 	root := newTestRootCmd(newMockKVService(), newMockAdminService())
 	_, _ = executeCommand(root, "init",
-		"--so-pin", "sopin",
-		"--user-pin", "userpin",
+		"--so-pin-file", testPINFile(t, "sopin"),
+		"--user-pin-file", testPINFile(t, "userpin"),
 		"--barrier-strategy", "shamir",
 		"--shares", "3",
 		"--threshold", "2",
@@ -91,7 +92,7 @@ func TestCeremonySignCSRCmd_CSRFileNotFound(t *testing.T) {
 	root := newTestRootCmd(newMockKVService(), newMockAdminService())
 	_, err := executeCommand(root, "ceremony", "sign-csr",
 		"--username", "alice",
-		"--so-pin", "secret",
+		"--so-pin-file", testPINFile(t, "secret"),
 		"--csr-file", "/nonexistent/path.csr",
 		"--role", "admin",
 	)
@@ -112,7 +113,7 @@ func TestCeremonySignCSRCmd_WithValidCSRFile(t *testing.T) {
 	root := newTestRootCmd(newMockKVService(), newMockAdminService())
 	_, _ = executeCommand(root, "ceremony", "sign-csr",
 		"--username", "alice",
-		"--so-pin", "secret",
+		"--so-pin-file", testPINFile(t, "secret"),
 		"--csr-file", csrFile,
 		"--role", "admin",
 	)

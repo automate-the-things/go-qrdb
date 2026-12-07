@@ -19,14 +19,14 @@ M-of-N custody, its first share holders. Most operators never run it by hand —
 ## The usual path
 
 ```bash
-qrdb init --so-pin "$SO_PIN" --user-pin "$USER_PIN"
+qrdb init --so-pin-file "$SO_PIN_FILE" --user-pin-file "$USER_PIN_FILE"
 ```
 
 or, for M-of-N:
 
 ```bash
 qrdb init --barrier-strategy shamir --shares 5 --threshold 3 \
-          --so-pin "$SO_PIN" --user-pin "$USER_PIN" \
+          --so-pin-file "$SO_PIN_FILE" --user-pin-file "$USER_PIN_FILE" \
           --officers alice=alice.csr --officers bob=bob.csr \
           --custodians carol=carol.csr --custodians dave=dave.csr \
           --custodians erin=erin.csr
@@ -71,7 +71,7 @@ a login account.
 
 ```bash
 qrdb ceremony sign-csr --csr-file dave.csr --username dave \
-     --role custodian --so-pin "$SO_PIN"
+     --role custodian --so-pin-file "$SO_PIN_FILE"
 ```
 
 The certificate is issued as `CN=dave`, `OU=[system, <holder profile>]` with no

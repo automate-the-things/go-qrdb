@@ -34,7 +34,7 @@ Creates a tenant **together with its first admin**, or not at all.
 | `--so-csr` | string | — | the SO's PEM certificate signing request, signed as `--admin-csr` is |
 | `--so-cert` | string | — | the SO's own PEM certificate, leaf first; must chain to `--trust-anchors` |
 | `--so-chain` | string | — | optional PEM intermediates for `--so-cert` |
-| `--so-pin` | string | — | the SO's PIN, the second factor the SO gate asks for |
+| `--so-pin-file` | string | — | the SO's PIN, the second factor the SO gate asks for |
 | `--out` | string | — | also write the admin's certificate to this directory as `admin-cert.pem`, and the SO's as `so-cert.pem` |
 
 Exactly one of `--admin-csr` and `--admin-cert` is required. The admin keeps
@@ -56,7 +56,7 @@ qrdb tenant create --id big-co --name "Big Co" --isolation-type raft \
 ```
 
 **The security officer is optional, and given whole or not at all.** Name it
-with `--so-username`, `--so-pin` and exactly one of `--so-csr` and `--so-cert`;
+with `--so-username`, `--so-pin-file` and exactly one of `--so-csr` and `--so-cert`;
 a partial set, or both a CSR and a certificate, is refused as invalid before
 anything is written. Under strict separation of duties
 (`auth.separation_of_duties`, forced on in FIPS 140-3 mode) the SO must differ
@@ -76,7 +76,7 @@ qrdb ca csr --username sam --out ./sam
 # the platform operator:
 qrdb tenant create --id acme --name "Acme Corp" \
      --admin-username alice --admin-csr alice/csr.pem \
-     --so-username sam --so-csr sam/csr.pem --so-pin "$SO_PIN" --out ./acme
+     --so-username sam --so-csr sam/csr.pem --so-pin-file "$SO_PIN_FILE" --out ./acme
 ```
 
 There is no flag that pins a directory: a tenant's location is a named volume
@@ -144,6 +144,14 @@ $ qrdb database drop ledger
 $ qrdb database drop reports
 $ qrdb tenant delete acme
 ```
+
+Do not delete the tenant's users or roles first: the delete removes them
+itself. Afterwards none of them is found by id, username or email, a new tenant
+given the same name sees none of them, and the `tenant_deleted` audit record,
+written once to the platform trail with the caller as its actor, carries
+`tenant_id`, `deletion_id`, `actor_tenant`, `users_removed` and
+`roles_removed` (for a sealed tenant, `identities_not_counted: sealed` instead
+of the counts).
 
 If a delete fails part-way, **re-run the same command**. The teardown is
 idempotent and resumes where it stopped; the id is already retired by then, so

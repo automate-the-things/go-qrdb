@@ -225,12 +225,10 @@ func rejectWebTransportRequest(w http.ResponseWriter, code http3.ErrCode) {
 	if !ok {
 		return
 	}
-	// No header has been written, so HTTPStream sends none; it fails only
-	// once a response body was written, and then the stream is not ours.
-	str, err := streamer.HTTPStream()
-	if err != nil {
-		return
-	}
+	// HTTPStream sends no header and w is never flushed, so the stream is
+	// reset with no response. It panics only once a response body was
+	// written; both callers reject before writing anything.
+	str := streamer.HTTPStream()
 	str.CancelRead(quic.StreamErrorCode(code))
 	str.CancelWrite(quic.StreamErrorCode(code))
 }

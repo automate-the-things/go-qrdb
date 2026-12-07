@@ -648,7 +648,7 @@ func DecodeMulticastMessage(data, secret []byte, maxAge time.Duration) (deployme
 	deploymentID = binary.LittleEndian.Uint64(data[0:8])
 	nodeID = binary.LittleEndian.Uint64(data[8:16])
 	timestampNano := binary.LittleEndian.Uint64(data[16:24])
-	addr = string(data[26 : 26+addrLen])
+	addr = string(data[26 : 26+addrLen]) // #nosec G602 -- len(data) == headerSize+addrLen+hmacSize is checked above
 
 	// Replay protection: reject messages with timestamps too far in
 	// the past. The threshold is 2x the announce interval to allow

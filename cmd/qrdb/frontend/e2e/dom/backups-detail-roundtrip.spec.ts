@@ -130,8 +130,8 @@ test("document detail shows the body collection.getDocument returns", async ({ p
   // --- Open the document in CollectionView. --------------------------------
   await openHome(page);
   await page.locator("aside").getByText(db, { exact: true }).first().click();
-  await expect(page.getByRole("heading", { name: "KV Store" })).toBeVisible({ timeout: LOAD_TIMEOUT });
-  await page.locator("main nav").getByText("Collections", { exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Keys", exact: true })).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await page.getByRole("tablist", { name: "Database tools" }).getByText("Collections", { exact: true }).click();
   await page.getByRole("button", { name: /customers/ }).first().click();
   await page.getByRole("tab", { name: "Documents" }).click();
   await page.locator("table tbody tr", { hasText: "Ada Lovelace" }).first().click();
@@ -139,5 +139,5 @@ test("document detail shows the body collection.getDocument returns", async ({ p
   const body = page.getByTestId("document-detail-body");
   await expect(body).toBeVisible({ timeout: LOAD_TIMEOUT });
   expect(JSON.parse((await body.textContent()) ?? "")).toEqual(stored.document);
-  await expect(page.getByRole("dialog", { name: "Document Detail" }).getByText(stored.id, { exact: true })).toBeVisible();
+  await expect(page.getByRole("dialog", { name: "Document details" }).getByText(stored.id, { exact: true })).toBeVisible();
 });

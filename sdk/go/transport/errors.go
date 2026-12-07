@@ -618,6 +618,22 @@ func (e *AccountNotPendingError) Error() string {
 	return "user: account " + strconv.FormatUint(e.ID, 10) + " is " + e.Lifecycle + ", not pending"
 }
 
+// AccountNotActiveError is the refusal of an operation that needs an active
+// account (RecordLogin): the account is pending, suspended, locked, disabled
+// or being deleted, and nothing was written. Match it with errors.As.
+type AccountNotActiveError struct {
+	// ID is the account.
+	ID uint64
+
+	// Lifecycle is the state the account holds.
+	Lifecycle string
+}
+
+// Error returns a human-readable description of the refusal.
+func (e *AccountNotActiveError) Error() string {
+	return "user: account " + strconv.FormatUint(e.ID, 10) + " is " + e.Lifecycle + ", not active"
+}
+
 // ReasonAccountNotPending is the structured-refusal reason every transport
 // carries beside the message of an *AccountNotPendingError, so a client
 // rebuilds the typed error without parsing text.
@@ -836,6 +852,23 @@ type InvalidWriteModeError struct {
 // Error returns a human-readable description.
 func (e *InvalidWriteModeError) Error() string {
 	return "transport: invalid write mode: " + e.Mode
+}
+
+// UnknownEnumError is returned when a request carries an enum value
+// the SDK does not know, such as an operation type or a compare target
+// or result outside the declared constants. The request is refused
+// before it is sent, so an unknown value never reaches the wire as the
+// protocol's zero value.
+type UnknownEnumError struct {
+	// Field names the request field, e.g. "ops[2].type".
+	Field string
+	// Value is the unknown value.
+	Value int
+}
+
+// Error returns a human-readable description.
+func (e *UnknownEnumError) Error() string {
+	return "transport: unknown " + e.Field + " value " + strconv.Itoa(e.Value)
 }
 
 // InvalidConsistencyLevelError is returned when an unrecognized

@@ -177,7 +177,7 @@ func TestCeremonySignCSRCmd_Table_WithMockCeremony(t *testing.T) {
 
 	cmd := newCeremonySignCSRCmd()
 	_ = cmd.Flags().Set("username", "alice")
-	_ = cmd.Flags().Set("so-pin", "secret")
+	_ = cmd.Flags().Set("so-pin-file", testPINFile(t, "secret"))
 	_ = cmd.Flags().Set("csr-file", csrFile)
 	_ = cmd.Flags().Set("role", "admin")
 	if err := cmd.RunE(cmd, nil); err != nil {
@@ -206,7 +206,7 @@ func TestCeremonySignCSRCmd_JSON_WithMockCeremony(t *testing.T) {
 
 	cmd := newCeremonySignCSRCmd()
 	_ = cmd.Flags().Set("username", "alice")
-	_ = cmd.Flags().Set("so-pin", "secret")
+	_ = cmd.Flags().Set("so-pin-file", testPINFile(t, "secret"))
 	_ = cmd.Flags().Set("csr-file", csrFile)
 	_ = cmd.Flags().Set("role", "admin")
 	if err := cmd.RunE(cmd, nil); err != nil {
@@ -262,7 +262,7 @@ func TestCeremonySignCSRCmd_ServiceError(t *testing.T) {
 
 	cmd := newCeremonySignCSRCmd()
 	_ = cmd.Flags().Set("username", "alice")
-	_ = cmd.Flags().Set("so-pin", "secret")
+	_ = cmd.Flags().Set("so-pin-file", testPINFile(t, "secret"))
 	_ = cmd.Flags().Set("csr-file", csrFile)
 	_ = cmd.Flags().Set("role", "admin")
 	if err := cmd.RunE(cmd, nil); !errors.Is(err, errCeremonyTest) {

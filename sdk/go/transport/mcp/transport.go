@@ -114,7 +114,7 @@ var mcpDataPlaneExactTools = map[string]bool{
 
 // mcpDataPlanePrefixes are the name prefixes of the remaining data-plane MCP
 // tool families (MVCC, transaction, batch, lease, secondary index, time-series,
-// and vector).
+// vector, verifiable log and RAG).
 var mcpDataPlanePrefixes = []string{
 	"qrdb_mvcc_",
 	"qrdb_tx_",
@@ -124,6 +124,7 @@ var mcpDataPlanePrefixes = []string{
 	"qrdb_ts_",
 	"qrdb_vector_",
 	"qrdb_vlog_",
+	"qrdb_rag_",
 }
 
 // isDataPlaneTool reports whether the named tool targets a data-plane endpoint
@@ -370,10 +371,32 @@ func (t *Transport) Request(ctx context.Context, method string, req, resp any) e
 	if t.closed.Load() {
 		return &transport.ClosedError{}
 	}
+	if err := transport.RefuseConsumedPINs(method, req); err != nil {
+		return err
+	}
 
 	args, _ := req.(map[string]any)
+	if err := refuseConsumedWirePINs(method, args); err != nil {
+		return err
+	}
 	_, err := t.callTool(ctx, method, args)
 	return err
+}
+
+// refuseConsumedWirePINs checks the arguments as JSON encodes them for
+// the tool call, so a wiped PIN behind a pointer, a json.RawMessage or any
+// other type that serializes to one is refused before any I/O. The
+// encoding holds the PIN and is cleared on every path.
+func refuseConsumedWirePINs(method string, args map[string]any) error {
+	if args == nil {
+		return nil
+	}
+	body, err := json.Marshal(args)
+	defer clear(body)
+	if err != nil {
+		return err
+	}
+	return transport.RefuseConsumedPINsJSON(method, body)
 }
 
 // ---------------------------------------------------------------------------

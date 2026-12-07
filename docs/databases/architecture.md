@@ -103,11 +103,24 @@ Supporting facts:
 - `restServiceRegistry.resolve` (`pkg/server/rest_registry.go`) routes every
   other database to the shared default service set under the composite
   `<tenant>/<db>/` prefix, regardless of the database's recorded backend.
-- In standalone mode the whole node's data plane is one local store whose
-  backend is taken from **`databases[0].backend`** in the configuration file —
-  the first database's setting is applied to every database on the node
-  (`cmd/qrdbd` start path, `sdk/go/node.resolveBackend`).
-- SQL `CREATE DATABASE` hardcodes `backend: pebble` (`pkg/sql/provider`), and the daemon's `--sql-database` auto-provisioning derives the backend from `--sm`.
+- In standalone mode the node store is one local store whose backend is
+  **`storage.backend`** (`pebble` when empty); no `databases[]` entry selects
+  it (`cmd/qrdbd` start path, `sdk/go/node.resolveBackend`). A `databases[]`
+  entry naming `raft` is refused in standalone mode
+  (`StandaloneRaftBackendError`) before the store opens. Before it creates or
+  opens anything, the node checks the data directory's node store roots
+  (`pebble/`, `file/`, `objstore-lsm/`, `objstore/`): when a non-empty root of
+  another backend holds a store, it refuses with
+  `lifecycle.StoreBackendMismatchError` and leaves that store as it was. A
+  `memory` node refuses over a persistent store too. The way out is to set
+  `storage.backend` to the backend the directory holds.
+- SQL `CREATE DATABASE` (`pkg/sql/provider`) and the daemon's `--sql-database`
+  auto-provisioning name no backend: both create through the node's
+  `database_defaults`, recording its backend, else the run mode's default
+  (`raft` in raft mode, `pebble` in standalone mode). `--sm` picks no
+  database's backend. The defaults are applied once at create and recorded,
+  so a later change of `database_defaults` or `--sm` changes no existing
+  database.
 - **Vector** is one node-local Pebble store at `{DataDir}/vector`, shared by
   every tenant and every database on the node, encrypted under the system
   encryptor, and isolated only by a key prefix on the namespace name
@@ -298,7 +311,7 @@ Node configuration keeps only what is genuinely a property of the node:
 | Raft tuning, data directory root, listeners | unchanged |
 
 Removed as node-level overrides: `databases[0].backend` applied to the whole
-node, the hardcoded backend in SQL `CREATE DATABASE`, and `--sql-database`
+node (a standalone node's store is `storage.backend` alone), the hardcoded backend in SQL `CREATE DATABASE`, and `--sql-database`
 deriving its backend from `--sm`. The `databases:` boot list stays; each entry
 is provisioned with its own backend like any API create.
 

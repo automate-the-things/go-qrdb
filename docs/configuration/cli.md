@@ -165,8 +165,6 @@ shorter tuning instead (`cluster.ApplyTransportlessHostTuning`).
 
 | Variable | Equivalent |
 |---|---|
-| `QRDB_SO_PIN` | `--so-pin` |
-| `QRDB_USER_PIN` | `--user-pin` |
 | `QRDB_BARRIER_STRATEGY` | `--barrier-strategy` |
 | `QRDB_PASSPHRASE` | `--passphrase` |
 | `QRDB_SHARES` | `--shares` |

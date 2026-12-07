@@ -160,17 +160,20 @@ PINs have **no `qrdb` verb group of their own.** They are set during the
 ceremony and the barrier lifecycle:
 
 ```bash
-qrdb init --passphrase '<pp>' --so-pin SOPIN --user-pin USERPIN
+qrdb init --passphrase '<pp>' --so-pin-file so.pin --user-pin-file user.pin
 qrdb barrier init --barrier-strategy passphrase --passphrase '<pp>' \
-                  --so-pin SO123 --user-pin USR123
-qrdb barrier seal --so-pin SO123 -y
-qrdb barrier rekey --threshold 3 --so-pin SO123
-qrdb barrier recovery generate --threshold 3 --so-pin SO123
+                  --so-pin-file so.pin --user-pin-file user.pin
+qrdb barrier seal --so-pin-file so.pin -y
+qrdb barrier rekey --threshold 3 --so-pin-file so.pin
+qrdb barrier recovery generate --threshold 3 --so-pin-file so.pin
 ```
 
-`qrdb init` requires both `--so-pin` and `--user-pin`. **Dual control** on
-`qrdb barrier init` and `qrdb barrier init-shamir`: `--so-pin` requires
-`--user-pin` and vice versa. `qrdb barrier init` refuses any PIN with
+PINs never come from argv: each comes from a no-echo prompt, an owner-only
+file (`--so-pin-file`, `--user-pin-file`, mode 0600 or stricter; on Windows a
+DACL granting only you, SYSTEM and Administrators) or one line on
+stdin (`--so-pin-stdin`, `--user-pin-stdin`). `qrdb init` requires both PINs.
+**Dual control** on `qrdb barrier init` and `qrdb barrier init-shamir`: an SO
+PIN source requires a User PIN source and vice versa. `qrdb barrier init` refuses any PIN with
 `--barrier-strategy=none`.
 
 Minimum PIN length is **6 characters**, enforced server side before any backend

@@ -27,6 +27,7 @@ import (
 
 	backendraft "github.com/jeremyhahn/go-qrdb/pkg/backend/raft"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/server/internal/shardstart"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
 
@@ -91,6 +92,13 @@ type ShardPauser struct {
 	// paused maps each replica this pauser paused to the volume tenant
 	// owning its host, "" for the node's own host.
 	paused map[pauseKey]string
+	// pauses counts the pauses ever taken; pending is the count of the
+	// pause no resume has undone yet, 0 once one has. An AbortPause
+	// carries the count its PauseShards returned and resumes only while it
+	// is still pending, so the abort of an older seal never undoes a newer
+	// pause. Both are guarded by mu.
+	pauses  uint64
+	pending uint64
 
 	// gate orders shard starts against a pause: a start holds it shared
 	// (beginStart), and a pause or resume exclusively while it flips sealed.
@@ -150,16 +158,23 @@ func (p *ShardPauser) SetTenants(shards *RaftBackendFactory, hosts *TenantHostRe
 // their log, apply or snapshot work is in flight. A shard that stopped
 // meanwhile has nothing to pause. If ctx ends first it returns ctx's error
 // and the shards stay paused. No shard starts from the pause until the
-// resume (beginStart). See service.ShardPauser.
-func (p *ShardPauser) PauseShards(ctx context.Context) error {
+// resume (beginStart). It returns the pause's number, which only this
+// pause's AbortPause may carry. See service.ShardPauser.
+func (p *ShardPauser) PauseShards(ctx context.Context) (uint64, error) {
 	if p == nil {
-		return nil
+		return 0, nil
 	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	// This pause supersedes any earlier one: an older seal's AbortPause,
+	// waiting on mu, finds its pause no longer pending and leaves this
+	// one alone. Taking the count and closing the start gate under mu
+	// keeps an abort from reopening the gate between the two.
+	p.pauses++
+	p.pending = p.pauses
 	// From here no shard starts, and every start already admitted has its
 	// shard on a host the listing below reads.
 	p.setSealed(true)
-	p.mu.Lock()
-	defer p.mu.Unlock()
 	// A proposal the pause catches already submitted is neither applied
 	// nor refused until the resume, so it would end at its caller's
 	// deadline as a propose timeout: refuse new proposals and wait for the
@@ -182,7 +197,7 @@ func (p *ShardPauser) PauseShards(ctx context.Context) error {
 	for err := range errs {
 		all = append(all, err)
 	}
-	return errors.Join(all...)
+	return p.pending, errors.Join(all...)
 }
 
 // targets lists every shard of the node's host and of each volume tenant's
@@ -269,9 +284,15 @@ func (p *ShardPauser) drainTimeout() time.Duration {
 // then lets shards start again. It runs inside the unseal, so it outlives a
 // caller that stops waiting.
 func (p *ShardPauser) resume(ctx context.Context) {
-	ctx = context.WithoutCancel(ctx)
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.resumeLocked(ctx)
+}
+
+// resumeLocked is resume with p.mu held.
+func (p *ShardPauser) resumeLocked(ctx context.Context) {
+	ctx = context.WithoutCancel(ctx)
+	p.pending = 0
 	defer p.setSealed(false)
 	defer p.reopenProposals()
 	if len(p.paused) == 0 {
@@ -285,6 +306,31 @@ func (p *ShardPauser) resume(ctx context.Context) {
 		}
 	}
 	clear(p.paused)
+}
+
+// AbortPause undoes a PauseShards whose seal did not leave the node barrier
+// sealed (the seal failed or was aborted): no unseal will follow to run
+// resume, so the proposal gate would stay closed and the shards paused for
+// good. It reopens the gate and resumes the paused shards now. It does
+// nothing while the node barrier is sealed: the unseal resumes then.
+//
+// pause is the number its PauseShards returned. It does nothing either once
+// that pause is no longer pending: a resume already undid it, or a newer
+// seal paused again and owns the shards now. The barrier is read under
+// p.mu, so no pause can slip in between the check and the resume.
+func (p *ShardPauser) AbortPause(ctx context.Context, pause uint64) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if pause == 0 || p.pending != pause {
+		return
+	}
+	if system := p.barriers.SystemBarrier(); system != nil && system.IsSealed() {
+		return
+	}
+	p.resumeLocked(ctx)
 }
 
 // beginStart admits a shard start, holding a pause off until done is called.
@@ -301,6 +347,22 @@ func (p *ShardPauser) beginStart() (done func(), err error) {
 		return nil, seal.ErrSealed
 	}
 	return p.gate.RUnlock, nil
+}
+
+// init hands lifecycle, which composes the admin service, the start gate of
+// a *ShardPauser through the server tree's internal shardstart seam, so an
+// admin shard start passes the same gate as the node's other shard starts
+// (refused with seal.ErrSealed once a pause has begun, holding a pause off
+// until done is called) without an exported start method on ShardPauser.
+// A nil *ShardPauser's gate admits every start, as it pauses nothing.
+func init() {
+	shardstart.Register(func(pauser any) (shardstart.Gate, bool) {
+		p, ok := pauser.(*ShardPauser)
+		if !ok {
+			return nil, false
+		}
+		return p.beginStart, true
+	})
 }
 
 // setSealed flips sealed once every admitted start has finished.

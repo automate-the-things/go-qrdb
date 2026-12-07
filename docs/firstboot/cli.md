@@ -13,8 +13,15 @@ default role set in a single transactional ceremony**.
 
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
-| `--so-pin` | string | — | **required** — Security Officer PIN (FIPS 140-3 / PCI-DSS v4 SO credential) |
-| `--user-pin` | string | — | **required** — User PIN (FIPS 140-3 / PCI-DSS v4 user credential) |
+| `--so-pin-file` | string | — | file holding the Security Officer PIN (FIPS 140-3 / PCI-DSS v4 SO credential); a regular file owned by the caller, mode 0600 or stricter (on Windows: owned by the caller, SYSTEM or Administrators, with a DACL that grants access only to the owner, SYSTEM and Administrators; a NULL DACL or any other allow entry is refused, fix with `icacls FILE /inheritance:r /grant:r "%USERNAME%:R"`), one trailing newline stripped |
+| `--so-pin-stdin` | bool | `false` | read the Security Officer PIN as one line from stdin |
+| `--user-pin-file` | string | — | file holding the User PIN (FIPS 140-3 / PCI-DSS v4 user credential); same file rules |
+| `--user-pin-stdin` | bool | `false` | read the User PIN as one line from stdin |
+
+Both PINs are **required**. Each comes from a no-echo terminal prompt by
+default, or from its `-file` or `-stdin` flag (mutually exclusive; at most one
+PIN per command on stdin). No PIN is ever taken from argv. Without a source and
+without a terminal, `qrdb init` fails: `PIN required: stdin is not a terminal`.
 | `--barrier-strategy` | string | `passphrase` | `none \| passphrase \| shamir \| pkcs11 \| tpm2 \| awskms \| gcpkms \| azurekv \| vault` |
 | `--passphrase` | string | — | the system barrier's secret — **required when `--barrier-strategy=passphrase`**, rejected otherwise |
 | `--shares` | int | — | total Shamir shares, at least 2 — required when `--barrier-strategy=shamir`, rejected otherwise |
@@ -29,7 +36,7 @@ default role set in a single transactional ceremony**.
 | `--admin-cert` | string | — | path to a PEM certificate the admin already holds; selects bring-your-own-certificate (mutually exclusive with `--admin-csr`/`--admin-generate`) |
 | `--admin-cert-pool` | string | — | PEM trust-anchor bundle `--admin-cert` and `--so-cert` must chain to; only valid with `--admin-cert` or `--so-cert` (so a CSR or generated admin can still present an SO certificate), and required unless the certificate was issued by this deployment's own CA |
 | `--admin-generate` | bool | `false` | selects the dev/test-only GENERATE path explicitly (mutually exclusive with `--admin-csr`/`--admin-cert`) |
-| `--so-username` | string | — | the system tenant's Security Officer, enrolled at first boot with only the `so` role and `--so-pin` as its PIN; needs exactly one of `--so-csr`/`--so-cert`. Optional in both postures |
+| `--so-username` | string | — | the system tenant's Security Officer, enrolled at first boot with only the `so` role and the Security Officer PIN as its PIN; needs exactly one of `--so-csr`/`--so-cert`. Optional in both postures |
 | `--so-csr` | string | — | path to a PEM CSR for the system SO, signed under the system tenant; its key must not be the admin's unless, in the standard posture, the SO is the admin (mutually exclusive with `--so-cert`) |
 | `--so-cert` | string | — | path to a PEM certificate the system SO already holds, naming the system tenant; verified against `--admin-cert-pool` or this deployment's own CA and refused without the client-auth profile (digital signature key usage, client authentication EKU); an `--admin-cert-pool` it chains to becomes system tenant trust anchors, loaded into runtime client trust before the SO is bound (mutually exclusive with `--so-csr`) |
 | `--so-chain` | string | — | path to PEM intermediates for `--so-cert`; only valid with `--so-cert` |
@@ -45,7 +52,7 @@ The hardware strategy names (`pkcs11`, `tpm2`, `awskms`, `gcpkms`, `azurekv`,
 must have been registered into this server's strategy registry at composition
 time — see [../barrier-seal/](../barrier-seal/architecture.md).
 
-**`--so-pin` and `--user-pin` are both required on every call, not an
+**The SO PIN and the User PIN are both required on every call, not an
 optional pair** -- this is the system barrier's dual control: `qrdb init`
 is the only way a fresh node's system barrier is ever brought up, and that
 same call demands both PINs, so one party holding only the SO PIN or only
@@ -59,7 +66,7 @@ set before it calls the server. Under strict separation the SO must be a
 different principal from the admin, by username and by key; in the standard
 posture `--so-username admin` names the admin as the SO, and only another SO
 holding the admin's key is refused. The ceremony refuses either case with
-`*ceremony.SystemSORejectedError` (400). The SO's PIN is `--so-pin`: the
+`*ceremony.SystemSORejectedError` (400). The SO's PIN is the Security Officer PIN: the
 ceremony keeps it only as its hash, and first boot commits that hash as the
 SO's PIN record. On success `qrdb init` prints the SO's certificate as
 `SOCertPEM`.
@@ -81,12 +88,11 @@ restart strict.
 
 ### Environment variables
 
-All Viper-bound, and equivalent to the flags:
+All Viper-bound, and equivalent to the flags. No PIN is read from the
+environment: the PINs come only from a no-echo prompt, a PIN file or stdin.
 
 | Variable | Flag |
 |---|---|
-| `QRDB_SO_PIN` | `--so-pin` |
-| `QRDB_USER_PIN` | `--user-pin` |
 | `QRDB_BARRIER_STRATEGY` | `--barrier-strategy` |
 | `QRDB_PASSPHRASE` | `--passphrase` |
 | `QRDB_SHARES` | `--shares` |
@@ -99,28 +105,28 @@ All Viper-bound, and equivalent to the flags:
 
 ```bash
 # Single admin, passphrase-strategy system barrier, admin key kept local
-qrdb init --so-pin SOPIN --user-pin USERPIN \
+qrdb init --so-pin-file so.pin --user-pin-file user.pin \
           --barrier-strategy passphrase --passphrase '<passphrase>' \
           --admin-csr admin.csr
 
 # Single admin, no encryption (--passphrase omitted; rejected if given)
-qrdb init --so-pin SOPIN --user-pin USERPIN --barrier-strategy none \
+qrdb init --so-pin-file so.pin --user-pin-file user.pin --barrier-strategy none \
           --admin-cert admin.pem --admin-cert-pool corp-ca.pem
 
 # M-of-N, 3 of 5, officers named up front -- the barrier stays sealed
 # until officers reconstruct it from their shares, so no --passphrase here
 qrdb init --barrier-strategy shamir --shares 5 --threshold 3 \
-          --so-pin SOPIN --user-pin USERPIN --admin-csr admin.csr \
+          --so-pin-file so.pin --user-pin-file user.pin --admin-csr admin.csr \
           --officers alice=alice.csr --officers bob=bob.csr \
           --officers carol=carol.csr
 
 # Strict separation of duties: name the system SO beside the admin
-qrdb init --so-pin SOPIN --user-pin USERPIN --barrier-strategy none \
+qrdb init --so-pin-file so.pin --user-pin-file user.pin --barrier-strategy none \
           --admin-csr admin.csr --so-username secofficer --so-csr so.csr
 
-# From the environment
-QRDB_SO_PIN=... QRDB_USER_PIN=... QRDB_PASSPHRASE=... \
-  qrdb init --barrier-strategy passphrase --admin-csr admin.csr
+# Passphrase from the environment, User PIN as one line on stdin
+QRDB_PASSPHRASE=... qrdb init --barrier-strategy passphrase --admin-csr admin.csr \
+  --so-pin-file so.pin --user-pin-stdin < user.pin
 ```
 
 **A Shamir request that names no share holder fails closed** with

@@ -103,7 +103,7 @@ run it. A `prefix` tenant's admin can log in straight away.
 
 **Name the tenant's Security Officer at create, if it has one.** The Security
 Officer (SO) is the tenant's governance principal, the only one who can make
-someone else an SO. Give `--so-username`, `--so-pin` and the SO's own CSR
+someone else an SO. Give `--so-username`, `--so-pin-file` and the SO's own CSR
 (`--so-csr`) or certificate (`--so-cert`). Under strict separation of duties
 (`auth.separation_of_duties: true`, always on in FIPS 140-3 mode) the SO must
 be a different person from the admin, with a different key; otherwise you may
@@ -112,11 +112,11 @@ name the admin as the SO, with the admin's username and CSR:
 ```bash
 qrdb tenant create --id acme --name "Acme Corp" \
      --admin-username alice --admin-csr alice/csr.pem \
-     --so-username sam --so-csr sam/csr.pem --so-pin "$SO_PIN" --out ./acme
+     --so-username sam --so-csr sam/csr.pem --so-pin-file "$SO_PIN_FILE" --out ./acme
 ```
 
 The SO PIN goes only over TLS, as the barrier's secrets do: on a connection
-without it, a Unix socket included, `tenant create` with `--so-pin` is
+without it, a Unix socket included, `tenant create` with `--so-pin-file` is
 refused before anything is sent, with an error saying the SO PIN "is sent only
 over TLS; this connection is not TLS". A redirect to an `http://` URL or to
 another host is refused too. A tenant created without an SO is sent as before.
@@ -255,7 +255,7 @@ intermediates), its CN must be the admin username, and it must name the new
 tenant. No tenant was created; fix it and retry with the same id.
 
 **`tenant create` refused the Security Officer.** The SO is all or nothing:
-`--so-username`, `--so-pin` and exactly one of `--so-csr` or `--so-cert`.
+`--so-username`, `--so-pin-file` and exactly one of `--so-csr` or `--so-cert`.
 Under strict separation of duties its username and its key must both differ
 from the admin's; otherwise they must both match the admin's or both differ. No tenant was created;
 fix it and retry with the same id.
@@ -297,6 +297,37 @@ message — no key was destroyed and no record was removed.
 drop the tenant's databases first, then delete the tenant. The error names
 them. Each database's own drop reclaims that database's data, which is what
 keeps the tenant's delete quick.
+
+**Users and roles are removed by the delete.** Do not delete a tenant's users
+or roles before deleting the tenant: `qrdb tenant delete` removes them itself,
+including the system-side index entries that route a user or role id to its
+tenant. Afterwards no user or role of the tenant is found by id, by name or by
+email, and a new tenant with the same name sees none of them. The delete's
+audit record (`tenant_deleted`) goes to the platform trail, written once
+when the delete completes, with the deleted tenant as its resource; it
+carries `tenant_id`, a `deletion_id`, `actor_tenant`, `users_removed` and
+`roles_removed`, counted before anything is removed, and the caller as its
+actor. A sealed tenant can be deleted without unsealing it: its store is not
+read, so the record carries `identities_not_counted: sealed` instead of the
+counts. Deleting one tenant from several places at once records one event in
+each audit trail; if one trail fails to take it, the delete reports an error and
+a re-run delivers it to that trail alone. A tenant deleted before this release
+kept its identity entries; deleting it again removes them. If removing
+them fails, the delete reports an error, records nothing, and a re-run
+completes it.
+
+**The tenant's credentials stop working the moment the delete returns.**
+`qrdb tenant delete` (and `DeleteTenant` in the SDK) revokes everything that
+authenticates as the tenant: its users' certificates, delegations, bearer
+tokens and API keys from an embedding application, and open SQL sessions. The
+next call with any of them, on REST, gRPC, Unix, QUIC, MCP, the SQL front ends
+or an embedded node, standalone or raft, is refused; there is no grace period
+and no cache to run out. A client certificate is refused at authentication
+(`invalid_cert: ... tenant "<id>" does not exist`), since its tenant no longer
+exists; any other identity of the tenant is refused with `tenant is not
+active: <id> (status deleted)`. An open PostgreSQL or MySQL connection of the tenant is refused or closed
+on its next statement. If revoking fails, the delete reports an error and a
+re-run completes it.
 
 **A tenant delete failed part-way.** Run it again. The teardown is idempotent
 and resumes; by the time anything can fail, the id is already retired, so

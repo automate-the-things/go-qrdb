@@ -26,8 +26,12 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/common/expfmt"
+
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 	quicraftconfig "github.com/jeremyhahn/go-quicraft/pkg/config"
+	quicraftsm "github.com/jeremyhahn/go-quicraft/pkg/sm"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/wiring"
@@ -51,6 +55,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/store"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/pkg/trustanchor"
+	"github.com/jeremyhahn/go-qrdb/pkg/util/metrics"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
 	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded"
@@ -235,13 +240,19 @@ func (b *EmbeddedServerBinding) StartEmbedded(cfg *EmbeddedConfig) error {
 	hub := watch.NewHub(server.WatchHubOptions(embeddedWatchConfig(cfg.Watch))...)
 
 	var svcHost service.AdminHost
+	// smFactory and shardCfg let the admin service start further shards
+	// (AdminService.StartShard) on a raft node. A standalone node leaves
+	// them unset: its LocalBackend refuses StartShard itself.
+	var smFactory quicraftsm.CreateFunc
+	var shardCfg quicraftconfig.Config
 
 	if cfg.RaftEnabled {
-		host, err := b.startRaftNode(cfg)
+		host, createFn, baseShardCfg, err := b.startRaftNode(cfg)
 		if err != nil {
 			hub.Close()
 			return &EmbeddedServerError{Op: "start", Err: err}
 		}
+		smFactory, shardCfg = createFn, baseShardCfg
 		svcHost = &hostAdapter{Host: host}
 		b.host = host
 	} else {
@@ -261,7 +272,7 @@ func (b *EmbeddedServerBinding) StartEmbedded(cfg *EmbeddedConfig) error {
 	// (defaulting to None / plaintext-at-rest when unset). It is
 	// initialized on a fresh data dir and unsealed on restart, so the
 	// persistent data-plane store decrypts cleanly across restarts.
-	embeddedBarrier, embeddedRegistry, embeddedCred, embeddedCeremonyDir, barrierErr :=
+	embeddedBarrier, embeddedRegistry, embeddedCred, embeddedCeremonyDir, embeddedPIN, barrierErr :=
 		initEmbeddedBarrier(dataDir, cfg.SealConfig, trail)
 	if barrierErr != nil {
 		b.logger.Warn("embedded: seal barrier unavailable, tenant/ceremony services disabled",
@@ -293,8 +304,21 @@ func (b *EmbeddedServerBinding) StartEmbedded(cfg *EmbeddedConfig) error {
 	// it must not also surface as lifecycle.BuildServices' "seal disabled"
 	// warning, which is reserved for an actual operator decision to run
 	// without a barrier at all (go-qrdb#550 review).
+	// A raft node's seal pauses every shard it hosts and refuses shard
+	// starts (the admin service's included) while sealed, as on qrdbd: a
+	// replica started behind the seal would run unpaused with the keys gone.
+	// A standalone node has no Raft shards and leaves it nil.
+	var sealPauser service.ShardPauser
+	if b.host != nil && cfg.RaftEnabled {
+		if p := server.NewShardPauser(b.host, embeddedRegistry, slog.Default()); p != nil {
+			sealPauser = p
+		}
+	}
 	svcNode, svcErr := lifecycle.BuildServices(context.Background(), lifecycle.Infra{
 		Host:                   svcHost,
+		ShardPauser:            sealPauser,
+		StateMachineFactory:    smFactory,
+		DefaultShardConfig:     shardCfg,
 		WatchHub:               hub,
 		DataDir:                dataDir,
 		DatabaseManager:        dbManager,
@@ -303,6 +327,7 @@ func (b *EmbeddedServerBinding) StartEmbedded(cfg *EmbeddedConfig) error {
 		BarrierRegistry:        embeddedRegistry,
 		CredentialCoreSvc:      embeddedCred,
 		CeremonyDataDir:        embeddedCeremonyDir,
+		PINBackend:             embeddedPIN,
 		AuditLogger:            trail,
 		CertKeyProviderFactory: b.certKeyProviderFactory,
 		TrustAnchors:           b.trustAnchors,
@@ -376,6 +401,13 @@ func (b *EmbeddedServerBinding) StartEmbedded(cfg *EmbeddedConfig) error {
 	if svcNode.Log != nil {
 		opts = append(opts, embedded.WithLogService(svcNode.Log))
 	}
+	// The node's PIN backend over the seal store, the one its ceremony
+	// service verifies against: the transport's SO-PIN-gated barrier verbs
+	// (recovery-key generation and deletion) check the operator's PIN
+	// against it, as the network transports do with server.WithPINBackend.
+	if embeddedPIN != nil {
+		opts = append(opts, embedded.WithPINBackend(embeddedPIN))
+	}
 
 	// The node's per-(tenant, database) service registry, which every
 	// network transport resolves requests through: without it the embedded
@@ -391,6 +423,12 @@ func (b *EmbeddedServerBinding) StartEmbedded(cfg *EmbeddedConfig) error {
 	opts = append(opts, embedded.WithCollectionService(svcNode.Collection))
 	if trail != nil {
 		opts = append(opts, embedded.WithAuditLogger(trail))
+	}
+	// The cluster-wide, per-tenant opt-in replicated audit logger the node
+	// builds, so the desktop's replicated-chain verification and replicated
+	// queries reach it; its own entitlement check gates each tenant.
+	if svcNode.ReplicatedAudit != nil {
+		opts = append(opts, embedded.WithReplicatedAuditLogger(svcNode.ReplicatedAudit))
 	}
 	// The seal store (named secrets sealed under the embedded barrier) is
 	// embedded-only (ruling 1234): no network transport serves its data, so
@@ -547,6 +585,30 @@ func (b *EmbeddedServerBinding) openEmbeddedAudit(cfg *EmbeddedConfig) (audit.Au
 		return nil, &EmbeddedAuditError{Path: filepath.Join(dataDir, rel), Err: err}
 	}
 	return trail, nil
+}
+
+// metricsText gathers the process's Prometheus registries, the pair a node
+// serves on /metrics (pkg/server metricsGatherer): the process registry and
+// the shared Raft registry. It returns them in the text exposition format.
+// It does not take b.mu: running is atomic and both registries are
+// process-wide and outlive the server, so a scrape never waits on a start or
+// stop and a scrape racing StopEmbedded returns either the text or the
+// not-running error. Unexported, so Wails binds no second metrics method.
+func (b *EmbeddedServerBinding) metricsText() (string, error) {
+	if !b.running.Load() {
+		return "", &EmbeddedServerError{Op: "metrics", Err: &NotRunningError{}}
+	}
+	families, err := prometheus.Gatherers{metrics.Registry(), database.SharedRaftMetrics().Registry}.Gather()
+	if err != nil {
+		return "", &EmbeddedServerError{Op: "metrics", Err: err}
+	}
+	var out strings.Builder
+	for _, mf := range families {
+		if _, err := expfmt.MetricFamilyToText(&out, mf); err != nil {
+			return "", &EmbeddedServerError{Op: "metrics", Err: err}
+		}
+	}
+	return out.String(), nil
 }
 
 // StopEmbedded shuts down the embedded host or local backend, cancels
@@ -837,18 +899,21 @@ func (b *EmbeddedServerBinding) createStorage(cfg *EmbeddedConfig, dataDir strin
 }
 
 // startRaftNode creates a single-node Raft host, starts a shard, and
-// waits for leader election to complete.
-func (b *EmbeddedServerBinding) startRaftNode(cfg *EmbeddedConfig) (*quicraft.Host, error) {
+// waits for leader election to complete. It also returns the state machine
+// factory and the base shard configuration the node's shard was started
+// with, which the admin service starts further shards with
+// (lifecycle.Infra.StateMachineFactory / DefaultShardConfig).
+func (b *EmbeddedServerBinding) startRaftNode(cfg *EmbeddedConfig) (*quicraft.Host, quicraftsm.CreateFunc, quicraftconfig.Config, error) {
 	// Resolve state machine type from the storage backend name.
 	smType := resolveStorageSM(cfg.StorageBackend)
 	createFn, err := statemachine.Resolve(smType)
 	if err != nil {
-		return nil, &SMResolveError{Name: smType, Err: err}
+		return nil, nil, quicraftconfig.Config{}, &SMResolveError{Name: smType, Err: err}
 	}
 
 	dataDir, err := b.resolveDataDir(cfg)
 	if err != nil {
-		return nil, err
+		return nil, nil, quicraftconfig.Config{}, err
 	}
 
 	// Determine shard and replica IDs.
@@ -874,14 +939,14 @@ func (b *EmbeddedServerBinding) startRaftNode(cfg *EmbeddedConfig) (*quicraft.Ho
 	// transport since all communication is in-process.
 	host, err := quicraft.NewHost(hostCfg, quicraft.WithoutTransport(), quicraft.WithoutEncryption())
 	if err != nil {
-		return nil, &HostCreateError{Err: err}
+		return nil, nil, quicraftconfig.Config{}, &HostCreateError{Err: err}
 	}
 
 	// Start the shard with a single-node initial member map.
 	members := map[uint64]string{replicaID: raftAddr}
 	if err := host.StartShard(members, false, createFn, shardCfg); err != nil {
 		_ = host.Close()
-		return nil, &ShardStartError{ShardID: shardID, Err: err}
+		return nil, nil, quicraftconfig.Config{}, &ShardStartError{ShardID: shardID, Err: err}
 	}
 
 	// Wait until the shard can serve a linearizable read before returning:
@@ -891,10 +956,10 @@ func (b *EmbeddedServerBinding) startRaftNode(cfg *EmbeddedConfig) (*quicraft.Ho
 	// shares (server.WaitForShardServing).
 	if err := server.WaitForShardServing(context.Background(), host, shardID); err != nil {
 		_ = host.Close()
-		return nil, &ShardStartError{ShardID: shardID, Err: err}
+		return nil, nil, quicraftconfig.Config{}, &ShardStartError{ShardID: shardID, Err: err}
 	}
 
-	return host, nil
+	return host, createFn, shardCfg, nil
 }
 
 // resolveDataDir determines and creates the data directory.

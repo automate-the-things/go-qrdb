@@ -5,6 +5,8 @@ x-int-image: &int-image "${QRDB_INT_IMAGE:?QRDB_INT_IMAGE is unset, run this sta
 x-scanner-pins: &scanner-pins
   GOLANGCI_LINT_VERSION:
   GOSEC_VERSION:
+  XTOOLS_VERSION:
+  XNET_VERSION:
   GOVULNCHECK_VERSION:
   TRIVY_VERSION:
   QRDB_BUILD_TAGS:
@@ -105,8 +107,9 @@ services:
           echo "Bootstrapping with qrdb init..."
           openssl ecparam -name prime256v1 -genkey -noout -out $$ADMIN/admin.key || fail "admin key"
           openssl req -new -key $$ADMIN/admin.key -subj "/CN=admin" -out $$ADMIN/admin.csr || fail "admin CSR"
+          (umask 077 && openssl rand -hex 16 > $$ADMIN/so.pin && openssl rand -hex 16 > $$ADMIN/user.pin) || fail "PIN files"
           $$QRDB --output json init \
-            --so-pin integration-so-pin --user-pin integration-user-pin \
+            --so-pin-file $$ADMIN/so.pin --user-pin-file $$ADMIN/user.pin \
             --barrier-strategy passphrase --passphrase integration-test-secret \
             --admin-csr $$ADMIN/admin.csr > $$ADMIN/init.json || fail "qrdb init: $$(cat $$ADMIN/init.json)"
           jq -er .admin_cert_pem $$ADMIN/init.json > $$ADMIN/admin.crt || fail "qrdb init returned no admin certificate"
@@ -206,8 +209,9 @@ services:
             HOLDERS="$$HOLDERS --officers so-$$n=$$OFFDIR/so-$$n.csr"
           done
           echo "Bootstrapping with qrdb init (2-of-3 Shamir)..."
+          (umask 077 && openssl rand -hex 16 > $$ADMIN/so.pin && openssl rand -hex 16 > $$ADMIN/user.pin) || fail "PIN files"
           $$QRDB --output json init \
-            --so-pin integration-so-pin --user-pin integration-user-pin \
+            --so-pin-file $$ADMIN/so.pin --user-pin-file $$ADMIN/user.pin \
             --barrier-strategy shamir --threshold 2 --shares 3 $$HOLDERS \
             --admin-csr $$ADMIN/admin.csr > $$ADMIN/init.json || fail "qrdb init: $$(cat $$ADMIN/init.json)"
           jq -er .admin_cert_pem $$ADMIN/init.json > $$ADMIN/admin.crt || fail "qrdb init returned no admin certificate"

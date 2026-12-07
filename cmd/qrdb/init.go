@@ -69,8 +69,8 @@ var barrierStrategiesNeedingPassphrase = map[string]struct{}{
 
 // initFlags holds the canonical init flag set shared by all four binaries.
 type initFlags struct {
-	soPin           string
-	userPin         string
+	soPin           pinInput
+	userPin         pinInput
 	barrierStrategy string
 	passphrase      string
 	shares          int
@@ -120,8 +120,6 @@ cannot be brought up any other way: ` + "`barrier init`" + ` refuses it and
 names this command instead.
 
 Canonical environment variables (Viper-bound):
-  QRDB_SO_PIN              equivalent to --so-pin
-  QRDB_USER_PIN            equivalent to --user-pin
   QRDB_BARRIER_STRATEGY    equivalent to --barrier-strategy
   QRDB_PASSPHRASE          equivalent to --passphrase
   QRDB_SHARES              equivalent to --shares
@@ -131,7 +129,7 @@ Canonical environment variables (Viper-bound):
   QRDB_SO_USERNAME         equivalent to --so-username
 
 --so-username with --so-csr or --so-cert names the system tenant's Security
-Officer, enrolled at first boot with only the so role and --so-pin as its
+Officer, enrolled at first boot with only the so role and the SO PIN as its
 PIN. The SO is optional in both separation-of-duties postures: a server
 without one starts, and refuses the SO-exclusive operations.
 
@@ -160,23 +158,31 @@ machine), --admin-cert (bring-your-own-certificate, nothing is issued), or
 and returns the private key below exactly once). Exactly one is required;
 there is no credential-less default.
 
+The SO PIN and user PIN are both required and never come from argv or the
+environment: on a terminal each is prompted for without echo; otherwise pass
+--so-pin-file/--user-pin-file PATH (a regular file owned by you, mode 0600 or
+stricter -- on Windows a DACL granting only you, SYSTEM and Administrators;
+one trailing newline stripped) or --so-pin-stdin/--user-pin-stdin
+(one line; at most one PIN per command). With no source and no terminal the
+command fails (PINSourceMissingError) instead of waiting on a prompt.
+
 Examples:
-  qrdb init --barrier-strategy none --so-pin SOPIN --user-pin USERPIN
+  qrdb init --barrier-strategy none --so-pin-file so.pin --user-pin-file user.pin
   qrdb init --barrier-strategy passphrase --passphrase '<passphrase>' \
-            --so-pin SOPIN --user-pin USERPIN
+            --so-pin-file so.pin --user-pin-file user.pin
   qrdb init --barrier-strategy shamir --shares 5 --threshold 3 \
-            --so-pin SOPIN --user-pin USERPIN \
+            --so-pin-file so.pin --user-pin-file user.pin \
             --officers alice=alice.csr --officers bob=bob.csr \
             --custodians carol=carol.csr --custodians dave=dave.csr \
             --custodians erin=erin.csr
   qrdb init --barrier-strategy shamir --shares 5 --threshold 3 \
-            --so-pin SOPIN --user-pin USERPIN \
+            --so-pin-file so.pin --user-pin-file user.pin \
             --officers-file officers.json
-  qrdb init --barrier-strategy none --so-pin SOPIN --user-pin USERPIN \
+  qrdb init --barrier-strategy none --so-pin-file so.pin --user-pin-file user.pin \
             --admin-csr admin.csr
-  qrdb init --barrier-strategy none --so-pin SOPIN --user-pin USERPIN \
+  qrdb init --barrier-strategy none --so-pin-file so.pin --user-pin-file user.pin \
             --admin-csr admin.csr --so-username secofficer --so-csr so.csr
-  QRDB_SO_PIN=... QRDB_USER_PIN=... qrdb init --barrier-strategy none --admin-generate`,
+  qrdb init --barrier-strategy none --admin-generate   # prompts for both PINs`,
 		Args: cobra.NoArgs,
 		PreRunE: func(cmd *cobra.Command, _ []string) error {
 			return resolveAndValidateInitFlags(cmd, f, "QRDB")
@@ -194,10 +200,8 @@ Examples:
 // command. The flag set is identical across qrdb, xkmsd, quicbaasd and
 // platformctl.
 func registerInitFlags(cmd *cobra.Command, f *initFlags) {
-	cmd.Flags().StringVar(&f.soPin, "so-pin", "",
-		"Security Officer PIN (required, FIPS 140-3 / PCI-DSS v4 SO credential)")
-	cmd.Flags().StringVar(&f.userPin, "user-pin", "",
-		"User PIN (required, FIPS 140-3 / PCI-DSS v4 user credential)")
+	bindPINInput(cmd, &f.soPin, "so-pin", PINNameSO)
+	bindPINInput(cmd, &f.userPin, "user-pin", PINNameUser)
 	cmd.Flags().StringVar(&f.barrierStrategy, "barrier-strategy", "passphrase",
 		"Barrier sealing strategy: passphrase | shamir | pkcs11 | tpm2 | awskms | gcpkms | azurekv | vault")
 	cmd.Flags().StringVar(&f.passphrase, "passphrase", "",
@@ -227,7 +231,7 @@ func registerInitFlags(cmd *cobra.Command, f *initFlags) {
 	cmd.Flags().BoolVar(&f.adminGenerate, "admin-generate", false,
 		"Generate the bootstrap admin's key pair and certificate in-process, returning the private key exactly once. Mutually exclusive with --admin-csr/--admin-cert. NOT suitable for production (dev/test/evaluation ONLY). Exactly one of --admin-csr, --admin-cert or --admin-generate is required.")
 	cmd.Flags().StringVar(&f.soUsername, "so-username", "",
-		"Username of the system tenant's Security Officer, enrolled at first boot with only the so role; its PIN is --so-pin. Needs exactly one of --so-csr and --so-cert. Optional in both separation-of-duties postures: without an SO a strict node refuses only the SO-exclusive operations, and a standard node lets its admin perform them.")
+		"Username of the system tenant's Security Officer, enrolled at first boot with only the so role; its PIN is the SO PIN (prompt, --so-pin-file or --so-pin-stdin). Needs exactly one of --so-csr and --so-cert. Optional in both separation-of-duties postures: without an SO a strict node refuses only the SO-exclusive operations, and a standard node lets its admin perform them.")
 	cmd.Flags().StringVar(&f.soCSR, "so-csr", "",
 		"Path to a PEM-encoded CSR for the system SO's certificate, signed under the system tenant. Its key must not be the admin's. Mutually exclusive with --so-cert.")
 	cmd.Flags().StringVar(&f.soCert, "so-cert", "",
@@ -245,8 +249,6 @@ func resolveAndValidateInitFlags(cmd *cobra.Command, f *initFlags, envPrefix str
 	v.AutomaticEnv()
 
 	bindings := map[string]string{
-		"so-pin":           "SO_PIN",
-		"user-pin":         "USER_PIN",
 		"barrier-strategy": "BARRIER_STRATEGY",
 		"passphrase":       "PASSPHRASE",
 		"shares":           "SHARES",
@@ -266,11 +268,8 @@ func resolveAndValidateInitFlags(cmd *cobra.Command, f *initFlags, envPrefix str
 		}
 	}
 
-	if f.soPin == "" {
-		return &MissingArgError{Arg: "--so-pin"}
-	}
-	if f.userPin == "" {
-		return &MissingArgError{Arg: "--user-pin"}
+	if err := checkPINStdin(&f.soPin, &f.userPin); err != nil {
+		return err
 	}
 	if _, ok := validBarrierStrategies[f.barrierStrategy]; !ok {
 		return &InvalidArgError{
@@ -443,9 +442,19 @@ func runInit(cmd *cobra.Command, f *initFlags) error {
 	// sent (go-qrdb#560 review item 7, follow-up).
 	secretBytes := []byte(f.passphrase)
 	defer secure.Wipe(secretBytes)
+	soPin, err := readPIN(cmd, &f.soPin, pinRequired)
+	if err != nil {
+		return err
+	}
+	defer soPin.Wipe()
+	userPin, err := readPIN(cmd, &f.userPin, pinRequired)
+	if err != nil {
+		return err
+	}
+	defer userPin.Wipe()
 	req := &transport.CeremonyInitializeRequest{
-		SOPin:                  transport.Secret(f.soPin),
-		UserPin:                transport.Secret(f.userPin),
+		SOPin:                  soPin,
+		UserPin:                userPin,
 		Threshold:              f.threshold,
 		Policy:                 f.policy,
 		CredentialSealStrategy: f.barrierStrategy,

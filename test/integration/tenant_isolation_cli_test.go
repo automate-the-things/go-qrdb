@@ -147,7 +147,7 @@ func createTenantWithAdminCert(t *testing.T, node *multiProtoNode, proto multiPr
 		// tenant on a node under FIPS 140-3, which runs separation of
 		// duties strict, keeps an SO for the SO-exclusive operations.
 		soCSR := tenantSOCSR(t, node, proto, id+"-so")
-		args = append(args, "--so-username", id+"-so", "--so-csr", filepath.Join(soCSR, "csr.pem"), "--so-pin", "so-pin-1234")
+		args = append(args, "--so-username", id+"-so", "--so-csr", filepath.Join(soCSR, "csr.pem"), "--so-pin-file", pinFile(t, "so-pin-1234"))
 		args = append(args, "--out", certDir)
 		certPath = filepath.Join(certDir, "admin-cert.pem")
 	}
@@ -625,16 +625,29 @@ func testCrossTenantIAMOverProtocol(t *testing.T, node *multiProtoNode, proto mu
 		t.Fatalf("[%s] tenant A admin listing roles with no --tenant-id must succeed (scoped to A): %v\noutput: %s", proto.name, err, out)
 	}
 
-	// Direction 3 (system is no longer cross-tenant authoritative): the
-	// SAME command tenant A's admin was refused is now ALSO refused for the
-	// system admin -- the ScopeSelf system-tenant lift was removed
-	// unconditionally (owner ruling, 2026-10-01: "strict tenant
-	// isolation"), so the system tenant is confined to its own tenant like
-	// any other, with no built-in cross-tenant IAM reach left. Nothing
-	// replaces it yet (tenant_identity:read/write is not wired to any
-	// transport), so this is a hard refusal, not a narrower one.
-	assertCrossTenantIAMForbidden(t, node, proto, node.cliArgsFor(proto), victimRole,
-		"roles", "list", "--tenant-id", tenantB)
+	// Direction 3 (#1768): the system admin holds roles/users :read:cross
+	// and :list:cross, so the SAME list tenant A's admin was refused, and the
+	// named gets, succeed for it and return tenant B's own role and user.
+	// The reach is read-only: a cross-tenant create stays refused.
+	sysConn := node.cliArgsFor(proto)
+	for _, read := range []struct {
+		want string
+		args []string
+	}{
+		{victimRole, []string{"roles", "list", "--tenant-id", tenantB}},
+		{victimRole, []string{"roles", "get-by-name", victimRole, "--tenant-id", tenantB}},
+		{"admin@" + tenantB + ".example.com", []string{"users", "list", "--tenant-id", tenantB}},
+	} {
+		out, err := runQRDB(t, node.cli, sysConn, read.args...)
+		if err != nil {
+			t.Fatalf("%s: system admin cross-tenant read %v refused: %v\n%s", proto, read.args, err, out)
+		}
+		if !strings.Contains(out, read.want) {
+			t.Fatalf("%s: system admin cross-tenant read %v: output lacks %q:\n%s", proto, read.args, read.want, out)
+		}
+	}
+	assertCrossTenantIAMForbidden(t, node, proto, sysConn, victimRole,
+		"roles", "create", "--name", "sys-intruder-role-"+suffix, "--permissions", "kv:get", "--tenant-id", tenantB)
 }
 
 // assertCrossTenantIAMForbidden runs an IAM CLI command as a non-system tenant
@@ -664,6 +677,176 @@ func assertCrossTenantIAMForbidden(t *testing.T, node *multiProtoNode, proto mul
 	if victimRole != "" && strings.Contains(out, victimRole) {
 		t.Fatalf("[%s] %v leaked foreign tenant record %q into the refused output: %s", proto.name, args, victimRole, out)
 	}
+}
+
+// crossReadPolicyYAML sets the node's cluster isolation floor.
+func crossReadPolicyYAML(policy string) string {
+	return "tenant:\n  isolation_policy: " + policy + "\n"
+}
+
+// TestTenantIsolation_CrossTenantIAMRead_PolicyAndRoles_StandaloneAndRaft
+// (#1768) drives the system admin's read-only roles/users :read:cross and
+// :list:cross end to end on a standalone node and on a raft node:
+//   - at the operator-access floor the system admin lists and gets another
+//     tenant's roles and users on every protocol, and reads a user by
+//     username and by email;
+//   - at the strict floor (every tenant strict) each of those reads is
+//     refused and nothing of the target tenant is returned;
+//   - at either floor the system tenant's auditor, SO, operator and user,
+//     none of which holds a :cross grant, are refused every read.
+func TestTenantIsolation_CrossTenantIAMRead_PolicyAndRoles_StandaloneAndRaft(t *testing.T) {
+	t.Parallel()
+	modes := []struct {
+		name  string
+		start func(t *testing.T, yaml string) *multiProtoNode
+	}{
+		{"standalone", func(t *testing.T, yaml string) *multiProtoNode {
+			n := startStandaloneModeNodeWithConfig(t, "pebble", yaml)
+			for _, proto := range multiProtocols {
+				waitForCLIProtoReady(t, n, proto, 60*time.Second)
+			}
+			return n
+		}},
+		{"raft", func(t *testing.T, yaml string) *multiProtoNode {
+			return startMultiProtocolNodeWithConfig(t, "", yaml)
+		}},
+	}
+	for _, mode := range modes {
+		for _, policy := range []string{"operator-access", "strict"} {
+			mode, policy := mode, policy
+			t.Run(mode.name+"/"+policy, func(t *testing.T) {
+				t.Parallel()
+				node := mode.start(t, crossReadPolicyYAML(policy))
+				testCrossTenantIAMReadUnderPolicy(t, node, policy == "strict")
+			})
+		}
+	}
+}
+
+func testCrossTenantIAMReadUnderPolicy(t *testing.T, node *multiProtoNode, strict bool) {
+	t.Helper()
+	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
+	target := "xr-" + suffix
+	createTenant(t, node, multiProtocols[0], target, "Cross Read Target", "prefix", false)
+	victimRole := "xr-victim-" + suffix
+	provisionTenantIdentity(t, node, target, victimRole, iamPermissions)
+	victimEmail := "admin@" + target + ".example.com"
+
+	sysClient := mtlsHTTPClientFromFiles(t, node.ca, node.clientCert, node.clientKey, 15*time.Second)
+	holders := map[string]*qrdbdharness.KeyPair{}
+	for _, name := range []string{role.RoleNameAuditor, role.RoleNameSO, role.RoleNameOperator, role.RoleNameUser} {
+		holders[name] = provisionSystemRoleHolder(t, node, sysClient, name, suffix)
+	}
+
+	for _, proto := range multiProtocols {
+		sysConn := node.cliArgsFor(proto)
+		reads := []struct {
+			want string
+			args []string
+		}{
+			{victimRole, []string{"roles", "list", "--tenant-id", target}},
+			{victimRole, []string{"roles", "get-by-name", victimRole, "--tenant-id", target}},
+			{victimEmail, []string{"users", "list", "--tenant-id", target}},
+		}
+		for _, read := range reads {
+			if strict {
+				out, err := runQRDB(t, node.cli, sysConn, read.args...)
+				if err == nil {
+					t.Fatalf("[%s] system admin read %v of a strict tenant admitted: %s", proto.name, read.args, out)
+				}
+				if !strings.Contains(out, "isolation policy is strict") {
+					t.Fatalf("[%s] system admin read %v must be refused for the strict policy, got: %s", proto.name, read.args, out)
+				}
+				if strings.Contains(out, victimRole) || strings.Contains(out, victimEmail) {
+					t.Fatalf("[%s] refused read %v leaked the strict tenant's records: %s", proto.name, read.args, out)
+				}
+				continue
+			}
+			out, err := runQRDB(t, node.cli, sysConn, read.args...)
+			if err != nil {
+				t.Fatalf("[%s] system admin read %v of an operator-access tenant refused: %v\n%s", proto.name, read.args, err, out)
+			}
+			if !strings.Contains(out, read.want) {
+				t.Fatalf("[%s] system admin read %v: output lacks %q:\n%s", proto.name, read.args, read.want, out)
+			}
+		}
+		for name, kp := range holders {
+			conn := tenantCLIArgsForProto(node, proto, kp.CertPath, kp.KeyPath)
+			for _, read := range reads {
+				out, err := runQRDB(t, node.cli, conn, read.args...)
+				if err == nil {
+					t.Fatalf("[%s] system %s read %v of another tenant admitted: %s", proto.name, name, read.args, out)
+				}
+				if strings.Contains(out, victimRole) || strings.Contains(out, victimEmail) {
+					t.Fatalf("[%s] system %s read %v leaked the target's records: %s", proto.name, name, read.args, out)
+				}
+			}
+		}
+	}
+
+	// A user by username and by email: neither has a CLI command, so the
+	// REST routes are driven directly.
+	byUsername := fmt.Sprintf("https://127.0.0.1:%d/users/by-username/admin?tenantID=%s", node.restPort, target)
+	lookupURL := fmt.Sprintf("https://127.0.0.1:%d/users/lookup", node.restPort)
+	lookupBody := map[string]string{"email": victimEmail, "tenant_id": target}
+	assertUserRead := func(who string, body []byte, status int, admitted bool) {
+		t.Helper()
+		if admitted {
+			if status != http.StatusOK || !strings.Contains(string(body), victimEmail) {
+				t.Fatalf("%s: read of the target's user: status %d, body %s", who, status, body)
+			}
+			return
+		}
+		if status != http.StatusForbidden && status != http.StatusUnauthorized {
+			t.Fatalf("%s: read of the target's user: status %d, want refused; body %s", who, status, body)
+		}
+		if strings.Contains(string(body), victimEmail) {
+			t.Fatalf("%s: refused read leaked the target's user: %s", who, body)
+		}
+	}
+	body, status := iraftAPIGet(t, sysClient, byUsername)
+	assertUserRead("system admin by username", body, status, !strict)
+	body, status = iraftAPIPost(t, sysClient, lookupURL, lookupBody)
+	assertUserRead("system admin by email", body, status, !strict)
+	for name, kp := range holders {
+		client := mtlsHTTPClientFromFiles(t, node.ca, kp.CertPath, kp.KeyPath, 15*time.Second)
+		body, status = iraftAPIGet(t, client, byUsername)
+		assertUserRead("system "+name+" by username", body, status, false)
+		body, status = iraftAPIPost(t, client, lookupURL, lookupBody)
+		assertUserRead("system "+name+" by email", body, status, false)
+	}
+}
+
+// provisionSystemRoleHolder seats a system-tenant user holding the named
+// built-in system role (the SO also keeps the user role it was seated with),
+// bound to a fresh client certificate. None of them holds a :cross grant.
+func provisionSystemRoleHolder(t *testing.T, node *multiProtoNode, sysClient *http.Client, roleName, suffix string) *qrdbdharness.KeyPair {
+	t.Helper()
+	username := "xr-" + roleName + "-" + suffix
+	kp := node.ca.issue(t, t.TempDir(), qrdbdharness.WithSubject(username, "system"))
+	// No certificate binds to an SO holder, so the SO is seated as a user
+	// first and given the SO role once its certificate is bound, as
+	// seatTenantProvisioner does.
+	initial := roleName
+	if roleName == role.RoleNameSO {
+		initial = role.RoleNameUser
+	}
+	id := createBoundUser(t, sysClient, node.restPort, map[string]any{
+		"username":  username,
+		"email":     username + "@system.example.com",
+		"tenant_id": "system",
+		"role_ids":  []string{role.SystemRoleID("system", initial)},
+	}, kp.CertPath)
+	if roleName == role.RoleNameSO {
+		body, status := iraftAPIPost(t, sysClient,
+			fmt.Sprintf("https://127.0.0.1:%d/roles/assign", node.restPort),
+			map[string]any{"user_id": strconv.FormatUint(id, 10), "role_id": role.SystemRoleID("system", role.RoleNameSO)},
+		)
+		if status != http.StatusOK {
+			t.Fatalf("provisionSystemRoleHolder: assign SO to %s: status %d, body: %s", username, status, body)
+		}
+	}
+	return kp
 }
 
 // TestTenantIsolation_SealedBarrierTenantIAM_FailsClosed_PerProtocol proves
@@ -883,7 +1066,7 @@ func TestTenantIsolation_SystemSealed_BlocksTenantData_PerProtocol(t *testing.T)
 
 	// Seal the SYSTEM barrier as the system admin identity.
 	sysConn := node.cliArgsFor(setupProto)
-	if out, err := runQRDB(t, node.cli, sysConn, "barrier", "seal", "-y", "--so-pin", harnessSOPIN); err != nil {
+	if out, err := runQRDB(t, node.cli, sysConn, "barrier", "seal", "-y", "--so-pin-file", pinFile(t, harnessSOPIN)); err != nil {
 		t.Fatalf("barrier seal: %v\noutput: %s", err, out)
 	}
 

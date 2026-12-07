@@ -160,6 +160,10 @@ func parseOperator(op string) (FilterOp, int, error) {
 
 // buildFilter creates a filter from a parsed expression and arguments.
 func buildFilter(field string, op FilterOp, argCount int, args []interface{}) (*filter, error) {
+	// BETWEEN reads two arguments whatever argCount the caller passed.
+	if op == FilterBetween && argCount < 2 {
+		argCount = 2
+	}
 	if len(args) < argCount {
 		return nil, &ExpressionParseError{
 			Expr:   field + " " + op.String(),
@@ -178,7 +182,7 @@ func buildFilter(field string, op FilterOp, argCount int, args []interface{}) (*
 		f.values = flattenInArg(args[0])
 	case FilterBetween:
 		f.value = args[0]
-		f.end = args[1]
+		f.end = args[1] // #nosec G602 -- len(args) >= 2 for BETWEEN is checked above
 	default:
 		f.value = args[0]
 	}

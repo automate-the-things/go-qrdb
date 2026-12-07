@@ -188,7 +188,7 @@ func TestInitCmd_ShamirWithOfficers_Success(t *testing.T) {
 	root := newTestRootCmdInitOfficers(svc)
 
 	out, err := executeCommand(root, "init",
-		"--so-pin", "sopin", "--user-pin", "userpin",
+		"--so-pin-file", testPINFile(t, "sopin"), "--user-pin-file", testPINFile(t, "userpin"),
 		"--barrier-strategy", "shamir", "--shares", "2", "--threshold", "2",
 		"--admin-generate",
 		"--officers", "alice="+alicePath,
@@ -238,7 +238,7 @@ func TestInitCmd_SOCertPoolWithoutAdminCert(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			svc := &capturingCeremonyService{}
 			root := newTestRootCmdInitOfficers(svc)
-			args := append([]string{"init", "--so-pin", "sopin", "--user-pin", "userpin", "--passphrase", "test-passphrase"}, admin...)
+			args := append([]string{"init", "--so-pin-file", testPINFile(t, "sopin"), "--user-pin-file", testPINFile(t, "userpin"), "--passphrase", "test-passphrase"}, admin...)
 			args = append(args, "--so-username", "officer", "--so-cert", soPath, "--admin-cert-pool", poolPath)
 			out, err := executeCommand(root, args...)
 			if err != nil {
@@ -265,7 +265,7 @@ func TestInitCmd_AdminCertPoolWithoutPresentedCertRefused(t *testing.T) {
 	poolPath := writeOfficerTempFile(t, "roots.pem", []byte("SO-POOL-PEM"))
 	svc := &capturingCeremonyService{}
 	root := newTestRootCmdInitOfficers(svc)
-	_, err := executeCommand(root, "init", "--so-pin", "sopin", "--user-pin", "userpin", "--passphrase", "test-passphrase",
+	_, err := executeCommand(root, "init", "--so-pin-file", testPINFile(t, "sopin"), "--user-pin-file", testPINFile(t, "userpin"), "--passphrase", "test-passphrase",
 		"--admin-csr", csrPath, "--so-username", "officer", "--so-csr", soCSRPath, "--admin-cert-pool", poolPath)
 	var invalid *InvalidArgError
 	if !errors.As(err, &invalid) || invalid.Arg != "--admin-cert-pool" {
@@ -286,7 +286,7 @@ func TestInitCmd_CustodiansFlagMalformed_LocalError(t *testing.T) {
 	// itself); "none" needs no passphrase, so this reaches --custodians
 	// parsing rather than failing earlier on the now-missing --passphrase.
 	_, err := executeCommand(root, "init",
-		"--so-pin", "sopin", "--user-pin", "userpin",
+		"--so-pin-file", testPINFile(t, "sopin"), "--user-pin-file", testPINFile(t, "userpin"),
 		"--barrier-strategy", "none",
 		"--admin-generate",
 		"--custodians", "not-a-valid-entry",
@@ -311,7 +311,7 @@ func TestInitCmd_SharesMustMatchHolders(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			svc := &capturingCeremonyService{}
 			root := newTestRootCmdInitOfficers(svc)
-			args := []string{"init", "--so-pin", "sopin", "--user-pin", "userpin",
+			args := []string{"init", "--so-pin-file", testPINFile(t, "sopin"), "--user-pin-file", testPINFile(t, "userpin"),
 				"--barrier-strategy", "shamir", "--shares", shares, "--threshold", "2",
 				"--admin-generate",
 				"--officers", "alice=" + alicePath, "--custodians", "bob=" + bobPath}
@@ -341,7 +341,7 @@ func TestInitCmd_OfficersFlagMalformed_LocalError(t *testing.T) {
 	// --officers parsing rather than failing earlier on the now-required
 	// --passphrase for the default "passphrase" strategy.
 	_, err := executeCommand(root, "init",
-		"--so-pin", "sopin", "--user-pin", "userpin",
+		"--so-pin-file", testPINFile(t, "sopin"), "--user-pin-file", testPINFile(t, "userpin"),
 		"--barrier-strategy", "none",
 		"--admin-generate",
 		"--officers", "not-a-valid-entry",
@@ -365,7 +365,7 @@ func TestInitCmd_NoOfficers_ServiceRejects(t *testing.T) {
 	root := newTestRootCmdInitOfficers(svc)
 
 	_, err := executeCommand(root, "init",
-		"--so-pin", "sopin", "--user-pin", "userpin",
+		"--so-pin-file", testPINFile(t, "sopin"), "--user-pin-file", testPINFile(t, "userpin"),
 		"--barrier-strategy", "shamir", "--shares", "3", "--threshold", "2",
 		"--admin-generate",
 	)

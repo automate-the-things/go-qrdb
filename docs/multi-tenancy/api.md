@@ -640,7 +640,8 @@ statement for the signing tool) and `qrdb tenant barrier-init-complete`
 **Not granted:**
 - a system-tenant identity holds no `ScopeSelf` permission over another
   tenant; `tenants:read:cross` and `tenants:delete:cross` are the cross-tenant
-  grants;
+  grants, and `roles:read:cross`, `roles:list:cross`, `users:read:cross` and
+  `users:list:cross` the read-only cross-tenant view of roles and users;
 - an audit query's `tenant_id` filter is confined to the caller's own tenant;
 - barrier init by "a certificate naming the tenant": only the onboarded
   admin's certificate may init.

@@ -163,7 +163,7 @@ func TestNewShardPauser_NilPartsPauseNothing(t *testing.T) {
 		t.Fatalf("newShardPauser(nil registry) = %v, want nil", p)
 	}
 	var p *ShardPauser
-	if err := p.PauseShards(context.Background()); err != nil {
+	if _, err := p.PauseShards(context.Background()); err != nil {
 		t.Fatalf("nil PauseShards = %v", err)
 	}
 	p.SetTenants(nil, nil)
@@ -268,7 +268,7 @@ func TestShardPauser_JoinsPauseFailuresAndIgnoresStoppedShards(t *testing.T) {
 	}
 	p := newShardPauser(node, reg, nil)
 
-	err := p.PauseShards(context.Background())
+	_, err := p.PauseShards(context.Background())
 	if !errors.Is(err, broken) {
 		t.Fatalf("PauseShards = %v, want %v", err, broken)
 	}
@@ -378,7 +378,7 @@ func TestShardPauser_NoVolumeTenantHostStartsAfterThePause(t *testing.T) {
 	p.SetTenants(nil, hosts)
 	ctx := context.Background()
 
-	if err := p.PauseShards(ctx); err != nil {
+	if _, err := p.PauseShards(ctx); err != nil {
 		t.Fatalf("PauseShards: %v", err)
 	}
 	if _, err := hosts.Services(ctx, "vt"); !errors.Is(err, seal.ErrSealed) {
@@ -406,7 +406,7 @@ func TestShardPauser_NoRaftTenantShardStartsAfterThePause(t *testing.T) {
 	p.SetTenants(f, nil)
 	ctx := context.Background()
 
-	if err := p.PauseShards(ctx); err != nil {
+	if _, err := p.PauseShards(ctx); err != nil {
 		t.Fatalf("PauseShards: %v", err)
 	}
 	if _, err := f.Services(ctx, "rt", "app"); !errors.Is(err, seal.ErrSealed) {
@@ -463,7 +463,10 @@ func TestShardPauser_PauseWaitsForAnAdmittedStart(t *testing.T) {
 	}
 
 	paused := make(chan error, 1)
-	go func() { paused <- p.PauseShards(context.Background()) }()
+	go func() {
+		_, err := p.PauseShards(context.Background())
+		paused <- err
+	}()
 	select {
 	case err := <-paused:
 		t.Fatalf("PauseShards returned with a start in progress: %v", err)
@@ -738,6 +741,173 @@ func TestShardPauser_SealWaitsForASubmittedProposal(t *testing.T) {
 	c.WaitReadable(t, shardID, host)
 	if err := writeOnceLeaderElected(t, write); err != nil {
 		t.Fatalf("write after the unseal: %v", err)
+	}
+}
+
+// TestShardPauser_ASealThatDoesNotSealResumesTheShards: a whole-node seal
+// that pauses the shards but leaves the node barrier unsealed has no unseal
+// to resume them, so it must resume them itself.
+func TestShardPauser_ASealThatDoesNotSealResumesTheShards(t *testing.T) {
+	reg := newEnforcerRegistry(t)
+	node := &fakeShardHost{shards: []uint64{shard.ShardKV, 7}}
+	p := newShardPauser(node, reg, nil)
+
+	// No barrier given: the pause runs, the node barrier stays unsealed.
+	if err := service.SealWholeNode(context.Background(), p, nil, nil, nil); err != nil {
+		t.Fatalf("SealWholeNode: %v", err)
+	}
+	if reg.SystemBarrier().IsSealed() {
+		t.Fatal("the node barrier sealed with no barrier given to the seal")
+	}
+	if got, want := node.sortedPaused(), []uint64{shard.ShardKV, 7}; !slices.Equal(got, want) {
+		t.Fatalf("paused %v, want %v", got, want)
+	}
+	if got, want := node.sortedResumed(), []uint64{shard.ShardKV, 7}; !slices.Equal(got, want) {
+		t.Fatalf("resumed %v after a seal that left the node unsealed, want %v: no unseal will "+
+			"ever resume them", got, want)
+	}
+	done, err := p.beginStart()
+	if err != nil {
+		t.Fatalf("a shard start is refused after a seal that left the node unsealed: %v", err)
+	}
+	done()
+
+	// A seal that does seal still leaves the shards to the unseal.
+	sealNode(t, p, reg)
+	if got := node.sortedResumed(); len(got) != 2 {
+		t.Fatalf("a shard resumed while the node is sealed: %v", got)
+	}
+	unsealNode(t, reg)
+	if got := node.sortedResumed(); len(got) != 4 {
+		t.Fatalf("the unseal resumed %v, want both shards again", got)
+	}
+}
+
+// TestShardPauser_ASealThatDoesNotSealReopensTheProposalGate: the drain
+// closes the host's proposal gate; a seal that leaves the node barrier
+// unsealed must reopen it, or every later write is refused as sealing.
+func TestShardPauser_ASealThatDoesNotSealReopensTheProposalGate(t *testing.T) {
+	c := raftharness.NewCluster(t, 1)
+	host := c.Hosts[0]
+	reg := newEnforcerRegistry(t)
+	p := NewShardPauser(host, reg, nil)
+	adapter := backendraft.New(host)
+	shardID := uint64(shard.ShardKV)
+	c.WaitReadable(t, shardID, host)
+
+	if err := service.SealWholeNode(context.Background(), p, nil, nil, nil); err != nil {
+		t.Fatalf("SealWholeNode: %v", err)
+	}
+	c.WaitReadable(t, shardID, host)
+	ctx, cancel := context.WithTimeout(context.Background(), raftharness.Bound)
+	defer cancel()
+	if _, err := adapter.SyncPropose(ctx, shardID, []byte("put")); err != nil {
+		t.Fatalf("write after a seal that left the node unsealed: %v", err)
+	}
+}
+
+// TestShardPauser_AnOlderAbortLeavesANewerPausePaused orders two seals and an
+// unseal by hand (#1851): seal A pauses and seals, an unseal completes and
+// resumes, seal B pauses and has not yet wiped its keys, and only then does A
+// find the node barrier unsealed and abort its pause. A's abort names A's
+// pause, which is no longer pending: B's shards stay paused and no shard
+// starts.
+func TestShardPauser_AnOlderAbortLeavesANewerPausePaused(t *testing.T) {
+	reg := newEnforcerRegistry(t)
+	node := &fakeShardHost{shards: []uint64{shard.ShardKV, 7}}
+	p := newShardPauser(node, reg, nil)
+	ctx := context.Background()
+
+	pauseA, err := p.PauseShards(ctx)
+	if err != nil {
+		t.Fatalf("seal A PauseShards: %v", err)
+	}
+	if err := reg.SealAll(); err != nil {
+		t.Fatalf("seal A SealAll: %v", err)
+	}
+	unsealNode(t, reg)
+	resumedByUnseal := len(node.sortedResumed())
+
+	pauseB, err := p.PauseShards(ctx)
+	if err != nil {
+		t.Fatalf("seal B PauseShards: %v", err)
+	}
+	if pauseB == pauseA {
+		t.Fatalf("seal B's pause has seal A's number %d", pauseA)
+	}
+
+	// Seal A now sees the node barrier unsealed and aborts its own pause.
+	p.AbortPause(ctx, pauseA)
+
+	if got := node.sortedResumed(); len(got) != resumedByUnseal {
+		t.Fatalf("seal A's abort resumed %v past the unseal's %d: seal B's shards run "+
+			"before B wipes its keys", got, resumedByUnseal)
+	}
+	if _, err := p.beginStart(); !errors.Is(err, seal.ErrSealed) {
+		t.Fatalf("beginStart after seal A's abort = %v, want %v: seal B's pause still holds",
+			err, seal.ErrSealed)
+	}
+
+	// Seal B's own abort still undoes seal B's pause.
+	p.AbortPause(ctx, pauseB)
+	if got := node.sortedResumed(); len(got) != resumedByUnseal+2 {
+		t.Fatalf("seal B's abort resumed %v, want both shards again", got)
+	}
+	done, err := p.beginStart()
+	if err != nil {
+		t.Fatalf("beginStart after seal B's abort: %v", err)
+	}
+	done()
+
+	// An abort whose pause a resume already undid is a no-op.
+	p.AbortPause(ctx, pauseB)
+	if got := node.sortedResumed(); len(got) != resumedByUnseal+2 {
+		t.Fatalf("a second abort of seal B's pause resumed again: %v", got)
+	}
+}
+
+// TestShardPauser_AnOlderAbortKeepsANewerPausesProposalGateClosed is
+// TestShardPauser_AnOlderAbortLeavesANewerPausePaused on a real host: after
+// seal A's late abort a proposal is still refused by seal B's closed gate.
+func TestShardPauser_AnOlderAbortKeepsANewerPausesProposalGateClosed(t *testing.T) {
+	c := raftharness.NewCluster(t, 1)
+	host := c.Hosts[0]
+	reg := newEnforcerRegistry(t)
+	p := NewShardPauser(host, reg, nil)
+	adapter := backendraft.New(host)
+	shardID := uint64(shard.ShardKV)
+	c.WaitReadable(t, shardID, host)
+	ctx := context.Background()
+
+	pauseA, err := p.PauseShards(ctx)
+	if err != nil {
+		t.Fatalf("seal A PauseShards: %v", err)
+	}
+	if err := reg.SealAll(); err != nil {
+		t.Fatalf("seal A SealAll: %v", err)
+	}
+	unsealNode(t, reg)
+	c.WaitReadable(t, shardID, host)
+	pauseB, err := p.PauseShards(ctx)
+	if err != nil {
+		t.Fatalf("seal B PauseShards: %v", err)
+	}
+	p.AbortPause(ctx, pauseA)
+
+	pctx, cancel := context.WithTimeout(ctx, raftharness.Bound)
+	defer cancel()
+	if _, err := adapter.SyncPropose(pctx, shardID, []byte("put")); !errors.Is(err, backendraft.ErrProposalsSealing) {
+		t.Fatalf("propose after seal A's abort = %v, want %v: seal B's gate reopened",
+			err, backendraft.ErrProposalsSealing)
+	}
+	if _, err := p.beginStart(); !errors.Is(err, seal.ErrSealed) {
+		t.Fatalf("beginStart after seal A's abort = %v, want %v", err, seal.ErrSealed)
+	}
+
+	p.AbortPause(ctx, pauseB)
+	c.WaitReadable(t, shardID, host)
+	if _, err := adapter.SyncPropose(pctx, shardID, []byte("put")); err != nil {
+		t.Fatalf("propose after seal B's abort: %v", err)
 	}
 }
 

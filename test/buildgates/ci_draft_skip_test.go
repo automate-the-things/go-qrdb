@@ -27,6 +27,7 @@ type draftSkipWorkflow struct {
 	} `yaml:"on"`
 	Jobs map[string]struct {
 		If    string `yaml:"if"`
+		Needs any    `yaml:"needs"`
 		Steps []struct {
 			Env map[string]any `yaml:"env"`
 			Run string         `yaml:"run"`
@@ -52,8 +53,32 @@ func loadDraftSkipWorkflow(t *testing.T) draftSkipWorkflow {
 }
 
 func TestCIDraftSkip_EveryJobButGateSkipsOnDraft(t *testing.T) {
-	for name, job := range loadDraftSkipWorkflow(t).Jobs {
+	wf := loadDraftSkipWorkflow(t)
+	for name, job := range wf.Jobs {
 		if name == draftSkipGateJob {
+			continue
+		}
+		if name == templateHarnessJob {
+			// ci-template v1.78 (DS-11253): template-harness-tests.py H0 pins
+			// this job's if: verbatim, so it cannot carry the clause. It needs
+			// preflight alone and its if: has no always() or other status
+			// function, so a draft's skipped preflight skips it too.
+			needs, _ := job.Needs.([]any)
+			if len(needs) != 1 || needs[0] != "preflight" || strings.Contains(job.If, "()") ||
+				!strings.Contains(wf.Jobs["preflight"].If, draftSkipCondition) {
+				t.Errorf("job %s: needs %v, if: %q; want needs [preflight] alone, no status function, and preflight's if: holding %q (ruling 214)",
+					name, job.Needs, job.If, draftSkipCondition)
+			}
+			continue
+		}
+		if name == failureIssueJob {
+			// ci-template v1.81: failure-issue runs only on a schedule run
+			// (the handbook template's if: carries no draft clause), so a
+			// pull_request run, draft or not, never runs it. Its if: is
+			// pinned verbatim, which holds the schedule-only term.
+			if job.If != failureIssueIf || !strings.Contains(job.If, "github.event_name == 'schedule'") {
+				t.Errorf("job %s: if: %q; want %q, schedule runs only (ci-template v1.81, ruling 214)", name, job.If, failureIssueIf)
+			}
 			continue
 		}
 		if !strings.Contains(job.If, draftSkipCondition) {

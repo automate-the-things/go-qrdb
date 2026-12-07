@@ -21,7 +21,7 @@ curl -k https://db.example.com/v1/config/initialized
 Simplest case, one administrator:
 
 ```bash
-qrdb init --so-pin SOPIN --user-pin USERPIN \
+qrdb init --so-pin-file so.pin --user-pin-file user.pin \
           --barrier-strategy passphrase --passphrase '<passphrase>' \
           --admin-csr admin.csr
 ```
@@ -53,13 +53,19 @@ For a production M-of-N setup, name the officers up front:
 
 ```bash
 qrdb init --barrier-strategy shamir --shares 5 --threshold 3 \
-          --so-pin SOPIN --user-pin USERPIN --admin-csr admin.csr \
+          --so-pin-file so.pin --user-pin-file user.pin --admin-csr admin.csr \
           --officers alice=alice.csr --officers bob=bob.csr \
           --officers carol=carol.csr
 ```
 
-You can supply the PINs, strategy, shares and names through the environment
-instead — `QRDB_SO_PIN`, `QRDB_USER_PIN`, `QRDB_BARRIER_STRATEGY`,
+The PINs never come from the command line or the environment: `qrdb init`
+prompts for them without echo, or reads them from an owner-only file
+(`--so-pin-file`, `--user-pin-file`, mode 0600 or stricter; on Windows a
+DACL granting only you, SYSTEM and Administrators, set with
+`icacls FILE /inheritance:r /grant:r "%USERNAME%:R"`) or one line on
+stdin (`--so-pin-stdin` or `--user-pin-stdin`, one PIN per command). You can
+supply the strategy, shares and names through the environment instead —
+`QRDB_BARRIER_STRATEGY`,
 `QRDB_PASSPHRASE`, `QRDB_SHARES`,
 `QRDB_THRESHOLD`, `QRDB_HOSTNAME`, `QRDB_SANS`.
 
@@ -140,7 +146,7 @@ roles or run the built-in role reconciles. The system admin can never hold the
 `so` role. Name that SO in the same `qrdb init` call:
 
 ```bash
-qrdb init --so-pin SOPIN --user-pin USERPIN --barrier-strategy none \
+qrdb init --so-pin-file so.pin --user-pin-file user.pin --barrier-strategy none \
           --admin-csr admin.csr --so-username secofficer --so-csr so.csr
 ```
 
@@ -152,7 +158,7 @@ When it chains to `--admin-cert-pool`, first boot stores that pool as system
 tenant trust anchors and refreshes the server's client trust before it binds
 the SO, so the SO can log in over mTLS. First boot creates the SO's account in
 the system tenant with only the `so` role, binds its certificate and records
-`--so-pin` as its PIN. Re-running first boot never creates a second SO. The SO is optional in both
+`--so-pin-file` as its PIN. Re-running first boot never creates a second SO. The SO is optional in both
 postures: a strict node booted without one starts and serves, and refuses
 only role create and the built-in role reconciles until an SO is enrolled.
 
@@ -309,7 +315,7 @@ not merely on whether you still hold the private key:
 - **The existing binding has expired (or never bound at all).** This is
   the SO-PIN-gated admin-credential reissue, reached through the same
   `qrdb init` command as the "awaiting" retry above (not a separate
-  recovery procedure): re-run it with your SO PIN (`--so-pin`) and a
+  recovery procedure): re-run it with your SO PIN (`--so-pin-file`) and a
   fresh `--admin-csr` or `--admin-cert`. It mints or adopts a fresh
   certificate and binds it to the admin account in the same step, without
   touching the barrier, the CA, or the SO/User PINs. On a node that is

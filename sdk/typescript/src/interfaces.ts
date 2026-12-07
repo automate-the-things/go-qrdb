@@ -13,6 +13,11 @@
 // limitations under the License.
 
 import type {
+    AddUserAuthFactorRequest,
+    AddUserAuthFactorResult,
+    RotateUserAuthFactorRequest,
+    UserAuthFactor,
+    UserAuthFactorList,
     // Admin / health
     HealthResponse,
     StatusResponse,
@@ -161,6 +166,7 @@ import type {
     DatabaseInfo,
     CreateDatabaseRequest,
     DatabaseProtocolConfig,
+    DatabaseEtcdProtocolInfo,
     DatabaseSQLConfig,
     DatabaseCompactionConfig,
     DatabaseRaftConfig,
@@ -202,6 +208,9 @@ import type {
     OfficerRevokeRequest,
     QuorumRound,
     RekeyStartRequest,
+    RecoveryKeysGenerateRequest,
+    RecoveryKeysInfo,
+    RecoveryKeyStatus,
     ShamirInitializeRequest,
     TenantOfficerRegisterRequest,
     TenantOfficerRevokeRequest,
@@ -219,6 +228,9 @@ import type {
     GetTenantResponse,
     ListTenantsResponse,
     UpdateTenantRequest,
+    ListDeletedTenantsRequest,
+    ListDeletedTenantsResponse,
+    ReconcileDeletedTenantsResponse,
     UpdateTenantResponse,
     TenantBarrierInitRequest,
     TenantBarrierInitResponse,
@@ -264,6 +276,11 @@ import type {
     // Credentials
     CredentialVersionInfo,
     CredentialRotateResult,
+    EmbedRequest,
+    EmbedResponse,
+    BatchEmbedRequest,
+    BatchEmbedResponse,
+    ListEmbeddingModelsResponse,
 } from './types.js';
 import type { AuditFilter, AuditPage, AuditVerifyResult, ChainContinuityResult } from './audit.js';
 
@@ -497,8 +514,9 @@ export interface AdminClient {
 
     /**
      * Returns the node's Prometheus metrics, parsed from the text
-     * exposition format into metric families. Maps to GET /metrics. The
-     * desktop (Wails) binding rejects with NotImplementedError.
+     * exposition format into metric families. Maps to GET /metrics; on the
+     * desktop (Wails) to AdminBinding.Metrics, which reads the embedded
+     * server's registries or a remote REST profile's /metrics.
      */
     metrics(): Promise<MetricFamily[]>;
 }
@@ -1183,6 +1201,52 @@ export interface UserClient {
     disable(id: string): Promise<void>;
 
     /**
+     * Activates a pending account (POST /users/{id}/activate). Only a
+     * pending account activates; the server refuses any other lifecycle and
+     * a pending account whose activation window has expired.
+     *
+     * @param id - User identifier.
+     * @returns The activated user.
+     */
+    activatePending(id: string): Promise<User>;
+
+    /**
+     * Puts an active account on hold (POST /users/{id}/suspend). Only an
+     * active account suspends.
+     *
+     * @param id - User identifier.
+     */
+    suspend(id: string): Promise<void>;
+
+    /**
+     * Returns a suspended account to active (POST /users/{id}/unsuspend).
+     * Only a suspended account unsuspends.
+     *
+     * @param id - User identifier.
+     */
+    unsuspend(id: string): Promise<void>;
+
+    /**
+     * Looks a user up by username (GET /users/by-username/{username}).
+     *
+     * @param username - The username to look up.
+     * @param tenantId - Tenant to look in; omitted means the caller's tenant.
+     *   Another tenant needs users:read:cross.
+     * @returns The user entity.
+     */
+    getUserByUsername(username: string, tenantId?: string): Promise<User>;
+
+    /**
+     * Looks a user up by email login key (POST /users/lookup).
+     *
+     * @param email - The email address to look up.
+     * @param tenantId - Tenant to look in; omitted means the caller's tenant.
+     *   Another tenant needs users:read:cross.
+     * @returns The user entity.
+     */
+    getUserByEmail(email: string, tenantId?: string): Promise<User>;
+
+    /**
      * Resolves a user by an mTLS certificate's SPKI thumbprint via the
      * secondary index (the mTLS-auth hot path).
      *
@@ -1316,6 +1380,29 @@ export interface GroupClient {
 
     /** Lists a group's members. */
     members(groupId: string): Promise<readonly GroupMember[]>;
+}
+
+/**
+ * A user's authentication factors (/v1/users/factors). RestClient and
+ * WailsClient (the desktop AuthFactorBinding) both implement it. PINs have no
+ * wire capability here: they are set by the ceremony and the barrier lifecycle.
+ */
+export interface UserAuthFactorClient {
+    /** Enrol a factor. A conditional add that is refused enrols nothing. */
+    add(req: AddUserAuthFactorRequest): Promise<AddUserAuthFactorResult>;
+    /** Every factor of a user, active and revoked, with the factor-set version. */
+    list(userId: string): Promise<UserAuthFactorList>;
+    /** One factor by ID. */
+    get(factorId: string): Promise<UserAuthFactor>;
+    /**
+     * Revoke a factor. The server refuses the user's last active factor
+     * unless `force` is set.
+     */
+    remove(factorId: string, opts?: { readonly force?: boolean }): Promise<void>;
+    /** Revoke a factor and enrol its replacement; resolves to the replacement. */
+    rotate(req: RotateUserAuthFactorRequest): Promise<UserAuthFactor>;
+    /** Rename a factor; resolves to the updated record. */
+    relabel(factorId: string, label: string): Promise<UserAuthFactor>;
 }
 
 /**
@@ -1504,6 +1591,35 @@ export interface DatabaseClient {
      * @returns The updated database information.
      */
     updateProtocol(name: string, protocol: DatabaseProtocolConfig): Promise<DatabaseInfo>;
+
+    /**
+     * Turns a database's etcd v3 wire protocol listener on or off and sets
+     * the address it binds (PATCH /v1/databases/{name}/etcd).
+     *
+     * @param name - Database name.
+     * @param etcd - Whether the listener serves, its bind address and the
+     *   client URLs it advertises.
+     * @returns The updated database information.
+     */
+    updateEtcd(name: string, etcd: DatabaseEtcdProtocolInfo): Promise<DatabaseInfo>;
+
+    /**
+     * Seals a database's encryption barrier: its data is unreadable until
+     * the database is unsealed (POST /v1/databases/{name}/seal).
+     *
+     * @param name - Database name.
+     */
+    seal(name: string): Promise<void>;
+
+    /**
+     * Unseals a passphrase-sealed database barrier with its passphrase
+     * (POST /v1/databases/{name}/unseal). A Shamir database barrier is
+     * unsealed by a quorum of its holders from the qrdb CLI.
+     *
+     * @param name - Database name.
+     * @param secret - The database barrier passphrase.
+     */
+    unseal(name: string, secret: string): Promise<void>;
 
     /**
      * Updates a database's SQL settings: its default concurrency mode.
@@ -1704,6 +1820,36 @@ export interface SealClient {
      *   501 (migration provider unavailable).
      */
     enableEncryption(req: EnableEncryptionRequest): Promise<EnableEncryptionResponse>;
+
+    /**
+     * Generates the system barrier's recovery key and splits it to every
+     * enrolled recovery-domain holder (OfficerClient.registerRecoveryOfficer).
+     * Each share is sealed to its holder, who claims it from the CLI or the
+     * desktop app; no share is returned. Requires `seal:generate_recovery`
+     * and the SO PIN.
+     *
+     * @param req - Threshold, factor policy and the SO PIN.
+     * @returns The share-free split.
+     */
+    generateRecoveryKeys(req: RecoveryKeysGenerateRequest): Promise<RecoveryKeysInfo>;
+
+    /**
+     * Reports whether the system barrier has a recovery key. Requires
+     * `seal:status`.
+     *
+     * @returns The recovery key status.
+     */
+    recoveryStatus(): Promise<RecoveryKeyStatus>;
+
+    /**
+     * Deletes the system barrier's recovery key: the recovery holders' shares
+     * stop working, and the barrier can no longer be recovered until a new
+     * key is generated. Requires `seal:generate_recovery` and, where the SO
+     * dual factor is enforced, the SO PIN.
+     *
+     * @param soPin - The Security Officer PIN; omitted or empty sends none.
+     */
+    deleteRecoveryKeys(soPin?: string): Promise<void>;
 }
 
 // ---------------------------------------------------------------------------
@@ -2149,6 +2295,33 @@ export interface TenantClient {
      * @returns The tenant barrier status.
      */
     barrierStatus(tenantId: string): Promise<TenantBarrierStatusResponse>;
+
+    /**
+     * Seals a tenant's encryption barrier (POST /v1/tenants/{id}/barrier/seal):
+     * the tenant's data is unreadable until the barrier is unsealed again.
+     *
+     * @param tenantId - Tenant identifier.
+     */
+    barrierSeal(tenantId: string): Promise<void>;
+
+    /**
+     * Returns one page of retired tenant ids (GET /v1/tenants/deleted/list):
+     * ids of deleted tenants, which can never be used again.
+     *
+     * @param req - Optional page size and page token.
+     * @returns The page and the token for the next one.
+     */
+    listDeleted(req?: ListDeletedTenantsRequest): Promise<ListDeletedTenantsResponse>;
+
+    /**
+     * Reclaims, on the node the client is connected to, the directories of
+     * retired tenant ids (POST /v1/tenants/deleted/reconcile). A directory a
+     * live tenant claims is never removed. A pass that failed for some ids
+     * still resolves with its report; `failed` names them.
+     *
+     * @returns The pass's report.
+     */
+    reconcileDeleted(): Promise<ReconcileDeletedTenantsResponse>;
 
     /**
      * Updates the resource quotas for a tenant.
@@ -2780,6 +2953,30 @@ export interface VlogClient {
 }
 
 // ---------------------------------------------------------------------------
+// Embedding operations
+// ---------------------------------------------------------------------------
+
+/**
+ * EmbeddingClient turns text into vectors through the server's configured
+ * embedding providers (docs/embeddings/user.md). The service is node-wide: it
+ * takes no database scope. A server with no provider configured does not serve
+ * it (REST answers 404 on every path).
+ */
+export interface EmbeddingClient {
+    /** Embeds the texts in one provider call (permission `embedding:embed`). */
+    embed(req: EmbedRequest): Promise<EmbedResponse>;
+
+    /** Embeds the texts in provider-sized batches (permission `embedding:embed`). */
+    batchEmbed(req: BatchEmbedRequest): Promise<BatchEmbedResponse>;
+
+    /**
+     * Lists the models a provider offers; with no provider, the default
+     * provider's (permission `embedding:list_models`).
+     */
+    listModels(provider?: string): Promise<ListEmbeddingModelsResponse>;
+}
+
+// ---------------------------------------------------------------------------
 // Connection manager operations
 // ---------------------------------------------------------------------------
 
@@ -2891,6 +3088,9 @@ export interface Client {
     /** IAM group management. */
     readonly groups: GroupClient;
 
+    /** A user's authentication factors (mTLS, FIDO2, PIV, PKCS#11). */
+    readonly authFactors: UserAuthFactorClient;
+
     /** Certificate management. */
     readonly certs: CertClient;
 
@@ -2944,6 +3144,9 @@ export interface Client {
 
     /** Verifiable (RFC 9162 transparency) logs of the database. */
     readonly vlog: VlogClient;
+
+    /** Text embedding through the server's providers (node-wide). */
+    readonly embedding: EmbeddingClient;
 
     /** Server configuration queries. */
     readonly config: ServerConfigClient;

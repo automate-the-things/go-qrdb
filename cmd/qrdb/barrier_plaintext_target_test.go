@@ -41,9 +41,12 @@ import (
 
 // The barrier commands below each carry a secret: the passphrase of unseal,
 // and the passphrase, SO PIN and user PIN of init (#1639).
-var plaintextTargetSecretCommands = map[string][]string{
-	"unseal":    {"barrier", "unseal", "--passphrase", "unseal-passphrase"},
-	"init-pins": {"barrier", "init", "--passphrase", "init-passphrase", "--so-pin", "so-pin-1234", "--user-pin", "user-pin-1234"},
+func plaintextTargetSecretCommands(t testing.TB) map[string][]string {
+	return map[string][]string{
+		"unseal": {"barrier", "unseal", "--passphrase", "unseal-passphrase"},
+		"init-pins": {"barrier", "init", "--passphrase", "init-passphrase",
+			"--so-pin-file", testPINFile(t, "so-pin-1234"), "--user-pin-file", testPINFile(t, "user-pin-1234")},
+	}
 }
 
 // TestBarrierPlaintextTarget_SecretsRefused runs the real barrier commands,
@@ -68,7 +71,7 @@ func TestBarrierPlaintextTarget_SecretsRefused(t *testing.T) {
 		t.Run(target.transport, func(t *testing.T) {
 			server, reached := target.start(t)
 			global := []string{"--transport", target.transport, "--server", server, "--ca-file", caFile}
-			for name, args := range plaintextTargetSecretCommands {
+			for name, args := range plaintextTargetSecretCommands(t) {
 				t.Run(name, func(t *testing.T) {
 					out, err := executeCommand(newRootCmd(), append(append([]string{}, global...), args...)...)
 					if err == nil {
@@ -134,7 +137,7 @@ func TestBarrierPlaintextTarget_SameHostRedirectRefused(t *testing.T) {
 			}
 			caFile := writeCAFile(t, srv.Certificate().Raw)
 
-			args := append([]string{"--transport", transportName, "--server", server, "--ca-file", caFile}, plaintextTargetSecretCommands["unseal"]...)
+			args := append([]string{"--transport", transportName, "--server", server, "--ca-file", caFile}, plaintextTargetSecretCommands(t)["unseal"]...)
 			out, err := executeCommand(newRootCmd(), args...)
 			if err == nil {
 				t.Fatalf("unseal through a same-host redirect succeeded; output %q", out)

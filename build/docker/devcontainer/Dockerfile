@@ -14,18 +14,23 @@ FROM ${GO_IMAGE} AS tools
 ARG GO_BUILD_PROXY
 ENV GOTOOLCHAIN=local CGO_ENABLED=0 GOPROXY=${GO_BUILD_PROXY} GOBIN=/out
 COPY scripts/tool-pins.sh /tmp/tool-pins.sh
-# gosec builds in its own module with XTOOLS_VERSION and its version stamped by -ldflags.
+# gosec builds in its own module with XTOOLS_VERSION and XNET_VERSION and its version stamped by -ldflags.
+# buf builds in its own module with XNET_VERSION too (buf's own go.mod still pins an x/net with a HIGH CVE).
 RUN set -eu; \
     . /tmp/tool-pins.sh; \
     go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${GOLANGCI_LINT_VERSION}"; \
     go install "github.com/rhysd/actionlint/cmd/actionlint@${ACTIONLINT_VERSION}"; \
     ( d="$(mktemp -d)"; cd "$d"; \
       go mod init gosec-build; \
-      go get "github.com/securego/gosec/v2/cmd/gosec@${GOSEC_VERSION}" "golang.org/x/tools@${XTOOLS_VERSION}"; \
+      go get "github.com/securego/gosec/v2/cmd/gosec@${GOSEC_VERSION}" "golang.org/x/tools@${XTOOLS_VERSION}" "golang.org/x/net@${XNET_VERSION}"; \
       go install -ldflags "-X main.Version=${GOSEC_VERSION}" github.com/securego/gosec/v2/cmd/gosec; \
       cd /; rm -rf "$d" ); \
     go install "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}"; \
-    go install "github.com/bufbuild/buf/cmd/buf@${BUF_VERSION}"
+    ( d="$(mktemp -d)"; cd "$d"; \
+      go mod init buf-build; \
+      go get "github.com/bufbuild/buf/cmd/buf@${BUF_VERSION}" "golang.org/x/net@${XNET_VERSION}"; \
+      go install github.com/bufbuild/buf/cmd/buf; \
+      cd /; rm -rf "$d" )
 # trivy comes from its official image, pinned by digest.
 COPY --from=trivy /usr/local/bin/trivy /out/trivy
 COPY scripts/check-trivy-version.sh /tmp/check-trivy-version.sh
@@ -201,16 +206,20 @@ RUN set -eu; \
 
 # Install CI and protobuf tooling.
 ARG GOLANGCI_LINT_VERSION=v2.14.0
-ARG GOSEC_VERSION=v2.29.0
+ARG GOSEC_VERSION=v2.30.0
+ARG XTOOLS_VERSION=v0.52.0
+ARG XNET_VERSION=v0.62.0
 ARG GOVULNCHECK_VERSION=v1.8.0
 ARG BUF_VERSION=v1.75.0
-ARG TRIVY_VERSION=v0.75.0
+ARG TRIVY_VERSION=v0.77.0
 
 # An explicitly empty version is an error.
 RUN set -eu; \
     empty=''; \
     [ -n "${GOLANGCI_LINT_VERSION:-}" ] || empty="$empty GOLANGCI_LINT_VERSION"; \
     [ -n "${GOSEC_VERSION:-}" ]         || empty="$empty GOSEC_VERSION"; \
+    [ -n "${XTOOLS_VERSION:-}" ]        || empty="$empty XTOOLS_VERSION"; \
+    [ -n "${XNET_VERSION:-}" ]          || empty="$empty XNET_VERSION"; \
     [ -n "${GOVULNCHECK_VERSION:-}" ]   || empty="$empty GOVULNCHECK_VERSION"; \
     [ -n "${BUF_VERSION:-}" ]           || empty="$empty BUF_VERSION"; \
     [ -n "${TRIVY_VERSION:-}" ]         || empty="$empty TRIVY_VERSION"; \
@@ -229,12 +238,21 @@ RUN set -eu; \
         exit 1; \
     }
 
-# gosec needs -ldflags for its version string.
+# gosec builds in its own module with XTOOLS_VERSION and XNET_VERSION and its version stamped by -ldflags.
+# buf builds in its own module with XNET_VERSION too (buf's own go.mod still pins an x/net with a HIGH CVE).
 RUN for i in 1 2 3; do \
         go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${GOLANGCI_LINT_VERSION} && \
-        go install -ldflags "-X main.Version=${GOSEC_VERSION}" github.com/securego/gosec/v2/cmd/gosec@${GOSEC_VERSION} && \
+        ( d="$(mktemp -d)" && cd "$d" && \
+          go mod init gosec-build && \
+          go get "github.com/securego/gosec/v2/cmd/gosec@${GOSEC_VERSION}" "golang.org/x/tools@${XTOOLS_VERSION}" "golang.org/x/net@${XNET_VERSION}" && \
+          go install -ldflags "-X main.Version=${GOSEC_VERSION}" github.com/securego/gosec/v2/cmd/gosec && \
+          cd / && rm -rf "$d" ) && \
         go install golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION} && \
-        go install github.com/bufbuild/buf/cmd/buf@${BUF_VERSION} && \
+        ( d="$(mktemp -d)" && cd "$d" && \
+          go mod init buf-build && \
+          go get "github.com/bufbuild/buf/cmd/buf@${BUF_VERSION}" "golang.org/x/net@${XNET_VERSION}" && \
+          go install github.com/bufbuild/buf/cmd/buf && \
+          cd / && rm -rf "$d" ) && \
         go install google.golang.org/protobuf/cmd/protoc-gen-go@latest && \
         go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@latest && \
         exit 0; \
@@ -387,7 +405,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # Install CI and protobuf tooling.
 ARG GOLANGCI_LINT_VERSION=v2.14.0
-ARG GOSEC_VERSION=v2.29.0
+ARG GOSEC_VERSION=v2.30.0
+ARG XTOOLS_VERSION=v0.52.0
+ARG XNET_VERSION=v0.62.0
 ARG GOVULNCHECK_VERSION=v1.8.0
 ARG BUF_VERSION=v1.75.0
 
@@ -396,6 +416,8 @@ RUN set -eu; \
     empty=''; \
     [ -n "${GOLANGCI_LINT_VERSION:-}" ] || empty="$empty GOLANGCI_LINT_VERSION"; \
     [ -n "${GOSEC_VERSION:-}" ]         || empty="$empty GOSEC_VERSION"; \
+    [ -n "${XTOOLS_VERSION:-}" ]        || empty="$empty XTOOLS_VERSION"; \
+    [ -n "${XNET_VERSION:-}" ]          || empty="$empty XNET_VERSION"; \
     [ -n "${GOVULNCHECK_VERSION:-}" ]   || empty="$empty GOVULNCHECK_VERSION"; \
     [ -n "${BUF_VERSION:-}" ]           || empty="$empty BUF_VERSION"; \
     [ -z "$empty" ] || { \
@@ -406,11 +428,20 @@ RUN set -eu; \
         exit 1; \
     }
 
-# gosec needs -ldflags for its version string.
+# gosec builds in its own module with XTOOLS_VERSION and XNET_VERSION and its version stamped by -ldflags.
+# buf builds in its own module with XNET_VERSION too (buf's own go.mod still pins an x/net with a HIGH CVE).
 RUN go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${GOLANGCI_LINT_VERSION} && \
-    go install -ldflags "-X main.Version=${GOSEC_VERSION}" github.com/securego/gosec/v2/cmd/gosec@${GOSEC_VERSION} && \
+    ( d="$(mktemp -d)" && cd "$d" && \
+      go mod init gosec-build && \
+      go get "github.com/securego/gosec/v2/cmd/gosec@${GOSEC_VERSION}" "golang.org/x/tools@${XTOOLS_VERSION}" "golang.org/x/net@${XNET_VERSION}" && \
+      go install -ldflags "-X main.Version=${GOSEC_VERSION}" github.com/securego/gosec/v2/cmd/gosec && \
+      cd / && rm -rf "$d" ) && \
     go install golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION} && \
-    go install github.com/bufbuild/buf/cmd/buf@${BUF_VERSION} && \
+    ( d="$(mktemp -d)" && cd "$d" && \
+      go mod init buf-build && \
+      go get "github.com/bufbuild/buf/cmd/buf@${BUF_VERSION}" "golang.org/x/net@${XNET_VERSION}" && \
+      go install github.com/bufbuild/buf/cmd/buf && \
+      cd / && rm -rf "$d" ) && \
     go install google.golang.org/protobuf/cmd/protoc-gen-go@latest && \
     go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@latest
 

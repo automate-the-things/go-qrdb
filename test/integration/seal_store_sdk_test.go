@@ -77,6 +77,7 @@ func startEmbeddedOnlySealNode(t *testing.T, proto multiProtocol) (*sealNodeAllT
 	waitForBarrierReachable(t, cli, node.noAuthFlagsFor(proto), 60*time.Second)
 	node.initSystem(t, cli, proto, "--barrier-strategy", "passphrase", "--passphrase", embeddedOnlySealPassphrase)
 	node.waitForFullBoot(t)
+	node.waitForProtocolServing(t, proto, 60*time.Second)
 	return node, cli
 }
 
