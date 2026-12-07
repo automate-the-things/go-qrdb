@@ -83,6 +83,30 @@ func TestPostgresWire_PreparedStatementRefusedAfterTenantSuspended(t *testing.T)
 	}
 }
 
+// A PostgreSQL connection opened while its tenant was active is refused or
+// closed on its very next statement once the tenant is deleted: the deleted
+// tenant's record is gone and its tombstone answers the session's
+// re-admission with the deleted refusal, at once and for good (#1788).
+func TestPostgresWire_OpenSessionClosedAfterTenantDeleted(t *testing.T) {
+	tenants, connect := pgTenantServer(t)
+	conn, ctx := connect()
+	if _, err := conn.Exec(ctx, "SELECT 1"); err != nil {
+		t.Fatalf("SELECT 1 while active: %v", err)
+	}
+
+	if err := tenants.DeleteTenant(context.Background(), "acme"); err != nil {
+		t.Fatalf("DeleteTenant: %v", err)
+	}
+	_, err := conn.Exec(ctx, "SELECT 1")
+	if err == nil || !(strings.Contains(err.Error(), "tenant is not active: acme (status deleted)") || conn.IsClosed()) {
+		t.Fatalf("SELECT 1 after delete = %v, want the deleted refusal or the connection closed", err)
+	}
+	// The session does not come back: the next statement is refused too.
+	if _, err := conn.Exec(ctx, "SELECT 1"); err == nil {
+		t.Fatal("a second SELECT 1 on the deleted tenant's session was served")
+	}
+}
+
 // requirePgRefusedOrClosed fails unless err is the tenant-not-active refusal
 // or conn was closed: the seal guard closes a suspended tenant's connections
 // at its next admission tick, which may come before the statement does.

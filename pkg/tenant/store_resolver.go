@@ -256,6 +256,12 @@ func (r *defaultStoreResolver) refuseIfDeleted(ctx context.Context, tenantID str
 	return &TenantDeletedError{TenantID: tenantID, DeletedAt: at}
 }
 
+// liveness hands the identity index the tombstone source this
+// resolver refuses deleted tenants with; nil for a foreign TenantServicer.
+func (r *defaultStoreResolver) liveness() tombstoneLookup {
+	return r.tombstones
+}
+
 // IdentityNamespace returns the keyspace prefix a tenant's IDENTITY records
 // live under: users, roles, permission scopes and invitations.
 //
