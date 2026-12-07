@@ -78,6 +78,19 @@ func newSeamNode(t *testing.T, serverOpts []server.ServerOption, opts ...NodeOpt
 	return n
 }
 
+// newMemoryFactorySeamNode boots a seam node whose data plane a memory-store
+// factory opens, with storage.backend "memory" set to match: a factory serves
+// the configured backend.
+func newMemoryFactorySeamNode(t *testing.T, factory server.StorageFactory) *Node {
+	t.Helper()
+	cfg := newTenantIsolationConfig(t)
+	cfg.Storage.Backend = "memory"
+	n, err := NewStandaloneNode(context.Background(), cfg, nil, WithStorageFactory(factory))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = n.Close() })
+	return n
+}
+
 func TestWithDEKProvider_ServesTheTenantDEKServiceFromTheDevice(t *testing.T) {
 	device := dektest.New()
 	n := newSeamNode(t, nil, WithDEKProvider(device))
@@ -127,7 +140,7 @@ func TestWithStorageFactory_OpensTheStandaloneDataPlane(t *testing.T) {
 			return stg, nil
 		}
 	)
-	n := newSeamNode(t, nil, WithStorageFactory(factory))
+	n := newMemoryFactorySeamNode(t, factory)
 	require.Equal(t, 1, calls, "the factory must open the data plane exactly once")
 	require.NotEmpty(t, gotDir)
 	require.NotNil(t, n.Services().KV)

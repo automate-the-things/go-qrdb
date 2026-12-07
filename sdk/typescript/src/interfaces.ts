@@ -166,6 +166,7 @@ import type {
     DatabaseInfo,
     CreateDatabaseRequest,
     DatabaseProtocolConfig,
+    DatabaseEtcdProtocolInfo,
     DatabaseSQLConfig,
     DatabaseCompactionConfig,
     DatabaseRaftConfig,
@@ -227,6 +228,9 @@ import type {
     GetTenantResponse,
     ListTenantsResponse,
     UpdateTenantRequest,
+    ListDeletedTenantsRequest,
+    ListDeletedTenantsResponse,
+    ReconcileDeletedTenantsResponse,
     UpdateTenantResponse,
     TenantBarrierInitRequest,
     TenantBarrierInitResponse,
@@ -1588,6 +1592,35 @@ export interface DatabaseClient {
     updateProtocol(name: string, protocol: DatabaseProtocolConfig): Promise<DatabaseInfo>;
 
     /**
+     * Turns a database's etcd v3 wire protocol listener on or off and sets
+     * the address it binds (PATCH /v1/databases/{name}/etcd).
+     *
+     * @param name - Database name.
+     * @param etcd - Whether the listener serves, its bind address and the
+     *   client URLs it advertises.
+     * @returns The updated database information.
+     */
+    updateEtcd(name: string, etcd: DatabaseEtcdProtocolInfo): Promise<DatabaseInfo>;
+
+    /**
+     * Seals a database's encryption barrier: its data is unreadable until
+     * the database is unsealed (POST /v1/databases/{name}/seal).
+     *
+     * @param name - Database name.
+     */
+    seal(name: string): Promise<void>;
+
+    /**
+     * Unseals a passphrase-sealed database barrier with its passphrase
+     * (POST /v1/databases/{name}/unseal). A Shamir database barrier is
+     * unsealed by a quorum of its holders from the qrdb CLI.
+     *
+     * @param name - Database name.
+     * @param secret - The database barrier passphrase.
+     */
+    unseal(name: string, secret: string): Promise<void>;
+
+    /**
      * Updates a database's SQL settings: its default concurrency mode.
      * Omitting `sql` clears the settings, restoring the defaults.
      *
@@ -2261,6 +2294,33 @@ export interface TenantClient {
      * @returns The tenant barrier status.
      */
     barrierStatus(tenantId: string): Promise<TenantBarrierStatusResponse>;
+
+    /**
+     * Seals a tenant's encryption barrier (POST /v1/tenants/{id}/barrier/seal):
+     * the tenant's data is unreadable until the barrier is unsealed again.
+     *
+     * @param tenantId - Tenant identifier.
+     */
+    barrierSeal(tenantId: string): Promise<void>;
+
+    /**
+     * Returns one page of retired tenant ids (GET /v1/tenants/deleted/list):
+     * ids of deleted tenants, which can never be used again.
+     *
+     * @param req - Optional page size and page token.
+     * @returns The page and the token for the next one.
+     */
+    listDeleted(req?: ListDeletedTenantsRequest): Promise<ListDeletedTenantsResponse>;
+
+    /**
+     * Reclaims, on the node the client is connected to, the directories of
+     * retired tenant ids (POST /v1/tenants/deleted/reconcile). A directory a
+     * live tenant claims is never removed. A pass that failed for some ids
+     * still resolves with its report; `failed` names them.
+     *
+     * @returns The pass's report.
+     */
+    reconcileDeleted(): Promise<ReconcileDeletedTenantsResponse>;
 
     /**
      * Updates the resource quotas for a tenant.

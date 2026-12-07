@@ -262,7 +262,8 @@ test.describe("Admin - Tenant CRUD", () => {
 
     // The row must no longer appear in the table.
     await expect(
-      main.locator("tr").filter({ hasText: "temp-delete" }),
+      // The tenant table: a deleted tenant now shows in the deleted-tenants list.
+      main.getByRole("grid", { name: "Data table" }).locator("tr").filter({ hasText: "temp-delete" }),
     ).not.toBeVisible({ timeout: LOAD_TIMEOUT });
   });
 
@@ -330,7 +331,8 @@ test.describe("Admin - Tenant CRUD", () => {
 
     // "alpha" must be gone; "beta" and "default" must remain.
     await expect(
-      main.locator("tr").filter({ hasText: "alpha" }),
+      // The tenant table: a deleted tenant now shows in the deleted-tenants list.
+      main.getByRole("grid", { name: "Data table" }).locator("tr").filter({ hasText: "alpha" }),
     ).not.toBeVisible({ timeout: LOAD_TIMEOUT });
     await expect(
       main.locator("tr").filter({ hasText: "Beta Corp" }),
@@ -384,6 +386,10 @@ webTest.describe("Admin - Tenant CRUD (web mode / REST route regression)", () =>
       });
 
       // Also intercept the list refresh that follows creation.
+      // The Tenants page also reads the deleted-tenants list (#1891).
+      await page.route("**/v1/tenants/deleted/list**", (route) =>
+        route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ tombstones: [] }) }),
+      );
       await page.route("**/v1/tenants/list", (route) => {
         void route.fulfill({
           status: 200,
@@ -452,6 +458,10 @@ webTest.describe("Admin - Tenant CRUD (web mode / REST route regression)", () =>
     async ({ page }) => {
       // Intercept the list endpoint and verify it is called successfully.
       let listCalled = false;
+      // The Tenants page also reads the deleted-tenants list (#1891).
+      await page.route("**/v1/tenants/deleted/list**", (route) =>
+        route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ tombstones: [] }) }),
+      );
       await page.route("**/v1/tenants/list", (route) => {
         listCalled = true;
         void route.fulfill({
