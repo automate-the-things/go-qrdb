@@ -61,6 +61,20 @@ func TestEmbeddedServerBinding_Stub_HasSavedConfig(t *testing.T) {
 	}
 }
 
+func TestEmbeddedServerBinding_Stub_MetricsText(t *testing.T) {
+	log := testLogger(t)
+	conn := NewConnectionBinding(log)
+	esb := NewEmbeddedServerBinding(log, conn, nil)
+	text, err := esb.metricsText()
+	if text != "" {
+		t.Fatalf("metricsText stub text = %q; want empty", text)
+	}
+	var fde *FeatureDisabledError
+	if !errors.As(err, &fde) || fde.Feature != "embedded" {
+		t.Fatalf("metricsText stub error = %T: %v; want *FeatureDisabledError{Feature: embedded}", err, err)
+	}
+}
+
 func TestEmbeddedServerBinding_Stub_StartEmbedded(t *testing.T) {
 	log := testLogger(t)
 	conn := NewConnectionBinding(log)
