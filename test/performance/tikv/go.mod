@@ -3,7 +3,7 @@ module github.com/jeremyhahn/go-qrdb/test/performance/tikv
 go 1.27.4
 
 require (
-	github.com/jeremyhahn/go-quicraft/test/performance v0.24.3-alpha
+	github.com/jeremyhahn/go-quicraft/test/performance v1.0.0-rc.2
 	github.com/tikv/client-go/v2 v2.0.7
 )
 

@@ -3,7 +3,7 @@ module github.com/jeremyhahn/go-qrdb/test/performance/etcd-benchmark
 go 1.27.4
 
 require (
-	github.com/jeremyhahn/go-quicraft/test/performance v0.24.3-alpha
+	github.com/jeremyhahn/go-quicraft/test/performance v1.0.0-rc.2
 	go.etcd.io/etcd/client/v3 v3.7.3
 	google.golang.org/grpc v1.85.0
 )
