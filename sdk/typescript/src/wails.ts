@@ -291,6 +291,7 @@ import type {
 } from './types.js';
 import type { AuditFilter, AuditPage, AuditVerifyResult, ChainContinuityResult } from './audit.js';
 import { NotImplementedError } from './errors.js';
+import { parsePrometheusText } from './metrics.js';
 import {
     createGroupWire,
     groupFromWire,
@@ -736,8 +737,10 @@ export class WailsClient implements Client {
                 return b.Capabilities() as Promise<CapabilitiesResponse>;
             },
             metrics: async (): Promise<MetricFamily[]> => {
-                // The desktop binding exposes no Prometheus gatherer.
-                throw new NotImplementedError('admin.metrics');
+                // AdminBinding.Metrics answers the Prometheus text exposition
+                // (the embedded server's registries, or a remote profile's
+                // GET /metrics); the same parser as RestClient reads it.
+                return parsePrometheusText(await b.Metrics() as string);
             },
         };
     }
