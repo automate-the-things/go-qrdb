@@ -150,3 +150,79 @@ func AssertCoverage(file string, declared []DeclaredJob, specs []JobSpec, self s
 	}
 	return nil
 }
+
+// JobsAfter returns the keys of the jobs in the workflow file that start only
+// after self: each job whose `needs` names self, or names a job that does,
+// however deep. ci-template v1.81's failure-issue job is one (nightly.yml
+// v1.14: it needs every job, the signal job included). Such a job has no
+// result while the signal job runs, so the signal job cannot report on it;
+// AssertCoverage is handed the declared jobs without them (WatchedJobs).
+//
+// `needs` is read in both spellings Actions accepts: a scalar naming one job
+// or a sequence naming several.
+func JobsAfter(path, self string) (map[string]bool, error) {
+	raw, err := os.ReadFile(path) //#nosec G304 -- an operator-supplied flag naming a file in this repository, never a request value.
+	if err != nil {
+		return nil, &WorkflowParseError{Path: path, Err: err}
+	}
+	var doc struct {
+		Jobs map[string]struct {
+			Needs yaml.Node `yaml:"needs"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		return nil, &WorkflowParseError{Path: path, Err: err}
+	}
+	needs := make(map[string][]string, len(doc.Jobs))
+	for key, job := range doc.Jobs {
+		switch job.Needs.Kind {
+		case 0:
+		case yaml.ScalarNode:
+			needs[key] = []string{job.Needs.Value}
+		case yaml.SequenceNode:
+			for _, n := range job.Needs.Content {
+				if n.Kind != yaml.ScalarNode {
+					return nil, &WorkflowParseError{
+						Path: path,
+						Err:  &ConfigError{What: "jobs." + key + ".needs", Why: "holds an entry that is not a job key"},
+					}
+				}
+				needs[key] = append(needs[key], n.Value)
+			}
+		default:
+			return nil, &WorkflowParseError{
+				Path: path,
+				Err:  &ConfigError{What: "jobs." + key + ".needs", Why: "is neither a job key nor a list of job keys"},
+			}
+		}
+	}
+	after := map[string]bool{}
+	for grew := true; grew; {
+		grew = false
+		for key, deps := range needs {
+			if after[key] {
+				continue
+			}
+			for _, d := range deps {
+				if d == self || after[d] {
+					after[key] = true
+					grew = true
+					break
+				}
+			}
+		}
+	}
+	return after, nil
+}
+
+// WatchedJobs returns declared without the jobs in after (JobsAfter), in
+// file order: the jobs the signal job can report on.
+func WatchedJobs(declared []DeclaredJob, after map[string]bool) []DeclaredJob {
+	watched := make([]DeclaredJob, 0, len(declared))
+	for _, d := range declared {
+		if !after[d.Key] {
+			watched = append(watched, d)
+		}
+	}
+	return watched
+}

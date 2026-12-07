@@ -394,6 +394,19 @@ func TestEmbeddedTransaction_NilService(t *testing.T) {
 	}
 }
 
+// TestEmbeddedTransaction_HasTransactionService pins that the transport
+// reports the transaction service it was built with, not the method set:
+// ExecuteTransaction exists either way, but only a transport built with
+// WithTransactionService can apply a transaction (#1796).
+func TestEmbeddedTransaction_HasTransactionService(t *testing.T) {
+	if newExtTransport(t).HasTransactionService() {
+		t.Error("HasTransactionService = true without WithTransactionService, want false")
+	}
+	if !newExtTransport(t, WithTransactionService(&mockTxService{})).HasTransactionService() {
+		t.Error("HasTransactionService = false with WithTransactionService, want true")
+	}
+}
+
 func TestEmbeddedTransaction_Closed(t *testing.T) {
 	tr := closedExtTransport(t)
 	_, err := tr.ExecuteTransaction(context.Background(), &transport.TransactionRequest{})
