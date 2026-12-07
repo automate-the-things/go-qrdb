@@ -265,6 +265,42 @@ dedicated barrier, one on the shared system barrier, is refused with
 `CapabilityUnsupportedError` and never falls back to the system store
 ([architecture.md](architecture.md#tenant-stores)).
 
+A caller that holds the node's pieces rather than a `CredentialServicer`
+builds the same routing with `secret.NewTenantScopedCredentialRetrieve(registry,
+homes, system, tenantIDFromCtx)` (aliased in `sdk/go/secret`): `registry` is the
+`seal.BarrierRegistry`, `homes` the `tenant.HomeStoreSource` the node attaches
+with `SetTenantHomes`, `system` the system `credentials.CredentialService`, and
+`tenantIDFromCtx` reports the request's tenant (`nil` means
+`tenant.FromContext`). A tenant request reads that tenant's home store under the
+tenant's own barrier, derived per call with `ForTenant`; a context with no
+tenant, or the system tenant, reads `system`. An unknown tenant, a sealed tenant
+barrier or a missing registry or home source fails with
+`ErrTenantCredentialStoreUnavailable` and never reads the system store; a nil
+`system` fails with `ErrNilSystemCredentialService`.
+
+An embedding consumer that holds a `*node.Node` (`sdk/go/node`) does not
+assemble those pieces itself: `Node.TenantScopedCredentialRetrieve(tenantIDFromCtx)`
+returns the same `CredentialRetrieveFunc` built from the node's own barrier
+registry, the tenant home source it attached (`tenant.LocalHomes` on a
+standalone node, the Raft-backed home groups on a clustered one) and its core
+credential service:
+
+```go
+retrieve, err := n.TenantScopedCredentialRetrieve(tenantctx.Lookup)
+if err != nil {
+    // errors.Is(err, secret.ErrTenantScopedRetrieveUnavailable): seal is
+    // disabled, the node is still sealed, or it has not finished booting.
+    return err
+}
+reg.Register(secret.NewCredentialResolver(retrieve))
+```
+
+The returned function resolves those parts from the node on every call, so it
+keeps serving after the node rebuilds its data plane (an unseal or an
+encryption migration); a call made while one is missing, or after `Close`,
+fails with `ErrTenantScopedRetrieveUnavailable` and never reads the system
+store.
+
 The resolver's retriever (`CredentialRetriever` / `CredentialRetrieveFunc`)
 returns a protected-memory `*secure.Buffer`, not a `[]byte`. `Resolve` hands the
 Buffer to `NewSecretValueFromBuffer`, which seals it into the `SecretValue`
