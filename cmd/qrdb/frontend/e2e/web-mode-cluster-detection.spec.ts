@@ -111,6 +111,7 @@ test.describe("Web mode - cluster topology detection", () => {
       credentials: "**/v1/credentials",
       backups: "**/v1/backups/list",
       "audit-log": "**/v1/audit/events**",
+      embeddings: "**/v1/embedding/models**",
     };
 
     async function refuse(page: Page, pattern: string): Promise<void> {

@@ -328,6 +328,39 @@ export async function injectWebRestMock(
       void route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
     });
   }
+
+  // The embedding service, as qrdbd serves it with one provider configured:
+  // the models of the default provider, and one deterministic 3-float vector
+  // per text, on the wire's snake_case. A spec that needs an absent service
+  // or an error routes these paths itself, which takes precedence.
+  await page.route("**/v1/embedding/models**", (route) => {
+    void route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        models: [
+          { name: "mock-embed-small", dimensions: 3, max_tokens: 512 },
+          { name: "mock-embed-large", dimensions: 3, max_tokens: 2048 },
+        ],
+      }),
+    });
+  });
+  for (const batch of [false, true]) {
+    await page.route(batch ? "**/v1/embeddings/batch" : "**/v1/embeddings", (route) => {
+      const req = (route.request().postDataJSON() ?? {}) as { texts?: string[]; model?: string };
+      const texts = req.texts ?? [];
+      void route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          embeddings: texts.map((t, i) => [t.length / 10, -0.5, i]),
+          model: req.model || "mock-embed-small",
+          ...(batch ? {} : { cached: false }),
+          usage: { prompt_tokens: texts.length, total_tokens: texts.length },
+        }),
+      });
+    });
+  }
 }
 
 // ---------------------------------------------------------------------------
