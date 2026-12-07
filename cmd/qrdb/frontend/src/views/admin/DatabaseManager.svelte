@@ -16,119 +16,104 @@
 -->
 <script lang="ts">
   import type { Client, DatabaseInfo } from "@qrdb/sdk";
-  import type { Column, RowClickEvent } from "../../components/core/DataTable/types.ts";
   import { onMount } from "svelte";
+  import { Database, Plus, RefreshCw } from "@lucide/svelte";
+  import { Button, EmptyState, StatusDot, Table } from "../../components/ui/index.ts";
+  import type { Column, Tone } from "../../components/ui/index.ts";
+  import { closeSheet, openSheet, routerStore } from "../../lib/router/index.ts";
   import { showToast } from "$stores/toast.svelte.ts";
-  import { CrudTable } from "../../components/core/CrudTable";
-  import PageHeader from "../../components/PageHeader.svelte";
+  import { connManagerStore } from "$stores/connection-manager.svelte.ts";
+  import { navigateToCreateDatabase } from "$stores/navigation.svelte.ts";
   import DatabaseDetail from "./DatabaseDetail.svelte";
 
   let { client }: { client: Client } = $props();
 
-  // ---------------------------------------------------------------------------
-  // State
-  // ---------------------------------------------------------------------------
+  // Deep link: ?sheet=database-<name> opens one database's page. Create
+  // opens the database wizard, the one way to create a database.
+  const DATABASE_SHEET = "database-";
+
+  const STATUS_TONES: Record<string, Tone> = { open: "ok", closed: "warn", error: "danger" };
 
   let databases: DatabaseInfo[] = $state([]);
-  let loading: boolean = $state(true);
-  let showDetail: boolean = $state(false);
-  let detailDatabaseName: string | null = $state(null);
+  let loading = $state(true);
 
-  // ---------------------------------------------------------------------------
-  // Column Definitions
-  // ---------------------------------------------------------------------------
+  const detailName = $derived(
+    routerStore.sheet.startsWith(DATABASE_SHEET) ? routerStore.sheet.slice(DATABASE_SHEET.length) : null,
+  );
 
   const columns: Column<DatabaseInfo>[] = [
-    {
-      id: "name",
-      header: "Name",
-      accessor: "name",
-      sortable: true,
-      filterable: true,
-      filterType: "text",
-    },
-    {
-      id: "backend",
-      header: "Backend",
-      accessor: "backend",
-      sortable: true,
-    },
-    {
-      id: "status",
-      header: "Status",
-      accessor: "status",
-      sortable: true,
-    },
+    { id: "name", label: "Name", sortable: true, mono: true, value: (d) => d.name },
+    { id: "backend", label: "Backend", sortable: true, value: (d) => d.backend },
+    { id: "status", label: "Status", sortable: true, value: (d) => d.status },
   ];
 
-  // ---------------------------------------------------------------------------
-  // Actions
-  // ---------------------------------------------------------------------------
-
-  /** Fetches all databases from the server. */
   async function fetchDatabases(): Promise<void> {
+    loading = true;
     try {
-      loading = true;
-      const list: DatabaseInfo[] = await client.database.list();
-      databases = [...list];
+      databases = [...(await client.database.list())];
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : "Failed to fetch databases";
-      showToast("error", msg);
+      showToast("error", err instanceof Error ? err.message : "Failed to fetch databases");
     } finally {
       loading = false;
     }
   }
 
-  /** Opens the detail view for creating a new database. */
-  function handleCreate(): void {
-    detailDatabaseName = null;
-    showDetail = true;
-  }
-
-  /** Opens the detail view for an existing database. */
-  function handleSelectRow(db: DatabaseInfo): void {
-    detailDatabaseName = db.name;
-    showDetail = true;
-  }
-
-  /** Handles row click events from CrudTable. */
-  function handleRowClick(event: RowClickEvent<DatabaseInfo>): void {
-    handleSelectRow(event.row);
-  }
-
-  /** Closes the detail view and refreshes the list. */
-  function handleDetailBack(): void {
-    showDetail = false;
-    detailDatabaseName = null;
+  function back(): void {
+    closeSheet();
     void fetchDatabases();
   }
-
-  // ---------------------------------------------------------------------------
-  // Lifecycle
-  // ---------------------------------------------------------------------------
 
   onMount(() => {
     void fetchDatabases();
   });
 </script>
 
-{#if showDetail}
-  <DatabaseDetail {client} databaseName={detailDatabaseName} onBack={handleDetailBack} />
+{#if detailName !== null}
+  <!-- Keyed by name: a hash move from one database's sheet to another's
+       mounts a fresh detail, so its reads and saves target the new one. -->
+  {#key detailName}
+    <DatabaseDetail {client} databaseName={detailName} onBack={back} />
+  {/key}
 {:else}
-  <PageHeader title="Databases" description="Create, manage, and monitor databases" />
+  <div class="flex flex-col gap-6">
+    <header class="flex flex-wrap items-start justify-between gap-4">
+      <div>
+        <h1 class="text-2xl font-semibold text-bone">Databases</h1>
+        <p class="mt-1 text-sm text-lichen">Create, manage and monitor the databases on this server.</p>
+      </div>
+      <div class="flex items-center gap-3">
+        <Button icon={RefreshCw} busy={loading} onclick={() => void fetchDatabases()}>Refresh</Button>
+        <Button variant="primary" icon={Plus} onclick={() => navigateToCreateDatabase(connManagerStore.activeProfileId)}>Create database</Button>
+      </div>
+    </header>
 
-  <CrudTable
-    title="Databases"
-    data={databases}
-    {columns}
-    {loading}
-    pageSize={10}
-    showCreate={true}
-    showDelete={false}
-    createLabel="Create Database"
-    emptyMessage="No databases found."
-    rowKey="name"
-    oncreateclick={handleCreate}
-    onrowclick={handleRowClick}
-  />
+    <Table
+      caption="Databases"
+      {columns}
+      rows={databases}
+      rowkey={(d) => d.name}
+      pageSize={25}
+      onrowclick={(d) => openSheet(`${DATABASE_SHEET}${d.name}`)}
+      data-testid="database-table"
+    >
+      {#snippet cell(d, col)}
+        {#if col.id === "status"}
+          <StatusDot tone={STATUS_TONES[d.status] ?? "info"} label={d.status} />
+        {:else if col.id === "name"}
+          <span class="font-mono">{d.name}</span>
+        {:else}
+          {d.backend}
+        {/if}
+      {/snippet}
+      {#snippet empty()}
+        {#if !loading}
+          <EmptyState
+            icon={Database}
+            title="No databases"
+            description="Create a database to store keys, documents, time series or vectors."
+          />
+        {/if}
+      {/snippet}
+    </Table>
+  </div>
 {/if}

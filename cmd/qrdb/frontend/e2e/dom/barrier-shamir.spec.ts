@@ -24,7 +24,7 @@
  * signing path. The private keys are discarded after the test.
  */
 
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Page, type Response } from "@playwright/test";
 import { execSync } from "child_process";
 import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
@@ -220,3 +220,132 @@ test("shamir: after init, Seal Manager shows the Share Holders panel and the hol
   await expect(note).toContainText("qrdb barrier quorum submit --op seal");
   await expect(page.getByTestId("seal-vote-input")).toHaveCount(0);
 });
+
+test("shamir: Seal Manager generates, reports and deletes the recovery key", async ({ page }) => {
+  await initializeShamir(page);
+
+  const openBtn = page.getByTestId("open-database-btn");
+  await expect(openBtn).toBeEnabled();
+  await waitForHealthy(daemon!);
+  await openBtn.click();
+
+  await expect(page.getByText("Seal Manager")).toBeVisible({ timeout: 20_000 });
+  await page.getByText("Seal Manager").first().click();
+  await expect(page.getByRole("heading", { name: "Seal Manager" })).toBeVisible();
+
+  // No recovery key yet: the panel says so and offers to generate one.
+  const status = page.getByTestId("recovery-key-status");
+  await expect(status).toContainText("No recovery key", { timeout: 20_000 });
+
+  // Generating with no recovery holders enrolled is refused, and the page
+  // says what failed.
+  await page.getByTestId("recovery-key-threshold-input").fill("2");
+  await page.getByTestId("recovery-key-so-pin-input").fill(SO_PIN);
+  await page.getByTestId("recovery-key-generate-btn").click();
+  await expect(page.getByTestId("recovery-key-generate-error")).toContainText("Generating the recovery key failed");
+
+  // Enrol two recovery holders through the page.
+  const keyDirs: string[] = [];
+  try {
+    for (const name of ["rec-holder-a", "rec-holder-b"]) {
+      const { csrPem, keyDir } = generateCSR(name);
+      keyDirs.push(keyDir);
+      if (!(await page.getByTestId("ro-username-input").isVisible())) {
+        await page.getByTestId("toggle-register-recovery-officer-btn").click();
+      }
+      await page.getByTestId("ro-username-input").fill(name);
+      await page.getByTestId("ro-role-select").selectOption("custodian");
+      await page.getByTestId("ro-csr-input").fill(csrPem);
+      await page.getByTestId("ro-register-btn").click();
+      await expect(page.getByTestId("ro-reg-cert-output")).toHaveValue(/BEGIN CERTIFICATE/);
+    }
+  } finally {
+    for (const d of keyDirs) rmSync(d, { recursive: true, force: true });
+  }
+
+  // Generate at 2 of 2: the result is share-free and points to the CLI claim.
+  await page.getByTestId("recovery-key-threshold-input").fill("2");
+  await page.getByTestId("recovery-key-so-pin-input").fill(SO_PIN);
+  await page.getByTestId("recovery-key-generate-btn").click();
+  const result = page.getByTestId("recovery-key-result");
+  await expect(result).toContainText("2 of 2 recovery holders");
+  await expect(result).toContainText("qrdb barrier officer claim --domain recovery");
+  await expect(status).toContainText("A recovery key exists");
+  await expect(page.getByTestId("recovery-key-generate-form")).toHaveCount(0);
+
+  // The server holds the key: a refresh reads it back, and the page agrees.
+  expect(await refreshRecoveryStatus(page)).toBe(true);
+  await expect(status).toContainText("A recovery key exists");
+
+  // Delete asks first; cancelling sends no deletion and keeps the key on
+  // the server.
+  const deletes: string[] = [];
+  page.on("request", (req) => {
+    if (req.method() === "DELETE" && req.url().endsWith(RECOVERY_PATH)) deletes.push(req.url());
+  });
+  await page.getByTestId("recovery-key-delete-btn").click();
+  const modal = page.getByRole("dialog");
+  await expect(modal).toContainText("Delete the recovery key?");
+  await modal.getByRole("button", { name: "Cancel" }).click();
+  expect(await refreshRecoveryStatus(page)).toBe(true);
+  expect(deletes).toHaveLength(0);
+  await expect(status).toContainText("A recovery key exists");
+
+  // A status read still in flight when the deletion starts must not undo
+  // it: hold a refresh's (has_keys=true) answer until the delete is done.
+  let release!: () => void;
+  const held = new Promise<void>((r) => (release = r));
+  let fetched!: () => void;
+  const staleFetched = new Promise<void>((r) => (fetched = r));
+  await page.route(
+    `**${RECOVERY_PATH}/status`,
+    async (route) => {
+      const stale = await route.fetch();
+      fetched();
+      await held;
+      await route.fulfill({ response: stale });
+    },
+    { times: 1 },
+  );
+  const staleResp = page.waitForResponse(isRecoveryStatusGET);
+  await page.getByTestId("recovery-key-refresh-btn").click();
+  await staleFetched;
+
+  // Confirming deletes it, with the SO PIN deletion requires.
+  await page.getByTestId("recovery-key-delete-so-pin-input").fill(SO_PIN);
+  await page.getByTestId("recovery-key-delete-btn").click();
+  const deleted = page.waitForResponse((r) => r.request().method() === "DELETE" && r.url().endsWith(RECOVERY_PATH));
+  await page.getByRole("dialog").getByRole("button", { name: "Delete Recovery Key" }).click();
+  expect((await deleted).ok()).toBe(true);
+  await expect(status).toContainText("No recovery key");
+
+  release();
+  expect(((await (await staleResp).json()) as { has_keys: boolean }).has_keys).toBe(true);
+  // Give the page time to (wrongly) apply the stale answer, then check it did not.
+  await page.waitForTimeout(500);
+  await expect(status).toContainText("No recovery key");
+
+  // The server no longer holds the key, and the page agrees.
+  expect(await refreshRecoveryStatus(page)).toBe(false);
+  await expect(status).toContainText("No recovery key");
+  await expect(page.getByTestId("recovery-key-generate-form")).toBeVisible();
+});
+
+const RECOVERY_PATH = "/v1/barrier/recovery";
+
+function isRecoveryStatusGET(r: Response): boolean {
+  return r.request().method() === "GET" && r.url().endsWith(`${RECOVERY_PATH}/status`);
+}
+
+/**
+ * refreshRecoveryStatus clicks the panel's refresh and returns the server's
+ * has_keys from the status response, so a test compares the page with what
+ * the server says rather than with what the page assumed.
+ */
+async function refreshRecoveryStatus(page: Page): Promise<boolean> {
+  const respP = page.waitForResponse(isRecoveryStatusGET);
+  await page.getByTestId("recovery-key-refresh-btn").click();
+  const resp = await respP;
+  expect(resp.ok()).toBe(true);
+  return ((await resp.json()) as { has_keys: boolean }).has_keys;
+}

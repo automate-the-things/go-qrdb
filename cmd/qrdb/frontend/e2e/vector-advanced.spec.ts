@@ -305,12 +305,12 @@ async function createNamespace(
   name: string,
   dimensions: string,
 ): Promise<void> {
-  await page.getByLabel("Create namespace").click();
-  const modal = page.locator(".modal");
-  await expect(modal.getByRole("heading", { name: "Create Namespace" })).toBeVisible();
-  await modal.locator("input[placeholder='Namespace name']").fill(name);
-  await modal.locator("input[type='number']").fill(dimensions);
-  await modal.getByRole("button", { name: "Create" }).click();
+  await page.getByRole("button", { name: "Create namespace", exact: true }).first().click();
+  const sheet = page.getByTestId("vec-ns-create-sheet");
+  await expect(sheet.getByRole("heading", { name: "Create namespace" })).toBeVisible();
+  await sheet.getByTestId("vec-ns-name").fill(name);
+  await sheet.getByTestId("vec-ns-dimensions").fill(dimensions);
+  await sheet.getByRole("button", { name: "Create", exact: true }).click();
   await expect(page.getByText(`Namespace "${name}" created.`)).toBeVisible({ timeout: 5_000 });
   await dismissToasts(page);
 }
@@ -319,9 +319,9 @@ async function selectNamespace(
   page: import("@playwright/test").Page,
   name: string,
 ): Promise<void> {
-  await page.locator("select").first().selectOption(name);
-  await expect(page.locator("select").first()).toHaveValue(name, { timeout: 5_000 });
-  await expect(page.locator("main").locator(".loading, .skeleton")).toHaveCount(0, { timeout: 5_000 });
+  await page.getByTestId("vector-namespace-select").selectOption(name);
+  await expect(page.getByTestId("vector-namespace-select")).toHaveValue(name, { timeout: 5_000 });
+  await expect(page.getByTestId("vector-table")).toBeVisible({ timeout: 5_000 });
 }
 
 async function upsertVector(
@@ -330,12 +330,13 @@ async function upsertVector(
   values: string,
   metadata: string,
 ): Promise<void> {
-  await page.getByRole("button", { name: "Upsert Vector" }).click();
-  await expect(page.getByText("New Vector")).toBeVisible();
-  await page.locator("input[placeholder='Unique ID']").fill(id);
-  await page.locator("textarea[placeholder='0.1, 0.5, -0.3, 0.8, ...']").fill(values);
-  await page.locator("textarea[placeholder='{\"label\": \"example\"}']").fill(metadata);
-  await page.getByRole("button", { name: "Upsert", exact: true }).click();
+  await page.getByRole("button", { name: "Upsert vector" }).first().click();
+  const sheet = page.getByTestId("vec-upsert-sheet");
+  await expect(sheet).toBeVisible();
+  await sheet.getByTestId("vec-upsert-id").fill(id);
+  await sheet.getByTestId("vec-upsert-values").fill(values);
+  await sheet.getByTestId("vec-upsert-metadata").fill(metadata);
+  await sheet.getByRole("button", { name: "Upsert", exact: true }).click();
   await expect(page.getByText(`Vector "${id}" upserted`)).toBeVisible({ timeout: 5_000 });
   await dismissToasts(page);
 }
@@ -345,7 +346,7 @@ async function batchUpsert(
   json: string,
 ): Promise<import("@playwright/test").Locator> {
   await page.getByRole("button", { name: "Batch upsert" }).click();
-  const panel = page.getByLabel("Batch Upsert");
+  const panel = page.getByTestId("vec-batch-sheet");
   await expect(panel).toBeVisible();
   await panel.getByTestId("batch-upsert-input").fill(json);
   await panel.getByRole("button", { name: "Upsert batch" }).click();
@@ -373,7 +374,7 @@ test.describe("Vector View - advanced operations", () => {
     await upsertVector(page, "v1", "0.1, 0.2, 0.3", '{"label": "first"}');
 
     await page.getByText("v1", { exact: true }).first().click();
-    const detail = page.getByLabel("Vector Details");
+    const detail = page.getByTestId("vector-detail-sheet");
     await expect(detail).toBeVisible();
     await expect(detail.getByTestId("vector-detail-version")).toHaveText("1", { timeout: 5_000 });
     await expect(detail.getByTestId("vector-detail-created")).toHaveText("1700000001");
@@ -384,7 +385,7 @@ test.describe("Vector View - advanced operations", () => {
   test("Save metadata calls updateMetadata and refreshes the detail", async ({ page }) => {
     await upsertVector(page, "v1", "0.1, 0.2, 0.3", '{"label": "first"}');
     await page.getByText("v1", { exact: true }).first().click();
-    const detail = page.getByLabel("Vector Details");
+    const detail = page.getByTestId("vector-detail-sheet");
     await expect(detail.getByTestId("vector-detail-version")).toHaveText("1", { timeout: 5_000 });
 
     await detail.getByTestId("vector-detail-metadata-input").fill('{"label": "second", "tier": 2}');
@@ -399,7 +400,7 @@ test.describe("Vector View - advanced operations", () => {
   test("Save metadata rejects JSON that is not an object", async ({ page }) => {
     await upsertVector(page, "v1", "0.1, 0.2, 0.3", "{}");
     await page.getByText("v1", { exact: true }).first().click();
-    const detail = page.getByLabel("Vector Details");
+    const detail = page.getByTestId("vector-detail-sheet");
     await expect(detail.getByTestId("vector-detail-version")).toHaveText("1", { timeout: 5_000 });
 
     await detail.getByTestId("vector-detail-metadata-input").fill("[1, 2]");
@@ -426,7 +427,7 @@ test.describe("Vector View - advanced operations", () => {
       { id: "bad", vector: [0.1, 0.2] },
     ]);
     await page.getByRole("button", { name: "Batch upsert" }).click();
-    const panel = page.getByLabel("Batch Upsert");
+    const panel = page.getByTestId("vec-batch-sheet");
     await expect(panel).toBeVisible();
     await panel.getByTestId("batch-upsert-input").fill(mixed);
     await panel.getByRole("button", { name: "Upsert batch" }).click();
@@ -446,7 +447,7 @@ test.describe("Vector View - advanced operations", () => {
       { id: "9007199254740993", vector: [0.4, 0.5, 0.6] },
     ]);
     await page.getByRole("button", { name: "Batch upsert" }).click();
-    const panel = page.getByLabel("Batch Upsert");
+    const panel = page.getByTestId("vec-batch-sheet");
     await expect(panel).toBeVisible();
     await panel.getByTestId("batch-upsert-input").fill(unsafe);
     await panel.getByRole("button", { name: "Upsert batch" }).click();
@@ -465,7 +466,7 @@ test.describe("Vector View - advanced operations", () => {
     // JSON.parse reads 1e309 as Infinity, which JSON.stringify would send as null.
     const nonFinite = '[{"id":"b1","vector":[1e309,0.2,0.3]}]';
     await page.getByRole("button", { name: "Batch upsert" }).click();
-    const panel = page.getByLabel("Batch Upsert");
+    const panel = page.getByTestId("vec-batch-sheet");
     await expect(panel).toBeVisible();
     await panel.getByTestId("batch-upsert-input").fill(nonFinite);
     await panel.getByRole("button", { name: "Upsert batch" }).click();
@@ -489,7 +490,7 @@ test.describe("Vector View - advanced operations", () => {
 
     // Open v1 (its getVector stays pending), close it, open v2.
     await page.getByText("v1", { exact: true }).first().click();
-    const detail = page.getByLabel("Vector Details");
+    const detail = page.getByTestId("vector-detail-sheet");
     await expect(detail).toBeVisible();
     await detail.getByLabel("Close", { exact: true }).click();
     await page.getByText("v2", { exact: true }).first().click();
@@ -539,11 +540,8 @@ test.describe("Vector View - advanced operations", () => {
     for (const id of ["b1", "b3"]) {
       await page.getByRole("row").filter({ hasText: id }).getByRole("checkbox").check();
     }
-    await page.getByRole("button", { name: /^Delete(?! namespace)/ }).first().click();
-    const confirm = page.locator(".modal");
-    if (await confirm.count()) {
-      await confirm.getByRole("button", { name: /Delete/ }).last().click();
-    }
+    await page.getByRole("button", { name: "Delete 2 selected" }).click();
+    await page.getByTestId("vector-bulk-delete-confirm-confirm").click();
 
     await expect(page.getByText("Deleted 2 vectors")).toBeVisible({ timeout: 5_000 });
     await expect(page.getByText("b1", { exact: true })).toHaveCount(0);
@@ -560,9 +558,9 @@ test.describe("Vector View - advanced operations", () => {
     const card = page.getByTestId("hybrid-search-card");
     await expect(card.getByLabel("Hybrid vector weight")).toHaveCount(0);
     await expect(card.getByLabel("Hybrid metadata weight")).toHaveCount(0);
-    await card.getByLabel("Hybrid vector", { exact: true }).fill("0.4, 0.5, 0.6");
-    await card.getByLabel("Hybrid metadata filter").fill('{"color": "blue"}');
-    await card.getByLabel("Hybrid k").fill("3");
+    await card.getByTestId("hybrid-vector").fill("0.4, 0.5, 0.6");
+    await card.getByTestId("hybrid-filter").fill('{"color": "blue"}');
+    await card.getByTestId("hybrid-k").fill("3");
     await card.getByRole("button", { name: "Hybrid search" }).click();
 
     const rows = page.getByRole("row").filter({ hasText: /b\d/ });
@@ -576,7 +574,7 @@ test.describe("Vector View - advanced operations", () => {
 
     await injectError(page, "VectorBinding.HybridSearch", "hybrid index offline");
     const card = page.getByTestId("hybrid-search-card");
-    await card.getByLabel("Hybrid vector", { exact: true }).fill("0.1, 0.2, 0.3");
+    await card.getByTestId("hybrid-vector").fill("0.1, 0.2, 0.3");
     await card.getByRole("button", { name: "Hybrid search" }).click();
     await expect(page.getByText("hybrid index offline")).toBeVisible({ timeout: 5_000 });
     await expect(page.getByRole("row").filter({ hasText: "v1" })).toHaveCount(0);
@@ -591,7 +589,7 @@ test.describe("Vector View - advanced operations", () => {
     await upsertVector(page, "v1", "0.1, 0.2, 0.3", "{}");
     await injectError(page, "VectorBinding.GetVector", "vector store unavailable");
     await page.getByText("v1", { exact: true }).first().click();
-    const detail = page.getByLabel("Vector Details");
+    const detail = page.getByTestId("vector-detail-sheet");
     await expect(detail.getByTestId("vector-detail-error")).toContainText("vector store unavailable", {
       timeout: 5_000,
     });
@@ -601,7 +599,7 @@ test.describe("Vector View - advanced operations", () => {
   test("the detail editor is seeded with the stored values and metadata", async ({ page }) => {
     await upsertVector(page, "v1", "0.1, 0.2, 0.3", '{"color":"red"}');
     await page.getByText("v1", { exact: true }).first().click();
-    const detail = page.getByLabel("Vector Details");
+    const detail = page.getByTestId("vector-detail-sheet");
     await expect(detail.getByTestId("vector-detail-version")).toBeVisible({ timeout: 5_000 });
     await expect(detail.getByText("0.1, 0.2, 0.3")).toBeVisible();
     await expect(detail.getByTestId("vector-detail-metadata-input")).toHaveValue(/"color": "red"/);
@@ -611,7 +609,7 @@ test.describe("Vector View - advanced operations", () => {
     await upsertVector(page, "v1", "0.1, 0.2, 0.3", '{"keep":true}');
     await injectError(page, "VectorBinding.GetVector", "vector store unavailable");
     await page.getByText("v1", { exact: true }).first().click();
-    const detail = page.getByLabel("Vector Details");
+    const detail = page.getByTestId("vector-detail-sheet");
     await expect(detail.getByTestId("vector-detail-error")).toContainText("vector store unavailable", {
       timeout: 5_000,
     });
