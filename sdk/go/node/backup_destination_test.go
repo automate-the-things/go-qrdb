@@ -10,7 +10,7 @@ import (
 
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
-	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage/objstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
 
@@ -152,8 +152,13 @@ func TestBackupDestination_UnknownProvider(t *testing.T) {
 	if n != nil {
 		_ = n.Close()
 	}
-	var destErr *lifecycle.BackupDestinationError
-	require.True(t, errors.As(err, &destErr), "want *lifecycle.BackupDestinationError, got %v", err)
+	// Refused while the configuration loads, on the provider key, with the
+	// typed refusal the open would give under it.
+	var verr *qrdbconfig.ValidationError
+	require.True(t, errors.As(err, &verr), "want *config.ValidationError, got %v", err)
+	require.Equal(t, "backup.destination.provider", verr.Field)
+	var unsupported *objstore.UnsupportedProviderError
+	require.True(t, errors.As(err, &unsupported), "want *objstore.UnsupportedProviderError under it, got %v", err)
 	require.Nil(t, n)
 }
 

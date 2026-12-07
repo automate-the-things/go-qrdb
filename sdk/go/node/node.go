@@ -390,6 +390,25 @@ func mergeSeamOptions(n nodeOptions, serverOpts []server.ServerOption) []server.
 // configuration names no destination. A destination beside WithBackupSink or
 // any server.WithBackupSink option in serverOpts (nil included) is
 // BackupDestinationConflictError, returned before anything is opened.
+// checkNodeObjstoreConfig refuses an objstore section the node would fail to
+// open, with the open's typed refusal under a *config.ValidationError naming
+// the key (lifecycle.CheckObjstoreConfig), before the node opens or writes
+// anything. backup.destination is checked in both run modes whenever it is
+// set; storage.objstore only on a standalone node whose store is objstore
+// (an empty provider is local): a section the node never opens does not stop
+// it, and a raft node's store is raft.
+func checkNodeObjstoreConfig(cfg *qrdbconfig.Config, standalone bool) error {
+	if standalone && database.BackendType(cfg.Storage.Backend) == database.BackendObjstore {
+		if err := lifecycle.CheckObjstoreConfig(lifecycle.ObjstoreStorageField, cfg.Storage.Objstore, "local"); err != nil {
+			return err
+		}
+	}
+	if d := cfg.Backup.Destination; d != nil {
+		return lifecycle.CheckObjstoreConfig(lifecycle.ObjstoreBackupDestinationField, *d, "")
+	}
+	return nil
+}
+
 func openNodeBackupDestination(cfg *qrdbconfig.Config, nOpts *nodeOptions, serverOpts []server.ServerOption) (io.Closer, error) {
 	if cfg.Backup.Destination == nil {
 		return nil, nil
@@ -3308,6 +3327,11 @@ func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts [
 	if err != nil {
 		return nil, err
 	}
+	// An objstore section the node would fail to open is refused before
+	// anything is opened or written (row object-storage-provider-seam).
+	if err := checkNodeObjstoreConfig(cfg, true); err != nil {
+		return nil, err
+	}
 
 	// Seal disabled: the store opens on this call, so a data directory that
 	// holds another backend's node store is refused, read-only, before the
@@ -3557,6 +3581,11 @@ func NewClusteredNode(ctx context.Context, cfg *qrdbconfig.Config, members map[u
 	}
 	if len(members) == 0 {
 		return nil, &ConfigError{Field: "members", Message: "must not be empty"}
+	}
+	// An objstore section the node would fail to open is refused before
+	// anything is opened or written (row object-storage-provider-seam).
+	if err := checkNodeObjstoreConfig(cfg, false); err != nil {
+		return nil, err
 	}
 
 	nOpts := &nodeOptions{}

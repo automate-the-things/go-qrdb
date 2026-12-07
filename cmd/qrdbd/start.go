@@ -513,23 +513,10 @@ func resolveStartFlags(cmd *cobra.Command, f *startFlags) error {
 		if err := cfg.ValidateCapabilities(); err != nil {
 			return err
 		}
-		if err := objstore.RejectCredentialSettings(cfg.Storage.Objstore.Settings); err != nil {
-			return &qrdbconfig.ValidationError{
-				Field:  "storage.objstore.settings",
-				Reason: "carries a credential inline; reference it by file under storage.objstore.credentials",
-				Err:    err,
-			}
-		}
-		if d := cfg.Backup.Destination; d != nil {
-			if err := objstore.RejectCredentialSettings(d.Settings); err != nil {
-				return &qrdbconfig.ValidationError{
-					Field:  "backup.destination.settings",
-					Reason: "carries a credential inline; reference it by file under backup.destination.credentials",
-					Err:    err,
-				}
-			}
-		}
 		applyConfigToFlags(cmd, f, cfg)
+		if err := checkObjstoreSections(f); err != nil {
+			return err
+		}
 		if err := checkBackupRepository(f); err != nil {
 			return err
 		}
@@ -1360,6 +1347,39 @@ func recordSecureMemoryWipe(err *error) {
 // backend records that database only and never picks the store. A standalone
 // node has no raft, so storage.backend "raft" and every databases[] entry
 // naming raft are refused with a *StandaloneRaftBackendError.
+// checkObjstoreSections refuses, at configuration load, an objstore section
+// the node would fail to open, with the typed refusal the open gives, as a
+// *config.ValidationError naming the key (lifecycle.CheckObjstoreConfig).
+// storage.objstore is checked in full only when it is the standalone node's
+// store (an empty provider is local); a section the node never opens does
+// not stop a start, and only an inline credential in it is refused. In raft
+// mode the node store is raft, so the provider seam is backup.destination,
+// checked in both modes whenever it is set.
+func checkObjstoreSections(f *startFlags) error {
+	storageInUse := false
+	if f.mode == capabilities.ModeStandalone {
+		// standaloneNodeBackend's own refusal is reported where the node
+		// store is chosen; here it only means the section is not opened.
+		backend, err := standaloneNodeBackend(f)
+		storageInUse = err == nil && backend == database.BackendObjstore
+	}
+	if storageInUse {
+		if err := lifecycle.CheckObjstoreConfig(lifecycle.ObjstoreStorageField, f.storageConfig.Objstore, "local"); err != nil {
+			return err
+		}
+	} else if err := objstore.RejectCredentialSettings(f.storageConfig.Objstore.Settings); err != nil {
+		return &qrdbconfig.ValidationError{
+			Field:  "storage.objstore.settings",
+			Reason: "carries a credential inline; reference it by file under storage.objstore.credentials",
+			Err:    err,
+		}
+	}
+	if d := f.backupDestination; d != nil {
+		return lifecycle.CheckObjstoreConfig(lifecycle.ObjstoreBackupDestinationField, *d, "")
+	}
+	return nil
+}
+
 func standaloneNodeBackend(f *startFlags) (database.BackendType, error) {
 	backend := database.BackendPebble
 	if f.storageConfig.Backend != "" {
