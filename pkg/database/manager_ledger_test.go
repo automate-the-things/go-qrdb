@@ -16,6 +16,7 @@ package database
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -101,6 +102,60 @@ func TestManager_RecordDrop_MkdirFailureIsAMetaWriteError(t *testing.T) {
 	err := mgr.recordDrop("", "orders")
 	var writeErr *MetaWriteError
 	require.ErrorAs(t, err, &writeErr)
+}
+
+// TestManager_RecordDrop_RetrySyncsEveryAncestor fails an ancestor's sync
+// on the first publication, after its directories exist, and shows the
+// retry -- which finds every directory present -- still syncs the parent of
+// every directory from the ledger root down to the entry's, so none of the
+// entries the first call made is left un-durable. Not parallel: it swaps the
+// package's syncLedgerDir seam.
+func TestManager_RecordDrop_RetrySyncsEveryAncestor(t *testing.T) {
+	mgr := newTestManager(t)
+	defer func() { _ = mgr.Close() }()
+
+	root := filepath.Join(mgr.dataDir, droppedDir)
+	entryDir := filepath.Dir(mgr.dropEntry("acme", "orders"))
+	// Every directory whose entries must be durable, outermost first: the
+	// ledger root's parent down to the entry's own directory.
+	var want []string
+	for d := entryDir; ; d = filepath.Dir(d) {
+		want = append([]string{d}, want...)
+		if d == root {
+			break
+		}
+		require.NotEqual(t, d, filepath.Dir(d), "entry directory %s is not under the ledger root %s", entryDir, root)
+	}
+	want = append([]string{mgr.dataDir}, want...)
+	require.Greater(t, len(want), 2, "the entry must sit below the ledger root for the test to mean anything")
+
+	var synced []string
+	failOn := mgr.dataDir
+	orig := syncLedgerDir
+	t.Cleanup(func() { syncLedgerDir = orig })
+	syncLedgerDir = func(dir string) error {
+		if dir == failOn {
+			failOn = ""
+			return errors.New("injected ancestor sync failure")
+		}
+		synced = append(synced, dir)
+		return orig(dir)
+	}
+
+	err := mgr.recordDrop("acme", "orders")
+	var writeErr *MetaWriteError
+	require.ErrorAs(t, err, &writeErr)
+	assert.Equal(t, mgr.dataDir, writeErr.Path)
+	info, statErr := os.Stat(entryDir)
+	require.NoError(t, statErr, "the failed publication made the ledger directories")
+	require.True(t, info.IsDir())
+
+	synced = nil
+	require.NoError(t, mgr.recordDrop("acme", "orders"))
+	assert.Equal(t, want, synced, "the retry syncs every ancestor up to the ledger root, then the entry's directory")
+	dropped, err := mgr.droppedHere("acme", "orders")
+	require.NoError(t, err)
+	assert.True(t, dropped)
 }
 
 // droppedHere reports *MetaReadError, not "not dropped", when os.Stat fails

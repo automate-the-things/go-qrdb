@@ -544,11 +544,27 @@ var databaseRules = []rule{
 	// rather than serve the tenant from the shared store.
 	as(&service.IsolationBackendUnavailableError{}, Unavailable),
 	as(&database.AlreadyExistsError{}, AlreadyExists),
+	// The object-storage namespace is claimed by another database: the
+	// bucket is taken, as a name is; retried once the holder is dropped.
+	as(&database.NamespaceClaimedError{}, AlreadyExists),
+	// No namespace to claim: the node has no namespacer wired, or the
+	// settings name none. Not retryable as sent.
+	as(&database.NamespaceClaimUnknownError{}, FailedPrecondition),
 	as(&database.NotFoundError{}, NotFound),
 	as(&database.AmbiguousNameError{}, FailedPrecondition),
 	as(&database.InvalidNameError{}, InvalidArgument),
 	as(&database.ReservedNameError{}, InvalidArgument),
 	as(&database.InvalidBackendError{}, InvalidArgument),
+	// An object-storage database asked of a seal-enabled node: this node's
+	// configuration refuses the backend for as long as it is seal-enabled,
+	// which the caller cannot change -- not a fault of the server.
+	as(&database.SealedNodeBackendError{}, FailedPrecondition),
+	// A database on a single-writer backend (objstore) that this node is not
+	// the writer for: a deployment precondition, not a server fault.
+	as(&database.SingleWriterBackendError{}, FailedPrecondition),
+	// OD-7: a backend that names its data outside the tenant root under a
+	// volume- or raft-isolated tenant; a placement precondition.
+	as(&database.BackendIsolationConflictError{}, FailedPrecondition),
 	// A per-database barrier requested where it would not wrap the store the
 	// database is served from. The caller cannot change a database's backend
 	// or data_dir, so this is the configuration refusing the feature, as
