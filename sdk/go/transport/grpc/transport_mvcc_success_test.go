@@ -527,6 +527,37 @@ func TestMovePrefix_NilRequest(t *testing.T) {
 	}
 }
 
+// An operation type or compare enum the SDK does not know is refused
+// before the request is sent: it never reaches the server as the
+// protocol's zero value (OP_PUT, COMPARE_VERSION, COMPARE_EQUAL).
+func TestMovePrefix_UnknownEnumsRefusedBeforeSending(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		req   transport.MovePrefixRequest
+		field string
+	}{
+		{"op type", transport.MovePrefixRequest{Ops: []transport.Op{{Type: transport.OpType(99), Key: []byte("b/x")}}}, "ops[0].type"},
+		{"compare target", transport.MovePrefixRequest{Compares: []transport.Compare{{Key: []byte("a/x"), Target: transport.CompareTarget(99)}}}, "compares[0].target"},
+		{"compare result", transport.MovePrefixRequest{Compares: []transport.Compare{{Key: []byte("a/x"), Target: transport.CompareVersion, Result: transport.CompareResult(99)}}}, "compares[0].result"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mover := &movingMVCCServicer{rev: 42}
+			tr, stop := startMovingMVCCServer(t, mover)
+			defer stop()
+			req := tc.req
+			req.Src, req.Dst, req.ExpectedKeys = []byte("a/"), []byte("b/"), 1
+			_, err := tr.MovePrefix(context.Background(), &req)
+			var enumErr *transport.UnknownEnumError
+			if !errors.As(err, &enumErr) || enumErr.Field != tc.field || enumErr.Value != 99 {
+				t.Fatalf("err = %v, want an UnknownEnumError for %s", err, tc.field)
+			}
+			if mover.got != nil {
+				t.Fatalf("server saw %+v, want nothing sent", mover.got)
+			}
+		})
+	}
+}
+
 // ===========================================================================
 // Transaction success tests
 // ===========================================================================

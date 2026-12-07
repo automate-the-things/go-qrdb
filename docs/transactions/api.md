@@ -71,8 +71,15 @@ the transaction, after the compares and the writes staged before it in the
 same branch, and needs an MVCC state machine (`raft.sm_type: mvcc`) and the
 cluster feature `transaction-reads`; before that feature is active the
 transaction is refused whole (`feature.NotActiveError`: REST 503,
-gRPC/Unix/QUIC/MCP `UNAVAILABLE`), and nothing is applied. An unrecognised
-`target` falls back to `version` and `result` to `equal`; an unrecognised op
+gRPC/Unix/QUIC/MCP `UNAVAILABLE`), and nothing is applied. On REST `/tx`, a compare that leaves `target` out (or
+sends `""`) is a `version` compare and one that leaves `result` out (or
+sends `""`) is `equal`, as an unset `CompareTarget`/`CompareResult` enum is
+on gRPC/Unix/QUIC; a non-empty `target` or `result` that is not one of the
+names above (`"Version"`, `"eq"`, `" "`) is refused before anything is
+proposed, never read as the default: REST 400
+(`UnknownCompareTargetError`, `UnknownCompareResultError`). The MCP
+`qrdb_tx_execute` tool takes no default: an empty or unknown `target` or
+`result` is a tool error. An unrecognised op
 `type`, in a transaction or a batch, is refused before anything is proposed
 rather than read as a write: REST 400 (`UnknownOpTypeError`), gRPC/Unix/QUIC
 `INVALID_ARGUMENT` for an unknown `OpType` enum value

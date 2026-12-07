@@ -393,6 +393,7 @@ func (r *restServiceRegistry) resolve(tenantID, db string) (*DatabaseServices, e
 			return nil, err
 		}
 		fenced := fence.apply(base, "", false)
+		nameView(fenced, db)
 		if base.Collection != nil {
 			fenced.Collection = &guardedCollectionService{dbGuard: dbGuard{guard: fence.guard}, inner: base.Collection}
 		}
@@ -588,6 +589,9 @@ func (r *restServiceRegistry) refuseSealedDatabase(tenantID, db string) error {
 // returns svcs unchanged so unlimited and system-tenant workloads keep a plain
 // passthrough on the data-plane hot path.
 func (r *restServiceRegistry) applyQuota(svcs *DatabaseServices, tenantID string, info *tenant.TenantInfo) *DatabaseServices {
+	// svcs is the view of one database, named after it (nameView; a
+	// dedicated store's set carries its database's name), so the writer
+	// lock a SQLite restore takes is the one that database's writers take.
 	var db string
 	if svcs != nil {
 		db = svcs.Name
@@ -623,11 +627,9 @@ func (r *restServiceRegistry) applyQuota(svcs *DatabaseServices, tenantID string
 	}
 	if out.Transaction != nil {
 		tx := newQuotaTransactionService(out.Transaction, r.accountant, tenantID, limit)
-		if svcs.KV != nil {
-			// The pre-quota KV reads a transactional delete's prior value,
-			// so the delete credits its bytes back.
-			tx.prior = svcs.KV
-		}
+		// A transactional delete credits the bytes it removed, read in
+		// the same transaction.
+		tx.credit = true
 		out.Transaction = tx
 	}
 	// TimeSeries and Vector engines write independent tenant payload (data
@@ -859,11 +861,25 @@ func (r *restServiceRegistry) checkTenantBarrier(tenantID string) error {
 func (r *restServiceRegistry) applyComposite(svcs *DatabaseServices, tenantID, db string, fence databaseFence) *DatabaseServices {
 	prefix := tenant.ComposeNamespace(tenantID, db)
 	out := fence.apply(svcs, prefix, true)
+	nameView(out, db)
 	if svcs.Watch != nil {
 		out.Watch = newNamespacedWatchService(svcs.Watch, prefix)
 	}
 	out.Collection = r.collections.getOrBuild(svcs, out, tenantID, db, fence.guard)
 	return out
+}
+
+// nameView names a database's view after the database it serves. The view
+// is built over a service set registered under another name (the default
+// set a shared or volume store serves every database from), and the name it
+// would otherwise inherit is that set's: applyQuota resolves the writer lock
+// a SQLite restore takes from it, so a restore of one database would lock in
+// another and exclude none of its own writers. An empty db is the default
+// database, which is the set the view was built over, so its name is kept.
+func nameView(view *DatabaseServices, db string) {
+	if db != "" {
+		view.Name = db
+	}
 }
 
 // databaseFence is what a database's views need to refuse writes once DROP

@@ -117,8 +117,13 @@ func (b *ServiceBackend) Keys(ctx context.Context, prefix []byte, rev int64) ([]
 	start := prefix
 	var keys [][]byte
 	for {
+		// The MVCC range visits keys by length, then bytes; the next
+		// page resumes after the last key in byte order, so the page is
+		// asked for in byte order before the limit cuts it, or a shorter
+		// key after the cut (p/aa after p/y) would be skipped.
 		kvs, _, _, err := b.kv.Range(ctx, start, end,
-			lock.WithRevision(rev), lock.WithKeysOnly(), lock.WithLimit(b.keysPageSize))
+			lock.WithRevision(rev), lock.WithKeysOnly(), lock.WithLimit(b.keysPageSize),
+			lock.WithSort(lock.SortAscend, lock.SortByKey))
 		if err != nil {
 			return nil, fmt.Errorf("sqlitevfs: list keys at revision %d: %w", rev, err)
 		}

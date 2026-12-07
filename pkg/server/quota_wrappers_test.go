@@ -20,6 +20,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/kv"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
@@ -276,15 +277,22 @@ func (m *memTxnKV) Get(_ context.Context, key string) ([]byte, error) {
 }
 
 func (m *memTxnKV) Execute(_ context.Context, _ []service.Compare, successOps, _ []service.Op) (*service.TransactionResponse, error) {
-	for _, op := range successOps {
+	responses := make([]service.OpResponse, len(successOps))
+	for i, op := range successOps {
+		responses[i].Succeeded = true
 		switch op.Type {
+		case service.OpGet:
+			if v, err := m.Get(context.Background(), string(op.Key)); err == nil {
+				responses[i].Kvs = []*kv.KeyValue{{Key: op.Key, Value: v}}
+				responses[i].Count = 1
+			}
 		case service.OpPut:
 			m.data[string(op.Key)] = op.Value
 		case service.OpDelete:
 			delete(m.data, string(op.Key))
 		}
 	}
-	return &service.TransactionResponse{Succeeded: true}, nil
+	return &service.TransactionResponse{Succeeded: true, Responses: responses}, nil
 }
 
 func (m *memTxnKV) ExecuteWithMode(ctx context.Context, compares []service.Compare, successOps, failureOps []service.Op, _ writemode.Mode) (*service.TransactionResponse, error) {
@@ -299,7 +307,7 @@ func TestQuotaTransactionService_DeletesCreditStorage(t *testing.T) {
 		inner := &memTxnKV{data: map[string][]byte{}}
 		acct, _ := newTestAccountant(t, nil)
 		tx := newQuotaTransactionService(inner, acct, "t1", 100)
-		tx.prior = inner
+		tx.credit = true
 		ctx := context.Background()
 		exec := func(ops []service.Op) error {
 			if withMode {

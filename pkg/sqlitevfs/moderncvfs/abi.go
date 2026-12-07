@@ -24,6 +24,9 @@ package moderncvfs
 import (
 	"math/bits"
 	"net/url"
+	"strconv"
+	"strings"
+	"sync/atomic"
 	"unsafe"
 
 	"modernc.org/libc"
@@ -186,7 +189,7 @@ func xOpen(tls *libc.TLS, pVfs, zName, pFile uintptr, flags int32, pOutFlags uin
 			bindTLS(tls, token)
 			params.Del(bindParam)
 		}
-		f, rc := openMain(tls, libc.GoString(zName), params, flags)
+		f, rc := openMain(tls, openName(libc.GoString(zName)), params, flags)
 		if rc != sqlite3.SQLITE_OK {
 			return rc
 		}
@@ -212,7 +215,7 @@ func xAccess(tls *libc.TLS, pVfs, zName uintptr, flags int32, pResOut uintptr) i
 // xFullPathname keeps the database name as given: it is a page store
 // name, not an OS path.
 func xFullPathname(tls *libc.TLS, pVfs, zName uintptr, nOut int32, zOut uintptr) int32 {
-	name := libc.GoString(zName)
+	name := libc.GoString(zName) + openSuffix + strconv.FormatUint(openSeq.Add(1), 10)
 	out := cbytes(zOut, nOut)
 	if len(name)+1 > len(out) {
 		return sqlite3.SQLITE_CANTOPEN
@@ -220,6 +223,29 @@ func xFullPathname(tls *libc.TLS, pVfs, zName uintptr, nOut int32, zOut uintptr)
 	copy(out, name)
 	out[len(name)] = 0
 	return sqlite3.SQLITE_OK
+}
+
+// openSuffix and openSeq make every full pathname unique. With shared
+// cache on, SQLite hands a new open the B-tree of an open database whose
+// full pathname and VFS match, before xOpen runs: the Opener, which picks
+// the page store (and with it the tenant scope) from the open's context
+// and parameters, never sees that open. A pathname no other open shares
+// gives every open, ATTACH included, its own pager over the page store
+// its Opener returns.
+const openSuffix = "#qrdb-open-"
+
+var openSeq atomic.Uint64
+
+// openName returns the database name a full pathname was made from.
+func openName(full string) string {
+	i := strings.LastIndex(full, openSuffix)
+	if i < 0 {
+		return full
+	}
+	if _, err := strconv.ParseUint(full[i+len(openSuffix):], 10, 64); err != nil {
+		return full
+	}
+	return full[:i]
 }
 
 func xClose(tls *libc.TLS, pFile uintptr) int32 {

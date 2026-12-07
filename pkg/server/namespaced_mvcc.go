@@ -303,6 +303,12 @@ func (s *namespacedMVCCService) MovePrefix(ctx context.Context, req *service.Mov
 		Compares:     make([]service.Compare, len(req.Compares)),
 	}
 	for i, op := range req.Ops {
+		// Only op.Key is prefixed: a range end would stay outside the
+		// namespace, so refuse it here rather than rely on the mover's
+		// validation alone.
+		if len(op.RangeEnd) != 0 {
+			return 0, &service.PrefixMoveInvalidError{Src: req.Src, Dst: req.Dst, Reason: "an extra op must be a put or a single-key delete"}
+		}
 		op.Key = append([]byte(s.prefix), op.Key...)
 		scoped.Ops[i] = op
 	}

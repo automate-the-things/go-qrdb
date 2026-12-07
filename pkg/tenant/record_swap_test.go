@@ -154,6 +154,97 @@ func TestUpdateQuotas_KeepsUsage(t *testing.T) {
 	}
 }
 
+// TestIncrementQuotaUsage_KeepsInheritedCap is round 18 finding #5: a
+// tenant with no quotas of its own is held to the operator defaults, and the
+// first usage it records must not replace them with zero limits. The checker
+// is the one the SQLite admission gate builds (quota.Service over the tenant
+// service, counting the persisted usage).
+func TestIncrementQuotaUsage_KeepsInheritedCap(t *testing.T) {
+	ctx := context.Background()
+	defaults := &quota.Quotas{MaxSQLiteDatabases: 1, MaxDatabases: 7}
+	svc, err := NewTenantService(seal.NewMemoryBackend(), newTestBarrierRegistry(t), testLogger(), WithDefaultQuotas(defaults))
+	if err != nil {
+		t.Fatalf("NewTenantService: %v", err)
+	}
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix); err != nil {
+		t.Fatalf("CreateTenant: %v", err)
+	}
+	lim, err := quota.NewService(svc, nil)
+	if err != nil {
+		t.Fatalf("quota.NewService: %v", err)
+	}
+	lim.RegisterCounter(quota.ResourceSQLiteDatabases, func(ctx context.Context, tenantID string) (int64, error) {
+		return svc.GetQuotaUsage(ctx, tenantID, quota.ResourceSQLiteDatabases)
+	})
+
+	// A write that records no usage leaves the record inheriting.
+	if _, err := svc.DecrementQuotaUsage(ctx, "acme", quota.ResourceSQLiteDatabases, 1); err != nil {
+		t.Fatalf("DecrementQuotaUsage: %v", err)
+	}
+	info, err := svc.GetTenant(ctx, "acme")
+	if err != nil {
+		t.Fatalf("GetTenant: %v", err)
+	}
+	if info.Quotas != nil {
+		t.Fatalf("a release of usage never held stored quotas %+v", *info.Quotas)
+	}
+
+	if err := lim.Check(ctx, "acme", quota.ResourceSQLiteDatabases); err != nil {
+		t.Fatalf("first database refused: %v", err)
+	}
+	if _, err := svc.IncrementQuotaUsage(ctx, "acme", quota.ResourceSQLiteDatabases, 1); err != nil {
+		t.Fatalf("IncrementQuotaUsage: %v", err)
+	}
+
+	q, err := svc.Quotas(ctx, "acme")
+	if err != nil {
+		t.Fatalf("Quotas: %v", err)
+	}
+	if q.MaxSQLiteDatabases != 1 || q.MaxDatabases != 7 {
+		t.Fatalf("Quotas after the first database = %+v, want the defaults' limits", *q)
+	}
+	if q.CurrentSQLiteDatabases != 1 {
+		t.Fatalf("CurrentSQLiteDatabases = %d, want 1", q.CurrentSQLiteDatabases)
+	}
+	if defaults.CurrentSQLiteDatabases != 0 {
+		t.Fatalf("usage was written into the operator defaults")
+	}
+
+	var exceeded *quota.ExceededError
+	if err := lim.Check(ctx, "acme", quota.ResourceSQLiteDatabases); !errors.As(err, &exceeded) {
+		t.Fatalf("second database admitted: Check err = %v, want *quota.ExceededError", err)
+	}
+	var over *QuotaExceededError
+	if _, err := svc.IncrementQuotaUsage(ctx, "acme", quota.ResourceSQLiteDatabases, 1); !errors.As(err, &over) {
+		t.Fatalf("second IncrementQuotaUsage err = %v, want *QuotaExceededError", err)
+	}
+}
+
+// TestIncrementQuotaUsage_InheritedCapBindsFirstWrite: with no quotas of its
+// own, the first usage write is itself checked against the inherited cap.
+func TestIncrementQuotaUsage_InheritedCapBindsFirstWrite(t *testing.T) {
+	ctx := context.Background()
+	svc, err := NewTenantService(seal.NewMemoryBackend(), newTestBarrierRegistry(t), testLogger(),
+		WithDefaultQuotas(&quota.Quotas{MaxSQLiteDatabases: 1}))
+	if err != nil {
+		t.Fatalf("NewTenantService: %v", err)
+	}
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix); err != nil {
+		t.Fatalf("CreateTenant: %v", err)
+	}
+	var over *QuotaExceededError
+	if _, err := svc.IncrementQuotaUsage(ctx, "acme", quota.ResourceSQLiteDatabases, 2); !errors.As(err, &over) {
+		t.Fatalf("IncrementQuotaUsage by 2 under a cap of 1: err = %v, want *QuotaExceededError", err)
+	}
+	info, err := svc.GetTenant(ctx, "acme")
+	if err != nil {
+		t.Fatalf("GetTenant: %v", err)
+	}
+	if info.Quotas != nil {
+		t.Fatalf("a refused write stored quotas %+v", *info.Quotas)
+	}
+}
+
 func TestRecordWrites_StoreWithoutSwapRefused(t *testing.T) {
 	ctx := context.Background()
 	unguarded := unguardedSealStore{seal.NewMemoryBackend()}

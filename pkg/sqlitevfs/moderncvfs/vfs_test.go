@@ -581,6 +581,54 @@ func TestVFS_ExclusiveLockingRefusedOnAttach(t *testing.T) {
 	}
 }
 
+// A transaction that writes a local main database and an attached qrdb
+// database goes through a super-journal the local VFS opens. The qrdb
+// half must not publish at its xSync: a crash before SQLite deletes the
+// super-journal would roll the local half back and keep the qrdb half.
+// The commit is refused before publishing, and neither half lands.
+func TestVFS_MultiDatabaseCommitWithLocalMainRefused(t *testing.T) {
+	label := "attach-super-journal.db"
+	setup(t, label, plainOpener(newBackend(t), label))
+	db, err := sql.Open(DriverName, "file:"+filepath.Join(t.TempDir(), "main.db"))
+	if err != nil {
+		t.Fatalf("sql.Open: %v", err)
+	}
+	db.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = db.Close() })
+
+	mustExec(t, db, "attach database 'file:"+label+"?vfs="+VFSName+"' as a")
+	mustExec(t, db, "create table main.l(x)")
+	mustExec(t, db, "create table a.t(x)")
+
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	if _, err := tx.Exec("insert into main.l values(1)"); err != nil {
+		t.Fatalf("insert main: %v", err)
+	}
+	if _, err := tx.Exec("insert into a.t values(1)"); err != nil {
+		t.Fatalf("insert attached: %v", err)
+	}
+	if err := tx.Commit(); err == nil {
+		t.Fatal("commit across a local and a qrdb database succeeded, want it refused")
+	}
+
+	// Neither half landed, and the qrdb database still takes a commit
+	// of its own.
+	if n := count(t, db, "main.l"); n != 0 {
+		t.Fatalf("local rows = %d, want 0", n)
+	}
+	other := openDB(t, label, "")
+	if n := count(t, other, "t"); n != 0 {
+		t.Fatalf("qrdb rows = %d, want 0", n)
+	}
+	mustExec(t, db, "insert into a.t values(2)")
+	if n := count(t, other, "t"); n != 1 {
+		t.Fatalf("qrdb rows after a single-database commit = %d, want 1", n)
+	}
+}
+
 func TestVFS_ExclusiveLockingRefusedInEveryMode(t *testing.T) {
 	modes := []struct {
 		name  string

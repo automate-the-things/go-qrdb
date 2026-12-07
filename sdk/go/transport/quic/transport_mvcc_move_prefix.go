@@ -16,6 +16,7 @@ package quic
 
 import (
 	"context"
+	"strconv"
 
 	"google.golang.org/protobuf/proto"
 
@@ -35,10 +36,21 @@ func (t *Transport) MovePrefix(ctx context.Context, req *transport.MovePrefixReq
 	}
 	ops := make([]*pb.Op, len(req.Ops))
 	for i, op := range req.Ops {
+		// An unknown enum is refused before sending, so it never reaches
+		// the wire as the protocol's zero value.
+		if _, ok := opTypeToProto[op.Type]; !ok {
+			return 0, &transport.RequestError{Method: "MovePrefix", Err: &transport.UnknownEnumError{Field: "ops[" + strconv.Itoa(i) + "].type", Value: int(op.Type)}}
+		}
 		ops[i] = opToProto(op)
 	}
 	compares := make([]*pb.Compare, len(req.Compares))
 	for i, c := range req.Compares {
+		if _, ok := compareTargetToProto[c.Target]; !ok {
+			return 0, &transport.RequestError{Method: "MovePrefix", Err: &transport.UnknownEnumError{Field: "compares[" + strconv.Itoa(i) + "].target", Value: int(c.Target)}}
+		}
+		if _, ok := compareResultToProto[c.Result]; !ok {
+			return 0, &transport.RequestError{Method: "MovePrefix", Err: &transport.UnknownEnumError{Field: "compares[" + strconv.Itoa(i) + "].result", Value: int(c.Result)}}
+		}
 		compares[i] = compareToProto(c)
 	}
 	payload, err := proto.Marshal(&pb.MovePrefixRequest{

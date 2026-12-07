@@ -20,6 +20,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"encoding/hex"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -311,10 +312,84 @@ func (c *ctxConn) QueryContext(ctx context.Context, query string, args []driver.
 	if !ok {
 		return nil, driver.ErrSkip
 	}
-	// Rows read pages as they step, so the context stays set until the
-	// next statement on this connection replaces it.
 	c.cc.set(ctx)
-	return q.QueryContext(ctx, query, args)
+	return wrapRows(q.QueryContext(ctx, query, args))(ctx, c.cc)
+}
+
+// wrapRows returns a constructor of the ctxRows over rows, reading under
+// ctx on cc, or the error (or nil rows) as the inner query returned it.
+func wrapRows(rows driver.Rows, err error) func(context.Context, *connCtx) (driver.Rows, error) {
+	return func(ctx context.Context, cc *connCtx) (driver.Rows, error) {
+		if err != nil || rows == nil {
+			return rows, err
+		}
+		return &ctxRows{inner: rows, cc: cc, ctx: ctx}, nil
+	}
+}
+
+// ctxRows is a result set that reads pages under its own statement's
+// context: rows read pages as they step, and a later statement on the
+// connection (another open result set, interleaved) replaces the
+// connection's context, so every step and the close reinstall this one's.
+type ctxRows struct {
+	inner driver.Rows
+	cc    *connCtx
+	ctx   context.Context
+}
+
+var (
+	_ driver.RowsColumnTypeDatabaseTypeName = (*ctxRows)(nil)
+	_ driver.RowsColumnTypeLength           = (*ctxRows)(nil)
+	_ driver.RowsColumnTypeNullable         = (*ctxRows)(nil)
+	_ driver.RowsColumnTypePrecisionScale   = (*ctxRows)(nil)
+	_ driver.RowsColumnTypeScanType         = (*ctxRows)(nil)
+)
+
+func (r *ctxRows) Columns() []string { return r.inner.Columns() }
+
+func (r *ctxRows) Close() error {
+	r.cc.set(r.ctx)
+	return r.inner.Close()
+}
+
+func (r *ctxRows) Next(dest []driver.Value) error {
+	r.cc.set(r.ctx)
+	return r.inner.Next(dest)
+}
+
+func (r *ctxRows) ColumnTypeDatabaseTypeName(index int) string {
+	if t, ok := r.inner.(driver.RowsColumnTypeDatabaseTypeName); ok {
+		return t.ColumnTypeDatabaseTypeName(index)
+	}
+	return ""
+}
+
+func (r *ctxRows) ColumnTypeLength(index int) (int64, bool) {
+	if t, ok := r.inner.(driver.RowsColumnTypeLength); ok {
+		return t.ColumnTypeLength(index)
+	}
+	return 0, false
+}
+
+func (r *ctxRows) ColumnTypeNullable(index int) (bool, bool) {
+	if t, ok := r.inner.(driver.RowsColumnTypeNullable); ok {
+		return t.ColumnTypeNullable(index)
+	}
+	return false, false
+}
+
+func (r *ctxRows) ColumnTypePrecisionScale(index int) (int64, int64, bool) {
+	if t, ok := r.inner.(driver.RowsColumnTypePrecisionScale); ok {
+		return t.ColumnTypePrecisionScale(index)
+	}
+	return 0, 0, false
+}
+
+func (r *ctxRows) ColumnTypeScanType(index int) reflect.Type {
+	if t, ok := r.inner.(driver.RowsColumnTypeScanType); ok {
+		return t.ColumnTypeScanType(index)
+	}
+	return reflect.TypeFor[any]()
 }
 
 func (c *ctxConn) Ping(ctx context.Context) error {
@@ -389,7 +464,7 @@ func (s *ctxStmt) Exec(args []driver.Value) (driver.Result, error) {
 //nolint:staticcheck // driver.Stmt requires Query.
 func (s *ctxStmt) Query(args []driver.Value) (driver.Rows, error) {
 	s.cc.set(context.Background())
-	return s.inner.Query(args) //nolint:staticcheck // forwarded
+	return wrapRows(s.inner.Query(args))(context.Background(), s.cc) //nolint:staticcheck // forwarded
 }
 
 func (s *ctxStmt) ExecContext(ctx context.Context, args []driver.NamedValue) (driver.Result, error) {
@@ -407,13 +482,13 @@ func (s *ctxStmt) ExecContext(ctx context.Context, args []driver.NamedValue) (dr
 func (s *ctxStmt) QueryContext(ctx context.Context, args []driver.NamedValue) (driver.Rows, error) {
 	s.cc.set(ctx)
 	if q, ok := s.inner.(driver.StmtQueryContext); ok {
-		return q.QueryContext(ctx, args)
+		return wrapRows(q.QueryContext(ctx, args))(ctx, s.cc)
 	}
 	values, err := namedValues(args)
 	if err != nil {
 		return nil, err
 	}
-	return s.inner.Query(values) //nolint:staticcheck // fallback of a driver without StmtQueryContext
+	return wrapRows(s.inner.Query(values))(ctx, s.cc) //nolint:staticcheck // fallback of a driver without StmtQueryContext
 }
 
 func (s *ctxStmt) CheckNamedValue(nv *driver.NamedValue) error {
