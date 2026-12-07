@@ -156,6 +156,29 @@ code that exists only for an earlier alpha release. Q1 and Q2 are settled by con
    (`featuregate.LedgerFile`, written by the N+1 gate before it enables a
    feature), so it applies none of the feature's log entries. Tested by T3
    and T4.
+
+   Activation is decided once per feature, by a cluster decision record at
+   `__sys:cluster/features/decision/<feature>` with the state `activated`
+   or `withdrawn`. The record is written by compare-and-swap from absent
+   (`PutIfAbsent` on the system shard, in standalone and Raft), so the
+   first decision wins and every later writer reads it. The ledger holds a
+   feature in one of two states:
+
+   - `prepared`: written before the member announces the feature under
+     `__sys:cluster/features/recorded/` and before any decision. The N
+     binary starts normally on a prepared entry.
+   - `committed` (the ledger's `activated` list): written only after the
+     member reads an `activated` decision, and before it enables the
+     feature. The N binary refuses to start on a committed entry, naming
+     the feature.
+
+   An activation that loses or aborts before the decision leaves members
+   at `prepared`, so rollback stays open. A member down while the cluster
+   decided commits from the record when it restarts. Nothing in go-qrdb
+   writes `withdrawn`: there is no withdraw command or API (owner item
+   476), and a withdrawal is not cleared when membership changes (owner
+   question, finding 6 Q2). Tested by `TestRealStore_*` in
+   `pkg/cluster/featuregate`, standalone and Raft.
 3. **The go-quicraft seam.** Open; go-quicraft decides, with the owner. The
    Raft wire version is pinned at 1 for pre-release. Recommendation: a seam
    issue in go-quicraft lifts the pin and bumps `WireVersion` per release that
