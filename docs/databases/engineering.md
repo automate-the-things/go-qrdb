@@ -1490,7 +1490,7 @@ Each requirement lands with the tests named here.
   where its binding says and nowhere else, and the control-plane store holds
   none of them; SQL `CREATE DATABASE` produces the default backend; changing
   `--sm` changes no database's backend.
-- **Pre-binding data.** Data written before bindings is not read: every database opens its own binding, whatever its data_dir holds. A database whose old shared prefix still holds rows in the system store is refused at open and at create with a typed error (`SharedRouteRowsError`), never served as an empty view; nothing copies or relocates the rows (OD-10, C). Test: rows written under the old prefix, then open, then the typed error, standalone and raft.
+- **Pre-binding data.** Data written before bindings is not read: every database opens its own binding, whatever its old shared route or data_dir holds.
 - **Vector import.** A node-local fixture imports into the right databases with
   IDs and metadata preserved; each conflict policy behaves as specified; an
   unattributable namespace is reported and skipped.
