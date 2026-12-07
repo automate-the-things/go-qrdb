@@ -345,7 +345,7 @@ test.describe("Bug 5 - SQL protocol field persists correctly", () => {
 
     // DatabaseDetail shows database name as an h2 heading (not breadcrumb)
     await expect(
-      page.locator("h2").filter({ hasText: "proto-db" }),
+      page.locator("h1").filter({ hasText: "proto-db" }),
     ).toBeVisible({ timeout: TIMEOUT });
 
     // SQL Protocol badges must show MySQL on and PostgreSQL on
@@ -380,14 +380,14 @@ test.describe("Bug 5 - SQL protocol field persists correctly", () => {
     await page.getByText("toggle-db").click();
     // DatabaseDetail shows name as h2 heading
     await expect(
-      page.locator("h2").filter({ hasText: "toggle-db" }),
+      page.locator("h1").filter({ hasText: "toggle-db" }),
     ).toBeVisible({ timeout: TIMEOUT });
 
     // Initially both badges show off
     await expect(page.getByText("MySQL off")).toBeVisible({ timeout: TIMEOUT });
 
     // Enable MySQL toggle
-    const mysqlToggle = page.locator("label").filter({ hasText: "MySQL" }).locator('input[type="checkbox"]').last();
+    const mysqlToggle = page.getByTestId("database-sql-mysql");
     await mysqlToggle.click();
 
     // Success toast should appear
@@ -424,11 +424,11 @@ test.describe("Bug 5 - SQL protocol field persists correctly", () => {
     ).toBeVisible({ timeout: TIMEOUT });
     await page.getByText("wire-db").click();
     await expect(
-      page.locator("h2").filter({ hasText: "wire-db" }),
+      page.locator("h1").filter({ hasText: "wire-db" }),
     ).toBeVisible({ timeout: TIMEOUT });
 
     // Enable PostgreSQL
-    const pgToggle = page.locator("label").filter({ hasText: "PostgreSQL" }).locator('input[type="checkbox"]').last();
+    const pgToggle = page.getByTestId("database-sql-postgresql");
     await pgToggle.click();
 
     await expect(page.locator('[role="alert"]')).toBeVisible({ timeout: TIMEOUT });

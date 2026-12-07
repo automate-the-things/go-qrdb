@@ -75,8 +75,21 @@ func TestDatabaseManager_ObjstoreDatabaseRefused(t *testing.T) {
 	mgr := databasetest.NewManager(nil, t.TempDir())
 	t.Cleanup(func() { _ = mgr.Close() })
 	_, err := mgr.Create(database.DatabaseConfig{Name: "blobs", Backend: database.BackendObjstore})
+	// A node without an object storage opener refuses the objstore backend
+	// with the typed precondition error (docs/plans/1862.md);
+	// InvalidBackendError is for unknown backends only.
+	var required *database.ObjstoreOpenerRequiredError
+	if !errors.As(err, &required) {
+		t.Fatalf("Create(objstore) = %v, want *database.ObjstoreOpenerRequiredError", err)
+	}
+	if required.Name != "blobs" {
+		t.Fatalf("ObjstoreOpenerRequiredError.Name = %q, want %q", required.Name, "blobs")
+	}
 	var invalid *database.InvalidBackendError
-	if !errors.As(err, &invalid) {
-		t.Fatalf("Create(objstore) = %v, want *database.InvalidBackendError", err)
+	if errors.As(err, &invalid) {
+		t.Fatalf("Create(objstore) = %v, must not be *database.InvalidBackendError", err)
+	}
+	if _, getErr := mgr.Get("blobs"); getErr == nil {
+		t.Fatal("refused objstore database is in the catalog")
 	}
 }
