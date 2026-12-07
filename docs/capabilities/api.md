@@ -22,7 +22,7 @@ current mode, or disabled by configuration.
 
 `wireVersion` (protobuf `uint32 wire_version = 21` in `CapabilitiesResponse`,
 JSON `wireVersion`, always present) is the revision of the wire protocol the
-node speaks: a monotonic unsigned integer, currently `1`, the value of
+node speaks: a monotonic unsigned integer, currently `2` (raised from `1` when the MCP `qrdb_tx_execute` and `qrdb_batch_execute` tools took `key` and `range_end` as base64), the value of
 `capabilities.WireVersion`. It is bumped by one only on a breaking change to a
 wire schema: a `.proto` message, field or service, or the capabilities, REST or
 MCP JSON. An additive change (a new field, message or method) keeps it. Every
