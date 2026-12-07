@@ -59,6 +59,7 @@ func newIssuerVerifierNode(t *testing.T, ca operatorCA) *Node {
 	cfg.Raft.ReplicaID = 1
 	cfg.Raft.RaftAddress = raftAddr
 	cfg.Raft.ListenAddress = raftAddr
+	cfg.Storage.Backend = string(database.BackendMemory)
 	cfg.Databases = []qrdbconfig.DatabaseConfig{{Name: "default", Backend: string(database.BackendMemory)}}
 	cfg.Seal.Enabled = true
 	cfg.Seal.Strategy = "none"
