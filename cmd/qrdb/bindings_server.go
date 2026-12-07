@@ -220,6 +220,14 @@ func (b *EmbeddedServerBinding) StartEmbedded(cfg *EmbeddedConfig) error {
 		b.logger.Error("StartEmbedded failed", "error", auditErr)
 		return &EmbeddedServerError{Op: "start", Err: auditErr}
 	}
+	dekKeyDir, dekDirErr := embeddedDEKKeyDir(cfg, dataDir)
+	if dekDirErr != nil {
+		if trail != nil {
+			_ = trail.Close()
+		}
+		b.logger.Error("StartEmbedded failed", "error", dekDirErr)
+		return &EmbeddedServerError{Op: "start", Err: dekDirErr}
+	}
 	started := false
 	defer func() {
 		if !started && trail != nil {
@@ -323,6 +331,7 @@ func (b *EmbeddedServerBinding) StartEmbedded(cfg *EmbeddedConfig) error {
 		BarrierRegistry:        embeddedRegistry,
 		CredentialCoreSvc:      embeddedCred,
 		CeremonyDataDir:        embeddedCeremonyDir,
+		DEKKeyDir:              dekKeyDir,
 		PINBackend:             embeddedPIN,
 		AuditLogger:            trail,
 		CertKeyProviderFactory: b.certKeyProviderFactory,
@@ -558,6 +567,35 @@ func embeddedClusterTrustDomain() string {
 // cannot be opened -- one a symbolic link would carry out of the data
 // directory among them -- with *EmbeddedAuditError: either way the server
 // does not start.
+// defaultEmbeddedDEKKeyDir is the tenant DEK key directory, relative to
+// the data directory, when EmbeddedConfig.DEKKeyDir is empty.
+const defaultEmbeddedDEKKeyDir = "dek-keys"
+
+// embeddedDEKKeyDir resolves cfg.DEKKeyDir inside dataDir, creating it
+// (0700) when missing, and returns its path for lifecycle.Infra.DEKKeyDir:
+// the tenant DEK keyring then wraps under the built-in "software" key-wrap
+// provider, as qrdbd's does with --dek-key-dir. The directory is created
+// through an os.Root on dataDir, so a symbolic link that resolves outside
+// refuses the start.
+func embeddedDEKKeyDir(cfg *EmbeddedConfig, dataDir string) (string, error) {
+	rel := cfg.DEKKeyDir
+	if rel == "" {
+		rel = defaultEmbeddedDEKKeyDir
+	}
+	if filepath.IsAbs(rel) || !filepath.IsLocal(rel) {
+		return "", &DEKKeyDirOutsideDataDirError{Path: cfg.DEKKeyDir}
+	}
+	root, err := os.OpenRoot(dataDir)
+	if err != nil {
+		return "", &DEKKeyDirError{Path: filepath.Join(dataDir, rel), Err: err}
+	}
+	defer root.Close()
+	if err := root.MkdirAll(rel, 0o700); err != nil {
+		return "", &DEKKeyDirError{Path: filepath.Join(dataDir, rel), Err: err}
+	}
+	return filepath.Join(dataDir, rel), nil
+}
+
 func (b *EmbeddedServerBinding) openEmbeddedAudit(cfg *EmbeddedConfig) (audit.AuditLogger, error) {
 	if cfg.Audit == nil || !cfg.Audit.Enabled {
 		return nil, nil
