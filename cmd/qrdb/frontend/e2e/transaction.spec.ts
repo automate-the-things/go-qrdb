@@ -26,7 +26,7 @@ async function navigateToTransactions(page: import("@playwright/test").Page): Pr
   await expect(page.locator(".breadcrumbs").getByText("txn-db", { exact: false })).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
-  await page.locator("main nav").getByText("Transactions", { exact: true }).click();
+  await page.getByRole("tablist", { name: "Database tools" }).getByText("Transactions", { exact: true }).click();
 }
 
 test.describe("Transaction View", () => {
@@ -37,8 +37,8 @@ test.describe("Transaction View", () => {
 
     // Verify step headers
     await expect(page.getByText("Conditions").first()).toBeVisible();
-    await expect(page.getByText("If Conditions Pass")).toBeVisible();
-    await expect(page.getByText("If Conditions Fail")).toBeVisible();
+    await expect(page.getByText("If conditions pass")).toBeVisible();
+    await expect(page.getByText("If conditions fail")).toBeVisible();
 
     // Step 3 is optional
     await expect(page.getByText("Optional")).toBeVisible();
@@ -52,13 +52,13 @@ test.describe("Transaction View", () => {
   test("add condition shows form fields with friendly labels", async ({ page }) => {
     await navigateToTransactions(page);
 
-    await page.getByRole("button", { name: "Add Condition" }).click();
+    await page.getByRole("button", { name: "Add condition" }).click();
 
     // Verify friendly field labels
     await expect(page.getByText("Key").first()).toBeVisible();
     await expect(page.getByText("Property")).toBeVisible();
     await expect(page.getByText("Comparison")).toBeVisible();
-    await expect(page.getByText("Expected Value")).toBeVisible();
+    await expect(page.getByText("Expected value", { exact: true })).toBeVisible();
 
     // Verify inputs
     await expect(page.locator("input[placeholder='Key']").first()).toBeVisible();
@@ -73,7 +73,7 @@ test.describe("Transaction View", () => {
     await navigateToTransactions(page);
 
     // Add condition
-    await page.getByRole("button", { name: "Add Condition" }).click();
+    await page.getByRole("button", { name: "Add condition" }).click();
     await expect(page.locator("input[placeholder='Key']").first()).toBeVisible();
 
     // Remove condition
@@ -85,12 +85,12 @@ test.describe("Transaction View", () => {
     await navigateToTransactions(page);
 
     // Add success op
-    const addSuccessBtn = page.locator(".border-success").getByRole("button", { name: "Add Op" });
+    const addSuccessBtn = page.getByTestId("txn-success").getByRole("button", { name: "Add Op" });
     await addSuccessBtn.click();
     await expect(page.getByText("No success operations defined")).not.toBeVisible();
 
     // Add failure op
-    const addFailureBtn = page.locator(".border-error").getByRole("button", { name: "Add Op" });
+    const addFailureBtn = page.getByTestId("txn-failure").getByRole("button", { name: "Add Op" });
     await addFailureBtn.click();
     await expect(page.getByText("No failure operations defined")).not.toBeVisible();
   });
@@ -99,7 +99,7 @@ test.describe("Transaction View", () => {
     await navigateToTransactions(page);
 
     // Add success op
-    const addSuccessBtn = page.locator(".border-success").getByRole("button", { name: "Add Op" });
+    const addSuccessBtn = page.getByTestId("txn-success").getByRole("button", { name: "Add Op" });
     await addSuccessBtn.click();
     await expect(page.getByText("No success operations defined")).not.toBeVisible();
 
@@ -112,7 +112,7 @@ test.describe("Transaction View", () => {
     await navigateToTransactions(page);
 
     // Add failure op
-    const addFailureBtn = page.locator(".border-error").getByRole("button", { name: "Add Op" });
+    const addFailureBtn = page.getByTestId("txn-failure").getByRole("button", { name: "Add Op" });
     await addFailureBtn.click();
     await expect(page.getByText("No failure operations defined")).not.toBeVisible();
 
@@ -124,7 +124,7 @@ test.describe("Transaction View", () => {
   test("execute without conditions shows warning", async ({ page }) => {
     await navigateToTransactions(page);
 
-    await page.getByRole("button", { name: "Execute Transaction" }).click();
+    await page.getByRole("button", { name: "Execute transaction" }).click();
     await expect(page.getByText("At least one compare is required")).toBeVisible({ timeout: 5_000 });
   });
 
@@ -132,12 +132,12 @@ test.describe("Transaction View", () => {
     await navigateToTransactions(page);
 
     // Add a condition
-    await page.getByRole("button", { name: "Add Condition" }).click();
+    await page.getByRole("button", { name: "Add condition" }).click();
     await page.locator("input[placeholder='Key']").first().fill("mykey");
     await page.locator("input[placeholder='Expected value']").fill("1");
 
     // Execute without any ops
-    await page.getByRole("button", { name: "Execute Transaction" }).click();
+    await page.getByRole("button", { name: "Execute transaction" }).click();
     await expect(page.getByText("At least one success or failure operation is required")).toBeVisible({ timeout: 5_000 });
   });
 
@@ -145,33 +145,33 @@ test.describe("Transaction View", () => {
     await navigateToTransactions(page);
 
     // Add condition
-    await page.getByRole("button", { name: "Add Condition" }).click();
+    await page.getByRole("button", { name: "Add condition" }).click();
     await page.locator("input[placeholder='Key']").first().fill("counter");
     await page.locator("input[placeholder='Expected value']").fill("1");
 
     // Add success op
-    const addSuccessBtn = page.locator(".border-success").getByRole("button", { name: "Add Op" });
+    const addSuccessBtn = page.getByTestId("txn-success").getByRole("button", { name: "Add Op" });
     await addSuccessBtn.click();
-    const successSection = page.locator(".border-success");
+    const successSection = page.getByTestId("txn-success");
     await successSection.locator("input[placeholder='Key']").fill("counter");
     await successSection.locator("input[placeholder='Value']").fill("2");
 
     // Execute
-    await page.getByRole("button", { name: "Execute Transaction" }).click();
+    await page.getByRole("button", { name: "Execute transaction" }).click();
 
     // Verify success result
     await expect(page.getByText("Succeeded", { exact: true })).toBeVisible({ timeout: 5_000 });
-    await expect(page.getByText("Transaction Results")).toBeVisible();
+    await expect(page.getByRole("table", { name: "Transaction results" })).toBeVisible();
   });
 
   test("reset clears all form state", async ({ page }) => {
     await navigateToTransactions(page);
 
     // Add condition, success op, and failure op
-    await page.getByRole("button", { name: "Add Condition" }).click();
-    const addSuccessBtn = page.locator(".border-success").getByRole("button", { name: "Add Op" });
+    await page.getByRole("button", { name: "Add condition" }).click();
+    const addSuccessBtn = page.getByTestId("txn-success").getByRole("button", { name: "Add Op" });
     await addSuccessBtn.click();
-    const addFailureBtn = page.locator(".border-error").getByRole("button", { name: "Add Op" });
+    const addFailureBtn = page.getByTestId("txn-failure").getByRole("button", { name: "Add Op" });
     await addFailureBtn.click();
 
     // Click Reset
@@ -187,9 +187,9 @@ test.describe("Transaction View", () => {
     await navigateToTransactions(page);
 
     // Add success op (defaults to PUT with Value field)
-    const addSuccessBtn = page.locator(".border-success").getByRole("button", { name: "Add Op" });
+    const addSuccessBtn = page.getByTestId("txn-success").getByRole("button", { name: "Add Op" });
     await addSuccessBtn.click();
-    const successSection = page.locator(".border-success");
+    const successSection = page.getByTestId("txn-success");
     await expect(successSection.locator("input[placeholder='Value']")).toBeVisible();
 
     // Switch to DELETE type
@@ -207,17 +207,17 @@ test.describe("Transaction View", () => {
 
     // Add condition and success op. The default compare target is VERSION
     // (numeric) — a non-numeric expected value disables the Execute button.
-    await page.getByRole("button", { name: "Add Condition" }).click();
+    await page.getByRole("button", { name: "Add condition" }).click();
     await page.locator("input[placeholder='Key']").first().fill("k1");
     await page.locator("input[placeholder='Expected value']").fill("1");
-    const addSuccessBtn = page.locator(".border-success").getByRole("button", { name: "Add Op" });
+    const addSuccessBtn = page.getByTestId("txn-success").getByRole("button", { name: "Add Op" });
     await addSuccessBtn.click();
-    const successSection = page.locator(".border-success");
+    const successSection = page.getByTestId("txn-success");
     await successSection.locator("input[placeholder='Key']").fill("k1");
     await successSection.locator("input[placeholder='Value']").fill("v2");
 
     // Execute
-    await page.getByRole("button", { name: "Execute Transaction" }).click();
+    await page.getByRole("button", { name: "Execute transaction" }).click();
     await expect(page.getByText("transaction conflict")).toBeVisible({ timeout: 5_000 });
 
     await clearError(page, "TransactionBinding.Execute");

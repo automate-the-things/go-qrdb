@@ -48,6 +48,7 @@ type guiBindings struct {
 	invitation  *InvitationBinding
 	role        *RoleBinding
 	group       *GroupBinding
+	authFactor  *AuthFactorBinding
 	cert        *CertBinding
 	db          *DatabaseBinding
 	collection  *CollectionBinding
@@ -64,6 +65,7 @@ type guiBindings struct {
 	audit       *AuditBinding
 	volumePool  *VolumePoolBinding
 	vlog        *VlogBinding
+	embedding   *EmbeddingBinding
 	daemon      *DaemonBinding
 }
 
@@ -99,6 +101,7 @@ func createGUIBindings(log *sdk.ConcreteLogger, logFile string) *guiBindings {
 		invitation:  NewInvitationBinding(log, conn),
 		role:        NewRoleBinding(log, conn),
 		group:       NewGroupBinding(log, conn),
+		authFactor:  NewAuthFactorBinding(log, conn),
 		cert:        NewCertBinding(log, conn),
 		db:          NewDatabaseBinding(log, conn),
 		collection:  NewCollectionBinding(log, conn),
@@ -115,6 +118,7 @@ func createGUIBindings(log *sdk.ConcreteLogger, logFile string) *guiBindings {
 		audit:       NewAuditBinding(log, conn),
 		volumePool:  NewVolumePoolBinding(log, conn),
 		vlog:        NewVlogBinding(log, conn),
+		embedding:   NewEmbeddingBinding(log, conn),
 		daemon:      NewDaemonBinding(log, logFile),
 	}
 }
@@ -141,6 +145,7 @@ func (b *guiBindings) bindList() []interface{} {
 		b.invitation,
 		b.role,
 		b.group,
+		b.authFactor,
 		b.cert,
 		b.db,
 		b.collection,
@@ -157,6 +162,7 @@ func (b *guiBindings) bindList() []interface{} {
 		b.audit,
 		b.volumePool,
 		b.vlog,
+		b.embedding,
 		b.daemon,
 	}
 }
