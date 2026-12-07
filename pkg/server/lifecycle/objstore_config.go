@@ -84,7 +84,9 @@ func CheckObjstoreConfig(field string, cfg qrdbconfig.ObjstoreConfig, defaultPro
 		if ignored.Credential == objstore.CredentialKey {
 			verr.Field = field + ".credentials.key_file"
 		}
-		verr.Reason = "provider " + strconv.Quote(provider) + " does not read this credential reference"
+		// The typed message names the provider, the credential and the
+		// file; it never carries a credential value.
+		verr.Reason = err.Error()
 	case errors.Is(err, objstore.ErrCredentialKeyWithoutSecret):
 		verr.Field = field + ".credentials.secret_file"
 		verr.Reason = "is required when " + field + ".credentials.key_file is set"
