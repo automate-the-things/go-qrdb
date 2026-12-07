@@ -274,13 +274,24 @@ func testUsersCreateOnlyPendingTTL(t *testing.T, admin, target *multiProtoNode, 
 	}
 
 	// --- the regression: a TTL create under users:create alone --------------
+	// The refusal above does not prove target has applied the identity's
+	// user, role and binding: a certificate no user is bound to yet passes
+	// authentication on a follower as a role-less base identity (see
+	// AuthMiddleware.authenticate), which is refused admin:capabilities just
+	// the same. So a permission refusal of the create is retried for the
+	// replication window; the regression -- users:create alone refused a TTL
+	// create -- is still refused when the window ends, and any other error
+	// fails at once.
 	pendingName := base + "-pending"
-	out, err = runQRDB(t, target.cli, conn, "--output", "json", "users", "create",
-		"--username", pendingName,
-		"--email", pendingName+"@example.com",
-		"--pending",
-		"--pending-ttl", "1h",
-	)
+	pollUntil(30*time.Second, 200*time.Millisecond, func() bool {
+		out, err = runQRDB(t, target.cli, conn, "--output", "json", "users", "create",
+			"--username", pendingName,
+			"--email", pendingName+"@example.com",
+			"--pending",
+			"--pending-ttl", "1h",
+		)
+		return err == nil || !isPermissionRefusal(out)
+	})
 	if err != nil {
 		t.Fatalf("[%s] users create --pending --pending-ttl 1h as the users:create-only identity: %v\noutput: %s",
 			proto.name, err, out)
