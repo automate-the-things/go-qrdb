@@ -42,14 +42,18 @@ func TestHostVectorStorage_RebuildKeepsAConcurrentNamespaceUpdate(t *testing.T) 
 	ctx := context.Background()
 	pausing, a, b := newPausingHostVectorServices(t)
 	if _, err := b.CreateNamespace(ctx, &service.CreateNamespaceRequest{
-		Namespace: "ns", Dimension: 2, IndexConfig: map[string]string{"m": "16"},
+		Namespace: "ns", Dimension: 2, IndexConfig: map[string]string{"m": "16", "ef_search": "32"},
 		Metadata: map[string]interface{}{"owner": "team"},
 	}); err != nil {
 		t.Fatalf("CreateNamespace: %v", err)
 	}
+	// B changes keys A's snapshot already holds (ef_search, owner) as well
+	// as adding new ones: a rebuild that proposed its whole snapshot would
+	// put the old values back.
 	pausing.beforePropose = func() {
 		if _, err := b.UpdateNamespace(ctx, &service.UpdateNamespaceRequest{
-			Namespace: "ns", IndexConfig: map[string]string{"ef_search": "64"}, Metadata: map[string]interface{}{"b": "2"},
+			Namespace: "ns", IndexConfig: map[string]string{"ef_search": "64"},
+			Metadata: map[string]interface{}{"owner": "ops", "b": "2"},
 		}); err != nil {
 			t.Errorf("UpdateNamespace(B): %v", err)
 		}
@@ -67,9 +71,9 @@ func TestHostVectorStorage_RebuildKeepsAConcurrentNamespaceUpdate(t *testing.T) 
 		t.Fatalf("GetNamespaceInfo: %v", err)
 	}
 	if info.IndexConfig["m"] != "16" || info.IndexConfig["ef_search"] != "64" || info.IndexConfig["ef_construction"] != "100" {
-		t.Fatalf("IndexConfig = %v, want m=16 ef_search=64 ef_construction=100", info.IndexConfig)
+		t.Fatalf("IndexConfig = %v, want m=16, B's ef_search=64 and ef_construction=100", info.IndexConfig)
 	}
-	if info.Metadata["owner"] != "team" || info.Metadata["b"] != "2" {
-		t.Fatalf("Metadata = %v, want owner=team and B's b=2", info.Metadata)
+	if info.Metadata["owner"] != "ops" || info.Metadata["b"] != "2" {
+		t.Fatalf("Metadata = %v, want B's owner=ops and b=2", info.Metadata)
 	}
 }
