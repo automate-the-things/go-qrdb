@@ -38,7 +38,7 @@ async function navigateToWatch(page: import("@playwright/test").Page): Promise<v
   await expect(page.locator(".breadcrumbs").getByText("watch-adv", { exact: false })).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
-  await page.locator("main nav").getByText("Watch", { exact: true }).click();
+  await page.getByRole("tablist", { name: "Database tools" }).getByText("Watch", { exact: true }).click();
 }
 
 /** Start an exact-key watch. */
@@ -47,7 +47,7 @@ async function startWatch(
   key: string,
 ): Promise<void> {
   await page.locator("input[placeholder='Exact key...']").fill(key);
-  await page.getByRole("button", { name: "Start Watch" }).click();
+  await page.getByRole("button", { name: "Start watch" }).click();
   await expect(page.getByText("Watch started successfully").first()).toBeVisible({ timeout: 5_000 });
 }
 
@@ -57,10 +57,10 @@ async function startPrefixWatch(
   prefix: string,
 ): Promise<void> {
   // Enable prefix toggle
-  await page.locator(".toggle-primary").click();
+  await page.getByRole("switch", { name: "Prefix" }).click();
   await expect(page.locator("input[placeholder='Key prefix...']")).toBeVisible();
   await page.locator("input[placeholder='Key prefix...']").fill(prefix);
-  await page.getByRole("button", { name: "Start Watch" }).click();
+  await page.getByRole("button", { name: "Start watch" }).click();
   await expect(page.getByText("Watch started successfully").first()).toBeVisible({ timeout: 5_000 });
 }
 
@@ -98,7 +98,7 @@ test.describe("Watch View Advanced", () => {
     await injectError(page, "WatchBinding.Watch", "watch limit reached");
 
     await page.locator("input[placeholder='Exact key...']").fill("fail-key");
-    await page.getByRole("button", { name: "Start Watch" }).click();
+    await page.getByRole("button", { name: "Start watch" }).click();
 
     await expect(page.getByText("watch limit reached")).toBeVisible({ timeout: 5_000 });
 
@@ -110,10 +110,10 @@ test.describe("Watch View Advanced", () => {
 
     await injectError(page, "WatchBinding.WatchPrefix", "prefix watch unavailable");
 
-    await page.locator(".toggle-primary").click();
+    await page.getByRole("switch", { name: "Prefix" }).click();
     await expect(page.locator("input[placeholder='Key prefix...']")).toBeVisible();
     await page.locator("input[placeholder='Key prefix...']").fill("fail/prefix/");
-    await page.getByRole("button", { name: "Start Watch" }).click();
+    await page.getByRole("button", { name: "Start watch" }).click();
 
     await expect(page.getByText("prefix watch unavailable")).toBeVisible({ timeout: 5_000 });
 
@@ -136,7 +136,7 @@ test.describe("Watch View Advanced", () => {
   test("start watch with empty key shows warning", async ({ page }) => {
     await navigateToWatch(page);
 
-    await page.getByRole("button", { name: "Start Watch" }).click();
+    await page.getByRole("button", { name: "Start watch" }).click();
 
     await expect(page.getByText("Key or prefix is required")).toBeVisible({ timeout: 5_000 });
   });
@@ -171,10 +171,10 @@ test.describe("Watch View Advanced", () => {
     await navigateToWatch(page);
 
     // The Clear button should be visible even without events
-    await expect(page.getByRole("button", { name: "Clear" })).toBeVisible();
-    await page.getByRole("button", { name: "Clear" }).click();
+    await expect(page.getByRole("button", { name: "Clear events" })).toBeVisible();
+    await page.getByRole("button", { name: "Clear events" }).click();
 
     // After clearing, the waiting placeholder should be shown
-    await expect(page.getByText("Waiting for events...")).toBeVisible();
+    await expect(page.getByText("Waiting for events")).toBeVisible();
   });
 });

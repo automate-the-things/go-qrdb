@@ -42,17 +42,22 @@ async function navigateToVlog(page: Page): Promise<void> {
   await expect(page.locator(".breadcrumbs").getByText("vlog-db", { exact: false })).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
-  await page.getByRole("tab", { name: "Verifiable Logs", exact: true }).click();
+  await page.getByRole("tab", { name: "Verifiable logs", exact: true }).click();
 }
 
-/** Creates a log through the Create form and selects it in the list. */
-async function createAndSelect(page: Page, name: string): Promise<void> {
-  await page.getByLabel("Log name").fill(name);
-  await page.getByLabel("Origin").fill(`example.com/${name}`);
+/** Fills the create sheet and submits it. */
+async function submitCreate(page: Page, name: string): Promise<void> {
+  await page.getByRole("button", { name: "Create log" }).first().click();
+  const sheet = page.getByTestId("vlog-create-sheet");
+  await sheet.getByLabel("Log name").fill(name);
+  await sheet.getByLabel("Origin").fill(`example.com/${name}`);
   await page.getByTestId("vlog-create-submit").click();
-  const entry = page.getByTestId("vlog-list").getByRole("button", { name, exact: true });
-  await expect(entry).toBeVisible({ timeout: LOAD_TIMEOUT });
-  await entry.click();
+}
+
+/** Creates a log through the create sheet, which opens the new log's sheet. */
+async function createAndSelect(page: Page, name: string): Promise<void> {
+  await submitCreate(page, name);
+  await expect(page.getByTestId("vlog-sheet")).toBeVisible({ timeout: LOAD_TIMEOUT });
   await expect(page.getByTestId("vlog-head")).toContainText("Size", { timeout: LOAD_TIMEOUT });
 }
 
@@ -66,13 +71,24 @@ test.describe("Verifiable Logs tab", () => {
 
   test("create lists the new log and shows its key version", async ({ page }) => {
     await navigateToVlog(page);
-    await page.getByLabel("Log name").fill("audit");
-    await page.getByLabel("Origin").fill("example.com/audit");
-    await page.getByTestId("vlog-create-submit").click();
-    await expect(page.getByTestId("vlog-list").getByRole("button", { name: "audit", exact: true })).toBeVisible({
+    await submitCreate(page, "audit");
+    await expect(page.getByText('Log "audit" created with key version 1.')).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(page).toHaveURL(/sheet=log-audit/);
+    await expect(page.getByTestId("vlog-created-key")).toHaveText("Key version 1");
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("vlog-list").getByRole("row", { name: "audit" })).toBeVisible({
       timeout: LOAD_TIMEOUT,
     });
-    await expect(page.getByTestId("vlog-created-key")).toHaveText("Key version 1");
+  });
+
+  test("a row opens the log's sheet", async ({ page }) => {
+    await navigateToVlog(page);
+    await createAndSelect(page, "rowlog");
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("vlog-sheet")).toBeHidden();
+    await page.getByTestId("vlog-list").getByRole("row", { name: "rowlog" }).click();
+    await expect(page.getByTestId("vlog-sheet")).toBeVisible();
+    await expect(page.getByTestId("vlog-head-size")).toHaveText("0", { timeout: LOAD_TIMEOUT });
   });
 
   test("append then get shows the decoded entries and head size", async ({ page }) => {
@@ -80,7 +96,7 @@ test.describe("Verifiable Logs tab", () => {
     await createAndSelect(page, "events");
     await appendLines(page, ["first", "zweite ü"]);
     await expect(page.getByText("Appended 2 entries from index 0")).toBeVisible({ timeout: 5_000 });
-    await expect(page.getByTestId("vlog-head").locator("tr", { hasText: /^Size/ })).toContainText("2");
+    await expect(page.getByTestId("vlog-head-size")).toHaveText("2");
 
     await page.getByTestId("vlog-get-submit").click();
     const list = page.getByTestId("vlog-entries");
@@ -128,20 +144,17 @@ test.describe("Verifiable Logs tab", () => {
     await createAndSelect(page, "expiring");
     await page.getByLabel("Cutoff index").fill("3");
     await page.getByTestId("vlog-expire-submit").click();
-    const modal = page.locator(".modal").filter({ hasText: "Expire Bodies" });
-    await expect(modal).toBeVisible({ timeout: 5_000 });
-    await modal.getByRole("button", { name: "Expire", exact: true }).click();
+    await expect(page.getByTestId("vlog-expire-confirm")).toBeVisible({ timeout: 5_000 });
+    await page.getByTestId("vlog-expire-confirm-confirm").click();
     await expect(page.getByText("Expired 3 bodies")).toBeVisible({ timeout: 5_000 });
   });
 
   test("a create failure shows the error", async ({ page }) => {
     await navigateToVlog(page);
     await injectError(page, "VlogBinding.Create", "log exists");
-    await page.getByLabel("Log name").fill("dup");
-    await page.getByLabel("Origin").fill("example.com/dup");
-    await page.getByTestId("vlog-create-submit").click();
+    await submitCreate(page, "dup");
     await expect(page.getByText("log exists")).toBeVisible({ timeout: 5_000 });
-    await expect(page.getByTestId("vlog-list").getByRole("button", { name: "dup", exact: true })).toHaveCount(0);
+    await expect(page.getByTestId("vlog-list").getByRole("row", { name: "dup" })).toHaveCount(0);
     await clearError(page, "VlogBinding.Create");
   });
 
@@ -165,7 +178,7 @@ async function openWorkspace(page: Page): Promise<void> {
   await expect(page.getByRole("tab", { name: "Vectors", exact: true })).toBeVisible({ timeout: LOAD_TIMEOUT });
 }
 
-const vlogTab = (page: Page) => page.getByRole("tab", { name: "Verifiable Logs", exact: true });
+const vlogTab = (page: Page) => page.getByRole("tab", { name: "Verifiable logs", exact: true });
 
 // The desktop binding answers a call to an unwired service with the
 // embedded NilServiceError, which the Wails runtime rejects as its message.

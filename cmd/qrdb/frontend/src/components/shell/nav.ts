@@ -10,10 +10,12 @@ import { isDesktop } from "@qrdb/sdk";
 import {
   Activity,
   Archive,
+  Binary,
   Building2,
   ChartLine,
   ClipboardList,
   FileText,
+  Fingerprint,
   GitBranch,
   HardDrive,
   KeyRound,
@@ -83,6 +85,7 @@ export function railGroups(
         { view: "users", label: "Users", icon: Users },
         { view: "roles", label: "Roles", icon: Shield },
         { view: "groups", label: "Groups", icon: UsersRound },
+        { view: "auth-factors", label: "Auth Factors", icon: Fingerprint },
         { view: "certificates", label: "Certificates", icon: FileText },
       ],
     },
@@ -114,6 +117,7 @@ export function railGroups(
         { view: "backups", label: "Backups", icon: Archive },
         { view: "audit-log", label: "Audit Log", icon: ClipboardList },
         { view: "metrics", label: "Metrics", icon: ChartLine },
+        { view: "embeddings", label: "Embeddings", icon: Binary },
         { view: "settings", label: "Settings", icon: SettingsIcon },
         // Only an external profile has a qrdbd OS process to start and stop.
         ...(isDesktop() && profileType === "external"
