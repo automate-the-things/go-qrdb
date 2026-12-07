@@ -16,6 +16,8 @@ package secure
 
 import (
 	"context"
+	"fmt"
+	"io"
 	"sync/atomic"
 
 	"github.com/jeremyhahn/go-enclave"
@@ -303,4 +305,28 @@ func (s *Secret) Destroy() {
 		return
 	}
 	LogRelease("sealed secret", (*sealed).Destroy())
+}
+
+// secretRedacted is what fmt prints for every *Secret: nil, empty, sealed or
+// destroyed, under every verb, flag, width and precision (#1809).
+const secretRedacted = "secure.Secret(redacted)"
+
+var (
+	_ fmt.Stringer   = (*Secret)(nil)
+	_ fmt.GoStringer = (*Secret)(nil)
+	_ fmt.Formatter  = (*Secret)(nil)
+)
+
+// String returns the redaction marker. It never opens the enclave and is
+// safe on a nil receiver.
+func (s *Secret) String() string { return secretRedacted }
+
+// GoString returns the redaction marker for %#v. It never opens the enclave
+// and is safe on a nil receiver.
+func (s *Secret) GoString() string { return secretRedacted }
+
+// Format writes the redaction marker for every verb and ignores flags, width
+// and precision. It never opens the enclave and is safe on a nil receiver.
+func (s *Secret) Format(f fmt.State, _ rune) {
+	_, _ = io.WriteString(f, secretRedacted)
 }
