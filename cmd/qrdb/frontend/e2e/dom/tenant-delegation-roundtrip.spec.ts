@@ -81,47 +81,52 @@ async function serverPrincipals(d: DomDaemon): Promise<string[]> {
 }
 
 // The tenant's own admin manages the tenant's delegation policies: add,
-// list and delete, each checked against the daemon's own answer.
-test("delegation policies: the tenant admin adds, lists and deletes one (UI ↔ live daemon)", async ({ page }) => {
-  const errors: string[] = [];
-  page.on("pageerror", (err) => errors.push(err.message));
-  daemon = await startDaemon({ seal: "none-committed", tenantAdmin: { tenant: TENANT } });
-  const d = daemon;
-  expect(await serverPrincipals(d)).toEqual([]);
+// list and delete, each checked against the daemon's own answer, in both
+// run modes (ruling 1350).
+for (const mode of ["raft", "standalone"] as const) {
+  test(`delegation policies: the tenant admin adds, lists and deletes one, ${mode} (UI ↔ live daemon)`, async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    page.on("pageerror", (err) => errors.push(err.message));
+    daemon = await startDaemon({ seal: "none-committed", tenantAdmin: { tenant: TENANT }, mode });
+    const d = daemon;
+    expect(await serverPrincipals(d)).toEqual([]);
 
-  // --- List: an empty list on a proven own-tenant page ------------------------------
-  await openTenantDetail(page);
-  await expect(page.locator("[data-own-tenant]")).toHaveAttribute("data-own-tenant", "proven", { timeout: LOAD_TIMEOUT });
-  await expect(page.getByText("No delegation policies.")).toBeVisible({ timeout: LOAD_TIMEOUT });
-  await expect(page.getByTestId("delegation-policies-error")).toHaveCount(0);
+    // --- List: an empty list on a proven own-tenant page ----------------------------
+    await openTenantDetail(page);
+    await expect(page.locator("[data-own-tenant]")).toHaveAttribute("data-own-tenant", "proven", { timeout: LOAD_TIMEOUT });
+    await expect(page.getByText("No delegation policies.")).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(page.getByTestId("delegation-policies-error")).toHaveCount(0);
 
-  // --- Add: the policy reaches the daemon and the table ------------------------------
-  await page.getByTestId("delegation-policy-principal").fill("svc-ci");
-  await page.getByTestId("delegation-policy-scope").fill("kv:get");
-  await page.getByTestId("delegation-policy-ttl").fill("30m");
-  await page.getByTestId("add-delegation-policy-btn").click();
-  const table = page.getByTestId("delegation-policies-table");
-  try {
-    await expect(table).toContainText("svc-ci", { timeout: LOAD_TIMEOUT });
-  } catch (err) {
-    throw new Error(`add delegation policy: toasts ${await toasts(page)}\n${err}`, { cause: err });
-  }
-  await expect(table).toContainText("30m0s");
-  expect(await serverPrincipals(d)).toEqual(["svc-ci"]);
+    // --- Add: the policy reaches the daemon and the table ----------------------------
+    await page.getByTestId("delegation-policy-principal").fill("svc-ci");
+    await page.getByTestId("delegation-policy-scope").fill("kv:get");
+    await page.getByTestId("delegation-policy-ttl").fill("30m");
+    await page.getByTestId("add-delegation-policy-btn").click();
+    const table = page.getByTestId("delegation-policies-table");
+    try {
+      await expect(table).toContainText("svc-ci", { timeout: LOAD_TIMEOUT });
+    } catch (err) {
+      throw new Error(`add delegation policy: toasts ${await toasts(page)}\n${err}`, { cause: err });
+    }
+    await expect(table).toContainText("30m0s");
+    expect(await serverPrincipals(d)).toEqual(["svc-ci"]);
 
-  // --- List again: a fresh load shows what the daemon holds --------------------------
-  await openTenantDetail(page);
-  await expect(page.getByTestId("delegation-policies-table")).toContainText("svc-ci", { timeout: LOAD_TIMEOUT });
+    // --- List again: a fresh load shows what the daemon holds ------------------------
+    await openTenantDetail(page);
+    await expect(page.getByTestId("delegation-policies-table")).toContainText("svc-ci", { timeout: LOAD_TIMEOUT });
 
-  // --- Delete: gone from the daemon and the table ------------------------------------
-  await expect(page.locator("[data-own-tenant]")).toHaveAttribute("data-own-tenant", "proven", { timeout: LOAD_TIMEOUT });
-  await page.getByTestId("delete-delegation-policy-btn").click();
-  await page.locator("dialog").getByRole("button", { name: "Delete", exact: true }).click();
-  await expect(page.getByText("No delegation policies.")).toBeVisible({ timeout: LOAD_TIMEOUT });
-  expect(await serverPrincipals(d)).toEqual([]);
+    // --- Delete: gone from the daemon and the table ----------------------------------
+    await expect(page.locator("[data-own-tenant]")).toHaveAttribute("data-own-tenant", "proven", { timeout: LOAD_TIMEOUT });
+    await page.getByTestId("delete-delegation-policy-btn").click();
+    await page.locator("dialog").getByRole("button", { name: "Delete", exact: true }).click();
+    await expect(page.getByText("No delegation policies.")).toBeVisible({ timeout: LOAD_TIMEOUT });
+    expect(await serverPrincipals(d)).toEqual([]);
 
-  expect(errors).toEqual([]);
-});
+    expect(errors).toEqual([]);
+  });
+}
 
 // The system admin is of the system tenant, which the API refuses: the card
 // shows the server's refusal, not an empty list, and offers no write.
