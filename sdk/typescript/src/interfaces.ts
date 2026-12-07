@@ -252,6 +252,7 @@ import type {
 
     // Volume pool
     VolumePool,
+    ABACPolicy,
     VolumePoolDetail,
     ListVolumePoolsResponse,
     CreateVolumePoolRequest,
@@ -2497,6 +2498,40 @@ export interface TenantClient {
  * VolumePoolClient provides volume pool management: list, inspect, create,
  * update and delete a pool, and list a pool's assigned tenants.
  */
+/**
+ * ABACPolicyClient manages a tenant's ABAC policy documents
+ * (`/v1/abac/policies`). Documents travel verbatim: the client converts
+ * no keys, so `apiVersion` and the label, variable and match maps arrive
+ * as written. Every caller manages only its own tenant's policies: an
+ * empty `tenantId` is the caller's tenant, and any other tenant, the
+ * system tenant's callers included, is refused with PermissionDenied.
+ */
+export interface ABACPolicyClient {
+    /**
+     * Validates and stores a new policy; refuses a name the tenant holds.
+     *
+     * @returns The stored document.
+     */
+    create(policy: ABACPolicy): Promise<ABACPolicy>;
+
+    /** Returns one stored policy, or rejects with not found. */
+    get(name: string, tenantId?: string): Promise<ABACPolicy>;
+
+    /** Returns every policy the tenant holds, sorted by name. */
+    list(tenantId?: string): Promise<ABACPolicy[]>;
+
+    /**
+     * Replaces an existing policy's document, named by
+     * `policy.metadata.name`.
+     *
+     * @returns The stored document.
+     */
+    update(policy: ABACPolicy): Promise<ABACPolicy>;
+
+    /** Removes a policy, or rejects with not found. */
+    delete(name: string, tenantId?: string): Promise<void>;
+}
+
 export interface VolumePoolClient {
     /**
      * Lists every pool in the catalog with its capacity, reservation,
@@ -3291,6 +3326,9 @@ export interface Client {
 
     /** Volume pool management (docs/volume-pools/api.md). */
     readonly volumePools: VolumePoolClient;
+
+    /** ABAC policy management (/v1/abac/policies). */
+    readonly abacPolicies: ABACPolicyClient;
 
     /** Cluster backup and restore operations. */
     readonly backups: BackupClient;

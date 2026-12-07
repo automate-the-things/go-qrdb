@@ -86,6 +86,7 @@
   import GroupManager from "./admin/GroupManager.svelte";
   import AuthFactorsPage from "./admin/AuthFactorsPage.svelte";
   import MyPermissions from "./user/MyPermissions.svelte";
+  import PolicyManager from "./admin/PolicyManager.svelte";
   import VolumePoolManager from "./admin/VolumePoolManager.svelte";
   import CertManager from "./admin/CertManager.svelte";
   import AuditLog from "./ops/AuditPage.svelte";
@@ -619,6 +620,8 @@
             <AuthFactorsPage {client} />
           {:else if navStore.context.view === 'my-permissions'}
             <MyPermissions {client} />
+          {:else if navStore.context.view === 'policies'}
+            <PolicyManager {client} />
           {:else if navStore.context.view === 'volume-pools'}
             <VolumePoolManager {client} />
           {:else if navStore.context.view === 'certificates'}

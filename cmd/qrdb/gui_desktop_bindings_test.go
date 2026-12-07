@@ -32,7 +32,7 @@ import (
 //	KVBinding, AdminBinding, MVCCBinding, TransactionBinding,
 //	BatchBinding, WatchBinding, LeaseBinding, IndexBinding,
 //	TimeSeriesBinding, VectorBinding, UserBinding, InvitationBinding,
-//	RoleBinding, GroupBinding, AuthFactorBinding, CertBinding, DatabaseBinding, CollectionBinding,
+//	RoleBinding, GroupBinding, AuthFactorBinding, ABACPolicyBinding, CertBinding, DatabaseBinding, CollectionBinding,
 //	SQLBinding,
 //	SealBinding, ConfigBinding, TenantBinding, BackupBinding,
 //	OfficerBinding, CeremonyBinding, RebalanceBinding, LockBinding,

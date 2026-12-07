@@ -30,6 +30,7 @@ import {
   ShieldCheck,
   Users,
   UsersRound,
+  ScrollText,
 } from "@lucide/svelte";
 import type { AdminView } from "../../stores/navigation.svelte.ts";
 import { adminViewAllowed, hasAdminViews } from "../../stores/connection-manager.svelte.ts";
@@ -95,6 +96,7 @@ export function railGroups(
         { view: "roles", label: "Roles", icon: Shield },
         { view: "groups", label: "Groups", icon: UsersRound },
         { view: "auth-factors", label: "Auth Factors", icon: Fingerprint },
+        { view: "policies", label: "Policies", icon: ScrollText },
         { view: "certificates", label: "Certificates", icon: FileText },
       ],
     },
