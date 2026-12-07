@@ -50,9 +50,9 @@ const objstoreLSMDir = nodestore.ObjstoreLSMDir
 // sibling of objstoreLSMDir so Pebble never sees foreign files in its dir.
 const objstoreLSMCacheDir = "objstore-lsm-cache"
 
-// openObjstoreStore opens the go-objstore store newObjstoreLSMStorage builds
+// openObjstoreProvider opens the go-objstore store openObjstoreStore builds
 // on; a test replaces it to observe the store's Close.
-var openObjstoreStore = objstore.OpenStore
+var openObjstoreProvider = objstore.OpenStore
 
 // newObjstoreLSMStorage opens the Pebble engine over the configured object
 // store (object-storage-lsm): the store is resolved by objstore.OpenStore
@@ -75,35 +75,75 @@ var openObjstoreStore = objstore.OpenStore
 // failure after it is built and by the returned storage's Close: Pebble
 // never closes a remote.Storage it is given.
 func newObjstoreLSMStorage(dataDir string, enc *atrest.Encryptor, storageCfg qrdbconfig.StorageConfig) (*objstoreLSMStorage, error) {
-	if enc.Enabled() && enc.Barrier().IsSealed() {
-		return nil, &ObjstoreBarrierSealedError{}
-	}
+	return openObjstoreLSM(objstoreLSMLayout{
+		prefix:      objstoreLSMPrefix,
+		localDir:    dataDir,
+		providerDir: dataDir,
+		claimOwner:  objstore.NodeStoreOwner,
+	}, enc, storageCfg)
+}
+
+// objstoreLSMLayout places one objstore LSM store: the node's store, or one
+// database's store (DatabaseObjstoreOpener).
+type objstoreLSMLayout struct {
+	// prefix is the bucket prefix the store's SSTables live under.
+	prefix string
+	// localDir holds the store's local Pebble directory (objstoreLSMDir)
+	// and its object cache (objstoreLSMCacheDir).
+	localDir string
+	// providerDir is the directory the local provider's bucket defaults
+	// under when the configuration names no path: the node data directory.
+	providerDir string
+	// claimOwner is the owner the store claims its namespace for
+	// (objstore.NodeStoreOwner for the node's store), or empty to claim
+	// nothing: a database store under its own prefix of the node's
+	// namespace.
+	claimOwner string
+}
+
+// openObjstoreStore opens the node's configured go-objstore store, the
+// local provider defaulting under providerDir. Archive tiers are refused.
+func openObjstoreStore(storageCfg qrdbconfig.StorageConfig, providerDir string) (objstore.Store, error) {
 	objCfg := storageCfg.Objstore
-	provider, settings := resolveObjstoreSettings(objCfg, dataDir)
-	store, err := openObjstoreStore(provider, settings, objstore.WithCredentialFiles(objstore.CredentialFiles{
+	provider, settings := resolveObjstoreSettings(objCfg, providerDir)
+	return openObjstoreProvider(provider, settings, objstore.WithCredentialFiles(objstore.CredentialFiles{
 		KeyFile:    objCfg.Credentials.KeyFile,
 		SecretFile: objCfg.Credentials.SecretFile,
 	}))
+}
+
+// openObjstoreLSM is newObjstoreLSMStorage over an explicit layout.
+func openObjstoreLSM(layout objstoreLSMLayout, enc *atrest.Encryptor, storageCfg qrdbconfig.StorageConfig) (*objstoreLSMStorage, error) {
+	if enc.Enabled() && enc.Barrier().IsSealed() {
+		return nil, &ObjstoreBarrierSealedError{}
+	}
+	store, err := openObjstoreStore(storageCfg, layout.providerDir)
 	if err != nil {
 		return nil, err
 	}
 	if err := objstore.EnsureLSMFormat(context.Background(), store); err != nil {
 		return nil, errors.Join(err, objstore.CloseStore(store))
 	}
-	// The node owns its store's namespace: no database is opened onto the
-	// node's bucket or path. The claim follows the format check, which
-	// refuses a non-empty namespace without its marker.
-	claim, err := objstore.ClaimNamespace(provider, settings, store, objstore.NodeStoreOwner)
-	if err != nil {
-		return nil, errors.Join(err, objstore.CloseStore(store))
+	// The node owns its store's namespace: no database with an Objstore
+	// block of its own is opened onto the node's bucket or path. The claim
+	// follows the format check, which refuses a non-empty namespace without
+	// its marker. A database store in the node's provider (row #1862) lives
+	// under its own prefix of that namespace and claims nothing.
+	var claim *objstore.NamespaceClaim
+	if layout.claimOwner != "" {
+		provider, settings := resolveObjstoreSettings(storageCfg.Objstore, layout.providerDir)
+		claim, err = objstore.ClaimNamespace(provider, settings, store, layout.claimOwner)
+		if err != nil {
+			return nil, errors.Join(err, objstore.CloseStore(store))
+		}
 	}
 	var shared remote.Storage
-	rs, err := objstore.NewRemote(store, objstoreLSMPrefix)
+	rs, err := objstore.NewRemote(store, layout.prefix)
 	if err != nil {
 		claim.Release()
 		return nil, errors.Join(err, objstore.CloseStore(store))
 	}
-	cached, err := objstore.NewCachedRemote(rs, filepath.Join(dataDir, objstoreLSMCacheDir))
+	cached, err := objstore.NewCachedRemote(rs, filepath.Join(layout.localDir, objstoreLSMCacheDir))
 	if err != nil {
 		claim.Release()
 		return nil, errors.Join(err, objstore.CloseStore(store))
@@ -117,7 +157,7 @@ func newObjstoreLSMStorage(dataDir string, enc *atrest.Encryptor, storageCfg qrd
 		}
 		shared = encrypted
 	}
-	cfg := localPebbleConfig(filepath.Join(dataDir, objstoreLSMDir), enc, storageCfg)
+	cfg := localPebbleConfig(filepath.Join(layout.localDir, objstoreLSMDir), enc, storageCfg)
 	stg, err := pebbleStorage.New(cfg, remotelsm.WithRemote(shared, objstoreLSMLocator, remote.CreateOnSharedAll))
 	if err != nil {
 		claim.Release()

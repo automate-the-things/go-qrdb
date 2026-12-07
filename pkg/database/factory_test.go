@@ -575,7 +575,7 @@ func TestRemoteBackend_Close_Error(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestOpenStorage_Memory(t *testing.T) {
-	store, err := openStorage(DatabaseConfig{Name: "mem-db", Backend: BackendMemory}, "", nil)
+	store, err := openStorage(DatabaseConfig{Name: "mem-db", Backend: BackendMemory}, "", nil, nil)
 	if err != nil {
 		t.Fatalf("openStorage memory: unexpected error: %v", err)
 	}
@@ -589,7 +589,7 @@ func TestOpenStorage_Memory(t *testing.T) {
 
 func TestOpenStorage_File(t *testing.T) {
 	dataDir := t.TempDir()
-	store, err := openStorage(DatabaseConfig{Name: "file-db", Backend: BackendFile}, dataDir, nil)
+	store, err := openStorage(DatabaseConfig{Name: "file-db", Backend: BackendFile}, dataDir, nil, nil)
 	if err != nil {
 		t.Fatalf("openStorage file: unexpected error: %v", err)
 	}
@@ -603,7 +603,7 @@ func TestOpenStorage_File(t *testing.T) {
 
 func TestOpenStorage_Pebble(t *testing.T) {
 	dataDir := t.TempDir()
-	store, err := openStorage(DatabaseConfig{Name: "pebble-db", Backend: BackendPebble}, dataDir, nil)
+	store, err := openStorage(DatabaseConfig{Name: "pebble-db", Backend: BackendPebble}, dataDir, nil, nil)
 	if err != nil {
 		t.Fatalf("openStorage pebble: unexpected error: %v", err)
 	}
@@ -635,7 +635,7 @@ func (o *openerStore) open(cfg DatabaseConfig) (storage.Storage, error) {
 func TestOpenStorage_ObjstoreUsesTheOpener(t *testing.T) {
 	opener := &openerStore{store: memory.NewStorage()}
 	cfg := DatabaseConfig{Name: "blobs", Backend: BackendObjstore, Objstore: &DatabaseObjstoreConfig{Provider: "s3"}}
-	store, err := openStorage(cfg, "", opener.open)
+	store, err := openStorage(cfg, "", opener.open, nil)
 	if err != nil {
 		t.Fatalf("openStorage objstore: unexpected error: %v", err)
 	}
@@ -650,8 +650,8 @@ func TestOpenStorage_ObjstoreUsesTheOpener(t *testing.T) {
 func TestOpenStorage_ObjstoreOpenerErrorWrapped(t *testing.T) {
 	cause := errors.New("provider refused")
 	opener := &openerStore{err: cause}
-	cfg := DatabaseConfig{Name: "blobs", Backend: BackendObjstore}
-	store, err := openStorage(cfg, "", opener.open)
+	cfg := DatabaseConfig{Name: "blobs", Backend: BackendObjstore, Objstore: &DatabaseObjstoreConfig{Provider: "s3"}}
+	store, err := openStorage(cfg, "", opener.open, nil)
 	if store != nil {
 		t.Fatal("openStorage objstore: got a store from a failed opener")
 	}
@@ -798,7 +798,7 @@ func TestOpenStorage_Raft(t *testing.T) {
 	// shared system Host (IsolationRaft), wired at the server layer. The
 	// placeholder lets the Manager track the catalog record and shard ID
 	// uniformly.
-	store, err := openStorage(DatabaseConfig{Name: "raft-db", Backend: BackendRaft}, "", nil)
+	store, err := openStorage(DatabaseConfig{Name: "raft-db", Backend: BackendRaft}, "", nil, nil)
 	if err != nil {
 		t.Fatalf("openStorage raft: unexpected error: %v", err)
 	}
@@ -808,7 +808,7 @@ func TestOpenStorage_Raft(t *testing.T) {
 }
 
 func TestOpenStorage_InvalidBackend(t *testing.T) {
-	_, err := openStorage(DatabaseConfig{Name: "bad-db", Backend: BackendType("unknown")}, "", nil)
+	_, err := openStorage(DatabaseConfig{Name: "bad-db", Backend: BackendType("unknown")}, "", nil, nil)
 	if err == nil {
 		t.Fatal("openStorage invalid: expected error, got nil")
 	}

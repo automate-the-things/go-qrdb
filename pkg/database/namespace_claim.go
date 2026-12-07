@@ -217,7 +217,7 @@ func (m *Manager) claimNamespace(ctx context.Context, cat Catalog, cfg DatabaseC
 // object-storage namespace, once the namespace itself is released. A
 // database that is not object storage holds none.
 func (m *Manager) releaseNamespaceClaim(ctx context.Context, cat Catalog, cfg DatabaseConfig) error {
-	if cfg.Backend != BackendObjstore {
+	if !ownsObjectStorage(cfg) {
 		return nil
 	}
 	ns, err := objectStorageNamespace(m.factory, cfg)

@@ -298,14 +298,29 @@ func TestRESTServiceRegistry_VolumeTenantObjstoreDatabaseRefused(t *testing.T) {
 	}
 }
 
-// An objstore database opens the objstore engine from its own settings: one
-// that names no provider fails the open, before any store is created.
+// An objstore database with no Objstore block of its own lives in the node's
+// configured provider (row #1862): a node with no opener for it refuses the
+// create before the catalog is written, even with the per-database
+// objstore factory wired.
 func TestDatabaseManager_ObjstoreDatabaseWithoutProviderRefused(t *testing.T) {
 	mgr := databasetest.NewManager(nil, t.TempDir(), database.WithBackendFactory(objstoredb.NewBackendFactory()))
 	t.Cleanup(func() { _ = mgr.Close() })
 	_, err := mgr.Create(database.DatabaseConfig{Name: "blobs", Backend: database.BackendObjstore})
-	var create *database.StorageCreateError
-	if !errors.As(err, &create) || create.Backend != string(database.BackendObjstore) {
-		t.Fatalf("Create(objstore, no provider) = %v, want *database.StorageCreateError for objstore", err)
+	// A node without an object storage opener refuses the objstore backend
+	// with the typed precondition error (docs/plans/1862.md);
+	// InvalidBackendError is for unknown backends only.
+	var required *database.ObjstoreOpenerRequiredError
+	if !errors.As(err, &required) {
+		t.Fatalf("Create(objstore) = %v, want *database.ObjstoreOpenerRequiredError", err)
+	}
+	if required.Name != "blobs" {
+		t.Fatalf("ObjstoreOpenerRequiredError.Name = %q, want %q", required.Name, "blobs")
+	}
+	var invalid *database.InvalidBackendError
+	if errors.As(err, &invalid) {
+		t.Fatalf("Create(objstore) = %v, must not be *database.InvalidBackendError", err)
+	}
+	if _, getErr := mgr.Get("blobs"); getErr == nil {
+		t.Fatal("refused objstore database is in the catalog")
 	}
 }
