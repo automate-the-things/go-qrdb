@@ -92,7 +92,19 @@ func nextGeneration(ctx context.Context, store kvstore.AtomicKVStore, key string
 // whose reservation was overtaken numbers itself again. A store with no
 // multi-key guard cannot order the two, so the record is written when the
 // name is vacant (a single-process test store).
-func publishRecord(ctx context.Context, store kvstore.AtomicKVStore, key string, meta DatabaseMeta) (bool, []byte, error) {
+func publishRecord(ctx context.Context, store kvstore.AtomicKVStore, key string, meta DatabaseMeta, numbered bool) (bool, []byte, error) {
+	if !numbered {
+		// Unnumbered (KVCatalog.SetGenerationGate): no generation in the
+		// record and no counter key, so a member from before the feature
+		// reads and rewrites exactly what it wrote itself.
+		meta.Generation = 0
+		data, err := json.Marshal(meta)
+		if err != nil {
+			return false, nil, err
+		}
+		stored, err := store.PutIfAbsent(ctx, key, data)
+		return stored, data, err
+	}
 	generationKey := catalogGenerationKey(meta.TenantID, meta.Name)
 	guarded, _ := store.(kvstore.MultiGuardedBatchKVStore)
 	for {
@@ -324,6 +336,10 @@ type KVCatalog struct {
 	system kvstore.AtomicKVStore
 	homes  CatalogHomes
 
+	// generationGate reports whether a create may number its record
+	// (SetGenerationGate); nil means it always may.
+	generationGate func() error
+
 	// claimLocks holds one mutex per tenant, serializing this process's
 	// creates and reaps of a tenant. Across processes a create's claim is
 	// pending until its record is written, and the reaper re-reads a
@@ -331,6 +347,21 @@ type KVCatalog struct {
 	// create in flight elsewhere.
 	claimMu    sync.Mutex
 	claimLocks map[string]*sync.Mutex
+}
+
+// SetGenerationGate sets the check a create consults before it numbers its
+// record: while gate returns an error, Create writes the record with no
+// generation and leaves the name's counter key untouched, because a member
+// from before featuregate.DatabaseGeneration rewrites a record without the
+// field. A nil gate (a standalone node) numbers every create. Call it before
+// the catalog serves.
+func (c *KVCatalog) SetGenerationGate(gate func() error) {
+	c.generationGate = gate
+}
+
+// numbersCreates reports whether a create numbers its record now.
+func (c *KVCatalog) numbersCreates() bool {
+	return c.generationGate == nil || c.generationGate() == nil
 }
 
 // claimReleaseTimeout bounds the best-effort root claim release of a create
@@ -586,7 +617,7 @@ func (c *KVCatalog) Create(ctx context.Context, meta DatabaseMeta) error {
 		}
 		claimValue = pending
 	}
-	stored, data, err := publishRecord(ctx, store, key, meta)
+	stored, data, err := publishRecord(ctx, store, key, meta, c.numbersCreates())
 	if err != nil {
 		writeErr := &CatalogWriteError{Key: key, Err: err}
 		// A write that may have committed keeps its claim: the record
