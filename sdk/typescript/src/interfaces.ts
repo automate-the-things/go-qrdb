@@ -202,6 +202,9 @@ import type {
     OfficerRevokeRequest,
     QuorumRound,
     RekeyStartRequest,
+    RecoveryKeysGenerateRequest,
+    RecoveryKeysInfo,
+    RecoveryKeyStatus,
     ShamirInitializeRequest,
     TenantOfficerRegisterRequest,
     TenantOfficerRevokeRequest,
@@ -1755,6 +1758,36 @@ export interface SealClient {
      *   501 (migration provider unavailable).
      */
     enableEncryption(req: EnableEncryptionRequest): Promise<EnableEncryptionResponse>;
+
+    /**
+     * Generates the system barrier's recovery key and splits it to every
+     * enrolled recovery-domain holder (OfficerClient.registerRecoveryOfficer).
+     * Each share is sealed to its holder, who claims it from the CLI or the
+     * desktop app; no share is returned. Requires `seal:generate_recovery`
+     * and the SO PIN.
+     *
+     * @param req - Threshold, factor policy and the SO PIN.
+     * @returns The share-free split.
+     */
+    generateRecoveryKeys(req: RecoveryKeysGenerateRequest): Promise<RecoveryKeysInfo>;
+
+    /**
+     * Reports whether the system barrier has a recovery key. Requires
+     * `seal:status`.
+     *
+     * @returns The recovery key status.
+     */
+    recoveryStatus(): Promise<RecoveryKeyStatus>;
+
+    /**
+     * Deletes the system barrier's recovery key: the recovery holders' shares
+     * stop working, and the barrier can no longer be recovered until a new
+     * key is generated. Requires `seal:generate_recovery` and, where the SO
+     * dual factor is enforced, the SO PIN.
+     *
+     * @param soPin - The Security Officer PIN; omitted or empty sends none.
+     */
+    deleteRecoveryKeys(soPin?: string): Promise<void>;
 }
 
 // ---------------------------------------------------------------------------

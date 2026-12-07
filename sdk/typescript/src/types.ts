@@ -2344,6 +2344,38 @@ export interface RekeyStartRequest {
 }
 
 /**
+ * Generates the system barrier's recovery key and splits it to every
+ * enrolled recovery-domain holder (POST /v1/barrier/recovery/generate).
+ */
+export interface RecoveryKeysGenerateRequest {
+    /** Shares needed to recover (M); the share count is the holder count. */
+    readonly threshold: number;
+    /** Factor policy of the recovery shares; the server default when omitted. */
+    readonly policy?: FactorPolicy;
+    /** Security Officer PIN. */
+    readonly soPin?: string;
+}
+
+/**
+ * The share-free result of a recovery-key generation: each share is sealed
+ * to its holder, who claims it from the CLI or the desktop app.
+ */
+export interface RecoveryKeysInfo {
+    /** Shares needed to recover (M). */
+    readonly threshold: number;
+    /** Shares the key was split into (N). */
+    readonly total: number;
+    /** Shares distributed to holders. */
+    readonly shareCount: number;
+}
+
+/** Whether the system barrier has a recovery key (GET /v1/barrier/recovery/status). */
+export interface RecoveryKeyStatus {
+    /** True once a recovery key has been generated and not deleted. */
+    readonly hasKeys: boolean;
+}
+
+/**
  * Request to revoke a holder: a rekey round that leaves the holder out of the
  * new share set.
  */
