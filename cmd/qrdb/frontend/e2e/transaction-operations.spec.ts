@@ -52,13 +52,13 @@ async function navigateToTransactions(page: Page): Promise<void> {
     page.locator(".breadcrumbs").getByText("txn-ops-db", { exact: false }),
   ).toBeVisible({ timeout: LOAD_TIMEOUT });
   await page
-    .locator("main nav").getByText("Transactions", { exact: true })
+    .getByRole("tablist", { name: "Database tools" }).getByText("Transactions", { exact: true })
     .click();
 }
 
 /** Add a condition with the given key. */
 async function addCondition(page: Page, key: string, value: string = ""): Promise<void> {
-  await page.getByRole("button", { name: "Add Condition" }).click();
+  await page.getByRole("button", { name: "Add condition" }).click();
   const keyInput = page.locator("input[placeholder='Key']").first();
   await expect(keyInput).toBeVisible({ timeout: 5_000 });
   await keyInput.fill(key);
@@ -71,7 +71,7 @@ async function addCondition(page: Page, key: string, value: string = ""): Promis
 /** Add a success operation. */
 async function addSuccessOp(page: Page, key: string, value: string = ""): Promise<void> {
   const addSuccessBtn = page
-    .locator(".border-success")
+    .getByTestId("txn-success")
     .getByRole("button", { name: "Add Op" });
   await addSuccessBtn.click();
 
@@ -87,7 +87,7 @@ async function addSuccessOp(page: Page, key: string, value: string = ""): Promis
 /** Add a failure operation. */
 async function addFailureOp(page: Page, key: string, value: string = ""): Promise<void> {
   const addFailureBtn = page
-    .locator(".border-error")
+    .getByTestId("txn-failure")
     .getByRole("button", { name: "Add Op" });
   await addFailureBtn.click();
 
@@ -116,8 +116,8 @@ test.describe("Transaction Operations", () => {
     await navigateToTransactions(page);
 
     await expect(page.getByText("Conditions").first()).toBeVisible();
-    await expect(page.getByText("If Conditions Pass")).toBeVisible();
-    await expect(page.getByText("If Conditions Fail")).toBeVisible();
+    await expect(page.getByText("If conditions pass")).toBeVisible();
+    await expect(page.getByText("If conditions fail")).toBeVisible();
     await expect(page.getByText("No conditions defined")).toBeVisible();
     await expect(page.getByText("No success operations defined")).toBeVisible();
     await expect(page.getByText("No failure operations defined")).toBeVisible();
@@ -126,7 +126,7 @@ test.describe("Transaction Operations", () => {
   test("shows Add Condition and Execute buttons", async ({ page }) => {
     await navigateToTransactions(page);
     await expect(
-      page.getByRole("button", { name: "Add Condition" }),
+      page.getByRole("button", { name: "Add condition" }),
     ).toBeVisible();
     await expect(
       page.getByRole("button", { name: /Execute/i }),
@@ -207,8 +207,8 @@ test.describe("Transaction Operations", () => {
     await addSuccessOp(page, "to-remove");
 
     const removeBtn = page
-      .locator(".border-success")
-      .locator("[aria-label='Remove operation'], [aria-label='Delete operation']")
+      .getByTestId("txn-success")
+      .locator("[aria-label='Remove success operation']")
       .first();
     if (await removeBtn.isVisible({ timeout: 3_000 })) {
       await removeBtn.click();
