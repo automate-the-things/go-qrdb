@@ -78,8 +78,10 @@
   // only meaningful for a standalone server, which never renders this
   // selector, so it is not treated as a sticky choice here -- only an
   // explicit prior "local" selection (e.g. after navigating Back) is
-  // preserved.
-  let clusterMode: RaftClusterMode = $state(
+  // preserved. The explicit type argument keeps the whole union: without it
+  // TypeScript narrows clusterMode to the initializer's "local" |
+  // "distributed", though the selector below can set it to "none".
+  let clusterMode: RaftClusterMode = $state<RaftClusterMode>(
     dbWizardStore.raftConfig?.clusterMode === "local" ? "local" : "distributed",
   );
 
