@@ -1500,6 +1500,10 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 		return nil, &DatabaseCatalogError{Err: err}
 	}
 	catalog.SetGenerationGate(DatabaseGenerationRequired(infra.Host))
+	// A named database opened over a binding of its own while the system
+	// store still holds rows under its old shared prefix is refused
+	// (SharedRouteRowsError), never served as an empty view.
+	dbManager.SetSharedRouteProbe(KVSharedRouteProbe(n.KV))
 	if err := openDatabaseCatalog(ctx, infra.Host, dbManager, catalog); err != nil {
 		return nil, err
 	}
