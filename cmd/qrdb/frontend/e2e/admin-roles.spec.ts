@@ -398,10 +398,11 @@ test.describe("Admin - Role Management", () => {
       await seedRole(page, "doomed-role");
       await openRole(page, "doomed-role");
 
-      const del = page.getByTestId("role-delete");
-      await del.click();
-      await expect(del).toHaveText("Confirm Delete");
-      await del.click();
+      await page.getByTestId("role-delete").click();
+      await expect(page.getByTestId("role-delete-confirm")).toContainText(
+        "Delete role doomed-role",
+      );
+      await page.getByTestId("role-delete-confirm-confirm").click();
       await expect(page.getByText("No roles found.")).toBeVisible({
         timeout: LOAD_TIMEOUT,
       });
@@ -413,9 +414,8 @@ test.describe("Admin - Role Management", () => {
       await openRole(page, "sticky-role");
 
       await injectError(page, "RoleBinding.Delete", "role still assigned");
-      const del = page.getByTestId("role-delete");
-      await del.click();
-      await del.click();
+      await page.getByTestId("role-delete").click();
+      await page.getByTestId("role-delete-confirm-confirm").click();
       await expect(page.locator('[role="alert"]').last()).toContainText(
         "role still assigned",
       );
