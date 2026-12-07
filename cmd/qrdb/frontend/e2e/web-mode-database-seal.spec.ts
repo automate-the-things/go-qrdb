@@ -15,7 +15,8 @@
 
 /**
  * Web-mode (RestClient) mocked-tier coverage for per-database seal and
- * unseal in the database detail view (DatabaseSealPanel): the browser POSTs
+ * unseal on the database page (?sheet=database-<name>,
+ * DatabaseSealControls): the browser POSTs
  * /v1/databases/{name}/seal with no body and /v1/databases/{name}/unseal
  * with `{"secret": <passphrase as typed>}`, each answered 204, and re-reads
  * GET /v1/databases/{name}/barrier/status after each.
@@ -91,12 +92,9 @@ async function routeLedger(page: Page): Promise<Calls> {
 
 async function openLedger(page: Page): Promise<void> {
   await page.goto("/");
-  await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({ timeout: LOAD_TIMEOUT });
-  await page.locator('aside button[title="Databases"]').click();
-  const main = page.locator("main");
-  await expect(main.getByText("ledger", { exact: true })).toBeVisible({ timeout: LOAD_TIMEOUT });
-  await main.getByText("ledger", { exact: true }).click();
-  await expect(page.getByTestId("db-seal-panel")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.locator('aside button[title="Databases"]')).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await page.goto("/#/databases?sheet=database-ledger");
+  await expect(page.getByTestId("database-seal")).toBeVisible({ timeout: LOAD_TIMEOUT });
 }
 
 test.describe("Web mode - database seal and unseal", () => {
@@ -105,25 +103,25 @@ test.describe("Web mode - database seal and unseal", () => {
   test("seals after confirmation, refuses a wrong passphrase, unseals with the right one", async ({ page }) => {
     const calls = await routeLedger(page);
     await openLedger(page);
-    const panel = page.getByTestId("db-seal-panel");
-    await expect(panel.getByTestId("db-seal-state")).toContainText("unsealed", { timeout: LOAD_TIMEOUT });
+    const panel = page.getByTestId("database-seal");
+    await expect(panel.getByTestId("database-seal-state")).toContainText("Unsealed", { timeout: LOAD_TIMEOUT });
 
-    await panel.getByTestId("db-seal-btn").click();
+    await panel.getByTestId("database-seal-button").click();
     expect(calls.seal).toBe(0);
-    await panel.getByTestId("db-seal-confirm-btn").click();
+    await page.getByTestId("database-seal-confirm-confirm").click();
     await expect(page.getByText('Sealed database "ledger"')).toBeVisible({ timeout: LOAD_TIMEOUT });
-    await expect(panel.getByTestId("db-seal-state")).not.toContainText("unsealed");
+    await expect(panel.getByTestId("database-seal-state")).not.toContainText("Unsealed");
     expect(calls.seal).toBe(1);
 
-    await panel.getByTestId("db-unseal-secret").fill("wrong");
-    await panel.getByTestId("db-unseal-btn").click();
-    await expect(panel.getByTestId("db-seal-error")).toContainText("invalid passphrase", { timeout: LOAD_TIMEOUT });
-    await expect(panel.getByTestId("db-seal-state")).not.toContainText("unsealed");
+    await panel.getByTestId("database-unseal-passphrase").fill("wrong");
+    await panel.getByTestId("database-unseal-button").click();
+    await expect(panel.getByTestId("database-seal-error")).toContainText("invalid passphrase", { timeout: LOAD_TIMEOUT });
+    await expect(panel.getByTestId("database-seal-state")).not.toContainText("Unsealed");
 
-    await panel.getByTestId("db-unseal-secret").fill(PASSPHRASE);
-    await panel.getByTestId("db-unseal-btn").click();
+    await panel.getByTestId("database-unseal-passphrase").fill(PASSPHRASE);
+    await panel.getByTestId("database-unseal-button").click();
     await expect(page.getByText('Unsealed database "ledger"')).toBeVisible({ timeout: LOAD_TIMEOUT });
-    await expect(panel.getByTestId("db-seal-state")).toContainText("unsealed");
+    await expect(panel.getByTestId("database-seal-state")).toContainText("Unsealed");
     expect(calls.unsealBodies).toEqual([{ secret: "wrong" }, { secret: PASSPHRASE }]);
   });
 });
