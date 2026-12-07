@@ -48,17 +48,15 @@ interface GroupWire {
 /** Waits for the app shell to load. */
 async function waitForShell(page: Page): Promise<void> {
   await page.goto("/");
-  await expect(
-    page.locator(".breadcrumbs").getByText("Home"),
-  ).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({
+    timeout: LOAD_TIMEOUT,
+  });
 }
 
 /** Clicks the Groups entry of the admin sidebar. */
 async function openGroupsView(page: Page): Promise<void> {
   await page.locator("aside").getByText("Groups", { exact: true }).click();
-  await expect(
-    page.locator(".breadcrumbs").getByText("Groups", { exact: true }),
-  ).toBeVisible();
+  await expect(page.locator(".breadcrumbs").getByText("Groups", { exact: true })).toBeVisible();
 }
 
 /** Loads the app and navigates to the Groups view. */
@@ -90,11 +88,17 @@ async function seedGroup(page: Page, name: string, roleIDs: string[] = []): Prom
       const go = w.go as {
         main: {
           GroupBinding: {
-            Create: (req: { name: string; tenantID?: string; roleIDs?: string[] }) => Promise<{ id: string }>;
+            Create: (req: {
+              name: string;
+              tenantID?: string;
+              roleIDs?: string[];
+            }) => Promise<{ id: string }>;
           };
         };
       };
-      return go.main.GroupBinding.Create({ name: n, tenantID: "default", roleIDs: r }).then((g) => g.id);
+      return go.main.GroupBinding.Create({ name: n, tenantID: "default", roleIDs: r }).then(
+        (g) => g.id,
+      );
     },
     { n: name, r: roleIDs },
   );
@@ -115,10 +119,31 @@ async function getGroupByName(page: Page, name: string): Promise<GroupWire | nul
   }, name);
 }
 
-/** Opens the edit view of a listed group. */
+/** Seeds a user of the default tenant via the mock UserBinding and returns its id. */
+async function seedUser(page: Page, username: string): Promise<string> {
+  return page.evaluate((u: string) => {
+    const w = window as unknown as Record<string, unknown>;
+    const go = w.go as {
+      main: {
+        UserBinding: {
+          Create: (req: { username: string; tenant?: string }) => Promise<{ id: string }>;
+        };
+      };
+    };
+    return go.main.UserBinding.Create({ username: u, tenant: "default" }).then((r) => String(r.id));
+  }, username);
+}
+
+/** Opens the detail sheet of a listed group. */
 async function openGroup(page: Page, name: string): Promise<void> {
-  await page.getByRole("row").filter({ hasText: name }).first().click();
-  await expect(page.getByText("Edit Group")).toBeVisible();
+  await page.getByTestId("groups-table").getByRole("cell", { name, exact: true }).click();
+  await expect(page.getByTestId("group-detail-sheet")).toBeVisible();
+  await expect(page.getByTestId("group-name")).toHaveValue(name);
+}
+
+/** The role switch of the open group sheet. */
+function roleSwitch(page: Page, name: string) {
+  return page.getByRole("switch", { name, exact: true });
 }
 
 // ---------------------------------------------------------------------------
@@ -130,7 +155,8 @@ test.describe("Admin - Group Management", () => {
 
   test("Groups is reachable from the admin navigation and starts empty", async ({ page }) => {
     await navigateToGroups(page);
-    await expect(page.getByText("No groups found.")).toBeVisible();
+    await expect(page.getByTestId("groups-empty")).toBeVisible();
+    await expect(page.getByTestId("groups-empty")).toContainText("No groups yet");
   });
 
   test("lists seeded groups", async ({ page }) => {
@@ -139,9 +165,10 @@ test.describe("Admin - Group Management", () => {
     await seedGroup(page, "auditors");
     await openGroupsView(page);
 
-    await expect(page.getByRole("cell", { name: "engineering", exact: true })).toBeVisible();
-    await expect(page.getByRole("cell", { name: "auditors", exact: true })).toBeVisible();
-    await expect(page.getByText("No groups found.")).not.toBeVisible();
+    const table = page.getByTestId("groups-table");
+    await expect(table.getByRole("cell", { name: "engineering", exact: true })).toBeVisible();
+    await expect(table.getByRole("cell", { name: "auditors", exact: true })).toBeVisible();
+    await expect(page.getByTestId("groups-empty")).toHaveCount(0);
   });
 
   test("creates a group with a role", async ({ page }) => {
@@ -149,18 +176,32 @@ test.describe("Admin - Group Management", () => {
     const roleID = await seedRole(page, "reader");
     await openGroupsView(page);
 
-    await page.getByRole("button", { name: "Create Group" }).click();
-    await expect(page.getByText("Create Group").last()).toBeVisible();
+    await page.getByRole("button", { name: "Create group" }).first().click();
+    await expect(page).toHaveURL(/sheet=create-group/);
+    const sheet = page.getByTestId("group-create-sheet");
+    await expect(sheet).toBeVisible();
     await page.getByTestId("group-name").fill("analysts");
     await page.getByTestId("group-description").fill("read-only analysts");
-    await page.getByText("reader", { exact: true }).click();
-    await page.getByRole("button", { name: "Create", exact: true }).click();
+    await roleSwitch(page, "reader").click();
+    await expect(roleSwitch(page, "reader")).toHaveAttribute("aria-checked", "true");
+    await page.getByTestId("group-save").click();
 
-    await expect(page.getByRole("cell", { name: "analysts", exact: true })).toBeVisible();
+    await expect(sheet).toHaveCount(0);
+    await expect(
+      page.getByTestId("groups-table").getByRole("cell", { name: "analysts", exact: true }),
+    ).toBeVisible();
     const group = await getGroupByName(page, "analysts");
     expect(group).not.toBeNull();
     expect(group!.roleIDs).toEqual([roleID]);
     expect(group!.description).toBe("read-only analysts");
+  });
+
+  test("an empty name is refused in the form", async ({ page }) => {
+    await navigateToGroups(page);
+    await page.getByTestId("groups-create").click();
+    await page.getByTestId("group-save").click();
+    await expect(page.getByText("Enter a group name, unique within its tenant.")).toBeVisible();
+    await expect(page.getByTestId("group-create-sheet")).toBeVisible();
   });
 
   test.describe("with a second tenant", () => {
@@ -183,11 +224,19 @@ test.describe("Admin - Group Management", () => {
             const go = w.go as {
               main: {
                 RoleBinding: {
-                  Create: (req: { name: string; tenantId: string; permissions?: string[] }) => Promise<{ id: string }>;
+                  Create: (req: {
+                    name: string;
+                    tenantId: string;
+                    permissions?: string[];
+                  }) => Promise<{ id: string }>;
                 };
               };
             };
-            return go.main.RoleBinding.Create({ name: n, tenantId: t, permissions: ["kv:read"] }).then((r) => r.id);
+            return go.main.RoleBinding.Create({
+              name: n,
+              tenantId: t,
+              permissions: ["kv:read"],
+            }).then((r) => r.id);
           },
           [name, tenantId] as [string, string],
         );
@@ -195,19 +244,20 @@ test.describe("Admin - Group Management", () => {
       const auditorID = await seed("auditor", "acme");
       await openGroupsView(page);
 
-      await page.getByRole("button", { name: "Create Group" }).click();
-      await expect(page.getByText("Create Group").last()).toBeVisible();
+      await page.getByTestId("groups-create").click();
+      await expect(page.getByTestId("group-create-sheet")).toBeVisible();
+      await page.getByTestId("group-tenant").selectOption("default");
       await page.getByTestId("group-name").fill("compliance");
-      await page.getByText("reader", { exact: true }).click();
-      await expect(page.locator("label", { hasText: "reader" }).locator("input[type=checkbox]")).toBeChecked();
+      await roleSwitch(page, "reader").click();
+      await expect(roleSwitch(page, "reader")).toHaveAttribute("aria-checked", "true");
 
-      await page.locator("#group-detail-tenant").selectOption("acme");
+      await page.getByTestId("group-tenant").selectOption("acme");
 
-      await expect(page.getByText("reader", { exact: true })).toHaveCount(0);
-      await expect(page.getByText("auditor", { exact: true })).toBeVisible();
-      await expect(page.locator("label", { hasText: "auditor" }).locator("input[type=checkbox]")).not.toBeChecked();
-      await page.getByText("auditor", { exact: true }).click();
-      await page.getByRole("button", { name: "Create", exact: true }).click();
+      await expect(roleSwitch(page, "reader")).toHaveCount(0);
+      await expect(roleSwitch(page, "auditor")).toBeVisible();
+      await expect(roleSwitch(page, "auditor")).toHaveAttribute("aria-checked", "false");
+      await roleSwitch(page, "auditor").click();
+      await page.getByTestId("group-save").click();
 
       const stored = (): Promise<GroupWire | null> =>
         page.evaluate((n: string) => {
@@ -223,6 +273,11 @@ test.describe("Admin - Group Management", () => {
         }, "compliance");
       await expect.poll(async () => (await stored())?.roleIDs ?? null).toEqual([auditorID]);
       expect((await stored())!.tenantID).toBe("acme");
+      // The list follows the new group to its tenant.
+      await expect(page.getByTestId("groups-tenant")).toHaveValue("acme");
+      await expect(
+        page.getByTestId("groups-table").getByRole("cell", { name: "compliance", exact: true }),
+      ).toBeVisible();
     });
   });
 
@@ -235,47 +290,57 @@ test.describe("Admin - Group Management", () => {
     await openGroup(page, "ops");
 
     // Drop reader, add writer.
-    await page.getByText("reader", { exact: true }).click();
-    await page.getByText("writer", { exact: true }).click();
-    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(roleSwitch(page, "reader")).toHaveAttribute("aria-checked", "true");
+    await roleSwitch(page, "reader").click();
+    await roleSwitch(page, "writer").click();
+    await page.getByTestId("group-description").fill("on call");
+    await page.getByTestId("group-save").click();
 
-    await expect(page.getByRole("cell", { name: "ops", exact: true })).toBeVisible();
+    await expect(
+      page.getByTestId("groups-table").getByRole("cell", { name: "on call", exact: true }),
+    ).toBeVisible();
     const group = await getGroupByName(page, "ops");
     expect(group!.roleIDs).toEqual([writerID]);
+    expect(group!.description).toBe("on call");
   });
 
-  test("adds then removes a member", async ({ page }) => {
+  test("adds then removes a member picked from the tenant's users", async ({ page }) => {
     await waitForShell(page);
     await seedGroup(page, "oncall");
+    const userID = await seedUser(page, "alice");
     await openGroupsView(page);
     await openGroup(page, "oncall");
 
     const members = page.getByTestId("group-members");
-    await page.getByTestId("group-member-id").fill("42");
-    await page.getByRole("button", { name: "Add member" }).click();
-    await expect(members.getByRole("listitem")).toHaveCount(1);
-    await expect(members).toContainText("42");
+    await expect(members.getByTestId("group-members-empty")).toBeVisible();
+    await page.getByTestId("group-member-user").selectOption({ label: "alice" });
+    await expect(page.getByTestId("group-member-user")).toHaveValue(userID);
+    await page.getByTestId("group-member-add").click();
+    await expect(members.getByRole("cell", { name: "alice", exact: true })).toBeVisible();
+    await expect(members.getByRole("cell", { name: userID, exact: true })).toBeVisible();
+    // A member is no longer offered.
+    await expect(
+      page.getByTestId("group-member-user").locator("option", { hasText: "alice" }),
+    ).toHaveCount(0);
 
-    await members.getByRole("button", { name: "Remove" }).click();
-    // The empty state is itself a list item, so count the member rows by
-    // their Remove buttons and assert the empty state is shown.
-    await expect(members.getByRole("button", { name: "Remove" })).toHaveCount(0);
-    await expect(members).toContainText("No members.");
-    await expect(members).not.toContainText("42");
+    await members.getByRole("button", { name: "Remove alice" }).click();
+    await expect(members.getByTestId("group-member-remove")).toHaveCount(0);
+    await expect(members.getByTestId("group-members-empty")).toBeVisible();
   });
 
-  test("deletes a group after confirmation", async ({ page }) => {
+  test("deletes a group through the confirm dialog that names it", async ({ page }) => {
     await waitForShell(page);
     await seedGroup(page, "retired");
     await openGroupsView(page);
     await openGroup(page, "retired");
 
-    const del = page.getByTestId("group-delete");
-    await del.click();
-    await expect(del).toHaveText("Confirm Delete");
-    await del.click();
+    await page.getByTestId("group-delete").click();
+    const confirm = page.getByTestId("group-delete-confirm");
+    await expect(confirm).toContainText('Delete group "retired"');
+    await page.getByTestId("group-delete-confirm-confirm").click();
 
-    await expect(page.getByText("No groups found.")).toBeVisible();
+    await expect(page.getByTestId("groups-empty")).toBeVisible();
+    await expect(page.getByTestId("group-detail-sheet")).toHaveCount(0);
     expect(await getGroupByName(page, "retired")).toBeNull();
   });
 
@@ -286,14 +351,36 @@ test.describe("Admin - Group Management", () => {
     await openGroup(page, "guarded");
 
     await injectError(page, "GroupBinding.Delete", "removing the Security Officer role is refused");
-    const del = page.getByTestId("group-delete");
-    await del.click();
-    await del.click();
+    await page.getByTestId("group-delete").click();
+    await page.getByTestId("group-delete-confirm-confirm").click();
     await expect(page.locator('[role="alert"]').last()).toContainText(
       "removing the Security Officer role is refused",
     );
-    await expect(page.getByText("Edit Group")).toBeVisible();
+    await expect(page.getByTestId("group-detail-sheet")).toBeVisible();
+    expect(await getGroupByName(page, "guarded")).not.toBeNull();
     await clearError(page, "GroupBinding.Delete");
+  });
+
+  test("a deep link opens the group's sheet once the list loads", async ({ page }) => {
+    await waitForShell(page);
+    const id = await seedGroup(page, "linked");
+    await page.evaluate((gid: string) => {
+      window.location.hash = `#/access/groups?sheet=group-${gid}`;
+    }, id);
+
+    await expect(page.getByTestId("group-detail-sheet")).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(page.getByTestId("group-name")).toHaveValue("linked");
+  });
+
+  test("a deep link to an unknown group offers nothing to act on", async ({ page }) => {
+    await waitForShell(page);
+    await page.evaluate(() => {
+      window.location.hash = "#/access/groups?sheet=group-999";
+    });
+
+    await expect(page.getByTestId("group-detail-missing")).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(page.getByTestId("group-delete")).toHaveCount(0);
+    await expect(page.getByTestId("group-save")).toHaveCount(0);
   });
 });
 
@@ -322,7 +409,11 @@ webTest.describe("Admin - Groups nav probe", () => {
 
   async function refuse(page: Page, pattern: string): Promise<void> {
     await page.route(pattern, (route) =>
-      route.fulfill({ status: 403, contentType: "application/json", body: '{"error":"forbidden"}' }),
+      route.fulfill({
+        status: 403,
+        contentType: "application/json",
+        body: '{"error":"forbidden"}',
+      }),
     );
   }
 
