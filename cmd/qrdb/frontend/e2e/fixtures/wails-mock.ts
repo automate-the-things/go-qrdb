@@ -1278,6 +1278,46 @@ let authFactorSetVersion = 0;
             }
             return val;
           },
+          // #1880: the mock has one replica, so every level and mode reads
+          // and writes the same store; an unknown one is refused as Go does.
+          PutWithMode: async (database: string, key: string, value: string, mode: string) => {
+            useDatabase(database);
+            maybeReject("KVBinding.PutWithMode");
+            if (!["sync", "wal_durable", "batched"].includes(mode)) {
+              throw new Error(`unknown write mode "${mode}"`);
+            }
+            kvStore.set(key, value);
+            kvLeaseBindings.delete(key);
+            recordRevision(key, value);
+          },
+          GetWithConsistency: async (database: string, key: string, level: string) => {
+            useDatabase(database);
+            maybeReject("KVBinding.GetWithConsistency");
+            if (!["strong", "linearizable", "eventual"].includes(level)) {
+              throw new Error(`unknown consistency level "${level}"`);
+            }
+            const val = kvStore.get(key);
+            if (val === undefined) {
+              throw new Error(`key "${key}" not found`);
+            }
+            return val;
+          },
+          PutIfAbsent: async (database: string, key: string, value: string) => {
+            useDatabase(database);
+            maybeReject("KVBinding.PutIfAbsent");
+            if (kvStore.has(key)) return false;
+            kvStore.set(key, value);
+            recordRevision(key, value);
+            return true;
+          },
+          CompareAndSwap: async (database: string, key: string, expected: string, next: string) => {
+            useDatabase(database);
+            maybeReject("KVBinding.CompareAndSwap");
+            if (!kvStore.has(key) || kvStore.get(key) !== expected) return false;
+            kvStore.set(key, next);
+            recordRevision(key, next);
+            return true;
+          },
           Delete: async (database: string, key: string) => {
             // Held per database ("KVBinding.Delete@<database>"); a held
             // Delete still deletes in the database it was sent to.

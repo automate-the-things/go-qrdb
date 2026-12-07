@@ -78,6 +78,8 @@ import type {
     IndexClient,
     InvitationClient,
     KVClient,
+    KVGetOptions,
+    KVPutOptions,
     LeaseClient,
     LockClient,
     MVCCClient,
@@ -777,17 +779,19 @@ export class RestClient implements Client {
     /** @inheritdoc */
     get kv(): KVClient {
         return {
-            put: async (key: string, value: string): Promise<void> => {
+            put: async (key: string, value: string, options?: KVPutOptions): Promise<void> => {
                 this.ensureConnected();
-                await this.fetchVoid(`/kv/${encodeURIComponent(key)}`, {
+                const q = buildQuery({ write_mode: options?.writeMode });
+                await this.fetchVoid(`/kv/${encodeURIComponent(key)}${q}`, {
                     method: 'PUT',
                     body: value,
                 });
             },
-            get: async (key: string): Promise<string> => {
+            get: async (key: string, options?: KVGetOptions): Promise<string> => {
                 this.ensureConnected();
+                const q = buildQuery({ consistency: options?.consistency });
                 try {
-                    return await this.fetchText(`/kv/${encodeURIComponent(key)}`);
+                    return await this.fetchText(`/kv/${encodeURIComponent(key)}${q}`);
                 } catch (err: unknown) {
                     if (err instanceof TransportError && err.statusCode === 404) {
                         throw new KeyNotFoundError(key);
@@ -831,6 +835,28 @@ export class RestClient implements Client {
                     pairs[k] = decodeBase64Utf8(v);
                 }
                 return pairs;
+            },
+            // The guarded verbs take Go []byte fields, which encoding/json
+            // carries as base64 (pkg/api/rest/handlers_guarded.go).
+            putIfAbsent: async (key: string, value: string): Promise<boolean> => {
+                this.ensureConnected();
+                const resp = await this.fetchJSON<{ stored: boolean }>('/kv/put-if-absent', {
+                    method: 'POST',
+                    ...jsonBody({ key, value: encodeBase64Utf8(value) }),
+                });
+                return resp.stored === true;
+            },
+            compareAndSwap: async (key: string, expected: string, next: string): Promise<boolean> => {
+                this.ensureConnected();
+                const resp = await this.fetchJSON<{ swapped: boolean }>('/kv/compare-and-swap', {
+                    method: 'POST',
+                    ...jsonBody({
+                        key,
+                        expected: encodeBase64Utf8(expected),
+                        next: encodeBase64Utf8(next),
+                    }),
+                });
+                return resp.swapped === true;
             },
         };
     }

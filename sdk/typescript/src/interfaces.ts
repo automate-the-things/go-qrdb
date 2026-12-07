@@ -320,27 +320,73 @@ export interface ConnectionClient {
 // ---------------------------------------------------------------------------
 
 /**
+ * KVReadConsistency is a read's consistency level, as the server's
+ * `?consistency=` parameter names it: `strong` (full consensus),
+ * `linearizable` (ReadIndex, the default) or `eventual` (local, may be stale).
+ */
+export type KVReadConsistency = 'strong' | 'linearizable' | 'eventual';
+
+/**
+ * KVWriteMode is a write's durability mode, as the server's `?write_mode=`
+ * parameter names it: `sync` (committed through consensus, the default),
+ * `wal_durable` (local WAL only) or `batched` (amortised consensus).
+ */
+export type KVWriteMode = 'sync' | 'wal_durable' | 'batched';
+
+/** KVGetOptions configures {@link KVClient.get}. */
+export interface KVGetOptions {
+    /** Read consistency; absent means the server default (linearizable). */
+    readonly consistency?: KVReadConsistency;
+}
+
+/** KVPutOptions configures {@link KVClient.put}. */
+export interface KVPutOptions {
+    /** Write mode; absent means the server default (sync). */
+    readonly writeMode?: KVWriteMode;
+}
+
+/**
  * KVClient provides data-plane key-value operations. Values are
  * represented as strings; binary data should be base64-encoded by the
  * caller.
  */
 export interface KVClient {
     /**
-     * Stores a key-value pair through Raft consensus.
+     * Stores a key-value pair through Raft consensus, with the server's
+     * default write mode (sync) unless `options.writeMode` names another.
      *
      * @param key - The key to store.
      * @param value - The value to associate with the key.
      */
-    put(key: string, value: string): Promise<void>;
+    put(key: string, value: string, options?: KVPutOptions): Promise<void>;
 
     /**
-     * Retrieves a value by key with a linearizable read.
+     * Retrieves a value by key; a linearizable read unless
+     * `options.consistency` names another level.
      *
      * @param key - The key to retrieve.
      * @returns The stored value.
      * @throws {@link import('./errors.js').KeyNotFoundError} when the key does not exist.
      */
-    get(key: string): Promise<string>;
+    get(key: string, options?: KVGetOptions): Promise<string>;
+
+    /**
+     * Stores value under key only when the key does not exist, in one
+     * server-evaluated step (POST /kv/put-if-absent).
+     *
+     * @returns true when it stored, false when the key already existed.
+     */
+    putIfAbsent(key: string, value: string): Promise<boolean>;
+
+    /**
+     * Replaces key's value with next only when its stored value equals
+     * expected, in one server-evaluated step (POST /kv/compare-and-swap).
+     * An absent key stays absent: a swap is not a create.
+     *
+     * @returns true when it swapped, false when the value did not match or
+     * the key does not exist.
+     */
+    compareAndSwap(key: string, expected: string, next: string): Promise<boolean>;
 
     /**
      * Removes a key through Raft consensus.

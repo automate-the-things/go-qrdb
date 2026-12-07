@@ -19,7 +19,9 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
 	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded"
@@ -278,6 +280,114 @@ func TestKVBinding_Get_Success(t *testing.T) {
 	}
 	if val != "hi" {
 		t.Fatalf("expected 'hi', got: %q", val)
+	}
+}
+
+func TestKVBinding_PutWithMode_StoresAndRefusesUnknownMode(t *testing.T) {
+	kvSvc := newMockKVService()
+	b := NewKVBinding(testLogger(t), newTestConnectionBinding(t, kvSvc, newMockAdminService()))
+
+	modes := []string{"sync", "wal_durable", "batched"}
+	for _, mode := range modes {
+		if err := b.PutWithMode("", "k-"+mode, "v", mode); err != nil {
+			t.Fatalf("PutWithMode(%q): %v", mode, err)
+		}
+		if got := string(kvSvc.store["k-"+mode]); got != "v" {
+			t.Fatalf("PutWithMode(%q) stored %q, want \"v\"", mode, got)
+		}
+	}
+	// The selected mode reaches the service: a binding that dropped
+	// transport.WithWriteMode would call Put, not PutWithMode.
+	if len(kvSvc.writeModes) != len(modes) {
+		t.Fatalf("service saw %d PutWithMode calls, want %d", len(kvSvc.writeModes), len(modes))
+	}
+	for i, mode := range modes {
+		want, err := writemode.FromString(mode)
+		if err != nil {
+			t.Fatalf("writemode.FromString(%q): %v", mode, err)
+		}
+		if kvSvc.writeModes[i] != want {
+			t.Fatalf("PutWithMode(%q) reached the service as %v, want %v", mode, kvSvc.writeModes[i], want)
+		}
+	}
+	if err := b.PutWithMode("", "bad", "v", "fast"); err == nil {
+		t.Fatal("PutWithMode with an unknown mode: want error, got nil")
+	}
+	if _, ok := kvSvc.store["bad"]; ok {
+		t.Fatal("PutWithMode with an unknown mode wrote the key")
+	}
+}
+
+func TestKVBinding_GetWithConsistency_ReadsAndRefusesUnknownLevel(t *testing.T) {
+	kvSvc := newMockKVService()
+	kvSvc.store["greet"] = []byte("hi")
+	b := NewKVBinding(testLogger(t), newTestConnectionBinding(t, kvSvc, newMockAdminService()))
+
+	levels := []string{"strong", "linearizable", "eventual"}
+	for _, level := range levels {
+		val, err := b.GetWithConsistency("", "greet", level)
+		if err != nil {
+			t.Fatalf("GetWithConsistency(%q): %v", level, err)
+		}
+		if val != "hi" {
+			t.Fatalf("GetWithConsistency(%q) = %q, want \"hi\"", level, val)
+		}
+	}
+	// The selected level reaches the service: a binding that dropped
+	// transport.WithConsistency would call Get, not GetWithConsistency.
+	if len(kvSvc.readOptions) != len(levels) {
+		t.Fatalf("service saw %d GetWithConsistency calls, want %d", len(kvSvc.readOptions), len(levels))
+	}
+	for i, level := range levels {
+		want, err := consistency.ParseLevel(level)
+		if err != nil {
+			t.Fatalf("consistency.ParseLevel(%q): %v", level, err)
+		}
+		if got := kvSvc.readOptions[i].Consistency; got != want {
+			t.Fatalf("GetWithConsistency(%q) reached the service as %v, want %v", level, got, want)
+		}
+	}
+	if _, err := b.GetWithConsistency("", "greet", "sometimes"); err == nil {
+		t.Fatal("GetWithConsistency with an unknown level: want error, got nil")
+	}
+}
+
+func TestKVBinding_PutIfAbsent_StoresOnlyAbsentKey(t *testing.T) {
+	kvSvc := newMockKVService()
+	b := NewKVBinding(testLogger(t), newTestConnectionBinding(t, kvSvc, newMockAdminService()))
+
+	stored, err := b.PutIfAbsent("", "lock", "a")
+	if err != nil || !stored {
+		t.Fatalf("first PutIfAbsent = (%v, %v), want (true, nil)", stored, err)
+	}
+	stored, err = b.PutIfAbsent("", "lock", "b")
+	if err != nil || stored {
+		t.Fatalf("second PutIfAbsent = (%v, %v), want (false, nil)", stored, err)
+	}
+	if got := string(kvSvc.store["lock"]); got != "a" {
+		t.Fatalf("value after refused PutIfAbsent = %q, want \"a\"", got)
+	}
+}
+
+func TestKVBinding_CompareAndSwap_SwapsOnlyOnMatch(t *testing.T) {
+	kvSvc := newMockKVService()
+	kvSvc.store["ver"] = []byte("1")
+	b := NewKVBinding(testLogger(t), newTestConnectionBinding(t, kvSvc, newMockAdminService()))
+
+	swapped, err := b.CompareAndSwap("", "ver", "0", "2")
+	if err != nil || swapped {
+		t.Fatalf("mismatched CompareAndSwap = (%v, %v), want (false, nil)", swapped, err)
+	}
+	swapped, err = b.CompareAndSwap("", "ver", "1", "2")
+	if err != nil || !swapped {
+		t.Fatalf("matching CompareAndSwap = (%v, %v), want (true, nil)", swapped, err)
+	}
+	if got := string(kvSvc.store["ver"]); got != "2" {
+		t.Fatalf("value after CompareAndSwap = %q, want \"2\"", got)
+	}
+	swapped, err = b.CompareAndSwap("", "absent", "", "x")
+	if err != nil || swapped {
+		t.Fatalf("CompareAndSwap on an absent key = (%v, %v), want (false, nil)", swapped, err)
 	}
 }
 
