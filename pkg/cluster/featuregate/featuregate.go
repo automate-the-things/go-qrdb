@@ -284,6 +284,14 @@ const VectorManhattan feature.Feature = "vector-manhattan"
 // are never gated.
 const VectorMetadataMerge feature.Feature = "vector-metadata-merge"
 
+// DatabaseGeneration is the catalog's per-name database generation:
+// DatabaseMeta.Generation and the per-name counter a create advances
+// (database.KVCatalog.Create). A binary from before it reads a catalog
+// record without the field and rewrites it without one, so until every
+// member advertises the feature a create writes no generation and leaves
+// the counter alone (database.KVCatalog.SetGenerationGate).
+const DatabaseGeneration feature.Feature = "database-generation"
+
 // CommandCaps is the admission cap a capped command carries: the
 // timeseries.max_metrics trailer on OpTSWrite, OpTSWritePoint and
 // OpTSWriteBatch, and the index.max_indexes field of OpIndexCreate. Every
@@ -325,7 +333,7 @@ const IndexRescope feature.Feature = "index-rescope"
 
 // supported lists the features this binary implements. A new feature is
 // added here, and to nothing else in this package.
-var supported = []feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VectorMetadataMerge}
+var supported = []feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VectorMetadataMerge, DatabaseGeneration}
 
 // Supported returns the features this binary implements.
 func Supported() []feature.Feature {
