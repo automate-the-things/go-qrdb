@@ -1083,6 +1083,78 @@ export interface NamespaceInfo {
     readonly updatedAt: number;
 }
 
+// ---------------------------------------------------------------------------
+// Embedding (node-wide; POST /v1/embeddings, POST /v1/embeddings/batch,
+// GET /v1/embedding/models)
+// ---------------------------------------------------------------------------
+
+/** Request to embed one or more texts in a single provider call. */
+export interface EmbedRequest {
+    /** Texts to embed; at least one. */
+    readonly texts: readonly string[];
+    /** Model to use; empty selects the provider's default model. */
+    readonly model?: string;
+    /** Provider to use; empty selects the configured default provider. */
+    readonly provider?: string;
+}
+
+/** Token usage the provider reported for a request. */
+export interface EmbeddingUsage {
+    /** Tokens in the input texts. */
+    readonly promptTokens: number;
+    /** Total tokens the request consumed. */
+    readonly totalTokens: number;
+}
+
+/** Result of an embed call. `embeddings[i]` is the vector of `texts[i]`. */
+export interface EmbedResponse {
+    /** One float vector per input text, in input order. */
+    readonly embeddings: number[][];
+    /** The model that produced the vectors. */
+    readonly model: string;
+    /** True when every vector was served from the node's embedding cache. */
+    readonly cached: boolean;
+    /** Token usage, when the provider reports it. */
+    readonly usage?: EmbeddingUsage;
+}
+
+/** Request to embed many texts, split into provider-sized batches. */
+export interface BatchEmbedRequest {
+    /** Texts to embed; at least one. */
+    readonly texts: readonly string[];
+    /** Model to use for every batch. */
+    readonly model?: string;
+    /** Provider to use; empty selects the configured default provider. */
+    readonly provider?: string;
+    /** Texts per provider call; zero or absent lets the server choose. */
+    readonly batchSize?: number;
+}
+
+/** Result of a batch embed call. `embeddings[i]` is the vector of `texts[i]`. */
+export interface BatchEmbedResponse {
+    /** One float vector per input text, in input order. */
+    readonly embeddings: number[][];
+    /** The model that produced the vectors. */
+    readonly model: string;
+    /** Token usage summed across every provider call. */
+    readonly usage?: EmbeddingUsage;
+}
+
+/** A model an embedding provider offers. */
+export interface EmbeddingModelInfo {
+    /** Model identifier. */
+    readonly name: string;
+    /** Output dimensions; absent when the provider does not report it. */
+    readonly dimensions?: number;
+    /** Input token limit; absent when the provider does not report it. */
+    readonly maxTokens?: number;
+}
+
+/** The models one provider offers. */
+export interface ListEmbeddingModelsResponse {
+    readonly models: readonly EmbeddingModelInfo[];
+}
+
 /** A single vector with its metadata. */
 export interface VectorData {
     /** Unique vector identifier. */
@@ -2269,6 +2341,38 @@ export interface RekeyStartRequest {
     readonly policy?: FactorPolicy;
     /** Security Officer PIN. */
     readonly soPin?: string;
+}
+
+/**
+ * Generates the system barrier's recovery key and splits it to every
+ * enrolled recovery-domain holder (POST /v1/barrier/recovery/generate).
+ */
+export interface RecoveryKeysGenerateRequest {
+    /** Shares needed to recover (M); the share count is the holder count. */
+    readonly threshold: number;
+    /** Factor policy of the recovery shares; the server default when omitted. */
+    readonly policy?: FactorPolicy;
+    /** Security Officer PIN. */
+    readonly soPin?: string;
+}
+
+/**
+ * The share-free result of a recovery-key generation: each share is sealed
+ * to its holder, who claims it from the CLI or the desktop app.
+ */
+export interface RecoveryKeysInfo {
+    /** Shares needed to recover (M). */
+    readonly threshold: number;
+    /** Shares the key was split into (N). */
+    readonly total: number;
+    /** Shares distributed to holders. */
+    readonly shareCount: number;
+}
+
+/** Whether the system barrier has a recovery key (GET /v1/barrier/recovery/status). */
+export interface RecoveryKeyStatus {
+    /** True once a recovery key has been generated and not deleted. */
+    readonly hasKeys: boolean;
 }
 
 /**

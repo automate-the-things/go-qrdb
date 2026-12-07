@@ -173,7 +173,7 @@ function qrdbdBin(): string {
  * ensureMvccDaemon (adds "--sm mvcc"), so the two only ever differ in the
  * one flag that matters for this feature.
  */
-async function spawnDaemon(extraArgs: string[] = []): Promise<RunningDaemon> {
+export async function spawnDaemon(extraArgs: string[] = []): Promise<RunningDaemon> {
   let lastErr: unknown;
   for (let attempt = 1; attempt <= SPAWN_ATTEMPTS; attempt++) {
     try {
@@ -194,7 +194,7 @@ async function spawnDaemon(extraArgs: string[] = []): Promise<RunningDaemon> {
 const SPAWN_ATTEMPTS = 3;
 
 /** A daemon process this worker started, with its supervision handle. */
-interface RunningDaemon extends Supervised {
+export interface RunningDaemon extends Supervised {
   info: DaemonInfo;
 }
 
@@ -210,7 +210,7 @@ class DaemonStartError extends Error {
 }
 
 /** stopDaemon stops a daemon (waiting for its exit) and removes its data dir. */
-async function stopDaemon(d: RunningDaemon): Promise<void> {
+export async function stopDaemon(d: RunningDaemon): Promise<void> {
   await d.stop();
   rmSync(d.info.dataDir, { recursive: true, force: true });
 }
