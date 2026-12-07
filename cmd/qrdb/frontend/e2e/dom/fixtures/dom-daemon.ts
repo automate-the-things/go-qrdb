@@ -114,6 +114,14 @@ export interface StartDaemonOptions {
    */
   volumePools?: string[];
   /**
+   * Starts qrdbd with --dek-key-dir <dataDir>-dek (mode 0700): the
+   * directory the built-in "software" key-wrap provider reads each tenant's
+   * 32-byte key file from, named after the tenant ID. The directory starts
+   * empty; the spec writes the key file (DomDaemon.dekKeyDir) when it wants
+   * the keyring to work. Without it every DEK call is refused with 501.
+   */
+  dekKeyDir?: boolean;
+  /**
    * Boots the daemon with authentication on and makes the UI a tenant's
    * admin. The fixture runs the first-boot ceremony (keeping the generated
    * system admin credential), creates the tenant as that admin with a
@@ -163,6 +171,8 @@ export interface DomDaemon {
   adminUrl: string;
   dataDir: string;
   proc: ChildProcess;
+  /** The --dek-key-dir directory, set with dekKeyDir. */
+  dekKeyDir?: string;
   /** The ceremony's generated system admin, set with tenantAdmin. */
   systemAdmin?: ClientCredential;
   /** The tenant admin the Vite proxy presents, set with tenantAdmin. */
@@ -458,6 +468,9 @@ export async function startDaemon(opts: StartDaemonOptions): Promise<DomDaemon> 
   const dataDir = mkdtempSync(join(tmpdir(), "qrdb-dom-"));
   const configPath = join(dataDir, "config.yaml");
   writeConfig(configPath, opts);
+  // Outside the data directory, like the volume pools.
+  const dekKeyDir = opts.dekKeyDir === true ? `${dataDir}-dek` : undefined;
+  if (dekKeyDir !== undefined) mkdirSync(dekKeyDir, { recursive: true, mode: 0o700 });
 
   const args = [
     "start",
@@ -479,6 +492,7 @@ export async function startDaemon(opts: StartDaemonOptions): Promise<DomDaemon> 
     "--enable-mcp=false",
     ...(opts.sm !== undefined ? ["--sm", opts.sm] : []),
     ...(opts.mode !== undefined ? ["--mode", opts.mode] : []),
+    ...(dekKeyDir !== undefined ? ["--dek-key-dir", dekKeyDir] : []),
   ];
 
   const proc = spawn(qrdbdBin(), args, {
@@ -496,7 +510,7 @@ export async function startDaemon(opts: StartDaemonOptions): Promise<DomDaemon> 
     proc.kill("SIGTERM");
     throw new Error(`${err}\nstderr:\n${Buffer.concat(stderr).toString()}`, { cause: err });
   }
-  const daemon: DomDaemon = { adminUrl, dataDir, proc };
+  const daemon: DomDaemon = { adminUrl, dataDir, proc, ...(dekKeyDir !== undefined ? { dekKeyDir } : {}) };
   if (opts.tenantUser !== undefined) {
     try {
       Object.assign(daemon, await provisionTenantUser(daemon, opts.tenantUser));
@@ -564,6 +578,7 @@ export async function stopDaemon(daemon: DomDaemon | null): Promise<void> {
   try {
     rmSync(daemon.dataDir, { recursive: true, force: true });
     rmSync(`${daemon.dataDir}-pools`, { recursive: true, force: true });
+    rmSync(`${daemon.dataDir}-dek`, { recursive: true, force: true });
   } catch {
     // best effort
   }
