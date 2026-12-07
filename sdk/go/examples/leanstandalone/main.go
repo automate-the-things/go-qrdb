@@ -60,6 +60,9 @@ func run(ctx context.Context, dataDir string) (err error) {
 
 	cfg := qrdbconfig.DefaultConfig()
 	cfg.Raft.DataDir = dataDir
+	// storage.backend selects the node store; the databases entry records
+	// the default database only.
+	cfg.Storage.Backend = "file"
 	cfg.Databases = []qrdbconfig.DatabaseConfig{{Backend: "file"}}
 	cfg.Protocols.REST = false
 	cfg.Protocols.GRPC = false
