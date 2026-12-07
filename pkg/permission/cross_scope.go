@@ -105,6 +105,25 @@ const (
 	// whose issued record names the caller's own tenant, which is the case
 	// every tenant admin actually has.
 	CertsRevokeCross Permission = "certs:revoke:cross"
+
+	// RolesReadCross grants the system tenant access to read a role that
+	// belongs to another tenant (by name, naming that tenant). RolesRead
+	// stays confined to the caller's own tenant; a request that names the
+	// caller's own tenant never needs this.
+	RolesReadCross Permission = "roles:read:cross"
+
+	// RolesListCross grants the system tenant access to list the roles of
+	// another tenant. RolesList stays confined to the caller's own tenant.
+	RolesListCross Permission = "roles:list:cross"
+
+	// UsersReadCross grants the system tenant access to read a user that
+	// belongs to another tenant (by username or email, naming that tenant).
+	// UsersRead stays confined to the caller's own tenant.
+	UsersReadCross Permission = "users:read:cross"
+
+	// UsersListCross grants the system tenant access to list the users of
+	// another tenant. UsersList stays confined to the caller's own tenant.
+	UsersListCross Permission = "users:list:cross"
 )
 
 // ---------------------------------------------------------------------------
@@ -195,6 +214,10 @@ func crossScopePermissions() []Permission {
 		// scoped meaning for it to carry. Reserved for the system tenant.
 		AuditVerify,
 		CertsRevokeCross,
+		RolesReadCross,
+		RolesListCross,
+		UsersReadCross,
+		UsersListCross,
 		VolumePoolCreate,
 		VolumePoolList,
 		VolumePoolRead,

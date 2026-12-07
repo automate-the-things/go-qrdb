@@ -64,34 +64,46 @@ type Hub struct {
 	limit *WatcherLimit
 
 	// history replays committed changes for start-revision catch-up. Attached
-	// via SetHistory at construction (nil on a non-MVCC hub, which then serves
-	// live-only watches). Stored atomically so a late attach never races a Watch.
-	history atomic.Pointer[HistoryReplayer]
+	// via SetHistory (nil on a non-MVCC hub, which then serves live-only
+	// watches, and while a snapshot recovery has detached it). Each attach
+	// stores a fresh binding, so the pointer is also the attachment's
+	// identity: a start-revision watch loads it exactly once, prepares,
+	// bounds and replays from that one binding, and syncs only if it is still
+	// the attached one when the replay ends.
+	history atomic.Pointer[historyBinding]
 
 	// afterBoundaryCapture is a test-only synchronization seam, nil in
 	// production. A test sets it on its own Hub before opening a watch; the
 	// replay goroutine reads it after spawn, so the go statement orders the
 	// write before the read. See its use in startReplay for what it fires on.
 	afterBoundaryCapture func()
+
+	// beforeStartReplay is a test-only synchronization seam, nil in
+	// production. Watch and WatchPrefix call it on the caller's goroutine
+	// after the watcher is registered and its boundary captured, just before
+	// startReplay, so a test can re-attach history exactly there.
+	beforeStartReplay func()
+}
+
+// historyBinding is one attachment of a HistoryReplayer to a Hub. SetHistory
+// never reuses one, so comparing the hub's current binding with the one a
+// watch loaded tells whether history was detached or replaced meanwhile.
+type historyBinding struct {
+	r HistoryReplayer
 }
 
 // SetHistory attaches (or clears, with nil) the replayer that serves
-// start-revision catch-up. Call it once during construction, before the hub
-// serves watches.
+// start-revision catch-up. A snapshot recovery clears it while the store is
+// replaced and attaches the replacement's afterwards. A start-revision watch
+// asked for while none is attached fails with ErrStartRevisionUnsupported;
+// one whose replay began on a binding that is detached or replaced before the
+// replay ends fails the same way instead of syncing.
 func (h *Hub) SetHistory(r HistoryReplayer) {
 	if r == nil {
 		h.history.Store(nil)
 		return
 	}
-	h.history.Store(&r)
-}
-
-// historyReplayer returns the attached replayer, or nil.
-func (h *Hub) historyReplayer() HistoryReplayer {
-	if p := h.history.Load(); p != nil {
-		return *p
-	}
-	return nil
+	h.history.Store(&historyBinding{r: r})
 }
 
 // shard holds a subset of watchers to reduce lock contention. Each
@@ -142,7 +154,7 @@ func (h *Hub) Watch(ctx context.Context, key string, opts ...WatchOption) (Watch
 	id := h.idSeq.Add(1)
 	w := newWatcher(id, []byte(key), nil, wo, h.bufferSize, ctx)
 	w.holdsSlot = slot
-	if replay {
+	if replay != nil {
 		w.beginReplay()
 	}
 	// Arm the deregistration signal before the watcher is reachable from any
@@ -164,8 +176,11 @@ func (h *Hub) Watch(ctx context.Context, key string, opts ...WatchOption) (Watch
 	go h.cleanupOnCancel(w)
 
 	// Registration is complete: replay historical changes and hand off to live.
-	if replay {
-		h.startReplay(w, wo, boundary)
+	if replay != nil {
+		if hook := h.beforeStartReplay; hook != nil {
+			hook()
+		}
+		h.startReplay(w, wo, replay, boundary)
 	}
 
 	return w, nil
@@ -193,7 +208,7 @@ func (h *Hub) WatchPrefix(ctx context.Context, prefix string, opts ...WatchOptio
 	id := h.idSeq.Add(1)
 	w := newWatcher(id, []byte(prefix), rangeEnd, wo, h.bufferSize, ctx)
 	w.holdsSlot = slot
-	if replay {
+	if replay != nil {
 		w.beginReplay()
 	}
 	w.beginCleanup()
@@ -209,41 +224,48 @@ func (h *Hub) WatchPrefix(ctx context.Context, prefix string, opts ...WatchOptio
 
 	go h.cleanupOnCancel(w)
 
-	if replay {
-		h.startReplay(w, wo, boundary)
+	if replay != nil {
+		if hook := h.beforeStartReplay; hook != nil {
+			hook()
+		}
+		h.startReplay(w, wo, replay, boundary)
 	}
 
 	return w, nil
 }
 
-// prepareReplay validates a requested start revision and reports whether a
-// historical replay is required. A zero/negative start revision is a live-only
-// watch (false, nil). A positive start revision needs a history replayer and a
-// revision above the compaction floor covering the watched key or range (key,
-// rangeEnd, in the watcher's convention), else it fails closed.
-func (h *Hub) prepareReplay(startRev int64, key, rangeEnd []byte) (bool, error) {
+// prepareReplay validates a requested start revision and returns the history
+// binding the watch replays from, or nil when no replay is needed. A
+// zero/negative start revision is a live-only watch (nil, nil). A positive
+// start revision needs an attached history replayer and a revision above the
+// compaction floor covering the watched key or range (key, rangeEnd, in the
+// watcher's convention), else it fails closed.
+//
+// This is the watch's only load of the hub's history: the boundary capture
+// and the replay use the binding returned here, never a later load, so a
+// SetHistory between them cannot split one watch across two replayers (or
+// across none, which would sync it at boundary 0 with nothing replayed).
+func (h *Hub) prepareReplay(startRev int64, key, rangeEnd []byte) (*historyBinding, error) {
 	if startRev <= 0 {
-		return false, nil
+		return nil, nil
 	}
-	hr := h.historyReplayer()
-	if hr == nil {
-		return false, ErrStartRevisionUnsupported
+	b := h.history.Load()
+	if b == nil {
+		return nil, ErrStartRevisionUnsupported
 	}
-	if floor := hr.CompactedRevision(key, rangeEnd); startRev <= floor {
-		return false, &CompactedError{CompactRevision: floor}
+	if floor := b.r.CompactedRevision(key, rangeEnd); startRev <= floor {
+		return nil, &CompactedError{CompactRevision: floor}
 	}
-	return true, nil
+	return b, nil
 }
 
 // captureReplayBoundary reads the replay boundary -- the upper bound for a
 // historical scan, and the revision below which a live event needs no replay
 // to be delivered safely -- and MUST be called by Watch/WatchPrefix while
 // still holding the shard write lock that just made the watcher visible to
-// notify(), in the same critical section as the registration write. Returns 0
-// when replay is false (a live-only watch, which never uses the value) or
-// when the history replayer has raced to nil since prepareReplay observed it
-// (startReplay's own re-check handles that case; a stale 0 here is harmless
-// because it is never read on that path).
+// notify(), in the same critical section as the registration write. It reads
+// the binding prepareReplay loaded, never the hub's current one. Returns 0 for
+// a live-only watch (nil binding), which never uses the value.
 //
 // Reading hr.CurrentRevision() at any LATER point -- after this shard's lock
 // has been released -- lets an arbitrary amount of wall-clock time separate
@@ -263,15 +285,11 @@ func (h *Hub) prepareReplay(startRev int64, key, rangeEnd []byte) (bool, error) 
 // live event this watcher can ever see is therefore either already reflected
 // in the returned boundary or is still strictly ahead of it, with nothing in
 // between the two ever having reached (or bypassed) this watcher unseen.
-func (h *Hub) captureReplayBoundary(replay bool) int64 {
-	if !replay {
+func (h *Hub) captureReplayBoundary(b *historyBinding) int64 {
+	if b == nil {
 		return 0
 	}
-	hr := h.historyReplayer()
-	if hr == nil {
-		return 0
-	}
-	return hr.CurrentRevision()
+	return b.r.CurrentRevision()
 }
 
 // startReplay streams the historical change range to a freshly registered,
@@ -285,20 +303,15 @@ func (h *Hub) captureReplayBoundary(replay bool) int64 {
 // revision the in-memory counter had already advanced to but that was not
 // yet durable at scan time is delivered by the staged-live path rather than
 // dropped.
-func (h *Hub) startReplay(w *watcher, wo WatchOptions, boundary int64) {
-	hr := h.historyReplayer()
-	if hr == nil {
-		// Raced a SetHistory(nil); nothing to replay from. Fail closed rather
-		// than leave the watcher wedged unsynced.
-		w.setErr(ErrStartRevisionUnsupported)
-		go func() {
-			defer w.markReplayDone()
-			w.finishReplay()
-			w.cancel()
-		}()
-		return
-	}
-
+//
+// b is the binding prepareReplay loaded and boundary was read from; the
+// replay uses it and no other. The watch syncs only if b is still attached
+// when the replay ends: a SetHistory in between (a snapshot recovery
+// detaching history over a store it is about to replace, or attaching the
+// replacement's) means the stream may be missing changes, so it fails closed
+// with ErrStartRevisionUnsupported, like a watch asked for while detached.
+func (h *Hub) startReplay(w *watcher, wo WatchOptions, b *historyBinding, boundary int64) {
+	hr := b.r
 	go func() {
 		defer w.markReplayDone()
 
@@ -344,6 +357,19 @@ func (h *Hub) startReplay(w *watcher, wo WatchOptions, boundary int64) {
 				w.advanceDeliverFloor(rev)
 				return true
 			})
+		}
+
+		// History detached or replaced since prepareReplay loaded b: what was
+		// replayed (or judged not to need replay) came from a replayer that
+		// no longer describes the store, so neither its events nor its
+		// compaction floor can vouch for the stream. Checked after the
+		// replay, so a binding still attached here was attached for all of
+		// it.
+		if h.history.Load() != b {
+			w.setErr(ErrStartRevisionUnsupported)
+			w.finishReplay()
+			w.cancel()
+			return
 		}
 
 		// Fail closed rather than hand off a silently incomplete stream when a

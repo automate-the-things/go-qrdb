@@ -115,9 +115,6 @@ func openCredentials(files CredentialFiles) (objcommon.Credentials, func(), erro
 		destroyHandle(creds.Key)
 		destroyHandle(creds.Secret)
 	}
-	if err := files.Validate(); err != nil {
-		return objcommon.Credentials{}, release, err
-	}
 	if files.KeyFile != "" {
 		h, err := secure.ReadFileHandle(files.KeyFile)
 		if err != nil {
