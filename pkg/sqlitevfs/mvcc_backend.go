@@ -273,6 +273,11 @@ func validatePublish(src, dst []byte, expectedKeys int64) error {
 		return fmt.Errorf("%w: prefixes %q and %q overlap", ErrInvalidPublish, src, dst)
 	case expectedKeys < 1:
 		return fmt.Errorf("%w: expected key count %d", ErrInvalidPublish, expectedKeys)
+	case prefixEnd(src) == nil:
+		// Every byte 0xff: no exclusive end exists, and a range with a
+		// nil end is a single-key get, so the listing would not be the
+		// keys under the prefix. The replicated service refuses it too.
+		return fmt.Errorf("%w: source prefix has no upper bound (every byte is 0xff)", ErrInvalidPublish)
 	}
 	return nil
 }

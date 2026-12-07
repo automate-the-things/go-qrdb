@@ -16,6 +16,7 @@ package quic
 
 import (
 	"context"
+	"fmt"
 
 	"google.golang.org/protobuf/proto"
 
@@ -335,6 +336,14 @@ func (s *Server) handleMovePrefix(ctx context.Context, payload []byte) ([]byte, 
 	}
 	compares := make([]service.Compare, len(req.GetCompares()))
 	for i, c := range req.GetCompares() {
+		// protoToCompare looks the enums up in a map: an unknown value would
+		// become CompareVersion/CompareEqual, a fence the client never asked for.
+		if _, known := protoCompareTargetMap[c.GetTarget()]; !known {
+			return nil, &InvalidArgumentError{Reason: fmt.Sprintf("compares[%d]: unknown compare target %d", i, int32(c.GetTarget()))}
+		}
+		if _, known := protoCompareResultMap[c.GetResult()]; !known {
+			return nil, &InvalidArgumentError{Reason: fmt.Sprintf("compares[%d]: unknown compare result %d", i, int32(c.GetResult()))}
+		}
 		compares[i] = protoToCompare(c)
 	}
 	rev, err := mover.MovePrefix(ctx, &service.MovePrefixRequest{

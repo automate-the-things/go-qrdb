@@ -28,6 +28,7 @@ import (
 	"database/sql"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -640,6 +641,102 @@ func TestSQLiteVFSRestore_MixedKeysRestoresBoth(t *testing.T) {
 			}
 			if got, err := mvccSvc.Get(t.Context(), "s/plain"); err != nil || string(got) != "old" {
 				t.Fatalf("s/plain after the restore = %q, %v, want old", got, err)
+			}
+			newRestoreStore(t, reg, lockTenantA).assertPages(t, 0x11)
+		})
+	}
+}
+
+// Ordinary keys under a sqlite/<name>/ prefix whose name never held a
+// database (no meta key at the target or now) are restored as ordinary keys,
+// beside a real database the same restore rewinds.
+func TestSQLiteVFSRestore_KeysUnderSQLitePrefixWithoutDatabaseRestored(t *testing.T) {
+	for name, build := range lockScenes {
+		t.Run(name, func(t *testing.T) {
+			reg := build(t).registry
+			mvccSvc, err := reg.MVCCService(lockTenantA, lockTestDB)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The VFS guard refuses a KV write under sqlite/, so the keys
+			// predate it: they are written under the guard, at the backend.
+			const key = "sqlite/notes/k"
+			a := newRestoreStore(t, reg, lockTenantA)
+			put := func(value string) {
+				t.Helper()
+				if _, err := a.backend.Commit(t.Context(), nil, map[string][]byte{key: []byte(value)}, nil); err != nil {
+					t.Fatalf("Commit %s: %v", key, err)
+				}
+			}
+			put("old")
+			r := a.restoreCommit(t, 0x11)
+			put("new")
+			a.restoreCommit(t, 0x22, 0x33)
+
+			result, err := restoreScope(t, reg, lockTenantA, "sqlite/", r, false)
+			if err != nil {
+				t.Fatalf("RestoreToRevision: %v", err)
+			}
+			var planned bool
+			for _, c := range result.Changes {
+				planned = planned || c.Key == key
+			}
+			if !planned || result.Applied != len(result.Changes) || result.Conflicted != 0 {
+				t.Fatalf("restore result = %+v, want %s and the database applied", result, key)
+			}
+			if got, err := mvccSvc.Get(t.Context(), key); err != nil || string(got) != "old" {
+				t.Fatalf("%s after the restore = %q, %v, want old", key, got, err)
+			}
+			newRestoreStore(t, reg, lockTenantA).assertPages(t, 0x11)
+		})
+	}
+}
+
+// TestSQLiteVFSRestore_PlainKeyWrittenAfterPlanIsConflict pins that a
+// restore without Force applies an ordinary key against the FromRevision its
+// plan observed: a write to the key after the plan is reported as a conflict
+// and kept, never overwritten by a second plan's newer revision.
+func TestSQLiteVFSRestore_PlainKeyWrittenAfterPlanIsConflict(t *testing.T) {
+	for name, build := range lockScenes {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			reg := build(t).registry
+			mvccSvc, err := reg.MVCCService(lockTenantA, lockTestDB)
+			if err != nil {
+				t.Fatal(err)
+			}
+			txnSvc, err := reg.TransactionService(lockTenantA, lockTestDB)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := mvccSvc.Put(ctx, "s/plain", []byte("old")); err != nil {
+				t.Fatalf("Put: %v", err)
+			}
+			r := newRestoreStore(t, reg, lockTenantA).restoreCommit(t, 0x11)
+			if err := mvccSvc.Put(ctx, "s/plain", []byte("new")); err != nil {
+				t.Fatalf("Put: %v", err)
+			}
+			newRestoreStore(t, reg, lockTenantA).restoreCommit(t, 0x22)
+			hook := &planHookMVCC{MVCCKVServicer: mvccSvc}
+			var once sync.Once
+			hook.onPlan = func() {
+				once.Do(func() {
+					if err := mvccSvc.Put(ctx, "s/plain", []byte("concurrent")); err != nil {
+						t.Errorf("concurrent Put: %v", err)
+					}
+				})
+			}
+			w := sqlitevfs.NewGuardedMVCC(hook, mvccSvc.(sqlitevfs.ServiceKV), txnSvc.(sqlitevfs.ServiceTxn),
+				sqlitevfs.LockResolver(restoreLocks(t, reg, lockTenantA)))
+			res, err := w.RestoreToRevision(ctx, &service.RestoreRevisionRequest{Revision: r, Prefix: "s"})
+			if err != nil {
+				t.Fatalf("RestoreToRevision: %v", err)
+			}
+			if len(res.Conflicts) != 1 || res.Conflicts[0].Key != "s/plain" || res.Conflicted != 1 {
+				t.Fatalf("conflicts = %+v (Conflicted %d), want s/plain alone", res.Conflicts, res.Conflicted)
+			}
+			if got, err := mvccSvc.Get(ctx, "s/plain"); err != nil || string(got) != "concurrent" {
+				t.Fatalf("s/plain after the restore = %q, %v, want the concurrent write kept", got, err)
 			}
 			newRestoreStore(t, reg, lockTenantA).assertPages(t, 0x11)
 		})

@@ -475,7 +475,7 @@ func TestGuardedMVCCRestoreDatabases(t *testing.T) {
 	ctx := t.Context()
 	twoKeyPlan := func(t *testing.T, rev int64) *service.RestoreRevisionResult {
 		return &service.RestoreRevisionResult{Revision: rev, Changes: []service.RestoreKeyChange{
-			{Key: "app/k"},
+			{Key: "app/k", Action: service.RestoreActionDelete},
 			{Key: mustPageKey(t, "app.db", 3), Action: service.RestoreActionRevert},
 		}}
 	}
@@ -495,9 +495,10 @@ func TestGuardedMVCCRestoreDatabases(t *testing.T) {
 		if got := readAll(t, begin(t, newTestStore(t, sb, "app.db"))); !bytes.Equal(got, pagesOf(0x01, 0x02)) {
 			t.Fatal("the restored database does not read back the target image")
 		}
-		applied := f.applied()
-		if len(applied) != 1 || !slices.Equal(applied[0].Keys, []string{"app/k"}) {
-			t.Fatalf("delegated apply = %+v, want only the other key", applied)
+		// Without Force the other key is swapped against the plan's
+		// FromRevision here, never planned again by the inner service.
+		if applied := f.applied(); len(applied) != 0 {
+			t.Fatalf("delegated apply = %+v, want none", applied)
 		}
 	})
 
@@ -525,7 +526,9 @@ func TestGuardedMVCCRestoreDatabases(t *testing.T) {
 	})
 
 	t.Run("a failed database is a partial restore", func(t *testing.T) {
-		_, d, target := restoreFixture(t)
+		sb, d, target := restoreFixture(t)
+		// other.db is created after the target, so the restore removes it.
+		seed(t, newTestStore(t, sb, "other.db"), 0x21)
 		plan := twoKeyPlan(t, target)
 		plan.Changes = append(plan.Changes, service.RestoreKeyChange{Key: mustPageKey(t, "other.db", 1)})
 		g := NewGuardedMVCC(&fakeMVCC{plan: plan}, d, d, locksOf(refusingLocker{err: errInjected}))
@@ -534,8 +537,8 @@ func TestGuardedMVCCRestoreDatabases(t *testing.T) {
 		if !errors.As(err, &partial) {
 			t.Fatalf("restore = %v, want a RestorePartialError", err)
 		}
-		// app.db's outcome is unknown; other.db (its cleared meta) was
-		// never attempted.
+		// app.db's outcome is unknown; other.db (its removal) was never
+		// attempted.
 		if len(partial.Unwritten) != 1 || partial.Unwritten[0].Key != mustMetaKey(t, "other.db") {
 			t.Fatalf("unwritten = %+v, want only other.db's meta", partial.Unwritten)
 		}
@@ -555,12 +558,12 @@ func TestGuardedMVCCRestoreDatabases(t *testing.T) {
 		_, d, target := restoreFixture(t)
 		f := &fakeMVCC{plan: &service.RestoreRevisionResult{Revision: target, Changes: []service.RestoreKeyChange{{Key: "app/k"}}}}
 		g := NewGuardedMVCC(f, d, d, nil)
-		res, err := g.RestoreToRevision(ctx, &service.RestoreRevisionRequest{Revision: target, Prefix: "app"})
+		res, err := g.RestoreToRevision(ctx, &service.RestoreRevisionRequest{Revision: target, Prefix: "app", Force: true})
 		if err != nil || res.Applied != 1 {
 			t.Fatalf("restore = %+v, %v, want 1 applied", res, err)
 		}
 		f.applyErr = errInjected
-		if _, err := g.RestoreToRevision(ctx, &service.RestoreRevisionRequest{Revision: target, Prefix: "app"}); !errors.Is(err, errInjected) {
+		if _, err := g.RestoreToRevision(ctx, &service.RestoreRevisionRequest{Revision: target, Prefix: "app", Force: true}); !errors.Is(err, errInjected) {
 			t.Fatalf("restore = %v, want the apply error", err)
 		}
 	})
@@ -593,9 +596,11 @@ func TestGuardedMVCCRestoreDatabases(t *testing.T) {
 			locks: locksOf(nil),
 		},
 		{
-			name: "an other-key apply error",
+			name: "an other key with no value at the target",
 			f: func(t *testing.T, rev int64) *fakeMVCC {
-				return &fakeMVCC{plan: twoKeyPlan(t, rev), applyErr: errInjected}
+				plan := twoKeyPlan(t, rev)
+				plan.Changes[0].Action = service.RestoreActionRevert
+				return &fakeMVCC{plan: plan}
 			},
 			locks: locksOf(svcLocker{l: newMemLocker()}),
 		},
@@ -639,4 +644,184 @@ func TestUnwrittenChangesKeepsOnlySkippedDatabases(t *testing.T) {
 	if len(got) != 2 || got[0].Key != changes[1].Key || got[1].Key != changes[3].Key {
 		t.Fatalf("unwritten = %+v, want a.db and c.db only", got)
 	}
+}
+
+// TestGuardedMVCCRestoreOtherKeysPartialKeepsCharge proves that a restore
+// whose keys outside sqlite/ fail part way, after some of them committed,
+// never names those keys unwritten. The server's quota wrapper
+// (quotaMVCCService.RestoreToRevision) reserves the bytes of the priced plan
+// and, on failure, releases the bytes of a *service.RestorePartialError's
+// Unwritten (capped at the reservation) or else the whole reservation; the
+// tenant must stay charged for every key that may have committed.
+func TestGuardedMVCCRestoreOtherKeysPartialKeepsCharge(t *testing.T) {
+	ctx := t.Context()
+	otherKeys := func() []service.RestoreKeyChange {
+		return []service.RestoreKeyChange{
+			{Key: "app/j", Action: service.RestoreActionRevert, ValueBytes: 300},
+			{Key: "app/k", Action: service.RestoreActionRecreate, ValueBytes: 500},
+		}
+	}
+	const otherBytes = 800
+	// The inner restore committed app/j and then failed on app/k.
+	applyErr := func() error {
+		return &service.RestoreApplyError{Key: "app/k", Action: service.RestoreActionRecreate, Applied: 1, Err: errInjected}
+	}
+	// charged is what the quota wrapper keeps of its reservation for req
+	// after the restore failed with err.
+	charged := func(t *testing.T, g *GuardedMVCC, req service.RestoreRevisionRequest, err error) int64 {
+		t.Helper()
+		req.DryRun = true
+		priced, perr := g.RestoreToRevision(ctx, &req)
+		if perr != nil {
+			t.Fatalf("pricing dry run: %v", perr)
+		}
+		var reserved int64
+		for _, c := range priced.Changes {
+			reserved += c.ValueBytes
+		}
+		release := reserved
+		var partial *service.RestorePartialError
+		if errors.As(err, &partial) {
+			release = 0
+			for _, c := range partial.Unwritten {
+				release += c.ValueBytes
+			}
+			release = min(release, reserved)
+		}
+		return reserved - release
+	}
+	check := func(t *testing.T, g *GuardedMVCC, req service.RestoreRevisionRequest, wantUnwritten []string) {
+		t.Helper()
+		_, err := g.RestoreToRevision(ctx, &req)
+		var partial *service.RestorePartialError
+		if !errors.As(err, &partial) {
+			t.Fatalf("restore = %v, want a RestorePartialError", err)
+		}
+		var apply *service.RestoreApplyError
+		if !errors.As(err, &apply) || !errors.Is(err, errInjected) {
+			t.Fatalf("restore = %v, want the inner RestoreApplyError still in the chain", err)
+		}
+		var got []string
+		for _, c := range partial.Unwritten {
+			got = append(got, c.Key)
+		}
+		if !slices.Equal(got, wantUnwritten) {
+			t.Fatalf("unwritten = %q, want %q", got, wantUnwritten)
+		}
+		if c := charged(t, g, req, err); c < otherBytes {
+			t.Fatalf("the tenant stays charged %d bytes, less than the %d of the keys that may have committed", c, otherBytes)
+		}
+	}
+
+	t.Run("with a database, only the database changes are unwritten", func(t *testing.T) {
+		sb, d, target := restoreFixture(t)
+		plan := &service.RestoreRevisionResult{Revision: target, Changes: append(otherKeys(),
+			service.RestoreKeyChange{Key: mustPageKey(t, "app.db", 3), Action: service.RestoreActionRevert})}
+		g := NewGuardedMVCC(&fakeMVCC{plan: plan, applyErr: applyErr()}, d, d, locksOf(kvLocker{b: d.b}))
+		before := revOf(t, sb)
+		// Force: a restore without it applies the other keys itself, with
+		// the plan's FromRevision, and never reaches the inner apply.
+		check(t, g, service.RestoreRevisionRequest{Revision: target, Prefix: "app", Force: true},
+			[]string{mustMetaKey(t, "app.db"), mustPageKey(t, "app.db", 1), mustPageKey(t, "app.db", 2)})
+		if revOf(t, sb) != before {
+			t.Fatal("a database was written after the other keys failed")
+		}
+	})
+
+	t.Run("without a database, nothing is unwritten", func(t *testing.T) {
+		_, d, target := restoreFixture(t)
+		plan := &service.RestoreRevisionResult{Revision: target, Changes: otherKeys()}
+		g := NewGuardedMVCC(&fakeMVCC{plan: plan, applyErr: applyErr()}, d, d, nil)
+		check(t, g, service.RestoreRevisionRequest{Revision: target, Prefix: "app", Force: true}, nil)
+	})
+
+	t.Run("without services, nothing is unwritten", func(t *testing.T) {
+		plan := &service.RestoreRevisionResult{Revision: 1, Changes: otherKeys()}
+		g := NewGuardedMVCC(&fakeMVCC{plan: plan, applyErr: applyErr()}, nil, nil, nil)
+		check(t, g, service.RestoreRevisionRequest{Revision: 1, Prefix: "app"}, nil)
+	})
+}
+
+// TestGuardedMVCCRestorePreviewActions proves that the restore preview names
+// what restoring a database whole does to it: a database the restore removes
+// is a removal, one it brings back is a recreate, and one absent at both the
+// target and now lists nothing.
+func TestGuardedMVCCRestorePreviewActions(t *testing.T) {
+	ctx := t.Context()
+
+	t.Run("a database created after the target is a removal", func(t *testing.T) {
+		sb, d, target := restoreFixture(t)
+		seed(t, newTestStore(t, sb, "new.db"), 0x31, 0x32)
+		plan := &service.RestoreRevisionResult{Revision: target, Changes: []service.RestoreKeyChange{
+			{Key: mustMetaKey(t, "new.db"), Action: service.RestoreActionDelete},
+			{Key: mustPageKey(t, "new.db", 1), Action: service.RestoreActionDelete},
+			{Key: mustPageKey(t, "new.db", 2), Action: service.RestoreActionDelete},
+		}}
+		g := NewGuardedMVCC(&fakeMVCC{plan: plan}, d, d, locksOf(kvLocker{b: d.b}))
+		want := []service.RestoreKeyChange{{Key: mustMetaKey(t, "new.db"), Action: service.RestoreActionDelete}}
+		preview, err := g.RestoreToRevision(ctx, &service.RestoreRevisionRequest{Revision: target, Prefix: "sqlite/", DryRun: true})
+		if err != nil {
+			t.Fatalf("dry run: %v", err)
+		}
+		if !slices.Equal(preview.Changes, want) {
+			t.Fatalf("preview = %+v, want %+v", preview.Changes, want)
+		}
+		res, err := g.RestoreToRevision(ctx, &service.RestoreRevisionRequest{Revision: target, Prefix: "sqlite/"})
+		if err != nil {
+			t.Fatalf("restore: %v", err)
+		}
+		if !slices.Equal(res.Changes, want) || res.Applied != 1 {
+			t.Fatalf("restore = %+v, want the removal applied", res)
+		}
+		if _, found, err := sb.GetAt(ctx, []byte(mustMetaKey(t, "new.db")), revOf(t, sb)); err != nil || found {
+			t.Fatalf("new.db meta after the restore: found %v, err %v, want removed", found, err)
+		}
+	})
+
+	t.Run("a database removed since the target is a recreate", func(t *testing.T) {
+		sb, d := newServiceBackend(t)
+		s := newTestStore(t, sb, "app.db")
+		empty := revOf(t, sb)
+		target := seed(t, s, 0x01, 0x02)
+		if _, err := s.RestoreToRevision(ctx, empty); err != nil {
+			t.Fatalf("remove app.db: %v", err)
+		}
+		plan := &service.RestoreRevisionResult{Revision: target, Changes: []service.RestoreKeyChange{
+			{Key: mustMetaKey(t, "app.db"), Action: service.RestoreActionRecreate},
+		}}
+		g := NewGuardedMVCC(&fakeMVCC{plan: plan}, d, d, nil)
+		preview, err := g.RestoreToRevision(ctx, &service.RestoreRevisionRequest{Revision: target, Prefix: "sqlite/", DryRun: true})
+		if err != nil {
+			t.Fatalf("dry run: %v", err)
+		}
+		wantKeys := []string{mustMetaKey(t, "app.db"), mustPageKey(t, "app.db", 1), mustPageKey(t, "app.db", 2)}
+		var gotKeys []string
+		for _, c := range preview.Changes {
+			gotKeys = append(gotKeys, c.Key)
+			if c.Action != service.RestoreActionRecreate || c.ToRevision != target || c.ValueBytes <= 0 {
+				t.Fatalf("preview change %+v, want a recreate to revision %d with its bytes", c, target)
+			}
+		}
+		if !slices.Equal(gotKeys, wantKeys) {
+			t.Fatalf("preview keys = %q, want %q", gotKeys, wantKeys)
+		}
+	})
+
+	// A sqlite/ name with no meta at the target or now holds no database:
+	// its keys are ordinary keys and pass through as planned.
+	t.Run("keys of a name with no database at the target or now pass through", func(t *testing.T) {
+		_, d, target := restoreFixture(t)
+		plan := &service.RestoreRevisionResult{Revision: target, Changes: []service.RestoreKeyChange{
+			{Key: "app/k"},
+			{Key: mustPageKey(t, "ghost.db", 1), Action: service.RestoreActionDelete},
+		}}
+		g := NewGuardedMVCC(&fakeMVCC{plan: plan}, d, d, nil)
+		preview, err := g.RestoreToRevision(ctx, &service.RestoreRevisionRequest{Revision: target, Prefix: "", Keys: []string{"x"}, DryRun: true})
+		if err != nil {
+			t.Fatalf("dry run: %v", err)
+		}
+		if want := plan.Changes; !slices.Equal(preview.Changes, want) {
+			t.Fatalf("preview = %+v, want %+v", preview.Changes, want)
+		}
+	})
 }

@@ -52,7 +52,10 @@ func newSQLiteAdmission(tenantSvc tenant.TenantServicer) *sqliteAdmission {
 	}
 	provider, ok := tenantSvc.(quota.QuotaProvider)
 	if !ok {
-		return nil
+		// The seal-disabled tenant service keeps limits only on the tenant
+		// record; without this the gate was never built and creation, the
+		// entitlement and the key guard all went unchecked.
+		provider = tenantRecordQuotas{svc: tenantSvc}
 	}
 	usage, ok := tenantSvc.(service.QuotaUsageRecorder)
 	if !ok {
@@ -66,6 +69,24 @@ func newSQLiteAdmission(tenantSvc tenant.TenantServicer) *sqliteAdmission {
 		return tenantSvc.GetQuotaUsage(ctx, tenantID, quota.ResourceSQLiteDatabases)
 	})
 	return &sqliteAdmission{ents: ents, lim: lim, usage: usage}
+}
+
+// tenantRecordQuotas is the quota.QuotaProvider of a tenant service that has
+// none (the seal-disabled one): the limits on the tenant's record, or none.
+type tenantRecordQuotas struct {
+	svc tenant.TenantServicer
+}
+
+// Quotas implements quota.QuotaProvider.
+func (p tenantRecordQuotas) Quotas(ctx context.Context, tenantID string) (*quota.Quotas, error) {
+	info, err := p.svc.GetTenant(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	if info != nil && info.Quotas != nil {
+		return info.Quotas, nil
+	}
+	return &quota.Quotas{}, nil
 }
 
 // sqliteAdmitGate is the creation gate of one tenant's scope. The page store
@@ -88,9 +109,18 @@ type sqliteAdmitGate struct {
 	kv sqlitevfs.ServiceKV
 	// beforeApply, when set (tests), runs between admission and apply.
 	beforeApply func()
+	// beforeRetry, when set (tests), runs after a fenced attempt failed
+	// with the fence held and before the unfenced failure-branch attempt.
+	beforeRetry func()
 }
 
 // metaDatabase returns the database whose meta record key is, if it is one.
+// errSQLiteMetaLease refuses a put of a database's meta record that carries
+// a lease. The lease's expiry would delete the record past the drop
+// accounting (sqliteDropRelease, the gate's settle), leaving the database's
+// slot counted with no database behind it.
+var errSQLiteMetaLease = &service.CommandRejectedError{Message: "sqlitevfs admission: a database's meta record cannot carry a lease"}
+
 func metaDatabase(key []byte) (string, bool) {
 	db, ok := sqlitevfs.DatabaseOfKey(key)
 	if !ok {
@@ -123,6 +153,12 @@ func (g *sqliteAdmitGate) admit(ctx context.Context, opSets ...[]service.Op) (ma
 			db, ok := metaDatabase(op.Key)
 			if !ok {
 				continue
+			}
+			if op.Type == service.OpPut && op.LeaseID != 0 {
+				// A lease's expiry deletes the meta record outside every
+				// gated path, so the drop is never counted and the
+				// database's slot is never released.
+				return nil, nil, errSQLiteMetaLease
 			}
 			if live == nil {
 				live = make(map[string]bool)
@@ -334,7 +370,7 @@ func (g *sqliteAdmitGate) unreserve(ctx context.Context, reserved int64) error {
 // creations, runs exec and settles the reservation against the applied
 // branch. A request the transaction service refuses before proposing (an
 // empty compare key) is refused here first, so it never holds a slot.
-func (g *sqliteAdmitGate) run(ctx context.Context, compares []service.Compare, successOps, failureOps []service.Op, exec func(compares []service.Compare, failureOps []service.Op) (*service.TransactionResponse, error)) (*service.TransactionResponse, error) {
+func (g *sqliteAdmitGate) run(ctx context.Context, compares []service.Compare, successOps, failureOps []service.Op, exec func(compares []service.Compare, successOps, failureOps []service.Op) (*service.TransactionResponse, error)) (*service.TransactionResponse, error) {
 	for _, c := range compares {
 		if len(c.Key) == 0 {
 			return nil, refusedBeforeWrite(ErrEmptyCompareKey)
@@ -353,7 +389,7 @@ func (g *sqliteAdmitGate) run(ctx context.Context, compares []service.Compare, s
 			g.beforeApply()
 		}
 		if len(fence) == 0 {
-			resp, err := exec(compares, failureOps)
+			resp, err := exec(compares, successOps, failureOps)
 			return g.settle(ctx, live, reserved, resp, err, successOps, failureOps)
 		}
 		// The success branch carries the fence. The failure branch cannot:
@@ -361,7 +397,7 @@ func (g *sqliteAdmitGate) run(ctx context.Context, compares []service.Compare, s
 		// So this first attempt has none, and writes nothing unless the
 		// caller's compares and the fence all hold.
 		fenced := append(append(make([]service.Compare, 0, len(compares)+len(fence)), compares...), fence...)
-		resp, err := exec(fenced, nil)
+		resp, err := exec(fenced, successOps, nil)
 		if err != nil || resp == nil || resp.Succeeded {
 			return g.settle(ctx, live, reserved, resp, err, successOps, nil)
 		}
@@ -386,14 +422,34 @@ func (g *sqliteAdmitGate) run(ctx context.Context, compares []service.Compare, s
 		if len(failureOps) == 0 {
 			return g.settle(ctx, live, reserved, resp, nil, successOps, nil)
 		}
-		// The failure branch runs without the fence, so every put that
-		// was waived admission passes the entitlement check instead: a
-		// database deleted meanwhile is re-created only by an entitled
-		// tenant.
-		if err := g.entitled(ctx); err != nil {
-			return nil, errors.Join(refusedBeforeWrite(err), g.unreserve(ctx, reserved))
+		// The failure branch runs without the fence, so a meta put in it
+		// that was waived admission passes the entitlement check instead:
+		// a database deleted meanwhile is re-created only by an entitled
+		// tenant. A failure branch that puts no meta record creates no
+		// database and needs no entitlement.
+		if putsMeta(failureOps) {
+			if err := g.entitled(ctx); err != nil {
+				return nil, errors.Join(refusedBeforeWrite(err), g.unreserve(ctx, reserved))
+			}
 		}
-		resp, err = exec(compares, failureOps)
+		if g.beforeRetry != nil {
+			g.beforeRetry()
+		}
+		// This attempt writes no success branch: the fence is not in it,
+		// so the caller's compares turning true since would run the
+		// success branch unfenced. A success here wrote nothing, and the
+		// write is admitted again against what is there now.
+		resp, err = exec(compares, nil, failureOps)
+		if err == nil && resp != nil && resp.Succeeded {
+			if err := g.unreserve(ctx, reserved); err != nil {
+				return nil, err
+			}
+			if attempt >= sqliteAdmitAttempts {
+				return nil, refusedBeforeWrite(&service.CommandConflictError{Message: fmt.Sprintf(
+					"sqlitevfs admission: the transaction's compares changed during each of %d attempts", attempt)})
+			}
+			continue
+		}
 		return g.settle(ctx, live, reserved, resp, err, successOps, failureOps)
 	}
 }
@@ -469,6 +525,20 @@ func countCreates(live map[string]bool, ops []service.Op) int64 {
 	return int64(len(seen))
 }
 
+// putsMeta reports whether ops puts a database's meta record: only such a
+// put can create a database.
+func putsMeta(ops []service.Op) bool {
+	for _, op := range ops {
+		if op.Type != service.OpPut {
+			continue
+		}
+		if _, ok := metaDatabase(op.Key); ok {
+			return true
+		}
+	}
+	return false
+}
+
 // sqliteCommittedUsageError is a failure to settle the sqlite_databases
 // usage of a transaction that was applied. It is no unapplied write: the
 // storage-byte quota wrapper keeps the bytes charged.
@@ -523,14 +593,14 @@ func (t *sqliteAdmitTxn) Unwrap() service.TransactionServicer {
 
 // Execute gates the creating write of a SQLite database, then forwards.
 func (s *sqliteAdmitTxn) Execute(ctx context.Context, compares []service.Compare, successOps, failureOps []service.Op) (*service.TransactionResponse, error) {
-	return s.gate.run(ctx, compares, successOps, failureOps, func(compares []service.Compare, failureOps []service.Op) (*service.TransactionResponse, error) {
+	return s.gate.run(ctx, compares, successOps, failureOps, func(compares []service.Compare, successOps, failureOps []service.Op) (*service.TransactionResponse, error) {
 		return s.TransactionServicer.Execute(ctx, compares, successOps, failureOps)
 	})
 }
 
 // ExecuteWithMode is Execute with a write durability.
 func (s *sqliteAdmitTxn) ExecuteWithMode(ctx context.Context, compares []service.Compare, successOps, failureOps []service.Op, mode writemode.Mode) (*service.TransactionResponse, error) {
-	return s.gate.run(ctx, compares, successOps, failureOps, func(compares []service.Compare, failureOps []service.Op) (*service.TransactionResponse, error) {
+	return s.gate.run(ctx, compares, successOps, failureOps, func(compares []service.Compare, successOps, failureOps []service.Op) (*service.TransactionResponse, error) {
 		return s.TransactionServicer.ExecuteWithMode(ctx, compares, successOps, failureOps, mode)
 	})
 }
@@ -556,7 +626,7 @@ type sqliteGatedServiceTxn struct {
 // Execute admits the transaction's meta-record writes, runs it and records
 // the databases the applied branch created or deleted.
 func (s sqliteGatedServiceTxn) Execute(ctx context.Context, compares []service.Compare, successOps, failureOps []service.Op) (*service.TransactionResponse, error) {
-	return s.gate.run(ctx, compares, successOps, failureOps, func(compares []service.Compare, failureOps []service.Op) (*service.TransactionResponse, error) {
+	return s.gate.run(ctx, compares, successOps, failureOps, func(compares []service.Compare, successOps, failureOps []service.Op) (*service.TransactionResponse, error) {
 		return s.inner.Execute(ctx, compares, successOps, failureOps)
 	})
 }
@@ -618,10 +688,12 @@ var _ service.DatabaseDropHook = sqliteDropRelease{}
 // PrepareDrop resolves name's SQLite gate while the database still
 // resolves; the step it returns counts the SQLite databases name holds once
 // the drop has fenced it, and returns the decrement to run once the drop
-// succeeded. A
-// database that cannot be resolved or read releases nothing: the count stays
-// an over-count, the soft bound sqlitevfs.Admit documents, and the drop
-// itself is never refused for it.
+// succeeded. A database that cannot be resolved, or whose fenced count
+// fails, releases nothing: the count stays an over-count, the soft bound
+// sqlitevfs.Admit documents, and the drop itself is never refused for it.
+// No count taken before the fence stands in for a failed fenced count: a
+// meta delete landing between the two has already given its slot back
+// through the gate, and releasing it again would under-count.
 func (d sqliteDropRelease) PrepareDrop(_ context.Context, tenantID, name string) service.DropFencedStep {
 	if d.adm == nil || d.adm.usage == nil || d.mvcc == nil || tenantid.IsSystem(tenantID) {
 		return nil

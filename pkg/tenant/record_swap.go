@@ -90,10 +90,12 @@ func swapTenantRecord(ctx context.Context, r tenantRecordReader, swapper tenantR
 		if err != nil {
 			return nil, err
 		}
+		inherited := inheritQuotas(r, info)
 		settle, err := mutate(info)
 		if err != nil {
 			return nil, err
 		}
+		inherited.release(info)
 		if settle == nil {
 			settle = func(error) {}
 		}
@@ -187,6 +189,67 @@ func keepUsage(limits, stored *quota.Quotas) *quota.Quotas {
 	next.CurrentSQLiteDatabases = stored.CurrentSQLiteDatabases
 	next.CurrentSystemBarrierBytes = stored.CurrentSystemBarrierBytes
 	return &next
+}
+
+// inheritedQuotaSource is what a tenant service whose records without quotas
+// of their own inherit operator-configured default limits contributes to
+// swapTenantRecord.
+type inheritedQuotaSource interface {
+	// inheritedQuotas returns a fresh copy of the limits a record without
+	// quotas of its own is held to, with every usage counter at zero, or nil
+	// when there are none (all limits at the system default).
+	inheritedQuotas() *quota.Quotas
+}
+
+// inheritedQuotas implements inheritedQuotaSource: the limits are the
+// default quotas TenantService.Quotas reports for a tenant with none.
+func (s *TenantService) inheritedQuotas() *quota.Quotas {
+	if s.defaultQuotas == nil {
+		return nil
+	}
+	return keepUsage(s.defaultQuotas, &quota.Quotas{})
+}
+
+// inheritance is the inherited quota a mutation was handed, as handed.
+type inheritance struct {
+	handed *quota.Quotas
+	as     quota.Quotas
+}
+
+// inheritQuotas hands a record with no quotas of its own the limits it
+// inherits, so that a usage write checks the limit in force and stores its
+// counter beside that limit: a counter stored beside zero limits would make
+// TenantService.Quotas report the zero limits from then on, and the
+// inherited cap would never bind again. It returns nil when the record has
+// quotas of its own or r has no inherited limits.
+func inheritQuotas(r tenantRecordReader, info *TenantInfo) *inheritance {
+	if info.Quotas != nil {
+		return nil
+	}
+	src, ok := r.(inheritedQuotaSource)
+	if !ok {
+		return nil
+	}
+	handed := src.inheritedQuotas()
+	if handed == nil {
+		return nil
+	}
+	info.Quotas = handed
+	return &inheritance{handed: handed, as: *handed}
+}
+
+// release takes the inherited quota back off info when the mutation left it
+// as it was handed, so a write that recorded no usage (a status or name
+// change, a release of usage the record never held) keeps the record
+// inheriting. A quota the mutation replaced (UpdateQuotas) or moved a
+// counter of stays.
+func (in *inheritance) release(info *TenantInfo) {
+	if in == nil {
+		return
+	}
+	if info.Quotas == in.handed && *in.handed == in.as {
+		info.Quotas = nil
+	}
 }
 
 func replaceEntitlements(entitlements *quota.Entitlements) tenantRecordMutation {

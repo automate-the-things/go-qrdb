@@ -66,6 +66,25 @@ func TestStoreRestoreRefusesNegativeRevisions(t *testing.T) {
 	}
 }
 
+// TestStoreRestoreRefusesAFutureRevision pins that a target past the
+// backend's head is refused before any read, and writes nothing.
+func TestStoreRestoreRefusesAFutureRevision(t *testing.T) {
+	ctx := t.Context()
+	b := newTestBackend(t)
+	s := newTestStore(t, b, "app.db")
+	seed(t, s, 0x01)
+	before := revOf(t, b)
+	if _, err := s.RestoreToRevision(ctx, before+5); err == nil {
+		t.Fatal("RestoreToRevision past the head succeeded")
+	}
+	if _, err := s.RestoreToRevisionFrom(ctx, before+5, before); err == nil {
+		t.Fatal("RestoreToRevisionFrom past the head succeeded")
+	}
+	if revOf(t, b) != before {
+		t.Fatal("a refused restore wrote a revision")
+	}
+}
+
 func TestStoreRestoreBackendErrors(t *testing.T) {
 	ctx := t.Context()
 	b := &errBackend{MVCCBackend: newTestBackend(t)}

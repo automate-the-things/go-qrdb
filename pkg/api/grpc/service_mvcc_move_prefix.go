@@ -17,6 +17,9 @@ package grpc
 import (
 	"context"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
@@ -35,6 +38,9 @@ func (s *qrdbServiceServer) MovePrefix(ctx context.Context, req *pb.MovePrefixRe
 	mover, ok := mvccSvc.(service.PrefixMover)
 	if !ok {
 		return nil, mapServiceError(&service.PrefixMoveUnsupportedError{})
+	}
+	if err := checkMovePrefixCompareEnums(req); err != nil {
+		return nil, err
 	}
 	rev, err := mover.MovePrefix(ctx, protoToMovePrefixRequest(req))
 	if err != nil {
@@ -61,4 +67,20 @@ func protoToMovePrefixRequest(req *pb.MovePrefixRequest) *service.MovePrefixRequ
 		Ops:          ops,
 		Compares:     compares,
 	}
+}
+
+// checkMovePrefixCompareEnums refuses InvalidArgument a compare whose target
+// or result is not a known enum value. protoToCompare looks both up in a map,
+// so an unknown value would otherwise become the zero CompareVersion or
+// CompareEqual and fence the move on a check the client never asked for.
+func checkMovePrefixCompareEnums(req *pb.MovePrefixRequest) error {
+	for i, c := range req.GetCompares() {
+		if _, ok := protoCompareTargetMap[c.GetTarget()]; !ok {
+			return status.Errorf(codes.InvalidArgument, "compares[%d]: unknown compare target %d", i, int32(c.GetTarget()))
+		}
+		if _, ok := protoCompareResultMap[c.GetResult()]; !ok {
+			return status.Errorf(codes.InvalidArgument, "compares[%d]: unknown compare result %d", i, int32(c.GetResult()))
+		}
+	}
+	return nil
 }

@@ -29,6 +29,8 @@ import (
 	sdksqlitevfs "github.com/jeremyhahn/go-qrdb/sdk/go/sqlitevfs"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/standalone"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest"
 )
 
 const pageSize = 4096
@@ -219,6 +221,71 @@ func TestClientBackend_RefusesNil(t *testing.T) {
 	}
 	if _, err := sdksqlitevfs.NewBackend(mvcc, nil); !errors.Is(err, sqlitevfs.ErrNilBackend) {
 		t.Fatalf("NewBackend(mvcc, nil) = %v, want ErrNilBackend", err)
+	}
+}
+
+// TestClientBackend_RefusesTextTransports pins that NewBackend refuses a
+// REST or MCP client, on either service, with *UnsupportedTransportError
+// before any page I/O: their JSON wire rewrites page bytes that are not valid
+// UTF-8.
+func TestClientBackend_RefusesTextTransports(t *testing.T) {
+	mvcc, txn, _ := newClient(t)
+	restT, err := rest.New(transport.WithAddress("http://127.0.0.1:1"))
+	if err != nil {
+		t.Fatalf("rest.New: %v", err)
+	}
+	mcpT, err := mcp.New(transport.WithAddress("http://127.0.0.1:1/mcp"))
+	if err != nil {
+		t.Fatalf("mcp.New: %v", err)
+	}
+	cases := []struct {
+		name string
+		mvcc transport.MVCCClient
+		txn  transport.TransactionClient
+		want string
+	}{
+		{"rest", restT, restT, "rest"},
+		{"rest mvcc", restT, txn, "rest"},
+		{"rest txn", mvcc, restT, "rest"},
+		{"mcp", mcpT, mcpT, "mcp"},
+		{"mcp mvcc", mcpT, txn, "mcp"},
+		{"mcp txn", mvcc, mcpT, "mcp"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			b, err := sdksqlitevfs.NewBackend(tc.mvcc, tc.txn)
+			var unsupported *sdksqlitevfs.UnsupportedTransportError
+			if b != nil || !errors.As(err, &unsupported) || unsupported.Transport != tc.want {
+				t.Fatalf("NewBackend = %v, %v; want *UnsupportedTransportError for %s", b, err, tc.want)
+			}
+		})
+	}
+}
+
+// TestClientBackend_NonUTF8PageRoundTrips pins that a page holding every byte
+// value, so not valid UTF-8, reads back byte-exact over an allowed transport.
+func TestClientBackend_NonUTF8PageRoundTrips(t *testing.T) {
+	ctx := t.Context()
+	mvcc, txn, _ := newClient(t)
+	b := newBackend(t, mvcc, txn)
+	page := make([]byte, pageSize)
+	for i := range page {
+		page[i] = byte(255 - i%256)
+	}
+	if utf8.Valid(page) {
+		t.Fatal("test page is valid UTF-8; it must not be")
+	}
+	key, err := sqlitevfs.PageKey("app.db", 1)
+	if err != nil {
+		t.Fatalf("PageKey: %v", err)
+	}
+	rev, err := b.Commit(ctx, nil, map[string][]byte{string(key): bytes.Clone(page)}, nil)
+	if err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+	got, found, err := b.GetAt(ctx, key, rev)
+	if err != nil || !found || !bytes.Equal(got, page) {
+		t.Fatalf("GetAt = %d bytes, %v, %v; want the written page byte-exact", len(got), found, err)
 	}
 }
 

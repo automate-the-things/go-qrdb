@@ -114,7 +114,14 @@ type MVCCEngine struct {
 	// once readers can no longer reach them. Guarded by indexMu.
 	readerIndexes       map[string]index.Index
 	indexPublishPending bool
-	indexRetired        []index.Index
+
+	// movePeakBufferedBytes is the most source bytes the last prefix move
+	// (handleMovePrefix) held at once outside the storage batch and its
+	// watch events: one page of source keys, one record under validation
+	// and the writes the unique pre-check replays. It is written on the
+	// apply path only and bounds what a large publish costs a replica.
+	movePeakBufferedBytes int64
+	indexRetired          []index.Index
 
 	lessor *lease.Lessor
 	logs   *vlog.Chain
@@ -2224,9 +2231,17 @@ func (e *MVCCEngine) handleDeleteRange(s *mvcc.Store, lr *lease.Lessor, batch st
 // handleTransaction's are (reserved and forged vector compare keys
 // refused first); the first that does not hold writes nothing and answers
 // protocol.EncodeGuardRefusal naming its key, which a proposer tells apart
-// from the count conflict. Everything is staged by applyDecodedBatch, so the
-// reserved-key, vector-namespace and unique-index refusals, history and one
-// watch event per key hold as for a batch.
+// from the count conflict. The reserved-key, vector-namespace, lease and
+// unique-index refusals, history and one watch event per key hold as
+// applyDecodedBatch's do for the same ops.
+//
+// The source is streamed, never loaded whole (#926 review round 42,
+// finding 10): a validation pass walks it key by key and decides every
+// refusal before anything is staged (scanMoveSource); the deletes are then
+// staged one page of movePrefixPageKeys keys at a time, and each put takes
+// its value from its source delete's watch event, so the apply path holds
+// one page of the source beside the storage batch and the watch events
+// every write already carries (movePeakBufferedBytes).
 func (e *MVCCEngine) handleMovePrefix(s *mvcc.Store, lr *lease.Lessor, batch storage.Batch, payload []byte) (sm.Result, []Notification, error) {
 	src, dst, expected, extra, compares, err := protocol.DecodeMVCCMovePrefix(payload)
 	if err != nil {
@@ -2276,42 +2291,332 @@ func (e *MVCCEngine) handleMovePrefix(s *mvcc.Store, lr *lease.Lessor, batch sto
 			return sm.Result{Data: protocol.EncodeGuardRefusal(dc.Key)}, nil, nil
 		}
 	}
-	kvs, _, _, err := s.RangeInBatchAt(batch, s.CurrentRevision(), src, srcEnd)
+	e.movePeakBufferedBytes = 0
+	scan, err := e.scanMoveSource(s, batch, src, dst, srcEnd, extra)
 	if err != nil {
 		return sm.Result{}, nil, err
 	}
-	deletes := make([]protocol.DecodedOp, 0, len(kvs))
-	puts := make([]protocol.DecodedOp, 0, len(kvs))
-	for _, kv := range kvs {
-		if statemachine.IsReservedKey(kv.Key) || vector.IsForgedKey(kv.Key) {
+	if res, refused, err := e.moveRefusal(s, lr, batch, scan, expected, extra); err != nil || refused {
+		return res, nil, err
+	}
+	return e.stageMove(s, lr, batch, src, dst, srcEnd, scan.count, extra)
+}
+
+// movePrefixPageKeys bounds the source keys a prefix move stages at once
+// (handleMovePrefix). A var so a test can shrink it.
+var movePrefixPageKeys = 256
+
+// moveScan is what the validation pass of a prefix move learns from its
+// source without holding it.
+type moveScan struct {
+	// count is the live, non-reserved keys under the source.
+	count int64
+	// tooLong is the length of the first destination key over the client
+	// key limit, or 0 when none is.
+	tooLong int
+	// reserved and forged are the first destination keys the reserved
+	// namespace and the vector namespace refuse, or nil.
+	reserved, forged []byte
+	// deletes and puts are the source deletes and destination puts the
+	// ordered unique pre-check must replay. A write is left out only when it
+	// can neither release nor claim a unique entry (moveWriteMatters), which
+	// leaves the pre-check's answer unchanged.
+	deletes, puts []indexedWrite
+	// retained is the bytes deletes and puts hold.
+	retained int64
+}
+
+// noteMoveBuffered records n source bytes held at once by the running move.
+func (e *MVCCEngine) noteMoveBuffered(n int64) {
+	if n > e.movePeakBufferedBytes {
+		e.movePeakBufferedBytes = n
+	}
+}
+
+// movedKey is key's destination: dst + (key without src).
+func movedKey(src, dst, key []byte) []byte {
+	moved := make([]byte, 0, len(dst)+len(key)-len(src))
+	return append(append(moved, dst...), key[len(src):]...)
+}
+
+// metaIterator opens an iterator over the live-key metadata namespace of r.
+func metaIterator(r storage.Reader) storage.Iterator {
+	return r.NewIterator(&storage.IteratorOptions{LowerBound: mvcc.MetaLowerBound(), UpperBound: mvcc.MetaUpperBound()})
+}
+
+// movableKey reports whether a live key under a move's source moves: the
+// reserved and vector namespaces never do.
+func movableKey(key []byte) bool {
+	return !statemachine.IsReservedKey(key) && !vector.IsForgedKey(key)
+}
+
+// uniqueIndexCovers reports whether a unique index can hold an entry for
+// key: one whose scope admits key and whose field is known, the indexes
+// CheckUniqueViolationsBatch claims and releases entries in.
+func (e *MVCCEngine) uniqueIndexCovers(key []byte) bool {
+	for idxName, idx := range e.indexes {
+		u, ok := idx.(uniqueIndexChecker)
+		if !ok || !u.IsUnique() {
 			continue
 		}
-		moved := make([]byte, 0, len(dst)+len(kv.Key)-len(src))
-		moved = append(append(moved, dst...), kv.Key[len(src):]...)
-		deletes = append(deletes, protocol.DecodedOp{Type: protocol.OpMVCCDelete, Key: append([]byte(nil), kv.Key...)})
-		puts = append(puts, protocol.DecodedOp{Type: protocol.OpMVCCPut, Key: moved, Value: kv.Value})
+		if _, ok := e.indexFields[idxName]; !ok {
+			continue
+		}
+		if KeyInScope(e.indexScopes[idxName], key) {
+			return true
+		}
 	}
-	if got := int64(len(puts)); got != expected {
+	return false
+}
+
+// hasUniqueIndex reports whether any index is unique.
+func (e *MVCCEngine) hasUniqueIndex() bool {
+	for _, idx := range e.indexes {
+		if u, ok := idx.(uniqueIndexChecker); ok && u.IsUnique() {
+			return true
+		}
+	}
+	return false
+}
+
+// moveWriteMatters reports whether a write of key, whose value before the
+// write is before and after it is after (nil for a delete), can change the
+// ordered unique pre-check: it releases an entry only when before parses
+// as index fields, claims one only when after does, and both only in a
+// unique index covering key; a key an extra op writes again is kept so
+// that op sees the move's write.
+func (e *MVCCEngine) moveWriteMatters(key, before, after []byte, rewritten map[string]struct{}) bool {
+	if _, again := rewritten[string(key)]; again {
+		return true
+	}
+	if !e.uniqueIndexCovers(key) {
+		return false
+	}
+	return parseIndexFields(before) != nil || parseIndexFields(after) != nil
+}
+
+// scanMoveSource is a prefix move's validation pass: it walks the live keys
+// under src in the order the move stages them, one key at a time, and
+// records what the refusals need (moveScan). It reads a source value, and a
+// destination's prior value, only when a unique index exists.
+func (e *MVCCEngine) scanMoveSource(s *mvcc.Store, batch storage.Batch, src, dst, srcEnd []byte, extra []protocol.DecodedOp) (*moveScan, error) {
+	scan := &moveScan{}
+	unique := e.hasUniqueIndex()
+	rewritten := make(map[string]struct{}, len(extra))
+	for _, op := range extra {
+		rewritten[string(op.Key)] = struct{}{}
+	}
+	iter := metaIterator(batch)
+	defer func() { _ = iter.Close() }()
+	var readErr error
+	scanErr := mvcc.ForEachMetaKeyInRange(iter, src, srcEnd, func(key []byte) bool {
+		if !movableKey(key) {
+			return true
+		}
+		scan.count++
+		moved := movedKey(src, dst, key)
+		if scan.tooLong == 0 && len(moved) > protocol.MaxClientKeyLength {
+			scan.tooLong = len(moved)
+		}
+		if scan.reserved == nil && statemachine.IsReservedKey(moved) {
+			scan.reserved = moved
+		}
+		if scan.forged == nil && vector.IsForgedKey(moved) {
+			scan.forged = moved
+		}
+		held := int64(len(key) + len(moved))
+		if unique {
+			var err error
+			held, err = e.scanMoveUnique(s, batch, key, moved, rewritten, scan)
+			if err != nil {
+				readErr = err
+				return false
+			}
+		}
+		e.noteMoveBuffered(held + scan.retained)
+		return true
+	})
+	if scanErr != nil {
+		return nil, &mvcc.StoreError{Op: "move prefix scan", Err: scanErr}
+	}
+	if readErr != nil {
+		return nil, readErr
+	}
+	return scan, nil
+}
+
+// scanMoveUnique reads the source value of key and the prior value of its
+// destination moved, keeps the writes of the pair the unique pre-check must
+// replay (moveWriteMatters), and returns the bytes it read.
+func (e *MVCCEngine) scanMoveUnique(s *mvcc.Store, batch storage.Batch, key, moved []byte, rewritten map[string]struct{}, scan *moveScan) (int64, error) {
+	kv, err := getInBatchAllowingAbsence(s, batch, key)
+	if err != nil {
+		return 0, err
+	}
+	var value []byte
+	if kv != nil {
+		value = kv.Value
+	}
+	var prior []byte
+	if e.uniqueIndexCovers(moved) {
+		pkv, err := getInBatchAllowingAbsence(s, batch, moved)
+		if err != nil {
+			return 0, err
+		}
+		if pkv != nil {
+			prior = pkv.Value
+		}
+	}
+	if e.moveWriteMatters(key, value, nil, rewritten) {
+		k := append([]byte(nil), key...)
+		scan.deletes = append(scan.deletes, indexedWrite{Key: k, Delete: true})
+		scan.retained += int64(len(k))
+	}
+	if e.moveWriteMatters(moved, prior, value, rewritten) {
+		scan.puts = append(scan.puts, indexedWrite{Key: moved, Value: value})
+		scan.retained += int64(len(moved) + len(value))
+	}
+	return int64(len(key) + len(moved) + len(value) + len(prior)), nil
+}
+
+// moveRefusal answers the refusal a prefix move's validation pass found, in
+// the order applyDecodedBatch would judge the move's ops (source deletes,
+// destination puts, extra ops), or refused false when the move may stage.
+func (e *MVCCEngine) moveRefusal(s *mvcc.Store, lr *lease.Lessor, batch storage.Batch, scan *moveScan, expected int64, extra []protocol.DecodedOp) (sm.Result, bool, error) {
+	if scan.count != expected {
 		return sm.Result{Data: protocol.EncodeAppError(protocol.AppErrorConflict,
-			fmt.Sprintf("move prefix: %d live keys under the source, expected %d", got, expected))}, nil, nil
+			fmt.Sprintf("move prefix: %d live keys under the source, expected %d", scan.count, expected))}, true, nil
 	}
 	// A destination key longer than the client key limit could never be
 	// written by a client: the whole move is refused before anything is
 	// staged, so neither the source nor the destination changes.
-	for _, put := range puts {
-		if n := len(put.Key); n > protocol.MaxClientKeyLength {
-			return sm.Result{Data: protocol.EncodeAppError(protocol.AppErrorInvalid,
-				fmt.Sprintf("move prefix: destination key of %d bytes exceeds the %d-byte key limit",
-					n, protocol.MaxClientKeyLength))}, nil, nil
+	if scan.tooLong > 0 {
+		return sm.Result{Data: protocol.EncodeAppError(protocol.AppErrorInvalid,
+			fmt.Sprintf("move prefix: destination key of %d bytes exceeds the %d-byte key limit",
+				scan.tooLong, protocol.MaxClientKeyLength))}, true, nil
+	}
+	if scan.reserved != nil {
+		res, _ := statemachine.ReservedKeyRefusal(scan.reserved)
+		return res, true, nil
+	}
+	if res, refused := statemachine.ReservedKeyRefusal(statemachine.OpKeys(extra)...); refused {
+		return res, true, nil
+	}
+	if verr := validateDecodedOps(extra); verr != nil {
+		return sm.Result{}, true, verr
+	}
+	if scan.forged != nil {
+		return sm.Result{}, true, vector.RefuseForgedKeys(scan.forged)
+	}
+	if verr := vector.RefuseForgedKeys(statemachine.OpKeys(extra)...); verr != nil {
+		return sm.Result{}, true, verr
+	}
+	// The moved puts carry no lease: only an extra op can name one.
+	if res, refused := statemachine.OpsLeaseRefusal(lr, extra); refused {
+		return res, true, nil
+	}
+	writes := make([]indexedWrite, 0, len(scan.deletes)+len(scan.puts)+len(extra))
+	writes = append(append(append(writes, scan.deletes...), scan.puts...), writesFromOps(extra)...)
+	if verr := CheckUniqueViolationsBatch(batch, e.indexes, e.indexFields, e.indexScopes, writes, mvccPriorValueReader(s, batch)); verr != nil {
+		if res, handled, err := asAppErrResult(verr); handled {
+			return res, true, err
+		}
+		return sm.Result{}, true, verr
+	}
+	return sm.Result{}, false, nil
+}
+
+// moveSourcePage returns up to limit live, movable keys under src in the
+// order the move stages them, and the bytes they hold. A move deletes each
+// page before it reads the next, so every page starts at src again.
+func moveSourcePage(batch storage.Batch, src, srcEnd []byte, limit int) ([][]byte, int64, error) {
+	iter := metaIterator(batch)
+	defer func() { _ = iter.Close() }()
+	keys := make([][]byte, 0, limit)
+	var held int64
+	err := mvcc.ForEachMetaKeyInRange(iter, src, srcEnd, func(key []byte) bool {
+		if !movableKey(key) {
+			return true
+		}
+		keys = append(keys, append([]byte(nil), key...))
+		held += int64(len(key))
+		return len(keys) < limit
+	})
+	if err != nil {
+		return nil, 0, &mvcc.StoreError{Op: "move prefix page", Err: err}
+	}
+	return keys, held, nil
+}
+
+// MoveSourceChangedError reports a prefix move whose staging pass found a
+// source other than the one its validation pass judged in the same apply:
+// a storage fault, never a client error, so the apply fails.
+type MoveSourceChangedError struct {
+	// Key is the source key without a value, or nil for a count change.
+	Key []byte
+	// Validated and Staged are the key counts of the two passes.
+	Validated, Staged int64
+}
+
+func (e *MoveSourceChangedError) Error() string {
+	if e.Key != nil {
+		return fmt.Sprintf("move prefix: source key %q has no value to move", e.Key)
+	}
+	return fmt.Sprintf("move prefix: validated %d source keys, staged %d", e.Validated, e.Staged)
+}
+
+// stageMove stages a validated prefix move at one new revision: every
+// source delete, page by page, then every destination put, each taking its
+// value from its source delete's event, then the extra ops.
+func (e *MVCCEngine) stageMove(s *mvcc.Store, lr *lease.Lessor, batch storage.Batch, src, dst, srcEnd []byte, count int64, extra []protocol.DecodedOp) (sm.Result, []Notification, error) {
+	const flags = protocol.CmdFlagOrderedUnique
+	rev := s.CurrentRevision() + 1
+	var notifs []Notification
+	var staged int64
+	for {
+		keys, held, err := moveSourcePage(batch, src, srcEnd, movePrefixPageKeys)
+		if err != nil {
+			return sm.Result{}, nil, err
+		}
+		e.noteMoveBuffered(held)
+		for _, key := range keys {
+			n, opErr := e.executeDecodedOpWithNotify(s, lr, batch, protocol.DecodedOp{Type: protocol.OpMVCCDelete, Key: key}, rev, flags)
+			if opErr != nil {
+				return sm.Result{}, nil, opErr
+			}
+			notifs = append(notifs, n...)
+		}
+		staged += int64(len(keys))
+		if len(keys) < movePrefixPageKeys {
+			break
 		}
 	}
-	// Every source is deleted before any destination is put (src and dst
-	// never overlap, so the order changes no key's final value), and the
-	// ordered unique pre-check judges the ops in that execution order: a
-	// moved record frees its unique value before its destination takes it.
-	ops := make([]protocol.DecodedOp, 0, len(deletes)+len(puts)+len(extra))
-	ops = append(append(append(ops, deletes...), puts...), extra...)
-	return e.applyDecodedBatch(s, lr, batch, ops, protocol.CmdFlagOrderedUnique)
+	if staged != count {
+		return sm.Result{}, nil, &MoveSourceChangedError{Validated: count, Staged: staged}
+	}
+	deletes := notifs[:len(notifs):len(notifs)]
+	for _, del := range deletes {
+		if del.PrevKV == nil {
+			return sm.Result{}, nil, &MoveSourceChangedError{Key: del.Key}
+		}
+		put := protocol.DecodedOp{Type: protocol.OpMVCCPut, Key: movedKey(src, dst, del.Key), Value: del.PrevKV.Value}
+		n, opErr := e.executeDecodedOpWithNotify(s, lr, batch, put, rev, flags)
+		if opErr != nil {
+			return sm.Result{}, nil, opErr
+		}
+		notifs = append(notifs, n...)
+	}
+	for _, op := range extra {
+		n, opErr := e.executeDecodedOpWithNotify(s, lr, batch, op, rev, flags)
+		if opErr != nil {
+			return sm.Result{}, nil, opErr
+		}
+		notifs = append(notifs, n...)
+	}
+	if staged > 0 || len(extra) > 0 {
+		s.SetRevision(rev)
+	}
+	return sm.Result{Value: uint64(rev)}, notifs, nil
 }
 
 // applyDecodedBatch applies a decoded operation set atomically at one new
