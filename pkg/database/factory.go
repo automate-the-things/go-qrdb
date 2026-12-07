@@ -45,6 +45,11 @@ type EmbeddedBackendFactory struct {
 	objectStorageNamespace ObjectStorageNamespacer
 	objectStorageRelease   ObjectStorageMarkerReleaser
 	objectStorageCheck     ObjectStorageMarkerCheck
+	// objstore opens the store of a database with backend "objstore" and
+	// no Objstore block, in the node's configured provider (row #1862); nil
+	// refuses such a database with *ObjstoreOpenerRequiredError. A database
+	// with its own Objstore block opens through objectStorage (row #1566).
+	objstore ObjstoreOpener
 }
 
 // ObjectStorageSettingsValidator checks a database's Objstore provider
@@ -265,9 +270,15 @@ func NewEmbeddedBackendFactory(opts ...EmbeddedBackendFactoryOption) *EmbeddedBa
 	return f
 }
 
+// newEmbeddedBackendFactoryWith creates an EmbeddedBackendFactory whose
+// "objstore" databases are opened by o (nil: refused).
+func newEmbeddedBackendFactoryWith(o ObjstoreOpener) *EmbeddedBackendFactory {
+	return &EmbeddedBackendFactory{objstore: o}
+}
+
 // Create creates a StandaloneBackend for the given configuration.
 func (f *EmbeddedBackendFactory) Create(cfg DatabaseConfig, dataDir string) (Backend, error) {
-	store, err := openStorage(cfg, dataDir, f.objectStorage)
+	store, err := openStorage(cfg, dataDir, f.objectStorage, f.objstore)
 	if err != nil {
 		return nil, err
 	}
@@ -344,7 +355,7 @@ func (b *RemoteBackend) Close() error {
 }
 
 // openStorage creates a storage.Storage for the given backend type.
-func openStorage(cfg DatabaseConfig, dataDir string, objectStorage ObjectStorageOpener) (storage.Storage, error) {
+func openStorage(cfg DatabaseConfig, dataDir string, objectStorage ObjectStorageOpener, objstore ObjstoreOpener) (storage.Storage, error) {
 	name, backend := cfg.Name, cfg.Backend
 	switch backend {
 	case BackendMemory:
@@ -363,9 +374,23 @@ func openStorage(cfg DatabaseConfig, dataDir string, objectStorage ObjectStorage
 		}
 		return store, nil
 	case BackendObjstore:
-		// The objstore engine keeps its data in the provider, not under the
-		// database's data root. The opener comes from the node composer, so
-		// a lean embedder without one refuses the database.
+		if cfg.Objstore == nil {
+			// No Objstore block: the store lives in the node's configured
+			// provider (ObjstoreOpener, row #1862), so this package imports
+			// no go-objstore and no Pebble remote storage.
+			if objstore == nil {
+				return nil, &StorageCreateError{Name: name, Backend: string(backend), Err: &ObjstoreOpenerRequiredError{Name: name}}
+			}
+			store, err := objstore.Open(objstoreStoreFor(cfg, dataDir))
+			if err != nil {
+				return nil, &StorageCreateError{Name: name, Backend: string(backend), Err: err}
+			}
+			return store, nil
+		}
+		// The database's own Objstore block: the objstore engine keeps its
+		// data in that provider, not under the database's data root. The
+		// opener comes from the node composer, so a lean embedder without
+		// one refuses the database.
 		if objectStorage == nil {
 			return nil, &ObjectStorageNotWiredError{Name: name}
 		}

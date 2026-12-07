@@ -347,8 +347,8 @@ func TestObjstoreLSM_ClaimFailureClosesTheStore(t *testing.T) {
 		t.Fatalf("Close raw: %v", err)
 	}
 	var opened *closeCountingStore
-	openStore := openObjstoreStore
-	openObjstoreStore = func(provider string, settings map[string]string, opts ...objstore.Option) (objcommon.Storage, error) {
+	openStore := openObjstoreProvider
+	openObjstoreProvider = func(provider string, settings map[string]string, opts ...objstore.Option) (objcommon.Storage, error) {
 		store, err := openStore(provider, settings, opts...)
 		if err != nil {
 			return nil, err
@@ -356,7 +356,7 @@ func TestObjstoreLSM_ClaimFailureClosesTheStore(t *testing.T) {
 		opened = &closeCountingStore{Storage: store}
 		return opened, nil
 	}
-	t.Cleanup(func() { openObjstoreStore = openStore })
+	t.Cleanup(func() { openObjstoreProvider = openStore })
 
 	second, err := newObjstoreLSMStorage(dataDir, atrest.New(nil), qrdbconfig.StorageConfig{})
 	var owned *objstore.NamespaceOwnedError
