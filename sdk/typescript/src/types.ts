@@ -1831,6 +1831,98 @@ export interface GroupMember {
     readonly tenantId: string;
 }
 
+// ---------------------------------------------------------------------------
+// User authentication factors (/v1/users/factors)
+// ---------------------------------------------------------------------------
+
+/** The kind of a user's authentication factor, as the server names it. */
+export type UserAuthFactorType = 'mtls' | 'fido2' | 'piv' | 'pkcs11';
+
+/** Who enrolled a factor. */
+export type UserAuthFactorCreatedBy = 'self' | 'admin' | 'ceremony';
+
+/**
+ * One authentication factor a user holds: a client certificate, a FIDO2
+ * token, a PIV card or a PKCS#11 token. Removing a factor revokes it: it
+ * stays listed with `revokedAt` set.
+ */
+export interface UserAuthFactor {
+    /** Stable factor identifier. */
+    readonly id: string;
+    /** Owning user ID (decimal string; user IDs exceed 2^53). */
+    readonly userId: string;
+    /** Factor kind. */
+    readonly type: UserAuthFactorType;
+    /** User-supplied display name (empty when unset). */
+    readonly label: string;
+    /** Canonical lookup-key bytes, base64 (mtls/piv: SHA-256 of the certificate DER). */
+    readonly credential: string;
+    /** Renewal-stable SHA-256 of the certificate's SPKI, base64; absent for fido2. */
+    readonly spkiCredential?: string;
+    /** Type-specific data, keys as the server wrote them. */
+    readonly metadata: Readonly<Record<string, string>>;
+    /** ISO 8601 enrolment time. */
+    readonly registeredAt: string;
+    /** ISO 8601 time of the last successful login, when there was one. */
+    readonly lastUsedAt?: string;
+    /** ISO 8601 revocation time, when the factor was removed. */
+    readonly revokedAt?: string;
+    /** Provenance, when recorded. */
+    readonly createdBy?: UserAuthFactorCreatedBy;
+}
+
+/** Enrol a factor for a user. */
+export interface AddUserAuthFactorRequest {
+    /** Owning user ID (decimal string). */
+    readonly userId: string;
+    readonly type: UserAuthFactorType;
+    readonly label?: string;
+    /** Canonical lookup-key bytes, base64. */
+    readonly credential: string;
+    /** SHA-256 of the certificate's SPKI, base64 (mtls/piv). */
+    readonly spkiCredential?: string;
+    /** Type-specific data; keys beginning `attest_` are refused. */
+    readonly metadata?: Readonly<Record<string, string>>;
+    readonly createdBy?: UserAuthFactorCreatedBy;
+    /** Refuse the add when the user already holds an active factor of `type`. */
+    readonly ifNoActiveType?: boolean;
+    /** Refuse the add unless the user's factor-set version still equals this. */
+    readonly expectedFactorSetVersion?: number;
+}
+
+/** The result of an add. */
+export interface AddUserAuthFactorResult {
+    readonly factor: UserAuthFactor;
+    /** Factor-set version a conditional add committed; absent for an unconditional add. */
+    readonly factorSetVersion?: number;
+}
+
+/** Every factor of a user, active and revoked. */
+export interface UserAuthFactorList {
+    readonly factors: readonly UserAuthFactor[];
+    readonly total: number;
+    /** The value `expectedFactorSetVersion` compares against. */
+    readonly factorSetVersion: number;
+}
+
+/** The replacement factor of a rotate: an add without its conditions. */
+export interface RotateUserAuthFactorNew {
+    /** Owning user ID; inherited from the old factor when omitted. */
+    readonly userId?: string;
+    readonly type: UserAuthFactorType;
+    readonly label?: string;
+    readonly credential: string;
+    readonly spkiCredential?: string;
+    readonly metadata?: Readonly<Record<string, string>>;
+    readonly createdBy?: UserAuthFactorCreatedBy;
+}
+
+/** Revoke one factor and enrol its replacement. */
+export interface RotateUserAuthFactorRequest {
+    readonly oldFactorId: string;
+    readonly newFactor: RotateUserAuthFactorNew;
+}
+
 /**
  * An RBAC role entity. Roles aggregate fine-grained permissions and can
  * be assigned to users.
@@ -2801,8 +2893,7 @@ export interface DatabaseProtocolConfig {
  * `EtcdProtocolConfig`. */
 /** Wire protocols a database serves, as set at create. Unlike
  * {@link DatabaseProtocolConfig} (what `updateProtocol` changes), it can
- * also enable the etcd v3 listener, which is fixed for the database's
- * lifetime. */
+ * also enable the etcd v3 listener, which `updateEtcd` changes later. */
 export interface DatabaseCreateProtocolConfig extends DatabaseProtocolConfig {
     /** etcd v3 wire protocol listener; absent means off. */
     readonly etcd?: DatabaseEtcdProtocolInfo;
@@ -3395,6 +3486,12 @@ export interface TenantQuotas {
      * default. Wire name: `max_dedicated_wal_groups`.
      */
     readonly maxDedicatedWalGroups: number;
+    /**
+     * Maximum number of SQLite databases the tenant may hold in the
+     * sqlite-vfs page store (a soft bound). `0` or `-1` = unlimited.
+     * Wire name: `max_sqlite_databases`.
+     */
+    readonly maxSqliteDatabases?: number;
     /** Maximum number of collections across all databases. */
     readonly maxCollections: number;
     /** Maximum total KV entries. */
@@ -3449,6 +3546,12 @@ export interface TenantEntitlements {
      * `max_dedicated_wal_groups` quota. Wire name: `allow_dedicated_wal`.
      */
     readonly allowDedicatedWal?: boolean;
+    /**
+     * Whether the tenant may create SQLite databases in the sqlite-vfs page
+     * store (the sqlite-vfs entitlement; fail-closed). Wire name:
+     * `allow_sqlite_vfs`.
+     */
+    readonly allowSqliteVfs?: boolean;
     /**
      * Dedicated-barrier sealing strategies the isolated tenant may select
      * (none/passphrase/shamir or an xkms hardware strategy id). Empty permits
@@ -3644,12 +3747,92 @@ export interface UpdateTenantRequest {
     readonly description?: string;
     /** Replaces the whole metadata map when present; `{}` clears it. */
     readonly metadata?: Readonly<Record<string, string>>;
+    /**
+     * Moves the tenant to this status when present, along the allowed
+     * transitions (active ↔ suspended, active/suspended → disabled,
+     * disabled → active). Needs `tenants:set_status`.
+     */
+    readonly status?: TenantStatus;
 }
 
 /** Response from updating a tenant. */
 export interface UpdateTenantResponse {
     /** The updated tenant. */
     readonly tenant: TenantInfo;
+}
+
+/**
+ * One retired tenant id (GET /v1/tenants/deleted/list): a deleted tenant's id
+ * can never be used again. A record whose body could not be decoded still
+ * appears with only its id.
+ */
+export interface DeletedTenant {
+    /** The retired tenant id. */
+    readonly id: string;
+    /** The deleted tenant's display name. */
+    readonly name?: string;
+    /** The isolation the deleted tenant used. */
+    readonly isolationType?: TenantIsolationType;
+    /** The volume pool the deleted tenant was placed on; absent for prefix isolation. */
+    readonly volumePool?: string;
+    /** ISO 8601 creation time of the deleted tenant, when recorded. */
+    readonly createdAt?: string;
+    /** ISO 8601 time the id was retired; the zero time when the record could not be read. */
+    readonly deletedAt: string;
+}
+
+/** Request for one page of retired tenant ids. */
+export interface ListDeletedTenantsRequest {
+    /** Records per page; 0 or absent uses the server default. */
+    readonly pageSize?: number;
+    /** The previous page's nextPageToken; absent for the first page. */
+    readonly pageToken?: string;
+}
+
+/** One page of retired tenant ids, in ascending id order. */
+export interface ListDeletedTenantsResponse {
+    /** This page's retired tenant records. */
+    readonly tombstones: DeletedTenant[];
+    /** Resumes the listing; absent on the last page. */
+    readonly nextPageToken?: string;
+}
+
+/** A directory a reconcile pass removed, or left in place with a reason. */
+export interface TenantResiduePath {
+    /** The retired tenant id the path belonged to. */
+    readonly tenantId: string;
+    /** The directory; absent when the whole id was skipped. */
+    readonly path?: string;
+    /** Why the path was skipped; absent for a reclaimed path. */
+    readonly reason?: string;
+}
+
+/** A retired tenant id a reconcile pass could not fully reclaim. */
+export interface TenantResidueFailure {
+    /** The retired tenant id. */
+    readonly tenantId: string;
+    /** The step that failed ("remove", "close-runtime", ...). */
+    readonly op: string;
+    /** The path the step was about, when it was about one. */
+    readonly path?: string;
+    /** The node's failure message. */
+    readonly error: string;
+}
+
+/**
+ * The report of one reconcile pass (POST /v1/tenants/deleted/reconcile) on
+ * the node the client is connected to. A pass that failed for some ids still
+ * answers with its report; `failed` names them.
+ */
+export interface ReconcileDeletedTenantsResponse {
+    /** The number of retired ids examined. */
+    readonly inspected: number;
+    /** Directories removed from the node. */
+    readonly reclaimed?: TenantResiduePath[];
+    /** What was left in place, with the reason. */
+    readonly skipped?: TenantResiduePath[];
+    /** Retired ids the pass could not fully reclaim. */
+    readonly failed?: TenantResidueFailure[];
 }
 
 /** Response from creating a tenant. */
