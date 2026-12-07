@@ -40,7 +40,7 @@ import (
 
 const (
 	// keyPrefixPrimary is the prefix for user primary records keyed by ID.
-	keyPrefixPrimary = "__sys:users/id/"
+	keyPrefixPrimary = tenant.UserRecordPrefix
 
 	// keyPrefixTenant is the prefix for the tenant-to-user index.
 	keyPrefixTenant = "__sys:users/tenant/"
