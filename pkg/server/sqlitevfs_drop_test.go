@@ -153,7 +153,7 @@ func TestSQLiteDropRelease_DroppedDatabaseGivesBackItsSlots(t *testing.T) {
 // TestSQLiteDropRelease_FailedFencedCountUsesPreFenceCount proves a fenced
 // count that fails (here a cancelled context) does not strand the slots: the
 // count taken before the fence stands in, and the release gives them back.
-func TestSQLiteDropRelease_FailedFencedCountUsesPreFenceCount(t *testing.T) {
+func TestSQLiteDropRelease_FailedFencedCountReleasesNothing(t *testing.T) {
 	const capN = 3
 	for name, build := range lockScenes {
 		t.Run(name, func(t *testing.T) {
@@ -168,18 +168,36 @@ func TestSQLiteDropRelease_FailedFencedCountUsesPreFenceCount(t *testing.T) {
 			if step == nil {
 				t.Fatal("PrepareDrop of a database holding SQLite databases returned no step")
 			}
-			cancelled, cancel := context.WithCancel(t.Context())
-			cancel()
-			release := step(cancelled)
-			if release == nil {
-				t.Fatal("a failed fenced count returned no release: the slots stay charged")
+			// Only the fenced count fails: the backend reads fine up to the
+			// fence, so a count taken before it would succeed.
+			gate := sqliteGateOf(svcs.MVCC)
+			if gate == nil {
+				t.Fatal("gated MVCC has no SQLite gate")
 			}
-			release(t.Context())
-			if usage, _ := fakes.counts(); usage != 0 {
-				t.Fatalf("usage after the drop = %d, want 0", usage)
+			real := gate.backend
+			gate.backend = failingCountBackend{Backend: real}
+			t.Cleanup(func() { gate.backend = real })
+
+			if release := step(t.Context()); release != nil {
+				release(t.Context())
+				t.Fatal("a failed fenced count returned a release: a slot a racing delete already gave back is released twice")
+			}
+			if usage, _ := fakes.counts(); usage != capN {
+				t.Fatalf("usage after the drop = %d, want %d (a failed count releases nothing)", usage, capN)
 			}
 		})
 	}
+}
+
+// failingCountBackend fails every revision read, so CountDatabases fails.
+type failingCountBackend struct {
+	sqlitevfs.Backend
+}
+
+var errFencedCount = errors.New("fenced count read failed")
+
+func (failingCountBackend) Revision(context.Context) (int64, error) {
+	return 0, errFencedCount
 }
 
 // TestSQLiteDropRelease_NoReleaseWithoutSQLite: a database that holds no
