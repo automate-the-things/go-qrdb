@@ -24,6 +24,13 @@ func StoredRevision(key, value []byte) (int64, bool) {
 	case len(key) == 1 && key[0] == prefixRevision:
 		rev, err := DecodeRevision(value)
 		return rev, err == nil
+	case key[0] == prefixCompact, len(key) == 1 && key[0] == prefixNodeComp:
+		// A compaction floor names a revision the source had reached: a
+		// restore that brings the floor in without the revision counter
+		// (a database-only selection) must still raise the counter past
+		// it, or the next write lands at or below the restored floor.
+		rev, err := DecodeRevision(value)
+		return rev, err == nil
 	}
 	return 0, false
 }

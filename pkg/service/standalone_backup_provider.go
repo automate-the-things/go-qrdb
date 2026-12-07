@@ -23,6 +23,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 )
 
 // BackupRunMode is the run mode a backup was taken in. It is recorded in the
@@ -541,21 +542,6 @@ func (p *LocalUnitProvider) capture(ctx context.Context, units []BackupUnit) (_ 
 		selected = append(selected, src)
 	}
 
-	// The catalog records are read through the node's services, whose
-	// reads the fence's write hold must not be asked to admit; a tenant's
-	// record changes only with its settings, never with its data.
-	catalogs := make([][]byte, len(selected))
-	for i, src := range selected {
-		if src.Catalog == nil {
-			continue
-		}
-		record, catErr := src.Catalog.ReadRecord(ctx)
-		if catErr != nil {
-			return nil, false, &BackupCreateError{Err: fmt.Errorf("unit %s: catalog record: %w", src.Unit.Name(), catErr)}
-		}
-		catalogs[i] = record
-	}
-
 	release, err := p.fence.Acquire(ctx)
 	if err != nil {
 		return nil, false, err
@@ -579,6 +565,23 @@ func (p *LocalUnitProvider) capture(ctx context.Context, units []BackupUnit) (_ 
 			release()
 			return nil, true, nil
 		}
+	}
+	// A tenant unit's catalog record is read at the cut with its data: the
+	// fence holds every write that changes a tenant's settings, so the unit
+	// never carries settings older (or newer) than the data beside them.
+	// The read is a plain read through the node's services, which the
+	// fence's write hold admits.
+	catalogs := make([][]byte, len(selected))
+	for i, src := range selected {
+		if src.Catalog == nil {
+			continue
+		}
+		record, catErr := src.Catalog.ReadRecord(ctx)
+		if catErr != nil {
+			release()
+			return nil, false, &BackupCreateError{Err: fmt.Errorf("unit %s: catalog record: %w", src.Unit.Name(), catErr)}
+		}
+		catalogs[i] = record
 	}
 	// A tenant unit's key is resolved at the cut with its data: the fence
 	// holds every write that changes the tenant's isolation policy or the
@@ -773,10 +776,34 @@ func discardCreated(ctx context.Context, src StandaloneUnitSource, cause error) 
 	return cause
 }
 
-// RestoreAudit writes the captured audit trail prefix byte-for-byte.
+// refuseNonemptyAudit refuses a target whose audit trail file holds a
+// record: a full restore brings back the source's trail, or none, and never
+// leaves the target's own trail beside the restored data.
+func (p *LocalUnitProvider) refuseNonemptyAudit() error {
+	if p.auditPath == "" {
+		return nil
+	}
+	f, err := openAuditTarget(p.auditPath, os.O_RDONLY)
+	if err != nil || f == nil {
+		return err
+	}
+	fi, err := f.Stat()
+	_ = f.Close()
+	if err != nil {
+		return &BackupRestoreError{Err: fmt.Errorf("audit trail: %w", err)}
+	}
+	if fi.Size() > 0 {
+		return &RestoreTargetNotEmptyError{Unit: "audit"}
+	}
+	return nil
+}
+
+// RestoreAudit writes the captured audit trail prefix byte-for-byte. A
+// source without a trail (empty data) writes nothing, and still refuses a
+// target trail that is not empty.
 func (p *LocalUnitProvider) RestoreAudit(_ context.Context, data []byte) error {
 	if len(data) == 0 {
-		return nil
+		return p.refuseNonemptyAudit()
 	}
 	if p.auditPath == "" {
 		return &BackupRestoreError{Err: errors.New("target node has no audit trail")}
@@ -824,20 +851,9 @@ func openAuditTarget(path string, flag int) (*os.File, error) {
 // CheckRestoreTargets implements StandaloneUnitProvider. It creates
 // nothing: a unit the node does not hold yet is empty.
 func (p *LocalUnitProvider) CheckRestoreTargets(ctx context.Context, units []BackupUnit, audit bool) error {
-	if audit && p.auditPath != "" {
-		f, err := openAuditTarget(p.auditPath, os.O_RDONLY)
-		if err != nil {
+	if audit {
+		if err := p.refuseNonemptyAudit(); err != nil {
 			return err
-		}
-		if f != nil {
-			fi, err := f.Stat()
-			_ = f.Close()
-			if err != nil {
-				return &BackupRestoreError{Err: fmt.Errorf("audit trail: %w", err)}
-			}
-			if fi.Size() > 0 {
-				return &RestoreTargetNotEmptyError{Unit: "audit"}
-			}
 		}
 	}
 	srcs, err := p.sources(ctx, nil)
@@ -1440,6 +1456,14 @@ func stageStorePart(src StandaloneUnitSource, batch storage.Batch, part []byte) 
 	floors := floorSelection(src)
 	var leaseRecs, kept []lease.Record
 	var highest int64
+	// dumped holds the part's compaction floors until the loop ends.
+	var dumped storage.Storage
+	var dumpedBatch storage.Batch
+	if floors {
+		dumped = memory.NewStorage()
+		dumpedBatch = dumped.Batch()
+		defer func() { _ = dumpedBatch.Close() }()
+	}
 	r := bytes.NewReader(part)
 	for r.Len() > 0 {
 		key, kerr := readUvarintBytes(r)
@@ -1463,7 +1487,10 @@ func stageStorePart(src StandaloneUnitSource, batch storage.Batch, part []byte) 
 			continue
 		}
 		if floors {
-			handled, err := src.Watermark.StageFloor(src.Store, batch, key, val)
+			// A floor is collected, not staged: a whole unit's dump holds
+			// every database's floors, and only their projection onto the
+			// selection's prefixes joins the target (below).
+			handled, err := src.Watermark.StageFloor(dumped, dumpedBatch, key, val)
 			if err != nil {
 				return &BackupRestoreError{Err: fmt.Errorf("unit %s: compaction floor: %w", src.Unit.Name(), err)}
 			}
@@ -1480,6 +1507,11 @@ func stageStorePart(src StandaloneUnitSource, batch storage.Batch, part []byte) 
 			continue
 		}
 		if err := batch.Set(key, val); err != nil {
+			return err
+		}
+	}
+	if floors {
+		if err := stageSelectionFloors(src, batch, dumped, dumpedBatch); err != nil {
 			return err
 		}
 	}
@@ -1513,6 +1545,32 @@ func stageStorePart(src StandaloneUnitSource, batch storage.Batch, part []byte) 
 		if err := src.Watermark.Stage(src.Store, batch, highest); err != nil {
 			return &BackupRestoreError{Err: err}
 		}
+	}
+	return nil
+}
+
+// stageSelectionFloors stages into batch the compaction floors of a database
+// selection, from the floors a restored part held (collected in dumped
+// through dumpedBatch). Each is projected onto the selection's prefixes as
+// the capture projects them (Watermark.Floors): a floor under a selected
+// prefix joins as is, one over a selected prefix joins as a floor of that
+// prefix, and a floor of any other database stays out of the target.
+func stageSelectionFloors(src StandaloneUnitSource, batch storage.Batch, dumped storage.Storage, dumpedBatch storage.Batch) error {
+	if err := dumpedBatch.Commit(); err != nil {
+		return &BackupRestoreError{Err: fmt.Errorf("unit %s: compaction floor: %w", src.Unit.Name(), err)}
+	}
+	var stageErr error
+	emit := func(key, value []byte) {
+		if stageErr != nil {
+			return
+		}
+		_, stageErr = src.Watermark.StageFloor(src.Store, batch, key, value)
+	}
+	if err := src.Watermark.Floors(dumped, unitPrefixes(src), emit); err != nil {
+		return &BackupRestoreError{Err: fmt.Errorf("unit %s: compaction floor: %w", src.Unit.Name(), err)}
+	}
+	if stageErr != nil {
+		return &BackupRestoreError{Err: fmt.Errorf("unit %s: compaction floor: %w", src.Unit.Name(), stageErr)}
 	}
 	return nil
 }
@@ -1987,7 +2045,11 @@ func (s *BackupService) restoreStandaloneBackup(ctx context.Context, opts Restor
 		}
 	}
 	var auditData []byte
-	withAudit := full && audit != nil && (opts.Part == RestorePartAll || opts.Part == RestorePartAudit)
+	// A full restore replaces the trail: the target's trail is checked
+	// whether or not the source had one (checkAudit), and the source's,
+	// when it had one, is written (withAudit).
+	checkAudit := full && (opts.Part == RestorePartAll || opts.Part == RestorePartAudit)
+	withAudit := checkAudit && audit != nil
 	if withAudit {
 		if auditData, err = open(*audit); err != nil {
 			return nil, err
@@ -1999,8 +2061,9 @@ func (s *BackupService) restoreStandaloneBackup(ctx context.Context, opts Restor
 	result := &RestoreResult{BackupID: opts.BackupID}
 	if opts.Part == RestorePartAudit {
 		// The trail alone: the node's units do not exist yet at this point
-		// of a boot, and RestoreAudit refuses a trail that is not empty.
-		if auditData != nil {
+		// of a boot, and RestoreAudit refuses a trail that is not empty,
+		// with or without a source trail to write.
+		if checkAudit {
 			if err := s.units.RestoreAudit(ctx, auditData); err != nil {
 				return nil, err
 			}
@@ -2021,7 +2084,7 @@ func (s *BackupService) restoreStandaloneBackup(ctx context.Context, opts Restor
 			selected[i].Record = record
 		}
 	}
-	if err := s.units.CheckRestoreTargets(ctx, selected, auditData != nil); err != nil {
+	if err := s.units.CheckRestoreTargets(ctx, selected, checkAudit); err != nil {
 		return nil, err
 	}
 	if auditData != nil {
