@@ -368,3 +368,92 @@ func TestResetRoleGrantRegistryForTesting_ClearsAll(t *testing.T) {
 		t.Errorf("after reset: RolePermissions(RoleSO) = %v, want empty", got)
 	}
 }
+
+// tenantAgentGolden is the tenant-agent grant set of row #1877 slice 1
+// (docs/plans/1877.md): read the tenant's users, roles, permissions and
+// audit, and read and write its data. A change to the set changes this list.
+var tenantAgentGolden = []Permission{
+	UsersRead, UsersList, RolesRead, RolesList, PermissionsList,
+	AuditRead, AuditQuery,
+	KVPut, KVGet, KVDelete, KVList, KVExists, KVRange,
+	MVCCGetRevision, MVCCGetAtRevision, MVCCRange, MVCCCurrentRevision,
+	TransactionExecute, BatchExecute,
+	DatabasesRead, DatabasesList,
+}
+
+func TestTenantAgentGrants_MatchGoldenSet(t *testing.T) {
+	want := make(map[Permission]struct{}, len(tenantAgentGolden))
+	for _, p := range tenantAgentGolden {
+		want[p] = struct{}{}
+	}
+	if len(want) != len(tenantAgentGolden) {
+		t.Fatalf("golden set has duplicates: %d unique of %d", len(want), len(tenantAgentGolden))
+	}
+	got := RolePermissions(RoleTenantAgent)
+	gotSet := make(map[Permission]struct{}, len(got))
+	for _, p := range got {
+		gotSet[p] = struct{}{}
+		if _, ok := want[p]; !ok {
+			t.Errorf("tenant-agent holds %q, not in the golden set", p)
+		}
+	}
+	for _, p := range tenantAgentGolden {
+		if _, ok := gotSet[p]; !ok {
+			t.Errorf("tenant-agent lacks %q from the golden set", p)
+		}
+	}
+	if !IsBuiltinRole(RoleTenantAgent) {
+		t.Errorf("IsBuiltinRole(%q) = false", RoleTenantAgent)
+	}
+}
+
+func TestTenantAgentGrants_HoldNoCrossSealClusterOrKeyPermission(t *testing.T) {
+	forbiddenFamilies := []string{
+		"seal:", "tenant_barrier:", "volume_pool:", "admin:", "tenants:", "ceremony:", "keys:",
+	}
+	forbidden := []Permission{DatabasesSeal, DatabasesUnseal, DatabasesRekey}
+	got := RolePermissions(RoleTenantAgent)
+	if len(got) == 0 {
+		t.Fatal("tenant-agent holds no permission")
+	}
+	for _, p := range got {
+		if IsCrossScope(p) {
+			t.Errorf("tenant-agent holds cross-scope %q", p)
+		}
+		s, err := LookupScope(p)
+		if err != nil {
+			t.Errorf("tenant-agent holds %q with no declared scope: %v", p, err)
+		} else if s == ScopeTenantOnly {
+			t.Errorf("tenant-agent holds tenant-only %q", p)
+		}
+		for _, f := range forbiddenFamilies {
+			if len(p) >= len(f) && string(p[:len(f)]) == f {
+				t.Errorf("tenant-agent holds %q of the forbidden family %q", p, f)
+			}
+		}
+		for _, f := range forbidden {
+			if p == f {
+				t.Errorf("tenant-agent holds forbidden %q", p)
+			}
+		}
+		if IsCryptoUse(p) {
+			t.Errorf("tenant-agent holds crypto-use %q", p)
+		}
+	}
+}
+
+func TestTenantAgentGrants_HoldNoRoleWritePermission(t *testing.T) {
+	for _, p := range []Permission{RolesAssign, RolesUnassign, RolesCreate, RolesUpdate, RolesDelete} {
+		if HasRoleGrant(RoleTenantAgent, p) {
+			t.Errorf("tenant-agent holds role-write %q", p)
+		}
+	}
+}
+
+func TestTenantAgentGrants_SubsetOfAdminOrOperator(t *testing.T) {
+	for _, p := range RolePermissions(RoleTenantAgent) {
+		if !HasRoleGrant(RoleAdmin, p) && !HasRoleGrant(RoleOperator, p) {
+			t.Errorf("tenant-agent holds %q, held by neither Admin nor Operator", p)
+		}
+	}
+}
