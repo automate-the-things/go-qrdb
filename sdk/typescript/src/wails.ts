@@ -16,6 +16,7 @@ import type {
     AdminClient,
     AuditQueryClient,
     VlogClient,
+    EmbeddingClient,
     VlogCreateRequest,
     VlogCreateResult,
     VlogListResult,
@@ -258,6 +259,9 @@ import type {
     OfficerRevokeRequest,
     QuorumRound,
     RekeyStartRequest,
+    RecoveryKeysGenerateRequest,
+    RecoveryKeysInfo,
+    RecoveryKeyStatus,
     ShamirInitializeRequest,
     TenantOfficerRegisterRequest,
     TenantOfficerRevokeRequest,
@@ -270,6 +274,11 @@ import type {
     TenantRekeyStartRequest,
     CredentialVersionInfo,
     CredentialRotateResult,
+    EmbedRequest,
+    EmbedResponse,
+    BatchEmbedRequest,
+    BatchEmbedResponse,
+    ListEmbeddingModelsResponse,
 } from './types.js';
 import type { AuditFilter, AuditPage, AuditVerifyResult, ChainContinuityResult } from './audit.js';
 import { NotImplementedError } from './errors.js';
@@ -448,6 +457,7 @@ interface WailsBindings {
         AuditBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
         VolumePoolBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
         VlogBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
+            EmbeddingBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
         ConnectionManagerBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
     };
 }
@@ -1234,6 +1244,21 @@ export class WailsClient implements Client {
             disable: async (id: string): Promise<void> => {
                 await b.Disable(id);
             },
+            activatePending: async (id: string): Promise<User> => {
+                return b.ActivatePending(id) as Promise<User>;
+            },
+            suspend: async (id: string): Promise<void> => {
+                await b.Suspend(id);
+            },
+            unsuspend: async (id: string): Promise<void> => {
+                await b.Unsuspend(id);
+            },
+            getUserByUsername: async (username: string, tenantId?: string): Promise<User> => {
+                return b.GetByUsername(tenantId ?? '', username) as Promise<User>;
+            },
+            getUserByEmail: async (email: string, tenantId?: string): Promise<User> => {
+                return b.GetByEmail(tenantId ?? '', email) as Promise<User>;
+            },
             getUserByCertThumbprint: async (thumbprint: string): Promise<User> => {
                 return b.GetByCertThumbprint(thumbprint) as Promise<User>;
             },
@@ -1569,6 +1594,20 @@ export class WailsClient implements Client {
                 // The desktop Go SealBinding exposes a matching EnableEncryption
                 // method that delegates to the SDK seal client.
                 return b.EnableEncryption(toSnake(req)) as Promise<EnableEncryptionResponse>;
+            },
+            generateRecoveryKeys: async (req: RecoveryKeysGenerateRequest): Promise<RecoveryKeysInfo> => {
+                // SealBinding.GenerateRecoveryKeys(threshold, policy, soPin):
+                // an empty policy takes the server default, an empty PIN binds
+                // none.
+                return b.GenerateRecoveryKeys(req.threshold, req.policy ?? '', req.soPin ?? '') as Promise<RecoveryKeysInfo>;
+            },
+            recoveryStatus: async (): Promise<RecoveryKeyStatus> => {
+                const resp = (await b.RecoveryStatus()) as { readonly hasKeys?: boolean } | null;
+                return { hasKeys: resp?.hasKeys === true };
+            },
+            deleteRecoveryKeys: async (soPin?: string): Promise<void> => {
+                // SealBinding.DeleteRecoveryKeys(soPin): an empty PIN binds none.
+                await b.DeleteRecoveryKeys(soPin ?? '');
             },
         };
     }
@@ -1906,6 +1945,20 @@ export class WailsClient implements Client {
                 b.RotateKey(toSnake(req)) as Promise<VlogRotateKeyResult>,
             expireBodies: async (req: VlogExpireRequest) =>
                 b.ExpireBodies(toSnake(req)) as Promise<VlogExpireResult>,
+        };
+    }
+
+    /** @inheritdoc */
+    get embedding(): EmbeddingClient {
+        // The embedding service is node-wide: no EmbeddingBinding method
+        // takes a database, so calls are not scoped to the active one.
+        const b = wrapBindings(getBindings().main.EmbeddingBinding);
+        return {
+            embed: async (req: EmbedRequest) => b.Embed(toSnake(req)) as Promise<EmbedResponse>,
+            batchEmbed: async (req: BatchEmbedRequest) =>
+                b.BatchEmbed(toSnake(req)) as Promise<BatchEmbedResponse>,
+            listModels: async (provider?: string) =>
+                b.ListModels(provider ?? '') as Promise<ListEmbeddingModelsResponse>,
         };
     }
 
