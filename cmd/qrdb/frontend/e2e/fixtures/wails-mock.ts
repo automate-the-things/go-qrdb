@@ -2191,6 +2191,8 @@ let authFactorSetVersion = 0;
               ...(req.email ? { email: req.email } : {}),
               ...(req.name ? { name: req.name } : {}),
               tenant: req.tenant ?? "default",
+              // pkg/user.User sends its tenant as tenantID.
+              tenantID: req.tenant ?? "default",
               lifecycle: initial,
               createdAt: now,
               updatedAt: now,
@@ -2214,7 +2216,10 @@ let authFactorSetVersion = 0;
             if (req.username !== undefined) user.username = req.username;
             if (req.email) user.email = req.email;
             if (req.name) user.name = req.name;
-            if (req.tenant !== undefined) user.tenant = req.tenant;
+            if (req.tenant !== undefined) {
+              user.tenant = req.tenant;
+              user.tenantID = req.tenant;
+            }
             user.updatedAt = new Date().toISOString();
             return { ...user };
           },
