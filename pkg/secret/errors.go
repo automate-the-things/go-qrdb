@@ -46,6 +46,28 @@ var errNullReference = errors.New("null is not a secret reference")
 // success but returns no SecretValue, which the SecretResolver contract forbids.
 var errNilResolvedValue = errors.New("resolver reported success with no value")
 
+// ErrNilSystemCredentialService is returned by a tenant-scoped
+// CredentialRetrieveFunc when no system credential service was supplied to
+// NewTenantScopedCredentialRetrieve: a system-scope request has no store to
+// read, and a tenant-scope request has no service to derive the tenant's
+// store from.
+var ErrNilSystemCredentialService = errors.New("secret: nil system credential service")
+
+// ErrTenantCredentialStoreUnavailable is returned by a tenant-scoped
+// CredentialRetrieveFunc when a request carries a tenant ID but that tenant's
+// own credential store cannot be reached: the tenant has no barrier of its
+// own (an unknown tenant included), its barrier is sealed, or no barrier
+// registry or home store source was supplied. The request never falls back
+// to the system store.
+var ErrTenantCredentialStoreUnavailable = errors.New("secret: tenant credential store unavailable")
+
+// ErrTenantScopedRetrieveUnavailable is returned when a node cannot build a
+// tenant-scoped CredentialRetrieveFunc because it has no barrier registry,
+// no attached tenant home source or no core credential service: seal is
+// disabled, the node is still sealed, or it has not finished booting. The
+// error names the missing part.
+var ErrTenantScopedRetrieveUnavailable = errors.New("secret: tenant-scoped credential retrieve unavailable")
+
 // InvalidSecretURIError is returned when a raw secret reference is syntactically
 // invalid — for example when the name portion after stripping the scheme prefix
 // is empty.
