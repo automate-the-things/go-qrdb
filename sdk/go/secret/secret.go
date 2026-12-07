@@ -160,6 +160,12 @@ var ErrNilSystemCredentialService = secret.ErrNilSystemCredentialService
 // CredentialRetrieveFunc when the request's tenant store cannot be reached.
 var ErrTenantCredentialStoreUnavailable = secret.ErrTenantCredentialStoreUnavailable
 
+// ErrTenantScopedRetrieveUnavailable is returned by
+// node.Node.TenantScopedCredentialRetrieve when the node has no barrier
+// registry, tenant home source or core credential service to build the
+// retrieve from (seal disabled, still sealed, or not yet booted).
+var ErrTenantScopedRetrieveUnavailable = secret.ErrTenantScopedRetrieveUnavailable
+
 // InvalidSecretURIError is returned when a raw secret reference is
 // syntactically invalid.
 type InvalidSecretURIError = secret.InvalidSecretURIError
