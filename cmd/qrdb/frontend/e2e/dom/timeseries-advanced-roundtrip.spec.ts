@@ -69,7 +69,7 @@ test("batch write, aggregate, rich query and retention round-trip against the li
   await createTimeSeriesDatabase(page, "metrics");
 
   await page.locator("aside").getByText("metrics", { exact: true }).click();
-  await page.getByRole("tab", { name: "Time Series", exact: true }).click();
+  await page.getByRole("tab", { name: "Time series", exact: true }).click();
   await expect(page.getByText("0 metrics")).toBeVisible({ timeout: LOAD_TIMEOUT });
 
   // --- writeBatch: three points, two tagged host=a, one host=b. ----------
@@ -82,9 +82,9 @@ test("batch write, aggregate, rich query and retention round-trip against the li
     `${baseNs + 2_000_000_000},30,host=a`,
   ];
   await page.getByRole("button", { name: "Write", exact: true }).first().click();
-  const writePanel = page.getByRole("dialog", { name: "Write Data Point" });
+  const writePanel = page.getByRole("dialog", { name: "Write data point" });
   await expect(writePanel).toBeVisible({ timeout: LOAD_TIMEOUT });
-  await writePanel.getByTestId("ts-write-mode-batch").click();
+  await writePanel.getByRole("radio", { name: "Batch" }).click();
   await writePanel.locator("input[placeholder='cpu.usage']").fill(METRIC);
   await writePanel.getByTestId("ts-write-batch").fill(lines.join("\n"));
   const batchResp = page.waitForResponse(isTS("/ts/write-batch", "POST"));
@@ -95,8 +95,8 @@ test("batch write, aggregate, rich query and retention round-trip against the li
 
   // --- Open the metric: the server's retention answer is captured. -------
   const retGet = page.waitForResponse(isTS(`/ts/series/${METRIC}/retention`, "GET"));
-  await page.locator("[role='button']", { hasText: METRIC }).first().click();
-  await expect(page.getByRole("button", { name: "Back to Metrics" })).toBeVisible({
+  await page.getByTestId("ts-metrics-row").filter({ hasText: METRIC }).first().click();
+  await expect(page.getByRole("button", { name: "Back to metrics" })).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
   const retGetResp = await retGet;

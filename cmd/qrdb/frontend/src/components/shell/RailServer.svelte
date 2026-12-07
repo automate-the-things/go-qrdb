@@ -62,6 +62,8 @@
     railGroups(profile.id, profile.serverMode ?? "standalone", profile.type),
   );
 
+  const hasHome = $derived(groups.some((g) => g.id === "home"));
+
   const statusTone = $derived.by((): string => {
     switch (connState?.status) {
       case "connected":
@@ -163,7 +165,10 @@
 {#if isExpanded}
   <div class={collapsed ? "mt-1 flex flex-col gap-0.5" : "mt-1 mb-2 flex flex-col gap-3 pl-2"}>
     {#if isConnected || isSealed}
-      {#if isConnected && !groups.some((g) => g.id === "home")}
+      <!-- Data renders once whenever connected: after Home when the caller
+           holds Home, first otherwise (a delegated role refused the
+           dashboard still keeps its databases). -->
+      {#if !hasHome && isConnected}
         {@render data()}
       {/if}
       {#each groups as group, gi (group.id)}
