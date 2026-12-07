@@ -952,10 +952,12 @@ func (v *vectorService) buildHNSWIndex(ctx context.Context, st vector.Storage, n
 // =============================================================================
 
 // validateTenantCreate enforces strict isolation on namespace creation.
-// When strictTenant is enabled and the context carries the system tenant
-// (meaning no explicit tenant was bound), the create is rejected.
+// Under a strict cluster floor a create whose context binds no tenant is
+// rejected: it would otherwise fall back to the system tenant. A context
+// that binds a tenant, the system tenant included (a node without request
+// authentication acts for it by composition), names whose namespace it is.
 func (v *vectorService) validateTenantCreate(ctx context.Context) error {
-	if !tenantid.IsSystem(tenant.FromContext(ctx)) {
+	if _, bound := tenant.IDFromContext(ctx); bound {
 		return nil
 	}
 	box := v.policyReader.Load()
