@@ -1196,6 +1196,9 @@ var tenantRules = []rule{
 	// the compare-and-set to one that moved the policy first, leaves the
 	// store unchanged, and the caller re-reads before deciding anything.
 	as(&tenant.IsolationPolicyChangeError{}, FailedPrecondition),
+	// Strict isolation set on a node with authentication disabled: the
+	// node's state refuses it, not the caller's input.
+	as(&tenant.StrictIsolationAuthDisabledError{}, FailedPrecondition),
 	// An isolation policy value outside the enum is the caller's input
 	// error: nothing was read or written.
 	as(&tenant.InvalidIsolationPolicyError{}, InvalidArgument),

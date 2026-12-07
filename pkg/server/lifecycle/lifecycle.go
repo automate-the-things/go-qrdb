@@ -330,6 +330,15 @@ type Infra struct {
 	// and FIPS 140-3 mode. Tenant onboarding refuses, under it, a tenant SO
 	// that shares the first admin's username or key.
 	SeparationOfDuties bool
+
+	// AuthEnabled is the node's auth.enabled. A node with authentication
+	// disabled has no authorizer and binds every caller to the tenant it
+	// names, so its tenant service refuses an explicit strict tenant policy
+	// (tenant.WithAuthenticationDisabled) and the cluster.IsolationPolicy
+	// verb a strict floor, and RefuseStrictTenantsWithoutAuth refuses its
+	// start over a persisted strict tenant. The zero value is disabled: a
+	// composer that does not set it gets the refusals.
+	AuthEnabled bool
 	// PINBackend holds the node's SO and User PINs. Composers wire either
 	// an injected (hardware) backend or NewSealStorePINBackend over the
 	// node-local seal store. When nil every PIN-gated operation fails
@@ -1453,6 +1462,9 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 		}
 		if w, ok := kvTenantSvc.(tenant.StrictIsolationWiring); ok {
 			w.SetStrictIsolationGate(strictIsolationRequired(infra.Host))
+		}
+		if w, ok := kvTenantSvc.(tenant.AuthPostureWiring); ok {
+			w.SetAuthenticationDisabled(!infra.AuthEnabled)
 		}
 		n.Tenant = kvTenantSvc
 
@@ -2950,6 +2962,9 @@ func buildTenantServiceOpts(infra Infra) []tenant.TenantServiceOption {
 		tenant.WithTenantUndoGate(tenantUndoRequired(infra.Host)),
 		tenant.WithUndoCleanupRoster(undoCleanupRoster(infra.Host)),
 		tenant.WithStrictIsolationGate(strictIsolationRequired(infra.Host)),
+	}
+	if !infra.AuthEnabled {
+		opts = append(opts, tenant.WithAuthenticationDisabled())
 	}
 	// Reserve the node's own data directory so an operator-supplied dedicated
 	// DataRoot (WithDataRoot) can never be placed equal to, above, or below the

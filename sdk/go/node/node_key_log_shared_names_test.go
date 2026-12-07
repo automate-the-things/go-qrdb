@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
@@ -21,6 +22,8 @@ import (
 func TestNode_NodeKeyLogIsolation_ReadsSharedDatabaseNames(t *testing.T) {
 	ctx := context.Background()
 	cfg := newTenantIsolationConfig(t)
+	// Strict tenants need authentication enabled on the node.
+	cfg.Auth.Enabled = qrdbconfig.BoolPtr(true)
 	cfg.SQL.DefaultDatabase = "sqldefault"
 
 	n, err := NewStandaloneNode(ctx, cfg, nil,

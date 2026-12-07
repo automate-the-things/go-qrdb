@@ -525,7 +525,7 @@ func (t *Transport) SetClusterIsolationPolicy(ctx context.Context, policy string
 	if err := tenant.RequireStrictIsolation(t.tenantSvc); err != nil {
 		return "", err
 	}
-	if err := t.tenantSvc.SetClusterIsolationPolicy(ctx, tenant.ClusterIsolationPolicy(policy)); err != nil {
+	if err := tenant.SetClusterIsolationPolicyVerb(ctx, t.tenantSvc, tenant.ClusterIsolationPolicy(policy)); err != nil {
 		return "", err
 	}
 	stored, err := t.tenantSvc.ClusterIsolationPolicy(ctx)
