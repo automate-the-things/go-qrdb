@@ -2695,6 +2695,7 @@ func (e *StrictTenantPendingAccountError) Unwrap() error { return e.Err }
 // platform storage. The completion that later reads it (the home leader's,
 // or the barrier init's) goes through the same store, so a strict tenant's
 // admin is activated from its home.
+// PENDING owner queue 443 part 2: documented flow (A) or this home-store routing (B, dc6ac593, provisional).
 type pendingAccountStore struct {
 	route    onboardingAuditRoute
 	platform tenantadmin.Store
