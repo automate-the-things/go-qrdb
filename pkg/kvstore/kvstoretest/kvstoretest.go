@@ -170,6 +170,10 @@ func (s *GuardedMemoryStore) PutAllIfAllUnchanged(ctx context.Context, guards []
 	return true, nil
 }
 
+// HasGuardedBatch reports true: the batch applies under one lock
+// (kvstore.GuardedBatchReporter).
+func (s *GuardedMemoryStore) HasGuardedBatch() bool { return true }
+
 // rollback restores every key in appliedKeys to the batchPriorState
 // recorded before this batch touched it, undoing the most recently applied
 // write first so a key written more than once in the same batch ends up

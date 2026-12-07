@@ -415,6 +415,13 @@ type startFlags struct {
 	// service layer.
 	createFn sm.CreateFunc
 
+	// adminCreateFn is the factory the admin service starts additional
+	// shards with (see buildAdminShardCreateFunc). Every additional shard
+	// gets its own lessor and watch hub, never the system shard's
+	// lr/watchHub that createFn shares; a restart of the system shard
+	// itself goes to createFn.
+	adminCreateFn sm.CreateFunc
+
 	// walSystemBarrier is the system seal barrier the Raft WAL is written
 	// under (see database.NewRaftWAL). It is nil when seal is disabled and is
 	// set only after the barrier is unsealed, before the Host is constructed.
@@ -1348,6 +1355,27 @@ func recordSecureMemoryWipe(err *error) {
 // first (typically the RLIMIT-sized lazy default), which is exactly the
 // silent-budget-loss go-qrdb#114's review flagged (round 3) — so a mismatch
 // is fatal precisely because a MATCH is what makes the non-fatal case safe.
+// standaloneNodeBackend returns the backend of a standalone node's store:
+// storage.backend alone selects it (empty = pebble); a databases[] entry's
+// backend records that database only and never picks the store. A standalone
+// node has no raft, so storage.backend "raft" and every databases[] entry
+// naming raft are refused with a *StandaloneRaftBackendError.
+func standaloneNodeBackend(f *startFlags) (database.BackendType, error) {
+	backend := database.BackendPebble
+	if f.storageConfig.Backend != "" {
+		backend = database.BackendType(f.storageConfig.Backend)
+	}
+	if backend == database.BackendRaft {
+		return "", &StandaloneRaftBackendError{}
+	}
+	for _, db := range f.databases {
+		if database.BackendType(db.Backend) == database.BackendRaft {
+			return "", &StandaloneRaftBackendError{Database: db.Name}
+		}
+	}
+	return backend, nil
+}
+
 func runStart(f *startFlags) (err error) {
 	// Discovery/peer flag validation runs FIRST, before anything with a
 	// side effect -- the secure memory budget, TLS/bootstrap servers, and
@@ -1360,8 +1388,14 @@ func runStart(f *startFlags) (err error) {
 	// instead of exiting with a typed error. cluster.ValidateOptions
 	// performs the identical checks BuildDiscovery's own builders apply,
 	// without constructing anything or starting a side effect of its own.
-	if err := cluster.ValidateOptions(f.clusterOptions()); err != nil {
-		return err
+	// A standalone node has no raft and never builds a discovery, so a
+	// standalone start that names no discovery method and no peer skips the
+	// check; one that supplies either is validated like any other, before
+	// the enrollment resolver can read it and persist a role.
+	if f.mode != capabilities.ModeStandalone || f.discoveryMethod != "" || len(f.peers) > 0 {
+		if err := cluster.ValidateOptions(f.clusterOptions()); err != nil {
+			return err
+		}
 	}
 
 	// Refuse a protocol the config enables but this binary was not built
@@ -1423,6 +1457,22 @@ func runStart(f *startFlags) (err error) {
 		"rlimit_memlock_bytes", resolved.limit.Bytes,
 	)
 	defer recordSecureMemoryWipe(&err)
+
+	// A standalone node refuses a raft entry, or a data directory holding
+	// another backend's node store, before it claims the run mode, resolves
+	// TLS, opens the audit trail or waits for unseal: the preflight reads the
+	// store roots and writes nothing (lifecycle.CheckNodeStoreBackend), so a refused
+	// daemon neither leaves files behind nor waits for an operator.
+	// NewLocalStorage checks again, under the data-directory lock, at the open.
+	if f.mode == capabilities.ModeStandalone {
+		backend, perr := standaloneNodeBackend(f)
+		if perr != nil {
+			return perr
+		}
+		if perr := lifecycle.CheckNodeStoreBackend(f.dataDir, backend); perr != nil {
+			return perr
+		}
+	}
 
 	// The data directory must belong to this run mode before anything opens or writes into it.
 	if err := lifecycle.ClaimRunMode(f.dataDir, f.mode); err != nil {
@@ -1780,6 +1830,11 @@ func runStart(f *startFlags) (err error) {
 					return err
 				}
 				f.createFn = createFn
+				adminCreateFn, err := buildAdminShardCreateFunc(f, enc, watchHubOpts, buildShardConfig(f).ShardID, f.createFn)
+				if err != nil {
+					return err
+				}
+				f.adminCreateFn = adminCreateFn
 			}
 
 			// The ceremony CA signs Security Officer client-certificate CSRs so
@@ -1849,19 +1904,10 @@ func runStart(f *startFlags) (err error) {
 			// already correct there.
 			localBackend := database.BackendPebble
 			if standalone {
-				// storage.backend alone selects the standalone node
-				// store (empty = pebble); a databases[] entry's backend
-				// records that database only and never picks the store.
-				if f.storageConfig.Backend != "" {
-					localBackend = database.BackendType(f.storageConfig.Backend)
-				}
-				if localBackend == database.BackendRaft {
-					return &StandaloneRaftBackendError{}
-				}
-				for _, db := range f.databases {
-					if database.BackendType(db.Backend) == database.BackendRaft {
-						return &StandaloneRaftBackendError{Database: db.Name}
-					}
+				var berr error
+				localBackend, berr = standaloneNodeBackend(f)
+				if berr != nil {
+					return berr
 				}
 				// NewLocalStorage refuses a data directory holding another
 				// backend's node store (*StoreBackendMismatchError) before
@@ -2075,11 +2121,14 @@ func runStart(f *startFlags) (err error) {
 				sealPauser = shardPauser
 			}
 
+			adminSMFactory, adminShardCfg := adminShardDefaults(f)
 			svcNode, err := lifecycle.BuildServices(sigCtx, lifecycle.Infra{
 				ClusterSealer:        clusterSeal,
 				ShardPauser:          sealPauser,
 				AuthMethodVocabulary: authMethods.IsAuthMethod,
 				Host:                 svcHost,
+				StateMachineFactory:  adminSMFactory,
+				DefaultShardConfig:   adminShardCfg,
 				// The raft system shard runs --sm; a type without MVCC revision
 				// history (the default pebble) is declared so, rather than
 				// discovered from a failed read.
@@ -4061,6 +4110,50 @@ func buildSMCreateFunc(f *startFlags, enc *atrest.Encryptor, lr *lease.Lessor, h
 	}
 }
 
+// buildAdminShardCreateFunc returns the factory the admin service starts
+// shards with (lifecycle.Infra.StateMachineFactory). Every additional shard's
+// state machine gets its own lease.Lessor and watch.Hub (and, through
+// buildSMCreateFunc, its own vlog.Chain), never the system shard's: opening
+// an on-disk state machine calls Lessor.Restore, which replaces the whole
+// lease table, its key bindings and the lease ID sequence, so a shared
+// lessor would let a new shard's open wipe the system shard's leases. This
+// mirrors the data-plane shard factory (server.raftBackendFactory), which
+// gives each shard lease.NewLessor() and watch.NewHub(...).
+//
+// The daemon's own system shard (systemShardID) is the exception: a
+// request for it, as when an admin StopShard is followed by StartShard,
+// goes to systemCreateFn, the system shard's factory over the node's shared
+// lessor and watch hub. A fresh lessor and hub there would leave the
+// restarted system shard writing to a hub the running WatchService no
+// longer reads and granting leases the expiry loop never sweeps.
+//
+// The build is probed once here so a refusal (an unknown --sm, a type that
+// cannot carry leases) surfaces at startup; the per-shard build then cannot
+// fail for the same flags.
+func buildAdminShardCreateFunc(f *startFlags, enc *atrest.Encryptor, hubOpts []watch.HubOption, systemShardID uint64, systemCreateFn sm.CreateFunc) (sm.CreateFunc, error) {
+	if systemCreateFn == nil {
+		return nil, fmt.Errorf("admin shard factory: the system shard %d has no state machine factory", systemShardID)
+	}
+	probeHub := watch.NewHub(hubOpts...)
+	_, err := buildSMCreateFunc(f, enc, lease.NewLessor(), probeHub)
+	probeHub.Close()
+	if err != nil {
+		return nil, err
+	}
+	return func(shardID, replicaID uint64) interface{} {
+		if shardID == systemShardID {
+			return systemCreateFn(shardID, replicaID)
+		}
+		createFn, err := buildSMCreateFunc(f, enc, lease.NewLessor(), watch.NewHub(hubOpts...))
+		if err != nil {
+			// Unreachable after the probe above; a nil machine makes the
+			// engine refuse StartShard rather than crash the node.
+			return nil
+		}
+		return createFn(shardID, replicaID)
+	}, nil
+}
+
 // resolveCreateFunc looks up the state machine factory by type and optional
 // backend in the centralized statemachine.Registry, building a
 // storage-generic state machine over sc (the data dir and --sm-storage), and
@@ -4155,6 +4248,25 @@ func buildShardConfig(f *startFlags) quicraftconfig.Config {
 		cluster.ApplyTransportlessShardTuning(&cfg)
 	}
 	return cfg
+}
+
+// adminShardDefaults returns the state machine factory and base shard
+// configuration the admin service starts a shard with on request
+// (lifecycle.Infra.StateMachineFactory / DefaultShardConfig): on a raft node
+// f.adminCreateFn and buildShardConfig(f), whose ShardID, ReplicaID and
+// MemberIdentities AdminService.StartShard overwrites per request. Every
+// additional shard the factory opens gets its own lessor and watch hub,
+// because Lessor.Restore replaces the whole lease table, so a shared lessor
+// would let a new shard's open wipe the system shard's leases; a restart of
+// the system shard itself (f.shardID) goes to the system shard's f.createFn,
+// so it keeps the node's shared lessor and watch hub (see
+// buildAdminShardCreateFunc). A standalone node
+// gets neither: its LocalBackend refuses StartShard itself.
+func adminShardDefaults(f *startFlags) (sm.CreateFunc, quicraftconfig.Config) {
+	if f.mode == capabilities.ModeStandalone || f.adminCreateFn == nil {
+		return nil, quicraftconfig.Config{}
+	}
+	return f.adminCreateFn, buildShardConfig(f)
 }
 
 // startShard starts the Raft shard using the configured discovery method.
