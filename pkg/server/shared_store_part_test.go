@@ -175,9 +175,11 @@ func TestSharedStorePart_WriteKeysRefusals(t *testing.T) {
 func TestSharedStorePart_ImportRefusesATruncatedSnapshot(t *testing.T) {
 	part := sharedStorePart{store: memory.NewStorage(), tenantID: "t1"}
 	for name, data := range map[string][]byte{
-		"key longer than the data": {5, 'a'},
-		"value cut short":          {1, 'k', 4, 'v'},
-		"bad uvarint":              {0x80},
+		"no format byte":           {},
+		"another format":           {2, 1, 'k', 1, 'v'},
+		"key longer than the data": {sharedStorePartFormat, 5, 'a'},
+		"value cut short":          {sharedStorePartFormat, 1, 'k', 4, 'v'},
+		"bad uvarint":              {sharedStorePartFormat, 0x80},
 	} {
 		if err := part.ImportSnapshot(context.Background(), data); !errors.Is(err, errSharedStoreRecord) {
 			t.Fatalf("%s: ImportSnapshot = %v; want errSharedStoreRecord", name, err)

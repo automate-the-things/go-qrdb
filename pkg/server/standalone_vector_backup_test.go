@@ -108,8 +108,19 @@ func TestStandaloneUnits_StrictTenantVectorsRoundTrip(t *testing.T) {
 		t.Fatalf("restored search = %v; want %v", got, want)
 	}
 	// The namespace is the tenant's: the system tenant does not see it.
-	if _, err := dstVectors.SearchSimilar(ctx, &service.SearchSimilarRequest{Namespace: "emb", QueryVector: []float32{1, 0, 0}, K: 1}); err == nil {
-		t.Fatal("the restored namespace is visible to the system tenant")
+	// (A search of a namespace the caller does not hold returns no hits,
+	// not an error, so the check is on what it lists and finds.)
+	sysList, err := dstVectors.ListNamespaces(ctx, &service.ListNamespacesRequest{})
+	if err != nil {
+		t.Fatalf("system ListNamespaces: %v", err)
+	}
+	for _, ns := range sysList.Namespaces {
+		if ns.Namespace == "emb" {
+			t.Fatal("the restored namespace is listed for the system tenant")
+		}
+	}
+	if resp, err := dstVectors.SearchSimilar(ctx, &service.SearchSimilarRequest{Namespace: "emb", QueryVector: []float32{1, 0, 0}, K: 1}); err == nil && len(resp.Results) != 0 {
+		t.Fatalf("the restored namespace is visible to the system tenant: %v", resp.Results)
 	}
 
 	// A target tenant that already holds a vector namespace is not empty,
