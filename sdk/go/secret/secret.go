@@ -102,6 +102,13 @@ var NewCredentialResolver = secret.NewCredentialResolver
 // CredentialRetriever (including CredentialServicer).
 var CredentialResolverFromServicer = secret.CredentialResolverFromServicer
 
+// NewTenantScopedCredentialRetrieve returns a CredentialRetrieveFunc that
+// reads from the caller's own tenant store when the context carries a tenant
+// ID, and from the system store only when it carries none. A tenant whose
+// store cannot be reached fails with ErrTenantCredentialStoreUnavailable,
+// never falling back to the system store.
+var NewTenantScopedCredentialRetrieve = secret.NewTenantScopedCredentialRetrieve
+
 // NewConfigProcessor creates a ConfigProcessor that walks and resolves secret
 // references in arbitrary config structs.
 var NewConfigProcessor = secret.NewConfigProcessor
@@ -144,6 +151,14 @@ var ErrNilContext = secret.ErrNilContext
 // ErrUnresolvedSecretURI is returned by ConfigProcessor.Process under
 // WithFailClosed when a secret reference cannot be resolved.
 var ErrUnresolvedSecretURI = secret.ErrUnresolvedSecretURI
+
+// ErrNilSystemCredentialService is returned by a tenant-scoped
+// CredentialRetrieveFunc built without a system credential service.
+var ErrNilSystemCredentialService = secret.ErrNilSystemCredentialService
+
+// ErrTenantCredentialStoreUnavailable is returned by a tenant-scoped
+// CredentialRetrieveFunc when the request's tenant store cannot be reached.
+var ErrTenantCredentialStoreUnavailable = secret.ErrTenantCredentialStoreUnavailable
 
 // InvalidSecretURIError is returned when a raw secret reference is
 // syntactically invalid.
