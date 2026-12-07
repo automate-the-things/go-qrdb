@@ -532,6 +532,23 @@ func holdsKey(ctx context.Context, st Store, key string) (bool, error) {
 	return slices.Contains(keys, key), nil
 }
 
+// HoldsRecords reports whether st holds any credential-layout record: a
+// credential, its metadata or versions, a staged rotation, or a migration
+// claim or import marker, or a layout move's marker. A node uses it to keep
+// a credential store it bound before rather than hide the records it holds.
+func HoldsRecords(ctx context.Context, st Store) (bool, error) {
+	for _, prefix := range append(slices.Clone(layoutPrefixes), LayoutMovedPrefix) {
+		keys, err := st.List(ctx, prefix)
+		if err != nil {
+			return false, err
+		}
+		if len(keys) > 0 {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // destinationHolds reports whether to holds any replicated-layout record of
 // the set's credential name, not only the keys the set would write, or
 // another source's move marker or fence for it, or the name's settlement

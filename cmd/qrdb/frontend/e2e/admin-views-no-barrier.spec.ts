@@ -105,7 +105,7 @@ test.describe("Admin views - no barrier configured", () => {
     }) => {
       await injectWebRestMock(page, noBarrierState);
 
-      await page.route("**/v1/tenants/list**", (route) => {
+      await page.route(/\/v1\/tenants\/(deleted\/)?list/, (route) => {
         void route.fulfill({
           status: 404,
           contentType: "text/plain",
@@ -136,7 +136,7 @@ test.describe("Admin views - no barrier configured", () => {
     }) => {
       await injectWebRestMock(page, noBarrierState);
 
-      await page.route("**/v1/tenants/list**", (route) => {
+      await page.route(/\/v1\/tenants\/(deleted\/)?list/, (route) => {
         void route.fulfill({
           status: 501,
           contentType: "application/json",

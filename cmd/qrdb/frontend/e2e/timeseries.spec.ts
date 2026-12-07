@@ -220,7 +220,7 @@ async function navigateToTimeSeries(
   await expect(page.locator(".breadcrumbs").getByText("test-ts", { exact: false })).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
-  await page.getByRole("tab", { name: "Time Series", exact: true }).click();
+  await page.getByRole("tab", { name: "Time series", exact: true }).click();
 }
 
 /**
@@ -234,9 +234,9 @@ async function writePointViaUI(
 ): Promise<void> {
   // Click the header Write button (not the one inside the dialog)
   await page.getByRole("button", { name: "Write", exact: true }).first().click();
-  await expect(page.getByRole("dialog", { name: "Write Data Point" })).toBeVisible();
+  await expect(page.getByRole("dialog", { name: "Write data point" })).toBeVisible();
 
-  const writePanel = page.getByRole("dialog", { name: "Write Data Point" });
+  const writePanel = page.getByRole("dialog", { name: "Write data point" });
 
   await writePanel.locator("input[placeholder='cpu.usage']").fill(metric);
   await writePanel.locator("input[placeholder='42.5']").fill(value);
@@ -359,10 +359,10 @@ test.describe("TimeSeries Explorer", () => {
     });
 
     // Click the metric to view data points
-    await page.locator("[role='button']", { hasText: "cpu.usage" }).first().click();
+    await page.getByTestId("ts-metrics-row").filter({ hasText: "cpu.usage" }).first().click();
 
-    // Should show the data points view with "Back to Metrics" button
-    await expect(page.getByRole("button", { name: "Back to Metrics" })).toBeVisible({
+    // Should show the data points view with "Back to metrics" button
+    await expect(page.getByRole("button", { name: "Back to metrics" })).toBeVisible({
       timeout: LOAD_TIMEOUT,
     });
 
@@ -383,9 +383,9 @@ test.describe("TimeSeries Explorer", () => {
     });
 
     // Click the metric
-    await page.locator("[role='button']", { hasText: "old.metric" }).first().click();
+    await page.getByTestId("ts-metrics-row").filter({ hasText: "old.metric" }).first().click();
 
-    await expect(page.getByRole("button", { name: "Back to Metrics" })).toBeVisible({
+    await expect(page.getByRole("button", { name: "Back to metrics" })).toBeVisible({
       timeout: LOAD_TIMEOUT,
     });
 
@@ -406,8 +406,8 @@ test.describe("TimeSeries Explorer", () => {
     });
 
     // Navigate to metric detail
-    await page.locator("[role='button']", { hasText: "cpu.usage" }).first().click();
-    await expect(page.getByRole("button", { name: "Back to Metrics" })).toBeVisible({
+    await page.getByTestId("ts-metrics-row").filter({ hasText: "cpu.usage" }).first().click();
+    await expect(page.getByRole("button", { name: "Back to metrics" })).toBeVisible({
       timeout: LOAD_TIMEOUT,
     });
 
@@ -417,8 +417,8 @@ test.describe("TimeSeries Explorer", () => {
     // Click the data point row (the value cell)
     await page.getByText("72.5").click();
 
-    // Detail panel should show data point info (exact: true avoids matching "Write Data Point")
-    const detailPanel = page.getByRole("dialog", { name: "Data Point", exact: true });
+    // Detail panel should show data point info (exact: true avoids matching "Write data point")
+    const detailPanel = page.getByRole("dialog", { name: "Data point", exact: true });
     await expect(detailPanel).toBeVisible({ timeout: 5_000 });
     await expect(detailPanel.getByText("cpu.usage")).toBeVisible();
     // Timestamp is auto-generated so only verify it contains "ns" suffix
@@ -441,14 +441,14 @@ test.describe("TimeSeries Explorer", () => {
     await expect(page.getByText("1 metrics")).toBeVisible();
 
     // Find the metric row and click the delete button
-    const metricRow = page.locator("[role='button']", { hasText: "to-delete" }).first();
+    const metricRow = page.getByTestId("ts-metrics-row").filter({ hasText: "to-delete" }).first();
     // The delete button is within the metric row; force click since it may be hidden
-    const deleteBtn = metricRow.locator("[aria-label='Delete metric']");
+    const deleteBtn = metricRow.locator("[aria-label^='Delete metric']");
     await deleteBtn.click({ force: true });
 
     // Confirm deletion in modal
-    await expect(page.getByText("Delete Metric")).toBeVisible();
-    await expect(page.getByText('Are you sure you want to delete all data for "to-delete"')).toBeVisible();
+    await expect(page.getByText("Delete metric")).toBeVisible();
+    await expect(page.getByText('Delete all data for "to-delete"')).toBeVisible();
     await page.locator("dialog").getByRole("button", { name: "Delete" }).click();
 
     // Verify success toast
@@ -458,6 +458,31 @@ test.describe("TimeSeries Explorer", () => {
 
     // Metric should be gone
     await expect(page.getByText("0 metrics")).toBeVisible();
+  });
+
+  test("Space on a row's delete button deletes; Enter on the row opens the metric", async ({ page }) => {
+    await injectStatefulTimeSeriesBinding(page);
+    await navigateToTimeSeries(page);
+
+    await writePointViaUI(page, "key-delete", "1", { timestamp: String(Date.now() * 1_000_000) });
+    await expect(page.getByText('Data point written for "key-delete"')).toBeVisible({ timeout: 5_000 });
+    await expect(page.getByText("1 metrics")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page).not.toHaveURL(/sheet=/);
+
+    const metricRow = page.getByTestId("ts-metrics-row").filter({ hasText: "key-delete" }).first();
+    // The key belongs to the focused control: the confirmation opens, the metric sheet does not.
+    await metricRow.getByRole("button", { name: "Delete metric key-delete" }).focus();
+    await page.keyboard.press("Space");
+    await expect(page.getByText('Delete all data for "key-delete"')).toBeVisible();
+    await expect(page).not.toHaveURL(/sheet=ts-metric-/);
+    await page.getByTestId("ts-delete-confirm-cancel").click();
+    await expect(page.getByText('Delete all data for "key-delete"')).toBeHidden();
+
+    // Enter on the row itself still opens the metric.
+    await metricRow.focus();
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(/sheet=ts-metric-key-delete/);
   });
 
   test("back to metrics button returns to metric list", async ({ page }) => {
@@ -473,13 +498,13 @@ test.describe("TimeSeries Explorer", () => {
     });
 
     // Navigate to metric detail
-    await page.locator("[role='button']", { hasText: "cpu.usage" }).first().click();
-    await expect(page.getByRole("button", { name: "Back to Metrics" })).toBeVisible({
+    await page.getByTestId("ts-metrics-row").filter({ hasText: "cpu.usage" }).first().click();
+    await expect(page.getByRole("button", { name: "Back to metrics" })).toBeVisible({
       timeout: LOAD_TIMEOUT,
     });
 
     // Go back
-    await page.getByRole("button", { name: "Back to Metrics" }).click();
+    await page.getByRole("button", { name: "Back to metrics" }).click();
 
     // Should see the metric list again
     await expect(page.getByText("1 metrics")).toBeVisible();
@@ -512,9 +537,9 @@ test.describe("TimeSeries Explorer", () => {
     await expect(page.getByText("3 metrics")).toBeVisible();
 
     // Filter by prefix
-    const filterInput = page.locator("input[placeholder='Filter by metric prefix...']");
+    const filterInput = page.locator("input[placeholder='Filter by metric prefix']");
     await filterInput.fill("cpu.");
-    await page.locator("[aria-label='Search']").click();
+    await page.getByRole("button", { name: "Search", exact: true }).click();
 
     // Only cpu metrics should remain
     await expect(page.getByText("2 metrics")).toBeVisible();
@@ -551,16 +576,16 @@ test.describe("TimeSeries Explorer", () => {
     });
 
     // Navigate to metric data view
-    await page.locator("[role='button']", { hasText: "cpu.usage" }).first().click();
-    await expect(page.getByRole("button", { name: "Back to Metrics" })).toBeVisible({
+    await page.getByTestId("ts-metrics-row").filter({ hasText: "cpu.usage" }).first().click();
+    await expect(page.getByRole("button", { name: "Back to metrics" })).toBeVisible({
       timeout: LOAD_TIMEOUT,
     });
 
     // Wait for data to load before checking chart controls
     await expect(page.getByText("1 data points")).toBeVisible({ timeout: 5_000 });
 
-    // Chart toggle button should be visible
-    const chartToggle = page.getByRole("button", { name: "Chart", exact: true });
+    // Chart toggle switch should be visible
+    const chartToggle = page.getByRole("switch", { name: "Chart", exact: true });
     await expect(chartToggle).toBeVisible();
 
     // Chart type buttons
@@ -574,15 +599,15 @@ test.describe("TimeSeries Explorer", () => {
 
     // Click area chart
     await areaBtn.click();
-    await expect(areaBtn).toHaveClass(/btn-active/);
+    await expect(areaBtn).toHaveAttribute("aria-pressed", "true");
 
     // Click scatter chart
     await scatterBtn.click();
-    await expect(scatterBtn).toHaveClass(/btn-active/);
+    await expect(scatterBtn).toHaveAttribute("aria-pressed", "true");
 
     // Click line chart
     await lineBtn.click();
-    await expect(lineBtn).toHaveClass(/btn-active/);
+    await expect(lineBtn).toHaveAttribute("aria-pressed", "true");
   });
 });
 
@@ -598,7 +623,7 @@ test.describe("TimeSeries Validation", () => {
     await navigateToTimeSeries(page);
 
     await page.getByRole("button", { name: "Write", exact: true }).first().click();
-    const writePanel = page.getByRole("dialog", { name: "Write Data Point" });
+    const writePanel = page.getByRole("dialog", { name: "Write data point" });
     await expect(writePanel).toBeVisible();
 
     // Leave metric empty, fill value
@@ -615,7 +640,7 @@ test.describe("TimeSeries Validation", () => {
     await navigateToTimeSeries(page);
 
     await page.getByRole("button", { name: "Write", exact: true }).first().click();
-    const writePanel = page.getByRole("dialog", { name: "Write Data Point" });
+    const writePanel = page.getByRole("dialog", { name: "Write data point" });
     await expect(writePanel).toBeVisible();
 
     // Fill metric, leave value empty
@@ -632,7 +657,7 @@ test.describe("TimeSeries Validation", () => {
     await navigateToTimeSeries(page);
 
     await page.getByRole("button", { name: "Write", exact: true }).first().click();
-    const writePanel = page.getByRole("dialog", { name: "Write Data Point" });
+    const writePanel = page.getByRole("dialog", { name: "Write data point" });
     await expect(writePanel).toBeVisible();
 
     await writePanel.locator("input[placeholder='cpu.usage']").fill("test.metric");
@@ -649,7 +674,7 @@ test.describe("TimeSeries Validation", () => {
     await navigateToTimeSeries(page);
 
     await page.getByRole("button", { name: "Write", exact: true }).first().click();
-    const writePanel = page.getByRole("dialog", { name: "Write Data Point" });
+    const writePanel = page.getByRole("dialog", { name: "Write data point" });
     await expect(writePanel).toBeVisible();
 
     await writePanel.getByRole("button", { name: "Cancel" }).click();
@@ -715,8 +740,8 @@ test.describe("TimeSeries Error Handling", () => {
     await injectError(page, "TimeSeriesBinding.DeleteSeries", "delete not permitted");
 
     // Attempt delete
-    const metricRow = page.locator("[role='button']", { hasText: "del-fail" }).first();
-    const deleteBtn = metricRow.locator("[aria-label='Delete metric']");
+    const metricRow = page.getByTestId("ts-metrics-row").filter({ hasText: "del-fail" }).first();
+    const deleteBtn = metricRow.locator("[aria-label^='Delete metric']");
     await deleteBtn.click({ force: true });
 
     await page.locator("dialog").getByRole("button", { name: "Delete" }).click();
@@ -743,8 +768,8 @@ test.describe("TimeSeries Error Handling", () => {
     // Inject error for Query before clicking the metric
     await injectError(page, "TimeSeriesBinding.Query", "query timeout");
 
-    // Click the metric row (use role=button locator to avoid toast text match)
-    await page.locator("[role='button']", { hasText: "query-fail" }).first().click();
+    // Click the metric row (by its test id, so the toast text does not match)
+    await page.getByTestId("ts-metrics-row").filter({ hasText: "query-fail" }).first().click();
 
     await expect(page.getByText("query timeout")).toBeVisible({
       timeout: 5_000,

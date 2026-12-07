@@ -99,6 +99,7 @@ func TestRunModeGuard_MemoryBackendWritesNoMarker(t *testing.T) {
 	t.Chdir(cwd)
 	cfg := qrdbconfig.DefaultConfig()
 	cfg.Raft.DataDir = ""
+	cfg.Storage.Backend = "memory"
 	cfg.Databases = []qrdbconfig.DatabaseConfig{{Name: "default", Backend: "memory"}}
 
 	n, err := NewStandaloneNode(context.Background(), cfg, nil)
