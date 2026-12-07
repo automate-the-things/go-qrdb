@@ -88,9 +88,6 @@ type LocalBindingFactory struct {
 	// homes lists every known tenant's home directory on this node, read
 	// on each call (TenantHomeRoots); nil means no tenant source.
 	homes func() ([]database.TenantHomeRoot, error)
-	// sharedRows probes the node's shared store for rows under a
-	// prefix (SetSharedRouteProbe); nil probes nothing.
-	sharedRows atomic.Pointer[database.SharedRouteProbe]
 }
 
 // NewLocalBindingFactory returns a factory for node. enc is the node
@@ -340,9 +337,6 @@ func (f *LocalBindingFactory) Create(cfg database.DatabaseConfig, dataDir string
 	}
 	if b == nil {
 		return f.fallback.Create(cfg, dataDir)
-	}
-	if err := f.refuseSharedRouteRows(cfg); err != nil {
-		return nil, err
 	}
 	return f.open(b)
 }
