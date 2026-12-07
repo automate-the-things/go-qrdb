@@ -1,6 +1,6 @@
 # SQLite VFS Backend — Architecture
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-11-12
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-11-23
 > Conflicts with this document are defects. Fix them here first. This is a
 > future feature: not scheduled, not implemented.
 
@@ -89,8 +89,9 @@ keyspace (disjoint from both the KV plane and the relational plane, per the
 two-plane authz model):
 
 ```
-sqlite/<db-name>/meta          page size, page count, format version
+sqlite/<db-name>/meta          page size, page count, format version, generation, change counter
 sqlite/<db-name>/page/<pgno>   one page per key, versioned by MVCC revision
+sqlite/<db-name>/stage/<commit-id>/page/<pgno>   staged page of an oversized commit, never read as a page
 ```
 
 ### Read path
@@ -98,8 +99,16 @@ sqlite/<db-name>/page/<pgno>   one page per key, versioned by MVCC revision
 At transaction start (`xLock(SHARED)`), the VFS pins the current MVCC
 revision. Every `xRead` serves `page@revision`, giving the whole SQLite
 transaction a consistent snapshot without holding any server-side state.
+A connection that stays at SHARED after its own commit (an open read
+statement) reads on at that commit's revision, not the newest one.
 A local page cache (invalidated by a watch on the namespace, or by
 revision comparison at snapshot pin) keeps warm reads off the network.
+SQLite's own pager keeps its cache while page 1's change counter is
+unchanged, so the counter page 1 shows also marks each restore: in
+optimistic mode it is new every transaction, and in serialized mode a
+connection that sees another generation, or saw the database missing,
+is served a counter past any it was served before, since a restore resets
+the stored one.
 
 ### Write path
 
@@ -107,13 +116,21 @@ revision comparison at snapshot pin) keeps warm reads off the network.
 `SQLITE_IOCAP_BATCH_ATOMIC`, so SQLite skips its rollback journal and
 delegates atomicity to the VFS: at commit (`xFileControl(COMMIT_PHASETWO)` /
 `xSync`), the buffered pages plus the meta record are submitted as **one
-atomic batch proposal**. Rollback discards the buffer.
+atomic batch proposal**. Rollback discards the buffer; a rollback SQLite
+plays back from its journal over pages it already wrote (a cache spill)
+restores the snapshot's bytes, so that commit writes no revision. A commit above the
+stage threshold stages its pages and publishes them with the server-side
+prefix move (`OpMVCCMovePrefix`, gated by the `prefix-move` cluster feature),
+the meta record and truncated-page deletes at the same one revision.
 
 ### Concurrency — two selectable modes
 
-1. **Serialized writer** (default, dqlite-style): `xLock(EXCLUSIVE)` acquires
-   a qrdb distributed lock with lease. Simple, matches SQLite's native
-   single-writer model across *machines*, not just processes.
+1. **Serialized writer** (default, dqlite-style): `xLock(RESERVED)` (not
+   EXCLUSIVE, as decided in Q3 A) acquires a qrdb distributed lock with
+   lease without blocking and returns `SQLITE_BUSY` at once when it is held;
+   a lost lease fails the commit with `SQLITE_BUSY`. Simple, matches
+   SQLite's native single-writer model across *machines*, not just
+   processes.
 2. **Optimistic** (mvsqlite-style): no lock; the commit batch carries the
    snapshot revision and the read-page set, and the state machine rejects
    the batch if any read page changed since the snapshot (the CAS/conflict
@@ -132,7 +149,7 @@ assume durable commits.
 
 | Tier | Consumer | Change required |
 |---|---|---|
-| 1 | Go applications | Import the VFS package, open `file:app.db?vfs=qrdb`. Pure-Go via `modernc.org/sqlite` (no CGo) or registered on `mattn/go-sqlite3`. |
+| 1 | Go applications | Import the VFS package, open `file:app.db?vfs=qrdb`. Pure-Go via `modernc.org/sqlite` (no CGo): package `pkg/sqlitevfs/moderncvfs`, registered with `moderncvfs.Register`; or registered on `mattn/go-sqlite3`. |
 | 2 | Any language | A loadable extension (`.so`/`.dylib`) registering the VFS; apps change only the connection string (`?vfs=qrdb`) or `SQLITE_VFS` default. |
 | 3 | Unmodified binaries | `LD_PRELOAD` shim or a LiteFS-style FUSE mount. Zero application changes. |
 
@@ -154,7 +171,38 @@ Tier 1 is the natural first milestone; tiers 2–3 reuse its core.
 ## Component placement
 
 - A new package implementing the page store against the service layer,
-  plus a thin engine binding per tier.
+  plus a thin engine binding per tier. The page store core exists
+  in `pkg/sqlitevfs` (keyspace, meta record, snapshot reads, one-batch
+  commit on the local MVCC store), with the staged commit and publish for
+  oversized transactions (Q2), the meta generation check (Q4), and the
+  serialized writer lock with the meta change counter and the sweep of
+  stages a crashed writer left (Q3), and the server-side prefix-move publish
+  op (`OpMVCCMovePrefix` behind the `prefix-move` cluster feature), with a
+  service-backed Backend (`ServiceBackend`) that commits through the
+  transaction service and publishes through that op (an optimistic
+  commit's read set travels as the commit's compares, or as the prefix
+  move's compares that the engine checks at apply, atomically with the
+  move), and the writer lock
+  over the server's lock service (`NewLockServiceWriter`), and a commit past
+  the tenant's storage quota failing with `ErrFull`, a `Backend` that takes
+  the caller's context on every call, a staged publish refused at apply when
+  its database was dropped meanwhile (the drop-fence guard), and the
+  creation gate `sqlitevfs.Admit`: a new database needs the `sqlite-vfs`
+  entitlement and a free slot under the tenant's SQLite-database count cap
+  (a soft bound), and an existing one opens with neither. The gate and its
+  admin surface (the entitlement and the cap on every transport, the CLI and
+  config defaults) are built. The tier 1 engine binding
+  (`pkg/sqlitevfs/moderncvfs` on `modernc.org/sqlite`, see
+  [usage.md](usage.md)) is built, and so is the Q4 restore hook: every
+  scope's MVCC service in `pkg/server` is wrapped so a restore to a
+  revision that changed a key under `sqlite/<db>/` restores that database
+  through its page store (`Store.RestoreToRevision`) in one commit that
+  carries the generation bump. The server calls the gate on its write path:
+  every scope's transaction service and prefix move admit the write that
+  puts a database's meta record while none is live, and count each create
+  and drop in the tenant's `sqlite_databases` usage. The Store stays in the
+  application; the client half of owner item o1 (a Store over an SDK
+  client, in [../plans/926.md](../plans/926.md)) is not built.
 - If any tier requires CGo (`mattn`, the loadable extension), that binding
   lives in its **own Go module**: CGo must not enter the root module's
   dependency graph. The pure-Go tier via `modernc.org/sqlite` avoids CGo
@@ -162,12 +210,14 @@ Tier 1 is the natural first milestone; tiers 2–3 reuse its core.
 - The SDK transports and the batch and write-mode plumbing the VFS needs are
   existing SDK surfaces.
 
-## Open questions (blocking a build decision)
+## Decided questions
 
 Each question is answered with options, a recommendation and its reason in
-the proposed decision record
+the decision record
 [../decisions/sqlite-vfs-build.md](../decisions/sqlite-vfs-build.md),
-pending the owner's ruling.
+where the questions are decided by convention under ruling 109, then
+adopted by Tenant Agent ruling 1115 (2026-11-22); owner ruling 1234
+approved the SQLite engine dependency (`modernc.org/sqlite`).
 
 1. **WAL-mode support** — advertise batch-atomic and force rollback-journal
    semantics (simpler), or replicate WAL frames dqlite-style (harder,
@@ -181,10 +231,17 @@ pending the owner's ruling.
    [Q3](../decisions/sqlite-vfs-build.md#q3-multi-writer-default-and-how-sqlite_busy-surfaces).
 4. **Backup/restore interplay** — the page namespace must participate in
    qrdb's existing backup, PITR and tenant-barrier machinery; encryption
-   comes free via the barrier, but restore semantics need definition. See
+   comes free via the barrier. Decided A: a restore to a revision bumps the
+   generation of each database it touched, in the same commit that restores
+   the database's pages, built as the restore hook in `pkg/server` (see
+   [usage.md](usage.md#restore)). See
    [Q4](../decisions/sqlite-vfs-build.md#q4-backup-restore-and-pitr-interplay).
 5. **Quota/entitlement accounting** — pages are opaque to the entity/SQL
-   planes; per-tenant quotas need to count the namespace. See
+   planes; per-tenant quotas need to count the namespace. Creation is gated
+   by `sqlitevfs.Admit` (entitlement and count cap), not yet called by the
+   server. An operator sets both on any transport with
+   `qrdb tenant set-entitlement --allow-sqlite-vfs` and
+   `qrdb tenant update-quotas --max-sqlite-databases`. See
    [Q5](../decisions/sqlite-vfs-build.md#q5-quota-and-entitlement-accounting).
 
 ## Non-goals

@@ -93,7 +93,7 @@ const (
 	// value) and advances the training generation. Gated as
 	// OpVectorMergeMetadata is. The vector range [70,79] is full, so it takes
 	// the next free opcode. Payload: as OpVectorIndexReconfigure.
-	OpVectorIndexPatch byte = 83
+	OpVectorIndexPatch byte = 84
 )
 
 // VectorNamespaceCreateParams is the decoded payload of OpVectorNamespaceCreate.

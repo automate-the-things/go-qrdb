@@ -1631,6 +1631,7 @@ func New(cfg *config.Config, kvSvc service.KVServicer, adminSvc service.AdminSer
 	s.wireTenantStatusAudit()
 	s.wireReclaimStoreResolver()
 	s.wireCompactionPolicies()
+	s.wireSQLiteDropRelease()
 	s.wireProvisioningAuthorization()
 	s.wireRoleGrantGuard()
 	s.wireTenantReplicaHosts()
@@ -1660,6 +1661,27 @@ func (s *Server) wireTenantReplicaHosts() {
 // database_defaults (provisioningDefaults), so a create that leaves its
 // backend out is checked as the backend it will get. Without authentication
 // there is no entry check to add to, and the service is left as it is.
+// wireSQLiteDropRelease installs on the database service the drop hook that
+// gives back the sqlite_databases slots of a dropped database (row #926). It
+// runs before the provisioning wrapper hides the service's setter, and is a
+// no-op without a database registry or a tenant service.
+func (s *Server) wireSQLiteDropRelease() {
+	if s.opts.dbRegistry == nil {
+		return
+	}
+	db, ok := s.opts.databaseSvc.(interface {
+		SetDropHook(service.DatabaseDropHook)
+	})
+	if !ok {
+		return
+	}
+	reg := newRESTRegistry(s.opts.dbRegistry, s.opts.barrierRegistry, tenantid.System, s.restRegistryOptions()...)
+	if reg.sqliteAdm == nil {
+		return
+	}
+	db.SetDropHook(sqliteDropRelease{adm: reg.sqliteAdm, mvcc: reg.MVCCService})
+}
+
 func (s *Server) wireProvisioningAuthorization() {
 	if s.opts.databaseSvc == nil || s.opts.authMW == nil {
 		return
