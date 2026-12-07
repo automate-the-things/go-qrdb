@@ -61,8 +61,16 @@ func ragFakeEmbeddingServer(t *testing.T) *httptest.Server {
 
 // configureRAGNode turns on REST and the embedding provider and declares the
 // two databases the A/B test scopes to.
+//
+// The node runs with auth off, so every RAG call acts for the system
+// tenant. A FIPS-140 build raises the cluster isolation floor to strict,
+// where a system-tenant vector namespace create is refused
+// (TenantRequiredError); this test is of the database scope, not of the
+// floor, so it runs as a non-FIPS build would (withoutFIPSFloor), under
+// the FIPS 140-3 CI leg as elsewhere.
 func configureRAGNode(t *testing.T, cfg *qrdbconfig.Config) {
 	t.Helper()
+	withoutFIPSFloor(t)
 	emb := ragFakeEmbeddingServer(t)
 	cfg.Embedding = qrdbconfig.EmbeddingConfig{
 		DefaultProvider: "fake",
