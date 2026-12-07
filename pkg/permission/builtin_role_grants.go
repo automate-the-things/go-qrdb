@@ -694,4 +694,30 @@ func init() {
 	registerOperatorGrants()
 	registerUserGrants()
 	registerAuditorGrants()
+	registerTenantAgentGrants()
+}
+
+// registerTenantAgentGrants registers the tenant-agent role's grant set
+// (row #1877, slice 1): read the tenant's users, roles, permissions and
+// audit, and read and write its data. Every member is held by the built-in
+// Admin or Operator, and none is cross-scope, tenant-only, seal, barrier,
+// cluster, volume-pool, tenant, ceremony or key permission.
+//
+// The set holds no role-write permission: roles:assign and roles:unassign
+// wait on the owner's answers on what the agent may assign and unassign
+// (docs/plans/1877.md, slice 3), and roles:create/update/delete are never
+// granted. Further data families wait on the owner (slice 4).
+func registerTenantAgentGrants() {
+	RegisterRoleGrant(RoleTenantAgent,
+		// Users, roles, permissions (read)
+		UsersRead, UsersList, RolesRead, RolesList, PermissionsList,
+		// Audit (read)
+		AuditRead, AuditQuery,
+		// Data (read and write)
+		KVPut, KVGet, KVDelete, KVList, KVExists, KVRange,
+		MVCCGetRevision, MVCCGetAtRevision, MVCCRange, MVCCCurrentRevision,
+		TransactionExecute, BatchExecute,
+		// The database the holder reads and writes
+		DatabasesRead, DatabasesList,
+	)
 }
