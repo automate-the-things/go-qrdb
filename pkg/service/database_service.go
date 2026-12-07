@@ -873,7 +873,14 @@ type DatabaseService struct {
 	// logReclaimer deletes a dropped database's verifiable logs; nil
 	// without the verifiable-log service.
 	logReclaimer LogReclaimer
+	dropHook     DatabaseDropHook
 	logger       *slog.Logger
+
+	// dropReleases holds, per tenant database, the release the first fenced
+	// count of a drop settled, until a drop of that incarnation succeeds
+	// and runs it once (see holdDropRelease); guarded by dropReleasesMu.
+	dropReleasesMu sync.Mutex
+	dropReleases   map[dropReleaseName]heldDropRelease
 
 	// scaleLeaderWaitTimeout/scaleLeaderWaitInterval bound
 	// waitForShardLeaderKnown, called by scaleUp/scaleDown before issuing a
@@ -985,6 +992,122 @@ func (s *DatabaseService) SetLogReclaimer(r LogReclaimer) {
 		return
 	}
 	s.manager.SetLogReclaimer(r)
+}
+
+// DatabaseDropHook releases what a tenant's database holds outside the
+// database's own keyspace when DropForTenant drops it, in two steps.
+// PrepareDrop runs before the drop is fenced, while the database still
+// resolves, and returns the step to run once it is fenced (nil for none).
+// That step runs once no write can land in the database any more -- so what
+// it reads is final -- and before its data is reclaimed, and returns the
+// release to run once the drop has succeeded (nil for none). A drop that
+// fails, or whose outcome is unknown, never runs the release.
+type DatabaseDropHook interface {
+	PrepareDrop(ctx context.Context, tenantID, name string) DropFencedStep
+}
+
+// DropFencedStep is the step a DatabaseDropHook runs once the drop has
+// fenced the database; it returns the release (nil for none).
+type DropFencedStep func(ctx context.Context) func(context.Context)
+
+// SetDropHook installs h on DropForTenant; nil removes it.
+func (s *DatabaseService) SetDropHook(h DatabaseDropHook) {
+	s.dropHook = h
+	if h == nil {
+		s.manager.SetDropFencedHook(nil)
+		return
+	}
+	s.manager.SetDropFencedHook(func(ctx context.Context, _, _ string) {
+		if slot, ok := ctx.Value(dropReleaseKey{}).(*dropRelease); ok && slot.fenced != nil {
+			slot.release = slot.fenced(ctx)
+		}
+	})
+}
+
+// dropReleaseKey carries a DropForTenant's *dropRelease to the manager's
+// DropFencedHook, so each drop runs only its own step.
+type dropReleaseKey struct{}
+
+// dropRelease is one drop's DatabaseDropHook state: the step PrepareDrop
+// returned and the release that step returned.
+type dropRelease struct {
+	fenced  DropFencedStep
+	release func(context.Context)
+}
+
+// dropReleaseName names a tenant's database in DatabaseService.dropReleases.
+type dropReleaseName struct{ tenantID, name string }
+
+// heldDropRelease is the release a drop's fenced step settled for one
+// incarnation of a tenant's database.
+type heldDropRelease struct {
+	incarnation string
+	release     func(context.Context)
+}
+
+// holdDropRelease keeps release, which the fenced step of a failed drop of
+// this incarnation settled, for the drop that succeeds. The fenced step
+// counts what the database holds before its data is reclaimed, so a retry
+// of a drop that failed after the reclamation counts nothing: the release
+// of the first count is the one that stays. While the database stays
+// fenced nothing is created or deleted in it, so no later count of the
+// same incarnation exceeds it; a fence a failed drop rolled back is
+// forgotten instead (forgetDropRelease).
+func (s *DatabaseService) holdDropRelease(tenantID, name, incarnation string, release func(context.Context)) {
+	if release == nil {
+		return
+	}
+	key := dropReleaseName{tenantID: tenantID, name: name}
+	s.dropReleasesMu.Lock()
+	defer s.dropReleasesMu.Unlock()
+	if held, ok := s.dropReleases[key]; ok && held.incarnation == incarnation {
+		return
+	}
+	if s.dropReleases == nil {
+		s.dropReleases = make(map[dropReleaseName]heldDropRelease)
+	}
+	s.dropReleases[key] = heldDropRelease{incarnation: incarnation, release: release}
+}
+
+// takeDropRelease removes the release held for tenantID's database name
+// and returns it when it was held for incarnation, so the drop of that
+// incarnation that succeeds runs it, once; nil when none is held.
+func (s *DatabaseService) takeDropRelease(tenantID, name, incarnation string) func(context.Context) {
+	key := dropReleaseName{tenantID: tenantID, name: name}
+	s.dropReleasesMu.Lock()
+	defer s.dropReleasesMu.Unlock()
+	held, ok := s.dropReleases[key]
+	if !ok {
+		return nil
+	}
+	delete(s.dropReleases, key)
+	if held.incarnation != incarnation {
+		return nil
+	}
+	return held.release
+}
+
+// forgetDropRelease drops the release held for tenantID's database name:
+// the database it counted is open again, or its drop finished elsewhere.
+func (s *DatabaseService) forgetDropRelease(tenantID, name string) {
+	s.dropReleasesMu.Lock()
+	defer s.dropReleasesMu.Unlock()
+	delete(s.dropReleases, dropReleaseName{tenantID: tenantID, name: name})
+}
+
+// dropRolledBack reports whether err is a drop that was rolled back
+// completely: the database is open again, and what a fenced step counted
+// in it no longer holds.
+func dropRolledBack(err error) bool {
+	var fenceErr *database.KeyspaceFenceError
+	if errors.As(err, &fenceErr) {
+		return fenceErr.RolledBack
+	}
+	var reclaimErr *database.KeyspaceReclaimError
+	if errors.As(err, &reclaimErr) {
+		return reclaimErr.RolledBack
+	}
+	return false
 }
 
 // checkLogs refuses a drop whose verifiable logs the wired reclaimer could
@@ -2488,6 +2611,18 @@ func (s *DatabaseService) DropForTenant(ctx context.Context, name string) error 
 	if err != nil {
 		return err
 	}
+	// The drop hook resolves what it needs now, counts inside
+	// manager.DropForTenant once the database is fenced, and releases only
+	// after the drop succeeded below. A drop that fails after it counted
+	// holds the release for its retry (holdDropRelease): the retry's count,
+	// taken after the data was reclaimed, finds nothing to give back, so the
+	// tenant's slots would otherwise stay consumed.
+	release := &dropRelease{}
+	if s.dropHook != nil {
+		release.fenced = s.dropHook.PrepareDrop(ctx, tenantID, name)
+	}
+	ctx = context.WithValue(ctx, dropReleaseKey{}, release)
+
 	hadPlacement, owned, err := s.dropRaftPlacement(ctx, tenantID, databaseID)
 	if err != nil {
 		return err
@@ -2497,6 +2632,11 @@ func (s *DatabaseService) DropForTenant(ctx context.Context, name string) error 
 	}
 
 	if err := s.dropResolvedForTenant(ctx, name, knownID, knownIncarnation); err != nil {
+		if dropRolledBack(err) {
+			s.forgetDropRelease(tenantID, name)
+		} else {
+			s.holdDropRelease(tenantID, name, knownIncarnation, release.release)
+		}
 		var notFound *database.NotFoundError
 		var superseded *database.DropSupersededError
 		if hadPlacement && (errors.As(err, &notFound) || errors.As(err, &superseded)) {
@@ -2505,6 +2645,11 @@ func (s *DatabaseService) DropForTenant(ctx context.Context, name string) error 
 				return cerr
 			}
 			if committed {
+				// The local drop finished in an earlier attempt or on
+				// another node, which settled its own count: a release
+				// held here is dropped, an over-count rather than a
+				// second release.
+				s.forgetDropRelease(tenantID, name)
 				return s.finishDropTeardown(ctx, tenantID, name, databaseID)
 			}
 			// Defense in depth: the upfront GetForTenantIgnoringFence check
@@ -2528,6 +2673,15 @@ func (s *DatabaseService) DropForTenant(ctx context.Context, name string) error 
 		if wasDedicatedWAL {
 			_, _ = s.quotaUsage.DecrementQuotaUsage(ctx, tenantID, quota.ResourceDedicatedWALGroups, 1)
 		}
+	}
+	// The release an earlier, failed attempt held counted before the data
+	// was reclaimed, so it wins over this attempt's count; either runs once.
+	settle := release.release
+	if held := s.takeDropRelease(tenantID, name, knownIncarnation); held != nil {
+		settle = held
+	}
+	if settle != nil {
+		settle(ctx)
 	}
 
 	// Phase 4c-1b: remove the database's placement entry so the reconciler

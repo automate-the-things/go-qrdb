@@ -67,6 +67,7 @@ var expectedMethods = []string{
 	"mvcc.Compact",
 	"mvcc.CurrentRevision",
 	"mvcc.RestoreToRevision",
+	"mvcc.MovePrefix",
 
 	// Transaction (1)
 	"tx.Transaction",
@@ -304,6 +305,7 @@ func TestBuildHandlers_RegistersAllMethods(t *testing.T) {
 func TestBuildHandlers_MethodCount(t *testing.T) {
 	srv := newTestServer(&mockKVService{}, &mockAdminService{})
 
+	// 222 = 221 + mvcc.MovePrefix, the atomic prefix move (go-qrdb#926).
 	// 221 = 218 + volumepool.MoveTenant, volumepool.GetMove and
 	// volumepool.CancelMove, the tenant-move verbs (docs/volume-pools/api.md).
 	// 218 = 216 + cluster.IsolationPolicyGet and cluster.IsolationPolicySet, the
@@ -397,7 +399,8 @@ func TestBuildHandlers_MethodCount(t *testing.T) {
 	// + user.ActivatePending (go-qrdb#1765).
 	// 223 = 221 + cluster.IsolationPolicyGet and cluster.IsolationPolicySet
 	// (the 218 = 216 + 2 step above, counted on the strict-isolation row).
-	const wantCount = 223
+	// 224 = 223 + mvcc.MovePrefix (go-qrdb#926).
+	const wantCount = 224
 	if got := len(srv.handlers); got != wantCount {
 		t.Fatalf("handler count = %d, want %d", got, wantCount)
 	}
@@ -489,7 +492,7 @@ func TestBuildHandlers_CategoryCounts(t *testing.T) {
 	expectedCounts := map[string]int{
 		"kv":       8,
 		"admin":    24,
-		"mvcc":     7,
+		"mvcc":     8,
 		"tx":       1,
 		"batch":    5,
 		"lease":    5,

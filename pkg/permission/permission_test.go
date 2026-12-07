@@ -630,7 +630,9 @@ func TestAll_TotalCount(t *testing.T) {
 	// + 4 roles:read:cross, roles:list:cross, users:read:cross,
 	//   users:list:cross, the system admin's cross-tenant IAM reads
 	//   (ScopeCross, #1768) = 434 total.
-	const expectedTotal = 434
+	// + 1 mvcc:move_prefix, the atomic prefix move (ScopeSelf, Operator;
+	//   go-qrdb#926) = 435 total.
+	const expectedTotal = 435
 	all := All()
 	if len(all) != expectedTotal {
 		t.Fatalf("All() count: got %d, want %d", len(all), expectedTotal)
