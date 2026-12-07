@@ -346,6 +346,21 @@ func TestResolveBackend_StorageBackendOverride(t *testing.T) {
 	cfg.Storage.Backend = string(database.BackendMemory)
 	bt, dir, err := resolveBackend(cfg)
 	require.NoError(t, err)
+	assert.Equal(t, database.BackendMemory, bt)
+	assert.Equal(t, "/tmp/test-data", dir)
+}
+
+func TestResolveBackend_DatabasesZeroBackendIgnored(t *testing.T) {
+	// databases[0].backend records that database only: it never picks the
+	// node store. With storage.backend empty the node store is pebble ...
+	cfg := qrdbconfig.DefaultConfig()
+	cfg.Raft.DataDir = "/tmp/test-data"
+	cfg.Storage.Backend = ""
+	cfg.Databases = []qrdbconfig.DatabaseConfig{
+		{Name: "default", Backend: string(database.BackendMemory)},
+	}
+	bt, dir, err := resolveBackend(cfg)
+	require.NoError(t, err)
 	assert.Equal(t, database.BackendPebble, bt)
 	assert.Equal(t, "/tmp/test-data", dir)
 
