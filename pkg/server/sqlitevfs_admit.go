@@ -688,11 +688,13 @@ var _ service.DatabaseDropHook = sqliteDropRelease{}
 // PrepareDrop resolves name's SQLite gate while the database still
 // resolves; the step it returns counts the SQLite databases name holds once
 // the drop has fenced it, and returns the decrement to run once the drop
-// succeeded. A fenced count that fails falls back to the count taken before
-// the fence. A database that cannot be resolved, or read at either point,
-// releases nothing: the count stays an over-count, the soft bound
+// succeeded. A database that cannot be resolved, or whose fenced count
+// fails, releases nothing: the count stays an over-count, the soft bound
 // sqlitevfs.Admit documents, and the drop itself is never refused for it.
-func (d sqliteDropRelease) PrepareDrop(ctx context.Context, tenantID, name string) service.DropFencedStep {
+// No count taken before the fence stands in for a failed fenced count: a
+// meta delete landing between the two has already given its slot back
+// through the gate, and releasing it again would under-count.
+func (d sqliteDropRelease) PrepareDrop(_ context.Context, tenantID, name string) service.DropFencedStep {
 	if d.adm == nil || d.adm.usage == nil || d.mvcc == nil || tenantid.IsSystem(tenantID) {
 		return nil
 	}
@@ -705,23 +707,12 @@ func (d sqliteDropRelease) PrepareDrop(ctx context.Context, tenantID, name strin
 		return nil
 	}
 	usage := d.adm.usage
-	// The count before the fence stands in when the fenced count fails: a
-	// failed read must not strand every slot the database holds. Only a
-	// create or delete racing the fence can make it differ by that one,
-	// the soft bound sqlitevfs.Admit documents.
-	before, beforeErr := sqlitevfs.CountDatabases(ctx, gate.backend)
 	return func(ctx context.Context) func(context.Context) {
 		// The database is fenced: no create or delete of a meta record
 		// lands after this count, so a deletion that already gave its
 		// slot back is not counted again (and none can race it).
 		n, err := sqlitevfs.CountDatabases(ctx, gate.backend)
-		if err != nil {
-			if beforeErr != nil {
-				return nil
-			}
-			n = before
-		}
-		if n == 0 {
+		if err != nil || n == 0 {
 			return nil
 		}
 		return func(ctx context.Context) {
