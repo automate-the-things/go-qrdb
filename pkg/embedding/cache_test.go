@@ -108,6 +108,34 @@ func TestCache_ModelKeyIsolation(t *testing.T) {
 	}
 }
 
+// TestCache_TenantKeyIsolation proves an entry one tenant stored never
+// answers another tenant's lookup for the same model and text (#2014,
+// ruling 1350): a shared entry would be a cross-tenant oracle.
+func TestCache_TenantKeyIsolation(t *testing.T) {
+	c := mustCache(t, 10)
+	c.Put("tenant-a", "m", "secret text", []float32{1.0})
+
+	if _, ok := c.Get("tenant-b", "m", "secret text"); ok {
+		t.Fatal("tenant-b read an entry tenant-a stored")
+	}
+	if cacheKey("tenant-a", "m", "secret text") == cacheKey("tenant-b", "m", "secret text") {
+		t.Fatal("two tenants share one cache key")
+	}
+
+	c.Put("tenant-b", "m", "secret text", []float32{2.0})
+	a, ok := c.Get("tenant-a", "m", "secret text")
+	if !ok || a[0] != 1.0 {
+		t.Errorf("tenant-a entry = %v, %v; want [1], true", a, ok)
+	}
+	b, ok := c.Get("tenant-b", "m", "secret text")
+	if !ok || b[0] != 2.0 {
+		t.Errorf("tenant-b entry = %v, %v; want [2], true", b, ok)
+	}
+	if got := c.Stats().Size; got != 2 {
+		t.Errorf("Size = %d, want 2 (one entry per tenant)", got)
+	}
+}
+
 func TestCache_Update_ExistingEntry(t *testing.T) {
 	c := mustCache(t, 10)
 	c.Put("tenant-a", "m", "k", []float32{1.0})
