@@ -19,6 +19,8 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -71,6 +73,28 @@ func (s *Secret) UnmarshalJSON(data []byte) error {
 
 // Wipe zeroes the secret's bytes in place.
 func (s Secret) Wipe() { clear(s) }
+
+// secretRedacted is what fmt prints for every Secret: nil, empty, live
+// or wiped, under every verb, flag, width and precision (#1809).
+const secretRedacted = "transport.Secret(redacted)"
+
+var (
+	_ fmt.Stringer   = Secret(nil)
+	_ fmt.GoStringer = Secret(nil)
+	_ fmt.Formatter  = Secret(nil)
+)
+
+// String returns the redaction marker, never the PIN.
+func (s Secret) String() string { return secretRedacted }
+
+// GoString returns the redaction marker, never the PIN, for %#v.
+func (s Secret) GoString() string { return secretRedacted }
+
+// Format writes the redaction marker for every verb and ignores flags,
+// width and precision, so %x, %d and %q cannot print the PIN bytes.
+func (s Secret) Format(f fmt.State, _ rune) {
+	_, _ = io.WriteString(f, secretRedacted)
+}
 
 // soPINKey is the context key WithSOPIN binds under.
 type soPINKey struct{}
