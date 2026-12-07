@@ -67,18 +67,6 @@ describe('WailsClient database settings updates', () => {
         expect(spy).toHaveBeenCalledWith('shop', { barrier });
     });
 
-<<<<<<< HEAD
-=======
-    it('wraps the connection config in the UpdateDatabaseConnectionRequest envelope', async () => {
-        const spy = installBinding('UpdateConnection');
-        const connection = { transport: 'grpc', address: 'db.example.com:63000' };
-
-        await new WailsClient().database.updateConnection('shop', connection);
-
-        expect(spy).toHaveBeenCalledTimes(1);
-        expect(spy).toHaveBeenCalledWith('shop', { connection });
-    });
-
     it('sends the etcd listener as the UpdateDatabaseEtcdRequest', async () => {
         const spy = installBinding('UpdateEtcd');
 
@@ -97,7 +85,6 @@ describe('WailsClient database settings updates', () => {
         expect(spy).toHaveBeenCalledWith('shop', etcd);
     });
 
->>>>>>> origin/main
     it('propagates a refusal from the binding', async () => {
         const spy = vi.fn<BindingFn>(async () => {
             throw new Error('raft: invalid config');

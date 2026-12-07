@@ -135,8 +135,6 @@
       <StepDatabaseStorage onNext={handleNext} onBack={handleBack} />
     {:else if dbWizardStore.currentStep === "raft"}
       <StepDatabaseRaft onNext={handleNext} onBack={handleBack} />
-    {:else if dbWizardStore.currentStep === "connection"}
-      <StepDatabaseConnection onNext={handleNext} onBack={handleBack} />
     {:else if dbWizardStore.currentStep === "sql"}
       <StepDatabaseSQL onNext={handleNext} onBack={handleBack} />
     {:else if dbWizardStore.currentStep === "barrier"}
@@ -156,53 +154,5 @@
         </p>
       </div>
     {/if}
-<<<<<<< HEAD
-
-    <!-- Step content -->
-    <div class="card bg-base-100 shadow-xl">
-      <div class="card-body">
-        {#if dbWizardStore.currentStep === "name"}
-          <StepDatabaseName onNext={handleNext} onCancel={handleCancel} />
-        {:else if dbWizardStore.currentStep === "storage"}
-          <StepDatabaseStorage onNext={handleNext} onBack={handleBack} />
-        {:else if dbWizardStore.currentStep === "raft"}
-          <StepDatabaseRaft onNext={handleNext} onBack={handleBack} />
-        {:else if dbWizardStore.currentStep === "sql"}
-          <StepDatabaseSQL onNext={handleNext} onBack={handleBack} />
-        {:else if dbWizardStore.currentStep === "barrier"}
-          <StepDatabaseBarrier onNext={handleNext} onBack={handleBack} />
-        {:else if dbWizardStore.currentStep === "summary"}
-          <StepDatabaseSummary onNext={handleNext} onBack={handleBack} />
-        {:else if dbWizardStore.currentStep === "creating"}
-          <StepDatabaseCreating {client} onComplete={handleCreatingComplete} />
-        {:else if dbWizardStore.currentStep === "holders"}
-          <StepDatabaseHolders {client} onDone={handleHoldersDone} onLeave={handleHoldersLeave} />
-        {:else if dbWizardStore.currentStep === "complete"}
-          <div class="flex flex-col items-center gap-4 py-8">
-            <svg
-              xmlns="http://www.w3.org/2000/svg"
-              class="h-16 w-16 text-success"
-              fill="none"
-              viewBox="0 0 24 24"
-              stroke="currentColor"
-            >
-              <path
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                stroke-width="2"
-                d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"
-              />
-            </svg>
-            <h2 class="text-2xl font-bold">Database Created</h2>
-            <p class="text-base-content/70">
-              Your database <span class="font-mono font-semibold">{dbWizardStore.name}</span> is ready.
-            </p>
-          </div>
-        {/if}
-      </div>
-    </div>
-  </div>
-=======
   </section>
->>>>>>> origin/main
 </div>

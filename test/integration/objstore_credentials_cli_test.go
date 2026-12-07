@@ -53,10 +53,6 @@ func writeObjstoreModeConfig(t *testing.T, objstore string) string {
 	t.Helper()
 	dir := t.TempDir()
 	body := fmt.Sprintf("seal:\n  enabled: true\n  strategy: passphrase\n"+
-<<<<<<< HEAD
-=======
-		"databases:\n  - name: \"default\"\n    backend: \"objstore\"\n"+
->>>>>>> origin/main
 		"storage:\n  backend: \"objstore\"\n  objstore:\n    provider: local\n    settings:\n      path: %q\n%s",
 		filepath.Join(dir, "bucket"), objstore)
 	path := filepath.Join(dir, "qrdb.yaml")
@@ -168,17 +164,12 @@ type standaloneBackendSwitchNode struct {
 // objstoreYAML is appended verbatim.
 func writeStandaloneBackendConfig(t *testing.T, path, backend, objstoreYAML string) {
 	t.Helper()
-<<<<<<< HEAD
 	// storage.backend picks the standalone node store (a databases entry's
 	// backend records that database only); an objstoreYAML that opens with
 	// its own storage section continues this one, as YAML refuses a
 	// repeated top-level key.
 	body := fmt.Sprintf("seal:\n  enabled: true\n  strategy: passphrase\n"+
 		"storage:\n  backend: %q\n%s", backend, strings.TrimPrefix(objstoreYAML, "storage:\n"))
-=======
-	body := withStorageBackend(backend, fmt.Sprintf("seal:\n  enabled: true\n  strategy: passphrase\n"+
-		"databases:\n  - name: \"default\"\n    backend: %q\n%s", backend, objstoreYAML))
->>>>>>> origin/main
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)
 	}

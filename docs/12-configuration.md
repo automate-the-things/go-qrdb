@@ -562,11 +562,7 @@ never picks the node store.
 
 | Field            | Type  | Default  | Required | Description                                       |
 |------------------|-------|----------|----------|---------------------------------------------------|
-<<<<<<< HEAD
-| `backend`        | string | `pebble` | no       | Engine of the control-plane store and the standalone node store |
-=======
-| `backend`        | string | `pebble` | no       | The standalone node store's engine; the only setting that selects it (no `databases[]` entry does) |
->>>>>>> origin/main
+| `backend`        | string | `pebble` | no       | Engine of the control-plane store and the standalone node store; the only setting that selects the node store (no `databases[]` entry does) |
 | `cache_size`     | int64  | `0`      | no       | PebbleDB block cache size in bytes                |
 | `wal_dir`        | string | `""`     | no       | Separate directory for the PebbleDB WAL           |
 | `max_open_files` | int    | `0`      | no       | Maximum number of open files for PebbleDB         |

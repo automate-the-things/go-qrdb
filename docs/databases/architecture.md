@@ -136,13 +136,6 @@ Supporting facts:
 - `restServiceRegistry.resolve` (`pkg/server/rest_registry.go`) routes every
   other database to the shared default service set under the composite
   `<tenant>/<db>/` prefix, regardless of the database's recorded backend.
-<<<<<<< HEAD
-- In standalone mode the whole node's data plane is one local store whose
-  backend is taken from **`storage.backend`** (pebble when empty; `cmd/qrdbd`
-  start path, `sdk/go/node.resolveBackend`). A `databases[]` entry's
-  `backend`, `databases[0].backend` included, records that database's backend
-  only and never picks the node store.
-=======
 - In standalone mode the node store is one local store whose backend is
   **`storage.backend`** (`pebble` when empty); no `databases[]` entry selects
   it (`cmd/qrdbd` start path, `sdk/go/node.resolveBackend`). A `databases[]`
@@ -154,7 +147,6 @@ Supporting facts:
   `lifecycle.StoreBackendMismatchError` and leaves that store as it was. A
   `memory` node refuses over a persistent store too. The way out is to set
   `storage.backend` to the backend the directory holds.
->>>>>>> origin/main
 - SQL `CREATE DATABASE` (`pkg/sql/provider`) and the daemon's `--sql-database`
   auto-provisioning name no backend: both create through the node's
   `database_defaults`, recording its backend, else the run mode's default

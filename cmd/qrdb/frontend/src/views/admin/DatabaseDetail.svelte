@@ -174,19 +174,11 @@
 
     <DatabaseSettingsForms
       {client}
-<<<<<<< HEAD
-      database={existingDb}
-      sections={["sql", "compaction", "raft", "barrier"]}
-      onUpdated={(db) => {
-        existingDb = db;
-        updateDatabase(db);
-=======
       database={db}
-      sections={["sql", "compaction", "raft", "barrier", "connection"]}
+      sections={["sql", "compaction", "raft", "barrier"]}
       onUpdated={(next) => {
         db = next;
         updateDatabase(next);
->>>>>>> origin/main
       }}
     />
 
