@@ -261,6 +261,59 @@ func TestReconcileBuiltInRoles_SeedsMissingBuiltIns(t *testing.T) {
 	}
 }
 
+// TestReconcileBuiltInRoles_SeedsTenantAgentInTenantsOnly: a tenant seeded
+// with the five FIPS roles before tenant-agent existed gains it from the
+// reconcile; the system tenant gets none (row #1877).
+func TestReconcileBuiltInRoles_SeedsTenantAgentInTenantsOnly(t *testing.T) {
+	ctx := context.Background()
+	svc := newTestStore(t)
+	const tenantID = "legacy"
+
+	for _, r := range BuiltInRoles(tenantID) {
+		if r.Name == RoleNameTenantAgent {
+			continue
+		}
+		if _, err := svc.CreateRole(ctx, &CreateRoleRequest{
+			ID: r.ID, Name: r.Name, TenantID: r.TenantID, Permissions: r.Permissions,
+		}); err != nil {
+			t.Fatalf("seed %s: %v", r.Name, err)
+		}
+	}
+	if _, err := svc.GetRoleByName(ctx, tenantID, RoleNameTenantAgent); err == nil {
+		t.Fatal("tenant-agent present before the reconcile")
+	}
+
+	report, err := svc.ReconcileBuiltInRoles(ctx, tenantID)
+	if err != nil {
+		t.Fatalf("ReconcileBuiltInRoles(%s): %v", tenantID, err)
+	}
+	got := resultFor(report, RoleNameTenantAgent)
+	if got == nil || !got.Created {
+		t.Fatalf("reconcile result for tenant-agent = %+v, want Created", got)
+	}
+	stored, err := svc.GetRoleByName(ctx, tenantID, RoleNameTenantAgent)
+	if err != nil {
+		t.Fatalf("GetRoleByName(tenant-agent): %v", err)
+	}
+	if !stored.System || stored.ID != SystemRoleID(tenantID, RoleNameTenantAgent) {
+		t.Errorf("tenant-agent stored as %+v, want System with its canonical id", stored)
+	}
+	if !permissionSetsEqual(stored.Permissions, permission.RolePermissions(permission.RoleTenantAgent)) {
+		t.Errorf("tenant-agent permissions = %v, want the canonical set", stored.Permissions)
+	}
+
+	sysReport, err := svc.ReconcileBuiltInRoles(ctx, tenantid.System)
+	if err != nil {
+		t.Fatalf("ReconcileBuiltInRoles(system): %v", err)
+	}
+	if r := resultFor(sysReport, RoleNameTenantAgent); r != nil {
+		t.Errorf("system tenant reconcile touched tenant-agent: %+v", r)
+	}
+	if _, err := svc.GetRoleByName(ctx, tenantid.System, RoleNameTenantAgent); err == nil {
+		t.Error("the system tenant holds a tenant-agent role after the reconcile")
+	}
+}
+
 // TestReconcileBuiltInRoles_ConcurrentCallersConverge covers seedMissingRole's
 // idempotent-collision handling directly: two goroutines calling
 // ReconcileBuiltInRoles for the SAME fresh tenant concurrently both read the

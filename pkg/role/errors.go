@@ -46,6 +46,23 @@ func (e *NotAssignableError) Error() string {
 	return "role: " + e.RoleID + " is not assignable within tenant " + e.TenantID
 }
 
+// TenantAgentScopeError is returned when an assignment names the
+// tenant-agent role of the system tenant (row #1877). The tenant-agent role
+// is assignable only within a non-system tenant: the system tenant has no
+// such role, and its would-be deterministic id is refused before it is
+// resolved, whoever the caller and whichever tenant the assignee. A
+// cross-tenant assignment of a tenant's own tenant-agent role stays a
+// *NotAssignableError.
+type TenantAgentScopeError struct {
+	RoleID   string
+	TenantID string
+}
+
+// Error returns a human-readable description of the refusal.
+func (e *TenantAgentScopeError) Error() string {
+	return "role: " + e.RoleID + ": the tenant-agent role is assignable only within a non-system tenant (tenant " + e.TenantID + ")"
+}
+
 // GrantExceedsHolderError is returned when a principal creates or updates a
 // role carrying, or assigns a role granting, a permission the principal does
 // not itself hold in the target tenant (go-qrdb#1278). A grantor may grant
