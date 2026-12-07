@@ -792,6 +792,12 @@ let authFactorSetVersion = 0;
       3: "RANGE",
     };
 
+    // The store revision of the last batch that wrote, as the server keeps
+    // it: a batch with a PUT or DELETE commits at the next revision, a
+    // read-only batch answers 0 (pkg/service BatchService.Execute). It
+    // starts at 100 so a test can tell it apart from a count of ops.
+    let batchRevision = 100;
+
     // Mock Wails runtime for event bus (used by WatchClient)
     w.runtime = {
       EventsOnMultiple: (_eventName: string, _callback: unknown, _maxCallbacks: number) => {
@@ -1773,6 +1779,7 @@ let authFactorSetVersion = 0;
           Execute: async (database: string, ops: { type: number | string; key: string; value?: string }[]) => {
             maybeReject("BatchBinding.Execute");
             useDatabase(database);
+            let writes = false;
             const responses = ops.map((op: { type: number | string; key: string; value?: string }) => {
               // Handle both numeric (from SDK) and string op types
               const typeStr = typeof op.type === "number"
@@ -1780,6 +1787,7 @@ let authFactorSetVersion = 0;
                 : String(op.type).toUpperCase();
               switch (typeStr) {
                 case "PUT":
+                  writes = true;
                   kvStore.set(op.key, op.value ?? "");
                   return { key: op.key, value: "" };
                 case "GET": {
@@ -1787,13 +1795,16 @@ let authFactorSetVersion = 0;
                   return { key: op.key, value: val ?? "" };
                 }
                 case "DELETE":
+                  writes = true;
                   kvStore.delete(op.key);
                   return { key: op.key, value: "" };
                 default:
                   return { key: op.key, value: "" };
               }
             });
-            return { responses };
+            if (!writes) return { responses, revision: 0 };
+            batchRevision += 1;
+            return { responses, revision: batchRevision };
           },
           ImportFile: async (_database: string, _filePath: string, _opts: unknown) => {
             maybeReject("BatchBinding.ImportFile");
