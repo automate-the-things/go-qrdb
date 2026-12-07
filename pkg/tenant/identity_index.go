@@ -338,6 +338,15 @@ type kvIdentityIndex struct {
 	// torn down, or an undone create. Record refuses a claim for such a
 	// tenant (go-qrdb#1786). See Record for why the check follows the write.
 	live tombstoneLookup
+	// noTenantEntries is set on a resolver-backed index whose resolver is
+	// not a HomeLocator. Such an index cannot tell a tenant homed in the
+	// shared store from one routed to a store of its own, so it writes no
+	// per-tenant entry at all: an entry naming a tenant whose records live
+	// elsewhere would put that tenant into the shared store, which is what
+	// routing it to its own store keeps out (go-qrdb#1787). The resolver
+	// NewStoreResolver returns is a HomeLocator, so production teardown
+	// always has entries to remove claims by.
+	noTenantEntries bool
 	// afterClaim is a test seam: it runs between Record's claim write and its
 	// liveness check, so a test can land a DeleteTenant in that window.
 	afterClaim func()
@@ -385,8 +394,9 @@ func NewResolvedIdentityIndex(resolver StoreResolver) (IdentityIndex, error) {
 		store: func(ctx context.Context) (kvstore.KVStore, error) {
 			return resolver.Resolve(ctx, tenantid.System)
 		},
-		home: home,
-		live: live,
+		home:            home,
+		live:            live,
+		noTenantEntries: home == nil,
 	}, nil
 }
 
@@ -427,6 +437,50 @@ func identityTenantEntryKey(tenantID string, kind IdentityKind, id string) strin
 // entry: every tenant but the system tenant, which is never torn down.
 func takesTenantEntry(tenantID string) bool {
 	return !tenantid.IsSystem(tenantID)
+}
+
+// errTenantEntryContended reports that putTenantEntry lost every attempt to
+// a concurrent writer of the same entry.
+var errTenantEntryContended = errors.New("tenant: per-tenant identity entry contended")
+
+// putTenantEntry sets entry to token with the store's conditional writes
+// only: PutIfAbsent when the entry is absent, else CompareAndSwap over the
+// value just read (an orphan a stopped create left). Like the claim, the
+// entry is never written by an unconditional Put, so every write of it is
+// decided against replicated state.
+func putTenantEntry(ctx context.Context, store kvstore.AtomicKVStore, entry, token string) error {
+	for attempt := 0; attempt < 3; attempt++ {
+		stored, err := store.PutIfAbsent(ctx, entry, []byte(token))
+		if err != nil {
+			return err
+		}
+		if stored {
+			return nil
+		}
+		current, gerr := store.Get(ctx, entry)
+		if gerr != nil {
+			return gerr
+		}
+		if len(current) == 0 {
+			continue // released between the two calls; claim it afresh
+		}
+		swapped, serr := store.CompareAndSwap(ctx, entry, current, []byte(token))
+		if serr != nil {
+			return serr
+		}
+		if swapped {
+			return nil
+		}
+	}
+	return errTenantEntryContended
+}
+
+// writesTenantEntry reports whether this index writes a per-tenant entry
+// for a claim of tenantID: takesTenantEntry, and the index knows the
+// tenant's records live in the store the claim is written to (see
+// noTenantEntries).
+func (i *kvIdentityIndex) writesTenantEntry(tenantID string) bool {
+	return !i.noTenantEntries && takesTenantEntry(tenantID)
 }
 
 // Record implements IdentityIndex.
@@ -495,9 +549,9 @@ func (i *kvIdentityIndex) Record(ctx context.Context, kind IdentityKind, id, ten
 	// create of the same id in the same tenant may hold the claim it names,
 	// so it is not this call's to remove.
 	entry := ""
-	if takesTenantEntry(tenantID) {
+	if i.writesTenantEntry(tenantID) {
 		entry = identityTenantEntryKey(tenantID, kind, id)
-		if perr := store.Put(ctx, entry, []byte(token)); perr != nil {
+		if perr := putTenantEntry(ctx, atomicStore, entry, token); perr != nil {
 			return "", &IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: perr}
 		}
 	}
@@ -685,7 +739,7 @@ func (i *kvIdentityIndex) PrepareClaim(kind IdentityKind, id, tenantID string) (
 		return nil, "", &IdentityIndexError{Op: "prepare_claim", Kind: kind, ID: id, Err: err}
 	}
 	writes := []kvstore.KV{{Key: identityIndexKey(kind, id), Value: []byte(token)}}
-	if takesTenantEntry(tenantID) {
+	if i.writesTenantEntry(tenantID) {
 		writes = append(writes, kvstore.KV{Key: identityTenantEntryKey(tenantID, kind, id), Value: []byte(token)})
 	}
 	return writes, token, nil

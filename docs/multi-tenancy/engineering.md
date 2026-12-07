@@ -559,7 +559,10 @@ delete lists what is left and finishes it. `Record` writes the entry before the
 claim and reads the tombstone after both, so a create racing the teardown is
 either refused (and removes its own claim and entry) or listed by it. The
 system tenant, which is never deleted, and an isolated tenant, which takes no
-claim, write no entry. There is no backfill: claims written before the entry
+claim, write no entry. Nor does an index built over a resolver that is not a
+`HomeLocator`: it cannot tell a tenant homed in the shared store from one routed
+to a store of its own, and an entry for the latter would put that tenant into
+the shared store. `NewStoreResolver` is a `HomeLocator`. There is no backfill: claims written before the entry
 existed have none, so a store must be created at or after this change. A
 failed release is a `*TeardownError` wrapping
 `*tenant.IdentityReleaseError`, and the `tenant_deleted` audit record is written
