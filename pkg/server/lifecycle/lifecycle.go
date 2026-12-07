@@ -1499,6 +1499,7 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	if err != nil {
 		return nil, &DatabaseCatalogError{Err: err}
 	}
+	catalog.SetGenerationGate(DatabaseGenerationRequired(infra.Host))
 	if err := openDatabaseCatalog(ctx, infra.Host, dbManager, catalog); err != nil {
 		return nil, err
 	}
