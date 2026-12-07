@@ -66,6 +66,14 @@ var retryAfterRules = []func(error) (time.Duration, bool){
 		}
 		return 0, false
 	},
+	// A delete whose tenant_deleted delivery another pass still holds.
+	func(err error) (time.Duration, bool) {
+		var e *tenant.TenantDeletedAuditPendingError
+		if errors.As(err, &e) {
+			return e.RetryAfter, true
+		}
+		return 0, false
+	},
 	// The authentication and authorization refusals that name a delay: a
 	// request over the caller's rate limit, a tenant SO PIN lockout.
 	middleware.RetryAfter,

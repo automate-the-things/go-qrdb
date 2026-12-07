@@ -283,7 +283,7 @@ func TestEffectiveCapabilities_UnencryptedAtRest(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			cfg := &Config{Mode: c.mode, Seal: SealConfig{Enabled: c.seal}, Raft: RaftConfig{SMType: c.smType}}
 			if c.backend != "" {
-				cfg.Databases = []DatabaseConfig{{Name: "system", Backend: c.backend}}
+				cfg.Storage.Backend = c.backend
 			}
 			gaps := cfg.EffectiveCapabilities().UnencryptedAtRest
 			if c.want == "" {

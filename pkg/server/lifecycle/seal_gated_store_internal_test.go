@@ -168,6 +168,8 @@ func TestCredentialStoreOnDataPlane_OnlyEncryptingDurableBackends(t *testing.T) 
 		{Infra{Backend: database.BackendObjstore, Encryptor: enc}, false},
 		{Infra{Backend: "", Encryptor: enc}, false},
 		{Infra{Backend: database.BackendPebble}, false},
+		// An opaque factory store proves no durability.
+		{Infra{Backend: database.BackendPebble, Encryptor: enc, StoreBackendUnproven: true}, false},
 		{Infra{Backend: database.BackendRaft, Encryptor: atrest.New(nil)}, false},
 		{Infra{}, false},
 	}
