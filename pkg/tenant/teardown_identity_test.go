@@ -552,7 +552,7 @@ func TestNewIdentityCounter_NilResolver(t *testing.T) {
 	}
 }
 
-func TestReleaseTenantIdentities_SystemAndEmptyAreNoops(t *testing.T) {
+func TestRemoveTenantClaims_SystemAndEmptyAreNoops(t *testing.T) {
 	ctx := context.Background()
 	index, _ := newFaultableIdentityIndex(t)
 	releaser := index.(IdentityReleaser)
@@ -560,9 +560,8 @@ func TestReleaseTenantIdentities_SystemAndEmptyAreNoops(t *testing.T) {
 		t.Fatalf("Record: %v", err)
 	}
 	for _, id := range []string{"", tenantid.System} {
-		removed, err := releaser.ReleaseTenantIdentities(ctx, id)
-		if err != nil || removed != (IdentityRelease{}) {
-			t.Fatalf("release %q = %+v, %v; want nothing", id, removed, err)
+		if err := releaser.RemoveTenantClaims(ctx, id); err != nil {
+			t.Fatalf("remove %q: %v; want nothing", id, err)
 		}
 	}
 	if _, held, _ := index.Lookup(ctx, IdentityUser, "1"); !held {

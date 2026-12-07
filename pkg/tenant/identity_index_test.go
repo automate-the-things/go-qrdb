@@ -609,9 +609,17 @@ func TestIdentityIndex_PrepareClaimMatchesRecordsOwnKey(t *testing.T) {
 	}
 	ctx := context.Background()
 
-	claimKV, token, err := index.PrepareClaim(IdentityRole, "role-1", "acme")
+	prepared, token, err := index.PrepareClaim(IdentityRole, "role-1", "acme")
 	if err != nil {
 		t.Fatalf("PrepareClaim: %v", err)
+	}
+	// The claim, then its per-tenant entry holding the same token.
+	if len(prepared) != 2 {
+		t.Fatalf("PrepareClaim returned %d writes, want the claim and its tenant entry", len(prepared))
+	}
+	claimKV, entryKV := prepared[0], prepared[1]
+	if entryKV.Key != identityTenantEntryKey("acme", IdentityRole, "role-1") || string(entryKV.Value) != token {
+		t.Fatalf("PrepareClaim entry = %q=%q, want the acme entry holding the token", entryKV.Key, entryKV.Value)
 	}
 	if token == "" {
 		t.Fatal("PrepareClaim returned an empty token")
@@ -675,12 +683,16 @@ func TestIdentityIndex_PrepareClaimCanonicalizesSystemTenant(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewIdentityIndex: %v", err)
 	}
-	_, token, err := index.PrepareClaim(IdentityRole, "role-1", "system")
+	prepared, token, err := index.PrepareClaim(IdentityRole, "role-1", "system")
 	if err != nil {
 		t.Fatalf("PrepareClaim: %v", err)
 	}
 	if got := tenantFromClaimToken(token); got != tenantid.System {
 		t.Errorf("tenant encoded in token = %q, want %q", got, tenantid.System)
+	}
+	// The system tenant is never torn down: its claim takes no tenant entry.
+	if len(prepared) != 1 || prepared[0].Key != identityIndexKey(IdentityRole, "role-1") {
+		t.Errorf("PrepareClaim(system) writes = %v, want the claim alone", prepared)
 	}
 }
 
