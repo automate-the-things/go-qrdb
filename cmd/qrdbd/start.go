@@ -284,6 +284,14 @@ type startFlags struct {
 	// backupDestination. See restore.go.
 	restoreBackupID string
 
+	// unsealCredentialsFile is where a --restore-backup-id boot of a
+	// credential-sealed node reads the system barrier's unseal secret
+	// from, "-" for stdin: the boot unseals offline, before any listener
+	// opens, and never through the unseal listener (SPEC row 78, Tenant
+	// ruling 12-07 16:35Z). The secret is the one `qrdb barrier unseal
+	// --passphrase` sends. See offline_unseal.go.
+	unsealCredentialsFile string
+
 	// backupDestination, from the config file's backup.destination block,
 	// names the go-objstore provider the backup repository lives on. It and
 	// backupDir are exclusive (BackupDestinationConflictError). See
@@ -764,6 +772,8 @@ func newStartCmdWithFlags() (*cobra.Command, *startFlags) {
 		"Directory for a durable, file-backed backup repository; exclusive with the config file's backup.destination (object storage). Neither = in-memory only, lost on restart")
 	cmd.Flags().StringVar(&f.restoreBackupID, "restore-backup-id", "",
 		"Perform a one-shot OFFLINE restore of this backup ID into the system shard before serving traffic (requires --backup-dir or backup.destination)")
+	cmd.Flags().StringVar(&f.unsealCredentialsFile, "unseal-credentials-file", "",
+		"File holding the system barrier's unseal passphrase, or - for stdin; required by --restore-backup-id on a sealed node, which unseals offline before any listener opens")
 	cmd.Flags().StringVar(&f.restoreDecryptionKeyRef, "restore-decryption-key-file", "",
 		"Name of the key file, inside --backup-key-dir, that overrides the key reference stored in the restored backup's own envelope (only needed if the backup's own key reference is not usable on this node)")
 	cmd.Flags().BoolVar(&f.allowPlaintextRestore, "allow-plaintext-restore", false,
@@ -1499,7 +1509,10 @@ func runStart(f *startFlags) (err error) {
 	//
 	// Stop is nil-safe and idempotent, so this is safe both when no advertiser
 	// was started and alongside the explicit Stop on the shutdown path.
-	defer bootServers.Stop()
+	//
+	// A closure, because a boot restore starts the advertiser only once the
+	// restore has ended (startAnchorAdvertisement below).
+	defer func() { bootServers.Stop() }()
 
 	// clusterJoin is the member-side CSR-sign (Noise_NK) listener started
 	// below once the cluster CA provider is confirmed persisted, mirroring
@@ -1523,6 +1536,45 @@ func runStart(f *startFlags) (err error) {
 	// in a closure because its final value is not known yet.
 	var memberAnchorAdv *clusterenroll.Advertiser
 	defer func() { memberAnchorAdv.Stop() }()
+
+	// startAnchorAdvertisement starts this node's trust-anchor
+	// advertisement. A boot restore runs it only once the restore has
+	// ended (SPEC row 78, Tenant ruling 12-07 16:35Z): resolveTLS deferred
+	// the first node's own listener (deferAnchorAdvertisement), which
+	// comes up here from the recorded role, and every other member starts
+	// the anchor-only listener as it always has.
+	anchorDeferred := deferAnchorAdvertisement(f)
+	startAnchorAdvertisement := func() error {
+		if anchorDeferred {
+			adv, err := resumeAnchorAdvertiser(f, bundle, slog.Default())
+			if err != nil {
+				return err
+			}
+			bootServers = adv
+			anchorDeferred = false
+		}
+		// Every admitted, unsealed member serves the trust anchor from
+		// here on, not only the node that generated it: once that node
+		// is gone for good, FetchAnchor/Join can still reach any
+		// surviving member. The node that generated the CA already
+		// advertises via bootServers (resolveTLS's first-node path);
+		// every other member -- joined, or restarted from a cached,
+		// non-generating data directory -- starts the identical
+		// listener here, from the same locally-cached certificate
+		// (bundle.CACertPEM) rather than a second copy of the cluster
+		// CA.
+		if bootServers == nil && servesAnchor(bundle) {
+			adv, err := startMemberAnchorAdvertiser(f, bundle.CACertPEM, slog.Default())
+			if err != nil {
+				return err
+			}
+			memberAnchorAdv = adv
+		}
+		if anchorAdvertised != nil {
+			anchorAdvertised()
+		}
+		return nil
+	}
 
 	// Enable TLS certificate hot-reload when certs are file-backed.
 	// The CertReloader watches the data directory for cert changes and
@@ -1882,7 +1934,21 @@ func runStart(f *startFlags) (err error) {
 			// registrations and enclave-held shares from the sealed window
 			// survive into the post-unseal service graph.
 			var sealedWindowNode *lifecycle.Node
-			if sealSub != nil && sealSub.SealBarrier.IsSealed() {
+			// A pending boot restore (standalone's full restore, or raft's
+			// shard restore) unseals offline from --unseal-credentials-file
+			// and never opens the unseal listener: no listener binds before
+			// the restore ends (docs/plans/1777.md F18).
+			restorePending := bootRestore || (f.mode != capabilities.ModeStandalone && f.restoreBackupID != "")
+			if sealSub != nil && sealSub.SealBarrier.IsSealed() && restorePending {
+				sealNode, err := unsealOffline(sigCtx, f, bundle, sealSub, ceremonyCA, carriedCeremony, complianceAudit)
+				if err != nil {
+					return err
+				}
+				if barrierUnsealed != nil {
+					barrierUnsealed()
+				}
+				sealedWindowNode = sealNode
+			} else if sealSub != nil && sealSub.SealBarrier.IsSealed() {
 				sealedCfg, err := buildServerConfig(f)
 				if err != nil {
 					return err
@@ -2314,19 +2380,11 @@ func runStart(f *startFlags) (err error) {
 				}
 			}()
 
-			// Every admitted, unsealed member serves the trust anchor from
-			// here on, not only the node that generated it: once that node
-			// is gone for good, FetchAnchor/Join can still reach any
-			// surviving member. The node that generated the CA already
-			// advertises via bootServers (resolveTLS's first-node path);
-			// every other member -- joined, or restarted from a cached,
-			// non-generating data directory -- starts the identical
-			// listener here, from the same locally-cached certificate
-			// (bundle.CACertPEM) rather than a second copy of the cluster
-			// CA.
-			if bootServers == nil && servesAnchor(bundle) {
-				memberAnchorAdv, err = startMemberAnchorAdvertiser(f, bundle.CACertPEM, slog.Default())
-				if err != nil {
+			// The trust anchor is advertised from here on; a standalone
+			// boot restore advertises it only once its tenant part has
+			// imported, below.
+			if !bootRestore {
+				if err := startAnchorAdvertisement(); err != nil {
 					_ = shutdownNode(nodeCloser)
 					return err
 				}
@@ -2738,6 +2796,10 @@ func runStart(f *startFlags) (err error) {
 				restoreTrail.complete()
 				if bootRestoreDone != nil {
 					bootRestoreDone()
+				}
+				if err := startAnchorAdvertisement(); err != nil {
+					_ = shutdownNode(nodeCloser)
+					return err
 				}
 			}
 			shardPauser.SetTenants(raftBackendReg, tenantHostReg)
@@ -5717,6 +5779,16 @@ var serverServing func()
 // satisfied by the sealed window and never reached full startup at all, while
 // being named for it (go-qrdb#83, #96).
 var barrierUnsealed func()
+
+// sealedWindowOpening is invoked by awaitUnseal just before it serves the
+// sealed-window (unseal) listener, and anchorAdvertised once this node's
+// trust-anchor advertisement has started (startAnchorAdvertisement). Both are
+// nil in production and set only by tests, which order them against a boot
+// restore's own milestones (bootRestoreFault, bootRestoreDone).
+var (
+	sealedWindowOpening func()
+	anchorAdvertised    func()
+)
 
 // volumePoolAttached is invoked once the volume pool has been attached to the
 // barrier registry. It is nil in production and set only by tests.
