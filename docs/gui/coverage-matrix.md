@@ -38,7 +38,10 @@ The UI reaches the backend only through the TypeScript SDK (`@qrdb/sdk`, `sdk/ty
 | KV | `put` (`writeMode` option) | views/user/KVExplorer.svelte (save form "Write mode": sync, wal_durable, batched) | kv-consistency-guarded.spec.ts sdk kv-options-guarded-contract.test.ts |  |
 | KV | `putIfAbsent` | views/user/KVExplorer.svelte (create form "Only if absent") | kv-consistency-guarded.spec.ts sdk kv-options-guarded-contract.test.ts |  |
 | KV | `compareAndSwap` | views/user/KVExplorer.svelte (detail "Compare & swap", Compare and Swap form) | kv-consistency-guarded.spec.ts sdk kv-options-guarded-contract.test.ts |  |
+| Seal | `generateRecoveryKeys` | components/RecoveryKeyPanel.svelte (Seal Manager, Recovery Holders card, unsealed only; share-free result, holders claim with the CLI or desktop app) | dom/barrier-shamir.spec.ts sdk seal-contract.test.ts wails-seal-contract.test.ts | *verified* |
+| Seal | `recoveryStatus` | components/RecoveryKeyPanel.svelte (status line and refresh) | dom/barrier-shamir.spec.ts sdk seal-contract.test.ts wails-seal-contract.test.ts | *verified* |
+| Seal | `deleteRecoveryKeys` | components/RecoveryKeyPanel.svelte (behind a ConfirmModal naming the consequence) | dom/barrier-shamir.spec.ts sdk seal-contract.test.ts wails-seal-contract.test.ts | *verified* |
 
-Rows: 30 operations, 21 *verified*, 7 by name match only (`capabilities`, `getTopology`, `health`, and the four KV rows from #1880), 2 REST only (`approveJoinRequest`, `rejectJoinRequest`: proved by the SDK contract test, since the mocked tier's desktop binding has no join-request call).
+Rows: 33 operations, 24 *verified*, 7 by name match only (`capabilities`, `getTopology`, `health`, and the four KV rows from #1880), 2 REST only (`approveJoinRequest`, `rejectJoinRequest`: proved by the SDK contract test, since the mocked tier's desktop binding has no join-request call).
 
 Operations not in UI: 1 (`database.updateBarrier`: the server refuses barrier changes after creation, so the settings form shows the barrier read-only). In UI without e2e: 0. Displays not in UI: 0. Displays with a partial field gap: 0.
