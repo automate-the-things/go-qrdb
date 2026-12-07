@@ -6,8 +6,11 @@ import "testing"
 // build's wire version both from the unsealed fallback and from a sealed
 // profile, in either run mode.
 func TestWireVersion_GetBeforeAndAfterSeal(t *testing.T) {
-	if WireVersion < 1 {
-		t.Fatalf("WireVersion = %d, want at least 1", WireVersion)
+	// 2: the MCP transaction and batch tools carry key and range_end as
+	// base64 (a breaking MCP JSON change). A further breaking change raises
+	// this pin with the constant.
+	if WireVersion != 2 {
+		t.Fatalf("WireVersion = %d, want 2", WireVersion)
 	}
 	for _, mode := range []string{ModeStandalone, ModeRaft} {
 		t.Run(mode, func(t *testing.T) {
