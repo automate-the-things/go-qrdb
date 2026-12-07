@@ -212,7 +212,8 @@ func (b *DatabaseBinding) Seal(name string) error {
 }
 
 // Unseal unseals one database's barrier with its secret: the passphrase of
-// a passphrase database, or empty for a strategy that takes none.
+// a passphrase database, or empty for a strategy that takes none. The
+// secret is never logged.
 func (b *DatabaseBinding) Unseal(name, secret string) error {
 	b.logger.Debug("Unseal called", "name", name)
 	cl, err := b.conn.loadClient()

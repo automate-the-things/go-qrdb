@@ -13,6 +13,10 @@
   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
   See the License for the specific language governing permissions and
   limitations under the License.
+
+  Verifiable logs: the database's logs, the create sheet (?sheet=create-log)
+  and a sheet per log (?sheet=log-<name>) with its head, append, entries,
+  proofs, signing and body expiry.
 -->
 <script lang="ts">
   import { untrack } from "svelte";
@@ -25,50 +29,77 @@
     VlogSignatureType,
     VlogSignHeadResult,
   } from "@qrdb/sdk";
-  import ConfirmModal from "../../components/ConfirmModal.svelte";
-  import PageHeader from "../../components/PageHeader.svelte";
+  import { Plus, RefreshCw, ScrollText } from "@lucide/svelte";
+  import {
+    Button,
+    ConfirmDialog,
+    EmptyState,
+    Field,
+    Select,
+    Sheet,
+    Table,
+    TextInput,
+    Toggle,
+  } from "../../components/ui/index.ts";
+  import type { Column, Option } from "../../components/ui/index.ts";
+  import { closeSheet, openSheet, routerStore } from "../../lib/router/index.ts";
   import { showToast } from "../../stores/toast.svelte.ts";
 
   let { client }: { client: Client } = $props();
 
-  type KeyChoice = VlogSignatureType | "none";
+  const CREATE_SHEET = "create-log";
+  const LOG_SHEET = "log-";
 
-  // ---------------------------------------------------------------------------
-  // State
-  // ---------------------------------------------------------------------------
+  interface LogRow {
+    readonly name: string;
+  }
 
-  let logs: string[] = $state([]);
-  let selectedLog: string | null = $state(null);
-  let loading: boolean = $state(false);
+  const columns: Column<LogRow>[] = [{ id: "name", label: "Log", sortable: true, mono: true }];
 
-  // Create form
-  let createName: string = $state("");
-  let createOrigin: string = $state("");
-  let createKeyType: KeyChoice = $state("ed25519");
-  let createAllowExpire: boolean = $state(false);
-  let createdKeyVersion: number | null = $state(null);
+  const KEY_TYPES: Option[] = [
+    { value: "ed25519", label: "ed25519" },
+    { value: "ecdsa-p256-sha256", label: "ecdsa-p256-sha256" },
+  ];
+  const CREATE_KEY_TYPES: Option[] = [...KEY_TYPES, { value: "none", label: "None (unsigned)" }];
 
-  // Selected log
+  const textareaClass =
+    "w-full rounded-sm border border-outline bg-basalt p-2 font-mono text-sm text-bone placeholder:text-lichen hover:border-lichen focus-visible:border-verdigris";
+
+  let logs: LogRow[] = $state([]);
+  let loading = $state(false);
+
+  // Create sheet
+  let createName = $state("");
+  let createOrigin = $state("");
+  let createKeyType = $state("ed25519");
+  let createAllowExpire = $state(false);
+  let createBusy = $state(false);
+  /** The key version of the log created last, shown on its sheet. */
+  let created: { log: string; version: number } | null = $state(null);
+
+  // Log sheet
   let head: VlogHead | null = $state(null);
-  let appendText: string = $state("");
-  let getFrom: string = $state("0");
-  let getLimit: string = $state("100");
+  let appendText = $state("");
+  let getFrom = $state("0");
+  let getLimit = $state("100");
   let entries: VlogEntry[] = $state([]);
-  let inclusionIndex: string = $state("0");
-  let inclusionSize: string = $state("1");
+  let inclusionIndex = $state("0");
+  let inclusionSize = $state("1");
   let inclusionProof: VlogInclusionProof | null = $state(null);
-  let consistencySize1: string = $state("1");
-  let consistencySize2: string = $state("1");
+  let consistencySize1 = $state("1");
+  let consistencySize2 = $state("1");
   let consistencyProof: VlogConsistencyProof | null = $state(null);
   let signedHead: VlogSignHeadResult | null = $state(null);
-  let rotateKeyType: VlogSignatureType = $state("ed25519");
+  let rotateKeyType = $state("ed25519");
   let rotatedKeyVersion: number | null = $state(null);
-  let expireCutoff: string = $state("0");
-  let confirmExpire: boolean = $state(false);
+  let expireCutoff = $state("0");
+  let confirmExpire = $state(false);
 
-  // ---------------------------------------------------------------------------
-  // Helpers
-  // ---------------------------------------------------------------------------
+  const createOpen = $derived(routerStore.sheet === CREATE_SHEET);
+  const selectedLog = $derived.by((): string | null => {
+    const s = routerStore.sheet;
+    return s.startsWith(LOG_SHEET) && s.length > LOG_SHEET.length ? s.slice(LOG_SHEET.length) : null;
+  });
 
   function errorText(err: unknown): string {
     return err instanceof Error ? err.message : String(err);
@@ -101,8 +132,7 @@
     }
   }
 
-  function resetSelection(): void {
-    selectedLog = null;
+  function resetLogState(): void {
     head = null;
     entries = [];
     inclusionProof = null;
@@ -112,15 +142,11 @@
     confirmExpire = false;
   }
 
-  // ---------------------------------------------------------------------------
-  // Actions
-  // ---------------------------------------------------------------------------
-
   async function loadLogs(): Promise<void> {
     loading = true;
     try {
       const result = await client.vlog.list();
-      logs = [...result.logs];
+      logs = result.logs.map((name) => ({ name }));
     } catch (err: unknown) {
       showToast("error", errorText(err));
     } finally {
@@ -128,19 +154,13 @@
     }
   }
 
-  async function loadHead(): Promise<void> {
-    if (selectedLog === null) return;
+  async function loadHead(log: string): Promise<void> {
     try {
-      head = await client.vlog.head(selectedLog);
+      const next = await client.vlog.head(log);
+      if (selectedLog === log) head = next;
     } catch (err: unknown) {
       showToast("error", errorText(err));
     }
-  }
-
-  async function selectLog(log: string): Promise<void> {
-    resetSelection();
-    selectedLog = log;
-    await loadHead();
   }
 
   async function handleCreate(): Promise<void> {
@@ -150,94 +170,98 @@
       showToast("warning", "Log name and origin are required.");
       return;
     }
+    createBusy = true;
     try {
+      const keyType = createKeyType as VlogSignatureType | "none";
       const result = await client.vlog.create({
         log,
         origin,
         allowExpireBodies: createAllowExpire,
-        ...(createKeyType !== "none" ? { signingKeyType: createKeyType } : {}),
+        ...(keyType !== "none" ? { signingKeyType: keyType } : {}),
       });
-      createdKeyVersion = result.key?.version ?? null;
-      showToast("success", `Log "${result.log}" created.`);
+      const version = result.key?.version;
+      created = version !== undefined ? { log: result.log, version } : null;
+      showToast(
+        "success",
+        version !== undefined ? `Log "${result.log}" created with key version ${version}.` : `Log "${result.log}" created.`,
+      );
       createName = "";
       createOrigin = "";
+      createAllowExpire = false;
       await loadLogs();
+      openSheet(`${LOG_SHEET}${result.log}`);
     } catch (err: unknown) {
       showToast("error", errorText(err));
+    } finally {
+      createBusy = false;
     }
   }
 
-  async function handleAppend(): Promise<void> {
-    if (selectedLog === null) return;
+  async function handleAppend(log: string): Promise<void> {
     const lines = appendText.split("\n").filter((line) => line !== "");
     if (lines.length === 0) {
       showToast("warning", "Enter at least one entry.");
       return;
     }
     try {
-      const result = await client.vlog.append({ log: selectedLog, entries: lines.map(encodeBody) });
-      showToast("success", `Appended ${result.count} entries from index ${result.firstIndex}`);
+      const result = await client.vlog.append({ log, entries: lines.map(encodeBody) });
+      showToast("success", `Appended ${result.count} entries from index ${result.firstIndex}.`);
       appendText = "";
-      await loadHead();
+      await loadHead(log);
     } catch (err: unknown) {
       showToast("error", errorText(err));
     }
   }
 
-  async function handleGet(): Promise<void> {
-    if (selectedLog === null) return;
+  async function handleGet(log: string): Promise<void> {
     const from = parseCount(getFrom, "From");
     if (from === null) return;
     const limit = parseCount(getLimit, "Limit");
     if (limit === null) return;
     try {
-      const result = await client.vlog.get({ log: selectedLog, from, limit });
+      const result = await client.vlog.get({ log, from, limit });
       entries = [...result.entries];
     } catch (err: unknown) {
       showToast("error", errorText(err));
     }
   }
 
-  async function handleInclusion(): Promise<void> {
-    if (selectedLog === null) return;
+  async function handleInclusion(log: string): Promise<void> {
     const index = parseCount(inclusionIndex, "Index");
     if (index === null) return;
     const size = parseCount(inclusionSize, "Size");
     if (size === null) return;
     try {
-      inclusionProof = await client.vlog.proveInclusion({ log: selectedLog, index, size });
+      inclusionProof = await client.vlog.proveInclusion({ log, index, size });
     } catch (err: unknown) {
       showToast("error", errorText(err));
     }
   }
 
-  async function handleConsistency(): Promise<void> {
-    if (selectedLog === null) return;
+  async function handleConsistency(log: string): Promise<void> {
     const size1 = parseCount(consistencySize1, "Size 1");
     if (size1 === null) return;
     const size2 = parseCount(consistencySize2, "Size 2");
     if (size2 === null) return;
     try {
-      consistencyProof = await client.vlog.proveConsistency({ log: selectedLog, size1, size2 });
+      consistencyProof = await client.vlog.proveConsistency({ log, size1, size2 });
     } catch (err: unknown) {
       showToast("error", errorText(err));
     }
   }
 
-  async function handleSignHead(): Promise<void> {
-    if (selectedLog === null) return;
+  async function handleSignHead(log: string): Promise<void> {
     try {
-      signedHead = await client.vlog.signHead(selectedLog);
-      await loadHead();
+      signedHead = await client.vlog.signHead(log);
+      await loadHead(log);
     } catch (err: unknown) {
       showToast("error", errorText(err));
     }
   }
 
-  async function handleRotate(): Promise<void> {
-    if (selectedLog === null) return;
+  async function handleRotate(log: string): Promise<void> {
     try {
-      const result = await client.vlog.rotateKey({ log: selectedLog, signingKeyType: rotateKeyType });
+      const result = await client.vlog.rotateKey({ log, signingKeyType: rotateKeyType as VlogSignatureType });
       rotatedKeyVersion = result.key.version;
       showToast("success", `Head-signing key rotated to version ${result.key.version}.`);
     } catch (err: unknown) {
@@ -246,273 +270,274 @@
   }
 
   function requestExpire(): void {
-    if (selectedLog === null) return;
     if (parseCount(expireCutoff, "Cutoff") === null) return;
     confirmExpire = true;
   }
 
   async function handleExpire(): Promise<void> {
     confirmExpire = false;
-    if (selectedLog === null) return;
+    const log = selectedLog;
+    if (log === null) return;
     const cutoff = parseCount(expireCutoff, "Cutoff");
     if (cutoff === null) return;
     try {
-      const result = await client.vlog.expireBodies({ log: selectedLog, cutoff });
-      showToast("success", `Expired ${result.expired} bodies`);
-      await loadHead();
+      const result = await client.vlog.expireBodies({ log, cutoff });
+      showToast("success", `Expired ${result.expired} bodies.`);
+      await loadHead(log);
     } catch (err: unknown) {
       showToast("error", errorText(err));
     }
   }
 
-  // A new client is a new database: drop the selection and list its logs.
+  // The log sheet follows the route: a deep link to ?sheet=log-<name> reads
+  // that log's head.
+  $effect(() => {
+    const log = selectedLog;
+    untrack(() => {
+      resetLogState();
+      if (log !== null) void loadHead(log);
+    });
+  });
+
+  // A new client is a new database: list its logs.
   $effect(() => {
     void client;
     untrack(() => {
-      resetSelection();
-      createdKeyVersion = null;
+      resetLogState();
       void loadLogs();
     });
   });
 </script>
 
 <div class="flex flex-col gap-6">
-  <PageHeader title="Verifiable Logs" description="Append-only Merkle logs with inclusion and consistency proofs">
-    {#snippet actions()}
-      <button class="btn btn-outline btn-sm" onclick={() => void loadLogs()}>Refresh</button>
+  <header class="flex flex-wrap items-start justify-between gap-4">
+    <div>
+      <h1 class="text-2xl font-semibold text-bone">Verifiable logs</h1>
+      <p class="mt-1 text-sm text-lichen">Append-only Merkle logs with inclusion and consistency proofs.</p>
+    </div>
+    <div class="flex items-center gap-3">
+      <Button icon={RefreshCw} busy={loading} onclick={() => void loadLogs()}>Refresh</Button>
+      <Button variant="primary" icon={Plus} onclick={() => openSheet(CREATE_SHEET)}>Create log</Button>
+    </div>
+  </header>
+
+  <Table
+    caption="Logs"
+    {columns}
+    rows={logs}
+    rowkey={(r) => r.name}
+    pageSize={20}
+    onrowclick={(r) => openSheet(`${LOG_SHEET}${r.name}`)}
+    data-testid="vlog-list"
+  >
+    {#snippet empty()}
+      <EmptyState
+        icon={ScrollText}
+        title={loading ? "Loading logs" : "No logs"}
+        description="Create a log to append entries and prove them."
+        actionLabel="Create log"
+        onaction={() => openSheet(CREATE_SHEET)}
+      />
     {/snippet}
-  </PageHeader>
-
-  <div class="flex gap-6">
-    <!-- Log list and create form -->
-    <div class="flex w-80 flex-col gap-4">
-      <div class="card bg-base-200 shadow-sm">
-        <div class="card-body p-5">
-          <h3 class="card-title text-base font-semibold">Logs</h3>
-          <div class="flex flex-col gap-1" data-testid="vlog-list">
-            {#each logs as log (log)}
-              <button
-                class="btn btn-sm justify-start {selectedLog === log ? 'btn-primary' : 'btn-ghost'}"
-                onclick={() => void selectLog(log)}
-              >
-                {log}
-              </button>
-            {:else}
-              <p class="text-base-content/50 text-sm">{loading ? "Loading…" : "No logs."}</p>
-            {/each}
-          </div>
-        </div>
-      </div>
-
-      <div class="card bg-base-200 shadow-sm">
-        <div class="card-body p-5">
-          <h3 class="card-title text-base font-semibold">Create Log</h3>
-          <label class="form-control w-full">
-            <div class="label"><span class="label-text text-xs">Log name</span></div>
-            <input type="text" class="input input-bordered input-sm w-full" bind:value={createName} />
-          </label>
-          <label class="form-control w-full">
-            <div class="label"><span class="label-text text-xs">Origin</span></div>
-            <input
-              type="text"
-              class="input input-bordered input-sm w-full"
-              placeholder="example.com/log"
-              bind:value={createOrigin}
-            />
-          </label>
-          <label class="form-control w-full">
-            <div class="label"><span class="label-text text-xs">Signing key type</span></div>
-            <select class="select select-bordered select-sm w-full" bind:value={createKeyType}>
-              <option value="ed25519">ed25519</option>
-              <option value="ecdsa-p256-sha256">ecdsa-p256-sha256</option>
-              <option value="none">none</option>
-            </select>
-          </label>
-          <label class="label cursor-pointer justify-start gap-2">
-            <input type="checkbox" class="checkbox checkbox-sm" bind:checked={createAllowExpire} />
-            <span class="label-text text-xs">Allow expiring bodies</span>
-          </label>
-          <button class="btn btn-primary btn-sm" data-testid="vlog-create-submit" onclick={() => void handleCreate()}>
-            Create
-          </button>
-          {#if createdKeyVersion !== null}
-            <p class="text-xs" data-testid="vlog-created-key">Key version {createdKeyVersion}</p>
-          {/if}
-        </div>
-      </div>
-    </div>
-
-    <!-- Selected log -->
-    <div class="flex flex-1 flex-col gap-4">
-      {#if selectedLog === null}
-        <p class="text-base-content/50 text-sm">Select a log to work with it.</p>
-      {:else}
-        <div class="card bg-base-200 shadow-sm">
-          <div class="card-body p-5">
-            <h3 class="card-title text-base font-semibold">Head of {selectedLog}</h3>
-            <div data-testid="vlog-head">
-              {#if head !== null}
-                <table class="table table-sm">
-                  <tbody>
-                    <tr><th class="w-36">Size</th><td>{head.size}</td></tr>
-                    <tr><th>Root</th><td class="font-mono text-xs break-all">{head.root}</td></tr>
-                    <tr><th>Bodies from</th><td>{head.bodiesFrom}</td></tr>
-                    <tr><th>Checkpoint size</th><td>{head.checkpointSize}</td></tr>
-                    <tr>
-                      <th>Checkpoint</th>
-                      <td class="font-mono text-xs whitespace-pre-wrap break-all">
-                        {head.checkpoint !== undefined ? decodeBody(head.checkpoint) : "none"}
-                      </td>
-                    </tr>
-                  </tbody>
-                </table>
-              {/if}
-            </div>
-          </div>
-        </div>
-
-        <div class="card bg-base-200 shadow-sm">
-          <div class="card-body p-5">
-            <h3 class="card-title text-base font-semibold">Append</h3>
-            <textarea
-              class="textarea textarea-bordered w-full font-mono text-xs"
-              rows="4"
-              placeholder="one entry per line"
-              aria-label="Entries to append"
-              bind:value={appendText}
-            ></textarea>
-            <button class="btn btn-primary btn-sm self-start" data-testid="vlog-append-submit" onclick={() => void handleAppend()}>
-              Append
-            </button>
-          </div>
-        </div>
-
-        <div class="card bg-base-200 shadow-sm">
-          <div class="card-body p-5">
-            <h3 class="card-title text-base font-semibold">Entries</h3>
-            <div class="flex items-end gap-3">
-              <label class="form-control">
-                <div class="label"><span class="label-text text-xs">From</span></div>
-                <input type="text" inputmode="numeric" class="input input-bordered input-sm w-28" aria-label="From" bind:value={getFrom} />
-              </label>
-              <label class="form-control">
-                <div class="label"><span class="label-text text-xs">Limit</span></div>
-                <input type="text" inputmode="numeric" class="input input-bordered input-sm w-28" aria-label="Limit" bind:value={getLimit} />
-              </label>
-              <button class="btn btn-outline btn-sm" data-testid="vlog-get-submit" onclick={() => void handleGet()}>Get</button>
-            </div>
-            <ul class="flex flex-col gap-1 font-mono text-xs" data-testid="vlog-entries">
-              {#each entries as entry (entry.index)}
-                <li>
-                  <span class="text-base-content/60">{entry.index}:</span>
-                  {entry.expired || entry.body === undefined ? "expired" : decodeBody(entry.body)}
-                </li>
-              {/each}
-            </ul>
-          </div>
-        </div>
-
-        <div class="flex gap-4">
-          <div class="card bg-base-200 flex-1 shadow-sm">
-            <div class="card-body p-5">
-              <h3 class="card-title text-base font-semibold">Inclusion Proof</h3>
-              <div class="flex items-end gap-3">
-                <label class="form-control">
-                  <div class="label"><span class="label-text text-xs">Index</span></div>
-                  <input type="text" inputmode="numeric" class="input input-bordered input-sm w-24" aria-label="Inclusion index" bind:value={inclusionIndex} />
-                </label>
-                <label class="form-control">
-                  <div class="label"><span class="label-text text-xs">Size</span></div>
-                  <input type="text" inputmode="numeric" class="input input-bordered input-sm w-24" aria-label="Inclusion size" bind:value={inclusionSize} />
-                </label>
-                <button class="btn btn-outline btn-sm" data-testid="vlog-inclusion-submit" onclick={() => void handleInclusion()}>Prove</button>
-              </div>
-              <div data-testid="vlog-inclusion-proof">
-                {#if inclusionProof !== null}
-                  <p class="text-xs">{inclusionProof.hashes.length} hashes</p>
-                  <ul class="font-mono text-xs break-all">
-                    {#each inclusionProof.hashes as hash, i (i)}<li>{hash}</li>{/each}
-                  </ul>
-                {/if}
-              </div>
-            </div>
-          </div>
-
-          <div class="card bg-base-200 flex-1 shadow-sm">
-            <div class="card-body p-5">
-              <h3 class="card-title text-base font-semibold">Consistency Proof</h3>
-              <div class="flex items-end gap-3">
-                <label class="form-control">
-                  <div class="label"><span class="label-text text-xs">Size 1</span></div>
-                  <input type="text" inputmode="numeric" class="input input-bordered input-sm w-24" aria-label="Consistency size 1" bind:value={consistencySize1} />
-                </label>
-                <label class="form-control">
-                  <div class="label"><span class="label-text text-xs">Size 2</span></div>
-                  <input type="text" inputmode="numeric" class="input input-bordered input-sm w-24" aria-label="Consistency size 2" bind:value={consistencySize2} />
-                </label>
-                <button class="btn btn-outline btn-sm" data-testid="vlog-consistency-submit" onclick={() => void handleConsistency()}>Prove</button>
-              </div>
-              <div data-testid="vlog-consistency-proof">
-                {#if consistencyProof !== null}
-                  <p class="text-xs">{consistencyProof.hashes.length} hashes</p>
-                  <ul class="font-mono text-xs break-all">
-                    {#each consistencyProof.hashes as hash, i (i)}<li>{hash}</li>{/each}
-                  </ul>
-                {/if}
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div class="card bg-base-200 shadow-sm">
-          <div class="card-body p-5">
-            <h3 class="card-title text-base font-semibold">Signing</h3>
-            <div class="flex flex-wrap items-end gap-3">
-              <button class="btn btn-outline btn-sm" data-testid="vlog-sign-head" onclick={() => void handleSignHead()}>Sign head</button>
-              <label class="form-control">
-                <div class="label"><span class="label-text text-xs">New key type</span></div>
-                <select class="select select-bordered select-sm" aria-label="New key type" bind:value={rotateKeyType}>
-                  <option value="ed25519">ed25519</option>
-                  <option value="ecdsa-p256-sha256">ecdsa-p256-sha256</option>
-                </select>
-              </label>
-              <button class="btn btn-outline btn-sm" data-testid="vlog-rotate-submit" onclick={() => void handleRotate()}>Rotate key</button>
-              {#if rotatedKeyVersion !== null}
-                <span class="text-xs" data-testid="vlog-rotated-key">Key version {rotatedKeyVersion}</span>
-              {/if}
-            </div>
-            <div data-testid="vlog-signed-head">
-              {#if signedHead !== null}
-                <p class="text-xs">Key version {signedHead.head.keyVersion}, {signedHead.head.signatureType}</p>
-                <pre class="bg-base-300 rounded p-2 font-mono text-xs whitespace-pre-wrap break-all">{decodeBody(signedHead.checkpoint)}</pre>
-              {/if}
-            </div>
-          </div>
-        </div>
-
-        <div class="card bg-base-200 shadow-sm">
-          <div class="card-body p-5">
-            <h3 class="card-title text-base font-semibold">Expire Bodies</h3>
-            <div class="flex items-end gap-3">
-              <label class="form-control">
-                <div class="label"><span class="label-text text-xs">Cutoff index</span></div>
-                <input type="text" inputmode="numeric" class="input input-bordered input-sm w-28" aria-label="Cutoff index" bind:value={expireCutoff} />
-              </label>
-              <button class="btn btn-error btn-outline btn-sm" data-testid="vlog-expire-submit" onclick={requestExpire}>Expire</button>
-            </div>
-          </div>
-        </div>
-      {/if}
-    </div>
-  </div>
+  </Table>
 </div>
 
-<ConfirmModal
+<Sheet
+  open={createOpen}
+  title="Create log"
+  description="The origin names the log in its signed checkpoints."
+  onclose={closeSheet}
+  data-testid="vlog-create-sheet"
+>
+  <form
+    id="vlog-create-form"
+    class="flex flex-col gap-4"
+    onsubmit={(e) => {
+      e.preventDefault();
+      void handleCreate();
+    }}
+  >
+    <Field label="Log name" required>
+      {#snippet control(a)}<TextInput {...a} mono bind:value={createName} />{/snippet}
+    </Field>
+    <Field label="Origin" required>
+      {#snippet control(a)}<TextInput {...a} mono placeholder="example.com/log" bind:value={createOrigin} />{/snippet}
+    </Field>
+    <Field label="Signing key type">
+      {#snippet control(a)}<Select {...a} options={CREATE_KEY_TYPES} bind:value={createKeyType} />{/snippet}
+    </Field>
+    <Toggle label="Allow expiring bodies" bind:checked={createAllowExpire} />
+  </form>
+  {#snippet footer()}
+    <Button onclick={closeSheet}>Cancel</Button>
+    <Button variant="primary" type="submit" form="vlog-create-form" busy={createBusy} data-testid="vlog-create-submit">
+      Create
+    </Button>
+  {/snippet}
+</Sheet>
+
+<Sheet
+  open={selectedLog !== null}
+  title={selectedLog ?? "Log"}
+  description="Head, entries, proofs and signing for this log."
+  onclose={closeSheet}
+  data-testid="vlog-sheet"
+>
+  {#if selectedLog !== null}
+    {@const log = selectedLog}
+    <div class="flex flex-col gap-6">
+      <section aria-labelledby="vlog-head-title">
+        <h3 id="vlog-head-title" class="mb-2 text-sm font-medium text-bone">Head</h3>
+        {#if created !== null && created.log === log}
+          <p class="mb-2 text-xs text-lichen" data-testid="vlog-created-key">Key version {created.version}</p>
+        {/if}
+        <div data-testid="vlog-head">
+          {#if head !== null}
+            <dl class="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-sm tabular-nums">
+              <dt class="text-lichen">Size</dt>
+              <dd class="text-bone" data-testid="vlog-head-size">{head.size}</dd>
+              <dt class="text-lichen">Root</dt>
+              <dd class="break-all font-mono text-xs text-bone">{head.root}</dd>
+              <dt class="text-lichen">Bodies from</dt>
+              <dd class="text-bone">{head.bodiesFrom}</dd>
+              <dt class="text-lichen">Checkpoint size</dt>
+              <dd class="text-bone">{head.checkpointSize}</dd>
+              <dt class="text-lichen">Checkpoint</dt>
+              <dd class="whitespace-pre-wrap break-all font-mono text-xs text-bone">
+                {head.checkpoint !== undefined ? decodeBody(head.checkpoint) : "none"}
+              </dd>
+            </dl>
+          {:else}
+            <p class="text-sm text-lichen">Reading the head…</p>
+          {/if}
+        </div>
+      </section>
+
+      <section class="flex flex-col gap-2" aria-labelledby="vlog-append-title">
+        <h3 id="vlog-append-title" class="text-sm font-medium text-bone">Append</h3>
+        <textarea
+          class={textareaClass}
+          rows="4"
+          placeholder="One entry per line"
+          aria-label="Entries to append"
+          bind:value={appendText}
+        ></textarea>
+        <div>
+          <Button variant="primary" data-testid="vlog-append-submit" onclick={() => void handleAppend(log)}>Append</Button>
+        </div>
+      </section>
+
+      <section class="flex flex-col gap-2" aria-labelledby="vlog-entries-title">
+        <h3 id="vlog-entries-title" class="text-sm font-medium text-bone">Entries</h3>
+        <div class="flex items-end gap-3">
+          <Field label="From">
+            {#snippet control(a)}<TextInput {...a} inputmode="numeric" class="w-28" bind:value={getFrom} />{/snippet}
+          </Field>
+          <Field label="Limit">
+            {#snippet control(a)}<TextInput {...a} inputmode="numeric" class="w-28" bind:value={getLimit} />{/snippet}
+          </Field>
+          <Button data-testid="vlog-get-submit" onclick={() => void handleGet(log)}>Get</Button>
+        </div>
+        <ul class="flex flex-col gap-1 font-mono text-xs text-bone" data-testid="vlog-entries">
+          {#each entries as entry (entry.index)}
+            <li>
+              <span class="text-lichen">{entry.index}:</span>
+              {entry.expired || entry.body === undefined ? "expired" : decodeBody(entry.body)}
+            </li>
+          {/each}
+        </ul>
+      </section>
+
+      <section class="flex flex-col gap-2" aria-labelledby="vlog-inclusion-title">
+        <h3 id="vlog-inclusion-title" class="text-sm font-medium text-bone">Inclusion proof</h3>
+        <div class="flex items-end gap-3">
+          <Field label="Inclusion index">
+            {#snippet control(a)}<TextInput {...a} inputmode="numeric" class="w-28" bind:value={inclusionIndex} />{/snippet}
+          </Field>
+          <Field label="Inclusion size">
+            {#snippet control(a)}<TextInput {...a} inputmode="numeric" class="w-28" bind:value={inclusionSize} />{/snippet}
+          </Field>
+          <Button data-testid="vlog-inclusion-submit" onclick={() => void handleInclusion(log)}>Prove</Button>
+        </div>
+        <div data-testid="vlog-inclusion-proof">
+          {#if inclusionProof !== null}
+            <p class="text-xs text-lichen">{inclusionProof.hashes.length} hashes</p>
+            <ul class="break-all font-mono text-xs text-bone">
+              {#each inclusionProof.hashes as hash, i (i)}<li>{hash}</li>{/each}
+            </ul>
+          {/if}
+        </div>
+      </section>
+
+      <section class="flex flex-col gap-2" aria-labelledby="vlog-consistency-title">
+        <h3 id="vlog-consistency-title" class="text-sm font-medium text-bone">Consistency proof</h3>
+        <div class="flex items-end gap-3">
+          <Field label="Consistency size 1">
+            {#snippet control(a)}<TextInput {...a} inputmode="numeric" class="w-28" bind:value={consistencySize1} />{/snippet}
+          </Field>
+          <Field label="Consistency size 2">
+            {#snippet control(a)}<TextInput {...a} inputmode="numeric" class="w-28" bind:value={consistencySize2} />{/snippet}
+          </Field>
+          <Button data-testid="vlog-consistency-submit" onclick={() => void handleConsistency(log)}>Prove</Button>
+        </div>
+        <div data-testid="vlog-consistency-proof">
+          {#if consistencyProof !== null}
+            <p class="text-xs text-lichen">{consistencyProof.hashes.length} hashes</p>
+            <ul class="break-all font-mono text-xs text-bone">
+              {#each consistencyProof.hashes as hash, i (i)}<li>{hash}</li>{/each}
+            </ul>
+          {/if}
+        </div>
+      </section>
+
+      <section class="flex flex-col gap-2" aria-labelledby="vlog-signing-title">
+        <h3 id="vlog-signing-title" class="text-sm font-medium text-bone">Signing</h3>
+        <div class="flex flex-wrap items-end gap-3">
+          <Button data-testid="vlog-sign-head" onclick={() => void handleSignHead(log)}>Sign head</Button>
+          <Field label="New key type">
+            {#snippet control(a)}<Select {...a} options={KEY_TYPES} bind:value={rotateKeyType} />{/snippet}
+          </Field>
+          <Button data-testid="vlog-rotate-submit" onclick={() => void handleRotate(log)}>Rotate key</Button>
+          {#if rotatedKeyVersion !== null}
+            <span class="text-xs text-bone" data-testid="vlog-rotated-key">Key version {rotatedKeyVersion}</span>
+          {/if}
+        </div>
+        <div data-testid="vlog-signed-head">
+          {#if signedHead !== null}
+            <p class="text-xs text-lichen">Key version {signedHead.head.keyVersion}, {signedHead.head.signatureType}</p>
+            <pre
+              class="whitespace-pre-wrap break-all rounded-sm bg-basalt px-3 py-2 font-mono text-xs text-bone">{decodeBody(
+                signedHead.checkpoint,
+              )}</pre>
+          {/if}
+        </div>
+      </section>
+
+      <section class="flex flex-col gap-2" aria-labelledby="vlog-expire-title">
+        <h3 id="vlog-expire-title" class="text-sm font-medium text-bone">Expire bodies</h3>
+        <div class="flex items-end gap-3">
+          <Field label="Cutoff index">
+            {#snippet control(a)}<TextInput {...a} inputmode="numeric" class="w-28" bind:value={expireCutoff} />{/snippet}
+          </Field>
+          <Button variant="danger" data-testid="vlog-expire-submit" onclick={requestExpire}>Expire</Button>
+        </div>
+      </section>
+    </div>
+  {/if}
+  {#snippet footer()}
+    <Button onclick={closeSheet}>Close</Button>
+  {/snippet}
+</Sheet>
+
+<ConfirmDialog
   open={confirmExpire}
-  title="Expire Bodies"
-  message="Remove the bodies of the entries before index {expireCutoff} in &quot;{selectedLog ?? ''}&quot;? This cannot be undone."
+  title="Expire bodies"
+  message={`Remove the bodies of the entries before index ${expireCutoff} in "${selectedLog ?? ""}"? This cannot be undone.`}
   confirmLabel="Expire"
-  variant="error"
+  danger
   onconfirm={() => void handleExpire()}
-  oncancel={() => { confirmExpire = false; }}
+  oncancel={() => {
+    confirmExpire = false;
+  }}
+  data-testid="vlog-expire-confirm"
 />
