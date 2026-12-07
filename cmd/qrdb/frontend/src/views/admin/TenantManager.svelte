@@ -326,6 +326,16 @@
       filterType: "text",
     },
     {
+      // Operator text: no render callback, which the DataTable would pass
+      // to {@html}; the plain accessor value is escaped.
+      id: "description",
+      header: "Description",
+      accessor: (row) => row.description ?? "",
+      sortable: true,
+      filterable: true,
+      filterType: "text",
+    },
+    {
       id: "isolationType",
       header: "Isolation",
       accessor: (row: TenantInfo) => row.isolationType ?? "prefix",
