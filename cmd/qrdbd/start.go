@@ -1356,6 +1356,27 @@ func recordSecureMemoryWipe(err *error) {
 // first (typically the RLIMIT-sized lazy default), which is exactly the
 // silent-budget-loss go-qrdb#114's review flagged (round 3) — so a mismatch
 // is fatal precisely because a MATCH is what makes the non-fatal case safe.
+// standaloneNodeBackend returns the backend of a standalone node's store:
+// storage.backend alone selects it (empty = pebble); a databases[] entry's
+// backend records that database only and never picks the store. A standalone
+// node has no raft, so storage.backend "raft" and every databases[] entry
+// naming raft are refused with a *StandaloneRaftBackendError.
+func standaloneNodeBackend(f *startFlags) (database.BackendType, error) {
+	backend := database.BackendPebble
+	if f.storageConfig.Backend != "" {
+		backend = database.BackendType(f.storageConfig.Backend)
+	}
+	if backend == database.BackendRaft {
+		return "", &StandaloneRaftBackendError{}
+	}
+	for _, db := range f.databases {
+		if database.BackendType(db.Backend) == database.BackendRaft {
+			return "", &StandaloneRaftBackendError{Database: db.Name}
+		}
+	}
+	return backend, nil
+}
+
 func runStart(f *startFlags) (err error) {
 	// Discovery/peer flag validation runs FIRST, before anything with a
 	// side effect -- the secure memory budget, TLS/bootstrap servers, and
@@ -1368,8 +1389,14 @@ func runStart(f *startFlags) (err error) {
 	// instead of exiting with a typed error. cluster.ValidateOptions
 	// performs the identical checks BuildDiscovery's own builders apply,
 	// without constructing anything or starting a side effect of its own.
-	if err := cluster.ValidateOptions(f.clusterOptions()); err != nil {
-		return err
+	// A standalone node has no raft and never builds a discovery, so a
+	// standalone start that names no discovery method and no peer skips the
+	// check; one that supplies either is validated like any other, before
+	// the enrollment resolver can read it and persist a role.
+	if f.mode != capabilities.ModeStandalone || f.discoveryMethod != "" || len(f.peers) > 0 {
+		if err := cluster.ValidateOptions(f.clusterOptions()); err != nil {
+			return err
+		}
 	}
 
 	// Refuse a protocol the config enables but this binary was not built
@@ -1431,6 +1458,22 @@ func runStart(f *startFlags) (err error) {
 		"rlimit_memlock_bytes", resolved.limit.Bytes,
 	)
 	defer recordSecureMemoryWipe(&err)
+
+	// A standalone node refuses a raft entry, or a data directory holding
+	// another backend's node store, before it claims the run mode, resolves
+	// TLS, opens the audit trail or waits for unseal: the preflight reads the
+	// store roots and writes nothing (lifecycle.CheckNodeStoreBackend), so a refused
+	// daemon neither leaves files behind nor waits for an operator.
+	// NewLocalStorage checks again, under the data-directory lock, at the open.
+	if f.mode == capabilities.ModeStandalone {
+		backend, perr := standaloneNodeBackend(f)
+		if perr != nil {
+			return perr
+		}
+		if perr := lifecycle.CheckNodeStoreBackend(f.dataDir, backend); perr != nil {
+			return perr
+		}
+	}
 
 	// The data directory must belong to this run mode before anything opens or writes into it.
 	if err := lifecycle.ClaimRunMode(f.dataDir, f.mode); err != nil {
@@ -1862,12 +1905,15 @@ func runStart(f *startFlags) (err error) {
 			// already correct there.
 			localBackend := database.BackendPebble
 			if standalone {
-				if len(f.databases) > 0 && f.databases[0].Backend != "" {
-					localBackend = database.BackendType(f.databases[0].Backend)
+				var berr error
+				localBackend, berr = standaloneNodeBackend(f)
+				if berr != nil {
+					return berr
 				}
-				if localBackend == database.BackendRaft {
-					return &StandaloneRaftBackendError{}
-				}
+				// NewLocalStorage refuses a data directory holding another
+				// backend's node store (*StoreBackendMismatchError) before
+				// it creates anything; runStart returns it, so the process
+				// exits non-zero.
 				stg, lerr := lifecycle.NewLocalStorage(localBackend, f.dataDir, enc, f.storageConfig)
 				if lerr != nil {
 					return lerr
