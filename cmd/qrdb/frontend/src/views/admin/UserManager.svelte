@@ -44,6 +44,13 @@
   let searchThumbprint: string = $state("");
   let searching: boolean = $state(false);
   let thumbprintNotFound: boolean = $state(false);
+  let lookupQuery: string = $state("");
+  /** Which index the lookup searches. Chosen explicitly: a username may
+   * itself contain an "@" and differ from the account's email. */
+  let lookupBy: "username" | "email" = $state("username");
+  let lookingUp: boolean = $state(false);
+  /** The not-found message for the last username/email lookup, or "". */
+  let lookupNotFound: string = $state("");
 
   // ---------------------------------------------------------------------------
   // Columns
@@ -165,6 +172,40 @@
     }
   }
 
+  /** Looks a user up by username or by email, as the "Find by" selector
+   * says, within the tenant filter (empty = the server's default tenant),
+   * and opens it. */
+  async function handleUserLookup(event: SubmitEvent): Promise<void> {
+    event.preventDefault();
+    const query = lookupQuery.trim();
+    if (query === "") return;
+    const byEmail = lookupBy === "email";
+    const tenant = filterTenantId || undefined;
+    try {
+      lookingUp = true;
+      lookupNotFound = "";
+      const user = byEmail
+        ? await client.users.getUserByEmail(query, tenant)
+        : await client.users.getUserByUsername(query, tenant);
+      lookupQuery = "";
+      detailUserId = user.id;
+      showDetail = true;
+    } catch (err: unknown) {
+      if (
+        (err instanceof TransportError && err.statusCode === 404) ||
+        (err instanceof Error && /\bnot found\b/i.test(err.message))
+      ) {
+        const scope = filterTenantId ? `tenant "${filterTenantId}"` : "the default tenant";
+        lookupNotFound = `No user with ${byEmail ? "email" : "username"} "${query}" in ${scope}. Check the spelling, or pick the user's tenant in the Tenant filter.`;
+      } else {
+        const msg = err instanceof Error ? err.message : "the server refused the request";
+        showToast("error", `Could not look up "${query}": ${msg}`);
+      }
+    } finally {
+      lookingUp = false;
+    }
+  }
+
   /** Opens the invite-a-user modal (see InviteUserModal.svelte). */
   function handleInvite(): void {
     showInvite = true;
@@ -208,6 +249,53 @@
         Invite User
       </button>
     </div>
+
+    <!-- Username or email lookup -->
+    <form
+      class="flex items-end gap-2"
+      data-testid="user-lookup"
+      onsubmit={(e) => void handleUserLookup(e)}
+    >
+      <label class="form-control w-40" for="user-lookup-by">
+        <div class="label"><span class="label-text font-semibold">Find by</span></div>
+        <select
+          id="user-lookup-by"
+          class="select select-bordered select-sm w-full"
+          data-testid="user-lookup-by"
+          bind:value={lookupBy}
+          onchange={() => (lookupNotFound = "")}
+        >
+          <option value="username">Username</option>
+          <option value="email">Email</option>
+        </select>
+      </label>
+      <label class="form-control grow">
+        <div class="label">
+          <span class="label-text font-semibold">Find user by username or email</span>
+        </div>
+        <input
+          type="text"
+          class="input input-bordered input-sm w-full"
+          placeholder={lookupBy === "email" ? "Email address" : "Username"}
+          data-testid="user-lookup-input"
+          bind:value={lookupQuery}
+          oninput={() => (lookupNotFound = "")}
+        />
+      </label>
+      <button
+        type="submit"
+        class="btn btn-sm btn-outline"
+        data-testid="user-lookup-submit"
+        disabled={lookingUp || lookupQuery.trim() === ""}
+      >
+        Find
+      </button>
+      {#if lookupNotFound !== ""}
+        <span class="text-warning text-sm" data-testid="user-lookup-not-found">
+          {lookupNotFound}
+        </span>
+      {/if}
+    </form>
 
     <!-- Certificate thumbprint lookup -->
     <form

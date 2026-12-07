@@ -1468,6 +1468,40 @@ describe('Active-database scope — X-QRDB-Database header injection', () => {
         }
     });
 
+    // RAG (/v1/rag/*) is data plane (#2016): a scoped client must send the
+    // header so ingest/query/list resolve the opened database, not system.
+    // There is no public TS RAG client yet, so the test drives the client's
+    // own scope-aware request path directly.
+    it.each([
+        ['/v1/rag/ingest', 'POST'],
+        ['/v1/rag/query', 'POST'],
+        ['/v1/rag/documents?namespace=x', 'GET'],
+    ])('scoped RAG call %s carries X-QRDB-Database', async (path, method) => {
+        const client = await connectedClient().then((c) => c.databaseScoped('raga'));
+        const calls = installMockFetch({});
+        const raw = client as unknown as {
+            fetchJSON(path: string, init?: RequestInit): Promise<unknown>;
+        };
+
+        await raw.fetchJSON(path, { method });
+
+        expect(calls).toHaveLength(1);
+        expect(calls[0].headers['x-qrdb-database']).toBe('raga');
+    });
+
+    it('a path that only starts with "/v1/rag" text is not data plane', async () => {
+        const client = await connectedClient().then((c) => c.databaseScoped('raga'));
+        const calls = installMockFetch({});
+        const raw = client as unknown as {
+            fetchJSON(path: string, init?: RequestInit): Promise<unknown>;
+        };
+
+        await raw.fetchJSON('/v1/ragged', { method: 'GET' });
+
+        expect(calls).toHaveLength(1);
+        expect(calls[0].headers['x-qrdb-database']).toBeUndefined();
+    });
+
     it('unscoped client sends NO X-QRDB-Database header', async () => {
         const client = await connectedClient();
         const calls = installMockFetch({});
