@@ -227,6 +227,9 @@ import type {
     GetTenantResponse,
     ListTenantsResponse,
     UpdateTenantRequest,
+    ListDeletedTenantsRequest,
+    ListDeletedTenantsResponse,
+    ReconcileDeletedTenantsResponse,
     UpdateTenantResponse,
     TenantBarrierInitRequest,
     TenantBarrierInitResponse,
@@ -2261,6 +2264,33 @@ export interface TenantClient {
      * @returns The tenant barrier status.
      */
     barrierStatus(tenantId: string): Promise<TenantBarrierStatusResponse>;
+
+    /**
+     * Seals a tenant's encryption barrier (POST /v1/tenants/{id}/barrier/seal):
+     * the tenant's data is unreadable until the barrier is unsealed again.
+     *
+     * @param tenantId - Tenant identifier.
+     */
+    barrierSeal(tenantId: string): Promise<void>;
+
+    /**
+     * Returns one page of retired tenant ids (GET /v1/tenants/deleted/list):
+     * ids of deleted tenants, which can never be used again.
+     *
+     * @param req - Optional page size and page token.
+     * @returns The page and the token for the next one.
+     */
+    listDeleted(req?: ListDeletedTenantsRequest): Promise<ListDeletedTenantsResponse>;
+
+    /**
+     * Reclaims, on the node the client is connected to, the directories of
+     * retired tenant ids (POST /v1/tenants/deleted/reconcile). A directory a
+     * live tenant claims is never removed. A pass that failed for some ids
+     * still resolves with its report; `failed` names them.
+     *
+     * @returns The pass's report.
+     */
+    reconcileDeleted(): Promise<ReconcileDeletedTenantsResponse>;
 
     /**
      * Updates the resource quotas for a tenant.

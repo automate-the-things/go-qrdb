@@ -48,10 +48,30 @@ export interface MockTenantInfo {
     allow_dedicated_wal?: boolean;
   } | null;
   isolation_type?: string;
+  /** Operational status; the server always sends it (absent = "active" here). */
+  status?: "active" | "suspended" | "disabled";
   description?: string;
   metadata?: Record<string, string>;
   created_at: string;
   updated_at: string;
+}
+
+/** One retired tenant id, as GET /v1/tenants/deleted/list returns it. */
+export interface MockDeletedTenant {
+  id: string;
+  name?: string;
+  isolation_type?: string;
+  volume_pool?: string;
+  created_at?: string;
+  deleted_at: string;
+}
+
+/** The report POST /v1/tenants/deleted/reconcile answers with. */
+export interface MockReconcileReport {
+  inspected: number;
+  reclaimed?: { tenant_id: string; path: string }[];
+  skipped?: { tenant_id: string; path?: string; reason: string }[];
+  failed?: { tenant_id: string; op: string; path?: string; error: string }[];
 }
 
 /** Minimal mock trust anchor for mock responses. */
@@ -187,6 +207,10 @@ export interface MockState {
    * BarrierStatus / BarrierUnseal.
    */
   tenantBarriers?: Record<string, MockTenantBarrierState>;
+  /** Retired tenant ids, in listing order. Delete appends to it. */
+  deletedTenants?: MockDeletedTenant[];
+  /** The report the next ReconcileDeleted answers; defaults to an empty pass. */
+  reconcileReport?: MockReconcileReport;
   /** Per-tenant trust anchors keyed by tenant ID (default: none registered). */
   trustAnchors?: Record<string, MockTrustAnchor[]>;
   /**
@@ -3292,7 +3316,14 @@ let authFactorSetVersion = 0;
             const s = getState();
             const idx = s.tenants.findIndex((t: { id: string }) => t.id === tenantId);
             if (idx === -1) throw new Error(`tenant "${tenantId}" not found`);
-            s.tenants.splice(idx, 1);
+            const [gone] = s.tenants.splice(idx, 1);
+            (s.deletedTenants ??= []).push({
+              id: gone.id,
+              name: gone.name,
+              isolation_type: gone.isolation_type,
+              created_at: gone.created_at,
+              deleted_at: new Date().toISOString(),
+            });
           },
           BarrierInit: async (_req: unknown) => {
             maybeReject("TenantBinding.BarrierInit");
@@ -3337,6 +3368,7 @@ let authFactorSetVersion = 0;
               isolation_type?: string;
               description?: string | null;
               metadata?: Record<string, string>;
+              status?: "active" | "suspended" | "disabled";
             },
           ) => {
             maybeReject("TenantBinding.Update");
@@ -3347,8 +3379,62 @@ let authFactorSetVersion = 0;
             if (req?.isolation_type) t.isolation_type = req.isolation_type;
             if (req?.description !== undefined && req.description !== null) t.description = req.description;
             if (req?.metadata !== undefined) t.metadata = req.metadata;
+            if (req?.status !== undefined) {
+              // pkg/tenant/status.go: active->suspended|disabled,
+              // suspended->active|disabled, disabled->active.
+              // A record with no (or an unknown) status may move to any
+              // known one, so an administrator can repair it.
+              const from: string = t.status ?? "";
+              const allowed: Record<string, string[]> = {
+                active: ["suspended", "disabled"],
+                suspended: ["active", "disabled"],
+                disabled: ["active"],
+              };
+              if (req.status !== from) {
+                if (from in allowed && !allowed[from]?.includes(req.status)) {
+                  throw new Error(
+                    `tenant: cannot transition tenant ${tenantId} from "${from}" to "${req.status}"`,
+                  );
+                }
+                t.status = req.status;
+              }
+            }
             t.updated_at = new Date().toISOString();
             return { tenant: { ...t } };
+          },
+          // TenantBinding.BarrierSeal(tenantID): seals the tenant's barrier.
+          BarrierSeal: async (tenantId: string) => {
+            maybeReject("TenantBinding.BarrierSeal");
+            const s = getState();
+            const tb = s.tenantBarriers?.[tenantId];
+            if (!tb) throw new Error(`tenant "${tenantId}" barrier not initialized`);
+            // TenantService.TenantBarrierSeal refuses a Shamir barrier: only a
+            // holder quorum with op=seal seals it.
+            if (tb.strategy === "shamir") {
+              throw new Error("seal: shamir barrier requires a seal quorum of share holders");
+            }
+            tb.sealed = true;
+          },
+          // TenantBinding.ListDeleted(req): one page of retired tenant ids.
+          // page_token is the index of the first record on the page.
+          ListDeleted: async (req?: { page_size?: number; page_token?: string }) => {
+            maybeReject("TenantBinding.ListDeleted");
+            const s = getState();
+            const all = s.deletedTenants ?? [];
+            const start = req?.page_token ? Number(req.page_token) : 0;
+            const size = req?.page_size && req.page_size > 0 ? req.page_size : 100;
+            const end = start + size;
+            return {
+              tombstones: all.slice(start, end).map((d) => ({ ...d })),
+              next_page_token: end < all.length ? String(end) : undefined,
+            };
+          },
+          // TenantBinding.ReconcileDeleted(): the node's reclaim pass. A
+          // partial failure answers its report (failed list) with no error.
+          ReconcileDeleted: async () => {
+            maybeReject("TenantBinding.ReconcileDeleted");
+            const s = getState();
+            return s.reconcileReport ?? { inspected: (s.deletedTenants ?? []).length };
           },
           UpdateQuotas: async (req: { tenant_id: string; quotas: MockTenantInfo["quotas"] }) => {
             maybeReject("TenantBinding.UpdateQuotas");
@@ -3734,6 +3820,23 @@ let authFactorSetVersion = 0;
             if (f?.outcome) events = events.filter((e) => e.outcome.startsWith(f.outcome!));
             if (f?.tenant_id) events = events.filter((e) => e.tenantID === f.tenant_id);
             return { events, total: events.length };
+          },
+          // transport.AuditVerifyResult / ChainContinuityResult carry json
+          // tags, so the binding answers with the REST wire keys (#1889).
+          VerifyChain: async () => {
+            maybeReject("AuditBinding.VerifyChain");
+            return {
+              verified: true,
+              files: 2,
+              records: 42,
+              order: ["audit.log", "audit-1.log"],
+              genesis: true,
+              handoff: "ab12cd34",
+            };
+          },
+          VerifyReplicatedChain: async (_tenantId: string) => {
+            maybeReject("AuditBinding.VerifyReplicatedChain");
+            return { verified: true, records: 17, head: 30, low: 14, genesis: false };
           },
         },
         EmbeddingBinding: {

@@ -265,6 +265,9 @@ import type {
     ListTenantsResponse,
     TenantInfo,
     UpdateTenantRequest,
+    ListDeletedTenantsRequest,
+    ListDeletedTenantsResponse,
+    ReconcileDeletedTenantsResponse,
     UpdateTenantResponse,
     TenantBarrierInitRequest,
     TenantBarrierInitResponse,
@@ -3179,6 +3182,31 @@ export class RestClient implements Client {
             barrierStatus: async (tenantId: string): Promise<TenantBarrierStatusResponse> => {
                 this.ensureConnected();
                 return this.fetchJSON<TenantBarrierStatusResponse>(`/v1/tenants/${encodeURIComponent(tenantId)}/barrier/status`,
+                );
+            },
+            barrierSeal: async (tenantId: string): Promise<void> => {
+                this.ensureConnected();
+                // POST /v1/tenants/{id}/barrier/seal takes no body and
+                // responds 204 No Content.
+                await this.fetchVoid(`/v1/tenants/${encodeURIComponent(tenantId)}/barrier/seal`,
+                    { method: 'POST' },
+                );
+            },
+            listDeleted: async (req?: ListDeletedTenantsRequest): Promise<ListDeletedTenantsResponse> => {
+                this.ensureConnected();
+                const page = await this.fetchJSON<ListDeletedTenantsResponse>(`/v1/tenants/deleted/list${buildQuery({
+                    page_size: req?.pageSize,
+                    page_token: req?.pageToken,
+                })}`);
+                // The server always sends the array; an empty page may be null.
+                return { ...page, tombstones: page.tombstones ?? [] };
+            },
+            reconcileDeleted: async (): Promise<ReconcileDeletedTenantsResponse> => {
+                this.ensureConnected();
+                // A pass that failed for only some ids answers 200 with its
+                // report, whose failed list names them.
+                return this.fetchJSON<ReconcileDeletedTenantsResponse>('/v1/tenants/deleted/reconcile',
+                    { method: 'POST' },
                 );
             },
             updateQuotas: async (req: UpdateTenantQuotasRequest): Promise<UpdateTenantQuotasResponse> => {
