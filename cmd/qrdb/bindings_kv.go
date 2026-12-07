@@ -200,12 +200,12 @@ func (b *KVBinding) GetWithConsistency(database string, key string, level string
 	return string(val), nil
 }
 
-// PutIfAbsent stores value under key only when the key does not exist and
-// reports whether it stored.
 // errGuardedKVUnsupported is the answer of PutIfAbsent and CompareAndSwap on a
 // connection whose transport does not carry the guarded write verbs.
 var errGuardedKVUnsupported = errors.New("kv: this connection's transport does not support put-if-absent or compare-and-swap; connect over REST, gRPC, QUIC, Unix or embedded")
 
+// PutIfAbsent stores value under key only when the key does not exist and
+// reports whether it stored.
 func (b *KVBinding) PutIfAbsent(database string, key string, value string) (bool, error) {
 	b.logger.Debug("PutIfAbsent called", "database", database, "key", key)
 	cl, err := scopedClient(b.conn, database)
