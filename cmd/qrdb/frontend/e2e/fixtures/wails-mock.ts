@@ -245,6 +245,30 @@ export interface MockState {
    * answers 501 when called with one of them.
    */
   noRevisionDatabases?: string[];
+  /**
+   * RoleBinding.Reconcile's report, in the Go binding's snake_case JSON
+   * (transport.ReconcileRolesResponse). Unset reports agreement: the
+   * requested tenant ("default" when none) with no changed role.
+   */
+  roleReconcileReport?: {
+    tenant_id: string;
+    roles?: { role_id: string; name: string; created: boolean; added?: string[]; removed?: string[] }[];
+  };
+  /**
+   * RoleBinding.ReconcileAllTenants's report
+   * (transport.ReconcileAllTenantsRolesResponse). Unset reports one tenant,
+   * "system", in agreement.
+   */
+  roleReconcileAllReport?: {
+    tenants?: MockState["roleReconcileReport"][];
+    skipped?: { tenant_id: string; reason: string; detail?: string }[];
+    failed?: { tenant_id: string; error: string }[];
+  };
+  /**
+   * Every reconcile call the mock received, in order: "Reconcile:<tenant>"
+   * (empty tenant = the caller's own) or "ReconcileAllTenants".
+   */
+  roleReconcileCalls?: string[];
   errors: Record<string, string>;
 }
 
@@ -2520,6 +2544,27 @@ let authFactorSetVersion = 0;
                 { name: "tenants:list", resource: "tenants", action: "list", scope: "cross" },
               ]
             );
+          },
+          // The server decides what changed; the mock answers the report a
+          // test seeds (roleReconcileReport), agreement when none.
+          Reconcile: async (req?: { tenant_id?: string }) => {
+            const state = getState();
+            state.roleReconcileCalls = [
+              ...(state.roleReconcileCalls ?? []),
+              `Reconcile:${req?.tenant_id ?? ""}`,
+            ];
+            maybeReject("RoleBinding.Reconcile");
+            const seeded = state.roleReconcileReport;
+            if (seeded) return JSON.parse(JSON.stringify(seeded));
+            return { tenant_id: req?.tenant_id || "default" };
+          },
+          ReconcileAllTenants: async () => {
+            const state = getState();
+            state.roleReconcileCalls = [...(state.roleReconcileCalls ?? []), "ReconcileAllTenants"];
+            maybeReject("RoleBinding.ReconcileAllTenants");
+            const seeded = state.roleReconcileAllReport;
+            if (seeded) return JSON.parse(JSON.stringify(seeded));
+            return { tenants: [{ tenant_id: "system" }] };
           },
         },
         // GroupBinding speaks the Go transport group types: requests and

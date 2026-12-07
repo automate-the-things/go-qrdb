@@ -150,6 +150,8 @@ import type {
     ListRolesResponse,
     ListPermissionsResponse,
     PermissionInfo,
+    ReconcileRolesResponse,
+    ReconcileAllTenantsRolesResponse,
 
     // Cert
     IssueCertRequest,
@@ -1530,6 +1532,25 @@ export interface RoleClient {
      * @returns The caller's permissions; empty when it holds none.
      */
     listOwnPermissions(): Promise<PermissionInfo[]>;
+
+    /**
+     * Converges one tenant's built-in roles with the server's build
+     * (`POST /roles/reconcile`). The server authorizes it (`roles:create`,
+     * and the strict posture's Security Officer check).
+     *
+     * @param tenantId - Tenant to reconcile; omitted means the caller's own tenant.
+     * @returns The roles that changed; an empty list means already in agreement.
+     */
+    reconcileBuiltIn(tenantId?: string): Promise<ReconcileRolesResponse>;
+
+    /**
+     * Converges the built-in roles of every live tenant in one pass
+     * (`POST /roles/reconcile/all-tenants`, `roles:reconcile_all`). Sealed and
+     * refusing tenants are skipped; a failed tenant is reported, not fatal.
+     *
+     * @returns Per-tenant reports plus the skipped and failed tenants.
+     */
+    reconcileBuiltInAllTenants(): Promise<ReconcileAllTenantsRolesResponse>;
 }
 
 // ---------------------------------------------------------------------------
