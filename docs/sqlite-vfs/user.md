@@ -1,14 +1,47 @@
-# SQLite VFS — Using Tier 1 as a Go Library
+# SQLite VFS — User Guide
+
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-07
+> Conflicts with this document are defects. Fix them here first.
 
 Tier 1 of the SQLite VFS backend ([architecture](architecture.md)) runs a
 stock SQLite application on qrdb's MVCC store: package
 `pkg/sqlitevfs/moderncvfs` registers VFS `qrdb` on the pure-Go
 `modernc.org/sqlite` driver (no CGo), and package `pkg/sqlitevfs` keeps each
 database file as pages under `sqlite/<db>/` in an MVCC keyspace. This page
-covers using it from Go. A runnable example is `ExampleRegister` in
-`pkg/sqlitevfs/moderncvfs/example_test.go`.
+covers using it from Go, against a remote server through the Go SDK or
+in process; [cli.md](cli.md) covers `qrdb sqlite`, [api.md](api.md) the Go
+API in full and [engineering.md](engineering.md) the contracts. A runnable
+example is `ExampleRegister` in `pkg/sqlitevfs/moderncvfs/example_test.go`.
 
-## Setup
+## Setup over the Go SDK
+
+An application that talks to a qrdb server keeps the Store on its side and
+reaches the server through a Go SDK client, on the gRPC, QUIC, Unix or
+embedded transport (REST and MCP are refused, see
+[CLI transports](#cli-transports)). Package `sdk/go/sqlitevfs` re-exports
+everything below, so the application imports only the SDK:
+
+1. `sqlitevfs.NewBackend(client.MVCC(), client.Transaction())`: the
+   Backend over the client's MVCC and transaction services. A REST or MCP
+   client is refused with `*sqlitevfs.UnsupportedTransportError` before any
+   page I/O.
+2. `sqlitevfs.NewWriterLock(client.Lock(), holderID, ttl)`: the writer lock
+   over the client's lock service, held by `holderID` with a lease of `ttl`
+   (zero is `DefaultWriterLockTTL`, 30 s; under a second is refused with
+   `ErrInvalidOption`, the wire carries whole seconds).
+3. `sqlitevfs.NewStore(backend, "app.db", sqlitevfs.WithWriterLock(w))`, or
+   `sqlitevfs.WithOptimistic()` instead of the lock, then
+   `sqlitevfs.Register(open)` and
+   `sql.Open(sqlitevfs.DriverName, "file:app.db?vfs=qrdb")`, as in steps 2
+   to 4 below.
+
+The caller needs `mvcc:get_at_revision`, `mvcc:range`,
+`mvcc:current_revision`, `mvcc:move_prefix` and `transaction:execute`, and
+`locks:acquire`, `locks:extend` and `locks:release` for the writer lock; creating a new
+database also needs the tenant's `sqlite-vfs` entitlement (see
+[Entitlement and count cap](#entitlement-and-count-cap)).
+
+## Setup in process
 
 1. Build a `sqlitevfs.Backend`:
    - `sqlitevfs.NewMVCCBackend(store)` over a local `pkg/mvcc` store, or
@@ -108,6 +141,3 @@ write that creates a database on its services of every isolation type: a
 commit or staged publish that puts a database's meta record while none is
 live is refused with the entitlement or quota error and writes nothing, and
 each create and drop moves the tenant's `sqlite_databases` usage by one.
-
-Opening a Store over a remote qrdb server through an SDK client is the next
-step of plan item o1 in [docs/plans/926.md](../plans/926.md).
