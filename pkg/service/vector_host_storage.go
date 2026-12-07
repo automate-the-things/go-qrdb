@@ -290,17 +290,17 @@ func (s *hostVectorStorage) UpdateNamespace(ctx context.Context, namespace strin
 	return s.PatchNamespace(ctx, namespace, update.IndexConfig, update.Metadata, update.UpdatedAt)
 }
 
-// PatchNamespace proposes OpVectorIndexReconfigure carrying only the
+// PatchNamespace proposes OpVectorIndexPatch carrying only the
 // patch: the index-config and metadata keys the caller sets and the update
 // time. The apply handler merges it into the namespace record it reads, so
 // two patches of different keys from the same stale read both survive. The
 // reserved keys (name, tenant, owner, metric, index type) are never part of
 // a patch: hostParams refuses an index-config key with the reserved prefix.
 func (s *hostVectorStorage) PatchNamespace(ctx context.Context, namespace string, indexConfig, metadata map[string]string, updatedAt int64) error {
-	// The command carries only the patched keys, which a replica from
-	// before featuregate.VectorMetadataMerge applies as a replace, dropping
-	// the namespace's name, tenant and index keys: refuse before proposing
-	// until every replica of the group merges.
+	// The command is OpVectorIndexPatch, carrying only the patched keys; a
+	// replica from before featuregate.VectorMetadataMerge does not know the
+	// opcode: refuse before proposing until every replica of the group
+	// applies it.
 	if gated, ok := s.host.(FeatureGatedHost); ok && !gated.FeatureEnabled(s.shardID, featuregate.VectorMetadataMerge) {
 		return &feature.NotActiveError{Feature: featuregate.VectorMetadataMerge, ShardID: s.shardID}
 	}
@@ -318,6 +318,7 @@ func (s *hostVectorStorage) PatchNamespace(ctx context.Context, namespace string
 		Name:        hostNamespace(namespace),
 		IndexType:   byte(a.Record.IndexType),
 		IndexParams: params,
+		Patch:       true,
 	})
 	return s.propose(ctx, cmd, encErr)
 }
@@ -392,16 +393,18 @@ func (s *hostVectorStorage) UpsertVectorCreated(ctx context.Context, namespace s
 	return statemachine.UpsertCreated(res.Data), nil
 }
 
-// UpdateVectorMetadata proposes OpVectorUpdateMetadata: the merge with the
-// stored metadata (when merge is set) and the removal of deleteKeys run at
+// UpdateVectorMetadata proposes OpVectorUpdateMetadata (a replace), or
+// OpVectorMergeMetadata when merge is set: the merge with the stored
+// metadata and the removal of deleteKeys run at
 // apply time against the committed record, and the embedding is never read
 // or re-sent, so a concurrent upsert or delete of the ID is never reverted.
 // A vector missing at apply is refused as not found, never re-created.
 func (s *hostVectorStorage) UpdateVectorMetadata(ctx context.Context, namespace string, id uint64, metadata map[string]string, merge bool, deleteKeys []string, updatedAt int64) error {
-	// The command's layout carries the merge flag and the delete-key block,
-	// which a replica from before featuregate.VectorMetadataMerge misreads:
-	// refuse before proposing until every replica of the group decodes it.
-	if gated, ok := s.host.(FeatureGatedHost); ok && !gated.FeatureEnabled(s.shardID, featuregate.VectorMetadataMerge) {
+	// A merge is OpVectorMergeMetadata, an opcode a replica from before
+	// featuregate.VectorMetadataMerge does not know: refuse before proposing
+	// until every replica of the group applies it. A replace is
+	// OpVectorUpdateMetadata, which every replica applies.
+	if gated, ok := s.host.(FeatureGatedHost); ok && !gated.FeatureEnabled(s.shardID, featuregate.VectorMetadataMerge) && merge {
 		return &feature.NotActiveError{Feature: featuregate.VectorMetadataMerge, ShardID: s.shardID}
 	}
 	cmd, encErr := protocol.EncodeVectorUpdateMetadata(protocol.VectorUpdateMetadataParams{

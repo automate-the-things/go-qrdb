@@ -1220,6 +1220,8 @@ func (e *MVCCEngine) buildUpdateHandlers() map[byte]mvccHandler {
 		protocol.OpVectorBatchDelete:      adaptVectorHandler(applyVectorBatchDelete),
 		protocol.OpVectorUpdateMetadata:   adaptVectorHandler(applyVectorUpdateMetadata),
 		protocol.OpVectorIndexReconfigure: adaptVectorHandler(applyVectorIndexReconfigure),
+		protocol.OpVectorMergeMetadata:    adaptVectorHandler(applyVectorMergeMetadata),
+		protocol.OpVectorIndexPatch:       adaptVectorHandler(applyVectorIndexPatch),
 	}
 }
 

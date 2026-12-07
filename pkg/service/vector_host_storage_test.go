@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"reflect"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
@@ -229,10 +230,11 @@ func TestHostVectorStorage_InactiveVectorEngineGateProposesNothing(t *testing.T)
 }
 
 // TestHostVectorStorage_InactiveMetadataMergeGateProposesNoUpdate: until
-// the group activates featuregate.VectorMetadataMerge a metadata update,
-// merge or replace, is refused with *feature.NotActiveError and never
-// reaches Raft, where a replica from before the gate would misread the
-// command's merge flag; once active, the update applies.
+// the group activates featuregate.VectorMetadataMerge a merging metadata
+// update (OpVectorMergeMetadata, which a replica from before the gate does
+// not know) is refused with *feature.NotActiveError and never reaches Raft;
+// a replace keeps OpVectorUpdateMetadata as every replica reads it and is
+// proposed either way; once active, the merge applies.
 func TestHostVectorStorage_InactiveMetadataMergeGateProposesNoUpdate(t *testing.T) {
 	ctx := context.Background()
 	eng, err := engine.NewMVCCEngine(memory.NewStorage())
@@ -254,27 +256,36 @@ func TestHostVectorStorage_InactiveMetadataMergeGateProposesNoUpdate(t *testing.
 		t.Fatalf("UpsertVector: %v", err)
 	}
 	before := host.proposals
-	for _, merge := range []bool{true, false} {
-		err := stg.UpdateVectorMetadata(ctx, "ns", 1, map[string]string{"a": "2"}, merge, nil, 2)
-		var notActive *feature.NotActiveError
-		if !errors.As(err, &notActive) || notActive.Feature != featuregate.VectorMetadataMerge {
-			t.Fatalf("UpdateVectorMetadata(merge=%v) with the gate inactive: err = %v, want *feature.NotActiveError for %s", merge, err, featuregate.VectorMetadataMerge)
-		}
+	err = stg.UpdateVectorMetadata(ctx, "ns", 1, map[string]string{"b": "2"}, true, nil, 2)
+	var notActive *feature.NotActiveError
+	if !errors.As(err, &notActive) || notActive.Feature != featuregate.VectorMetadataMerge {
+		t.Fatalf("UpdateVectorMetadata(merge) with the gate inactive: err = %v, want *feature.NotActiveError for %s", err, featuregate.VectorMetadataMerge)
 	}
 	if host.proposals != before {
-		t.Fatalf("%d metadata updates reached the host with the metadata-merge gate inactive", host.proposals-before)
+		t.Fatalf("%d merging metadata updates reached the host with the metadata-merge gate inactive", host.proposals-before)
 	}
+	wantMeta := func(want map[string]string) {
+		t.Helper()
+		got, err := stg.GetVector(ctx, "ns", 1)
+		if err != nil {
+			t.Fatalf("GetVector: %v", err)
+		}
+		if !reflect.DeepEqual(got.Metadata, want) {
+			t.Fatalf("metadata = %v, want %v", got.Metadata, want)
+		}
+	}
+	if err := stg.UpdateVectorMetadata(ctx, "ns", 1, map[string]string{"c": "3"}, false, nil, 3); err != nil {
+		t.Fatalf("UpdateVectorMetadata(replace) with the gate inactive: %v", err)
+	}
+	if host.proposals != before+1 {
+		t.Fatalf("a replace with the gate inactive made %d proposals, want 1", host.proposals-before)
+	}
+	wantMeta(map[string]string{"c": "3"})
 	host.mergeOff = false
-	if err := stg.UpdateVectorMetadata(ctx, "ns", 1, map[string]string{"a": "2"}, true, nil, 2); err != nil {
+	if err := stg.UpdateVectorMetadata(ctx, "ns", 1, map[string]string{"a": "2"}, true, nil, 4); err != nil {
 		t.Fatalf("UpdateVectorMetadata with the gate active: %v", err)
 	}
-	got, err := stg.GetVector(ctx, "ns", 1)
-	if err != nil {
-		t.Fatalf("GetVector: %v", err)
-	}
-	if got.Metadata["a"] != "2" {
-		t.Fatalf("metadata = %v, want a=2", got.Metadata)
-	}
+	wantMeta(map[string]string{"a": "2", "c": "3"})
 }
 
 // A namespace patch carries only the patched keys, which a replica from

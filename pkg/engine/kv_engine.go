@@ -408,6 +408,8 @@ func (e *KVEngine) buildExtHandlers() map[byte]extHandler {
 		protocol.OpVectorBatchDelete:      e.adaptVectorHandler(protocol.OpVectorBatchDelete, applyVectorBatchDelete),
 		protocol.OpVectorUpdateMetadata:   e.adaptVectorHandler(protocol.OpVectorUpdateMetadata, applyVectorUpdateMetadata),
 		protocol.OpVectorIndexReconfigure: e.adaptVectorHandler(protocol.OpVectorIndexReconfigure, applyVectorIndexReconfigure),
+		protocol.OpVectorMergeMetadata:    e.adaptVectorHandler(protocol.OpVectorMergeMetadata, applyVectorMergeMetadata),
+		protocol.OpVectorIndexPatch:       e.adaptVectorHandler(protocol.OpVectorIndexPatch, applyVectorIndexPatch),
 	}
 }
 

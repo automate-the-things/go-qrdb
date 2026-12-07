@@ -15,16 +15,16 @@
 package protocol
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
+	"reflect"
 	"testing"
 )
 
 // encodePreMergeVectorUpdateMetadata transcribes the OpVectorUpdateMetadata
-// encoder from before the merge layout (main before #923): the metadata
-// block follows the timestamp directly, with no flags byte and no
-// delete-key block. A binary of that release writes this layout whatever
-// the feature gate says, because it has no gate.
+// encoder of main before #923: the metadata block follows the timestamp
+// directly. Opcode 76 keeps that layout; a merge is OpVectorMergeMetadata.
 func encodePreMergeVectorUpdateMetadata(t *testing.T, name string, id uint64, ts int64, metadata map[string]string) []byte {
 	t.Helper()
 	nameSize, err := vectorNameSize(name)
@@ -55,15 +55,10 @@ func encodePreMergeVectorUpdateMetadata(t *testing.T, name string, id uint64, ts
 	return buf
 }
 
-// TestDecodeVectorUpdateMetadata_PreMergeLayoutIsRefused pins what this
-// binary does with an OpVectorUpdateMetadata entry written in the layout
-// from before the merge flag (r2b P1 on #1771): the decoder refuses it with
-// *InvalidCommandError, the same way for the same bytes, and never applies
-// it as some other update. Decoding the old layout instead is an open owner
-// question (ruling 1354 bans compatibility code; the planned
-// rolling-upgrades SPEC row asks for no decode failure across adjacent
-// releases), so this test changes with that answer.
-func TestDecodeVectorUpdateMetadata_PreMergeLayoutIsRefused(t *testing.T) {
+// TestDecodeVectorUpdateMetadata_PreMergeLayoutDecodesAsBefore pins that an
+// OpVectorUpdateMetadata entry a binary of main before #923 wrote decodes to
+// the same replace it did there, and that a replace still writes those bytes.
+func TestDecodeVectorUpdateMetadata_PreMergeLayoutDecodesAsBefore(t *testing.T) {
 	cases := map[string]map[string]string{
 		"no metadata": nil,
 		"one key":     {"k": "v"},
@@ -73,13 +68,66 @@ func TestDecodeVectorUpdateMetadata_PreMergeLayoutIsRefused(t *testing.T) {
 	for name, metadata := range cases {
 		t.Run(name, func(t *testing.T) {
 			cmd := encodePreMergeVectorUpdateMetadata(t, "ns", 7, 42, metadata)
+			want := VectorUpdateMetadataParams{Name: "ns", ID: 7, TimestampUnixNano: 42, Metadata: metadata}
 			for range 2 {
 				got, err := DecodeVectorUpdateMetadata(cmd[1:])
-				var invalid *InvalidCommandError
-				if !errors.As(err, &invalid) {
-					t.Fatalf("decoding a pre-merge entry = %+v, %v; want *InvalidCommandError", got, err)
+				if err != nil {
+					t.Fatalf("decoding a pre-merge entry: %v", err)
+				}
+				if !reflect.DeepEqual(got, want) {
+					t.Fatalf("decoded %+v, want %+v", got, want)
 				}
 			}
+			// A replace is still written in that layout, byte for byte.
+			enc, err := EncodeVectorUpdateMetadata(want)
+			if err != nil {
+				t.Fatalf("EncodeVectorUpdateMetadata: %v", err)
+			}
+			if !bytes.Equal(enc, cmd) {
+				t.Fatalf("replace encodes % x, want the pre-merge layout % x", enc, cmd)
+			}
 		})
+	}
+}
+
+func TestDecodeVectorMergeMetadata_TruncatedDeleteBlockIsRefused(t *testing.T) {
+	cmd, err := EncodeVectorUpdateMetadata(VectorUpdateMetadataParams{
+		Name: "ns", ID: 1, Merge: true, Metadata: map[string]string{"a": "1"}, DeleteKeys: []string{"b"},
+	})
+	if err != nil {
+		t.Fatalf("EncodeVectorUpdateMetadata: %v", err)
+	}
+	for n := 1; n < len(cmd)-1; n++ {
+		var invalid *InvalidCommandError
+		if _, err := DecodeVectorMergeMetadata(cmd[1:n]); !errors.As(err, &invalid) {
+			t.Fatalf("DecodeVectorMergeMetadata of %d bytes = %v, want *InvalidCommandError", n-1, err)
+		}
+	}
+}
+
+func TestVectorIndexPatch_RoundTripsOnItsOwnOpcode(t *testing.T) {
+	want := VectorIndexReconfigureParams{Name: "ns", IndexType: 1, IndexParams: map[string]string{"m": "16"}, Patch: true}
+	cmd, err := EncodeVectorIndexReconfigure(want)
+	if err != nil {
+		t.Fatalf("EncodeVectorIndexReconfigure: %v", err)
+	}
+	if cmd[0] != OpVectorIndexPatch {
+		t.Fatalf("opcode = %d, want OpVectorIndexPatch %d", cmd[0], OpVectorIndexPatch)
+	}
+	got, err := DecodeVectorIndexPatch(cmd[1:])
+	if err != nil {
+		t.Fatalf("DecodeVectorIndexPatch: %v", err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("decoded %+v, want %+v", got, want)
+	}
+	replace := want
+	replace.Patch = false
+	rcmd, err := EncodeVectorIndexReconfigure(replace)
+	if err != nil {
+		t.Fatalf("EncodeVectorIndexReconfigure: %v", err)
+	}
+	if rcmd[0] != OpVectorIndexReconfigure || !bytes.Equal(rcmd[1:], cmd[1:]) {
+		t.Fatalf("replace encodes % x, want opcode 77 and the patch payload", rcmd)
 	}
 }
