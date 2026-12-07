@@ -23,7 +23,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-	"unsafe"
 
 	"modernc.org/libc"
 	sqlite3 "modernc.org/sqlite/lib"
@@ -65,6 +64,28 @@ func cstr(t *testing.T, s string) uintptr {
 	p, err := libc.CString(s)
 	if err != nil {
 		t.Fatalf("CString: %v", err)
+	}
+	t.Cleanup(func() {
+		tls := libc.NewTLS()
+		libc.Xfree(tls, p)
+		tls.Close()
+	})
+	return p
+}
+
+// cmem is n zeroed bytes of C heap memory, freed when the test ends. The
+// ABI tests pass it where SQLite passes its own memory (the sqlite3_file,
+// out-parameters, buffers): the address of a Go local, taken as a uintptr,
+// is not a stable C pointer, because the goroutine's stack may be copied
+// while the callback runs, which leaves the callback writing to the old
+// stack and the test reading the new one.
+func cmem(t *testing.T, n int) uintptr {
+	t.Helper()
+	tls := libc.NewTLS()
+	p := libc.Xcalloc(tls, 1, libc.Tsize_t(n))
+	tls.Close()
+	if p == 0 {
+		t.Fatalf("calloc(%d) failed", n)
 	}
 	t.Cleanup(func() {
 		tls := libc.NewTLS()
@@ -228,8 +249,9 @@ func TestDBFile_ControlOps(t *testing.T) {
 		t.Fatalf("pragma with no arg rc = %d, want SQLITE_NOTFOUND", rc)
 	}
 	name := cstr(t, "synchronous")
-	arg := [3]uintptr{0, name, 0}
-	if rc := f.control(sqlite3.SQLITE_FCNTL_PRAGMA, uintptr(unsafe.Pointer(&arg))); rc != sqlite3.SQLITE_NOTFOUND { // #nosec G103 -- the VFS ABI takes C pointers as uintptr; the call does not retain this live Go address.
+	arg := cmem(t, 3*wordSize)
+	*(*uintptr)(cptr(arg + wordSize)) = name
+	if rc := f.control(sqlite3.SQLITE_FCNTL_PRAGMA, arg); rc != sqlite3.SQLITE_NOTFOUND {
 		t.Fatalf("pragma synchronous with no value rc = %d, want SQLITE_NOTFOUND", rc)
 	}
 	if rc := f.control(sqlite3.SQLITE_FCNTL_BEGIN_ATOMIC_WRITE, 0); rc != sqlite3.SQLITE_OK {
@@ -327,10 +349,9 @@ func TestClassify(t *testing.T) {
 }
 
 func TestABI_UnknownHandleAndRefusedOpen(t *testing.T) {
-	file := [2]uintptr{0, ^uintptr(0)}
-	pFile := uintptr(unsafe.Pointer(&file[0])) // #nosec G103 -- the VFS ABI takes C pointers as uintptr; the call does not retain this live Go address.
-	buf := make([]byte, 4)
-	pBuf := uintptr(unsafe.Pointer(&buf[0])) // #nosec G103 -- the VFS ABI takes C pointers as uintptr; the call does not retain this live Go address.
+	pFile := cmem(t, 2*wordSize)
+	*(*uintptr)(cptr(pFile + wordSize)) = ^uintptr(0)
+	pBuf := cmem(t, 4)
 	if rc := xRead(nil, pFile, pBuf, 4, 0); rc != sqlite3.SQLITE_IOERR_READ {
 		t.Errorf("xRead rc = %d", rc)
 	}
@@ -358,9 +379,10 @@ func TestABI_UnknownHandleAndRefusedOpen(t *testing.T) {
 	if rc := xClose(nil, pFile); rc != sqlite3.SQLITE_OK {
 		t.Errorf("xClose rc = %d", rc)
 	}
-	var reserved int32 = 7
-	if rc := xCheckReservedLock(nil, pFile, uintptr(unsafe.Pointer(&reserved))); rc != sqlite3.SQLITE_OK || reserved != 0 { // #nosec G103 -- the VFS ABI takes C pointers as uintptr; the call does not retain this live Go address.
-		t.Errorf("xCheckReservedLock rc = %d reserved = %d", rc, reserved)
+	pReserved := cmem(t, 4)
+	putInt32(pReserved, 7)
+	if rc := xCheckReservedLock(nil, pFile, pReserved); rc != sqlite3.SQLITE_OK || *(*int32)(cptr(pReserved)) != 0 {
+		t.Errorf("xCheckReservedLock rc = %d reserved = %d", rc, *(*int32)(cptr(pReserved)))
 	}
 	zName := cstr(t, "long-name.db")
 	if rc := xFullPathname(nil, 0, zName, 4, pBuf); rc != sqlite3.SQLITE_CANTOPEN {
@@ -375,23 +397,23 @@ func TestABI_UnknownHandleAndRefusedOpen(t *testing.T) {
 }
 
 func TestABI_JournalHandleRoundTrip(t *testing.T) {
-	var file [2]uintptr
-	pFile := uintptr(unsafe.Pointer(&file[0])) // #nosec G103 -- the VFS ABI takes C pointers as uintptr; the call does not retain this live Go address.
+	pFile := cmem(t, 2*wordSize)
 	zName := cstr(t, "j.db-journal")
-	var out int32
-	if rc := xOpen(nil, 0, zName, pFile, sqlite3.SQLITE_OPEN_MAIN_JOURNAL, uintptr(unsafe.Pointer(&out))); rc != sqlite3.SQLITE_OK { // #nosec G103 -- the VFS ABI takes C pointers as uintptr; the call does not retain this live Go address.
+	pOut := cmem(t, 4)
+	if rc := xOpen(nil, 0, zName, pFile, sqlite3.SQLITE_OPEN_MAIN_JOURNAL, pOut); rc != sqlite3.SQLITE_OK {
 		t.Fatalf("xOpen journal rc = %d", rc)
 	}
-	if out != sqlite3.SQLITE_OPEN_MAIN_JOURNAL {
+	if out := *(*int32)(cptr(pOut)); out != sqlite3.SQLITE_OPEN_MAIN_JOURNAL {
 		t.Fatalf("out flags = %#x", out)
 	}
-	data := []byte("journal!")
-	if rc := xWrite(nil, pFile, uintptr(unsafe.Pointer(&data[0])), int32(len(data)), 0); rc != sqlite3.SQLITE_OK { // #nosec G103 -- the VFS ABI takes C pointers as uintptr; the call does not retain this live Go address.
+	data := cstr(t, "journal!")
+	const n = int32(len("journal!"))
+	if rc := xWrite(nil, pFile, data, n, 0); rc != sqlite3.SQLITE_OK {
 		t.Fatalf("xWrite rc = %d", rc)
 	}
-	var size int64
-	if rc := xFileSize(nil, pFile, uintptr(unsafe.Pointer(&size))); rc != sqlite3.SQLITE_OK || size != int64(len(data)) { // #nosec G103 -- the VFS ABI takes C pointers as uintptr; the call does not retain this live Go address.
-		t.Fatalf("xFileSize rc = %d size = %d", rc, size)
+	pSize := cmem(t, 8)
+	if rc := xFileSize(nil, pFile, pSize); rc != sqlite3.SQLITE_OK || *(*int64)(cptr(pSize)) != int64(n) {
+		t.Fatalf("xFileSize rc = %d size = %d", rc, *(*int64)(cptr(pSize)))
 	}
 	if rc := xFileSize(nil, pFile, 0); rc != sqlite3.SQLITE_OK {
 		t.Fatalf("xFileSize with no out pointer rc = %d", rc)
@@ -414,7 +436,7 @@ func TestABI_JournalHandleRoundTrip(t *testing.T) {
 	if rc := xClose(nil, pFile); rc != sqlite3.SQLITE_OK {
 		t.Fatalf("xClose rc = %d", rc)
 	}
-	if getHandle(file[1]) != nil {
+	if getHandle(fileID(pFile)) != nil {
 		t.Fatal("handle still registered after xClose")
 	}
 }
