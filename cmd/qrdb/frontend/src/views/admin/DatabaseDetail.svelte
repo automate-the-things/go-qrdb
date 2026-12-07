@@ -23,6 +23,7 @@
   import StatusBadge from "../../components/StatusBadge.svelte";
   import DatabaseHoldersPanel from "../../components/DatabaseHoldersPanel.svelte";
   import DatabaseSettingsForms from "../../components/database/DatabaseSettingsForms.svelte";
+  import DatabaseSealPanel from "../../components/database/DatabaseSealPanel.svelte";
 
   let {
     client,
@@ -151,6 +152,22 @@
       showToast("error", msg);
     } finally {
       loading = false;
+    }
+  }
+
+  /**
+   * Re-reads the database after a seal or unseal attempt, without the
+   * full-page spinner, so the Database Info status agrees with the seal panel.
+   */
+  async function refreshDb(): Promise<void> {
+    if (existingDb === null) return;
+    try {
+      const db = await client.database.get(existingDb.name);
+      existingDb = db;
+      updateDatabase(db);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Failed to reload database";
+      showToast("error", msg);
     }
   }
 
@@ -400,7 +417,7 @@
           </div>
           <div>
             <span class="text-base-content/60 text-xs font-semibold">Status</span>
-            <p>
+            <p data-testid="db-info-status">
               <StatusBadge
                 label={existingDb.status}
                 variant={statusVariant(existingDb.status)}
@@ -434,6 +451,15 @@
         </div>
       </div>
     </div>
+
+    {#if existingDb.barrier?.enabled}
+      <DatabaseSealPanel
+        {client}
+        database={existingDb.name}
+        mode={existingDb.barrier.mode ?? ""}
+        onchange={refreshDb}
+      />
+    {/if}
 
     {#if existingDb.barrier?.enabled && existingDb.barrier.mode === "shamir"}
       <DatabaseHoldersPanel
