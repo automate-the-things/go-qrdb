@@ -383,3 +383,64 @@ func TestProvisionTenant_TenantsIgnoringBinderRefusedAndUndone(t *testing.T) {
 		t.Errorf("GetTenant after the refused provisioning = %v, want ErrTenantNotFound", err)
 	}
 }
+
+// cancellingBinderIgnoringTenants cancels the caller's request once the
+// record commits, as a request that times out after the write would, and
+// records the context ProvisionTenant undoes the record on.
+type cancellingBinderIgnoringTenants struct {
+	*binderIgnoringTenants
+	cancel     context.CancelFunc
+	undos      int
+	undoCtxErr error
+}
+
+func (c *cancellingBinderIgnoringTenants) CreateTenant(ctx context.Context, id, name string, isolation tenant.IsolationType, opts ...tenant.CreateTenantOption) (*tenant.TenantInfo, error) {
+	info, err := c.binderIgnoringTenants.CreateTenant(ctx, id, name, isolation, opts...)
+	c.cancel()
+	return info, err
+}
+
+func (c *cancellingBinderIgnoringTenants) UndoCreateTenant(ctx context.Context, id string) error {
+	c.undos++
+	c.undoCtxErr = ctx.Err()
+	return c.binderIgnoringTenants.UndoCreateTenant(ctx, id)
+}
+
+// TestProvisionTenant_CancelledRequestUndoesUnboundRecordOnLiveContext:
+// the record a Dependencies.Tenants committed without the binder is undone
+// on undoContext, not on the caller's cancelled context. It fails when the
+// record undo uses the caller's context.
+func TestProvisionTenant_CancelledRequestUndoesUnboundRecordOnLiveContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	tenants := &cancellingBinderIgnoringTenants{
+		binderIgnoringTenants: &binderIgnoringTenants{watchedTenants: newWatchedTenants(t)},
+		cancel:                cancel,
+	}
+
+	_, err := ProvisionTenant(ctx, TenantProvisionConfig{AdminUsername: "admin",
+		TenantID:    "acme",
+		Isolation:   tenant.IsolationPrefix,
+		AdminCSRPEM: validAdminCSR(t),
+	}, Dependencies{
+		Tenants: tenants, Users: &fakeUsers{}, Roles: &fakeRoles{},
+		Signer: &fakeSigner{cert: realCertPEM(t)}, Binder: &fakeBinder{},
+		Logger: discardLogger(), TrustDomain: onboardingTrustDomain,
+	})
+	if ctx.Err() == nil {
+		t.Fatal("the caller's context is live after the create; the test does not exercise a cancelled request")
+	}
+	var undone *ProvisioningUndoneError
+	if !errors.As(err, &undone) {
+		t.Fatalf("ProvisionTenant = %v, want *ProvisioningUndoneError", err)
+	}
+	if len(undone.UndoFailures) != 0 {
+		t.Errorf("UndoFailures = %v, want none", undone.UndoFailures)
+	}
+	if tenants.undos != 1 || tenants.undoCtxErr != nil {
+		t.Errorf("record undos = %d on a context with err %v; want 1 on a live context", tenants.undos, tenants.undoCtxErr)
+	}
+	if _, err := tenants.GetTenant(context.Background(), "acme"); !errors.Is(err, tenant.ErrTenantNotFound) {
+		t.Errorf("GetTenant after the cancelled provisioning = %v, want ErrTenantNotFound", err)
+	}
+}
