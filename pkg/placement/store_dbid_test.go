@@ -47,7 +47,7 @@ func TestStore_PlacementKeysCarryOnlyTheDatabaseID(t *testing.T) {
 			if strings.Contains(key, name) {
 				t.Fatalf("placement key %q carries the database name %q", key, name)
 			}
-			if key == PlacementPrefix+"acme/"+id {
+			if key == placementKey("acme", id) {
 				delete(ids, name)
 			}
 		}
