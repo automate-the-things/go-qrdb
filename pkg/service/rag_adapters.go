@@ -80,12 +80,12 @@ func (a *EmbedProviderAdapter) BatchEmbed(ctx context.Context, req *rag.BatchEmb
 // VectorStoreAdapter wraps a VectorService so it satisfies rag.VectorStore.
 // Each call obtains the service from resolve.
 type VectorStoreAdapter struct {
-	resolve func(ctx context.Context) (VectorService, error)
+	resolve func(ctx context.Context) (context.Context, VectorService, error)
 }
 
 // NewVectorStoreAdapter wraps one fixed svc as a rag.VectorStore.
 func NewVectorStoreAdapter(svc VectorService) *VectorStoreAdapter {
-	return &VectorStoreAdapter{resolve: func(context.Context) (VectorService, error) { return svc, nil }}
+	return &VectorStoreAdapter{resolve: func(ctx context.Context) (context.Context, VectorService, error) { return ctx, svc, nil }}
 }
 
 // NewScopedVectorStoreAdapter returns the RAG pipeline's vector store: every
@@ -93,7 +93,7 @@ func NewVectorStoreAdapter(svc VectorService) *VectorStoreAdapter {
 // through binding, so vectors are confined to the caller's database and the
 // database's seal, ownership and isolation apply (see RAGBinding).
 func NewScopedVectorStoreAdapter(binding *RAGBinding) *VectorStoreAdapter {
-	return &VectorStoreAdapter{resolve: binding.Vector}
+	return &VectorStoreAdapter{resolve: binding.tenantVector}
 }
 
 // Compile-time assertion.
@@ -101,7 +101,7 @@ var _ rag.VectorStore = (*VectorStoreAdapter)(nil)
 
 // UpsertVector implements rag.VectorStore by delegating to the underlying service.
 func (a *VectorStoreAdapter) UpsertVector(ctx context.Context, req *rag.UpsertVecRequest) (*rag.UpsertVecResponse, error) {
-	svc, err := a.resolve(ctx)
+	ctx, svc, err := a.resolve(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -125,7 +125,7 @@ func (a *VectorStoreAdapter) EnsureNamespace(ctx context.Context, name string, d
 	if metric == "" {
 		metric = "cosine"
 	}
-	svc, err := a.resolve(ctx)
+	ctx, svc, err := a.resolve(ctx)
 	if err != nil {
 		return err
 	}
@@ -150,7 +150,7 @@ func (a *VectorStoreAdapter) EnsureNamespace(ctx context.Context, name string, d
 // underlying service. A vector that is already gone is not an error, so the
 // pipeline can retry a removal it did not finish.
 func (a *VectorStoreAdapter) DeleteVector(ctx context.Context, namespace string, id uint64) error {
-	svc, err := a.resolve(ctx)
+	ctx, svc, err := a.resolve(ctx)
 	if err != nil {
 		return err
 	}
@@ -163,7 +163,7 @@ func (a *VectorStoreAdapter) DeleteVector(ctx context.Context, namespace string,
 
 // SearchSimilar implements rag.VectorStore by delegating to the underlying service.
 func (a *VectorStoreAdapter) SearchSimilar(ctx context.Context, req *rag.SearchVecRequest) (*rag.SearchVecResponse, error) {
-	svc, err := a.resolve(ctx)
+	ctx, svc, err := a.resolve(ctx)
 	if err != nil {
 		return nil, err
 	}
