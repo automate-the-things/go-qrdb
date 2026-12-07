@@ -18,6 +18,7 @@ package powerloss_test
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -79,7 +80,7 @@ func TestPowerlossChild(t *testing.T) {
 // failure fails the test.
 func runChild(t *testing.T, root, fixture string, extra ...string) (killed bool) {
 	t.Helper()
-	cmd := exec.Command(os.Args[0], "-test.run=^TestPowerlossChild$", "-test.count=1") // #nosec G204 -- the test binary itself
+	cmd := exec.Command(os.Args[0], "-test.run=^TestPowerlossChild$", "-test.count=1") // #nosec G204 G702 -- re-executes this test binary itself, with fixed arguments
 	cmd.Env = append(os.Environ(), envChildRoot+"="+root, envChildFixture+"="+fixture)
 	cmd.Env = append(cmd.Env, extra...)
 	out, err := cmd.CombinedOutput()
@@ -99,12 +100,17 @@ func runChild(t *testing.T, root, fixture string, extra ...string) (killed bool)
 // emptyDir removes everything under dir.
 func emptyDir(t *testing.T, dir string) {
 	t.Helper()
-	des, err := os.ReadDir(dir)
+	rt, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rt.Close() }()
+	des, err := fs.ReadDir(rt.FS(), ".")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, de := range des {
-		if err := os.RemoveAll(filepath.Join(dir, de.Name())); err != nil {
+		if err := rt.RemoveAll(de.Name()); err != nil {
 			t.Fatal(err)
 		}
 	}
