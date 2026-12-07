@@ -77,6 +77,9 @@ func decodeHolderSOPINArgs(tool string, req mcp.CallToolRequest, v any, soPIN *t
 	if err != nil {
 		return &ToolError{Tool: tool, Err: err}
 	}
+	// The struct decode may already have filled the field from a plain
+	// so_pin; zero that copy before it is replaced (#1809).
+	wipePIN(*soPIN)
 	*soPIN = transport.Secret(pin)
 	return nil
 }
@@ -287,6 +290,8 @@ func handleRekeyStart(svc service.BarrierServicer) mcpserver.ToolHandlerFunc {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		const tool = "qrdb_barrier_rekey_start"
 		var in transport.RekeyStartRequest
+		// Zero the PIN bytes the decoder made on every return (#1809).
+		defer func() { wipePIN(in.SOPin) }()
 		if err := decodeHolderSOPINArgs(tool, req, &in, &in.SOPin); err != nil {
 			return nil, err
 		}
@@ -304,6 +309,8 @@ func handleOfficerRevoke(svc service.BarrierServicer) mcpserver.ToolHandlerFunc 
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		const tool = "qrdb_barrier_officer_revoke"
 		var in transport.OfficerRevokeRequest
+		// Zero the PIN bytes the decoder made on every return (#1809).
+		defer func() { wipePIN(in.SOPin) }()
 		if err := decodeHolderSOPINArgs(tool, req, &in, &in.SOPin); err != nil {
 			return nil, err
 		}

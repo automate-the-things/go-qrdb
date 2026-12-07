@@ -129,6 +129,8 @@ func handleCeremonyInitialize(svc service.CeremonyServicer, ca ceremony.Ceremony
 		}
 
 		var in transport.CeremonyInitializeRequest
+		// Zero the PIN bytes made below on every return (#1809).
+		defer func() { wipePIN(in.SOPin); wipePIN(in.UserPin) }()
 		if err := wire.DecodeArgs(argsWithoutSecrets, &in, wire.CeremonyJSONFields...); err != nil {
 			return nil, &ToolError{Tool: "qrdb_ceremony_initialize", Err: err}
 		}
