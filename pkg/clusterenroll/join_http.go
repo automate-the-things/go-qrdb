@@ -177,6 +177,10 @@ func checkMemberReleaseHTTP(ctx context.Context, client *http.Client, serverURL 
 	if werr := joinWireVersionError(nil, resp); werr != nil {
 		return &FetchError{Method: "join-http", Err: werr}
 	}
+	if resp.StatusCode == http.StatusTooManyRequests {
+		// The member's join rate limit, not its release: no gap to report.
+		return &FetchError{Method: "join-http", Err: errJoinRateLimited}
+	}
 	if resp.StatusCode != http.StatusOK {
 		return checkMemberRelease("")
 	}
@@ -237,6 +241,10 @@ func buildJoinHTTPClient(opts *JoinHTTPClientOptions) (*http.Client, error) {
 // selected none of Protocols; joinWireVersionError reports it as a
 // *clusterkeys.WireVersionError.
 var errNoEnrolmentProtocol = errors.New("clusterenroll: the member selected no enrolment protocol")
+
+// errJoinRateLimited is the member's 429 to a joiner's release read: the
+// source is over the join route's per-source rate or locked out.
+var errJoinRateLimited = errors.New("clusterenroll: the member refused the release read: too many join attempts")
 
 func joinWireVersionError(err error, resp *http.Response) error {
 	werr := &clusterkeys.WireVersionError{
