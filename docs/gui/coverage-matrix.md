@@ -34,12 +34,15 @@ The UI reaches the backend only through the TypeScript SDK (`@qrdb/sdk`, `sdk/ty
 | AuditQuery | `query` | views/ops/AuditPage.svelte (#/ops/audit-log: filters, Load more, ?sheet=audit-<n>) | admin-audit.spec.ts dom/audit-log-roundtrip.spec.ts | *verified* |
 | AuditQuery | `verifyChain` | views/ops/AuditPage.svelte ("Verify audit chain"; desktop binding not implemented) | audit-verify-web.spec.ts sdk rest-contract.test.ts | *verified* |
 | AuditQuery | `verifyReplicatedChain` | views/ops/AuditPage.svelte ("Verify replicated chain", scoped to the tenant filter; desktop binding not implemented) | audit-verify-web.spec.ts sdk rest-contract.test.ts | *verified* |
+| Seal | `generateRecoveryKeys` | components/RecoveryKeyPanel.svelte (Seal Manager, Recovery Holders card, unsealed only; share-free result, holders claim with the CLI or desktop app) | dom/barrier-shamir.spec.ts sdk seal-contract.test.ts wails-seal-contract.test.ts | *verified* |
+| Seal | `recoveryStatus` | components/RecoveryKeyPanel.svelte (status line and refresh) | dom/barrier-shamir.spec.ts sdk seal-contract.test.ts wails-seal-contract.test.ts | *verified* |
+| Seal | `deleteRecoveryKeys` | components/RecoveryKeyPanel.svelte (behind a ConfirmModal naming the consequence) | dom/barrier-shamir.spec.ts sdk seal-contract.test.ts wails-seal-contract.test.ts | *verified* |
 | ABACPolicy | `create` | views/admin/PolicyManager.svelte (#/access/policies, ?sheet=create-policy) | admin-policies.spec.ts sdk abac-policies-contract.test.ts wails-abac-policies-contract.test.ts | *verified* |
 | ABACPolicy | `get` | views/admin/PolicyManager.svelte (?sheet=policy-<name>) | admin-policies.spec.ts sdk abac-policies-contract.test.ts wails-abac-policies-contract.test.ts | *verified* |
 | ABACPolicy | `list` | views/admin/PolicyManager.svelte stores/connection-manager.svelte.ts (admin view probe) | admin-policies.spec.ts sdk abac-policies-contract.test.ts wails-abac-policies-contract.test.ts | *verified* |
 | ABACPolicy | `update` | views/admin/PolicyManager.svelte (policy sheet, Enabled toggle) | admin-policies.spec.ts sdk abac-policies-contract.test.ts wails-abac-policies-contract.test.ts | *verified* |
 | ABACPolicy | `delete` | views/admin/PolicyManager.svelte (policy sheet, behind a ConfirmDialog) | admin-policies.spec.ts sdk abac-policies-contract.test.ts wails-abac-policies-contract.test.ts | *verified* |
 
-Rows: 31 operations, 26 *verified*, 3 by name match only (`capabilities`, `getTopology`, `health`), 2 REST only (`approveJoinRequest`, `rejectJoinRequest`: proved by the SDK contract test, since the mocked tier's desktop binding has no join-request call).
+Rows: 34 operations, 29 *verified*, 3 by name match only (`capabilities`, `getTopology`, `health`), 2 REST only (`approveJoinRequest`, `rejectJoinRequest`: proved by the SDK contract test, since the mocked tier's desktop binding has no join-request call).
 
 Operations not in UI: 1 (`database.updateBarrier`: the server refuses barrier changes after creation, so the settings form shows the barrier read-only). In UI without e2e: 0. Displays not in UI: 0. Displays with a partial field gap: 0.
