@@ -212,7 +212,8 @@ def main():
     check(all(m in scope for m in ("Y-10", "PROTECTED = [", "CI_FILE = ", "GATE_JOB = ", "GUARD_PY")),
           "S2 the guard is InfoSec's (Y-1 to Y-10, PROTECTED, CI_FILE, GATE_JOB)")
     check("skip: ${{ steps.scope.outputs.skip }}" in scope, "S3 the scope job outputs skip")
-    check(re.search(r"\n    needs: scope\n", review) is not None
+    # v5.17.0: after the GPU review too (needs: [scope, review-opencode]).
+    check(re.search(r"\n    needs: (scope|\[scope, review-opencode\])\n", review) is not None
           and "&& needs.scope.outputs.skip != 'true'" in review,
           "S4 the review job needs scope and does not run when the guard passed")
     check(re.search(r"\n    needs: \[scope, review\]\n", gate) is not None, "S5 the gate needs scope")
