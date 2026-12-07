@@ -268,7 +268,7 @@ func (b *EmbeddedServerBinding) StartEmbedded(cfg *EmbeddedConfig) error {
 	// (defaulting to None / plaintext-at-rest when unset). It is
 	// initialized on a fresh data dir and unsealed on restart, so the
 	// persistent data-plane store decrypts cleanly across restarts.
-	embeddedBarrier, embeddedRegistry, embeddedCred, embeddedCeremonyDir, barrierErr :=
+	embeddedBarrier, embeddedRegistry, embeddedCred, embeddedCeremonyDir, embeddedPIN, barrierErr :=
 		initEmbeddedBarrier(dataDir, cfg.SealConfig, trail)
 	if barrierErr != nil {
 		b.logger.Warn("embedded: seal barrier unavailable, tenant/ceremony services disabled",
@@ -323,6 +323,7 @@ func (b *EmbeddedServerBinding) StartEmbedded(cfg *EmbeddedConfig) error {
 		BarrierRegistry:        embeddedRegistry,
 		CredentialCoreSvc:      embeddedCred,
 		CeremonyDataDir:        embeddedCeremonyDir,
+		PINBackend:             embeddedPIN,
 		AuditLogger:            trail,
 		CertKeyProviderFactory: b.certKeyProviderFactory,
 		TrustAnchors:           b.trustAnchors,
@@ -395,6 +396,13 @@ func (b *EmbeddedServerBinding) StartEmbedded(cfg *EmbeddedConfig) error {
 	}
 	if svcNode.Log != nil {
 		opts = append(opts, embedded.WithLogService(svcNode.Log))
+	}
+	// The node's PIN backend over the seal store, the one its ceremony
+	// service verifies against: the transport's SO-PIN-gated barrier verbs
+	// (recovery-key generation and deletion) check the operator's PIN
+	// against it, as the network transports do with server.WithPINBackend.
+	if embeddedPIN != nil {
+		opts = append(opts, embedded.WithPINBackend(embeddedPIN))
 	}
 
 	// The node's per-(tenant, database) service registry, which every
