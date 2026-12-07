@@ -31,6 +31,7 @@ import {
 import {
   test as desktopTest,
   secondLaunchEmbeddedState,
+  injectError,
 } from "./fixtures/wails-mock.ts";
 
 /** Timeout for async DOM operations and app boot. */
@@ -223,13 +224,63 @@ webTest.describe("Dashboard Metrics card (web mode)", () => {
 desktopTest.describe("Dashboard Metrics card (desktop mode)", () => {
   desktopTest.use({ mockState: secondLaunchEmbeddedState });
 
-  desktopTest("shows that metrics are not available on desktop", async ({ page }) => {
+  desktopTest("lists the families AdminBinding.Metrics answers", async ({ page }) => {
     await gotoMetrics(page);
 
-    await expect(page.getByTestId("metrics-unavailable")).toContainText(
-      "Metrics are not available here",
-      { timeout: LOAD_TIMEOUT },
-    );
-    await expect(page.getByTestId("metrics-filter")).toHaveCount(0);
+    const table = page.getByTestId("metrics-table");
+    await expect(table).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(table.getByTestId("metrics-family")).toHaveCount(3);
+    await expect(page.getByTestId("metrics-unavailable")).toHaveCount(0);
+
+    const proposals = table.locator("tbody tr", {
+      has: page.locator('[data-family="qrdb_raft_proposals_total"]'),
+    });
+    await expect(proposals).toContainText("counter");
+    await expect(proposals).toContainText("Raft proposals.");
+    await expect(proposals.locator("td").nth(2)).toHaveText("2");
+  });
+
+  desktopTest("filter narrows the families", async ({ page }) => {
+    await gotoMetrics(page);
+
+    const rows = page.getByTestId("metrics-family");
+    await expect(rows).toHaveCount(3, { timeout: LOAD_TIMEOUT });
+
+    await page.getByTestId("metrics-filter").fill("histogram");
+    await expect(rows).toHaveCount(1);
+    await expect(rows.first()).toHaveAttribute("data-family", "qrdb_request_seconds");
+  });
+
+  desktopTest("a family's sheet shows its chart and samples", async ({ page }) => {
+    await gotoMetrics(page);
+
+    await page
+      .getByTestId("metrics-family")
+      .and(page.locator('[data-family="qrdb_request_seconds"]'))
+      .click({ timeout: LOAD_TIMEOUT });
+    await expect(page).toHaveURL(/#\/ops\/metrics\?sheet=qrdb_request_seconds$/);
+
+    const sheet = page.getByTestId("metrics-sheet");
+    await expect(sheet.getByTestId("metric-chart")).toBeVisible();
+    const samples = sheet.getByTestId("metrics-samples");
+    await expect(samples.locator("tbody tr")).toHaveCount(4);
+    await expect(samples).toContainText("qrdb_request_seconds_sum");
+    await expect(samples).toContainText("0.25");
+  });
+
+  desktopTest("a refused scrape shows its error and keeps the last table", async ({ page }) => {
+    await gotoMetrics(page);
+
+    const rows = page.getByTestId("metrics-family");
+    await expect(rows).toHaveCount(3, { timeout: LOAD_TIMEOUT });
+
+    await injectError(page, "AdminBinding.Metrics", "embedded server is not running");
+    await page.getByTestId("metrics-refresh").click();
+    const alert = page.getByTestId("metrics-error");
+    await expect(alert).toContainText("Metrics did not load");
+    await expect(alert).toContainText("embedded server is not running");
+    await expect(alert).toContainText("last successful scrape");
+    await expect(rows).toHaveCount(3);
+    await expect(page.getByTestId("metrics-unavailable")).toHaveCount(0);
   });
 });
