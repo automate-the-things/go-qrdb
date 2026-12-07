@@ -1305,6 +1305,13 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	if infra.wrapVectorStorage != nil {
 		vectorStorage = infra.wrapVectorStorage(vectorStorage)
 	}
+	// The node-local store records each namespace it creates in the
+	// replicated inventory, so a strict tightening probed on any member
+	// sees the vectors every member holds under the node key.
+	nodeVectorStorage := vectorStorage
+	if n.KV != nil {
+		vectorStorage = service.NewInventoriedVectorStorage(vectorStorage, n.KV, resolveReplicaID(infra.ReplicaID))
+	}
 	vectorLog := logger.NewAdapter(newMinimalLogger(log))
 	n.addCloser(func() error { return vectorStorage.Close() })
 
@@ -1564,10 +1571,12 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 			if vectorStorage != nil {
 				// Vectors are not KV keys: a tenant holding only embeddings in a
 				// shared database is still on the node-keyed log. The probe reads
-				// the node-local vector store itself, never the service's tenant
+				// the node-local vector stores, never the service's tenant
 				// router: an isolated tenant's vectors live in its tenant-keyed
-				// home, not on the node-keyed log.
-				readerOpts = append(readerOpts, service.WithSharedVectorNamespaces(vectorStorage))
+				// home, not on the node-keyed log. Vector stores are per node,
+				// so the probe reads the replicated inventory of every member's
+				// store (and this node's own); an inventory read error refuses.
+				readerOpts = append(readerOpts, service.WithSharedVectorNamespaces(service.NewVectorInventory(n.KV, nodeVectorStorage)))
 			}
 			probeOpts = append(probeOpts, service.WithSharedNamespaces(service.NewKVSharedNamespaceReader(n.KV, readerOpts...), SystemDatabase))
 			if infra.SharedDatabaseNames != nil {
