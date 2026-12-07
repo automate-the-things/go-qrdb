@@ -37,6 +37,10 @@ The UI reaches the backend only through the TypeScript SDK (`@qrdb/sdk`, `sdk/ty
 | Database | `updateEtcd` | components/database/DatabaseEtcdSettings.svelte (views/admin/DatabaseDetail.svelte) | database-etcd-seal.spec.ts; SDK wire: sdk/typescript/test/rest-contract.test.ts, wails-database-update-contract.test.ts | gap none |
 | Database | `seal` | components/database/DatabaseSealControls.svelte (views/admin/DatabaseDetail.svelte) | database-etcd-seal.spec.ts; SDK wire: sdk/typescript/test/rest-contract.test.ts | REST only: the desktop has no per-database seal binding |
 | Database | `unseal` | components/database/DatabaseSealControls.svelte (views/admin/DatabaseDetail.svelte), passphrase barriers | database-etcd-seal.spec.ts; SDK wire: sdk/typescript/test/rest-contract.test.ts | REST only: the desktop has no per-database seal binding |
+| RAG | `ingestDocument` | views/user/RAGView.svelte (database workspace RAG tab, ?sheet=ingest) | rag.spec.ts web-mode-rag.spec.ts sdk rest-rag-contract.test.ts wails-rag-contract.test.ts real-backend/sdk-wire-rag-real.spec.ts | *verified* |
+| RAG | `query` | views/user/RAGView.svelte (RAG tab query form; results in server order) | rag.spec.ts web-mode-rag.spec.ts sdk rest-rag-contract.test.ts wails-rag-contract.test.ts real-backend/sdk-wire-rag-real.spec.ts | *verified* |
+| RAG | `listDocuments` | views/user/RAGView.svelte (RAG tab document table, server paging; a 404 shows not configured) | rag.spec.ts web-mode-rag.spec.ts sdk rest-rag-contract.test.ts wails-rag-contract.test.ts real-backend/sdk-wire-rag-real.spec.ts | *verified* |
+| RAG | `deleteDocument` | views/user/RAGView.svelte (selected document, behind a ConfirmModal) | rag.spec.ts sdk wails-rag-contract.test.ts | desktop only: the REST client reports not implemented until the delete request shape is decided |
 | Seal | `generateRecoveryKeys` | components/RecoveryKeyPanel.svelte (Seal Manager, Recovery Holders card, unsealed only; share-free result, holders claim with the CLI or desktop app) | dom/barrier-shamir.spec.ts sdk seal-contract.test.ts wails-seal-contract.test.ts | *verified* |
 | Seal | `recoveryStatus` | components/RecoveryKeyPanel.svelte (status line and refresh) | dom/barrier-shamir.spec.ts sdk seal-contract.test.ts wails-seal-contract.test.ts | *verified* |
 | Seal | `deleteRecoveryKeys` | components/RecoveryKeyPanel.svelte (behind a ConfirmModal naming the consequence) | dom/barrier-shamir.spec.ts sdk seal-contract.test.ts wails-seal-contract.test.ts | *verified* |
@@ -51,7 +55,7 @@ The UI reaches the backend only through the TypeScript SDK (`@qrdb/sdk`, `sdk/ty
 | UserAuthFactor | `remove` | views/admin/AuthFactorsPage.svelte (factor sheet, behind a ConfirmDialog; the last active factor is revoked with force and the dialog says so) | dom/auth-factors-roundtrip.spec.ts sdk user-auth-factors-contract.test.ts | *verified* |
 | UserAuthFactor | `rotate` | views/admin/AuthFactorsPage.svelte (?sheet=factor-<id>) | dom/auth-factors-roundtrip.spec.ts sdk user-auth-factors-contract.test.ts | *verified* |
 
-Rows: 42 operations, 33 *verified*, 3 by name match only (`capabilities`, `getTopology`, `health`), 2 REST only (`approveJoinRequest`, `rejectJoinRequest`: proved by the SDK contract test, since the mocked tier's desktop binding has no join-request call), 3 database rows (`updateEtcd` gap none; `seal`, `unseal` REST only, no desktop binding).
+Rows: 46 operations, 36 *verified*, 3 by name match only (`capabilities`, `getTopology`, `health`), 2 REST only (`approveJoinRequest`, `rejectJoinRequest`: proved by the SDK contract test, since the mocked tier's desktop binding has no join-request call), 3 database rows (`updateEtcd` gap none; `seal`, `unseal` REST only, no desktop binding), 1 desktop only (`deleteDocument`: the REST route reads query parameters while the SDKs send a JSON body, an open owner question).
 
 ## No API
 

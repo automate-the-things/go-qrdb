@@ -71,6 +71,7 @@ const DB_TOOLS: ReadonlySet<string> = new Set<DbTool>([
   "locks",
   "timeseries",
   "vector",
+  "rag",
   "vlog",
   "sql",
   "db-settings",

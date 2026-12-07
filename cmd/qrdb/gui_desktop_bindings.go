@@ -44,6 +44,7 @@ type guiBindings struct {
 	index       *IndexBinding
 	ts          *TimeSeriesBinding
 	vector      *VectorBinding
+	rag         *RAGBinding
 	user        *UserBinding
 	invitation  *InvitationBinding
 	role        *RoleBinding
@@ -97,6 +98,7 @@ func createGUIBindings(log *sdk.ConcreteLogger, logFile string) *guiBindings {
 		index:       NewIndexBinding(log, conn),
 		ts:          NewTimeSeriesBinding(log, conn),
 		vector:      NewVectorBinding(log, conn),
+		rag:         NewRAGBinding(log, conn),
 		user:        NewUserBinding(log, conn),
 		invitation:  NewInvitationBinding(log, conn),
 		role:        NewRoleBinding(log, conn),
@@ -141,6 +143,7 @@ func (b *guiBindings) bindList() []interface{} {
 		b.index,
 		b.ts,
 		b.vector,
+		b.rag,
 		b.user,
 		b.invitation,
 		b.role,
