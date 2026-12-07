@@ -199,7 +199,7 @@ func TestUsers_CLI_PendingTTL_UsersCreateOnly_PerProtocol(t *testing.T) {
 		for _, proto := range multiProtocols {
 			proto := proto
 			t.Run(proto.name, func(t *testing.T) {
-				testUsersCreateOnlyPendingTTL(t, node, node, proto)
+				testUsersCreateOnlyPendingTTL(t, node, node, nil, proto)
 			})
 		}
 	})
@@ -211,7 +211,7 @@ func TestUsers_CLI_PendingTTL_UsersCreateOnly_PerProtocol(t *testing.T) {
 			proto := proto
 			target := nodes[i%len(nodes)]
 			t.Run(proto.name, func(t *testing.T) {
-				testUsersCreateOnlyPendingTTL(t, nodes[0], target, proto)
+				testUsersCreateOnlyPendingTTL(t, nodes[0], target, nodes[:], proto)
 			})
 		}
 	})
@@ -221,7 +221,10 @@ func TestUsers_CLI_PendingTTL_UsersCreateOnly_PerProtocol(t *testing.T) {
 // admin), a system-tenant identity whose role holds only
 // usersCreateOnlyPermissions, then drives that identity's CLI against target
 // over proto.
-func testUsersCreateOnlyPendingTTL(t *testing.T, admin, target *multiProtoNode, proto multiProtocol) {
+//
+// members is every member of the Raft cluster admin and target belong to, or
+// nil on a single node.
+func testUsersCreateOnlyPendingTTL(t *testing.T, admin, target *multiProtoNode, members []*multiProtoNode, proto multiProtocol) {
 	t.Helper()
 
 	base := fmt.Sprintf("ucreate-%s-%d", proto.name, time.Now().UnixNano())
@@ -278,20 +281,16 @@ func testUsersCreateOnlyPendingTTL(t *testing.T, admin, target *multiProtoNode, 
 	// user, role and binding: a certificate no user is bound to yet passes
 	// authentication on a follower as a role-less base identity (see
 	// AuthMiddleware.authenticate), which is refused admin:capabilities just
-	// the same. So a permission refusal of the create is retried for the
-	// replication window; the regression -- users:create alone refused a TTL
-	// create -- is still refused when the window ends, and any other error
-	// fails at once.
+	// the same. So the create waits until target has applied every system-shard
+	// entry the provisioning wrote, and then runs exactly once.
+	awaitSystemShardApplied(t, members, target, proto)
 	pendingName := base + "-pending"
-	pollUntil(30*time.Second, 200*time.Millisecond, func() bool {
-		out, err = runQRDB(t, target.cli, conn, "--output", "json", "users", "create",
-			"--username", pendingName,
-			"--email", pendingName+"@example.com",
-			"--pending",
-			"--pending-ttl", "1h",
-		)
-		return err == nil || !isPermissionRefusal(out)
-	})
+	out, err = runQRDB(t, target.cli, conn, "--output", "json", "users", "create",
+		"--username", pendingName,
+		"--email", pendingName+"@example.com",
+		"--pending",
+		"--pending-ttl", "1h",
+	)
 	if err != nil {
 		t.Fatalf("[%s] users create --pending --pending-ttl 1h as the users:create-only identity: %v\noutput: %s",
 			proto.name, err, out)
@@ -319,6 +318,52 @@ func testUsersCreateOnlyPendingTTL(t *testing.T, admin, target *multiProtoNode, 
 	if out, err := runCLIProto(t, admin, proto, "roles", "delete", role.ID); err != nil {
 		t.Fatalf("[%s] roles delete (fixture cleanup): %v\noutput: %s", proto.name, err, out)
 	}
+}
+
+// awaitSystemShardApplied waits until target's replica of shard 1, the system
+// shard that holds the system tenant's users, roles and certificate bindings,
+// has applied every entry some member had applied when it was called. Each
+// write the caller made returned once the replica that answered it had
+// applied it, so the highest applied index across members covers them all,
+// and target reaching it means target resolves what they wrote. It reads
+// each node's own index (`admin replica-states`, never forwarded) as that
+// node's admin. With no members (a single node) there is no replication to
+// wait for. A target that does not reach the index within the wait fails the
+// test with both indexes.
+func awaitSystemShardApplied(t *testing.T, members []*multiProtoNode, target *multiProtoNode, proto multiProtocol) {
+	t.Helper()
+	if len(members) == 0 {
+		return
+	}
+	var floor uint64
+	for i, member := range members {
+		floor = max(floor, systemShardAppliedIndex(t, member, proto, fmt.Sprintf("member %d", i)))
+	}
+	var applied uint64
+	if !pollUntil(30*time.Second, 100*time.Millisecond, func() bool {
+		applied = systemShardAppliedIndex(t, target, proto, "target")
+		return applied >= floor
+	}) {
+		t.Fatalf("[%s] target's shard-1 replica applied index %d never reached the members' applied index %d",
+			proto.name, applied, floor)
+	}
+}
+
+// systemShardAppliedIndex returns node's own shard-1 replica's applied index.
+func systemShardAppliedIndex(t *testing.T, node *multiProtoNode, proto multiProtocol, which string) uint64 {
+	t.Helper()
+	out, err := runCLIProtoRetryingAuthRefusal(t, node, proto, "--output", "json", "admin", "replica-states", "--shard-id", "1")
+	if err != nil {
+		t.Fatalf("[%s] %s admin replica-states --shard-id 1: %v\noutput: %s", proto.name, which, err, out)
+	}
+	var states adminReplicaStatesDisplay
+	if jerr := json.Unmarshal([]byte(out), &states); jerr != nil {
+		t.Fatalf("[%s] %s decode `admin replica-states` JSON: %v\noutput: %s", proto.name, which, jerr, out)
+	}
+	if len(states.Replicas) != 1 || states.Replicas[0].ShardID != 1 {
+		t.Fatalf("[%s] %s admin replica-states --shard-id 1: want exactly one shard-1 replica, got %+v", proto.name, which, states)
+	}
+	return states.Replicas[0].AppliedIndex
 }
 
 // isPermissionRefusal reports whether CLI output is an authorization
