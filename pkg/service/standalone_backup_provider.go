@@ -902,6 +902,41 @@ func unitPrefixes(src StandaloneUnitSource) [][]byte {
 	return out
 }
 
+// LeaseOwnerKeyPrefix roots the ownership records of namespaced leases
+// (pkg/server namespaced_lease.go): LeaseOwnerKeyPrefix + namespace + lease
+// id, attached to the lease it names.
+const LeaseOwnerKeyPrefix = InternalKeyPrefixSystem + "lease-owner/"
+
+// StandaloneShardLeaseOwners marks a shard whose WriteKeys renames each
+// lease ownership record (LeaseOwnerKeyPrefix) and its binding to the new
+// id its lease takes. Only such a shard is given the records: under its old
+// name a record could overwrite the record of the target's own lease of
+// that id.
+type StandaloneShardLeaseOwners interface {
+	RenamesLeaseOwners() bool
+}
+
+// shardPrefixes returns unitPrefixes for a shard's records, with the
+// ownership records of the selected databases' leases when the shard
+// renames them (StandaloneShardLeaseOwners): they sit outside every
+// database's namespace, and a lease restored without its record belongs to
+// no database (#1777).
+func shardPrefixes(src StandaloneUnitSource) [][]byte {
+	out := unitPrefixes(src)
+	if len(src.Unit.Databases) == 0 {
+		return out
+	}
+	if lo, ok := src.Shard.(StandaloneShardLeaseOwners); !ok || !lo.RenamesLeaseOwners() {
+		return out
+	}
+	for _, db := range src.Unit.Databases {
+		for _, p := range src.DatabasePrefix(db) {
+			out = append(out, append([]byte(LeaseOwnerKeyPrefix), p...))
+		}
+	}
+	return out
+}
+
 // selectsDatabases reports whether src can be captured and restored one
 // database at a time: it knows where a database's keys sit, and a shard
 // part, when it has one, can read and write those keys alone.
@@ -931,7 +966,7 @@ func exportShard(ctx context.Context, src StandaloneUnitSource, listed []string)
 		// that names databases takes them from these.
 		whole := src
 		whole.Unit.Databases = listed
-		records, err := readShardRecords(ctx, dbs, unitPrefixes(whole))
+		records, err := readShardRecords(ctx, dbs, shardPrefixes(whole))
 		if err != nil {
 			return nil, err
 		}
@@ -944,7 +979,7 @@ func exportShard(ctx context.Context, src StandaloneUnitSource, listed []string)
 	if !canSelect {
 		return nil, fmt.Errorf("unit %s cannot select databases", src.Unit.Name())
 	}
-	records, err := readShardRecords(ctx, dbs, unitPrefixes(src))
+	records, err := readShardRecords(ctx, dbs, shardPrefixes(src))
 	if err != nil {
 		return nil, err
 	}
@@ -1008,7 +1043,7 @@ func importShard(ctx context.Context, src StandaloneUnitSource, data []byte) err
 		// A whole snapshot of a shard that cannot select databases.
 		return fmt.Errorf("unit %s: the backup holds the whole shard, not selected databases; restore the tenant without databases", src.Unit.Name())
 	}
-	return writeShardRecords(ctx, src, records, unitPrefixes(src))
+	return writeShardRecords(ctx, src, records, shardPrefixes(src))
 }
 
 // writeShardRecords writes the uvarint-length key/value records under any
