@@ -265,6 +265,19 @@ dedicated barrier, one on the shared system barrier, is refused with
 `CapabilityUnsupportedError` and never falls back to the system store
 ([architecture.md](architecture.md#tenant-stores)).
 
+A caller that holds the node's pieces rather than a `CredentialServicer`
+builds the same routing with `secret.NewTenantScopedCredentialRetrieve(registry,
+homes, system, tenantIDFromCtx)` (aliased in `sdk/go/secret`): `registry` is the
+`seal.BarrierRegistry`, `homes` the `tenant.HomeStoreSource` the node attaches
+with `SetTenantHomes`, `system` the system `credentials.CredentialService`, and
+`tenantIDFromCtx` reports the request's tenant (`nil` means
+`tenant.FromContext`). A tenant request reads that tenant's home store under the
+tenant's own barrier, derived per call with `ForTenant`; a context with no
+tenant, or the system tenant, reads `system`. An unknown tenant, a sealed tenant
+barrier or a missing registry or home source fails with
+`ErrTenantCredentialStoreUnavailable` and never reads the system store; a nil
+`system` fails with `ErrNilSystemCredentialService`.
+
 The resolver's retriever (`CredentialRetriever` / `CredentialRetrieveFunc`)
 returns a protected-memory `*secure.Buffer`, not a `[]byte`. `Resolve` hands the
 Buffer to `NewSecretValueFromBuffer`, which seals it into the `SecretValue`
