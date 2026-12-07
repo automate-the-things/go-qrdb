@@ -1,7 +1,7 @@
 # SQLite VFS backend: answers to the open questions that block a build decision
 
 > **Status: ACCEPTED — Q1-Q5 A adopted (Tenant Agent ruling 1115), 2026-11-22; SQLite engine dependency `modernc.org/sqlite` approved by owner ruling 1234 and in** · Scope: go-qrdb
-> Last verified: 2026-12-05
+> Last verified: 2026-12-07
 > SPEC row: `sqlite-vfs` (future). This record answers the five open questions
 > of [../sqlite-vfs/architecture.md](../sqlite-vfs/architecture.md)
 > ("Decided questions"). Each question lists its
@@ -264,7 +264,7 @@ binding per tier; any CGo binding in its own Go module.
    `VACUUM` above the staging threshold, restore to a revision, and quota
    exhaustion.
 
-Optimistic mode (Q3) was built in a later slice of the same row;
+Optimistic mode (Q3) was built after this slice, in the same build;
 export/import (Q4 B) and tiers 2 and 3 are not part of this build.
 
 No lower-project API is needed for this slice: it builds on go-quicraft
@@ -295,7 +295,8 @@ dependency for the owner (owner queue 288, approved by owner ruling 1234):
   it fails the commit with `SQLITE_FULL`; a per-tenant database count cap and
   the `sqlite-vfs` entitlement gate creation.
 
-Built first, in the page store and the server:
+Built (tier 1; the feature folder [../sqlite-vfs/](../sqlite-vfs/) documents
+it):
 
 - the page store core in `pkg/sqlitevfs` (keys, meta, transactions over
   `pkg/mvcc`);
@@ -303,24 +304,23 @@ Built first, in the page store and the server:
   generation check (Q4);
 - the serialized writer lock with `SQLITE_BUSY` on contention and lease loss,
   the meta change counter, and the sweep of abandoned stages (Q3);
+- the optimistic read-set check on commit and publish (Q3);
 - the prefix-move publish op (Q2): `protocol.OpMVCCMovePrefix` behind the
   `prefix-move` feature, `MVCCKVService.MovePrefix`, and its rewrites in the
-  namespace, hard-confinement and quota wrappers;
-- the page store's publish in the prefix form over `MovePrefix` and a
-  service-backed Backend (`ServiceBackend`);
+  namespace, hard-confinement and quota wrappers; the page store's publish
+  over it through a service-backed Backend (`ServiceBackend`);
 - the writer lock over the server's lock service (`NewLockServiceWriter`),
   with a Store over a (tenant, database) scope's resolved services tested on
   every isolation type. The Store stays in the application: the server
   constructs none, and gates and guards its writes;
-- quota (Q5): a commit or publish past the tenant's storage quota fails with
-  `ErrFull`, tested on every isolation type;
 - per-call context (ruling 109, o3): every `Backend` method takes the
   caller's context, and a transaction reads with the context its `Begin`
   was given;
 - drop fence (ruling 109, o4): a staged publish is one `OpGuarded` entry
   carrying the database's drop-fence guard, so a publish resolved before
   `DROP DATABASE` is refused at apply;
-- the optimistic read-set check on commit and publish (Q3);
+- quota (Q5): a commit or publish past the tenant's storage quota fails with
+  `ErrFull`, tested on every isolation type;
 - the `sqlite-vfs` entitlement (`quota.FeatureSQLiteVFS`) and the
   per-tenant database count cap (`quota.ResourceSQLiteDatabases`, counted
   by `sqlitevfs.CountDatabases`) as a creation gate, `sqlitevfs.Admit`
@@ -330,36 +330,37 @@ Built first, in the page store and the server:
 - the admin surface for both: `allow_sqlite_vfs` and `max_sqlite_databases`
   on every transport, the SDKs, `qrdb tenant set-entitlement
   --allow-sqlite-vfs`, `qrdb tenant update-quotas --max-sqlite-databases`
-  and the config defaults.
-
-Built since: the tier 1 binding on `modernc.org/sqlite` (owner ruling 1234),
-`moderncvfs.Register`, registering VFS `qrdb` over the page store
-([usage](../sqlite-vfs/usage.md)); and the Q4 A restore hook: a restore to
-a revision through a scope's MVCC service that changed a key under
-`sqlite/<db>/` restores that database through its page store in one commit
-that carries the generation bump past every earlier one
-(`Store.RestoreToRevision`, wrapped around every scope's MVCC service in
-`pkg/server`), on the prefix, volume and raft isolation types (o9); and the
-server's creation gate: every scope's transaction service and prefix move
-call `sqlitevfs.Admit` before a write that puts a database's meta record
-while none is live, a refusal writes nothing, and each create and drop
-moves the tenant's `sqlite_databases` usage by one, the counter the
-registry and the lifecycle quota service register for that resource (the
-server half of o1).
-
-Built since, the client half of o1: a Store over a Go SDK client. The
-prefix move is a wire op on every transport (gRPC, Unix, QUIC, REST
-`POST /kv/move-prefix`, MCP `qrdb_mvcc_move_prefix`, embedded) under the
-`mvcc:move_prefix` permission, and `transport.MVCCClient.MovePrefix` on every
-Go SDK transport; `sdk/go/sqlitevfs` gives the Backend
-(`sqlitevfs.NewBackend` over an SDK client's MVCC and transaction clients)
-and the writer lock (`sqlitevfs.NewWriterLock` over its lock client); and
-`qrdb sqlite exec|query|restore` drives a stock SQLite database through
-them, importing only the SDK. The CLI end-to-end tests
-(`test/integration/sqlite_vfs_cli_test.go`) run it standalone and under
-Raft on every transport. `qrdb sqlite` over REST and MCP is refused with a
-typed message, because their transaction and range wires carry keys as JSON
-strings and page keys are raw bytes. Plain KV, batch and import writes under
-`sqlite/` are refused by the key guard, on the server and embedded.
+  and the config defaults;
+- the server's creation gate (the server half of o1): every scope's
+  transaction service and prefix move call `sqlitevfs.Admit` before a write
+  that puts a database's meta record while none is live, a refusal writes
+  nothing, and each create and drop moves the tenant's `sqlite_databases`
+  usage by one, the counter the registry and the lifecycle quota service
+  register for that resource;
+- the tier 1 binding on `modernc.org/sqlite` (owner ruling 1234):
+  `moderncvfs.Register` registers VFS `qrdb` over the page store
+  ([user guide](../sqlite-vfs/user.md));
+- the Q4 A restore hook: a restore to a revision through a scope's MVCC
+  service that changed a key under `sqlite/<db>/` restores that database
+  through its page store in one commit that carries the generation bump past
+  every earlier one (`Store.RestoreToRevision`, wrapped around every scope's
+  MVCC service in `pkg/server`), on the prefix, volume and raft isolation
+  types (o9);
+- the key guard: plain KV, batch and import writes under `sqlite/` are
+  refused, on the server and embedded;
+- the client half of o1, a Store over a Go SDK client: the prefix move is a
+  wire op on every transport (gRPC, Unix, QUIC, REST `POST /kv/move-prefix`,
+  MCP `qrdb_mvcc_move_prefix`, embedded) under the `mvcc:move_prefix`
+  permission, with typed write refusals across every wire, and
+  `transport.MVCCClient.MovePrefix` on every Go SDK transport;
+  `sdk/go/sqlitevfs` gives the Backend (`sqlitevfs.NewBackend` over an SDK
+  client's MVCC and transaction clients) and the writer lock
+  (`sqlitevfs.NewWriterLock` over its lock client);
+- `qrdb sqlite exec|query|restore` ([CLI](../sqlite-vfs/cli.md)), which
+  drives a stock SQLite database through them, importing only the SDK, with
+  CLI end-to-end tests (`test/integration/sqlite_vfs_cli_test.go`)
+  standalone and under Raft on every transport. `qrdb sqlite` over REST and
+  MCP is refused with a typed message, because their transaction and range
+  wires carry keys as JSON strings and page keys are raw bytes.
 
 Not part of this build: export/import (Q4 B) and tiers 2 and 3.
