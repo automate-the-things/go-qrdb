@@ -1,8 +1,8 @@
 # SQLite VFS Backend — Architecture
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-11-23
-> Conflicts with this document are defects. Fix them here first. This is a
-> future feature: not scheduled, not implemented.
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-07
+> Conflicts with this document are defects. Fix them here first. Tier 1 is
+> built; tiers 2 and 3 are not.
 
 <!--
 Copyright 2026 Jeremy Hahn
@@ -112,16 +112,28 @@ the stored one.
 
 ### Write path
 
-`xWrite` calls buffer dirty pages locally. The VFS advertises
-`SQLITE_IOCAP_BATCH_ATOMIC`, so SQLite skips its rollback journal and
-delegates atomicity to the VFS: at commit (`xFileControl(COMMIT_PHASETWO)` /
-`xSync`), the buffered pages plus the meta record are submitted as **one
-atomic batch proposal**. Rollback discards the buffer; a rollback SQLite
-plays back from its journal over pages it already wrote (a cache spill)
-restores the snapshot's bytes, so that commit writes no revision. A commit above the
-stage threshold stages its pages and publishes them with the server-side
-prefix move (`OpMVCCMovePrefix`, gated by the `prefix-move` cluster feature),
-the meta record and truncated-page deletes at the same one revision.
+`xWrite` calls on the database file buffer dirty pages in the connection's
+page-store transaction (`sqlitevfs.Txn`). SQLite keeps its rollback journal
+in memory, one per connection and gone at close; `xAccess` reports no
+journal, so there is never a hot journal to play back, and super-journals
+(a multi-database commit) and WAL files are refused at open. The
+transaction commits when SQLite syncs the database file while it holds
+RESERVED or above (`xSync`), or, when a dirty transaction is left unsynced,
+when SQLite drops back to SHARED; dropping to NONE rolls back. The buffered
+pages and the meta record are submitted as **one atomic commit**, one
+revision. Because the commit happens at the sync, the binding refuses
+`PRAGMA synchronous=OFF` and `PRAGMA locking_mode=EXCLUSIVE`, which would
+let a write transaction report success without one. After a failed commit
+the file ignores writes until the unlock, so SQLite's journal playback is
+a no-op, and every later sync returns the failure. A rollback SQLite plays
+back from its journal over pages it already wrote (a cache spill) restores
+the snapshot's bytes, so that commit writes no revision. The VFS reports
+`SQLITE_IOCAP_BATCH_ATOMIC`, but the modernc.org/sqlite build sends no
+batch-atomic file controls, so the sync is the commit point. A commit above
+the stage threshold stages its pages and publishes them with the
+server-side prefix move (`OpMVCCMovePrefix`, gated by the `prefix-move`
+cluster feature), the meta record and truncated-page deletes at the same
+one revision.
 
 ### Concurrency — two selectable modes
 
@@ -149,11 +161,11 @@ assume durable commits.
 
 | Tier | Consumer | Change required |
 |---|---|---|
-| 1 | Go applications | Import the VFS package, open `file:app.db?vfs=qrdb`. Pure-Go via `modernc.org/sqlite` (no CGo): package `pkg/sqlitevfs/moderncvfs`, registered with `moderncvfs.Register`; or registered on `mattn/go-sqlite3`. |
+| 1 | Go applications | Import the VFS package, open `file:app.db?vfs=qrdb`. Pure-Go via `modernc.org/sqlite` (no CGo): package `pkg/sqlitevfs/moderncvfs`, registered with `moderncvfs.Register` (`sdk/go/sqlitevfs.Register` for an SDK client). |
 | 2 | Any language | A loadable extension (`.so`/`.dylib`) registering the VFS; apps change only the connection string (`?vfs=qrdb`) or `SQLITE_VFS` default. |
 | 3 | Unmodified binaries | `LD_PRELOAD` shim or a LiteFS-style FUSE mount. Zero application changes. |
 
-Tier 1 is the natural first milestone; tiers 2–3 reuse its core.
+Tier 1 is built on `modernc.org/sqlite`; tiers 2–3 would reuse its core.
 
 ## Performance expectations
 
@@ -164,45 +176,51 @@ Tier 1 is the natural first milestone; tiers 2–3 reuse its core.
   Write-amplification is real (a one-row update dirties at least one 4KB
   page plus B-tree ancestors). Hot single-row write loops will be an order
   of magnitude slower than local SQLite; batch-friendly workloads fare far
-  better. This must be stated plainly in user docs if built.
+  better. [user.md](user.md#limits) states this.
 - Page size is tunable per database at creation (`PRAGMA page_size`);
   larger pages trade read amplification for fewer proposal entries.
 
 ## Component placement
 
-- A new package implementing the page store against the service layer,
-  plus a thin engine binding per tier. The page store core exists
-  in `pkg/sqlitevfs` (keyspace, meta record, snapshot reads, one-batch
-  commit on the local MVCC store), with the staged commit and publish for
-  oversized transactions (Q2), the meta generation check (Q4), and the
-  serialized writer lock with the meta change counter and the sweep of
-  stages a crashed writer left (Q3), and the server-side prefix-move publish
-  op (`OpMVCCMovePrefix` behind the `prefix-move` cluster feature), with a
-  service-backed Backend (`ServiceBackend`) that commits through the
-  transaction service and publishes through that op (an optimistic
-  commit's read set travels as the commit's compares, or as the prefix
-  move's compares that the engine checks at apply, atomically with the
-  move), and the writer lock
-  over the server's lock service (`NewLockServiceWriter`), and a commit past
-  the tenant's storage quota failing with `ErrFull`, a `Backend` that takes
-  the caller's context on every call, a staged publish refused at apply when
-  its database was dropped meanwhile (the drop-fence guard), and the
-  creation gate `sqlitevfs.Admit`: a new database needs the `sqlite-vfs`
-  entitlement and a free slot under the tenant's SQLite-database count cap
-  (a soft bound), and an existing one opens with neither. The gate and its
-  admin surface (the entitlement and the cap on every transport, the CLI and
-  config defaults) are built. The tier 1 engine binding
-  (`pkg/sqlitevfs/moderncvfs` on `modernc.org/sqlite`, see
-  [usage.md](usage.md)) is built, and so is the Q4 restore hook: every
-  scope's MVCC service in `pkg/server` is wrapped so a restore to a
-  revision that changed a key under `sqlite/<db>/` restores that database
-  through its page store (`Store.RestoreToRevision`) in one commit that
-  carries the generation bump. The server calls the gate on its write path:
-  every scope's transaction service and prefix move admit the write that
-  puts a database's meta record while none is live, and count each create
-  and drop in the tenant's `sqlite_databases` usage. The Store stays in the
-  application; the client half of owner item o1 (a Store over an SDK
-  client, in [../plans/926.md](../plans/926.md)) is not built.
+- `pkg/sqlitevfs` is the page store: keyspace, meta record, snapshot
+  reads, one-commit writes, the staged commit and publish for oversized
+  transactions (Q2), the meta generation check (Q4), the serialized writer
+  lock with the meta change counter and the sweep of stages a crashed or
+  abandoned writer left, and the optimistic read set (Q3). Its `Backend`
+  is either `MVCCBackend` over a local `pkg/mvcc` store or `ServiceBackend`
+  over a scope's MVCC and transaction services: a commit goes through the
+  transaction service (an optimistic commit's read set travels as its
+  compares) and a staged publish through the prefix move
+  (`OpMVCCMovePrefix` behind the `prefix-move` cluster feature, its compares
+  checked at apply, atomically with the move, in one `OpGuarded` entry that
+  carries the database's drop fence). Every `Backend` call takes the
+  caller's context. A commit past the tenant's storage quota fails with
+  `ErrFull` (Q5). `sqlitevfs.Admit` is the creation gate: a new database
+  needs the `sqlite-vfs` entitlement and a free slot under the tenant's
+  SQLite-database count cap (a soft bound); an existing one opens with
+  neither.
+- `pkg/sqlitevfs/moderncvfs` is the tier 1 engine binding on
+  `modernc.org/sqlite`: VFS `qrdb` over a `Store` an application-supplied
+  `Opener` returns (see [api.md](api.md)).
+- The Store stays in the application; the server constructs none. The
+  server gates and guards the writes that reach it: every scope's
+  transaction service and prefix move call `Admit` before a write that puts
+  a database's meta record while none is live, and count each create and
+  drop in the tenant's `sqlite_databases` usage; every scope's MVCC service
+  is wrapped so a restore to a revision that changed a key under
+  `sqlite/<db>/` restores that database through its page store
+  (`Store.RestoreToRevision`) in one commit that bumps the generation (Q4);
+  and the key guard refuses plain KV, batch and import writes under
+  `sqlite/`, on the server and embedded. The entitlement and the cap are
+  set on every transport, by the CLI and by config defaults.
+- The prefix move is a wire op on every transport (gRPC, Unix, QUIC, REST
+  `POST /kv/move-prefix`, MCP `qrdb_mvcc_move_prefix`, embedded) under
+  permission `mvcc:move_prefix`. `sdk/go/sqlitevfs` builds the `Backend`
+  (`NewBackend`) and the writer lock (`NewWriterLock`) over a Go SDK
+  client, so an application, and `qrdb sqlite` ([cli.md](cli.md)), runs
+  SQLite against a remote server importing only the SDK. REST and MCP are
+  refused there: their transaction and range wires carry keys as JSON
+  text, and page keys are raw bytes.
 - If any tier requires CGo (`mattn`, the loadable extension), that binding
   lives in its **own Go module**: CGo must not enter the root module's
   dependency graph. The pure-Go tier via `modernc.org/sqlite` avoids CGo
@@ -234,12 +252,12 @@ approved the SQLite engine dependency (`modernc.org/sqlite`).
    comes free via the barrier. Decided A: a restore to a revision bumps the
    generation of each database it touched, in the same commit that restores
    the database's pages, built as the restore hook in `pkg/server` (see
-   [usage.md](usage.md#restore)). See
+   [user.md](user.md#restore)). See
    [Q4](../decisions/sqlite-vfs-build.md#q4-backup-restore-and-pitr-interplay).
 5. **Quota/entitlement accounting** — pages are opaque to the entity/SQL
    planes; per-tenant quotas need to count the namespace. Creation is gated
-   by `sqlitevfs.Admit` (entitlement and count cap), not yet called by the
-   server. An operator sets both on any transport with
+   by `sqlitevfs.Admit` (entitlement and count cap), which the server calls
+   on its write path. An operator sets both on any transport with
    `qrdb tenant set-entitlement --allow-sqlite-vfs` and
    `qrdb tenant update-quotas --max-sqlite-databases`. See
    [Q5](../decisions/sqlite-vfs-build.md#q5-quota-and-entitlement-accounting).
