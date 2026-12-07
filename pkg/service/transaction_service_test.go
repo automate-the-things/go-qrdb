@@ -674,6 +674,9 @@ func TestTransactionService_Execute_ReadsRefusedUntilTheGateIsActive(t *testing.
 	if !errors.As(err, &nae) || nae.Feature != featuregate.TransactionReads {
 		t.Fatalf("got %T: %v, want *feature.NotActiveError for %s", err, err, featuregate.TransactionReads)
 	}
+	if !errors.Is(err, ErrNotStored) {
+		t.Fatalf("refusal %v does not match ErrNotStored: a quota wrapper would keep its reservation", err)
+	}
 	if proposed {
 		t.Fatal("a transaction holding a read was proposed before its gate was active")
 	}
