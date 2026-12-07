@@ -187,6 +187,21 @@ func TestNamespacedMVCC_MovePrefix_PrefixesEveryKey(t *testing.T) {
 	}
 }
 
+func TestNamespacedMVCC_MovePrefix_RefusesARangedExtraOp(t *testing.T) {
+	inner := &movingMVCC{}
+	w := newNamespacedMVCCService(inner, "acme/db/", nil)
+	req := moveRequest()
+	req.Ops[1].RangeEnd = []byte("q")
+	_, err := w.MovePrefix(context.Background(), req)
+	var invalid *service.PrefixMoveInvalidError
+	if !errors.As(err, &invalid) {
+		t.Fatalf("MovePrefix with a ranged extra op = %v, want a PrefixMoveInvalidError", err)
+	}
+	if len(inner.moves) != 0 {
+		t.Fatalf("a ranged extra op was forwarded: %+v", inner.moves)
+	}
+}
+
 func TestNamespacedMVCC_MovePrefix_DedicatedViewForwardsUnchanged(t *testing.T) {
 	inner := &movingMVCC{}
 	req := moveRequest()
