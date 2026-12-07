@@ -39,6 +39,9 @@
   reads the barrier state again and calls onchange, so the database page
   refreshes its status too: a seal can fail after the barrier sealed (the
   drain timeout), and the state shown must be the database's, not a guess.
+  If that re-read fails, the section says so (database-seal-refresh-error,
+  with a Retry) in place of the state and actions read before the attempt,
+  which may no longer be current.
 -->
 <script lang="ts">
   import type { Client, DatabaseBarrierStatus } from "@qrdb/sdk";
@@ -75,6 +78,9 @@
   let busy = $state(false);
   let passphrase = $state("");
   let actionError = $state("");
+  /** Why the re-read after a seal or unseal failed; "" once a re-read succeeds. */
+  let refreshError = $state("");
+  let refreshing = $state(false);
 
   /**
    * A barrier never initialized: no strategy and no initialization time.
@@ -111,12 +117,21 @@
     }
   }
 
-  /** Re-reads the barrier state and tells the parent the database changed. */
+  /**
+   * Re-reads the barrier state and tells the parent the database changed. A
+   * failed re-read is shown (refreshError), and the state read before the
+   * attempt is no longer shown as current: the seal or unseal may have
+   * changed it.
+   */
   async function refresh(): Promise<void> {
+    refreshing = true;
     try {
       status = await client.database.barrierStatus(database);
+      refreshError = "";
     } catch (err: unknown) {
-      loadError = errorMessage(err, "Failed to load the barrier state");
+      refreshError = errorMessage(err, "Failed to load the barrier state");
+    } finally {
+      refreshing = false;
     }
     await onchange?.();
   }
@@ -166,6 +181,23 @@
     <div role="alert" class="flex items-center gap-3 text-sm text-bone" data-testid="database-seal-load-error">
       <span>Could not read the seal state of "{database}": {loadError}</span>
       <Button variant="ghost" size="sm" onclick={() => void load()}>Retry</Button>
+    </div>
+  {:else if refreshError !== ""}
+    {#if actionError !== ""}
+      <p role="alert" class="text-sm text-bone" data-testid="database-seal-error">{actionError}</p>
+    {/if}
+    <div role="alert" class="flex items-center gap-3 text-sm text-bone" data-testid="database-seal-refresh-error">
+      <span>
+        Could not re-read the seal state of "{database}": {refreshError}. Its seal state is unknown until it is read
+        again.
+      </span>
+      <Button
+        variant="ghost"
+        size="sm"
+        busy={refreshing}
+        onclick={() => void refresh()}
+        data-testid="database-seal-refresh-retry">Retry</Button
+      >
     </div>
   {:else}
     <div data-testid="database-seal-state">
