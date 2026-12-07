@@ -958,7 +958,7 @@ test-e2e-real:
 	docker compose -f $(COMPOSE_FILE) run --rm e2e make _test-e2e-real
 
 .PHONY: _test-e2e-real
-_test-e2e-real: build-server build-cli-headless build-sdk install-frontend
+_test-e2e-real: build-server build-cli-headless build-frontend
 	cd cmd/qrdb/frontend && npx playwright install chromium
 	cd cmd/qrdb/frontend && QRDBD_BIN=$(QRDBD_E2E_BIN) QRDB_BIN=$(QRDB_E2E_CLI) npx playwright test --config=playwright.real.config.ts
 
