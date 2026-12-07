@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -185,6 +186,16 @@ type StandaloneUnitSource struct {
 	// lease took, and an id it did not restore to no lease, so no restored
 	// key names a lease of the target's own.
 	LeaseRef func(stored, value []byte, rebind func(old int64) int64) ([]byte, error)
+	// LeaseOwner, when set with LeaseTable, renames a stored record of a
+	// lease ownership record (LeaseOwnerKeyPrefix) to the name its lease's
+	// new id gives it: owner reports whether stored is such a record, and
+	// live is false for one whose lease the restore does not bring (an
+	// earlier revision of a revoked lease's record), which the restore
+	// leaves out. A database selection of such a source carries its
+	// databases' ownership records with their leases, so a restored lease
+	// still belongs to its database; under its old name a record could
+	// overwrite the record of the target's own lease of that id.
+	LeaseOwner func(stored []byte, rebind func(old int64) int64) (renamed []byte, owner, live bool, err error)
 }
 
 // StandaloneStoreWatermark is the revision bookkeeping of an engine whose
@@ -929,6 +940,82 @@ func shardPrefixes(src StandaloneUnitSource) [][]byte {
 	if lo, ok := src.Shard.(StandaloneShardLeaseOwners); !ok || !lo.RenamesLeaseOwners() {
 		return out
 	}
+	return append(out, ownerPrefixes(src)...)
+}
+
+// LeaseOwnerKey returns the logical key of the ownership record of lease
+// id held by namespace ns (LeaseOwnerKeyPrefix + ns + id).
+func LeaseOwnerKey(ns string, id int64) []byte {
+	return []byte(LeaseOwnerKeyPrefix + ns + strconv.FormatInt(id, 10))
+}
+
+// LeaseOwnerID parses a lease ownership record's logical key: the
+// namespace that owns the lease and the lease's id.
+func LeaseOwnerID(key []byte) (ns string, id int64, ok bool) {
+	if !bytes.HasPrefix(key, []byte(LeaseOwnerKeyPrefix)) {
+		return "", 0, false
+	}
+	rest := string(key[len(LeaseOwnerKeyPrefix):])
+	i := strings.LastIndexByte(rest, '/')
+	if i < 0 {
+		return "", 0, false
+	}
+	id, err := strconv.ParseInt(rest[i+1:], 10, 64)
+	if err != nil || id <= 0 {
+		return "", 0, false
+	}
+	return rest[:i+1], id, true
+}
+
+// SplitLeaseOwnerBindings separates the lease-table bindings of lease
+// ownership records from the other lease-table records. An ownership
+// record's key names its lease's id, which a restore changes, so its
+// binding is staged under the new name (StageLeaseOwnerBindings) rather
+// than as captured.
+func SplitLeaseOwnerBindings(recs []lease.Record) (rest, owners []lease.Record) {
+	for _, rec := range recs {
+		if bound, ok := lease.BoundKey(rec.Key); ok {
+			if _, _, owner := LeaseOwnerID(bound); owner {
+				owners = append(owners, rec)
+				continue
+			}
+		}
+		rest = append(rest, rec)
+	}
+	return rest, owners
+}
+
+// StageLeaseOwnerBindings stages each ownership record binding of owners
+// (SplitLeaseOwnerBindings) under the name its lease's new id gives the
+// record, bound to that id. A binding whose lease the restore does not
+// bring is refused: the record would belong to no restored lease.
+func StageLeaseOwnerBindings(w lease.Writer, owners []lease.Record, rebind func(old int64) int64) error {
+	for _, rec := range owners {
+		bound, _ := lease.BoundKey(rec.Key)
+		ns, old, _ := LeaseOwnerID(bound)
+		nid := rebind(old)
+		if nid == 0 {
+			return fmt.Errorf("lease ownership record %q names a lease the restore does not hold", bound)
+		}
+		b := lease.BindingRecord(LeaseOwnerKey(ns, nid), nid)
+		if err := w.Set(b.Key, b.Value); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// leaseOwners reports whether a database selection of src carries the
+// ownership records of its databases' leases: the source renames them
+// (LeaseOwner) to the new ids their leases take.
+func leaseOwners(src StandaloneUnitSource) bool {
+	return leaseSelection(src) && src.LeaseOwner != nil
+}
+
+// ownerPrefixes returns the logical key prefixes of the ownership records
+// of the selected databases' leases.
+func ownerPrefixes(src StandaloneUnitSource) [][]byte {
+	var out [][]byte
 	for _, db := range src.Unit.Databases {
 		for _, p := range src.DatabasePrefix(db) {
 			out = append(out, append([]byte(LeaseOwnerKeyPrefix), p...))
@@ -1177,6 +1264,9 @@ func leaseSelection(src StandaloneUnitSource) bool {
 // another unit carries.
 func leaseSelects(src StandaloneUnitSource) func(key []byte) bool {
 	prefixes := unitPrefixes(src)
+	if leaseOwners(src) {
+		prefixes = append(prefixes, ownerPrefixes(src)...)
+	}
 	return func(key []byte) bool {
 		return hasAnyKeyPrefix(key, prefixes) && !hasAnyKeyPrefix(key, src.Exclude)
 	}
@@ -1279,6 +1369,11 @@ func selected(src StandaloneUnitSource, withKeys bool) (scan [][]byte, keep func
 	all := func([]byte) bool { return true }
 	if len(src.Unit.Databases) == 0 {
 		return prefixes, all
+	}
+	if withKeys && leaseOwners(src) {
+		// A capture and a restore carry the selected databases' lease
+		// ownership records; the target's emptiness ignores them.
+		prefixes = append(prefixes, ownerPrefixes(src)...)
 	}
 	exact := make(map[string]bool)
 	if withKeys && src.DatabaseKeys != nil {
@@ -1557,6 +1652,10 @@ func stageStorePart(src StandaloneUnitSource, batch storage.Batch, part []byte) 
 		// A selection restored from a whole unit's dump holds the whole
 		// table: only its keys' bindings and their leases join.
 		leaseRecs = lease.SelectRecords(leaseRecs, leaseSelects(src))
+		var owners []lease.Record
+		if leaseOwners(src) {
+			leaseRecs, owners = SplitLeaseOwnerBindings(leaseRecs)
+		}
 		remap, err := lease.StageSelectedIDs(src.Store, batch, leaseRecs)
 		if err != nil {
 			return &BackupRestoreError{Err: fmt.Errorf("unit %s: lease table: %w", src.Unit.Name(), err)}
@@ -1564,7 +1663,25 @@ func stageStorePart(src StandaloneUnitSource, batch storage.Batch, part []byte) 
 		// Every lease id a kept record names follows its lease to its new
 		// id; an id the restore did not bring becomes no lease.
 		rebind := lease.Rebind(remap)
+		if err := StageLeaseOwnerBindings(batch, owners, rebind); err != nil {
+			return &BackupRestoreError{Err: fmt.Errorf("unit %s: %w", src.Unit.Name(), err)}
+		}
 		for _, rec := range kept {
+			if leaseOwners(src) {
+				// An ownership record takes the name its lease's new id
+				// gives it; one of a lease the restore did not bring is
+				// left out.
+				renamed, owner, live, err := src.LeaseOwner(rec.Key, rebind)
+				if err != nil {
+					return &BackupRestoreError{Err: fmt.Errorf("unit %s: lease ownership record: %w", src.Unit.Name(), err)}
+				}
+				if owner {
+					if !live {
+						continue
+					}
+					rec.Key = renamed
+				}
+			}
 			val := rec.Value
 			if src.LeaseRef != nil {
 				if val, err = src.LeaseRef(rec.Key, val, rebind); err != nil {

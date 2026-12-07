@@ -14,6 +14,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
+	"github.com/jeremyhahn/go-qrdb/pkg/store"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
@@ -764,6 +765,9 @@ func (u *StandaloneUnits) Sources(ctx context.Context, create []service.BackupUn
 			// Its keys' metadata names their leases: a restore maps each to
 			// the new id its lease took.
 			LeaseRef: mvcc.RebindStoredLease,
+			// A lease's ownership record names the lease's id: a
+			// database selection carries it and renames it with its lease.
+			LeaseOwner: store.RenameStoredLeaseOwner,
 		})
 	}
 	if barriers == nil {

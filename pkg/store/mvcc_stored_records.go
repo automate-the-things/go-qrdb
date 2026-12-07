@@ -7,6 +7,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/mvcc"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 )
 
@@ -144,15 +145,31 @@ func (s *MVCCStateMachine) ImportStoredRecords(ctx context.Context, records []St
 	// and every lease id a record names follows its lease to its new id (an
 	// id the records do not carry becomes no lease), so no imported key
 	// names a lease the store already holds for keys of its own.
-	remap, err := lease.StageSelectedIDs(stg, batch, leaseRecs)
+	// A lease's ownership record (service.LeaseOwnerKeyPrefix) names the
+	// lease's id: it and its binding take the name the new id gives them.
+	stage, owners := service.SplitLeaseOwnerBindings(leaseRecs)
+	remap, err := lease.StageSelectedIDs(stg, batch, stage)
 	if err != nil {
 		return &WriteError{Err: err}
 	}
 	rebind := lease.Rebind(remap)
+	if err := service.StageLeaseOwnerBindings(batch, owners, rebind); err != nil {
+		return &WriteError{Err: err}
+	}
 	var highest int64
 	for _, r := range records {
 		if lease.IsTableKey(r.Key) {
 			continue
+		}
+		renamed, owner, live, err := RenameStoredLeaseOwner(r.Key, rebind)
+		if err != nil {
+			return &WriteError{Err: err}
+		}
+		if owner {
+			if !live {
+				continue
+			}
+			r.Key = renamed
 		}
 		// A compaction floor the records carry is staged never below the
 		// floor this store holds for that prefix, so an import cannot reopen
