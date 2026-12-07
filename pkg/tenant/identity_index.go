@@ -161,16 +161,18 @@ type IdentityIndex interface {
 	// Lookup returns the claim on an id, and false when it has none.
 	Lookup(ctx context.Context, kind IdentityKind, id string) (Claim, bool, error)
 
-	// PrepareClaim returns the write Record would itself perform for a FRESH
-	// claim on id in tenantID — the key and a newly minted token — WITHOUT
+	// PrepareClaim returns the writes Record would itself perform for a FRESH
+	// claim on id in tenantID — the claim key and a newly minted token, first,
+	// then, for every tenant but the system tenant, the claim's per-tenant
+	// entry holding the same token (go-qrdb#1787) — WITHOUT
 	// performing it and without touching any store. It exists so a caller
 	// that also writes its own record can fold both into ONE atomic
 	// operation instead of Record's own check-then-write:
 	//
-	//	claimKV, token, err := index.PrepareClaim(kind, id, tenantID)
+	//	claim, token, err := index.PrepareClaim(kind, id, tenantID)
 	//	// ... build the caller's own writes ...
-	//	applied, err := guarded.PutAllIfUnchanged(ctx, claimKV.Key, nil,
-	//		append([]kvstore.KV{claimKV}, ownWrites...))
+	//	applied, err := guarded.PutAllIfUnchanged(ctx, claim[0].Key, nil,
+	//		append(claim, ownWrites...))
 	//
 	// closing the exact window Record's own doc warns about: "a create which
 	// dies after claiming leaves the id claimed with no record behind it."
@@ -198,7 +200,7 @@ type IdentityIndex interface {
 	// caller's obligation, exactly as WithIdentityIndex's own doc already
 	// requires ("one function writes the record and its entry, so the two
 	// cannot disagree").
-	PrepareClaim(kind IdentityKind, id, tenantID string) (kvstore.KV, string, error)
+	PrepareClaim(kind IdentityKind, id, tenantID string) ([]kvstore.KV, string, error)
 }
 
 // Claim is a recorded identity claim: which tenant holds the id, and the
@@ -401,6 +403,32 @@ func identityIndexKey(kind IdentityKind, id string) string {
 	return identityIndexKeyPrefix + string(kind) + "/" + id
 }
 
+// identityTenantEntryPrefix is the per-tenant index of the claims: one entry
+// per claim a deletable tenant holds, at
+// "__sys:identity_idx/by-tenant/{tenant}/{kind}/{id}", holding the token of
+// the claim it was written for. DeleteTenant lists the tenant's own entries
+// (RemoveTenantClaims) instead of scanning every identity in the deployment
+// (go-qrdb#1787). The system tenant, which cannot be deleted, and a tenant
+// whose identities live in its home store, which takes no claim, write none.
+const identityTenantEntryPrefix = kvstore.ReservedPrefixSystem + "identity_idx/by-tenant/"
+
+// identityTenantEntriesPrefix is the prefix of every entry of tenantID. The
+// trailing separator keeps "acme" from listing "acme2"'s entries.
+func identityTenantEntriesPrefix(tenantID string) string {
+	return identityTenantEntryPrefix + tenantID + "/"
+}
+
+// identityTenantEntryKey is the per-tenant entry of tenantID's claim on id.
+func identityTenantEntryKey(tenantID string, kind IdentityKind, id string) string {
+	return identityTenantEntriesPrefix(tenantID) + string(kind) + "/" + id
+}
+
+// takesTenantEntry reports whether a claim of tenantID carries a per-tenant
+// entry: every tenant but the system tenant, which is never torn down.
+func takesTenantEntry(tenantID string) bool {
+	return !tenantid.IsSystem(tenantID)
+}
+
 // Record implements IdentityIndex.
 //
 // It CLAIMS the id: it succeeds only when this call is the one that created
@@ -458,6 +486,22 @@ func (i *kvIdentityIndex) Record(ctx context.Context, kind IdentityKind, id, ten
 	}
 	key := identityIndexKey(kind, id)
 
+	// A deletable tenant's per-tenant entry is written BEFORE its claim, so
+	// no claim of such a tenant ever exists without one, and a teardown that
+	// lists the tenant's entries finds every claim it holds (go-qrdb#1787).
+	// A create that stops between the two leaves an entry with no claim. That
+	// is harmless: the next Record of the id overwrites it, and the tenant's
+	// teardown removes it. A refused claim leaves the entry too: a concurrent
+	// create of the same id in the same tenant may hold the claim it names,
+	// so it is not this call's to remove.
+	entry := ""
+	if takesTenantEntry(tenantID) {
+		entry = identityTenantEntryKey(tenantID, kind, id)
+		if perr := store.Put(ctx, entry, []byte(token)); perr != nil {
+			return "", &IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: perr}
+		}
+	}
+
 	// Two attempts, not a loop: a refused claim whose holder has since been
 	// released (a concurrent delete) is retried once, rather than reported as
 	// a conflict with nobody. A second refusal with no holder is contention,
@@ -468,7 +512,7 @@ func (i *kvIdentityIndex) Record(ctx context.Context, kind IdentityKind, id, ten
 			return "", &IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: perr}
 		}
 		if stored {
-			if lerr := i.refuseIfNotLive(ctx, atomicStore, key, token, tenantID); lerr != nil {
+			if lerr := i.refuseIfNotLive(ctx, atomicStore, key, entry, token, tenantID); lerr != nil {
 				return "", &IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: lerr}
 			}
 			return token, nil
@@ -488,19 +532,20 @@ func (i *kvIdentityIndex) Record(ctx context.Context, kind IdentityKind, id, ten
 // refuseIfNotLive is Record's liveness check (go-qrdb#1786). It runs AFTER the
 // claim is written, and that order is what makes it atomic against a
 // teardown. DeleteTenant writes the tombstone first and sweeps the tenant's
-// claims afterwards (ReleaseTenantIdentities); Record writes its claim first
-// and reads the tombstone afterwards. Both go through one linearizable store
+// claims afterwards (RemoveTenantClaims); Record writes its per-tenant entry
+// and its claim first and reads the tombstone afterwards. Both go through one linearizable store
 // order, so either the tombstone read here sees the teardown's tombstone, and
 // the claim is taken back with CompareAndDelete and the create refused, or the
 // read ran before the tombstone was written, so the claim was written before
-// it too and the sweep, which scans after the tombstone, finds and removes it.
+// it too, after its entry, and the removal, which lists the tenant's entries
+// after the tombstone, finds and removes it.
 // A plain check-then-write leaves the window in between: a tombstone and a
 // sweep both landing after the check and before the write.
 //
 // Any tombstone refuses: a retired id is retired for good, and an undone
 // create's tombstone is removed before its id is created again
 // (commitCreate). A failed read refuses too: fail closed.
-func (i *kvIdentityIndex) refuseIfNotLive(ctx context.Context, store kvstore.AtomicKVStore, key, token, tenantID string) error {
+func (i *kvIdentityIndex) refuseIfNotLive(ctx context.Context, store kvstore.AtomicKVStore, key, entry, token, tenantID string) error {
 	if i.live == nil || tenantid.IsSystem(tenantID) {
 		return nil
 	}
@@ -515,10 +560,17 @@ func (i *kvIdentityIndex) refuseIfNotLive(ctx context.Context, store kvstore.Ato
 	if err == nil {
 		refusal = &TenantDeletedError{TenantID: tenantID, DeletedAt: at}
 	}
-	// Take the claim back. Only this token is removed: the teardown's sweep
-	// may already have taken it, and a later holder's claim is not ours.
+	// Take the claim back, then its entry. Only this token is removed: the
+	// teardown may already have taken them, and a later holder's claim is not
+	// ours. The entry goes too, since a teardown that listed the tenant's
+	// entries before it was written cannot remove it.
 	if _, derr := store.CompareAndDelete(ctx, key, []byte(token)); derr != nil {
 		return errors.Join(refusal, derr)
+	}
+	if entry != "" {
+		if _, derr := store.CompareAndDelete(ctx, entry, []byte(token)); derr != nil {
+			return errors.Join(refusal, derr)
+		}
 	}
 	return refusal
 }
@@ -560,19 +612,28 @@ func (i *kvIdentityIndex) Forget(ctx context.Context, kind IdentityKind, id, tok
 	if derr != nil {
 		return &IdentityIndexError{Op: "forget", Kind: kind, ID: id, Err: derr}
 	}
-	if deleted {
-		return nil
+	if !deleted {
+		// The guard refused. Absent means the claim is already gone and this
+		// release has only its entry left to do; PRESENT means it was
+		// replaced by a newer claim that is not ours to delete.
+		if _, held, herr := i.holder(ctx, store, key); herr != nil {
+			return &IdentityIndexError{Op: "forget", Kind: kind, ID: id, Err: herr}
+		} else if held {
+			return &IdentityClaimStaleError{Kind: kind, ID: id}
+		}
 	}
 
-	// The guard refused. Absent means the claim is already gone and this
-	// release has nothing to do; PRESENT means it was replaced by a newer
-	// claim that is not ours to delete.
-	if _, held, herr := i.holder(ctx, store, key); herr != nil {
-		return &IdentityIndexError{Op: "forget", Kind: kind, ID: id, Err: herr}
-	} else if !held {
-		return nil
+	// Then the claim's per-tenant entry, guarded on the same token: a later
+	// Record of the id in the same tenant writes its own token there before
+	// it claims, and that entry is not ours. A stop between the two deletes
+	// leaves an entry with no claim, which is harmless (see Record).
+	if holder := tenantFromClaimToken(token); takesTenantEntry(holder) {
+		entry := identityTenantEntryKey(holder, kind, id)
+		if _, err := atomicStore.CompareAndDelete(ctx, entry, []byte(token)); err != nil {
+			return &IdentityIndexError{Op: "forget", Kind: kind, ID: id, Err: err}
+		}
 	}
-	return &IdentityClaimStaleError{Kind: kind, ID: id}
+	return nil
 }
 
 // holder reads the tenant currently holding a claim. held is false when the
@@ -612,18 +673,22 @@ func (i *kvIdentityIndex) Lookup(ctx context.Context, kind IdentityKind, id stri
 // no store at all, so canonicalizing tenantID is the only work — the same
 // canonicalization Record applies, so a claim prepared here and one Record
 // would have written are byte-for-byte identical.
-func (i *kvIdentityIndex) PrepareClaim(kind IdentityKind, id, tenantID string) (kvstore.KV, string, error) {
+func (i *kvIdentityIndex) PrepareClaim(kind IdentityKind, id, tenantID string) ([]kvstore.KV, string, error) {
 	if id == "" {
-		return kvstore.KV{}, "", &IdentityIndexError{Op: "prepare_claim", Kind: kind, ID: id, Err: ErrEmptyIdentityID}
+		return nil, "", &IdentityIndexError{Op: "prepare_claim", Kind: kind, ID: id, Err: ErrEmptyIdentityID}
 	}
 	if tenantid.IsSystem(tenantID) {
 		tenantID = tenantid.System
 	}
 	token, err := newClaimToken(tenantID)
 	if err != nil {
-		return kvstore.KV{}, "", &IdentityIndexError{Op: "prepare_claim", Kind: kind, ID: id, Err: err}
+		return nil, "", &IdentityIndexError{Op: "prepare_claim", Kind: kind, ID: id, Err: err}
 	}
-	return kvstore.KV{Key: identityIndexKey(kind, id), Value: []byte(token)}, token, nil
+	writes := []kvstore.KV{{Key: identityIndexKey(kind, id), Value: []byte(token)}}
+	if takesTenantEntry(tenantID) {
+		writes = append(writes, kvstore.KV{Key: identityTenantEntryKey(tenantID, kind, id), Value: []byte(token)})
+	}
+	return writes, token, nil
 }
 
 // ReconcileDeletedIdentity releases a claim an interrupted delete left behind:

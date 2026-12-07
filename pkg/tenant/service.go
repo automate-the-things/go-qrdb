@@ -1845,7 +1845,7 @@ func (s *TenantService) finishTeardown(ctx context.Context, tenantID string) err
 	//     the system namespace, outside the prefix step 5 reclaims, and a
 	//     claim left behind keeps routing a by-id read of the deleted
 	//     tenant's users and roles (go-qrdb#1783).
-	if _, err := s.releaseIdentities(ctx, tenantID); err != nil {
+	if err := s.releaseIdentities(ctx, tenantID); err != nil {
 		return &TeardownError{TenantID: tenantID, Err: err}
 	}
 
