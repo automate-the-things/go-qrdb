@@ -40,9 +40,9 @@ async function navigateToCollections(
   await expect(page.locator(".breadcrumbs").getByText("coll-adv", { exact: false })).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
-  // DbNavRail: use page.locator("main nav") for tool navigation
-  await page.locator("main nav").getByText("Collections", { exact: true }).click();
-  await expect(page.locator("main nav").getByText("Collections", { exact: true })).toBeVisible();
+  // The database tools are ui Tabs: use page.getByRole("tablist", { name: "Database tools" }) for tool navigation
+  await page.getByRole("tablist", { name: "Database tools" }).getByText("Collections", { exact: true }).click();
+  await expect(page.getByRole("tablist", { name: "Database tools" }).getByText("Collections", { exact: true })).toBeVisible();
 }
 
 /** Create a collection via the UI. */
@@ -50,8 +50,8 @@ async function createCollection(
   page: import("@playwright/test").Page,
   name: string,
 ): Promise<void> {
-  await page.getByRole("button", { name: "Create", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Create Collection" })).toBeVisible();
+  await page.getByRole("button", { name: "Create collection" }).click();
+  await expect(page.getByRole("heading", { name: "Create collection" })).toBeVisible();
   await page.locator("input[placeholder='Enter collection name']").fill(name);
   await page.getByRole("button", { name: "Create", exact: true }).last().click();
   await expect(page.getByText(`Collection "${name}" created`)).toBeVisible({ timeout: 5_000 });
@@ -63,7 +63,7 @@ async function selectCollection(
   name: string,
 ): Promise<void> {
   await page.getByRole("button", { name: new RegExp(name) }).first().click();
-  await expect(page.locator("h3").filter({ hasText: name })).toBeVisible({ timeout: 5_000 });
+  await expect(page.getByTestId("collection-detail").getByRole("heading", { name: name })).toBeVisible({ timeout: 5_000 });
 }
 
 /** Insert a document via JSON mode. */
@@ -72,8 +72,8 @@ async function insertDocumentJson(
   json: string,
 ): Promise<void> {
   await page.getByRole("button", { name: "Insert", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Insert Document" })).toBeVisible();
-  await page.locator(".join").getByRole("button", { name: "JSON" }).click();
+  await expect(page.getByRole("heading", { name: "Insert document" })).toBeVisible();
+  await page.getByRole("radio", { name: "JSON" }).click();
   await page.locator("textarea").fill(json);
   await page.getByRole("button", { name: "Insert", exact: true }).last().click();
   await expect(page.getByText("Document inserted").first()).toBeVisible({ timeout: 5_000 });
@@ -98,14 +98,14 @@ test.describe("Collection Advanced", () => {
     await page.locator("tr").filter({ hasText: "Alice" }).click();
 
     // Wait for the slide panel to appear before interacting.
-    await expect(page.locator('[role="dialog"]').getByText("Document Detail")).toBeVisible({ timeout: 5_000 });
+    await expect(page.locator('[role="dialog"]').getByText("Document details")).toBeVisible({ timeout: 5_000 });
 
     // Click the Edit button scoped to the slide panel dialog.
     await page.locator('[role="dialog"]').getByRole("button", { name: "Edit", exact: true }).click();
-    await expect(page.getByRole("heading", { name: "Edit Document" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Edit document" })).toBeVisible();
 
     // Switch to JSON mode so the textarea becomes visible, then update the document.
-    await page.locator(".join").getByRole("button", { name: "JSON" }).click();
+    await page.getByRole("radio", { name: "JSON" }).click();
     const editTextarea = page.locator("textarea");
     await editTextarea.fill('{"name": "Bob", "score": 99}');
 
@@ -126,14 +126,14 @@ test.describe("Collection Advanced", () => {
     await page.locator("tr").filter({ hasText: "to-remove" }).click();
 
     // Wait for the slide panel to appear before clicking Delete.
-    await expect(page.locator('[role="dialog"]').getByText("Document Detail")).toBeVisible({ timeout: 5_000 });
+    await expect(page.locator('[role="dialog"]').getByText("Document details")).toBeVisible({ timeout: 5_000 });
 
     // Click Delete scoped to the slide panel dialog.
     await page.locator('[role="dialog"]').getByRole("button", { name: "Delete", exact: true }).click();
 
     // A confirm modal appears; click Delete again to confirm.
-    await expect(page.locator(".modal-box")).toBeVisible({ timeout: 5_000 });
-    await page.locator(".modal-box").getByRole("button", { name: "Delete" }).click();
+    await expect(page.getByTestId("document-delete-confirm")).toBeVisible({ timeout: 5_000 });
+    await page.getByTestId("document-delete-confirm-confirm").click();
 
     // Toast message includes the document ID; match with a partial text check.
     await expect(page.getByText(/Document .+ deleted/)).toBeVisible({ timeout: 5_000 });
@@ -201,17 +201,17 @@ test.describe("Collection Advanced", () => {
     await page.locator("tr").filter({ hasText: "Error Subject" }).click();
 
     // Wait for the slide panel to appear.
-    await expect(page.locator('[role="dialog"]').getByText("Document Detail")).toBeVisible({ timeout: 5_000 });
+    await expect(page.locator('[role="dialog"]').getByText("Document details")).toBeVisible({ timeout: 5_000 });
 
     // Inject error before clicking Edit.
     await injectError(page, "CollectionBinding.UpdateDocument", "update conflict");
 
     // Click Edit scoped to the slide panel dialog.
     await page.locator('[role="dialog"]').getByRole("button", { name: "Edit", exact: true }).click();
-    await expect(page.getByRole("heading", { name: "Edit Document" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Edit document" })).toBeVisible();
 
     // Switch to JSON mode so the textarea is visible.
-    await page.locator(".join").getByRole("button", { name: "JSON" }).click();
+    await page.getByRole("radio", { name: "JSON" }).click();
     const editTextarea = page.locator("textarea");
     await editTextarea.fill('{"name": "Updated"}');
     await page.getByRole("button", { name: "Save" }).click();
@@ -232,7 +232,7 @@ test.describe("Collection Advanced", () => {
     await page.locator("tr").filter({ hasText: "Delete Me" }).click();
 
     // Wait for the slide panel to appear.
-    await expect(page.locator('[role="dialog"]').getByText("Document Detail")).toBeVisible({ timeout: 5_000 });
+    await expect(page.locator('[role="dialog"]').getByText("Document details")).toBeVisible({ timeout: 5_000 });
 
     // Inject error before attempting delete.
     await injectError(page, "CollectionBinding.DeleteDocument", "document locked");
@@ -241,8 +241,8 @@ test.describe("Collection Advanced", () => {
     await page.locator('[role="dialog"]').getByRole("button", { name: "Delete", exact: true }).click();
 
     // A confirm modal appears; click Delete again to confirm.
-    await expect(page.locator(".modal-box")).toBeVisible({ timeout: 5_000 });
-    await page.locator(".modal-box").getByRole("button", { name: "Delete" }).click();
+    await expect(page.getByTestId("document-delete-confirm")).toBeVisible({ timeout: 5_000 });
+    await page.getByTestId("document-delete-confirm-confirm").click();
 
     await expect(page.getByText("document locked")).toBeVisible({ timeout: 5_000 });
 
@@ -259,7 +259,7 @@ test.describe("Collection Advanced", () => {
     await page.locator("tr").filter({ hasText: "Fetched" }).click();
 
     const dialog = page.locator('[role="dialog"]');
-    await expect(dialog.getByText("Document Detail")).toBeVisible({ timeout: 5_000 });
+    await expect(dialog.getByText("Document details")).toBeVisible({ timeout: 5_000 });
     const body = dialog.getByTestId("document-detail-body");
     await expect(body).toContainText('"name": "Fetched"');
     await expect(body).toContainText('"tags"');
@@ -279,6 +279,9 @@ test.describe("Collection Advanced", () => {
       });
     });
     await page.getByText("race-a", { exact: true }).first().click();
+    // A new collection opens selected, before the binding inserted its document.
+    await page.getByRole("button", { name: "Refresh documents" }).click();
+    await expect(page.getByRole("row").filter({ hasText: "FromA" })).toBeVisible();
     // Hold A's getDocument until B is selected.
     await page.evaluate(() => {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -294,12 +297,14 @@ test.describe("Collection Advanced", () => {
             );
         });
     });
-    await page.locator("tr").filter({ hasText: "FromA" }).click();
+    await page.getByRole("row").filter({ hasText: "FromA" }).click();
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     await expect.poll(() => page.evaluate(() => typeof (window as any).__releaseGetDocument)).toBe("function");
 
     await page.getByText("race-b", { exact: true }).first().click();
     // Resolve A's fetch and wait for it to settle in the page.
     await page.evaluate(async () => {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
       await (window as any).__releaseGetDocument();
       await new Promise((r) => requestAnimationFrame(() => r(null)));
     });
@@ -337,14 +342,14 @@ test.describe("Collection Advanced", () => {
     await page.locator("tr").filter({ hasText: "five" }).click();
 
     // Wait for the slide panel to appear.
-    await expect(page.locator('[role="dialog"]').getByText("Document Detail")).toBeVisible({ timeout: 5_000 });
+    await expect(page.locator('[role="dialog"]').getByText("Document details")).toBeVisible({ timeout: 5_000 });
 
     // Click Edit scoped to the slide panel dialog.
     await page.locator('[role="dialog"]').getByRole("button", { name: "Edit", exact: true }).click();
-    await expect(page.getByRole("heading", { name: "Edit Document" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Edit document" })).toBeVisible();
 
     // Switch to JSON mode so the textarea is visible.
-    await page.locator(".join").getByRole("button", { name: "JSON" }).click();
+    await page.getByRole("radio", { name: "JSON" }).click();
     const editTextarea = page.locator("textarea");
     await editTextarea.fill('{"count": 5}');
     await page.getByRole("button", { name: "Save" }).click();

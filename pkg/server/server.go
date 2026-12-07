@@ -2458,9 +2458,7 @@ func (s *Server) startREST() error {
 	if len(s.opts.caBootstrapCert) > 0 {
 		restOpts = append(restOpts, rest.WithCABootstrap(s.opts.caBootstrapCert))
 	}
-	restOpts = append(restOpts, rest.WithOnEtcdUpdated(func(tenantID, dbName string, cfg *database.EtcdConfig) error {
-		return s.StartEtcd(tenantID, dbName, cfg)
-	}))
+	restOpts = append(restOpts, rest.WithOnEtcdUpdated(s.applyEtcdConfig))
 	if s.opts.webUI != nil {
 		restOpts = append(restOpts, rest.WithWebUI(s.opts.webUI))
 	}
@@ -3449,6 +3447,21 @@ func (s *Server) EtcdAddr(tenantID, dbName string) string {
 		return ""
 	}
 	return val.(EtcdProtocolServer).Addr() //nolint:errcheck // type assertion on a value this container only ever holds
+}
+
+// applyEtcdConfig brings tenantID's database dbName's etcd listener in line
+// with cfg after its configuration was updated: a disabled (or absent)
+// configuration stops a running listener; an enabled one replaces any
+// running listener with one on cfg.ListenAddr, so an address change moves
+// the listener and never leaves two serving the one database.
+func (s *Server) applyEtcdConfig(tenantID, dbName string, cfg *database.EtcdConfig) error {
+	// A running listener holds its address: it stops before the new one
+	// binds, whether the address changed or not.
+	s.StopEtcd(tenantID, dbName)
+	if cfg == nil || !cfg.Enabled {
+		return nil
+	}
+	return s.StartEtcd(tenantID, dbName, cfg)
 }
 
 // stopMySQL stops the MySQL server if it was started.

@@ -67,6 +67,24 @@ describe('WailsClient database settings updates', () => {
         expect(spy).toHaveBeenCalledWith('shop', { barrier });
     });
 
+    it('sends the etcd listener as the UpdateDatabaseEtcdRequest', async () => {
+        const spy = installBinding('UpdateEtcd');
+
+        await new WailsClient().database.updateEtcd('shop', { enabled: true, listenAddr: '127.0.0.1:2379' });
+
+        expect(spy).toHaveBeenCalledTimes(1);
+        expect(spy).toHaveBeenCalledWith('shop', { enabled: true, listenAddr: '127.0.0.1:2379' });
+    });
+
+    it('passes the advertised client URLs when there are any', async () => {
+        const spy = installBinding('UpdateEtcd');
+        const etcd = { enabled: true, listenAddr: ':2379', advertiseClientUrls: ['http://db.example.com:2379'] };
+
+        await new WailsClient().database.updateEtcd('shop', etcd);
+
+        expect(spy).toHaveBeenCalledWith('shop', etcd);
+    });
+
     it('propagates a refusal from the binding', async () => {
         const spy = vi.fn<BindingFn>(async () => {
             throw new Error('raft: invalid config');

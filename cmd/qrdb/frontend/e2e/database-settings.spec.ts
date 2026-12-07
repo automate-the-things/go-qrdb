@@ -240,7 +240,7 @@ test.describe("Admin - Database settings forms", () => {
     await expect(section.getByTestId("barrier-fixed-note")).toContainText(
       "fixed when the database is created",
     );
-    await expect(section.getByTestId("barrier-fixed-note")).toContainText("Share Holders");
+    await expect(section.getByTestId("barrier-fixed-note")).toContainText("share holders panel");
     // No edit controls: the backend refuses every transition they offered.
     await expect(section.getByRole("checkbox")).toHaveCount(0);
     await expect(section.getByRole("combobox")).toHaveCount(0);
@@ -386,5 +386,32 @@ test.describe("User workspace - database settings", () => {
     const back = main.getByTestId("db-settings-compaction");
     await expect(back.getByRole("combobox")).toHaveValue("period");
     await expect(back.getByLabel("Retention period")).toHaveValue("24h");
+  });
+});
+
+test.describe("Admin - database detail follows the hash", () => {
+  test.use({ mockState: workspaceState });
+
+  test("a hash move from one database's sheet to another's shows and saves the new database", async ({ page }) => {
+    const main = await openDetail(page);
+    const form = main.getByTestId("db-settings-sql");
+    // Same-document navigation: only the hash changes, A's page is not left.
+    await page.evaluate((name: string) => {
+      window.location.hash = `#/databases?sheet=database-${name}`;
+    }, OTHER_DB);
+    await expect(main.getByRole("heading", { name: OTHER_DB })).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(form.getByRole("combobox")).toHaveValue("optimistic");
+
+    await form.getByRole("combobox").selectOption("pessimistic");
+    await form.getByRole("button", { name: "Save SQL Settings" }).click();
+    await expect(form.getByTestId("outcome-success")).toHaveText("SQL settings saved.");
+
+    const saved = await page.evaluate(() => {
+      const w = window as unknown as Record<string, unknown>;
+      const s = w.__QRDB_MOCK_STATE__ as { databases: { name: string; sql?: unknown }[] };
+      return JSON.parse(JSON.stringify(s.databases)) as { name: string; sql?: unknown }[];
+    });
+    expect(saved.find((d) => d.name === OTHER_DB)?.sql).toEqual({ concurrency: "pessimistic" });
+    expect(saved.find((d) => d.name === DB_NAME)?.sql).toBeUndefined();
   });
 });

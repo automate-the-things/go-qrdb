@@ -13,6 +13,11 @@
 // limitations under the License.
 
 import type {
+    AddUserAuthFactorRequest,
+    AddUserAuthFactorResult,
+    RotateUserAuthFactorRequest,
+    UserAuthFactor,
+    UserAuthFactorList,
     // Admin / health
     HealthResponse,
     StatusResponse,
@@ -161,6 +166,7 @@ import type {
     DatabaseInfo,
     CreateDatabaseRequest,
     DatabaseProtocolConfig,
+    DatabaseEtcdProtocolInfo,
     DatabaseSQLConfig,
     DatabaseCompactionConfig,
     DatabaseRaftConfig,
@@ -1375,6 +1381,29 @@ export interface GroupClient {
 }
 
 /**
+ * A user's authentication factors (/v1/users/factors). RestClient and
+ * WailsClient (the desktop AuthFactorBinding) both implement it. PINs have no
+ * wire capability here: they are set by the ceremony and the barrier lifecycle.
+ */
+export interface UserAuthFactorClient {
+    /** Enrol a factor. A conditional add that is refused enrols nothing. */
+    add(req: AddUserAuthFactorRequest): Promise<AddUserAuthFactorResult>;
+    /** Every factor of a user, active and revoked, with the factor-set version. */
+    list(userId: string): Promise<UserAuthFactorList>;
+    /** One factor by ID. */
+    get(factorId: string): Promise<UserAuthFactor>;
+    /**
+     * Revoke a factor. The server refuses the user's last active factor
+     * unless `force` is set.
+     */
+    remove(factorId: string, opts?: { readonly force?: boolean }): Promise<void>;
+    /** Revoke a factor and enrol its replacement; resolves to the replacement. */
+    rotate(req: RotateUserAuthFactorRequest): Promise<UserAuthFactor>;
+    /** Rename a factor; resolves to the updated record. */
+    relabel(factorId: string, label: string): Promise<UserAuthFactor>;
+}
+
+/**
  * RoleClient provides role management operations. Roles aggregate
  * fine-grained permissions and can be assigned to users.
  */
@@ -1560,6 +1589,35 @@ export interface DatabaseClient {
      * @returns The updated database information.
      */
     updateProtocol(name: string, protocol: DatabaseProtocolConfig): Promise<DatabaseInfo>;
+
+    /**
+     * Turns a database's etcd v3 wire protocol listener on or off and sets
+     * the address it binds (PATCH /v1/databases/{name}/etcd).
+     *
+     * @param name - Database name.
+     * @param etcd - Whether the listener serves, its bind address and the
+     *   client URLs it advertises.
+     * @returns The updated database information.
+     */
+    updateEtcd(name: string, etcd: DatabaseEtcdProtocolInfo): Promise<DatabaseInfo>;
+
+    /**
+     * Seals a database's encryption barrier: its data is unreadable until
+     * the database is unsealed (POST /v1/databases/{name}/seal).
+     *
+     * @param name - Database name.
+     */
+    seal(name: string): Promise<void>;
+
+    /**
+     * Unseals a passphrase-sealed database barrier with its passphrase
+     * (POST /v1/databases/{name}/unseal). A Shamir database barrier is
+     * unsealed by a quorum of its holders from the qrdb CLI.
+     *
+     * @param name - Database name.
+     * @param secret - The database barrier passphrase.
+     */
+    unseal(name: string, secret: string): Promise<void>;
 
     /**
      * Updates a database's SQL settings: its default concurrency mode.
@@ -3018,6 +3076,9 @@ export interface Client {
 
     /** IAM group management. */
     readonly groups: GroupClient;
+
+    /** A user's authentication factors (mTLS, FIDO2, PIV, PKCS#11). */
+    readonly authFactors: UserAuthFactorClient;
 
     /** Certificate management. */
     readonly certs: CertClient;
