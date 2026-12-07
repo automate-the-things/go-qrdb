@@ -16,7 +16,9 @@ func TestStoredRevision(t *testing.T) {
 		"rev index key": {key: EncodeRevIndexKey(9, []byte("ns/a")), rev: 9, ok: true},
 		"revision key":  {key: RevisionKey(), value: EncodeRevision(11), rev: 11, ok: true},
 		"bad revision":  {key: RevisionKey(), value: []byte("x")},
-		"floor key":     {key: CompactionFloorKey([]byte("ns/")), value: EncodeRevision(3)},
+		"floor key":     {key: CompactionFloorKey([]byte("ns/")), value: EncodeRevision(3), rev: 3, ok: true},
+		"node floor":    {key: NodeCompactionFloorKey(), value: EncodeRevision(5), rev: 5, ok: true},
+		"bad floor":     {key: CompactionFloorKey([]byte("ns/")), value: []byte("x")},
 		"empty key":     {},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -221,5 +223,61 @@ func TestReloadFloors_TakesUpThePersistedFloors(t *testing.T) {
 	}
 	if err := s.ReloadFloors(); err == nil {
 		t.Fatal("ReloadFloors accepted a corrupt floor")
+	}
+}
+
+// TestDatabaseOnlyRestore_NextWriteAboveRestoredFloor drives the restore's
+// watermark steps the way a database-only selection does: the records carry
+// the database's data and its compaction floor but not the revision counter.
+// The floor is above the target's revision, so the counter must rise past it
+// or the next write lands below a floor that already compacted it away.
+func TestDatabaseOnlyRestore_NextWriteAboveRestoredFloor(t *testing.T) {
+	st := memory.NewStorage()
+	t.Cleanup(func() { _ = st.Close() })
+	s, err := New(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Put([]byte("other/k"), []byte("v"), 0); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	const floor = 20
+	records := []struct{ key, value []byte }{
+		{EncodeDataKey([]byte("db1/a"), 4), []byte("x")},
+		{CompactionFloorKey([]byte("db1/")), EncodeRevision(floor)},
+	}
+	var highest int64
+	b := st.Batch()
+	for _, r := range records {
+		if rev, ok := StoredRevision(r.key, r.value); ok && rev > highest {
+			highest = rev
+		}
+		handled, err := StageCompactionFloor(st, b, r.key, r.value)
+		if err != nil {
+			t.Fatalf("StageCompactionFloor: %v", err)
+		}
+		if !handled {
+			if err := b.Set(r.key, r.value); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := StageRevisionWatermark(st, b, highest); err != nil {
+		t.Fatalf("StageRevisionWatermark: %v", err)
+	}
+	if err := b.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ReloadRevision(); err != nil {
+		t.Fatalf("ReloadRevision: %v", err)
+	}
+	if err := s.ReloadFloors(); err != nil {
+		t.Fatalf("ReloadFloors: %v", err)
+	}
+	if _, err := s.Put([]byte("db1/b"), []byte("y"), 0); err != nil {
+		t.Fatalf("Put after restore: %v", err)
+	}
+	if got := s.CurrentRevision(); got <= floor {
+		t.Fatalf("next write revision = %d, want above the restored floor %d", got, floor)
 	}
 }
