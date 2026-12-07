@@ -64,6 +64,7 @@ export type {
     CredentialClient,
     AuditQueryClient,
     VlogClient,
+    EmbeddingClient,
     VlogSignatureType,
     VlogHeadKey,
     VlogCreateRequest,
@@ -403,6 +404,9 @@ export type {
     OfficerRevokeRequest,
     QuorumRound,
     RekeyStartRequest,
+    RecoveryKeysGenerateRequest,
+    RecoveryKeysInfo,
+    RecoveryKeyStatus,
     ShamirInitializeRequest,
     TenantOfficerRegisterRequest,
     TenantOfficerRevokeRequest,
@@ -476,7 +480,13 @@ export type {
     ConnectionProfile,
     ConnectionState,
     ExternalConnectionConfig,
-
+    EmbedRequest,
+    EmbedResponse,
+    BatchEmbedRequest,
+    BatchEmbedResponse,
+    EmbeddingUsage,
+    EmbeddingModelInfo,
+    ListEmbeddingModelsResponse,
 } from './types.js';
 
 // Audit event retrieval (Phase 6 compliance)

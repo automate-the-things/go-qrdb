@@ -47,6 +47,7 @@ export type AdminView =
     | 'credentials'
     | 'audit-log'
     | 'metrics'
+    | 'embeddings'
     | 'daemon'
     | 'settings'
     | 'my-permissions';
@@ -106,6 +107,7 @@ export const ADMIN_VIEW_LABELS: Readonly<Record<AdminView, string>> = {
     'credentials': 'Credentials',
     'audit-log': 'Audit Log',
     'metrics': 'Metrics',
+    'embeddings': 'Embeddings',
     'daemon': 'Daemon',
     'my-permissions': 'My permissions',
     'settings': 'Settings',
