@@ -16,11 +16,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
+	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
@@ -228,7 +230,11 @@ func TestTenantDelete_Embedded_RemovesUsersAndRoles(t *testing.T) {
 	// answer comes from the identity stores and not from the isolation gate.
 	cfg.Tenant.IsolationPolicy = string(tenant.ClusterIsolationPolicyOperatorAccess)
 
-	n, err := node.NewStandaloneNode(context.Background(), cfg, nil)
+	// An operator's read of another tenant's identity records is admitted
+	// only once it is recorded (operator-access check): the node carries a
+	// trail, as every served node does.
+	trail := audit.NewRingBuffer(256)
+	n, err := node.NewStandaloneNode(context.Background(), cfg, []server.ServerOption{server.WithAuditLogger(trail)})
 	if err != nil {
 		t.Fatalf("NewStandaloneNode: %v", err)
 	}
@@ -245,6 +251,9 @@ func TestTenantDelete_Embedded_RemovesUsersAndRoles(t *testing.T) {
 			// A read naming another tenant needs the :cross grant (#1870);
 			// without it the read is refused before any lookup.
 			permission.UsersReadCross, permission.RolesReadCross,
+			// and, for an operator reading a tenant's identity records, the
+			// operator-access grant on that tenant's users and roles.
+			permission.UsersReadTenant, permission.RolesReadTenant,
 		},
 	})
 	if err != nil {
