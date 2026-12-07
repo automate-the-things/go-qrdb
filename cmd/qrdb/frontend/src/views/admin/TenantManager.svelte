@@ -18,10 +18,7 @@
   import type {
     Client,
     TenantInfo,
-    TenantIsolationType,
     ListTenantsResponse,
-    CreateTenantRequest,
-    TenantAdminCredential,
     TenantBarrierInitRequest,
     TenantBarrierInitResponse,
     TenantBarrierStatusResponse,
@@ -51,8 +48,14 @@
   import TenantDetail from "./TenantDetail.svelte";
   import TenantLifecycleSection from "./TenantLifecycleSection.svelte";
   import DeletedTenantsSection from "./DeletedTenantsSection.svelte";
+  import TenantCreateSheet from "./tenants/TenantCreateSheet.svelte";
+  import { CREATE_TENANT_SHEET } from "./tenants/tenant-sheets.ts";
+  import { closeSheet, openSheet, routerStore } from "../../lib/router/index.ts";
 
   let { client }: { client: Client } = $props();
+
+  /** The open sheet named by the URL's `?sheet=`, or "". */
+  let sheet = $derived(routerStore.sheet ?? "");
 
   // ---------------------------------------------------------------------------
   // State
@@ -60,9 +63,6 @@
 
   let tenants: TenantInfo[] = $state([]);
   let loading: boolean = $state(true);
-
-  /** Controls visibility of the create form panel. */
-  let showCreateForm: boolean = $state(false);
 
   /** Controls visibility of the barrier init panel. */
   let showBarrierForm: boolean = $state(false);
@@ -75,106 +75,6 @@
 
   /** The tenant selected for barrier initialization. */
   let barrierTenantId: string = $state("");
-
-  // Create form fields
-  let newTenantId: string = $state("");
-  let newTenantName: string = $state("");
-  // Default to prefix isolation: it works without a configured volume pool.
-  // Barrier-isolation tenants require storage.volume_pools to be configured on
-  // the daemon and are an advanced, deployment-specific choice.
-  let newTenantIsolationType = $state<TenantIsolationType>("prefix");
-  // Opt a dedicated-isolation tenant into the system-managed auto-unseal
-  // key-management mode (entitlement-gated). Defaults to false (the secure
-  // self-managed mode). Only meaningful for barrier/volume/raft isolation.
-  let newTenantBarrierAutoUnseal: boolean = $state(false);
-  // Named volume pool, valid ONLY for IsolationVolume and IsolationRaft
-  // tenants. Mirrors the CLI's `tenant create --pool` flag; empty (the
-  // default) uses the tenant's default pool, the first entry of its
-  // allowedVolumePools. The field is only shown/sent for volume/raft.
-  let newTenantVolumePool: string = $state("");
-  // Pool names from client.volumePools.list(), loaded the first time the
-  // pool field is shown. Empty (no pools, or the list call failed) keeps
-  // the field free text so a pool mapped on the nodes but not yet listed
-  // can still be named.
-  let volumePoolNames: string[] = $state([]);
-  let volumePoolNamesRequested = false;
-
-  /** Loads the pool catalog's names for the create form's pool picker. */
-  async function loadVolumePoolNames(): Promise<void> {
-    try {
-      const resp = await client.volumePools.list();
-      volumePoolNames = (resp.pools ?? []).map((p) => p.name).sort();
-    } catch {
-      volumePoolNames = [];
-    }
-  }
-  let createLoading: boolean = $state(false);
-
-  // Admin onboarding fields. A tenant is created with its first admin's
-  // login credential, or not at all: AdminUsername is always required, and
-  // exactly one of a CSR (server-signed) or a bring-your-own certificate
-  // (chained to the trust anchors below) is provided.
-  let newAdminUsername: string = $state("");
-  let newAdminCredentialKind = $state<"csr" | "cert">("csr");
-  let newAdminCsrPem: string = $state("");
-  let newAdminCertPem: string = $state("");
-  let newAdminChainPem: string = $state("");
-  let newTrustAnchorsPem: string = $state("");
-
-  /** The created tenant's first admin, returned once by onboarding. Never a key. */
-  let createdAdmin: TenantAdminCredential | null = $state(null);
-  /** The tenant ID the just-created admin belongs to, for the result panel. */
-  let createdTenantId: string = $state("");
-
-  /**
-   * Isolation modes offered by the create selector. The volume and raft tiers
-   * are dedicated-storage tiers; multi-node Raft replication ships (replicas placed
-   * across cluster nodes, RF configurable).
-   */
-  const isolationTypes: readonly {
-    id: TenantIsolationType;
-    label: string;
-    description: string;
-  }[] = [
-    { id: "prefix", label: "prefix — namespace prefix only", description: "Shared-store namespace key prefix only. No extra crypto layer." },
-    { id: "barrier", label: "barrier — namespace prefix + encryption barrier", description: "Namespace prefix plus a per-tenant encryption barrier. Requires a daemon volume pool." },
-    { id: "volume", label: "volume — dedicated data volume (+ barrier)", description: "Dedicated filesystem data root per tenant. Dedicated-storage tier; requires a daemon volume pool." },
-    { id: "raft", label: "raft — dedicated Raft group per database", description: "Dedicated Raft group per database on a dedicated data root. Dedicated-storage tier; multi-node replication ships: replicas are placed across cluster nodes (RF configurable)." },
-  ] as const;
-
-  /** True when the chosen isolation type is a dedicated tier with a barrier. */
-  let isDedicatedIsolation = $derived(
-    newTenantIsolationType === "barrier" ||
-      newTenantIsolationType === "volume" ||
-      newTenantIsolationType === "raft",
-  );
-
-  /**
-   * True only for the dedicated-storage isolation tiers (volume/raft) that
-   * place data on a named volume pool. Barrier isolation shares the
-   * daemon's default store; prefix isolation is shared-store only. The
-   * server ignores volume_pool for either.
-   */
-  let isVolumePoolEligible = $derived(
-    newTenantIsolationType === "volume" || newTenantIsolationType === "raft",
-  );
-
-  // Clear the pool field whenever the isolation type moves away from
-  // volume/raft so a stale value can never be submitted for prefix/barrier
-  // (mirrors the CLI's validation instead of relying solely on the server's
-  // typed rejection).
-  $effect(() => {
-    if (!isVolumePoolEligible && newTenantVolumePool !== "") {
-      newTenantVolumePool = "";
-    }
-  });
-
-  $effect(() => {
-    if (isVolumePoolEligible && !volumePoolNamesRequested) {
-      volumePoolNamesRequested = true;
-      void loadVolumePoolNames();
-    }
-  });
 
   // Barrier init form fields. Per the platform architecture the tenant admin
   // chooses the per-tenant barrier strategy (none / passphrase / shamir);
@@ -400,111 +300,9 @@
     }
   }
 
-  /** Opens the create form panel. */
+  /** Opens the create sheet; its URL is `#/access/tenants?sheet=create-tenant`. */
   function handleCreate(): void {
-    newTenantId = "";
-    newTenantName = "";
-    // Default to prefix isolation: it works without a configured volume pool.
-    // Barrier isolation requires storage.volume_pools on the daemon.
-    newTenantIsolationType = "prefix";
-    newTenantBarrierAutoUnseal = false;
-    newTenantVolumePool = "";
-    // Re-read the pool catalog the next time the pool field is shown.
-    volumePoolNamesRequested = false;
-    newAdminUsername = "";
-    newAdminCredentialKind = "csr";
-    newAdminCsrPem = "";
-    newAdminCertPem = "";
-    newAdminChainPem = "";
-    newTrustAnchorsPem = "";
-    createdAdmin = null;
-    createdTenantId = "";
-    showCreateForm = true;
-  }
-
-  /** Cancels the create form and returns to the list. */
-  function handleCancelCreate(): void {
-    showCreateForm = false;
-    createdAdmin = null;
-    createdTenantId = "";
-  }
-
-  /** Submits the create tenant form. */
-  async function handleSubmitCreate(): Promise<void> {
-    if (!newTenantId.trim() || !newTenantName.trim()) {
-      showToast("error", "Tenant ID and Name are required.");
-      return;
-    }
-    if (!newAdminUsername.trim()) {
-      showToast("error", "Admin username is required.");
-      return;
-    }
-    if (newAdminCredentialKind === "csr" && !newAdminCsrPem.trim()) {
-      showToast("error", "Admin CSR is required.");
-      return;
-    }
-    if (newAdminCredentialKind === "cert" && !newAdminCertPem.trim()) {
-      showToast("error", "Admin certificate is required.");
-      return;
-    }
-    try {
-      createLoading = true;
-      const req: CreateTenantRequest = {
-        id: newTenantId.trim(),
-        name: newTenantName.trim(),
-        isolationType: newTenantIsolationType,
-        adminUsername: newAdminUsername.trim(),
-        // Exactly one of adminCsrPem / adminCertPem, chosen by the form's
-        // credential-kind toggle.
-        ...(newAdminCredentialKind === "csr"
-          ? { adminCsrPem: newAdminCsrPem.trim() }
-          : {
-              adminCertPem: newAdminCertPem.trim(),
-              ...(newAdminChainPem.trim() === "" ? {} : { adminChainPem: newAdminChainPem.trim() }),
-            }),
-        ...(newTrustAnchorsPem.trim() === "" ? {} : { trustAnchorsPem: newTrustAnchorsPem.trim() }),
-        // Only meaningful for a dedicated-isolation tenant; harmless otherwise.
-        ...(isDedicatedIsolation && newTenantBarrierAutoUnseal
-          ? { barrierAutoUnseal: true }
-          : {}),
-        // Only meaningful for IsolationVolume/IsolationRaft; ignored by the
-        // server otherwise.
-        ...(isVolumePoolEligible && newTenantVolumePool.trim() !== ""
-          ? { volumePool: newTenantVolumePool.trim() }
-          : {}),
-      };
-      const resp = await client.tenants.create(req);
-      showToast("success", `Tenant "${newTenantName.trim()}" created.`);
-      // Show the admin's certificate once, here — never a key. Keep the
-      // form open on the result panel instead of returning to the list
-      // immediately, so the admin cert can be copied or downloaded.
-      createdAdmin = resp.admin;
-      createdTenantId = resp.tenant.id;
-      await fetchTenants();
-    } catch (err: unknown) {
-      const msg = errorText(err, "Failed to create tenant");
-      showToast("error", msg);
-    } finally {
-      createLoading = false;
-    }
-  }
-
-  /** Triggers a browser download of the given text content. */
-  function downloadText(filename: string, content: string): void {
-    const blob = new Blob([content], { type: "application/x-pem-file" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = filename;
-    a.click();
-    URL.revokeObjectURL(url);
-  }
-
-  /** Dismisses the admin-credential result panel and returns to the list. */
-  function handleDismissCreatedAdmin(): void {
-    showCreateForm = false;
-    createdAdmin = null;
-    createdTenantId = "";
+    openSheet(CREATE_TENANT_SHEET);
   }
 
   /** Deletes selected tenants by their row indices. */
@@ -843,303 +641,6 @@
 
 {#if showQuotaDetail}
   <TenantDetail {client} tenantId={quotaDetailTenantId} onBack={handleQuotaDetailBack} />
-
-{:else if showCreateForm}
-  <!-- Create tenant form -->
-  <div class="flex flex-col gap-6">
-    <div class="flex items-center gap-3">
-      <button
-        class="btn btn-ghost btn-sm"
-        onclick={handleCancelCreate}
-      >
-        <ChevronLeft class="h-4 w-4" />
-        Back
-      </button>
-      <h2 class="text-lg font-semibold">Create Tenant</h2>
-    </div>
-
-    <div class="card bg-base-200 w-full max-w-lg shadow">
-      {#if createdAdmin != null}
-        <!-- Admin credential result: shown/downloadable exactly once. No key
-             is ever present here — the admin keeps its own. -->
-        <div class="card-body gap-4" data-testid="create-tenant-admin-result">
-          <div class="flex flex-col items-center gap-2 text-center">
-            <CheckCircle class="text-success h-12 w-12" strokeWidth={1.5} />
-            <h2 class="text-xl font-bold">Tenant Created</h2>
-            <p class="text-base-content/70 text-sm">
-              Tenant <span class="font-mono">{createdTenantId}</span> was created with admin
-              <span class="font-mono">{createdAdmin.username}</span>.
-              {#if createdAdmin.awaitsBarrierInit}
-                This tenant keeps its identity records behind its own barrier; the admin's
-                account is created once the admin initializes it with this certificate.
-              {/if}
-            </p>
-          </div>
-
-          <label class="form-control w-full">
-            <div class="label"><span class="label-text text-xs font-semibold">Admin Certificate PEM</span></div>
-            <textarea
-              class="textarea textarea-bordered w-full font-mono text-xs"
-              rows="8"
-              readonly
-              data-testid="create-tenant-admin-cert-result"
-              value={createdAdmin.certPem}
-            ></textarea>
-            <button
-              class="btn btn-ghost btn-xs mt-1 w-fit"
-              onclick={() => downloadText(`${createdAdmin?.username ?? "admin"}.crt`, createdAdmin?.certPem ?? "")}
-            >
-              Download Certificate
-            </button>
-          </label>
-
-          <div class="flex justify-end pt-2">
-            <button
-              class="btn btn-primary btn-sm"
-              data-testid="create-tenant-admin-result-done"
-              onclick={handleDismissCreatedAdmin}
-            >
-              Done
-            </button>
-          </div>
-        </div>
-      {:else}
-      <div class="card-body gap-4">
-        <div class="form-control">
-          <label class="label" for="tenant-id">
-            <span class="label-text font-semibold">Tenant ID</span>
-          </label>
-          <input
-            id="tenant-id"
-            type="text"
-            class="input input-bordered w-full"
-            placeholder="e.g. acme-corp"
-            bind:value={newTenantId}
-          />
-        </div>
-
-        <div class="form-control">
-          <label class="label" for="tenant-name">
-            <span class="label-text font-semibold">Name</span>
-          </label>
-          <input
-            id="tenant-name"
-            type="text"
-            class="input input-bordered w-full"
-            placeholder="e.g. Acme Corporation"
-            bind:value={newTenantName}
-          />
-        </div>
-
-        <div class="form-control">
-          <label class="label" for="tenant-isolation">
-            <span class="label-text font-semibold">Isolation Type</span>
-            <span class="label-text-alt text-base-content/50">Physical keyspace strategy</span>
-          </label>
-          <select
-            id="tenant-isolation"
-            class="select select-bordered w-full"
-            data-testid="create-tenant-isolation-select"
-            bind:value={newTenantIsolationType}
-          >
-            {#each isolationTypes as it (it.id)}
-              <option value={it.id}>{it.label}</option>
-            {/each}
-          </select>
-          <div class="label">
-            <span class="label-text-alt text-base-content/60">
-              {isolationTypes.find((it) => it.id === newTenantIsolationType)?.description ?? ""}
-            </span>
-          </div>
-          {#if newTenantIsolationType === "volume" || newTenantIsolationType === "raft"}
-            <div class="label">
-              <span class="label-text-alt text-info">
-                Dedicated-storage tier. Multi-node Raft replication ships: replicas are placed across cluster nodes (RF configurable).
-              </span>
-            </div>
-          {/if}
-        </div>
-
-        {#if isVolumePoolEligible}
-          <div class="form-control">
-            <label class="label" for="tenant-volume-pool">
-              <span class="label-text font-semibold">Volume Pool</span>
-              <span class="label-text-alt text-base-content/50">Optional</span>
-            </label>
-            {#if volumePoolNames.length > 0}
-              <select
-                id="tenant-volume-pool"
-                class="select select-bordered w-full"
-                data-testid="create-tenant-volume-pool"
-                bind:value={newTenantVolumePool}
-              >
-                <option value="">Default pool</option>
-                {#each volumePoolNames as poolName (poolName)}
-                  <option value={poolName}>{poolName}</option>
-                {/each}
-              </select>
-            {:else}
-              <input
-                id="tenant-volume-pool"
-                type="text"
-                class="input input-bordered w-full"
-                placeholder="fast"
-                data-testid="create-tenant-volume-pool"
-                bind:value={newTenantVolumePool}
-              />
-            {/if}
-            <div class="label">
-              <span class="label-text-alt text-base-content/60">
-                The named volume pool to place this tenant on. Leave empty to use the tenant's default pool.
-              </span>
-            </div>
-          </div>
-        {/if}
-
-        {#if isDedicatedIsolation}
-          <div class="form-control">
-            <label class="label cursor-pointer justify-start gap-3" for="tenant-barrier-auto-unseal">
-              <input
-                id="tenant-barrier-auto-unseal"
-                type="checkbox"
-                class="toggle toggle-primary toggle-sm"
-                data-testid="create-tenant-barrier-auto-unseal"
-                bind:checked={newTenantBarrierAutoUnseal}
-              />
-              <span class="label-text font-semibold">System-managed barrier auto-unseal</span>
-            </label>
-            <div class="label">
-              <span class="label-text-alt text-base-content/60">
-                Opt this dedicated-isolation tenant into the system-managed auto-unseal key-management mode (entitlement-gated). Leave off for the secure self-managed mode where the tenant admin holds the key.
-              </span>
-            </div>
-          </div>
-        {/if}
-
-        <div class="divider">First Admin</div>
-
-        <div class="form-control">
-          <label class="label" for="tenant-admin-username">
-            <span class="label-text font-semibold">Admin Username</span>
-            <span class="label-text-alt text-base-content/50">Required</span>
-          </label>
-          <input
-            id="tenant-admin-username"
-            type="text"
-            class="input input-bordered w-full"
-            placeholder="e.g. admin"
-            data-testid="create-tenant-admin-username"
-            bind:value={newAdminUsername}
-          />
-          <div class="label">
-            <span class="label-text-alt text-base-content/60">
-              A tenant is created with its first admin's login credential, or not at all.
-            </span>
-          </div>
-        </div>
-
-        <div class="form-control">
-          <span class="label-text font-semibold mb-2">Admin Credential</span>
-          <div class="join">
-            <button
-              type="button"
-              class="join-item btn btn-sm {newAdminCredentialKind === 'csr' ? 'btn-active' : ''}"
-              data-testid="create-tenant-admin-kind-csr"
-              onclick={() => (newAdminCredentialKind = "csr")}
-            >
-              CSR (server-signed)
-            </button>
-            <button
-              type="button"
-              class="join-item btn btn-sm {newAdminCredentialKind === 'cert' ? 'btn-active' : ''}"
-              data-testid="create-tenant-admin-kind-cert"
-              onclick={() => (newAdminCredentialKind = "cert")}
-            >
-              Bring Your Own Certificate
-            </button>
-          </div>
-        </div>
-
-        {#if newAdminCredentialKind === "csr"}
-          <label class="form-control w-full">
-            <div class="label"><span class="label-text text-xs font-semibold">Admin CSR PEM</span></div>
-            <textarea
-              class="textarea textarea-bordered w-full font-mono text-xs"
-              rows="4"
-              placeholder="-----BEGIN CERTIFICATE REQUEST-----"
-              data-testid="create-tenant-admin-csr"
-              bind:value={newAdminCsrPem}
-            ></textarea>
-            <div class="label">
-              <span class="label-text-alt text-base-content/60">
-                Signed by the tenant's own CA; the admin keeps its key — it never leaves their machine.
-              </span>
-            </div>
-          </label>
-        {:else}
-          <label class="form-control w-full">
-            <div class="label"><span class="label-text text-xs font-semibold">Admin Certificate PEM</span></div>
-            <textarea
-              class="textarea textarea-bordered w-full font-mono text-xs"
-              rows="4"
-              placeholder="-----BEGIN CERTIFICATE-----"
-              data-testid="create-tenant-admin-cert"
-              bind:value={newAdminCertPem}
-            ></textarea>
-          </label>
-          <label class="form-control w-full">
-            <div class="label">
-              <span class="label-text text-xs font-semibold">Admin Chain PEM</span>
-              <span class="label-text-alt text-base-content/50">Optional</span>
-            </div>
-            <textarea
-              class="textarea textarea-bordered w-full font-mono text-xs"
-              rows="3"
-              placeholder="Intermediate certificates"
-              data-testid="create-tenant-admin-chain"
-              bind:value={newAdminChainPem}
-            ></textarea>
-          </label>
-        {/if}
-
-        <label class="form-control w-full">
-          <div class="label">
-            <span class="label-text text-xs font-semibold">Trust Anchors PEM</span>
-            <span class="label-text-alt text-base-content/50">Optional</span>
-          </div>
-          <textarea
-            class="textarea textarea-bordered w-full font-mono text-xs"
-            rows="3"
-            placeholder="CA certificates to register as this tenant's trust anchors"
-            data-testid="create-tenant-trust-anchors"
-            bind:value={newTrustAnchorsPem}
-          ></textarea>
-          <div class="label">
-            <span class="label-text-alt text-base-content/60">
-              Registers one or more CA certificates as this tenant's trust anchors, so
-              bring-your-own certificates issued by them can be enrolled later.
-            </span>
-          </div>
-        </label>
-
-        <div class="flex justify-end gap-3 pt-2">
-          <button class="btn btn-ghost btn-sm" onclick={handleCancelCreate}>Cancel</button>
-          <button
-            class="btn btn-primary btn-sm"
-            data-testid="create-tenant-submit"
-            disabled={createLoading}
-            onclick={handleSubmitCreate}
-          >
-            {#if createLoading}
-              <span class="loading loading-spinner loading-xs"></span>
-            {/if}
-            Create
-          </button>
-        </div>
-      </div>
-      {/if}
-    </div>
-  </div>
 
 {:else if showBarrierForm}
   <!-- Barrier initialization form -->
@@ -1764,3 +1265,10 @@
     {/key}
   </div>
 {/if}
+
+<TenantCreateSheet
+  {client}
+  open={sheet === CREATE_TENANT_SHEET}
+  onclose={closeSheet}
+  oncreated={() => void fetchTenants()}
+/>
