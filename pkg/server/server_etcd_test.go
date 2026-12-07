@@ -227,6 +227,55 @@ func TestStopEtcd_Active(t *testing.T) {
 	stopEtcd(etcdSrv)
 }
 
+// An etcd configuration update drives the listener: enabling starts it,
+// enabling again replaces it (never two listeners for one database), and
+// disabling stops it, so its address refuses connections.
+func TestApplyEtcdConfig_EnableReplaceDisable(t *testing.T) {
+	f := newEtcdScopeFixture(t, true)
+	t.Cleanup(func() { f.srv.StopEtcd("acme", "app") })
+
+	if err := f.srv.applyEtcdConfig("acme", "app", etcdListenCfg); err != nil {
+		t.Fatalf("applyEtcdConfig(enabled): %v", err)
+	}
+	first := f.srv.EtcdAddr("acme", "app")
+	if first == "" {
+		t.Fatal("EtcdAddr after enabling = \"\", want a bound address")
+	}
+
+	if err := f.srv.applyEtcdConfig("acme", "app", etcdListenCfg); err != nil {
+		t.Fatalf("applyEtcdConfig(enabled again): %v", err)
+	}
+	second := f.srv.EtcdAddr("acme", "app")
+	if second == "" {
+		t.Fatal("EtcdAddr after re-enabling = \"\", want a bound address")
+	}
+	if second != first {
+		assertEtcdAddrRefused(t, first)
+	}
+
+	if err := f.srv.applyEtcdConfig("acme", "app", &database.EtcdConfig{Enabled: false, ListenAddr: "127.0.0.1:0"}); err != nil {
+		t.Fatalf("applyEtcdConfig(disabled): %v", err)
+	}
+	if got := f.srv.EtcdAddr("acme", "app"); got != "" {
+		t.Fatalf("EtcdAddr after disabling = %q, want none", got)
+	}
+	assertEtcdAddrRefused(t, second)
+
+	// Disabling a database with no listener is a no-op.
+	if err := f.srv.applyEtcdConfig("acme", "app", nil); err != nil {
+		t.Fatalf("applyEtcdConfig(nil) with no listener: %v", err)
+	}
+}
+
+func assertEtcdAddrRefused(t *testing.T, addr string) {
+	t.Helper()
+	conn, err := net.DialTimeout("tcp", addr, 2*time.Second)
+	if err == nil {
+		_ = conn.Close()
+		t.Fatalf("dial %s succeeded, want the stopped listener to refuse it", addr)
+	}
+}
+
 func TestEtcdAddr_NotRunning(t *testing.T) {
 	srv := New(testConfig(t, false, false), newMockKVService(), &mockAdminService{}, WithCeremonyCA(testServerCA))
 	if addr := srv.EtcdAddr("acme", "nonexistent"); addr != "" {

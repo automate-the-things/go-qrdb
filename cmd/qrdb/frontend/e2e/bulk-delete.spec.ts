@@ -65,7 +65,7 @@ async function navigateToKV(page: Page): Promise<void> {
 
 /** Create a KV entry via the create panel and wait for the success toast. */
 async function createEntry(page: Page, key: string, value: string): Promise<void> {
-  await page.getByRole("button", { name: "Create", exact: true }).first().click();
+  await page.getByRole("button", { name: "Create entry" }).click();
   await page.locator("input[placeholder='Enter key']").fill(key);
   await page.locator("textarea[placeholder='Enter value (supports JSON)']").fill(value);
   await page.getByRole("button", { name: "Create", exact: true }).last().click();
@@ -89,34 +89,28 @@ test.describe("KV Explorer bulk delete", () => {
       timeout: LOAD_TIMEOUT,
     });
 
-    // Toolbar Delete button is disabled with no selection.
-    const bulkDeleteIdle = page.getByRole("button", { name: "Delete", exact: true });
-    await expect(bulkDeleteIdle).toBeDisabled();
+    // No delete is offered with no selection.
+    await expect(page.getByRole("button", { name: /Delete \d+ selected/ })).toHaveCount(0);
 
-    // A single checkbox selection surfaces the count badge.
-    await page.getByLabel("Select row 1", { exact: true }).check();
-    await expect(page.getByRole("button", { name: "Delete 1" })).toBeEnabled();
+    // A single checkbox selection surfaces the count.
+    await page.getByLabel("Select bulk/a", { exact: true }).check();
+    await expect(page.getByRole("button", { name: "Delete 1 selected" })).toBeEnabled();
 
-    // Hand-pick a second row via its checkbox: checkboxes accumulate, so
-    // row 1 stays selected. Entries are sorted by key, so rows 1 and 2 are
-    // bulk/a and bulk/b.
-    await page.getByLabel("Select row 2", { exact: true }).check();
-    await expect(page.getByLabel("Select row 1", { exact: true })).toBeChecked();
-    await expect(page.getByLabel("Select row 2", { exact: true })).toBeChecked();
-    await expect(page.getByLabel("Select row 3", { exact: true })).not.toBeChecked();
+    // Hand-pick a second row via its checkbox: checkboxes accumulate.
+    await page.getByLabel("Select bulk/b", { exact: true }).check();
+    await expect(page.getByLabel("Select bulk/a", { exact: true })).toBeChecked();
+    await expect(page.getByLabel("Select bulk/b", { exact: true })).toBeChecked();
+    await expect(page.getByLabel("Select bulk/c", { exact: true })).not.toBeChecked();
 
-    // The toolbar button now carries the selection count badge.
-    const bulkDelete = page.getByRole("button", { name: "Delete 2" });
+    const bulkDelete = page.getByRole("button", { name: "Delete 2 selected" });
     await expect(bulkDelete).toBeEnabled();
     await bulkDelete.click();
 
-    // Confirm modal appears with the selection count.
-    const modal = page.locator(".modal");
-    await expect(modal.getByText("Confirm Delete")).toBeVisible();
-    await expect(
-      modal.getByText("Are you sure you want to delete 2 selected items?", { exact: false }),
-    ).toBeVisible();
-    await modal.getByRole("button", { name: "Delete" }).click();
+    // The confirmation carries the selection count.
+    const modal = page.getByTestId("kv-bulk-delete-confirm");
+    await expect(modal.getByText("Delete selected entries")).toBeVisible();
+    await expect(modal.getByText("Delete 2 selected entries?", { exact: false })).toBeVisible();
+    await page.getByTestId("kv-bulk-delete-confirm-confirm").click();
 
     // Exactly the selected entries are deleted.
     await expect(page.getByText("Deleted 2 entries")).toBeVisible({ timeout: 5_000 });
@@ -140,11 +134,11 @@ test.describe("KV Explorer bulk delete", () => {
 
     // Select every row via the header select-all checkbox.
     await page.getByLabel("Select all rows").check();
-    await page.getByRole("button", { name: "Delete 2" }).click();
+    await page.getByRole("button", { name: "Delete 2 selected" }).click();
 
-    const modal = page.locator(".modal");
-    await expect(modal.getByText("Confirm Delete")).toBeVisible();
-    await modal.getByRole("button", { name: "Cancel" }).click();
+    const modal = page.getByTestId("kv-bulk-delete-confirm");
+    await expect(modal.getByText("Delete selected entries")).toBeVisible();
+    await page.getByTestId("kv-bulk-delete-confirm-cancel").click();
     await expect(modal).not.toBeVisible();
 
     // Nothing was deleted.
@@ -166,8 +160,8 @@ test.describe("KV Explorer bulk delete", () => {
     });
 
     await page.getByLabel("Select all rows").check();
-    await page.getByRole("button", { name: "Delete 2" }).click();
-    await page.locator(".modal").getByRole("button", { name: "Delete" }).click();
+    await page.getByRole("button", { name: "Delete 2 selected" }).click();
+    await page.getByTestId("kv-bulk-delete-confirm-confirm").click();
 
     await expect(page.getByText("Deleted 2 entries")).toBeVisible({ timeout: 5_000 });
     await expect(page.getByText("0 entries")).toBeVisible();
@@ -192,14 +186,14 @@ async function navigateToCollections(page: Page): Promise<void> {
   await expect(
     page.locator(".breadcrumbs").getByText("bulk-col-db", { exact: false }),
   ).toBeVisible({ timeout: LOAD_TIMEOUT });
-  await page.locator("main nav").getByText("Collections", { exact: true }).click();
+  await page.getByRole("tablist", { name: "Database tools" }).getByText("Collections", { exact: true }).click();
 }
 
 /** Create a collection with the given name. */
 async function createCollection(page: Page, name: string): Promise<void> {
-  await page.getByRole("button", { name: "Create", exact: true }).click();
+  await page.getByRole("button", { name: "Create collection" }).click();
   await expect(
-    page.getByRole("heading", { name: "Create Collection" }),
+    page.getByRole("heading", { name: "Create collection" }),
   ).toBeVisible({ timeout: LOAD_TIMEOUT });
   await page.locator("input[placeholder='Enter collection name']").fill(name);
   await page.getByRole("button", { name: "Create", exact: true }).last().click();
@@ -211,7 +205,7 @@ async function createCollection(page: Page, name: string): Promise<void> {
 /** Select a collection from the left panel. */
 async function selectCollection(page: Page, name: string): Promise<void> {
   await page.getByRole("button", { name: new RegExp(name) }).first().click();
-  await expect(page.locator("h3").filter({ hasText: name })).toBeVisible({
+  await expect(page.getByTestId("collection-detail").getByRole("heading", { name: name })).toBeVisible({
     timeout: 5_000,
   });
 }
@@ -225,14 +219,19 @@ async function insertDocument(page: Page, json: string): Promise<void> {
   await expect(insertBtn).toBeVisible({ timeout: 5_000 });
   await insertBtn.click();
 
-  const modal = page.locator(".modal");
+  const modal = page.getByTestId("document-form-sheet");
   await expect(modal).toBeVisible({ timeout: 5_000 });
-  await modal.getByRole("button", { name: "JSON", exact: true }).click();
+  await modal.getByRole("radio", { name: "JSON", exact: true }).click();
   await modal.locator("textarea").fill(json);
   await modal.getByRole("button", { name: "Insert", exact: true }).click();
   await expect(page.getByText("Document inserted.").first()).toBeVisible({
     timeout: 5_000,
   });
+}
+
+/** The checkbox of the nth (1-based) listed document. */
+function docBox(page: Page, n: number) {
+  return page.getByTestId("document-table").locator("tbody").getByRole("checkbox").nth(n - 1);
 }
 
 /** Seed a collection with three documents and open the Documents tab. */
@@ -259,32 +258,29 @@ test.describe("Collection documents bulk delete", () => {
   test("selecting documents enables Delete with count and confirming deletes only the selected documents", async ({ page }) => {
     await seedDocuments(page, "bulkdocs");
 
-    // Toolbar Delete is disabled with no selection.
-    const bulkDeleteIdle = page.getByRole("button", { name: "Delete", exact: true });
-    await expect(bulkDeleteIdle).toBeDisabled();
+    // No bulk Delete without a selection.
+    await expect(page.getByRole("button", { name: /Delete \d+ selected/ })).toHaveCount(0);
 
-    // A single checkbox selection surfaces the count badge.
-    await page.getByLabel("Select row 1", { exact: true }).check();
-    await expect(page.getByRole("button", { name: "Delete 1" })).toBeEnabled();
+    // A single checkbox selection surfaces the bulk Delete with its count.
+    await docBox(page, 1).check();
+    await expect(page.getByRole("button", { name: "Delete 1 selected" })).toBeEnabled();
 
     // Hand-pick a second row via its checkbox: checkboxes accumulate, so
     // row 1 stays selected. Documents are listed in insertion order, so
     // rows 1 and 2 are doc1 and doc2.
-    await page.getByLabel("Select row 2", { exact: true }).check();
-    await expect(page.getByLabel("Select row 1", { exact: true })).toBeChecked();
-    await expect(page.getByLabel("Select row 2", { exact: true })).toBeChecked();
-    await expect(page.getByLabel("Select row 3", { exact: true })).not.toBeChecked();
+    await docBox(page, 2).check();
+    await expect(docBox(page, 1)).toBeChecked();
+    await expect(docBox(page, 2)).toBeChecked();
+    await expect(docBox(page, 3)).not.toBeChecked();
 
-    const bulkDelete = page.getByRole("button", { name: "Delete 2" });
+    const bulkDelete = page.getByRole("button", { name: "Delete 2 selected" });
     await expect(bulkDelete).toBeEnabled();
     await bulkDelete.click();
 
-    const modal = page.locator(".modal");
-    await expect(modal.getByText("Confirm Delete")).toBeVisible();
-    await expect(
-      modal.getByText("Are you sure you want to delete 2 selected items?", { exact: false }),
-    ).toBeVisible();
-    await modal.getByRole("button", { name: "Delete" }).click();
+    const modal = page.getByTestId("document-bulk-delete-confirm");
+    await expect(modal.getByText("Delete selected documents")).toBeVisible();
+    await expect(modal.getByText("Delete 2 selected documents?", { exact: false })).toBeVisible();
+    await page.getByTestId("document-bulk-delete-confirm-confirm").click();
 
     await expect(page.getByText("Deleted 2 documents.")).toBeVisible({ timeout: 5_000 });
 
@@ -298,11 +294,11 @@ test.describe("Collection documents bulk delete", () => {
     await seedDocuments(page, "canceldocs");
 
     await page.getByLabel("Select all rows").check();
-    await page.getByRole("button", { name: "Delete 3" }).click();
+    await page.getByRole("button", { name: "Delete 3 selected" }).click();
 
-    const modal = page.locator(".modal");
-    await expect(modal.getByText("Confirm Delete")).toBeVisible();
-    await modal.getByRole("button", { name: "Cancel" }).click();
+    const modal = page.getByTestId("document-bulk-delete-confirm");
+    await expect(modal.getByText("Delete selected documents")).toBeVisible();
+    await page.getByTestId("document-bulk-delete-confirm-cancel").click();
     await expect(modal).not.toBeVisible();
 
     const table = page.locator("table");
@@ -470,55 +466,46 @@ test.describe("Vector bulk delete", () => {
     await injectSeededVectorBinding(page);
     await navigateToSeededNamespace(page);
 
-    // Toolbar Delete is disabled with no selection (the namespace delete
-    // button has the distinct accessible name "Delete namespace").
-    const bulkDeleteIdle = page.getByRole("button", { name: "Delete", exact: true });
-    await expect(bulkDeleteIdle).toBeDisabled();
+    // The bulk Delete appears only once a row is selected.
+    await expect(page.getByRole("button", { name: /^Delete \d+ selected$/ })).toHaveCount(0);
 
-    // A single checkbox selection surfaces the count badge.
-    await page.getByLabel("Select row 1", { exact: true }).check();
-    await expect(page.getByRole("button", { name: "Delete 1" })).toBeEnabled();
+    await page.getByLabel("Select vec-a", { exact: true }).check();
+    await expect(page.getByRole("button", { name: "Delete 1 selected" })).toBeEnabled();
 
-    // Hand-pick a second row via its checkbox: checkboxes accumulate, so
-    // row 1 stays selected. Vectors are listed in insertion order, so
-    // rows 1 and 2 are vec-a and vec-b.
-    await page.getByLabel("Select row 2", { exact: true }).check();
-    await expect(page.getByLabel("Select row 1", { exact: true })).toBeChecked();
-    await expect(page.getByLabel("Select row 2", { exact: true })).toBeChecked();
-    await expect(page.getByLabel("Select row 3", { exact: true })).not.toBeChecked();
+    // Checkboxes accumulate, so vec-a stays selected.
+    await page.getByLabel("Select vec-b", { exact: true }).check();
+    await expect(page.getByLabel("Select vec-a", { exact: true })).toBeChecked();
+    await expect(page.getByLabel("Select vec-b", { exact: true })).toBeChecked();
+    await expect(page.getByLabel("Select vec-c", { exact: true })).not.toBeChecked();
 
-    const bulkDelete = page.getByRole("button", { name: "Delete 2" });
-    await expect(bulkDelete).toBeEnabled();
-    await bulkDelete.click();
+    await page.getByRole("button", { name: "Delete 2 selected" }).click();
 
-    const modal = page.locator(".modal");
-    await expect(modal.getByText("Confirm Delete")).toBeVisible();
-    await expect(
-      modal.getByText("Are you sure you want to delete 2 selected items?", { exact: false }),
-    ).toBeVisible();
-    await modal.getByRole("button", { name: "Delete" }).click();
+    const dialog = page.getByTestId("vector-bulk-delete-confirm");
+    await expect(dialog.getByRole("heading", { name: "Delete selected vectors" })).toBeVisible();
+    await expect(dialog.getByText("Delete 2 selected vectors", { exact: false })).toBeVisible();
+    await page.getByTestId("vector-bulk-delete-confirm-confirm").click();
 
     await expect(page.getByText("Deleted 2 vectors")).toBeVisible({ timeout: 5_000 });
 
-    const table = page.locator("table");
+    const table = page.getByTestId("vector-table");
     await expect(table.getByText("vec-c").first()).toBeVisible({ timeout: 5_000 });
-    await expect(table.getByText("vec-a")).not.toBeVisible();
-    await expect(table.getByText("vec-b")).not.toBeVisible();
+    await expect(table.getByText("vec-a")).toHaveCount(0);
+    await expect(table.getByText("vec-b")).toHaveCount(0);
   });
 
-  test("cancelling the confirm modal leaves all vectors intact", async ({ page }) => {
+  test("cancelling the confirm dialog leaves all vectors intact", async ({ page }) => {
     await injectSeededVectorBinding(page);
     await navigateToSeededNamespace(page);
 
     await page.getByLabel("Select all rows").check();
-    await page.getByRole("button", { name: "Delete 3" }).click();
+    await page.getByRole("button", { name: "Delete 3 selected" }).click();
 
-    const modal = page.locator(".modal");
-    await expect(modal.getByText("Confirm Delete")).toBeVisible();
-    await modal.getByRole("button", { name: "Cancel" }).click();
-    await expect(modal).not.toBeVisible();
+    const dialog = page.getByTestId("vector-bulk-delete-confirm");
+    await expect(dialog.getByRole("heading", { name: "Delete selected vectors" })).toBeVisible();
+    await page.getByTestId("vector-bulk-delete-confirm-cancel").click();
+    await expect(dialog).not.toBeVisible();
 
-    const table = page.locator("table");
+    const table = page.getByTestId("vector-table");
     await expect(table.getByText("vec-a").first()).toBeVisible();
     await expect(table.getByText("vec-b").first()).toBeVisible();
     await expect(table.getByText("vec-c").first()).toBeVisible();

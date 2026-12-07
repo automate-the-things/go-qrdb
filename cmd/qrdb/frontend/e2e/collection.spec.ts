@@ -40,10 +40,10 @@ async function navigateToCollections(
   await expect(page.locator(".breadcrumbs").getByText("test-kv", { exact: false })).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
-  // DbNavRail: use page.locator("main nav") for tool navigation
-  await page.locator("main nav").getByText("Collections", { exact: true }).click();
+  // The database tools are ui Tabs: use page.getByRole("tablist", { name: "Database tools" }) for tool navigation
+  await page.getByRole("tablist", { name: "Database tools" }).getByText("Collections", { exact: true }).click();
   await expect(
-    page.locator("main nav").getByText("Collections", { exact: true }),
+    page.getByRole("tablist", { name: "Database tools" }).getByText("Collections", { exact: true }),
   ).toBeVisible();
 }
 
@@ -53,8 +53,8 @@ async function createCollection(
   name: string,
   idStrategy: string = "unix_nano",
 ): Promise<void> {
-  await page.getByRole("button", { name: "Create", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Create Collection" })).toBeVisible();
+  await page.getByRole("button", { name: "Create collection" }).click();
+  await expect(page.getByRole("heading", { name: "Create collection" })).toBeVisible();
   await page
     .locator("input[placeholder='Enter collection name']")
     .fill(name);
@@ -74,7 +74,7 @@ async function selectCollection(
   name: string,
 ): Promise<void> {
   await page.getByRole("button", { name: new RegExp(name) }).first().click();
-  await expect(page.locator("h3").filter({ hasText: name })).toBeVisible({
+  await expect(page.getByTestId("collection-detail").getByRole("heading", { name: name })).toBeVisible({
     timeout: 5_000,
   });
 }
@@ -85,9 +85,9 @@ async function insertDocumentJson(
   json: string,
 ): Promise<void> {
   await page.getByRole("button", { name: "Insert", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Insert Document" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Insert document" })).toBeVisible();
   // Switch to JSON mode via the join button group
-  await page.locator(".join").getByRole("button", { name: "JSON" }).click();
+  await page.getByRole("radio", { name: "JSON" }).click();
   await page.locator("textarea").fill(json);
   await page.getByRole("button", { name: "Insert", exact: true }).last().click();
   await expect(page.getByText("Document inserted").first()).toBeVisible({
@@ -106,7 +106,7 @@ async function insertDocumentForm(
   fields: Array<{ name: string; type: string; value: string | boolean }>,
 ): Promise<void> {
   await page.getByRole("button", { name: "Insert", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Insert Document" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Insert document" })).toBeVisible();
   // Should already be in Form mode by default
 
   for (const field of fields) {
@@ -149,7 +149,7 @@ test.describe("Collection CRUD", () => {
   test("shows empty collection list initially", async ({ page }) => {
     await navigateToCollections(page);
     await expect(page.getByText("No collections found")).toBeVisible();
-    await expect(page.getByText("Select a Collection")).toBeVisible();
+    await expect(page.getByText("Select a collection")).toBeVisible();
   });
 
   test("create a collection via slide panel", async ({ page }) => {
@@ -161,8 +161,8 @@ test.describe("Collection CRUD", () => {
   test("create a collection with field_hash strategy", async ({ page }) => {
     await navigateToCollections(page);
 
-    await page.getByRole("button", { name: "Create", exact: true }).click();
-    await expect(page.getByRole("heading", { name: "Create Collection" })).toBeVisible();
+    await page.getByRole("button", { name: "Create collection" }).click();
+    await expect(page.getByRole("heading", { name: "Create collection" })).toBeVisible();
     await page
       .locator("input[placeholder='Enter collection name']")
       .fill("hashed-coll");
@@ -184,8 +184,8 @@ test.describe("Collection CRUD", () => {
 
   test("create collection with empty name shows warning", async ({ page }) => {
     await navigateToCollections(page);
-    await page.getByRole("button", { name: "Create", exact: true }).click();
-    await expect(page.getByRole("heading", { name: "Create Collection" })).toBeVisible();
+    await page.getByRole("button", { name: "Create collection" }).click();
+    await expect(page.getByRole("heading", { name: "Create collection" })).toBeVisible();
     // Leave name empty, click Create
     await page.getByRole("button", { name: "Create", exact: true }).last().click();
     await expect(page.getByText("Collection name is required")).toBeVisible({
@@ -195,7 +195,7 @@ test.describe("Collection CRUD", () => {
 
   test("create collection with field_hash but empty hash shows warning", async ({ page }) => {
     await navigateToCollections(page);
-    await page.getByRole("button", { name: "Create", exact: true }).click();
+    await page.getByRole("button", { name: "Create collection" }).click();
     await page
       .locator("input[placeholder='Enter collection name']")
       .fill("needs-hash");
@@ -227,13 +227,12 @@ test.describe("Collection CRUD", () => {
     await page.getByLabel("Drop collection temp-coll").click();
 
     // Confirm in modal
-    await expect(page.getByRole("heading", { name: "Drop Collection" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Drop collection" })).toBeVisible();
     await expect(
-      page.getByText("Are you sure you want to drop"),
+      page.getByText("All documents will be permanently deleted"),
     ).toBeVisible();
     await page
-      .locator(".modal")
-      .getByRole("button", { name: "Drop" })
+      .getByTestId("collection-drop-confirm-confirm")
       .click();
 
     await expect(
@@ -247,11 +246,10 @@ test.describe("Collection CRUD", () => {
     await createCollection(page, "keep-me");
 
     await page.getByLabel("Drop collection keep-me").click();
-    await expect(page.getByRole("heading", { name: "Drop Collection" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Drop collection" })).toBeVisible();
     // Cancel
     await page
-      .locator(".modal")
-      .getByRole("button", { name: "Cancel" })
+      .getByTestId("collection-drop-confirm-cancel")
       .click();
 
     // Collection should still exist
@@ -262,7 +260,7 @@ test.describe("Collection CRUD", () => {
     await navigateToCollections(page);
     await injectError(page, "CollectionBinding.Create", "permission denied");
 
-    await page.getByRole("button", { name: "Create", exact: true }).click();
+    await page.getByRole("button", { name: "Create collection" }).click();
     await page
       .locator("input[placeholder='Enter collection name']")
       .fill("fail-coll");
@@ -287,8 +285,8 @@ test.describe("Collection CRUD", () => {
     // seconds on a transient one ("timeout", "unavailable", ...), which races
     // this assertion's timeout.
     await injectError(page, "CollectionBinding.List", "collection catalog corrupted");
-    // DbNavRail: use page.locator("main nav") for tool navigation
-    await page.locator("main nav").getByText("Collections", { exact: true }).click();
+    // The database tools are ui Tabs: use page.getByRole("tablist", { name: "Database tools" }) for tool navigation
+    await page.getByRole("tablist", { name: "Database tools" }).getByText("Collections", { exact: true }).click();
     await expect(page.getByText("collection catalog corrupted").first()).toBeVisible({
       timeout: 5_000,
     });
@@ -302,8 +300,7 @@ test.describe("Collection CRUD", () => {
 
     await page.getByLabel("Drop collection drop-fail").click();
     await page
-      .locator(".modal")
-      .getByRole("button", { name: "Drop" })
+      .getByTestId("collection-drop-confirm-confirm")
       .click();
 
     await expect(page.getByText("storage locked")).toBeVisible({
@@ -362,14 +359,14 @@ test.describe("Document CRUD via JSON editor", () => {
 
     // Click Edit in detail footer
     await page.getByRole("button", { name: "Edit", exact: true }).click();
-    await expect(page.getByRole("heading", { name: "Edit Document" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Edit document" })).toBeVisible();
 
     // Verify document ID field is disabled
     const idInput = page.locator("input[disabled]").first();
     await expect(idInput).toBeVisible();
 
     // Switch to JSON mode
-    await page.locator(".join").getByRole("button", { name: "JSON" }).click();
+    await page.getByRole("radio", { name: "JSON" }).click();
 
     // Update the JSON
     await page.locator("textarea").fill('{"status": "published"}');
@@ -396,13 +393,12 @@ test.describe("Document CRUD via JSON editor", () => {
     await page.getByRole("button", { name: "Delete", exact: true }).click();
 
     // Confirm in modal
-    await expect(page.getByRole("heading", { name: "Delete Document" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Delete document" })).toBeVisible();
     await page
-      .locator(".modal")
-      .getByRole("button", { name: "Delete", exact: true })
+      .getByTestId("document-delete-confirm-confirm")
       .click();
 
-    await expect(page.getByText("deleted")).toBeVisible({ timeout: 5_000 });
+    await expect(page.getByText(/^Document \d+ deleted\.$/)).toBeVisible({ timeout: 5_000 });
     await expect(page.getByText("0 documents")).toBeVisible();
   });
 
@@ -412,10 +408,10 @@ test.describe("Document CRUD via JSON editor", () => {
     await selectCollection(page, "json-err-coll");
 
     await page.getByRole("button", { name: "Insert", exact: true }).click();
-    await expect(page.getByRole("heading", { name: "Insert Document" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Insert document" })).toBeVisible();
 
     // Switch to JSON mode
-    await page.locator(".join").getByRole("button", { name: "JSON" }).click();
+    await page.getByRole("radio", { name: "JSON" }).click();
 
     // Enter invalid JSON
     await page.locator("textarea").fill("{bad json}");
@@ -437,7 +433,7 @@ test.describe("Document CRUD via JSON editor", () => {
 
     await page.getByRole("button", { name: "Insert", exact: true }).click();
     // Switch to JSON mode
-    await page.locator(".join").getByRole("button", { name: "JSON" }).click();
+    await page.getByRole("radio", { name: "JSON" }).click();
     await page.locator("textarea").fill("[1, 2, 3]");
 
     // Click Insert -- should validate
@@ -460,7 +456,7 @@ test.describe("Document CRUD via JSON editor", () => {
     );
 
     await page.getByRole("button", { name: "Insert", exact: true }).click();
-    await page.locator(".join").getByRole("button", { name: "JSON" }).click();
+    await page.getByRole("radio", { name: "JSON" }).click();
     await page.locator("textarea").fill('{"key": "val"}');
     await page.getByRole("button", { name: "Insert", exact: true }).last().click();
 
@@ -558,14 +554,14 @@ test.describe("Document CRUD via Form editor", () => {
     await selectCollection(page, "empty-field-coll");
 
     await page.getByRole("button", { name: "Insert", exact: true }).click();
-    await expect(page.getByRole("heading", { name: "Insert Document" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Insert document" })).toBeVisible();
 
     // Try to add a field with empty name
     await page.locator("#new-field-name").fill("");
     await page.getByRole("button", { name: "Add field" }).click();
 
     // No field should appear (only the Add field section remains)
-    // The SchemaForm should still show just the add-field section
+    // The form should still show just the add-field section
     await expect(page.locator("#new-field-name")).toBeVisible();
   });
 });
@@ -583,15 +579,15 @@ test.describe("Form/JSON toggle switching", () => {
     await selectCollection(page, "toggle-coll");
 
     await page.getByRole("button", { name: "Insert", exact: true }).click();
-    await expect(page.getByRole("heading", { name: "Insert Document" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Insert document" })).toBeVisible();
 
-    // Form button should be active (btn-primary)
-    const formBtn = page.locator(".join").getByRole("button", { name: "Form" });
+    // Form is the checked editor option.
+    const formBtn = page.getByRole("radio", { name: "Form" });
     await expect(formBtn).toBeVisible();
-    await expect(formBtn).toHaveClass(/btn-primary/);
-    // JSON button should be inactive (btn-ghost)
-    const jsonBtn = page.locator(".join").getByRole("button", { name: "JSON" });
-    await expect(jsonBtn).toHaveClass(/btn-ghost/);
+    await expect(formBtn).toHaveAttribute("aria-checked", "true");
+    // JSON is not checked.
+    const jsonBtn = page.getByRole("radio", { name: "JSON" });
+    await expect(jsonBtn).toHaveAttribute("aria-checked", "false");
   });
 
   test("toggle to JSON mode shows textarea", async ({ page }) => {
@@ -602,7 +598,7 @@ test.describe("Form/JSON toggle switching", () => {
     await page.getByRole("button", { name: "Insert", exact: true }).click();
 
     // Switch to JSON mode
-    await page.locator(".join").getByRole("button", { name: "JSON" }).click();
+    await page.getByRole("radio", { name: "JSON" }).click();
 
     // Should see textarea for JSON
     await expect(page.locator("textarea")).toBeVisible();
@@ -617,14 +613,14 @@ test.describe("Form/JSON toggle switching", () => {
     await page.getByRole("button", { name: "Insert", exact: true }).click();
 
     // Switch to JSON and enter data
-    await page.locator(".join").getByRole("button", { name: "JSON" }).click();
+    await page.getByRole("radio", { name: "JSON" }).click();
     await page.locator("textarea").fill('{"city": "Berlin"}');
 
     // Switch back to Form
-    await page.locator(".join").getByRole("button", { name: "Form" }).click();
+    await page.getByRole("radio", { name: "Form" }).click();
 
     // The field "city" should now appear in the form
-    // (SchemaForm renders fields based on the parsed object)
+    // (the form renders fields based on the parsed object)
     // Insert the document to verify the data was preserved
     await page.getByRole("button", { name: "Insert", exact: true }).last().click();
     await expect(page.getByText("Document inserted")).toBeVisible({
@@ -647,7 +643,7 @@ test.describe("Form/JSON toggle switching", () => {
     await page.locator("#field-color").fill("blue");
 
     // Switch to JSON mode
-    await page.locator(".join").getByRole("button", { name: "JSON" }).click();
+    await page.getByRole("radio", { name: "JSON" }).click();
 
     // The textarea should contain the serialized JSON including "color"
     const jsonContent = await page.locator("textarea").inputValue();
@@ -714,23 +710,13 @@ test.describe("Bulk document deletion", () => {
 
     await expect(page.getByText("3 documents")).toBeVisible();
 
-    // Select rows via checkboxes in CrudTable
-    const checkboxes = page.locator("table input[type='checkbox']");
-    // First checkbox is the select-all; individual ones follow
-    const checkboxCount = await checkboxes.count();
-    expect(checkboxCount).toBeGreaterThanOrEqual(4); // select-all + 3 rows
+    // One checkbox per row in the table; "Select all rows" sits above it.
+    const rowBoxes = page.getByTestId("document-table").locator("tbody").getByRole("checkbox");
+    await expect(rowBoxes).toHaveCount(3);
 
-    // Click select-all checkbox
-    await checkboxes.first().click();
-
-    // Click the Delete button that appears when rows are selected (includes count badge)
-    await page.getByRole("button", { name: /^Delete/ }).click();
-
-    // Confirm if there is a confirmation
-    const confirmBtn = page.locator(".modal").getByRole("button", { name: "Delete", exact: true });
-    if (await confirmBtn.isVisible({ timeout: 1_000 }).catch(() => false)) {
-      await confirmBtn.click();
-    }
+    await page.getByLabel("Select all rows").check();
+    await page.getByRole("button", { name: "Delete 3 selected" }).click();
+    await page.getByTestId("document-bulk-delete-confirm-confirm").click();
 
     await expect(page.getByText("Deleted 3 documents")).toBeVisible({
       timeout: 5_000,
@@ -760,7 +746,7 @@ test.describe("Document detail panel", () => {
     await page.getByText("My Document").first().click();
 
     // Detail panel should show
-    await expect(page.getByText("Document Detail")).toBeVisible();
+    await expect(page.getByText("Document details")).toBeVisible();
     await expect(page.getByText("Document ID")).toBeVisible();
     await expect(page.getByText("Document Body")).toBeVisible();
     await expect(page.getByText("My Document", { exact: true })).toBeVisible();
@@ -791,7 +777,7 @@ test.describe("Document detail panel", () => {
 
     await insertDocumentJson(page, '{"data": "closetest"}');
     await page.getByText("closetest").first().click();
-    await expect(page.getByText("Document Detail")).toBeVisible({ timeout: 5_000 });
+    await expect(page.getByText("Document details")).toBeVisible({ timeout: 5_000 });
 
     // Close via the X button or clicking outside
     // SlidePanel typically has a close button
@@ -818,11 +804,11 @@ test.describe("Document editing", () => {
 
     // Click row to open detail
     await page.getByText("hello").first().click();
-    await expect(page.getByText("Document Detail")).toBeVisible();
+    await expect(page.getByText("Document details")).toBeVisible();
 
     // Click Edit
     await page.getByRole("button", { name: "Edit", exact: true }).click();
-    await expect(page.getByRole("heading", { name: "Edit Document" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Edit document" })).toBeVisible();
 
     // Document ID should be displayed and disabled
     const disabledInput = page.locator("input[disabled]").first();
@@ -859,7 +845,7 @@ test.describe("Document editing", () => {
       "concurrent modification",
     );
 
-    await page.locator(".join").getByRole("button", { name: "JSON" }).click();
+    await page.getByRole("radio", { name: "JSON" }).click();
     await page.locator("textarea").fill('{"val": "changed"}');
     await page.getByRole("button", { name: "Save" }).click();
 
@@ -894,8 +880,7 @@ test.describe("Document deletion", () => {
 
     await page.getByRole("button", { name: "Delete", exact: true }).click();
     await page
-      .locator(".modal")
-      .getByRole("button", { name: "Delete", exact: true })
+      .getByTestId("document-delete-confirm-confirm")
       .click();
 
     await expect(page.getByText("permission denied")).toBeVisible({
@@ -913,12 +898,11 @@ test.describe("Document deletion", () => {
 
     await page.getByText("yes").first().click();
     await page.getByRole("button", { name: "Delete", exact: true }).click();
-    await expect(page.getByRole("heading", { name: "Delete Document" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Delete document" })).toBeVisible();
 
     // Cancel
     await page
-      .locator(".modal")
-      .getByRole("button", { name: "Cancel" })
+      .getByTestId("document-delete-confirm-cancel")
       .click();
 
     // Document should still be visible
@@ -978,8 +962,7 @@ test.describe("Collection selection behavior", () => {
     // Drop the selected collection
     await page.getByLabel("Drop collection will-drop").click();
     await page
-      .locator(".modal")
-      .getByRole("button", { name: "Drop" })
+      .getByTestId("collection-drop-confirm-confirm")
       .click();
 
     await expect(
@@ -987,6 +970,6 @@ test.describe("Collection selection behavior", () => {
     ).toBeVisible({ timeout: 5_000 });
 
     // Should show empty state again since the selected collection is gone
-    await expect(page.getByText("Select a Collection")).toBeVisible();
+    await expect(page.getByText("Select a collection")).toBeVisible();
   });
 });
