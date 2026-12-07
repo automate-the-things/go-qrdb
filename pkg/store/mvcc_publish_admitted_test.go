@@ -24,7 +24,6 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/quiesce"
-	pebbleStorage "github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
 )
 
 // A gate closing between an MVCC commit and its publication does not refuse
