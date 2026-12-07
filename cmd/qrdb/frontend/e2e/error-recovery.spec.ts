@@ -131,7 +131,7 @@ test.describe("Error Recovery", () => {
 
     // Wait for the CrudTable columns to render — this confirms the view loaded.
     await expect(
-      main.locator("th", { hasText: "Name" }),
+      main.getByRole("grid", { name: "Data table" }).locator("th", { hasText: "Name" }),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     // The toolbar Create Tenant button should now be visible.
