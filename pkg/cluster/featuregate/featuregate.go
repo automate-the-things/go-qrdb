@@ -235,6 +235,13 @@ const VerifiableLogKeys feature.Feature = "verifiable-log-keys"
 // See docs/databases/architecture.md.
 const VerifiableLogAudit feature.Feature = "verifiable-log-audit"
 
+// VerifiableLogAuditOnce is the AuditAppendOnce sub-type of
+// protocol.OpVerifiableLog: an audit-instance append the state machine
+// deduplicates by a key attribute (a tenant deletion's deletion_id). A
+// replica that predates it halts on the sub-type, so the replicated audit
+// logger refuses EmitOnce until every replica of the group advertises it.
+const VerifiableLogAuditOnce feature.Feature = "verifiable-log-audit-once"
+
 // VerifiableLogDrop is the DropDatabase sub-type of protocol.OpVerifiableLog:
 // it reclaims the logs of one incarnation of a dropped database. A replica
 // that implements only VerifiableLog has no handler for it and halts its
@@ -324,7 +331,7 @@ const IndexRescope feature.Feature = "index-rescope"
 
 // supported lists the features this binary implements. A new feature is
 // added here, and to nothing else in this package.
-var supported = []feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog}
+var supported = []feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce}
 
 // Supported returns the features this binary implements.
 func Supported() []feature.Feature {
