@@ -391,10 +391,38 @@ client into the `storage.Storage` interface for distributed mode. That makes the
 `storage.Storage` signature a cross-repo contract: changing it is a breaking change for
 go-xkms, not only for this repo.
 
-**go-quicbaas configures the object-storage provider per go-objstore backend**
-; `pkg/storage/objstore` is the seam, and go-qrdb
-designs no backend of its own. What the seam offers today and the open
-questions on what it still lacks are in
+**go-quicbaas configures the object-storage provider per go-objstore
+backend**; go-objstore supplies the backends, go-qrdb's storage API is the
+seam, and go-qrdb designs no backend of its own. The consumer's reach is
+`sdk/go/storage`, in process, with no go-objstore import
+([api.md](api.md)):
+
+| Operation | SDK name |
+|---|---|
+| List the providers this binary opens, with the credential files each reads | `ObjStoreProviders` (`ObjStoreProviderInfo`) |
+| Check a provider configuration without opening anything | `CheckObjStoreProvider` |
+| Open a provider by name, settings and credential files | `NewObjStoreStorage`, `WithObjStoreCredentialFiles` |
+| Read back the provider of an open store | `(*ObjStoreEngine).Provider` |
+| Register a provider go-objstore does not ship | `RegisterObjStoreProvider` |
+
+What is refused, and where. `CheckObjStoreProvider`, `NewObjStoreStorage` and
+the node's own open share one pre-open check, so each refusal is the same
+typed error wherever it is made: an empty provider; an archive tier
+(`ObjStoreArchiveTierUnsupportedError`); a credential inline in the settings
+(`ObjStoreCredentialSettingError`); a provider this binary does not open
+(`ObjStoreUnsupportedProviderError`); a credential file the provider does not
+read (`ObjStoreCredentialIgnoredError`); a key file without a secret file
+(`ErrObjStoreCredentialKeyWithoutSecret`). A node makes the same refusals
+while its configuration loads, for `backup.destination` and for the
+`storage.objstore` it opens, as a `config.ValidationError` naming the key
+([engineering.md](engineering.md), [cli.md](cli.md)). A missing or unreadable
+credential file and settings the backend rejects are refused at open only.
+
+A project above go-quicbaas reaches the provider only through the go-quicbaas
+SDK, never through go-qrdb. The consumer's open returns go-qrdb's key-value
+`Storage`, not a go-objstore blob interface, so row `object-storage-lsm` must
+keep an SDK opener that returns `Storage` on a named provider when it changes
+the layout behind `NewObjStoreStorage`. The open questions are in
 [../decisions/object-storage-provider-seam.md](../decisions/object-storage-provider-seam.md).
 
 ## Trust boundaries
