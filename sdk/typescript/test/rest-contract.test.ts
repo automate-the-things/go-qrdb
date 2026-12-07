@@ -445,6 +445,74 @@ describe('Bug 4 – database protocol endpoint path and body', () => {
 });
 
 // ---------------------------------------------------------------------------
+// updateEtcd turns a database's etcd v3 listener on or off with
+// PATCH /v1/databases/{name}/etcd and the UpdateDatabaseEtcdRequest body;
+// seal and unseal lock and unlock a passphrase barrier with POST
+// /v1/databases/{name}/seal and /unseal {secret}.
+// ---------------------------------------------------------------------------
+
+describe('database etcd listener and per-database seal', () => {
+    beforeEach(() => {
+        vi.unstubAllGlobals();
+    });
+
+    it('sends PATCH /v1/databases/{name}/etcd with the listener', async () => {
+        const client = await connectedClient();
+        const calls = installMockFetch({ name: 'shop', backend: 'pebble' });
+
+        await client.database.updateEtcd('shop', { enabled: true, listenAddr: '127.0.0.1:2379' });
+
+        expect(calls).toHaveLength(1);
+        const url = new URL(calls[0].url);
+        expect(url.pathname).toBe('/v1/databases/shop/etcd');
+        expect(calls[0].method).toBe('PATCH');
+        expect(calls[0].body).toEqual({ enabled: true, listenAddr: '127.0.0.1:2379' });
+    });
+
+    it('sends the advertised client URLs only when there are any', async () => {
+        const client = await connectedClient();
+        const calls = installMockFetch({ name: 'my db', backend: 'pebble' });
+
+        await client.database.updateEtcd('my db', {
+            enabled: true,
+            listenAddr: ':2379',
+            advertiseClientUrls: ['http://db.example.com:2379'],
+        });
+
+        expect(new URL(calls[0].url).pathname).toBe('/v1/databases/my%20db/etcd');
+        expect(calls[0].body).toEqual({
+            enabled: true,
+            listenAddr: ':2379',
+            advertiseClientUrls: ['http://db.example.com:2379'],
+        });
+    });
+
+    it('sends POST /v1/databases/{name}/seal with no body', async () => {
+        const client = await connectedClient();
+        const calls = installMockFetch({});
+
+        await client.database.seal('my db');
+
+        expect(calls).toHaveLength(1);
+        expect(new URL(calls[0].url).pathname).toBe('/v1/databases/my%20db/seal');
+        expect(calls[0].method).toBe('POST');
+        expect(calls[0].body).toBeUndefined();
+    });
+
+    it('sends POST /v1/databases/{name}/unseal with the secret', async () => {
+        const client = await connectedClient();
+        const calls = installMockFetch({});
+
+        await client.database.unseal('shop', 'correct horse');
+
+        expect(calls).toHaveLength(1);
+        expect(new URL(calls[0].url).pathname).toBe('/v1/databases/shop/unseal');
+        expect(calls[0].method).toBe('POST');
+        expect(calls[0].body).toEqual({ secret: 'correct horse' });
+    });
+});
+
+// ---------------------------------------------------------------------------
 // updateSQL sets a database's SQL settings -- its concurrency mode -- with
 // PATCH /v1/databases/{name}/sql and a {"sql": {...}} body, the same request
 // the Go SDK's UpdateDatabaseSQL sends. Omitting the settings restores the
@@ -1401,6 +1469,40 @@ describe('Active-database scope — X-QRDB-Database header injection', () => {
         for (const call of calls) {
             expect(call.headers['x-qrdb-database']).toBe('analytics');
         }
+    });
+
+    // RAG (/v1/rag/*) is data plane (#2016): a scoped client must send the
+    // header so ingest/query/list resolve the opened database, not system.
+    // There is no public TS RAG client yet, so the test drives the client's
+    // own scope-aware request path directly.
+    it.each([
+        ['/v1/rag/ingest', 'POST'],
+        ['/v1/rag/query', 'POST'],
+        ['/v1/rag/documents?namespace=x', 'GET'],
+    ])('scoped RAG call %s carries X-QRDB-Database', async (path, method) => {
+        const client = await connectedClient().then((c) => c.databaseScoped('raga'));
+        const calls = installMockFetch({});
+        const raw = client as unknown as {
+            fetchJSON(path: string, init?: RequestInit): Promise<unknown>;
+        };
+
+        await raw.fetchJSON(path, { method });
+
+        expect(calls).toHaveLength(1);
+        expect(calls[0].headers['x-qrdb-database']).toBe('raga');
+    });
+
+    it('a path that only starts with "/v1/rag" text is not data plane', async () => {
+        const client = await connectedClient().then((c) => c.databaseScoped('raga'));
+        const calls = installMockFetch({});
+        const raw = client as unknown as {
+            fetchJSON(path: string, init?: RequestInit): Promise<unknown>;
+        };
+
+        await raw.fetchJSON('/v1/ragged', { method: 'GET' });
+
+        expect(calls).toHaveLength(1);
+        expect(calls[0].headers['x-qrdb-database']).toBeUndefined();
     });
 
     it('unscoped client sends NO X-QRDB-Database header', async () => {

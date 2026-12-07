@@ -175,7 +175,11 @@ REST -- the tenant SO PIN's lockout from the SO gate included. **Every network
 transport fills it from the bound PIN** when the request carries none, so a
 caller never sets `SOPin` by hand on any transport. A request whose own
 `SOPin` differs from the bound PIN is refused with `sdk.SOPINConflictError`
-before anything is sent, on every transport.
+before anything is sent, on every transport. Every call wipes the request's
+PINs when it returns, so a request object resent after an earlier call is
+refused with `sdk.ConsumedPINError` (naming the method and which PIN, never its
+value) before anything is sent, on every transport: the resend costs no SO PIN
+attempt. Set the PIN again on a fresh request before retrying.
 
 A PIN is read only from a TLS connection. The three refusal classes are the
 same everywhere: the factor itself (no TLS, no PIN, wrong PIN) is

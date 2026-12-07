@@ -13,8 +13,8 @@
   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
   See the License for the specific language governing permissions and
   limitations under the License.
--->
 
+<<<<<<< HEAD
 <!--
   DatabaseSettingsForms renders the per-database settings forms: SQL
   concurrency (database.updateSQL), scheduled compaction
@@ -38,6 +38,29 @@
   import { showToast } from "../../stores/toast.svelte.ts";
 
   export type SettingsSection = "sql" | "compaction" | "raft" | "barrier";
+=======
+  DatabaseSettingsForms.svelte
+  ============================
+  A database's settings sections: SQL concurrency (database.updateSQL),
+  scheduled compaction (database.updateCompaction), Raft consensus
+  (database.updateRaft), the encryption barrier (read-only: fixed at
+  creation) and the remote connection (database.updateConnection). Each
+  section validates its input, saves through the SDK call of the same name
+  and shows the outcome inline. `sections` picks which render: the admin
+  detail page shows all five, the user settings view the database tuning.
+-->
+<script lang="ts" module>
+  export type SettingsSection = "sql" | "compaction" | "raft" | "barrier" | "connection";
+</script>
+
+<script lang="ts">
+  import type { Client, DatabaseInfo } from "@qrdb/sdk";
+  import DatabaseBarrierSettings from "./DatabaseBarrierSettings.svelte";
+  import DatabaseCompactionSettings from "./DatabaseCompactionSettings.svelte";
+  import DatabaseConnectionSettings from "./DatabaseConnectionSettings.svelte";
+  import DatabaseRaftSettings from "./DatabaseRaftSettings.svelte";
+  import DatabaseSQLSettings from "./DatabaseSQLSettings.svelte";
+>>>>>>> origin/main
 
   let {
     client,
@@ -50,6 +73,7 @@
     sections: readonly SettingsSection[];
     onUpdated: (db: DatabaseInfo) => void;
   } = $props();
+<<<<<<< HEAD
 
   // ---------------------------------------------------------------------------
   // Validation helpers
@@ -388,223 +412,25 @@
       void handler();
     };
   }
+=======
+>>>>>>> origin/main
 </script>
 
-{#snippet outcome(o: Outcome)}
-  {#if o !== null}
-    <div
-      class="alert alert-sm py-2 text-sm {o.kind === 'success' ? 'alert-success' : 'alert-error'}"
-      role={o.kind === "success" ? "status" : "alert"}
-      data-testid="outcome-{o.kind}"
-    >
-      {o.message}
-    </div>
-  {/if}
-{/snippet}
-
-{#snippet fieldError(msg: string)}
-  {#if msg !== ""}
-    <p class="text-error text-xs" data-testid="validation-error">{msg}</p>
-  {/if}
-{/snippet}
-
-{#snippet saveButton(saving: boolean, disabled: boolean, label: string)}
-  <button type="submit" class="btn btn-primary btn-sm w-fit" disabled={saving || disabled}>
-    {#if saving}
-      <span class="loading loading-spinner loading-xs"></span>
-    {/if}
-    {label}
-  </button>
-{/snippet}
-
 {#if sections.includes("sql")}
-  <form class="card bg-base-200 shadow" data-testid="db-settings-sql" onsubmit={submit(saveSQL)}>
-    <div class="card-body gap-3">
-      <h3 class="card-title text-base">SQL Settings</h3>
-      <p class="text-base-content/70 text-sm">
-        The default concurrency mode of SQL transactions on this database.
-      </p>
-      <label class="form-control w-full max-w-xs">
-        <span class="label-text text-xs">Concurrency</span>
-        <select class="select select-bordered select-sm" bind:value={sqlConcurrency} disabled={sqlSaving}>
-          <option value="">Default (optimistic)</option>
-          <option value="optimistic">Optimistic</option>
-          <option value="pessimistic">Pessimistic</option>
-        </select>
-      </label>
-      {@render saveButton(sqlSaving, false, "Save SQL Settings")}
-      {@render outcome(sqlOutcome)}
-    </div>
-  </form>
+  <DatabaseSQLSettings {client} {database} {onUpdated} />
 {/if}
-
 {#if sections.includes("compaction")}
-  <form class="card bg-base-200 shadow" data-testid="db-settings-compaction" onsubmit={submit(saveCompaction)}>
-    <div class="card-body gap-3">
-      <h3 class="card-title text-base">Scheduled Compaction</h3>
-      <p class="text-base-content/70 text-sm">
-        Compact this database's revision history automatically, by revision count or by age.
-      </p>
-      {#if database.compactionUnavailable}
-        <p class="text-warning text-xs">Compaction is unavailable on this database's state machine.</p>
-      {/if}
-      <div class="flex flex-wrap items-end gap-3">
-        <label class="form-control w-full max-w-[12rem]">
-          <span class="label-text text-xs">Mode</span>
-          <select class="select select-bordered select-sm" bind:value={compactionMode} disabled={compactionSaving}>
-            <option value="off">Off</option>
-            <option value="revision">Keep last N revisions</option>
-            <option value="period">Keep history newer than</option>
-          </select>
-        </label>
-        {#if compactionMode === "revision"}
-          <label class="form-control w-full max-w-[10rem]">
-            <span class="label-text text-xs">Revisions to keep</span>
-            <input
-              type="number"
-              min="1"
-              class="input input-bordered input-sm"
-              aria-label="Revisions to keep"
-              bind:value={compactionRevisions}
-              disabled={compactionSaving}
-            />
-          </label>
-        {:else if compactionMode === "period"}
-          <label class="form-control w-full max-w-[10rem]">
-            <span class="label-text text-xs">Retention period</span>
-            <input
-              type="text"
-              class="input input-bordered input-sm font-mono"
-              aria-label="Retention period"
-              placeholder="24h"
-              bind:value={compactionPeriod}
-              disabled={compactionSaving}
-            />
-          </label>
-        {/if}
-      </div>
-      {@render fieldError(compactionError)}
-      {@render saveButton(compactionSaving, compactionError !== "", "Save Compaction Policy")}
-      {@render outcome(compactionOutcome)}
-    </div>
-  </form>
+  <DatabaseCompactionSettings {client} {database} {onUpdated} />
 {/if}
-
 {#if sections.includes("raft")}
-  <form class="card bg-base-200 shadow" data-testid="db-settings-raft" onsubmit={submit(saveRaft)}>
-    <div class="card-body gap-3">
-      <h3 class="card-title text-base">Raft Consensus</h3>
-      <p class="text-base-content/70 text-sm">
-        How this database replicates: no consensus, a local multi-node group, or a distributed cluster.
-      </p>
-      <div class="grid grid-cols-1 gap-3 md:grid-cols-3">
-        <label class="form-control">
-          <span class="label-text text-xs">Cluster mode</span>
-          <select class="select select-bordered select-sm" aria-label="Cluster mode" bind:value={raftClusterMode} disabled={raftSaving}>
-            <option value="none">None</option>
-            <option value="local">Local</option>
-            <option value="distributed">Distributed</option>
-          </select>
-        </label>
-        <label class="form-control">
-          <span class="label-text text-xs">Replica ID</span>
-          <input type="number" min="1" class="input input-bordered input-sm" aria-label="Replica ID" bind:value={raftReplicaId} disabled={raftSaving} />
-        </label>
-        <label class="form-control">
-          <span class="label-text text-xs">Raft address</span>
-          <input type="text" class="input input-bordered input-sm font-mono" aria-label="Raft address" placeholder="10.0.0.1:7000" bind:value={raftAddress} disabled={raftSaving} />
-        </label>
-        <label class="form-control">
-          <span class="label-text text-xs">Local node count</span>
-          <input type="number" min="1" class="input input-bordered input-sm" aria-label="Local node count" bind:value={raftLocalNodeCount} disabled={raftSaving} />
-        </label>
-        <label class="form-control">
-          <span class="label-text text-xs">Discovery</span>
-          <select class="select select-bordered select-sm" aria-label="Discovery" bind:value={raftDiscovery} disabled={raftSaving}>
-            <option value="">None</option>
-            <option value="static">Static</option>
-            <option value="multicast">Multicast</option>
-            <option value="dns">DNS</option>
-            <option value="token">Token</option>
-          </select>
-        </label>
-        <label class="form-control md:col-span-3">
-          <span class="label-text text-xs">Peers (host:port, one per line)</span>
-          <textarea class="textarea textarea-bordered textarea-sm font-mono" rows="2" aria-label="Peers" bind:value={raftPeers} disabled={raftSaving}></textarea>
-        </label>
-        {#if newDiscoveryMethod === "static"}
-          <label class="form-control md:col-span-2">
-            <span class="label-text text-xs">Static peers (host:port, one per line)</span>
-            <textarea class="textarea textarea-bordered textarea-sm font-mono" rows="2" aria-label="Static peers" bind:value={discStaticPeers} disabled={raftSaving}></textarea>
-          </label>
-        {/if}
-        {#if newDiscoveryMethod === "static" || newDiscoveryMethod === "multicast"}
-          <label class="form-control">
-            <span class="label-text text-xs">Shared secret</span>
-            <input type="password" autocomplete="new-password" class="input input-bordered input-sm" aria-label="Shared secret" bind:value={discSecret} disabled={raftSaving} />
-          </label>
-        {/if}
-        {#if newDiscoveryMethod === "multicast"}
-          <label class="form-control">
-            <span class="label-text text-xs">Multicast group (host:port)</span>
-            <input class="input input-bordered input-sm font-mono" aria-label="Multicast group" bind:value={discMulticastGroup} disabled={raftSaving} />
-          </label>
-        {/if}
-        {#if newDiscoveryMethod === "dns"}
-          <label class="form-control">
-            <span class="label-text text-xs">DNS domain</span>
-            <input class="input input-bordered input-sm font-mono" aria-label="DNS domain" bind:value={discDnsDomain} disabled={raftSaving} />
-          </label>
-          <label class="form-control">
-            <span class="label-text text-xs">SRV service</span>
-            <input class="input input-bordered input-sm font-mono" aria-label="SRV service" bind:value={discDnsService} disabled={raftSaving} />
-          </label>
-        {/if}
-        {#if newDiscoveryMethod === "token"}
-          <label class="form-control">
-            <span class="label-text text-xs">Discovery endpoint</span>
-            <input class="input input-bordered input-sm font-mono" aria-label="Discovery endpoint" bind:value={discTokenEndpoint} disabled={raftSaving} />
-          </label>
-          <label class="form-control">
-            <span class="label-text text-xs">Bootstrap token</span>
-            <input type="password" autocomplete="off" class="input input-bordered input-sm" aria-label="Bootstrap token" bind:value={discToken} disabled={raftSaving} />
-          </label>
-          <label class="form-control">
-            <span class="label-text text-xs">Cluster size</span>
-            <input type="number" min="1" class="input input-bordered input-sm" aria-label="Cluster size" bind:value={discTokenClusterSize} disabled={raftSaving} />
-          </label>
-        {/if}
-      </div>
-      {@render fieldError(raftError)}
-      {@render saveButton(raftSaving, raftError !== "", "Save Raft Configuration")}
-      {@render outcome(raftOutcome)}
-    </div>
-  </form>
+  <DatabaseRaftSettings {client} {database} {onUpdated} />
 {/if}
-
 {#if sections.includes("barrier")}
-  <section class="card bg-base-200 shadow" data-testid="db-settings-barrier">
-    <div class="card-body gap-3">
-      <h3 class="card-title text-base">Encryption Barrier</h3>
-      <dl class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
-        <dt class="text-base-content/70">Enabled</dt>
-        <dd data-testid="barrier-enabled">{barrierEnabled ? "Yes" : "No"}</dd>
-        {#if barrierEnabled}
-          <dt class="text-base-content/70">Mode</dt>
-          <dd data-testid="barrier-mode">{barrierMode === "shamir" ? "Shamir" : "Passphrase"}</dd>
-          {#if barrierMode === "shamir"}
-            <dt class="text-base-content/70">Shares (M-of-N)</dt>
-            <dd data-testid="barrier-shares">
-              {database.barrier?.sharesRequired ?? "?"} of {database.barrier?.sharesTotal ?? "?"}
-            </dd>
-          {/if}
-        {/if}
-      </dl>
-      <p class="text-base-content/70 text-sm" data-testid="barrier-fixed-note">
-        The barrier is fixed when the database is created: it cannot be enabled, disabled or
-        switched to another mode afterwards. Changing a Shamir barrier's M-of-N is a quorum
-        rekey, run from the Share Holders panel.
-      </p>
-    </div>
-  </section>
+  <DatabaseBarrierSettings {database} />
 {/if}
+<<<<<<< HEAD
+=======
+{#if sections.includes("connection")}
+  <DatabaseConnectionSettings {client} {database} {onUpdated} />
+{/if}
+>>>>>>> origin/main

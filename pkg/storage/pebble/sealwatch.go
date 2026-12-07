@@ -223,37 +223,46 @@ func (w *SealWatch) sealedOrEpisode() error {
 
 // Admission is one operation Admit admitted: it holds the store's quiesce
 // lease until Done, so a seal's drain waits for it. Work that must read
-// before it ends (a recovery's reload of what it restored, an MVCC apply)
-// reads through it, with PebbleStorage.Admitted: those reads are served
-// after the gate closes, while every other reader is refused. An admission
-// is bound to the watch that issued it, and to the store when
-// PebbleStorage.Admit issued it: a store refuses an admission it did not
-// issue, and one already Done, with an *AdmissionError (see
-// PebbleStorage.holds). A nil *Admission is the one a store without a
-// seal watch admits; its methods do nothing and refuse nothing.
+// before it ends (a recovery's reload of what it restored) reads through
+// it, with PebbleStorage.Admitted: those reads are served after the gate
+// closes, while every other reader is refused. An admission only admits
+// reads of the store whose watch issued it: Admitted on another store
+// returns that store unchanged. A nil *Admission is the one
+// a store without a seal watch admits; its methods do nothing and refuse
+// nothing.
 type Admission struct {
+	st *admissionState
+}
+
+// admissionState is the state every copy of an Admission shares: the watch
+// that admitted the operation and the one release flag, so Done on any copy
+// releases the lease once and every copy sees the release.
+type admissionState struct {
 	w    *SealWatch
 	done atomic.Bool
-	// core is the store PebbleStorage.Admit admitted on; nil for an
-	// admission SealWatch.Admit issued, which any store over the watch's
-	// database honours.
-	core *pebbleCore
+	// ep is the watch's episode when Admit admitted the operation, which
+	// had not begun then: once it begins the barrier has sealed under the
+	// operation, and writes through the admission are refused for good,
+	// even after a resume ends the episode. Nil only for an admission not
+	// made by Admit, whose writes are refused.
+	ep *sealEpisode
+	// commit is set once a view of the admission has opened the admitted
+	// operation's batch: the one batch whose commit the admission covers
+	// (see claimCommit).
+	commit atomic.Bool
 }
 
-// AdmissionError refuses an operation made under an Admission the store
-// cannot honour: one another store or another barrier's watch issued
-// (Foreign), or one already Done (Released). The read or write never
-// reaches Pebble.
-type AdmissionError struct {
-	Foreign  bool
-	Released bool
+// newAdmission returns an admission of w sharing one release flag.
+func newAdmission(w *SealWatch) *Admission {
+	return &Admission{st: &admissionState{w: w}}
 }
 
-func (e *AdmissionError) Error() string {
-	if e.Foreign {
-		return "qrdb/storage/pebble: admission issued by another store"
+// watch is the SealWatch that admitted a, nil for a nil or zero admission.
+func (a *Admission) watch() *SealWatch {
+	if a == nil || a.st == nil {
+		return nil
 	}
-	return "qrdb/storage/pebble: admission already released"
+	return a.st.w
 }
 
 // Admit checks the barrier as Check does and, when it admits, returns an
@@ -266,23 +275,99 @@ func (w *SealWatch) Admit() (*Admission, error) {
 	if w == nil {
 		return nil, nil
 	}
+	// A watch attached to a gate but holding no lease on it cannot keep
+	// the gate's drain waiting: admitting through it would let work run
+	// past the seal, so it refuses.
+	if w.gate != nil && w.lease == nil {
+		return nil, &SealedError{Err: ErrBarrierSealed}
+	}
 	if err := w.lease.Acquire(); err != nil {
 		return nil, &SealedError{Err: ErrBarrierSealed}
 	}
+	// A sealed episode refuses here without the lock, which observe holds
+	// while it logs the episode's first error.
 	if err := w.Check(); err != nil {
 		w.lease.Release()
 		return nil, err
 	}
-	return &Admission{w: w}, nil
+	// Bind the admission to the current episode, then check again: an
+	// episode that begins after the capture refuses the admission's writes,
+	// and one that began and ended before it is no concern of this
+	// operation.
+	w.mu.Lock()
+	ep := w.episode
+	w.mu.Unlock()
+	if err := w.Check(); err != nil {
+		w.lease.Release()
+		return nil, err
+	}
+	a := newAdmission(w)
+	a.st.ep = ep
+	return a, nil
 }
 
 // Done ends the admitted operation and releases its lease. A second Done
 // does nothing.
 func (a *Admission) Done() {
-	if a == nil || !a.done.CompareAndSwap(false, true) {
+	if a == nil || a.st == nil || !a.st.done.CompareAndSwap(false, true) {
 		return
 	}
-	a.w.lease.Release()
+	a.st.w.lease.Release()
+}
+
+// Readable is the seal check a read made for the admitted operation
+// passes: it refuses while a sealed episode lasts or the filesystem reports
+// its barrier sealed, but not because the gate closed, since the seal's
+// drain waits for this operation. After Done it is the store's public
+// check, SealWatch.Readable.
+func (a *Admission) Readable() error {
+	if a == nil || a.st == nil {
+		return nil
+	}
+	if a.st.done.Load() {
+		return a.st.w.Readable()
+	}
+	return a.st.w.sealedOrEpisode()
+}
+
+// live reports whether a is an admission whose Done has not run.
+func (a *Admission) live() bool {
+	return a != nil && a.st != nil && !a.st.done.Load()
+}
+
+// writable is the seal check a write made for the admitted operation
+// passes: Readable's, and the episode the operation was admitted in must not
+// have begun. A sealed episode that began after Admit, even one a resume has
+// since ended, refuses every later write of the operation with its cause:
+// the barrier sealed under the operation, so the drain no longer covers its
+// writes. A nil *Admission refuses nothing.
+func (a *Admission) writable() error {
+	if a == nil || a.st == nil {
+		return nil
+	}
+	if err := a.Readable(); err != nil {
+		return err
+	}
+	ep := a.st.ep
+	if ep == nil {
+		return &SealedError{Err: ErrBarrierSealed}
+	}
+	select {
+	case <-ep.c:
+		return ep.err()
+	default:
+		return nil
+	}
+}
+
+// claimCommit reports whether the batch being opened through a view of a is
+// the admitted operation's own commit: the first batch any view of the live
+// admission opens, which is the update the admission was taken for (an
+// Update's apply batch, opened before anything else writes under it). Every
+// later batch, and every write outside a batch, is not that commit, and is
+// admitted as a public write is. A nil or ended admission claims nothing.
+func (a *Admission) claimCommit() bool {
+	return a.live() && a.st.commit.CompareAndSwap(false, true)
 }
 
 // Close removes the store's lease from the barrier's quiesce gate; call it
@@ -370,12 +455,15 @@ func (w *SealWatch) observe(err error) bool {
 		w.suppressed++
 		return true
 	}
-	// Log before announcing the episode: a Flush the announcement wakes
-	// returns at once, and the episode's line is logged by then.
-	w.logger.Errorf("background error: %s; flushes and compactions stop until the barrier is unsealed", err)
+	// Publish the cause and begin the episode together, before logging: a
+	// read refuses and a Flush waiting on the episode returns its cause at
+	// once, even while a slow logger blocks. A waiter woken by the close
+	// reads the cause written just before it, so none runs ahead of the
+	// cause, and none waits behind the log line.
 	w.episode.cause = err
 	w.cause.Store(&SealedError{Err: err})
 	close(w.episode.c)
+	w.logger.Errorf("background error: %s; flushes and compactions stop until the barrier is unsealed", err)
 	return true
 }
 

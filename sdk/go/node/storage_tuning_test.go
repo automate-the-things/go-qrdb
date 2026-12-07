@@ -15,6 +15,8 @@
 package node
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,6 +24,7 @@ import (
 
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 )
 
 // TestCreateNodeStorage_PebbleTakesTheStorageTuning pins that the storage
@@ -32,7 +35,7 @@ func TestCreateNodeStorage_PebbleTakesTheStorageTuning(t *testing.T) {
 	walDir := filepath.Join(t.TempDir(), "wal")
 	cfg := qrdbconfig.StorageConfig{CacheSize: 16 << 20, WALDir: walDir, MaxOpenFiles: 222}
 
-	stg, err := createNodeStorage(nil, database.BackendPebble, dataDir, nil, cfg)
+	stg, _, err := createNodeStorage(nil, database.BackendPebble, dataDir, nil, cfg)
 	if err != nil {
 		t.Fatalf("createNodeStorage: %v", err)
 	}
@@ -48,12 +51,76 @@ func TestCreateNodeStorage_FallbackToPebbleKeepsTheTuning(t *testing.T) {
 	dataDir := t.TempDir()
 	walDir := filepath.Join(t.TempDir(), "wal")
 
-	stg, err := createNodeStorage(nil, "", dataDir, nil, qrdbconfig.StorageConfig{WALDir: walDir})
+	stg, _, err := createNodeStorage(nil, "", dataDir, nil, qrdbconfig.StorageConfig{WALDir: walDir})
 	if err != nil {
 		t.Fatalf("createNodeStorage: %v", err)
 	}
 	t.Cleanup(func() { _ = stg.Close() })
 	assertPebbleTuning(t, filepath.Join(dataDir, "pebble"), walDir, "wal_dir="+walDir)
+}
+
+// unsealedStandaloneConfig is a seal-disabled standalone config on dataDir
+// whose storage.backend is backend, with no network listeners.
+func unsealedStandaloneConfig(dataDir, backend string) *qrdbconfig.Config {
+	cfg := qrdbconfig.DefaultConfig()
+	cfg.Raft.DataDir = dataDir
+	cfg.Storage.Backend = backend
+	cfg.Seal.Enabled = false
+	cfg.Protocols.REST, cfg.Protocols.GRPC, cfg.Protocols.QUIC = false, false, false
+	cfg.Protocols.Unix, cfg.Protocols.MCP = false, false
+	return cfg
+}
+
+// writeFileNodeStore leaves a file-backend node store holding one key in
+// dataDir, the way a node configured with storage.backend "file" does.
+func writeFileNodeStore(t *testing.T, dataDir string) {
+	t.Helper()
+	stg, err := lifecycle.NewLocalStorage(database.BackendFile, dataDir, nil, qrdbconfig.StorageConfig{})
+	if err != nil {
+		t.Fatalf("NewLocalStorage(file): %v", err)
+	}
+	if err := stg.Set([]byte("s1-key"), []byte("s1-value")); err != nil {
+		_ = stg.Close()
+		t.Fatalf("Set: %v", err)
+	}
+	if err := stg.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+}
+
+// TestNewStandaloneNode_UnrecognisedBackend_RefusesOtherBackendStore pins
+// S1 on the fallback: a storage.backend the node store does not name opens
+// Pebble, so over a file store it is refused as Pebble before
+// <dataDir>/pebble is created, and over an empty directory it opens Pebble.
+func TestNewStandaloneNode_UnrecognisedBackend_RefusesOtherBackendStore(t *testing.T) {
+	const unrecognised = "lsm-of-the-future"
+
+	dataDir := t.TempDir()
+	writeFileNodeStore(t, dataDir)
+	n, err := NewStandaloneNode(context.Background(), unsealedStandaloneConfig(dataDir, unrecognised), nil)
+	if n != nil {
+		_ = n.Close()
+	}
+	var mm *lifecycle.StoreBackendMismatchError
+	if !errors.As(err, &mm) {
+		t.Fatalf("err = %v (%T), want *lifecycle.StoreBackendMismatchError", err, err)
+	}
+	if mm.DataDir != dataDir || mm.Found != database.BackendFile || mm.Configured != database.BackendPebble {
+		t.Fatalf("mismatch = %+v, want {DataDir:%s Found:file Configured:pebble}", mm, dataDir)
+	}
+	if _, statErr := os.Stat(filepath.Join(dataDir, "pebble")); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("pebble root after the refusal: stat err = %v, want not exist", statErr)
+	}
+
+	empty := t.TempDir()
+	n, err = NewStandaloneNode(context.Background(), unsealedStandaloneConfig(empty, unrecognised), nil)
+	if err != nil {
+		t.Fatalf("NewStandaloneNode on an empty directory: %v", err)
+	}
+	t.Cleanup(func() { _ = n.Close() })
+	if _, err := os.Stat(filepath.Join(empty, "pebble")); err != nil {
+		t.Fatalf("pebble root on an empty directory: %v", err)
+	}
 }
 
 // assertPebbleTuning fails t unless the Pebble store in pebbleDir recorded

@@ -262,6 +262,7 @@ func selfScopedPermissions() []Permission {
 		MVCCPutWithLease,
 		MVCCRange,
 		MVCCRestore,
+		MVCCMovePrefix,
 
 		// orchestrator
 		OrchestratorHealth,
@@ -390,6 +391,7 @@ func selfScopedPermissions() []Permission {
 		UsersEnable,
 		UsersGetByCertThumbprint,
 		UsersList,
+		UsersRecordLogin,
 		UsersRead,
 		UsersSuspend,
 		UsersUnsuspend,

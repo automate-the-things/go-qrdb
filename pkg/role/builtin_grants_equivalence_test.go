@@ -59,7 +59,7 @@ var goldenSOPermissions = []permission.Permission{
 	permission.GroupsCreate, permission.GroupsRead, permission.GroupsUpdate,
 	permission.GroupsDelete, permission.GroupsList, permission.GroupsAddMember,
 	permission.GroupsRemoveMember,
-	permission.UsersCreate, permission.UsersRead, permission.UsersUpdate,
+	permission.UsersCreate, permission.UsersRead, permission.UsersUpdate, permission.UsersRecordLogin,
 	permission.UsersDelete, permission.UsersList, permission.UsersEnable,
 	permission.UsersDisable, permission.UsersSuspend, permission.UsersUnsuspend,
 	permission.UsersInvite,
@@ -113,7 +113,7 @@ var goldenAdminPermissions = []permission.Permission{
 	permission.TenantBarrierEnableEncryption,
 	permission.TenantBarrierOfficerRegister, permission.TenantBarrierOfficerList,
 	permission.TenantBarrierOfficerRevoke, permission.TenantBarrierRekey,
-	permission.UsersCreate, permission.UsersRead, permission.UsersUpdate,
+	permission.UsersCreate, permission.UsersRead, permission.UsersUpdate, permission.UsersRecordLogin,
 	permission.UsersDelete, permission.UsersList, permission.UsersEnable,
 	permission.UsersDisable, permission.UsersSuspend, permission.UsersUnsuspend,
 	permission.UsersAddCertBinding, permission.UsersInvite,
@@ -156,6 +156,8 @@ var goldenAdminPermissions = []permission.Permission{
 	permission.AuditRead, permission.AuditQuery, permission.AuditDelete,
 	permission.TenantsListCross, permission.TenantsCreateCross, permission.TenantsApprove,
 	permission.TenantsReadCross, permission.TenantsDeleteCross, permission.TenantsUpdateCross,
+	// Cross-scope reads of another tenant's roles and users, row #1768; effective only for system-tenant Admin.
+	permission.RolesReadCross, permission.RolesListCross, permission.UsersReadCross, permission.UsersListCross,
 	// Tenant provisioning, ScopeCross: effective only for system-tenant Admin.
 	// tenants:set_quotas is new to Admin: the quotas routes now check it
 	// rather than tenants:update, and the platform operator must hold it.
@@ -214,12 +216,14 @@ var goldenOperatorPermissions = []permission.Permission{
 	permission.MVCCPutWithLease, permission.MVCCGetRevision,
 	permission.MVCCGetAtRevision, permission.MVCCRange,
 	permission.MVCCCompact, permission.MVCCCurrentRevision,
-	permission.MVCCRestore,
+	permission.MVCCRestore, permission.MVCCMovePrefix,
 	permission.TransactionExecute,
 	permission.BatchExecute,
 	permission.WatchWatch, permission.WatchWatchPrefix,
 	permission.LeaseGrant, permission.LeaseRevoke,
 	permission.LeaseKeepAlive, permission.LeaseTTL, permission.LeaseList,
+	permission.LocksAcquire, permission.LocksRelease, permission.LocksExtend,
+	permission.LocksStatus, permission.LocksList,
 	permission.IndexCreate, permission.IndexDrop,
 	permission.IndexQuery, permission.IndexScan,
 	permission.TSWrite, permission.TSWriteBatch,

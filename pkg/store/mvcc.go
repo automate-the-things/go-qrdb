@@ -252,6 +252,21 @@ func (s *MVCCStateMachine) Open(_ context.Context, initialDir string, _ <-chan s
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	// The engine attaches its history replayer to the hub when it is built;
+	// an Open that fails after that closes the database the replayer reads,
+	// so a failed Open leaves the hub without history (start-revision
+	// watches fail closed) rather than replaying over a closed store. A
+	// failed Open closes the database through the storage, under its gate,
+	// so a replay already reading gets storage.ClosedError, not a panic
+	// (#2022); the storage's Close unregisters the seal watch's lease again,
+	// which is a no-op after closeSeals.
+	opened := false
+	defer func() {
+		if !opened && s.hub != nil {
+			s.hub.SetHistory(nil)
+		}
+	}()
+
 	db, seals, err := openPebble(initialDir, s.opts)
 	if err != nil {
 		return 0, &OpenError{Dir: initialDir, Err: err}
@@ -283,8 +298,8 @@ func (s *MVCCStateMachine) Open(_ context.Context, initialDir string, _ <-chan s
 	if s.enableTimeSeries {
 		ts, tsErr := timeseries.New(s.storage)
 		if tsErr != nil {
-			seals.Close()
-			_ = db.Close()
+			closeSeals(seals)
+			_ = s.storage.Close()
 			s.db = nil
 			s.storage = nil
 			return 0, &OpenError{Dir: initialDir, Err: tsErr}
@@ -303,8 +318,8 @@ func (s *MVCCStateMachine) Open(_ context.Context, initialDir string, _ <-chan s
 		}
 	}
 	if err != nil {
-		seals.Close()
-		_ = db.Close()
+		closeSeals(seals)
+		_ = s.storage.Close()
 		s.db = nil
 		s.storage = nil
 		return 0, &OpenError{Dir: initialDir, Err: err}
@@ -314,28 +329,28 @@ func (s *MVCCStateMachine) Open(_ context.Context, initialDir string, _ <-chan s
 	lastApplied, err := s.readLastApplied()
 	if err != nil {
 		_ = e.Close(context.Background())
-		seals.Close()
-		_ = db.Close()
+		closeSeals(seals)
+		_ = s.storage.Close()
 		s.db = nil
 		s.storage = nil
 		s.engine = nil
 		return 0, &ReadError{Key: metaKeyLastApplied, Err: err}
 	}
 
-	if s.openedHook != nil {
-		s.openedHook()
+	if openPublishHook != nil {
+		openPublishHook()
 	}
-
-	if err := s.publishView(); err != nil {
+	if err := s.publishView(nil); err != nil {
 		_ = e.Close(context.Background())
-		seals.Close()
-		_ = db.Close()
+		closeSeals(seals)
+		_ = s.storage.Close()
 		s.db = nil
 		s.storage = nil
 		s.engine = nil
 		return 0, &OpenError{Dir: initialDir, Err: err}
 	}
 
+	opened = true
 	return lastApplied, nil
 }
 
@@ -381,6 +396,20 @@ func (s *MVCCStateMachine) Update(_ context.Context, entries []sm.Entry, results
 		s.mu.RUnlock()
 		return &NotOpenError{}
 	}
+	// One admission spans the commit and its publication: a gate closing
+	// between them waits for the read view the commit needs, rather than
+	// refusing it and leaving a durable batch unpublished.
+	adm, admErr := s.seals.Admit()
+	defer adm.Done()
+	if admErr == nil && mvccUpdateAdmittedHook != nil {
+		mvccUpdateAdmittedHook()
+	}
+	// Runs after the publication lock is released (defers unwind in reverse).
+	defer func() {
+		if updateUnlockedHook != nil {
+			updateUnlockedHook(s)
+		}
+	}()
 	if s.engine.RequiresExclusiveApply(entries) {
 		s.mu.RUnlock()
 		s.mu.Lock()
@@ -394,34 +423,66 @@ func (s *MVCCStateMachine) Update(_ context.Context, entries []sm.Entry, results
 		}
 		defer adm.Done()
 		seq := s.applySeq.Add(1)
-		staged, applyErr := s.commit(adm, entries, results)
-		return s.finishUpdate(adm, seq, staged, applyErr)
-	}
-	// One seal lease covers the commit and its publication: a seal either
-	// refuses the Update before anything commits or drains until the batch
-	// is published. Released at the commit, a seal completing before the
-	// publication would leave the batch committed but unpublished.
-	adm, err := s.admitUpdate()
-	if err != nil {
-		s.mu.RUnlock()
-		return &WriteError{Err: err}
+		staged, applyErr := s.commitAdmitted(entries, results, adm, admErr)
+		if updateCommittedHook != nil {
+			updateCommittedHook()
+		}
+		return s.finishUpdate(seq, staged, applyErr, adm, admErr)
 	}
 	defer adm.Done()
 	seq := s.applySeq.Add(1)
-	staged, applyErr := s.commit(adm, entries, results)
+	staged, applyErr := s.commitAdmitted(entries, results, adm, admErr)
 	s.mu.RUnlock()
+	if updateCommittedHook != nil {
+		updateCommittedHook()
+	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.finishUpdate(adm, seq, staged, applyErr)
+	return s.finishUpdate(seq, staged, applyErr, adm, admErr)
 }
 
+// updateCommittedHook, when set by a test, runs after Update's commit and
+// before its publication.
+var updateCommittedHook func()
+
+// updateUnlockedHook, when set by a test, runs after Update released its
+// publication lock and before it returns.
+// commitStagedHook, when set by a test, runs after commit has staged its
+// batch and before the batch commits; an error it returns is the commit's.
+var commitStagedHook func() error
+
+var updateUnlockedHook func(*MVCCStateMachine)
+
+// mvccUpdateAdmittedHook is a test seam, nil in production: it runs in
+// Update once the seal watch has admitted the update, before any entry is
+// applied, so a test can close the seal gate between admission and apply.
+var mvccUpdateAdmittedHook func()
+
+// commitAdmitted commits the batch unless its admission was refused, which
+// is the batch's write failure.
+func (s *MVCCStateMachine) commitAdmitted(entries []sm.Entry, results []sm.Result, adm *pebbleStorage.Admission, admErr error) (committedBatch, error) {
+	if admErr != nil {
+		return committedBatch{}, &WriteError{Err: admErr}
+	}
+	return s.commit(entries, results, adm)
+}
+
+// closeSeals closes the seal watch of an Open that fails, unregistering its
+// quiesce lease. It is a variable so a test can see each failed Open close
+// the watch it attached.
+var closeSeals = func(w *pebbleStorage.SealWatch) { w.Close() }
+
+// openPublishHook, when set by a test, runs in Open just before the first
+// read view is published.
+var openPublishHook func()
+
 // finishUpdate publishes the batch numbered seq, which commit returned as
-// staged and applyErr, under adm, the seal lease of its commit, and ends
-// adm before it returns. The caller holds s.mu exclusively, so adm is done
-// before any reader can take s.mu and read the published view: past a
-// closed gate that view refuses.
-func (s *MVCCStateMachine) finishUpdate(adm *pebbleStorage.Admission, seq uint64, staged committedBatch, applyErr error) error {
+// staged and applyErr. The caller holds s.mu exclusively.
+func (s *MVCCStateMachine) finishUpdate(seq uint64, staged committedBatch, applyErr error, adm *pebbleStorage.Admission, admErr error) error {
+	// The admission ends under the publication lock: once a reader can take
+	// the view published here, its reads answer to the public seal check, not
+	// to the writer's admission.
 	defer adm.Done()
 	if seq != s.publishedSeq+1 {
 		return &ApplyOrderError{Seq: seq, Published: s.publishedSeq}
@@ -433,18 +494,25 @@ func (s *MVCCStateMachine) finishUpdate(adm *pebbleStorage.Admission, seq uint64
 		return &NotOpenError{}
 	}
 	if applyErr != nil {
-		return s.resyncLogs(applyErr)
+		if admErr != nil {
+			// Nothing was staged: the refusal is the update's error and the
+			// registry has nothing to restore.
+			return applyErr
+		}
+		return s.resyncLogs(applyErr, adm)
 	}
-	return s.publish(adm, staged)
+	return s.publish(staged, adm)
 }
 
 // resyncLogs rebuilds the log registry from committed storage after an
 // Update that did not commit, exactly as PebbleStateMachine.resyncLogs.
-func (s *MVCCStateMachine) resyncLogs(applyErr error) error {
+func (s *MVCCStateMachine) resyncLogs(applyErr error, adm *pebbleStorage.Admission) error {
 	if s.logs == nil {
 		return applyErr
 	}
-	if err := s.logs.Restore(s.storage); err != nil {
+	// The restore reads under the update's admission: a gate that closed
+	// after the update was admitted does not refuse it.
+	if err := s.logs.Restore(admittedView(s.storage, adm)); err != nil {
 		return &LogsResyncError{ApplyErr: applyErr, RestoreErr: err}
 	}
 	return applyErr
@@ -519,8 +587,8 @@ func (s *MVCCStateMachine) setView(v *readView) {
 
 // publishView takes a view of the state committed through the store's
 // committed revision and makes it current. The caller holds s.mu for writing.
-func (s *MVCCStateMachine) publishView() error {
-	v, err := newReadView(s.storage, s.engine.Store().CommittedRevision())
+func (s *MVCCStateMachine) publishView(adm *pebbleStorage.Admission) error {
+	v, err := newReadView(admittedView(s.storage, adm), s.engine.Store().CommittedRevision())
 	if err != nil {
 		return err
 	}
@@ -532,10 +600,7 @@ func (s *MVCCStateMachine) publishView() error {
 // revision to revision-scoped reads, then its watch events and vector index
 // effects. Update holds s.mu for writing. The view is taken first, so a
 // failure to take it publishes nothing and readers keep the previous state.
-// The view is taken through adm, the lease the commit holds, so a seal that
-// closed its gate after the commit still drains the publication; the view's
-// readers get the store's public check once adm is done.
-func (s *MVCCStateMachine) publish(adm *pebbleStorage.Admission, b committedBatch) error {
+func (s *MVCCStateMachine) publish(b committedBatch, adm *pebbleStorage.Admission) error {
 	v, err := newReadView(admittedView(s.storage, adm), max(b.rev, s.engine.Store().CommittedRevision()))
 	if err != nil {
 		return err
@@ -563,19 +628,15 @@ func (s *MVCCStateMachine) admitUpdate() (*pebbleStorage.Admission, error) {
 // commit applies entries in one batch and commits it under adm, the seal
 // lease Update holds through the publication; Update holds s.mu for
 // reading.
-func (s *MVCCStateMachine) commit(adm *pebbleStorage.Admission, entries []sm.Entry, results []sm.Result) (committedBatch, error) {
-	if s.admittedHook != nil {
-		s.admittedHook()
-	}
-	// The apply reads through adm, its batch and the engine's own reads
-	// (a verifiable log's descriptor, an index it opens) alike: a seal
-	// whose gate closes after the admission drains this apply rather than
-	// refusing its reads.
-	admitted := admittedView(s.storage, adm)
-	batch := admitted.Batch()
+func (s *MVCCStateMachine) commit(entries []sm.Entry, results []sm.Result, adm *pebbleStorage.Admission) (committedBatch, error) {
+	// The batch stages, reads and commits under the update's admission.
+	// The engine's committed-state reads (a verifiable-log checkpoint's
+	// table lookup) go through the same admitted view (#1804).
+	view := admittedView(s.storage, adm)
+	batch := view.Batch()
 	defer func() { _ = batch.Close() }()
 
-	notifications, vectorEffects, err := s.engine.UpdateEntries(admitted, batch, entries, results)
+	notifications, vectorEffects, err := s.engine.UpdateEntriesWith(view, batch, entries, results)
 	if err != nil {
 		return committedBatch{}, err
 	}
@@ -603,7 +664,12 @@ func (s *MVCCStateMachine) commit(adm *pebbleStorage.Admission, entries []sm.Ent
 		}
 	}
 
-	if err := adm.Commit(batch); err != nil {
+	if commitStagedHook != nil {
+		if err := commitStagedHook(); err != nil {
+			return committedBatch{}, &WriteError{Err: err}
+		}
+	}
+	if err := batch.Commit(); err != nil {
 		return committedBatch{}, &WriteError{Err: err}
 	}
 	if s.committedHook != nil {
@@ -627,7 +693,7 @@ func (s *MVCCStateMachine) Lookup(ctx context.Context, query interface{}) (inter
 
 	if _, ok := query.(statedigest.Query); ok {
 		// A full scan must not hold s.mu: Update's publish waits for it.
-		v, release, err := s.beginScan()
+		v, snap, release, err := s.beginScan()
 		s.mu.RUnlock()
 		if err != nil {
 			return nil, err
@@ -635,43 +701,66 @@ func (s *MVCCStateMachine) Lookup(ctx context.Context, query interface{}) (inter
 		defer release()
 		defer s.endScan(v)
 		s.scanning(v)
-		return readerStateDigest(v.snap)
+		return readerStateDigest(snap)
 	}
 
 	defer s.mu.RUnlock()
 	if s.db == nil {
 		return nil, &NotOpenError{}
 	}
+	// Every query kind is admitted before it is answered, the in-memory
+	// ones (revision, leases, index names, vector search) included: a
+	// sealed or sealing barrier refuses it with the store path's error, as
+	// PebbleStateMachine.Lookup does (#1804).
+	adm, err := s.seals.Admit()
+	if err != nil {
+		return nil, err
+	}
+	defer adm.Done()
+	if mvccLookupAdmittedHook != nil {
+		mvccLookupAdmittedHook()
+	}
 	v := s.acquireView()
 	if v == nil {
 		return nil, &NotOpenError{}
 	}
 	defer v.release()
-	return s.engine.LookupAt(ctx, v.snap, v.rev, query)
+	// Every storage-backed answer, the verifiable-log reads included, reads
+	// the view through the lookup's admission, not the public store: a gate
+	// that closes after the admission lets the lookup finish in the drain.
+	return s.engine.LookupAt(ctx, admittedSnapshot(v.snap, adm), v.rev, query)
 }
+
+// mvccLookupAdmittedHook, when set by a test, runs in Lookup once the lookup
+// is admitted and before it reads.
+var mvccLookupAdmittedHook func()
 
 // beginScan acquires the current view for a full-state scan and joins scans,
 // so Close waits for the scan before it closes the database. The caller holds
 // s.mu for reading and may release it once beginScan returns; it ends the scan
-// with endScan.
-func (s *MVCCStateMachine) beginScan() (*readView, func(), error) {
+// with endScan. The scan reads the returned snapshot: the view's, admitted
+// by the scan's seal admission, which release (adm.Done) ends.
+func (s *MVCCStateMachine) beginScan() (*readView, storage.Snapshot, func(), error) {
 	if s.db == nil {
-		return nil, nil, &NotOpenError{}
+		return nil, nil, nil, &NotOpenError{}
 	}
 	// The scan reads the store, so it holds the seal drain for its whole
 	// read: a sealed or sealing barrier refuses it before Pebble reads. The
 	// watch is read under s.mu with the view it guards (#1798).
-	release, err := admit(s.seals)
+	adm, err := s.seals.Admit()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	v := s.acquireView()
 	if v == nil {
-		release()
-		return nil, nil, &NotOpenError{}
+		adm.Done()
+		return nil, nil, nil, &NotOpenError{}
 	}
 	s.scans.Add(1)
-	return v, release, nil
+	// The view's snapshot reads through the public store, refused once the
+	// gate closes; the scan reads it admitted, so a scan that holds the
+	// drain finishes in it.
+	return v, admittedSnapshot(v.snap, adm), adm.Done, nil
 }
 
 // endScan releases a scan's view, closing its snapshot if it was the last
@@ -868,6 +957,19 @@ func admittedView(stg storage.Storage, adm *pebbleStorage.Admission) storage.Sto
 	return stg
 }
 
+// admittedSnapshot returns a view of snap whose reads adm admits: the same
+// point-in-time contents, served after the seal's gate closes while adm
+// holds the drain open. The view does not own snap; the readView that took
+// it still closes it. A snapshot that cannot be admitted is returned as is.
+func admittedSnapshot(snap storage.Snapshot, adm *pebbleStorage.Admission) storage.Snapshot {
+	if p, ok := snap.(interface {
+		Admitted(*pebbleStorage.Admission) storage.Snapshot
+	}); ok {
+		return p.Admitted(adm)
+	}
+	return snap
+}
+
 // RecoverFromSnapshot restores the database state from the reader, replacing
 // all existing data. After recovery, the engine is re-created to reflect the
 // restored revision and compacted markers.
@@ -889,7 +991,22 @@ func (s *MVCCStateMachine) RecoverFromSnapshot(_ context.Context, r io.Reader, s
 	if err != nil {
 		return &SnapshotError{Op: "recover", Err: err}
 	}
-	defer adm.Done()
+	// No watch replays history while the recovery runs: the delete below
+	// leaves the old engine's revision index over an empty store. History
+	// comes back only with a consistent store -- the engine built over the
+	// committed replacement attaches its own. A recovery that fails after
+	// this point keeps history unavailable, so a start-revision watch fails
+	// closed instead of syncing past events it never delivered.
+	recovered := false
+	if s.hub != nil {
+		s.hub.SetHistory(nil)
+	}
+	defer func() {
+		adm.Done()
+		if !recovered && s.hub != nil {
+			s.hub.SetHistory(nil)
+		}
+	}()
 
 	// Clear all existing data.
 	if err := s.clearAll(); err != nil {
@@ -978,9 +1095,10 @@ func (s *MVCCStateMachine) RecoverFromSnapshot(_ context.Context, r io.Reader, s
 	}
 	s.engine = e
 
-	if err := s.publishView(); err != nil {
+	if err := s.publishView(adm); err != nil {
 		return &SnapshotError{Op: "recover", Err: err}
 	}
+	recovered = true
 	return nil
 }
 
@@ -1032,13 +1150,23 @@ func (s *MVCCStateMachine) Close(ctx context.Context) error {
 	}
 	s.scans.Wait()
 
+	// A start-revision watch opened from here on fails closed rather than
+	// replaying over a store being closed (#2022).
+	if s.hub != nil {
+		s.hub.SetHistory(nil)
+	}
+
 	if s.engine != nil {
 		_ = s.engine.Close(ctx)
 		s.engine = nil
 	}
 
-	s.seals.Close()
-	err := s.db.Close()
+	// A watch replay that loaded the history before the detach reads the
+	// revision index outside s.mu. The database closes through the storage,
+	// under its gate, so such a read waits for the close and then gets
+	// storage.ClosedError instead of reaching a closed Pebble (which panics).
+	// The storage's Close also closes the seal watch it was built with.
+	err := s.storage.Close()
 	s.db = nil
 	s.storage = nil
 	return err
@@ -1050,7 +1178,7 @@ func (s *MVCCStateMachine) Close(ctx context.Context) error {
 func (s *MVCCStateMachine) GetHash() (uint64, error) {
 	// A full scan must not hold s.mu: Update's publish waits for it.
 	s.mu.RLock()
-	v, release, err := s.beginScan()
+	v, snap, release, err := s.beginScan()
 	s.mu.RUnlock()
 	if err != nil {
 		return 0, err
@@ -1061,7 +1189,7 @@ func (s *MVCCStateMachine) GetHash() (uint64, error) {
 
 	h := xxhash.New()
 
-	iter := v.snap.NewIterator(nil)
+	iter := snap.NewIterator(nil)
 	defer func() { _ = iter.Close() }()
 
 	for iter.SeekToFirst(); iter.Valid(); iter.Next() {

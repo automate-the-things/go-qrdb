@@ -428,6 +428,7 @@ var vlogRules = []rule{
 	// A kv key or delete range inside the verifiable log's reserved
 	// keyspace: only the log service reads or writes it.
 	as(&service.ReservedKeyError{}, InvalidArgument),
+	as(&service.SQLiteKeyError{}, InvalidArgument),
 	as(&vlog.CheckpointRootMismatchError{}, FailedPrecondition),
 	as(&vlog.InvalidSigningKeyError{}, FailedPrecondition),
 	// Another rotation applied first: the caller retries against the new key.
@@ -521,6 +522,11 @@ var restoreRules = []rule{
 	as(&service.CompactRevisionFutureError{}, InvalidArgument),
 	as(&service.RestoreNilRequestError{}, InvalidArgument),
 	as(&service.RestoreRevisionInvalidError{}, InvalidArgument),
+	// A MovePrefix that is not a well-formed move (empty or overlapping
+	// prefixes, a negative count, an op or compare outside both), and one
+	// served by a wrapper whose inner servicer cannot move a prefix.
+	as(&service.PrefixMoveInvalidError{}, InvalidArgument),
+	as(&service.PrefixMoveUnsupportedError{}, Unimplemented),
 	as(&service.RestoreRevisionFutureError{}, InvalidArgument),
 	as(&service.RestoreScopeEmptyError{}, InvalidArgument),
 	as(&service.RestoreScopeAmbiguousError{}, InvalidArgument),
@@ -565,6 +571,12 @@ var databaseRules = []rule{
 	// caller can restore.
 	as(&database.SharedStoreBarrierUnsupportedError{}, Unprocessable),
 	as(&database.BarrierOffDataPathError{}, Unprocessable),
+	// A backend the tenant's isolation cannot hold: the request's choice
+	// against the tenant's configuration, not a fault.
+	as(&database.BackendIsolationConflictError{}, Unprocessable),
+	// A backend "objstore" database on a node with no object storage
+	// opener: the node's configuration, not the request, must change.
+	as(&database.ObjstoreOpenerRequiredError{}, FailedPrecondition),
 	as(&database.InvalidConcurrencyError{}, InvalidArgument),
 	// A database configuration that fails validation is the caller's error,
 	// not the server's: each of these used to reach REST as a 500.
@@ -943,6 +955,18 @@ var identityRules = []rule{
 	as(&user.BootstrapAdminLockoutError{}, FailedPrecondition),
 	// An enrolment whose expiry is already past: a bad field value.
 	as(&user.CertBindingExpiredError{}, InvalidArgument),
+	// An activation of an account that is not awaiting its first credential
+	// (not pending, or already bound): the request is well formed, the
+	// account's state forbids it. It travels as the ACCOUNT_NOT_PENDING
+	// structured refusal (refusal.go), so no client confuses it with a bad
+	// field, an expired binding or a store failure (go-qrdb#1764).
+	as(&user.AccountNotPendingError{}, FailedPrecondition),
+	// A login recorded (a LastAuth-only update) against an account that cannot
+	// authenticate (pending, suspended, locked or disabled): the request is
+	// well formed, the account's state forbids it. It reaches every transport
+	// through UpdateUser, not only the embedded RecordLogin, so it must not
+	// fall through to Internal (go-qrdb#1775).
+	as(&user.AccountNotActiveError{}, FailedPrecondition),
 	// A lost optimistic-concurrency check: re-read and retry.
 	as(&user.ConcurrentUpdateError{}, Aborted),
 	// The commit may have landed: reconcile, do not assume failure.
@@ -1206,6 +1230,9 @@ var tenantRules = []rule{
 	// has acknowledged its cleanup, so the create is retried after the
 	// delay the error names.
 	as(&tenant.TenantUndoPendingError{}, Unavailable),
+	// A delete whose tenant_deleted another pass is still delivering:
+	// retryable, the re-issued delete finishes the delivery.
+	as(&tenant.TenantDeletedAuditPendingError{}, Unavailable),
 	// Satisfiable by dropping the databases the error names.
 	as(&tenant.TenantHasDatabasesError{}, FailedPrecondition),
 	is(tenant.ErrTenantHasData, FailedPrecondition),

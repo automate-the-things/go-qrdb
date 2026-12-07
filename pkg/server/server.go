@@ -1631,6 +1631,7 @@ func New(cfg *config.Config, kvSvc service.KVServicer, adminSvc service.AdminSer
 	s.wireTenantStatusAudit()
 	s.wireReclaimStoreResolver()
 	s.wireCompactionPolicies()
+	s.wireSQLiteDropRelease()
 	s.wireProvisioningAuthorization()
 	s.wireRoleGrantGuard()
 	s.wireTenantReplicaHosts()
@@ -1660,6 +1661,27 @@ func (s *Server) wireTenantReplicaHosts() {
 // database_defaults (provisioningDefaults), so a create that leaves its
 // backend out is checked as the backend it will get. Without authentication
 // there is no entry check to add to, and the service is left as it is.
+// wireSQLiteDropRelease installs on the database service the drop hook that
+// gives back the sqlite_databases slots of a dropped database (row #926). It
+// runs before the provisioning wrapper hides the service's setter, and is a
+// no-op without a database registry or a tenant service.
+func (s *Server) wireSQLiteDropRelease() {
+	if s.opts.dbRegistry == nil {
+		return
+	}
+	db, ok := s.opts.databaseSvc.(interface {
+		SetDropHook(service.DatabaseDropHook)
+	})
+	if !ok {
+		return
+	}
+	reg := newRESTRegistry(s.opts.dbRegistry, s.opts.barrierRegistry, tenantid.System, s.restRegistryOptions()...)
+	if reg.sqliteAdm == nil {
+		return
+	}
+	db.SetDropHook(sqliteDropRelease{adm: reg.sqliteAdm, mvcc: reg.MVCCService})
+}
+
 func (s *Server) wireProvisioningAuthorization() {
 	if s.opts.databaseSvc == nil || s.opts.authMW == nil {
 		return
@@ -2436,9 +2458,7 @@ func (s *Server) startREST() error {
 	if len(s.opts.caBootstrapCert) > 0 {
 		restOpts = append(restOpts, rest.WithCABootstrap(s.opts.caBootstrapCert))
 	}
-	restOpts = append(restOpts, rest.WithOnEtcdUpdated(func(tenantID, dbName string, cfg *database.EtcdConfig) error {
-		return s.StartEtcd(tenantID, dbName, cfg)
-	}))
+	restOpts = append(restOpts, rest.WithOnEtcdUpdated(s.applyEtcdConfig))
 	if s.opts.webUI != nil {
 		restOpts = append(restOpts, rest.WithWebUI(s.opts.webUI))
 	}
@@ -3427,6 +3447,21 @@ func (s *Server) EtcdAddr(tenantID, dbName string) string {
 		return ""
 	}
 	return val.(EtcdProtocolServer).Addr() //nolint:errcheck // type assertion on a value this container only ever holds
+}
+
+// applyEtcdConfig brings tenantID's database dbName's etcd listener in line
+// with cfg after its configuration was updated: a disabled (or absent)
+// configuration stops a running listener; an enabled one replaces any
+// running listener with one on cfg.ListenAddr, so an address change moves
+// the listener and never leaves two serving the one database.
+func (s *Server) applyEtcdConfig(tenantID, dbName string, cfg *database.EtcdConfig) error {
+	// A running listener holds its address: it stops before the new one
+	// binds, whether the address changed or not.
+	s.StopEtcd(tenantID, dbName)
+	if cfg == nil || !cfg.Enabled {
+		return nil
+	}
+	return s.StartEtcd(tenantID, dbName, cfg)
 }
 
 // stopMySQL stops the MySQL server if it was started.

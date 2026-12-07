@@ -61,6 +61,10 @@ func TestClusterFault_PartitionIsolatesLeader(t *testing.T) {
 	majority := c.others(old)
 	c.isolate(t, old)
 	cut := time.Now()
+	// CheckQuorum: a leader that hears from no quorum for an election
+	// timeout steps down on its own side of the cut. Watched from the cut:
+	// see watchStepDown.
+	stepDown := c.watchStepDown(t, old, cut, faultElectionBound)
 
 	// Writes through the isolated leader, issued while it still believes it
 	// leads. It can append them to its own log but never commit them.
@@ -73,9 +77,7 @@ func TestClusterFault_PartitionIsolatesLeader(t *testing.T) {
 		write(majority[n%len(majority)], fmt.Sprintf("%s-majority-%02d", ledger.prefix, n))
 	}
 
-	// CheckQuorum: a leader that hears from no quorum for an election
-	// timeout steps down on its own side of the cut.
-	c.waitNotLeader(t, old, time.Now(), faultElectionBound)
+	c.waitNotLeader(t, old, stepDown)
 	refusedLater := c.minorityWrites(client, old, ledger.prefix+"-isolated-b", 5)
 
 	for _, outcomes := range []<-chan faultMinorityWrite{refused, refusedLater} {
@@ -125,35 +127,77 @@ func (c *faultCluster) minorityWrites(client *http.Client, i int, prefix string,
 	return out
 }
 
-// waitNotLeader waits until node i stops reporting itself leader of the data
-// shard.
-func (c *faultCluster) waitNotLeader(t *testing.T, i int, since time.Time, bound time.Duration) {
+// waitNotLeader waits for watch, node i's watchStepDown, and fails the test
+// unless it saw node i stop reporting itself leader of the data shard within
+// the bound.
+func (c *faultCluster) waitNotLeader(t *testing.T, i int, watch <-chan faultStepDown) {
 	t.Helper()
-	// Only a positive observation fails the bound: node i answered /status
-	// at least bound after since and still reported it leads. A failed
-	// status request observed nothing, so polling goes on, up to
-	// faultRecoveryTimeout, until the node answers.
-	var s faultShard
-	var err error
-	var latency time.Duration
-	var stillLeads bool
-	if !pollUntil(faultRecoveryTimeout, faultPollInterval, func() bool {
-		reqStart := time.Now()
-		s, err = c.dataShard(i)
-		latency = time.Since(reqStart)
-		if err != nil {
-			return false
-		}
-		if !s.IsLeader {
-			return true
-		}
-		stillLeads = reqStart.Sub(since) >= bound
-		return stillLeads
-	}) {
+	w := <-watch
+	if !w.answered {
 		t.Fatalf("node %d was unobservable: no /status answer showed it step down within %v (last: %+v, %v; status %v)",
-			c.nodes[i].replicaID, faultRecoveryTimeout, s, err, latency)
+			c.nodes[i].replicaID, faultRecoveryTimeout, w.last, w.err, w.latency)
 	}
-	if stillLeads {
-		t.Fatalf("node %d still leads %v after it was cut off (observed: %+v; status %v)", c.nodes[i].replicaID, bound, s, latency)
+	if w.stillLeads {
+		t.Fatalf("node %d still leads %v after it was cut off (observed: %+v; status %v)", c.nodes[i].replicaID, w.bound, w.last, w.latency)
 	}
+}
+
+// faultStepDown is what watchStepDown observed of an isolated node.
+type faultStepDown struct {
+	// answered: a /status answer decided the watch, either way.
+	answered bool
+	// stillLeads: the deciding answer, requested at least bound after the
+	// cut, showed the node still leading.
+	stillLeads bool
+	bound      time.Duration
+	last       faultShard
+	err        error
+	latency    time.Duration
+}
+
+// watchStepDown polls node i's /status in the background from the moment of
+// the cut (since) and yields the first answer that decides whether it stepped
+// down: one showing it no longer leads, or one requested at least bound after
+// since that shows it still leads. Only a positive observation fails the
+// bound; a failed status request observed nothing, so polling goes on, up to
+// faultRecoveryTimeout.
+//
+// The watch starts at the cut, not after the majority has elected and
+// written, because an isolated node answers /status only for a while: once
+// its cluster-seal lease on the seal records runs out (clusterseal
+// DefaultLease after its last read through a quorum) it refuses every request
+// with 503 until the heal, /status included. Its step down, which CheckQuorum
+// brings within an election timeout or two, has to be seen before then.
+func (c *faultCluster) watchStepDown(t *testing.T, i int, since time.Time, bound time.Duration) <-chan faultStepDown {
+	t.Helper()
+	out := make(chan faultStepDown, 1)
+	stop := make(chan struct{})
+	t.Cleanup(func() { close(stop) })
+	go func() {
+		w := faultStepDown{bound: bound}
+		pollUntil(faultRecoveryTimeout, faultPollInterval, func() bool {
+			select {
+			case <-stop:
+				return true
+			default:
+			}
+			reqStart := time.Now()
+			s, err := c.dataShard(i)
+			w.latency = time.Since(reqStart)
+			w.err = err
+			if err != nil {
+				return false
+			}
+			w.last = s
+			if !s.IsLeader {
+				w.answered = true
+				return true
+			}
+			w.stillLeads = reqStart.Sub(since) >= bound
+			w.answered = w.stillLeads
+			return w.stillLeads
+		})
+		out <- w
+	}()
+	return out
 }

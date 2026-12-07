@@ -45,6 +45,7 @@ import type {
     AdminClient,
     AuditQueryClient,
     VlogClient,
+    EmbeddingClient,
     VlogCreateRequest,
     VlogCreateResult,
     VlogListResult,
@@ -129,6 +130,7 @@ import type {
     DatabaseBarrierStatus,
     DatabaseRaftConfig,
     DatabaseProtocolConfig,
+    DatabaseEtcdProtocolInfo,
     DatabaseSQLConfig,
     UpdateDatabaseSQLRequest,
     DatabaseCompactionConfig,
@@ -257,6 +259,9 @@ import type {
     ListTenantsResponse,
     TenantInfo,
     UpdateTenantRequest,
+    ListDeletedTenantsRequest,
+    ListDeletedTenantsResponse,
+    ReconcileDeletedTenantsResponse,
     UpdateTenantResponse,
     TenantBarrierInitRequest,
     TenantBarrierInitResponse,
@@ -295,6 +300,9 @@ import type {
     OfficerRevokeRequest,
     QuorumRound,
     RekeyStartRequest,
+    RecoveryKeysGenerateRequest,
+    RecoveryKeysInfo,
+    RecoveryKeyStatus,
     ShamirInitializeRequest,
     TenantOfficerRegisterRequest,
     TenantOfficerRevokeRequest,
@@ -307,6 +315,11 @@ import type {
     TenantRekeyStartRequest,
     CredentialVersionInfo,
     CredentialRotateResult,
+    EmbedRequest,
+    EmbedResponse,
+    BatchEmbedRequest,
+    BatchEmbedResponse,
+    ListEmbeddingModelsResponse,
 } from './types.js';
 import {
     ConfigError,
@@ -560,6 +573,7 @@ const DATA_PLANE_PREFIXES: readonly string[] = [
     '/ts',
     '/vector',
     '/vlog',
+    '/v1/rag',
 ];
 
 /**
@@ -2034,6 +2048,38 @@ export class RestClient implements Client {
                     { method: 'POST' },
                 );
             },
+            activatePending: async (id: string): Promise<User> => {
+                this.ensureConnected();
+                return this.fetchJSON<User>(`/users/${encodeURIComponent(id)}/activate`,
+                    { method: 'POST' },
+                );
+            },
+            suspend: async (id: string): Promise<void> => {
+                this.ensureConnected();
+                await this.fetchVoid(`/users/${encodeURIComponent(id)}/suspend`,
+                    { method: 'POST' },
+                );
+            },
+            unsuspend: async (id: string): Promise<void> => {
+                this.ensureConnected();
+                await this.fetchVoid(`/users/${encodeURIComponent(id)}/unsuspend`,
+                    { method: 'POST' },
+                );
+            },
+            getUserByUsername: async (username: string, tenantId?: string): Promise<User> => {
+                this.ensureConnected();
+                return this.fetchJSON<User>(`/users/by-username/${encodeURIComponent(username)}${buildQuery({
+                        tenantID: tenantId,
+                    })}`,
+                );
+            },
+            getUserByEmail: async (email: string, tenantId?: string): Promise<User> => {
+                this.ensureConnected();
+                return this.fetchJSON<User>('/users/lookup', {
+                    method: 'POST',
+                    ...jsonBody({ email, ...(tenantId ? { tenantId } : {}) }),
+                });
+            },
             getUserByCertThumbprint: async (thumbprint: string): Promise<User> => {
                 this.ensureConnected();
                 return this.fetchJSON<User>(`/users/by-cert-thumbprint/${encodeURIComponent(thumbprint)}`,
@@ -2344,6 +2390,38 @@ export class RestClient implements Client {
                             mysql: protocol.mysql ?? false,
                             postgresql: protocol.postgresql ?? false,
                         }),
+                    },
+                );
+            },
+            updateEtcd: async (name: string, etcd: DatabaseEtcdProtocolInfo): Promise<DatabaseInfo> => {
+                this.ensureConnected();
+                return this.fetchJSON<DatabaseInfo>(`/v1/databases/${encodeURIComponent(name)}/etcd`,
+                    {
+                        method: 'PATCH',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            enabled: etcd.enabled,
+                            listenAddr: etcd.listenAddr,
+                            ...(etcd.advertiseClientUrls === undefined || etcd.advertiseClientUrls.length === 0
+                                ? {}
+                                : { advertiseClientUrls: etcd.advertiseClientUrls }),
+                        }),
+                    },
+                );
+            },
+            seal: async (name: string): Promise<void> => {
+                this.ensureConnected();
+                await this.fetchVoid(`/v1/databases/${encodeURIComponent(name)}/seal`, { method: 'POST' });
+            },
+            unseal: async (name: string, secret: string): Promise<void> => {
+                this.ensureConnected();
+                // The passphrase goes only over https and never follows a
+                // redirect, as the node and tenant unseal.
+                await this.fetchSecretVoid(`/v1/databases/${encodeURIComponent(name)}/unseal`,
+                    {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ secret }),
                     },
                 );
             },
@@ -2660,6 +2738,47 @@ export class RestClient implements Client {
                     { method: 'POST', ...jsonBody(payload) },
                     Boolean(req.passphrase),
                 );
+            },
+            generateRecoveryKeys: async (req: RecoveryKeysGenerateRequest): Promise<RecoveryKeysInfo> => {
+                this.ensureConnected();
+                // The handler reads threshold, policy and so_pin from the
+                // body; an empty policy or PIN is omitted, as the Go client's
+                // omitempty does. The PIN goes twice, as the Go REST client
+                // sends it: the SO middleware reads X-QRDB-SO-PIN, the
+                // handler's own SO gate the body's so_pin. The response is
+                // share-free.
+                const payload: Record<string, unknown> = { threshold: req.threshold };
+                if (req.policy) payload.policy = req.policy;
+                if (!req.soPin) {
+                    return this.fetchJSON<RecoveryKeysInfo>('/v1/barrier/recovery/generate',
+                        { method: 'POST', ...jsonBody(payload) });
+                }
+                payload.so_pin = req.soPin;
+                const body = jsonBody(payload);
+                return this.fetchSecretJSON<RecoveryKeysInfo>('/v1/barrier/recovery/generate', {
+                    method: 'POST',
+                    ...body,
+                    headers: { ...(body.headers as Record<string, string>), 'X-QRDB-SO-PIN': req.soPin },
+                });
+            },
+            recoveryStatus: async (): Promise<RecoveryKeyStatus> => {
+                this.ensureConnected();
+                const resp = await this.fetchJSON<{ readonly hasKeys?: boolean }>('/v1/barrier/recovery/status');
+                return { hasKeys: resp.hasKeys === true };
+            },
+            deleteRecoveryKeys: async (soPin?: string): Promise<void> => {
+                this.ensureConnected();
+                // Deletion is seal:generate_recovery, so the SO middleware
+                // gates it on X-QRDB-SO-PIN as it gates generation; the PIN
+                // goes only over https and never follows a redirect.
+                if (soPin === undefined || soPin === '') {
+                    await this.fetchVoid('/v1/barrier/recovery', { method: 'DELETE' });
+                    return;
+                }
+                await this.fetchSecretVoid('/v1/barrier/recovery', {
+                    method: 'DELETE',
+                    headers: { 'X-QRDB-SO-PIN': soPin },
+                });
             },
         };
     }
@@ -2993,6 +3112,31 @@ export class RestClient implements Client {
             barrierStatus: async (tenantId: string): Promise<TenantBarrierStatusResponse> => {
                 this.ensureConnected();
                 return this.fetchJSON<TenantBarrierStatusResponse>(`/v1/tenants/${encodeURIComponent(tenantId)}/barrier/status`,
+                );
+            },
+            barrierSeal: async (tenantId: string): Promise<void> => {
+                this.ensureConnected();
+                // POST /v1/tenants/{id}/barrier/seal takes no body and
+                // responds 204 No Content.
+                await this.fetchVoid(`/v1/tenants/${encodeURIComponent(tenantId)}/barrier/seal`,
+                    { method: 'POST' },
+                );
+            },
+            listDeleted: async (req?: ListDeletedTenantsRequest): Promise<ListDeletedTenantsResponse> => {
+                this.ensureConnected();
+                const page = await this.fetchJSON<ListDeletedTenantsResponse>(`/v1/tenants/deleted/list${buildQuery({
+                    page_size: req?.pageSize,
+                    page_token: req?.pageToken,
+                })}`);
+                // The server always sends the array; an empty page may be null.
+                return { ...page, tombstones: page.tombstones ?? [] };
+            },
+            reconcileDeleted: async (): Promise<ReconcileDeletedTenantsResponse> => {
+                this.ensureConnected();
+                // A pass that failed for only some ids answers 200 with its
+                // report, whose failed list names them.
+                return this.fetchJSON<ReconcileDeletedTenantsResponse>('/v1/tenants/deleted/reconcile',
+                    { method: 'POST' },
                 );
             },
             updateQuotas: async (req: UpdateTenantQuotasRequest): Promise<UpdateTenantQuotasResponse> => {
@@ -3376,6 +3520,25 @@ export class RestClient implements Client {
             signHead: (log: string) => post<VlogSignHeadResult>('/vlog/head/sign', { log }),
             rotateKey: (req: VlogRotateKeyRequest) => post<VlogRotateKeyResult>('/vlog/key/rotate', req),
             expireBodies: (req: VlogExpireRequest) => post<VlogExpireResult>('/vlog/expire', req),
+        };
+    }
+
+    // ── Embedding (node-wide, no database scope) ────────────────
+
+    get embedding(): EmbeddingClient {
+        const post = async <T>(path: string, body: unknown): Promise<T> => {
+            this.ensureConnected();
+            return this.fetchJSON<T>(path, { method: 'POST', ...jsonBody(body) });
+        };
+        return {
+            embed: (req: EmbedRequest) => post<EmbedResponse>('/v1/embeddings', req),
+            batchEmbed: (req: BatchEmbedRequest) => post<BatchEmbedResponse>('/v1/embeddings/batch', req),
+            listModels: async (provider?: string) => {
+                this.ensureConnected();
+                return this.fetchJSON<ListEmbeddingModelsResponse>(
+                    `/v1/embedding/models${buildQuery({ provider })}`,
+                );
+            },
         };
     }
 

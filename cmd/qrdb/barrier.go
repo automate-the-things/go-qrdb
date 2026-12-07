@@ -257,8 +257,8 @@ Examples:
 		"Barrier strategy: none | passphrase (use init-shamir for shamir)")
 	cmd.Flags().StringVar(&f.passphrase, "passphrase", "",
 		"Master passphrase (required for passphrase)")
-	bindPINInput(cmd, &f.soPin, "so-pin", "Security Officer PIN")
-	bindPINInput(cmd, &f.userPin, "user-pin", "User PIN")
+	bindPINInput(cmd, &f.soPin, "so-pin", PINNameSO)
+	bindPINInput(cmd, &f.userPin, "user-pin", PINNameUser)
 
 	return cmd
 }
@@ -364,8 +364,8 @@ Example:
 	cmd.Flags().IntVar(&f.threshold, "threshold", 0, "Minimum holders required to unseal (M)")
 	cmd.Flags().IntVar(&f.total, "total", 0, "Number of shares (N, the enrolled holder count)")
 	cmd.Flags().StringVar(&f.policy, "policy", "", "Factor policy: designated (default) or any-enrolled")
-	bindPINInput(cmd, &f.soPin, "so-pin", "Security Officer PIN")
-	bindPINInput(cmd, &f.userPin, "user-pin", "User PIN")
+	bindPINInput(cmd, &f.soPin, "so-pin", PINNameSO)
+	bindPINInput(cmd, &f.userPin, "user-pin", PINNameUser)
 	_ = cmd.MarkFlagRequired("threshold")
 	_ = cmd.MarkFlagRequired("total")
 
@@ -496,7 +496,7 @@ Example:
 
 	cmd.Flags().StringVar(&current, "current", "", "Current passphrase")
 	cmd.Flags().StringVar(&next, "next", "", "New passphrase")
-	bindPINInput(cmd, &soPin, "so-pin", "Security Officer PIN")
+	bindPINInput(cmd, &soPin, "so-pin", PINNameSO)
 	_ = cmd.MarkFlagRequired("current")
 	_ = cmd.MarkFlagRequired("next")
 
@@ -566,7 +566,7 @@ Examples:
 		},
 	}
 
-	bindPINInput(cmd, &f.soPin, "so-pin", "Security Officer PIN")
+	bindPINInput(cmd, &f.soPin, "so-pin", PINNameSO)
 	cmd.Flags().BoolVarP(&f.assumeYes, "assume-yes", "y", false,
 		"Skip the interactive confirmation prompt")
 
@@ -773,7 +773,7 @@ Example:
 
 	cmd.Flags().IntVar(&f.threshold, "threshold", 0, "Minimum keys required for recovery (M)")
 	cmd.Flags().StringVar(&f.policy, "policy", "", "Factor policy: designated (default) or any-enrolled")
-	bindPINInput(cmd, &f.soPin, "so-pin", "Security Officer PIN")
+	bindPINInput(cmd, &f.soPin, "so-pin", PINNameSO)
 	_ = cmd.MarkFlagRequired("threshold")
 
 	return cmd

@@ -139,7 +139,7 @@ ghcr() {
       local tar=toolchain-image.tar
       docker save -o "$tar" "$local_tag"
       if ! scripts/in-toolchain-image.sh "$local_tag" \
-          trivy image --input "$tar" --ignore-unfixed --skip-dirs /opt/go/mod --severity CRITICAL,HIGH --exit-code 1; then
+          trivy image --input "$tar" --ignore-unfixed --skip-dirs /gomodcache --severity CRITICAL,HIGH --exit-code 1; then
         rm -f "$tar"
         die "trivy image found a fixed CRITICAL or HIGH vulnerability in $local_tag; refusing the push"
       fi
@@ -211,7 +211,7 @@ case ${1:-} in
     trap 'cleanup; rm -f "$tar"' EXIT
     docker save -o "$tar" "$local_tag"
     scripts/in-toolchain-image.sh "$local_tag" \
-      trivy image --input "$tar" --ignore-unfixed --skip-dirs /opt/go/mod --severity CRITICAL,HIGH --exit-code 1 \
+      trivy image --input "$tar" --ignore-unfixed --skip-dirs /gomodcache --severity CRITICAL,HIGH --exit-code 1 \
       || die "trivy image found a fixed CRITICAL or HIGH vulnerability in $local_tag; refusing the push"
     rm -f "$tar"
     scripts/ci-image-history.sh "$local_tag" \

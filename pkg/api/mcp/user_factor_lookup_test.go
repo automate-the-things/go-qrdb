@@ -53,7 +53,7 @@ func TestUserProjection_FactorLookupFailureIsUnavailable(t *testing.T) {
 			return err
 		}},
 		{name: "list", call: func() error {
-			_, err := handleUserList(svc, failingFactorLister{})(context.Background(), makeReq(map[string]any{}))
+			_, err := handleUserList(svc, failingFactorLister{}, nil)(context.Background(), makeReq(map[string]any{}))
 			return err
 		}},
 	}

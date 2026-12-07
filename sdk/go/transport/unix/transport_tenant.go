@@ -40,6 +40,9 @@ func (t *Transport) CreateTenant(ctx context.Context, req *transport.CreateTenan
 	if t.closed.Load() {
 		return nil, &transport.ClosedError{}
 	}
+	if err := transport.RefuseConsumedPINs("CreateTenant", req); err != nil {
+		return nil, err
+	}
 	if err := t.requireTLS(req); err != nil {
 		return nil, err
 	}
@@ -215,6 +218,7 @@ func (t *Transport) UpdateTenantQuotas(ctx context.Context, req *transport.Updat
 			MaxTsMetrics:          req.Quotas.MaxTSMetrics,
 			SystemBarrierQuota:    req.Quotas.SystemBarrierQuota,
 			MaxDedicatedWalGroups: req.Quotas.MaxDedicatedWALGroups,
+			MaxSqliteDatabases:    req.Quotas.MaxSQLiteDatabases,
 		},
 	})
 	if err != nil {
@@ -243,6 +247,7 @@ func (t *Transport) UpdateTenantEntitlements(ctx context.Context, req *transport
 			AllowSystemManagedBarrier: req.Entitlements.AllowSystemManagedBarrier,
 			AllowedBarrierModes:       req.Entitlements.AllowedBarrierModes,
 			AllowDedicatedWal:         req.Entitlements.AllowDedicatedWAL,
+			AllowSqliteVfs:            req.Entitlements.AllowSQLiteVFS,
 			AllowedVolumePools:        req.Entitlements.AllowedVolumePools,
 		},
 	})

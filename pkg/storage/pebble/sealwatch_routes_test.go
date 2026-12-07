@@ -154,9 +154,6 @@ func TestPebbleStorage_ReadsRefusedFromTheMomentTheGateCloses(t *testing.T) {
 		}
 	}
 	for op, err := range readEntryPoints(t, s) {
-		if op == "Snapshot" {
-			continue
-		}
 		wantSealed(t, "public "+op+" while admitted work drains", err)
 	}
 	adm.Done()
@@ -167,22 +164,14 @@ func TestPebbleStorage_ReadsRefusedFromTheMomentTheGateCloses(t *testing.T) {
 	// The seal's drain with no admitted work left: the gate is closed, the
 	// barrier not yet sealed.
 	for op, err := range readEntryPoints(t, s) {
-		if op == "Snapshot" {
-			// Taking a snapshot serves nothing; its reads are refused.
-			continue
-		}
 		wantSealed(t, "during the drain "+op, err)
 	}
-	snap, err := s.Snapshot()
-	if err != nil {
-		t.Fatalf("Snapshot during the drain: %v", err)
+	if snap, err := s.Snapshot(); err == nil {
+		_ = snap.Close()
+		t.Error("a public Snapshot was taken during the drain")
+	} else {
+		wantSealed(t, "during the drain Snapshot", err)
 	}
-	v, err := snap.Get([]byte("k/1"))
-	if v != nil {
-		t.Errorf("a snapshot taken during the drain served %q", v)
-	}
-	wantSealed(t, "during the drain snapshot Get", err)
-	_ = snap.Close()
 	_, err = s.Batch().Get([]byte("k/1"))
 	wantSealed(t, "during the drain batch Get", err)
 	wantIteratorSealed(t, "iterator during the drain", open)
@@ -195,6 +184,228 @@ func TestPebbleStorage_ReadsRefusedFromTheMomentTheGateCloses(t *testing.T) {
 		if err != nil {
 			t.Errorf("after the gate reopens %s: %v", op, err)
 		}
+	}
+}
+
+// The admitted view's batches, snapshots and iterators serve the admitted
+// work in the drain, and every one of them is refused once the barrier is
+// sealed, the admission still held (#1804).
+func TestPebbleStorage_AdmittedViewDerivedReadsServeTheDrainAndRefuseOnceSealed(t *testing.T) {
+	var sealed atomic.Bool
+	s := sealReadsStore(t, &sealed)
+	var gate quiesce.Gate
+	s.seals.gate = &gate
+	s.seals.lease = gate.Register("reads")
+	adm, err := s.seals.Admit()
+	if err != nil {
+		t.Fatalf("Admit: %v", err)
+	}
+	defer adm.Done()
+	view := s.Admitted(adm)
+	gate.Close()
+
+	b := view.Batch()
+	defer func() { _ = b.Close() }()
+	if v, err := b.Get([]byte("k/1")); err != nil || string(v) != "marker" {
+		t.Fatalf("admitted batch Get in the drain = %q, %v; want the marker", v, err)
+	}
+	bit := b.NewIterator(nil)
+	defer func() { _ = bit.Close() }()
+	if !bit.SeekToFirst() || string(bit.Value()) != "marker" {
+		t.Fatalf("admitted batch iterator in the drain: %v", bit.Error())
+	}
+	snap, err := view.Snapshot()
+	if err != nil {
+		t.Fatalf("admitted Snapshot in the drain: %v", err)
+	}
+	defer func() { _ = snap.Close() }()
+	if v, err := snap.Get([]byte("k/1")); err != nil || string(v) != "marker" {
+		t.Fatalf("admitted snapshot Get in the drain = %q, %v; want the marker", v, err)
+	}
+	sit := snap.NewIterator(nil)
+	defer func() { _ = sit.Close() }()
+	if !sit.SeekToFirst() || string(sit.Value()) != "marker" {
+		t.Fatalf("admitted snapshot iterator in the drain: %v", sit.Error())
+	}
+	it := view.NewIterator(nil)
+	defer func() { _ = it.Close() }()
+	if !it.SeekToFirst() || string(it.Value()) != "marker" {
+		t.Fatalf("admitted iterator in the drain: %v", it.Error())
+	}
+
+	sealed.Store(true)
+	for op, err := range readEntryPoints(t, view) {
+		wantSealed(t, "admitted "+op+" under a sealed barrier", err)
+	}
+	v, err := b.Get([]byte("k/1"))
+	if v != nil {
+		t.Errorf("admitted batch Get under a sealed barrier served %q", v)
+	}
+	wantSealed(t, "admitted batch Get under a sealed barrier", err)
+	v, err = snap.Get([]byte("k/1"))
+	if v != nil {
+		t.Errorf("admitted snapshot Get under a sealed barrier served %q", v)
+	}
+	wantSealed(t, "admitted snapshot Get under a sealed barrier", err)
+	wantIteratorSealed(t, "admitted batch iterator under a sealed barrier", bit)
+	wantIteratorSealed(t, "admitted snapshot iterator under a sealed barrier", sit)
+	wantIteratorSealed(t, "admitted iterator under a sealed barrier", it)
+}
+
+// An admission admits reads only of the store whose watch issued it: a view
+// of store B built over an admission of store A is B itself, so its reads
+// are refused once B's gate closes (B's drain does not wait for A's lease),
+// before and after A's admission is done.
+func TestPebbleStorage_AdmissionOfAnotherStoreAdmitsNothing(t *testing.T) {
+	var sealedA, sealedB atomic.Bool
+	a := sealReadsStore(t, &sealedA)
+	b := sealReadsStore(t, &sealedB)
+	var gateA, gateB quiesce.Gate
+	a.seals.gate = &gateA
+	a.seals.lease = gateA.Register("reads")
+	b.seals.gate = &gateB
+	b.seals.lease = gateB.Register("reads")
+	admA, err := a.seals.Admit()
+	if err != nil {
+		t.Fatalf("Admit on A: %v", err)
+	}
+	view := b.Admitted(admA)
+	if view != b {
+		t.Error("B.Admitted(an admission of A) built an admitted view; want B")
+	}
+	gateB.Close()
+	for op, err := range readEntryPoints(t, view) {
+		wantSealed(t, "B's "+op+" under A's admission with B's gate closed", err)
+	}
+	admA.Done()
+	for op, err := range readEntryPoints(t, view) {
+		wantSealed(t, "B's "+op+" after A's admission is done", err)
+	}
+
+	// readable is bound to the issuing watch even for a view built by hand.
+	forged := &PebbleStorage{pebbleCore: b.pebbleCore, adm: newAdmission(a.seals)}
+	if _, err := forged.Get([]byte("k/1")); !errors.Is(err, ErrBarrierSealed) {
+		t.Errorf("a view of B holding A's admission Get = %v; want B's refusal", err)
+	}
+}
+
+// A snapshot taken through the public store and then admitted reads the same
+// Pebble snapshot through the admission: its reads serve the drain after the
+// gate closes and refuse once the barrier seals, while the original snapshot
+// is refused from the close. Closing the view leaves the original open;
+// closing the original closes the view's reads.
+func TestPebbleSnapshot_AdmittedViewServesTheDrainAndRefusesOnceSealed(t *testing.T) {
+	var sealed atomic.Bool
+	s := sealReadsStore(t, &sealed)
+	var gate quiesce.Gate
+	s.seals.gate = &gate
+	s.seals.lease = gate.Register("reads")
+	snap, err := s.Snapshot()
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	defer func() { _ = snap.Close() }()
+	adm, err := s.seals.Admit()
+	if err != nil {
+		t.Fatalf("Admit: %v", err)
+	}
+	defer adm.Done()
+	view := snap.(*pebbleSnapshot).Admitted(adm)
+	// A write after the snapshot is not in the view's point-in-time contents.
+	if err := s.Set([]byte("k/2"), []byte("later")); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+	gate.Close()
+
+	if v, err := view.Get([]byte("k/1")); err != nil || string(v) != "marker" {
+		t.Fatalf("admitted snapshot Get in the drain = %q, %v; want the marker", v, err)
+	}
+	if v, err := view.Get([]byte("k/2")); err != nil || v != nil {
+		t.Fatalf("admitted snapshot Get of a later write = %q, %v; want not found", v, err)
+	}
+	it := view.NewIterator(nil)
+	if !it.SeekToFirst() || string(it.Value()) != "marker" {
+		t.Fatalf("admitted snapshot iterator in the drain: %v", it.Error())
+	}
+	_ = it.Close()
+	v, err := snap.Get([]byte("k/1"))
+	if v != nil {
+		t.Errorf("the public snapshot served %q in the drain", v)
+	}
+	wantSealed(t, "public snapshot Get in the drain", err)
+	wantIteratorSealed(t, "public snapshot iterator in the drain", snap.NewIterator(nil))
+
+	sealed.Store(true)
+	v, err = view.Get([]byte("k/1"))
+	if v != nil {
+		t.Errorf("admitted snapshot Get under a sealed barrier served %q", v)
+	}
+	wantSealed(t, "admitted snapshot Get under a sealed barrier", err)
+	wantIteratorSealed(t, "admitted snapshot iterator under a sealed barrier", view.NewIterator(nil))
+
+	// The view does not own the Pebble snapshot.
+	sealed.Store(false)
+	gate.Reopen()
+	if err := view.Close(); err != nil {
+		t.Fatalf("view Close: %v", err)
+	}
+	if v, err := snap.Get([]byte("k/1")); err != nil || string(v) != "marker" {
+		t.Fatalf("snapshot Get after its view closed = %q, %v; want the marker", v, err)
+	}
+	view2 := snap.(*pebbleSnapshot).Admitted(nil)
+	if err := snap.Close(); err != nil {
+		t.Fatalf("snapshot Close: %v", err)
+	}
+	var closed *storage.ClosedError
+	if _, err := view2.Get([]byte("k/1")); !errors.As(err, &closed) {
+		t.Errorf("view Get after its snapshot closed = %v; want the closed error", err)
+	}
+	if it := view2.NewIterator(nil); it.Valid() || it.SeekToFirst() {
+		t.Error("view iterator after its snapshot closed is not closed")
+	}
+}
+
+// A view of a view shares the owner's Pebble snapshot: closing the owner, or
+// any view between, refuses reads through every view below it.
+func TestPebbleSnapshot_AdmittedViewOfAViewRefusesOnceAnAncestorCloses(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		close func(owner, view1 storage.Snapshot) error
+	}{
+		{"owner closed", func(owner, _ storage.Snapshot) error { return owner.Close() }},
+		{"intermediate view closed", func(_, view1 storage.Snapshot) error { return view1.Close() }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var sealed atomic.Bool
+			s := sealReadsStore(t, &sealed)
+			owner, err := s.Snapshot()
+			if err != nil {
+				t.Fatalf("Snapshot: %v", err)
+			}
+			defer func() { _ = owner.Close() }()
+			adm, err := s.seals.Admit()
+			if err != nil {
+				t.Fatalf("Admit: %v", err)
+			}
+			defer adm.Done()
+			view1 := owner.(*pebbleSnapshot).Admitted(adm)
+			view2 := view1.(*pebbleSnapshot).Admitted(adm)
+			if v, err := view2.Get([]byte("k/1")); err != nil || string(v) != "marker" {
+				t.Fatalf("view of a view Get = %q, %v; want the marker", v, err)
+			}
+			if err := tc.close(owner, view1); err != nil {
+				t.Fatalf("Close: %v", err)
+			}
+			var closed *storage.ClosedError
+			if v, err := view2.Get([]byte("k/1")); !errors.As(err, &closed) {
+				t.Errorf("view of a view Get after an ancestor closed = %q, %v; want the closed error", v, err)
+			}
+			it := view2.NewIterator(nil)
+			if it.Valid() || it.SeekToFirst() {
+				t.Error("view of a view iterator after an ancestor closed is not closed")
+			}
+			_ = it.Close()
+		})
 	}
 }
 

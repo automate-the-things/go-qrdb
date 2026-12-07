@@ -352,6 +352,9 @@ func (t *Transport) Request(ctx context.Context, method string, req, resp any) e
 	if t.closed.Load() {
 		return &transport.ClosedError{}
 	}
+	if err := transport.RefuseConsumedPINs(method, req); err != nil {
+		return err
+	}
 
 	return t.conn.Invoke(ctx, method, req, resp)
 }

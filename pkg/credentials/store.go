@@ -63,6 +63,12 @@ func NewKVStore(kv kvstore.KVStore) (Store, error) {
 	if !ok {
 		return nil, ErrStoreNotAtomic
 	}
+	// A barrier store always offers the batch by type and forwards it to
+	// its backend, which may have none: ask, so the store is refused here
+	// rather than at its first write.
+	if !seal.HasGuardedBatch(kv) {
+		return nil, ErrStoreNotAtomic
+	}
 	return kvStore{atomicKV}, nil
 }
 
@@ -178,4 +184,14 @@ func (b *boundStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.
 		return false, err
 	}
 	return st.PutAllIfAllUnchanged(ctx, guards, writes)
+}
+
+// HasGuardedBatch reports what the bound store reports
+// (kvstore.GuardedBatchReporter); false while nothing is bound.
+func (b *boundStore) HasGuardedBatch() bool {
+	st, err := b.current()
+	if err != nil {
+		return false
+	}
+	return kvstore.HasGuardedBatch(st)
 }

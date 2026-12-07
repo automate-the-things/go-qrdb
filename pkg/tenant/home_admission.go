@@ -202,3 +202,14 @@ func (s *admittedHomeStore) PutAllIfAllUnchanged(ctx context.Context, guards []k
 		return inner.PutAllIfAllUnchanged(ctx, guards, writes)
 	})
 }
+
+// HasGuardedBatch reports what the tenant barrier's KV store under the
+// admission reports (kvstore.GuardedBatchReporter); false when the tenant's
+// entry cannot be resolved.
+func (s *admittedHomeStore) HasGuardedBatch() bool {
+	entry, err := s.homes.entry(s.tenantID)
+	if err != nil {
+		return false
+	}
+	return kvstore.HasGuardedBatch(entry.guarded)
+}

@@ -10,7 +10,11 @@ export interface MockDatabaseInfo {
   backend: string;
   status: string;
   /** Wire protocol configuration — matches SDK DatabaseInfo.protocol field. */
-  protocol?: { mysql: boolean; postgresql: boolean };
+  protocol?: {
+    mysql: boolean;
+    postgresql: boolean;
+    etcd?: { enabled: boolean; listenAddr: string; advertiseClientUrls?: string[] };
+  };
   /** Replication factor of a dedicated-raft database. Absent/zero for non-raft. */
   replicas?: number;
   /** The database's dedicated store, which a barrier needs. */
@@ -48,10 +52,30 @@ export interface MockTenantInfo {
     allow_dedicated_wal?: boolean;
   } | null;
   isolation_type?: string;
+  /** Operational status; the server always sends it (absent = "active" here). */
+  status?: "active" | "suspended" | "disabled";
   description?: string;
   metadata?: Record<string, string>;
   created_at: string;
   updated_at: string;
+}
+
+/** One retired tenant id, as GET /v1/tenants/deleted/list returns it. */
+export interface MockDeletedTenant {
+  id: string;
+  name?: string;
+  isolation_type?: string;
+  volume_pool?: string;
+  created_at?: string;
+  deleted_at: string;
+}
+
+/** The report POST /v1/tenants/deleted/reconcile answers with. */
+export interface MockReconcileReport {
+  inspected: number;
+  reclaimed?: { tenant_id: string; path: string }[];
+  skipped?: { tenant_id: string; path?: string; reason: string }[];
+  failed?: { tenant_id: string; op: string; path?: string; error: string }[];
 }
 
 /** Minimal mock trust anchor for mock responses. */
@@ -109,6 +133,12 @@ export interface MockState {
    * appends to it, so a test can assert the PIN the Seal Manager sent.
    */
   sealSoPins?: string[];
+  /**
+   * Whether a barrier recovery key exists. SealBinding.GenerateRecoveryKeys
+   * sets it and DeleteRecoveryKeys clears it; the real server refuses a
+   * second generation while a key exists.
+   */
+  recoveryKeys?: boolean;
   sealStatus: {
     sealed: boolean;
     initialized: boolean;
@@ -176,11 +206,21 @@ export interface MockState {
    */
   databaseBarrierInitializedAt?: Record<string, string>;
   /**
+   * Collections (and their documents, keyed by id) the mock starts with.
+   * The collection stores live in the page, so a spec that reloads seeds
+   * its data here: the seed is applied again on every load.
+   */
+  seedCollections?: { database: string; name: string; documents: Record<string, Record<string, unknown>> }[];
+  /**
    * Per-tenant barrier state keyed by tenant ID (for the per-tenant unseal
    * tests). Tenants without an entry report "barrier not initialized" from
    * BarrierStatus / BarrierUnseal.
    */
   tenantBarriers?: Record<string, MockTenantBarrierState>;
+  /** Retired tenant ids, in listing order. Delete appends to it. */
+  deletedTenants?: MockDeletedTenant[];
+  /** The report the next ReconcileDeleted answers; defaults to an empty pass. */
+  reconcileReport?: MockReconcileReport;
   /** Per-tenant trust anchors keyed by tenant ID (default: none registered). */
   trustAnchors?: Record<string, MockTrustAnchor[]>;
   /**
@@ -704,6 +744,18 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
       created_at: string;
     }>();
     const documentStore = new Map<string, Map<string, Record<string, unknown>>>();
+    for (const seed of getState().seedCollections ?? []) {
+      const key = `${seed.database}/${seed.name}`;
+      const docs = new Map(Object.entries(seed.documents).map(([id, doc]) => [id, { ...doc }]));
+      collectionStore.set(key, {
+        name: seed.name,
+        database: seed.database,
+        id_strategy: "unix_nano",
+        document_count: docs.size,
+        created_at: new Date(0).toISOString(),
+      });
+      documentStore.set(key, docs);
+    }
     // Use BigInt for document ID generation to avoid JavaScript precision loss
     // on unix_nano-style IDs (which exceed Number.MAX_SAFE_INTEGER).
     let nextDocId = BigInt("1773108930009562724");
@@ -853,6 +905,34 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
               };
             }
             return { ...st };
+          },
+          // SealBinding.GenerateRecoveryKeys(threshold, policy, soPin): seals
+          // one envelope to each enrolled recovery holder; share-free result.
+          GenerateRecoveryKeys: async (threshold: number, _policy: string, _soPin: string) => {
+            maybeReject("SealBinding.GenerateRecoveryKeys");
+            const s = getState();
+            if (s.recoveryKeys) {
+              throw new Error("qrdb/seal: recovery keys already exist; rekey the recovery domain to replace them");
+            }
+            // The split goes to every enrolled recovery holder, as the real
+            // service distributes it; fewer holders than M is refused.
+            const holders = (s.recoveryOfficers ?? []).length;
+            if (threshold < 2) {
+              throw new Error("qrdb/seal: invalid Shamir threshold");
+            }
+            if (holders < threshold) {
+              throw new Error(`qrdb/seal: ${holders} recovery holders enrolled, threshold ${threshold} needs at least that many`);
+            }
+            s.recoveryKeys = true;
+            return { threshold, total: holders, share_count: holders };
+          },
+          RecoveryStatus: async () => {
+            maybeReject("SealBinding.RecoveryStatus");
+            return { has_keys: getState().recoveryKeys === true };
+          },
+          DeleteRecoveryKeys: async () => {
+            maybeReject("SealBinding.DeleteRecoveryKeys");
+            getState().recoveryKeys = false;
           },
           // SealBinding.ClusterUnseal(): clears the replicated cluster seal
           // record, written through this node by the caller, and returns it.
@@ -1321,6 +1401,42 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
           },
           PromoteMember: async () => {
             maybeReject("AdminBinding.PromoteMember");
+          },
+          AddObserver: async () => {
+            maybeReject("AdminBinding.AddObserver");
+          },
+          TransferLeadership: async () => {
+            maybeReject("AdminBinding.TransferLeadership");
+          },
+          StartShard: async (req: unknown) => {
+            maybeReject("AdminBinding.StartShard");
+            // Tests read the request the page sent (its join anchors).
+            (window as unknown as Record<string, unknown>).__lastStartShard = req;
+          },
+          StopShard: async () => {
+            maybeReject("AdminBinding.StopShard");
+          },
+          StateHashes: async () => {
+            maybeReject("AdminBinding.StateHashes");
+            // A spec seeds hashes through __QRDB_MOCK_STATE_HASHES__ (snake_case,
+            // as the Go binding returns them); without it the node reports its
+            // replica of the mock topology's shard 1.
+            return (
+              (window as unknown as Record<string, unknown>).__QRDB_MOCK_STATE_HASHES__ ?? {
+                node_id: "node-1",
+                replicas: [
+                  {
+                    tenant_id: "",
+                    shard_id: 1,
+                    replica_id: 1,
+                    applied_index: 42,
+                    records: 3,
+                    hash: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+                    error: "",
+                  },
+                ],
+              }
+            );
           },
           AddMember: async () => {
             maybeReject("AdminBinding.AddMember");
@@ -2115,6 +2231,40 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
             user.lifecycle = "active";
             user.updatedAt = new Date().toISOString();
           },
+          // ActivatePending moves only pending to active, as on the server.
+          ActivatePending: async (id: string) => {
+            maybeReject("UserBinding.ActivatePending");
+            const user = userStore.get(id);
+            if (!user) throw new Error(`user "${id}" not found`);
+            if (user.lifecycle !== "pending") {
+              throw new Error(`account is not pending (lifecycle "${user.lifecycle}")`);
+            }
+            user.lifecycle = "active";
+            user.updatedAt = new Date().toISOString();
+            return { ...user, roleIds: [...(user.roleIds ?? [])] };
+          },
+          // GetByUsername and GetByEmail take (tenantID, value); an empty
+          // tenant means the default tenant, as on the server.
+          GetByUsername: async (tenantID: string, username: string) => {
+            maybeReject("UserBinding.GetByUsername");
+            const tenant = tenantID || "default";
+            for (const user of userStore.values()) {
+              if (user.username === username && user.tenant === tenant) {
+                return { ...user, roleIds: [...(user.roleIds ?? [])] };
+              }
+            }
+            throw new Error(`user "${username}" not found`);
+          },
+          GetByEmail: async (tenantID: string, email: string) => {
+            maybeReject("UserBinding.GetByEmail");
+            const tenant = tenantID || "default";
+            for (const user of userStore.values()) {
+              if (user.email === email && user.tenant === tenant) {
+                return { ...user, roleIds: [...(user.roleIds ?? [])] };
+              }
+            }
+            throw new Error(`user with email "${email}" not found`);
+          },
           GetByCertThumbprint: async (thumbprint: string) => {
             maybeReject("UserBinding.GetByCertThumbprint");
             for (const user of userStore.values()) {
@@ -2695,6 +2845,29 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
               initialized_at: s.databaseBarrierInitializedAt?.[name] ?? "0001-01-01T00:00:00Z",
             };
           },
+          // Seal and Unseal mirror DatabaseBinding.Seal/Unseal: they flip
+          // the database's barrier, which BarrierStatus then reports.
+          Seal: async (name: string) => {
+            maybeReject("DatabaseBinding.Seal");
+            const db = getState().databases.find((d: { name: string }) => d.name === name) as
+              | (Record<string, unknown> & { status?: string; barrier?: { enabled?: boolean } })
+              | undefined;
+            if (!db) throw new Error(`database "${name}" not found`);
+            if (db.barrier?.enabled !== true) throw new Error("qrdb/seal: tenant not found");
+            db.status = "sealed";
+            return null;
+          },
+          Unseal: async (name: string, secret: string) => {
+            maybeReject("DatabaseBinding.Unseal");
+            const db = getState().databases.find((d: { name: string }) => d.name === name) as
+              | (Record<string, unknown> & { status?: string; barrier?: { enabled?: boolean } })
+              | undefined;
+            if (!db) throw new Error(`database "${name}" not found`);
+            if (db.barrier?.enabled !== true) throw new Error("qrdb/seal: tenant not found");
+            if (secret === "") throw new Error("qrdb/seal: a secret is required");
+            db.status = "open";
+            return null;
+          },
           List: async () => {
             maybeReject("DatabaseBinding.List");
             return getState().databases;
@@ -2713,6 +2886,21 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
             if (!db) throw new Error(`database "${name}" not found`);
             // Store under `protocol` to match SDK DatabaseInfo.protocol field.
             db.protocol = { ...protocol };
+            return db;
+          },
+          // UpdateEtcd mirrors DatabaseBinding.UpdateEtcd: the Go
+          // UpdateDatabaseEtcdRequest {enabled, listenAddr, advertiseClientUrls}
+          // replaces the database's etcd listener; the SQL protocols stay.
+          UpdateEtcd: async (
+            name: string,
+            etcd: { enabled: boolean; listenAddr: string; advertiseClientUrls?: string[] },
+          ) => {
+            maybeReject("DatabaseBinding.UpdateEtcd");
+            const s = getState();
+            const db = s.databases.find((d: { name: string }) => d.name === name) as Record<string, unknown> | undefined;
+            if (!db) throw new Error(`database "${name}" not found`);
+            const current = (db.protocol ?? { mysql: false, postgresql: false }) as Record<string, unknown>;
+            db.protocol = { ...current, etcd: { ...etcd } };
             return db;
           },
           // UpdateSQL mirrors DatabaseBinding.UpdateSQL: the Go
@@ -3091,7 +3279,14 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
             const s = getState();
             const idx = s.tenants.findIndex((t: { id: string }) => t.id === tenantId);
             if (idx === -1) throw new Error(`tenant "${tenantId}" not found`);
-            s.tenants.splice(idx, 1);
+            const [gone] = s.tenants.splice(idx, 1);
+            (s.deletedTenants ??= []).push({
+              id: gone.id,
+              name: gone.name,
+              isolation_type: gone.isolation_type,
+              created_at: gone.created_at,
+              deleted_at: new Date().toISOString(),
+            });
           },
           BarrierInit: async (_req: unknown) => {
             maybeReject("TenantBinding.BarrierInit");
@@ -3136,6 +3331,7 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
               isolation_type?: string;
               description?: string | null;
               metadata?: Record<string, string>;
+              status?: "active" | "suspended" | "disabled";
             },
           ) => {
             maybeReject("TenantBinding.Update");
@@ -3146,8 +3342,62 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
             if (req?.isolation_type) t.isolation_type = req.isolation_type;
             if (req?.description !== undefined && req.description !== null) t.description = req.description;
             if (req?.metadata !== undefined) t.metadata = req.metadata;
+            if (req?.status !== undefined) {
+              // pkg/tenant/status.go: active->suspended|disabled,
+              // suspended->active|disabled, disabled->active.
+              // A record with no (or an unknown) status may move to any
+              // known one, so an administrator can repair it.
+              const from: string = t.status ?? "";
+              const allowed: Record<string, string[]> = {
+                active: ["suspended", "disabled"],
+                suspended: ["active", "disabled"],
+                disabled: ["active"],
+              };
+              if (req.status !== from) {
+                if (from in allowed && !allowed[from]?.includes(req.status)) {
+                  throw new Error(
+                    `tenant: cannot transition tenant ${tenantId} from "${from}" to "${req.status}"`,
+                  );
+                }
+                t.status = req.status;
+              }
+            }
             t.updated_at = new Date().toISOString();
             return { tenant: { ...t } };
+          },
+          // TenantBinding.BarrierSeal(tenantID): seals the tenant's barrier.
+          BarrierSeal: async (tenantId: string) => {
+            maybeReject("TenantBinding.BarrierSeal");
+            const s = getState();
+            const tb = s.tenantBarriers?.[tenantId];
+            if (!tb) throw new Error(`tenant "${tenantId}" barrier not initialized`);
+            // TenantService.TenantBarrierSeal refuses a Shamir barrier: only a
+            // holder quorum with op=seal seals it.
+            if (tb.strategy === "shamir") {
+              throw new Error("seal: shamir barrier requires a seal quorum of share holders");
+            }
+            tb.sealed = true;
+          },
+          // TenantBinding.ListDeleted(req): one page of retired tenant ids.
+          // page_token is the index of the first record on the page.
+          ListDeleted: async (req?: { page_size?: number; page_token?: string }) => {
+            maybeReject("TenantBinding.ListDeleted");
+            const s = getState();
+            const all = s.deletedTenants ?? [];
+            const start = req?.page_token ? Number(req.page_token) : 0;
+            const size = req?.page_size && req.page_size > 0 ? req.page_size : 100;
+            const end = start + size;
+            return {
+              tombstones: all.slice(start, end).map((d) => ({ ...d })),
+              next_page_token: end < all.length ? String(end) : undefined,
+            };
+          },
+          // TenantBinding.ReconcileDeleted(): the node's reclaim pass. A
+          // partial failure answers its report (failed list) with no error.
+          ReconcileDeleted: async () => {
+            maybeReject("TenantBinding.ReconcileDeleted");
+            const s = getState();
+            return s.reconcileReport ?? { inspected: (s.deletedTenants ?? []).length };
           },
           UpdateQuotas: async (req: { tenant_id: string; quotas: MockTenantInfo["quotas"] }) => {
             maybeReject("TenantBinding.UpdateQuotas");
@@ -3533,6 +3783,51 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
             if (f?.outcome) events = events.filter((e) => e.outcome.startsWith(f.outcome!));
             if (f?.tenant_id) events = events.filter((e) => e.tenantID === f.tenant_id);
             return { events, total: events.length };
+          },
+          // transport.AuditVerifyResult / ChainContinuityResult carry json
+          // tags, so the binding answers with the REST wire keys (#1889).
+          VerifyChain: async () => {
+            maybeReject("AuditBinding.VerifyChain");
+            return {
+              verified: true,
+              files: 2,
+              records: 42,
+              order: ["audit.log", "audit-1.log"],
+              genesis: true,
+              handoff: "ab12cd34",
+            };
+          },
+          VerifyReplicatedChain: async (_tenantId: string) => {
+            maybeReject("AuditBinding.VerifyReplicatedChain");
+            return { verified: true, records: 17, head: 30, low: 14, genesis: false };
+          },
+        },
+        EmbeddingBinding: {
+          Embed: async (r: { texts: string[]; model?: string }) => {
+            maybeReject("EmbeddingBinding.Embed");
+            return {
+              embeddings: r.texts.map((t, i) => [t.length / 10, -0.5, i]),
+              model: r.model || "mock-embed-small",
+              cached: false,
+              usage: { prompt_tokens: r.texts.length, total_tokens: r.texts.length },
+            };
+          },
+          BatchEmbed: async (r: { texts: string[]; model?: string }) => {
+            maybeReject("EmbeddingBinding.BatchEmbed");
+            return {
+              embeddings: r.texts.map((t, i) => [t.length / 10, -0.5, i]),
+              model: r.model || "mock-embed-small",
+              usage: { prompt_tokens: r.texts.length, total_tokens: r.texts.length },
+            };
+          },
+          ListModels: async (_provider: string) => {
+            maybeReject("EmbeddingBinding.ListModels");
+            return {
+              models: [
+                { name: "mock-embed-small", dimensions: 3, max_tokens: 512 },
+                { name: "mock-embed-large", dimensions: 3, max_tokens: 2048 },
+              ],
+            };
           },
         },
         VlogBinding: (() => {

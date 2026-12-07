@@ -53,13 +53,21 @@ func main() {
 // would refuse a plain `qrdbd version` on a host sized only for what `start`
 // needs (go-qrdb#114 review).
 func run() int {
+	if err := newRootCmd().Execute(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	return 0
+}
+
+// newRootCmd builds the qrdbd command tree. The root leaves SilenceUsage
+// unset, so a flag error on any subcommand prints that subcommand's usage;
+// start silences usage itself once its flags parsed (#1914).
+func newRootCmd() *cobra.Command {
 	rootCmd := &cobra.Command{
 		Use:   "qrdbd",
 		Short: "QuicRaft DB -- distributed key-value store daemon",
 		Long:  "QuicRaft DB daemon is a high-performance distributed key-value store powered by multi-group Raft consensus with QUIC transport.",
-		// A runtime error (a node failing its boot) is not a usage error:
-		// print the error, not the usage text after it (#1904).
-		SilenceUsage: true,
 	}
 
 	rootCmd.AddCommand(newStartCmd())
@@ -67,12 +75,7 @@ func run() int {
 	rootCmd.AddCommand(newPeersCmd())
 	rootCmd.AddCommand(newNodeIdentityCmd())
 	rootCmd.AddCommand(newVersionCmd())
-
-	if err := rootCmd.Execute(); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return 1
-	}
-	return 0
+	return rootCmd
 }
 
 func newVersionCmd() *cobra.Command {

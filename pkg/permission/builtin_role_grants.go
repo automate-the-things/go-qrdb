@@ -89,7 +89,7 @@ func registerSOGrants() {
 		// (registerAdminGrants). Only under strict separation does the
 		// authorizer extend it to the SO (StrictSOGrants).
 		// User management
-		UsersCreate, UsersRead, UsersUpdate,
+		UsersCreate, UsersRead, UsersUpdate, UsersRecordLogin,
 		UsersDelete, UsersList, UsersEnable,
 		UsersDisable, UsersSuspend, UsersUnsuspend, UsersInvite,
 		// Tenant management
@@ -221,7 +221,7 @@ func registerAdminGrants() {
 		// except key custody, so it may bind a key to an account too; the
 		// certificate target guard still refuses Security Officer and (for
 		// a non-Owner) Owner targets, as it does for certs:issue.
-		UsersCreate, UsersRead, UsersUpdate,
+		UsersCreate, UsersRead, UsersUpdate, UsersRecordLogin,
 		UsersDelete, UsersList, UsersEnable,
 		UsersDisable, UsersSuspend, UsersUnsuspend,
 		UsersAddCertBinding, UsersInvite,
@@ -284,6 +284,9 @@ func registerAdminGrants() {
 		// tenant's data. It stays ScopeSelf, so a tenant Admin restores only
 		// their own tenant's keys.
 		MVCCRestore,
+		// No mvcc:move_prefix: a move carries extra puts and deletes on
+		// caller-chosen keys, a write an Admin without kv:put and
+		// transaction:execute is not granted (docs/auth/roles.md).
 		// Database lifecycle in the Admin's own tenant (ScopeSelf;
 		// databases:barrier_status is ScopeSelfStrict). An Admin answers for
 		// its tenant's data, and under the grant rule (go-qrdb#1278) a role
@@ -306,6 +309,9 @@ func registerAdminGrants() {
 		// Cross-scope tenant management — only effective for system-tenant Admin.
 		TenantsListCross, TenantsCreateCross, TenantsApprove,
 		TenantsReadCross, TenantsDeleteCross, TenantsUpdateCross,
+		// Cross-scope read of another tenant's roles and users (#1768) —
+		// read and list only, like the tenants:*:cross reads above.
+		RolesReadCross, RolesListCross, UsersReadCross, UsersListCross,
 		// Tenant provisioning — creating a tenant and setting its plan (quotas,
 		// entitlements, isolation tier). Platform-operator operations,
 		// ScopeCross (tenant_provisioning_scope.go): only effective for
@@ -434,6 +440,7 @@ func registerOperatorGrants() {
 		// auditor that can rewrite live keys from history is no longer an
 		// independent observer (FIPS 140-3 AS10.10).
 		MVCCRestore,
+		MVCCMovePrefix,
 		// Transaction
 		TransactionExecute,
 		// Batch
@@ -443,6 +450,11 @@ func registerOperatorGrants() {
 		// Lease
 		LeaseGrant, LeaseRevoke,
 		LeaseKeepAlive, LeaseTTL, LeaseList,
+		// Distributed locks. They are tenant-scoped like leases; without
+		// them no tenant role can be granted the lock verbs, so a tenant
+		// cannot take the sqlite-vfs writer lock `qrdb sqlite` holds for
+		// every page transaction.
+		LocksAcquire, LocksRelease, LocksExtend, LocksStatus, LocksList,
 		// Index
 		IndexCreate, IndexDrop,
 		IndexQuery, IndexScan,

@@ -288,10 +288,15 @@ func (e *attemptDeadlineError) Unwrap() []error {
 }
 
 // attemptDeadline marks err ErrAttemptDeadline when the attempt ended on its
-// own deadline -- attemptCtx expired while ctx, the caller's, is still live --
-// and returns every other err unchanged.
+// own deadline -- attemptCtx expired while ctx, the caller's, is still live,
+// and err itself is that deadline (errors.Is context.DeadlineExceeded) -- and
+// returns every other err unchanged. An error that only happens to come back
+// after the attempt deadline (a refusal, a decode failure) is not the deadline
+// and stands as it would before it.
 func attemptDeadline(ctx, attemptCtx context.Context, err error) error {
-	if err == nil || ctx.Err() != nil || !errors.Is(attemptCtx.Err(), context.DeadlineExceeded) {
+	if err == nil || ctx.Err() != nil ||
+		!errors.Is(attemptCtx.Err(), context.DeadlineExceeded) ||
+		!errors.Is(err, context.DeadlineExceeded) {
 		return err
 	}
 	return &attemptDeadlineError{cause: err}

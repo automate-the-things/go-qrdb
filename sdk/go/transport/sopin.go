@@ -17,14 +17,19 @@ package transport
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strconv"
+	"strings"
 	"sync"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/pinhook"
@@ -165,6 +170,254 @@ type SOPINConflictError struct {
 // Error returns a description that names the method and never the PIN.
 func (e *SOPINConflictError) Error() string {
 	return "transport: " + e.Method + ": request SOPin differs from the SO PIN bound by WithSOPIN"
+}
+
+// ConsumedPINError is returned by every transport, before anything is sent,
+// when a request's SO or user PIN is non-empty and all zero bytes. Every
+// transport consumes a request's PINs: it wipes them in place when the call
+// returns, keeping their length. A request object sent a second time
+// therefore carries zero bytes where its PIN was, and sending them would
+// spend one of the SO lockout attempts on a PIN the caller never meant. Set
+// the PIN again (or build a new request) before resending.
+type ConsumedPINError struct {
+	// Method is the transport method refused.
+	Method string
+	// Field names the consumed PIN: "SO PIN" or "user PIN".
+	Field string
+}
+
+// Error returns a description that names the method and the field, never the
+// PIN.
+func (e *ConsumedPINError) Error() string {
+	return "transport: " + e.Method + ": the request's " + e.Field +
+		" was consumed (wiped) by an earlier call; set it again before resending"
+}
+
+// consumed reports whether s is a PIN a transport has already wiped:
+// non-empty and every byte zero. An empty PIN is not consumed; it is absent.
+func (s Secret) consumed() bool {
+	if len(s) == 0 {
+		return false
+	}
+	for _, b := range s {
+		if b != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// consumedPINCarrier is implemented by every request type that carries a
+// consumable PIN. consumedPIN returns the name of the first consumed PIN
+// field ("SO PIN", "user PIN"), or "" when none is. A nil request has none.
+type consumedPINCarrier interface {
+	consumedPIN() string
+}
+
+// RefuseConsumedPINs returns a *ConsumedPINError when req carries a PIN that
+// an earlier call consumed (see ConsumedPINError), and nil otherwise --
+// including for a request with no PIN fields. req is any payload a generic
+// Request accepts: an SDK request type, MCP tool arguments
+// (map[string]any: so_pin, user_pin and their _b64 forms, keys matched
+// case-insensitively like the server's encoding/json decoder) or a protobuf
+// request message (its so_pin and user_pin fields). Every transport calls it first
+// on each PIN-carrying call, before resolving the SO PIN and before any I/O,
+// so a resent request never reaches the server. The deferred WipePINs still
+// runs on the refusal.
+func RefuseConsumedPINs(method string, req any) error {
+	var field string
+	switch r := req.(type) {
+	case consumedPINCarrier:
+		field = r.consumedPIN()
+	case map[string]any:
+		field = consumedMapPIN(r)
+	case proto.Message:
+		field = consumedProtoPIN(r)
+	default:
+		field = consumedValuePIN(req)
+	}
+	if field != "" {
+		return &ConsumedPINError{Method: method, Field: field}
+	}
+	return nil
+}
+
+// RefuseConsumedPINsJSON returns *ConsumedPINError when data, the JSON
+// encoding of a request a transport is about to send, is an object whose
+// so_pin or user_pin (plain text, or base64 under the _b64 key) is a
+// consumed PIN. The keys match case-insensitively, as the server's
+// encoding/json decoder matches them to its tagged request structs, so
+// {"SO_PIN": ...} is refused like {"so_pin": ...}. It checks the bytes that
+// go on the wire, so every Go value
+// that encodes to such an object is covered whatever its type: a typed map,
+// json.RawMessage, a struct with json tags or a pointer to one.
+//
+// It reads every top-level member in wire order and never collapses
+// duplicate keys, so a later occurrence of a PIN key cannot hide an earlier
+// consumed one: the server's encoding/json decoder leaves a Secret field
+// unchanged for a trailing null, so {"so_pin":"\u0000\u0000","so_pin":null}
+// would still verify the consumed PIN there. Any consumed occurrence refuses;
+// a null or non-string value is skipped. A body that is not a JSON object is
+// not refused, nor is one that fails to decode before a consumed PIN is seen
+// (the server rejects malformed JSON without verifying a PIN).
+func RefuseConsumedPINsJSON(method string, data []byte) error {
+	if field := consumedJSONPIN(data); field != "" {
+		return &ConsumedPINError{Method: method, Field: field}
+	}
+	return nil
+}
+
+// consumedJSONPIN scans the members of the JSON object data in order and
+// returns the label of the first pinArgs entry (SO PIN before user PIN) with
+// a consumed occurrence, or "" when there is none. It stops at a decode
+// error, keeping what it has seen.
+func consumedJSONPIN(data []byte) string {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return ""
+	}
+	seen := make(map[string]bool, len(pinArgs))
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			break
+		}
+		key, ok := tok.(string)
+		if !ok {
+			break
+		}
+		var raw json.RawMessage
+		if err := dec.Decode(&raw); err != nil {
+			break
+		}
+		if len(raw) == 0 || raw[0] != '"' {
+			continue
+		}
+		for _, p := range pinArgs {
+			isPlain := strings.EqualFold(key, p.name)
+			isB64 := strings.EqualFold(key, p.name+"_b64")
+			if !isPlain && !isB64 {
+				continue
+			}
+			var s string
+			if json.Unmarshal(raw, &s) == nil && consumedText(s, isB64) {
+				seen[p.label] = true
+			}
+		}
+	}
+	for _, p := range pinArgs {
+		if seen[p.label] {
+			return p.label
+		}
+	}
+	return ""
+}
+
+// consumedValuePIN checks a request passed by value: REST marshals any value,
+// so a *req resent after its PIN was wiped must be refused like the pointer.
+// The copy shares the value's PIN slices, so it reads the very bytes sent.
+func consumedValuePIN(req any) string {
+	v := reflect.ValueOf(req)
+	if !v.IsValid() || v.Kind() != reflect.Struct {
+		return ""
+	}
+	p := reflect.New(v.Type())
+	p.Elem().Set(v)
+	if c, ok := p.Interface().(consumedPINCarrier); ok {
+		return c.consumedPIN()
+	}
+	return ""
+}
+
+// pinArgs names the PIN arguments a server reads from a generic payload --
+// MCP tool arguments and protobuf request fields -- with the label a
+// ConsumedPINError reports for each.
+var pinArgs = []struct{ name, label string }{
+	{"so_pin", consumedSOPIN},
+	{"user_pin", consumedUserPIN},
+}
+
+// consumedMapPIN reports the first consumed PIN in MCP tool arguments or a
+// decoded JSON body: the plain so_pin/user_pin argument (a string, []byte or
+// Secret) and its base64 form so_pin_b64/user_pin_b64, which the server
+// decodes. Keys match case-insensitively (strings.EqualFold, the Unicode
+// simple folding encoding/json uses when the REST server decodes a body into
+// its tagged request structs), so SO_PIN, So_Pin or ſo_pin is checked too.
+// With several keys that fold to one name the server keeps the last one, an
+// order the decoded map has lost, so any consumed value among them refuses.
+// The outer loop over pinArgs keeps the reported label deterministic.
+func consumedMapPIN(args map[string]any) string {
+	for _, p := range pinArgs {
+		b64 := p.name + "_b64"
+		for k, v := range args {
+			if (strings.EqualFold(k, p.name) && consumedArg(v, false)) ||
+				(strings.EqualFold(k, b64) && consumedArg(v, true)) {
+				return p.label
+			}
+		}
+	}
+	return ""
+}
+
+func consumedArg(v any, b64 bool) bool {
+	switch x := v.(type) {
+	case []byte:
+		// encoding/json sends a []byte as the base64 of its bytes, so under
+		// a _b64 key the server decodes exactly these bytes, and under a
+		// text key an all-zero buffer is a wiped PIN either way.
+		return Secret(x).consumed()
+	case string:
+		return consumedText(x, b64)
+	case Secret:
+		// Secret marshals as the JSON string of its bytes, like a string.
+		return consumedText(string(x), b64)
+	default:
+		return false
+	}
+}
+
+// consumedText reports whether the JSON string s carries a consumed PIN: s
+// itself under a text key, the bytes it base64-decodes to under a _b64 key.
+func consumedText(s string, b64 bool) bool {
+	if !b64 {
+		return Secret(s).consumed()
+	}
+	decoded, err := base64.StdEncoding.DecodeString(s)
+	if err != nil {
+		return false
+	}
+	return Secret(decoded).consumed()
+}
+
+// consumedProtoPIN reports the first consumed PIN in a protobuf request,
+// read through protoreflect by field name, so every generated request
+// message with an so_pin or user_pin field is covered without a per-type
+// getter list.
+func consumedProtoPIN(m proto.Message) string {
+	msg := m.ProtoReflect()
+	if !msg.IsValid() {
+		return ""
+	}
+	fields := msg.Descriptor().Fields()
+	for _, p := range pinArgs {
+		fd := fields.ByName(protoreflect.Name(p.name))
+		if fd == nil || fd.IsList() || fd.IsMap() || !msg.Has(fd) {
+			continue
+		}
+		var s Secret
+		switch fd.Kind() {
+		case protoreflect.StringKind:
+			s = Secret(msg.Get(fd).String())
+		case protoreflect.BytesKind:
+			s = Secret(msg.Get(fd).Bytes())
+		default:
+			continue
+		}
+		if s.consumed() {
+			return p.label
+		}
+	}
+	return ""
 }
 
 // ResolveSOPIN returns the SO PIN a request carries in its so_pin field, on

@@ -16,6 +16,7 @@
 -->
 <script lang="ts">
   import { onDestroy } from "svelte";
+  import { CircleCheck } from "@lucide/svelte";
   import type { Client } from "@qrdb/sdk";
   import {
     clearBarrierPassphrase,
@@ -117,22 +118,45 @@
   }
 </script>
 
-<div class="flex flex-col items-center px-4 py-8">
-  <div class="w-full max-w-3xl">
-    <!-- Header -->
-    <div class="mb-8 text-center">
-      <h1 class="text-3xl font-bold">Create Database</h1>
-      <p class="text-base-content/60 mt-1 text-sm">
-        Configure and create a new QRDB database
-      </p>
-    </div>
+<div class="flex flex-col gap-6" data-testid="database-wizard">
+  <header>
+    <h1 class="text-2xl font-semibold text-bone">Create database</h1>
+    <p class="mt-1 text-sm text-lichen">Configure and create a new QRDB database.</p>
+  </header>
 
-    <!-- Step indicator -->
-    {#if dbWizardStore.currentStep !== "complete"}
-      <div class="mb-8">
-        <StepIndicator steps={indicatorLabels} currentIndex={currentIndex} />
+  {#if dbWizardStore.currentStep !== "complete"}
+    <StepIndicator steps={indicatorLabels} currentIndex={currentIndex} />
+  {/if}
+
+  <section class="rounded-lg border border-pewter bg-felt p-6" aria-label="Create database step">
+    {#if dbWizardStore.currentStep === "name"}
+      <StepDatabaseName onNext={handleNext} onCancel={handleCancel} />
+    {:else if dbWizardStore.currentStep === "storage"}
+      <StepDatabaseStorage onNext={handleNext} onBack={handleBack} />
+    {:else if dbWizardStore.currentStep === "raft"}
+      <StepDatabaseRaft onNext={handleNext} onBack={handleBack} />
+    {:else if dbWizardStore.currentStep === "connection"}
+      <StepDatabaseConnection onNext={handleNext} onBack={handleBack} />
+    {:else if dbWizardStore.currentStep === "sql"}
+      <StepDatabaseSQL onNext={handleNext} onBack={handleBack} />
+    {:else if dbWizardStore.currentStep === "barrier"}
+      <StepDatabaseBarrier onNext={handleNext} onBack={handleBack} />
+    {:else if dbWizardStore.currentStep === "summary"}
+      <StepDatabaseSummary onNext={handleNext} onBack={handleBack} />
+    {:else if dbWizardStore.currentStep === "creating"}
+      <StepDatabaseCreating {client} onComplete={handleCreatingComplete} />
+    {:else if dbWizardStore.currentStep === "holders"}
+      <StepDatabaseHolders {client} onDone={handleHoldersDone} onLeave={handleHoldersLeave} />
+    {:else if dbWizardStore.currentStep === "complete"}
+      <div class="flex flex-col items-center gap-4 py-8">
+        <CircleCheck class="size-16 text-verdigris-fg" aria-hidden="true" />
+        <h2 class="text-2xl font-semibold text-bone">Database created</h2>
+        <p class="text-lichen">
+          Your database <span class="font-mono font-semibold text-bone">{dbWizardStore.name}</span> is ready.
+        </p>
       </div>
     {/if}
+<<<<<<< HEAD
 
     <!-- Step content -->
     <div class="card bg-base-100 shadow-xl">
@@ -178,4 +202,7 @@
       </div>
     </div>
   </div>
+=======
+  </section>
+>>>>>>> origin/main
 </div>
