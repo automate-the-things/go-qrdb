@@ -406,6 +406,26 @@ async function loadWebProfiles(client: Client): Promise<void> {
 }
 
 /**
+ * The views the settled admin-view probes take from the caller, on the web
+ * and the desktop alike: a refusal (401/403) hides the view; an absent
+ * embedding service keeps its page (which says so) but grants nothing (see
+ * hasAdminViews); any other error keeps the view, so it shows its own error.
+ */
+function refusedViewsOf(
+    probes: ReadonlyArray<readonly [string, unknown]>,
+    results: ReadonlyArray<PromiseSettledResult<unknown>>,
+): string[] {
+    const refused: string[] = [];
+    results.forEach((r, i) => {
+        if (r.status !== 'rejected') return;
+        const view = probes[i]![0];
+        if (isRefused(r.reason)) refused.push(view);
+        else if (view === 'embeddings' && isEmbeddingServiceAbsent(r.reason)) refused.push(absentView(view));
+    });
+    return refused;
+}
+
+/**
  * Probes the server's cluster topology to decide whether the web UI should
  * expose Raft cluster surfaces (the Cluster / Topology nav entries and the
  * database-wizard replication-factor selection).
@@ -436,18 +456,7 @@ async function detectWebServerMode(
     // Each admin view is offered only when the server allows the caller the
     // view's own read route: a refusal (403) hides that view; any other
     // error keeps it, so the view shows its own error.
-    const refusedViews = settled.then((results) => {
-        const refused: string[] = [];
-        results.forEach((r, i) => {
-            if (r.status !== 'rejected') return;
-            const view = probes[i]![0];
-            if (isRefused(r.reason)) refused.push(view);
-            // An absent embedding service keeps its page (which says so) but
-            // grants nothing: see hasAdminViews.
-            else if (view === 'embeddings' && isEmbeddingServiceAbsent(r.reason)) refused.push(absentView(view));
-        });
-        return refused;
-    });
+    const refusedViews = settled.then((results) => refusedViewsOf(probes, results));
     try {
         const topology = await client.admin.getTopology();
         const replicaIds = new Set<string>();
@@ -629,16 +638,17 @@ async function applyWebServerMode(client: Client, profileId: string): Promise<vo
 function applyDesktopViewProbes(client: Client, profileId: string): void {
     const generation = (viewProbeGeneration.get(profileId) ?? 0) + 1;
     viewProbeGeneration.set(profileId, generation);
-    const probes = adminViewProbes(client);
+    // The topology read is probed too, as the web mode does: a caller refused
+    // it and every delegated view gets no admin section (see hasAdminViews).
+    const probes: Array<[string, () => Promise<unknown>]> = [
+        ['topology', () => client.admin.getTopology()],
+        ...adminViewProbes(client),
+    ];
     void Promise.allSettled(probes.map(([, probe]) => Promise.resolve().then(probe))).then((results) => {
         if (viewProbeGeneration.get(profileId) !== generation) return;
-        const refused: string[] = [];
-        results.forEach((r, i) => {
-            if (r.status === 'rejected' && isRefused(r.reason)) refused.push(probes[i]![0]);
-        });
         connManagerStore.refusedAdminViews = {
             ...connManagerStore.refusedAdminViews,
-            [profileId]: refused,
+            [profileId]: refusedViewsOf(probes, results),
         };
     });
 }
