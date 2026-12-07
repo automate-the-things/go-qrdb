@@ -36,12 +36,32 @@ import (
 
 // writeStandaloneModeConfig writes a daemon YAML enabling the passphrase
 // seal barrier (the security core must run in standalone too) and a single
-// default database on the given local storage backend, which is what the
-// standalone composition branch selects its engine from, followed by
-// extraYAML.
+// default database on the given local storage backend, followed by
+// extraYAML. storage.backend names the same backend: it is what the
+// standalone composition branch selects its node store from (databases[]
+// never does, row 923).
+// withStorageBackend returns yaml with storage.backend set to backend: the
+// key goes into the document's top-level storage: section when it has one
+// (a test's extra YAML may carry storage tuning or volume pools), else a
+// storage: section is appended.
+func withStorageBackend(backend, yaml string) string {
+	line := fmt.Sprintf("  backend: %q\n", backend)
+	switch {
+	case strings.HasPrefix(yaml, "storage:\n"):
+		return "storage:\n" + line + strings.TrimPrefix(yaml, "storage:\n")
+	case strings.Contains(yaml, "\nstorage:\n"):
+		return strings.Replace(yaml, "\nstorage:\n", "\nstorage:\n"+line, 1)
+	default:
+		if yaml != "" && !strings.HasSuffix(yaml, "\n") {
+			yaml += "\n"
+		}
+		return yaml + "storage:\n" + line
+	}
+}
+
 func writeStandaloneModeConfig(t *testing.T, backend, extraYAML string) string {
 	t.Helper()
-	yaml := fmt.Sprintf("seal:\n  enabled: true\n  strategy: passphrase\ndatabases:\n  - name: \"default\"\n    backend: %q\n", backend) + extraYAML
+	yaml := withStorageBackend(backend, fmt.Sprintf("seal:\n  enabled: true\n  strategy: passphrase\ndatabases:\n  - name: \"default\"\n    backend: %q\n", backend)+extraYAML)
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "qrdbd.yaml")
 	if err := os.WriteFile(cfgPath, []byte(yaml), 0o600); err != nil {

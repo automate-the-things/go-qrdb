@@ -33,6 +33,7 @@ func newMemoryNodeCfg(t *testing.T) *qrdbconfig.Config {
 	t.Helper()
 	cfg := qrdbconfig.DefaultConfig()
 	cfg.Raft.DataDir = t.TempDir()
+	cfg.Storage.Backend = string(database.BackendMemory)
 	cfg.Databases = []qrdbconfig.DatabaseConfig{{Name: "default", Backend: string(database.BackendMemory)}}
 	cfg.Protocols.REST = false
 	cfg.Protocols.GRPC = false
