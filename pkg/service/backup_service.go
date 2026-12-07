@@ -1966,8 +1966,17 @@ func (s *BackupService) verifyEntry(entry *backupEntry) (*VerifyResult, error) {
 		errs = append(errs, "backup status is failed: "+entry.info.ErrorMessage)
 	}
 
+	// An encrypted backup whose envelope is gone has no authenticated
+	// manifest: the artifact checksum alone proves nothing, and a restore
+	// would refuse it, so verify refuses it too.
+	consistent := true
+	if err := checkEncryptionConsistency(entry); err != nil {
+		consistent = false
+		errs = append(errs, "envelope: "+err.Error())
+	}
+
 	return &VerifyResult{
-		Valid:            checksumMatch && entry.info.Status == BackupStatusComplete,
+		Valid:            consistent && checksumMatch && entry.info.Status == BackupStatusComplete,
 		ChecksumMatch:    checksumMatch,
 		ExpectedChecksum: entry.info.Checksum,
 		ActualChecksum:   actualChecksum,
