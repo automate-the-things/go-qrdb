@@ -38,6 +38,8 @@
 package fsync
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 
@@ -92,6 +94,71 @@ func Rename(oldpath, newpath string) error {
 		return syncDir(oldDir)
 	}
 	return nil
+}
+
+// RemoveAll removes path and everything under it, one entry at a time and
+// children before their directory, each through the remove seam, then syncs
+// the parent directory of path so the removal is durable. A path that does
+// not exist is no error, as with os.RemoveAll, and its parent is still
+// synced: a removal an earlier run made but never synced becomes durable.
+// A parent that does not exist either holds nothing to make durable.
+//
+// Each single removal is reported to an Observer that implements
+// RemoveObserver, so a power-loss test can cut between two of them.
+func RemoveAll(path string) error {
+	if err := removeTree(path); err != nil {
+		return err
+	}
+	if err := syncDir(filepath.Dir(path)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// removeTree removes p and, when p is a directory, everything under it,
+// children first. Symbolic links are removed, never followed.
+func removeTree(p string) error {
+	fi, err := os.Lstat(p)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if fi.IsDir() {
+		des, err := os.ReadDir(p)
+		if err != nil {
+			return err
+		}
+		for _, de := range des {
+			if err := removeTree(filepath.Join(p, de.Name())); err != nil {
+				return err
+			}
+		}
+	}
+	if err := removeFn(p); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	if o, ok := fsseam.Observer.Get(); ok {
+		if ro, ok := o.(RemoveObserver); ok {
+			ro.Removed(p)
+		}
+	}
+	return nil
+}
+
+// removeFn removes one file or empty directory. It is os.Remove; a test
+// replaces it through SetRemoveForTest to inject a failure.
+var removeFn = os.Remove
+
+// RemoveObserver is a sync observer (fsseam.SyncObserver) that is also told
+// of every single removal RemoveAll makes. Removed is called after path is gone and before its
+// parent is synced: the removal is issued but not yet durable.
+type RemoveObserver interface {
+	Removed(path string)
 }
 
 // The observer told about each sync boundary Dir, Rename and File cross is

@@ -34,6 +34,25 @@ import (
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
+// withStorageBackend returns yaml with storage.backend set to backend: the
+// key goes into the document's top-level storage: section when it has one
+// (a test's extra YAML may carry storage tuning or volume pools), else a
+// storage: section is appended.
+func withStorageBackend(backend, yaml string) string {
+	line := fmt.Sprintf("  backend: %q\n", backend)
+	switch {
+	case strings.HasPrefix(yaml, "storage:\n"):
+		return "storage:\n" + line + strings.TrimPrefix(yaml, "storage:\n")
+	case strings.Contains(yaml, "\nstorage:\n"):
+		return strings.Replace(yaml, "\nstorage:\n", "\nstorage:\n"+line, 1)
+	default:
+		if yaml != "" && !strings.HasSuffix(yaml, "\n") {
+			yaml += "\n"
+		}
+		return yaml + "storage:\n" + line
+	}
+}
+
 // writeStandaloneModeConfig writes a daemon YAML enabling the passphrase
 // seal barrier (the security core must run in standalone too) and
 // storage.backend set to the given local storage backend, which is what the
@@ -50,10 +69,9 @@ func writeStandaloneModeConfig(t *testing.T, backend, extraYAML string) string {
 // "none" (a barrier present but encrypting nothing).
 func writeStandaloneModeConfigSealed(t *testing.T, backend, extraYAML, strategy string) string {
 	t.Helper()
-	// An extraYAML that opens with its own storage section (storage tuning)
-	// continues this one: YAML refuses a repeated top-level key.
-	yaml := fmt.Sprintf("seal:\n  enabled: true\n  strategy: %s\nstorage:\n  backend: %q\n", strategy, backend) +
-		strings.TrimPrefix(extraYAML, "storage:\n")
+	// storage.backend joins extraYAML's own storage section when it has
+	// one: YAML refuses a repeated top-level key.
+	yaml := withStorageBackend(backend, fmt.Sprintf("seal:\n  enabled: true\n  strategy: %s\n", strategy)+extraYAML)
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "qrdbd.yaml")
 	if err := os.WriteFile(cfgPath, []byte(yaml), 0o600); err != nil {

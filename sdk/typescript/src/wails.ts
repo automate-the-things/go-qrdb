@@ -16,6 +16,7 @@ import type {
     AdminClient,
     AuditQueryClient,
     VlogClient,
+    EmbeddingClient,
     VlogCreateRequest,
     VlogCreateResult,
     VlogListResult,
@@ -220,6 +221,9 @@ import type {
     GetTenantResponse,
     ListTenantsResponse,
     UpdateTenantRequest,
+    ListDeletedTenantsRequest,
+    ListDeletedTenantsResponse,
+    ReconcileDeletedTenantsResponse,
     UpdateTenantResponse,
     TenantBarrierInitRequest,
     TenantBarrierInitResponse,
@@ -257,6 +261,9 @@ import type {
     OfficerRevokeRequest,
     QuorumRound,
     RekeyStartRequest,
+    RecoveryKeysGenerateRequest,
+    RecoveryKeysInfo,
+    RecoveryKeyStatus,
     ShamirInitializeRequest,
     TenantOfficerRegisterRequest,
     TenantOfficerRevokeRequest,
@@ -269,6 +276,11 @@ import type {
     TenantRekeyStartRequest,
     CredentialVersionInfo,
     CredentialRotateResult,
+    EmbedRequest,
+    EmbedResponse,
+    BatchEmbedRequest,
+    BatchEmbedResponse,
+    ListEmbeddingModelsResponse,
 } from './types.js';
 import type { AuditFilter, AuditPage, AuditVerifyResult, ChainContinuityResult } from './audit.js';
 import { NotImplementedError } from './errors.js';
@@ -446,6 +458,7 @@ interface WailsBindings {
         AuditBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
         VolumePoolBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
         VlogBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
+            EmbeddingBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
         ConnectionManagerBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
     };
 }
@@ -1230,6 +1243,21 @@ export class WailsClient implements Client {
             disable: async (id: string): Promise<void> => {
                 await b.Disable(id);
             },
+            activatePending: async (id: string): Promise<User> => {
+                return b.ActivatePending(id) as Promise<User>;
+            },
+            suspend: async (id: string): Promise<void> => {
+                await b.Suspend(id);
+            },
+            unsuspend: async (id: string): Promise<void> => {
+                await b.Unsuspend(id);
+            },
+            getUserByUsername: async (username: string, tenantId?: string): Promise<User> => {
+                return b.GetByUsername(tenantId ?? '', username) as Promise<User>;
+            },
+            getUserByEmail: async (email: string, tenantId?: string): Promise<User> => {
+                return b.GetByEmail(tenantId ?? '', email) as Promise<User>;
+            },
             getUserByCertThumbprint: async (thumbprint: string): Promise<User> => {
                 return b.GetByCertThumbprint(thumbprint) as Promise<User>;
             },
@@ -1564,6 +1592,20 @@ export class WailsClient implements Client {
                 // method that delegates to the SDK seal client.
                 return b.EnableEncryption(toSnake(req)) as Promise<EnableEncryptionResponse>;
             },
+            generateRecoveryKeys: async (req: RecoveryKeysGenerateRequest): Promise<RecoveryKeysInfo> => {
+                // SealBinding.GenerateRecoveryKeys(threshold, policy, soPin):
+                // an empty policy takes the server default, an empty PIN binds
+                // none.
+                return b.GenerateRecoveryKeys(req.threshold, req.policy ?? '', req.soPin ?? '') as Promise<RecoveryKeysInfo>;
+            },
+            recoveryStatus: async (): Promise<RecoveryKeyStatus> => {
+                const resp = (await b.RecoveryStatus()) as { readonly hasKeys?: boolean } | null;
+                return { hasKeys: resp?.hasKeys === true };
+            },
+            deleteRecoveryKeys: async (soPin?: string): Promise<void> => {
+                // SealBinding.DeleteRecoveryKeys(soPin): an empty PIN binds none.
+                await b.DeleteRecoveryKeys(soPin ?? '');
+            },
         };
     }
 
@@ -1670,6 +1712,19 @@ export class WailsClient implements Client {
             },
             barrierStatus: async (tenantId: string): Promise<TenantBarrierStatusResponse> => {
                 return b.BarrierStatus(tenantId) as Promise<TenantBarrierStatusResponse>;
+            },
+            barrierSeal: async (tenantId: string): Promise<void> => {
+                await b.BarrierSeal(tenantId);
+            },
+            listDeleted: async (req?: ListDeletedTenantsRequest): Promise<ListDeletedTenantsResponse> => {
+                // The binding decodes transport.ListDeletedTenantsRequest
+                // ({page_size, page_token}) and answers its response, whose
+                // records are under "tombstones" as on REST.
+                const page = (await b.ListDeleted(toSnake(req ?? {}))) as ListDeletedTenantsResponse;
+                return { ...page, tombstones: page.tombstones ?? [] };
+            },
+            reconcileDeleted: async (): Promise<ReconcileDeletedTenantsResponse> => {
+                return b.ReconcileDeleted() as Promise<ReconcileDeletedTenantsResponse>;
             },
             updateQuotas: async (req: UpdateTenantQuotasRequest): Promise<UpdateTenantQuotasResponse> => {
                 return b.UpdateQuotas(toSnake(req)) as Promise<UpdateTenantQuotasResponse>;
@@ -1872,10 +1927,29 @@ export class WailsClient implements Client {
                 return b.Query(toSnake(f)) as Promise<AuditPage>;
             },
             verifyChain: async (): Promise<AuditVerifyResult> => {
-                throw new NotImplementedError('audit.verifyChain');
+                // transport.AuditVerifyResult carries json tags, so the
+                // binding's keys are already the REST wire keys.
+                return (await b.VerifyChain()) as AuditVerifyResult;
             },
-            verifyReplicatedChain: async (): Promise<ChainContinuityResult> => {
-                throw new NotImplementedError('audit.verifyReplicatedChain');
+            verifyReplicatedChain: async (tenantId?: string): Promise<ChainContinuityResult> => {
+                // transport.ChainContinuityResult carries json tags; fill the
+                // same defaults rest.ts does so both clients answer one shape.
+                const wire = ((await b.VerifyReplicatedChain(tenantId ?? '')) ?? {}) as {
+                    verified?: boolean;
+                    reason?: string;
+                    records?: number;
+                    head?: number;
+                    low?: number;
+                    genesis?: boolean;
+                };
+                return {
+                    verified: wire.verified === true,
+                    ...(wire.reason ? { reason: wire.reason } : {}),
+                    records: wire.records ?? 0,
+                    head: wire.head ?? 0,
+                    low: wire.low ?? 0,
+                    genesis: wire.genesis === true,
+                };
             },
         };
     }
@@ -1900,6 +1974,20 @@ export class WailsClient implements Client {
                 b.RotateKey(toSnake(req)) as Promise<VlogRotateKeyResult>,
             expireBodies: async (req: VlogExpireRequest) =>
                 b.ExpireBodies(toSnake(req)) as Promise<VlogExpireResult>,
+        };
+    }
+
+    /** @inheritdoc */
+    get embedding(): EmbeddingClient {
+        // The embedding service is node-wide: no EmbeddingBinding method
+        // takes a database, so calls are not scoped to the active one.
+        const b = wrapBindings(getBindings().main.EmbeddingBinding);
+        return {
+            embed: async (req: EmbedRequest) => b.Embed(toSnake(req)) as Promise<EmbedResponse>,
+            batchEmbed: async (req: BatchEmbedRequest) =>
+                b.BatchEmbed(toSnake(req)) as Promise<BatchEmbedResponse>,
+            listModels: async (provider?: string) =>
+                b.ListModels(provider ?? '') as Promise<ListEmbeddingModelsResponse>,
         };
     }
 

@@ -478,25 +478,6 @@ func (e *BackupDestinationError) Unwrap() error {
 
 // UnsupportedLocalBackendError is returned when NewLocalStorage is asked
 // for a backend type it does not recognize.
-// StoreBackendMismatchError refuses to open a node store when the data
-// directory already holds a node store of another backend: opening the
-// configured one would serve an empty store beside the one holding the data.
-// The way out is to set storage.backend to the backend the directory holds.
-type StoreBackendMismatchError struct {
-	// DataDir is the node's data directory.
-	DataDir string
-	// Found is the backend whose store the data directory holds.
-	Found database.BackendType
-	// Configured is the backend the node was asked to open.
-	Configured database.BackendType
-}
-
-func (e *StoreBackendMismatchError) Error() string {
-	return "data directory " + e.DataDir + " holds a " + string(e.Found) +
-		" node store but storage.backend selects " + string(e.Configured) +
-		"; set storage.backend to " + string(e.Found) + " to open it"
-}
-
 type UnsupportedLocalBackendError struct {
 	// Backend is the unrecognized backend type.
 	Backend database.BackendType
@@ -505,6 +486,29 @@ type UnsupportedLocalBackendError struct {
 // Error returns a human-readable description.
 func (e *UnsupportedLocalBackendError) Error() string {
 	return "lifecycle: unsupported local storage backend " + strconv.Quote(string(e.Backend))
+}
+
+// StoreBackendMismatchError is returned by CheckNodeStoreBackend (and so by
+// NewLocalStorage and a standalone node's boot) when the data directory
+// already holds a node store of another backend than the configured one.
+// Opening the configured backend would serve a fresh, empty store beside the
+// existing data, so the node refuses before it creates or opens anything:
+// no marker is written, nothing is migrated and nothing is deleted. The way
+// out is to set storage.backend to the backend the directory holds (Found).
+type StoreBackendMismatchError struct {
+	// DataDir is the node's data directory.
+	DataDir string
+	// Found is the backend whose node store the directory holds.
+	Found database.BackendType
+	// Configured is the backend storage.backend selects.
+	Configured database.BackendType
+}
+
+// Error returns a human-readable description naming storage.backend.
+func (e *StoreBackendMismatchError) Error() string {
+	return "lifecycle: data directory " + strconv.Quote(e.DataDir) + " holds a " + string(e.Found) +
+		" node store, but storage.backend is " + strconv.Quote(string(e.Configured)) +
+		"; set storage.backend to " + strconv.Quote(string(e.Found)) + " to serve it"
 }
 
 // LocalEngineError is returned when NewLocalEngine fails to construct the

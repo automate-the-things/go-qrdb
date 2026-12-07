@@ -600,6 +600,8 @@ never picks the node store.
 - Setting `cache_size` to `0` uses the PebbleDB default cache size.
 - Setting `max_open_files` to `0` uses the PebbleDB default file limit.
 - When `wal_dir` is empty, the WAL is stored in the default data directory. Placing the WAL on a separate disk can improve write throughput by isolating sequential WAL writes from random SSTable I/O. A standalone node with a `wal_dir` outside its Pebble store cannot take an at-rest encryption migration: the migration is refused before it starts (see `docs/barrier-seal/engineering.md`, "What a system-scope migration re-encrypts").
+- **`backend` selects the standalone node store, and nothing else does.** The first `databases[]` entry's `backend` no longer selects it: a file that named its store only there now opens `pebble` (or the `backend` set here). A `databases[]` entry naming `raft` is refused in standalone mode.
+- **A node refuses another backend's store.** Before it creates or opens anything, a standalone node checks its data directory's node store roots (`pebble/`, `file/`, `objstore-lsm/`, `objstore/`). When a non-empty root of another backend than `backend` holds a store, start fails with `StoreBackendMismatchError`, which names the directory, the backend found and the one configured; the store is left as it was. `memory` refuses over a persistent store too. The way out: set `storage.backend` to the backend the directory holds.
 
 ---
 
@@ -1108,7 +1110,7 @@ included: it never selects the node's store, which follows
 | Field        | Type   | Default | Required | Description                                          |
 |--------------|--------|---------|----------|-------------------------------------------------------|
 | `name`       | string | --      | yes      | Unique database name                                  |
-| `backend`    | string | --      | yes      | Storage backend: `memory`, `file`, `pebble`, `raft`, or `objstore` |
+| `backend`    | string | --      | yes      | Storage backend: `memory`, `file`, `pebble`, `raft`, or `objstore`. The database's own; it never selects the node store (that is `storage.backend`). `raft` is refused in standalone mode |
 | `mysql`      | bool   | `false` | no       | Enable the MySQL wire protocol for this database       |
 | `postgresql` | bool   | `false` | no       | Enable the PostgreSQL wire protocol for this database  |
 | `etcd`       | object | --      | no       | etcd v3 gRPC protocol configuration; see `DatabaseEtcdConfig` below |
