@@ -73,7 +73,10 @@ func writeObjstoreProviderConfig(t *testing.T, dir, provider, objstore string) s
 	t.Helper()
 	// Config.Load requires databases[].objstore.provider for an objstore
 	// backend, so the provider block sits under the database.
+	// storage.backend selects the standalone node store (row 923), so the
+	// node store is objstore too, as the default database is.
 	body := "seal:\n  enabled: false\nauth:\n  enabled: false\n" +
+		"storage:\n  backend: \"objstore\"\n" +
 		"databases:\n  - name: \"default\"\n    backend: \"objstore\"\n    objstore:\n" +
 		indentYAML(provider) + indentYAML(objstore)
 	path := filepath.Join(dir, "qrdb.yaml")
@@ -179,11 +182,12 @@ type standaloneBackendSwitchNode struct {
 }
 
 // writeStandaloneBackendConfig writes the standalone configuration naming
-// backend as the default database's; objstoreYAML is appended verbatim.
+// backend in storage.backend (the node store) and as the default database's;
+// objstoreYAML is appended verbatim.
 func writeStandaloneBackendConfig(t *testing.T, path, backend, objstoreYAML string) {
 	t.Helper()
-	body := fmt.Sprintf("seal:\n  enabled: true\n  strategy: passphrase\n"+
-		"databases:\n  - name: \"default\"\n    backend: %q\n%s", backend, objstoreYAML)
+	body := withStorageBackend(backend, fmt.Sprintf("seal:\n  enabled: true\n  strategy: passphrase\n"+
+		"databases:\n  - name: \"default\"\n    backend: %q\n%s", backend, objstoreYAML))
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)
 	}

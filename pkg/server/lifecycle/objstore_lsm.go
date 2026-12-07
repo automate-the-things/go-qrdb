@@ -21,6 +21,7 @@ import (
 
 	"github.com/cockroachdb/pebble/v2/objstorage/remote"
 
+	"github.com/jeremyhahn/go-qrdb/internal/nodestore"
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/objstore"
@@ -41,7 +42,7 @@ const objstoreLSMLocator remote.Locator = "qrdb"
 // objstoreLSMDir is the directory under the data dir holding the LSM store's
 // local Pebble state (WAL, MANIFEST, QRDB-CREATORID). It is distinct from the
 // pebble backend's "pebble" and the local provider's default "objstore".
-const objstoreLSMDir = "objstore-lsm"
+const objstoreLSMDir = nodestore.ObjstoreLSMDir
 
 // objstoreLSMCacheDir is the directory under the data dir holding the local
 // object cache (objstore.CachedRemote, OS-6 A interim): one file per fetched

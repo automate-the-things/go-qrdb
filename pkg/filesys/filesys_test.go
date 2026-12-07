@@ -18,6 +18,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -311,3 +312,50 @@ func TestDefault_TakesNoLockOfItsOwn(t *testing.T) {
 		t.Error("Default implements LockFS, want its locks taken by the one process-wide owner")
 	}
 }
+
+// TestDefault_CreateOverNonEmptyDirFails drives Create's replace loop into
+// the remove failure: the name is a directory with an entry in it, so the
+// exclusive create reports it exists and the remove that would clear it
+// fails. Create must return that remove error and no file.
+func TestDefault_CreateOverNonEmptyDirFails(t *testing.T) {
+	dir := t.TempDir()
+	name := filepath.Join(dir, "occupied")
+	if err := os.MkdirAll(filepath.Join(name, "child"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f, err := filesys.Default.Create(name)
+	if err == nil {
+		_ = f.Close()
+		t.Fatal("Create over a non-empty directory succeeded, want an error")
+	}
+	if f != nil {
+		t.Errorf("Create returned a file %v with error %v", f, err)
+	}
+	var perr *fs.PathError
+	if !errors.As(err, &perr) || perr.Op != "remove" {
+		t.Errorf("Create returned %v, want the remove failure", err)
+	}
+	if _, serr := os.Stat(filepath.Join(name, "child")); serr != nil {
+		t.Errorf("directory contents disturbed: %v", serr)
+	}
+}
+
+// TestSetDefaultForTest_SwapsAndRestores checks the seam installs the given
+// FS as Default and that the returned func puts the previous one back.
+func TestSetDefaultForTest_SwapsAndRestores(t *testing.T) {
+	prev := filesys.Default
+	var replacement filesys.FS = swapFS{prev}
+	restore := filesys.SetDefaultForTest(replacement)
+	if filesys.Default != replacement {
+		restore()
+		t.Fatal("SetDefaultForTest did not install the replacement")
+	}
+	restore()
+	if filesys.Default != prev {
+		t.Fatal("restore did not put the previous Default back")
+	}
+}
+
+// swapFS is a distinct FS value for the seam test; it forwards every call
+// to the real host filesystem.
+type swapFS struct{ filesys.FS }
