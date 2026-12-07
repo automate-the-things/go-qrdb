@@ -29,9 +29,62 @@ type pebbleIterator struct {
 	iter   *pebble.Iterator
 	closed atomic.Bool
 	err    error
+	// store is the store (or the admitted view of it) the iterator was
+	// opened on, nil when it has no seal check. An
+	// iterator opened before the barrier seals is invalid from the seal on,
+	// and sealed keeps the *SealedError it met for Error.
+	store  *PebbleStorage
+	sealed error
+}
+
+// usable reports whether the iterator may touch its Pebble iterator: it is
+// open, has no error, and its store's barrier admits reads. A refusal by the
+// barrier is kept, so the iterator stays invalid after an unseal.
+func (it *pebbleIterator) usable() bool {
+	if it.iter == nil || it.closed.Load() || it.err != nil || it.sealed != nil {
+		return false
+	}
+	if err := it.readable(); err != nil {
+		it.sealed = err
+		return false
+	}
+	return true
 }
 
 // buildIterOptions translates storage.IteratorOptions to pebble.IterOptions.
+// readable is the seal check of the store the iterator was opened on; an
+// iterator with no store admits every read.
+func (it *pebbleIterator) readable() error {
+	if it.store == nil {
+		return nil
+	}
+	return it.store.readable()
+}
+
+// sealedAfterCopy rechecks the seal after a key or value has been copied out
+// of the iterator: a copy that straddles the seal is wiped and the sealed
+// error returned, so the caller serves nothing read across it.
+func (it *pebbleIterator) sealedAfterCopy(vals ...[]byte) error {
+	if it.store == nil {
+		return nil
+	}
+	return it.store.sealedAfterRead(vals...)
+}
+
+// moved settles a move: a move that lands on an entry while the barrier
+// seals reports the seal instead, so whether the move found an entry (and
+// so whether a key lies in a range) is not revealed across the seal.
+func (it *pebbleIterator) moved(ok bool) bool {
+	if !ok {
+		return false
+	}
+	if err := it.sealedAfterCopy(); err != nil {
+		it.sealed = err
+		return false
+	}
+	return true
+}
+
 func buildIterOptions(opts *storage.IteratorOptions) *pebble.IterOptions {
 	iterOpts := &pebble.IterOptions{}
 	if opts == nil {
@@ -53,70 +106,70 @@ func buildIterOptions(opts *storage.IteratorOptions) *pebble.IterOptions {
 // newIterator creates a new iterator over the database.
 // Returns a sentinel (nil inner iterator) on error; the error is surfaced
 // via the Error() method.
-func newIterator(db *pebble.DB, opts *storage.IteratorOptions) storage.Iterator {
+func newIterator(db *pebble.DB, opts *storage.IteratorOptions, store *PebbleStorage) storage.Iterator {
 	iterOpts := buildIterOptions(opts)
 	iter, err := db.NewIter(iterOpts)
 	if err != nil {
 		return &pebbleIterator{err: err}
 	}
-	return &pebbleIterator{iter: iter}
+	return &pebbleIterator{iter: iter, store: store}
 }
 
 // newSnapshotIterator creates a new iterator over a snapshot.
-func newSnapshotIterator(snap *pebble.Snapshot, opts *storage.IteratorOptions) storage.Iterator {
+func newSnapshotIterator(snap *pebble.Snapshot, opts *storage.IteratorOptions, store *PebbleStorage) storage.Iterator {
 	iterOpts := buildIterOptions(opts)
 	iter, err := snap.NewIter(iterOpts)
 	if err != nil {
 		return &pebbleIterator{err: err}
 	}
-	return &pebbleIterator{iter: iter}
+	return &pebbleIterator{iter: iter, store: store}
 }
 
 // SeekToFirst positions the iterator at the first key.
 func (it *pebbleIterator) SeekToFirst() bool {
-	if it.iter == nil || it.closed.Load() || it.err != nil {
+	if !it.usable() {
 		return false
 	}
-	return it.iter.First()
+	return it.moved(it.iter.First())
 }
 
 // SeekToLast positions the iterator at the last key.
 func (it *pebbleIterator) SeekToLast() bool {
-	if it.iter == nil || it.closed.Load() || it.err != nil {
+	if !it.usable() {
 		return false
 	}
-	return it.iter.Last()
+	return it.moved(it.iter.Last())
 }
 
 // Seek positions the iterator at the first key >= target.
 func (it *pebbleIterator) Seek(target []byte) bool {
-	if it.iter == nil || it.closed.Load() || it.err != nil {
+	if !it.usable() {
 		return false
 	}
-	return it.iter.SeekGE(target)
+	return it.moved(it.iter.SeekGE(target))
 }
 
 // Next advances the iterator to the next key.
 func (it *pebbleIterator) Next() bool {
-	if it.iter == nil || it.closed.Load() || it.err != nil {
+	if !it.usable() {
 		return false
 	}
-	return it.iter.Next()
+	return it.moved(it.iter.Next())
 }
 
 // Prev moves the iterator to the previous key.
 func (it *pebbleIterator) Prev() bool {
-	if it.iter == nil || it.closed.Load() || it.err != nil {
+	if !it.usable() {
 		return false
 	}
-	return it.iter.Prev()
+	return it.moved(it.iter.Prev())
 }
 
 // Valid reports whether the iterator is positioned at a valid entry. It
 // reports false once an error has been recorded, so a loop over the
 // iterator ends and the caller's Error check reports the failure.
 func (it *pebbleIterator) Valid() bool {
-	if it.iter == nil || it.closed.Load() || it.err != nil {
+	if !it.usable() {
 		return false
 	}
 	return it.iter.Valid()
@@ -131,6 +184,11 @@ func (it *pebbleIterator) Key() []byte {
 	k := it.iter.Key()
 	out := make([]byte, len(k))
 	copy(out, k)
+	// A key read across the seal is wiped, not served.
+	if err := it.sealedAfterCopy(out); err != nil {
+		it.sealed = err
+		return nil
+	}
 	return out
 }
 
@@ -151,12 +209,25 @@ func (it *pebbleIterator) Value() []byte {
 	}
 	out := make([]byte, len(v))
 	copy(out, v)
+	// A value read across the seal is wiped, not served.
+	if err := it.sealedAfterCopy(out); err != nil {
+		it.sealed = err
+		return nil
+	}
 	return out
 }
 
 // Error returns any accumulated error encountered during iteration, or the
 // error that prevented iterator creation.
 func (it *pebbleIterator) Error() error {
+	if it.sealed == nil && it.iter != nil && !it.closed.Load() {
+		if err := it.readable(); err != nil {
+			it.sealed = err
+		}
+	}
+	if it.sealed != nil {
+		return it.sealed
+	}
 	if it.err != nil {
 		return &storage.IteratorError{Err: it.err}
 	}

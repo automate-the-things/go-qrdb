@@ -307,6 +307,9 @@ func registerAdminGrants() {
 		// Cross-scope tenant management — only effective for system-tenant Admin.
 		TenantsListCross, TenantsCreateCross, TenantsApprove,
 		TenantsReadCross, TenantsDeleteCross, TenantsUpdateCross,
+		// Cross-scope read of another tenant's roles and users (#1768) —
+		// read and list only, like the tenants:*:cross reads above.
+		RolesReadCross, RolesListCross, UsersReadCross, UsersListCross,
 		// Tenant provisioning — creating a tenant and setting its plan (quotas,
 		// entitlements, isolation tier). Platform-operator operations,
 		// ScopeCross (tenant_provisioning_scope.go): only effective for

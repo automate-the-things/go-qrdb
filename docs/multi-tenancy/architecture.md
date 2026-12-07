@@ -767,7 +767,19 @@ committed meanwhile is kept rather than refused.
   administration of another tenant's registry entry (read, delete, rename)
   goes through `tenants:read:cross`, `tenants:delete:cross` and
   `tenants:update:cross` (`pkg/permission/cross_scope.go`), which
-  `AuthMiddleware.AuthorizeTenantTarget` checks.
+  `AuthMiddleware.AuthorizeTenantTarget` checks. A read-only view of another
+  tenant's roles and users goes through `roles:read:cross`,
+  `roles:list:cross`, `users:read:cross` and `users:list:cross` (#1768), which
+  `AuthMiddleware.AuthorizeCrossTenantRead` checks against the `system`
+  tenant before it retargets the request to the named tenant. Only the system
+  admin holds them, and they reach only a tenant whose effective isolation
+  policy is `operator-access`. A strict tenant (strict is the default on
+  every FIPS node) is never readable from outside: the read is refused with
+  `CrossTenantIsolationError`, as it is when the policy cannot be resolved.
+  Every cross read, admitted or refused, is recorded in the platform trail
+  with the principal and the target tenant, and an admitted read whose record
+  cannot be written is refused. There is no cross-tenant create, update or
+  delete of a role or user.
 - **The home store, for every isolated tenant, in both modes.** Every
   `barrier`, `volume` and `raft` tenant has a home store, whatever its
   isolation policy: the policy decides what an operator may do, never where a
@@ -1421,8 +1433,12 @@ authorization does not consult the effective policy.
 - **Role bindings name the holder's own tenant only.** The system-tenant
   exception in `user.NormalizeRoleBindings` would be removed.
 - **The platform plane** stays the `ScopeCross` permissions, which act on
-  system-tenant records only (registry, placement, pools, membership, node
-  barriers, the platform audit trail) and are unaffected by the policy.
+  system-tenant records (registry, placement, pools, membership, node
+  barriers, the platform audit trail) and are unaffected by the policy. The
+  one exception is the system admin's read-only `roles:read:cross`,
+  `roles:list:cross`, `users:read:cross` and `users:list:cross` (#1768),
+  which reach an `operator-access` tenant's roles and users and never a
+  strict tenant's (strict is the default on every FIPS node).
 - **Tenant data is never reachable from outside the tenant**, under either
   policy, and a strict tenant's CA key and records stay in its home store.
 - **A platform seal of a tenant** (cluster-wide sealing) is a platform-plane

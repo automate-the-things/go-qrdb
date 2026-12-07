@@ -116,11 +116,19 @@ func resolveStrictSeparation(fipsMode, configured bool) bool {
 // caller that intends to enforce authorization fails loudly rather than
 // silently admitting every request.
 func BuildAuthorizer(cfg AuthorizerConfig) (auth.Authorizer, error) {
+	authz, _, err := buildAuthorizer(cfg)
+	return authz, err
+}
+
+// buildAuthorizer is BuildAuthorizer that also returns the RBAC authorizer
+// it built, nil when the embedder supplied the authorizer: a tenant's
+// teardown invalidates its decision cache.
+func buildAuthorizer(cfg AuthorizerConfig) (auth.Authorizer, *rbac.RBACAuthorizer, error) {
 	if cfg.Authorizer != nil {
-		return cfg.Authorizer, nil
+		return cfg.Authorizer, nil, nil
 	}
 	if cfg.RoleService == nil {
-		return nil, &MissingServiceError{Service: "role"}
+		return nil, nil, &MissingServiceError{Service: "role"}
 	}
 
 	rbacOpts := []rbac.Option{rbac.WithStrictSeparation(cfg.StrictSeparation)}
@@ -129,7 +137,8 @@ func BuildAuthorizer(cfg AuthorizerConfig) (auth.Authorizer, error) {
 	}
 	rbacAuthz := rbac.New(cfg.RoleService, rbacOpts...)
 
-	return DecorateABAC(rbacAuthz, cfg.ABACEnabled, cfg.ABACPolicyDir, cfg.ABACPolicies)
+	authz, err := DecorateABAC(rbacAuthz, cfg.ABACEnabled, cfg.ABACPolicyDir, cfg.ABACPolicies)
+	return authz, rbacAuthz, err
 }
 
 // DecorateABAC wraps inner with the ABAC policy decorator (abac.Decorate)
@@ -464,7 +473,7 @@ func BuildAuthMiddleware(cfg AuthMiddlewareConfig) (*middleware.AuthMiddleware, 
 		return nil, &MissingServiceError{Service: "user"}
 	}
 
-	authorizer, err := BuildAuthorizer(AuthorizerConfig{
+	authorizer, rbacAuthz, err := buildAuthorizer(AuthorizerConfig{
 		Authorizer:          cfg.Authorizer,
 		RoleService:         cfg.RoleService,
 		RoleServiceFallback: cfg.RoleServiceFallback,
@@ -566,8 +575,21 @@ func BuildAuthMiddleware(cfg AuthMiddlewareConfig) (*middleware.AuthMiddleware, 
 		opts = append(opts, middleware.WithFirstAdminPins(cfg.FirstAdminPins))
 	}
 	if cfg.TenantStatusReader != nil {
-		opts = append(opts, middleware.WithTenantStatusReader(
-			middleware.NewTenantStatusCache(cfg.TenantStatusReader, middleware.TenantStatusTTL)))
+		status := middleware.NewTenantStatusCache(cfg.TenantStatusReader, middleware.TenantStatusTTL)
+		opts = append(opts, middleware.WithTenantStatusReader(status))
+		// The tenant service this gate reads revokes through it: a deleted
+		// tenant's credentials are refused at once (go-qrdb#1788).
+		var decisions any
+		if rbacAuthz != nil {
+			decisions = rbacAuthz
+		}
+		wireCredentialTeardown(cfg.TenantStatusReader, status, decisions)
+		// A cross-tenant read reaches only an operator-access tenant, decided
+		// against the tenant servicer itself (uncached); without it every
+		// cross read is refused.
+		if r, ok := cfg.TenantStatusReader.(middleware.IsolationPolicyReader); ok {
+			opts = append(opts, middleware.WithIsolationPolicyReader(r))
+		}
 	}
 	if cfg.UserServiceFallback != nil {
 		opts = append(opts, middleware.WithUserServiceFallback(cfg.UserServiceFallback))

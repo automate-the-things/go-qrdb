@@ -188,6 +188,12 @@ func restoreLogs(r storage.Reader) (map[LogID]logState, error) {
 		// Cloned for the same reason Restore captures its key: the slice
 		// Key() returns is not the caller's past the next iterator call.
 		key := bytes.Clone(it.Key())
+		// A seal landing between Valid and the copy leaves Key nil with
+		// the seal on Error: that is a read failure, not a corrupt table.
+		if err := it.Error(); err != nil {
+			_ = it.Close()
+			return nil, &TableReadError{Err: err}
+		}
 		id, prefix, parsed := parseLogPrefix(key)
 		if !parsed {
 			_ = it.Close()
@@ -1136,6 +1142,38 @@ func (c *Chain) AppendAudit(w Writer, tenantID string, encode Encoder) (seq uint
 	defer c.mu.Unlock()
 
 	return c.appendEvent(w, tenantID, encode, true)
+}
+
+// AppendAuditOnce appends one audit event to tenantID's audit instance
+// unless the instance already records once-marker key, and records the
+// marker in the same batch as the event. The check reads the records this
+// Update has staged before r, so two commands carrying the same key apply
+// once whether they commit in one Update call or in two: the state machine,
+// not the proposer, decides (go-qrdb#1783). appended is false, with seq 0,
+// when the marker was already recorded.
+func (c *Chain) AppendAuditOnce(r storage.Reader, w Writer, tenantID, key string, encode Encoder) (seq uint64, appended bool, err error) {
+	if err := ValidateTenantID(tenantID); err != nil {
+		return 0, false, err
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	mk := onceKey(AuditLogID(tenantID), key)
+	have, err := c.stagedGet(r)(mk)
+	if err != nil {
+		return 0, false, &TableReadError{Err: err}
+	}
+	if len(have) > 0 {
+		return 0, false, nil
+	}
+	if seq, err = c.appendEvent(w, tenantID, encode, true); err != nil {
+		return 0, false, err
+	}
+	if err := c.staging(w).Set(mk, []byte{1}); err != nil {
+		return 0, false, &TableWriteError{Err: err}
+	}
+	return seq, true, nil
 }
 
 // appendEvent appends one event to tenantID's linear chain and, when the

@@ -37,7 +37,7 @@ import (
 
 const (
 	// keyPrefixPrimary is the prefix for role primary records keyed by ID.
-	keyPrefixPrimary = "__sys:roles/id/"
+	keyPrefixPrimary = tenant.RoleRecordPrefix
 
 	// keyPrefixTenant is the prefix for the tenant-to-role index.
 	keyPrefixTenant = "__sys:roles/tenant/"

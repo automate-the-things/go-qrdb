@@ -30,8 +30,9 @@ round, and removing `needs-owner` restarts the review.
   U. `unlabeled`: the trigger takes it; its run is alone in its run-id
      group; the removal of `needs-owner` runs the codex job under the
      required name and its guard as a fresh request (a review starts), a
-     fork head's scope and gate run; any other removal starts no job and
-     no skipped job carries the required name; on a head Codex already
+     fork head's scope and gate run; any other removal (v5.15.2, go-xkms
+     #2518) runs the required check as a gate alone, no review round; on
+     a head Codex already
      approved, the guard ends skip=reviewed (no new round) and the gate
      passes.
 
@@ -71,7 +72,7 @@ REPO = "o/r"
 GATE = "Require a Codex approval of the head, or a no-review change"
 GUARD = "Check the container, the request, the head and any standing verdict"
 CODE_STEP = "Does the change touch code, and is it a SPEC row PR?"
-QUEUE_STEP = "Require a Codex approval of the queued PR's head"
+QUEUE_STEP = "Require an allowlisted approval of the queued PR's head"
 REQUIRED = "Code Review (codex)"
 UNL = "(github.event.action != 'unlabeled' || github.event.label.name == 'needs-owner')"
 READER = re.compile(r"\n( *)# v5\.14\.7 \(ruling 443\): THE CONFIG-ONLY READER,.*?\n\1# End of the config-only reader\.\n", re.S)
@@ -639,26 +640,36 @@ def section_u(src, v, ev):
         for fork in (False, True):
             for server in (v.GH, v.GITEA):
                 ran, folded, did, names = outcome(label, ready, fork=fork, server=server)
-                idle = not any(ran[j] for j in ("supersede", "scope", "review", "review-opencode", "gate", "queue"))
-                check(idle and REQUIRED not in names.values(),
-                      f"U4 {label} removed ({'fork' if fork else 'same repository'}, {'GitHub' if server == v.GH else 'Gitea'}): "
-                      f"no job runs and no skipped job is named {REQUIRED} ({ran}, {names})")
+                # v5.15.2 (go-xkms PR #2518, Codex round 4 P1): every removal keeps the
+                # required check as an API-only gate; only needs-owner
+                # starts a review round.
+                where = f"{label} removed ({'fork' if fork else 'same repository'}, {'GitHub' if server == v.GH else 'Gitea'})"
+                if server == v.GH and not fork:
+                    check(ran["review"] and did and names["review"] == REQUIRED and folded["gate"] and not folded["review"]
+                          and not ran["scope"] and not ran["gate"],
+                          f"U4 {where}: the codex job runs as {REQUIRED} with the gate steps only, no guard or review ({ran}, {folded})")
+                else:
+                    check(ran["scope"] and ran["gate"] and not ran["review"] and names["gate"] == REQUIRED,
+                          f"U4 {where}: scope and the gate run as {REQUIRED}, no review ({ran}, {names})")
 
     # U5: the guard reads the removal as a fresh request on the live head.
     guard = run_script(step(job(src, "review"), GUARD))
-    lab = once(r'\n(case "\$\{EVENT_ACTION\}:\$\{EVENT_LABEL\}" in\n.*?\nesac\n)', guard, "the guard's label case")
+    lab = once(r'\n(case "\$\{EVENT_ACTION\}:\$\{EVENT_LABEL\}" in\n  labeled:code-review\|.*?\nesac\n)', guard, "the guard's label case")
     again = once(r'\n(again=""\ncase "\$\{agent\}:\$\{EVENT_ACTION\}:\$\{EVENT_LABEL\}" in\n.*?\nesac\n)', guard, "the guard's reuse case")
+    # v5.18.0: the event case after the carry; only ready_for_review and the code-review label go on to a round.
+    ready = once(r'\n(case "\$\{EVENT_ACTION\}:\$\{EVENT_LABEL\}" in\n  ready_for_review:\*\|.*?\nesac\n)', guard, "the guard's v5.18.0 event case")
     stubs = ("set -euo pipefail\ndie() { echo \"die: $*\"; exit 9; }\nowner_hold() { :; }\n"
              "reusable() { echo ok; }\nagent=codex\nlabels='[]'\n")
     for mine, want in (('[{"state": "APPROVED", "id": 1}]', "reviewed"), ("[]", None)):
-        rc, out, _, o = run_fake(stubs + "mine=" + shlex.quote(mine) + "\n" + lab + again + "echo REVIEWS\n", [],
+        rc, out, _, o = run_fake(stubs + "mine=" + shlex.quote(mine) + "\n" + lab + again + ready + "echo REVIEWS\n", [],
                                  {"EVENT_ACTION": "unlabeled", "EVENT_LABEL": "needs-owner", "EVENT_SHA": HEAD, "REVIEWER": REVIEWER})
         if want:
             check(rc == 0 and o.get("skip") == "reviewed" and "REVIEWS" not in out,
                   f"U5 needs-owner removed on a head Codex approved: the guard ends skip=reviewed, no new round ({rc}, {o})")
         else:
-            check(rc == 0 and "skip" not in o and "REVIEWS" in out,
-                  f"U5 needs-owner removed on an unreviewed head: the guard goes on to review it ({rc}, {o}, {tail(out, -200)})")
+            # v5.18.0 (owner order 12-06): a label removal starts no round.
+            check(rc == 0 and o.get("skip") == "not-ready" and "REVIEWS" not in out,
+                  f"U5 needs-owner removed on an unreviewed head: no round, skip=not-ready (v5.18.0) ({rc}, {o}, {tail(out, -200)})")
     # And the gate passes on that standing approval (no config-only, the review step ended skip=reviewed).
     env = env_of(src)
     genv = dict(env, REVIEWER=REVIEWER, EVENT_SHA=HEAD, BASE_SHA=BASE, BASE_REF="main", GITHUB_RUN_ID="77",
