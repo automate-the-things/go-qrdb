@@ -869,6 +869,12 @@ func (a *RBACAuthorizer) Invalidate(tenantID, subject string) {
 }
 
 // InvalidateAll clears all cached permission entries.
+// InvalidateTenant drops every cached decision of tenantID's subjects. A
+// tenant's teardown calls it (go-qrdb#1788).
+func (a *RBACAuthorizer) InvalidateTenant(tenantID string) {
+	a.cache.invalidateTenant(tenantID)
+}
+
 func (a *RBACAuthorizer) InvalidateAll() {
 	a.cache.invalidateAll()
 }
