@@ -7,38 +7,38 @@ import (
 	"testing"
 
 	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/node"
 )
 
 // An embedder composes a tenant service with the tenant-undo feature from
-// sdk/go names alone: a created tenant is undone, and its ID is created again
-// once the one serving node on the roster has acknowledged the cleanup.
+// sdk/go names alone, over the barrier registry of an embedded node: a
+// created tenant is undone, and its ID is created again once the one serving
+// node on the roster has acknowledged the cleanup.
 func TestTenantUndo_ComposedFromSDKNames(t *testing.T) {
 	ctx := context.Background()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 
-	strategy, err := sdk.NewSoftwareStrategy(ctx, []byte("embedder-test-passphrase"))
+	cfg := sdk.DefaultDaemonConfig()
+	cfg.Raft.DataDir = t.TempDir()
+	cfg.Storage.Backend = "memory"
+	cfg.Databases = []sdk.DaemonDatabaseConfig{{Name: "default", Backend: "memory"}}
+	cfg.Protocols.REST, cfg.Protocols.GRPC, cfg.Protocols.QUIC = false, false, false
+	cfg.Protocols.Unix, cfg.Protocols.MCP = false, false
+	cfg.Seal.Enabled = true
+	cfg.Seal.Strategy = "none"
+	cfg.Storage.VolumePools = []sdk.DaemonVolumePoolConfig{{Name: "default", Path: t.TempDir()}}
+	n, err := node.NewStandaloneNode(ctx, cfg, nil)
 	if err != nil {
-		t.Fatalf("NewSoftwareStrategy: %v", err)
+		t.Fatalf("NewStandaloneNode: %v", err)
 	}
-	system, err := sdk.NewStorageBarrier(logger, sdk.NewMemoryBackend(),
-		sdk.BarrierConfig{RootKeyPath: "system/root-key"}, strategy)
-	if err != nil {
-		t.Fatalf("NewStorageBarrier: %v", err)
-	}
-	if err := system.Initialize(ctx, sdk.Credentials{}); err != nil {
-		t.Fatalf("Initialize: %v", err)
-	}
-	registry, err := sdk.NewBarrierRegistry(logger, system)
-	if err != nil {
-		t.Fatalf("NewBarrierRegistry: %v", err)
-	}
+	t.Cleanup(func() { _ = n.Close() })
 
-	const node = "node-a"
+	const nodeID = "node-a"
 	var roster sdk.TenantUndoCleanupRoster = func(context.Context) ([]string, error) {
-		return []string{node}, nil
+		return []string{nodeID}, nil
 	}
-	svc, err := sdk.NewServiceTenantService(sdk.NewMemoryBackend(), registry, logger,
-		sdk.WithTenantNodeID(node),
+	svc, err := sdk.NewServiceTenantService(sdk.NewMemoryBackend(), n.BarrierRegistry(), logger,
+		sdk.WithTenantNodeID(nodeID),
 		sdk.WithTenantUndoGate(func() error { return nil }),
 		sdk.WithTenantUndoCleanupRoster(roster),
 	)
