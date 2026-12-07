@@ -23,7 +23,7 @@ func TestLocalUnitProvider_RestoreTargetFaults(t *testing.T) {
 	if err := p.RestoreUnit(ctx, acme, []byte{0x05}); err == nil {
 		t.Fatal("RestoreUnit took malformed unit parts")
 	}
-	if err := p.RestoreUnit(ctx, acme, encodeUnitParts(nil, nil, nil)); !errors.Is(err, errCaptureFault) {
+	if err := p.RestoreUnit(ctx, acme, encodeUnitParts(nil, nil, nil, nil)); !errors.Is(err, errCaptureFault) {
 		t.Fatalf("RestoreUnit = %v, want the sources fault", err)
 	}
 	if err := p.CheckRestoreTargets(ctx, []BackupUnit{acme}, false); !errors.Is(err, errCaptureFault) {
@@ -36,11 +36,11 @@ func TestLocalUnitProvider_RestoreTargetFaults(t *testing.T) {
 	shared.Unit.SharedStore = true
 	p = NewLocalUnitProvider(openFence(), fixedSources(shared), "")
 	var notEmpty *RestoreTargetNotEmptyError
-	if err := p.RestoreUnit(ctx, acme, encodeUnitParts(nil, nil, nil)); !errors.As(err, &notEmpty) {
+	if err := p.RestoreUnit(ctx, acme, encodeUnitParts(nil, nil, nil, nil)); !errors.As(err, &notEmpty) {
 		t.Fatalf("RestoreUnit across store kinds = %v, want *RestoreTargetNotEmptyError", err)
 	}
 	var nf *BackupUnitNotFoundError
-	if err := p.RestoreUnit(ctx, BackupUnit{Kind: BackupUnitSystem}, encodeUnitParts(nil, nil, nil)); !errors.As(err, &nf) {
+	if err := p.RestoreUnit(ctx, BackupUnit{Kind: BackupUnitSystem}, encodeUnitParts(nil, nil, nil, nil)); !errors.As(err, &nf) {
 		t.Fatalf("RestoreUnit of a unit the sources lack = %v, want *BackupUnitNotFoundError", err)
 	}
 

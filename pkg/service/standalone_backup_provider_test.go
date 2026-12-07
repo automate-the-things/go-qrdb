@@ -807,7 +807,7 @@ func TestStandaloneBackup_ShardUnitEmptyIsExistence(t *testing.T) {
 	if err := existing.CheckRestoreTargets(ctx, acme, false); !errors.As(err, &notEmpty) {
 		t.Fatalf("CheckRestoreTargets on an existing tenant with an empty shard = %v, want *RestoreTargetNotEmptyError", err)
 	}
-	if err := existing.RestoreUnit(ctx, acme[0], encodeUnitParts(nil, []byte("snap"), nil)); !errors.As(err, &notEmpty) {
+	if err := existing.RestoreUnit(ctx, acme[0], encodeUnitParts(nil, []byte("snap"), nil, nil)); !errors.As(err, &notEmpty) {
 		t.Fatalf("RestoreUnit on an existing tenant = %v, want *RestoreTargetNotEmptyError", err)
 	}
 
@@ -816,7 +816,7 @@ func TestStandaloneBackup_ShardUnitEmptyIsExistence(t *testing.T) {
 	if err := fresh.CheckRestoreTargets(ctx, acme, false); err != nil {
 		t.Fatalf("CheckRestoreTargets on an absent tenant: %v", err)
 	}
-	if err := fresh.RestoreUnit(ctx, acme[0], encodeUnitParts(nil, []byte("snap"), nil)); err != nil {
+	if err := fresh.RestoreUnit(ctx, acme[0], encodeUnitParts(nil, []byte("snap"), nil, nil)); err != nil {
 		t.Fatalf("RestoreUnit creating the tenant: %v", err)
 	}
 	if got := string(shards["acme"].data); got != "snap" {
@@ -942,7 +942,7 @@ func TestStandaloneBackup_CreatedTenantDiscardedWhenFenceFails(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dumpUnit: %v", err)
 	}
-	data := encodeUnitParts(storePart, nil, nil)
+	data := encodeUnitParts(storePart, nil, nil, nil)
 	unit := BackupUnit{Kind: BackupUnitTenant, TenantID: "acme"}
 
 	if err := provider.RestoreUnit(ctx, unit, data); !errors.Is(err, acquireErr) {
@@ -1217,7 +1217,7 @@ func TestStandaloneBackup_CaptureListsNoTenantBeforeItsRecord(t *testing.T) {
 	if len(c.out.Units) != 1 {
 		t.Fatalf("concurrent Capture units = %d, want 1", len(c.out.Units))
 	}
-	_, _, record, err := decodeUnitParts(c.out.Units[0].Data)
+	_, _, record, _, err := decodeUnitParts(c.out.Units[0].Data)
 	if err != nil {
 		t.Fatalf("decodeUnitParts: %v", err)
 	}
