@@ -30,6 +30,8 @@ export interface ActionItem {
   readonly view: AdminView;
   /** The sheet to open on that page, if any. */
   readonly sheet?: string;
+  /** The list filter to select on that page (its ?filter=), if any. */
+  readonly filter?: string;
 }
 
 /** Everything Home shows; each part is null when the node does not answer it. */
@@ -76,10 +78,10 @@ const maxUserPages = 1000;
  * Reads every page of the user list: a pending account past the first page
  * must still reach Home's action list.
  */
-export async function listAllUsers(client: Client): Promise<User[]> {
+export async function listAllUsers(client: Client, tenantId = ""): Promise<User[]> {
   const out: User[] = [];
   for (let page = 1; page <= maxUserPages; page++) {
-    const resp = await client.users.list({ page });
+    const resp = await client.users.list({ page, ...(tenantId !== "" ? { tenantId } : {}) });
     out.push(...(resp.users ?? []));
     if (!resp.hasMore || (resp.users ?? []).length === 0) break;
   }
@@ -164,6 +166,7 @@ export function actionItems(d: HomeData): ActionItem[] {
         .map((u) => u.username)
         .join(", "),
       view: "users",
+      filter: "pending",
     });
   }
   if (d.failedBackups !== null && d.failedBackups.length > 0) {

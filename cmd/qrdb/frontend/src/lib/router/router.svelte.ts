@@ -18,6 +18,7 @@ import {
   navigateToCreateDatabase,
   navigateToDatabase,
   selectDbTool,
+  type AdminView,
   type NavContext,
 } from "../../stores/navigation.svelte.ts";
 import { formatRoute, parseRoute, type Route } from "./routes.ts";
@@ -35,6 +36,22 @@ export function closeSheet(): void {
   routerStore.sheet = "";
 }
 
+/**
+ * The list filter of an admin page (?filter=<value>), and the page it
+ * belongs to: the filter is part of that page's URL only, so it never
+ * follows a navigation to another page ("" when none).
+ */
+export const routerFilter: { view: AdminView | ""; value: string } = $state({
+  view: "",
+  value: "",
+});
+
+/** Sets the list filter of an admin page; "" clears it. */
+export function setFilter(view: AdminView, value: string): void {
+  routerFilter.view = view;
+  routerFilter.value = value;
+}
+
 /** The route of a navigation state, or null when it has none (no server). */
 export function routeOf(
   ctx: NavContext,
@@ -44,12 +61,22 @@ export function routeOf(
   switch (ctx.type) {
     case "none":
       return null;
-    case "server-admin":
-      return { kind: "admin", view: ctx.view, sheet };
+    case "server-admin": {
+      const filter = routerFilter.view === ctx.view ? routerFilter.value : "";
+      return filter !== ""
+        ? { kind: "admin", view: ctx.view, filter, sheet }
+        : { kind: "admin", view: ctx.view, sheet };
+    }
     case "create-database":
       return { kind: "create-database", sheet };
     case "database":
-      return { kind: "database", db: ctx.dbName, tool: ctx.tool, tenant: tenantOf(ctx.dbName), sheet };
+      return {
+        kind: "database",
+        db: ctx.dbName,
+        tool: ctx.tool,
+        tenant: tenantOf(ctx.dbName),
+        sheet,
+      };
   }
 }
 
@@ -60,6 +87,7 @@ export function applyRoute(route: Route, profileId: string): void {
   const ctx = navStore.context;
   switch (route.kind) {
     case "admin":
+      setFilter(route.view, route.filter ?? "");
       if (ctx.type !== "server-admin" || ctx.profileId !== profileId || ctx.view !== route.view) {
         navigateToAdmin(profileId, route.view);
       }
