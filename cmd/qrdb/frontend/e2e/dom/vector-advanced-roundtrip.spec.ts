@@ -31,7 +31,9 @@ function captureVectorBase(page: Page): () => VectorBase {
   page.on("request", (req: Request) => {
     const url = req.url();
     const at = url.indexOf("/vector/");
-    if (at < 0 || captured) return;
+    // Only API calls: the dev server also serves src/components/vector/*.
+    const api = req.resourceType() === "fetch" || req.resourceType() === "xhr";
+    if (at < 0 || captured || !api) return;
     const headers: Record<string, string> = {};
     for (const [k, v] of Object.entries(req.headers())) {
       const key = k.toLowerCase();
@@ -118,8 +120,8 @@ test("advanced vector operations round-trip through VectorView against the live 
     .getByRole("button", { name: /Create Namespace|New Namespace/i })
     .first()
     .click();
-  const modal = page.locator(".modal");
-  await expect(modal.getByRole("heading", { name: "Create Namespace" })).toBeVisible({
+  const modal = page.getByRole("dialog", { name: "Create namespace" });
+  await expect(modal.getByRole("heading", { name: "Create namespace" })).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
   await modal.locator("input[placeholder='Namespace name']").fill("docs");
@@ -129,8 +131,8 @@ test("advanced vector operations round-trip through VectorView against the live 
     timeout: LOAD_TIMEOUT,
   });
 
-  await page.locator("select").first().selectOption("docs");
-  await expect(page.locator("select").first()).toHaveValue("docs", { timeout: LOAD_TIMEOUT });
+  await page.getByTestId("vector-namespace-select").selectOption("docs");
+  await expect(page.getByTestId("vector-namespace-select")).toHaveValue("docs", { timeout: LOAD_TIMEOUT });
 
   // --- batchUpsert: three vectors through the Batch upsert panel. --------
   await page.getByRole("button", { name: "Batch upsert" }).click();
@@ -165,24 +167,18 @@ test("advanced vector operations round-trip through VectorView against the live 
     index_type: string;
   };
   expect(info).toMatchObject({ dimension: 4, vector_count: 3, distance_metric: "COSINE", index_type: "HNSW" });
-  const statCard = (label: string) =>
-    page
-      .locator(".surface-panel")
-      .filter({ has: page.getByText(label, { exact: true }) })
-      .locator("span.font-mono")
-      .first();
-  await expect(statCard("Vectors")).toHaveText(String(info.vector_count), { timeout: LOAD_TIMEOUT });
-  await expect(statCard("Dimensions")).toHaveText(String(info.dimension));
-  await expect(statCard("Distance Metric")).toHaveText(/^cosine$/i);
-  await expect(statCard("Index Type")).toHaveText(info.index_type);
-  const dimCells = page.locator("table tbody tr");
+  await expect(page.getByTestId("vector-info-count")).toHaveText(String(info.vector_count), { timeout: LOAD_TIMEOUT });
+  await expect(page.getByTestId("vector-info-dimension")).toHaveText(String(info.dimension));
+  await expect(page.getByTestId("vector-info-metric")).toHaveText(/^cosine$/i);
+  await expect(page.getByTestId("vector-info-index")).toHaveText(info.index_type);
+  const table = page.getByTestId("vector-table");
+  const dimCells = table.locator("tbody tr");
   await expect(dimCells).toHaveCount(3, { timeout: LOAD_TIMEOUT });
   for (const row of await dimCells.all()) {
     await expect(row.locator("td").filter({ hasText: new RegExp(`^\\s*${info.dimension}\\s*$`) })).toHaveCount(1);
   }
 
-  // --- getVector: open vector 12; the detail panel loads it by id. -------
-  const table = page.locator("table");
+  // --- getVector: open vector 12; the detail sheet loads it by id. -------
   await expect(table.getByText("13", { exact: true }).first()).toBeVisible({ timeout: LOAD_TIMEOUT });
   await table.getByText("12", { exact: true }).first().click();
   await expect(page.getByTestId("vector-detail")).toBeVisible({ timeout: LOAD_TIMEOUT });
@@ -207,13 +203,13 @@ test("advanced vector operations round-trip through VectorView against the live 
   await expect(page.getByTestId("vector-detail")).toBeHidden({ timeout: LOAD_TIMEOUT });
 
   // --- hybridSearch: vector similarity plus the metadata match. ----------
-  await page.getByRole("tab", { name: "Search" }).click();
+  await page.getByRole("tab", { name: "Search", exact: true }).click();
   const hybrid = page.getByTestId("hybrid-search-card");
-  await hybrid.getByLabel("Hybrid vector", { exact: true }).fill("0, 1, 0, 0");
-  await hybrid.getByLabel("Hybrid metadata filter").fill('{"ownerTeam": "core"}');
-  await hybrid.getByLabel("Hybrid k", { exact: true }).fill("3");
+  await hybrid.getByTestId("hybrid-vector").fill("0, 1, 0, 0");
+  await hybrid.getByTestId("hybrid-filter").fill('{"ownerTeam": "core"}');
+  await hybrid.getByTestId("hybrid-k").fill("3");
   await hybrid.getByRole("button", { name: "Hybrid search" }).click();
-  await expect(page.locator("table").getByText("12", { exact: true }).first()).toBeVisible({
+  await expect(page.getByTestId("vector-search-results").getByText("12", { exact: true }).first()).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
   const hybridResp = await request.post(`${vb.base}/vector/search/hybrid`, {
@@ -231,23 +227,14 @@ test("advanced vector operations round-trip through VectorView against the live 
   expect(hybridBody).toContain("12");
 
   // --- batchDeleteVectors: select 11 and 13 and delete them. -------------
-  await page.getByRole("tab", { name: "Browse" }).click();
-  const rows = page.locator("table tbody tr");
+  await page.getByRole("tab", { name: "Browse", exact: true }).click();
   for (const id of ["11", "13"]) {
-    await rows
-      .filter({ has: page.getByText(id, { exact: true }) })
-      .first()
-      .locator("input[type='checkbox']")
-      .check();
+    await page.getByTestId("vector-table").getByRole("checkbox", { name: `Select ${id}`, exact: true }).check();
   }
-  // The table's own Delete button carries the selection count badge; the
-  // red icon beside the namespace selector deletes the whole namespace.
-  const deleteSelected = page.locator("button.btn-error", { hasText: "Delete" }).filter({
-    has: page.locator(".badge"),
-  });
-  await expect(deleteSelected).toContainText("2");
+  const deleteSelected = page.getByTestId("vector-selection").getByRole("button", { name: "Delete 2 selected" });
+  await expect(deleteSelected).toBeVisible();
   await deleteSelected.click();
-  await page.locator(".modal").getByRole("button", { name: "Delete", exact: true }).click();
+  await page.getByTestId("vector-bulk-delete-confirm-confirm").click();
   await expectToast(page, "Deleted 2 vectors");
 
   for (const id of ["11", "13"]) {

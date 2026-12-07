@@ -76,7 +76,7 @@ const maxUserPages = 1000;
  * Reads every page of the user list: a pending account past the first page
  * must still reach Home's action list.
  */
-async function listAllUsers(client: Client): Promise<User[]> {
+export async function listAllUsers(client: Client): Promise<User[]> {
   const out: User[] = [];
   for (let page = 1; page <= maxUserPages; page++) {
     const resp = await client.users.list({ page });
