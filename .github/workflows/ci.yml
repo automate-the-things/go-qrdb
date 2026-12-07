@@ -3622,6 +3622,7 @@ jobs:
           - feature: secondary-indexes
           - feature: shamir-custody
           - feature: sql
+          - feature: sqlite-vfs
           - feature: storage-engines
           - feature: tenant-dek
           - feature: time-series

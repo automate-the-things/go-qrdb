@@ -3,7 +3,9 @@
   SPDX-License-Identifier: Apache-2.0
 
   Operations > Metrics (#/ops/metrics): the node's Prometheus families from
-  GET /metrics. The page scrapes every 15 seconds while open and keeps up
+  GET /metrics in the browser, or from AdminBinding.Metrics on the desktop
+  (the embedded server's registries, or the remote REST node's /metrics).
+  The page scrapes every 15 seconds while open and keeps up
   to an hour of history, so a family's sheet (?sheet=<family>) charts it
   over the chosen time range.
 -->
@@ -11,10 +13,9 @@
   import type { Client, MetricFamily } from "@qrdb/sdk";
   import { onMount, untrack } from "svelte";
   import { connManagerStore } from "$stores/connection-manager.svelte.ts";
-  import { ChartLine, RefreshCw } from "@lucide/svelte";
+  import { RefreshCw } from "@lucide/svelte";
   import {
     Button,
-    EmptyState,
     SegmentedControl,
     Sheet,
     Skeleton,
@@ -37,7 +38,6 @@
   let families = $state<MetricFamily[]>([]);
   let loaded = $state(false);
   let loading = $state(false);
-  let unavailable = $state(false);
   let error = $state("");
   let filter = $state("");
   let range = $state("900000");
@@ -127,7 +127,6 @@
       history = {};
       loaded = false;
       error = "";
-      unavailable = false;
       void scrape();
     });
   });
@@ -141,16 +140,11 @@
       families = fetched;
       record(fetched);
       error = "";
-      unavailable = false;
       loaded = true;
     } catch (err: unknown) {
       if (gen !== generation) return;
-      if (err instanceof Error && err.name === "NotImplementedError") {
-        unavailable = true;
-      } else {
-        const msg = err instanceof Error ? err.message : String(err);
-        error = `Metrics did not load: ${msg}. Check that the node serves /metrics, then refresh.`;
-      }
+      const msg = err instanceof Error ? err.message : String(err);
+      error = `Metrics did not load: ${msg}. Check that the node serves /metrics, then refresh.`;
     } finally {
       if (gen === generation) loading = false;
     }
@@ -171,83 +165,72 @@
         The node's Prometheus metrics, scraped every 15 seconds while this page is open.
       </p>
     </div>
-    {#if !unavailable}
-      <Button
-        icon={RefreshCw}
-        busy={loading}
-        onclick={() => void scrape()}
-        data-testid="metrics-refresh"
-      >
-        Refresh
-      </Button>
-    {/if}
+    <Button
+      icon={RefreshCw}
+      busy={loading}
+      onclick={() => void scrape()}
+      data-testid="metrics-refresh"
+    >
+      Refresh
+    </Button>
   </header>
 
-  {#if unavailable}
-    <EmptyState
-      icon={ChartLine}
-      title="Metrics are not available here"
-      description="The desktop app has no /metrics endpoint. Connect to a server to see its metrics."
-      data-testid="metrics-unavailable"
+  <div class="flex flex-wrap items-center gap-3">
+    <TextInput
+      type="search"
+      bind:value={filter}
+      placeholder="Filter by name, type or description"
+      aria-label="Filter metrics"
+      class="w-80"
+      data-testid="metrics-filter"
     />
-  {:else}
-    <div class="flex flex-wrap items-center gap-3">
-      <TextInput
-        type="search"
-        bind:value={filter}
-        placeholder="Filter by name, type or description"
-        aria-label="Filter metrics"
-        class="w-80"
-        data-testid="metrics-filter"
-      />
-      <SegmentedControl
-        bind:value={range}
-        options={RANGES}
-        label="Chart time range"
-        size="sm"
-        data-testid="metrics-range"
-      />
-    </div>
+    <SegmentedControl
+      bind:value={range}
+      options={RANGES}
+      label="Chart time range"
+      size="sm"
+      data-testid="metrics-range"
+    />
+  </div>
 
-    {#if error !== ""}
-      <!-- A failed scrape shows even after a good one: the table keeps the
-           last good data, and the alert says it is stale. -->
-      <p role="alert" class="text-sm text-wax" data-testid="metrics-error">
-        {error}{loaded ? " The table shows the last successful scrape." : ""}
-      </p>
-    {/if}
-    {#if error !== "" && !loaded}
-      <!-- Nothing loaded yet: the alert above is the page. -->
-    {:else if !loaded}
-      <Skeleton lines={6} label="Loading metrics" />
-    {:else if shown.length === 0}
-      <p class="py-4 text-sm text-lichen" data-testid="metrics-empty">
-        No metrics match the filter.
-      </p>
-    {:else}
-      <div class="rounded-lg border border-pewter bg-felt">
-        <Table
-          {columns}
-          rows={shown}
-          rowkey={(f) => f.name}
-          caption="Metric families"
-          onrowclick={(f) => openSheet(f.name)}
-          data-testid="metrics-table"
-        >
-          {#snippet cell(f, col)}
-            {#if col.id === "name"}
-              <span data-testid="metrics-family" data-family={f.name}>{f.name}</span>
-            {:else if col.id === "samples"}
-              {f.samples.length}
-            {:else if col.id === "type"}
-              {f.type}
-            {:else}
-              {f.help}
-            {/if}
-          {/snippet}
-        </Table>
-      </div>
-    {/if}
+  {#if error !== ""}
+    <!-- A failed scrape shows even after a good one: the table keeps the
+         last good data, and the alert says it is stale. -->
+    <p role="alert" class="text-sm text-wax" data-testid="metrics-error">
+      {error}{loaded ? " The table shows the last successful scrape." : ""}
+    </p>
+  {/if}
+  {#if error !== "" && !loaded}
+    <!-- Nothing loaded yet: the alert above is the page. -->
+  {:else if !loaded}
+    <Skeleton lines={6} label="Loading metrics" />
+  {:else if shown.length === 0}
+    <p class="py-4 text-sm text-lichen" data-testid="metrics-empty">
+      No metrics match the filter.
+    </p>
+  {:else}
+    <div class="rounded-lg border border-pewter bg-felt">
+      <Table
+        {columns}
+        rows={shown}
+        rowkey={(f) => f.name}
+        caption="Metric families"
+        onrowclick={(f) => openSheet(f.name)}
+        data-testid="metrics-table"
+      >
+        {#snippet cell(f, col)}
+          {#if col.id === "name"}
+            <span data-testid="metrics-family" data-family={f.name}>{f.name}</span>
+          {:else if col.id === "samples"}
+            {f.samples.length}
+          {:else if col.id === "type"}
+            {f.type}
+          {:else}
+            {f.help}
+          {/if}
+        {/snippet}
+      </Table>
+    </div>
   {/if}
 </div>
 
