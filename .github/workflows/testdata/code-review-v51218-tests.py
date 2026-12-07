@@ -116,7 +116,9 @@ def main():
     # infix too (code-review-v5130-tests.py G1, code-review-v5152-tests.py).
     check("${{ format('code-review-{0}{1}-{2}',\n" in rv
           and ("&& !startsWith(github.event.label.name, 'effort:') && 'gate-codex-' || '',\n        github.event.pull_request.number, github.event.pull_request.head.sha) }}\n      cancel-in-progress: false" in rv
-               or "|| (github.event.action == 'unlabeled' && github.event.label.name != 'needs-owner'))\n        && 'gate-codex-' || '',\n        github.event.pull_request.number, github.event.pull_request.head.sha) }}\n      cancel-in-progress: false" in rv),
+               or "|| (github.event.action == 'unlabeled' && github.event.label.name != 'needs-owner'))\n        && 'gate-codex-' || '',\n        github.event.pull_request.number, github.event.pull_request.head.sha) }}\n      cancel-in-progress: false" in rv
+               # v5.18.0: every event but ready_for_review and the code-review label (code-review-v5180-tests.py G).
+               or "&& (github.event.action != 'labeled' || github.event.label.name != 'code-review')\n        && 'gate-codex-' || '',\n        github.event.pull_request.number, github.event.pull_request.head.sha) }}\n      cancel-in-progress: false" in rv),
           "J2 the review job's per-PR-and-head group, not cancelling, is unchanged")
     gt = job(text, "gate")
     check("format('code-review-gate-{0}-{1}', github.event.pull_request.number, github.event.pull_request.head.sha) }}\n      cancel-in-progress: true" in gt,
