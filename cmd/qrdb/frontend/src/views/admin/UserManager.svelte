@@ -2,147 +2,162 @@
   Copyright 2026 Jeremy Hahn
   SPDX-License-Identifier: Apache-2.0
 
-  Licensed under the Apache License, Version 2.0 (the "License");
-  you may not use this file except in compliance with the License.
-  You may obtain a copy of the License at
-
-      http://www.apache.org/licenses/LICENSE-2.0
-
-  Unless required by applicable law or agreed to in writing, software
-  distributed under the License is distributed on an "AS IS" BASIS,
-  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-  See the License for the specific language governing permissions and
-  limitations under the License.
+  Users (#/access/users): every account of the chosen tenant (all tenants
+  by default), filtered by lifecycle (?filter=pending, ...). A pending row
+  activates in place. A row opens the user sheet (?sheet=user-<id>);
+  Create user opens it empty (?sheet=create-user). A user is also found by
+  username, email or certificate thumbprint, which opens their sheet.
 -->
 <script lang="ts">
-  import type { Client, User, ListUsersResponse } from "@qrdb/sdk";
+  import type { Client, User } from "@qrdb/sdk";
   import { TransportError } from "@qrdb/sdk";
-  import type { Column, RowClickEvent } from "../../components/core/DataTable/types.ts";
   import { onMount } from "svelte";
-  import { CrudTable } from "../../components/core/CrudTable";
+  import { MailPlus, Plus, RefreshCw, UserRound } from "@lucide/svelte";
   import { showToast } from "$stores/toast.svelte.ts";
   import { identityStore } from "$stores/identity.svelte.ts";
-  import PageHeader from "../../components/PageHeader.svelte";
-  import UserDetail from "./UserDetail.svelte";
   import TenantSelect from "../../components/admin/TenantSelect.svelte";
   import InviteUserModal from "../../components/admin/InviteUserModal.svelte";
+  import {
+    Button,
+    EmptyState,
+    Field,
+    SegmentedControl,
+    Select,
+    Skeleton,
+    StatusDot,
+    Table,
+    TextInput,
+  } from "../../components/ui/index.ts";
+  import type { Column } from "../../components/ui/index.ts";
+  import {
+    closeSheet,
+    openSheet,
+    routerFilter,
+    routerStore,
+    setFilter,
+  } from "../../lib/router/index.ts";
+  import { listAllUsers } from "../home/homeData.ts";
+  import { errorText } from "./tenantDefault.ts";
+  import { LIFECYCLES, lifecycleLabel, lifecycleTone } from "./users/lifecycle.ts";
+  import UserSheet from "./users/UserSheet.svelte";
 
   let { client }: { client: Client } = $props();
 
-  // ---------------------------------------------------------------------------
-  // State
-  // ---------------------------------------------------------------------------
+  const CREATE_SHEET = "create-user";
+  const USER_SHEET = "user-";
 
-  /** Tenant filter — empty string means all tenants. */
-  let filterTenantId: string = $state(identityStore.tenantId || "");
-
+  /** Tenant filter: empty string means all tenants. */
+  let filterTenantId = $state(identityStore.tenantId || "");
   let users: User[] = $state([]);
-  let loading: boolean = $state(true);
-  let showDetail: boolean = $state(false);
-  let detailUserId: string | null = $state(null);
-  let showInvite: boolean = $state(false);
-  let searchThumbprint: string = $state("");
-  let searching: boolean = $state(false);
-  let thumbprintNotFound: boolean = $state(false);
-  let lookupQuery: string = $state("");
+  let loading = $state(true);
+  /** The user whose row Activate is running ("" when none). */
+  let activating = $state("");
+  let showInvite = $state(false);
+
+  let searchThumbprint = $state("");
+  let searching = $state(false);
+  let thumbprintNotFound = $state(false);
+  let lookupQuery = $state("");
   /** Which index the lookup searches. Chosen explicitly: a username may
    * itself contain an "@" and differ from the account's email. */
-  let lookupBy: "username" | "email" = $state("username");
-  let lookingUp: boolean = $state(false);
+  let lookupBy = $state<"username" | "email">("username");
+  let lookingUp = $state(false);
   /** The not-found message for the last username/email lookup, or "". */
-  let lookupNotFound: string = $state("");
+  let lookupNotFound = $state("");
 
-  // ---------------------------------------------------------------------------
-  // Columns
-  // ---------------------------------------------------------------------------
+  /** The lifecycle filter, carried in the URL (?filter=<lifecycle>). */
+  let lifecycle = $derived.by(() => {
+    const value = routerFilter.view === "users" ? routerFilter.value : "";
+    return (LIFECYCLES as readonly string[]).includes(value) ? value : "all";
+  });
+  let counts = $derived.by(() => {
+    const out = new Map<string, number>();
+    for (const u of users) out.set(u.lifecycle, (out.get(u.lifecycle) ?? 0) + 1);
+    return out;
+  });
+  let lifecycleOptions = $derived([
+    { value: "all", label: `All (${users.length})` },
+    ...LIFECYCLES.map((l) => ({ value: l, label: `${lifecycleLabel(l)} (${counts.get(l) ?? 0})` })),
+  ]);
+  let shown = $derived(
+    lifecycle === "all" ? users : users.filter((u) => u.lifecycle === lifecycle),
+  );
+
+  let sheet = $derived(routerStore.sheet ?? "");
+  /** The sheet's user: an ID, null to create one, undefined when no user sheet is open. */
+  let sheetUser = $derived<string | null | undefined>(
+    sheet === CREATE_SHEET
+      ? null
+      : sheet.startsWith(USER_SHEET)
+        ? sheet.slice(USER_SHEET.length)
+        : undefined,
+  );
 
   const columns: Column<User>[] = [
-    {
-      id: "id",
-      header: "ID",
-      accessor: "id",
-      sortable: true,
-      width: "25%",
-    },
-    {
-      id: "username",
-      header: "Username",
-      accessor: "username",
-      sortable: true,
-      filterable: true,
-      filterType: "text",
-    },
-    {
-      id: "tenantId",
-      header: "Tenant",
-      accessor: "tenantId",
-      sortable: true,
-      filterable: true,
-      filterType: "text",
-    },
-    {
-      id: "lifecycle",
-      header: "Lifecycle",
-      accessor: "lifecycle",
-      sortable: true,
-    },
-    {
-      id: "type",
-      header: "Type",
-      accessor: (row: User) => (row.system ? "System" : "User"),
-      sortable: true,
-    },
+    { id: "username", label: "Username", sortable: true },
+    { id: "tenantId", label: "Tenant", sortable: true },
+    { id: "lifecycle", label: "Lifecycle", sortable: true },
+    { id: "type", label: "Type", sortable: true, value: (r) => (r.system ? "System" : "User") },
+    { id: "id", label: "ID", sortable: true, mono: true },
+    { id: "actions", label: "Actions", value: () => "" },
   ];
 
-  // ---------------------------------------------------------------------------
-  // Actions
-  // ---------------------------------------------------------------------------
-
-  /** Fetches the user list, optionally filtered by tenant. */
+  /** Fetches every page of the user list, within the tenant filter. */
   async function fetchUsers(): Promise<void> {
     try {
       loading = true;
-      const response: ListUsersResponse = await client.users.list({
-        ...(filterTenantId ? { tenantId: filterTenantId } : {}),
-      });
-      users = [...(response.users ?? [])];
+      users = await listAllUsers(client, filterTenantId);
     } catch (err: unknown) {
-      if (err instanceof TransportError && (err.statusCode === 404 || err.statusCode === 501 || err.statusCode === 503)) {
+      if (
+        err instanceof TransportError &&
+        (err.statusCode === 404 || err.statusCode === 501 || err.statusCode === 503)
+      ) {
         users = [];
       } else {
-        const msg = err instanceof Error ? err.message : "Failed to fetch users";
-        showToast("error", msg);
+        showToast("error", err instanceof Error ? err.message : "Failed to fetch users");
       }
     } finally {
       loading = false;
     }
   }
 
-  /** Re-fetches users when the tenant filter changes. */
-  function handleTenantFilterChange(): void {
-    void fetchUsers();
+  function chooseLifecycle(value: string): void {
+    setFilter("users", value === "all" ? "" : value);
   }
 
-  /** Opens the detail panel for creating a new user. */
-  function handleCreate(): void {
-    detailUserId = null;
-    showDetail = true;
+  function openUser(id: string): void {
+    openSheet(`${USER_SHEET}${id}`);
   }
 
-  /** Opens the detail panel for an existing user. */
-  function handleSelectRow(event: RowClickEvent<User>): void {
-    detailUserId = event.row.id;
-    showDetail = true;
+  /** Activates a pending account from its row: pending → active. */
+  async function activateRow(u: User): Promise<void> {
+    try {
+      activating = u.id;
+      const updated = await client.users.activatePending(u.id);
+      users = users.map((x) => (x.id === updated.id ? updated : x));
+      showToast("success", `User "${u.username}" activated: the account is active and can sign in`);
+    } catch (err: unknown) {
+      showToast(
+        "error",
+        `Could not activate "${u.username}": ${errorText(err, "the server refused the request")}. Only a pending account can be activated; reload the user to see its current state.`,
+      );
+      await fetchUsers();
+    } finally {
+      activating = "";
+    }
   }
 
-  /** Closes the detail panel and refreshes the list. */
-  function handleDetailBack(): void {
-    showDetail = false;
-    detailUserId = null;
-    void fetchUsers();
+  function isNotFound(err: unknown): boolean {
+    // HTTP transports answer 404; the Wails runtime rejects with the Go
+    // error's string, which the SDK normalizes to an Error, so a
+    // "not found" message means the same there.
+    return (
+      (err instanceof TransportError && err.statusCode === 404) ||
+      (err instanceof Error && /\bnot found\b/i.test(err.message))
+    );
   }
 
-  /** Looks up the user bound to a certificate thumbprint and opens it. */
+  /** Looks up the user bound to a certificate thumbprint and opens their sheet. */
   async function handleThumbprintSearch(event: SubmitEvent): Promise<void> {
     event.preventDefault();
     const thumbprint = searchThumbprint.trim();
@@ -152,29 +167,20 @@
       thumbprintNotFound = false;
       const user = await client.users.getUserByCertThumbprint(thumbprint);
       searchThumbprint = "";
-      detailUserId = user.id;
-      showDetail = true;
+      openUser(user.id);
     } catch (err: unknown) {
-      // HTTP transports answer 404; the Wails runtime rejects with the Go
-      // error's string, which the SDK normalizes to an Error, so a
-      // "not found" message means the same there.
-      if (
-        (err instanceof TransportError && err.statusCode === 404) ||
-        (err instanceof Error && /\bnot found\b/i.test(err.message))
-      ) {
+      if (isNotFound(err)) {
         thumbprintNotFound = true;
       } else {
-        const msg = err instanceof Error ? err.message : "Failed to look up user";
-        showToast("error", msg);
+        showToast("error", err instanceof Error ? err.message : "Failed to look up user");
       }
     } finally {
       searching = false;
     }
   }
 
-  /** Looks a user up by username or by email, as the "Find by" selector
-   * says, within the tenant filter (empty = the server's default tenant),
-   * and opens it. */
+  /** Looks a user up by username or by email, as "Find by" says, within the
+   * tenant filter (empty = the server's default tenant), and opens their sheet. */
   async function handleUserLookup(event: SubmitEvent): Promise<void> {
     event.preventDefault();
     const query = lookupQuery.trim();
@@ -188,13 +194,9 @@
         ? await client.users.getUserByEmail(query, tenant)
         : await client.users.getUserByUsername(query, tenant);
       lookupQuery = "";
-      detailUserId = user.id;
-      showDetail = true;
+      openUser(user.id);
     } catch (err: unknown) {
-      if (
-        (err instanceof TransportError && err.statusCode === 404) ||
-        (err instanceof Error && /\bnot found\b/i.test(err.message))
-      ) {
+      if (isNotFound(err)) {
         const scope = filterTenantId ? `tenant "${filterTenantId}"` : "the default tenant";
         lookupNotFound = `No user with ${byEmail ? "email" : "username"} "${query}" in ${scope}. Check the spelling, or pick the user's tenant in the Tenant filter.`;
       } else {
@@ -206,144 +208,227 @@
     }
   }
 
-  /** Opens the invite-a-user modal (see InviteUserModal.svelte). */
-  function handleInvite(): void {
-    showInvite = true;
+  /** The user sheet created, saved or deleted its user. */
+  function sheetDone(): void {
+    closeSheet();
+    void fetchUsers();
   }
 
-  /** Closes the invite modal and refreshes the list -- a successful invite
-   * creates a new pending account. */
+  /** Closes the invite modal and refreshes the list: an invite creates a pending account. */
   function handleInviteClose(): void {
     showInvite = false;
     void fetchUsers();
   }
-
-  // ---------------------------------------------------------------------------
-  // Lifecycle
-  // ---------------------------------------------------------------------------
 
   onMount(() => {
     void fetchUsers();
   });
 </script>
 
-{#if showDetail}
-  <UserDetail {client} userId={detailUserId} onBack={handleDetailBack} />
-{:else}
-  <PageHeader title="Users" description="Manage user accounts and role assignments" />
-  <div class="flex flex-col gap-6">
-    <!-- Tenant filter -->
-    <div class="flex items-center justify-between gap-3">
-      <label class="form-control w-64" for="user-filter-tenant">
-        <div class="label"><span class="label-text font-semibold">Tenant</span></div>
-        <TenantSelect
-          id="user-filter-tenant"
-          {client}
-          bind:value={filterTenantId}
-          allowEmpty={true}
-          size="sm"
-          onchange={handleTenantFilterChange}
-        />
-      </label>
-      <button type="button" class="btn btn-sm btn-outline" onclick={handleInvite}>
-        Invite User
-      </button>
+<div class="flex flex-col gap-8" data-testid="users-page">
+  <header class="flex flex-wrap items-start justify-between gap-3">
+    <div class="flex items-start gap-3">
+      <UserRound class="mt-1 size-6 text-lichen" role="img" aria-label="Users" />
+      <div>
+        <h1 class="text-2xl font-semibold">Users</h1>
+        <p class="text-sm text-lichen">
+          Activate, suspend and edit accounts, assign their roles and bind their certificates.
+        </p>
+      </div>
     </div>
+    <div class="flex flex-wrap gap-2">
+      <Button
+        icon={RefreshCw}
+        busy={loading}
+        onclick={() => void fetchUsers()}
+        data-testid="users-refresh">Refresh</Button
+      >
+      <Button icon={MailPlus} onclick={() => (showInvite = true)} data-testid="users-invite"
+        >Invite user</Button
+      >
+      <Button
+        variant="primary"
+        icon={Plus}
+        onclick={() => openSheet(CREATE_SHEET)}
+        data-testid="users-create">Create user</Button
+      >
+    </div>
+  </header>
 
-    <!-- Username or email lookup -->
+  <div class="flex flex-wrap items-end gap-6">
+    <div class="w-64">
+      <Field label="Tenant" id="user-filter-tenant">
+        {#snippet control(c)}
+          <TenantSelect
+            id={c.id}
+            {client}
+            bind:value={filterTenantId}
+            allowEmpty={true}
+            size="sm"
+            onchange={() => void fetchUsers()}
+          />
+        {/snippet}
+      </Field>
+    </div>
+    <SegmentedControl
+      label="Lifecycle"
+      options={lifecycleOptions}
+      value={lifecycle}
+      onchange={chooseLifecycle}
+      data-testid="users-lifecycle-filter"
+    />
+  </div>
+
+  <div class="flex flex-col gap-4">
     <form
-      class="flex items-end gap-2"
+      class="flex flex-wrap items-end gap-2"
       data-testid="user-lookup"
       onsubmit={(e) => void handleUserLookup(e)}
     >
-      <label class="form-control w-40" for="user-lookup-by">
-        <div class="label"><span class="label-text font-semibold">Find by</span></div>
-        <select
-          id="user-lookup-by"
-          class="select select-bordered select-sm w-full"
-          data-testid="user-lookup-by"
-          bind:value={lookupBy}
-          onchange={() => (lookupNotFound = "")}
-        >
-          <option value="username">Username</option>
-          <option value="email">Email</option>
-        </select>
-      </label>
-      <label class="form-control grow">
-        <div class="label">
-          <span class="label-text font-semibold">Find user by username or email</span>
-        </div>
-        <input
-          type="text"
-          class="input input-bordered input-sm w-full"
-          placeholder={lookupBy === "email" ? "Email address" : "Username"}
-          data-testid="user-lookup-input"
-          bind:value={lookupQuery}
-          oninput={() => (lookupNotFound = "")}
-        />
-      </label>
-      <button
+      <div class="w-40">
+        <Field label="Find by">
+          {#snippet control(c)}
+            <Select
+              {...c}
+              options={[
+                { value: "username", label: "Username" },
+                { value: "email", label: "Email" },
+              ]}
+              bind:value={lookupBy}
+              onchange={() => (lookupNotFound = "")}
+              data-testid="user-lookup-by"
+            />
+          {/snippet}
+        </Field>
+      </div>
+      <div class="min-w-64 grow">
+        <Field label="Find user by username or email">
+          {#snippet control(c)}
+            <TextInput
+              {...c}
+              bind:value={lookupQuery}
+              placeholder={lookupBy === "email" ? "Email address" : "Username"}
+              oninput={() => (lookupNotFound = "")}
+              data-testid="user-lookup-input"
+            />
+          {/snippet}
+        </Field>
+      </div>
+      <Button
         type="submit"
-        class="btn btn-sm btn-outline"
-        data-testid="user-lookup-submit"
-        disabled={lookingUp || lookupQuery.trim() === ""}
+        busy={lookingUp}
+        disabled={lookupQuery.trim() === ""}
+        data-testid="user-lookup-submit">Find</Button
       >
-        Find
-      </button>
       {#if lookupNotFound !== ""}
-        <span class="text-warning text-sm" data-testid="user-lookup-not-found">
+        <p class="w-full text-sm text-brass-fg" role="status" data-testid="user-lookup-not-found">
           {lookupNotFound}
-        </span>
+        </p>
       {/if}
     </form>
 
-    <!-- Certificate thumbprint lookup -->
     <form
-      class="flex items-end gap-2"
+      class="flex flex-wrap items-end gap-2"
       data-testid="user-thumbprint-search"
       onsubmit={(e) => void handleThumbprintSearch(e)}
     >
-      <label class="form-control grow">
-        <div class="label">
-          <span class="label-text font-semibold">Find user by certificate thumbprint</span>
-        </div>
-        <input
-          type="text"
-          class="input input-bordered input-sm w-full font-mono"
-          placeholder="Certificate thumbprint"
-          data-testid="user-thumbprint-input"
-          bind:value={searchThumbprint}
-          oninput={() => (thumbprintNotFound = false)}
-        />
-      </label>
-      <button
+      <div class="min-w-64 grow">
+        <Field label="Find user by certificate thumbprint">
+          {#snippet control(c)}
+            <TextInput
+              {...c}
+              mono
+              bind:value={searchThumbprint}
+              placeholder="Certificate thumbprint"
+              oninput={() => (thumbprintNotFound = false)}
+              data-testid="user-thumbprint-input"
+            />
+          {/snippet}
+        </Field>
+      </div>
+      <Button
         type="submit"
-        class="btn btn-sm btn-outline"
-        data-testid="user-thumbprint-submit"
-        disabled={searching || searchThumbprint.trim() === ""}
+        busy={searching}
+        disabled={searchThumbprint.trim() === ""}
+        data-testid="user-thumbprint-submit">Find</Button
       >
-        Find
-      </button>
       {#if thumbprintNotFound}
-        <span class="text-warning text-sm" data-testid="user-thumbprint-not-found">
+        <p
+          class="w-full text-sm text-brass-fg"
+          role="status"
+          data-testid="user-thumbprint-not-found"
+        >
           No user holds this certificate binding.
-        </span>
+        </p>
       {/if}
     </form>
-
-    <CrudTable
-      title="Users"
-      data={users}
-      {columns}
-      {loading}
-      pageSize={10}
-      showCreate={true}
-      showDelete={false}
-      createLabel="Create User"
-      emptyMessage="No users found."
-      oncreateclick={handleCreate}
-      onrowclick={handleSelectRow}
-    />
   </div>
-  <InviteUserModal {client} open={showInvite} onClose={handleInviteClose} />
+
+  {#if loading && users.length === 0}
+    <Skeleton lines={5} label="Loading users" />
+  {:else}
+    <Table
+      {columns}
+      rows={shown}
+      rowkey={(r) => r.id}
+      caption="Users"
+      filterable
+      filterLabel="Filter users"
+      pageSize={25}
+      onrowclick={(u) => openUser(u.id)}
+      data-testid="users-table"
+    >
+      {#snippet cell(u, col)}
+        {#if col.id === "lifecycle"}
+          <StatusDot tone={lifecycleTone(u.lifecycle)} label={u.lifecycle} />
+        {:else if col.id === "actions"}
+          {#if u.lifecycle === "pending" && !u.system}
+            <Button
+              size="sm"
+              busy={activating === u.id}
+              disabled={activating !== ""}
+              aria-label="Activate user {u.username}"
+              onclick={() => void activateRow(u)}
+              data-testid="users-row-activate">Activate user</Button
+            >
+          {/if}
+        {:else if col.id === "type"}
+          {u.system ? "System" : "User"}
+        {:else}
+          {String((u as unknown as Record<string, unknown>)[col.id] ?? "")}
+        {/if}
+      {/snippet}
+      {#snippet empty()}
+        {#if users.length === 0}
+          <EmptyState
+            icon={UserRound}
+            title="No users found."
+            description="Create a user, or invite one to sign up."
+            actionLabel="Create user"
+            actionIcon={Plus}
+            onaction={() => openSheet(CREATE_SHEET)}
+            data-testid="users-empty"
+          />
+        {:else}
+          <span data-testid="users-filter-empty"
+            >No {lifecycleLabel(lifecycle).toLowerCase()} users.</span
+          >
+        {/if}
+      {/snippet}
+    </Table>
+  {/if}
+</div>
+
+{#if sheetUser !== undefined}
+  {#key sheet}
+    <UserSheet
+      {client}
+      userId={sheetUser}
+      onclose={closeSheet}
+      onsaved={sheetDone}
+      onchanged={() => void fetchUsers()}
+    />
+  {/key}
 {/if}
+
+<InviteUserModal {client} open={showInvite} onClose={handleInviteClose} />

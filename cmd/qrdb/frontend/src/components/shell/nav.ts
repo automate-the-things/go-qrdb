@@ -26,7 +26,7 @@ import {
   Server,
   Settings as SettingsIcon,
   Shield,
-  Users,
+  UserRound,
   UsersRound,
 } from "@lucide/svelte";
 import type { AdminView } from "../../stores/navigation.svelte.ts";
@@ -82,7 +82,7 @@ export function railGroups(
       title: "Access",
       items: [
         { view: "tenants", label: "Tenants", icon: Building2 },
-        { view: "users", label: "Users", icon: Users },
+        { view: "users", label: "Users", icon: UserRound },
         { view: "roles", label: "Roles", icon: Shield },
         { view: "groups", label: "Groups", icon: UsersRound },
         { view: "auth-factors", label: "Auth Factors", icon: Fingerprint },
