@@ -702,8 +702,8 @@ func TestRunningCluster_AddReplica_Identity(t *testing.T) {
 		for _, name := range activated {
 			told = append(told, feature.Feature(name))
 		}
-		if err := featuregate.RecordActivated(cfg.Raft.DataDir, told...); err != nil {
-			t.Fatalf("RecordActivated: %v", err)
+		if err := featuregate.RecordCommitted(cfg.Raft.DataDir, told...); err != nil {
+			t.Fatalf("RecordCommitted: %v", err)
 		}
 		members := make(map[uint64]string, len(replicas))
 		for _, r := range replicas {
