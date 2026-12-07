@@ -958,6 +958,30 @@ func (n *sealNodeAllTransports) waitForFullBoot(t *testing.T) {
 	waitForLeaderViaAdmin(t, n.ca, []int{n.adminPort}, 60*time.Second)
 }
 
+// waitForProtocolServing waits until the full server answers on proto's
+// endpoint: an SDK client of that protocol connects (the transports' dial
+// runs a Health check). waitForFullBoot polls only the admin REST port, and
+// after the unseal the other endpoints can still be on the sealed-window
+// listener, which answers Health Unavailable, or rebinding (#1916). Each
+// attempt uses a fresh client so a failed dial leaves no state behind.
+func (n *sealNodeAllTransports) waitForProtocolServing(t *testing.T, proto multiProtocol, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	var lastErr error
+	for time.Now().Before(deadline) {
+		client := sealNodeAdminClient(t, n, proto)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		lastErr = client.Connect(ctx)
+		cancel()
+		client.Close()
+		if lastErr == nil {
+			return
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	t.Fatalf("[%s] full server not serving within %v: %v", proto.name, timeout, lastErr)
+}
+
 func (n *sealNodeAllTransports) endpointFor(proto multiProtocol) endpoint {
 	return endpoint{serverURL: n.serverURLFor(proto), caFile: n.caFile}
 }

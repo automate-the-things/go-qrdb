@@ -44,8 +44,11 @@ GOVULNCHECK   := govulncheck
 # gosec rule exclusions; each was measured by enabling one rule at a time, and inline #nosec covers the rest.
 GOSEC_EXCLUDE := G115,G304,G704
 
-# Directories the root-module gosec scan skips: separately pinned benchmark modules and analyzer fixtures gosec cannot typecheck.
-GOSEC_EXCLUDE_DIRS := -exclude-dir=test/performance -exclude-dir=pkg/secure/analyzer/testdata
+# Directories the root-module gosec scan skips: separately pinned benchmark modules, and every
+# testdata directory (fixtures, e.g. analyzer sources and scripts/depscheck's fake module cache,
+# that gosec cannot typecheck). gosec matches -exclude-dir as an unanchored path regexp, so
+# `testdata` drops each testdata directory at any depth (DS-11242).
+GOSEC_EXCLUDE_DIRS := -exclude-dir=test/performance -exclude-dir=testdata
 
 # Coverage
 COVER_MIN     := $(or $(COVERAGE_THRESHOLD),91)
@@ -481,7 +484,17 @@ UNIT_LEG_sdk-transport := ./transport/...
 UNIT_ROOT_LEGS := tenant-lifecycle tenant seal-barrier seal server-raft server auth service api-keys
 UNIT_SDK_LEGS  := sdk-transport
 UNIT_LEGS      := $(UNIT_ROOT_LEGS) rest $(UNIT_SDK_LEGS) sdk
-FIPS_LEGS      := $(UNIT_LEGS)
+
+# FIPS 140-3 shards (Tenant 12:55Z review of #1902): the FIPS legs test every package the unit legs
+# test, `make test` and `make test-sdk` (print-fips-packages), each package once and whole, split
+# into the FIPS_LEGS shards by a sorted round-robin. The order is the FIPS_SHARD_FIRST packages (the
+# slowest, each split by test name over two unit legs) first, then the rest of the root module
+# sorted by import path, then the SDK module sorted; shard-k takes positions k-1, k-1+N, k-1+2N, ...
+# for N shards. The last shard also runs test-clusterproof, as the `rest` leg did.
+FIPS_LEGS        := shard-1 shard-2 shard-3 shard-4 shard-5 shard-6
+FIPS_SHARD_FIRST := ./pkg/tenant ./pkg/seal ./pkg/server
+fips-leg-check = case " $(FIPS_LEGS) " in *" $(1) "*) ;; \
+	*) echo "FIPS_LEG must be one of: $(FIPS_LEGS)" >&2; exit 2 ;; esac
 
 # Helpers for the unit legs: module directory, leg check, test filter and taken packages.
 unit-leg-dir = $(if $(filter $(1),$(UNIT_SDK_LEGS) sdk),$(SDK_DIR),.)
@@ -491,11 +504,35 @@ unit-leg-filter = $(if $(UNIT_RUN_$(1)),-run '$(UNIT_RUN_$(1))') \
 	$(if $(UNIT_SKIP_$(1)),-skip '$(UNIT_SKIP_$(1))')
 unit-leg-taken = $(GO) list $(TAG_FLAG) $(foreach l,$(if $(filter $(1),sdk),$(UNIT_SDK_LEGS),$(UNIT_ROOT_LEGS)),$(UNIT_LEG_$(l)))
 
-# print-fips-leg-filter prints the -run and -skip patterns FIPS_LEG passes to go test.
-.PHONY: print-fips-leg-filter
-print-fips-leg-filter:
-	@$(call unit-leg-check,$(FIPS_LEG),FIPS_LEG)
-	@printf 'run=%s\nskip=%s\n' '$(UNIT_RUN_$(FIPS_LEG))' '$(UNIT_SKIP_$(FIPS_LEG))'
+# print-fips-packages prints every package the FIPS shards run, one `<module dir> <import path>`
+# per line in shard order: the packages of `make test` (dir .) and of `make test-sdk` ($(SDK_DIR)),
+# the packages every unit leg together runs.
+.PHONY: print-fips-packages
+print-fips-packages:
+	@set -e; \
+	first=$$($(GO) list $(TAG_FLAG) $(FIPS_SHARD_FIRST)); \
+	all=$$($(GO) list $(TAG_FLAG) $(TEST_PKGS)); \
+	sdk=$$(cd $(SDK_DIR) && $(GO) list $(TAG_FLAG) ./...); \
+	rest=$$(printf '%s\n' "$$all" | LC_ALL=C sort -u | grep -vxF "$$first" || true); \
+	sdk=$$(printf '%s\n' "$$sdk" | LC_ALL=C sort -u); \
+	for p in $$first $$rest; do printf '. %s\n' "$$p"; done; \
+	for p in $$sdk; do printf '%s %s\n' '$(SDK_DIR)' "$$p"; done
+
+# print-fips-leg-packages prints FIPS_LEG's share of print-fips-packages, in the same format.
+.PHONY: print-fips-leg-packages
+print-fips-leg-packages:
+	@$(call fips-leg-check,$(FIPS_LEG))
+	@set -e; \
+	list=$$($(MAKE) -s --no-print-directory print-fips-packages); \
+	printf '%s\n' "$$list" | { i=0; while read -r d p; do \
+		if [ $$((i % $(words $(FIPS_LEGS)))) -eq $$(($(patsubst shard-%,%,$(FIPS_LEG)) - 1)) ]; then printf '%s %s\n' "$$d" "$$p"; fi; \
+		i=$$((i + 1)); done; }
+
+# print-unit-leg-filter prints the -run and -skip patterns UNIT_LEG passes to go test.
+.PHONY: print-unit-leg-filter
+print-unit-leg-filter:
+	@$(call unit-leg-check,$(UNIT_LEG),UNIT_LEG)
+	@printf 'run=%s\nskip=%s\n' '$(UNIT_RUN_$(UNIT_LEG))' '$(UNIT_SKIP_$(UNIT_LEG))'
 
 .PHONY: print-fips-legs
 print-fips-legs:
@@ -522,10 +559,17 @@ print-unit-leg-packages:
 
 .PHONY: test-fips-leg
 test-fips-leg:
-	@$(call unit-leg-check,$(FIPS_LEG),FIPS_LEG)
-	$(if $(filter rest,$(FIPS_LEG)),$(MAKE) --no-print-directory test-clusterproof)
-	pkgs=$$($(MAKE) -s --no-print-directory print-unit-leg-packages UNIT_LEG=$(FIPS_LEG)) && \
-		cd $(call unit-leg-dir,$(FIPS_LEG)) && $(GOTEST) $(TAG_FLAG) $(call unit-leg-filter,$(FIPS_LEG)) $$pkgs
+	@$(call fips-leg-check,$(FIPS_LEG))
+	$(if $(filter $(lastword $(FIPS_LEGS)),$(FIPS_LEG)),$(MAKE) --no-print-directory test-clusterproof)
+	@set -e; \
+	list=$$($(MAKE) -s --no-print-directory print-fips-leg-packages FIPS_LEG=$(FIPS_LEG)); \
+	root=$$(printf '%s\n' "$$list" | while read -r d p; do if [ "$$d" = . ]; then echo "$$p"; fi; done); \
+	sdk=$$(printf '%s\n' "$$list" | while read -r d p; do if [ "$$d" = '$(SDK_DIR)' ]; then echo "$$p"; fi; done); \
+	if [ -z "$$root$$sdk" ]; then echo "test-fips-leg: $(FIPS_LEG) runs no package" >&2; exit 1; fi; \
+	rc=0; \
+	if [ -n "$$root" ]; then echo "$(GOTEST) $(TAG_FLAG) $$root"; $(GOTEST) $(TAG_FLAG) $$root || rc=$$?; fi; \
+	if [ -n "$$sdk" ]; then echo "cd $(SDK_DIR) && $(GOTEST) $(TAG_FLAG) $$sdk"; (cd $(SDK_DIR) && $(GOTEST) $(TAG_FLAG) $$sdk) || rc=$$?; fi; \
+	exit $$rc
 
 # Unit tests of the cluster proof harness, a separate module under the clusterproof tag.
 .PHONY: test-clusterproof
@@ -576,7 +620,7 @@ CLUSTERPROOF_CI_PROOF = PROOF_NODES=$(CLUSTERPROOF_CI_NODES) \
 # The image the CI cluster's fault commands run in.
 .PHONY: cluster-proof-fault-image
 cluster-proof-fault-image:
-	docker build -f test/clusterproof/fault.Dockerfile -t clusterproof-fault:$(BUILD_VERSION) test/clusterproof
+	docker buildx build --load -f test/clusterproof/fault.Dockerfile -t clusterproof-fault:$(BUILD_VERSION) test/clusterproof
 
 .PHONY: cluster-proof-ci
 cluster-proof-ci:
@@ -869,20 +913,6 @@ test-sql: test-sql-provider test-sql-engine test-sql-mysql test-sql-pgsql test-s
 test-sdk:
 	cd $(SDK_DIR) && $(GOTEST) $(TAG_FLAG) ./...
 
-# test-sdk-leg runs one SDK_LEG of test-sdk; TEST_SDK_LEGS together are exactly `make test-sdk`.
-TEST_SDK_LEGS := $(UNIT_SDK_LEGS) sdk
-
-.PHONY: print-test-sdk-legs
-print-test-sdk-legs:
-	@printf '%s\n' $(TEST_SDK_LEGS)
-
-.PHONY: test-sdk-leg
-test-sdk-leg:
-	@case " $(TEST_SDK_LEGS) " in *" $(SDK_LEG) "*) ;; \
-		*) echo "SDK_LEG must be one of: $(TEST_SDK_LEGS)" >&2; exit 2 ;; esac
-	pkgs=$$($(MAKE) -s --no-print-directory print-unit-leg-packages UNIT_LEG=$(SDK_LEG)) && \
-		cd $(SDK_DIR) && $(GOTEST) $(TAG_FLAG) $(call unit-leg-filter,$(SDK_LEG)) $$pkgs
-
 # The qrdbd integration-test harness, run on its own.
 .PHONY: test-testutil-qrdbdharness
 test-testutil-qrdbdharness: ## Run unit tests for the shared qrdbd test harness
@@ -967,7 +997,7 @@ export QRDB_INT_GPU_IMAGE := $(INT_GPU_IMAGE)
 .PHONY: integration-image
 integration-image:
 	@$(stage-gomodauth) \
-	DOCKER_BUILDKIT=1 docker build \
+	DOCKER_BUILDKIT=1 docker buildx build --load \
 	  --secret id=gomodauth,env=GOMODAUTH \
 	  $(SCANNER_BUILD_ARGS) \
 	  --build-arg QRDB_BUILD_TAGS="$(strip $(BUILD_TAGS))" \
@@ -2015,6 +2045,8 @@ GOLANGCI_GOSEC_VERSION := v2.29.0
 
 export GOLANGCI_LINT_VERSION
 export GOSEC_VERSION
+export XTOOLS_VERSION
+export XNET_VERSION
 export GOVULNCHECK_VERSION
 export BUF_VERSION
 export TRIVY_VERSION
@@ -2027,13 +2059,16 @@ SCANNER_BUILD_ARGS := \
   --build-arg GO_IMAGE=$(GO_IMAGE) \
   --build-arg GOLANGCI_LINT_VERSION=$(GOLANGCI_LINT_VERSION) \
   --build-arg GOSEC_VERSION=$(GOSEC_VERSION) \
+  --build-arg XTOOLS_VERSION=$(XTOOLS_VERSION) \
+  --build-arg XNET_VERSION=$(XNET_VERSION) \
   --build-arg GOVULNCHECK_VERSION=$(GOVULNCHECK_VERSION) \
   --build-arg BUF_VERSION=$(BUF_VERSION) \
   --build-arg TRIVY_VERSION=$(TRIVY_VERSION) \
   --build-arg TRIVY_IMAGE=$(TRIVY_IMAGE)
 
-# gosec's install hint carries the same -ldflags as the images.
-GOSEC_INSTALL       := go install -ldflags '-X main.Version=$(GOSEC_VERSION)' github.com/securego/gosec/v2/cmd/gosec@$(GOSEC_VERSION)
+# gosec's install hint builds it as the images do: in a throwaway module with the
+# pinned x/tools and x/net, its version stamped by -ldflags.
+GOSEC_INSTALL       := rm -rf /tmp/gosec-build && mkdir /tmp/gosec-build && cd /tmp/gosec-build && go mod init gosec-build && go get github.com/securego/gosec/v2/cmd/gosec@$(GOSEC_VERSION) golang.org/x/tools@$(XTOOLS_VERSION) golang.org/x/net@$(XNET_VERSION) && go install -ldflags '-X main.Version=$(GOSEC_VERSION)' github.com/securego/gosec/v2/cmd/gosec && cd / && rm -rf /tmp/gosec-build
 GOVULNCHECK_INSTALL := go install golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
 # trivy is copied from the official image pinned by digest, as the images install it.
 TRIVY_INSTALL       := docker create --name trivy-pin $(TRIVY_IMAGE) && docker cp trivy-pin:/usr/local/bin/trivy /usr/local/bin/trivy && docker rm trivy-pin
@@ -2051,7 +2086,7 @@ gosec-sdk:
 	$(call require-scanner,$(GOSEC),$(GOSEC_INSTALL))
 	@$(stage-gomodauth) \
 	eval "$${GOMODAUTH:-}"; \
-	cd $(SDK_DIR) && $(GOSEC) $(GOSEC_FLAGS) ./...
+	cd $(SDK_DIR) && $(GOSEC) $(GOSEC_FLAGS) -exclude-dir=testdata ./...
 
 # SARIF for GitHub code scanning.
 .PHONY: gosec-sarif
@@ -2157,7 +2192,7 @@ test-deps-check:
 .PHONY: docker-build-release
 docker-build-release:
 	@$(stage-gomodauth) \
-	DOCKER_BUILDKIT=1 docker build \
+	DOCKER_BUILDKIT=1 docker buildx build --load \
 	  --secret id=gomodauth,env=GOMODAUTH \
 	  -t qrdbd:$(BUILD_VERSION) .
 
@@ -2202,6 +2237,12 @@ it-image-step = $(if $(filter 1,$(IT_PREBUILT))$(findstring @sha256:,$(IT_IMAGE)
 REQUIRE_BUILDX = @docker buildx version >/dev/null 2>&1 || { echo "docker buildx is required (the Dockerfile mounts the gomodauth BuildKit secret)" >&2; exit 1; }
 
 # Image builds pass the module credentials as a BuildKit secret.
+# DS-11366 (#1918): every image build is `docker buildx build --load`, so it
+# follows BUILDX_BUILDER and still lands in the daemon. A self-hosted CI job
+# sets BUILDX_BUILDER=qrdb-ci, a docker-container builder whose containers run
+# under ci.slice; that driver keeps a result in its cache alone unless --load
+# is given. With BUILDX_BUILDER unset, the daemon's default builder builds.
+# `docker compose` builds follow BUILDX_BUILDER as well and always load.
 DEVCONTAINER_BUILD = DOCKER_BUILDKIT=1 docker buildx build --load \
 	--secret id=gomodauth,env=GOMODAUTH \
 	--build-arg GO_IMAGE=$(GO_IMAGE) \

@@ -29,7 +29,9 @@ linters:
     - errorlint
     - forbidigo
     - godot
-    - gosec
+    # v1.80 (ci-template v1.80): gosec left the PR lint; scans.yml runs
+    # `make gosec gosec-sdk` nightly on main. Its settings below stay for
+    # the Makefile targets' reference.
     - staticcheck
     - unused
     - ineffassign

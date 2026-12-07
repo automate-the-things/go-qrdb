@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -29,6 +30,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/database/databasetest"
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
+	"github.com/jeremyhahn/go-qrdb/pkg/shard"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
@@ -1107,5 +1109,338 @@ func TestDrop_LocalFenceWriteFailureRollsBackThePlacementFence(t *testing.T) {
 	}
 	if p.Dropping {
 		t.Fatal("the placement fence of a drop that never started was left set: the database is refused on every node")
+	}
+}
+
+// Copyright 2026 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// fakeTenantInfoLookup returns a fixed TenantInfo for a single tenant.
+type fakeTenantInfoLookup struct {
+	info *tenant.TenantInfo
+}
+
+func (f *fakeTenantInfoLookup) GetTenant(_ context.Context, id string) (*tenant.TenantInfo, error) {
+	if f.info != nil && f.info.ID == id {
+		return f.info, nil
+	}
+	return nil, tenant.ErrTenantNotFound
+}
+
+// fakeDataRootResolver is a TenantDataRootResolver test double that returns
+// a fixed local path per tenant ID -- the test-side stand-in for
+// seal.BarrierRegistry.LocalTenantDataRoot, since TenantInfo itself no
+// longer carries a resolved path (only VolumePool, the pool's name).
+type fakeDataRootResolver struct {
+	roots map[string]string
+}
+
+func (f *fakeDataRootResolver) LocalTenantDataRoot(_ context.Context, tenantID string) (string, error) {
+	root, ok := f.roots[tenantID]
+	if !ok {
+		return "", &fakeDataRootNotFoundError{TenantID: tenantID}
+	}
+	return root, nil
+}
+
+// fakeDataRootNotFoundError is returned by fakeDataRootResolver for a
+// tenant ID it was not configured with.
+type fakeDataRootNotFoundError struct {
+	TenantID string
+}
+
+func (e *fakeDataRootNotFoundError) Error() string {
+	return "fakeDataRootResolver: no root configured for tenant " + e.TenantID
+}
+
+// recordingQuotaUsage records raft-group increments/decrements.
+type recordingQuotaUsage struct {
+	inc int64
+	dec int64
+	err error
+}
+
+func (r *recordingQuotaUsage) IncrementQuotaUsage(_ context.Context, _ string, res quota.Resource, delta int64) (*tenant.TenantInfo, error) {
+	if r.err != nil {
+		return nil, r.err
+	}
+	if res == quota.ResourceRaftGroups {
+		r.inc += delta
+	}
+	return nil, nil
+}
+
+func (r *recordingQuotaUsage) DecrementQuotaUsage(_ context.Context, _ string, res quota.Resource, delta int64) (*tenant.TenantInfo, error) {
+	if res == quota.ResourceRaftGroups {
+		r.dec += delta
+	}
+	return nil, nil
+}
+
+// newRaftTenantDatabaseService builds a DatabaseService whose Manager has a
+// shard-ID claimer (so raft databases get a cluster-issued shard ID) and is
+// wired with the given tenant-info lookup, a TenantDataRootResolver that
+// resolves info.ID to dataRoot, and raft-group usage recorder.
+func newRaftTenantDatabaseService(t *testing.T, info *tenant.TenantInfo, dataRoot string, rec QuotaUsageRecorder) (DatabaseServicer, *database.Manager) {
+	t.Helper()
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
+	mgr := claimingManager(t, logger, t.TempDir())
+	t.Cleanup(func() { _ = mgr.Close() })
+	opts := []DatabaseServiceOption{
+		WithEntitlementChecker(&mockEntitlementChecker{}),
+		WithTenantInfoLookup(&fakeTenantInfoLookup{info: info}),
+		WithTenantDataRootResolver(&fakeDataRootResolver{roots: map[string]string{info.ID: dataRoot}}),
+	}
+	if rec != nil {
+		opts = append(opts, WithQuotaUsageRecorder(rec))
+	}
+	return NewDatabaseService(mgr, opts...), mgr
+}
+
+// TestCreateForTenant_Raft_RoutesDataDirAndForcesBackend verifies an
+// IsolationRaft tenant's database is forced to the raft backend, gets a Raft
+// config (so the claimer issues a shard ID), and has its DataDir routed under
+// the tenant's DataRoot. It also verifies the raft-group counter is incremented.
+func TestCreateForTenant_Raft_RoutesDataDirAndForcesBackend(t *testing.T) {
+	dataRoot := t.TempDir()
+	info := &tenant.TenantInfo{ID: "racme", IsolationType: tenant.IsolationRaft, VolumePool: "default"}
+	rec := &recordingQuotaUsage{}
+	svc, _ := newRaftTenantDatabaseService(t, info, dataRoot, rec)
+
+	ctx := tenant.WithTenantID(context.Background(), "racme")
+	// The caller did not specify the raft backend; the IsolationRaft routing
+	// must force it (testDBConfig defaults to the memory backend).
+	got, err := svc.CreateForTenant(ctx, testDBConfig("app"))
+	if err != nil {
+		t.Fatalf("CreateForTenant(raft tenant): %v", err)
+	}
+	if got.Backend != database.BackendRaft {
+		t.Errorf("Backend = %q, want %q", got.Backend, database.BackendRaft)
+	}
+	if got.ShardID < shard.UserMin {
+		t.Errorf("ShardID = %d, want >= UserMin (%d)", got.ShardID, shard.UserMin)
+	}
+	wantDir := filepath.Join(dataRoot, "databases", "app")
+	if got.DataDir != wantDir {
+		t.Errorf("DataDir = %q, want %q", got.DataDir, wantDir)
+	}
+	if rec.inc != 1 {
+		t.Errorf("raft-group increment = %d, want 1", rec.inc)
+	}
+}
+
+// TestCreateForTenant_Raft_QuotaReservationRollback verifies that when the
+// underlying create fails, a reserved raft-group slot is rolled back (decremented).
+func TestCreateForTenant_Raft_QuotaReservationRollback(t *testing.T) {
+	dataRoot := t.TempDir()
+	info := &tenant.TenantInfo{ID: "racme", IsolationType: tenant.IsolationRaft, VolumePool: "default"}
+	rec := &recordingQuotaUsage{}
+	svc, mgr := newRaftTenantDatabaseService(t, info, dataRoot, rec)
+
+	ctx := tenant.WithTenantID(context.Background(), "racme")
+	// Pre-create a database with the same name so the second create fails.
+	if _, err := svc.CreateForTenant(ctx, testDBConfig("dup")); err != nil {
+		t.Fatalf("first CreateForTenant: %v", err)
+	}
+	rec.inc = 0 // reset to isolate the rollback assertion
+	_ = mgr
+
+	if _, err := svc.CreateForTenant(ctx, testDBConfig("dup")); err == nil {
+		t.Fatal("duplicate CreateForTenant must fail")
+	}
+	if rec.inc != 1 || rec.dec != 1 {
+		t.Errorf("reservation rollback: inc=%d dec=%d, want inc=1 dec=1", rec.inc, rec.dec)
+	}
+}
+
+// TestDropForTenant_Raft_ReleasesQuota verifies dropping a dedicated-raft
+// database releases (decrements) the tenant's raft-group counter.
+func TestDropForTenant_Raft_ReleasesQuota(t *testing.T) {
+	dataRoot := t.TempDir()
+	info := &tenant.TenantInfo{ID: "racme", IsolationType: tenant.IsolationRaft, VolumePool: "default"}
+	rec := &recordingQuotaUsage{}
+	svc, _ := newRaftTenantDatabaseService(t, info, dataRoot, rec)
+
+	ctx := tenant.WithTenantID(context.Background(), "racme")
+	if _, err := svc.CreateForTenant(ctx, testDBConfig("gone")); err != nil {
+		t.Fatalf("CreateForTenant: %v", err)
+	}
+	if err := svc.DropForTenant(ctx, "gone"); err != nil {
+		t.Fatalf("DropForTenant: %v", err)
+	}
+	if rec.dec != 1 {
+		t.Errorf("raft-group decrement after drop = %d, want 1", rec.dec)
+	}
+}
+
+// TestCreateForTenant_Raft_EntitlementRejected verifies the IsolationRaft routing
+// enforces the dedicated-raft entitlement before creating.
+func TestCreateForTenant_Raft_EntitlementRejected(t *testing.T) {
+	dataRoot := t.TempDir()
+	info := &tenant.TenantInfo{ID: "racme", IsolationType: tenant.IsolationRaft, VolumePool: "default"}
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
+	mgr := claimingManager(t, logger, t.TempDir())
+	t.Cleanup(func() { _ = mgr.Close() })
+
+	wantErr := errors.New("no dedicated raft")
+	ent := &mockEntitlementChecker{
+		featureFn: func(_ context.Context, _, feature string) error {
+			if feature == quota.FeatureDedicatedRaft {
+				return wantErr
+			}
+			return nil
+		},
+	}
+	svc := NewDatabaseService(mgr,
+		WithEntitlementChecker(ent),
+		WithTenantInfoLookup(&fakeTenantInfoLookup{info: info}),
+		WithTenantDataRootResolver(&fakeDataRootResolver{roots: map[string]string{info.ID: dataRoot}}),
+	)
+
+	ctx := tenant.WithTenantID(context.Background(), "racme")
+	_, err := svc.CreateForTenant(ctx, testDBConfig("blocked"))
+	if !errors.Is(err, wantErr) {
+		t.Fatalf("CreateForTenant error = %v, want %v", err, wantErr)
+	}
+}
+
+// Copyright 2026 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// TestCreateForTenant_RaftTopology_NoneRejected verifies that a raft-backed
+// database explicitly requesting cluster mode "none" is rejected: a
+// dedicated Raft group is incoherent with "no consensus".
+func TestCreateForTenant_RaftTopology_NoneRejected(t *testing.T) {
+	svc, _ := newRaftTenantDatabaseService(t, raftTenant(t), "", nil)
+	ctx := tenant.WithTenantID(context.Background(), "rt")
+
+	cfg := raftDBConfig("app")
+	cfg.Raft = &database.DatabaseRaftConfig{ClusterMode: database.RaftNone}
+
+	_, err := svc.CreateForTenant(ctx, cfg)
+	var irt *InvalidRaftTopologyError
+	if !errors.As(err, &irt) {
+		t.Fatalf("CreateForTenant(ClusterMode=none) = %v, want *InvalidRaftTopologyError", err)
+	}
+}
+
+// TestCreateForTenant_RaftTopology_DistributedRequiresPlacement verifies that
+// requesting the "distributed" cluster mode fails closed with
+// RaftDistributedUnavailableError when this node has no placement subsystem
+// (store + scheduler) configured, rather than silently collapsing to a
+// single local replica.
+func TestCreateForTenant_RaftTopology_DistributedRequiresPlacement(t *testing.T) {
+	svc, _ := newRaftTenantDatabaseService(t, raftTenant(t), "", nil)
+	ctx := tenant.WithTenantID(context.Background(), "rt")
+
+	cfg := raftDBConfig("app")
+	cfg.Raft = &database.DatabaseRaftConfig{ClusterMode: database.RaftDistributed}
+
+	_, err := svc.CreateForTenant(ctx, cfg)
+	var rdu *RaftDistributedUnavailableError
+	if !errors.As(err, &rdu) {
+		t.Fatalf("CreateForTenant(ClusterMode=distributed, no placement) = %v, want *RaftDistributedUnavailableError", err)
+	}
+}
+
+// TestCreateForTenant_RaftTopology_DistributedWithPlacementSucceeds verifies
+// that requesting "distributed" succeeds -- and drives the existing
+// multi-replica placement pipeline -- once the placement subsystem is wired.
+func TestCreateForTenant_RaftTopology_DistributedWithPlacementSucceeds(t *testing.T) {
+	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: 5, MaxTotalReplicas: 100}}
+	svc, store := newPlacementDatabaseService(t, raftTenant(t), f, healthyNodes("n1", "n2", "n3"))
+	ctx := tenant.WithTenantID(context.Background(), "rt")
+
+	cfg := testDBConfig("orders")
+	cfg.Backend = database.BackendRaft
+	cfg.Raft = &database.DatabaseRaftConfig{ClusterMode: database.RaftDistributed}
+	cfg.Replicas = 3
+
+	info, err := svc.CreateForTenant(ctx, cfg)
+	if err != nil {
+		t.Fatalf("CreateForTenant(ClusterMode=distributed, placement wired): %v", err)
+	}
+	if info.Replicas != 3 {
+		t.Errorf("Replicas = %d, want 3", info.Replicas)
+	}
+
+	p, err := store.Get(ctx, "rt", "orders")
+	if err != nil {
+		t.Fatalf("placement store Get: %v", err)
+	}
+	if len(p.Replicas) != 3 {
+		t.Errorf("persisted placement replicas = %d, want 3", len(p.Replicas))
+	}
+}
+
+// TestCreateForTenant_RaftTopology_LocalDefaultUnaffected verifies that a
+// dedicated-raft database created with no explicit Raft config -- the
+// existing IsolationRaft default, which fills in ClusterMode=local -- is
+// unaffected by the new topology validation (non-regression).
+func TestCreateForTenant_RaftTopology_LocalDefaultUnaffected(t *testing.T) {
+	svc, _ := newRaftTenantDatabaseService(t, raftTenant(t), "", nil)
+	ctx := tenant.WithTenantID(context.Background(), "rt")
+
+	cfg := raftDBConfig("app")
+
+	info, err := svc.CreateForTenant(ctx, cfg)
+	if err != nil {
+		t.Fatalf("CreateForTenant(no explicit Raft config): %v", err)
+	}
+	if info.Raft == nil || info.Raft.ClusterMode != database.RaftLocal {
+		t.Errorf("Raft.ClusterMode = %+v, want %q (the existing IsolationRaft default)", info.Raft, database.RaftLocal)
+	}
+}
+
+// TestCreateWithCredentials_RaftTopology_NoneRejected verifies the same
+// "none" rejection at the non-tenant (system-scope) Create path.
+func TestCreateWithCredentials_RaftTopology_NoneRejected(t *testing.T) {
+	svc := newTestDatabaseService(t)
+
+	cfg := raftDBConfig("sysdb")
+	cfg.Raft = &database.DatabaseRaftConfig{ClusterMode: database.RaftNone}
+
+	_, err := svc.Create(cfg)
+	var irt *InvalidRaftTopologyError
+	if !errors.As(err, &irt) {
+		t.Fatalf("Create(ClusterMode=none) = %v, want *InvalidRaftTopologyError", err)
+	}
+}
+
+// TestCreateWithCredentials_RaftTopology_DistributedRequiresPlacement
+// verifies the same distributed-requires-placement gate at the non-tenant
+// (system-scope) Create path.
+func TestCreateWithCredentials_RaftTopology_DistributedRequiresPlacement(t *testing.T) {
+	svc := newTestDatabaseService(t)
+
+	cfg := raftDBConfig("sysdb")
+	cfg.Raft = &database.DatabaseRaftConfig{ClusterMode: database.RaftDistributed}
+
+	_, err := svc.Create(cfg)
+	var rdu *RaftDistributedUnavailableError
+	if !errors.As(err, &rdu) {
+		t.Fatalf("Create(ClusterMode=distributed, no placement) = %v, want *RaftDistributedUnavailableError", err)
 	}
 }

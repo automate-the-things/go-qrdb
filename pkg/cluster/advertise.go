@@ -17,6 +17,7 @@ package cluster
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net"
 	"strconv"
@@ -263,6 +264,44 @@ func settleOnce(ctx context.Context, attempt func(context.Context) error) error 
 	return attempt(ctx)
 }
 
+// ErrAttemptDeadline marks a write that failed because the settler's
+// per-attempt deadline passed while the caller's context was still live: a
+// loaded host that did not answer one attempt in time, which the next attempt
+// does not share. A Settler treats it as it treats an election in progress --
+// retried within its own window -- so a node booting next to busy peers does
+// not quit on one slow read. The caller's context ending, or any other error,
+// is not marked and stands.
+var ErrAttemptDeadline = errors.New("cluster: attempt deadline exceeded")
+
+// attemptDeadlineError is an attempt's error marked ErrAttemptDeadline. It
+// unwraps to the store's error, so the cause stays inspectable.
+type attemptDeadlineError struct {
+	cause error
+}
+
+func (e *attemptDeadlineError) Error() string {
+	return ErrAttemptDeadline.Error() + ": " + e.cause.Error()
+}
+
+func (e *attemptDeadlineError) Unwrap() []error {
+	return []error{ErrAttemptDeadline, e.cause}
+}
+
+// attemptDeadline marks err ErrAttemptDeadline when the attempt ended on its
+// own deadline -- attemptCtx expired while ctx, the caller's, is still live,
+// and err itself is that deadline (errors.Is context.DeadlineExceeded) -- and
+// returns every other err unchanged. An error that only happens to come back
+// after the attempt deadline (a refusal, a decode failure) is not the deadline
+// and stands as it would before it.
+func attemptDeadline(ctx, attemptCtx context.Context, err error) error {
+	if err == nil || ctx.Err() != nil ||
+		!errors.Is(attemptCtx.Err(), context.DeadlineExceeded) ||
+		!errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	return &attemptDeadlineError{cause: err}
+}
+
 // WithAdvertiseSettler has Register and Deregister wait out an election through s. A nil s
 // is ignored, leaving one attempt.
 func WithAdvertiseSettler(s Settler) AdvertiseOption {
@@ -414,7 +453,7 @@ func (a *Advertiser) Register(ctx context.Context) error {
 		return &MembershipCauseError{Reason: "failed to marshal self", Cause: err}
 	}
 	if err := a.settle(ctx, func(attemptCtx context.Context) error {
-		return a.store.PutMember(attemptCtx, a.self.NodeID, data, a.cfg.LeaseTTL)
+		return attemptDeadline(ctx, attemptCtx, a.store.PutMember(attemptCtx, a.self.NodeID, data, a.cfg.LeaseTTL))
 	}); err != nil {
 		return &MembershipCauseError{Reason: "failed to register self", Cause: err}
 	}

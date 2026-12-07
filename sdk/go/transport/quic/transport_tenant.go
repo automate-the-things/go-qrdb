@@ -35,6 +35,9 @@ var _ transport.TenantClient = (*Transport)(nil)
 
 // CreateTenant creates a new tenant via the QUIC tenant.Create handler.
 func (t *Transport) CreateTenant(ctx context.Context, req *transport.CreateTenantRequest) (*transport.CreateTenantResponse, error) {
+	if err := transport.RefuseConsumedPINs("CreateTenant", req); err != nil {
+		return nil, err
+	}
 	if err := t.requireTLS(req); err != nil {
 		return nil, err
 	}

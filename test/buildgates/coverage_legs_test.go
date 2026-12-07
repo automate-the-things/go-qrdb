@@ -5,12 +5,11 @@
 // in matrix legs, one per name in the Makefile's COVER_LEGS, each
 // `make coverage-leg COVER_LEG=<leg>` uploading its profile, and ONE merge
 // job downloads every profile and runs `make coverage-merge`, the threshold
-// and the baseline ratchet. ci.yml's test-sdk job is sharded the same way
-// over TEST_SDK_LEGS. The gate is whole only while the legs are exactly the
-// Makefile's lists, so this test fails when:
+// and the baseline ratchet. The gate is whole only while the legs are exactly
+// the Makefile's list, so this test fails when:
 //
-//   - a matrix is not the Makefile's list (`make -s print-coverage-legs`,
-//     `make -s print-test-sdk-legs`), names a leg twice, or adds an axis;
+//   - a matrix is not the Makefile's list (`make -s print-coverage-legs`),
+//     names a leg twice, or adds an axis;
 //   - a matrix lets one leg's failure cancel the others;
 //   - a leg's limit is not a literal number of minutes at most
 //     jobMinutesCeiling, or its go test per-package budget is not that limit
@@ -32,7 +31,6 @@ import (
 
 const (
 	coverLegFloor   = 5
-	sdkLegFloor     = 2
 	coverProfileArt = "coverage-leg-${{ matrix.leg }}"
 	coverProfile    = "coverage/leg-${{ matrix.leg }}.out"
 	legMatrixEnv    = "${{ matrix.leg }}"
@@ -62,7 +60,6 @@ var (
 	legJobs = []legJob{
 		{"ci.yml", "coverage", "print-coverage-legs", "coverage-leg COVER_LEG=", "COVER_LEG", true, true},
 		{"release.yml", "coverage", "print-coverage-legs", "coverage-leg COVER_LEG=", "COVER_LEG", true, false},
-		{"ci.yml", "test-sdk", "print-test-sdk-legs", "test-sdk-leg SDK_LEG=", "SDK_LEG", false, false},
 	}
 	mergeJobs = []mergeJob{
 		{"ci.yml", "coverage-merge", "coverage"},
@@ -72,6 +69,7 @@ var (
 
 type legStep struct {
 	Name string            `yaml:"name"`
+	If   string            `yaml:"if"`
 	Uses string            `yaml:"uses"`
 	Run  string            `yaml:"run"`
 	Env  map[string]string `yaml:"env"`
@@ -202,12 +200,8 @@ func TestCoverageLegs_MatchTheMakefile(t *testing.T) {
 	files := workflowFiles(t)
 	for _, spec := range legJobs {
 		legs := strings.Fields(makeOutput(t, root, spec.legsTarget))
-		floor := coverLegFloor
-		if spec.job == "test-sdk" {
-			floor = sdkLegFloor
-		}
-		if len(legs) < floor {
-			t.Fatalf("`make -s %s` printed %d legs, under the floor of %d", spec.legsTarget, len(legs), floor)
+		if len(legs) < coverLegFloor {
+			t.Fatalf("`make -s %s` printed %d legs, under the floor of %d", spec.legsTarget, len(legs), coverLegFloor)
 		}
 		for _, p := range legJobProblems(files[spec.workflow], spec, legs) {
 			t.Error(p)
@@ -216,20 +210,6 @@ func TestCoverageLegs_MatchTheMakefile(t *testing.T) {
 	for _, spec := range mergeJobs {
 		for _, p := range mergeJobProblems(files[spec.workflow], spec) {
 			t.Error(p)
-		}
-	}
-}
-
-func TestCoverageLegs_ListsAreTheUnitLegs(t *testing.T) {
-	root := repoRoot(t)
-	cover := makeOutput(t, root, "print-coverage-legs")
-	if fips := makeOutput(t, root, "print-fips-legs"); cover != fips {
-		t.Errorf("COVER_LEGS is %q and FIPS_LEGS %q; both are UNIT_LEGS", cover, fips)
-	}
-	sdk := strings.Fields(makeOutput(t, root, "print-test-sdk-legs"))
-	for _, l := range sdk {
-		if !slices.Contains(strings.Fields(cover), l) {
-			t.Errorf("TEST_SDK_LEGS names %q, which is no unit leg", l)
 		}
 	}
 }

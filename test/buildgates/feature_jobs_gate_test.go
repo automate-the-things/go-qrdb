@@ -210,7 +210,7 @@ func featureJobProblems(body []byte, want []string) []string {
 	if !ok {
 		return append(problems, "ci.yml has no "+featureJob+" job: no feature's integration tests run in CI")
 	}
-	if strings.TrimSpace(withoutDraftSkip(job.If)) != fullTierIf {
+	if strings.TrimSpace(withoutDraftSkip(job.If)) != integrationTierIf {
 		problems = append(problems, featureJob+"'s if: is "+strconv.Quote(withoutDraftSkip(job.If))+"; want the full-tier condition")
 	}
 	if ff := job.Strategy.FailFast; ff == nil || *ff {
@@ -258,7 +258,9 @@ var featureClusterFeatures = []string{"clustering", "cluster-verification"}
 // It records each feature it runs in legOf.
 func featureClusterProblems(job featureJobSpec, want []string, legOf map[string]string) []string {
 	var problems []string
-	if got := strings.TrimSpace(withoutDraftSkip(job.If)); got != codeTierIf {
+	// tierCondition also strips ci-template v1.80's pr-proven skip, which
+	// ci_tiers_test.go holds to the jobs ci-gate excuses by name.
+	if got := strings.TrimSpace(tierCondition(job.If)); got != codeTierIf {
 		problems = append(problems, featureClusterJob+"'s if: is "+strconv.Quote(got)+
 			"; want the code-tier condition "+strconv.Quote(codeTierIf)+": the cluster suites gate every pull request")
 	}
@@ -637,7 +639,7 @@ const featureJobFixture = `on:
 jobs:
   integration-features:
     name: Integration (${{ matrix.feature }})
-    if: (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.docker-build.outputs.it_image != ''
+    if: (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.integration_paths != 'false' && needs.docker-build.outputs.it_image != ''
     needs: [docker-build, preflight]
     timeout-minutes: 120
     env:

@@ -36,6 +36,9 @@ func (t *Transport) BarrierInitialize(ctx context.Context, req *transport.Barrie
 	if t.closed.Load() {
 		return &transport.ClosedError{}
 	}
+	if err := transport.RefuseConsumedPINs("BarrierInitialize", req); err != nil {
+		return err
+	}
 	ctx, err := t.guardSecret(ctx, req)
 	if err != nil {
 		return err
@@ -186,6 +189,9 @@ func (t *Transport) BarrierInitializeShamir(ctx context.Context, req *transport.
 	if t.closed.Load() {
 		return nil, &transport.ClosedError{}
 	}
+	if err := transport.RefuseConsumedPINs("BarrierInitializeShamir", req); err != nil {
+		return nil, err
+	}
 	ctx, err := t.guardSecret(ctx, req)
 	if err != nil {
 		return nil, err
@@ -280,6 +286,9 @@ func (t *Transport) BarrierGenerateRecoveryKeys(ctx context.Context, req *transp
 	defer req.WipePINs()
 	if t.closed.Load() {
 		return nil, &transport.ClosedError{}
+	}
+	if err := transport.RefuseConsumedPINs("BarrierGenerateRecoveryKeys", req); err != nil {
+		return nil, err
 	}
 	ctx, err := t.guardSecret(ctx, req)
 	if err != nil {
@@ -509,6 +518,9 @@ func (t *Transport) BarrierQuorumSubmit(ctx context.Context, req *transport.Quor
 // BarrierRekeyStart opens a rekey round.
 func (t *Transport) BarrierRekeyStart(ctx context.Context, req *transport.RekeyStartRequest) (*transport.QuorumRound, error) {
 	defer req.WipePINs()
+	if err := transport.RefuseConsumedPINs("BarrierRekeyStart", req); err != nil {
+		return nil, err
+	}
 	ctx, err := t.guardSecret(ctx, req)
 	if err != nil {
 		return nil, err
@@ -533,6 +545,9 @@ func (t *Transport) BarrierRekeyStart(ctx context.Context, req *transport.RekeyS
 // BarrierOfficerRevoke revokes a holder through a quorum-gated rekey.
 func (t *Transport) BarrierOfficerRevoke(ctx context.Context, req *transport.OfficerRevokeRequest) (*transport.QuorumRound, error) {
 	defer req.WipePINs()
+	if err := transport.RefuseConsumedPINs("BarrierOfficerRevoke", req); err != nil {
+		return nil, err
+	}
 	ctx, err := t.guardSecret(ctx, req)
 	if err != nil {
 		return nil, err

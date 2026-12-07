@@ -231,7 +231,7 @@ func TestBuildTLSConfig_KeyBCertPresentedOnEveryTransport(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildTLSConfig: %v", err)
 	}
-	clientCfg.InsecureSkipVerify = true // this test is about the CLIENT CERT presented, not server verification
+	clientCfg.InsecureSkipVerify = true // #nosec G402 -- test-only: asserts the CLIENT cert presented to a loopback listener, not server verification
 	clientCfg.MinVersion = tls.VersionTLS13
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -344,7 +344,7 @@ func TestBuildTLSConfig_CustomConfigKeyBCertPresented(t *testing.T) {
 	if clientCfg.GetClientCertificate == nil {
 		t.Fatal("expected BuildTLSConfig to wrap the Custom config's lone static certificate in GetClientCertificate")
 	}
-	clientCfg.InsecureSkipVerify = true // this test is about the CLIENT CERT presented, not server verification
+	clientCfg.InsecureSkipVerify = true // #nosec G402 -- test-only: asserts the CLIENT cert presented to a loopback listener, not server verification
 	clientCfg.MinVersion = tls.VersionTLS13
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

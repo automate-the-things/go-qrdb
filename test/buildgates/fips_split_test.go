@@ -15,11 +15,13 @@ import (
 	"unicode/utf8"
 )
 
-// A package that runs past a leg's limit on its own under FIPS 140-3 mode is
-// split by test name (#1234): each of its legs names the one package and
-// selects top-level tests with `go test -run` and `-skip`. The gate below
-// fails when a test function of a split package is selected by no leg or by
-// more than one, so a new test cannot fall out of the FIPS run.
+// A package that runs past a unit leg's limit on its own is split by test
+// name (#1234): each of its legs names the one package and selects top-level
+// tests with `go test -run` and `-skip`. The gate below fails when a test
+// function of a split package is selected by no unit (coverage) leg or by
+// more than one, so a new test cannot fall out of the coverage run. The FIPS
+// shards run each package whole (fips_legs_test.go), so the gate reads the
+// unit legs.
 
 const (
 	// Floors, well under today's counts (3 split packages, over 300 tests
@@ -41,12 +43,12 @@ func (f fipsFilter) split() bool {
 	return f.run != "" || f.skip != ""
 }
 
-// fipsLegFilter reads leg's selection from `make -s print-fips-leg-filter`,
-// which prints the patterns test-fips-leg passes to go test.
-func fipsLegFilter(t *testing.T, root, leg string) fipsFilter {
+// unitLegFilter reads leg's selection from `make -s print-unit-leg-filter`,
+// which prints the patterns the unit leg (coverage-leg) passes to go test.
+func unitLegFilter(t *testing.T, root, leg string) fipsFilter {
 	t.Helper()
 	var f fipsFilter
-	for line := range strings.Lines(makeOutput(t, root, "print-fips-leg-filter", "FIPS_LEG="+leg)) {
+	for line := range strings.Lines(makeOutput(t, root, "print-unit-leg-filter", "UNIT_LEG="+leg)) {
 		key, val, _ := strings.Cut(strings.TrimSpace(line), "=")
 		switch key {
 		case "run":
@@ -54,7 +56,7 @@ func fipsLegFilter(t *testing.T, root, leg string) fipsFilter {
 		case "skip":
 			f.skip = val
 		default:
-			t.Fatalf("make -s print-fips-leg-filter FIPS_LEG=%s printed %q; want run= and skip= lines", leg, line)
+			t.Fatalf("make -s print-unit-leg-filter UNIT_LEG=%s printed %q; want run= and skip= lines", leg, line)
 		}
 	}
 	return f
@@ -176,8 +178,8 @@ func TestFIPSLegs_SplitPackagesRunEachTestOnce(t *testing.T) {
 	tags := makeOutput(t, root, "print-build-tags")
 	filters := map[string]fipsFilter{}
 	legPkgs := map[string][]string{}
-	for _, l := range strings.Fields(makeOutput(t, root, "print-fips-legs")) {
-		if f := fipsLegFilter(t, root, l); f.split() {
+	for _, l := range strings.Fields(makeOutput(t, root, "print-coverage-legs")) {
+		if f := unitLegFilter(t, root, l); f.split() {
 			filters[l] = f
 			legPkgs[l] = strings.Fields(makeOutput(t, root, "print-unit-leg-packages", "UNIT_LEG="+l))
 		}

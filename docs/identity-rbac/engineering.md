@@ -113,6 +113,33 @@ func WithServicePrincipal(name string) NodeOption // the ONE principal accepted
 // x509.Expired once it has lapsed) or auth.ErrCertificateRevoked.
 func (n *Node) DelegatedContext(ctx context.Context, chain []*x509.Certificate) (context.Context, error)
 
+// TenantServiceContext binds the principal inside one active tenant with no
+// delegation, limited to the go-xkms ceremony set: GetUser/GetUserByEmail
+// (ID, Email, Name, TenantID, Lifecycle, AuthMethods only), ActivatePending
+// and RecordLogin (LastAuth alone, under users:record_login) -- owner ruling
+// 362: read a user, activate a pending user, record a login; none changes a
+// credential. RecordLogin takes the server's time (a zero time records now,
+// a future one is clamped to now) and refuses an account that is not active
+// (*transport.AccountNotActiveError, nothing written). Its grants are
+// intersected, wildcards included, with users:read, users:enable and
+// users:record_login, and the transport refuses a ceremony method whose
+// permission the intersection lacks even when ABAC would allow it. Every
+// other method called through n.Client() -- ActivateWithCertBinding,
+// UpdateUser and EnableUser included -- is refused with
+// *CeremonyOperationRefusedError (no field but LastAuth is written). The
+// embedded transport re-checks the tenant (auth.ErrCeremonyTenantOverridden
+// when re-scoped after mint) and the two-minute lifetime on every call
+// (*TenantServiceContextError, ErrTenantServiceContextExpired). Decisions and
+// refusals carry principal_kind = tenant-service-ceremony and fail closed on
+// the audit trail: no logger (*middleware.CeremonyUnauditedError) or a failed
+// write refuses the call, whatever the audit-failure policy. A ceremony call
+// is never forwarded to the leader.
+// ErrNoServicePrincipal when none is configured; *service.DataPlaneRecyclingError
+// while the data plane is rebuilt; *TenantServiceContextError{TenantID, Reason,
+// Err} for an empty, invalid, system, reserved, unknown or not-active tenant,
+// or an empty intersection.
+func (n *Node) TenantServiceContext(ctx context.Context, tenantID string) (context.Context, error)
+
 // pkg/auth/middleware — the one check both paths run.
 func (m *AuthMiddleware) AuthenticateDelegation(ctx context.Context, chain []*x509.Certificate) (context.Context, *auth.Identity, error)
 

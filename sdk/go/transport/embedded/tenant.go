@@ -108,6 +108,9 @@ func (t *Transport) CreateTenant(ctx context.Context, req *transport.CreateTenan
 	if err != nil {
 		return nil, err
 	}
+	if err := transport.RefuseConsumedPINs("CreateTenant", req); err != nil {
+		return nil, err
+	}
 	if t.onboarding == nil {
 		return nil, &NilServiceError{Service: "TenantOnboardingServicer"}
 	}

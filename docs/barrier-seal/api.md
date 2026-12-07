@@ -406,7 +406,11 @@ is recoverable from a core dump or a memory scrape for an unbounded period. A
 byte slice can be wiped, and is:
 
 - The **caller** owns the slice it puts in the request and may zeroize it as
-  soon as the call returns. Nothing in the SDK retains it.
+  soon as the call returns. Nothing in the SDK retains it. The SDK zeroizes
+  the request's SO and user PINs itself when the call returns, so a request
+  resent with a consumed (non-empty, all-zero) PIN is refused client-side with
+  `sdk.ConsumedPINError` before any I/O, on every transport, and burns no SO
+  PIN attempt.
 - The **daemon** owns the slice its decoder produced and zeroizes it before the
   handler returns — on the success path and on every error path, including a
   rejected unseal.

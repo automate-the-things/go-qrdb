@@ -759,7 +759,7 @@ func (s *PebbleVectorStorage) ScanByMultipleFilters(ctx context.Context, namespa
 
 	// For simplicity, scan by first filter and then filter in memory
 	// A production implementation would use a more sophisticated approach
-	firstFilter := filters[0]
+	firstFilter := filters[0] // #nosec G602 -- len(filters) == 0 returned above
 	candidates, err := s.scanByMetadata(namespace, firstFilter.Field, firstFilter.Value, nil)
 	if err != nil {
 		return nil, err

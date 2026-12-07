@@ -40,6 +40,9 @@ func (t *Transport) CreateTenant(ctx context.Context, req *transport.CreateTenan
 	if t.closed.Load() {
 		return nil, &transport.ClosedError{}
 	}
+	if err := transport.RefuseConsumedPINs("CreateTenant", req); err != nil {
+		return nil, err
+	}
 	if err := t.requireTLS(req); err != nil {
 		return nil, err
 	}

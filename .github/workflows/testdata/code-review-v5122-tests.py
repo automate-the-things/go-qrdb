@@ -14,9 +14,9 @@ Nothing reaches the network.
      and head and cancels an older run (cancel-in-progress true); the two
      groups differ. v5.12.3: the scope job has no group, so an unrelated
      event never cancels a requested review's guard.
-  H. A SUCCESSFUL ROUND ENDS THE COORDINATOR HOLD. The posting step, run
-     under bash, takes needs-coordinator off when it files APPROVED, and
-     not when it files REQUEST_CHANGES.
+  H. NO COORDINATOR HOLD (v5.14.5: the label is abolished). The posting
+     step's tail, run under bash, takes no label off when it files APPROVED
+     or REQUEST_CHANGES.
   F. A SCOPE JOB THAT DID NOT FINISH IS NOT A PASS. The gate, run end to end,
      fails a code change with an approval of the head when the scope job
      failed or was cancelled, and passes it when the scope job succeeded or
@@ -95,8 +95,8 @@ def main():
             h.fatal(f"posting tail exit {out.returncode}: {out.stderr.strip()}")
         return re.findall(r"drop=\[([^\]]*)\]", out.stdout)
 
-    check(posting("APPROVED") == ["needs-coordinator"], "H1 an APPROVED verdict takes needs-coordinator off")
-    check(posting("REQUEST_CHANGES") == [], "H2 a REQUEST_CHANGES verdict leaves it on")
+    check(posting("APPROVED") == [], "H1 an APPROVED verdict takes no label off (v5.14.5)")
+    check(posting("REQUEST_CHANGES") == [], "H2 a REQUEST_CHANGES verdict takes no label off")
 
     # F
     code = ["pkg/x.go"]

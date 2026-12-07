@@ -49,6 +49,9 @@ func (t *Transport) BarrierInitialize(ctx context.Context, req *transport.Barrie
 	if err != nil {
 		return err
 	}
+	if err := transport.RefuseConsumedPINs("BarrierInitialize", req); err != nil {
+		return err
+	}
 	// BarrierInitialize is a sealed-window verb (pkg/api/sealedwindow.VerbBarrierInitialize): public on every transport's boot-time sealed listener, because an
 	// embedded node has no IAM store to authenticate against while sealed.
 	// It is gated by secret (passphrase/Shamir share set) the strategy verifies, not an RBAC permission.
@@ -184,6 +187,9 @@ func (t *Transport) BarrierInitializeShamir(ctx context.Context, req *transport.
 	defer req.WipePINs()
 	ctx, err := t.admit(ctx, "BarrierInitializeShamir")
 	if err != nil {
+		return nil, err
+	}
+	if err := transport.RefuseConsumedPINs("BarrierInitializeShamir", req); err != nil {
 		return nil, err
 	}
 	// BarrierInitializeShamir is a sealed-window verb (pkg/api/sealedwindow.VerbShamirInitialize): public on every transport's boot-time sealed listener, because an
@@ -353,6 +359,9 @@ func (t *Transport) BarrierGenerateRecoveryKeys(ctx context.Context, req *transp
 	defer req.WipePINs()
 	ctx, err := t.admit(ctx, "BarrierGenerateRecoveryKeys")
 	if err != nil {
+		return nil, err
+	}
+	if err := transport.RefuseConsumedPINs("BarrierGenerateRecoveryKeys", req); err != nil {
 		return nil, err
 	}
 	if err := t.authorize(ctx, "BarrierGenerateRecoveryKeys"); err != nil {
@@ -737,6 +746,9 @@ func (t *Transport) BarrierRekeyStart(ctx context.Context, req *transport.RekeyS
 	if err != nil {
 		return nil, err
 	}
+	if err := transport.RefuseConsumedPINs("BarrierRekeyStart", req); err != nil {
+		return nil, err
+	}
 	if err := t.authorize(ctx, "BarrierRekeyStart"); err != nil {
 		return nil, err
 	}
@@ -757,6 +769,9 @@ func (t *Transport) BarrierOfficerRevoke(ctx context.Context, req *transport.Off
 	defer req.WipePINs()
 	ctx, err := t.admit(ctx, "BarrierOfficerRevoke")
 	if err != nil {
+		return nil, err
+	}
+	if err := transport.RefuseConsumedPINs("BarrierOfficerRevoke", req); err != nil {
 		return nil, err
 	}
 	if err := t.authorize(ctx, "BarrierOfficerRevoke"); err != nil {

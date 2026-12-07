@@ -23,15 +23,20 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/pem"
 	"errors"
 	"io"
 	"math/big"
 	"net/url"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/delegation"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/spiffe"
 	"github.com/jeremyhahn/go-qrdb/pkg/cert"
 	"github.com/jeremyhahn/go-qrdb/pkg/cert/certtest"
@@ -39,7 +44,9 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/dao"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
+	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/pkg/trustanchor"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 )
@@ -698,5 +705,845 @@ func TestCertEnrollmentErrors_DescribeAndUnwrap(t *testing.T) {
 	revokeFailed := &CertBindingFailedError{Serial: "42", Err: cause, RevokeErr: revokeCause}
 	if revokeFailed.Error() == "" {
 		t.Fatal("CertBindingFailedError with a failed revocation has empty text")
+	}
+}
+
+// Copyright (c) 2026 Jeremy Hahn
+// SPDX-License-Identifier: Apache-2.0
+
+var policyScope = []string{"certs:delegate", "kv:get", "kv:put"}
+
+// newPolicyService is a delegation service whose CA also keeps the
+// tenants' standing delegation policies, as the node wires it.
+func newPolicyService(t *testing.T, opts ...CertEnrollmentOption) *CertEnrollmentService {
+	t.Helper()
+	return newPolicyServiceOver(t, newCertEnrollmentProvider(t), liveTenants{"acme": true}, opts...)
+}
+
+// newPolicyServiceOver is newPolicyService over the provider p, with
+// tenants as its tenant registry.
+func newPolicyServiceOver(t *testing.T, p cert.CertProvider, tenants TenantGetter, opts ...CertEnrollmentOption) *CertEnrollmentService {
+	t.Helper()
+	store, ok := any(p).(cert.DelegationPolicyStore)
+	if !ok {
+		t.Fatalf("%T keeps no delegation policies", p)
+	}
+	base := []CertEnrollmentOption{WithDelegationPolicyStore(store), WithEnrollmentTenants(tenants)}
+	return NewCertEnrollmentService(p, nil, nil, append(base, opts...)...)
+}
+
+// liveTenants is a tenant registry holding exactly the tenants it maps to
+// true; deleting one from it is a tenant deletion.
+type liveTenants map[string]bool
+
+func (l liveTenants) GetTenant(_ context.Context, id string) (*tenant.TenantInfo, error) {
+	if !l[id] {
+		return nil, &TenantNotFoundError{TenantID: id}
+	}
+	return &tenant.TenantInfo{ID: id}, nil
+}
+
+func billingPolicy() *DelegationPolicyRequest {
+	return &DelegationPolicyRequest{Principal: "billing", Scope: slices.Clone(policyScope), TTL: 30 * time.Minute}
+}
+
+// servicePrincipalCtx is the node's in-process service principal, which
+// holds the system tenant (Node.ServiceContext).
+func servicePrincipalCtx(name string) context.Context {
+	id := auth.NewServicePrincipal(name, tenantid.System, nil)
+	return tenant.WithTenantID(auth.WithIdentity(context.Background(), id), tenantid.System)
+}
+
+func TestDelegationPolicy_CRUD(t *testing.T) {
+	ring := audit.NewRingBuffer(16)
+	svc := newPolicyService(t, WithEnrollmentAuditLogger(ring))
+	admin := anchorCaller("acme", "alice")
+
+	got, err := svc.PutDelegationPolicy(admin, billingPolicy())
+	if err != nil || got.Tenant != "acme" || got.Principal != "billing" || !slices.Equal(got.Scope, policyScope) {
+		t.Fatalf("PutDelegationPolicy = %+v, %v", got, err)
+	}
+	if ev := findEvent(ring.Snapshot(), ActionCertDelegationPolicyPut); ev == nil || ev.TenantID != "acme" || ev.Outcome != audit.OutcomeSuccess {
+		t.Fatalf("%s event = %+v", ActionCertDelegationPolicyPut, ev)
+	}
+	list, err := svc.ListDelegationPolicies(admin, "")
+	if err != nil || len(list) != 1 || list[0].Principal != "billing" {
+		t.Fatalf("ListDelegationPolicies = %+v, %v", list, err)
+	}
+	if err := svc.DeleteDelegationPolicy(admin, "", "billing"); err != nil {
+		t.Fatalf("DeleteDelegationPolicy: %v", err)
+	}
+	if ev := findEvent(ring.Snapshot(), ActionCertDelegationPolicyDelete); ev == nil || ev.TenantID != "acme" {
+		t.Fatalf("%s event = %+v", ActionCertDelegationPolicyDelete, ev)
+	}
+	var notFound *DelegationPolicyNotFoundError
+	if err := svc.DeleteDelegationPolicy(admin, "", "billing"); !errors.As(err, &notFound) || notFound.Error() == "" {
+		t.Fatalf("deleting it again: err = %v, want *DelegationPolicyNotFoundError", err)
+	}
+	var field *CertEnrollmentFieldError
+	if err := svc.DeleteDelegationPolicy(admin, "", ""); !errors.As(err, &field) {
+		t.Fatalf("delete with no principal: err = %v, want *CertEnrollmentFieldError", err)
+	}
+	if _, err := svc.PutDelegationPolicy(admin, nil); !errors.As(err, &field) {
+		t.Fatalf("nil put: err = %v, want *CertEnrollmentFieldError", err)
+	}
+}
+
+func TestDelegationPolicy_RefusesBadWriters(t *testing.T) {
+	svc := newPolicyService(t)
+	var cross *tenant.CrossTenantDeniedError
+	req := billingPolicy()
+	req.TenantID = "globex"
+	if _, err := svc.PutDelegationPolicy(anchorCaller("acme", "alice"), req); !errors.As(err, &cross) {
+		t.Fatalf("another tenant's policy: err = %v, want *tenant.CrossTenantDeniedError", err)
+	}
+	var denied *DelegationDeniedError
+	if _, err := svc.ListDelegationPolicies(servicePrincipalCtx("billing"), ""); !errors.As(err, &denied) {
+		t.Fatalf("the system tenant listing: err = %v, want *DelegationDeniedError", err)
+	}
+	var reqErr *DelegationRequestError
+	for name, mutate := range map[string]func(*DelegationPolicyRequest){
+		"past the maximum lifetime": func(r *DelegationPolicyRequest) { r.TTL = delegation.MaxLifetime + time.Second },
+		"a built-in role":           func(r *DelegationPolicyRequest) { r.Principal = "admin" },
+		"an unknown permission":     func(r *DelegationPolicyRequest) { r.Scope = []string{"kv:levitate"} },
+	} {
+		r := billingPolicy()
+		mutate(r)
+		if _, err := svc.PutDelegationPolicy(anchorCaller("acme", "alice"), r); !errors.As(err, &reqErr) {
+			t.Fatalf("%s: err = %v, want *DelegationRequestError", name, err)
+		}
+	}
+	var notConfigured *CertEnrollmentNotConfiguredError
+	bare := newDelegationService(t)
+	if _, err := bare.PutDelegationPolicy(anchorCaller("acme", "alice"), billingPolicy()); !errors.As(err, &notConfigured) {
+		t.Fatalf("no policy store: err = %v, want *CertEnrollmentNotConfiguredError", err)
+	}
+	if _, err := bare.MintDelegation(servicePrincipalCtx("billing"), &MintDelegationRequest{TenantID: "acme", CSRPEM: delegationCSR(t)}); !errors.As(err, &notConfigured) {
+		t.Fatalf("mint with no policy store: err = %v, want *CertEnrollmentNotConfiguredError", err)
+	}
+}
+
+func TestMintDelegation_OnlyThePrincipal(t *testing.T) {
+	svc := newPolicyService(t)
+	if _, err := svc.PutDelegationPolicy(anchorCaller("acme", "alice"), billingPolicy()); err != nil {
+		t.Fatalf("PutDelegationPolicy: %v", err)
+	}
+	var denied *DelegationDeniedError
+	var notFound *DelegationPolicyNotFoundError
+	var field *CertEnrollmentFieldError
+	csr := delegationCSR(t)
+	if _, err := svc.MintDelegation(anchorCaller("acme", "alice"), &MintDelegationRequest{CSRPEM: csr}); !errors.As(err, &denied) {
+		t.Fatalf("a tenant user minting: err = %v, want *DelegationDeniedError", err)
+	}
+	if _, err := svc.MintDelegation(servicePrincipalCtx("billing"), &MintDelegationRequest{CSRPEM: csr}); !errors.As(err, &denied) {
+		t.Fatalf("the service principal naming no tenant: err = %v, want *DelegationDeniedError", err)
+	}
+	if _, err := svc.MintDelegation(servicePrincipalCtx("reports"), &MintDelegationRequest{TenantID: "acme", CSRPEM: csr}); !errors.As(err, &notFound) {
+		t.Fatalf("a principal the policy does not name: err = %v, want *DelegationPolicyNotFoundError", err)
+	}
+	if _, err := svc.MintDelegation(servicePrincipalCtx("billing"), &MintDelegationRequest{TenantID: "acme"}); !errors.As(err, &field) {
+		t.Fatalf("no CSR: err = %v, want *CertEnrollmentFieldError", err)
+	}
+	if _, err := svc.MintDelegation(servicePrincipalCtx("billing"), &MintDelegationRequest{TenantID: "acme", CSRPEM: []byte("not a csr")}); err == nil {
+		t.Fatal("a malformed CSR was minted")
+	}
+	if _, err := NewCertEnrollmentService(nil, nil, nil).MintDelegation(servicePrincipalCtx("billing"), &MintDelegationRequest{TenantID: "acme", CSRPEM: csr}); err == nil {
+		t.Fatal("minted with no CA")
+	}
+}
+
+func TestMintDelegation_FailClosedOnAuditRefusal(t *testing.T) {
+	svc := newPolicyService(t)
+	if _, err := svc.PutDelegationPolicy(anchorCaller("acme", "alice"), billingPolicy()); err != nil {
+		t.Fatalf("PutDelegationPolicy: %v", err)
+	}
+	WithEnrollmentAuditLogger(&refusingLogger{})(svc)
+	var gate *audit.GateError
+	if got, err := svc.MintDelegation(servicePrincipalCtx("billing"), &MintDelegationRequest{TenantID: "acme", CSRPEM: delegationCSR(t)}); got != nil || !errors.As(err, &gate) {
+		t.Fatalf("mint with a refusing trail = %+v, %v; want *audit.GateError", got, err)
+	}
+	if _, err := svc.PutDelegationPolicy(anchorCaller("acme", "alice"), billingPolicy()); !errors.As(err, &gate) {
+		t.Fatalf("put with a refusing trail: err = %v, want *audit.GateError", err)
+	}
+	if err := svc.DeleteDelegationPolicy(anchorCaller("acme", "alice"), "", "billing"); !errors.As(err, &gate) {
+		t.Fatalf("delete with a refusing trail: err = %v, want *audit.GateError", err)
+	}
+}
+
+// TestDelegationPolicy_RecordsSitUnderTheConfinedPrefix is the drift test
+// between pkg/cert's unexported prefixDelegationPolicy and the literal
+// hardConfinedWholePrefixes reproduces: a policy pkg/cert writes must land
+// under the prefix the embedded transport confines.
+func TestDelegationPolicy_RecordsSitUnderTheConfinedPrefix(t *testing.T) {
+	store := kvstoretest.NewGuardedMemoryStore()
+	svc := newPolicyServiceOver(t, newCertEnrollmentProviderOver(t, store), liveTenants{"acme": true})
+	if _, err := svc.PutDelegationPolicy(anchorCaller("acme", "alice"), billingPolicy()); err != nil {
+		t.Fatalf("PutDelegationPolicy: %v", err)
+	}
+	var keys []string
+	if err := store.Scan(context.Background(), delegationPolicyConfinedPrefix, func(key string, _ []byte) error {
+		keys = append(keys, key)
+		return nil
+	}); err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+	if len(keys) != 1 || !isHardConfinedKey(keys[0]) {
+		t.Fatalf("policy records under %q = %v, want one confined record", delegationPolicyConfinedPrefix, keys)
+	}
+	if !slices.Contains(TenantKeyPrefixes("acme"), tenantDelegationPolicyPrefix("acme")) || !strings.HasPrefix(keys[0], tenantDelegationPolicyPrefix("acme")) {
+		t.Fatalf("TenantKeyPrefixes(acme) does not reclaim %q", keys[0])
+	}
+}
+
+// TestMintDelegation_RefusesADeletedTenant: a shared tenant's policy record
+// that outlived the tenant's deletion never mints.
+func TestMintDelegation_RefusesADeletedTenant(t *testing.T) {
+	store := kvstoretest.NewGuardedMemoryStore()
+	tenants := liveTenants{"acme": true}
+	ring := audit.NewRingBuffer(16)
+	svc := newPolicyServiceOver(t, newCertEnrollmentProviderOver(t, store), tenants, WithEnrollmentAuditLogger(ring))
+	if _, err := svc.PutDelegationPolicy(anchorCaller("acme", "alice"), billingPolicy()); err != nil {
+		t.Fatalf("PutDelegationPolicy: %v", err)
+	}
+	delete(tenants, "acme")
+
+	var gone *TenantNotFoundError
+	issued, err := svc.MintDelegation(servicePrincipalCtx("billing"), &MintDelegationRequest{TenantID: "acme", CSRPEM: delegationCSR(t)})
+	if !errors.As(err, &gone) || gone.TenantID != "acme" || issued != nil {
+		t.Fatalf("mint for a deleted tenant: issued %v, err = %v, want *TenantNotFoundError", issued, err)
+	}
+	for _, ev := range ring.Snapshot() {
+		if ev.Action == ActionCertDelegationMint {
+			t.Fatalf("a mint for a deleted tenant was audited: %+v", ev)
+		}
+	}
+	if _, found, err := svc.policies.DelegationPolicy(context.Background(), "acme", "billing"); err != nil || !found {
+		t.Fatalf("the surviving record: found %v, err %v; the refusal must not depend on its absence", found, err)
+	}
+
+	unwired := newPolicyServiceOver(t, newCertEnrollmentProviderOver(t, store), nil)
+	var notConfigured *CertEnrollmentNotConfiguredError
+	if _, err := unwired.MintDelegation(servicePrincipalCtx("billing"), &MintDelegationRequest{TenantID: "acme", CSRPEM: delegationCSR(t)}); !errors.As(err, &notConfigured) {
+		t.Fatalf("mint with no tenant registry: err = %v, want *CertEnrollmentNotConfiguredError", err)
+	}
+}
+
+// failingTenants is a tenant registry whose every read fails with err.
+type failingTenants struct{ err error }
+
+func (f failingTenants) GetTenant(context.Context, string) (*tenant.TenantInfo, error) {
+	return nil, f.err
+}
+
+// A registry read that fails is an outage, not a deletion: the mint is
+// still refused, and the caller gets the cause, not a missing tenant.
+func TestMintDelegation_ReportsATenantLookupFailure(t *testing.T) {
+	store := kvstoretest.NewGuardedMemoryStore()
+	if _, err := newPolicyServiceOver(t, newCertEnrollmentProviderOver(t, store), liveTenants{"acme": true}).
+		PutDelegationPolicy(anchorCaller("acme", "alice"), billingPolicy()); err != nil {
+		t.Fatalf("PutDelegationPolicy: %v", err)
+	}
+	cause := errors.New("registry storage unavailable")
+	ring := audit.NewRingBuffer(16)
+	svc := newPolicyServiceOver(t, newCertEnrollmentProviderOver(t, store), failingTenants{err: cause}, WithEnrollmentAuditLogger(ring))
+
+	var gone *TenantNotFoundError
+	issued, err := svc.MintDelegation(servicePrincipalCtx("billing"), &MintDelegationRequest{TenantID: "acme", CSRPEM: delegationCSR(t)})
+	if issued != nil || err == nil {
+		t.Fatalf("mint over a failing registry: issued %v, err = %v, want a refusal", issued, err)
+	}
+	if errors.As(err, &gone) || errors.Is(err, tenant.ErrTenantNotFound) {
+		t.Fatalf("mint over a failing registry: err = %v, a lookup failure must not read as a missing tenant", err)
+	}
+	if !errors.Is(err, cause) {
+		t.Fatalf("mint over a failing registry: err = %v, want it to wrap %v", err, cause)
+	}
+	for _, ev := range ring.Snapshot() {
+		if ev.Action == ActionCertDelegationMint {
+			t.Fatalf("a mint over a failing registry was audited: %+v", ev)
+		}
+	}
+}
+
+// Copyright 2026 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// delegationScope is the scope these tests delegate.
+var delegationScope = []string{string(permission.KVGet), string(permission.KVPut)}
+
+// delegationCSR is a principal's CSR; its subject is ignored by issuance.
+func delegationCSR(t *testing.T) []byte {
+	t.Helper()
+	_, csrPEM, err := certtest.NewCSR("ignored")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return csrPEM
+}
+
+// billingRequest asks acme's CA to delegate delegationScope to billing.
+func billingRequest(t *testing.T) *IssueDelegationRequest {
+	t.Helper()
+	return &IssueDelegationRequest{Principal: "billing", Scope: slices.Clone(delegationScope), CSRPEM: delegationCSR(t)}
+}
+
+func newDelegationService(t *testing.T, opts ...CertEnrollmentOption) *CertEnrollmentService {
+	t.Helper()
+	return NewCertEnrollmentService(newCertEnrollmentProvider(t), nil, nil, opts...)
+}
+
+func parseIssued(t *testing.T, certPEM []byte) *x509.Certificate {
+	t.Helper()
+	block, _ := pem.Decode(certPEM)
+	if block == nil {
+		t.Fatal("issued certificate is not PEM")
+	}
+	c, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+// TestIssueDelegation_IssuesTheGrant: an acme admin's request yields a
+// certificate from acme's CA carrying exactly the grant, named for the
+// principal, for the delegation's default lifetime.
+func TestIssueDelegation_IssuesTheGrant(t *testing.T) {
+	for name, tenantID := range map[string]string{"implicit tenant": "", "explicit own tenant": "acme"} {
+		t.Run(name, func(t *testing.T) {
+			svc := newDelegationService(t)
+			req := billingRequest(t)
+			req.TenantID = tenantID
+
+			got, err := svc.IssueDelegation(anchorCaller("acme", "alice"), req)
+			if err != nil {
+				t.Fatalf("IssueDelegation: %v", err)
+			}
+			if got.TenantID != "acme" || got.Principal != "billing" || !slices.Equal(got.Scope, delegationScope) || got.Serial == "" {
+				t.Fatalf("issued = %+v", got)
+			}
+			leaf := parseIssued(t, got.CertPEM)
+			g, ok, err := delegation.FromCertificate(leaf)
+			if err != nil || !ok || g.Tenant != "acme" || g.Principal != "billing" || !slices.Equal(g.Scope, delegationScope) {
+				t.Fatalf("certificate grant = %+v, %v, %v", g, ok, err)
+			}
+			if leaf.Subject.CommonName != auth.ServicePrincipalSubjectPrefix+"billing" {
+				t.Fatalf("CN = %q", leaf.Subject.CommonName)
+			}
+			if life := leaf.NotAfter.Sub(leaf.NotBefore); life != delegation.DefaultLifetime {
+				t.Fatalf("lifetime = %v, want %v", life, delegation.DefaultLifetime)
+			}
+			if !got.NotAfter.Equal(leaf.NotAfter) {
+				t.Fatalf("NotAfter = %v, certificate says %v", got.NotAfter, leaf.NotAfter)
+			}
+		})
+	}
+}
+
+// TestIssueDelegation_TTL: a lifetime up to delegation.MaxLifetime is the
+// certificate's.
+func TestIssueDelegation_TTL(t *testing.T) {
+	for _, ttl := range []time.Duration{10 * time.Minute, delegation.MaxLifetime} {
+		svc := newDelegationService(t)
+		req := billingRequest(t)
+		req.TTL = ttl
+		got, err := svc.IssueDelegation(anchorCaller("acme", "alice"), req)
+		if err != nil {
+			t.Fatalf("IssueDelegation(%v): %v", ttl, err)
+		}
+		if leaf := parseIssued(t, got.CertPEM); leaf.NotAfter.Sub(leaf.NotBefore) != ttl {
+			t.Fatalf("lifetime = %v, want %v", leaf.NotAfter.Sub(leaf.NotBefore), ttl)
+		}
+	}
+}
+
+// TestIssueDelegation_RefusesBadRequests: a request the tenant may not make
+// is refused with a typed error before anything is audited or signed.
+func TestIssueDelegation_RefusesBadRequests(t *testing.T) {
+	for name, tc := range map[string]struct {
+		mutate func(r *IssueDelegationRequest)
+		field  string
+	}{
+		"ttl above the limit":    {func(r *IssueDelegationRequest) { r.TTL = delegation.MaxLifetime + time.Second }, "ttl"},
+		"negative ttl":           {func(r *IssueDelegationRequest) { r.TTL = -time.Minute }, "ttl"},
+		"built-in role":          {func(r *IssueDelegationRequest) { r.Principal = permission.RoleAdmin }, "principal"},
+		"invalid principal":      {func(r *IssueDelegationRequest) { r.Principal = "bill/ing" }, "grant"},
+		"empty principal":        {func(r *IssueDelegationRequest) { r.Principal = "" }, "grant"},
+		"empty scope":            {func(r *IssueDelegationRequest) { r.Scope = nil }, "grant"},
+		"unregistered scope":     {func(r *IssueDelegationRequest) { r.Scope = []string{"kv:teleport"} }, "scope"},
+		"one unregistered scope": {func(r *IssueDelegationRequest) { r.Scope = append(r.Scope, "kv:teleport") }, "scope"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ring := audit.NewRingBuffer(16)
+			svc := newDelegationService(t, WithEnrollmentAuditLogger(ring))
+			req := billingRequest(t)
+			tc.mutate(req)
+
+			got, err := svc.IssueDelegation(anchorCaller("acme", "alice"), req)
+			var reqErr *DelegationRequestError
+			if got != nil || !errors.As(err, &reqErr) || reqErr.Field != tc.field {
+				t.Fatalf("IssueDelegation = %+v, %v; want *DelegationRequestError on %q", got, err, tc.field)
+			}
+			if evs := ring.Snapshot(); len(evs) != 0 {
+				t.Fatalf("a refused request was audited as an issuance: %+v", evs)
+			}
+		})
+	}
+}
+
+// TestIssueDelegation_RefusesOtherTenantsAndTheSystem: a tenant delegates
+// only its own authority, and the platform can never mint a delegation.
+func TestIssueDelegation_RefusesOtherTenantsAndTheSystem(t *testing.T) {
+	t.Run("another tenant", func(t *testing.T) {
+		req := billingRequest(t)
+		req.TenantID = "globex"
+		_, err := newDelegationService(t).IssueDelegation(anchorCaller("acme", "alice"), req)
+		var cross *tenant.CrossTenantDeniedError
+		if !errors.As(err, &cross) {
+			t.Fatalf("err = %v, want *tenant.CrossTenantDeniedError", err)
+		}
+	})
+	for name, ctx := range map[string]context.Context{
+		"system caller":     anchorCaller(tenantid.System, "root"),
+		"no caller":         context.Background(),
+		"system on request": anchorCaller(tenantid.System, "root"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			req := billingRequest(t)
+			if name == "system on request" {
+				req.TenantID = tenantid.System
+			}
+			_, err := newDelegationService(t).IssueDelegation(ctx, req)
+			var denied *DelegationDeniedError
+			if !errors.As(err, &denied) {
+				t.Fatalf("err = %v, want *DelegationDeniedError", err)
+			}
+		})
+	}
+}
+
+// TestIssueDelegation_RefusesMissingInputs: no CA, no request and no CSR are
+// each refused by name; a CSR that does not parse is the CA's refusal.
+func TestIssueDelegation_RefusesMissingInputs(t *testing.T) {
+	ctx := anchorCaller("acme", "alice")
+	var notConfigured *CertEnrollmentNotConfiguredError
+	if _, err := NewCertEnrollmentService(nil, nil, nil).IssueDelegation(ctx, billingRequest(t)); !errors.As(err, &notConfigured) {
+		t.Fatalf("no CA: err = %v, want *CertEnrollmentNotConfiguredError", err)
+	}
+	var field *CertEnrollmentFieldError
+	for name, req := range map[string]*IssueDelegationRequest{
+		"nil request": nil,
+		"no csr":      {Principal: "billing", Scope: delegationScope},
+	} {
+		if _, err := newDelegationService(t).IssueDelegation(ctx, req); !errors.As(err, &field) || field.Field != "csr_pem" {
+			t.Fatalf("%s: err = %v, want *CertEnrollmentFieldError on csr_pem", name, err)
+		}
+	}
+	req := billingRequest(t)
+	req.CSRPEM = []byte("not a csr")
+	var badCSR *cert.InvalidCSRError
+	if _, err := newDelegationService(t).IssueDelegation(ctx, req); !errors.As(err, &badCSR) {
+		t.Fatalf("bad csr: err = %v, want *cert.InvalidCSRError", err)
+	}
+}
+
+// TestIssueDelegation_Audited: issuance is recorded on the tenant's trail
+// with the principal and scope it delegated, as the issuing caller.
+func TestIssueDelegation_Audited(t *testing.T) {
+	ring := audit.NewRingBuffer(16)
+	svc := newDelegationService(t, WithEnrollmentAuditLogger(ring))
+	if _, err := svc.IssueDelegation(anchorCaller("acme", "alice"), billingRequest(t)); err != nil {
+		t.Fatalf("IssueDelegation: %v", err)
+	}
+	ev := findEvent(ring.Snapshot(), ActionCertDelegate)
+	if ev == nil {
+		t.Fatalf("no %s event; events = %+v", ActionCertDelegate, ring.Snapshot())
+	}
+	scope, _ := ev.Attributes["scope"].([]string)
+	if ev.TenantID != "acme" || ev.Actor != "alice" || ev.Outcome != audit.OutcomeSuccess ||
+		ev.Attributes["principal"] != "billing" || !slices.Equal(scope, delegationScope) {
+		t.Fatalf("%s event = %+v", ActionCertDelegate, ev)
+	}
+}
+
+// TestIssueDelegation_FailClosedOnAuditRefusal: a delegation whose gating
+// record cannot be written is never signed.
+func TestIssueDelegation_FailClosedOnAuditRefusal(t *testing.T) {
+	svc := newDelegationService(t, WithEnrollmentAuditLogger(&refusingLogger{}))
+	got, err := svc.IssueDelegation(anchorCaller("acme", "alice"), billingRequest(t))
+	var gateErr *audit.GateError
+	if got != nil || !errors.As(err, &gateErr) {
+		t.Fatalf("IssueDelegation = %+v, %v; want *audit.GateError", got, err)
+	}
+}
+
+// TestDelegationErrors_DescribeAndUnwrap: each error names what was refused,
+// and a request error wraps the grant's own.
+func TestDelegationErrors_DescribeAndUnwrap(t *testing.T) {
+	inner := &delegation.GrantError{Field: "principal", Reason: "empty"}
+	reqErr := &DelegationRequestError{Field: "grant", Reason: "invalid", Err: inner}
+	if !errors.Is(reqErr, inner) || !strings.Contains(reqErr.Error(), "grant") || !strings.Contains(reqErr.Error(), inner.Error()) {
+		t.Fatalf("DelegationRequestError = %q, does not describe or wrap %q", reqErr.Error(), inner.Error())
+	}
+	bare := &DelegationRequestError{Field: "ttl", Reason: "too long"}
+	if bare.Unwrap() != nil || !strings.Contains(bare.Error(), "ttl") || !strings.Contains(bare.Error(), "too long") {
+		t.Fatalf("DelegationRequestError = %q", bare.Error())
+	}
+	denied := &DelegationDeniedError{Reason: "the system tenant cannot delegate"}
+	if !strings.Contains(denied.Error(), denied.Reason) {
+		t.Fatalf("DelegationDeniedError = %q", denied.Error())
+	}
+}
+
+// Copyright (c) 2026 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// countingClientTrust records every Refresh, answering err.
+type countingClientTrust struct {
+	calls int
+	err   error
+}
+
+func (c *countingClientTrust) Refresh(context.Context) error {
+	c.calls++
+	return c.err
+}
+
+var _ ClientTrustRefresher = (*countingClientTrust)(nil)
+
+// TestSignCertificate_SettlesClientTrustBeforeAnswering proves an issued
+// certificate is answered only after this node's client trust is brought up
+// to date: the issuance may have brought the tenant's login CA into use, and
+// the caller's next handshake presents the certificate.
+func TestSignCertificate_SettlesClientTrustBeforeAnswering(t *testing.T) {
+	users := newCertEnrollmentUserStore(t)
+	createTestAccount(t, users, "acme", "alice")
+	trust := &countingClientTrust{}
+	svc := NewCertEnrollmentService(newCertEnrollmentProvider(t), users, nil, WithEnrollmentClientTrust(trust))
+
+	_, csrPEM, err := certtest.NewCSR("alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SignCertificate(context.Background(), &SignCertificateRequest{TenantID: "acme", Username: "alice", CSRPEM: csrPEM, TTL: time.Hour}); err != nil {
+		t.Fatalf("SignCertificate: %v", err)
+	}
+	if trust.calls != 1 {
+		t.Fatalf("client trust settled %d times, want 1", trust.calls)
+	}
+}
+
+// TestSignCertificate_RefusalSettlesNoClientTrust proves a refused issuance
+// costs no trust rebuild: no certificate is answered.
+func TestSignCertificate_RefusalSettlesNoClientTrust(t *testing.T) {
+	trust := &countingClientTrust{}
+	svc := NewCertEnrollmentService(newCertEnrollmentProvider(t), newCertEnrollmentUserStore(t), nil, WithEnrollmentClientTrust(trust))
+
+	_, csrPEM, err := certtest.NewCSR("bob")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SignCertificate(context.Background(), &SignCertificateRequest{TenantID: "acme", Username: "bob", CSRPEM: csrPEM}); err == nil {
+		t.Fatal("SignCertificate for a nonexistent account succeeded")
+	}
+	if trust.calls != 0 {
+		t.Fatalf("a refused issuance settled client trust %d times, want 0", trust.calls)
+	}
+}
+
+// TestSignCertificate_ClientTrustFailureStillAnswers proves a failed trust
+// rebuild does not fail an issuance already committed: the pool's periodic
+// rebuild admits the certificate.
+func TestSignCertificate_ClientTrustFailureStillAnswers(t *testing.T) {
+	users := newCertEnrollmentUserStore(t)
+	createTestAccount(t, users, "acme", "alice")
+	trust := &countingClientTrust{err: errors.New("rebuild failed")}
+	svc := NewCertEnrollmentService(newCertEnrollmentProvider(t), users, nil, WithEnrollmentClientTrust(trust))
+
+	_, csrPEM, err := certtest.NewCSR("alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := svc.SignCertificate(context.Background(), &SignCertificateRequest{TenantID: "acme", Username: "alice", CSRPEM: csrPEM})
+	if err != nil || result == nil || len(result.CertPEM) == 0 {
+		t.Fatalf("SignCertificate with a failing trust rebuild = %v, %v; want the certificate", result, err)
+	}
+	if trust.calls != 1 {
+		t.Fatalf("client trust settled %d times, want 1", trust.calls)
+	}
+}
+
+// TestEnrollCertificate_SettlesClientTrustBeforeAnswering proves an enrolled
+// certificate is answered after client trust is brought up to date: the
+// anchor it chains to was announced to the handshake asynchronously.
+func TestEnrollCertificate_SettlesClientTrustBeforeAnswering(t *testing.T) {
+	ctx := context.Background()
+	users := newCertEnrollmentUserStore(t)
+	createTestAccount(t, users, "acme", "alice")
+	registry := trustanchor.NewKVRegistry(kvstore.NewMemoryKVStore())
+	root := newTestRoot(t, "acme-root")
+	if _, err := registry.Add(ctx, "acme", pemOf(root.cert)); err != nil {
+		t.Fatal(err)
+	}
+	trust := &countingClientTrust{}
+	svc := NewCertEnrollmentService(nil, users, registry, WithEnrollmentClientTrust(trust))
+
+	leaf := root.clientLeaf(t, "alice", "acme")
+	if _, err := svc.EnrollCertificate(ctx, &EnrollCertificateRequest{TenantID: "acme", Username: "alice", CertPEM: pemOf(leaf)}); err != nil {
+		t.Fatalf("EnrollCertificate: %v", err)
+	}
+	if trust.calls != 1 {
+		t.Fatalf("client trust settled %d times, want 1", trust.calls)
+	}
+}
+
+// TestWithEnrollmentClientTrust_NilLeavesTheHandshakeToThePool proves the
+// default service settles nothing and still answers.
+func TestWithEnrollmentClientTrust_NilLeavesTheHandshakeToThePool(t *testing.T) {
+	users := newCertEnrollmentUserStore(t)
+	createTestAccount(t, users, "acme", "alice")
+	svc := NewCertEnrollmentService(newCertEnrollmentProvider(t), users, nil, WithEnrollmentClientTrust(nil))
+	if svc.clientTrust != nil {
+		t.Fatal("WithEnrollmentClientTrust(nil) set a refresher")
+	}
+
+	_, csrPEM, err := certtest.NewCSR("alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SignCertificate(context.Background(), &SignCertificateRequest{TenantID: "acme", Username: "alice", CSRPEM: csrPEM}); err != nil {
+		t.Fatalf("SignCertificate: %v", err)
+	}
+}
+
+// Copyright 2026 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// findEvent returns the last event in evs with the given action, or nil.
+func findEvent(evs []audit.AuditEvent, action string) *audit.AuditEvent {
+	for i := len(evs) - 1; i >= 0; i-- {
+		if evs[i].Action == action {
+			return &evs[i]
+		}
+	}
+	return nil
+}
+
+// TestCertEnrollmentService_SignCertificate_EmitsCertIssue pins the owner
+// ruling: SignCertificate emits cert.issue on the compliance trail, keyed
+// by the AFFECTED tenant (the request's own, never the caller's unless they
+// are the same).
+func TestCertEnrollmentService_SignCertificate_EmitsCertIssue(t *testing.T) {
+	ctx := context.Background()
+	users := newCertEnrollmentUserStore(t)
+	provider := newCertEnrollmentProvider(t)
+	ring := audit.NewRingBuffer(16)
+	svc := NewCertEnrollmentService(provider, users, nil, WithEnrollmentAuditLogger(ring))
+
+	createTestAccount(t, users, "acme", "alice")
+	_, csrPEM, err := certtest.NewCSR("alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SignCertificate(ctx, &SignCertificateRequest{
+		TenantID: "acme", Username: "alice", CSRPEM: csrPEM, TTL: time.Hour,
+	}); err != nil {
+		t.Fatalf("SignCertificate: %v", err)
+	}
+
+	evs := ring.Snapshot()
+	ev := findEvent(evs, ActionCertIssue)
+	if ev == nil {
+		t.Fatalf("no %s event recorded; events = %+v", ActionCertIssue, evs)
+	}
+	if ev.TenantID != "acme" {
+		t.Fatalf("cert.issue TenantID = %q, want acme", ev.TenantID)
+	}
+	if ev.Outcome != audit.OutcomeSuccess {
+		t.Fatalf("cert.issue Outcome = %q, want success", ev.Outcome)
+	}
+}
+
+// TestCertEnrollmentService_EnrollCertificate_EmitsCertEnroll mirrors the
+// issue test for the bring-your-own path.
+func TestCertEnrollmentService_EnrollCertificate_EmitsCertEnroll(t *testing.T) {
+	ctx := context.Background()
+	users := newCertEnrollmentUserStore(t)
+	createTestAccount(t, users, "acme", "alice")
+	registry := trustanchor.NewKVRegistry(kvstore.NewMemoryKVStore())
+	root := newTestRoot(t, "acme-root")
+	if _, err := registry.Add(ctx, "acme", pemOf(root.cert)); err != nil {
+		t.Fatal(err)
+	}
+	leaf := root.clientLeaf(t, "alice", "acme")
+	ring := audit.NewRingBuffer(16)
+	svc := NewCertEnrollmentService(nil, users, registry, WithEnrollmentAuditLogger(ring))
+
+	if _, err := svc.EnrollCertificate(ctx, &EnrollCertificateRequest{TenantID: "acme", Username: "alice", CertPEM: pemOf(leaf)}); err != nil {
+		t.Fatalf("EnrollCertificate: %v", err)
+	}
+
+	evs := ring.Snapshot()
+	ev := findEvent(evs, ActionCertEnroll)
+	if ev == nil {
+		t.Fatalf("no %s event recorded; events = %+v", ActionCertEnroll, evs)
+	}
+	if ev.TenantID != "acme" || ev.Outcome != audit.OutcomeSuccess {
+		t.Fatalf("cert.enroll event = %+v, want tenant acme, outcome success", ev)
+	}
+}
+
+// TestCertEnrollmentService_SignCertificate_FailClosedOnAuditRefusal pins
+// the audit failure policy: under the default (fail-closed), an issuance
+// whose GATING record cannot be written is refused and nothing is signed.
+func TestCertEnrollmentService_SignCertificate_FailClosedOnAuditRefusal(t *testing.T) {
+	ctx := context.Background()
+	users := newCertEnrollmentUserStore(t)
+	provider := newCertEnrollmentProvider(t)
+	svc := NewCertEnrollmentService(provider, users, nil, WithEnrollmentAuditLogger(&refusingLogger{}))
+
+	createTestAccount(t, users, "acme", "alice")
+	_, csrPEM, err := certtest.NewCSR("alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = svc.SignCertificate(ctx, &SignCertificateRequest{
+		TenantID: "acme", Username: "alice", CSRPEM: csrPEM, TTL: time.Hour,
+	})
+	var gateErr *audit.GateError
+	if !errors.As(err, &gateErr) {
+		t.Fatalf("SignCertificate over a refusing trail = %v, want *audit.GateError", err)
+	}
+}
+
+// refusingLogger is an audit.AuditLogger whose Emit always fails, as a
+// full disk would.
+type refusingLogger struct{}
+
+func (r *refusingLogger) Emit(context.Context, audit.AuditEvent) error {
+	return errors.New("audit sink unavailable")
+}
+func (r *refusingLogger) Query(context.Context, audit.Filter) (*audit.Page, error) {
+	return nil, errors.New("audit sink unavailable")
+}
+func (r *refusingLogger) Close() error { return nil }
+
+var _ audit.AuditLogger = (*refusingLogger)(nil)
+
+// Copyright 2026 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// anchorCaller is the context the auth middleware builds for subject of
+// tenantID: the identity, and the tenant bound from it.
+func anchorCaller(tenantID, subject string) context.Context {
+	ctx := auth.WithIdentity(context.Background(), &auth.Identity{Subject: subject, TenantID: tenantID})
+	return tenant.WithTenantID(ctx, tenantID)
+}
+
+func caPEM(t *testing.T, cn string) []byte {
+	t.Helper()
+	p, err := certtest.NewCAPEM(cn)
+	if err != nil {
+		t.Fatalf("NewCAPEM: %v", err)
+	}
+	return p
+}
+
+// TestCertEnrollmentService_TrustAnchorsAreConfinedToTheCallersTenant: an
+// anchor decides which certificates log in to its tenant, so the service --
+// the one place every transport reaches -- refuses a caller acting on another
+// tenant's anchors, whatever gate the transport did or did not apply first.
+func TestCertEnrollmentService_TrustAnchorsAreConfinedToTheCallersTenant(t *testing.T) {
+	anchors := trustanchor.NewKVRegistry(kvstore.NewMemoryKVStore())
+	svc := NewCertEnrollmentService(nil, nil, anchors)
+	seeded, err := anchors.Add(context.Background(), "globex", caPEM(t, "globex-root"))
+	if err != nil {
+		t.Fatalf("seed globex: %v", err)
+	}
+
+	for _, caller := range []context.Context{anchorCaller("acme", "acme-admin"), anchorCaller(tenantid.System, "platform-op")} {
+		var denied *tenant.CrossTenantDeniedError
+		if _, err := svc.AddTrustAnchors(caller, "globex", caPEM(t, "rogue")); !errors.As(err, &denied) {
+			t.Fatalf("add to another tenant: err = %v, want *tenant.CrossTenantDeniedError", err)
+		}
+		if _, err := svc.ListTrustAnchors(caller, "globex"); !errors.As(err, &denied) {
+			t.Fatalf("list another tenant: err = %v, want *tenant.CrossTenantDeniedError", err)
+		}
+		if err := svc.RemoveTrustAnchor(caller, "globex", seeded[0].Fingerprint); !errors.As(err, &denied) {
+			t.Fatalf("remove from another tenant: err = %v, want *tenant.CrossTenantDeniedError", err)
+		}
+	}
+	left, err := anchors.List(context.Background(), "globex")
+	if err != nil || len(left) != 1 || left[0].Fingerprint != seeded[0].Fingerprint {
+		t.Fatalf("globex's anchors after the refusals = %v, %v; want only the seeded one", left, err)
+	}
+}
+
+func TestCertEnrollmentService_TrustAnchorsActOnTheCallersOwnTenant(t *testing.T) {
+	anchors := trustanchor.NewKVRegistry(kvstore.NewMemoryKVStore())
+	svc := NewCertEnrollmentService(nil, nil, anchors)
+	acme := anchorCaller("acme", "acme-admin")
+
+	// Naming the own tenant and naming none are the same request.
+	added, err := svc.AddTrustAnchors(acme, "acme", caPEM(t, "acme-root"))
+	if err != nil || len(added) != 1 {
+		t.Fatalf("add own: %v, %v", added, err)
+	}
+	if _, err := svc.AddTrustAnchors(acme, "", caPEM(t, "acme-second")); err != nil {
+		t.Fatalf("add with no tenant named: %v", err)
+	}
+	listed, err := svc.ListTrustAnchors(acme, "")
+	if err != nil || len(listed) != 2 {
+		t.Fatalf("list own = %v, %v; want 2", listed, err)
+	}
+	if err := svc.RemoveTrustAnchor(acme, "acme", added[0].Fingerprint); err != nil {
+		t.Fatalf("remove own: %v", err)
+	}
+	if listed, _ := svc.ListTrustAnchors(acme, "acme"); len(listed) != 1 {
+		t.Fatalf("after remove: %v", listed)
 	}
 }

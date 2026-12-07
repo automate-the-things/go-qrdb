@@ -625,7 +625,9 @@ func TestAll_TotalCount(t *testing.T) {
 	//   Operator; go-qrdb#926)
 	// + 1 volume_pools:move, starting and cancelling a tenant's move
 	//   between volume pools (ScopeCross) = 426 total.
-	const expectedTotal = 426
+	// + 1 users:record_login, the LastAuth-only write of RecordLogin, apart
+	//   from users:update (ScopeSelf) = 427 total.
+	const expectedTotal = 427
 	all := All()
 	if len(all) != expectedTotal {
 		t.Fatalf("All() count: got %d, want %d", len(all), expectedTotal)

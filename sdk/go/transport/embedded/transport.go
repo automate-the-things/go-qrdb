@@ -556,6 +556,9 @@ func (t *Transport) Request(ctx context.Context, method string, req, resp any) e
 	if err != nil {
 		return err
 	}
+	if err := transport.RefuseConsumedPINs(method, req); err != nil {
+		return err
+	}
 
 	handler, ok := requestHandlers[method]
 	if !ok {

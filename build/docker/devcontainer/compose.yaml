@@ -27,6 +27,8 @@ x-posture: &posture
 x-go-scanner-pins: &go-scanner-pins
   GOLANGCI_LINT_VERSION:
   GOSEC_VERSION:
+  XTOOLS_VERSION:
+  XNET_VERSION:
   GOVULNCHECK_VERSION:
   BUF_VERSION:
   # Every service needs GO_IMAGE and TRIVY_IMAGE for the Dockerfile's global FROMs.

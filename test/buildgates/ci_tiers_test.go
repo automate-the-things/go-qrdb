@@ -66,6 +66,7 @@ package buildgates
 
 import (
 	"context"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -84,14 +85,26 @@ const (
 	// fullTierEventIf is the full tier's event condition (ci-template v1.41,
 	// ruling 742 (2), #1708 item 3): every event, a non-draft pull request
 	// included, but a workflow_dispatch off main. ci.yml's env evaluates it
-	// into CI_FULL_TIER, which the full-tier steps read.
-	fullTierEventIf = "github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'"
+	// into CI_FULL_TIER, which the full-tier steps read. ci-template v1.67
+	// (Tenant Agent order 2026-12-01 18:17Z, replacing 742 (2)): a
+	// pull_request run is the fast tier unless the PR is labelled ci:full;
+	// the merge_group run is the full tier.
+	fullTierEventIf = "(github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full'))"
 
 	// fullTierIf is the condition every full-tier job carries: the event
 	// condition and the code tier's, so a docs-only pull request skips the
 	// full jobs as it skips the code jobs. A job-level `if:` cannot read env,
 	// so each full-tier job repeats it.
-	fullTierIf = "(" + fullTierEventIf + ") && " + codeTierIf
+	fullTierIf = fullTierEventIf + " && " + codeTierIf
+
+	// integrationTierIf is the full-tier condition an integration-* job
+	// carries from ci-template v1.76 (item 412): the full tier's, plus
+	// preflight's integration_paths, so a ci:full pull request with no
+	// changed file matching INTEGRATION_PATTERN skips the integration jobs.
+	integrationTierIf = fullTierEventIf + " && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.integration_paths != 'false' && needs." + codeTierImageJob + ".outputs.it_image != ''"
+
+	// integrationJobPrefix names the jobs that carry integrationTierIf.
+	integrationJobPrefix = "integration-"
 
 	// fullTierGateEnv is ci-gate's FULL_TIER: the workflow's CI_FULL_TIER on
 	// every run but a docs-only or a web-only pull request, whose full-job
@@ -128,7 +141,10 @@ const (
 	// `if:` that read only the preflight output left such a job skipped
 	// unstarted on a pull_request. A web-only pull request (owner order via
 	// the Tenant Agent 20:53Z 11-30) skips the code jobs too.
-	codeTierIf = "needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs." + codeTierImageJob + ".outputs.it_image != ''"
+	// templateHarnessIf is template-harness's `if:` (ci-template v1.78,
+	// pinned by template-harness-tests.py): where the image job runs.
+	templateHarnessIf = "needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true'"
+	codeTierIf        = "needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs." + codeTierImageJob + ".outputs.it_image != ''"
 
 	// webTierIf is the `if:` of every web-tier job (test-typescript): every
 	// event but a docs-only pull request, a web-only one included. It tests
@@ -164,7 +180,8 @@ const (
 	tierPull = "pull"
 
 	// pullTierIf is a pull job's `if:` and pullTierGateEnv ci-gate's PULL.
-	pullTierIf      = "${{ github.event_name == 'pull_request' && !github.event.pull_request.draft }}"
+	// v1.67: never on a held run (preflight's verdict `held`).
+	pullTierIf      = "${{ github.event_name == 'pull_request' && !github.event.pull_request.draft && needs.preflight.outputs.verdict != 'held' }}"
 	pullTierGateEnv = "${{ github.event_name == 'pull_request' }}"
 
 	// ciGateJob is the one required check.
@@ -233,8 +250,8 @@ var scheduleAllowed = map[string]bool{
 // (v1.24) is PR tier: it decides whether a pull request is docs-only, and lint
 // and image need it. lint, lint-gates (v1.27.0) and preflight stay PR tier
 // because make lint-gates and make check-public-releasable read docs too; image (#1046),
-// the unit-suite jobs (coverage, test-clusterproof, coverage-fts, test-tags
-// and test-sdk, ruling 211) build and test nothing a docs-only or web-only
+// the unit-suite jobs (coverage, test-clusterproof, coverage-fts and
+// test-tags, ruling 211) build and test nothing a docs-only or web-only
 // pull request changes (DS-3160; owner order via the Tenant Agent 20:53Z
 // 11-30). test-typescript is the web tier: it tests what a web-only pull
 // request changes and skips only on a docs-only one. clusterproof-soak
@@ -243,7 +260,7 @@ var scheduleAllowed = map[string]bool{
 var (
 	prTierJobs           = []string{changesJob, "lint", "lint-gates"}
 	webTierJobs          = []string{"test-typescript"}
-	codeTierJobs         = []string{"image", "coverage", "coverage-merge", "test-clusterproof", "coverage-fts", "test-tags", "test-sdk", featureClusterJob}
+	codeTierJobs         = []string{"image", "coverage", "coverage-merge", "test-clusterproof", "coverage-fts", "test-tags", featureClusterJob, templateHarnessJob}
 	fullTierJobs         = []string{"integration-standalone", featureJob, fipsJob}
 	nightlyTierJobs      = []string{"soak"}
 	clusterproofTierJobs = []string{"clusterproof-soak"}
@@ -276,7 +293,7 @@ var prTriggerTypes = []string{"opened", "synchronize", "reopened", "ready_for_re
 
 // checkLine matches one call of ci-gate's check function:
 // `check <job> "$RESULT_X" <tier>`.
-var checkLine = regexp.MustCompile(`(?m)^\s*check\s+(\S+)\s+"\$(\w+)"\s*(\S*)\s*$`)
+var checkLine = regexp.MustCompile(`(?m)^\s*check\s+(\S+)\s+"\$(\w+)"\s*([^\s#]*)\s*(?:#.*)?$`)
 
 // needsResult matches the expression a RESULT_ variable must carry.
 var needsResult = regexp.MustCompile(`^\$\{\{\s*needs\.([A-Za-z0-9_-]+)\.result\s*\}\}$`)
@@ -315,6 +332,7 @@ func gateChecks(run string) map[string]gateCheck {
 type ciWorkflow struct {
 	Jobs map[string]struct {
 		If    string    `yaml:"if"`
+		Uses  string    `yaml:"uses"`
 		Needs yaml.Node `yaml:"needs"`
 		Steps []struct {
 			If  string            `yaml:"if"`
@@ -329,8 +347,94 @@ type ciWorkflow struct {
 // tierCondition is a job's `if:` as the tier checks read it: without the
 // draft skip, which is not a tier.
 func tierCondition(cond string) string {
-	return withoutDraftSkip(cond)
+	c, _ := withoutPRProvenSkip(withoutDraftSkip(cond))
+	if c == "("+heldSkipCondition+")" || c == heldSkipCondition ||
+		c == "("+proofSkipCondition+")" || c == proofSkipCondition ||
+		c == "("+prProvenRunCondition+")" || c == prProvenRunCondition {
+		return ""
+	}
+	return c
 }
+
+// prProvenSkipCondition is ci-template v1.80's merge_group skip: a fast-tier
+// job does not run again on a merge_group run whose tree the queued pull
+// request's own run already proved green (verdict `pr-proven`). It selects
+// no tier; ci-gate excuses the skip only for the jobs it names in
+// PR_PROVEN_JOBS (prProvenProblems).
+const prProvenSkipCondition = "needs.preflight.outputs.verdict != 'pr-proven'"
+
+// prProvenRunCondition is docker-build's v1.80 form of proofSkipCondition: it
+// also runs on verdict `pr-proven`, since the full tier still needs its
+// images there.
+const prProvenRunCondition = "needs.preflight.outputs.verdict == 'run' || needs.preflight.outputs.verdict == 'pr-proven'"
+
+// withoutPRProvenSkip strips the v1.80 pr-proven skip from a condition the
+// draft skip is already off, in the two forms ci.yml writes it:
+// `(<tier>) && <skip>` and, on a PR-tier job, `<skip> && <draft skip>`. It
+// reports whether the skip was there.
+func withoutPRProvenSkip(c string) (string, bool) {
+	if c == prProvenSkipCondition || c == prProvenSkipCondition+" && "+draftSkipCondition {
+		return "", true
+	}
+	// withoutDraftSkip leaves `(X) && <skip> && <draft skip>` whole: its
+	// parenthesised form wants `(X) && <draft skip>`.
+	s, ok := strings.CutSuffix(strings.TrimSuffix(c, " && "+draftSkipCondition), " && "+prProvenSkipCondition)
+	if !ok {
+		return c, false
+	}
+	if inner, ok := strings.CutPrefix(s, "("); ok {
+		if inner, ok := strings.CutSuffix(inner, ")"); ok {
+			return inner, true
+		}
+	}
+	return s, true
+}
+
+// prProvenProblems holds ci-template v1.80's pr-proven skip to the fast
+// tier: a job that carries the skip must be one ci-gate excuses by name in
+// PR_PROVEN_JOBS, every name there must be a pr-, code- or web-tier job of
+// ci.yml, and no full, pull, nightly or clusterproof job may carry the skip
+// or be named (the merge_group run is the only run of the full tier).
+func prProvenProblems(wf ciWorkflow, env map[string]string, checks map[string]gateCheck) []string {
+	var problems []string
+	excused := strings.Fields(env["PR_PROVEN_JOBS"])
+	fast := []string{tierPR, tierCode, tierWeb}
+	for _, name := range excused {
+		if _, found := wf.Jobs[name]; !found {
+			problems = append(problems, ciGateJob+"'s PR_PROVEN_JOBS names "+name+", which is not a job in ci.yml")
+			continue
+		}
+		if c, found := checks[name]; !found || !slices.Contains(fast, c.tier) {
+			problems = append(problems, ciGateJob+"'s PR_PROVEN_JOBS names "+name+", tagged "+strconv.Quote(checks[name].tier)+
+				": only a pr-, code- or web-tier job may skip on a pr-proven merge_group run")
+		}
+	}
+	names := slices.Sorted(maps.Keys(wf.Jobs))
+	for _, name := range names {
+		_, skips := withoutPRProvenSkip(withoutDraftSkip(wf.Jobs[name].If))
+		if !skips {
+			continue
+		}
+		if !slices.Contains(excused, name) {
+			problems = append(problems, "job "+name+" skips on verdict pr-proven but "+ciGateJob+
+				"'s PR_PROVEN_JOBS does not name it: the gate would fail every pr-proven merge_group run")
+		}
+		if c, found := checks[name]; found && !slices.Contains(fast, c.tier) {
+			problems = append(problems, "job "+name+" is tagged "+c.tier+" and skips on verdict pr-proven: "+
+				"the merge_group run is the only run of that tier")
+		}
+	}
+	return problems
+}
+
+// heldSkipCondition is ci-template v1.67's held-run skip: like the draft
+// skip, it selects no tier (a held pull request run skips every job).
+const heldSkipCondition = "needs.preflight.outputs.verdict != 'held'"
+
+// proofSkipCondition is docker-build's ci-template v1.72 skip: it runs only
+// on verdict `run`, so a held run and a push to main proven by a green
+// merge_group run skip it. It selects no tier either.
+const proofSkipCondition = "needs.preflight.outputs.verdict == 'run'"
 
 // readCIBody reads ci.yml.
 func readCIBody(t *testing.T) string {
@@ -440,7 +544,9 @@ func ciTierProblems(wf ciWorkflow) []string {
 	}
 	diffStep := false
 	for _, s := range wf.Jobs[changesJob].Steps {
-		if !strings.Contains(s.Run, `[ "$EVENT" = pull_request ]`) {
+		// ci-template v1.67's guard step (guardStepName, env HOLD) also tests
+		// `[ "$EVENT" = pull_request ]`, to hold a run; it is not the diff step.
+		if !strings.Contains(s.Run, `[ "$EVENT" = pull_request ]`) || s.Env["HOLD"] != "" {
 			continue
 		}
 		diffStep = true
@@ -481,6 +587,7 @@ func ciTierProblems(wf ciWorkflow) []string {
 	checks := gateChecks(run)
 	gateNeeds := needsList(wf.Jobs[ciGateJob].Needs)
 	tierOf := map[string]string{}
+	problems = append(problems, prProvenProblems(wf, env, checks)...)
 
 	names := make([]string, 0, len(wf.Jobs))
 	for name := range wf.Jobs {
@@ -517,7 +624,11 @@ func ciTierProblems(wf ciWorkflow) []string {
 		tierOf[name] = c.tier
 		switch c.tier {
 		case tierFull:
-			if tierCondition(job.If) != fullTierIf {
+			wantIf := fullTierIf
+			if strings.HasPrefix(name, integrationJobPrefix) {
+				wantIf = integrationTierIf
+			}
+			if tierCondition(job.If) != wantIf {
 				problems = append(problems, "job "+name+" is tagged full in "+ciGateJob+
 					" but its `if:` is "+strconv.Quote(tierCondition(job.If))+", not the full-tier condition")
 			}
@@ -549,6 +660,23 @@ func ciTierProblems(wf ciWorkflow) []string {
 					" would fail every docs-only pull request that skips it")
 			}
 		case tierCode:
+			if name == templateHarnessJob {
+				// ci-template v1.78 (DS-11253): template-harness-tests.py H0
+				// pins this job's `if:` and needs verbatim (it runs where the
+				// image job runs, verdict run and not docs-only) and its gate
+				// line as code. It skips on a docs-only pull request, which
+				// the code tier excuses, and runs on a web-only one, which the
+				// code tier would excuse but which never skips it.
+				if tierCondition(job.If) != templateHarnessIf {
+					problems = append(problems, "job "+name+" is tagged code in "+ciGateJob+
+						" but its `if:` is "+strconv.Quote(tierCondition(job.If))+", not ci-template v1.78's "+strconv.Quote(templateHarnessIf))
+				}
+				if needs := needsList(job.Needs); len(needs) != 1 || needs[0] != changesJob {
+					problems = append(problems, "job "+name+" needs "+strings.Join(needs, ",")+
+						", not "+changesJob+" alone (ci-template v1.78)")
+				}
+				break
+			}
 			if tierCondition(job.If) != codeTierIf {
 				problems = append(problems, "job "+name+" is tagged code in "+ciGateJob+
 					" but its `if:` is "+strconv.Quote(tierCondition(job.If))+", not the code-tier condition "+strconv.Quote(codeTierIf))
@@ -754,7 +882,7 @@ jobs:
     steps:
       - run: make test-typescript
   integration-x:
-    if: ` + fullTierIf + `
+    if: ` + integrationTierIf + `
     needs: [preflight, docker-build]
     steps:
       - run: make integration-test-x
@@ -819,9 +947,9 @@ func TestCITierProblems_CanFail(t *testing.T) {
 		"pull_request with labeled":             replace("ready_for_review]", "ready_for_review, labeled]"),
 		"pull_request without reopened":         replace("reopened, ready_for_review]", "ready_for_review]"),
 		"pull_request without ready_for_review": replace("reopened, ready_for_review]", "reopened]"),
-		"full job with a different if": replace("    if: "+fullTierIf+"\n    needs: [preflight, docker-build]",
+		"full job with a different if": replace("    if: "+integrationTierIf+"\n    needs: [preflight, docker-build]",
 			"    if: github.event_name == 'push'\n    needs: [preflight, docker-build]"),
-		"full job with no if": replace("    if: "+fullTierIf+"\n    needs: [preflight, docker-build]", "    needs: [preflight, docker-build]"),
+		"full job with no if": replace("    if: "+integrationTierIf+"\n    needs: [preflight, docker-build]", "    needs: [preflight, docker-build]"),
 		"full job on the v1.23 label if": replace("    if: "+fullTierIf+"\n",
 			"    if: (github.event_name != 'pull_request' && ("+fullTierEventIf+")) || contains(github.event.pull_request.labels.*.name, 'ci:full')\n"),
 		"pr job with an if":    replace("  build:\n    steps:", "  build:\n    if: github.event_name == 'push'\n    steps:"),
@@ -895,11 +1023,11 @@ func TestCITierProblems_CanFail(t *testing.T) {
 			changesJob + "'s diff step does not read CI_FULL_LABEL alone"},
 		"preflight has no diff step": {replace("          "+docsOnlyDiffTest+"\n            docs_only=true\n          fi\n", ""),
 			changesJob + " has no diff step"},
-		"full job without preflight in needs": {replace("    if: "+fullTierIf+"\n    needs: [preflight, docker-build]",
-			"    if: "+fullTierIf+"\n    needs: [docker-build]"),
+		"full job without preflight in needs": {replace("    if: "+integrationTierIf+"\n    needs: [preflight, docker-build]",
+			"    if: "+integrationTierIf+"\n    needs: [docker-build]"),
 			"full-tier job integration-x does not need preflight"},
-		"full job without docker-build in needs": {replace("    if: "+fullTierIf+"\n    needs: [preflight, docker-build]",
-			"    if: "+fullTierIf+"\n    needs: [preflight]"),
+		"full job without docker-build in needs": {replace("    if: "+integrationTierIf+"\n    needs: [preflight, docker-build]",
+			"    if: "+integrationTierIf+"\n    needs: [preflight]"),
 			"full-tier job integration-x does not need docker-build"},
 		// The clusterproof tier (#1619).
 		"CLUSTERPROOF differs": {replace("CLUSTERPROOF: "+clusterproofGateEnv, "CLUSTERPROOF: ${{ github.event_name == 'pull_request' }}"),
@@ -943,13 +1071,30 @@ func TestCITierProblems_CanFail(t *testing.T) {
 			"web-tier job test-typescript does not need docker-build"},
 		"pr job needs a web job": {replace("  build:\n    steps:", "  build:\n    needs: [test-typescript]\n    steps:"),
 			"pr-tier job build needs web-tier job test-typescript"},
-		"integration job needs a web job": {replace("  integration-x:\n    if: "+fullTierIf+"\n    needs: [preflight, docker-build]\n",
-			"  integration-x:\n    if: "+fullTierIf+"\n    needs: [preflight, docker-build, test-typescript]\n"),
+		"integration job needs a web job": {replace("  integration-x:\n    if: "+integrationTierIf+"\n    needs: [preflight, docker-build]\n",
+			"  integration-x:\n    if: "+integrationTierIf+"\n    needs: [preflight, docker-build, test-typescript]\n"),
 			"integration job integration-x needs web-tier job test-typescript"},
 		"web job needs a code job": {replace("    if: "+webTierIf+"\n    needs: [preflight, docker-build]\n",
 			"    if: "+webTierIf+"\n    needs: [preflight, docker-build, test-tags]\n"),
 			"web-tier job test-typescript needs code-tier job test-tags"},
 	}
+	// ci-template v1.80's pr-proven skip: fast tier only, and excused by
+	// name in the gate's PR_PROVEN_JOBS.
+	provenCode := "  test-tags:\n    if: (" + codeTierIf + ") && " + prProvenSkipCondition + "\n    needs: [preflight, docker-build]\n"
+	provenFull := "    if: (" + integrationTierIf + ") && " + prProvenSkipCondition + "\n    needs: [preflight, docker-build]"
+	excuse := func(body, jobs string) string {
+		return strings.Replace(body, "          WEB_ONLY: "+webOnlyGateEnv+"\n",
+			"          WEB_ONLY: "+webOnlyGateEnv+"\n          PR_PROVEN_JOBS: "+jobs+"\n", 1)
+	}
+	codeCases["code job skips on pr-proven, not excused"] = struct{ body, want string }{replace(codeJob, provenCode),
+		"job test-tags skips on verdict pr-proven but " + ciGateJob + "'s PR_PROVEN_JOBS does not name it"}
+	codeCases["full job skips on pr-proven"] = struct{ body, want string }{
+		excuse(replace("    if: "+integrationTierIf+"\n    needs: [preflight, docker-build]", provenFull), "integration-x"),
+		"job integration-x is tagged full and skips on verdict pr-proven"}
+	codeCases["PR_PROVEN_JOBS names a full job"] = struct{ body, want string }{excuse(tierFixture, "integration-x"),
+		"PR_PROVEN_JOBS names integration-x, tagged \"full\""}
+	codeCases["PR_PROVEN_JOBS names no job"] = struct{ body, want string }{excuse(tierFixture, "ghost"),
+		"PR_PROVEN_JOBS names ghost, which is not a job in ci.yml"}
 	for name, tc := range codeCases {
 		t.Run(name, func(t *testing.T) {
 			p := ciTierProblems(parseWorkflow(t, tc.body))
@@ -957,6 +1102,9 @@ func TestCITierProblems_CanFail(t *testing.T) {
 				t.Fatalf("want a problem containing %q, got %q", tc.want, p)
 			}
 		})
+	}
+	if p := ciTierProblems(parseWorkflow(t, excuse(replace(codeJob, provenCode), "test-tags"))); len(p) != 0 {
+		t.Fatalf("a code job's pr-proven skip the gate excuses must have no problems, got %v", p)
 	}
 
 	// fips (#20) on the PR tier: no `if:` and tagged pr is self-consistent to
@@ -995,9 +1143,10 @@ func runGate(t *testing.T, run string, env map[string]string, results map[string
 	}
 	// PULL (v1.55) defaults to a pull request run and WEB_ONLY to a PR that
 	// is not web-only; an extra PULL=... or WEB_ONLY=... after them wins, as
-	// exec keeps the last value of a duplicate key.
+	// exec keeps the last value of a duplicate key. INTEGRATION_SEL (v1.76)
+	// defaults to a run whose diff matches INTEGRATION_PATTERN.
 	vars := []string{"PATH=" + os.Getenv("PATH"), "FULL_TIER=" + fullTier, "NIGHTLY=" + nightly, "DOCS_ONLY=" + docsOnly,
-		"CLUSTERPROOF=" + clusterproof, "PULL=true", "WEB_ONLY=false"}
+		"CLUSTERPROOF=" + clusterproof, "PULL=true", "INTEGRATION_SEL=true", "WEB_ONLY=false"}
 	vars = append(vars, extra...)
 	for k, v := range env {
 		m := needsResult.FindStringSubmatch(v)
@@ -1325,6 +1474,47 @@ func TestCIGateScriptHonoursTheTiers(t *testing.T) {
 			}
 		})
 	}
+
+	// ci-template v1.72: a push to main proven by a green merge_group run
+	// (VERDICT proven, PROOF its id) skips docker-build and every job that
+	// needs it; the gate excuses those skips only with a proof, and never a
+	// nightly one.
+	provenRun := func() map[string]string {
+		m := map[string]string{}
+		for _, jobs := range [][]string{pr, code, full} {
+			for j, r := range all(jobs, "skipped") {
+				if j != "preflight" {
+					m[j] = r
+				}
+			}
+		}
+		return m
+	}
+	proofCases := []struct {
+		name     string
+		results  map[string]string
+		nightly  string
+		proof    []string
+		wantExit bool
+	}{
+		{"pr, code and full jobs skipped on a proven main push", provenRun(), "false", []string{"VERDICT=proven", "PROOF=7"}, false},
+		{"proven without a proof run id", provenRun(), "false", []string{"VERDICT=proven", "PROOF="}, true},
+		{"the same skips on a run verdict", provenRun(), "false", []string{"VERDICT=run", "PROOF=7"}, true},
+		{"a proof excuses no nightly skip on a dispatch", allNightly("skipped"), "true", []string{"VERDICT=proven", "PROOF=7"}, true},
+		{"a proof excuses no failure", map[string]string{pr[0]: "failure"}, "false", []string{"VERDICT=proven", "PROOF=7"}, true},
+	}
+	for _, tc := range proofCases {
+		t.Run(tc.name, func(t *testing.T) {
+			extra := append([]string{"PULL=false"}, tc.proof...)
+			exit := runGate(t, run, env, tc.results, "true", tc.nightly, "false", "false", extra...)
+			if tc.wantExit && exit == 0 {
+				t.Fatalf("%s passed; want it to fail", ciGateJob)
+			}
+			if !tc.wantExit && exit != 0 {
+				t.Fatalf("%s failed with exit %d; want it to pass", ciGateJob, exit)
+			}
+		})
+	}
 }
 
 // workflowFile is the part of any workflow the trigger rules read.
@@ -1529,6 +1719,20 @@ func TestWorkflowTriggerProblems_CanFail(t *testing.T) {
 	// Owner order #1683: nightly.yml runs on its own schedule.
 	if p := workflowTriggerProblems("nightly.yml", parse("on:\n  schedule:\n    - cron: '45 4 * * *'\n  workflow_dispatch:\n")); len(p) != 0 {
 		t.Fatalf("nightly.yml may run on schedule (#1683), got %v", p)
+	}
+	// automerge v13.7 removed v13.6's 30-minute sweep: it runs on events
+	// only, so automerge.yml, like every workflow but ci.yml and
+	// nightly.yml, is refused a schedule.
+	const sweep = "on:\n  pull_request_target:\n    types: [unlabeled]\n  schedule:\n    - cron: '*/30 * * * *'\n"
+	for _, c := range []struct{ file, on string }{
+		{"automerge.yml", sweep},
+		{"automerge.yml", strings.Replace(sweep, "*/30", "*/10", 1)},
+		{"release.yml", sweep},
+		{"code-review.yml", sweep},
+	} {
+		if p := workflowTriggerProblems(c.file, parse(c.on)); len(p) == 0 {
+			t.Errorf("%s with %q passed the schedule rule", c.file, c.on)
+		}
 	}
 	type fixture struct{ file, body string }
 	cases := map[string]fixture{
