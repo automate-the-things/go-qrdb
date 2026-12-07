@@ -62,12 +62,18 @@ func TestActivate_EveryMemberRecordsBeforeTheClusterActivates(t *testing.T) {
 	if g.Activated(f) {
 		t.Fatalf("%s enabled before the cluster activated it", f)
 	}
-	recorded, err := ReadLedger(dir)
+	prepared, err := ReadPrepared(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Contains(recorded, f) {
-		t.Fatalf("node 1 ledger %v lacks %s once every member supports it", recorded, f)
+	if !slices.Contains(prepared, f) {
+		t.Fatalf("node 1 ledger prepares %v, lacks %s once every member supports it", prepared, f)
+	}
+	if committed, err := ReadLedger(dir); err != nil || slices.Contains(committed, f) {
+		t.Fatalf("node 1 ledger commits %v (err %v) before the cluster decided %s", committed, err, f)
+	}
+	if err := CheckLedger(dir); err != nil {
+		t.Fatalf("a prepared entry refuses a binary: %v", err)
 	}
 	if !kv.has(recordedKey(f, 1)) {
 		t.Fatalf("node 1 did not announce that its ledger records %s", f)
@@ -86,6 +92,9 @@ func TestActivate_EveryMemberRecordsBeforeTheClusterActivates(t *testing.T) {
 	}
 	if !g.Activated(f) {
 		t.Fatalf("%s not enabled after the activation", f)
+	}
+	if committed, err := ReadLedger(dir); err != nil || !slices.Contains(committed, f) {
+		t.Fatalf("node 1 ledger commits %v (err %v) after the activation, lacks %s", committed, err, f)
 	}
 }
 

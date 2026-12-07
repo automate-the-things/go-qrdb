@@ -867,7 +867,7 @@ func recordJoinActivations(dataDir string, activated []string) error {
 	for _, name := range activated {
 		features = append(features, feature.Feature(name))
 	}
-	return featuregate.RecordActivated(dataDir, features...)
+	return featuregate.RecordCommitted(dataDir, features...)
 }
 
 // verifyJoinedLeaf proves the leaf a signing member returned is the one

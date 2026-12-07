@@ -185,6 +185,22 @@ func (k *memKV) PutIfAbsent(_ context.Context, key string, value []byte) (bool, 
 	return true, nil
 }
 
+// errMemKeyAbsent is memKV's answer to a Get of an absent key.
+var errMemKeyAbsent = errors.New("memKV: key not found")
+
+func (k *memKV) Get(_ context.Context, key string) ([]byte, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.listErr != nil {
+		return nil, k.listErr
+	}
+	value, ok := k.data[key]
+	if !ok {
+		return nil, errMemKeyAbsent
+	}
+	return value, nil
+}
+
 func (k *memKV) ListAll(_ context.Context, prefix string) ([]string, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -1028,10 +1044,11 @@ func TestGate_ActivationIsLoggedOnlyByTheNodeThatRecordsIt(t *testing.T) {
 	assert.Contains(t, created, "feature activated cluster-wide")
 	assert.NotContains(t, created, "activation observed")
 
-	// Another node activated every feature this binary supports; this node
-	// only observes them.
+	// Another node decided and activated every feature this binary
+	// supports; this node only observes them.
 	existing := newMemKV()
 	for _, f := range Supported() {
+		putDecision(t, existing, f, DecisionActivated, 2)
 		_, err := existing.PutIfAbsent(context.Background(), ActivationPrefix+string(f), []byte(`{}`))
 		require.NoError(t, err)
 	}

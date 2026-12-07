@@ -39,13 +39,28 @@ import (
 // replaces it never applies them (rolling-upgrades clause (3): never a
 // divergence).
 //
-// The ledger closes that window. A gate writes a feature here before it
-// enables the feature on this node (Gate.adopt, Gate.activate), and a
-// clustered node checks the ledger with CheckLedger before it starts any
-// Raft shard: a binary that lacks a feature this node has seen activated
-// refuses to start with *UnsupportedFeatureError before its state machine
-// is handed a single entry, and the entries stay in the log for a binary
-// that implements them.
+// The ledger closes that window. It holds each feature in one of two
+// states:
+//
+//   - prepared ("prepared"): written (synced) before the node announces
+//     under RecordedPrefix, which the cluster's decision waits for. A
+//     prepared entry refuses nothing: the activation may never commit (a
+//     member rolled back, the decision went the other way), and rollback
+//     from N+1 to N stays possible until it does (rolling-upgrades clause
+//     (4)).
+//   - committed ("activated"): written only once the node has read the
+//     feature's decision record (DecisionPrefix) as activated, or the
+//     activation key under ActivationPrefix that follows it, and before
+//     the gate enables the feature on this node (Gate.adopt,
+//     Gate.activate).
+//
+// A clustered node checks the ledger with CheckLedger before it starts any
+// Raft shard: a binary that lacks a committed feature refuses to start
+// with *UnsupportedFeatureError naming it, before its state machine is
+// handed a single entry, and the entries stay in the log for a binary
+// that implements them. Committed features stay in the "activated" field,
+// so a binary that reads only that field refuses exactly the committed
+// ones and starts on a ledger that holds a feature only as prepared.
 const LedgerFile = "feature-activations.json"
 
 // LedgerError reports an activation ledger that cannot be read or written.
@@ -64,33 +79,57 @@ func (e *LedgerError) Error() string {
 
 func (e *LedgerError) Unwrap() error { return e.Err }
 
-// ledger is the file's content.
+// ledger is the file's content. Activated holds the committed features,
+// Prepared the features prepared and not committed.
 type ledger struct {
 	Activated []feature.Feature `json:"activated"`
+	Prepared  []feature.Feature `json:"prepared,omitempty"`
 }
 
-// ReadLedger returns the features the ledger under dir records as
-// activated, sorted. A data directory without a ledger records none.
-func ReadLedger(dir string) ([]feature.Feature, error) {
+// readLedger returns the ledger under dir, each list sorted without
+// duplicates and a committed feature never also prepared. A data directory
+// without a ledger records nothing.
+func readLedger(dir string) (ledger, error) {
 	path := filepath.Join(dir, LedgerFile)
 	data, err := os.ReadFile(path) // #nosec G304 -- the node's own data directory
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
+		return ledger{}, nil
 	}
 	if err != nil {
-		return nil, &LedgerError{Op: "read", Path: path, Err: err}
+		return ledger{}, &LedgerError{Op: "read", Path: path, Err: err}
 	}
 	var l ledger
 	if err := json.Unmarshal(data, &l); err != nil {
-		return nil, &LedgerError{Op: "decode", Path: path, Err: err}
+		return ledger{}, &LedgerError{Op: "decode", Path: path, Err: err}
 	}
 	slices.Sort(l.Activated)
-	return slices.Compact(l.Activated), nil
+	l.Activated = slices.Compact(l.Activated)
+	l.Prepared = slices.DeleteFunc(l.Prepared, func(f feature.Feature) bool {
+		return slices.Contains(l.Activated, f)
+	})
+	slices.Sort(l.Prepared)
+	l.Prepared = slices.Compact(l.Prepared)
+	return l, nil
 }
 
-// CheckLedger refuses, with *UnsupportedFeatureError, a binary that lacks a
-// feature the ledger under dir records as activated. A node calls it before
-// it starts any Raft shard; see LedgerFile.
+// ReadLedger returns the features the ledger under dir records as
+// committed, sorted. A data directory without a ledger records none.
+func ReadLedger(dir string) ([]feature.Feature, error) {
+	l, err := readLedger(dir)
+	return l.Activated, err
+}
+
+// ReadPrepared returns the features the ledger under dir records as
+// prepared and not committed, sorted.
+func ReadPrepared(dir string) ([]feature.Feature, error) {
+	l, err := readLedger(dir)
+	return l.Prepared, err
+}
+
+// CheckLedger refuses, with *UnsupportedFeatureError naming the feature, a
+// binary that lacks a feature the ledger under dir records as committed. A
+// feature recorded only as prepared refuses nothing. A node calls it
+// before it starts any Raft shard; see LedgerFile.
 func CheckLedger(dir string) error {
 	features, err := ReadLedger(dir)
 	if err != nil {
@@ -104,32 +143,57 @@ func CheckLedger(dir string) error {
 	return nil
 }
 
-// RecordActivated adds features to the ledger under dir and returns once
-// the ledger is durable: the new content is written to a temporary file,
-// synced, renamed over the ledger and the directory synced. Callers
-// serialise their calls on one dir.
-func RecordActivated(dir string, features ...feature.Feature) error {
+// RecordCommitted records features as committed in the ledger under dir
+// (moving any out of prepared) and returns once the ledger is durable: the
+// new content is written to a temporary file, synced, renamed over the
+// ledger and the directory synced. A binary that lacks a committed
+// feature then refuses to start (CheckLedger). Callers serialise their
+// calls on one dir.
+func RecordCommitted(dir string, features ...feature.Feature) error {
+	return recordLedgerState(dir, true, features)
+}
+
+// RecordPrepared records features as prepared in the ledger under dir,
+// durably as RecordCommitted does; a feature already committed stays
+// committed. A prepared entry refuses no binary. Callers serialise their
+// calls on one dir.
+func RecordPrepared(dir string, features ...feature.Feature) error {
+	return recordLedgerState(dir, false, features)
+}
+
+// recordLedgerState adds features to the ledger's committed list, or to
+// its prepared list, and makes the ledger durable.
+func recordLedgerState(dir string, committed bool, features []feature.Feature) error {
 	if len(features) == 0 {
 		return nil
 	}
-	have, err := ReadLedger(dir)
+	have, err := readLedger(dir)
 	if err != nil {
 		return err
 	}
-	merged := slices.Clone(have)
+	next := ledger{Activated: slices.Clone(have.Activated), Prepared: slices.Clone(have.Prepared)}
 	for _, f := range features {
-		if !slices.Contains(merged, f) {
-			merged = append(merged, f)
+		switch {
+		case slices.Contains(next.Activated, f):
+		case committed:
+			next.Activated = append(next.Activated, f)
+			next.Prepared = slices.DeleteFunc(next.Prepared, func(p feature.Feature) bool { return p == f })
+		case !slices.Contains(next.Prepared, f):
+			next.Prepared = append(next.Prepared, f)
 		}
 	}
-	if len(merged) == len(have) {
+	if slices.Equal(next.Activated, have.Activated) && slices.Equal(next.Prepared, have.Prepared) {
 		// Every feature is in the visible file, but an earlier call may
 		// have renamed it into place and then failed to sync the
 		// directory: acknowledge only once the rename is durable.
 		return syncLedgerDir(dir)
 	}
-	slices.Sort(merged)
-	data, err := json.Marshal(ledger{Activated: merged})
+	slices.Sort(next.Activated)
+	slices.Sort(next.Prepared)
+	if next.Activated == nil {
+		next.Activated = []feature.Feature{}
+	}
+	data, err := json.Marshal(next)
 	if err != nil {
 		return &LedgerError{Op: "encode", Path: filepath.Join(dir, LedgerFile), Err: err}
 	}

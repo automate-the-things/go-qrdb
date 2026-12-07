@@ -182,10 +182,10 @@ func TestLedger_RecordMergesAndRejectsCorruption(t *testing.T) {
 	if got, err := ReadLedger(dir); err != nil || len(got) != 0 {
 		t.Fatalf("ReadLedger on an empty data directory = %v, %v", got, err)
 	}
-	if err := RecordActivated(dir, "b", "a"); err != nil {
+	if err := RecordCommitted(dir, "b", "a"); err != nil {
 		t.Fatal(err)
 	}
-	if err := RecordActivated(dir, "a", "c"); err != nil {
+	if err := RecordCommitted(dir, "a", "c"); err != nil {
 		t.Fatal(err)
 	}
 	got, err := ReadLedger(dir)
@@ -258,7 +258,7 @@ func TestLedger_WriteFailuresAreLedgerErrors(t *testing.T) {
 			_ = os.Remove(probe.Name())
 			t.Skip("the directory is writable despite its mode (running with CAP_DAC_OVERRIDE)")
 		}
-		ledgerErr := requireLedgerError(t, RecordActivated(dir, "a"), "create", dir)
+		ledgerErr := requireLedgerError(t, RecordCommitted(dir, "a"), "create", dir)
 		if !errors.Is(ledgerErr, fs.ErrPermission) {
 			t.Fatalf("cause %v, want a permission error", ledgerErr.Err)
 		}
@@ -277,7 +277,7 @@ func TestLedger_WriteFailuresAreLedgerErrors(t *testing.T) {
 			t.Fatal(err)
 		}
 		requireLedgerError(t, writeLedger(dir, []byte(`{"activated":["a"]}`)), "replace", dir)
-		requireLedgerError(t, RecordActivated(dir, "a"), "read", dir)
+		requireLedgerError(t, RecordCommitted(dir, "a"), "read", dir)
 		entries, err := os.ReadDir(dir)
 		if err != nil {
 			t.Fatal(err)
@@ -293,7 +293,7 @@ func TestLedger_WriteFailuresAreLedgerErrors(t *testing.T) {
 		if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		requireLedgerError(t, RecordActivated(dir, "a"), "decode", dir)
+		requireLedgerError(t, RecordCommitted(dir, "a"), "decode", dir)
 		data, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)
@@ -331,7 +331,7 @@ func TestCheckActivated_RefusesAnUnimplementedActivation(t *testing.T) {
 // Recording features the ledger already holds leaves the file untouched.
 func TestLedger_RecordOfKnownFeaturesDoesNotRewrite(t *testing.T) {
 	dir := t.TempDir()
-	if err := RecordActivated(dir, "a", "b"); err != nil {
+	if err := RecordCommitted(dir, "a", "b"); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, LedgerFile)
@@ -339,7 +339,7 @@ func TestLedger_RecordOfKnownFeaturesDoesNotRewrite(t *testing.T) {
 	if err := os.Chtimes(path, old, old); err != nil {
 		t.Fatal(err)
 	}
-	if err := RecordActivated(dir, "b", "a"); err != nil {
+	if err := RecordCommitted(dir, "b", "a"); err != nil {
 		t.Fatal(err)
 	}
 	info, err := os.Stat(path)
@@ -366,17 +366,17 @@ func TestLedger_RetryAfterFailedDirSyncResyncs(t *testing.T) {
 	syncLedgerDir = func(string) error { syncs++; return syncErr }
 	t.Cleanup(func() { syncLedgerDir = orig })
 
-	if err := RecordActivated(dir, "a"); !errors.Is(err, syncErr) {
+	if err := RecordCommitted(dir, "a"); !errors.Is(err, syncErr) {
 		t.Fatalf("first record = %v; want the directory sync failure", err)
 	}
 	if got, err := ReadLedger(dir); err != nil || !slices.Equal(got, []feature.Feature{"a"}) {
 		t.Fatalf("ledger after the failed sync = %v, %v; want [a] visible", got, err)
 	}
-	if err := RecordActivated(dir, "a"); !errors.Is(err, syncErr) {
+	if err := RecordCommitted(dir, "a"); !errors.Is(err, syncErr) {
 		t.Fatalf("retry = %v; want the directory sync failure again, not an acknowledgement", err)
 	}
 	syncLedgerDir = orig
-	if err := RecordActivated(dir, "a"); err != nil {
+	if err := RecordCommitted(dir, "a"); err != nil {
 		t.Fatalf("retry with a working directory sync = %v; want nil", err)
 	}
 	if syncs != 2 {

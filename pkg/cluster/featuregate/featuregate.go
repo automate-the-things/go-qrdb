@@ -366,13 +366,25 @@ const (
 	// permanent key per feature: "__sys:cluster/features/activated/{feature}".
 	ActivationPrefix = "__sys:cluster/features/activated/"
 	// RecordedPrefix is where each member announces that its activation
-	// ledger records a feature, before the cluster may activate it:
-	// "__sys:cluster/features/recorded/{feature}/{replicaID}". A gate
-	// writes the feature to its ledger (synced) first and the key second,
-	// and writes the activation only once every committed system-shard
-	// member's key exists, so no member can hold an entry that needs the
-	// feature without a ledger that refuses an older binary.
+	// ledger holds a feature as prepared, before the cluster may decide
+	// it: "__sys:cluster/features/recorded/{feature}/{replicaID}". A gate
+	// writes the prepared entry to its ledger (synced) first and the key
+	// second, and proposes the decision only once every committed
+	// system-shard member's key exists. A prepared entry does not refuse
+	// an older binary: rollback from N+1 to N stays possible until the
+	// decision commits (rolling-upgrades clause (4)).
 	RecordedPrefix = "__sys:cluster/features/recorded/"
+	// DecisionPrefix holds the cluster's one decision record per gated
+	// feature: "__sys:cluster/features/decision/{feature}", a
+	// decisionRecord whose State is DecisionActivated or
+	// DecisionWithdrawn. It is written only by create-if-absent, so the
+	// first decision wins and every later writer reads the winner; it is
+	// never rewritten or deleted. An activated decision is the commit
+	// point of the feature's activation: the gate writes the key under
+	// ActivationPrefix, and moves its ledger entry to committed, only
+	// after it reads it. Nothing in this package writes a withdrawn
+	// decision; a withdrawn record leaves every member at prepared.
+	DecisionPrefix = "__sys:cluster/features/decision/"
 
 	// ToldPrefix is the reserved key prefix of the activations a joiner was
 	// told at enrolment: one replicated key "{ToldPrefix}{feature}/{replicaID}"
@@ -448,9 +460,15 @@ type MembershipSource interface {
 // ActivationKV is the slice of the replicated system KV the gate records
 // and reads activations through. ListAll is a linearizable read; ListStale
 // reads what this node's replica has already applied, without a leader.
-// Neither may filter reserved keys.
+// Neither may filter reserved keys. PutIfAbsent is the compare-and-swap
+// from an absent key that decides a feature (DecisionPrefix): exactly one
+// of concurrent writers stores its value. Get is a linearizable read of a
+// key's stored value; the gate reads only a decision key it has seen
+// exist (PutIfAbsent refused, or listed), so a losing writer reads the
+// winning decision.
 type ActivationKV interface {
 	PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error)
+	Get(ctx context.Context, key string) ([]byte, error)
 	ListAll(ctx context.Context, prefix string) ([]string, error)
 	ListStale(ctx context.Context, prefix string) ([]string, error)
 	Delete(ctx context.Context, key string) error
@@ -1913,15 +1931,26 @@ func (g *Gate) adopt(features []feature.Feature) error {
 	return nil
 }
 
-// recordLedger records f in the activation ledger under the gate's
-// LedgerDir; see LedgerFile. A gate without one records nothing.
+// recordLedger records f as committed in the activation ledger under the
+// gate's LedgerDir; see LedgerFile. A gate without one records nothing.
 func (g *Gate) recordLedger(f feature.Feature) error {
 	if g.ledgerDir == "" {
 		return nil
 	}
 	g.ledgerMu.Lock()
 	defer g.ledgerMu.Unlock()
-	return RecordActivated(g.ledgerDir, f)
+	return RecordCommitted(g.ledgerDir, f)
+}
+
+// recordPrepared writes f to this node's ledger as prepared, durably. A
+// prepared entry refuses no binary (see LedgerFile).
+func (g *Gate) recordPrepared(f feature.Feature) error {
+	if g.ledgerDir == "" {
+		return nil
+	}
+	g.ledgerMu.Lock()
+	defer g.ledgerMu.Unlock()
+	return RecordPrepared(g.ledgerDir, f)
 }
 
 // ActivationsLoaded reports whether CheckActivated has read the cluster's
@@ -2134,6 +2163,104 @@ func CheckActivated(ctx context.Context, kv ActivationKV) error {
 type activationRecord struct {
 	Feature   feature.Feature `json:"feature"`
 	ReplicaID uint64          `json:"activated_by"`
+}
+
+// DecisionState is the outcome a feature's decision record holds.
+type DecisionState string
+
+const (
+	// DecisionActivated commits the feature's activation: every member
+	// moves its ledger entry to committed and enables the feature.
+	DecisionActivated DecisionState = "activated"
+	// DecisionWithdrawn ends the feature's activation without committing
+	// it: members keep their prepared entries and never enable it.
+	DecisionWithdrawn DecisionState = "withdrawn"
+)
+
+// DecisionRecord is the value stored under a feature's decision key
+// (DecisionPrefix). The first record stored is the decision; see
+// DecisionPrefix.
+type DecisionRecord struct {
+	Feature feature.Feature `json:"feature"`
+	State   DecisionState   `json:"state"`
+	// ReplicaID is the system-shard replica whose write won.
+	ReplicaID uint64 `json:"decided_by"`
+}
+
+// DecisionUnreadableError reports a decision record that does not decode
+// to a known state for its feature. The gate neither commits nor enables
+// the feature while it stands.
+type DecisionUnreadableError struct {
+	// Feature is the decided feature.
+	Feature feature.Feature
+	// Err is the decode failure, or nil for an unknown state or feature.
+	Err error
+}
+
+func (e *DecisionUnreadableError) Error() string {
+	msg := "featuregate: decision record of feature " + string(e.Feature) + " is unreadable"
+	if e.Err != nil {
+		msg += ": " + e.Err.Error()
+	}
+	return msg
+}
+
+func (e *DecisionUnreadableError) Unwrap() error { return e.Err }
+
+// decisionKey is the decision record key of f.
+func decisionKey(f feature.Feature) string { return DecisionPrefix + string(f) }
+
+// decodeDecision decodes the decision record of f.
+func decodeDecision(f feature.Feature, value []byte) (DecisionRecord, error) {
+	var rec DecisionRecord
+	if err := json.Unmarshal(value, &rec); err != nil {
+		return DecisionRecord{}, &DecisionUnreadableError{Feature: f, Err: err}
+	}
+	if rec.Feature != f || (rec.State != DecisionActivated && rec.State != DecisionWithdrawn) {
+		return DecisionRecord{}, &DecisionUnreadableError{Feature: f}
+	}
+	return rec, nil
+}
+
+// decideActivated proposes the activated decision for f by create-if-
+// absent and returns the decision that stands: this node's when its write
+// stored it, otherwise the one an earlier writer stored, read back
+// linearizably. Concurrent callers on any members all return the same
+// record.
+func (g *Gate) decideActivated(ctx context.Context, kv ActivationKV, f feature.Feature) (DecisionRecord, bool, error) {
+	mine := DecisionRecord{Feature: f, State: DecisionActivated, ReplicaID: g.self.ReplicaID}
+	value, err := json.Marshal(mine)
+	if err != nil {
+		return DecisionRecord{}, false, err
+	}
+	stored, err := kv.PutIfAbsent(ctx, decisionKey(f), value)
+	if err != nil {
+		return DecisionRecord{}, false, &StoreError{Op: "decide feature " + string(f), Err: err}
+	}
+	if stored {
+		return mine, true, nil
+	}
+	return readDecision(ctx, kv, f)
+}
+
+// readDecision reads the decision record of f, which exists.
+func readDecision(ctx context.Context, kv ActivationKV, f feature.Feature) (DecisionRecord, bool, error) {
+	value, err := kv.Get(ctx, decisionKey(f))
+	if err != nil {
+		return DecisionRecord{}, false, &StoreError{Op: "read decision of feature " + string(f), Err: err}
+	}
+	rec, err := decodeDecision(f, value)
+	return rec, false, err
+}
+
+// decidedFeature reports whether f has a decision record, by a
+// linearizable listing.
+func decidedFeature(ctx context.Context, kv ActivationKV, f feature.Feature) (bool, error) {
+	keys, err := kv.ListAll(ctx, decisionKey(f))
+	if err != nil {
+		return false, &StoreError{Op: "list decision of feature " + string(f), Err: err}
+	}
+	return slices.Contains(keys, decisionKey(f)), nil
 }
 
 // EnforceRelease refuses -- with *release.GapError, kept for Refusal --
@@ -2505,53 +2632,106 @@ func sameView(a, b map[viewKey]cluster.Member) bool {
 	return true
 }
 
-// activate records every supported feature that every system-shard member
-// -- witnesses included -- now supports. Activation is permanent; a failure
-// is retried on the next refresh.
+// activate prepares, decides and commits every supported feature that
+// every system-shard member -- witnesses included -- now supports. The
+// decision record (DecisionPrefix) is the commit point and is permanent; a
+// withdrawn decision leaves the feature prepared and off. A failure is
+// retried on the next refresh.
 func (g *Gate) activate(ctx context.Context, kv ActivationKV) {
 	for _, f := range supported {
 		if g.activated[f].Load() || !g.decide(g.systemShard, f, true) {
 			continue
 		}
-		// Record before activate: this node's ledger records f (synced)
-		// before it announces so under RecordedPrefix, and the cluster
-		// activation is written only once every committed system-shard
-		// member has announced. A member that crashes after the
-		// activation, before its gate observes it, has already recorded
-		// f, so CheckLedger refuses an older binary before its replica
-		// replays an entry that needs f.
-		if err := g.recordLedger(f); err != nil {
-			g.logger.Error("feature gate: feature not recorded in the ledger; "+
-				"the cluster cannot activate it until this node records it",
-				"feature", string(f), "error", err)
-			continue
-		}
-		if _, err := kv.PutIfAbsent(ctx, recordedKey(f, g.self.ReplicaID), nil); err != nil {
-			g.logger.Warn("feature gate: ledger record not announced; retrying on refresh",
-				"feature", string(f), "error", err)
-			continue
-		}
-		if !g.allRecorded(ctx, kv, f) {
-			continue
-		}
-		value, err := json.Marshal(activationRecord{Feature: f, ReplicaID: g.self.ReplicaID})
+		rec, won, err := g.prepareAndDecide(ctx, kv, f)
 		if err != nil {
-			continue
-		}
-		stored, err := kv.PutIfAbsent(ctx, ActivationPrefix+string(f), value)
-		if err != nil {
-			g.logger.Warn("feature gate: activation not recorded; retrying on refresh",
+			g.logger.Warn("feature gate: activation not decided; retrying on refresh",
 				"feature", string(f), "error", err)
 			continue
 		}
-		if !g.activated[f].CompareAndSwap(false, true) {
-			continue // adopted meanwhile, and logged there
+		if rec == nil {
+			continue // not every member has prepared yet
 		}
-		if stored {
-			g.logger.Info("feature gate: feature activated cluster-wide", "feature", string(f))
-		} else {
-			g.logger.Info("feature gate: feature activation observed", "feature", string(f))
+		if rec.State != DecisionActivated {
+			g.logger.Debug("feature gate: feature decided withdrawn; this node stays prepared",
+				"feature", string(f))
+			continue
 		}
+		g.commit(ctx, kv, f, rec, won)
+	}
+}
+
+// prepareAndDecide returns the decision that stands for f, or nil while
+// the cluster may not decide it yet. With no decision recorded, this node
+// first prepares: its ledger records f as prepared (synced) and it
+// announces so under RecordedPrefix; once every committed system-shard
+// member has announced (and every candidate was told), it proposes the
+// activated decision by create-if-absent. won reports that this node's
+// write is the decision.
+//
+// Prepare before decide: a member that crashes after the decision, before
+// its gate observes it, holds f as prepared, and reaches committed from
+// the decision when it restarts on a binary that has f. Until the
+// decision commits nothing refuses N, so rollback from N+1 to N stays
+// possible (rolling-upgrades clause (4)).
+func (g *Gate) prepareAndDecide(ctx context.Context, kv ActivationKV, f feature.Feature) (*DecisionRecord, bool, error) {
+	decided, err := decidedFeature(ctx, kv, f)
+	if err != nil {
+		return nil, false, err
+	}
+	if decided {
+		rec, _, err := readDecision(ctx, kv, f)
+		if err != nil {
+			return nil, false, err
+		}
+		return &rec, false, nil
+	}
+	if err := g.recordPrepared(f); err != nil {
+		g.logger.Error("feature gate: feature not prepared in the ledger; "+
+			"the cluster cannot activate it until this node prepares it",
+			"feature", string(f), "error", err)
+		return nil, false, nil
+	}
+	if _, err := kv.PutIfAbsent(ctx, recordedKey(f, g.self.ReplicaID), nil); err != nil {
+		return nil, false, &StoreError{Op: "announce prepared feature " + string(f), Err: err}
+	}
+	if !g.allRecorded(ctx, kv, f) {
+		return nil, false, nil
+	}
+	rec, won, err := g.decideActivated(ctx, kv, f)
+	if err != nil {
+		return nil, false, err
+	}
+	return &rec, won, nil
+}
+
+// commit moves f to committed on this node once its decision reads
+// activated: the ledger first (synced), then the activation key every
+// gate adopts from (written by create-if-absent, so a node that commits
+// after a decider crashed between its decision and its activation key
+// writes it), then the feature is enabled here.
+func (g *Gate) commit(ctx context.Context, kv ActivationKV, f feature.Feature, rec *DecisionRecord, won bool) {
+	if err := g.recordLedger(f); err != nil {
+		g.logger.Error("feature gate: decided feature not committed in the ledger; "+
+			"this node does not enable it until it commits it",
+			"feature", string(f), "error", err)
+		return
+	}
+	value, err := json.Marshal(activationRecord{Feature: f, ReplicaID: rec.ReplicaID})
+	if err != nil {
+		return
+	}
+	if _, err := kv.PutIfAbsent(ctx, ActivationPrefix+string(f), value); err != nil {
+		g.logger.Warn("feature gate: activation not recorded; retrying on refresh",
+			"feature", string(f), "error", err)
+		return
+	}
+	if !g.activated[f].CompareAndSwap(false, true) {
+		return // adopted meanwhile, and logged there
+	}
+	if won {
+		g.logger.Info("feature gate: feature activated cluster-wide", "feature", string(f))
+	} else {
+		g.logger.Info("feature gate: feature activation observed", "feature", string(f))
 	}
 }
 

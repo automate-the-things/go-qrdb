@@ -49,7 +49,7 @@ func TestInitializeNode_RefusesALedgerFeatureBeforeAnyShardStarts(t *testing.T) 
 		logLevel:        "error",
 		host:            testBindHost,
 	}
-	require.NoError(t, featuregate.RecordActivated(f.dataDir, featuregate.Supported()[0], future))
+	require.NoError(t, featuregate.RecordCommitted(f.dataDir, featuregate.Supported()[0], future))
 
 	_, err := initializeNode(context.Background(), f, nil, nil, audit.FailClosed)
 	var refused *featuregate.UnsupportedFeatureError
