@@ -169,11 +169,7 @@ func NewTenantScopedCredentialRetrieve(
 		if system == nil {
 			return nil, ErrNilSystemCredentialService
 		}
-		tenantID := requestTenantID(ctx, tenantIDFromCtx)
-		if tenantID == "" {
-			return system.RetrieveCredentialBuffer(ctx, name)
-		}
-		store, err := tenantCredentialStore(ctx, registry, homes, system, tenantID)
+		store, err := tenantCredentialStore(ctx, registry, homes, system, requestTenantID(ctx, tenantIDFromCtx))
 		if err != nil {
 			return nil, err
 		}
@@ -181,8 +177,8 @@ func NewTenantScopedCredentialRetrieve(
 	}
 }
 
-// requestTenantID returns the tenant ID a request carries, or "" for a
-// system-scope request.
+// requestTenantID returns the tenant ID a request carries; "" or the system
+// tenant's ID is a system-scope request.
 func requestTenantID(ctx context.Context, tenantIDFromCtx func(context.Context) (string, bool)) string {
 	var tenantID string
 	if tenantIDFromCtx == nil {
@@ -190,14 +186,12 @@ func requestTenantID(ctx context.Context, tenantIDFromCtx func(context.Context) 
 	} else if id, ok := tenantIDFromCtx(ctx); ok {
 		tenantID = tenantid.Normalize(id)
 	}
-	if tenantid.IsSystem(tenantID) {
-		return ""
-	}
 	return tenantID
 }
 
-// tenantCredentialStore derives tenantID's own credential store from system:
-// the tenant's home store under the tenant's own barrier.
+// tenantCredentialStore derives tenantID's credential store with
+// credentials.TenantStore, the rule the credential service's verbs share,
+// and wraps each refusal in ErrTenantCredentialStoreUnavailable.
 func tenantCredentialStore(
 	ctx context.Context,
 	registry *seal.BarrierRegistry,
@@ -205,26 +199,18 @@ func tenantCredentialStore(
 	system *credentials.CredentialService,
 	tenantID string,
 ) (*credentials.CredentialService, error) {
-	if registry == nil {
-		return nil, fmt.Errorf("%w: tenant %q: no barrier registry", ErrTenantCredentialStoreUnavailable, tenantID)
+	store, err := credentials.TenantStore(ctx, registry, homes, system, tenantID)
+	var homeErr *credentials.TenantHomeStoreError
+	switch {
+	case err == nil:
+		return store, nil
+	case errors.Is(err, credentials.ErrTenantBarriersUnbound),
+		errors.Is(err, credentials.ErrNoTenantBarrier),
+		errors.Is(err, credentials.ErrTenantBarrierSealed),
+		errors.Is(err, credentials.ErrTenantHomesUnbound),
+		errors.As(err, &homeErr):
+		return nil, fmt.Errorf("%w: %w", ErrTenantCredentialStoreUnavailable, err)
+	default:
+		return nil, err
 	}
-	tb, err := registry.GetTenant(tenantID)
-	if err != nil {
-		return nil, fmt.Errorf("%w: tenant %q: %w", ErrTenantCredentialStoreUnavailable, tenantID, err)
-	}
-	if tb.IsSealed() {
-		return nil, fmt.Errorf("%w: tenant %q: %w", ErrTenantCredentialStoreUnavailable, tenantID, seal.ErrBarrierSealed)
-	}
-	if homes == nil {
-		return nil, fmt.Errorf("%w: tenant %q: no home store source", ErrTenantCredentialStoreUnavailable, tenantID)
-	}
-	kv, err := homes.HomeStore(ctx, tenantID)
-	if err != nil {
-		return nil, fmt.Errorf("%w: tenant %q: %w", ErrTenantCredentialStoreUnavailable, tenantID, err)
-	}
-	home, err := credentials.NewKVStore(kv)
-	if err != nil {
-		return nil, fmt.Errorf("%w: tenant %q: %w", ErrTenantCredentialStoreUnavailable, tenantID, err)
-	}
-	return system.ForTenant(ctx, home, tb.Barrier())
 }
