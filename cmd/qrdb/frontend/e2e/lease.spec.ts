@@ -38,16 +38,16 @@ async function navigateToLeases(page: import("@playwright/test").Page): Promise<
   await expect(page.locator(".breadcrumbs").getByText("lease-db", { exact: false })).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
-  await page.locator("main nav").getByText("Leases", { exact: true }).click();
+  await page.getByRole("tablist", { name: "Database tools" }).getByText("Leases", { exact: true }).click();
 }
 
 /** Grant a lease via the modal with the given TTL string. */
 async function grantLease(page: import("@playwright/test").Page, ttl: string): Promise<void> {
-  await page.getByRole("button", { name: "Grant Lease" }).click();
-  await expect(page.locator(".modal").getByText("Grant Lease")).toBeVisible();
-  const ttlInput = page.locator(".modal input[type='number']");
+  await page.getByRole("button", { name: "Grant lease" }).first().click();
+  await expect(page.getByTestId("grant-lease-sheet").getByRole("heading", { name: "Grant lease" })).toBeVisible();
+  const ttlInput = page.getByTestId("grant-lease-sheet").locator("input[type='number']");
   await ttlInput.fill(ttl);
-  await page.locator(".modal").getByRole("button", { name: "Grant" }).click();
+  await page.getByTestId("grant-lease-sheet").getByRole("button", { name: "Grant" }).click();
 }
 
 // ---------------------------------------------------------------------------
@@ -64,15 +64,14 @@ test.describe("Lease Manager", () => {
   test("shows empty state when no leases exist", async ({ page }) => {
     await navigateToLeases(page);
 
-    await expect(page.getByRole("heading", { name: "Active Leases" })).toBeVisible();
-    await expect(page.getByText("No active leases.")).toBeVisible();
+    await expect(page.getByRole("table", { name: "Active leases" })).toBeVisible();
+    await expect(page.getByText("No active leases")).toBeVisible();
   });
 
   test("shows lease detail placeholder when no lease is selected", async ({ page }) => {
     await navigateToLeases(page);
 
-    await expect(page.getByText("Lease Detail")).toBeVisible();
-    await expect(page.getByText("Select a lease to view details.")).toBeVisible();
+    await expect(page.getByTestId("lease-sheet")).toBeHidden();
   });
 
   // -------------------------------------------------------------------------
@@ -115,9 +114,9 @@ test.describe("Lease Manager", () => {
     await navigateToLeases(page);
 
     // Open modal and submit without changing the default value
-    await page.getByRole("button", { name: "Grant Lease" }).click();
-    await expect(page.locator(".modal").getByText("Grant Lease")).toBeVisible();
-    await page.locator(".modal").getByRole("button", { name: "Grant" }).click();
+    await page.getByRole("button", { name: "Grant lease" }).first().click();
+    await expect(page.getByTestId("grant-lease-sheet").getByRole("heading", { name: "Grant lease" })).toBeVisible();
+    await page.getByTestId("grant-lease-sheet").getByRole("button", { name: "Grant" }).click();
 
     await expect(page.getByText(/Lease granted with ID \d+, TTL 60s/)).toBeVisible({
       timeout: 5_000,
@@ -155,9 +154,9 @@ test.describe("Lease Manager", () => {
     await page.locator("table tbody tr").first().click();
 
     // Verify detail panel shows lease info
-    await expect(page.getByText("Time Remaining")).toBeVisible();
+    await expect(page.getByText("Time remaining")).toBeVisible();
     await expect(page.getByText("120s remaining of 120s")).toBeVisible();
-    await expect(page.locator(".font-mono.text-xs.w-12").getByText("100%")).toBeVisible();
+    await expect(page.getByTestId("lease-remaining-pct").getByText("100%")).toBeVisible();
   });
 
   test("detail panel shows KeepAlive and Revoke buttons", async ({ page }) => {
@@ -170,7 +169,7 @@ test.describe("Lease Manager", () => {
     await page.locator("table tbody tr").first().click();
 
     // Verify action buttons
-    await expect(page.getByRole("button", { name: "KeepAlive" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Keep alive" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Revoke" })).toBeVisible();
   });
 
@@ -183,10 +182,10 @@ test.describe("Lease Manager", () => {
     // Click the lease row
     await page.locator("table tbody tr").first().click();
 
-    // At 100%, progress bar should have the success class
-    const progress = page.locator("progress");
-    await expect(progress).toBeVisible();
-    await expect(progress).toHaveClass(/progress-success/);
+    // At 100% the meter is full, in its optimum range.
+    const meter = page.getByTestId("lease-sheet").locator("meter");
+    await expect(meter).toBeVisible();
+    await expect(meter).toHaveAttribute("value", "100");
   });
 
   // -------------------------------------------------------------------------
@@ -201,10 +200,10 @@ test.describe("Lease Manager", () => {
 
     // Click the lease row to select it
     await page.locator("table tbody tr").first().click();
-    await expect(page.getByRole("button", { name: "KeepAlive" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Keep alive" })).toBeVisible();
 
     // Click KeepAlive
-    await page.getByRole("button", { name: "KeepAlive" }).click();
+    await page.getByRole("button", { name: "Keep alive" }).click();
 
     // Verify success toast
     await expect(page.getByText(/Lease \d+ keep-alive sent/)).toBeVisible({
@@ -235,7 +234,7 @@ test.describe("Lease Manager", () => {
     });
 
     // Verify lease is gone and empty state returns
-    await expect(page.getByText("No active leases.")).toBeVisible();
+    await expect(page.getByText("No active leases")).toBeVisible();
   });
 
   test("revoke clears the detail panel", async ({ page }) => {
@@ -246,14 +245,14 @@ test.describe("Lease Manager", () => {
 
     // Select the lease
     await page.locator("table tbody tr").first().click();
-    await expect(page.getByText("Time Remaining")).toBeVisible();
+    await expect(page.getByText("Time remaining")).toBeVisible();
 
     // Revoke it
     await page.getByRole("button", { name: "Revoke" }).click();
     await expect(page.getByText(/Lease \d+ revoked/)).toBeVisible({ timeout: 5_000 });
 
-    // Detail panel should reset to placeholder
-    await expect(page.getByText("Select a lease to view details.")).toBeVisible();
+    // The detail sheet closes with the revoked lease.
+    await expect(page.getByTestId("lease-sheet")).toBeHidden();
   });
 
   // -------------------------------------------------------------------------
@@ -322,7 +321,7 @@ test.describe("Lease Manager", () => {
     // Inject keep-alive error
     await injectError(page, "LeaseBinding.KeepAlive", "keep-alive timeout");
 
-    await page.getByRole("button", { name: "KeepAlive" }).click();
+    await page.getByRole("button", { name: "Keep alive" }).click();
 
     await expect(page.getByText("keep-alive timeout")).toBeVisible({
       timeout: 5_000,
@@ -357,7 +356,7 @@ test.describe("Lease Manager", () => {
   test("auto-refresh toggle is present and unchecked by default", async ({ page }) => {
     await navigateToLeases(page);
 
-    const toggle = page.locator("input[type='checkbox'].toggle");
+    const toggle = page.getByRole("switch", { name: "Auto-refresh" });
     await expect(toggle).toBeVisible();
     await expect(toggle).not.toBeChecked();
   });
@@ -370,13 +369,13 @@ test.describe("Lease Manager", () => {
     await navigateToLeases(page);
 
     // Open the grant modal
-    await page.getByRole("button", { name: "Grant Lease" }).click();
-    await expect(page.locator(".modal").getByText("Grant Lease")).toBeVisible();
+    await page.getByRole("button", { name: "Grant lease" }).first().click();
+    await expect(page.getByTestId("grant-lease-sheet").getByRole("heading", { name: "Grant lease" })).toBeVisible();
 
     // Cancel via the Cancel button
-    await page.locator(".modal").getByRole("button", { name: "Cancel" }).click();
+    await page.getByTestId("grant-lease-sheet").getByRole("button", { name: "Cancel" }).click();
 
     // No lease should be created, empty state persists
-    await expect(page.getByText("No active leases.")).toBeVisible();
+    await expect(page.getByText("No active leases")).toBeVisible();
   });
 });
