@@ -44,7 +44,7 @@ async function createEntry(
   key: string,
   value: string,
 ): Promise<void> {
-  await page.getByRole("button", { name: "Create", exact: true }).first().click();
+  await page.getByRole("button", { name: "Create entry" }).click();
   await page.locator("input[placeholder='Enter key']").fill(key);
   await page.locator("textarea[placeholder='Enter value (supports JSON)']").fill(value);
   await page.getByRole("button", { name: "Create", exact: true }).last().click();
@@ -147,7 +147,7 @@ test.describe("KV Explorer Advanced", () => {
 
     // Filter by prefix ns/
     await page.locator("input[placeholder='Filter by key prefix...']").fill("ns/");
-    await page.locator("[aria-label='Search']").click();
+    await page.getByRole("button", { name: "Search", exact: true }).click();
 
     await expect(page.getByText("2 entries")).toBeVisible();
     await expect(page.getByText("ns/a").first()).toBeVisible();
@@ -168,8 +168,8 @@ test.describe("KV Explorer Advanced", () => {
     await page.getByText("cycle-2").first().click();
     const detailPanel = page.getByLabel("Details");
     await detailPanel.getByRole("button", { name: "Delete" }).click();
-    await expect(page.getByText("Delete Entry")).toBeVisible();
-    await page.locator(".modal").getByRole("button", { name: "Delete" }).click();
+    await expect(page.getByTestId("kv-delete-confirm")).toBeVisible();
+    await page.getByTestId("kv-delete-confirm-confirm").click();
     await expect(page.getByText('Deleted "cycle-2"')).toBeVisible({ timeout: 5_000 });
 
     await expect(page.getByText("2 entries")).toBeVisible();
@@ -185,8 +185,8 @@ test.describe("KV Explorer Advanced", () => {
     await page.getByText("exists-test").first().click();
     const detailPanel = page.getByLabel("Details");
     await detailPanel.getByRole("button", { name: "Delete" }).click();
-    await expect(page.getByText("Delete Entry")).toBeVisible();
-    await page.locator(".modal").getByRole("button", { name: "Delete" }).click();
+    await expect(page.getByTestId("kv-delete-confirm")).toBeVisible();
+    await page.getByTestId("kv-delete-confirm-confirm").click();
     await expect(page.getByText('Deleted "exists-test"')).toBeVisible({ timeout: 5_000 });
 
     // The entry should no longer appear in the table (checking 0 entries is sufficient).

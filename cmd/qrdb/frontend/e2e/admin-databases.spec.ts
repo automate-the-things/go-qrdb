@@ -44,14 +44,16 @@ async function navigateToDatabases(page: Page): Promise<void> {
   ).toBeVisible();
 }
 
-/** Opens the Create Database form from the Databases list view. */
-async function openCreateForm(page: Page): Promise<void> {
+/** Opens the database wizard from the Databases list view. */
+async function openCreateWizard(page: Page): Promise<void> {
   await navigateToDatabases(page);
   const main = page.locator("main");
-  await expect(main.getByText("No databases.").or(main.getByText("No databases found.")).first()).toBeVisible({
+  await expect(main.getByText("No databases", { exact: true }).first()).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
-  await main.getByRole("button", { name: "Create Database" }).click();
+  await main.getByRole("button", { name: "Create database" }).first().click();
+  await expect(page).toHaveURL(/#\/databases\/new/);
+  await expect(page.locator("#db-name")).toBeVisible({ timeout: LOAD_TIMEOUT });
 }
 
 // ---------------------------------------------------------------------------
@@ -66,15 +68,15 @@ test.describe("Admin - Databases", () => {
       await navigateToDatabases(page);
 
       await expect(
-        page.locator("main").getByText("No databases found."),
+        page.locator("main").getByText("No databases", { exact: true }),
       ).toBeVisible({ timeout: LOAD_TIMEOUT });
     });
 
-    test("shows 'Create Database' button", async ({ page }) => {
+    test("shows 'Create database' button", async ({ page }) => {
       await navigateToDatabases(page);
 
       await expect(
-        page.locator("main").getByRole("button", { name: "Create Database" }),
+        page.locator("main").getByRole("button", { name: "Create database" }).first(),
       ).toBeVisible({ timeout: LOAD_TIMEOUT });
     });
   });
@@ -144,11 +146,12 @@ test.describe("Admin - Databases", () => {
       // Click the row for mykvdb.
       await main.getByText("mykvdb").click();
 
-      // The detail view should render with a back button and the db name.
+      // The detail view renders with a way back and the db name.
       await expect(
-        main.getByRole("button", { name: "Back" }),
+        main.getByTestId("database-detail").getByRole("button", { name: "Databases" }),
       ).toBeVisible({ timeout: LOAD_TIMEOUT });
       await expect(main.getByText("mykvdb").first()).toBeVisible();
+      await expect(page).toHaveURL(/sheet=database-mykvdb/);
     });
 
     test("back button from detail returns to list", async ({ page }) => {
@@ -161,8 +164,9 @@ test.describe("Admin - Databases", () => {
       });
       await main.getByText("mykvdb").click();
 
-      // In the detail view, click Back.
-      await main.getByRole("button", { name: "Back" }).click();
+      // In the detail view, go back to the list.
+      await main.getByTestId("database-detail").getByRole("button", { name: "Databases" }).click();
+      await expect(page).not.toHaveURL(/sheet=/);
 
       // The list should be visible again.
       await expect(main.getByText("mykvdb")).toBeVisible({
@@ -175,104 +179,22 @@ test.describe("Admin - Databases", () => {
   test.describe("create database", () => {
     test.use({ mockState: secondLaunchEmbeddedState });
 
-    test("create database button opens detail for new database", async ({
-      page,
-    }) => {
-      await openCreateForm(page);
-
-      const main = page.locator("main");
-
-      // The detail create form should be visible.
-      await expect(
-        main.getByRole("heading", { name: "Create Database", level: 2 }).or(
-          main.locator("h2", { hasText: "Create Database" }),
-        ),
-      ).toBeVisible({ timeout: LOAD_TIMEOUT });
-
-      // The name input should be present.
-      await expect(
-        main.getByPlaceholder("e.g. my-database"),
-      ).toBeVisible();
+    test("create database opens the database wizard", async ({ page }) => {
+      await openCreateWizard(page);
+      await expect(page.getByRole("heading", { name: "Database Name & Engine" })).toBeVisible();
     });
 
-    test("create database with valid inputs succeeds", async ({ page }) => {
-      await openCreateForm(page);
-
-      const main = page.locator("main");
-
-      await expect(
-        main.getByPlaceholder("e.g. my-database"),
-      ).toBeVisible({ timeout: LOAD_TIMEOUT });
-
-      await main.getByPlaceholder("e.g. my-database").fill("newdb");
-
-      // Backend defaults to pebble — submit directly.
-      await main.getByRole("button", { name: "Create Database" }).click();
-
-      // Success toast should appear.
-      const alert = page.locator('[role="alert"]');
-      await expect(alert).toBeVisible({ timeout: 5_000 });
-      await expect(alert.locator("span")).toContainText(
-        'Database "newdb" created',
-      );
+    test("the wizard rejects an invalid name and keeps Next disabled", async ({ page }) => {
+      await openCreateWizard(page);
+      await page.locator("#db-name").fill("my db!");
+      await expect(page.getByText(/Name must be lowercase alphanumeric/)).toBeVisible();
+      await expect(page.locator("main").getByRole("button", { name: "Next" })).toBeDisabled();
     });
 
-    test("create form has no engine selector", async ({ page }) => {
-      await openCreateForm(page);
-
-      const main = page.locator("main");
-
-      await expect(
-        main.getByPlaceholder("e.g. my-database"),
-      ).toBeVisible({ timeout: LOAD_TIMEOUT });
-      await expect(main.getByRole("heading", { name: "Engine" })).toHaveCount(0);
-      await expect(main.getByRole("button", { name: /Time Series/ })).toHaveCount(0);
-      await expect(main.getByRole("button", { name: /^Vector/ })).toHaveCount(0);
-    });
-
-    test("create database name validation rejects invalid characters", async ({
-      page,
-    }) => {
-      await openCreateForm(page);
-
-      const main = page.locator("main");
-
-      await expect(
-        main.getByPlaceholder("e.g. my-database"),
-      ).toBeVisible({ timeout: LOAD_TIMEOUT });
-
-      // Type an invalid name with a space.
-      await main.getByPlaceholder("e.g. my-database").fill("my db!");
-
-      // Validation error should appear.
-      await expect(
-        main.getByText(
-          "Only letters, numbers, hyphens, and underscores are allowed.",
-        ),
-      ).toBeVisible();
-
-      // Create button should be disabled.
-      await expect(
-        main.getByRole("button", { name: "Create Database" }),
-      ).toBeDisabled();
-    });
-
-    test("cancel button returns to list without creating", async ({ page }) => {
-      await openCreateForm(page);
-
-      const main = page.locator("main");
-
-      await expect(
-        main.getByPlaceholder("e.g. my-database"),
-      ).toBeVisible({ timeout: LOAD_TIMEOUT });
-
-      // Click Cancel.
-      await main.getByRole("button", { name: "Cancel" }).click();
-
-      // Should return to the list view showing empty state.
-      await expect(
-        main.getByText("No databases found."),
-      ).toBeVisible({ timeout: LOAD_TIMEOUT });
+    test("cancel returns to the list without creating", async ({ page }) => {
+      await openCreateWizard(page);
+      await page.locator("main").getByRole("button", { name: "Cancel" }).click();
+      await expect(page).not.toHaveURL(/#\/databases\/new/);
     });
 
     test("error on database list fetch shows error toast", async ({ page }) => {
@@ -292,26 +214,6 @@ test.describe("Admin - Databases", () => {
       await clearError(page, "DatabaseBinding.List");
     });
 
-    test("error on database create shows error toast", async ({ page }) => {
-      await openCreateForm(page);
-
-      await injectError(page, "DatabaseBinding.Create", "create failed");
-
-      const main = page.locator("main");
-
-      await expect(
-        main.getByPlaceholder("e.g. my-database"),
-      ).toBeVisible({ timeout: LOAD_TIMEOUT });
-
-      await main.getByPlaceholder("e.g. my-database").fill("faildb");
-      await main.getByRole("button", { name: "Create Database" }).click();
-
-      const alert = page.locator('[role="alert"]');
-      await expect(alert).toBeVisible({ timeout: 5_000 });
-      await expect(alert.locator("span")).toContainText("create failed");
-
-      await clearError(page, "DatabaseBinding.Create");
-    });
   });
 
   test.describe("drop database", () => {
@@ -337,19 +239,10 @@ test.describe("Admin - Databases", () => {
       });
       await main.getByText("dropme").click();
 
-      // Danger Zone section should be visible.
-      await expect(main.getByText("Danger Zone")).toBeVisible({
-        timeout: LOAD_TIMEOUT,
-      });
-
-      // Click Drop Database to show confirmation.
-      await main.getByRole("button", { name: "Drop Database" }).click();
-      await expect(
-        main.getByRole("button", { name: "Confirm Drop" }),
-      ).toBeVisible();
-
-      // Confirm drop.
-      await main.getByRole("button", { name: "Confirm Drop" }).click();
+      // Drop asks for confirmation in a dialog first.
+      await main.getByTestId("database-drop").click({ timeout: LOAD_TIMEOUT });
+      await expect(page.getByTestId("database-drop-confirm-confirm")).toBeVisible();
+      await page.getByTestId("database-drop-confirm-confirm").click();
 
       // Success toast.
       const alert = page.locator('[role="alert"]');

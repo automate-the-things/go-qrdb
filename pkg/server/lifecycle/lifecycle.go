@@ -141,6 +141,13 @@ type Infra struct {
 	// EXPLICIT database.BackendMemory opts into the in-memory vector path;
 	// leaving DataDir empty is not, on its own, a declaration of intent.
 	Backend database.BackendType
+	// StoreBackendUnproven is set when the data plane is a composer's
+	// storage-factory store whose backend nothing proves (a wrapper the
+	// node cannot name, nodestore.BackendOf): Backend is then only what
+	// storage.backend says, not evidence the store is durable. The barrier
+	// credential strategy keeps its records under the system seal barrier
+	// and never moves them onto such a store (credentialStoreOnDataPlane).
+	StoreBackendUnproven bool
 
 	// DatabaseManager is an already-open database manager. When non-nil it
 	// is used directly; when nil BuildServices creates a new manager rooted
@@ -1797,6 +1804,9 @@ func buildDatabaseQuotaOpts(tenantSvc tenant.TenantServicer, log *slog.Logger) [
 	quotaSvc.RegisterCounter(quota.ResourceTotalReplicas, func(ctx context.Context, tenantID string) (int64, error) {
 		return tenantSvc.GetQuotaUsage(ctx, tenantID, quota.ResourceTotalReplicas)
 	})
+	quotaSvc.RegisterCounter(quota.ResourceSQLiteDatabases, func(ctx context.Context, tenantID string) (int64, error) {
+		return tenantSvc.GetQuotaUsage(ctx, tenantID, quota.ResourceSQLiteDatabases)
+	})
 	// ResourceReplicasPerGroup is a per-group cap evaluated against a zero
 	// current usage; the counter always reports zero so a CheckN reduces to
 	// "requested replicas <= MaxReplicasPerGroup".
@@ -1842,7 +1852,7 @@ func credentialServiceOptions(infra Infra) []service.CredentialServiceOption {
 // or the credential itself (legacy migration deletes the barrier originals
 // once copied).
 func credentialStoreOnDataPlane(infra Infra) bool {
-	if !infra.Encryptor.Enabled() {
+	if !infra.Encryptor.Enabled() || infra.StoreBackendUnproven {
 		return false
 	}
 	switch infra.Backend {
@@ -1851,6 +1861,20 @@ func credentialStoreOnDataPlane(infra Infra) bool {
 	default:
 		return false
 	}
+}
+
+// credentialStoreKeptOnUnprovenDataPlane reports whether the data plane
+// would hold the barrier credential strategy's records but for
+// StoreBackendUnproven: an encrypting node over a composer's factory store
+// whose backend nothing proves. buildSealServices then keeps the data plane
+// as the credential store only when it already holds credential records.
+func credentialStoreKeptOnUnprovenDataPlane(infra Infra) bool {
+	if !infra.StoreBackendUnproven || infra.SealBarrier == nil {
+		return false
+	}
+	proven := infra
+	proven.StoreBackendUnproven = false
+	return credentialStoreOnDataPlane(proven)
 }
 
 // sealGatedStore is the credential store bound on a data plane that
@@ -1967,8 +1991,21 @@ func (n *Node) buildSealServices(ctx context.Context, infra Infra, log *slog.Log
 		// starts on any backend.
 		if infra.CredentialCoreSvc.Strategy() == credentials.StrategyBarrier {
 			var credStore credentials.Store = kvSealBackend{KVStore: newKVStoreAdapter(n.KV, n.Index), tx: n.Transaction}
+			onDataPlane := credentialStoreOnDataPlane(infra)
+			if !onDataPlane && credentialStoreKeptOnUnprovenDataPlane(infra) {
+				// A factory store nothing proves durable never receives
+				// records moved off the barrier, but one an earlier build
+				// already bound as the credential store keeps that binding:
+				// switching to the barrier would hide the credentials and
+				// rotation policies it holds.
+				held, err := credentials.HoldsRecords(ctx, sealGatedStore{Store: credStore, barrier: infra.SealBarrier})
+				if err != nil {
+					return err
+				}
+				onDataPlane = held
+			}
 			switch {
-			case !credentialStoreOnDataPlane(infra):
+			case !onDataPlane:
 				if infra.SealBarrier == nil {
 					return &NilSealBarrierError{}
 				}
