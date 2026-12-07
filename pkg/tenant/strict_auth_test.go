@@ -1,0 +1,176 @@
+// Copyright 2026 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package tenant
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"testing"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+)
+
+func requireStrictAuthRefusal(t *testing.T, err error, op, tenantID string) {
+	t.Helper()
+	var refused *StrictIsolationAuthDisabledError
+	if !errors.As(err, &refused) {
+		t.Fatalf("err = %v; want *StrictIsolationAuthDisabledError", err)
+	}
+	if refused.Op != op || refused.TenantID != tenantID {
+		t.Fatalf("refusal = {Op:%q TenantID:%q}; want {Op:%q TenantID:%q}", refused.Op, refused.TenantID, op, tenantID)
+	}
+}
+
+func newAuthDisabledService(t *testing.T) *TenantService {
+	t.Helper()
+	reg := newTestBarrierRegistry(t)
+	svc, err := NewTenantService(seal.NewMemoryBackend(), reg, testLogger(),
+		WithVolumeAllocator(volumeAllocatorFor(t, reg)), WithAuthenticationDisabled())
+	if err != nil {
+		t.Fatalf("NewTenantService: %v", err)
+	}
+	return svc
+}
+
+func newAuthDisabledKVService(t *testing.T) (*kvTenantService, *memKVStore) {
+	t.Helper()
+	store := newMemKVStore()
+	svc, err := NewKVTenantService(store, slog.Default())
+	if err != nil {
+		t.Fatalf("NewKVTenantService: %v", err)
+	}
+	kv := svc.(*kvTenantService)
+	kv.SetAuthenticationDisabled(true)
+	return kv, store
+}
+
+func TestTenantService_AuthDisabled_StrictCreateRefused(t *testing.T) {
+	ctx := context.Background()
+	svc := newAuthDisabledService(t)
+	_, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, WithIsolationPolicy(TenantIsolationPolicyStrict))
+	requireStrictAuthRefusal(t, err, "create", "acme")
+	if _, err := svc.GetTenant(ctx, "acme"); !errors.Is(err, ErrTenantNotFound) {
+		t.Fatalf("GetTenant after refused create = %v; want ErrTenantNotFound", err)
+	}
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix); err != nil {
+		t.Fatalf("CreateTenant without the strict opt-in: %v", err)
+	}
+}
+
+func TestTenantService_AuthEnabled_StrictCreateAdmitted(t *testing.T) {
+	svc, _ := newTestService(t)
+	if svc.AuthenticationDisabled() {
+		t.Fatal("a service built without WithAuthenticationDisabled reports authentication disabled")
+	}
+	if _, err := svc.CreateTenant(context.Background(), "acme", "Acme", IsolationPrefix, WithIsolationPolicy(TenantIsolationPolicyStrict)); err != nil {
+		t.Fatalf("CreateTenant(strict) with authentication enabled: %v", err)
+	}
+}
+
+func TestTenantServices_AuthDisabled_StrictUpdateRefused(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name string
+		new  func(t *testing.T) TenantServicer
+		iso  IsolationType
+	}{
+		{name: "TenantService", new: func(t *testing.T) TenantServicer { return newAuthDisabledService(t) }, iso: IsolationPrefix},
+		{name: "kvTenantService", new: func(t *testing.T) TenantServicer { s, _ := newAuthDisabledKVService(t); return s }, iso: IsolationPrefix},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := tc.new(t)
+			if _, err := svc.CreateTenant(ctx, "acme", "Acme", tc.iso); err != nil {
+				t.Fatalf("CreateTenant: %v", err)
+			}
+			_, err := svc.UpdateTenant(ctx, "acme", TenantPatch{IsolationPolicy: TenantIsolationPolicyStrict})
+			requireStrictAuthRefusal(t, err, "update", "acme")
+			info, err := svc.GetTenant(ctx, "acme")
+			if err != nil {
+				t.Fatalf("GetTenant: %v", err)
+			}
+			if info.IsolationPolicy == TenantIsolationPolicyStrict {
+				t.Fatal("a refused tightening left the tenant strict")
+			}
+		})
+	}
+}
+
+func TestSetClusterIsolationPolicyVerb_AuthDisabled(t *testing.T) {
+	ctx := context.Background()
+	svc := newAuthDisabledService(t)
+	err := SetClusterIsolationPolicyVerb(ctx, svc, ClusterIsolationPolicyStrict)
+	requireStrictAuthRefusal(t, err, "floor", "")
+	floor, err := svc.ClusterIsolationPolicy(ctx)
+	if err != nil {
+		t.Fatalf("ClusterIsolationPolicy: %v", err)
+	}
+	if floor == ClusterIsolationPolicyStrict {
+		t.Fatal("a refused verb set the strict floor")
+	}
+
+	// A service whose node runs with authentication enabled sets the floor.
+	enabled, _ := newTestService(t)
+	if err := SetClusterIsolationPolicyVerb(ctx, enabled, ClusterIsolationPolicyStrict); err != nil {
+		t.Fatalf("SetClusterIsolationPolicyVerb(strict) with authentication enabled: %v", err)
+	}
+	if floor, _ := enabled.ClusterIsolationPolicy(ctx); floor != ClusterIsolationPolicyStrict {
+		t.Fatalf("floor = %q; want strict", floor)
+	}
+}
+
+func TestRefuseStrictTenantsWithoutAuth_TenantService(t *testing.T) {
+	ctx := context.Background()
+	svc, _ := newTestService(t)
+	if _, err := svc.CreateTenant(ctx, "plain", "Plain", IsolationPrefix); err != nil {
+		t.Fatalf("CreateTenant: %v", err)
+	}
+	if _, err := svc.CreateTenant(ctx, "strictco", "Strict", IsolationPrefix, WithIsolationPolicy(TenantIsolationPolicyStrict)); err != nil {
+		t.Fatalf("CreateTenant(strict): %v", err)
+	}
+	if err := RefuseStrictTenantsWithoutAuth(ctx, svc); err != nil {
+		t.Fatalf("RefuseStrictTenantsWithoutAuth with authentication enabled: %v", err)
+	}
+	svc.SetAuthenticationDisabled(true)
+	requireStrictAuthRefusal(t, RefuseStrictTenantsWithoutAuth(ctx, svc), "boot", "strictco")
+}
+
+func TestRefuseStrictTenantsWithoutAuth_KVService(t *testing.T) {
+	ctx := context.Background()
+	svc, store := newAuthDisabledKVService(t)
+	if _, err := svc.CreateTenant(ctx, "plain", "Plain", IsolationPrefix); err != nil {
+		t.Fatalf("CreateTenant: %v", err)
+	}
+	if err := RefuseStrictTenantsWithoutAuth(ctx, svc); err != nil {
+		t.Fatalf("RefuseStrictTenantsWithoutAuth with no strict tenant: %v", err)
+	}
+	// A strict record persisted by an earlier run with authentication enabled.
+	rec, err := json.Marshal(TenantInfo{ID: "strictco", Name: "Strict", IsolationType: IsolationPrefix, IsolationPolicy: TenantIsolationPolicyStrict})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Put(ctx, metadataPrefix+"strictco", rec); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	requireStrictAuthRefusal(t, RefuseStrictTenantsWithoutAuth(ctx, svc), "boot", "strictco")
+}
+
+func TestRefuseStrictTenantsWithoutAuth_NoRegistry(t *testing.T) {
+	if err := RefuseStrictTenantsWithoutAuth(context.Background(), struct{}{}); err != nil {
+		t.Fatalf("RefuseStrictTenantsWithoutAuth(no registry) = %v; want nil", err)
+	}
+}

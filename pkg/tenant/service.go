@@ -589,6 +589,9 @@ type TenantService struct {
 	// strictIsolationGate refuses the isolation-policy verbs until
 	// strict-isolation is active; see WithStrictIsolationGate.
 	strictIsolationGate
+	// authPosture refuses an explicit strict policy on a node with
+	// authentication disabled; see WithAuthenticationDisabled.
+	authPosture
 	// tenantUndoGate decides whether an undone create may release its id;
 	// see WithTenantUndoGate.
 	tenantUndoGate
@@ -978,6 +981,9 @@ func (s *TenantService) CreateTenant(ctx context.Context, id, name string, isola
 	// home store. Checked before any side effect.
 	if cfg.isolationPolicy != "" && !cfg.isolationPolicy.Valid() {
 		return nil, &InvalidIsolationPolicyError{Value: string(cfg.isolationPolicy)}
+	}
+	if err := s.refuseStrictPolicyWithoutAuth("create", id, cfg.isolationPolicy); err != nil {
+		return nil, err
 	}
 	if err := s.admitIsolated(isolationType); err != nil {
 		return nil, err
@@ -1408,6 +1414,11 @@ func (s *TenantService) UpdateTenant(ctx context.Context, tenantID string, patch
 	}
 
 	if err := validateDescriptive(patch); err != nil {
+		return nil, err
+	}
+	// Before any tightening probe: a node with authentication disabled holds
+	// no strict tenant (see StrictIsolationAuthDisabledError).
+	if err := s.refuseStrictPolicyWithoutAuth("update", tenantID, patch.IsolationPolicy); err != nil {
 		return nil, err
 	}
 

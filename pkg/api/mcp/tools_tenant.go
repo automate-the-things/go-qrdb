@@ -788,7 +788,7 @@ func handleClusterIsolationPolicySet(svc tenant.TenantServicer) mcpserver.ToolHa
 			return nil, &ToolError{Tool: tool, Err: err}
 		}
 		policy := mcp.ParseString(req, "policy", "")
-		if err := svc.SetClusterIsolationPolicy(ctx, tenant.ClusterIsolationPolicy(policy)); err != nil {
+		if err := tenant.SetClusterIsolationPolicyVerb(ctx, svc, tenant.ClusterIsolationPolicy(policy)); err != nil {
 			return nil, &ToolError{Tool: tool, Err: err}
 		}
 		return clusterIsolationPolicyResult(ctx, svc, tool)
