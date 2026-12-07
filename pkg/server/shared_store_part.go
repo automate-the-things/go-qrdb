@@ -342,10 +342,15 @@ func (p sharedStorePart) WriteKeys(ctx context.Context, kvs []service.ShardKeyVa
 	}
 	// The prior values are read before the commit: the store still holds
 	// them, the batch does not show through.
+	// Get returns nil, nil for a missing key, so whether the key was held
+	// comes from Exists: a staged key that held nothing is deleted again.
 	for _, key := range staged.keys {
-		prior, err := p.store.Get(key)
-		held := err == nil
-		if err != nil && !errors.Is(err, storage.ErrKeyNotFound) {
+		held, err := p.store.Exists(key)
+		var prior []byte
+		if err == nil && held {
+			prior, err = p.store.Get(key)
+		}
+		if err != nil {
 			_ = batch.Rollback()
 			return err
 		}
