@@ -121,7 +121,7 @@ func TestFindOther(t *testing.T) {
 		if err := os.Chmod(filepath.Join(dir, "file"), 0); err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { _ = os.Chmod(filepath.Join(dir, "file"), 0o700) })
+		t.Cleanup(func() { _ = os.Chmod(filepath.Join(dir, "file"), 0o700) }) // #nosec G302 -- restores owner rwx on a test directory so t.TempDir can remove it
 		if _, _, err := FindOther(dir, database.BackendPebble); !errors.Is(err, fs.ErrPermission) {
 			t.Fatalf("err = %v, want permission denied", err)
 		}
