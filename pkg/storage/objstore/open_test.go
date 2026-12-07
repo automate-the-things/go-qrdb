@@ -42,6 +42,28 @@ func TestOpenStore_MemoryWritesNoMarker(t *testing.T) {
 	}
 }
 
+// TestOpenStore_StoreAliasServesTheSeam opens a store through the Store
+// alias, the only name a caller outside the seam has for it, and drives it
+// through the seam functions such a caller uses (EnsureLSMFormat, NewRemote,
+// DeletePrefix), so no caller needs go-objstore's own type.
+func TestOpenStore_StoreAliasServesTheSeam(t *testing.T) {
+	var store objstore.Store
+	store, err := objstore.OpenStore("memory", map[string]string{})
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	ctx := context.Background()
+	if err := objstore.EnsureLSMFormat(ctx, store); err != nil {
+		t.Fatalf("EnsureLSMFormat: %v", err)
+	}
+	if _, err := objstore.NewRemote(store, "db/alias"); err != nil {
+		t.Fatalf("NewRemote: %v", err)
+	}
+	if _, err := objstore.DeletePrefix(ctx, store, "db/alias"); err != nil {
+		t.Fatalf("DeletePrefix: %v", err)
+	}
+}
+
 func TestOpenStore_ArchiveTierRefused(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "no-such-key-file")
 	for _, provider := range []string{"glacier", "azurearchive"} {
