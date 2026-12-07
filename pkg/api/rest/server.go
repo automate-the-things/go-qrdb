@@ -57,7 +57,6 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/clienttrust"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterenroll"
 	"github.com/jeremyhahn/go-qrdb/pkg/clustertls"
-	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/group"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
@@ -266,9 +265,8 @@ type Server struct {
 	// means this signing member cannot (no lease-capable store).
 	clusterJoinAdvertiser clusterenroll.FeatureAdvertiser
 
-	onEtcdUpdated func(tenantID, dbName string, cfg *database.EtcdConfig) error
-	webUI         http.Handler      // optional embedded web UI file server
-	auditLogger   audit.AuditLogger // optional compliance-grade audit logger
+	webUI       http.Handler      // optional embedded web UI file server
+	auditLogger audit.AuditLogger // optional compliance-grade audit logger
 
 	// replicatedAudit is the cluster-wide, per-tenant-opt-in replicated audit
 	// sink (docs/audit/architecture.md#cluster-wide-replicated-trail). Nil
@@ -633,15 +631,6 @@ func WithDatabaseService(svc service.DatabaseServicer) ServerOption {
 // registered.
 func WithSQLService(svc service.SQLServicer) ServerOption {
 	return func(s *Server) { s.sqlSvc = svc }
-}
-
-// WithOnEtcdUpdated registers a callback invoked after the etcd
-// configuration for a database is updated, with the tenant owning the
-// database: two tenants may each hold a database of the same name. The
-// orchestrator typically uses this to start or restart the etcd protocol
-// server.
-func WithOnEtcdUpdated(fn func(tenantID, dbName string, cfg *database.EtcdConfig) error) ServerOption {
-	return func(s *Server) { s.onEtcdUpdated = fn }
 }
 
 // WithCollectionService attaches a CollectionServicer for document
