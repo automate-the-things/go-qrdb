@@ -18,12 +18,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sync"
 	"time"
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
@@ -84,29 +86,9 @@ func routingTenant(tenantID string) string {
 // pkg/audit.Chain.Append's doc comment).
 func (l *ReplicatedLogger) Emit(ctx context.Context, ev audit.AuditEvent) error {
 	target := routingTenant(ev.TenantID)
-	resolve := l.resolver.ResolveAuditShard
-	if appends, ok := l.resolver.(AuditAppendResolver); ok {
-		resolve = appends.ResolveAuditAppend
-	}
-	release := func() {}
-	var guard WriteGuard
-	if holds, ok := l.resolver.(AuditAppendHolder); ok {
-		// The route stays held until the proposal returns, so a refused
-		// append cannot retire the system route this one is proposing by.
-		// The guard backs the hold at apply time: on a system route it
-		// compares the tenant's isolation epochs, so an append that applies
-		// after a strict tightening wrote its epoch is refused on every
-		// replica, whichever node or resolver released the route.
-		resolve = func(ctx context.Context, tenantID string) (Host, uint64, error) {
-			host, shardID, held, g, err := holds.HoldAuditAppend(ctx, tenantID)
-			if held != nil {
-				release = held
-			}
-			guard = g
-			return host, shardID, err
-		}
-	}
-	host, shardID, err := resolve(ctx, target)
+	// The route stays held until the proposal returns, and the guard backs
+	// the hold at apply time (holdAuditAppend).
+	host, shardID, release, guard, err := l.holdAuditAppend(ctx, target)
 	defer release()
 	if err != nil {
 		return err
@@ -150,15 +132,7 @@ func (l *ReplicatedLogger) Emit(ctx context.Context, ev audit.AuditEvent) error 
 	if err != nil {
 		return &EncodeRequestError{Err: err}
 	}
-	if !guard.IsZero() {
-		ctx = WithWriteGuard(ctx, guard)
-		if mapper, ok := l.resolver.(auditGuardRefusalMapper); ok {
-			ctx = WithGuardRefusal(ctx, func(ctx context.Context, e *WriteGuardRefusedError) error {
-				return mapper.auditGuardRefusal(ctx, target, e)
-			})
-		}
-	}
-	result, err := propose(ctx, host, shardID, cmd)
+	result, err := propose(l.auditGuardContext(ctx, target, guard), host, shardID, cmd)
 	if err != nil {
 		return translateProposeError(err)
 	}
@@ -199,6 +173,149 @@ func (l *ReplicatedLogger) AppendOnceEnabled(ctx context.Context, tenantID strin
 	}
 	gated, isGated := host.(FeatureGatedHost)
 	return !isGated || gated.FeatureEnabled(shardID, featuregate.AuditAppendOnce), nil
+}
+
+// EmitOnce implements audit.OnceEmitter. On a replicated group it proposes
+// protocol.VerifiableLogSubtypeAuditAppendOnce: the state machine appends ev
+// to the tenant's audit instance unless the instance already records the
+// same keyed event, so two proposals of one tenant_deleted -- a claim holder
+// that stalled past its lease and the pass that took the claim over -- apply
+// once whichever commits first (go-qrdb#1783). appended reports whether this
+// call's proposal was the one that appended. Until every replica of the
+// group can apply the sub-type it refuses with *AuditFeatureNotActiveError,
+// so the caller retries rather than appending without the state machine's
+// check. A single-binary host that writes OpAuditAppend has one writer, this
+// process, and decides under onceMu instead.
+//
+// The append is routed, held and guarded exactly as Emit's is
+// (holdAuditAppend, auditGuardContext): a strict tenant's keyed event goes
+// to its own home, and one that applies after a strict tightening is
+// refused on every replica.
+func (l *ReplicatedLogger) EmitOnce(ctx context.Context, ev audit.AuditEvent, attr string) (bool, error) {
+	if v, _ := ev.Attributes[attr].(string); attr == "" || v == "" {
+		return false, &audit.MissingOnceKeyError{Attr: attr}
+	}
+	target := routingTenant(ev.TenantID)
+	host, shardID, release, guard, err := l.holdAuditAppend(ctx, target)
+	if err != nil {
+		release()
+		return false, err
+	}
+	gated, isGated := host.(FeatureGatedHost)
+	if isGated {
+		for _, f := range []feature.Feature{featuregate.AuditAppend, featuregate.VerifiableLogAudit, featuregate.VerifiableLogAuditOnce} {
+			if !gated.FeatureEnabled(shardID, f) {
+				release()
+				return false, &AuditFeatureNotActiveError{TenantID: target, ShardID: shardID}
+			}
+		}
+	} else if !ungatedHostAppliesAuditInstance {
+		// emitOnceSingleWriter appends through Emit, which takes its own
+		// hold of the route.
+		release()
+		return l.emitOnceSingleWriter(ctx, ev, attr)
+	}
+	defer release()
+	if ev.Timestamp.IsZero() {
+		ev.Timestamp = time.Now().UTC()
+	}
+	body, err := json.Marshal(ev)
+	if err != nil {
+		return false, &EncodeRequestError{Err: err}
+	}
+	cmd, err := protocol.EncodeVerifiableLogAuditAppendOnce(vlog.AuditLogID(target), attr, body)
+	if err != nil {
+		return false, &EncodeRequestError{Err: err}
+	}
+	result, err := propose(l.auditGuardContext(ctx, target, guard), host, shardID, cmd)
+	if err != nil {
+		return false, translateProposeError(err)
+	}
+	// A refused guard stored nothing: it is reported as the retryable
+	// *WriteGuardRefusedError, never as an appended event.
+	if key, refused := protocol.DecodeGuardRefusal(result.Data); refused {
+		return false, guardRefusalError(key)
+	}
+	if _, _, msg, refused := protocol.DecodeLogRefusal(result.Data); refused {
+		return false, &ProposeError{Err: &AuditInstanceRefusedError{TenantID: target, Reason: msg}}
+	}
+	if resultErr := checkResultError(result); resultErr != nil {
+		return false, &ProposeError{Err: resultErr}
+	}
+	return result.Value != 0, nil
+}
+
+// holdAuditAppend resolves the group an audit append for target proposes
+// to. A resolver that holds the route (AuditAppendHolder) keeps it held
+// until release is called, so a refused append cannot retire the system
+// route this one is proposing by, and returns the write guard that backs
+// the hold at apply time: on a system route it compares the tenant's
+// isolation epochs, so an append that applies after a strict tightening
+// wrote its epoch is refused on every replica, whichever node or resolver
+// released the route. release is never nil.
+func (l *ReplicatedLogger) holdAuditAppend(ctx context.Context, target string) (Host, uint64, func(), WriteGuard, error) {
+	if holds, ok := l.resolver.(AuditAppendHolder); ok {
+		host, shardID, held, guard, err := holds.HoldAuditAppend(ctx, target)
+		if held == nil {
+			held = func() {}
+		}
+		return host, shardID, held, guard, err
+	}
+	resolve := l.resolver.ResolveAuditShard
+	if appends, ok := l.resolver.(AuditAppendResolver); ok {
+		resolve = appends.ResolveAuditAppend
+	}
+	host, shardID, err := resolve(ctx, target)
+	return host, shardID, func() {}, WriteGuard{}, err
+}
+
+// auditGuardContext carries guard, and the resolver's naming of its
+// refusal, on the context an append for target proposes with.
+func (l *ReplicatedLogger) auditGuardContext(ctx context.Context, target string, guard WriteGuard) context.Context {
+	if guard.IsZero() {
+		return ctx
+	}
+	ctx = WithWriteGuard(ctx, guard)
+	if mapper, ok := l.resolver.(auditGuardRefusalMapper); ok {
+		ctx = WithGuardRefusal(ctx, func(ctx context.Context, e *WriteGuardRefusedError) error {
+			return mapper.auditGuardRefusal(ctx, target, e)
+		})
+	}
+	return ctx
+}
+
+// onceMu serializes emitOnceSingleWriter's check and append across every
+// ReplicatedLogger of this process.
+var onceMu sync.Mutex
+
+// emitOnceSingleWriter is EmitOnce on a single-binary host that writes
+// OpAuditAppend: every replica is this process, so a check of the trail and
+// the append under one process-wide lock leave one keyed event. The append
+// is Emit's, so it is routed, held and guarded as every other event is.
+func (l *ReplicatedLogger) emitOnceSingleWriter(ctx context.Context, ev audit.AuditEvent, attr string) (bool, error) {
+	onceMu.Lock()
+	defer onceMu.Unlock()
+	f := audit.Filter{TenantID: ev.TenantID, Resource: ev.Resource, Action: ev.Action}
+	want := audit.OnceKey(ev, attr)
+	for {
+		page, err := l.Query(ctx, f)
+		if err != nil {
+			return false, err
+		}
+		for _, have := range page.Events {
+			if have.TenantID == ev.TenantID && audit.OnceKey(have, attr) == want {
+				return false, nil
+			}
+		}
+		if page.Next == "" {
+			break
+		}
+		f.Cursor = page.Next
+	}
+	if err := l.Emit(ctx, ev); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // Query implements audit.AuditLogger. The caller is responsible for
@@ -245,6 +362,10 @@ func (l *ReplicatedLogger) VerifyTenantChain(ctx context.Context, tenantID strin
 // Close implements audit.AuditLogger. ReplicatedLogger owns no resource of
 // its own -- the Host it proposes through is owned by whoever built it.
 func (l *ReplicatedLogger) Close() error { return nil }
+
+// DestinationID names the replicated trail: one cluster-wide destination,
+// the same on every node (audit.IdentifiedDestination).
+func (l *ReplicatedLogger) DestinationID() string { return "replicated" }
 
 // translateReadError mirrors LeaseService's: a not-leader read is reported
 // as the typed *NotLeaderError every transport already classifies, and

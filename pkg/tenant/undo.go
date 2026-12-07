@@ -432,6 +432,9 @@ func putTombstone(ctx context.Context, store undoStore, id string, ts *Tombstone
 		return &StoreError{Op: "marshal-tombstone", Err: err}
 	}
 	key := tombstoneKey(id)
+	if !ts.Undone() && ts.Deletion != nil {
+		return putDeletionTombstone(ctx, store, id, data)
+	}
 	if !ts.Undone() {
 		if err := store.Put(ctx, key, data); err != nil {
 			return &StoreError{Op: "put-tombstone", Err: err}
@@ -472,6 +475,48 @@ func putTombstone(ctx context.Context, store undoStore, id string, ts *Tombstone
 		}
 	}
 	return &TenantUndoPendingError{TenantID: id, RetryAfter: UndoPendingRetryAfter}
+}
+
+// putDeletionTombstone writes a delete's tombstone, and its deletion record,
+// once. Overlapping deletes of one tenant each stamp a record with its own
+// deletion id; the first written is the deletion, and a pass that finds a
+// retirement already written keeps it, so every pass delivers tenant_deleted
+// under that one id. An undone tombstone is replaced by a guarded swap. A
+// store without the guarded writes is refused with ErrTombstoneStoreNotAtomic
+// before anything is written: a plain put would let one pass replace
+// another's record, and its deletion id, on a store several nodes share.
+func putDeletionTombstone(ctx context.Context, store undoStore, id string, data []byte) error {
+	key := tombstoneKey(id)
+	pia, okPIA := store.(putIfAbsenter)
+	cas, okCAS := store.(compareAndSwapper)
+	if !okPIA || !okCAS {
+		return ErrTombstoneStoreNotAtomic
+	}
+	for attempt := 0; attempt < maxTeardownFenceAttempts; attempt++ {
+		prev, err := store.Get(ctx, key)
+		if err != nil && !isAbsent(err) {
+			return &StoreError{Op: "tombstone-get", Err: err}
+		}
+		var written bool
+		if err != nil || prev == nil {
+			if written, err = pia.PutIfAbsent(ctx, key, data); err != nil {
+				return &StoreError{Op: "put-tombstone", Err: err}
+			}
+		} else {
+			var held Tombstone
+			if json.Unmarshal(prev, &held) == nil && !held.Undone() && held.Deletion != nil {
+				// Another pass wrote this deletion first: keep its record.
+				return nil
+			}
+			if written, err = cas.CompareAndSwap(ctx, key, prev, data); err != nil {
+				return &StoreError{Op: "put-tombstone", Err: err}
+			}
+		}
+		if written {
+			return nil
+		}
+	}
+	return &StoreError{Op: "put-tombstone", Err: errTombstoneContended}
 }
 
 // releaseUndone deletes id's undone tombstone once every roster member has
