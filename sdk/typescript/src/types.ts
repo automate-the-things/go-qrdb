@@ -2001,6 +2001,45 @@ export interface UnassignRoleRequest {
 }
 
 /**
+ * The identity an authorization question is about. Wire field names match
+ * the server's POST /permissions/authorize body.
+ */
+export interface AuthorizeIdentity {
+    /** The identity's subject (user id or name the server authenticates). */
+    readonly subject: string;
+    /** The tenant the identity belongs to. */
+    readonly tenant_id: string;
+    /** Roles to evaluate; omitted = the roles the server resolves. */
+    readonly roles?: readonly string[];
+}
+
+/**
+ * Asks the server whether an identity may perform an action on a resource.
+ * Without an identity the question is about the caller. Asking about another
+ * identity needs permissions:resolve in that identity's tenant.
+ */
+export interface AuthorizeRequest {
+    /** The identity to evaluate; omitted = the caller. */
+    readonly identity?: AuthorizeIdentity;
+    /** The resource, e.g. "kv". */
+    readonly resource: string;
+    /** The action on the resource, e.g. "get". */
+    readonly action: string;
+}
+
+/**
+ * The server's authorization decision: allowed, or denied with the reason.
+ * A question the server refuses (401/403, malformed target) is an error,
+ * never a decision.
+ */
+export interface AuthorizeDecision {
+    /** True when the identity may perform the action. */
+    readonly allowed: boolean;
+    /** The server's reason for a denial. */
+    readonly reason?: string;
+}
+
+/**
  * Groups related permissions under a display name and logical group for
  * UI rendering.
  */

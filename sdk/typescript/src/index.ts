@@ -321,6 +321,9 @@ export type {
     ListRolesResponse,
     AssignRoleRequest,
     UnassignRoleRequest,
+    AuthorizeIdentity,
+    AuthorizeRequest,
+    AuthorizeDecision,
     PermissionCategory,
     ListPermissionsResponse,
 

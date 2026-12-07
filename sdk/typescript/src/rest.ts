@@ -201,6 +201,8 @@ import type {
     ListCertsResponse,
     ListNamespacesRequest,
     ListNamespacesResponse,
+    AuthorizeRequest,
+    AuthorizeDecision,
     ListPermissionsResponse,
     ListRolesRequest,
     ListRolesResponse,
@@ -2358,6 +2360,30 @@ export class RestClient implements Client {
                     method: 'POST',
                     ...jsonBody({ userId, roleId }),
                 });
+            },
+            authorize: async (req: AuthorizeRequest): Promise<AuthorizeDecision> => {
+                this.ensureConnected();
+                const body: {
+                    identity?: { subject: string; tenant_id: string; roles?: readonly string[] };
+                    resource: string;
+                    action: string;
+                } = { resource: req.resource, action: req.action };
+                if (req.identity) {
+                    body.identity = {
+                        subject: req.identity.subject,
+                        tenant_id: req.identity.tenant_id,
+                        ...(req.identity.roles && req.identity.roles.length > 0
+                            ? { roles: req.identity.roles }
+                            : {}),
+                    };
+                }
+                const decision = await this.fetchJSON<AuthorizeDecision>('/permissions/authorize', {
+                    method: 'POST',
+                    ...jsonBody(body),
+                });
+                return decision.reason
+                    ? { allowed: decision.allowed === true, reason: decision.reason }
+                    : { allowed: decision.allowed === true };
             },
             listPermissions: async (): Promise<ListPermissionsResponse> => {
                 this.ensureConnected();
