@@ -10,7 +10,9 @@ import (
 	"github.com/cockroachdb/pebble/v2"
 	"github.com/cockroachdb/pebble/v2/vfs"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/mvcc"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/quiesce"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
 )
 
@@ -60,6 +62,60 @@ func TestRecoverFromSnapshot_NoHistoryReplayDuringRecovery(t *testing.T) {
 	}
 	if err := startRevisionWatch(hub, "a"); err != nil {
 		t.Fatalf("start-revision watch after recovery = %v, want nil", err)
+	}
+}
+
+// TestRecoverFromSnapshot_CloseFencesInFlightReplay pins the interleaving
+// behind #2022: a start-revision watch whose replay loaded the history
+// binding before the state machine closed reads the revision index after the
+// close. That read must be refused with storage.ClosedError, not reach the
+// closed Pebble database (which panics with "pebble: closed").
+func TestRecoverFromSnapshot_CloseFencesInFlightReplay(t *testing.T) {
+	src := openRecoverer(t, recoverFamilies[0].open, &pebble.Options{FS: vfs.NewMem()}, "a", "b")
+	want := snapshotOf(t, src)
+
+	hub := watch.NewHub()
+	dst := openMVCCWithHub(t, hub, "old")
+	if err := dst.RecoverFromSnapshot(context.Background(), bytes.NewReader(want), nil); err != nil {
+		t.Fatalf("RecoverFromSnapshot: %v", err)
+	}
+
+	// What an in-flight replay holds: the recovered engine's revision index,
+	// read by the replay goroutine outside every state machine lock.
+	history := dst.engine.Store()
+	rev := history.CurrentRevision()
+	if err := dst.Close(context.Background()); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	err := history.ScanChanges(1, rev, func([]byte) bool { return true }, func(mvcc.Change) bool { return true })
+	var closed *storage.ClosedError
+	if !errors.As(err, &closed) {
+		t.Fatalf("revision index read after Close = %v, want storage.ClosedError", err)
+	}
+}
+
+// TestRecoverFromSnapshot_CloseDetachesHistory: a start-revision watch opened
+// after the recovered state machine closed fails closed at once instead of
+// starting a replay over the closed store (#2022).
+func TestRecoverFromSnapshot_CloseDetachesHistory(t *testing.T) {
+	src := openRecoverer(t, recoverFamilies[0].open, &pebble.Options{FS: vfs.NewMem()}, "a", "b")
+	want := snapshotOf(t, src)
+
+	hub := watch.NewHub()
+	dst := openMVCCWithHub(t, hub, "old")
+	if err := dst.RecoverFromSnapshot(context.Background(), bytes.NewReader(want), nil); err != nil {
+		t.Fatalf("RecoverFromSnapshot: %v", err)
+	}
+	if err := dst.Close(context.Background()); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	// A live context: the replay would run to its reads if it were started.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if _, err := hub.Watch(ctx, "a", watch.WithStartRevision(1)); !errors.Is(err, watch.ErrStartRevisionUnsupported) {
+		t.Fatalf("start-revision watch after Close = %v, want ErrStartRevisionUnsupported", err)
 	}
 }
 
