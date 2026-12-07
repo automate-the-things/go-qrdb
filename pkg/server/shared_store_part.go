@@ -36,9 +36,10 @@ type sharedStorePart struct {
 	store     storage.Storage
 	tenantID  string
 	watermark *service.StandaloneStoreWatermark
-	// written, when set, collects the keys every committed WriteKeys put
-	// into the shared store, so RevertImport can take a failed restore's
-	// records back out (#1777).
+	// written, when set, collects an undo entry (undoEntry) for every
+	// record a committed WriteKeys put into the shared store, so
+	// RevertImport can take a failed restore's records back out and put
+	// back the lease-table records and floors it changed (#1777).
 	written *[][]byte
 	// catalog marks a prefix tenant's part: such a tenant has no home
 	// store, so its databases' catalog records sit in the shared store
@@ -111,8 +112,18 @@ func (p sharedStorePart) RevertImport(context.Context) error {
 	}
 	batch := p.store.Batch()
 	defer func() { _ = batch.Close() }()
-	for _, k := range *p.written {
-		if err := batch.Delete(k); err != nil {
+	// Newest first: a record two imports staged ends at the value it held
+	// before the first.
+	for i := len(*p.written) - 1; i >= 0; i-- {
+		key, prior, held, err := parseUndoEntry((*p.written)[i])
+		if err == nil {
+			if held {
+				err = batch.Set(key, prior)
+			} else {
+				err = batch.Delete(key)
+			}
+		}
+		if err != nil {
 			_ = batch.Rollback()
 			return err
 		}
@@ -281,7 +292,11 @@ func (p sharedStorePart) WriteKeys(ctx context.Context, kvs []service.ShardKeyVa
 		_ = batch.Rollback()
 		return outside
 	}
-	remap, err := lease.StageSelectedIDs(p.store, batch, selected)
+	// The lease table and the floors are the node's, not the tenant's: a
+	// revert puts back what they held before (staged), where it deletes
+	// the tenant's own records (written).
+	staged := &stagedRecords{Batch: batch, seen: make(map[string]bool)}
+	remap, err := lease.StageSelectedIDs(p.store, staged, selected)
 	if err != nil {
 		_ = batch.Rollback()
 		return err
@@ -298,7 +313,7 @@ func (p sharedStorePart) WriteKeys(ctx context.Context, kvs []service.ShardKeyVa
 				_ = batch.Rollback()
 				return outside
 			}
-			if _, err := p.watermark.StageFloor(p.store, batch, kv.Key, kv.Value); err != nil {
+			if _, err := p.watermark.StageFloor(p.store, staged, kv.Key, kv.Value); err != nil {
 				_ = batch.Rollback()
 				return err
 			}
@@ -323,7 +338,18 @@ func (p sharedStorePart) WriteKeys(ctx context.Context, kvs []service.ShardKeyVa
 			_ = batch.Rollback()
 			return err
 		}
-		written = append(written, append([]byte(nil), kv.Key...))
+		written = append(written, undoEntry(kv.Key, nil, false))
+	}
+	// The prior values are read before the commit: the store still holds
+	// them, the batch does not show through.
+	for _, key := range staged.keys {
+		prior, err := p.store.Get(key)
+		held := err == nil
+		if err != nil && !errors.Is(err, storage.ErrKeyNotFound) {
+			_ = batch.Rollback()
+			return err
+		}
+		written = append(written, undoEntry(key, prior, held))
 	}
 	if p.watermark != nil && p.watermark.Stage != nil {
 		if err := p.watermark.Stage(p.store, batch, highest); err != nil {
@@ -341,6 +367,64 @@ func (p sharedStorePart) WriteKeys(ctx context.Context, kvs []service.ShardKeyVa
 		return p.watermark.Reload()
 	}
 	return nil
+}
+
+// stagedRecords is the import batch as the lease table and floor stagers
+// see it: it records each key they set or delete, so the import can keep
+// the value the key held before.
+type stagedRecords struct {
+	storage.Batch
+	seen map[string]bool
+	keys [][]byte
+}
+
+func (s *stagedRecords) note(key []byte) {
+	if !s.seen[string(key)] {
+		s.seen[string(key)] = true
+		s.keys = append(s.keys, append([]byte(nil), key...))
+	}
+}
+
+func (s *stagedRecords) Set(key, value []byte) error {
+	s.note(key)
+	return s.Batch.Set(key, value)
+}
+
+func (s *stagedRecords) Delete(key []byte) error {
+	s.note(key)
+	return s.Batch.Delete(key)
+}
+
+// DeleteRange is refused: a range's prior records cannot be kept.
+func (s *stagedRecords) DeleteRange(start, end []byte) error {
+	return fmt.Errorf("shared store part: a range delete while staging leases or floors cannot be reverted")
+}
+
+// undoEntry encodes how RevertImport takes back one imported record: a
+// held prior value is set back, a key that held none is deleted.
+func undoEntry(key, prior []byte, held bool) []byte {
+	var buf bytes.Buffer
+	if held {
+		buf.WriteByte(1)
+	} else {
+		buf.WriteByte(0)
+	}
+	putUvarintBytes(&buf, key)
+	if held {
+		buf.Write(prior)
+	}
+	return buf.Bytes()
+}
+
+func parseUndoEntry(entry []byte) (key, prior []byte, held bool, err error) {
+	if len(entry) == 0 || entry[0] > 1 {
+		return nil, nil, false, fmt.Errorf("shared store part: malformed undo entry")
+	}
+	key, rest, err := takeUvarintBytes(entry[1:])
+	if err != nil {
+		return nil, nil, false, err
+	}
+	return key, rest, entry[0] == 1, nil
 }
 
 // FloorPrefix implements service.StandaloneShardFloors.
