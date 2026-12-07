@@ -128,6 +128,22 @@ func assertVectorInventoryProbe(t *testing.T, creatorKV service.VectorInventoryK
 		t.Fatalf("tenant without vectors: has=%v err=%v, want false <nil>", other, err)
 	}
 
+	// The strict tightening refuses a tenant its node-key log probe lists a
+	// database for (tenant.NodeKeyLogProbe). Wired with the inventory, the
+	// probing member refuses for vectors only another member holds; wired
+	// with its own store, as before the fix, it would accept the tightening.
+	probe := service.NewNodeKeyLogProbe(noCatalogRecords{}, service.WithSharedNamespaces(reader, tenant.DefaultDatabase))
+	if dbs, err := probe.NodeKeyLogDatabases(ctx, "bt"); err != nil || len(dbs) != 1 || dbs[0] != tenant.DefaultDatabase {
+		t.Fatalf("tightening probe: dbs=%v err=%v, want [%s] <nil> (tightening refused)", dbs, err, tenant.DefaultDatabase)
+	}
+	localProbe := service.NewNodeKeyLogProbe(noCatalogRecords{}, service.WithSharedNamespaces(nodeLocalOnly, tenant.DefaultDatabase))
+	if dbs, err := localProbe.NodeKeyLogDatabases(ctx, "bt"); err != nil || len(dbs) != 0 {
+		t.Fatalf("node-local tightening probe: dbs=%v err=%v, want none <nil>", dbs, err)
+	}
+	if dbs, err := probe.NodeKeyLogDatabases(ctx, "other"); err != nil || len(dbs) != 0 {
+		t.Fatalf("tightening probe for a tenant without vectors: dbs=%v err=%v, want none <nil>", dbs, err)
+	}
+
 	if err := creator.DeleteNamespace(ctx, ns); err != nil {
 		t.Fatalf("DeleteNamespace: %v", err)
 	}
