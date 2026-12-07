@@ -345,6 +345,11 @@ func (r *Recorder) snapshot() error {
 		return err
 	}
 	r.m = manifest{Root: id, Dirs: map[string][]entry{}}
+	rt, err := os.OpenRoot(r.root)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rt.Close() }()
 	err = filepath.WalkDir(r.root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -353,7 +358,7 @@ func (r *Recorder) snapshot() error {
 		case d.IsDir():
 			return r.recordDir(p)
 		case d.Type().IsRegular():
-			f, err := os.Open(p) // #nosec G304 -- a test's own directory
+			f, err := openWalked(rt, r.root, p)
 			if err != nil {
 				return err
 			}
@@ -430,7 +435,12 @@ func (r *Recorder) recordFile(h *os.File, p string) error {
 func (r *Recorder) unobserved() ([]string, error) {
 	var out []string
 	var unknown, told int
-	err := filepath.WalkDir(r.root, func(p string, d fs.DirEntry, err error) error {
+	rt, err := os.OpenRoot(r.root)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rt.Close() }()
+	err = filepath.WalkDir(r.root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
 				return nil
@@ -440,7 +450,7 @@ func (r *Recorder) unobserved() ([]string, error) {
 		if !d.Type().IsRegular() {
 			return nil
 		}
-		f, err := os.Open(p) // #nosec G304 -- a test's own directory
+		f, err := openWalked(rt, r.root, p)
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
 		}
@@ -546,16 +556,21 @@ func RestoreImage(t testing.TB, root, imageDir string, img Image) {
 	for _, p := range m.Unobserved {
 		t.Logf("powerloss: UNOBSERVED SYNC of %s: synced outside fsync.File/Dir/Rename and the recorder's file systems; its bytes are dropped as unsynced", p)
 	}
-	des, err := os.ReadDir(root)
+	rt, err := os.OpenRoot(root)
+	if err != nil {
+		t.Fatalf("powerloss: restore %s: %v", root, err)
+	}
+	defer func() { _ = rt.Close() }()
+	des, err := fs.ReadDir(rt.FS(), ".")
 	if err != nil {
 		t.Fatalf("powerloss: restore %s: %v", root, err)
 	}
 	for _, de := range des {
-		if err := os.RemoveAll(filepath.Join(root, de.Name())); err != nil {
+		if err := rt.RemoveAll(de.Name()); err != nil {
 			t.Fatalf("powerloss: restore %s: %v", root, err)
 		}
 	}
-	b := &builder{m: m, blobs: filepath.Join(imageDir, blobDir), made: map[string]string{}, dirs: map[string]bool{}}
+	b := &builder{m: m, root: rt, blobs: filepath.Join(imageDir, blobDir), made: map[string]string{}, dirs: map[string]bool{}}
 	switch img {
 	case DropUnsynced:
 	case DropUnsyncedKeepRemoves:
@@ -566,7 +581,7 @@ func RestoreImage(t testing.TB, root, imageDir string, img Image) {
 	default:
 		t.Fatalf("powerloss: restore %s: unknown image %d", root, img)
 	}
-	if err := b.build(root, m.Root); err != nil {
+	if err := b.build(".", m.Root); err != nil {
 		t.Fatalf("powerloss: restore %s: %v", root, err)
 	}
 }
@@ -574,6 +589,7 @@ func RestoreImage(t testing.TB, root, imageDir string, img Image) {
 // builder materialises a manifest under a directory.
 type builder struct {
 	m       manifest
+	root    *os.Root // the directory restored; every path below is relative to it
 	blobs   string
 	made    map[string]string // file identity -> first path made, for hard links
 	dirs    map[string]bool   // directory identities made, against cycles
@@ -594,7 +610,7 @@ func (b *builder) build(dir, id string) error {
 		}
 		p := filepath.Join(dir, e.Name)
 		if e.Dir {
-			if err := os.Mkdir(p, e.Mode|0o700); err != nil {
+			if err := b.root.Mkdir(p, e.Mode|0o700); err != nil {
 				return err
 			}
 			if err := b.build(p, e.ID); err != nil {
@@ -603,7 +619,7 @@ func (b *builder) build(dir, id string) error {
 			continue
 		}
 		if first, ok := b.made[e.ID]; ok {
-			if err := os.Link(first, p); err != nil {
+			if err := b.root.Link(first, p); err != nil {
 				return err
 			}
 			continue
@@ -612,7 +628,7 @@ func (b *builder) build(dir, id string) error {
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
-		if err := os.WriteFile(p, data, e.Mode|0o600); err != nil {
+		if err := b.root.WriteFile(p, data, e.Mode|0o600); err != nil {
 			return err
 		}
 		b.made[e.ID] = p
@@ -635,13 +651,22 @@ func readManifest(t testing.TB, imageDir string) manifest {
 }
 
 // resetImage empties imageDir and makes its blob directory.
-func resetImage(imageDir string) error {
+func resetImage(imageDir string) (err error) {
+	rt, err := os.OpenRoot(imageDir)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if cerr := rt.Close(); err == nil {
+			err = cerr
+		}
+	}()
 	for _, name := range []string{manifestName, manifestName + ".tmp", blobDir} {
-		if err := os.RemoveAll(filepath.Join(imageDir, name)); err != nil {
+		if err := rt.RemoveAll(name); err != nil {
 			return err
 		}
 	}
-	return os.Mkdir(filepath.Join(imageDir, blobDir), 0o700)
+	return rt.Mkdir(blobDir, 0o700)
 }
 
 // resolveDir returns dir absolute with symlinks resolved, creating it first
@@ -652,6 +677,7 @@ func resolveDir(dir string, create bool) (string, error) {
 		return "", err
 	}
 	if create {
+		// #nosec G703 -- dir is the test's own root or the image dir its parent test process named in EnvImage; creating it is the point
 		if err := os.MkdirAll(abs, 0o750); err != nil {
 			return "", err
 		}
@@ -663,6 +689,17 @@ func resolveDir(dir string, create bool) (string, error) {
 // absolute paths.
 func within(root, p string) bool {
 	return p == root || strings.HasPrefix(p, root+string(filepath.Separator))
+}
+
+// openWalked opens p, a path a WalkDir of dir reached, through rt (the root opened
+// on dir): a symlink swapped in after the walk listed p cannot lead the open
+// outside dir.
+func openWalked(rt *os.Root, dir, p string) (*os.File, error) {
+	rel, err := filepath.Rel(dir, p)
+	if err != nil {
+		return nil, err
+	}
+	return rt.Open(rel)
 }
 
 // identity names the file or directory at p by device, inode and birth time:
