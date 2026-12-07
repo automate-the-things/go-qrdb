@@ -28,6 +28,13 @@ import (
 // activations is a featuregate.ActivationKV over a map.
 type activations map[string][]byte
 
+func (a activations) Get(_ context.Context, key string) ([]byte, error) {
+	if v, ok := a[key]; ok {
+		return v, nil
+	}
+	return nil, errors.New("key not found")
+}
+
 func (a activations) PutIfAbsent(_ context.Context, key string, value []byte) (bool, error) {
 	if _, ok := a[key]; ok {
 		return false, nil
