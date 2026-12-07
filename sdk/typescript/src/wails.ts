@@ -222,6 +222,9 @@ import type {
     GetTenantResponse,
     ListTenantsResponse,
     UpdateTenantRequest,
+    ListDeletedTenantsRequest,
+    ListDeletedTenantsResponse,
+    ReconcileDeletedTenantsResponse,
     UpdateTenantResponse,
     TenantBarrierInitRequest,
     TenantBarrierInitResponse,
@@ -1716,6 +1719,19 @@ export class WailsClient implements Client {
             barrierStatus: async (tenantId: string): Promise<TenantBarrierStatusResponse> => {
                 return b.BarrierStatus(tenantId) as Promise<TenantBarrierStatusResponse>;
             },
+            barrierSeal: async (tenantId: string): Promise<void> => {
+                await b.BarrierSeal(tenantId);
+            },
+            listDeleted: async (req?: ListDeletedTenantsRequest): Promise<ListDeletedTenantsResponse> => {
+                // The binding decodes transport.ListDeletedTenantsRequest
+                // ({page_size, page_token}) and answers its response, whose
+                // records are under "tombstones" as on REST.
+                const page = (await b.ListDeleted(toSnake(req ?? {}))) as ListDeletedTenantsResponse;
+                return { ...page, tombstones: page.tombstones ?? [] };
+            },
+            reconcileDeleted: async (): Promise<ReconcileDeletedTenantsResponse> => {
+                return b.ReconcileDeleted() as Promise<ReconcileDeletedTenantsResponse>;
+            },
             updateQuotas: async (req: UpdateTenantQuotasRequest): Promise<UpdateTenantQuotasResponse> => {
                 return b.UpdateQuotas(toSnake(req)) as Promise<UpdateTenantQuotasResponse>;
             },
@@ -1917,10 +1933,29 @@ export class WailsClient implements Client {
                 return b.Query(toSnake(f)) as Promise<AuditPage>;
             },
             verifyChain: async (): Promise<AuditVerifyResult> => {
-                throw new NotImplementedError('audit.verifyChain');
+                // transport.AuditVerifyResult carries json tags, so the
+                // binding's keys are already the REST wire keys.
+                return (await b.VerifyChain()) as AuditVerifyResult;
             },
-            verifyReplicatedChain: async (): Promise<ChainContinuityResult> => {
-                throw new NotImplementedError('audit.verifyReplicatedChain');
+            verifyReplicatedChain: async (tenantId?: string): Promise<ChainContinuityResult> => {
+                // transport.ChainContinuityResult carries json tags; fill the
+                // same defaults rest.ts does so both clients answer one shape.
+                const wire = ((await b.VerifyReplicatedChain(tenantId ?? '')) ?? {}) as {
+                    verified?: boolean;
+                    reason?: string;
+                    records?: number;
+                    head?: number;
+                    low?: number;
+                    genesis?: boolean;
+                };
+                return {
+                    verified: wire.verified === true,
+                    ...(wire.reason ? { reason: wire.reason } : {}),
+                    records: wire.records ?? 0,
+                    head: wire.head ?? 0,
+                    low: wire.low ?? 0,
+                    genesis: wire.genesis === true,
+                };
             },
         };
     }
