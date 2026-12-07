@@ -420,6 +420,10 @@ var authFailureRules = []struct {
 	}},
 	// The same answer as a refused account: the credential is valid, the
 	// principal's tenant is out of service.
+	{"CrossTenantIsolationError", func(err error) (AuthFailureClass, bool) {
+		var e *CrossTenantIsolationError
+		return AuthFailureUnauthorized, errors.As(err, &e)
+	}},
 	{"TenantNotActiveError", func(err error) (AuthFailureClass, bool) {
 		var e *TenantNotActiveError
 		return AuthFailureUnauthorized, errors.As(err, &e)
