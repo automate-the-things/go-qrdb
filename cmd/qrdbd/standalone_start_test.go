@@ -253,7 +253,7 @@ func TestRunStart_Standalone_WriteSurvivesRestart(t *testing.T) {
 	client := &http.Client{
 		Timeout: 10 * time.Second,
 		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // test client against a self-signed test daemon
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, // #nosec G402 -- dials this test's own daemon on loopback, whose self-signed certificate is made at boot; the test checks write durability across a restart, not certificate trust
 		},
 	}
 	dataDir := t.TempDir()

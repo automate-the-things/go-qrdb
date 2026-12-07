@@ -142,18 +142,18 @@ func TestClaimWALFormat_PermissionErrors(t *testing.T) {
 	}
 	t.Run("unreadable directory", func(t *testing.T) {
 		dir := t.TempDir()
-		if err := os.Chmod(dir, 0o300); err != nil {
+		if err := os.Chmod(dir, 0o300); err != nil { // #nosec G302 -- a test directory, its bits dropped to drive the error path; a directory needs its search bit
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) }) // #nosec G302 -- restores owner rwx on a test directory so t.TempDir can remove it
 		wantMarkerError(t, claimWALFormat(dir, WALFormatBarrier, WALFormatBarrier))
 	})
 	t.Run("parent not writable", func(t *testing.T) {
 		parent := t.TempDir()
-		if err := os.Chmod(parent, 0o500); err != nil {
+		if err := os.Chmod(parent, 0o500); err != nil { // #nosec G302 -- a test directory, its bits dropped to drive the error path; a directory needs its search bit
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { _ = os.Chmod(parent, 0o700) })
+		t.Cleanup(func() { _ = os.Chmod(parent, 0o700) }) // #nosec G302 -- restores owner rwx on a test directory so t.TempDir can remove it
 		wantMarkerError(t, claimWALFormat(filepath.Join(parent, "wal"), WALFormatBarrier, WALFormatBarrier))
 	})
 }

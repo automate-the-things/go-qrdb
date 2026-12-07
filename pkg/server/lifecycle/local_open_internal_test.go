@@ -177,10 +177,10 @@ func TestNewLocalStorage_SealedObjstore_ReadOnlyPathReportsSealed(t *testing.T) 
 	}
 	enc := atrest.New(newObjstoreLSMBarrier(t, true))
 	dataDir := t.TempDir()
-	if err := os.Chmod(dataDir, 0o500); err != nil {
+	if err := os.Chmod(dataDir, 0o500); err != nil { // #nosec G302 -- a test directory, its bits dropped to drive the error path; a directory needs its search bit
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.Chmod(dataDir, 0o700) })
+	t.Cleanup(func() { _ = os.Chmod(dataDir, 0o700) }) // #nosec G302 -- restores owner rwx on a test directory so t.TempDir can remove it
 
 	stg, err := NewLocalStorage(database.BackendObjstore, dataDir, enc, qrdbconfig.StorageConfig{})
 	if stg != nil {

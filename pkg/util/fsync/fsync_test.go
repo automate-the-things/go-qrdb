@@ -430,10 +430,10 @@ func TestRemoveAll_UnreadableDirectoryIsReturned(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(tree, "a"), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(tree, 0o300); err != nil {
+	if err := os.Chmod(tree, 0o300); err != nil { // #nosec G302 -- a test directory, its bits dropped to drive the error path; a directory needs its search bit
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.Chmod(tree, 0o750) })
+	t.Cleanup(func() { _ = os.Chmod(tree, 0o700) }) // #nosec G302 -- restores owner rwx on a test directory so t.TempDir can remove it
 	seen := recorder(t, nil)
 	if err := RemoveAll(tree); !errors.Is(err, os.ErrPermission) {
 		t.Fatalf("RemoveAll of an unreadable directory = %v, want ErrPermission", err)
