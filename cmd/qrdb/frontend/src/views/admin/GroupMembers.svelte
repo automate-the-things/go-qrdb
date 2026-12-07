@@ -36,8 +36,17 @@
   let directoryUnavailable = $derived(usersError !== "" && users.length === 0);
   // Only the group's tenant's users who are not members yet can be added.
   let candidates = $derived(
-    users.filter((u) => u.tenantId === group.tenantId && !members.some((m) => m.userId === u.id)),
+    users.filter((u) => tenantOf(u) === group.tenantId && !members.some((m) => m.userId === u.id)),
   );
+
+  /**
+   * The tenant of a listed user. users.list hands back the node's record
+   * as sent, and pkg/user.User names the field tenantID, not the tenantId
+   * the SDK type declares.
+   */
+  function tenantOf(u: User): string {
+    return (u as User & { tenantID?: string }).tenantID ?? u.tenantId ?? "";
+  }
 
   async function loadMembers(): Promise<void> {
     try {
