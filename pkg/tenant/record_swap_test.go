@@ -166,7 +166,7 @@ func TestIncrementQuotaUsage_KeepsInheritedCap(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewTenantService: %v", err)
 	}
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	lim, err := quota.NewService(svc, nil)
@@ -229,7 +229,7 @@ func TestIncrementQuotaUsage_InheritedCapBindsFirstWrite(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewTenantService: %v", err)
 	}
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	var over *QuotaExceededError
