@@ -141,6 +141,57 @@ func TestProvisionTenant_NonExclusiveFreshCreateUndoneOnAdminFailure(t *testing.
 	}
 }
 
+// cancellingBinder cancels the caller's request and then refuses the
+// binding: the binder fails after the request is gone.
+type cancellingBinder struct {
+	cancel context.CancelFunc
+	err    error
+}
+
+func (b *cancellingBinder) BindAdminCert(context.Context, string, uint64, string) error {
+	b.cancel()
+	return b.err
+}
+
+func TestProvisionTenant_CancelledRequestUndoesCredentialsAndRecord(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	tenants := newWatchedTenants(t)
+	bindRefused := errors.New("binding refused")
+	var deletes int
+	var deleteCtxErr error
+	users := &hookedUsers{fakeUsers: &fakeUsers{}, onDelete: func(ctx context.Context) {
+		deletes++
+		deleteCtxErr = ctx.Err()
+	}}
+
+	_, err := ProvisionTenant(ctx, TenantProvisionConfig{AdminUsername: "admin",
+		TenantID:    "acme",
+		Isolation:   tenant.IsolationPrefix,
+		AdminCSRPEM: validAdminCSR(t),
+	}, Dependencies{
+		Tenants: tenants, Users: users, Roles: &fakeRoles{},
+		Signer: &fakeSigner{cert: realCertPEM(t)}, Binder: &cancellingBinder{cancel: cancel, err: bindRefused},
+		Logger: discardLogger(), TrustDomain: onboardingTrustDomain,
+	})
+	if ctx.Err() == nil {
+		t.Fatal("the caller's context is live after the binder failed; the test does not exercise a cancelled request")
+	}
+	var undone *ProvisioningUndoneError
+	if !errors.As(err, &undone) {
+		t.Fatalf("ProvisionTenant = %v, want *ProvisioningUndoneError", err)
+	}
+	if len(undone.UndoFailures) != 0 {
+		t.Errorf("UndoFailures = %v, want none", undone.UndoFailures)
+	}
+	if deletes != 1 || deleteCtxErr != nil {
+		t.Errorf("admin deletes = %d on a context with err %v; want 1 on a live context", deletes, deleteCtxErr)
+	}
+	if _, err := tenants.GetTenant(context.Background(), "acme"); !errors.Is(err, tenant.ErrTenantNotFound) {
+		t.Errorf("GetTenant after the cancelled provisioning = %v, want ErrTenantNotFound", err)
+	}
+}
+
 func TestProvisionTenant_PrefixAdminBoundBeforeReturn(t *testing.T) {
 	// The caller is in the system tenant and holds no grant in the new one.
 	ctx := tenant.WithTenantID(context.Background(), "system")

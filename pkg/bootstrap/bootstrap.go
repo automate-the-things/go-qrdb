@@ -939,7 +939,8 @@ func ProvisionTenant(ctx context.Context, cfg TenantProvisionConfig, deps Depend
 		result, err := steps(ctx, info)
 		if err != nil {
 			// The credentials go first: CreateTenant undoes the record
-			// once this returns.
+			// once this returns. undo.run detaches from ctx (undoContext),
+			// which may already be cancelled or expired.
 			credsUndone = undo.run(ctx, deps.Logger, cfg.TenantID)
 			undo.steps = nil
 			return err
@@ -975,7 +976,7 @@ func ProvisionTenant(ctx context.Context, cfg TenantProvisionConfig, deps Depend
 	cause := &MissingProvisioningSeamError{Seam: "Dependencies.Tenants that runs the tenant.WithFirstAdmin binder"}
 	var undoFailures []error
 	if u, ok := deps.Tenants.(tenantUndoer); ok {
-		undoCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), unboundCreateUndoTimeout)
+		undoCtx, cancel := undoContext(ctx)
 		defer cancel()
 		if err := u.UndoCreateTenant(undoCtx, cfg.TenantID); err != nil {
 			undoFailures = append(undoFailures, &UndoStepError{Step: "undo tenant create", Cause: err})
@@ -986,9 +987,18 @@ func ProvisionTenant(ctx context.Context, cfg TenantProvisionConfig, deps Depend
 	return nil, &ProvisioningUndoneError{TenantID: cfg.TenantID, Cause: cause, UndoFailures: undoFailures}
 }
 
-// unboundCreateUndoTimeout bounds the undo of a tenant record a
-// Dependencies.Tenants committed without running the first-admin binder.
-const unboundCreateUndoTimeout = 30 * time.Second
+// provisioningUndoTimeout bounds every undo of a failed ProvisionTenant:
+// the credentials the first-admin binder wrote, and a tenant record a
+// Dependencies.Tenants committed without running the binder.
+const provisioningUndoTimeout = 30 * time.Second
+
+// undoContext is the context an undo runs on. It outlives the request's
+// own -- a cancelled or expired request is the usual reason to undo -- and
+// is bounded by provisioningUndoTimeout, so the credentials and the record
+// are undone on the same kind of context.
+func undoContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), provisioningUndoTimeout)
+}
 
 // provisionPendingAdmin finishes cert-mode provisioning of a tenant whose
 // identity records are behind its own barrier: the admin's certificate is
