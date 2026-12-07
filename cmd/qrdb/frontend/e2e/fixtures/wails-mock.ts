@@ -55,6 +55,14 @@ export interface MockTenantInfo {
 }
 
 /** Minimal mock trust anchor for mock responses. */
+/** Mock standing delegation policy mirroring transport.DelegationPolicy. */
+export interface MockDelegationPolicy {
+  tenantID: string;
+  principal: string;
+  scope: string[];
+  ttl: string;
+}
+
 export interface MockTrustAnchor {
   fingerprint: string;
   subject: string;
@@ -189,6 +197,18 @@ export interface MockState {
   tenantBarriers?: Record<string, MockTenantBarrierState>;
   /** Per-tenant trust anchors keyed by tenant ID (default: none registered). */
   trustAnchors?: Record<string, MockTrustAnchor[]>;
+  /**
+   * The connected caller's tenant. When set, the TenantBinding trust-anchor
+   * mocks reject a call for any other tenant, as tenant.Confine does on the
+   * server, and the delegation-policy mocks act on this tenant. Unset keeps
+   * the trust-anchor mocks answering for every tenant.
+   */
+  callerTenant?: string;
+  /**
+   * The caller's tenant's standing delegation policies
+   * (CertBinding.ListDelegationPolicies). Each carries its own tenantID.
+   */
+  delegationPolicies?: MockDelegationPolicy[];
   /**
    * When true, MVCCBinding.RestoreToRevision's mock reports the FIRST
    * planned change of the next non-dry-run, non-Force apply as a conflict
@@ -371,6 +391,17 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
 
     function getState(): MockState {
       return w.__QRDB_MOCK_STATE__ as MockState;
+    }
+
+    // tenant.Confine: with a callerTenant set, a request naming another
+    // tenant is refused for every caller (no system-tenant lift).
+    function confineToCaller(requested: string, op: string): void {
+      const caller = getState().callerTenant;
+      if (caller !== undefined && requested !== "" && requested !== caller) {
+        throw new Error(
+          `tenant: cross-tenant access denied: identity tenant "${caller}" cannot ${op} of tenant "${requested}"`,
+        );
+      }
     }
 
     // Wraps body in PEM armour of the given block type. It lives inside the
@@ -2574,6 +2605,36 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
             maybeReject("CertBinding.List");
             return { certs: Array.from(certStore.values()) };
           },
+          // Delegation policies act on the caller's own tenant
+          // (cmd/qrdb/bindings_certs.go); the request carries no tenant.
+          PutDelegationPolicy: async (req: { principal: string; scope: string[]; ttl?: string }) => {
+            maybeReject("CertBinding.PutDelegationPolicy");
+            const s = getState();
+            const own = s.callerTenant ?? "default";
+            const ttl = !req.ttl ? "1h0m0s" : /^\d+h$/.test(req.ttl) ? `${req.ttl}0m0s` : req.ttl;
+            const p = { tenantID: own, principal: req.principal, scope: [...(req.scope ?? [])], ttl };
+            const list = (s.delegationPolicies ?? []).filter(
+              (x) => !(x.tenantID === own && x.principal === req.principal),
+            );
+            list.push(p);
+            s.delegationPolicies = list;
+            return p;
+          },
+          ListDelegationPolicies: async () => {
+            maybeReject("CertBinding.ListDelegationPolicies");
+            return [...(getState().delegationPolicies ?? [])];
+          },
+          DeleteDelegationPolicy: async (principal: string) => {
+            maybeReject("CertBinding.DeleteDelegationPolicy");
+            const s = getState();
+            const own = s.callerTenant ?? "default";
+            const before = s.delegationPolicies ?? [];
+            const after = before.filter((x) => !(x.tenantID === own && x.principal === principal));
+            if (after.length === before.length) {
+              throw new Error(`delegation policy for "${principal}" not found`);
+            }
+            s.delegationPolicies = after;
+          },
         },
         CollectionBinding: {
           Create: async (req: { database: string; name: string; id_strategy?: string; field_hash?: string }) => {
@@ -3287,6 +3348,7 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
           AddTrustAnchors: async (tenantId: string, certsPem: string) => {
             maybeReject("TenantBinding.AddTrustAnchors");
             const s = getState();
+            confineToCaller(tenantId, "add trust anchors");
             const now = new Date().toISOString();
             s.trustAnchors ??= {};
             const existing = s.trustAnchors[tenantId] ?? [];
@@ -3306,11 +3368,13 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
           ListTrustAnchors: async (tenantId: string) => {
             maybeReject("TenantBinding.ListTrustAnchors");
             const s = getState();
+            confineToCaller(tenantId, "list trust anchors");
             return { anchors: [...(s.trustAnchors?.[tenantId] ?? [])] };
           },
           RemoveTrustAnchor: async (tenantId: string, fingerprint: string) => {
             maybeReject("TenantBinding.RemoveTrustAnchor");
             const s = getState();
+            confineToCaller(tenantId, "remove a trust anchor");
             const anchors = s.trustAnchors?.[tenantId];
             if (!anchors) throw new Error(`tenant "${tenantId}" has no trust anchors`);
             const idx = anchors.findIndex((a) => a.fingerprint === fingerprint);

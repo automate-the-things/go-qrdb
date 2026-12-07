@@ -17,6 +17,7 @@
 <script lang="ts">
   import type {
     Client,
+    DelegationPolicy,
     TenantInfo,
     TenantEntitlements,
     TenantIsolationType,
@@ -30,6 +31,8 @@
   import { onMount } from "svelte";
   import { ChevronLeft, Trash2 } from "@lucide/svelte";
   import { showToast } from "$stores/toast.svelte.ts";
+  import ConfirmModal from "../../components/ConfirmModal.svelte";
+  import { proveOwnTenant } from "../../lib/ownTenant.ts";
 
   let {
     client,
@@ -128,6 +131,28 @@
   let newTrustAnchorsPem: string = $state("");
   let addTrustAnchorLoading: boolean = $state(false);
   let removingFingerprint: string = $state("");
+
+  // Own-tenant proof: the delegation-policy API acts only on the caller's
+  // own tenant, so its write controls are offered only on a page the server
+  // has proven to be the caller's own tenant (lib/ownTenant.ts).
+  let ownTenant: "checking" | "proven" | "unproven" = $state("checking");
+  let ownTenantReason: string = $state("");
+
+  // Delegation policies of the caller's own tenant. Rows the server returns
+  // for any other tenant are never shown on this page.
+  let delegationPolicies: DelegationPolicy[] = $state([]);
+  let delegationPoliciesLoading: boolean = $state(true);
+  // Why the list could not be loaded; an unloaded list is not an empty one.
+  let delegationPoliciesError: string = $state("");
+  let newPolicyPrincipal: string = $state("");
+  let newPolicyScope: string = $state("");
+  let newPolicyTtl: string = $state("");
+  let addPolicyLoading: boolean = $state(false);
+  let removingPrincipal: string = $state("");
+  let confirmDeletePrincipal: string = $state("");
+  let tenantPolicies: DelegationPolicy[] = $derived(
+    delegationPolicies.filter((p) => p.tenantID === tenantId),
+  );
 
   // ---------------------------------------------------------------------------
   // Data fetching
@@ -338,6 +363,93 @@
     }
   }
 
+  /** Proves (again) that this page is the caller's own tenant. */
+  async function checkOwnTenant(): Promise<boolean> {
+    const proof = await proveOwnTenant(client, tenantId);
+    if (proof.proven) {
+      ownTenant = "proven";
+      ownTenantReason = "";
+      return true;
+    }
+    ownTenant = "unproven";
+    ownTenantReason = proof.reason;
+    return false;
+  }
+
+  /** Loads the delegation policies the server holds for the caller's tenant. */
+  async function loadDelegationPolicies(): Promise<void> {
+    try {
+      delegationPoliciesLoading = true;
+      delegationPoliciesError = "";
+      delegationPolicies = await client.certs.listDelegationPolicies();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Failed to load delegation policies";
+      delegationPolicies = [];
+      delegationPoliciesError = msg;
+      showToast("error", msg);
+    } finally {
+      delegationPoliciesLoading = false;
+    }
+  }
+
+  /** Re-proves ownership right before a write; on failure nothing is sent. */
+  async function proveBeforeWrite(): Promise<boolean> {
+    if (await checkOwnTenant()) {
+      return true;
+    }
+    showToast("error", `Not your own tenant: ${ownTenantReason}`);
+    return false;
+  }
+
+  /** Adds or replaces the delegation policy for one principal. */
+  async function handleAddDelegationPolicy(): Promise<void> {
+    const principal = newPolicyPrincipal.trim();
+    if (principal === "") {
+      showToast("warning", "Enter a principal.");
+      return;
+    }
+    const scope = newPolicyScope
+      .split(",")
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0);
+    try {
+      addPolicyLoading = true;
+      if (!(await proveBeforeWrite())) {
+        return;
+      }
+      const policy = await client.certs.putDelegationPolicy({ principal, scope, ttl: newPolicyTtl.trim() });
+      delegationPolicies = [...delegationPolicies.filter((p) => p.principal !== policy.principal), policy];
+      newPolicyPrincipal = "";
+      newPolicyScope = "";
+      newPolicyTtl = "";
+      showToast("success", `Delegation policy saved for "${policy.principal}".`);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Failed to save the delegation policy";
+      showToast("error", msg);
+    } finally {
+      addPolicyLoading = false;
+    }
+  }
+
+  /** Deletes the delegation policy of one principal, after confirmation. */
+  async function handleDeleteDelegationPolicy(principal: string): Promise<void> {
+    confirmDeletePrincipal = "";
+    try {
+      removingPrincipal = principal;
+      if (!(await proveBeforeWrite())) {
+        return;
+      }
+      await client.certs.deleteDelegationPolicy(principal);
+      delegationPolicies = delegationPolicies.filter((p) => p.principal !== principal);
+      showToast("success", `Delegation policy removed for "${principal}".`);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Failed to remove the delegation policy";
+      showToast("error", msg);
+    } finally {
+      removingPrincipal = "";
+    }
+  }
+
   // ---------------------------------------------------------------------------
   // Lifecycle
   // ---------------------------------------------------------------------------
@@ -345,10 +457,12 @@
   onMount(() => {
     void loadTenant();
     void loadTrustAnchors();
+    void checkOwnTenant();
+    void loadDelegationPolicies();
   });
 </script>
 
-<div class="flex flex-col gap-6">
+<div class="flex flex-col gap-6" data-own-tenant={ownTenant}>
   <!-- Header -->
   <div class="flex items-center gap-3">
     <button class="btn btn-ghost btn-sm" onclick={onBack}>
@@ -890,5 +1004,129 @@
         </div>
       </div>
     </div>
+
+    <!-- Delegation policies -->
+    <div class="card bg-base-200 shadow" data-testid="delegation-policies-card">
+      <div class="card-body gap-4">
+        <h3 class="card-title text-base">Delegation Policies</h3>
+        <p class="text-base-content/70 text-sm">
+          Principals of your own tenant that may mint delegated certificates,
+          the scope they may delegate and the longest lifetime they may grant.
+        </p>
+
+        {#if delegationPoliciesLoading}
+          <div class="flex justify-center py-6">
+            <span class="loading loading-spinner loading-md"></span>
+          </div>
+        {:else if delegationPoliciesError !== ""}
+          <p class="text-error text-sm" role="alert" data-testid="delegation-policies-error">
+            Delegation policies could not be loaded: {delegationPoliciesError}
+          </p>
+        {:else if tenantPolicies.length === 0}
+          <p class="text-base-content/50 text-sm" data-testid="delegation-policies-empty">No delegation policies.</p>
+        {:else}
+          <div class="overflow-x-auto">
+            <table class="table table-sm w-full" data-testid="delegation-policies-table">
+              <thead>
+                <tr>
+                  <th>Principal</th>
+                  <th>Scope</th>
+                  <th>TTL</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody>
+                {#each tenantPolicies as policy (policy.principal)}
+                  <tr data-testid="delegation-policy-row">
+                    <td class="font-mono text-xs">{policy.principal}</td>
+                    <td class="text-xs">{policy.scope.join(", ")}</td>
+                    <td class="whitespace-nowrap text-xs">{policy.ttl}</td>
+                    <td>
+                      {#if ownTenant === "proven"}
+                        <button
+                          class="btn btn-ghost btn-xs text-error"
+                          title="Delete this delegation policy"
+                          data-testid="delete-delegation-policy-btn"
+                          disabled={removingPrincipal === policy.principal}
+                          onclick={() => (confirmDeletePrincipal = policy.principal)}
+                        >
+                          {#if removingPrincipal === policy.principal}
+                            <span class="loading loading-spinner loading-xs"></span>
+                          {:else}
+                            <Trash2 class="h-3.5 w-3.5" />
+                          {/if}
+                        </button>
+                      {/if}
+                    </td>
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
+          </div>
+        {/if}
+
+        {#if ownTenant === "proven"}
+          <div class="grid grid-cols-1 gap-3 sm:grid-cols-3" data-testid="add-delegation-policy-form">
+            <label class="form-control w-full">
+              <div class="label"><span class="label-text font-semibold">Principal</span></div>
+              <input
+                type="text"
+                class="input input-bordered input-sm w-full"
+                placeholder="svc-ci"
+                data-testid="delegation-policy-principal"
+                bind:value={newPolicyPrincipal}
+              />
+            </label>
+            <label class="form-control w-full">
+              <div class="label"><span class="label-text font-semibold">Scope (comma separated)</span></div>
+              <input
+                type="text"
+                class="input input-bordered input-sm w-full"
+                placeholder="kv:get, kv:put"
+                data-testid="delegation-policy-scope"
+                bind:value={newPolicyScope}
+              />
+            </label>
+            <label class="form-control w-full">
+              <div class="label"><span class="label-text font-semibold">TTL</span></div>
+              <input
+                type="text"
+                class="input input-bordered input-sm w-full"
+                placeholder="1h"
+                data-testid="delegation-policy-ttl"
+                bind:value={newPolicyTtl}
+              />
+              <div class="label"><span class="label-text-alt text-base-content/50">max 24h; empty = 1h</span></div>
+            </label>
+          </div>
+          <div class="flex gap-2 pt-1">
+            <button
+              class="btn btn-primary btn-sm"
+              data-testid="add-delegation-policy-btn"
+              onclick={() => void handleAddDelegationPolicy()}
+              disabled={addPolicyLoading || newPolicyPrincipal.trim() === ""}
+            >
+              {#if addPolicyLoading}
+                <span class="loading loading-spinner loading-xs"></span>
+              {/if}
+              Save Delegation Policy
+            </button>
+          </div>
+        {:else if ownTenant === "unproven"}
+          <p class="text-base-content/70 text-sm" data-testid="delegation-policies-not-own">
+            Delegation policies can only be changed on your own tenant's page: {ownTenantReason}
+          </p>
+        {/if}
+      </div>
+    </div>
   {/if}
 </div>
+
+<ConfirmModal
+  open={confirmDeletePrincipal !== ""}
+  title="Delete delegation policy"
+  message={`Delete the delegation policy for "${confirmDeletePrincipal}"? It can no longer mint delegated certificates.`}
+  confirmLabel="Delete"
+  onconfirm={() => void handleDeleteDelegationPolicy(confirmDeletePrincipal)}
+  oncancel={() => (confirmDeletePrincipal = "")}
+/>
