@@ -24,7 +24,7 @@ async function navigateToWatch(page: import("@playwright/test").Page): Promise<v
   await expect(page.locator(".breadcrumbs").getByText("watch-db", { exact: false })).toBeVisible({
     timeout: LOAD_TIMEOUT,
   });
-  await page.locator("main nav").getByText("Watch", { exact: true }).click();
+  await page.getByRole("tablist", { name: "Database tools" }).getByText("Watch", { exact: true }).click();
 }
 
 test.describe("Watch View", () => {
@@ -38,20 +38,20 @@ test.describe("Watch View", () => {
     await expect(page.locator("input[placeholder='Start rev']")).toBeVisible();
     // exact: true — the page description also contains "prefixes".
     await expect(page.getByText("Prefix", { exact: true })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Start Watch" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Start watch" })).toBeVisible();
   });
 
   test("shows event stream with waiting placeholder", async ({ page }) => {
     await navigateToWatch(page);
 
-    await expect(page.getByRole("heading", { name: "Events" })).toBeVisible();
-    await expect(page.getByText("Waiting for events...")).toBeVisible();
+    await expect(page.getByRole("table", { name: "Events" })).toBeVisible();
+    await expect(page.getByText("Waiting for events")).toBeVisible();
   });
 
   test("start watch without key shows warning", async ({ page }) => {
     await navigateToWatch(page);
 
-    await page.getByRole("button", { name: "Start Watch" }).click();
+    await page.getByRole("button", { name: "Start watch" }).click();
     await expect(page.getByText("Key or prefix is required")).toBeVisible({ timeout: 5_000 });
   });
 
@@ -62,7 +62,7 @@ test.describe("Watch View", () => {
     await page.locator("input[placeholder='Exact key...']").fill("mykey");
 
     // Start watch
-    await page.getByRole("button", { name: "Start Watch" }).click();
+    await page.getByRole("button", { name: "Start watch" }).click();
 
     // Verify success toast
     await expect(page.getByText("Watch started successfully")).toBeVisible({ timeout: 5_000 });
@@ -79,7 +79,7 @@ test.describe("Watch View", () => {
     await expect(page.locator("input[placeholder='Exact key...']")).toBeVisible();
 
     // Toggle prefix on
-    await page.locator(".toggle-primary").click();
+    await page.getByRole("switch", { name: "Prefix" }).click();
 
     // Placeholder should change to prefix
     await expect(page.locator("input[placeholder='Key prefix...']")).toBeVisible();
@@ -90,7 +90,7 @@ test.describe("Watch View", () => {
 
     // Start first watch
     await page.locator("input[placeholder='Exact key...']").fill("key1");
-    await page.getByRole("button", { name: "Start Watch" }).click();
+    await page.getByRole("button", { name: "Start watch" }).click();
     await expect(page.getByText("Watch started successfully")).toBeVisible({ timeout: 5_000 });
 
     // Input should be cleared after successful watch
@@ -98,7 +98,7 @@ test.describe("Watch View", () => {
 
     // Start second watch
     await page.locator("input[placeholder='Exact key...']").fill("key2");
-    await page.getByRole("button", { name: "Start Watch" }).click();
+    await page.getByRole("button", { name: "Start watch" }).click();
 
     // Verify count
     await expect(page.getByText("2 active watches")).toBeVisible();
@@ -109,11 +109,11 @@ test.describe("Watch View", () => {
 
     // Start a watch
     await page.locator("input[placeholder='Exact key...']").fill("testkey");
-    await page.getByRole("button", { name: "Start Watch" }).click();
+    await page.getByRole("button", { name: "Start watch" }).click();
     await expect(page.getByText("1 active watch")).toBeVisible({ timeout: 5_000 });
 
     // Cancel all
-    await page.getByRole("button", { name: "Cancel All" }).click();
+    await page.getByRole("button", { name: "Cancel all" }).click();
 
     // Active watches section should disappear
     await expect(page.getByText("active watch")).not.toBeVisible();
@@ -122,6 +122,6 @@ test.describe("Watch View", () => {
   test("clear button is visible in event stream zone", async ({ page }) => {
     await navigateToWatch(page);
 
-    await expect(page.getByRole("button", { name: "Clear" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Clear events" })).toBeVisible();
   });
 });
