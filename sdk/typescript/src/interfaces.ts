@@ -13,6 +13,11 @@
 // limitations under the License.
 
 import type {
+    AddUserAuthFactorRequest,
+    AddUserAuthFactorResult,
+    RotateUserAuthFactorRequest,
+    UserAuthFactor,
+    UserAuthFactorList,
     // Admin / health
     HealthResponse,
     StatusResponse,
@@ -1373,6 +1378,29 @@ export interface GroupClient {
 
     /** Lists a group's members. */
     members(groupId: string): Promise<readonly GroupMember[]>;
+}
+
+/**
+ * A user's authentication factors (/v1/users/factors). RestClient and
+ * WailsClient (the desktop AuthFactorBinding) both implement it. PINs have no
+ * wire capability here: they are set by the ceremony and the barrier lifecycle.
+ */
+export interface UserAuthFactorClient {
+    /** Enrol a factor. A conditional add that is refused enrols nothing. */
+    add(req: AddUserAuthFactorRequest): Promise<AddUserAuthFactorResult>;
+    /** Every factor of a user, active and revoked, with the factor-set version. */
+    list(userId: string): Promise<UserAuthFactorList>;
+    /** One factor by ID. */
+    get(factorId: string): Promise<UserAuthFactor>;
+    /**
+     * Revoke a factor. The server refuses the user's last active factor
+     * unless `force` is set.
+     */
+    remove(factorId: string, opts?: { readonly force?: boolean }): Promise<void>;
+    /** Revoke a factor and enrol its replacement; resolves to the replacement. */
+    rotate(req: RotateUserAuthFactorRequest): Promise<UserAuthFactor>;
+    /** Rename a factor; resolves to the updated record. */
+    relabel(factorId: string, label: string): Promise<UserAuthFactor>;
 }
 
 /**
@@ -3028,6 +3056,9 @@ export interface Client {
 
     /** IAM group management. */
     readonly groups: GroupClient;
+
+    /** A user's authentication factors (mTLS, FIDO2, PIV, PKCS#11). */
+    readonly authFactors: UserAuthFactorClient;
 
     /** Certificate management. */
     readonly certs: CertClient;

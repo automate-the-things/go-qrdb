@@ -41,7 +41,13 @@ The UI reaches the backend only through the TypeScript SDK (`@qrdb/sdk`, `sdk/ty
 | Tenant | `listDeleted` | views/admin/DeletedTenantsSection.svelte (Tenants page, a page at a time, Show more) | tenant-lifecycle.spec.ts sdk tenant-lifecycle-contract.test.ts | *verified* |
 | Tenant | `reconcileDeleted` | views/admin/DeletedTenantsSection.svelte (Tenants page, "Reconcile", behind a ConfirmDialog; the report lists removed, skipped and failed) | tenant-lifecycle.spec.ts sdk tenant-lifecycle-contract.test.ts | *verified* |
 | Tenant | `update` (with `status`) | views/admin/TenantLifecycleSection.svelte (Tenants page, Suspend / Disable / Activate as the status allows, behind a ConfirmDialog) | tenant-lifecycle.spec.ts sdk tenant-lifecycle-contract.test.ts | *verified* |
+| UserAuthFactor | `add` | views/admin/AuthFactorsPage.svelte (#/access/factors, ?sheet=enrol-factor; an mTLS certificate is sent as the SHA-256 of its DER) | dom/auth-factors-roundtrip.spec.ts sdk user-auth-factors-contract.test.ts | *verified* |
+| UserAuthFactor | `list` | views/admin/AuthFactorsPage.svelte (factors of the picked user, revoked ones included) | dom/auth-factors-roundtrip.spec.ts sdk user-auth-factors-contract.test.ts | *verified* |
+| UserAuthFactor | `get` | not in UI: the factor sheet opens from the listed record | sdk user-auth-factors-contract.test.ts | not in UI |
+| UserAuthFactor | `relabel` | views/admin/AuthFactorsPage.svelte (?sheet=factor-<id>) | dom/auth-factors-roundtrip.spec.ts sdk user-auth-factors-contract.test.ts | *verified* |
+| UserAuthFactor | `remove` | views/admin/AuthFactorsPage.svelte (factor sheet, behind a ConfirmDialog; the last active factor is revoked with force and the dialog says so) | dom/auth-factors-roundtrip.spec.ts sdk user-auth-factors-contract.test.ts | *verified* |
+| UserAuthFactor | `rotate` | views/admin/AuthFactorsPage.svelte (?sheet=factor-<id>) | dom/auth-factors-roundtrip.spec.ts sdk user-auth-factors-contract.test.ts | *verified* |
 
-Rows: 33 operations, 28 *verified*, 3 by name match only (`capabilities`, `getTopology`, `health`), 2 REST only (`approveJoinRequest`, `rejectJoinRequest`: proved by the SDK contract test, since the mocked tier's desktop binding has no join-request call).
+Rows: 39 operations, 33 *verified*, 3 by name match only (`capabilities`, `getTopology`, `health`), 2 REST only (`approveJoinRequest`, `rejectJoinRequest`: proved by the SDK contract test, since the mocked tier's desktop binding has no join-request call).
 
-Operations not in UI: 1 (`database.updateBarrier`: the server refuses barrier changes after creation, so the settings form shows the barrier read-only). In UI without e2e: 0. Displays not in UI: 0. Displays with a partial field gap: 0.
+Operations not in UI: 2 (`database.updateBarrier`: the server refuses barrier changes after creation, so the settings form shows the barrier read-only; `authFactors.get`: the factor sheet opens from the listed record). In UI without e2e: 0. Displays not in UI: 0. Displays with a partial field gap: 0.
