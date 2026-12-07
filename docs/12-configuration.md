@@ -558,7 +558,7 @@ Configures the underlying storage backend.
 
 | Field            | Type  | Default  | Required | Description                                       |
 |------------------|-------|----------|----------|---------------------------------------------------|
-| `backend`        | string | `pebble` | no       | Storage engine selection                          |
+| `backend`        | string | `pebble` | no       | The standalone node store's engine; the only setting that selects it (no `databases[]` entry does) |
 | `cache_size`     | int64  | `0`      | no       | PebbleDB block cache size in bytes                |
 | `wal_dir`        | string | `""`     | no       | Separate directory for the PebbleDB WAL           |
 | `max_open_files` | int    | `0`      | no       | Maximum number of open files for PebbleDB         |
@@ -596,6 +596,8 @@ Configures the underlying storage backend.
 - Setting `cache_size` to `0` uses the PebbleDB default cache size.
 - Setting `max_open_files` to `0` uses the PebbleDB default file limit.
 - When `wal_dir` is empty, the WAL is stored in the default data directory. Placing the WAL on a separate disk can improve write throughput by isolating sequential WAL writes from random SSTable I/O. A standalone node with a `wal_dir` outside its Pebble store cannot take an at-rest encryption migration: the migration is refused before it starts (see `docs/barrier-seal/engineering.md`, "What a system-scope migration re-encrypts").
+- **`backend` selects the standalone node store, and nothing else does.** The first `databases[]` entry's `backend` no longer selects it: a file that named its store only there now opens `pebble` (or the `backend` set here). A `databases[]` entry naming `raft` is refused in standalone mode.
+- **A node refuses another backend's store.** Before it creates or opens anything, a standalone node checks its data directory's node store roots (`pebble/`, `file/`, `objstore-lsm/`, `objstore/`). When a non-empty root of another backend than `backend` holds a store, start fails with `StoreBackendMismatchError`, which names the directory, the backend found and the one configured; the store is left as it was. `memory` refuses over a persistent store too. The way out: set `storage.backend` to the backend the directory holds.
 
 ---
 
@@ -1101,7 +1103,7 @@ and a file carrying `engine` is refused at load as an unknown key.
 | Field        | Type   | Default | Required | Description                                          |
 |--------------|--------|---------|----------|-------------------------------------------------------|
 | `name`       | string | --      | yes      | Unique database name                                  |
-| `backend`    | string | --      | yes      | Storage backend: `memory`, `file`, `pebble`, `raft`, or `objstore` |
+| `backend`    | string | --      | yes      | Storage backend: `memory`, `file`, `pebble`, `raft`, or `objstore`. The database's own; it never selects the node store (that is `storage.backend`). `raft` is refused in standalone mode |
 | `mysql`      | bool   | `false` | no       | Enable the MySQL wire protocol for this database       |
 | `postgresql` | bool   | `false` | no       | Enable the PostgreSQL wire protocol for this database  |
 | `etcd`       | object | --      | no       | etcd v3 gRPC protocol configuration; see `DatabaseEtcdConfig` below |
@@ -1300,12 +1302,14 @@ model.
 (`0`), `max_replicas_per_group` (`3`), `max_total_replicas` (`3`),
 `max_storage_bytes` (`1073741824`, 1 GiB), `max_database_size_bytes` (`0`),
 `max_dedicated_wal_groups` (`0`), `system_barrier_quota` (`0`: unavailable;
-`-1` unlimited; greater than 0 a byte cap).
+`-1` unlimited; greater than 0 a byte cap), `max_sqlite_databases` (`0`:
+unlimited, as is `-1`; the most sqlite-vfs databases the tenant may hold).
 
 `default_entitlements` keys: `allowed_isolation_modes` (default
 `["prefix"]`), `allow_dedicated_raft`, `allow_volume_storage`,
 `allow_system_managed_barrier`, `allow_dedicated_wal`,
-`allowed_barrier_modes`, `allowed_volume_pools`, `allow_replicated_audit`
+`allowed_barrier_modes`, `allowed_volume_pools`, `allow_replicated_audit`,
+`allow_sqlite_vfs` (the tenant may create sqlite-vfs databases)
 (the booleans default `false`, the lists empty).
 
 **Vector namespace creation and the cluster isolation-policy floor**
