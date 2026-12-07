@@ -30,6 +30,7 @@
   import { connManagerStore } from "../../stores/connection-manager.svelte.ts";
   import { revisionSupportFingerprint, type RevisionSupportScope } from "../../lib/revisionSupportCache.ts";
   import { probeLogService } from "../../lib/logService.ts";
+  import { Tabs } from "../../components/ui/index.ts";
 
   // Tool view components
   import KVExplorer from "./KVExplorer.svelte";
@@ -92,13 +93,13 @@
     { id: 'watch',        label: 'Watch' },
     { id: 'leases',       label: 'Leases' },
     { id: 'locks',        label: 'Locks' },
-    { id: 'timeseries',   label: 'Time Series' },
+    { id: 'timeseries',   label: 'Time series' },
     { id: 'vector',       label: 'Vectors' },
-    { id: 'vlog',         label: 'Verifiable Logs' },
+    { id: 'vlog',         label: 'Verifiable logs' },
   ];
 
   /** SQL Browser tab — injected when SQL protocols are enabled. */
-  const SQL_TAB: TabDef = { id: 'sql', label: 'SQL Browser' };
+  const SQL_TAB: TabDef = { id: 'sql', label: 'SQL browser' };
 
   /** Settings tab — always last. */
   const SETTINGS_TAB: TabDef = { id: 'db-settings', label: 'Settings' };
@@ -140,70 +141,44 @@
     base.push(SETTINGS_TAB);
     return base;
   });
+
+  const tabOptions = $derived(visibleTabs.map((t) => ({ value: t.id, label: t.label })));
 </script>
 
-<div class="flex h-full flex-col overflow-hidden">
-
-  <!-- Horizontal tab bar. The nav wraps the tablist for landmark semantics;
-       the inner div carries role="tablist" to satisfy ARIA constraints. -->
-  <!-- svelte-ignore a11y_no_noninteractive_element_to_interactive_role -->
-  <nav
-    class="flex shrink-0 items-end gap-0 overflow-x-auto border-b border-base-content/8 bg-base-200/50 px-4"
-    role="tablist"
-    aria-label="Database tools"
-  >
-    {#each visibleTabs as tab (tab.id)}
-      {@const isActive = activeTool === tab.id}
-      <button
-        class="-mb-px shrink-0 border-b-2 px-4 py-2.5 text-sm font-medium transition-colors duration-150
-          {isActive
-            ? 'border-primary text-primary'
-            : 'border-transparent text-base-content/55 hover:text-base-content/80 hover:border-base-content/20'}"
-        role="tab"
-        aria-selected={isActive}
-        aria-controls="tabpanel-{tab.id}"
-        onclick={() => selectDbTool(tab.id)}
-      >
-        {tab.label}
-      </button>
-    {/each}
-  </nav>
-
-  <!-- Tool view -->
-  <div class="flex-1 overflow-y-auto p-6" id="tabpanel-{activeTool}" role="tabpanel">
-    {#if activeTool === 'data'}
-      <KVExplorer client={dbClient} {revisionScope} {revisionFingerprint} />
-    {:else if activeTool === 'collections'}
-      <CollectionView {client} {database} />
-    {:else if activeTool === 'indexes'}
-      <IndexManager client={dbClient} />
-    {:else if activeTool === 'transactions'}
-      <TransactionView client={dbClient} />
-    {:else if activeTool === 'batch'}
-      <BatchView client={dbClient} />
-    {:else if activeTool === 'watch'}
-      <WatchView client={dbClient} />
-    {:else if activeTool === 'leases'}
-      <LeaseManager client={dbClient} />
-    {:else if activeTool === 'locks'}
-      <LockManager client={dbClient} />
-    {:else if activeTool === 'timeseries'}
-      <TimeSeriesView client={dbClient} />
-    {:else if activeTool === 'vector'}
-      <VectorView client={dbClient} />
-    {:else if activeTool === 'vlog'}
-      {#if logService === true}
-        <VlogView client={dbClient} />
-      {:else if logService === false}
-        <p class="text-sm text-base-content/60" data-testid="vlog-absent">
-          This server has no verifiable-log service.
-        </p>
+<div class="h-full overflow-y-auto px-6 pb-6 pt-2">
+  <Tabs label="Database tools" tabs={tabOptions} value={activeTool} onchange={(id) => selectDbTool(id as DbTool)}>
+    {#snippet panel(tool)}
+      {#if tool === 'data'}
+        <KVExplorer client={dbClient} {revisionScope} {revisionFingerprint} />
+      {:else if tool === 'collections'}
+        <CollectionView {client} {database} />
+      {:else if tool === 'indexes'}
+        <IndexManager client={dbClient} />
+      {:else if tool === 'transactions'}
+        <TransactionView client={dbClient} />
+      {:else if tool === 'batch'}
+        <BatchView client={dbClient} />
+      {:else if tool === 'watch'}
+        <WatchView client={dbClient} />
+      {:else if tool === 'leases'}
+        <LeaseManager client={dbClient} />
+      {:else if tool === 'locks'}
+        <LockManager client={dbClient} />
+      {:else if tool === 'timeseries'}
+        <TimeSeriesView client={dbClient} />
+      {:else if tool === 'vector'}
+        <VectorView client={dbClient} />
+      {:else if tool === 'vlog'}
+        {#if logService === true}
+          <VlogView client={dbClient} />
+        {:else if logService === false}
+          <p class="text-sm text-lichen" data-testid="vlog-absent">This server has no verifiable-log service.</p>
+        {/if}
+      {:else if tool === 'sql'}
+        <SQLBrowserScoped {client} {database} />
+      {:else if tool === 'db-settings'}
+        <DatabaseSettingsView {client} {database} />
       {/if}
-    {:else if activeTool === 'sql'}
-      <SQLBrowserScoped {client} {database} />
-    {:else if activeTool === 'db-settings'}
-      <DatabaseSettingsView {client} {database} />
-    {/if}
-  </div>
-
+    {/snippet}
+  </Tabs>
 </div>

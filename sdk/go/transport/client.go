@@ -281,6 +281,20 @@ type ReplicaStateHasher interface {
 	StateHashes(ctx context.Context, shardIDs []uint64) (*StateHashesResponse, error)
 }
 
+// MetricsReader reads the connected node's Prometheus metrics as the text
+// exposition format the node serves on its /metrics endpoint. It is an
+// optional capability: a caller type-asserts for it
+// (client.Admin().(transport.MetricsReader)). The REST transport implements
+// it; a transport without it has no metrics read.
+//
+// The node serves the read to any authenticated caller; no permission
+// gates it.
+type MetricsReader interface {
+	// MetricsText returns the node's metric families in the Prometheus
+	// text exposition format, unparsed.
+	MetricsText(ctx context.Context) (string, error)
+}
+
 // JoinRequestReviewer lists, approves and rejects CSRs a joiner queued
 // through the tokenless member-side CSR approval path (see
 // pkg/clusterenroll's approval queue). It is a distinct interface from
@@ -342,6 +356,13 @@ type MVCCClient interface {
 	// logical undo, never a Raft rewind. Exactly one of req.Prefix and
 	// req.Keys must be set.
 	RestoreToRevision(ctx context.Context, req *RestoreRevisionRequest) (*RestoreRevisionResult, error)
+
+	// MovePrefix moves every live key under req.Src to req.Dst in one
+	// revision with req.Ops, once req.Compares hold and the live count
+	// under Src equals req.ExpectedKeys, and returns that revision. A
+	// count mismatch or failed compare is a CommandConflictError; a
+	// server whose scope cannot move a prefix answers Unimplemented.
+	MovePrefix(ctx context.Context, req *MovePrefixRequest) (int64, error)
 }
 
 // ---------------------------------------------------------------------------

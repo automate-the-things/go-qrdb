@@ -48,19 +48,19 @@ async function navigateToLeases(page: Page): Promise<void> {
     page.locator(".breadcrumbs").getByText("lease-ops-db", { exact: false }),
   ).toBeVisible({ timeout: LOAD_TIMEOUT });
   await page
-    .locator("main nav").getByText("Leases", { exact: true })
+    .getByRole("tablist", { name: "Database tools" }).getByText("Leases", { exact: true })
     .click();
 }
 
 /** Grant a lease with the given TTL via the Grant Lease modal. */
 async function grantLease(page: Page, ttl: string): Promise<void> {
-  await page.getByRole("button", { name: "Grant Lease" }).click();
-  await expect(page.locator(".modal").getByText("Grant Lease")).toBeVisible({
+  await page.getByRole("button", { name: "Grant lease" }).first().click();
+  await expect(page.getByTestId("grant-lease-sheet").getByRole("heading", { name: "Grant lease" })).toBeVisible({
     timeout: 5_000,
   });
-  const ttlInput = page.locator(".modal input[type='number']");
+  const ttlInput = page.getByTestId("grant-lease-sheet").locator("input[type='number']");
   await ttlInput.fill(ttl);
-  await page.locator(".modal").getByRole("button", { name: "Grant" }).click();
+  await page.getByTestId("grant-lease-sheet").getByRole("button", { name: "Grant" }).click();
 }
 
 // ---------------------------------------------------------------------------
@@ -78,10 +78,10 @@ test.describe("Lease Operations", () => {
     page,
   }) => {
     await navigateToLeases(page);
-    await expect(page.getByRole("heading", { name: "Active Leases" })).toBeVisible();
-    await expect(page.getByText("No active leases.")).toBeVisible();
+    await expect(page.getByRole("table", { name: "Active leases" })).toBeVisible();
+    await expect(page.getByText("No active leases")).toBeVisible();
     await expect(
-      page.getByRole("button", { name: "Grant Lease" }),
+      page.getByRole("button", { name: "Grant lease" }).first(),
     ).toBeVisible();
   });
 
@@ -134,10 +134,10 @@ test.describe("Lease Operations", () => {
 
     // Select the lease row to reveal the detail panel
     await page.locator("table tbody tr").first().click();
-    await expect(page.getByRole("button", { name: "KeepAlive" })).toBeVisible({
+    await expect(page.getByRole("button", { name: "Keep alive" })).toBeVisible({
       timeout: 5_000,
     });
-    await page.getByRole("button", { name: "KeepAlive" }).click();
+    await page.getByRole("button", { name: "Keep alive" }).click();
 
     await expect(page.getByText(/kept alive|keep.alive/i).first()).toBeVisible({
       timeout: 5_000,
@@ -154,10 +154,10 @@ test.describe("Lease Operations", () => {
     await injectError(page, "LeaseBinding.KeepAlive", "keepalive rejected");
 
     await page.locator("table tbody tr").first().click();
-    await expect(page.getByRole("button", { name: "KeepAlive" })).toBeVisible({
+    await expect(page.getByRole("button", { name: "Keep alive" })).toBeVisible({
       timeout: 5_000,
     });
-    await page.getByRole("button", { name: "KeepAlive" }).click();
+    await page.getByRole("button", { name: "Keep alive" }).click();
 
     await expect(page.getByText("keepalive rejected")).toBeVisible({
       timeout: 5_000,

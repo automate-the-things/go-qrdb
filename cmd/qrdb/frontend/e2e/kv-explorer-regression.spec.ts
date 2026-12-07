@@ -34,7 +34,7 @@ async function createEntry(
   key: string,
   value: string,
 ): Promise<void> {
-  await page.getByRole("button", { name: "Create", exact: true }).first().click();
+  await page.getByRole("button", { name: "Create entry" }).click();
   await page.locator("input[placeholder='Enter key']").fill(key);
   await page.locator("textarea[placeholder='Enter value (supports JSON)']").fill(value);
   await page.getByRole("button", { name: "Create", exact: true }).last().click();
@@ -234,7 +234,7 @@ test.describe("KV Explorer regression — CRUD flow", () => {
     await expect(page.getByText("3 entries")).toBeVisible();
 
     await page.locator("input[placeholder='Filter by key prefix...']").fill("filter/");
-    await page.locator("[aria-label='Search']").click();
+    await page.getByRole("button", { name: "Search", exact: true }).click();
 
     await expect(page.getByText("2 entries")).toBeVisible({ timeout: LOAD_TIMEOUT });
     // Scope to the table: the "Created \"other/c\"" success toast also contains
@@ -260,8 +260,8 @@ test.describe("KV Explorer regression — CRUD flow", () => {
     const detailPanel = page.getByLabel("Details");
     await detailPanel.getByRole("button", { name: "Delete" }).click();
 
-    await expect(page.getByText("Delete Entry")).toBeVisible();
-    await page.locator(".modal").getByRole("button", { name: "Delete" }).click();
+    await expect(page.getByTestId("kv-delete-confirm")).toBeVisible();
+    await page.getByTestId("kv-delete-confirm-confirm").click();
 
     await expect(page.getByText('Deleted "delete-me"')).toBeVisible({ timeout: 5_000 });
     await expect(page.getByText("0 entries")).toBeVisible();

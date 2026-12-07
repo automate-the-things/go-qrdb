@@ -407,3 +407,71 @@ func TestLocalHomes_UnregisteredTenantFails(t *testing.T) {
 		t.Fatal("HomeStore for a tenant with no barrier here must fail")
 	}
 }
+
+// getTenantOnly is a tenant lookup that cannot list tenants.
+type getTenantOnly struct{ svc *TenantService }
+
+func (g getTenantOnly) GetTenant(ctx context.Context, tenantID string) (*TenantInfo, error) {
+	return g.svc.GetTenant(ctx, tenantID)
+}
+
+// listFailingLookup is a tenant lookup whose listing fails.
+type listFailingLookup struct {
+	getTenantOnly
+	err error
+}
+
+func (l listFailingLookup) ListTenants(context.Context) ([]TenantInfo, error) { return nil, l.err }
+
+// TenantIDs lists every registered tenant's id, and a resolver whose
+// tenant service cannot list tenants (or whose listing fails) fails with an
+// error, *TenantListUnsupportedError for the former, never an empty list.
+func TestStoreResolver_TenantIDs_ListsEveryRegisteredTenant(t *testing.T) {
+	f := newHomeFixture(t)
+	f.createIsolated(t, "vault", TenantIsolationPolicyInherit)
+	f.createIsolated(t, "ledger", TenantIsolationPolicyInherit)
+	ctx := context.Background()
+
+	resolver, ok := f.resolver.(*defaultStoreResolver)
+	if !ok {
+		t.Fatalf("NewStoreResolver returned %T, want *defaultStoreResolver", f.resolver)
+	}
+	ids, err := resolver.TenantIDs(ctx)
+	if err != nil {
+		t.Fatalf("TenantIDs: %v", err)
+	}
+	infos, err := f.svc.ListTenants(ctx)
+	if err != nil {
+		t.Fatalf("ListTenants: %v", err)
+	}
+	got := make(map[string]int, len(ids))
+	for _, id := range ids {
+		got[id]++
+	}
+	if len(ids) != len(infos) {
+		t.Fatalf("TenantIDs = %v, want one id per ListTenants entry (%d)", ids, len(infos))
+	}
+	for _, info := range infos {
+		if got[info.ID] != 1 {
+			t.Fatalf("TenantIDs = %v, want %q exactly once", ids, info.ID)
+		}
+	}
+	for _, id := range []string{"vault", "ledger"} {
+		if got[id] != 1 {
+			t.Fatalf("TenantIDs = %v, missing registered tenant %q", ids, id)
+		}
+	}
+
+	unsupported := &defaultStoreResolver{tenants: getTenantOnly{svc: f.svc}}
+	ids, err = unsupported.TenantIDs(ctx)
+	var unsup *TenantListUnsupportedError
+	if !errors.As(err, &unsup) || ids != nil {
+		t.Fatalf("TenantIDs without a lister = (%v, %v), want (nil, *TenantListUnsupportedError)", ids, err)
+	}
+
+	errList := errors.New("list failed")
+	failing := &defaultStoreResolver{tenants: listFailingLookup{getTenantOnly: getTenantOnly{svc: f.svc}, err: errList}}
+	if ids, err = failing.TenantIDs(ctx); !errors.Is(err, errList) || ids != nil {
+		t.Fatalf("TenantIDs on a failing lister = (%v, %v), want (nil, the listing error)", ids, err)
+	}
+}
