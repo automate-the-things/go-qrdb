@@ -2071,6 +2071,15 @@ func (s *Server) start() error {
 		return err
 	}
 
+	// Every database's etcd listener follows the etcd setting the database
+	// applies on this node, on every path: the databases opened at boot are
+	// replayed now, and create, update through any transport, a setting
+	// adopted from another node, disable and drop reach it as they happen
+	// (go-qrdb#2015). The sealed-window listener serves no database.
+	if s.opts.dbManager != nil && !s.opts.sealedWindowListener {
+		s.opts.dbManager.SetEtcdObserver(s.applyEtcdConfig)
+	}
+
 	// Collections an interrupted create or drop left CREATING or DROPPING
 	// are finished in the background, so nobody has to re-issue them.
 	s.startCollectionSweeper()
@@ -2166,6 +2175,9 @@ func (s *Server) Stop() {
 	s.stopCredentialRotationScheduler()
 	s.stopPendingUserReaper()
 	s.stopCollectionSweeper()
+	if s.opts.dbManager != nil && !s.opts.sealedWindowListener {
+		s.opts.dbManager.SetEtcdObserver(nil)
+	}
 	s.stopAllEtcd()
 	s.stopPgSQL()
 	s.stopMySQL()
@@ -2421,7 +2433,6 @@ func (s *Server) startREST() error {
 	if len(s.opts.caBootstrapCert) > 0 {
 		restOpts = append(restOpts, rest.WithCABootstrap(s.opts.caBootstrapCert))
 	}
-	restOpts = append(restOpts, rest.WithOnEtcdUpdated(s.applyEtcdConfig))
 	if s.opts.webUI != nil {
 		restOpts = append(restOpts, rest.WithWebUI(s.opts.webUI))
 	}
