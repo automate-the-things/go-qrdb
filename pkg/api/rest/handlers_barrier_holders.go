@@ -256,6 +256,8 @@ func (s *Server) handleBarrierRekeyStart(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	var req transport.RekeyStartRequest
+	// Zero the PIN bytes the decoder made on every return (#1809).
+	defer func() { wipePIN(req.SOPin) }()
 	if !decodeHolderJSON(w, r, &req) {
 		return
 	}
@@ -275,6 +277,8 @@ func (s *Server) handleBarrierOfficerRevoke(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	var req transport.OfficerRevokeRequest
+	// Zero the PIN bytes the decoder made on every return (#1809).
+	defer func() { wipePIN(req.SOPin) }()
 	if !decodeHolderJSON(w, r, &req) {
 		return
 	}

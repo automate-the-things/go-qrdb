@@ -227,6 +227,8 @@ func (s *Server) handleBarrierShamirInitialize(w http.ResponseWriter, r *http.Re
 	}
 
 	var req transport.BarrierInitializeShamirRequest
+	// Zero the PIN bytes the decoder made on every return (#1809).
+	defer func() { wipePIN(req.SOPin); wipePIN(req.UserPin) }()
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErrorJSON(w, http.StatusBadRequest, &ReadBodyError{Err: err})
 		return
@@ -445,6 +447,8 @@ func (s *Server) handleBarrierRecoveryGenerate(w http.ResponseWriter, r *http.Re
 	}
 
 	var req transport.BarrierGenerateRecoveryKeysRequest
+	// Zero the PIN bytes the decoder made on every return (#1809).
+	defer func() { wipePIN(req.SOPin) }()
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErrorJSON(w, http.StatusBadRequest, &ReadBodyError{Err: err})
 		return

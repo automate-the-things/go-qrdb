@@ -90,6 +90,9 @@ func (s *Server) handleCeremonyInitialize(w http.ResponseWriter, r *http.Request
 		return
 	}
 	var req transport.CeremonyInitializeRequest
+	// Zero the PIN bytes the decoder made on every return, the leader
+	// forward included: Unmarshal copies them, so body is untouched (#1809).
+	defer func() { wipePIN(req.SOPin); wipePIN(req.UserPin) }()
 	if err := json.Unmarshal(body, &req); err != nil {
 		writeErrorJSON(w, http.StatusBadRequest, &ReadBodyError{Err: err})
 		return
