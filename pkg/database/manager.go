@@ -132,11 +132,15 @@ type Manager struct {
 	factory   BackendFactory
 	// objstore opens and reclaims the stores of databases with backend
 	// "objstore" (WithObjstoreOpener); nil refuses them.
-	objstore   ObjstoreOpener
-	barrierMgr *DatabaseBarrierManager
-	claimer    atomic.Pointer[claimerRef]
-	catalogRef atomic.Pointer[catalogRef]
-	reclaimer  KeyspaceReclaimer
+	objstore ObjstoreOpener
+	// defaultFactory is set when factory is the Manager's own
+	// EmbeddedBackendFactory, the only factory objstore feeds; a custom
+	// factory (WithBackendFactory) opens and reclaims objstore stores itself.
+	defaultFactory bool
+	barrierMgr     *DatabaseBarrierManager
+	claimer        atomic.Pointer[claimerRef]
+	catalogRef     atomic.Pointer[catalogRef]
+	reclaimer      KeyspaceReclaimer
 	// dropFenced runs inside a drop once no write can land in the
 	// database and before its data is reclaimed (see SetDropFencedHook).
 	dropFenced atomic.Pointer[DropFencedHook]
@@ -247,8 +251,17 @@ func NewManager(logger *slog.Logger, dataDir string, opts ...ManagerOption) *Man
 	}
 	if m.factory == nil {
 		m.factory = newEmbeddedBackendFactoryWith(m.objstore)
+		m.defaultFactory = true
 	}
 	return m
+}
+
+// opensObjstore reports whether this Manager opens and reclaims the store of
+// an objstore database itself, through its ObjstoreOpener: true when its
+// default factory is in use and cfg's backend is "objstore". A custom
+// BackendFactory opens such a store and reclaims it on drop on its own.
+func (m *Manager) opensObjstore(cfg DatabaseConfig) bool {
+	return m.defaultFactory && cfg.Backend == BackendObjstore
 }
 
 // ManagerOption configures optional Manager behavior.
@@ -471,7 +484,7 @@ func (m *Manager) create(ctx context.Context, cfg DatabaseConfig, creds seal.Cre
 	}
 	// An objstore database needs the node's opener; without one it is
 	// refused here, before the catalog or a directory is written.
-	if cfg.Backend == BackendObjstore && m.objstore == nil {
+	if m.opensObjstore(cfg) && m.objstore == nil {
 		return nil, &ObjstoreOpenerRequiredError{Name: cfg.Name}
 	}
 	// validateDataDir sees only the databases open here; the catalog holds
@@ -659,7 +672,7 @@ func (m *Manager) create(ctx context.Context, cfg DatabaseConfig, creds seal.Cre
 		return nil, undo.run(ctx, err)
 	}
 	undo.backends = append(undo.backends, backend)
-	if cfg.Backend == BackendObjstore && m.objstore != nil {
+	if m.opensObjstore(cfg) && m.objstore != nil {
 		// The store's bucket objects outlive its directory: a later
 		// failure destroys them after the backend is closed.
 		store := objstoreStoreFor(cfg, dataDir)
@@ -1346,10 +1359,11 @@ func (m *Manager) drop(ctx context.Context, key dbKey, db *Database) error {
 // destroyObjstore deletes the store of db when its backend is "objstore":
 // its bucket objects and its local state. The store must already be closed.
 // A node with no opener refuses rather than dropping the record and
-// orphaning the objects.
+// orphaning the objects. Under a custom BackendFactory the factory reclaims
+// the store (opensObjstore), so nothing is done here.
 func (m *Manager) destroyObjstore(ctx context.Context, db *Database) error {
 	cfg := db.Config()
-	if cfg.Backend != BackendObjstore {
+	if !m.opensObjstore(cfg) {
 		return nil
 	}
 	if m.objstore == nil {
