@@ -1188,6 +1188,52 @@ export interface UserClient {
     disable(id: string): Promise<void>;
 
     /**
+     * Activates a pending account (POST /users/{id}/activate). Only a
+     * pending account activates; the server refuses any other lifecycle and
+     * a pending account whose activation window has expired.
+     *
+     * @param id - User identifier.
+     * @returns The activated user.
+     */
+    activatePending(id: string): Promise<User>;
+
+    /**
+     * Puts an active account on hold (POST /users/{id}/suspend). Only an
+     * active account suspends.
+     *
+     * @param id - User identifier.
+     */
+    suspend(id: string): Promise<void>;
+
+    /**
+     * Returns a suspended account to active (POST /users/{id}/unsuspend).
+     * Only a suspended account unsuspends.
+     *
+     * @param id - User identifier.
+     */
+    unsuspend(id: string): Promise<void>;
+
+    /**
+     * Looks a user up by username (GET /users/by-username/{username}).
+     *
+     * @param username - The username to look up.
+     * @param tenantId - Tenant to look in; omitted means the caller's tenant.
+     *   Another tenant needs users:read:cross.
+     * @returns The user entity.
+     */
+    getUserByUsername(username: string, tenantId?: string): Promise<User>;
+
+    /**
+     * Looks a user up by email login key (POST /users/lookup).
+     *
+     * @param email - The email address to look up.
+     * @param tenantId - Tenant to look in; omitted means the caller's tenant.
+     *   Another tenant needs users:read:cross.
+     * @returns The user entity.
+     */
+    getUserByEmail(email: string, tenantId?: string): Promise<User>;
+
+    /**
      * Resolves a user by an mTLS certificate's SPKI thumbprint via the
      * secondary index (the mTLS-auth hot path).
      *

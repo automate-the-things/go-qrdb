@@ -1240,6 +1240,21 @@ export class WailsClient implements Client {
             disable: async (id: string): Promise<void> => {
                 await b.Disable(id);
             },
+            activatePending: async (id: string): Promise<User> => {
+                return b.ActivatePending(id) as Promise<User>;
+            },
+            suspend: async (id: string): Promise<void> => {
+                await b.Suspend(id);
+            },
+            unsuspend: async (id: string): Promise<void> => {
+                await b.Unsuspend(id);
+            },
+            getUserByUsername: async (username: string, tenantId?: string): Promise<User> => {
+                return b.GetByUsername(tenantId ?? '', username) as Promise<User>;
+            },
+            getUserByEmail: async (email: string, tenantId?: string): Promise<User> => {
+                return b.GetByEmail(tenantId ?? '', email) as Promise<User>;
+            },
             getUserByCertThumbprint: async (thumbprint: string): Promise<User> => {
                 return b.GetByCertThumbprint(thumbprint) as Promise<User>;
             },
