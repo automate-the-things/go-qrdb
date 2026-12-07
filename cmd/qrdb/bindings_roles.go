@@ -174,3 +174,33 @@ func (b *RoleBinding) ListPermissions() (*transport.ListPermissionsResponse, err
 	b.logger.Debug("ListPermissions completed")
 	return resp, nil
 }
+
+// ListOwnPermissions returns the authenticated caller's own effective
+// permissions, wildcards expanded, each with its tenancy scope. The
+// identity is the connection's; any authenticated caller may read its own
+// grants, so no permission beyond authentication is needed.
+func (b *RoleBinding) ListOwnPermissions() ([]transport.PermissionInfo, error) {
+	b.logger.Debug("ListOwnPermissions called")
+	cl, err := b.conn.loadClient()
+	if err != nil {
+		b.logger.Error("ListOwnPermissions failed", "error", err)
+		return nil, err
+	}
+	rc := cl.RBAC()
+	if rc == nil {
+		err := &RBACClientUnavailableError{}
+		b.logger.Error("ListOwnPermissions failed", "error", err)
+		return nil, err
+	}
+	perms, err := rc.ListOwnPermissions(context.Background())
+	if err != nil {
+		b.logger.Error("ListOwnPermissions failed", "error", err)
+		return nil, err
+	}
+	if perms == nil {
+		// An empty list, never null, so the desktop page renders its empty state.
+		perms = []transport.PermissionInfo{}
+	}
+	b.logger.Debug("ListOwnPermissions completed", "count", len(perms))
+	return perms, nil
+}

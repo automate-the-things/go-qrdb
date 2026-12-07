@@ -163,6 +163,9 @@
 {#if isExpanded}
   <div class={collapsed ? "mt-1 flex flex-col gap-0.5" : "mt-1 mb-2 flex flex-col gap-3 pl-2"}>
     {#if isConnected || isSealed}
+      {#if isConnected && !groups.some((g) => g.id === "home")}
+        {@render data()}
+      {/if}
       {#each groups as group, gi (group.id)}
         <div role="group" aria-label={group.title} class="flex flex-col gap-0.5">
           {#if !collapsed}
@@ -188,9 +191,6 @@
           {@render data()}
         {/if}
       {/each}
-      {#if groups.length === 0 && isConnected}
-        {@render data()}
-      {/if}
     {/if}
 
     {#if isConnected}
