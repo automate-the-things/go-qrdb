@@ -23,10 +23,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -43,6 +45,19 @@ const (
 	bootPowerLossRootEnvVar   = "QRDB_NODE_BOOT_POWERLOSS_ROOT"
 	bootPowerLossModeEnvVar   = "QRDB_NODE_BOOT_POWERLOSS_MODE"
 	bootPowerLossAddrEnvVar   = "QRDB_NODE_BOOT_POWERLOSS_ADDR"
+
+	// The reboot helper (TestHelperProcess_NodeBootstrapPowerLossReboot)
+	// reads the data directory, the cut, and what the cut run reported.
+	bootPowerLossRebootEnvVar = "QRDB_NODE_BOOT_POWERLOSS_REBOOT"
+	bootPowerLossDataEnvVar   = "QRDB_NODE_BOOT_POWERLOSS_DATA"
+	bootPowerLossCutEnvVar    = "QRDB_NODE_BOOT_POWERLOSS_CUT"
+	bootPowerLossBootedEnvVar = "QRDB_NODE_BOOT_POWERLOSS_BOOTED"
+	bootPowerLossAckedEnvVar  = "QRDB_NODE_BOOT_POWERLOSS_ACKED"
+
+	// bootPowerLossChildDeadline bounds each helper process: a boot and
+	// three Puts, or a reboot and three Gets, take about a second, so a
+	// helper still running after it is stuck and fails its cut.
+	bootPowerLossChildDeadline = 90 * time.Second
 
 	// bootPowerLossBooted is printed once the node constructor returned,
 	// bootPowerLossAcked after each acknowledged Put, and bootPowerLossSyncs
@@ -132,24 +147,39 @@ func TestHelperProcess_NodeBootstrapPowerLoss(t *testing.T) {
 // helper always ends by SIGKILL; any other end fails the test.
 func runBootPowerLossChild(t *testing.T, root, image, mode, addr string, cut int) string {
 	t.Helper()
-	// #nosec G204,G702 -- re-exec of this test binary: argv[0] is os.Args[0], the path `go test` invoked, and every other argument is a compile-time literal. No shell is involved and nothing from outside the process reaches this argv.
-	cmd := exec.Command(os.Args[0], "-test.run=^TestHelperProcess_NodeBootstrapPowerLoss$", "-test.v")
-	cmd.Env = append(os.Environ(),
-		bootPowerLossHelperEnvVar+"=1",
-		bootPowerLossRootEnvVar+"="+root,
-		bootPowerLossModeEnvVar+"="+mode,
-		bootPowerLossAddrEnvVar+"="+addr,
-	)
-	cmd.Env = append(cmd.Env, powerloss.Env(image, cut)...)
-	out, err := cmd.CombinedOutput()
+	env := []string{
+		bootPowerLossHelperEnvVar + "=1",
+		bootPowerLossRootEnvVar + "=" + root,
+		bootPowerLossModeEnvVar + "=" + mode,
+		bootPowerLossAddrEnvVar + "=" + addr,
+	}
+	env = append(env, powerloss.Env(image, cut)...)
+	out, err, timedOut := runBootPowerLossHelper("^TestHelperProcess_NodeBootstrapPowerLoss$", env)
+	if timedOut {
+		t.Fatalf("cut %d: helper still running after %s:\n%s", cut, bootPowerLossChildDeadline, out)
+	}
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
 		if ws, ok := exitErr.Sys().(syscall.WaitStatus); ok && ws.Signaled() && ws.Signal() == syscall.SIGKILL {
-			return string(out)
+			return out
 		}
 	}
 	t.Fatalf("cut %d: helper did not end by SIGKILL: %v\n%s", cut, err, out)
 	return ""
+}
+
+// runBootPowerLossHelper re-execs this test binary to run the helper test
+// matching run with env added, killing it at bootPowerLossChildDeadline. It
+// returns the helper's output, its exit error, and whether the deadline
+// killed it.
+func runBootPowerLossHelper(run string, env []string) (string, error, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), bootPowerLossChildDeadline)
+	defer cancel()
+	// #nosec G204,G702 -- re-exec of this test binary: argv[0] is os.Args[0], the path `go test` invoked, and every other argument is a compile-time literal. No shell is involved and nothing from outside the process reaches this argv.
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run="+run, "-test.v")
+	cmd.Env = append(os.Environ(), env...)
+	out, err := cmd.CombinedOutput()
+	return string(out), err, ctx.Err() != nil
 }
 
 // bootPowerLossSyncCount returns the boundaries an uncut helper run crossed.
@@ -198,30 +228,99 @@ func TestNodeBootstrap_PowerLoss_KeepsStoresAndRunMode(t *testing.T) {
 			}
 			total := bootPowerLossSyncCount(t, mode, addr)
 			t.Logf("boot and %d Puts cross %d sync boundaries", bootPowerLossKeys, total)
+			// Every cut is its own pair of processes on its own directories
+			// (and, in raft mode, its own address), so the cuts run side by
+			// side, at most bootPowerLossWorkers at once.
+			slots := make(chan struct{}, bootPowerLossWorkers())
 			// The last run (cut 0) has no cut: the power is lost right after
 			// the last acknowledged Put, past every boundary the run crossed.
 			for i := 1; i <= total+1; i++ {
 				cut := i % (total + 1)
-				root, image := t.TempDir(), t.TempDir()
-				out := runBootPowerLossChild(t, root, image, mode, addr, cut)
-				powerloss.Restore(t, root, image)
-				requireBootPowerLossState(t, filepath.Join(root, "data"), mode, addr, cut, out)
+				t.Run("cut"+strconv.Itoa(cut), func(t *testing.T) {
+					t.Parallel()
+					slots <- struct{}{}
+					defer func() { <-slots }()
+					cutAddr := addr
+					if mode == capabilities.ModeRaft {
+						ports, err := qrdbdharness.ReserveUDPPorts(1)
+						require.NoError(t, err)
+						cutAddr = "127.0.0.1:" + strconv.Itoa(ports[0])
+					}
+					root, image := t.TempDir(), t.TempDir()
+					out := runBootPowerLossChild(t, root, image, mode, cutAddr, cut)
+					powerloss.Restore(t, root, image)
+					booted, acked := bootPowerLossOutcome(out)
+					runBootPowerLossReboot(t, filepath.Join(root, "data"), mode, cutAddr, cut, booted, acked)
+				})
 			}
 		})
 	}
 }
 
-// requireBootPowerLossState reboots the node on the restored dataDir and
-// checks what the helper's output out says it acknowledged before the cut.
-func requireBootPowerLossState(t *testing.T, dataDir, mode, addr string, cut int, out string) {
-	t.Helper()
-	booted := strings.Contains(out, bootPowerLossBooted)
+// bootPowerLossWorkers is how many cuts run at once: half the processors,
+// at least two and at most thirty-two, each cut being two node processes in
+// turn.
+func bootPowerLossWorkers() int {
+	return min(max(runtime.GOMAXPROCS(0)/2, 2), 32)
+}
+
+// bootPowerLossOutcome reads a cut run's output: whether its boot returned,
+// and how many Puts it saw acknowledged.
+func bootPowerLossOutcome(out string) (bool, int) {
 	acked := 0
 	for _, line := range strings.Split(out, "\n") {
 		if strings.HasPrefix(line, bootPowerLossAcked) {
 			acked++
 		}
 	}
+	return strings.Contains(out, bootPowerLossBooted), acked
+}
+
+// runBootPowerLossReboot runs requireBootPowerLossState in a helper process
+// (TestHelperProcess_NodeBootstrapPowerLossReboot) and fails the cut unless
+// that helper passed.
+func runBootPowerLossReboot(t *testing.T, dataDir, mode, addr string, cut int, booted bool, acked int) {
+	t.Helper()
+	out, err, timedOut := runBootPowerLossHelper("^TestHelperProcess_NodeBootstrapPowerLossReboot$", []string{
+		bootPowerLossRebootEnvVar + "=1",
+		bootPowerLossDataEnvVar + "=" + dataDir,
+		bootPowerLossModeEnvVar + "=" + mode,
+		bootPowerLossAddrEnvVar + "=" + addr,
+		bootPowerLossCutEnvVar + "=" + strconv.Itoa(cut),
+		bootPowerLossBootedEnvVar + "=" + strconv.FormatBool(booted),
+		bootPowerLossAckedEnvVar + "=" + strconv.Itoa(acked),
+	})
+	if timedOut {
+		t.Fatalf("cut %d: reboot still running after %s:\n%s", cut, bootPowerLossChildDeadline, out)
+	}
+	if err != nil || !strings.Contains(out, "--- PASS: TestHelperProcess_NodeBootstrapPowerLossReboot") {
+		t.Fatalf("cut %d: reboot after the power loss: %v\n%s", cut, err, out)
+	}
+}
+
+// TestHelperProcess_NodeBootstrapPowerLossReboot is re-exec'd by
+// TestNodeBootstrap_PowerLoss_KeepsStoresAndRunMode once a cut's durable
+// image is restored: it reboots the node there and checks what the cut run
+// acknowledged (requireBootPowerLossState).
+func TestHelperProcess_NodeBootstrapPowerLossReboot(t *testing.T) {
+	if os.Getenv(bootPowerLossRebootEnvVar) != "1" {
+		t.Skip("helper process; only runs when re-exec'd by TestNodeBootstrap_PowerLoss_KeepsStoresAndRunMode")
+	}
+	cut, err := strconv.Atoi(os.Getenv(bootPowerLossCutEnvVar))
+	require.NoError(t, err)
+	booted, err := strconv.ParseBool(os.Getenv(bootPowerLossBootedEnvVar))
+	require.NoError(t, err)
+	acked, err := strconv.Atoi(os.Getenv(bootPowerLossAckedEnvVar))
+	require.NoError(t, err)
+	requireBootPowerLossState(t, os.Getenv(bootPowerLossDataEnvVar), os.Getenv(bootPowerLossModeEnvVar),
+		os.Getenv(bootPowerLossAddrEnvVar), cut, booted, acked)
+}
+
+// requireBootPowerLossState reboots the node on the restored dataDir and
+// checks it against the cut run: booted is whether its boot returned, and
+// acked how many Puts it saw acknowledged before the cut.
+func requireBootPowerLossState(t *testing.T, dataDir, mode, addr string, cut int, booted bool, acked int) {
+	t.Helper()
 	data, err := os.ReadFile(filepath.Join(dataDir, ".qrdb-run-mode")) // #nosec G304 -- the test's own directory
 	switch {
 	case errors.Is(err, os.ErrNotExist):
