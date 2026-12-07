@@ -105,6 +105,32 @@ test.describe("Admin - Tenant delegation policies", () => {
     });
   });
 
+  test.describe("own tenant with a policy", () => {
+    test.use({
+      mockState: {
+        ...baseState,
+        delegationPolicies: [{ tenantID: "default", principal: "svc-own", scope: ["kv:get"], ttl: "1h0m0s" }],
+      },
+    });
+
+    test("losing the proof before a delete sends nothing and removes the controls", async ({ page }) => {
+      await openTenantList(page);
+      await openDefaultTenant(page, true);
+      await expect(page.locator("[data-own-tenant]")).toHaveAttribute("data-own-tenant", "proven", { timeout: LOAD_TIMEOUT });
+      const row = page.getByTestId("delegation-policies-table").locator("tbody tr").filter({ hasText: "svc-own" });
+      await row.getByTestId("delete-delegation-policy-btn").click();
+
+      await injectError(page, "TenantBinding.ListTrustAnchors", "permission denied");
+      await page.locator("dialog").getByRole("button", { name: "Delete", exact: true }).click();
+
+      await expect(page.locator("[data-own-tenant]")).toHaveAttribute("data-own-tenant", "unproven", { timeout: LOAD_TIMEOUT });
+      await expect(page.getByTestId("delete-delegation-policy-btn")).toHaveCount(0);
+      await expect(row).toBeVisible();
+      expect((await storedPolicies(page)).map((p) => p.principal)).toEqual(["svc-own"]);
+      await clearError(page, "TenantBinding.ListTrustAnchors");
+    });
+  });
+
   test.describe("foreign rows", () => {
     test.use({
       mockState: {
