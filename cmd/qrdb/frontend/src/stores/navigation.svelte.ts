@@ -47,6 +47,7 @@ export type AdminView =
     | 'credentials'
     | 'audit-log'
     | 'metrics'
+    | 'embeddings'
     | 'daemon'
     | 'settings';
 
@@ -105,6 +106,7 @@ export const ADMIN_VIEW_LABELS: Readonly<Record<AdminView, string>> = {
     'credentials': 'Credentials',
     'audit-log': 'Audit Log',
     'metrics': 'Metrics',
+    'embeddings': 'Embeddings',
     'daemon': 'Daemon',
     'settings': 'Settings',
 } as const;
@@ -119,10 +121,10 @@ export const DB_TOOL_LABELS: Readonly<Record<DbTool, string>> = {
     'watch': 'Watch',
     'leases': 'Leases',
     'locks': 'Locks',
-    'timeseries': 'Time Series',
+    'timeseries': 'Time series',
     'vector': 'Vectors',
-    'vlog': 'Verifiable Logs',
-    'sql': 'SQL Browser',
+    'vlog': 'Verifiable logs',
+    'sql': 'SQL browser',
     'db-settings': 'Settings',
 } as const;
 

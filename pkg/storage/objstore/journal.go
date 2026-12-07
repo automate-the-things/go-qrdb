@@ -323,6 +323,17 @@ func (e *Engine) settlePendingJournal() error {
 	return e.resolvePendingJournal()
 }
 
+// SettlePending implements storage.PendingSettler: it applies the commit a
+// failed batch left pending in the journal, if any, so a caller that reads
+// guards next reads the state its own write will land on. Lock order is
+// journalMu then writeMu, as for every write.
+func (e *Engine) SettlePending() error {
+	if e.closed.Load() {
+		return &storage.ClosedError{}
+	}
+	return e.settlePendingJournal()
+}
+
 // enterWrite takes writeMu shared for a Set or Delete with no commit
 // pending, resolving a pending one first. journalPending changes only under
 // writeMu held exclusive, so the check made here holds until the caller's

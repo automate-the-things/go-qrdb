@@ -1083,6 +1083,78 @@ export interface NamespaceInfo {
     readonly updatedAt: number;
 }
 
+// ---------------------------------------------------------------------------
+// Embedding (node-wide; POST /v1/embeddings, POST /v1/embeddings/batch,
+// GET /v1/embedding/models)
+// ---------------------------------------------------------------------------
+
+/** Request to embed one or more texts in a single provider call. */
+export interface EmbedRequest {
+    /** Texts to embed; at least one. */
+    readonly texts: readonly string[];
+    /** Model to use; empty selects the provider's default model. */
+    readonly model?: string;
+    /** Provider to use; empty selects the configured default provider. */
+    readonly provider?: string;
+}
+
+/** Token usage the provider reported for a request. */
+export interface EmbeddingUsage {
+    /** Tokens in the input texts. */
+    readonly promptTokens: number;
+    /** Total tokens the request consumed. */
+    readonly totalTokens: number;
+}
+
+/** Result of an embed call. `embeddings[i]` is the vector of `texts[i]`. */
+export interface EmbedResponse {
+    /** One float vector per input text, in input order. */
+    readonly embeddings: number[][];
+    /** The model that produced the vectors. */
+    readonly model: string;
+    /** True when every vector was served from the node's embedding cache. */
+    readonly cached: boolean;
+    /** Token usage, when the provider reports it. */
+    readonly usage?: EmbeddingUsage;
+}
+
+/** Request to embed many texts, split into provider-sized batches. */
+export interface BatchEmbedRequest {
+    /** Texts to embed; at least one. */
+    readonly texts: readonly string[];
+    /** Model to use for every batch. */
+    readonly model?: string;
+    /** Provider to use; empty selects the configured default provider. */
+    readonly provider?: string;
+    /** Texts per provider call; zero or absent lets the server choose. */
+    readonly batchSize?: number;
+}
+
+/** Result of a batch embed call. `embeddings[i]` is the vector of `texts[i]`. */
+export interface BatchEmbedResponse {
+    /** One float vector per input text, in input order. */
+    readonly embeddings: number[][];
+    /** The model that produced the vectors. */
+    readonly model: string;
+    /** Token usage summed across every provider call. */
+    readonly usage?: EmbeddingUsage;
+}
+
+/** A model an embedding provider offers. */
+export interface EmbeddingModelInfo {
+    /** Model identifier. */
+    readonly name: string;
+    /** Output dimensions; absent when the provider does not report it. */
+    readonly dimensions?: number;
+    /** Input token limit; absent when the provider does not report it. */
+    readonly maxTokens?: number;
+}
+
+/** The models one provider offers. */
+export interface ListEmbeddingModelsResponse {
+    readonly models: readonly EmbeddingModelInfo[];
+}
+
 /** A single vector with its metadata. */
 export interface VectorData {
     /** Unique vector identifier. */
@@ -2272,6 +2344,38 @@ export interface RekeyStartRequest {
 }
 
 /**
+ * Generates the system barrier's recovery key and splits it to every
+ * enrolled recovery-domain holder (POST /v1/barrier/recovery/generate).
+ */
+export interface RecoveryKeysGenerateRequest {
+    /** Shares needed to recover (M); the share count is the holder count. */
+    readonly threshold: number;
+    /** Factor policy of the recovery shares; the server default when omitted. */
+    readonly policy?: FactorPolicy;
+    /** Security Officer PIN. */
+    readonly soPin?: string;
+}
+
+/**
+ * The share-free result of a recovery-key generation: each share is sealed
+ * to its holder, who claims it from the CLI or the desktop app.
+ */
+export interface RecoveryKeysInfo {
+    /** Shares needed to recover (M). */
+    readonly threshold: number;
+    /** Shares the key was split into (N). */
+    readonly total: number;
+    /** Shares distributed to holders. */
+    readonly shareCount: number;
+}
+
+/** Whether the system barrier has a recovery key (GET /v1/barrier/recovery/status). */
+export interface RecoveryKeyStatus {
+    /** True once a recovery key has been generated and not deleted. */
+    readonly hasKeys: boolean;
+}
+
+/**
  * Request to revoke a holder: a rekey round that leaves the holder out of the
  * new share set.
  */
@@ -2670,8 +2774,7 @@ export interface DatabaseProtocolConfig {
  * `EtcdProtocolConfig`. */
 /** Wire protocols a database serves, as set at create. Unlike
  * {@link DatabaseProtocolConfig} (what `updateProtocol` changes), it can
- * also enable the etcd v3 listener, which is fixed for the database's
- * lifetime. */
+ * also enable the etcd v3 listener, which `updateEtcd` changes later. */
 export interface DatabaseCreateProtocolConfig extends DatabaseProtocolConfig {
     /** etcd v3 wire protocol listener; absent means off. */
     readonly etcd?: DatabaseEtcdProtocolInfo;
@@ -3264,6 +3367,12 @@ export interface TenantQuotas {
      * default. Wire name: `max_dedicated_wal_groups`.
      */
     readonly maxDedicatedWalGroups: number;
+    /**
+     * Maximum number of SQLite databases the tenant may hold in the
+     * sqlite-vfs page store (a soft bound). `0` or `-1` = unlimited.
+     * Wire name: `max_sqlite_databases`.
+     */
+    readonly maxSqliteDatabases?: number;
     /** Maximum number of collections across all databases. */
     readonly maxCollections: number;
     /** Maximum total KV entries. */
@@ -3318,6 +3427,12 @@ export interface TenantEntitlements {
      * `max_dedicated_wal_groups` quota. Wire name: `allow_dedicated_wal`.
      */
     readonly allowDedicatedWal?: boolean;
+    /**
+     * Whether the tenant may create SQLite databases in the sqlite-vfs page
+     * store (the sqlite-vfs entitlement; fail-closed). Wire name:
+     * `allow_sqlite_vfs`.
+     */
+    readonly allowSqliteVfs?: boolean;
     /**
      * Dedicated-barrier sealing strategies the isolated tenant may select
      * (none/passphrase/shamir or an xkms hardware strategy id). Empty permits
@@ -3513,12 +3628,92 @@ export interface UpdateTenantRequest {
     readonly description?: string;
     /** Replaces the whole metadata map when present; `{}` clears it. */
     readonly metadata?: Readonly<Record<string, string>>;
+    /**
+     * Moves the tenant to this status when present, along the allowed
+     * transitions (active ↔ suspended, active/suspended → disabled,
+     * disabled → active). Needs `tenants:set_status`.
+     */
+    readonly status?: TenantStatus;
 }
 
 /** Response from updating a tenant. */
 export interface UpdateTenantResponse {
     /** The updated tenant. */
     readonly tenant: TenantInfo;
+}
+
+/**
+ * One retired tenant id (GET /v1/tenants/deleted/list): a deleted tenant's id
+ * can never be used again. A record whose body could not be decoded still
+ * appears with only its id.
+ */
+export interface DeletedTenant {
+    /** The retired tenant id. */
+    readonly id: string;
+    /** The deleted tenant's display name. */
+    readonly name?: string;
+    /** The isolation the deleted tenant used. */
+    readonly isolationType?: TenantIsolationType;
+    /** The volume pool the deleted tenant was placed on; absent for prefix isolation. */
+    readonly volumePool?: string;
+    /** ISO 8601 creation time of the deleted tenant, when recorded. */
+    readonly createdAt?: string;
+    /** ISO 8601 time the id was retired; the zero time when the record could not be read. */
+    readonly deletedAt: string;
+}
+
+/** Request for one page of retired tenant ids. */
+export interface ListDeletedTenantsRequest {
+    /** Records per page; 0 or absent uses the server default. */
+    readonly pageSize?: number;
+    /** The previous page's nextPageToken; absent for the first page. */
+    readonly pageToken?: string;
+}
+
+/** One page of retired tenant ids, in ascending id order. */
+export interface ListDeletedTenantsResponse {
+    /** This page's retired tenant records. */
+    readonly tombstones: DeletedTenant[];
+    /** Resumes the listing; absent on the last page. */
+    readonly nextPageToken?: string;
+}
+
+/** A directory a reconcile pass removed, or left in place with a reason. */
+export interface TenantResiduePath {
+    /** The retired tenant id the path belonged to. */
+    readonly tenantId: string;
+    /** The directory; absent when the whole id was skipped. */
+    readonly path?: string;
+    /** Why the path was skipped; absent for a reclaimed path. */
+    readonly reason?: string;
+}
+
+/** A retired tenant id a reconcile pass could not fully reclaim. */
+export interface TenantResidueFailure {
+    /** The retired tenant id. */
+    readonly tenantId: string;
+    /** The step that failed ("remove", "close-runtime", ...). */
+    readonly op: string;
+    /** The path the step was about, when it was about one. */
+    readonly path?: string;
+    /** The node's failure message. */
+    readonly error: string;
+}
+
+/**
+ * The report of one reconcile pass (POST /v1/tenants/deleted/reconcile) on
+ * the node the client is connected to. A pass that failed for some ids still
+ * answers with its report; `failed` names them.
+ */
+export interface ReconcileDeletedTenantsResponse {
+    /** The number of retired ids examined. */
+    readonly inspected: number;
+    /** Directories removed from the node. */
+    readonly reclaimed?: TenantResiduePath[];
+    /** What was left in place, with the reason. */
+    readonly skipped?: TenantResiduePath[];
+    /** Retired ids the pass could not fully reclaim. */
+    readonly failed?: TenantResidueFailure[];
 }
 
 /** Response from creating a tenant. */

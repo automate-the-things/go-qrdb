@@ -287,7 +287,14 @@ func scanPrefix(r storage.Reader, prefix []byte, fn func(k, v []byte) error) err
 		UpperBound: prefixEnd(prefix),
 	})
 	for ok := it.SeekToFirst(); ok && it.Valid(); ok = it.Next() {
-		if err := fn(it.Key(), it.Value()); err != nil {
+		// A seal landing between Valid and the copy leaves Key and Value
+		// nil with the seal on Error: report it before fn slices the key.
+		k, v := it.Key(), it.Value()
+		if err := it.Error(); err != nil {
+			_ = it.Close()
+			return &TableReadError{Err: err}
+		}
+		if err := fn(k, v); err != nil {
 			_ = it.Close()
 			return err
 		}

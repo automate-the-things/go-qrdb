@@ -119,7 +119,7 @@ test.describe("Issue 1: Horizontal tab bar — every engine is exposed", () => {
     const tabList = page.locator("main [role='tablist']");
     await expect(tabList).toBeVisible({ timeout: LOAD_TIMEOUT });
 
-    for (const label of ["Data", "Collections", "Batch", "Time Series", "Vectors", "Settings"]) {
+    for (const label of ["Data", "Collections", "Batch", "Time series", "Vectors", "Settings"]) {
       await expect(tabList.getByText(label, { exact: true })).toBeVisible();
     }
   });
@@ -143,11 +143,11 @@ test.describe("Issue 2: Database Settings tab — KV database", () => {
     await page.locator("main [role='tablist']").getByText("Settings", { exact: true }).click();
 
     // Database Info card must be visible
-    const infoCard = page.locator(".card", { hasText: "Database Info" });
+    const infoCard = page.getByTestId("db-info");
     await expect(infoCard).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     // Database name inside the card (font-mono paragraph)
-    await expect(infoCard.locator("p.font-mono", { hasText: "test-kv" })).toBeVisible();
+    await expect(infoCard.getByTestId("db-info-name")).toHaveText("test-kv");
 
     // Backend
     await expect(infoCard.getByText("pebble")).toBeVisible();
@@ -163,16 +163,13 @@ test.describe("Issue 2: Database Settings tab — KV database", () => {
     await page.locator("main [role='tablist']").getByText("Settings", { exact: true }).click();
 
     // Find the SQL Wire Protocols card and check toggles
-    const sqlCard = page.locator(".card", { hasText: "SQL Wire Protocols" }).first();
+    const sqlCard = page.getByTestId("db-protocols");
     await expect(sqlCard).toBeVisible({ timeout: LOAD_TIMEOUT });
 
-    // MySQL and PostgreSQL labels (exact match on the font-medium span)
-    await expect(sqlCard.locator("span.font-medium", { hasText: "MySQL" })).toBeVisible();
-    await expect(sqlCard.locator("span.font-medium", { hasText: "PostgreSQL" })).toBeVisible();
-
-    // Both toggle inputs are present
-    const toggles = sqlCard.locator("input[type='checkbox']");
-    expect(await toggles.count()).toBe(2);
+    // One switch per SQL wire protocol
+    await expect(sqlCard.getByRole("switch", { name: "MySQL" })).toBeVisible();
+    await expect(sqlCard.getByRole("switch", { name: "PostgreSQL" })).toBeVisible();
+    await expect(sqlCard.getByRole("switch")).toHaveCount(2);
   });
 
   test("SQL Browser tab appears immediately after enabling a protocol (no reload)", async ({
@@ -186,25 +183,20 @@ test.describe("Issue 2: Database Settings tab — KV database", () => {
 
     const tabList = page.locator("main [role='tablist']");
     // Regression guard: with no SQL protocol enabled the tab must be absent...
-    await expect(tabList.getByText("SQL Browser")).toHaveCount(0);
+    await expect(tabList.getByText("SQL browser")).toHaveCount(0);
 
     // ...enable MySQL in Settings...
     await tabList.getByText("Settings", { exact: true }).click();
-    const sqlCard = page.locator(".card", { hasText: "SQL Wire Protocols" }).first();
+    const sqlCard = page.getByTestId("db-protocols");
     await expect(sqlCard).toBeVisible({ timeout: LOAD_TIMEOUT });
-    await sqlCard
-      .locator("label")
-      .filter({ hasText: "MySQL" })
-      .locator("input[type='checkbox']")
-      .first()
-      .check();
+    await sqlCard.getByRole("switch", { name: "MySQL" }).click();
     await expect(page.getByText(/MySQL enabled/i).first()).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     // ...and the SQL Browser tab must appear WITHOUT any reload or
     // re-navigation. Before the databaseStore.updateDatabase propagation fix,
     // the workspace derived the tab from a stale database snapshot and the
     // tab only appeared after a full database-list reload.
-    await expect(tabList.getByText("SQL Browser")).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(tabList.getByText("SQL browser")).toBeVisible({ timeout: LOAD_TIMEOUT });
   });
 });
 
@@ -221,9 +213,9 @@ test.describe("Issue 2: Database Settings tab — TimeSeries database", () => {
     await page.locator("main [role='tablist']").getByText("Settings", { exact: true }).click();
 
     // Database Info card must be visible
-    const infoCard = page.locator(".card", { hasText: "Database Info" });
+    const infoCard = page.getByTestId("db-info");
     await expect(infoCard).toBeVisible({ timeout: LOAD_TIMEOUT });
-    await expect(infoCard.locator("p.font-mono", { hasText: "test-ts" })).toBeVisible();
+    await expect(infoCard.getByTestId("db-info-name")).toHaveText("test-ts");
   });
 });
 
@@ -247,7 +239,7 @@ test.describe("Issue 3: IndexManager query/scan dropdowns", () => {
 
     // Wait for IndexManager to render the table heading
     await expect(
-      page.getByRole("heading", { name: "Secondary Indexes" }),
+      page.getByRole("table", { name: "Secondary indexes" }),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     // Both query and scan panels must use <select> with the "Select an index" placeholder.
@@ -269,17 +261,17 @@ test.describe("Issue 3: IndexManager query/scan dropdowns", () => {
 
     await page.locator("main [role='tablist']").getByText("Indexes", { exact: true }).click();
     await expect(
-      page.getByRole("heading", { name: "Secondary Indexes" }),
+      page.getByRole("table", { name: "Secondary indexes" }),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     // Query panel select must have the disabled placeholder
-    const queryCard = page.locator(".card", { hasText: "Query" }).first();
+    const queryCard = page.getByTestId("index-query");
     const querySelect = queryCard.locator("select");
     await expect(querySelect).toBeVisible({ timeout: LOAD_TIMEOUT });
     await expect(querySelect.locator("option[disabled]")).toHaveText("Select an index");
 
     // Scan panel select must have the disabled placeholder
-    const scanCard = page.locator(".card", { hasText: "Scan Range" });
+    const scanCard = page.getByTestId("index-scan");
     const scanSelect = scanCard.locator("select");
     await expect(scanSelect).toBeVisible({ timeout: LOAD_TIMEOUT });
     await expect(scanSelect.locator("option[disabled]")).toHaveText("Select an index");
@@ -294,28 +286,29 @@ test.describe("Issue 3: IndexManager query/scan dropdowns", () => {
 
     await page.locator("main [role='tablist']").getByText("Indexes", { exact: true }).click();
     await expect(
-      page.getByRole("heading", { name: "Secondary Indexes" }),
+      page.getByRole("table", { name: "Secondary indexes" }),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     // Create an index via the Create Index button (opens the FormModal)
-    await page.getByRole("button", { name: "Create Index" }).click();
-    await page.locator("input[placeholder='e.g. idx-email']").fill("idx-dropdown-test");
-    await page.locator("input[placeholder='e.g. email']").fill("email");
-    await page.locator(".modal").getByRole("button", { name: "Create" }).click();
+    await page.getByRole("button", { name: "Create index" }).first().click();
+    const sheet = page.getByTestId("create-index-sheet");
+    await sheet.getByLabel("Index name").fill("idx-dropdown-test");
+    await sheet.getByLabel("Field name").fill("email");
+    await sheet.getByRole("button", { name: "Create", exact: true }).click();
     await expect(
       page.getByText(/Index "idx-dropdown-test" created/),
     ).toBeVisible({ timeout: 5_000 });
 
     // After creation the index list reloads. The query panel select should include
     // the new index as an option (matched by text content, not value attribute).
-    const queryCard = page.locator(".card", { hasText: "Query" }).first();
+    const queryCard = page.getByTestId("index-query");
     const querySelect = queryCard.locator("select");
     await expect(
       querySelect.locator("option", { hasText: "idx-dropdown-test" }),
     ).toBeAttached({ timeout: 5_000 });
 
     // Same for scan panel
-    const scanCard = page.locator(".card", { hasText: "Scan Range" });
+    const scanCard = page.getByTestId("index-scan");
     const scanSelect = scanCard.locator("select");
     await expect(
       scanSelect.locator("option", { hasText: "idx-dropdown-test" }),
