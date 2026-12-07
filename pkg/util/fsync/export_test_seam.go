@@ -38,3 +38,11 @@ func SetForTest(fn func(string) error) func() {
 	syncDirFn = fn
 	return func() { syncDirFn = prev }
 }
+
+// SetRemoveForTest replaces the single-entry removal RemoveAll uses
+// (os.Remove) with fn and returns a function that restores it.
+func SetRemoveForTest(fn func(string) error) (restore func()) {
+	prev := removeFn
+	removeFn = fn
+	return func() { removeFn = prev }
+}

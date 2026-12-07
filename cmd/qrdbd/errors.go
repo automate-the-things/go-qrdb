@@ -62,6 +62,29 @@ type MissingFlagError = cluster.MissingFlagError
 // discovery. Aliased from pkg/cluster.
 type NoPeersError = cluster.NoPeersError
 
+// StandaloneRaftBackendError is returned when mode "standalone" is
+// combined with a storage.backend or any databases[] entry whose backend
+// is "raft" — the replicated data plane structurally requires the
+// consensus layer. Database names the databases[] entry; empty means
+// storage.backend.
+type StandaloneRaftBackendError struct {
+	Database string
+}
+
+// Error returns a human-readable description.
+func (e *StandaloneRaftBackendError) Error() string {
+	if e.Database != "" {
+		return "cli: database " + strconv.Quote(e.Database) + " backend \"raft\" requires mode: raft (standalone serves node-local backends only)"
+	}
+	return "cli: database backend \"raft\" requires mode: raft (standalone serves node-local backends only)"
+}
+
+// StoreBackendMismatchError is returned by `qrdbd start` in standalone
+// mode when the data directory holds a node store of a backend other than
+// storage.backend; the process exits non-zero and the store is untouched.
+// Set storage.backend to the backend the directory holds to serve it.
+type StoreBackendMismatchError = lifecycle.StoreBackendMismatchError
+
 // StandaloneMigrationError is returned when an in-process system
 // encryption migration is requested under mode "standalone". The
 // migration recycle path is raft-mode-only today.
@@ -567,19 +590,6 @@ func (e *SystemMigrationDatabaseCloseError) Error() string {
 
 // Unwrap returns the close error.
 func (e *SystemMigrationDatabaseCloseError) Unwrap() error { return e.Err }
-
-// StandaloneRaftBackendError reports a databases[] entry that names the raft
-// backend on a standalone node. Startup returns it before the node store
-// opens, so no earlier entry is provisioned and then left behind.
-type StandaloneRaftBackendError struct {
-	Database string
-}
-
-// Error returns a human-readable description.
-func (e *StandaloneRaftBackendError) Error() string {
-	return "qrdbd: database " + strconv.Quote(e.Database) + ` names backend "raft", but this node runs standalone (no Raft): ` +
-		"set databases[].backend to pebble or memory, or start the node in a Raft mode"
-}
 
 type SystemMigrationMemoryDatabasesError struct {
 	Databases []string

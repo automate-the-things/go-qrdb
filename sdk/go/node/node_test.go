@@ -39,6 +39,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/sealtest"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
+	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	pebbleStorage "github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
 )
 
@@ -339,14 +340,51 @@ func TestResolveBackend_PebbleDefault(t *testing.T) {
 	assert.Equal(t, "/tmp/test-data", dir)
 }
 
-func TestResolveBackend_StorageBackendOverride(t *testing.T) {
+func TestResolveBackend_DatabasesZeroBackendIgnored(t *testing.T) {
+	// databases[0].backend records that database only: it never picks the
+	// node store. With storage.backend empty the node store is pebble ...
 	cfg := qrdbconfig.DefaultConfig()
 	cfg.Raft.DataDir = "/tmp/test-data"
-	cfg.Storage.Backend = string(database.BackendMemory)
+	cfg.Storage.Backend = ""
+	cfg.Databases = []qrdbconfig.DatabaseConfig{
+		{Name: "default", Backend: string(database.BackendMemory)},
+	}
 	bt, dir, err := resolveBackend(cfg)
 	require.NoError(t, err)
-	assert.Equal(t, database.BackendMemory, bt)
+	assert.Equal(t, database.BackendPebble, bt)
 	assert.Equal(t, "/tmp/test-data", dir)
+
+	// ... and with no data directory it is the misconfiguration that names
+	// storage.backend, never a silent memory store.
+	cfg.Raft.DataDir = ""
+	_, _, err = resolveBackend(cfg)
+	var cfgErr *ConfigError
+	require.ErrorAs(t, err, &cfgErr)
+	assert.Equal(t, "raft.data_dir", cfgErr.Field)
+	assert.Contains(t, cfgErr.Message, `storage.backend="memory"`)
+	assert.NotContains(t, cfgErr.Message, "databases[0]")
+}
+
+func TestResolveBackend_StorageBackendSelects(t *testing.T) {
+	// storage.backend configures the node store (the control plane),
+	// whatever databases[0] names.
+	for _, tc := range []struct {
+		storage, entry0 database.BackendType
+	}{
+		{database.BackendMemory, database.BackendPebble},
+		{database.BackendFile, database.BackendMemory},
+		{database.BackendObjstore, database.BackendFile},
+		{database.BackendPebble, database.BackendMemory},
+	} {
+		cfg := qrdbconfig.DefaultConfig()
+		cfg.Raft.DataDir = "/tmp/test-data"
+		cfg.Storage.Backend = string(tc.storage)
+		cfg.Databases = []qrdbconfig.DatabaseConfig{{Name: "default", Backend: string(tc.entry0)}}
+		bt, dir, err := resolveBackend(cfg)
+		require.NoError(t, err, "storage.backend=%s", tc.storage)
+		assert.Equal(t, tc.storage, bt)
+		assert.Equal(t, "/tmp/test-data", dir)
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -508,6 +546,50 @@ func TestNode_Unseal_CompletesBootAndServesRequests(t *testing.T) {
 	assert.NotNil(t, n2.KVService(), "KVService must be non-nil after Unseal()")
 
 	require.NoError(t, n2.Close())
+}
+
+// TestNewStandaloneNode_SealedBoot_RefusesOtherBackendStoreAtUnseal pins S1
+// on a sealed boot: the node store opens at unseal, so a node whose
+// storage.backend names file over a directory holding a pebble store comes
+// up sealed and its Unseal is refused with *lifecycle.StoreBackendMismatchError
+// before a file store is created; the pebble node still unseals after.
+func TestNewStandaloneNode_SealedBoot_RefusesOtherBackendStoreAtUnseal(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	cfg := sealedStandaloneConfig(t, dataDir)
+	n1, err := NewStandaloneNode(ctx, cfg, nil, WithSealPassphrase([]byte("s1-passphrase")))
+	require.NoError(t, err)
+	require.NoError(t, n1.KVService().Put(ctx, "s1-key", []byte("s1-value")))
+	require.NoError(t, n1.Close())
+
+	fileCfg := sealedStandaloneConfig(t, dataDir)
+	fileCfg.Storage.Backend = string(database.BackendFile)
+	n2, err := NewStandaloneNode(ctx, fileCfg, nil)
+	require.NoError(t, err)
+	require.True(t, n2.IsSealed())
+	// The refusal keeps the pending boot: a second Unseal on the same node,
+	// with the mismatch still present, refuses again instead of reporting
+	// success with no data plane.
+	for attempt := 1; attempt <= 2; attempt++ {
+		err = n2.Unseal(ctx, seal.MustCredentials(ctx, []byte("s1-passphrase")))
+		var mm *lifecycle.StoreBackendMismatchError
+		require.True(t, errors.As(err, &mm), "Unseal %d err = %v (%T), want *lifecycle.StoreBackendMismatchError", attempt, err, err)
+		require.Equal(t, dataDir, mm.DataDir)
+		require.Equal(t, database.BackendPebble, mm.Found)
+		require.Equal(t, database.BackendFile, mm.Configured)
+		require.Nil(t, n2.Client(), "Unseal %d: a refused boot has no client", attempt)
+	}
+	_ = n2.Close()
+	_, statErr := os.Stat(filepath.Join(dataDir, "file"))
+	require.True(t, errors.Is(statErr, os.ErrNotExist), "file root after the refusal: stat err = %v", statErr)
+
+	n3, err := NewStandaloneNode(ctx, cfg, nil)
+	require.NoError(t, err)
+	defer func() { _ = n3.Close() }()
+	require.NoError(t, n3.Unseal(ctx, seal.MustCredentials(ctx, []byte("s1-passphrase"))))
+	got, err := n3.KVService().Get(ctx, "s1-key")
+	require.NoError(t, err)
+	require.Equal(t, "s1-value", string(got))
 }
 
 // TestNode_Unseal_WrongPassphrase_ReturnsError verifies that Unseal with an

@@ -16,12 +16,12 @@ package lifecycle
 
 import (
 	"context"
-	"errors"
-	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"syscall"
 
+	"github.com/jeremyhahn/go-qrdb/internal/nodestore"
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/backend"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
@@ -34,6 +34,8 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 	pebbleStorage "github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
 	"github.com/jeremyhahn/go-qrdb/pkg/timeseries"
+	"github.com/jeremyhahn/go-qrdb/pkg/util/filelock"
+	"github.com/jeremyhahn/go-qrdb/pkg/util/fsync"
 	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
 )
@@ -60,50 +62,125 @@ import (
 // take their block cache size, WAL directory and open-file limit from
 // CacheSize, WALDir and MaxOpenFiles, a zero value keeping
 // pebbleStorage.DefaultConfig's.
-// nodeStoreRoots lists, in a fixed order, the node store roots under a data
-// directory and the backend each one means. "objstore" is the local
-// provider's default bucket when storage.objstore names no path.
-var nodeStoreRoots = []struct {
-	dir     string
-	backend database.BackendType
-}{
-	{"pebble", database.BackendPebble},
-	{"file", database.BackendFile},
-	{objstoreLSMDir, database.BackendObjstore},
-	{"objstore", database.BackendObjstore},
-}
-
-// CheckNodeStoreBackend refuses with *StoreBackendMismatchError when a node
-// store root of a backend other than configured holds a store under dataDir
-// (invariant S1). A root that exists and is not empty is a store; an absent
-// or empty root is not. A memory node store is a fresh store, so any store
-// found refuses it. It creates, migrates and deletes nothing.
-func CheckNodeStoreBackend(dataDir string, configured database.BackendType) error {
-	if dataDir == "" {
-		return nil
-	}
-	for _, root := range nodeStoreRoots {
-		if root.backend == configured {
-			continue
-		}
-		entries, err := os.ReadDir(filepath.Join(dataDir, root.dir))
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return &LocalStorageError{Backend: configured, Err: err}
-		}
-		if len(entries) > 0 {
-			return &StoreBackendMismatchError{DataDir: dataDir, Found: root.backend, Configured: configured}
-		}
-	}
-	return nil
-}
-
+//
+// Before it creates anything, the lock file included, NewLocalStorage runs
+// read-only checks and refuses: a persistent backend with no data directory;
+// a path the backend writes that is, or lies inside, another backend's store
+// root under dataDir (storage.wal_dir for pebble and objstore, and the local
+// object-store provider's settings.path for objstore), compared with existing
+// symlink ancestors resolved; and a data directory that already holds a node
+// store of another backend (*StoreBackendMismatchError, CheckNodeStoreBackend).
+// A refused open leaves the directory as it was. It then takes the data
+// directory's node store lock, checks the store roots again under it, and
+// opens, so of two concurrent first opens of different backends exactly one
+// creates its store. The lock file holds no data and names no backend, so it
+// is not a store marker.
 func NewLocalStorage(backendType database.BackendType, dataDir string, enc *atrest.Encryptor, storageCfg qrdbconfig.StorageConfig) (storage.Storage, error) {
+	switch backendType {
+	case database.BackendMemory, database.BackendFile, database.BackendObjstore, database.BackendPebble:
+	default:
+		return nil, &UnsupportedLocalBackendError{Backend: backendType}
+	}
+	if dataDir == "" {
+		if backendType != database.BackendMemory {
+			return nil, &LocalStorageError{Backend: backendType, Err: &nodestore.NoDataDirError{Backend: backendType}}
+		}
+		return openLocalBackend(backendType, dataDir, enc, storageCfg)
+	}
+	for _, p := range localStorePaths(backendType, dataDir, storageCfg) {
+		if err := nodestore.CheckPath(dataDir, backendType, p.setting, p.path); err != nil {
+			return nil, &LocalStorageError{Backend: backendType, Err: err}
+		}
+	}
 	if err := CheckNodeStoreBackend(dataDir, backendType); err != nil {
 		return nil, err
 	}
+	// A sealed objstore open is refused before anything is created: the
+	// refusal leaves a fresh path absent and reports the sealed barrier,
+	// not a lock-creation error, on a read-only path.
+	if backendType == database.BackendObjstore && enc.Enabled() && enc.Barrier().IsSealed() {
+		return nil, &LocalStorageError{Backend: backendType, Err: &ObjstoreBarrierSealedError{}}
+	}
+	if err := mkdirAllDurable(dataDir); err != nil {
+		return nil, &LocalStorageError{Backend: backendType, Err: err}
+	}
+	lock, err := filelock.Open(filepath.Join(dataDir, nodestore.LockName))
+	if err != nil {
+		return nil, &LocalStorageError{Backend: backendType, Err: err}
+	}
+	defer func() { _ = lock.Close() }()
+	if err := lock.Lock(); err != nil {
+		return nil, &LocalStorageError{Backend: backendType, Err: err}
+	}
+	if err := CheckNodeStoreBackend(dataDir, backendType); err != nil {
+		return nil, err
+	}
+	return openLocalBackend(backendType, dataDir, enc, storageCfg)
+}
+
+// mkdirAllDurable creates dir and every missing parent with mode 0o700 and
+// fsyncs the parent of each component it creates, so a data path created
+// by the first open survives a power loss once a write under it is
+// acknowledged. It keeps the file engine's mkdirAllDurable contract: the
+// engine stops recursing at an existing dataDir, so the ancestors this
+// call creates are durable only if this call syncs them. An existing dir
+// has its parent synced too, so a caller that lost the creation race
+// returns only once the entry is durable.
+func mkdirAllDurable(dir string) error {
+	dir = filepath.Clean(dir)
+	info, err := os.Stat(dir)
+	switch {
+	case err == nil:
+		if !info.IsDir() {
+			return &os.PathError{Op: "mkdir", Path: dir, Err: syscall.ENOTDIR}
+		}
+		// An existing directory's entry was synced when this function
+		// created it; syncing its parent again on every open would need
+		// read access to that parent, which a reopen never needed.
+		return nil
+	case !os.IsNotExist(err):
+		return err
+	}
+	if parent := filepath.Dir(dir); parent != dir {
+		if err := mkdirAllDurable(parent); err != nil {
+			return err
+		}
+	}
+	if err := os.Mkdir(dir, 0o700); err != nil && !os.IsExist(err) {
+		return err
+	}
+	return fsync.Dir(filepath.Dir(dir))
+}
+
+// localStorePath is a configured path a backend writes its files to.
+type localStorePath struct {
+	setting string
+	path    string
+}
+
+// localStorePaths lists the configured paths outside its own root that
+// backendType writes to under dataDir: pebble's and objstore's WAL directory,
+// and the local object-store provider's bucket. Each must stay out of every
+// other backend's store root, or the next boot would find a store of that
+// backend there and refuse its own.
+func localStorePaths(backendType database.BackendType, dataDir string, storageCfg qrdbconfig.StorageConfig) []localStorePath {
+	switch backendType {
+	case database.BackendPebble:
+		return []localStorePath{{setting: "storage.wal_dir", path: storageCfg.WALDir}}
+	case database.BackendObjstore:
+		paths := []localStorePath{{setting: "storage.wal_dir", path: storageCfg.WALDir}}
+		if provider, settings := resolveObjstoreSettings(storageCfg.Objstore, dataDir); provider == "local" {
+			paths = append(paths, localStorePath{setting: "storage.objstore.settings.path", path: settings["path"]})
+		}
+		return paths
+	default:
+		return nil
+	}
+}
+
+// openLocalBackend opens backendType's node store under dataDir. Only
+// NewLocalStorage calls it, after its checks.
+func openLocalBackend(backendType database.BackendType, dataDir string, enc *atrest.Encryptor, storageCfg qrdbconfig.StorageConfig) (storage.Storage, error) {
 	switch backendType {
 	case database.BackendMemory:
 		return memory.NewStorage(), nil
@@ -133,6 +210,34 @@ func NewLocalStorage(backendType database.BackendType, dataDir string, enc *atre
 	default:
 		return nil, &UnsupportedLocalBackendError{Backend: backendType}
 	}
+}
+
+// NodeStoreBackend names the objstore node store's backend, which its type
+// (a Pebble store over a bucket) does not (nodestore.BackendOf).
+func (s *objstoreLSMStorage) NodeStoreBackend() database.BackendType {
+	return database.BackendObjstore
+}
+
+// CheckNodeStoreBackend refuses to serve the configured backend's node store
+// over a data directory that already holds a node store of another backend.
+// It reads the node store roots under dataDir (<dataDir>/pebble, /file,
+// /objstore-lsm, and /objstore, the local object-store provider's default
+// bucket): a root that exists and is not empty is a store; an absent or empty
+// root is not. When a root of a backend other than configured holds a store,
+// it returns *StoreBackendMismatchError. The memory backend refuses too: a
+// memory store is a fresh store. An empty dataDir holds no store. It only
+// reads: it writes no marker, migrates nothing and deletes nothing. A root it
+// cannot read is returned as *LocalStorageError. Per-database store roots are
+// not node stores and are not inspected.
+func CheckNodeStoreBackend(dataDir string, configured database.BackendType) error {
+	found, held, err := nodestore.FindOther(dataDir, configured)
+	if err != nil {
+		return &LocalStorageError{Backend: configured, Err: err}
+	}
+	if held {
+		return &StoreBackendMismatchError{DataDir: dataDir, Found: found, Configured: configured}
+	}
+	return nil
 }
 
 // localPebbleConfig is the Pebble configuration of a node-local Pebble store
