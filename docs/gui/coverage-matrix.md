@@ -14,7 +14,7 @@ The UI reaches the backend only through the TypeScript SDK (`@qrdb/sdk`, `sdk/ty
 | Admin | `drain` | views/cluster/MembersSection.svelte (behind a ConfirmDialog) | admin-cluster.spec.ts admin-views.spec.ts | *verified* |
 | Admin | `getTopology` | stores/connection-manager.svelte.ts views/cluster/TopologyPage.svelte  | admin-topology.spec.ts real-backend/rebalance-real.spec.ts  |  |
 | Admin | `health` | homeData.ts (in views/home)  | setup-wizard.spec.ts admin-views.spec.ts  |  |
-| Admin | `metrics` | views/ops/MetricsPage.svelte (#/ops/metrics: filter, a chart per family over 5 min / 15 min / 1 h, ?sheet=<family>; desktop shows not available) | admin-metrics.spec.ts dom/metrics-roundtrip.spec.ts | *verified* |
+| Admin | `metrics` | views/ops/MetricsPage.svelte (#/ops/metrics: filter, a chart per family over 5 min / 15 min / 1 h, ?sheet=<family>; desktop reads AdminBinding.Metrics) | admin-metrics.spec.ts (web and desktop) dom/metrics-roundtrip.spec.ts, sdk wails-metrics-contract.test.ts | *verified* |
 | Admin | `listJoinRequests` | homeData.ts (in views/home) (Home "Needs your action") views/cluster/JoinSection.svelte (raft only; desktop binding not implemented, the section says so) | admin-cluster.spec.ts sdk rest-contract.test.ts | *verified* |
 | Admin | `approveJoinRequest` | views/cluster/JoinSection.svelte (?sheet=join-<id>) | sdk rest-contract.test.ts | REST only: the mocked tier is desktop, which has no join-request binding |
 | Admin | `rejectJoinRequest` | views/cluster/JoinSection.svelte (?sheet=join-<id>, behind a ConfirmDialog) | sdk rest-contract.test.ts | REST only, as above |
