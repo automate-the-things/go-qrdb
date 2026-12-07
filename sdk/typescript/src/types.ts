@@ -1083,6 +1083,78 @@ export interface NamespaceInfo {
     readonly updatedAt: number;
 }
 
+// ---------------------------------------------------------------------------
+// Embedding (node-wide; POST /v1/embeddings, POST /v1/embeddings/batch,
+// GET /v1/embedding/models)
+// ---------------------------------------------------------------------------
+
+/** Request to embed one or more texts in a single provider call. */
+export interface EmbedRequest {
+    /** Texts to embed; at least one. */
+    readonly texts: readonly string[];
+    /** Model to use; empty selects the provider's default model. */
+    readonly model?: string;
+    /** Provider to use; empty selects the configured default provider. */
+    readonly provider?: string;
+}
+
+/** Token usage the provider reported for a request. */
+export interface EmbeddingUsage {
+    /** Tokens in the input texts. */
+    readonly promptTokens: number;
+    /** Total tokens the request consumed. */
+    readonly totalTokens: number;
+}
+
+/** Result of an embed call. `embeddings[i]` is the vector of `texts[i]`. */
+export interface EmbedResponse {
+    /** One float vector per input text, in input order. */
+    readonly embeddings: number[][];
+    /** The model that produced the vectors. */
+    readonly model: string;
+    /** True when every vector was served from the node's embedding cache. */
+    readonly cached: boolean;
+    /** Token usage, when the provider reports it. */
+    readonly usage?: EmbeddingUsage;
+}
+
+/** Request to embed many texts, split into provider-sized batches. */
+export interface BatchEmbedRequest {
+    /** Texts to embed; at least one. */
+    readonly texts: readonly string[];
+    /** Model to use for every batch. */
+    readonly model?: string;
+    /** Provider to use; empty selects the configured default provider. */
+    readonly provider?: string;
+    /** Texts per provider call; zero or absent lets the server choose. */
+    readonly batchSize?: number;
+}
+
+/** Result of a batch embed call. `embeddings[i]` is the vector of `texts[i]`. */
+export interface BatchEmbedResponse {
+    /** One float vector per input text, in input order. */
+    readonly embeddings: number[][];
+    /** The model that produced the vectors. */
+    readonly model: string;
+    /** Token usage summed across every provider call. */
+    readonly usage?: EmbeddingUsage;
+}
+
+/** A model an embedding provider offers. */
+export interface EmbeddingModelInfo {
+    /** Model identifier. */
+    readonly name: string;
+    /** Output dimensions; absent when the provider does not report it. */
+    readonly dimensions?: number;
+    /** Input token limit; absent when the provider does not report it. */
+    readonly maxTokens?: number;
+}
+
+/** The models one provider offers. */
+export interface ListEmbeddingModelsResponse {
+    readonly models: readonly EmbeddingModelInfo[];
+}
+
 /** A single vector with its metadata. */
 export interface VectorData {
     /** Unique vector identifier. */
