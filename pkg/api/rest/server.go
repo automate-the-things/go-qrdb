@@ -2812,9 +2812,15 @@ func refuseNoEnrolmentProtocol(w http.ResponseWriter, r *http.Request) bool {
 // handleClusterJoinRelease answers the joiner's first request on the
 // SPKI/Direct enrolment transport with this member's release
 // (clusterenroll.JoinHello), so the joiner refuses a member outside its set
-// before it posts its token.
+// before it posts its token. The read is unauthenticated, so it is held to
+// the join route's per-source rate and lockout: past them it is refused 429
+// like a join attempt.
 func (s *Server) handleClusterJoinRelease(w http.ResponseWriter, r *http.Request) {
 	if refuseNoEnrolmentProtocol(w, r) {
+		return
+	}
+	if !clusterenroll.AllowJoinReleaseRead(clusterJoinSourceAddr(r)) {
+		http.Error(w, "too many join attempts", http.StatusTooManyRequests)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")

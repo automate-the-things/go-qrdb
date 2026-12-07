@@ -176,6 +176,60 @@ func TestClusterJoin_WrongTokenRefused(t *testing.T) {
 	}
 }
 
+// getClusterJoinRelease is the joiner's release read on a TLS connection that
+// negotiated the enrolment protocol.
+func getClusterJoinRelease(srv *Server) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(http.MethodGet, clusterenroll.JoinReleaseHTTPPath, nil)
+	r.TLS = &tls.ConnectionState{NegotiatedProtocol: clusterenroll.ProtocolV1}
+	rec := httptest.NewRecorder()
+	srv.dispatch(rec, r)
+	return rec
+}
+
+// TestClusterJoinRelease_RateLimitedLikeTheJoinRoute: the unauthenticated
+// release read answers within the join route's burst, is refused 429 past
+// it, and is refused 429 for a source the join route locked out.
+func TestClusterJoinRelease_RateLimitedLikeTheJoinRoute(t *testing.T) {
+	provider, store := newTestClusterCAProvider(t)
+	srv := NewServer(newDefaultKVSvc(), newDefaultAdminSvc(), "127.0.0.1:0",
+		WithClusterJoin(provider, store, clusterJoinTestTrustDomain))
+
+	// The join route's burst: every source gets it before the 429.
+	allowed := 0
+	for {
+		rec := getClusterJoinRelease(srv)
+		if rec.Code == http.StatusTooManyRequests {
+			break
+		}
+		if rec.Code != http.StatusOK {
+			t.Fatalf("release read %d: status %d: %s", allowed+1, rec.Code, rec.Body.String())
+		}
+		allowed++
+		if allowed > 100 {
+			t.Fatal("release read never refused: not rate-limited")
+		}
+	}
+	if allowed == 0 {
+		t.Fatal("first release read of a fresh source refused")
+	}
+
+	// A source locked out by bad join tokens reads nothing either.
+	t.Cleanup(clusterenroll.ResetJoinAttemptGuardForTest())
+	mintTestJoinToken(t, store, "member-1")
+	for i := 0; ; i++ {
+		rec := postClusterJoin(srv, clusterenroll.JoinRequest{Token: "wrong-token", CSRDER: newTestJoinCSR(t, "")})
+		if rec.Code == http.StatusTooManyRequests {
+			break
+		}
+		if i > 100 {
+			t.Fatal("bad join tokens never locked the source out")
+		}
+	}
+	if rec := getClusterJoinRelease(srv); rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("release read from a locked-out source: status %d, want 429", rec.Code)
+	}
+}
+
 func TestClusterJoin_InvalidCSRRefused(t *testing.T) {
 	provider, store := newTestClusterCAProvider(t)
 	srv := NewServer(newDefaultKVSvc(), newDefaultAdminSvc(), "127.0.0.1:0",

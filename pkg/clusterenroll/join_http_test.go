@@ -239,6 +239,39 @@ func TestJoinCSRHTTP_MalformedResponseIsFetchError(t *testing.T) {
 	}
 }
 
+// TestJoinCSRHTTP_RateLimitedReleaseReadIsFetchError: a member's 429 to the
+// release read is its join rate limit, reported as such and never as a
+// release gap, and the token is never posted.
+func TestJoinCSRHTTP_RateLimitedReleaseReadIsFetchError(t *testing.T) {
+	posted := false
+	mux := http.NewServeMux()
+	mux.HandleFunc(JoinReleaseHTTPPath, func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "too many join attempts", http.StatusTooManyRequests)
+	})
+	mux.HandleFunc(JoinHTTPPath, func(w http.ResponseWriter, _ *http.Request) {
+		posted = true
+		http.Error(w, "unexpected", http.StatusInternalServerError)
+	})
+	srv := newEnrolTLSServer(mux)
+	t.Cleanup(srv.Close)
+	sum := sha256.Sum256(srv.Certificate().RawSubjectPublicKeyInfo)
+	pin := hex.EncodeToString(sum[:])
+
+	_, csrDER := generateTestCSR(t)
+	_, err := JoinCSRHTTP(context.Background(), &JoinHTTPClientOptions{
+		ServerURL: srv.URL,
+		SPKIPin:   pin,
+		Token:     "tok",
+	}, csrDER, "")
+	var fetchErr *FetchError
+	if !errors.As(err, &fetchErr) || !errors.Is(err, errJoinRateLimited) {
+		t.Fatalf("JoinCSRHTTP against a 429 release read = %v, want *FetchError wrapping errJoinRateLimited", err)
+	}
+	if posted {
+		t.Fatal("the token was posted after the release read was refused")
+	}
+}
+
 // TestJoinCSRHTTP_ConnectionRefusedIsFetchError proves a dial/transport
 // failure (nothing listening) surfaces as *FetchError, exercising the
 // client.Do failure branch.
