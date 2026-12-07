@@ -1394,6 +1394,33 @@ func TestHandleUpdateDatabaseEtcd_WithCallback(t *testing.T) {
 	}
 }
 
+// TestHandleUpdateDatabaseEtcd_DisableReachesCallback proves turning etcd
+// off reaches the callback too, with Enabled=false, so the orchestrator
+// stops the database's listener instead of leaving it serving.
+func TestHandleUpdateDatabaseEtcd_DisableReachesCallback(t *testing.T) {
+	var got *database.EtcdConfig
+	dbSvc := &mockDatabaseServiceWithEtcd{
+		updateEtcdResult: &database.DatabaseInfo{TenantID: "acme", Name: "mydb", Backend: database.BackendPebble},
+	}
+	fn := func(_, _ string, cfg *database.EtcdConfig) error {
+		got = cfg
+		return nil
+	}
+	s := NewServer(&mockKVService{}, newDefaultAdminSvc(), ":0",
+		WithDatabaseService(dbSvc),
+		WithOnEtcdUpdated(fn))
+	body := `{"enabled":false,"listen_addr":"localhost:2379"}`
+	req := httptest.NewRequest(http.MethodPatch, "/v1/databases/mydb/etcd", strings.NewReader(body))
+	rec := httptest.NewRecorder()
+	s.handleUpdateDatabaseEtcd(rec, req, "mydb")
+	if got == nil {
+		t.Fatalf("onEtcdUpdated not invoked on disable (status %d)", rec.Code)
+	}
+	if got.Enabled {
+		t.Fatal("onEtcdUpdated got Enabled=true, want false")
+	}
+}
+
 func TestWithDatabaseService_Option(t *testing.T) {
 	dbSvc := newMockDatabaseService()
 	srv := NewServer(newDefaultKVSvc(), newDefaultAdminSvc(), "127.0.0.1:0",

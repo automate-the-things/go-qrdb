@@ -465,8 +465,9 @@ func (s *Server) handleUpdateDatabaseEtcd(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	if s.onEtcdUpdated != nil && cfg.Enabled {
-		// The listener is for the database the update was applied to: the
+	if s.onEtcdUpdated != nil {
+		// Every update reaches the callback: enabling starts (or moves)
+		// the listener and disabling stops it. The listener is for the database the update was applied to: the
 		// caller's own, which another tenant may also hold a database named
 		// after.
 		if err := s.onEtcdUpdated(info.TenantID, name, cfg); err != nil {
