@@ -95,6 +95,7 @@ const EXPECTED_BINDINGS = [
   "AuditBinding",
   "VolumePoolBinding",
   "VlogBinding",
+  "EmbeddingBinding",
   "DaemonBinding",
 ] as const;
 
@@ -200,6 +201,7 @@ test.describe("Wails Binding Registration — method presence", () => {
       "GCExpired",
     ],
     AuditBinding: ["Query"],
+    EmbeddingBinding: ["Embed", "BatchEmbed", "ListModels"],
     VolumePoolBinding: ["List", "Get", "Create", "Update", "Delete", "ListTenants"],
     VlogBinding: [
       "Create",
