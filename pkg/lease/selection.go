@@ -229,3 +229,11 @@ func Rebind(remap map[int64]int64) func(old int64) int64 {
 		return remap[old]
 	}
 }
+
+// BindingRecord returns the lease-table record that binds key to lease id.
+// A restore that renames a bound key -- a lease's ownership record names
+// its lease's id, which the restore changes -- stages the binding under the
+// new name with this.
+func BindingRecord(key []byte, id int64) Record {
+	return Record{Key: bindingKey(key), Value: encodeInt64(id)}
+}
