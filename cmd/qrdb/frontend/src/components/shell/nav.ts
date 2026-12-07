@@ -26,6 +26,7 @@ import {
   Server,
   Settings as SettingsIcon,
   Shield,
+  ShieldQuestion,
   Users,
   UsersRound,
 } from "@lucide/svelte";
@@ -87,6 +88,7 @@ export function railGroups(
         { view: "groups", label: "Groups", icon: UsersRound },
         { view: "auth-factors", label: "Auth Factors", icon: Fingerprint },
         { view: "certificates", label: "Certificates", icon: FileText },
+        { view: "authorize", label: "Authorize", icon: ShieldQuestion },
       ],
     },
     {
