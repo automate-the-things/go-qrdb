@@ -1,0 +1,338 @@
+// Copyright 2026 Jeremy Hahn
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+/**
+ * Schema browsing and privilege administration over the ad-hoc SQL query
+ * capability (`POST /sql/query`, the desktop `SQLBinding.Execute`).
+ *
+ * qrdb serves no dedicated schema or privilege routes: the SQL engine
+ * answers `SHOW FULL TABLES`, `SHOW COLUMNS`, `SHOW INDEX`, `SHOW GRANTS`,
+ * `GRANT` and `REVOKE` itself (docs/sql/user.md). These helpers build those
+ * statements with every identifier and account name quoted, and parse the
+ * engine's result sets into typed shapes, so RestClient and WailsClient
+ * share one implementation over their own `query`.
+ */
+
+import type { SQLClient } from './interfaces.js';
+import { snakeToCamelKey } from './transform.js';
+import type {
+    SQLColumnInfo,
+    SQLGrantRequest,
+    SQLIndexInfo,
+    SQLPrivilege,
+    SQLQueryResult,
+    SQLTableInfo,
+} from './types.js';
+
+/** The privileges qrdb's privilege catalog can store (docs/sql/user.md). */
+export const SQL_PRIVILEGES: readonly SQLPrivilege[] = [
+    'SELECT',
+    'INSERT',
+    'UPDATE',
+    'DELETE',
+    'CREATE',
+    'DROP',
+    'ALTER',
+    'INDEX',
+    'REFERENCES',
+    'GRANT OPTION',
+    'ALL PRIVILEGES',
+    'USAGE',
+];
+
+/** Thrown when a grant or revoke request cannot be turned into a statement. */
+export class SQLGrantRequestError extends Error {
+    constructor(public readonly reason: string) {
+        super(`invalid privilege request: ${reason}`);
+        this.name = 'SQLGrantRequestError';
+    }
+}
+
+/** Quotes a SQL identifier (database, table, column) with backticks. */
+export function quoteIdent(name: string): string {
+    return '`' + name.replace(/`/g, '``') + '`';
+}
+
+/** Quotes a SQL string literal with single quotes. */
+function quoteString(value: string): string {
+    return "'" + value.replace(/\\/g, '\\\\').replace(/'/g, "''") + "'";
+}
+
+/**
+ * Renders a grantee as a MySQL account. qrdb accounts carry no host, so the
+ * host part is always `'%'` (any other host is refused by the server).
+ */
+export function quoteAccount(grantee: string): string {
+    return `${quoteString(grantee)}@'%'`;
+}
+
+/**
+ * Reads a result-set cell by its column name. Both clients camelCase the
+ * row keys of every response (Tables_in_shop arrives as TablesInShop) while
+ * `columns` keeps the engine's names, so the lookup tries both spellings.
+ */
+export function sqlCell(row: Record<string, unknown>, column: string): unknown {
+    if (column in row) return row[column];
+    return row[snakeToCamelKey(column)];
+}
+
+function cell(row: Record<string, unknown>, ...names: string[]): string {
+    for (const name of names) {
+        const v = sqlCell(row, name);
+        if (v !== undefined && v !== null) return String(v);
+    }
+    return '';
+}
+
+/** Builds the statement that lists a database's tables and views. */
+export function listTablesStatement(database: string): string {
+    return `SHOW FULL TABLES FROM ${quoteIdent(database)}`;
+}
+
+/** Parses SHOW FULL TABLES: the first column is `Tables_in_<db>`. */
+export function parseTables(result: SQLQueryResult): SQLTableInfo[] {
+    const nameCol = result.columns.find((c) => c.toLowerCase().startsWith('tables_in_')) ?? result.columns[0];
+    const typeCol = result.columns.find((c) => c.toLowerCase() === 'table_type');
+    if (nameCol === undefined) return [];
+    return result.rows
+        .map((row) => ({
+            name: cell(row, nameCol),
+            type: typeCol ? cell(row, typeCol) : 'BASE TABLE',
+        }))
+        .filter((t) => t.name !== '')
+        .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** Builds the statement that lists a table's columns. */
+export function describeColumnsStatement(database: string, table: string): string {
+    return `SHOW COLUMNS FROM ${quoteIdent(table)} FROM ${quoteIdent(database)}`;
+}
+
+/** Parses SHOW COLUMNS (Field, Type, Null, Key, Default, Extra). */
+export function parseColumns(result: SQLQueryResult): SQLColumnInfo[] {
+    return result.rows.map((row) => {
+        const def = sqlCell(row, 'Default');
+        return {
+            name: cell(row, 'Field'),
+            type: cell(row, 'Type'),
+            nullable: cell(row, 'Null').toUpperCase() === 'YES',
+            key: cell(row, 'Key'),
+            default: def === undefined || def === null ? null : String(def),
+            extra: cell(row, 'Extra'),
+        };
+    });
+}
+
+/** Builds the statement that lists a table's indexes. */
+export function describeIndexesStatement(database: string, table: string): string {
+    return `SHOW INDEX FROM ${quoteIdent(table)} FROM ${quoteIdent(database)}`;
+}
+
+/**
+ * Parses SHOW INDEX: one row per (index, column), grouped here into one
+ * entry per index with its columns in Seq_in_index order.
+ */
+export function parseIndexes(result: SQLQueryResult): SQLIndexInfo[] {
+    const byName = new Map<string, { unique: boolean; type: string; cols: { seq: number; name: string }[] }>();
+    for (const row of result.rows) {
+        const name = cell(row, 'Key_name');
+        if (name === '') continue;
+        let entry = byName.get(name);
+        if (!entry) {
+            entry = {
+                unique: cell(row, 'Non_unique') === '0' || cell(row, 'Non_unique') === 'false',
+                type: cell(row, 'Index_type'),
+                cols: [],
+            };
+            byName.set(name, entry);
+        }
+        const seq = Number(cell(row, 'Seq_in_index')) || entry.cols.length + 1;
+        const column = cell(row, 'Column_name', 'Expression');
+        entry.cols.push({ seq, name: column });
+    }
+    return [...byName.entries()].map(([name, e]) => ({
+        name,
+        unique: e.unique,
+        type: e.type,
+        columns: e.cols.sort((a, b) => a.seq - b.seq).map((c) => c.name),
+    }));
+}
+
+/**
+ * Builds SHOW GRANTS for one account, or for the caller when grantee is
+ * empty or omitted.
+ */
+export function showGrantsStatement(grantee?: string): string {
+    return grantee ? `SHOW GRANTS FOR ${quoteAccount(grantee)}` : 'SHOW GRANTS';
+}
+
+/** Parses SHOW GRANTS: one GRANT statement per row, in its only column. */
+export function parseGrants(result: SQLQueryResult): string[] {
+    const col = result.columns[0];
+    if (col === undefined) return [];
+    return result.rows.map((row) => cell(row, col)).filter((line) => line !== '');
+}
+
+function privilegeTarget(database: string, req: SQLGrantRequest): { privs: string[]; on: string } {
+    if (req.grantee.trim() === '') throw new SQLGrantRequestError('grantee is required');
+    if (req.privileges.length === 0) throw new SQLGrantRequestError('at least one privilege is required');
+    for (const p of req.privileges) {
+        if (!SQL_PRIVILEGES.includes(p)) throw new SQLGrantRequestError(`unknown privilege ${String(p)}`);
+    }
+    // A blank column entry is refused, never dropped: dropping it would turn
+    // a column-scoped request into a table- or database-wide grant.
+    const columns = req.columns ?? [];
+    for (const c of columns) {
+        if (c.trim() === '') throw new SQLGrantRequestError('column names must not be blank');
+    }
+    if (columns.length > 0 && !req.table) {
+        throw new SQLGrantRequestError('column privileges need a table');
+    }
+    if (columns.length > 0 && req.privileges.some((p) => p === 'GRANT OPTION' || p === 'USAGE')) {
+        throw new SQLGrantRequestError('GRANT OPTION and USAGE take no column list');
+    }
+    const colList = columns.length > 0 ? ` (${columns.map(quoteIdent).join(', ')})` : '';
+    const privs = req.privileges.map((p) => p + colList);
+    const on = req.table ? `${quoteIdent(database)}.${quoteIdent(req.table)}` : `${quoteIdent(database)}.*`;
+    return { privs, on };
+}
+
+/** Builds a GRANT statement scoped to database (and optionally a table and columns). */
+export function grantStatement(database: string, req: SQLGrantRequest): string {
+    const { privs, on } = privilegeTarget(database, req);
+    // The parser refuses GRANT OPTION listed beside ALL PRIVILEGES; beside
+    // data privileges it means WITH GRANT OPTION, so it is always sent as that.
+    const data = privs.filter((p) => p !== 'GRANT OPTION');
+    const option = req.withGrantOption || data.length < privs.length;
+    if (data.length === 0) return `GRANT GRANT OPTION ON ${on} TO ${quoteAccount(req.grantee)}`;
+    return `GRANT ${data.join(', ')} ON ${on} TO ${quoteAccount(req.grantee)}${option ? ' WITH GRANT OPTION' : ''}`;
+}
+
+/**
+ * Builds a REVOKE statement scoped to database (and optionally a table and
+ * columns). withGrantOption also revokes GRANT OPTION on the same target.
+ */
+export function revokeStatement(database: string, req: SQLGrantRequest): string {
+    return revokeStatements(database, req).join('; ');
+}
+
+/**
+ * The REVOKE statements for req, in the order the SDK sends them. One
+ * statement, except ALL PRIVILEGES with GRANT OPTION: the parser refuses
+ * "REVOKE ALL PRIVILEGES ON ..." and any list beside ALL, so that is
+ * "REVOKE ALL ON ..." then "REVOKE GRANT OPTION ON ...".
+ */
+export function revokeStatements(database: string, req: SQLGrantRequest): string[] {
+    // The privilege list and the target are built apart and joined once: the
+    // composed text is never split again, so a quoted name holding " ON "
+    // cannot move the target.
+    const { privs, on } = privilegeTarget(database, req);
+    // GRANT OPTION alone revokes delegation and keeps the data privileges.
+    const option = req.withGrantOption || privs.includes('GRANT OPTION');
+    const data = privs.filter((p) => p !== 'GRANT OPTION');
+    return splitRevoke(data, option, on, quoteAccount(req.grantee));
+}
+
+/**
+ * The REVOKE statements for data privileges plus, when option is set,
+ * GRANT OPTION: ALL PRIVILEGES and GRANT OPTION go in two statements, any
+ * other list takes GRANT OPTION as one more entry.
+ */
+function splitRevoke(data: string[], option: boolean, on: string, account: string): string[] {
+    const tail = ` ON ${on} FROM ${account}`;
+    if (data.length === 0) return [`REVOKE GRANT OPTION${tail}`];
+    if (data.includes('ALL PRIVILEGES')) {
+        // ALL covers every other data privilege in the list.
+        return option ? [`REVOKE ALL${tail}`, `REVOKE GRANT OPTION${tail}`] : [`REVOKE ALL${tail}`];
+    }
+    if (!option) return [`REVOKE ${data.join(', ')}${tail}`];
+    return [`REVOKE ${[...data, 'GRANT OPTION'].join(', ')}${tail}`];
+}
+
+/**
+ * Turns one SHOW GRANTS line back into the REVOKE that removes exactly what
+ * it grants, or null for a line that grants nothing revocable (MySQL's
+ * `GRANT USAGE ON *.*`, which only says the account exists).
+ */
+export function revokeStatementForGrant(line: string): string | null {
+    return revokeStatementsForGrant(line)?.join('; ') ?? null;
+}
+
+/** The REVOKE statements that remove one SHOW GRANTS line, in send order; null when the line names nothing to revoke. */
+export function revokeStatementsForGrant(line: string): string[] | null {
+    const text = line.trim();
+    if (!text.startsWith('GRANT ')) return null;
+    // The privilege list ends at the first ON outside a quoted identifier: a
+    // column named `a ON b` must not move the split.
+    const at = indexOutsideBackticks(text, ' ON ', 'GRANT '.length);
+    if (at < 0) return null;
+    const privsRaw = text.slice('GRANT '.length, at);
+    // The account must be exactly one quoted name at host %: a line whose
+    // account text would name several accounts is refused, never replayed.
+    const m = GRANT_TAIL.exec(text.slice(at + ' ON '.length));
+    if (!m) return null;
+    const [, on, account, option] = m;
+    const data = privsRaw === 'USAGE' ? [] : [privsRaw];
+    if ((data.length === 0 && !option) || on === '*.*') return null;
+    return splitRevoke(data, Boolean(option), on, account);
+}
+
+
+const QUOTED_IDENT = '`(?:[^`]|``)*`';
+const GRANT_TAIL = new RegExp(
+    `^((?:${QUOTED_IDENT}|\\*)\\.(?:${QUOTED_IDENT}|\\*)) TO (${QUOTED_IDENT}@\`%\`)( WITH GRANT OPTION)?$`,
+);
+
+/** Index of needle in s at or after from, skipping backtick-quoted text. */
+function indexOutsideBackticks(s: string, needle: string, from: number): number {
+    let quoted = false;
+    for (let i = from; i < s.length; i++) {
+        if (s[i] === '`') {
+            quoted = !quoted;
+            continue;
+        }
+        if (!quoted && s.startsWith(needle, i)) return i;
+    }
+    return -1;
+}
+
+/** The schema and privilege helpers both clients mount on their SQLClient. */
+export type SQLSchemaMethods = Omit<SQLClient, 'query'>;
+
+/** Builds the helpers over a client's own query function. */
+export function sqlSchemaMethods(
+    query: (sql: string, database: string) => Promise<SQLQueryResult>,
+): SQLSchemaMethods {
+    return {
+        listTables: async (database) => parseTables(await query(listTablesStatement(database), database)),
+        describeTable: async (database, table) => {
+            const columns = parseColumns(await query(describeColumnsStatement(database, table), database));
+            const indexes = parseIndexes(await query(describeIndexesStatement(database, table), database));
+            return { name: table, columns, indexes };
+        },
+        showGrants: async (database, grantee) => parseGrants(await query(showGrantsStatement(grantee), database)),
+        grant: async (database, req) => {
+            await query(grantStatement(database, req), database);
+        },
+        revoke: async (database, req) => {
+            for (const stmt of revokeStatements(database, req)) await query(stmt, database);
+        },
+        revokeGrant: async (database, grantLine) => {
+            const stmts = revokeStatementsForGrant(grantLine);
+            if (stmts === null) throw new SQLGrantRequestError(`nothing to revoke in "${grantLine}"`);
+            for (const stmt of stmts) await query(stmt, database);
+        },
+    };
+}
