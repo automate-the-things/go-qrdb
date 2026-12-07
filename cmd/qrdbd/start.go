@@ -2393,6 +2393,9 @@ func runStart(f *startFlags) (err error) {
 			}
 			if standalone && svcNode.Vector != nil {
 				units.AttachVectors(server.VectorNamespaceLister(svcNode.Vector))
+				if porter, ok := svcNode.Vector.(service.TenantVectorPorter); ok {
+					units.AttachVectorPorter(porter)
+				}
 			}
 			vectorSvc := svcNode.Vector
 			barrierSvc := svcNode.Barrier

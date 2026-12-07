@@ -2071,6 +2071,9 @@ func (n *Node) completeStandaloneBoot(ctx context.Context, pending *pendingStand
 	n.standaloneUnits.AttachDedicated(server.DedicatedDatabaseLister(svcNode.Database))
 	if svcNode.Vector != nil {
 		n.standaloneUnits.AttachVectors(server.VectorNamespaceLister(svcNode.Vector))
+		if porter, ok := svcNode.Vector.(service.TenantVectorPorter); ok {
+			n.standaloneUnits.AttachVectorPorter(porter)
+		}
 	}
 	if n.dbManager != nil {
 		n.standaloneUnits.AttachOpener(server.ManagerDatabaseOpener(n.dbManager))
@@ -3548,6 +3551,9 @@ func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts [
 	n.standaloneUnits.AttachDedicated(server.DedicatedDatabaseLister(svcNode.Database))
 	if svcNode.Vector != nil {
 		n.standaloneUnits.AttachVectors(server.VectorNamespaceLister(svcNode.Vector))
+		if porter, ok := svcNode.Vector.(service.TenantVectorPorter); ok {
+			n.standaloneUnits.AttachVectorPorter(porter)
+		}
 	}
 	if n.dbManager != nil {
 		n.standaloneUnits.AttachOpener(server.ManagerDatabaseOpener(n.dbManager))

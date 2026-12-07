@@ -124,19 +124,20 @@ func TestStandaloneSelection_ExcludesOtherUnitsAndRefusesDedicated(t *testing.T)
 }
 
 func TestUnitParts_RoundTripAndRefuseMalformedEncodings(t *testing.T) {
-	enc := encodeUnitParts([]byte("store"), nil, []byte("catalog"))
-	store, shard, catalog, err := decodeUnitParts(enc)
-	if err != nil || string(store) != "store" || len(shard) != 0 || string(catalog) != "catalog" {
-		t.Fatalf("decodeUnitParts = %q, %q, %q, %v", store, shard, catalog, err)
+	enc := encodeUnitParts([]byte("store"), nil, []byte("catalog"), []byte("vectors"))
+	store, shard, catalog, vectors, err := decodeUnitParts(enc)
+	if err != nil || string(store) != "store" || len(shard) != 0 || string(catalog) != "catalog" || string(vectors) != "vectors" {
+		t.Fatalf("decodeUnitParts = %q, %q, %q, %q, %v", store, shard, catalog, vectors, err)
 	}
 	for name, data := range map[string][]byte{
 		"empty":            nil,
 		"length past data": {0x05, 'a'},
 		"missing shard":    {0x01, 'a'},
 		"missing catalog":  {0x00, 0x00},
+		"missing vectors":  {0x00, 0x00, 0x00},
 		"trailing bytes":   append(append([]byte(nil), enc...), 0x00),
 	} {
-		if _, _, _, err := decodeUnitParts(data); err == nil {
+		if _, _, _, _, err := decodeUnitParts(data); err == nil {
 			t.Errorf("decodeUnitParts(%s) accepted %x", name, data)
 		}
 	}

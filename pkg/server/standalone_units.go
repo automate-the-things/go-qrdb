@@ -46,8 +46,11 @@ type StandaloneUnits struct {
 	// capture or restore covering one is refused by name.
 	listDedicated func(ctx context.Context, tenantID string) ([]string, error)
 	// listVectors, once attached, lists a tenant's namespaces in the
-	// node's vector store, which no unit carries.
+	// node's vector store; a whole unit carries them through vectors.
 	listVectors func(ctx context.Context, tenantID string) ([]string, error)
+	// vectors, once attached, carries each whole unit's tenant namespaces
+	// in the node's vector store as the unit's vector part.
+	vectors service.TenantVectorPorter
 	// openDatabase, once attached, opens a database a database-selective
 	// restore wrote back, from its restored catalog record.
 	openDatabase func(ctx context.Context, tenantID, name string) error
@@ -130,6 +133,38 @@ func (u *StandaloneUnits) AttachVectors(list func(ctx context.Context, tenantID 
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	u.listVectors = list
+}
+
+// AttachVectorPorter carries each whole unit's tenant namespaces in the
+// node's vector store in its backup, under the unit's envelope key, and
+// back in (indexes rebuilt) on a whole-unit restore. Without it a whole
+// unit whose tenant holds a vector namespace is refused.
+func (u *StandaloneUnits) AttachVectorPorter(p service.TenantVectorPorter) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.vectors = p
+}
+
+// tenantVectorPart binds a TenantVectorPorter to one unit's tenant.
+type tenantVectorPart struct {
+	porter   service.TenantVectorPorter
+	tenantID string
+}
+
+func (t tenantVectorPart) Export(ctx context.Context) ([]byte, error) {
+	return t.porter.ExportTenantVectors(ctx, t.tenantID)
+}
+
+func (t tenantVectorPart) Import(ctx context.Context, data []byte) (func(context.Context) error, error) {
+	return t.porter.ImportTenantVectors(ctx, t.tenantID, data)
+}
+
+// vectorPart is the unit's vector part for tenantID, or nil with no porter.
+func vectorPart(p service.TenantVectorPorter, tenantID string) service.StandaloneVectorPart {
+	if p == nil {
+		return nil
+	}
+	return tenantVectorPart{porter: p, tenantID: tenantID}
 }
 
 // VectorNamespaceLister lists a tenant's namespaces in the node's vector
@@ -675,6 +710,7 @@ func (u *StandaloneUnits) Sources(ctx context.Context, create []service.BackupUn
 	fencer := u.fencer
 	databases, list, dedicated := u.databases, u.listDatabases, u.listDedicated
 	vectors := u.listVectors
+	porter := u.vectors
 	open := u.openDatabase
 	var preexisting map[string]bool
 	if u.restoring != nil {
@@ -741,6 +777,7 @@ func (u *StandaloneUnits) Sources(ctx context.Context, create []service.BackupUn
 			Unit:           service.BackupUnit{Kind: service.BackupUnitSystem, Databases: databases},
 			Dedicated:      onDedicated,
 			Vectors:        systemVectors,
+			VectorPart:     vectorPart(porter, tenantid.System),
 			Store:          system,
 			DatabasePrefix: SystemDatabasePrefix,
 			// A system database's catalog record sits in the system store
@@ -881,6 +918,11 @@ func (u *StandaloneUnits) Sources(ctx context.Context, create []service.BackupUn
 				return nil, err
 			}
 			tenants[i].Dedicated = listed
+		}
+	}
+	for i := range tenants {
+		if tenants[i].Unit.Kind == service.BackupUnitTenant {
+			tenants[i].VectorPart = vectorPart(porter, tenants[i].Unit.TenantID)
 		}
 	}
 	return append(out, tenants...), nil
