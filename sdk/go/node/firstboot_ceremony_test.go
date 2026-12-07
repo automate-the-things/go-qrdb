@@ -149,7 +149,6 @@ func TestNode_FirstBootWithCeremony_BoundAdminLogsInUnderRequired(t *testing.T) 
 	nodeCfg := qrdbconfig.DefaultConfig()
 	nodeCfg.Raft.DataDir = t.TempDir()
 	nodeCfg.Storage.Backend = string(database.BackendMemory)
-	nodeCfg.Databases = []qrdbconfig.DatabaseConfig{{Name: "default", Backend: string(database.BackendMemory)}}
 	nodeCfg.Protocols.REST = true
 	nodeCfg.Protocols.GRPC = false
 	nodeCfg.Protocols.QUIC = false
@@ -241,7 +240,6 @@ func TestNode_FirstBootWithCeremony_FreshUnboundNodeEntersAwaitingWithoutRestart
 	nodeCfg := qrdbconfig.DefaultConfig()
 	nodeCfg.Raft.DataDir = t.TempDir()
 	nodeCfg.Storage.Backend = string(database.BackendMemory)
-	nodeCfg.Databases = []qrdbconfig.DatabaseConfig{{Name: "default", Backend: string(database.BackendMemory)}}
 	nodeCfg.Protocols.REST = true
 	nodeCfg.Protocols.GRPC = false
 	nodeCfg.Protocols.QUIC = false
@@ -321,7 +319,6 @@ func soHandoffNode(t *testing.T) (*Node, firstboot.PendingAdminCertStore, []byte
 
 	nodeCfg := qrdbconfig.DefaultConfig()
 	nodeCfg.Raft.DataDir = t.TempDir()
-	nodeCfg.Storage.Backend = string(database.BackendMemory)
 	nodeCfg.Databases = []qrdbconfig.DatabaseConfig{{Name: "default", Backend: string(database.BackendMemory)}}
 	nodeCfg.Protocols.REST = false
 	nodeCfg.Protocols.GRPC = false

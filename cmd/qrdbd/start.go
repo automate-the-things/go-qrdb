@@ -1623,8 +1623,8 @@ func runStart(f *startFlags) (err error) {
 	if f.mode == capabilities.ModeStandalone {
 		dbDefaults.RunMode = database.RunModeStandalone
 	}
-	dbManager := database.NewManager(slog.Default(), f.dataDir, database.WithDefaults(dbDefaults))
-	defer func() { _ = dbManager.Close() }()
+	// The database manager itself is built per boot iteration
+	// (newBootDatabaseManager, below).
 
 	// Use default database configs when no YAML config was provided.
 	if len(f.databases) == 0 {
@@ -1712,6 +1712,18 @@ func runStart(f *startFlags) (err error) {
 			// down. It is a child of sigCtx, so process shutdown still cancels it.
 			bootCtx, bootCancel := context.WithCancel(sigCtx)
 			defer bootCancel()
+
+			// One database manager per boot iteration: this iteration's
+			// binding factory (sealed under this iteration's encryptor) is
+			// installed before its catalog opens any database, and the
+			// databases the iteration opened close with it, so an
+			// in-process encryption migration's next iteration reopens them
+			// through the new factory instead of meeting them still open.
+			dbManager := newBootDatabaseManager(f.dataDir, dbDefaults)
+			// Once: a system encryption migration closes the manager early
+			// to release its databases' store locks.
+			closeDBManager := sync.OnceValue(dbManager.Close)
+			defer func() { _ = closeDBManager() }()
 
 			// Build the seal subsystem BEFORE the state machine factory and
 			// before host construction. The data-plane Pebble instance is opened
@@ -1886,6 +1898,11 @@ func runStart(f *startFlags) (err error) {
 			// (lifecycle.NewLocalStorage/NewLocalEngine -> backend.LocalBackend)
 			// shared with sdk/go/node.NewStandaloneNode. host stays nil in
 			// standalone and every raft-only stage below is guarded on it.
+			// bindingTenants is the tenant service the standalone binding
+			// factory reads isolation from; it is set once BuildServices
+			// has built it, and the factory fails closed until then.
+			var bindingTenants tenant.TenantServicer
+			var bindingBarriers *seal.BarrierRegistry
 			standalone := f.mode == capabilities.ModeStandalone
 			var host *quicraft.Host
 			var svcHost service.AdminHost
@@ -1923,6 +1940,14 @@ func runStart(f *startFlags) (err error) {
 					return lerr
 				}
 				local := backend.NewLocalBackend(eng)
+				if _, err := installBindingFactory(dbManager, f.dataDir, dbDefaults, enc, f.storageConfig,
+					func() tenant.TenantServicer { return bindingTenants },
+					func() *seal.BarrierRegistry { return bindingBarriers }, false,
+					watchHubOpts...); err != nil {
+					_ = local.Close()
+					_ = stg.Close()
+					return err
+				}
 				svcHost = local
 				rnode = local
 				nodeCloser = localDataPlaneCloser{local: local, storage: stg}
@@ -1940,6 +1965,17 @@ func runStart(f *startFlags) (err error) {
 					return gerr
 				}
 				featureGate = gate
+				// The owner node materializes a local-kind database the
+				// way a standalone node does (OD-2: other nodes forward
+				// to it); the legacy shared route is probed on this
+				// replica's system shard.
+				if _, err := installBindingFactory(dbManager, f.dataDir, dbDefaults, enc, f.storageConfig,
+					func() tenant.TenantServicer { return bindingTenants },
+					func() *seal.BarrierRegistry { return bindingBarriers }, true,
+					watchHubOpts...); err != nil {
+					_ = shutdownNode(host)
+					return err
+				}
 				svcHost = newHostAdapter(host, raftbackend.WithFeatureGate(featureGate))
 				rnode = host
 				nodeCloser = host
@@ -1983,6 +2019,8 @@ func runStart(f *startFlags) (err error) {
 				sealBarrier = sealSub.SealBarrier
 				credCoreSvc = sealSub.CredCoreSvc
 				barrierRegistry = sealSub.BarrierRegistry
+				// The binding factory's tenant-barrier lookup is late-bound like bindingTenants.
+				bindingBarriers = barrierRegistry
 				pinBackend = sealSub.PINBackend
 			}
 			// nodeSeal is the node barrier as the background proposers see it
@@ -2084,9 +2122,9 @@ func runStart(f *startFlags) (err error) {
 				return err
 			}
 			// The at-rest report reads the seal posture and the standalone
-			// backend (databases[0]), which the server config does not carry.
+			// store's storage.backend, which the server config does not carry.
 			capCfg.Seal = f.sealConfig
-			capCfg.Databases = f.databases
+			capCfg.Storage = f.storageConfig
 			profile := capCfg.EffectiveCapabilities()
 			if !standalone {
 				// A raft node serves what its state machine serves: the
@@ -2193,6 +2231,9 @@ func runStart(f *startFlags) (err error) {
 				_ = shutdownNode(nodeCloser)
 				return err
 			}
+			// The binding factory's tenant lookup is late-bound: the
+			// first database opens (provisionDatabases) run after this.
+			bindingTenants = svcNode.Tenant
 			// FIPS-140 always tightens the cluster-wide isolation-policy
 			// floor to strict (pkg/tenant/isolation_policy.go); an operator
 			// may also raise it explicitly via the isolation-policy verb.
@@ -2286,25 +2327,22 @@ func runStart(f *startFlags) (err error) {
 				}
 			}
 
-			// Provision the configured databases now that BuildServices has
-			// attached the keyspace reclaimer (see provisionDatabases). It is
-			// idempotent, so the in-process migration recycle that re-runs
-			// this body finds every database already present.
-			if err := provisionDatabases(bootCtx, f, dbManager, rnode); err != nil {
+			// Wait for the system shard's leader, which the feature gate's
+			// activation read and every provisioning write need.
+			if err := server.AwaitShardLeader(bootCtx, rnode, leaderWaitBudget(f), shard.ShardKV); err != nil {
 				_ = shutdownNode(nodeCloser)
-				// A shutdown signal during the leader wait is a clean
-				// shutdown, as it is during the auth bootstrap below.
 				if sigCtx.Err() != nil {
-					slog.Info("database provisioning canceled by shutdown signal")
+					slog.Info("leader wait canceled by shutdown signal")
 					return nil
 				}
-				return err
+				return &DatabaseProvisionError{Step: "wait for leader", Err: err}
 			}
 
 			// Refuse to run under a cluster that has activated a feature this
 			// binary lacks, then advertise this binary's features and start
-			// the gate. Provisioning above has already waited for the system
-			// shard's leader, which the activation read needs.
+			// the gate. It starts before provisioning: a provisioned raft
+			// database claims its own group's shard ID, and the claim waits
+			// for cluster-shard-ids, which only the started gate activates.
 			//
 			// gateCloser withdraws the advertisement. Every shutdown path closes
 			// it explicitly while the host is still up (see withdrawFeatures):
@@ -2323,6 +2361,27 @@ func runStart(f *startFlags) (err error) {
 					return err
 				}
 				defer func() { _ = gateCloser.Close() }()
+			}
+
+			// Provision the configured databases now that BuildServices has
+			// attached the keyspace reclaimer and the gate has started (see
+			// provisionDatabases). It is idempotent, so the in-process
+			// migration recycle that re-runs this body finds every database
+			// already present.
+			// The database service places a provisioned raft database as an
+			// API create does; a service without a placement table
+			// (standalone) places nothing.
+			placer, _ := svcNode.Database.(databasePlacer)
+			if err := provisionDatabases(bootCtx, f, dbManager, placer, rnode); err != nil {
+				_ = gateCloser.Close()
+				_ = shutdownNode(nodeCloser)
+				// A shutdown signal during the leader wait is a clean
+				// shutdown, as it is during the auth bootstrap below.
+				if sigCtx.Err() != nil {
+					slog.Info("database provisioning canceled by shutdown signal")
+					return nil
+				}
+				return err
 			}
 
 			// Unpack the services that the rest of this function references by name.
@@ -2907,6 +2966,7 @@ func runStart(f *startFlags) (err error) {
 				server.WithCollectionService(collectionSvc),
 				server.WithDatabaseService(dbSvc),
 				server.WithDatabaseManager(dbManager),
+				server.WithBindingServiceConfig(f.importSessionConfig, f.indexConfig, f.timeSeriesConfig),
 				// The seam that routes a volume-isolated tenant's DROP
 				// DATABASE reclamation to its dedicated per-tenant Host
 				// rather than the system store (go-qrdb#412). The reclaim
@@ -3359,107 +3419,123 @@ func runStart(f *startFlags) (err error) {
 			slog.Info("qrdbd node started, waiting for signals")
 
 			// Block until a shutdown signal or an in-process system encryption migration.
-			select {
-			case <-sigCtx.Done():
-				slog.Info("received signal, shutting down")
-				// Wait for an in-flight tenant move step before any store,
-				// server or host closes; the step resumes at the next start.
-				stopMoveWorker()
+			// A migration refused by its preflight leaves the node serving,
+			// so the wait resumes.
+			for {
+				select {
+				case <-sigCtx.Done():
+					slog.Info("received signal, shutting down")
+					// Wait for an in-flight tenant move step before any store,
+					// server or host closes; the step resumes at the next start.
+					stopMoveWorker()
 
-				if memberRecord != nil {
-					if err := memberRecord.Close(); err != nil {
-						slog.Error("member record close failed", slog.Any("error", err))
+					if memberRecord != nil {
+						if err := memberRecord.Close(); err != nil {
+							slog.Error("member record close failed", slog.Any("error", err))
+						}
 					}
-				}
-				withdrawFeatures(gateCloser)
+					withdrawFeatures(gateCloser)
 
-				// Clean up bootstrap servers and cert reloader.
-				if bootServers != nil {
-					bootServers.Stop()
-				}
-				memberAnchorAdv.Stop()
-				if bundle.Reloader != nil {
-					_ = bundle.Reloader.Stop()
-				}
+					// Clean up bootstrap servers and cert reloader.
+					if bootServers != nil {
+						bootServers.Stop()
+					}
+					memberAnchorAdv.Stop()
+					if bundle.Reloader != nil {
+						_ = bundle.Reloader.Stop()
+					}
 
-				// Stop all dedicated per-database raft shards first so their Pebble locks on
-				// {DataRoot}/databases/{db} are released (the shared host itself is closed
-				// later, below) before the barrier per-tenant Pebbles are closed.
-				if raftBackendReg != nil {
-					if err := raftBackendReg.CloseAll(); err != nil {
-						slog.Error("dedicated raft shard close-all failed", slog.Any("error", err))
+					// Stop all dedicated per-database raft shards first so their Pebble locks on
+					// {DataRoot}/databases/{db} are released (the shared host itself is closed
+					// later, below) before the barrier per-tenant Pebbles are closed.
+					if raftBackendReg != nil {
+						if err := raftBackendReg.CloseAll(); err != nil {
+							slog.Error("dedicated raft shard close-all failed", slog.Any("error", err))
+						}
 					}
-				}
 
-				// Close all per-tenant volume Hosts first so their Raft shards stop and
-				// their Pebble locks on {DataRoot}/databases are released before the
-				// barrier per-tenant Pebbles (which live under {DataRoot}/barrier) are
-				// closed below.
-				if tenantHostReg != nil {
-					if err := tenantHostReg.CloseAll(); err != nil {
-						slog.Error("per-tenant volume host close-all failed", slog.Any("error", err))
+					// Close all per-tenant volume Hosts first so their Raft shards stop and
+					// their Pebble locks on {DataRoot}/databases are released before the
+					// barrier per-tenant Pebbles (which live under {DataRoot}/barrier) are
+					// closed below.
+					if tenantHostReg != nil {
+						if err := tenantHostReg.CloseAll(); err != nil {
+							slog.Error("per-tenant volume host close-all failed", slog.Any("error", err))
+						}
 					}
-				}
 
-				// Close all per-tenant Pebbles allocated through the volume pool.
-				// We use a short-lived background context here because sigCtx is
-				// already cancelled by the time we reach this point.
-				if perTenantReg != nil {
-					closed := perTenantReg.List()
-					if err := perTenantReg.CloseAll(context.Background()); err != nil {
-						slog.Error("per-tenant pebble close-all failed",
-							slog.Any("error", err),
-							slog.Int("count", len(closed)))
-					} else {
-						slog.Info("closed per-tenant pebbles on shutdown",
-							slog.Int("count", len(closed)))
+					// Close all per-tenant Pebbles allocated through the volume pool.
+					// We use a short-lived background context here because sigCtx is
+					// already cancelled by the time we reach this point.
+					if perTenantReg != nil {
+						closed := perTenantReg.List()
+						if err := perTenantReg.CloseAll(context.Background()); err != nil {
+							slog.Error("per-tenant pebble close-all failed",
+								slog.Any("error", err),
+								slog.Int("count", len(closed)))
+						} else {
+							slog.Info("closed per-tenant pebbles on shutdown",
+								slog.Int("count", len(closed)))
+						}
 					}
-				}
 
-				srv.Stop()
-				stopLeaseExpiry()
-				return shutdownNode(nodeCloser)
-			case req := <-migrateCh:
-				// The next boot iteration starts its own worker: stop this
-				// one, and wait for its step, before the migration stops
-				// svcNode and the stores under it.
-				stopMoveWorker()
-				if host == nil {
-					// Unreachable: the migrator is not wired in standalone.
-					slog.Error("system encryption migration is not supported in standalone mode")
-					return &StandaloneMigrationError{}
-				}
-				// In-process system encryption migration: quiesce, re-encrypt the
-				// system host's stores, adopt the keyed root key, and signal the boot
-				// loop to re-initialize (the barrier comes back up sealed, pending
-				// operator unseal with the newly-set credential). The ceremony service
-				// is carried into the next iteration: a Shamir target's envelopes
-				// live in it and must survive the restart.
-				if svcNode != nil && svcNode.Ceremony != nil {
-					if core, ok := service.CeremonyServiceCore(svcNode.Ceremony); ok {
-						carriedCeremony = core
+					srv.Stop()
+					stopLeaseExpiry()
+					return shutdownNode(nodeCloser)
+				case req := <-migrateCh:
+					// The refusal checks run while the node still serves: a
+					// store the migration cannot move refuses the request to
+					// its client, and nothing below is stopped or withdrawn.
+					dbs := migrationDatabases{manager: dbManager, close: closeDBManager}
+					pre, perr := preflightSystemMigration(req, f, sealSub, dbs)
+					if perr != nil {
+						slog.Warn("system encryption migration refused before teardown; node keeps serving",
+							slog.Any("error", perr))
+						continue
 					}
-				}
-				withdrawFeatures(gateCloser)
-				// The next iteration starts its own anchor listener on the same
-				// Noise port, and memberAnchorAdv's deferred Stop only runs when
-				// runStart itself returns, so release the port here.
-				memberAnchorAdv.Stop()
-				reboot, mErr := handleSystemMigration(req, f, srv, svcNode, host, raftBackendReg, tenantHostReg, memberRecord, bootCancel, sealSub)
-				// handleSystemMigration stopped svcNode to release its store locks
-				// for re-encryption; nil it so the deferred Stop above is skipped.
-				svcNode = nil
-				rebootForMigration = reboot
-				if reboot && perTenantReg != nil {
-					// handleSystemMigration closed the tenant Hosts; now release the
-					// per-tenant volume-pool Pebble locks too, so the next boot
-					// iteration does not fail to reattach volume tenants on their
-					// still-locked per-tenant Pebbles.
-					if cerr := perTenantReg.CloseAll(context.Background()); cerr != nil {
-						slog.Error("per-tenant pebble close during migration failed", slog.Any("error", cerr))
+					dbs.preflight = pre
+					// The next boot iteration starts its own worker: stop this
+					// one, and wait for its step, before the migration stops
+					// svcNode and the stores under it.
+					stopMoveWorker()
+					if host == nil {
+						// Unreachable: the migrator is not wired in standalone.
+						pre.release()
+						slog.Error("system encryption migration is not supported in standalone mode")
+						return &StandaloneMigrationError{}
 					}
+					// In-process system encryption migration: quiesce, re-encrypt the
+					// system host's stores, adopt the keyed root key, and signal the boot
+					// loop to re-initialize (the barrier comes back up sealed, pending
+					// operator unseal with the newly-set credential). The ceremony service
+					// is carried into the next iteration: a Shamir target's envelopes
+					// live in it and must survive the restart.
+					if svcNode != nil && svcNode.Ceremony != nil {
+						if core, ok := service.CeremonyServiceCore(svcNode.Ceremony); ok {
+							carriedCeremony = core
+						}
+					}
+					withdrawFeatures(gateCloser)
+					// The next iteration starts its own anchor listener on the same
+					// Noise port, and memberAnchorAdv's deferred Stop only runs when
+					// runStart itself returns, so release the port here.
+					memberAnchorAdv.Stop()
+					reboot, mErr := handleSystemMigration(req, f, srv, svcNode, host, raftBackendReg, tenantHostReg, memberRecord, bootCancel, sealSub, dbs)
+					// handleSystemMigration stopped svcNode to release its store locks
+					// for re-encryption; nil it so the deferred Stop above is skipped.
+					svcNode = nil
+					rebootForMigration = reboot
+					if reboot && perTenantReg != nil {
+						// handleSystemMigration closed the tenant Hosts; now release the
+						// per-tenant volume-pool Pebble locks too, so the next boot
+						// iteration does not fail to reattach volume tenants on their
+						// still-locked per-tenant Pebbles.
+						if cerr := perTenantReg.CloseAll(context.Background()); cerr != nil {
+							slog.Error("per-tenant pebble close during migration failed", slog.Any("error", cerr))
+						}
+					}
+					return mErr
 				}
-				return mErr
 			}
 		}()
 		if bootErr != nil {
@@ -4490,7 +4566,7 @@ func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc servic
 	if idNode == 0 {
 		idNode = 1
 	}
-	userIDGen, err := dao.NewSnowflakeGenerator(idNode)
+	userIDGen, err := newSnowflakeGeneratorFn(idNode)
 	if err != nil {
 		return nil, &AuthBootstrapError{Step: "user id generator", Err: err}
 	}
@@ -4533,7 +4609,7 @@ func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc servic
 	// node this daemon builds constructs one unconditionally
 	// (pkg/server/lifecycle.BuildServices), so this does not newly require
 	// anything a production node does not already have.
-	guardedBootAdapter, gerr := newGuardedKVServiceAdapter(bootKVSvc, txSvc, nil, nil)
+	guardedBootAdapter, gerr := guardedKVServiceAdapterFn(bootKVSvc, txSvc, nil, nil)
 	if gerr != nil {
 		return nil, &AuthBootstrapError{Step: "boot store adapter", Err: gerr}
 	}
@@ -4558,7 +4634,7 @@ func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc servic
 	if err := requireGuardedBatch(ctx, guardedBatch); err != nil {
 		return nil, err
 	}
-	bootStore, err := kvstore.NewNamespacedKVStore(
+	bootStore, err := namespacedKVStoreFn(
 		guardedBootAdapter,
 		tenant.IdentityNamespace(tenantid.System),
 	)
@@ -4581,7 +4657,7 @@ func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc servic
 	// this daemon writes is placed, including the ones firstboot seeds before
 	// a StoreResolver exists. A write path that skipped it would be the same
 	// divergence, one layer down.
-	bootIdentityIndex, err := tenant.NewIdentityIndex(bootStore)
+	bootIdentityIndex, err := identityIndexFn(bootStore)
 	if err != nil {
 		return nil, &AuthBootstrapError{Step: "boot placement index", Err: err}
 	}
@@ -4590,20 +4666,20 @@ func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc servic
 	// over bootStore itself: the claim and every record write this store
 	// makes land in the SAME physical store, by construction, not by
 	// assumption. See role.WithAtomicIdentity / user.WithAtomicIdentity.
-	bootUserSvc, err := user.NewStore(bootStore, userIDGen, append([]user.Option{
+	bootUserSvc, err := userStoreFn(bootStore, userIDGen, append([]user.Option{
 		user.WithAuditLogger(auditLogger), user.WithIdentityIndex(bootIdentityIndex), user.WithAtomicIdentity()}, userOpts...)...)
 	if err != nil {
 		return nil, &AuthBootstrapError{Step: "boot user store", Err: err}
 	}
-	bootHolders, err := user.NewRoleRevoker(bootUserSvc)
+	bootHolders, err := userRoleRevokerFn(bootUserSvc)
 	if err != nil {
 		return nil, &AuthBootstrapError{Step: "boot role holder revoker", Err: err}
 	}
-	bootGroupHolders, err := group.NewRoleRevoker(bootStore)
+	bootGroupHolders, err := groupRoleRevokerFn(bootStore)
 	if err != nil {
 		return nil, &AuthBootstrapError{Step: "boot group role holder revoker", Err: err}
 	}
-	bootRoleSvc, err := role.NewStore(bootStore,
+	bootRoleSvc, err := roleStoreFn(bootStore,
 		role.WithAuditLogger(auditLogger), role.WithIdentityIndex(bootIdentityIndex), role.WithAtomicIdentity(),
 		role.WithHolderRevoker(role.HolderRevokers(bootHolders, bootGroupHolders)))
 	if err != nil {
@@ -4637,10 +4713,10 @@ func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc servic
 	// way, and FIRST: both records are on this one shard, so a replica that
 	// sees the admin's record -- which Phase 2.5 of runFirstBoot waits for
 	// -- sees the SO's too. The record carries the SO PIN only as its hash.
-	if err := firstboot.WriteIssuedSystemSOIfAny(ctx, ceremonyCoreSvc, pendingAdminStore, service.LeadershipTransient); err != nil {
+	if err := writeIssuedSystemSOFn(ctx, ceremonyCoreSvc, pendingAdminStore, service.LeadershipTransient); err != nil {
 		return nil, &AuthBootstrapError{Step: "pending system SO", Err: err}
 	}
-	if err := firstboot.WriteIssuedAdminCertIfAny(ctx, ceremonyCoreSvc, pendingAdminStore, service.LeadershipTransient); err != nil {
+	if err := writeIssuedAdminCertFn(ctx, ceremonyCoreSvc, pendingAdminStore, service.LeadershipTransient); err != nil {
 		return nil, &AuthBootstrapError{Step: "pending admin credential", Err: err}
 	}
 
@@ -4669,7 +4745,7 @@ func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc servic
 	// Built before first boot because the system SO's PIN record is
 	// committed into it: it is the store the request-time SO authenticator
 	// (bootstrapAuthEnforcement) verifies SO PINs against.
-	runtimeStore, gerr := newGuardedKVServiceAdapter(runtimeKVSvc, txSvc, nil, nil)
+	runtimeStore, gerr := guardedKVServiceAdapterFn(runtimeKVSvc, txSvc, nil, nil)
 	if gerr != nil {
 		return nil, &AuthBootstrapError{Step: "runtime store adapter", Err: gerr}
 	}
@@ -4678,7 +4754,7 @@ func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc servic
 	// with *firstboot.MissingSOSeamError.
 	var bootSOPINs firstboot.SOPINSetter
 	if auditLogger != nil {
-		soAuth, err := auth.NewSOAuthenticator(runtimeStore, auditLogger, slog.Default())
+		soAuth, err := soAuthenticatorFn(runtimeStore, auditLogger, slog.Default())
 		if err != nil {
 			return nil, &AuthBootstrapError{Step: "first-boot SO PIN store", Err: err}
 		}
@@ -4689,14 +4765,14 @@ func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc servic
 	// create the admin user with the canonical Admin@system grant. The
 	// system-tenant rule in pkg/auth/rbac promotes that single grant to
 	// cross-tenant authority. Idempotent across daemon restarts.
-	if err := runFirstBoot(ctx, node, leaderWait, shardID, bootUserSvc, bootRoleSvc, tenantSvc, strictSoD, barriers, sealStrategy, mtlsBindingPolicy, pendingAdminStore, ceremonyCA, clientCACertPEM, bootSOPINs, soTrust); err != nil {
+	if err := runFirstBootFn(ctx, node, leaderWait, shardID, bootUserSvc, bootRoleSvc, tenantSvc, strictSoD, barriers, sealStrategy, mtlsBindingPolicy, pendingAdminStore, ceremonyCA, clientCACertPEM, bootSOPINs, soTrust); err != nil {
 		return nil, err
 	}
 
 	// The binding committed (or the admin already held one): the pending
 	// record, if any, has served its purpose. Best-effort -- the binding
 	// already succeeded, so a failure here is logged, not fatal.
-	if err := firstboot.ClearPendingAdminCert(ctx, pendingAdminStore); err != nil {
+	if err := clearPendingAdminCertFn(ctx, pendingAdminStore); err != nil {
 		slog.Warn("first-boot: failed to clear the pending admin credential record", slog.Any("error", err))
 	}
 	// The system SO's only once it is enrolled: once consumed, a later
@@ -4714,7 +4790,7 @@ func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc servic
 	firstboot.ClearPendingSystemSOInBackground(ctx, pendingAdminStore, bootUserSvc, soPINCheck,
 		pendingSystemSOClearInterval, pendingSystemSOClearAttempts, slog.Default())
 
-	systemStore, err := kvstore.NewNamespacedKVStore(
+	systemStore, err := namespacedKVStoreFn(
 		runtimeStore, tenant.IdentityNamespace(tenantid.System))
 	if err != nil {
 		return nil, &AuthBootstrapError{Step: "system store namespace", Err: err}
@@ -4723,24 +4799,24 @@ func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc servic
 	// Same placement index, reached through the system tenant's confined
 	// runtime view: the plain services address the identical keys the boot
 	// services and the routed services do.
-	systemIdentityIndex, err := tenant.NewIdentityIndex(systemStore)
+	systemIdentityIndex, err := identityIndexFn(systemStore)
 	if err != nil {
 		return nil, &AuthBootstrapError{Step: "system placement index", Err: err}
 	}
-	userSvc, err := user.NewStore(systemStore, userIDGen, append([]user.Option{
+	userSvc, err := userStoreFn(systemStore, userIDGen, append([]user.Option{
 		user.WithAuditLogger(auditLogger), user.WithIdentityIndex(systemIdentityIndex), user.WithAtomicIdentity()}, userOpts...)...)
 	if err != nil {
 		return nil, &AuthBootstrapError{Step: "user store", Err: err}
 	}
-	holders, err := user.NewRoleRevoker(userSvc)
+	holders, err := userRoleRevokerFn(userSvc)
 	if err != nil {
 		return nil, &AuthBootstrapError{Step: "role holder revoker", Err: err}
 	}
-	groupHolders, err := group.NewRoleRevoker(systemStore)
+	groupHolders, err := groupRoleRevokerFn(systemStore)
 	if err != nil {
 		return nil, &AuthBootstrapError{Step: "group role holder revoker", Err: err}
 	}
-	roleSvc, err := role.NewStore(systemStore,
+	roleSvc, err := roleStoreFn(systemStore,
 		role.WithAuditLogger(auditLogger), role.WithIdentityIndex(systemIdentityIndex), role.WithAtomicIdentity(),
 		role.WithHolderRevoker(role.HolderRevokers(holders, groupHolders)))
 	if err != nil {
@@ -4773,23 +4849,23 @@ func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc servic
 	servedRoleSvc := roleSvc
 	var storeResolver tenant.StoreResolver
 	if tenantSvc != nil {
-		resolver, resErr := tenant.NewStoreResolver(runtimeStore, barriers, tenantSvc)
+		resolver, resErr := storeResolverFn(runtimeStore, barriers, tenantSvc)
 		if resErr != nil {
 			return nil, &AuthBootstrapError{Step: "store resolver", Err: resErr}
 		}
-		routedUsers, ruErr := user.NewRoutingService(resolver, userIDGen, append([]user.Option{user.WithAuditLogger(auditLogger)}, userOpts...)...)
+		routedUsers, ruErr := userRoutingServiceFn(resolver, userIDGen, append([]user.Option{user.WithAuditLogger(auditLogger)}, userOpts...)...)
 		if ruErr != nil {
 			return nil, &AuthBootstrapError{Step: "routed user store", Err: ruErr}
 		}
-		routedHolders, rhErr := user.NewRoleRevoker(routedUsers)
+		routedHolders, rhErr := userRoleRevokerFn(routedUsers)
 		if rhErr != nil {
 			return nil, &AuthBootstrapError{Step: "routed role holder revoker", Err: rhErr}
 		}
-		routedGroupHolders, rgErr := group.NewRoutingRoleRevoker(resolver)
+		routedGroupHolders, rgErr := groupRoutingRoleRevokerFn(resolver)
 		if rgErr != nil {
 			return nil, &AuthBootstrapError{Step: "routed group role holder revoker", Err: rgErr}
 		}
-		routedRoles, rrErr := role.NewRoutingService(resolver, role.WithAuditLogger(auditLogger),
+		routedRoles, rrErr := roleRoutingServiceFn(resolver, role.WithAuditLogger(auditLogger),
 			role.WithHolderRevoker(role.HolderRevokers(routedHolders, routedGroupHolders)))
 		if rrErr != nil {
 			return nil, &AuthBootstrapError{Step: "routed role store", Err: rrErr}
@@ -4806,16 +4882,16 @@ func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc servic
 	// inside it. Deleting a group revokes it from every member through the
 	// served user store; a group's roles are looked up in the served role
 	// store, so a role of another tenant is refused.
-	groupMembers, err := user.NewGroupMembership(servedUserSvc)
+	groupMembers, err := groupMembershipFn(servedUserSvc)
 	if err != nil {
 		return nil, &AuthBootstrapError{Step: "group membership", Err: err}
 	}
 	groupOpts := []group.Option{group.WithRoleLookup(servedRoleSvc), group.WithMemberRevoker(groupMembers)}
 	var servedGroupSvc group.GroupServicer
 	if storeResolver != nil {
-		servedGroupSvc, err = group.NewRoutingService(storeResolver, groupOpts...)
+		servedGroupSvc, err = groupRoutingServiceFn(storeResolver, groupOpts...)
 	} else {
-		servedGroupSvc, err = group.NewStore(systemStore, groupOpts...)
+		servedGroupSvc, err = groupStoreFn(systemStore, groupOpts...)
 	}
 	if err != nil {
 		return nil, &AuthBootstrapError{Step: "group store", Err: err}
@@ -4835,6 +4911,32 @@ func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc servic
 		legacyFactorStore: runtimeStore,
 	}, nil
 }
+
+// Constructor seams for bootstrapUserRoleStores. Each defaults to the real
+// call and is reassigned only by tests, to force the error return that
+// follows it; production never changes them.
+var (
+	newSnowflakeGeneratorFn   = dao.NewSnowflakeGenerator
+	guardedKVServiceAdapterFn = newGuardedKVServiceAdapter
+	namespacedKVStoreFn       = kvstore.NewNamespacedKVStore
+	identityIndexFn           = tenant.NewIdentityIndex
+	userStoreFn               = user.NewStore
+	userRoleRevokerFn         = user.NewRoleRevoker
+	groupRoleRevokerFn        = group.NewRoleRevoker
+	roleStoreFn               = role.NewStore
+	writeIssuedSystemSOFn     = firstboot.WriteIssuedSystemSOIfAny
+	writeIssuedAdminCertFn    = firstboot.WriteIssuedAdminCertIfAny
+	soAuthenticatorFn         = auth.NewSOAuthenticator
+	runFirstBootFn            = runFirstBoot
+	clearPendingAdminCertFn   = firstboot.ClearPendingAdminCert
+	storeResolverFn           = tenant.NewStoreResolver
+	userRoutingServiceFn      = user.NewRoutingService
+	groupRoutingRoleRevokerFn = group.NewRoutingRoleRevoker
+	roleRoutingServiceFn      = role.NewRoutingService
+	groupMembershipFn         = user.NewGroupMembership
+	groupRoutingServiceFn     = group.NewRoutingService
+	groupStoreFn              = group.NewStore
+)
 
 // gatePendingSweep holds the pending-user reaper behind the pending-user TTL
 // activation check (lifecycle.PendingUserTTLRequired): until ttlGate passes,

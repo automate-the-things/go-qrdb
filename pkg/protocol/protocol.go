@@ -817,12 +817,6 @@ type IndexCreateOptions struct {
 	// each see the count before the other's create applies (go-qrdb#1088).
 	MaxIndexes uint32
 
-	// Rescope makes a same-owner re-create whose composed key scope differs
-	// rebuild the index at the new scope. Without it the existing index is
-	// kept, as every command written before the flag meant. The proposer
-	// sets it once featuregate.IndexRescope is enabled for the group.
-	Rescope bool
-
 	// Catalog records the definition in the index catalog when the create
 	// applies (IndexFlagCatalog). The proposer sets it only under the
 	// index-catalog cluster feature, so every replica of a group writes the
@@ -830,6 +824,12 @@ type IndexCreateOptions struct {
 	// opened over storage that outlived it restores no such index until it
 	// is created again under the feature.
 	Catalog bool
+
+	// Rescope makes a same-owner re-create whose composed key scope differs
+	// rebuild the index at the new scope. Without it the existing index is
+	// kept, as every command written before the flag meant. The proposer
+	// sets it once featuregate.IndexRescope is enabled for the group.
+	Rescope bool
 }
 
 // IndexCreateFlagRescope is the bit of the OpIndexCreate flags trailer that

@@ -183,6 +183,13 @@ func TestEncryptionMigration_System(t *testing.T) {
 	writeNoneStore(t, dir, data)
 
 	prov := &fakeMigrationProvider{stores: MigrationStores{Pebble: []string{dir}}, sealBackend: backend}
+	// The create fence StoreDirs raised is lifted once, after the stores
+	// are reopened.
+	releases, reopenedAtRelease := 0, -1
+	prov.stores.ReleaseCreates = func() {
+		releases++
+		reopenedAtRelease = prov.reopened
+	}
 	svc := NewEncryptionMigrationService(reg, prov, testLogger())
 
 	if err := svc.EnableSystemEncryption(ctx, validSwapOpts()); err != nil {
@@ -190,6 +197,9 @@ func TestEncryptionMigration_System(t *testing.T) {
 	}
 	if prov.quiesced != 1 || prov.reopened != 1 {
 		t.Fatalf("lifecycle calls: quiesced=%d reopened=%d, want 1/1", prov.quiesced, prov.reopened)
+	}
+	if releases != 1 || reopenedAtRelease != 1 {
+		t.Fatalf("create fence released %d times (reopened=%d at release), want once after Reopen", releases, reopenedAtRelease)
 	}
 	// The system barrier's persisted root key is now keyed: reopen and read.
 	reopened := initReopenKeyedService(t, backend, "root-key", "migrate-pass")

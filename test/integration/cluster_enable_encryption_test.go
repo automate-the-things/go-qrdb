@@ -576,7 +576,7 @@ func createSeededRF3Database(t *testing.T, tenantClient *http.Client, leaderPort
 	t.Helper()
 	if b, s := iraftAPIPost(t, tenantClient,
 		fmt.Sprintf("https://127.0.0.1:%d/v1/databases", leaderPort),
-		map[string]interface{}{"name": dbName, "backend": "pebble", "replicas": 3},
+		map[string]interface{}{"name": dbName, "backend": "raft", "replicas": 3},
 	); s != http.StatusCreated && s != http.StatusOK {
 		t.Fatalf("create database %s: status %d, body: %s", dbName, s, b)
 	}

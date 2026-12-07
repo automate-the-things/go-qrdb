@@ -125,6 +125,13 @@ type Config struct {
 	// Default: 12.
 	L0StopWritesThreshold int
 
+	// DisableAutomaticCompactions stops Pebble from scheduling compactions
+	// on its own: only an explicit Compact or Flush rewrites tables. The
+	// store's on-disk work then happens only on the caller's request. With
+	// it set, keep L0StopWritesThreshold above the number of flushes
+	// between explicit compactions, or writes stall. Default: false.
+	DisableAutomaticCompactions bool
+
 	// BlockSize is the target block size for sstable data blocks.
 	// Default: 4 KB.
 	BlockSize int
@@ -337,6 +344,7 @@ func (c *Config) ToPebbleOptions() *pebble.Options {
 		ReadOnly:                    c.ReadOnly,
 		ErrorIfNotExists:            c.ErrorIfNotExists,
 		WALMinSyncInterval:          func() time.Duration { return c.WALMinSyncInterval },
+		DisableAutomaticCompactions: c.DisableAutomaticCompactions,
 	}
 
 	if c.WALDir != "" {

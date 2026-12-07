@@ -29,19 +29,12 @@
 //     it synced, because the image is rebuilt from the root down through
 //     durable entries only.
 //
-// That is the DropUnsynced image, the one Restore builds. RestoreImage also
-// builds DropUnsyncedKeepRemoves: the same image with every removal
-// fsync.RemoveAll issued before the cut applied, synced or not, since a
-// kernel may write a directory's metadata at any time. The first alone
-// cannot fail code that removes before the record guarding the removal is
-// durable; the second does. Each single removal fsync.RemoveAll makes is a
-// boundary, so a test can cut between two of them.
-//
 // A Recorder watches every sync boundary under one root: fsync.Dir,
-// fsync.Rename and fsync.File (through fsync.ObserveForTest), every file and
-// directory synced through filesys.Default (through filesys.SetDefaultForTest),
-// every Pebble store opened with no FS of its own (through
-// pebble.SetDefaultVFSForTest), and whatever the test routes through
+// fsync.Rename and fsync.File (through the module-internal fsseam.Observer
+// slot), every file and directory synced through filesys.Default (which New
+// swaps for the test), every Pebble store opened with no FS of its own
+// (through the internal pebblevfs slot), every raft WAL database.OpenWAL
+// opens (through the internal walfs slot), and whatever the test routes through
 // Recorder.FS, Recorder.PebbleVFS or Recorder.WALFS. At each boundary it
 // updates a durable image kept under imageDir, outside root. Restore replaces
 // root with that image.

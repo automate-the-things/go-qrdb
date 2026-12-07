@@ -182,6 +182,92 @@ func (m *daemonSystemMigrator) EnableEncryption(ctx context.Context, scope servi
 // sealSub.SealBarrier open to read the source data. The caller's deferred
 // sealSub.Close fires after the boot closure returns (LIFO, registered first),
 // i.e. after the recode completes.
+// migrationDatabases is the database catalog a system migration takes the
+// node-encrypted database stores from, and the close that releases their
+// store locks before the stores are re-encrypted. The close must be safe to
+// call again (the boot iteration closes the manager on its way out).
+type migrationDatabases struct {
+	manager *database.Manager
+	close   func() error
+	// preflight, when set, is the refusal check the boot loop already ran
+	// while the node served (preflightSystemMigration); handleSystemMigration
+	// runs it itself when it is nil.
+	preflight *systemMigrationPreflight
+}
+
+// systemMigrationPreflight is what a passed preflight holds for the
+// migration: the release of the database-create fence and the database
+// stores listed under it.
+type systemMigrationPreflight struct {
+	release      func()
+	pebble, file []string
+}
+
+// preflightSystemMigration runs every refusal a system migration can return
+// before the data plane is torn down: a seal-disabled node, and a database
+// store the migration cannot move. It fences database creates first, so a
+// database created after the listing cannot escape the migration. On a
+// refusal it lifts the fence, destroys the credential and reports the error
+// on req.done, and the node keeps serving.
+func preflightSystemMigration(req *systemMigrationRequest, f *startFlags, sealSub *sealSubsystem, databases migrationDatabases) (*systemMigrationPreflight, error) {
+	// Defensive: daemonSystemMigrator.EnableEncryption already rejects a
+	// seal-disabled node with ErrMigrationProviderUnavailable before ever
+	// enqueueing a request, so sealSub should never be nil here. This guard
+	// gives a caller that bypasses that check a typed error instead of the
+	// nil-pointer panic at sealSub.SealBarrier (go-qrdb#550 review).
+	if sealSub == nil {
+		seal.DestroyCredentials(req.opts.Credentials)
+		rerr := &SystemMigrationSealDisabledError{}
+		req.done <- rerr
+		return nil, rerr
+	}
+	release := databases.fenceCreates()
+	// The migration closes the database manager: a memory database has only
+	// this process to live in, so it would be erased. Refuse while any is
+	// held here, after the create fence so none is created behind the check.
+	if databases.manager != nil {
+		memory, merr := database.NodeMemoryDatabases(context.Background(), databases.manager)
+		var rerr error
+		switch {
+		case merr != nil:
+			rerr = fmt.Errorf("system encryption migration: list memory databases: %w", merr)
+		case len(memory) > 0:
+			rerr = &SystemMigrationMemoryDatabasesError{Databases: memory}
+		}
+		if rerr != nil {
+			release()
+			seal.DestroyCredentials(req.opts.Credentials)
+			req.done <- rerr
+			return nil, rerr
+		}
+	}
+	pebble, file, lerr := databases.storeDirs(context.Background(), f.storageConfig.WALDir)
+	if lerr != nil {
+		release()
+		seal.DestroyCredentials(req.opts.Credentials)
+		rerr := fmt.Errorf("system encryption migration: list database stores: %w", lerr)
+		req.done <- rerr
+		return nil, rerr
+	}
+	return &systemMigrationPreflight{release: release, pebble: pebble, file: file}, nil
+}
+
+// storeDirs lists the store directories of every database the node barrier
+// encrypts (database.NodeEncryptedStoreDirs). No manager lists none.
+func (d migrationDatabases) storeDirs(ctx context.Context, walDir string) (pebbleDirs, fileDirs []string, err error) {
+	return database.NodeEncryptedStoreDirs(ctx, d.manager, walDir)
+}
+
+// fenceCreates refuses every database create until the returned release
+// runs, once the creates in flight have finished (Manager.FenceCreates).
+// Without a manager there is nothing to fence.
+func (d migrationDatabases) fenceCreates() func() {
+	if d.manager == nil {
+		return func() {}
+	}
+	return d.manager.FenceCreates()
+}
+
 func handleSystemMigration(
 	req *systemMigrationRequest,
 	f *startFlags,
@@ -193,19 +279,24 @@ func handleSystemMigration(
 	memberRecord memberRecordCloser,
 	bootCancel context.CancelFunc,
 	sealSub *sealSubsystem,
+	databases migrationDatabases,
 ) (reboot bool, err error) {
-	// Defensive: daemonSystemMigrator.EnableEncryption already rejects a
-	// seal-disabled node with ErrMigrationProviderUnavailable before ever
-	// enqueueing a request, so sealSub should never be nil here. This guard
-	// exists so a future caller of handleSystemMigration that bypasses that
-	// check gets a typed error instead of the nil-pointer panic this function
-	// used to hit at sealSub.SealBarrier below (go-qrdb#550 review).
-	if sealSub == nil {
-		seal.DestroyCredentials(req.opts.Credentials)
-		rerr := &SystemMigrationSealDisabledError{}
-		req.done <- rerr
-		return false, rerr
+	// The node barrier also encrypts every system or prefix-tenant database
+	// in a store of its own (an explicit data_dir included), opened on this
+	// node or not. The preflight lists them while the catalog is still
+	// served, with database creates fenced, so a store that cannot be
+	// migrated refuses before anything is torn down. The boot loop runs it
+	// before it stops anything of its own; the node reboots on success and
+	// every error return lifts the fence.
+	pre := databases.preflight
+	if pre == nil {
+		var perr error
+		if pre, perr = preflightSystemMigration(req, f, sealSub, databases); perr != nil {
+			return false, perr
+		}
 	}
+	defer pre.release()
+	dbPebble, dbFile := pre.pebble, pre.file
 
 	slog.Info("system encryption migration requested; quiescing data plane in-process",
 		slog.String("strategy", string(req.opts.TargetStrategy)))
@@ -244,6 +335,17 @@ func handleSystemMigration(
 			slog.Error("service node stop during migration failed", slog.Any("error", cerr))
 		}
 	}
+	// Close the databases to release the locks on their own stores. A close
+	// that fails leaves no verified, quiescent source: the teardown below
+	// still runs, but nothing is staged or swapped, and the error goes to
+	// the migration request.
+	var closeErr error
+	if databases.close != nil {
+		if cerr := databases.close(); cerr != nil {
+			slog.Error("database close during migration failed", slog.Any("error", cerr))
+			closeErr = &SystemMigrationDatabaseCloseError{Err: cerr}
+		}
+	}
 	// Release locks on the system host's stores: dedicated-db raft shards and
 	// per-tenant Hosts first (they may root under the same data tree), then the
 	// host itself (this seals the shared barrier underlying sealSub.SealBarrier).
@@ -260,11 +362,20 @@ func handleSystemMigration(
 	if host != nil {
 		_ = shutdownNode(host)
 	}
+	if closeErr != nil {
+		seal.DestroyCredentials(req.opts.Credentials)
+		req.done <- closeErr
+		slog.Error("system encryption migration refused before staging; daemon will exit (restart to serve again)",
+			slog.Any("error", closeErr))
+		return false, closeErr
+	}
 
 	// The stores wrapped by the system barrier OUTSIDE the Raft WAL. Every one
 	// must be re-encrypted or the keyed re-init fails to open it ("decryption
 	// failed").
 	stores := systemMigrationStores(f.dataDir, f.smType, f.smStorage)
+	stores.Pebble = append(stores.Pebble, dbPebble...)
+	stores.File = append(stores.File, dbFile...)
 	walDir := filepath.Join(f.dataDir, "wal")
 
 	rerr := recodeSystemBarrier(context.Background(), sealSub.SealBarrier, stores, walDir, req.opts, func() error { return sealSub.SealStoreRetirer.Retire(context.Background()) })
@@ -451,12 +562,20 @@ func recodeSystemBarrier(ctx context.Context, source *seal.StorageBarrier, store
 			err = fmt.Errorf("re-encrypt store %q: %w", dir, cerr)
 			return err
 		}
+		if serr := database.SyncStoreTree(keyed); serr != nil {
+			err = fmt.Errorf("sync re-encrypted store %q: %w", dir, serr)
+			return err
+		}
 	}
 	for _, dir := range stores.File {
 		keyed := dir + database.KeyedDirSuffix
 		_ = os.RemoveAll(keyed)
 		if _, cerr := database.ReencryptFileStore(ctx, dir, srcEnc, keyed, dstEnc); cerr != nil {
 			err = fmt.Errorf("re-encrypt file store %q: %w", dir, cerr)
+			return err
+		}
+		if serr := database.SyncStoreTree(keyed); serr != nil {
+			err = fmt.Errorf("sync re-encrypted file store %q: %w", dir, serr)
 			return err
 		}
 	}
@@ -487,6 +606,12 @@ func recodeSystemBarrier(ctx context.Context, source *seal.StorageBarrier, store
 		err = fmt.Errorf("re-encrypt write-ahead log: %w", cerr)
 		return err
 	}
+	// The keyed copies are durable before the journal's commit checkpoint
+	// makes the swaps below the recovery's only way forward.
+	if serr := database.SyncStoreTree(walKeyed); serr != nil {
+		err = fmt.Errorf("sync re-encrypted write-ahead log: %w", serr)
+		return err
+	}
 	for _, s := range staged {
 		if _, ok := swappedDir(filepath.Dir(s.FinalPath)); !ok {
 			stagedSnaps = append(stagedSnaps, s)
@@ -500,29 +625,34 @@ func recodeSystemBarrier(ctx context.Context, source *seal.StorageBarrier, store
 		err = cerr
 		return err
 	}
-	// The seal store keeps its secrets as records in the system barrier's own
-	// backend, so they are re-encrypted too: each record is staged under the
-	// keyed root key beside the live none-format record, which stays readable
-	// until the commit. The journal names the seal-store keyspace BEFORE the
-	// first record is staged, so every later checkpoint (the committing one
-	// included) carries it: a crash before the commit point rolls the staged
-	// set back at boot, a crash past it rolls the set forward
-	// (database.RecoverInterruptedMigration), which also adopts the staged
-	// keyed root key, a Shamir target's wrapped root key before its envelope.
-	sealRec := sealretire.StagedRecords()
-	j.StagedRecords = append(j.StagedRecords, sealRec)
+	// The seal store's secrets and every reserved system record the system
+	// barrier wrote (the credential layout's source marker among them) are
+	// records in the barrier's own backend, so they are re-encrypted too:
+	// each record is staged under the keyed root key beside the live
+	// none-format record, which stays readable until the commit. The journal
+	// names every keyspace BEFORE the first record is staged, so every later
+	// checkpoint (the committing one included) carries them all: a crash
+	// before the commit point rolls the staged sets back at boot, a crash
+	// past it rolls them forward together (database.RecoverInterruptedMigration),
+	// which also adopts the staged keyed root key, a Shamir target's wrapped
+	// root key before its envelope. No record is left under the retired key
+	// (invariant M3).
+	recs := sealretire.MigratedRecords()
+	j.StagedRecords = append(j.StagedRecords, recs...)
 	if cerr := source.CheckpointMigration(ctx, j); cerr != nil {
 		err = cerr
 		return err
 	}
 	defer func() {
 		if err != nil && !j.Committed() {
-			_ = source.RollbackStagedRecords(ctx, []seal.StagedRecords{sealRec})
+			_ = source.RollbackStagedRecords(ctx, recs)
 		}
 	}()
-	if _, cerr := source.StageMigratedRecords(ctx, target, sealRec); cerr != nil {
-		err = fmt.Errorf("re-encrypt seal store: %w", cerr)
-		return err
+	for _, rec := range recs {
+		if _, cerr := source.StageMigratedRecords(ctx, target, rec); cerr != nil {
+			err = fmt.Errorf("re-encrypt system barrier records %q: %w", rec.Prefix, cerr)
+			return err
+		}
 	}
 
 	// Verify each store round-trip (no data loss). The WAL is verified
@@ -545,9 +675,11 @@ func recodeSystemBarrier(ctx context.Context, source *seal.StorageBarrier, store
 			return err
 		}
 	}
-	if verr := source.VerifyMigratedRecords(ctx, target, sealRec); verr != nil {
-		err = fmt.Errorf("verify re-encrypted seal store: %w", verr)
-		return err
+	for _, rec := range recs {
+		if verr := source.VerifyMigratedRecords(ctx, target, rec); verr != nil {
+			err = fmt.Errorf("verify re-encrypted system barrier records %q: %w", rec.Prefix, verr)
+			return err
+		}
 	}
 
 	// Commit (point of no return): swap dirs, commit the staged snapshots,
@@ -585,12 +717,8 @@ func recodeSystemBarrier(ctx context.Context, source *seal.StorageBarrier, store
 		err = aerr
 		return err
 	}
-	for _, dir := range storeDirs {
-		database.RemoveStoreBackup(dir)
-	}
-	database.RemoveStoreBackup(walDir)
-	// Past the point of no return: copy each staged seal-store record over its
-	// live none-format record. A failure here (or a crash) returns with the
+	// Past the point of no return: copy each staged seal-store and system
+	// record over its live none-format record. A failure here (or a crash) returns with the
 	// committed journal still in place, so the next boot's
 	// RecoverInterruptedMigration rolls the records forward from it.
 	if sealStoreCommitFault != nil {
@@ -600,7 +728,7 @@ func recodeSystemBarrier(ctx context.Context, source *seal.StorageBarrier, store
 		}
 	}
 	if cerr := source.CommitStagedRecords(ctx, j.StagedRecords); cerr != nil {
-		err = fmt.Errorf("commit re-encrypted seal store: %w", cerr)
+		err = fmt.Errorf("commit re-encrypted system barrier records: %w", cerr)
 		return err
 	}
 	// Retire the plaintext history the replaced records leave in the seal
@@ -612,10 +740,26 @@ func recodeSystemBarrier(ctx context.Context, source *seal.StorageBarrier, store
 			return err
 		}
 	}
+	// Remove the pre-migration backups durably, still under the committed
+	// journal: a failure (or a crash) leaves the journal for the next boot's
+	// recovery to finish the removal, and a backup a power loss brings back
+	// once the journal is gone would be a copy under the retired key.
+	for _, dir := range j.StoreDirs {
+		if derr := database.DiscardStoreBackup(dir); derr != nil {
+			err = fmt.Errorf("remove pre-migration backup: %w", derr)
+			return err
+		}
+	}
 
 	j.Phase = seal.PhaseComplete
-	_ = source.CheckpointMigration(ctx, j)
-	_ = source.FinishMigration(ctx)
+	if cerr := source.CheckpointMigration(ctx, j); cerr != nil {
+		err = fmt.Errorf("checkpoint the completed migration journal: %w", cerr)
+		return err
+	}
+	if ferr := source.FinishMigration(ctx); ferr != nil {
+		err = fmt.Errorf("finish the migration journal: %w", ferr)
+		return err
+	}
 	return nil
 }
 

@@ -568,6 +568,45 @@ func (e *SystemMigrationSealDisabledError) Error() string {
 	return "qrdbd: cannot enable encryption: seal.enabled is false for this node"
 }
 
+// SystemMigrationMemoryDatabasesError refuses a system encryption migration
+// while this node holds memory databases: the migration closes the database
+// manager, which would erase them, and a memory store has nothing at rest to
+// re-encrypt or reopen. Databases names each as "<tenant>/<name>". Drop them,
+// or move their data to a persistent backend, and request the migration
+// again. Nothing was quiesced or closed.
+// SystemMigrationDatabaseCloseError refuses a system encryption migration
+// whose quiesce failed to close the databases: a flush or close error
+// leaves no verified, quiescent source to copy, so nothing is staged,
+// re-encrypted or swapped. The node's stores are left under the old key;
+// restart the daemon and request the migration again.
+type SystemMigrationDatabaseCloseError struct {
+	Err error
+}
+
+// Error returns a human-readable description.
+func (e *SystemMigrationDatabaseCloseError) Error() string {
+	return "qrdbd: cannot enable encryption: closing the databases for the migration failed: " + e.Err.Error()
+}
+
+// Unwrap returns the close error.
+func (e *SystemMigrationDatabaseCloseError) Unwrap() error { return e.Err }
+
+type SystemMigrationMemoryDatabasesError struct {
+	Databases []string
+}
+
+// Error returns a human-readable description.
+func (e *SystemMigrationMemoryDatabasesError) Error() string {
+	msg := "qrdbd: cannot enable encryption: the migration would erase the memory databases on this node: "
+	for i, d := range e.Databases {
+		if i > 0 {
+			msg += ", "
+		}
+		msg += d
+	}
+	return msg
+}
+
 // errSecureMemoryBudgetNegative is wrapped by SecureMemoryBudgetError when
 // the configured budget is negative. Only exactly zero means "unconfigured,
 // use the default" (runStart's own convention for --discovery-cluster-size,

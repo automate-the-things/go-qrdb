@@ -37,7 +37,6 @@ func newPostureNode(t *testing.T, separation bool, trail audit.AuditLogger) *Nod
 	cfg := qrdbconfig.DefaultConfig()
 	cfg.Raft.DataDir = t.TempDir()
 	cfg.Storage.Backend = string(database.BackendMemory)
-	cfg.Databases = []qrdbconfig.DatabaseConfig{{Name: "default", Backend: string(database.BackendMemory)}}
 	cfg.Protocols.REST, cfg.Protocols.GRPC, cfg.Protocols.QUIC = false, false, false
 	cfg.Protocols.Unix, cfg.Protocols.MCP = false, false
 	cfg.Auth.SeparationOfDuties = separation

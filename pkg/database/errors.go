@@ -475,6 +475,20 @@ func (e *ReclaimerRequiredError) Error() string {
 		" was dropped on this node; creating it again requires the data plane to be attached"
 }
 
+// CreatesFencedError refuses a database create while an encryption
+// migration runs (Manager.FenceCreates): the migration enumerated the
+// database stores before it, and a store created now would not be migrated.
+// The create succeeds once the migration ends.
+type CreatesFencedError struct {
+	Name     string
+	TenantID string
+}
+
+// Error returns a human-readable description of the refusal.
+func (e *CreatesFencedError) Error() string {
+	return "database " + strconv.Quote(e.Name) + ": creates are fenced while an encryption migration runs"
+}
+
 // UnmigratedDatabasesError is returned when a node opens its databases and
 // finds database records written before the catalog became the record of
 // databases: a meta.json in a database's directory. This version reads no
@@ -702,15 +716,6 @@ type InvalidModeError struct {
 // Error returns a human-readable description of the invalid mode.
 func (e *InvalidModeError) Error() string {
 	return "database: invalid database mode: " + strconv.Quote(e.Mode)
-}
-
-// ConnectionRequiredError is returned when a remote-mode database is missing
-// its connection configuration.
-type ConnectionRequiredError struct{}
-
-// Error returns a human-readable description of the missing connection config.
-func (e *ConnectionRequiredError) Error() string {
-	return "database: connection configuration is required for remote mode"
 }
 
 // InvalidRaftClusterModeError is returned when an unrecognized Raft cluster
@@ -1161,6 +1166,36 @@ type InvalidRaftStateStorageError struct {
 
 // Error returns a human-readable description of the refused state storage.
 func (e *InvalidRaftStateStorageError) Error() string {
-	return "database: raft state storage " + strconv.Quote(string(e.StateStorage)) + " of database " +
-		strconv.Quote(e.Name) + " is not one of pebble, file, memory"
+	of := ""
+	if e.Name != "" {
+		of = " of database " + strconv.Quote(e.Name)
+	}
+	return "database: raft state storage " + strconv.Quote(string(e.StateStorage)) + of +
+		" is not one of pebble, memory"
+}
+
+// BackendFactoryInUseError is returned by Manager.SetBackendFactory while
+// the Manager holds open databases: the factory may change only before any
+// database is opened through it.
+type BackendFactoryInUseError struct {
+	Open int
+}
+
+// CatalogGenerationCorruptError is returned by a catalog create when the
+// name's generation counter holds a value that is not eight bytes: the
+// generations already issued cannot be known, so none is issued.
+type CatalogGenerationCorruptError struct {
+	Key  string
+	Size int
+}
+
+// Error returns a human-readable description of the corrupt counter.
+func (e *CatalogGenerationCorruptError) Error() string {
+	return "database: generation counter " + strconv.Quote(e.Key) + " holds " + strconv.Itoa(e.Size) +
+		" bytes, want 8"
+}
+
+// Error returns a human-readable description of the refused factory change.
+func (e *BackendFactoryInUseError) Error() string {
+	return "database: backend factory cannot change with " + strconv.Itoa(e.Open) + " databases open"
 }

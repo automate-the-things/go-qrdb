@@ -1546,6 +1546,50 @@ func TestConfig_ToPebbleOptions_WithWALDir(t *testing.T) {
 	}
 }
 
+// TestConfig_DisableAutomaticCompactions_OnlyExplicitCompactionRuns opens a
+// real store whose L0 threshold every flush crosses: with automatic
+// compactions disabled the flushed tables all stay in L0 until an explicit
+// Compact moves them, which still runs.
+func TestConfig_DisableAutomaticCompactions_OnlyExplicitCompactionRuns(t *testing.T) {
+	cfg := TestConfig(t.TempDir())
+	cfg.DisableAutomaticCompactions = true
+	cfg.L0CompactionThreshold = 1
+	cfg.L0StopWritesThreshold = 100
+	if !cfg.ToPebbleOptions().DisableAutomaticCompactions {
+		t.Fatal("ToPebbleOptions dropped DisableAutomaticCompactions")
+	}
+	s, err := New(cfg)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	const flushes = 4
+	for i := range flushes {
+		if err := s.Set([]byte{'k', byte(i)}, []byte("v")); err != nil {
+			t.Fatalf("Set: %v", err)
+		}
+		if err := s.Flush(); err != nil {
+			t.Fatalf("Flush: %v", err)
+		}
+	}
+	levels, err := s.SSTables()
+	if err != nil {
+		t.Fatalf("SSTables: %v", err)
+	}
+	if got := len(levels[0]); got != flushes {
+		t.Fatalf("L0 holds %d tables after %d flushes, want all %d: an automatic compaction ran", got, flushes, flushes)
+	}
+	if err := s.Compact([]byte("k"), []byte("l")); err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+	if levels, err = s.SSTables(); err != nil {
+		t.Fatalf("SSTables: %v", err)
+	}
+	if got := len(levels[0]); got != 0 {
+		t.Fatalf("L0 holds %d tables after an explicit Compact, want 0", got)
+	}
+}
+
 func TestConfig_ToPebbleOptions_CompressionTypes(t *testing.T) {
 	for _, ct := range []CompressionType{CompressionNone, CompressionSnappy, CompressionZstd} {
 		cfg := TestConfig(t.TempDir())

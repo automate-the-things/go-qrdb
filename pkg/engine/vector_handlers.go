@@ -15,6 +15,7 @@
 package engine
 
 import (
+	"maps"
 	"math"
 
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
@@ -296,14 +297,14 @@ func allocateID(namespace string, nextID uint64, item protocol.VectorUpsertParam
 // item omits one. It does not persist rec; the caller does, once, after every
 // item in the command has staged successfully -- see applyVectorUpsert and
 // applyVectorBatchUpsert.
-func upsertOne(batch storage.Batch, namespace string, rec *vector.NamespaceRecord, item protocol.VectorUpsertParams, timestamp int64) error {
+func upsertOne(batch storage.Batch, namespace string, rec *vector.NamespaceRecord, item protocol.VectorUpsertParams, timestamp int64) (bool, error) {
 	if len(item.Embedding) != int(rec.Dimension) {
-		return &vector.DimensionMismatchError{Namespace: namespace, Got: len(item.Embedding), Want: rec.Dimension}
+		return false, &vector.DimensionMismatchError{Namespace: namespace, Got: len(item.Embedding), Want: rec.Dimension}
 	}
 
 	id, newNextID, err := allocateID(namespace, rec.NextID, item)
 	if err != nil {
-		return err
+		return false, err
 	}
 	rec.NextID = newNextID
 
@@ -311,12 +312,12 @@ func upsertOne(batch storage.Batch, namespace string, rec *vector.NamespaceRecor
 	createdAt := timestamp
 	existing, err := batch.Get(vector.VectorKey(namespace, id))
 	if err != nil {
-		return err
+		return false, err
 	}
 	if existing != nil {
 		old, err := vector.DecodeVectorRecord(existing)
 		if err != nil {
-			return err
+			return false, err
 		}
 		oldMeta = old.Metadata
 		createdAt = old.CreatedAtUnixNano
@@ -330,16 +331,21 @@ func upsertOne(batch storage.Batch, namespace string, rec *vector.NamespaceRecor
 	}
 	data, err := vector.EncodeVectorRecord(record)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if err := batch.Set(vector.VectorKey(namespace, id), data); err != nil {
-		return err
+		return false, err
 	}
 	if err := replaceMetadataIndex(batch, namespace, id, oldMeta, item.Metadata); err != nil {
-		return err
+		return false, err
 	}
-	return appendMutationLog(batch, namespace, rec, vector.MutationUpsert, id)
+	return existing == nil, appendMutationLog(batch, namespace, rec, vector.MutationUpsert, id)
 }
+
+// vectorUpsertCreatedData is the result data of an OpVectorUpsert apply that
+// created the vector (statemachine.UpsertCreated reads it); an upsert that
+// replaced one returns no data.
+var vectorUpsertCreatedData = []byte{1}
 
 // applyVectorUpsert applies protocol.OpVectorUpsert.
 func applyVectorUpsert(batch storage.Batch, payload []byte) (sm.Result, error) {
@@ -362,13 +368,21 @@ func applyVectorUpsert(batch storage.Batch, payload []byte) (sm.Result, error) {
 	if !item.HasID {
 		assignedID = rec.NextID
 	}
-	if err := upsertOne(batch, namespace, rec, item, timestamp); err != nil {
+	created, err := upsertOne(batch, namespace, rec, item, timestamp)
+	if err != nil {
 		return sm.Result{}, err
 	}
 	if err := putNamespaceRecord(batch, namespace, *rec); err != nil {
 		return sm.Result{}, err
 	}
-	return sm.Result{Value: assignedID}, nil
+	// Whether the vector was new is decided here, in the batch that writes
+	// it, so of two upserts of a missing ID through two replicas exactly
+	// one reports it created.
+	var data []byte
+	if created {
+		data = vectorUpsertCreatedData
+	}
+	return sm.Result{Value: assignedID, Data: data}, nil
 }
 
 // applyVectorBatchUpsert applies protocol.OpVectorBatchUpsert. Every item is
@@ -408,7 +422,7 @@ func applyVectorBatchUpsert(batch storage.Batch, payload []byte) (sm.Result, err
 	}
 
 	for _, item := range p.Vectors {
-		if err := upsertOne(batch, p.Name, rec, item, p.TimestampUnixNano); err != nil {
+		if _, err := upsertOne(batch, p.Name, rec, item, p.TimestampUnixNano); err != nil {
 			return sm.Result{}, err
 		}
 	}
@@ -529,6 +543,23 @@ func applyVectorUpdateMetadata(batch storage.Batch, payload []byte) (sm.Result, 
 	if err != nil {
 		return sm.Result{}, err
 	}
+	return applyVectorMetadata(batch, p)
+}
+
+// applyVectorMergeMetadata applies protocol.OpVectorMergeMetadata: the
+// payload's metadata merges into the stored metadata and its delete keys are
+// then removed.
+func applyVectorMergeMetadata(batch storage.Batch, payload []byte) (sm.Result, error) {
+	p, err := protocol.DecodeVectorMergeMetadata(payload)
+	if err != nil {
+		return sm.Result{}, err
+	}
+	return applyVectorMetadata(batch, p)
+}
+
+// applyVectorMetadata writes p's metadata to the vector it names: a replace,
+// or with p.Merge a merge into what the batch reads.
+func applyVectorMetadata(batch storage.Batch, p protocol.VectorUpdateMetadataParams) (sm.Result, error) {
 	if !vector.ValidNamespaceName(p.Name) {
 		return sm.Result{}, &vector.InvalidNamespaceNameError{Namespace: p.Name}
 	}
@@ -551,9 +582,25 @@ func applyVectorUpdateMetadata(batch storage.Batch, payload []byte) (sm.Result, 
 		return sm.Result{}, err
 	}
 
+	// The merge runs here, against the record this batch reads, so a
+	// metadata update never re-sends (and so never reverts) an embedding or
+	// metadata another writer committed after the caller read the vector.
+	metadata := p.Metadata
+	if p.Merge {
+		metadata = make(map[string]string, len(old.Metadata)+len(p.Metadata))
+		maps.Copy(metadata, old.Metadata)
+		maps.Copy(metadata, p.Metadata)
+		for _, k := range p.DeleteKeys {
+			delete(metadata, k)
+		}
+		if len(metadata) == 0 {
+			metadata = nil
+		}
+	}
+
 	record := vector.VectorRecord{
 		Embedding:         old.Embedding,
-		Metadata:          p.Metadata,
+		Metadata:          metadata,
 		CreatedAtUnixNano: old.CreatedAtUnixNano,
 		UpdatedAtUnixNano: p.TimestampUnixNano,
 	}
@@ -564,7 +611,7 @@ func applyVectorUpdateMetadata(batch storage.Batch, payload []byte) (sm.Result, 
 	if err := batch.Set(vector.VectorKey(p.Name, p.ID), data); err != nil {
 		return sm.Result{}, err
 	}
-	if err := replaceMetadataIndex(batch, p.Name, p.ID, old.Metadata, p.Metadata); err != nil {
+	if err := replaceMetadataIndex(batch, p.Name, p.ID, old.Metadata, metadata); err != nil {
 		return sm.Result{}, err
 	}
 	if err := appendMutationLog(batch, p.Name, rec, vector.MutationUpdate, p.ID); err != nil {
@@ -577,17 +624,29 @@ func applyVectorUpdateMetadata(batch storage.Batch, payload []byte) (sm.Result, 
 }
 
 // applyVectorIndexReconfigure applies protocol.OpVectorIndexReconfigure: it
-// records new index parameters and advances the namespace's training
-// generation. It has no index to rebuild yet -- the in-memory ANN index and
-// its post-commit apply hook are a later phase of this program
-// (docs/vectors/engineering.md "Target: the vector engine", "Apply and the
-// index") -- so today it only updates the record every replica will rebuild
-// its own index from once that hook exists.
+// sets the index type, replaces the stored index parameters with the
+// payload's and advances the namespace's training generation. The engine's vector
+// index rebuilds from the resulting record (effectsReconfigure).
 func applyVectorIndexReconfigure(batch storage.Batch, payload []byte) (sm.Result, error) {
 	p, err := protocol.DecodeVectorIndexReconfigure(payload)
 	if err != nil {
 		return sm.Result{}, err
 	}
+	return applyVectorIndexParams(batch, p)
+}
+
+// applyVectorIndexPatch applies protocol.OpVectorIndexPatch: as
+// applyVectorIndexReconfigure, except the payload's index parameters merge
+// into the stored ones.
+func applyVectorIndexPatch(batch storage.Batch, payload []byte) (sm.Result, error) {
+	p, err := protocol.DecodeVectorIndexPatch(payload)
+	if err != nil {
+		return sm.Result{}, err
+	}
+	return applyVectorIndexParams(batch, p)
+}
+
+func applyVectorIndexParams(batch storage.Batch, p protocol.VectorIndexReconfigureParams) (sm.Result, error) {
 	if !vector.ValidNamespaceName(p.Name) {
 		return sm.Result{}, &vector.InvalidNamespaceNameError{Namespace: p.Name}
 	}
@@ -601,8 +660,20 @@ func applyVectorIndexReconfigure(batch storage.Batch, payload []byte) (sm.Result
 	if !vector.ValidIndexType(p.IndexType) {
 		return sm.Result{}, &vector.InvalidIndexTypeError{Namespace: p.Name, IndexType: p.IndexType}
 	}
+	params := p.IndexParams
+	if p.Patch {
+		// A patch merges into the record this batch reads, so two writers
+		// patching different keys from the same stale read both keep their
+		// change.
+		params = make(map[string]string, len(rec.IndexParams)+len(p.IndexParams))
+		maps.Copy(params, rec.IndexParams)
+		maps.Copy(params, p.IndexParams)
+		if len(params) == 0 {
+			params = nil
+		}
+	}
 	rec.IndexType = p.IndexType
-	rec.IndexParams = p.IndexParams
+	rec.IndexParams = params
 	rec.TrainingGeneration++
 	if err := putNamespaceRecord(batch, p.Name, *rec); err != nil {
 		return sm.Result{}, err

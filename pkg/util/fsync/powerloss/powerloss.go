@@ -33,10 +33,10 @@ import (
 	"github.com/cockroachdb/pebble/v2/vfs"
 	"golang.org/x/sys/unix"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/internal/fsseam"
+	"github.com/jeremyhahn/go-qrdb/internal/fsseam/pebblevfs"
+	"github.com/jeremyhahn/go-qrdb/internal/fsseam/walfs"
 	"github.com/jeremyhahn/go-qrdb/pkg/filesys"
-	pebblestore "github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
-	"github.com/jeremyhahn/go-qrdb/pkg/util/fsync"
 )
 
 const (
@@ -70,19 +70,6 @@ type manifest struct {
 	Syncs      int                `json:"syncs"`
 	Cut        bool               `json:"cut"`
 	Unobserved []string           `json:"unobserved,omitempty"`
-	// Removes lists every removal fsync.RemoveAll issued before the cut
-	// whose entry was still in the durable image when it was issued. The
-	// DropUnsynced image ignores them; DropUnsyncedKeepRemoves applies them.
-	Removes []removal `json:"removes,omitempty"`
-}
-
-// removal names one image entry an issued removal took away: the entry Name
-// with identity ID in the directory with identity Dir. An entry made later
-// under the same name has a new identity and is not matched.
-type removal struct {
-	Dir  string `json:"dir"`
-	Name string `json:"name"`
-	ID   string `json:"id"`
 }
 
 // Recorder records the durable image of one root. Create it with New or
@@ -128,15 +115,19 @@ func New(t testing.TB, root, imageDir string) *Recorder {
 		t.Fatalf("powerloss: snapshot %s: %v", r.root, err)
 	}
 
-	restoreObserver := fsync.ObserveForTest(r)
+	// The sync observer and the Pebble and WAL file systems are module-
+	// internal slots (internal/fsseam): only this module can install them.
+	// filesys.Default is the package's existing exported variable; the
+	// recorder swaps it for the test and puts it back at cleanup.
+	restoreObserver := fsseam.Observer.Set(r)
 	r.base = filesys.Default
-	restoreDefault := filesys.SetDefaultForTest(r.FS(r.base))
-	restoreVFS := pebblestore.SetDefaultVFSForTest(r.PebbleVFS(vfs.Default))
-	restoreWALFS := database.SetDefaultWALFSForTest(r.WALFS())
+	filesys.Default = r.FS(r.base)
+	restoreVFS := pebblevfs.Default.Set(r.PebbleVFS(vfs.Default))
+	restoreWALFS := walfs.Default.Set(r.WALFS())
 	t.Cleanup(func() {
 		restoreWALFS()
 		restoreVFS()
-		restoreDefault()
+		filesys.Default = r.base
 		restoreObserver()
 	})
 	return r
@@ -235,38 +226,6 @@ func (r *Recorder) DirSynced(dir string) {
 
 // FileSynced implements fsync.Observer.
 func (r *Recorder) FileSynced(f *os.File) { r.fileBoundary(f, f.Name()) }
-
-// Removed implements fsync.RemoveObserver: each single removal
-// fsync.RemoveAll makes under the root is a boundary. It changes nothing in
-// the DropUnsynced image, where a removal whose parent was not synced is
-// undone; it is recorded for the DropUnsyncedKeepRemoves image.
-func (r *Recorder) Removed(path string) {
-	parent, err := resolveDir(filepath.Dir(path), false)
-	if err != nil {
-		r.t.Errorf("powerloss: removed %s: %v", path, err)
-		return
-	}
-	if !within(r.root, parent) {
-		return
-	}
-	name := filepath.Base(path)
-	r.boundary(func() error { return r.recordRemove(parent, name) })
-}
-
-// recordRemove records that name was removed from the directory p, when the
-// image still holds an entry of that name there.
-func (r *Recorder) recordRemove(p, name string) error {
-	id, err := identity(p)
-	if err != nil {
-		return err
-	}
-	for _, e := range r.m.Dirs[id] {
-		if e.Name == name {
-			r.m.Removes = append(r.m.Removes, removal{Dir: id, Name: name, ID: e.ID})
-		}
-	}
-	return nil
-}
 
 // dirBoundary records a sync of the directory at the resolved path p.
 func (r *Recorder) dirBoundary(p string) {
@@ -518,30 +477,6 @@ func ImageSyncs(t testing.TB, imageDir string) int {
 // in the child found synced behind its back are logged (see Unobserved).
 func Restore(t testing.TB, root, imageDir string) {
 	t.Helper()
-	RestoreImage(t, root, imageDir, DropUnsynced)
-}
-
-// Image selects which state a power loss leaves.
-type Image int
-
-const (
-	// DropUnsynced keeps only what was synced: a file's content at its last
-	// sync, a directory's entries at its last sync. A removal whose parent
-	// directory was not synced is undone. This is the image Restore builds.
-	DropUnsynced Image = iota
-	// DropUnsyncedKeepRemoves is DropUnsynced with every removal
-	// fsync.RemoveAll issued before the cut applied, synced or not: a kernel
-	// may write a directory's metadata at any time, so this is also a state
-	// a power loss can leave. DropUnsynced alone cannot fail code that
-	// removes before the record that guards the removal is durable; this
-	// image does.
-	DropUnsyncedKeepRemoves
-)
-
-// RestoreImage replaces everything under root with the image img of the
-// durable state the recorder kept in imageDir. See Restore.
-func RestoreImage(t testing.TB, root, imageDir string, img Image) {
-	t.Helper()
 	m := readManifest(t, imageDir)
 	for _, p := range m.Unobserved {
 		t.Logf("powerloss: UNOBSERVED SYNC of %s: synced outside fsync.File/Dir/Rename and the recorder's file systems; its bytes are dropped as unsynced", p)
@@ -556,16 +491,6 @@ func RestoreImage(t testing.TB, root, imageDir string, img Image) {
 		}
 	}
 	b := &builder{m: m, blobs: filepath.Join(imageDir, blobDir), made: map[string]string{}, dirs: map[string]bool{}}
-	switch img {
-	case DropUnsynced:
-	case DropUnsyncedKeepRemoves:
-		b.removed = map[removal]bool{}
-		for _, rm := range m.Removes {
-			b.removed[rm] = true
-		}
-	default:
-		t.Fatalf("powerloss: restore %s: unknown image %d", root, img)
-	}
 	if err := b.build(root, m.Root); err != nil {
 		t.Fatalf("powerloss: restore %s: %v", root, err)
 	}
@@ -573,11 +498,10 @@ func RestoreImage(t testing.TB, root, imageDir string, img Image) {
 
 // builder materialises a manifest under a directory.
 type builder struct {
-	m       manifest
-	blobs   string
-	made    map[string]string // file identity -> first path made, for hard links
-	dirs    map[string]bool   // directory identities made, against cycles
-	removed map[removal]bool  // entries left out (DropUnsyncedKeepRemoves)
+	m     manifest
+	blobs string
+	made  map[string]string // file identity -> first path made, for hard links
+	dirs  map[string]bool   // directory identities made, against cycles
 }
 
 // build fills dir with the durable entries of the directory identity id.
@@ -589,9 +513,6 @@ func (b *builder) build(dir, id string) error {
 	entries := append([]entry(nil), b.m.Dirs[id]...)
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Name < entries[j].Name })
 	for _, e := range entries {
-		if b.removed[removal{Dir: id, Name: e.Name, ID: e.ID}] {
-			continue
-		}
 		p := filepath.Join(dir, e.Name)
 		if e.Dir {
 			if err := os.Mkdir(p, e.Mode|0o700); err != nil {

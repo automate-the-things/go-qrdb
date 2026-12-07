@@ -102,7 +102,6 @@ import type {
     DocumentResponse,
     DatabaseBarrierConfig,
     DatabaseBarrierStatus,
-    DatabaseConnectionConfig,
     DatabaseRaftConfig,
     DatabaseProtocolConfig,
     DatabaseEtcdProtocolInfo,
@@ -1120,7 +1119,6 @@ export class WailsClient implements Client {
                     distanceMetric: distanceMetricToIpcWire(req.distanceMetric),
                     indexType: indexTypeToIpcWire(req.indexType),
                     indexConfig: req.indexParams,
-                    shardId: req.shardId,
                 })) as Promise<CreateNamespaceResponse>;
             },
             deleteNamespace: async (req: DeleteNamespaceRequest): Promise<void> => {
@@ -1221,7 +1219,6 @@ export class WailsClient implements Client {
                     includeVectors: true,
                     includeMetadata: true,
                     consistency: req.consistency,
-                    shardId: req.shardId,
                 })) as WireSearchResponse | null;
                 return searchResponseFromWire(resp ?? {});
             },
@@ -1575,9 +1572,6 @@ export class WailsClient implements Client {
             },
             barrierStatus: async (name: string): Promise<DatabaseBarrierStatus> => {
                 return normalizeDatabaseBarrierStatus(await b.BarrierStatus(name) as DatabaseBarrierStatus);
-            },
-            updateConnection: async (name: string, connection: DatabaseConnectionConfig): Promise<DatabaseInfo> => {
-                return b.UpdateConnection(name, { connection }) as Promise<DatabaseInfo>;
             },
             scale: async (name: string, targetReplicas: number): Promise<DatabaseInfo> => {
                 return b.Scale(name, targetReplicas) as Promise<DatabaseInfo>;

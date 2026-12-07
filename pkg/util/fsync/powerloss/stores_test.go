@@ -29,7 +29,6 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
-	filestore "github.com/jeremyhahn/go-qrdb/pkg/storage/file"
 	pebblestore "github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
 	"github.com/jeremyhahn/go-qrdb/pkg/util/fsync/powerloss"
 )
@@ -129,100 +128,6 @@ func TestPebbleSurvivesACutAtEverySyncBoundary(t *testing.T) {
 	cutAtEveryBoundary(t, w, check)
 }
 
-// openFileStore opens the file store at root. file.New takes
-// filesys.Default, which powerloss.New replaced with the recorder's file
-// system, so every file and directory sync the store makes is a boundary.
-func openFileStore(t *testing.T, root string) *filestore.Engine {
-	t.Helper()
-	e, err := filestore.New(root)
-	if err != nil {
-		t.Fatalf("open file store: %v", err)
-	}
-	return e
-}
-
-// TestFileStoreSurvivesACutAtEverySyncBoundary is the Pebble test above on
-// the file store: every acknowledged Set survives a cut at every boundary,
-// and a key never written never appears.
-func TestFileStoreSurvivesACutAtEverySyncBoundary(t *testing.T) {
-	w := func(t *testing.T, r *powerloss.Recorder, root string) (written, acked int) {
-		e := openFileStore(t, root)
-		for i := range storeWrites {
-			if err := e.Set(pebbleKey(i), pebbleValue(i)); err != nil {
-				t.Fatalf("set %d: %v", i, err)
-			}
-			written++
-			if !r.Cut() {
-				acked++
-			}
-		}
-		if err := e.Close(); err != nil {
-			t.Fatalf("close file store: %v", err)
-		}
-		return written, acked
-	}
-	check := func(t *testing.T, root string, written, acked int) {
-		t.Helper()
-		e := openFileStore(t, root)
-		defer func() {
-			if err := e.Close(); err != nil {
-				t.Errorf("close reopened file store: %v", err)
-			}
-		}()
-		for i := range storeWrites + 1 {
-			v, err := e.Get(pebbleKey(i))
-			switch {
-			case err != nil:
-				t.Fatalf("get %d: %v", i, err)
-			case i < acked && !bytes.Equal(v, pebbleValue(i)):
-				t.Errorf("acknowledged key %d = %q after the cut, want %q", i, v, pebbleValue(i))
-			case i >= written && v != nil:
-				t.Errorf("key %d was never written but reads %q", i, v)
-			case v != nil && !bytes.Equal(v, pebbleValue(i)):
-				t.Errorf("key %d = %q, want %q or absent", i, v, pebbleValue(i))
-			}
-		}
-	}
-	cutAtEveryBoundary(t, w, check)
-}
-
-// TestFileStore_SyncedSetSurvivesUnsyncedSetIsDropped cuts the power at the
-// first sync of the second Set: its record file is written and even synced,
-// but not yet renamed into place and its directory not synced. The first,
-// acknowledged Set survives; the second is dropped.
-func TestFileStore_SyncedSetSurvivesUnsyncedSetIsDropped(t *testing.T) {
-	root, image := dirs(t)
-	r := powerloss.New(t, root, image)
-	e := openFileStore(t, root)
-	if err := e.Set([]byte("synced"), []byte("v1")); err != nil {
-		t.Fatalf("set synced: %v", err)
-	}
-	r.CutAfter(r.Syncs()+1, func() {})
-	if err := e.Set([]byte("unsynced"), []byte("v2")); err != nil {
-		t.Fatalf("set unsynced: %v", err)
-	}
-	if !r.Cut() {
-		t.Fatal("the second Set crossed no boundary")
-	}
-	if err := e.Close(); err != nil {
-		t.Fatalf("close file store: %v", err)
-	}
-
-	powerloss.Restore(t, root, image)
-	e = openFileStore(t, root)
-	defer func() {
-		if err := e.Close(); err != nil {
-			t.Errorf("close reopened file store: %v", err)
-		}
-	}()
-	if v, err := e.Get([]byte("synced")); err != nil || string(v) != "v1" {
-		t.Fatalf("synced = %q, %v after the cut; want v1", v, err)
-	}
-	if v, err := e.Get([]byte("unsynced")); err != nil || v != nil {
-		t.Fatalf("unsynced = %q, %v after the cut; want absent", v, err)
-	}
-}
-
 const walShard, walReplica = 1, 1
 
 func walCmd(i uint64) []byte { return fmt.Appendf(nil, "cmd-%03d", i) }
@@ -303,7 +208,7 @@ func newSystemBarrier(t *testing.T) *seal.EpochBarrier {
 // node does, through database.NewRaftWAL with a system barrier, so the
 // shared WAL under the multiplex is the one go-qrdb opens itself. Its syncs
 // reach the recorder only through the WAL file-system seam powerloss.New
-// installs (database.SetDefaultWALFSForTest); without it the recorder never
+// installs (the internal walfs slot); without it the recorder never
 // sees the WAL and a power loss takes every acknowledged entry with it.
 func TestRaftWALSurvivesACutAtEverySyncBoundary(t *testing.T) {
 	barrier := newSystemBarrier(t)

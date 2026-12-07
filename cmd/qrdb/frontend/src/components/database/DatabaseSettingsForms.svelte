@@ -18,21 +18,19 @@
   ============================
   A database's settings sections: SQL concurrency (database.updateSQL),
   scheduled compaction (database.updateCompaction), Raft consensus
-  (database.updateRaft), the encryption barrier (read-only: fixed at
-  creation) and the remote connection (database.updateConnection). Each
-  section validates its input, saves through the SDK call of the same name
-  and shows the outcome inline. `sections` picks which render: the admin
-  detail page shows all five, the user settings view the database tuning.
+  (database.updateRaft) and the encryption barrier (read-only: fixed at
+  creation). Each section validates its input, saves through the SDK call
+  of the same name and shows the outcome inline. `sections` picks which
+  render: the admin detail page shows all four, the user settings view the database tuning.
 -->
 <script lang="ts" module>
-  export type SettingsSection = "sql" | "compaction" | "raft" | "barrier" | "connection";
+  export type SettingsSection = "sql" | "compaction" | "raft" | "barrier";
 </script>
 
 <script lang="ts">
   import type { Client, DatabaseInfo } from "@qrdb/sdk";
   import DatabaseBarrierSettings from "./DatabaseBarrierSettings.svelte";
   import DatabaseCompactionSettings from "./DatabaseCompactionSettings.svelte";
-  import DatabaseConnectionSettings from "./DatabaseConnectionSettings.svelte";
   import DatabaseRaftSettings from "./DatabaseRaftSettings.svelte";
   import DatabaseSQLSettings from "./DatabaseSQLSettings.svelte";
 
@@ -60,7 +58,4 @@
 {/if}
 {#if sections.includes("barrier")}
   <DatabaseBarrierSettings {database} />
-{/if}
-{#if sections.includes("connection")}
-  <DatabaseConnectionSettings {client} {database} {onUpdated} />
 {/if}

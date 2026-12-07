@@ -28,7 +28,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-qrdb/internal/netport"
+	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
+	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	pebblestore "github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
 	"github.com/jeremyhahn/go-qrdb/pkg/volume"
@@ -70,6 +72,52 @@ func TestRunStart_SealConfig_ShamirInvalidParams_ReturnsError(t *testing.T) {
 	var sealErr *SealStrategyError
 	require.True(t, errors.As(err, &sealErr), "error must be SealStrategyError, got %T: %v", err, err)
 	assert.Equal(t, "shamir", sealErr.Strategy)
+}
+
+// TestRunStart_Standalone_RaftDatabaseRefusedBeforeStoreOpens starts a
+// standalone daemon whose second configured database names the raft
+// backend. Startup refuses the entry by name before it opens the node store,
+// so the data directory holds no store and the first entry is never
+// provisioned. The same entries start a Raft node's validation cleanly.
+func TestRunStart_Standalone_RaftDatabaseRefusedBeforeStoreOpens(t *testing.T) {
+	dir := t.TempDir()
+	dbs := []qrdbconfig.DatabaseConfig{
+		{Name: "first", Backend: string(database.BackendPebble)},
+		{Name: "ledger", Backend: string(database.BackendRaft)},
+	}
+	raftPort, err := netport.FreePortOn(raftListenHost, netport.NetworkUDP)
+	require.NoError(t, err)
+	raftAddr := fmt.Sprintf("127.0.0.1:%d", raftPort)
+	f := &startFlags{
+		dataDir:         dir,
+		mode:            capabilities.ModeStandalone,
+		databases:       dbs,
+		smType:          "memory",
+		discoveryMethod: "static",
+		peers:           []string{fmt.Sprintf("1=%s", raftAddr)},
+		listen:          fmt.Sprintf("0.0.0.0:%d", raftPort),
+		raftAddress:     raftAddr,
+		shardID:         1,
+		replicaID:       1,
+		deploymentID:    1,
+		host:            testBindHost,
+	}
+
+	err = runStart(f)
+	var raftErr *StandaloneRaftBackendError
+	require.ErrorAs(t, err, &raftErr)
+	assert.Equal(t, "ledger", raftErr.Database)
+	assert.Contains(t, err.Error(), "standalone")
+	entries, readErr := os.ReadDir(dir)
+	require.NoError(t, readErr)
+	// Certificates and the run-mode marker are written first; every store
+	// (node, seal, database) is a directory, and none may exist.
+	for _, e := range entries {
+		assert.False(t, e.IsDir(), "a refused standalone start created %s", e.Name())
+	}
+
+	raftNode := &startFlags{mode: capabilities.ModeRaft, databases: dbs}
+	require.NoError(t, validateConfiguredDatabases(raftNode))
 }
 
 // ---------------------------------------------------------------------------

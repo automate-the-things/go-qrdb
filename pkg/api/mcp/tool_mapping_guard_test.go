@@ -311,7 +311,6 @@ var expectedToolPerms = map[string]permission.Permission{
 	"qrdb_database_list":                         permission.DatabasesList,
 	"qrdb_database_drop":                         permission.DatabasesDelete,
 	"qrdb_database_update_barrier":               permission.DatabasesUpdate,
-	"qrdb_database_update_connection":            permission.DatabasesUpdate,
 	"qrdb_database_update_sql":                   permission.DatabasesUpdate,
 	"qrdb_database_update_compaction":            permission.MVCCCompact,
 	"qrdb_database_update_etcd":                  permission.DatabasesUpdate,

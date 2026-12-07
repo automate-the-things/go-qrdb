@@ -211,7 +211,7 @@ func TestIsolationRaftDedicatedWAL_EndToEnd(t *testing.T) {
 		body, status := iraftAPIPost(t, tenantClient,
 			fmt.Sprintf("https://127.0.0.1:%d/v1/databases", leaderPort),
 			map[string]interface{}{
-				"name": name, "backend": "pebble",
+				"name": name, "backend": "raft",
 				"replicas": 3, "dedicatedWal": dedicated,
 			})
 		if status != http.StatusCreated && status != http.StatusOK {

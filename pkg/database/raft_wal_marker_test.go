@@ -24,6 +24,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicraft/pkg/logdb/waldb"
 
+	"github.com/jeremyhahn/go-qrdb/internal/fsseam/walfs"
 	"github.com/jeremyhahn/go-qrdb/pkg/util/fsync"
 )
 
@@ -50,9 +51,15 @@ func (f *countingWALFS) OpenFile(name string, flag int, perm fs.FileMode) (waldb
 	return f.FS.OpenFile(name, flag, perm)
 }
 
-func TestSetDefaultWALFSForTest_SharedWALOpensOnIt(t *testing.T) {
+// installedWALFS returns the file system installed in the walfs slot, or nil.
+func installedWALFS() waldb.FS {
+	w, _ := walfs.Default.Get()
+	return w
+}
+
+func TestWALFSDefault_SharedWALOpensOnIt(t *testing.T) {
 	wfs := &countingWALFS{FS: waldb.DefaultFS()}
-	restore := SetDefaultWALFSForTest(wfs)
+	restore := walfs.Default.Set(wfs)
 	wal, err := NewRaftWAL(RaftWALConfig{Dir: t.TempDir(), SystemBarrier: encryptingEpochBarrier(t), UnmarkedFormat: WALFormatBarrier})
 	restore()
 	if err != nil {
@@ -62,14 +69,14 @@ func TestSetDefaultWALFSForTest_SharedWALOpensOnIt(t *testing.T) {
 	if wfs.opens.Load() == 0 {
 		t.Fatal("the shared WAL did not open on the test file system")
 	}
-	if defaultWALFS() != nil {
+	if installedWALFS() != nil {
 		t.Fatal("restore left the test file system in place")
 	}
 }
 
-func TestSetDefaultWALFSForTest_OpenFailureFailsNewRaftWAL(t *testing.T) {
+func TestWALFSDefault_OpenFailureFailsNewRaftWAL(t *testing.T) {
 	errFS := errors.New("wal fs refused")
-	t.Cleanup(SetDefaultWALFSForTest(&countingWALFS{FS: waldb.DefaultFS(), err: errFS}))
+	t.Cleanup(walfs.Default.Set(&countingWALFS{FS: waldb.DefaultFS(), err: errFS}))
 	wal, err := NewRaftWAL(RaftWALConfig{Dir: t.TempDir(), SystemBarrier: encryptingEpochBarrier(t), UnmarkedFormat: WALFormatBarrier})
 	if err == nil {
 		_ = wal.Close()
@@ -80,15 +87,15 @@ func TestSetDefaultWALFSForTest_OpenFailureFailsNewRaftWAL(t *testing.T) {
 	}
 }
 
-func TestSetDefaultWALFSForTest_NilClears(t *testing.T) {
-	restore := SetDefaultWALFSForTest(&countingWALFS{FS: waldb.DefaultFS()})
+func TestWALFSDefault_NilClears(t *testing.T) {
+	restore := walfs.Default.Set(&countingWALFS{FS: waldb.DefaultFS()})
 	defer restore()
-	inner := SetDefaultWALFSForTest(nil)
-	if defaultWALFS() != nil {
+	inner := walfs.Default.Set(nil)
+	if installedWALFS() != nil {
 		t.Fatal("a nil file system did not clear the test file system")
 	}
 	inner()
-	if defaultWALFS() == nil {
+	if installedWALFS() == nil {
 		t.Fatal("restore did not bring the previous test file system back")
 	}
 }

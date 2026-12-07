@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"os"
@@ -46,7 +47,6 @@ func standaloneStartFlags(dir string, p daemonPorts, backend string) *startFlags
 	f.mode = capabilities.ModeStandalone
 	if backend != "" {
 		f.storageConfig.Backend = backend
-		f.databases = []qrdbconfig.DatabaseConfig{{Name: "app", Backend: backend}}
 	}
 	return f
 }
@@ -136,22 +136,14 @@ func TestRunStart_Standalone_RefusedBackends(t *testing.T) {
 		check   func(t *testing.T, err error)
 	}{
 		{
-			name:    "raft backend",
-			backend: "raft",
-			check: func(t *testing.T, err error) {
-				var target *StandaloneRaftBackendError
-				if !errors.As(err, &target) {
-					t.Fatalf("runStart = %v (%T), want *StandaloneRaftBackendError", err, err)
-				}
-			},
-		},
-		{
 			name:    "unsupported backend",
 			backend: "tape",
 			check: func(t *testing.T, err error) {
-				var target *database.InvalidBackendError
+				// storage.backend picks the standalone store; an engine
+				// the local composition does not know is refused there.
+				var target *lifecycle.UnsupportedLocalBackendError
 				if !errors.As(err, &target) {
-					t.Fatalf("runStart = %v (%T), want *database.InvalidBackendError", err, err)
+					t.Fatalf("runStart = %v (%T), want *lifecycle.UnsupportedLocalBackendError", err, err)
 				}
 			},
 		},
@@ -421,6 +413,37 @@ func TestRunStart_Standalone_SealedRefusesOtherBackendStoreBeforeBootState(t *te
 	}
 	if got, want := names(after), names(before); !slices.Equal(got, want) {
 		t.Fatalf("data directory after the refusal = %v, want it unchanged %v", got, want)
+	}
+}
+
+// TestRunStart_Standalone_RefusesStoreOfOtherBackend: an upgraded standalone
+// install whose file node store was selected through databases[0].backend and
+// whose config omits storage.backend now defaults to pebble. The daemon must
+// refuse to open an empty pebble store beside the file store holding the data
+// (invariant S1), and must not create the pebble root.
+func TestRunStart_Standalone_RefusesStoreOfOtherBackend(t *testing.T) {
+	dir := t.TempDir()
+	p, err := drawDaemonPorts()
+	if err != nil {
+		t.Fatalf("draw ports: %v", err)
+	}
+	f := standaloneStartFlags(dir, p, "")
+	if err := os.MkdirAll(filepath.Join(f.dataDir, "file"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.dataDir, "file", "data"), []byte("held"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err = runStartUntilExit(t, f)
+	var target *lifecycle.StoreBackendMismatchError
+	if !errors.As(err, &target) {
+		t.Fatalf("runStart = %v (%T), want *lifecycle.StoreBackendMismatchError", err, err)
+	}
+	if target.Found != database.BackendFile || target.Configured != database.BackendPebble {
+		t.Fatalf("mismatch = found %s configured %s, want file and pebble", target.Found, target.Configured)
+	}
+	if _, serr := os.Stat(filepath.Join(f.dataDir, "pebble")); !errors.Is(serr, fs.ErrNotExist) {
+		t.Fatalf("pebble root after the refusal: %v, want it absent", serr)
 	}
 }
 

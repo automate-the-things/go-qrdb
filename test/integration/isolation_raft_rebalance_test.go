@@ -457,7 +457,7 @@ func runIsolationRaftRebalanceMove(t *testing.T, submitFromNonMember bool) {
 		fmt.Sprintf("https://127.0.0.1:%d/v1/databases", leaderPort),
 		map[string]interface{}{
 			"name":     rebalMoveDBName,
-			"backend":  "pebble",
+			"backend":  "raft",
 			"replicas": 2,
 		},
 	)

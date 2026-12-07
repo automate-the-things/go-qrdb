@@ -17,6 +17,7 @@ package node
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"testing"
@@ -25,7 +26,9 @@ import (
 
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
 
@@ -45,11 +48,47 @@ func TestNodeMigrationProvider_StoreDirs_ClassifiesPebbleAndFileStores(t *testin
 	p := &nodeMigrationProvider{node: &Node{retainedStandalone: &pendingStandaloneBoot{dataDir: dataDir}}}
 	got, err := p.StoreDirs(context.Background(), service.BarrierScope{Kind: service.ScopeSystem})
 	require.NoError(t, err)
+	require.NotNil(t, got.ReleaseCreates)
+	got.ReleaseCreates()
+	got.ReleaseCreates = nil
 	require.Equal(t, service.MigrationStores{
-		Pebble:  []string{filepath.Join(dataDir, "pebble")},
-		File:    []string{filepath.Join(dataDir, "file")},
-		Records: []seal.StagedRecords{{Prefix: "sealstore/", StagingPrefix: "sealstore.migrating/"}},
+		Pebble: []string{filepath.Join(dataDir, "pebble")},
+		File:   []string{filepath.Join(dataDir, "file")},
+		// The system barrier's backend holds two record keyspaces the
+		// migration re-encrypts with the stores (sealretire.MigratedRecords,
+		// plan 923 invariant M3): the seal store's secrets and the
+		// credential service's reserved system records (__sys:credential*),
+		// each staged under its own prefix outside both live keyspaces.
+		Records: []seal.StagedRecords{
+			{Prefix: "sealstore/", StagingPrefix: "sealstore.migrating/"},
+			{Prefix: kvstore.ReservedPrefixSystem + "credential", StagingPrefix: "__sys.migrating/"},
+		},
 	}, got)
+}
+
+// StoreDirs fences database creates before it lists the stores: a database
+// created after the listing would be quiesced but never re-encrypted. The
+// fence holds until the migration releases it.
+func TestNodeMigrationProvider_StoreDirs_FencesCreatesUntilReleased(t *testing.T) {
+	dataDir := t.TempDir()
+	mgr := database.NewManager(slog.Default(), filepath.Join(dataDir, "databases"))
+	cat, err := database.NewKVCatalog(kvstore.NewMemoryKVStore(), nil)
+	require.NoError(t, err)
+	mgr.SetCatalog(cat)
+	t.Cleanup(func() { _ = mgr.Close() })
+
+	p := &nodeMigrationProvider{node: &Node{dbManager: mgr, retainedStandalone: &pendingStandaloneBoot{dataDir: dataDir}}}
+	stores, err := p.StoreDirs(context.Background(), service.BarrierScope{Kind: service.ScopeSystem})
+	require.NoError(t, err)
+	require.NotNil(t, stores.ReleaseCreates)
+
+	_, err = mgr.Create(database.DatabaseConfig{Name: "billing", Backend: database.BackendMemory})
+	var fenced *database.CreatesFencedError
+	require.ErrorAs(t, err, &fenced)
+
+	stores.ReleaseCreates()
+	_, err = mgr.Create(database.DatabaseConfig{Name: "billing", Backend: database.BackendMemory})
+	require.NoError(t, err)
 }
 
 // TestNodeMigrationProvider_StoreDirs_RefusesWithoutAStandaloneSystemScope
@@ -112,8 +151,10 @@ func TestNodeMigrationProvider_StoreDirs_RefusesAnObjstoreLSMStore(t *testing.T)
 		dataDir := t.TempDir()
 		cfg := qrdbconfig.DefaultConfig()
 		cfg.Raft.DataDir = dataDir
+		// The standalone node store follows storage.backend (not
+		// databases[0].backend); per-database objstore bindings are refused
+		// by database.NodeEncryptedStoreDirs.
 		cfg.Storage.Backend = string(database.BackendObjstore)
-		cfg.Databases = []qrdbconfig.DatabaseConfig{{Name: "default", Backend: string(database.BackendObjstore)}}
 
 		p := &nodeMigrationProvider{node: &Node{retainedStandalone: &pendingStandaloneBoot{dataDir: dataDir, cfg: cfg}}}
 		_, err := p.StoreDirs(context.Background(), service.BarrierScope{Kind: service.ScopeSystem})
@@ -207,7 +248,6 @@ func TestNode_EnableEncryption_ObjstoreLSMRefusedAndIntact(t *testing.T) {
 		cfg.Auth.Enabled = qrdbconfig.BoolPtr(false) // not an authorization test; see testhelpers_test.go
 		cfg.Raft.DataDir = dataDir
 		cfg.Storage.Backend = string(database.BackendObjstore)
-		cfg.Databases = []qrdbconfig.DatabaseConfig{{Name: "default", Backend: string(database.BackendObjstore)}}
 		cfg.Storage.Objstore = qrdbconfig.ObjstoreConfig{Provider: "local", Settings: map[string]string{"path": bucket}}
 		cfg.Seal.Enabled = true
 		cfg.Seal.Strategy = "none"
@@ -269,7 +309,6 @@ func TestNode_EnableEncryption_SystemNoneToPassphrase_FileBackend(t *testing.T) 
 		cfg.Auth.Enabled = qrdbconfig.BoolPtr(false) // not an authorization test; see testhelpers_test.go
 		cfg.Raft.DataDir = dataDir
 		cfg.Storage.Backend = string(database.BackendFile)
-		cfg.Databases = []qrdbconfig.DatabaseConfig{{Name: "default", Backend: string(database.BackendFile)}}
 		cfg.Seal.Enabled = true
 		cfg.Seal.Strategy = "none"
 		cfg.Protocols.REST = false
@@ -313,4 +352,44 @@ func TestNode_EnableEncryption_SystemNoneToPassphrase_FileBackend(t *testing.T) 
 		require.NoErrorf(t, gerr, "Get(%q) after restart", k)
 		require.Equal(t, v, string(got))
 	}
+}
+
+// TestNewStandaloneNode_RefusesStoreOfOtherBackend: a node whose file store
+// holds data, reopened by a config that omits storage.backend (pebble by
+// default), is refused with *lifecycle.StoreBackendMismatchError before an
+// empty pebble store is created beside it; reopened as file it keeps its
+// data (invariant S1).
+func TestNewStandaloneNode_RefusesStoreOfOtherBackend(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	newConfig := func(backend string) *qrdbconfig.Config {
+		cfg := qrdbconfig.DefaultConfig()
+		cfg.Auth.Enabled = qrdbconfig.BoolPtr(false) // not an authorization test; see testhelpers_test.go
+		cfg.Raft.DataDir = dataDir
+		cfg.Storage.Backend = backend
+		cfg.Protocols.REST = false
+		cfg.Protocols.GRPC = false
+		cfg.Protocols.QUIC = false
+		cfg.Protocols.Unix = false
+		cfg.Protocols.MCP = false
+		return cfg
+	}
+	n, err := NewStandaloneNode(ctx, newConfig(string(database.BackendFile)), nil)
+	require.NoError(t, err)
+	require.NoError(t, n.KVService().Put(ctx, "k", []byte("v")))
+	require.NoError(t, n.Close())
+
+	_, err = NewStandaloneNode(ctx, newConfig(""), nil)
+	var mismatch *lifecycle.StoreBackendMismatchError
+	require.ErrorAs(t, err, &mismatch)
+	require.Equal(t, database.BackendFile, mismatch.Found)
+	require.Equal(t, database.BackendPebble, mismatch.Configured)
+	require.NoDirExists(t, filepath.Join(dataDir, "pebble"))
+
+	n2, err := NewStandaloneNode(ctx, newConfig(string(database.BackendFile)), nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = n2.Close() })
+	got, err := n2.KVService().Get(ctx, "k")
+	require.NoError(t, err)
+	require.Equal(t, "v", string(got))
 }

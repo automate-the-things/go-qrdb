@@ -17,6 +17,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"maps"
 	"math"
 	"path/filepath"
 	"strings"
@@ -645,6 +646,43 @@ func TestVectorUpdateMetadata_ReplacesMetadataWithoutTouchingTheEmbedding(t *tes
 	})
 }
 
+func TestVectorUpdateMetadata_MergeAppliesAgainstTheStoredRecord(t *testing.T) {
+	forEachVectorEngine(t, func(t *testing.T, eng Engine, stg storage.Storage) {
+		createNamespace(t, eng, "ns", 1)
+		applyVectorCmd(t, eng, mustEncodeVector(protocol.EncodeVectorUpsert("ns", 1, protocol.VectorUpsertParams{
+			HasID: true, ID: 1, Embedding: []float32{5}, Metadata: map[string]string{"a": "1", "b": "1", "c": "1"},
+		})))
+
+		result := applyVectorCmd(t, eng, mustEncodeVector(protocol.EncodeVectorUpdateMetadata(protocol.VectorUpdateMetadataParams{
+			Name: "ns", ID: 1, TimestampUnixNano: 2, Metadata: map[string]string{"b": "2"},
+			Merge: true, DeleteKeys: []string{"c"},
+		})))
+		if _, refused := protocol.DecodeAppError(result.Data); refused {
+			t.Fatalf("update metadata refused: %+v", result)
+		}
+
+		data, err := stg.Get(vector.VectorKey("ns", 1))
+		if err != nil {
+			t.Fatalf("Get: %v", err)
+		}
+		rec, err := vector.DecodeVectorRecord(data)
+		if err != nil {
+			t.Fatalf("DecodeVectorRecord: %v", err)
+		}
+		want := map[string]string{"a": "1", "b": "2"}
+		if !maps.Equal(rec.Metadata, want) {
+			t.Fatalf("metadata = %v, want %v", rec.Metadata, want)
+		}
+		gone, err := stg.Get(vector.MetadataKey("ns", "c", "1", 1))
+		if err != nil {
+			t.Fatalf("Get: %v", err)
+		}
+		if gone != nil {
+			t.Fatal("deleted key's metadata index entry survived")
+		}
+	})
+}
+
 func TestVectorUpdateMetadata_UnknownVectorIsRefused(t *testing.T) {
 	forEachVectorEngine(t, func(t *testing.T, eng Engine, stg storage.Storage) {
 		createNamespace(t, eng, "ns", 1)
@@ -677,6 +715,87 @@ func TestVectorIndexReconfigure_AdvancesTrainingGeneration(t *testing.T) {
 		}
 		if rec.IndexType != vector.IndexFlat || rec.IndexParams["nlist"] != "64" || rec.TrainingGeneration != 1 {
 			t.Fatalf("record = %+v, want IndexType=flat nlist=64 TrainingGeneration=1", rec)
+		}
+	})
+}
+
+func TestVectorIndexPatch_MergesPatchesOnDifferentKeys(t *testing.T) {
+	forEachVectorEngine(t, func(t *testing.T, eng Engine, stg storage.Storage) {
+		createNamespace(t, eng, "ns", 1)
+		for _, patch := range []map[string]string{{"a": "1", "b": "1"}, {"b": "2"}, {"c": "3"}} {
+			result := applyVectorCmd(t, eng, mustEncodeVector(protocol.EncodeVectorIndexReconfigure(protocol.VectorIndexReconfigureParams{
+				Name: "ns", IndexType: vector.IndexFlat, IndexParams: patch, Patch: true,
+			})))
+			if _, refused := protocol.DecodeAppError(result.Data); refused {
+				t.Fatalf("index patch refused: %+v", result)
+			}
+		}
+		rec, err := readNamespaceRecord(stg, "ns")
+		if err != nil {
+			t.Fatalf("readNamespaceRecord: %v", err)
+		}
+		if want := map[string]string{"a": "1", "b": "2", "c": "3"}; !maps.Equal(rec.IndexParams, want) {
+			t.Fatalf("IndexParams = %v, want %v", rec.IndexParams, want)
+		}
+	})
+}
+
+// TestVectorMainLayoutCommands_ReplayAsBefore applies OpVectorUpdateMetadata
+// and OpVectorIndexReconfigure entries in the bytes the binary before the
+// merge commands wrote (spelled out here, not produced by this binary's
+// encoder) on every engine and backend: the metadata update replaces the
+// stored metadata and the reconfigure replaces the stored index parameters,
+// as they did when the entries were written. Applying the same entries
+// again reaches the same state.
+func TestVectorMainLayoutCommands_ReplayAsBefore(t *testing.T) {
+	// OpVectorUpdateMetadata: [76][nameLen:2]["ns"][id:8 = 1][ts:8 = 5]
+	// [count:2 = 1][keyLen:2]["b"][valLen:2]["2"].
+	updateMetadata := []byte{
+		76, 2, 0, 'n', 's',
+		1, 0, 0, 0, 0, 0, 0, 0,
+		5, 0, 0, 0, 0, 0, 0, 0,
+		1, 0, 1, 0, 'b', 1, 0, '2',
+	}
+	// OpVectorIndexReconfigure: [77][nameLen:2]["ns"][indexType:1 = flat]
+	// [count:2 = 1][keyLen:2]["y"][valLen:2]["2"].
+	reconfigure := []byte{
+		77, 2, 0, 'n', 's', byte(vector.IndexFlat),
+		1, 0, 1, 0, 'y', 1, 0, '2',
+	}
+	forEachVectorEngine(t, func(t *testing.T, eng Engine, stg storage.Storage) {
+		createNamespace(t, eng, "ns", 1)
+		applyVectorCmd(t, eng, mustEncodeVector(protocol.EncodeVectorUpsert("ns", 1, protocol.VectorUpsertParams{
+			HasID: true, ID: 1, Embedding: []float32{1}, Metadata: map[string]string{"a": "1"},
+		})))
+		applyVectorCmd(t, eng, mustEncodeVector(protocol.EncodeVectorIndexReconfigure(protocol.VectorIndexReconfigureParams{
+			Name: "ns", IndexType: vector.IndexFlat, IndexParams: map[string]string{"x": "1"},
+		})))
+		for round := range 2 {
+			for _, cmd := range [][]byte{updateMetadata, reconfigure} {
+				if result := applyVectorCmd(t, eng, cmd); result.Data != nil {
+					if appErr, refused := protocol.DecodeAppError(result.Data); refused {
+						t.Fatalf("round %d: opcode %d refused: %+v", round, cmd[0], appErr)
+					}
+				}
+			}
+			raw, err := stg.Get(vector.VectorKey("ns", 1))
+			if err != nil || raw == nil {
+				t.Fatalf("round %d: vector 1 = %v, %v", round, raw, err)
+			}
+			got, err := vector.DecodeVectorRecord(raw)
+			if err != nil {
+				t.Fatalf("round %d: DecodeVectorRecord: %v", round, err)
+			}
+			if want := map[string]string{"b": "2"}; !maps.Equal(got.Metadata, want) {
+				t.Fatalf("round %d: metadata = %v, want the replace %v", round, got.Metadata, want)
+			}
+			rec, err := readNamespaceRecord(stg, "ns")
+			if err != nil {
+				t.Fatalf("round %d: readNamespaceRecord: %v", round, err)
+			}
+			if want := map[string]string{"y": "2"}; !maps.Equal(rec.IndexParams, want) {
+				t.Fatalf("round %d: IndexParams = %v, want the replace %v", round, rec.IndexParams, want)
+			}
 		}
 	})
 }

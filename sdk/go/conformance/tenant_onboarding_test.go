@@ -95,7 +95,6 @@ func bootOnboardingCell(t *testing.T, tk transportKind, opts ...func(*qrdbconfig
 	cfg.Raft.DataDir = t.TempDir()
 	cfg.Server.Host = "127.0.0.1"
 	cfg.Storage.Backend = string(database.BackendMemory)
-	cfg.Databases = []qrdbconfig.DatabaseConfig{{Name: "default", Backend: string(database.BackendMemory)}}
 	cfg.Seal.Enabled = true
 	cfg.Seal.Strategy = "none"
 	cfg.Auth.MTLSBindingPolicy = "required"

@@ -126,30 +126,15 @@ test.describe("SDK database cluster fields (3-node cluster)", () => {
     expect(got.protocol?.postgresql).toBe(true);
   });
 
-  test("updateConnection round-trips a peer node as the remote", async () => {
-    const db = ctx.client().database;
-    const address = ctx.cluster().adminUrls[1]!;
-    await db.create({ name: "wire_conn", backend: "memory" });
-    await db.updateConnection("wire_conn", { transport: "rest", address });
-    const got = await db.get("wire_conn");
-    expect(got.connection?.transport).toBe("rest");
-    expect(got.connection?.address).toBe(address);
-  });
-
-  test("create refuses a remote mode or a connection and creates nothing", async () => {
+  test("create refuses a remote mode and creates nothing", async () => {
     // A REST client can only create an embedded database on the server it
-    // talks to; a remote registration is refused before any request, not
-    // silently created embedded.
+    // talks to; a remote mode is refused before any request, not silently
+    // created embedded.
     const db = ctx.client().database;
     await expect(db.create({
       name: "wire_remote",
       backend: "memory",
       mode: "remote",
-    })).rejects.toBeInstanceOf(UnsupportedOptionError);
-    await expect(db.create({
-      name: "wire_remote",
-      backend: "memory",
-      connection: { transport: "rest", address: ctx.cluster().adminUrls[1]! },
     })).rejects.toBeInstanceOf(UnsupportedOptionError);
     const names = (await db.list()).map((d) => d.name);
     expect(names).not.toContain("wire_remote");

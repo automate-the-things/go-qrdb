@@ -79,8 +79,10 @@
   // only meaningful for a standalone server, which never renders this
   // selector, so it is not treated as a sticky choice here -- only an
   // explicit prior "local" selection (e.g. after navigating Back) is
-  // preserved.
-  let clusterMode: RaftClusterMode = $state(
+  // preserved. The explicit type argument keeps the whole union: without it
+  // TypeScript narrows clusterMode to the initializer's "local" |
+  // "distributed", though the selector below can set it to "none".
+  let clusterMode: RaftClusterMode = $state<RaftClusterMode>(
     dbWizardStore.raftConfig?.clusterMode === "local" ? "local" : "distributed",
   );
 
@@ -102,11 +104,24 @@
   // Whether to enable per-database WAL encryption under the tenant's own key.
   let dedicatedWal: boolean = $state(dbWizardStore.dedicatedWal || false);
 
+  /**
+   * A dedicated Raft group's state machine stores its state in pebble or
+   * memory only: the server's ResolveBinding refuses state storage "file",
+   * as do the CLI and the database_defaults validator. A file storage choice
+   * with a dedicated group is therefore refused here, before submission.
+   */
+  let fileStateRefused = $derived(
+    isRaft && clusterMode !== "none" && dbWizardStore.backend === "file",
+  );
+
   // ---------------------------------------------------------------------------
   // Handlers
   // ---------------------------------------------------------------------------
 
   function handleNext(): void {
+    if (fileStateRefused) {
+      return;
+    }
     if (!isRaft) {
       // Standalone server: no Raft configuration needed.
       dbWizardStore.raftConfig = {
@@ -338,6 +353,17 @@
           </div>
         </div>
 
+        {#if fileStateRefused}
+          <div role="alert" class="alert alert-error text-sm" data-testid="raft-file-state-refused">
+            <AlertCircle class="h-5 w-5 shrink-0" />
+            <span>
+              A dedicated Raft group stores its state in Pebble or Memory. Go
+              back and choose one of them, or choose cluster mode None to keep
+              File storage.
+            </span>
+          </div>
+        {/if}
+
         {#if clusterMode === "distributed"}
           <div role="alert" class="alert alert-success text-sm" data-testid="raft-multinode-ready">
             <AlertCircle class="h-5 w-5 shrink-0" />
@@ -354,6 +380,6 @@
 
   <div class="flex w-full max-w-2xl justify-between">
     <Button variant="ghost" onclick={onBack}>Back</Button>
-    <Button variant="primary" onclick={handleNext}>Next</Button>
+    <Button variant="primary" onclick={handleNext} disabled={fileStateRefused}>Next</Button>
   </div>
 </div>

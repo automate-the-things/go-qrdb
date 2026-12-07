@@ -41,7 +41,6 @@ func newMemoryNodeConfig(t *testing.T) *qrdbconfig.Config {
 	cfg.Auth.Enabled = qrdbconfig.BoolPtr(false) // not an authorization test; see testhelpers_test.go
 	cfg.Raft.DataDir = t.TempDir()
 	cfg.Storage.Backend = string(database.BackendMemory)
-	cfg.Databases = []qrdbconfig.DatabaseConfig{{Name: "default", Backend: string(database.BackendMemory)}}
 	cfg.Protocols.REST = false
 	cfg.Protocols.GRPC = false
 	cfg.Protocols.QUIC = false

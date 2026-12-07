@@ -218,17 +218,13 @@ func TestRunStart_StandaloneMode_ServesCoordinationFamilies(t *testing.T) {
 	var base string
 	done := startDaemon(t, func(p daemonPorts) daemonLaunch {
 		f := &startFlags{
-			mode:        "standalone",
-			dataDir:     t.TempDir(),
-			adminPort:   p.admin,
-			authEnabled: false,
-			enableREST:  true,
-			// storage.backend picks the node store; databases[] never does.
+			mode:          "standalone",
+			dataDir:       t.TempDir(),
+			adminPort:     p.admin,
+			authEnabled:   false,
+			enableREST:    true,
 			storageConfig: qrdbconfig.StorageConfig{Backend: "memory"},
-			databases: []qrdbconfig.DatabaseConfig{
-				{Name: "default", Backend: "memory"},
-			},
-			host: testBindHost,
+			host:          testBindHost,
 		}
 		base = fmt.Sprintf("https://%s", net.JoinHostPort(testBindHost, strconv.Itoa(p.admin)))
 		return runStartLaunch(t, f, func() bool {

@@ -290,6 +290,24 @@ const IndexCatalog feature.Feature = "index-catalog"
 // advertises it (docs/vectors/architecture.md).
 const VectorManhattan feature.Feature = "vector-manhattan"
 
+// VectorMetadataMerge is the two vector commands that merge at apply time:
+// protocol.OpVectorMergeMetadata (a metadata merge with delete keys) and
+// protocol.OpVectorIndexPatch (a namespace patch). A binary from before it
+// does not know either opcode, so a metadata merge and a namespace patch are
+// refused with a typed failed-precondition error until every replica of the
+// group advertises it (docs/vectors/architecture.md). OpVectorUpdateMetadata
+// and OpVectorIndexReconfigure keep their layout and replace semantics and
+// are never gated.
+const VectorMetadataMerge feature.Feature = "vector-metadata-merge"
+
+// DatabaseGeneration is the catalog's per-name database generation:
+// DatabaseMeta.Generation and the per-name counter a create advances
+// (database.KVCatalog.Create). A binary from before it reads a catalog
+// record without the field and rewrites it without one, so until every
+// member advertises the feature a create writes no generation and leaves
+// the counter alone (database.KVCatalog.SetGenerationGate).
+const DatabaseGeneration feature.Feature = "database-generation"
+
 // CommandCaps is the admission cap a capped command carries: the
 // timeseries.max_metrics trailer on OpTSWrite, OpTSWritePoint and
 // OpTSWriteBatch, and the index.max_indexes field of OpIndexCreate. Every
@@ -331,7 +349,7 @@ const IndexRescope feature.Feature = "index-rescope"
 
 // supported lists the features this binary implements. A new feature is
 // added here, and to nothing else in this package.
-var supported = []feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce}
+var supported = []feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce, VectorMetadataMerge, DatabaseGeneration}
 
 // Supported returns the features this binary implements.
 func Supported() []feature.Feature {

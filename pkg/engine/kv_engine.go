@@ -322,6 +322,34 @@ func (e *KVEngine) Lookup(_ context.Context, query interface{}) (interface{}, er
 		}
 		return results, nil
 
+	case service.VectorIndexStatsQuery:
+		if e.indexMgr == nil {
+			return nil, &InvalidQueryError{Reason: "vector index not configured"}
+		}
+		n, err := e.indexMgr.Count(q.Namespace)
+		if err != nil {
+			return nil, err
+		}
+		return service.VectorIndexStats{Count: n}, nil
+
+	case service.VectorRebuildQuery:
+		if e.indexMgr == nil {
+			return nil, &InvalidQueryError{Reason: "vector index not configured"}
+		}
+		return nil, e.indexMgr.RebuildNamespace(e.stg, q.Namespace)
+
+	case service.VectorNamespaceQuery:
+		return lookupVectorNamespace(e.stg, q.Namespace, q.Count)
+
+	case service.VectorNamespaceListQuery:
+		return lookupVectorNamespaces(e.stg)
+
+	case service.VectorGetQuery:
+		return lookupVector(e.stg, q.Namespace, q.ID)
+
+	case service.VectorScanQuery:
+		return lookupVectorScan(e.stg, q)
+
 	default:
 		return nil, &InvalidQueryError{Reason: "unsupported query type"}
 	}
@@ -380,6 +408,8 @@ func (e *KVEngine) buildExtHandlers() map[byte]extHandler {
 		protocol.OpVectorBatchDelete:      e.adaptVectorHandler(protocol.OpVectorBatchDelete, applyVectorBatchDelete),
 		protocol.OpVectorUpdateMetadata:   e.adaptVectorHandler(protocol.OpVectorUpdateMetadata, applyVectorUpdateMetadata),
 		protocol.OpVectorIndexReconfigure: e.adaptVectorHandler(protocol.OpVectorIndexReconfigure, applyVectorIndexReconfigure),
+		protocol.OpVectorMergeMetadata:    e.adaptVectorHandler(protocol.OpVectorMergeMetadata, applyVectorMergeMetadata),
+		protocol.OpVectorIndexPatch:       e.adaptVectorHandler(protocol.OpVectorIndexPatch, applyVectorIndexPatch),
 	}
 }
 
@@ -418,6 +448,7 @@ func (e *KVEngine) adaptVectorHandler(op byte, fn func(storage.Batch, []byte) (s
 		}
 
 		e.indexMgr.ApplyEffects(effects)
+		e.indexMgr.RebuildReconfigured(e.stg, effects)
 		return result, nil
 	}
 }

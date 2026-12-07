@@ -153,3 +153,56 @@ test.describe("Database Wizard - replicas (raft server)", () => {
       .toBe(3);
   });
 });
+
+/**
+ * Steps from the name step to the Raft step, selecting the storage backend
+ * labelled backendLabel.
+ */
+async function walkToRaftStep(
+  page: Page,
+  dbName: string,
+  backendLabel: "Memory" | "File" | "Pebble",
+): Promise<void> {
+  await page.goto("/");
+  await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({
+    timeout: STEP_TIMEOUT,
+  });
+  await page.locator("aside").getByText("New Database").click();
+  await expect(
+    page.getByRole("heading", { name: "Database Name & Engine" }),
+  ).toBeVisible({ timeout: STEP_TIMEOUT });
+  await page.locator("#db-name").fill(dbName);
+  await page.getByRole("button", { name: "Next" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Storage Backend" }),
+  ).toBeVisible({ timeout: STEP_TIMEOUT });
+  await page
+    .locator('label:has(input[name="db-storage-backend"])')
+    .filter({ hasText: backendLabel })
+    .click();
+  await page.getByRole("button", { name: "Next" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Raft Configuration" }),
+  ).toBeVisible({ timeout: STEP_TIMEOUT });
+}
+
+test.describe("Database Wizard - file storage (raft server)", () => {
+  test.use({ mockState: secondLaunchEmbeddedState });
+
+  test("file storage with a dedicated raft group is refused before submission", async ({
+    page,
+  }) => {
+    await installRaftAndCapture(page);
+    await walkToRaftStep(page, "file-on-raft", "File");
+
+    const main = page.locator("main");
+    await page.locator("#db-cluster-mode").selectOption("distributed");
+    await expect(main.getByTestId("raft-file-state-refused")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Next" })).toBeDisabled();
+
+    // Cluster mode None keeps File as a local database.
+    await page.locator("#db-cluster-mode").selectOption("none");
+    await expect(main.getByTestId("raft-file-state-refused")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Next" })).toBeEnabled();
+  });
+});

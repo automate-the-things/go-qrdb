@@ -215,7 +215,6 @@ var expectedMethods = []string{
 	"db.UpdateRaft",
 	"db.Scale",
 	"db.UpdateBarrier",
-	"db.UpdateConnection",
 	"db.UpdateSQL",
 	"db.UpdateCompaction",
 	"db.Seal",
@@ -303,7 +302,8 @@ func TestBuildHandlers_RegistersAllMethods(t *testing.T) {
 func TestBuildHandlers_MethodCount(t *testing.T) {
 	srv := newTestServer(&mockKVService{}, &mockAdminService{})
 
-	// 217 = 216 + mvcc.MovePrefix, the atomic prefix move (go-qrdb#926).
+	// 216 = 215 + mvcc.MovePrefix, the atomic prefix move (go-qrdb#926).
+	// 215 = 216 - db.UpdateConnection, removed with remote mode.
 	// 216 = 207 + the nine group.* IAM group methods (go-qrdb#1651).
 	// 207 = 206 + role.ListPermissionCatalog (docs/18 V12).
 	// 206 = 203 + cert.DelegationPolicyPut, cert.DelegationPolicyList and
@@ -391,8 +391,9 @@ func TestBuildHandlers_MethodCount(t *testing.T) {
 	// The 2 watch methods remain on the streaming path, not the unary table.
 	// 220 = 219 + user.ActivateWithCertBinding (go-qrdb#1764), and 221 = 220
 	// + user.ActivatePending (go-qrdb#1765).
-	// 222 = 221 + mvcc.MovePrefix (go-qrdb#926).
-	const wantCount = 222
+	// 220 = 221 - db.UpdateConnection, removed with remote mode (OD-9 A, #923).
+	// 221 = 220 + mvcc.MovePrefix (go-qrdb#926).
+	const wantCount = 221
 	if got := len(srv.handlers); got != wantCount {
 		t.Fatalf("handler count = %d, want %d", got, wantCount)
 	}

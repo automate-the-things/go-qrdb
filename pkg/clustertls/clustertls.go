@@ -42,6 +42,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/spiffe"
+	"github.com/jeremyhahn/go-qrdb/pkg/util/fsync"
 	"github.com/jeremyhahn/go-qrdb/pkg/util/securefile"
 )
 
@@ -617,8 +618,11 @@ func LoadFromFiles(caFile, certFile, keyFile string) (*Material, error) {
 // LoadFromDir attempts to load TLS certificate material from the standard file
 // names in dataDir: ca.pem, node-cert.pem, node-key.pem. When all three
 // required files are absent, (nil, nil) is returned to signal no cached
-// material. When some but not all are present — an interrupted write or a
-// corrupted directory — a *PartialMaterialError is returned rather than
+// material. A set PersistMaterial never committed (PendingMaterialFile present,
+// ca.pem absent: the power was cut before its commit point) is discarded,
+// durably, and (nil, nil) returned too. When some but not all are present
+// otherwise — ca.pem present with a file missing, or a committed set that has
+// lost ca.pem — a *PartialMaterialError is returned rather than
 // silently treating it as "no cache" (which would regenerate a fresh CA and
 // fork cluster trust). The optional ca-key.pem is loaded when present and
 // populates CAKeyPEM.
@@ -628,6 +632,14 @@ func LoadFromDir(dataDir string) (*Material, error) {
 	keyPath := filepath.Join(dataDir, "node-key.pem")
 
 	caOK, certOK, keyOK := fileExists(caPath), fileExists(certPath), fileExists(keyPath)
+	if !caOK && fileExists(filepath.Join(dataDir, PendingMaterialFile)) {
+		// A PersistMaterial the power cut before its commit point: the set
+		// was never committed, so nothing has trusted it.
+		if err := discardUncommitted(dataDir); err != nil {
+			return nil, err
+		}
+		return nil, nil
+	}
 	if !caOK && !certOK && !keyOK {
 		return nil, nil
 	}
@@ -672,6 +684,15 @@ func LoadFromDir(dataDir string) (*Material, error) {
 		m.CAKeyPEM = caKeyPEM
 	}
 
+	// A cut after ca.pem was durable but before PersistMaterial removed its
+	// marker: the set is committed and whole, so the marker goes, lest a
+	// later loss of ca.pem read as an uncommitted set and not as corruption.
+	if fileExists(filepath.Join(dataDir, PendingMaterialFile)) {
+		if err := removePending(dataDir); err != nil {
+			return nil, err
+		}
+	}
+
 	return m, nil
 }
 
@@ -712,9 +733,23 @@ func LoadCAFromDir(dataDir string) (caCertPEM, caKeyPEM []byte, err error) {
 // belongs to, including the CA key, is already durable. A crash or a failed
 // write therefore never leaves a CA certificate whose key was lost, which
 // LoadFromDir would accept as a CA that silently cannot sign.
+//
+// ca.pem is also the set's commit point. PendingMaterialFile is made durable
+// before the first file of the set and removed after ca.pem is durable, so a
+// power cut anywhere in between leaves a set LoadFromDir can tell was never
+// committed: it discards that set and the next boot generates a new one. The
+// data directory, and each directory above it this call creates, is synced
+// into its parent, and every file is fsynced before its rename.
 func PersistMaterial(m *Material, dataDir string) error {
-	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+	if err := securefile.MkdirAll(dataDir, 0o700); err != nil {
 		return &WriteError{Path: dataDir, Err: err}
+	}
+
+	// The marker is durable before any file of the set is, and goes only
+	// once ca.pem is: see PendingMaterialFile.
+	pending := filepath.Join(dataDir, PendingMaterialFile)
+	if err := securefile.WriteFileAtomic(pending, nil, 0o600); err != nil {
+		return &WriteError{Path: pending, Err: err}
 	}
 
 	type file struct {
@@ -738,7 +773,7 @@ func PersistMaterial(m *Material, dataDir string) error {
 		}
 	}
 
-	return nil
+	return removePending(dataDir)
 }
 
 // PersistCA writes only the CA certificate (ca.pem) and CA private key
@@ -746,9 +781,11 @@ func PersistMaterial(m *Material, dataDir string) error {
 // and files with 0o600, each written atomically. Used when the node leaf
 // certificate is issued separately via IssueLeafForKey so there is no
 // node-cert.pem or node-key.pem to persist. The key is written first, for the
-// reason PersistMaterial gives.
+// reason PersistMaterial gives. A power cut before ca.pem is durable leaves at
+// most ca-key.pem, which LoadCAFromDir reads as no cached CA, and the next
+// PersistCA replaces it.
 func PersistCA(caCertPEM, caKeyPEM []byte, dataDir string) error {
-	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+	if err := securefile.MkdirAll(dataDir, 0o700); err != nil {
 		return &WriteError{Path: dataDir, Err: err}
 	}
 
@@ -769,6 +806,40 @@ func PersistCA(caCertPEM, caKeyPEM []byte, dataDir string) error {
 }
 
 // fileExists returns true when path refers to an existing regular file.
+// PendingMaterialFile is the marker PersistMaterial makes durable in the data
+// directory before the first file of a set, and removes once ca.pem, the
+// set's commit point, is durable. A data directory holding it without ca.pem
+// holds a set the power was cut in the middle of writing: never committed,
+// never trusted by a peer, so LoadFromDir discards it. Without it, ca.pem
+// missing beside other files is corruption and is refused.
+const PendingMaterialFile = ".clustertls-pending"
+
+// discardUncommitted removes the files of a set PersistMaterial never
+// committed, then the marker, and syncs dataDir so a later set is never
+// paired with a stale file of this one (a joined node's set has no
+// ca-key.pem to overwrite a first node's).
+func discardUncommitted(dataDir string) error {
+	for _, name := range []string{"ca-key.pem", "node-key.pem", "node-cert.pem"} {
+		path := filepath.Join(dataDir, name)
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return &WriteError{Path: path, Err: err}
+		}
+	}
+	return removePending(dataDir)
+}
+
+// removePending removes PendingMaterialFile from dataDir and syncs dataDir.
+func removePending(dataDir string) error {
+	pending := filepath.Join(dataDir, PendingMaterialFile)
+	if err := os.Remove(pending); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return &WriteError{Path: pending, Err: err}
+	}
+	if err := fsync.Dir(dataDir); err != nil {
+		return &WriteError{Path: dataDir, Err: err}
+	}
+	return nil
+}
+
 func fileExists(path string) bool {
 	// ANY existing entry counts — a directory (or other non-regular file)
 	// squatting at a material path must NOT read as "absent": absent means

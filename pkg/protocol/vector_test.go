@@ -15,6 +15,8 @@
 package protocol
 
 import (
+	"errors"
+	"maps"
 	"reflect"
 	"testing"
 )
@@ -29,6 +31,7 @@ func TestVectorOpCodes_AreDistinctAndInTheReservedRange(t *testing.T) {
 		"OpVectorBatchDelete":      OpVectorBatchDelete,
 		"OpVectorUpdateMetadata":   OpVectorUpdateMetadata,
 		"OpVectorIndexReconfigure": OpVectorIndexReconfigure,
+		"OpVectorMergeMetadata":    OpVectorMergeMetadata,
 	}
 	seen := make(map[byte]string, len(ops))
 	for name, op := range ops {
@@ -39,6 +42,23 @@ func TestVectorOpCodes_AreDistinctAndInTheReservedRange(t *testing.T) {
 			t.Errorf("%s and %s share opcode %d", name, other, op)
 		}
 		seen[op] = name
+	}
+	// The range is full (79 is OpAuditAppend), so OpVectorIndexPatch takes
+	// the next free opcode: it shares none with any other command.
+	others := map[string]byte{
+		"OpAuditAppend": OpAuditAppend, "OpTSApplyRetention": OpTSApplyRetention,
+		"OpDeleteRange": OpDeleteRange, "OpVerifiableLog": OpVerifiableLog,
+	}
+	maps.Copy(others, ops)
+	for name, op := range others {
+		if op == OpVectorIndexPatch {
+			t.Errorf("OpVectorIndexPatch and %s share opcode %d", name, op)
+		}
+	}
+	// The opcodes a log written before the merge commands holds keep their
+	// numbers.
+	if OpVectorUpdateMetadata != 76 || OpVectorIndexReconfigure != 77 {
+		t.Errorf("OpVectorUpdateMetadata, OpVectorIndexReconfigure = %d, %d; want 76, 77", OpVectorUpdateMetadata, OpVectorIndexReconfigure)
 	}
 }
 
@@ -327,6 +347,39 @@ func TestEncodeDecodeVectorUpdateMetadata_RoundTrips(t *testing.T) {
 	}
 }
 
+func TestEncodeDecodeVectorUpdateMetadata_MergeAndDeleteKeysRoundTrip(t *testing.T) {
+	want := VectorUpdateMetadataParams{
+		Name:              "docs",
+		ID:                9,
+		TimestampUnixNano: 123,
+		Metadata:          map[string]string{"k": "v"},
+		Merge:             true,
+		DeleteKeys:        []string{"a", "b"},
+	}
+	cmd, err := EncodeVectorUpdateMetadata(want)
+	if err != nil {
+		t.Fatalf("EncodeVectorUpdateMetadata: %v", err)
+	}
+	if cmd[0] != OpVectorMergeMetadata {
+		t.Fatalf("opcode = %d, want OpVectorMergeMetadata %d", cmd[0], OpVectorMergeMetadata)
+	}
+	got, err := DecodeVectorMergeMetadata(cmd[1:])
+	if err != nil {
+		t.Fatalf("DecodeVectorMergeMetadata: %v", err)
+	}
+	if !reflect.DeepEqual(want, got) {
+		t.Fatalf("round trip = %+v, want %+v", got, want)
+	}
+}
+
+func TestEncodeVectorUpdateMetadata_DeleteKeysWithoutMergeIsRefused(t *testing.T) {
+	_, err := EncodeVectorUpdateMetadata(VectorUpdateMetadataParams{Name: "docs", ID: 1, DeleteKeys: []string{"a"}})
+	var invalid *InvalidCommandError
+	if !errors.As(err, &invalid) {
+		t.Fatalf("err = %v, want *InvalidCommandError", err)
+	}
+}
+
 func TestDecodeVectorUpdateMetadata_TruncatedPayloadIsRefused(t *testing.T) {
 	cmd, err := EncodeVectorUpdateMetadata(VectorUpdateMetadataParams{Name: "ns", ID: 1, Metadata: map[string]string{"a": "b"}})
 	if err != nil {
@@ -401,6 +454,12 @@ func TestDecodeCommand_RecognisesEveryVectorOpcode(t *testing.T) {
 		t.Fatal(err)
 	}
 	if cmds[OpVectorIndexReconfigure], err = EncodeVectorIndexReconfigure(VectorIndexReconfigureParams{Name: "ns"}); err != nil {
+		t.Fatal(err)
+	}
+	if cmds[OpVectorMergeMetadata], err = EncodeVectorUpdateMetadata(VectorUpdateMetadataParams{Name: "ns", ID: 1, Merge: true}); err != nil {
+		t.Fatal(err)
+	}
+	if cmds[OpVectorIndexPatch], err = EncodeVectorIndexReconfigure(VectorIndexReconfigureParams{Name: "ns", Patch: true}); err != nil {
 		t.Fatal(err)
 	}
 

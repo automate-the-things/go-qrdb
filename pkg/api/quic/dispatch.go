@@ -362,7 +362,6 @@ func (s *Server) buildHandlers() {
 	s.handle("db.UpdateRaft", permission.DatabasesUpdate, s.handleDatabaseUpdateRaft)
 	s.handle("db.Scale", permission.DatabasesScale, s.handleDatabaseScale)
 	s.handle("db.UpdateBarrier", permission.DatabasesUpdate, s.handleDatabaseUpdateBarrier)
-	s.handle("db.UpdateConnection", permission.DatabasesUpdate, s.handleDatabaseUpdateConnection)
 	s.handle("db.UpdateSQL", permission.DatabasesUpdate, s.handleDatabaseUpdateSQL)
 	// Setting a compaction policy is compacting on a schedule.
 	s.handle("db.UpdateCompaction", permission.MVCCCompact, s.handleDatabaseUpdateCompaction)

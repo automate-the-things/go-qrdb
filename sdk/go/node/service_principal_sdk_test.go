@@ -38,7 +38,6 @@ func newServicePrincipalNode(t *testing.T, name string) (*node.Node, sdk.NodeAud
 	cfg.Auth.Enabled = sdk.BoolPtr(true)
 	cfg.Raft.DataDir = t.TempDir()
 	cfg.Storage.Backend = string(sdk.BackendMemory)
-	cfg.Databases = []sdk.DaemonDatabaseConfig{{Name: "default", Backend: string(sdk.BackendMemory)}}
 	cfg.Protocols.REST = false
 	cfg.Protocols.GRPC = false
 	cfg.Protocols.QUIC = false
@@ -117,7 +116,6 @@ func TestServicePrincipal_SDKOnly_NotConfigured(t *testing.T) {
 	cfg := sdk.DefaultDaemonConfig()
 	cfg.Raft.DataDir = t.TempDir()
 	cfg.Storage.Backend = string(sdk.BackendMemory)
-	cfg.Databases = []sdk.DaemonDatabaseConfig{{Name: "default", Backend: string(sdk.BackendMemory)}}
 	cfg.Protocols.REST = false
 	cfg.Protocols.GRPC = false
 	cfg.Protocols.QUIC = false

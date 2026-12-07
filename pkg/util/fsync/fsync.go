@@ -42,7 +42,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"sync/atomic"
+
+	"github.com/jeremyhahn/go-qrdb/internal/fsseam"
 )
 
 // Dir fsyncs dir, so an entry created, renamed, or removed inside it survives
@@ -64,8 +65,8 @@ func File(f *os.File) error {
 	if err := f.Sync(); err != nil {
 		return err
 	}
-	if o := observer.Load(); o != nil {
-		(*o).FileSynced(f)
+	if o, ok := fsseam.Observer.Get(); ok {
+		o.FileSynced(f)
 	}
 	return nil
 }
@@ -141,8 +142,8 @@ func removeTree(p string) error {
 		}
 		return err
 	}
-	if o := observer.Load(); o != nil {
-		if ro, ok := (*o).(RemoveObserver); ok {
+	if o, ok := fsseam.Observer.Get(); ok {
+		if ro, ok := o.(RemoveObserver); ok {
 			ro.Removed(p)
 		}
 	}
@@ -153,27 +154,16 @@ func removeTree(p string) error {
 // replaces it through SetRemoveForTest to inject a failure.
 var removeFn = os.Remove
 
-// RemoveObserver is an Observer that is also told of every single removal
-// RemoveAll makes. Removed is called after path is gone and before its
+// RemoveObserver is a sync observer (fsseam.SyncObserver) that is also told
+// of every single removal RemoveAll makes. Removed is called after path is gone and before its
 // parent is synced: the removal is issued but not yet durable.
 type RemoveObserver interface {
 	Removed(path string)
 }
 
-// Observer is told about each sync boundary Dir, Rename and File cross, once
-// the sync has succeeded. See ObserveForTest.
-type Observer interface {
-	// DirSynced reports that dir was fsynced: the entries in it as they
-	// stand now are durable.
-	DirSynced(dir string)
-	// FileSynced reports that f was fsynced: the bytes it holds now are
-	// durable. f is the caller's handle, still open.
-	FileSynced(f *os.File)
-}
-
-// observer is the installed Observer, nil in production. It is atomic so a
-// sync on another goroutine never races the install.
-var observer atomic.Pointer[Observer]
+// The observer told about each sync boundary Dir, Rename and File cross is
+// the power-loss harness's, installed in the module-internal fsseam.Observer
+// slot; production installs none, and no code outside this module can.
 
 // syncDir runs the directory-fsync step and reports the boundary to the
 // observer when it succeeded.
@@ -181,8 +171,8 @@ func syncDir(dir string) error {
 	if err := syncDirFn(dir); err != nil {
 		return err
 	}
-	if o := observer.Load(); o != nil {
-		(*o).DirSynced(dir)
+	if o, ok := fsseam.Observer.Get(); ok {
+		o.DirSynced(dir)
 	}
 	return nil
 }

@@ -611,6 +611,77 @@ func TestConnector_PebbleBackendPersists(t *testing.T) {
 	}
 }
 
+// TestConnector_MemoryBackendWritesNoDataPlane verifies node://<dir> with
+// backend=memory (and node://memory) selects the memory node store: the
+// standalone node store follows storage.backend, so a DSN that set only the
+// database's backend would boot the pebble default and persist (#923).
+func TestConnector_MemoryBackendWritesNoDataPlane(t *testing.T) {
+	dir := t.TempDir()
+	db := openNodeNoCleanup(t, "node://"+dir+"?backend=memory&database=volatile")
+	if _, err := db.Exec("CREATE TABLE t (id BIGINT PRIMARY KEY)"); err != nil {
+		t.Fatalf("CREATE TABLE: %v", err)
+	}
+	if _, err := db.Exec("INSERT INTO t (id) VALUES (1)"); err != nil {
+		t.Fatalf("INSERT: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	for _, engine := range []string{"pebble", "file"} {
+		if _, err := os.Stat(filepath.Join(dir, engine)); !os.IsNotExist(err) {
+			t.Errorf("%s store under the data dir of a memory node (stat err %v), want none", engine, err)
+		}
+	}
+
+	cfg, err := qrdbdriver.ParseDSN("node://memory?database=volatilescratch")
+	if err != nil {
+		t.Fatalf("ParseDSN: %v", err)
+	}
+	c := New(cfg)
+	t.Cleanup(func() { _ = c.Close() })
+	if _, err := c.Connect(context.Background()); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(c.scratchDir, "pebble")); !os.IsNotExist(err) {
+		t.Errorf("pebble store under the scratch dir of node://memory (stat err %v), want none", err)
+	}
+}
+
+// TestConnector_FileBackendReopensFileStore verifies node:///path with
+// backend=file opens the file engine's store under the data dir, and that a
+// reopen reads what the first node wrote there, never a pebble store (#923).
+func TestConnector_FileBackendReopensFileStore(t *testing.T) {
+	dir := t.TempDir()
+	dsn := "node://" + dir + "?backend=file&database=filed"
+
+	first := openNodeNoCleanup(t, dsn)
+	if _, err := first.Exec("CREATE TABLE kept (id BIGINT PRIMARY KEY, body VARCHAR(32))"); err != nil {
+		t.Fatalf("CREATE TABLE: %v", err)
+	}
+	if _, err := first.Exec("INSERT INTO kept (id, body) VALUES (1, 'on-file')"); err != nil {
+		t.Fatalf("INSERT: %v", err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatalf("first Close: %v", err)
+	}
+	if entries, err := os.ReadDir(filepath.Join(dir, "file")); err != nil || len(entries) == 0 {
+		t.Fatalf("file engine store under the data dir: entries %d, err %v (backend=file did not pick the node store)", len(entries), err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "pebble")); !os.IsNotExist(err) {
+		t.Fatalf("pebble store under the data dir of a file node (stat err %v), want the file engine only", err)
+	}
+
+	second := openNodeNoCleanup(t, dsn)
+	defer func() { _ = second.Close() }()
+	var body string
+	if err := second.QueryRow("SELECT body FROM kept WHERE id = 1").Scan(&body); err != nil {
+		t.Fatalf("SELECT after reopen: %v", err)
+	}
+	if body != "on-file" {
+		t.Errorf("body = %q, want \"on-file\"", body)
+	}
+}
+
 // openNodeNoCleanup opens a *sql.DB the caller closes itself, for tests that
 // need the node down before the test ends.
 func openNodeNoCleanup(t *testing.T, dsn string) *sql.DB {
