@@ -78,7 +78,7 @@ test.describe("Database Navigation", () => {
       const sidebar = page.locator("aside");
       await expect(sidebar.getByText("orders")).toBeVisible({ timeout: LOAD_TIMEOUT });
       await expect(sidebar.getByText("metrics", { exact: true })).toBeVisible();
-      await expect(sidebar.getByText("embeddings")).toBeVisible();
+      await expect(sidebar.getByText("embeddings", { exact: true })).toBeVisible();
     });
   });
 
@@ -215,7 +215,7 @@ test.describe("Database Navigation", () => {
       await page.goto("/");
 
       const sidebar = page.locator("aside");
-      await sidebar.getByText("embeddings").click();
+      await sidebar.getByText("embeddings", { exact: true }).click();
 
       // Verify workspace header
       await expect(page.locator(".breadcrumbs").getByText("embeddings", { exact: false })).toBeVisible();

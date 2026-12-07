@@ -95,6 +95,7 @@ func TestNode_AuthMiddlewareAndAuthorizer_ModuleTargetAuth(t *testing.T) {
 func TestNode_AuthMiddlewareAndAuthorizer_NilWhenAuthDisabled(t *testing.T) {
 	cfg := qrdbconfig.DefaultConfig()
 	cfg.Raft.DataDir = t.TempDir()
+	cfg.Storage.Backend = string(database.BackendMemory)
 	cfg.Databases = []qrdbconfig.DatabaseConfig{{Name: "default", Backend: string(database.BackendMemory)}}
 	cfg.Protocols.REST = false
 	cfg.Protocols.GRPC = false
@@ -128,6 +129,7 @@ func TestNode_StrictSeparation_ReportsResolvedPosture(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			cfg := qrdbconfig.DefaultConfig()
 			cfg.Raft.DataDir = t.TempDir()
+			cfg.Storage.Backend = string(database.BackendMemory)
 			cfg.Databases = []qrdbconfig.DatabaseConfig{{Name: "default", Backend: string(database.BackendMemory)}}
 			cfg.Protocols.REST = false
 			cfg.Protocols.GRPC = false

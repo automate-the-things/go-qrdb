@@ -220,6 +220,82 @@ func (b *SealBinding) ClusterUnseal() (*transport.ClusterSeal, error) {
 	return cs, nil
 }
 
+// GenerateRecoveryKeys generates the system barrier's recovery key and
+// splits it to every enrolled recovery-domain holder. Each share is sealed
+// to its holder; the result is share-free. An empty policy takes the
+// server default and an empty soPin sends none.
+func (b *SealBinding) GenerateRecoveryKeys(threshold int, policy, soPin string) (*transport.BarrierRecoveryKeysResponse, error) {
+	b.logger.Debug("GenerateRecoveryKeys called", "threshold", threshold)
+	cl, err := b.conn.loadClient()
+	if err != nil {
+		b.logger.Error("GenerateRecoveryKeys failed", "error", err)
+		return nil, err
+	}
+	// The PIN goes in both carriers: bound to the context, where the network
+	// transports read the SO factor their authorization gate checks, and in
+	// the request, where the handler's own SO gate reads it.
+	ctx, release, err := transport.WithSOPIN(context.Background(), []byte(soPin))
+	if err != nil {
+		b.logger.Error("GenerateRecoveryKeys failed", "error", err)
+		return nil, err
+	}
+	defer release()
+	req := &transport.BarrierGenerateRecoveryKeysRequest{
+		Threshold: threshold,
+		Policy:    policy,
+		SOPin:     transport.Secret(soPin),
+	}
+	res, err := cl.Barrier().BarrierGenerateRecoveryKeys(ctx, req)
+	if err != nil {
+		b.logger.Error("GenerateRecoveryKeys failed", "error", err)
+		return nil, err
+	}
+	b.logger.Debug("GenerateRecoveryKeys completed", "threshold", res.Threshold, "total", res.Total)
+	return res, nil
+}
+
+// RecoveryStatus reports whether the system barrier has a recovery key.
+func (b *SealBinding) RecoveryStatus() (*transport.BarrierHasRecoveryKeysResponse, error) {
+	b.logger.Debug("RecoveryStatus called")
+	cl, err := b.conn.loadClient()
+	if err != nil {
+		b.logger.Error("RecoveryStatus failed", "error", err)
+		return nil, err
+	}
+	res, err := cl.Barrier().BarrierHasRecoveryKeys(context.Background())
+	if err != nil {
+		b.logger.Error("RecoveryStatus failed", "error", err)
+		return nil, err
+	}
+	return res, nil
+}
+
+// DeleteRecoveryKeys deletes the system barrier's recovery key; the
+// recovery holders' shares stop working. soPin is the Security Officer PIN
+// the SO dual factor requires of the deletion.
+func (b *SealBinding) DeleteRecoveryKeys(soPin string) error {
+	b.logger.Debug("DeleteRecoveryKeys called")
+	cl, err := b.conn.loadClient()
+	if err != nil {
+		b.logger.Error("DeleteRecoveryKeys failed", "error", err)
+		return err
+	}
+	// Deletion is SealGenerateRecovery too: the transport carries the bound
+	// PIN as the SO factor its authorization gate checks.
+	ctx, release, err := transport.WithSOPIN(context.Background(), []byte(soPin))
+	if err != nil {
+		b.logger.Error("DeleteRecoveryKeys failed", "error", err)
+		return err
+	}
+	defer release()
+	if err := cl.Barrier().BarrierDeleteRecoveryKeys(ctx); err != nil {
+		b.logger.Error("DeleteRecoveryKeys failed", "error", err)
+		return err
+	}
+	b.logger.Debug("DeleteRecoveryKeys completed")
+	return nil
+}
+
 // EnableEncryption migrates a previously-unencrypted ("none") barrier to a
 // keyed strategy, re-encrypting all at-rest data. An empty TenantID targets the
 // system barrier (admin scope); a set TenantID targets that tenant's dedicated
