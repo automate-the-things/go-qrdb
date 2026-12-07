@@ -50,6 +50,8 @@ function exposedFamilies(text: string): Set<string> {
 }
 
 test("metrics round-trip (UI ↔ live daemon)", async ({ page, request }) => {
+  // The chart check may wait for the page's 15 s scrape timer.
+  test.setTimeout(120_000);
   expect(daemon).not.toBeNull();
 
   // --- What the daemon exposes. -----------------------------------------------------
@@ -82,4 +84,18 @@ test("metrics round-trip (UI ↔ live daemon)", async ({ page, request }) => {
   await page.getByTestId("metrics-filter").fill("no-such-metric-family-e2e");
   await expect(page.getByTestId("metrics-empty")).toBeVisible({ timeout: LOAD_TIMEOUT });
   await expect(families).toHaveCount(0);
+
+  // --- A qrdb_ family's sheet charts it once two scrapes are recorded. -------------
+  await page.getByTestId("metrics-filter").fill("");
+  const qrdbFamily = listed.find((n) => n.startsWith("qrdb_"));
+  expect(qrdbFamily, `a qrdb_ family in ${listed.join(", ")}`).toBeTruthy();
+  // The page scraped on open; Refresh records the second scrape.
+  await page.getByTestId("metrics-refresh").click();
+  await page.locator(`[data-testid="metrics-family"][data-family="${qrdbFamily}"]`).click();
+  const sheet = page.getByTestId("metrics-sheet");
+  await expect(sheet.getByTestId("metric-chart")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  // The chart waits for a second point, then draws the line; the 15 s timer
+  // scrapes again if the Refresh answer raced the first one.
+  await expect(sheet.getByTestId("metric-chart-waiting")).toHaveCount(0, { timeout: 40_000 });
+  await expect(sheet.getByTestId("metrics-samples").locator("tbody tr").first()).toBeVisible();
 });

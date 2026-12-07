@@ -386,12 +386,12 @@ async function createNamespace(
   name: string,
   dimensions: string = "128",
 ): Promise<void> {
-  await page.getByLabel("Create namespace").click();
-  const modal = page.locator(".modal");
-  await expect(modal.getByRole("heading", { name: "Create Namespace" })).toBeVisible();
-  await modal.locator("input[placeholder='Namespace name']").fill(name);
-  await modal.locator("input[type='number']").fill(dimensions);
-  await modal.getByRole("button", { name: "Create" }).click();
+  await page.getByRole("button", { name: "Create namespace", exact: true }).first().click();
+  const sheet = page.getByTestId("vec-ns-create-sheet");
+  await expect(sheet.getByRole("heading", { name: "Create namespace" })).toBeVisible();
+  await sheet.getByTestId("vec-ns-name").fill(name);
+  await sheet.getByTestId("vec-ns-dimensions").fill(dimensions);
+  await sheet.getByRole("button", { name: "Create", exact: true }).click();
   await expect(page.getByText(`Namespace "${name}" created.`)).toBeVisible({
     timeout: 5_000,
   });
@@ -403,12 +403,9 @@ async function selectNamespace(
   page: import("@playwright/test").Page,
   name: string,
 ): Promise<void> {
-  await page.locator("select").first().selectOption(name);
-  // Wait for the namespace info to load by checking the select value is set
-  await expect(page.locator("select").first()).toHaveValue(name, { timeout: 5_000 });
-  // The namespace's loads show a spinner or skeleton until they resolve,
-  // successfully or not; none left means the view has settled.
-  await expect(page.locator("main").locator(".loading, .skeleton")).toHaveCount(0, { timeout: 5_000 });
+  const select = page.getByTestId("vector-namespace-select");
+  await select.selectOption(name);
+  await expect(select).toHaveValue(name, { timeout: 5_000 });
 }
 
 /** Upsert a vector via the slide panel. */
@@ -418,17 +415,17 @@ async function upsertVector(
   values: string,
   metadata: string = "{}",
 ): Promise<void> {
-  // Wait for the CrudTable to render with the Upsert Vector button
-  await expect(page.getByRole("button", { name: "Upsert Vector" })).toBeVisible({ timeout: 5_000 });
-  await page.getByRole("button", { name: "Upsert Vector" }).click();
-  await expect(page.getByText("New Vector")).toBeVisible();
-  await page.locator("input[placeholder='Unique ID']").fill(id);
-  await page.locator("textarea[placeholder='0.1, 0.5, -0.3, 0.8, ...']").fill(values);
+  const open = page.getByRole("button", { name: "Upsert vector", exact: true }).first();
+  await expect(open).toBeVisible({ timeout: 5_000 });
+  await open.click();
+  const sheet = page.getByTestId("vec-upsert-sheet");
+  await expect(sheet.getByRole("heading", { name: "Upsert vector" })).toBeVisible();
+  await sheet.getByTestId("vec-upsert-id").fill(id);
+  await sheet.getByTestId("vec-upsert-values").fill(values);
   if (metadata !== "{}") {
-    const metaTextarea = page.locator("textarea").last();
-    await metaTextarea.fill(metadata);
+    await sheet.getByTestId("vec-upsert-metadata").fill(metadata);
   }
-  await page.getByRole("button", { name: "Upsert", exact: true }).click();
+  await sheet.getByRole("button", { name: "Upsert", exact: true }).click();
   await expect(
     page.getByText(`Vector "${id}" upserted`),
   ).toBeVisible({ timeout: 5_000 });
@@ -448,10 +445,10 @@ test.describe("Vector View - Empty State", () => {
     await expect(page.getByText("Create a namespace to get started.")).toBeVisible();
   });
 
-  test("shows Create Namespace button in empty state", async ({ page }) => {
+  test("shows Create namespace button in empty state", async ({ page }) => {
     await setupVector(page);
     await expect(
-      page.getByRole("button", { name: "Create Namespace", exact: true }),
+      page.getByTestId("vector-namespace-table").getByRole("button", { name: "Create namespace", exact: true }),
     ).toBeVisible();
   });
 });
@@ -467,16 +464,16 @@ test.describe("Vector View - Namespace CRUD", () => {
     await setupVector(page);
     await createNamespace(page, "embeddings");
     // Namespace should appear in the namespace dropdown
-    await expect(page.locator("select").first()).toContainText("embeddings");
+    await expect(page.getByTestId("vector-namespace-select")).toContainText("embeddings");
   });
 
   test("create namespace with empty name shows warning", async ({ page }) => {
     await setupVector(page);
-    await page.getByLabel("Create namespace").click();
-    const modal = page.locator(".modal");
-    await expect(modal.getByRole("heading", { name: "Create Namespace" })).toBeVisible();
+    await page.getByRole("button", { name: "Create namespace", exact: true }).first().click();
+    const sheet = page.getByTestId("vec-ns-create-sheet");
+    await expect(sheet.getByRole("heading", { name: "Create namespace" })).toBeVisible();
     // Leave name empty, click Create
-    await modal.getByRole("button", { name: "Create" }).click();
+    await sheet.getByRole("button", { name: "Create", exact: true }).click();
     await expect(page.getByText("Namespace name is required.")).toBeVisible({
       timeout: 5_000,
     });
@@ -486,9 +483,9 @@ test.describe("Vector View - Namespace CRUD", () => {
     await setupVector(page);
     await createNamespace(page, "my-ns");
     // Click the namespace row in the DataTable
-    await page.locator("table").getByText("my-ns").click();
+    await page.getByTestId("vector-namespace-table").getByText("my-ns").click();
     // The namespace selector should now show it selected
-    await expect(page.locator("select").first()).toHaveValue("my-ns");
+    await expect(page.getByTestId("vector-namespace-select")).toHaveValue("my-ns");
   });
 
   test("delete a namespace with confirmation", async ({ page }) => {
@@ -497,14 +494,14 @@ test.describe("Vector View - Namespace CRUD", () => {
     await selectNamespace(page, "to-delete");
 
     // Click the delete namespace button
-    await page.getByLabel("Delete namespace").click();
-    await expect(page.getByRole("heading", { name: "Delete Namespace" })).toBeVisible();
+    await page.getByRole("button", { name: "Delete namespace" }).click();
+    await expect(page.getByRole("heading", { name: "Delete namespace" })).toBeVisible();
     await expect(
       page.getByText('Are you sure you want to delete namespace "to-delete"'),
     ).toBeVisible();
 
     // Confirm deletion
-    await page.locator(".modal").getByRole("button", { name: "Delete" }).click();
+    await page.getByTestId("vector-namespace-delete-confirm-confirm").click();
     await expect(
       page.getByText('Namespace "to-delete" deleted.'),
     ).toBeVisible({ timeout: 5_000 });
@@ -513,9 +510,10 @@ test.describe("Vector View - Namespace CRUD", () => {
   test("namespace creation error shows error toast", async ({ page }) => {
     await setupVector(page);
     await injectError(page, "VectorBinding.CreateNamespace", "storage quota exceeded");
-    await page.getByLabel("Create namespace").click();
-    await page.locator("input[placeholder='Namespace name']").fill("fail-ns");
-    await page.locator(".modal-action").getByRole("button", { name: "Create" }).click();
+    await page.getByRole("button", { name: "Create namespace", exact: true }).first().click();
+    const sheet = page.getByTestId("vec-ns-create-sheet");
+    await sheet.getByTestId("vec-ns-name").fill("fail-ns");
+    await sheet.getByRole("button", { name: "Create", exact: true }).click();
     await expect(page.getByText("storage quota exceeded")).toBeVisible({
       timeout: 5_000,
     });
@@ -528,7 +526,7 @@ test.describe("Vector View - Namespace CRUD", () => {
     await createNamespace(page, "ns-beta");
     await createNamespace(page, "ns-gamma");
     // All namespaces should be available in the dropdown
-    const selectEl = page.locator("select").first();
+    const selectEl = page.getByTestId("vector-namespace-select");
     await expect(selectEl).toContainText("ns-alpha");
     await expect(selectEl).toContainText("ns-beta");
     await expect(selectEl).toContainText("ns-gamma");
@@ -572,10 +570,11 @@ test.describe("Vector View - Vector Upsert", () => {
     await setupVector(page);
     await createNamespace(page, "warn-ns");
     await selectNamespace(page, "warn-ns");
-    await page.getByRole("button", { name: "Upsert Vector" }).click();
-    await expect(page.getByText("New Vector")).toBeVisible();
+    await page.getByRole("button", { name: "Upsert vector", exact: true }).first().click();
+    const sheet = page.getByTestId("vec-upsert-sheet");
+    await expect(sheet.getByRole("heading", { name: "Upsert vector" })).toBeVisible();
     // Leave ID and values empty, click Upsert
-    await page.getByRole("button", { name: "Upsert", exact: true }).click();
+    await sheet.getByRole("button", { name: "Upsert", exact: true }).click();
     await expect(
       page.getByText("Namespace, vector ID, and values are required."),
     ).toBeVisible({ timeout: 5_000 });
@@ -608,13 +607,13 @@ test.describe("Vector View - Vector Upsert", () => {
 
     // Click Delete in the detail panel footer
     await detailPanel.getByRole("button", { name: "Delete", exact: true }).click();
-    await expect(page.getByRole("heading", { name: "Delete Vector" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Delete vector" })).toBeVisible();
     await expect(
       page.getByText('Are you sure you want to delete vector "to-delete-vec"'),
     ).toBeVisible();
 
     // Confirm deletion
-    await page.locator(".modal").getByRole("button", { name: "Delete" }).click();
+    await page.getByTestId("vector-delete-confirm-confirm").click();
     await expect(
       page.getByText('Vector "to-delete-vec" deleted'),
     ).toBeVisible({ timeout: 5_000 });
@@ -626,10 +625,11 @@ test.describe("Vector View - Vector Upsert", () => {
     await selectNamespace(page, "err-ns");
     await injectError(page, "VectorBinding.UpsertVector", "dimension mismatch");
 
-    await page.getByRole("button", { name: "Upsert Vector" }).click();
-    await page.locator("input[placeholder='Unique ID']").fill("fail-vec");
-    await page.locator("textarea[placeholder='0.1, 0.5, -0.3, 0.8, ...']").fill("0.1, 0.2");
-    await page.getByRole("button", { name: "Upsert", exact: true }).click();
+    await page.getByRole("button", { name: "Upsert vector", exact: true }).first().click();
+    const sheet = page.getByTestId("vec-upsert-sheet");
+    await sheet.getByTestId("vec-upsert-id").fill("fail-vec");
+    await sheet.getByTestId("vec-upsert-values").fill("0.1, 0.2");
+    await sheet.getByRole("button", { name: "Upsert", exact: true }).click();
     await expect(page.getByText("dimension mismatch")).toBeVisible({
       timeout: 5_000,
     });
@@ -657,79 +657,46 @@ test.describe("Vector View - Search", () => {
     // Switch to Search tab
     await page.getByRole("tab", { name: "Search" }).click();
     // Wait for the Search tab to render
-    await expect(page.getByRole("heading", { name: "Search Results" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Search results" })).toBeVisible();
   }
 
-  /** Select a namespace in the VectorSearch component's own dropdown. */
-  async function selectSearchNamespace(
-    page: import("@playwright/test").Page,
-    name: string,
-  ): Promise<void> {
-    const panel = page.locator(".surface-panel.engine-vectors").first();
-    await panel.locator("select").first().selectOption(name);
-    // Wait for the namespace selection to register in Svelte reactivity
-    await expect(panel.locator("select").first()).toHaveValue(name, { timeout: 5_000 });
+  /** Search by a stored vector's id. */
+  async function searchById(page: import("@playwright/test").Page, id: string): Promise<void> {
+    await page.getByRole("radio", { name: "By ID" }).click();
+    await page.getByTestId("vector-search-id").fill(id);
+    await page.getByRole("button", { name: "Search", exact: true }).click();
   }
 
   test("search by ID returns results", async ({ page }) => {
     await setupSearchTab(page);
-
-    await selectSearchNamespace(page, "search-ns");
-
-    // Switch to By ID tab
-    await page.getByRole("tab", { name: "By ID" }).click();
-
-    // Enter vector ID to find similar vectors
-    await page.locator("input[placeholder='Enter vector ID...']").fill("s-vec-1");
-
-    // Wait for the Search button to become enabled after input
-    await expect(
-      page.getByRole("button", { name: "Search", exact: true }),
-    ).toBeEnabled({ timeout: 5_000 });
-    await page.getByRole("button", { name: "Search", exact: true }).click();
+    await searchById(page, "s-vec-1");
 
     // Should show results (other vectors similar to s-vec-1)
-    await expect(page.getByText("s-vec-2").first()).toBeVisible({ timeout: 5_000 });
-    await expect(page.getByText("s-vec-3").first()).toBeVisible({ timeout: 5_000 });
+    const results = page.getByTestId("vector-search-results");
+    await expect(results.getByText("s-vec-2").first()).toBeVisible({ timeout: 5_000 });
+    await expect(results.getByText("s-vec-3").first()).toBeVisible({ timeout: 5_000 });
   });
 
   test("search by metadata returns filtered results", async ({ page }) => {
     await setupSearchTab(page);
 
-    await selectSearchNamespace(page, "search-ns");
-
-    // Switch to By Metadata tab to verify the metadata builder UI renders
-    await page.getByRole("tab", { name: "By Metadata" }).click();
-
-    // Verify builder UI is present
-    await expect(page.locator("input[placeholder='Key']")).toBeVisible();
-    await expect(page.locator("input[placeholder='Value']")).toBeVisible();
-
-    // Add a metadata field using keyboard.type() which fires real input events
-    const keyInput = page.locator("input[placeholder='Key']");
-    await keyInput.focus();
-    await page.keyboard.type("color");
-    await page.keyboard.press("Tab");
-    await page.keyboard.type("red");
-    await page.keyboard.press("Enter");
-
-    // Verify the field was added to the builder (disabled inputs show added fields)
-    await expect(page.locator("input[disabled]").first()).toHaveValue("color");
-
-    // Note: Due to a Svelte 5 reactivity issue where a $state mutation inside
-    // $derived.by (metadataError = "" in parsedMetadata) causes stale canSearch
-    // values, the Search button may remain disabled despite valid metadata fields.
-    // Verify the search results panel via "By ID" which is known to work reliably.
-    await page.getByRole("tab", { name: "By ID" }).click();
-    await page.locator("input[placeholder='Enter vector ID...']").fill("s-vec-1");
-    await expect(
-      page.getByRole("button", { name: "Search", exact: true }),
-    ).toBeEnabled({ timeout: 5_000 });
+    await page.getByRole("radio", { name: "By metadata" }).click();
+    await page.getByTestId("vector-search-filter").fill('{"color": "red"}');
     await page.getByRole("button", { name: "Search", exact: true }).click();
 
-    // Verify search results display correctly
-    await expect(page.getByText("s-vec-2").first()).toBeVisible({ timeout: 5_000 });
-    await expect(page.getByText("s-vec-3").first()).toBeVisible();
+    const results = page.getByTestId("vector-search-results");
+    await expect(results.getByText("s-vec-1").first()).toBeVisible({ timeout: 5_000 });
+    await expect(results.getByText("s-vec-3").first()).toBeVisible();
+    await expect(results.getByText("s-vec-2")).toHaveCount(0);
+  });
+
+  test("search by metadata refuses a filter that is not a JSON object", async ({ page }) => {
+    await setupSearchTab(page);
+
+    await page.getByRole("radio", { name: "By metadata" }).click();
+    await page.getByTestId("vector-search-filter").fill("[1, 2]");
+    await page.getByRole("button", { name: "Search", exact: true }).click();
+    await expect(page.getByText("Metadata filter must be a JSON object")).toBeVisible({ timeout: 5_000 });
   });
 
   test("search with no results shows info toast", async ({ page }) => {
@@ -738,17 +705,9 @@ test.describe("Vector View - Search", () => {
     await selectNamespace(page, "empty-search-ns");
     // Switch to Search tab
     await page.getByRole("tab", { name: "Search" }).click();
-    await expect(page.getByRole("heading", { name: "Search Results" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Search results" })).toBeVisible();
 
-    await selectSearchNamespace(page, "empty-search-ns");
-
-    // Use By ID search to avoid Svelte 5 textarea bind:value issue
-    await page.getByRole("tab", { name: "By ID" }).click();
-    await page.locator("input[placeholder='Enter vector ID...']").fill("nonexistent-id");
-    await expect(
-      page.getByRole("button", { name: "Search", exact: true }),
-    ).toBeEnabled({ timeout: 5_000 });
-    await page.getByRole("button", { name: "Search", exact: true }).click();
+    await searchById(page, "nonexistent-id");
     await expect(page.getByText("No matching vectors found.")).toBeVisible({
       timeout: 5_000,
     });
@@ -757,17 +716,8 @@ test.describe("Vector View - Search", () => {
   test("search error shows error toast", async ({ page }) => {
     await setupSearchTab(page);
 
-    await selectSearchNamespace(page, "search-ns");
-
     await injectError(page, "VectorBinding.SearchByID", "index corrupted");
-
-    // Use By ID search to test error handling
-    await page.getByRole("tab", { name: "By ID" }).click();
-    await page.locator("input[placeholder='Enter vector ID...']").fill("s-vec-1");
-    await expect(
-      page.getByRole("button", { name: "Search", exact: true }),
-    ).toBeEnabled({ timeout: 5_000 });
-    await page.getByRole("button", { name: "Search", exact: true }).click();
+    await searchById(page, "s-vec-1");
 
     await expect(page.getByText("index corrupted")).toBeVisible({
       timeout: 5_000,
@@ -786,29 +736,27 @@ test.describe("Vector View - Search", () => {
 
     // Navigate to Search tab
     await page.getByRole("tab", { name: "Search" }).click();
-    await expect(page.getByRole("heading", { name: "Search Results" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Search results" })).toBeVisible();
 
-    // Select the namespace in the VectorSearch component
-    await selectSearchNamespace(page, "validate-ns");
-
-    // Ensure we are on the "By Vector" tab (default)
-    await page.getByRole("tab", { name: "By Vector" }).click();
+    // "By vector" is the default method
+    await expect(page.getByRole("radio", { name: "By vector" })).toHaveAttribute("aria-checked", "true");
 
     // Type invalid vector input — should show an error message
-    const textarea = page.locator("textarea[placeholder*='comma-separated']");
+    const card = page.getByTestId("vector-search-card");
+    const textarea = page.getByTestId("vector-search-query");
     await textarea.fill("abc, xyz");
-    await expect(page.locator(".label-text-alt.text-error")).toBeVisible({ timeout: 3_000 });
+    await expect(card.getByRole("alert")).toBeVisible({ timeout: 3_000 });
 
     // Replace with valid vector input — error should disappear
     await textarea.fill("0.1, 0.2, 0.3");
-    await expect(page.locator(".label-text-alt.text-error")).not.toBeVisible({ timeout: 3_000 });
+    await expect(card.getByRole("alert")).toHaveCount(0, { timeout: 3_000 });
 
-    // Dimension badge should reflect 3 values
-    await expect(page.getByText("3 dimensions")).toBeVisible({ timeout: 3_000 });
+    // The hint reflects 3 values
+    await expect(card.getByText("3 dimensions")).toBeVisible({ timeout: 3_000 });
 
     // Clear the input — error should remain absent
     await textarea.fill("");
-    await expect(page.locator(".label-text-alt.text-error")).not.toBeVisible();
+    await expect(card.getByRole("alert")).toHaveCount(0);
 
     // Assert no uncaught runtime exceptions fired during the entire flow.
     // A state_unsafe_mutation error from Svelte 5 surfaces as a page error.
@@ -822,19 +770,16 @@ test.describe("Vector View - Search", () => {
   test("clear button resets search form", async ({ page }) => {
     await setupSearchTab(page);
 
-    await selectSearchNamespace(page, "search-ns");
-
-    // Switch to By ID and enter a value
-    await page.getByRole("tab", { name: "By ID" }).click();
-    await page.locator("input[placeholder='Enter vector ID...']").fill("some-id");
+    await searchById(page, "s-vec-1");
+    const results = page.getByTestId("vector-search-results");
+    await expect(results.getByText("s-vec-2").first()).toBeVisible({ timeout: 5_000 });
 
     // Click Clear
-    await page.getByRole("button", { name: "Clear" }).click();
+    await page.getByRole("button", { name: "Clear", exact: true }).click();
 
-    // The vector ID input should be cleared
-    await expect(
-      page.locator("input[placeholder='Enter vector ID...']"),
-    ).toHaveValue("");
+    // The vector ID input and the results should be cleared
+    await expect(page.getByTestId("vector-search-id")).toHaveValue("");
+    await expect(results.getByText("s-vec-2")).toHaveCount(0);
   });
 });
 
@@ -851,7 +796,7 @@ test.describe("Vector View - Maintenance", () => {
     await page.getByRole("tab", { name: "Maintenance" }).click();
     await expect(page.getByText("No namespace selected")).toBeVisible();
     await expect(
-      page.getByText("Select a namespace from the dropdown above"),
+      page.getByText("Select a namespace above"),
     ).toBeVisible();
   });
 
@@ -869,7 +814,7 @@ test.describe("Vector View - Maintenance", () => {
 
     // Get Progress button should appear after rebuild starts
     await expect(
-      page.getByRole("button", { name: "Get Progress" }).first(),
+      page.getByRole("button", { name: "Get progress" }).first(),
     ).toBeVisible();
   });
 
@@ -886,12 +831,12 @@ test.describe("Vector View - Maintenance", () => {
 
     // Wait for Get Progress button to appear after rebuild starts
     await expect(
-      page.getByRole("button", { name: "Get Progress" }).first(),
+      page.getByRole("button", { name: "Get progress" }).first(),
     ).toBeVisible({ timeout: 5_000 });
     // Click Get Progress
-    await page.getByRole("button", { name: "Get Progress" }).first().click();
+    await page.getByRole("button", { name: "Get progress" }).first().click();
     // Progress data should be displayed
-    await expect(page.getByText("Rebuild Progress (raw)")).toBeVisible({ timeout: 5_000 });
+    await expect(page.getByText("Rebuild progress (raw)")).toBeVisible({ timeout: 5_000 });
   });
 
   test("compact namespace starts a job", async ({ page }) => {
@@ -919,11 +864,11 @@ test.describe("Vector View - Maintenance", () => {
 
     // Wait for Get Progress button to appear after compaction starts
     await expect(
-      page.getByRole("button", { name: "Get Progress" }).last(),
+      page.getByRole("button", { name: "Get progress" }).last(),
     ).toBeVisible({ timeout: 5_000 });
     // Click Get Progress for compaction
-    await page.getByRole("button", { name: "Get Progress" }).last().click();
-    await expect(page.getByText("Compaction Progress (raw)")).toBeVisible({ timeout: 5_000 });
+    await page.getByRole("button", { name: "Get progress" }).last().click();
+    await expect(page.getByText("Compaction progress (raw)")).toBeVisible({ timeout: 5_000 });
   });
 
   test("load stats displays index statistics", async ({ page }) => {
@@ -933,13 +878,14 @@ test.describe("Vector View - Maintenance", () => {
     await upsertVector(page, "stat-vec-1", "0.1, 0.2, 0.3");
     await page.getByRole("tab", { name: "Maintenance" }).click();
 
-    await page.getByRole("button", { name: "Load Stats" }).click();
-    // The StatCard components should display stats
-    await expect(page.getByText("Total Vectors")).toBeVisible({ timeout: 5_000 });
-    await expect(page.getByText("Dimensions", { exact: true })).toBeVisible();
-    await expect(page.getByText("Index Type", { exact: true }).first()).toBeVisible();
-    await expect(page.getByText("Distance Metric", { exact: true }).first()).toBeVisible();
-    await expect(page.getByText("Last Rebuilt")).toBeVisible();
+    await page.getByRole("button", { name: "Load stats" }).click();
+    // The statistics list shows each figure
+    const stats = page.getByTestId("vector-stats");
+    await expect(stats.getByText("Total vectors")).toBeVisible({ timeout: 5_000 });
+    await expect(stats.getByText("Dimensions", { exact: true })).toBeVisible();
+    await expect(stats.getByText("Index type", { exact: true })).toBeVisible();
+    await expect(stats.getByText("Distance metric", { exact: true })).toBeVisible();
+    await expect(stats.getByText("Last rebuilt")).toBeVisible();
   });
 
   test("rebuild error shows error toast", async ({ page }) => {
@@ -963,7 +909,7 @@ test.describe("Vector View - Maintenance", () => {
     await page.getByRole("tab", { name: "Maintenance" }).click();
 
     await injectError(page, "VectorBinding.GetIndexStats", "stats unavailable");
-    await page.getByRole("button", { name: "Load Stats" }).click();
+    await page.getByRole("button", { name: "Load stats" }).click();
     await expect(page.getByText("stats unavailable")).toBeVisible({
       timeout: 5_000,
     });
@@ -984,21 +930,21 @@ test.describe("Vector View - Tab Navigation", () => {
     await selectNamespace(page, "tab-ns");
 
     // Default is Browse tab - verify vector list is shown
-    await expect(page.getByText("Upsert Vector")).toBeVisible();
+    await expect(page.getByTestId("vector-table")).toBeVisible();
 
     // Switch to Search tab
     await page.getByRole("tab", { name: "Search" }).click();
-    await expect(page.getByRole("heading", { name: "Search Results" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Search results" })).toBeVisible();
 
     // Switch to Maintenance tab
     await page.getByRole("tab", { name: "Maintenance" }).click();
-    await expect(page.getByText("Rebuild Index")).toBeVisible();
-    await expect(page.getByText("Compaction")).toBeVisible();
-    await expect(page.getByText("Statistics")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Rebuild index" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Compact", exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Index statistics" })).toBeVisible();
 
     // Switch back to Browse
     await page.getByRole("tab", { name: "Browse" }).click();
-    await expect(page.getByText("Upsert Vector")).toBeVisible();
+    await expect(page.getByTestId("vector-table")).toBeVisible();
   });
 });
 
@@ -1012,12 +958,12 @@ test.describe("Vector View - Refresh", () => {
   test("refresh button reloads namespace list", async ({ page }) => {
     await setupVector(page);
     await createNamespace(page, "refresh-ns");
-    await expect(page.locator("select").first()).toContainText("refresh-ns");
+    await expect(page.getByTestId("vector-namespace-select")).toContainText("refresh-ns");
 
     // Click Refresh
     await page.getByRole("button", { name: "Refresh" }).click();
     // Namespace should still be visible
-    await expect(page.locator("select").first()).toContainText("refresh-ns");
+    await expect(page.getByTestId("vector-namespace-select")).toContainText("refresh-ns");
   });
 });
 
@@ -1033,11 +979,12 @@ test.describe("Vector View - Namespace Info", () => {
     await createNamespace(page, "info-ns");
     await selectNamespace(page, "info-ns");
 
-    // StatCards should display namespace info
-    await expect(page.getByText("Vectors").first()).toBeVisible({ timeout: 5_000 });
-    await expect(page.getByText("Dimensions").first()).toBeVisible();
-    await expect(page.getByText("Distance Metric").first()).toBeVisible();
-    await expect(page.getByText("Index Type").first()).toBeVisible();
+    // The info list shows the namespace figures
+    const info = page.getByTestId("vector-namespace-info");
+    await expect(info.getByText("Vectors", { exact: true })).toBeVisible({ timeout: 5_000 });
+    await expect(info.getByText("Dimensions", { exact: true })).toBeVisible();
+    await expect(info.getByText("Distance metric", { exact: true })).toBeVisible();
+    await expect(info.getByText("Index type", { exact: true })).toBeVisible();
   });
 
   test("namespace info error shows error toast", async ({ page }) => {
@@ -1092,12 +1039,12 @@ test.describe("Vector View - Error Handling", () => {
     await upsertVector(page, "del-err-vec", "0.1, 0.2");
 
     await page.getByText("del-err-vec").first().click();
-    const detailPanel = page.getByLabel("Vector Details");
+    const detailPanel = page.getByTestId("vector-detail-sheet");
     await expect(detailPanel).toBeVisible();
 
     await injectError(page, "VectorBinding.DeleteVector", "delete denied");
     await detailPanel.getByRole("button", { name: "Delete", exact: true }).click();
-    await page.locator(".modal").getByRole("button", { name: "Delete" }).click();
+    await page.getByTestId("vector-delete-confirm-confirm").click();
     await expect(page.getByText("delete denied")).toBeVisible({
       timeout: 5_000,
     });
@@ -1109,8 +1056,8 @@ test.describe("Vector View - Error Handling", () => {
     await createNamespace(page, "del-ns-err");
     await selectNamespace(page, "del-ns-err");
     await injectError(page, "VectorBinding.DeleteNamespace", "namespace in use");
-    await page.getByLabel("Delete namespace").click();
-    await page.locator(".modal").getByRole("button", { name: "Delete" }).click();
+    await page.getByRole("button", { name: "Delete namespace", exact: true }).click();
+    await page.getByTestId("vector-namespace-delete-confirm-confirm").click();
     await expect(page.getByText("namespace in use")).toBeVisible({
       timeout: 5_000,
     });

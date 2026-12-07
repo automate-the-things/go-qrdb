@@ -355,15 +355,16 @@ async function createNamespace(
   name: string,
   dimensions: string = "128",
 ): Promise<void> {
-  await page.getByLabel("Create namespace").click();
-  const modal = page.locator(".modal");
-  await expect(modal.getByRole("heading", { name: "Create Namespace" })).toBeVisible();
-  await modal.locator("input[placeholder='Namespace name']").fill(name);
-  await modal.locator("input[type='number']").fill(dimensions);
-  await modal.getByRole("button", { name: "Create" }).click();
+  await page.getByRole("button", { name: "Create namespace", exact: true }).first().click();
+  const sheet = page.getByTestId("vec-ns-create-sheet");
+  await expect(sheet.getByRole("heading", { name: "Create namespace" })).toBeVisible();
+  await sheet.getByTestId("vec-ns-name").fill(name);
+  await sheet.getByTestId("vec-ns-dimensions").fill(dimensions);
+  await sheet.getByRole("button", { name: "Create", exact: true }).click();
   await expect(page.getByText(`Namespace "${name}" created.`)).toBeVisible({
     timeout: 5_000,
   });
+  await expect(sheet).toBeHidden();
 }
 
 // ---------------------------------------------------------------------------
@@ -379,7 +380,7 @@ test.describe("Vector Namespace Display - Regression (.namespace field fix)", ()
 
     // The dropdown option must display the literal string "test-ns", not blank
     // or "[object Object]" as would happen when using .name on the API object.
-    const selectEl = page.locator("select").first();
+    const selectEl = page.getByTestId("vector-namespace-select");
     await expect(selectEl).toContainText("test-ns");
 
     // Verify the option text is not undefined/blank: the select element should
@@ -392,7 +393,7 @@ test.describe("Vector Namespace Display - Regression (.namespace field fix)", ()
     await setupVector(page);
     await createNamespace(page, "test-ns");
 
-    const selectEl = page.locator("select").first();
+    const selectEl = page.getByTestId("vector-namespace-select");
     // The rendered text must not contain "[object" which would indicate the
     // namespace object was stringified instead of its .namespace field used.
     const allText = await selectEl.textContent();
@@ -429,7 +430,7 @@ test.describe("Vector Namespace Display - Regression (.namespace field fix)", ()
     await setupVector(page);
     await createNamespace(page, "test-ns");
 
-    const selectEl = page.locator("select").first();
+    const selectEl = page.getByTestId("vector-namespace-select");
     await selectEl.selectOption("test-ns");
 
     // The select value must be the namespace string, not an object serialization.
@@ -440,7 +441,7 @@ test.describe("Vector Namespace Display - Regression (.namespace field fix)", ()
     await setupVector(page);
     await createNamespace(page, "ns-one");
 
-    const selectEl = page.locator("select").first();
+    const selectEl = page.getByTestId("vector-namespace-select");
     await expect(selectEl).toContainText("ns-one");
 
     // Create a second namespace and confirm both appear.
@@ -463,7 +464,7 @@ test.describe("Vector Namespace Display - Regression (.namespace field fix)", ()
     await createNamespace(page, "embed-v2");
     await createNamespace(page, "embed-v3");
 
-    const selectEl = page.locator("select").first();
+    const selectEl = page.getByTestId("vector-namespace-select");
     const allText = await selectEl.textContent();
 
     // None of the three names may appear as an object serialization.
@@ -481,7 +482,7 @@ test.describe("Vector Namespace Display - Regression (.namespace field fix)", ()
     await page.locator("table").getByText("click-ns").click();
 
     // Dropdown must now show the namespace string as the selected value.
-    await expect(page.locator("select").first()).toHaveValue("click-ns");
+    await expect(page.getByTestId("vector-namespace-select")).toHaveValue("click-ns");
   });
 });
 
@@ -529,15 +530,19 @@ test.describe("Vector namespace selection - stale responses", () => {
     await page.waitForFunction((k) => (window as unknown as HeldWindow).__VEC_RETURNED__.includes(k), key);
   }
 
-  function statValue(page: import("@playwright/test").Page, label: string) {
-    return page
-      .locator("div.surface-panel.rounded-lg.p-4", { hasText: label })
-      .locator("span.font-mono.text-2xl");
+  /** A figure of the namespace info list (count, dimension, metric, index). */
+  function infoValue(page: import("@playwright/test").Page, key: string) {
+    return page.getByTestId(`vector-info-${key}`);
+  }
+
+  /** A figure of the loaded index statistics (total, dimensions, ...). */
+  function statsValue(page: import("@playwright/test").Page, key: string) {
+    return page.getByTestId(`vector-stats-${key}`);
   }
 
   test("a late vector list and namespace info for the previous namespace are dropped", async ({ page }) => {
     await seedTwoNamespaces(page);
-    const select = page.locator("select").first();
+    const select = page.getByTestId("vector-namespace-select");
 
     await hold(page, "ListVectors:ns-a");
     await hold(page, "GetNamespaceInfo:ns-a");
@@ -546,7 +551,7 @@ test.describe("Vector namespace selection - stale responses", () => {
 
     await select.selectOption("ns-b");
     await expect(page.locator("table").getByText("b-vec")).toBeVisible({ timeout: LOAD_TIMEOUT });
-    await expect(statValue(page, "Dimensions")).toHaveText("5");
+    await expect(infoValue(page, "dimension")).toHaveText("5");
 
     await release(page, "ListVectors:ns-a");
     await release(page, "GetNamespaceInfo:ns-a");
@@ -555,13 +560,13 @@ test.describe("Vector namespace selection - stale responses", () => {
     await expect(select).toHaveValue("ns-b");
     await expect(page.locator("table").getByText("a-vec")).toHaveCount(0);
     await expect(page.locator("table").getByText("b-vec")).toBeVisible();
-    await expect(statValue(page, "Dimensions")).toHaveText("5");
-    await expect(statValue(page, "Vectors")).toHaveText("1");
+    await expect(infoValue(page, "dimension")).toHaveText("5");
+    await expect(infoValue(page, "count")).toHaveText("1");
   });
 
   test("late index stats for the previous namespace are dropped", async ({ page }) => {
     await seedTwoNamespaces(page);
-    const select = page.locator("select").first();
+    const select = page.getByTestId("vector-namespace-select");
 
     // Hold A's list so the stats request is sent while A is still loading.
     await hold(page, "ListVectors:ns-a");
@@ -570,7 +575,7 @@ test.describe("Vector namespace selection - stale responses", () => {
 
     await page.getByRole("tab", { name: "Maintenance" }).click();
     await hold(page, "GetIndexStats:ns-a");
-    await page.getByRole("button", { name: "Load Stats" }).click();
+    await page.getByRole("button", { name: "Load stats" }).click();
     await waitArrived(page, "GetIndexStats:ns-a");
 
     // A's list and info finish; the selector is usable while A's stats wait.
@@ -584,8 +589,8 @@ test.describe("Vector namespace selection - stale responses", () => {
     await waitReturned(page, "GetIndexStats:ns-a");
     await expect(page.getByText("Total Vectors")).toHaveCount(0);
 
-    await page.getByRole("button", { name: "Load Stats" }).click();
-    await expect(statValue(page, "Total Vectors")).toHaveText("1");
-    await expect(statValue(page, "Dimensions")).toHaveText("5");
+    await page.getByRole("button", { name: "Load stats" }).click();
+    await expect(statsValue(page, "total")).toHaveText("1");
+    await expect(infoValue(page, "dimension")).toHaveText("5");
   });
 });
