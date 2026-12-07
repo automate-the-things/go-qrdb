@@ -67,6 +67,9 @@ func (k guardedWritesActivatedKV) ListStale(ctx context.Context, prefix string) 
 }
 
 func (guardedWritesActivatedKV) Delete(context.Context, string) error { return nil }
+func (guardedWritesActivatedKV) Get(context.Context, string) ([]byte, error) {
+	return nil, errors.New("key not found")
+}
 
 var _ featuregate.ActivationKV = guardedWritesActivatedKV{}
 
@@ -135,6 +138,9 @@ func (k activatedKV) ListStale(ctx context.Context, prefix string) ([]string, er
 }
 
 func (activatedKV) Delete(context.Context, string) error { return nil }
+func (activatedKV) Get(context.Context, string) ([]byte, error) {
+	return nil, errors.New("key not found")
+}
 
 var _ featuregate.ActivationKV = activatedKV{}
 
@@ -186,6 +192,9 @@ func (k lastRanKV) ListStale(ctx context.Context, prefix string) ([]string, erro
 }
 
 func (lastRanKV) Delete(context.Context, string) error { return nil }
+func (lastRanKV) Get(context.Context, string) ([]byte, error) {
+	return nil, errors.New("key not found")
+}
 
 // noAdverts is a membership store no member advertises in.
 type noAdverts struct{}
