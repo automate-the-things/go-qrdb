@@ -37,6 +37,7 @@ export type AdminView =
     | 'seal-manager'
     | 'tenants'
     | 'users'
+    | 'invitations'
     | 'roles'
     | 'groups'
     | 'auth-factors'
@@ -97,6 +98,7 @@ export const ADMIN_VIEW_LABELS: Readonly<Record<AdminView, string>> = {
     'seal-manager': 'Seal Manager',
     'tenants': 'Tenants',
     'users': 'Users',
+    'invitations': 'Invitations',
     'roles': 'Roles',
     'groups': 'Groups',
     'auth-factors': 'Auth Factors',

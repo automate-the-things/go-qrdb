@@ -85,6 +85,7 @@
   import RoleManager from "./admin/RoleManager.svelte";
   import GroupManager from "./admin/GroupManager.svelte";
   import AuthFactorsPage from "./admin/AuthFactorsPage.svelte";
+  import InvitationsPage from "./admin/InvitationsPage.svelte";
   import VolumePoolManager from "./admin/VolumePoolManager.svelte";
   import CertManager from "./admin/CertManager.svelte";
   import AuditLog from "./ops/AuditPage.svelte";
@@ -609,6 +610,8 @@
             <TenantManager {client} />
           {:else if navStore.context.view === 'users'}
             <UserManager {client} />
+          {:else if navStore.context.view === 'invitations'}
+            <InvitationsPage {client} />
           {:else if navStore.context.view === 'roles'}
             <RoleManager {client} />
           {:else if navStore.context.view === 'groups'}
