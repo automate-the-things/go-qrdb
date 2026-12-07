@@ -28,6 +28,11 @@ var archiveProviders = map[string]struct{}{
 	"azurearchive": {},
 }
 
+// Store is the go-objstore store OpenStore returns. Callers outside the
+// storage seam name it through this alias, so only this package imports
+// go-objstore.
+type Store = objcommon.Storage
+
 // OpenStore resolves provider to a go-objstore store exactly as New does (an
 // inline credential setting refused, the provider resolved from the registry,
 // credential files read only when the provider declares it reads them) but
@@ -41,7 +46,7 @@ var archiveProviders = map[string]struct{}{
 // *ArchiveTierUnsupportedError, refused before any setting is checked or
 // credential file read, by New as well. The credential handles are
 // released before OpenStore returns; the caller owns the store.
-func OpenStore(provider string, settings map[string]string, opts ...Option) (objcommon.Storage, error) {
+func OpenStore(provider string, settings map[string]string, opts ...Option) (Store, error) {
 	var o options
 	for _, opt := range opts {
 		opt(&o)
