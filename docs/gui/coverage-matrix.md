@@ -9,7 +9,7 @@ The UI reaches the backend only through the TypeScript SDK (`@qrdb/sdk`, `sdk/ty
 | area | SDK method | UI reach (files under src/) | Playwright specs | gap |
 |---|---|---|---|---|
 | Admin | `addMember` | views/cluster/MembersSection.svelte (#/cluster, ?sheet=add-member) | admin-cluster.spec.ts | *verified* |
-| Admin | `addObserver` | views/cluster/MembersSection.svelte (?sheet=add-observer; desktop binding not implemented) | admin-cluster.spec.ts sdk rest-contract.test.ts | *verified* |
+| Admin | `addObserver` | views/cluster/MembersSection.svelte (?sheet=add-observer) | admin-cluster.spec.ts sdk rest-contract.test.ts wails-admin-cluster-contract.test.ts | *verified* |
 | Admin | `capabilities` | stores/capabilities.svelte.ts homeData.ts (in views/home)  | admin-views.spec.ts admin-dashboard.spec.ts  |  |
 | Admin | `drain` | views/cluster/MembersSection.svelte (behind a ConfirmDialog) | admin-cluster.spec.ts admin-views.spec.ts | *verified* |
 | Admin | `getTopology` | stores/connection-manager.svelte.ts views/cluster/TopologyPage.svelte  | admin-topology.spec.ts real-backend/rebalance-real.spec.ts  |  |
@@ -26,15 +26,46 @@ The UI reaches the backend only through the TypeScript SDK (`@qrdb/sdk`, `sdk/ty
 | Admin | `removeMember` | views/cluster/MembersSection.svelte (member sheet, behind a ConfirmDialog) | admin-cluster.spec.ts | *verified* |
 | Admin | `requestSnapshot` | views/cluster/MembersSection.svelte (?sheet=snapshot) | admin-cluster.spec.ts dom/cluster-topology.spec.ts | *verified* |
 | Admin | `setNodeCompaction` | views/cluster/NodeCompactionSection.svelte | admin-cluster.spec.ts web-mode-cluster.spec.ts | *verified* |
-| Admin | `startShard` | views/cluster/TopologyPage.svelte (?sheet=start-shard; desktop binding not implemented) | admin-topology.spec.ts sdk rest-contract.test.ts | *verified* |
-| Admin | `stateHashes` | views/cluster/TopologyPage.svelte (shard sheet; desktop binding not implemented) | admin-topology.spec.ts sdk rest-contract.test.ts | *verified*; replica states use this route, since `/admin/replica-states` sends its hash as a uint64 number that JSON loses precision on |
+| Admin | `startShard` | views/cluster/TopologyPage.svelte (?sheet=start-shard) | admin-topology.spec.ts sdk rest-contract.test.ts wails-admin-cluster-contract.test.ts | *verified* |
+| Admin | `stateHashes` | views/cluster/TopologyPage.svelte (shard sheet) | admin-topology.spec.ts sdk rest-contract.test.ts wails-admin-cluster-contract.test.ts | *verified*; replica states use this route, since `/admin/replica-states` sends its hash as a uint64 number that JSON loses precision on |
 | Admin | `status` | homeData.ts (in views/home) components/connections/EmbeddedSetupWizard.svelte | admin-dashboard.spec.ts setup-wizard.spec.ts | *verified* |
-| Admin | `stopShard` | views/cluster/TopologyPage.svelte (shard sheet, behind a ConfirmDialog; desktop binding not implemented) | admin-topology.spec.ts sdk rest-contract.test.ts | *verified* |
-| Admin | `transferLeadership` | views/cluster/MembersSection.svelte (member sheet, followers only; desktop binding not implemented) | admin-cluster.spec.ts sdk rest-contract.test.ts | *verified* |
+| Admin | `stopShard` | views/cluster/TopologyPage.svelte (shard sheet, behind a ConfirmDialog) | admin-topology.spec.ts sdk rest-contract.test.ts wails-admin-cluster-contract.test.ts | *verified* |
+| Admin | `transferLeadership` | views/cluster/MembersSection.svelte (member sheet, followers only) | admin-cluster.spec.ts sdk rest-contract.test.ts wails-admin-cluster-contract.test.ts | *verified* |
 | AuditQuery | `query` | views/ops/AuditPage.svelte (#/ops/audit-log: filters, Load more, ?sheet=audit-<n>) | admin-audit.spec.ts dom/audit-log-roundtrip.spec.ts | *verified* |
-| AuditQuery | `verifyChain` | views/ops/AuditPage.svelte ("Verify audit chain"; desktop binding not implemented) | audit-verify-web.spec.ts sdk rest-contract.test.ts | *verified* |
-| AuditQuery | `verifyReplicatedChain` | views/ops/AuditPage.svelte ("Verify replicated chain", scoped to the tenant filter; desktop binding not implemented) | audit-verify-web.spec.ts sdk rest-contract.test.ts | *verified* |
+| AuditQuery | `verifyChain` | views/ops/AuditPage.svelte ("Verify audit chain"; desktop via AuditBinding.VerifyChain) | audit-verify-web.spec.ts audit-verify-desktop.spec.ts sdk rest-contract.test.ts sdk wails-audit-verify-contract.test.ts | *verified* |
+| AuditQuery | `verifyReplicatedChain` | views/ops/AuditPage.svelte ("Verify replicated chain", scoped to the tenant filter; desktop via AuditBinding.VerifyReplicatedChain) | audit-verify-web.spec.ts audit-verify-desktop.spec.ts sdk rest-contract.test.ts sdk wails-audit-verify-contract.test.ts | *verified* |
+| Database | `updateEtcd` | components/database/DatabaseEtcdSettings.svelte (views/admin/DatabaseDetail.svelte) | database-etcd-seal.spec.ts; SDK wire: sdk/typescript/test/rest-contract.test.ts, wails-database-update-contract.test.ts | gap none |
+| Database | `seal` | components/database/DatabaseSealControls.svelte (views/admin/DatabaseDetail.svelte) | database-etcd-seal.spec.ts; SDK wire: sdk/typescript/test/rest-contract.test.ts | REST only: the desktop has no per-database seal binding |
+| Database | `unseal` | components/database/DatabaseSealControls.svelte (views/admin/DatabaseDetail.svelte), passphrase barriers | database-etcd-seal.spec.ts; SDK wire: sdk/typescript/test/rest-contract.test.ts | REST only: the desktop has no per-database seal binding |
+| Seal | `generateRecoveryKeys` | components/RecoveryKeyPanel.svelte (Seal Manager, Recovery Holders card, unsealed only; share-free result, holders claim with the CLI or desktop app) | dom/barrier-shamir.spec.ts sdk seal-contract.test.ts wails-seal-contract.test.ts | *verified* |
+| Seal | `recoveryStatus` | components/RecoveryKeyPanel.svelte (status line and refresh) | dom/barrier-shamir.spec.ts sdk seal-contract.test.ts wails-seal-contract.test.ts | *verified* |
+| Seal | `deleteRecoveryKeys` | components/RecoveryKeyPanel.svelte (behind a ConfirmModal naming the consequence) | dom/barrier-shamir.spec.ts sdk seal-contract.test.ts wails-seal-contract.test.ts | *verified* |
+| Tenant | `barrierSeal` | views/admin/TenantLifecycleSection.svelte (Tenants page, "Seal barrier", behind a ConfirmDialog) | tenant-lifecycle.spec.ts sdk tenant-lifecycle-contract.test.ts | *verified* |
+| Tenant | `listDeleted` | views/admin/DeletedTenantsSection.svelte (Tenants page, a page at a time, Show more) | tenant-lifecycle.spec.ts sdk tenant-lifecycle-contract.test.ts | *verified* |
+| Tenant | `reconcileDeleted` | views/admin/DeletedTenantsSection.svelte (Tenants page, "Reconcile", behind a ConfirmDialog; the report lists removed, skipped and failed) | tenant-lifecycle.spec.ts sdk tenant-lifecycle-contract.test.ts | *verified* |
+| Tenant | `update` (with `status`) | views/admin/TenantLifecycleSection.svelte (Tenants page, Suspend / Disable / Activate as the status allows, behind a ConfirmDialog) | tenant-lifecycle.spec.ts sdk tenant-lifecycle-contract.test.ts | *verified* |
 
-Rows: 26 operations, 21 *verified*, 3 by name match only (`capabilities`, `getTopology`, `health`), 2 REST only (`approveJoinRequest`, `rejectJoinRequest`: proved by the SDK contract test, since the mocked tier's desktop binding has no join-request call).
+Rows: 36 operations, 28 *verified*, 3 by name match only (`capabilities`, `getTopology`, `health`), 2 REST only (`approveJoinRequest`, `rejectJoinRequest`: proved by the SDK contract test, since the mocked tier's desktop binding has no join-request call), 3 database rows (`updateEtcd` gap none; `seal`, `unseal` REST only, no desktop binding).
+
+## No API
+
+Features docs/gui/design.md marks *(new)* that no server route offers yet. The UI leaves the control out until the route exists.
+
+| area | feature | why | gap |
+|---|---|---|---|
+| SQL | privileges (GRANT and REVOKE per table) | no REST route and no SDK method for SQL privileges | no API |
+| Vector | GPU index status | no REST route and no SDK method report a vector index's GPU state | no API |
+
+## Shell
+
+The frame every view mounts in (docs/gui/design.md, Shell). These rows reach no SDK method of their own; each is a surface of `src/components/shell/`, `src/lib/router/` or `src/App.svelte`.
+
+| surface | behaviour | UI | Playwright spec | gap |
+|---|---|---|---|---|
+| hash router | every page has a route (`#/access/users`, `#/keys/seal`, `#/t/<tenant>/db/<name>/<tool>`, `?sheet=seal`); a deep link opens its page; back and forward follow it | lib/router/routes.ts, lib/router/router.svelte.ts, views/MainApp.svelte | shell.spec.ts | *verified* |
+| rail | groups Home, Data, Databases, Access, Keys and seal, Cluster (raft only), Operations; a page the server refuses is not offered; Data renders whenever connected; collapses to icons | components/shell/Rail.svelte, RailServer.svelte, nav.ts | admin.spec.ts admin-sidebar-complete-nav.spec.ts web-mode-cluster-detection.spec.ts dom/tenant-user-access.spec.ts | *verified* |
+| drawer | below 900px the rail is a drawer: the toggle opens it, a navigation, the scrim or Escape closes it | components/shell/Rail.svelte | shell.spec.ts | *verified* |
+| ScopeSwitcher | server, tenant, database and page crumbs; the server and database crumbs are menus | components/shell/ScopeSwitcher.svelte, ContextBar.svelte | admin-dashboard.spec.ts web-mode-smoke.spec.ts shell.spec.ts | *verified* |
+| command palette | Ctrl-K or Cmd-K; goes to a page, a database or a command by name; arrows, Enter, Escape; focus returns | components/shell/CommandPalette.svelte | shell.spec.ts | *verified* |
 
 Operations not in UI: 1 (`database.updateBarrier`: the server refuses barrier changes after creation, so the settings form shows the barrier read-only). In UI without e2e: 0. Displays not in UI: 0. Displays with a partial field gap: 0.

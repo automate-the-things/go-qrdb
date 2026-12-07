@@ -552,13 +552,19 @@ func TestNewStandaloneNode_SealedBoot_RefusesOtherBackendStoreAtUnseal(t *testin
 	n2, err := NewStandaloneNode(ctx, fileCfg, nil)
 	require.NoError(t, err)
 	require.True(t, n2.IsSealed())
-	err = n2.Unseal(ctx, seal.MustCredentials(ctx, []byte("s1-passphrase")))
+	// The refusal keeps the pending boot: a second Unseal on the same node,
+	// with the mismatch still present, refuses again instead of reporting
+	// success with no data plane.
+	for attempt := 1; attempt <= 2; attempt++ {
+		err = n2.Unseal(ctx, seal.MustCredentials(ctx, []byte("s1-passphrase")))
+		var mm *lifecycle.StoreBackendMismatchError
+		require.True(t, errors.As(err, &mm), "Unseal %d err = %v (%T), want *lifecycle.StoreBackendMismatchError", attempt, err, err)
+		require.Equal(t, dataDir, mm.DataDir)
+		require.Equal(t, database.BackendPebble, mm.Found)
+		require.Equal(t, database.BackendFile, mm.Configured)
+		require.Nil(t, n2.Client(), "Unseal %d: a refused boot has no client", attempt)
+	}
 	_ = n2.Close()
-	var mm *lifecycle.StoreBackendMismatchError
-	require.True(t, errors.As(err, &mm), "Unseal err = %v (%T), want *lifecycle.StoreBackendMismatchError", err, err)
-	require.Equal(t, dataDir, mm.DataDir)
-	require.Equal(t, database.BackendPebble, mm.Found)
-	require.Equal(t, database.BackendFile, mm.Configured)
 	_, statErr := os.Stat(filepath.Join(dataDir, "file"))
 	require.True(t, errors.Is(statErr, os.ErrNotExist), "file root after the refusal: stat err = %v", statErr)
 
@@ -623,8 +629,10 @@ func TestNode_Unseal_Idempotent(t *testing.T) {
 func TestNode_Unseal_NoSeal_IsNoop(t *testing.T) {
 	cfg := qrdbconfig.DefaultConfig()
 	cfg.Raft.DataDir = t.TempDir()
-	// In-memory primary storage, but vector storage still requires a disk
-	// directory. t.TempDir() above satisfies that requirement.
+	// In-memory node store (storage.backend) and database, but vector
+	// storage still requires a disk directory. t.TempDir() above satisfies
+	// that requirement.
+	cfg.Storage.Backend = string(database.BackendMemory)
 	cfg.Databases = []qrdbconfig.DatabaseConfig{
 		{Name: "default", Backend: string(database.BackendMemory)},
 	}

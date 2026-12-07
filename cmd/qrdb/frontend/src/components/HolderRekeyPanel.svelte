@@ -51,6 +51,8 @@
   import type { QuorumRound } from "@qrdb/sdk";
   import { Info } from "@lucide/svelte";
   import { showToast } from "$stores/toast.svelte.ts";
+  import { Button, Field, Select, TextInput } from "./ui/index.ts";
+  import type { Option } from "./ui/index.ts";
 
   let {
     onStartRekey,
@@ -66,11 +68,24 @@
     submitCommand: string;
   } = $props();
 
-  let domain: QuorumDomain = $state("unseal");
-  let threshold: number = $state(2);
-  let policy: FactorPolicy = $state("designated");
+  const DOMAINS: readonly Option<QuorumDomain>[] = [
+    { value: "unseal", label: "Unseal" },
+    { value: "recovery", label: "Recovery" },
+  ];
+  const POLICIES: readonly Option<FactorPolicy>[] = [
+    { value: "designated", label: "Designated factor" },
+    { value: "any-enrolled", label: "Any enrolled factor" },
+  ];
+
+  let domainValue: string = $state("unseal");
+  let thresholdText: string = $state("2");
+  let policyValue: string = $state("designated");
   let revokeUsername: string = $state("");
-  let revokeThreshold: number = $state(0);
+  let revokeThresholdText: string = $state("0");
+  const domain = $derived(domainValue as QuorumDomain);
+  const policy = $derived(policyValue as FactorPolicy);
+  const threshold = $derived(Number(thresholdText));
+  const revokeThreshold = $derived(Number(revokeThresholdText));
   let soPin: string = $state("");
   let loading: boolean = $state(false);
   let openRound = $state<QuorumRound | null>(null);
@@ -109,8 +124,8 @@
 </script>
 
 <div class="space-y-3" data-testid="rekey-panel">
-  <h3 class="font-semibold text-sm">Rekey or Revoke</h3>
-  <p class="text-base-content/60 text-xs">
+  <h3 class="text-sm font-semibold text-bone">Rekey or revoke</h3>
+  <p class="text-xs text-lichen">
     {systemScope ? "Opening a round needs the SO PIN." : "Opening a round needs the barrier's rekey permission."}
     A quorum of the current holders completes it
     (<span class="font-mono">{submitCommand}</span>); each holder in the new share
@@ -119,75 +134,41 @@
 
   {#if systemScope}
     <div class="grid grid-cols-2 gap-4">
-      <div class="form-control">
-        <label class="label" for="rekey-domain">
-          <span class="label-text text-xs">Domain</span>
-        </label>
-        <select id="rekey-domain" class="select select-bordered select-sm" bind:value={domain} data-testid="rekey-domain">
-          <option value="unseal">Unseal</option>
-          <option value="recovery">Recovery</option>
-        </select>
-      </div>
-      <div class="form-control">
-        <label class="label" for="rekey-so-pin">
-          <span class="label-text text-xs">SO PIN</span>
-        </label>
-        <input id="rekey-so-pin" type="password" class="input input-bordered input-sm" bind:value={soPin} data-testid="rekey-so-pin" />
-      </div>
+      <Field label="Domain" id="rekey-domain">
+        {#snippet control(a)}<Select {...a} size="sm" options={DOMAINS} bind:value={domainValue} data-testid="rekey-domain" />{/snippet}
+      </Field>
+      <Field label="SO PIN" id="rekey-so-pin">
+        {#snippet control(a)}<TextInput {...a} size="sm" type="password" bind:value={soPin} data-testid="rekey-so-pin" />{/snippet}
+      </Field>
     </div>
   {/if}
 
   <div class="grid grid-cols-3 items-end gap-4">
-    <div class="form-control">
-      <label class="label" for="rekey-threshold">
-        <span class="label-text text-xs">New threshold</span>
-      </label>
-      <input id="rekey-threshold" type="number" min="2" class="input input-bordered input-sm" bind:value={threshold} data-testid="rekey-threshold" />
-    </div>
-    <div class="form-control">
-      <label class="label" for="rekey-policy">
-        <span class="label-text text-xs">Factor policy</span>
-      </label>
-      <select id="rekey-policy" class="select select-bordered select-sm" bind:value={policy} data-testid="rekey-policy">
-        <option value="designated">Designated factor</option>
-        <option value="any-enrolled">Any enrolled factor</option>
-      </select>
-    </div>
-    <button
-      class="btn btn-primary btn-sm"
-      onclick={() => void startRekey()}
-      disabled={loading || threshold < 2}
-      data-testid="start-rekey-btn"
-    >
-      Start Rekey
-    </button>
+    <Field label="New threshold" id="rekey-threshold">
+      {#snippet control(a)}<TextInput {...a} size="sm" type="number" min="2" mono bind:value={thresholdText} data-testid="rekey-threshold" />{/snippet}
+    </Field>
+    <Field label="Factor policy" id="rekey-policy">
+      {#snippet control(a)}<Select {...a} size="sm" options={POLICIES} bind:value={policyValue} data-testid="rekey-policy" />{/snippet}
+    </Field>
+    <Button variant="primary" size="sm" onclick={() => void startRekey()} disabled={loading || threshold < 2} data-testid="start-rekey-btn">
+      Start rekey
+    </Button>
   </div>
 
   <div class="grid grid-cols-3 items-end gap-4">
-    <div class="form-control">
-      <label class="label" for="revoke-username">
-        <span class="label-text text-xs">Holder to revoke</span>
-      </label>
-      <input id="revoke-username" type="text" class="input input-bordered input-sm" bind:value={revokeUsername} data-testid="revoke-username" />
-    </div>
-    <div class="form-control">
-      <label class="label" for="revoke-threshold">
-        <span class="label-text text-xs">New threshold (0 keeps it)</span>
-      </label>
-      <input id="revoke-threshold" type="number" min="0" class="input input-bordered input-sm" bind:value={revokeThreshold} data-testid="revoke-threshold" />
-    </div>
-    <button
-      class="btn btn-error btn-sm"
-      onclick={() => void revoke()}
-      disabled={loading || revokeUsername.trim() === ""}
-      data-testid="revoke-holder-btn"
-    >
+    <Field label="Holder to revoke" id="revoke-username">
+      {#snippet control(a)}<TextInput {...a} size="sm" bind:value={revokeUsername} data-testid="revoke-username" />{/snippet}
+    </Field>
+    <Field label="New threshold (0 keeps it)" id="revoke-threshold">
+      {#snippet control(a)}<TextInput {...a} size="sm" type="number" min="0" mono bind:value={revokeThresholdText} data-testid="revoke-threshold" />{/snippet}
+    </Field>
+    <Button variant="danger" size="sm" onclick={() => void revoke()} disabled={loading || revokeUsername.trim() === ""} data-testid="revoke-holder-btn">
       Revoke
-    </button>
+    </Button>
   </div>
 
   {#if openRound !== null}
-    <div role="status" class="alert alert-info py-2 text-xs" data-testid="open-round">
+    <div role="status" class="flex items-start gap-2 rounded-lg border border-series-3/40 bg-series-3/10 px-3 py-2 text-xs text-bone" data-testid="open-round">
       <Info class="h-3 w-3 shrink-0" />
       <span>
         Open {openRound.op} round on the {openRound.domain} domain:
