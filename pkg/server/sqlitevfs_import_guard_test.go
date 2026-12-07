@@ -43,7 +43,7 @@ func importGuardServices(t *testing.T) (*DatabaseServices, context.Context) {
 	hub := watch.NewHub()
 	t.Cleanup(hub.Close)
 	ctx := auth.WithIdentity(context.Background(), &auth.Identity{TenantID: "acme", Subject: "alice"})
-	svcs := buildDataPlaneServices(host, 1, hub, qrdbconfig.ImportSessionConfig{}, qrdbconfig.IndexConfig{}, qrdbconfig.TimeSeriesConfig{})
+	svcs := buildDataPlaneServices(host, 1, "tenant-a", hub, qrdbconfig.ImportSessionConfig{}, qrdbconfig.IndexConfig{}, qrdbconfig.TimeSeriesConfig{})
 	return withSQLiteKeyGuard(svcs), ctx
 }
 

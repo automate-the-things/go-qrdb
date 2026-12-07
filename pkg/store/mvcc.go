@@ -417,11 +417,6 @@ func (s *MVCCStateMachine) Update(_ context.Context, entries []sm.Entry, results
 		if s.db == nil {
 			return &NotOpenError{}
 		}
-		adm, err := s.admitUpdate()
-		if err != nil {
-			return &WriteError{Err: err}
-		}
-		defer adm.Done()
 		seq := s.applySeq.Add(1)
 		staged, applyErr := s.commitAdmitted(entries, results, adm, admErr)
 		if updateCommittedHook != nil {
@@ -429,7 +424,6 @@ func (s *MVCCStateMachine) Update(_ context.Context, entries []sm.Entry, results
 		}
 		return s.finishUpdate(seq, staged, applyErr, adm, admErr)
 	}
-	defer adm.Done()
 	seq := s.applySeq.Add(1)
 	staged, applyErr := s.commitAdmitted(entries, results, adm, admErr)
 	s.mu.RUnlock()
@@ -614,19 +608,7 @@ func (s *MVCCStateMachine) publish(b committedBatch, adm *pebbleStorage.Admissio
 	return nil
 }
 
-// admitUpdate takes the seal lease an Update holds from its commit through
-// its publication. A storage with no seal lease returns a nil admission,
-// which holds nothing.
-func (s *MVCCStateMachine) admitUpdate() (*pebbleStorage.Admission, error) {
-	ps, ok := s.storage.(*pebbleStorage.PebbleStorage)
-	if !ok {
-		return nil, nil
-	}
-	return ps.Admit()
-}
-
-// commit applies entries in one batch and commits it under adm, the seal
-// lease Update holds through the publication; Update holds s.mu for
+// commit applies entries in one batch and commits it; Update holds s.mu for
 // reading.
 func (s *MVCCStateMachine) commit(entries []sm.Entry, results []sm.Result, adm *pebbleStorage.Admission) (committedBatch, error) {
 	// The batch stages, reads and commits under the update's admission.

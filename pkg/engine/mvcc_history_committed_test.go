@@ -45,7 +45,7 @@ func TestMVCCHistory_BoundaryExcludesAnUncommittedBatch(t *testing.T) {
 
 	b := stg.Batch()
 	defer func() { _ = b.Close() }()
-	if _, _, err := eng.UpdateEntries(nil, b, []sm.Entry{mvccPutEntry(2, []byte("k"), []byte("v1"), 0)}, make([]sm.Result, 1)); err != nil {
+	if _, _, err := eng.UpdateEntries(b, []sm.Entry{mvccPutEntry(2, []byte("k"), []byte("v1"), 0)}, make([]sm.Result, 1)); err != nil {
 		t.Fatalf("UpdateEntries: %v", err)
 	}
 	if got := eng.Store().CurrentRevision(); got != 2 {
@@ -81,7 +81,7 @@ func TestMVCCHistory_ProgressNeverCoversAnUncommittedRevision(t *testing.T) {
 	// the slow-commit window a loaded host widens.
 	b := stg.Batch()
 	defer func() { _ = b.Close() }()
-	notifs, _, err := eng.UpdateEntries(nil, b, []sm.Entry{mvccPutEntry(2, []byte("k"), []byte("v1"), 0)}, make([]sm.Result, 1))
+	notifs, _, err := eng.UpdateEntries(b, []sm.Entry{mvccPutEntry(2, []byte("k"), []byte("v1"), 0)}, make([]sm.Result, 1))
 	if err != nil {
 		t.Fatalf("UpdateEntries: %v", err)
 	}

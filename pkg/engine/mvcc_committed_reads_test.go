@@ -35,7 +35,7 @@ func newEngineWithOpenBatch(t *testing.T) *MVCCEngine {
 	applyMVCCEntries(t, eng, []sm.Entry{mvccPutEntry(1, []byte("k"), []byte("v0"), 0)})
 	b := stg.Batch()
 	t.Cleanup(func() { _ = b.Close() })
-	if _, _, err := eng.UpdateEntries(nil, b, []sm.Entry{mvccPutEntry(2, []byte("k"), []byte("v1"), 0)}, make([]sm.Result, 1)); err != nil {
+	if _, _, err := eng.UpdateEntries(b, []sm.Entry{mvccPutEntry(2, []byte("k"), []byte("v1"), 0)}, make([]sm.Result, 1)); err != nil {
 		t.Fatalf("UpdateEntries: %v", err)
 	}
 	if got := eng.Store().CurrentRevision(); got != 2 {
