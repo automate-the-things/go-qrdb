@@ -89,6 +89,8 @@ import type {
     IssueCertRequest,
     EnrollCertRequest,
     EnrolledCert,
+    DelegationPolicy,
+    DelegationPolicyRequest,
     IssuedCertWithKey,
     CompactNamespaceRequest,
     CompactNamespaceResponse,
@@ -1430,6 +1432,19 @@ export class WailsClient implements Client {
             },
             list: async (tenantId: string): Promise<ListCertsResponse> => {
                 return b.List(tenantId) as Promise<ListCertsResponse>;
+            },
+            putDelegationPolicy: async (req: DelegationPolicyRequest): Promise<DelegationPolicy> => {
+                // transport.DelegationPolicyRequest's tags are literal
+                // (principal, scope, ttl); send verbatim, not toSnake().
+                return b.PutDelegationPolicy({ principal: req.principal, scope: req.scope, ttl: req.ttl ?? '' }) as Promise<DelegationPolicy>;
+            },
+            listDelegationPolicies: async (): Promise<DelegationPolicy[]> => {
+                // A rejected binding promise propagates: a refusal is never [].
+                const out = (await b.ListDelegationPolicies()) as DelegationPolicy[] | null;
+                return out ?? [];
+            },
+            deleteDelegationPolicy: async (principal: string): Promise<void> => {
+                await b.DeleteDelegationPolicy(principal);
             },
         };
     }
