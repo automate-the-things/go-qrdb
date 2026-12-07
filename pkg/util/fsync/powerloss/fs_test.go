@@ -477,8 +477,13 @@ func TestBuildFailsWhereItCannotMakeAnEntry(t *testing.T) {
 				t.Fatal(err)
 			}
 			m := manifest{Root: "R", Dirs: map[string][]entry{"R": tc.entries, "D": tc.below}}
-			b := &builder{m: m, blobs: blobs, made: map[string]string{}, dirs: map[string]bool{}}
-			if err := b.build(dir, "R"); err == nil {
+			rt, err := os.OpenRoot(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = rt.Close() }()
+			b := &builder{m: m, root: rt, blobs: blobs, made: map[string]string{}, dirs: map[string]bool{}}
+			if err := b.build(".", "R"); err == nil {
 				t.Fatal("build succeeded")
 			}
 		})

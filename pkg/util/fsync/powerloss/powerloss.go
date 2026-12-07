@@ -436,6 +436,9 @@ func (r *Recorder) unobserved() ([]string, error) {
 	var out []string
 	var unknown, told int
 	rt, err := os.OpenRoot(r.root)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil // a missing root holds nothing unobserved
+	}
 	if err != nil {
 		return nil, err
 	}
