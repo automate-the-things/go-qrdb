@@ -1917,10 +1917,29 @@ export class WailsClient implements Client {
                 return b.Query(toSnake(f)) as Promise<AuditPage>;
             },
             verifyChain: async (): Promise<AuditVerifyResult> => {
-                throw new NotImplementedError('audit.verifyChain');
+                // transport.AuditVerifyResult carries json tags, so the
+                // binding's keys are already the REST wire keys.
+                return (await b.VerifyChain()) as AuditVerifyResult;
             },
-            verifyReplicatedChain: async (): Promise<ChainContinuityResult> => {
-                throw new NotImplementedError('audit.verifyReplicatedChain');
+            verifyReplicatedChain: async (tenantId?: string): Promise<ChainContinuityResult> => {
+                // transport.ChainContinuityResult carries json tags; fill the
+                // same defaults rest.ts does so both clients answer one shape.
+                const wire = ((await b.VerifyReplicatedChain(tenantId ?? '')) ?? {}) as {
+                    verified?: boolean;
+                    reason?: string;
+                    records?: number;
+                    head?: number;
+                    low?: number;
+                    genesis?: boolean;
+                };
+                return {
+                    verified: wire.verified === true,
+                    ...(wire.reason ? { reason: wire.reason } : {}),
+                    records: wire.records ?? 0,
+                    head: wire.head ?? 0,
+                    low: wire.low ?? 0,
+                    genesis: wire.genesis === true,
+                };
             },
         };
     }

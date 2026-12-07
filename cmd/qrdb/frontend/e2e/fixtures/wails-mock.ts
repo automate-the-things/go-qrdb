@@ -3648,6 +3648,23 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
             if (f?.tenant_id) events = events.filter((e) => e.tenantID === f.tenant_id);
             return { events, total: events.length };
           },
+          // transport.AuditVerifyResult / ChainContinuityResult carry json
+          // tags, so the binding answers with the REST wire keys (#1889).
+          VerifyChain: async () => {
+            maybeReject("AuditBinding.VerifyChain");
+            return {
+              verified: true,
+              files: 2,
+              records: 42,
+              order: ["audit.log", "audit-1.log"],
+              genesis: true,
+              handoff: "ab12cd34",
+            };
+          },
+          VerifyReplicatedChain: async (_tenantId: string) => {
+            maybeReject("AuditBinding.VerifyReplicatedChain");
+            return { verified: true, records: 17, head: 30, low: 14, genesis: false };
+          },
         },
         EmbeddingBinding: {
           Embed: async (r: { texts: string[]; model?: string }) => {
