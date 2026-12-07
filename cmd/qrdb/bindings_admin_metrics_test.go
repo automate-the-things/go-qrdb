@@ -30,7 +30,9 @@ import (
 	"github.com/prometheus/common/expfmt"
 	"github.com/prometheus/common/model"
 
+	apirest "github.com/jeremyhahn/go-qrdb/pkg/api/rest"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest"
@@ -111,6 +113,73 @@ func TestAdminBinding_MetricsEmbedded(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestEmbeddedServerBinding_MetricsTextMatchesRESTMetrics pins one gatherer:
+// on one running embedded node, the desktop binding's metrics text and the
+// body a REST /metrics endpoint serves through the server default
+// (server.MetricsGatherer) carry the same metric family names. A background
+// series can appear between two scrapes, so a mismatch is rescraped a few
+// times before it fails.
+func TestEmbeddedServerBinding_MetricsTextMatchesRESTMetrics(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		backend string
+		raft    bool
+	}{
+		{name: "standalone", backend: "memory", raft: false},
+		{name: "raft", backend: "pebble", raft: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			esb, _ := startEmbeddedWithMode(t, tc.backend, tc.raft)
+			t.Cleanup(func() { _ = esb.StopEmbedded() })
+			handler := apirest.NewServer(nil, nil, "127.0.0.1:0", apirest.WithGatherer(server.MetricsGatherer())).Handler()
+
+			var bindingNames, restNames map[string]bool
+			for attempt := 0; attempt < 5; attempt++ {
+				text, err := esb.metricsText()
+				if err != nil {
+					t.Fatalf("metricsText: %v", err)
+				}
+				bindingNames = parseMetricFamilies(t, text)
+
+				rec := httptest.NewRecorder()
+				handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+				if rec.Code != http.StatusOK {
+					t.Fatalf("GET /metrics status = %d; want %d", rec.Code, http.StatusOK)
+				}
+				restNames = parseMetricFamilies(t, rec.Body.String())
+				if metricNamesEqual(bindingNames, restNames) {
+					break
+				}
+			}
+			if len(bindingNames) == 0 {
+				t.Fatal("metricsText carries no metric families")
+			}
+			for name := range bindingNames {
+				if !restNames[name] {
+					t.Errorf("metricsText family %s is not served on REST /metrics", name)
+				}
+			}
+			for name := range restNames {
+				if !bindingNames[name] {
+					t.Errorf("REST /metrics family %s is not in metricsText", name)
+				}
+			}
+		})
+	}
+}
+
+func metricNamesEqual(a, b map[string]bool) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for name := range a {
+		if !b[name] {
+			return false
+		}
+	}
+	return true
 }
 
 func TestEmbeddedServerBinding_MetricsTextNotRunning(t *testing.T) {
