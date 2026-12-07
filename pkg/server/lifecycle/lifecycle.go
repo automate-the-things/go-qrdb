@@ -808,9 +808,29 @@ type Node struct {
 	// groups are attached by AttachTenantHomes.
 	logGroups *logGroups
 
+	// homeSource is the tenant home source AttachTenantHomes or
+	// AttachLocalTenantHomes attached; nil until one is. See TenantHomes.
+	homeSource atomic.Pointer[attachedHomeSource]
+
+	// credentialCore is the core credential service Credential wraps
+	// (Infra.CredentialCoreSvc); nil on a node built without one. Set
+	// before the node is published and never written after. See
+	// CredentialCore.
+	credentialCore *credentials.CredentialService
+
 	// work is what the node runs on its own behalf; Stop cancels it and
 	// waits for it before any closer runs.
 	work nodeWork
+}
+
+// CredentialCore returns the core credential service the node's
+// Credential service wraps (Infra.CredentialCoreSvc), or nil when the
+// node was built without one (seal disabled).
+func (n *Node) CredentialCore() *credentials.CredentialService {
+	if n == nil {
+		return nil
+	}
+	return n.credentialCore
 }
 
 // addCloser registers a closer to be called during Stop.
@@ -2029,6 +2049,7 @@ func (n *Node) buildSealServices(ctx context.Context, infra Infra, log *slog.Log
 			}
 		}
 		n.Credential = service.NewCredentialService(infra.CredentialCoreSvc, credentialServiceOptions(infra)...)
+		n.credentialCore = infra.CredentialCoreSvc
 
 		ceremonyCoreSvc, err := ceremonyService(infra, log)
 		if err != nil {
@@ -2451,6 +2472,7 @@ func BuildSealServicesOnly(ctx context.Context, infra Infra) (*Node, error) {
 
 	n := &Node{}
 	n.Credential = service.NewCredentialService(infra.CredentialCoreSvc, credentialServiceOptions(infra)...)
+	n.credentialCore = infra.CredentialCoreSvc
 
 	ceremonyCoreSvc, err := ceremonyService(infra, log)
 	if err != nil {

@@ -510,6 +510,46 @@ func TestAttachHomeSource_AttachesResolversAndCredentials(t *testing.T) {
 	if router.src != next || served.src != next || creds.src != next {
 		t.Fatalf("after re-attach sources = %v, %v, %v, want %v", router.src, served.src, creds.src, next)
 	}
+	// TenantHomes reports the source attached last.
+	if got := n.TenantHomes(); got != next {
+		t.Fatalf("TenantHomes() = %v after re-attach, want %v", got, next)
+	}
+}
+
+func TestNode_TenantHomesNilUntilAttached(t *testing.T) {
+	var nilNode *Node
+	if got := nilNode.TenantHomes(); got != nil {
+		t.Fatalf("nil node TenantHomes() = %v, want nil", got)
+	}
+	n := &Node{StoreResolver: &homeRouterResolver{}}
+	if got := n.TenantHomes(); got != nil {
+		t.Fatalf("TenantHomes() before attach = %v, want nil", got)
+	}
+	src := &homeSourceStub{id: 1}
+	if !attachHomeSource(n, src, nil) {
+		t.Fatal("attachHomeSource = false, want true")
+	}
+	if got := n.TenantHomes(); got != src {
+		t.Fatalf("TenantHomes() = %v, want %v", got, src)
+	}
+	// A node that cannot route homes attaches nothing.
+	refused := &Node{StoreResolver: plainResolver{}}
+	if attachHomeSource(refused, src, nil) {
+		t.Fatal("attachHomeSource on a non-routing resolver = true, want false")
+	}
+	if got := refused.TenantHomes(); got != nil {
+		t.Fatalf("TenantHomes() after a refused attach = %v, want nil", got)
+	}
+}
+
+func TestNode_CredentialCoreNilWithoutCore(t *testing.T) {
+	var nilNode *Node
+	if got := nilNode.CredentialCore(); got != nil {
+		t.Fatalf("nil node CredentialCore() = %v, want nil", got)
+	}
+	if got := (&Node{}).CredentialCore(); got != nil {
+		t.Fatalf("CredentialCore() without a core = %v, want nil", got)
+	}
 }
 
 func TestAttachHomeSource_CredentialServiceWithoutHomesIsSkipped(t *testing.T) {
