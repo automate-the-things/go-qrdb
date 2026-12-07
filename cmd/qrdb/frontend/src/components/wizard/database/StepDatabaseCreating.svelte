@@ -122,6 +122,7 @@
     // server can build the barrier at all is its answer to this request; the
     // wizard withholds no mode itself.
     const barrierSecret = takeBarrierPassphrase();
+    const isRaftBackend = dbWizardStore.backend === "raft";
     // The engine is a UI choice only: a database serves every engine, and the
     // server's strict decoder refuses a field it does not define.
     const req = {
@@ -134,16 +135,17 @@
       dbWizardStore.dataDir.trim() !== ""
         ? { dataDir: dbWizardStore.dataDir.trim() }
         : {}),
-      // Replication factor and dedicated WAL for a dedicated-raft database.
-      // Both are only meaningful on a Raft-mode server; the backend ignores
-      // them for non-raft databases.
-      ...(dbWizardStore.serverMode === "raft"
+      // Replication factor, dedicated WAL and the raft block belong to a
+      // raft-backend database only: the server refuses each of them on any
+      // other backend (RaftOptionsRequireRaftBackendError), on a raft server
+      // as on a standalone one.
+      ...(isRaftBackend
         ? {
             replicas: Math.max(1, dbWizardStore.replicas || 1),
             ...(dbWizardStore.dedicatedWal ? { dedicatedWal: true } : {}),
           }
         : {}),
-      ...(dbWizardStore.mode === "embedded" && dbWizardStore.raftConfig !== null
+      ...(isRaftBackend && dbWizardStore.mode === "embedded" && dbWizardStore.raftConfig !== null
         ? {
             raft: {
               clusterMode: dbWizardStore.raftConfig.clusterMode,
