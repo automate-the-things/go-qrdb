@@ -286,3 +286,44 @@ func TestStandaloneTenantHooks_DiscardReleasesTheTenantFully(t *testing.T) {
 		t.Fatalf("Create after Discard: %v", err)
 	}
 }
+
+// TestStandaloneTenantHooks_FailedInitializeLeavesNoTenant fails the
+// restored tenant's barrier initialization: the tenant's data root still
+// holds a root key (its barrier was released from the registry, its
+// assignment and data kept), so the registration reopens it and Initialize
+// refuses with ErrAlreadyInitialized. Create reports the failure and the
+// registration is reversed fully -- no barrier in the registry, no volume
+// assignment or reservation, no tenant home.
+func TestStandaloneTenantHooks_FailedInitializeLeavesNoTenant(t *testing.T) {
+	ctx := context.Background()
+	reg := newVolumePooledRegistry(t)
+	hosts := NewTenantHostRegistry(reg, &lookupDataRootSource{registry: reg}, volTestLogger())
+	t.Cleanup(func() { _ = hosts.CloseAll() })
+	allocAny, ok := testVolumeAllocators.Load(reg)
+	if !ok {
+		t.Fatal("no allocator for the registry")
+	}
+	alloc := allocAny.(volume.Allocator)
+	hooks := StandaloneTenantHooks(reg, hosts)
+
+	if err := hooks.Create(ctx, acmeUnit(true)); err != nil {
+		t.Fatalf("first Create: %v", err)
+	}
+	if err := reg.ReleaseTenant(ctx, "acme"); err != nil {
+		t.Fatalf("ReleaseTenant: %v", err)
+	}
+	err := hooks.Create(ctx, acmeUnit(true))
+	if !errors.Is(err, seal.ErrAlreadyInitialized) {
+		t.Fatalf("Create over a data root holding a root key = %v, want ErrAlreadyInitialized", err)
+	}
+	if _, err := reg.GetTenant("acme"); err == nil {
+		t.Fatal("the failed tenant's barrier is still registered")
+	}
+	var notFound *volume.AssignmentNotFoundError
+	if _, err := alloc.Resolve(ctx, "acme"); !errors.As(err, &notFound) {
+		t.Fatalf("Resolve after the failed Create = %v, want AssignmentNotFoundError (assignment and reservation released)", err)
+	}
+	if _, err := hooks.Home(ctx, "acme"); err == nil {
+		t.Fatal("the failed tenant still has a home")
+	}
+}
