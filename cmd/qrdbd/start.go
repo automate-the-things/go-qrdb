@@ -2342,7 +2342,7 @@ func runStart(f *startFlags) (err error) {
 			dbSvc := svcNode.Database
 			if standalone && dbSvc != nil {
 				units.AttachDatabases(server.SystemDatabaseLister(dbSvc))
-				units.AttachDedicated(server.DedicatedDatabaseLister(dbSvc))
+				units.AttachDedicated(server.CatalogDedicatedDatabaseLister(dbManager))
 				units.AttachOpener(server.ManagerDatabaseOpener(dbManager))
 			}
 			if standalone && svcNode.Vector != nil {
