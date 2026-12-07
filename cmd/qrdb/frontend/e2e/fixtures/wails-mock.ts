@@ -109,6 +109,12 @@ export interface MockState {
    * appends to it, so a test can assert the PIN the Seal Manager sent.
    */
   sealSoPins?: string[];
+  /**
+   * Whether a barrier recovery key exists. SealBinding.GenerateRecoveryKeys
+   * sets it and DeleteRecoveryKeys clears it; the real server refuses a
+   * second generation while a key exists.
+   */
+  recoveryKeys?: boolean;
   sealStatus: {
     sealed: boolean;
     initialized: boolean;
@@ -853,6 +859,34 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
               };
             }
             return { ...st };
+          },
+          // SealBinding.GenerateRecoveryKeys(threshold, policy, soPin): seals
+          // one envelope to each enrolled recovery holder; share-free result.
+          GenerateRecoveryKeys: async (threshold: number, _policy: string, _soPin: string) => {
+            maybeReject("SealBinding.GenerateRecoveryKeys");
+            const s = getState();
+            if (s.recoveryKeys) {
+              throw new Error("qrdb/seal: recovery keys already exist; rekey the recovery domain to replace them");
+            }
+            // The split goes to every enrolled recovery holder, as the real
+            // service distributes it; fewer holders than M is refused.
+            const holders = (s.recoveryOfficers ?? []).length;
+            if (threshold < 2) {
+              throw new Error("qrdb/seal: invalid Shamir threshold");
+            }
+            if (holders < threshold) {
+              throw new Error(`qrdb/seal: ${holders} recovery holders enrolled, threshold ${threshold} needs at least that many`);
+            }
+            s.recoveryKeys = true;
+            return { threshold, total: holders, share_count: holders };
+          },
+          RecoveryStatus: async () => {
+            maybeReject("SealBinding.RecoveryStatus");
+            return { has_keys: getState().recoveryKeys === true };
+          },
+          DeleteRecoveryKeys: async () => {
+            maybeReject("SealBinding.DeleteRecoveryKeys");
+            getState().recoveryKeys = false;
           },
           // SealBinding.ClusterUnseal(): clears the replicated cluster seal
           // record, written through this node by the caller, and returns it.
@@ -2190,6 +2224,40 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
             }
             user.lifecycle = "active";
             user.updatedAt = new Date().toISOString();
+          },
+          // ActivatePending moves only pending to active, as on the server.
+          ActivatePending: async (id: string) => {
+            maybeReject("UserBinding.ActivatePending");
+            const user = userStore.get(id);
+            if (!user) throw new Error(`user "${id}" not found`);
+            if (user.lifecycle !== "pending") {
+              throw new Error(`account is not pending (lifecycle "${user.lifecycle}")`);
+            }
+            user.lifecycle = "active";
+            user.updatedAt = new Date().toISOString();
+            return { ...user, roleIds: [...(user.roleIds ?? [])] };
+          },
+          // GetByUsername and GetByEmail take (tenantID, value); an empty
+          // tenant means the default tenant, as on the server.
+          GetByUsername: async (tenantID: string, username: string) => {
+            maybeReject("UserBinding.GetByUsername");
+            const tenant = tenantID || "default";
+            for (const user of userStore.values()) {
+              if (user.username === username && user.tenant === tenant) {
+                return { ...user, roleIds: [...(user.roleIds ?? [])] };
+              }
+            }
+            throw new Error(`user "${username}" not found`);
+          },
+          GetByEmail: async (tenantID: string, email: string) => {
+            maybeReject("UserBinding.GetByEmail");
+            const tenant = tenantID || "default";
+            for (const user of userStore.values()) {
+              if (user.email === email && user.tenant === tenant) {
+                return { ...user, roleIds: [...(user.roleIds ?? [])] };
+              }
+            }
+            throw new Error(`user with email "${email}" not found`);
           },
           GetByCertThumbprint: async (thumbprint: string) => {
             maybeReject("UserBinding.GetByCertThumbprint");
@@ -3619,6 +3687,34 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
             if (f?.outcome) events = events.filter((e) => e.outcome.startsWith(f.outcome!));
             if (f?.tenant_id) events = events.filter((e) => e.tenantID === f.tenant_id);
             return { events, total: events.length };
+          },
+        },
+        EmbeddingBinding: {
+          Embed: async (r: { texts: string[]; model?: string }) => {
+            maybeReject("EmbeddingBinding.Embed");
+            return {
+              embeddings: r.texts.map((t, i) => [t.length / 10, -0.5, i]),
+              model: r.model || "mock-embed-small",
+              cached: false,
+              usage: { prompt_tokens: r.texts.length, total_tokens: r.texts.length },
+            };
+          },
+          BatchEmbed: async (r: { texts: string[]; model?: string }) => {
+            maybeReject("EmbeddingBinding.BatchEmbed");
+            return {
+              embeddings: r.texts.map((t, i) => [t.length / 10, -0.5, i]),
+              model: r.model || "mock-embed-small",
+              usage: { prompt_tokens: r.texts.length, total_tokens: r.texts.length },
+            };
+          },
+          ListModels: async (_provider: string) => {
+            maybeReject("EmbeddingBinding.ListModels");
+            return {
+              models: [
+                { name: "mock-embed-small", dimensions: 3, max_tokens: 512 },
+                { name: "mock-embed-large", dimensions: 3, max_tokens: 2048 },
+              ],
+            };
           },
         },
         VlogBinding: (() => {
