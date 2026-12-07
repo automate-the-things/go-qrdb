@@ -119,6 +119,19 @@ binder is refused with `FirstAdminRequiredError` before anything is written,
 on every isolation, standalone and raft. The one exempt create is the
 node's internal create of a reserved tenant: the system tenant at first boot.
 
+**The commit-to-bind window.** Create and bind are two writes, not one. The
+tenant record commits first, then the binder writes the admin. Between the
+two, the tenant is visible (it is listed and `GetTenant` returns it) and has
+no admin yet: no principal holds its Admin role, and no account of the tenant
+exists to sign in as. When the binder fails, or the caller's request is cancelled
+or times out, the admin's credentials and then the record are undone on a
+context detached from the caller's deadline and bounded on its own, and the
+id is retired as for any undone create. A node crash inside the window is not
+recovered: the record stays, with no admin, until an operator deletes it.
+Whether the row's "same atomic step" requires closing this window (a record
+that auth refuses until the bind activates it, or one commit for both) is an
+owner question in [docs/plans/1876.md](../plans/1876.md) (question 3).
+
 What happens next depends on where the tenant keeps its identity records
 (`tenant.IAMBehindTenantBarrier`):
 
