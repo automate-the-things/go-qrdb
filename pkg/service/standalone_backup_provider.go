@@ -229,6 +229,21 @@ type StandaloneUnitCatalog interface {
 	RestoreRecord(ctx context.Context, record []byte) error
 }
 
+// StandaloneUnitCatalogCreator is a unit catalog that writes the record of
+// a tenant the restore created and confirms the record is the unit's own.
+// RestoreRecord keeps a record the catalog already holds; for a created
+// tenant that record can only be another create's of the same id, which
+// won the id after the restore's claim check, so CreateRecord fails with
+// ErrUnitRecordHeld and the restore is refused rather than handing the
+// restored data to that tenant.
+type StandaloneUnitCatalogCreator interface {
+	CreateRecord(ctx context.Context, record []byte) error
+}
+
+// ErrUnitRecordHeld reports that the catalog holds a record for the unit
+// other than the one the restore wrote.
+var ErrUnitRecordHeld = errors.New("the catalog holds another record for the unit")
+
 // StandaloneUnitCatalogRemover is a unit catalog that takes back the record
 // a restore wrote: a restore that created its tenant and then fails after
 // the record is in (opening the restored databases) removes it, so the
@@ -1548,7 +1563,17 @@ func loadUnit(ctx context.Context, src StandaloneUnitSource, data []byte, fence 
 	// The catalog record goes last: it is what makes the restored tenant a
 	// tenant of the node, so it never names one whose parts are not in.
 	if len(catalogPart) > 0 && src.Catalog != nil {
-		if err := src.Catalog.RestoreRecord(ctx, catalogPart); err != nil {
+		write := src.Catalog.RestoreRecord
+		if creator, ok := src.Catalog.(StandaloneUnitCatalogCreator); ok && src.Created {
+			write = creator.CreateRecord
+		}
+		if err := write(ctx, catalogPart); err != nil {
+			if errors.Is(err, ErrUnitRecordHeld) {
+				// Another create won the id: the record is that tenant's,
+				// so it stays, and what this restore imported and
+				// provisioned is taken back.
+				return &RestoreTargetNotEmptyError{Unit: src.Unit.Name()}
+			}
 			return &BackupRestoreError{Err: fmt.Errorf("unit %s: catalog record: %w", src.Unit.Name(), err)}
 		}
 		// A tenant this restore created takes its catalog record back if

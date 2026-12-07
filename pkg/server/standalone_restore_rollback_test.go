@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -200,6 +201,51 @@ func TestStandaloneRestore_RefusesATenantCreatedBesideIt(t *testing.T) {
 		if _, serr := os.Stat(root); serr != nil {
 			t.Fatalf("the refused restore removed the live tenant's data root %s: %v", root, serr)
 		}
+	}
+}
+
+// recordRacingCatalog commits another tenant's record under the id just
+// before the restore writes its own: a create of the same id (a prefix
+// tenant, which provisions no barrier) that won the id after the
+// restore's claim check.
+type recordRacingCatalog struct {
+	*memTenantCatalog
+	other []byte
+}
+
+func (c *recordRacingCatalog) RestoreTenantRecord(ctx context.Context, id string, record []byte) error {
+	c.mu.Lock()
+	c.records[id] = append([]byte(nil), c.other...)
+	c.mu.Unlock()
+	return c.memTenantCatalog.RestoreTenantRecord(ctx, id, record)
+}
+
+// An online restore that created its tenant never hands its data to a
+// tenant whose catalog record another create committed meanwhile: it
+// refuses, takes back what it imported and provisioned, and leaves the
+// other tenant's record as it was.
+func TestStandaloneRestore_RefusesACatalogRecordCreatedBesideIt(t *testing.T) {
+	ctx := context.Background()
+	unit, tenantKey := captureBarrierTenant(t, nil)
+
+	dst, dstStore, dstReg := barrierTenantNode(t)
+	other := []byte(`{"id":"acme","name":"another acme"}`)
+	cat := &recordRacingCatalog{memTenantCatalog: newMemTenantCatalog(), other: other}
+	dst.AttachCatalog(cat)
+	dst.AttachDatabases(func(context.Context, string) ([]string, error) { return nil, nil })
+	err := dst.Provider("").RestoreUnit(ctx, unit.Unit, unit.Data)
+	var notEmpty *service.RestoreTargetNotEmptyError
+	if !errors.As(err, &notEmpty) {
+		t.Fatalf("RestoreUnit beside a concurrent catalog record = %v, want *service.RestoreTargetNotEmptyError", err)
+	}
+	if got, _ := cat.TenantRecord(ctx, "acme"); !bytes.Equal(got, other) {
+		t.Fatalf("the other tenant's record after the refused restore = %q, want %q", got, other)
+	}
+	if got, gerr := kvOver(t, dstStore).Get(ctx, tenantKey); gerr == nil {
+		t.Fatalf("the refused restore left shared-store record %q = %q", tenantKey, got)
+	}
+	if _, gerr := dstReg.GetTenant("acme"); gerr == nil {
+		t.Fatal("the refused restore left the barrier it provisioned")
 	}
 }
 
