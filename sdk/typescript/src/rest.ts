@@ -204,6 +204,8 @@ import type {
     ListNamespacesResponse,
     ListPermissionsResponse,
     PermissionInfo,
+    ReconcileRolesResponse,
+    ReconcileAllTenantsRolesResponse,
     ListRolesRequest,
     ListRolesResponse,
     ListUsersRequest,
@@ -365,6 +367,12 @@ import {
     type UserAuthFactorEnvelopeWire,
     type UserAuthFactorListWire,
 } from './user-factor-wire.js';
+import {
+    reconcileAllTenantsRolesFromWire,
+    reconcileRolesFromWire,
+    type ReconcileAllTenantsRolesWire,
+    type ReconcileRolesWire,
+} from './role-reconcile-wire.js';
 import { parsePrometheusText } from './metrics.js';
 import { sqlSchemaMethods } from './sql-schema.js';
 
@@ -2397,6 +2405,22 @@ export class RestClient implements Client {
                     '/permissions/own',
                 );
                 return resp.permissions ?? [];
+            },
+            reconcileBuiltIn: async (tenantId?: string): Promise<ReconcileRolesResponse> => {
+                this.ensureConnected();
+                const wire = await this.fetchJSON<ReconcileRolesWire>('/roles/reconcile', {
+                    method: 'POST',
+                    ...jsonBody(tenantId ? { tenantId } : {}),
+                });
+                return reconcileRolesFromWire(wire);
+            },
+            reconcileBuiltInAllTenants: async (): Promise<ReconcileAllTenantsRolesResponse> => {
+                this.ensureConnected();
+                const wire = await this.fetchJSON<ReconcileAllTenantsRolesWire>(
+                    '/roles/reconcile/all-tenants',
+                    { method: 'POST', ...jsonBody({}) },
+                );
+                return reconcileAllTenantsRolesFromWire(wire);
             },
         };
     }

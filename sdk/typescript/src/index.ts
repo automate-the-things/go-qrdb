@@ -341,6 +341,11 @@ export type {
     ListPermissionsResponse,
     PermissionInfo,
     PermissionScope,
+    ReconcileRolesResponse,
+    ReconcileAllTenantsRolesResponse,
+    RoleReconcileResult,
+    RoleReconcileSkippedTenant,
+    RoleReconcileFailedTenant,
 
     // Certificate management
     IssueCertRequest,

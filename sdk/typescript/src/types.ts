@@ -2046,6 +2046,62 @@ export interface PermissionInfo {
     readonly scope: PermissionScope;
 }
 
+/**
+ * What reconciliation changed for one built-in role. Only changed roles are
+ * reported.
+ */
+export interface RoleReconcileResult {
+    /** Role identifier (a string on the wire, never parsed as a number). */
+    readonly roleId: string;
+    /** Role name. */
+    readonly name: string;
+    /** True when the built-in was absent and was seeded; added then holds its whole permission set. */
+    readonly created: boolean;
+    /** Permissions the build grants that the stored role lacked. Sorted. */
+    readonly added: readonly string[];
+    /** Permissions the stored role carried that the build no longer grants. Sorted. */
+    readonly removed: readonly string[];
+}
+
+/**
+ * One tenant's built-in role reconcile report. An empty roles list means the
+ * tenant's built-in roles already agree with the server's build.
+ */
+export interface ReconcileRolesResponse {
+    /** Tenant whose built-in roles were reconciled. */
+    readonly tenantId: string;
+    /** One entry per built-in role that changed. */
+    readonly roles: readonly RoleReconcileResult[];
+}
+
+/** A tenant the all-tenant reconcile did not open. */
+export interface RoleReconcileSkippedTenant {
+    readonly tenantId: string;
+    /** "sealed" (its barrier is sealed on the serving node) or "refused" (the node does not serve it). */
+    readonly reason: string;
+    /** Human-readable cause, when the server gives one. */
+    readonly detail?: string;
+}
+
+/** A tenant whose reconcile failed, and why. */
+export interface RoleReconcileFailedTenant {
+    readonly tenantId: string;
+    readonly error: string;
+}
+
+/**
+ * The all-tenant reconcile's report. A non-empty failed list is a partial
+ * pass.
+ */
+export interface ReconcileAllTenantsRolesResponse {
+    /** One report per converged tenant, the system tenant first. */
+    readonly tenants: readonly ReconcileRolesResponse[];
+    /** Tenants not opened (sealed or refused). */
+    readonly skipped: readonly RoleReconcileSkippedTenant[];
+    /** Tenants whose reconcile failed. */
+    readonly failed: readonly RoleReconcileFailedTenant[];
+}
+
 // ---------------------------------------------------------------------------
 // Certificate management types
 // ---------------------------------------------------------------------------

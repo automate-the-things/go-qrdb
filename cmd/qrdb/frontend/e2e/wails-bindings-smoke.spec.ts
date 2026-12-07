@@ -225,7 +225,7 @@ test.describe("Wails Binding Registration — method presence", () => {
       "AddCertBinding",
       "RemoveCertBinding",
     ],
-    RoleBinding: ["List", "Get", "Create", "Update", "Delete"],
+    RoleBinding: ["List", "Get", "Create", "Update", "Delete", "Reconcile", "ReconcileAllTenants"],
     CertBinding: ["List", "Issue", "Enroll", "Export", "Revoke"],
     DatabaseBinding: ["List", "Get", "Create", "Drop"],
     SealBinding: ["Status", "Initialize", "InitializeShamir", "Unseal", "Seal"],
