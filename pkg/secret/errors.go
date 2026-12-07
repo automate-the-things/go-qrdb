@@ -61,6 +61,13 @@ var ErrNilSystemCredentialService = errors.New("secret: nil system credential se
 // to the system store.
 var ErrTenantCredentialStoreUnavailable = errors.New("secret: tenant credential store unavailable")
 
+// ErrTenantScopedRetrieveUnavailable is returned when a node cannot build a
+// tenant-scoped CredentialRetrieveFunc because it has no barrier registry,
+// no attached tenant home source or no core credential service: seal is
+// disabled, the node is still sealed, or it has not finished booting. The
+// error names the missing part.
+var ErrTenantScopedRetrieveUnavailable = errors.New("secret: tenant-scoped credential retrieve unavailable")
+
 // InvalidSecretURIError is returned when a raw secret reference is syntactically
 // invalid — for example when the name portion after stripping the scheme prefix
 // is empty.
