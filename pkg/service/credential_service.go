@@ -23,7 +23,6 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/credentials"
-	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
@@ -151,7 +150,9 @@ func CredentialRotationPolicyFromWire(enabled bool, interval string, retainVersi
 // which the credential verbs reach a tenant's own named-credential store;
 // *seal.BarrierRegistry satisfies it.
 type CredentialTenantBarriers interface {
-	GetTenant(tenantID string) (*seal.TenantBarrier, error)
+	// TenantBarriers looks up a tenant's dedicated barrier, from which
+	// credentials.TenantStore derives the tenant's credential store.
+	credentials.TenantBarriers
 	// ListTenants returns the ID of every tenant with a barrier of its
 	// own, the stores the rotation scheduler visits.
 	ListTenants() []string
@@ -218,46 +219,34 @@ func NewCredentialService(c *credentials.CredentialService, opts ...CredentialSe
 // there is no fallback to the node-wide store.
 func (s *CredentialService) store(ctx context.Context) (*credentials.CredentialService, error) {
 	tenantID := tenant.FromContext(ctx)
-	if tenantid.IsSystem(tenantID) {
-		return s.creds, nil
+	var homes tenant.HomeStoreSource
+	if box := s.homes.Load(); box != nil {
+		homes = box.source
 	}
-	if s.tenants == nil {
+	st, err := credentials.TenantStore(ctx, s.tenants, homes, s.creds, tenantID)
+	var homeErr *credentials.TenantHomeStoreError
+	switch {
+	case err == nil:
+		return st, nil
+	case errors.Is(err, credentials.ErrTenantBarriersUnbound):
 		return nil, &CapabilityUnsupportedError{
 			Message: "credentials: tenant credential stores are not bound on this node",
 		}
-	}
-	tb, err := s.tenants.GetTenant(tenantID)
-	if errors.Is(err, seal.ErrTenantNotFound) {
-		// A tenant on the shared system barrier has no barrier of its own
-		// to keep a store under, and the node-wide store is the system
-		// tenant's: refuse rather than share it.
+	case errors.Is(err, credentials.ErrNoTenantBarrier):
 		return nil, &CapabilityUnsupportedError{
 			Message: "credentials: tenant " + strconv.Quote(tenantID) + " has no dedicated barrier to keep a credential store under",
 		}
-	}
-	if err != nil {
-		return nil, err
-	}
-	if tb.IsSealed() {
+	case errors.Is(err, credentials.ErrTenantBarrierSealed):
 		return nil, &BarrierSealedError{TenantID: tenantID}
-	}
-	box := s.homes.Load()
-	if box == nil {
-		// The barrier is node-local: a store kept under it would hold a
-		// different policy, value and claim on every node.
+	case errors.Is(err, credentials.ErrTenantHomesUnbound):
 		return nil, &CapabilityUnsupportedError{
 			Message: "credentials: tenant home stores are not attached on this node",
 		}
-	}
-	kv, err := box.source.HomeStore(ctx, tenantID)
-	if err != nil {
+	case errors.As(err, &homeErr):
+		return nil, homeErr.Err
+	default:
 		return nil, err
 	}
-	home, err := credentials.NewKVStore(kv)
-	if err != nil {
-		return nil, err
-	}
-	return s.creds.ForTenant(ctx, home, tb.Barrier())
 }
 
 // homeSourceBox lets an interface value sit behind an atomic.Pointer.

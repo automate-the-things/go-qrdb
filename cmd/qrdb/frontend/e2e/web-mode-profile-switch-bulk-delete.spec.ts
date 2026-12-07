@@ -139,10 +139,11 @@ test("a bulk delete held on A sends nothing to B after a profile switch", async 
   const aside = page.locator("aside");
   await aside.getByText("system", { exact: true }).first().click();
   await expect(page.getByText("2 entries")).toBeVisible({ timeout: LOAD_TIMEOUT });
-  await page.getByLabel("Select row 1", { exact: true }).check();
-  await page.getByLabel("Select row 2", { exact: true }).check();
-  await page.getByRole("button", { name: "Delete 2" }).click();
-  await page.locator(".modal").getByRole("button", { name: "Delete" }).click();
+  const rowBoxes = page.getByRole("table").locator("tbody").getByRole("checkbox");
+  await rowBoxes.nth(0).check();
+  await rowBoxes.nth(1).check();
+  await page.getByRole("button", { name: "Delete 2 selected" }).click();
+  await page.getByTestId("kv-bulk-delete-confirm-confirm").click();
   await expect.poll(() => aDeleteRequests.length, { timeout: LOAD_TIMEOUT }).toBe(1);
 
   // Switch to B while A's first DELETE is held, then let A answer it.
