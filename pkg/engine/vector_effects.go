@@ -94,7 +94,8 @@ func vectorIndexEffects(batch storage.Batch, op byte, payload []byte, result sm.
 		return effectsDelete(payload)
 	case protocol.OpVectorBatchDelete:
 		return effectsBatchDelete(payload)
-	case protocol.OpVectorIndexReconfigure:
+	case protocol.OpVectorIndexReconfigure, protocol.OpVectorIndexPatch:
+		// The two share a payload layout; the effect reads only the name.
 		return effectsReconfigure(batch, payload)
 	case protocol.OpGuarded:
 		return effectsGuarded(batch, payload, result, preNextID)

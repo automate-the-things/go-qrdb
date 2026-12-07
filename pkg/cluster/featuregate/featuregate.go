@@ -274,17 +274,14 @@ const IndexCatalog feature.Feature = "index-catalog"
 // advertises it (docs/vectors/architecture.md).
 const VectorManhattan feature.Feature = "vector-manhattan"
 
-// VectorMetadataMerge is the OpVectorUpdateMetadata layout that carries a
-// merge flag and a delete-key block after the timestamp
-// (protocol.EncodeVectorUpdateMetadata). A binary from before it reads the
-// flag byte as the start of the metadata block, so it would apply a
-// different metadata set than its up-to-date peers. A metadata update is
+// VectorMetadataMerge is the two vector commands that merge at apply time:
+// protocol.OpVectorMergeMetadata (a metadata merge with delete keys) and
+// protocol.OpVectorIndexPatch (a namespace patch). A binary from before it
+// does not know either opcode, so a metadata merge and a namespace patch are
 // refused with a typed failed-precondition error until every replica of the
-// group advertises it (docs/vectors/architecture.md). It also marks the
-// merge apply of OpVectorIndexReconfigure: a namespace patch
-// (PatchNamespace) carries only the patched keys, which a binary from
-// before it applies as a replace of the namespace's index parameters, so a
-// patch is refused the same way until every replica advertises it.
+// group advertises it (docs/vectors/architecture.md). OpVectorUpdateMetadata
+// and OpVectorIndexReconfigure keep their layout and replace semantics and
+// are never gated.
 const VectorMetadataMerge feature.Feature = "vector-metadata-merge"
 
 // CommandCaps is the admission cap a capped command carries: the

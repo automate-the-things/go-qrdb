@@ -72,13 +72,28 @@ const (
 	// [metaCount:2 LE]([keyLen:2 LE][key][valLen:2 LE][val])*.
 	OpVectorUpdateMetadata byte = 76
 
-	// OpVectorIndexReconfigure sets the index type, merges its parameters
-	// into the namespace's stored ones (a patch: unnamed keys keep their
-	// committed value) and advances the namespace's training generation;
-	// each replica rebuilds its own index
-	// locally from the result. Payload: [nameLen:2 LE][name][indexType:1]
+	// OpVectorIndexReconfigure records new index parameters, replacing the
+	// stored ones, and advances the namespace's training generation; each
+	// replica rebuilds its own index locally from the result. Payload:
+	// [nameLen:2 LE][name][indexType:1]
 	// [paramCount:2 LE]([keyLen:2 LE][key][valLen:2 LE][val])*.
 	OpVectorIndexReconfigure byte = 77
+
+	// OpVectorMergeMetadata merges metadata into a vector's stored metadata
+	// at apply time and then removes the named keys, without touching its
+	// embedding. A binary that predates it does not know the opcode, so it is
+	// proposed only once featuregate.VectorMetadataMerge is enabled for the
+	// group. Payload: [nameLen:2 LE][name][id:8 LE][timestampUnixNano:8 LE]
+	// [metaCount:2 LE]([keyLen:2 LE][key][valLen:2 LE][val])*
+	// [deleteCount:2 LE]([keyLen:2 LE][key][valLen:2 LE][])*.
+	OpVectorMergeMetadata byte = 78
+
+	// OpVectorIndexPatch sets the index type, merges its parameters into the
+	// namespace's stored ones (keys it does not name keep their committed
+	// value) and advances the training generation. Gated as
+	// OpVectorMergeMetadata is. The vector range [70,79] is full, so it takes
+	// the next free opcode. Payload: as OpVectorIndexReconfigure.
+	OpVectorIndexPatch byte = 83
 )
 
 // VectorNamespaceCreateParams is the decoded payload of OpVectorNamespaceCreate.
@@ -113,9 +128,10 @@ type VectorUpdateMetadataParams struct {
 	ID                uint64
 	TimestampUnixNano int64
 	Metadata          map[string]string
-	// Merge, when set, merges Metadata into the stored metadata at apply
-	// time and then removes DeleteKeys; when clear, Metadata replaces the
-	// stored metadata and DeleteKeys must be empty.
+	// Merge, when set, encodes OpVectorMergeMetadata: Metadata is merged
+	// into the stored metadata at apply time and DeleteKeys are then
+	// removed. When clear it encodes OpVectorUpdateMetadata: Metadata
+	// replaces the stored metadata and DeleteKeys must be empty.
 	Merge      bool
 	DeleteKeys []string
 }
@@ -126,6 +142,10 @@ type VectorIndexReconfigureParams struct {
 	Name        string
 	IndexType   byte
 	IndexParams map[string]string
+	// Patch, when set, encodes OpVectorIndexPatch (IndexParams merge into
+	// the stored ones); when clear, OpVectorIndexReconfigure (they replace
+	// them).
+	Patch bool
 }
 
 // vectorNameSize returns the encoded size of a length-prefixed namespace
@@ -697,7 +717,8 @@ func DecodeVectorBatchDelete(payload []byte) (name string, ids []uint64, err err
 	return name, ids, nil
 }
 
-// EncodeVectorUpdateMetadata creates a binary OpVectorUpdateMetadata command.
+// EncodeVectorUpdateMetadata creates a binary OpVectorUpdateMetadata command,
+// or an OpVectorMergeMetadata command when p.Merge is set.
 func EncodeVectorUpdateMetadata(p VectorUpdateMetadataParams) ([]byte, error) {
 	if !p.Merge && len(p.DeleteKeys) > 0 {
 		return nil, &InvalidCommandError{Reason: "vector update metadata: delete keys need merge"}
@@ -710,19 +731,24 @@ func EncodeVectorUpdateMetadata(p VectorUpdateMetadataParams) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	deletes := deleteKeySet(p.DeleteKeys)
-	deleteSize, err := ParamBlockSize(deletes)
-	if err != nil {
-		return nil, err
+	op := OpVectorUpdateMetadata
+	var deletes map[string]string
+	deleteSize := 0
+	if p.Merge {
+		op = OpVectorMergeMetadata
+		deletes = deleteKeySet(p.DeleteKeys)
+		if deleteSize, err = ParamBlockSize(deletes); err != nil {
+			return nil, err
+		}
 	}
-	size, err := addSizes(headerSize, nameSize, 8, 8, 1, metaSize, deleteSize)
+	size, err := addSizes(headerSize, nameSize, 8, 8, metaSize, deleteSize)
 	if err != nil {
 		return nil, err
 	}
 
 	buf := make([]byte, size)
 	off := 0
-	buf[off] = OpVectorUpdateMetadata
+	buf[off] = op
 	off++
 	if off, err = writeVectorName(buf, off, p.Name); err != nil {
 		return nil, err
@@ -731,15 +757,13 @@ func EncodeVectorUpdateMetadata(p VectorUpdateMetadataParams) ([]byte, error) {
 	off += 8
 	binary.LittleEndian.PutUint64(buf[off:], uint64(p.TimestampUnixNano))
 	off += 8
-	if p.Merge {
-		buf[off] = 1
-	}
-	off++
 	if off, err = WriteParamBlock(buf, off, p.Metadata); err != nil {
 		return nil, err
 	}
-	if _, err = WriteParamBlock(buf, off, deletes); err != nil {
-		return nil, err
+	if p.Merge {
+		if _, err = WriteParamBlock(buf, off, deletes); err != nil {
+			return nil, err
+		}
 	}
 	return buf, nil
 }
@@ -759,24 +783,15 @@ func deleteKeySet(keys []string) map[string]string {
 
 // DecodeVectorUpdateMetadata decodes an OpVectorUpdateMetadata payload.
 func DecodeVectorUpdateMetadata(payload []byte) (VectorUpdateMetadataParams, error) {
-	const reason = "vector update metadata"
-	name, off, err := readVectorName(payload, 0, reason)
-	if err != nil {
-		return VectorUpdateMetadataParams{}, err
-	}
-	if off+17 > len(payload) {
-		return VectorUpdateMetadataParams{}, &InvalidCommandError{Reason: reason + ": truncated id/timestamp/flags"}
-	}
-	id := binary.LittleEndian.Uint64(payload[off:])
-	off += 8
-	timestamp := int64(binary.LittleEndian.Uint64(payload[off:]))
-	off += 8
-	flags := payload[off]
-	off++
-	if flags > 1 {
-		return VectorUpdateMetadataParams{}, &InvalidCommandError{Reason: reason + ": unknown flags"}
-	}
-	metadata, off, err := ReadParamBlock(payload, off, reason)
+	p, _, err := decodeVectorMetadataHead(payload, "vector update metadata")
+	return p, err
+}
+
+// DecodeVectorMergeMetadata decodes an OpVectorMergeMetadata payload; the
+// result has Merge set.
+func DecodeVectorMergeMetadata(payload []byte) (VectorUpdateMetadataParams, error) {
+	const reason = "vector merge metadata"
+	p, off, err := decodeVectorMetadataHead(payload, reason)
 	if err != nil {
 		return VectorUpdateMetadataParams{}, err
 	}
@@ -784,22 +799,37 @@ func DecodeVectorUpdateMetadata(payload []byte) (VectorUpdateMetadataParams, err
 	if err != nil {
 		return VectorUpdateMetadataParams{}, err
 	}
-	merge := flags == 1
-	if !merge && len(deletes) > 0 {
-		return VectorUpdateMetadataParams{}, &InvalidCommandError{Reason: reason + ": delete keys need merge"}
-	}
-	var deleteKeys []string
+	p.Merge = true
 	if len(deletes) > 0 {
-		deleteKeys = slices.Sorted(maps.Keys(deletes))
+		p.DeleteKeys = slices.Sorted(maps.Keys(deletes))
 	}
-	return VectorUpdateMetadataParams{
-		Name: name, ID: id, TimestampUnixNano: timestamp, Metadata: metadata,
-		Merge: merge, DeleteKeys: deleteKeys,
-	}, nil
+	return p, nil
+}
+
+// decodeVectorMetadataHead reads the name, id, timestamp and metadata block
+// OpVectorUpdateMetadata and OpVectorMergeMetadata share, returning the
+// offset after them.
+func decodeVectorMetadataHead(payload []byte, reason string) (VectorUpdateMetadataParams, int, error) {
+	name, off, err := readVectorName(payload, 0, reason)
+	if err != nil {
+		return VectorUpdateMetadataParams{}, 0, err
+	}
+	if off+16 > len(payload) {
+		return VectorUpdateMetadataParams{}, 0, &InvalidCommandError{Reason: reason + ": truncated id/timestamp"}
+	}
+	id := binary.LittleEndian.Uint64(payload[off:])
+	off += 8
+	timestamp := int64(binary.LittleEndian.Uint64(payload[off:]))
+	off += 8
+	metadata, off, err := ReadParamBlock(payload, off, reason)
+	if err != nil {
+		return VectorUpdateMetadataParams{}, 0, err
+	}
+	return VectorUpdateMetadataParams{Name: name, ID: id, TimestampUnixNano: timestamp, Metadata: metadata}, off, nil
 }
 
 // EncodeVectorIndexReconfigure creates a binary OpVectorIndexReconfigure
-// command.
+// command, or an OpVectorIndexPatch command when p.Patch is set.
 func EncodeVectorIndexReconfigure(p VectorIndexReconfigureParams) ([]byte, error) {
 	nameSize, err := vectorNameSize(p.Name)
 	if err != nil {
@@ -817,6 +847,9 @@ func EncodeVectorIndexReconfigure(p VectorIndexReconfigureParams) ([]byte, error
 	buf := make([]byte, size)
 	off := 0
 	buf[off] = OpVectorIndexReconfigure
+	if p.Patch {
+		buf[off] = OpVectorIndexPatch
+	}
 	off++
 	if off, err = writeVectorName(buf, off, p.Name); err != nil {
 		return nil, err
@@ -831,7 +864,18 @@ func EncodeVectorIndexReconfigure(p VectorIndexReconfigureParams) ([]byte, error
 
 // DecodeVectorIndexReconfigure decodes an OpVectorIndexReconfigure payload.
 func DecodeVectorIndexReconfigure(payload []byte) (VectorIndexReconfigureParams, error) {
-	const reason = "vector index reconfigure"
+	return decodeVectorIndexParams(payload, "vector index reconfigure")
+}
+
+// DecodeVectorIndexPatch decodes an OpVectorIndexPatch payload; the result
+// has Patch set.
+func DecodeVectorIndexPatch(payload []byte) (VectorIndexReconfigureParams, error) {
+	p, err := decodeVectorIndexParams(payload, "vector index patch")
+	p.Patch = err == nil
+	return p, err
+}
+
+func decodeVectorIndexParams(payload []byte, reason string) (VectorIndexReconfigureParams, error) {
 	name, off, err := readVectorName(payload, 0, reason)
 	if err != nil {
 		return VectorIndexReconfigureParams{}, err

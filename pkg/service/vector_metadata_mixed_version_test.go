@@ -164,10 +164,13 @@ func decodePreMergeVectorUpdateMetadata(payload []byte) (string, map[string]stri
 // TestVectorMetadata_MixedVersionGroupHoldsMergeUntilEveryReplicaUpgrades
 // runs a three-replica Raft group in which replica 3 is still on the
 // release before vector-metadata-merge (it does not advertise the feature
-// and runs no gate). A metadata update and a namespace patch are refused
-// with *feature.NotActiveError before anything is proposed, because the old
-// decoder misreads or refuses the new layout. Once replica 3 upgrades the
-// gate opens on every replica, the same writes apply, and every replica
+// and runs no gate). A merging metadata update and a namespace patch are
+// refused with *feature.NotActiveError before anything is proposed, because
+// they travel on opcodes (OpVectorMergeMetadata, OpVectorIndexPatch) the old
+// release does not dispatch. A replace keeps OpVectorUpdateMetadata in the
+// old layout, which the old decoder reads to the same update, so it is
+// proposed and applied while the group is mixed. Once replica 3 upgrades the
+// gate opens on every replica, the held writes apply, and every replica
 // reads the same result.
 func TestVectorMetadata_MixedVersionGroupHoldsMergeUntilEveryReplicaUpgrades(t *testing.T) {
 	const shardID = 4343
@@ -268,9 +271,6 @@ func TestVectorMetadata_MixedVersionGroupHoldsMergeUntilEveryReplicaUpgrades(t *
 		"merge update": func() error {
 			return stores[0].UpdateVectorMetadata(ctx, "ns", 1, map[string]string{"b": "2"}, true, []string{"a"}, 2)
 		},
-		"replace update": func() error {
-			return stores[1].UpdateVectorMetadata(ctx, "ns", 1, map[string]string{"c": "3"}, false, nil, 2)
-		},
 		"namespace patch": func() error {
 			return stores[0].PatchNamespace(ctx, "ns", nil, map[string]string{"owner": "x"}, 2)
 		},
@@ -287,28 +287,48 @@ func TestVectorMetadata_MixedVersionGroupHoldsMergeUntilEveryReplicaUpgrades(t *
 		}
 	}
 
-	// Why the gate holds: replica 3's decoder cannot apply a merge entry.
-	// It refuses it, or applies something other than the merge as a replace.
-	// Stored metadata is {a:1, b:1}; want is what the merge leaves.
-	for _, tc := range []struct {
-		p    protocol.VectorUpdateMetadataParams
-		want map[string]string
-	}{
-		{protocol.VectorUpdateMetadataParams{Name: "ns", ID: 1, TimestampUnixNano: 2, Metadata: map[string]string{"b": "2"}, Merge: true, DeleteKeys: []string{"a"}}, map[string]string{"b": "2"}},
-		{protocol.VectorUpdateMetadataParams{Name: "ns", ID: 1, TimestampUnixNano: 2, Metadata: map[string]string{"b": "2"}, Merge: true}, map[string]string{"a": "1", "b": "2"}},
-		{protocol.VectorUpdateMetadataParams{Name: "ns", ID: 1, TimestampUnixNano: 2, Merge: true, DeleteKeys: []string{"a"}}, map[string]string{"b": "1"}},
+	// Why the gate holds: a merge or patch entry carries an opcode replica
+	// 3's release has no handler for, while a replace entry is the bytes that
+	// release writes and its decoder reads them to the same update.
+	for _, p := range []protocol.VectorUpdateMetadataParams{
+		{Name: "ns", ID: 1, TimestampUnixNano: 2, Metadata: map[string]string{"b": "2"}, Merge: true, DeleteKeys: []string{"a"}},
+		{Name: "ns", ID: 1, TimestampUnixNano: 2, Metadata: map[string]string{"b": "2"}, Merge: true},
 	} {
-		p := tc.p
 		cmd, err := protocol.EncodeVectorUpdateMetadata(p)
 		if err != nil {
 			t.Fatalf("EncodeVectorUpdateMetadata(%+v): %v", p, err)
 		}
-		name, metadata, err := decodePreMergeVectorUpdateMetadata(cmd[1:])
-		if err == nil && name == p.Name && maps.Equal(metadata, tc.want) {
-			t.Fatalf("the pre-merge decoder applied the merge entry %+v correctly; the gate would not be needed", p)
+		if cmd[0] != protocol.OpVectorMergeMetadata {
+			t.Fatalf("merge entry %+v has opcode %d, want OpVectorMergeMetadata", p, cmd[0])
 		}
-		if _, err := protocol.DecodeVectorUpdateMetadata(cmd[1:]); err != nil {
-			t.Fatalf("DecodeVectorUpdateMetadata(%+v): %v", p, err)
+	}
+	patch, err := protocol.EncodeVectorIndexReconfigure(protocol.VectorIndexReconfigureParams{Name: "ns", Patch: true})
+	if err != nil {
+		t.Fatalf("EncodeVectorIndexReconfigure: %v", err)
+	}
+	if patch[0] != protocol.OpVectorIndexPatch {
+		t.Fatalf("patch entry has opcode %d, want OpVectorIndexPatch", patch[0])
+	}
+	replace := protocol.VectorUpdateMetadataParams{Name: "ns", ID: 1, TimestampUnixNano: 2, Metadata: map[string]string{"c": "3"}}
+	cmd, err := protocol.EncodeVectorUpdateMetadata(replace)
+	if err != nil {
+		t.Fatalf("EncodeVectorUpdateMetadata(replace): %v", err)
+	}
+	if name, metadata, err := decodePreMergeVectorUpdateMetadata(cmd[1:]); cmd[0] != protocol.OpVectorUpdateMetadata || err != nil || name != "ns" || !maps.Equal(metadata, replace.Metadata) {
+		t.Fatalf("the pre-merge decoder reads the replace entry as op %d %q %v %v; want op 76 ns %v", cmd[0], name, metadata, err, replace.Metadata)
+	}
+
+	// A replace is not held: it applies on every replica of the mixed group.
+	if err := stores[1].UpdateVectorMetadata(ctx, "ns", 1, map[string]string{"c": "3"}, false, nil, 2); err != nil {
+		t.Fatalf("replace update on a mixed-version group: %v", err)
+	}
+	for i, stg := range stores {
+		got, err := stg.GetVector(ctx, "ns", 1)
+		if err != nil {
+			t.Fatalf("GetVector on replica %d: %v", i+1, err)
+		}
+		if want := map[string]string{"c": "3"}; !maps.Equal(got.Metadata, want) {
+			t.Fatalf("replica %d metadata after the replace = %v, want %v", i+1, got.Metadata, want)
 		}
 	}
 
@@ -324,7 +344,7 @@ func TestVectorMetadata_MixedVersionGroupHoldsMergeUntilEveryReplicaUpgrades(t *
 	if err := stores[1].PatchNamespace(ctx, "ns", nil, map[string]string{"owner": "x"}, 3); err != nil {
 		t.Fatalf("namespace patch through replica 2 after the upgrade: %v", err)
 	}
-	wantMeta := map[string]string{"b": "2"}
+	wantMeta := map[string]string{"b": "2", "c": "3"}
 	for i, stg := range stores {
 		got, err := stg.GetVector(ctx, "ns", 1)
 		if err != nil {

@@ -543,6 +543,23 @@ func applyVectorUpdateMetadata(batch storage.Batch, payload []byte) (sm.Result, 
 	if err != nil {
 		return sm.Result{}, err
 	}
+	return applyVectorMetadata(batch, p)
+}
+
+// applyVectorMergeMetadata applies protocol.OpVectorMergeMetadata: the
+// payload's metadata merges into the stored metadata and its delete keys are
+// then removed.
+func applyVectorMergeMetadata(batch storage.Batch, payload []byte) (sm.Result, error) {
+	p, err := protocol.DecodeVectorMergeMetadata(payload)
+	if err != nil {
+		return sm.Result{}, err
+	}
+	return applyVectorMetadata(batch, p)
+}
+
+// applyVectorMetadata writes p's metadata to the vector it names: a replace,
+// or with p.Merge a merge into what the batch reads.
+func applyVectorMetadata(batch storage.Batch, p protocol.VectorUpdateMetadataParams) (sm.Result, error) {
 	if !vector.ValidNamespaceName(p.Name) {
 		return sm.Result{}, &vector.InvalidNamespaceNameError{Namespace: p.Name}
 	}
@@ -607,15 +624,29 @@ func applyVectorUpdateMetadata(batch storage.Batch, payload []byte) (sm.Result, 
 }
 
 // applyVectorIndexReconfigure applies protocol.OpVectorIndexReconfigure: it
-// sets the index type, merges the payload's index parameters into the
-// stored ones (a patch: keys it does not name keep their committed value)
-// and advances the namespace's training generation. The engine's vector
+// sets the index type, replaces the stored index parameters with the
+// payload's and advances the namespace's training generation. The engine's vector
 // index rebuilds from the resulting record (effectsReconfigure).
 func applyVectorIndexReconfigure(batch storage.Batch, payload []byte) (sm.Result, error) {
 	p, err := protocol.DecodeVectorIndexReconfigure(payload)
 	if err != nil {
 		return sm.Result{}, err
 	}
+	return applyVectorIndexParams(batch, p)
+}
+
+// applyVectorIndexPatch applies protocol.OpVectorIndexPatch: as
+// applyVectorIndexReconfigure, except the payload's index parameters merge
+// into the stored ones.
+func applyVectorIndexPatch(batch storage.Batch, payload []byte) (sm.Result, error) {
+	p, err := protocol.DecodeVectorIndexPatch(payload)
+	if err != nil {
+		return sm.Result{}, err
+	}
+	return applyVectorIndexParams(batch, p)
+}
+
+func applyVectorIndexParams(batch storage.Batch, p protocol.VectorIndexReconfigureParams) (sm.Result, error) {
 	if !vector.ValidNamespaceName(p.Name) {
 		return sm.Result{}, &vector.InvalidNamespaceNameError{Namespace: p.Name}
 	}
@@ -629,17 +660,20 @@ func applyVectorIndexReconfigure(batch storage.Batch, payload []byte) (sm.Result
 	if !vector.ValidIndexType(p.IndexType) {
 		return sm.Result{}, &vector.InvalidIndexTypeError{Namespace: p.Name, IndexType: p.IndexType}
 	}
-	// p.IndexParams is a patch merged into the record this batch reads, so
-	// two writers patching different keys from the same stale read both
-	// keep their change.
-	merged := make(map[string]string, len(rec.IndexParams)+len(p.IndexParams))
-	maps.Copy(merged, rec.IndexParams)
-	maps.Copy(merged, p.IndexParams)
-	if len(merged) == 0 {
-		merged = nil
+	params := p.IndexParams
+	if p.Patch {
+		// A patch merges into the record this batch reads, so two writers
+		// patching different keys from the same stale read both keep their
+		// change.
+		params = make(map[string]string, len(rec.IndexParams)+len(p.IndexParams))
+		maps.Copy(params, rec.IndexParams)
+		maps.Copy(params, p.IndexParams)
+		if len(params) == 0 {
+			params = nil
+		}
 	}
 	rec.IndexType = p.IndexType
-	rec.IndexParams = merged
+	rec.IndexParams = params
 	rec.TrainingGeneration++
 	if err := putNamespaceRecord(batch, p.Name, *rec); err != nil {
 		return sm.Result{}, err

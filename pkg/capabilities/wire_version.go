@@ -24,18 +24,15 @@ package capabilities
 //     unknown field, and a REST vector body carrying shardId is refused by its
 //     strict decoder. The database's binding decides the vector shard either
 //     way.
-//   - A version 1 node with the version 2 Raft entries: the same release also
-//     changes OpVectorUpdateMetadata (a merge flag and a delete-key block after
-//     the timestamp) and makes OpVectorIndexReconfigure a patch. A version 1
-//     binary misreads or refuses the first and applies the second as a
-//     replace. featuregate.VectorMetadataMerge holds both: until every replica
-//     of the group advertises it, a metadata update and a namespace patch are
-//     refused with *feature.NotActiveError before anything is proposed, so no
-//     such entry reaches a version 1 replica.
-//   - The reverse direction is not gated: an OpVectorUpdateMetadata entry a
-//     version 1 node writes in the old layout is refused by this binary's
-//     decoder at apply. Whether to decode it is an owner question on #923
-//     (ruling 1354, no compatibility code).
+//   - A version 1 node with the version 2 Raft entries: the same release
+//     adds OpVectorMergeMetadata and OpVectorIndexPatch, which a version 1
+//     binary does not know. featuregate.VectorMetadataMerge holds both: until
+//     every replica of the group advertises it, a metadata merge and a
+//     namespace patch are refused with *feature.NotActiveError before
+//     anything is proposed, so no such entry reaches a version 1 replica.
+//   - A version 2 node with version 1 Raft entries: OpVectorUpdateMetadata
+//     and OpVectorIndexReconfigure keep their layout and replace semantics,
+//     so an entry a version 1 node wrote replays to the same state.
 //
 // Version-to-version guarantees belong to the rolling-upgrades SPEC row
 // (docs/SPEC.md, planned).
