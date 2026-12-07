@@ -53,6 +53,45 @@ Views follow the server's reported capabilities
 capability the server does not have produces no view, rather than a view that
 errors on use.
 
+### etcd on a database
+
+The etcd v3 listener is a per-database setting carried in the ordinary
+create and update requests (`protocol.etcd`); the GUI adds no route for it.
+
+**Create wizard, Protocols step.** The `etcd` toggle shows only where the
+server can serve it: a raft server, the Raft storage backend chosen at the
+Storage step, and `etcd` reported in `/capabilities` (a failed capabilities
+probe does not hide it; the server's refusal is then the answer). With the
+toggle on, two fields appear:
+
+| Field | Request field | Rule |
+|---|---|---|
+| etcd listen address | `protocol.etcd.listenAddr` | required; Next is disabled while it is empty |
+| Advertised client URLs | `protocol.etcd.advertiseClientUrls` | comma-separated, optional; omitted when empty |
+
+Where the toggle is not offered, the wizard sends no `protocol.etcd`.
+
+The wizard sends `replicas`, `dedicatedWal` and the `raft` block only for the
+Raft backend. The server refuses each on any other backend
+(`RaftOptionsRequireRaftBackendError`), and refuses etcd on a non-raft backend
+too (`EtcdRequiresRaftBackendError`), or on a binary without etcd ("not
+compiled in").
+
+**Database page.** The recorded setting is always shown: `etcd: configured`
+when `protocol.etcd.enabled` is true, `etcd: off` otherwise. "Configured"
+means the setting is recorded, not that a listener is serving: no API reports
+the listener's state, and the page says so. When on, it also shows the listen
+address and advertised client URLs (`none` when empty).
+
+The edit controls show only when none of these applies. The page names the
+first one that does as `Not available: <reason>.`:
+
+| Reason shown | Condition |
+|---|---|
+| standalone node | the connected server is not in raft mode |
+| the database's backend is not raft | the database's `backend` is not `raft` |
+| etcd is not compiled into this server | `/capabilities` reports no `etcd` |
+
 ## Versioning
 
 Not applicable — this feature introduces no routes. The npm package is versioned
