@@ -563,7 +563,8 @@ var databaseRules = []rule{
 	as(&database.RaftOptionsRequireRaftBackendError{}, InvalidArgument),
 	as(&database.BarrierRequiresPersistentBackendError{}, InvalidArgument),
 	as(&database.DataDirOutsideTenantRootError{}, InvalidArgument),
-	as(&database.BackendIsolationConflictError{}, InvalidArgument),
+	// BackendIsolationConflictError is classified once, below, with the
+	// other refusals of a backend the tenant's configuration cannot hold.
 	as(&database.RaftBackendUnavailableError{}, FailedPrecondition),
 	// A per-database barrier requested where it would not wrap the store the
 	// database is served from. The caller cannot change a database's backend
