@@ -25,6 +25,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded"
 )
@@ -916,6 +917,43 @@ func TestTenantBinding_ReconcileDeleted_ServiceError(t *testing.T) {
 
 	if _, err := b.ReconcileDeleted(); err == nil {
 		t.Fatal("expected error when the pass fails outright")
+	}
+}
+
+// nilReconcileTransport is the in-process transport with one change: its
+// ReconcileDeletedTenants answers (nil, nil), the reply a defective client
+// can give.
+type nilReconcileTransport struct {
+	*embedded.Transport
+}
+
+func (nilReconcileTransport) ReconcileDeletedTenants(context.Context) (*transport.ReconcileDeletedTenantsResponse, error) {
+	return nil, nil
+}
+
+func TestTenantBinding_ReconcileDeleted_NilReportNilError(t *testing.T) {
+	trans, err := embedded.New(&noopKVService{}, newMockAdminService(), embedded.WithTenantService(&mockTenantService{}))
+	if err != nil {
+		t.Fatalf("embedded.New: %v", err)
+	}
+	cl, err := sdk.NewClient(nilReconcileTransport{Transport: trans})
+	if err != nil {
+		t.Fatalf("sdk.NewClient: %v", err)
+	}
+	if err := cl.Connect(context.Background()); err != nil {
+		t.Fatalf("client.Connect: %v", err)
+	}
+	conn := NewConnectionBinding(testLogger(t))
+	conn.SetClient(cl)
+	b := NewTenantBinding(testLogger(t), conn)
+
+	resp, err := b.ReconcileDeleted()
+	var noReport *NoReconcileReportError
+	if !errors.As(err, &noReport) {
+		t.Fatalf("ReconcileDeleted error = %v, want *NoReconcileReportError", err)
+	}
+	if resp != nil {
+		t.Fatalf("ReconcileDeleted response = %+v, want nil", resp)
 	}
 }
 
