@@ -43,9 +43,8 @@ concurrency:
 jobs:
   rerun:
     name: Re-run the Codex review held for CI
-    if: >-
-      github.server_url == 'https://github.com'
-      && github.event.workflow_run.conclusion == 'success'
+    # go-qrdb: no server_url clause (test/buildgates TestCIRunners: every job runs on github.com).
+    if: github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     permissions:
