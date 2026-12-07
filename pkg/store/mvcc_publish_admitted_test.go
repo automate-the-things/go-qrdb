@@ -104,17 +104,18 @@ func TestMVCCOpen_PublishFailureClosesTheSealWatch(t *testing.T) {
 	openPublishHook = gate.Close
 	defer func() { openPublishHook = nil }()
 	defer gate.Reopen()
-	closed := 0
-	closeSeals = func(w *pebbleStorage.SealWatch) {
-		closed++
-		w.Close()
-	}
-	defer func() { closeSeals = func(w *pebbleStorage.SealWatch) { w.Close() } }()
 	if _, err := s.Open(context.Background(), "sm", nil); err == nil {
 		_ = s.Close(context.Background())
 		t.Fatal("Open with its first read view refused succeeded")
 	}
-	if closed != 1 {
-		t.Fatalf("failed Open closed its seal watch %d times; want 1", closed)
+	// The storage's Close closed the watch: its lease is unregistered, so
+	// the watch admits nothing even with the gate open again.
+	gate.Reopen()
+	if s.seals == nil {
+		t.Fatal("failed Open attached no seal watch")
+	}
+	if adm, err := s.seals.Admit(); err == nil {
+		adm.Done()
+		t.Fatal("failed Open left its seal watch's quiesce lease registered")
 	}
 }
