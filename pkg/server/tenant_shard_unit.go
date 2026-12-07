@@ -695,6 +695,25 @@ func (c tenantUnitCatalog) RestoreRecord(ctx context.Context, record []byte) err
 	return c.records.RestoreTenantRecord(ctx, c.tenantID, record)
 }
 
+// CreateRecord writes the record of a tenant the restore created and
+// reads it back: the catalog keeps a record it already holds, so a
+// different one is another create's of the same id, which committed after
+// the restore's claim check (service.ErrUnitRecordHeld). A boot restore's
+// system unit brings back exactly the unit's record, which passes.
+func (c tenantUnitCatalog) CreateRecord(ctx context.Context, record []byte) error {
+	if err := c.records.RestoreTenantRecord(ctx, c.tenantID, record); err != nil {
+		return err
+	}
+	held, err := c.records.TenantRecord(ctx, c.tenantID)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(held, record) {
+		return service.ErrUnitRecordHeld
+	}
+	return nil
+}
+
 // TenantCatalogRecordRemover is a tenant catalog that removes a tenant's
 // record: a restore that created the tenant and then failed takes back the
 // record it wrote.
