@@ -161,6 +161,7 @@ import type {
     DatabaseInfo,
     CreateDatabaseRequest,
     DatabaseProtocolConfig,
+    DatabaseEtcdProtocolInfo,
     DatabaseSQLConfig,
     DatabaseCompactionConfig,
     DatabaseRaftConfig,
@@ -1561,6 +1562,35 @@ export interface DatabaseClient {
      * @returns The updated database information.
      */
     updateProtocol(name: string, protocol: DatabaseProtocolConfig): Promise<DatabaseInfo>;
+
+    /**
+     * Turns a database's etcd v3 wire protocol listener on or off and sets
+     * the address it binds (PATCH /v1/databases/{name}/etcd).
+     *
+     * @param name - Database name.
+     * @param etcd - Whether the listener serves, its bind address and the
+     *   client URLs it advertises.
+     * @returns The updated database information.
+     */
+    updateEtcd(name: string, etcd: DatabaseEtcdProtocolInfo): Promise<DatabaseInfo>;
+
+    /**
+     * Seals a database's encryption barrier: its data is unreadable until
+     * the database is unsealed (POST /v1/databases/{name}/seal).
+     *
+     * @param name - Database name.
+     */
+    seal(name: string): Promise<void>;
+
+    /**
+     * Unseals a passphrase-sealed database barrier with its passphrase
+     * (POST /v1/databases/{name}/unseal). A Shamir database barrier is
+     * unsealed by a quorum of its holders from the qrdb CLI.
+     *
+     * @param name - Database name.
+     * @param secret - The database barrier passphrase.
+     */
+    unseal(name: string, secret: string): Promise<void>;
 
     /**
      * Updates a database's SQL settings: its default concurrency mode.

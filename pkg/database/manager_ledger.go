@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 
@@ -163,6 +164,10 @@ type createUndo struct {
 	// backends are the backends this Create opened.
 	backends []Backend
 
+	// objstore is the objstore store this Create opened, or nil: its bucket
+	// objects are destroyed once the backends are closed.
+	objstore *ObjstoreStore
+
 	// barrier reports that this Create registered the database's barrier.
 	barrier bool
 
@@ -211,6 +216,16 @@ func (u *createUndo) mkdirAll(path string) error {
 func (u *createUndo) run(ctx context.Context, cause error) error {
 	for i := len(u.backends) - 1; i >= 0; i-- {
 		_ = u.backends[i].Close()
+	}
+	if u.objstore != nil && u.m.objstore != nil {
+		// A store that cannot be destroyed leaves orphan objects only: they
+		// are unreadable without the local state removed below.
+		undoCtx, cancel := DropRollbackContext(ctx)
+		if err := u.m.objstore.Destroy(undoCtx, *u.objstore); err != nil {
+			u.m.logger.Warn("failed to destroy the object store of a database whose create failed",
+				slog.String("name", u.name), slog.Any("error", err))
+		}
+		cancel()
 	}
 	if u.barrier && u.m.barrierMgr != nil {
 		_ = u.m.barrierMgr.RemoveBarrier(u.name, u.tenantID)

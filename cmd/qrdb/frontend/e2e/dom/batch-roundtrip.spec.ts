@@ -55,8 +55,8 @@ type OpType = "put" | "get" | "delete" | "delete_range";
 
 /** Appends one operation row to the builder and fills it in. */
 async function addOp(page: Page, type: OpType, key: string, extra = ""): Promise<void> {
-  await page.getByRole("button", { name: "Add Operation" }).click();
-  const row = page.locator("select.select").filter({ has: page.locator("option[value]") }).last();
+  await page.getByRole("button", { name: "Add operation" }).click();
+  const row = page.getByTestId("batch-op-type").last();
   await row.selectOption({ label: type });
   await page.getByPlaceholder("Key", { exact: true }).last().fill(key);
   if (type === "put") {
@@ -95,9 +95,9 @@ test("a batch of puts and a delete lands on the server", async ({ page }) => {
   await addOp(page, "put", "batch/b", "bravo");
   await addOp(page, "put", "batch/c", "charlie");
   await addOp(page, "delete", "batch/doomed");
-  await page.getByRole("button", { name: "Execute Batch" }).click();
+  await page.getByRole("button", { name: "Execute batch" }).click();
   await expectToast(page, "Batch executed successfully.");
-  await expect(page.getByText("Batch Results")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.getByRole("heading", { name: "Batch results" })).toBeVisible({ timeout: LOAD_TIMEOUT });
 
   expect(await serverGet(page, "batch/a")).toBe("alpha");
   expect(await serverGet(page, "batch/b")).toBe("bravo");
@@ -112,7 +112,7 @@ test("a batch the server refuses shows the server's error", async ({ page }) => 
   const refused = page.waitForResponse(
     (r) => new URL(r.url()).pathname.endsWith("/batch") && r.request().method() === "POST",
   );
-  await page.getByRole("button", { name: "Execute Batch" }).click();
+  await page.getByRole("button", { name: "Execute batch" }).click();
   const resp = await refused;
   expect(resp.ok(), "the server must refuse this batch").toBe(false);
   const body = (await resp.json()) as { error?: string; message?: string };
@@ -198,9 +198,7 @@ function importFileFor(format: string): { name: string; mimeType: string; buffer
 /** Opens the Import tab of the Batch view. */
 async function openImport(page: Page): Promise<void> {
   await openBatch(page);
-  await page.getByRole("button", { name: "Import", exact: true }).or(
-    page.getByRole("tab", { name: "Import", exact: true }),
-  ).first().click();
+  await page.getByRole("button", { name: "Import data", exact: true }).click();
   await expect(page.getByTestId("import-file-input")).toBeVisible({ timeout: LOAD_TIMEOUT });
 }
 
@@ -209,11 +207,20 @@ async function importThroughUI(
   page: Page,
   format: string,
   file: { name: string; mimeType: string; buffer: Buffer },
+  target?: { database: string; collection: string },
 ): Promise<void> {
+  const sheet = page.getByTestId("batch-import-sheet");
   await page.getByTestId("import-file-input").setInputFiles(file);
   await page.locator("#import-format").selectOption(format);
+  await page.getByTestId("import-next").click();
   await page.locator("#import-key-field").fill("id");
-  await page.locator("button.btn-primary", { hasText: /^\s*Import\s*$/ }).click();
+  await page.getByTestId("import-next").click();
+  if (target !== undefined) {
+    await sheet.getByRole("radio", { name: "Collection", exact: true }).click();
+    await page.locator("#import-database").fill(target.database);
+    await page.locator("#import-collection").fill(target.collection);
+  }
+  await page.getByTestId("import-run").click();
 }
 
 test("a file in each listed format imports through the file input", async ({ page }) => {
@@ -239,7 +246,7 @@ test("a file in each listed format imports through the file input", async ({ pag
       expect(value, `${format}: ${row.id}`).not.toBeNull();
       expect(value, `${format}: ${row.id}`).toContain(row.name);
     }
-    await page.getByRole("button", { name: "Reset", exact: true }).click();
+    await page.getByRole("button", { name: "Import another file", exact: true }).click();
   }
 });
 
@@ -260,14 +267,16 @@ test("a malformed import file shows the server's error", async ({ page }) => {
 
 test("an import into a collection shows the server's refusal and writes nothing to KV", async ({ page }) => {
   await openImport(page);
-  await page.locator('input[name="import-target"][value="collection"]').check();
-  await page.locator("#import-database").fill(DATABASE);
-  await page.locator("#import-collection").fill("people");
-  await importThroughUI(page, "json", {
-    name: "people.json",
-    mimeType: "application/json",
-    buffer: Buffer.from('[{"id": "imp-coll/1", "name": "ada"}]'),
-  });
+  await importThroughUI(
+    page,
+    "json",
+    {
+      name: "people.json",
+      mimeType: "application/json",
+      buffer: Buffer.from('[{"id": "imp-coll/1", "name": "ada"}]'),
+    },
+    { database: DATABASE, collection: "people" },
+  );
   // Batch import writes the raw KV keyspace only: the server refuses the
   // collection target (as the desktop binding does) instead of importing
   // the rows into KV under the collection's name.
@@ -284,15 +293,17 @@ test("a Collection import with no collection name warns and sends no import", as
     if (req.url().includes("/batch/import/begin")) beginRequests++;
   });
   await openImport(page);
-  await page.locator('input[name="import-target"][value="collection"]').check();
-  await page.locator("#import-database").fill(DATABASE);
-  await expect(page.locator("#import-collection")).toHaveValue("");
-  await importThroughUI(page, "json", {
-    name: "nocoll.json",
-    mimeType: "application/json",
-    buffer: Buffer.from('[{"id": "imp-nocoll/1", "name": "ada"}]'),
-  });
-  await expect(page.getByText("Collection is required for a Collection import.")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await importThroughUI(
+    page,
+    "json",
+    {
+      name: "nocoll.json",
+      mimeType: "application/json",
+      buffer: Buffer.from('[{"id": "imp-nocoll/1", "name": "ada"}]'),
+    },
+    { database: DATABASE, collection: "" },
+  );
+  await expect(page.getByText("Collection is required for a collection import.")).toBeVisible({ timeout: LOAD_TIMEOUT });
   expect(beginRequests).toBe(0);
   expect(await serverGet(page, "imp-nocoll/1")).toBeNull();
 });
