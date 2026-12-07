@@ -32,12 +32,16 @@ The UI reaches the backend only through the TypeScript SDK (`@qrdb/sdk`, `sdk/ty
 | Admin | `stopShard` | views/cluster/TopologyPage.svelte (shard sheet, behind a ConfirmDialog) | admin-topology.spec.ts sdk rest-contract.test.ts wails-admin-cluster-contract.test.ts | *verified* |
 | Admin | `transferLeadership` | views/cluster/MembersSection.svelte (member sheet, followers only) | admin-cluster.spec.ts sdk rest-contract.test.ts wails-admin-cluster-contract.test.ts | *verified* |
 | AuditQuery | `query` | views/ops/AuditPage.svelte (#/ops/audit-log: filters, Load more, ?sheet=audit-<n>) | admin-audit.spec.ts dom/audit-log-roundtrip.spec.ts | *verified* |
-| AuditQuery | `verifyChain` | views/ops/AuditPage.svelte ("Verify audit chain"; desktop binding not implemented) | audit-verify-web.spec.ts sdk rest-contract.test.ts | *verified* |
-| AuditQuery | `verifyReplicatedChain` | views/ops/AuditPage.svelte ("Verify replicated chain", scoped to the tenant filter; desktop binding not implemented) | audit-verify-web.spec.ts sdk rest-contract.test.ts | *verified* |
+| AuditQuery | `verifyChain` | views/ops/AuditPage.svelte ("Verify audit chain"; desktop via AuditBinding.VerifyChain) | audit-verify-web.spec.ts audit-verify-desktop.spec.ts sdk rest-contract.test.ts sdk wails-audit-verify-contract.test.ts | *verified* |
+| AuditQuery | `verifyReplicatedChain` | views/ops/AuditPage.svelte ("Verify replicated chain", scoped to the tenant filter; desktop via AuditBinding.VerifyReplicatedChain) | audit-verify-web.spec.ts audit-verify-desktop.spec.ts sdk rest-contract.test.ts sdk wails-audit-verify-contract.test.ts | *verified* |
 | Seal | `generateRecoveryKeys` | components/RecoveryKeyPanel.svelte (Seal Manager, Recovery Holders card, unsealed only; share-free result, holders claim with the CLI or desktop app) | dom/barrier-shamir.spec.ts sdk seal-contract.test.ts wails-seal-contract.test.ts | *verified* |
 | Seal | `recoveryStatus` | components/RecoveryKeyPanel.svelte (status line and refresh) | dom/barrier-shamir.spec.ts sdk seal-contract.test.ts wails-seal-contract.test.ts | *verified* |
 | Seal | `deleteRecoveryKeys` | components/RecoveryKeyPanel.svelte (behind a ConfirmModal naming the consequence) | dom/barrier-shamir.spec.ts sdk seal-contract.test.ts wails-seal-contract.test.ts | *verified* |
+| Tenant | `barrierSeal` | views/admin/TenantLifecycleSection.svelte (Tenants page, "Seal barrier", behind a ConfirmDialog) | tenant-lifecycle.spec.ts sdk tenant-lifecycle-contract.test.ts | *verified* |
+| Tenant | `listDeleted` | views/admin/DeletedTenantsSection.svelte (Tenants page, a page at a time, Show more) | tenant-lifecycle.spec.ts sdk tenant-lifecycle-contract.test.ts | *verified* |
+| Tenant | `reconcileDeleted` | views/admin/DeletedTenantsSection.svelte (Tenants page, "Reconcile", behind a ConfirmDialog; the report lists removed, skipped and failed) | tenant-lifecycle.spec.ts sdk tenant-lifecycle-contract.test.ts | *verified* |
+| Tenant | `update` (with `status`) | views/admin/TenantLifecycleSection.svelte (Tenants page, Suspend / Disable / Activate as the status allows, behind a ConfirmDialog) | tenant-lifecycle.spec.ts sdk tenant-lifecycle-contract.test.ts | *verified* |
 
-Rows: 29 operations, 24 *verified*, 3 by name match only (`capabilities`, `getTopology`, `health`), 2 REST only (`approveJoinRequest`, `rejectJoinRequest`: proved by the SDK contract test, since the mocked tier's desktop binding has no join-request call).
+Rows: 33 operations, 28 *verified*, 3 by name match only (`capabilities`, `getTopology`, `health`), 2 REST only (`approveJoinRequest`, `rejectJoinRequest`: proved by the SDK contract test, since the mocked tier's desktop binding has no join-request call).
 
 Operations not in UI: 1 (`database.updateBarrier`: the server refuses barrier changes after creation, so the settings form shows the barrier read-only). In UI without e2e: 0. Displays not in UI: 0. Displays with a partial field gap: 0.
