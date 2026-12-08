@@ -151,4 +151,7 @@ func TestSummarize(t *testing.T) {
 	if got := Summarize([]float64{5}); got.CV != 0 || got.Mean != 5 {
 		t.Fatalf("single run = %+v", got)
 	}
+	if got := Summarize(nil); got != (Summary{}) {
+		t.Fatalf("no runs = %+v, want the zero summary", got)
+	}
 }

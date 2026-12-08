@@ -350,6 +350,46 @@ func TestStartDaemonSQLProvisionFails(t *testing.T) {
 	}
 }
 
+// TestProvisionSQLStepFailures runs SQL provisioning on a real daemon with
+// a qrdb CLI that answers some verbs and refuses one: each refusal is
+// reported at its own step, and a CLI that only pretends to create the
+// tenant leaves the MySQL wire refusing the tenant user at ping.
+func TestProvisionSQLStepFailures(t *testing.T) {
+	bin := buildQrdbd(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	dir := t.TempDir()
+	d, err := StartDaemon(ctx, DaemonConfig{Qrdbd: bin, Mode: ModeStandalone, Dir: filepath.Join(dir, "node")})
+	if err != nil {
+		t.Fatalf("StartDaemon: %v", err)
+	}
+	defer func() { _ = d.Stop() }()
+	for _, tc := range []struct {
+		name, refuse, step string
+	}{
+		{"database create", "database create", "database create runmodes --backend pebble"},
+		{"update protocol", "database update-protocol", "database update-protocol runmodes --mysql"},
+		{"tenant never created", "no verb", "ping sql"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cli := filepath.Join(t.TempDir(), "qrdb")
+			script := "#!/bin/sh\ncase \"$*\" in *\"" + tc.refuse + "\"*) echo refused; exit 3;; esac\nexit 0\n"
+			if err := os.WriteFile(cli, []byte(script), 0o700); err != nil { // #nosec G306 -- the test's own CLI stand-in must be executable
+				t.Fatalf("write CLI: %v", err)
+			}
+			d.cfg.Qrdb = cli
+			err := d.provisionSQL(ctx)
+			var e *Error
+			if !errors.As(err, &e) || e.Step != tc.step {
+				t.Fatalf("got %v, want *Error at step %q", err, tc.step)
+			}
+			if d.SQL() != nil {
+				t.Fatal("a failed provisioning left a SQL pool on the daemon")
+			}
+		})
+	}
+}
+
 // TestDaemonStopAndKillBeforeStart: a Daemon with no process stops and is
 // killed without error, as the cleanup after a failed start relies on.
 func TestDaemonStopAndKillBeforeStart(t *testing.T) {
