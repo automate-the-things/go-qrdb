@@ -739,7 +739,7 @@ RUNMODES_ARGS ?=
 bench-run-modes:
 	$(GOBUILD) -tags "$(RUNMODES_TAGS)" -o $(RUNMODES_BIN)/qrdbd ./cmd/qrdbd
 	$(GOBUILD) -tags "$(RUNMODES_TAGS)" -o $(RUNMODES_BIN)/qrdb ./cmd/qrdb
-	$(GO) run -tags benchmark ./test/performance/runmodes/cmd/benchrunmodes -qrdbd $(RUNMODES_BIN)/qrdbd -qrdb $(RUNMODES_BIN)/qrdb $(RUNMODES_ARGS)
+	$(GO) run ./test/performance/runmodes/cmd/benchrunmodes -qrdbd $(RUNMODES_BIN)/qrdbd -qrdb $(RUNMODES_BIN)/qrdb $(RUNMODES_ARGS)
 
 # bench-leasekeepalive measures LeaseKeepAlive round-trip latency against a 3-node cluster.
 LEASEKEEPALIVE_ARGS ?=

@@ -12,8 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//go:build benchmark
-
 // Command benchrunmodes benchmarks mode standalone against mode raft with
 // one replica (docs/run-modes/benchmark.md): the same qrdbd binary, the
 // same flags but --mode and the raft-only flags, the same disk. Each run
@@ -26,8 +24,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -39,46 +39,114 @@ import (
 	"github.com/jeremyhahn/go-qrdb/test/performance/runmodes"
 )
 
-var (
-	qrdbdBin  = flag.String("qrdbd", "bin/runmodes/qrdbd", "qrdbd binary (built with codec_json raft qrdb_sql qrdb_mysql qrdb_vector)")
-	qrdbBin   = flag.String("qrdb", "bin/runmodes/qrdb", "qrdb CLI binary")
-	workDir   = flag.String("work", "", "work directory on the disk under test; each invocation runs in a new invocation-* directory beneath it (default: a new temp dir)")
-	clientsF  = flag.String("clients", "1,8,64", "comma-separated client counts")
-	runs      = flag.Int("runs", 3, "measurement runs per mode")
-	ops       = flag.Int("ops", 2000, "operations per workload cell, shared by the clients")
-	duration  = flag.Duration("duration", 0, "upper bound of one cell (0 = run all -ops)")
-	keys      = flag.Int("keys", 1000, "keys, rows and vectors the read workloads draw from")
-	workloadF = flag.String("workloads", "kv,sql,vector", "comma-separated workload families: kv, sql, vector")
-	modesF    = flag.String("modes", "standalone,raft", "comma-separated run modes")
-	outFile   = flag.String("out", "", "JSON results file (default: <work>/invocation-*/runmodes.json)")
-	smoke     = flag.Bool("smoke", false, "smoke run: 1 client, 1 run, a few dozen ops, KV only")
-	timeout   = flag.Duration("timeout", 2*time.Hour, "deadline of the whole benchmark")
-)
+// options are the command's flags.
+type options struct {
+	qrdbd, qrdb, work, clients, workloads, modes, out string
+	runs, ops, keys                                   int
+	duration, timeout                                 time.Duration
+	smoke                                             bool
+}
+
+// startFunc starts one node and returns it with the time its first boot
+// took to answer the first read.
+type startFunc func(ctx context.Context, cfg runmodes.DaemonConfig) (runmodes.Target, time.Duration, error)
+
+// bench is one invocation's parsed settings.
+type bench struct {
+	o       options
+	start   startFunc
+	ws      []runmodes.Workload
+	clients []int
+	cfg     runmodes.Config
+	withSQL bool
+	stderr  io.Writer
+}
 
 func main() {
-	flag.Parse()
-	if err := run(); err != nil {
+	err := run(os.Args[1:], os.Stdout, os.Stderr, startDaemon)
+	if err != nil && !errors.Is(err, flag.ErrHelp) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func run() error {
-	if *smoke {
-		*clientsF, *runs, *ops, *keys, *workloadF, *duration = "1", 1, 40, 20, "kv", 0
+// startDaemon starts a real qrdbd.
+func startDaemon(ctx context.Context, cfg runmodes.DaemonConfig) (runmodes.Target, time.Duration, error) {
+	d, err := runmodes.StartDaemon(ctx, cfg)
+	if err != nil {
+		return nil, 0, err
 	}
-	clients, err := runmodes.ParseClients(*clientsF)
+	return d, d.Startup, nil
+}
+
+// parseFlags parses the command line; usage and parse errors go to stderr.
+func parseFlags(args []string, stderr io.Writer) (options, error) {
+	var o options
+	fs := flag.NewFlagSet("benchrunmodes", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.StringVar(&o.qrdbd, "qrdbd", "bin/runmodes/qrdbd", "qrdbd binary (built with codec_json raft qrdb_sql qrdb_mysql qrdb_vector)")
+	fs.StringVar(&o.qrdb, "qrdb", "bin/runmodes/qrdb", "qrdb CLI binary (needed by the sql workloads)")
+	fs.StringVar(&o.work, "work", "", "work directory on the disk under test; each invocation runs in a new invocation-* directory beneath it (default: a new temp dir)")
+	fs.StringVar(&o.clients, "clients", "1,8,64", "comma-separated client counts")
+	fs.IntVar(&o.runs, "runs", 3, "measurement runs per mode")
+	fs.IntVar(&o.ops, "ops", 2000, "operations per workload cell, shared by the clients")
+	fs.DurationVar(&o.duration, "duration", 0, "upper bound of one cell (0 = run all -ops)")
+	fs.IntVar(&o.keys, "keys", 1000, "keys, rows and vectors the read workloads draw from")
+	fs.StringVar(&o.workloads, "workloads", "kv,sql,vector", "comma-separated workload families: kv, sql, vector")
+	fs.StringVar(&o.modes, "modes", "standalone,raft", "comma-separated run modes")
+	fs.StringVar(&o.out, "out", "", "JSON results file (default: <work>/invocation-*/runmodes.json)")
+	fs.BoolVar(&o.smoke, "smoke", false, "smoke run: 1 client, 1 run, a few dozen ops, KV only")
+	fs.DurationVar(&o.timeout, "timeout", 2*time.Hour, "deadline of the whole benchmark")
+	if err := fs.Parse(args); err != nil {
+		return o, err
+	}
+	if fs.NArg() > 0 {
+		return o, fmt.Errorf("benchrunmodes: unexpected arguments %q", fs.Args())
+	}
+	if o.smoke {
+		o.clients, o.runs, o.ops, o.keys, o.workloads, o.duration = "1", 1, 40, 20, "kv", 0
+	}
+	if o.runs < 1 {
+		return o, fmt.Errorf("benchrunmodes: -runs must be at least 1")
+	}
+	return o, nil
+}
+
+// checkExecutable refuses a binary flag that names no executable file.
+func checkExecutable(flagName, path string) error {
+	st, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("benchrunmodes: %s: %w", flagName, err)
+	}
+	if !st.Mode().IsRegular() || st.Mode().Perm()&0o111 == 0 {
+		return fmt.Errorf("benchrunmodes: %s %s is not an executable file", flagName, path)
+	}
+	return nil
+}
+
+// run runs the benchmark the arguments describe, starting each node with
+// start; the Markdown table goes to stdout, progress to stderr.
+func run(args []string, stdout, stderr io.Writer, start startFunc) error {
+	o, err := parseFlags(args, stderr)
 	if err != nil {
 		return err
 	}
-	ws, err := runmodes.Workloads(strings.Split(*workloadF, ","))
-	if err != nil {
+	b := &bench{o: o, start: start, stderr: stderr, withSQL: strings.Contains(o.workloads, "sql")}
+	if b.clients, err = runmodes.ParseClients(o.clients); err != nil {
 		return err
 	}
-	if *runs < 1 {
-		return fmt.Errorf("benchrunmodes: -runs must be at least 1")
+	if b.ws, err = runmodes.Workloads(strings.Split(o.workloads, ",")); err != nil {
+		return err
 	}
-	dir := *workDir
+	if err := checkExecutable("-qrdbd", o.qrdbd); err != nil {
+		return err
+	}
+	if b.withSQL {
+		if err := checkExecutable("-qrdb", o.qrdb); err != nil {
+			return err
+		}
+	}
+	dir := o.work
 	if dir == "" {
 		if dir, err = os.MkdirTemp("", "runmodes-"); err != nil {
 			return err
@@ -92,34 +160,34 @@ func run() error {
 	if dir, err = runmodes.NewInvocationDir(dir); err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
+	ctx, cancel := context.WithTimeout(context.Background(), o.timeout)
 	defer cancel()
 
-	cfg := runmodes.DefaultConfig()
-	cfg.Ops, cfg.Duration, cfg.Keys = *ops, *duration, *keys
-	withSQL := strings.Contains(*workloadF, "sql")
-	modes := strings.Split(*modesF, ",")
+	b.cfg = runmodes.DefaultConfig()
+	b.cfg.Ops, b.cfg.Duration, b.cfg.Keys = o.ops, o.duration, o.keys
+	modes := strings.Split(o.modes, ",")
 
 	var all []runmodes.Run
-	for r := 0; r < *runs; r++ {
+	for r := 0; r < o.runs; r++ {
 		// Alternate the order so neither mode always runs on a warm cache.
 		order := modes
 		if r%2 == 1 {
 			order = reverse(modes)
 		}
 		for _, mode := range order {
-			res, err := oneRun(ctx, strings.TrimSpace(mode), filepath.Join(dir, fmt.Sprintf("run%d-%s", r+1, mode)), withSQL, ws, clients, cfg)
+			mode = strings.TrimSpace(mode)
+			res, err := b.oneRun(ctx, mode, filepath.Join(dir, fmt.Sprintf("run%d-%s", r+1, mode)))
 			if err != nil {
 				return err
 			}
-			fmt.Fprintf(os.Stderr, "run %d %-10s first-boot=%.3fs warm=%.3fs recovery=%.3fs rss=%dMiB disk=%dMiB\n",
+			fmt.Fprintf(stderr, "run %d %-10s first-boot=%.3fs warm=%.3fs recovery=%.3fs rss=%dMiB disk=%dMiB\n",
 				r+1, res.Mode, res.FirstBootS, res.WarmStartS, res.RecoveryS, res.PeakRSS>>20, res.DiskBytes>>20)
 			all = append(all, res)
 		}
 	}
 
-	rep := runmodes.BuildReport(meta(dir, clients, cfg), all)
-	out := *outFile
+	rep := runmodes.BuildReport(meta(dir, b.clients, o, b.cfg), all)
+	out := o.out
 	if out == "" {
 		out = filepath.Join(dir, "runmodes.json")
 	}
@@ -134,11 +202,12 @@ func run() error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	fmt.Fprintln(os.Stderr, "results:", out)
-	return rep.WriteMarkdown(os.Stdout)
+	fmt.Fprintln(stderr, "results:", out)
+	return rep.WriteMarkdown(stdout)
 }
 
-func oneRun(ctx context.Context, mode, dir string, withSQL bool, ws []runmodes.Workload, clients []int, cfg runmodes.Config) (runmodes.Run, error) {
+// oneRun starts a fresh node of the mode in dir and measures it.
+func (b *bench) oneRun(ctx context.Context, mode, dir string) (runmodes.Run, error) {
 	if err := runmodes.PrepareNodeDir(dir); err != nil {
 		return runmodes.Run{}, err
 	}
@@ -147,30 +216,30 @@ func oneRun(ctx context.Context, mode, dir string, withSQL bool, ws []runmodes.W
 		return runmodes.Run{}, err
 	}
 	defer func() { _ = log.Close() }()
-	d, err := runmodes.StartDaemon(ctx, runmodes.DaemonConfig{Qrdbd: *qrdbdBin, Qrdb: *qrdbBin, Mode: mode, Dir: dir, SQL: withSQL, Log: log})
+	t, startup, err := b.start(ctx, runmodes.DaemonConfig{Qrdbd: b.o.qrdbd, Qrdb: b.o.qrdb, Mode: mode, Dir: dir, SQL: b.withSQL, Log: log})
 	if err != nil {
 		return runmodes.Run{}, fmt.Errorf("%s (log %s): %w", mode, log.Name(), err)
 	}
-	defer func() { _ = d.Stop() }()
-	res := runmodes.Run{Mode: mode, FirstBootS: d.Startup.Seconds()}
-	if res.Cells, err = runmodes.RunWorkloads(ctx, d, ws, clients, cfg); err != nil {
+	defer func() { _ = t.Stop() }()
+	res := runmodes.Run{Mode: mode, FirstBootS: startup.Seconds()}
+	if res.Cells, err = runmodes.RunWorkloads(ctx, t, b.ws, b.clients, b.cfg); err != nil {
 		return res, err
 	}
 	for _, c := range res.Cells {
-		fmt.Fprintf(os.Stderr, "  %-10s %-14s clients=%-3d ops/s=%9.0f p50=%7.2fms p99=%7.2fms\n", mode, c.Workload, c.Clients, c.OpsPerS, c.P50ms, c.P99ms)
+		fmt.Fprintf(b.stderr, "  %-10s %-14s clients=%-3d ops/s=%9.0f p50=%7.2fms p99=%7.2fms\n", mode, c.Workload, c.Clients, c.OpsPerS, c.P50ms, c.P99ms)
 	}
-	if res.PeakRSS, err = runmodes.PeakRSS(d.PID()); err != nil {
+	if res.PeakRSS, err = runmodes.PeakRSS(t.PID()); err != nil {
 		return res, err
 	}
-	if res.DiskBytes, err = runmodes.DiskBytes(d.DataDir()); err != nil {
+	if res.DiskBytes, err = runmodes.DiskBytes(t.DataDir()); err != nil {
 		return res, err
 	}
-	warm, err := runmodes.MeasureWarmStart(ctx, d)
+	warm, err := runmodes.MeasureWarmStart(ctx, t)
 	if err != nil {
 		return res, fmt.Errorf("%s warm restart (log %s): %w", mode, log.Name(), err)
 	}
 	res.WarmStartS = warm.Seconds()
-	rec, err := runmodes.MeasureRecovery(ctx, d, runmodes.RecoveryKeys)
+	rec, err := runmodes.MeasureRecovery(ctx, t, runmodes.RecoveryKeys)
 	if err != nil {
 		return res, fmt.Errorf("%s recovery (log %s): %w", mode, log.Name(), err)
 	}
@@ -193,7 +262,7 @@ func reverse(s []string) []string {
 	return out
 }
 
-func meta(dir string, clients []int, cfg runmodes.Config) map[string]string {
+func meta(dir string, clients []int, o options, cfg runmodes.Config) map[string]string {
 	cs := make([]string, len(clients))
 	for i, c := range clients {
 		cs[i] = strconv.Itoa(c)
@@ -203,11 +272,11 @@ func meta(dir string, clients []int, cfg runmodes.Config) map[string]string {
 		"nproc":      strconv.Itoa(runtime.NumCPU()),
 		"work":       dir,
 		"clients":    strings.Join(cs, ","),
-		"runs":       strconv.Itoa(*runs),
+		"runs":       strconv.Itoa(o.runs),
 		"ops":        strconv.Itoa(cfg.Ops),
 		"duration":   cfg.Duration.String(),
 		"keys":       strconv.Itoa(cfg.Keys),
-		"workloads":  *workloadF,
+		"workloads":  o.workloads,
 		"backend":    "pebble",
 		"durability": "KV writes: client default WriteOption (Sync); same config file and flags in both modes",
 	}

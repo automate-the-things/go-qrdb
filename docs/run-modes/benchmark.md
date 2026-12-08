@@ -46,8 +46,9 @@ make bench-run-modes RUNMODES_ARGS=-smoke             # 1 client, 1 run, KV only
 make bench-run-modes RUNMODES_ARGS="-work /data/bench -clients 1,8,64 -runs 3 -ops 1000 -keys 500"
 ```
 
-The command is `test/performance/runmodes/cmd/benchrunmodes` (build tag
-`benchmark`). Each invocation runs in a new `invocation-*` directory beneath
+The command is `test/performance/runmodes/cmd/benchrunmodes`; it builds
+without a build tag of its own and refuses a `-qrdbd` (or, for the SQL
+workloads, a `-qrdb`) that is not an executable file. Each invocation runs in a new `invocation-*` directory beneath
 `-work`, so repeating a command on the same `-work` never reuses a node
 directory an earlier one initialized (a node directory that is not empty is
 refused). It writes JSON to `<work>/invocation-*/runmodes.json` and the tables
