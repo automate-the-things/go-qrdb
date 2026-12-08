@@ -172,18 +172,22 @@ type startFlags struct {
 	enableREST            bool
 	enableGRPC            bool
 	enableQUIC            bool
-	quicPort              int
-	enableUnix            bool
-	unixSocketPath        string
-	enableMCP             bool
-	mcpPort               int
-	mcpEndpoint           string
-	enableMySQL           bool
-	mysqlPort             int
-	enablePgSQL           bool
-	pgsqlPort             int
-	authEnabled           bool
-	separationOfDuties    bool
+	// disableHTTP3 is --enable-http3 inverted, so the zero value serves
+	// HTTP/3 like the flag's default and protocols.http3's: a startFlags
+	// built without the flag set keeps the REST port's UDP listener.
+	disableHTTP3       bool
+	quicPort           int
+	enableUnix         bool
+	unixSocketPath     string
+	enableMCP          bool
+	mcpPort            int
+	mcpEndpoint        string
+	enableMySQL        bool
+	mysqlPort          int
+	enablePgSQL        bool
+	pgsqlPort          int
+	authEnabled        bool
+	separationOfDuties bool
 
 	invitationTTL           string
 	pendingUserSweep        string
@@ -720,6 +724,7 @@ func newStartCmdWithFlags() (*cobra.Command, *startFlags) {
 	cmd.Flags().BoolVar(&f.enableGRPC, "enable-grpc", true, "Enable gRPC API server")
 	cmd.Flags().BoolVar(&f.enableQUIC, "enable-quic", false, "Enable native QUIC transport server")
 	cmd.Flags().IntVar(&f.quicPort, "quic-port", 63004, "Native QUIC transport server port")
+	cmd.Flags().VarPF(&negatedBoolFlag{p: &f.disableHTTP3}, "enable-http3", "", "Serve REST over HTTP/3 on the admin port (UDP) and advertise it with Alt-Svc; WebTransport needs it").NoOptDefVal = "true"
 	cmd.Flags().BoolVar(&f.enableUnix, "enable-unix", false, "Enable Unix socket server")
 	cmd.Flags().StringVar(&f.unixSocketPath, "unix-socket-path", "/var/run/qrdbd/qrdbd.sock", "Unix socket file path")
 	cmd.Flags().BoolVar(&f.enableMCP, "enable-mcp", false, "Enable MCP server")
@@ -777,6 +782,29 @@ func newStartCmdWithFlags() (*cobra.Command, *startFlags) {
 
 	return cmd, f
 }
+
+// negatedBoolFlag is a boolean flag stored inverted in *p: the flag true
+// leaves *p false. It lets an on-by-default flag (--enable-http3) live in a
+// startFlags field whose zero value means on.
+type negatedBoolFlag struct{ p *bool }
+
+func (v *negatedBoolFlag) String() string {
+	if v == nil || v.p == nil {
+		return "true"
+	}
+	return strconv.FormatBool(!*v.p)
+}
+
+func (v *negatedBoolFlag) Set(s string) error {
+	b, err := strconv.ParseBool(s)
+	if err != nil {
+		return err
+	}
+	*v.p = !b
+	return nil
+}
+
+func (v *negatedBoolFlag) Type() string { return "bool" }
 
 // applyConfigToFlags applies YAML configuration values to startFlags for
 // fields that were not explicitly set via CLI flags. CLI flags always take
@@ -917,6 +945,9 @@ func applyConfigToFlags(cmd *cobra.Command, f *startFlags, cfg *qrdbconfig.Confi
 	}
 	if !cmd.Flags().Changed("enable-quic") {
 		f.enableQUIC = cfg.Protocols.QUIC
+	}
+	if !cmd.Flags().Changed("enable-http3") {
+		f.disableHTTP3 = !cfg.Protocols.HTTP3Enabled()
 	}
 	if !cmd.Flags().Changed("quic-port") {
 		f.quicPort = cfg.Server.QUICPort
@@ -3688,6 +3719,7 @@ func buildServerConfig(f *startFlags) (*qrdbconfig.Config, error) {
 			REST:       f.enableREST,
 			GRPC:       f.enableGRPC,
 			QUIC:       f.enableQUIC,
+			HTTP3:      qrdbconfig.BoolPtr(!f.disableHTTP3),
 			Unix:       f.enableUnix,
 			MCP:        f.enableMCP,
 			MySQL:      f.enableMySQL,

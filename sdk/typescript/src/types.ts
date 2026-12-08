@@ -1979,6 +1979,33 @@ export interface ListPermissionsResponse {
     readonly categories: readonly PermissionCategory[];
 }
 
+/**
+ * The tenancy reach of a permission the caller holds (Go
+ * transport.PermissionScope): `self` in the caller's own tenant, `cross`
+ * across tenants, `tenant-only` in the caller's tenant under strict
+ * separation (the system tenant is denied), `self-strict` confined to the
+ * caller's own tenant for every caller, the system tenant included. No
+ * scope checks record ownership: a `self-strict` grant such as
+ * `certs:list` covers every record of the caller's tenant, other users'
+ * included.
+ */
+export type PermissionScope = 'self' | 'cross' | 'tenant-only' | 'self-strict';
+
+/**
+ * One effective permission of the authenticated caller, wildcards expanded
+ * (Go transport.PermissionInfo, GET /permissions/own).
+ */
+export interface PermissionInfo {
+    /** The permission in "resource:action" form (e.g. "kv:put"). */
+    readonly name: string;
+    /** The portion before the colon. */
+    readonly resource: string;
+    /** The portion after the colon. */
+    readonly action: string;
+    /** The tenancy reach of the permission. */
+    readonly scope: PermissionScope;
+}
+
 // ---------------------------------------------------------------------------
 // Certificate management types
 // ---------------------------------------------------------------------------
