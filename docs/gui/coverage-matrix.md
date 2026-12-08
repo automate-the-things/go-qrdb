@@ -38,6 +38,7 @@ The UI reaches the backend only through the TypeScript SDK (`@qrdb/sdk`, `sdk/ty
 | Database | `updateEtcd` | components/database/DatabaseEtcdSettings.svelte (views/admin/DatabaseDetail.svelte) | database-etcd-seal.spec.ts; SDK wire: sdk/typescript/test/rest-contract.test.ts, wails-database-update-contract.test.ts | gap none |
 | Database | `seal` | components/database/DatabaseSealControls.svelte (views/admin/DatabaseDetail.svelte) | database-etcd-seal.spec.ts; SDK wire: sdk/typescript/test/rest-contract.test.ts | REST only: the desktop has no per-database seal binding |
 | Database | `unseal` | components/database/DatabaseSealControls.svelte (views/admin/DatabaseDetail.svelte), passphrase barriers | database-etcd-seal.spec.ts; SDK wire: sdk/typescript/test/rest-contract.test.ts | REST only: the desktop has no per-database seal binding |
+| Index | `create` | views/user/IndexManager.svelte (Create Index modal: unique, sparse, numeric, case-insensitive) | dom/indexes-roundtrip.spec.ts sdk rest-index-wire.test.ts wails-index-create-flags.test.ts | *verified* |
 | KV | `get` (`consistency` option) | views/user/KVExplorer.svelte (toolbar "Read consistency": strong, linearizable, eventual; detail "Re-read") | kv-consistency-guarded.spec.ts sdk kv-options-guarded-contract.test.ts | follower reads not offered: the Go SDK REST transport sends `follower`, the server accepts `follower_read` |
 | KV | `put` (`writeMode` option) | views/user/KVExplorer.svelte (save form "Write mode": sync, wal_durable, batched) | kv-consistency-guarded.spec.ts sdk kv-options-guarded-contract.test.ts |  |
 | KV | `putIfAbsent` | views/user/KVExplorer.svelte (create form "Only if absent") | kv-consistency-guarded.spec.ts sdk kv-options-guarded-contract.test.ts |  |
@@ -61,7 +62,7 @@ The UI reaches the backend only through the TypeScript SDK (`@qrdb/sdk`, `sdk/ty
 | UserAuthFactor | `remove` | views/admin/AuthFactorsPage.svelte (factor sheet, behind a ConfirmDialog; the last active factor is revoked with force and the dialog says so) | dom/auth-factors-roundtrip.spec.ts sdk user-auth-factors-contract.test.ts | *verified* |
 | UserAuthFactor | `rotate` | views/admin/AuthFactorsPage.svelte (?sheet=factor-<id>) | dom/auth-factors-roundtrip.spec.ts sdk user-auth-factors-contract.test.ts | *verified* |
 
-Rows: 52 operations, 39 *verified*, 7 by name match only (`capabilities`, `getTopology`, `health`, and the four KV rows from #1880), 2 REST only (`approveJoinRequest`, `rejectJoinRequest`: proved by the SDK contract test, since the mocked tier's desktop binding has no join-request call), 3 database rows (`updateEtcd` gap none; `seal`, `unseal` REST only, no desktop binding).
+Rows: 53 operations, 40 *verified*, 7 by name match only (`capabilities`, `getTopology`, `health`, and the four KV rows from #1880), 2 REST only (`approveJoinRequest`, `rejectJoinRequest`: proved by the SDK contract test, since the mocked tier's desktop binding has no join-request call), 3 database rows (`updateEtcd` gap none; `seal`, `unseal` REST only, no desktop binding).
 
 ## No API
 
