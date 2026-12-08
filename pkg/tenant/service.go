@@ -1096,7 +1096,7 @@ func (s *TenantService) CreateTenant(ctx context.Context, id, name string, isola
 		BarrierAutoUnseal: cfg.barrierAutoUnseal,
 		IsolationPolicy:   cfg.isolationPolicy,
 		CreatedAt:         now,
-		Status:            StatusActive,
+		Status:            initialStatus(cfg.firstAdmin),
 		UpdatedAt:         now,
 	}
 	// A volume tenant runs exactly one local Raft group (its per-tenant Host),
@@ -1166,7 +1166,7 @@ func (s *TenantService) CreateTenant(ctx context.Context, id, name string, isola
 		s.reconcileDeferred(ctx, id, unhold())
 		unhold = nil
 	}
-	if err := bindFirstAdmin(ctx, s.logger, cfg.firstAdmin, info, s.UndoCreateTenant); err != nil {
+	if err := bindFirstAdmin(ctx, s.logger, cfg.firstAdmin, info, s.UndoCreateTenant, s.activate); err != nil {
 		return nil, err
 	}
 

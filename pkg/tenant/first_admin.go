@@ -73,18 +73,31 @@ func requireFirstAdmin(ctx context.Context, id string, binder FirstAdminBinder) 
 	return &FirstAdminRequiredError{TenantID: id}
 }
 
-// bindFirstAdmin runs binder for the committed tenant info. On a binder
-// error it undoes the create through undo, on a context detached from the
-// caller's deadline and bounded by firstAdminUndoTimeout, and returns a
-// *FirstAdminBindError carrying both errors. A nil binder binds nothing:
-// requireFirstAdmin already refused the create unless it is exempt.
-func bindFirstAdmin(ctx context.Context, logger *slog.Logger, binder FirstAdminBinder, info *TenantInfo, undo func(context.Context, string) error) error {
+// bindFirstAdmin runs binder for the committed tenant info, which CreateTenant
+// committed StatusProvisioning (initialStatus). On the binder's success it
+// moves the record to StatusActive through activate and updates info to the
+// activated record, before CreateTenant returns. On a binder error, or an
+// activation error (*TenantActivationError), it undoes the create through
+// undo, on a context detached from the caller's deadline and bounded by
+// firstAdminUndoTimeout, and returns a *FirstAdminBindError carrying both
+// errors. A nil binder binds nothing: requireFirstAdmin already refused the
+// create unless it is exempt, and an exempt create committed StatusActive.
+//
+// The binder writes into the provisioning tenant from inside the service,
+// not through the auth middleware, so the provisioning status refuses none
+// of its writes.
+func bindFirstAdmin(ctx context.Context, logger *slog.Logger, binder FirstAdminBinder, info *TenantInfo, undo func(context.Context, string) error, activate func(context.Context, string) (*TenantInfo, error)) error {
 	if binder == nil {
 		return nil
 	}
 	bindErr := binder.BindFirstAdmin(WithTenantID(ctx, info.ID), info)
 	if bindErr == nil {
-		return nil
+		active, actErr := activate(ctx, info.ID)
+		if actErr == nil {
+			*info = *active
+			return nil
+		}
+		bindErr = &TenantActivationError{TenantID: info.ID, Err: actErr}
 	}
 	undoCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), firstAdminUndoTimeout)
 	defer cancel()

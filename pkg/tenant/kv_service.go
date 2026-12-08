@@ -155,7 +155,7 @@ func (s *kvTenantService) CreateTenant(ctx context.Context, id, name string, iso
 		Name:          name,
 		IsolationType: isolationType,
 		CreatedAt:     now,
-		Status:        StatusActive,
+		Status:        initialStatus(cfg.firstAdmin),
 		UpdatedAt:     now,
 	}
 
@@ -173,7 +173,7 @@ func (s *kvTenantService) CreateTenant(ctx context.Context, id, name string, iso
 		slog.String("name", name),
 		slog.String("isolation_type", string(isolationType)))
 
-	if err := bindFirstAdmin(ctx, s.logger, cfg.firstAdmin, info, s.UndoCreateTenant); err != nil {
+	if err := bindFirstAdmin(ctx, s.logger, cfg.firstAdmin, info, s.UndoCreateTenant, s.activate); err != nil {
 		return nil, err
 	}
 
