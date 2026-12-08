@@ -86,6 +86,7 @@ import type {
     RedeemInvitationOptions,
     RoleClient,
     GroupClient,
+    UserAuthFactorClient,
     SealClient,
     ServerConfigClient,
     SQLClient,
@@ -131,6 +132,7 @@ import type {
     DatabaseConnectionConfig,
     DatabaseRaftConfig,
     DatabaseProtocolConfig,
+    DatabaseEtcdProtocolInfo,
     DatabaseSQLConfig,
     UpdateDatabaseSQLRequest,
     DatabaseCompactionConfig,
@@ -146,6 +148,11 @@ import type {
     ListGroupsRequest,
     ListGroupsResponse,
     GroupMember,
+    AddUserAuthFactorRequest,
+    AddUserAuthFactorResult,
+    RotateUserAuthFactorRequest,
+    UserAuthFactor,
+    UserAuthFactorList,
     CreateRoleRequest,
     CreateUserRequest,
     CollectionInfo,
@@ -260,6 +267,9 @@ import type {
     ListTenantsResponse,
     TenantInfo,
     UpdateTenantRequest,
+    ListDeletedTenantsRequest,
+    ListDeletedTenantsResponse,
+    ReconcileDeletedTenantsResponse,
     UpdateTenantResponse,
     TenantBarrierInitRequest,
     TenantBarrierInitResponse,
@@ -341,6 +351,19 @@ import {
     type GroupWire,
     type ListGroupsWire,
 } from './group-wire.js';
+import {
+    addUserAuthFactorResultFromWire,
+    addUserAuthFactorWire,
+    parseUserIdAsString,
+    rotateUserAuthFactorWire,
+    userAuthFactorFromWire,
+    userAuthFactorListFromWire,
+    userIdToWireNumber,
+    type AddUserAuthFactorWireResult,
+    type RotateUserAuthFactorWireResult,
+    type UserAuthFactorEnvelopeWire,
+    type UserAuthFactorListWire,
+} from './user-factor-wire.js';
 import { parsePrometheusText } from './metrics.js';
 
 // ---------------------------------------------------------------------------
@@ -2227,6 +2250,66 @@ export class RestClient implements Client {
         };
     }
 
+    /**
+     * A user's authentication factors. Bodies are read and written as text so
+     * user_id, a Snowflake above 2^53 that the handlers send as a bare
+     * number, keeps every digit; metadata keys are never re-cased.
+     */
+    get authFactors(): UserAuthFactorClient {
+        const jsonBody = (wire: Record<string, unknown>): RequestInit => ({
+            headers: { 'Content-Type': 'application/json' },
+            body: userIdToWireNumber(wire),
+        });
+        return {
+            add: async (req: AddUserAuthFactorRequest): Promise<AddUserAuthFactorResult> => {
+                this.ensureConnected();
+                return addUserAuthFactorResultFromWire(parseUserIdAsString<AddUserAuthFactorWireResult>(
+                    await this.fetchText('/v1/users/factors', {
+                        method: 'POST',
+                        ...jsonBody(addUserAuthFactorWire(req)),
+                    }),
+                ));
+            },
+            list: async (userId: string): Promise<UserAuthFactorList> => {
+                this.ensureConnected();
+                return userAuthFactorListFromWire(parseUserIdAsString<UserAuthFactorListWire>(
+                    await this.fetchText(`/v1/users/factors/list${buildQuery({ user_id: userId })}`),
+                ));
+            },
+            get: async (factorId: string): Promise<UserAuthFactor> => {
+                this.ensureConnected();
+                return userAuthFactorFromWire(parseUserIdAsString<UserAuthFactorEnvelopeWire>(
+                    await this.fetchText(`/v1/users/factors/${encodeURIComponent(factorId)}`),
+                ).factor);
+            },
+            remove: async (factorId: string, opts?: { readonly force?: boolean }): Promise<void> => {
+                this.ensureConnected();
+                await this.fetchVoid(
+                    `/v1/users/factors/${encodeURIComponent(factorId)}${buildQuery({ force: opts?.force ? true : undefined })}`,
+                    { method: 'DELETE' },
+                );
+            },
+            rotate: async (req: RotateUserAuthFactorRequest): Promise<UserAuthFactor> => {
+                this.ensureConnected();
+                return userAuthFactorFromWire(parseUserIdAsString<RotateUserAuthFactorWireResult>(
+                    await this.fetchText('/v1/users/factors/rotate', {
+                        method: 'POST',
+                        ...jsonBody(rotateUserAuthFactorWire(req)),
+                    }),
+                ).new_factor);
+            },
+            relabel: async (factorId: string, label: string): Promise<UserAuthFactor> => {
+                this.ensureConnected();
+                return userAuthFactorFromWire(parseUserIdAsString<UserAuthFactorEnvelopeWire>(
+                    await this.fetchText(`/v1/users/factors/${encodeURIComponent(factorId)}/label`, {
+                        method: 'PUT',
+                        ...jsonBody({ label }),
+                    }),
+                ).factor);
+            },
+        };
+    }
+
     /** @inheritdoc */
     get roles(): RoleClient {
         return {
@@ -2408,6 +2491,38 @@ export class RestClient implements Client {
                             mysql: protocol.mysql ?? false,
                             postgresql: protocol.postgresql ?? false,
                         }),
+                    },
+                );
+            },
+            updateEtcd: async (name: string, etcd: DatabaseEtcdProtocolInfo): Promise<DatabaseInfo> => {
+                this.ensureConnected();
+                return this.fetchJSON<DatabaseInfo>(`/v1/databases/${encodeURIComponent(name)}/etcd`,
+                    {
+                        method: 'PATCH',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            enabled: etcd.enabled,
+                            listenAddr: etcd.listenAddr,
+                            ...(etcd.advertiseClientUrls === undefined || etcd.advertiseClientUrls.length === 0
+                                ? {}
+                                : { advertiseClientUrls: etcd.advertiseClientUrls }),
+                        }),
+                    },
+                );
+            },
+            seal: async (name: string): Promise<void> => {
+                this.ensureConnected();
+                await this.fetchVoid(`/v1/databases/${encodeURIComponent(name)}/seal`, { method: 'POST' });
+            },
+            unseal: async (name: string, secret: string): Promise<void> => {
+                this.ensureConnected();
+                // The passphrase goes only over https and never follows a
+                // redirect, as the node and tenant unseal.
+                await this.fetchSecretVoid(`/v1/databases/${encodeURIComponent(name)}/unseal`,
+                    {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ secret }),
                     },
                 );
             },
@@ -3108,6 +3223,31 @@ export class RestClient implements Client {
             barrierStatus: async (tenantId: string): Promise<TenantBarrierStatusResponse> => {
                 this.ensureConnected();
                 return this.fetchJSON<TenantBarrierStatusResponse>(`/v1/tenants/${encodeURIComponent(tenantId)}/barrier/status`,
+                );
+            },
+            barrierSeal: async (tenantId: string): Promise<void> => {
+                this.ensureConnected();
+                // POST /v1/tenants/{id}/barrier/seal takes no body and
+                // responds 204 No Content.
+                await this.fetchVoid(`/v1/tenants/${encodeURIComponent(tenantId)}/barrier/seal`,
+                    { method: 'POST' },
+                );
+            },
+            listDeleted: async (req?: ListDeletedTenantsRequest): Promise<ListDeletedTenantsResponse> => {
+                this.ensureConnected();
+                const page = await this.fetchJSON<ListDeletedTenantsResponse>(`/v1/tenants/deleted/list${buildQuery({
+                    page_size: req?.pageSize,
+                    page_token: req?.pageToken,
+                })}`);
+                // The server always sends the array; an empty page may be null.
+                return { ...page, tombstones: page.tombstones ?? [] };
+            },
+            reconcileDeleted: async (): Promise<ReconcileDeletedTenantsResponse> => {
+                this.ensureConnected();
+                // A pass that failed for only some ids answers 200 with its
+                // report, whose failed list names them.
+                return this.fetchJSON<ReconcileDeletedTenantsResponse>('/v1/tenants/deleted/reconcile',
+                    { method: 'POST' },
                 );
             },
             updateQuotas: async (req: UpdateTenantQuotasRequest): Promise<UpdateTenantQuotasResponse> => {
