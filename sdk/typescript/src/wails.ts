@@ -69,6 +69,7 @@ import type {
     UserClient,
     VectorClient,
     VolumePoolClient,
+    ABACPolicyClient,
     VolumePoolMove,
     WatchClient,
     WatchHandle,
@@ -244,6 +245,7 @@ import type {
     UpdateTenantEntitlementsRequest,
     UpdateTenantEntitlementsResponse,
     VolumePool,
+    ABACPolicy,
     VolumePoolDetail,
     ListVolumePoolsResponse,
     ListVolumePoolTenantsResponse,
@@ -405,7 +407,9 @@ function wrapBindings(
  * Normalizes the rejections of a binding to Errors, like wrapBindings, but
  * hands results back unchanged. For bindings that speak snake_case Go JSON
  * mapped by a wire module (AuthFactorBinding): fromSnake would also rename
- * free-form keys such as a factor's metadata.
+ * free-form keys such as a factor's metadata. Also for documents whose keys
+ * are the wire format itself (ABACPolicyBinding: policies carry apiVersion
+ * and user-keyed label, variable and match maps).
  */
 function wrapErrors(
     b: Record<string, (...args: unknown[]) => Promise<unknown>>,
@@ -481,6 +485,7 @@ interface WailsBindings {
         UserBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
         InvitationBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
         RoleBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
+        ABACPolicyBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
         GroupBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
         AuthFactorBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
         CertBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
@@ -1866,6 +1871,28 @@ export class WailsClient implements Client {
      * wrapBindings, which turns the tenant page's `next_page_token` into
      * `nextPageToken`.
      */
+    get abacPolicies(): ABACPolicyClient {
+        const b = wrapErrors(getBindings().main.ABACPolicyBinding);
+        return {
+            create: async (policy: ABACPolicy): Promise<ABACPolicy> => {
+                return b.Create(policy) as Promise<ABACPolicy>;
+            },
+            get: async (name: string, tenantId?: string): Promise<ABACPolicy> => {
+                return b.Get(tenantId ?? '', name) as Promise<ABACPolicy>;
+            },
+            list: async (tenantId?: string): Promise<ABACPolicy[]> => {
+                const resp = (await b.List(tenantId ?? '')) as { policies?: ABACPolicy[] | null } | null;
+                return resp?.policies ?? [];
+            },
+            update: async (policy: ABACPolicy): Promise<ABACPolicy> => {
+                return b.Update(policy) as Promise<ABACPolicy>;
+            },
+            delete: async (name: string, tenantId?: string): Promise<void> => {
+                await b.Delete(tenantId ?? '', name);
+            },
+        };
+    }
+
     get volumePools(): VolumePoolClient {
         const b = wrapBindings(getBindings().main.VolumePoolBinding);
         return {
