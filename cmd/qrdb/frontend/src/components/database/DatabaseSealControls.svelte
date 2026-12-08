@@ -71,7 +71,7 @@
   } = $props();
 
   const headingId = $props.id();
-  let status: DatabaseBarrierStatus | null = $state(null);
+  let status = $state<DatabaseBarrierStatus | null>(null);
   let loading = $state(true);
   let loadError = $state("");
   let confirmSeal = $state(false);
