@@ -3135,21 +3135,38 @@ let authFactorSetVersion = 0;
               return (perDb[account] ??= []);
             };
             const targetDb = (on: string): string => /^`((?:[^`]|``)*)`/.exec(on)?.[1]?.replace(/``/g, "`") ?? (_database ?? "");
+            // A spec may give each database its own tables
+            // (__QRDB_MOCK_SQL_TABLES__) and each table its own columns
+            // (__QRDB_MOCK_SQL_COLUMNS__); both default to the one kv table.
+            // Listings hold per database ("SQLBinding.Execute:SHOW FULL
+            // TABLES@<db>") and column reads per table ("SQLBinding.Execute:
+            // SHOW COLUMNS@<table>"), so a spec can complete them out of order.
+            const schemaWin = window as unknown as {
+              __QRDB_MOCK_SQL_TABLES__?: Record<string, string[]>;
+              __QRDB_MOCK_SQL_COLUMNS__?: Record<string, Array<{ Field: string; Type: string }>>;
+            };
             if (/^SHOW\s+FULL\s+TABLES\b/i.test(q)) {
               const db = /FROM\s+`((?:[^`]|``)*)`/i.exec(q)?.[1] ?? (_database ?? "");
+              await maybeHold(`SQLBinding.Execute:SHOW FULL TABLES@${db}`);
               const col = `Tables_in_${db}`;
+              const names = schemaWin.__QRDB_MOCK_SQL_TABLES__?.[db] ?? ["kv"];
               return {
                 columns: [col, "Table_type"],
-                rows: [{ [col]: "kv", Table_type: "BASE TABLE" }],
-                rowCount: 1,
+                rows: names.map((name) => ({ [col]: name, Table_type: "BASE TABLE" })),
+                rowCount: names.length,
                 duration: "0.4ms",
               };
             }
             if (/^SHOW\s+COLUMNS\b/i.test(q)) {
-              const rows = [
-                { Field: "key", Type: "varchar(65535)", Null: "NO", Key: "PRI", Default: null, Extra: "" },
-                { Field: "value", Type: "varchar(65535)", Null: "YES", Key: "", Default: null, Extra: "" },
-              ];
+              const table = /^SHOW\s+COLUMNS\s+FROM\s+`((?:[^`]|``)*)`/i.exec(q)?.[1]?.replace(/``/g, "`") ?? "";
+              await maybeHold(`SQLBinding.Execute:SHOW COLUMNS@${table}`);
+              const custom = schemaWin.__QRDB_MOCK_SQL_COLUMNS__?.[table];
+              const rows = custom
+                ? custom.map((c, i) => ({ Field: c.Field, Type: c.Type, Null: "YES", Key: i === 0 ? "PRI" : "", Default: null, Extra: "" }))
+                : [
+                    { Field: "key", Type: "varchar(65535)", Null: "NO", Key: "PRI", Default: null, Extra: "" },
+                    { Field: "value", Type: "varchar(65535)", Null: "YES", Key: "", Default: null, Extra: "" },
+                  ];
               return { columns: ["Field", "Type", "Null", "Key", "Default", "Extra"], rows, rowCount: rows.length, duration: "0.4ms" };
             }
             if (/^SHOW\s+INDEX\b/i.test(q)) {
