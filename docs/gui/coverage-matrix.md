@@ -44,6 +44,11 @@ The UI reaches the backend only through the TypeScript SDK (`@qrdb/sdk`, `sdk/ty
 | Seal | `generateRecoveryKeys` | components/RecoveryKeyPanel.svelte (Seal Manager, Recovery Holders card, unsealed only; share-free result, holders claim with the CLI or desktop app) | dom/barrier-shamir.spec.ts sdk seal-contract.test.ts wails-seal-contract.test.ts | *verified* |
 | Seal | `recoveryStatus` | components/RecoveryKeyPanel.svelte (status line and refresh) | dom/barrier-shamir.spec.ts sdk seal-contract.test.ts wails-seal-contract.test.ts | *verified* |
 | Seal | `deleteRecoveryKeys` | components/RecoveryKeyPanel.svelte (behind a ConfirmModal naming the consequence) | dom/barrier-shamir.spec.ts sdk seal-contract.test.ts wails-seal-contract.test.ts | *verified* |
+| ABACPolicy | `create` | views/admin/PolicyManager.svelte (#/access/policies, ?sheet=create-policy) | admin-policies.spec.ts sdk abac-policies-contract.test.ts wails-abac-policies-contract.test.ts | *verified* |
+| ABACPolicy | `get` | views/admin/PolicyManager.svelte (?sheet=policy-<name>) | admin-policies.spec.ts sdk abac-policies-contract.test.ts wails-abac-policies-contract.test.ts | *verified* |
+| ABACPolicy | `list` | views/admin/PolicyManager.svelte stores/connection-manager.svelte.ts (admin view probe) | admin-policies.spec.ts sdk abac-policies-contract.test.ts wails-abac-policies-contract.test.ts | *verified* |
+| ABACPolicy | `update` | views/admin/PolicyManager.svelte (policy sheet, Enabled toggle) | admin-policies.spec.ts sdk abac-policies-contract.test.ts wails-abac-policies-contract.test.ts | *verified* |
+| ABACPolicy | `delete` | views/admin/PolicyManager.svelte (policy sheet, behind a ConfirmDialog) | admin-policies.spec.ts sdk abac-policies-contract.test.ts wails-abac-policies-contract.test.ts | *verified* |
 | Tenant | `barrierSeal` | views/admin/TenantLifecycleSection.svelte (Tenants page, "Seal barrier", behind a ConfirmDialog) | tenant-lifecycle.spec.ts sdk tenant-lifecycle-contract.test.ts | *verified* |
 | Tenant | `listDeleted` | views/admin/DeletedTenantsSection.svelte (Tenants page, a page at a time, Show more) | tenant-lifecycle.spec.ts sdk tenant-lifecycle-contract.test.ts | *verified* |
 | Tenant | `reconcileDeleted` | views/admin/DeletedTenantsSection.svelte (Tenants page, "Reconcile", behind a ConfirmDialog; the report lists removed, skipped and failed) | tenant-lifecycle.spec.ts sdk tenant-lifecycle-contract.test.ts | *verified* |
@@ -55,7 +60,7 @@ The UI reaches the backend only through the TypeScript SDK (`@qrdb/sdk`, `sdk/ty
 | UserAuthFactor | `remove` | views/admin/AuthFactorsPage.svelte (factor sheet, behind a ConfirmDialog; the last active factor is revoked with force and the dialog says so) | dom/auth-factors-roundtrip.spec.ts sdk user-auth-factors-contract.test.ts | *verified* |
 | UserAuthFactor | `rotate` | views/admin/AuthFactorsPage.svelte (?sheet=factor-<id>) | dom/auth-factors-roundtrip.spec.ts sdk user-auth-factors-contract.test.ts | *verified* |
 
-Rows: 46 operations, 33 *verified*, 7 by name match only (`capabilities`, `getTopology`, `health`, and the four KV rows from #1880), 2 REST only (`approveJoinRequest`, `rejectJoinRequest`: proved by the SDK contract test, since the mocked tier's desktop binding has no join-request call), 3 database rows (`updateEtcd` gap none; `seal`, `unseal` REST only, no desktop binding).
+Rows: 51 operations, 38 *verified*, 7 by name match only (`capabilities`, `getTopology`, `health`, and the four KV rows from #1880), 2 REST only (`approveJoinRequest`, `rejectJoinRequest`: proved by the SDK contract test, since the mocked tier's desktop binding has no join-request call), 3 database rows (`updateEtcd` gap none; `seal`, `unseal` REST only, no desktop binding).
 
 ## No API
 

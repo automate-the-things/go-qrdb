@@ -320,13 +320,17 @@ func TestList_PrefixNarrowsAcrossBothNameForms(t *testing.T) {
 }
 
 func TestList_SkipsNamesThatAreNotRecords(t *testing.T) {
-	e := newMemEngine(t)
+	e, dir := newLocalEngine(t)
 	require.NoError(t, e.Set([]byte("real"), []byte("v")))
-	// go-objstore refuses a Put of a ".tmp-" segment (reserved for a
-	// provider's temporary file), so those names are covered by the
-	// decodeDirectName and isHashedName cases above, not planted here.
 	for _, name := range []string{"k/6B31_", "h/abc", "other/object"} {
 		require.NoError(t, e.store.Put(name, strings.NewReader("x")))
+	}
+	// An interrupted writer leaves its .tmp- file on disk; the object-store
+	// library refuses to Put such a name, so write it the way it really appears.
+	for _, name := range []string{"k/.tmp-123", "h/.tmp-123"} {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+		require.NoError(t, os.WriteFile(path, []byte("x"), 0o600))
 	}
 	got, err := e.List(nil)
 	require.NoError(t, err)
