@@ -197,14 +197,38 @@ func TestOperatorIdentityAccess_StrictFloorRefusesInheritingTenant(t *testing.T)
 	}
 }
 
-func TestOperatorIdentityAccess_SharedTenantNeverRefused(t *testing.T) {
-	sink := &mockAuditLogger{}
-	m := builtInMiddleware(t, withOperatorTrails(sink),
-		WithIsolationPolicyReader(policyFixture(tenant.ClusterIsolationPolicyStrict, tenant.TenantIsolationPolicyStrict)))
-	if _, err := m.AuthorizeOperatorIdentityAccess(operatorCtx(), "globex", permission.UsersReadTenant); err != nil {
-		t.Fatalf("read of a shared tenant under a strict floor = %v, want admitted", err)
+// A strict cluster floor governs a shared (prefix) tenant as it governs an
+// isolated one (owner, ruling 1873 item 7): the operator is refused the
+// prefix tenant's identity records under a strict floor, and admitted under
+// the default (unset) and operator-access floors.
+func TestOperatorIdentityAccess_PrefixTenantGovernedByFloor(t *testing.T) {
+	t.Run("strict floor refuses", func(t *testing.T) {
+		for _, perm := range []permission.Permission{permission.UsersReadTenant, permission.UsersWriteTenant} {
+			sink := &mockAuditLogger{}
+			m := builtInMiddleware(t, withOperatorTrails(sink),
+				WithIsolationPolicyReader(policyFixture(tenant.ClusterIsolationPolicyStrict, tenant.TenantIsolationPolicyInherit)))
+			_, err := m.AuthorizeOperatorIdentityAccess(operatorCtx(), "globex", perm)
+			var refused *OperatorAccessRefusedError
+			if !errors.As(err, &refused) || refused.TenantID != "globex" || refused.Policy != tenant.ClusterIsolationPolicyStrict {
+				t.Fatalf("%s of a prefix tenant under a strict floor = %v, want *OperatorAccessRefusedError{globex, strict}", perm, err)
+			}
+			if ClassifyAuthError(err) != AuthFailureUnauthorized {
+				t.Fatalf("refusal classified %v, want unauthorized", ClassifyAuthError(err))
+			}
+			wantBothTrails(t, sink, "globex", audit.ResultDenied)
+		}
+	})
+	for _, floor := range []tenant.ClusterIsolationPolicy{tenant.ClusterIsolationPolicyUnset, tenant.ClusterIsolationPolicyOperatorAccess} {
+		t.Run("floor "+string(floor)+" admits", func(t *testing.T) {
+			sink := &mockAuditLogger{}
+			m := builtInMiddleware(t, withOperatorTrails(sink),
+				WithIsolationPolicyReader(policyFixture(floor, tenant.TenantIsolationPolicyInherit)))
+			if _, err := m.AuthorizeOperatorIdentityAccess(operatorCtx(), "globex", permission.UsersReadTenant); err != nil {
+				t.Fatalf("read of a prefix tenant under floor %q = %v, want admitted", floor, err)
+			}
+			wantBothTrails(t, sink, "globex", audit.ResultSuccess)
+		})
 	}
-	wantBothTrails(t, sink, "globex", audit.ResultSuccess)
 }
 
 func TestOperatorIdentityAccess_TenantAdminRefused(t *testing.T) {

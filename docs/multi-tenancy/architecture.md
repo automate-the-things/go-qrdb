@@ -768,7 +768,9 @@ committed meanwhile is kept rather than refused.
   floor (`ClusterIsolationPolicy`: unset, `strict` or `operator-access`,
   tighten-only) and the per-tenant opt-in (`TenantIsolationPolicy`: inherit
   or `strict`), applied through `UpdateTenant`, which refuses a loosening
-  with `IsolationPolicyChangeError`. The policy governs isolated tenants only.
+  with `IsolationPolicyChangeError`. The storage rules govern isolated tenants
+  only; the operator identity-access gate applies the policy to every tenant,
+  `prefix` included (ruling 1873 item 7).
   The cluster floor is configured with `tenant.isolation_policy`
   (`QRDB_TENANT_ISOLATION_POLICY`), written once the strict-isolation
   activation check passes (the same check as the isolation-policy verbs) and
@@ -1044,14 +1046,21 @@ they are:
 | Rate-limit buckets | node memory | Platform self-protection. Never persisted. |
 | Platform audit trail | hash-chained, replicated in the system shard (today the node-local file the audit feature still writes) | It records platform actions: tenant create and delete, plan changes, seal and unseal requests, policy changes, operator access and passthrough relays. A tenant's own events are in the tenant's trail. |
 
-**The policy governs isolated tenants only.** A tenant is **shared** (`prefix`: prefixed keys in the shared
+**The storage rules govern isolated tenants; operator access is governed for
+every tenant.** A tenant is **shared** (`prefix`: prefixed keys in the shared
 store under the shared barrier; in raft mode, the shared group) or
 **isolated** (`barrier`, `volume`, or `raft` in raft mode only). A shared
 tenant has no key and no store of its own, so its records live in the system
-shard, and the strict policy has nothing to say about it. The consequences:
+shard, and the strict storage rules have nothing to say about it. The
+consequences:
 
-- The floor and a tenant's own `strict` opt-in never refuse a shared tenant:
-  creating one, or asking for `strict` on one, succeeds under every floor.
+- The floor and a tenant's own `strict` opt-in never refuse a shared tenant's
+  create or storage: creating one, or asking for `strict` on one, succeeds
+  under every floor.
+- A strict cluster floor governs a shared tenant's operator access (owner,
+  ruling 1873 item 7): the operator identity-access gate refuses the platform
+  operator a `prefix` tenant's users, roles and credentials under a strict
+  effective policy, as it refuses an isolated tenant's.
 - Strict-only behaviour (the strict default for isolated tenants, the home
   moves) applies to isolated tenants, behind the cluster feature gate
   described in [Feature gate and upgrade](#feature-gate-and-upgrade).
@@ -1750,7 +1759,7 @@ acknowledgements are ordinary metadata writes.
 | # | Question | Ruling |
 |---|---|---|
 | **S1** | Cluster-wide only, or per tenant? | **B.** The cluster sets a floor. A tenant may opt into `strict` under an `operator-access` floor. |
-| **S2** | May `strict` include `prefix` tenants? | The policy applies to isolated tenants only; a shared (`prefix`) tenant is never refused by the floor. |
+| **S2** | May `strict` include `prefix` tenants? | **Yes** (owner, ruling 1873 item 7): a strict cluster floor governs a prefix tenant; the operator identity-access gate refuses it. |
 | **S3** | What becomes of `barrier` mode? | **A.** Barrier tenants get a home group. |
 | **S4** | Must a strict tenant's Raft log be under the tenant's key? | **Yes.** A strict tenant never has a node-key log. It uses the dedicated-WAL mechanism: mandatory, failing closed, in every run mode, sealed in order, evicted and restarted with its group, under per-node keys; key rotation is a later phase. |
 | **S5** | May database names appear in system records? | **B.** No. System records use opaque database ids. |

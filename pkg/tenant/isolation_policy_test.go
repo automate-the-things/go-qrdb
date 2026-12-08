@@ -176,7 +176,8 @@ func TestTenantService_SetClusterIsolationPolicy_PersistsAcrossNewServiceInstanc
 }
 
 // ---------------------------------------------------------------------------
-// The policy governs isolated tenants only: a shared tenant is never refused
+// The storage rules govern isolated tenants only: a shared tenant's create is
+// never refused (its operator access is governed: ruling 1873 item 7)
 // ---------------------------------------------------------------------------
 
 func TestTenantService_CreateTenant_SharedAllowedUnderStrictFloor(t *testing.T) {
