@@ -1039,7 +1039,7 @@ A tenant's `Status` (`pkg/tenant/status.go`) is enforced by the auth chain, not
 by each handler. `AuthMiddleware.finalizeIdentity` and `finalizeDelegated` call
 `checkTenantActive` (`pkg/auth/middleware/tenant_status.go`) once the identity's
 tenant is normalized, beside the account's own lifecycle gate, so every
-transport refuses a principal of a suspended or disabled tenant with
+transport refuses a principal of a suspended, disabled or provisioning tenant with
 `*TenantNotActiveError`, classed with `*UserDisabledError` (403 /
 `PermissionDenied`). The record is read through `WithTenantStatusReader` on
 every request, with no cache, so a token issued before a suspension is refused
