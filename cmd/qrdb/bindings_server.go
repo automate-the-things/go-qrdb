@@ -26,6 +26,8 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/prometheus/common/expfmt"
+
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 	quicraftconfig "github.com/jeremyhahn/go-quicraft/pkg/config"
 	quicraftsm "github.com/jeremyhahn/go-quicraft/pkg/sm"
@@ -581,6 +583,30 @@ func (b *EmbeddedServerBinding) openEmbeddedAudit(cfg *EmbeddedConfig) (audit.Au
 		return nil, &EmbeddedAuditError{Path: filepath.Join(dataDir, rel), Err: err}
 	}
 	return trail, nil
+}
+
+// metricsText gathers what a node serves on /metrics, through the same
+// gatherer (server.MetricsGatherer: the process registry and the shared Raft
+// registry), and returns it in the text exposition format.
+// It does not take b.mu: running is atomic and both registries are
+// process-wide and outlive the server, so a scrape never waits on a start or
+// stop and a scrape racing StopEmbedded returns either the text or the
+// not-running error. Unexported, so Wails binds no second metrics method.
+func (b *EmbeddedServerBinding) metricsText() (string, error) {
+	if !b.running.Load() {
+		return "", &EmbeddedServerError{Op: "metrics", Err: &NotRunningError{}}
+	}
+	families, err := server.MetricsGatherer().Gather()
+	if err != nil {
+		return "", &EmbeddedServerError{Op: "metrics", Err: err}
+	}
+	var out strings.Builder
+	for _, mf := range families {
+		if _, err := expfmt.MetricFamilyToText(&out, mf); err != nil {
+			return "", &EmbeddedServerError{Op: "metrics", Err: err}
+		}
+	}
+	return out.String(), nil
 }
 
 // StopEmbedded shuts down the embedded host or local backend, cancels
