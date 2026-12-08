@@ -56,7 +56,7 @@ const ARTIFACTS = ["admin-cert.pem", "admin-key.pem", "ca.pem"] as const;
 
 let dataDir: string;
 let adminUrl: string;
-let ports: { admin: number; raft: number; grpc: number };
+let ports: { admin: number; raft: number; grpc: number; noise: number };
 let proc: ChildProcess | null = null;
 
 let firstBootArtifacts: Record<string, ArtifactState>;
@@ -120,6 +120,8 @@ function startDaemon(): ChildProcess {
       "--raft-address", `127.0.0.1:${ports.raft}`,
       "--admin-port", String(ports.admin),
       "--grpc-port", String(ports.grpc),
+      // Its own Noise bootstrap port: the per-worker daemon holds 63006.
+      "--bootstrap-noise-port", String(ports.noise),
       // No explicit --tls-client-auth: with auth enabled the daemon
       // defaults to VerifyClientCertIfGiven, which both serves /health
       // without a cert and authenticates the admin mTLS cert.
@@ -169,12 +171,13 @@ async function stopDaemon(p: ChildProcess): Promise<void> {
 }
 
 test.beforeAll(async () => {
-  const [admin, raft, grpc] = await Promise.all([
+  const [admin, raft, grpc, noise] = await Promise.all([
+    findFreePort(),
     findFreePort(),
     findFreePort(),
     findFreePort(),
   ]);
-  ports = { admin, raft, grpc };
+  ports = { admin, raft, grpc, noise };
   dataDir = mkdtempSync(join(tmpdir(), "qrdb-idem-e2e-"));
   adminUrl = `https://127.0.0.1:${admin}`;
 

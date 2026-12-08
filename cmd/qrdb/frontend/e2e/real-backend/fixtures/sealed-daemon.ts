@@ -127,8 +127,8 @@ function writeSealConfig(
     "storage:",
     "  volume_pools:",
     "    - name: default",
-    `      paths: ["${poolDir}"]`,
-    "      strategy: round_robin",
+    `      path: "${poolDir}"`,
+    '      provider: "dir"',
   );
 
   writeFileSync(configPath, lines.join("\n") + "\n", { mode: 0o600 });
@@ -156,7 +156,8 @@ async function spawnSealedDaemon(
   configPath: string,
   opts: SealedDaemonOptions,
 ): Promise<SpawnedDaemon> {
-  const [adminPort, raftPort, grpcPort] = await Promise.all([
+  const [adminPort, raftPort, grpcPort, noisePort] = await Promise.all([
+    findFreePort(),
     findFreePort(),
     findFreePort(),
     findFreePort(),
@@ -178,6 +179,10 @@ async function spawnSealedDaemon(
     String(adminPort),
     "--grpc-port",
     String(grpcPort),
+    // Each daemon its own Noise bootstrap port: the default 63006 is
+    // shared, and the per-worker daemon holds it while a spec's own runs.
+    "--bootstrap-noise-port",
+    String(noisePort),
     // Auth posture: the default sealed fixtures disable auth so barrier
     // operations do not require credentials (the barrier itself still
     // encrypts data). The auth-enabled variant omits --tls-client-auth so

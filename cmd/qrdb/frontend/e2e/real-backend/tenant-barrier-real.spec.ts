@@ -76,7 +76,7 @@ async function https(method: string, url: string, body?: unknown): Promise<{ sta
 }
 
 test.beforeAll(async () => {
-  const [adminPort, raftPort, grpcPort] = await Promise.all([findFreePort(), findFreePort(), findFreePort()]);
+  const [adminPort, raftPort, grpcPort, noisePort] = await Promise.all([findFreePort(),findFreePort(), findFreePort(), findFreePort()]);
   const dataDir = mkdtempSync(join(tmpdir(), "qrdb-tnt-real-"));
   const poolDir = join(dataDir, "pool", "p1");
   mkdirSync(poolDir, { recursive: true });
@@ -93,8 +93,8 @@ test.beforeAll(async () => {
       "storage:",
       "  volume_pools:",
       "    - name: default",
-      `      paths: ["${poolDir}"]`,
-      "      strategy: round_robin",
+      `      path: "${poolDir}"`,
+      '      provider: "dir"',
       "",
     ].join("\n"),
     { mode: 0o600 },
@@ -106,6 +106,7 @@ test.beforeAll(async () => {
       "start", "--config", configPath, "--data-dir", dataDir,
       "--listen", `127.0.0.1:${raftPort}`, "--raft-address", `127.0.0.1:${raftPort}`,
       "--admin-port", String(adminPort), "--grpc-port", String(grpcPort),
+      "--bootstrap-noise-port", String(noisePort),
       "--auth-enabled=false", "--tls-client-auth=request", "--discovery", "static",
       "--peers", `1=127.0.0.1:${raftPort}`, "--replica-id", "1", "--log-level", "warn",
       "--enable-grpc=false", "--enable-unix=false", "--enable-quic=false", "--enable-mcp=false",
