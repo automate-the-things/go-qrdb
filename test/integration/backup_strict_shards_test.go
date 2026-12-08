@@ -50,7 +50,7 @@ func TestBackup_PlatformBackupLeavesStrictTenantShardsOut(t *testing.T) {
 		{
 			homeNodeMode: homeNodeMode{
 				name:   "standalone",
-				config: homeNodeConfig,
+				config: backupStrictNodeConfig,
 				open: func(ctx context.Context, cfg *qrdbconfig.Config) (*qrdbnode.Node, error) {
 					return qrdbnode.NewStandaloneNode(ctx, cfg, nil, homeNodeOptions()...)
 				},
@@ -63,7 +63,7 @@ func TestBackup_PlatformBackupLeavesStrictTenantShardsOut(t *testing.T) {
 				raft:       true,
 				passphrase: "backup-strict-shards-secret",
 				config: func(t *testing.T) *qrdbconfig.Config {
-					cfg := homeNodeConfig(t)
+					cfg := backupStrictNodeConfig(t)
 					cfg.Seal.Strategy = string(seal.StrategyPassphrase)
 					addr := fmt.Sprintf("127.0.0.1:%d", allocatePorts(t, 1)[0])
 					cfg.Raft.ReplicaID = 1
@@ -160,6 +160,16 @@ func TestBackup_PlatformBackupLeavesStrictTenantShardsOut(t *testing.T) {
 			}
 		})
 	}
+}
+
+// backupStrictNodeConfig is the home suite's node config with authentication
+// enabled: the test tightens a tenant to strict, which a node run with
+// authentication disabled refuses (tenant.StrictIsolationAuthDisabledError).
+func backupStrictNodeConfig(t *testing.T) *qrdbconfig.Config {
+	t.Helper()
+	cfg := homeNodeConfig(t)
+	cfg.Auth.Enabled = qrdbconfig.BoolPtr(true)
+	return cfg
 }
 
 // platformBackup takes a plaintext platform backup of every shard the node
