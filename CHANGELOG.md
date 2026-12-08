@@ -19,6 +19,7 @@ are not reconstructed here — their history is in the git log.
 
 ### Changed
 
+- **A raft-isolated tenant's database keeps the backend it names, and system-tenant databases are placed (#923).** A create that names a backend keeps it (an unnamed one takes the node's `database_defaults.backend`, then raft); a named local backend is resolved through the common binding resolver and refused with its typed error. The system tenant's creates take the tenant path without plan gates or quotas, and a raft database it creates gets a replicated placement.
 - **The Users page's find-user form has an explicit Username / Email selector (#1892).** It no longer guesses from an "@" in the query, so a username that holds an "@" opens its own account, not the one whose email matches it.
 - The index manager creates case-insensitive indexes (#1882): the Create Index modal offers a Case-insensitive option, in the browser and on the desktop.
 - The desktop app shows the metrics page (#1888): `AdminBinding.Metrics` returns the embedded server's process and Raft registries, or a remote REST node's `/metrics`, as Prometheus text; the Go SDK adds `transport.MetricsReader`, which the REST transport implements.
