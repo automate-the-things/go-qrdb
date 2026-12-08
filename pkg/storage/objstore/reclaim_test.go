@@ -206,14 +206,14 @@ func TestReclaim_InterruptedReopensForCleanup(t *testing.T) {
 		// between the two leaves the namespace its owner's.
 		"drop stops after the reclamation": func(t *testing.T) (*reclaimStore, *reclaimStore) {
 			e, store, journal := newReclaimEngine(t)
-			require.NoError(t, e.claimOwner("db-a"))
+			require.NoError(t, e.claimOwner("db-a", nil))
 			require.NoError(t, e.Reclaim())
 			return store, journal
 		},
 		"owner marker delete fails": func(t *testing.T) (*reclaimStore, *reclaimStore) {
 			e, store, journal := newReclaimEngine(t)
 			e.owner = "db-a"
-			require.NoError(t, e.claimOwner("db-a"))
+			require.NoError(t, e.claimOwner("db-a", nil))
 			store.deleteFails[ownerMarkerName] = true
 			require.ErrorIs(t, e.ReleaseOwner(), errProvider)
 			clear(store.deleteFails)
@@ -257,7 +257,7 @@ func TestReleaseOwner_Rules(t *testing.T) {
 	t.Run("own namespace with records", func(t *testing.T) {
 		e, store, journal := newReclaimEngine(t)
 		e.owner = "db-a"
-		require.NoError(t, e.claimOwner("db-a"))
+		require.NoError(t, e.claimOwner("db-a", nil))
 		require.NoError(t, e.ReleaseOwner())
 		require.Empty(t, names(t, store))
 		require.Empty(t, names(t, journal))
@@ -267,7 +267,7 @@ func TestReleaseOwner_Rules(t *testing.T) {
 	t.Run("foreign object keeps the owner marker", func(t *testing.T) {
 		e, store, _ := newReclaimEngine(t)
 		e.owner = "db-a"
-		require.NoError(t, e.claimOwner("db-a"))
+		require.NoError(t, e.claimOwner("db-a", nil))
 		require.NoError(t, store.Storage.Put("foreign/x", strings.NewReader("x")))
 		var retained *NamespaceRetainedError
 		require.ErrorAs(t, e.ReleaseOwner(), &retained)
