@@ -574,6 +574,12 @@ var databaseRules = []rule{
 	// A strict tenant's request that resolves to the shared node-keyed
 	// store is refused by the same policy (G1).
 	as(&service.StrictTenantSharedStoreError{}, FailedPrecondition),
+	// A backend the tenant's isolation cannot hold: the request's choice
+	// against the tenant's configuration, not a fault.
+	as(&database.BackendIsolationConflictError{}, Unprocessable),
+	// A backend "objstore" database on a node with no object storage
+	// opener: the node's configuration, not the request, must change.
+	as(&database.ObjstoreOpenerRequiredError{}, FailedPrecondition),
 	as(&database.InvalidConcurrencyError{}, InvalidArgument),
 	// A database configuration that fails validation is the caller's error,
 	// not the server's: each of these used to reach REST as a 500.

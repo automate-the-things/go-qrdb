@@ -13,6 +13,11 @@
 // limitations under the License.
 
 import type {
+    AddUserAuthFactorRequest,
+    AddUserAuthFactorResult,
+    RotateUserAuthFactorRequest,
+    UserAuthFactor,
+    UserAuthFactorList,
     // Admin / health
     HealthResponse,
     StatusResponse,
@@ -161,6 +166,7 @@ import type {
     DatabaseInfo,
     CreateDatabaseRequest,
     DatabaseProtocolConfig,
+    DatabaseEtcdProtocolInfo,
     DatabaseSQLConfig,
     DatabaseCompactionConfig,
     DatabaseRaftConfig,
@@ -315,27 +321,73 @@ export interface ConnectionClient {
 // ---------------------------------------------------------------------------
 
 /**
+ * KVReadConsistency is a read's consistency level, as the server's
+ * `?consistency=` parameter names it: `strong` (full consensus),
+ * `linearizable` (ReadIndex, the default) or `eventual` (local, may be stale).
+ */
+export type KVReadConsistency = 'strong' | 'linearizable' | 'eventual';
+
+/**
+ * KVWriteMode is a write's durability mode, as the server's `?write_mode=`
+ * parameter names it: `sync` (committed through consensus, the default),
+ * `wal_durable` (local WAL only) or `batched` (amortised consensus).
+ */
+export type KVWriteMode = 'sync' | 'wal_durable' | 'batched';
+
+/** KVGetOptions configures {@link KVClient.get}. */
+export interface KVGetOptions {
+    /** Read consistency; absent means the server default (linearizable). */
+    readonly consistency?: KVReadConsistency;
+}
+
+/** KVPutOptions configures {@link KVClient.put}. */
+export interface KVPutOptions {
+    /** Write mode; absent means the server default (sync). */
+    readonly writeMode?: KVWriteMode;
+}
+
+/**
  * KVClient provides data-plane key-value operations. Values are
  * represented as strings; binary data should be base64-encoded by the
  * caller.
  */
 export interface KVClient {
     /**
-     * Stores a key-value pair through Raft consensus.
+     * Stores a key-value pair through Raft consensus, with the server's
+     * default write mode (sync) unless `options.writeMode` names another.
      *
      * @param key - The key to store.
      * @param value - The value to associate with the key.
      */
-    put(key: string, value: string): Promise<void>;
+    put(key: string, value: string, options?: KVPutOptions): Promise<void>;
 
     /**
-     * Retrieves a value by key with a linearizable read.
+     * Retrieves a value by key; a linearizable read unless
+     * `options.consistency` names another level.
      *
      * @param key - The key to retrieve.
      * @returns The stored value.
      * @throws {@link import('./errors.js').KeyNotFoundError} when the key does not exist.
      */
-    get(key: string): Promise<string>;
+    get(key: string, options?: KVGetOptions): Promise<string>;
+
+    /**
+     * Stores value under key only when the key does not exist, in one
+     * server-evaluated step (POST /kv/put-if-absent).
+     *
+     * @returns true when it stored, false when the key already existed.
+     */
+    putIfAbsent(key: string, value: string): Promise<boolean>;
+
+    /**
+     * Replaces key's value with next only when its stored value equals
+     * expected, in one server-evaluated step (POST /kv/compare-and-swap).
+     * An absent key stays absent: a swap is not a create.
+     *
+     * @returns true when it swapped, false when the value did not match or
+     * the key does not exist.
+     */
+    compareAndSwap(key: string, expected: string, next: string): Promise<boolean>;
 
     /**
      * Removes a key through Raft consensus.
@@ -508,8 +560,9 @@ export interface AdminClient {
 
     /**
      * Returns the node's Prometheus metrics, parsed from the text
-     * exposition format into metric families. Maps to GET /metrics. The
-     * desktop (Wails) binding rejects with NotImplementedError.
+     * exposition format into metric families. Maps to GET /metrics; on the
+     * desktop (Wails) to AdminBinding.Metrics, which reads the embedded
+     * server's registries or a remote REST profile's /metrics.
      */
     metrics(): Promise<MetricFamily[]>;
 }
@@ -1376,6 +1429,29 @@ export interface GroupClient {
 }
 
 /**
+ * A user's authentication factors (/v1/users/factors). RestClient and
+ * WailsClient (the desktop AuthFactorBinding) both implement it. PINs have no
+ * wire capability here: they are set by the ceremony and the barrier lifecycle.
+ */
+export interface UserAuthFactorClient {
+    /** Enrol a factor. A conditional add that is refused enrols nothing. */
+    add(req: AddUserAuthFactorRequest): Promise<AddUserAuthFactorResult>;
+    /** Every factor of a user, active and revoked, with the factor-set version. */
+    list(userId: string): Promise<UserAuthFactorList>;
+    /** One factor by ID. */
+    get(factorId: string): Promise<UserAuthFactor>;
+    /**
+     * Revoke a factor. The server refuses the user's last active factor
+     * unless `force` is set.
+     */
+    remove(factorId: string, opts?: { readonly force?: boolean }): Promise<void>;
+    /** Revoke a factor and enrol its replacement; resolves to the replacement. */
+    rotate(req: RotateUserAuthFactorRequest): Promise<UserAuthFactor>;
+    /** Rename a factor; resolves to the updated record. */
+    relabel(factorId: string, label: string): Promise<UserAuthFactor>;
+}
+
+/**
  * RoleClient provides role management operations. Roles aggregate
  * fine-grained permissions and can be assigned to users.
  */
@@ -1561,6 +1637,35 @@ export interface DatabaseClient {
      * @returns The updated database information.
      */
     updateProtocol(name: string, protocol: DatabaseProtocolConfig): Promise<DatabaseInfo>;
+
+    /**
+     * Turns a database's etcd v3 wire protocol listener on or off and sets
+     * the address it binds (PATCH /v1/databases/{name}/etcd).
+     *
+     * @param name - Database name.
+     * @param etcd - Whether the listener serves, its bind address and the
+     *   client URLs it advertises.
+     * @returns The updated database information.
+     */
+    updateEtcd(name: string, etcd: DatabaseEtcdProtocolInfo): Promise<DatabaseInfo>;
+
+    /**
+     * Seals a database's encryption barrier: its data is unreadable until
+     * the database is unsealed (POST /v1/databases/{name}/seal).
+     *
+     * @param name - Database name.
+     */
+    seal(name: string): Promise<void>;
+
+    /**
+     * Unseals a passphrase-sealed database barrier with its passphrase
+     * (POST /v1/databases/{name}/unseal). A Shamir database barrier is
+     * unsealed by a quorum of its holders from the qrdb CLI.
+     *
+     * @param name - Database name.
+     * @param secret - The database barrier passphrase.
+     */
+    unseal(name: string, secret: string): Promise<void>;
 
     /**
      * Updates a database's SQL settings: its default concurrency mode.
@@ -3028,6 +3133,9 @@ export interface Client {
 
     /** IAM group management. */
     readonly groups: GroupClient;
+
+    /** A user's authentication factors (mTLS, FIDO2, PIV, PKCS#11). */
+    readonly authFactors: UserAuthFactorClient;
 
     /** Certificate management. */
     readonly certs: CertClient;

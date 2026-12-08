@@ -243,6 +243,7 @@ func attachHomeSource(n *Node, source tenant.HomeStoreSource, served []tenant.St
 	if creds, ok := n.Credential.(tenantHomesSetter); ok {
 		creds.SetTenantHomes(source)
 	}
+	n.homeSource.Store(&attachedHomeSource{source: source})
 	return true
 }
 
@@ -265,6 +266,26 @@ func attachVectorTenantHomes(n *Node) error {
 		return &VectorServiceError{Err: ErrStoreResolverLocatesNoHomes}
 	}
 	v.SetTenantHomeResolver(homes)
+	return nil
+}
+
+// attachedHomeSource boxes the attached tenant.HomeStoreSource for
+// Node.homeSource.
+type attachedHomeSource struct {
+	source tenant.HomeStoreSource
+}
+
+// TenantHomes returns the tenant home source attached to n --
+// tenant.LocalHomes on a standalone node (AttachLocalTenantHomes), the
+// Raft-backed TenantHomes on a clustered one (AttachTenantHomes) -- or nil
+// when none is attached (no barrier registry, tenant homes not wired).
+func (n *Node) TenantHomes() tenant.HomeStoreSource {
+	if n == nil {
+		return nil
+	}
+	if h := n.homeSource.Load(); h != nil {
+		return h.source
+	}
 	return nil
 }
 
