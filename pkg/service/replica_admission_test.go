@@ -56,6 +56,9 @@ func (noActivations) PutIfAbsent(context.Context, string, []byte) (bool, error) 
 func (noActivations) ListAll(context.Context, string) ([]string, error)         { return nil, nil }
 func (noActivations) ListStale(context.Context, string) ([]string, error)       { return nil, nil }
 func (noActivations) Delete(context.Context, string) error                      { return nil }
+func (noActivations) CompareAndSwap(context.Context, string, []byte, []byte) (bool, error) {
+	return false, nil
+}
 func (noActivations) Get(context.Context, string) ([]byte, error) {
 	return nil, errors.New("key not found")
 }

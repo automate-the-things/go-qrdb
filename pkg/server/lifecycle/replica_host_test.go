@@ -214,6 +214,9 @@ func (gateNoActivations) PutIfAbsent(context.Context, string, []byte) (bool, err
 func (gateNoActivations) ListAll(context.Context, string) ([]string, error)   { return nil, nil }
 func (gateNoActivations) ListStale(context.Context, string) ([]string, error) { return nil, nil }
 func (gateNoActivations) Delete(context.Context, string) error                { return nil }
+func (gateNoActivations) CompareAndSwap(context.Context, string, []byte, []byte) (bool, error) {
+	return false, nil
+}
 func (gateNoActivations) Get(context.Context, string) ([]byte, error) {
 	return nil, errors.New("key not found")
 }
