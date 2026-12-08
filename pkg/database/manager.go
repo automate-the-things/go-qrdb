@@ -1929,14 +1929,19 @@ func (m *Manager) updateMeta(ctx context.Context, db *Database, mutate func(*Dat
 // owns its store). Background maintenance
 // enumerates these, not List, so a database nothing has opened since a
 // restart is still reached. A tenant whose home is sealed here is
-// skipped (*TenantsSkippedError): maintenance cannot reach its stores
-// anyway, and every other tenant's databases are still listed.
+// skipped: the records of every other tenant are returned together with a
+// *TenantsSkippedError naming the sealed ones. That is a partial result,
+// never a complete listing: a caller that needs every record (a store
+// migration, a guard over every root) refuses on the error, and one that
+// can show a partial listing (an operator's view) keeps the records and
+// passes the error on.
 func (m *Manager) ListRecords(ctx context.Context) ([]DatabaseMeta, error) {
 	return m.listRecords(ctx, false)
 }
 
 // listRecords is ListRecords; keepDropping also returns the records whose
-// drop has not finished.
+// drop has not finished. A sealed tenant's skip is returned with the
+// partial list as the *TenantsSkippedError, never dropped.
 func (m *Manager) listRecords(ctx context.Context, keepDropping bool) ([]DatabaseMeta, error) {
 	cat, err := m.catalog("list database records")
 	if err != nil {
@@ -1958,6 +1963,9 @@ func (m *Manager) listRecords(ctx context.Context, keepDropping bool) ([]Databas
 			continue
 		}
 		out = append(out, meta)
+	}
+	if skipped != nil {
+		return out, skipped
 	}
 	return out, nil
 }
@@ -2528,7 +2536,9 @@ func (m *Manager) SetRaftReplicaNodes(nodes RaftReplicaNodes) {
 // that the backend factory materializes in a store of its own, opened on
 // this node or not. A factory that materializes nothing returns none. A
 // record whose binding cannot be resolved fails the listing: a caller
-// that rewrites every database's store must not miss one. Records being
+// that rewrites every database's store must not miss one; for the same
+// reason a sealed tenant's skip (*TenantsSkippedError) fails it, with no
+// partial list. Records being
 // dropped are left out; an encryption migration lists them too
 // (recordBindings with keepDropping).
 func (m *Manager) RecordBindings(ctx context.Context) ([]*Binding, error) {

@@ -34,7 +34,9 @@ func (e *StoreMigrationUnsupportedError) Error() string {
 // another barrier and left alone. An objstore database cannot be encrypted
 // at rest, and a Pebble binding whose write-ahead log lives under walDir
 // (storage.wal_dir) would lose its WAL-only records: both are refused with
-// a *StoreMigrationUnsupportedError. The daemon and the embedded node both
+// a *StoreMigrationUnsupportedError. A tenant whose home is sealed here
+// fails it too (*TenantsSkippedError): its stores cannot be listed, and a
+// migration must not run over a partial list. The daemon and the embedded node both
 // enumerate through here.
 func NodeEncryptedStoreDirs(ctx context.Context, m *Manager, walDir string) (pebbleDirs, fileDirs []string, err error) {
 	return encryptedStoreDirs(ctx, m, walDir, nil, func(b *Binding) bool { return b.Encryptor == EncryptorNode })
@@ -46,7 +48,9 @@ func NodeEncryptedStoreDirs(ctx context.Context, m *Manager, walDir string) (peb
 // anything that closes the database manager erases it. Its catalog record is
 // read the way NodeEncryptedStoreDirs reads it (a database pinned to another
 // node is that node's), and a record naming the memory backend counts even
-// where no binding resolves.
+// where no binding resolves. A tenant whose home is sealed here fails it
+// (*TenantsSkippedError): the memory databases that tenant holds are
+// unknown, so no partial list is returned for a caller to treat as all.
 func NodeMemoryDatabases(ctx context.Context, m *Manager) ([]string, error) {
 	if m == nil {
 		return nil, nil
@@ -108,7 +112,9 @@ type BindingWALDirResolver interface {
 // re-encrypts them with its Host's stores. It refuses, like
 // NodeEncryptedStoreDirs, a store the migration cannot move: an objstore
 // database, or a Pebble store whose log the factory keeps under
-// storage.wal_dir (BindingWALReporter).
+// storage.wal_dir (BindingWALReporter). Like NodeEncryptedStoreDirs it
+// fails when a tenant's home is sealed here (*TenantsSkippedError), with
+// no partial list.
 func TenantEncryptedStoreDirs(ctx context.Context, m *Manager, tenantID string) (pebbleDirs, fileDirs []string, err error) {
 	if m == nil {
 		return nil, nil, nil
