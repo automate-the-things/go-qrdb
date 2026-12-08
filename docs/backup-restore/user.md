@@ -143,6 +143,30 @@ There is no built-in scheduler and no retention policy: running `create`,
 `verify` and `delete` is your scheduler's job. Deleting an ID the repository
 does not hold is refused as not found, never reported as done.
 
+**Restore at boot on a sealed node.** `qrdbd start --restore-backup-id <id>`
+runs the full restore before any listener opens. When the system barrier
+needs a passphrase to unseal, the node does not open its usual unseal
+listener for it: it unseals offline, from `--unseal-credentials-file`, a
+file holding the passphrase or `-` to read it from stdin. One trailing
+newline is stripped. The barrier must already be initialized: a boot
+restore onto an empty data directory whose barrier is sealed by a
+passphrase is refused.
+
+```bash
+qrdbd start --restore-backup-id 3f8e2a1c-7b4d-4e9a-9c61-2d5f0b8a7e43 \
+     --backup-dir /var/lib/qrdb/backups --backup-key-dir /etc/qrdb/keys \
+     --unseal-credentials-file /etc/qrdb/unseal.passphrase ...
+# or pipe the passphrase in:
+qrdbd start --restore-backup-id 3f8e2a1c-7b4d-4e9a-9c61-2d5f0b8a7e43 \
+     --unseal-credentials-file - ... < /etc/qrdb/unseal.passphrase
+```
+
+No admin, gRPC or other API listener opens, and a first node does not
+advertise its trust anchor to joining nodes, until the restore has ended.
+If no credentials are given, or they are empty or wrong, the boot is refused
+before any port is bound. Keep the passphrase file readable only by the
+`qrdbd` user.
+
 ## Backups on object storage
 
 `backup.destination` names the go-objstore provider backups are written to
