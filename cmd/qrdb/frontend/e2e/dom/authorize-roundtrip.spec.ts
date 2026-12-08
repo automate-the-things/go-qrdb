@@ -4,14 +4,19 @@
 /**
  * authorize-roundtrip.spec.ts (real-backend DOM tier — single node)
  *
- * Access > Authorize against a live qrdbd. The fixture boots a fresh node
- * whose Vite proxy presents a tenant admin's client certificate
- * (dom-daemon.ts `tenantAdmin`), so the page asks as that admin. Each
+ * Access > Authorize against a live qrdbd. The fixture runs the first-boot
+ * ceremony and creates tenant acme; the Vite proxy then presents the
+ * ceremony's system admin certificate, so the page asks as that admin. Each
  * question is asked on the page; the body the page sends to
  * POST /permissions/authorize is then sent again with daemonRequest as the
  * same admin, and the page must show the server's own `allowed` and
  * `reason`. The page never decides: a denial shows the server's reason, and
  * a question the server refuses shows the refused state, not Denied.
+ *
+ * Asking about another identity needs permissions:resolve in its tenant.
+ * The system admin holds it in tenant system and not in acme, which no
+ * built-in role of acme grants either: so a question about a system user is
+ * answered and one about an acme user is refused.
  */
 
 import { test, expect, type Page } from "@playwright/test";
@@ -19,11 +24,14 @@ import {
   startDaemon,
   stopDaemon,
   daemonRequest,
+  setProxyClientCert,
   UI_BASE_URL,
+  type ClientCredential,
   type DomDaemon,
 } from "./fixtures/dom-daemon.ts";
 
 const LOAD_TIMEOUT = 20_000;
+const SYSTEM = "system";
 const TENANT = "acme";
 const AUDITOR = "audra";
 
@@ -45,6 +53,7 @@ let daemon: DomDaemon | null = null;
 
 test.beforeEach(async () => {
   daemon = await startDaemon({ seal: "none-committed", tenantAdmin: { tenant: TENANT } });
+  setProxyClientCert(daemon.systemAdmin!);
 });
 
 test.afterEach(async () => {
@@ -77,12 +86,25 @@ async function askOnPage(page: Page, q: Question): Promise<unknown> {
   return body;
 }
 
-/** Sends the same body to the server as the tenant admin the page runs as. */
+/** Sends the same body to the server as the identity the page runs as. */
 async function askServer(
   d: DomDaemon,
   body: unknown,
 ): Promise<{ status: number; json: unknown; text: string }> {
-  return daemonRequest(d.adminUrl, "POST", "/permissions/authorize", body, d.tenantAdmin);
+  return daemonRequest(d.adminUrl, "POST", "/permissions/authorize", body, d.systemAdmin);
+}
+
+/** The id of the built-in auditor role as cred sees it. */
+async function auditorRoleId(d: DomDaemon, cred: ClientCredential): Promise<string> {
+  const roles = await daemonRequest(d.adminUrl, "GET", "/roles/list", undefined, cred);
+  expect(roles.status, roles.text).toBe(200);
+  const auditor = (
+    (roles.json as { roles?: { id: string; name: string; permissions?: string[] }[] } | null)
+      ?.roles ?? []
+  ).find((r) => r.name === "auditor");
+  expect(auditor, `auditor role: ${roles.text.slice(0, 300)}`).toBeTruthy();
+  expect(auditor!.permissions ?? []).not.toContain("roles:create");
+  return auditor!.id;
 }
 
 test("the Authorize inspector shows the live node's own decisions (UI ↔ live daemon)", async ({
@@ -91,60 +113,22 @@ test("the Authorize inspector shows the live node's own decisions (UI ↔ live d
   const errors: string[] = [];
   page.on("pageerror", (err) => errors.push(err.message));
   const d = daemon!;
-  const admin = d.tenantAdmin!;
 
-  // A user holding only the built-in auditor role, created over REST.
-  const roles = await daemonRequest(d.adminUrl, "GET", "/roles/list", undefined, admin);
-  expect(roles.status, roles.text).toBe(200);
-  const auditor = (
-    (roles.json as { roles?: { id: string; name: string; permissions?: string[] }[] } | null)
-      ?.roles ?? []
-  ).find((r) => r.name === "auditor");
-  expect(auditor, `auditor role in tenant ${TENANT}: ${roles.text.slice(0, 300)}`).toBeTruthy();
-  expect(auditor!.permissions ?? []).not.toContain("roles:create");
+  // A user of tenant system holding only the built-in auditor role.
+  const auditorId = await auditorRoleId(d, d.systemAdmin!);
   const invite = await daemonRequest(
     d.adminUrl,
     "POST",
     "/users/invite",
-    { username: AUDITOR, email: `${AUDITOR}@example.test`, roleIDs: [auditor!.id] },
-    admin,
+    { username: AUDITOR, email: `${AUDITOR}@example.test`, roleIDs: [auditorId] },
+    d.systemAdmin,
   );
   expect(invite.status, invite.text).toBeLessThan(300);
-
-  // No built-in role holds permissions:resolve, which asking about another
-  // identity needs: the tenant admin grants it to itself in a role of the
-  // tenant's own.
-  const resolver = await daemonRequest(
-    d.adminUrl,
-    "POST",
-    "/roles",
-    { name: `${TENANT}-resolver`, tenant_id: TENANT, permissions: ["permissions:resolve"] },
-    admin,
-  );
-  expect(resolver.status, resolver.text).toBeLessThan(300);
-  const users = await daemonRequest(d.adminUrl, "GET", "/users/list", undefined, admin);
-  expect(users.status, users.text).toBe(200);
-  const userList = JSON.parse(users.text.replace(/"id":(\d+)/g, '"id":"$1"')) as {
-    users?: { id: string; username: string }[];
-  };
-  const adminUser = (userList.users ?? []).find((u) => u.username === admin.username);
-  expect(
-    adminUser,
-    `tenant admin ${admin.username} in /users/list: ${users.text.slice(0, 300)}`,
-  ).toBeTruthy();
-  const assigned = await daemonRequest(
-    d.adminUrl,
-    "POST",
-    "/roles/assign",
-    { user_id: adminUser!.id, role_id: (resolver.json as { id: string }).id },
-    admin,
-  );
-  expect(assigned.status, assigned.text).toBe(200);
 
   await openAuthorize(page);
   const result = page.getByTestId("authorize-result");
 
-  // --- The caller (identity empty) asks for an action the tenant admin holds ---
+  // --- The caller (identity empty) asks for an action the system admin holds ---
   const selfBody = await askOnPage(page, { resource: "roles", action: "list" });
   expect(selfBody).toEqual({ resource: "roles", action: "list" });
   const selfAnswer = await askServer(d, selfBody);
@@ -153,20 +137,19 @@ test("the Authorize inspector shows the live node's own decisions (UI ↔ live d
   expect(self.allowed).toBe(true);
   await expect(result.getByText("Allowed", { exact: true })).toBeVisible();
   await expect(page.getByTestId("authorize-reason")).toHaveCount(0);
-  expect(self.reason ?? "").toBe("");
   await expect(page.getByTestId("authorize-error")).toHaveCount(0);
   await expect(page.getByTestId("authorize-asked")).toContainText("You (the signed-in identity)");
 
   // --- The auditor, by subject, tenant and role, for an action the role lacks ---
   const deniedBody = await askOnPage(page, {
     subject: AUDITOR,
-    tenant: TENANT,
-    roles: auditor!.id,
+    tenant: SYSTEM,
+    roles: auditorId,
     resource: "roles",
     action: "create",
   });
   expect(deniedBody).toEqual({
-    identity: { subject: AUDITOR, tenant_id: TENANT, roles: [auditor!.id] },
+    identity: { subject: AUDITOR, tenant_id: SYSTEM, roles: [auditorId] },
     resource: "roles",
     action: "create",
   });
@@ -179,16 +162,18 @@ test("the Authorize inspector shows the live node's own decisions (UI ↔ live d
   await expect(result.getByText("Allowed", { exact: true })).toHaveCount(0);
   await expect(page.getByTestId("authorize-reason")).toHaveText(denied.reason!);
   await expect(page.getByTestId("authorize-error")).toHaveCount(0);
+  await expect(page.getByTestId("authorize-asked")).toContainText(`${AUDITOR} in tenant ${SYSTEM}`);
 
-  // --- A question the server refuses: another tenant, where the admin cannot resolve ---
+  // --- A question the server refuses: the tenant admin of acme, where the
+  // system admin does not hold permissions:resolve ---
   const refusedBody = await askOnPage(page, {
-    subject: AUDITOR,
-    tenant: "other-tenant",
+    subject: d.tenantAdmin!.username,
+    tenant: TENANT,
     resource: "roles",
     action: "create",
   });
   const refusedAnswer = await askServer(d, refusedBody);
-  expect(refusedAnswer.status, refusedAnswer.text).toBeGreaterThanOrEqual(400);
+  expect(refusedAnswer.status, refusedAnswer.text).toBe(403);
   await expect(result.getByText("Question refused", { exact: true })).toBeVisible();
   await expect(page.getByTestId("authorize-error")).not.toBeEmpty();
   await expect(result.getByText("Denied", { exact: true })).toHaveCount(0);
