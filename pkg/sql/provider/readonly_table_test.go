@@ -112,3 +112,31 @@ func TestNewReadOnlyTable_StripsRelationalDDLCapability(t *testing.T) {
 	_, ok = wrapped.(sqle.RewritableTable)
 	assert.False(t, ok, "readOnlyTable must not satisfy sql.RewritableTable")
 }
+
+// TestNewReadOnlyTable_ListsIndexesWithoutIndexedAccess pins that the
+// read-only wrapper reports the wrapped table's indexes (SHOW INDEX through
+// the read-only REST surface lists PRIMARY) while handing out no indexed
+// access to the concrete table.
+func TestNewReadOnlyTable_ListsIndexesWithoutIndexedAccess(t *testing.T) {
+	inner, err := NewRelationalTable(testUsersDef(), &mockKVService{}, nil)
+	require.NoError(t, err)
+	ctx := sqle.NewEmptyContext()
+	want, err := inner.GetIndexes(ctx)
+	require.NoError(t, err)
+	require.NotEmpty(t, want, "fixture table must have a primary key")
+
+	wrapped := newReadOnlyTable(inner)
+	ia, ok := wrapped.(sqle.IndexAddressable)
+	require.True(t, ok, "readOnlyTable must list indexes for SHOW INDEX")
+	got, err := ia.GetIndexes(ctx)
+	require.NoError(t, err)
+	require.Len(t, got, len(want))
+	for i := range want {
+		assert.Equal(t, want[i].ID(), got[i].ID())
+	}
+	assert.Equal(t, "PRIMARY", got[0].ID())
+	assert.Nil(t, ia.IndexedAccess(ctx, sqle.IndexLookup{}))
+	assert.False(t, ia.PreciseMatch())
+	_, ok = wrapped.(sqle.IndexedTable)
+	assert.False(t, ok, "readOnlyTable must not satisfy sql.IndexedTable")
+}
