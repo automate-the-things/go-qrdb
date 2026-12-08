@@ -19,7 +19,7 @@
 // database.WithObjectStorage(objstoredb.Open),
 // database.WithObjectStorageValidator(objstoredb.ValidateSettings),
 // database.WithObjectStorageNamespace(objstoredb.Namespace) and
-// database.WithObjectStorageMarkerRelease(objstoredb.ReleaseOwnerMarker), as
+// database.WithObjectStorageMarkerCheck(objstoredb.OwnerMarkerHeld), as
 // NewBackendFactory does.
 package objstoredb
 
@@ -69,23 +69,6 @@ func namespaceOwner(cfg database.DatabaseConfig) string {
 	return "database:" + strconv.Quote(cfg.TenantID) + "/" + strconv.Quote(cfg.Name) + "#" + strconv.Quote(cfg.Incarnation)
 }
 
-// ReleaseOwnerMarker gives back cfg's claim on its namespace without opening
-// the engine (objstore.ReleaseOwnerMarkerOf): the owner marker goes while it
-// names cfg's incarnation, and every record and the journal stay. It is the
-// database.ObjectStorageMarkerReleaser NewBackendFactory wires.
-func ReleaseOwnerMarker(cfg database.DatabaseConfig) error {
-	if cfg.Objstore == nil {
-		return errNoObjstoreConfig
-	}
-	oc := *cfg.Objstore
-	return objstore.ReleaseOwnerMarkerOf(oc.Provider, databaseSettings(cfg),
-		objstore.WithCredentialFiles(objstore.CredentialFiles{
-			KeyFile:    oc.KeyFile,
-			SecretFile: oc.SecretFile,
-		}),
-		objstore.WithOwner(namespaceOwner(cfg)))
-}
-
 // OwnerMarkerHeld reports whether cfg's namespace owner marker names cfg's
 // incarnation, opening nothing that claims or reclaims: the
 // database.ObjectStorageMarkerCheck NewBackendFactory wires.
@@ -108,7 +91,6 @@ func NewBackendFactory() *database.EmbeddedBackendFactory {
 	return database.NewEmbeddedBackendFactory(database.WithObjectStorage(Open),
 		database.WithObjectStorageValidator(ValidateSettings),
 		database.WithObjectStorageNamespace(Namespace),
-		database.WithObjectStorageMarkerRelease(ReleaseOwnerMarker),
 		database.WithObjectStorageMarkerCheck(OwnerMarkerHeld))
 }
 

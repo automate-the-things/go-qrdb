@@ -85,8 +85,8 @@ func ClaimNamespace(provider string, settings map[string]string, store objcommon
 // owner-checked release.
 func (e *Engine) claimMarker(owner string) error {
 	defer lockNamespace(e.namespace)()
-	err := e.claimOwner(owner)
-	if err != nil && e.ownerWritten {
+	err := e.claimOwner(owner, nil)
+	if err != nil && e.claimed {
 		return errors.Join(err, releaseOwnerMarker(e.store, owner))
 	}
 	return err

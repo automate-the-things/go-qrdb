@@ -120,19 +120,14 @@ type Engine struct {
 	// writeMu (enterWrite, CompareAndSwap, a batch commit).
 	reclaimed bool
 
-	// emptyAtOpen is set when the open found the namespace holding no
-	// object at all and wrote the format marker into it
-	// (ensureFormatMarkerFor); freshClaim when, in addition, this open
-	// wrote the owner marker (claimOwner). ownerWritten is set whenever
-	// this open wrote the owner marker, onto an empty namespace or onto
-	// one that already held data, and also when that PUT failed, since a
-	// failed PUT may have committed (New then gives the claim back before
-	// returning the error). A failed create gives the claim back
-	// (ReleaseClaim): a freshly claimed namespace is released whole, and
-	// otherwise only the owner marker this open wrote is removed.
-	emptyAtOpen  bool
-	freshClaim   bool
-	ownerWritten bool
+	// claimed is set when this open wrote the owner marker (claimOwner),
+	// which an owned open does only onto a namespace that holds no object
+	// but the format marker: a non-empty namespace with no owner marker is
+	// refused (*UnownedNamespaceError), never adopted. claimed is set
+	// before the PUT returns, since a failed PUT may still have committed
+	// the marker. A failed create gives the claim back (ReleaseClaim),
+	// which reclaims the namespace whole.
+	claimed bool
 
 	// beforeEnter, when set, runs in enter between its first closed check
 	// and lifeMu. Tests use it to hold a call in that gap; it is nil in
@@ -320,7 +315,7 @@ func New(provider string, settings map[string]string, opts ...Option) (*Engine, 
 		}()
 	}
 	if err := e.claimNamespace(o.owner); err != nil {
-		if e.ownerWritten {
+		if e.claimed {
 			// The owner-marker PUT failed but may have committed.
 			return nil, e.undoClaim(err)
 		}
@@ -334,19 +329,6 @@ func New(provider string, settings map[string]string, opts ...Option) (*Engine, 
 	}
 	opened = true
 	return e, nil
-}
-
-// ReleaseOwnerMarkerOf gives back a claim-only reservation without opening
-// an engine: it opens the namespace's data store as New does and deletes the
-// owner marker while it names the WithOwner owner, under the namespace lock.
-// It never claims the namespace or recovers the journal, so a namespace whose
-// journal is corrupt -- the failure that left the claim behind -- is still
-// released; every record, the journal and the format marker stay. A marker
-// naming another owner, or none, is left as it is and reported as released.
-// An unowned call has no marker to release. The stores it opens are closed
-// before it returns.
-func ReleaseOwnerMarkerOf(provider string, settings map[string]string, opts ...Option) error {
-	return withOwnerMarkerStore(provider, settings, opts, releaseOwnerMarker)
 }
 
 // OwnerMarkerHeldBy reports whether the namespace's owner marker names the
@@ -408,13 +390,12 @@ func withOwnerMarkerStore(provider string, settings map[string]string, opts []Op
 
 // undoClaim gives back the namespace claim this open wrote (claimNamespace)
 // when the open fails after it, with ReleaseClaim's rules: a namespace this
-// open claimed fresh is given back whole; on data that was there before only
-// the owner marker this open wrote is removed; a namespace that was already
-// this owner's is left as it was. It returns cause, or *ClaimUndoError when
+// open claimed is given back whole; a namespace that was already this
+// owner's is left as it was. It returns cause, or *ClaimUndoError when
 // the undo fails too, before the open releases its providers.
 func (e *Engine) undoClaim(cause error) error {
 	if err := e.ReleaseClaim(); err != nil {
-		return &ClaimUndoError{Provider: e.provider, Err: cause, Undo: err, Fresh: e.freshClaim}
+		return &ClaimUndoError{Provider: e.provider, Err: cause, Undo: err}
 	}
 	return cause
 }
@@ -484,7 +465,6 @@ func (e *Engine) ensureFormatMarkerFor(owner string) error {
 	if err := e.store.Put(formatMarkerName, strings.NewReader(formatVersion)); err != nil {
 		return err
 	}
-	e.emptyAtOpen = len(names) == 0
 	return nil
 }
 
@@ -939,14 +919,39 @@ func (e *Engine) claimNamespace(owner string) error {
 	if err := e.ensureFormatMarkerFor(owner); err != nil {
 		return err
 	}
-	return e.claimOwner(owner)
+	return e.claimOwner(owner, e.refuseUnownedData)
+}
+
+// refuseUnownedData refuses an owned open of a namespace that has no owner
+// marker but holds an object other than the format marker
+// (*UnownedNamespaceError): data no owner recorded is never adopted, and the
+// refusal writes and deletes nothing. A namespace holding only the format
+// marker -- an earlier owned open that stopped between the two markers -- is
+// empty and is claimed.
+func (e *Engine) refuseUnownedData() error {
+	names, err := e.store.List("")
+	if err != nil {
+		return err
+	}
+	objects := 0
+	for _, name := range names {
+		if name != formatMarkerName {
+			objects++
+		}
+	}
+	if objects == 0 {
+		return nil
+	}
+	return &UnownedNamespaceError{Provider: e.provider, Objects: objects}
 }
 
 // claimOwner records owner as the namespace's owner when none is recorded,
-// and refuses the open when another is (WithOwner). The caller holds the
+// and refuses the open when another is (WithOwner). With no marker, unowned
+// (when non-nil) runs first and its error refuses the claim before anything
+// is written. The caller holds the
 // namespace's lock (claimNamespace), which closes the in-process race between
 // the read and the write; a second process claiming at once is not guarded.
-func (e *Engine) claimOwner(owner string) error {
+func (e *Engine) claimOwner(owner string, unowned func() error) error {
 	if owner == "" {
 		return nil
 	}
@@ -964,56 +969,30 @@ func (e *Engine) claimOwner(owner string) error {
 	if !e.missing(ownerMarkerName, err) {
 		return err
 	}
+	if unowned != nil {
+		if err := unowned(); err != nil {
+			return err
+		}
+	}
 	// A failed Put may still have committed the marker (a provider that
 	// stores the object before it fails, a remote PUT whose response is
 	// lost), so the claim is recorded either way: New then rolls it back
 	// through the owner-checked release, which is a no-op when nothing landed.
 	err = e.store.Put(ownerMarkerName, strings.NewReader(owner))
-	e.ownerWritten = true
-	e.freshClaim = e.emptyAtOpen
+	e.claimed = true
 	return err
 }
 
 // ReleaseClaim gives back the claim this open made, for a create that fails
-// after the open. A namespace this open claimed new (it held no object
-// before) is released whole (ReleaseOwner). On a namespace that already held
-// data, only the owner marker this open wrote is deleted, and only while it
-// still names this engine's owner; the data and the format marker stay. A
+// after the open. An owned open claims only a namespace that held no object
+// but the format marker, so the claim is released whole (ReleaseOwner). A
 // namespace this open did not claim (unowned, or already this owner's) is
 // left alone.
 func (e *Engine) ReleaseClaim() error {
-	if e.freshClaim {
-		return e.ReleaseOwner()
-	}
-	if !e.ownerWritten {
+	if !e.claimed {
 		return nil
 	}
-	return e.ReleaseOwnerMarker()
-}
-
-// FreshlyClaimed reports that this open wrote the namespace's owner marker
-// onto a namespace that held no object before: its release (ReleaseClaim, or
-// a later retry as this owner) may reclaim the whole namespace.
-func (e *Engine) FreshlyClaimed() bool { return e.freshClaim }
-
-// ReleaseOwnerMarker deletes the namespace's owner marker, and only while it
-// still names this engine's owner; every record, the commit journal and the
-// format marker stay. It gives back a claim written onto a namespace that
-// already held data (ReleaseClaim), and is the later release of such a claim
-// when giving it back failed (ClaimUndoError without Fresh), so data the
-// claimant never wrote is never reclaimed.
-func (e *Engine) ReleaseOwnerMarker() error {
-	leave, err := e.enter()
-	if err != nil {
-		return err
-	}
-	defer leave()
-	e.writeMu.Lock()
-	defer e.writeMu.Unlock()
-	if e.namespace != "" {
-		defer lockNamespace(e.namespace)()
-	}
-	return releaseOwnerMarker(e.store, e.owner)
+	return e.ReleaseOwner()
 }
 
 // ownerMarkerNames reports whether the namespace's owner marker names owner.

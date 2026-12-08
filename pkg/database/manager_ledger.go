@@ -267,12 +267,6 @@ type releaseEntry struct {
 	// the ledger keeps one entry per incarnation, so a name dropped,
 	// re-created and dropped again keeps every namespace it must release.
 	Incarnation string `json:"incarnation,omitempty"`
-	// ClaimOnly is set for the claim of a failed create onto a namespace that
-	// already held data no database owned: its release removes only the
-	// owner marker (backendReleaser.ReleaseOwnerMarker), since the records,
-	// journal and format marker are not the failed create's. Unset, the
-	// release reclaims the namespace whole (ReleaseOwner).
-	ClaimOnly bool `json:"claim_only,omitempty"`
 
 	// file is the entry's file name in its name's directory
 	// (releaseEntryFile), set when the entry is read back.
@@ -286,17 +280,15 @@ func (e releaseEntry) config() DatabaseConfig {
 	return DatabaseConfig{TenantID: e.TenantID, Name: e.Name, Backend: e.Backend, Objstore: e.Objstore, Incarnation: e.Incarnation}
 }
 
-// recordRelease durably records that cfg's namespace awaits its release;
-// claimOnly records the release of a claim on existing data, which removes
-// only the owner marker (releaseEntry.ClaimOnly).
-func (m *Manager) recordRelease(key dbKey, cfg DatabaseConfig, incarnation string, claimOnly bool) (string, error) {
+// recordRelease durably records that cfg's namespace awaits its release.
+func (m *Manager) recordRelease(key dbKey, cfg DatabaseConfig, incarnation string) (string, error) {
 	file, err := releaseEntryFile(incarnation)
 	if err != nil {
 		return "", err
 	}
 	// The configuration's own tenant and name, not the key's: the namespace
 	// owner is spelled from the configuration (objstoredb).
-	data, err := json.Marshal(releaseEntry{Backend: cfg.Backend, TenantID: cfg.TenantID, Name: cfg.Name, Objstore: cfg.Objstore, Incarnation: incarnation, ClaimOnly: claimOnly})
+	data, err := json.Marshal(releaseEntry{Backend: cfg.Backend, TenantID: cfg.TenantID, Name: cfg.Name, Objstore: cfg.Objstore, Incarnation: incarnation})
 	if err != nil {
 		return "", err
 	}
@@ -468,36 +460,12 @@ func (m *Manager) retryNamespaceRelease(ctx context.Context, cat Catalog, entry 
 			}
 			return
 		}
-		// The name was re-created. When the live database holds the entry's
-		// namespace, the entry is forgotten only once the dropped
-		// incarnation's owner marker is gone: the live record may be a
-		// provisional successor whose open has not yet run, and that open is
-		// refused while the old marker names the dropped incarnation.
-		// releaseObjectStorageMarker deletes the marker only while it names
-		// the entry's incarnation and never reclaims records the successor
-		// shares. When the live database provably holds another namespace,
-		// the entry is released; on any doubt the entry is kept, since
-		// ReleaseOwner reclaims records the live database may share.
-		live := DatabaseConfig{TenantID: entry.TenantID, Name: entry.Name, Backend: meta.Backend, Objstore: meta.Objstore}
-		same, err := m.sameObjectStorageNamespace(entry.config(), live)
-		if err != nil {
-			warn("object-storage namespace release of a re-created name kept: namespace unknown", err)
-			return
-		}
-		if same {
-			if err := releaseObjectStorageMarker(m.factory, entry.config()); err != nil {
-				warn("object-storage namespace release of a re-created name kept: owner marker not released", err)
-				return
-			}
-			if err := m.releaseNamespaceClaim(ctx, cat, entry.config()); err != nil {
-				warn("object-storage namespace release of a re-created name kept: claim not released", err)
-				return
-			}
-			if err := m.forgetRelease(key.tenant, key.name, entry.file); err != nil {
-				warn("failed to forget the namespace release entry of a re-created database", err)
-			}
-			return
-		}
+		// The name was re-created. The successor's open is refused while
+		// the owner marker names the dropped incarnation, and an owned open
+		// never adopts data no owner recorded, so the successor holds no
+		// record of the namespace until the release is done: the release
+		// reclaims the dropped incarnation's namespace whole, and is done
+		// at once when the marker is gone or names the successor.
 	} else {
 		var notFound *NotFoundError
 		if !errors.As(err, &notFound) {
@@ -505,7 +473,7 @@ func (m *Manager) retryNamespaceRelease(ctx context.Context, cat Catalog, entry 
 			return
 		}
 	}
-	if err := m.releaseDatabaseNamespace(key, entry.config(), entry.ClaimOnly); err != nil {
+	if err := m.releaseDatabaseNamespace(key, entry.config()); err != nil {
 		warn("object-storage namespace release retry failed", err)
 		return
 	}
@@ -624,12 +592,11 @@ func (u *createUndo) mkdirAll(path string) error {
 // settleCatalog keeps them, and run returns *CatalogOrphanError wrapping
 // cause.
 // recordClaimRelease records the release a failed claim give-back (undoErr)
-// could not make, for the incarnation this create opened as; claimOnly when
-// the namespace held data before the claim (releaseEntry.ClaimOnly). A
-// release that cannot be recorded leaves the catalog record as its only
-// durable trace (unrecordedRelease).
-func (u *createUndo) recordClaimRelease(claimOnly bool, undoErr error) {
-	if _, err := u.m.recordRelease(u.key, u.cfg, u.cfg.Incarnation, claimOnly); err != nil {
+// could not make, for the incarnation this create opened as. A release
+// that cannot be recorded leaves the catalog record as its only durable
+// trace (unrecordedRelease).
+func (u *createUndo) recordClaimRelease(undoErr error) {
+	if _, err := u.m.recordRelease(u.key, u.cfg, u.cfg.Incarnation); err != nil {
 		u.unrecordedRelease(undoErr, err)
 	}
 }
@@ -659,7 +626,7 @@ func (u *createUndo) run(ctx context.Context, cause error) error {
 		if r, ok := u.backends[i].(backendReleaser); ok {
 			if err := r.ReleaseClaim(); err != nil {
 				u.releasePending = true
-				u.recordClaimRelease(!r.FreshlyClaimed(), err)
+				u.recordClaimRelease(err)
 			}
 		}
 		_ = u.backends[i].Close()
