@@ -20,7 +20,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -232,5 +234,121 @@ func TestPrepareNodeDir(t *testing.T) {
 	}
 	if inUse.Dir != occupied {
 		t.Fatalf("error names %s, want %s", inUse.Dir, occupied)
+	}
+}
+
+// TestStartDaemonRefusesBadSetup drives StartDaemon into each setup step
+// that can fail on a real filesystem, and checks the error names the step.
+func TestStartDaemonRefusesBadSetup(t *testing.T) {
+	ctx := context.Background()
+	file := func(t *testing.T, path string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+			t.Fatalf("write %s: %v", path, err)
+		}
+	}
+	mkdir := func(t *testing.T, path string) {
+		t.Helper()
+		if err := os.MkdirAll(path, 0o700); err != nil {
+			t.Fatalf("mkdir %s: %v", path, err)
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		// prepare lays out the node directory and returns the config.
+		prepare func(t *testing.T, dir string) DaemonConfig
+		step    string
+	}{
+		{"unknown mode", func(t *testing.T, dir string) DaemonConfig {
+			return DaemonConfig{Mode: "cluster", Dir: dir}
+		}, "mode"},
+		{"work dir under a regular file", func(t *testing.T, dir string) DaemonConfig {
+			file(t, filepath.Join(dir, "file"))
+			return DaemonConfig{Mode: ModeStandalone, Dir: filepath.Join(dir, "file", "node")}
+		}, "work dir"},
+		{"data is a regular file", func(t *testing.T, dir string) DaemonConfig {
+			file(t, filepath.Join(dir, "data"))
+			return DaemonConfig{Mode: ModeStandalone, Dir: dir}
+		}, "data dir"},
+		{"config path is a directory", func(t *testing.T, dir string) DaemonConfig {
+			mkdir(t, filepath.Join(dir, "qrdbd.yaml"))
+			return DaemonConfig{Mode: ModeRaft, Dir: dir}
+		}, "config"},
+		{"tenant CA dir is a regular file", func(t *testing.T, dir string) DaemonConfig {
+			file(t, filepath.Join(dir, "tenant-ca"))
+			return DaemonConfig{Mode: ModeStandalone, Dir: dir}
+		}, "tenant CA dir"},
+		{"qrdbd binary missing", func(t *testing.T, dir string) DaemonConfig {
+			return DaemonConfig{Qrdbd: filepath.Join(dir, "no-such-qrdbd"), Mode: ModeRaft, Dir: dir}
+		}, "start qrdbd raft"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := tc.prepare(t, t.TempDir())
+			d, err := StartDaemon(ctx, cfg)
+			if d != nil {
+				_ = d.Stop()
+				t.Fatalf("StartDaemon returned a daemon on a bad setup")
+			}
+			var e *Error
+			if !errors.As(err, &e) || e.Step != tc.step {
+				t.Fatalf("got %v, want *Error at step %q", err, tc.step)
+			}
+		})
+	}
+}
+
+// TestStartDaemonInitTimesOut starts a binary that is not qrdbd: it exits
+// at once, nothing answers the first-boot ceremony, and StartDaemon gives
+// up when the caller's deadline passes instead of hanging.
+func TestStartDaemonInitTimesOut(t *testing.T) {
+	notQrdbd, err := exec.LookPath("true")
+	if err != nil {
+		t.Fatalf("look up true: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	d, err := StartDaemon(ctx, DaemonConfig{Qrdbd: notQrdbd, Mode: ModeStandalone, Dir: t.TempDir()})
+	if d != nil {
+		_ = d.Stop()
+		t.Fatal("StartDaemon returned a daemon with nothing serving")
+	}
+	var e *Error
+	if !errors.As(err, &e) || e.Step != "init" {
+		t.Fatalf("got %v, want *Error at step init", err)
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("%v, want the deadline named", err)
+	}
+}
+
+// TestStartDaemonSQLProvisionFails boots a real qrdbd with SQL on and a
+// qrdb CLI path that does not exist: provisioning fails at its first CLI
+// call, and StartDaemon stops the daemon it booted.
+func TestStartDaemonSQLProvisionFails(t *testing.T) {
+	bin := buildQrdbd(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	dir := t.TempDir()
+	d, err := StartDaemon(ctx, DaemonConfig{Qrdbd: bin, Qrdb: filepath.Join(dir, "no-such-qrdb"),
+		Mode: ModeStandalone, Dir: filepath.Join(dir, "node"), SQL: true})
+	if d != nil {
+		_ = d.Stop()
+		t.Fatal("StartDaemon returned a daemon whose SQL provisioning failed")
+	}
+	var e *Error
+	if !errors.As(err, &e) || !strings.HasPrefix(e.Step, "tenant create") {
+		t.Fatalf("got %v, want *Error at the tenant create step", err)
+	}
+}
+
+// TestDaemonStopAndKillBeforeStart: a Daemon with no process stops and is
+// killed without error, as the cleanup after a failed start relies on.
+func TestDaemonStopAndKillBeforeStart(t *testing.T) {
+	d := &Daemon{}
+	if err := d.Stop(); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if err := d.Kill(); err != nil {
+		t.Fatalf("Kill: %v", err)
 	}
 }
