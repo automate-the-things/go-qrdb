@@ -1588,9 +1588,13 @@ Store key:
   - The tenant setting permits only `inherit → strict`:
     `checkIsolationPolicyChangeFor` refuses any change away from `strict`
     with `tenant.IsolationPolicyChangeError`.
-- **The floor governs isolated tenants only.** A shared
+- **The floor never refuses a shared tenant's create or update.** A shared
   (`quota.IsolationModePrefix`) tenant is created and updated under every
-  floor, by `TenantService` and `kvTenantService` alike.
+  floor, by `TenantService` and `kvTenantService` alike. The floor does
+  govern its operator access (ruling 1873 item 7):
+  `decideOperatorIdentityAccess` (`pkg/auth/middleware`) applies the
+  effective policy to every tenant, `prefix` included, and refuses with
+  `OperatorAccessRefusedError` under `strict`.
 - **`ScopeSelf` has no system lift, under every policy.**
   - `RBACAuthorizer.Authorize` (`pkg/auth/rbac/rbac.go`) admits a `ScopeSelf`
     permission only on the caller's own tenant. `ScopeSelfStrict` behaves the

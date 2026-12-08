@@ -123,10 +123,10 @@ func (e *OperatorAccessUnauditedError) Unwrap() error { return e.Err }
 //
 // Otherwise the caller must hold perm (one of the ScopeCross
 // permission.UsersReadTenant family) and the target tenant must allow
-// operator access: a shared (prefix) tenant always does; an isolated tenant
-// does when its effective policy (tenant.EffectiveIsolationPolicy of the
-// cluster floor and its own) is operator-access, and refuses it under
-// strict. Every decision, admitted or refused, is recorded in the platform
+// operator access: every tenant, shared (prefix) or isolated, does when its
+// effective policy (tenant.EffectiveIsolationPolicy of the cluster floor and
+// its own) is operator-access, and refuses it under strict -- a strict
+// cluster floor governs a prefix tenant too (owner, ruling 1873 item 7). Every decision, admitted or refused, is recorded in the platform
 // trail and in the target tenant's trail; an access that cannot be recorded
 // in both is refused.
 func (m *AuthMiddleware) AuthorizeOperatorIdentityAccess(ctx context.Context, tenantID string, perm permission.Permission) (context.Context, error) {
@@ -225,11 +225,9 @@ func (m *AuthMiddleware) decideOperatorIdentityAccess(ctx context.Context, ident
 	if info == nil {
 		return &OperatorAccessUnresolvedError{TenantID: target}
 	}
-	// The policy governs isolated tenants only; a shared tenant is never
-	// refused.
-	if info.IsolationType == "" || info.IsolationType == tenant.IsolationPrefix {
-		return nil
-	}
+	// The policy governs every tenant whatever its isolation type: a strict
+	// cluster floor refuses the operator a shared (prefix) tenant as it
+	// refuses an isolated one (owner, ruling 1873 item 7).
 	floor, err := m.isolation.ClusterIsolationPolicy(ctx)
 	if err != nil {
 		return &OperatorAccessUnresolvedError{TenantID: target, Err: err}
