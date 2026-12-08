@@ -2246,6 +2246,12 @@ it-image-step = $(if $(filter 1,$(IT_PREBUILT))$(findstring @sha256:,$(IT_IMAGE)
 DEVCACHE_APT_SECRET = $(if $(DEVCACHE_APT_PROXY),--secret id=devcache_apt$(DEVCACHE_COMMA)env=DEVCACHE_APT_PROXY)
 DEVCACHE_SECRETS = $(DEVCACHE_APT_SECRET) $(if $(DEVCACHE_NPM_REGISTRY),--secret id=devcache_npm$(DEVCACHE_COMMA)env=DEVCACHE_NPM_REGISTRY)
 DEVCACHE_COMMA := ,
+# The Go build proxy (DS-11899) the same way: the devcontainer's module and
+# tool downloads mount the goproxy secret and set GOPROXY for that RUN only,
+# so neither the history nor the image config records the address. Its value
+# is GO_BUILD_PROXY when set, else GOPROXY when set; with neither, no secret
+# and the RUNs use https://proxy.golang.org.
+GOPROXY_SECRET = $(if $(GO_BUILD_PROXY),--secret id=goproxy$(DEVCACHE_COMMA)env=GO_BUILD_PROXY,$(if $(GOPROXY),--secret id=goproxy$(DEVCACHE_COMMA)env=GOPROXY))
 
 REQUIRE_BUILDX = @docker buildx version >/dev/null 2>&1 || { echo "docker buildx is required (the Dockerfile mounts the gomodauth BuildKit secret)" >&2; exit 1; }
 
@@ -2262,7 +2268,7 @@ DEVCONTAINER_BUILD = DOCKER_BUILDKIT=1 docker buildx build --load \
 	--build-arg TRIVY_IMAGE=$(TRIVY_IMAGE) \
 	--build-arg IT_TAGS="$(INT_FEATURE_TAGS)" \
 	$(DEVCACHE_SECRETS) \
-	$(if $(GO_BUILD_PROXY),--build-arg GO_BUILD_PROXY="$(GO_BUILD_PROXY)",$(if $(GOPROXY),--build-arg GO_BUILD_PROXY="$$GOPROXY")) \
+	$(GOPROXY_SECRET) \
 	-f $(DEVCONTAINER_DIR)/Dockerfile
 
 # concurrent-load tolerates a concurrent build of the same content-tagged image.

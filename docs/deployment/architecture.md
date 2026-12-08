@@ -222,7 +222,19 @@ existed when a variable is unset, empty, or its cache does not answer:
   also passes them as plain `${VAR:-}` runtime environment passthrough.
   `scripts/ci-image-history.sh`, run in CI on each image it builds, fails an
   image whose history or config holds a cache address, an apt proxy setting
-  or a `DEVCACHE_` name. `GOPROXY`
+  or a `DEVCACHE_` name.
+- The Go module and tool downloads of the Dockerfile's `tools` and `modules`
+  stages take their proxy chain the same way (DS-11899): the Makefile passes
+  `GO_BUILD_PROXY`, else `GOPROXY`, as `--secret id=goproxy,env=...` when one
+  is set, and each `RUN` that fetches mounts the `goproxy` secret and exports
+  `GOPROXY` for that `RUN` alone, `https://proxy.golang.org` when the secret
+  is absent or empty. No build arg and no `ENV` carries it, so neither the
+  history nor the image config keeps the address; the `base` stage still sets
+  `GOPROXY=off`. `scripts/ci-image-history.sh` fails an image that records an
+  element of `GO_BUILD_PROXY`, `GOPROXY` or `DEVCACHE_GOPROXY` other than the
+  public chain (`proxy.golang.org`, `direct`, `off`), its host[:port], or the
+  name `GO_BUILD_PROXY`.
+- In `ci.yml`, `GOPROXY`
   follows the devops.md §2a formula without its direct entry
   (`${DEVCACHE_GOPROXY}|https://proxy.golang.org` with the mirror,
   `https://proxy.golang.org` without it; dependency-resolution.md §7a) beside the

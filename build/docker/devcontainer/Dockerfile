@@ -3,20 +3,28 @@
 ARG GO_IMAGE
 # The official Trivy image by digest (scripts/tool-pins.sh).
 ARG TRIVY_IMAGE
-# Build-time module and tool downloads go through this proxy.
-ARG GO_BUILD_PROXY=https://proxy.golang.org
+# Build-time module and tool downloads go through the Go proxy chain in the
+# goproxy BuildKit secret (DS-11899; `make` passes GO_BUILD_PROXY, else
+# GOPROXY), mounted only in the RUNs that fetch and exported for that RUN
+# alone, so no history entry and no image config keeps the address (a build
+# argument's value is recorded in the history). An absent or empty secret
+# means https://proxy.golang.org. No trailing `direct` is added
+# (dependency-resolution.md, "No direct fetch, anywhere").
 
 # ---------------------------------------------------------------------------
 FROM ${TRIVY_IMAGE} AS trivy
 
 # ---------------------------------------------------------------------------
 FROM ${GO_IMAGE} AS tools
-ARG GO_BUILD_PROXY
-ENV GOTOOLCHAIN=local CGO_ENABLED=0 GOPROXY=${GO_BUILD_PROXY} GOBIN=/out
+ENV GOTOOLCHAIN=local CGO_ENABLED=0 GOBIN=/out
 COPY scripts/tool-pins.sh /tmp/tool-pins.sh
 # gosec builds in its own module with XTOOLS_VERSION and XNET_VERSION and its version stamped by -ldflags.
 # buf builds in its own module with XNET_VERSION too (buf's own go.mod still pins an x/net with a HIGH CVE).
-RUN set -eu; \
+RUN --mount=type=secret,id=goproxy \
+    set -eu; \
+    GOPROXY=https://proxy.golang.org; \
+    if [ -s /run/secrets/goproxy ]; then GOPROXY=$(cat /run/secrets/goproxy); fi; \
+    export GOPROXY; \
     . /tmp/tool-pins.sh; \
     go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${GOLANGCI_LINT_VERSION}"; \
     go install "github.com/rhysd/actionlint/cmd/actionlint@${ACTIONLINT_VERSION}"; \
@@ -40,8 +48,7 @@ RUN set -eu; \
 
 # First-party modules resolve through git, so this stage has git.
 FROM ${GO_IMAGE} AS modules
-ARG GO_BUILD_PROXY
-ENV GOTOOLCHAIN=local GOFLAGS=-mod=readonly GOMODCACHE=/gomodcache GOPROXY=${GO_BUILD_PROXY}
+ENV GOTOOLCHAIN=local GOFLAGS=-mod=readonly GOMODCACHE=/gomodcache
 RUN apk add --no-cache git
 WORKDIR /src
 
@@ -57,8 +64,11 @@ COPY test/performance/tikv/go.mod test/performance/tikv/go.sum test/performance/
 COPY test/vanguardprobe/go.mod test/vanguardprobe/go.sum test/vanguardprobe/
 
 # Download the module caches in their own layer.
-RUN --mount=type=secret,id=gomodauth \
+RUN --mount=type=secret,id=goproxy --mount=type=secret,id=gomodauth \
     set -eu; \
+    GOPROXY=https://proxy.golang.org; \
+    if [ -s /run/secrets/goproxy ]; then GOPROXY=$(cat /run/secrets/goproxy); fi; \
+    export GOPROXY; \
     if [ -s /run/secrets/gomodauth ]; then \
       set -a; . /run/secrets/gomodauth; set +a; \
       echo "==> go mod download: Gitea module credentials mounted"; \
@@ -71,7 +81,12 @@ RUN --mount=type=secret,id=gomodauth \
       echo "==> go mod download ($m)"; \
       (cd "$m" && go mod download); \
     done
-RUN set -eu; \
+# go mod verify loads the module graph, so it gets the same proxy chain.
+RUN --mount=type=secret,id=goproxy \
+    set -eu; \
+    GOPROXY=https://proxy.golang.org; \
+    if [ -s /run/secrets/goproxy ]; then GOPROXY=$(cat /run/secrets/goproxy); fi; \
+    export GOPROXY; \
     for m in . sdk/go sdk/go/gorm/conformance test/clusterproof \
         test/performance/cmd/kvcompare test/performance/etcd-benchmark \
         test/performance/qrdb test/performance/tikv test/vanguardprobe; do \
