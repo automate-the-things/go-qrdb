@@ -21,10 +21,7 @@
 <script lang="ts">
   import type { AuthorizeDecision, AuthorizeRequest, Client } from "@qrdb/sdk";
   import { ShieldQuestion } from "@lucide/svelte";
-  import { Button, Field, TextInput } from "../../components/ui/index.ts";
-  import PageHeader from "../../components/PageHeader.svelte";
-  import StatusBadge from "../../components/StatusBadge.svelte";
-  import HelpTip from "../../components/HelpTip.svelte";
+  import { Button, Field, StatusDot, TextInput } from "../../components/ui/index.ts";
 
   let { client }: { client: Client } = $props();
 
@@ -118,29 +115,37 @@
   );
 </script>
 
-<PageHeader
-  title="Authorize"
-  description="Ask the server whether an identity may perform an action on a resource."
-/>
+<div class="flex flex-col gap-6" data-testid="authorize-page">
+  <header class="flex items-start gap-3">
+    <ShieldQuestion
+      class="mt-1 size-6 shrink-0 text-verdigris"
+      aria-label="Authorization question"
+      role="img"
+    />
+    <div>
+      <h1 class="text-2xl font-semibold">Authorize</h1>
+      <p class="text-sm text-lichen">
+        Ask the server whether an identity may perform an action on a resource.
+      </p>
+    </div>
+  </header>
 
-<div class="flex flex-col gap-6">
   <form
     class="flex flex-col gap-4 rounded-lg border border-pewter bg-felt p-4"
     aria-label="Ask an authorization question"
     data-testid="authorize-form"
+    novalidate
     onsubmit={(e) => {
       e.preventDefault();
       void ask();
     }}
   >
-    <div class="flex items-center gap-2 text-sm text-lichen">
-      <span>Leave subject and tenant empty to ask about yourself.</span>
-      <HelpTip
-        text="Asking about another identity needs the permissions:resolve permission in that identity's tenant. The server answers; this page never decides."
-      />
-    </div>
     <div class="grid grid-cols-1 gap-3 md:grid-cols-3">
-      <Field label="Subject" error={identityError} hint="User id or name">
+      <Field
+        label="Subject"
+        error={identityError}
+        hint="User ID or name. Leave subject and tenant empty to ask about yourself."
+      >
         {#snippet control(a)}
           <TextInput
             {...a}
@@ -152,7 +157,10 @@
           />
         {/snippet}
       </Field>
-      <Field label="Tenant">
+      <Field
+        label="Tenant"
+        hint="Asking about another identity needs permissions:resolve in its tenant. The server decides, not this page."
+      >
         {#snippet control(a)}
           <TextInput
             {...a}
@@ -223,9 +231,9 @@
     >
       {#if decision}
         <div class="flex items-center gap-3">
-          <StatusBadge
+          <StatusDot
+            tone={decision.allowed ? "ok" : "danger"}
             label={decision.allowed ? "Allowed" : "Denied"}
-            variant={decision.allowed ? "success" : "error"}
           />
           <span class="text-sm text-bone" data-testid="authorize-verdict">
             {decision.allowed ? "The server allows this action." : "The server denies this action."}
@@ -238,7 +246,7 @@
         {/if}
       {:else}
         <div class="flex items-center gap-3">
-          <StatusBadge label="Question refused" variant="warning" />
+          <StatusDot tone="warn" label="Question refused" />
           <span class="text-sm text-bone">The server did not answer this question.</span>
         </div>
         <p class="font-mono text-sm text-bone" role="alert" data-testid="authorize-error">
