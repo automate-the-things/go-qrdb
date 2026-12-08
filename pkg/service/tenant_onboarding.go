@@ -336,6 +336,12 @@ func onboardEvent(ctx context.Context, req *OnboardTenantRequest) audit.AuditEve
 
 // OnboardTenant implements TenantOnboardingServicer.
 func (s *TenantOnboardingService) OnboardTenant(ctx context.Context, req *OnboardTenantRequest) (*OnboardTenantResult, error) {
+	// The SO PIN arrives as the caller's bytes from every transport; they
+	// are wiped on every return, refused or completed. req.so seals them
+	// first on the path that uses them.
+	if req != nil {
+		defer secure.Wipe(req.SOPIN)
+	}
 	if s.tenants == nil || s.users == nil || s.roles == nil || s.certs == nil || s.logger == nil {
 		return nil, &TenantOnboardingNotConfiguredError{}
 	}
