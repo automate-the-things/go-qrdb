@@ -19,9 +19,9 @@
   entries can be edited or deleted; a historical one can be restored.
 -->
 <script lang="ts">
-  import type { Client, MVCCKeyValue } from "@qrdb/sdk";
+  import type { Client, KVReadConsistency, MVCCKeyValue } from "@qrdb/sdk";
   import { untrack } from "svelte";
-  import { History, Pencil, Trash2 } from "@lucide/svelte";
+  import { ArrowLeftRight, History, Pencil, RefreshCw, Trash2 } from "@lucide/svelte";
   import { Button, Field, Sheet, Skeleton, TextInput } from "../ui/index.ts";
 
   let {
@@ -31,10 +31,13 @@
     metaError,
     metaPending,
     asOfRevision,
+    readConsistency,
     onclose,
     onedit,
     ondelete,
     onrestore,
+    onreread,
+    oncas,
   }: {
     client: Client;
     /** The open entry; null closes the sheet. */
@@ -44,10 +47,16 @@
     metaPending: boolean;
     /** The historical revision being viewed; null is live. */
     asOfRevision: number | null;
+    /** The level Re-read reads the live key at (kv.get); a revision lookup is MVCC and takes none. */
+    readConsistency: KVReadConsistency;
     onclose: () => void;
     onedit: () => void;
     ondelete: () => void;
     onrestore: () => void;
+    /** Reads the live key again at readConsistency. */
+    onreread: () => void;
+    /** Opens the compare-and-swap form, expecting the shown value. */
+    oncas: () => void;
   } = $props();
 
   let atRevisionInput = $state("");
@@ -107,7 +116,19 @@
         <p class="break-all rounded-sm bg-basalt px-3 py-2 font-mono text-sm text-bone">{entry.key}</p>
       </div>
       <div>
-        <h3 class="mb-1 text-xs text-lichen">Value</h3>
+        <div class="mb-1 flex items-center justify-between">
+          <h3 class="text-xs text-lichen">Value</h3>
+          {#if !historical}
+            <Button
+              variant="ghost"
+              size="sm"
+              icon={RefreshCw}
+              data-testid="kv-reread"
+              title={`Read the key again at the chosen read consistency (${readConsistency})`}
+              onclick={onreread}>Re-read</Button
+            >
+          {/if}
+        </div>
         <pre
           class="max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-sm bg-basalt px-3 py-2 font-mono text-sm text-bone">{entry.value}</pre>
       </div>
@@ -165,6 +186,12 @@
         disabled={metaPending}
         title={metaPending ? "Reading the entry's lease..." : undefined}
         onclick={onedit}>Edit</Button
+      >
+      <Button
+        icon={ArrowLeftRight}
+        data-testid="kv-cas-open"
+        title="Replace the value only if it still holds the value shown"
+        onclick={oncas}>Compare &amp; swap</Button
       >
       <Button variant="danger" icon={Trash2} onclick={ondelete}>Delete</Button>
     {/if}
