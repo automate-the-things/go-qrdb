@@ -140,9 +140,22 @@ func (m *vecMockStorage) ScanNamespace(ctx context.Context, namespace string, op
 
 func (m *vecMockStorage) UpdateNamespace(ctx context.Context, namespace string, update *vector.NamespaceUpdate) (bool, error) {
 	if m.updateNamespaceFn != nil {
-		return false, m.updateNamespaceFn(ctx, namespace, update)
+		if err := m.updateNamespaceFn(ctx, namespace, update); err != nil {
+			return false, err
+		}
 	}
-	return false, nil
+	// Storage owns the merge and reports whether it changed an index
+	// parameter, as every vector.VectorStorage does: apply the patch to the
+	// record the mock serves.
+	if m.getNamespaceInfoFn == nil {
+		return false, nil
+	}
+	info, err := m.getNamespaceInfoFn(ctx, namespace)
+	if err != nil || info == nil {
+		return false, err
+	}
+	_, requiresRebuild := vector.ApplyNamespaceUpdate(info, update)
+	return requiresRebuild, nil
 }
 
 func (m *vecMockStorage) CreateNamespace(ctx context.Context, info *vector.NamespaceInfo) error {
