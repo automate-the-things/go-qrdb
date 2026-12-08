@@ -22,12 +22,16 @@
 # `<Section>:` (Added, Changed, Deprecated, Removed, Fixed or Security) and
 # whose entry is one or more Markdown list items (changelog.d/README.md).
 # scripts/changelog-assemble.sh moves the fragments into CHANGELOG.md at the
-# release cut, and a change that deletes fragments is that cut, so it may add
-# to [Unreleased]'s neighbourhood; no other change may.
+# release cut, which leaves `## [Unreleased]` with no entry and puts the new
+# release heading below it, so no change adds a non-blank line to
+# [Unreleased], the cut included. A fragment must be a regular file: a
+# symlink, dangling or not, is refused.
 #
 # Usage: check-changelog-fragments.sh [DIR] [BASE]
 
 set -eu
+# Glob order and every comparison are bytewise, whatever the caller's locale.
+export LC_ALL=C
 
 cd "${1:-.}"
 BASE="${2:-}"
@@ -43,6 +47,11 @@ fi
 check_fragment() {
 	f="$1"
 	name="${f##*/}"
+	if [ -L "${f}" ]; then
+		echo "SYMLINK  ${f}: a fragment must be a regular file, not a symlink"
+		FAILED=1
+		return 0
+	fi
 	if ! printf '%s\n' "${name}" | grep -Eq '^[1-9][0-9]*-[a-z0-9]+(-[a-z0-9]+)*\.md$'; then
 		echo "BADNAME  ${f}: name a fragment <issue-or-PR number>-<short-slug>.md, lower-case letters, digits and hyphens"
 		FAILED=1
@@ -81,7 +90,7 @@ check_fragment() {
 
 COUNT=0
 for f in changelog.d/* changelog.d/.[!.]*; do
-	[ -e "${f}" ] || continue
+	[ -e "${f}" ] || [ -L "${f}" ] || continue
 	[ "${f}" = changelog.d/README.md ] && continue
 	COUNT=$((COUNT + 1))
 	check_fragment "${f}"
@@ -108,23 +117,24 @@ unreleased_range() {
 	}
 }
 
-# added_lines: the new-file line numbers a -U0 diff on stdin adds.
+# added_lines: the new-file line numbers of the non-blank (not whitespace-only)
+# lines a -U0 diff on stdin adds.
 added_lines() {
+	n=""
 	while IFS= read -r l; do
 		case "${l}" in
 		'@@ '*)
 			h="${l#*+}"
 			h="${h%% *}"
-			c="${h%%,*}"
-			case "${h}" in
-			*,*) d="${h#*,}" ;;
-			*) d=1 ;;
+			n="${h%%,*}"
+			;;
+		'+'*)
+			# Before the first hunk, `+++ b/...` is the file header.
+			[ -n "${n}" ] || continue
+			case "${l#+}" in
+			*[![:space:]]*) echo "${n}" ;;
 			esac
-			i=0
-			while [ "${i}" -lt "${d}" ]; do
-				echo $((c + i))
-				i=$((i + 1))
-			done
+			n=$((n + 1))
 			;;
 		esac
 	done
@@ -139,11 +149,8 @@ if [ -n "${BASE}" ]; then
 		echo "NOBASE   ${BASE} and HEAD share no history; the [Unreleased] check needs their merge base"
 		exit 1
 	fi
-	DELETED=$(git diff -M --diff-filter=D --name-only "${BASE}...HEAD" -- changelog.d | grep -v '^changelog.d/README.md$' || true)
 	RANGE=$(unreleased_range)
-	if [ -n "${DELETED}" ]; then
-		echo "skipped  [Unreleased] check — ${BASE}...HEAD deletes changelog.d fragments, so it is a release cut"
-	elif [ -z "${RANGE}" ]; then
+	if [ -z "${RANGE}" ]; then
 		echo "skipped  [Unreleased] check — CHANGELOG.md at HEAD has no [Unreleased] section"
 	else
 		START="${RANGE% *}"
@@ -154,7 +161,7 @@ if [ -n "${BASE}" ]; then
 			fi
 		done)
 		if [ -n "${ADDED}" ]; then
-			echo "UNRELEASED  ${BASE}...HEAD adds line(s) $(echo ${ADDED}) to CHANGELOG.md's [Unreleased] section: add a changelog.d fragment instead (changelog.d/README.md)"
+			echo "UNRELEASED  ${BASE}...HEAD adds line(s) $(printf '%s\n' "${ADDED}" | paste -s -d ' ' -) to CHANGELOG.md's [Unreleased] section: add a changelog.d fragment instead (changelog.d/README.md)"
 			FAILED=1
 		else
 			echo "ok       ${BASE}...HEAD adds no line to CHANGELOG.md's [Unreleased] section"

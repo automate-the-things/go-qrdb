@@ -205,7 +205,18 @@ D=$(repo release-cut)
 printf '%s\n' "${CHANGELOG_BASE}" | sed 's/^## \[Unreleased\]$/## [Unreleased]\n\n## [0.3.0-alpha] - 2026-02-03\n\n### Added\n\n- pending entry/' > "${D}/CHANGELOG.md"
 rm "${D}/changelog.d/10-pending.md"
 commit "${D}"
-assert "a release cut that deletes fragments is exempt" 0 "deletes changelog.d fragments, so it is a release cut" "${D}" base
+assert "a release cut that deletes fragments is exempt" 0 "ok       base...HEAD adds no line to CHANGELOG.md's [Unreleased] section" "${D}" base
+
+D=$(repo delete-is-no-cut)
+git -C "${D}" rm -q changelog.d/10-pending.md
+printf '%s\n' "${CHANGELOG_BASE}" | sed 's/^- an old entry$/- an old entry\n- a new entry/' > "${D}/CHANGELOG.md"
+commit "${D}"
+assert "deleting a fragment does not exempt an [Unreleased] edit" 1 "UNRELEASED" "${D}" base
+
+D=$(repo blank-line-only)
+printf '%s\n' "${CHANGELOG_BASE}" | sed 's/^- an old entry$/- an old entry\n/' > "${D}/CHANGELOG.md"
+commit "${D}"
+assert "a blank line added to [Unreleased] passes" 0 "adds no line to CHANGELOG.md's [Unreleased] section" "${D}" base
 
 D=$(repo rename-is-no-cut)
 git -C "${D}" mv changelog.d/10-pending.md changelog.d/10-pending-renamed.md
@@ -232,6 +243,23 @@ MAIN=$(git -C "${D}" rev-parse HEAD)
 git -C "${D}" checkout -q feature
 git -C "${D}" merge -q --no-edit "${MAIN}" >/dev/null
 assert "main's [Unreleased] lines merged into a branch are not the branch's" 0 "2 fragment(s) well formed" "${D}" "${MAIN}"
+
+D=$(repo merge-commit)
+git -C "${D}" checkout -q -b feature
+printf '%s\n' "${CHANGELOG_BASE}" | sed 's/^- an old entry$/- an old entry\n- a direct entry/' > "${D}/CHANGELOG.md"
+commit "${D}"
+git -C "${D}" checkout -q -
+git -C "${D}" merge -q --no-ff --no-edit feature >/dev/null
+assert "a merge commit's [Unreleased] line is refused against HEAD^1" 1 "UNRELEASED" "${D}" 'HEAD^1'
+
+D=$(tree symlink)
+printf '%s\n' "${GOOD_ENTRY}" > "${WORK}/outside-fragment.md"
+ln -s "${WORK}/outside-fragment.md" "${D}/changelog.d/14-link.md"
+assert "a symlinked fragment is refused" 1 "SYMLINK  changelog.d/14-link.md: a fragment must be a regular file, not a symlink" "${D}"
+
+D=$(tree dangling-symlink)
+ln -s "${WORK}/no-such-fragment.md" "${D}/changelog.d/14-link.md"
+assert "a dangling symlinked fragment is refused" 1 "SYMLINK  changelog.d/14-link.md" "${D}"
 
 D=$(repo bad-base)
 assert "a BASE that is no commit is refused" 1 "BADBASE  no-such-ref" "${D}" no-such-ref

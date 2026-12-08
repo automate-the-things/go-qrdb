@@ -31,10 +31,12 @@ Changed:
 ## The checks
 
 - `make check-changelog-fragments` refuses a fragment with a bad name or
-  Section line. With `BASE=<ref>` it also refuses a change (`BASE...HEAD`)
-  that adds lines to `CHANGELOG.md`'s `[Unreleased]` section: add a fragment
-  instead. The release cut, which deletes fragments, is the one change that
-  may.
+  Section line, a symlinked fragment, and a change (`BASE...HEAD`) that adds
+  non-blank lines to `CHANGELOG.md`'s `[Unreleased]` section: add a fragment
+  instead. `BASE` defaults to `HEAD^1` (in CI's lint-gates, the change under
+  test); `BASE=<ref>` checks another range and `BASE=` skips the
+  `[Unreleased]` check. No change is exempt: the release cut leaves
+  `[Unreleased]` empty and adds its section below it.
 - `make changelog-assemble VERSION=x.y.z-alpha` is the release cut: it moves
   every fragment, and every entry still under `[Unreleased]`, into a new
   `## [x.y.z-alpha] - <UTC date>` section grouped by Section in the order
