@@ -26,7 +26,7 @@
 </script>
 
 <script lang="ts">
-  import type { Client, MVCCKeyValue } from "@qrdb/sdk";
+  import type { Client, KVReadConsistency, KVWriteMode, MVCCKeyValue } from "@qrdb/sdk";
   import { untrack } from "svelte";
   import { Clock, Database, History, Plus, RefreshCw, RotateCcw, Search, Trash2 } from "@lucide/svelte";
   import {
@@ -34,6 +34,7 @@
     ConfirmDialog,
     EmptyState,
     Field,
+    Select,
     Sheet,
     Table,
     TextInput,
@@ -139,7 +140,38 @@
     selectedEntry !== null && entryMeta === null && entryMetaError === "",
   );
 
-  // "Go to key" (kv.exists then kv.get) and the keys-only listing (kv.list).
+  // Write mode of a save (kv.put ?write_mode=); "sync" is the server default
+  // and is not sent. Put-if-absent (create only) stores only a missing key.
+  let modalWriteMode: KVWriteMode = $state("sync");
+  let modalIfAbsent: boolean = $state(false);
+
+  // Consistency of single-key reads (Go to key, opening a key, Re-read);
+  // "linearizable" is the server default and is not sent.
+  let readConsistency: KVReadConsistency = $state("linearizable");
+
+  // Compare-and-swap form (kv.compareAndSwap) for the selected key.
+  let showCasModal: boolean = $state(false);
+  let casKey: string = $state("");
+  let casExpected: string = $state("");
+  let casNext: string = $state("");
+  let casLoading: boolean = $state(false);
+
+  const writeModeOptions: { value: KVWriteMode; label: string }[] = [
+    { value: "sync", label: "Sync (committed through consensus)" },
+    { value: "wal_durable", label: "WAL durable (local WAL only)" },
+    { value: "batched", label: "Batched (amortised consensus)" },
+  ];
+
+  const readConsistencyOptions: { value: KVReadConsistency; label: string }[] = [
+    { value: "strong", label: "Strong" },
+    { value: "linearizable", label: "Linearizable" },
+    { value: "eventual", label: "Eventual (may be stale)" },
+  ];
+
+  // Put-if-absent and a save with a lease are always written in sync mode.
+  const writeModeLocked = $derived((modalIfAbsent && !editMode) || String(modalLeaseId ?? "").trim() !== "");
+
+  // "Go to key" (one kv.get at the chosen consistency) and the keys-only listing (kv.list).
   let gotoKeyInput: string = $state("");
   let keysOnly: boolean = $state(false);
 
@@ -349,6 +381,12 @@
     entryMetaError = "";
     modalLeaseId = "";
     modalLeaseUnknown = false;
+    modalWriteMode = "sync";
+    modalIfAbsent = false;
+    showCasModal = false;
+    casKey = "";
+    casExpected = "";
+    casNext = "";
     compactTarget = null;
     compactRevisionInput = "";
     // A pending delete or restore confirmation names keys of the database
@@ -379,41 +417,57 @@
     }
   }
 
-  /** Opens key's panel, fetching its current value with kv.get. */
-  async function openKey(key: string): Promise<void> {
+  /** The kv.get options for the chosen read consistency (none for the default). */
+  function readOptions(): { consistency?: KVReadConsistency } | undefined {
+    return readConsistency === "linearizable" ? undefined : { consistency: readConsistency };
+  }
+
+  /**
+   * Opens key's panel, fetching its current value with kv.get at the chosen
+   * read consistency. Reports whether the read succeeded.
+   */
+  async function openKey(key: string): Promise<boolean> {
     const gen = scopeGeneration;
     const readClient = client;
+    const opts = readOptions();
     try {
-      const value = await readClient.kv.get(key);
+      const value = opts ? await readClient.kv.get(key, opts) : await readClient.kv.get(key);
       // The database changed while the read was in flight: its value
       // belongs to the previous database and is discarded.
-      if (!isCurrentScope(gen)) return;
+      if (!isCurrentScope(gen)) return false;
       await selectEntry({ key, value });
+      return true;
     } catch (err: unknown) {
-      if (!isCurrentScope(gen)) return;
-      showToast("error", err instanceof Error ? err.message : String(err));
+      if (!isCurrentScope(gen)) return false;
+      const msg = err instanceof Error ? err.message : String(err);
+      // REST raises KeyNotFoundError ("key not found"); the Wails runtime
+      // rejects with the Go error's string: both name a missing key.
+      if (/\bnot found\b/i.test(msg)) {
+        showToast("warning", `Key "${key}" does not exist.`);
+        return false;
+      }
+      showToast("error", `Reading "${key}" (${readConsistency}) failed: ${msg}`);
+      return false;
     }
   }
 
-  /** "Go to key": checks the key exists, then opens it. */
+  /** Re-reads the selected key at the chosen read consistency and says so. */
+  async function rereadSelected(): Promise<void> {
+    if (selectedEntry === null) return;
+    const key = selectedEntry.key;
+    if (await openKey(key)) showToast("success", `Read "${key}" at ${readConsistency} consistency`);
+  }
+
+  /**
+   * "Go to key": opens the key with one read at the chosen consistency. A
+   * missing key is reported from that read; there is no separate exists
+   * preflight, which would read at the default (linearizable) level and
+   * fail an eventual read whenever quorum is unavailable.
+   */
   async function goToKey(): Promise<void> {
     const key = gotoKeyInput.trim();
     if (key === "") {
       showToast("warning", "Enter a key.");
-      return;
-    }
-    const gen = scopeGeneration;
-    const readClient = client;
-    try {
-      const exists = await readClient.kv.exists(key);
-      if (!isCurrentScope(gen)) return;
-      if (!exists) {
-        showToast("warning", `Key "${key}" does not exist.`);
-        return;
-      }
-    } catch (err: unknown) {
-      if (!isCurrentScope(gen)) return;
-      showToast("error", err instanceof Error ? err.message : String(err));
       return;
     }
     await openKey(key);
@@ -447,6 +501,8 @@
     modalValue = "";
     modalLeaseId = "";
     modalLeaseUnknown = false;
+    modalWriteMode = "sync";
+    modalIfAbsent = false;
     openSheet(CREATE_SHEET);
   }
 
@@ -469,6 +525,8 @@
     modalValue = entry.value;
     modalLeaseId = meta?.leaseId ? String(meta.leaseId) : "";
     modalLeaseUnknown = meta === null;
+    modalWriteMode = "sync";
+    modalIfAbsent = false;
     editLoadedKey = entry.key;
     editLoading = false;
     openSheet(`${EDIT_SHEET}${entry.key}`);
@@ -484,6 +542,8 @@
     modalValue = "";
     modalLeaseId = "";
     modalLeaseUnknown = false;
+    modalWriteMode = "sync";
+    modalIfAbsent = false;
     const current = (): boolean => isCurrentScope(gen) && editLoadedKey === key;
     const [value, meta] = await Promise.allSettled([readClient.kv.get(key), readClient.mvcc.getRevision(key)]);
     if (!current()) return;
@@ -522,18 +582,44 @@
       return;
     }
 
+    const ifAbsent = modalIfAbsent && !editMode;
+    if (ifAbsent && leaseId > 0) {
+      showToast(
+        "warning",
+        'Put-if-absent cannot attach a lease. Clear the Lease ID or untick "Only if absent".',
+      );
+      return;
+    }
+    // Put-if-absent and a save with a lease are always synchronous; the form
+    // disables the write-mode choice for them and says so.
+    const mode: KVWriteMode = ifAbsent || leaseId > 0 ? "sync" : modalWriteMode;
+
     modalLoading = true;
     try {
-      if (leaseId > 0) {
+      if (ifAbsent) {
+        const stored = await client.kv.putIfAbsent(modalKey, modalValue);
+        if (!stored) {
+          // Nothing was written: the form stays open so the user can pick
+          // another key or untick "Only if absent" to overwrite.
+          showToast(
+            "warning",
+            `Key "${modalKey}" already exists; nothing was written. Untick "Only if absent" to overwrite it.`,
+          );
+          return;
+        }
+      } else if (leaseId > 0) {
         await client.mvcc.putWithLease(modalKey, modalValue, leaseId);
+      } else if (mode !== "sync") {
+        await client.kv.put(modalKey, modalValue, { writeMode: mode });
       } else {
         await client.kv.put(modalKey, modalValue);
       }
       const verb = editMode ? "Updated" : "Created";
-      showToast(
-        "success",
-        leaseId > 0 ? `${verb} "${modalKey}" with lease ${leaseId}` : `${verb} "${modalKey}"`,
-      );
+      let detail = "";
+      if (ifAbsent) detail = " (it did not exist)";
+      else if (leaseId > 0) detail = ` with lease ${leaseId}`;
+      else if (mode !== "sync") detail = ` (write mode ${mode})`;
+      showToast("success", `${verb} "${modalKey}"${detail}`);
       const savedKey = modalKey;
       const savedValue = modalValue;
       const wasEdit = editMode;
@@ -546,6 +632,51 @@
       showToast("error", err instanceof Error ? err.message : String(err));
     } finally {
       modalLoading = false;
+    }
+  }
+
+  /** Opens the compare-and-swap form for entry, expecting its shown value. */
+  function openCasModal(entry: KVEntry): void {
+    casKey = entry.key;
+    casExpected = entry.value;
+    casNext = "";
+    showCasModal = true;
+  }
+
+  /**
+   * Replaces the key's value only if it still holds the expected value
+   * (kv.compareAndSwap). A mismatch writes nothing and keeps the form open.
+   */
+  async function handleCompareAndSwap(): Promise<void> {
+    if (casNext === "") {
+      showToast("warning", "New value is required.");
+      return;
+    }
+    const gen = scopeGeneration;
+    const casClient = client;
+    const key = casKey;
+    const next = casNext;
+    casLoading = true;
+    try {
+      const swapped = await casClient.kv.compareAndSwap(key, casExpected, next);
+      if (!isCurrentScope(gen)) return;
+      if (!swapped) {
+        showToast(
+          "warning",
+          `Not swapped: "${key}" no longer holds the expected value, or it was deleted. Nothing was written; re-read the key and try again.`,
+        );
+        return;
+      }
+      showToast("success", `Swapped "${key}": the expected value matched and was replaced.`);
+      showCasModal = false;
+      await loadEntries();
+      if (isCurrentScope(gen) && selectedEntry?.key === key) await selectEntry({ key, value: next });
+    } catch (err: unknown) {
+      if (!isCurrentScope(gen)) return;
+      const msg = err instanceof Error ? err.message : String(err);
+      showToast("error", `Compare-and-swap on "${key}" failed: ${msg}`);
+    } finally {
+      casLoading = false;
     }
   }
 
@@ -670,8 +801,13 @@
     loading = false;
   }
 
+  /**
+   * Opens a clicked row. A live row is read again with kv.get at the chosen
+   * consistency (the listing's value may be stale, or read at another
+   * level); a historical row keeps the value of the revision it was listed at.
+   */
   function handleRowClick(row: KVEntry): void {
-    if (keysOnly && !isHistorical) {
+    if (!isHistorical) {
       void openKey(row.key);
     } else {
       void selectEntry(row);
@@ -816,6 +952,20 @@
         </div>
         <Button type="submit" disabled={isHistorical}>Go</Button>
       </form>
+      <div class="w-52">
+        <Field label="Read consistency">
+          {#snippet control(a)}
+            <Select
+              {...a}
+              options={readConsistencyOptions}
+              data-testid="kv-read-consistency"
+              title="Consistency of single-key reads: Go to key, opening a key and Re-read"
+              disabled={isHistorical}
+              bind:value={() => readConsistency, (v) => (readConsistency = v as KVReadConsistency)}
+            />
+          {/snippet}
+        </Field>
+      </div>
       <form
         class="flex items-end gap-2"
         onsubmit={(e) => {
@@ -931,10 +1081,13 @@
   metaError={entryMetaError}
   metaPending={entryMetaPending}
   {asOfRevision}
+  {readConsistency}
   onclose={closeEntry}
   onedit={() => selectedEntry !== null && openEditPanel(selectedEntry)}
   ondelete={() => selectedEntry !== null && requestDeleteEntry(selectedEntry.key)}
   onrestore={restoreSelectedEntry}
+  onreread={() => void rereadSelected()}
+  oncas={() => selectedEntry !== null && openCasModal(selectedEntry)}
 />
 
 <Sheet
@@ -975,10 +1128,85 @@
         lease the key is bound to.
       </p>
     {/if}
+    <Field
+      label="Write mode"
+      hint={writeModeLocked
+        ? "Put-if-absent and saves with a lease are always written in sync mode."
+        : "WAL durable acknowledges before replication and can lose the write if the leader fails."}
+    >
+      {#snippet control(a)}
+        <Select
+          {...a}
+          options={writeModeOptions}
+          data-testid="kv-write-mode"
+          disabled={writeModeLocked}
+          bind:value={() => modalWriteMode, (v) => (modalWriteMode = v as KVWriteMode)}
+        />
+      {/snippet}
+    </Field>
+    {#if !editMode}
+      <label class="flex items-center gap-2 text-sm text-bone">
+        <input
+          type="checkbox"
+          class="size-4 accent-verdigris"
+          aria-label="Only if absent"
+          data-testid="kv-if-absent"
+          bind:checked={modalIfAbsent}
+        />
+        <span>Only if absent (put-if-absent): write nothing if the key already exists</span>
+      </label>
+    {/if}
   </form>
   {#snippet footer()}
     <Button onclick={() => closeSheet()} disabled={modalLoading}>Cancel</Button>
     <Button variant="primary" type="submit" form="kv-entry-form" busy={modalLoading} disabled={editMode && editLoading}>{editMode ? "Save" : "Create"}</Button>
+  {/snippet}
+</Sheet>
+
+<Sheet
+  open={showCasModal}
+  title="Compare and swap"
+  onclose={() => (showCasModal = false)}
+  data-testid="kv-cas-sheet"
+>
+  <form
+    id="kv-cas-form"
+    novalidate
+    class="flex flex-col gap-4"
+    data-testid="kv-cas-form"
+    onsubmit={(e) => {
+      e.preventDefault();
+      void handleCompareAndSwap();
+    }}
+  >
+    <p class="text-sm text-lichen">
+      The new value is written only if <span class="font-mono text-bone">{casKey}</span> still holds the expected
+      value. If another writer changed or deleted it, nothing is written.
+    </p>
+    <Field label="Key">
+      {#snippet control(a)}<TextInput {...a} mono value={casKey} disabled />{/snippet}
+    </Field>
+    <div class="flex flex-col gap-1">
+      <label for="kv-cas-expected" class="text-sm font-medium text-bone">Expected value</label>
+      <textarea
+        id="kv-cas-expected"
+        class="min-h-24 w-full rounded-sm border border-outline bg-basalt p-2 font-mono text-sm text-bone placeholder:text-lichen hover:border-lichen focus-visible:border-verdigris"
+        bind:value={casExpected}
+      ></textarea>
+    </div>
+    <div class="flex flex-col gap-1">
+      <label for="kv-cas-next" class="text-sm font-medium text-bone">New value</label>
+      <textarea
+        id="kv-cas-next"
+        class="min-h-24 w-full rounded-sm border border-outline bg-basalt p-2 font-mono text-sm text-bone placeholder:text-lichen hover:border-lichen focus-visible:border-verdigris"
+        placeholder="Value to write if the expected value matches"
+        bind:value={casNext}
+      ></textarea>
+    </div>
+  </form>
+  {#snippet footer()}
+    <Button onclick={() => (showCasModal = false)} disabled={casLoading}>Cancel</Button>
+    <Button variant="primary" type="submit" form="kv-cas-form" busy={casLoading}>Swap</Button>
   {/snippet}
 </Sheet>
 
