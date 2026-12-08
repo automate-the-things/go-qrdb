@@ -77,7 +77,9 @@ func standaloneObjstoreManager(t *testing.T, sealed bool, opts ...NodeOption) *d
 		Seal:      qrdbconfig.SealConfig{Enabled: sealed},
 		Databases: []qrdbconfig.DatabaseConfig{{Name: "default", Backend: string(database.BackendPebble)}},
 	}
-	n := &Node{logger: slog.New(slog.DiscardHandler), objectStorage: o.objectStorage}
+	n := &Node{logger: slog.New(slog.DiscardHandler), objectStorage: o.objectStorage,
+		objectStorageValidate: o.objectStorageValidate, objectStorageNamespace: o.objectStorageNamespace,
+		objectStorageRelease: o.objectStorageRelease}
 	dataDir := t.TempDir()
 	mgr := n.newStandaloneDatabaseManager(dataDir, cfg)
 	mgr.SetCatalog(databasetest.Catalog(dataDir))
@@ -94,10 +96,29 @@ func (f *fakeObjectStorage) open(cfg database.DatabaseConfig) (storage.Storage, 
 	return memory.NewStorage(), nil
 }
 
+// blockObjstoreDatabase is a backend "objstore" database with an Objstore
+// block of its own: the database WithObjectStorage's opener serves. One with
+// no block lives in the node's configured provider and opens through the
+// manager's ObjstoreOpener instead (row #1862).
+func blockObjstoreDatabase(name string) database.DatabaseConfig {
+	return database.DatabaseConfig{Name: name, Backend: database.BackendObjstore,
+		Objstore: &database.DatabaseObjstoreConfig{Provider: "memory"}}
+}
+
+// acceptSettings is an ObjectStorageSettingsValidator that refuses nothing.
+func acceptSettings(map[string]string) error { return nil }
+
+// namespaceByName is an ObjectStorageNamespacer that gives each database a
+// namespace of its own.
+func namespaceByName(cfg database.DatabaseConfig) (string, error) {
+	return cfg.Objstore.Provider + ":" + cfg.Name, nil
+}
+
 func TestStandaloneNode_WithObjectStorageOpensAnObjstoreDatabase(t *testing.T) {
 	fake := &fakeObjectStorage{}
-	mgr := standaloneObjstoreManager(t, false, WithObjectStorage(fake.open))
-	_, err := mgr.Create(database.DatabaseConfig{Name: "blobs", Backend: database.BackendObjstore})
+	mgr := standaloneObjstoreManager(t, false, WithObjectStorage(fake.open),
+		WithObjectStorageValidator(acceptSettings), WithObjectStorageNamespace(namespaceByName))
+	_, err := mgr.Create(blockObjstoreDatabase("blobs"))
 	require.NoError(t, err)
 	require.Equal(t, []string{"blobs"}, fake.opened, "the node's opener opened the database")
 	_, err = mgr.Get("blobs")
@@ -106,7 +127,7 @@ func TestStandaloneNode_WithObjectStorageOpensAnObjstoreDatabase(t *testing.T) {
 
 func TestStandaloneNode_WithoutObjectStorageRefusesAnObjstoreDatabase(t *testing.T) {
 	mgr := standaloneObjstoreManager(t, false)
-	_, err := mgr.Create(database.DatabaseConfig{Name: "blobs", Backend: database.BackendObjstore})
+	_, err := mgr.Create(blockObjstoreDatabase("blobs"))
 	var notWired *database.ObjectStorageNotWiredError
 	require.ErrorAsf(t, err, &notWired, "Create(blobs) = %v, want *database.ObjectStorageNotWiredError", err)
 	_, err = mgr.Get("blobs")

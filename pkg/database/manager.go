@@ -364,19 +364,22 @@ func (m *Manager) create(ctx context.Context, cfg DatabaseConfig, creds seal.Cre
 	if err := m.validateObjstoreRoots(cfg.TenantID, cfg.Name, cfg.Objstore); err != nil {
 		return nil, err
 	}
-	// An objstore database with no Objstore block of its own needs the
-	// node's opener; without one it is refused here, before the catalog
-	// or a directory is written.
-	if cfg.Backend == BackendObjstore && cfg.Objstore == nil && m.objstore == nil {
-		return nil, &ObjstoreOpenerRequiredError{Name: cfg.Name}
-	}
 	if cfg.Barrier != nil && cfg.Barrier.Enabled {
 		if err := barrierDataPathError(cfg); err != nil {
 			return nil, err
 		}
 	}
+	// A sealed node refuses every objstore database, whichever opener
+	// would serve it: the node's configuration, not a missing opener, is
+	// the reason, so this check comes before the opener's.
 	if m.sealedNode && cfg.Backend == BackendObjstore {
 		return nil, &SealedNodeBackendError{Name: cfg.Name, Backend: cfg.Backend}
+	}
+	// An objstore database with no Objstore block of its own needs the
+	// node's opener; without one it is refused here, before the catalog
+	// or a directory is written.
+	if cfg.Backend == BackendObjstore && cfg.Objstore == nil && m.objstore == nil {
+		return nil, &ObjstoreOpenerRequiredError{Name: cfg.Name}
 	}
 	if err := m.singleWriterRefusal(cfg.Name, cfg.Backend, m.ownerFor(cfg, shared)); err != nil {
 		return nil, err
