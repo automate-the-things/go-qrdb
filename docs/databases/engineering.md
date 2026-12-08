@@ -681,36 +681,27 @@ Invariants:
     `database.WithObjectStorageNamespace` namespacer (`objstoredb.Namespace`,
     which returns `objstore.NamespaceKey`), since `ReleaseOwner` would reclaim
     records the live database shares.
+  - **A create on data no database owns is refused.** The open refuses a
+    namespace with no owner marker that holds anything besides the format
+    marker (`objstore.UnownedNamespaceError`, wrapped in
+    `database.StorageCreateError`) before it writes either marker, so the
+    create fails with nothing written to the namespace, no catalog record
+    and no release entry; an empty namespace is claimed as before.
   - **A failed create gives its namespace claim back.** `createUndo` calls
     `ReleaseClaim` on every backend it opened before closing it: a
-    namespace the open claimed fresh is reclaimed and released, on a
-    namespace that held data before only the owner marker the open wrote is
-    deleted (the data stays), and one already this database's is left as
-    it was, so a failed create reserves no bucket or path. An open that
+    namespace the open claimed (always empty before it, see above) is
+    reclaimed and released, and one already this database's is left as it
+    was, so a failed create reserves no bucket or path. An open that
     wrote its owner marker and failed after it gives the claim back itself;
     when that undo fails as well (`objstore.ClaimUndoError`) no backend is
     left to release it, so `Manager.create` records a ledger entry for the
     new incarnation and `retryNamespaceReleases` releases the namespace.
-    An entry for a claim-only open (the namespace held data before) is
-    released without opening the engine: the
-    `database.WithObjectStorageMarkerRelease` releaser
-    (`objstoredb.ReleaseOwnerMarker`, `objstore.ReleaseOwnerMarkerOf`)
-    deletes only the owner marker when it names this database, so a
-    namespace whose journal fails every open is still given back with its
-    records untouched. `Engine.ReleaseOwner` returns
+    `Engine.ReleaseOwner` returns
     `objstore.NamespaceRetainedError` when objects outside this database's
     records keep the marker, and the entry stays until a retry releases it.
     A `ReleaseClaim` that fails in `createUndo` (the open succeeded, a later
     create step failed) records the same entry (`createUndo.recordClaimRelease`;
     a failure to record it is logged).
-  - **A claim on existing data is released claim-only.** The entry of a
-    claim that was not fresh (`ClaimUndoError.Fresh` unset, or the
-    backend's `FreshlyClaimed` false) carries `claim_only`
-    (`releaseEntry.ClaimOnly`): its retry reopens the namespace as that
-    incarnation and calls `ReleaseOwnerMarker`, which removes only the owner
-    marker while it names that incarnation; the records, journal and format
-    marker that no database owned stay. Every other entry reclaims the
-    namespace whole (`ReleaseOwner`).
   - **A live record of the entry's own incarnation keeps the entry.** A
     failed create whose own catalog delete failed too
     (`CatalogOrphanError`) leaves a live record of the entry's incarnation;

@@ -227,12 +227,16 @@ The volume pool surface is in
   as the same owner and no other database claims it meanwhile.
   `ReleaseOwner` reclaims, then deletes the marker only when it names this
   owner and nothing else remains (a namespace still holding foreign objects
-  keeps it). `ReleaseClaim` gives back a failed create's claim: a namespace
-  the open claimed fresh is released whole, and on pre-existing data only the
-  owner marker the open wrote goes, while it still names this owner
-  (`ReleaseOwnerMarker`, which deletes only the marker, and only while it
-  names this owner; every record, the journal and the format marker stay).
-  `FreshlyClaimed` reports whether the open claimed the namespace new. A
+  keeps it). An owned open of a namespace with no owner marker that holds any
+  object besides the format marker is refused with
+  `objstore.UnownedNamespaceError` (its provider and object count) before
+  either marker is written, so the refusal writes and deletes nothing and
+  data no owner recorded is never adopted; a namespace holding only the
+  format marker (an owned open that stopped between the two markers) is
+  empty and is claimed. Every claim is therefore on an empty namespace, and
+  `ReleaseClaim` gives back a failed create's claim by releasing the
+  namespace the open claimed whole (`ReleaseOwner`); a namespace the open
+  found already its own is left as it was. A
   database's owner (`objstoredb.Open`) names its tenant, its name and its
   incarnation (`DatabaseConfig.Incarnation`, set by the manager before every
   open, never persisted), so a database of the same tenant and name created
@@ -242,9 +246,10 @@ The volume pool surface is in
   that wrote its owner marker and then fails (commit journal recovery) gives
   the claim back with `ReleaseClaim`'s rules before releasing its providers;
   when that undo fails too it returns `objstore.ClaimUndoError` carrying both
-  causes and whether the claim was fresh (`Fresh`, `NamespaceClaimFresh`):
-  the later release of a claim that was not fresh is `ReleaseOwnerMarker`,
-  never `ReleaseOwner`, so data the failed open never wrote is not reclaimed.
+  causes, and the later release is `ReleaseOwner` of the empty namespace it
+  claimed. The markers are written without a conditional put, so the
+  ownership guarantee holds within one process or cluster: one deployment
+  per bucket or prefix, and no `local` root shared between nodes.
 
 ## Configuration
 

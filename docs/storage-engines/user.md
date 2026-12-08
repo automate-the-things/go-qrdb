@@ -171,6 +171,20 @@ location is reusable once the drop has released it; if that release failed
 the node retries it at its next start and before the next object-storage
 database is created, so the place frees up without operator action.
 
+**A database refused to open with "holds N object(s) and no owner
+marker".** The bucket, prefix or directory already holds data that no
+database recorded as its own, so the database is not created on it: qrdb
+never adopts data it did not write, and the refusal writes and deletes
+nothing there. Point the database at an empty place (one holding only the
+`qrdb-objstore-format` marker counts as empty), or empty this one first.
+
+**One process or cluster per bucket or prefix.** The owner marker keeps two
+databases of one node, or of one cluster, apart, but two separate processes
+or clusters opening the same place at the same moment are not told apart:
+the providers offer no conditional write. Give each qrdb deployment buckets
+or prefixes of its own, and never point two nodes' `local` provider `path`
+at one shared directory.
+
 **You want an S3 or GCS backend.** Those come from go-objstore and are
 build-tag gated — rebuild with `WITH_AWS_S3=1`, `WITH_GCP_STORAGE=1` and so on.
 They are a snapshot and archive tier, not a hot path.

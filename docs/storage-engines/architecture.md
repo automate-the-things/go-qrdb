@@ -331,10 +331,15 @@ bucket, not its project. The marker outlives `Reclaim`, so the namespace stays
 its owner's through a drop until the database's catalog record is gone; the
 drop then gives it up with `ReleaseOwner`, which deletes the marker only when
 it names that owner and nothing else remains, and a failed create gives its
-claim back with `ReleaseClaim` (a fresh namespace whole; on pre-existing data
-only the marker it wrote, through `ReleaseOwnerMarker`). A give-back that
-fails is retried later with the same rule: a claim on pre-existing data is
-released claim-only, removing the marker and keeping every record.
+claim back with `ReleaseClaim`, which releases the namespace it claimed
+whole; a give-back that fails is retried later. An owned open of a namespace
+with no owner marker that holds anything besides the format marker is
+refused (`UnownedNamespaceError`) and writes nothing: data no owner recorded
+is never adopted, so every claim is on an empty namespace and its release
+never reclaims data the database did not write. The markers are written
+without a conditional put, so the guarantee holds within one process or
+cluster: one deployment per bucket or prefix, and no `local` root shared
+between nodes.
 
 ### Alternatives rejected
 
