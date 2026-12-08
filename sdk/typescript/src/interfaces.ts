@@ -149,6 +149,7 @@ import type {
     ListRolesRequest,
     ListRolesResponse,
     ListPermissionsResponse,
+    PermissionInfo,
 
     // Cert
     IssueCertRequest,
@@ -1521,6 +1522,16 @@ export interface RoleClient {
      * @returns Permission categories grouped by logical area.
      */
     listPermissions(): Promise<ListPermissionsResponse>;
+
+    /**
+     * Returns the authenticated caller's own effective permissions,
+     * wildcards expanded, each with its tenancy scope, sorted by name (Go
+     * RBACClient.ListOwnPermissions). Any authenticated caller may read its
+     * own grants; no permission beyond authentication is needed.
+     *
+     * @returns The caller's permissions; empty when it holds none.
+     */
+    listOwnPermissions(): Promise<PermissionInfo[]>;
 }
 
 // ---------------------------------------------------------------------------
@@ -1680,8 +1691,9 @@ export interface DatabaseClient {
     updateEtcd(name: string, etcd: DatabaseEtcdProtocolInfo): Promise<DatabaseInfo>;
 
     /**
-     * Seals a database's encryption barrier: its data is unreadable until
-     * the database is unsealed (POST /v1/databases/{name}/seal).
+     * Seals a database's encryption barrier (POST /v1/databases/{name}/seal):
+     * its data stays on disk but is unreadable until the database is
+     * unsealed. The node and every other database are unaffected.
      *
      * @param name - Database name.
      */
@@ -1693,7 +1705,8 @@ export interface DatabaseClient {
      * unsealed by a quorum of its holders from the qrdb CLI.
      *
      * @param name - Database name.
-     * @param secret - The database barrier passphrase.
+     * @param secret - The database barrier passphrase; empty for a strategy
+     *   that takes no secret.
      */
     unseal(name: string, secret: string): Promise<void>;
 
