@@ -19,6 +19,7 @@ are not reconstructed here — their history is in the git log.
 
 ### Changed
 
+- Opening the web UI on a daemon without volume pools or member-side join no longer draws a 5xx (#1792): with no volume service the REST volume-pool routes (and `/v1/tenants/{tenant}/volume-move`) are not registered and answer 404, as other absent services do, in place of 501; and the pending join-request list is empty (200) on every transport when member-side join is off, while approve and reject still report the not-configured error.
 - **The Users page's find-user form has an explicit Username / Email selector (#1892).** It no longer guesses from an "@" in the query, so a username that holds an "@" opens its own account, not the one whose email matches it.
 - The index manager creates case-insensitive indexes (#1882): the Create Index modal offers a Case-insensitive option, in the browser and on the desktop.
 - The desktop app shows the metrics page (#1888): `AdminBinding.Metrics` returns the embedded server's process and Raft registries, or a remote REST node's `/metrics`, as Prometheus text; the Go SDK adds `transport.MetricsReader`, which the REST transport implements.
