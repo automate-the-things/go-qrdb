@@ -620,7 +620,7 @@ CLUSTERPROOF_CI_PROOF = PROOF_NODES=$(CLUSTERPROOF_CI_NODES) \
 # The image the CI cluster's fault commands run in.
 .PHONY: cluster-proof-fault-image
 cluster-proof-fault-image:
-	docker buildx build --load -f test/clusterproof/fault.Dockerfile -t clusterproof-fault:$(BUILD_VERSION) test/clusterproof
+	docker buildx build --load $(DEVCACHE_APT_BUILD_ARG) -f test/clusterproof/fault.Dockerfile -t clusterproof-fault:$(BUILD_VERSION) test/clusterproof
 
 .PHONY: cluster-proof-ci
 cluster-proof-ci:
@@ -1000,6 +1000,7 @@ integration-image:
 	DOCKER_BUILDKIT=1 docker buildx build --load \
 	  --secret id=gomodauth,env=GOMODAUTH \
 	  $(SCANNER_BUILD_ARGS) \
+	  $(DEVCACHE_APT_BUILD_ARG) \
 	  --build-arg QRDB_BUILD_TAGS="$(strip $(BUILD_TAGS))" \
 	  --target dev-integration \
 	  -f build/docker/devcontainer/Dockerfile \
@@ -2194,6 +2195,7 @@ docker-build-release:
 	@$(stage-gomodauth) \
 	DOCKER_BUILDKIT=1 docker buildx build --load \
 	  --secret id=gomodauth,env=GOMODAUTH \
+	  $(DEVCACHE_APT_BUILD_ARG) \
 	  -t qrdbd:$(BUILD_VERSION) .
 
 .PHONY: docker-run-release
@@ -2234,6 +2236,11 @@ it-require-prebuilt = docker image inspect '$(IT_IMAGE)' >/dev/null 2>&1 || { ec
 # it-image-step is integration-test's image step.
 it-image-step = $(if $(filter 1,$(IT_PREBUILT))$(findstring @sha256:,$(IT_IMAGE))$(filter sha256:%,$(IT_IMAGE)),$(it-require-prebuilt),$(MAKE) -s -C $(CURDIR) docker-build-it || exit $$?)
 
+# The apt cache (#2061): every Dockerfile that runs apt-get reads
+# DEVCACHE_APT_PROXY and uses it when reachable; unset, no build arg and the
+# same image from the public mirrors.
+DEVCACHE_APT_BUILD_ARG = $(if $(DEVCACHE_APT_PROXY),--build-arg DEVCACHE_APT_PROXY="$$DEVCACHE_APT_PROXY")
+
 REQUIRE_BUILDX = @docker buildx version >/dev/null 2>&1 || { echo "docker buildx is required (the Dockerfile mounts the gomodauth BuildKit secret)" >&2; exit 1; }
 
 # Image builds pass the module credentials as a BuildKit secret.
@@ -2248,6 +2255,7 @@ DEVCONTAINER_BUILD = DOCKER_BUILDKIT=1 docker buildx build --load \
 	--build-arg GO_IMAGE=$(GO_IMAGE) \
 	--build-arg TRIVY_IMAGE=$(TRIVY_IMAGE) \
 	--build-arg IT_TAGS="$(INT_FEATURE_TAGS)" \
+	$(DEVCACHE_APT_BUILD_ARG) \
 	$(if $(GO_BUILD_PROXY),--build-arg GO_BUILD_PROXY="$(GO_BUILD_PROXY)",$(if $(GOPROXY),--build-arg GO_BUILD_PROXY="$$GOPROXY")) \
 	-f $(DEVCONTAINER_DIR)/Dockerfile
 

@@ -15,6 +15,18 @@
 # The cluster proof's fault image: iptables, coreutils, mawk and util-linux for the default nemesis commands.
 FROM debian:bookworm-slim
 
-RUN apt-get update && \
-    apt-get install -y --no-install-recommends iptables coreutils mawk util-linux && \
-    rm -rf /var/lib/apt/lists/*
+# Optional apt cache (#2061), as in build/docker/devcontainer/Dockerfile:
+# used when set and reachable, removed before the layer ends. The image has
+# no curl, so bash's /dev/tcp probes it.
+ARG DEVCACHE_APT_PROXY=""
+RUN set -eu; \
+    if [ -n "$DEVCACHE_APT_PROXY" ]; then \
+        hp=${DEVCACHE_APT_PROXY#*://}; hp=${hp%%/*}; hp=${hp##*@}; \
+        h=${hp%:*}; p=${hp##*:}; [ "$p" != "$hp" ] || p=80; \
+        if timeout 3 bash -c 'exec 3<>"/dev/tcp/$1/$2"' _ "$h" "$p" 2>/dev/null; then \
+            echo "Acquire::http::Proxy \"$DEVCACHE_APT_PROXY\";" > /etc/apt/apt.conf.d/01devcache; \
+        fi; \
+    fi; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends iptables coreutils mawk util-linux; \
+    rm -rf /var/lib/apt/lists/* /etc/apt/apt.conf.d/01devcache

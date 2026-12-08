@@ -147,6 +147,11 @@ func (sr *SystemRunner) Run(benchtime, timeout string, noBuild bool) (*perfresul
 func (sr *SystemRunner) dockerBuild() error {
 	args := []string{"build"}
 	args = append(args, sr.ExtraBuildArgs...)
+	// The apt cache (#2061): every benchmark Dockerfile reads it when set;
+	// the bare name makes docker take the value from this environment.
+	if os.Getenv("DEVCACHE_APT_PROXY") != "" {
+		args = append(args, "--build-arg", "DEVCACHE_APT_PROXY")
+	}
 	args = append(args,
 		"-t", sr.Image,
 		"-f", sr.Dockerfile,
