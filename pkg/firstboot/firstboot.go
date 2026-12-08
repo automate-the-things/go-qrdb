@@ -30,6 +30,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"time"
@@ -690,7 +691,11 @@ func RegisterBuiltInRoles(ctx context.Context, deps Dependencies, tenantID strin
 			// permission set, or a System flag that does not match the
 			// canonical definition is refused rather than silently accepted
 			// as this run's own seed.
-			if !BuiltInRoleAlreadySeededWithin(ctx, resolver, tenantID, r) {
+			seeded, seedErr := BuiltInRoleAlreadySeededWithin(ctx, resolver, tenantID, r)
+			if seedErr != nil {
+				return false, &RolesRegistrationError{Role: r.Name, Cause: seedErr}
+			}
+			if !seeded {
 				return false, &RolesRegistrationError{Role: r.Name, Cause: createErr}
 			}
 			deps.Logger.Debug("first-boot: role already exists (verified identical)",
@@ -702,7 +707,11 @@ func RegisterBuiltInRoles(ctx context.Context, deps Dependencies, tenantID strin
 		}
 		var idExists *role.RoleIDExistsError
 		if errors.As(createErr, &idExists) {
-			if !BuiltInRoleAlreadySeededWithin(ctx, resolver, tenantID, r) {
+			seeded, seedErr := BuiltInRoleAlreadySeededWithin(ctx, resolver, tenantID, r)
+			if seedErr != nil {
+				return false, &RolesRegistrationError{Role: r.Name, Cause: seedErr}
+			}
+			if !seeded {
 				return false, &RolesRegistrationError{Role: r.Name, Cause: createErr}
 			}
 			deps.Logger.Debug("first-boot: role already exists (verified identical)",
@@ -788,8 +797,11 @@ var (
 )
 
 // BuiltInRoleAlreadySeededWithin looks the role up by name and reports
-// RoleMatchesSeed's verdict on it, retrying with a bounded backoff while the verification lookup itself comes back not-found
-// or erroring. Exported because it is the ONE place that answers "is this
+// RoleMatchesSeed's verdict on it, retrying with a bounded backoff while the
+// verification lookup comes back not-found. A read fault (any error other
+// than *role.RoleNotFoundError), a failed index repair and a cancelled ctx
+// are returned as errors, never as "not seeded" and never as "seeded".
+// Exported because it is the ONE place that answers "is this
 // create collision my own idempotent re-attempt?" for every seeder of a
 // built-in role, not only this package's own RegisterBuiltInRoles:
 // pkg/bootstrap's seedTenantRoles (ProvisionTenant's tenant-scoped seeding)
@@ -824,52 +836,80 @@ var (
 // conflict (the id or name claimed by something that will never resolve to
 // this canonical definition) still fails, just not before giving a
 // legitimate concurrent winner a chance to replicate.
-func BuiltInRoleAlreadySeededWithin(ctx context.Context, resolver role.NameResolver, tenantID string, want *role.Role) bool {
+func BuiltInRoleAlreadySeededWithin(ctx context.Context, resolver role.NameResolver, tenantID string, want *role.Role) (bool, error) {
 	if resolver == nil {
-		return false
+		return false, nil
 	}
-	byID, _ := resolver.(roleIDReader)
+	repairer, _ := resolver.(roleIndexRepairer)
 	deadline := time.Now().Add(BuiltInRoleSeedRetryWindow)
 	for {
 		existing, err := resolver.GetRoleByName(ctx, tenantID, want.Name)
 		if err == nil && existing != nil {
-			return RoleMatchesSeed(existing, want)
+			return RoleMatchesSeed(existing, want), nil
 		}
-		// The name lookup misses a record whose name index is absent or not
-		// yet applied: a create whose primary write timed out but committed
-		// (#1911). The canonical id is fixed, so the same role found by id,
-		// with the same definition, is this seed's own record.
-		if byID != nil && builtInRoleSeededByID(ctx, byID, want) {
-			return true
+		// Only a typed not-found is a miss worth waiting out. Any other
+		// error is a read fault: the role may well be there, and reading
+		// the fault as "not seeded" or retrying past it would decide the
+		// seed on a read that did not happen.
+		var notFound *role.RoleNotFoundError
+		if err != nil && !errors.As(err, &notFound) {
+			return false, fmt.Errorf("look up role %q by name: %w", want.Name, err)
+		}
+		// The name lookup misses a record whose name index is absent: a
+		// create whose primary write timed out but committed (#1911). The
+		// canonical id is fixed, so the same role found by id, with the same
+		// definition, is this seed's own record once its indexes are
+		// repaired.
+		if repairer != nil {
+			seeded, err := builtInRoleSeededByID(ctx, repairer, want)
+			if err != nil || seeded {
+				return seeded, err
+			}
 		}
 		if !time.Now().Before(deadline) {
-			return false
+			return false, nil
 		}
 		select {
 		case <-ctx.Done():
-			return false
+			return false, ctx.Err()
 		case <-time.After(BuiltInRoleSeedRetryInterval):
 		}
 	}
 }
 
-// roleIDReader is the by-id read BuiltInRoleAlreadySeededWithin uses when
-// the resolver offers it (every role store does).
-type roleIDReader interface {
+// roleIndexRepairer is the by-id read and index repair
+// BuiltInRoleAlreadySeededWithin uses when the resolver offers them (the
+// pkg/role store does).
+type roleIndexRepairer interface {
 	GetRole(ctx context.Context, id string) (*role.Role, error)
+	RepairIndexes(ctx context.Context, r *role.Role) error
 }
 
 // builtInRoleSeededByID reports whether the record stored under want's id is
-// exactly want: same id, tenant, name, System flag and permission set.
-func builtInRoleSeededByID(ctx context.Context, byID roleIDReader, want *role.Role) bool {
+// exactly want (same id, tenant, name, System flag and permission set) with
+// its name and tenant indexes in place. A matching record whose indexes are
+// missing is repaired first, and counts as seeded only once the repair write
+// succeeds. A not-found id is (false, nil); a read fault or a failed repair is
+// an error.
+func builtInRoleSeededByID(ctx context.Context, repairer roleIndexRepairer, want *role.Role) (bool, error) {
 	if want.ID == "" {
-		return false
+		return false, nil
 	}
-	existing, err := byID.GetRole(ctx, want.ID)
-	if err != nil || existing == nil {
-		return false
+	existing, err := repairer.GetRole(ctx, want.ID)
+	if err != nil {
+		var notFound *role.RoleNotFoundError
+		if errors.As(err, &notFound) {
+			return false, nil
+		}
+		return false, fmt.Errorf("look up role %q by id: %w", want.Name, err)
 	}
-	return RoleMatchesSeed(existing, want)
+	if existing == nil || !RoleMatchesSeed(existing, want) {
+		return false, nil
+	}
+	if err := repairer.RepairIndexes(ctx, existing); err != nil {
+		return false, fmt.Errorf("repair the indexes of role %q: %w", want.Name, err)
+	}
+	return true, nil
 }
 
 // permissionSetsEqual compares two permission lists as SETS: a grant's

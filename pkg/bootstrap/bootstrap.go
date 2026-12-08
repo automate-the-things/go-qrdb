@@ -1358,7 +1358,11 @@ func seedTenantRoles(ctx context.Context, deps Dependencies, tenantID string) (p
 		var nameExists *role.RoleNameExistsError
 		var idExists *role.RoleIDExistsError
 		if errors.As(createErr, &nameExists) || errors.As(createErr, &idExists) {
-			if firstboot.BuiltInRoleAlreadySeededWithin(ctx, resolver, tenantID, r) {
+			seeded, seedErr := firstboot.BuiltInRoleAlreadySeededWithin(ctx, resolver, tenantID, r)
+			if seedErr != nil {
+				return false, &TenantAdminRoleCreationError{Cause: seedErr}
+			}
+			if seeded {
 				preexisting = true
 				continue
 			}
