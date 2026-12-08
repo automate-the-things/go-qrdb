@@ -68,7 +68,8 @@ export type AuthDaemonFixtures = {
 
 export const test = base.extend<AuthDaemonFixtures>({
   authDaemon: async ({}, use) => {
-    const [adminPort, raftPort, grpcPort] = await Promise.all([
+    const [adminPort, raftPort, grpcPort, noisePort] = await Promise.all([
+      findFreePort(),
       findFreePort(),
       findFreePort(),
       findFreePort(),
@@ -88,6 +89,10 @@ export const test = base.extend<AuthDaemonFixtures>({
       String(adminPort),
       "--grpc-port",
       String(grpcPort),
+      // Each daemon its own Noise bootstrap port: the default 63006 is
+      // shared, and the per-worker daemon holds it while a spec's own runs.
+      "--bootstrap-noise-port",
+      String(noisePort),
       // Auth enabled — this triggers admin cert generation. No explicit
       // --tls-client-auth: the auth-derived default is
       // VerifyClientCertIfGiven, so public endpoints work without a
