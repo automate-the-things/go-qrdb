@@ -83,7 +83,7 @@ type Server struct {
 	certProv          cert.CertProvider
 	certEnroll        service.CertEnrollmentServicer
 	invitations       service.InvitationServicer
-	registration service.RegistrationServicer
+	registration      service.RegistrationServicer
 	onboarding        service.TenantOnboardingServicer
 	collectionSvc     service.CollectionServicer
 	databaseSvc       service.DatabaseServicer
