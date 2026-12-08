@@ -40,6 +40,8 @@ var targetResolvedOperations = map[string]struct{}{
 	"UpdateTenant":                    {},
 	"UpdateTenantQuotas":              {},
 	"UpdateTenantEntitlements":        {},
+	"SetTenantRegistration":           {},
+	"GetTenantRegistration":           {},
 	"TenantBarrierInit":               {},
 	"ReconcileBuiltInRolesAllTenants": {},
 	"TenantBarrierSignedInitBegin":    {},

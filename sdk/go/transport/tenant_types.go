@@ -616,6 +616,23 @@ type UpdateTenantEntitlementsResponse struct {
 	Tenant TenantInfo `json:"tenant"`
 }
 
+// SetTenantRegistrationRequest sets a tenant's account registration mode.
+type SetTenantRegistrationRequest struct {
+	TenantID string `json:"tenant_id"`
+	// Mode is invite_only, open, or inherit.
+	Mode string `json:"mode"`
+}
+
+// TenantRegistration is a tenant's registration mode as the server
+// reports it: the tenant's own value and the mode Register enforces.
+type TenantRegistration struct {
+	TenantID string `json:"tenant_id"`
+	// Mode is the tenant's own value: invite_only, open, or inherit.
+	Mode string `json:"mode"`
+	// Effective is the mode Register enforces: invite_only or open.
+	Effective string `json:"effective"`
+}
+
 // TenantBarrierUnsealRequest unseals a tenant barrier with its credential
 // (the passphrase or key it was initialized with). A Shamir tenant barrier
 // refuses it: M share holders unseal it through TenantBarrierQuorumSubmit.
