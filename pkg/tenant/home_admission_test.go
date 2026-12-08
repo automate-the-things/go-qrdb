@@ -86,7 +86,13 @@ func admittedHomeFixture(t *testing.T, admission HomeAdmission) (*homeFixture, k
 // namespaced store above delegates them rather than refusing them itself.
 func homeStoreOps(t *testing.T, store kvstore.KVStore) map[string]func() error {
 	t.Helper()
-	ctx := context.Background()
+	return homeStoreOpsWithContext(context.Background(), t, store)
+}
+
+// homeStoreOpsWithContext is homeStoreOps with every operation made under
+// ctx, so a ContextHomeAdmission can be shown the operation's own context.
+func homeStoreOpsWithContext(ctx context.Context, t *testing.T, store kvstore.KVStore) map[string]func() error {
+	t.Helper()
 	atomicStore, ok := store.(kvstore.AtomicKVStore)
 	if !ok {
 		t.Fatal("an admitted home store must keep the barrier's atomic capability")
@@ -290,5 +296,110 @@ func TestLocalHomes_WithoutAdmission_StoreIsUnadmitted(t *testing.T) {
 	}
 	if entry := cached.(*localHomeEntry); entry.guarded != nil {
 		t.Fatal("an unadmitted LocalHomes must not build the admitted layer")
+	}
+}
+
+type opMarkKey struct{}
+
+// markingAdmission is a ContextHomeAdmission that admits an operation only
+// when its context carries the test's mark, recording each call.
+type markingAdmission struct {
+	mu        sync.Mutex
+	ctxCalls  []any
+	plain     int
+	inflight  int
+	completed int
+}
+
+func (a *markingAdmission) AdmitHome(string) (func(), error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.plain++
+	return nil, errors.New("AdmitHome called on a ContextHomeAdmission")
+}
+
+func (a *markingAdmission) AdmitHomeContext(ctx context.Context, tenantID string) (func(), error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	mark := ctx.Value(opMarkKey{})
+	a.ctxCalls = append(a.ctxCalls, mark)
+	if mark == nil {
+		return nil, &homeRefusedError{tenantID: tenantID}
+	}
+	a.inflight++
+	return func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		a.inflight--
+		a.completed++
+	}, nil
+}
+
+func (a *markingAdmission) snapshot() (ctxCalls []any, plain, inflight, completed int) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]any(nil), a.ctxCalls...), a.plain, a.inflight, a.completed
+}
+
+var _ ContextHomeAdmission = (*markingAdmission)(nil)
+
+// An admission that implements ContextHomeAdmission is asked through
+// AdmitHomeContext with the operation's own context on every method, never
+// through AdmitHome: a context-marked operation is admitted, an unmarked
+// one refused, on the real local home store.
+func TestAdmittedHomeStore_ContextAdmissionSeesTheOperationContext(t *testing.T) {
+	admission := &markingAdmission{}
+	_, store := admittedHomeFixture(t, admission)
+
+	marked := context.WithValue(context.Background(), opMarkKey{}, "op")
+	ops := homeStoreOpsWithContext(marked, t, store)
+	for name, op := range ops {
+		var refused *homeRefusedError
+		if err := op(); errors.As(err, &refused) {
+			t.Errorf("%s under a marked context refused: %v", name, err)
+		}
+	}
+	calls, plain, inflight, completed := admission.snapshot()
+	if len(calls) != len(ops) {
+		t.Fatalf("AdmitHomeContext called %d times, want once per operation (%d)", len(calls), len(ops))
+	}
+	for i, mark := range calls {
+		if mark != "op" {
+			t.Fatalf("call %d saw mark %v, want the operation's context", i, mark)
+		}
+	}
+	if plain != 0 {
+		t.Fatalf("AdmitHome called %d times on a ContextHomeAdmission, want 0", plain)
+	}
+	if inflight != 0 || completed != len(ops) {
+		t.Fatalf("in flight %d, completed %d; want every admission released (%d)", inflight, completed, len(ops))
+	}
+
+	for name, op := range homeStoreOpsWithContext(context.Background(), t, store) {
+		var refused *homeRefusedError
+		if err := op(); !errors.As(err, &refused) {
+			t.Errorf("%s under an unmarked context = %v, want the typed refusal", name, err)
+		}
+	}
+	if calls, plain, _, _ = admission.snapshot(); len(calls) != 2*len(ops) || plain != 0 {
+		t.Fatalf("after unmarked ops: %d context calls, %d plain; want %d and 0", len(calls), plain, 2*len(ops))
+	}
+}
+
+// A plain HomeAdmission (no AdmitHomeContext) is still asked through
+// AdmitHome, once per operation.
+func TestAdmittedHomeStore_PlainAdmissionCalledThroughAdmitHome(t *testing.T) {
+	admission := &countingAdmission{}
+	_, store := admittedHomeFixture(t, admission)
+	if _, ok := HomeAdmission(admission).(ContextHomeAdmission); ok {
+		t.Fatal("countingAdmission must be a plain HomeAdmission for this test")
+	}
+	ops := homeStoreOpsWithContext(context.WithValue(context.Background(), opMarkKey{}, "op"), t, store)
+	for _, op := range ops {
+		_ = op()
+	}
+	admitted, released, inflight := admission.counts()
+	if admitted != len(ops) || released != len(ops) || inflight != 0 {
+		t.Fatalf("AdmitHome admitted %d, released %d, in flight %d; want %d, %d, 0", admitted, released, inflight, len(ops), len(ops))
 	}
 }
