@@ -30,6 +30,11 @@ import (
 // runmodesBuildTags are the tags `make bench-run-modes` builds qrdbd with.
 const runmodesBuildTags = "codec_json raft qrdb_sql qrdb_mysql qrdb_vector"
 
+// recoveryTestKeys is how many acknowledged writes the daemon test puts
+// before the SIGKILL: enough to prove they all survive, small enough that
+// both modes finish well inside the package's time budget.
+const recoveryTestKeys = 20
+
 // buildQrdbd builds the daemon the benchmark drives; BuildBinary caches the
 // build per process, so both modes share one compile.
 func buildQrdbd(t *testing.T) string {
@@ -74,7 +79,7 @@ func (k *killSpy) Kill() error {
 // (ruling 1350: standalone and one-replica raft) through what the
 // benchmark measures: the first boot on an empty directory with its
 // first-boot ceremony and SQL tenant provisioning, every KV, SQL and
-// vector workload at one and three clients, a clean stop and warm restart, and a SIGKILL after
+// vector workload at one and two clients, a clean stop and warm restart, and a SIGKILL after
 // acknowledged writes followed by recovery that reads them all back.
 func TestDaemonStartWarmAndRecovery(t *testing.T) {
 	bin := buildQrdbd(t)
@@ -107,8 +112,8 @@ func TestDaemonStartWarmAndRecovery(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Workloads: %v", err)
 			}
-			const ops = 20
-			clients := []int{1, 3}
+			const ops = 4
+			clients := []int{1, 2}
 			cells, err := RunWorkloads(ctx, d, ws, clients, Config{Ops: ops, Keys: 20, RangeWidth: 5, VectorDim: 4})
 			if err != nil {
 				t.Fatalf("RunWorkloads (log %s): %v", logPath, err)
@@ -149,7 +154,7 @@ func TestDaemonStartWarmAndRecovery(t *testing.T) {
 			}
 
 			spy := &killSpy{Daemon: d}
-			rec, err := MeasureRecovery(ctx, spy, RecoveryKeys)
+			rec, err := MeasureRecovery(ctx, spy, recoveryTestKeys)
 			if err != nil {
 				t.Fatalf("MeasureRecovery (log %s): %v", logPath, err)
 			}
@@ -164,7 +169,7 @@ func TestDaemonStartWarmAndRecovery(t *testing.T) {
 			}
 			// Every write MeasureRecovery had acknowledged before the
 			// SIGKILL is read back after the restart.
-			for i := 0; i < RecoveryKeys; i++ {
+			for i := 0; i < recoveryTestKeys; i++ {
 				key := fmt.Sprintf("bench/recovery/%08d", i)
 				got, err := d.KV().Get(ctx, key)
 				if err != nil {

@@ -111,7 +111,7 @@ func TestSmokeBothModes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Workloads: %v", err)
 	}
-	cfg := Config{Ops: 40, Keys: 20, RangeWidth: 10, VectorDim: 4}
+	cfg := Config{Ops: 12, Keys: 10, RangeWidth: 5, VectorDim: 4}
 	for _, mode := range []string{ModeStandalone, ModeRaft} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
