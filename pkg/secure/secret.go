@@ -16,6 +16,8 @@ package secure
 
 import (
 	"context"
+	"fmt"
+	"io"
 	"sync/atomic"
 
 	"github.com/jeremyhahn/go-enclave"
@@ -55,6 +57,24 @@ type Secret struct {
 	// Secret holds no enclave; Destroy clears this flag, which is what
 	// destroys it.
 	empty atomic.Bool
+}
+
+// secretRedacted is the one text a *Secret prints under every fmt verb.
+const secretRedacted = "secure.Secret(redacted)"
+
+// String returns the redaction marker. It never opens the enclave and never
+// reports whether the Secret is alive; it is safe on a nil receiver.
+func (s *Secret) String() string { return secretRedacted }
+
+// GoString returns the redaction marker for %#v, so the struct's fields and
+// the enclave pointer are never printed. It is safe on a nil receiver.
+func (s *Secret) GoString() string { return secretRedacted }
+
+// Format writes the redaction marker for every verb and ignores flags, width
+// and precision, so no verb that reaches a Formatter (%v, %s, %q, %x, %d and the
+// rest) prints a pointer, a field or liveness. It is safe on a nil receiver.
+func (s *Secret) Format(f fmt.State, verb rune) {
+	_, _ = io.WriteString(f, secretRedacted)
 }
 
 // NewEmptySecret returns a live Secret that holds zero bytes: the at-rest
