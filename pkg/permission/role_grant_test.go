@@ -371,9 +371,12 @@ func TestResetRoleGrantRegistryForTesting_ClearsAll(t *testing.T) {
 
 // tenantAgentGolden is the tenant-agent grant set of row #1877 slice 1
 // (docs/plans/1877.md): read the tenant's users, roles, permissions and
-// audit, and read and write its data. A change to the set changes this list.
+// audit, and read and write its data; slice 3 (ruling 1876, item 436) adds
+// roles:assign and roles:unassign, bounded to custom roles in pkg/role and
+// pkg/auth/middleware. A change to the set changes this list.
 var tenantAgentGolden = []Permission{
 	UsersRead, UsersList, RolesRead, RolesList, PermissionsList,
+	RolesAssign, RolesUnassign,
 	AuditRead, AuditQuery,
 	KVPut, KVGet, KVDelete, KVList, KVExists, KVRange,
 	MVCCGetRevision, MVCCGetAtRevision, MVCCRange, MVCCCurrentRevision,
@@ -442,10 +445,15 @@ func TestTenantAgentGrants_HoldNoCrossSealClusterOrKeyPermission(t *testing.T) {
 	}
 }
 
-func TestTenantAgentGrants_HoldNoRoleWritePermission(t *testing.T) {
-	for _, p := range []Permission{RolesAssign, RolesUnassign, RolesCreate, RolesUpdate, RolesDelete} {
+func TestTenantAgentGrants_RoleWritesOnlyAssignAndUnassign(t *testing.T) {
+	for _, p := range []Permission{RolesCreate, RolesUpdate, RolesDelete} {
 		if HasRoleGrant(RoleTenantAgent, p) {
 			t.Errorf("tenant-agent holds role-write %q", p)
+		}
+	}
+	for _, p := range []Permission{RolesAssign, RolesUnassign} {
+		if !HasRoleGrant(RoleTenantAgent, p) {
+			t.Errorf("tenant-agent lacks %q (slice 3, ruling 1876 item 436)", p)
 		}
 	}
 }

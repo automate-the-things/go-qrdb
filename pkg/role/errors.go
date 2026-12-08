@@ -63,6 +63,22 @@ func (e *TenantAgentScopeError) Error() string {
 	return "role: " + e.RoleID + ": the tenant-agent role is assignable only within a non-system tenant (tenant " + e.TenantID + ")"
 }
 
+// TenantAgentBuiltInRoleError is returned when a caller that holds the
+// tenant-agent role and not the Admin role assigns or removes a built-in role
+// (ruling 1876, item 436, row #1877): the tenant-agent assigns and unassigns
+// custom roles only, under the grant rule, on any account, itself included.
+// Op is "assigned" or "unassigned". It is a permission denial on every
+// transport.
+type TenantAgentBuiltInRoleError struct {
+	RoleID   string
+	TenantID string
+	Op       string
+}
+
+func (e *TenantAgentBuiltInRoleError) Error() string {
+	return "role: " + e.RoleID + ": a built-in role cannot be " + e.Op + " by a tenant-agent without the Admin role (tenant " + e.TenantID + ")"
+}
+
 // GrantExceedsHolderError is returned when a principal creates or updates a
 // role carrying, or assigns a role granting, a permission the principal does
 // not itself hold in the target tenant (go-qrdb#1278). A grantor may grant
