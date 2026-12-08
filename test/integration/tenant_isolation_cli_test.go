@@ -759,8 +759,11 @@ func testCrossTenantIAMReadUnderPolicy(t *testing.T, node *multiProtoNode, stric
 				if err == nil {
 					t.Fatalf("[%s] system admin read %v of a strict tenant admitted: %s", proto.name, read.args, out)
 				}
-				if !strings.Contains(out, "isolation policy is strict") {
-					t.Fatalf("[%s] system admin read %v must be refused for the strict policy, got: %s", proto.name, read.args, out)
+				// The target is a prefix tenant: the operator identity-access
+				// gate governs it under a strict floor (ruling 1873 item 7)
+				// and refuses before the cross-read check is reached.
+				if !strings.Contains(out, `isolation policy is "strict"`) || !strings.Contains(out, "operator access to its identity records is refused") {
+					t.Fatalf("[%s] system admin read %v must be refused by the operator gate for the strict policy, got: %s", proto.name, read.args, out)
 				}
 				if strings.Contains(out, victimRole) || strings.Contains(out, victimEmail) {
 					t.Fatalf("[%s] refused read %v leaked the strict tenant's records: %s", proto.name, read.args, out)
@@ -774,6 +777,20 @@ func testCrossTenantIAMReadUnderPolicy(t *testing.T, node *multiProtoNode, stric
 			if !strings.Contains(out, read.want) {
 				t.Fatalf("[%s] system admin read %v: output lacks %q:\n%s", proto.name, read.args, read.want, out)
 			}
+		}
+		// A write: the operator creates a user in the target. The target is a
+		// prefix (shared-store) tenant, and the cluster floor governs its
+		// operator access like any other tenant's (ruling 1873 item 7): a
+		// strict floor refuses the write, operator-access admits it.
+		opUser := "opwrite-" + proto.name
+		created, err := runQRDB(t, node.cli, sysConn, "users", "create", "--tenant-id", target,
+			"--username", opUser, "--without-email-login-key")
+		if strict {
+			if err == nil || !strings.Contains(created, "strict") {
+				t.Fatalf("[%s] operator users create in a prefix tenant under a strict floor = (%v) %s, want refused naming strict", proto.name, err, created)
+			}
+		} else if err != nil || !strings.Contains(created, opUser) {
+			t.Fatalf("[%s] operator users create in a prefix tenant under operator-access = (%v) %s, want the user", proto.name, err, created)
 		}
 		for name, kp := range holders {
 			conn := tenantCLIArgsForProto(node, proto, kp.CertPath, kp.KeyPath)
