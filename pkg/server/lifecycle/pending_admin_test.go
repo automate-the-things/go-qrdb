@@ -298,16 +298,22 @@ func (s *contextRoleServicer) CreateRole(ctx context.Context, req *role.CreateRo
 func TestCompletePendingTenantAdmin_RunsAsTheCallerOnItsOwnClock(t *testing.T) {
 	users, roles := newRealUserAndRole(t)
 	recording := &contextRoleServicer{RoleServicer: roles}
+	// The completion holds in CreateRole until the hook has answered: with
+	// in-memory stores an unheld completion can finish before the hook's
+	// select, which then picks the completion's nil over the spent caller.
+	held := &stalledRoleServicer{RoleServicer: recording, entered: make(chan struct{}), release: make(chan struct{})}
 	pending := tenantadmin.NewKVStore(kvstore.NewMemoryKVStore())
 	putPending(t, pending, "acme", "admin", spkiThumbprint(t))
-	n := &Node{PendingAdmins: pending, User: users, Role: recording}
+	n := &Node{PendingAdmins: pending, User: users, Role: held}
 
 	caller, cancel := context.WithCancel(context.WithValue(context.Background(), callerKey{}, "rt1-admin"))
 	cancel() // the request's deadline is already spent
-	if err := n.completePendingTenantAdmin(discardLog())(caller, "acme", tenant.AdminCompletionWithin); !errors.Is(err, tenant.ErrTenantAdminPending) {
+	err := n.completePendingTenantAdmin(discardLog())(caller, "acme", tenant.AdminCompletionWithin)
+	close(held.release)
+	n.work.wg.Wait()
+	if !errors.Is(err, tenant.ErrTenantAdminPending) {
 		t.Fatalf("hook = %v; want tenant.ErrTenantAdminPending", err)
 	}
-	n.work.wg.Wait()
 
 	if len(recording.seen) == 0 {
 		t.Fatal("the completion created no role")
@@ -325,6 +331,9 @@ func TestCompletePendingTenantAdmin_RunsAsTheCallerOnItsOwnClock(t *testing.T) {
 	}
 	if _, err := users.GetUserByUsername(context.Background(), "acme", "admin"); err != nil {
 		t.Fatalf("the admin account was not created: %v", err)
+	}
+	if got, err := pending.Get(context.Background(), "acme"); err != nil || got != nil {
+		t.Fatalf("pending after the completion = %+v, %v; want it gone", got, err)
 	}
 }
 
