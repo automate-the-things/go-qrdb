@@ -19,6 +19,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -387,8 +388,9 @@ func (failUnfenceReclaimer) UnfenceDatabaseKeyspace(context.Context, string, str
 
 // TestManager_FailedCreateReleasesFreshNamespace is PR #1577 Codex round 4
 // (B): a create that fails after its opener claimed a new namespace
-// releases it, so another database may use it; a create onto a namespace
-// that already held data leaves that data as it was.
+// releases it, so another database may use it. A create onto a namespace
+// that already holds unowned data is refused before it claims anything, and
+// leaves that data as it was.
 func TestManager_FailedCreateReleasesFreshNamespace(t *testing.T) {
 	t.Run("fresh namespace is released", func(t *testing.T) {
 		root := filepath.Join(t.TempDir(), "objects")
@@ -405,9 +407,10 @@ func TestManager_FailedCreateReleasesFreshNamespace(t *testing.T) {
 			t.Fatalf("Create after the failed create: %v", err)
 		}
 	})
-	t.Run("pre-existing data is kept", func(t *testing.T) {
+	t.Run("pre-existing data is refused and kept", func(t *testing.T) {
 		root := filepath.Join(t.TempDir(), "objects")
-		unowned, err := objstore.New("local", map[string]string{"path": dbRoot(root, "blobs")})
+		nsRoot := dbRoot(root, "blobs")
+		unowned, err := objstore.New("local", map[string]string{"path": nsRoot})
 		if err != nil {
 			t.Fatalf("New: %v", err)
 		}
@@ -417,54 +420,21 @@ func TestManager_FailedCreateReleasesFreshNamespace(t *testing.T) {
 		if err := unowned.Close(); err != nil {
 			t.Fatalf("Close: %v", err)
 		}
-		before := objects(t, root)
+		before := fileContents(t, root)
 		mgr := newManager(t, t.TempDir())
 		mgr.SetKeyspaceReclaimer(failUnfenceReclaimer{})
-		if _, err := mgr.Create(localObjstore("blobs", root)); !errors.Is(err, errUnfenceFault) {
-			t.Fatalf("Create = %v, want the unfence fault", err)
+		_, err = mgr.Create(localObjstore("blobs", root))
+		var refused *objstore.UnownedNamespaceError
+		if !errors.As(err, &refused) {
+			t.Fatalf("Create = %v, want *objstore.UnownedNamespaceError", err)
 		}
-		after := objects(t, root)
-		for _, path := range before {
-			found := false
-			for _, p := range after {
-				found = found || p == path
-			}
-			if !found {
-				t.Errorf("the failed create deleted %s", path)
-			}
+		if after := fileContents(t, root); !maps.Equal(after, before) {
+			t.Fatalf("the refused create changed the namespace: %v, want %v", after, before)
+		}
+		if hasOwnerMarker(t, nsRoot) {
+			t.Fatal("the refused create wrote an owner marker")
 		}
 	})
-}
-
-// TestManager_FailedCreateOntoExistingDataDropsOwnerMarker: a create that
-// fails after its opener claimed a namespace that already held data gives
-// the claim back. The data and the format marker stay, the owner marker it
-// wrote goes, so a differently named database may open the namespace.
-func TestManager_FailedCreateOntoExistingDataDropsOwnerMarker(t *testing.T) {
-	root := filepath.Join(t.TempDir(), "objects")
-	unowned, err := objstore.New("local", map[string]string{"path": dbRoot(root, "blobs")})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	if err := unowned.Set([]byte("k"), []byte("v")); err != nil {
-		t.Fatalf("Set: %v", err)
-	}
-	if err := unowned.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-	before := objects(t, root)
-	mgr := newManager(t, t.TempDir())
-	mgr.SetKeyspaceReclaimer(failUnfenceReclaimer{})
-	if _, err := mgr.Create(localObjstore("blobs", root)); !errors.Is(err, errUnfenceFault) {
-		t.Fatalf("Create = %v, want the unfence fault", err)
-	}
-	if after := objects(t, root); !slices.Equal(after, before) {
-		t.Fatalf("the failed create left %v, want %v", after, before)
-	}
-	mgr.SetKeyspaceReclaimer(nil)
-	if _, err := mgr.Create(localObjstore("blobs", root)); err != nil {
-		t.Fatalf("Create of another database after the failed create: %v", err)
-	}
 }
 
 // errReleaseFault fails the delete of a namespace's owner marker.
@@ -575,14 +545,13 @@ func TestManager_FailedCreateClaimUndoIsRetried(t *testing.T) {
 	}
 }
 
-// TestManager_FailedCreateClaimUndoOnExistingDataKeepsData: a create onto a
-// namespace holding data no database owns, whose open and claim undo both
-// fail, records a release that, retried, removes only the owner marker: the
-// pre-existing records and format marker survive.
-func TestManager_FailedCreateClaimUndoOnExistingDataKeepsData(t *testing.T) {
-	base := t.TempDir()
-	root := filepath.Join(base, "objects")
-	otherRoot := filepath.Join(base, "other")
+// TestManager_FaultedCreateOnExistingDataIsRefused: a create onto a
+// namespace holding data no database owns is refused before it claims the
+// namespace, even with the open and claim-undo faults armed. It writes no
+// owner marker and records no release, and the pre-existing records and
+// format marker stay byte for byte.
+func TestManager_FaultedCreateOnExistingDataIsRefused(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "objects")
 	unowned, err := objstore.New("local", map[string]string{"path": root})
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -593,7 +562,7 @@ func TestManager_FailedCreateClaimUndoOnExistingDataKeepsData(t *testing.T) {
 	if err := unowned.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	before := objects(t, root)
+	before := fileContents(t, root)
 	dataDir := t.TempDir()
 	mgr := newManager(t, dataDir)
 	t.Cleanup(func() {
@@ -602,29 +571,20 @@ func TestManager_FailedCreateClaimUndoOnExistingDataKeepsData(t *testing.T) {
 	})
 	journalReadFails.Store(true)
 	releaseFaultArmed.Store(true)
-	var undo *objstore.ClaimUndoError
-	if _, err := mgr.Create(releaseFaultObjstore(t, "blobs", root)); !errors.As(err, &undo) {
-		t.Fatalf("Create = %v, want *objstore.ClaimUndoError", err)
-	}
+	_, err = mgr.Create(releaseFaultObjstore(t, "blobs", root))
 	journalReadFails.Store(false)
-	if !hasOwnerMarker(t, root) {
-		t.Fatal("the failed undo left no owner marker; the test fault did not hold")
-	}
-	if len(releaseLedgerFiles(t, dataDir)) == 0 {
-		t.Fatal("the failed create recorded no release entry for its claim")
-	}
-	// The next object-storage create retries the recorded release.
-	if _, err := mgr.Create(localObjstore("other", otherRoot)); err != nil {
-		t.Fatalf("Create other: %v", err)
-	}
-	if left := releaseLedgerFiles(t, dataDir); len(left) != 0 {
-		t.Fatalf("the retried release kept %v", left)
+	var refused *objstore.UnownedNamespaceError
+	if !errors.As(err, &refused) {
+		t.Fatalf("Create = %v, want *objstore.UnownedNamespaceError", err)
 	}
 	if hasOwnerMarker(t, root) {
-		t.Fatal("the retried release kept the owner marker")
+		t.Fatal("the refused create wrote an owner marker")
 	}
-	if after := objects(t, root); !slices.Equal(after, before) {
-		t.Fatalf("the retried release left %v, want the pre-existing %v", after, before)
+	if left := releaseLedgerFiles(t, dataDir); len(left) != 0 {
+		t.Fatalf("the refused create recorded release entries %v", left)
+	}
+	if after := fileContents(t, root); !maps.Equal(after, before) {
+		t.Fatalf("the refused create changed the namespace: %v, want %v", after, before)
 	}
 }
 
@@ -660,8 +620,8 @@ func fileContents(t *testing.T, roots ...string) map[string]string {
 
 // TestManager_FailedCreateReleaseClaimFailureIsRetried: an open that
 // succeeded, a later create step that failed, and a claim give-back that
-// failed too leave a release entry; the retry releases a fresh namespace
-// whole and, on existing data, removes only the owner marker.
+// failed too leave a release entry; the retry releases the fresh namespace
+// whole.
 func TestManager_FailedCreateReleaseClaimFailureIsRetried(t *testing.T) {
 	run := func(t *testing.T, root string, want func(t *testing.T, after []string)) {
 		t.Helper()
@@ -699,25 +659,6 @@ func TestManager_FailedCreateReleaseClaimFailureIsRetried(t *testing.T) {
 		run(t, root, func(t *testing.T, after []string) {
 			if len(after) != 0 {
 				t.Fatalf("the retried release left %v", after)
-			}
-		})
-	})
-	t.Run("pre-existing data is kept", func(t *testing.T) {
-		root := filepath.Join(t.TempDir(), "objects")
-		unowned, err := objstore.New("local", map[string]string{"path": root})
-		if err != nil {
-			t.Fatalf("New: %v", err)
-		}
-		if err := unowned.Set([]byte("k"), []byte("v")); err != nil {
-			t.Fatalf("Set: %v", err)
-		}
-		if err := unowned.Close(); err != nil {
-			t.Fatalf("Close: %v", err)
-		}
-		before := objects(t, root)
-		run(t, root, func(t *testing.T, after []string) {
-			if !slices.Equal(after, before) {
-				t.Fatalf("the retried release left %v, want the pre-existing %v", after, before)
 			}
 		})
 	})
