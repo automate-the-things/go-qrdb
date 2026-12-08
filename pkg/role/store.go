@@ -309,18 +309,26 @@ func (s *kvRoleStore) CreateRole(ctx context.Context, req *CreateRoleRequest) (c
 	// Write primary record. It is recorded LAST in `written` so the rollback
 	// removes it last, keeping the record findable while its indexes are
 	// cleaned up.
+	//
+	// Each key is recorded BEFORE its Put, not after it succeeds: a
+	// replicated Put that reports an error (a raft proposal that timed out)
+	// may still commit. Recording only successful writes left such a primary
+	// behind with its name claim released, so every retry of this create was
+	// refused "id already exists" while a lookup by name never found the
+	// role (#1911). The id is claimed by this call, so the key is this call's
+	// to delete whether or not the write landed.
 	pk := primaryKey(r.ID)
+	written = append([]string{pk}, written...)
 	if err := s.store.Put(ctx, pk, data); err != nil {
 		return nil, &StoreError{Op: "create", Detail: "put primary", Err: err}
 	}
-	written = append([]string{pk}, written...)
 
 	// Write tenant index.
 	tk := tenantIndexKey(tenantID, r.ID)
+	written = append([]string{tk}, written...)
 	if err := s.store.Put(ctx, tk, []byte(r.ID)); err != nil {
 		return nil, &StoreError{Op: "create", Detail: "put tenant index", Err: err}
 	}
-	written = append([]string{tk}, written...)
 
 	s.emitAudit(ctx, "create", "role:"+r.ID, map[string]any{
 		"name":        r.Name,
