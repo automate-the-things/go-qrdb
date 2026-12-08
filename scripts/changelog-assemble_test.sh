@@ -240,6 +240,42 @@ same "the first release ends the file" "${D}/CHANGELOG.md" '# Changelog
 
 - the first change'
 
+D=$(tree bytewise '# Changelog
+
+## [Unreleased]
+
+## [0.2.0-alpha] - 2026-01-02
+
+- released entry')
+fragment "${D}" 20-ab.md 'Fixed:
+- fragment ab'
+fragment "${D}" 20-a-b.md 'Fixed:
+- fragment a-b'
+set +e
+OUTPUT=$(env LC_ALL=en_US.UTF-8 LANG=en_US.UTF-8 "${ASSEMBLE}" "${D}" 0.4.0-alpha 2>&1)
+GOT_STATUS=$?
+set -e
+if [ "${GOT_STATUS}" -eq 0 ]; then
+	echo "ok   a cut under en_US.UTF-8 passes"
+else
+	fail "a cut under en_US.UTF-8: exit ${GOT_STATUS}, want 0"
+	echo "${OUTPUT}" | sed 's/^/     /'
+fi
+same "fragments with one number sort bytewise" "${D}/CHANGELOG.md" '# Changelog
+
+## [Unreleased]
+
+## [0.4.0-alpha] - 2026-03-04
+
+### Fixed
+
+- fragment a-b
+- fragment ab
+
+## [0.2.0-alpha] - 2026-01-02
+
+- released entry'
+
 # --- refusals leave the tree untouched ---
 
 set +e
@@ -280,6 +316,20 @@ snapshot "${D}"
 assert "a malformed fragment refuses the cut" 1 "REFUSED" "${D}" 0.3.0-alpha
 assert "the refusal names the fragment" 1 "BADNAME  changelog.d/4-Four.md" "${D}" 0.3.0-alpha
 untouched "a malformed fragment leaves the tree untouched" "${D}"
+
+D=$(tree symlink "${CHANGELOG}")
+fragment "${D}" 3-three.md 'Fixed:
+- fragment three'
+printf 'Fixed:\n- fragment outside\n' > "${WORK}/outside-fragment.md"
+ln -s "${WORK}/outside-fragment.md" "${D}/changelog.d/14-link.md"
+snapshot "${D}"
+assert "a symlinked fragment is refused and nothing is written" 1 "SYMLINK  changelog.d/14-link.md" "${D}" 0.3.0-alpha
+untouched "a symlinked fragment leaves the tree untouched" "${D}"
+if [ -L "${D}/changelog.d/14-link.md" ] && [ "$(readlink "${D}/changelog.d/14-link.md")" = "${WORK}/outside-fragment.md" ]; then
+	echo "ok   the symlinked fragment is kept"
+else
+	fail "the symlinked fragment changed"
+fi
 
 D=$(tree exists "${CHANGELOG}")
 fragment "${D}" 3-three.md 'Fixed:

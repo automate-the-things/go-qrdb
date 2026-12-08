@@ -37,6 +37,8 @@
 # Usage: changelog-assemble.sh DIR VERSION
 
 set -eu
+# Fragment order (sort) and globbing are bytewise, whatever the caller's locale.
+export LC_ALL=C
 
 SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 SECTIONS='Added Changed Deprecated Removed Fixed Security'

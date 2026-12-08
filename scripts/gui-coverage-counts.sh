@@ -32,6 +32,8 @@
 # Usage: gui-coverage-counts.sh [FILE]
 
 set -eu
+# Matching and sorting are bytewise, whatever the caller's locale.
+export LC_ALL=C
 
 FILE="${1:-docs/gui/coverage-matrix.md}"
 
