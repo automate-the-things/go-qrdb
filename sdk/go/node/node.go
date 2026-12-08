@@ -664,6 +664,10 @@ type nodeOptions struct {
 	// clock is the clock the node's lessor measures lease time on. Nil keeps
 	// the real clock. See WithClock.
 	clock clock.Clock
+
+	// http3, when set, overrides cfg.Protocols.HTTP3 for the node's REST
+	// server. See WithHTTP3.
+	http3 *bool
 }
 
 // NodeOption is a functional option for NewStandaloneNode / NewClusteredNode.
@@ -775,6 +779,16 @@ func MemberIdentityFromPEM(certPEM []byte) (string, error) {
 // otherwise cause Raft proposal timeouts. Never use in production.
 func WithNoSyncWrites() NodeOption {
 	return func(o *nodeOptions) { o.noSyncWrites = true }
+}
+
+// WithHTTP3 turns the node's REST HTTP/3 listener on or off, overriding
+// cfg.Protocols.HTTP3 (protocols.http3, on by default). Off, the REST port is
+// TCP only: no UDP socket is bound on it and no response carries Alt-Svc.
+// WebTransport is served over HTTP/3, so a node built with
+// server.WithWebTransportHandler and WithHTTP3(false) fails to start with
+// *rest.HTTP3DisabledError.
+func WithHTTP3(enabled bool) NodeOption {
+	return func(o *nodeOptions) { o.http3 = &enabled }
 }
 
 // WithSessionIssuer injects the SessionIssuer that the unified-login
@@ -1669,6 +1683,10 @@ type Node struct {
 	// clock is the clock the node's lessor and its lease-expiry sweeper run
 	// on. Nil keeps the real clock.
 	clock clock.Clock
+
+	// http3, when set, overrides cfg.Protocols.HTTP3 for the node's REST
+	// server. See WithHTTP3.
+	http3 *bool
 }
 
 // quicraftCloser is satisfied by *quicraft.Host and allows tests to inject
@@ -3416,6 +3434,7 @@ func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts [
 		clusterCACertPEM:          nOpts.clusterCACertPEM,
 		clusterCAKeyPEM:           nOpts.clusterCAKeyPEM,
 		clock:                     server.ResolveCryptoOptions(serverOpts...).Clock,
+		http3:                     nOpts.http3,
 		embeddedCaller:            embeddedCaller,
 		servicePrincipal:          servicePrincipal,
 	}
@@ -3662,6 +3681,7 @@ func NewClusteredNode(ctx context.Context, cfg *qrdbconfig.Config, members map[u
 		clusterCACertPEM:          nOpts.clusterCACertPEM,
 		clusterCAKeyPEM:           nOpts.clusterCAKeyPEM,
 		clock:                     server.ResolveCryptoOptions(serverOpts...).Clock,
+		http3:                     nOpts.http3,
 	}
 	if n.embeddedCaller, err = parseEmbeddedCaller(nOpts.embeddedCaller); err != nil {
 		return nil, err
@@ -4818,6 +4838,10 @@ func (n *Node) wireClientAndServer(ctx context.Context, svcNode *lifecycle.Node,
 
 	// Build multi-protocol server.
 	serverCfg := buildNodeServerConfig(cfg)
+	if n.http3 != nil {
+		// A fresh pointer: serverCfg is a shallow copy of the caller's cfg.
+		serverCfg.Protocols.HTTP3 = qrdbconfig.BoolPtr(*n.http3)
+	}
 	allOpts := buildServerOpts(svcNode, ceremonySvc, n.dbManager, callerOpts, standalone)
 	fwdOpt, fwdErr := n.replicaForwardingOption(cfg, standalone, placementChangesOf(svcNode), featureClient)
 	if fwdErr != nil {
