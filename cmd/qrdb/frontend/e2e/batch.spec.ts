@@ -188,4 +188,70 @@ test.describe("Batch View", () => {
     await expect(codecs.getByTestId("batch-codec")).toHaveText(["json"]);
     await expect(page.getByText("codec registry unavailable")).toBeVisible();
   });
+
+  // Row 1881: the Operations tab shows the one revision the batch
+  // committed at (BatchResponse.revision), through the desktop client.
+  // The mock answers the server's rule: a batch with a put or delete
+  // commits at the next revision (101, then 102), a read-only batch 0.
+  test("shows the committed revision after a batch with writes", async ({ page }) => {
+    await navigateToBatch(page);
+
+    await page.getByRole("button", { name: "Add operation" }).click();
+    await page.getByRole("button", { name: "Add operation" }).click();
+    const keyInputs = page.locator("input[placeholder='Key']");
+    const valInputs = page.locator("input[placeholder='Value']");
+    await keyInputs.nth(0).fill("rev-a");
+    await valInputs.nth(0).fill("1");
+    await keyInputs.nth(1).fill("rev-b");
+    await valInputs.nth(1).fill("2");
+    await page.getByRole("button", { name: "Execute batch" }).click();
+
+    const revision = page.getByTestId("batch-revision");
+    await expect(revision).toBeVisible({ timeout: 5_000 });
+    await expect(revision).toContainText("Committed at revision");
+    await expect(page.getByTestId("batch-revision-value")).toHaveText("101");
+    await expect(page.getByTestId("batch-revision-none")).toHaveCount(0);
+
+    // A second batch with one put commits at the next revision.
+    await page.getByRole("button", { name: "Reset" }).click();
+    await expect(revision).toHaveCount(0);
+    await page.getByRole("button", { name: "Add operation" }).click();
+    await page.locator("input[placeholder='Key']").first().fill("rev-c");
+    await page.locator("input[placeholder='Value']").first().fill("3");
+    await page.getByRole("button", { name: "Execute batch" }).click();
+    await expect(page.getByTestId("batch-revision-value")).toHaveText("102", { timeout: 5_000 });
+  });
+
+  test("a read-only batch says nothing was committed", async ({ page }) => {
+    await navigateToBatch(page);
+
+    await page.getByRole("button", { name: "Add operation" }).click();
+    await page.getByTestId("batch-op-type").first().selectOption("1"); // OP_GET = 1
+    await page.locator("input[placeholder='Key']").first().fill("rev-read");
+    await page.getByRole("button", { name: "Execute batch" }).click();
+
+    await expect(page.getByTestId("batch-revision-none")).toBeVisible({ timeout: 5_000 });
+    await expect(page.getByTestId("batch-revision-none")).toHaveText(
+      "No put or delete in this batch; nothing was committed.",
+    );
+    await expect(page.getByTestId("batch-revision")).toHaveCount(0);
+  });
+
+  test("a failed batch shows the error and no revision", async ({ page }) => {
+    await navigateToBatch(page);
+
+    await page.getByRole("button", { name: "Add operation" }).click();
+    await page.locator("input[placeholder='Key']").first().fill("rev-fail");
+    await page.locator("input[placeholder='Value']").first().fill("1");
+    await page.getByRole("button", { name: "Execute batch" }).click();
+    await expect(page.getByTestId("batch-revision-value")).toHaveText("101", { timeout: 5_000 });
+
+    await injectError(page, "BatchBinding.Execute", "raft: no leader for the batch");
+    await page.getByRole("button", { name: "Execute batch" }).click();
+
+    await expect(page.getByText("raft: no leader for the batch")).toBeVisible({ timeout: 5_000 });
+    await expect(page.getByTestId("batch-revision")).toHaveCount(0);
+    await expect(page.getByTestId("batch-revision-none")).toHaveCount(0);
+    await expect(page.getByTestId("batch-results")).toHaveCount(0);
+  });
 });
