@@ -226,9 +226,9 @@ func kvWorkloads() []Workload {
 
 func sqlSetup(ctx context.Context, t Target, cfg Config) error {
 	db := t.SQL()
-	// Both SQL workloads share the table. The server refuses a repeated
-	// CREATE TABLE IF NOT EXISTS with "table already exists", so the
-	// create runs only when the table does not answer yet.
+	// Both SQL workloads share the table: the create and the fill run
+	// only when the table does not answer yet, so the second workload
+	// does not refill it.
 	var probe int
 	exists := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM bench").Scan(&probe) == nil
 	if exists {
