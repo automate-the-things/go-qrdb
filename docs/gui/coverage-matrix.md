@@ -61,8 +61,9 @@ The UI reaches the backend only through the TypeScript SDK (`@qrdb/sdk`, `sdk/ty
 | UserAuthFactor | `relabel` | views/admin/AuthFactorsPage.svelte (?sheet=factor-<id>) | dom/auth-factors-roundtrip.spec.ts sdk user-auth-factors-contract.test.ts | *verified* |
 | UserAuthFactor | `remove` | views/admin/AuthFactorsPage.svelte (factor sheet, behind a ConfirmDialog; the last active factor is revoked with force and the dialog says so) | dom/auth-factors-roundtrip.spec.ts sdk user-auth-factors-contract.test.ts | *verified* |
 | UserAuthFactor | `rotate` | views/admin/AuthFactorsPage.svelte (?sheet=factor-<id>) | dom/auth-factors-roundtrip.spec.ts sdk user-auth-factors-contract.test.ts | *verified* |
+| Role | `listOwnPermissions` | views/user/MyPermissions.svelte (#/me/permissions, rail group "You", open to every authenticated user; REST `GET /permissions/own`, desktop `RoleBinding.ListOwnPermissions`) | my-permissions.spec.ts sdk own-permissions-contract.test.ts | *verified* |
 
-Rows: 53 operations, 42 *verified*, 7 by name match only (`capabilities`, `getTopology`, `health`, and the four KV rows from #1880), 2 REST only (`approveJoinRequest`, `rejectJoinRequest`: proved by the SDK contract test, since the mocked tier's desktop binding has no join-request call), 1 database row (`updateEtcd` gap none).
+Rows: 54 operations, 43 *verified*, 7 by name match only (`capabilities`, `getTopology`, `health`, and the four KV rows from #1880), 2 REST only (`approveJoinRequest`, `rejectJoinRequest`: proved by the SDK contract test, since the mocked tier's desktop binding has no join-request call), 1 database row (`updateEtcd` gap none).
 
 ## No API
 
