@@ -245,6 +245,7 @@ webTest.describe("Embeddings as a delegated admin view (web mode)", () => {
     "**/users/list**",
     "**/roles/list**",
     "**/groups/list**",
+    "**/v1/abac/policies**",
     "**/v1/volume-pools/list",
     "**/certs/list**",
     "**/v1/credentials",
