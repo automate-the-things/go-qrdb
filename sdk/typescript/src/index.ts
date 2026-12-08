@@ -340,6 +340,8 @@ export type {
     UnassignRoleRequest,
     PermissionCategory,
     ListPermissionsResponse,
+    PermissionInfo,
+    PermissionScope,
 
     // Certificate management
     IssueCertRequest,
