@@ -18,6 +18,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -272,5 +274,145 @@ func TestClearPrepared(t *testing.T) {
 	}
 	if err := ClearPrepared(dir, GuardedWrites); err != nil || preparedHolds(t, dir, GuardedWrites) {
 		t.Fatalf("clear: err=%v, prepared still held=%v", err, preparedHolds(t, dir, GuardedWrites))
+	}
+}
+
+func TestClearPrepared_LedgerShapes(t *testing.T) {
+	corrupt := t.TempDir()
+	if err := os.WriteFile(filepath.Join(corrupt, LedgerFile), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := ClearPrepared(corrupt, GuardedWrites); err == nil {
+		t.Fatal("clear on an unreadable ledger must fail")
+	}
+	preparedOnly := t.TempDir()
+	if err := os.WriteFile(filepath.Join(preparedOnly, LedgerFile),
+		[]byte(`{"activated":null,"prepared":["`+string(GuardedWrites)+`"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := ClearPrepared(preparedOnly, GuardedWrites); err != nil || preparedHolds(t, preparedOnly, GuardedWrites) {
+		t.Fatalf("clear of a prepared-only ledger: err=%v", err)
+	}
+	if committed, err := ReadLedger(preparedOnly); err != nil || len(committed) != 0 {
+		t.Fatalf("ledger committed=%v err=%v, want empty", committed, err)
+	}
+}
+
+func TestWithdraw_StoreFailuresAndNoLedger(t *testing.T) {
+	f := GuardedWrites
+	ctx := context.Background()
+
+	garbled := newMemKV()
+	g := withdrawGate(t, 1, t.TempDir(), garbled, threeNodes())
+	if _, err := garbled.PutIfAbsent(ctx, decisionKey(f), []byte("{")); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Withdraw(ctx, f); err == nil {
+		t.Fatal("withdraw over an unreadable decision must fail")
+	}
+
+	unlisted := newMemKV()
+	gl := withdrawGate(t, 1, t.TempDir(), unlisted, threeNodes())
+	unlisted.listErr = errors.New("list down")
+	var storeErr *StoreError
+	if err := gl.Withdraw(ctx, f); !errors.As(err, &storeErr) {
+		t.Fatalf("withdraw with unlistable records: err = %v, want *StoreError", err)
+	}
+
+	noLedger := newMemKV()
+	gn := withdrawGate(t, 1, "", noLedger, threeNodes())
+	if err := gn.Withdraw(ctx, f); err != nil {
+		t.Fatalf("withdraw on a gate without a ledger: %v", err)
+	}
+	if rec := decisionOf(t, noLedger, f); rec.State != DecisionWithdrawn {
+		t.Fatalf("decision = %+v, want withdrawn", rec)
+	}
+}
+
+func TestWithdrawersRemoved_UnreadableOrEmptyMembership(t *testing.T) {
+	members := threeNodes()
+	g := withdrawGate(t, 1, t.TempDir(), newMemKV(), members)
+	rec := DecisionRecord{Feature: GuardedWrites, State: DecisionWithdrawn, ReplicaID: 9, WithdrawnBy: []uint64{9}}
+	members.mu.Lock()
+	members.err = errors.New("membership unreadable")
+	members.mu.Unlock()
+	if g.withdrawersRemoved(rec) {
+		t.Fatal("an unreadable membership must not clear a withdrawal")
+	}
+	members.mu.Lock()
+	members.err = nil
+	members.mu.Unlock()
+	members.set(systemShard, 9, map[uint64]string{})
+	if g.withdrawersRemoved(rec) {
+		t.Fatal("an empty membership must not clear a withdrawal")
+	}
+}
+
+func TestDecide_UnreadableOrEmptyGroups(t *testing.T) {
+	members := &fakeMembers{groups: map[uint64]GroupMembership{}}
+	g, err := New(Config{Self: Self{ReplicaID: 1, Address: "n1:7000"}, SystemShardID: systemShard,
+		Members: members, RefreshInterval: time.Hour, LedgerDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g.decide(dedicatedShard, GuardedWrites, true) {
+		t.Fatal("decide on an unready shard")
+	}
+	members.set(dedicatedShard, 1, map[uint64]string{101: "n1:7000"})
+	if g.decide(dedicatedShard, GuardedWrites, true) {
+		t.Fatal("decide without the system shard's membership")
+	}
+	members.set(systemShard, 1, map[uint64]string{1: "n1:7000"})
+	members.set(dedicatedShard, 2, map[uint64]string{})
+	if g.decide(dedicatedShard, GuardedWrites, true) {
+		t.Fatal("decide on a shard without replicas")
+	}
+}
+
+// swapFaultKV is a memKV whose compare-and-swap and delete fail once set.
+type swapFaultKV struct {
+	*memKV
+	casErr, delErr error
+}
+
+func (k *swapFaultKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	if k.casErr != nil {
+		return false, k.casErr
+	}
+	return k.memKV.CompareAndSwap(ctx, key, expected, next)
+}
+
+func (k *swapFaultKV) Delete(ctx context.Context, key string) error {
+	if k.delErr != nil {
+		return k.delErr
+	}
+	return k.memKV.Delete(ctx, key)
+}
+
+func TestWithdraw_SwapAndDeleteFailures(t *testing.T) {
+	f := GuardedWrites
+	ctx := context.Background()
+	var storeErr *StoreError
+
+	kv := &swapFaultKV{memKV: newMemKV()}
+	g := withdrawGate(t, 1, t.TempDir(), kv, threeNodes())
+	writeDecision(t, kv, DecisionRecord{Feature: f, State: DecisionWithdrawn, ReplicaID: 2, WithdrawnBy: []uint64{2}})
+	kv.casErr = errors.New("swap down")
+	if err := g.Withdraw(ctx, f); !errors.As(err, &storeErr) {
+		t.Fatalf("withdraw with a failing swap: err = %v, want *StoreError", err)
+	}
+
+	open := &swapFaultKV{memKV: newMemKV()}
+	writeDecision(t, open, DecisionRecord{Feature: f, State: DecisionOpen, ReplicaID: 2, Epoch: 1})
+	open.casErr = errors.New("swap down")
+	if _, won, err := g.decideActivated(ctx, open, f); won || !errors.As(err, &storeErr) {
+		t.Fatalf("decide over open with a failing swap: won=%v err=%v, want *StoreError", won, err)
+	}
+
+	del := &swapFaultKV{memKV: newMemKV()}
+	gd := withdrawGate(t, 1, t.TempDir(), del, threeNodes())
+	del.delErr = errors.New("delete down")
+	if err := gd.Withdraw(ctx, f); !errors.As(err, &storeErr) {
+		t.Fatalf("withdraw with a failing delete: err = %v, want *StoreError", err)
 	}
 }
