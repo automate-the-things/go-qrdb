@@ -1596,7 +1596,7 @@ func New(cfg *config.Config, kvSvc service.KVServicer, adminSvc service.AdminSer
 		logger:   slog.Default(),
 	}
 
-	s.opts.gatherer = metricsGatherer()
+	s.opts.gatherer = MetricsGatherer()
 	for _, opt := range opts {
 		opt(&s.opts)
 	}
