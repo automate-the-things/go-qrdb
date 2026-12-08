@@ -5,9 +5,10 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
-	"github.com/stretchr/testify/require"
 )
 
 // reportingStore is a Store that reports a fixed guarded-batch capability.
