@@ -90,6 +90,10 @@ func (s *Server) handleCeremonyInitialize(w http.ResponseWriter, r *http.Request
 		return
 	}
 	var req transport.CeremonyInitializeRequest
+	// Zero the decoded PIN buffers on every return (go-qrdb#1809). A
+	// follower forwards the raw body, not req, so this cannot change what
+	// the leader receives.
+	defer func() { wipePIN(req.SOPin); wipePIN(req.UserPin) }()
 	if err := json.Unmarshal(body, &req); err != nil {
 		writeErrorJSON(w, http.StatusBadRequest, &ReadBodyError{Err: err})
 		return

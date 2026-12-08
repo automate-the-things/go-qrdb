@@ -227,6 +227,10 @@ func (s *Server) handleBarrierShamirInitialize(w http.ResponseWriter, r *http.Re
 	}
 
 	var req transport.BarrierInitializeShamirRequest
+	// Zero the decoded PIN buffers on every return (go-qrdb#1809). The
+	// closure reads the fields at return time, so it wipes the buffers the
+	// decode below allocated.
+	defer func() { wipePIN(req.SOPin); wipePIN(req.UserPin) }()
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErrorJSON(w, http.StatusBadRequest, &ReadBodyError{Err: err})
 		return
@@ -445,6 +449,8 @@ func (s *Server) handleBarrierRecoveryGenerate(w http.ResponseWriter, r *http.Re
 	}
 
 	var req transport.BarrierGenerateRecoveryKeysRequest
+	// Zero the decoded SO PIN buffer on every return (go-qrdb#1809).
+	defer func() { wipePIN(req.SOPin) }()
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErrorJSON(w, http.StatusBadRequest, &ReadBodyError{Err: err})
 		return
