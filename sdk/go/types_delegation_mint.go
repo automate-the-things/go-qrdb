@@ -28,6 +28,13 @@ import "github.com/jeremyhahn/go-qrdb/pkg/service"
 // lifetime.
 type MintDelegationRequest = service.MintDelegationRequest
 
+// IssueDelegationRequest asks the node's certificate enrollment service to
+// issue, for the tenant bound on the context, a delegation of Scope to
+// Principal over CSRPEM (`qrdb ca delegate`). The node validates and signs
+// it under that tenant's login CA; (*node.Node).DelegatedContext then turns
+// the certificate into the principal acting inside that tenant only.
+type IssueDelegationRequest = service.IssueDelegationRequest
+
 // IssuedDelegation is a minted delegation certificate: its PEM, serial,
 // scope and lifetime.
 type IssuedDelegation = service.IssuedDelegation
