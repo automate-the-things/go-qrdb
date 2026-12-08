@@ -377,13 +377,18 @@ const (
 	// DecisionPrefix holds the cluster's one decision record per gated
 	// feature: "__sys:cluster/features/decision/{feature}", a
 	// decisionRecord whose State is DecisionActivated or
-	// DecisionWithdrawn. It is written only by create-if-absent, so the
-	// first decision wins and every later writer reads the winner; it is
-	// never rewritten or deleted. An activated decision is the commit
-	// point of the feature's activation: the gate writes the key under
-	// ActivationPrefix, and moves its ledger entry to committed, only
-	// after it reads it. Nothing in this package writes a withdrawn
-	// decision; a withdrawn record leaves every member at prepared.
+	// DecisionWithdrawn or DecisionOpen. It is created by create-if-absent,
+	// so the first decision wins and every later writer reads the winner,
+	// and it is rewritten only by compare-and-swap: Gate.Withdraw adds a
+	// withdrawing member to a withdrawn record (or turns an open one
+	// withdrawn), and the auto-clear turns a withdrawn record open, at the
+	// next Epoch, once every member that withdrew has left the committed
+	// system-shard membership. An activated record is never rewritten. An
+	// activated decision is the commit point of the feature's activation:
+	// the gate writes the key under ActivationPrefix, and moves its ledger
+	// entry to committed, only after it reads it. A withdrawn decision
+	// makes every member drop its prepared ledger entry and its
+	// RecordedPrefix key; an open one lets the activation run again.
 	DecisionPrefix = "__sys:cluster/features/decision/"
 
 	// ToldPrefix is the reserved key prefix of the activations a joiner was
@@ -468,6 +473,7 @@ type MembershipSource interface {
 // winning decision.
 type ActivationKV interface {
 	PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error)
+	CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error)
 	Get(ctx context.Context, key string) ([]byte, error)
 	ListAll(ctx context.Context, prefix string) ([]string, error)
 	ListStale(ctx context.Context, prefix string) ([]string, error)
@@ -2173,18 +2179,27 @@ const (
 	// moves its ledger entry to committed and enables the feature.
 	DecisionActivated DecisionState = "activated"
 	// DecisionWithdrawn ends the feature's activation without committing
-	// it: members keep their prepared entries and never enable it.
+	// it: every member drops its prepared entry and never enables it.
 	DecisionWithdrawn DecisionState = "withdrawn"
+	// DecisionOpen is a withdrawal the auto-clear has lifted: no decision
+	// stands, and the activation may run again at the record's Epoch.
+	DecisionOpen DecisionState = "open"
 )
 
 // DecisionRecord is the value stored under a feature's decision key
 // (DecisionPrefix). The first record stored is the decision; see
-// DecisionPrefix.
+// DecisionPrefix for how it is rewritten.
 type DecisionRecord struct {
 	Feature feature.Feature `json:"feature"`
 	State   DecisionState   `json:"state"`
 	// ReplicaID is the system-shard replica whose write won.
 	ReplicaID uint64 `json:"decided_by"`
+	// WithdrawnBy lists the system-shard replicas that withdrew the
+	// feature, in the order they did, while State is DecisionWithdrawn.
+	WithdrawnBy []uint64 `json:"withdrawn_by,omitempty"`
+	// Epoch counts the withdrawals the auto-clear has lifted: a decision
+	// made from an open record carries its Epoch.
+	Epoch uint64 `json:"epoch,omitempty"`
 }
 
 // DecisionUnreadableError reports a decision record that does not decode
@@ -2216,41 +2231,197 @@ func decodeDecision(f feature.Feature, value []byte) (DecisionRecord, error) {
 	if err := json.Unmarshal(value, &rec); err != nil {
 		return DecisionRecord{}, &DecisionUnreadableError{Feature: f, Err: err}
 	}
-	if rec.Feature != f || (rec.State != DecisionActivated && rec.State != DecisionWithdrawn) {
+	if rec.Feature != f || (rec.State != DecisionActivated && rec.State != DecisionWithdrawn && rec.State != DecisionOpen) {
 		return DecisionRecord{}, &DecisionUnreadableError{Feature: f}
 	}
 	return rec, nil
 }
 
 // decideActivated proposes the activated decision for f by create-if-
-// absent and returns the decision that stands: this node's when its write
-// stored it, otherwise the one an earlier writer stored, read back
-// linearizably. Concurrent callers on any members all return the same
-// record.
+// absent, or by compare-and-swap from an open record (at its Epoch), and
+// returns the decision that stands: this node's when its write stored it,
+// otherwise the one an earlier writer stored, read back linearizably.
+// Concurrent callers on any members all return the same record.
 func (g *Gate) decideActivated(ctx context.Context, kv ActivationKV, f feature.Feature) (DecisionRecord, bool, error) {
 	mine := DecisionRecord{Feature: f, State: DecisionActivated, ReplicaID: g.self.ReplicaID}
-	value, err := json.Marshal(mine)
-	if err != nil {
-		return DecisionRecord{}, false, err
-	}
-	stored, err := kv.PutIfAbsent(ctx, decisionKey(f), value)
+	stored, err := kv.PutIfAbsent(ctx, decisionKey(f), encodeDecision(mine))
 	if err != nil {
 		return DecisionRecord{}, false, &StoreError{Op: "decide feature " + string(f), Err: err}
 	}
 	if stored {
 		return mine, true, nil
 	}
-	return readDecision(ctx, kv, f)
+	for {
+		rec, raw, err := readDecisionValue(ctx, kv, f)
+		if err != nil || rec.State != DecisionOpen {
+			return rec, false, err
+		}
+		mine.Epoch = rec.Epoch
+		swapped, err := kv.CompareAndSwap(ctx, decisionKey(f), raw, encodeDecision(mine))
+		if err != nil {
+			return DecisionRecord{}, false, &StoreError{Op: "decide feature " + string(f), Err: err}
+		}
+		if swapped {
+			return mine, true, nil
+		}
+	}
+}
+
+// encodeDecision encodes rec. A DecisionRecord holds only strings and
+// integers, which always encode.
+func encodeDecision(rec DecisionRecord) []byte {
+	value, _ := json.Marshal(rec)
+	return value
 }
 
 // readDecision reads the decision record of f, which exists.
 func readDecision(ctx context.Context, kv ActivationKV, f feature.Feature) (DecisionRecord, bool, error) {
+	rec, _, err := readDecisionValue(ctx, kv, f)
+	return rec, false, err
+}
+
+// readDecisionValue reads the decision record of f, which exists, and the
+// stored bytes a compare-and-swap of it expects.
+func readDecisionValue(ctx context.Context, kv ActivationKV, f feature.Feature) (DecisionRecord, []byte, error) {
 	value, err := kv.Get(ctx, decisionKey(f))
 	if err != nil {
-		return DecisionRecord{}, false, &StoreError{Op: "read decision of feature " + string(f), Err: err}
+		return DecisionRecord{}, nil, &StoreError{Op: "read decision of feature " + string(f), Err: err}
 	}
 	rec, err := decodeDecision(f, value)
-	return rec, false, err
+	return rec, value, err
+}
+
+// Withdraw withdraws f's activation on behalf of this member, so that the
+// cluster can roll back to a release without f: with no decision it
+// creates a withdrawn record naming this member; a withdrawn record gains
+// this member (a member already named writes nothing); an open record turns
+// withdrawn at its Epoch. Each rewrite is a compare-and-swap, retried when
+// another writer wins, so a withdrawal racing the activation resolves by
+// the decision key: exactly one stands. An activated decision refuses with
+// *WithdrawActivatedError, and a feature this binary does not gate with
+// *UnknownFeatureError. Once the withdrawal stands, this member drops its
+// prepared ledger entry and its RecordedPrefix key; every other member's
+// gate does the same when it reads the record.
+func (g *Gate) Withdraw(ctx context.Context, f feature.Feature) error {
+	if !slices.Contains(supported, f) {
+		return &UnknownFeatureError{Feature: f}
+	}
+	stores := g.stores.Load()
+	if stores == nil {
+		return &StoreError{Op: "withdraw feature " + string(f), Err: errNoAdmissionStore}
+	}
+	kv := stores.kv
+	self := g.self.ReplicaID
+	mine := DecisionRecord{Feature: f, State: DecisionWithdrawn, ReplicaID: self, WithdrawnBy: []uint64{self}}
+	stored, err := kv.PutIfAbsent(ctx, decisionKey(f), encodeDecision(mine))
+	if err != nil {
+		return &StoreError{Op: "withdraw feature " + string(f), Err: err}
+	}
+	for !stored {
+		rec, raw, err := readDecisionValue(ctx, kv, f)
+		if err != nil {
+			return err
+		}
+		next := rec
+		switch {
+		case rec.State == DecisionActivated:
+			return &WithdrawActivatedError{Feature: f}
+		case rec.State == DecisionOpen:
+			next = DecisionRecord{Feature: f, State: DecisionWithdrawn, ReplicaID: self, WithdrawnBy: []uint64{self}, Epoch: rec.Epoch}
+		case slices.Contains(rec.WithdrawnBy, self):
+			stored = true
+			continue
+		default:
+			next.WithdrawnBy = append(slices.Clone(rec.WithdrawnBy), self)
+		}
+		if stored, err = kv.CompareAndSwap(ctx, decisionKey(f), raw, encodeDecision(next)); err != nil {
+			return &StoreError{Op: "withdraw feature " + string(f), Err: err}
+		}
+	}
+	g.logger.Info("feature gate: feature withdrawn by this member", "feature", string(f))
+	return g.dropPrepared(ctx, kv, f)
+}
+
+// dropPrepared undoes this member's prepare of a withdrawn f: it deletes
+// its RecordedPrefix key, then removes f from its ledger's prepared list,
+// so an older binary starts on the data directory. The key goes first: a
+// key never outlives the ledger entry it announces. Each step is skipped
+// when already done, so a refresh that reads the same withdrawal writes
+// nothing.
+func (g *Gate) dropPrepared(ctx context.Context, kv ActivationKV, f feature.Feature) error {
+	keys, err := kv.ListAll(ctx, RecordedPrefix+string(f)+"/")
+	if err != nil {
+		return &StoreError{Op: "list prepared feature " + string(f), Err: err}
+	}
+	if slices.Contains(keys, recordedKey(f, g.self.ReplicaID)) {
+		if err := kv.Delete(ctx, recordedKey(f, g.self.ReplicaID)); err != nil {
+			return &StoreError{Op: "withdraw prepared feature " + string(f), Err: err}
+		}
+	}
+	if g.ledgerDir == "" {
+		return nil
+	}
+	g.ledgerMu.Lock()
+	defer g.ledgerMu.Unlock()
+	return ClearPrepared(g.ledgerDir, f)
+}
+
+// settleWithdrawals acts on every withdrawn decision record: this member
+// drops its prepared entry for the feature (dropPrepared), and, once the
+// committed system-shard membership holds none of the members that
+// withdrew, the record is turned open at the next Epoch by compare-and-
+// swap, so the activation may run again. A lost swap is another member's
+// clear, or a new withdrawal; the next pass reads whichever stands. A
+// failure is logged and retried on the next refresh.
+func (g *Gate) settleWithdrawals(ctx context.Context, kv ActivationKV) {
+	keys, err := kv.ListAll(ctx, DecisionPrefix)
+	if err != nil {
+		g.logger.Debug("feature gate: decisions unreadable; retrying on refresh", "error", err)
+		return
+	}
+	for _, key := range keys {
+		f := feature.Feature(strings.TrimPrefix(key, DecisionPrefix))
+		rec, raw, err := readDecisionValue(ctx, kv, f)
+		if err != nil || rec.State != DecisionWithdrawn {
+			continue
+		}
+		if err := g.dropPrepared(ctx, kv, f); err != nil {
+			g.logger.Warn("feature gate: withdrawn feature still prepared; retrying on refresh",
+				"feature", string(f), "error", err)
+		}
+		if !g.withdrawersRemoved(rec) {
+			continue
+		}
+		open := DecisionRecord{Feature: f, State: DecisionOpen, ReplicaID: g.self.ReplicaID, Epoch: rec.Epoch + 1}
+		if swapped, err := kv.CompareAndSwap(ctx, key, raw, encodeDecision(open)); err == nil && swapped {
+			g.logger.Info("feature gate: every withdrawing member removed; feature open for activation again",
+				"feature", string(f), "epoch", open.Epoch)
+		}
+	}
+}
+
+// withdrawersRemoved reports whether the committed system-shard
+// membership, readable and not empty, holds none of rec's withdrawing
+// members.
+func (g *Gate) withdrawersRemoved(rec DecisionRecord) bool {
+	system, err := g.members.GroupMembership(g.systemShard)
+	if err != nil {
+		return false
+	}
+	members := committedMembers(system)
+	if len(members) == 0 {
+		return false
+	}
+	withdrawers := rec.WithdrawnBy
+	if len(withdrawers) == 0 {
+		withdrawers = []uint64{rec.ReplicaID} // a record naming only its writer
+	}
+	for _, m := range members {
+		if slices.Contains(withdrawers, m.id) {
+			return false
+		}
+	}
+	return true
 }
 
 // decidedFeature reports whether f has a decision record, by a
@@ -2634,10 +2805,12 @@ func sameView(a, b map[viewKey]cluster.Member) bool {
 
 // activate prepares, decides and commits every supported feature that
 // every system-shard member -- witnesses included -- now supports. The
-// decision record (DecisionPrefix) is the commit point and is permanent; a
-// withdrawn decision leaves the feature prepared and off. A failure is
-// retried on the next refresh.
+// decision record (DecisionPrefix) is the commit point and an activated one
+// is permanent; withdrawn decisions are settled first (settleWithdrawals),
+// and a withdrawn feature stays off and unprepared. A failure is retried on
+// the next refresh.
 func (g *Gate) activate(ctx context.Context, kv ActivationKV) {
+	g.settleWithdrawals(ctx, kv)
 	for _, f := range supported {
 		if g.activated[f].Load() || !g.decide(g.systemShard, f, true) {
 			continue
@@ -2652,7 +2825,7 @@ func (g *Gate) activate(ctx context.Context, kv ActivationKV) {
 			continue // not every member has prepared yet
 		}
 		if rec.State != DecisionActivated {
-			g.logger.Debug("feature gate: feature decided withdrawn; this node stays prepared",
+			g.logger.Debug("feature gate: feature decided withdrawn; this node stays off",
 				"feature", string(f))
 			continue
 		}
@@ -2683,7 +2856,9 @@ func (g *Gate) prepareAndDecide(ctx context.Context, kv ActivationKV, f feature.
 		if err != nil {
 			return nil, false, err
 		}
-		return &rec, false, nil
+		if rec.State != DecisionOpen {
+			return &rec, false, nil
+		}
 	}
 	if err := g.recordPrepared(f); err != nil {
 		g.logger.Error("feature gate: feature not prepared in the ledger; "+

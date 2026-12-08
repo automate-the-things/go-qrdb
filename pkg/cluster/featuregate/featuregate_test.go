@@ -201,6 +201,20 @@ func (k *memKV) Get(_ context.Context, key string) ([]byte, error) {
 	return value, nil
 }
 
+func (k *memKV) CompareAndSwap(_ context.Context, key string, expected, next []byte) (bool, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.putErr != nil {
+		return false, k.putErr
+	}
+	current, ok := k.data[key]
+	if !ok || !bytes.Equal(current, expected) {
+		return false, nil
+	}
+	k.data[key] = next
+	return true, nil
+}
+
 func (k *memKV) ListAll(_ context.Context, prefix string) ([]string, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()

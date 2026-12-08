@@ -161,6 +161,32 @@ func RecordPrepared(dir string, features ...feature.Feature) error {
 	return recordLedgerState(dir, false, features)
 }
 
+// ClearPrepared removes features from the ledger's prepared list under dir,
+// durably as RecordCommitted does, so that an older binary starts on the
+// data directory as if the features had never been prepared. A committed
+// feature stays committed. Callers serialise their calls on one dir.
+func ClearPrepared(dir string, features ...feature.Feature) error {
+	have, err := readLedger(dir)
+	if err != nil {
+		return err
+	}
+	next := slices.DeleteFunc(slices.Clone(have.Prepared), func(p feature.Feature) bool {
+		return slices.Contains(features, p)
+	})
+	if len(next) == len(have.Prepared) {
+		return nil
+	}
+	activated := have.Activated
+	if activated == nil {
+		activated = []feature.Feature{}
+	}
+	data, err := json.Marshal(ledger{Activated: activated, Prepared: next})
+	if err != nil {
+		return &LedgerError{Op: "encode", Path: filepath.Join(dir, LedgerFile), Err: err}
+	}
+	return writeLedger(dir, data)
+}
+
 // recordLedgerState adds features to the ledger's committed list, or to
 // its prepared list, and makes the ledger durable.
 func recordLedgerState(dir string, committed bool, features []feature.Feature) error {

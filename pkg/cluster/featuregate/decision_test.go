@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"slices"
 	"sync"
 	"testing"
@@ -100,7 +101,7 @@ func TestDecideActivated_ConcurrentDecisionsOneWins(t *testing.T) {
 		if wins[i] {
 			winners++
 		}
-		if recs[i] != recs[0] || recs[i].State != DecisionActivated {
+		if !reflect.DeepEqual(recs[i], recs[0]) || recs[i].State != DecisionActivated {
 			t.Fatalf("member %d read %+v, member 1 read %+v", i+1, recs[i], recs[0])
 		}
 	}
@@ -111,7 +112,7 @@ func TestDecideActivated_ConcurrentDecisionsOneWins(t *testing.T) {
 
 // A withdrawn decision stands against a later activation: the loser reads
 // it, enables nothing, and stays prepared.
-func TestActivate_WithdrawnDecisionLeavesMembersPrepared(t *testing.T) {
+func TestActivate_WithdrawnDecisionClearsMembersPrepared(t *testing.T) {
 	f := GuardedWrites
 	dir := t.TempDir()
 	g, kv := recordGate(t, dir)
@@ -126,14 +127,21 @@ func TestActivate_WithdrawnDecisionLeavesMembersPrepared(t *testing.T) {
 	if err := RecordPrepared(dir, f); err != nil {
 		t.Fatal(err)
 	}
+	markRecorded(t, kv, f, 1)
 	g.activate(context.Background(), kv)
 	if g.Activated(f) || kv.has(ActivationPrefix+string(f)) {
 		t.Fatal("withdrawn feature activated")
 	}
 	committed, _ := ReadLedger(dir)
 	prepared, _ := ReadPrepared(dir)
-	if slices.Contains(committed, f) || !slices.Contains(prepared, f) {
-		t.Fatalf("ledger committed=%v prepared=%v, want %s prepared only", committed, prepared, f)
+	if slices.Contains(committed, f) || slices.Contains(prepared, f) {
+		t.Fatalf("ledger committed=%v prepared=%v, want %s in neither", committed, prepared, f)
+	}
+	if kv.has(recordedKey(f, 1)) || !kv.has(recordedKey(f, 2)) {
+		t.Fatal("reading the withdrawal must drop this member's recorded key and only its own")
+	}
+	if rec, _, _ := readDecision(context.Background(), kv, f); rec.State != DecisionWithdrawn {
+		t.Fatalf("decision = %+v, want withdrawn while member 2 is a member", rec)
 	}
 }
 

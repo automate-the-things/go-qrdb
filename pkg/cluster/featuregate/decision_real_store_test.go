@@ -17,6 +17,7 @@ package featuregate_test
 import (
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"sync"
 	"testing"
@@ -160,7 +161,7 @@ func TestRealStore_ConcurrentDecisionsOneWins(t *testing.T) {
 		if wins[0] == wins[1] {
 			t.Fatalf("wins = %v, want exactly one", wins)
 		}
-		if recs[0] != recs[1] || recs[0].State != featuregate.DecisionActivated {
+		if !reflect.DeepEqual(recs[0], recs[1]) || recs[0].State != featuregate.DecisionActivated {
 			t.Fatalf("members read %+v and %+v, want one activated decision", recs[0], recs[1])
 		}
 		winner := uint64(1)
