@@ -277,7 +277,7 @@ var scheduleAllowed = map[string]bool{
 // does a pull request preflight selects, whose skip the gate must not excuse.
 var (
 	prTierJobs           = []string{changesJob, "lint", "lint-gates"}
-	webTierJobs          = []string{"test-typescript"}
+	webTierJobs          = []string{"test-typescript", "test-webui-e2e"}
 	codeTierJobs         = []string{"image", "coverage", "coverage-merge", "test-clusterproof", "coverage-fts", "test-tags", featureClusterJob, templateHarnessJob}
 	fullTierJobs         = []string{"integration-standalone", featureJob, fipsJob}
 	nightlyTierJobs      = []string{"soak"}
