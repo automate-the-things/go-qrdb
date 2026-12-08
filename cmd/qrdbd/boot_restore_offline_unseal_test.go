@@ -250,15 +250,26 @@ func TestBootRestore_RaftSealedNodeUnsealsOffline(t *testing.T) {
 	dataDir := sealedDataDir(t)
 	window := noSealedWindow(t)
 	var unsealed atomic.Bool
+	var f *startFlags
 	prevUnsealed := barrierUnsealed
 	t.Cleanup(func() { barrierUnsealed = prevUnsealed })
-	barrierUnsealed = func() { unsealed.Store(true) }
+	barrierUnsealed = func() {
+		// The sealed-window hook only sees the unseal listener; a port
+		// bound any other way before the restore is caught here.
+		host := resolveNoiseHost(f)
+		for name, port := range map[string]int{"admin": f.adminPort, "grpc": f.grpcPort, "noise": f.bootstrapNoisePort} {
+			if tcpBound(host, port) {
+				t.Errorf("unsealed: the %s port %d is bound before the shard restore ended", name, port)
+			}
+		}
+		unsealed.Store(true)
+	}
 
 	p, err := drawDaemonPorts()
 	if err != nil {
 		t.Fatalf("draw ports: %v", err)
 	}
-	f := fullStartFlags(dataDir, p)
+	f = fullStartFlags(dataDir, p)
 	f.sealConfig = sealedSystemConfig()
 	f.backupDir, f.backupKeyDir, f.restoreBackupID = t.TempDir(), t.TempDir(), "absent"
 	f.unsealCredentialsFile = writeUnsealCredentials(t, offlineUnsealPassphrase)
