@@ -129,6 +129,7 @@ func handleCeremonyInitialize(svc service.CeremonyServicer, ca ceremony.Ceremony
 		}
 
 		var in transport.CeremonyInitializeRequest
+		defer func() { wipePIN(in.SOPin); wipePIN(in.UserPin) }()
 		if err := wire.DecodeArgs(argsWithoutSecrets, &in, wire.CeremonyJSONFields...); err != nil {
 			return nil, &ToolError{Tool: "qrdb_ceremony_initialize", Err: err}
 		}
