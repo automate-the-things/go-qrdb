@@ -620,7 +620,7 @@ CLUSTERPROOF_CI_PROOF = PROOF_NODES=$(CLUSTERPROOF_CI_NODES) \
 # The image the CI cluster's fault commands run in.
 .PHONY: cluster-proof-fault-image
 cluster-proof-fault-image:
-	docker buildx build --load -f test/clusterproof/fault.Dockerfile -t clusterproof-fault:$(BUILD_VERSION) test/clusterproof
+	docker buildx build --load $(DEVCACHE_APT_SECRET) -f test/clusterproof/fault.Dockerfile -t clusterproof-fault:$(BUILD_VERSION) test/clusterproof
 
 .PHONY: cluster-proof-ci
 cluster-proof-ci:
@@ -1000,6 +1000,7 @@ integration-image:
 	DOCKER_BUILDKIT=1 docker buildx build --load \
 	  --secret id=gomodauth,env=GOMODAUTH \
 	  $(SCANNER_BUILD_ARGS) \
+	  $(DEVCACHE_SECRETS) \
 	  --build-arg QRDB_BUILD_TAGS="$(strip $(BUILD_TAGS))" \
 	  --target dev-integration \
 	  -f build/docker/devcontainer/Dockerfile \
@@ -1837,6 +1838,7 @@ test-cluster-cpus: ## Test the cluster stage's host-bounded CPU cap
 .PHONY: test-ci-image
 test-ci-image: ## Test the CI image hand-off (save, load, GHCR push)
 	@./scripts/ci-image_test.sh
+	@./scripts/ci-image-history_test.sh
 
 # Tests for scripts/in-toolchain-image.sh.
 .PHONY: test-in-toolchain-image
@@ -2234,6 +2236,7 @@ docker-build-release:
 	@$(stage-gomodauth) \
 	DOCKER_BUILDKIT=1 docker buildx build --load \
 	  --secret id=gomodauth,env=GOMODAUTH \
+	  $(DEVCACHE_APT_SECRET) \
 	  -t qrdbd:$(BUILD_VERSION) .
 
 .PHONY: docker-run-release
@@ -2274,6 +2277,22 @@ it-require-prebuilt = docker image inspect '$(IT_IMAGE)' >/dev/null 2>&1 || { ec
 # it-image-step is integration-test's image step.
 it-image-step = $(if $(filter 1,$(IT_PREBUILT))$(findstring @sha256:,$(IT_IMAGE))$(filter sha256:%,$(IT_IMAGE)),$(it-require-prebuilt),$(MAKE) -s -C $(CURDIR) docker-build-it || exit $$?)
 
+# The dev caches (#2061): every Dockerfile that runs apt-get mounts the
+# devcache_apt BuildKit secret in that RUN and uses the address when
+# reachable; the devcontainer's dev stage reads devcache_npm the same way. A
+# secret, never a build argument: no layer and no history entry keeps it
+# (scripts/ci-image-history.sh fails an image that does). Unset, no secret
+# and the same image from the public mirrors.
+DEVCACHE_APT_SECRET = $(if $(DEVCACHE_APT_PROXY),--secret id=devcache_apt$(DEVCACHE_COMMA)env=DEVCACHE_APT_PROXY)
+DEVCACHE_SECRETS = $(DEVCACHE_APT_SECRET) $(if $(DEVCACHE_NPM_REGISTRY),--secret id=devcache_npm$(DEVCACHE_COMMA)env=DEVCACHE_NPM_REGISTRY)
+DEVCACHE_COMMA := ,
+# The Go build proxy (DS-11899) the same way: the devcontainer's module and
+# tool downloads mount the goproxy secret and set GOPROXY for that RUN only,
+# so neither the history nor the image config records the address. Its value
+# is GO_BUILD_PROXY when set, else GOPROXY when set; with neither, no secret
+# and the RUNs use https://proxy.golang.org.
+GOPROXY_SECRET = $(if $(GO_BUILD_PROXY),--secret id=goproxy$(DEVCACHE_COMMA)env=GO_BUILD_PROXY,$(if $(GOPROXY),--secret id=goproxy$(DEVCACHE_COMMA)env=GOPROXY))
+
 REQUIRE_BUILDX = @docker buildx version >/dev/null 2>&1 || { echo "docker buildx is required (the Dockerfile mounts the gomodauth BuildKit secret)" >&2; exit 1; }
 
 # Image builds pass the module credentials as a BuildKit secret.
@@ -2288,7 +2307,8 @@ DEVCONTAINER_BUILD = DOCKER_BUILDKIT=1 docker buildx build --load \
 	--build-arg GO_IMAGE=$(GO_IMAGE) \
 	--build-arg TRIVY_IMAGE=$(TRIVY_IMAGE) \
 	--build-arg IT_TAGS="$(INT_FEATURE_TAGS)" \
-	$(if $(GO_BUILD_PROXY),--build-arg GO_BUILD_PROXY="$(GO_BUILD_PROXY)",$(if $(GOPROXY),--build-arg GO_BUILD_PROXY="$$GOPROXY")) \
+	$(DEVCACHE_SECRETS) \
+	$(GOPROXY_SECRET) \
 	-f $(DEVCONTAINER_DIR)/Dockerfile
 
 # concurrent-load tolerates a concurrent build of the same content-tagged image.
