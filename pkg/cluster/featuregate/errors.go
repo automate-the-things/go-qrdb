@@ -30,9 +30,7 @@ type UnsupportedFeatureError struct {
 // Error implements error.
 func (e *UnsupportedFeatureError) Error() string {
 	return "featuregate: the cluster has activated feature " + string(e.Feature) +
-		", which this binary does not implement; run a release that does. While the activation " +
-		"has not committed, run `qrdb cluster features withdraw " + string(e.Feature) +
-		"` on the current release before downgrading"
+		", which this binary does not implement; run a release that does"
 }
 
 // WithdrawActivatedError refuses a withdrawal of a feature whose activation
