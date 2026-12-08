@@ -22,15 +22,18 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/prometheus/common/expfmt"
 	"github.com/prometheus/common/model"
 
-	apirest "github.com/jeremyhahn/go-qrdb/pkg/api/rest"
+	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -117,8 +120,8 @@ func TestAdminBinding_MetricsEmbedded(t *testing.T) {
 
 // TestEmbeddedServerBinding_MetricsTextMatchesRESTMetrics pins one gatherer:
 // on one running embedded node, the desktop binding's metrics text and the
-// body a REST /metrics endpoint serves through the server default
-// (server.MetricsGatherer) carry the same metric family names. A background
+// body the REST /metrics listener of a production-built server (server.New,
+// no gatherer option) serves carry the same metric family names. A background
 // series can appear between two scrapes, so a mismatch is rescraped a few
 // times before it fails.
 func TestEmbeddedServerBinding_MetricsTextMatchesRESTMetrics(t *testing.T) {
@@ -133,7 +136,7 @@ func TestEmbeddedServerBinding_MetricsTextMatchesRESTMetrics(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			esb, _ := startEmbeddedWithMode(t, tc.backend, tc.raft)
 			t.Cleanup(func() { _ = esb.StopEmbedded() })
-			handler := apirest.NewServer(nil, nil, "127.0.0.1:0", apirest.WithGatherer(server.MetricsGatherer())).Handler()
+			scrape := productionRESTMetrics(t)
 
 			var bindingNames, restNames map[string]bool
 			for attempt := 0; attempt < 5; attempt++ {
@@ -142,13 +145,7 @@ func TestEmbeddedServerBinding_MetricsTextMatchesRESTMetrics(t *testing.T) {
 					t.Fatalf("metricsText: %v", err)
 				}
 				bindingNames = parseMetricFamilies(t, text)
-
-				rec := httptest.NewRecorder()
-				handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-				if rec.Code != http.StatusOK {
-					t.Fatalf("GET /metrics status = %d; want %d", rec.Code, http.StatusOK)
-				}
-				restNames = parseMetricFamilies(t, rec.Body.String())
+				restNames = parseMetricFamilies(t, scrape())
 				if metricNamesEqual(bindingNames, restNames) {
 					break
 				}
@@ -167,6 +164,57 @@ func TestEmbeddedServerBinding_MetricsTextMatchesRESTMetrics(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// productionRESTMetrics starts a REST-only node server the way qrdbd and the
+// SDK node build theirs -- server.New with no gatherer option, so /metrics is
+// served through the server's own default -- and returns a function that
+// scrapes its /metrics listener over TLS and returns the body.
+func productionRESTMetrics(t *testing.T) func() string {
+	t.Helper()
+	certSrv := httptest.NewTLSServer(http.NotFoundHandler())
+	certSrv.Close()
+	pool := x509.NewCertPool()
+	pool.AddCert(certSrv.Certificate())
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	cfg := &qrdbconfig.Config{
+		Server:    qrdbconfig.ServerConfig{Host: "127.0.0.1"},
+		Protocols: qrdbconfig.ProtocolsConfig{REST: true},
+	}
+	srv := server.New(cfg, nil, nil,
+		server.WithTLS(&tls.Config{Certificates: certSrv.TLS.Certificates, MinVersion: tls.VersionTLS13}),
+		server.WithRESTListener(ln))
+	if err := srv.Start(); err != nil {
+		_ = ln.Close()
+		t.Fatalf("server Start: %v", err)
+	}
+	t.Cleanup(srv.Stop)
+
+	hc := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{
+		TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS13},
+	}}
+	t.Cleanup(hc.CloseIdleConnections)
+	url := "https://" + srv.RESTAddr() + "/metrics"
+	return func() string {
+		t.Helper()
+		resp, err := hc.Get(url)
+		if err != nil {
+			t.Fatalf("GET /metrics: %v", err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatalf("read /metrics body: %v", err)
+		}
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET /metrics status = %d; want %d: %s", resp.StatusCode, http.StatusOK, body)
+		}
+		return string(body)
 	}
 }
 
