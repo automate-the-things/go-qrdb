@@ -124,6 +124,10 @@ func TestBindFirstAdmin_CancelledCallerUndoesOnLiveContext(t *testing.T) {
 			undoCtxErr = uctx.Err()
 			_, undoHasDeadline = uctx.Deadline()
 			return nil
+		},
+		func(context.Context, string) (*TenantInfo, error) {
+			t.Fatal("a failed bind activated the tenant")
+			return nil, nil
 		})
 	requireBindError(t, err, "acme")
 	require.Error(t, ctx.Err(), "the caller's context is live; the test does not exercise a cancelled request")

@@ -95,6 +95,8 @@ const (
 	TenantStatusActive    = tenant.StatusActive
 	TenantStatusSuspended = tenant.StatusSuspended
 	TenantStatusDisabled  = tenant.StatusDisabled
+
+	TenantStatusProvisioning = tenant.StatusProvisioning
 )
 
 // CreateTenantOption configures optional CreateTenant behavior. (Aliases
