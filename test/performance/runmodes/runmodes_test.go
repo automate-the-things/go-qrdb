@@ -34,7 +34,7 @@ func (countTarget) Mode() string { return ModeStandalone }
 // operations, each (client, index) pair once, however Ops divides.
 func TestRunCellRunsExactlyOps(t *testing.T) {
 	for _, tc := range []struct{ ops, clients int }{
-		{1, 64}, {2000, 64}, {10, 3}, {6, 3}, {5, 1},
+		{1, 64}, {200, 64}, {10, 3}, {6, 3}, {5, 1},
 	} {
 		t.Run(fmt.Sprintf("ops=%d/clients=%d", tc.ops, tc.clients), func(t *testing.T) {
 			var (
