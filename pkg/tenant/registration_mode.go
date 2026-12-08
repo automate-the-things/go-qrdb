@@ -109,3 +109,29 @@ func EffectiveRegistrationMode(tenantID string, stored, nodeDefault Registration
 	}
 	return RegistrationModeInviteOnly
 }
+
+// RegistrationSetting is a tenant's registration mode as
+// GetTenantRegistrationMode reports it: the value the tenant set, and the
+// mode that governs Register, so a reader can tell "inherited" from "set".
+type RegistrationSetting struct {
+	TenantID string `json:"tenant_id"`
+	// Mode is the tenant's own value: invite_only, open, or inherit when
+	// the tenant follows the node default.
+	Mode RegistrationMode `json:"mode"`
+	// Effective is the mode Register enforces: invite_only or open.
+	Effective RegistrationMode `json:"effective"`
+}
+
+// DescribeRegistration reports info's registration setting under the node
+// default nodeDefault.
+func DescribeRegistration(info *TenantInfo, nodeDefault RegistrationMode) RegistrationSetting {
+	mode := info.RegistrationMode
+	if mode == "" {
+		mode = RegistrationModeInherit
+	}
+	return RegistrationSetting{
+		TenantID:  info.ID,
+		Mode:      mode,
+		Effective: EffectiveRegistrationMode(info.ID, info.RegistrationMode, nodeDefault),
+	}
+}

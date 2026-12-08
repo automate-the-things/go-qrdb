@@ -433,6 +433,8 @@ func (s *Server) buildHandlers() {
 	s.handle("tenant.Delete", permission.TenantsDelete, s.handleTenantDelete)
 	s.handle("tenant.UpdateQuotas", permission.TenantsSetQuotas, s.handleTenantUpdateQuotas)
 	s.handle("tenant.UpdateEntitlements", permission.TenantsSetEntitlements, s.handleTenantUpdateEntitlements)
+	s.handle("tenant.SetRegistration", permission.TenantsSetRegistration, s.handleTenantSetRegistration)
+	s.handle("tenant.GetRegistration", permission.TenantsRead, s.handleTenantGetRegistration)
 	s.handle("tenant.ListDeleted", permission.TenantsListDeleted, s.handleTenantListDeleted)
 	s.handle("tenant.ReconcileDeleted", permission.TenantsReconcileDeleted, s.handleTenantReconcileDeleted)
 
