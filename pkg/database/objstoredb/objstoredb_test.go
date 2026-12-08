@@ -246,8 +246,7 @@ func TestNamespace_LocalRootIsScopedPerDatabase(t *testing.T) {
 }
 
 // TestNilObjstoreConfig_Refused pins the branches a database record with no
-// object-storage configuration takes: Open builds no engine, and Namespace
-// and ReleaseOwnerMarker refuse with the missing-configuration error.
+// object-storage configuration takes: Open builds no engine.
 func TestNilObjstoreConfig_Refused(t *testing.T) {
 	cfg := database.DatabaseConfig{Name: "blobs", Backend: database.BackendObjstore}
 	store, err := objstoredb.Open(cfg)
@@ -256,43 +255,9 @@ func TestNilObjstoreConfig_Refused(t *testing.T) {
 	}
 }
 
-// TestReleaseOwnerMarker_FreesTheNamespace opens a database on a local-provider
-// namespace, closes it, and releases its owner marker: before the release a
-// second incarnation is refused the namespace, after it the second opens.
-func TestReleaseOwnerMarker_FreesTheNamespace(t *testing.T) {
-	settings := map[string]string{"path": filepath.Join(t.TempDir(), "objects")}
-	first := database.DatabaseConfig{Name: "blobs", Incarnation: "one", Backend: database.BackendObjstore,
-		Objstore: &database.DatabaseObjstoreConfig{Provider: "local", Settings: settings}}
-	second := first
-	second.Incarnation = "two"
-
-	store, err := objstoredb.Open(first)
-	if err != nil {
-		t.Fatalf("Open first: %v", err)
-	}
-	if err := store.Close(); err != nil {
-		t.Fatalf("Close first: %v", err)
-	}
-	if refused, err := objstoredb.Open(second); err == nil {
-		_ = refused.Close()
-		t.Fatal("Open second before the release = nil, want the namespace refused")
-	}
-
-	if err := objstoredb.ReleaseOwnerMarker(first); err != nil {
-		t.Fatalf("ReleaseOwnerMarker: %v", err)
-	}
-	reopened, err := objstoredb.Open(second)
-	if err != nil {
-		t.Fatalf("Open second after the release: %v", err)
-	}
-	if err := reopened.Close(); err != nil {
-		t.Fatalf("Close second: %v", err)
-	}
-}
-
 // OwnerMarkerHeld reports the namespace's owner marker as this incarnation's
-// only while that incarnation holds it: never before the first open, never for
-// another incarnation of the same name, and never after the release.
+// only while that incarnation holds it: never before the first open, and never
+// for another incarnation of the same name.
 func TestOwnerMarkerHeld_TracksTheIncarnationsClaim(t *testing.T) {
 	settings := map[string]string{"path": filepath.Join(t.TempDir(), "objects")}
 	first := database.DatabaseConfig{Name: "blobs", Incarnation: "one", Backend: database.BackendObjstore,
@@ -324,12 +289,6 @@ func TestOwnerMarkerHeld_TracksTheIncarnationsClaim(t *testing.T) {
 	}
 	if held(second) {
 		t.Fatal("OwnerMarkerHeld(second) while first owns the namespace = true, want false")
-	}
-	if err := objstoredb.ReleaseOwnerMarker(first); err != nil {
-		t.Fatalf("ReleaseOwnerMarker: %v", err)
-	}
-	if held(first) {
-		t.Fatal("OwnerMarkerHeld(first) after its release = true, want false")
 	}
 }
 

@@ -21,15 +21,11 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 )
 
-// TestNoObjstoreConfig_RefusedWithSentinel checks that Namespace and
-// ReleaseOwnerMarker refuse a configuration with no object storage with
-// errNoObjstoreConfig.
+// TestNoObjstoreConfig_RefusedWithSentinel checks that Namespace refuses a
+// configuration with no object storage with errNoObjstoreConfig.
 func TestNoObjstoreConfig_RefusedWithSentinel(t *testing.T) {
 	cfg := database.DatabaseConfig{Name: "blobs", Backend: database.BackendObjstore}
 	if _, err := Namespace(cfg); !errors.Is(err, errNoObjstoreConfig) {
 		t.Fatalf("Namespace with no objstore config = %v, want errNoObjstoreConfig", err)
-	}
-	if err := ReleaseOwnerMarker(cfg); !errors.Is(err, errNoObjstoreConfig) {
-		t.Fatalf("ReleaseOwnerMarker with no objstore config = %v, want errNoObjstoreConfig", err)
 	}
 }

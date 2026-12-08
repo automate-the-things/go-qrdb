@@ -42,7 +42,6 @@ func sharedBucketFactory(before func(), fail error) *database.EmbeddedBackendFac
 	return database.NewEmbeddedBackendFactory(database.WithObjectStorage(open),
 		database.WithObjectStorageValidator(objstoredb.ValidateSettings),
 		database.WithObjectStorageNamespace(func(database.DatabaseConfig) (string, error) { return sharedBucket, nil }),
-		database.WithObjectStorageMarkerRelease(objstoredb.ReleaseOwnerMarker),
 		database.WithObjectStorageMarkerCheck(objstoredb.OwnerMarkerHeld))
 }
 
