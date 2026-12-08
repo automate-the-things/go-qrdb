@@ -247,11 +247,10 @@ func TestIncrementQuotaUsage_InheritedCapBindsFirstWrite(t *testing.T) {
 
 func TestRecordWrites_StoreWithoutSwapRefused(t *testing.T) {
 	ctx := context.Background()
-	unguarded := unguardedSealStore{seal.NewMemoryBackend()}
+	mem := seal.NewMemoryBackend()
+	seedAcmeSeal(t, mem)
+	unguarded := unguardedSealStore{mem}
 	unguardedSvc, _ := newTestServiceWithStore(t, unguarded)
-	if _, err := unguardedSvc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
-		t.Fatalf("CreateTenant: %v", err)
-	}
 	kvInner := newMemKVStore()
 	kvSvc, err := NewKVTenantService(kvInner, slog.Default())
 	if err != nil {
