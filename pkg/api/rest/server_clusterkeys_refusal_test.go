@@ -93,7 +93,7 @@ func newKeyDeliveryFixture(t *testing.T) *keyDeliveryFixture {
 // connection carrying peer as its client certificate (none when nil).
 func (f *keyDeliveryFixture) deliver(peer *x509.Certificate) int {
 	req := httptest.NewRequest(http.MethodPost, "/v1/cluster/keydelivery", strings.NewReader("{}"))
-	req.TLS = &tls.ConnectionState{}
+	req.TLS = &tls.ConnectionState{NegotiatedProtocol: keydelivery.ProtocolV1}
 	if peer != nil {
 		req.TLS.PeerCertificates = []*x509.Certificate{peer}
 	}

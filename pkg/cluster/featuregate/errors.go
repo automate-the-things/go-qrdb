@@ -70,6 +70,18 @@ func (e *NotAMemberError) Error() string {
 		" is not a member of shard " + strconv.FormatUint(e.ShardID, 10)
 }
 
+// ClosedError refuses a bound system-shard addition proposed after the Gate
+// closed: a closed gate can no longer fence the addition's outcome, so it
+// claims no release intent and proposes nothing.
+type ClosedError struct {
+	ShardID uint64
+}
+
+// Error implements error.
+func (e *ClosedError) Error() string {
+	return "featuregate: gate closed; bound addition to shard " + strconv.FormatUint(e.ShardID, 10) + " refused"
+}
+
 // UnsupportedReplicaError refuses to add a replica of a group on a node that
 // does not advertise a feature the group uses: go-quicraft would replay the
 // group's log to it, and it would diverge on the first entry that uses the
@@ -87,4 +99,53 @@ func (e *UnsupportedReplicaError) Error() string {
 		" on " + e.Address + ": no live feature advertisement from that node names " + string(e.Feature) +
 		", which the group uses; a joining node's advertisement is published by its enrollment, " +
 		"a member's by its own gate -- enroll or upgrade the node first"
+}
+
+// UnknownMemberReleaseError is returned by AdmitReplica when a committed
+// system-shard member has neither a live advertisement naming its release
+// nor a recorded release, so the candidate's adjacency to it cannot be
+// established.
+type UnknownMemberReleaseError struct {
+	ShardID   uint64
+	ReplicaID uint64
+	Address   string
+}
+
+// Error implements error.
+func (e *UnknownMemberReleaseError) Error() string {
+	return "feature gate: release of system-shard member " + strconv.FormatUint(e.ReplicaID, 10) +
+		" at " + e.Address + " cannot be established"
+}
+
+// UnannouncedCandidateError is returned by AdmitReplica when a candidate for
+// the system shard has no live advertisement at all, so neither its release
+// nor its features can be read from the authoritative store. A joining
+// node's advertisement is published by its enrollment.
+type UnannouncedCandidateError struct {
+	ShardID uint64
+	Address string
+}
+
+// Error implements error.
+func (e *UnannouncedCandidateError) Error() string {
+	return "feature gate: no live advertisement from " + e.Address +
+		" announces its release; a joining node's advertisement is published by its enrollment -- enroll the node first"
+}
+
+// UntoldCandidateError is returned by AdmitReplicaAt when the cluster has
+// activated a feature and the candidate has neither recorded it in its
+// ledger nor been told of it by its enrolment reply: an activation that
+// committed after the reply. Admitted, the candidate could replay an entry
+// that needs the feature before its gate writes its ledger. Enrolling it
+// again tells it.
+type UntoldCandidateError struct {
+	ShardID uint64
+	Address string
+	Feature feature.Feature
+}
+
+// Error implements error.
+func (e *UntoldCandidateError) Error() string {
+	return "feature gate: candidate " + e.Address + " for shard " + strconv.FormatUint(e.ShardID, 10) +
+		" was not told at enrolment that the cluster activated " + strconv.Quote(string(e.Feature)) + "; enroll it again"
 }

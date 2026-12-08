@@ -17,12 +17,18 @@ package clusterenroll
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/jeremyhahn/go-truststrap/pkg/spkipin"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/clusterkeys"
 )
 
 // JoinHTTPPath is the REST path of the SPKI/Direct member-side CSR-sign
@@ -66,6 +72,12 @@ type JoinHTTPClientOptions struct {
 	// names it knows before advertising anything.
 	Features []string
 
+	// RecordActivated, when set, receives the cluster's activated features
+	// from a successful reply (JoinResponse.Activated) before the leaf is
+	// returned; an error it returns fails the join. Join records them in
+	// the joiner's activation ledger before it persists any material.
+	RecordActivated func(activated []string) error
+
 	// Timeout bounds the request. Zero uses DefaultTimeout.
 	Timeout time.Duration
 }
@@ -91,7 +103,13 @@ func JoinCSRHTTP(ctx context.Context, opts *JoinHTTPClientOptions, csrDER []byte
 	}
 	defer client.CloseIdleConnections()
 
-	req := JoinRequest{Token: opts.Token, CSRDER: csrDER, NodeURI: nodeURI, ReplicaID: opts.ReplicaID, Features: opts.Features}
+	// The member's release first: a member outside the joiner's set never
+	// receives the token.
+	if err := checkMemberReleaseHTTP(ctx, client, opts.ServerURL); err != nil {
+		return nil, err
+	}
+
+	req := JoinRequest{Token: opts.Token, CSRDER: csrDER, NodeURI: nodeURI, ReplicaID: opts.ReplicaID, Features: opts.Features, ReleaseVersion: joinerRelease()}
 	body, err := json.Marshal(req)
 	if err != nil {
 		return nil, &FetchError{Method: "join-http", Err: err}
@@ -105,9 +123,15 @@ func JoinCSRHTTP(ctx context.Context, opts *JoinHTTPClientOptions, csrDER []byte
 
 	resp, err := client.Do(httpReq) // #nosec G704 -- ServerURL is operator-configured, not user input
 	if err != nil {
+		if werr := joinWireVersionError(err, nil); werr != nil {
+			return nil, &FetchError{Method: "join-http", Err: werr}
+		}
 		return nil, &FetchError{Method: "join-http", Err: err}
 	}
 	defer resp.Body.Close()
+	if werr := joinWireVersionError(nil, resp); werr != nil {
+		return nil, &FetchError{Method: "join-http", Err: werr}
+	}
 
 	respBody, err := io.ReadAll(io.LimitReader(resp.Body, joinHTTPMaxResponseSize))
 	if err != nil {
@@ -119,27 +143,135 @@ func JoinCSRHTTP(ctx context.Context, opts *JoinHTTPClientOptions, csrDER []byte
 		return nil, &FetchError{Method: "join-http", Err: err}
 	}
 	if jr.Error != "" {
-		return nil, &JoinRefusedError{Reason: jr.Error}
+		return nil, joinRefusal(&jr)
 	}
 	if jr.Pending {
 		return nil, &JoinPendingError{RequestID: jr.RequestID}
 	}
+	if opts.RecordActivated != nil {
+		if err := opts.RecordActivated(jr.Activated); err != nil {
+			return nil, err
+		}
+	}
 	return jr.CertPEM, nil
+}
+
+// checkMemberReleaseHTTP reads the member's JoinHello from
+// JoinReleaseHTTPPath over the pinned enrolment client and checks it
+// (checkMemberRelease). A member that negotiates no enrolment protocol is
+// refused with the typed wire-version error; one that answers with no
+// release (any status but 200) announced none.
+func checkMemberReleaseHTTP(ctx context.Context, client *http.Client, serverURL string) error {
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, serverURL+JoinReleaseHTTPPath, nil)
+	if err != nil {
+		return &FetchError{Method: "join-http", Err: err}
+	}
+	resp, err := client.Do(httpReq) // #nosec G704 -- ServerURL is operator-configured, not user input
+	if err != nil {
+		if werr := joinWireVersionError(err, nil); werr != nil {
+			return &FetchError{Method: "join-http", Err: werr}
+		}
+		return &FetchError{Method: "join-http", Err: err}
+	}
+	defer resp.Body.Close()
+	if werr := joinWireVersionError(nil, resp); werr != nil {
+		return &FetchError{Method: "join-http", Err: werr}
+	}
+	if resp.StatusCode == http.StatusTooManyRequests {
+		// The member's join rate limit, not its release: no gap to report.
+		return &FetchError{Method: "join-http", Err: errJoinRateLimited}
+	}
+	if resp.StatusCode != http.StatusOK {
+		return checkMemberRelease("")
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, joinHTTPMaxResponseSize))
+	if err != nil {
+		return &FetchError{Method: "join-http", Err: err}
+	}
+	return checkMemberHello(body)
 }
 
 // buildJoinHTTPClient builds an *http.Client trusting opts.ServerURL exactly
 // as the matching anchor-fetch method would: SPKI-pinned when opts.SPKIPin
 // is set, the system trust store (Direct) otherwise.
 func buildJoinHTTPClient(opts *JoinHTTPClientOptions) (*http.Client, error) {
-	if opts.SPKIPin == "" {
-		return &http.Client{Timeout: opts.timeout()}, nil
+	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12}
+	proxy := http.ProxyFromEnvironment
+	if opts.SPKIPin != "" {
+		pinned, err := spkipin.NewPinnedTLSConfig(opts.SPKIPin)
+		if err != nil {
+			return nil, &FetchError{Method: "join-http", Err: err}
+		}
+		tlsConfig, proxy = pinned, nil
 	}
-	tlsConfig, err := spkipin.NewPinnedTLSConfig(opts.SPKIPin)
-	if err != nil {
-		return nil, &FetchError{Method: "join-http", Err: err}
+	// The joiner offers the enrolment wire versions only (Protocols): a
+	// member that speaks none of them refuses the handshake, and no
+	// h2/http/1.1 fallback is offered (ruling 1354). A transport with its
+	// own TLSClientConfig adds no h2 of its own.
+	tlsConfig.NextProtos = joinNextProtos()
+	// Offering is not enough: a member with ALPN disabled completes the
+	// handshake with no protocol selected, and its legacy route could
+	// consume the token. The handshake fails, before the CSR and token
+	// are sent, unless the member selected an enrolment protocol; any
+	// certificate or pin verification already configured still runs.
+	verify := tlsConfig.VerifyConnection
+	tlsConfig.VerifyConnection = func(cs tls.ConnectionState) error {
+		if verify != nil {
+			if err := verify(cs); err != nil {
+				return err
+			}
+		}
+		if !slices.Contains(Protocols, cs.NegotiatedProtocol) {
+			return errNoEnrolmentProtocol
+		}
+		return nil
 	}
 	return &http.Client{
 		Timeout:   opts.timeout(),
-		Transport: &http.Transport{TLSClientConfig: tlsConfig},
+		Transport: &http.Transport{TLSClientConfig: tlsConfig, Proxy: proxy},
 	}, nil
+}
+
+// joinWireVersionError returns the typed refusal of a join exchange that
+// shares no enrolment wire version with the member: err is the transport
+// error of a handshake the member ended with the no_application_protocol
+// alert (120), or resp is the member's 426 naming its own wire versions and
+// release. It returns nil for any other outcome.
+// errNoEnrolmentProtocol fails the joiner's handshake with a member that
+// selected none of Protocols; joinWireVersionError reports it as a
+// *clusterkeys.WireVersionError.
+var errNoEnrolmentProtocol = errors.New("clusterenroll: the member selected no enrolment protocol")
+
+// errJoinRateLimited is the member's 429 to a joiner's release read: the
+// source is over the join route's per-source rate or locked out.
+var errJoinRateLimited = errors.New("clusterenroll: the member refused the release read: too many join attempts")
+
+func joinWireVersionError(err error, resp *http.Response) error {
+	werr := &clusterkeys.WireVersionError{
+		Channel: ProtocolChannel,
+		Local:   joinerRelease(),
+		Offered: slices.Clone(Protocols),
+	}
+	switch {
+	case err != nil:
+		// crypto/tls reports a received alert by its message, not as a
+		// tls.AlertError (that type is QUIC's).
+		var alert tls.AlertError
+		if errors.Is(err, errNoEnrolmentProtocol) ||
+			(errors.As(err, &alert) && alert == tls.AlertError(120)) ||
+			strings.Contains(err.Error(), "no application protocol") {
+			return werr
+		}
+		return nil
+	case resp != nil && resp.StatusCode == http.StatusUpgradeRequired:
+		var refusal struct {
+			Protocols      []string `json:"protocols"`
+			ReleaseVersion string   `json:"release_version"`
+		}
+		_ = json.NewDecoder(io.LimitReader(resp.Body, joinHTTPMaxResponseSize)).Decode(&refusal)
+		werr.Peer = refusal.ReleaseVersion
+		werr.PeerProtocols = refusal.Protocols
+		return werr
+	}
+	return nil
 }
