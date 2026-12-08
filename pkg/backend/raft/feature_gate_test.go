@@ -58,6 +58,10 @@ func (guardedWritesActivatedKV) PutIfAbsent(context.Context, string, []byte) (bo
 	return false, nil
 }
 
+func (guardedWritesActivatedKV) CompareAndSwap(context.Context, string, []byte, []byte) (bool, error) {
+	return false, nil
+}
+
 func (guardedWritesActivatedKV) ListAll(context.Context, string) ([]string, error) {
 	return []string{featuregate.ActivationPrefix + string(featuregate.GuardedWrites)}, nil
 }
@@ -129,6 +133,10 @@ type activatedKV struct{}
 
 func (activatedKV) PutIfAbsent(context.Context, string, []byte) (bool, error) { return false, nil }
 
+func (activatedKV) CompareAndSwap(context.Context, string, []byte, []byte) (bool, error) {
+	return false, nil
+}
+
 func (activatedKV) ListAll(context.Context, string) ([]string, error) {
 	return []string{featuregate.ActivationPrefix + "future-opcode"}, nil
 }
@@ -179,6 +187,10 @@ func TestHostAdapter_HealthIsDegradedUnderARefusal(t *testing.T) {
 type lastRanKV struct{ rel string }
 
 func (lastRanKV) PutIfAbsent(context.Context, string, []byte) (bool, error) { return false, nil }
+
+func (lastRanKV) CompareAndSwap(context.Context, string, []byte, []byte) (bool, error) {
+	return false, nil
+}
 
 func (k lastRanKV) ListAll(_ context.Context, prefix string) ([]string, error) {
 	if prefix != featuregate.ReleasePrefix {
