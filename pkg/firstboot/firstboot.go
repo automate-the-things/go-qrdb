@@ -828,11 +828,19 @@ func BuiltInRoleAlreadySeededWithin(ctx context.Context, resolver role.NameResol
 	if resolver == nil {
 		return false
 	}
+	byID, _ := resolver.(roleIDReader)
 	deadline := time.Now().Add(BuiltInRoleSeedRetryWindow)
 	for {
 		existing, err := resolver.GetRoleByName(ctx, tenantID, want.Name)
 		if err == nil && existing != nil {
 			return RoleMatchesSeed(existing, want)
+		}
+		// The name lookup misses a record whose name index is absent or not
+		// yet applied: a create whose primary write timed out but committed
+		// (#1911). The canonical id is fixed, so the same role found by id,
+		// with the same definition, is this seed's own record.
+		if byID != nil && builtInRoleSeededByID(ctx, byID, want) {
+			return true
 		}
 		if !time.Now().Before(deadline) {
 			return false
@@ -843,6 +851,25 @@ func BuiltInRoleAlreadySeededWithin(ctx context.Context, resolver role.NameResol
 		case <-time.After(BuiltInRoleSeedRetryInterval):
 		}
 	}
+}
+
+// roleIDReader is the by-id read BuiltInRoleAlreadySeededWithin uses when
+// the resolver offers it (every role store does).
+type roleIDReader interface {
+	GetRole(ctx context.Context, id string) (*role.Role, error)
+}
+
+// builtInRoleSeededByID reports whether the record stored under want's id is
+// exactly want: same id, tenant, name, System flag and permission set.
+func builtInRoleSeededByID(ctx context.Context, byID roleIDReader, want *role.Role) bool {
+	if want.ID == "" {
+		return false
+	}
+	existing, err := byID.GetRole(ctx, want.ID)
+	if err != nil || existing == nil {
+		return false
+	}
+	return RoleMatchesSeed(existing, want)
 }
 
 // permissionSetsEqual compares two permission lists as SETS: a grant's
