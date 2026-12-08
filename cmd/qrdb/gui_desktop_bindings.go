@@ -49,6 +49,7 @@ type guiBindings struct {
 	invitation  *InvitationBinding
 	role        *RoleBinding
 	group       *GroupBinding
+	abacPolicy  *ABACPolicyBinding
 	authFactor  *AuthFactorBinding
 	cert        *CertBinding
 	db          *DatabaseBinding
@@ -103,6 +104,7 @@ func createGUIBindings(log *sdk.ConcreteLogger, logFile string) *guiBindings {
 		invitation:  NewInvitationBinding(log, conn),
 		role:        NewRoleBinding(log, conn),
 		group:       NewGroupBinding(log, conn),
+		abacPolicy:  NewABACPolicyBinding(log, conn),
 		authFactor:  NewAuthFactorBinding(log, conn),
 		cert:        NewCertBinding(log, conn),
 		db:          NewDatabaseBinding(log, conn),
@@ -148,6 +150,7 @@ func (b *guiBindings) bindList() []interface{} {
 		b.invitation,
 		b.role,
 		b.group,
+		b.abacPolicy,
 		b.authFactor,
 		b.cert,
 		b.db,
