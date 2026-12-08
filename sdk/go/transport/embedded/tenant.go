@@ -551,10 +551,11 @@ func (t *Transport) SetTenantRegistration(ctx context.Context, req *transport.Se
 	if req == nil {
 		return nil, &transport.RequestError{Method: "SetTenantRegistration", Err: &transport.NilRequestError{}}
 	}
-	if req.Mode == "" {
-		return nil, &transport.RequestError{Method: "SetTenantRegistration", Err: tenant.ErrInvalidRegistrationMode}
+	mode, err := tenant.ParseRegistrationMode(req.Mode)
+	if err != nil {
+		return nil, &transport.RequestError{Method: "SetTenantRegistration", Err: err}
 	}
-	patch := tenant.TenantPatch{RegistrationMode: tenant.RegistrationMode(req.Mode)}
+	patch := tenant.TenantPatch{RegistrationMode: mode}
 	if err := t.authorizeTenantUpdate(ctx, req.TenantID, patch); err != nil {
 		return nil, err
 	}
