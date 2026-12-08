@@ -107,6 +107,15 @@ func TestDaemonStartWarmAndRecovery(t *testing.T) {
 			if d.Startup <= 0 {
 				t.Fatalf("first boot duration %v, want > 0", d.Startup)
 			}
+			if d.Mode() != mode || d.Address() == "" || d.DataDir() != filepath.Join(nodeDir, "data") {
+				t.Fatalf("daemon reports mode %q, address %q, data dir %q", d.Mode(), d.Address(), d.DataDir())
+			}
+			if rss, err := PeakRSS(d.PID()); err != nil || rss <= 0 {
+				t.Fatalf("PeakRSS(%d) = %d, %v; want > 0", d.PID(), rss, err)
+			}
+			if du, err := DiskBytes(d.DataDir()); err != nil || du <= 0 {
+				t.Fatalf("DiskBytes(%s) = %d, %v; want > 0", d.DataDir(), du, err)
+			}
 
 			// Every workload family runs against the real daemon: RunWorkloads
 			// skips a workload whose Needs fails, so all seven must show up.
@@ -345,6 +354,9 @@ func TestStartDaemonSQLProvisionFails(t *testing.T) {
 // killed without error, as the cleanup after a failed start relies on.
 func TestDaemonStopAndKillBeforeStart(t *testing.T) {
 	d := &Daemon{}
+	if d.PID() != 0 || d.KV() != nil || d.Vector() != nil || d.SQL() != nil {
+		t.Fatalf("unstarted daemon: PID %d, KV %v, Vector %v, SQL %v; want none", d.PID(), d.KV(), d.Vector(), d.SQL())
+	}
 	if err := d.Stop(); err != nil {
 		t.Fatalf("Stop: %v", err)
 	}
