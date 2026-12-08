@@ -333,6 +333,8 @@ export type {
     RoleReconcileResult,
     RoleReconcileSkippedTenant,
     RoleReconcileFailedTenant,
+    PermissionInfo,
+    PermissionScope,
 
     // Certificate management
     IssueCertRequest,
