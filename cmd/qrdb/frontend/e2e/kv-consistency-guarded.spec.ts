@@ -36,9 +36,15 @@ async function navigateToKV(page: Page): Promise<void> {
   });
 }
 
+// createSheet is the KV Explorer's create form, a sheet titled "Create entry"
+// opened from the header's "Create entry" button.
+function createSheet(page: Page) {
+  return page.getByRole("dialog", { name: "Create entry" });
+}
+
 async function openCreate(page: Page, key: string, value: string): Promise<void> {
-  await page.getByRole("button", { name: "Create", exact: true }).first().click();
-  await expect(page.getByText("Create Entry")).toBeVisible();
+  await page.getByRole("button", { name: "Create entry", exact: true }).click();
+  await expect(createSheet(page)).toBeVisible();
   await page.locator("input[placeholder='Enter key']").fill(key);
   await page.locator("textarea[placeholder='Enter value (supports JSON)']").fill(value);
 }
@@ -195,7 +201,7 @@ test.describe("KV Explorer consistency, write mode and guarded writes (#1880)", 
       ),
     ).toBeVisible({ timeout: TOAST_TIMEOUT });
     // The form stays open so the user can change the key or untick.
-    await expect(page.getByText("Create Entry")).toBeVisible();
+    await expect(createSheet(page)).toBeVisible();
 
     await page.getByRole("button", { name: "Cancel" }).last().click();
     await selectKey(page, "lock");
