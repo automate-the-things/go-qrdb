@@ -246,8 +246,8 @@ test.describe("Admin form error regression — Wails mode", () => {
   }) => {
     await navigateToUsers(page);
 
-    await page.getByRole("button", { name: "Create User" }).click();
-    await expect(page.getByText("Create User")).toBeVisible({
+    await page.getByTestId("users-create").click();
+    await expect(page.getByRole("dialog", { name: "Create user" })).toBeVisible({
       timeout: LOAD_TIMEOUT,
     });
 
@@ -258,7 +258,7 @@ test.describe("Admin form error regression — Wails mode", () => {
     );
 
     await page.getByPlaceholder("Enter username").fill("duplicate-user");
-    await page.getByRole("button", { name: "Create" }).click();
+    await page.getByTestId("user-save").click();
 
     const alert = page.locator('[role="alert"]');
     await expect(alert).toBeVisible({ timeout: LOAD_TIMEOUT });
@@ -277,8 +277,8 @@ test.describe("Admin form error regression — Wails mode", () => {
   test("user create 400: validation error toast shown", async ({ page }) => {
     await navigateToUsers(page);
 
-    await page.getByRole("button", { name: "Create User" }).click();
-    await expect(page.getByText("Create User")).toBeVisible({
+    await page.getByTestId("users-create").click();
+    await expect(page.getByRole("dialog", { name: "Create user" })).toBeVisible({
       timeout: LOAD_TIMEOUT,
     });
 
@@ -289,7 +289,7 @@ test.describe("Admin form error regression — Wails mode", () => {
     );
 
     await page.getByPlaceholder("Enter username").fill("invalid user!");
-    await page.getByRole("button", { name: "Create" }).click();
+    await page.getByTestId("user-save").click();
 
     const alert = page.locator('[role="alert"]');
     await expect(alert).toBeVisible({ timeout: LOAD_TIMEOUT });
@@ -587,7 +587,7 @@ webTest.describe("Admin form error regression — web mode REST 409", () => {
         page.locator(".breadcrumbs").getByText("Users"),
       ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
-      await page.getByRole("button", { name: "Create User" }).click();
+      await page.getByTestId("users-create").click();
 
       const usernameInput = page.getByPlaceholder("Enter username");
       if (!(await usernameInput.isVisible({ timeout: 3_000 }).catch(() => false))) {
@@ -595,7 +595,7 @@ webTest.describe("Admin form error regression — web mode REST 409", () => {
       }
 
       await usernameInput.fill("duplicate");
-      await page.getByRole("button", { name: "Create" }).click();
+      await page.getByTestId("user-save").click();
 
       const alert = page.locator('[role="alert"]');
       await expect(alert).toBeVisible({ timeout: LOAD_TIMEOUT });
@@ -672,7 +672,7 @@ webTest.describe("Admin form error regression — web mode REST 409", () => {
         page.locator(".breadcrumbs").getByText("Users"),
       ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
-      await page.getByRole("button", { name: "Create User" }).click();
+      await page.getByTestId("users-create").click();
 
       const usernameInput = page.getByPlaceholder("Enter username");
       if (!(await usernameInput.isVisible({ timeout: 3_000 }).catch(() => false))) {
@@ -680,7 +680,7 @@ webTest.describe("Admin form error regression — web mode REST 409", () => {
       }
 
       await usernameInput.fill("bad username!");
-      await page.getByRole("button", { name: "Create" }).click();
+      await page.getByTestId("user-save").click();
 
       const alert = page.locator('[role="alert"]');
       await expect(alert).toBeVisible({ timeout: LOAD_TIMEOUT });
