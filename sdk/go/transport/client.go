@@ -1310,6 +1310,16 @@ type TenantClient interface {
 	// UpdateTenantEntitlements sets the feature entitlements for a tenant.
 	UpdateTenantEntitlements(ctx context.Context, req *UpdateTenantEntitlementsRequest) (*UpdateTenantEntitlementsResponse, error)
 
+	// SetTenantRegistration sets a tenant's account registration mode:
+	// invite_only, open, or inherit (follow the node default). It needs
+	// tenants:set_registration on the target; the system tenant is always
+	// invite_only.
+	SetTenantRegistration(ctx context.Context, req *SetTenantRegistrationRequest) (*TenantRegistration, error)
+
+	// GetTenantRegistration reads a tenant's own registration mode and the
+	// effective mode Register enforces (tenants:read on the target).
+	GetTenantRegistration(ctx context.Context, tenantID string) (*TenantRegistration, error)
+
 	// AddTrustAnchors registers CA certificates as trust anchors of
 	// req.TenantID, which must be the caller's own tenant: certificates
 	// chaining to one may then be enrolled on, and log in as, that tenant's
