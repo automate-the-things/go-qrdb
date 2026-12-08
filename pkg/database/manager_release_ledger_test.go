@@ -74,7 +74,7 @@ func TestReleaseEntries_NoLedger(t *testing.T) {
 func TestReleaseEntries_SkipsUnreadableAndHidden(t *testing.T) {
 	m := newTestManager(t)
 	key := dbKey{tenant: "", name: "blobs"}
-	file, err := m.recordRelease(key, ledgerConfig("blobs"), "0a1b", true)
+	file, err := m.recordRelease(key, ledgerConfig("blobs"), "0a1b")
 	if err != nil {
 		t.Fatalf("recordRelease = %v", err)
 	}
@@ -96,7 +96,7 @@ func TestReleaseEntries_SkipsUnreadableAndHidden(t *testing.T) {
 		t.Fatalf("releaseEntries = %+v, want only the recorded entry", entries)
 	}
 	got := entries[0]
-	if got.Name != "blobs" || got.Backend != BackendObjstore || got.Incarnation != "0a1b" || !got.ClaimOnly || got.file != file {
+	if got.Name != "blobs" || got.Backend != BackendObjstore || got.Incarnation != "0a1b" || got.file != file {
 		t.Fatalf("releaseEntries[0] = %+v, want the recorded entry with file %q", got, file)
 	}
 }
@@ -110,7 +110,7 @@ func TestReleaseEntries_SkipsUnreadableAndHidden(t *testing.T) {
 func TestReleaseEntries_SkipsEntriesOffTheirCanonicalPath(t *testing.T) {
 	m := newTestManager(t)
 	key := dbKey{tenant: "", name: "blobs"}
-	file, err := m.recordRelease(key, ledgerConfig("blobs"), "0a1b", false)
+	file, err := m.recordRelease(key, ledgerConfig("blobs"), "0a1b")
 	if err != nil {
 		t.Fatalf("recordRelease = %v", err)
 	}
@@ -156,11 +156,11 @@ func TestForgetRelease_Rules(t *testing.T) {
 	}
 
 	key := dbKey{tenant: "", name: "blobs"}
-	first, err := m.recordRelease(key, ledgerConfig("blobs"), "0a1b", false)
+	first, err := m.recordRelease(key, ledgerConfig("blobs"), "0a1b")
 	if err != nil {
 		t.Fatalf("recordRelease = %v", err)
 	}
-	second, err := m.recordRelease(key, ledgerConfig("blobs"), "0c2d", false)
+	second, err := m.recordRelease(key, ledgerConfig("blobs"), "0c2d")
 	if err != nil {
 		t.Fatalf("recordRelease = %v", err)
 	}
@@ -184,7 +184,7 @@ func TestRecordRelease_MkdirFailure(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(m.dataDir, releasingDir), []byte("x"), 0o600); err != nil {
 		t.Fatalf("WriteFile = %v", err)
 	}
-	_, err := m.recordRelease(dbKey{name: "blobs"}, ledgerConfig("blobs"), "0a1b", false)
+	_, err := m.recordRelease(dbKey{name: "blobs"}, ledgerConfig("blobs"), "0a1b")
 	var writeErr *MetaWriteError
 	if !errors.As(err, &writeErr) {
 		t.Fatalf("recordRelease = %v, want *MetaWriteError", err)
@@ -198,7 +198,7 @@ func TestRecordRelease_SyncsTheLedgerDirectories(t *testing.T) {
 	m := newTestManager(t)
 	synced := countSyncDir(t)
 	key := dbKey{tenant: "", name: "blobs"}
-	file, err := m.recordRelease(key, ledgerConfig("blobs"), "0a1b", false)
+	file, err := m.recordRelease(key, ledgerConfig("blobs"), "0a1b")
 	if err != nil {
 		t.Fatalf("recordRelease = %v", err)
 	}
@@ -221,7 +221,7 @@ func TestRecordRelease_SyncsTheLedgerDirectories(t *testing.T) {
 func TestRecordRelease_DirectorySyncFailureIsReturned(t *testing.T) {
 	m := newTestManager(t)
 	sentinel, _ := failSyncDir(t)
-	_, err := m.recordRelease(dbKey{name: "blobs"}, ledgerConfig("blobs"), "0a1b", false)
+	_, err := m.recordRelease(dbKey{name: "blobs"}, ledgerConfig("blobs"), "0a1b")
 	if !errors.Is(err, sentinel) {
 		t.Fatalf("recordRelease = %v, want the directory-sync failure", err)
 	}

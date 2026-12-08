@@ -78,8 +78,7 @@ func standaloneObjstoreManager(t *testing.T, sealed bool, opts ...NodeOption) *d
 		Databases: []qrdbconfig.DatabaseConfig{{Name: "default", Backend: string(database.BackendPebble)}},
 	}
 	n := &Node{logger: slog.New(slog.DiscardHandler), objectStorage: o.objectStorage,
-		objectStorageValidate: o.objectStorageValidate, objectStorageNamespace: o.objectStorageNamespace,
-		objectStorageRelease: o.objectStorageRelease}
+		objectStorageValidate: o.objectStorageValidate, objectStorageNamespace: o.objectStorageNamespace}
 	dataDir := t.TempDir()
 	mgr := n.newStandaloneDatabaseManager(dataDir, cfg)
 	mgr.SetCatalog(databasetest.Catalog(dataDir))
