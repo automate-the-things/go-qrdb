@@ -436,23 +436,11 @@ func (b *StandaloneBackend) Reclaim() error {
 // backends that forward to it): ReleaseOwner gives the namespace up, and
 // ReleaseClaim gives back what an open claimed. A drop releases the
 // namespace after the catalog delete (Manager.drop), and a failed create
-// gives back its open's claim (createUndo.run): a namespace claimed new is
-// released, an owner marker written onto existing data is removed. The
-// retried release of a claim on existing data (releaseEntry.ClaimOnly)
-// opens no backend: ObjectStorageMarkerReleaser.
+// gives back its open's claim (createUndo.run), which releases the namespace
+// whole: an owned open claims only an empty namespace.
 type backendReleaser interface {
 	ReleaseOwner() error
 	ReleaseClaim() error
-	// FreshlyClaimed reports that the open claimed a namespace that held no
-	// object: a failed give-back's recorded release may reclaim it whole.
-	FreshlyClaimed() bool
-}
-
-// FreshlyClaimed forwards backendReleaser.FreshlyClaimed; a store with no
-// namespace of its own claimed none.
-func (b *StandaloneBackend) FreshlyClaimed() bool {
-	r, ok := b.store.(backendReleaser)
-	return ok && r.FreshlyClaimed()
 }
 
 // ReleaseOwner forwards backendReleaser.ReleaseOwner; a store with no

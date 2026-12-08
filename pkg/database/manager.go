@@ -526,7 +526,7 @@ func (m *Manager) create(ctx context.Context, cfg DatabaseConfig, creds seal.Cre
 		var unreleased claimUndoFailed
 		if errors.As(err, &unreleased) && unreleased.NamespaceClaimUndoFailed() {
 			undo.releasePending = true
-			if _, lerr := m.recordRelease(key, cfg, incarnation, !unreleased.NamespaceClaimFresh()); lerr != nil {
+			if _, lerr := m.recordRelease(key, cfg, incarnation); lerr != nil {
 				undo.unrecordedRelease(err, lerr)
 			}
 		}
@@ -1154,25 +1154,15 @@ func (m *Manager) reclaimDatabaseObjects(key dbKey, db *Database) error {
 // it names this database and nothing foreign remains. Reclaim keeps the
 // marker so a drop that fails before its catalog delete is retried by the
 // same owner, and no other database claims the namespace meanwhile.
-// claimOnly releases the claim of a failed create onto a namespace that held
-// data before it (releaseEntry.ClaimOnly): only the owner marker goes, while
-// it names this incarnation, and every record stays. It never opens the engine
-// (ObjectStorageMarkerReleaser): the failed create's open may have failed on
-// a corrupt journal, which every open would fail on again.
-func (m *Manager) releaseDatabaseNamespace(key dbKey, cfg DatabaseConfig, claimOnly bool) error {
+func (m *Manager) releaseDatabaseNamespace(key dbKey, cfg DatabaseConfig) error {
 	if !ownsObjectStorage(cfg) {
 		return nil
 	}
-	if claimOnly {
-		// A marker of another owner, or none, is a release that is done.
-		return releaseObjectStorageMarker(m.factory, cfg)
-	}
 	// Open only a namespace whose owner marker still names this
-	// incarnation. The open claims an unmarked namespace, so after a
-	// completed ReleaseOwner (a crash before the entry was forgotten) it
-	// would adopt whatever store now reuses the namespace -- an unowned
-	// flat store such as a backup destination -- and ReleaseOwner would
-	// delete its records. An absent marker, or another owner's, is a
+	// incarnation. After a completed ReleaseOwner (a crash before the
+	// entry was forgotten) the namespace is unmarked: an open of it would
+	// claim an empty one or be refused on a store now reusing it, and
+	// neither is this incarnation's to reclaim. An absent marker, or another owner's, is a
 	// release that is done.
 	held, err := objectStorageMarkerHeld(m.factory, cfg)
 	if err != nil {
@@ -1207,12 +1197,10 @@ type namespaceOwnedByAnother interface {
 }
 
 // claimUndoFailed is an open that wrote its owner marker, failed, and could
-// not give the claim back (objstore.ClaimUndoError).
-// NamespaceClaimFresh reports that the open claimed the namespace new, so its
-// release may reclaim it whole; otherwise only the owner marker is its.
+// not give the claim back (objstore.ClaimUndoError). The open claimed the
+// namespace empty, so its release reclaims it whole.
 type claimUndoFailed interface {
 	NamespaceClaimUndoFailed() bool
-	NamespaceClaimFresh() bool
 }
 
 func (m *Manager) drop(ctx context.Context, key dbKey, db *Database) error {
@@ -1392,7 +1380,7 @@ func (m *Manager) drop(ctx context.Context, key dbKey, db *Database) error {
 	releaseFile := ""
 	if ownsObjectStorage(db.Config()) {
 		var err error
-		if releaseFile, err = m.recordRelease(key, db.Config(), db.Incarnation(), false); err != nil {
+		if releaseFile, err = m.recordRelease(key, db.Config(), db.Incarnation()); err != nil {
 			return &DropError{Name: name, Err: err}
 		}
 	}
@@ -1420,7 +1408,7 @@ func (m *Manager) drop(ctx context.Context, key dbKey, db *Database) error {
 	//    the release returns; a release that fails keeps its entry from
 	//    step 4, is logged, and is retried at the next boot or object-storage
 	//    create (retryNamespaceReleases).
-	if err := m.releaseDatabaseNamespace(key, db.Config(), false); err != nil {
+	if err := m.releaseDatabaseNamespace(key, db.Config()); err != nil {
 		m.logger.Warn("database dropped; object-storage namespace not released",
 			slog.String("name", name), slog.String("error", err.Error()))
 	} else if err := m.releaseNamespaceClaim(ctx, cat, db.Config()); err != nil {

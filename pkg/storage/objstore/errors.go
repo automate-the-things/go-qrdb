@@ -152,9 +152,9 @@ func (e *ReclaimSupersededError) Error() string {
 // ClaimUndoError is returned by New when an open that wrote its owner marker
 // failed afterwards (Err) and giving that claim back failed too (Undo): the
 // namespace may stay reserved for an owner whose open never completed, so
-// the caller records it for a later release, as that owner: ReleaseOwner for
-// a namespace the open claimed new (Fresh), ReleaseOwnerMarker for one that
-// held data before, whose records and format marker are not the open's.
+// the caller records it for a later release, as that owner (ReleaseOwner).
+// The open claimed only a namespace that held nothing of anyone else's
+// (*UnownedNamespaceError), so the release reclaims it whole.
 type ClaimUndoError struct {
 	// Provider is the provider of the failed open.
 	Provider string
@@ -162,10 +162,6 @@ type ClaimUndoError struct {
 	Err error
 	// Undo is the failure of giving the claim back.
 	Undo error
-	// Fresh reports that the namespace held no object before the open
-	// claimed it (Engine.FreshlyClaimed): only then may the later release
-	// reclaim the whole namespace.
-	Fresh bool
 }
 
 func (e *ClaimUndoError) Error() string {
@@ -180,9 +176,25 @@ func (e *ClaimUndoError) Unwrap() []error { return []error{e.Err, e.Undo} }
 // this package: the namespace claim of a failed open is still in place.
 func (e *ClaimUndoError) NamespaceClaimUndoFailed() bool { return true }
 
-// NamespaceClaimFresh reports, for a caller that cannot import this package,
-// whether the failed open claimed the namespace new (Fresh).
-func (e *ClaimUndoError) NamespaceClaimFresh() bool { return e.Fresh }
+// UnownedNamespaceError refuses an owned open (WithOwner) of a namespace that
+// carries no owner marker but holds objects other than the format marker:
+// they were written by an unowned open or by something else, and an owned
+// open never adopts them, since a later release as its owner would reclaim
+// data it never wrote. The refusal writes and deletes nothing. One qrdb
+// process or cluster uses a bucket or prefix; a database's namespace starts
+// empty. It names no object.
+type UnownedNamespaceError struct {
+	// Provider is the namespace's provider.
+	Provider string
+	// Objects is the number of objects, other than the format marker, the
+	// namespace holds.
+	Objects int
+}
+
+func (e *UnownedNamespaceError) Error() string {
+	return "objstore: " + strconv.Quote(e.Provider) + " namespace holds " + strconv.Itoa(e.Objects) +
+		" object(s) and no owner marker: an owned open does not adopt data no owner recorded"
+}
 
 type FormatMarkerMissingError struct {
 	// Provider is the go-objstore provider whose store was refused.
