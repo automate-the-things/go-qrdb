@@ -84,7 +84,15 @@ func bindServerSockets(cfg *qrdbconfig.Config) (_ []server.ServerOption, err err
 		}
 	}()
 
-	if cfg.Protocols.REST {
+	if cfg.Protocols.REST && !cfg.Protocols.HTTP3Enabled() {
+		// HTTP/3 off (protocols.http3: false): the REST port is TCP only.
+		addr := net.JoinHostPort(cfg.Server.Host, strconv.Itoa(cfg.Server.AdminPort))
+		ln, err := net.Listen("tcp", addr)
+		if err != nil {
+			return nil, &ServerSocketBindError{Protocol: "rest", Network: netport.NetworkTCP, Addr: addr, Err: err}
+		}
+		opts = append(opts, server.WithRESTListener(ln))
+	} else if cfg.Protocols.REST {
 		addr := net.JoinHostPort(cfg.Server.Host, strconv.Itoa(cfg.Server.AdminPort))
 		// HTTP/3 shares the TCP listener's host and port: the port is the one
 		// Alt-Svc advertises, and the REST server refuses a socket on any
