@@ -15,6 +15,7 @@
 package sdk_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"strings"
@@ -40,6 +41,17 @@ func (a activations) PutIfAbsent(_ context.Context, key string, value []byte) (b
 		return false, nil
 	}
 	a[key] = value
+	return true, nil
+}
+
+// CompareAndSwap swaps only a stored value equal to expected; a missing
+// key never swaps, as in kvstore.MemoryKVStore.
+func (a activations) CompareAndSwap(_ context.Context, key string, expected, next []byte) (bool, error) {
+	current, ok := a[key]
+	if !ok || !bytes.Equal(current, expected) {
+		return false, nil
+	}
+	a[key] = next
 	return true, nil
 }
 
