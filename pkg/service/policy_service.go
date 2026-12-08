@@ -67,7 +67,8 @@ type PolicyServicer interface {
 	// UpdatePolicy replaces an existing policy's document as a guarded
 	// swap, keeping its creation time. It returns *PolicyNotFoundError when
 	// the policy does not exist and *PolicyConflictError when the stored
-	// document changed concurrently.
+	// document changed concurrently or, when the document carries a
+	// metadata.updated, when the stored version is not that one.
 	UpdatePolicy(ctx context.Context, policy *abac.Policy) (*abac.Policy, error)
 
 	// DeletePolicy removes one policy as a guarded delete. It returns
@@ -191,8 +192,19 @@ func (s *PolicyService) UpdatePolicy(ctx context.Context, policy *abac.Policy) (
 	if err != nil {
 		return nil, err
 	}
+	// metadata.updated is the version the caller read: a document that
+	// carries one replaces only that version, so an edit made since is never
+	// overwritten with the caller's older copy. A document without one (a
+	// hand-written file) replaces whatever is stored.
+	if !policy.Metadata.Updated.IsZero() && !policy.Metadata.Updated.Equal(existing.Metadata.Updated) {
+		return nil, &PolicyConflictError{Tenant: tenantID, Name: doc.Metadata.Name}
+	}
 	doc.Metadata.Created = existing.Metadata.Created
+	// Each write moves the version forward, even on a clock that has not.
 	doc.Metadata.Updated = s.now()
+	if !doc.Metadata.Updated.After(existing.Metadata.Updated) {
+		doc.Metadata.Updated = existing.Metadata.Updated.Add(time.Nanosecond)
+	}
 	data, err := json.Marshal(doc)
 	if err != nil {
 		return nil, &PolicyInvalidError{Name: doc.Metadata.Name, Reason: "encode", Err: err}
