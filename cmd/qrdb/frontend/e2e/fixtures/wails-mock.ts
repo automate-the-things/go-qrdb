@@ -594,7 +594,18 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
       // SDK CertBinding shape, as the server lists it on the User record.
       certBindings?: { thumbprint: string; kind: string; notAfter?: string }[];
     }>();
-    const roleStore = new Map<string, {
+    // ABAC policy documents keyed "<tenant>/<name>", stored verbatim as the
+// SDK sends them (no key-case conversion), like the server's store.
+type MockABACPolicy = {
+  apiVersion: string;
+  kind: string;
+  metadata: { name: string; tenant?: string; created?: string; updated?: string; [k: string]: unknown };
+  spec: { enabled?: boolean; rules?: unknown[]; [k: string]: unknown };
+};
+const abacPolicyStore = new Map<string, MockABACPolicy>();
+const abacPolicyKey = (tenant: string | undefined, name: string): string => `${tenant || "default"}/${name}`;
+
+const roleStore = new Map<string, {
       id: string;
       name: string;
       tenant: string;
@@ -2546,6 +2557,69 @@ let authFactorSetVersion = 0;
           ListPermissions: async () => {
             maybeReject("RoleBinding.ListPermissions");
             return { categories: [] };
+          },
+        },
+        // Mirrors the server's /v1/abac/policies semantics: a duplicate name
+        // conflicts, a missing one is not found, an update keeps created.
+        ABACPolicyBinding: {
+          Create: async (policy: MockABACPolicy) => {
+            maybeReject("ABACPolicyBinding.Create");
+            if (!policy?.metadata?.name) throw new Error("invalid policy: metadata.name is required");
+            const tenant = policy.metadata.tenant || "default";
+            const key = abacPolicyKey(tenant, policy.metadata.name);
+            if (abacPolicyStore.has(key)) {
+              throw new Error(`policy "${policy.metadata.name}" already exists`);
+            }
+            const now = new Date().toISOString();
+            const stored = structuredClone({
+              ...policy,
+              metadata: { ...policy.metadata, tenant, created: now, updated: now },
+            });
+            abacPolicyStore.set(key, stored);
+            return structuredClone(stored);
+          },
+          Get: async (tenantId: string, name: string) => {
+            maybeReject("ABACPolicyBinding.Get");
+            const p = abacPolicyStore.get(abacPolicyKey(tenantId, name));
+            if (!p) throw new Error(`policy "${name}" not found`);
+            return structuredClone(p);
+          },
+          List: async (tenantId: string) => {
+            await maybeHold("ABACPolicyBinding.List");
+            maybeReject("ABACPolicyBinding.List");
+            const tenant = tenantId || "default";
+            const policies = Array.from(abacPolicyStore.values())
+              .filter((p) => p.metadata.tenant === tenant)
+              .sort((a, b) => a.metadata.name.localeCompare(b.metadata.name))
+              .map((p) => structuredClone(p));
+            return { policies };
+          },
+          Update: async (policy: MockABACPolicy) => {
+            // A held update settles (or rejects) only when the spec releases it.
+            await maybeHold("ABACPolicyBinding.Update");
+            maybeReject("ABACPolicyBinding.Update");
+            const tenant = policy.metadata.tenant || "default";
+            const key = abacPolicyKey(tenant, policy.metadata.name);
+            const prev = abacPolicyStore.get(key);
+            if (!prev) throw new Error(`policy "${policy.metadata.name}" not found`);
+            // As PolicyService.UpdatePolicy: a document carrying metadata.updated
+            // replaces only that version, and every write moves the version on.
+            if (policy.metadata.updated && policy.metadata.updated !== prev.metadata.updated) {
+              throw new Error(`service: abac policy "${policy.metadata.name}" in tenant "${tenant}" changed concurrently`);
+            }
+            const updated = new Date(Math.max(Date.now(), Date.parse(prev.metadata.updated ?? "") + 1 || 0)).toISOString();
+            const stored = structuredClone({
+              ...policy,
+              metadata: { ...policy.metadata, tenant, created: prev.metadata.created, updated },
+            });
+            abacPolicyStore.set(key, stored);
+            return structuredClone(stored);
+          },
+          Delete: async (tenantId: string, name: string) => {
+            maybeReject("ABACPolicyBinding.Delete");
+            if (!abacPolicyStore.delete(abacPolicyKey(tenantId, name))) {
+              throw new Error(`policy "${name}" not found`);
+            }
           },
         },
         // GroupBinding speaks the Go transport group types: requests and
