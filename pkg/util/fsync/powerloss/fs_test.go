@@ -373,6 +373,210 @@ func TestRecordingFailsOnMissingClosedOrWrongKindPaths(t *testing.T) {
 	tb.wantErrors(t)
 }
 
+func TestRecordFileFailsWhereTheBlobIsADirectory(t *testing.T) {
+	r, tb, root, image := newRec(t)
+	f, err := os.Create(filepath.Join(root, "a")) // #nosec G304 -- test path
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	write(t, f, "data")
+	id, err := fileIdentity(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The blob's path is taken by a directory: the blob cannot be opened.
+	if err := os.Mkdir(filepath.Join(image, blobDir, id), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(root, "a")
+	if err := r.recordFile(f, p); err == nil || !strings.Contains(err.Error(), "record "+p) {
+		t.Fatalf("recordFile over a directory blob = %v, want a record error", err)
+	}
+	if r.blobs[id] {
+		t.Fatal("a failed record marked the blob written")
+	}
+	// The sync is still a boundary, and the failure is reported at it.
+	if err := fsync.File(f); err != nil {
+		t.Fatal(err)
+	}
+	tb.wantErrors(t, "boundary 1: record "+p)
+}
+
+func TestSyncOfAGrownAndShrunkFileFollowsItAcrossChunks(t *testing.T) {
+	r, tb, root, image := newRec(t)
+	f, err := os.Create(filepath.Join(root, "g")) // #nosec G304 -- test path
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	id, err := fileIdentity(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blob := filepath.Join(image, blobDir, id)
+	sync := func() {
+		t.Helper()
+		if err := fsync.File(f); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// A short file: one partial chunk.
+	want := []byte("head")
+	write(t, f, string(want))
+	sync()
+	requireFile(t, blob, want)
+
+	// Grown inside its first chunk: the blob is shorter than the chunk read,
+	// so the chunk is rewritten.
+	more := []byte("-grown")
+	write(t, f, string(more))
+	want = append(want, more...)
+	before := r.imageWritten
+	sync()
+	if got := r.imageWritten - before; got != int64(len(want)) {
+		t.Fatalf("growing inside the first chunk wrote %d blob bytes, want %d", got, len(want))
+	}
+	requireFile(t, blob, want)
+
+	// Grown across two chunk boundaries with data past the old end.
+	grown := make([]byte, 2*recordChunk+5)
+	copy(grown, want)
+	for i := len(want); i < len(grown); i++ {
+		grown[i] = byte(i%251 + 1)
+	}
+	if _, err := f.WriteAt(grown[len(want):], int64(len(want))); err != nil {
+		t.Fatal(err)
+	}
+	want = grown
+	sync()
+	requireFile(t, blob, want)
+
+	// Extended with zeros past the end: only the chunk holding the old end
+	// is rewritten; the all-zero chunk past it is not, and the final
+	// truncate extends the blob over it.
+	before = r.imageWritten
+	if err := f.Truncate(4 * recordChunk); err != nil {
+		t.Fatal(err)
+	}
+	want = append(want, make([]byte, 4*recordChunk-len(want))...)
+	sync()
+	if got := r.imageWritten - before; got != recordChunk {
+		t.Fatalf("a zero extension wrote %d blob bytes, want the one chunk at the old end (%d)", got, recordChunk)
+	}
+	requireFile(t, blob, want)
+
+	// Shrunk to just under one chunk: nothing changed below the cut, so
+	// only the truncate runs.
+	before = r.imageWritten
+	if err := f.Truncate(recordChunk - 1); err != nil {
+		t.Fatal(err)
+	}
+	want = want[:recordChunk-1]
+	sync()
+	if got := r.imageWritten - before; got != 0 {
+		t.Fatalf("a shrink wrote %d blob bytes, want 0", got)
+	}
+	requireFile(t, blob, want)
+
+	mustDirSync(t, root)
+	Restore(t, root, image)
+	requireFile(t, filepath.Join(root, "g"), want)
+	tb.wantErrors(t)
+}
+
+// unreadable makes p unreadable until the test ends; root reads anything,
+// so the test is skipped there.
+func unreadable(t *testing.T, p string) {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores file permissions")
+	}
+	fi, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(p, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(p, fi.Mode().Perm()) })
+}
+
+func TestNewRefusesARootItCannotSnapshot(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		make func(t *testing.T, root string) string
+	}{
+		{"unreadable directory", func(t *testing.T, root string) string {
+			p := filepath.Join(root, "d")
+			if err := os.Mkdir(p, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			return p
+		}},
+		{"unreadable file", func(t *testing.T, root string) string {
+			put(t, root, "f", "x")
+			return filepath.Join(root, "f")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := t.TempDir()
+			root := filepath.Join(base, "root")
+			if err := os.Mkdir(root, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			unreadable(t, tc.make(t, root))
+			tb := &captureTB{TB: t}
+			wantFatal(t, tb, "powerloss: snapshot", func() { New(tb, root, filepath.Join(base, "image")) })
+		})
+	}
+}
+
+func TestNewRefusesAnImageItCannotReset(t *testing.T) {
+	base := t.TempDir()
+	image := filepath.Join(base, "image")
+	stale := filepath.Join(image, blobDir, "stale")
+	if err := os.MkdirAll(stale, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stale, "blob"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// The old blobs cannot be removed: the image cannot be reset.
+	unreadable(t, stale)
+	tb := &captureTB{TB: t}
+	wantFatal(t, tb, "powerloss: ", func() { New(tb, filepath.Join(base, "root"), image) })
+}
+
+func TestUnobservedFailsOnAnUnreadableEntry(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		make func(t *testing.T, root string) string
+	}{
+		{"directory", func(t *testing.T, root string) string {
+			p := filepath.Join(root, "d")
+			if err := os.Mkdir(p, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			return p
+		}},
+		{"file", func(t *testing.T, root string) string {
+			put(t, root, "f", "x")
+			return filepath.Join(root, "f")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, tb, root, _ := newRec(t)
+			unreadable(t, tc.make(t, root))
+			if _, err := r.Unobserved(); !errors.Is(err, fs.ErrPermission) {
+				t.Fatalf("Unobserved over an unreadable %s = %v, want ErrPermission", tc.name, err)
+			}
+			tb.wantErrors(t)
+		})
+	}
+}
+
 func TestUnobservedOfAMissingRootIsEmpty(t *testing.T) {
 	r, tb, root, _ := newRec(t)
 	if err := os.RemoveAll(root); err != nil {
