@@ -96,7 +96,7 @@ func registerPlainMissingProvider(t *testing.T) {
 // idempotent there.
 func TestEngine_OwnedOpenWithoutSentinel(t *testing.T) {
 	e := openPlainMissing(t, WithOwner("owner-a"))
-	require.True(t, e.FreshlyClaimed(), "the owned open claims the empty namespace")
+	require.True(t, e.claimed, "the owned open claims the empty namespace")
 
 	_, err := e.store.Get(ownerMarkerName + ".absent")
 	require.Error(t, err)
@@ -106,23 +106,21 @@ func TestEngine_OwnedOpenWithoutSentinel(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, owned, "the claim wrote the owner marker")
 
-	require.NoError(t, e.ReleaseOwnerMarker())
+	require.NoError(t, releaseOwnerMarker(e.store, "owner-a"))
 	owned, err = ownerMarkerNames(e.store, "owner-a")
 	require.NoError(t, err, "a native not-found answer on the marker reads as unowned")
 	require.False(t, owned)
-	require.NoError(t, e.ReleaseOwnerMarker(), "a repeated marker release is a no-op")
-	require.NoError(t, ReleaseOwnerMarkerOf(plainMissingProvider, map[string]string{}, WithOwner("owner-a")),
-		"releasing the marker of an unclaimed namespace is a no-op")
+	require.NoError(t, releaseOwnerMarker(e.store, "owner-a"), "a repeated marker release is a no-op")
 
 	t.Run("claim after release", func(t *testing.T) {
-		require.NoError(t, e.claimOwner("owner-a"), "the released namespace is claimed again")
+		require.NoError(t, e.claimOwner("owner-a", nil), "the released namespace is claimed again")
 		owned, err := ownerMarkerNames(e.store, "owner-a")
 		require.NoError(t, err)
 		require.True(t, owned)
 	})
 	t.Run("another owner is refused", func(t *testing.T) {
 		var owned *NamespaceOwnedError
-		require.ErrorAs(t, e.claimOwner("owner-b"), &owned)
+		require.ErrorAs(t, e.claimOwner("owner-b", nil), &owned)
 	})
 	t.Run("remains of a reclaimed namespace", func(t *testing.T) {
 		pm := plainMissingStore{Storage: objmemory.New()}
@@ -197,7 +195,7 @@ func TestEngine_ReclaimWithNativeMissingDeletes(t *testing.T) {
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = e.Close() })
 			if len(tc.opts) > 0 {
-				require.True(t, e.FreshlyClaimed(), "the open claims the empty namespace")
+				require.True(t, e.claimed, "the open claims the empty namespace")
 			}
 			require.NoError(t, e.Set([]byte("k"), []byte("v")))
 			err = e.journal.Delete(journalName)

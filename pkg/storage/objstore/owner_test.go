@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -69,12 +72,6 @@ func TestEngine_ReleaseClaim(t *testing.T) {
 		require.NoError(t, err)
 		return names
 	}
-	seedUnowned := func(t *testing.T, path string) {
-		t.Helper()
-		unowned := open(t, path, "")
-		require.NoError(t, unowned.Set([]byte("k"), []byte("v")))
-		require.NoError(t, unowned.Close())
-	}
 	t.Run("new namespace", func(t *testing.T) {
 		e := open(t, t.TempDir(), "db-a")
 		require.NoError(t, e.ReleaseClaim())
@@ -88,25 +85,8 @@ func TestEngine_ReleaseClaim(t *testing.T) {
 		require.NoError(t, e.ReleaseClaim())
 		assert.Contains(t, objects(t, e), ownerMarkerName)
 	})
-	t.Run("unowned data claimed", func(t *testing.T) {
-		path := t.TempDir()
-		seedUnowned(t, path)
-		e := open(t, path, "db-a")
-		before := objects(t, e)
-		require.Contains(t, before, ownerMarkerName)
-		require.NoError(t, e.ReleaseClaim())
-		after := objects(t, e)
-		assert.NotContains(t, after, ownerMarkerName)
-		assert.Contains(t, after, formatMarkerName)
-		assert.Len(t, after, len(before)-1, "only the owner marker is removed")
-		got, err := e.Get([]byte("k"))
-		require.NoError(t, err)
-		assert.Equal(t, []byte("v"), got)
-	})
 	t.Run("marker naming another owner", func(t *testing.T) {
-		path := t.TempDir()
-		seedUnowned(t, path)
-		e := open(t, path, "db-a")
+		e := open(t, t.TempDir(), "db-a")
 		require.NoError(t, e.store.Put(ownerMarkerName, strings.NewReader("db-b")))
 		require.NoError(t, e.ReleaseClaim())
 		rc, err := e.store.Get(ownerMarkerName)
@@ -130,20 +110,20 @@ func TestEngine_ReleaseClaim(t *testing.T) {
 func TestClaimOwner_ProviderFaults(t *testing.T) {
 	t.Run("marker read fails on a present marker", func(t *testing.T) {
 		e, fs := newFaultEngine(t)
-		require.NoError(t, e.claimOwner("db-a"))
+		require.NoError(t, e.claimOwner("db-a", nil))
 		fs.getFails[ownerMarkerName] = true
-		assert.ErrorIs(t, e.claimOwner("db-b"), errProvider)
+		assert.ErrorIs(t, e.claimOwner("db-b", nil), errProvider)
 	})
 	t.Run("marker read and exists probe both fail", func(t *testing.T) {
 		e, fs := newFaultEngine(t)
 		fs.getFails[ownerMarkerName] = true
 		fs.existsFails = true
-		assert.ErrorIs(t, e.claimOwner("db-a"), errProvider)
+		assert.ErrorIs(t, e.claimOwner("db-a", nil), errProvider)
 	})
 	t.Run("plain error on an absent marker claims", func(t *testing.T) {
 		e, fs := newFaultEngine(t)
 		fs.getFails[ownerMarkerName] = true
-		require.NoError(t, e.claimOwner("db-a"), "the probe finds no marker, so the namespace is unowned")
+		require.NoError(t, e.claimOwner("db-a", nil), "the probe finds no marker, so the namespace is unowned")
 		fs.getFails[ownerMarkerName] = false
 		owned, err := ownerMarkerNames(fs, "db-a")
 		require.NoError(t, err)
@@ -151,16 +131,16 @@ func TestClaimOwner_ProviderFaults(t *testing.T) {
 	})
 	t.Run("marker body unreadable", func(t *testing.T) {
 		e, fs := newFaultEngine(t)
-		require.NoError(t, e.claimOwner("db-a"))
+		require.NoError(t, e.claimOwner("db-a", nil))
 		fs.readFails[ownerMarkerName] = true
-		assert.ErrorIs(t, e.claimOwner("db-a"), errProvider)
+		assert.ErrorIs(t, e.claimOwner("db-a", nil), errProvider)
 	})
 	t.Run("claim is idempotent", func(t *testing.T) {
 		e, _ := newFaultEngine(t)
-		require.NoError(t, e.claimOwner("db-a"))
-		require.NoError(t, e.claimOwner("db-a"))
+		require.NoError(t, e.claimOwner("db-a", nil))
+		require.NoError(t, e.claimOwner("db-a", nil))
 		var owned *NamespaceOwnedError
-		assert.True(t, errors.As(e.claimOwner("db-b"), &owned))
+		assert.True(t, errors.As(e.claimOwner("db-b", nil), &owned))
 	})
 }
 
@@ -259,7 +239,7 @@ func TestNew_JournalRecoveryFailureReleasesClaim(t *testing.T) {
 		require.NoError(t, err, "another owner is refused a namespace no database holds")
 		require.NoError(t, e.Close())
 	})
-	t.Run("pre-existing data", func(t *testing.T) {
+	t.Run("pre-existing data is refused before the journal is read", func(t *testing.T) {
 		provider, raw, journalGetFails, _, _ := claimUndoProvider(t)
 		settings := map[string]string{"bucket": "used"}
 		unowned, err := New(provider, settings)
@@ -269,8 +249,9 @@ func TestNew_JournalRecoveryFailureReleasesClaim(t *testing.T) {
 		before := bucketNames(t, raw("used"))
 		journalGetFails.Store(true)
 		_, err = New(provider, settings, WithOwner("db-a"))
-		require.ErrorIs(t, err, errProvider)
-		assert.ElementsMatch(t, before, bucketNames(t, raw("used")), "the failed open must remove only the owner marker it wrote")
+		var refused *UnownedNamespaceError
+		require.ErrorAs(t, err, &refused)
+		assert.ElementsMatch(t, before, bucketNames(t, raw("used")), "the refused open writes nothing")
 		assert.NotContains(t, bucketNames(t, raw("used")), ownerMarkerName)
 	})
 }
@@ -307,7 +288,7 @@ func TestNew_OwnerMarkerPutCommittedThenFailed(t *testing.T) {
 		require.NoError(t, err, "another owner is refused a namespace no database holds")
 		require.NoError(t, e.Close())
 	})
-	t.Run("pre-existing unowned data", func(t *testing.T) {
+	t.Run("pre-existing unowned data is refused before any put", func(t *testing.T) {
 		provider, raw, _, _, putFails := claimUndoProvider(t)
 		settings := map[string]string{"bucket": "used"}
 		unowned, err := New(provider, settings)
@@ -317,9 +298,10 @@ func TestNew_OwnerMarkerPutCommittedThenFailed(t *testing.T) {
 		before := bucketNames(t, raw("used"))
 		putFails.Store(true)
 		_, err = New(provider, settings, WithOwner("db-a"))
-		require.ErrorIs(t, err, errProvider)
+		var refused *UnownedNamespaceError
+		require.ErrorAs(t, err, &refused)
 		after := bucketNames(t, raw("used"))
-		assert.ElementsMatch(t, before, after, "only the owner marker the failed open wrote is removed")
+		assert.ElementsMatch(t, before, after, "the refused open writes nothing")
 		assert.NotContains(t, after, ownerMarkerName)
 	})
 	t.Run("undo fails too", func(t *testing.T) {
@@ -369,7 +351,7 @@ func ownerMarkerEngine(t *testing.T, owner, marker string, faults ownerMarkerFau
 	return &Engine{store: faults, journal: newReclaimStore(t), provider: "memory", owner: owner}
 }
 
-func TestEngine_ReleaseOwnerMarker(t *testing.T) {
+func TestOwnerMarkerRelease(t *testing.T) {
 	open := func(t *testing.T, path string) *Engine {
 		t.Helper()
 		e, err := New("local", map[string]string{"path": path}, WithOwner("db-a"))
@@ -382,19 +364,16 @@ func TestEngine_ReleaseOwnerMarker(t *testing.T) {
 		require.NoError(t, e.Set([]byte("k"), []byte("v")))
 		before := bucketNames(t, e.store)
 		require.Contains(t, before, ownerMarkerName)
-		require.NoError(t, e.ReleaseOwnerMarker())
+		require.NoError(t, releaseOwnerMarker(e.store, "db-a"))
 		after := bucketNames(t, e.store)
 		assert.NotContains(t, after, ownerMarkerName)
 		assert.Contains(t, after, formatMarkerName)
 		assert.Len(t, after, len(before)-1, "only the owner marker is removed")
-		got, err := e.Get([]byte("k"))
-		require.NoError(t, err)
-		assert.Equal(t, []byte("v"), got)
 	})
 	t.Run("marker naming another owner", func(t *testing.T) {
 		e := open(t, t.TempDir())
 		require.NoError(t, e.store.Put(ownerMarkerName, strings.NewReader("db-b")))
-		require.NoError(t, e.ReleaseOwnerMarker())
+		require.NoError(t, releaseOwnerMarker(e.store, "db-a"))
 		rc, err := e.store.Get(ownerMarkerName)
 		require.NoError(t, err)
 		found, err := io.ReadAll(rc)
@@ -404,39 +383,121 @@ func TestEngine_ReleaseOwnerMarker(t *testing.T) {
 	})
 	t.Run("marker already gone", func(t *testing.T) {
 		e := open(t, t.TempDir())
-		require.NoError(t, e.ReleaseOwnerMarker())
-		require.NoError(t, e.ReleaseOwnerMarker())
-	})
-	t.Run("closed engine", func(t *testing.T) {
-		e := open(t, t.TempDir())
-		require.NoError(t, e.Close())
-		assert.Error(t, e.ReleaseOwnerMarker())
+		require.NoError(t, releaseOwnerMarker(e.store, "db-a"))
+		require.NoError(t, releaseOwnerMarker(e.store, "db-a"))
 	})
 	t.Run("get fault", func(t *testing.T) {
 		e := ownerMarkerEngine(t, "db-a", "db-a", ownerMarkerFaultStore{getFails: true})
-		assert.ErrorIs(t, e.ReleaseOwnerMarker(), errProvider)
+		assert.ErrorIs(t, releaseOwnerMarker(e.store, "db-a"), errProvider)
 	})
 	t.Run("delete fault", func(t *testing.T) {
 		e := ownerMarkerEngine(t, "db-a", "db-a", ownerMarkerFaultStore{deleteFails: true})
-		assert.ErrorIs(t, e.ReleaseOwnerMarker(), errProvider)
+		assert.ErrorIs(t, releaseOwnerMarker(e.store, "db-a"), errProvider)
 	})
 }
 
-func TestEngine_FreshlyClaimed(t *testing.T) {
-	fresh, err := New("local", map[string]string{"path": t.TempDir()}, WithOwner("db-a"))
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = fresh.Close() })
-	assert.True(t, fresh.FreshlyClaimed(), "an empty namespace is claimed fresh")
+// fileTree reads every file under the given roots, by path, into a map of
+// their contents; a root that does not exist adds nothing.
+func fileTree(t *testing.T, roots ...string) map[string]string {
+	t.Helper()
+	tree := map[string]string{}
+	for _, rootDir := range roots {
+		root, err := os.OpenRoot(rootDir)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		require.NoError(t, err)
+		err = fs.WalkDir(root.FS(), ".", func(rel string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() {
+				return nil
+			}
+			body, err := root.ReadFile(rel)
+			if err != nil {
+				return err
+			}
+			tree[filepath.Join(rootDir, rel)] = string(body)
+			return nil
+		})
+		require.NoError(t, root.Close())
+		require.NoError(t, err)
+	}
+	return tree
+}
 
-	path := t.TempDir()
-	unowned, err := New("local", map[string]string{"path": path})
-	require.NoError(t, err)
-	require.NoError(t, unowned.Set([]byte("k"), []byte("v")))
-	require.NoError(t, unowned.Close())
-	held, err := New("local", map[string]string{"path": path}, WithOwner("db-a"))
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = held.Close() })
-	assert.False(t, held.FreshlyClaimed(), "a namespace holding data is not claimed fresh")
+func TestNew_OwnedOpenOfUnownedNonEmptyNamespaceRefused(t *testing.T) {
+	// tree is every file of the namespace and of its journal tree, by content.
+	tree := func(t *testing.T, root string) map[string]string {
+		t.Helper()
+		return fileTree(t, root, root+journalTreeSuffix)
+	}
+	ownerMarker := func(root string) string { return filepath.Join(root, ownerMarkerName) }
+
+	t.Run("empty namespace opens and is claimed", func(t *testing.T) {
+		root := filepath.Join(t.TempDir(), "objects")
+		e, err := New("local", map[string]string{"path": root}, WithOwner("db-a"))
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = e.Close() })
+		assert.True(t, e.claimed, "an empty namespace is claimed")
+		assert.Equal(t, "db-a", tree(t, root)[ownerMarker(root)], "the open wrote its owner marker")
+	})
+
+	t.Run("format marker only opens and is claimed", func(t *testing.T) {
+		root := filepath.Join(t.TempDir(), "objects")
+		unowned, err := New("local", map[string]string{"path": root})
+		require.NoError(t, err)
+		require.NoError(t, unowned.Close())
+		seeded := tree(t, root)
+		require.Equal(t, formatVersion, seeded[filepath.Join(root, formatMarkerName)])
+		require.NotContains(t, seeded, ownerMarker(root), "an unowned open writes no owner marker")
+
+		e, err := New("local", map[string]string{"path": root}, WithOwner("db-a"))
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = e.Close() })
+		assert.True(t, e.claimed, "a namespace holding only the format marker is empty")
+		assert.Equal(t, "db-a", tree(t, root)[ownerMarker(root)])
+	})
+
+	t.Run("unowned data refused", func(t *testing.T) {
+		root := filepath.Join(t.TempDir(), "objects")
+		unowned, err := New("local", map[string]string{"path": root})
+		require.NoError(t, err)
+		require.NoError(t, unowned.Set([]byte("k"), []byte("v")))
+		require.NoError(t, unowned.Close())
+		before := tree(t, root)
+		require.NotContains(t, before, ownerMarker(root))
+
+		e, err := New("local", map[string]string{"path": root}, WithOwner("db-a"))
+		require.Error(t, err)
+		assert.Nil(t, e)
+		var refused *UnownedNamespaceError
+		require.ErrorAs(t, err, &refused)
+		assert.Equal(t, "local", refused.Provider)
+		assert.Equal(t, 1, refused.Objects, "the record, not the format marker")
+
+		assert.Equal(t, before, tree(t, root), "the refused open writes and deletes nothing")
+
+		// The data is still readable by the unowned open that wrote it.
+		again, err := New("local", map[string]string{"path": root})
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = again.Close() })
+		got, err := again.Get([]byte("k"))
+		require.NoError(t, err)
+		assert.Equal(t, []byte("v"), got)
+	})
+
+	t.Run("data without a format marker refused", func(t *testing.T) {
+		root := filepath.Join(t.TempDir(), "objects")
+		require.NoError(t, os.MkdirAll(root, 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(root, "foreign-object"), []byte("x"), 0o600))
+		before := tree(t, root)
+
+		_, err := New("local", map[string]string{"path": root}, WithOwner("db-a"))
+		require.Error(t, err)
+		assert.Equal(t, before, tree(t, root), "the refused open writes and deletes nothing")
+	})
 }
 
 func TestAcceptReclaimedRemains_Rules(t *testing.T) {
@@ -480,7 +541,7 @@ func TestOwnerErrors_Markers(t *testing.T) {
 	assert.True(t, owned.NamespaceOwnedByAnother())
 
 	cause, undoCause := errors.New("open cause"), errors.New("undo cause")
-	undo := &ClaimUndoError{Provider: "memory", Err: cause, Undo: undoCause, Fresh: true}
+	undo := &ClaimUndoError{Provider: "memory", Err: cause, Undo: undoCause}
 	msg := undo.Error()
 	assert.Contains(t, msg, `"memory"`)
 	assert.Contains(t, msg, "open cause")
@@ -488,6 +549,7 @@ func TestOwnerErrors_Markers(t *testing.T) {
 	assert.ErrorIs(t, undo, cause)
 	assert.ErrorIs(t, undo, undoCause)
 	assert.True(t, undo.NamespaceClaimUndoFailed())
-	assert.True(t, undo.NamespaceClaimFresh())
-	assert.False(t, (&ClaimUndoError{Provider: "memory", Err: cause, Undo: undoCause}).NamespaceClaimFresh())
+
+	unownedErr := &UnownedNamespaceError{Provider: "memory", Objects: 2}
+	assert.Equal(t, `objstore: "memory" namespace holds 2 object(s) and no owner marker: an owned open does not adopt data no owner recorded`, unownedErr.Error())
 }
