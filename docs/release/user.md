@@ -85,13 +85,31 @@ the pin; `make check-tool-versions` fails when ci.yml or the Makefile carries
 a second one. To hold a module below its latest release, put the reason in a `//`
 comment on its `require` line, or on the comment line directly above it.
 
+## Changelog entries
+
+A pull request does not edit `CHANGELOG.md`. It adds one fragment,
+`changelog.d/<number>-<slug>.md`, named after its issue or pull request
+number: the first line is `<Section>:`, one of `Added`, `Changed`,
+`Deprecated`, `Removed`, `Fixed` or `Security`, and the entry follows as
+Markdown list items. A pull request with no user-visible change adds none.
+[changelog.d/README.md](../../changelog.d/README.md) carries the rule and an
+example. Two pull requests never touch the same line, so their notes never
+conflict.
+
+`make check-changelog-fragments BASE=<base ref>` fails on a malformed
+fragment and on a change that adds a line to the `[Unreleased]` section;
+`make lint-gates` runs it without `BASE`.
+
 ## Cutting a release
 
-1. **Prepare it as a change.** In one commit, set `VERSION` to the new version
-   without the `v` (for example `0.22.0-alpha`), and move the `[Unreleased]`
-   notes in `CHANGELOG.md` into a `## [0.22.0-alpha] - YYYY-MM-DD` section.
-   Pre-1.0, breaking changes bump MINOR. Land the commit on `main` through
-   review; it must be signed.
+1. **Prepare it as a change.** On a branch from `main`, run `make
+   changelog-assemble VERSION=0.22.0-alpha`. It moves every `changelog.d`
+   fragment, and any entry still under `[Unreleased]`, into a new
+   `## [0.22.0-alpha] - <UTC date>` section grouped by Section, writes
+   `VERSION` without the `v`, deletes the fragments, and runs
+   `check-version-reconciled`. Commit the result as one commit. Pre-1.0,
+   breaking changes bump MINOR. Land the commit on `main` through review; it
+   must be signed.
 2. **Once CI is green on that commit, run `make release-alpha
    VERSION=v0.22.0-alpha`** from a clone whose `HEAD` is exactly that commit.
    It creates the three signed tags and pushes them together in one atomic
@@ -116,7 +134,7 @@ re-running the command is the whole recovery. The most common refusals:
 | `not in lockstep` | a published tag set is already skewed; repair that first |
 | `does not resolve standalone` | a nested module's `go.mod` or `go.sum` does not match its sources; run `GOWORK=off go mod tidy` in it. CI's `make check-mod-tidy` should have caught this first |
 | `carries no SSH signature` | the `VERSION` commit on `main` is unsigned |
-| `VERSION on HEAD names X, not Y` | the VERSION/CHANGELOG bump is not merged; merge it, then release |
+| `VERSION on HEAD names X, not Y` | the VERSION/CHANGELOG bump is not merged; make it with `make changelog-assemble`, merge it, then release |
 | `is not what ... main holds` | the commit being released is not exactly the remote's `main` |
 | `releases are cut from main` | the checkout is not on the `main` branch |
 | `working tree not clean` | the checkout has uncommitted or untracked changes |

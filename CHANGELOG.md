@@ -10,6 +10,7 @@ that do not move the API. What holds from the first release candidate on is
 set out in [docs/release/compatibility.md](docs/release/compatibility.md).
 Releases before `0.2.0-alpha` predate this file and
 are not reconstructed here — their history is in the git log.
+New entries go in [changelog.d/](changelog.d/README.md), one fragment per pull request, not here.
 
 ## [Unreleased]
 

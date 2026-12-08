@@ -1712,7 +1712,8 @@ LINT_GATES := test-require-tool check-bundled-gosec test-bundled-gosec \
 	check-lean-standalone \
 	test-nightly-signal test-coverratchet test-coverage-merge-subprocess \
 	check-publication-bound test-publication-bound test-public-releasable \
-	check-changelog-fragments test-changelog-fragments gui-coverage-counts test-gui-coverage-counts \
+	check-changelog-fragments test-changelog-fragments test-changelog-assemble \
+	gui-coverage-counts test-gui-coverage-counts \
 	test-touched-features test-touched-packages \
 	check-iface-sweep-findings test-iface-sweep-findings check-artifact-paths \
 	test-artifact-paths check-generated check-mod-tidy test-mod-tidy test-vet-modules \
@@ -2034,6 +2035,21 @@ check-changelog-fragments:
 .PHONY: test-changelog-fragments
 test-changelog-fragments:
 	@./scripts/check-changelog-fragments_test.sh
+
+# The release cut (docs/release/user.md, "Cutting a release" step 1): moves the
+# changelog.d fragments and the [Unreleased] entries into a new
+# `## [VERSION] - <UTC date>` section, writes VERSION, deletes the fragments
+# and runs check-version-reconciled. Commit the result as the bump that
+# release-alpha tags; this target never commits, tags or pushes.
+.PHONY: changelog-assemble
+changelog-assemble: override export CL_VERSION := $(value VERSION)
+changelog-assemble:
+	@test -n "$$CL_VERSION" || { echo 'ERROR: state the version explicitly: make changelog-assemble VERSION=X.Y.Z-alpha'; exit 1; }
+	@./scripts/changelog-assemble.sh . "$$CL_VERSION"
+
+.PHONY: test-changelog-assemble
+test-changelog-assemble:
+	@./scripts/changelog-assemble_test.sh
 
 # The UI coverage matrix's row counts, computed from its Operations table; the
 # matrix stores none, and a stored `Rows: <n>` line fails this target.
@@ -2729,6 +2745,9 @@ help:
 	@echo "  fmt                    Check gofmt formatting"
 	@echo ""
 	@echo "Release (see the release-alpha comment block for the full contract):"
+	@echo "  changelog-assemble VERSION=X.Y.Z-alpha   Move changelog.d/ and [Unreleased]"
+	@echo "                         into a new release section and write VERSION; commit"
+	@echo "                         that bump on main before release-alpha"
 	@echo "  release-alpha VERSION=vX.Y.Z-alpha   Cut and publish a signed release"
 	@echo "                         Fetches tags from the release remote first (adds"
 	@echo "                         refs, prunes nothing), then cuts signed tags for"
@@ -2819,7 +2838,7 @@ release-alpha: check-public-releasable check-tag-lockstep
 # The working tree must be clean before anything with a side effect.
 	@test -z "$$(git status --porcelain)" || { echo 'ERROR: working tree not clean'; exit 1; }
 	@HEAD_VERSION=$$(git show HEAD:VERSION 2>/dev/null | tr -d '[:space:]'); \
-	test "$$HEAD_VERSION" = "$${REL_VERSION#v}" || { echo "ERROR: VERSION on HEAD names $${HEAD_VERSION:-nothing}, not $${REL_VERSION#v}; merge the VERSION/CHANGELOG bump first. VERSION is authoritative: this recipe tags the commit that names the release and never writes VERSION itself"; exit 1; }
+	test "$$HEAD_VERSION" = "$${REL_VERSION#v}" || { echo "ERROR: VERSION on HEAD names $${HEAD_VERSION:-nothing}, not $${REL_VERSION#v}; merge the VERSION/CHANGELOG bump first (make changelog-assemble VERSION=$${REL_VERSION#v} writes it). VERSION is authoritative: this recipe tags the commit that names the release and never writes VERSION itself"; exit 1; }
 	@test "$$(git cat-file commit HEAD | grep -c '^gpgsig')" -eq 1 || { echo 'ERROR: HEAD names this release but carries no SSH signature. main enforces signed commits, so an unsigned HEAD means this clone is not what main holds'; exit 1; }
 	@test -n "$$REL_REPO" || { echo 'ERROR: REPO_NAME is empty - set it to the literal repo name, never the checkout directory name'; exit 1; }
 	@printf '%s' "$$REL_REPO" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._-]*$$' || { echo "ERROR: REPO_NAME is not a plain repo name: $$REL_REPO"; exit 1; }
