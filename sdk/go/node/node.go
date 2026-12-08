@@ -382,14 +382,6 @@ func mergeSeamOptions(n nodeOptions, serverOpts []server.ServerOption) []server.
 	return append(merged, serverOpts...)
 }
 
-// openNodeBackupDestination opens the configuration's backup.destination,
-// when set, as the node's backup sink: the go-objstore provider is opened
-// through lifecycle.OpenBackupDestination, so an embedder chooses S3, Azure,
-// GCS or a local directory from configuration without importing go-objstore.
-// It returns the opened store for the node to close, or nil when the
-// configuration names no destination. A destination beside WithBackupSink or
-// any server.WithBackupSink option in serverOpts (nil included) is
-// BackupDestinationConflictError, returned before anything is opened.
 // checkNodeObjstoreConfig refuses an objstore section the node would fail to
 // open, with the open's typed refusal under a *config.ValidationError naming
 // the key (lifecycle.CheckObjstoreConfig), before the node opens or writes
@@ -409,6 +401,14 @@ func checkNodeObjstoreConfig(cfg *qrdbconfig.Config, standalone bool) error {
 	return nil
 }
 
+// openNodeBackupDestination opens the configuration's backup.destination,
+// when set, as the node's backup sink: the go-objstore provider is opened
+// through lifecycle.OpenBackupDestination, so an embedder chooses S3, Azure,
+// GCS or a local directory from configuration without importing go-objstore.
+// It returns the opened store for the node to close, or nil when the
+// configuration names no destination. A destination beside WithBackupSink or
+// any server.WithBackupSink option in serverOpts (nil included) is
+// BackupDestinationConflictError, returned before anything is opened.
 func openNodeBackupDestination(cfg *qrdbconfig.Config, nOpts *nodeOptions, serverOpts []server.ServerOption) (io.Closer, error) {
 	if cfg.Backup.Destination == nil {
 		return nil, nil

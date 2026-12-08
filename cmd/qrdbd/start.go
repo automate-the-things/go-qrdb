@@ -1312,41 +1312,6 @@ func recordSecureMemoryWipe(err *error) {
 	}
 }
 
-// runStart executes the start command logic: load or generate TLS, build
-// config, create the host, start the shard, build service layer, create
-// the multi-protocol server, and block until a termination signal is
-// received.
-//
-// It is the ONE subcommand that installs the process-wide locked-memory
-// budget (setSecureAllocator) and sweeps it on the way out (wipeSecureMemory):
-// `start` is the only qrdbd invocation that allocates protected memory —
-// cluster DEKs, credentials, PINs — so `status`/`peers`/
-// `version` are not made to satisfy an mlock budget they never use
-// (go-qrdb#114 review). Both run first/last respectively: the budget install
-// is the first statement in this function, before anything else can
-// allocate, and its defer is registered first so it is the LAST to run,
-// after every other cleanup in this function has released whatever
-// protected memory it held. The budget itself comes from
-// resolveSecureMemoryBudget: the configured figure when one is set, and
-// otherwise one derived from the host's RLIMIT_MEMLOCK; the chosen figure and
-// its source are logged once it is installed.
-//
-// ErrAllocatorInstalled from setSecureAllocator is NOT unconditionally
-// treated as a failure: it means a budget already exists — installed by an
-// earlier call in this same process, or by a library's lazy default — and
-// refusing to start over that would make qrdbd unable to run a second time in
-// a process that already has one for an unrelated, entirely benign reason.
-// But it is only benign when the ALREADY-installed allocator's own limit
-// equals what --secure-memory-budget-mib configured; otherwise the operator's
-// configured figure was silently discarded in favor of whatever installed it
-// first (typically the RLIMIT-sized lazy default), which is exactly the
-// silent-budget-loss go-qrdb#114's review flagged (round 3) — so a mismatch
-// is fatal precisely because a MATCH is what makes the non-fatal case safe.
-// standaloneNodeBackend returns the backend of a standalone node's store:
-// storage.backend alone selects it (empty = pebble); a databases[] entry's
-// backend records that database only and never picks the store. A standalone
-// node has no raft, so storage.backend "raft" and every databases[] entry
-// naming raft are refused with a *StandaloneRaftBackendError.
 // checkObjstoreSections refuses, at configuration load, an objstore section
 // the node would fail to open, with the typed refusal the open gives, as a
 // *config.ValidationError naming the key (lifecycle.CheckObjstoreConfig).
@@ -1380,6 +1345,11 @@ func checkObjstoreSections(f *startFlags) error {
 	return nil
 }
 
+// standaloneNodeBackend returns the backend of a standalone node's store:
+// storage.backend alone selects it (empty = pebble); a databases[] entry's
+// backend records that database only and never picks the store. A standalone
+// node has no raft, so storage.backend "raft" and every databases[] entry
+// naming raft are refused with a *StandaloneRaftBackendError.
 func standaloneNodeBackend(f *startFlags) (database.BackendType, error) {
 	backend := database.BackendPebble
 	if f.storageConfig.Backend != "" {
@@ -1396,6 +1366,36 @@ func standaloneNodeBackend(f *startFlags) (database.BackendType, error) {
 	return backend, nil
 }
 
+// runStart executes the start command logic: load or generate TLS, build
+// config, create the host, start the shard, build service layer, create
+// the multi-protocol server, and block until a termination signal is
+// received.
+//
+// It is the ONE subcommand that installs the process-wide locked-memory
+// budget (setSecureAllocator) and sweeps it on the way out (wipeSecureMemory):
+// `start` is the only qrdbd invocation that allocates protected memory —
+// cluster DEKs, credentials, PINs — so `status`/`peers`/
+// `version` are not made to satisfy an mlock budget they never use
+// (go-qrdb#114 review). Both run first/last respectively: the budget install
+// is the first statement in this function, before anything else can
+// allocate, and its defer is registered first so it is the LAST to run,
+// after every other cleanup in this function has released whatever
+// protected memory it held. The budget itself comes from
+// resolveSecureMemoryBudget: the configured figure when one is set, and
+// otherwise one derived from the host's RLIMIT_MEMLOCK; the chosen figure and
+// its source are logged once it is installed.
+//
+// ErrAllocatorInstalled from setSecureAllocator is NOT unconditionally
+// treated as a failure: it means a budget already exists — installed by an
+// earlier call in this same process, or by a library's lazy default — and
+// refusing to start over that would make qrdbd unable to run a second time in
+// a process that already has one for an unrelated, entirely benign reason.
+// But it is only benign when the ALREADY-installed allocator's own limit
+// equals what --secure-memory-budget-mib configured; otherwise the operator's
+// configured figure was silently discarded in favor of whatever installed it
+// first (typically the RLIMIT-sized lazy default), which is exactly the
+// silent-budget-loss go-qrdb#114's review flagged (round 3) — so a mismatch
+// is fatal precisely because a MATCH is what makes the non-fatal case safe.
 func runStart(f *startFlags) (err error) {
 	// Discovery/peer flag validation runs FIRST, before anything with a
 	// side effect -- the secure memory budget, TLS/bootstrap servers, and
