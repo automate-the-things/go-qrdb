@@ -129,6 +129,13 @@ type TenantInfo struct {
 	// before the field existed decodes with it empty and fails closed.
 	Status Status `json:"status,omitempty"`
 
+	// RegistrationMode is the tenant's own account registration mode,
+	// invite_only or open; empty means the tenant inherits the node
+	// default (auth.registration_mode). EffectiveRegistrationMode resolves
+	// the mode that governs Register. A record written before the field
+	// existed decodes with it empty and inherits.
+	RegistrationMode RegistrationMode `json:"registration_mode,omitempty"`
+
 	// Refusal is set, by ListTenants only, on a tenant this node will not
 	// serve: its volume pool or catalog Assignment does not resolve on this
 	// node (e.g. the pool failed to open, or the Assignment is missing or
@@ -248,6 +255,13 @@ type TenantPatch struct {
 	// with *InvalidStatusError, a move the table does not allow with
 	// *StatusTransitionError.
 	Status *Status
+
+	// RegistrationMode, when non-empty, sets the tenant's account
+	// registration mode: invite_only or open stores that value, inherit
+	// clears it so the tenant follows the node default. Any other value is
+	// ErrInvalidRegistrationMode; open on the system tenant is
+	// ErrSystemTenantRegistrationOpen.
+	RegistrationMode RegistrationMode
 }
 
 // TenantServicer defines the interface for tenant lifecycle management
@@ -1391,6 +1405,9 @@ func (s *TenantService) UpdateTenant(ctx context.Context, tenantID string, patch
 	}
 
 	if err := validateDescriptive(patch); err != nil {
+		return nil, err
+	}
+	if err := validateRegistrationMode(tenantID, patch.RegistrationMode); err != nil {
 		return nil, err
 	}
 
