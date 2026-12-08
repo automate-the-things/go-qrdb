@@ -122,3 +122,42 @@ test("secondary index round-trips create -> query -> drop against the live backe
   });
   await expect(page.locator("table").getByText(INDEX, { exact: true })).toHaveCount(0);
 });
+
+test("a case-insensitive index created in the Indexes view matches values regardless of case", async ({
+  page,
+}) => {
+  const ciIndex = "idx-email-ci";
+  await openWorkspace(page);
+  await openTab(page, "Indexes", "Indexes");
+
+  // --- Create the index with the Case-insensitive option. ----------------
+  await page.getByRole("button", { name: "Create index", exact: true }).first().click();
+  const sheet = page.getByTestId("create-index-sheet");
+  await expect(sheet).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await sheet.getByLabel("Index name").fill(ciIndex);
+  await sheet.getByLabel("Field name").fill("email");
+  const caseInsensitive = sheet.getByTestId("index-create-case-insensitive");
+  await caseInsensitive.click();
+  await expect(caseInsensitive).toHaveAttribute("aria-checked", "true");
+  await sheet.getByRole("button", { name: "Create", exact: true }).click();
+  await expect(
+    page.getByText(`Index "${ciIndex}" created; lookups on it ignore case.`),
+  ).toBeVisible({ timeout: LOAD_TIMEOUT });
+
+  // --- Write mixed-case values. -------------------------------------------
+  await openTab(page, "Data", "Keys");
+  await createEntry(page, "users/ada", '{"email": "Ada@Example.COM"}');
+  await createEntry(page, "users/bob", '{"email": "bob@example.com"}');
+
+  // --- A lower-case query finds the mixed-case value. ---------------------
+  await openTab(page, "Indexes", "Indexes");
+  await page.locator("table").getByText(ciIndex, { exact: true }).click();
+  await expect(page.getByTestId("index-sheet")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await page.keyboard.press("Escape");
+  const queryPanel = page.getByTestId("index-query");
+  await queryPanel.locator("input[placeholder='exact value']").fill("ada@example.com");
+  await queryPanel.getByRole("button", { name: "Query", exact: true }).click();
+  const matches = page.getByRole("table", { name: "Matching keys" });
+  await expect(matches.getByRole("cell", { name: "users/ada" })).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(matches.getByRole("cell", { name: "users/bob" })).toHaveCount(0);
+});
