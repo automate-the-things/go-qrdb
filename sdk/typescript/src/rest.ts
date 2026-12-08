@@ -205,6 +205,7 @@ import type {
     ListNamespacesRequest,
     ListNamespacesResponse,
     ListPermissionsResponse,
+    PermissionInfo,
     ListRolesRequest,
     ListRolesResponse,
     ListUsersRequest,
@@ -2392,6 +2393,13 @@ export class RestClient implements Client {
                 return this.fetchJSON<ListPermissionsResponse>('/permissions',
                 );
             },
+            listOwnPermissions: async (): Promise<PermissionInfo[]> => {
+                this.ensureConnected();
+                const resp = await this.fetchJSON<{ permissions?: PermissionInfo[] | null }>(
+                    '/permissions/own',
+                );
+                return resp.permissions ?? [];
+            },
         };
     }
 
@@ -2536,14 +2544,13 @@ export class RestClient implements Client {
             },
             unseal: async (name: string, secret: string): Promise<void> => {
                 this.ensureConnected();
-                // The passphrase goes only over https and never follows a
+                // The server takes `secret` as a JSON string, the passphrase as
+                // typed (not base64, unlike /v1/barrier/unseal); 204 No Content.
+                // A passphrase goes only over https and never follows a
                 // redirect, as the node and tenant unseal.
                 await this.fetchSecretVoid(`/v1/databases/${encodeURIComponent(name)}/unseal`,
-                    {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ secret }),
-                    },
+                    { method: 'POST', ...jsonBody({ secret }) },
+                    secret !== '',
                 );
             },
             updateSQL: async (name: string, sql?: DatabaseSQLConfig): Promise<DatabaseInfo> => {
