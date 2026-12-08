@@ -73,6 +73,11 @@ func decodeHolderSOPINArgs(tool string, req mcp.CallToolRequest, v any, soPIN *t
 	if err := decodeHolderArgs(tool, req, v); err != nil {
 		return err
 	}
+	// The struct decode above may have filled *soPIN from "so_pin"
+	// (Secret.UnmarshalJSON allocates a buffer); pinArg is the one reader
+	// of both PIN forms, so that buffer is wiped before it is replaced.
+	wipePIN(*soPIN)
+	*soPIN = nil
 	pin, err := pinArg(req, "so_pin")
 	if err != nil {
 		return &ToolError{Tool: tool, Err: err}
@@ -287,6 +292,7 @@ func handleRekeyStart(svc service.BarrierServicer) mcpserver.ToolHandlerFunc {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		const tool = "qrdb_barrier_rekey_start"
 		var in transport.RekeyStartRequest
+		defer func() { wipePIN(in.SOPin) }()
 		if err := decodeHolderSOPINArgs(tool, req, &in, &in.SOPin); err != nil {
 			return nil, err
 		}
@@ -304,6 +310,7 @@ func handleOfficerRevoke(svc service.BarrierServicer) mcpserver.ToolHandlerFunc 
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		const tool = "qrdb_barrier_officer_revoke"
 		var in transport.OfficerRevokeRequest
+		defer func() { wipePIN(in.SOPin) }()
 		if err := decodeHolderSOPINArgs(tool, req, &in, &in.SOPin); err != nil {
 			return nil, err
 		}
