@@ -50,46 +50,46 @@ const LOAD_TIMEOUT = 10_000;
 
 async function navigateToTenants(page: Page): Promise<void> {
   await page.goto("/");
-  await expect(
-    page.locator(".breadcrumbs").getByText("Home"),
-  ).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({
+    timeout: LOAD_TIMEOUT,
+  });
   await page.locator("aside").getByText("Tenants").click();
-  await expect(
-    page.locator(".breadcrumbs").getByText("Tenants"),
-  ).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.locator(".breadcrumbs").getByText("Tenants")).toBeVisible({
+    timeout: LOAD_TIMEOUT,
+  });
 }
 
 async function navigateToUsers(page: Page): Promise<void> {
   await page.goto("/");
-  await expect(
-    page.locator(".breadcrumbs").getByText("Home"),
-  ).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({
+    timeout: LOAD_TIMEOUT,
+  });
   await page.locator("aside").getByText("Users").click();
-  await expect(
-    page.locator(".breadcrumbs").getByText("Users"),
-  ).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.locator(".breadcrumbs").getByText("Users")).toBeVisible({
+    timeout: LOAD_TIMEOUT,
+  });
 }
 
 async function navigateToRoles(page: Page): Promise<void> {
   await page.goto("/");
-  await expect(
-    page.locator(".breadcrumbs").getByText("Home"),
-  ).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({
+    timeout: LOAD_TIMEOUT,
+  });
   await page.locator("aside").getByText("Roles").click();
-  await expect(
-    page.locator(".breadcrumbs").getByText("Roles"),
-  ).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.locator(".breadcrumbs").getByText("Roles")).toBeVisible({
+    timeout: LOAD_TIMEOUT,
+  });
 }
 
 async function navigateToCerts(page: Page): Promise<void> {
   await page.goto("/");
-  await expect(
-    page.locator(".breadcrumbs").getByText("Home"),
-  ).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({
+    timeout: LOAD_TIMEOUT,
+  });
   await page.locator("aside").getByText("Certificates").click();
-  await expect(
-    page.locator(".breadcrumbs").getByText("Certificates"),
-  ).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.locator(".breadcrumbs").getByText("Certificates")).toBeVisible({
+    timeout: LOAD_TIMEOUT,
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -104,16 +104,16 @@ async function openAndSubmitCreateTenant(
 ): Promise<void> {
   const main = page.locator("main");
   await main.getByRole("button", { name: "Create Tenant" }).click();
-  await expect(
-    page.locator("h2").filter({ hasText: "Create Tenant" }),
-  ).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.locator("h2").filter({ hasText: "Create Tenant" })).toBeVisible({
+    timeout: LOAD_TIMEOUT,
+  });
 
   await main.locator("#tenant-id").fill(id);
   await main.locator("#tenant-name").fill(name);
   await main.getByTestId("create-tenant-admin-username").fill(`${id}-admin`);
-  await main.getByTestId("create-tenant-admin-csr").fill(
-    "-----BEGIN CERTIFICATE REQUEST-----\nmock-csr\n-----END CERTIFICATE REQUEST-----",
-  );
+  await main
+    .getByTestId("create-tenant-admin-csr")
+    .fill("-----BEGIN CERTIFICATE REQUEST-----\nmock-csr\n-----END CERTIFICATE REQUEST-----");
 
   // Change isolation type if not the default.
   if (isolationType !== "barrier") {
@@ -134,16 +134,10 @@ test.describe("Admin form error regression — Wails mode", () => {
   // Tenant create — 409 conflict
   // -------------------------------------------------------------------------
 
-  test("tenant create 409: error toast shown, form stays open", async ({
-    page,
-  }) => {
+  test("tenant create 409: error toast shown, form stays open", async ({ page }) => {
     await navigateToTenants(page);
 
-    await injectError(
-      page,
-      "TenantBinding.Create",
-      'tenant "default" already exists',
-    );
+    await injectError(page, "TenantBinding.Create", 'tenant "default" already exists');
 
     await openAndSubmitCreateTenant(page, "default", "Default Tenant");
 
@@ -153,9 +147,7 @@ test.describe("Admin form error regression — Wails mode", () => {
     await expect(alert).toContainText("already exists");
 
     // The create form must still be visible (form stays open on error).
-    await expect(
-      page.locator("h2").filter({ hasText: "Create Tenant" }),
-    ).toBeVisible();
+    await expect(page.locator("h2").filter({ hasText: "Create Tenant" })).toBeVisible();
 
     await clearError(page, "TenantBinding.Create");
   });
@@ -172,9 +164,9 @@ test.describe("Admin form error regression — Wails mode", () => {
   }) => {
     // Navigate to the dashboard first so the mock bindings are live.
     await page.goto("/");
-    await expect(
-      page.locator(".breadcrumbs").getByText("Home"),
-    ).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({
+      timeout: LOAD_TIMEOUT,
+    });
 
     // Inject a tenant with isolation_type "prefix" into the live mock state.
     // The deepSnakeToCamel transform on the inbound SDK response converts
@@ -197,9 +189,9 @@ test.describe("Admin form error regression — Wails mode", () => {
     // Navigate to Tenants — this will trigger TenantBinding.List which reads
     // the now-mutated state including the prefix-tenant entry.
     await page.locator("aside").getByText("Tenants").click();
-    await expect(
-      page.locator(".breadcrumbs").getByText("Tenants"),
-    ).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(page.locator(".breadcrumbs").getByText("Tenants")).toBeVisible({
+      timeout: LOAD_TIMEOUT,
+    });
 
     // The pre-seeded tenant must appear in the list.
     const main = page.locator("main");
@@ -207,25 +199,17 @@ test.describe("Admin form error regression — Wails mode", () => {
     await expect(newRow).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     // The Isolation column must render the 'prefix' badge.
-    await expect(
-      newRow.locator(".badge-info").filter({ hasText: "prefix" }),
-    ).toBeVisible();
+    await expect(newRow.locator(".badge-info").filter({ hasText: "prefix" })).toBeVisible();
   });
 
   // -------------------------------------------------------------------------
   // Tenant create — generic failure: error message propagated (not swallowed)
   // -------------------------------------------------------------------------
 
-  test("tenant create generic failure: error toast shows server message", async ({
-    page,
-  }) => {
+  test("tenant create generic failure: error toast shows server message", async ({ page }) => {
     await navigateToTenants(page);
 
-    await injectError(
-      page,
-      "TenantBinding.Create",
-      "internal server error: quota exceeded",
-    );
+    await injectError(page, "TenantBinding.Create", "internal server error: quota exceeded");
 
     await openAndSubmitCreateTenant(page, "over-quota", "Over Quota Corp");
 
@@ -241,9 +225,7 @@ test.describe("Admin form error regression — Wails mode", () => {
   // User create — 409 / duplicate username
   // -------------------------------------------------------------------------
 
-  test("user create 409: error toast shown, form stays open", async ({
-    page,
-  }) => {
+  test("user create 409: error toast shown, form stays open", async ({ page }) => {
     await navigateToUsers(page);
 
     await page.getByTestId("users-create").click();
@@ -251,11 +233,7 @@ test.describe("Admin form error regression — Wails mode", () => {
       timeout: LOAD_TIMEOUT,
     });
 
-    await injectError(
-      page,
-      "UserBinding.Create",
-      "username already exists",
-    );
+    await injectError(page, "UserBinding.Create", "username already exists");
 
     await page.getByPlaceholder("Enter username").fill("duplicate-user");
     await page.getByTestId("user-save").click();
@@ -282,11 +260,7 @@ test.describe("Admin form error regression — Wails mode", () => {
       timeout: LOAD_TIMEOUT,
     });
 
-    await injectError(
-      page,
-      "UserBinding.Create",
-      "invalid username: must be alphanumeric",
-    );
+    await injectError(page, "UserBinding.Create", "invalid username: must be alphanumeric");
 
     await page.getByPlaceholder("Enter username").fill("invalid user!");
     await page.getByTestId("user-save").click();
@@ -302,9 +276,7 @@ test.describe("Admin form error regression — Wails mode", () => {
   // Role create — 409 conflict
   // -------------------------------------------------------------------------
 
-  test("role create 409: error toast shown, form stays open", async ({
-    page,
-  }) => {
+  test("role create 409: error toast shown, form stays open", async ({ page }) => {
     await navigateToRoles(page);
 
     await page.getByRole("button", { name: "Create Role" }).click();
@@ -312,11 +284,7 @@ test.describe("Admin form error regression — Wails mode", () => {
       timeout: LOAD_TIMEOUT,
     });
 
-    await injectError(
-      page,
-      "RoleBinding.Create",
-      "role name conflict: admin already exists",
-    );
+    await injectError(page, "RoleBinding.Create", "role name conflict: admin already exists");
 
     await page.getByPlaceholder("Enter role name").fill("admin");
     await page.getByRole("button", { name: "Create" }).click();
@@ -341,23 +309,14 @@ test.describe("Admin form error regression — Wails mode", () => {
     const main = page.locator("main");
 
     // Open the Issue tab.
-    await main
-      .getByRole("button", { name: "Issue", exact: true })
-      .first()
-      .click();
+    await main.getByRole("button", { name: "Issue", exact: true }).first().click();
 
     const body = main.locator(".card-body");
 
-    await injectError(
-      page,
-      "CertBinding.Issue",
-      "user not found: alice",
-    );
+    await injectError(page, "CertBinding.Issue", "user not found: alice");
 
     await body.getByPlaceholder("e.g. alice").fill("alice");
-    await body
-      .getByRole("button", { name: "Issue", exact: true })
-      .click();
+    await body.getByRole("button", { name: "Issue", exact: true }).click();
 
     const alert = page.locator('[role="alert"]');
     await expect(alert).toBeVisible({ timeout: LOAD_TIMEOUT });
@@ -370,31 +329,25 @@ test.describe("Admin form error regression — Wails mode", () => {
   // Database wizard create failure: inline error alert shown in creating step
   // -------------------------------------------------------------------------
 
-  test("database wizard create failure: inline error shown in creating step", async ({
-    page,
-  }) => {
+  test("database wizard create failure: inline error shown in creating step", async ({ page }) => {
     await page.goto("/");
-    await expect(
-      page.locator(".breadcrumbs").getByText("Home"),
-    ).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({
+      timeout: LOAD_TIMEOUT,
+    });
 
     // Navigate to the new database wizard.
     await page.locator("aside").getByText("New Database").click();
 
-    await expect(
-      page.getByRole("heading", { name: "Database Name & Engine" }),
-    ).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(page.getByRole("heading", { name: "Database Name & Engine" })).toBeVisible({
+      timeout: LOAD_TIMEOUT,
+    });
 
     // Fill database name.
     const nameInput = page.locator("input[placeholder]").first();
     await nameInput.fill("conflict-db");
 
     // Inject an error so the DatabaseBinding.Create call fails.
-    await injectError(
-      page,
-      "DatabaseBinding.Create",
-      "database already exists: conflict-db",
-    );
+    await injectError(page, "DatabaseBinding.Create", "database already exists: conflict-db");
 
     // Advance through all wizard steps to reach the Creating step.
     const main = page.locator("main");
@@ -451,516 +404,497 @@ webTest.describe("Admin form error regression — web mode REST 409", () => {
   // Tenant create — 409 Conflict
   // -------------------------------------------------------------------------
 
-  webTest(
-    "POST /v1/tenants 409: frontend shows non-generic error toast",
-    async ({ page }) => {
-      // Override the mock to return a 409 for this create attempt.
-      await page.route("**/v1/tenants", async (route) => {
-        if (route.request().method() === "POST") {
-          await route.fulfill({
-            status: 409,
-            contentType: "application/json",
-            body: JSON.stringify({ error: "tenant: already exists" }),
-          });
-        } else {
-          await route.fallback();
-        }
-      });
-
-      // Seed the list endpoint so the page loads cleanly.
-      // The Tenants page also reads the deleted-tenants list (#1891).
-      await page.route("**/v1/tenants/deleted/list**", (route) =>
-        route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ tombstones: [] }) }),
-      );
-      await page.route("**/v1/tenants/list", (route) => {
-        void route.fulfill({
-          status: 200,
+  webTest("POST /v1/tenants 409: frontend shows non-generic error toast", async ({ page }) => {
+    // Override the mock to return a 409 for this create attempt.
+    await page.route("**/v1/tenants", async (route) => {
+      if (route.request().method() === "POST") {
+        await route.fulfill({
+          status: 409,
           contentType: "application/json",
-          body: JSON.stringify({ tenants: [], total: 0 }),
+          body: JSON.stringify({ error: "tenant: already exists" }),
         });
-      });
-
-      await page.goto("/");
-      await expect(
-        page.locator(".breadcrumbs").getByText("Home"),
-      ).toBeVisible({ timeout: LOAD_TIMEOUT });
-
-      const tenantsSidebar = page.locator("aside").getByText("Tenants");
-      await expect(tenantsSidebar).toBeVisible({ timeout: LOAD_TIMEOUT });
-
-      await tenantsSidebar.click();
-      await expect(
-        page.locator(".breadcrumbs").getByText("Tenants"),
-      ).toBeVisible({ timeout: LOAD_TIMEOUT });
-
-      const main = page.locator("main");
-      await main.getByRole("button", { name: "Create Tenant" }).click();
-      await main.locator("#tenant-id").fill("default");
-      await main.locator("#tenant-name").fill("Default Tenant");
-      await main.getByTestId("create-tenant-admin-username").fill("default-admin");
-      await main.getByTestId("create-tenant-admin-csr").fill(
-        "-----BEGIN CERTIFICATE REQUEST-----\nmock-csr\n-----END CERTIFICATE REQUEST-----",
-      );
-      await main.getByTestId("create-tenant-submit").click();
-
-      // One or more error toasts must appear. At least one must carry a
-      // meaningful message from the 409 response (not a generic undefined/empty).
-      const alerts = page.locator('[role="alert"]');
-      await expect(alerts.first()).toBeVisible({ timeout: LOAD_TIMEOUT });
-
-      const count = await alerts.count();
-      let foundMeaningful = false;
-      for (let i = 0; i < count; i++) {
-        const text = (await alerts.nth(i).textContent()) ?? "";
-        expect(text).not.toContain("undefined");
-        expect(text).not.toContain("[object Object]");
-        if (
-          text.includes("already exists") ||
-          text.includes("409") ||
-          text.includes("conflict") ||
-          text.includes("tenant") ||
-          text.includes("Failed to create") ||
-          text.includes("transport")
-        ) {
-          foundMeaningful = true;
-        }
+      } else {
+        await route.fallback();
       }
-      expect(foundMeaningful).toBe(true);
-    },
-  );
+    });
+
+    // Seed the list endpoint so the page loads cleanly.
+    // The Tenants page also reads the deleted-tenants list (#1891).
+    await page.route("**/v1/tenants/deleted/list**", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ tombstones: [] }),
+      }),
+    );
+    await page.route("**/v1/tenants/list", (route) => {
+      void route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ tenants: [], total: 0 }),
+      });
+    });
+
+    await page.goto("/");
+    await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({
+      timeout: LOAD_TIMEOUT,
+    });
+
+    const tenantsSidebar = page.locator("aside").getByText("Tenants");
+    await expect(tenantsSidebar).toBeVisible({ timeout: LOAD_TIMEOUT });
+
+    await tenantsSidebar.click();
+    await expect(page.locator(".breadcrumbs").getByText("Tenants")).toBeVisible({
+      timeout: LOAD_TIMEOUT,
+    });
+
+    const main = page.locator("main");
+    await main.getByRole("button", { name: "Create Tenant" }).click();
+    await main.locator("#tenant-id").fill("default");
+    await main.locator("#tenant-name").fill("Default Tenant");
+    await main.getByTestId("create-tenant-admin-username").fill("default-admin");
+    await main
+      .getByTestId("create-tenant-admin-csr")
+      .fill("-----BEGIN CERTIFICATE REQUEST-----\nmock-csr\n-----END CERTIFICATE REQUEST-----");
+    await main.getByTestId("create-tenant-submit").click();
+
+    // One or more error toasts must appear. At least one must carry a
+    // meaningful message from the 409 response (not a generic undefined/empty).
+    const alerts = page.locator('[role="alert"]');
+    await expect(alerts.first()).toBeVisible({ timeout: LOAD_TIMEOUT });
+
+    const count = await alerts.count();
+    let foundMeaningful = false;
+    for (let i = 0; i < count; i++) {
+      const text = (await alerts.nth(i).textContent()) ?? "";
+      expect(text).not.toContain("undefined");
+      expect(text).not.toContain("[object Object]");
+      if (
+        text.includes("already exists") ||
+        text.includes("409") ||
+        text.includes("conflict") ||
+        text.includes("tenant") ||
+        text.includes("Failed to create") ||
+        text.includes("transport")
+      ) {
+        foundMeaningful = true;
+      }
+    }
+    expect(foundMeaningful).toBe(true);
+  });
 
   // -------------------------------------------------------------------------
   // User create — 409 Conflict
   // -------------------------------------------------------------------------
 
-  webTest(
-    "POST /users 409: frontend shows non-generic error toast",
-    async ({ page }) => {
-      await page.route("**/users", async (route) => {
-        if (route.request().method() === "POST") {
-          await route.fulfill({
-            status: 409,
-            contentType: "application/json",
-            body: JSON.stringify({ error: "user: already exists" }),
-          });
-        } else {
-          await route.fallback();
-        }
-      });
-
-      await page.route("**/users/list**", (route) => {
-        void route.fulfill({
-          status: 200,
+  webTest("POST /users 409: frontend shows non-generic error toast", async ({ page }) => {
+    await page.route("**/users", async (route) => {
+      if (route.request().method() === "POST") {
+        await route.fulfill({
+          status: 409,
           contentType: "application/json",
-          body: JSON.stringify({ users: [], total: 0, hasMore: false }),
+          body: JSON.stringify({ error: "user: already exists" }),
         });
-      });
-
-      await page.route("**/roles/list**", (route) => {
-        void route.fulfill({
-          status: 200,
-          contentType: "application/json",
-          body: JSON.stringify({ roles: [] }),
-        });
-      });
-
-      await page.route("**/v1/databases/list", (route) => {
-        void route.fulfill({
-          status: 200,
-          contentType: "application/json",
-          body: JSON.stringify({ databases: [] }),
-        });
-      });
-
-      await page.goto("/");
-      await expect(
-        page.locator(".breadcrumbs").getByText("Home"),
-      ).toBeVisible({ timeout: LOAD_TIMEOUT });
-
-      const usersSidebar = page.locator("aside").getByText("Users");
-      if (!(await usersSidebar.isVisible())) {
-        return;
+      } else {
+        await route.fallback();
       }
+    });
 
-      await usersSidebar.click();
-      await expect(
-        page.locator(".breadcrumbs").getByText("Users"),
-      ).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await page.route("**/users/list**", (route) => {
+      void route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ users: [], total: 0, hasMore: false }),
+      });
+    });
 
-      await page.getByTestId("users-create").click();
+    await page.route("**/roles/list**", (route) => {
+      void route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ roles: [] }),
+      });
+    });
 
-      const usernameInput = page.getByPlaceholder("Enter username");
-      if (!(await usernameInput.isVisible({ timeout: 3_000 }).catch(() => false))) {
-        return;
-      }
+    await page.route("**/v1/databases/list", (route) => {
+      void route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ databases: [] }),
+      });
+    });
 
-      await usernameInput.fill("duplicate");
-      await page.getByTestId("user-save").click();
+    await page.goto("/");
+    await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({
+      timeout: LOAD_TIMEOUT,
+    });
 
-      const alert = page.locator('[role="alert"]');
-      await expect(alert).toBeVisible({ timeout: LOAD_TIMEOUT });
-      const text = await alert.textContent();
-      expect(text).not.toContain("undefined");
-      expect(text).not.toContain("[object Object]");
-      expect(
-        text?.includes("already exists") ||
-          text?.includes("409") ||
-          text?.includes("conflict") ||
-          text?.includes("user") ||
-          text?.includes("Failed to save"),
-      ).toBe(true);
-    },
-  );
+    const usersSidebar = page.locator("aside").getByText("Users");
+    if (!(await usersSidebar.isVisible())) {
+      return;
+    }
+
+    await usersSidebar.click();
+    await expect(page.locator(".breadcrumbs").getByText("Users")).toBeVisible({
+      timeout: LOAD_TIMEOUT,
+    });
+
+    await page.getByTestId("users-create").click();
+
+    const usernameInput = page.getByPlaceholder("Enter username");
+    if (!(await usernameInput.isVisible({ timeout: 3_000 }).catch(() => false))) {
+      return;
+    }
+
+    await usernameInput.fill("duplicate");
+    await page.getByTestId("user-save").click();
+
+    const alert = page.locator('[role="alert"]');
+    await expect(alert).toBeVisible({ timeout: LOAD_TIMEOUT });
+    const text = await alert.textContent();
+    expect(text).not.toContain("undefined");
+    expect(text).not.toContain("[object Object]");
+    expect(
+      text?.includes("already exists") ||
+        text?.includes("409") ||
+        text?.includes("conflict") ||
+        text?.includes("user") ||
+        text?.includes("Failed to save"),
+    ).toBe(true);
+  });
 
   // -------------------------------------------------------------------------
   // User create — 400 Bad Request
   // -------------------------------------------------------------------------
 
-  webTest(
-    "POST /users 400: frontend shows validation error toast",
-    async ({ page }) => {
-      await page.route("**/users", async (route) => {
-        if (route.request().method() === "POST") {
-          await route.fulfill({
-            status: 400,
-            contentType: "application/json",
-            body: JSON.stringify({
-              error: "invalid username: must be alphanumeric",
-            }),
-          });
-        } else {
-          await route.fallback();
-        }
-      });
-
-      await page.route("**/users/list**", (route) => {
-        void route.fulfill({
-          status: 200,
+  webTest("POST /users 400: frontend shows validation error toast", async ({ page }) => {
+    await page.route("**/users", async (route) => {
+      if (route.request().method() === "POST") {
+        await route.fulfill({
+          status: 400,
           contentType: "application/json",
-          body: JSON.stringify({ users: [], total: 0, hasMore: false }),
+          body: JSON.stringify({
+            error: "invalid username: must be alphanumeric",
+          }),
         });
-      });
-
-      await page.route("**/roles/list**", (route) => {
-        void route.fulfill({
-          status: 200,
-          contentType: "application/json",
-          body: JSON.stringify({ roles: [] }),
-        });
-      });
-
-      await page.route("**/v1/databases/list", (route) => {
-        void route.fulfill({
-          status: 200,
-          contentType: "application/json",
-          body: JSON.stringify({ databases: [] }),
-        });
-      });
-
-      await page.goto("/");
-      await expect(
-        page.locator(".breadcrumbs").getByText("Home"),
-      ).toBeVisible({ timeout: LOAD_TIMEOUT });
-
-      const usersSidebar = page.locator("aside").getByText("Users");
-      if (!(await usersSidebar.isVisible())) {
-        return;
+      } else {
+        await route.fallback();
       }
+    });
 
-      await usersSidebar.click();
-      await expect(
-        page.locator(".breadcrumbs").getByText("Users"),
-      ).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await page.route("**/users/list**", (route) => {
+      void route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ users: [], total: 0, hasMore: false }),
+      });
+    });
 
-      await page.getByTestId("users-create").click();
+    await page.route("**/roles/list**", (route) => {
+      void route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ roles: [] }),
+      });
+    });
 
-      const usernameInput = page.getByPlaceholder("Enter username");
-      if (!(await usernameInput.isVisible({ timeout: 3_000 }).catch(() => false))) {
-        return;
-      }
+    await page.route("**/v1/databases/list", (route) => {
+      void route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ databases: [] }),
+      });
+    });
 
-      await usernameInput.fill("bad username!");
-      await page.getByTestId("user-save").click();
+    await page.goto("/");
+    await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({
+      timeout: LOAD_TIMEOUT,
+    });
 
-      const alert = page.locator('[role="alert"]');
-      await expect(alert).toBeVisible({ timeout: LOAD_TIMEOUT });
-      const text = await alert.textContent();
-      expect(text).not.toContain("undefined");
-      expect(text).not.toContain("[object Object]");
-      expect(
-        text?.includes("invalid") ||
-          text?.includes("400") ||
-          text?.includes("alphanumeric") ||
-          text?.includes("Failed to save"),
-      ).toBe(true);
-    },
-  );
+    const usersSidebar = page.locator("aside").getByText("Users");
+    if (!(await usersSidebar.isVisible())) {
+      return;
+    }
+
+    await usersSidebar.click();
+    await expect(page.locator(".breadcrumbs").getByText("Users")).toBeVisible({
+      timeout: LOAD_TIMEOUT,
+    });
+
+    await page.getByTestId("users-create").click();
+
+    const usernameInput = page.getByPlaceholder("Enter username");
+    if (!(await usernameInput.isVisible({ timeout: 3_000 }).catch(() => false))) {
+      return;
+    }
+
+    await usernameInput.fill("bad username!");
+    await page.getByTestId("user-save").click();
+
+    const alert = page.locator('[role="alert"]');
+    await expect(alert).toBeVisible({ timeout: LOAD_TIMEOUT });
+    const text = await alert.textContent();
+    expect(text).not.toContain("undefined");
+    expect(text).not.toContain("[object Object]");
+    expect(
+      text?.includes("invalid") ||
+        text?.includes("400") ||
+        text?.includes("alphanumeric") ||
+        text?.includes("Failed to save"),
+    ).toBe(true);
+  });
 
   // -------------------------------------------------------------------------
   // Role create — 409 Conflict
   // -------------------------------------------------------------------------
 
-  webTest(
-    "POST /roles 409: frontend shows non-generic error toast",
-    async ({ page }) => {
-      await page.route("**/roles", async (route) => {
-        if (route.request().method() === "POST") {
-          await route.fulfill({
-            status: 409,
-            contentType: "application/json",
-            body: JSON.stringify({ error: "role: already exists" }),
-          });
-        } else {
-          await route.fallback();
-        }
-      });
-
-      await page.route("**/roles/list**", (route) => {
-        void route.fulfill({
-          status: 200,
+  webTest("POST /roles 409: frontend shows non-generic error toast", async ({ page }) => {
+    await page.route("**/roles", async (route) => {
+      if (route.request().method() === "POST") {
+        await route.fulfill({
+          status: 409,
           contentType: "application/json",
-          body: JSON.stringify({ roles: [] }),
+          body: JSON.stringify({ error: "role: already exists" }),
         });
-      });
-
-      // Mock the permissions endpoint used by PermissionTreePicker in the
-      // create-role form with the shape it reads ({ categories }). A wrong
-      // shape raises an unrelated error toast that races the 409 create toast.
-      await page.route("**/permissions", (route) => {
-        void route.fulfill({
-          status: 200,
-          contentType: "application/json",
-          body: JSON.stringify({ categories: [] }),
-        });
-      });
-
-      await page.route("**/v1/databases/list", (route) => {
-        void route.fulfill({
-          status: 200,
-          contentType: "application/json",
-          body: JSON.stringify({ databases: [] }),
-        });
-      });
-
-      await page.goto("/");
-      await expect(
-        page.locator(".breadcrumbs").getByText("Home"),
-      ).toBeVisible({ timeout: LOAD_TIMEOUT });
-
-      const rolesSidebar = page.locator("aside").getByText("Roles");
-      if (!(await rolesSidebar.isVisible())) {
-        return;
+      } else {
+        await route.fallback();
       }
+    });
 
-      await rolesSidebar.click();
-      await expect(
-        page.locator(".breadcrumbs").getByText("Roles"),
-      ).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await page.route("**/roles/list**", (route) => {
+      void route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ roles: [] }),
+      });
+    });
 
-      await page.getByRole("button", { name: "Create Role" }).click();
+    // Mock the permissions endpoint used by PermissionTreePicker in the
+    // create-role form with the shape it reads ({ categories }). A wrong
+    // shape raises an unrelated error toast that races the 409 create toast.
+    await page.route("**/permissions", (route) => {
+      void route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ categories: [] }),
+      });
+    });
 
-      const nameInput = page.getByPlaceholder("Enter role name");
-      if (!(await nameInput.isVisible({ timeout: 3_000 }).catch(() => false))) {
-        return;
+    await page.route("**/v1/databases/list", (route) => {
+      void route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ databases: [] }),
+      });
+    });
+
+    await page.goto("/");
+    await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({
+      timeout: LOAD_TIMEOUT,
+    });
+
+    const rolesSidebar = page.locator("aside").getByText("Roles");
+    if (!(await rolesSidebar.isVisible())) {
+      return;
+    }
+
+    await rolesSidebar.click();
+    await expect(page.locator(".breadcrumbs").getByText("Roles")).toBeVisible({
+      timeout: LOAD_TIMEOUT,
+    });
+
+    await page.getByRole("button", { name: "Create Role" }).click();
+
+    const nameInput = page.getByPlaceholder("Enter role name");
+    if (!(await nameInput.isVisible({ timeout: 3_000 }).catch(() => false))) {
+      return;
+    }
+
+    await nameInput.fill("admin");
+    await page.getByRole("button", { name: "Create" }).click();
+
+    // Wait for any error alert containing meaningful text from the 409 body.
+    // We look across all alerts since the page may show multiple toasts.
+    const alerts = page.locator('[role="alert"]');
+    await expect(alerts.first()).toBeVisible({ timeout: LOAD_TIMEOUT });
+
+    // At least one of the alerts must convey that the operation failed with
+    // a non-generic, non-swallowed error message.
+    const count = await alerts.count();
+    let foundMeaningful = false;
+    for (let i = 0; i < count; i++) {
+      const text = (await alerts.nth(i).textContent()) ?? "";
+      expect(text).not.toContain("undefined");
+      expect(text).not.toContain("[object Object]");
+      if (
+        text.includes("already exists") ||
+        text.includes("409") ||
+        text.includes("conflict") ||
+        text.includes("role") ||
+        text.includes("Failed to save") ||
+        text.includes("transport")
+      ) {
+        foundMeaningful = true;
       }
-
-      await nameInput.fill("admin");
-      await page.getByRole("button", { name: "Create" }).click();
-
-      // Wait for any error alert containing meaningful text from the 409 body.
-      // We look across all alerts since the page may show multiple toasts.
-      const alerts = page.locator('[role="alert"]');
-      await expect(alerts.first()).toBeVisible({ timeout: LOAD_TIMEOUT });
-
-      // At least one of the alerts must convey that the operation failed with
-      // a non-generic, non-swallowed error message.
-      const count = await alerts.count();
-      let foundMeaningful = false;
-      for (let i = 0; i < count; i++) {
-        const text = (await alerts.nth(i).textContent()) ?? "";
-        expect(text).not.toContain("undefined");
-        expect(text).not.toContain("[object Object]");
-        if (
-          text.includes("already exists") ||
-          text.includes("409") ||
-          text.includes("conflict") ||
-          text.includes("role") ||
-          text.includes("Failed to save") ||
-          text.includes("transport")
-        ) {
-          foundMeaningful = true;
-        }
-      }
-      expect(foundMeaningful).toBe(true);
-    },
-  );
+    }
+    expect(foundMeaningful).toBe(true);
+  });
 
   // -------------------------------------------------------------------------
   // Cert issue — failure shows error toast
   // -------------------------------------------------------------------------
 
-  webTest(
-    "POST /certs/issue failure: frontend shows error toast",
-    async ({ page }) => {
-      // The REST route carries no /v1 prefix (see pkg/api/rest/server.go
-      // s.routeIf(enrollOn, http.MethodPost, "/certs/issue", ...)).
-      await page.route("**/certs/issue", async (route) => {
-        await route.fulfill({
-          status: 404,
-          contentType: "application/json",
-          body: JSON.stringify({ error: "user not found: nobody" }),
-        });
+  webTest("POST /certs/issue failure: frontend shows error toast", async ({ page }) => {
+    // The REST route carries no /v1 prefix (see pkg/api/rest/server.go
+    // s.routeIf(enrollOn, http.MethodPost, "/certs/issue", ...)).
+    await page.route("**/certs/issue", async (route) => {
+      await route.fulfill({
+        status: 404,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "user not found: nobody" }),
       });
+    });
 
-      await page.route("**/certs/list**", (route) => {
-        void route.fulfill({
-          status: 200,
-          contentType: "application/json",
-          body: JSON.stringify({ certs: [] }),
-        });
+    await page.route("**/certs/list**", (route) => {
+      void route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ certs: [] }),
       });
+    });
 
-      await page.goto("/");
-      await expect(
-        page.locator(".breadcrumbs").getByText("Home"),
-      ).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await page.goto("/");
+    await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({
+      timeout: LOAD_TIMEOUT,
+    });
 
-      const certSidebar = page.locator("aside").getByText("Certificates");
-      if (!(await certSidebar.isVisible())) {
-        return;
-      }
+    const certSidebar = page.locator("aside").getByText("Certificates");
+    if (!(await certSidebar.isVisible())) {
+      return;
+    }
 
-      await certSidebar.click();
-      await expect(
-        page.locator(".breadcrumbs").getByText("Certificates"),
-      ).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await certSidebar.click();
+    await expect(page.locator(".breadcrumbs").getByText("Certificates")).toBeVisible({
+      timeout: LOAD_TIMEOUT,
+    });
 
-      const main = page.locator("main");
+    const main = page.locator("main");
 
-      // Open the Issue tab.
-      await main
-        .getByRole("button", { name: "Issue", exact: true })
-        .first()
-        .click();
+    // Open the Issue tab.
+    await main.getByRole("button", { name: "Issue", exact: true }).first().click();
 
-      const body = main.locator(".card-body");
-      await body.getByPlaceholder("e.g. alice").fill("nobody");
-      await body.getByPlaceholder("-----BEGIN CERTIFICATE REQUEST-----").fill(
-        "-----BEGIN CERTIFICATE REQUEST-----\nmock-csr\n-----END CERTIFICATE REQUEST-----",
-      );
-      await body.getByRole("button", { name: "Issue", exact: true }).click();
+    const body = main.locator(".card-body");
+    await body.getByPlaceholder("e.g. alice").fill("nobody");
+    await body
+      .getByPlaceholder("-----BEGIN CERTIFICATE REQUEST-----")
+      .fill("-----BEGIN CERTIFICATE REQUEST-----\nmock-csr\n-----END CERTIFICATE REQUEST-----");
+    await body.getByRole("button", { name: "Issue", exact: true }).click();
 
-      // Use .first() — the list endpoint may also error and produce a toast.
-      const alert = page.locator('[role="alert"]').first();
-      await expect(alert).toBeVisible({ timeout: LOAD_TIMEOUT });
-      const text = await alert.textContent();
-      expect(text).not.toContain("undefined");
-      expect(text).not.toContain("[object Object]");
-      expect(
-        text?.includes("user not found") ||
-          text?.includes("404") ||
-          text?.includes("nobody") ||
-          text?.includes("Failed to issue") ||
-          text?.includes("transport"),
-      ).toBe(true);
-    },
-  );
+    // Use .first() — the list endpoint may also error and produce a toast.
+    const alert = page.locator('[role="alert"]').first();
+    await expect(alert).toBeVisible({ timeout: LOAD_TIMEOUT });
+    const text = await alert.textContent();
+    expect(text).not.toContain("undefined");
+    expect(text).not.toContain("[object Object]");
+    expect(
+      text?.includes("user not found") ||
+        text?.includes("404") ||
+        text?.includes("nobody") ||
+        text?.includes("Failed to issue") ||
+        text?.includes("transport"),
+    ).toBe(true);
+  });
 
   // -------------------------------------------------------------------------
   // Database wizard create — 409 Conflict surfaces inline error
   // -------------------------------------------------------------------------
 
-  webTest(
-    "POST /v1/databases 409: database wizard shows inline error alert",
-    async ({ page }) => {
-      await page.route("**/v1/databases", async (route) => {
-        if (route.request().method() === "POST") {
-          await route.fulfill({
-            status: 409,
-            contentType: "application/json",
-            body: JSON.stringify({
-              error: "database already exists: conflict-db",
-            }),
-          });
-        } else {
-          await route.fallback();
-        }
-      });
-
-      await page.route("**/v1/databases/list", (route) => {
-        void route.fulfill({
-          status: 200,
+  webTest("POST /v1/databases 409: database wizard shows inline error alert", async ({ page }) => {
+    await page.route("**/v1/databases", async (route) => {
+      if (route.request().method() === "POST") {
+        await route.fulfill({
+          status: 409,
           contentType: "application/json",
-          body: JSON.stringify({ databases: [] }),
+          body: JSON.stringify({
+            error: "database already exists: conflict-db",
+          }),
         });
+      } else {
+        await route.fallback();
+      }
+    });
+
+    await page.route("**/v1/databases/list", (route) => {
+      void route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ databases: [] }),
       });
+    });
 
-      await page.goto("/");
-      await expect(
-        page.locator(".breadcrumbs").getByText("Home"),
-      ).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await page.goto("/");
+    await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({
+      timeout: LOAD_TIMEOUT,
+    });
 
-      const newDbLink = page.locator("aside").getByText("New Database");
-      if (!(await newDbLink.isVisible())) {
-        return;
+    const newDbLink = page.locator("aside").getByText("New Database");
+    if (!(await newDbLink.isVisible())) {
+      return;
+    }
+
+    await newDbLink.click();
+    await expect(page.getByRole("heading", { name: "Database Name & Engine" })).toBeVisible({
+      timeout: LOAD_TIMEOUT,
+    });
+
+    const nameInput = page.locator("input[placeholder]").first();
+    await nameInput.fill("conflict-db");
+
+    const main = page.locator("main");
+    const nextBtn = main.getByRole("button", { name: "Next" });
+
+    // Advance through wizard steps.
+    await expect(nextBtn).toBeEnabled({ timeout: LOAD_TIMEOUT });
+    await nextBtn.click();
+
+    // Storage step.
+    await expect(nextBtn).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await nextBtn.click();
+
+    // Additional steps (connection/SQL/barrier).
+    for (let i = 0; i < 3; i++) {
+      const visible = await nextBtn.isVisible({ timeout: 2_000 }).catch(() => false);
+      if (visible) {
+        await nextBtn.click();
       }
+    }
 
-      await newDbLink.click();
-      await expect(
-        page.getByRole("heading", { name: "Database Name & Engine" }),
-      ).toBeVisible({ timeout: LOAD_TIMEOUT });
+    // Summary step: click Create Database.
+    const createBtn = main.getByRole("button", { name: "Create Database" });
+    if (await createBtn.isVisible({ timeout: 3_000 }).catch(() => false)) {
+      await createBtn.click();
+    }
 
-      const nameInput = page.locator("input[placeholder]").first();
-      await nameInput.fill("conflict-db");
+    // The creating step renders an inline alert-error (not a toast) when the
+    // SDK call rejects. Multiple alerts may be present (e.g. a transport error
+    // toast plus the inline step error). Check across all error alerts.
+    const errorAlerts = page.locator('[role="alert"].alert-error');
+    await expect(errorAlerts.first()).toBeVisible({ timeout: LOAD_TIMEOUT });
 
-      const main = page.locator("main");
-      const nextBtn = main.getByRole("button", { name: "Next" });
-
-      // Advance through wizard steps.
-      await expect(nextBtn).toBeEnabled({ timeout: LOAD_TIMEOUT });
-      await nextBtn.click();
-
-      // Storage step.
-      await expect(nextBtn).toBeVisible({ timeout: LOAD_TIMEOUT });
-      await nextBtn.click();
-
-      // Additional steps (connection/SQL/barrier).
-      for (let i = 0; i < 3; i++) {
-        const visible = await nextBtn
-          .isVisible({ timeout: 2_000 })
-          .catch(() => false);
-        if (visible) {
-          await nextBtn.click();
-        }
+    const count = await errorAlerts.count();
+    let foundMeaningful = false;
+    for (let i = 0; i < count; i++) {
+      const text = (await errorAlerts.nth(i).textContent()) ?? "";
+      if (
+        text.includes("already exists") ||
+        text.includes("409") ||
+        text.includes("conflict") ||
+        text.includes("conflict-db") ||
+        text.includes("transport")
+      ) {
+        foundMeaningful = true;
       }
-
-      // Summary step: click Create Database.
-      const createBtn = main.getByRole("button", { name: "Create Database" });
-      if (await createBtn.isVisible({ timeout: 3_000 }).catch(() => false)) {
-        await createBtn.click();
-      }
-
-      // The creating step renders an inline alert-error (not a toast) when the
-      // SDK call rejects. Multiple alerts may be present (e.g. a transport error
-      // toast plus the inline step error). Check across all error alerts.
-      const errorAlerts = page.locator('[role="alert"].alert-error');
-      await expect(errorAlerts.first()).toBeVisible({ timeout: LOAD_TIMEOUT });
-
-      const count = await errorAlerts.count();
-      let foundMeaningful = false;
-      for (let i = 0; i < count; i++) {
-        const text = (await errorAlerts.nth(i).textContent()) ?? "";
-        if (
-          text.includes("already exists") ||
-          text.includes("409") ||
-          text.includes("conflict") ||
-          text.includes("conflict-db") ||
-          text.includes("transport")
-        ) {
-          foundMeaningful = true;
-        }
-      }
-      expect(foundMeaningful).toBe(true);
-    },
-  );
+    }
+    expect(foundMeaningful).toBe(true);
+  });
 });
