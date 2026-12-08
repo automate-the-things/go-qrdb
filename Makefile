@@ -1712,6 +1712,7 @@ LINT_GATES := test-require-tool check-bundled-gosec test-bundled-gosec \
 	check-lean-standalone \
 	test-nightly-signal test-coverratchet test-coverage-merge-subprocess \
 	check-publication-bound test-publication-bound test-public-releasable \
+	check-changelog-fragments test-changelog-fragments gui-coverage-counts test-gui-coverage-counts \
 	test-touched-features test-touched-packages \
 	check-iface-sweep-findings test-iface-sweep-findings check-artifact-paths \
 	test-artifact-paths check-generated check-mod-tidy test-mod-tidy test-vet-modules \
@@ -2020,6 +2021,29 @@ check-version-reconciled:
 .PHONY: test-version-reconciled
 test-version-reconciled:
 	@./scripts/check-version-reconciled_test.sh
+
+# Changelog fragments (changelog.d/README.md): every fragment is well formed;
+# with BASE=<ref>, BASE...HEAD adds no line to CHANGELOG.md's [Unreleased].
+BASE :=
+
+.PHONY: check-changelog-fragments
+check-changelog-fragments: override export CL_BASE := $(value BASE)
+check-changelog-fragments:
+	@./scripts/check-changelog-fragments.sh . "$$CL_BASE"
+
+.PHONY: test-changelog-fragments
+test-changelog-fragments:
+	@./scripts/check-changelog-fragments_test.sh
+
+# The UI coverage matrix's row counts, computed from its Operations table; the
+# matrix stores none, and a stored `Rows: <n>` line fails this target.
+.PHONY: gui-coverage-counts
+gui-coverage-counts:
+	@./scripts/gui-coverage-counts.sh docs/gui/coverage-matrix.md
+
+.PHONY: test-gui-coverage-counts
+test-gui-coverage-counts:
+	@./scripts/gui-coverage-counts_test.sh
 
 # Tests for release-alpha; a published tag is immutable.
 .PHONY: test-release-alpha
