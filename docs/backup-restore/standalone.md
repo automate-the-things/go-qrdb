@@ -36,6 +36,12 @@ addressed by name, never by a synthetic shard ID:
 | `tenant` | one isolated tenant's barrier backend at its data root: the home store (keyspace `__home/`), the verifiable logs (`service.BarrierLogKeyspace`), the tenant's databases | tenant ID, then database names |
 | `audit` | the compliance audit trail file (`audit.OpenTrailIn` in `DataDir`) | none, always captured |
 
+A whole `system` or `tenant` unit also carries the unit's namespaces in the
+node's vector store, as the unit's vector part, sealed under the unit's own
+key; a whole-unit restore imports them and rebuilds their indexes. A
+strict-isolation tenant's vectors therefore stay under the tenant's key with
+the rest of its unit (see [Encryption](#encryption)).
+
 A database served from its own dedicated local store (barrier enabled, a non-raft backend and its own `DataDir`) is carried by no unit, so a backup or restore whose selection covers it (a whole unit, or one naming it) is refused with `*BackupCreateError` wrapping `*BackupDedicatedStoreError`, which names the database; selecting the unit's other databases still works.
 
 ## Consistency under writes
@@ -150,6 +156,11 @@ The target is a **fresh** standalone node.
 - A restore in either mode of a backup of the other mode refuses with
   `*BackupRunModeMismatchError` (backup mode, node mode). There is no
   conversion.
+- A restore of a self-managed tenant's unit (a tenant whose barrier its own
+  administrator initializes and unseals) refuses with
+  `TenantPostureUnknownError{SelfManaged}`. The restore holds no
+  administrator credentials, so it never re-creates the tenant and never
+  converts it to auto-unseal (ruling 1873 item 5).
 - `BackupRequest` / `RestoreRequest` gain `Tenants []string` and
   `Databases []string`. `ShardIDs` / `TargetShards` in standalone, and
   `Tenants` / `Databases` in raft, refuse with `*BackupAddressingModeError`
