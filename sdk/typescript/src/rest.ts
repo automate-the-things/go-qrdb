@@ -98,6 +98,7 @@ import type {
     UserClient,
     VectorClient,
     VolumePoolClient,
+    ABACPolicyClient,
     VolumePoolMove,
     WatchClient,
     WatchHandle,
@@ -282,6 +283,7 @@ import type {
     UpdateTenantEntitlementsRequest,
     UpdateTenantEntitlementsResponse,
     VolumePool,
+    ABACPolicy,
     VolumePoolDetail,
     ListVolumePoolsResponse,
     CreateVolumePoolRequest,
@@ -3326,6 +3328,45 @@ export class RestClient implements Client {
     // -----------------------------------------------------------------------
 
     /** @inheritdoc */
+    // ABAC policy documents travel verbatim (wireBody / fetchRawJSON): a
+    // key-case conversion would rename apiVersion and the user keys of the
+    // label, variable and match maps.
+    get abacPolicies(): ABACPolicyClient {
+        const one = (name: string, tenantId?: string): string =>
+            `/v1/abac/policies/${encodeURIComponent(name)}${buildQuery({ tenant_id: tenantId })}`;
+        return {
+            create: async (policy: ABACPolicy): Promise<ABACPolicy> => {
+                this.ensureConnected();
+                return this.fetchRawJSON<ABACPolicy>('/v1/abac/policies', {
+                    method: 'POST',
+                    ...wireBody(policy as unknown as Record<string, unknown>),
+                });
+            },
+            get: async (name: string, tenantId?: string): Promise<ABACPolicy> => {
+                this.ensureConnected();
+                return this.fetchRawJSON<ABACPolicy>(one(name, tenantId));
+            },
+            list: async (tenantId?: string): Promise<ABACPolicy[]> => {
+                this.ensureConnected();
+                const resp = await this.fetchRawJSON<{ policies: ABACPolicy[] | null }>(
+                    `/v1/abac/policies${buildQuery({ tenant_id: tenantId })}`,
+                );
+                return resp.policies ?? [];
+            },
+            update: async (policy: ABACPolicy): Promise<ABACPolicy> => {
+                this.ensureConnected();
+                return this.fetchRawJSON<ABACPolicy>(
+                    `/v1/abac/policies/${encodeURIComponent(policy.metadata.name)}`,
+                    { method: 'PUT', ...wireBody(policy as unknown as Record<string, unknown>) },
+                );
+            },
+            delete: async (name: string, tenantId?: string): Promise<void> => {
+                this.ensureConnected();
+                await this.fetchVoid(one(name, tenantId), { method: 'DELETE' });
+            },
+        };
+    }
+
     get volumePools(): VolumePoolClient {
         return {
             list: async (): Promise<ListVolumePoolsResponse> => {
