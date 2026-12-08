@@ -82,7 +82,8 @@
 # comment, no hang. The claude pool's runner group is limited to this
 # workflow file on the default branch (GitHub "selected workflows").
 #
-# CUSTOMIZE: the runs-on labels of the two claude-pool jobs.
+# CUSTOMIZE: the runs-on label of the two claude-pool jobs (one waived
+# self-hosted label, owner ruling 999).
 # Tests: testdata/code-review-v5170p1-tests.py (K), testdata/code-review-v5170-tests.py.
 
 name: Code Review (Claude)
@@ -126,8 +127,7 @@ jobs:
   wait:
     name: Wait for the Codex review of the head
     if: >-
-      github.server_url == 'https://github.com'
-      && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -233,7 +233,7 @@ jobs:
     name: Code Review (claude)
     needs: wait
     if: needs.wait.outputs.state == 'review'
-    runs-on: [self-hosted, linux, x64, claude]  # CUSTOMIZE: the Claude review pool's labels # self-hosted: hardware: Infra's dedicated Claude review pool, the one runner pool with the review executor's socket; ci.yml (ruling 1007) keeps credential: for codex
+    runs-on: claude  # CUSTOMIZE: the Claude review pool's labels # self-hosted: hardware: Infra's dedicated Claude review pool, the one runner pool with the review executor's socket; ci.yml (ruling 1007) keeps credential: for codex
     permissions:
       contents: read
       pull-requests: read
@@ -400,7 +400,7 @@ jobs:
       && (needs.review-claude.outputs.verdict == 'APPROVE'
       || needs.review-claude.outputs.verdict == 'REQUEST_CHANGES'
       || needs.review-claude.outputs.verdict == 'none')
-    runs-on: [self-hosted, linux, x64, claude]  # CUSTOMIZE: the Claude review pool's labels # self-hosted: hardware: Infra's dedicated Claude review pool, where the reviewer token is mounted for this job; ci.yml (ruling 1007) keeps credential: for codex
+    runs-on: claude  # CUSTOMIZE: the Claude review pool's labels # self-hosted: hardware: Infra's dedicated Claude review pool, where the reviewer token is mounted for this job; ci.yml (ruling 1007) keeps credential: for codex
     permissions: {}
     timeout-minutes: 10
     outputs:
@@ -495,7 +495,6 @@ jobs:
     needs: [wait, review-claude, review-claude-post]
     if: >-
       always()
-      && github.server_url == 'https://github.com'
       && needs.wait.result != 'skipped'
       && needs.wait.outputs.state != 'stop'
     runs-on: ubuntu-latest
