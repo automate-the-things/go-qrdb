@@ -16,7 +16,10 @@ package runmodes
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -249,4 +252,140 @@ func TestRunWorkloadsFailures(t *testing.T) {
 		}
 		wantStep(t, err, "standalone fail clients=1")
 	})
+}
+
+// stopFaultTarget adds a failing graceful stop to faultTarget.
+type stopFaultTarget struct {
+	faultTarget
+	stopErr error
+}
+
+func (s stopFaultTarget) Stop() error { return s.stopErr }
+
+func TestMeasureWarmStartFailures(t *testing.T) {
+	ctx := context.Background()
+	t.Run("stop", func(t *testing.T) {
+		_, err := MeasureWarmStart(ctx, stopFaultTarget{stopErr: errStub})
+		wantStep(t, err, "stop")
+	})
+	t.Run("restart", func(t *testing.T) {
+		_, err := MeasureWarmStart(ctx, stopFaultTarget{faultTarget: faultTarget{restartErr: errStub}})
+		wantStep(t, err, "warm restart")
+	})
+	t.Run("no first get", func(t *testing.T) {
+		cctx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+		defer cancel()
+		d, err := MeasureWarmStart(cctx, stopFaultTarget{})
+		if d != 0 {
+			t.Fatalf("duration %v on failure, want 0", d)
+		}
+		wantStep(t, err, "first get of bench/startup-probe")
+	})
+}
+
+// failVector is a vector client whose namespace lookup fails and whose
+// create and upsert fail on demand.
+type failVector struct {
+	transport.VectorClient
+	haveNamespace bool
+}
+
+func (f failVector) GetNamespaceInfo(context.Context, *transport.GetNamespaceInfoRequest) (*transport.GetNamespaceInfoResponse, error) {
+	if f.haveNamespace {
+		return &transport.GetNamespaceInfoResponse{}, nil
+	}
+	return nil, errStub
+}
+
+func (failVector) CreateNamespace(context.Context, *transport.CreateNamespaceRequest) (*transport.CreateNamespaceResponse, error) {
+	return nil, errStub
+}
+
+func (failVector) UpsertVector(context.Context, *transport.UpsertVectorRequest) (*transport.UpsertVectorResponse, error) {
+	return nil, errStub
+}
+
+type vectorTarget struct {
+	faultTarget
+	vc transport.VectorClient
+}
+
+func (v vectorTarget) Vector() transport.VectorClient { return v.vc }
+
+type sqlTarget struct {
+	faultTarget
+	db *sql.DB
+}
+
+func (s sqlTarget) SQL() *sql.DB { return s.db }
+
+// setupOf returns the Setup of the named workload.
+func setupOf(t *testing.T, family, name string) func(context.Context, Target, Config) error {
+	t.Helper()
+	ws, err := Workloads([]string{family})
+	if err != nil {
+		t.Fatalf("Workloads(%s): %v", family, err)
+	}
+	for _, w := range ws {
+		if w.Name == name && w.Setup != nil {
+			return w.Setup
+		}
+	}
+	t.Fatalf("no setup for %s", name)
+	return nil
+}
+
+func TestWorkloadSetupFailures(t *testing.T) {
+	ctx := context.Background()
+	cfg := Config{Keys: 3, VectorDim: 4}
+	t.Run("kv fill", func(t *testing.T) {
+		err := setupOf(t, "kv", WorkloadKVGet)(ctx, faultTarget{kv: failKV{}}, cfg)
+		wantStep(t, err, "fill keys")
+	})
+	t.Run("vector namespace", func(t *testing.T) {
+		err := setupOf(t, "vector", WorkloadVectorSearch)(ctx, vectorTarget{vc: failVector{}}, cfg)
+		wantStep(t, err, "create namespace")
+	})
+	t.Run("vector fill", func(t *testing.T) {
+		err := setupOf(t, "vector", WorkloadVectorSearch)(ctx, vectorTarget{vc: failVector{haveNamespace: true}}, cfg)
+		wantStep(t, err, "fill vectors")
+	})
+	t.Run("sql on a closed pool", func(t *testing.T) {
+		// A real MySQL-driver pool, closed before use: the probe and
+		// the create both fail, and setup reports the create.
+		db, err := sql.Open("mysql", "u@tcp(127.0.0.1:1)/x")
+		if err != nil {
+			t.Fatalf("sql.Open: %v", err)
+		}
+		_ = db.Close()
+		err = setupOf(t, "sql", WorkloadSQLSelect)(ctx, sqlTarget{db: db}, cfg)
+		wantStep(t, err, "create table")
+	})
+}
+
+func TestNodeDirsUnderARegularFile(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if _, err := NewInvocationDir(filepath.Join(file, "work")); err == nil {
+		t.Fatal("NewInvocationDir under a file: want an error")
+	} else {
+		wantStep(t, err, "work dir")
+	}
+	if err := PrepareNodeDir(filepath.Join(file, "node")); err == nil {
+		t.Fatal("PrepareNodeDir under a file: want an error")
+	} else {
+		wantStep(t, err, "node dir")
+	}
+}
+
+func TestPercentileOfZeroIsTheFastest(t *testing.T) {
+	sorted := []time.Duration{1, 2, 3}
+	if got := percentile(sorted, 0); got != 1 {
+		t.Fatalf("p0 = %v, want the fastest", got)
+	}
+	if got := percentile(sorted, 1); got != 3 {
+		t.Fatalf("p100 = %v, want the slowest", got)
+	}
 }
