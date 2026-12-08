@@ -590,7 +590,7 @@ option A; these are the questions adopting it raises. The
 decision record
 [../decisions/object-storage-lsm.md](../decisions/object-storage-lsm.md) lays
 out each one (OS-0 and OS-1 to OS-7) with its options, the recommendation, the
-go-objstore v0.9.1-alpha API each option relies on, and which are decided and
+go-objstore API each option relies on, and which are decided and
 which are still open for the owner's ruling.
 
 **OS-1 — Is Pebble v2's remote storage a stable, supported surface?**

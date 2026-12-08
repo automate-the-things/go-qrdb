@@ -33,7 +33,7 @@ Pebble composition over one go-objstore backend through `objstore.OpenStore`
 and an open-time refusal are the same typed error.
 
 Every option below builds against the lower releases already in `go.mod`
-(go-objstore v0.9.1-alpha, go-enclave v0.12.0-alpha). No option needs an API a
+(go-objstore v0.9.2-alpha, go-enclave v0.12.0-alpha). No option needs an API a
 lower project lacks; where an option rests on a go-objstore API, the API is
 named.
 
@@ -93,10 +93,10 @@ before #1404 is ruled.
   non-secret settings and credential file references; a database placed on
   that pool gets an objstore engine. `volume.Volume` is a directory today
   (`Root()`), so this needs a non-path variant (a volume that yields a
-  `storage.Storage` instead of a root). Dependency: go-objstore v0.9.1-alpha
+  `storage.Storage` instead of a root). Dependency: go-objstore v0.9.2-alpha
   `factory.NewStorage` (already used).
 - **C. Per-database storage option.** Database create takes the provider and
-  settings directly. Dependency: go-objstore v0.9.1-alpha
+  settings directly. Dependency: go-objstore v0.9.2-alpha
   `factory.NewStorage`.
 
 **Recommendation: B.** "Where a tenant's store lives" is already the volume
@@ -112,7 +112,7 @@ backend" on a shared node.
 
 - **A. `objstore.Providers()`** returns the providers this binary can open:
   the go-objstore backends compiled in under build tags plus the names
-  registered through `RegisterProvider`. Dependency: go-objstore v0.9.1-alpha
+  registered through `RegisterProvider`. Dependency: go-objstore v0.9.2-alpha
   `factory.ListStorageBackends`.
 - **B. None in go-qrdb.** The consumer calls go-objstore's
   `factory.ListStorageBackends` itself. Dependency: same API, called by the
@@ -131,9 +131,9 @@ them.
   backends is the consumer's. Dependency: none.
 - **B. Engine over a go-objstore pool.** `New` accepts a `pool.Manager` and
   pool name and opens on the candidate `Pick` returns. Dependency:
-  go-objstore v0.9.1-alpha `pool.Manager`, `pool.Strategy`.
+  go-objstore v0.9.2-alpha `pool.Manager`, `pool.Strategy`.
 - **C. go-qrdb volume pool maps to a go-objstore pool** (on top of Q2 B).
-  Dependency: go-objstore v0.9.1-alpha `pool.Manager`.
+  Dependency: go-objstore v0.9.2-alpha `pool.Manager`.
 
 **Recommendation: A.** An engine's data must stay on one backend for its
 life; a `Pick` per open can place the same database on another candidate and
@@ -147,7 +147,7 @@ Placement across backends belongs to the consumer that owns the accounts.
 - **A. Refuse them** (today): an engine needs read-write, low-latency objects.
   Dependency: none.
 - **B. A separate archiver seam** for exports and snapshots, through
-  go-objstore `factory.NewArchiver`. Dependency: go-objstore v0.9.1-alpha
+  go-objstore `factory.NewArchiver`. Dependency: go-objstore v0.9.2-alpha
   `factory.NewArchiver`, `common.Archiver`.
 
 **Recommendation: A for this row.** An archive tier is a backup destination,
@@ -161,7 +161,7 @@ provider seam.
 - **A. The consumer provisions the bucket** out of band, with its own account,
   before it hands go-qrdb the settings. Dependency: none.
 - **B. The seam creates and deletes buckets** through go-objstore
-  `factory.NewBucketManager`. Dependency: go-objstore v0.9.1-alpha
+  `factory.NewBucketManager`. Dependency: go-objstore v0.9.2-alpha
   `factory.NewBucketManager`, `common.BucketManager`.
 
 **Recommendation: A.** go-qrdb designs no backend, and bucket
@@ -175,7 +175,7 @@ B also needs a credential with bucket-admin rights inside go-qrdb.
 - **A. No live change.** The consumer closes the engine and opens a new one
   with `New` (the database reopens). Dependency: none.
 - **B. `(*Engine).Reconfigure(settings, …)`** swaps the go-objstore storage
-  under a lock. Dependency: go-objstore v0.9.1-alpha `factory.NewStorage`.
+  under a lock. Dependency: go-objstore v0.9.2-alpha `factory.NewStorage`.
 
 **Recommendation: A.** go-objstore backends keep no credential handle
 (`common.Credentials`), so a rotation builds a new backend either way; B adds
@@ -210,7 +210,7 @@ go-quicbaas's backup code is blob-shaped (go-objstore `common.Storage`);
   `object-storage-lsm` keeps an SDK opener that returns `Storage` on a named
   provider. Dependency: none.
 - **B. Re-export `OpenStore` and go-objstore's blob interface.** Dependency:
-  go-objstore v0.9.1-alpha `common.Storage`.
+  go-objstore v0.9.2-alpha `common.Storage`.
 - **C. A go-qrdb-owned blob interface.** Dependency: none.
 
 **Recommendation: A.** B gives the consumer go-objstore types; C is a storage
@@ -224,8 +224,8 @@ API of go-qrdb's own design.
 | Q | Recommendation | Built on (plan #1863) | Lower-project dependency |
 |---|---|---|---|
 | Q1 reach | A, in process | A | none |
-| Q2 per database | B, object-storage volume provider | A (one per node section) | go-objstore v0.9.1-alpha `factory.NewStorage` |
-| Q3 discovery | A, `objstore.Providers()` | A | go-objstore v0.9.1-alpha `factory.ListStorageBackends` |
+| Q2 per database | B, object-storage volume provider | A (one per node section) | go-objstore v0.9.2-alpha `factory.NewStorage` |
+| Q3 discovery | A, `objstore.Providers()` | A | go-objstore v0.9.2-alpha `factory.ListStorageBackends` |
 | Q4 pools | A, none at the seam | A | none |
 | Q5 archive | A, refuse | A | none |
 | Q6 buckets | A, consumer provisions | A | none |
