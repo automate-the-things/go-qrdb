@@ -22,6 +22,7 @@ const otherAdminRefusals: Record<string, string> = Object.fromEntries(
     "UserBinding.List",
     "RoleBinding.List",
     "GroupBinding.List",
+    "ABACPolicyBinding.List",
     "VolumePoolBinding.List",
     "CertBinding.List",
     "CredentialBinding.List",
