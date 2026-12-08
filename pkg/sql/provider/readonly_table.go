@@ -33,23 +33,25 @@ import (
 // UPDATE/DELETE/REPLACE) cannot reach a write path through this table even
 // if a caller's permission grant were ever misconfigured to allow it.
 //
-// Index acceleration (sql.IndexedTable, a non-nil IndexedAccess) is
-// intentionally not passed through; only index metadata is, for SHOW INDEX.
-// The ad-hoc SQL query surface this
-// wrapper protects is a debugging/inspection convenience, not a
-// high-throughput path, so trading index push-down for a smaller,
-// easier-to-audit read-only boundary is the right default.
+// The wrapper is index-addressable (sql.IndexAddressable): GetIndexes lists
+// the wrapped table's indexes, so SHOW INDEX names PRIMARY and the secondary
+// indexes, and IndexedAccess hands the analyzer's chosen index lookup to the
+// wrapped table and wraps what it returns in a readOnlyIndexedTable. That
+// wrapper is built the same way, its embedded field typed as the
+// sql.IndexedTable interface, so the indexed table go-mysql-server scans is
+// as write- and DDL-free as this one: a primary-key or secondary-index
+// WHERE is served by the index, never by a concrete writable table.
 type readOnlyTable struct {
 	sqle.Table
 }
 
 // Compile-time interface assertions: readOnlyTable satisfies sql.Table and
-// sql.IndexAddressable, whose GetIndexes reads the wrapped table's index
-// metadata so SHOW INDEX lists the PRIMARY key and secondary indexes; it
-// has no write, DDL or index-building capability.
+// sql.IndexAddressable, readOnlyIndexedTable sql.IndexedTable; neither has
+// any write, DDL or index-building capability.
 var (
 	_ sqle.Table            = (*readOnlyTable)(nil)
 	_ sqle.IndexAddressable = (*readOnlyTable)(nil)
+	_ sqle.IndexedTable     = (*readOnlyIndexedTable)(nil)
 )
 
 // GetIndexes returns the wrapped table's indexes, so SHOW INDEX through the
@@ -63,16 +65,48 @@ func (t *readOnlyTable) GetIndexes(ctx *sqle.Context) ([]sqle.Index, error) {
 	return ia.GetIndexes(ctx)
 }
 
-// IndexedAccess returns nil, which go-mysql-server reads as "this index
-// cannot serve the lookup": the read-only surface lists indexes but keeps
-// index push-down off (see the type comment), so every read is a full scan
-// filtered by the analyzer, and no wrapped concrete table is handed out.
-func (t *readOnlyTable) IndexedAccess(*sqle.Context, sqle.IndexLookup) sqle.IndexedTable {
-	return nil
+// IndexedAccess asks the wrapped table for an indexed access serving lookup
+// and returns it wrapped read-only, so a primary-key or secondary-index
+// WHERE through the read-only surface scans the index the analyzer chose.
+// It returns nil only when the wrapped table does (it is not
+// index-addressable, or it cannot serve the lookup), as the wrapped table
+// itself would.
+func (t *readOnlyTable) IndexedAccess(ctx *sqle.Context, lookup sqle.IndexLookup) sqle.IndexedTable {
+	ia, ok := t.Table.(sqle.IndexAddressable)
+	if !ok {
+		return nil
+	}
+	return newReadOnlyIndexedTable(ia.IndexedAccess(ctx, lookup))
 }
 
-// PreciseMatch reports false: no indexed access substitutes for a filter.
-func (t *readOnlyTable) PreciseMatch() bool { return false }
+// PreciseMatch passes through the wrapped table's answer: the indexed
+// access is the wrapped table's, so whether it can substitute for the
+// filter is too. A wrapped table that is not index-addressable reports
+// false.
+func (t *readOnlyTable) PreciseMatch() bool {
+	ia, ok := t.Table.(sqle.IndexAddressable)
+	return ok && ia.PreciseMatch()
+}
+
+// readOnlyIndexedTable is the indexed table readOnlyTable.IndexedAccess
+// returns: the wrapped table's sql.IndexedTable with only the read surface
+// (Name, String, Schema, Collation, Partitions, PartitionRows,
+// LookupPartitions) reachable. Its embedded field's static type is the
+// sql.IndexedTable interface, so no write, DDL or index-building interface
+// of the concrete table is promoted, exactly as for readOnlyTable.
+type readOnlyIndexedTable struct {
+	sqle.IndexedTable
+}
+
+// newReadOnlyIndexedTable wraps t read-only, or returns nil for a nil t so
+// go-mysql-server reads "no indexed access" rather than a wrapper around
+// nothing.
+func newReadOnlyIndexedTable(t sqle.IndexedTable) sqle.IndexedTable {
+	if t == nil {
+		return nil
+	}
+	return &readOnlyIndexedTable{IndexedTable: t}
+}
 
 // newReadOnlyTable wraps t so that write-capability interfaces implemented
 // by the underlying concrete table are not reachable through the returned

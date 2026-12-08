@@ -317,6 +317,71 @@ func assertIndexStatement(t *testing.T, client *http.Client, port int, database 
 	}
 }
 
+// seedSchemaTestRows inserts the orders rows assertIndexedSelects reads: ids
+// 1-4, with bob owning two of them so the secondary index has a
+// multi-row key.
+func seedSchemaTestRows(t *testing.T, db *sql.DB) {
+	t.Helper()
+	s := "INSERT INTO " + schemaIdent(schemaTestTable) + " (id, owner, note) VALUES " +
+		"(1, 'alice', 'a'), (2, 'bob', 'b'), (3, 'carol', 'c'), (4, 'bob', 'd')"
+	if _, err := db.Exec(s); err != nil {
+		t.Fatalf("%s: %v", s, err)
+	}
+}
+
+// assertIndexedSelects sends primary-key (equality, range, BETWEEN, miss)
+// and secondary-index WHEREs over the orders table through the read-only
+// REST /sql/query. That surface's tables are index-addressable (SHOW INDEX
+// lists their indexes), so the analyzer plans an indexed access for these
+// filters; each must return exactly the matching rows, in id order.
+func assertIndexedSelects(t *testing.T, client *http.Client, port int, database string) {
+	t.Helper()
+	table := schemaIdent(database) + "." + schemaIdent(schemaTestTable)
+	ids := func(query string) []string {
+		res := sqlQueryHTTPOK(t, client, port, database, query)
+		got := make([]string, 0, len(res.Rows))
+		for _, row := range res.Rows {
+			got = append(got, schemaCell(t, row, "id"))
+		}
+		return got
+	}
+
+	// The rows were written on another connection (on the Raft leader for
+	// the Raft test): wait until a full scan on this node sees them all,
+	// so the indexed reads below are judged against settled data.
+	all := []string{"1", "2", "3", "4"}
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		got := ids("SELECT id FROM " + table + " ORDER BY id")
+		if slices.Equal(got, all) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("full scan of %s on port %d = %q, want %q", schemaTestTable, port, got, all)
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+
+	cases := []struct {
+		name  string
+		where string
+		want  []string
+	}{
+		{"pk equality", "id = 2", []string{"2"}},
+		{"pk range", "id > 1 AND id < 4", []string{"2", "3"}},
+		{"pk between", "id BETWEEN 2 AND 3", []string{"2", "3"}},
+		{"pk miss", "id = 99", []string{}},
+		{"secondary index", "owner = 'bob'", []string{"2", "4"}},
+		{"secondary miss", "owner = 'nobody'", []string{}},
+	}
+	for _, tc := range cases {
+		q := "SELECT id FROM " + table + " WHERE " + tc.where + " ORDER BY id"
+		if got := ids(q); !slices.Equal(got, tc.want) {
+			t.Fatalf("%s: %s on port %d = %q, want %q", tc.name, q, port, got, tc.want)
+		}
+	}
+}
+
 // assertPrivilegeStatements grants through grantPort, reads the grants back
 // through readPort (another node on raft), and revokes each line with the
 // REVOKE the SDK replays from it.
@@ -407,11 +472,13 @@ func TestSQL_REST_SchemaAndPrivilegeStatements_Standalone(t *testing.T) {
 	certPath, keyPath := ca.boundAdminCert(t, t.TempDir())
 	db := waitForMySQL(t, ca, certPath, keyPath, mysqlPort, adminUser)
 	createSchemaTestTables(t, db)
+	seedSchemaTestRows(t, db)
 
 	client := mtlsHTTPClient(t, ca, 15*time.Second)
 	assertSchemaStatements(t, client, adminPort, sqlClusterDatabase)
 	assertPrivilegeStatements(t, client, adminPort, adminPort, sqlClusterDatabase)
 	assertIndexStatement(t, client, adminPort, sqlClusterDatabase)
+	assertIndexedSelects(t, client, adminPort, sqlClusterDatabase)
 }
 
 // TestSQL_REST_SchemaAndPrivilegeStatements_Raft runs them on a three-node
@@ -421,10 +488,13 @@ func TestSQL_REST_SchemaAndPrivilegeStatements_Raft(t *testing.T) {
 	c := startThreeNodeClusterWithSQL(t)
 	leader := c.leaderIndex(t, 60*time.Second)
 	follower := c.followerIndexes(leader)[0]
-	createSchemaTestTables(t, c.mysql(t, leader))
+	leaderDB := c.mysql(t, leader)
+	createSchemaTestTables(t, leaderDB)
+	seedSchemaTestRows(t, leaderDB)
 
 	client := mtlsHTTPClient(t, c.ca, 15*time.Second)
 	assertSchemaStatements(t, client, c.nodes[follower].adminPort, sqlClusterDatabase)
 	assertPrivilegeStatements(t, client, c.nodes[leader].adminPort, c.nodes[follower].adminPort, sqlClusterDatabase)
 	assertIndexStatement(t, client, c.nodes[follower].adminPort, sqlClusterDatabase)
+	assertIndexedSelects(t, client, c.nodes[follower].adminPort, sqlClusterDatabase)
 }

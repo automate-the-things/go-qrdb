@@ -113,11 +113,12 @@ func TestNewReadOnlyTable_StripsRelationalDDLCapability(t *testing.T) {
 	assert.False(t, ok, "readOnlyTable must not satisfy sql.RewritableTable")
 }
 
-// TestNewReadOnlyTable_ListsIndexesWithoutIndexedAccess pins that the
-// read-only wrapper reports the wrapped table's indexes (SHOW INDEX through
-// the read-only REST surface lists PRIMARY) while handing out no indexed
-// access to the concrete table.
-func TestNewReadOnlyTable_ListsIndexesWithoutIndexedAccess(t *testing.T) {
+// TestNewReadOnlyTable_IndexedAccessIsReadOnly pins that the read-only
+// wrapper reports the wrapped table's indexes (SHOW INDEX through the
+// read-only REST surface lists PRIMARY) and that the indexed access it hands
+// the analyzer is the wrapped table's, behind a read-only wrapper that
+// satisfies none of the write or DDL interfaces.
+func TestNewReadOnlyTable_IndexedAccessIsReadOnly(t *testing.T) {
 	inner, err := NewRelationalTable(testUsersDef(), &mockKVService{}, nil)
 	require.NoError(t, err)
 	ctx := sqle.NewEmptyContext()
@@ -135,8 +136,92 @@ func TestNewReadOnlyTable_ListsIndexesWithoutIndexedAccess(t *testing.T) {
 		assert.Equal(t, want[i].ID(), got[i].ID())
 	}
 	assert.Equal(t, "PRIMARY", got[0].ID())
-	assert.Nil(t, ia.IndexedAccess(ctx, sqle.IndexLookup{}))
-	assert.False(t, ia.PreciseMatch())
+	assert.Equal(t, inner.PreciseMatch(), ia.PreciseMatch(), "PreciseMatch passes through")
 	_, ok = wrapped.(sqle.IndexedTable)
-	assert.False(t, ok, "readOnlyTable must not satisfy sql.IndexedTable")
+	assert.False(t, ok, "readOnlyTable itself must not satisfy sql.IndexedTable")
+
+	// The indexed access is the wrapped table's, wrapped read-only: it
+	// serves LookupPartitions and nothing that writes or alters.
+	indexed := ia.IndexedAccess(ctx, sqle.IndexLookup{})
+	require.NotNil(t, indexed, "an index-addressable wrapped table yields an indexed access")
+	_, ok = indexed.(*readOnlyIndexedTable)
+	assert.True(t, ok, "the indexed access must be the read-only wrapper, not the concrete table")
+	assert.Equal(t, inner.Name(), indexed.Name())
+	assert.Equal(t, inner.Schema(ctx), indexed.Schema(ctx))
+
+	_, ok = indexed.(sqle.InsertableTable)
+	assert.False(t, ok, "indexed access must not satisfy sql.InsertableTable")
+	_, ok = indexed.(sqle.UpdatableTable)
+	assert.False(t, ok, "indexed access must not satisfy sql.UpdatableTable")
+	_, ok = indexed.(sqle.DeletableTable)
+	assert.False(t, ok, "indexed access must not satisfy sql.DeletableTable")
+	_, ok = indexed.(sqle.ReplaceableTable)
+	assert.False(t, ok, "indexed access must not satisfy sql.ReplaceableTable")
+	_, ok = indexed.(sqle.AlterableTable)
+	assert.False(t, ok, "indexed access must not satisfy sql.AlterableTable")
+	_, ok = indexed.(sqle.IndexAlterableTable)
+	assert.False(t, ok, "indexed access must not satisfy sql.IndexAlterableTable")
+	_, ok = indexed.(sqle.IndexBuildingTable)
+	assert.False(t, ok, "indexed access must not satisfy sql.IndexBuildingTable")
+	_, ok = indexed.(sqle.RewritableTable)
+	assert.False(t, ok, "indexed access must not satisfy sql.RewritableTable")
+	_, ok = indexed.(sqle.IndexAddressable)
+	assert.False(t, ok, "indexed access must not hand out further indexed access")
+}
+
+// TestReadOnlyProvider_IndexedSelectsReturnTheRightRows runs primary-key
+// (equality, range, BETWEEN, miss) and secondary-index SELECTs through a
+// go-mysql-server engine over the read-only provider, the path the
+// read-only REST /sql/query serves. The read-only table is
+// index-addressable, so the analyzer may plan an indexed access for each
+// filter; every query must still return exactly the matching rows.
+func TestReadOnlyProvider_IndexedSelectsReturnTheRightRows(t *testing.T) {
+	h := newDDLHarness()
+	rw := h.newDDLProvider("shop")
+	mustExecQuery(t, rw, "shop", "CREATE TABLE orders (id INT PRIMARY KEY, owner VARCHAR(64), total INT)")
+	mustExecQuery(t, rw, "shop", "CREATE INDEX idx_orders_owner ON orders (owner)")
+	mustExecQuery(t, rw, "shop",
+		"INSERT INTO orders (id, owner, total) VALUES (1, 'alice', 10), (2, 'bob', 20), (3, 'carol', 30), (4, 'bob', 40)")
+
+	ro := NewProvider("shop", h.kvSvc, WithRegistry(h.registry), WithReadOnly())
+	ids := func(t *testing.T, query string) []int64 {
+		t.Helper()
+		_, rows := mustExecQuery(t, ro, "shop", query)
+		got := make([]int64, 0, len(rows))
+		for _, row := range rows {
+			switch v := row[0].(type) {
+			case int32:
+				got = append(got, int64(v))
+			case int64:
+				got = append(got, v)
+			default:
+				t.Fatalf("query %q: id %v is %T", query, row[0], row[0])
+			}
+		}
+		return got
+	}
+
+	cases := []struct {
+		name  string
+		query string
+		want  []int64
+	}{
+		{"pk equality", "SELECT id FROM orders WHERE id = 2", []int64{2}},
+		{"pk range", "SELECT id FROM orders WHERE id > 1 AND id < 4 ORDER BY id", []int64{2, 3}},
+		{"pk between", "SELECT id FROM orders WHERE id BETWEEN 2 AND 3 ORDER BY id", []int64{2, 3}},
+		{"pk miss", "SELECT id FROM orders WHERE id = 99", []int64{}},
+		{"secondary index", "SELECT id FROM orders WHERE owner = 'bob' ORDER BY id", []int64{2, 4}},
+		{"secondary miss", "SELECT id FROM orders WHERE owner = 'nobody'", []int64{}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, ids(t, tc.query))
+		})
+	}
+
+	// The read-only surface still refuses writes.
+	_, _, err := execQuery(ro, "shop", "INSERT INTO orders (id, owner, total) VALUES (5, 'dave', 50)")
+	require.Error(t, err)
+	_, _, err = execQuery(ro, "shop", "DELETE FROM orders WHERE id = 2")
+	require.Error(t, err)
 }
