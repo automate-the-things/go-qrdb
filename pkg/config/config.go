@@ -736,6 +736,13 @@ type ProtocolsConfig struct {
 	// QUIC enables the native binary QUIC transport.
 	QUIC bool `yaml:"quic"`
 
+	// HTTP3 enables the REST server's HTTP/3 listener: the UDP socket on the
+	// REST port and the Alt-Svc header that advertises it. It is on unless
+	// set to false; nil (a Config built without DefaultConfig) means on, so
+	// read it through HTTP3Enabled. WebTransport is served over HTTP/3 and
+	// needs it. Overridable via QRDB_PROTOCOLS_HTTP3 and --enable-http3.
+	HTTP3 *bool `yaml:"http3"`
+
 	// Unix enables the gRPC-over-Unix-socket service.
 	Unix bool `yaml:"unix"`
 
@@ -747,6 +754,12 @@ type ProtocolsConfig struct {
 
 	// PostgreSQL enables the PostgreSQL wire protocol server.
 	PostgreSQL bool `yaml:"postgresql"`
+}
+
+// HTTP3Enabled reports whether the REST server serves HTTP/3: true unless
+// protocols.http3 is set to false.
+func (p ProtocolsConfig) HTTP3Enabled() bool {
+	return p.HTTP3 == nil || *p.HTTP3
 }
 
 // RaftConfig configures the QuicRaft consensus layer.
@@ -2050,8 +2063,9 @@ func DefaultConfig() *Config {
 			SecureMemoryBudgetMiB: 0, // derive from RLIMIT_MEMLOCK at start
 		},
 		Protocols: ProtocolsConfig{
-			REST: true,
-			GRPC: true,
+			REST:  true,
+			GRPC:  true,
+			HTTP3: BoolPtr(true),
 		},
 		Raft: RaftConfig{
 			DataDir:      "./data",
