@@ -140,4 +140,79 @@ test.describe("SQL schema and privileges (desktop)", () => {
     await expect(page.getByText("This account holds no grants.")).toBeVisible({ timeout: LOAD_TIMEOUT });
     expect(await privilegeStatements(page)).toEqual(["GRANT SELECT ON `shop`.`kv` TO 'alice'@'%'"]);
   });
+
+  test("a table list still pending when the database changes never replaces the new database's tables", async ({ page }) => {
+    await seedSchema(page);
+    await holdCall(page, "SQLBinding.Execute:SHOW FULL TABLES@shop");
+    await openSection(page, "shop", "Schema");
+    await expect.poll(() => heldCallCount(page, "SQLBinding.Execute:SHOW FULL TABLES@shop")).toBe(1);
+
+    // Move to depot while shop's listing is pending; depot's lands first.
+    await openSection(page, "depot", "Schema");
+    const tables = page.getByTestId("sql-schema-tables");
+    await expect(tables.getByText("crates", { exact: true })).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await releaseCall(page, "SQLBinding.Execute:SHOW FULL TABLES@shop");
+    await flushFrame(page);
+
+    // shop's late listing must not replace depot's tables.
+    await expect(tables.getByText("orders", { exact: true })).toHaveCount(0);
+    await expect(tables.getByText("crates", { exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Tables in depot" })).toBeVisible();
+  });
+
+  test("a describe still pending when another table or database is picked never replaces the newer pick", async ({ page }) => {
+    await seedSchema(page);
+    await openSection(page, "shop", "Schema");
+    const tables = page.getByTestId("sql-schema-tables");
+    await expect(tables.getByText("orders", { exact: true })).toBeVisible({ timeout: LOAD_TIMEOUT });
+
+    // Describe orders, held; describe items, which lands; release orders.
+    await holdCall(page, "SQLBinding.Execute:SHOW COLUMNS@orders");
+    await tables.getByText("orders", { exact: true }).click();
+    await expect.poll(() => heldCallCount(page, "SQLBinding.Execute:SHOW COLUMNS@orders")).toBe(1);
+    await tables.getByText("items", { exact: true }).click();
+    const columns = page.getByTestId("sql-schema-columns");
+    await expect(columns.getByText("item_sku", { exact: true })).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await releaseCall(page, "SQLBinding.Execute:SHOW COLUMNS@orders");
+    await flushFrame(page);
+
+    // items' columns stay shown; orders' late describe is dropped.
+    await expect(columns.getByText("order_id", { exact: true })).toHaveCount(0);
+    await expect(columns.getByText("item_sku", { exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Table items" })).toBeVisible();
+    await expect(page.getByText("Reading orders…")).toHaveCount(0);
+
+    // Describe orders, held; move to depot; release: no shop table shows
+    // under depot.
+    await holdCall(page, "SQLBinding.Execute:SHOW COLUMNS@orders");
+    await tables.getByText("orders", { exact: true }).click();
+    await expect.poll(() => heldCallCount(page, "SQLBinding.Execute:SHOW COLUMNS@orders")).toBe(1);
+    await openSection(page, "depot", "Schema");
+    await expect(tables.getByText("crates", { exact: true })).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await releaseCall(page, "SQLBinding.Execute:SHOW COLUMNS@orders");
+    await flushFrame(page);
+    await expect(page.getByTestId("sql-schema-detail")).toHaveCount(0);
+    await expect(page.getByText("Reading orders…")).toHaveCount(0);
+  });
 });
+
+/** Gives shop two tables and depot one, each table its own columns. */
+async function seedSchema(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const w = window as unknown as {
+      __QRDB_MOCK_SQL_TABLES__?: Record<string, string[]>;
+      __QRDB_MOCK_SQL_COLUMNS__?: Record<string, Array<{ Field: string; Type: string }>>;
+    };
+    w.__QRDB_MOCK_SQL_TABLES__ = { shop: ["orders", "items"], depot: ["crates"] };
+    w.__QRDB_MOCK_SQL_COLUMNS__ = {
+      orders: [{ Field: "order_id", Type: "int" }],
+      items: [{ Field: "item_sku", Type: "varchar(64)" }],
+      crates: [{ Field: "crate_id", Type: "int" }],
+    };
+  });
+}
+
+/** A released call completes in microtasks; one frame flushes them. */
+async function flushFrame(page: Page): Promise<void> {
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => resolve(null))));
+}

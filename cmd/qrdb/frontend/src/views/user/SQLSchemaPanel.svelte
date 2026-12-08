@@ -44,35 +44,54 @@
     return err instanceof Error ? err.message : String(err);
   }
 
+  // Scope counters drop a completion that a newer request (or a database
+  // change) has superseded, so an older response never replaces the newer
+  // database's tables or the newer table's columns. Separate counters keep a
+  // list refresh from cancelling a describe and vice versa.
+  let listScope = 0;
+  let describeScope = 0;
+
   async function loadTables(): Promise<void> {
+    const scope = ++listScope;
+    const db = database;
     loading = true;
     loadError = "";
     try {
-      tables = await client.sql.listTables(database);
-    } catch (err: unknown) {
+      const listed = await client.sql.listTables(db);
+      if (scope !== listScope) return;
+      tables = listed;
+    } catch (err) {
+      if (scope !== listScope) return;
       tables = [];
-      loadError = `Could not list the tables of ${database}: ${message(err)}. Check that the database is open and retry.`;
+      loadError = `Could not list the tables of ${db}: ${message(err)}. Check that the database is open and retry.`;
     } finally {
-      loading = false;
+      if (scope === listScope) loading = false;
     }
   }
 
   async function describe(table: SQLTableInfo): Promise<void> {
+    const scope = ++describeScope;
+    const db = database;
     describing = table.name;
     describeError = "";
     try {
-      selected = await client.sql.describeTable(database, table.name);
-    } catch (err: unknown) {
+      const described = await client.sql.describeTable(db, table.name);
+      if (scope !== describeScope) return;
+      selected = described;
+    } catch (err) {
+      if (scope !== describeScope) return;
       selected = null;
       describeError = `Could not describe ${table.name}: ${message(err)}. Refresh the table list; the table may have been dropped.`;
     } finally {
-      describing = "";
+      if (scope === describeScope) describing = "";
     }
   }
 
   $effect(() => {
     void database;
+    describeScope++;
     selected = null;
+    describing = "";
     describeError = "";
     void loadTables();
   });
