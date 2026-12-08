@@ -263,6 +263,12 @@ func killDropAt(t *testing.T, raft bool, killAt int) (string, bool) {
 		}
 		acked[k] = v
 	}
+	// Put in the root by someone else while the database is live: no
+	// record names them, so no drop, killed or not, may remove them.
+	live := []string{"added-live.txt", filepath.Join("live-dir", "y")}
+	writeForeign(t, appDir, live...)
+	foreign = append(foreign, live...)
+	foreignTop = []string{"added-live.txt", "keep", "live-dir", "operator-notes.txt"}
 	if err := m.Close(); err != nil {
 		t.Fatalf("Close before the child: %v", err)
 	}
@@ -376,7 +382,7 @@ func killDropAt(t *testing.T, raft bool, killAt int) (string, bool) {
 		t.Fatalf("%s: Drop of the re-created database: %v", when, err)
 	}
 	requireForeign(t, when+", after the re-created database's drop", appDir,
-		append(foreign, "added-later.txt"), []string{"added-later.txt", "keep", "operator-notes.txt"})
+		append(foreign, "added-later.txt"), []string{"added-later.txt", "added-live.txt", "keep", "live-dir", "operator-notes.txt"})
 	if _, err := os.Stat(restarted.dbDir("", dropCrashName)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("%s: catalog directory after the last drop: %v, want it removed", when, err)
 	}

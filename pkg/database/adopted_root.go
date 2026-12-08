@@ -3,9 +3,11 @@ package database
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/util/fsync"
@@ -13,76 +15,107 @@ import (
 
 // adoptedRootsFile, in a database's own catalog directory, names each store
 // root its create adopted -- an explicit data directory that already existed
-// -- with the entries the directory held then. Those entries are not the
-// database's: Drop removes from an adopted root only what the store put there,
-// and the root itself only when that leaves it empty (go-qrdb#923 r7 P0).
+// -- with the entries the database made in it. Only those entries are the
+// database's: whatever else the root holds, before the create or put there
+// while the database is live, is someone else's, and Drop leaves it and the
+// root alone (go-qrdb#923 r7 P0, invariant D1 in docs/plans/923.md).
 //
-// The record is durable before the create puts anything under the root, and
-// Drop removes it last, after the catalog record (invariant D2 in
-// docs/plans/923.md): a drop retried after a crash at any step still finds
-// it while the catalog still holds the database.
+// An entry is recorded, durably, before it is made: a crash between the
+// two leaves a recorded name with nothing under it, never an entry of the
+// database's that no record names. Drop removes the record last, after the
+// catalog record (invariant D2): a drop retried after a crash at any step
+// still finds it while the catalog still holds the database.
 const adoptedRootsFile = "adopted-roots.json"
 
-// noteAdoptedRoot records root as adopted, with the entries it holds now, in
-// dbDir's adoptedRootsFile when root already exists. A root that does not
-// exist yet is the create's own and is not noted.
+// adoptedStorePrefix starts the name of the store directory a database
+// makes inside an adopted root.
+const adoptedStorePrefix = "qrdb-store-"
+
+// claimAdoptedRoot returns the directory the database name stores its data
+// in when its explicit data directory root already exists: a new entry of
+// root, named for the database and recorded in dbDir's adoptedRootsFile
+// before this returns. The record, and dbDir's entry in each directory up to
+// the manager's data directory, are fsynced, so a power loss after the store
+// writes its first file cannot bring back the entry with no record of it.
 //
-// A root already noted keeps what was noted and gains what it holds now. The
-// record a drop that crashed after deleting its catalog record left behind
-// names the foreign entries of then; whatever was added to the root since is
-// foreign too, and a merge can only make a later drop keep more, never remove
-// more.
+// A root that does not exist yet is the create's own: it is returned as it
+// is, not recorded, and Drop removes it whole.
 //
-// The record, and dbDir's entry in each directory up to the manager's data
-// directory, are fsynced before this returns: a power loss after the store
-// writes its first file cannot bring back a root with no record of it.
-func (m *Manager) noteAdoptedRoot(dbDir, root string) error {
+// A record a drop that crashed after deleting its catalog record left
+// behind keeps the entries it names: they are this database name's own, so
+// a later drop removing them, if they are still there, removes nothing of
+// anyone else's.
+func (m *Manager) claimAdoptedRoot(dbDir, root, name string) (string, error) {
 	root = strings.TrimSpace(root)
 	if root == "" {
-		return nil
+		return root, nil
 	}
 	root = filepath.Clean(root)
-	entries, err := os.ReadDir(root)
+	fi, err := os.Lstat(root)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		return root, nil
 	}
 	if err != nil {
-		return err
+		return "", err
+	}
+	if !fi.IsDir() {
+		return "", &StoreRootSwappedError{Root: root, Mode: fi.Mode()}
 	}
 	adopted, err := readAdoptedRoots(dbDir)
 	if err != nil {
-		return err
+		return "", err
 	}
-	known, noted := adopted[root]
-	have := make(map[string]struct{}, len(known)+len(entries))
-	for _, name := range known {
-		have[name] = struct{}{}
+	entry, err := freeStoreEntry(root, name)
+	if err != nil {
+		return "", err
 	}
-	changed := !noted
-	for _, e := range entries {
-		if _, ok := have[e.Name()]; ok {
-			continue
-		}
-		have[e.Name()] = struct{}{}
-		known = append(known, e.Name())
-		changed = true
+	if !containsName(adopted[root], entry) {
+		adopted[root] = append(adopted[root], entry)
+		sort.Strings(adopted[root])
 	}
-	if !changed {
-		return nil
-	}
-	sort.Strings(known)
-	if known == nil {
-		known = []string{}
-	}
-	adopted[root] = known
 	data, err := json.Marshal(adopted)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if err := writeFileAtomic(dbDir, adoptedRootsFile, data); err != nil {
-		return err
+		return "", err
 	}
-	return syncAncestors(dbDir, m.dataDir)
+	if err := syncAncestors(dbDir, m.dataDir); err != nil {
+		return "", err
+	}
+	return filepath.Join(root, entry), nil
+}
+
+// freeStoreEntry names an entry of root that does not exist yet for the
+// store of the database name.
+func freeStoreEntry(root, name string) (string, error) {
+	base := adoptedStorePrefix + name
+	if name == "" || filepath.Base(base) != base || strings.ContainsAny(name, `/\`) {
+		return "", fmt.Errorf("database name %q cannot name a store entry", name)
+	}
+	for i := 1; i <= 1000; i++ {
+		entry := base
+		if i > 1 {
+			entry = base + "-" + strconv.Itoa(i)
+		}
+		_, err := os.Lstat(filepath.Join(root, entry))
+		if errors.Is(err, os.ErrNotExist) {
+			return entry, nil
+		}
+		if err != nil {
+			return "", err
+		}
+	}
+	return "", fmt.Errorf("no free store entry %q in %s", base, root)
+}
+
+func containsName(names []string, name string) bool {
+	for _, n := range names {
+		if n == name {
+			return true
+		}
+	}
+	return false
 }
 
 // readAdoptedRoots reads dbDir's adoptedRootsFile: an empty map when there is
@@ -103,16 +136,65 @@ func readAdoptedRoots(dbDir string) (map[string][]string, error) {
 }
 
 // removeStoreRoot removes a dropped database's store root. A root its create
-// made is the store's alone and is removed whole. A root its create adopted
-// (adoptedRootsFile in dbDir) keeps every entry it held before the create:
-// only the other entries -- the store's -- are removed, and the root itself
-// only when nothing is left in it. Each removal is fsynced into its parent
-// directory before this returns.
+// made is the store's alone and is removed whole. A root that is an entry
+// its create made in an adopted root (adoptedRootsFile in dbDir) is removed,
+// with every other entry the record names in that adopted root; the adopted
+// root, and everything else in it, stays. Each removal is fsynced into its
+// parent directory before this returns.
 func removeStoreRoot(dbDir, root string) error {
-	// Invariant D4 (docs/plans/923.md): the root is acted on only while it
-	// is still a directory of its own. A root swapped for a symlink is never
-	// followed: listing it would remove entries of the link's target.
-	fi, err := os.Lstat(root)
+	root = filepath.Clean(root)
+	adopted, err := readAdoptedRoots(dbDir)
+	if err != nil {
+		return err
+	}
+	// A root the record names as adopted is never removed, nor anything in
+	// it the record does not name: the store lives in an entry of it.
+	if _, isAdopted := adopted[root]; isAdopted {
+		return &AdoptedRootError{Root: root}
+	}
+	parent := filepath.Dir(root)
+	if owned := adopted[parent]; containsName(owned, filepath.Base(root)) {
+		// Invariant D4 for the adopted root too: one swapped for a
+		// symlink is never followed into the link's target.
+		fi, err := os.Lstat(parent)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !fi.IsDir() {
+			return &StoreRootSwappedError{Root: parent, Mode: fi.Mode()}
+		}
+		for _, entry := range owned {
+			if err := removeOwnedEntry(filepath.Join(parent, entry)); err != nil {
+				return err
+			}
+			dropStep(dropStepStoreEntry)
+		}
+		return fsync.Dir(parent)
+	}
+	return removeOwnedEntry(root)
+}
+
+// AdoptedRootError refuses to remove a store root that is itself a root a
+// create adopted: the database's data is in an entry of it, and the rest of
+// it is not the database's.
+type AdoptedRootError struct {
+	Root string
+}
+
+func (e *AdoptedRootError) Error() string {
+	return "database: store root " + strconv.Quote(e.Root) +
+		" is a directory the database adopted, not its own; it is not removed"
+}
+
+// removeOwnedEntry removes path, a directory the database made, and fsyncs
+// its parent. Invariant D4 (docs/plans/923.md): it is acted on only while it
+// is still a directory of its own. One swapped for a symlink or a file is
+// never followed or removed. A path already gone is not an error.
+func removeOwnedEntry(path string) error {
+	fi, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -120,45 +202,9 @@ func removeStoreRoot(dbDir, root string) error {
 		return err
 	}
 	if !fi.IsDir() {
-		return &StoreRootSwappedError{Root: root, Mode: fi.Mode()}
+		return &StoreRootSwappedError{Root: path, Mode: fi.Mode()}
 	}
-	adopted, err := readAdoptedRoots(dbDir)
-	if err != nil {
-		return err
-	}
-	foreign, ok := adopted[filepath.Clean(root)]
-	if !ok {
-		return removeDurably(root)
-	}
-	keep := make(map[string]struct{}, len(foreign))
-	for _, name := range foreign {
-		keep[name] = struct{}{}
-	}
-	entries, err := os.ReadDir(root)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	left := 0
-	for _, e := range entries {
-		if _, theirs := keep[e.Name()]; theirs {
-			left++
-			continue
-		}
-		if err := fsync.RemoveAll(filepath.Join(root, e.Name())); err != nil {
-			return err
-		}
-		dropStep(dropStepStoreEntry)
-	}
-	if err := fsync.Dir(root); err != nil {
-		return err
-	}
-	if left > 0 {
-		return nil
-	}
-	return removeDurably(root)
+	return removeDurably(path)
 }
 
 // removeDurably removes path and everything under it, then fsyncs its parent

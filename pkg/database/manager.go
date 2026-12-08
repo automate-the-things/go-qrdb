@@ -570,12 +570,19 @@ func (m *Manager) create(ctx context.Context, cfg DatabaseConfig, creds seal.Cre
 		return nil, &OpenError{Name: cfg.Name, Err: err}
 	}
 	// An explicit data directory that already exists is adopted, not owned:
-	// what it holds now is noted, so Drop removes only what the store puts
-	// there (removeStoreRoot).
+	// the database never writes in it directly, because Drop could not tell
+	// its files from ones put there later by anyone else. It gets a store
+	// directory of its own inside the root, recorded durably before it is
+	// made (claimAdoptedRoot), and that directory is the database's
+	// data_dir from here on: the catalog record, the binding and every
+	// node open the store there, and Drop removes only it.
 	if cfg.DataDir != "" && !cfg.DataDirDefault {
-		if err := m.noteAdoptedRoot(dbDir, dataDir); err != nil {
+		storeDir, err := m.claimAdoptedRoot(dbDir, dataDir, cfg.Name)
+		if err != nil {
 			return nil, undo.run(ctx, &OpenError{Name: cfg.Name, Err: err})
 		}
+		cfg.DataDir = storeDir
+		dataDir = storeDir
 	}
 
 	// Default mode for backward compat.
@@ -1261,11 +1268,10 @@ func (m *Manager) drop(ctx context.Context, key dbKey, db *Database) error {
 	//    Invariant D2 (docs/plans/923.md): a restart, from any point below,
 	//    completes the drop or leaves the database whole, and never removes
 	//    a file the database did not create. Two rules keep it:
-	//    - The record of what an adopted root held before the create
+	//    - The record of the entries the database made in an adopted root
 	//      (adoptedRootsFile in dbDir) is the last thing removed, after the
 	//      catalog record: while the catalog still holds the database, a
-	//      retry reads it and removes only the store's own entries. Removed
-	//      earlier, a retry would find no record and remove the whole root.
+	//      retry reads it and removes only those entries, never the root.
 	//    - Every removal is made durable (its parent directory fsynced)
 	//      before the next step, so a power loss cannot bring back a step
 	//      that a later, durable step relied on.
@@ -1281,7 +1287,8 @@ func (m *Manager) drop(ctx context.Context, key dbKey, db *Database) error {
 				return &DropError{Name: name, Err: err}
 			}
 			// Only the store's own entries: an explicit directory the
-			// create adopted keeps what it held before (removeStoreRoot).
+			// create adopted keeps everything it did not record making
+			// there (removeStoreRoot).
 			if err := removeStoreRoot(dbDir, root); err != nil {
 				return &DropError{Name: name, Err: err}
 			}
@@ -1328,8 +1335,8 @@ func (m *Manager) drop(ctx context.Context, key dbKey, db *Database) error {
 	dropStep(dropStepCatalogDeleted)
 	//    The record goes last. A crash before this removal leaves a catalog
 	//    directory holding only the record, of a database the catalog no
-	//    longer has; a create of the name merges into it (noteAdoptedRoot),
-	//    so it can only keep more, never remove more.
+	//    longer has; a create of the name adds to it (claimAdoptedRoot),
+	//    and the entries it names are only ever this name's own.
 	if err := removeDurably(dbDir); err != nil {
 		return &DropError{Name: name, Err: err}
 	}

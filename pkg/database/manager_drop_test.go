@@ -67,20 +67,26 @@ func TestManager_DropRemovesTheDataDirItMade(t *testing.T) {
 
 // TestManager_DropRemovesAdoptedEmptyDataDir checks that an explicit data
 // directory that existed empty is removed once the store's entries are gone.
-func TestManager_DropRemovesAdoptedEmptyDataDir(t *testing.T) {
+func TestManager_DropKeepsAdoptedEmptyDataDir(t *testing.T) {
 	m, _, _ := newRootedManager(t)
 	dir := filepath.Join(t.TempDir(), "app-data")
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.Create(DatabaseConfig{Name: "app", Backend: BackendPebble, DataDir: dir}); err != nil {
+	db, err := m.Create(DatabaseConfig{Name: "app", Backend: BackendPebble, DataDir: dir})
+	if err != nil {
 		t.Fatalf("Create: %v", err)
+	}
+	if want := filepath.Join(dir, adoptedStorePrefix+"app"); db.Config().DataDir != want {
+		t.Fatalf("DataDir on an adopted root = %q, want its own entry %q", db.Config().DataDir, want)
 	}
 	if err := m.Drop(context.Background(), "app"); err != nil {
 		t.Fatalf("Drop: %v", err)
 	}
-	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("emptied data dir after the drop: stat err = %v, want it removed", err)
+	// The directory existed before the database: it is not the database's
+	// to remove (D1), only the entry the database made in it.
+	if got := entryNames(t, dir); len(got) != 0 {
+		t.Fatalf("adopted data dir after the drop holds %v, want it empty", got)
 	}
 }
 

@@ -77,7 +77,9 @@ func validMemoryConfig(name string) DatabaseConfig {
 func validDedicatedMemoryConfig(t *testing.T, name string) DatabaseConfig {
 	t.Helper()
 	cfg := validMemoryConfig(name)
-	cfg.DataDir = t.TempDir()
+	// A directory the create makes: one that already exists is adopted, and
+	// the database's data_dir becomes an entry of it (claimAdoptedRoot).
+	cfg.DataDir = filepath.Join(t.TempDir(), "data")
 	return cfg
 }
 
