@@ -999,6 +999,10 @@ var identityRules = []rule{
 	as(&role.RoleNotFoundError{}, NotFound),
 	as(&role.RoleNameExistsError{}, AlreadyExists),
 	as(&role.RoleIDExistsError{}, AlreadyExists),
+	// A built-in name held by a role with another id: the tenant is not in
+	// a state the reconcile can converge until an operator renames or
+	// deletes that role.
+	as(&role.BuiltInRoleIDConflictError{}, FailedPrecondition),
 	// Reserved whether or not anything holds it: malformed, not a collision.
 	as(&role.ReservedRoleNameError{}, InvalidArgument),
 	as(&role.SystemRoleImmutableError{}, PermissionDenied),

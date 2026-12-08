@@ -407,6 +407,127 @@ func TestReconcileBuiltInRoles_LeavesCustomRolesUntouched(t *testing.T) {
 	}
 }
 
+// seedSquattingRole writes a CUSTOM role holding a built-in's name under an
+// id that is not the built-in's canonical one, in the store's own layout: the
+// record a user created under the name on a build where it was not yet
+// reserved (CreateRole now pins a reserved name to its canonical id, so the
+// record can only predate the reservation).
+func seedSquattingRole(t *testing.T, kv kvstore.KVStore, tenantID, name string) *Role {
+	t.Helper()
+	ctx := context.Background()
+
+	created := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
+	r := &Role{
+		ID:          "squatter-" + tenantID + "-" + name,
+		Name:        name,
+		TenantID:    tenantID,
+		Permissions: []permission.Permission{permission.RolesRead},
+		CreatedAt:   created,
+		UpdatedAt:   created,
+	}
+	data, err := json.Marshal(r)
+	if err != nil {
+		t.Fatalf("marshal squatting role: %v", err)
+	}
+	if err := kv.Put(ctx, primaryKey(r.ID), data); err != nil {
+		t.Fatalf("put primary: %v", err)
+	}
+	if err := kv.Put(ctx, tenantIndexKey(tenantID, r.ID), []byte(r.ID)); err != nil {
+		t.Fatalf("put tenant index: %v", err)
+	}
+	if err := kv.Put(ctx, nameIndexKey(tenantID, name), []byte(r.ID)); err != nil {
+		t.Fatalf("put name index: %v", err)
+	}
+	return r
+}
+
+// assertSquatterUntouched fails unless the role named name in tenantID is
+// still the squatting record, with its own id, grants, UpdatedAt and no
+// System flag.
+func assertSquatterUntouched(t *testing.T, svc RoleServicer, tenantID string, squatter *Role) {
+	t.Helper()
+	ctx := tenant.WithTenantID(context.Background(), tenantID)
+	stored, err := svc.GetRoleByName(ctx, tenantID, squatter.Name)
+	if err != nil {
+		t.Fatalf("GetRoleByName(%s, %s): %v", tenantID, squatter.Name, err)
+	}
+	if stored.ID != squatter.ID {
+		t.Errorf("%s now held by id %s, want the squatter %s", squatter.Name, stored.ID, squatter.ID)
+	}
+	if !permissionSetsEqual(stored.Permissions, squatter.Permissions) {
+		t.Errorf("%s permissions = %v, want unchanged %v", squatter.Name, stored.Permissions, squatter.Permissions)
+	}
+	if !stored.UpdatedAt.Equal(squatter.UpdatedAt) {
+		t.Errorf("%s UpdatedAt moved to %v: reconcile wrote to it", squatter.Name, stored.UpdatedAt)
+	}
+	if stored.System {
+		t.Errorf("%s became a system role", squatter.Name)
+	}
+}
+
+// TestReconcileBuiltInRoles_RefusesBuiltInNameUnderAnotherID: a custom role
+// holding a built-in's name under a non-canonical id is refused with a typed
+// error and left exactly as it was, never adopted and widened to the
+// built-in's grants, while the tenant's other built-ins still converge (row
+// #1877, Tenant 18:58Z on #2107). tenant-agent is the case found; operator
+// shows the rule is not specific to it.
+func TestReconcileBuiltInRoles_RefusesBuiltInNameUnderAnotherID(t *testing.T) {
+	for _, name := range []string{RoleNameTenantAgent, RoleNameOperator} {
+		t.Run(name, func(t *testing.T) {
+			const tenantID = "acme"
+			ctx := context.Background()
+			kv := newMemKVStore()
+			svc, err := NewStore(kv, WithHolderRevoker(noHolders{}))
+			if err != nil {
+				t.Fatalf("NewStore: %v", err)
+			}
+			squatter := seedSquattingRole(t, kv, tenantID, name)
+
+			report, err := svc.ReconcileBuiltInRoles(ctx, tenantID)
+			var conflict *BuiltInRoleIDConflictError
+			if !errors.As(err, &conflict) {
+				t.Fatalf("ReconcileBuiltInRoles error = %v, want a BuiltInRoleIDConflictError", err)
+			}
+			if conflict.TenantID != tenantID || conflict.Name != name ||
+				conflict.StoredID != squatter.ID || conflict.CanonicalID != SystemRoleID(tenantID, name) {
+				t.Errorf("conflict = %+v, want tenant %s, name %s, stored %s, canonical %s",
+					conflict, tenantID, name, squatter.ID, SystemRoleID(tenantID, name))
+			}
+			if report == nil || len(report.Failed) != 1 || report.Failed[0].Name != name {
+				t.Fatalf("report = %+v, want one failure for %s", report, name)
+			}
+			if r := resultFor(report, name); r != nil {
+				t.Errorf("report lists %s as converged: %+v", name, r)
+			}
+
+			assertSquatterUntouched(t, svc, tenantID, squatter)
+			if _, err := svc.GetRole(ctx, SystemRoleID(tenantID, name)); err == nil {
+				t.Errorf("a canonical %s was written beside the squatter", name)
+			}
+
+			// The refusal of one role does not stop the others.
+			for _, want := range BuiltInRoles(tenantID) {
+				if want.Name == name {
+					continue
+				}
+				stored, err := svc.GetRoleByName(ctx, tenantID, want.Name)
+				if err != nil {
+					t.Fatalf("GetRoleByName(%s): %v", want.Name, err)
+				}
+				if stored.ID != want.ID || !permissionSetsEqual(stored.Permissions, want.Permissions) {
+					t.Errorf("%s not converged: %+v", want.Name, stored)
+				}
+			}
+
+			// A second run refuses again and still writes nothing to it.
+			if _, err := svc.ReconcileBuiltInRoles(ctx, tenantID); !errors.As(err, &conflict) {
+				t.Fatalf("second ReconcileBuiltInRoles error = %v, want the conflict again", err)
+			}
+			assertSquatterUntouched(t, svc, tenantID, squatter)
+		})
+	}
+}
+
 // TestReconcileBuiltInRoles_SecondCallWritesNothing is the idempotency claim,
 // asserted on the STORE rather than only on the report: a converged tenant must
 // cost zero writes, because this runs on every boot of every node and a no-op
