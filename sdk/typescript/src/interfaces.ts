@@ -1651,8 +1651,9 @@ export interface DatabaseClient {
     updateEtcd(name: string, etcd: DatabaseEtcdProtocolInfo): Promise<DatabaseInfo>;
 
     /**
-     * Seals a database's encryption barrier: its data is unreadable until
-     * the database is unsealed (POST /v1/databases/{name}/seal).
+     * Seals a database's encryption barrier (POST /v1/databases/{name}/seal):
+     * its data stays on disk but is unreadable until the database is
+     * unsealed. The node and every other database are unaffected.
      *
      * @param name - Database name.
      */
@@ -1664,7 +1665,8 @@ export interface DatabaseClient {
      * unsealed by a quorum of its holders from the qrdb CLI.
      *
      * @param name - Database name.
-     * @param secret - The database barrier passphrase.
+     * @param secret - The database barrier passphrase; empty for a strategy
+     *   that takes no secret.
      */
     unseal(name: string, secret: string): Promise<void>;
 

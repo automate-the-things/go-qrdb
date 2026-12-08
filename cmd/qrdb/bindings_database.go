@@ -193,8 +193,9 @@ func (b *DatabaseBinding) BarrierStatus(name string) (*transport.DatabaseBarrier
 	return status, nil
 }
 
-// Seal seals the named database's encryption barrier: its data is
-// unreadable until it is unsealed again.
+// Seal seals one database's barrier: its data stays on disk, unreadable
+// until the database is unsealed. The node and every other database stay
+// as they are.
 func (b *DatabaseBinding) Seal(name string) error {
 	b.logger.Debug("Seal called", "name", name)
 	cl, err := b.conn.loadClient()
@@ -210,7 +211,8 @@ func (b *DatabaseBinding) Seal(name string) error {
 	return nil
 }
 
-// Unseal unseals the named database's encryption barrier with secret. The
+// Unseal unseals one database's barrier with its secret: the passphrase of
+// a passphrase database, or empty for a strategy that takes none. The
 // secret is never logged.
 func (b *DatabaseBinding) Unseal(name, secret string) error {
 	b.logger.Debug("Unseal called", "name", name)
