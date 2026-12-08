@@ -2025,9 +2025,14 @@ check-version-reconciled:
 test-version-reconciled:
 	@./scripts/check-version-reconciled_test.sh
 
-# Changelog fragments (changelog.d/README.md): every fragment is well formed;
-# with BASE=<ref>, BASE...HEAD adds no line to CHANGELOG.md's [Unreleased].
-BASE :=
+# Changelog fragments (changelog.d/README.md): every fragment is well formed,
+# and BASE...HEAD adds no line to CHANGELOG.md's [Unreleased]. BASE defaults
+# to HEAD^1, the parent the lint-gates checkout (fetch-depth: 2) holds: on a
+# pull_request run that is the merge commit's first parent (the PR's base), on
+# a merge_group or push run the commit before the entry, so BASE...HEAD is the
+# change under test. `:=` keeps an environment BASE out; `BASE=<ref>` on the
+# command line checks another range and `BASE=` skips the [Unreleased] check.
+BASE := HEAD^1
 
 .PHONY: check-changelog-fragments
 check-changelog-fragments: override export CL_BASE := $(value BASE)

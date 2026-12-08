@@ -96,9 +96,10 @@ Markdown list items. A pull request with no user-visible change adds none.
 example. Two pull requests never touch the same line, so their notes never
 conflict.
 
-`make check-changelog-fragments BASE=<base ref>` fails on a malformed
-fragment and on a change that adds a line to the `[Unreleased]` section;
-`make lint-gates` runs it without `BASE`.
+`make check-changelog-fragments` fails on a malformed fragment and on a
+change that adds a line to the `[Unreleased]` section; `make lint-gates` runs
+it. `BASE` defaults to `HEAD^1`, `BASE=<ref>` checks another range and
+`BASE=` skips the `[Unreleased]` check.
 
 ## Cutting a release
 

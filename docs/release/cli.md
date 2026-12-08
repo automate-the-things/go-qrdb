@@ -74,12 +74,14 @@ Removed, Fixed, Security; writes `VERSION`; deletes the fragments; runs
 fragment, a version that already has a section, or a release with no entry.
 It never commits.
 
-## `make check-changelog-fragments [BASE=<ref>]` / `make test-changelog-fragments`
+## `make check-changelog-fragments [BASE=<ref>, default HEAD^1]` / `make test-changelog-fragments`
 
 Every `changelog.d/` fragment is well formed
-([changelog.d/README.md](../../changelog.d/README.md)); with `BASE`, the
-change `BASE...HEAD` adds no line to `CHANGELOG.md`'s `[Unreleased]` section.
-A change that deletes fragments is a release cut and skips that second check.
+([changelog.d/README.md](../../changelog.d/README.md)), and the change
+`BASE...HEAD` adds no line to `CHANGELOG.md`'s `[Unreleased]` section. `BASE`
+defaults to `HEAD^1`, the parent the lint-gates checkout holds, so CI checks
+the change under test; `BASE=<ref>` checks another range and `BASE=` skips the
+`[Unreleased]` check.
 
 ## `make release-artifacts` / `make release-cross PLATFORM=<goos>/<goarch>`
 
