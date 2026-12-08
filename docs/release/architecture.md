@@ -70,7 +70,9 @@ is no release bot, no bot secret and no workflow that creates a tag:
 1. **VERSION is authoritative.** The release is the version the merged
    `VERSION` file names. A release is therefore reviewed like any other change,
    as a commit that bumps `VERSION` and adds the matching `CHANGELOG.md`
-   section, before anything is published.
+   section, before anything is published. `make changelog-assemble` writes
+   that commit's content: it moves the `changelog.d/` fragments into the new
+   section and writes `VERSION`.
 2. **`make release-alpha` never writes VERSION.** It tags the merged bump and
    creates no commit. It refuses, before fetching or writing anything, when
    `VERSION` on `HEAD` does not already name the requested release ("merge the
