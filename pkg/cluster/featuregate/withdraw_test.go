@@ -163,10 +163,20 @@ func TestWithdraw_Refusals(t *testing.T) {
 	}
 }
 
-func TestUnsupportedFeatureError_NamesWithdrawCommand(t *testing.T) {
+// TestUnsupportedFeatureError_NamesFeatureAndRelease pins the message to
+// what an operator can do: no command or API reaches Gate.Withdraw yet, so
+// the error names the feature and the remedy (a release that implements it)
+// and never a withdraw command.
+func TestUnsupportedFeatureError_NamesFeatureAndRelease(t *testing.T) {
 	msg := (&UnsupportedFeatureError{Feature: GuardedWrites}).Error()
-	if want := "qrdb cluster features withdraw " + string(GuardedWrites); !strings.Contains(msg, want) {
+	if want := "activated feature " + string(GuardedWrites); !strings.Contains(msg, want) {
 		t.Fatalf("error %q does not name %q", msg, want)
+	}
+	if want := "run a release that does"; !strings.Contains(msg, want) {
+		t.Fatalf("error %q does not name %q", msg, want)
+	}
+	if strings.Contains(msg, "withdraw") {
+		t.Fatalf("error %q names a withdraw command that does not exist", msg)
 	}
 }
 
