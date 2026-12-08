@@ -10,7 +10,7 @@
  *   1. Roles → create two custom roles.
  *   2. Users → create a user holding the first role.
  *   3. Both appear in their lists and detail views.
- *   4. User detail → move the user from the first role to the second
+ *   4. User sheet → move the user from the first role to the second
  *      (roles.unassign / roles.assign).
  *   5. Delete the user, then both roles.
  *
@@ -39,11 +39,19 @@ test.afterEach(async () => {
 });
 
 /** Loads the app shell fresh from the daemon and opens an admin view. */
-async function openAdminView(page: Page, label: "Users" | "Roles", createLabel: string): Promise<void> {
+async function openAdminView(page: Page, label: "Roles", createLabel: string): Promise<void> {
   await page.goto(UI_BASE_URL);
   await expect(page.getByText("Seal Manager")).toBeVisible({ timeout: LOAD_TIMEOUT });
   await page.getByRole("button", { name: label, exact: true }).click();
   await expect(page.getByRole("button", { name: createLabel })).toBeVisible({ timeout: LOAD_TIMEOUT });
+}
+
+/** Opens the Users page from the shell; Create user shows once it has loaded. */
+async function openUsersView(page: Page): Promise<void> {
+  await page.goto(UI_BASE_URL);
+  await expect(page.getByText("Seal Manager")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await page.getByRole("button", { name: "Users", exact: true }).click();
+  await expect(page.getByTestId("users-create")).toBeVisible({ timeout: LOAD_TIMEOUT });
 }
 
 /** Expects the success toast with the given text. */
@@ -77,10 +85,11 @@ async function openRow(page: Page, text: string): Promise<void> {
   await expect(page.locator(".toast .alert-error")).toHaveCount(0);
 }
 
-/** Opens the user's detail view after a reload. */
+/** Opens the user's sheet from their row after a reload. */
 async function openUser(page: Page): Promise<void> {
-  await openAdminView(page, "Users", "Create User");
+  await openUsersView(page);
   await openRow(page, USER);
+  await expect(page.getByRole("dialog", { name: "Edit user" })).toBeVisible({ timeout: LOAD_TIMEOUT });
   await expect(page.getByPlaceholder("Enter username")).toHaveValue(USER, { timeout: LOAD_TIMEOUT });
 }
 
@@ -104,13 +113,15 @@ test("roles + users create, assign, reassign, delete round-trip (UI ↔ live dae
   await expect(page.getByTestId("role-delete")).toBeVisible();
 
   // --- 2. A user holding role A ----------------------------------------------
-  await openAdminView(page, "Users", "Create User");
-  await page.getByRole("button", { name: "Create User" }).click();
+  await openUsersView(page);
+  await page.getByTestId("users-create").click();
+  await expect(page.getByRole("dialog", { name: "Create user" })).toBeVisible({ timeout: LOAD_TIMEOUT });
   await page.getByPlaceholder("Enter username").fill(USER);
   await page.getByTestId("user-email").fill(`${USER}@example.test`);
-  await expect(page.locator("#user-detail-tenant")).toHaveValue("system");
+  // The sheet's Tenant field: a fresh daemon has no "default" tenant, so it starts on System.
+  await expect(page.locator("select#user-detail-tenant")).toHaveValue("system");
   await page.getByTestId(`user-role-${ROLE_A}`).check();
-  await page.getByRole("button", { name: "Create", exact: true }).click();
+  await page.getByTestId("user-save").click();
   await expectToast(page, `User "${USER}" created`);
 
   // --- 3. Listed, and the detail shows role A only ---------------------------
@@ -130,11 +141,11 @@ test("roles + users create, assign, reassign, delete round-trip (UI ↔ live dae
 
   // --- 5. Delete the user, then both roles -----------------------------------
   await page.getByTestId("user-delete").click();
-  await expect(page.getByTestId("user-delete")).toHaveText("Confirm Delete");
+  await expect(page.getByTestId("user-delete")).toHaveText("Confirm delete");
   await page.getByTestId("user-delete").click();
   await expectToast(page, `User "${USER}" deleted`);
 
-  await openAdminView(page, "Users", "Create User");
+  await openUsersView(page);
   await expect(page.getByRole("cell", { name: USER, exact: true })).toHaveCount(0);
 
   for (const role of [ROLE_A, ROLE_B]) {
