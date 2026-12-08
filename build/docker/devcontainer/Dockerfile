@@ -3,20 +3,28 @@
 ARG GO_IMAGE
 # The official Trivy image by digest (scripts/tool-pins.sh).
 ARG TRIVY_IMAGE
-# Build-time module and tool downloads go through this proxy.
-ARG GO_BUILD_PROXY=https://proxy.golang.org
+# Build-time module and tool downloads go through the Go proxy chain in the
+# goproxy BuildKit secret (DS-11899; `make` passes GO_BUILD_PROXY, else
+# GOPROXY), mounted only in the RUNs that fetch and exported for that RUN
+# alone, so no history entry and no image config keeps the address (a build
+# argument's value is recorded in the history). An absent or empty secret
+# means https://proxy.golang.org. No trailing `direct` is added
+# (dependency-resolution.md, "No direct fetch, anywhere").
 
 # ---------------------------------------------------------------------------
 FROM ${TRIVY_IMAGE} AS trivy
 
 # ---------------------------------------------------------------------------
 FROM ${GO_IMAGE} AS tools
-ARG GO_BUILD_PROXY
-ENV GOTOOLCHAIN=local CGO_ENABLED=0 GOPROXY=${GO_BUILD_PROXY} GOBIN=/out
+ENV GOTOOLCHAIN=local CGO_ENABLED=0 GOBIN=/out
 COPY scripts/tool-pins.sh /tmp/tool-pins.sh
 # gosec builds in its own module with XTOOLS_VERSION and XNET_VERSION and its version stamped by -ldflags.
 # buf builds in its own module with XNET_VERSION too (buf's own go.mod still pins an x/net with a HIGH CVE).
-RUN set -eu; \
+RUN --mount=type=secret,id=goproxy \
+    set -eu; \
+    GOPROXY=https://proxy.golang.org; \
+    if [ -s /run/secrets/goproxy ]; then GOPROXY=$(cat /run/secrets/goproxy); fi; \
+    export GOPROXY; \
     . /tmp/tool-pins.sh; \
     go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${GOLANGCI_LINT_VERSION}"; \
     go install "github.com/rhysd/actionlint/cmd/actionlint@${ACTIONLINT_VERSION}"; \
@@ -40,8 +48,7 @@ RUN set -eu; \
 
 # First-party modules resolve through git, so this stage has git.
 FROM ${GO_IMAGE} AS modules
-ARG GO_BUILD_PROXY
-ENV GOTOOLCHAIN=local GOFLAGS=-mod=readonly GOMODCACHE=/gomodcache GOPROXY=${GO_BUILD_PROXY}
+ENV GOTOOLCHAIN=local GOFLAGS=-mod=readonly GOMODCACHE=/gomodcache
 RUN apk add --no-cache git
 WORKDIR /src
 
@@ -57,8 +64,11 @@ COPY test/performance/tikv/go.mod test/performance/tikv/go.sum test/performance/
 COPY test/vanguardprobe/go.mod test/vanguardprobe/go.sum test/vanguardprobe/
 
 # Download the module caches in their own layer.
-RUN --mount=type=secret,id=gomodauth \
+RUN --mount=type=secret,id=goproxy --mount=type=secret,id=gomodauth \
     set -eu; \
+    GOPROXY=https://proxy.golang.org; \
+    if [ -s /run/secrets/goproxy ]; then GOPROXY=$(cat /run/secrets/goproxy); fi; \
+    export GOPROXY; \
     if [ -s /run/secrets/gomodauth ]; then \
       set -a; . /run/secrets/gomodauth; set +a; \
       echo "==> go mod download: Gitea module credentials mounted"; \
@@ -71,7 +81,12 @@ RUN --mount=type=secret,id=gomodauth \
       echo "==> go mod download ($m)"; \
       (cd "$m" && go mod download); \
     done
-RUN set -eu; \
+# go mod verify loads the module graph, so it gets the same proxy chain.
+RUN --mount=type=secret,id=goproxy \
+    set -eu; \
+    GOPROXY=https://proxy.golang.org; \
+    if [ -s /run/secrets/goproxy ]; then GOPROXY=$(cat /run/secrets/goproxy); fi; \
+    export GOPROXY; \
     for m in . sdk/go sdk/go/gorm/conformance test/clusterproof \
         test/performance/cmd/kvcompare test/performance/etcd-benchmark \
         test/performance/qrdb test/performance/tikv test/vanguardprobe; do \
@@ -133,18 +148,25 @@ USER dev:dev
 # Go 1.27.4 is required by the module graph.
 FROM golang:1.27.4-bookworm AS dev
 
-# Optional dev-cache proxies.
-ARG DEVCACHE_APT_PROXY=""
-ARG DEVCACHE_NPM_REGISTRY=""
+# Optional dev-cache proxies (#2061): the apt cache and the npm registry
+# arrive as the devcache_apt and devcache_npm BuildKit secrets, mounted only
+# in the RUNs that read them, so no layer and no history entry keeps the
+# address (a build argument's value is recorded in the history). Each is used
+# when set and reachable; the apt setting, written in apt's nested form, is
+# removed before its layer ends. Absent or empty secrets build the same image
+# from the public mirrors.
 
 # curl for the reachability probes below.
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
 # Install build, test, and debugging dependencies.
-RUN set -eu; \
-    if [ -n "$DEVCACHE_APT_PROXY" ] && curl -fsS --max-time 3 -o /dev/null "$DEVCACHE_APT_PROXY"; then \
-        echo "Acquire::http::Proxy \"$DEVCACHE_APT_PROXY\";" > /etc/apt/apt.conf.d/01devcache; \
+RUN --mount=type=secret,id=devcache_apt \
+    set -eu; \
+    proxy=""; \
+    if [ -s /run/secrets/devcache_apt ]; then proxy=$(cat /run/secrets/devcache_apt); fi; \
+    if [ -n "$proxy" ] && curl -fsS --max-time 3 -o /dev/null "$proxy"; then \
+        printf 'Acquire { http { Proxy "%s"; }; };\n' "$proxy" > /etc/apt/apt.conf.d/01devcache; \
     fi; \
     apt-get update && apt-get install -y --no-install-recommends \
     make \
@@ -166,22 +188,30 @@ RUN set -eu; \
     rm -f /etc/apt/apt.conf.d/01devcache
 
 # Install Node.js 20 from NodeSource.
-RUN set -eu; \
-    if [ -n "$DEVCACHE_APT_PROXY" ] && curl -fsS --max-time 3 -o /dev/null "$DEVCACHE_APT_PROXY"; then \
-        echo "Acquire::http::Proxy \"$DEVCACHE_APT_PROXY\";" > /etc/apt/apt.conf.d/01devcache; \
+RUN --mount=type=secret,id=devcache_apt --mount=type=secret,id=devcache_npm \
+    set -eu; \
+    proxy=""; \
+    if [ -s /run/secrets/devcache_apt ]; then proxy=$(cat /run/secrets/devcache_apt); fi; \
+    if [ -n "$proxy" ] && curl -fsS --max-time 3 -o /dev/null "$proxy"; then \
+        printf 'Acquire { http { Proxy "%s"; }; };\n' "$proxy" > /etc/apt/apt.conf.d/01devcache; \
     fi; \
     curl -fsSL https://deb.nodesource.com/setup_20.x | bash - && \
     apt-get install -y nodejs && \
     rm -rf /var/lib/apt/lists/*; \
     rm -f /etc/apt/apt.conf.d/01devcache; \
-    if [ -n "$DEVCACHE_NPM_REGISTRY" ] && curl -fsS --max-time 3 -o /dev/null "$DEVCACHE_NPM_REGISTRY"; then \
-        npm config set registry "$DEVCACHE_NPM_REGISTRY" --global; \
+    registry=""; \
+    if [ -s /run/secrets/devcache_npm ]; then registry=$(cat /run/secrets/devcache_npm); fi; \
+    if [ -n "$registry" ] && curl -fsS --max-time 3 -o /dev/null "$registry"; then \
+        npm config set registry "$registry" --global; \
     fi
 
 # Install Playwright Chromium dependencies for E2E tests.
-RUN set -eu; \
-    if [ -n "$DEVCACHE_APT_PROXY" ] && curl -fsS --max-time 3 -o /dev/null "$DEVCACHE_APT_PROXY"; then \
-        echo "Acquire::http::Proxy \"$DEVCACHE_APT_PROXY\";" > /etc/apt/apt.conf.d/01devcache; \
+RUN --mount=type=secret,id=devcache_apt \
+    set -eu; \
+    proxy=""; \
+    if [ -s /run/secrets/devcache_apt ]; then proxy=$(cat /run/secrets/devcache_apt); fi; \
+    if [ -n "$proxy" ] && curl -fsS --max-time 3 -o /dev/null "$proxy"; then \
+        printf 'Acquire { http { Proxy "%s"; }; };\n' "$proxy" > /etc/apt/apt.conf.d/01devcache; \
     fi; \
     apt-get update && apt-get install -y --no-install-recommends \
     libnss3 \

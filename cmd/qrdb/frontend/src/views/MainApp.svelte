@@ -84,6 +84,7 @@
   import UserManager from "./admin/UserManager.svelte";
   import RoleManager from "./admin/RoleManager.svelte";
   import GroupManager from "./admin/GroupManager.svelte";
+  import PolicyManager from "./admin/PolicyManager.svelte";
   import AuthFactorsPage from "./admin/AuthFactorsPage.svelte";
   import InvitationsPage from "./admin/InvitationsPage.svelte";
   import VolumePoolManager from "./admin/VolumePoolManager.svelte";
@@ -616,6 +617,8 @@
             <RoleManager {client} />
           {:else if navStore.context.view === 'groups'}
             <GroupManager {client} />
+          {:else if navStore.context.view === 'policies'}
+            <PolicyManager {client} />
           {:else if navStore.context.view === 'auth-factors'}
             <AuthFactorsPage {client} />
           {:else if navStore.context.view === 'volume-pools'}

@@ -594,7 +594,18 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
       // SDK CertBinding shape, as the server lists it on the User record.
       certBindings?: { thumbprint: string; kind: string; notAfter?: string }[];
     }>();
-    const roleStore = new Map<string, {
+    // ABAC policy documents keyed "<tenant>/<name>", stored verbatim as the
+// SDK sends them (no key-case conversion), like the server's store.
+type MockABACPolicy = {
+  apiVersion: string;
+  kind: string;
+  metadata: { name: string; tenant?: string; created?: string; updated?: string; [k: string]: unknown };
+  spec: { enabled?: boolean; rules?: unknown[]; [k: string]: unknown };
+};
+const abacPolicyStore = new Map<string, MockABACPolicy>();
+const abacPolicyKey = (tenant: string | undefined, name: string): string => `${tenant || "default"}/${name}`;
+
+const roleStore = new Map<string, {
       id: string;
       name: string;
       tenant: string;
@@ -791,6 +802,12 @@ let authFactorSetVersion = 0;
       2: "DELETE",
       3: "RANGE",
     };
+
+    // The store revision of the last batch that wrote, as the server keeps
+    // it: a batch with a PUT or DELETE commits at the next revision, a
+    // read-only batch answers 0 (pkg/service BatchService.Execute). It
+    // starts at 100 so a test can tell it apart from a count of ops.
+    let batchRevision = 100;
 
     // Mock Wails runtime for event bus (used by WatchClient)
     w.runtime = {
@@ -1299,6 +1316,46 @@ let authFactorSetVersion = 0;
               throw new Error(`key "${key}" not found`);
             }
             return val;
+          },
+          // #1880: the mock has one replica, so every level and mode reads
+          // and writes the same store; an unknown one is refused as Go does.
+          PutWithMode: async (database: string, key: string, value: string, mode: string) => {
+            useDatabase(database);
+            maybeReject("KVBinding.PutWithMode");
+            if (!["sync", "wal_durable", "batched"].includes(mode)) {
+              throw new Error(`unknown write mode "${mode}"`);
+            }
+            kvStore.set(key, value);
+            kvLeaseBindings.delete(key);
+            recordRevision(key, value);
+          },
+          GetWithConsistency: async (database: string, key: string, level: string) => {
+            useDatabase(database);
+            maybeReject("KVBinding.GetWithConsistency");
+            if (!["strong", "linearizable", "eventual"].includes(level)) {
+              throw new Error(`unknown consistency level "${level}"`);
+            }
+            const val = kvStore.get(key);
+            if (val === undefined) {
+              throw new Error(`key "${key}" not found`);
+            }
+            return val;
+          },
+          PutIfAbsent: async (database: string, key: string, value: string) => {
+            useDatabase(database);
+            maybeReject("KVBinding.PutIfAbsent");
+            if (kvStore.has(key)) return false;
+            kvStore.set(key, value);
+            recordRevision(key, value);
+            return true;
+          },
+          CompareAndSwap: async (database: string, key: string, expected: string, next: string) => {
+            useDatabase(database);
+            maybeReject("KVBinding.CompareAndSwap");
+            if (!kvStore.has(key) || kvStore.get(key) !== expected) return false;
+            kvStore.set(key, next);
+            recordRevision(key, next);
+            return true;
           },
           Delete: async (database: string, key: string) => {
             // Held per database ("KVBinding.Delete@<database>"); a held
@@ -1842,6 +1899,7 @@ let authFactorSetVersion = 0;
           Execute: async (database: string, ops: { type: number | string; key: string; value?: string }[]) => {
             maybeReject("BatchBinding.Execute");
             useDatabase(database);
+            let writes = false;
             const responses = ops.map((op: { type: number | string; key: string; value?: string }) => {
               // Handle both numeric (from SDK) and string op types
               const typeStr = typeof op.type === "number"
@@ -1849,6 +1907,7 @@ let authFactorSetVersion = 0;
                 : String(op.type).toUpperCase();
               switch (typeStr) {
                 case "PUT":
+                  writes = true;
                   kvStore.set(op.key, op.value ?? "");
                   return { key: op.key, value: "" };
                 case "GET": {
@@ -1856,13 +1915,16 @@ let authFactorSetVersion = 0;
                   return { key: op.key, value: val ?? "" };
                 }
                 case "DELETE":
+                  writes = true;
                   kvStore.delete(op.key);
                   return { key: op.key, value: "" };
                 default:
                   return { key: op.key, value: "" };
               }
             });
-            return { responses };
+            if (!writes) return { responses, revision: 0 };
+            batchRevision += 1;
+            return { responses, revision: batchRevision };
           },
           ImportFile: async (_database: string, _filePath: string, _opts: unknown) => {
             maybeReject("BatchBinding.ImportFile");
@@ -2543,6 +2605,69 @@ let authFactorSetVersion = 0;
           ListPermissions: async () => {
             maybeReject("RoleBinding.ListPermissions");
             return { categories: [] };
+          },
+        },
+        // Mirrors the server's /v1/abac/policies semantics: a duplicate name
+        // conflicts, a missing one is not found, an update keeps created.
+        ABACPolicyBinding: {
+          Create: async (policy: MockABACPolicy) => {
+            maybeReject("ABACPolicyBinding.Create");
+            if (!policy?.metadata?.name) throw new Error("invalid policy: metadata.name is required");
+            const tenant = policy.metadata.tenant || "default";
+            const key = abacPolicyKey(tenant, policy.metadata.name);
+            if (abacPolicyStore.has(key)) {
+              throw new Error(`policy "${policy.metadata.name}" already exists`);
+            }
+            const now = new Date().toISOString();
+            const stored = structuredClone({
+              ...policy,
+              metadata: { ...policy.metadata, tenant, created: now, updated: now },
+            });
+            abacPolicyStore.set(key, stored);
+            return structuredClone(stored);
+          },
+          Get: async (tenantId: string, name: string) => {
+            maybeReject("ABACPolicyBinding.Get");
+            const p = abacPolicyStore.get(abacPolicyKey(tenantId, name));
+            if (!p) throw new Error(`policy "${name}" not found`);
+            return structuredClone(p);
+          },
+          List: async (tenantId: string) => {
+            await maybeHold("ABACPolicyBinding.List");
+            maybeReject("ABACPolicyBinding.List");
+            const tenant = tenantId || "default";
+            const policies = Array.from(abacPolicyStore.values())
+              .filter((p) => p.metadata.tenant === tenant)
+              .sort((a, b) => a.metadata.name.localeCompare(b.metadata.name))
+              .map((p) => structuredClone(p));
+            return { policies };
+          },
+          Update: async (policy: MockABACPolicy) => {
+            // A held update settles (or rejects) only when the spec releases it.
+            await maybeHold("ABACPolicyBinding.Update");
+            maybeReject("ABACPolicyBinding.Update");
+            const tenant = policy.metadata.tenant || "default";
+            const key = abacPolicyKey(tenant, policy.metadata.name);
+            const prev = abacPolicyStore.get(key);
+            if (!prev) throw new Error(`policy "${policy.metadata.name}" not found`);
+            // As PolicyService.UpdatePolicy: a document carrying metadata.updated
+            // replaces only that version, and every write moves the version on.
+            if (policy.metadata.updated && policy.metadata.updated !== prev.metadata.updated) {
+              throw new Error(`service: abac policy "${policy.metadata.name}" in tenant "${tenant}" changed concurrently`);
+            }
+            const updated = new Date(Math.max(Date.now(), Date.parse(prev.metadata.updated ?? "") + 1 || 0)).toISOString();
+            const stored = structuredClone({
+              ...policy,
+              metadata: { ...policy.metadata, tenant, created: prev.metadata.created, updated },
+            });
+            abacPolicyStore.set(key, stored);
+            return structuredClone(stored);
+          },
+          Delete: async (tenantId: string, name: string) => {
+            maybeReject("ABACPolicyBinding.Delete");
+            if (!abacPolicyStore.delete(abacPolicyKey(tenantId, name))) {
+              throw new Error(`policy "${name}" not found`);
+            }
           },
         },
         // GroupBinding speaks the Go transport group types: requests and
