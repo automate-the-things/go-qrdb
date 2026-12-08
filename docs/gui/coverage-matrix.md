@@ -14,7 +14,7 @@ The UI reaches the backend only through the TypeScript SDK (`@qrdb/sdk`, `sdk/ty
 | Admin | `drain` | views/cluster/MembersSection.svelte (behind a ConfirmDialog) | admin-cluster.spec.ts admin-views.spec.ts | *verified* |
 | Admin | `getTopology` | stores/connection-manager.svelte.ts views/cluster/TopologyPage.svelte  | admin-topology.spec.ts real-backend/rebalance-real.spec.ts  |  |
 | Admin | `health` | homeData.ts (in views/home)  | setup-wizard.spec.ts admin-views.spec.ts  |  |
-| Admin | `metrics` | views/ops/MetricsPage.svelte (#/ops/metrics: filter, a chart per family over 5 min / 15 min / 1 h, ?sheet=<family>; desktop shows not available) | admin-metrics.spec.ts dom/metrics-roundtrip.spec.ts | *verified* |
+| Admin | `metrics` | views/ops/MetricsPage.svelte (#/ops/metrics: filter, a chart per family over 5 min / 15 min / 1 h, ?sheet=<family>; desktop reads AdminBinding.Metrics) | admin-metrics.spec.ts (web and desktop) dom/metrics-roundtrip.spec.ts, sdk wails-metrics-contract.test.ts | *verified* |
 | Admin | `listJoinRequests` | homeData.ts (in views/home) (Home "Needs your action") views/cluster/JoinSection.svelte (raft only; desktop binding not implemented, the section says so) | admin-cluster.spec.ts sdk rest-contract.test.ts | *verified* |
 | Admin | `approveJoinRequest` | views/cluster/JoinSection.svelte (?sheet=join-<id>) | sdk rest-contract.test.ts | REST only: the mocked tier is desktop, which has no join-request binding |
 | Admin | `rejectJoinRequest` | views/cluster/JoinSection.svelte (?sheet=join-<id>, behind a ConfirmDialog) | sdk rest-contract.test.ts | REST only, as above |
@@ -44,8 +44,14 @@ The UI reaches the backend only through the TypeScript SDK (`@qrdb/sdk`, `sdk/ty
 | Tenant | `listDeleted` | views/admin/DeletedTenantsSection.svelte (Tenants page, a page at a time, Show more) | tenant-lifecycle.spec.ts sdk tenant-lifecycle-contract.test.ts | *verified* |
 | Tenant | `reconcileDeleted` | views/admin/DeletedTenantsSection.svelte (Tenants page, "Reconcile", behind a ConfirmDialog; the report lists removed, skipped and failed) | tenant-lifecycle.spec.ts sdk tenant-lifecycle-contract.test.ts | *verified* |
 | Tenant | `update` (with `status`) | views/admin/TenantLifecycleSection.svelte (Tenants page, Suspend / Disable / Activate as the status allows, behind a ConfirmDialog) | tenant-lifecycle.spec.ts sdk tenant-lifecycle-contract.test.ts | *verified* |
+| UserAuthFactor | `add` | views/admin/AuthFactorsPage.svelte (#/access/factors, ?sheet=enrol-factor; an mTLS certificate is sent as the SHA-256 of its DER) | dom/auth-factors-roundtrip.spec.ts sdk user-auth-factors-contract.test.ts | *verified* |
+| UserAuthFactor | `list` | views/admin/AuthFactorsPage.svelte (factors of the picked user, revoked ones included) | dom/auth-factors-roundtrip.spec.ts sdk user-auth-factors-contract.test.ts | *verified* |
+| UserAuthFactor | `get` | not in UI: the factor sheet opens from the listed record | sdk user-auth-factors-contract.test.ts | not in UI |
+| UserAuthFactor | `relabel` | views/admin/AuthFactorsPage.svelte (?sheet=factor-<id>) | dom/auth-factors-roundtrip.spec.ts sdk user-auth-factors-contract.test.ts | *verified* |
+| UserAuthFactor | `remove` | views/admin/AuthFactorsPage.svelte (factor sheet, behind a ConfirmDialog; the last active factor is revoked with force and the dialog says so) | dom/auth-factors-roundtrip.spec.ts sdk user-auth-factors-contract.test.ts | *verified* |
+| UserAuthFactor | `rotate` | views/admin/AuthFactorsPage.svelte (?sheet=factor-<id>) | dom/auth-factors-roundtrip.spec.ts sdk user-auth-factors-contract.test.ts | *verified* |
 
-Rows: 36 operations, 28 *verified*, 3 by name match only (`capabilities`, `getTopology`, `health`), 2 REST only (`approveJoinRequest`, `rejectJoinRequest`: proved by the SDK contract test, since the mocked tier's desktop binding has no join-request call), 3 database rows (`updateEtcd` gap none; `seal`, `unseal` REST only, no desktop binding).
+Rows: 42 operations, 33 *verified*, 3 by name match only (`capabilities`, `getTopology`, `health`), 2 REST only (`approveJoinRequest`, `rejectJoinRequest`: proved by the SDK contract test, since the mocked tier's desktop binding has no join-request call), 3 database rows (`updateEtcd` gap none; `seal`, `unseal` REST only, no desktop binding).
 
 ## No API
 
@@ -68,4 +74,4 @@ The frame every view mounts in (docs/gui/design.md, Shell). These rows reach no 
 | ScopeSwitcher | server, tenant, database and page crumbs; the server and database crumbs are menus | components/shell/ScopeSwitcher.svelte, ContextBar.svelte | admin-dashboard.spec.ts web-mode-smoke.spec.ts shell.spec.ts | *verified* |
 | command palette | Ctrl-K or Cmd-K; goes to a page, a database or a command by name; arrows, Enter, Escape; focus returns | components/shell/CommandPalette.svelte | shell.spec.ts | *verified* |
 
-Operations not in UI: 1 (`database.updateBarrier`: the server refuses barrier changes after creation, so the settings form shows the barrier read-only). In UI without e2e: 0. Displays not in UI: 0. Displays with a partial field gap: 0.
+Operations not in UI: 2 (`database.updateBarrier`: the server refuses barrier changes after creation, so the settings form shows the barrier read-only; `authFactors.get`: the factor sheet opens from the listed record). In UI without e2e: 0. Displays not in UI: 0. Displays with a partial field gap: 0.
