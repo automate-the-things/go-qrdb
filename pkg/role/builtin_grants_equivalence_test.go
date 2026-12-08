@@ -413,10 +413,12 @@ func TestBuiltinRoleGrants_AuditorMatchesGoldenSet(t *testing.T) {
 
 // goldenTenantAgentPermissions is the tenant-agent grant set of row #1877
 // slice 1: read the tenant's users, roles, permissions and audit; read and
-// write its data. No role-write permission.
+// write its data; slice 3 (ruling 1876, item 436) adds roles:assign and
+// roles:unassign, bounded to custom roles. No role create, update or delete.
 var goldenTenantAgentPermissions = []permission.Permission{
 	permission.UsersRead, permission.UsersList,
 	permission.RolesRead, permission.RolesList, permission.PermissionsList,
+	permission.RolesAssign, permission.RolesUnassign,
 	permission.AuditRead, permission.AuditQuery,
 	permission.KVPut, permission.KVGet, permission.KVDelete,
 	permission.KVList, permission.KVExists, permission.KVRange,

@@ -65,7 +65,9 @@ const (
 	// It is held by a Tenant Agent principal: scoped to one non-system
 	// tenant, with a fixed least-privilege set that reads the tenant's
 	// users, roles, permissions and audit and reads and writes its data.
-	// It is not a FIPS 140-3 role and holds no role-write permission.
+	// It is not a FIPS 140-3 role. Of the role writes it holds only
+	// roles:assign and roles:unassign, for custom roles (ruling 1876,
+	// item 436): it never assigns or removes a built-in role.
 	RoleTenantAgent = "tenant-agent"
 )
 

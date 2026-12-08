@@ -139,6 +139,12 @@ type RoleNotAssignableError = role.NotAssignableError
 // only within a non-system tenant.
 type RoleTenantAgentScopeError = role.TenantAgentScopeError
 
+// RoleTenantAgentBuiltInRoleError is returned when a caller holding the
+// tenant-agent role and not Admin assigns or removes a built-in role: the
+// tenant-agent assigns and unassigns custom roles only. A permission denial
+// on every transport.
+type RoleTenantAgentBuiltInRoleError = role.TenantAgentBuiltInRoleError
+
 // RoleServiceRequiredError is returned when a role-assignment write names a
 // role but the node has no role service to validate it against. It is a
 // composition fault, never an authorization decision: the write is refused
