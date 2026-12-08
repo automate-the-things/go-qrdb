@@ -349,6 +349,12 @@ func WithInvitationRedeemLimiter(l ratelimit.Limiter) NodeOption {
 	return func(o *nodeOptions) { o.invitationRedeemLimiter = l }
 }
 
+// WithRegistrationGate installs the composer's RegistrationGate on the
+// public Register verb. Equivalent to server.WithRegistrationGate.
+func WithRegistrationGate(g service.RegistrationGate) NodeOption {
+	return func(o *nodeOptions) { o.registrationGate = g }
+}
+
 // WithHolderActLimiter replaces the built-in token bucket that throttles
 // share-holder acts, on the ceremony and on the embedded transport.
 // Equivalent to server.WithHolderActLimiter; the caller closes it.
@@ -368,6 +374,7 @@ func mergeSeamOptions(n nodeOptions, serverOpts []server.ServerOption) []server.
 		server.WithDEKProvider(n.dekProvider),
 		server.WithHeadSignerProvider(n.headSignerProvider),
 		server.WithInvitationRedeemLimiter(n.invitationRedeemLimiter),
+		server.WithRegistrationGate(n.registrationGate),
 		server.WithHolderActLimiter(n.holderActLimiter),
 		server.WithCertKeyProviderFactory(n.certKeyProviderFactory),
 	}
@@ -507,6 +514,7 @@ type nodeOptions struct {
 	credentialRotation      credentials.RotationValueSource
 	headSignerProvider      vlog.HeadSignerProvider
 	invitationRedeemLimiter ratelimit.Limiter
+	registrationGate        service.RegistrationGate
 	holderActLimiter        ratelimit.Limiter
 	certKeyProviderFactory  cakey.ProviderFactory
 	certProvider            cert.CertProvider
@@ -1006,6 +1014,7 @@ func withCryptoInfra(infra lifecycle.Infra, cfg *qrdbconfig.Config, serverOpts [
 	infra.DEKProvider = crypto.DEKProvider
 	infra.HeadSignerProvider = crypto.HeadSignerProvider
 	infra.InvitationRedeemLimiter = crypto.InvitationRedeemLimiter
+	infra.RegistrationGate = crypto.RegistrationGate
 	infra.HolderActLimiter = crypto.HolderActLimiter
 	// The login CA is built inside BuildServices, so its seams are forwarded
 	// here rather than to server.New, which would be too late.
@@ -1950,6 +1959,7 @@ func (n *Node) completeStandaloneBoot(ctx context.Context, pending *pendingStand
 		// users:invite and its unauthenticated redemption.
 		InvitationTTL:           pending.cfg.Auth.InvitationTTL,
 		InvitationRequireKeyPin: pending.cfg.Auth.InvitationRequireKeyPin,
+		RegistrationMode:        pending.cfg.Auth.RegistrationMode,
 		// The node's own auth-chain vocabulary (see Node.authMethods).
 		AuthMethodVocabulary: n.authMethods.IsAuthMethod,
 		// Reuse the sealed-window ceremony service: holder registrations made
@@ -2606,6 +2616,7 @@ func (n *Node) completeClusteredBoot(ctx context.Context, pending *pendingCluste
 		// users:invite and its unauthenticated redemption.
 		InvitationTTL:           pending.cfg.Auth.InvitationTTL,
 		InvitationRequireKeyPin: pending.cfg.Auth.InvitationRequireKeyPin,
+		RegistrationMode:        pending.cfg.Auth.RegistrationMode,
 		// The node's own auth-chain vocabulary (see Node.authMethods).
 		AuthMethodVocabulary: n.authMethods.IsAuthMethod,
 		// Reuse the sealed-window ceremony service: holder registrations made
@@ -3481,6 +3492,7 @@ func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts [
 		// users:invite and its unauthenticated redemption.
 		InvitationTTL:           cfg.Auth.InvitationTTL,
 		InvitationRequireKeyPin: cfg.Auth.InvitationRequireKeyPin,
+		RegistrationMode:        cfg.Auth.RegistrationMode,
 		// The node's own auth-chain vocabulary (see Node.authMethods).
 		AuthMethodVocabulary: n.authMethods.IsAuthMethod,
 		// The tenant defaults qrdbd applies, read from the same configuration
@@ -3756,6 +3768,7 @@ func NewClusteredNode(ctx context.Context, cfg *qrdbconfig.Config, members map[u
 		// users:invite and its unauthenticated redemption.
 		InvitationTTL:           cfg.Auth.InvitationTTL,
 		InvitationRequireKeyPin: cfg.Auth.InvitationRequireKeyPin,
+		RegistrationMode:        cfg.Auth.RegistrationMode,
 		// The node's own auth-chain vocabulary (see Node.authMethods).
 		AuthMethodVocabulary: n.authMethods.IsAuthMethod,
 	}, cfg, serverOpts)
@@ -5079,6 +5092,9 @@ func (n *Node) buildEmbeddedOpts(svcNode *lifecycle.Node, ceremonySvc service.Ce
 	if svcNode.Invitations != nil {
 		opts = append(opts, embedded.WithInvitations(svcNode.Invitations))
 	}
+	if svcNode.Registration != nil {
+		opts = append(opts, embedded.WithRegistration(svcNode.Registration))
+	}
 	if svcNode.TenantOnboarding != nil {
 		opts = append(opts, embedded.WithTenantOnboarding(svcNode.TenantOnboarding))
 	}
@@ -5358,6 +5374,9 @@ func buildServerOpts(svcNode *lifecycle.Node, ceremonySvc service.CeremonyServic
 	}
 	if svcNode.Invitations != nil {
 		opts = append(opts, server.WithInvitations(svcNode.Invitations))
+	}
+	if svcNode.Registration != nil {
+		opts = append(opts, server.WithRegistration(svcNode.Registration))
 	}
 	// The SO PIN store the SO gate verifies against is the one tenant create
 	// commits a tenant SO's PIN to, as cmd/qrdbd wires it. Without it a

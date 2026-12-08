@@ -1316,6 +1316,19 @@ service QRDBService {
         option (qrdb.v1.permission) = "tenants:set_entitlements";
     }
 
+    // TenantSetRegistration sets a tenant's account registration mode:
+    // invite_only, open, or inherit (follow auth.registration_mode). A
+    // tenant Admin may set its own tenant; the system tenant is never open.
+    rpc TenantSetRegistration(TenantSetRegistrationRequest) returns (TenantRegistrationResponse) {
+        option (qrdb.v1.permission) = "tenants:set_registration";
+    }
+
+    // TenantGetRegistration reports a tenant's own registration mode and
+    // the effective mode Register enforces.
+    rpc TenantGetRegistration(TenantGetRegistrationRequest) returns (TenantRegistrationResponse) {
+        option (qrdb.v1.permission) = "tenants:read";
+    }
+
     // TenantListDeleted pages through retired tenant ids with their deletion
     // records, in ascending id order. A deleted tenant id is retired
     // permanently; this is how an operator enumerates which ids can never be
@@ -5531,6 +5544,28 @@ message TenantUpdateQuotasRequest {
 message TenantUpdateEntitlementsRequest {
     string             id           = 1;
     TenantEntitlements entitlements = 2;
+}
+
+// TenantSetRegistrationRequest sets a tenant's account registration mode.
+message TenantSetRegistrationRequest {
+    string id   = 1;
+    // mode is invite_only, open, or inherit.
+    string mode = 2;
+}
+
+// TenantGetRegistrationRequest names the tenant whose registration mode
+// is read.
+message TenantGetRegistrationRequest {
+    string id = 1;
+}
+
+// TenantRegistrationResponse is a tenant's registration setting.
+message TenantRegistrationResponse {
+    string tenant_id = 1;
+    // mode is the tenant's own value: invite_only, open, or inherit.
+    string mode      = 2;
+    // effective is the mode Register enforces: invite_only or open.
+    string effective = 3;
 }
 
 // ===========================================================================

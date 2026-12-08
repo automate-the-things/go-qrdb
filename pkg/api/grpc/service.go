@@ -317,11 +317,14 @@ type qrdbServiceServer struct {
 	certProv      cert.CertProvider
 	certEnroll    service.CertEnrollmentServicer
 	invitationSvc service.InvitationServicer
-	onboarding    service.TenantOnboardingServicer
-	collectionSvc service.CollectionServicer
-	backupSvc     service.BackupServicer
-	rebalanceSvc  service.RebalanceServicer
-	sqlSvc        service.SQLServicer
+	// registrationSvc is the public Register verb and the node default
+	// registration mode; nil reports invite_only.
+	registrationSvc service.RegistrationServicer
+	onboarding      service.TenantOnboardingServicer
+	collectionSvc   service.CollectionServicer
+	backupSvc       service.BackupServicer
+	rebalanceSvc    service.RebalanceServicer
+	sqlSvc          service.SQLServicer
 
 	// userAuthFactorSvc is a registration carrier only: RegisterService
 	// registers it as the separate qrdb.v1.UserAuthFactorService (see

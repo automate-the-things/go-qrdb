@@ -73,6 +73,7 @@ type Server struct {
 	certProv     cert.CertProvider
 	certEnroll   service.CertEnrollmentServicer
 	invitations  service.InvitationServicer
+	registration service.RegistrationServicer
 	// enrollSrv is the PUBLIC enrolment MCP server on EnrollPath; nil when
 	// no invitation service is wired.
 	enrollSrv         *mcpserver.MCPServer
@@ -471,6 +472,13 @@ func WithCertEnrollment(svc service.CertEnrollmentServicer) ServerOption {
 // enrolment endpoint (EnrollPath) whose one tool redeems an invitation.
 func WithInvitations(svc service.InvitationServicer) ServerOption {
 	return func(s *Server) { s.invitations = svc }
+}
+
+// WithRegistration configures the account registration service: the
+// public Register verb and the node default the tenant registration
+// read reports.
+func WithRegistration(svc service.RegistrationServicer) ServerOption {
+	return func(s *Server) { s.registration = svc }
 }
 
 // WithTenantOnboarding wires the service behind qrdb_tenant_create.

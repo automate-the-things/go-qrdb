@@ -112,6 +112,18 @@ type RegistrationResult struct {
 // RegistrationServicer is the public Register verb.
 type RegistrationServicer interface {
 	Register(ctx context.Context, req *RegistrationRequest) (*RegistrationResult, error)
+	// NodeDefault is auth.registration_mode, the mode of every tenant
+	// without its own: GetTenantRegistrationMode resolves against it.
+	NodeDefault() tenant.RegistrationMode
+}
+
+// RegistrationNodeDefault is r's node default, invite_only when r is nil:
+// a transport built without the Register verb reports the closed default.
+func RegistrationNodeDefault(r RegistrationServicer) tenant.RegistrationMode {
+	if r == nil {
+		return tenant.RegistrationModeInviteOnly
+	}
+	return r.NodeDefault()
 }
 
 // RegistrationDeps are the collaborators of a RegistrationService.
@@ -142,6 +154,14 @@ var _ RegistrationServicer = (*RegistrationService)(nil)
 // NewRegistrationService builds a RegistrationService.
 func NewRegistrationService(deps RegistrationDeps) *RegistrationService {
 	return &RegistrationService{inv: deps.Invitations, nodeDefault: deps.NodeDefault, gate: deps.Gate}
+}
+
+// NodeDefault is the node default registration mode: open or invite_only.
+func (s *RegistrationService) NodeDefault() tenant.RegistrationMode {
+	if s != nil && s.nodeDefault == tenant.RegistrationModeOpen {
+		return tenant.RegistrationModeOpen
+	}
+	return tenant.RegistrationModeInviteOnly
 }
 
 // WithRegistrationGate installs the composer's gate, replacing any
