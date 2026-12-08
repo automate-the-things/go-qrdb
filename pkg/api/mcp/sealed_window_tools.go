@@ -116,7 +116,7 @@ func builtinToolCatalogue() []serverTool {
 		vlogTools(nil),
 		policyTools(nil),
 		credentialTools(nil),
-		tenantTools(nil, nil, nil),
+		tenantTools(nil, nil, nil, nil),
 		tenantBarrierTools(nil, tenantBarrierAuthorizers{}),
 		volumePoolTools(nil),
 		backupTools(nil),
