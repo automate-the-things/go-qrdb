@@ -262,11 +262,21 @@ func TestTenantAgentRole_CLI_PerProtocol(t *testing.T) {
 	t.Parallel()
 	t.Run("standalone", func(t *testing.T) {
 		t.Parallel()
-		testTenantAgentPerProtocol(t, startMultiProtocolNode(t))
+		testTenantAgentPerProtocol(t, startTenantEntitlementNode(t))
 	})
 	t.Run("raft", func(t *testing.T) {
 		t.Parallel()
-		nodes, _ := startMultiProtocolCluster(t, 0)
+		// Each node entitles tenants to raft isolation and a system-managed
+		// barrier on its own default pool (the cluster's seal config is the
+		// harness's, so the entitlement YAML's seal block is dropped).
+		var poolDirs [3]string
+		for i := range poolDirs {
+			poolDirs[i] = t.TempDir()
+		}
+		nodes, _ := startMultiProtocolClusterWithNodeConfig(t, 0, func(i int) string {
+			return strings.TrimPrefix(tenantEntitlementYAML("passphrase", poolDirs[i]), "seal:\n  enabled: true\n  strategy: passphrase\n")
+		})
+		createVolumePoolCLI(t, nodes[0].cli, nodes[0].cliArgsFor(multiProtocols[0]), "default")
 		testTenantAgentPerProtocol(t, nodes[0])
 	})
 }
@@ -319,7 +329,7 @@ func testTenantAgentPerProtocol(t *testing.T, n *multiProtoNode) {
 			if out, err := runQRDB(t, n.cli, setupConn, "database", "create", dbName); err != nil {
 				t.Fatalf("[%s] %s tenant: database create %s: %v\noutput: %s", setup.name, kind.name, dbName, err, out)
 			}
-			custom := runRoleCLI(t, n, setup, setupConn, "create", "--name", "ta-custom", "--permissions", "kv:get", "--tenant-id", tenantID)
+			custom := runRoleCLI(t, n, setup, setupConn, "create", "--name", "ta-custom", "--permissions", "users:read", "--tenant-id", tenantID)
 
 			for _, proto := range multiProtocols {
 				t.Run(proto.name, func(t *testing.T) {
@@ -390,7 +400,11 @@ func (c tenantAgentCase) agentReadsAndWrites() {
 	c.run(c.agentConn, "roles", "permissions")
 	c.run(c.agentConn, "audit", "query")
 	key, value := "ta-key-"+c.proto.name, "ta-value-"+c.kind+"-"+c.proto.name
-	c.run(c.agentConn, "--database", c.dbName, "kv", "put", key, value)
+	// The database's group may still be electing a leader on the first
+	// write: the documented retryable 503.
+	if out, err := runQRDBRetryingUnavailable(c.t, c.n.cli, c.agentConn, "--database", c.dbName, "kv", "put", key, value); err != nil {
+		c.t.Fatalf("%sagent kv put %s: %v\noutput: %s", c.label(), key, err, out)
+	}
 	if out := c.run(c.agentConn, "--database", c.dbName, "kv", "get", key); !strings.Contains(out, value) {
 		c.t.Fatalf("%sagent kv get %s = %q, want %q", c.label(), key, out, value)
 	}
@@ -404,7 +418,8 @@ func (c tenantAgentCase) agentRefusedPrivileged() {
 		what string
 		args []string
 	}{
-		{"tenant create", []string{"tenant", "create", "--id", c.tenantID + "-x", "--name", "Refused", "--isolation-type", "prefix"}},
+		{"tenant create", append([]string{"tenant", "create", "--id", c.tenantID + "-x", "--name", "Refused", "--isolation-type", "prefix"},
+			adminCSRArgsForTenant(c.t, c.n, c.proto, c.tenantID+"-x-admin")...)},
 		{"tenant barrier seal", []string{"tenant", "barrier-seal", "--id", c.tenantID}},
 		{"database seal", []string{"database", "seal", c.dbName}},
 		{"volume pool list", []string{"volume-pool", "list"}},
@@ -489,7 +504,7 @@ func (c tenantAgentCase) roleUpdateDeleteRefused() {
 		conn []string
 	}{{"tenant Admin", c.adminConn}, {"agent", c.agentConn}} {
 		for _, args := range [][]string{
-			{"roles", "update", c.agentRole, "--permissions", "kv:get"},
+			{"roles", "update", c.agentRole, "--permissions", "users:read"},
 			{"roles", "delete", c.agentRole},
 		} {
 			out, err := runQRDB(c.t, c.n.cli, who.conn, args...)
