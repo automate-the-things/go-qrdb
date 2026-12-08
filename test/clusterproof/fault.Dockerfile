@@ -16,15 +16,21 @@
 FROM debian:bookworm-slim
 
 # Optional apt cache (#2061), as in build/docker/devcontainer/Dockerfile:
-# used when set and reachable, removed before the layer ends. The image has
-# no curl, so bash's /dev/tcp probes it.
-ARG DEVCACHE_APT_PROXY=""
-RUN set -eu; \
-    if [ -n "$DEVCACHE_APT_PROXY" ]; then \
-        hp=${DEVCACHE_APT_PROXY#*://}; hp=${hp%%/*}; hp=${hp##*@}; \
+# the address arrives as the devcache_apt BuildKit secret, which no layer and
+# no history entry keeps (a build argument's value is recorded in the
+# history). Used when set and reachable, its apt setting removed before the
+# layer ends; an absent or empty secret builds the same image from the
+# public mirrors. The image has no curl, so bash's /dev/tcp probes it. The
+# setting is written in apt's nested form ("Acquire { http { Proxy ...").
+RUN --mount=type=secret,id=devcache_apt \
+    set -eu; \
+    proxy=""; \
+    if [ -s /run/secrets/devcache_apt ]; then proxy=$(cat /run/secrets/devcache_apt); fi; \
+    if [ -n "$proxy" ]; then \
+        hp=${proxy#*://}; hp=${hp%%/*}; hp=${hp##*@}; \
         h=${hp%:*}; p=${hp##*:}; [ "$p" != "$hp" ] || p=80; \
         if timeout 3 bash -c 'exec 3<>"/dev/tcp/$1/$2"' _ "$h" "$p" 2>/dev/null; then \
-            echo "Acquire::http::Proxy \"$DEVCACHE_APT_PROXY\";" > /etc/apt/apt.conf.d/01devcache; \
+            printf 'Acquire { http { Proxy "%s"; }; };\n' "$proxy" > /etc/apt/apt.conf.d/01devcache; \
         fi; \
     fi; \
     apt-get update; \

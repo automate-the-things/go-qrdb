@@ -9,6 +9,12 @@
 # labels, command) and fails on any RFC 1918 address. It names the image and
 # the history entry, never the address.
 #
+# A dev cache named by hostname is no RFC 1918 literal (#2061), so the check
+# also fails on: the value of DEVCACHE_APT_PROXY or DEVCACHE_NPM_REGISTRY,
+# when set, and its host[:port]; and, always, an apt proxy setting
+# (Acquire::http::Proxy) or a DEVCACHE_ name, which only a build argument or
+# a baked setting leaves there.
+#
 #   usage: scripts/ci-image-history.sh <image>...
 set -euo pipefail
 
@@ -19,6 +25,24 @@ fi
 
 octet='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
 private="(^|[^0-9.])(10\.$octet|172\.(1[6-9]|2[0-9]|3[01])|192\.168)\.$octet\.$octet([^0-9]|\$)"
+marker='Acquire::http::Proxy|DEVCACHE_'
+
+# The cache values and their host[:port], as fixed strings for grep -F.
+cache=()
+for v in "${DEVCACHE_APT_PROXY:-}" "${DEVCACHE_NPM_REGISTRY:-}"; do
+	[ -n "$v" ] || continue
+	hp=${v#*://}
+	hp=${hp%%/*}
+	hp=${hp##*@}
+	cache+=(-e "$v")
+	if [ -n "$hp" ]; then cache+=(-e "$hp"); fi
+done
+
+# entries <pattern-args>... prints the 1-based numbers of the history lines
+# grep matches.
+entries() {
+	{ grep -n "$@" <<<"$history" || :; } | while IFS=: read -r entry _; do echo "$entry"; done
+}
 
 status=0
 for image in "$@"; do
@@ -27,12 +51,30 @@ for image in "$@"; do
 		echo "ci-image-history: cannot read $image" >&2
 		exit 1
 	fi
-	while IFS=: read -r entry _; do
+	while read -r entry; do
 		echo "ci-image-history: $image: history entry $entry carries a private address" >&2
 		status=1
-	done < <(grep -En "$private" <<<"$history" || :)
+	done < <(entries -E "$private")
 	if grep -Eq "$private" <<<"$config"; then
 		echo "ci-image-history: $image: its config (env, labels, command) carries a private address" >&2
+		status=1
+	fi
+	if [ ${#cache[@]} -gt 0 ]; then
+		while read -r entry; do
+			echo "ci-image-history: $image: history entry $entry carries a dev cache address" >&2
+			status=1
+		done < <(entries -F "${cache[@]}")
+		if grep -Fq "${cache[@]}" <<<"$config"; then
+			echo "ci-image-history: $image: its config (env, labels, command) carries a dev cache address" >&2
+			status=1
+		fi
+	fi
+	while read -r entry; do
+		echo "ci-image-history: $image: history entry $entry carries an apt proxy setting or a DEVCACHE_ name" >&2
+		status=1
+	done < <(entries -E "$marker")
+	if grep -Eq "$marker" <<<"$config"; then
+		echo "ci-image-history: $image: its config (env, labels, command) carries an apt proxy setting or a DEVCACHE_ name" >&2
 		status=1
 	fi
 done

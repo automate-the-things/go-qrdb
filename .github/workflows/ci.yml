@@ -2379,6 +2379,16 @@ jobs:
           now=$(record "$IT_RECORD")
           if [ -n "$now" ] && [ "$now" != "$it_was" ]; then echo "it_recorded=true" >> "$GITHUB_OUTPUT"; fi
 
+      # #2061: the dev caches reach the builds as BuildKit secrets; neither
+      # image's history nor config may hold a cache address, an apt proxy
+      # setting or a DEVCACHE_ name (scripts/ci-image-history.sh, which
+      # names the entry, never the address). A hit fails the job.
+      - name: Check the devcontainer images' history and config
+        env:
+          CHECK_TOOLCHAIN_IMAGE: ${{ steps.build.outputs.toolchain_image }}
+          CHECK_IT_IMAGE: ${{ steps.build.outputs.it_image }}
+        run: scripts/ci-image-history.sh "$CHECK_TOOLCHAIN_IMAGE" ${CHECK_IT_IMAGE:+"$CHECK_IT_IMAGE"}
+
       - name: Save the toolchain image's digest record
         if: ${{ env.CI_PUBLISH == 'true' && steps.build.outputs.toolchain_recorded == 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -4359,8 +4369,15 @@ jobs:
           rm -f "$RUNNER_TEMP/gomodauth.env"
           exit "$rc"
 
+      # #2061: no cache address in the image's history or config.
+      - name: Check the release image's history and config
+        run: scripts/ci-image-history.sh "qrdbd:$(cat VERSION)"
+
       - name: Build the fault image
         run: make cluster-proof-fault-image
+
+      - name: Check the fault image's history and config
+        run: scripts/ci-image-history.sh "clusterproof-fault:$(cat VERSION)"
 
       - name: Render the cluster's configuration
         run: scripts/cluster-proof-ci.sh render "$CLUSTERPROOF_CI_DIR" "qrdbd:$(cat VERSION)" "clusterproof-fault:$(cat VERSION)"

@@ -147,10 +147,12 @@ func (sr *SystemRunner) Run(benchtime, timeout string, noBuild bool) (*perfresul
 func (sr *SystemRunner) dockerBuild() error {
 	args := []string{"build"}
 	args = append(args, sr.ExtraBuildArgs...)
-	// The apt cache (#2061): every benchmark Dockerfile reads it when set;
-	// the bare name makes docker take the value from this environment.
+	// The apt cache (#2061): every benchmark Dockerfile mounts the
+	// devcache_apt BuildKit secret in its apt-get RUN, and docker reads the
+	// value from this environment. A secret, never a build argument, so no
+	// history entry of the image records the address.
 	if os.Getenv("DEVCACHE_APT_PROXY") != "" {
-		args = append(args, "--build-arg", "DEVCACHE_APT_PROXY")
+		args = append(args, "--secret", "id=devcache_apt,env=DEVCACHE_APT_PROXY")
 	}
 	args = append(args,
 		"-t", sr.Image,
@@ -161,6 +163,8 @@ func (sr *SystemRunner) dockerBuild() error {
 	fmt.Fprintf(os.Stderr, "  Building image %s ...\n", sr.Image)
 
 	cmd := exec.Command("docker", args...)
+	// RUN --mount (the secret above) needs BuildKit.
+	cmd.Env = append(os.Environ(), "DOCKER_BUILDKIT=1")
 	cmd.Stderr = os.Stderr
 
 	if err := cmd.Run(); err != nil {
