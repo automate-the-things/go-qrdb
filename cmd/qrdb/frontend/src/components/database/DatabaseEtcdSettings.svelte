@@ -22,9 +22,10 @@
   The recorded setting is always shown, labelled "configured" when on: no
   API reports whether a listener is serving it. The edit controls show only
   where the server can serve etcd: a raft server, a database on the raft
-  backend, and a binary with etcd compiled in (capabilities `etcd`; a
-  refused capabilities call counts as yes, and the server's own refusal is
-  then shown). Otherwise the section names the first condition that fails.
+  backend, and a binary with etcd compiled in (capabilities `etcd`). A
+  refused or failed capabilities call counts as no: the edit controls stay
+  off and the call's error is shown. Otherwise the section names the first
+  condition that fails.
 -->
 <script lang="ts">
   import { onMount } from "svelte";
@@ -53,6 +54,8 @@
 
   /** Whether the binary serves etcd; null until capabilities answer. */
   let etcdCompiled: boolean | null = $state(null);
+  /** The capabilities call's error, or "" when it answered. */
+  let capabilitiesError = $state("");
 
   onMount(() => {
     client.admin
@@ -60,8 +63,9 @@
       .then((caps) => {
         etcdCompiled = caps.etcd === true;
       })
-      .catch(() => {
-        etcdCompiled = true;
+      .catch((err: unknown) => {
+        capabilitiesError = errorMessage(err, "the capabilities call failed");
+        etcdCompiled = false;
       });
   });
 
@@ -69,6 +73,7 @@
   let offReason = $derived.by((): string => {
     if (connManagerStore.activeServerMode !== "raft") return "standalone node";
     if (database.backend !== "raft") return "the database's backend is not raft";
+    if (capabilitiesError !== "") return `the server's capabilities could not be read: ${capabilitiesError}`;
     if (etcdCompiled === false) return "etcd is not compiled into this server";
     return "";
   });
@@ -142,6 +147,9 @@
     {/if}
     {#if offReason !== ""}
       <p class="text-xs text-lichen" data-testid="db-etcd-off-reason">Not available: {offReason}.</p>
+    {/if}
+    {#if capabilitiesError !== ""}
+      <p class="text-xs text-wax-fg" role="alert" data-testid="db-etcd-capabilities-error">{capabilitiesError}</p>
     {/if}
   </div>
 {/snippet}

@@ -20,7 +20,7 @@
   import { Button, Field, TextInput } from "../../ui/index.ts";
   import { dbWizardStore } from "$stores/database-wizard.svelte.ts";
   import { isMultiNodeServer } from "$stores/connection-manager.svelte.ts";
-  import { splitList } from "../../database/settings-validation.ts";
+  import { errorMessage, splitList } from "../../database/settings-validation.ts";
 
   let { client, onNext, onBack }: { client: Client; onNext: () => void; onBack: () => void } =
     $props();
@@ -34,9 +34,11 @@
   let isRaft = $derived(isMultiNodeServer() || dbWizardStore.serverMode === "raft");
 
   // Whether the server's binary has etcd compiled in, from its capabilities.
-  // Null until the answer arrives. A refused or failed call counts as yes:
-  // the control shows and the server's own refusal, if any, is displayed.
+  // Null until the answer arrives. A refused or failed call counts as no:
+  // the etcd control stays off, the step shows the call's error, and the
+  // wizard sends no protocol.etcd.
   let etcdCompiled: boolean | null = $state(null);
+  let capabilitiesError = $state("");
 
   onMount(() => {
     client.admin
@@ -44,8 +46,9 @@
       .then((caps) => {
         etcdCompiled = caps.etcd === true;
       })
-      .catch(() => {
-        etcdCompiled = true;
+      .catch((err: unknown) => {
+        capabilitiesError = errorMessage(err, "the capabilities call failed");
+        etcdCompiled = false;
       });
   });
 
@@ -145,6 +148,12 @@
               </Field>
             </div>
           {/if}
+        {:else if isRaft && dbWizardStore.backend === "raft" && capabilitiesError !== ""}
+          <div class="divider my-0"></div>
+
+          <p class="text-error text-sm" role="alert" data-testid="db-wizard-etcd-capabilities-error">
+            etcd is not offered: the server's capabilities could not be read: {capabilitiesError}
+          </p>
         {/if}
       </div>
     </div>
