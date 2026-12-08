@@ -49,8 +49,14 @@ async function openWizard(page: Page): Promise<void> {
  * Walks Name → Storage (choosing `backend`) → [Raft] → Protocols. The Raft
  * step is present on a raft server only.
  */
-async function advanceToProtocols(page: Page, backend: string, raft: boolean): Promise<void> {
+async function advanceToProtocols(
+  page: Page,
+  backend: string,
+  raft: boolean,
+  errors: Record<string, string> = {},
+): Promise<void> {
   await openWizard(page);
+  for (const [method, message] of Object.entries(errors)) await injectError(page, method, message);
   await page.locator("#db-name").fill("etcd-db");
   await page.getByRole("button", { name: "Next" }).click();
 
@@ -148,6 +154,23 @@ test.describe("Database wizard - etcd on a raft server", () => {
     await advanceToProtocols(page, "pebble", true);
     await expect(page.locator("main").getByText("MySQL", { exact: true })).toBeVisible();
     await expect(page.getByTestId("db-wizard-etcd-enabled")).toHaveCount(0);
+  });
+
+  test("a refused capabilities call offers no etcd control, shows the error and sends no protocol.etcd", async ({ page }) => {
+    await captureDatabaseCreates(page);
+    await advanceToProtocols(page, "raft", true, { "AdminBinding.Capabilities": "permission denied" });
+
+    const main = page.locator("main");
+    await expect(main.getByTestId("db-wizard-etcd-capabilities-error")).toContainText("permission denied", {
+      timeout: STEP_TIMEOUT,
+    });
+    await expect(main.getByTestId("db-wizard-etcd-enabled")).toHaveCount(0);
+    await advanceProtocolsToCreate(page);
+
+    const creates = await capturedDatabaseCreates(page);
+    expect(creates).toHaveLength(1);
+    expect(creates[0].protocol).toBeUndefined();
+    await clearError(page, "AdminBinding.Capabilities");
   });
 });
 
@@ -258,11 +281,19 @@ test.describe("Database page - etcd on a raft server", () => {
     await clearError(page, "DatabaseBinding.UpdateEtcd");
   });
 
-  test("a refused capabilities call still shows the controls", async ({ page }) => {
+  test("a refused capabilities call shows the error and keeps the etcd controls off", async ({ page }) => {
     await openDatabase(page, "kv", { "AdminBinding.Capabilities": "permission denied" });
     const section = page.getByTestId("db-settings-etcd");
-    await expect(section.getByRole("switch", { name: "etcd v3 protocol" })).toBeVisible({ timeout: STEP_TIMEOUT });
-    await expect(section.getByTestId("db-etcd-off-reason")).toHaveCount(0);
+    await expect(section.getByTestId("db-etcd-capabilities-error")).toContainText("permission denied", {
+      timeout: STEP_TIMEOUT,
+    });
+    await expect(section.getByTestId("db-etcd-off-reason")).toContainText(
+      "the server's capabilities could not be read: ",
+    );
+    await expect(section.getByRole("switch", { name: "etcd v3 protocol" })).toHaveCount(0);
+    await expect(section.getByRole("button", { name: "Save etcd listener" })).toHaveCount(0);
+    await expect(section.getByTestId("db-etcd-state")).toHaveText("etcd: configured");
+    await expect(section.getByTestId("db-etcd-listen-addr")).toHaveText("127.0.0.1:23790");
     await clearError(page, "AdminBinding.Capabilities");
   });
 });
