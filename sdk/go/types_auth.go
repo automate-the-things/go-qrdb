@@ -327,12 +327,6 @@ const ServicePrincipalSubjectPrefix = auth.ServicePrincipalSubjectPrefix
 // transport. (Aliases pkg/auth.IsServicePrincipal.)
 var IsServicePrincipal = auth.IsServicePrincipal
 
-// NewServicePrincipal builds the identity of the in-process service principal
-// name in tenantID holding exactly perms: the authorizer applies every rule to
-// it unchanged and no network transport accepts it. (Aliases
-// pkg/auth.NewServicePrincipal.)
-var NewServicePrincipal = auth.NewServicePrincipal
-
 // ServicePrincipalPresentedError is the refusal every network transport gives
 // a presented identity that claims a service principal, whatever credential
 // produced it. It matches ErrUnauthenticated under errors.Is, so transports
