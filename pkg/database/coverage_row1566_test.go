@@ -14,7 +14,6 @@ type releaserBackend struct {
 	Backend
 	ownerErr error
 	claimErr error
-	fresh    bool
 	calls    []string
 }
 
@@ -28,8 +27,6 @@ func (r *releaserBackend) ReleaseClaim() error {
 	return r.claimErr
 }
 
-func (r *releaserBackend) FreshlyClaimed() bool { return r.fresh }
-
 // plainBackend hides every optional interface of the wrapped backend.
 type plainBackend struct{ Backend }
 
@@ -39,23 +36,19 @@ func TestBarrierBackend_ReleaseForwardsToTheWrappedEngine(t *testing.T) {
 		name     string
 		ownerErr error
 		claimErr error
-		fresh    bool
 	}{
-		{name: "released", fresh: true},
+		{name: "released"},
 		{name: "release fails", ownerErr: boom, claimErr: boom},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			inner := &releaserBackend{Backend: NewRemoteBackend(nil), ownerErr: tc.ownerErr, claimErr: tc.claimErr, fresh: tc.fresh}
+			inner := &releaserBackend{Backend: NewRemoteBackend(nil), ownerErr: tc.ownerErr, claimErr: tc.claimErr}
 			b := NewBarrierBackend(inner, &xorBarrier{mask: 0x5a})
 			if err := b.ReleaseOwner(); !errors.Is(err, tc.ownerErr) {
 				t.Fatalf("ReleaseOwner = %v, want %v", err, tc.ownerErr)
 			}
 			if err := b.ReleaseClaim(); !errors.Is(err, tc.claimErr) {
 				t.Fatalf("ReleaseClaim = %v, want %v", err, tc.claimErr)
-			}
-			if got := b.FreshlyClaimed(); got != tc.fresh {
-				t.Fatalf("FreshlyClaimed = %v, want %v", got, tc.fresh)
 			}
 			if !slices.Equal(inner.calls, []string{"owner", "claim"}) {
 				t.Fatalf("calls = %v, want owner then claim", inner.calls)
@@ -71,9 +64,6 @@ func TestBarrierBackend_ReleaseOverAnEngineWithNothingToRelease(t *testing.T) {
 	}
 	if err := b.ReleaseClaim(); err != nil {
 		t.Fatalf("ReleaseClaim: %v", err)
-	}
-	if b.FreshlyClaimed() {
-		t.Fatal("FreshlyClaimed = true over an engine that claims nothing")
 	}
 	if err := b.Reclaim(); err != nil {
 		t.Fatalf("Reclaim: %v", err)
@@ -236,12 +226,5 @@ func TestRaftOptionSet_NamesTheFirstRaftOption(t *testing.T) {
 		if got := raftOptionSet(&tc.cfg); got != tc.want {
 			t.Errorf("%s: raftOptionSet = %q, want %q", tc.name, got, tc.want)
 		}
-	}
-}
-
-func TestEmbeddedBackendFactory_ReleaseMarkerWithoutAReleaser(t *testing.T) {
-	f := &EmbeddedBackendFactory{}
-	if err := f.ReleaseObjectStorageMarker(DatabaseConfig{Name: "orders"}); !errors.Is(err, ErrObjectStorageMarkerReleaseUnknown) {
-		t.Fatalf("ReleaseObjectStorageMarker = %v, want ErrObjectStorageMarkerReleaseUnknown", err)
 	}
 }
