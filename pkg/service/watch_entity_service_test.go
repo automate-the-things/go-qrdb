@@ -17,7 +17,9 @@ package service
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kv"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
@@ -622,22 +624,31 @@ func TestWatchService_WatchEntity_NilKvSkipped(t *testing.T) {
 func TestWatchService_WatchEntity_ContextCancelDuringSend(t *testing.T) {
 	// This test covers the inner select branch in relayEntityEvents where
 	// the context is canceled while the goroutine is blocked trying to
-	// send an event to the full output channel (line 183 in watch_service.go).
+	// send an event to the full output channel.
 	//
-	// The output channel has a buffer of 16. We fill it completely, then
-	// send one more event that will block on the inner select, and cancel
-	// the context to trigger the ctx.Done() branch.
-	eventsCh := make(chan watch.WatchResponse, 20)
-	readyCh := make(chan struct{})
+	// The watcher's event channel is unbuffered, so each send below returns
+	// only once the relay goroutine has received that response. The output
+	// channel has a buffer of 16 and nobody reads it until the end: the
+	// first 16 events fill it, and once the 17th send returns the relay
+	// holds that event and can only be blocked on the inner select. The
+	// cancel then has exactly one way out, the inner ctx.Done() branch, on
+	// every run (a buffered event channel let the relay sit in the outer
+	// select instead, which made this branch's coverage a coin toss).
+	eventsCh := make(chan watch.WatchResponse)
+	watcher := &closeSignalWatcher{
+		mockWatcher: &mockWatcher{eventsCh: eventsCh, watchID: 99},
+		closed:      make(chan struct{}),
+	}
 
 	hub := &mockWatchHub{
 		watchFn: func(_ context.Context, _ string, _ ...watch.WatchOption) (watch.Watcher, error) {
-			return &mockWatcher{eventsCh: eventsCh, watchID: 99}, nil
+			return watcher, nil
 		},
 	}
 
 	svc := NewWatchService(hub)
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 
 	ch, err := svc.WatchEntity(ctx, &WatchEntityRequest{
 		EntityType: "metric",
@@ -647,10 +658,8 @@ func TestWatchService_WatchEntity_ContextCancelDuringSend(t *testing.T) {
 		t.Fatalf("expected nil error, got %v", err)
 	}
 
-	// Fill the output channel buffer (16 slots) by sending 16 events.
-	// Each event is in its own WatchResponse so relayEntityEvents processes
-	// them sequentially.
-	for i := 0; i < 16; i++ {
+	// 16 events fill the output buffer; the 17th is held by the relay.
+	for i := 0; i < 17; i++ {
 		eventsCh <- watch.WatchResponse{
 			WatchID:  99,
 			Revision: int64(i + 1),
@@ -663,43 +672,40 @@ func TestWatchService_WatchEntity_ContextCancelDuringSend(t *testing.T) {
 		}
 	}
 
-	// Wait until the relay goroutine has filled the output channel.
-	// We do this by sending a 17th event and using a separate goroutine
-	// to signal when the relay is blocked on the inner select.
-	go func() {
-		// Wait for all 16 events to be buffered in the output channel.
-		// Once event 17 is sent, the relay will block on the inner select.
-		eventsCh <- watch.WatchResponse{
-			WatchID:  99,
-			Revision: 17,
-			Events: []*watch.Event{
-				{
-					Type: watch.EventPut,
-					Kv:   &kv.KeyValue{Key: []byte("metric/m1"), Value: []byte("overflow")},
-				},
-			},
-		}
-		close(readyCh)
-	}()
-
-	// Wait for the 17th event to be queued.
-	<-readyCh
-
-	// Cancel the context. The relay goroutine should exit via the inner
-	// ctx.Done() branch because the output channel is full.
+	// The relay is blocked sending the 17th event to the full output
+	// channel: cancel, and it exits through the inner ctx.Done() branch.
 	cancel()
 
-	// Drain the output channel. The channel should close because the
-	// relay goroutine exited.
+	// Wait for the relay to exit (it closes the watcher on its way out)
+	// before reading anything: a read before then would free a buffer slot
+	// and let the relay's select pick the send over ctx.Done().
+	select {
+	case <-watcher.closed:
+	case <-time.After(10 * time.Second):
+		t.Fatal("relay did not exit after cancel")
+	}
+
+	// Drain the output channel. It closes because the relay exited, and it
+	// holds exactly the 16 buffered events: the 17th was never delivered.
 	count := 0
 	for range ch {
 		count++
 	}
-
-	// We should have received at most 16 events (the buffer was full).
-	// The 17th event may or may not have been delivered depending on
-	// goroutine scheduling, but the channel must close.
-	if count > 17 {
-		t.Fatalf("expected at most 17 events, got %d", count)
+	if count != 16 {
+		t.Fatalf("expected exactly the 16 buffered events, got %d", count)
 	}
+}
+
+// closeSignalWatcher is a mockWatcher that closes closed when the relay
+// closes it, so a test can wait for the relay goroutine to have exited.
+type closeSignalWatcher struct {
+	*mockWatcher
+	closeOnce sync.Once
+	closed    chan struct{}
+}
+
+// Close records the close and returns the wrapped watcher's Close result.
+func (w *closeSignalWatcher) Close() error {
+	w.closeOnce.Do(func() { close(w.closed) })
+	return w.mockWatcher.Close()
 }
