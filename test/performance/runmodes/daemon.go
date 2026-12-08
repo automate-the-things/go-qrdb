@@ -1,0 +1,461 @@
+// Copyright 2026 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package runmodes
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	gomysql "github.com/go-sql-driver/mysql"
+
+	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	grpctransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc"
+)
+
+// DaemonConfig starts one qrdbd binary in one run mode.
+type DaemonConfig struct {
+	// Qrdbd and Qrdb are the daemon and CLI binaries.
+	Qrdbd, Qrdb string
+	// Mode is ModeStandalone or ModeRaft.
+	Mode string
+	// Dir is the work directory of this node (certificates, config, data).
+	Dir string
+	// SQL provisions a tenant SQL database on the MySQL wire.
+	SQL bool
+	// Log receives the daemon's output; nil discards it.
+	Log io.Writer
+}
+
+// sqlTenant is the tenant the SQL workloads run in.
+const sqlTenant = "runmodes"
+
+// sqlUser is the SQL tenant's first admin, who runs the SQL workloads.
+const sqlUser = "runmodes"
+
+// ConfigYAML is the configuration file both modes start with: the same
+// pebble default database. The KV writes use the client's default write
+// option, Sync, in both modes.
+const ConfigYAML = "databases:\n  - name: \"default\"\n    backend: \"pebble\"\n"
+
+// Daemon is a qrdbd process of one run mode; it implements Target.
+type Daemon struct {
+	cfg     DaemonConfig
+	args    []string
+	dataDir string
+	grpc    string
+	admin   int
+	mysql   int
+	ca      *qrdbdharness.CA
+	adminKP *qrdbdharness.KeyPair
+	userKP  *qrdbdharness.KeyPair
+	// tenantCA is the SQL tenant's trust anchor; it issued userKP.
+	tenantCA *qrdbdharness.CA
+	// initialized is set once the first boot's ceremony has run; a
+	// restart on the same data dir boots straight to the unsealed server.
+	initialized bool
+
+	mu     sync.RWMutex
+	proc   *qrdbdharness.Daemon
+	client *sdk.Client
+	db     *sql.DB
+	// Startup is the first boot: from process start on the empty data dir,
+	// through the first-boot init, to the first answered read.
+	Startup time.Duration
+}
+
+var _ Target = (*Daemon)(nil)
+
+// StartDaemon starts qrdbd in cfg.Mode and waits for the first answered
+// KV read, recording the startup time.
+func StartDaemon(ctx context.Context, cfg DaemonConfig) (*Daemon, error) {
+	if cfg.Mode != ModeStandalone && cfg.Mode != ModeRaft {
+		return nil, &Error{Step: "mode", Err: fmt.Errorf("unknown mode %q", cfg.Mode)}
+	}
+	if cfg.Log == nil {
+		cfg.Log = io.Discard
+	}
+	if err := os.MkdirAll(cfg.Dir, 0o700); err != nil {
+		return nil, &Error{Step: "work dir", Err: err}
+	}
+	d := &Daemon{cfg: cfg, dataDir: filepath.Join(cfg.Dir, "data")}
+	if err := os.MkdirAll(d.dataDir, 0o700); err != nil {
+		return nil, &Error{Step: "data dir", Err: err}
+	}
+	cfgPath := filepath.Join(cfg.Dir, "qrdbd.yaml")
+	if err := os.WriteFile(cfgPath, []byte(ConfigYAML), 0o600); err != nil {
+		return nil, &Error{Step: "config", Err: err}
+	}
+	ca, err := qrdbdharness.NewCA(cfg.Dir)
+	if err != nil {
+		return nil, &Error{Step: "CA", Err: err}
+	}
+	d.ca = ca
+	nodeCert, err := ca.Issue(cfg.Dir, qrdbdharness.WithSubject("qrdb-runmodes-node", "system"), qrdbdharness.WithServerAuth())
+	if err != nil {
+		return nil, &Error{Step: "node certificate", Err: err}
+	}
+	if d.adminKP, err = ca.Issue(cfg.Dir, qrdbdharness.WithSubject("admin", "system")); err != nil {
+		return nil, &Error{Step: "admin certificate", Err: err}
+	}
+	// The SQL tenant's first admin brings its own certificate, under a CA
+	// of its own registered as the tenant's trust anchor (tenant create
+	// --admin-cert --trust-anchors), as the integration harness does.
+	tenantDir := filepath.Join(cfg.Dir, "tenant-ca")
+	if err := os.MkdirAll(tenantDir, 0o700); err != nil {
+		return nil, &Error{Step: "tenant CA dir", Err: err}
+	}
+	if d.tenantCA, err = qrdbdharness.NewCA(tenantDir); err != nil {
+		return nil, &Error{Step: "tenant CA", Err: err}
+	}
+	if d.userKP, err = d.tenantCA.Issue(tenantDir, qrdbdharness.WithSubject(sqlUser, sqlTenant)); err != nil {
+		return nil, &Error{Step: "user certificate", Err: err}
+	}
+	raftPort, err := qrdbdharness.ReserveUDPPort()
+	if err != nil {
+		return nil, &Error{Step: "raft port", Err: err}
+	}
+	ports, err := qrdbdharness.ReserveTCPPorts(3)
+	if err != nil {
+		return nil, &Error{Step: "tcp ports", Err: err}
+	}
+	d.admin, d.mysql = ports[0], ports[2]
+	d.grpc = net.JoinHostPort("127.0.0.1", strconv.Itoa(ports[1]))
+	raftAddr := net.JoinHostPort("127.0.0.1", strconv.Itoa(raftPort))
+	// The same flags in both modes, but --mode and the raft-only flags.
+	d.args = []string{"start", "--mode", cfg.Mode, "--config", cfgPath,
+		"--listen", raftAddr, "--raft-address", raftAddr,
+		"--data-dir", d.dataDir, "--sm", "mvcc",
+		"--admin-port", strconv.Itoa(ports[0]),
+		"--enable-grpc", "--grpc-port", strconv.Itoa(ports[1]),
+		"--enable-mysql", "--mysql-port", strconv.Itoa(ports[2]),
+		"--sql-database", "qrdb",
+	}
+	if cfg.Mode == ModeRaft {
+		d.args = append(d.args, "--discovery", "static",
+			"--peers", "1="+raftAddr, "--shard-id", "1", "--replica-id", "1")
+	}
+	d.args = append(d.args, ca.TLSFlags(nodeCert)...)
+
+	start := time.Now()
+	if err := d.launch(ctx); err != nil {
+		return nil, err
+	}
+	if err := WaitFirstGet(ctx, d.KV, "bench/startup-probe", true); err != nil {
+		_ = d.Stop()
+		return nil, err
+	}
+	d.Startup = time.Since(start)
+	if cfg.SQL {
+		if err := d.provisionSQL(ctx); err != nil {
+			_ = d.Stop()
+			return nil, err
+		}
+	}
+	return d, nil
+}
+
+// launch starts the process, waits for health (and the leader in raft
+// mode) and connects the gRPC client.
+func (d *Daemon) launch(ctx context.Context) error {
+	proc, err := qrdbdharness.Start(d.cfg.Qrdbd, d.args, qrdbdharness.WithOutput(d.cfg.Log))
+	if err != nil {
+		return &Error{Step: "start qrdbd " + d.cfg.Mode, Err: err}
+	}
+	d.mu.Lock()
+	d.proc = proc
+	d.mu.Unlock()
+	timeout := 90 * time.Second
+	if dl, ok := ctx.Deadline(); ok {
+		timeout = time.Until(dl)
+	}
+	base := "https://127.0.0.1:" + strconv.Itoa(d.admin)
+	if !d.initialized {
+		if err := d.initBarrier(ctx, base); err != nil {
+			_ = proc.Stop()
+			return err
+		}
+		d.initialized = true
+	}
+	if err := qrdbdharness.WaitForHTTPOK(base+"/health", d.ca.Pool, nil, timeout); err != nil {
+		_ = proc.Stop()
+		return &Error{Step: "health", Err: err}
+	}
+	if d.cfg.Mode == ModeRaft {
+		adminTLS, err := d.adminKP.TLSCertificate()
+		if err != nil {
+			_ = proc.Stop()
+			return &Error{Step: "admin TLS", Err: err}
+		}
+		if err := qrdbdharness.WaitForLeader(base+"/status", d.ca.Pool, &adminTLS, timeout); err != nil {
+			_ = proc.Stop()
+			return &Error{Step: "leader", Err: err}
+		}
+	}
+	tr, err := grpctransport.New(transport.WithAddress(d.grpc),
+		transport.WithMTLS(d.adminKP.CertPath, d.adminKP.KeyPath, d.ca.CertPath))
+	if err != nil {
+		_ = proc.Stop()
+		return &Error{Step: "grpc transport", Err: err}
+	}
+	client, err := sdk.NewClient(tr)
+	if err != nil {
+		_ = proc.Stop()
+		return &Error{Step: "grpc client", Err: err}
+	}
+	if err := client.Connect(ctx); err != nil {
+		_ = client.Close()
+		_ = proc.Stop()
+		return &Error{Step: "grpc connect", Err: err}
+	}
+	d.mu.Lock()
+	d.client = client
+	d.mu.Unlock()
+	return nil
+}
+
+// Fixed PINs of the benchmark's throwaway nodes: a fresh data dir per run,
+// deleted with the work dir, holding only benchmark keys.
+const (
+	benchSOPIN   = "runmodes-bench-so-pin"
+	benchUserPIN = "runmodes-bench-user-pin"
+)
+
+// initBarrier runs the first-boot ceremony (qrdb init) on the sealed-window
+// listener, as the integration harness does (initAndUnsealBarrierCeremony):
+// fixed test PINs, the admin certificate as the bootstrap admin, an empty
+// passphrase. Both modes take the same step. It is settled by a 2xx, an
+// "already" reply, or /health answering OK (a reply lost to the sealed
+// listener closing under it).
+func (d *Daemon) initBarrier(ctx context.Context, base string) error {
+	adminPEM, err := os.ReadFile(d.adminKP.CertPath)
+	if err != nil {
+		return &Error{Step: "init: admin certificate", Err: err}
+	}
+	body, err := json.Marshal(map[string]any{
+		"so_pin":         benchSOPIN,
+		"user_pin":       benchUserPIN,
+		"admin_cert_pem": string(adminPEM),
+		"secret":         []byte{},
+	})
+	if err != nil {
+		return &Error{Step: "init: request", Err: err}
+	}
+	adminTLS, err := d.adminKP.TLSCertificate()
+	if err != nil {
+		return &Error{Step: "init: admin TLS", Err: err}
+	}
+	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{
+		RootCAs: d.ca.Pool, Certificates: []tls.Certificate{adminTLS}, MinVersion: tls.VersionTLS13,
+	}}}
+	defer client.CloseIdleConnections()
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	var lastErr error
+	for {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/v1/ceremony/initialize", bytes.NewReader(body))
+		if err != nil {
+			return &Error{Step: "init: request", Err: err}
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if resp, err := client.Do(req); err == nil {
+			reply, _ := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if resp.StatusCode < 300 || bytes.Contains(reply, []byte("already")) {
+				return nil
+			}
+			lastErr = fmt.Errorf("status %d: %s", resp.StatusCode, bytes.TrimSpace(reply))
+		} else {
+			lastErr = err
+		}
+		if healthOK(ctx, client, base) {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return &Error{Step: "init", Err: fmt.Errorf("%w (last: %w)", ctx.Err(), lastErr)}
+		case <-tick.C:
+		}
+	}
+}
+
+func healthOK(ctx context.Context, client *http.Client, base string) bool {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/health", nil)
+	if err != nil {
+		return false
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+	_ = resp.Body.Close()
+	return resp.StatusCode == http.StatusOK
+}
+
+func (d *Daemon) provisionSQL(ctx context.Context) error {
+	if _, err := d.cli(ctx, d.adminKP, "tenant", "create", "--id", sqlTenant, "--name", sqlTenant,
+		"--admin-username", sqlUser, "--admin-cert", d.userKP.CertPath,
+		"--trust-anchors", d.tenantCA.CertPath); err != nil {
+		return err
+	}
+	const name = "runmodes"
+	if _, err := d.cli(ctx, d.userKP, "database", "create", name, "--backend", "pebble"); err != nil {
+		return err
+	}
+	if _, err := d.cli(ctx, d.userKP, "database", "update-protocol", name, "--mysql"); err != nil {
+		return err
+	}
+	userTLS, err := d.userKP.TLSCertificate()
+	if err != nil {
+		return &Error{Step: "user TLS", Err: err}
+	}
+	tlsName := "runmodes-" + d.cfg.Mode
+	if err := gomysql.RegisterTLSConfig(tlsName, &tls.Config{
+		RootCAs: d.ca.Pool, Certificates: []tls.Certificate{userTLS}, MinVersion: tls.VersionTLS13,
+	}); err != nil {
+		return &Error{Step: "mysql TLS", Err: err}
+	}
+	db, err := sql.Open("mysql", fmt.Sprintf("%s@tcp(127.0.0.1:%d)/%s?tls=%s", sqlUser, d.mysql, name, tlsName))
+	if err != nil {
+		return &Error{Step: "open sql", Err: err}
+	}
+	db.SetMaxOpenConns(64)
+	db.SetMaxIdleConns(64)
+	if err := db.PingContext(ctx); err != nil {
+		_ = db.Close()
+		return &Error{Step: "ping sql", Err: err}
+	}
+	d.mu.Lock()
+	d.db = db
+	d.mu.Unlock()
+	return nil
+}
+
+func (d *Daemon) cli(ctx context.Context, as *qrdbdharness.KeyPair, verb ...string) (string, error) {
+	args := []string{"--server", "https://127.0.0.1:" + strconv.Itoa(d.admin),
+		"--ca-file", d.ca.CertPath, "--cert-file", as.CertPath, "--key-file", as.KeyPath, "--timeout", "30s"}
+	out, err := exec.CommandContext(ctx, d.cfg.Qrdb, append(args, verb...)...).CombinedOutput() // #nosec G204 -- the binary is the operator's own -qrdb flag
+	if err != nil {
+		return string(out), &Error{Step: strings.Join(verb, " "), Err: fmt.Errorf("%w: %s", err, out)}
+	}
+	return string(out), nil
+}
+
+// Mode implements Target.
+func (d *Daemon) Mode() string { return d.cfg.Mode }
+
+// Address implements Target: the gRPC address.
+func (d *Daemon) Address() string { return d.grpc }
+
+// DataDir implements Target.
+func (d *Daemon) DataDir() string { return d.dataDir }
+
+// PID implements Target.
+func (d *Daemon) PID() int {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if d.proc == nil || d.proc.Cmd().Process == nil {
+		return 0
+	}
+	return d.proc.Cmd().Process.Pid
+}
+
+// KV implements Target.
+func (d *Daemon) KV() transport.KVClient {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if d.client == nil {
+		return nil
+	}
+	return d.client.KV()
+}
+
+// Vector implements Target.
+func (d *Daemon) Vector() transport.VectorClient {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if d.client == nil {
+		return nil
+	}
+	return d.client.Vector()
+}
+
+// SQL implements Target.
+func (d *Daemon) SQL() *sql.DB {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return d.db
+}
+
+func (d *Daemon) closeClients() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.client != nil {
+		_ = d.client.Close()
+		d.client = nil
+	}
+}
+
+// Stop implements Target.
+func (d *Daemon) Stop() error {
+	d.closeClients()
+	d.mu.Lock()
+	db := d.db
+	d.db = nil
+	proc := d.proc
+	d.mu.Unlock()
+	if db != nil {
+		_ = db.Close()
+	}
+	if proc == nil {
+		return nil
+	}
+	return proc.Stop()
+}
+
+// Kill implements Target.
+func (d *Daemon) Kill() error {
+	d.closeClients()
+	d.mu.RLock()
+	proc := d.proc
+	d.mu.RUnlock()
+	if proc == nil {
+		return nil
+	}
+	return proc.Kill()
+}
+
+// Restart implements Target: the same arguments on the same data dir. The
+// SQL pool, when open, reconnects on its own.
+func (d *Daemon) Restart(ctx context.Context) error {
+	return d.launch(ctx)
+}

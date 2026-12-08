@@ -1,0 +1,231 @@
+// Copyright 2026 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package runmodes
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness"
+)
+
+// runmodesBuildTags are the tags `make bench-run-modes` builds qrdbd with.
+const runmodesBuildTags = "codec_json raft qrdb_sql qrdb_mysql qrdb_vector"
+
+// buildQrdbd builds the daemon the benchmark drives; BuildBinary caches the
+// build per process, so both modes share one compile.
+func buildQrdbd(t *testing.T) string {
+	t.Helper()
+	bin, err := qrdbdharness.BuildBinary("./cmd/qrdbd",
+		qrdbdharness.WithBuildTags(runmodesBuildTags),
+		qrdbdharness.WithBinaryName("qrdbd-runmodes"))
+	if err != nil {
+		t.Fatalf("build qrdbd: %v", err)
+	}
+	return bin
+}
+
+// buildQrdb builds the CLI the daemon's SQL provisioning drives, with the
+// tags `make bench-run-modes` builds it with.
+func buildQrdb(t *testing.T) string {
+	t.Helper()
+	bin, err := qrdbdharness.BuildBinary("./cmd/qrdb",
+		qrdbdharness.WithBuildTags(runmodesBuildTags),
+		qrdbdharness.WithBinaryName("qrdb-runmodes"))
+	if err != nil {
+		t.Fatalf("build qrdb: %v", err)
+	}
+	return bin
+}
+
+// killSpy records the Kill MeasureRecovery issues, and the PID it hit, so
+// the test proves recovery followed a SIGKILL, not a graceful stop.
+type killSpy struct {
+	*Daemon
+	kills   int
+	killPID int
+}
+
+func (k *killSpy) Kill() error {
+	k.kills++
+	k.killPID = k.PID()
+	return k.Daemon.Kill()
+}
+
+// TestDaemonStartWarmAndRecovery drives a real qrdbd in each run mode
+// (ruling 1350: standalone and one-replica raft) through what the
+// benchmark measures: the first boot on an empty directory with its
+// first-boot ceremony and SQL tenant provisioning, every KV, SQL and
+// vector workload at one and three clients, a clean stop and warm restart, and a SIGKILL after
+// acknowledged writes followed by recovery that reads them all back.
+func TestDaemonStartWarmAndRecovery(t *testing.T) {
+	bin := buildQrdbd(t)
+	cli := buildQrdb(t)
+	for _, mode := range []string{ModeStandalone, ModeRaft} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+			defer cancel()
+			dir := t.TempDir()
+			logPath := filepath.Join(dir, "qrdbd.log")
+			log, err := os.Create(logPath) // #nosec G304 -- the test's own temp dir
+			if err != nil {
+				t.Fatalf("log: %v", err)
+			}
+			defer func() { _ = log.Close() }()
+			nodeDir := filepath.Join(dir, "node")
+
+			d, err := StartDaemon(ctx, DaemonConfig{Qrdbd: bin, Qrdb: cli, Mode: mode, Dir: nodeDir, SQL: true, Log: log})
+			if err != nil {
+				t.Fatalf("StartDaemon (log %s): %v", logPath, err)
+			}
+			defer func() { _ = d.Stop() }()
+			if d.Startup <= 0 {
+				t.Fatalf("first boot duration %v, want > 0", d.Startup)
+			}
+
+			// Every workload family runs against the real daemon: RunWorkloads
+			// skips a workload whose Needs fails, so all seven must show up.
+			ws, err := Workloads([]string{"kv", "sql", "vector"})
+			if err != nil {
+				t.Fatalf("Workloads: %v", err)
+			}
+			const ops = 20
+			clients := []int{1, 3}
+			cells, err := RunWorkloads(ctx, d, ws, clients, Config{Ops: ops, Keys: 20, RangeWidth: 5, VectorDim: 4})
+			if err != nil {
+				t.Fatalf("RunWorkloads (log %s): %v", logPath, err)
+			}
+			got := map[string]bool{}
+			for _, c := range cells {
+				if c.Ops != ops || c.OpsPerS <= 0 {
+					t.Fatalf("cell %s clients=%d: ops %d, ops/s %v; want %d, > 0", c.Workload, c.Clients, c.Ops, c.OpsPerS, ops)
+				}
+				got[fmt.Sprintf("%s/%d", c.Workload, c.Clients)] = true
+			}
+			names := []string{WorkloadKVPut, WorkloadKVGet, WorkloadKVRange, WorkloadSQLInsert, WorkloadSQLSelect, WorkloadVectorUpsert, WorkloadVectorSearch}
+			for _, n := range names {
+				for _, c := range clients {
+					if k := fmt.Sprintf("%s/%d", n, c); !got[k] {
+						t.Fatalf("no cell for %s (cells %v)", k, got)
+					}
+				}
+			}
+			if len(cells) != len(names)*len(clients) {
+				t.Fatalf("%d cells, want %d", len(cells), len(names)*len(clients))
+			}
+
+			// Written before the clean stop: the warm restart keeps them.
+			const warmKey = "bench/test/warm"
+			if err := d.KV().Put(ctx, warmKey, []byte("warm")); err != nil {
+				t.Fatalf("put %s: %v", warmKey, err)
+			}
+			warm, err := MeasureWarmStart(ctx, d)
+			if err != nil {
+				t.Fatalf("MeasureWarmStart (log %s): %v", logPath, err)
+			}
+			if warm <= 0 {
+				t.Fatalf("warm start %v, want > 0", warm)
+			}
+			if got, err := d.KV().Get(ctx, warmKey); err != nil || string(got) != "warm" {
+				t.Fatalf("after warm restart get %s = %q, %v", warmKey, got, err)
+			}
+
+			spy := &killSpy{Daemon: d}
+			rec, err := MeasureRecovery(ctx, spy, RecoveryKeys)
+			if err != nil {
+				t.Fatalf("MeasureRecovery (log %s): %v", logPath, err)
+			}
+			if rec <= 0 {
+				t.Fatalf("recovery %v, want > 0", rec)
+			}
+			if spy.kills != 1 {
+				t.Fatalf("MeasureRecovery killed %d times, want 1", spy.kills)
+			}
+			if spy.killPID == 0 || spy.killPID == d.PID() {
+				t.Fatalf("recovered process PID %d, killed PID %d: want a new process", d.PID(), spy.killPID)
+			}
+			// Every write MeasureRecovery had acknowledged before the
+			// SIGKILL is read back after the restart.
+			for i := 0; i < RecoveryKeys; i++ {
+				key := fmt.Sprintf("bench/recovery/%08d", i)
+				got, err := d.KV().Get(ctx, key)
+				if err != nil {
+					t.Fatalf("after recovery get %s: %v", key, err)
+				}
+				if !bytes.Equal(got, payload(i)) {
+					t.Fatalf("after recovery %s = %q, want %q", key, got, payload(i))
+				}
+			}
+		})
+	}
+}
+
+func TestNewInvocationDirIsUniqueAndEmpty(t *testing.T) {
+	work := filepath.Join(t.TempDir(), "work")
+	a, err := NewInvocationDir(work)
+	if err != nil {
+		t.Fatalf("first NewInvocationDir: %v", err)
+	}
+	b, err := NewInvocationDir(work)
+	if err != nil {
+		t.Fatalf("second NewInvocationDir: %v", err)
+	}
+	if a == b {
+		t.Fatalf("both invocations got %s", a)
+	}
+	for _, d := range []string{a, b} {
+		if filepath.Dir(d) != work {
+			t.Fatalf("%s is not beneath %s", d, work)
+		}
+		entries, err := os.ReadDir(d)
+		if err != nil || len(entries) != 0 {
+			t.Fatalf("%s: %d entries, %v; want an empty directory", d, len(entries), err)
+		}
+	}
+}
+
+func TestPrepareNodeDir(t *testing.T) {
+	root := t.TempDir()
+
+	fresh := filepath.Join(root, "fresh")
+	if err := PrepareNodeDir(fresh); err != nil {
+		t.Fatalf("absent dir: %v", err)
+	}
+	if fi, err := os.Stat(fresh); err != nil || !fi.IsDir() {
+		t.Fatalf("absent dir not created: %v", err)
+	}
+	if err := PrepareNodeDir(fresh); err != nil {
+		t.Fatalf("empty dir: %v", err)
+	}
+
+	occupied := filepath.Join(root, "occupied")
+	if err := os.MkdirAll(filepath.Join(occupied, "data"), 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	err := PrepareNodeDir(occupied)
+	var inUse *NodeDirInUseError
+	if !errors.As(err, &inUse) {
+		t.Fatalf("occupied dir: got %v, want *NodeDirInUseError", err)
+	}
+	if inUse.Dir != occupied {
+		t.Fatalf("error names %s, want %s", inUse.Dir, occupied)
+	}
+}
