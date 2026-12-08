@@ -155,6 +155,28 @@ func (e *RoleIDExistsError) Error() string {
 	return "role: id already exists: " + e.ID + " in tenant " + e.TenantID
 }
 
+// BuiltInRoleIDConflictError is returned by the built-in role reconcile when
+// a tenant holds a role under a built-in role's name but with an id other
+// than that built-in's canonical id (SystemRoleID). Such a record is not the
+// built-in: it is a role someone created under the name before the name was
+// reserved. Reconcile refuses it and writes nothing, because rewriting it to
+// the built-in's permissions would widen every holder of a role nobody
+// granted as the built-in (row #1877). An operator resolves it by renaming or
+// deleting the squatting role; the next reconcile then seeds the built-in.
+type BuiltInRoleIDConflictError struct {
+	TenantID    string
+	Name        string
+	StoredID    string
+	CanonicalID string
+}
+
+// Error returns a human-readable description of the conflict.
+func (e *BuiltInRoleIDConflictError) Error() string {
+	return "role: built-in role name " + e.Name + " in tenant " + e.TenantID +
+		" is held by role " + e.StoredID + ", not the built-in's canonical id " +
+		e.CanonicalID + "; reconcile refused to adopt it"
+}
+
 // SystemRoleImmutableError is returned when an operation would delete or
 // rename a system role. Op names the refused operation in past tense
 // ("deleted", "renamed") and defaults to the general "modified" so a zero
