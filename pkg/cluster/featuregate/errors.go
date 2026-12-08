@@ -30,7 +30,31 @@ type UnsupportedFeatureError struct {
 // Error implements error.
 func (e *UnsupportedFeatureError) Error() string {
 	return "featuregate: the cluster has activated feature " + string(e.Feature) +
-		", which this binary does not implement; run a release that does"
+		", which this binary does not implement; run a release that does. While the activation " +
+		"has not committed, run `qrdb cluster features withdraw " + string(e.Feature) +
+		"` on the current release before downgrading"
+}
+
+// WithdrawActivatedError refuses a withdrawal of a feature whose activation
+// has committed: the activated decision is the point past which rollback is
+// refused (rolling-upgrades clause (4)).
+type WithdrawActivatedError struct {
+	Feature feature.Feature
+}
+
+func (e *WithdrawActivatedError) Error() string {
+	return "featuregate: feature " + string(e.Feature) +
+		" is activated cluster-wide; an activated feature cannot be withdrawn"
+}
+
+// UnknownFeatureError refuses a request naming a feature this binary does
+// not gate.
+type UnknownFeatureError struct {
+	Feature feature.Feature
+}
+
+func (e *UnknownFeatureError) Error() string {
+	return "featuregate: feature " + string(e.Feature) + " is not gated by this binary"
 }
 
 // ConfigError reports a Gate built or started without a required field.
