@@ -540,6 +540,7 @@ func TestBuildHandlers_UserMethods(t *testing.T) {
 	userMethods := []string{
 		"user.Create", "user.Get", "user.GetByUsername", "user.GetByEmail", "user.Update", "user.Delete",
 		"user.List", "user.Enable", "user.Disable", "user.Suspend", "user.Unsuspend",
+		"user.Register",
 	}
 	for _, m := range userMethods {
 		if _, ok := srv.handlers[m]; !ok {

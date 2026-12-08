@@ -997,6 +997,13 @@ service QRDBService {
         option (qrdb.v1.permission) = "identity:public";
     }
 
+    // Register is PUBLIC: a caller with no account asks for one in an open
+    // tenant. RegistrationService enforces the tenant's registration mode;
+    // an invite_only, unknown or inactive tenant refuses with one error.
+    rpc Register(RegisterRequest) returns (RegisterResponse) {
+        option (qrdb.v1.permission) = "identity:public";
+    }
+
     // -----------------------------------------------------------------------
     // Collection operations
     // -----------------------------------------------------------------------
@@ -5566,6 +5573,28 @@ message TenantRegistrationResponse {
     string mode      = 2;
     // effective is the mode Register enforces: invite_only or open.
     string effective = 3;
+}
+
+// RegisterRequest asks for a new account in an open tenant. It carries no
+// role or permission: the account gets the tenant's built-in user role.
+message RegisterRequest {
+    string tenant_id = 1;
+    string username  = 2;
+    string email     = 3;
+    string name      = 4;
+    string csr_pem   = 5;
+    string cert_pem  = 6;
+    string chain_pem = 7;
+}
+
+// RegisterResponse is the new account. certificate is unset when pending.
+message RegisterResponse {
+    uint64 user_id   = 1;
+    string username  = 2;
+    string tenant_id = 3;
+    // pending: a RegistrationGate held the account; no credential is bound.
+    bool pending     = 4;
+    EnrolledCertResponse certificate = 5;
 }
 
 // ===========================================================================
