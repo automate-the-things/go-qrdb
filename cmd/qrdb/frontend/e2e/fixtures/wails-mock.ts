@@ -112,6 +112,11 @@ export const GO_ZERO_TIME = "0001-01-01T00:00:00Z";
 /** Mock state that controls binding responses. */
 export interface MockState {
   isFirstRun: boolean;
+  /**
+   * The caller's own effective permissions RoleBinding.ListOwnPermissions
+   * returns (the my-permissions page); absent, a default admin's set.
+   */
+  ownPermissions?: Array<{ name: string; resource: string; action: string; scope: string }>;
   wizardState: Record<string, unknown> | null;
   configInitialized: boolean;
   /**
@@ -205,6 +210,19 @@ export interface MockState {
    * DatabaseBinding.BarrierStatus reports the Go zero time for it.
    */
   databaseBarrierInitializedAt?: Record<string, string>;
+  /**
+   * The passphrase of each passphrase-barrier database, keyed by database:
+   * DatabaseBinding.Unseal refuses any other secret. A database absent here
+   * unseals with any secret.
+   */
+  databasePassphrases?: Record<string, string>;
+  /**
+   * Databases whose DatabaseBinding.Seal seals the barrier and then returns
+   * the drain timeout (quiesce.DrainTimeoutError), as DatabaseService does
+   * when in-flight work outlives the drain: the database is sealed although
+   * the call failed.
+   */
+  databaseSealDrainTimeout?: string[];
   /**
    * Collections (and their documents, keyed by id) the mock starts with.
    * The collection stores live in the page, so a spec that reloads seeds
@@ -2603,6 +2621,16 @@ let authFactorSetVersion = 0;
             if (seeded) return JSON.parse(JSON.stringify(seeded));
             return { tenants: [{ tenant_id: "system" }] };
           },
+          ListOwnPermissions: async () => {
+            maybeReject("RoleBinding.ListOwnPermissions");
+            return (
+              getState().ownPermissions ?? [
+                { name: "kv:get", resource: "kv", action: "get", scope: "self" },
+                { name: "kv:put", resource: "kv", action: "put", scope: "self" },
+                { name: "tenants:list", resource: "tenants", action: "list", scope: "cross" },
+              ]
+            );
+          },
         },
         // Mirrors the server's /v1/abac/policies semantics: a duplicate name
         // conflicts, a missing one is not found, an update keeps created.
@@ -3116,35 +3144,60 @@ let authFactorSetVersion = 0;
               | undefined;
             if (!db) throw new Error(`database "${name}" not found`);
             if (db.barrier?.enabled !== true) throw new Error("qrdb/seal: tenant not found");
+            const initializedAt = s.databaseBarrierInitializedAt?.[name];
             return {
               sealed: db.status === "sealed",
-              strategy: db.barrier.mode === "shamir" ? "shamir" : "passphrase",
+              // The barrier's strategy ID: passphrase by default, shamir, or
+              // a registered device strategy (WithBarrierStrategyRegistry).
+              // Like StorageBarrier.Status, a barrier never initialized
+              // reports no strategy.
+              strategy: initializedAt === undefined ? "" : db.barrier.mode || "passphrase",
               hardware_backed: false,
-              initialized_at: s.databaseBarrierInitializedAt?.[name] ?? "0001-01-01T00:00:00Z",
+              initialized_at: initializedAt ?? "0001-01-01T00:00:00Z",
             };
           },
-          // Seal and Unseal mirror DatabaseBinding.Seal/Unseal: they flip
-          // the database's barrier, which BarrierStatus then reports.
+          // Seal / Unseal mirror DatabaseBinding.Seal and .Unseal: a database
+          // with no barrier is refused, a Shamir database is refused both
+          // (DatabaseService.SealDatabase returns
+          // seal.ErrShamirBarrierRequiresQuorum before changing state, and a
+          // Shamir barrier unseals only through its holders' quorum), a
+          // sealed database reports status "sealed", and a passphrase
+          // database unseals only with the passphrase recorded in
+          // databasePassphrases (any secret when none is recorded). A
+          // database in databaseSealDrainTimeout is sealed and then the call
+          // fails with the drain timeout, as the service does.
           Seal: async (name: string) => {
             maybeReject("DatabaseBinding.Seal");
-            const db = getState().databases.find((d: { name: string }) => d.name === name) as
-              | (Record<string, unknown> & { status?: string; barrier?: { enabled?: boolean } })
+            const s = getState();
+            const db = s.databases.find((d: { name: string }) => d.name === name) as
+              | (Record<string, unknown> & { status?: string; barrier?: { enabled?: boolean; mode?: string } })
               | undefined;
             if (!db) throw new Error(`database "${name}" not found`);
             if (db.barrier?.enabled !== true) throw new Error("qrdb/seal: tenant not found");
+            if (db.barrier.mode === "shamir") {
+              throw new Error("seal: shamir barrier requires a seal quorum of share holders");
+            }
             db.status = "sealed";
-            return null;
+            if (s.databaseSealDrainTimeout?.includes(name) === true) {
+              throw new Error(
+                "qrdb/seal/quiesce: in-flight work did not drain before the barrier sealed: after 5s, stores still in flight: kv",
+              );
+            }
           },
           Unseal: async (name: string, secret: string) => {
             maybeReject("DatabaseBinding.Unseal");
-            const db = getState().databases.find((d: { name: string }) => d.name === name) as
-              | (Record<string, unknown> & { status?: string; barrier?: { enabled?: boolean } })
+            const s = getState();
+            const db = s.databases.find((d: { name: string }) => d.name === name) as
+              | (Record<string, unknown> & { status?: string; barrier?: { enabled?: boolean; mode?: string } })
               | undefined;
             if (!db) throw new Error(`database "${name}" not found`);
             if (db.barrier?.enabled !== true) throw new Error("qrdb/seal: tenant not found");
-            if (secret === "") throw new Error("qrdb/seal: a secret is required");
+            if (db.barrier.mode === "shamir") {
+              throw new Error("qrdb/seal: a Shamir barrier unseals through a quorum of its share holders");
+            }
+            const want = s.databasePassphrases?.[name];
+            if (want !== undefined && secret !== want) throw new Error("seal: invalid passphrase");
             db.status = "open";
-            return null;
           },
           List: async () => {
             maybeReject("DatabaseBinding.List");

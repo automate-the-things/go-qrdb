@@ -172,6 +172,7 @@ import type {
     ListPermissionsResponse,
     ReconcileRolesResponse,
     ReconcileAllTenantsRolesResponse,
+    PermissionInfo,
     ListRolesRequest,
     ListRolesResponse,
     ListUsersRequest,
@@ -1426,6 +1427,10 @@ export class WailsClient implements Client {
             reconcileBuiltInAllTenants: async (): Promise<ReconcileAllTenantsRolesResponse> => {
                 const wire = await b.ReconcileAllTenants();
                 return reconcileAllTenantsRolesFromWire(wire as ReconcileAllTenantsRolesWire);
+            },
+            listOwnPermissions: async (): Promise<PermissionInfo[]> => {
+                const perms = (await b.ListOwnPermissions()) as PermissionInfo[] | null;
+                return perms ?? [];
             },
         };
     }
