@@ -2551,6 +2551,9 @@ func (s *Server) registerRoutes() {
 	invitationsOn := s.invitations != nil
 	s.routeIf(invitationsOn, http.MethodPost, "/users/invite", permission.UsersInvite, s.handleInviteUser)
 	s.publicVerb(invitationsOn, publicverbs.VerbInvitationRedeem, s.handleRedeemInvitation)
+	// Register is served on every node: one without a registration
+	// service is invite_only and refuses it like an invite_only tenant.
+	s.publicVerb(true, publicverbs.VerbRegister, s.handleRegister)
 
 	// CA bootstrap endpoint (public, no auth required: joining nodes fetch
 	// the trust anchor before they hold credentials).

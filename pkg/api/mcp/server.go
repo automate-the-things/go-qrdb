@@ -954,6 +954,7 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 	if s.credentialSvc != nil {
 		s.addTools(credentialTools(s.credentialSvc)...)
 	}
+	s.addTools(registrationTools(s.registration)...)
 	if s.tenantSvc != nil {
 		s.addTools(tenantTools(s.tenantSvc, s.onboarding, s.registration, s.authMW)...)
 		s.addTools(tenantBarrierTools(s.tenantSvc, tenantBarrierAuthorizers{
