@@ -17,9 +17,11 @@
 package powerloss
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -52,6 +54,10 @@ const (
 	manifestName = "manifest.json"
 	blobDir      = "blobs"
 )
+
+// recordChunk is the unit recordFile compares a synced file with its blob in,
+// and rewrites the blob in.
+const recordChunk = 256 << 10
 
 // entry is one durable directory entry.
 type entry struct {
@@ -88,6 +94,9 @@ type Recorder struct {
 	cutAt  int
 	cutFn  func()
 	kill   bool
+
+	chunks       []byte // recordFile's scratch: 3 * recordChunk
+	imageWritten int64  // blob bytes recordFile wrote
 }
 
 // New starts recording root, which it creates when missing, and takes what
@@ -374,14 +383,105 @@ func (r *Recorder) recordFile(h *os.File, p string) error {
 	if err != nil {
 		return err
 	}
-	data, err := readHandle(h)
+	src, err := openHandle(h)
 	if err != nil {
 		return fmt.Errorf("read %s: %w", p, err)
 	}
-	if err := os.WriteFile(filepath.Join(r.imageDir, blobDir, id), data, 0o600); err != nil {
+	err = r.updateBlob(src, p, id)
+	if cerr := src.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
 		return err
 	}
 	r.blobs[id] = true
+	return nil
+}
+
+// updateBlob makes the blob of the file identity id hold what src, the file
+// at p, holds now. It compares the two a chunk at a time and writes only the
+// chunks that differ; a chunk of zeros past the blob's end is not written
+// either, since the final truncate extends the blob with zeros. r.mu is held.
+//
+// A WAL segment is preallocated (a raft shard's is 64 MiB) and synced after
+// every append. Rewriting its whole blob at each of those syncs wrote about
+// 1.5 GiB per raft node boot, under r.mu, so that every other sync in the
+// process waited behind it: with the power-loss cuts running side by side,
+// the disk saturated and a raft leader's first commit, which waits on its WAL
+// sync, missed the shard readiness budget.
+func (r *Recorder) updateBlob(src *os.File, p, id string) error {
+	flag := os.O_RDWR | os.O_CREATE
+	if !r.blobs[id] {
+		flag |= os.O_TRUNC
+	}
+	dst, err := os.OpenFile(filepath.Join(r.imageDir, blobDir, id), flag, 0o600) // #nosec G304 -- the recorder's own image
+	if err != nil {
+		return fmt.Errorf("record %s: %w", p, err)
+	}
+	err = r.copyChanged(dst, src, p)
+	if cerr := dst.Close(); err == nil && cerr != nil {
+		err = fmt.Errorf("record %s: %w", p, cerr)
+	}
+	return err
+}
+
+// copyChanged is updateBlob's copy from src, the file at p, into the blob
+// dst. r.mu is held.
+func (r *Recorder) copyChanged(dst, src *os.File, p string) error {
+	fi, err := dst.Stat()
+	if err != nil {
+		return fmt.Errorf("record %s: %w", p, err)
+	}
+	blobSize := fi.Size()
+	if r.chunks == nil {
+		r.chunks = make([]byte, 3*recordChunk)
+	}
+	now, was, zero := r.chunks[:recordChunk], r.chunks[recordChunk:2*recordChunk], r.chunks[2*recordChunk:]
+	var off int64
+	for {
+		n, rerr := src.ReadAt(now, off)
+		if n > 0 {
+			if err := r.writeChunk(dst, now[:n], was[:n], zero[:n], off, blobSize); err != nil {
+				return fmt.Errorf("record %s: %w", p, err)
+			}
+			off += int64(n)
+		}
+		if errors.Is(rerr, io.EOF) {
+			break
+		}
+		if rerr != nil {
+			return fmt.Errorf("read %s: %w", p, rerr)
+		}
+	}
+	if off != blobSize {
+		if err := dst.Truncate(off); err != nil {
+			return fmt.Errorf("record %s: %w", p, err)
+		}
+	}
+	return nil
+}
+
+// writeChunk writes chunk, the synced file's bytes at off, into the blob dst
+// unless the blob already holds them there; was is a scratch buffer of the
+// chunk's length, and zero a buffer of zeros of that length.
+func (r *Recorder) writeChunk(dst *os.File, chunk, was, zero []byte, off, blobSize int64) error {
+	if off >= blobSize {
+		if bytes.Equal(chunk, zero) {
+			return nil // the final truncate extends the blob with these zeros
+		}
+	} else {
+		m, err := dst.ReadAt(was, off)
+		if err != nil && !errors.Is(err, io.EOF) {
+			return err
+		}
+		if m == len(chunk) && bytes.Equal(chunk, was) {
+			return nil
+		}
+	}
+	if _, err := dst.WriteAt(chunk, off); err != nil {
+		return err
+	}
+	r.imageWritten += int64(len(chunk))
 	return nil
 }
 
@@ -655,6 +755,19 @@ func readHandle(h *os.File) ([]byte, error) {
 		return nil, err
 	}
 	return data, rerr
+}
+
+// openHandle opens the file h is open on read-only, through /proc/self/fd as
+// readHandle does.
+func openHandle(h *os.File) (*os.File, error) {
+	var f *os.File
+	var oerr error
+	if err := control(h, func(fd int) {
+		f, oerr = os.Open("/proc/self/fd/" + strconv.Itoa(fd))
+	}); err != nil {
+		return nil, err
+	}
+	return f, oerr
 }
 
 // pageCacheClean reports whether none of h's cached pages is dirty or under
