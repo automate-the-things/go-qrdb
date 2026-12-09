@@ -1,4 +1,59 @@
-# batch-template: v1. CPU work on the batch runners: fuzz, race-full, soak and bench.
+# batch-template: v1.3 — token-free CPU work: fuzz, race-full, soak, bench.
+# Dispatch only; never in a merge gate.
+# v1.3 (2026-11-20, Tenant Agent ruling 999, owner decision: GitHub-hosted
+# standard runners for every CI job possible; self-hosted only for
+# hardware-specific or oversize jobs, the reason recorded per job): fuzz,
+# race-full and soak run on ubuntu-latest. fuzz deals its targets to eight
+# shards of one target at a time (-parallel=4, a standard runner's 4 vCPU)
+# instead of four shards of two, so each target still gets its full
+# fuzztime. race-full takes the hosted 6-hour limit. soak stays self-hosted
+# only where it needs the raft-guest VMs (CUSTOMIZE, go-quicraft and
+# go-qrdb, `hardware:`). bench stays on the batch pool (`hardware:`): its
+# samples are compared across dispatches, which needs one dedicated host.
+# v1.2 (2026-10-21): GO_VERSION 1.27.1 -> 1.27.3 for GO-2026-6809 (crypto/x509,
+# fixed in go1.27.3), with the portfolio-wide toolchain bump.
+#
+# Owner order 2026-10-12 10:43 EDT (relayed by the Tenant Agent 17:24Z):
+# "the fleet is still not working hard. [one host] is 21%, both [others] are
+# under 50%. we need to give them more work!" Lanes are bound by Claude
+# accounts; this workflow is work that needs none and still finds defects in
+# the release-candidate products.
+#
+# WHO RUNS IT. The project's coordinator dispatches it on `main` when the
+# workflow lands and again after every merge to `main`:
+#   POST /repos/{owner}/{repo}/actions/workflows/batch.yml/dispatches
+#        {"ref":"main","inputs":{"jobs":"all"}}
+# and files ONE issue per real finding, quoting the log lines that start
+# with `BATCH-FINDING`:
+#   fuzz       a crasher (the new corpus file is in the log and the artifact)
+#   race-full  a DATA RACE report, or a test that fails in any of the 3 runs
+#   soak       an iteration that fails
+#   bench      a regression > 20 % against the previous dispatch on main
+#              (benchstat old.txt new.txt; the coordinator compares, the
+#              workflow does not, because a run cannot read another run's
+#              artifact on Gitea)
+# A finding that is already an open issue gets a comment, not a new issue.
+#
+# RUNNERS. `runs-on: batch`: Infrastructure registers "batch" runners with
+# capacity 8, 8 and 3 on three runner hosts. Nothing else uses
+# that label, so batch work never takes a CI slot from a pull request.
+#
+# ARTIFACTS. actions/upload-artifact v4 and later refuse any server that is
+# not github.com ("not currently supported on GHES"; Gitea presents as one),
+# so Gitea uploads with v3 and github.com with v6. Every finding is ALSO
+# printed in the log, so a coordinator can file it without the artifact.
+#
+# CUSTOMIZE, per repo (keep everything else verbatim):
+#   FUZZ_TAGS, RACE_TAGS   build tags the repo's fuzz and unit suites need
+#                          (go-quicraft: quicraft_fuzz)
+#   RACE_PKGS              the unit-test package scope, the same as ci.yml's
+#                          Test job (dark or environment-bound suites excluded)
+#   SOAK_CMD               the repo's integration suite. go-quicraft and
+#                          go-qrdb run their cluster suites, and their soak
+#                          job's runs-on names the raft-guest runner label
+#                          where Infrastructure has registered one
+#   BENCH_PKGS             benchmark scope (harness modules excluded)
+# A repo with no Fuzz* targets keeps the fuzz job; it finds none and passes.
 
 name: Batch
 
@@ -29,22 +84,27 @@ on:
         description: 'how long soak loops the integration suite'
         default: '60'
 
-# One run per ref at a time.
+# One run per ref at a time. A dispatch while one runs waits; a newer one
+# replaces a waiting one (where the server honours concurrency).
 concurrency:
   group: batch-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   # Every package with Fuzz* targets; every target fuzzed for `fuzztime`.
+  # The runner does not expand a matrix built from another job's output
+  # (go-quicraft ci.yml), so the targets are split over a static matrix of
+  # eight shards (v1.3), and each shard fuzzes one target at a time with
+  # -parallel=4: a standard runner's 4 vCPU, 20 minutes per target.
   fuzz:
-    name: Fuzz (shard ${{ matrix.shard }}/4)
+    name: Fuzz (shard ${{ matrix.shard }}/8)
     if: inputs.jobs == 'all' || inputs.jobs == 'fuzz'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-latest  # v1.3 (ruling 999)
     timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
@@ -53,13 +113,15 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
 
       - name: List this shard's fuzz targets
-        # `go test -list` prints a package's matching tests, then its "ok <pkg>" line.
+        # `go test -list` prints a package's matching tests, then its
+        # "ok <pkg>" line. Targets are numbered across the whole module and
+        # dealt to shards round-robin, so every shard sees the same order.
         run: |
           set -o pipefail
           go test -tags="$FUZZ_TAGS" -run='^$' -list='^Fuzz' ./... |
             awk '/^Fuzz/ {t[n++]=$1; next}
                  /^ok/   {for (i = 0; i < n; i++) print $2, t[i]; n = 0}' |
-            awk -v s=${{ matrix.shard }} '(NR - 1) % 4 == s' > fuzz-targets.txt
+            awk -v s=${{ matrix.shard }} '(NR - 1) % 8 == s' > fuzz-targets.txt
           echo "shard ${{ matrix.shard }}: $(wc -l < fuzz-targets.txt) targets"
           cat fuzz-targets.txt
 
@@ -74,6 +136,12 @@ jobs:
             if go test -tags="$FUZZ_TAGS" -run='^$' -fuzz="^${target}\$" \
                  -fuzztime="$FUZZTIME" -parallel=4 "$pkg" > "$log" 2>&1; then
               echo "ok   $pkg $target"
+            elif grep -q 'context deadline exceeded' "$log" &&
+                 ! grep -q 'Failing input written to' "$log"; then
+              # A target stopped by a duration -fuzztime can fail on the
+              # deadline itself with no failing input written: there is no
+              # crasher and no reproducer, so it is not a finding.
+              echo "deadline $pkg $target (no failing input; not a finding)"
             else
               echo "BATCH-FINDING fuzz $pkg $target"
               tail -n 60 "$log"
@@ -83,7 +151,7 @@ jobs:
           export -f fuzz_one
           export FUZZ_TAGS FUZZTIME
           rc=0
-          xargs -r -P 2 -L 1 bash -c 'fuzz_one "$@"' _ < fuzz-targets.txt || rc=1
+          xargs -r -P 1 -L 1 bash -c 'fuzz_one "$@"' _ < fuzz-targets.txt || rc=1
           # A failing input is written to <pkg dir>/testdata/fuzz/<Target>/.
           git ls-files --others --exclude-standard | grep '/testdata/fuzz/' > fuzz-new.txt || true
           mkdir -p fuzz-findings
@@ -119,14 +187,21 @@ jobs:
   race-full:
     name: Race (full, -count=3)
     if: inputs.jobs == 'all' || inputs.jobs == 'race-full'
-    runs-on: ubuntu-latest
-    timeout-minutes: 180
+    runs-on: ubuntu-latest  # v1.3 (ruling 999)
+    timeout-minutes: 350      # CUSTOMIZE: go-qrdb's job ceiling (test/buildgates jobMinutesCeiling) under the hosted 360; three -race passes on 4 vCPU
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version: ${{ env.GO_VERSION }}
+
+      - name: UDP buffers for QUIC suites
+        # QUIC suites need larger socket buffers (go-quicraft ci.yml); a runner
+        # that refuses sudo runs them with the defaults.
+        run: |
+          sudo -n sysctl -w net.core.rmem_max=7340032 net.core.wmem_max=7340032 ||
+            echo "batch: sysctl not permitted; UDP buffers left at the defaults"
 
       - name: go test -race -count=3
         run: |
@@ -138,10 +213,16 @@ jobs:
           grep -E '^(--- FAIL|FAIL)' race.log | sed 's/^/BATCH-FINDING race-fail /' || true
           exit "$rc"
 
-  # The integration suite in a loop for soak_minutes.
+  # The integration suite in a loop for soak_minutes. Every iteration runs to
+  # the end; a failing one is reported and the loop goes on, so one flake does
+  # not hide a second, different failure.
   soak:
     name: Soak (${{ inputs.soak_minutes }} min)
     if: inputs.jobs == 'all' || inputs.jobs == 'soak'
+    # CUSTOMIZE: go-quicraft and go-qrdb, whose cluster suites need the
+    # raft-guest VMs, write `runs-on: raft-guest  # self-hosted: hardware:
+    # the raft-guest VMs the cluster suite runs in`; every other repository
+    # keeps ubuntu-latest (v1.3, ruling 999).
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
@@ -150,6 +231,13 @@ jobs:
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version: ${{ env.GO_VERSION }}
+
+      - name: UDP buffers for QUIC suites
+        # QUIC suites need larger socket buffers (go-quicraft ci.yml); a runner
+        # that refuses sudo runs them with the defaults.
+        run: |
+          sudo -n sysctl -w net.core.rmem_max=7340032 net.core.wmem_max=7340032 ||
+            echo "batch: sysctl not permitted; UDP buffers left at the defaults"
 
       - name: Loop the integration suite
         env:
@@ -192,11 +280,12 @@ jobs:
           path: soak-logs/
           retention-days: 30
 
-  # Benchmarks with allocations; -count=5 gives benchstat enough samples.
+  # Benchmarks with allocations. -count=5 gives benchstat enough samples to
+  # tell a 20 % regression from noise; one sample cannot.
   bench:
     name: Bench
     if: inputs.jobs == 'all' || inputs.jobs == 'bench'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-latest  # CUSTOMIZE: go-qrdb runs every job hosted (DS-7377); no batch runner serves it
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
