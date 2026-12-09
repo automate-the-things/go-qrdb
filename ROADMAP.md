@@ -32,6 +32,7 @@ The cluster engine and database system for every project in the stack: embedded,
 - **embeddings** — text-to-vector provider proxy — [docs/embeddings/](docs/embeddings/) — done
 - **rag** — chunking, ingestion, semantic retrieval — [docs/rag/](docs/rag/) — done
 - **etcd-compatibility** — per-database etcd v3 endpoints — [docs/etcd-compatibility/](docs/etcd-compatibility/) — done
+- **webui-etcd-endpoint** — the database wizard enables etcd and the detail page shows its endpoint — [#1886](../../issues/1886), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — done
 - **databases** — multi-database lifecycle — [docs/databases/](docs/databases/) — done
 - **storage-engines** — file, memory, pebble, namespace and go-objstore backends, selected by configuration — [docs/storage-engines/](docs/storage-engines/) — done
 - **volume-pools** — named volume pools — [docs/volume-pools/](docs/volume-pools/) — done
@@ -128,7 +129,6 @@ The cluster engine and database system for every project in the stack: embedded,
 - **webui-sql-schema-privileges** — the SQL tab browses the schema and manages privileges — [#1883](../../issues/1883), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
 - **webui-embeddings** — the embeddings page embeds text and lists models — [#1884](../../issues/1884), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
 - **webui-rag** — the RAG page ingests documents and runs semantic queries — [#1885](../../issues/1885), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
-- **webui-etcd-endpoint** — the database wizard enables etcd and the detail page shows its endpoint — [#1886](../../issues/1886), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
 - **webui-database-seal** — database detail seals and unseals a database — [#1887](../../issues/1887), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
 - **webui-desktop-metrics** — the metrics page charts on the desktop — [#1888](../../issues/1888), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
 - **webui-desktop-audit-verify** — the audit page verifies the chain on the desktop — [#1889](../../issues/1889), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
