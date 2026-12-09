@@ -18,9 +18,7 @@ package integration_test
 
 import (
 	"bytes"
-	"crypto/md5" //nolint:gosec // Content-MD5 is the S3 wire header, not a security digest
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"io"
 	"net/http"
@@ -34,7 +32,7 @@ import (
 // client signs one: Content-Length and Content-MD5 are headers when the
 // request is signed, so both are covered by the signature. payloadDigest
 // is the X-Amz-Content-Sha256 value; empty means the body's own SHA-256.
-func signedStubPut(t *testing.T, stub *s3Stub, key, secret, region string, body []byte, payloadDigest string) *http.Request {
+func signedStubPut(t *testing.T, stub *s3Stub, key, secret, region string, body []byte, payloadDigest, contentMD5 string) *http.Request {
 	t.Helper()
 	req, err := http.NewRequest(http.MethodPut, stub.URL()+"/"+stub.bucket+"/journal", nil)
 	if err != nil {
@@ -44,9 +42,8 @@ func signedStubPut(t *testing.T, stub *s3Stub, key, secret, region string, body 
 		sum := sha256.Sum256(body)
 		payloadDigest = hex.EncodeToString(sum[:])
 	}
-	md5sum := md5.Sum(body) //nolint:gosec // see the import
 	req.Header.Set("Content-Length", strconv.Itoa(len(body)))
-	req.Header.Set("Content-Md5", base64.StdEncoding.EncodeToString(md5sum[:]))
+	req.Header.Set("Content-Md5", contentMD5)
 	req.Header.Set("X-Amz-Content-Sha256", payloadDigest)
 	// The v2 signer signs the length from req.ContentLength, not from the
 	// header map, so the length is set before signing.
@@ -86,12 +83,18 @@ func TestObjstoreS3Stub_SignatureCoversContentLengthAndMD5(t *testing.T) {
 		region = "us-east-1"
 		key    = "AKIASTUBSIGNATURE"
 		secret = "stub-signature-secret"
+		// bodyMD5 is the Content-MD5 header of body as the S3 wire carries
+		// it: the base64 of its MD5. The stub checks the header only through
+		// the signature, so the fixed body's value is fixed here.
+		bodyMD5 = "zfd/rIuVp6diBrp1PUm9ag=="
+		// otherMD5 is a well-formed Content-MD5 of no body this test sends.
+		otherMD5 = "AAAAAAAAAAAAAAAAAAAAAA=="
 	)
 	body := []byte("journal entry")
 
 	t.Run("signed PUT is admitted", func(t *testing.T) {
 		stub := newS3Stub(t, bucket, region, key, secret)
-		if code := doStubRequest(t, signedStubPut(t, stub, key, secret, region, body, "")); code != http.StatusOK {
+		if code := doStubRequest(t, signedStubPut(t, stub, key, secret, region, body, "", bodyMD5)); code != http.StatusOK {
 			t.Fatalf("signed PUT: status %d, want 200; failures: %v", code, stub.failureList())
 		}
 		if got := stub.objectBodies()["journal"]; !bytes.Equal(got, body) {
@@ -103,17 +106,17 @@ func TestObjstoreS3Stub_SignatureCoversContentLengthAndMD5(t *testing.T) {
 		// The payload is unsigned, so only the signed Content-Length can
 		// tell the longer body from the one the client signed.
 		"carried length differs from the signed one": func(t *testing.T, stub *s3Stub) *http.Request {
-			req := signedStubPut(t, stub, key, secret, region, body, "UNSIGNED-PAYLOAD")
+			req := signedStubPut(t, stub, key, secret, region, body, "UNSIGNED-PAYLOAD", bodyMD5)
 			setStubBody(req, append(append([]byte(nil), body...), " and more"...))
 			return req
 		},
 		"Content-MD5 differs from the signed one": func(t *testing.T, stub *s3Stub) *http.Request {
-			req := signedStubPut(t, stub, key, secret, region, body, "")
-			req.Header.Set("Content-Md5", base64.StdEncoding.EncodeToString(make([]byte, md5.Size)))
+			req := signedStubPut(t, stub, key, secret, region, body, "", bodyMD5)
+			req.Header.Set("Content-Md5", otherMD5)
 			return req
 		},
 		"signed with another secret": func(t *testing.T, stub *s3Stub) *http.Request {
-			return signedStubPut(t, stub, key, "another-secret", region, body, "")
+			return signedStubPut(t, stub, key, "another-secret", region, body, "", bodyMD5)
 		},
 	}
 	for name, build := range refused {

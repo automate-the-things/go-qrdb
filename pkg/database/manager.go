@@ -19,6 +19,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -138,6 +139,27 @@ func keyFor(tenantID, name string) dbKey {
 	return dbKey{tenant: tenantid.Normalize(tenantID), name: name}
 }
 
+// asDatabase returns the *Database a databases-map value holds. The map only
+// ever stores *Database, so any other type is a broken registry and an error.
+func asDatabase(value any) (*Database, error) {
+	db, ok := value.(*Database)
+	if !ok {
+		return nil, fmt.Errorf("database: registry holds %T, not *Database", value)
+	}
+	return db, nil
+}
+
+// mustDatabase is asDatabase for the callers that cannot return an error
+// (map iteration callbacks and registrations): a value of another type
+// breaks the registry's invariant, so it panics.
+func mustDatabase(value any) *Database {
+	db, err := asDatabase(value)
+	if err != nil {
+		panic(err)
+	}
+	return db
+}
+
 // catalogTimeout bounds a catalog read or write made by a method whose
 // signature carries no context.
 const catalogTimeout = 30 * time.Second
@@ -233,7 +255,7 @@ func (m *Manager) SetBarrierManager(bm *DatabaseBarrierManager) {
 	m.databases.Range(func(key, value any) bool {
 		k, _ := key.(dbKey)
 		name := k.name
-		db := value.(*Database) //nolint:errcheck // type assertion on a value this container only ever holds
+		db := mustDatabase(value)
 		cfg := db.Config()
 		if cfg.Barrier == nil || !cfg.Barrier.Enabled || !cfg.HasDedicatedStore() {
 			return true
@@ -313,7 +335,7 @@ func (m *Manager) Provision(ctx context.Context, cfg DatabaseConfig) (*Database,
 		return nil, &ProvisionRaftError{Name: cfg.Name}
 	}
 	if db, ok := m.databases.Load(keyFor(cfg.TenantID, cfg.Name)); ok {
-		return db.(*Database), nil //nolint:errcheck // type assertion on a value this container only ever holds
+		return asDatabase(db)
 	}
 	// Another node, or an earlier run of this one, may have recorded it.
 	db, err := m.Open(ctx, cfg.TenantID, cfg.Name)
@@ -397,7 +419,10 @@ func (m *Manager) create(ctx context.Context, cfg DatabaseConfig, creds seal.Cre
 	// entry here, and it is released rather than refusing the name forever.
 	key := keyFor(cfg.TenantID, cfg.Name)
 	if value, loaded := m.databases.Load(key); loaded {
-		db := value.(*Database) //nolint:errcheck // type assertion on a value this container only ever holds
+		db, err := asDatabase(value)
+		if err != nil {
+			return nil, err
+		}
 		obsolete, err := m.revalidate(ctx, key, db)
 		if err != nil {
 			return nil, err
@@ -703,7 +728,10 @@ func (m *Manager) loadOpen(key dbKey) (*Database, bool, error) {
 	if !ok {
 		return nil, false, nil
 	}
-	db := val.(*Database) //nolint:errcheck // type assertion on a value this container only ever holds
+	db, err := asDatabase(val)
+	if err != nil {
+		return nil, true, err
+	}
 	if db.obsolete.Load() {
 		return nil, true, &StaleDatabaseError{Name: key.name, TenantID: key.tenant}
 	}
@@ -855,7 +883,7 @@ func (m *Manager) openMeta(key dbKey, meta DatabaseMeta) (*Database, error) {
 		if barrierMetaBackend != nil {
 			_ = barrierMetaBackend.Close()
 		}
-		return actual.(*Database), nil //nolint:errcheck // type assertion on a value this container only ever holds
+		return asDatabase(actual)
 	}
 
 	m.logger.Info("database opened",
@@ -883,7 +911,7 @@ func (m *Manager) registerUnopenedDrop(key dbKey, cfg DatabaseConfig, dataDir st
 	db.incarnation = meta.Incarnation
 	db.ownerNode = meta.OwnerNode
 	if actual, loaded := m.databases.LoadOrStore(key, db); loaded {
-		return actual.(*Database) //nolint:errcheck // type assertion on a value this container only ever holds
+		return mustDatabase(actual)
 	}
 	m.logger.Warn("fenced database registered without its object storage, which did not open; a retried drop reopens it",
 		slog.String("name", key.name),
@@ -911,7 +939,7 @@ func (m *Manager) registerRefused(key dbKey, cfg DatabaseConfig, dataDir string,
 	db.incarnation = meta.Incarnation
 	db.ownerNode = meta.OwnerNode
 	if actual, loaded := m.databases.LoadOrStore(key, db); loaded {
-		return actual.(*Database) //nolint:errcheck // type assertion on a value this container only ever holds
+		return mustDatabase(actual)
 	}
 	m.logger.Warn("database registered without its store: this node does not serve its backend; requests are refused and it can be dropped",
 		slog.String("tenant", key.tenant),
@@ -985,7 +1013,7 @@ func (m *Manager) lookupName(name string) (dbKey, *Database, error) {
 			return true
 		}
 		found++
-		key, db = dk, value.(*Database) //nolint:errcheck // type assertion on a value this container only ever holds
+		key, db = dk, mustDatabase(value)
 		return found < 2
 	})
 	switch found {
@@ -1945,8 +1973,12 @@ func (m *Manager) awaitClaim(ctx context.Context, key dbKey) (func(), error) {
 		if !ok {
 			continue
 		}
+		done, ok := held.(chan struct{})
+		if !ok {
+			return nil, fmt.Errorf("database: in-flight claim holds %T, not chan struct{}", held)
+		}
 		select {
-		case <-held.(chan struct{}): //nolint:errcheck // type assertion on a value this container only ever holds
+		case <-done:
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
@@ -2009,7 +2041,7 @@ func (m *Manager) updateMeta(ctx context.Context, db *Database, mutate func(*Dat
 func (m *Manager) List() []DatabaseInfo {
 	var infos []DatabaseInfo
 	m.databases.Range(func(_, value any) bool {
-		db := value.(*Database) //nolint:errcheck // type assertion on a value this container only ever holds
+		db := mustDatabase(value)
 		infos = append(infos, db.Info())
 		return true
 	})
@@ -2043,7 +2075,7 @@ func (m *Manager) SealBarrierDatabases() error {
 		err = bm.SealAll()
 	}
 	m.databases.Range(func(_, value any) bool {
-		db := value.(*Database) //nolint:errcheck // type assertion on a value this container only ever holds
+		db := mustDatabase(value)
 		if db.BarrierEnabled() && db.Status() == StatusOpen {
 			db.SetStatus(StatusSealed)
 		}
@@ -2063,7 +2095,7 @@ func (m *Manager) Close() error {
 		firstErr = bm.SealAll()
 	}
 	m.databases.Range(func(key, value any) bool {
-		db := value.(*Database) //nolint:errcheck // type assertion on a value this container only ever holds
+		db := mustDatabase(value)
 		status := db.Status()
 		if status == StatusOpen || status == StatusSealed {
 			if err := db.Close(); err != nil && firstErr == nil {
@@ -2376,7 +2408,7 @@ func (m *Manager) validateDataDir(tenantID, name, dataDir string) error {
 			return true
 		}
 		otherName := other.name
-		db := value.(*Database) //nolint:errcheck // type assertion on a value this container only ever holds
+		db := mustDatabase(value)
 
 		if otherDBDir, derr := resolveDataDir(m.dbDir(other.tenant, otherName)); derr == nil {
 			if pathContains(resolved, otherDBDir) || pathContains(otherDBDir, resolved) {
