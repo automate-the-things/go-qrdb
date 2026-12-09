@@ -60,9 +60,6 @@ type preBootOrder struct {
 
 // run settles the cluster isolation floor:
 //
-//  0. Refuse to start over a data directory that still holds a tenant
-//     record without an isolated store (lifecycle.RefuseSharedTenantData,
-//     row 1729; strict when the wanted or stored floor is strict).
 //  1. Resolve the wanted floor: strict under FIPS 140-3 whatever is
 //     configured, else the configured value. Nothing wanted, or no tenant
 //     service, is done.
@@ -76,12 +73,6 @@ type preBootOrder struct {
 //     left of the wait, required under FIPS.
 func (o preBootOrder) run(ctx context.Context) error {
 	want, forced := lifecycle.ResolveIsolationFloor(o.configuredFloor, o.fips)
-	if o.tenant != nil {
-		strict := want == string(tenant.ClusterIsolationPolicyStrict)
-		if err := lifecycle.RefuseSharedTenantData(ctx, o.tenant, strict, o.wait); err != nil {
-			return err
-		}
-	}
 	if want == "" || o.tenant == nil {
 		return nil
 	}
