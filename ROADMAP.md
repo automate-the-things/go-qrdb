@@ -98,6 +98,7 @@ The cluster engine and database system for every project in the stack: embedded,
 - **lease-keepalive-latency** — no heavy keepalive tail — [#275](../../issues/275), PR [#681](../../pulls/681), [docs/leases/](docs/leases/) — done
 - **tenant-metadata-description** — `UpdateTenantRequest` and `TenantInfo` carry `Metadata` and `Description`, persisted in the tenant record, on every transport and the Go SDK; consumer go-quicbaas #1518 — [docs/multi-tenancy/api.md](docs/multi-tenancy/api.md) — done
 - **batch-revision** — `transport.BatchResponse.Revision` is the one MVCC revision a batch committed at, on every transport — [#797](../../issues/797), [docs/transactions/](docs/transactions/) — done
+- **webui-batch-revision** — the batch tab shows the committed revision — [#1881](../../issues/1881), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — done
 - **sdk-embedded-index-service** — sdk/go type and constructor aliases for the index service — [#928](../../issues/928), [docs/secondary-indexes/](docs/secondary-indexes/) — done
 - **sdk-compaction-policy-reexport** — sdk/go type, constant and value aliases for the compaction policy — [#927](../../issues/927), [docs/key-value/](docs/key-value/) — done
 - **sdk-user-error-reexport** — sdk/go aliases for the user lifecycle and activation errors — [#1822](../../issues/1822), [docs/identity-rbac/](docs/identity-rbac/) — done
@@ -123,7 +124,6 @@ The cluster engine and database system for every project in the stack: embedded,
 - **separation-of-duties** — SO separation of duties is enforced in compliance mode only; the optional SO holds in both postures — [#1128](../../issues/1128), [#1042](../../issues/1042), [docs/identity-rbac/](docs/identity-rbac/) — in progress
 - **desktop-gui** — the Wails desktop application — [docs/desktop-gui/](docs/desktop-gui/) — in progress
 - **webui-kv-options** — the data tab sets consistency level and write mode, put-if-absent and CAS — [#1880](../../issues/1880), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
-- **webui-batch-revision** — the batch tab shows the committed revision — [#1881](../../issues/1881), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
 - **webui-index-case-insensitive** — the index manager creates case-insensitive indexes — [#1882](../../issues/1882), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
 - **webui-sql-schema-privileges** — the SQL tab browses the schema and manages privileges — [#1883](../../issues/1883), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
 - **webui-embeddings** — the embeddings page embeds text and lists models — [#1884](../../issues/1884), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
