@@ -165,9 +165,12 @@ func (s *Service) VerifyFIDO2Hash(hash []byte) bool {
 // Callers using the result for in-memory operations should treat it as
 // secret and zero it after use.
 func ComputeFIDO2PINHash(pin string) []byte {
-	digest := sha256.Sum256([]byte(pin))
+	pb := pinCopy(pin)
+	defer zeroBytes(pb)
+	digest := sha256.Sum256(pb)
 	out := make([]byte, FIDO2PINHashSize)
 	copy(out, digest[:FIDO2PINHashSize])
+	zeroBytes(digest[:])
 	return out
 }
 
