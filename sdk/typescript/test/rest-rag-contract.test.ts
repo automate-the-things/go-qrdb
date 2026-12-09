@@ -228,11 +228,7 @@ describe('RestClient.rag — REST wire', () => {
         }
     });
 
-    // Blocked by #2016 (RAG calls carry no database header): the fix adds
-    // '/v1/rag' to DATA_PLANE_PREFIXES. Unskip once it is on main and main
-    // is merged into the row branch; the row PR stays draft until then
-    // (docs/plans/1885.md, Blocked by).
-    it.skip('a databaseScoped client sends X-QRDB-Database on every RAG call', async () => {
+    it('a databaseScoped client sends X-QRDB-Database on every RAG call', async () => {
         const client = await connectedClient();
         const calls = stubFetch(200, { document_id: 'd', chunk_count: 1, namespace: 'kb', results: [], documents: [], total: 0 });
         const rag = client.databaseScoped('db2').rag!;
