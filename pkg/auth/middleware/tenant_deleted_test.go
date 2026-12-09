@@ -11,6 +11,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 )
 
 // tombstonedTenants answers ErrTenantNotFound for every id, the way a
@@ -75,7 +76,7 @@ func TestTenantStatus_DeletedTenantRefusesAuthenticatedIdentity(t *testing.T) {
 		t.Fatalf("NewKVTenantService: %v", err)
 	}
 	ctx := context.Background()
-	if _, err := svc.CreateTenant(ctx, "acme", "acme", tenant.IsolationPrefix); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "acme", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	cache := NewTenantStatusCache(svc, time.Hour)
