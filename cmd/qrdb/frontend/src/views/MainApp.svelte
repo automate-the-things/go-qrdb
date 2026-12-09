@@ -77,12 +77,16 @@
   // Admin views
   import HomePage from "./home/HomePage.svelte";
   import MetricsPage from "./ops/MetricsPage.svelte";
+  import EmbeddingsPage from "./ops/EmbeddingsPage.svelte";
   import Cluster from "./cluster/ClusterPage.svelte";
   import Topology from "./cluster/TopologyPage.svelte";
   import SealManager from "./admin/SealManager.svelte";
   import UserManager from "./admin/UserManager.svelte";
   import RoleManager from "./admin/RoleManager.svelte";
   import GroupManager from "./admin/GroupManager.svelte";
+  import PolicyManager from "./admin/PolicyManager.svelte";
+  import MyPermissions from "./user/MyPermissions.svelte";
+  import AuthFactorsPage from "./admin/AuthFactorsPage.svelte";
   import VolumePoolManager from "./admin/VolumePoolManager.svelte";
   import CertManager from "./admin/CertManager.svelte";
   import AuditLog from "./ops/AuditPage.svelte";
@@ -595,6 +599,8 @@
             <HomePage {client} />
           {:else if navStore.context.view === 'metrics'}
             <MetricsPage {client} />
+          {:else if navStore.context.view === 'embeddings'}
+            <EmbeddingsPage {client} />
           {:else if navStore.context.view === 'cluster'}
             <Cluster {client} />
           {:else if navStore.context.view === 'topology'}
@@ -609,6 +615,12 @@
             <RoleManager {client} />
           {:else if navStore.context.view === 'groups'}
             <GroupManager {client} />
+          {:else if navStore.context.view === 'policies'}
+            <PolicyManager {client} />
+          {:else if navStore.context.view === 'auth-factors'}
+            <AuthFactorsPage {client} />
+          {:else if navStore.context.view === 'my-permissions'}
+            <MyPermissions {client} />
           {:else if navStore.context.view === 'volume-pools'}
             <VolumePoolManager {client} />
           {:else if navStore.context.view === 'certificates'}

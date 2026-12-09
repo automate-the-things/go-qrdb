@@ -537,8 +537,57 @@ refuse a RESERVED id
   -> retire the home group, close the runtimes      (seal-enabled only)
   -> destroy the barrier and its durable records   (seal-enabled only)
   -> reclaim the keyspace, the tenant DEK keyring included
+  -> release the tenant's identity-index claims     (its users, roles and groups)
   -> mark the teardown complete                     (an undo acknowledgement waits on it)
+  -> audit tenant_deleted                           (system trail, once per deletion_id; tenant_id, deletion_id, actor_tenant, users_removed, roles_removed or identities_not_counted)
 ```
+
+The tenant's users and roles are removed by the delete itself; no caller lists
+and deletes them first. Their records and their name and email indexes are
+under `<tenant>/`, which the keyspace reclaim covers. The identity index that
+routes a by-id read (`system/__sys:identity_idx/tenant/{kind}/{id}`) is in the
+system tenant's namespace, so the reclaim never reaches it:
+`IdentityReleaser.ReleaseTenantIdentities` deletes each claim the tenant holds,
+each guarded on the token it read, so a claim another tenant holds is left
+alone. A failed release is a `*TeardownError` wrapping
+`*tenant.IdentityReleaseError`, and the `tenant_deleted` audit record is written
+only once the teardown is complete.
+
+The counts come from the tenant's own store, read before the fence. A tenant
+whose home is sealed or uninitialized on this node (the resolver's
+`ErrTenantSealed`) is not read: the deletion record says the identities were
+not counted (`identities_not_counted: sealed`) instead of carrying counts, and
+the teardown destroys the store unread, with the users and roles it holds. Any
+other failure to resolve or count the store refuses the delete.
+
+The deletion record carries a random deletion id. The fence writes the record
+once: overlapping deletes of one tenant, on one node or several, each stamp
+their own, and a pass that finds a retirement already written keeps it. Every
+pass therefore delivers `tenant_deleted` under the same `deletion_id`. A
+metadata store without put-if-absent and compare-and-swap is refused
+(`ErrTombstoneStoreNotAtomic`) before anything is written.
+
+"Once" is per trail. The teardown auditor delivers to each destination of the
+audit sink on its own (`audit.Destinations` flattens the aggregates), because
+an aggregate's `Emit` fails when any child fails after the others appended and
+its `Query` answers from the first child that holds anything. The deletion
+record keeps a per-trail ledger: a pass appends to a trail only under its
+claim on it, taken by a compare-and-swap of the tombstone, so passes on
+several nodes over one shared store append to each trail once, and a pass that
+finds a live claim leaves the mark to its holder. A failed trail's claim is
+released, and the re-issued delete delivers to that trail alone; the record is
+marked audited only once every trail holds the event. A claim older than its
+lease (two minutes) is taken over by the re-issued delete, which first checks
+the trail for the event. A trail local to a node (its chain file, ring buffer
+and log) is a trail of the node that delivered: another node's local trails do
+not receive the event. The auditor delivers before it marks, so a crash
+between the two re-delivers nothing to a trail the ledger marks delivered and
+loses no event.
+
+A tenant deleted before identity release existed left its identity-index
+claims behind. Issuing its delete again resumes the teardown, which releases
+those claims; its tombstone carries no deletion record, so no
+`tenant_deleted` is recorded for it.
 
 ### Persist the retirement before anything irreversible
 
@@ -579,6 +628,7 @@ a requirement on the seams, not an accident:
 |---|---|
 | `BarrierRegistry.DestroyTenant` | returns `ErrTenantNotFound`, which `DeleteTenant` treats as success |
 | `KeyspaceReclaimer.ReclaimTenantKeyspace` | an already-empty keyspace is success |
+| `IdentityReleaser.ReleaseTenantIdentities` | a claim already gone is success; the count is what this pass removed |
 
 So re-issuing `DeleteTenant` over a partly finished teardown completes it.
 
@@ -661,6 +711,25 @@ the security half — and which the fence commits before any is called.
 | `tenant.KeyspaceReclaimer` | `*service.KeyspaceReclaimService` | `lifecycle.BuildServices` |
 | `tenant.HomeRetirer` | `*service.DatabaseService` (`RetireTenantHome`) | `lifecycle.BuildServices` |
 | `tenant.TenantRuntimeCloser` | `server.NewTenantRuntimeCloser` | `server.WireTenantRuntimeCloser`, through `tenant.ResidueWiring` |
+| `tenant.CredentialRevoker` | the auth wiring's credential revoker (`pkg/auth/wiring/credential_teardown.go`) | `wiring.BuildAuthMiddleware`, through `tenant.CredentialTeardownWiring` |
+
+**The tenant's credentials are revoked at once, and fail closed.** The
+credential revoker runs in `finishTeardown` right after the teardown guard and
+before the keyspace reclaim and the identity release, on both services. It
+drops the tenant's entry from the auth chain's tenant status cache (a
+generation counter voids a status read already in flight) and from the RBAC
+decision cache (`RBACAuthorizer.InvalidateTenant`). The refusal itself does not
+depend on the revoker or on the tenant's users being gone: the tenant gate
+(`checkTenantActive`) reads a tenant with no record but a tombstone
+(`TenantTombstoned`) as `TenantNotActiveError{Status: "deleted"}`, and a
+tombstone read error refuses too. So every credential of the tenant is refused
+on its first use after `DeleteTenant` returns, on every transport and embedded:
+an mTLS certificate already at authentication (its trust domain names a tenant
+that no longer exists, `auth.UnknownTenantError`), and a delegation, an
+embedder's bearer token or API key, an embedded identity or an open SQL
+session's re-admission with `tenant is not active: <id> (status deleted)`
+(`test/integration/tenant_delete_credentials_cli_test.go`). A revoker failure fails the delete with a `TeardownError` wrapping
+`CredentialRevocationError`; re-issuing the delete runs it again.
 
 **Everything that runs under the tenant's barrier stops before the barrier is
 destroyed.** `RetireTenantHome` deletes the home group's placement, so every
@@ -1079,6 +1148,20 @@ entitlement and room in the `max_dedicated_wal_groups` quota; without either it
 is refused with the entitlement or quota error, never downgraded to the shared
 WAL. On any other backend the flag is ignored. A strict tenant's database
 requires one (§ "Strict isolation").
+
+A tenant creates SQLite databases in the sqlite-vfs page store only with the
+`allow_sqlite_vfs` entitlement (`TenantEntitlements` field 8, default `false`),
+and holds at most `max_sqlite_databases` of them (`TenantQuotas` field 17;
+`0` or `-1` is unlimited). An operator sets both on any transport with
+`qrdb tenant set-entitlement --allow-sqlite-vfs` and
+`qrdb tenant update-quotas --max-sqlite-databases N`; config sets the cluster
+defaults (`tenant.default_entitlements.allow_sqlite_vfs`,
+`tenant.default_quotas.max_sqlite_databases`). The database count cap is a soft
+bound ([../sqlite-vfs/architecture.md](../sqlite-vfs/architecture.md)): two
+concurrent creators can both pass at the limit minus one, so it limits growth
+and the storage quota stays the hard bound. It gates only the creation of a
+new database, and a database the tenant already
+holds opens with neither the entitlement nor a free slot.
 
 ## Deployment requirement
 

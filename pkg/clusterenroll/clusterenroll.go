@@ -135,6 +135,13 @@ type Options struct {
 	// Advertise holds options for the Noise NK bootstrap server started on
 	// the first node of a multi-node cluster (path 5).
 	Advertise AdvertiseOptions
+
+	// DeferAdvertise keeps Resolve from starting the trust-anchor
+	// advertiser on paths 2 and 5: the material and the node's role are
+	// still persisted, and the caller starts the listener later with
+	// ResumeAdvertiser. A boot restore sets it, so no trust anchor is
+	// advertised until the restore has ended.
+	DeferAdvertise bool
 }
 
 // BootstrapOptions configures the truststrap join methods used when this node
@@ -549,6 +556,9 @@ func Resolve(ctx context.Context, opts *Options, logger *slog.Logger) (*clustert
 		// where a first node's enrollment listener has to come back
 		// (go-qrdb#241). Returning nil here unconditionally is what made a
 		// first node silently unjoinable from its second boot onward.
+		if opts.DeferAdvertise {
+			return mat, nil, nil
+		}
 		adv, advErr := ResumeAdvertiser(opts, mat, logger)
 		if advErr != nil {
 			return nil, nil, advErr
@@ -608,6 +618,11 @@ func Resolve(ctx context.Context, opts *Options, logger *slog.Logger) (*clustert
 	}
 	if err := clustertls.PersistMaterial(mat, opts.DataDir); err != nil {
 		return nil, nil, err
+	}
+	if opts.DeferAdvertise {
+		// The recorded role brings the listener up through
+		// ResumeAdvertiser once the caller is ready to advertise.
+		return mat, nil, nil
 	}
 	adv, err := StartAdvertiser(mat, opts.Advertise, opts.DataDir, logger)
 	if err != nil {

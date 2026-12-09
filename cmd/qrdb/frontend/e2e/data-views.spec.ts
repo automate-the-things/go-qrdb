@@ -63,9 +63,9 @@ async function switchTab(
   page: import("@playwright/test").Page,
   tabName: string,
 ): Promise<void> {
-  await page.locator("main nav").getByText(tabName, { exact: true }).click();
+  await page.getByRole("tablist", { name: "Database tools" }).getByText(tabName, { exact: true }).click();
   await expect(
-    page.locator("main nav").getByText(tabName, { exact: true }),
+    page.getByRole("tablist", { name: "Database tools" }).getByText(tabName, { exact: true }),
   ).toBeVisible({ timeout: LOAD_TIMEOUT });
 }
 
@@ -88,10 +88,9 @@ test.describe("Data Views - KV Store CRUD", () => {
 
     // Open create panel
     await page
-      .getByRole("button", { name: "Create", exact: true })
-      .first()
+      .getByRole("button", { name: "Create entry" })
       .click();
-    await expect(page.getByText("Create Entry")).toBeVisible({
+    await expect(page.getByRole("heading", { name: "Create entry" })).toBeVisible({
       timeout: LOAD_TIMEOUT,
     });
 
@@ -124,8 +123,7 @@ test.describe("Data Views - KV Store CRUD", () => {
 
     // Create an entry first
     await page
-      .getByRole("button", { name: "Create", exact: true })
-      .first()
+      .getByRole("button", { name: "Create entry" })
       .click();
     await page.locator("input[placeholder='Enter key']").fill("del-key");
     await page
@@ -150,11 +148,8 @@ test.describe("Data Views - KV Store CRUD", () => {
     await detailPanel.getByRole("button", { name: "Delete" }).click();
 
     // Confirm in modal
-    await expect(page.getByText("Delete Entry")).toBeVisible();
-    await page
-      .locator(".modal")
-      .getByRole("button", { name: "Delete" })
-      .click();
+    await expect(page.getByTestId("kv-delete-confirm")).toBeVisible();
+    await page.getByTestId("kv-delete-confirm-confirm").click();
 
     // Verify deletion toast and empty state
     await expect(page.getByText('Deleted "del-key"')).toBeVisible({
@@ -177,8 +172,8 @@ test.describe("Data Views - Workspace Tabs", () => {
     await openWorkspace(page);
 
     // The default tab should be KV (or the first available tab).
-    // DbNavRail: use page.locator("main nav") for tool navigation
-    await expect(page.locator("main nav")).toBeVisible({ timeout: LOAD_TIMEOUT });
+    // The database tools are ui Tabs: use page.getByRole("tablist", { name: "Database tools" }) for tool navigation
+    await expect(page.getByRole("tablist", { name: "Database tools" })).toBeVisible({ timeout: LOAD_TIMEOUT });
   });
 
   test("Collections tab renders collection list controls", async ({ page }) => {

@@ -1083,6 +1083,78 @@ export interface NamespaceInfo {
     readonly updatedAt: number;
 }
 
+// ---------------------------------------------------------------------------
+// Embedding (node-wide; POST /v1/embeddings, POST /v1/embeddings/batch,
+// GET /v1/embedding/models)
+// ---------------------------------------------------------------------------
+
+/** Request to embed one or more texts in a single provider call. */
+export interface EmbedRequest {
+    /** Texts to embed; at least one. */
+    readonly texts: readonly string[];
+    /** Model to use; empty selects the provider's default model. */
+    readonly model?: string;
+    /** Provider to use; empty selects the configured default provider. */
+    readonly provider?: string;
+}
+
+/** Token usage the provider reported for a request. */
+export interface EmbeddingUsage {
+    /** Tokens in the input texts. */
+    readonly promptTokens: number;
+    /** Total tokens the request consumed. */
+    readonly totalTokens: number;
+}
+
+/** Result of an embed call. `embeddings[i]` is the vector of `texts[i]`. */
+export interface EmbedResponse {
+    /** One float vector per input text, in input order. */
+    readonly embeddings: number[][];
+    /** The model that produced the vectors. */
+    readonly model: string;
+    /** True when every vector was served from the node's embedding cache. */
+    readonly cached: boolean;
+    /** Token usage, when the provider reports it. */
+    readonly usage?: EmbeddingUsage;
+}
+
+/** Request to embed many texts, split into provider-sized batches. */
+export interface BatchEmbedRequest {
+    /** Texts to embed; at least one. */
+    readonly texts: readonly string[];
+    /** Model to use for every batch. */
+    readonly model?: string;
+    /** Provider to use; empty selects the configured default provider. */
+    readonly provider?: string;
+    /** Texts per provider call; zero or absent lets the server choose. */
+    readonly batchSize?: number;
+}
+
+/** Result of a batch embed call. `embeddings[i]` is the vector of `texts[i]`. */
+export interface BatchEmbedResponse {
+    /** One float vector per input text, in input order. */
+    readonly embeddings: number[][];
+    /** The model that produced the vectors. */
+    readonly model: string;
+    /** Token usage summed across every provider call. */
+    readonly usage?: EmbeddingUsage;
+}
+
+/** A model an embedding provider offers. */
+export interface EmbeddingModelInfo {
+    /** Model identifier. */
+    readonly name: string;
+    /** Output dimensions; absent when the provider does not report it. */
+    readonly dimensions?: number;
+    /** Input token limit; absent when the provider does not report it. */
+    readonly maxTokens?: number;
+}
+
+/** The models one provider offers. */
+export interface ListEmbeddingModelsResponse {
+    readonly models: readonly EmbeddingModelInfo[];
+}
+
 /** A single vector with its metadata. */
 export interface VectorData {
     /** Unique vector identifier. */
@@ -1759,6 +1831,98 @@ export interface GroupMember {
     readonly tenantId: string;
 }
 
+// ---------------------------------------------------------------------------
+// User authentication factors (/v1/users/factors)
+// ---------------------------------------------------------------------------
+
+/** The kind of a user's authentication factor, as the server names it. */
+export type UserAuthFactorType = 'mtls' | 'fido2' | 'piv' | 'pkcs11';
+
+/** Who enrolled a factor. */
+export type UserAuthFactorCreatedBy = 'self' | 'admin' | 'ceremony';
+
+/**
+ * One authentication factor a user holds: a client certificate, a FIDO2
+ * token, a PIV card or a PKCS#11 token. Removing a factor revokes it: it
+ * stays listed with `revokedAt` set.
+ */
+export interface UserAuthFactor {
+    /** Stable factor identifier. */
+    readonly id: string;
+    /** Owning user ID (decimal string; user IDs exceed 2^53). */
+    readonly userId: string;
+    /** Factor kind. */
+    readonly type: UserAuthFactorType;
+    /** User-supplied display name (empty when unset). */
+    readonly label: string;
+    /** Canonical lookup-key bytes, base64 (mtls/piv: SHA-256 of the certificate DER). */
+    readonly credential: string;
+    /** Renewal-stable SHA-256 of the certificate's SPKI, base64; absent for fido2. */
+    readonly spkiCredential?: string;
+    /** Type-specific data, keys as the server wrote them. */
+    readonly metadata: Readonly<Record<string, string>>;
+    /** ISO 8601 enrolment time. */
+    readonly registeredAt: string;
+    /** ISO 8601 time of the last successful login, when there was one. */
+    readonly lastUsedAt?: string;
+    /** ISO 8601 revocation time, when the factor was removed. */
+    readonly revokedAt?: string;
+    /** Provenance, when recorded. */
+    readonly createdBy?: UserAuthFactorCreatedBy;
+}
+
+/** Enrol a factor for a user. */
+export interface AddUserAuthFactorRequest {
+    /** Owning user ID (decimal string). */
+    readonly userId: string;
+    readonly type: UserAuthFactorType;
+    readonly label?: string;
+    /** Canonical lookup-key bytes, base64. */
+    readonly credential: string;
+    /** SHA-256 of the certificate's SPKI, base64 (mtls/piv). */
+    readonly spkiCredential?: string;
+    /** Type-specific data; keys beginning `attest_` are refused. */
+    readonly metadata?: Readonly<Record<string, string>>;
+    readonly createdBy?: UserAuthFactorCreatedBy;
+    /** Refuse the add when the user already holds an active factor of `type`. */
+    readonly ifNoActiveType?: boolean;
+    /** Refuse the add unless the user's factor-set version still equals this. */
+    readonly expectedFactorSetVersion?: number;
+}
+
+/** The result of an add. */
+export interface AddUserAuthFactorResult {
+    readonly factor: UserAuthFactor;
+    /** Factor-set version a conditional add committed; absent for an unconditional add. */
+    readonly factorSetVersion?: number;
+}
+
+/** Every factor of a user, active and revoked. */
+export interface UserAuthFactorList {
+    readonly factors: readonly UserAuthFactor[];
+    readonly total: number;
+    /** The value `expectedFactorSetVersion` compares against. */
+    readonly factorSetVersion: number;
+}
+
+/** The replacement factor of a rotate: an add without its conditions. */
+export interface RotateUserAuthFactorNew {
+    /** Owning user ID; inherited from the old factor when omitted. */
+    readonly userId?: string;
+    readonly type: UserAuthFactorType;
+    readonly label?: string;
+    readonly credential: string;
+    readonly spkiCredential?: string;
+    readonly metadata?: Readonly<Record<string, string>>;
+    readonly createdBy?: UserAuthFactorCreatedBy;
+}
+
+/** Revoke one factor and enrol its replacement. */
+export interface RotateUserAuthFactorRequest {
+    readonly oldFactorId: string;
+    readonly newFactor: RotateUserAuthFactorNew;
+}
+
 /**
  * An RBAC role entity. Roles aggregate fine-grained permissions and can
  * be assigned to users.
@@ -1853,6 +2017,33 @@ export interface PermissionCategory {
 export interface ListPermissionsResponse {
     /** Permission categories for UI rendering. */
     readonly categories: readonly PermissionCategory[];
+}
+
+/**
+ * The tenancy reach of a permission the caller holds (Go
+ * transport.PermissionScope): `self` in the caller's own tenant, `cross`
+ * across tenants, `tenant-only` in the caller's tenant under strict
+ * separation (the system tenant is denied), `self-strict` confined to the
+ * caller's own tenant for every caller, the system tenant included. No
+ * scope checks record ownership: a `self-strict` grant such as
+ * `certs:list` covers every record of the caller's tenant, other users'
+ * included.
+ */
+export type PermissionScope = 'self' | 'cross' | 'tenant-only' | 'self-strict';
+
+/**
+ * One effective permission of the authenticated caller, wildcards expanded
+ * (Go transport.PermissionInfo, GET /permissions/own).
+ */
+export interface PermissionInfo {
+    /** The permission in "resource:action" form (e.g. "kv:put"). */
+    readonly name: string;
+    /** The portion before the colon. */
+    readonly resource: string;
+    /** The portion after the colon. */
+    readonly action: string;
+    /** The tenancy reach of the permission. */
+    readonly scope: PermissionScope;
 }
 
 // ---------------------------------------------------------------------------
@@ -2272,6 +2463,38 @@ export interface RekeyStartRequest {
 }
 
 /**
+ * Generates the system barrier's recovery key and splits it to every
+ * enrolled recovery-domain holder (POST /v1/barrier/recovery/generate).
+ */
+export interface RecoveryKeysGenerateRequest {
+    /** Shares needed to recover (M); the share count is the holder count. */
+    readonly threshold: number;
+    /** Factor policy of the recovery shares; the server default when omitted. */
+    readonly policy?: FactorPolicy;
+    /** Security Officer PIN. */
+    readonly soPin?: string;
+}
+
+/**
+ * The share-free result of a recovery-key generation: each share is sealed
+ * to its holder, who claims it from the CLI or the desktop app.
+ */
+export interface RecoveryKeysInfo {
+    /** Shares needed to recover (M). */
+    readonly threshold: number;
+    /** Shares the key was split into (N). */
+    readonly total: number;
+    /** Shares distributed to holders. */
+    readonly shareCount: number;
+}
+
+/** Whether the system barrier has a recovery key (GET /v1/barrier/recovery/status). */
+export interface RecoveryKeyStatus {
+    /** True once a recovery key has been generated and not deleted. */
+    readonly hasKeys: boolean;
+}
+
+/**
  * Request to revoke a holder: a rekey round that leaves the holder out of the
  * new share set.
  */
@@ -2670,8 +2893,7 @@ export interface DatabaseProtocolConfig {
  * `EtcdProtocolConfig`. */
 /** Wire protocols a database serves, as set at create. Unlike
  * {@link DatabaseProtocolConfig} (what `updateProtocol` changes), it can
- * also enable the etcd v3 listener, which is fixed for the database's
- * lifetime. */
+ * also enable the etcd v3 listener, which `updateEtcd` changes later. */
 export interface DatabaseCreateProtocolConfig extends DatabaseProtocolConfig {
     /** etcd v3 wire protocol listener; absent means off. */
     readonly etcd?: DatabaseEtcdProtocolInfo;
@@ -3264,6 +3486,12 @@ export interface TenantQuotas {
      * default. Wire name: `max_dedicated_wal_groups`.
      */
     readonly maxDedicatedWalGroups: number;
+    /**
+     * Maximum number of SQLite databases the tenant may hold in the
+     * sqlite-vfs page store (a soft bound). `0` or `-1` = unlimited.
+     * Wire name: `max_sqlite_databases`.
+     */
+    readonly maxSqliteDatabases?: number;
     /** Maximum number of collections across all databases. */
     readonly maxCollections: number;
     /** Maximum total KV entries. */
@@ -3318,6 +3546,12 @@ export interface TenantEntitlements {
      * `max_dedicated_wal_groups` quota. Wire name: `allow_dedicated_wal`.
      */
     readonly allowDedicatedWal?: boolean;
+    /**
+     * Whether the tenant may create SQLite databases in the sqlite-vfs page
+     * store (the sqlite-vfs entitlement; fail-closed). Wire name:
+     * `allow_sqlite_vfs`.
+     */
+    readonly allowSqliteVfs?: boolean;
     /**
      * Dedicated-barrier sealing strategies the isolated tenant may select
      * (none/passphrase/shamir or an xkms hardware strategy id). Empty permits
@@ -3513,12 +3747,92 @@ export interface UpdateTenantRequest {
     readonly description?: string;
     /** Replaces the whole metadata map when present; `{}` clears it. */
     readonly metadata?: Readonly<Record<string, string>>;
+    /**
+     * Moves the tenant to this status when present, along the allowed
+     * transitions (active ↔ suspended, active/suspended → disabled,
+     * disabled → active). Needs `tenants:set_status`.
+     */
+    readonly status?: TenantStatus;
 }
 
 /** Response from updating a tenant. */
 export interface UpdateTenantResponse {
     /** The updated tenant. */
     readonly tenant: TenantInfo;
+}
+
+/**
+ * One retired tenant id (GET /v1/tenants/deleted/list): a deleted tenant's id
+ * can never be used again. A record whose body could not be decoded still
+ * appears with only its id.
+ */
+export interface DeletedTenant {
+    /** The retired tenant id. */
+    readonly id: string;
+    /** The deleted tenant's display name. */
+    readonly name?: string;
+    /** The isolation the deleted tenant used. */
+    readonly isolationType?: TenantIsolationType;
+    /** The volume pool the deleted tenant was placed on; absent for prefix isolation. */
+    readonly volumePool?: string;
+    /** ISO 8601 creation time of the deleted tenant, when recorded. */
+    readonly createdAt?: string;
+    /** ISO 8601 time the id was retired; the zero time when the record could not be read. */
+    readonly deletedAt: string;
+}
+
+/** Request for one page of retired tenant ids. */
+export interface ListDeletedTenantsRequest {
+    /** Records per page; 0 or absent uses the server default. */
+    readonly pageSize?: number;
+    /** The previous page's nextPageToken; absent for the first page. */
+    readonly pageToken?: string;
+}
+
+/** One page of retired tenant ids, in ascending id order. */
+export interface ListDeletedTenantsResponse {
+    /** This page's retired tenant records. */
+    readonly tombstones: DeletedTenant[];
+    /** Resumes the listing; absent on the last page. */
+    readonly nextPageToken?: string;
+}
+
+/** A directory a reconcile pass removed, or left in place with a reason. */
+export interface TenantResiduePath {
+    /** The retired tenant id the path belonged to. */
+    readonly tenantId: string;
+    /** The directory; absent when the whole id was skipped. */
+    readonly path?: string;
+    /** Why the path was skipped; absent for a reclaimed path. */
+    readonly reason?: string;
+}
+
+/** A retired tenant id a reconcile pass could not fully reclaim. */
+export interface TenantResidueFailure {
+    /** The retired tenant id. */
+    readonly tenantId: string;
+    /** The step that failed ("remove", "close-runtime", ...). */
+    readonly op: string;
+    /** The path the step was about, when it was about one. */
+    readonly path?: string;
+    /** The node's failure message. */
+    readonly error: string;
+}
+
+/**
+ * The report of one reconcile pass (POST /v1/tenants/deleted/reconcile) on
+ * the node the client is connected to. A pass that failed for some ids still
+ * answers with its report; `failed` names them.
+ */
+export interface ReconcileDeletedTenantsResponse {
+    /** The number of retired ids examined. */
+    readonly inspected: number;
+    /** Directories removed from the node. */
+    readonly reclaimed?: TenantResiduePath[];
+    /** What was left in place, with the reason. */
+    readonly skipped?: TenantResiduePath[];
+    /** Retired ids the pass could not fully reclaim. */
+    readonly failed?: TenantResidueFailure[];
 }
 
 /** Response from creating a tenant. */
@@ -3711,6 +4025,98 @@ export interface VolumePoolNodeCounts {
  * reports: measured usage, assigned-tenant count, and a per-node health
  * tally.
  */
+// ---------------------------------------------------------------------------
+// ABAC policies (/v1/abac/policies, pkg/auth/abac.Policy)
+// ---------------------------------------------------------------------------
+
+/** A rule's authorization decision. */
+export type ABACEffect = 'allow' | 'deny';
+
+/** One condition expression of a rule's `when` or `unless` list. */
+export interface ABACCondition {
+    expression?: string;
+}
+
+/** One authorization rule of a policy. */
+export interface ABACRule {
+    /** Unique rule identifier within the policy. */
+    name: string;
+    effect: ABACEffect;
+    /** Evaluation order within the policy (higher first). */
+    priority?: number;
+    /** Operations; `*` matches every action, a trailing `*` by prefix. */
+    actions: string[];
+    /** Resource glob patterns (`*`, `**`, `${var}` captures). */
+    resources: string[];
+    /** Conditions that must all be true. */
+    when?: ABACCondition[];
+    /** Conditions that must all be false. */
+    unless?: ABACCondition[];
+}
+
+/** Who a policy applies to. */
+export interface ABACSubjectSelector {
+    users?: string[];
+    groups?: string[];
+    roles?: string[];
+    services?: string[];
+    /** Attribute-based matching criteria, sent verbatim. */
+    match?: Record<string, unknown>;
+    /** Matches every authenticated subject. */
+    authenticated?: boolean;
+    /** Matches every subject, anonymous included. */
+    any?: boolean;
+}
+
+/** A policy's identification and scoping. */
+export interface ABACPolicyMetadata {
+    /** Unique within the tenant. */
+    name: string;
+    /** Owning tenant; empty on create means the caller's tenant. */
+    tenant?: string;
+    description?: string;
+    labels?: Record<string, string>;
+    /** Evaluation order (higher first). */
+    priority?: number;
+    /** RFC 3339 creation time, set by the server. */
+    created?: string;
+    /** RFC 3339 last-modification time, set by the server. */
+    updated?: string;
+}
+
+/** A policy's specification. */
+export interface ABACPolicySpec {
+    /**
+     * Presence-tracked switch: absent means enabled; `false` keeps the
+     * policy stored and validated but the evaluator skips it. The server
+     * stores the field exactly as sent, so absent and `true` stay distinct.
+     */
+    enabled?: boolean;
+    subjects: ABACSubjectSelector;
+    /** Reusable expressions substituted into resources via `${name}`. */
+    variables?: Record<string, string>;
+    rules: ABACRule[];
+}
+
+/**
+ * An ABAC policy document, exactly as the server stores it. The SDK sends
+ * and returns it verbatim (no key-case conversion), since its label,
+ * variable and match maps carry user keys.
+ */
+export interface ABACPolicy {
+    /** Schema version, e.g. `abac.qrdb.io/v1`. */
+    apiVersion: string;
+    /** Always `Policy`. */
+    kind: string;
+    metadata: ABACPolicyMetadata;
+    spec: ABACPolicySpec;
+}
+
+/** Whether a policy is in force: an absent `enabled` means enabled. */
+export function isABACPolicyEnabled(policy: ABACPolicy): boolean {
+    return policy.spec?.enabled !== false;
+}
+
 export interface VolumePool {
     /** The pool name. */
     readonly name: string;

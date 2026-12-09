@@ -26,6 +26,8 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/prometheus/common/expfmt"
+
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 	quicraftconfig "github.com/jeremyhahn/go-quicraft/pkg/config"
 	quicraftsm "github.com/jeremyhahn/go-quicraft/pkg/sm"
@@ -268,7 +270,7 @@ func (b *EmbeddedServerBinding) StartEmbedded(cfg *EmbeddedConfig) error {
 	// (defaulting to None / plaintext-at-rest when unset). It is
 	// initialized on a fresh data dir and unsealed on restart, so the
 	// persistent data-plane store decrypts cleanly across restarts.
-	embeddedBarrier, embeddedRegistry, embeddedCred, embeddedCeremonyDir, barrierErr :=
+	embeddedBarrier, embeddedRegistry, embeddedCred, embeddedCeremonyDir, embeddedPIN, barrierErr :=
 		initEmbeddedBarrier(dataDir, cfg.SealConfig, trail)
 	if barrierErr != nil {
 		b.logger.Warn("embedded: seal barrier unavailable, tenant/ceremony services disabled",
@@ -323,6 +325,7 @@ func (b *EmbeddedServerBinding) StartEmbedded(cfg *EmbeddedConfig) error {
 		BarrierRegistry:        embeddedRegistry,
 		CredentialCoreSvc:      embeddedCred,
 		CeremonyDataDir:        embeddedCeremonyDir,
+		PINBackend:             embeddedPIN,
 		AuditLogger:            trail,
 		CertKeyProviderFactory: b.certKeyProviderFactory,
 		TrustAnchors:           b.trustAnchors,
@@ -396,6 +399,13 @@ func (b *EmbeddedServerBinding) StartEmbedded(cfg *EmbeddedConfig) error {
 	if svcNode.Log != nil {
 		opts = append(opts, embedded.WithLogService(svcNode.Log))
 	}
+	// The node's PIN backend over the seal store, the one its ceremony
+	// service verifies against: the transport's SO-PIN-gated barrier verbs
+	// (recovery-key generation and deletion) check the operator's PIN
+	// against it, as the network transports do with server.WithPINBackend.
+	if embeddedPIN != nil {
+		opts = append(opts, embedded.WithPINBackend(embeddedPIN))
+	}
 
 	// The node's per-(tenant, database) service registry, which every
 	// network transport resolves requests through: without it the embedded
@@ -411,6 +421,12 @@ func (b *EmbeddedServerBinding) StartEmbedded(cfg *EmbeddedConfig) error {
 	opts = append(opts, embedded.WithCollectionService(svcNode.Collection))
 	if trail != nil {
 		opts = append(opts, embedded.WithAuditLogger(trail))
+	}
+	// The cluster-wide, per-tenant opt-in replicated audit logger the node
+	// builds, so the desktop's replicated-chain verification and replicated
+	// queries reach it; its own entitlement check gates each tenant.
+	if svcNode.ReplicatedAudit != nil {
+		opts = append(opts, embedded.WithReplicatedAuditLogger(svcNode.ReplicatedAudit))
 	}
 	// The seal store (named secrets sealed under the embedded barrier) is
 	// embedded-only (ruling 1234): no network transport serves its data, so
@@ -567,6 +583,30 @@ func (b *EmbeddedServerBinding) openEmbeddedAudit(cfg *EmbeddedConfig) (audit.Au
 		return nil, &EmbeddedAuditError{Path: filepath.Join(dataDir, rel), Err: err}
 	}
 	return trail, nil
+}
+
+// metricsText gathers what a node serves on /metrics, through the same
+// gatherer (server.MetricsGatherer: the process registry and the shared Raft
+// registry), and returns it in the text exposition format.
+// It does not take b.mu: running is atomic and both registries are
+// process-wide and outlive the server, so a scrape never waits on a start or
+// stop and a scrape racing StopEmbedded returns either the text or the
+// not-running error. Unexported, so Wails binds no second metrics method.
+func (b *EmbeddedServerBinding) metricsText() (string, error) {
+	if !b.running.Load() {
+		return "", &EmbeddedServerError{Op: "metrics", Err: &NotRunningError{}}
+	}
+	families, err := server.MetricsGatherer().Gather()
+	if err != nil {
+		return "", &EmbeddedServerError{Op: "metrics", Err: err}
+	}
+	var out strings.Builder
+	for _, mf := range families {
+		if _, err := expfmt.MetricFamilyToText(&out, mf); err != nil {
+			return "", &EmbeddedServerError{Op: "metrics", Err: err}
+		}
+	}
+	return out.String(), nil
 }
 
 // StopEmbedded shuts down the embedded host or local backend, cancels

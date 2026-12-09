@@ -33,24 +33,19 @@ func newTestTenantKey(t *testing.T, id string) *TenantUnitKey {
 	if err != nil {
 		t.Fatalf("aes: %v", err)
 	}
-	gcm, err := cipher.NewGCM(block)
+	// A random-nonce AEAD, the only GCM FIPS 140-only mode allows: Seal
+	// generates the nonce and prefixes it, Open reads it back.
+	gcm, err := cipher.NewGCMWithRandomNonce(block)
 	if err != nil {
 		t.Fatalf("gcm: %v", err)
 	}
 	return &TenantUnitKey{
 		KeyID: id,
 		Wrap: func(p []byte) ([]byte, error) {
-			nonce := make([]byte, gcm.NonceSize())
-			if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
-				return nil, err
-			}
-			return gcm.Seal(nonce, nonce, p, nil), nil
+			return gcm.Seal(nil, nil, p, nil), nil
 		},
 		Unwrap: func(c []byte) ([]byte, error) {
-			if len(c) < gcm.NonceSize() {
-				return nil, errors.New("short")
-			}
-			return gcm.Open(nil, c[:gcm.NonceSize()], c[gcm.NonceSize():], nil)
+			return gcm.Open(nil, nil, c, nil)
 		},
 	}
 }

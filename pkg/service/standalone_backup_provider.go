@@ -137,11 +137,19 @@ type StandaloneUnitSource struct {
 	Dedicated []string
 	// Vectors names vector namespaces the unit's tenant holds in the
 	// node's vector store, which sits beside Store and Shard in a store of
-	// its own. No part carries it and a vector namespace belongs to the
-	// tenant, not to one database, so a capture of the whole unit is
-	// refused with BackupVectorStoreError rather than completing without
-	// the tenant's acknowledged vectors.
+	// its own. A vector namespace belongs to the tenant, not to one
+	// database: a whole-unit capture carries the tenant's namespaces
+	// through VectorPart, and one without a VectorPart is refused with
+	// BackupVectorStoreError rather than completing without the tenant's
+	// acknowledged vectors. A whole-unit restore onto a unit that lists
+	// one is refused as not empty.
 	Vectors []string
+	// VectorPart, when set, is the unit's fourth part: the tenant's
+	// namespaces in the node's vector store, exported inside the backup's
+	// write fence with the unit's other parts and sealed with them under
+	// the unit's envelope key, and imported (its indexes rebuilt) by a
+	// whole-unit restore. A database selection does not carry it.
+	VectorPart StandaloneVectorPart
 	// Shard, when set, is the unit's second part: an isolated tenant's
 	// databases live on that tenant's own in-process Raft host, captured
 	// through its shard snapshot export and restored through its import. A
@@ -228,6 +236,21 @@ type StandaloneUnitCatalog interface {
 	// it back) keeps it.
 	RestoreRecord(ctx context.Context, record []byte) error
 }
+
+// StandaloneUnitCatalogCreator is a unit catalog that writes the record of
+// a tenant the restore created and confirms the record is the unit's own.
+// RestoreRecord keeps a record the catalog already holds; for a created
+// tenant that record can only be another create's of the same id, which
+// won the id after the restore's claim check, so CreateRecord fails with
+// ErrUnitRecordHeld and the restore is refused rather than handing the
+// restored data to that tenant.
+type StandaloneUnitCatalogCreator interface {
+	CreateRecord(ctx context.Context, record []byte) error
+}
+
+// ErrUnitRecordHeld reports that the catalog holds a record for the unit
+// other than the one the restore wrote.
+var ErrUnitRecordHeld = errors.New("the catalog holds another record for the unit")
 
 // StandaloneUnitCatalogRemover is a unit catalog that takes back the record
 // a restore wrote: a restore that created its tenant and then fails after
@@ -677,6 +700,21 @@ func (p *LocalUnitProvider) capture(ctx context.Context, units []BackupUnit) (_ 
 			return nil, false, statErr
 		}
 	}
+	// A whole unit's vector namespaces are read inside the fence, so the
+	// vector part is the same cut as the store and shard parts.
+	vectorParts := make([][]byte, len(selected))
+	for i, src := range selected {
+		if src.VectorPart == nil || len(src.Unit.Databases) != 0 {
+			continue
+		}
+		data, vecErr := src.VectorPart.Export(ctx)
+		if vecErr != nil {
+			release()
+			closeAll()
+			return nil, false, &BackupCreateError{Err: fmt.Errorf("unit %s: vector store: %w", src.Unit.Name(), vecErr)}
+		}
+		vectorParts[i] = data
+	}
 	release()
 	defer closeAll()
 
@@ -702,7 +740,7 @@ func (p *LocalUnitProvider) capture(ctx context.Context, units []BackupUnit) (_ 
 				return nil, false, dumpErr
 			}
 		}
-		out.Units = append(out.Units, StandaloneUnitCapture{Unit: src.Unit, Listed: listed[i], Data: encodeUnitParts(storePart, exported[i], catalogs[i]),
+		out.Units = append(out.Units, StandaloneUnitCapture{Unit: src.Unit, Listed: listed[i], Data: encodeUnitParts(storePart, exported[i], catalogs[i], vectorParts[i]),
 			KeyAtCut: src.Unit.Kind == BackupUnitTenant && p.tenantKeys != nil, Key: keys[i]})
 	}
 	if offset > 0 {
@@ -725,7 +763,7 @@ func (p *LocalUnitProvider) RestoreUnit(ctx context.Context, unit BackupUnit, da
 	p.serial.Lock()
 	defer p.serial.Unlock()
 	if unit.Kind == BackupUnitTenant {
-		_, _, record, derr := decodeUnitParts(data)
+		_, _, record, _, derr := decodeUnitParts(data)
 		if derr != nil {
 			return &BackupRestoreError{Err: fmt.Errorf("unit %s: %w", unit.Name(), derr)}
 		}
@@ -1289,16 +1327,26 @@ func refuseDedicated(src StandaloneUnitSource) error {
 }
 
 // refuseVectors refuses a capture of a whole unit (one naming no
-// databases) whose tenant holds vector namespaces: the vector store is a
-// store of its own that no part carries, so the backup would report
-// success without the tenant's vectors.
+// databases) whose tenant holds vector namespaces when no VectorPart carries
+// them, so the backup never reports success without the tenant's vectors.
 func refuseVectors(src StandaloneUnitSource) error {
-	if len(src.Vectors) == 0 || len(src.Unit.Databases) != 0 {
+	if len(src.Vectors) == 0 || len(src.Unit.Databases) != 0 || src.VectorPart != nil {
 		return nil
 	}
 	names := append([]string(nil), src.Vectors...)
 	sort.Strings(names)
 	return &BackupCreateError{Err: &BackupVectorStoreError{Unit: src.Unit.Name(), Namespace: names[0]}}
+}
+
+// StandaloneVectorPart carries one unit's tenant namespaces in the node's
+// vector store as the unit's fourth part (StandaloneUnitSource.VectorPart).
+type StandaloneVectorPart interface {
+	// Export returns the tenant's namespaces with all their vectors, or
+	// nil when it holds none; the capture calls it inside the write fence.
+	Export(ctx context.Context) ([]byte, error)
+	// Import writes an export back under the tenant and rebuilds each
+	// namespace's index; revert takes the import back out.
+	Import(ctx context.Context, data []byte) (revert func(context.Context) error, err error)
 }
 
 // BackupVectorStoreError refuses a capture covering a tenant's vector
@@ -1432,6 +1480,11 @@ type StandaloneShardEmpty interface {
 // StandaloneUnitSource.Created), or when its shard part implements
 // StandaloneShardEmpty and its whole logical scope holds no record.
 func unitEmpty(ctx context.Context, src StandaloneUnitSource) (bool, error) {
+	// A whole unit whose tenant already holds a vector namespace is not
+	// empty: the restore would import the backup's namespaces beside it.
+	if len(src.Vectors) > 0 && len(src.Unit.Databases) == 0 && !src.Created {
+		return false, nil
+	}
 	if src.Shard != nil {
 		if src.Created {
 			return true, nil
@@ -1492,11 +1545,12 @@ func loadUnit(ctx context.Context, src StandaloneUnitSource, data []byte, fence 
 	if !empty {
 		return &RestoreTargetNotEmptyError{Unit: src.Unit.Name()}
 	}
-	storePart, shardPart, catalogPart, err := decodeUnitParts(data)
+	storePart, shardPart, catalogPart, vectorPart, err := decodeUnitParts(data)
 	if err != nil {
 		return &BackupRestoreError{Err: fmt.Errorf("unit %s: %w", src.Unit.Name(), err)}
 	}
-	if (len(storePart) > 0 && src.Store == nil) || (len(shardPart) > 0 && src.Shard == nil) {
+	if (len(storePart) > 0 && src.Store == nil) || (len(shardPart) > 0 && src.Shard == nil) ||
+		(len(vectorPart) > 0 && (src.VectorPart == nil || len(src.Unit.Databases) != 0)) {
 		return &BackupRestoreError{Err: fmt.Errorf("unit %s: the backup holds a part the target unit does not have", src.Unit.Name())}
 	}
 	if src.Shard != nil && len(shardPart) == 0 {
@@ -1544,11 +1598,41 @@ func loadUnit(ctx context.Context, src StandaloneUnitSource, data []byte, fence 
 			}
 		}
 	}
+	// The tenant's vector namespaces go in inside the fence with the other
+	// parts, their indexes rebuilt from the imported vectors, and come back
+	// out if the restore fails after them.
+	if len(vectorPart) > 0 {
+		revert, verr := src.VectorPart.Import(ctx, vectorPart)
+		if verr != nil {
+			var exists *NamespaceExistsError
+			if errors.As(verr, &exists) {
+				return &RestoreTargetNotEmptyError{Unit: src.Unit.Name()}
+			}
+			return &BackupRestoreError{Err: fmt.Errorf("unit %s: vector store: %w", src.Unit.Name(), verr)}
+		}
+		defer func() {
+			if err != nil {
+				if rerr := revert(context.WithoutCancel(ctx)); rerr != nil {
+					err = errors.Join(err, &BackupRestoreError{Err: fmt.Errorf("unit %s: revert vector namespaces: %w", src.Unit.Name(), rerr)})
+				}
+			}
+		}()
+	}
 	release()
 	// The catalog record goes last: it is what makes the restored tenant a
 	// tenant of the node, so it never names one whose parts are not in.
 	if len(catalogPart) > 0 && src.Catalog != nil {
-		if err := src.Catalog.RestoreRecord(ctx, catalogPart); err != nil {
+		write := src.Catalog.RestoreRecord
+		if creator, ok := src.Catalog.(StandaloneUnitCatalogCreator); ok && src.Created {
+			write = creator.CreateRecord
+		}
+		if err := write(ctx, catalogPart); err != nil {
+			if errors.Is(err, ErrUnitRecordHeld) {
+				// Another create won the id: the record is that tenant's,
+				// so it stays, and what this restore imported and
+				// provisioned is taken back.
+				return &RestoreTargetNotEmptyError{Unit: src.Unit.Name()}
+			}
 			return &BackupRestoreError{Err: fmt.Errorf("unit %s: catalog record: %w", src.Unit.Name(), err)}
 		}
 		// A tenant this restore created takes its catalog record back if
@@ -1727,32 +1811,37 @@ func stageSelectionFloors(src StandaloneUnitSource, batch storage.Batch, dumped 
 	return nil
 }
 
-// encodeUnitParts frames a unit's three parts: its store dump, its shard
-// snapshot stream, then its catalog record. Any may be empty.
-func encodeUnitParts(storePart, shardPart, catalogPart []byte) []byte {
+// encodeUnitParts frames a unit's four parts: its store dump, its shard
+// snapshot stream, its catalog record, then its vector namespaces. Any may
+// be empty.
+func encodeUnitParts(storePart, shardPart, catalogPart, vectorPart []byte) []byte {
 	var buf bytes.Buffer
 	writeUvarintBytes(&buf, storePart)
 	writeUvarintBytes(&buf, shardPart)
 	writeUvarintBytes(&buf, catalogPart)
+	writeUvarintBytes(&buf, vectorPart)
 	return buf.Bytes()
 }
 
 // decodeUnitParts splits what encodeUnitParts framed.
-func decodeUnitParts(data []byte) (storePart, shardPart, catalogPart []byte, err error) {
+func decodeUnitParts(data []byte) (storePart, shardPart, catalogPart, vectorPart []byte, err error) {
 	r := bytes.NewReader(data)
 	if storePart, err = readUvarintBytes(r); err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	if shardPart, err = readUvarintBytes(r); err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	if catalogPart, err = readUvarintBytes(r); err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
+	}
+	if vectorPart, err = readUvarintBytes(r); err != nil {
+		return nil, nil, nil, nil, err
 	}
 	if r.Len() != 0 {
-		return nil, nil, nil, errors.New("trailing bytes after the unit's parts")
+		return nil, nil, nil, nil, errors.New("trailing bytes after the unit's parts")
 	}
-	return storePart, shardPart, catalogPart, nil
+	return storePart, shardPart, catalogPart, vectorPart, nil
 }
 
 func hasAnyKeyPrefix(key []byte, prefixes [][]byte) bool {
@@ -2232,7 +2321,7 @@ func (s *BackupService) restoreStandaloneBackup(ctx context.Context, opts Restor
 		if selected[i].Kind != BackupUnitTenant {
 			continue
 		}
-		if _, _, record, derr := decodeUnitParts(plaintexts[i]); derr == nil {
+		if _, _, record, _, derr := decodeUnitParts(plaintexts[i]); derr == nil {
 			selected[i].Record = record
 		}
 	}

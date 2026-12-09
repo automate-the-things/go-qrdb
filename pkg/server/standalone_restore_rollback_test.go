@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -203,6 +204,51 @@ func TestStandaloneRestore_RefusesATenantCreatedBesideIt(t *testing.T) {
 	}
 }
 
+// recordRacingCatalog commits another tenant's record under the id just
+// before the restore writes its own: a create of the same id (a prefix
+// tenant, which provisions no barrier) that won the id after the
+// restore's claim check.
+type recordRacingCatalog struct {
+	*memTenantCatalog
+	other []byte
+}
+
+func (c *recordRacingCatalog) RestoreTenantRecord(ctx context.Context, id string, record []byte) error {
+	c.mu.Lock()
+	c.records[id] = append([]byte(nil), c.other...)
+	c.mu.Unlock()
+	return c.memTenantCatalog.RestoreTenantRecord(ctx, id, record)
+}
+
+// An online restore that created its tenant never hands its data to a
+// tenant whose catalog record another create committed meanwhile: it
+// refuses, takes back what it imported and provisioned, and leaves the
+// other tenant's record as it was.
+func TestStandaloneRestore_RefusesACatalogRecordCreatedBesideIt(t *testing.T) {
+	ctx := context.Background()
+	unit, tenantKey := captureBarrierTenant(t, nil)
+
+	dst, dstStore, dstReg := barrierTenantNode(t)
+	other := []byte(`{"id":"acme","name":"another acme"}`)
+	cat := &recordRacingCatalog{memTenantCatalog: newMemTenantCatalog(), other: other}
+	dst.AttachCatalog(cat)
+	dst.AttachDatabases(func(context.Context, string) ([]string, error) { return nil, nil })
+	err := dst.Provider("").RestoreUnit(ctx, unit.Unit, unit.Data)
+	var notEmpty *service.RestoreTargetNotEmptyError
+	if !errors.As(err, &notEmpty) {
+		t.Fatalf("RestoreUnit beside a concurrent catalog record = %v, want *service.RestoreTargetNotEmptyError", err)
+	}
+	if got, _ := cat.TenantRecord(ctx, "acme"); !bytes.Equal(got, other) {
+		t.Fatalf("the other tenant's record after the refused restore = %q, want %q", got, other)
+	}
+	if got, gerr := kvOver(t, dstStore).Get(ctx, tenantKey); gerr == nil {
+		t.Fatalf("the refused restore left shared-store record %q = %q", tenantKey, got)
+	}
+	if _, gerr := dstReg.GetTenant("acme"); gerr == nil {
+		t.Fatal("the refused restore left the barrier it provisioned")
+	}
+}
+
 // TestStandaloneTenantHooks_DiscardReleasesTheTenantFully creates a tenant
 // as a restore does and discards it: the barrier is gone and the volume
 // assignment (with its capacity reservation) is released, as DestroyTenant
@@ -238,5 +284,46 @@ func TestStandaloneTenantHooks_DiscardReleasesTheTenantFully(t *testing.T) {
 	// A tenant created again under the id starts clean.
 	if err := hooks.Create(ctx, acmeUnit(true)); err != nil {
 		t.Fatalf("Create after Discard: %v", err)
+	}
+}
+
+// TestStandaloneTenantHooks_FailedInitializeLeavesNoTenant fails the
+// restored tenant's barrier initialization: the tenant's data root still
+// holds a root key (its barrier was released from the registry, its
+// assignment and data kept), so the registration reopens it and Initialize
+// refuses with ErrAlreadyInitialized. Create reports the failure and the
+// registration is reversed fully -- no barrier in the registry, no volume
+// assignment or reservation, no tenant home.
+func TestStandaloneTenantHooks_FailedInitializeLeavesNoTenant(t *testing.T) {
+	ctx := context.Background()
+	reg := newVolumePooledRegistry(t)
+	hosts := NewTenantHostRegistry(reg, &lookupDataRootSource{registry: reg}, volTestLogger())
+	t.Cleanup(func() { _ = hosts.CloseAll() })
+	allocAny, ok := testVolumeAllocators.Load(reg)
+	if !ok {
+		t.Fatal("no allocator for the registry")
+	}
+	alloc := allocAny.(volume.Allocator)
+	hooks := StandaloneTenantHooks(reg, hosts)
+
+	if err := hooks.Create(ctx, acmeUnit(true)); err != nil {
+		t.Fatalf("first Create: %v", err)
+	}
+	if err := reg.ReleaseTenant(ctx, "acme"); err != nil {
+		t.Fatalf("ReleaseTenant: %v", err)
+	}
+	err := hooks.Create(ctx, acmeUnit(true))
+	if !errors.Is(err, seal.ErrAlreadyInitialized) {
+		t.Fatalf("Create over a data root holding a root key = %v, want ErrAlreadyInitialized", err)
+	}
+	if _, err := reg.GetTenant("acme"); err == nil {
+		t.Fatal("the failed tenant's barrier is still registered")
+	}
+	var notFound *volume.AssignmentNotFoundError
+	if _, err := alloc.Resolve(ctx, "acme"); !errors.As(err, &notFound) {
+		t.Fatalf("Resolve after the failed Create = %v, want AssignmentNotFoundError (assignment and reservation released)", err)
+	}
+	if _, err := hooks.Home(ctx, "acme"); err == nil {
+		t.Fatal("the failed tenant still has a home")
 	}
 }
