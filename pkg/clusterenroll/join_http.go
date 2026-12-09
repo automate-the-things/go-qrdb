@@ -166,7 +166,7 @@ func checkMemberReleaseHTTP(ctx context.Context, client *http.Client, serverURL 
 	if err != nil {
 		return &FetchError{Method: "join-http", Err: err}
 	}
-	resp, err := client.Do(httpReq) // #nosec G704 -- ServerURL is operator-configured, not user input
+	resp, err := client.Do(httpReq)
 	if err != nil {
 		if werr := joinWireVersionError(err, nil); werr != nil {
 			return &FetchError{Method: "join-http", Err: werr}

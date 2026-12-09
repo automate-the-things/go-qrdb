@@ -258,11 +258,16 @@ func TestBuildBinaryWithReleaseVersionStampsTheRelease(t *testing.T) {
 		if err != nil {
 			t.Fatalf("BuildBinary: %v", err)
 		}
-		out, err := exec.Command(bin).Output() // #nosec G204 -- the test's own binary
+		// The harness's own Start runs it, as it runs qrdbd; Tail holds
+		// everything the binary printed.
+		daemon, err := Start(bin, nil)
 		if err != nil {
+			t.Fatalf("Start %s: %v", bin, err)
+		}
+		if err := daemon.Wait(); err != nil {
 			t.Fatalf("run %s: %v", bin, err)
 		}
-		return bin, string(out)
+		return bin, daemon.Tail()
 	}
 
 	devBin, got := run()
