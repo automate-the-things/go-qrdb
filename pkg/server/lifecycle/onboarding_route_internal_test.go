@@ -20,6 +20,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/api/errclass"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -179,6 +180,9 @@ func TestOnboardingPendingStore_StrictTenantWithoutHomeRefusesEveryOp(t *testing
 		var refused *StrictTenantOnboardingAuditError
 		if !errors.As(err, &refused) || refused.TenantID != routeStrictTenant || !errors.Is(err, errNoTenantHome) {
 			t.Fatalf("%s = %v, want a StrictTenantOnboardingAuditError wrapping errNoTenantHome", op, err)
+		}
+		if got := errclass.Classify(err); got != errclass.FailedPrecondition {
+			t.Fatalf("%s refusal classifies as %s, want %s", op, got, errclass.FailedPrecondition)
 		}
 		if !strings.Contains(err.Error(), routeStrictTenant) {
 			t.Fatalf("%s error %q does not name the tenant", op, err)
