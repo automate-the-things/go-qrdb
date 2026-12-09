@@ -348,6 +348,10 @@ def main():
     known = ["supersede", "scope", "review", "review-opencode", "gate"]
     if re.search(r"^# code-review-template: v5\.(1[4-9]|[2-9]\d)\.\d+\b", src, re.M) is not None:
         known.append("queue")
+    # v5.19.0: the codex runner probe before the codex job, the hosted
+    # required check for an absent runner last.
+    if re.search(r"^# code-review-template: v5\.(19|[2-9]\d)\.\d+\b", src, re.M) is not None:
+        known = known[:2] + ["runner"] + known[2:] + ["norunner"]
     check(ids == known, f"S1 the jobs are the known ({ids})")
     # v5.12.11 (ruling 1079): scope runs on every non-draft event the gate
     # runs on; its shared-condition check is superseded by
