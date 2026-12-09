@@ -114,7 +114,6 @@ The cluster engine and database system for every project in the stack: embedded,
 - **kv-versions** — a caller reads a key's version, the number a transaction's `version` compare reads; transaction branches answer gets and ranges inside the transaction — [#1212](../../issues/1212), [docs/key-value/](docs/key-value/) — done
 - **iam-exposure** — the IAM surface go-xkms needs: device-share permissions, roles only from the bound user record, sdk re-exports of devices:onboard, HoldsSystemRole and the keys/certs/passwords/ssh/pin/piv permissions, the object-owner rule, Unix-socket peer-credential identity, a shared-password override permission, a tenant status filter; consumer go-xkms — [#1651](../../issues/1651), [docs/identity-rbac/](docs/identity-rbac/) — done
 - **verifiable-log** — an append-only Merkle-tree database type per tenant with proofs and owner-signed tree heads — [#1613](../../issues/1613), PR [#1655](../../pulls/1655), [docs/databases/](docs/databases/), [docs/plans/1613-verifiable-log.md](docs/plans/1613-verifiable-log.md) — done
-- **standalone-backup-restore** — backup and restore on a standalone node: per-tenant and system units under their own envelope keys, a full restore at boot before listeners and the audit trail open, online selective restore, typed refusal of a non-empty target or a Raft backup (owner approval 2026-11-28) — [#1777](../../issues/1777), [docs/backup-restore/standalone.md](docs/backup-restore/standalone.md) — done
 
 ## Now
 
@@ -149,6 +148,7 @@ The cluster engine and database system for every project in the stack: embedded,
 - **credentials** — named credentials, versioned rotation; scheduled rotation policies, their transport and CLI verbs, whole-store moves; consumer go-quicbaas — [#1201](../../issues/1201), [#1185](../../issues/1185), [docs/credentials/](docs/credentials/) — in progress
 - **tenant-first-admin** — a tenant exists only with its first Admin bound: every path that creates a tenant binds its first Admin in the same atomic step or creates nothing, so no tenant is left with nobody who can grant a role in it (go-quicbaas #2963) — [#1876](../../issues/1876), [docs/identity-rbac/](docs/identity-rbac/) — in progress
 - **tenant-agent-role** — a built-in, tenant-scoped `tenant-agent` role for a Tenant Agent principal with least-privilege grants within its one tenant (go-quicbaas #2462) — [#1877](../../issues/1877), [docs/identity-rbac/](docs/identity-rbac/) — in progress
+- **standalone-backup-restore** — backup and restore on a standalone node: per-tenant and system units under their own envelope keys, a full restore at boot before listeners and the audit trail open, online selective restore, typed refusal of a non-empty target or a Raft backup (owner approval 2026-11-28) — [#1777](../../issues/1777), [docs/backup-restore/standalone.md](docs/backup-restore/standalone.md) — in progress
 
 ## Next
 
