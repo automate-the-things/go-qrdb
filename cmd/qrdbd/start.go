@@ -3047,6 +3047,12 @@ func runStart(f *startFlags) (err error) {
 				slog.Error("auth factor service disabled", slog.Any("error", err))
 			}
 
+			// The collection work journal of an isolated tenant lives in
+			// the tenant's home store; the sweeper reads it from there.
+			if mgmtResult.storeResolver != nil {
+				serverOpts = append(serverOpts, server.WithCollectionWorkHomes(mgmtResult.storeResolver))
+			}
+
 			// User-side N-factor service (M14) is always constructed, giving
 			// the standalone daemon the same "qrdb auth login" / "qrdb auth
 			// factor" surface the SDK's embedded transport already exposes
