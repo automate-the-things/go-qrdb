@@ -60,6 +60,9 @@ const RegistrationTrustDomain = "db.example.com"
 type RealRegistration struct {
 	Service *service.RegistrationService
 	Users   user.UserServicer
+	// Invitations is the invitation service Service registers through, so
+	// a test can re-invite and redeem an account the gate left pending.
+	Invitations *service.InvitationService
 }
 
 // memoryResolver maps every tenant to its own in-memory store.
@@ -141,8 +144,9 @@ func NewRealRegistration(t testing.TB, nodeDefault tenant.RegistrationMode) *Rea
 		TrustDomain: RegistrationTrustDomain,
 	})
 	return &RealRegistration{
-		Service: service.NewRegistrationService(service.RegistrationDeps{Invitations: inv, NodeDefault: nodeDefault}),
-		Users:   users,
+		Service:     service.NewRegistrationService(service.RegistrationDeps{Invitations: inv, NodeDefault: nodeDefault}),
+		Users:       users,
+		Invitations: inv,
 	}
 }
 
