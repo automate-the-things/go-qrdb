@@ -156,6 +156,13 @@ The cluster engine and database system for every project in the stack: embedded,
 
 ## Later
 
+- **strict-tenant-home-catalog** — phase 6 of the strict-tenant plan: the database catalog in the home store, opaque database ids, serving set — [#1565](../../issues/1565), [docs/plans/1565.md](docs/plans/1565.md) — open
+- **strict-tenant-key-delivery** — phase 7 (remaining part): tenant-key transport deleted, unseal and rekey fan-out, verifier delivery, per-node tenant bootstrap record — [#1565](../../issues/1565), [docs/plans/1565.md](docs/plans/1565.md) — open
+- **strict-tenant-bootstrap-record** — phase 8: SO PIN commitment and unseal roster to the bootstrap record, pending state out of the system shard, CA chain pin — [#1565](../../issues/1565), [docs/plans/1565.md](docs/plans/1565.md) — open
+- **strict-tenant-l4-passthrough** — phase 9: layer-4 passthrough — [#1565](../../issues/1565), [docs/plans/1565.md](docs/plans/1565.md) — open
+- **strict-tenant-audit-trail** — phase 10: the tenant audit trail in the home group — [#1565](../../issues/1565), [docs/plans/1565.md](docs/plans/1565.md) — open
+- **strict-tenant-backups** — phase 11: tenant-only backups under the tenant key — [#1565](../../issues/1565), [docs/plans/1565.md](docs/plans/1565.md) — open
+- **strict-tenant-wal-key-rotation** — phase 12: tenant WAL key rotation — [#1565](../../issues/1565), [docs/plans/1565.md](docs/plans/1565.md) — open
 - **webtransport-upstream** — drop the patched in-tree webtransport-go copy once an upstream release on go-qrdb's quic-go carries its six fixes — [#1688](../../issues/1688), [#1244](../../issues/1244), [docs/api-server/](docs/api-server/) — open
 - **release-readiness** — release readiness for the public release — [#565](../../issues/565), [docs/release/](docs/release/) — open
 - **object-storage-credential-handle** — the object-storage credential crosses the seam as the go-enclave protected-memory credential handle; adopts go-objstore#16 — [#1143](../../issues/1143), [docs/storage-engines/](docs/storage-engines/) — open
