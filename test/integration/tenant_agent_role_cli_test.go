@@ -597,9 +597,39 @@ func (c tenantAgentCase) agentDataFamilies() {
 		c.t.Fatalf("%sagent ts query %s = %q, want the written 42.5", c.label(), metric, out)
 	}
 
+	// Group read: the Admin creates a group, the agent reads and lists it.
+	group := "ta-grp-" + c.kind + "-" + p
+	var created struct {
+		ID string `json:"id"`
+	}
+	if out := c.run(c.adminConn, "--output", "json", "groups", "create", "--name", group); json.Unmarshal([]byte(out), &created) != nil || created.ID == "" {
+		c.t.Fatalf("%sadmin groups create %s: %q", c.label(), group, out)
+	}
+	if out := c.run(c.agentConn, "groups", "get", created.ID); !strings.Contains(out, group) {
+		c.t.Fatalf("%sagent groups get %s = %q, want %s", c.label(), created.ID, out, group)
+	}
+	if out := c.run(c.agentConn, "--output", "json", "groups", "list", "--page-size", "1000"); !strings.Contains(out, group) {
+		c.t.Fatalf("%sagent groups list = %q, want %s", c.label(), out, group)
+	}
+
 	// Vector data: an Operator creates the namespace; the agent lists and
-	// reads it, then upserts, gets, searches, lists and deletes in it.
+	// reads it, then upserts, gets, searches, lists and deletes in it. A
+	// raft-isolated tenant's databases serve no vector service, so there
+	// each of the agent's calls is admitted and answered "not implemented"
+	// (agentVectorNotServed).
 	ns := "ta-ns-" + c.kind + "-" + p
+	if c.kind == "isolated" {
+		c.agentVectorNotServed(db, ns)
+	} else {
+		c.agentVectorData(agent, schema, ns)
+	}
+}
+
+// agentVectorData: in the shared tenant an Operator creates the vector
+// namespace, and the agent lists and reads it, then upserts, gets,
+// searches, lists and deletes in it.
+func (c tenantAgentCase) agentVectorData(agent, schema func(args ...string) string, ns string) {
+	c.t.Helper()
 	schema("vector", "namespace", "create", "--namespace", ns, "--dimension", "4", "--distance-metric", "cosine", "--index-type", "hnsw")
 	if out := agent("vector", "namespace", "list"); !strings.Contains(out, ns) {
 		c.t.Fatalf("%sagent vector namespace list = %q, want %s", c.label(), out, ns)
@@ -614,20 +644,31 @@ func (c tenantAgentCase) agentDataFamilies() {
 	}
 	agent("vector", "list", "--namespace", ns, "--limit", "10")
 	agent("vector", "delete", "--namespace", ns, "--id", "1")
+}
 
-	// Group read: the Admin creates a group, the agent reads and lists it.
-	group := "ta-grp-" + c.kind + "-" + p
-	var created struct {
-		ID string `json:"id"`
-	}
-	if out := c.run(c.adminConn, "--output", "json", "groups", "create", "--name", group); json.Unmarshal([]byte(out), &created) != nil || created.ID == "" {
-		c.t.Fatalf("%sadmin groups create %s: %q", c.label(), group, out)
-	}
-	if out := c.run(c.agentConn, "groups", "get", created.ID); !strings.Contains(out, group) {
-		c.t.Fatalf("%sagent groups get %s = %q, want %s", c.label(), created.ID, out, group)
-	}
-	if out := c.run(c.agentConn, "--output", "json", "groups", "list", "--page-size", "1000"); !strings.Contains(out, group) {
-		c.t.Fatalf("%sagent groups list = %q, want %s", c.label(), out, group)
+// vectorNotServed is the refusal of a vector call on a database with no
+// vector service: every transport carries it.
+const vectorNotServed = "vector: not implemented on this server"
+
+// agentVectorNotServed: a raft-isolated tenant's databases are dedicated
+// raft shards, which serve no vector service. Each of the agent's vector
+// calls in its database is admitted by its grant (no permission denial) and
+// answered "not implemented".
+func (c tenantAgentCase) agentVectorNotServed(db []string, ns string) {
+	c.t.Helper()
+	for _, args := range [][]string{
+		{"vector", "namespace", "list"},
+		{"vector", "namespace", "info", "--namespace", ns},
+		{"vector", "upsert", "--namespace", ns, "--id", "1", "--vector", "1,0,0,0"},
+		{"vector", "get", "--namespace", ns, "--id", "1"},
+		{"--output", "json", "vector", "search", "--namespace", ns, "--vector", "1,0,0,0", "--k", "1"},
+		{"vector", "list", "--namespace", ns, "--limit", "10"},
+		{"vector", "delete", "--namespace", ns, "--id", "1"},
+	} {
+		out, err := runQRDB(c.t, c.n.cli, c.agentConn, append(append([]string{}, db...), args...)...)
+		if err == nil || !strings.Contains(out, vectorNotServed) {
+			c.t.Fatalf("%sagent %v = %v %q, want %q", c.label(), args, err, out, vectorNotServed)
+		}
 	}
 }
 
