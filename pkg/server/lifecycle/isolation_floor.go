@@ -21,154 +21,178 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
-// The cluster isolation-policy floor is applied by every composer that
-// serves tenants -- qrdbd and the SDK node alike -- through the helpers in
-// this file, so no node serves under a floor weaker than its configuration
-// asks for, and no FIPS-140 node serves under a floor that is not strict.
+// IsolationFloorWait bounds how long a node's start waits to confirm the
+// cluster isolation floor: the activation of IsolationFloorFeatures and the
+// floor write together. A Raft node may not see a leader, or every member's
+// advertisement, at once.
+const IsolationFloorWait = 30 * time.Second
 
-// floorRetryPolicy is how ApplyIsolationFloor paces its attempts. It is a
-// value handed to each run, never shared mutable state, so the background
-// retry of one run reads only what that run started with.
-type floorRetryPolicy struct {
-	// wait bounds how long a start waits for the configured isolation-policy
-	// floor before serving; past it the floor is applied in the background.
-	wait time.Duration
-	// retry is the pause between attempts to apply it.
-	retry time.Duration
-}
+// isolationFloorRetry spaces the floor write attempts. A variable so the
+// package's tests can shorten it.
+var isolationFloorRetry = 250 * time.Millisecond
 
-// defaultFloorRetry is the policy a node start uses.
-var defaultFloorRetry = floorRetryPolicy{wait: 30 * time.Second, retry: 250 * time.Millisecond}
-
-// ErrFIPSFloorNotStrict refuses a FIPS-140 start whose cluster-wide
-// isolation-policy floor is not confirmed strict.
-var ErrFIPSFloorNotStrict = errors.New("tenant isolation: the cluster isolation floor is not strict under FIPS-140; refusing to serve")
-
-// clusterIsolationFloor reads and sets the tenant service's cluster-wide
-// isolation-policy floor (pkg/tenant/isolation_policy.go). Both tenant
-// services implement it.
-type clusterIsolationFloor interface {
+// isolationFloorSetter is the part of a tenant service that reads and
+// raises the cluster isolation-policy floor. Both tenant service
+// implementations satisfy it.
+type isolationFloorSetter interface {
 	tenant.ClusterIsolationPolicyReader
 	SetClusterIsolationPolicy(ctx context.Context, next tenant.ClusterIsolationPolicy) error
 }
 
-// ApplyIsolationFloor applies tenant.isolation_policy, want, to the cluster
-// floor before the node serves, so no tenant is created on this node under a
-// floor weaker than its configuration asks for.
-//
-// Every node applies it. Setting the value the floor already holds is a read
-// and nothing else, so a follower whose write the system shard refuses keeps
-// trying until it sees the leader's write replicated, and returns then. A
-// refused transition -- the floor is tighten-only, and cannot become strict
-// over tenants that are not -- is final: it is logged and the stored floor
-// stands. When the wait runs out, the remaining attempts continue in the
-// background until ctx ends. A tenant service that holds no floor is logged
-// and left alone.
-//
-// Like every isolation-policy verb on every transport, the floor waits for
-// the strict-isolation activation check (tenant.RequireStrictIsolation): a
-// clustered node writes it only once strict isolation and guarded writes are
-// both active on group 0, so a configured tightening never commits while the
-// write guards are dropped. Until then the write is retried like a transient
-// failure -- activation is permanent -- and a floor that already holds want
-// needs no write. A standalone node is active from the start.
-func ApplyIsolationFloor(ctx context.Context, svc tenant.TenantServicer, want string) {
-	applyIsolationFloor(ctx, svc, want, defaultFloorRetry)
+// IsolationFloorUnconfirmedError is returned when a node that must hold the
+// cluster isolation floor at Want (a node in FIPS 140-3 mode, which forces
+// strict) cannot confirm it within the start bound. The node refuses to
+// start. Current is the floor last read from the store ("" for unset) and
+// Cause the last reason: a setter error, or a
+// *featuregate.NotActivatedError naming the features still inactive.
+type IsolationFloorUnconfirmedError struct {
+	Want    string
+	Current string
+	Cause   error
 }
 
-// applyIsolationFloor is ApplyIsolationFloor under policy. The returned
-// channel closes once no attempt of this run is left: at return when the
-// floor was settled (or never applied) within the wait, else when the
-// background retry ends.
-func applyIsolationFloor(ctx context.Context, svc tenant.TenantServicer, want string, policy floorRetryPolicy) <-chan struct{} {
-	done := make(chan struct{})
+func (e *IsolationFloorUnconfirmedError) Error() string {
+	current := e.Current
+	if current == "" {
+		current = "unset"
+	}
+	return fmt.Sprintf("cluster isolation floor %q not confirmed (stored floor: %s): %v", e.Want, current, e.Cause)
+}
+
+// Unwrap returns the last reason the floor was not confirmed.
+func (e *IsolationFloorUnconfirmedError) Unwrap() error { return e.Cause }
+
+// IsolationFloorFeatures returns the cluster features that must be active
+// before the isolation floor changes. It is the one list the start-up wait
+// reads.
+func IsolationFloorFeatures() []feature.Feature {
+	return []feature.Feature{featuregate.GuardedWrites}
+}
+
+// ResolveIsolationFloor returns the floor a node wants: strict, forced,
+// in FIPS 140-3 mode whatever is configured; otherwise the configured
+// tenant.isolation_policy ("" for none).
+func ResolveIsolationFloor(configured string, fips bool) (want string, forced bool) {
+	if fips {
+		return string(tenant.ClusterIsolationPolicyStrict), true
+	}
+	return configured, false
+}
+
+// EnsureIsolationFloor raises the cluster isolation-policy floor to want
+// through svc. An empty want does nothing. Writes are retried every
+// isolationFloorRetry until wait runs out: a Raft node may not see a
+// leader yet, and a *feature.NotActiveError is never final. A refusal (the
+// floor is already strict, or want is not a valid value) is final.
+//
+// required false: a service without a floor setter is logged and skipped,
+// and a floor not applied within wait is retried in the background, bound
+// to ctx; the call returns nil. required true (FIPS 140-3 mode): nothing
+// goes to the background; a floor not confirmed within wait, a refusal
+// that leaves the floor elsewhere, and a service without a floor setter
+// return *IsolationFloorUnconfirmedError.
+func EnsureIsolationFloor(ctx context.Context, svc any, want string, required bool, wait time.Duration) error {
 	if want == "" {
-		close(done)
-		return done
+		return nil
 	}
-	setter, ok := svc.(clusterIsolationFloor)
+	setter, ok := svc.(isolationFloorSetter)
 	if !ok {
-		slog.Warn("tenant.isolation_policy not applied: the tenant service holds no cluster isolation floor",
+		if required {
+			return &IsolationFloorUnconfirmedError{
+				Want:  want,
+				Cause: fmt.Errorf("tenant service %T cannot set the cluster isolation floor", svc),
+			}
+		}
+		slog.Warn("tenant.isolation_policy ignored: the tenant service cannot set the cluster floor",
 			slog.String("isolation_policy", want))
-		close(done)
-		return done
+		return nil
 	}
-	waitCtx, cancel := context.WithTimeout(ctx, policy.wait)
+	waitCtx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
-	if setIsolationFloor(waitCtx, setter, tenant.ClusterIsolationPolicy(want), policy.retry) || ctx.Err() != nil {
-		close(done)
-		return done
+	done, current, err := setIsolationFloor(waitCtx, setter, tenant.ClusterIsolationPolicy(want))
+	if required {
+		if done && err == nil {
+			return nil
+		}
+		return &IsolationFloorUnconfirmedError{Want: want, Current: string(current), Cause: err}
+	}
+	if done || ctx.Err() != nil {
+		return nil
 	}
 	slog.Warn("tenant.isolation_policy not applied yet; still trying in the background",
 		slog.String("isolation_policy", want))
 	go func() {
-		defer close(done)
-		setIsolationFloor(ctx, setter, tenant.ClusterIsolationPolicy(want), policy.retry)
+		done, current, err := setIsolationFloor(ctx, setter, tenant.ClusterIsolationPolicy(want))
+		if done && err != nil {
+			slog.Warn("tenant.isolation_policy refused in the background; the stored cluster floor stands",
+				slog.String("isolation_policy", want), slog.String("stored", string(current)), slog.Any("error", err))
+		}
 	}()
-	return done
+	return nil
 }
 
-// setIsolationFloor tries to set want until it is set or refused, reporting
-// true, or until ctx ends, reporting false. Each write attempt waits for the
-// strict-isolation activation check; a floor that already holds want is
-// done without one.
-func setIsolationFloor(ctx context.Context, setter clusterIsolationFloor, want tenant.ClusterIsolationPolicy, retry time.Duration) bool {
-	loggedInactive := false
+// setIsolationFloor writes want until it holds or is refused for good, or
+// ctx ends. done is true when the floor holds want (err nil) or the write
+// was refused (lastErr the refusal); false when ctx ended first, with
+// lastErr the last write error made before ctx ended (the one ctx cut
+// short only when there was none before it). current is the floor last
+// read after a failed write.
+func setIsolationFloor(ctx context.Context, setter isolationFloorSetter, want tenant.ClusterIsolationPolicy) (done bool, current tenant.ClusterIsolationPolicy, lastErr error) {
 	for {
-		var current tenant.ClusterIsolationPolicy
-		if inactive := tenant.RequireStrictIsolation(setter); inactive != nil {
-			if current, _ = setter.ClusterIsolationPolicy(ctx); current == want {
-				return true
-			}
-			if !loggedInactive {
-				slog.Info("tenant.isolation_policy waits for the strict-isolation and guarded-writes features; retrying",
-					slog.String("isolation_policy", string(want)), slog.Any("error", inactive))
-				loggedInactive = true
-			}
-			select {
-			case <-ctx.Done():
-				return false
-			case <-time.After(retry):
-			}
-			continue
-		}
 		err := setter.SetClusterIsolationPolicy(ctx, want)
 		if err != nil {
 			// A concurrent setter -- another node applying the same
 			// configuration -- wins the race as a refused transition; what
 			// the floor holds afterwards says whether this one was refused.
-			current, _ = setter.ClusterIsolationPolicy(ctx)
+			// A failed read keeps the floor read last, except a stored
+			// value the read refuses as invalid: that value is the floor.
+			var invalid *tenant.InvalidIsolationPolicyError
+			read, rerr := setter.ClusterIsolationPolicy(ctx)
+			switch {
+			case rerr == nil:
+				current = read
+			case errors.As(rerr, &invalid):
+				current = tenant.ClusterIsolationPolicy(invalid.Value)
+			}
 			if current == want {
 				err = nil
 			}
 		}
 		if err == nil {
 			slog.Info("cluster isolation-policy floor applied", slog.String("isolation_policy", string(want)))
-			return true
+			return true, want, nil
 		}
 		if isolationFloorRefused(err, current) {
 			slog.Warn("tenant.isolation_policy refused; the stored cluster floor stands",
 				slog.String("isolation_policy", string(want)), slog.Any("error", err))
-			return true
+			return true, current, err
+		}
+		// A write cut short by the end of ctx says only that the time ran
+		// out; the failure before it says why the floor was not set.
+		if ctx.Err() == nil || lastErr == nil {
+			lastErr = err
 		}
 		slog.Debug("cluster isolation-policy floor not applied; retrying", slog.Any("error", err))
 		select {
 		case <-ctx.Done():
-			return false
-		case <-time.After(retry):
+			return false, current, lastErr
+		case <-time.After(isolationFloorRetry):
 		}
 	}
 }
 
-// isolationFloorRefused reports whether err, with the floor now reading
-// current, is a final refusal of the requested floor rather than a lost race
-// or a transient failure to write it. A refused transition is final only
-// once the floor is strict, the terminal value; before that it is a race a
-// retry resolves. A refusal on a tenant's data (NodeKeyLogsError,
-// SystemAuditRouteError) is final for this start.
+// isolationFloorRefused reports whether err is a final refusal of the
+// floor write rather than a transient failure: an invalid value, or a
+// transition refused while the stored floor is already strict. A refused
+// transition from a weaker floor is a lost race and is retried, as is a
+// *feature.NotActiveError: the feature activates later. A refusal on a
+// tenant's data (NodeKeyLogsError, SystemAuditRouteError) is final for
+// this start.
 func isolationFloorRefused(err error, current tenant.ClusterIsolationPolicy) bool {
 	var (
 		change   *tenant.IsolationPolicyChangeError
@@ -188,115 +212,4 @@ func isolationFloorRefused(err error, current tenant.ClusterIsolationPolicy) boo
 		return true
 	}
 	return errors.As(err, &invalid)
-}
-
-// ApplyFIPSIsolationFloor tightens the cluster isolation floor to strict
-// on a FIPS-140 node and reads it back. A floor already strict is only
-// read. Otherwise the tightening needs the strict-isolation activation gate
-// (tenant.RequireStrictIsolation): a gate still inactive after the bounded
-// wait below refuses the start (ErrFIPSFloorNotStrict wrapping the
-// *feature.NotActiveError) with no write. The write may lose to a peer that
-// already moved the floor, so only the read decides: a floor that is not
-// strict afterwards -- the tightening was refused (a governed tenant's
-// databases still on the node-keyed WAL, or no way to verify them), the
-// floor cannot be read, or the tenant service holds no floor -- refuses
-// the start (ErrFIPSFloorNotStrict), naming the cause. With FIPS off it
-// does nothing.
-//
-// Before the write it waits, bounded by ctx and by the start-up floor wait
-// (30 s), until the strict-isolation and
-// guarded-writes cluster features are active (tenant.RequireStrictIsolation),
-// as the normal floor path does: on a new raft cluster they activate once
-// every member advertises; a standalone node has them active at once. A
-// floor that is already strict needs no wait. A wait that ends first refuses
-// the start (ErrFIPSFloorNotStrict) naming the feature that is not active.
-func ApplyFIPSIsolationFloor(ctx context.Context, fipsOn bool, svc any) error {
-	return applyFIPSIsolationFloor(ctx, fipsOn, svc, defaultFloorRetry)
-}
-
-// applyFIPSIsolationFloor is ApplyFIPSIsolationFloor with the retry policy
-// injected. The wait for the strict-isolation features is bounded by
-// policy.wait, as the configured floor's wait is (applyIsolationFloor), so a
-// start never blocks without limit on a caller ctx that only a signal ends:
-// past it the start is refused, naming the feature that is not active.
-func applyFIPSIsolationFloor(ctx context.Context, fipsOn bool, svc any, policy floorRetryPolicy) error {
-	if !fipsOn {
-		return nil
-	}
-	floor, ok := svc.(clusterIsolationFloor)
-	if !ok {
-		return fmt.Errorf("%w: the tenant service (%T) holds no cluster isolation floor", ErrFIPSFloorNotStrict, svc)
-	}
-	// A floor that is already strict needs no write: a read-only check.
-	if current, err := floor.ClusterIsolationPolicy(ctx); err == nil && current == tenant.ClusterIsolationPolicyStrict {
-		return nil
-	}
-	// Tightening to strict goes through the same activation gate as the
-	// configured floor (setIsolationFloor): in raft mode the strict-isolation
-	// and guarded-writes features must be active, or in-flight shared-store
-	// writes would land under a floor that forbids them. The wait is bounded
-	// by policy.wait; a gate still inactive then refuses the start without a
-	// write.
-	waitCtx, cancel := context.WithTimeout(ctx, policy.wait)
-	err := awaitStrictIsolationFeatures(waitCtx, floor, policy.retry)
-	cancel()
-	if err != nil {
-		return err
-	}
-	setErr := floor.SetClusterIsolationPolicy(ctx, tenant.ClusterIsolationPolicyStrict)
-	got, err := floor.ClusterIsolationPolicy(ctx)
-	if err != nil {
-		if setErr != nil {
-			return fmt.Errorf("%w: reading the floor back: %w (write: %w)", ErrFIPSFloorNotStrict, err, setErr)
-		}
-		return fmt.Errorf("%w: reading the floor back: %w", ErrFIPSFloorNotStrict, err)
-	}
-	if got != tenant.ClusterIsolationPolicyStrict {
-		if setErr != nil {
-			return fmt.Errorf("%w: the floor is %q: %w", ErrFIPSFloorNotStrict, got, setErr)
-		}
-		return fmt.Errorf("%w: the floor is %q after the write", ErrFIPSFloorNotStrict, got)
-	}
-	if setErr != nil {
-		slog.Info("tenant isolation: the cluster floor was already strict under FIPS-140", slog.Any("write_error", setErr))
-	}
-	return nil
-}
-
-// awaitStrictIsolationFeatures returns nil once the strict-isolation and
-// guarded-writes features are active, or at once when the floor is already
-// strict. When ctx ends first it returns ErrFIPSFloorNotStrict wrapping the
-// feature.NotActiveError that names the missing feature. It polls every
-// retry.
-func awaitStrictIsolationFeatures(ctx context.Context, floor clusterIsolationFloor, retry time.Duration) error {
-	logged := false
-	for {
-		inactive := tenant.RequireStrictIsolation(floor)
-		if inactive == nil {
-			return nil
-		}
-		if got, err := floor.ClusterIsolationPolicy(ctx); err == nil && got == tenant.ClusterIsolationPolicyStrict {
-			return nil
-		}
-		if !logged {
-			slog.Info("tenant isolation: waiting for the cluster features before the FIPS-140 strict floor", slog.Any("reason", inactive))
-			logged = true
-		}
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("%w: the strict-isolation and guarded-writes features are not active: %w", ErrFIPSFloorNotStrict, inactive)
-		case <-time.After(retry):
-		}
-	}
-}
-
-// AttachTenantHomesThenApplyFIPSFloor attaches the isolated tenants' home
-// stores (attach) and only then applies the FIPS-140 isolation floor
-// (ApplyFIPSIsolationFloor): tightening to strict probes the node-key log
-// of each isolated tenant, whose catalog resolves through its home store,
-// so a floor applied before the homes are attached fails for a valid
-// tenant. It returns attach's result and the floor's error.
-func AttachTenantHomesThenApplyFIPSFloor(ctx context.Context, fipsOn bool, attach func() bool, svc any) (bool, error) {
-	attached := attach()
-	return attached, ApplyFIPSIsolationFloor(ctx, fipsOn, svc)
 }

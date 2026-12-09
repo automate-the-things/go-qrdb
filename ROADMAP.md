@@ -15,6 +15,7 @@ The cluster engine and database system for every project in the stack: embedded,
 
 - **key-value** — KV, MVCC revisions, consistency levels, compaction — [docs/key-value/](docs/key-value/) — done
 - **webui-kv-options** — the data tab sets consistency level and write mode, put-if-absent and CAS — [#1880](../../issues/1880), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — done
+- **webui-data-workspace** — the data workspace and databases pages run on the shared design system, in the browser and on the desktop — [#1792](../../issues/1792), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — done
 - **transactions** — CAS transactions, atomic batches, file import — [docs/transactions/](docs/transactions/) — done
 - **guarded-swap** — `sdk.GuardedSwap` — [docs/guarded-swap/](docs/guarded-swap/) — done
 - **storage-compare-and-swap** — `CompareAndSwap` on the `Storage` interface; atomic file-engine guarded writes — [#649](../../issues/649), [#632](../../issues/632), [docs/guarded-swap/](docs/guarded-swap/) — done
@@ -39,12 +40,14 @@ The cluster engine and database system for every project in the stack: embedded,
 - **webui-database-seal** — database detail seals and unseals a database — [#1887](../../issues/1887), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — done
 - **storage-engines** — file, memory, pebble, namespace and go-objstore backends, selected by configuration — [docs/storage-engines/](docs/storage-engines/) — done
 - **volume-pools** — named volume pools — [docs/volume-pools/](docs/volume-pools/) — done
+- **volume-pool-tenant-moves** — tenant moves between volume pools, in phase 2 — [docs/volume-pools/](docs/volume-pools/) — done
 - **backup-restore** — snapshots, verification, selective restore — [docs/backup-restore/](docs/backup-restore/) — done
 - **clustering** — discovery, formation, membership, rebalance — [docs/clustering/](docs/clustering/) — done
 - **bounded-startup-read** — each startup wait of a restarted node bounded, retried and reported — [#668](../../issues/668), PR [#714](../../pulls/714), [docs/clustering/](docs/clustering/) — done
 - **clusterenroll-coverage** — `pkg/clusterenroll` coverage back to its baseline — [#652](../../issues/652), [docs/clustering/](docs/clustering/) — done
 - **run-modes** — standalone and Raft run modes — [docs/run-modes/](docs/run-modes/) — done
 - **capabilities** — the effective runtime feature profile — [docs/capabilities/](docs/capabilities/) — done
+- **wire-version** — every transport and the Go SDK report the wire protocol revision (`wireVersion`); a breaking `.proto` change must raise it, checked by `make check-proto-breaking` in lint-gates — [#1778](../../issues/1778), [docs/capabilities/](docs/capabilities/) — done
 - **configuration** — load order, validation, flag and YAML mapping — [docs/configuration/](docs/configuration/) — done
 - **deployment** — host requirements — [docs/deployment/](docs/deployment/) — done
 - **release** — `make release-alpha`, lockstep module tags — [docs/release/](docs/release/) — done
@@ -112,6 +115,7 @@ The cluster engine and database system for every project in the stack: embedded,
 - **lease-keepalive-latency** — no heavy keepalive tail — [#275](../../issues/275), PR [#681](../../pulls/681), [docs/leases/](docs/leases/) — done
 - **tenant-metadata-description** — `UpdateTenantRequest` and `TenantInfo` carry `Metadata` and `Description`, persisted in the tenant record, on every transport and the Go SDK; consumer go-quicbaas #1518 — [docs/multi-tenancy/api.md](docs/multi-tenancy/api.md) — done
 - **batch-revision** — `transport.BatchResponse.Revision` is the one MVCC revision a batch committed at, on every transport — [#797](../../issues/797), [docs/transactions/](docs/transactions/) — done
+- **webui-batch-revision** — the batch tab shows the committed revision — [#1881](../../issues/1881), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — done
 - **sdk-embedded-index-service** — sdk/go type and constructor aliases for the index service — [#928](../../issues/928), [docs/secondary-indexes/](docs/secondary-indexes/) — done
 - **sdk-compaction-policy-reexport** — sdk/go type, constant and value aliases for the compaction policy — [#927](../../issues/927), [docs/key-value/](docs/key-value/) — done
 - **sdk-user-error-reexport** — sdk/go aliases for the user lifecycle and activation errors — [#1822](../../issues/1822), [docs/identity-rbac/](docs/identity-rbac/) — done
@@ -135,8 +139,6 @@ The cluster engine and database system for every project in the stack: embedded,
 - **strict-tenant-isolation** — a home store per strict tenant; per-node tenant barrier init — [#683](../../issues/683), [docs/multi-tenancy/](docs/multi-tenancy/) — open
 - **arm64-release** — linux-arm64 and arm64-fips release artifacts; the integration suite once on arm64 before the RC — [#702](../../issues/702), [docs/release/](docs/release/) — in progress
 - **separation-of-duties** — SO separation of duties is enforced in compliance mode only; the optional SO holds in both postures — [#1128](../../issues/1128), [#1042](../../issues/1042), [docs/identity-rbac/](docs/identity-rbac/) — in progress
-- **webui-data-workspace** — the data workspace and databases pages run on the shared design system, in the browser and on the desktop — [#1792](../../issues/1792), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
-- **webui-batch-revision** — the batch tab shows the committed revision — [#1881](../../issues/1881), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
 - **webui-sql-schema-privileges** — the SQL tab browses the schema and manages privileges — [#1883](../../issues/1883), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
 - **webui-rag** — the RAG page ingests documents and runs semantic queries — [#1885](../../issues/1885), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
 - **webui-etcd-endpoint** — the database wizard enables etcd and the detail page shows its endpoint — [#1886](../../issues/1886), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
@@ -158,7 +160,6 @@ The cluster engine and database system for every project in the stack: embedded,
 - **release-readiness** — release readiness for the public release — [#565](../../issues/565), [docs/release/](docs/release/) — open
 - **object-storage-credential-handle** — the object-storage credential crosses the seam as the go-enclave protected-memory credential handle; adopts go-objstore#16 — [#1143](../../issues/1143), [docs/storage-engines/](docs/storage-engines/) — open
 - **rolling-upgrades** — mixed-version rolling upgrades between adjacent releases: wire-version negotiation, typed refusal of version gaps, a cross-release compatibility matrix (N to N+1 both ways, mid-upgrade cluster) — [#1628](../../issues/1628), PR [#1638](../../pulls/1638), [docs/rolling-upgrades/](docs/rolling-upgrades/) — in review
-- **wire-version** — every transport and the Go SDK report the wire protocol revision (`wireVersion`); a breaking `.proto` change must raise it, checked by `make check-proto-breaking` in lint-gates — [#1778](../../issues/1778), [docs/capabilities/](docs/capabilities/) — in progress
 - **object-storage-provider** — object storage is configurable as a backend storage provider of go-qrdb's storage API, the `pkg/storage.Storage` seam; go-objstore supplies the backends (owner ruling 228(3)) — [docs/storage-engines/](docs/storage-engines/) — open
 - **object-storage-provider-seam** — the provider side of the object-storage seam: go-quicbaas configures the provider per go-objstore backend; go-qrdb designs no backend of its own (owner ruling 228(2), 228(3)) — [docs/storage-engines/](docs/storage-engines/) — open
 
@@ -166,7 +167,6 @@ The cluster engine and database system for every project in the stack: embedded,
 
 - **multi-model-databases** — a database as a multi-model container over one storage choice — [docs/databases/](docs/databases/) — open
 - **object-storage-lsm** — the object-storage LSM segment layout — [docs/storage-engines/](docs/storage-engines/) — blocked: pending decision
-- **volume-pool-tenant-moves** — tenant moves between volume pools, in phase 2 — [docs/volume-pools/](docs/volume-pools/) — open
 - **sqlite-vfs** — go-qrdb as a SQLite backend through a VFS — [docs/sqlite-vfs/](docs/sqlite-vfs/) — open
 - **registration-policy** — account registration mode (invite_only by default, or open) as a node default with a per-tenant override, enforced in RegistrationService — [docs/identity-rbac/registration.md](docs/identity-rbac/registration.md) — open
 
