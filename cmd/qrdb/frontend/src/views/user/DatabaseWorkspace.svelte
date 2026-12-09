@@ -138,9 +138,11 @@
   });
 
   // Whether the server advertises RAG in its capabilities (ruling 1888
-  // QR-12b): false hides the RAG tab. null while the request runs, when it
-  // fails, or when the response carries no rag flag (the desktop binding's Go
-  // SDK response), where the RAG view's own list probe decides as before.
+  // QR-12b): false hides the RAG tab. Every transport carries the flag, so
+  // the web client (REST) and the desktop binding (the Go SDK's
+  // CapabilitiesResponse) read the same value. null while the request runs,
+  // when it fails, or when an older server sends no rag flag; then the RAG
+  // view's own error reading decides.
   let ragAdvertised = $state<boolean | null>(null);
   $effect(() => {
     const admin = client.admin;
