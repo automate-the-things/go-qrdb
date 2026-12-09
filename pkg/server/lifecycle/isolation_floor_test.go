@@ -15,10 +15,12 @@
 package lifecycle
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -164,6 +166,53 @@ func TestEnsureIsolationFloor_ContinuesInBackground(t *testing.T) {
 		return floor == tenant.ClusterIsolationPolicyStrict
 	}, 5*time.Second, 5*time.Millisecond,
 		"the floor was not applied in the background after the wait ran out")
+}
+
+// lockedBuffer is a log sink safe to read while a goroutine writes to it.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func TestEnsureIsolationFloor_BackgroundRefusalIsLogged(t *testing.T) {
+	fastFloorRetries(t)
+	logs := &lockedBuffer{}
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	// Transient failures outlast the wait; the write is then refused for
+	// good in the background.
+	errs := make([]error, 0, 101)
+	for range 100 {
+		errs = append(errs, errors.New("no quorum"))
+	}
+	errs = append(errs, &tenant.InvalidIsolationPolicyError{Value: "strict"})
+	svc := &fakeFloorService{floor: tenant.ClusterIsolationPolicyOperatorAccess, setErrs: errs}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	require.NoError(t, EnsureIsolationFloor(ctx, svc, "strict", false, 10*time.Millisecond))
+
+	require.Eventually(t, func() bool {
+		return strings.Contains(logs.String(), "refused in the background")
+	}, 10*time.Second, 5*time.Millisecond, "the background refusal was not logged")
+	floor, sets := svc.state()
+	require.Equal(t, tenant.ClusterIsolationPolicyOperatorAccess, floor, "the stored floor stands")
+	require.Equal(t, 101, sets, "the refusal ended the background retries")
+	require.Contains(t, logs.String(), "isolation_policy=strict")
 }
 
 func TestIsolationFloorRefused(t *testing.T) {

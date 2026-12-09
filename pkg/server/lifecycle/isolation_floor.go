@@ -126,7 +126,13 @@ func EnsureIsolationFloor(ctx context.Context, svc tenant.TenantServicer, want s
 	}
 	slog.Warn("tenant.isolation_policy not applied yet; still trying in the background",
 		slog.String("isolation_policy", want))
-	go setIsolationFloor(ctx, setter, tenant.ClusterIsolationPolicy(want))
+	go func() {
+		done, current, err := setIsolationFloor(ctx, setter, tenant.ClusterIsolationPolicy(want))
+		if done && err != nil {
+			slog.Warn("tenant.isolation_policy refused in the background; the stored cluster floor stands",
+				slog.String("isolation_policy", want), slog.String("stored", string(current)), slog.Any("error", err))
+		}
+	}()
 	return nil
 }
 
