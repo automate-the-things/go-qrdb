@@ -79,6 +79,7 @@ const EXPECTED_BINDINGS = [
   "IndexBinding",
   "TimeSeriesBinding",
   "VectorBinding",
+  "RAGBinding",
   "UserBinding",
   "RoleBinding",
   "CertBinding",

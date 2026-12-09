@@ -2245,6 +2245,18 @@ let authFactorSetVersion = 0;
             },
           };
         })(),
+        // Stateless RAGBinding: the Go transport.RAG* response shapes.
+        // rag.spec.ts installs a stateful one.
+        RAGBinding: {
+          IngestDocument: async (_database: unknown, req: { document_id?: string; namespace?: string }) => ({
+            document_id: req?.document_id ?? "", chunk_count: 0, namespace: req?.namespace ?? "",
+          }),
+          Query: async () => ({ results: [] }),
+          ListDocuments: async () => ({ documents: [], total: 0 }),
+          DeleteDocument: async (_database: unknown, req: { document_id?: string }) => ({
+            document_id: req?.document_id ?? "", chunks_removed: 0,
+          }),
+        },
         VectorBinding: {
           CreateNamespace: async () => ({}),
           DeleteNamespace: async () => {},
