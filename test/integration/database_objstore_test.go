@@ -21,7 +21,9 @@
 // drop. The node runs go-objstore's local provider, whose bucket defaults to
 // <node data dir>/objstore; the database's objects live there under the
 // prefix "db-<instance>", the instance recorded in
-// <database data dir>/QRDB-OBJSTORE-INSTANCE.
+// <database data dir>/QRDB-OBJSTORE-INSTANCE. On a Raft-mode cluster the
+// database is held by the node that created it and reached through the
+// others; a tenant whose isolation is not prefix is refused one.
 package integration_test
 
 import (
@@ -29,8 +31,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -53,6 +57,7 @@ func TestCLI_DatabaseObjstore_Lifecycle(t *testing.T) {
 	dbName := fmt.Sprintf("objstore-db-%d", time.Now().UnixNano())
 	dbDir := t.TempDir()
 	const passphrase = "objstore-database-barrier-passphrase"
+	gapsBefore := cliUnencryptedAtRest(t, cli, node.connArgs)
 	dropped := false
 	t.Cleanup(func() {
 		if !dropped {
@@ -93,6 +98,10 @@ func TestCLI_DatabaseObjstore_Lifecycle(t *testing.T) {
 	}
 	docID := strconv.FormatUint(inserted.ID, 10)
 	assertObjstoreDocument(t, cli, node.connArgs, dbName, col, docID, docName)
+
+	// With the seal on, the database's store is sealed by the barrier, so the
+	// capability report names no new gap for it.
+	assertNoNewUnencryptedGap(t, cli, node.connArgs, gapsBefore, dbName)
 
 	// The store keeps its objects in the node's bucket under its own prefix.
 	prefixDir := objstoreDatabasePrefixDir(t, node.dataDir, dbDir)
@@ -185,4 +194,144 @@ func objstoreObjectsUnder(t *testing.T, dir string) []string {
 		t.Fatalf("walk %s: %v", dir, err)
 	}
 	return names
+}
+
+// cliUnencryptedAtRest returns the node's capability report's
+// unencryptedAtRest entries.
+func cliUnencryptedAtRest(t *testing.T, cli string, connArgs []string) []string {
+	t.Helper()
+	out, err := runQRDB(t, cli, connArgs, "--output", "json", "admin", "capabilities")
+	if err != nil {
+		t.Fatalf("admin capabilities: %v\noutput: %s", err, out)
+	}
+	var caps transport.CapabilitiesResponse
+	if jerr := json.Unmarshal([]byte(out), &caps); jerr != nil {
+		t.Fatalf("decode `admin capabilities` JSON: %v\noutput: %s", jerr, out)
+	}
+	return caps.UnencryptedAtRest
+}
+
+// assertNoNewUnencryptedGap fails when the capability report lists an
+// unencryptedAtRest entry it did not list before (before), or one naming
+// database db.
+func assertNoNewUnencryptedGap(t *testing.T, cli string, connArgs, before []string, db string) {
+	t.Helper()
+	after := cliUnencryptedAtRest(t, cli, connArgs)
+	if !slices.Equal(after, before) {
+		t.Fatalf("unencryptedAtRest = %q after the objstore database was created, was %q; want no new entry", after, before)
+	}
+	for _, gap := range after {
+		if strings.Contains(gap, db) {
+			t.Fatalf("unencryptedAtRest entry %q names the objstore database %s", gap, db)
+		}
+	}
+}
+
+// TestDatabaseObjstore_RaftMode: three Raft-mode nodes. A raft-isolated
+// tenant's objstore create is refused and leaves no database. An objstore
+// database of the system tenant (prefix isolation) is created with a barrier
+// and a data directory on node A, which holds it: a write and a read through
+// B, over every transport, are forwarded to A and served from A's objstore
+// store. With A stopped, B answers with the owner error naming A, never with
+// data of its own.
+func TestDatabaseObjstore_RaftMode(t *testing.T) {
+	c := startFwdCluster(t, 3)
+	cli := buildCLIBinary(t)
+
+	t.Run("a raft-isolated tenant's objstore create is refused", func(t *testing.T) {
+		const refused = "objstore-refused"
+		base := fmt.Sprintf("https://127.0.0.1:%d/v1/databases", c.nodes[c.creator].admin)
+		body, st := iraftAPIPost(t, c.tenant, base, map[string]interface{}{
+			"name": refused, "backend": "objstore",
+		})
+		if st != http.StatusUnprocessableEntity {
+			t.Fatalf("create %s with backend objstore as a raft tenant: status %d, body %s; want %d", refused, st, body, http.StatusUnprocessableEntity)
+		}
+		listing, st := iraftAPIGet(t, c.tenant, base+"/list")
+		if st != http.StatusOK {
+			t.Fatalf("database list: status %d, body %s", st, listing)
+		}
+		if strings.Contains(string(listing), refused) {
+			t.Fatalf("the refused database is listed: %s", listing)
+		}
+	})
+
+	const db = "objstore-owner-held"
+	owner, via := 0, 1
+	if c.creator == owner {
+		owner, via = 1, 2
+	}
+	ownerAddr := c.nodes[owner].raftAddr
+	cliOn := func(node int, args ...string) string {
+		t.Helper()
+		full := append([]string{
+			"--server", fmt.Sprintf("https://127.0.0.1:%d", c.nodes[node].admin),
+			"--ca-file", c.ca.CertPath,
+			"--cert-file", c.sysCert,
+			"--key-file", c.sysKey,
+			"--timeout", "20s",
+		}, args...)
+		out, err := runCLI(t, cli, full...)
+		if err != nil {
+			t.Fatalf("qrdb %v on node %d: %v\noutput: %s", args, node+1, err, out)
+		}
+		return out
+	}
+	dbDir := t.TempDir()
+	cliOn(owner, "database", "create", db,
+		"--data-dir", dbDir,
+		"--backend", "objstore", "--barrier-enabled",
+		"--barrier-strategy", "passphrase",
+		"--barrier-passphrase", "objstore-raft-database-barrier-passphrase")
+	// The owner opened the database's objstore store: it recorded the
+	// store's instance, the name of its bucket prefix.
+	if raw, err := os.ReadFile(filepath.Join(dbDir, "QRDB-OBJSTORE-INSTANCE")); err != nil || len(bytes.TrimSpace(raw)) == 0 {
+		t.Fatalf("objstore instance marker on the owner: %q, err %v", raw, err)
+	}
+
+	var listing string
+	if !pollUntil(30*time.Second, 200*time.Millisecond, func() bool {
+		listing = cliOn(via, "database", "list")
+		return strings.Contains(listing, db)
+	}) {
+		t.Fatalf("database list on node %d never named %s: %s", via+1, db, listing)
+	}
+
+	for _, tr := range fwdTransports {
+		t.Run(tr.name()+"/writes and reads through another node reach the owner", func(t *testing.T) {
+			key, value := tr.name()+"-via", "v-"+tr.name()
+			var a fwdAnswer
+			if !pollUntil(30*time.Second, 200*time.Millisecond, func() bool {
+				a = tr.put(t, c, via, fwdAsSystem, db, key, value)
+				return a.ok
+			}) || (tr.reportsServedBy() && a.servedBy == "") {
+				t.Fatalf("put through node %d = %s, served by %q; want it forwarded to the owner", via+1, a.detail, a.servedBy)
+			}
+			if a := tr.get(t, c, via, fwdAsSystem, db, key); !a.ok || a.value != value || (tr.reportsServedBy() && a.servedBy == "") {
+				t.Fatalf("get through node %d = %s %q, served by %q; want %q forwarded", via+1, a.detail, a.value, a.servedBy, value)
+			}
+			if a := tr.get(t, c, owner, fwdAsSystem, db, key); !a.ok || a.value != value || a.servedBy != "" {
+				t.Fatalf("get from the owner = %s %q, served by %q; want %q served directly", a.detail, a.value, a.servedBy, value)
+			}
+		})
+	}
+
+	c.stop(t, owner)
+	for _, tr := range fwdTransports {
+		t.Run(tr.name()+"/with the owner down another node names it", func(t *testing.T) {
+			var a fwdAnswer
+			if !pollUntil(30*time.Second, 200*time.Millisecond, func() bool {
+				a = tr.get(t, c, via, fwdAsSystem, db, tr.name()+"-via")
+				if a.ok {
+					t.Fatalf("get with the owner down succeeded (%s %q); another node must never serve it", a.detail, a.value)
+				}
+				return a.unavailable && a.refusal == nil && strings.Contains(a.detail, ownerUnavailableText)
+			}) {
+				t.Fatalf("get with the owner down = %s; want the unavailable owner error", a.detail)
+			}
+			if !strings.Contains(a.detail, ownerAddr) {
+				t.Fatalf("owner error %s does not name the owner %s", a.detail, ownerAddr)
+			}
+		})
+	}
 }
