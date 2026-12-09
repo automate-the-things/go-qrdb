@@ -90,11 +90,32 @@ def main():
     # integration-features and integration-standalone, whose if: puts the
     # term inside the parentheses before the ruling 214 draft skip.
     out = pre and "integration_paths: ${{ steps.diff.outputs.integration_paths }}" in pre.group(1)
+    # CUSTOMIZE (go-qrdb, #2130): the template's INTEGRATION_PATTERN is '.'
+    # (every file); go-qrdb narrows it to the paths that can change what the
+    # Integration jobs test. The check reads the pattern from the env, refuses
+    # an ERE construct Python's re reads differently from grep -E
+    # (back-references, \d \w \s \b classes, \< \>, (? groups), and requires
+    # it to match every path below that must run Integration and none that
+    # must not.
+    pat = re.search(r"\n  INTEGRATION_PATTERN: '([^'\n]*)'\n", text)
+    pat_ok = False
+    if pat is not None and re.search(r"\\[1-9dDwWsSbB<>]|\(\?", pat.group(1)) is None:
+        try:
+            ipat = re.compile(pat.group(1))
+        except re.error:
+            ipat = None
+        must = ("pkg/server/server.go", "cmd/qrdbd/main.go", "sdk/go/node/node.go", "test/integration/x_test.go",
+                "go.mod", "Makefile", ".github/workflows/ci.yml", "build/docker/devcontainer/Dockerfile")
+        never = ("docs/SPEC.md", "cmd/qrdb/frontend/src/App.tsx", "ROADMAP.md")
+        pat_ok = (ipat is not None and all(ipat.search(p) for p in must)
+                  and not any(ipat.search(p) for p in never))
     for job in ("integration-features", "integration-standalone"):
         integ = re.search(r"\n  " + job + r":\n(?:.*\n)*?    if: \$\{\{ (.*) \}\}[^\n]*\n", text)
         check(integ is not None and "&& needs.preflight.outputs.integration_paths != 'false' &&" in integ.group(1) and out
-              and re.search(r"\n  INTEGRATION_PATTERN: '\.'\n", text) is not None,
-              f"M24 {job} needs preflight's integration_paths, and INTEGRATION_PATTERN defaults to every file")
+              and pat_ok,
+              f"M24 {job} needs preflight's integration_paths, and INTEGRATION_PATTERN (ERE-safe) matches the"
+              " Go code, integration test, module, Makefile, ci.yml and devcontainer paths but not docs,"
+              " ROADMAP or the web UI frontend")
     diff = pre and re.search(r"integration_paths=true\n(.*?)\n          fi\n          if \[", pre.group(1), re.S)
     check(diff is not None and diff.group(1).lstrip().startswith('if [ "$EVENT" = pull_request ] && [ "$CI_FULL_LABEL" = true ]; then')
           and diff.group(1).count("integration_paths=false") == 1,
