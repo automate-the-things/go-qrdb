@@ -20,7 +20,6 @@ import (
 	"path/filepath"
 
 	"github.com/cockroachdb/pebble/v2/objstorage/remote"
-	objcommon "github.com/jeremyhahn/go-objstore/pkg/common"
 
 	"github.com/jeremyhahn/go-qrdb/internal/nodestore"
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
@@ -93,7 +92,7 @@ type objstoreLSMLayout struct {
 
 // openObjstoreStore opens the node's configured go-objstore store, the
 // local provider defaulting under providerDir. Archive tiers are refused.
-func openObjstoreStore(storageCfg qrdbconfig.StorageConfig, providerDir string) (objcommon.Storage, error) {
+func openObjstoreStore(storageCfg qrdbconfig.StorageConfig, providerDir string) (objstore.Store, error) {
 	objCfg := storageCfg.Objstore
 	provider, settings := resolveObjstoreSettings(objCfg, providerDir)
 	return objstore.OpenStore(provider, settings, objstore.WithCredentialFiles(objstore.CredentialFiles{
