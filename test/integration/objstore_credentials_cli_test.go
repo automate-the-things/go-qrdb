@@ -544,7 +544,7 @@ func TestObjstoreCredentials_DatabaseCreateRefusesAnUnusableCredential(t *testin
 	secrets := t.TempDir()
 	keyFile := writeObjstoreCredentialFile(t, secrets, "access-key", key, 0o600)
 	// A secret any local user can read is a credential the opener refuses.
-	secretFile := writeObjstoreCredentialFile(t, secrets, "secret-key", secret, 0o644) // #nosec G302 -- the refused case under test
+	secretFile := writeObjstoreCredentialFile(t, secrets, "secret-key", secret, 0o644)
 	cfgDir := t.TempDir()
 	cfg := filepath.Join(cfgDir, "qrdb.yaml")
 	body := "seal:\n  enabled: false\nauth:\n  enabled: false\n" +

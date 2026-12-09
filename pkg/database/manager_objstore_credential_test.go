@@ -148,6 +148,14 @@ func writeCredFile(t *testing.T, name, value string) string {
 	return path
 }
 
+// setCredFileMode gives a credential file the mode a fault case injects.
+func setCredFileMode(t *testing.T, path string, mode os.FileMode) {
+	t.Helper()
+	if err := os.Chmod(path, mode); err != nil {
+		t.Fatalf("chmod %s: %v", path, err)
+	}
+}
+
 // credentialDB is an objstore database on provider referencing the key and
 // secret files.
 func credentialDB(name, provider, keyFile, secretFile string) database.DatabaseConfig {
@@ -259,10 +267,8 @@ func TestManager_ObjstoreDatabaseCredentialFileFailureFailsTheCreate(t *testing.
 		}, requireCredentialFileError},
 		{"world-readable file", func(t *testing.T) (string, string, string) {
 			secret := writeCredFile(t, "secret", credTestSecret)
-			// #nosec G302 -- world-readable is the fault this test injects: the create must refuse it
-			if err := os.Chmod(secret, 0o644); err != nil {
-				t.Fatalf("chmod: %v", err)
-			}
+			// World-readable is the fault this test injects: the create must refuse it.
+			setCredFileMode(t, secret, 0o644)
 			return writeCredFile(t, "key", credTestKey), secret, secret
 		}, requireCredentialFileError},
 		{"key without secret", func(t *testing.T) (string, string, string) {
