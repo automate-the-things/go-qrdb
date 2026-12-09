@@ -1654,7 +1654,14 @@ func runStart(f *startFlags) (err error) {
 	if f.mode == capabilities.ModeStandalone {
 		dbDefaults.RunMode = database.RunModeStandalone
 	}
-	dbManager := database.NewManager(slog.Default(), f.dataDir, database.WithDefaults(dbDefaults))
+	// The node's "objstore" databases are served from its storage.objstore
+	// backend, sealed under the node encryptor built below once the seal
+	// subsystem exists. The opener resolves it at each open; every open runs
+	// after it is set (lifecycle.BuildServices opens the catalog, and the
+	// configured databases are provisioned after that).
+	var dbObjstoreEnc atomic.Pointer[atrest.Encryptor]
+	dbManager := database.NewManager(slog.Default(), f.dataDir, database.WithDefaults(dbDefaults),
+		database.WithObjstoreOpener(lifecycle.NewDatabaseObjstoreOpener(f.dataDir, f.storageConfig, dbObjstoreEnc.Load)))
 	defer func() { _ = dbManager.Close() }()
 
 	// Use default database configs when no YAML config was provided.
@@ -1837,6 +1844,7 @@ func runStart(f *startFlags) (err error) {
 				sealBarrierForEnc = sealSub.SealBarrier
 			}
 			enc := atrest.New(sealBarrierForEnc)
+			dbObjstoreEnc.Store(enc)
 
 			// Wire the same system barrier into the shared Raft LogDB/WAL so the
 			// replication log is encrypted at rest, not just the state-machine
@@ -2332,8 +2340,9 @@ func runStart(f *startFlags) (err error) {
 			// the deferred close below runs after shutdownNode, against a
 			// closed host, and is only the backstop for an error return.
 			var gateCloser io.Closer = nopCloser{}
+			advertising := false
 			if host != nil {
-				gateCloser, err = startFeatureGate(bootCtx, featureGate, svcNode, rnode, nodeSeal)
+				gateCloser, advertising, err = startFeatureGate(bootCtx, featureGate, svcNode, rnode, nodeSeal)
 				if err != nil {
 					_ = shutdownNode(nodeCloser)
 					var unsupported *featuregate.UnsupportedFeatureError
@@ -2344,6 +2353,29 @@ func runStart(f *startFlags) (err error) {
 					return err
 				}
 				defer func() { _ = gateCloser.Close() }()
+			}
+
+			// The cluster isolation floor is settled before any listener is
+			// bound: under FIPS 140-3 the node refuses to start unless the
+			// floor is confirmed strict. See preBootOrder.
+			if err := (preBootOrder{
+				gate:            featureGate,
+				advertising:     advertising,
+				tenant:          svcNode.Tenant,
+				fips:            fipsEnabled(),
+				configuredFloor: f.tenantConfig.IsolationPolicy,
+				wait:            preBootWait,
+			}).run(bootCtx); err != nil {
+				_ = shutdownNode(nodeCloser)
+				var unsupported *featuregate.UnsupportedFeatureError
+				if sigCtx.Err() != nil && !errors.As(err, &unsupported) {
+					slog.Info("start order canceled by shutdown signal")
+					return nil
+				}
+				return err
+			}
+			if preBootOrderDone != nil {
+				preBootOrderDone(svcNode)
 			}
 
 			// Unpack the services that the rest of this function references by name.
@@ -3285,10 +3317,6 @@ func runStart(f *startFlags) (err error) {
 			dbRegistry.Register(lifecycle.SystemDatabase, svcNode.DatabaseServices(lifecycle.SystemDatabase, shard.ShardKV))
 			serverOpts = append(serverOpts, server.WithDatabaseServiceRegistry(dbRegistry))
 			sharedRegistry.Store(dbRegistry)
-
-			if tenantSvcInst != nil {
-				lifecycle.ApplyIsolationFloor(bootCtx, tenantSvcInst, f.tenantConfig.IsolationPolicy)
-			}
 
 			// The sockets the sealed-window listener served on, if it ran;
 			// bound here otherwise.

@@ -44,7 +44,7 @@ func TestIsolationFloor_RefusalIsTerminal(t *testing.T) {
 			for i := range errs {
 				errs[i] = tc.err
 			}
-			svc := &fakeFloorService{
+			svc := &gatedFloorService{
 				floor:   tenant.ClusterIsolationPolicyOperatorAccess,
 				setErrs: errs,
 				check:   activeCheck,
