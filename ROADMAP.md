@@ -156,7 +156,7 @@ The cluster engine and database system for every project in the stack: embedded,
 
 ## Later
 
-- **webtransport-upstream** — drop the patched in-tree webtransport-go copy once an upstream release on go-qrdb's quic-go carries its six fixes — [#1688](../../issues/1688), [#1244](../../issues/1244), [docs/api-server/](docs/api-server/) — open
+- **webtransport-upstream** — drop the patched in-tree webtransport-go copy once an upstream release on the quic-go version go.mod requires carries every patch its README lists — [#1688](../../issues/1688), [#1244](../../issues/1244), [docs/api-server/](docs/api-server/) — open
 - **release-readiness** — release readiness for the public release — [#565](../../issues/565), [docs/release/](docs/release/) — open
 - **object-storage-credential-handle** — the object-storage credential crosses the seam as the go-enclave protected-memory credential handle; adopts go-objstore#16 — [#1143](../../issues/1143), [docs/storage-engines/](docs/storage-engines/) — open
 - **rolling-upgrades** — mixed-version rolling upgrades between adjacent releases: wire-version negotiation, typed refusal of version gaps, a cross-release compatibility matrix (N to N+1 both ways, mid-upgrade cluster) — [#1628](../../issues/1628), PR [#1638](../../pulls/1638), [docs/rolling-upgrades/](docs/rolling-upgrades/) — in review
