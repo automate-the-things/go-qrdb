@@ -333,8 +333,8 @@ type Dependencies struct {
 //
 //  1. Create the system tenant via WithInternalCall(ctx) so the tenant
 //     service's reserved-id rejection is bypassed for this trusted path.
-//     IsolationPrefix is used for the system tenant so its IAM data
-//     lives in the shared store and is reachable during bootstrap.
+//     The system tenant takes no isolation type, so its IAM data lives
+//     in the system store and is reachable during bootstrap.
 //  2. Register the five built-in roles (SO/Admin/Operator/User/Auditor)
 //     under the system tenant.
 //  3. Create the admin user inside the system tenant with a single
@@ -504,7 +504,7 @@ func validateDependencies(deps Dependencies) error {
 // Already-exists is treated as idempotent success.
 func createSystemTenant(ctx context.Context, deps Dependencies, result *Result) error {
 	internalCtx := tenant.WithInternalCall(ctx)
-	_, err := deps.Tenants.CreateTenant(internalCtx, tenantid.System, systemTenantDisplayName, tenant.IsolationPrefix)
+	_, err := deps.Tenants.CreateTenant(internalCtx, tenantid.System, systemTenantDisplayName, "")
 	if err == nil {
 		result.SystemTenantCreated = true
 		deps.Logger.Info("first-boot: system tenant created",

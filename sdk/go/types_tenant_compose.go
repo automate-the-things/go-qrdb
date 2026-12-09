@@ -28,10 +28,6 @@ import (
 // isolation mode through the SDK boundary without importing pkg/tenant.
 // ---------------------------------------------------------------------------
 
-// TenantIsolationPrefix isolates tenant data with logical key prefixing against
-// the shared system store (no per-tenant barrier). (Aliases pkg/tenant.IsolationPrefix.)
-const TenantIsolationPrefix = tenant.IsolationPrefix
-
 // TenantIsolationVolume gives a tenant a dedicated filesystem DataRoot hosting a
 // per-tenant local Raft cluster encrypted under the tenant's own DEK. Requires
 // the volume pool and seal subsystem. (Aliases pkg/tenant.IsolationVolume.)
