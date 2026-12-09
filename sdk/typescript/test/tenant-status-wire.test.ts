@@ -31,7 +31,7 @@ describe('Tenant status wire contract (REST)', () => {
                 jsonResponse({
                     id: 't1',
                     name: 'acme',
-                    isolation_type: 'prefix',
+                    isolation_type: 'barrier',
                     status,
                     createdAt: '2026-11-12T00:00:00Z',
                     updatedAt: '2026-11-12T00:00:00Z',
