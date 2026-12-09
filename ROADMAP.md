@@ -26,6 +26,7 @@ The cluster engine and database system for every project in the stack: embedded,
 - **full-text-search** — inverted index under `qrdb_fts` — [docs/full-text-search/](docs/full-text-search/) — done
 - **collections** — document collections and ID strategies — [docs/collections/](docs/collections/) — done
 - **sql** — MySQL and PostgreSQL wire protocols — [docs/sql/](docs/sql/) — done
+- **webui-sql-schema-privileges** — the SQL tab browses the schema and manages privileges — [#1883](../../issues/1883), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — done
 - **row-locking** — SQL row locks, deadlock detection — [docs/row-locking/](docs/row-locking/) — done
 - **vectors** — vector namespaces, k-NN and hybrid search — [docs/vectors/](docs/vectors/) — done
 - **time-series** — metrics, aggregation, retention — [docs/time-series/](docs/time-series/) — done
@@ -125,7 +126,6 @@ The cluster engine and database system for every project in the stack: embedded,
 - **webui-kv-options** — the data tab sets consistency level and write mode, put-if-absent and CAS — [#1880](../../issues/1880), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
 - **webui-batch-revision** — the batch tab shows the committed revision — [#1881](../../issues/1881), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
 - **webui-index-case-insensitive** — the index manager creates case-insensitive indexes — [#1882](../../issues/1882), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
-- **webui-sql-schema-privileges** — the SQL tab browses the schema and manages privileges — [#1883](../../issues/1883), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
 - **webui-embeddings** — the embeddings page embeds text and lists models — [#1884](../../issues/1884), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
 - **webui-rag** — the RAG page ingests documents and runs semantic queries — [#1885](../../issues/1885), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
 - **webui-etcd-endpoint** — the database wizard enables etcd and the detail page shows its endpoint — [#1886](../../issues/1886), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
