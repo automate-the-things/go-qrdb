@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package lifecycle_test
+package localengine_test
 
 import (
 	"errors"
@@ -23,7 +23,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/internal/nodestore"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
-	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
+	"github.com/jeremyhahn/go-qrdb/pkg/localengine"
 )
 
 // nodeStoreRoot names the directory under the data directory each persistent
@@ -35,12 +35,12 @@ var nodeStoreRoot = map[database.BackendType]string{
 }
 
 // writeNodeStore opens backend's node store on dataDir through
-// NewLocalStorage, writes key=value and closes it.
+// NewStorage, writes key=value and closes it.
 func writeNodeStore(t *testing.T, backend database.BackendType, dataDir string, key, value []byte) {
 	t.Helper()
-	stg, err := lifecycle.NewLocalStorage(backend, dataDir, nil, qrdbconfig.StorageConfig{})
+	stg, err := localengine.NewStorage(backend, dataDir, nil, qrdbconfig.StorageConfig{})
 	if err != nil {
-		t.Fatalf("NewLocalStorage(%s): %v", backend, err)
+		t.Fatalf("NewStorage(%s): %v", backend, err)
 	}
 	if err := stg.Set(key, value); err != nil {
 		_ = stg.Close()
@@ -55,9 +55,9 @@ func writeNodeStore(t *testing.T, backend database.BackendType, dataDir string, 
 // found and configured.
 func wantMismatch(t *testing.T, err error, dataDir string, found, configured database.BackendType) {
 	t.Helper()
-	var mm *lifecycle.StoreBackendMismatchError
+	var mm *localengine.StoreBackendMismatchError
 	if !errors.As(err, &mm) {
-		t.Fatalf("err = %v (%T), want *lifecycle.StoreBackendMismatchError", err, err)
+		t.Fatalf("err = %v (%T), want *localengine.StoreBackendMismatchError", err, err)
 	}
 	if mm.DataDir != dataDir || mm.Found != found || mm.Configured != configured {
 		t.Fatalf("mismatch = %+v, want {DataDir:%s Found:%s Configured:%s}", mm, dataDir, found, configured)
@@ -65,7 +65,7 @@ func wantMismatch(t *testing.T, err error, dataDir string, found, configured dat
 }
 
 // TestNewLocalStorage_RefusesOtherBackendStore proves invariant S1 on
-// NewLocalStorage: a data directory that holds a node store of one backend
+// NewStorage: a data directory that holds a node store of one backend
 // is never served as a fresh store of another; the refusal comes before the
 // other backend's root is created, and the existing store stays readable.
 func TestNewLocalStorage_RefusesOtherBackendStore(t *testing.T) {
@@ -81,7 +81,7 @@ func TestNewLocalStorage_RefusesOtherBackendStore(t *testing.T) {
 				dataDir := t.TempDir()
 				writeNodeStore(t, first, dataDir, key, value)
 
-				stg, err := lifecycle.NewLocalStorage(second, dataDir, nil, qrdbconfig.StorageConfig{})
+				stg, err := localengine.NewStorage(second, dataDir, nil, qrdbconfig.StorageConfig{})
 				if err == nil {
 					_ = stg.Close()
 				}
@@ -90,7 +90,7 @@ func TestNewLocalStorage_RefusesOtherBackendStore(t *testing.T) {
 					t.Fatalf("%s root after the refusal: stat err = %v, want not exist", second, statErr)
 				}
 
-				again, err := lifecycle.NewLocalStorage(first, dataDir, nil, qrdbconfig.StorageConfig{})
+				again, err := localengine.NewStorage(first, dataDir, nil, qrdbconfig.StorageConfig{})
 				if err != nil {
 					t.Fatalf("reopen %s: %v", first, err)
 				}
@@ -107,7 +107,7 @@ func TestNewLocalStorage_RefusesOtherBackendStore(t *testing.T) {
 		t.Run("memory_over_"+string(held), func(t *testing.T) {
 			dataDir := t.TempDir()
 			writeNodeStore(t, held, dataDir, key, value)
-			stg, err := lifecycle.NewLocalStorage(database.BackendMemory, dataDir, nil, qrdbconfig.StorageConfig{})
+			stg, err := localengine.NewStorage(database.BackendMemory, dataDir, nil, qrdbconfig.StorageConfig{})
 			if err == nil {
 				_ = stg.Close()
 			}
@@ -140,7 +140,7 @@ func TestNewLocalStorage_RefusesOtherBackendStore(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(bucket, "000001.sst"), []byte("x"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		stg, err := lifecycle.NewLocalStorage(database.BackendPebble, dataDir, nil, qrdbconfig.StorageConfig{})
+		stg, err := localengine.NewStorage(database.BackendPebble, dataDir, nil, qrdbconfig.StorageConfig{})
 		if err == nil {
 			_ = stg.Close()
 		}
@@ -158,13 +158,13 @@ func TestNewLocalStorage_RefusesADanglingStoreRoot(t *testing.T) {
 	if err := os.Symlink(filepath.Join(t.TempDir(), "unmounted", "file"), filepath.Join(dataDir, "file")); err != nil {
 		t.Fatal(err)
 	}
-	stg, err := lifecycle.NewLocalStorage(database.BackendPebble, dataDir, nil, qrdbconfig.StorageConfig{})
+	stg, err := localengine.NewStorage(database.BackendPebble, dataDir, nil, qrdbconfig.StorageConfig{})
 	if err == nil {
 		_ = stg.Close()
 	}
 	var ure *nodestore.UnresolvedRootError
 	if !errors.As(err, &ure) || ure.Path != filepath.Join(dataDir, "file") {
-		t.Fatalf("NewLocalStorage(pebble) over a dangling file root = %v; want a *nodestore.UnresolvedRootError naming it", err)
+		t.Fatalf("NewStorage(pebble) over a dangling file root = %v; want a *nodestore.UnresolvedRootError naming it", err)
 	}
 	if _, statErr := os.Stat(filepath.Join(dataDir, nodeStoreRoot[database.BackendPebble])); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatalf("pebble root after the refusal: stat err = %v, want not exist", statErr)
@@ -174,7 +174,7 @@ func TestNewLocalStorage_RefusesADanglingStoreRoot(t *testing.T) {
 // TestCheckNodeStoreBackend_EmptyDataDirHoldsNoStore: an ephemeral node has
 // no data directory and nothing to refuse.
 func TestCheckNodeStoreBackend_EmptyDataDirHoldsNoStore(t *testing.T) {
-	if err := lifecycle.CheckNodeStoreBackend("", database.BackendMemory); err != nil {
+	if err := localengine.CheckNodeStoreBackend("", database.BackendMemory); err != nil {
 		t.Fatalf("CheckNodeStoreBackend(\"\", memory) = %v, want nil", err)
 	}
 }

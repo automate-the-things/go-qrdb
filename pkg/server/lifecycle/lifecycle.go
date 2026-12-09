@@ -1921,7 +1921,7 @@ func credentialServiceOptions(infra Infra) []service.CredentialServiceOption {
 // file or raft) and passes an enabled at-rest Encryptor (one bound to a
 // barrier) for those engines to write through proves both. An objstore backend
 // is not admitted: its store seals what it writes under the node encryptor
-// (newObjstoreLSMStorage), but the credential records are not placed in a
+// (localengine.NewStorage), but the credential records are not placed in a
 // bucket, so they stay under the system seal barrier. A memory backend keeps
 // nothing across a restart, and a caller
 // that names no backend or passes no Encryptor (the desktop embedded binding

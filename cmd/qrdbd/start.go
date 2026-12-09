@@ -68,6 +68,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
+	"github.com/jeremyhahn/go-qrdb/pkg/localengine"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
@@ -1492,7 +1493,7 @@ func runStart(f *startFlags) (err error) {
 	// A standalone node refuses a raft entry, or a data directory holding
 	// another backend's node store, before it claims the run mode, resolves
 	// TLS, opens the audit trail or waits for unseal: the preflight reads the
-	// store roots and writes nothing (lifecycle.CheckNodeStoreBackend), so a refused
+	// store roots and writes nothing (localengine.CheckNodeStoreBackend), so a refused
 	// daemon neither leaves files behind nor waits for an operator.
 	// NewLocalStorage checks again, under the data-directory lock, at the open.
 	if f.mode == capabilities.ModeStandalone {
@@ -1500,7 +1501,7 @@ func runStart(f *startFlags) (err error) {
 		if perr != nil {
 			return perr
 		}
-		if perr := lifecycle.CheckNodeStoreBackend(f.dataDir, backend); perr != nil {
+		if perr := localengine.CheckNodeStoreBackend(f.dataDir, backend); perr != nil {
 			return perr
 		}
 	}
@@ -1922,7 +1923,7 @@ func runStart(f *startFlags) (err error) {
 
 			// Run-mode branch: raft mode constructs the QuicRaft host; mode
 			// "standalone" composes the canonical raft-free data plane
-			// (lifecycle.NewLocalStorage/NewLocalEngine -> backend.LocalBackend)
+			// (localengine.NewStorage/NewLocalEngine -> backend.LocalBackend)
 			// shared with sdk/go/node.NewStandaloneNode. host stays nil in
 			// standalone and every raft-only stage below is guarded on it.
 			standalone := f.mode == capabilities.ModeStandalone
@@ -1952,11 +1953,11 @@ func runStart(f *startFlags) (err error) {
 				// backend's node store (*StoreBackendMismatchError) before
 				// it creates anything; runStart returns it, so the process
 				// exits non-zero.
-				stg, lerr := lifecycle.NewLocalStorage(localBackend, f.dataDir, enc, f.storageConfig)
+				stg, lerr := localengine.NewStorage(localBackend, f.dataDir, enc, f.storageConfig)
 				if lerr != nil {
 					return lerr
 				}
-				eng, lerr := lifecycle.NewLocalEngine(localBackend, stg, watchHub, lr)
+				eng, lerr := localengine.NewEngine(localBackend, stg, watchHub, lr)
 				if lerr != nil {
 					_ = stg.Close()
 					return lerr
@@ -2622,7 +2623,7 @@ func runStart(f *startFlags) (err error) {
 			// which do genuinely require the shard to be serving. A
 			// standalone node on an engine that keeps no leases (file,
 			// objstore) has nothing to publish the report on.
-			if barrierRegistry != nil && (!standalone || lifecycle.LocalEngineKeepsLeases(localBackend)) {
+			if barrierRegistry != nil && (!standalone || localengine.EngineKeepsLeases(localBackend)) {
 				if mvccSvc != nil && leaseSvc != nil {
 					reporter, repErr := volume.NewReporter(mvccSvc, leaseSvc, nodeID, volume.WithReporterSealProbe(nodeSeal))
 					if repErr != nil {
@@ -3318,13 +3319,13 @@ func runStart(f *startFlags) (err error) {
 			// correct across elections and a no-op on followers. Skipped when the lease
 			// service is absent (embeddable deployments without lease support).
 			// A standalone daemon is the only replica, so it always sweeps
-			// (lifecycle.StartLocalLeaseExpiry). stopLeaseExpiry waits for the
+			// (localengine.StartLeaseExpiry). stopLeaseExpiry waits for the
 			// sweeper to exit; the shutdown path calls it before closing the
 			// backend the sweeper revokes through, and the defer covers every
 			// other exit (it is idempotent).
 			stopLeaseExpiry := func() {}
 			if standalone {
-				stopLeaseExpiry = lifecycle.StartLocalLeaseExpiry(bootCtx, lr, leaseSvc, slog.Default())
+				stopLeaseExpiry = localengine.StartLeaseExpiry(bootCtx, lr, leaseSvc, slog.Default())
 				defer stopLeaseExpiry()
 			} else if leaseSvc != nil && host != nil {
 				expiryOpts, err := service.LeaseExpiryOptions(svcHost, shard.ShardKV, f.leaseConfig)
