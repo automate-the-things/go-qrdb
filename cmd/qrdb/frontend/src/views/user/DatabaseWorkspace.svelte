@@ -39,6 +39,7 @@
   import BatchView from "./BatchView.svelte";
   import TimeSeriesView from "./TimeSeriesView.svelte";
   import VectorView from "./VectorView.svelte";
+  import RAGView from "./RAGView.svelte";
   import VlogView from "./VlogView.svelte";
   import SQLBrowserScoped from "./SQLBrowserScoped.svelte";
   import CollectionView from "./CollectionView.svelte";
@@ -95,6 +96,7 @@
     { id: 'locks',        label: 'Locks' },
     { id: 'timeseries',   label: 'Time series' },
     { id: 'vector',       label: 'Vectors' },
+    { id: 'rag',          label: 'RAG' },
     { id: 'vlog',         label: 'Verifiable logs' },
   ];
 
@@ -168,6 +170,8 @@
         <TimeSeriesView client={dbClient} />
       {:else if tool === 'vector'}
         <VectorView client={dbClient} />
+      {:else if tool === 'rag'}
+        <RAGView client={dbClient} />
       {:else if tool === 'vlog'}
         {#if logService === true}
           <VlogView client={dbClient} />
