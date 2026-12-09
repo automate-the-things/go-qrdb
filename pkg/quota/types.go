@@ -123,9 +123,7 @@ func (q *Quotas) SystemBarrierBytesRemaining() int64 {
 // package (the lower layer) carries no import dependency on pkg/tenant. Any
 // tenant.IsolationType value MUST equal one of these strings.
 const (
-	// IsolationModePrefix is shared-store logical key-prefix isolation (default).
-	IsolationModePrefix = "prefix"
-	// IsolationModeBarrier is a per-tenant cryptographic barrier for IAM data.
+	// IsolationModeBarrier is a per-tenant cryptographic barrier (default).
 	IsolationModeBarrier = "barrier"
 	// IsolationModeVolume is a dedicated storage volume per database (Phase 2).
 	IsolationModeVolume = "volume"
@@ -164,7 +162,7 @@ const (
 // Entitlements value means the tenant inherits the configured system defaults.
 type Entitlements struct {
 	// AllowedIsolationModes lists the isolation modes the tenant may use, e.g.
-	// "prefix", "barrier", "volume", "raft". It is a []string (rather than a
+	// "barrier", "volume", "raft". It is a []string (rather than a
 	// tenant.IsolationType slice) to avoid an import cycle with pkg/tenant.
 	AllowedIsolationModes []string `json:"allowed_isolation_modes,omitempty"`
 	// AllowDedicatedRaft permits provisioning dedicated Raft-backed databases.
@@ -303,11 +301,11 @@ func (e *Entitlements) AllowsFeature(feature string) bool {
 
 // DefaultEntitlements returns the conservative built-in entitlement defaults
 // used when neither the tenant nor the operator configures entitlements: only
-// shared prefix isolation is permitted, and dedicated raft/volume tiers are
+// barrier isolation is permitted, and dedicated raft/volume tiers are
 // denied. Each call returns a fresh value so callers may mutate it safely.
 func DefaultEntitlements() *Entitlements {
 	return &Entitlements{
-		AllowedIsolationModes: []string{IsolationModePrefix},
+		AllowedIsolationModes: []string{IsolationModeBarrier},
 	}
 }
 

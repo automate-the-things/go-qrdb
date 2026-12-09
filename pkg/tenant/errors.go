@@ -135,11 +135,12 @@ var (
 	// completes the admin.
 	ErrTenantAdminPending = errors.New("tenant: first admin pending: the tenant's home group cannot complete it yet")
 
-	// ErrSystemTenantMustBePrefix is returned when barrier isolation is
-	// requested for the reserved system tenant. The system tenant must be
-	// a logical-prefix tenant so its IAM data lives in the shared store and
-	// remains reachable during bootstrap while tenant barriers are sealed.
-	ErrSystemTenantMustBePrefix = errors.New("tenant: system tenant must use prefix isolation")
+	// ErrSystemTenantIsolationType is returned when an isolation type is
+	// requested for the reserved system tenant. The system tenant's record
+	// carries no isolation type: until it has a home store of its own (plan
+	// 1729, slice 6) its data stays in the system store, reachable during
+	// bootstrap while every tenant barrier is still sealed.
+	ErrSystemTenantIsolationType = errors.New("tenant: the system tenant takes no isolation type")
 )
 
 // InvalidTenantIDError is returned when a tenant ID is empty or malformed.
@@ -733,6 +734,18 @@ type InvalidIsolationPolicyError struct {
 
 func (e *InvalidIsolationPolicyError) Error() string {
 	return "tenant: invalid isolation policy " + strconv.Quote(e.Value)
+}
+
+// InvalidIsolationTypeError is returned when a tenant is created with, or
+// changed to, an isolation type other than barrier, volume or raft. Every
+// tenant is isolated (ruling 1897): the shared-store "prefix" type no longer
+// exists and is refused like any unknown type.
+type InvalidIsolationTypeError struct {
+	Value string
+}
+
+func (e *InvalidIsolationTypeError) Error() string {
+	return "tenant: invalid isolation type " + strconv.Quote(e.Value) + " (want barrier, volume or raft)"
 }
 
 // TenantFieldError is returned when an UpdateTenant patch carries a

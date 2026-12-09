@@ -352,9 +352,12 @@ func (s *TenantOnboardingService) OnboardTenant(ctx context.Context, req *Onboar
 	}
 	isolation := req.IsolationType
 	if isolation == "" {
-		// Unspecified isolation is a prefix tenant, as tenant creation has
-		// always read it (TenantInfo.EffectiveIsolationType).
-		isolation = tenant.IsolationPrefix
+		// Every tenant is isolated (ruling 1897): unspecified isolation is
+		// a barrier tenant, as TenantInfo.EffectiveIsolationType reads it.
+		isolation = tenant.IsolationBarrier
+	}
+	if !tenant.ValidIsolationType(isolation) {
+		return nil, &tenant.InvalidIsolationTypeError{Value: string(isolation)}
 	}
 	opts := []tenant.CreateTenantOption{tenant.WithBarrierAutoUnseal(req.BarrierAutoUnseal)}
 	if req.VolumePool != "" {
