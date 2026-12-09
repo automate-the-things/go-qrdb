@@ -324,7 +324,8 @@ func WithReplicaStorageFactory(f ReplicaStorageFactory) NodeOption {
 // the object-storage engine itself, so an embedder that wants it passes
 // objstoredb.Open (pkg/database/objstoredb). Without it such a database is
 // refused with *database.ObjectStorageNotWiredError; a sealed node refuses
-// every objstore database with *database.SealedNodeBackendError either way.
+// such a database with *database.SealedNodeBackendError either way (one with
+// no block is served from the node's provider under the node barrier).
 func WithObjectStorage(open database.ObjectStorageOpener) NodeOption {
 	return func(o *nodeOptions) { o.objectStorage = open }
 }
@@ -2158,9 +2159,32 @@ func (n *Node) newStandaloneDatabaseManager(dataDir string, cfg *qrdbconfig.Conf
 		database.WithSealedNode(cfg.Seal.Enabled),
 		database.WithBackendFactory(database.NewEmbeddedBackendFactory(database.WithObjectStorage(n.objectStorage),
 			database.WithObjectStorageValidator(n.objectStorageValidate),
-			database.WithObjectStorageNamespace(n.objectStorageNamespace))))
+			database.WithObjectStorageNamespace(n.objectStorageNamespace))),
+		n.databaseObjstoreOpener(dataDir, cfg))
 	n.dbManager = dbManager
 	return dbManager
+}
+
+// databaseObjstoreOpener serves the node's "objstore" databases from its
+// storage.objstore backend, an empty provider defaulting to "local" under
+// dataDir. The encryptor is resolved at each open from the node's barrier,
+// which a sealed boot installs only at unseal: an open while sealed fails
+// closed, and the database opens on its next access after unseal.
+func (n *Node) databaseObjstoreOpener(dataDir string, cfg *qrdbconfig.Config) database.ManagerOption {
+	var storageCfg qrdbconfig.StorageConfig
+	if cfg != nil {
+		storageCfg = cfg.Storage
+	}
+	return database.WithObjstoreOpener(lifecycle.NewDatabaseObjstoreOpener(dataDir, storageCfg, n.atRestEncryptor))
+}
+
+// atRestEncryptor is the node's at-rest encryptor over its current barrier;
+// nil while the node has none.
+func (n *Node) atRestEncryptor() *atrest.Encryptor {
+	if barrier := n.barrier.Load(); barrier != nil {
+		return atrest.New(barrier)
+	}
+	return nil
 }
 
 // closeDatabaseManager closes the node's database catalog, if open.
@@ -2586,7 +2610,8 @@ func (n *Node) completeClusteredBoot(ctx context.Context, pending *pendingCluste
 	// node owns the manager's lifetime; lifecycle does NOT add a closer for an
 	// externally-supplied manager.
 	dbManager := database.NewManager(n.logger, pending.cfg.Raft.DataDir,
-		database.WithDefaults(clusteredDatabaseDefaults(pending.cfg)))
+		database.WithDefaults(clusteredDatabaseDefaults(pending.cfg)),
+		n.databaseObjstoreOpener(pending.cfg.Raft.DataDir, pending.cfg))
 	n.dbManager = dbManager
 
 	gate, err := raftbackend.NewFeatureGate(host, pending.cfg.Raft.ReplicaID, shard.ShardKV)
@@ -3807,7 +3832,8 @@ func NewClusteredNode(ctx context.Context, cfg *qrdbconfig.Config, members map[u
 	// database_defaults against the same manager. The node owns its
 	// lifetime; lifecycle adds no closer for a supplied manager.
 	dbManager := database.NewManager(n.logger, dataDir,
-		database.WithDefaults(clusteredDatabaseDefaults(cfg)))
+		database.WithDefaults(clusteredDatabaseDefaults(cfg)),
+		n.databaseObjstoreOpener(dataDir, cfg))
 	n.dbManager = dbManager
 
 	infra, err := withCryptoInfra(lifecycle.Infra{

@@ -180,6 +180,13 @@ func NewManager(logger *slog.Logger, dataDir string, opts ...ManagerOption) *Man
 	}
 	if m.factory == nil {
 		m.factory = newEmbeddedBackendFactoryWith(m.objstore)
+	} else if f, ok := m.factory.(*EmbeddedBackendFactory); ok && f.objstore == nil && m.objstore != nil {
+		// A database with no Objstore block opens through the same node
+		// opener the manager destroys it with. The caller's factory is
+		// left as it was: this manager uses a copy carrying the opener.
+		withOpener := *f
+		withOpener.objstore = m.objstore
+		m.factory = &withOpener
 	}
 	return m
 }
@@ -188,14 +195,23 @@ func NewManager(logger *slog.Logger, dataDir string, opts ...ManagerOption) *Man
 type ManagerOption func(*Manager)
 
 // WithSealedNode marks the node as running under the seal barrier. Such a
-// node's manager refuses to create a database whose store lies outside the
-// barrier -- an objstore database, whose objects the barrier's encrypting
-// file system never reaches -- with *SealedNodeBackendError, so no
-// runtime-created database adds an unencrypted-at-rest gap.
+// node's manager refuses to create or open a database whose store lies
+// outside the barrier -- an objstore database with its own Objstore block,
+// whose provider's objects the barrier never reaches -- with
+// *SealedNodeBackendError, so no runtime-created database adds an
+// unencrypted-at-rest gap. An objstore database with no block is served
+// from the node's provider through the ObjstoreOpener, which seals its
+// objects and local files under the node barrier.
 func WithSealedNode(sealed bool) ManagerOption {
 	return func(m *Manager) {
 		m.sealedNode = sealed
 	}
+}
+
+// outsideSealBarrier reports whether cfg's store lies outside the node's
+// seal barrier: an objstore database with its own Objstore block.
+func outsideSealBarrier(cfg DatabaseConfig) bool {
+	return cfg.Backend == BackendObjstore && cfg.Objstore != nil
 }
 
 // WithBackendFactory sets a custom BackendFactory for the Manager.
@@ -391,10 +407,13 @@ func (m *Manager) create(ctx context.Context, cfg DatabaseConfig, creds seal.Cre
 			return nil, err
 		}
 	}
-	// A sealed node refuses every objstore database, whichever opener
-	// would serve it: the node's configuration, not a missing opener, is
-	// the reason, so this check comes before the opener's.
-	if m.sealedNode && cfg.Backend == BackendObjstore {
+	// A sealed node refuses an objstore database with its own Objstore
+	// block: that provider's objects lie outside the seal barrier. One
+	// with no block lives in the node's provider, which the node opener
+	// seals under the node barrier. The node's configuration, not a
+	// missing opener, is the reason, so this check comes before the
+	// opener's.
+	if m.sealedNode && outsideSealBarrier(cfg) {
 		return nil, &SealedNodeBackendError{Name: cfg.Name, Backend: cfg.Backend}
 	}
 	// An objstore database with no Objstore block of its own needs the
@@ -802,7 +821,7 @@ func (m *Manager) openMeta(key dbKey, meta DatabaseMeta) (*Database, error) {
 	// node was sealed, or by another node, must not open an unencrypted-at-
 	// rest store here. It is registered refused, not skipped, so it is
 	// listed and droppable like any record this node does not serve.
-	if m.sealedNode && cfg.Backend == BackendObjstore {
+	if m.sealedNode && outsideSealBarrier(cfg) {
 		return m.registerRefused(key, cfg, dataDir, meta, &SealedNodeBackendError{Name: name, Backend: cfg.Backend}), nil
 	}
 	// A record this node does not serve -- an object-storage database with

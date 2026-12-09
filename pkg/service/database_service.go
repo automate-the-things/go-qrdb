@@ -1750,6 +1750,20 @@ var isolationBarrierDataPath = map[tenant.IsolationType]string{
 	tenant.IsolationRaft:   database.ServedByRaftTenantGroup,
 }
 
+// refuseObjstoreIsolation refuses an "objstore" database -- named in the
+// request or defaulted by the node's database_defaults, so cfg is the
+// resolved configuration -- for every tenant that is not prefix-isolated,
+// before any quota reservation or store I/O (plan #1862 Q4 a). Volume and
+// raft isolation serve a tenant's databases from its own store (OD-7), and a
+// barrier-isolated tenant's objects must be sealed under the tenant's key,
+// while a database's objstore store is sealed under the node's.
+func refuseObjstoreIsolation(cfg database.DatabaseConfig, isolation tenant.IsolationType) error {
+	if cfg.Backend != database.BackendObjstore || isolation == tenant.IsolationPrefix {
+		return nil
+	}
+	return &database.BackendIsolationConflictError{Name: cfg.Name, Backend: cfg.Backend, Isolation: string(isolation)}
+}
+
 // resolveTenantDataRoot resolves an IsolationVolume / IsolationRaft
 // tenant's local DataRoot via the configured TenantDataRootResolver.
 // Returns ("", nil) when no resolver is configured or volumePool is empty
@@ -1853,6 +1867,9 @@ func (s *DatabaseService) createForTenantWithCredentials(ctx context.Context, cf
 		// (objstore) breaks volume and raft isolation. Refused before any
 		// quota reservation or provider I/O.
 		if err := database.RefuseIsolationConflict(cfg.Name, s.manager.ResolveDefaults(cfg).Backend, info.EffectiveIsolationType()); err != nil {
+			return nil, err
+		}
+		if err := refuseObjstoreIsolation(s.manager.ResolveDefaults(cfg), info.EffectiveIsolationType()); err != nil {
 			return nil, err
 		}
 		switch info.IsolationType {

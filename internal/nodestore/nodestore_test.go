@@ -128,6 +128,68 @@ func TestFindOther(t *testing.T) {
 	})
 }
 
+// The local provider's default bucket <dataDir>/objstore is shared by the
+// node store and the stores of backend objstore databases (row #1862): the
+// format marker, its sidecar and a database store's prefix are not a node
+// store, so a pebble node that holds an objstore database still boots; the
+// node store's "lsm" prefix and the flat engine's "k" and "h" prefixes are.
+func TestFindOther_SharedObjstoreBucket(t *testing.T) {
+	const instance = "0123456789abcdef0123456789abcdef"
+	mkBucket := func(t *testing.T, names ...string) string {
+		t.Helper()
+		dir := t.TempDir()
+		bucket := filepath.Join(dir, "objstore")
+		for _, name := range names {
+			if err := os.MkdirAll(filepath.Dir(filepath.Join(bucket, name)), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(bucket, name), []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return dir
+	}
+	notStores := map[string][]string{
+		"format marker":         {"qrdb-objstore-format"},
+		"format marker sidecar": {"qrdb-objstore-format", "qrdb-objstore-format.metadata.json"},
+		"database store":        {"qrdb-objstore-format", "db-" + instance + "/000001.sst"},
+		"two database stores":   {"db-" + instance + "/MANIFEST", "db-fedcba9876543210fedcba9876543210/000002.sst"},
+	}
+	for name, entries := range notStores {
+		t.Run(name+" is not a node store", func(t *testing.T) {
+			dir := mkBucket(t, entries...)
+			for _, b := range []database.BackendType{database.BackendPebble, database.BackendFile, database.BackendMemory} {
+				if got, found, err := FindOther(dir, b); err != nil || found {
+					t.Fatalf("FindOther(%s) = %q %v %v, want no store", b, got, found, err)
+				}
+			}
+			if held, err := Holds(dir, database.BackendObjstore); err != nil || held {
+				t.Fatalf("Holds(objstore) = %v %v, want false", held, err)
+			}
+		})
+	}
+	stores := map[string][]string{
+		"node store prefix":         {"qrdb-objstore-format", "db-" + instance + "/000001.sst", "lsm/000001.sst"},
+		"flat engine direct key":    {"qrdb-objstore-format", "k/a_"},
+		"flat engine hashed key":    {"h/ab"},
+		"short database-like name":  {"db-0123"},
+		"upper-case database-like":  {"db-0123456789ABCDEF0123456789ABCDEF/x"},
+		"database prefix, long tag": {"db-" + instance + "0/x"},
+	}
+	for name, entries := range stores {
+		t.Run(name+" is a node store", func(t *testing.T) {
+			dir := mkBucket(t, entries...)
+			b, found, err := FindOther(dir, database.BackendPebble)
+			if err != nil || !found || b != database.BackendObjstore {
+				t.Fatalf("FindOther(pebble) = %q %v %v, want objstore", b, found, err)
+			}
+			if held, err := Holds(dir, database.BackendObjstore); err != nil || !held {
+				t.Fatalf("Holds(objstore) = %v %v, want true", held, err)
+			}
+		})
+	}
+}
+
 func TestCheckPath(t *testing.T) {
 	dir := t.TempDir()
 	if err := CheckPath("", database.BackendPebble, "storage.wal_dir", "/x"); err != nil {

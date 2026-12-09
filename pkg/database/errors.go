@@ -76,8 +76,8 @@ func (e *ObjstoreCredentialSettingError) Unwrap() error { return e.Err }
 
 // SealedNodeBackendError is returned when a node running under the seal
 // barrier is asked to create a database whose store lies outside the
-// barrier (backend objstore): the barrier's encrypting file system never
-// reaches a provider's objects, so the database would store its data
+// barrier (backend objstore with its own Objstore block): the barrier never
+// reaches that provider's objects, so the database would store its data
 // unencrypted at rest. See WithSealedNode.
 type SealedNodeBackendError struct {
 	Name    string
