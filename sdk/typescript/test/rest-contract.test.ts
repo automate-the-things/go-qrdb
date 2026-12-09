@@ -1115,6 +1115,50 @@ describe('Outbound transform — tenants.create sends isolation_type', () => {
         expect(body['isolation_type']).toBe('prefix');
         expect(body['isolationType']).toBeUndefined();
     });
+
+    it('tenants.update sends description and metadata in PUT body, metadata keys as written', async () => {
+        const client = await connectedClient();
+        const calls = installMockFetch({ id: 't1', name: 'T' });
+
+        await client.tenants.update('t1', {
+            description: 'Billing tenant',
+            metadata: { costCenter: 'cc-1', cost_center: 'cc-2' },
+        });
+
+        expect(calls).toHaveLength(1);
+        expect(calls[0].method).toBe('PUT');
+        const body = calls[0].body as Record<string, unknown>;
+        expect(body['description']).toBe('Billing tenant');
+        expect(body['metadata']).toEqual({ costCenter: 'cc-1', cost_center: 'cc-2' });
+    });
+
+    it('tenants.update sends "" and {} to clear', async () => {
+        const client = await connectedClient();
+        const calls = installMockFetch({ id: 't1', name: 'T' });
+
+        await client.tenants.update('t1', { description: '', metadata: {} });
+
+        const body = calls[0].body as Record<string, unknown>;
+        expect(Object.keys(body)).toContain('description');
+        expect(body['description']).toBe('');
+        expect(Object.keys(body)).toContain('metadata');
+        expect(body['metadata']).toEqual({});
+    });
+
+    it('tenants.get keeps metadata keys as the server wrote them', async () => {
+        const client = await connectedClient();
+        installMockFetch({
+            id: 't1',
+            name: 'T',
+            description: 'd',
+            metadata: { cost_center: 'cc-2', costCenter: 'cc-1', 'team-name': 'ops' },
+        });
+
+        const resp = await client.tenants.get('t1');
+
+        expect(resp.tenant.description).toBe('d');
+        expect(resp.tenant.metadata).toEqual({ cost_center: 'cc-2', costCenter: 'cc-1', 'team-name': 'ops' });
+    });
 });
 
 describe('Outbound transform — tenants.barrierInit sends tenant_id', () => {
