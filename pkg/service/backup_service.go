@@ -246,6 +246,13 @@ type backupManifestUnit struct {
 	// tenant key (its sealing strategy), never key material.
 	KeyHolder string `json:"key_holder,omitempty"`
 	KeyID     string `json:"key_id,omitempty"`
+	// Keyring is the tenant barrier's sealed root-key blob for a unit whose
+	// tenant's own key material seals its barrier (a self-managed tenant,
+	// ruling 1888); KeyHolder is then UnitKeyHolderTenant. It sits inside
+	// the sealed manifest, so it is authenticated with the unit's entry,
+	// and stays sealed under the tenant's key: the operator key opens the
+	// manifest, never the keyring. Empty for any other unit.
+	Keyring []byte `json:"keyring,omitempty"`
 }
 
 // manifestAlgorithm is the sole algorithm backupManifest.Algorithm ever

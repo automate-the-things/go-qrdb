@@ -524,8 +524,19 @@ func (u *StandaloneUnits) TenantKey(ctx context.Context, tenantID string) (*serv
 	if err != nil {
 		return nil, err
 	}
-	if tenant.EffectiveIsolationPolicy(floor, info.IsolationPolicy) != tenant.ClusterIsolationPolicyStrict {
-		return nil, nil
+	strict := tenant.EffectiveIsolationPolicy(floor, info.IsolationPolicy) == tenant.ClusterIsolationPolicyStrict
+	if !strict {
+		// A tenant whose own key material seals its barrier (self-managed)
+		// is held under that barrier too, and carries its keyring (ruling
+		// 1888). A system-managed one, or one this node holds no barrier
+		// for, keeps the operator's key.
+		if barriers == nil {
+			return nil, nil
+		}
+		tb, err := barriers.Tenant(tenantID)
+		if err != nil || tb.Status().Strategy == seal.StrategySystemBarrier {
+			return nil, nil
+		}
 	}
 	if barriers == nil {
 		return nil, &service.BackupTenantKeyUnavailableError{TenantID: tenantID, Err: errors.New("no tenant barrier registry")}
@@ -538,11 +549,72 @@ func (u *StandaloneUnits) TenantKey(ctx context.Context, tenantID string) (*serv
 		return nil, &service.BackupTenantKeyUnavailableError{TenantID: tenantID, Err: errors.New("the tenant's barrier is sealed")}
 	}
 	b := tb.Barrier()
-	return &service.TenantUnitKey{
+	key := &service.TenantUnitKey{
 		KeyID:  tenantID + "/" + string(tb.Status().Strategy),
 		Wrap:   b.Encrypt,
 		Unwrap: b.Decrypt,
-	}, nil
+	}
+	// Only a blob sealed by the tenant's own key material travels: a
+	// system-managed barrier's blob is sealed under the node's system
+	// barrier, which the operator unseals, so its unit carries no keyring.
+	if tb.Status().Strategy != seal.StrategySystemBarrier {
+		if key.Keyring, err = b.ExportSealedBlob(ctx); err != nil {
+			return nil, &service.BackupTenantKeyUnavailableError{TenantID: tenantID, Err: err}
+		}
+	}
+	return key, nil
+}
+
+// ErrTenantKeyringSealed is the cause of the refusal of a restore that
+// brought a self-managed tenant's carried keyring onto a node holding no
+// barrier for it: the keyring imported, but only the tenant's own
+// credential unseals the barrier, and the restore carries none.
+var ErrTenantKeyringSealed = errors.New("the tenant's carried keyring is imported sealed: only the tenant's own credential unseals it")
+
+// ImportTenantKeyring implements service.StandaloneTenantKeyrings (ruling
+// 1888). On a node holding no barrier for unit's tenant, the tenant's id
+// unclaimed, it registers the barrier self-managed at a fresh pool
+// assignment and imports the unit's keyring still sealed
+// (StandaloneTenantHooks.Create). The barrier stays sealed: how the
+// tenant's credential reaches a restore is not decided (docs/plans/1777.md,
+// step 3), so the registration is discarded and the restore refused before
+// any import.
+func (u *StandaloneUnits) ImportTenantKeyring(ctx context.Context, unit service.BackupUnit) error {
+	u.mu.RLock()
+	barriers, hosts, records, system := u.barriers, u.hosts, u.records, u.system
+	boot := u.restoring != nil
+	preexisting := u.restoring[unit.TenantID]
+	u.mu.RUnlock()
+	if barriers == nil || len(unit.Keyring) == 0 || unit.Kind != service.BackupUnitTenant {
+		return nil
+	}
+	if _, err := barriers.GetTenant(unit.TenantID); err == nil {
+		// The node holds the tenant's barrier: its key opens the unit, or
+		// the restore refuses as for any unit it holds.
+		return nil
+	}
+	hooks := StandaloneTenantHooks(barriers, hosts)
+	hooks.Records = records
+	hooks.SharedStore = system
+	if boot && !preexisting && records != nil {
+		// A boot restore's system phase imported the tenant catalog: the
+		// record of a tenant absent when the restore began is the
+		// backup's own, and names the posture the barrier takes.
+		rec, err := records.TenantRecord(ctx, unit.TenantID)
+		if err != nil {
+			return &TenantHostError{TenantID: unit.TenantID, Op: "catalog", Err: err}
+		}
+		unit.Record = rec
+		hooks.BootImported = func(string) bool { return true }
+	}
+	if err := tenantIDUnclaimed(ctx, unit, hooks); err != nil {
+		return err
+	}
+	if err := hooks.Create(ctx, unit); err != nil {
+		return &TenantHostError{TenantID: unit.TenantID, Op: "create", Err: err}
+	}
+	return errors.Join(&service.BackupTenantKeyUnavailableError{TenantID: unit.TenantID, Err: ErrTenantKeyringSealed},
+		hooks.Discard(ctx, unit.TenantID))
 }
 
 // ClaimCheck refuses, with *service.RestoreTargetNotEmptyError, a tenant
@@ -932,5 +1004,5 @@ func (u *StandaloneUnits) Sources(ctx context.Context, create []service.BackupUn
 // the audit trail file at auditPath (empty when the node keeps no trail
 // file).
 func (u *StandaloneUnits) Provider(auditPath string) *ScopedUnitProvider {
-	return &ScopedUnitProvider{LocalUnitProvider: service.NewLocalUnitProvider(service.BackupFenceFunc(u.Fence), u.Sources, auditPath).WithSerial(&u.serial).WithTenantKeys(u.TenantKey).WithClaimCheck(u.ClaimCheck)}
+	return &ScopedUnitProvider{LocalUnitProvider: service.NewLocalUnitProvider(service.BackupFenceFunc(u.Fence), u.Sources, auditPath).WithSerial(&u.serial).WithTenantKeys(u.TenantKey).WithTenantKeyrings(u.ImportTenantKeyring).WithClaimCheck(u.ClaimCheck)}
 }

@@ -71,6 +71,12 @@ type BackupUnit struct {
 	// record names (who may unseal its barrier), not a default. No
 	// manifest records it.
 	Record []byte
+	// Keyring is the tenant barrier's sealed root-key blob the unit's
+	// manifest entry carries (backupManifestUnit.Keyring): set only for a
+	// self-managed tenant, still sealed under the tenant's own key. A
+	// restore onto a node holding no barrier for the tenant registers the
+	// barrier and imports it, sealed (ruling 1888).
+	Keyring []byte
 }
 
 // Name is the unit's stable name: "system" or "tenant/<id>".
@@ -397,6 +403,10 @@ type LocalUnitProvider struct {
 	// tenantKeys resolves a strict tenant's unit key; nil holds every
 	// tenant unit under the operator envelope.
 	tenantKeys TenantUnitKeyFunc
+	// tenantKeyrings brings a unit's carried keyring onto a node that
+	// holds no barrier for its tenant (StandaloneTenantKeyrings); nil
+	// imports none.
+	tenantKeyrings func(ctx context.Context, u BackupUnit) error
 	// claims, when set, refuses a tenant unit the node has no unit for
 	// whose id is claimed on it all the same (a catalog record or records
 	// in the shared store), so a multi-unit restore's preflight finds the
@@ -432,20 +442,55 @@ func (p *LocalUnitProvider) WithSerial(serial *sync.Mutex) *LocalUnitProvider {
 // that DEK, so the operator key alone does not open the unit.
 const UnitKeyHolderTenant = "tenant"
 
-// TenantUnitKey is the key a strict-isolation tenant's backup unit is held
-// under: its tenant barrier, unsealed only by the tenant's credential. Wrap
-// and Unwrap seal a unit DEK; KeyID names the key (never its material) for
-// the backup's manifest.
+// TenantUnitKey is the key a strict-isolation or self-managed tenant's
+// backup unit is held under: its tenant barrier. Wrap and Unwrap seal a unit
+// DEK; KeyID names the key (never its material) for the backup's manifest.
+//
+// Keyring is the barrier's sealed root-key blob (StorageBarrier.
+// ExportSealedBlob) when the tenant's own key material seals it (a
+// self-managed barrier), so the unit carries the tenant's keyring still
+// sealed and a node without the tenant's keys can import it (ruling 1888).
+// It is nil for a system-managed barrier, whose blob is sealed under the
+// node's system barrier: carrying that would hand the operator's key the
+// tenant keyring.
 type TenantUnitKey struct {
-	KeyID  string
-	Wrap   func(dek []byte) ([]byte, error)
-	Unwrap func(wrapped []byte) ([]byte, error)
+	KeyID   string
+	Wrap    func(dek []byte) ([]byte, error)
+	Unwrap  func(wrapped []byte) ([]byte, error)
+	Keyring []byte
 }
 
 // TenantUnitKeyFunc returns tenantID's key when the tenant's effective
 // isolation is strict, nil when it is not. A strict tenant whose key the
 // node cannot use (its barrier sealed or absent) is an error.
 type TenantUnitKeyFunc func(ctx context.Context, tenantID string) (*TenantUnitKey, error)
+
+// StandaloneTenantKeyrings is implemented by a StandaloneUnitProvider that
+// can take a carried tenant keyring (BackupUnit.Keyring, ruling 1888).
+// ImportTenantKeyring does nothing when the node holds a barrier for u's
+// tenant. Otherwise it registers the barrier at a fresh pool assignment and
+// imports the keyring still sealed; only the tenant's own credential
+// unseals it, and a restore carries none yet, so the unit's key stays shut:
+// it then reverses the registration (the restore's discard) and refuses with
+// BackupTenantKeyUnavailableError before any import.
+type StandaloneTenantKeyrings interface {
+	ImportTenantKeyring(ctx context.Context, u BackupUnit) error
+}
+
+// WithTenantKeyrings sets the hook that imports a unit's carried keyring
+// (StandaloneTenantKeyrings) and returns p.
+func (p *LocalUnitProvider) WithTenantKeyrings(fn func(ctx context.Context, u BackupUnit) error) *LocalUnitProvider {
+	p.tenantKeyrings = fn
+	return p
+}
+
+// ImportTenantKeyring implements StandaloneTenantKeyrings.
+func (p *LocalUnitProvider) ImportTenantKeyring(ctx context.Context, u BackupUnit) error {
+	if p.tenantKeyrings == nil || len(u.Keyring) == 0 {
+		return nil
+	}
+	return p.tenantKeyrings(ctx, u)
+}
 
 // StandaloneTenantKeys is implemented by a StandaloneUnitProvider whose
 // tenants can be strict: the backup asks it for each tenant unit's key.
@@ -2118,6 +2163,7 @@ func (s *BackupService) createStandaloneBackup(ctx context.Context, opts BackupO
 		if unitKeys[i] != nil {
 			manifestUnits[len(manifestUnits)-1].KeyHolder = UnitKeyHolderTenant
 			manifestUnits[len(manifestUnits)-1].KeyID = unitKeys[i].KeyID
+			manifestUnits[len(manifestUnits)-1].Keyring = unitKeys[i].Keyring
 		}
 	}
 	if len(opts.Tenants) == 0 && len(opts.Databases) == 0 && capture.AuditOffset > 0 {
@@ -2221,7 +2267,11 @@ func (s *BackupService) restoreStandaloneBackup(ctx context.Context, opts Restor
 			audit = &manifest.Units[i]
 			continue
 		}
-		u := BackupUnit{Kind: mu.Kind, TenantID: mu.TenantID, Databases: mu.Databases, SharedStore: mu.SharedStore}
+		if len(mu.Keyring) > 0 && (mu.Kind != BackupUnitTenant || mu.KeyHolder != UnitKeyHolderTenant) {
+			// A keyring travels only with a unit its tenant's own key holds.
+			return nil, &BackupManifestInvalidError{BackupID: opts.BackupID}
+		}
+		u := BackupUnit{Kind: mu.Kind, TenantID: mu.TenantID, Databases: mu.Databases, SharedStore: mu.SharedStore, Keyring: mu.Keyring}
 		held = append(held, u)
 		byName[u.Name()] = mu
 	}
@@ -2276,6 +2326,21 @@ func (s *BackupService) restoreStandaloneBackup(ctx context.Context, opts Restor
 		for _, u := range selected {
 			if mu := byName[u.Name()]; mu.KeyHolder == UnitKeyHolderTenant {
 				return nil, &BackupStrictTenantPlaintextError{TenantID: mu.TenantID}
+			}
+		}
+	}
+	// A self-managed unit carries its tenant's keyring (ruling 1888): a
+	// node holding no barrier for the tenant registers it and imports the
+	// keyring, still sealed, before the unit's key is looked up. The import
+	// of the unit's records stays refused until the tenant's own credential
+	// unseals that barrier.
+	if keyrings, ok := s.units.(StandaloneTenantKeyrings); ok {
+		for _, u := range selected {
+			if len(u.Keyring) == 0 {
+				continue
+			}
+			if err := keyrings.ImportTenantKeyring(ctx, u); err != nil {
+				return nil, err
 			}
 		}
 	}

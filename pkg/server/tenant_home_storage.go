@@ -379,15 +379,39 @@ func StandaloneTenantHooks(barriers *seal.BarrierRegistry, hosts *TenantHostRegi
 			// authenticated record for this tenant the posture cannot be
 			// reproduced, so the restore is refused.
 			var info tenant.TenantInfo
-			if len(u.Record) == 0 || json.Unmarshal(u.Record, &info) != nil || info.ID != u.TenantID {
+			switch {
+			case len(u.Record) == 0 && len(u.Keyring) > 0:
+				// A carried keyring is sealed under the tenant's own key:
+				// only a self-managed unit carries one, and its
+				// authenticated manifest entry names that posture.
+			case len(u.Record) == 0 || json.Unmarshal(u.Record, &info) != nil || info.ID != u.TenantID:
+				return &TenantPostureUnknownError{TenantID: u.TenantID}
+			case info.BarrierAutoUnseal && len(u.Keyring) > 0:
+				// A system-managed tenant never carries a keyring.
 				return &TenantPostureUnknownError{TenantID: u.TenantID}
 			}
-			// A self-managed barrier initializes under its administrator's
-			// credentials, which a restore does not hold: initializing it
-			// here would seal the tenant's data under an empty passphrase
-			// the restore chose. Refuse before anything is provisioned.
 			if !info.BarrierAutoUnseal {
-				return &TenantPostureUnknownError{TenantID: u.TenantID, SelfManaged: true}
+				// A self-managed barrier initializes under its
+				// administrator's credentials, which a restore does not
+				// hold: initializing it here would seal the tenant's data
+				// under a passphrase the restore chose. Without its
+				// carried keyring the restore is refused before anything
+				// is provisioned.
+				if len(u.Keyring) == 0 {
+					return &TenantPostureUnknownError{TenantID: u.TenantID, SelfManaged: true}
+				}
+				// With it (ruling 1888), the barrier is registered
+				// self-managed at a fresh pool assignment and the keyring
+				// imported still sealed: only the tenant's own credential
+				// unseals it. Never InitializeTenant.
+				tb, err := barriers.RegisterBarrierTenant(ctx, u.TenantID, false)
+				if err != nil {
+					return err
+				}
+				if err := tb.Barrier().ImportSealedBlob(ctx, u.Keyring); err != nil {
+					return errors.Join(err, discard(ctx, u.TenantID))
+				}
+				return nil
 			}
 			if _, err := barriers.RegisterBarrierTenant(ctx, u.TenantID, true); err != nil {
 				return err
