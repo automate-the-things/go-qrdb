@@ -14,7 +14,7 @@ The UI reaches the backend only through the TypeScript SDK (`@qrdb/sdk`, `sdk/ty
 | Admin | `drain` | views/cluster/MembersSection.svelte (behind a ConfirmDialog) | admin-cluster.spec.ts admin-views.spec.ts | *verified* |
 | Admin | `getTopology` | stores/connection-manager.svelte.ts views/cluster/TopologyPage.svelte  | admin-topology.spec.ts real-backend/rebalance-real.spec.ts  |  |
 | Admin | `health` | homeData.ts (in views/home)  | setup-wizard.spec.ts admin-views.spec.ts  |  |
-| Admin | `metrics` | views/ops/MetricsPage.svelte (#/ops/metrics: filter, a chart per family over 5 min / 15 min / 1 h, ?sheet=<family>; desktop shows not available) | admin-metrics.spec.ts dom/metrics-roundtrip.spec.ts | *verified* |
+| Admin | `metrics` | views/ops/MetricsPage.svelte (#/ops/metrics: filter, a chart per family over 5 min / 15 min / 1 h, ?sheet=<family>; desktop reads AdminBinding.Metrics) | admin-metrics.spec.ts (web and desktop) dom/metrics-roundtrip.spec.ts, sdk wails-metrics-contract.test.ts | *verified* |
 | Admin | `listJoinRequests` | homeData.ts (in views/home) (Home "Needs your action") views/cluster/JoinSection.svelte (raft only; desktop binding not implemented, the section says so) | admin-cluster.spec.ts sdk rest-contract.test.ts | *verified* |
 | Admin | `approveJoinRequest` | views/cluster/JoinSection.svelte (?sheet=join-<id>) | sdk rest-contract.test.ts | REST only: the mocked tier is desktop, which has no join-request binding |
 | Admin | `rejectJoinRequest` | views/cluster/JoinSection.svelte (?sheet=join-<id>, behind a ConfirmDialog) | sdk rest-contract.test.ts | REST only, as above |
@@ -34,14 +34,57 @@ The UI reaches the backend only through the TypeScript SDK (`@qrdb/sdk`, `sdk/ty
 | AuditQuery | `query` | views/ops/AuditPage.svelte (#/ops/audit-log: filters, Load more, ?sheet=audit-<n>) | admin-audit.spec.ts dom/audit-log-roundtrip.spec.ts | *verified* |
 | AuditQuery | `verifyChain` | views/ops/AuditPage.svelte ("Verify audit chain"; desktop via AuditBinding.VerifyChain) | audit-verify-web.spec.ts audit-verify-desktop.spec.ts sdk rest-contract.test.ts sdk wails-audit-verify-contract.test.ts | *verified* |
 | AuditQuery | `verifyReplicatedChain` | views/ops/AuditPage.svelte ("Verify replicated chain", scoped to the tenant filter; desktop via AuditBinding.VerifyReplicatedChain) | audit-verify-web.spec.ts audit-verify-desktop.spec.ts sdk rest-contract.test.ts sdk wails-audit-verify-contract.test.ts | *verified* |
+| Batch | `execute` | components/batch/BatchOperationsSection.svelte (Batch tab, "Execute batch": per-op results and the committed revision, `BatchResponse.revision`; a batch with no put or delete says nothing was committed) | batch.spec.ts dom/batch-roundtrip.spec.ts dom/batch-revision-standalone.spec.ts sdk batch-revision-wire.test.ts wails-batch-revision-contract.test.ts | *verified* (row 1881: desktop through the mocked tier, browser on a real raft and a real standalone qrdbd) |
+| Database | `updateEtcd` | components/database/DatabaseEtcdSettings.svelte (views/admin/DatabaseDetail.svelte) | database-etcd-seal.spec.ts; SDK wire: sdk/typescript/test/rest-contract.test.ts, wails-database-update-contract.test.ts | gap none |
+| Database | `seal` | components/database/DatabaseSealControls.svelte (in views/admin/DatabaseDetail.svelte, barrier databases only, behind a confirm step) | database-seal.spec.ts web-mode-database-seal.spec.ts database-etcd-seal.spec.ts sdk database-seal-unseal.test.ts wails-database-seal-contract.test.ts | *verified* |
+| Database | `unseal` | components/database/DatabaseSealControls.svelte (passphrase and no-secret strategies; a Shamir database says it is unsealed by its share holders) | database-seal.spec.ts web-mode-database-seal.spec.ts database-etcd-seal.spec.ts sdk database-seal-unseal.test.ts wails-database-seal-contract.test.ts | *verified* |
+| Index | `create` | views/user/IndexManager.svelte (Create Index modal: unique, sparse, numeric, case-insensitive) | dom/indexes-roundtrip.spec.ts sdk rest-index-wire.test.ts wails-index-create-flags.test.ts | *verified* |
+| KV | `get` (`consistency` option) | views/user/KVExplorer.svelte (toolbar "Read consistency": strong, linearizable, eventual; detail "Re-read") | kv-consistency-guarded.spec.ts sdk kv-options-guarded-contract.test.ts | follower reads not offered: the Go SDK REST transport sends `follower`, the server accepts `follower_read` |
+| KV | `put` (`writeMode` option) | views/user/KVExplorer.svelte (save form "Write mode": sync, wal_durable, batched) | kv-consistency-guarded.spec.ts sdk kv-options-guarded-contract.test.ts |  |
+| KV | `putIfAbsent` | views/user/KVExplorer.svelte (create form "Only if absent") | kv-consistency-guarded.spec.ts sdk kv-options-guarded-contract.test.ts |  |
+| KV | `compareAndSwap` | views/user/KVExplorer.svelte (entry sheet "Compare & swap", Compare and swap sheet) | kv-consistency-guarded.spec.ts sdk kv-options-guarded-contract.test.ts |  |
 | Seal | `generateRecoveryKeys` | components/RecoveryKeyPanel.svelte (Seal Manager, Recovery Holders card, unsealed only; share-free result, holders claim with the CLI or desktop app) | dom/barrier-shamir.spec.ts sdk seal-contract.test.ts wails-seal-contract.test.ts | *verified* |
 | Seal | `recoveryStatus` | components/RecoveryKeyPanel.svelte (status line and refresh) | dom/barrier-shamir.spec.ts sdk seal-contract.test.ts wails-seal-contract.test.ts | *verified* |
 | Seal | `deleteRecoveryKeys` | components/RecoveryKeyPanel.svelte (behind a ConfirmModal naming the consequence) | dom/barrier-shamir.spec.ts sdk seal-contract.test.ts wails-seal-contract.test.ts | *verified* |
+| ABACPolicy | `create` | views/admin/PolicyManager.svelte (#/access/policies, ?sheet=create-policy) | admin-policies.spec.ts sdk abac-policies-contract.test.ts wails-abac-policies-contract.test.ts | *verified* |
+| ABACPolicy | `get` | views/admin/PolicyManager.svelte (?sheet=policy-<name>) | admin-policies.spec.ts sdk abac-policies-contract.test.ts wails-abac-policies-contract.test.ts | *verified* |
+| ABACPolicy | `list` | views/admin/PolicyManager.svelte stores/connection-manager.svelte.ts (admin view probe) | admin-policies.spec.ts sdk abac-policies-contract.test.ts wails-abac-policies-contract.test.ts | *verified* |
+| ABACPolicy | `update` | views/admin/PolicyManager.svelte (policy sheet, Enabled toggle) | admin-policies.spec.ts sdk abac-policies-contract.test.ts wails-abac-policies-contract.test.ts | *verified* |
+| ABACPolicy | `delete` | views/admin/PolicyManager.svelte (policy sheet, behind a ConfirmDialog) | admin-policies.spec.ts sdk abac-policies-contract.test.ts wails-abac-policies-contract.test.ts | *verified* |
 | Tenant | `barrierSeal` | views/admin/TenantLifecycleSection.svelte (Tenants page, "Seal barrier", behind a ConfirmDialog) | tenant-lifecycle.spec.ts sdk tenant-lifecycle-contract.test.ts | *verified* |
 | Tenant | `listDeleted` | views/admin/DeletedTenantsSection.svelte (Tenants page, a page at a time, Show more) | tenant-lifecycle.spec.ts sdk tenant-lifecycle-contract.test.ts | *verified* |
 | Tenant | `reconcileDeleted` | views/admin/DeletedTenantsSection.svelte (Tenants page, "Reconcile", behind a ConfirmDialog; the report lists removed, skipped and failed) | tenant-lifecycle.spec.ts sdk tenant-lifecycle-contract.test.ts | *verified* |
+| Tenant | `update` | views/admin/TenantDetail.svelte (Edit Tenant: name, isolation type, description, metadata) | tenant-crud.spec.ts tenant-metadata.spec.ts dom/tenant-update-roundtrip.spec.ts dom/tenant-metadata-roundtrip.spec.ts sdk rest-contract.test.ts wails-tenant-update-contract.test.ts | *verified* |
 | Tenant | `update` (with `status`) | views/admin/TenantLifecycleSection.svelte (Tenants page, Suspend / Disable / Activate as the status allows, behind a ConfirmDialog) | tenant-lifecycle.spec.ts sdk tenant-lifecycle-contract.test.ts | *verified* |
+| UserAuthFactor | `add` | views/admin/AuthFactorsPage.svelte (#/access/factors, ?sheet=enrol-factor; an mTLS certificate is sent as the SHA-256 of its DER) | dom/auth-factors-roundtrip.spec.ts sdk user-auth-factors-contract.test.ts | *verified* |
+| UserAuthFactor | `list` | views/admin/AuthFactorsPage.svelte (factors of the picked user, revoked ones included) | dom/auth-factors-roundtrip.spec.ts sdk user-auth-factors-contract.test.ts | *verified* |
+| UserAuthFactor | `get` | not in UI: the factor sheet opens from the listed record | sdk user-auth-factors-contract.test.ts | not in UI |
+| UserAuthFactor | `relabel` | views/admin/AuthFactorsPage.svelte (?sheet=factor-<id>) | dom/auth-factors-roundtrip.spec.ts sdk user-auth-factors-contract.test.ts | *verified* |
+| UserAuthFactor | `remove` | views/admin/AuthFactorsPage.svelte (factor sheet, behind a ConfirmDialog; the last active factor is revoked with force and the dialog says so) | dom/auth-factors-roundtrip.spec.ts sdk user-auth-factors-contract.test.ts | *verified* |
+| UserAuthFactor | `rotate` | views/admin/AuthFactorsPage.svelte (?sheet=factor-<id>) | dom/auth-factors-roundtrip.spec.ts sdk user-auth-factors-contract.test.ts | *verified* |
+| Role | `listOwnPermissions` | views/user/MyPermissions.svelte (#/me/permissions, rail group "You", open to every authenticated user; REST `GET /permissions/own`, desktop `RoleBinding.ListOwnPermissions`) | my-permissions.spec.ts sdk own-permissions-contract.test.ts | *verified* |
 
-Rows: 33 operations, 28 *verified*, 3 by name match only (`capabilities`, `getTopology`, `health`), 2 REST only (`approveJoinRequest`, `rejectJoinRequest`: proved by the SDK contract test, since the mocked tier's desktop binding has no join-request call).
+Rows: 55 operations, 44 *verified*, 7 by name match only (`capabilities`, `getTopology`, `health`, and the four KV rows from #1880), 2 REST only (`approveJoinRequest`, `rejectJoinRequest`: proved by the SDK contract test, since the mocked tier's desktop binding has no join-request call), 1 database row (`updateEtcd` gap none).
 
-Operations not in UI: 1 (`database.updateBarrier`: the server refuses barrier changes after creation, so the settings form shows the barrier read-only). In UI without e2e: 0. Displays not in UI: 0. Displays with a partial field gap: 0.
+## No API
+
+Features docs/gui/design.md marks *(new)* that no server route offers yet. The UI leaves the control out until the route exists.
+
+| area | feature | why | gap |
+|---|---|---|---|
+| SQL | privileges (GRANT and REVOKE per table) | no REST route and no SDK method for SQL privileges | no API |
+| Vector | GPU index status | no REST route and no SDK method report a vector index's GPU state | no API |
+
+## Shell
+
+The frame every view mounts in (docs/gui/design.md, Shell). These rows reach no SDK method of their own; each is a surface of `src/components/shell/`, `src/lib/router/` or `src/App.svelte`.
+
+| surface | behaviour | UI | Playwright spec | gap |
+|---|---|---|---|---|
+| hash router | every page has a route (`#/access/users`, `#/keys/seal`, `#/t/<tenant>/db/<name>/<tool>`, `?sheet=seal`); a deep link opens its page; back and forward follow it | lib/router/routes.ts, lib/router/router.svelte.ts, views/MainApp.svelte | shell.spec.ts | *verified* |
+| rail | groups Home, Data, Databases, Access, Keys and seal, Cluster (raft only), Operations; a page the server refuses is not offered; Data renders whenever connected; collapses to icons | components/shell/Rail.svelte, RailServer.svelte, nav.ts | admin.spec.ts admin-sidebar-complete-nav.spec.ts web-mode-cluster-detection.spec.ts dom/tenant-user-access.spec.ts | *verified* |
+| drawer | below 900px the rail is a drawer: the toggle opens it, a navigation, the scrim or Escape closes it | components/shell/Rail.svelte | shell.spec.ts | *verified* |
+| ScopeSwitcher | server, tenant, database and page crumbs; the server and database crumbs are menus | components/shell/ScopeSwitcher.svelte, ContextBar.svelte | admin-dashboard.spec.ts web-mode-smoke.spec.ts shell.spec.ts | *verified* |
+| command palette | Ctrl-K or Cmd-K; goes to a page, a database or a command by name; arrows, Enter, Escape; focus returns | components/shell/CommandPalette.svelte | shell.spec.ts | *verified* |
+
+Operations not in UI: 2 (`database.updateBarrier`: the server refuses barrier changes after creation, so the settings form shows the barrier read-only; `authFactors.get`: the factor sheet opens from the listed record). In UI without e2e: 0. Displays not in UI: 0. Displays with a partial field gap: 0.

@@ -105,6 +105,7 @@ test.describe("Web mode - cluster topology detection", () => {
       users: "**/users/list**",
       roles: "**/roles/list**",
       groups: "**/groups/list**",
+      policies: "**/v1/abac/policies**",
       "volume-pools": "**/v1/volume-pools/list",
       certificates: "**/certs/list**",
       credentials: "**/v1/credentials",
@@ -131,6 +132,30 @@ test.describe("Web mode - cluster topology detection", () => {
       await expect(aside.getByText("Users", { exact: true })).toBeVisible({ timeout: LOAD_TIMEOUT });
       await expect(aside.getByText("Tenants", { exact: true })).toHaveCount(0);
       await expect(aside.getByText("Users", { exact: true })).toBeVisible();
+    });
+
+    test("keeps the database list for a role refused the dashboard but delegated the user list", async ({ page }) => {
+      // admin:status refused: Home (Dashboard) goes, Users stays, so the
+      // rail still has groups; Data must render on its own.
+      // Only the server status route (admin:status), not the barrier's.
+      await page.route(
+        (url) => url.pathname === "/status",
+        (route) => route.fulfill({ status: 403, contentType: "application/json", body: '{"error":"forbidden"}' }),
+      );
+      await refuse(page, "**/admin/topology");
+      await refuse(page, "**/v1/tenants/list");
+      for (const [view, pattern] of Object.entries(delegatedRoutes)) {
+        if (view !== "users") await refuse(page, pattern);
+      }
+      await page.goto("/");
+
+      const aside = page.locator("aside");
+      await expect(aside.getByText("Users", { exact: true })).toBeVisible({ timeout: LOAD_TIMEOUT });
+      await expect(aside.getByRole("button", { name: "Home", exact: true })).toHaveCount(0);
+      const data = aside.getByRole("group", { name: "Data", exact: true });
+      await expect(data).toHaveCount(1);
+      await expect(data.getByRole("button", { name: "New Database" })).toBeVisible();
+      await expect(data.getByRole("button").first()).toBeVisible();
     });
 
     test("hides the admin section when every admin view is refused", async ({ page }) => {

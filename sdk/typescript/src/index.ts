@@ -33,6 +33,10 @@ export type {
     Client,
     ConnectionClient,
     KVClient,
+    KVGetOptions,
+    KVPutOptions,
+    KVReadConsistency,
+    KVWriteMode,
     AdminClient,
     MVCCClient,
     TransactionClient,
@@ -48,7 +52,9 @@ export type {
     InvitationClient,
     RedeemInvitationOptions,
     RoleClient,
+    ABACPolicyClient,
     GroupClient,
+    UserAuthFactorClient,
     CertClient,
     DatabaseClient,
     CollectionClient,
@@ -303,6 +309,15 @@ export type {
     ListGroupsRequest,
     ListGroupsResponse,
     GroupMember,
+    // User authentication factors
+    UserAuthFactor,
+    UserAuthFactorType,
+    UserAuthFactorCreatedBy,
+    AddUserAuthFactorRequest,
+    AddUserAuthFactorResult,
+    UserAuthFactorList,
+    RotateUserAuthFactorNew,
+    RotateUserAuthFactorRequest,
     // Role management
     Role,
     CreateRoleRequest,
@@ -313,6 +328,8 @@ export type {
     UnassignRoleRequest,
     PermissionCategory,
     ListPermissionsResponse,
+    PermissionInfo,
+    PermissionScope,
 
     // Certificate management
     IssueCertRequest,
@@ -350,6 +367,7 @@ export type {
     CreateDatabaseRequest,
     DatabaseProtocolConfig,
     DatabaseCreateProtocolConfig,
+    DatabaseEtcdProtocolInfo,
     DatabaseSQLConfig,
     CompactionMode,
     DatabaseCompactionConfig,
@@ -494,6 +512,16 @@ export type {
 } from './types.js';
 
 // Audit event retrieval (Phase 6 compliance)
+export { isABACPolicyEnabled } from './types.js';
+export type {
+    ABACPolicy,
+    ABACPolicyMetadata,
+    ABACPolicySpec,
+    ABACSubjectSelector,
+    ABACRule,
+    ABACCondition,
+    ABACEffect,
+} from './types.js';
 export { AuditClient } from './audit.js';
 export type {
     AuditEvent,

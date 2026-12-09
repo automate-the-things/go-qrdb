@@ -133,6 +133,31 @@ func (e *UnknownOpTypeError) Error() string {
 	return "rest: unknown op type " + strconv.Quote(e.Type) + "; want put, get, delete or range"
 }
 
+// UnknownCompareTargetError is returned when a transaction or move-prefix
+// guard names a compare target that is not version, create_revision,
+// mod_revision or value. It is refused rather than read as a version
+// compare, which an absent key could satisfy.
+type UnknownCompareTargetError struct {
+	Target string
+}
+
+// Error returns a human-readable description.
+func (e *UnknownCompareTargetError) Error() string {
+	return "rest: unknown compare target " + strconv.Quote(e.Target) + "; want version, create_revision, mod_revision or value"
+}
+
+// UnknownCompareResultError is returned when a transaction or move-prefix
+// guard names a compare result that is not equal, greater, less or
+// not_equal. It is refused rather than read as an equality compare.
+type UnknownCompareResultError struct {
+	Result string
+}
+
+// Error returns a human-readable description.
+func (e *UnknownCompareResultError) Error() string {
+	return "rest: unknown compare result " + strconv.Quote(e.Result) + "; want equal, greater, less or not_equal"
+}
+
 // LeaderForwardError is returned when proxying a write request to the
 // leader's REST server fails. The underlying error describes the network
 // or protocol failure.
@@ -220,6 +245,25 @@ func (e *InvalidWebTransportHandlerError) Error() string {
 		return "rest: WebTransport path " + strconv.Quote(e.Path) + " is a public path exempt from authentication"
 	}
 	return "rest: WebTransport path " + strconv.Quote(e.Path) + " is not an absolute path"
+}
+
+// HTTP3DisabledError is returned by Start when WithHTTP3(false) is combined
+// with something only the HTTP/3 listener serves: a WebTransport handler
+// (WebTransport runs over HTTP/3) or a pre-bound HTTP/3 socket
+// (WithPacketConn).
+type HTTP3DisabledError struct {
+	// WebTransportPath is the path of the WebTransport handler, when that
+	// is what needed HTTP/3.
+	WebTransportPath string
+	// PacketConn is set when a pre-bound HTTP/3 socket was supplied.
+	PacketConn bool
+}
+
+func (e *HTTP3DisabledError) Error() string {
+	if e.PacketConn {
+		return "rest: an HTTP/3 socket was supplied but HTTP/3 is disabled"
+	}
+	return "rest: WebTransport on path " + strconv.Quote(e.WebTransportPath) + " needs HTTP/3, which is disabled"
 }
 
 // WebTransportUnauthenticatedError refuses a WebTransport CONNECT that reached
