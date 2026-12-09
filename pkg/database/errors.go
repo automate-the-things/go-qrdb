@@ -1186,21 +1186,88 @@ func (e *DataDirOutsideTenantRootError) Error() string {
 		" is outside the tenant's data root " + strconv.Quote(e.TenantRoot)
 }
 
+// BackendIsolationReason names why a tenant's isolation refuses a backend
+// (OD-7). It is an enum, never free text: clients branch on it.
+type BackendIsolationReason string
+
+const (
+	// BackendIsolationKeyNamesVisible: the backend's key names are file
+	// names, visible to anyone who can list the directory, outside the
+	// tenant's encryption (OD-7's first reason; the file backend).
+	BackendIsolationKeyNamesVisible BackendIsolationReason = "KEY_NAMES_VISIBLE"
+	// BackendIsolationKeyNamesVisibleDataOutsideRoot: the backend's key
+	// names are object names, visible to anyone who can list the bucket,
+	// and the object-store provider places the data outside the tenant's
+	// data root (both of OD-7's reasons; the objstore backend).
+	BackendIsolationKeyNamesVisibleDataOutsideRoot BackendIsolationReason = "KEY_NAMES_VISIBLE_DATA_OUTSIDE_ROOT"
+	// BackendIsolationNotSealedUnderTenantKey: the backend's store is sealed
+	// under the node's key, not the tenant's (an objstore database for a
+	// barrier-isolated tenant, plan #1862 Q4 a).
+	BackendIsolationNotSealedUnderTenantKey BackendIsolationReason = "NOT_SEALED_UNDER_TENANT_KEY"
+)
+
+// backendIsolationReasonText is the message clause of each reason.
+var backendIsolationReasonText = map[BackendIsolationReason]string{
+	BackendIsolationKeyNamesVisible:                "exposes key names outside the encryption",
+	BackendIsolationKeyNamesVisibleDataOutsideRoot: "exposes key names outside the encryption and places data outside the data root",
+	BackendIsolationNotSealedUnderTenantKey:        "is sealed under the node's key, not the key",
+}
+
+// ReasonBackendIsolationConflict is the structured-refusal reason every
+// transport carries for a *BackendIsolationConflictError; its metadata is
+// the error's fields (Metadata).
+const ReasonBackendIsolationConflict = "BACKEND_ISOLATION_CONFLICT"
+
+// Structured-refusal metadata keys of a *BackendIsolationConflictError.
+const (
+	backendIsolationMetadataName      = "name"
+	backendIsolationMetadataBackend   = "backend"
+	backendIsolationMetadataIsolation = "isolation"
+	backendIsolationMetadataReason    = "reason"
+)
+
 // BackendIsolationConflictError is returned by ResolveBinding for a file or
 // objstore store -- as the database's backend or as its raft group's state
 // storage -- under a volume- or raft-isolated tenant (OD-7, ruled B). Those
 // stores expose key names as file or object names, outside the tenant's
-// encryption.
+// encryption, and an object-store provider also places the data outside the
+// tenant's data root. Reason names which of these applies.
 type BackendIsolationConflictError struct {
 	Name      string
 	Backend   BackendType
 	Isolation string
+	Reason    BackendIsolationReason
 }
 
-// Error returns a human-readable description of the refused backend.
+// Error returns a human-readable description of the refused backend and the
+// reason it is refused.
 func (e *BackendIsolationConflictError) Error() string {
+	clause, ok := backendIsolationReasonText[e.Reason]
+	if !ok {
+		clause = "conflicts with the isolation"
+	}
 	return "database: backend " + strconv.Quote(string(e.Backend)) + " of database " + strconv.Quote(e.Name) +
-		" exposes key names outside the encryption of a " + strconv.Quote(e.Isolation) + "-isolated tenant"
+		" " + clause + " of a " + strconv.Quote(e.Isolation) + "-isolated tenant"
+}
+
+// Metadata encodes e as structured-refusal metadata.
+func (e *BackendIsolationConflictError) Metadata() map[string]string {
+	return map[string]string{
+		backendIsolationMetadataName:      e.Name,
+		backendIsolationMetadataBackend:   string(e.Backend),
+		backendIsolationMetadataIsolation: e.Isolation,
+		backendIsolationMetadataReason:    string(e.Reason),
+	}
+}
+
+// BackendIsolationConflictFromMetadata rebuilds the error Metadata encoded.
+func BackendIsolationConflictFromMetadata(md map[string]string) *BackendIsolationConflictError {
+	return &BackendIsolationConflictError{
+		Name:      md[backendIsolationMetadataName],
+		Backend:   BackendType(md[backendIsolationMetadataBackend]),
+		Isolation: md[backendIsolationMetadataIsolation],
+		Reason:    BackendIsolationReason(md[backendIsolationMetadataReason]),
+	}
 }
 
 // BindingRootUnresolvedError is returned by ResolveBinding when the directory
