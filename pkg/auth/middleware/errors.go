@@ -53,9 +53,12 @@ func (e *UserDisabledError) Error() string {
 }
 
 // TenantNotActiveError is returned when an authenticated principal's tenant is
-// not active: a system administrator suspended or disabled it, or its record
-// carries no known status. The credentials are valid; the tenant is out of
-// service until a system administrator reactivates it.
+// not active: a system administrator suspended or disabled it, it is still
+// provisioning (its create committed but its first Admin is not bound yet;
+// Status "provisioning"), or its record carries no known status. The
+// credentials are valid; the tenant is out of service until a system
+// administrator reactivates it, or, for a provisioning tenant, until its
+// create activates it.
 type TenantNotActiveError struct {
 	TenantID string
 

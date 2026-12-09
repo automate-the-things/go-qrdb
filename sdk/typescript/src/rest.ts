@@ -97,6 +97,15 @@ import type {
     TransactionClient,
     UserClient,
     VectorClient,
+    RAGClient,
+    RAGIngestRequest,
+    RAGIngestResponse,
+    RAGQueryRequest,
+    RAGQueryResponse,
+    RAGListDocumentsRequest,
+    RAGListDocumentsResponse,
+    RAGDeleteDocumentRequest,
+    RAGDeleteDocumentResponse,
     VolumePoolClient,
     ABACPolicyClient,
     VolumePoolMove,
@@ -205,6 +214,7 @@ import type {
     ListNamespacesRequest,
     ListNamespacesResponse,
     ListPermissionsResponse,
+    PermissionInfo,
     ListRolesRequest,
     ListRolesResponse,
     ListUsersRequest,
@@ -336,6 +346,10 @@ import {
     ConfigError,
     DesktopOnlyError,
     KeyNotFoundError,
+    NamespaceNotFoundError,
+    NotImplementedError,
+    RAGIngestError,
+    DocumentTooLargeError,
     NotConnectedError,
     ShamirSplitMismatchError,
     ShamirSplitMissingError,
@@ -2052,6 +2066,82 @@ export class RestClient implements Client {
         };
     }
 
+    get rag(): RAGClient | null {
+        // The status mapping is docs/rag/api.md "Status and error mapping".
+        // A 501 is a server built without a RAG service; a 404 on list is an
+        // unregistered route, since list never answers 404 otherwise.
+        const reason = (err: TransportError): string => err.cause?.message ?? err.message;
+        return {
+            ingestDocument: async (req: RAGIngestRequest): Promise<RAGIngestResponse> => {
+                this.ensureConnected();
+                try {
+                    return await this.fetchJSON<RAGIngestResponse>('/v1/rag/ingest',
+                        { method: 'POST', ...jsonBody(req) },
+                    );
+                } catch (err: unknown) {
+                    if (err instanceof TransportError) {
+                        switch (err.statusCode) {
+                            case 400:
+                            case 404:
+                                throw new RAGIngestError(req.documentId, reason(err));
+                            case 413:
+                                throw new DocumentTooLargeError(req.documentId, reason(err));
+                            case 501:
+                                throw new NotImplementedError('rag.ingestDocument');
+                        }
+                    }
+                    throw err;
+                }
+            },
+            query: async (req: RAGQueryRequest): Promise<RAGQueryResponse> => {
+                this.ensureConnected();
+                try {
+                    const resp = await this.fetchJSON<{ results?: RAGQueryResponse['results'] | null }>(
+                        '/v1/rag/query', { method: 'POST', ...jsonBody(req) },
+                    );
+                    return { results: resp.results ?? [] };
+                } catch (err: unknown) {
+                    if (err instanceof TransportError) {
+                        if (err.statusCode === 404) {
+                            throw new NamespaceNotFoundError(req.namespace);
+                        }
+                        if (err.statusCode === 501) {
+                            throw new NotImplementedError('rag.query');
+                        }
+                    }
+                    throw err;
+                }
+            },
+            listDocuments: async (req: RAGListDocumentsRequest): Promise<RAGListDocumentsResponse> => {
+                this.ensureConnected();
+                try {
+                    const resp = await this.fetchJSON<{
+                        documents?: RAGListDocumentsResponse['documents'] | null;
+                        total?: number;
+                    }>(`/v1/rag/documents${buildQuery({
+                        namespace: req.namespace,
+                        limit: req.limit,
+                        offset: req.offset,
+                    })}`);
+                    return { documents: resp.documents ?? [], total: resp.total ?? 0 };
+                } catch (err: unknown) {
+                    if (err instanceof TransportError && (err.statusCode === 404 || err.statusCode === 501)) {
+                        throw new NotImplementedError('rag.listDocuments');
+                    }
+                    throw err;
+                }
+            },
+            deleteDocument: async (_req: RAGDeleteDocumentRequest): Promise<RAGDeleteDocumentResponse> => {
+                // The REST delete wire form is an open owner question on row
+                // rag (docs/plans/1885.md, Owner question 2): the normative
+                // doc sends a JSON body, the handler reads the query. No
+                // request is sent until the answer fixes the form.
+                this.ensureConnected();
+                throw new NotImplementedError('rag.deleteDocument');
+            },
+        };
+    }
+
     // -----------------------------------------------------------------------
     // Users
     // -----------------------------------------------------------------------
@@ -2392,6 +2482,13 @@ export class RestClient implements Client {
                 return this.fetchJSON<ListPermissionsResponse>('/permissions',
                 );
             },
+            listOwnPermissions: async (): Promise<PermissionInfo[]> => {
+                this.ensureConnected();
+                const resp = await this.fetchJSON<{ permissions?: PermissionInfo[] | null }>(
+                    '/permissions/own',
+                );
+                return resp.permissions ?? [];
+            },
         };
     }
 
@@ -2536,14 +2633,13 @@ export class RestClient implements Client {
             },
             unseal: async (name: string, secret: string): Promise<void> => {
                 this.ensureConnected();
-                // The passphrase goes only over https and never follows a
+                // The server takes `secret` as a JSON string, the passphrase as
+                // typed (not base64, unlike /v1/barrier/unseal); 204 No Content.
+                // A passphrase goes only over https and never follows a
                 // redirect, as the node and tenant unseal.
                 await this.fetchSecretVoid(`/v1/databases/${encodeURIComponent(name)}/unseal`,
-                    {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ secret }),
-                    },
+                    { method: 'POST', ...jsonBody({ secret }) },
+                    secret !== '',
                 );
             },
             updateSQL: async (name: string, sql?: DatabaseSQLConfig): Promise<DatabaseInfo> => {
