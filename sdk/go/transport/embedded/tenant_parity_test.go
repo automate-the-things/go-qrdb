@@ -49,8 +49,8 @@ func fillNonZeroDTO(rv reflect.Value) {
 // quotas: a fully populated DTO must survive the DTO -> domain -> DTO round trip
 // through the embedded transport with every field intact. A quota field added
 // to the DTO but not wired into both conversion directions surfaces here as a
-// dropped (zero) value — the exact drift that let MaxDedicatedWALGroups reach
-// only the gRPC and QUIC transports.
+// dropped (zero) value — the drift that once let a quota field reach only the
+// gRPC and QUIC transports.
 func TestEmbeddedTenantQuotas_RoundTripParity(t *testing.T) {
 	var in transport.TenantQuotas
 	fillNonZeroDTO(reflect.ValueOf(&in).Elem())

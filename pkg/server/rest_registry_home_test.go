@@ -25,7 +25,6 @@ func newHomeGroupRegistry(t *testing.T) (*restServiceRegistry, *RaftBackendFacto
 
 	root, _ := registerVolumeTenant(t, reg, "hg")
 	src.add("hg", database.TenantHomeName, 2410, root)
-	src.setDedicated("hg", database.TenantHomeName)
 	src.add("hg", "orders", 2411, root)
 
 	r := newRESTRegistry(newFilledRegistry(), reg, "system",

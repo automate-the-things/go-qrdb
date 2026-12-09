@@ -168,7 +168,7 @@ async function openTenantsView(page: Page): Promise<void> {
   );
 }
 
-/** Creates the prefix-isolation tenant with its first admin's CSR. */
+/** Creates the barrier-isolation tenant with its first admin's CSR. */
 async function createTenant(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Create Tenant" }).click();
   await expect(

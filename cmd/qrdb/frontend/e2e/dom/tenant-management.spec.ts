@@ -9,10 +9,9 @@
  * system-tenant admin context, which is what the DOM harness drives) and
  * exercises the real Svelte tenant-management surfaces end to end:
  *
- *   1. Tenants admin view → create a `prefix`-isolation tenant. (prefix is the
- *      only mode that provisions on this single-node, no-seal harness; volume /
- *      raft need pooled/dedicated backends and barrier needs the seal
- *      subsystem — see tenant-crud-real.spec.ts where those fail closed.)
+ *   1. Tenants admin view → create a `barrier`-isolation tenant, the
+ *      default: every tenant has its own isolated store under its own barrier
+ *      (the daemon runs the seal subsystem with the "none" strategy).
  *   2. Tenant detail → set the new quota fields (maxStorageBytes,
  *      maxDatabaseSizeBytes, maxReplicasPerGroup, maxTotalReplicas) plus a few
  *      existing ones, save, and assert the UI reflects the persisted values.
@@ -168,14 +167,14 @@ test("tenant create + quotas + entitlements round-trip (UI ↔ live daemon)", as
 
   await openTenantsView(page);
 
-  // --- 1. Create a prefix-isolation tenant -------------------------------
+  // --- 1. Create a barrier-isolation tenant ------------------------------
   await page.getByRole("button", { name: "Create Tenant" }).click();
   await expect(page.getByRole("heading", { name: "Create Tenant" })).toBeVisible();
 
   await page.locator("#tenant-id").fill(TENANT_ID);
   await page.locator("#tenant-name").fill(TENANT_NAME);
-  // prefix is the default isolation; assert it explicitly to be deterministic.
-  await expect(page.getByTestId("create-tenant-isolation-select")).toHaveValue("prefix");
+  // barrier is the default isolation; assert it explicitly to be deterministic.
+  await expect(page.getByTestId("create-tenant-isolation-select")).toHaveValue("barrier");
 
   // A tenant is created with its first admin's login credential, or not at
   // all: the admin's CSR (its key never leaves this test's temp dir).
@@ -226,7 +225,7 @@ test("tenant create + quotas + entitlements round-trip (UI ↔ live daemon)", as
   await page.getByTestId("entitlement-allow-dedicated-raft").check();
   await page.getByTestId("entitlement-allow-volume-storage").check();
   await page.getByTestId("entitlement-allow-dedicated-wal").check();
-  await page.getByTestId("allowed-mode-prefix").check();
+  await page.getByTestId("allowed-mode-raft").check();
   await page.getByTestId("allowed-mode-volume").check();
 
   await page.getByTestId("save-entitlements-btn").click();
@@ -242,7 +241,7 @@ test("tenant create + quotas + entitlements round-trip (UI ↔ live daemon)", as
   // We assert the UI toggle remains visible and was not reset by the response
   // repopulation (UI renders from SDK types which include the field).
   await expect(page.getByTestId("entitlement-allow-dedicated-wal")).toBeVisible();
-  await expect(page.getByTestId("allowed-mode-prefix")).toBeChecked();
+  await expect(page.getByTestId("allowed-mode-raft")).toBeChecked();
   await expect(page.getByTestId("allowed-mode-volume")).toBeChecked();
 
   // --- 4. Verify persistence directly against the live daemon ------------
@@ -254,7 +253,7 @@ test("tenant create + quotas + entitlements round-trip (UI ↔ live daemon)", as
 
   expect(body.id).toBe(TENANT_ID);
   expect(body.name).toBe(TENANT_NAME);
-  expect(body.isolation_type).toBe("prefix");
+  expect(body.isolation_type).toBe("barrier");
 
   expect(body.quotas).toBeTruthy();
   expect(body.quotas.max_databases).toBe(QUOTAS.maxDatabases);
@@ -267,7 +266,7 @@ test("tenant create + quotas + entitlements round-trip (UI ↔ live daemon)", as
   expect(body.entitlements).toBeTruthy();
   expect(body.entitlements.allow_dedicated_raft).toBe(true);
   expect(body.entitlements.allow_volume_storage).toBe(true);
-  expect(body.entitlements.allowed_isolation_modes).toContain("prefix");
+  expect(body.entitlements.allowed_isolation_modes).toContain("raft");
   expect(body.entitlements.allowed_isolation_modes).toContain("volume");
   // allow_dedicated_wal is persisted end-to-end: the UI toggle (checked above)
   // → PATCH /entitlements → GET round-trip returns true, proving the backend
