@@ -137,6 +137,10 @@ func dialWTRawPeer(t *testing.T, srv *Server, pool *x509.CertPool, opts wtRawPee
 	if err != nil {
 		t.Fatalf("ReadResponse: %v", err)
 	}
+	// The body reads the CONNECT stream, which the peer keeps reading
+	// capsules from, and closing it stops that stream's read side: close it
+	// only when the test ends.
+	t.Cleanup(func() { _ = rsp.Body.Close() })
 	if rsp.StatusCode != http.StatusOK {
 		t.Fatalf("CONNECT status %d, want 200", rsp.StatusCode)
 	}
