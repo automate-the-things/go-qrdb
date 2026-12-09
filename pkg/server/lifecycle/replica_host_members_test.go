@@ -73,3 +73,55 @@ func TestReplicaHost_UnknownShardLeaderAndMembers(t *testing.T) {
 		t.Fatalf("ShardMembers(unknown) = %v, nil; want an error", members)
 	}
 }
+
+// TestReplicaHost_VotersAndRemovedReplicas: the voters are the shard's voting
+// members only, and a replica removed from the shard is listed as removed
+// and no longer as a member.
+func TestReplicaHost_VotersAndRemovedReplicas(t *testing.T) {
+	c, adder := newAdderCluster(t)
+	ctx, cancel := context.WithTimeout(context.Background(), raftharness.Bound)
+	defer cancel()
+	if err := adder.AddObserver(ctx, dedicatedAdderShard, 2, c.Addrs[1]); err != nil {
+		t.Fatalf("AddObserver: %v", err)
+	}
+	voters, err := adder.ShardVoters(ctx, dedicatedAdderShard)
+	if err != nil {
+		t.Fatalf("ShardVoters: %v", err)
+	}
+	if _, ok := voters[1]; !ok {
+		t.Fatalf("ShardVoters = %v; want the leading voter 1", voters)
+	}
+	if _, ok := voters[2]; ok {
+		t.Fatalf("ShardVoters = %v; the observer 2 does not vote", voters)
+	}
+	removed, err := adder.RemovedReplicas(ctx, dedicatedAdderShard)
+	if err != nil {
+		t.Fatalf("RemovedReplicas: %v", err)
+	}
+	if len(removed) != 0 {
+		t.Fatalf("RemovedReplicas before a removal = %v; want none", removed)
+	}
+	if err := adder.RemoveFollowerNode(ctx, dedicatedAdderShard, 2); err != nil {
+		t.Fatalf("RemoveFollowerNode(2): %v", err)
+	}
+	removed, err = adder.RemovedReplicas(ctx, dedicatedAdderShard)
+	if err != nil {
+		t.Fatalf("RemovedReplicas: %v", err)
+	}
+	if _, ok := removed[2]; !ok {
+		t.Fatalf("RemovedReplicas after removing 2 = %v; want 2 listed", removed)
+	}
+	members, err := adder.ShardMembers(ctx, dedicatedAdderShard)
+	if err != nil {
+		t.Fatalf("ShardMembers: %v", err)
+	}
+	if _, ok := members[2]; ok {
+		t.Fatalf("ShardMembers after removing 2 = %v; want 2 gone", members)
+	}
+	if v, err := adder.ShardVoters(ctx, unknownAdderShard); err == nil {
+		t.Fatalf("ShardVoters(unknown) = %v, nil; want an error", v)
+	}
+	if r, err := adder.RemovedReplicas(ctx, unknownAdderShard); err == nil {
+		t.Fatalf("RemovedReplicas(unknown) = %v, nil; want an error", r)
+	}
+}
