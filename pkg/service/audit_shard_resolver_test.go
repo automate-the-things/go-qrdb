@@ -81,7 +81,7 @@ func TestSystemShardAuditResolver_RoutesUnregisteredTenantToTheSystemShard(t *te
 func TestSystemShardAuditResolver_RoutesPrefixTenantsToTheSystemShard(t *testing.T) {
 	host := &mockHost{}
 	lookup := &fakeIsolationLookup{tenants: map[string]*tenant.TenantInfo{
-		"acme": {ID: "acme", IsolationType: tenant.IsolationPrefix},
+		"acme": {ID: "acme", IsolationType: tenant.IsolationBarrier},
 	}}
 	r := NewSystemShardLogResolver(host, 1, lookup, &fakeLogGroups{})
 	gotHost, shardID, err := r.ResolveAuditShard(context.Background(), "acme")
@@ -163,7 +163,7 @@ func (g *fakeLogGroups) TenantHomeGroup(_ context.Context, tenantID string) (Hos
 // does with none.
 func TestSystemShardAuditResolver_RoutesNonBarrierTenantsAsWithoutGroups(t *testing.T) {
 	lookup := &fakeIsolationLookup{tenants: map[string]*tenant.TenantInfo{
-		"acme":  {ID: "acme", IsolationType: tenant.IsolationPrefix},
+		"acme":  {ID: "acme", IsolationType: tenant.IsolationBarrier},
 		"vault": {ID: "vault", IsolationType: tenant.IsolationVolume},
 	}}
 	r := NewSystemShardLogResolver(&mockHost{}, 1, lookup, &fakeLogGroups{})

@@ -127,7 +127,7 @@ func testTenantDeletedOverProtocol(t *testing.T, node *multiProtoNode, proto mul
 	}
 
 	// A deleted id can never be recreated.
-	if out, err := runCLIProto(t, node, proto, "tenant", "create", "--id", id1, "--name", "Reused", "--isolation-type", "prefix"); err == nil {
+	if out, err := runCLIProto(t, node, proto, "tenant", "create", "--id", id1, "--name", "Reused", "--isolation-type", "barrier"); err == nil {
 		t.Fatalf("[%s] tenant create with a retired id should fail, got success: %s", proto.name, out)
 	}
 
@@ -137,10 +137,10 @@ func testTenantDeletedOverProtocol(t *testing.T, node *multiProtoNode, proto mul
 	if !ok1 || !ok2 {
 		t.Fatalf("[%s] tenant list-deleted does not contain both retired ids %s/%s: %+v", proto.name, id1, id2, deleted.Tenants)
 	}
-	if got1.Name != "Deleted Tenant One" || got1.IsolationType != "prefix" {
+	if got1.Name != "Deleted Tenant One" || got1.IsolationType != "barrier" {
 		t.Fatalf("[%s] list-deleted entry for %s = %+v, want name=%q isolation=prefix", proto.name, id1, got1, "Deleted Tenant One")
 	}
-	if got2.Name != "Deleted Tenant Two" || got2.IsolationType != "prefix" {
+	if got2.Name != "Deleted Tenant Two" || got2.IsolationType != "barrier" {
 		t.Fatalf("[%s] list-deleted entry for %s = %+v, want name=%q isolation=prefix", proto.name, id2, got2, "Deleted Tenant Two")
 	}
 	if got1.DeletedAt.IsZero() || got2.DeletedAt.IsZero() {

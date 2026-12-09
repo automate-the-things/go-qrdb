@@ -45,7 +45,7 @@ func TestKVTenantService_CreateTenant_StoresUnderSysPrefix(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	_, err = svc.CreateTenant(ctx, "acme", "Acme Corp", IsolationPrefix, testFirstAdmin())
+	_, err = svc.CreateTenant(ctx, "acme", "Acme Corp", IsolationBarrier, testFirstAdmin())
 	if err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}

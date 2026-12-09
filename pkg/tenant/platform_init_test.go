@@ -99,7 +99,7 @@ func TestCreateTenant_NoPlatformClaim(t *testing.T) {
 		noSigner   bool
 	}{
 		"owner custody": {isolation: IsolationRaft},
-		"not isolated":  {isolation: IsolationPrefix, autoUnseal: true},
+		"not isolated":  {isolation: IsolationBarrier, autoUnseal: true},
 		// A standalone node composes no platform signer and serves each
 		// barrier on itself alone: a tenant it can host has no other node to
 		// initialize from a statement.

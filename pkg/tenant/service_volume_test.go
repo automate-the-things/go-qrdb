@@ -31,7 +31,7 @@ import (
 // storage, entitled to the fixture's "default" pool (sealtest.PooledRegistry).
 func volumeEntitlements() *quota.Entitlements {
 	return &quota.Entitlements{
-		AllowedIsolationModes: []string{quota.IsolationModePrefix, quota.IsolationModeVolume},
+		AllowedIsolationModes: []string{quota.IsolationModeBarrier, quota.IsolationModeVolume},
 		AllowVolumeStorage:    true,
 		AllowedVolumePools:    []string{"default"},
 	}
@@ -102,7 +102,7 @@ func TestCreateTenant_Volume_SystemManaged_AutoUnsealed(t *testing.T) {
 	// Grant the system-managed-barrier entitlement on top of volume.
 	svc2, err := NewTenantService(seal.NewMemoryBackend(), reg, testLogger(),
 		WithDefaultEntitlements(&quota.Entitlements{
-			AllowedIsolationModes:     []string{quota.IsolationModePrefix, quota.IsolationModeVolume},
+			AllowedIsolationModes:     []string{quota.IsolationModeBarrier, quota.IsolationModeVolume},
 			AllowVolumeStorage:        true,
 			AllowSystemManagedBarrier: true,
 			AllowedVolumePools:        []string{"default"},
@@ -225,7 +225,7 @@ func TestUpdateQuotas_Prefix_NeverTouchesTheCatalog(t *testing.T) {
 	svc, reg := newVolumeService(t)
 	ctx := context.Background()
 
-	if _, err := svc.CreateTenant(ctx, "acme-prefix", "Acme Prefix", IsolationPrefix, testFirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme-prefix", "Acme Prefix", IsolationBarrier, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if _, err := svc.UpdateQuotas(ctx, "acme-prefix", &quota.Quotas{MaxStorageBytes: 999}); err != nil {

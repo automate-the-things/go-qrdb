@@ -122,7 +122,7 @@ func TestDeleteTenant_FailedTombstoneLeavesTheDEKAbleToDecrypt(t *testing.T) {
 	backend := &failingBackend{inner: seal.NewMemoryBackend()}
 	svc, reg := newTestServiceWithStore(t, backend)
 
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationBarrier, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	crypto := newTenantCrypto(t, ctx, svc, reg, "acme")
@@ -159,7 +159,7 @@ func TestDeleteTenant_HappyPathStillFullyRetires(t *testing.T) {
 	reclaim := &recordingReclaimer{}
 	svc.SetKeyspaceReclaimer(reclaim)
 
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationBarrier, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	crypto := newTenantCrypto(t, ctx, svc, reg, "acme")
@@ -178,7 +178,7 @@ func TestDeleteTenant_HappyPathStillFullyRetires(t *testing.T) {
 		t.Error("a successful delete must retire the id")
 	}
 	var deleted *TenantDeletedError
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme Two", IsolationPrefix, testFirstAdmin()); !errors.As(err, &deleted) {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme Two", IsolationBarrier, testFirstAdmin()); !errors.As(err, &deleted) {
 		t.Errorf("the retired id must be refused, got %v", err)
 	}
 	if len(reclaim.calls) != 1 {
@@ -199,7 +199,7 @@ func TestDeleteTenant_ResumeAfterAMidTeardownFailureCompletes(t *testing.T) {
 	reclaim := &recordingReclaimer{err: errStoreFault}
 	svc.SetKeyspaceReclaimer(reclaim)
 
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationBarrier, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	crypto := newTenantCrypto(t, ctx, svc, reg, "acme")
@@ -241,7 +241,7 @@ func TestDeleteTenant_ErrorsSayWhatIsAlreadyIrreversible(t *testing.T) {
 	t.Run("before the fence the message claims nothing", func(t *testing.T) {
 		backend := &failingBackend{inner: seal.NewMemoryBackend()}
 		svc, _ := newTestServiceWithStore(t, backend)
-		if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
+		if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationBarrier, testFirstAdmin()); err != nil {
 			t.Fatalf("CreateTenant: %v", err)
 		}
 		backend.failPut = true
@@ -262,7 +262,7 @@ func TestDeleteTenant_ErrorsSayWhatIsAlreadyIrreversible(t *testing.T) {
 	t.Run("past the fence the message names the retirement and the remedy", func(t *testing.T) {
 		svc, _ := newTestService(t)
 		svc.SetKeyspaceReclaimer(&recordingReclaimer{err: errStoreFault})
-		if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
+		if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationBarrier, testFirstAdmin()); err != nil {
 			t.Fatalf("CreateTenant: %v", err)
 		}
 

@@ -160,7 +160,7 @@ func bootCompactionCellWith(t *testing.T, tk transportKind, configure func(*qrdb
 
 	ctx := boundedCtx(t)
 	for _, id := range compactionTenants {
-		if _, err := n.Services().Tenant.CreateTenant(ctx, id, "Tenant "+id, tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
+		if _, err := n.Services().Tenant.CreateTenant(ctx, id, "Tenant "+id, tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
 			t.Fatalf("CreateTenant(%s): %v", id, err)
 		}
 	}

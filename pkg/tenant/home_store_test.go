@@ -230,7 +230,7 @@ func TestHomeLocator_InHomeFollowsTheRouting(t *testing.T) {
 	putTenant(t, f.svc, "vault", IsolationRaft, TenantIsolationPolicyStrict)
 	putTenant(t, f.svc, "loose", IsolationBarrier, TenantIsolationPolicyInherit)
 	putTenant(t, f.svc, "vol", IsolationVolume, TenantIsolationPolicyInherit)
-	putTenant(t, f.svc, "prefixed", IsolationPrefix, TenantIsolationPolicyStrict)
+	putTenant(t, f.svc, "prefixed", IsolationBarrier, TenantIsolationPolicyStrict)
 
 	for _, tc := range []struct {
 		tenant string
@@ -286,7 +286,7 @@ func TestHomeRouter_EnsureHome_ProvisionsEveryIsolatedTenant(t *testing.T) {
 
 func TestHomeRouter_EnsureHome_NoOpForSharedTenant(t *testing.T) {
 	f := newHomeFixture(t)
-	putTenant(t, f.svc, "prefixed", IsolationPrefix, TenantIsolationPolicyInherit)
+	putTenant(t, f.svc, "prefixed", IsolationBarrier, TenantIsolationPolicyInherit)
 	src := newFakeHomeSource()
 	f.router.SetHomeStoreSource(src)
 

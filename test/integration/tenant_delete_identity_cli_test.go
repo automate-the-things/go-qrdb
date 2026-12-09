@@ -266,7 +266,7 @@ func TestTenantDelete_Embedded_RemovesUsersAndRoles(t *testing.T) {
 	client := n.Client()
 
 	const tenantID, tenantName = "tdi-embedded", "Identity Teardown Embedded"
-	if _, err := svc.Tenant.CreateTenant(sysCtx, tenantID, tenantName, tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
+	if _, err := svc.Tenant.CreateTenant(sysCtx, tenantID, tenantName, tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	tenantCtx := tenant.WithTenantID(context.Background(), tenantID)
@@ -362,7 +362,7 @@ func TestTenantDelete_Embedded_RemovesUsersAndRoles(t *testing.T) {
 	ownView(tenantCtx, tenantID, true, false)
 
 	again := tenantID + "-again"
-	if _, err := svc.Tenant.CreateTenant(sysCtx, again, tenantName, tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
+	if _, err := svc.Tenant.CreateTenant(sysCtx, again, tenantName, tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("re-CreateTenant: %v", err)
 	}
 	check(again, false)

@@ -259,7 +259,7 @@ func TestUpdateTenant_Success(t *testing.T) {
 	resp, err := tr.UpdateTenant(context.Background(), &transport.UpdateTenantRequest{
 		TenantID:      "acme",
 		Name:          "Acme Corp Updated",
-		IsolationType: transport.TenantIsolationPrefix,
+		IsolationType: transport.TenantIsolationBarrier,
 	})
 	if err != nil {
 		t.Fatalf("UpdateTenant: %v", err)

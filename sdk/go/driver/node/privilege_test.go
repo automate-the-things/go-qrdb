@@ -109,7 +109,7 @@ func newPrivilegeFixture(t *testing.T, database string) *privilegeFixture {
 		t.Fatal("connector started no node")
 	}
 	if _, err := n.Services().Tenant.CreateTenant(context.Background(),
-		privilegeTenant, "Privilege Test", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
+		privilegeTenant, "Privilege Test", tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 

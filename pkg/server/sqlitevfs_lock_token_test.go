@@ -109,7 +109,7 @@ func TestSQLiteAdmission_LockKeepsTokenFieldWhileGateInactive(t *testing.T) {
 		dbReg := NewDatabaseServiceRegistry(lockTestDB)
 		dbReg.Register(lockTestDB, svcs)
 		reg := NewRESTServiceRegistry(dbReg, nil, tenantid.System,
-			WithTenantServicer(&isolationTenantServicer{isolation: tenant.IsolationPrefix}))
+			WithTenantServicer(&isolationTenantServicer{isolation: tenant.IsolationBarrier}))
 		rr, ok := reg.(*restServiceRegistry)
 		if !ok {
 			t.Fatalf("registry is %T, want *restServiceRegistry", reg)

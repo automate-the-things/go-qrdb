@@ -307,7 +307,7 @@ func TestCredential_Embedded_TenantStores(t *testing.T) {
 	onboardCredentialTenant(t, n, acme, tenant.IsolationBarrier)
 	onboardCredentialTenant(t, n, globex, tenant.IsolationBarrier)
 	onboardCredentialTenant(t, n, initech, tenant.IsolationBarrier)
-	onboardCredentialTenant(t, n, shared, tenant.IsolationPrefix)
+	onboardCredentialTenant(t, n, shared, tenant.IsolationBarrier)
 	grants := make([]permission.Permission, 0, len(credentialGrants))
 	for _, g := range credentialGrants {
 		grants = append(grants, permission.Permission(g))
@@ -425,7 +425,7 @@ func onboardCredentialTenant(t *testing.T, n *qrdbnode.Node, tenantID string, is
 		ID:                tenantID,
 		Name:              tenantID,
 		IsolationType:     isolation,
-		BarrierAutoUnseal: isolation != tenant.IsolationPrefix,
+		BarrierAutoUnseal: isolation != tenant.IsolationBarrier,
 		AdminUsername:     "admin",
 		AdminCSRPEM:       csrPEM,
 	}); err != nil {

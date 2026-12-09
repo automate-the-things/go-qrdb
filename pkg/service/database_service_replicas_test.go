@@ -276,7 +276,7 @@ func TestCreateForTenant_Replicas_SystemTenantExempt(t *testing.T) {
 func TestCreateForTenant_Replicas_NonRaftIgnored(t *testing.T) {
 	// A prefix tenant: the isolation switch does not force the raft backend, so
 	// the database stays on its (memory) backend.
-	info := &tenant.TenantInfo{ID: "pf", IsolationType: tenant.IsolationPrefix}
+	info := &tenant.TenantInfo{ID: "pf", IsolationType: tenant.IsolationBarrier}
 	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: 1, MaxTotalReplicas: 1}}
 	svc := newReplicaDatabaseService(t, info, f)
 	ctx := tenant.WithTenantID(context.Background(), "pf")

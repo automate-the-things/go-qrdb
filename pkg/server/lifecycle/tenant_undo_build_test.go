@@ -33,7 +33,7 @@ func TestBuildServices_UndoneTenantIDIsReusableOnAStandaloneNode(t *testing.T) {
 
 	ctx := context.Background()
 	const id = "undone-tenant"
-	if _, err := node.Tenant.CreateTenant(ctx, id, "Undone Tenant", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
+	if _, err := node.Tenant.CreateTenant(ctx, id, "Undone Tenant", tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	undoer, ok := node.Tenant.(tenant.CreateUndoer)
@@ -43,7 +43,7 @@ func TestBuildServices_UndoneTenantIDIsReusableOnAStandaloneNode(t *testing.T) {
 	if err := undoer.UndoCreateTenant(ctx, id); err != nil {
 		t.Fatalf("UndoCreateTenant: %v", err)
 	}
-	if _, err := node.Tenant.CreateTenant(ctx, id, "Undone Tenant", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
+	if _, err := node.Tenant.CreateTenant(ctx, id, "Undone Tenant", tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant after the undo = %v, want the id reused", err)
 	}
 }
@@ -56,14 +56,14 @@ func TestBuildServices_DeletedTenantIDStaysRetiredOnAStandaloneNode(t *testing.T
 
 	ctx := context.Background()
 	const id = "deleted-tenant"
-	if _, err := node.Tenant.CreateTenant(ctx, id, "Deleted Tenant", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
+	if _, err := node.Tenant.CreateTenant(ctx, id, "Deleted Tenant", tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if err := node.Tenant.DeleteTenant(ctx, id); err != nil {
 		t.Fatalf("DeleteTenant: %v", err)
 	}
 	var deleted *tenant.TenantDeletedError
-	if _, err := node.Tenant.CreateTenant(ctx, id, "Deleted Tenant", tenant.IsolationPrefix, tenanttest.FirstAdmin()); !errors.As(err, &deleted) {
+	if _, err := node.Tenant.CreateTenant(ctx, id, "Deleted Tenant", tenant.IsolationBarrier, tenanttest.FirstAdmin()); !errors.As(err, &deleted) {
 		t.Fatalf("CreateTenant after a deletion = %v, want *tenant.TenantDeletedError", err)
 	}
 }

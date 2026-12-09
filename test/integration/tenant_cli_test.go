@@ -131,7 +131,7 @@ func testTenantLifecycleOverProtocol(t *testing.T, node *multiProtoNode, proto m
 	out, err := runCLIProto(t, node, proto, append([]string{"--output", "json", "tenant", "create",
 		"--id", tenantID,
 		"--name", "Lifecycle Tenant",
-		"--isolation-type", "prefix",
+		"--isolation-type", "barrier",
 	}, adminArgs...)...)
 	if err != nil {
 		t.Fatalf("[%s] tenant create: %v\noutput: %s", proto.name, err, out)
@@ -141,7 +141,7 @@ func testTenantLifecycleOverProtocol(t *testing.T, node *multiProtoNode, proto m
 		t.Fatalf("[%s] decode tenant create JSON: %v\noutput: %s", proto.name, jerr, out)
 	}
 	created := createResp.Tenant
-	if created.ID != tenantID || created.Name != "Lifecycle Tenant" || created.IsolationType != "prefix" {
+	if created.ID != tenantID || created.Name != "Lifecycle Tenant" || created.IsolationType != "barrier" {
 		t.Fatalf("[%s] tenant create result = %+v, want id=%s name=%q isolation=prefix", proto.name, created, tenantID, "Lifecycle Tenant")
 	}
 
@@ -177,7 +177,7 @@ func testTenantLifecycleOverProtocol(t *testing.T, node *multiProtoNode, proto m
 	// CreateTenant's barrier/volume-pool provisioning side effects) -------
 	out, err = runCLIProto(t, node, proto, "--output", "json", "tenant", "update", tenantID,
 		"--name", "Renamed Tenant",
-		"--isolation-type", "prefix",
+		"--isolation-type", "barrier",
 	)
 	if err != nil {
 		t.Fatalf("[%s] tenant update: %v\noutput: %s", proto.name, err, out)
@@ -186,7 +186,7 @@ func testTenantLifecycleOverProtocol(t *testing.T, node *multiProtoNode, proto m
 	if jerr := json.Unmarshal([]byte(out), &updated); jerr != nil {
 		t.Fatalf("[%s] decode tenant update JSON: %v\noutput: %s", proto.name, jerr, out)
 	}
-	if updated.Name != "Renamed Tenant" || updated.IsolationType != "prefix" {
+	if updated.Name != "Renamed Tenant" || updated.IsolationType != "barrier" {
 		t.Fatalf("[%s] tenant update = %+v, want name=%q isolation=prefix", proto.name, updated, "Renamed Tenant")
 	}
 
@@ -292,7 +292,7 @@ func testTenantIsolationTypeGatingOverProtocol(t *testing.T, node *multiProtoNod
 	prefixID := base + "-prefix"
 	prefixAdminArgs := adminCSRArgsForTenant(t, node, proto, prefixID+"-admin")
 	out, err := runCLIProto(t, node, proto, append([]string{"--output", "json", "tenant", "create",
-		"--id", prefixID, "--name", "Prefix Tenant", "--isolation-type", "prefix"}, prefixAdminArgs...)...)
+		"--id", prefixID, "--name", "Prefix Tenant", "--isolation-type", "barrier"}, prefixAdminArgs...)...)
 	if err != nil {
 		t.Fatalf("[%s] tenant create (prefix) should succeed on any node, got: %v\noutput: %s", proto.name, err, out)
 	}
@@ -736,7 +736,7 @@ func testTenantDescriptiveFieldsOverProtocol(t *testing.T, node *multiProtoNode,
 	tenantID := fmt.Sprintf("tdf-%s-%d", proto.name, time.Now().UnixNano())
 	adminArgs := adminCSRArgsForTenant(t, node, proto, tenantID+"-admin")
 	if out, err := runCLIProto(t, node, proto, append([]string{"--output", "json", "tenant", "create",
-		"--id", tenantID, "--name", "Descriptive Tenant", "--isolation-type", "prefix",
+		"--id", tenantID, "--name", "Descriptive Tenant", "--isolation-type", "barrier",
 	}, adminArgs...)...); err != nil {
 		t.Fatalf("[%s] tenant create: %v\noutput: %s", proto.name, err, out)
 	}

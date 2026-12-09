@@ -139,7 +139,7 @@ func createTrustAnchorTenantAdmin(t *testing.T, node *multiProtoNode, proto mult
 	}
 	outDir := t.TempDir()
 	if out, err := runCLIProto(t, node, proto, "tenant", "create",
-		"--id", tenantID, "--name", tenantID, "--isolation-type", "prefix",
+		"--id", tenantID, "--name", tenantID, "--isolation-type", "barrier",
 		"--admin-username", adminUsername,
 		"--admin-csr", filepath.Join(csrDir, "csr.pem"),
 		"--out", outDir,
@@ -326,7 +326,7 @@ func TestTrustAnchors_CLI_BYOCAdmitsThenRefused_PerProtocol(t *testing.T) {
 			leaf := foreignCA.issue(t, t.TempDir(), qrdbdharness.WithSubject("biz-admin", tenantID))
 
 			if out, err := runCLIProto(t, node, proto, "tenant", "create",
-				"--id", tenantID, "--name", tenantID, "--isolation-type", "prefix",
+				"--id", tenantID, "--name", tenantID, "--isolation-type", "barrier",
 				"--admin-username", "biz-admin",
 				"--admin-cert", leaf.CertPath,
 				"--trust-anchors", foreignCA.CertPath,

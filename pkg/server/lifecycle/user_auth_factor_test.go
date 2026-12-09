@@ -59,10 +59,10 @@ func TestBuildServices_UserAuthFactorIsTenantRouted(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	if _, err := node.Tenant.CreateTenant(ctx, "acme", "acme", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
+	if _, err := node.Tenant.CreateTenant(ctx, "acme", "acme", tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant(acme): %v", err)
 	}
-	if _, err := node.Tenant.CreateTenant(ctx, "globex", "globex", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
+	if _, err := node.Tenant.CreateTenant(ctx, "globex", "globex", tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant(globex): %v", err)
 	}
 

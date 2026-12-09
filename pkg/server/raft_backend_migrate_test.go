@@ -103,7 +103,7 @@ func newRaftMigrateStack(t *testing.T) *raftMigrateStack {
 
 	tenants, err := tenant.NewTenantService(seal.NewMemoryBackend(), reg, volTestLogger(),
 		tenant.WithDefaultEntitlements(&quota.Entitlements{
-			AllowedIsolationModes: []string{quota.IsolationModePrefix, quota.IsolationModeRaft},
+			AllowedIsolationModes: []string{quota.IsolationModeBarrier, quota.IsolationModeRaft},
 			AllowDedicatedRaft:    true,
 			AllowedVolumePools:    []string{"default"},
 		}),
