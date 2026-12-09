@@ -918,6 +918,9 @@ type nodeSealSubsystem struct {
 	// order, recording whether it opened; used to build this node's
 	// volume.NodeReport and to close every opened volume on shutdown.
 	volumePoolRows []openedVolumePool
+	// nodePoolBuiltIn is true when storage.volume_pools names no pool and
+	// this node serves the built-in pool lifecycle.NodePoolName instead.
+	nodePoolBuiltIn bool
 	// perTenantReg backs barrier-mode (IsolationBarrier) tenants and the
 	// generic pooled-tenant primitives. It is closed during node shutdown
 	// before the opened volumes are closed, mirroring the daemon's shutdown
@@ -939,6 +942,7 @@ func (n *Node) adoptSealSubsystem(sub *nodeSealSubsystem) {
 	n.volumeRegistry = sub.volumeRegistry
 	n.openVolumes = sub.openVolumes
 	n.volumePoolRows = sub.volumePoolRows
+	n.nodePoolBuiltIn = sub.nodePoolBuiltIn
 	n.perTenantReg = sub.perTenantReg
 	if sub.pinBackend != nil {
 		n.sealPINBackend = sub.pinBackend
@@ -1326,7 +1330,12 @@ type Node struct {
 	standaloneTenantInfra *server.TenantInfra
 	openVolumes           *volume.OpenVolumes
 	volumePoolRows        []openedVolumePool
-	perTenantReg          pebbleStorage.PerTenantRegistry
+	// nodePoolBuiltIn: see nodeSealSubsystem.nodePoolBuiltIn.
+	nodePoolBuiltIn bool
+	// stopNodePoolRecord stops startNodePoolRecord's goroutine; nil when
+	// none was started.
+	stopNodePoolRecord func()
+	perTenantReg       pebbleStorage.PerTenantRegistry
 	// volumeReporter publishes this node's volume-pool health on a lease
 	// once the data-plane services exist (see startVolumeReporter). Nil
 	// when no volume pool is configured.
@@ -2928,6 +2937,9 @@ func (n *Node) attachVolumeCatalog(host service.Host) error {
 	}
 	barrierRegistry.Attach(seal.WithVolumeAllocator(catalog))
 	n.volumeCatalog = catalog
+	if n.nodePoolBuiltIn {
+		n.startNodePoolRecord(catalog)
+	}
 	// Security review finding 7: a pool this node opened under a
 	// different provider than the catalog recorded for it (a
 	// misconfigured node, e.g. "dir" where the cluster expects "luks2")
@@ -2942,6 +2954,33 @@ func (n *Node) attachVolumeCatalog(host service.Host) error {
 		}
 	}
 	return nil
+}
+
+// startNodePoolRecord records the built-in pool in catalog in the
+// background (lifecycle.RecordNodePool): the catalog is attached before the
+// system shard is sure to take a write, so the record is retried until it
+// lands. A record still being retried for an earlier catalog (an earlier
+// boot attempt's host) is stopped first; Close stops the last one through
+// n.background().
+func (n *Node) startNodePoolRecord(catalog *volume.Catalog) {
+	if n.stopNodePoolRecord != nil {
+		n.stopNodePoolRecord()
+	}
+	ctx, cancel := context.WithCancel(n.background())
+	done := make(chan struct{})
+	n.bgWG.Add(1)
+	go func() {
+		defer n.bgWG.Done()
+		defer close(done)
+		if err := lifecycle.RecordNodePool(ctx, catalog, n.logger); err != nil && ctx.Err() == nil && n.logger != nil {
+			n.logger.Warn("volume pool: built-in pool not recorded in the catalog",
+				slog.String("pool", lifecycle.NodePoolName), slog.Any("error", err))
+		}
+	}()
+	n.stopNodePoolRecord = func() {
+		cancel()
+		<-done
+	}
 }
 
 // startTenantMoves wires tenant moves between volume pools over the catalog
@@ -4086,7 +4125,17 @@ func buildNodeSealSubsystem(ctx context.Context, cfg *qrdbconfig.Config, dataDir
 		_ = sealStore.Close()
 		return nil, &StorageCreateError{Backend: "volume-pool", Err: regErr}
 	}
-	openVolumes, volumePoolRows := openConfiguredVolumes(ctx, nodeID, cfg.Storage.VolumePools, volumeRegistry, log)
+	// Every tenant's data root is placed in a pool: with no
+	// storage.volume_pools this node serves the built-in pool "node" at
+	// <data_dir>/tenants (row #1729), recorded in the catalog once
+	// attachVolumeCatalog has attached it.
+	volumePools, npErr := lifecycle.NodeVolumePools(dataDir, cfg.Storage.VolumePools)
+	if npErr != nil {
+		_ = sealStore.Close()
+		return nil, &StorageCreateError{Backend: "volume-pool", Err: npErr}
+	}
+	nodePoolBuiltIn := len(cfg.Storage.VolumePools) == 0 && len(volumePools) > 0
+	openVolumes, volumePoolRows := openConfiguredVolumes(ctx, nodeID, volumePools, volumeRegistry, log)
 	for _, row := range volumePoolRows {
 		if lockable, ok := row.vol.(volume.Lockable); ok {
 			if terr := volumeLifecycle.Track(row.name, lockable); terr != nil {
@@ -4129,6 +4178,7 @@ func buildNodeSealSubsystem(ctx context.Context, cfg *qrdbconfig.Config, dataDir
 		volumeRegistry:    volumeRegistry,
 		openVolumes:       openVolumes,
 		volumePoolRows:    volumePoolRows,
+		nodePoolBuiltIn:   nodePoolBuiltIn,
 		perTenantReg:      perTenantReg,
 	}, nil
 }
